@@ -588,6 +588,51 @@ for label, old, new, used in (
         if os.path.exists(mut_path):
             os.remove(mut_path)
 
+# ---- #4438: limits, the read for the direct MySQL stage
+SITE_PW = "s3cretSitePassword"
+def direct(name, **over):
+    path = os.path.join(T, name + ".json")
+    data = dict(MYSQL_DIRECT_HOST=HOST, MYSQL_DIRECT_USER="ulim1", MYSQL_DIRECT_DATABASE="pflim1", MYSQL_DIRECT_PASSWORD=SITE_PW)
+    data.update(over)
+    open(path, "w").write(json.dumps(data))
+    return path
+st = server("limits")
+mk(st, "pflim1", "ulim1", 30); mk(st, "pflim2", "ulim2", 20)
+ok_env = {"FAKE_ACCOUNTS": ADMIN + "@%:0,mysql.sys@localhost:0:Y,mysql.session@localhost:0,old@%:0:Y,pool@%:15"}
+def limits(env=None, path=None, script=None):
+    mark = len(sqllog(st))
+    r = run(st, ["limits", "--secrets-file", path or direct("lim")], env_extra=dict(ok_env, **(env or {})), script=script or SRC)
+    return r, after(st, mark)
+r, sql = limits()
+ok("#4438 limits: the maximum, the reserve, the site cap and every other unlocked cap (%s)" % r.stdout.strip(),
+   r.returncode == 0 and json.loads(r.stdout) == {"maximum": 171, "reserve": 10, "siteCap": 30, "otherCaps": [20, 15]})
+ok("#4438 limits: it only reads", sql and all(l.startswith("SELECT") for l in sql.splitlines()))
+def no_secret(r):
+    return all(v not in r.stdout + r.stderr for v in (APW, SITE_PW))
+calls = open(os.path.join(st, "calls.log")).read()
+ok("#4438 limits: no password in the output, none in argv, TLS identity verified", no_secret(r) and APW not in calls and SITE_PW not in calls
+   and calls.count("--ssl-mode=VERIFY_IDENTITY") == len(calls.strip().splitlines()))
+for label, env, path, code, text in (
+        ("a failed read of the list", {"FAKE_FAIL_ON": "account_locked"}, None, 2, "the mysql client exited 1 (MySQL error 1064)"),
+        ("a failed read of max_connections", {"FAKE_FAIL_ON": "max_connections"}, None, 2, "the mysql client exited 1"),
+        ("a part read", {"FAKE_ROWS_SHORT": "1"}, None, 2, "not read whole"),
+        ("an unreadable maximum", {"FAKE_MAX_CONNECTIONS": "lots"}, None, 2, "not a number"),
+        ("an unreadable count", {"FAKE_COUNT_ODD": "1"}, None, 2, "not a number"),
+        ("an unlimited account, named", {"FAKE_ACCOUNTS": "freeuser@%:0"}, None, 1, "'freeuser'@'%'"),
+        ("a system name on another host", {"FAKE_ACCOUNTS": "mysql.sys@%:0"}, None, 1, "'mysql.sys'@'%'"),
+        ("no site user", {}, direct("lim-none", MYSQL_DIRECT_USER="unone"), 1, "is not on the server"),
+        ("the admin as site user", {}, direct("lim-admin", MYSQL_DIRECT_USER=ADMIN), 1, "admin login"),
+        ("another host", {}, direct("lim-host", MYSQL_DIRECT_HOST="other.mysql.database.azure.com"), 1, "is not the MYSQL_DIRECT_HOST")):
+    r, _ = limits(env, path)
+    ok("#4438 limits refuses %s (exit %d, no numbers): %s" % (label, r.returncode, r.stderr.strip()[-90:]),
+       r.returncode == code and not r.stdout and text in r.stderr and no_secret(r) and "forced failure" not in r.stderr)
+st = server("limits0")
+mk(st, "pflim1", "ulim1", 30)
+srv0 = srv(st); srv0["users"]["ulim1"]["max"] = 0
+json.dump(srv0, open(os.path.join(st, "server.json"), "w"))
+r, _ = limits()
+ok("#4438 limits refuses a site user with no limit", r.returncode == 1 and not r.stdout and "the site user has no connection limit" in r.stderr)
+
 shutil.rmtree(T)
 print("site-db-test: " + ("all ok" if not fails else "%d failed" % fails))
 sys.exit(1 if fails else 0)

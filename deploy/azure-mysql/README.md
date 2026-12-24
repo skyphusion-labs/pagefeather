@@ -74,6 +74,30 @@ Isolates cannot count each other, so only the database limits a whole site. Set
 1203 and 1226) the Worker does not try again, and a page request gets a fixed
 503 answer.
 
+**The check before the stage command prints a configuration.**
+`deploy.sh --stage-mysql-direct` first reads the limits of the server
+(`site_db.py limits`, which changes nothing). It signs in as the server admin,
+with verified TLS, because it reads every account in `mysql.user`. Set
+`AZ_MYSQL_HOST` (the same name as `MYSQL_DIRECT_HOST`), `AZ_MYSQL_ADMIN_USER`
+and `AZ_MYSQL_ADMIN_PASSWORD`, as for `site_db.py`. Only that one child process
+gets them, and they are not stored or printed. The site user gets no new right.
+It needs `python3` and the `mysql` client.
+
+It prints no configuration when one of these is true:
+
+- The limits cannot be read, or the account list is not read whole.
+- The site user, or another unlocked account, has no connection limit. The
+  admin login and the three accounts that MySQL itself makes are not counted.
+  The accounts that Azure makes are not measured yet (#4317), so one with no
+  limit is refused by name.
+- The site user limit is below what the site needs with one isolate.
+- All user limits plus 10 for the admin are above `max_connections`.
+
+The check assumes one Worker isolate, which is the least that a site needs and
+not a forecast. Only the database limits the real number. The check is made at
+this time only: the upload by hand is not checked again, and `worker update` and
+`worker rollback` keep a direct site without this check.
+
 **What a direct site does not have.** It has no page versions:
 `PAGE_CACHE_VERSIONS` is off, and the render refuses any other value. Page
 versions make a new page visible at the next request after a change. Without
