@@ -9,7 +9,7 @@
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cronTickRequest, cronVersionAbort, CRON_BUILD_HEADER, VERSION_ABORT_GAP_MS } from '../a-cron.mjs';
+import { cronTickRequest, cronVersionAbort, resetForNewBuild, CRON_BUILD_HEADER, VERSION_ABORT_GAP_MS } from '../a-cron.mjs';
 const src = engineSrc();
 
 test('#1152 the tick carries the Worker build', () => {
@@ -46,12 +46,67 @@ test('#1152 index.js: the scheduled tick sends BUILD_ID, the tick records a diff
 	const check = src.indexOf('cronVersionAbort({ own: BUILD_ID', a);
 	const firstTry = src.indexOf('		try {', a);
 	assert.ok(arm > a && check > arm && check < firstTry, 'after the next tick is armed, before the leg (its try)');
-	const body = src.slice(check - 400, check + 900);
-	assert.match(body, /phpPending === 0/, 'never with a PHP run in flight');
-	assert.match(body, /console\.log\(JSON\.stringify\(\{ '@event': 'cron-version-abort', m: 'cron-version-abort', own: BUILD_ID, tick: vp\.build \}\)\);/);
-	assert.match(body, /this\.ctx\.abort\('cron-version'\);/);
-	assert.match(body, /await this\.ctx\.storage\.put\(CRON_VERSION_ABORT_KEY, Date\.now\(\)\);/, 'the rate limit is stored before the reset');
+	const body = src.slice(check - 500, check + 900);
+	assert.match(body, /const busy = \(\) => Boolean\(this\.#engine\.phpPending \|\| this\.#engine\.objectRequestContext\.phpRunning\);\n\t\tif \(vp && !busy\(\)\) \{/, 'never with a PHP run queued or in flight');
+	assert.match(body, /await resetForNewBuild\(\{/);
+	assert.match(body, /retire: \(\) => this\.#engine\.retireForReset\(\),/);
+	assert.match(body, /commit: \(\) => \{\n\t+console\.log\(JSON\.stringify\(\{ '@event': 'cron-version-abort', m: 'cron-version-abort', own: BUILD_ID, tick: vp\.build \}\)\);\n\t+evictDrain\.cancel\(\);[^\n]*\n\t+this\.ctx\.abort\('cron-version'\);/);
 });
+// #3908: a reset that does not happen leaves no trace of one. `starts` names the await during which a run starts.
+const KEYS = { abort: 'a', pending: 'p' };
+const VP = { build: 'new', at: 1 };
+async function reset({ starts, live = false, lastAbortAt, newer } = {}) {
+	const data = new Map([['p', VP], ...(lastAbortAt === undefined ? [] : [['a', lastAbortAt]])]);
+	const order = [];
+	let busy = live;
+	const step = (name) => { order.push(name); if (name === starts) busy = true; };
+	const storage = {
+		get: async (k) => data.get(k),
+		put: async (k, v) => { data.set(k, v); step('put ' + k); },
+		delete: async (k) => { data.delete(k); step('delete ' + k); },
+		sync: async () => { if (newer) data.set('p', newer); step('sync'); },
+	};
+	const done = await resetForNewBuild({
+		storage, keys: KEYS, pending: VP, lastAbortAt, busy: () => busy,
+		retire: async () => step('retire'),
+		commit: () => order.push('commit'),
+	});
+	return { done, data, order };
+}
+
+test('#3908 an idle object: retire, then the writes, then commit', async () => {
+	const { done, data, order } = await reset();
+	assert.equal(done, true);
+	assert.deepEqual(order, ['retire', 'put a', 'delete p', 'sync', 'commit']);
+	assert.equal(data.has('p'), false);
+	assert.ok(data.get('a') > 0);
+});
+
+test('#3908 a run live when the alarm fires: no commit, nothing written', async () => {
+	const { done, data, order } = await reset({ live: true });
+	assert.equal(done, false);
+	assert.deepEqual(order, ['retire']);
+	assert.deepEqual([...data], [['p', VP]]);
+});
+
+test('#3908 a run that starts during an await: no commit, and the two keys are as they were', async () => {
+	for (const starts of ['retire', 'put a', 'delete p', 'sync']) {
+		for (const lastAbortAt of [undefined, 5]) {
+			const { done, data, order } = await reset({ starts, lastAbortAt });
+			assert.equal(done, false, starts);
+			assert.ok(!order.includes('commit'), starts);
+			assert.deepEqual(data.get('p'), VP, starts);
+			assert.equal(data.get('a'), lastAbortAt, starts);
+		}
+	}
+});
+
+test('#3908 a newer record stored by a tick during the writes is kept', async () => {
+	const newer = { build: 'newer', at: 2 };
+	const { data } = await reset({ starts: 'sync', newer });
+	assert.deepEqual(data.get('p'), newer);
+});
+
 test('#1152 /_cron-build (spike token): the Worker reports its build and the cron object\'s, for a deploy readback', () => {
 	const gate = src.lastIndexOf("if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });", src.indexOf('export class Pages'));
 	const route = src.indexOf("if (url.pathname === CRON_BUILD_PATH) {");

@@ -19,7 +19,7 @@ import { wpCronState, idleDecision, parseGmt, IDLE_KEY } from './cron-idle.mjs';
 import { armBeforeRun, recordAlarmFatal } from './alarm-arm.mjs';
 import { tagCallId, tickResponse, TICK_PATH, START_BY_HEADER, CALL_HEADER } from './start-by.mjs';
 import { SNAPSHOT_PATH, snapshotGate, gateResponse } from './db-snapshot.mjs';
-import { EMAIL_DUE_PATH, aCronObjectOff, approachACronEnabled, approachACronScheduled, cronSelfTickOn, CRON_TICK_PATH, CRON_OBJECT_NAME, CRON_BUILD_PATH, cronVersionAbort, cronBuildState, CRON_WAKE_PATH, CRON_WAKE_HEADER, cronWakeRoute, moveHoldRoute } from './a-cron.mjs';
+import { EMAIL_DUE_PATH, aCronObjectOff, approachACronEnabled, approachACronScheduled, cronSelfTickOn, CRON_TICK_PATH, CRON_OBJECT_NAME, CRON_BUILD_PATH, cronVersionAbort, resetForNewBuild, cronBuildState, CRON_WAKE_PATH, CRON_WAKE_HEADER, cronWakeRoute, moveHoldRoute } from './a-cron.mjs';
 import { MOVE_HOLD_PATH } from './move-hold.mjs';
 import { turnstileEnabled, turnstileRoute, readRouteFields, TurnstileSlot } from './turnstile.mjs';
 import { adminGate, xmlrpcOff } from './access-gate.mjs';
@@ -942,15 +942,19 @@ export class PhpRuntime extends DurableObject {
 		// new code. At most once per VERSION_ABORT_GAP_MS (a split deployment's ticks alternate builds: no flapping).
 		const { mailState, stats, evictDrain } = this.#engine;
 		const vp = await this.ctx.storage.get(CRON_VERSION_PENDING_KEY);
-		if (vp && this.#engine.phpPending === 0 && cronVersionAbort({ own: BUILD_ID, tick: vp.build, lastAbortAt: await this.ctx.storage.get(CRON_VERSION_ABORT_KEY), now: Date.now() })) {
-			await this.ctx.storage.put(CRON_VERSION_ABORT_KEY, Date.now());
-			await this.ctx.storage.delete(CRON_VERSION_PENDING_KEY);
-			console.log(JSON.stringify({ '@event': 'cron-version-abort', m: 'cron-version-abort', own: BUILD_ID, tick: vp.build }));
-			evictDrain.cancel(); // #3294 (REVIEW-3312-ERNST F6): this reset ends a drain too; its own abort must not follow
-			await this.#engine.retireForReset();
-			if (this.#engine.phpPending || this.#engine.objectRequestContext.phpRunning) return;
-			this.ctx.abort('cron-version');
-			return;
+		// #3908: a run queued or live in this isolate means no reset now. The leg below runs, and the record stays.
+		const busy = () => Boolean(this.#engine.phpPending || this.#engine.objectRequestContext.phpRunning);
+		if (vp && !busy()) {
+			const lastAbortAt = await this.ctx.storage.get(CRON_VERSION_ABORT_KEY);
+			if (cronVersionAbort({ own: BUILD_ID, tick: vp.build, lastAbortAt, now: Date.now() }) && await resetForNewBuild({
+				storage: this.ctx.storage, keys: { abort: CRON_VERSION_ABORT_KEY, pending: CRON_VERSION_PENDING_KEY }, pending: vp, lastAbortAt, busy,
+				retire: () => this.#engine.retireForReset(),
+				commit: () => {
+					console.log(JSON.stringify({ '@event': 'cron-version-abort', m: 'cron-version-abort', own: BUILD_ID, tick: vp.build }));
+					evictDrain.cancel(); // #3294 (REVIEW-3312-ERNST F6): this reset ends a drain too; its own abort must not follow
+					this.ctx.abort('cron-version');
+				},
+			})) return;
 		}
 		// No error leaves alarm() (#291): a throw spends the platform retry budget, and an object that
 		// used it up got no alarm at all afterwards. The error is stored for /_purgestate instead.
