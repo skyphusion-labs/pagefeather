@@ -65,7 +65,15 @@ The first button, **Reset...**, only shows the next token, and the old token
 keeps working. The immediate reset of their Developer API (`rotate-token`) also
 ends the old token. See [Reset Token](https://upstash.com/docs/qstash/howto/reset-token).
 Prove it: run `bunny-jobs check` (below) with the old token in `QSTASH_TOKEN`.
-The schedule read must be refused. Then set the new token and run the check
+The refusal is exactly this line:
+
+```text
+error: QStash schedule read returned HTTP 401
+```
+
+Any other result is not the proof. The check also exits nonzero for a stale
+heartbeat or a missing schedule, and then the token was accepted. The status
+401 has not been measured here. Then set the new token and run the check
 again.
 
 Later `bunny update` and `bunny-jobs` commands need the new token. You do not

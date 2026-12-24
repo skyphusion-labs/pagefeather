@@ -64,7 +64,7 @@ The onboarding step reads your provider choice and makes the Hyperdrive configur
 
 Output of this step: the id of one Hyperdrive configuration, plus the `SQL_MODE` the provider needs. Step 3 takes both as input.
 
-Set your Cloudflare account id and an API token that can edit Hyperdrive (for `azure`, also SSL and Certificates, Write), then run the onboarding step for your provider. `<provider>` is required and has no default. It is one of `aws`, `azure`, `external`, `gcp`, `planetscale`, `vultr`. With none, the command prints the list and exits 2:
+Set your Cloudflare account id and an API token that can edit Hyperdrive (for `azure` and `planetscale`, also SSL and Certificates, Write), then run the onboarding step for your provider. `<provider>` is required and has no default. It is one of `aws`, `azure`, `external`, `gcp`, `planetscale`, `vultr`. With none, the command prints the list and exits 2:
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=...
@@ -109,7 +109,7 @@ This is a supported option. We recommend Azure Database for MySQL instead (sprin
 **Before you start.** You need four things. The steps below make each one.
 
 1. **A PlanetScale account, its organization, and `pscale` on your computer.** The organization needs no card on file.
-2. **A Cloudflare API token with the right permissions.** See the token list in [Start here: the MySQL option, step 1](start-here-mysql.md#step-1-set-up-cloudflare-in-your-browser). Two lines matter for PlanetScale: Account, **Hyperdrive PlanetScale Setup**, and Account, **Hyperdrive**, Edit. Measured on 2026-12-05 (#1742): the Cloudflare call `createDatabaseSignature` needs Hyperdrive PlanetScale Setup, and a token with only Hyperdrive Edit is refused (HTTP 403). Hyperdrive Edit is still needed, to make and delete the Hyperdrive configuration.
+2. **A Cloudflare API token with the right permissions.** See the token list in [Start here: the MySQL option, step 1](start-here-mysql.md#step-1-set-up-cloudflare-in-your-browser). Three lines matter for PlanetScale: Account, **Hyperdrive PlanetScale Setup**; Account, **Hyperdrive**, Edit; and Account, **SSL and Certificates**, Write (the command finds or uploads the CA certificate before it makes the database). Measured on 2026-12-05 (#1742): the Cloudflare call `createDatabaseSignature` needs Hyperdrive PlanetScale Setup, and a token with only Hyperdrive Edit is refused (HTTP 403). Hyperdrive Edit is still needed, to make and delete the Hyperdrive configuration.
 3. **No dashboard link between PlanetScale and Cloudflare.** Measured on 2026-12-05 (#1742): the database was made through the API on an organization that never did the dashboard flow. If this headless path stops working, the fallback is the dashboard: in Cloudflare, go to **Storage & databases**, then **Postgres & MySQL (Hyperdrive)**, then **Create PlanetScale database**. This fallback is the documented one; the headless path is not (see "Limits" below).
 4. **A way to confirm that the database is billed by Cloudflare.** The last step below does it.
 
@@ -390,7 +390,7 @@ In 0.7.2 the SaaS-zone commands are in the `site`, `db` and `edge` groups: `npx 
   | Account | Workers Scripts Edit | setup, teardown, site add and remove |
   | Account | Workers KV Storage Edit | setup, teardown, site add and remove |
   | Account | Hyperdrive Edit | onboard, site add and remove |
-  | Account | SSL and Certificates Write | `onboard azure` (finds or uploads the CA certificate for `VERIFY_IDENTITY`); the account group, not the zone group of the same name below; not "Access: Mutual TLS Certificates", which a list call refuses (measured, pagefeather#2371) |
+  | Account | SSL and Certificates Write | `onboard azure` and `onboard planetscale`, also as `db create` and `site add --create planetscale` (finds or uploads the CA certificate for `VERIFY_IDENTITY`); the account group, not the zone group of the same name below; not "Access: Mutual TLS Certificates", which a list call refuses (measured, pagefeather#2371) |
   | Account | Hyperdrive PlanetScale Setup | onboard (Hyperdrive Edit does not cover it) |
   | Account | Workers R2 Storage Edit | site remove (the media bucket) |
   | Account | Queues Edit | site remove (the email queues) |
