@@ -24,7 +24,7 @@ The release procedure is [docs/engineering/releasing.md](../../docs/engineering/
 | `index.js` | The Worker's main module, bundled by Wrangler. |
 | `<hash>-<name>.wasm`, `<hash>-<name>.zip` | The PHP WebAssembly, `site.zip` (WordPress, WooCommerce, the mu-plugins) and `opcache.zip`. Wrangler names them; `index.js` imports them by these names. |
 | `manifest.json` | The name, size, SHA-256 and upload type of each module, and the version, git sha, build id, and the Wrangler, WordPress and WooCommerce versions. |
-| `wordpress-static.tar.gz` | `build/public`, the static files. Nothing reads it yet (#328, item 2). |
+| `wordpress-static.tar.gz` | `build/public`, the static files. The CLI uploads the WordPress files of it (#4489). `pack-static.sh` makes it without macOS `._*` entries. |
 | `remote-packs-index.json` | The opcache index, the site index, and each pack's path, size and hashes (#1036). Absent when the bundle was built with `OPCACHE_REMOTE=0`. `manifest.json` carries `assetsIndexSha256` of this file when it is present. |
 | `remote-packs.tar` | One uncompressed tar archive of the pack ZIPs. The index names the archive and gives the name, size and digest of each member. The site manager and CLI verify the packs before uploading them as site assets under `/_pf/`. The format caps a member at 64 MiB and the archive at 160 MiB (#2045). The CLI also limits all fetched assets for a bundle to 160 MiB. |
 | `NOTICE` | PHP and Zend acknowledgment lines, and the list of linked components (#584). |

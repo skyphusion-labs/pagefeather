@@ -75,7 +75,7 @@ export function readStaticArchive(gz, limits = STATIC_LIMITS) {
     const name = longName ?? (prefix ? `${prefix}/` : '') + text(h.subarray(0, 100));
     longName = null;
     const parts = name.replace(/\/$/, '').split('/');
-    if (parts[0] !== 'public' || parts.some((p) => p === '' || p === '.' || p === '..') || name.includes('\\')) throw bad('a path is not under public/');
+    if (parts[0] !== 'public' || parts.some((p) => p === '' || p === '.' || p === '..') || name.includes('\\')) throw bad('a path is not under public/. Build the bundle again with deploy/release/build-bundle.sh');
     if (type === '5') continue;
     const path = `/${parts.slice(1).join('/')}`;
     if (seen.has(path)) throw bad('it names one file twice');

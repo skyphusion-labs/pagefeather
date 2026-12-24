@@ -1,6 +1,7 @@
 #!/bin/bash
 # Package the checked Wasmer operator and its engine as one release asset.
 set -euo pipefail
+export COPYFILE_DISABLE=1 # macOS tar adds no ._* entries
 root=$(cd "$(dirname "$0")/../.." && pwd)
 engine=${1:?usage: package-wasix-operator.sh WASIX_BUILD_DIR RELEASE_DIR}
 output=${2:?usage: package-wasix-operator.sh WASIX_BUILD_DIR RELEASE_DIR}

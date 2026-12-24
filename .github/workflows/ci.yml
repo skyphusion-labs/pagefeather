@@ -472,6 +472,8 @@ jobs:
         # A bundle that ships an engine must carry LICENSES.tar.gz, SOURCE and NOTICE.
         # Offline: committed texts at the pins in engine/licenses.tsv, no fetch.
         run: bash deploy/release/tests/release-notices-test.sh
+      - name: the static archive has no macOS ._* entries (#4489)
+        run: bash deploy/release/tests/pack-static-test.sh
       - name: a product bundle ships the notices of the engine it built; approach A defaults to the lean engine (#771, #1027)
         run: bash deploy/release/tests/bundle-notices-test.sh
       - name: Release bundles ship the remote packs (#1036)

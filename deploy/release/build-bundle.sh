@@ -144,7 +144,7 @@ node "$REL/bundle-cli.mjs" verify "$OUT/modules" "$OUT/release/manifest.json"
 for f in "$OUT/modules"/*; do cp "$f" "$OUT/release/${prefix}$(basename "$f")"; done
 if [ -n "$prefix" ]; then mv "$OUT/release/manifest.json" "$OUT/release/${prefix}manifest.json"; fi
 node "$REL/bundle-cli.mjs" verify-packs "$OUT/release" "$prefix"
-tar -czf "$OUT/release/${prefix}wordpress-static.tar.gz" -C "$APP/build" public
+"$REL/pack-static.sh" "$APP/build" "$OUT/release/${prefix}wordpress-static.tar.gz"
 # #584: notices, SOURCE and LICENSES.tar.gz sit next to the wasm. SHA256SUMS
 # hashes every other file in release/, so these cannot be omitted once they are here.
 # #771: the notice set follows the engine the build vendored (bundle-notice-set.sh: npm ships the Playground set,
