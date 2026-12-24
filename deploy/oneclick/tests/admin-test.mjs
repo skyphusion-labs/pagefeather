@@ -9,6 +9,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { handle } from '../admin.mjs';
+import { health } from '../sites.mjs';
 import { shown } from '../errors.mjs';
 import { reservedRule, JS, sitesScreen } from '../ui.mjs';
 import { WP_SQL_MODE } from '../vendor/provision/provider-caps.mjs';
@@ -165,7 +166,7 @@ function makeEnv(over = {}) {
     ADMIN_EMAIL: OWNER, PAGEFEATHER_KEY: 'test-key', CF_ACCOUNT_ID: ACCT,
     WFP_NAMESPACE: 'pagefeather', SITE_MAP_TITLE: 'pagefeather-sites', WFP_COMPAT: '2026-07-01',
     BUNDLE_VERSION: 'v0.1.0', BUNDLE_MANIFEST_SHA256: '',
-    BUNDLES: bucket({ 'bundles/b-dosql/v0.1.0/index.js': 'export default { fetch(){} }', 'bundles/b-dosql/v0.1.0/php.wasm': new Uint8Array([0, 97, 115, 109]) }),
+    BUNDLES: bucket({ 'bundles/b-dosql/v0.1.0/index.js': 'export default { fetch(){} }', 'bundles/b-dosql/v0.1.0/php.wasm': new Uint8Array([0, 97, 115, 109]), 'bundles/b-dosql/v0.1.0/manifest.json': '{}' }),
     DISPATCHER: dispatcherStub(),
     ...over,
   };
@@ -474,6 +475,14 @@ await ok('Site Health checks the key, the plan, the address name and the files l
   assert((noKey.match(/badge todo/g) || []).length >= 3, 'a missing key did not fail its checks');
 });
 
+await ok('#4554: a version that was already downloaded stays ready; modules with no manifest.json are not ready', async () => {
+  const cf = fakeCloudflare();
+  const done = await health(makeEnv(), { fetchImpl: cf.fetchImpl });
+  assert(done.find((c) => c.id === 'files').ok, 'a downloaded version is not ready');
+  const part = await health(makeEnv({ BUNDLES: bucket({ 'bundles/b-dosql/v0.1.0/index.js': 'x' }) }), { fetchImpl: cf.fetchImpl });
+  assert(!part.find((c) => c.id === 'files').ok, 'modules alone read as ready');
+});
+
 // ---- the WordPress files -------------------------------------------------------
 async function release() {
   const files = [
@@ -592,6 +601,7 @@ const hdConfig = (over = {}) => ({ id: HD, name: 'shopdb', origin: { scheme: 'my
 const aBundle = () => ({
   'bundles/b-dosql/v0.1.0/index.js': 'export default { fetch(){} }',
   'bundles/a/v0.1.0/index-a-lean.js': 'export default { fetch(){} }',
+  'bundles/b-dosql/v0.1.0/manifest.json': '{}', 'bundles/a/v0.1.0/manifest.json': '{}',
   'bundles/a/v0.1.0/php.wasm': new Uint8Array([0, 97, 115, 109]),
 });
 // psi1205 #1709: a PlanetScale origin: the direct host, which ends in .connect.psdb.cloud.
@@ -961,7 +971,7 @@ await ok('#4548 the page script always sends the tier, and a MySQL store with no
 });
 
 await ok('#4551 a MySQL store with no store files is refused before anything is made; with them it goes through; a blog does not need them', async () => {
-  const noStoreFiles = { 'bundles/b-dosql/v0.1.0/index.js': 'export default { fetch(){} }' };
+  const noStoreFiles = { 'bundles/b-dosql/v0.1.0/index.js': 'export default { fetch(){} }', 'bundles/b-dosql/v0.1.0/manifest.json': '{}' };
   for (const [pin, want] of [['', /set A_BUNDLE_MANIFEST_SHA256/], ['a'.repeat(64), /select Get WordPress files/]]) {
     const { cf, env } = await connectedEnv();
     env.BUNDLES = bucket(noStoreFiles); env.A_BUNDLE_MANIFEST_SHA256 = pin;
@@ -982,8 +992,11 @@ await ok('#4551 a MySQL store with no store files is refused before anything is 
 
 await ok('#4551 Site Health offers Get WordPress files when only the store files are missing', async () => {
   const cf = fakeCloudflare();
-  const body = await (await call(get('/health'), makeEnv({ BUNDLES: bucket({ 'bundles/b-dosql/v0.1.0/index.js': 'x' }) }), access(), cf)).text();
-  assert((body.match(/id="get-files"/g) || []).length === 1 && body.includes('A_BUNDLE_MANIFEST_SHA256 is not set'), 'no button, or the missing setting is not named');
+  // #4554: with no store pin a download gets no store files, so that row has no button and names the setting.
+  const none = await (await call(get('/health'), makeEnv(), access(), cf)).text();
+  assert(!none.includes('id="get-files"') && none.includes('A_BUNDLE_MANIFEST_SHA256 is not set'), 'a button with no pin, or the setting is not named');
+  const pinned = await (await call(get('/health'), makeEnv({ A_BUNDLE_MANIFEST_SHA256: 'a'.repeat(64) }), access(), cf)).text();
+  assert((pinned.match(/id="get-files"/g) || []).length === 1, 'no button for the missing store files');
 });
 
 // ---- the core change: a workers.dev base ---------------------------------------

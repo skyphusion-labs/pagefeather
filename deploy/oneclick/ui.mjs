@@ -148,7 +148,8 @@ export function healthScreen(checks) {
   const items = checks.map((c) => {
     const [title, okText, todoText] = CHECK_TEXT[c.id] || [c.id, '', ''];
     // One button: on the WordPress files row, or on the store files row when only the store files are missing.
-    const wants = c.id === 'files' || (c.id === 'filesA' && checks.some((o) => o.id === 'files' && o.ok));
+    // #4554: with no store pin, a download gets no store files, so that row has no button.
+    const wants = c.id === 'files' || (c.id === 'filesA' && !c.noDownload && checks.some((o) => o.id === 'files' && o.ok));
     const action = wants && !c.ok ? '<p><button id="get-files" class="button" type="button">Get WordPress files</button></p><p id="files-result" class="description" hidden></p>' : '';
     const badge = c.ok ? 'ok' : (c.optional ? 'optional' : 'todo');
     return `<li><span class="badge ${badge}">${c.ok ? 'Done' : (c.optional ? 'For a store' : 'To do')}</span><div><b>${esc(title)}</b><p>${esc(c.ok ? okText : todoText)}</p>${c.ok || !c.detail ? '' : `<p class="description">${esc(c.detail)}</p>`}${action}</div></li>`;

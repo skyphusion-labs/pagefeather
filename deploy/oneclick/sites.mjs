@@ -345,6 +345,9 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource, checkFet
     throw new BadRequest(`a Worker named ${frontDoorName(req.name)} already exists in this account; pick another site name`);
   }
 
+  // #4554: a blog, or a store on the built-in database, needs a complete WordPress download too.
+  if (!ours && kind !== 'a' && !(await filesReady(env, bundlePrefix(env)))) throw new BadRequest('The WordPress files are not here yet, so nothing was made. In Site Health, select Get WordPress files. Then add the site again.');
+
   let aOpts = {};
   let db = null;
   if (kind === 'a') {
@@ -473,9 +476,7 @@ export async function health(env, { fetchImpl }) {
     add('platforms', false, 'the key is needed first');
     add('subdomain', false, 'the key is needed first');
   }
-  let files = false;
-  try { const l = env.BUNDLES ? await env.BUNDLES.list({ prefix: bundlePrefix(env), limit: 1 }) : null; files = !!(l && l.objects && l.objects.length); } catch { files = false; }
-  add('files', files);
+  add('files', await filesReady(env, bundlePrefix(env)));
   // Hyperdrive store rows (#431): optional, so a blog-only owner is not told to do them.
   if (ctx) {
     const r = await cfFetch(ctx.token, 'GET', `/accounts/${ctx.acct}/hyperdrive/configs?per_page=1`, { fetchImpl });
@@ -484,7 +485,7 @@ export async function health(env, { fetchImpl }) {
     checks.push({ id: 'hyperdrive', ok: false, detail: 'the key is needed first', optional: true });
   }
   const filesA = await storeFilesReady(env);
-  checks.push({ id: 'filesA', ok: filesA, detail: filesA || env.A_BUNDLE_MANIFEST_SHA256 ? '' : 'A_BUNDLE_MANIFEST_SHA256 is not set', optional: true });
+  checks.push({ id: 'filesA', ok: filesA, detail: filesA || env.A_BUNDLE_MANIFEST_SHA256 ? '' : 'A_BUNDLE_MANIFEST_SHA256 is not set', optional: true, noDownload: !env.A_BUNDLE_MANIFEST_SHA256 });
   return checks;
 }
 
@@ -492,9 +493,14 @@ export function bundlePrefix(env) {
   return env.WP_BUNDLE_PREFIX || `bundles/b-dosql/${env.BUNDLE_VERSION || 'current'}/`;
 }
 
-async function storeFilesReady(env) {
-  try { const l = env.BUNDLES ? await env.BUNDLES.list({ prefix: aBundlePrefix(env), limit: 1 }) : null; return !!(l && l.objects && l.objects.length); } catch { return false; }
+// #4554: a download writes manifest.json LAST (bundle.mjs writeBundle), so the files are complete
+// only when it is there. A download that stopped part way reads as not ready.
+async function filesReady(env, prefix) {
+  const key = prefix + 'manifest.json';
+  try { const l = env.BUNDLES ? await env.BUNDLES.list({ prefix: key, limit: 1 }) : null; return !!(l && l.objects && l.objects.some((o) => o.key === key)); } catch { return false; }
 }
+
+const storeFilesReady = (env) => filesReady(env, aBundlePrefix(env));
 
 // The approach-A bundle for the Hyperdrive store (#431), beside the b-dosql one.
 export function aBundlePrefix(env) {
