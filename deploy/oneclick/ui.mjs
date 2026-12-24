@@ -76,7 +76,7 @@ export function addScreen({ subdomain, databases = [] }) {
 <label><input type="radio" name="tier" value="a" checked> Hyperdrive store (MySQL), recommended</label>
 <p class="description">Uses your own MySQL database, through Cloudflare Hyperdrive. Choose this for every store. It needs a <a href="/databases">connected database</a>.</p>
 <label><input type="radio" name="tier" value="wp"> Standard store (built-in database)</label>
-<p class="description warning">Not recommended for a store. If a checkout fails and the shopper tries again, the store can get a second order and a second payment. Read the <a href="https://github.com/skyphusion-labs/pagefeather/blob/main/docs/guide/limits.md">limits</a>.</p></fieldset></td></tr>
+<p class="description warning">Experimental and unsupported for a store. If a checkout fails and the shopper tries again, the store can get a second order and a second payment. Read the <a href="https://github.com/skyphusion-labs/pagefeather/blob/main/docs/guide/limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557">limits</a>.</p></fieldset></td></tr>
 <tr id="row-db" hidden><th><label for="database">Database</label></th><td>${dbOptions
     ? `<select id="database" name="database">${dbOptions}</select><p class="description">The store's tables go in this database, under a prefix named for the site. We recommend a separate database for each store. If the database already holds a WordPress site under that prefix, the store is not made.</p>`
     : '<p>No database is connected yet. <a href="/databases">Connect a database</a>, then come back here.</p>'}</td></tr>
