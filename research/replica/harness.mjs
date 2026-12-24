@@ -18,6 +18,12 @@ export class PhpRuntime extends Runtime {
 		out.headers.set('x-trial-timing',JSON.stringify(timing));
 		return out;
 	}
+	// The warmup client saves which object served each read (#4379).
+	async replicaPage(request) {
+		const read = await super.replicaPage(request);
+		if (read) read.metrics = { ...read.metrics, object: this.instance };
+		return read;
+	}
 	trialIdentity() { return this.instance; }
 	trialAbort() { this.ctx.abort('trial restart'); }
 	trialInterrupt() { this.interrupt = true; }
