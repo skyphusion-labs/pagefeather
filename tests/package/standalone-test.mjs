@@ -1657,18 +1657,19 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const EMPTY_ZIP = Buffer.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]);
   const FULL_ZIP = Buffer.alloc(40000, 7); // stands for the 19 and 21 MiB zips the opt-out build keeps in the Worker
   let bn = 0;
-  async function makeB({ packs = true, empty = true, prefix = '' } = {}) {
+  async function makeB({ packs = true, empty = true, prefix = '', builtFor = 'BID' } = {}) {
     const out = join(work, `bundle-b-${++bn}`);
     mkdirSync(join(out, 'modules'), { recursive: true }); mkdirSync(join(out, 'release'), { recursive: true });
-    writeFileSync(join(out, 'modules', 'index.js'), 'export default {}');
+    // pagefeather#4472: as a real bundle, the module holds the build id and the sha256 of each pack as string literals.
+    const oc = Buffer.from('opcache pack bytes'); const st = Buffer.from('site pack bytes!!');
+    writeFileSync(join(out, 'modules', 'index.js'), `const built = ${JSON.stringify([builtFor, sha(oc), sha(st)])};\nexport default {}`);
     for (const z of ['site.zip', 'opcache.zip']) writeFileSync(join(out, 'modules', z), empty ? EMPTY_ZIP : FULL_ZIP);
     if (packs) {
-      const oc = Buffer.from('opcache pack bytes'); const st = Buffer.from('site pack bytes!!');
       const files = [
         { asset: 'oc-1.zip', path: '/_pf/BID/oc-1.zip', size: oc.length, sha256: sha(oc), hash: await assetContentHash(oc, 'oc-1.zip'), kind: 'opcache', bytes: oc },
         { asset: 'st-1.zip', path: '/_pf/BID/st-1.zip', size: st.length, sha256: sha(st), hash: await assetContentHash(st, 'st-1.zip'), kind: 'site', bytes: st },
       ];
-      const index = { schema: 1, buildId: 'BID', opcache: { id: 'BID' }, site: { id: 'BID' }, files: files.map(({ bytes, ...f }) => f) };
+      const index = { schema: 1, buildId: 'BID', opcache: { id: 'BID', packs: [{ sha256: sha(oc) }] }, site: { id: 'BID', packs: [{ sha256: sha(st) }] }, files: files.map(({ bytes, ...f }) => f) };
       for (const f of files) writeFileSync(join(out, 'release', `${prefix}${f.asset}`), f.bytes);
       writeFileSync(join(out, 'release', `${prefix}remote-packs-index.json`), JSON.stringify(index) + '\n');
     }
@@ -1699,6 +1700,10 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   for (const f of ['oc-1.zip', 'st-1.zip', 'remote-packs-index.json']) { writeFileSync(join(elsewhere, f), readFileSync(join(b2.release, f))); rmSync(join(b2.release, f)); }
   const s2 = makeCf(); const r2 = await go(WPADD, s2, { env: envB(b2, { BDOSQL_PACKS_DIR: elsewhere }), extra: real });
   ok('#394 BDOSQL_PACKS_DIR is read when set', r2.code === 0 && s2.sessions && s2.sessions.length === 1, `${r2.code} ${r2.err}`);
+
+  // pagefeather#4472: the modules of another build beside these packs: refused before anything is made
+  const bx = await makeB({ builtFor: 'NEWER' }); const sx = makeCf(); const rx = await go(WPADD, sx, { env: envB(bx), extra: real });
+  ok('#4472 modules of another build: refused, nothing written', /are of build BID/.test(`${rx.err} ${rx.thrown && rx.thrown.message}`) && sx.writes().length === 0 && sx.buckets.size === 0 && sx.kvs.size === 0 && !sx.scripts.has('bpacks'), `${rx.code} ${rx.err} ${rx.thrown && rx.thrown.message} ${sx.writes()}`);
 
   // empty zips and no index: refused before anything is made (the site would answer 503)
   const b3 = await makeB({ packs: false, empty: true }); const s3 = makeCf(); const r3 = await go(WPADD, s3, { env: envB(b3), extra: real });

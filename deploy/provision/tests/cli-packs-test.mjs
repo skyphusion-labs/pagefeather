@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addCommand } from '../cli.mjs';
 import { preflightAdd } from '../preflight.mjs';
-import { loadLocalPacks, packsDirFor } from '../local-packs.mjs';
+import { loadLocalPacks, packsDirFor, packProblems, wpPackProblems } from '../local-packs.mjs';
 import { waitForDns } from '../dns-wait.mjs';
 import { assetContentHash } from '../cf.mjs';
 
@@ -21,19 +21,19 @@ const EMPTY_ZIP = Buffer.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]
 
 const root = mkdtempSync(join(tmpdir(), 'cli-packs-test-'));
 // One bundle on disk the way build-bundle.sh lays it out: <out>/modules and <out>/release (names prefixed a.).
-async function makeBundle(name, { packs = true, emptyZips = true, mutate } = {}) {
+async function makeBundle(name, { packs = true, emptyZips = true, mutate, builtFor = 'BID' } = {}) {
   const out = join(root, name);
   mkdirSync(join(out, 'modules'), { recursive: true });
   mkdirSync(join(out, 'release'), { recursive: true });
-  writeFileSync(join(out, 'modules', 'index-a-lean.js'), 'export default {}');
+  const oc = Buffer.from('opcache pack bytes'), st = Buffer.from('site pack bytes!!');
+  writeFileSync(join(out, 'modules', 'index-a-lean.js'), `var build_id_default = "${builtFor}"; var packs = ${JSON.stringify([sha(oc), sha(st)])}; export default {}`);
   if (emptyZips) { writeFileSync(join(out, 'modules', 'site.zip'), EMPTY_ZIP); writeFileSync(join(out, 'modules', 'opcache.zip'), EMPTY_ZIP); }
   if (packs) {
-    const oc = Buffer.from('opcache pack bytes'), st = Buffer.from('site pack bytes!!');
     const files = [
       { asset: 'oc-1.zip', path: '/_pf/BID/oc-1.zip', size: oc.length, sha256: sha(oc), hash: await assetContentHash(oc, 'oc-1.zip'), kind: 'opcache', bytes: oc },
       { asset: 'st-1.zip', path: '/_pf/BID/st-1.zip', size: st.length, sha256: sha(st), hash: await assetContentHash(st, 'st-1.zip'), kind: 'site', bytes: st },
     ];
-    const index = { schema: 1, buildId: 'BID', opcache: { id: 'BID' }, site: { id: 'BID' }, files: files.map(({ bytes, ...f }) => f) };
+    const index = { schema: 1, buildId: 'BID', opcache: { id: 'BID', packs: [{ sha256: sha(oc) }] }, site: { id: 'BID', packs: [{ sha256: sha(st) }], hot: { sha256: sha(st) } }, files: files.map(({ bytes, ...f }) => f) };
     if (mutate) mutate(index, files);
     for (const f of files) writeFileSync(join(out, 'release', `a.${f.asset}`), f.bytes);
     writeFileSync(join(out, 'release', 'a.remote-packs-index.json'), JSON.stringify(index) + '\n');
@@ -74,6 +74,18 @@ const sessionFiles = (api) => {
   const s = api.calls.find((c) => /assets-upload-session$/.test(c.url));
   return s ? JSON.parse(s.body).manifest : null;
 };
+
+// pagefeather#4472: kind wp takes no remote-packs build, at the add and at its preflight.
+{
+  const b = await makeBundle('wp-empty', { packs: false });
+  writeFileSync(join(b.modules, 'index.js'), 'export default {}');
+  const env = envFor(b, { BDOSQL_BUNDLE_DIR: b.modules });
+  const api = fakeApi();
+  const msg = await rej(() => addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, { cmd: 'add', kind: 'wp', name: 'atest' }, env, { out: () => {}, err: () => {} }));
+  ok('wp empty zips: add refused, nothing written', /does not upload the packs of a kind wp/.test(msg || '') && api.calls.every((c) => c.method === 'GET'));
+  const pre = await rej(() => preflightAdd({ acct: 'ACCT', token: 'CFTOK', fetchImpl: fakeApi().fetchImpl }, { cmd: 'add', kind: 'wp', name: 'atest' }, env, { log: () => {} }));
+  ok('wp empty zips: the preflight names it', /does not upload the packs of a kind wp/.test(pre || ''));
+}
 
 // packs bundle: assets uploaded, bindings on
 {
@@ -123,6 +135,16 @@ await refused('bad asset name', (idx) => { idx.files[0].asset = '../oc-1.zip'; }
   rmSync(join(b.release, 'a.st-1.zip'));
   ok('missing pack: refused', /missing pack \/_pf\/BID\/st-1.zip/.test((await rej(() => loadLocalPacks({ A_BUNDLE_DIR: b.modules }))) || ''));
 }
+// pagefeather#4472: the packs of another build are refused: the add, the preflight and the loader every door reads.
+{
+  const b = await makeBundle('otherbuild', { builtFor: 'NEWER' });
+  const api = fakeApi();
+  const msg = await rej(() => addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsed, envFor(b), { out: () => {}, err: () => {} }));
+  ok('packs of another build: add refused, nothing written', /are of build BID/.test(msg || '') && api.calls.every((c) => c.method === 'GET'));
+  const pf = await rej(() => preflightAdd({ acct: 'ACCT', token: 'CFTOK', fetchImpl: preflightFetch }, parsed, envFor(b), { log: () => {} }));
+  ok('packs of another build: the preflight reports it', /are of build BID/.test(pf || ''));
+  ok('packs of another build: the pack loader refuses', /are of build BID/.test((await rej(() => loadLocalPacks({ A_BUNDLE_DIR: b.modules }))) || ''));
+}
 // OPCACHE_REMOTE=0 cannot turn the packs off
 {
   const b = await makeBundle('knob');
@@ -136,6 +158,18 @@ await refused('bad asset name', (idx) => { idx.files[0].asset = '../oc-1.zip'; }
   ok('empty zips, no index: preflight refuses and names A_PACKS_DIR', msg !== null && /empty pack zips/.test(msg) && /A_PACKS_DIR/.test(msg) && /nothing was made/.test(msg));
   const good = await makeBundle('goodpf');
   ok('a whole packs bundle passes the preflight', (await rej(() => preflightAdd({ acct: 'ACCT', token: 'CFTOK', fetchImpl: preflightFetch }, parsed, envFor(good), { log: () => {} }))) === null);
+}
+
+// pagefeather#4472: only an empty site zip makes a 503. An empty OPcache zip alone costs the precompiled OPcache.
+{
+  const both = await makeBundle('effect-both', { packs: false });
+  const oc = await makeBundle('effect-opcache', { packs: false });
+  writeFileSync(join(oc.modules, 'site.zip'), Buffer.alloc(100, 1));
+  for (const [what, check] of [['the preflight', async (b) => (await packProblems(envFor(b)))[0]], ['kind wp', async (b) => (await wpPackProblems(b.modules))[0]]]) {
+    ok(`${what}, empty site zip: says it would answer 503`, /would answer 503/.test(await check(both)));
+    const m = await check(oc);
+    ok(`${what}, empty OPcache zip only: still refused, and says no 503`, /without its precompiled OPcache/.test(m) && !/503/.test(m));
+  }
 }
 
 // ---- the public-resolver wait ----

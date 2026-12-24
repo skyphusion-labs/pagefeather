@@ -259,7 +259,7 @@ export async function deployNamespaceScript(ctx, {
 // applied tag is refused (412, 10079), and omitting it keeps the Durable Object data.
 export async function updateNamespaceScript(ctx, {
   ns, name, mainModule, modules, bindings = [], compatibilityDate, compatibilityFlags = [],
-  keepBindings, placement, pageCache = false,
+  keepBindings, placement, pageCache = false, assets,
 }) {
   const metadata = {
     main_module: mainModule,
@@ -267,6 +267,11 @@ export async function updateNamespaceScript(ctx, {
     compatibility_flags: compatibilityFlags,
     bindings,
   };
+  // pagefeather#4472: the /_pf/ packs of this upload, as at deployNamespaceScript. The completion jwt comes from uploadDispatchAssets.
+  if (assets && assets.jwt) {
+    metadata.assets = assetsMetadata(assets);
+    metadata.bindings = [...bindings, ASSETS_BINDING];
+  }
   if (keepBindings && keepBindings.length) metadata.keep_bindings = keepBindings;
   if (placement) metadata.placement = placement;
   if (pageCache) Object.assign(metadata, pageCacheMetadata());

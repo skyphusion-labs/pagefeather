@@ -21,7 +21,7 @@ import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { cfFetch, cfTokenShapeOk, safeErrCode, BAD_TOKEN_SHAPE } from './cf.mjs';
 import { deriveAccount } from '../onboard/derive.mjs';
-import { packProblems } from './local-packs.mjs';
+import { packProblems, wpPackProblems } from './local-packs.mjs';
 import { SITE_NAME_RE } from './shared.mjs';
 
 // A host name is an FQDN: labels of letters, digits and hyphens, a letter-only TLD, no trailing dot (also used by cli.mjs).
@@ -143,7 +143,7 @@ export async function preflightAdd(ctx, parsed, env, { log = (m) => console.erro
     else if (!names.includes(main)) problems.push(`${dirVar}=${dir} has no ${main} (the bundle's main module); point it at the bundle's modules folder`);
     // #1813: the remote packs (the /_pf/ assets) of an approach A bundle: found, whole, and matching the index. A remote-packs
     // build has empty pack zips, so a modules folder with no index beside it would deploy a site that answers 503.
-    else if (kindA) problems.push(...await packProblems(env));
+    else problems.push(...await (kindA ? packProblems(env) : wpPackProblems(dir))); // wp: pagefeather#4472
   }
 
   // 5. the zone

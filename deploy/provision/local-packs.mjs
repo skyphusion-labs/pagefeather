@@ -32,7 +32,47 @@ async function readIfFile(p) {
 export async function loadLocalPacks(env, prefixes = PREFIXES) {
   const dir = packsDirFor(env);
   if (!dir) return null;
-  return packsFromReader((name) => readIfFile(join(dir, name)), dir, prefixes);
+  const packs = await packsFromReader((name) => readIfFile(join(dir, name)), dir, prefixes);
+  if (packs) {
+    const wrong = await packBuildProblems(env, prefixes);
+    if (wrong.length) throw new Error(wrong[0]);
+  }
+  return packs;
+}
+
+// pagefeather#4472: the Worker asks for /_pf/<id>/ with the id that is built into its modules, and it checks each pack against
+// the hash that is built in with it. The build writes both as string literals. A modules folder that lacks the packs' id, or
+// the sha256 of one of them (another build of the same source), is refused.
+// [] when there is nothing to compare: no local modules folder or no readable index (loadLocalPacks reports a broken one).
+export async function packBuildProblems(env, prefixes = PREFIXES) {
+  const dir = packsDirFor(env);
+  if (!dir || !env.A_BUNDLE_DIR) return [];
+  let index = null;
+  for (const p of prefixes) {
+    const bytes = await readIfFile(join(dir, p + INDEX));
+    if (!bytes) continue;
+    try { index = JSON.parse(bytes.toString('utf8')); } catch { return []; }
+    break;
+  }
+  if (!index) return [];
+  const ids = [...new Set([index.buildId, index.opcache?.id, index.site?.id].filter((id) => typeof id === 'string' && id))];
+  let names;
+  try { names = await readdir(env.A_BUNDLE_DIR); } catch { return []; }
+  const texts = [];
+  for (const n of names) {
+    if (!/\.m?js$/.test(n)) continue;
+    const b = await readIfFile(join(env.A_BUNDLE_DIR, n));
+    if (b) texts.push(b.toString('utf8'));
+  }
+  const built = (s) => texts.some((t) => t.includes(`"${s}"`) || t.includes(`'${s}'`));
+  const use = 'so the Worker could not read them. Use the release folder of the same build';
+  const missing = ids.filter((id) => !built(id));
+  if (missing.length) return [`the packs in ${dir} are of build ${missing.join(', ')}, and the modules in ${env.A_BUNDLE_DIR} are not of that build, ${use}`];
+  const packed = [...(index.opcache?.packs || []), ...(index.site?.packs || []), ...(index.site?.hot ? [index.site.hot] : [])];
+  if (!packed.every((p) => typeof p?.sha256 === 'string' && built(p.sha256))) {
+    return [`the packs in ${dir} are not the packs that the modules in ${env.A_BUNDLE_DIR} were built with (the build id is the same, a pack hash is not), ${use}`];
+  }
+  return [];
 }
 
 // The same checks over a reader: read(name) returns the bytes of one asset (`a.<name>` or the bare name) or null. The disk
@@ -104,6 +144,25 @@ export async function emptyZipModules(modulesDir) {
   return hit.sort();
 }
 
+// What a Worker does with empty zips and no packs: without the site zip it answers 503; without the OPcache zip alone it runs
+// without its precompiled OPcache.
+export function emptyZipEffect(empty) {
+  return empty.some((n) => /(^|[.-])site\.zip$/.test(n)) ? 'would answer 503' : 'would run without its precompiled OPcache';
+}
+
+// pagefeather#4472: `site add` and `site update` upload no packs for kind wp (b-dosql), so a remote-packs build of that kind,
+// whose zip modules are empty, would not work as built. [] for a bundle that carries its zips. `update` changes the advice: deploy/wfp/site
+// manages only the sites it made (they have a Terraform workspace), so it is no way out for a site this CLI updates.
+export async function wpPackProblems(modulesDir, { update = false } = {}) {
+  const empty = await emptyZipModules(modulesDir);
+  if (!empty.length) return [];
+  const inWorker = 'the zips then stay in the Worker, and pagefeather#394 records isolate resets for a b-dosql site built that way';
+  const way = update
+    ? `This command cannot carry packs for kind wp (pagefeather#4473). Build the bundle with OPCACHE_REMOTE=0: ${inWorker}`
+    : `deploy/wfp/site, from a clone of the repository, is the path that carries the packs of a b-dosql site. With this command, build the bundle with OPCACHE_REMOTE=0: ${inWorker}`;
+  return [`${modulesDir} holds empty pack zips (${empty.join(', ')}), so the bundle is a remote-packs build, and this command does not upload the packs of a kind wp (b-dosql) bundle. The site ${emptyZipEffect(empty)}. ${way}`];
+}
+
 // Problems (strings) for the preflight: [] when the bundle is whole.
 export async function packProblems(env) {
   const dir = packsDirFor(env);
@@ -114,7 +173,7 @@ export async function packProblems(env) {
   if (packs) return [];
   const empty = await emptyZipModules(modulesDir);
   if (empty.length) {
-    return [`${modulesDir} holds empty pack zips (${empty.join(', ')}), so the bundle is a remote-packs build, but no ${INDEX} was found in ${dir}. The site would answer 503 no-assets. `
+    return [`${modulesDir} holds empty pack zips (${empty.join(', ')}), so the bundle is a remote-packs build, but no ${INDEX} was found in ${dir}. The site ${emptyZipEffect(empty).replace('503', '503 no-assets')}. `
       + `Set A_PACKS_DIR to the release folder of the same build (build-bundle.sh writes it next to modules), or rebuild with OPCACHE_REMOTE=0`];
   }
   return [];
