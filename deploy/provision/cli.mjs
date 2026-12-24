@@ -31,7 +31,7 @@ import { placementFromHost } from '../onboard/derive.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
 import { preflightAdd, resolveAccount, resolveSiteMap, bindSaasHost, DOMAIN_RE } from './preflight.mjs';
-import { loadLocalPacks, packProblems } from './local-packs.mjs';
+import { loadLocalPacks, packProblems, wpPackProblems } from './local-packs.mjs';
 import { fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
 import { planDataTeardown, executeDataTeardown, plannedLeft, leftLines, leftWords } from './data-teardown.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
@@ -424,6 +424,10 @@ async function buildCfg(parsed, env, fetched) {
       ...objectTimeInputs(env),
       ...lazyArenaInputs(env), // #1611: the opt-out reaches a b-dosql site, not only kind a
     };
+    if (env.BDOSQL_BUNDLE_DIR) { // pagefeather#1805
+      const problems = await wpPackProblems(env.BDOSQL_BUNDLE_DIR);
+      if (problems.length) throw refused(`site add: ${problems.join('; ')}. Nothing was made.`);
+    }
     return {
       ...common, kind: 'wp', mainModule: env.WP_MAIN || 'index.js',
       hostname,
@@ -828,13 +832,11 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
   // pagefeather#1805: a kind a bundle's remote packs are read and checked before the first write. The new Worker reads
   // /_pf/<its build id>/, so an upload without them leaves it with no WordPress files.
   let remote = null;
-  if (kind === 'a') {
-    try {
-      const problems = useFetched ? [] : await packProblems(env);
-      if (problems.length) throw new Error(`${problems.join('; ')}.`);
-      remote = remotePackConfig(env, useFetched ? fetched.packs : await loadLocalPacks(env));
-    } catch (e) { throw refused(`site update: ${e.message} Nothing was uploaded.`); }
-  }
+  try {
+    const problems = useFetched ? [] : await (kind === 'a' ? packProblems(env) : wpPackProblems(dir));
+    if (problems.length) throw new Error(`${problems.join('; ')}.`);
+    if (kind === 'a') remote = remotePackConfig(env, useFetched ? fetched.packs : await loadLocalPacks(env));
+  } catch (e) { throw refused(`site update: ${e.message} Nothing was uploaded.`); }
   const oc = kind === 'wp' // pagefeather#2648
     ? objectCacheAtUpdate(live, env, { command: `pagefeather site update ${parsed.name} --edge cloudflare-wfp`, fail: (m) => { throw refused(`site update: ${m}`); } })
     : { bindings: live };

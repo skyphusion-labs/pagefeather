@@ -75,6 +75,18 @@ const sessionFiles = (api) => {
   return s ? JSON.parse(s.body).manifest : null;
 };
 
+// pagefeather#1805: kind wp takes no remote-packs build, at the add and at its preflight.
+{
+  const b = await makeBundle('wp-empty', { packs: false });
+  writeFileSync(join(b.modules, 'index.js'), 'export default {}');
+  const env = envFor(b, { BDOSQL_BUNDLE_DIR: b.modules });
+  const api = fakeApi();
+  const msg = await rej(() => addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, { cmd: 'add', kind: 'wp', name: 'atest' }, env, { out: () => {}, err: () => {} }));
+  ok('wp empty zips: add refused, nothing written', /does not upload the packs of a kind wp/.test(msg || '') && api.calls.every((c) => c.method === 'GET'));
+  const pre = await rej(() => preflightAdd({ acct: 'ACCT', token: 'CFTOK', fetchImpl: fakeApi().fetchImpl }, { cmd: 'add', kind: 'wp', name: 'atest' }, env, { log: () => {} }));
+  ok('wp empty zips: the preflight names it', /does not upload the packs of a kind wp/.test(pre || ''));
+}
+
 // packs bundle: assets uploaded, bindings on
 {
   const b = await makeBundle('packs');

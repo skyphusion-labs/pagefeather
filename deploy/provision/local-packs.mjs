@@ -104,6 +104,15 @@ export async function emptyZipModules(modulesDir) {
   return hit.sort();
 }
 
+// pagefeather#1805: `site add` and `site update` upload no packs for kind wp (b-dosql), so a remote-packs build of that kind,
+// whose zip modules are empty, would answer 503. [] for a bundle that carries its zips.
+export async function wpPackProblems(modulesDir) {
+  const empty = await emptyZipModules(modulesDir);
+  if (!empty.length) return [];
+  return [`${modulesDir} holds empty pack zips (${empty.join(', ')}), so the bundle is a remote-packs build, and this command does not upload the packs of a kind wp (b-dosql) bundle. The site would answer 503. `
+    + `Use deploy/wfp/site from a clone of the repository, which uploads them, or build the bundle with OPCACHE_REMOTE=0`];
+}
+
 // Problems (strings) for the preflight: [] when the bundle is whole.
 export async function packProblems(env) {
   const dir = packsDirFor(env);

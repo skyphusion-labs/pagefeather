@@ -590,5 +590,15 @@ for (const [what, opts, env, re] of [
   ok(`#1805 update with ${what}: refused, nothing written`, threw !== null && threw.exitCode === 2 && re.test(threw.message) && writes(A.calls).length === 0);
 }
 
+// pagefeather#1805: kind wp takes no remote-packs build. OBJECT_CACHE_L2=on with no OC_KV would write a namespace first.
+{
+  const dir = bundleDir();
+  writeFileSync(join(dir, 'opcache.zip'), EMPTY_ZIP);
+  const A = account({ bindings: LIVE.filter((b) => b.name !== 'OC_KV') });
+  const { threw } = await run(A, { BDOSQL_BUNDLE_DIR: dir, OBJECT_CACHE_L2: 'on' });
+  rmSync(dir, { recursive: true, force: true });
+  ok('#1805 update kind wp with empty pack zips: refused, nothing written', threw !== null && threw.exitCode === 2 && /does not upload the packs of a kind wp/.test(threw.message) && writes(A.calls).length === 0);
+}
+
 console.log(fails + ' failing');
 process.exit(fails ? 1 : 0);
