@@ -205,6 +205,18 @@ export function siteAddService({ store, launch, pool, profiles, values, inputs, 
         created: row.created, updated: row.updated, expiresAt: row.expires_at };
     },
 
+    // The requester stops its own queued add. The store refuses each other caller and each
+    // other state in the write. A run gets no signal.
+    async cancel(callerDigest, tenant, operationId) {
+      if (!uuid.test(operationId ?? '')) return { kind: 'not_found' };
+      const row = await store.operations.getAdd({ tenant, operationId, callerDigest });
+      if (!row) return { kind: 'not_found' };
+      const result = await settled(await store.operations.cancel({ claimId: newClaimId(), tenant, site: row.site,
+        operationId, requesterDigest: callerDigest }));
+      if (result.kind === 'won') return { kind: 'cancelled', operationId };
+      return { kind: ['refused', 'unknown'].includes(result.kind) ? result.kind : 'unavailable' };
+    },
+
     // At a stop of the service: take no new run, and wait for each run. No signal goes to
     // a child. Its own time limit ends it.
     async stop() {

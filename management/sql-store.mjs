@@ -4,7 +4,8 @@ export function authStore(query, live = '') {
   return {
     // The site records of one tenant.
     async sites(tenant) {
-      return (await query('SELECT id FROM sites WHERE tenant = ? ORDER BY id', [tenant])).map(row => row.id);
+      return (await query('SELECT id, state FROM sites WHERE tenant = ? ORDER BY id', [tenant]))
+        .map(({ id, state }) => ({ id, state }));
     },
     async lookup(digest) {
       const rows = await query(

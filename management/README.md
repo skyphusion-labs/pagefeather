@@ -181,8 +181,8 @@ HTTP listener and the installed CLI with simulated provider responses.
 
 The local service can add one new SQLite site on `cloudflare` with the npm
 CLI. A tenant submits the request and a second person approves it. The service
-then starts the CLI one time and records how it ended. No HTTP route submits or
-approves an add yet, and no operator command settles one yet.
+then starts the CLI one time and records how it ended. No operator command
+settles an add yet.
 
 The add is off by default. It needs all of these:
 
@@ -258,6 +258,43 @@ each run and then ends. It sends no signal to a run. A run ignores `SIGINT`,
 - One service uses one database. Two services on two databases must not share
   a write root or an account.
 
+### Site add routes
+
+All routes need a bearer token. Each path starts with
+`/api/v1/tenants/{tenant}/site-adds`.
+
+| Route | Who | Body | Success |
+| --- | --- | --- | --- |
+| `POST` | `sites.add` | `{"name":"..."}` and an `Idempotency-Key` header | 201, or 200 for the same key again |
+| `GET /{operationId}` | the requester, or a holder of `sites.add` or `sites.add.approve` | none | 200 with the state |
+| `POST /{operationId}/approve` | `sites.add.approve`, not the requester | `{"digest":"..."}` from the lookup | 202 |
+| `POST /{operationId}/cancel` | the requester | empty | 200 |
+
+- Cancel stops a queued add only. A cancel of a running, partial, unknown or
+  ended add gives 409, and no signal goes to the run. A second cancel also
+  gives 409.
+- A requester who lost `sites.add` cannot cancel. The add cannot be approved
+  either, and its name is free after it expires.
+- The digest covers the request that is shown (command and site name), and the
+  path names the operation. The service checks the pinned CLI, bundle, account
+  and switches itself at approval and again before the start.
+- A 503 `unknown` reply means that the store can hold the change. Look up the
+  operation, or send the submit again with the same key.
+- On a route with an operation ID, no grant, another tenant and an unknown
+  operation give the same 404 reply. A wrong token gives it too.
+- With a switch off, on a tenant with no write profile, or on a host with no
+  executor, submit and approve give 501 `capability_unavailable` to a caller
+  with a grant. The store does not change. On a host with a switch off or no
+  executor, lookup and cancel also give 501, so they do not show an add that an
+  earlier start recorded.
+- The lookup gives the site name, the state and the step words. It gives no
+  URL, path, account or secret. The operator gives the site URL and the
+  credentials.
+- The OpenAPI description lists these routes only when one tenant can run an
+  add.
+- The list of sites gives each site ID with its state. `pending` means that an
+  add holds the name.
+
 ## Submission and approval
 
 Each write goes through the contract in `management/store.mjs`. See
@@ -267,8 +304,8 @@ its rules, and
 for the approval rules. `operationStore` in `management/operations.mjs` gives the
 service its reads only.
 
-One HTTP route submits the harmless test change, and one cancels it. No HTTP
-route approves or runs work. `completeTestChange` in `management/test-change.mjs`
+One HTTP route submits the harmless test change, and one cancels it. The only
+routes that approve or run work are the site add routes above. `completeTestChange` in `management/test-change.mjs`
 records the end of a confirmed test change. It has no executor. The next
 submission on the site ends a test change that a stopped service left running.
 
