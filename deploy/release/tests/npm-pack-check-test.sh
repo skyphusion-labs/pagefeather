@@ -1,0 +1,46 @@
+#!/bin/bash
+# npm-pack-check.sh refuses a pin with no usable sha256Wp (pagefeather#4538): the site add of the management API reads that
+# digest (bundlePin in management/site-add.mjs), and a published version cannot be replaced. Each case runs the real script
+# on a copy of the tracked tree with its own bundle-pin.json, so it packs, lists and scans as a release does.
+# NPM_PACK_CHECK=<script> runs the same cases with another copy of the script (the mutations below).
+set -u
+cd "$(dirname "$0")/../../.." || exit 1
+check=${NPM_PACK_CHECK:-deploy/release/npm-pack-check.sh}
+work=$(mktemp -d "${TMPDIR:-/tmp}/npm-pack-check-test.XXXXXX") || exit 1
+trap 'rm -rf "$work"' EXIT
+fail=0
+mkdir "$work/tree"
+git ls-files -z | xargs -0 tar -cf - | tar -xf - -C "$work/tree" || exit 1
+cp "$check" "$work/tree/deploy/release/npm-pack-check.sh" || exit 1
+
+v=$(tr -d '[:space:]' < VERSION)
+d=$(printf '0123456789abcdef%.0s' 1 2 3 4)
+# case_of <name> <wanted exit> <the sha256Wp member of the pin, or nothing>
+case_of() {
+  printf '{ "tag": "v%s", "sha256": "%s", "sha256Wasmer": "%s"%s }\n' "$v" "$d" "$d" "${3:+, $3}" > "$work/tree/deploy/provision/bundle-pin.json"
+  bash "$work/tree/deploy/release/npm-pack-check.sh" "$work/dest" > "$work/out" 2>&1
+  got=$?
+  if [ "$got" != "$2" ]; then echo "FAIL $1 (wanted exit $2, got $got)"; tail -n 3 "$work/out"; fail=1
+  elif [ "$2" = 1 ] && ! grep -q 'the pin in the tarball has no sha256Wp' "$work/out"; then echo "FAIL $1 (refused for another reason)"; tail -n 3 "$work/out"; fail=1
+  else echo "PASS $1"; fi
+}
+case_of "a pin with all four members passes" 0 "\"sha256Wp\": \"$d\""
+case_of "a pin with no sha256Wp is refused" 1 ""
+case_of "a sha256Wp of 63 hex digits is refused" 1 "\"sha256Wp\": \"${d%?}\""
+case_of "a sha256Wp of 65 hex digits is refused" 1 "\"sha256Wp\": \"${d}0\""
+case_of "a sha256Wp with a character that is not hex is refused" 1 "\"sha256Wp\": \"${d%?}g\""
+
+# Mutations: each weakens the sha256Wp check in a copy of the script. Run only at the top level (NPM_PACK_CHECK unset).
+if [ -z "${NPM_PACK_CHECK:-}" ]; then
+  mutate() { # name, old, new
+    local m="$work/mutant-$1.sh" s; s=$(cat "$check")
+    printf '%s\n' "${s//"$2"/"$3"}" > "$m"
+    if cmp -s "$check" "$m"; then echo "FAIL mutation $1: the edit did not change the script"; fail=1; return; fi
+    NPM_PACK_CHECK="$m" bash "$0" > "$work/mut.out" 2>&1
+    if [ $? -ne 0 ]; then echo "PASS mutation $1 turns the test red ($(grep -c '^FAIL' "$work/mut.out") case(s))"; else echo "FAIL mutation $1 stayed green"; fail=1; fi
+  }
+  mutate no-wp-check '!/^[0-9a-f]{64}$/.test(p.sha256Wp || "")' 'false'
+  mutate wp-only-present '!/^[0-9a-f]{64}$/.test(p.sha256Wp || "")' '!p.sha256Wp'
+  mutate wp-no-end '!/^[0-9a-f]{64}$/.test(p.sha256Wp || "")' '!/^[0-9a-f]{64}/.test(p.sha256Wp || "")'
+fi
+exit "$fail"
