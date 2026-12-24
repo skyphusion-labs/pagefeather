@@ -397,6 +397,18 @@ Before #1345, WordPress on this engine believed that URL rewriting was not avail
 
 Deactivating WooCommerce in wp-admin, on a `b-dosql` isolate that WooCommerce already warmed, can return 500. The cause is the 128 MB isolate cap, and here it is not the WebAssembly heap: on that isolate the heap was at 99 MiB, and the overflow is the JavaScript heap, which `x-wasm-mib` does not show (#219, 2026-11-09). #219 is closed as not planned; this section is its record. A skip of WooCommerce, as the media-upload path uses, cannot apply, because the request is about WooCommerce itself. The lever is memory headroom, mainly lazy MEMFS nodes (`LAZY_NODES=on`, #218). The store Container (approach C) was retired (#214), so it is not the fix here. That is separate from the open question of where wp-admin runs (Workers or a Container), which is decided after the new engine is fully tested.
 
+### Scheduled actions run at about one a minute (#4306)
+
+On b-dosql one cron run takes one Action Scheduler action and one WP-Cron event, and runs are at least 60 s apart, so N due actions need at least N minutes. This rate is read from the code; do not raise `CRON_AS_ACTIONS`, because at 4, 12 of 13 runs reset the isolate (#357).
+
+### A slow database export holds PHP (#3912)
+
+A direct `/_dbexport` download holds the site's PHP until the reader takes the last line, so other requests wait and can answer 503. Use a fast connection and set a time limit on the client (`curl -m`, for example).
+
+### No `CONVERT_TZ` (#1635)
+
+The built-in database has no MySQL `CONVERT_TZ` function, so a query that uses it fails, and the admin page can still answer 200 with that data missing. It was seen once, on a WooCommerce orders query; which screen sends it is not known.
+
 ## The guest page cache
 
 ### A page that depends on a request header must say so
@@ -469,6 +481,10 @@ What that table does not tell you:
 Workers for Platforms uses an Outbound Worker, which blocks the direct TCP connection this feature needs.
 With the SMTP option set, deactivating the SMTP plugin or switching it to the default PHP mailer causes
 `wp_mail_failed` without falling back to the platform mail queue. See the [live mail plugin results](../engineering/plugins.md#live-mail-feature-checks-2026-12-15) for the SMTP2GO API and WP Mail SMTP outcomes (#1754).
+
+**Mail with no sender.** With no sender (a `workers.dev` site with no `MAIL_FROM`, for example), the default mail queue drops each message and only the Worker log says so, but `wp_mail()` still returns true (#2623).
+
+**SMTP port on Cloudflare.** Use port 465. A b-dosql send on port 587 failed once, cause unknown, and approach A has no passing run on 587 (#2622).
 
 **Page cache plugins cannot write their cache.** There is no writable disk, and the Worker cache plus the zone cache already cover guest pages. See [Cloudflare does this](../engineering/plugins.md#cloudflare-does-this).
 
@@ -544,6 +560,8 @@ Use a read-only operation for GET. If an integration changes remote state, use a
 
 One transaction for a whole request cannot be built on this path: `BEGIN` is refused and `transactionSync` cannot span the awaits of a request. This was measured on a local workerd (wrangler 4.107.0, 2026-12-19), with the write path read at main `f0a90fff937e`. See the [#3177 comment](https://github.com/skyphusion-labs/pagefeather/issues/3177#issuecomment-7865716262) and the [results run](../results/runs/3177-commit-model.md).
 
+Mail is a remote action too. On b-dosql, when a cron run that sent mail from a WP-Cron event is rolled back, the event runs again and can send the same mail again (#4264).
+
 ### When a database statement fails on the platform (#3969)
 
 An isolate memory reset follows the lost write rules above (#4020). The statement failure rules below cover other platform failures.
@@ -552,7 +570,7 @@ If the site database kept no write, the engine returns HTTP 503 with `x-sql-fail
 
 A REST request with `_method` or `X-HTTP-Method-Override` can run a write route even on GET. The engine treats a request with either override as one that can write (#4037). This covers every query name that PHP reads as `_method`, such as `.method` or `_method[]`, and every header spelling that PHP reads as `HTTP_X_HTTP_METHOD_OVERRIDE`. An override that names GET counts too.
 
-For such a request, the gateway does not send it to the site again after an isolate reset or a missed object-call deadline. It does not give retry advice after PHP may have started. A reset, a platform internal error or a missed deadline returns HTTP 500 and asks you to check before you try again. An ordinary GET, HEAD or OPTIONS is still sent once more. A request refused before it reaches PHP, such as by a full queue, can still ask you to try again. A Turnstile outage during checkout does not add a retry delay to a failed SQL write (#4019).
+For such a request, the gateway does not send it to the site again after an isolate reset or a missed object-call deadline. It does not give retry advice after PHP may have started. A reset, a platform internal error or a missed deadline returns HTTP 500 and asks you to check before you try again. An ordinary GET, HEAD or OPTIONS is still sent once more. After a missed deadline the first run can still be going, so a GET that changes data (`post-new.php` makes a draft, for example) can write twice: check before you try again (#1009). A request refused before it reaches PHP, such as by a full queue, can still ask you to try again. A Turnstile outage during checkout does not add a retry delay to a failed SQL write (#4019).
 
 A POST or other write request that reached PHP gets no retry delay. The response asks the client to check external services before trying again. A remote action may have succeeded even if the database kept nothing. If a database write might have survived, the engine returns HTTP 500 with `x-write-loss: unknown` and no retry delay.
 
