@@ -113,7 +113,7 @@ def store_config(template, name, origin, sink, fault):
                         'compatibility_flags = ["nodejs_compat", "enable_request_signal", "global_fetch_strictly_public"]')
     # Nothing is served around the gate.
     text = replace_line(text, r'^run_worker_first = .*$', 'run_worker_first = true')
-    text = replace_line(text, r'^SITE_ORIGIN = ".*"$', f'SITE_ORIGIN = "{origin}"\nTRIAL_SINK = "{sink}"'
+    text = replace_line(text, r'^SITE_ORIGIN = ".*"$', f'SITE_ORIGIN = "{origin}"\nTRIAL_SINK = "{sink}"\nPAGE_CACHE_TTL = "0"'
                         + ('\nFAULT_INJECT = "sql-fail"' if fault else ''))
     text = replace_line(text, r'^SITE_NAME = ".*"$', f'SITE_NAME = "{name}"')
     allow = re.search(r'^HTTP_ALLOW_HOSTS = "(.*)"$', text, flags=re.M)

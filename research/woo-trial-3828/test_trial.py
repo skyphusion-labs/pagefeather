@@ -144,7 +144,7 @@ name = "PHP_RUNTIME"
 class Staging(unittest.TestCase):
     def test_store_config(self):
         text = stores.store_config(TEMPLATE, NAME, 'https://a.b.workers.dev', 'https://s.b.workers.dev', True)
-        for line in ('run_worker_first = true', 'global_fetch_strictly_public', 'FAULT_INJECT = "sql-fail"',
+        for line in ('run_worker_first = true', 'PAGE_CACHE_TTL = "0"', 'global_fetch_strictly_public', 'FAULT_INJECT = "sql-fail"',
                      'HTTP_ALLOW_HOSTS = "api.wordpress.org,s.b.workers.dev"', 'main = "woo-entry.js"'):
             self.assertIn(line, text)
         self.assertIn('name = "PHP_RUNTIME"', text)
