@@ -83,7 +83,8 @@ for (const [what, gz, re] of refusals) ok(`refused: ${what}`, re.test((await rej
 {
   const withHeaders = (body) => tarGz([tarEntry('public/_headers', body)]);
   ok('refused: a _headers file that is too large', /_headers is larger/.test((await rej(() => readStaticArchive(withHeaders('/wp-admin/*\n'.repeat(2000))))) || ''));
-  ok('refused: a _headers rule outside the WordPress folders', /outside the WordPress folders/.test((await rej(() => readStaticArchive(withHeaders('/wp-admin/*\n  X-A: 1\n/*\n  X-B: 2\n')))) || ''));
+  ok('refused: a _headers rule outside the WordPress folders', /outside the WordPress folders/.test((await rej(() => readStaticArchive(withHeaders('/wp-admin/*\n  X-Content-Type-Options: nosniff\n/*\n  Cache-Control: no-store\n')))) || ''));
+  ok('refused: a _headers header that is not allowed', /a header that is not allowed/.test((await rej(() => readStaticArchive(withHeaders('/wp-admin/*\n  Set-Cookie: a=1\n')))) || ''));
   const spaced = readStaticArchive(tarGz([tarEntry('public/wp-includes/a b.css', 'x'), tarEntry('public/wp-includes/a.scss', 'x')]));
   ok('a file with a published type and a refused name is named, another type is only counted', spaced.refused.join() === '/wp-includes/a b.css' && spaced.skipped === 2);
   const lines = [];
