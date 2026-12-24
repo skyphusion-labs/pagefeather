@@ -208,6 +208,10 @@ const mutants = [
   ['C90', 'management/execution.mjs', 'return success ? ', 'return true ? ', routes, '#4248 a Node file that gives no version'],
   ['C91', client, '...(versions && { versions })', 'versions: versions ?? {}', routes, '#4248 capabilities name the CLI'],
   ['C92', table, '...(running && { nodejs: running })', 'nodejs: node', routes, '#4248 capabilities name the CLI'],
+  ['C93', 'management/execution.mjs', "child.kill('SIGKILL'); } catch { /* already exited */ }\n      await reader?.cancel()", "child.kill('SIGTERM'); } catch { /* already exited */ }\n      await reader?.cancel()", routes, '#4248 a Node file that never ends'],
+  ['C94', 'management/execution.mjs', '\\n$/.exec(text)', '/.exec(text)', routes, '#4248 a Node file that gives no version'],
+  ['C95', 'management/execution.mjs', '\\.[0-9]{1,4})\\n$', '\\.[0-9]+)\\n$', routes, '#4248 a Node file that gives no version'],
+  ['C96', 'management/execution.mjs', 'if (text.length > VERSION_BYTES) return undefined;', '', routes, '#4248 a Node file with endless output'],
 ];
 
 refuseRepeatedIds(mutants);

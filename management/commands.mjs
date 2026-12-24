@@ -271,8 +271,8 @@ export async function commandService({ packageRoot, version, node, sites, profil
   return {
     // The pinned CLI version of the configuration, and the version that the Node file
     // reports. A host reads this one time at its start (#4248).
-    async versions() {
-      const running = await nodeVersion(node);
+    async versions(limit) {
+      const running = await nodeVersion(node, limit);
       return Object.freeze({ cli: version, ...(running && { nodejs: running }) });
     },
     // The request and response schemas of the preflight, from the row and the metadata.
