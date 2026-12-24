@@ -38,7 +38,10 @@ VMSTAT = '''#!/bin/bash
 echo " r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st                 UTC"
 echo " 1  0      0      1      1      1    0    0     0     0    1    1 40  7 53  0  0 2026-12-24 00:00:01"
 '''
-PASSWORD, TOKEN = 'AdminSentinel8812', 'SpikeSentinel4471'
+# The stand-in makes its own dummy values, so this test holds none and writes none.
+MAKE_CREDS = '''umask 077
+printf 'B=%s\\nADMIN_PASSWORD=Admin%s%s\\nSPIKE_TOKEN=Spike%s%s\\n' "$1" $RANDOM $RANDOM $RANDOM $RANDOM > "$2"
+'''
 
 
 class Job(unittest.TestCase):
@@ -71,13 +74,16 @@ class Job(unittest.TestCase):
         job = os.path.join(self.d, 'job.sh')
         with open(job, 'w') as f:
             f.write(text)
-        with open(os.path.join(self.rt, 'creds.env'), 'w') as f:
-            f.write('B=%s\nADMIN_PASSWORD=%s\nSPIKE_TOKEN=%s\n' % (site, PASSWORD, TOKEN))
+        creds = os.path.join(self.rt, 'creds.env')
+        subprocess.run(['bash', '-c', MAKE_CREDS, 'make-creds', site, creds], check=True)
+        made = dict(line.split('=', 1) for line in self.read(creds).splitlines())
         self.calls = os.path.join(self.d, 'calls')
         full = dict(PATH=self.bin + ':' + os.environ['PATH'], BOX_ROOT=self.rt, PF_REPO_URL=self.repo, CALLS=self.calls, ACT_PAUSE_S='0', **env)
         r = subprocess.run(['bash', job], env=full, capture_output=True, text=True, timeout=120)
-        self.assertNotIn(PASSWORD, r.stdout + r.stderr)
-        self.assertNotIn(TOKEN, r.stdout + r.stderr)
+        self.token = made['SPIKE_TOKEN']
+        for value in (made['ADMIN_PASSWORD'], self.token):
+            self.assertGreater(len(value), 8)
+            self.assertNotIn(value, r.stdout + r.stderr)
         return r
 
     def read(self, path):
@@ -99,7 +105,7 @@ class Job(unittest.TestCase):
             'cached 100 setup=0 seconds=60 woo=1', 'nocache 1 setup=0 seconds=60 woo=1', 'nocache 100 setup=0 seconds=60 woo=1'])
         curls = self.read(self.calls + '.curl')
         self.assertIn('_activate?plugin=woocommerce/woocommerce.php', curls)
-        self.assertNotIn(TOKEN, curls)
+        self.assertNotIn(self.token, curls)
         rows = [json.loads(x) for x in self.out('errors.jsonl').splitlines()]
         self.assertEqual(len(rows), 6)
         for row in rows:
