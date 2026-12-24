@@ -2,6 +2,8 @@
 
 This page moved to [Known limitations](guide/limits.md).
 
+See [b-dosql rollback from 0.8.0](guide/limits.md#b-dosql-rollback-from-080-4356) before deploying an older release.
+
 ## Open from the sb1120 conformance runs (#759)
 
 The current text is [Open from the sb1120 conformance runs (#759)](guide/limits.md#open-from-the-sb1120-conformance-runs-759).

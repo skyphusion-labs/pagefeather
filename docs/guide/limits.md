@@ -29,6 +29,18 @@ PlanetScale speed: [results](../results.md), sections "#1706 load on PlanetScale
 - [#1714](https://github.com/skyphusion-labs/pagefeather/issues/1714): wordpress-seo activation fails.
 - [#1790](https://github.com/skyphusion-labs/pagefeather/issues/1790): complianz-gdpr, duplicator and google-listings-and-ads break a site.
 
+### b-dosql rollback from 0.8.0 (#4356)
+
+If a request left an UPDATE or DELETE in the new undo log, an older release
+such as 0.7.2 can fail every request during recovery. Look for
+`Wrong number of parameter bindings for SQL query.` Deploy 0.8.0 again to
+recover the site. Do not edit or delete `_wp_undo`. This can also occur
+while the same object moves between versions during a rollout.
+
+While a request frame or PHP transaction is open, an UPDATE or DELETE fails
+with `undo row too large: SQLITE_TOOBIG` if the stored values of one row
+total more than 1,950,000 bytes.
+
 ## What the rc1212 runs did not cover
 
 Dated 2026-12-14 (sprint rc1212, [#2232](https://github.com/skyphusion-labs/pagefeather/issues/2232)). A path with no row is not shown to work, and not shown to fail.
