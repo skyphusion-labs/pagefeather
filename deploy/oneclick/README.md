@@ -36,18 +36,20 @@ The site manager refuses everyone until Cloudflare checks your email when you si
 ## Make your first site
 
 1. Open **Site Health**. If **WordPress files are ready** says **To do**, select **Get WordPress files**.
-2. Open **Add New Site**. Type a site name. Select **This site is a store** if you want WooCommerce.
+2. Open **Add New Site**. Type a site name. For WooCommerce, select **This site is a store**. A store needs your own MySQL database, so do the steps in [A store](#a-store-the-hyperdrive-store-recommended) first.
 3. Select **Add New Site**. When it is done, copy the password. It is shown only once.
 4. Select **Log In**. This is your new site's own WordPress admin.
 
-## A busy store: the Hyperdrive store (optional)
+## A store: the Hyperdrive store (recommended)
 
-A standard store keeps everything in Cloudflare. It gets slow at checkout when more than 5 people check out at the same moment. For a store that busy, choose the **Hyperdrive store**. It keeps its data in your own MySQL 8 database, through Cloudflare Hyperdrive.
+For a store, choose the **Hyperdrive store**, whatever the number of shoppers. The site manager selects it for you. It keeps the store's data in your own MySQL 8 database, through Cloudflare Hyperdrive.
+
+You can still choose the **Standard store**, which uses the built-in database in Cloudflare. We do not recommend it for a store. If a checkout fails and the shopper tries again, the store can get a second order and a second payment. It can also lose a write when many people edit the store at the same time. Read the [limits](../../docs/guide/limits.md).
 
 1. Make a MySQL 8 database. PlanetScale is a supported option (one Cloudflare bill, but slower: about twice the queries a page, pagefeather#2083); use **one database for each store**. Make it in AWS `us-east-1` (the database region is `aws:us-east-1`, `PLACEMENT=aws:us-east-1`), and connect through the direct host `us-east.connect.psdb.cloud`, port 3306. There is no `sql_mode` to set and nothing to turn off: the site manager reads the provider you chose in **Databases** and sets the store's per-statement `sql_mode` (`ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION`) itself, and leaves the options-versions table off, because Vitess cannot make its triggers. You cannot type a `sql_mode`. The provider must match the server name: a PlanetScale database connects through a host that ends in `.connect.psdb.cloud`, and the manager refuses any other pairing. Another choice is Azure Database for MySQL (Flexible Server), with a separate database for each store (one server can hold many databases). On Azure, set the server parameter `sql_mode` to `ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION`, and keep SSL on.
 2. In Cloudflare, make a Hyperdrive configuration for the database, with caching off. Cloudflare keeps the database password. The site manager never asks for it and never sees it.
 3. Give the key the **Hyperdrive Read** permission: in Cloudflare, edit the key and add **Hyperdrive Read**. The key link in step 3 above does not add it for you. **Site Health** shows when the key can read Hyperdrive.
-4. In the site manager, open **Databases**. Paste the configuration's ID, and enter the **database region**: the cloud and the region where the database server runs, for example `aws:us-east-1` (PlanetScale in AWS US East) or `azure:westus2` (Azure West US 2). The store's code then runs next to its database (#1063). Measured on 2026-11-20 (#1054), a store whose code ran across the country from its database was 2 to 5 times slower. Then, in **Add New Site**, select **This site is a store**, then **Hyperdrive store**, then the database. A new store needs the region.
+4. In the site manager, open **Databases**. Paste the configuration's ID, and enter the **database region**: the cloud and the region where the database server runs, for example `aws:us-east-1` (PlanetScale in AWS US East) or `azure:westus2` (Azure West US 2). The store's code then runs next to its database (#1063). Measured on 2026-11-20 (#1054), a store whose code ran across the country from its database was 2 to 5 times slower. Then, in **Add New Site**, select **This site is a store** and the database. A new store needs the region.
 
 A database connected before the region existed shows **Set your database region for faster pages** in **Databases**. Its stores keep serving as they are. Set the region there, and every store on that database moves next to it with no re-install: the site manager changes the stores' placement in place. If one store cannot be moved, the answer names it; select **Set region** again.
 

@@ -964,7 +964,7 @@ export function packStoreDefault(state, env = {}) {
   if (v === 'on' || v === 'off') return { value: v, note: `PACK_STORE=${v} (from your environment)` };
   if (state === 'paid') return { value: undefined, note: 'PACK_STORE is unchanged (off) on Workers Paid; PACK_STORE=on turns the pack store on and bills its storage' };
   return { value: 'on', note: state === 'free'
-    ? 'PACK_STORE defaults on (the pack store lets WooCommerce activate under the Free fetch cap of 50; PACK_STORE=off turns it off)'
+    ? 'PACK_STORE defaults on (the pack store lets WooCommerce activate under the Free fetch cap of 50; this does not make Workers Free a place for a store, see docs/guide/limits.md; PACK_STORE=off turns it off)'
     : 'PACK_STORE defaults on because the plan could not be read (the Free side, which can bill a Paid account for the stored packs; PACK_STORE=off turns it off)' };
 }
 export function objectCacheDefaults(state, env = {}) {
