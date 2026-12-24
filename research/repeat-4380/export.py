@@ -42,10 +42,15 @@ def project(event):
     return out
 
 
+def masked(value):
+    """The marks that hold nothing of the value: the word REDACTED, or asterisks alone (read live on 2026-12-24)."""
+    return isinstance(value, str) and ('REDACTED' in value.upper() or bool(value) and not value.strip('*'))
+
+
 def unredacted(event):
     """True when a request header that holds a credential has a value other than a redaction mark."""
     headers = (((event.get('$workers') or {}).get('event') or {}).get('request') or {}).get('headers') or {}
-    return any(k.lower() in ('authorization', 'cookie') and 'REDACTED' not in str(v).upper() for k, v in headers.items())
+    return any(k.lower() in ('authorization', 'cookie') and not masked(v) for k, v in headers.items())
 
 
 def fetch(query, service, lo, hi):
@@ -99,9 +104,9 @@ def export(query, service, lo, hi, path, tokens):
         why = refuse(e, tokens)
         if why:
             raise SystemExit('nothing saved: ' + why)
-    unique = {}
-    for i, e in enumerate(events):
-        unique[e['$metadata'].get('id') or i] = e
+    # $metadata.id is not unique: records of different requests in the same millisecond can share it (read live on
+    # 2026-12-24). Only a record that is the same in every field is a repeat.
+    unique = {json.dumps(e, sort_keys=True): e for e in events}
     with open(path, 'x') as f:
         f.writelines(json.dumps(project(e)) + '\n' for e in unique.values())
     return dict(events=len(unique))

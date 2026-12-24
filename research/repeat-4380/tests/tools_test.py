@@ -182,6 +182,23 @@ class Export(unittest.TestCase):
                 self.assertNotIn(token, str(caught.exception), name)
                 self.assertFalse(os.path.exists(d + '/out'), name)
 
+    def test_a_mask_of_asterisks_is_a_redaction_and_nothing_else_is(self):
+        def event(value):
+            return {'$workers': {'event': {'request': {'headers': {'Authorization': value}}}}}
+        for value in ('********', 'REDACTED', '[redacted]'):
+            self.assertFalse(export.unredacted(event(value)), value)
+        for value in ('', None, 'Bearer ****', '****abcd', 'Bearer abc', ['********']):
+            self.assertTrue(export.unredacted(event(value)), value)
+
+    def test_records_that_share_an_id_are_all_kept(self):
+        def event(request):
+            return {'timestamp': 1, '$metadata': {'id': 'same', 'requestId': request}, '$workers': {}}
+        with tempfile.TemporaryDirectory() as d:
+            report = export.export(lambda body: [event('a'), event('b'), event('a')], 'site-a', 0, 9, d + '/out', ['f' * 64, 'e' * 64])
+            with open(d + '/out') as f:
+                kept = [json.loads(line)['$metadata']['requestId'] for line in f]
+        self.assertEqual((report, sorted(kept)), ({'events': 2}, ['a', 'b']))
+
     def test_a_full_page_is_split_and_never_cut(self):
         rows = [dict(timestamp=t, **{'$metadata': {'id': str(t)}, '$workers': {}}) for t in range(5000)]
 
