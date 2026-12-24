@@ -182,18 +182,36 @@ class Export(unittest.TestCase):
                 self.assertNotIn(token, str(caught.exception), name)
                 self.assertFalse(os.path.exists(d + '/out'), name)
 
+    def test_a_mask_of_asterisks_is_a_redaction_and_nothing_else_is(self):
+        def event(value):
+            return {'$workers': {'event': {'request': {'headers': {'Authorization': value}}}}}
+        for value in ('********', 'REDACTED', '[redacted]'):
+            self.assertFalse(export.unredacted(event(value)), value)
+        for value in ('', None, 'Bearer ****', '****abcd', 'Bearer abc', ['********']):
+            self.assertTrue(export.unredacted(event(value)), value)
+
+    def test_records_that_share_an_id_are_all_kept(self):
+        def event(request):
+            return {'timestamp': 1, '$metadata': {'id': 'same', 'requestId': request}, '$workers': {}}
+        with tempfile.TemporaryDirectory() as d:
+            report = export.export(lambda body: [event('a'), event('b'), event('a')], 'site-a', 0, 9, d + '/out', ['f' * 64, 'e' * 64])
+            with open(d + '/out') as f:
+                kept = [json.loads(line)['$metadata']['requestId'] for line in f]
+        self.assertEqual((report, sorted(kept)), ({'events': 2}, ['a', 'b']))
+
     def test_a_full_page_is_split_and_never_cut(self):
         rows = [dict(timestamp=t, **{'$metadata': {'id': str(t)}, '$workers': {}}) for t in range(5000)]
 
         def query(body):
             f = body['timeframe']
-            return [r for r in rows if f['from'] <= r['timestamp'] <= f['to']][:body['limit']]
+            self.assertLess(f['from'], f['to'])  # the live service answers 400 to an empty timeframe
+            return [r for r in rows if f['from'] < r['timestamp'] < f['to']][:body['limit']]  # both ends left out, as live
 
         with tempfile.TemporaryDirectory() as d:
             report = export.export(query, 'site-a', 0, 4999, os.path.join(d, 'out'), ['a' * 64, 'b' * 64])
         self.assertEqual(report['events'], 5000)
-        with self.assertRaises(RuntimeError):
-            export.fetch(lambda body: [{}] * body['limit'], 'site-a', 5, 6)
+        with self.assertRaisesRegex(RuntimeError, 'would cut rows'):
+            export.fetch(lambda body: [{}] * body['limit'], 'site-a', 5, 7)
 
 
 class Server(BaseHTTPRequestHandler):
@@ -389,6 +407,19 @@ class RunDirectory(unittest.TestCase):
             self.assertEqual(set(calls), {'GET'})
         finally:
             wfp.api, wfp.wr, wfp.ASSETS = real
+
+    def test_a_script_that_the_namespace_does_not_have_is_absent(self):
+        real = wfp.api
+        path = wfp.readback_paths(Render.a)[2]
+        ghost = b'{"result": {"dispatch_namespace": "ns", "created_on": "t", "modified_on": "t", "script": null}, "success": true}'
+        try:
+            for answer, want in (((200, ghost), None), ((404, b''), None), ((200, ghost.replace(b'null', b'{"id": "site-a"}')), 200),
+                                 ((200, b''), 200), ((200, b'null'), 200), ((200, b'{"result": null}'), 200), ((200, b'{"result": {"script": null}}'), 200),
+                                 ((403, b''), 403), ((500, ghost), 500)):
+                wfp.api = lambda method, p, body=None: answer
+                self.assertEqual(wfp.there(path), want, answer)
+        finally:
+            wfp.api = real
 
     def test_remove_deletes_only_what_the_deploy_recorded(self):
         real = wfp.api

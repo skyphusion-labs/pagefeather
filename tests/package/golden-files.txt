@@ -64,6 +64,7 @@ deploy/wasmer/cli.mjs
 deploy/wfp/dispatcher/worker.js
 deploy/wfp/outbound/worker.js
 management/actions.mjs
+management/add-routes.mjs
 management/auth.mjs
 management/authorize.mjs
 management/bundle/dist/bunny/service.mjs

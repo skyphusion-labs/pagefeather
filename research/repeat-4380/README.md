@@ -137,13 +137,17 @@ python3 -B join.py --client $D/forced.json --logs $D/site.jsonl --logs $D/dispat
 
 | Case | Fault | `outcome` | `waitedIn` |
 |---|---|---|---|
-| a | table lock 20 s, one read, client limit 10 s | `cancelled` | `query` |
-| b | 24 reads, limit 1 s, all left; three bursts | `cancelled` | `queue` for the waiters, `query` for the head |
-| c | lock released 1 s after a 10 s limit | `cancelled` | `query` |
+| a | table lock 20 s, one read, client limit 10 s | `finished-late` | `query` |
+| b | 24 reads, limit 1 s, all left; three bursts | `finished-late` | `queue` for the waiters, `query` for the head |
+| c | lock released 1 s after a 10 s limit | `finished-late` | `query` |
 
-In the default form the gate hides the disconnect from the runtime. The platform can still cancel a request whose
-client left. `waitedFrom`
-says whether an `abort` line decided (it arrived through the dispatcher) or the settle totals and lock wait.
+The table was the prediction. The live proof of the old build on 2026-12-24 differs: all 73 requests that the
+client left have the platform outcome `canceled`, an `abort` line and no `settle` line, so `outcome` is
+`cancelled`, not `finished-late`. The site script stopped; it did not run to its end. The PHP lock of a
+cancelled run was not released, so later requests on that isolate queued behind it, and case c was answered
+503 (`shed`, `stuck`) after 1 s. See #1359. In the default form the gate hides the disconnect from the runtime;
+the platform can still cancel a request whose client left. `waitedFrom` says whether an `abort` line decided (it
+arrived through the dispatcher) or the settle totals and lock wait.
 If no `abort` line arrives for any case, state that in the result.
 
 For case b, `caseB` in the summary gives each burst: how many of the 24 ran on each isolate, and how many
@@ -203,7 +207,9 @@ explain #4377. The observer and the log settings are on every arm, so they are a
 - Lock lines carry no client id. They are joined by the invocation id of the log export.
 - The files under `/_pf/*` go to the Worker first. No other static file is uploaded, so no WordPress page
   asset loads in a browser on this site.
-- The log event shape that `export.py` accepts is not yet seen on a real export.
+- `export.py` was corrected on its first real export: Cloudflare masks a credential header with asterisks, and
+  `$metadata.id` is not unique, so only records that are the same in every field are repeats. The log service
+  leaves out both ends of a timeframe, so the halves of a split query overlap by one millisecond.
 - The export filter assumes the service name of a user Worker is its script name. Check the first export.
 - Cache counts come from the runtime's `perf` line, not from an `x-load-cache` header.
 

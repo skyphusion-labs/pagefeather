@@ -84,6 +84,7 @@
     "deploy/provision/command-metadata.schema.json",
     "deploy/provision/discovery.mjs",
     "management/actions.mjs",
+    "management/add-routes.mjs",
     "management/auth.mjs",
     "management/authorize.mjs",
     "management/client-routes.mjs",

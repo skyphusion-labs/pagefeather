@@ -8,7 +8,7 @@ import { MAX_COMMAND_BYTES, readText } from './write-routes.mjs';
 const prefix = /^\/api\/v1\/tenants\/([a-zA-Z0-9_-]+)\/(capabilities|sites|preflights\/site-add)$/;
 const methods = { capabilities: 'GET', sites: 'GET', 'preflights/site-add': 'POST' };
 // One object with the one key "name". A second key, also a second "name", is refused.
-const oneName = /^\s*\{\s*"name"\s*:\s*"(?:[^"\\]|\\.)*"\s*\}\s*$/;
+export const oneName = /^\s*\{\s*"name"\s*:\s*"(?:[^"\\]|\\.)*"\s*\}\s*$/;
 
 // Give undefined for a path that is not one of these routes.
 export function clientRoute(request) {
@@ -30,12 +30,14 @@ const grantsOf = (grants, action) => {
 };
 
 // Only the actions that this token holds, each with what this service can do with it.
-function capabilities(grants, tenant, { auth, siteStatus, writeStore, preflight }) {
+function capabilities(grants, tenant, { auth, siteStatus, writeStore, preflight, siteAdd }) {
   const served = {
     [actions.siteRead]: [['sites.list', typeof auth?.sites === 'function'], ['site.status', Boolean(siteStatus), 'site']],
     [actions.preflight]: [['site.add.preflight', Boolean(preflight?.available(tenant)), 'tenant']],
     [actions.operationsRead]: [['operations.read', true, 'site']],
     [actions.testChange]: [['operations.test_change', Boolean(writeStore), 'site']],
+    [actions.siteAdd]: [['site.add', Boolean(siteAdd?.available(tenant)), 'tenant']],
+    [actions.siteAddApprove]: [['site.add.approve', Boolean(siteAdd?.available(tenant)), 'tenant']],
   };
   const list = [];
   for (const action of [...new Set(grants.map(grant => grant.action))].sort()) {
@@ -85,8 +87,10 @@ export async function clientReply(route, request, services) {
   if (typeof auth.sites !== 'function') return refuse(501, 'capability_unavailable');
   // The list comes from the records of the service. It starts no process.
   try {
-    const ids = await auth.sites(tenant);
-    return [200, { sites: ids.filter(id => held.tenantWide || held.sites.includes(id)).map(siteId => ({ siteId })) }];
+    const records = await auth.sites(tenant);
+    // A pending site is a name that an add holds. Its state word says so (#4375).
+    return [200, { sites: records.filter(({ id }) => held.tenantWide || held.sites.includes(id))
+      .map(({ id, state }) => ({ siteId: id, state })) }];
   } catch { return refuse(503, 'store_unavailable'); }
 }
 
@@ -108,7 +112,9 @@ export function clientPaths(preflight) {
       properties: { capability: text, action: text, tenantWide: { type: 'boolean' }, sites: { type: 'array', items: text },
         support: { enum: ['available', 'unavailable'] },
         reason: { enum: ['not_served', 'tenant_grant_needed', 'site_grant_needed'] } } } } })),
-    [base + 'sites']: get('listSites', object({ sites: { type: 'array', items: object({ siteId: text }) } })),
+    [base + 'sites']: get('listSites', object({ sites: { type: 'array', items: object({ siteId: text,
+      state: { enum: ['pending', 'active'],
+        description: 'pending: an add holds this name, and the site is not ready' } }) } })),
   };
   if (preflight) {
     paths[base + 'preflights/site-add'] = { post: { operationId: 'preflightSiteAdd', summary: preflight.summary,
