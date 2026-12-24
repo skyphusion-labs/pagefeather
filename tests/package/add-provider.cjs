@@ -3,9 +3,15 @@
 // PF_FIXTURE_STATE set. The preload keeps the provider state in that JSON file, so a second process sees what a
 // killed one made. PF_KILL_AT=<kill point> kills the process with SIGKILL at that request, after the provider applied
 // the write and before the reply. A point that ends in "-lost" kills before the provider applies it.
+// For the records of an add (pagefeather#4350): PF_FS_KILL="<step> <record file name>" kills at a file step (create,
+// partial, full, link, unlink). PF_LINK_ERROR="<code> <record>" fails the link of that record, PF_SYNC_ERROR="<code>
+// <open|sync> <record>" fails the folder sync after it, PF_UNLINK_ERROR="<file name>" fails that removal,
+// PF_WRITE_ERROR="<record>" fails its write with ENOSPC, and
+// PF_ORDER_LOG=<file> lists the links, the folder syncs and the write requests in order.
 'use strict';
 
 const fs = require('node:fs');
+const { basename } = require('node:path');
 
 const API = 'https://api.cloudflare.com/client/v4';
 const emptyState = () => ({ scripts: {}, reservations: {}, buckets: [], kvs: {}, assets: [], routes: [], installed: null, log: [] });
@@ -131,6 +137,59 @@ function createFetch(state) {
 
 module.exports = { createFetch, emptyState, stepOf, pointOf };
 
+const order = (line) => { if (process.env.PF_ORDER_LOG) fs.appendFileSync(process.env.PF_ORDER_LOG, `${line}\n`); };
+
+// The record of an add that a path is, or is the temporary file of.
+const recordOf = (p) => basename(String(p)).replace(/(\.\d+\.[0-9a-f]{12})?\.pagefeather-new$/, '');
+
+function fileSteps() {
+  const [step, record] = (process.env.PF_FS_KILL || '').split(' ');
+  const { openSync, writeSync, writeFileSync, fsyncSync, linkSync, unlinkSync, fstatSync } = fs;
+  const die = () => process.kill(process.pid, 'SIGKILL');
+  const made = new Set(), linked = new Set();
+  const [linkCode, linkRecord] = (process.env.PF_LINK_ERROR || '').split(' ');
+  const [syncCode, syncCall, syncRecord] = (process.env.PF_SYNC_ERROR || '').split(' ');
+  const fail = (code) => { throw Object.assign(new Error(code), { code }); };
+  let last; // the record of the last link: the folder sync that follows is for it
+  const folderSync = (call) => { if (syncCall === call && last === syncRecord) fail(syncCode); };
+  const hit = (at, fd) => at === step && made.has(fd);
+  const full = new Set(); // the files of the record that PF_WRITE_ERROR names
+  const write = (fd) => { if (full.has(fd)) fail('ENOSPC'); };
+  const half = (fd, text) => { writeSync(fd, String(text).slice(0, String(text).length >> 1)); die(); };
+  fs.openSync = (p, flags, ...rest) => {
+    if (flags === fs.constants.O_RDONLY && fs.existsSync(p) && fs.statSync(p).isDirectory()) folderSync('open');
+    const fd = openSync(p, flags, ...rest);
+    made.delete(fd);
+    full.delete(fd);
+    if (typeof flags === 'number' && flags & fs.constants.O_CREAT && recordOf(p) === process.env.PF_WRITE_ERROR) full.add(fd);
+    if (typeof flags === 'number' && flags & fs.constants.O_CREAT && recordOf(p) === record) made.add(fd);
+    if (hit('create', fd)) die();
+    return fd;
+  };
+  fs.writeSync = (fd, text, ...rest) => (hit('partial', fd) ? half(fd, text) : writeSync(fd, text, ...rest));
+  fs.writeFileSync = (fd, text, ...rest) => { write(fd); return hit('partial', fd) ? half(fd, text) : writeFileSync(fd, text, ...rest); };
+  fs.fsyncSync = (fd) => {
+    if (fstatSync(fd).isDirectory()) folderSync('sync');
+    fsyncSync(fd);
+    if (fstatSync(fd).isDirectory()) order('folder-synced');
+    if (hit('full', fd)) die();
+  };
+  fs.linkSync = (from, to) => {
+    if (basename(String(to)) === linkRecord) { last = linkRecord; fail(linkCode); }
+    linkSync(from, to);
+    last = basename(String(to));
+    linked.add(String(from));
+    order(`linked ${basename(String(to))}`);
+    if (step === 'link' && basename(String(to)) === record) die();
+  };
+  fs.unlinkSync = (p) => {
+    if (basename(String(p)) === process.env.PF_UNLINK_ERROR) fail('EPERM');
+    unlinkSync(p);
+    if (step === 'unlink' && linked.has(String(p)) && recordOf(p) === record) die();
+  };
+  require('node:module').syncBuiltinESMExports();
+}
+
 // The preload half.
 const file = process.env.PF_FIXTURE_STATE;
 if (file) {
@@ -138,12 +197,14 @@ if (file) {
   const save = (state) => fs.writeFileSync(file, JSON.stringify(state));
   const deny = () => { fs.appendFileSync(file + '.network', 'attempt\n'); throw new Error('Network is disabled in this test'); };
   require('node:net').Socket.prototype.connect = deny;
+  fileSteps();
   globalThis.fetch = async (url, init = {}) => {
     const state = load();
     const method = init.method || 'GET';
     const point = pointOf(method, String(url));
     // Each request that writes, for the test that asks for a kill case of each.
     if (process.env.PF_POINT_LOG && method !== 'GET') fs.appendFileSync(process.env.PF_POINT_LOG, `${point}\n`);
+    if (method !== 'GET') order(point);
     const kill = () => { process.kill(process.pid, 'SIGKILL'); return new Promise(() => {}); };
     if (process.env.PF_KILL_AT === `${point}-lost`) return kill();
     const response = await createFetch(state)(url, init);
