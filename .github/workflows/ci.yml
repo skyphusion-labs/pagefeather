@@ -508,6 +508,7 @@ jobs:
           bash deploy/tests/pdf-invoice-wiring-test.sh
           bash deploy/tests/frames-default-test.sh
           bash deploy/tests/a-render-test.sh
+          bash deploy/tests/mysql-stage-test.sh
           bash deploy/tests/pack-store-test.sh
           bash deploy/tests/page-cache-product-test.sh
           bash deploy/tests/observability-test.sh
@@ -688,6 +689,7 @@ jobs:
           npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
           node --test runtime/tests/pure.test.mjs
           node --test runtime/tests/entrypoints.test.mjs
+          node --test runtime/tests/cron-tick-places.test.mjs
           node --test runtime/tests/runtime-support.test.mjs
           node --test runtime/tests/lazy-fs.test.mjs
           node --test runtime/tests/packs.test.mjs
@@ -1302,7 +1304,11 @@ jobs:
       - name: Approach A error answers and their log lines carry the call id, x-pf-call (#1101)
         run: node --test runtime/tests/call-id-a.test.mjs
       - name: "Approach A's default lean bridge: connect retried once, connect and end bounded, a dead socket destroyed (#1101)"
-        run: node --import ./runtime/tests/fixtures/lean/register.mjs --test runtime/tests/mysql-lean-bridge.test.mjs
+        run: |
+          node --import ./runtime/tests/fixtures/lean/register.mjs --test runtime/tests/mysql-lean-bridge.test.mjs
+          node --test runtime/tests/mysql-entry.test.mjs
+          node --test runtime/tests/mysql-direct-connections.test.mjs
+          node runtime/tests/mysql-direct-mutations.mjs
       - name: The PHP lock never boots a second runtime beside a live one, and sheds past its bound (#296)
         run: node --test runtime/tests/php-lock.test.mjs
       - name: A versioned object cache key stays in the isolate L1 until memory evicts it (#1078)
@@ -1615,6 +1621,21 @@ jobs:
           node --test research/lat1221/direct.test.mjs
           python3 research/lat1221/render_test.py
           python3 research/lat1221/window_test.py
+          python3 -IB research/path-a/compare_test.py
+      - name: research/repeat-4380 harness (#4380)
+        # The observer on Node and workerd, the Python tools, and the entry bundled against both arms of the repeat.
+        run: |
+          set -euo pipefail
+          [ -x deploy/tools/node_modules/.bin/esbuild ] || (cd deploy/tools && npm ci --silent)
+          node --test research/repeat-4380/tests/observer.test.mjs research/repeat-4380/tests/gate.test.mjs research/repeat-4380/tests/workerd.test.mjs research/repeat-4380/tests/bundle.test.mjs
+          python3 -B research/repeat-4380/tests/tools_test.py
+          python3 -B research/repeat-4380/tests/ledger-controls.py
+          old=c2280e456bcb7ff006221cc9be126195d5f612db
+          git fetch --quiet --depth 1 origin "$old"
+          arm=$(mktemp -d)
+          git archive "$old" runtime deploy | tar -x -C "$arm"
+          mkdir -p "$arm/research" && cp -R research/repeat-4380 "$arm/research/"
+          ARM_ROOT="$arm" node --test research/repeat-4380/tests/bundle.test.mjs
       - name: research/bunny-edge tests (#1867)
         # Each test is named, not globbed: tests/ci/tests_wired.py counts a name, so a new test file turns it red until it is added here.
         # Node 26, set just above: the tests use Uint8Array.toHex, which Node 22 lacks (seen in the first run of this PR; the Bunny runtime is Deno, which has it). The part
@@ -1653,6 +1674,9 @@ jobs:
           python3 -I research/azion-edge/staging-lifecycle.test.py
           node --test research/azion-edge/probe.test.mjs
           python3 -I research/azion-edge/probe.test.py
+      - name: research/repeat-4380 client tests (#4380)
+        # Offline: fake Vultr and R2, and the job against a local server. Named here for tests/ci/tests_wired.py.
+        run: python3 -IB research/repeat-4380/client/test_client.py
   ci-rest-a6:
     # The cibox-run mutants (#2812): tests/ci/cibox_run_test.py, a CPU-bound pool of planted-defect runs, was 683 s on Azure runners inside ci-rest-a. Alone in its part it is the part, and ci-rest-a is back to about 6 min.
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
@@ -1845,6 +1869,8 @@ jobs:
         run: |
           # Wrangler is installed here, once. deploy/wr installs it on first use, and two scripts that do that at once would corrupt each other (#2634).
           [ -x deploy/tools/node_modules/.bin/wrangler ] || (cd deploy/tools && npm ci --silent)
+          # Exercise the SQLite limits with the workerd pinned by Wrangler (#4339).
+          node runtime/tests/undo-workerd-test.cjs
           # #2634: the scripts run in parallel (tests/ci/par_run.py), each in its own checkout and its own TMPDIR: one line per script,
           # every failure named, a failed script's log printed in full. The installed Wrangler is linked into each checkout.
           python3 -I tests/ci/par_run.py --private-tree --link deploy/tools/node_modules <<'LIST'
@@ -1989,6 +2015,7 @@ jobs:
           node deploy/provision/tests/descriptor-table-test.mjs
           node deploy/provision/tests/a-site-config-test.mjs
           node deploy/provision/tests/hyperdrive-gate-test.mjs
+          node deploy/provision/tests/mysql-transport-test.mjs
           node deploy/provision/tests/measurement-flags-test.mjs
           node deploy/provision/tests/demo-test.mjs
           node deploy/provision/tests/custom-hostname-test.mjs
@@ -2355,7 +2382,7 @@ jobs:
         # A new isolate is a new createUndoLog on the same database: lazy open, rollback by recovery, PHP
         # savepoints, commit points, the miss guard, deferred L2 work, row-id reuse, and frames off = #60.
         working-directory: runtime
-        run: node --test tests/undo-log.test.mjs
+        run: node --test tests/undo-log.test.mjs tests/undo-legacy.test.mjs
       - name: A failed frame close is rolled back by the next request in the same object (#3990)
         # Real node:sqlite: the close fails at the seam and at three writes inside it. The next request must read the value
         # before the failed write, and its own good close must not keep that write.
@@ -2378,6 +2405,8 @@ jobs:
           node tests/package/shell-test.mjs
           node tests/package/main-guard-test.mjs
           node tests/package/standalone-test.mjs
+          node tests/package/site-add-made-test.mjs
+          node --test tests/package/site-add-kill-test.mjs
           node tests/package/mutants-static-check.mjs
           node tests/package/mutants-static-check-test.mjs
           node --test tests/package/mutants-anchors-test.mjs
@@ -2446,7 +2475,14 @@ jobs:
           export PATH="$RUNNER_TEMP/pagefeather-deno:$PATH"
           node --test tests/management/survivors-test.mjs
           node tests/management/state-mutations.mjs --check
-          node tests/management/state-mutations.mjs
+          # Keep the state result until the route runner has printed its findings (#3951).
+          if
+            node tests/management/state-mutations.mjs
+          then
+            echo passed > "$RUNNER_TEMP/state-mutations.result"
+          else
+            echo failed > "$RUNNER_TEMP/state-mutations.result"
+          fi
       - name: Management write routes, named mutants (#3234)
         run: |
           set -euo pipefail
@@ -2456,6 +2492,7 @@ jobs:
           # The command table and the preflight (#3232).
           node tests/management/command-mutations.mjs --check
           node tests/management/command-mutations.mjs
+          grep -qx passed "$RUNNER_TEMP/state-mutations.result" || { echo "State mutations failed"; exit 1; }
       - name: Management passkeys, named mutants (#3865)
         run: |
           set -euo pipefail
@@ -2478,6 +2515,7 @@ jobs:
           node --test tests/integration/controller-portability-test.mjs
           node --test tests/integration/backup-portability-test.mjs
           deno test --no-remote --no-lock -A tests/integration/edge-portability_test.mjs
+          deno test --no-remote --no-lock -A tests/integration/preflight-client_test.mjs
           bash tests/integration/run-packed.sh tests/integration/packed-parity_test.mjs
   ci:
     # The required check. No `name:` and no matrix, so the context is exactly `ci`. `if: always()` so a failed, cancelled or

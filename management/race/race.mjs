@@ -131,7 +131,7 @@ export function judgeCopies(rounds, after) {
 export const controlVerdict = (claims, revoked) => claims.some(f => /: \d+ claims are stored$/.test(f)) &&
   revoked.some(f => f.includes('after the revocation')) ? 'red, as expected' : 'NOT RED';
 
-export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: show = () => {}, plainRead = target.kind === 'bunny', adapt = driver => driver, againWait = AGAIN_WAIT, pause = sleep } = {}) {
+export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: show = () => {}, plainRead = target.kind === 'bunny', adapt = driver => driver, clients = openPool, againWait = AGAIN_WAIT, pause = sleep } = {}) {
   const started = Date.now();
   const main = connect(target);
   // Only a test of this file passes adapt, to put a fault in the driver.
@@ -208,7 +208,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
     const packaged = purpose === 'challenge';
     const action = packaged ? actions.testChange : actions.write;
     const statements = [
-      'INSERT INTO sites VALUES ' + values(list.map(r => ['t', r.site])),
+      'INSERT INTO sites (tenant, id) VALUES ' + values(list.map(r => ['t', r.site])),
       'INSERT INTO tokens VALUES ' + values(list.map(r => [r.token.digest, 't', 'dev', hour, null])),
       'INSERT INTO grants VALUES ' + values(list.flatMap(r => [['t', 'dev', r.site, action], ['t', 'lead', r.site, actions.approve]])),
     ];
@@ -319,7 +319,7 @@ export async function runRace(target, { plan = PLAN, maxRows = MAX_ROWS, log: sh
     await direct(["INSERT INTO tenants VALUES ('t')", "INSERT INTO principals VALUES ('t', 'dev'), ('t', 'lead')",
       `INSERT INTO tokens VALUES ('${lead.digest}', 't', 'lead', ${HOUR}, NULL)`,
       `INSERT INTO writer_authority VALUES (1, '${identity.storeId}', 1, 'active')`]);
-    pool = await openPool(target, plan.clients);
+    pool = await clients(target, plan.clients);
     report.processes = new Set(pool.pids).size;
     // Open the connections before the first round.
     const [warm] = await seed(1, 'token');

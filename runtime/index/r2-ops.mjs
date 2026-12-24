@@ -1,6 +1,6 @@
 import { refuseOp, isDeployOwned, filterListing } from '../r2-owned-prefix.mjs';
 import { releaseReservedName, releaseReservedD1, tryReserveName, RESERVE_DDL, RESERVE_INSERT } from '../r2-reserve.mjs';
-import { sweepUploadOrphans, markNewKey } from '../upload-intent.mjs';
+import { sweepOnce, markNewKey } from '../upload-intent.mjs';
 import { verifyDownload, parseDownloadQuery } from '../pdf-invoice.mjs';
 import { tablePrefix, b64encode, b64decode, sqlChanges } from './pure.mjs';
 
@@ -228,6 +228,7 @@ async function uploadIntentMark(B, key, state) {
 // Throttle: OC_KV key pf:upload-sweep with expirationTtl 600. That is the KV approach A already binds
 // for the object-cache L2 (present or absent per site). With no OC_KV binding, uploadSweepAt is a
 // per-isolate timestamp of the same 10 minutes. The A_CRON tick calls runMediaSweep and does not take this throttle.
+// #4321: one sweep at a time in an isolate (sweepOnce), for both callers.
 export async function uploadSweepThrottled(env, state) {
 	// oneShot is the read that does not share the PHP connection (mysql-lean-bridge.js, the default approach A
 	// entry). The mysql2 entry does not register it, so the sweep does not run there.
@@ -245,12 +246,12 @@ export async function uploadSweepThrottled(env, state) {
 		// A broken throttle must not skip the sweep and must not fail the upload. Two isolates may both sweep.
 		console.log(JSON.stringify({ m: 'media-sweep-throttle', error: String((e && e.message) || e).slice(0, 160) }));
 	}
-	await runMediaSweep(env, state);
+	return runMediaSweep(env, state);
 }
 export async function runMediaSweep(env, state) {
 	if (!env || !env.MEDIA || !state.dbHandler || typeof state.dbHandler.oneShot !== 'function') return;
 	try {
-		await sweepUploadOrphans({
+		return await sweepOnce({
 			bucket: env.MEDIA,
 			query: (sql) => state.dbHandler.oneShot(env, sql),
 			prefix: tablePrefix(env),

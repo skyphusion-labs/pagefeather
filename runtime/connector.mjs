@@ -59,7 +59,7 @@ export function createConnector(factory, { attempts = 2, connectMs = CONNECT_MS,
 				return c;
 			} catch (e) {
 				last = e;
-				if (e && e.capFull) break;
+				if (e && (e.capFull || e.noRetry)) break;
 				if (e && CAP_ERRNOS.has(e.errno)) {
 					log({ '@event': 'connect-capped', m: 'connect-capped', errno: e.errno, attempt: i + 1 });
 					e.capFull = true;
@@ -94,6 +94,22 @@ export function createConnector(factory, { attempts = 2, connectMs = CONNECT_MS,
 		reset() {
 			conn = null;
 			connecting = null;
+		},
+		// #1359: the run that owns the connection was ended. Destroy it (one still connecting, when it lands) and forget it.
+		abandon() {
+			const c = conn;
+			const pending = connecting;
+			conn = null;
+			connecting = null;
+			const destroy = (x) => {
+				try {
+					if (x && typeof x.destroy === 'function') x.destroy();
+				} catch {
+					// already closed, or another context's socket
+				}
+			};
+			destroy(c);
+			if (pending) pending.then(destroy, () => {});
 		},
 		async end() {
 			const c = conn;

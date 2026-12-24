@@ -324,6 +324,19 @@ try {
   ok('Cloudflare list writes a local record and declares the effect',
     S.readRecord(listState, 'beta') && list.effect === 'local-write' && list.exposure === 'local');
 
+  // Only the real list rebuilds records. The preflight describes its effect (#4266).
+  for (const flags of [[], ['--json']]) {
+    const io = sink();
+    const savedFetch = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({ success: true, result: [] });
+    const rc = await C.siteMain(['list', '--edge', 'cloudflare', '--state', listState, '--preflight', ...flags],
+      { ...env, CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32) }, io).finally(() => { globalThis.fetch = savedFetch; });
+    const text = io.outL.join('');
+    ok('list preflight describes local writes ' + flags.join(' '), rc === 0 && (flags.length
+      ? JSON.parse(text).result.report.writes === list.effect
+      : text.includes('local records') && text.includes('no account writes')), text);
+  }
+
   // db and edge
   const onboardCalls = [];
   const onboard = async (argv) => { onboardCalls.push(argv); return 0; };

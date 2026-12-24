@@ -11,7 +11,8 @@
 // text query at a time (COM_QUERY), text result sets, and close. No prepared
 // statements, no pooling (Hyperdrive pools the real connections), no streaming.
 //
-// Connection is to the Hyperdrive binding's host/port, exactly as mysql2 was.
+// Hyperdrive uses the binding's host and port. Direct MySQL requires the
+// verified TLS upgrade in mysql-transport.mjs before any login bytes.
 // Hyperdrive runs adjacent to the Worker in Cloudflare's network, so the hop is
 // an internal trusted link; caching_sha2_password full auth sends the password
 // over that link the same way Hyperdrive's own documented drivers do.
@@ -106,7 +107,15 @@ function readLenencBytes(buf, pos) {
 	return [buf.subarray(p, p + len), p + len];
 }
 
+// Only the protocol parser can mark a server statement error. An exception
+// from a socket or another layer must not get this treatment.
+const statementErrors = new WeakSet();
+
 export class LeanMysql {
+	static isStatementError(e) {
+		return statementErrors.has(e);
+	}
+
 	constructor(socket) {
 		this.socket = socket;
 		this.writer = socket.writable.getWriter();
@@ -152,6 +161,9 @@ export class LeanMysql {
 	}
 
 	async writePacket(seq, payload, beforeWrite) {
+		if (this.direct && (this.closed || (this.ending && payload !== this.quitPacket) || (!this.verified && payload !== this.sslRequest))) {
+			throw new Error('MYSQL_DIRECT_UNVERIFIED');
+		}
 		const header = new Uint8Array(4);
 		const len = payload.length;
 		header[0] = len & 0xff;
@@ -164,10 +176,14 @@ export class LeanMysql {
 	}
 
 	async handshake(user, password, database, upgrade = null) {
-		const { payload } = await this.readPacket();
+		const { payload, seq: greetingSeq } = await this.readPacket();
 		let pos = 0;
 		const protocol = payload[pos++];
-		if (protocol === 0xff) throw mysqlErr(payload); // server rejected before handshake
+		if (this.direct) this.directPhase = 'greeting_invalid';
+		if (protocol === 0xff) {
+			if (this.direct && greetingSeq === 0 && payload.length >= 3) this.directPhase = 'greeting_refused';
+			throw mysqlErr(payload, false, this.direct);
+		}
 		// server version, NUL-terminated
 		if (protocol !== 10) throw new Error('mysql: unexpected greeting protocol');
 		pos = payload.indexOf(0, pos);
@@ -204,12 +220,21 @@ export class LeanMysql {
 		const salt = concat([salt1, salt2]);
 		this.serverCaps = caps;
 
+		let switched = false;
+		let more = false;
+		const allowed = name => name === 'mysql_native_password' || name === 'caching_sha2_password';
+		if (this.direct && !(caps & CLIENT_SSL)) this.directPhase = 'no_tls_offered';
+		if (this.direct && (!upgrade || !(caps & CLIENT_PLUGIN_AUTH) || !allowed(pluginName) || salt.length !== 20)) {
+			if ((caps & CLIENT_SSL) && (!(caps & CLIENT_PLUGIN_AUTH) || !allowed(pluginName))) this.directPhase = 'plugin_refused';
+			throw new Error('MYSQL_DIRECT_AUTH');
+		}
 		let authResp;
 		if (pluginName === 'caching_sha2_password') authResp = await scrambleCachingSha2(password, salt);
 		else authResp = await scrambleNative(password, salt);
 
 		if (upgrade) {
 			if (!(caps & CLIENT_SSL)) throw new Error('mysql: server did not offer TLS');
+			if (this.direct) this.directPhase = 'tls_refused';
 			if (this.inbuf.length) throw new Error('mysql: unexpected data before TLS upgrade');
 		}
 		await this.sendHandshakeResponse(user, database, authResp, pluginName, upgrade);
@@ -222,12 +247,23 @@ export class LeanMysql {
 			const p = resp.payload;
 			const tag = p[0];
 			if (tag === 0x00) return; // OK, authenticated
-			if (tag === 0xff) throw mysqlErr(p);
+			if (tag === 0xff) {
+				if (this.direct && p.length >= (p[3] === 0x23 ? 9 : 3) && (p[1] || p[2])) this.directPhase = 'auth_refused';
+				throw mysqlErr(p, false, this.direct);
+			}
 			if (tag === 0xfe) {
 				// AuthSwitchRequest: plugin name NUL-terminated, then new salt.
 				const e = p.indexOf(0, 1);
 				if (e < 0) throw new Error('mysql: invalid auth switch packet');
 				const newPlugin = td.decode(p.subarray(1, e));
+				if (this.direct) {
+					if (switched || more || !allowed(newPlugin)) {
+						this.directPhase = 'plugin_refused';
+						throw new Error('MYSQL_DIRECT_AUTH');
+					}
+					switched = true;
+					pluginName = newPlugin;
+				}
 				const newSalt0 = p.subarray(e + 1);
 				const newSalt = newSalt0.length && newSalt0[newSalt0.length - 1] === 0x00 ? newSalt0.subarray(0, newSalt0.length - 1) : newSalt0;
 				let r2;
@@ -241,6 +277,8 @@ export class LeanMysql {
 			}
 			if (tag === 0x01) {
 				// AuthMoreData for caching_sha2_password.
+				if (this.direct && (more || pluginName !== 'caching_sha2_password' || p.length !== 2)) throw new Error('MYSQL_DIRECT_AUTH');
+				more = true;
 				const status = p[1];
 				if (status === 0x03) {
 					// fast auth success; an OK packet follows.
@@ -288,10 +326,13 @@ export class LeanMysql {
 		parts.push(te.encode(pluginName), new Uint8Array([0]));
 		if (upgrade) {
 			// Send the fixed SSLRequest header over TCP. Credentials follow only after verified TLS.
+			this.sslRequest = head;
 			await this.writePacket(1, head);
+			this.sslRequest = null;
 			await upgrade();
 		}
 		await this.writePacket(upgrade ? 2 : 1, concat(parts));
+		if (this.direct) this.loginSent = true;
 	}
 
 	// Run one text query. Returns either
@@ -304,7 +345,7 @@ export class LeanMysql {
 		await this.writePacket(0, concat([new Uint8Array([0x03]), te.encode(sql)]), () => { this.querySent = true; });
 		const first = (await this.readPacket()).payload;
 		const tag = first[0];
-		if (tag === 0xff) throw mysqlErr(first);
+		if (tag === 0xff) throw mysqlErr(first, this.direct);
 		if (tag === 0x00 || tag === 0xfe) return this.parseOk(first); // OK (0xfe only as short OK, but a column count of 0xfe is impossible here)
 		if (tag === 0xfb) throw new Error('mysql: LOCAL INFILE is not supported');
 
@@ -321,7 +362,7 @@ export class LeanMysql {
 		while (true) {
 			const p = (await this.readPacket()).payload;
 			if (p[0] === 0xfe && p.length < 9) break; // EOF: end of rows
-			if (p[0] === 0xff) throw mysqlErr(p);
+			if (p[0] === 0xff) throw mysqlErr(p, this.direct);
 			const row = new Array(colCount);
 			let pos = 0;
 			for (let i = 0; i < colCount; i++) {
@@ -357,12 +398,16 @@ export class LeanMysql {
 	}
 
 	async end() {
+		if (this.closed || this.ending) return;
+		// Let only COM_QUIT through while ending. A stalled write must
+		// still allow the bounded connector to call destroy().
+		this.ending = true;
+		this.quitPacket = new Uint8Array([0x01]);
+		try {
+			await this.writePacket(0, this.quitPacket);
+		} catch {}
 		if (this.closed) return;
 		this.closed = true;
-		try {
-			// COM_QUIT = 0x01
-			await this.writePacket(0, new Uint8Array([0x01]));
-		} catch {}
 		try {
 			this.writer.releaseLock();
 		} catch {}
@@ -394,11 +439,22 @@ function skipLenenc(buf, pos) {
 	return len === null ? p : p + len;
 }
 
-function mysqlErr(payload) {
+function mysqlErr(payload, directQuery = false, directLogin = false) {
 	// ERR packet: 0xff, errno(2), optional '#'+sqlstate(5), message.
 	const errno = payload[1] | (payload[2] << 8);
 	let pos = 3;
 	if (payload[pos] === 0x23) pos += 6; // '#' + 5-char sqlstate
+	// Only a complete ERR in a COM_QUERY reply qualifies. Never classify
+	// socket exceptions or login failures by their message or errno alone.
+	if (directQuery) {
+		const e = new Error('MYSQL_QUERY_ERROR');
+		e.errno = errno;
+		// SQLSTATE class 08 means a connection exception.
+		const connection = payload[3] === 0x23 && payload[4] === 0x30 && payload[5] === 0x38;
+		if (errno > 0 && payload.length >= pos && !connection) statementErrors.add(e);
+		return e;
+	}
+	if (directLogin) return Object.assign(new Error('MYSQL_DIRECT_REJECTED'), { errno });
 	const message = td.decode(payload.subarray(pos));
 	const e = new Error(message || ('mysql errno ' + errno));
 	e.errno = errno;

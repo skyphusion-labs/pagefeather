@@ -1,8 +1,8 @@
 # Install the hosted management service
 
-Status: the end-to-end test (#3927) passed on Cloudflare, Bunny and local SQLite at
-`468b28b2`. It ran `install`, the operator commands, `move-store` and `remove`. It did
-not run `upgrade`. See the [run record](../docs/results/runs/3927-management-service.md) and [Limits](#limits).
+Status: the end-to-end test passed on Cloudflare, Bunny and local SQLite at `dc38415a`
+(#3866). It ran `install`, `upgrade`, the operator commands, `move-store` and `remove`. See
+the [run record](../docs/results/runs/4223-management-api-reads-preflight.md) and [Limits](#limits).
 
 ```
 pagefeather manage install|status|upgrade|remove --provider cloudflare|bunny
@@ -287,13 +287,14 @@ again to end it. While another command holds the record, a command does not open
 | --- | --- |
 | `tenant add`, `principal add`, `site add` | Add a tenant, a person or a site. A tenant or site id has 1 to 256 of `A-Z a-z 0-9 _ -`, so that it fits in a link. |
 | `tenant list` | Show each tenant with its counts. `status` shows the same lines. |
-| `site list` | Show the sites of a tenant. An empty list does not prove that there are none. |
+| `site list` | Show the sites of a tenant, with the state of a site that is not active. An empty list does not prove that there are none. |
+| `add inspect`, `add finish`, `add settle`, `add remove`, `add hand-over` | Local only. End a site add that did not complete, and take its secrets. See [site add](README.md#operator-commands-of-an-add). |
 | `enroll` | Enroll a site with its exact `https` admin origin. It is refused while the site is suspended. |
 | `policy` | Show or set `--self-confirm yes\|no`. |
 | `suspend` | Stop the site. A queued change cannot start. |
 | `resume` | Start a suspended site again, with the same admin origin. It has its own audit row. |
 | `list` | Show the enrollment, policy, grants, passkeys and tokens of a site. |
-| `grant add`, `grant remove` | Give or take one action for one person on one site. With `--tenant-only` and no `--site`, the grant is for the tenant and not for a site. It takes `sites.preflight` or `sites.read` only, for the routes of a tenant. It never authorizes a site. The preflight of a new site and the site list are such routes, on a host that runs them. |
+| `grant add`, `grant remove` | Give or take one action for one person on one site. With `--tenant-only` and no `--site`, the grant is for the tenant and not for a site. It takes `sites.preflight`, `sites.read`, `sites.add` or `sites.add.approve` only, for the routes of a tenant. It never authorizes a site. The preflight of a new site, the site list and site add are such routes, on a host that runs them. `sites.add` and `sites.add.approve` are given only in this way: `grant add` with `--site` refuses them, and `grant remove` with `--site` still removes an old row. |
 | `rotate` | Make a token. With `--token-id`, revoke that one after the new one is stored. |
 | `revoke` | Revoke a token by its id. The id is not the secret. |
 | `passkey link` | Print a one-time registration link (10 minutes). |
@@ -404,16 +405,18 @@ region, the command shows the refusal text of the provider and nothing is made.
 
 ## Limits
 
-- The end-to-end test on real accounts ([run record](../docs/results/runs/3927-management-service.md)) is the only live test of the
-  `manage` commands. It did not run `upgrade`. On 2026-12-22 UTC a probe also ran the provider
+- The end-to-end test on real accounts is the only live test of the `manage` commands (run records:
+  [2026-12-22](../docs/results/runs/3927-management-service.md) and
+  [2026-12-23](../docs/results/runs/4223-management-api-reads-preflight.md)). Only the second one ran
+  `upgrade`, in one run on each host. On 2026-12-22 UTC a probe also ran the provider
   client code on throwaway resources (#3870). Cloudflare: the database, the store queries, the
   Worker upload, read back and delete passed. Bunny: the database, the script, its variables and
   secrets, code upload, publish, read back and delete passed.
-- A second test checked the Bunny revoke call. The `remove` and rotation steps around it did not
-  run on a real account.
+- A second test (#3870) checked the Bunny revoke call alone. The end-to-end test runs it inside
+  `remove`, `move-store` and, since 2026-12-23, `upgrade --rotate-store-credential`.
 - Not checked live: adding a host name and its certificate, the provider lists, and each part that
   no test called.
-- `move-store` ran live in the end-to-end run only ([run record](../docs/results/runs/3927-management-service.md)).
+- `move-store` ran live in the end-to-end runs only (the two run records above).
   The failure cases were tested with simulated providers only.
 - No command turns on a passkey that an operator revoked. `passkey enable` is for a move only.
 - The command does not turn off the `b-cdn.net` name of a Bunny pull zone. The service

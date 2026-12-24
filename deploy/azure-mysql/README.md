@@ -31,10 +31,96 @@ The server has a public endpoint, with TLS required, a generated admin password 
 - **Default firewall:** only Cloudflare's published IPv4 ranges, read from the `cloudflare_ip_ranges` data source on each plan (never a hand list). Hyperdrive connects from those ranges. This is noise control, not authentication: every Cloudflare customer sends from the same ranges, so a stolen password works from a free Cloudflare account. It stops internet scanners, a connection flood, and a stolen password used from a host outside Cloudflare.
 - **Bunny sites:** Use the published feed workflow below. Existing plans can still set `bunny_ipv4_addresses` to individual addresses from the feed.
 - Set `additional_firewall_ipv4` to keep individual addresses assigned to your own stable egress. The module creates one rule per address with matching start and end values. Supply the complete list of extra addresses you want to keep.
-- **Switch:** `firewall_open_all = true` makes one rule for `0.0.0.0` to `255.255.255.255` instead. Use it only if Hyperdrive fails under the allowlist on the test environment, and record the result. #2084 said Hyperdrive has no fixed IP range; the Hyperdrive docs say it connects from the published ranges. That is to be proven on the test environment (Hyperdrive connects, a laptop is refused). It is not measured yet.
+- **Direct Worker connections (#3748).** Keep the standard Cloudflare rules and add the published Worker TCP ranges as described below. The direct plan rejects `firewall_open_all`.
 - **Never** the Azure rule `0.0.0.0` to `0.0.0.0` ("allow Azure services"): Microsoft states it admits other customers' subscriptions.
-- **Rule limit:** Azure allows at most **500** IP firewall rules per flexible server, and rules are IPv4 only (Microsoft Learn, "Public Network Access Overview", read 2026-12-12). The list is 15 rules today. A plan fails above `firewall_rule_limit` (default 480), so 20 rules stay free for the temporary operator and box rules. If Cloudflare ever publishes more than 480 ranges, the plan fails: that is the signal to decide, not to raise the limit blind.
+- **Rule limit:** Azure allows at most **500** IP firewall rules per flexible server, and rules are IPv4 only (Microsoft Learn, "Public Network Access Overview", read 2026-12-12). The limit counts the combined plan, including temporary operator addresses. A plan fails above `firewall_rule_limit` (default 480), so 20 rules stay free for the temporary operator and box rules. If Cloudflare ever publishes more than 480 ranges, the plan fails: that is the signal to decide, not to raise the limit blind.
 - Rule changes can take up to 5 minutes to take effect (same page).
+
+### Connections of a direct site
+
+Direct MySQL has no pool. Each connection below is a TCP connect, a TLS
+handshake and a login on your server.
+
+| What connects | Where | Logins | Open at the same time |
+|---|---|---|---|
+| A PHP run that reads or writes the database | Worker | 1 | 1 |
+| The upload sweep at the start of a media upload, at most about once in 10 minutes | Worker | 1 for each old upload marker, up to 200, one after the other | 1 |
+| A PHP run in the cron object, such as a cron leg | cron object | 1 | 1 |
+| The upload sweep of the cron tick | cron object | 1 for each old upload marker, up to 200, one after the other | 1 |
+| The idle check of the cron tick | cron object | 2 | 1 |
+| The idle check before a cron leg | cron object | 2 | 1 |
+| A PHP run in an overflow pool object, only with `PHP_OVERFLOW=1` or `always` | pool object | 1 | 1 for each pool object |
+
+So a site has at most 6 connections at the same time from one Worker isolate
+and its cron object together: 2 for each Worker isolate, and 4 once for the site
+when the cron object is on. 6 is an upper limit from the code. The alarm makes
+its idle check before its cron leg, and no call from the Worker runs PHP in the
+cron object, so in normal serving it is at most 5.
+
+The overflow pool is off by default. With it on, add 1 for each pool object, up
+to `PHP_OVERFLOW_POOL` (default 32). This number is from the code. The pool has
+not been run on a direct site.
+
+One upload sweep runs at a time in an isolate, and one idle check of the tick
+at a time. A sweep reads no more markers after 10 minutes; the next sweep takes
+the rest. A sweep that never ends gives up its place after 21 minutes.
+
+Not counted: a run that the site ended and that is still closing, and a connect
+that passed its time limit and lands later (it is closed where it lands). The
+number is from the code; a live direct site has not been measured.
+
+Isolates cannot count each other, so only the database limits a whole site. Set
+`MAX_USER_CONNECTIONS` for the site user. At that limit (MySQL errors 1040,
+1203 and 1226) the Worker does not try again, and a page request gets a fixed
+503 answer.
+
+**What a direct site does not have.** It has no page versions:
+`PAGE_CACHE_VERSIONS` is off, and the render refuses any other value. Page
+versions make a new page visible at the next request after a change. Without
+them a cached guest page can show old stock or an old price until a purge or
+the end of its cache time. This is also the default on a site with Hyperdrive.
+
+### Plan the Cloudflare Worker TCP allowlist
+
+Direct MySQL on Azure is experimental. Test results apply only to the builds
+and connection paths named in the run record. Other Cloudflare customers can use
+the same egress addresses. The generator widens each feed entry narrower
+than a /24 to its entire /24. This admits addresses absent from the feed,
+including some in blocks announced by other networks. Require verified TLS
+and a unique site password to control database access.
+
+In the site's saved variable file set `firewall_cloudflare_direct = true`,
+keep `firewall_cloudflare = true` and leave `firewall_open_all = false`.
+Use absolute paths for `site_tfvars` and the private `scratch` directory.
+From the repository root, with the intended server's backend initialized,
+refresh the feed before every plan. The site CLI does not write firewall rules.
+
+```sh
+python3 -I deploy/lib/edge_egress.py cloudflare-direct --format azure-mysql-tfvars --output "$scratch/cloudflare-direct.tfvars.json" &&
+  terraform -chdir=deploy/azure-mysql plan -var-file="$site_tfvars" -var-file="$scratch/cloudflare-direct.tfvars.json"
+```
+
+The generator uses [Cloudflare's local ranges](https://api.cloudflare.com/local-ip-ranges.csv)
+in addition to the [standard Cloudflare ranges](https://www.cloudflare.com/ips/).
+It covers the additional IPv4 addresses with /24 blocks and combines adjacent
+blocks when a CIDR covers exactly that set. The module requires a nonempty
+feed with prefixes from /17 to /24 and at most 262,144 additional addresses.
+It counts each CIDR as one Azure rule. Supply both variable files for each
+plan, apply and destroy. Keep the generated file until you verify teardown.
+A saved plan already contains both inputs.
+
+Rules use the CIDR as their key. A changed block removes one rule and adds
+another in the same apply. Terraform can do either first. A running site gets
+no notice of a feed change and may lose connectivity. Review additions and
+removals before applying a change. If a
+staged connection is refused, refresh the feed and review the new plan before
+trying again. Never build a rule from a single observed Worker address.
+
+The #3748 trial uses `pfs4direct1223.tfvars` with its own state key
+`azure-mysql/pfs4direct1223.tfstate`. Keep it separate from the Hyperdrive
+comparison. Use generated data and remove temporary operator addresses before
+checking repeated Worker connections and a refusal from outside the allowed
+ranges. Destroy the disposable resources and verify their absence.
 
 ### Plan a Bunny allowlist from the provider feed
 
@@ -299,7 +385,16 @@ With `resource_group_name` and `server_name` unset (the `test` and `prod` files)
 
 ## Destroy
 
-Teardown is one command:
+Check the state key and server first. For direct MySQL, use the saved
+feed file from the last apply. Do not refresh it for teardown. Generate a
+new file only if you lost the saved one. Pass both files from the repository
+root.
+
+```sh
+terraform -chdir=deploy/azure-mysql destroy -var-file="$site_tfvars" -var-file="$scratch/cloudflare-direct.tfvars.json"
+```
+
+For other servers, run this from the module directory.
 
 ```sh
 terraform destroy -var-file=<your>.tfvars   # with the state key of that server; needs TF_VAR_admin_password set (any valid value)

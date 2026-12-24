@@ -11,6 +11,7 @@
 // part that fails after the drops leaves the same partial database. Only a load with no DROP is allowed: it can add
 // rows and tables but cannot remove a table, so a failed part leaves the old tables as they were (rows already
 // inserted by earlier parts stay).
+import { runBound } from './db-lifecycle.mjs';
 import { tokensEqual } from './token-equal.mjs';
 
 const REFUSAL = 'bulk MySQL import through /_sqlimport is unavailable on this approach A deployment; use a MySQL client connected directly to the provider database. See deploy/import/README.md#approach-a-on-wfp';
@@ -20,7 +21,7 @@ export function sqlImportRefusal(env, url, method = 'GET') {
 	// the old guard's one exception, a GET with grants=1 (a read-only privilege check, #1710), so nothing changes there.
 	const legacy = env.PHP_IN_DO === 'on' && env.DB_IN_DO !== 'on' && !(method === 'GET' && url.searchParams.get('grants') === '1');
 	// The real shape: a Hyperdrive binding. replace=1 is refused here; a DROP in the body is refused in serveSqlImport.
-	const replace = Boolean(env.HYPERDRIVE) && url.searchParams.get('replace') === '1';
+	const replace = (Boolean(env.HYPERDRIVE) || env.MYSQL_TRANSPORT === 'direct') && url.searchParams.get('replace') === '1';
 	if (!legacy && !replace) return null;
 	return new Response(REFUSAL, { status: 409, headers: { 'cache-control': 'no-store' } });
 }
@@ -46,8 +47,10 @@ export async function serveSqlImport(req, env, url, db, lock, sqlImport) {
 	const refused = sqlImportRefusal(env, url, req.method);
 	if (refused) return refused;
 	// Approach A (Hyperdrive) only; the body is read from a clone so sqlImport still reads it, and before the lock.
-	if (env.HYPERDRIVE && req.method === 'POST' && bodyHasDrop(await req.clone().text())) {
+	if ((env.HYPERDRIVE || env.MYSQL_TRANSPORT === 'direct') && req.method === 'POST' && bodyHasDrop(await req.clone().text())) {
 		return new Response(REFUSAL, { status: 409, headers: { 'cache-control': 'no-store' } });
 	}
-	return lock(() => sqlImport(req, env, url, db));
+	// #1359: an ended import sends nothing more; a caller that left while this waited gets PHP_SHED (a symbol), not a Response.
+	const out = await lock(() => sqlImport(req, env, url, runBound(db)));
+	return typeof out === 'symbol' ? new Response('busy', { status: 503, headers: { 'cache-control': 'no-store' } }) : out;
 }

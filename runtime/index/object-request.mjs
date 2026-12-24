@@ -2,6 +2,8 @@
 import { runSiteWpCli } from './runtime-life.mjs';
 import { sqlImportRefusal } from '../sqlimport-route.mjs';
 import { MAX_BODY_BYTES, MAX_UPLOAD_BYTES, runMediaSweep } from './r2-ops.mjs';
+import { onePlace } from '../upload-intent.mjs';
+import { CONNECT_MS, END_MS, queryTimeoutMs } from '../connector.mjs';
 import { IDLE_KEY } from '../cron-idle.mjs';
 import { tickAlarmPlan, rearm, pullIn, ALARM_FATAL_KEY, snapshotRearm, setAlarmRecorded, ALARM_SET_KEY, emailAlarmAt, EMAIL_DUE_KEY } from '../alarm-arm.mjs';
 import { objectShedPlan, startByResponse, recheckStartBy, disconnectSignal, tickFetch, START_BY_HEADER, CALL_HEADER } from '../start-by.mjs';
@@ -34,6 +36,11 @@ import { templateQueuePriority, templateLookupYield } from '../template-boot.mjs
 import { objectBusy } from '../overflow.mjs';
 import { selfFetchSameIsolate, SELF_SAME_ISOLATE_HEADER } from '../self-fetch.mjs';
 import { probeArm, traceColo, PROBE_TRACED_HEADER } from '../placement-probe.mjs';
+
+// #4321: one idle check of the tick at a time. The place is held for that check only: two reads, each with its connects
+// (the connector tries twice), its query limit and its end. A check that was lost frees it after that long.
+const checkPlace = onePlace(0);
+const checkHoldMs = (env) => 2 * (2 * CONNECT_MS + queryTimeoutMs(env) + END_MS);
 
 export async function fetchRuntimeObject(workerState, raw) {
 	const {
@@ -148,8 +155,19 @@ export async function fetchRuntimeObject(workerState, raw) {
 		const tickIv = Number(env.CRON_INTERVAL_MS || 60000);
 		const tickAlarm = await this.ctx.storage.getAlarm();
 		const idleStreak = Number(((await this.ctx.storage.get(IDLE_KEY)) || {}).n) || 0;
-		const due = idleStreak > 0 && tickAlarm !== null && tickAlarm !== undefined && Number(tickAlarm) > tickNow + tickIv ? await this.cronIdle(tickNow).catch(() => null) : null;
-		const plan = tickAlarmPlan({ alarmAt: tickAlarm, now: tickNow, intervalMs: tickIv, idleStreak, due });
+		const wanted = idleStreak > 0 && tickAlarm !== null && tickAlarm !== undefined && Number(tickAlarm) > tickNow + tickIv;
+		const mine = wanted ? checkPlace.claim(checkHoldMs(env)) : null;
+		let due = null;
+		if (mine !== null) {
+			try {
+				due = await this.cronIdle(tickNow).catch(() => null);
+			} finally {
+				checkPlace.release(mine);
+			}
+		}
+		// Another tick is making the same check now. That is not the unreadable state, so the alarm stays.
+		const busy = wanted && mine === null;
+		const plan = busy ? { action: 'keep' } : tickAlarmPlan({ alarmAt: tickAlarm, now: tickNow, intervalMs: tickIv, idleStreak, due });
 		let pulled = { pulled: false };
 		if (plan.action === 'pull') pulled = await pullIn(this.ctx.storage, tickNow, tickIv, 'a-cron-tick');
 		else if (plan.action === 'earlier') {
@@ -160,7 +178,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 		else if (due) console.log(JSON.stringify({ m: 'alarm', heldBy: 'a-cron-tick', idle: true, streak: idleStreak, inMs: Number(tickAlarm) - tickNow }));
 		// #1039: the A_CRON tick sweeps stale media markers. Bounded. A failure does not fail the tick.
 		await runMediaSweep(env, r2State);
-		return Response.json({ ok: true, tick: 'cron', alarm: watch.state, at: watch.at, ...(pulled.pulled ? { pulled: true } : {}) }, { headers: { 'cache-control': 'no-store' } });
+		return Response.json({ ok: true, tick: 'cron', alarm: watch.state, at: watch.at, ...(pulled.pulled ? { pulled: true } : {}), ...(busy ? { busy: true } : {}) }, { headers: { 'cache-control': 'no-store' } });
 	}
 	const origin = raw.headers.get(ORIGIN_HEADER);
 	// Without it, the object does not guess an origin: a wrong one redirects every page.

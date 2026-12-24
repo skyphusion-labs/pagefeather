@@ -251,6 +251,8 @@ for (const script of ['state', 'route', 'command', 'passkey', 'page'].map(name =
       cpSync(here, scripts, { recursive: true });
       // The command list also reads files in deploy.
       for (const folder of ['management', 'deploy']) symlinkSync(join(here, '../..', folder), join(scratch, folder));
+      // And the stand-in files of the site add client.
+      symlinkSync(join(here, '../integration'), join(scratch, 'tests/integration'));
       const text = readFileSync(join(here, script), 'utf8');
       const check = source => {
         writeFileSync(join(scripts, script), source);
@@ -303,4 +305,37 @@ not ok 2 - ${move}
     assert.doesNotMatch(error.message, /person|tenants/);
     return true;
   });
+});
+
+test('state mutants: refuse an empty list before checking anchors', () => {
+  const script = 'state-mutations.mjs';
+  const source = readFileSync(join(here, script), 'utf8');
+  const lists = [...source.matchAll(/^const (\w+Mutants) = \[$/gm)].map(m => m[1]);
+  assert.ok(lists.includes('storeMutants'));
+  const fixture = lists.map(name => 'const ' + name + ' = ' + (name === 'storeMutants' ? '[]' : '[["' + name + '"]]') + ';').join('\n');
+  const result = run(script, '// Check the complete lists', fixture, {}, ['--check']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Empty mutation list: storeMutants/);
+});
+
+test('CI runs route mutants after a state survivor and fails the job', () => {
+  const ci = readFileSync(join(here, '../../.github/workflows/ci.yml'), 'utf8');
+  const scratch = mkdtempSync(join(tmpdir(), 'pf-steps-'));
+  try {
+    const survivor = state([['S2', 'store.mjs', ...change('b'), 'blind']], [move]);
+    assert.match(survivor.stderr, /Survivors: 1/);
+    const step = (name, status) => {
+      const block = ci.split('      - name: ' + name)[1].split('\n      - ')[0].split('run: |\n')[1];
+      // Pass the seeded runner status into the actual step shell. Record each invocation.
+      const stub = 'node() { echo "$*"; if [ "$1" = tests/management/state-mutations.mjs ] && [ "$#" = 1 ]; then return ' + status + '; fi; }\n';
+      return spawnSync('bash', ['-e', '-c', stub + block], { encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: scratch } });
+    };
+    for (const status of [0, survivor.status]) {
+      const first = step('Controller state transfer guards', status);
+      assert.equal(first.status, 0, first.stderr);
+      const second = step('Management write routes', status);
+      assert.match(second.stdout, /^tests\/management\/route-mutations\.mjs$/m);
+      assert.equal(second.status, status);
+    }
+  } finally { rmSync(scratch, { recursive: true }); }
 });

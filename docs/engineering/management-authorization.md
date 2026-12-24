@@ -16,13 +16,15 @@ action. Missing grants deny access.
 
 schema.sql creates the action vocabulary and its insert and update triggers.
 To change an existing store, use the
-[migration](management-state.md#schema-version-2). It keeps the grant rows. Operators
+[migration](management-state.md#schema-version-3). It keeps the grant rows. Operators
 should inspect legacy rows whose action is absent from grant_actions and
 reconcile them before relying on those grants. Unknown actions do not
 match the actions used by the service.
 
 | Action | Scope | Status |
 | --- | --- | --- |
+| sites.add | Tenant | [Store only](management-state.md#add-a-site). No route and no executor |
+| sites.add.approve | Tenant | [Store only](management-state.md#add-a-site). No route |
 | operations.read | Site | Enforced by HTTP read routes |
 | sites.read | Site | Enforced by the site status route |
 | sites.preflight | Site | Pending preflight, #3234 |
@@ -101,8 +103,9 @@ exceptions for #3231, under a site policy: a passkey assertion for one exact
 package change, or for a code-only return to a verified release. The store has the
 tables and the atomic methods for the first one. The verifier and the [passkey routes](#passkeys) serve only the test change, not a package change. Execution is not implemented. A bearer token never approves its own request.
 
-A bearer token approves site work only: write, restore, remove and delete data.
-The list is `approvalActions` in `management/actions.mjs`, and both the approval
+A bearer token approves site work only: add, write, restore, remove and delete
+data. An add needs `sites.add.approve` on the tenant in place of
+`operations.approve`. The list is `approvalActions` in `management/actions.mjs`, and both the approval
 and the claim check it. Package work is not on the list, and a new action is
 refused until someone adds it. Package work starts only with a passkey.
 

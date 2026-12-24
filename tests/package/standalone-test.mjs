@@ -426,6 +426,64 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const a = await go(['status', 'store'], st, { extra });
   const blog = wp.out ? jp(wp.out, 'status blog') : {};
   const store = a.out ? jp(a.out, 'status store') : {};
+  ok('3748 existing sites report hyperdrive', store.database?.transport === 'hyperdrive');
+  const direct = [{ name: 'MYSQL_TRANSPORT', type: 'plain_text', text: 'direct' },
+    ...['HOST', 'USER', 'DATABASE', 'PASSWORD'].map(k => ({ name: 'MYSQL_DIRECT_' + k, type: 'secret_text' }))];
+  for (const [bindings, expected] of [[direct, 'direct'], [[...direct, A[0]], null], [direct.slice(1), null]]) {
+    const cf = makeCf();
+    seed(cf, 'directsite', [sa.TAG], bindings);
+    const reply = await go(['status', 'directsite'], cf, { extra: { siteFetchImpl: async () => new Response('ok') } });
+    const details = jp(reply.out, 'status directsite');
+    ok('3748 database selector ' + (expected || 'refusal'), expected
+      ? details.database?.transport === expected && !details.database.hyperdriveId
+      : reply.code === 3 && details.state === 'unreadable', reply.out);
+  }
+
+  // #4345, #4349. Check actual upload metadata in the fake API.
+  const update = ['update', 'mystore', '--placement', 'none'];
+  const reporting = { name: 'REPORTING', type: 'hyperdrive', id: 'd'.repeat(32) };
+  const [selector, ...secrets] = direct;
+  for (const [reason, bindings] of [
+    ['one direct secret with Hyperdrive', [A[0], secrets[0]]],
+    ['direct selector with Hyperdrive', [selector, A[0]]],
+    ['two bindings named HYPERDRIVE', [A[0], { ...A[0], id: reporting.id }]],
+    ['direct secrets without a selector', secrets],
+    ['direct with another Hyperdrive binding', [...direct, reporting]],
+  ]) {
+    const cf = makeCf();
+    seed(cf, 'mystore', [sa.TAG], [...bindings, ...A.slice(1)]);
+    const response = await go(update, cf);
+    ok('#4345 update refuses ' + reason + ' before any write',
+      response.code === 2 && /Nothing was uploaded/.test(response.err) && cf.writes().length === 0, response.err);
+  }
+  const directCf = makeCf();
+  seed(directCf, 'mystore', [sa.TAG], [...direct, ...A.slice(1)]);
+  const kept = await go(update, directCf);
+  const meta = directCf.scripts.get('mystore').meta;
+  ok('#4345 direct update preserves the selector and secret bindings without sending secrets or adding Hyperdrive',
+    kept.code === 0 && putsOf(directCf).filter(call => call.endsWith('/workers/scripts/mystore')).length === 1
+      && meta.keep_bindings.includes('secret_text')
+      && !meta.bindings.some(b => b.type === 'hyperdrive' || b.name === 'HYPERDRIVE' || b.type === 'secret_text' || b.name.startsWith('MYSQL_DIRECT_'))
+      && JSON.stringify(meta.bindings.filter(b => b.name === 'MYSQL_TRANSPORT')) === JSON.stringify([selector]), kept.err);
+
+  // Put the unrelated binding first so lookup by type alone returns the wrong database.
+  const multi = makeCf();
+  seed(multi, 'mystore', [sa.TAG], [reporting, ...A]);
+  const status = await go(['status', 'mystore'], multi);
+  const db = status.out && jp(status.out, 'multi-binding status').database;
+  ok('#4349 status reports the named Hyperdrive binding', status.code === 0
+    && db?.transport === 'hyperdrive' && db.hyperdriveId === HD, status.err);
+  const preview = await go(['preview', ...update, '--json'], multi);
+  ok('#4349 preview reads the named Hyperdrive binding', preview.code === 0
+    && jp(preview.out, 'multi-binding preview').database.id === HD && !multi.writes().length, preview.err);
+  const updated = await go(update, multi);
+  const uploaded = multi.scripts.get('mystore').meta.bindings || [];
+  ok('#4349 update uploads both Hyperdrive bindings with their original IDs', updated.code === 0
+    && putsOf(multi).filter(call => call.endsWith('/workers/scripts/mystore')).length === 1
+    && uploaded.filter(b => b.type === 'hyperdrive').length === 2
+    && [reporting, A[0]].every(old => uploaded.some(b => b.type === old.type && b.name === old.name && b.id === old.id)),
+    updated.err);
+
   const missingSub = makeCf({ subdomain: null });
   seed(missingSub, 'blog', [sa.TAG], [{ ...WP[0], namespace_id: 'sqlite-namespace' }, ...WP.slice(1)]);
   const noSub = await go(['status', 'blog'], missingSub, { extra });

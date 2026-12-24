@@ -308,11 +308,11 @@ for (const host of ['cloudflare', 'bunny']) {
   test('a newer store schema is never lowered', async ({ state, run }) => {
     await run('install');
     const [{ db }] = [...state.databases.values()];
-    db.exec('UPDATE schema_version SET version = 3');
+    db.exec('UPDATE schema_version SET version = 4');
     state.calls.length = 0;
     for (const verb of ['install', 'upgrade']) assert.equal((await run(verb)).code, 2);
     assert.deepEqual(writes(state), []);
-    assert.equal(db.prepare('SELECT version FROM schema_version').get().version, 3);
+    assert.equal(db.prepare('SELECT version FROM schema_version').get().version, 4);
   });
 }
 

@@ -1,13 +1,14 @@
-// The portable copy of a version 2 store, and the staging of it in an empty
+// The portable copy of a version 3 store, and the staging of it in an empty
 // store. It uses only a driver (store-driver.mjs), so each provider can be the
 // source or the destination. state-move.mjs uses it to move the authority.
 // An archive of a snapshot must give confidentiality and authenticity itself.
-import { publicResult } from './public-result.mjs';
+import { actions } from './actions.mjs';
+import { publicAddResult, publicResult } from './public-result.mjs';
 import { SCHEMA_VERSION, verifySchema } from './schema.mjs';
 import { EMPTY_CHAIN, MOVE_EVENTS, auditDigest, hostName, newClaimId, nextLink } from './store.mjs';
 import { NOW, StoreError, sql } from './store-driver.mjs';
 
-export const SNAPSHOT_VERSION = 2;
+export const SNAPSHOT_VERSION = 3;
 export const SNAPSHOT_FORMAT = 'pagefeather.management.snapshot';
 
 // detail is a fixed text of this code. It never holds data of a row.
@@ -29,7 +30,7 @@ export const STATE_TABLES = Object.freeze({
   tenants: { id: 's' },
   principals: { tenant: 's', id: 's' },
   tokens: { digest: 's', tenant: 's', principal: 's', expires_at: 'i', revoked_at: 'i?' },
-  sites: { tenant: 's', id: 's' },
+  sites: { tenant: 's', id: 's', state: 's' },
   grants: { tenant: 's', principal: 's', site: 's?', action: 's' },
   operations: { id: 's', tenant: 's', principal: 's', site: 's', key: 's', digest: 's', state: 's',
     created: 'i', updated: 'i', request: 's', result: 's?', required_action: 's?', requester_token: 's?',
@@ -78,6 +79,10 @@ const integer = v => Number.isSafeInteger(v) && v >= 0;
 const validValue = (v, type) => (type.endsWith('?') && v === null) ||
   (type[0] === 's' ? typeof v === 'string' : integer(v));
 
+// The public part of the result of an operation. A site add has its own form.
+const projected = (row, value) => (row.required_action === actions.siteAdd && value !== null
+  ? publicAddResult(value) : publicResult(value));
+
 // Sort the rows and check each one. The result is the same for equal stores.
 function normalizeTables(tables) {
   if (!exact(tables, Object.keys(STATE_TABLES))) transferError('incompatible');
@@ -101,7 +106,7 @@ function normalizeTables(tables) {
     if (row.result !== null) {
       let value;
       try { value = JSON.parse(row.result); } catch { transferError('incompatible'); }
-      if (JSON.stringify(publicResult(value)) !== row.result) transferError('incompatible');
+      if (JSON.stringify(projected(row, value)) !== row.result) transferError('incompatible');
     }
   }
   const unique = (rows, key) => {
@@ -112,7 +117,7 @@ function normalizeTables(tables) {
   const tenants = unique(result.tenants, r => r.id);
   const principals = unique(result.principals, r => [r.tenant, r.id]);
   const sites = unique(result.sites, r => [r.tenant, r.id]);
-  const actions = unique(result.grant_actions, r => r.action);
+  const grantActions = unique(result.grant_actions, r => r.action);
   unique(result.tokens, r => r.digest);
   unique(result.operations, r => r.id);
   unique(result.operations, r => [r.tenant, r.principal, r.key]);
@@ -129,8 +134,11 @@ function normalizeTables(tables) {
       result.sites.some(r => !tenants.has(canonical(r.tenant))) ||
       result.tokens.some(r => !hex(r.digest) || !principal(r.tenant, r.principal)) ||
       result.grants.some(r => !principal(r.tenant, r.principal) ||
-        (r.site !== null && !site(r.tenant, r.site)) || !actions.has(canonical(r.action))) ||
-      result.operations.some(r => !principal(r.tenant, r.principal) || !site(r.tenant, r.site) ||
+        (r.site !== null && !site(r.tenant, r.site)) || !grantActions.has(canonical(r.action))) ||
+      result.sites.some(r => !['pending', 'active'].includes(r.state)) ||
+      // A site add that was cancelled, expired or released has no site row.
+      result.operations.some(r => !principal(r.tenant, r.principal) ||
+        (r.required_action !== actions.siteAdd && !site(r.tenant, r.site)) ||
         !['queued', 'running', 'completed', 'refused', 'failed', 'partial', 'unknown', 'cancelled', 'expired'].includes(r.state)) ||
       result.approvals.some(r => {
         const op = operations.get(r.operation_id);
@@ -198,7 +206,7 @@ const publicFields = row => {
   let result = null;
   if (row.result !== null) {
     try {
-      const value = publicResult(JSON.parse(row.result));
+      const value = projected(row, JSON.parse(row.result));
       if (value !== null) result = JSON.stringify(value);
     } catch { /* A result that is not JSON has no public part. */ }
   }
@@ -254,7 +262,11 @@ export async function validateSnapshot(snapshot) {
 
 // The rows of the copy. History stays, and nothing of it can give authority.
 export function stagingTables({ tables, cutoff: { at } }) {
+  // A queued add is cancelled below. It did not run, so its name is free.
+  const freed = new Set(tables.operations.filter(row => row.state === 'queued' && row.required_action === actions.siteAdd &&
+    row.run_claim === null).map(row => canonical([row.tenant, row.site])));
   return { ...tables,
+    sites: tables.sites.filter(row => row.state !== 'pending' || !freed.has(canonical([row.tenant, row.id]))),
     tokens: tables.tokens.map(row => ({ ...row, revoked_at: row.revoked_at ?? at })),
     // Queued work needs a new request and a new authorization.
     operations: tables.operations.map(row => row.state === 'queued' ? { ...row, state: 'cancelled', updated: at } : row),

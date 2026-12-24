@@ -156,9 +156,9 @@ Deno.test('P13 a preflight asks no confirmation', () => setup(async f => {
 Deno.test('P15 the site list is from the records of the tenant and starts no process', () => setup(async f => {
   const before = spawnCount();
   const list = async (tenant, who) => json(await f.call(`tenants/${tenant}/sites`, { who }));
-  assert.deepEqual(await list('a', 'wide'), { sites: [{ siteId: 'blog' }, { siteId: 'shop' }] });
-  assert.deepEqual(await list('a', 'reader'), { sites: [{ siteId: 'blog' }] });
-  assert.deepEqual(await list('b', 'other'), { sites: [{ siteId: 'secretshop' }] });
+  assert.deepEqual(await list('a', 'wide'), { sites: [{ siteId: 'blog', state: 'active' }, { siteId: 'shop', state: 'active' }] });
+  assert.deepEqual(await list('a', 'reader'), { sites: [{ siteId: 'blog', state: 'active' }] });
+  assert.deepEqual(await list('b', 'other'), { sites: [{ siteId: 'secretshop', state: 'active' }] });
   assert.equal(spawnCount() - before, 0);
 }));
 
@@ -263,4 +263,61 @@ Deno.test('the preflight limit and a store that is not ready have their own repl
   const use = f.handler({ ready: async () => { throw Error('private'); } });
   const down = await f.check('checker', { use });
   assert.deepEqual([down.status, down.text], [503, '{"error":{"kind":"store_unavailable"}}']);
+}));
+
+Deno.test('#4248 capabilities name the CLI and Node versions of a host that runs the CLI', () => setup(async f => {
+  const command = await new Deno.Command(node, { args: ['--version'] }).output();
+  const expected = { cli: '0.6.0', nodejs: new TextDecoder().decode(command.stdout).trim().slice(1) };
+  const versions = await f.commands.versions();
+  assert.deepEqual(versions, expected);
+  const before = spawnCount();
+  const read = async use => await f.call('tenants/a/capabilities', { who: 'reader', use });
+  const reply = await read(f.handler({ versions }));
+  assert.deepEqual(json(reply).versions, expected);
+  for (const word of [f.dir, node, 'TOKEN_', '1'.repeat(32)]) assert.ok(!reply.text.includes(word), word);
+  // A host that runs no CLI gives none.
+  assert.equal('versions' in json(await read()), false);
+  assert.equal(spawnCount() - before, 0);
+  const described = json(await f.call('openapi.json', { use: f.handler() }))
+    .paths['/api/v1/tenants/{tenant}/capabilities'].get.responses['200'].content['application/json'].schema;
+  assert.deepEqual(Object.keys(described.properties.versions.properties), ['cli', 'nodejs']);
+  assert.deepEqual(described.required, ['capabilities']);
+}));
+
+Deno.test('#4248 a Node file that gives no version leaves it out of the reply', () => setup(async f => {
+  // A version with a failed exit, and a good exit with text that is not a version.
+  for (const [label, script] of [['failed', 'echo v1.2.3\nexit 1'], ['text', 'echo v1.2.3-and-more'],
+    ['digits', 'echo v1.2.12345']]) {
+    const node = join(f.dir, 'node-' + label);
+    await Deno.writeTextFile(node, '#!/bin/sh\n' + script + '\n', { mode: 0o700 });
+    const commands = await commandService({ packageRoot: f.dir, version: '0.6.0', node, sites: [], environment: {},
+      log: () => {} });
+    assert.deepEqual(await commands.versions(), { cli: '0.6.0' }, label);
+  }
+}));
+
+// The reply of a host whose Node file is this shell script, and the time that the read took.
+async function versionsOf(f, script, limit) {
+  const node = join(f.dir, 'node-script');
+  await Deno.writeTextFile(node, '#!/bin/sh\n' + script + '\n', { mode: 0o700 });
+  const commands = await commandService({ packageRoot: f.dir, version: '0.6.0', node, sites: [], environment: {},
+    log: () => {} });
+  const start = performance.now();
+  const versions = await commands.versions(limit);
+  return { versions, took: performance.now() - start };
+}
+
+Deno.test('#4248 a Node file that never ends does not hold the start', () => setup(async f => {
+  // The shell ignores SIGTERM, and its sleep keeps the pipe after the shell is gone.
+  const { versions, took } = await versionsOf(f, 'trap "" TERM\necho v1.2.3\nsleep 6', 300);
+  assert.ok(took < 3000, String(took));
+  assert.deepEqual(versions, { cli: '0.6.0' });
+  const reply = await f.call('tenants/a/capabilities', { who: 'reader', use: f.handler({ versions }) });
+  assert.deepEqual(json(reply).versions, { cli: '0.6.0' });
+}));
+
+Deno.test('#4248 a Node file with endless output ends the read before the limit', () => setup(async f => {
+  const { versions, took } = await versionsOf(f, 'while :; do echo v1.2.3; done', 8000);
+  assert.ok(took < 4000, String(took));
+  assert.deepEqual(versions, { cli: '0.6.0' });
 }));

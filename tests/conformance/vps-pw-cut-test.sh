@@ -20,8 +20,11 @@ done
 [ -n "$tmo" ] || { echo "vps-pw-cut-test: FAILED: no GNU timeout (--signal) on this box"; exit 1; }
 
 # The real functions, sourced from vps-run.sh (never retyped).
-sed -n '/^redact_auth() /p;/^pw() /p' "$here/vps-run.sh" > "$t/fn.sh"
-[ "$(wc -l < "$t/fn.sh" | tr -d ' ')" = 2 ] && ok "redact_auth and pw found in vps-run.sh" || bad "redact_auth and pw not both found in vps-run.sh"
+sed -n '/^redact_auth() /p;/^pw() /p;/^cut_trap() /p' "$here/vps-run.sh" > "$t/fn.sh"
+[ "$(wc -l < "$t/fn.sh" | tr -d ' ')" = 3 ] && ok "redact_auth, pw and cut_trap found in vps-run.sh" || bad "redact_auth, pw and cut_trap not all found in vps-run.sh"
+grep -A1 '^    cut_trap$' "$here/vps-run.sh" | grep -q '^    playwright "\$src"$' && ok "the run action traps INT before it starts Playwright" || bad "the run action does not call cut_trap before playwright"
+# The shape of vps-run.sh: the shell that timeout runs traps INT, and the pipeline runs in a subshell of it (in_dir).
+shape='. "$1"; cut_trap; rc=0; (pw "$2" "$3") || rc=$?; exit "$rc"'
 
 cat > "$t/stub.sh" <<'STUB'
 #!/bin/bash
@@ -42,7 +45,7 @@ rm -f "$t/report.json"
 
 # 2. through pw: the shape of vps-run.sh. This is the red-without-the-fix case.
 rm -f "$t/report.json"
-"$tmo" --signal=INT 2 bash -c '. "$1"; pw "$2" "$3"' _ "$t/fn.sh" "$t/stub.sh" "$t/report.json" > "$t/pw.log" 2>&1; rc=$?
+"$tmo" --signal=INT 2 bash -c "$shape" _ "$t/fn.sh" "$t/stub.sh" "$t/report.json" > "$t/pw.log" 2>&1; rc=$?
 [ "$rc" = 124 ] && ok "a cut run through pw exits 124 (timeout's own status)" || bad "a cut run through pw exited $rc, want 124"
 [ -s "$t/report.json" ] && ok "a cut run through pw keeps its partial report.json" || bad "a cut run through pw wrote NO report.json (#3317)"
 grep -q '^done$' "$t/pw.log" && ok "the filter passed the output written after the signal" || bad "the filter lost the output written after the signal"
@@ -58,7 +61,7 @@ wait
 STUB
 chmod +x "$t/linger.sh"
 SECONDS=0
-"$tmo" --signal=INT 2 bash -c '. "$1"; pw "$2" "$3"' _ "$t/fn.sh" "$t/linger.sh" "$t/holder.pid" > "$t/linger.log" 2>&1; rc=$?
+"$tmo" --signal=INT 2 bash -c "$shape" _ "$t/fn.sh" "$t/linger.sh" "$t/holder.pid" > "$t/linger.log" 2>&1; rc=$?
 el=$SECONDS
 kill "$(cat "$t/holder.pid" 2>/dev/null)" 2>/dev/null
 [ "$rc" = 124 ] && [ "$el" -le 9 ] && ok "a lingering pipe holder does not outlive the cap plus the grace (exit $rc, ${el}s)" || bad "a lingering pipe holder kept the arm alive: exit $rc after ${el}s, want 124 within 9 s"
@@ -72,5 +75,60 @@ grep -q 'authorization: Bearer <redacted>' "$t/pw.log" && ok "the post-INT Autho
 "$tmo" 5 bash -c '. "$1"; pw bash -c "echo authorization: basic abcDEF==; exit 7"' _ "$t/fn.sh" > "$t/plain.log" 2>&1; rc=$?
 [ "$rc" = 7 ] && ok "pw returns the command's own exit status" || bad "pw returned $rc, want 7"
 { grep -q 'basic <redacted>' "$t/plain.log" && ! grep -q abcDEF "$t/plain.log"; } && ok "an ordinary Authorization line is masked" || bad "an ordinary Authorization line is not masked"
+
+# 5. #3696: the shell that timeout runs must still be there while the pipeline runs. GNU timeout sends INT to it and then to
+# its group. The stub ignores INT and holds the pipe until told to go, so a shell that has ended did not wait. Without
+# cut_trap this happens in some runs on Linux (bash 5.2 and 5.3), so 500 runs. No report and no time limit on the
+# shell is involved: the check is whether it is still alive while its pipeline is.
+cat > "$t/pair.py" <<'PY'
+import os, shutil, signal, subprocess, sys, tempfile, time
+shape, fn, top = sys.argv[1:4]
+hold = """import os,signal,sys,time
+signal.signal(signal.SIGINT, lambda *a: None)
+open(sys.argv[1]+"/ready","w").close()
+end=time.time()+60
+while time.time()<end and not os.path.exists(sys.argv[1]+"/go"): time.sleep(0.01)
+"""
+def start():
+    d = tempfile.mkdtemp(dir=top)
+    w = d + "/stub.sh"
+    open(w, "w").write("#!/bin/sh\nexec python3 -I -c '%s' %s\n" % (hold, d))
+    os.chmod(w, 0o755)
+    p = subprocess.Popen(["bash", "-c", shape, "_", fn, w, "x"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+    return d, p
+def ready(d, p):
+    limit = time.time() + 30
+    while not os.path.exists(d + "/ready"):
+        if time.time() > limit or p.poll() is not None:
+            return False
+        time.sleep(0.005)
+    return True
+# One thread, so nothing runs between the two signals to one shell (timeout sends them back to back). Sixteen shells at a
+# time wait out the same pauses.
+count = {"waited": 0, "early": 0, "noready": 0}
+for first in range(0, 500, 16):
+    batch = [start() for _ in range(min(16, 500 - first))]
+    up = [ready(d, p) for d, p in batch]
+    time.sleep(0.05)
+    for (d, p), ok in zip(batch, up):
+        if ok:
+            p.send_signal(signal.SIGINT)
+            os.killpg(p.pid, signal.SIGINT)
+    time.sleep(0.1)
+    for (d, p), ok in zip(batch, up):
+        count["noready" if not ok else "early" if p.poll() is not None else "waited"] += 1
+    for d, p in batch:
+        open(d + "/go", "w").close()
+        p.wait()
+        shutil.rmtree(d, ignore_errors=True)
+print("waited %(waited)d early %(early)d noready %(noready)d" % count)
+PY
+pair=$(python3 -I "$t/pair.py" "$shape" "$t/fn.sh" "$t" 2>&1)
+[ "$pair" = "waited 500 early 0 noready 0" ] && ok "the shell waits for its pipeline after timeout's two INTs, 500 runs" || bad "the shell did not wait for its pipeline after the INT (#3696): $pair"
+
+# 6. a cut run starts no further Playwright command.
+"$tmo" 5 bash -c '. "$1"; cut_trap; kill -INT $$; rc=0; pw echo started || rc=$?; exit "$rc"' _ "$t/fn.sh" > "$t/after.log" 2>&1; rc=$?
+{ [ "$rc" = 130 ] && ! grep -q started "$t/after.log"; } && ok "after the cap, pw starts nothing (exit 130)" || bad "after the cap, pw ran a command: exit $rc"
 
 [ "$fail" = 0 ] && echo "vps-pw-cut-test: all ok" || { echo "vps-pw-cut-test: FAILED"; echo '--- pw.log ---'; cat "$t/pw.log"; exit 1; }

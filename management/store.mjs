@@ -14,9 +14,14 @@
 //                                 Never send the change again with a new claim.
 // operations.submit can also give { kind: 'unsupported' }: the driver does not
 // permit this work, and nothing was sent.
-import { actions, approvalActions, packageActions, requiredAction, testChangeRequest } from './actions.mjs';
+//
+// The identity of a host is { storeId, generation, commands }. commands is the
+// closed list of the commands of HOST_COMMANDS that the host can execute. It is
+// empty if the host does not say. A driver that permits work does not decide it.
+import { actions, approvalActions, packageActions, requiredAction, siteAddRequest, tenantActions,
+  testChangeRequest } from './actions.mjs';
 import { historyQuery } from './history.mjs';
-import { publicResult } from './public-result.mjs';
+import { addResult, publicResult } from './public-result.mjs';
 import { authStore } from './sql-store.mjs';
 import { NOW, StoreError, WORK, sql } from './store-driver.mjs';
 
@@ -35,6 +40,20 @@ export const MAX_SUBMISSIONS = 60;
 export const MAX_QUEUED_PER_PERSON = 5;
 export const MAX_SUBMISSIONS_PER_PERSON = 15;
 export const SUBMISSION_WINDOW = 3600000;
+// Site adds of one tenant and of one person in one window. They are limits
+// beside the general ones, because an add makes resources that cost money.
+export const MAX_SITE_ADDS = 10;
+export const MAX_SITE_ADDS_PER_PERSON = 5;
+// Running site adds: one for a tenant, and this number for one store.
+export const MAX_RUNNING_SITE_ADDS = 2;
+export const HOST_COMMANDS = Object.freeze(['site-add']);
+// The evidence that settles a site add, with the states that each one permits.
+// nothing_left removes the pending site. site_answers makes it active.
+export const ADD_EVIDENCE = Object.freeze({
+  nothing_left: Object.freeze(['refused', 'failed']),
+  site_answers: Object.freeze(['completed']),
+  left_as_named: Object.freeze(['refused', 'failed', 'partial']),
+});
 // Expired challenges that one new challenge removes.
 export const EXPIRED_BATCH = 10;
 // A move into a store with another host name ends each passkey that is older than
@@ -45,7 +64,8 @@ export const HOST_CHANGE_MARGIN = 86400000;
 export const hostName = v => typeof v === 'string' && v.length <= 253 &&
   /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(v);
 const allActions = Object.values(actions);
-const readActions = [actions.operationsRead, actions.siteRead, actions.preflight, actions.approve];
+const readActions = [actions.operationsRead, actions.siteRead, actions.preflight, actions.approve,
+  actions.siteAddApprove];
 const writeActions = allActions.filter(action => !readActions.includes(action));
 const outcomes = ['completed', 'refused', 'failed', 'partial'];
 
@@ -126,11 +146,20 @@ export const newClaimId = () => crypto.randomUUID();
 
 const all = (...conditions) => conditions.reduce((left, right) => sql`${left} AND ${right}`);
 
+const tenantList = sql`(${tenantActions[0]}, ${tenantActions[1]})`;
+// The action that approves an operation. An add has its own action.
+const approving = action => sql`CASE ${action} WHEN ${actions.siteAdd} THEN ${actions.siteAddApprove}
+  ELSE ${actions.approve} END`;
+const siteIs = (tenant, site, state) => sql`EXISTS (SELECT 1 FROM sites s
+  WHERE s.tenant = ${tenant} AND s.id = ${site} AND s.state = ${state})`;
+
 // The token is live, belongs to this principal and has this grant for this site.
+// For an action of tenantActions the grant is for the tenant only.
 const authority = ({ token, tenant, principal, site, action }) => sql`EXISTS (
   SELECT 1 FROM tokens t JOIN grants g ON g.tenant = t.tenant AND g.principal = t.principal
   WHERE t.digest = ${token} AND t.tenant = ${tenant} AND t.principal = ${principal}
-    AND t.revoked_at IS NULL AND t.expires_at > ${NOW} AND g.site = ${site} AND g.action = ${action})`;
+    AND t.revoked_at IS NULL AND t.expires_at > ${NOW} AND g.action = ${action}
+    AND CASE WHEN g.action IN ${tenantList} THEN g.site IS NULL ELSE g.site = ${site} END)`;
 const principalOf = digest => sql`(SELECT principal FROM tokens WHERE digest = ${digest})`;
 
 const requesterCurrent = authority({
@@ -140,7 +169,18 @@ const requesterCurrent = authority({
 const packageList = sql`(${packageActions[0]}, ${packageActions[1]})`;
 // A bearer token never starts package work. Only a passkey does.
 const tokenApproves = sql`o.required_action IN (${approvalActions[0]}, ${approvalActions[1]},
-  ${approvalActions[2]}, ${approvalActions[3]})`;
+  ${approvalActions[2]}, ${approvalActions[3]}, ${approvalActions[4]})`;
+// An add starts while its site is pending, and no other add of its tenant runs or has
+// an outcome that is not known (#4373). The limit of the store counts running adds only,
+// so an unknown add of one tenant does not stop another tenant.
+// Other work starts only on an active site.
+const siteReady = sql`CASE o.required_action WHEN ${actions.siteAdd}
+  THEN ${siteIs(sql`o.tenant`, sql`o.site`, 'pending')}
+    AND NOT EXISTS (SELECT 1 FROM operations r WHERE r.tenant = o.tenant AND r.state IN ('running', 'unknown')
+      AND r.required_action = ${actions.siteAdd})
+    AND (SELECT count(*) FROM operations r WHERE r.state = 'running'
+      AND r.required_action = ${actions.siteAdd}) < ${MAX_RUNNING_SITE_ADDS}
+  ELSE ${siteIs(sql`o.tenant`, sql`o.site`, 'active')} END`;
 // One person can start package work only if the policy says so. No policy row
 // means no. Two confirmations cannot be recorded yet, so a policy that needs a
 // second person refuses each confirmation (#3892).
@@ -162,8 +202,12 @@ export async function namesStore(driver, { storeId, generation }) {
   return row?.store_id === storeId && row.generation === generation;
 }
 
-function parts(driver, { storeId, generation }) {
+function parts(driver, { storeId, generation, commands = [] }) {
   check({ storeId, generation }, { storeId: 'id', generation: 'positive' });
+  if (!Array.isArray(commands) || !commands.every(command => HOST_COMMANDS.includes(command))) {
+    throw new Error('Invalid store input: commands');
+  }
+  const addsHere = Number(commands.includes('site-add'));
   const writer = sql`EXISTS (SELECT 1 FROM writer_authority WHERE singleton = 1
     AND store_id = ${storeId} AND generation = ${generation} AND phase = 'active')`;
   // The work that this driver permits, read one time. A driver that does not say
@@ -172,7 +216,8 @@ function parts(driver, { storeId, generation }) {
   const { work } = driver;
   const permits = (action, request) => work === WORK.any ||
     (work === WORK.testChange && action === actions.testChange && request === testChangeRequest);
-  const startPermitted = work === WORK.any ? sql`1 = 1` : work === WORK.testChange
+  const startPermitted = work === WORK.any
+    ? sql`(o.required_action <> ${actions.siteAdd} OR ${addsHere} = 1)` : work === WORK.testChange
     ? sql`o.required_action = ${actions.testChange} AND o.request = ${testChangeRequest}` : sql`1 = 0`;
   const read = async statement => (await driver.read(statement)).rows;
   const one = async statement => (await read(statement))[0] ?? null;
@@ -267,7 +312,8 @@ function parts(driver, { storeId, generation }) {
         sql`${tenantExists(tenant)} AND NOT EXISTS (SELECT 1 FROM sites WHERE tenant = ${tenant} AND id = ${site})`,
         won => [sql`INSERT INTO sites (tenant, id) SELECT ${tenant}, ${site} WHERE ${won}`]);
     },
-    list: tenant => read(sql`SELECT tenant, id FROM sites WHERE tenant = ${tenant} ORDER BY id`),
+    // state is pending while the add of the site did not complete, and then active.
+    list: tenant => read(sql`SELECT tenant, id, state FROM sites WHERE tenant = ${tenant} ORDER BY id`),
   };
 
   const tokens = {
@@ -311,7 +357,8 @@ function parts(driver, { storeId, generation }) {
       const { subject, match } = grantInput(input);
       return write({ claimId, event: 'grant.add', tenant, site, subject, actor },
         sql`EXISTS (SELECT 1 FROM principals WHERE tenant = ${tenant} AND id = ${principal})
-          AND (${site} IS NULL OR EXISTS (SELECT 1 FROM sites WHERE tenant = ${tenant} AND id = ${site}))
+          AND (${site} IS NULL OR ${siteIs(tenant, site, 'active')})
+          AND ${Number(site === null || !tenantActions.includes(action))} = 1
           AND NOT EXISTS (SELECT 1 FROM grants WHERE ${match})`,
         won => [sql`INSERT INTO grants (tenant, principal, site, action)
           SELECT ${tenant}, ${principal}, ${site}, ${action} WHERE ${won}`]);
@@ -334,7 +381,7 @@ function parts(driver, { storeId, generation }) {
         { actor: 'id', ...scope, adminOrigin: 'origin', expectedRevision: 'count' });
       if (!['active', 'suspended'].includes(state) || resume && state !== 'active') throw new Error('Invalid store input: state');
       return write({ claimId, event: 'enrollment.' + (resume ? 'resumed' : state), tenant, site, subject: adminOrigin, actor },
-        all(sql`EXISTS (SELECT 1 FROM sites WHERE tenant = ${tenant} AND id = ${site})
+        all(sql`${siteIs(tenant, site, 'active')}
           AND COALESCE((SELECT revision FROM enrollments WHERE tenant = ${tenant} AND site = ${site}), 0) = ${expectedRevision}`,
           // A resume is only of a suspended row, with the origin that it has.
           ...(resume ? [sql`EXISTS (SELECT 1 FROM enrollments WHERE tenant = ${tenant} AND site = ${site}
@@ -352,7 +399,7 @@ function parts(driver, { storeId, generation }) {
       check({ actor, tenant, site, selfConfirm, expectedRevision },
         { actor: 'id', ...scope, selfConfirm: 'flag', expectedRevision: 'count' });
       return write({ claimId, event: 'policy.set', tenant, site, subject: 'self_confirm=' + selfConfirm, actor },
-        sql`EXISTS (SELECT 1 FROM sites WHERE tenant = ${tenant} AND id = ${site})
+        sql`${siteIs(tenant, site, 'active')}
           AND COALESCE((SELECT revision FROM policies WHERE tenant = ${tenant} AND site = ${site}), 0) = ${expectedRevision}`,
         won => [sql`INSERT INTO policies (tenant, site, revision, self_confirm)
           SELECT ${tenant}, ${site}, 1, ${Number(selfConfirm)} WHERE ${won}
@@ -360,6 +407,30 @@ function parts(driver, { storeId, generation }) {
             revision = policies.revision + 1`]);
     },
   };
+
+  // The pending row of an add that ends before it ran. An operation with a run
+  // claim was started, so its row stays.
+  const freeName = (tenant, site, operationId, won) => ({ optional: sql`DELETE FROM sites
+    WHERE tenant = ${tenant} AND id = ${site} AND state = 'pending' AND ${won}
+      AND EXISTS (SELECT 1 FROM operations o WHERE o.id = ${operationId}
+        AND o.required_action = ${actions.siteAdd} AND o.run_claim IS NULL)` });
+  const expireRow = ({ claimId, actor, tenant, site, operationId }) => write(
+    { claimId, event: 'operation.expire', tenant, site, subject: operationId, actor },
+    operationRow(tenant, site, operationId, sql`o.state = 'queued' AND (o.expires_at IS NULL OR o.expires_at <= ${NOW})`),
+    won => [sql`UPDATE operations SET state = 'expired', updated = ${NOW} WHERE id = ${operationId} AND ${won}`,
+      freeName(tenant, site, operationId, won)]);
+  // An add that waited too long must not hold its name. If this fails, the
+  // submission finds the name taken and is refused.
+  async function expireLeftAdd(tenant, site) {
+    try {
+      const left = await one(sql`SELECT id FROM operations WHERE tenant = ${tenant} AND site = ${site}
+        AND state = 'queued' AND required_action = ${actions.siteAdd} AND expires_at <= ${NOW}`);
+      if (left) {
+        await expireRow({ claimId: newClaimId(), actor: { kind: 'service', name: 'site-add' }, tenant, site,
+          operationId: left.id });
+      }
+    } catch { /* The submission decides. */ }
+  }
 
   const operations = {
     get: (tenant, site, id) => one(sql`SELECT * FROM operations WHERE tenant = ${tenant} AND site = ${site} AND id = ${id}`),
@@ -385,6 +456,8 @@ function parts(driver, { storeId, generation }) {
       } else if (changeId !== null || enrollmentRevision !== null || policyRevision !== null) {
         throw new Error('Invalid store input: changeId');
       }
+      const adds = action === actions.siteAdd;
+      if (adds && request !== siteAddRequest(site)) throw new Error('Invalid store input: request');
       const expires = lifetime(ttl, MAX_TTL.operation);
       if (!permits(action, request)) return { kind: 'unsupported' };
       const digest = await sha256(JSON.stringify([site, request]));
@@ -392,6 +465,11 @@ function parts(driver, { storeId, generation }) {
       const requester = authority({ token: requesterDigest, tenant, principal, site, action });
       const conditions = [requester,
         sql`NOT EXISTS (SELECT 1 FROM operations WHERE tenant = ${tenant} AND principal = ${principal} AND key = ${key})`];
+      // A new site has no row yet. Other work needs an active site.
+      if (adds) {
+        conditions.push(sql`${addsHere} = 1`,
+          sql`NOT EXISTS (SELECT 1 FROM sites WHERE tenant = ${tenant} AND id = ${site})`);
+      } else conditions.push(siteIs(tenant, site, 'active'));
       if (packaged) {
         conditions.push(
           sql`NOT EXISTS (SELECT 1 FROM operations WHERE tenant = ${tenant} AND site = ${site} AND change_id = ${changeId})`,
@@ -405,16 +483,24 @@ function parts(driver, { storeId, generation }) {
       const queueWait = sql`expires_at - ${NOW}`, windowWait = sql`created + ${SUBMISSION_WINDOW} - ${NOW}`;
       const limits = [[inQueue, queueWait, MAX_QUEUED_OPERATIONS], [inWindow, windowWait, MAX_SUBMISSIONS],
         [all(inQueue, own), queueWait, MAX_QUEUED_PER_PERSON], [all(inWindow, own), windowWait, MAX_SUBMISSIONS_PER_PERSON]];
+      if (adds) {
+        const added = sql`required_action = ${actions.siteAdd}`;
+        limits.push([all(inWindow, added), windowWait, MAX_SITE_ADDS],
+          [all(inWindow, own, added), windowWait, MAX_SITE_ADDS_PER_PERSON]);
+      }
       const belowLimits = all(...limits.map(([match, , most]) =>
         sql`(SELECT count(*) FROM operations WHERE ${match}) < ${most}`));
       // At a limit of n, a place is free when the row with the n-th longest wait
       // has left. Below the limit that row does not exist.
-      const [first, second, third, fourth] = limits.map(([match, wait, most]) =>
-        sql`coalesce((SELECT ${wait} FROM operations WHERE ${match} ORDER BY 1 DESC LIMIT 1 OFFSET ${most - 1}), 0)`);
+      const waits = limits.map(([match, wait, most]) =>
+        sql`coalesce((SELECT ${wait} FROM operations WHERE ${match} ORDER BY 1 DESC LIMIT 1 OFFSET ${most - 1}), 0)`)
+        .reduce((left, right) => sql`${left}, ${right}`);
       await operations.completeLeftTest({ tenant, site });
+      if (adds) await expireLeftAdd(tenant, site);
       const result = await attempt({ claimId, event: 'operation.submit', tenant, site, subject: claimId,
         actor: { kind: 'token', name: requesterDigest } }, all(...conditions, belowLimits),
-      won => [sql`INSERT INTO operations (id, tenant, principal, site, key, digest, state, created, updated,
+      won => [...(adds ? [sql`INSERT INTO sites (tenant, id, state) SELECT ${tenant}, ${site}, 'pending' WHERE ${won}`] : []),
+        sql`INSERT INTO operations (id, tenant, principal, site, key, digest, state, created, updated,
           request, required_action, requester_token, expires_at, change_id, enrollment_revision, policy_revision)
         SELECT ${claimId}, ${tenant}, ${principal}, ${site}, ${key}, ${digest}, 'queued', ${NOW}, ${NOW},
           ${request}, ${action}, ${requesterDigest}, ${expires}, ${changeId}, ${enrollmentRevision}, ${policyRevision}
@@ -427,7 +513,7 @@ function parts(driver, { storeId, generation }) {
         // Only a requester who could submit now learns that a limit is the cause.
         if (!row) {
           const limited = result.kind === 'refused' &&
-            await one(sql`SELECT max(${first}, ${second}, ${third}, ${fourth}) AS wait WHERE ${all(...conditions)}`);
+            await one(sql`SELECT max(${waits}) AS wait WHERE ${all(...conditions)}`);
           return limited?.wait > 0 ? { kind: 'limited', retryAfter: limited.wait } : none;
         }
         const same = row.digest === digest && row.required_action === action &&
@@ -441,24 +527,24 @@ function parts(driver, { storeId, generation }) {
       const requester = authority({ token: requesterDigest, tenant, principal: sql`o.principal`, site, action: sql`o.required_action` });
       return write({ claimId, event: 'operation.cancel', tenant, site, subject: operationId, actor: { kind: 'token', name: requesterDigest } },
         operationRow(tenant, site, operationId, sql`o.state = 'queued' AND ${requester}`),
-        won => [sql`UPDATE operations SET state = 'cancelled', updated = ${NOW} WHERE id = ${operationId} AND ${won}`]);
+        won => [sql`UPDATE operations SET state = 'cancelled', updated = ${NOW} WHERE id = ${operationId} AND ${won}`,
+          freeName(tenant, site, operationId, won)]);
     },
     // Work from a version 1 store has no expiry time. It cannot be claimed.
     expire({ claimId, actor, tenant, site, operationId }) {
       check({ actor, tenant, site, operationId }, { actor: 'id', ...scope, operationId: 'uuid' });
-      return write({ claimId, event: 'operation.expire', tenant, site, subject: operationId, actor },
-        operationRow(tenant, site, operationId, sql`o.state = 'queued' AND (o.expires_at IS NULL OR o.expires_at <= ${NOW})`),
-        won => [sql`UPDATE operations SET state = 'expired', updated = ${NOW} WHERE id = ${operationId} AND ${won}`]);
+      return expireRow({ claimId, actor, tenant, site, operationId });
     },
     // Use an approval and start the operation. Execute only after 'won'.
     claim({ claimId, tenant, site, operationId, approvalId, configRevision }) {
       check({ tenant, site, operationId, approvalId, configRevision },
         { ...scope, operationId: 'uuid', approvalId: 'uuid', configRevision: 'id' });
       const approver = authority({ token: sql`a.approver_token`, tenant: sql`a.tenant`,
-        principal: sql`a.approver`, site: sql`a.site`, action: actions.approve });
+        principal: sql`a.approver`, site: sql`a.site`, action: approving(sql`a.action`) });
       return write({ claimId, event: 'operation.claim', tenant, site, subject: operationId,
         actor: { kind: 'approval', name: approvalId } },
       operationRow(tenant, site, operationId, all(startPermitted, tokenApproves, queued, requesterCurrent, revisionsCurrent, siteFree,
+        siteReady,
         sql`EXISTS (SELECT 1 FROM approvals a WHERE a.id = ${approvalId} AND a.operation_id = o.id
           AND a.tenant = o.tenant AND a.site = o.site AND a.consumed_at IS NULL AND a.expires_at > ${NOW}
           AND a.requester = o.principal AND a.approver <> o.principal AND a.requester_token = o.requester_token
@@ -471,14 +557,29 @@ function parts(driver, { storeId, generation }) {
           WHERE id = ${operationId} AND state = 'queued' AND ${won}`,
       ]);
     },
-    // runClaimId is the claim that started the work.
+    // runClaimId is the claim that started the work. The result of a site add is
+    // { steps }, and it is null only with the state unknown. Only the state
+    // completed makes the site active.
     finish({ claimId, actor, tenant, site, operationId, runClaimId, state, result }) {
       check({ actor, tenant, site, operationId, runClaimId }, { actor: 'id', ...scope, operationId: 'uuid', runClaimId: 'uuid' });
       if (state !== 'unknown') check({ state }, { state: 'outcome' });
+      // A command result has code. Only the result of a site add has steps alone.
+      const adds = result !== null && typeof result === 'object' && 'steps' in result && !('code' in result);
+      const stored = adds ? addResult(site, state, result) : publicResult(result);
+      if (adds && !stored) throw new Error('Invalid store input: result');
+      // A state that says that nothing is left names no step, and a state that says that
+      // something was made names at least one (#4374). This is for finish only.
+      if (adds && state !== 'unknown' && (stored.steps.length === 0) !== (state === 'refused' || state === 'failed')) {
+        throw new Error('Invalid store input: result');
+      }
+      const sameCommand = adds ? sql`o.required_action = ${actions.siteAdd}`
+        : result === null && state === 'unknown' ? sql`1 = 1` : sql`o.required_action <> ${actions.siteAdd}`;
       return write({ claimId, event: 'operation.' + state, tenant, site, subject: operationId, actor },
-        operationRow(tenant, site, operationId, sql`o.state = 'running' AND o.run_claim = ${runClaimId}`),
-        won => [sql`UPDATE operations SET state = ${state}, result = ${JSON.stringify(publicResult(result))}, updated = ${NOW}
-          WHERE id = ${operationId} AND state = 'running' AND ${won}`]);
+        operationRow(tenant, site, operationId, sql`o.state = 'running' AND o.run_claim = ${runClaimId} AND ${sameCommand}`),
+        won => [sql`UPDATE operations SET state = ${state}, result = ${JSON.stringify(stored)}, updated = ${NOW}
+          WHERE id = ${operationId} AND state = 'running' AND ${won}`,
+          ...(adds && state === 'completed' ? [sql`UPDATE sites SET state = 'active'
+            WHERE tenant = ${tenant} AND id = ${site} AND ${won}`] : [])]);
     },
     // The service itself ends a confirmed test change. No executor runs. The
     // action is a condition here, so this never ends real work. The run claim
@@ -515,27 +616,86 @@ function parts(driver, { storeId, generation }) {
         won => [sql`UPDATE operations SET state = 'unknown', updated = ${NOW}
           WHERE id = ${operationId} AND state = 'running' AND ${won}`]);
     },
+    // At a start of the service: each running site add has no executor, so its
+    // state is not known. It changes no other work and no site row.
+    async recoverAdds({ actor }) {
+      check({ actor }, { actor: 'id' });
+      let running;
+      try {
+        running = await read(sql`SELECT tenant, site, id FROM operations WHERE state = 'running'
+          AND required_action = ${actions.siteAdd} ORDER BY created, id`);
+      } catch { return { kind: 'unavailable' }; }
+      const recovered = [], left = [];
+      for (const { tenant, site, id } of running) {
+        const { kind } = await operations.recover({ claimId: newClaimId(), actor, tenant, site, operationId: id });
+        (kind === 'won' ? recovered : left).push(id);
+      }
+      return { kind: 'done', recovered, left };
+    },
     // Record what an operator found. Until then the unknown work blocks its site.
-    settle({ claimId, actor, tenant, site, operationId, state }) {
+    // A site add needs a word of ADD_EVIDENCE, and other work takes none. The add
+    // can be settled while its site is pending, so its name is held until then.
+    settle({ claimId, actor, tenant, site, operationId, state, evidence = null }) {
       check({ actor, tenant, site, operationId, state }, { actor: 'id', ...scope, operationId: 'uuid', state: 'outcome' });
-      return write({ claimId, event: 'operation.settle', tenant, site, subject: operationId, actor },
-        operationRow(tenant, site, operationId, sql`o.state = 'unknown'`),
-        won => [sql`UPDATE operations SET state = ${state}, updated = ${NOW}
-          WHERE id = ${operationId} AND state = 'unknown' AND ${won}`]);
+      if (evidence === null) {
+        return write({ claimId, event: 'operation.settle', tenant, site, subject: operationId, actor },
+          operationRow(tenant, site, operationId,
+            sql`o.state = 'unknown' AND o.required_action IS NOT ${actions.siteAdd}`),
+          won => [sql`UPDATE operations SET state = ${state}, updated = ${NOW}
+            WHERE id = ${operationId} AND state = 'unknown' AND ${won}`]);
+      }
+      if (!Object.hasOwn(ADD_EVIDENCE, evidence) || !ADD_EVIDENCE[evidence].includes(state)) {
+        throw new Error('Invalid store input: evidence');
+      }
+      const released = sql`NOT EXISTS (SELECT 1 FROM audit e WHERE e.subject = o.id
+        AND e.event IN ('operation.settle.refused.nothing_left', 'operation.settle.failed.nothing_left'))`;
+      return write({ claimId, event: 'operation.settle.' + state + '.' + evidence, tenant, site,
+        subject: operationId, actor },
+      operationRow(tenant, site, operationId, all(sql`o.required_action = ${actions.siteAdd}
+        AND o.state IN ('unknown', 'refused', 'failed', 'partial')`, siteIs(sql`o.tenant`, sql`o.site`, 'pending'), released)),
+      won => [sql`UPDATE operations SET state = ${state}, updated = ${NOW},
+          result = CASE WHEN result IS NULL OR result = 'null' THEN result ELSE json_set(result, '$.state', ${state}) END
+          WHERE id = ${operationId} AND ${won}`,
+        ...(evidence === 'nothing_left' ? [sql`DELETE FROM sites
+          WHERE tenant = ${tenant} AND id = ${site} AND state = 'pending' AND ${won}`] : []),
+        ...(evidence === 'site_answers' ? [sql`UPDATE sites SET state = 'active'
+          WHERE tenant = ${tenant} AND id = ${site} AND ${won}`] : [])]);
+    },
+    // The operator takes the secrets of an add from the service machine. The row holds no
+    // value of them.
+    handOver({ claimId, actor, tenant, site, operationId }) {
+      check({ actor, tenant, site, operationId }, { actor: 'id', ...scope, operationId: 'uuid' });
+      return write({ claimId, event: 'operation.handover', tenant, site, subject: operationId, actor },
+        operationRow(tenant, site, operationId, sql`o.required_action = ${actions.siteAdd}
+          AND o.state IN ('completed', 'refused', 'failed')`), () => []);
+    },
+    // One site add, for its requester or a holder of an add action of the tenant.
+    // Not found and not permitted give the same null.
+    async getAdd({ tenant, operationId, callerDigest }) {
+      check({ tenant, operationId, callerDigest }, { tenant: 'id', operationId: 'uuid', callerDigest: 'digest' });
+      return one(sql`SELECT o.id, o.tenant, o.site, o.state, o.digest, o.request, o.result, o.created, o.updated, o.expires_at
+        FROM operations o WHERE o.id = ${operationId} AND o.tenant = ${tenant} AND o.required_action = ${actions.siteAdd}
+          AND EXISTS (SELECT 1 FROM tokens t WHERE t.digest = ${callerDigest} AND t.tenant = o.tenant
+            AND t.revoked_at IS NULL AND t.expires_at > ${NOW}
+            AND (t.principal = o.principal OR EXISTS (SELECT 1 FROM grants g WHERE g.tenant = t.tenant
+              AND g.principal = t.principal AND g.site IS NULL AND g.action IN ${tenantList})))`);
     },
   };
 
   const approvals = {
-    // The approval ID is the claim ID. The approver is never the requester.
-    issue({ claimId, tenant, site, operationId, approverDigest, configRevision, ttl }) {
+    // The approval ID is the claim ID. The approver is never the requester. digest
+    // is the digest of the request that the approver saw. A site add needs it.
+    issue({ claimId, tenant, site, operationId, approverDigest, configRevision, ttl, digest = null }) {
       check({ tenant, site, operationId, approverDigest, configRevision },
         { ...scope, operationId: 'uuid', approverDigest: 'digest', configRevision: 'id' });
+      if (digest !== null) check({ digest }, { digest: 'digest' });
       const expires = lifetime(ttl, MAX_TTL.approval);
       const approver = principalOf(approverDigest);
       return write({ claimId, event: 'approval.issue', tenant, site, subject: operationId, actor: { kind: 'token', name: approverDigest } },
         operationRow(tenant, site, operationId, all(startPermitted, queued, tokenApproves, requesterCurrent, revisionsCurrent,
-          authority({ token: approverDigest, tenant, principal: approver, site, action: actions.approve }),
-          sql`${approver} <> o.principal`)),
+          authority({ token: approverDigest, tenant, principal: approver, site, action: approving(sql`o.required_action`) }),
+          sql`${approver} <> o.principal`,
+          sql`(o.digest = ${digest} OR (${digest} IS NULL AND o.required_action <> ${actions.siteAdd}))`)),
         won => [sql`INSERT INTO approvals (id, approver, requester, tenant, site, operation_id, expires_at,
             digest, config_revision, action, requester_token, approver_token)
           SELECT ${claimId}, ${approver}, o.principal, o.tenant, o.site, o.id, ${expires},

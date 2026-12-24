@@ -46,7 +46,7 @@ const passed = ({ report, lines }) => {
 
 test('the case list', () => assert.deepEqual(CASE_NAMES, [
   'tenant, principal and site add', 'site list', 'enroll', 'policy', 'suspend', 'resume', 'grant add', 'grant remove',
-  'grant for the tenant only',
+  'grant for the tenant only', 'grant for a site add',
   'token issue', 'token rotate', 'token revoke', 'passkey link', 'passkey pending', 'passkey accept', 'passkey revoke',
   'suspension stops a queued change', 'a refusal writes nothing', 'the audit row is in the same transaction as the change',
   'a removal that the store lost is "not confirmed" on Bunny Database']));
@@ -97,6 +97,31 @@ test('a refused command that writes to the approvals table fails the refusal cas
         const db = new DatabaseSync(loadRecord(target.record).storePath);
         db.prepare(`INSERT INTO approvals (id, approver, requester, tenant, site, operation_id, expires_at, digest,
           config_revision) VALUES ('a', 'p', 'p', 't', 'refuse', 'o', 1, 'd', 'c')`).run();
+        db.close();
+      }
+      return result;
+    } })];
+    const report = await runSuite(target, { cases: [first, spoiled], pause: none });
+    assert.equal(report.cases[1].why, 'a refused command changed the store');
+  } finally {
+    target.close();
+    rmSync(directory, { recursive: true });
+  }
+});
+
+// A command can leave a new table, for example a copy that a schema upgrade made (#4254).
+test('a refused command that makes a table fails the refusal case', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pf-operator-suite-test-'));
+  const target = await localTarget({ directory, sqlite });
+  try {
+    const [first, refusal] = ['tenant, principal and site add', 'a refusal writes nothing']
+      .map(name => CASES.find(([listed]) => listed === name));
+    const spoiled = [refusal[0], w => refusal[1]({ ...w, async run(args, options) {
+      const result = await w.run(args, options);
+      // The last refused command of the case: a later command would see the new table and refuse for that.
+      if (args[0] === 'passkey') {
+        const db = new DatabaseSync(loadRecord(target.record).storePath);
+        db.exec('CREATE TABLE approvals_v1 (id TEXT)');
         db.close();
       }
       return result;

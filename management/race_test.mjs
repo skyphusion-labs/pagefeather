@@ -17,14 +17,14 @@ import { live, localCheck, localFlowCheck, localMoveCheck, main } from './race/c
 import { DEFECTS, runFlow } from './race/flow.mjs';
 import { WORKER_LIFE, workerModules } from './race/modules.mjs';
 import { connect } from './race/connect.mjs';
-import { operatorTest, SUITE_MAX_ROWS } from './race/operator.mjs';
+import { operatorTest, SUITE_MAX_ROWS, SUITE_PREFIX } from './race/operator.mjs';
 import { CASE_NAMES } from './fixtures/operator-contract.mjs';
 import { judgePauses, LIVE_CASES, runMove } from './race/move.mjs';
 import { clean, lostBy, NoReply, reason } from './race/noreply.mjs';
 import { bunny, cloudflare } from './race/providers.mjs';
 import { assumptions } from './race/assumptions.mjs';
 import { controlVerdict, judge, judgeCopies, runRace } from './race/race.mjs';
-import { create, loadRecord, newRecord, outside, remove, teardown } from './race/record.mjs';
+import { create, PREFIX, loadRecord, newRecord, outside, remove, teardown } from './race/record.mjs';
 import { localSqlite } from './race/rehearse.mjs';
 import testWorker from './race/worker.mjs';
 import { sqliteDriver } from './sqlite.mjs';
@@ -511,7 +511,7 @@ test('move test: local SQLite passes and the store without the writer row is red
   assert.equal(report.processes, 8);
   assert.equal(report.control.verdict, 'red, as expected');
   assert.ok(report.control.writesAfterThePause > 0 && report.usage.written < 20000);
-  assert.deepEqual([report.control.redKinds, report.control.notRed], [29, []]);
+  assert.deepEqual([report.control.redKinds, report.control.notRed], [30, []]);
 });
 
 test('move test: a provider on which the old writer can write fails, and a control that is not red fails', async () => {
@@ -520,17 +520,17 @@ test('move test: a provider on which the old writer can write fails, and a contr
   assert.deepEqual([verdict, faults.length], ['fail', 1]);
   assert.match(faults[0], /tenant\.add 'won' !== 'refused'/);
   assert.equal(bad.verdict, 'fail');
-  // This driver repairs one kind of write of the control. So only 28 kinds are red.
+  // This driver repairs one kind of write of the control. So only 29 kinds are red.
   const green = await movePart(driver => ({ ...driver, atomic: list => driver.atomic(list.map(({ sql, params }) =>
     ({ sql: list[0].params.includes('passkey.disable') ? sql.replaceAll(' OR 1 = 1)', ')') : sql, params }))) }));
   assert.ok(green.control.writesAfterThePause > 0);
-  assert.deepEqual([green.control.redKinds, green.control.notRed], [28, ['passkey.disable']]);
+  assert.deepEqual([green.control.redKinds, green.control.notRed], [29, ['passkey.disable']]);
   assert.deepEqual([green.control.verdict, green.verdict], ['NOT RED', 'fail']);
   assert.ok(Object.values(green.cases).every(c => c.verdict === 'pass'));
   const none = await movePart(driver => ({ ...driver, work: 'test-change' }), { controlPauses: 0 });
   assert.deepEqual([none.work.declared, none.work.used], ['test-change', 'any'], 'the result does not show the lifted limit');
   assert.match(none.work.liftedFor, /each store method/);
-  assert.deepEqual([none.control.verdict, none.verdict, none.control.redKinds], ['NOT RED', 'fail', 29]);
+  assert.deepEqual([none.control.verdict, none.verdict, none.control.redKinds], ['NOT RED', 'fail', 30]);
 });
 
 test('move test: a pause that no write meets is not valid, and the row limit stops the run', async () => {
@@ -561,7 +561,7 @@ test('move test: a case with a lost reply runs again, and a case with no reply s
     }
     return value;
   } }));
-  assert.deepEqual([drop, control.verdict, control.control.triedAgain, control.control.redKinds], [false, 'pass', 1, 29]);
+  assert.deepEqual([drop, control.verdict, control.control.triedAgain, control.control.redKinds], [false, 'pass', 1, 30]);
   lost = Infinity;
   const never = await movePart(adapt);
   assert.deepEqual([never.verdict, never.stopped, never.cause.what, never.control], ['stopped', 'A case got no reply', 'HTTP 503', null]);
@@ -986,8 +986,31 @@ test('the cause of a failure: a broken connection is no reply, and an answer is 
     assert.deepEqual(await main.call({ method: 'auth.check' }), { kind: 'unknown' });
     assert.deepEqual(main.take().map(f => [f.lost, f.why]), [[true, 'D1: storage caused object to be reset']]);
   } finally { server.closeAllConnections?.(); await new Promise(done => server.close(done)); }
-  assert.equal(clean('at https://a.example/x and w-1.t.workers.dev, 10.1.2.3:80, db_1A, ms1221-race-ab12, ms1223-ab12, ' + 'a'.repeat(32) + ', audit.claim_id'),
+  assert.equal(clean('at https://a.example/x and w-1.t.workers.dev, 10.1.2.3:80, db_1A, ' + PREFIX + 'ab12, ' + SUITE_PREFIX + 'ab12, ' + 'a'.repeat(32) + ', audit.claim_id'),
     'at <address> and <host>, <host>, <name>, <name>, <name>, <id>, audit.claim_id');
+});
+
+test('race: missing refusals make both first-commit verdicts invalid', async () => {
+  const { openPool } = await import('./race/pool.mjs');
+  const { target, close } = localSqlite();
+  // Let the real clients commit, then lose the refusals in transit (#4219).
+  const clients = async (...args) => {
+    const pool = await openPool(...args);
+    return { ...pool, async run(...call) {
+      const replies = await pool.run(...call);
+      return replies.map(r => r.value?.kind === 'refused' ? { ...r, value: { kind: 'unknown' } } : r);
+    } };
+  };
+  try {
+    const report = await runRace(target, { plan: TINY, clients });
+    for (const subject of ['a revocation', 'a suspension', 'a policy change', 'a new generation']) {
+      const name = subject + ' commits first';
+      const result = report.cases[name];
+      assert.equal(result?.rounds, 1, name + ': ' + report.stopped);
+      assert.equal(result.refusalsValid, false, name);
+      assert.equal(result.verdict, 'not valid', name);
+    }
+  } finally { await close(); }
 });
 
 test('the judge requires refusals when no client can win', () => {
@@ -1263,7 +1286,11 @@ function fakeCloudflare({ workers = [], end = Date.now() + 3600000, loseWorker =
     if (path === '/client/v4/graphql') {
       assert.deepEqual(JSON.parse(body).variables, { accountTag: ACCOUNT, day: new Date().toISOString().slice(0, 10) });
       if (analyticsBody !== undefined) return new Response(analyticsBody);
-      const groups = rows ? [{ sum: { rowsWritten: rows } }] : [];
+      // A list gives one number for each reading, and the last one stays. null is the answer to a token
+      // without Account Analytics Read, as measured on 2026-12-23 (#4293).
+      const read = Array.isArray(rows) ? (rows.length > 1 ? rows.shift() : rows[0]) : rows;
+      if (read === null) return Response.json({ data: null, errors: [{ message: 'not authorized for that account', extensions: { code: 'authz' } }] });
+      const groups = read ? [{ sum: { rowsWritten: read } }] : [];
       return Response.json({ data: { viewer: { accounts: [{ d1AnalyticsAdaptiveGroups: groups }] } }, errors: null, ...analytics });
     }
     if (path === '/tokens/verify') return reply({ status: 'active', expires_on: end && new Date(end).toISOString() }, verify);
@@ -1313,6 +1340,8 @@ test('a new Worker is ready only after 5 good replies in sequence, with a wait b
     fetcher: (url, options) => { if (new URL(url).hostname.endsWith('.workers.dev')) events.push(options.headers.connection ?? 'later'); return fetcher(url, options); } });
   const { result, lines } = await run(dir, fake, { ...onCloudflare, provider });
   assert.equal(result.verdict, 'pass', lines.join('\n'));
+  // The waits between the readings of the written rows come first.
+  assert.deepEqual(events.splice(0, events.indexOf('close')), [10000, 10000]);
   // 3 good replies, a 404 and 5 good replies.
   assert.deepEqual(events.slice(0, 17), Array.from({ length: 17 }, (_, i) => i % 2 ? 2000 : 'close'));
   assert.ok(!events.slice(17).includes('close'), 'more replies than necessary');
@@ -1343,10 +1372,10 @@ test('no Worker is uploaded if its name is not shown to be free', async () => {
 
 // The operator command suite (#3867) as a live run, with fake providers and SQLite behind the API of
 // each store. This is no result for a live provider.
-async function suiteRun(dir, fake, name, more = {}, { maxRows, cases } = {}) {
+async function suiteRun(dir, fake, name, more = {}, { maxRows, cases, env } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
-  const test = operatorTest({ RACE_CF_ACCOUNT_ID: ACCOUNT, RACE_CF_API_TOKEN: KEY, RACE_BUNNY_API_KEY: KEY },
+  const test = operatorTest({ RACE_CF_ACCOUNT_ID: ACCOUNT, RACE_CF_API_TOKEN: KEY, RACE_BUNNY_API_KEY: KEY, ...env },
     { fetchImpl: fakeHostedFetch(db), pause: now, cases, ...(maxRows !== undefined && { maxRows }) });
   const options = { ...test.options, wait: now };
   try {
@@ -1384,6 +1413,15 @@ test('the live operator suite keeps no database name in the cause of a failed ca
   const { result, lines } = await suiteRun(dir, fakeCloudflare(), 'd1', {}, { cases });
   assert.equal(result.race.cases[0].why, 'no database <name> at <address>');
   assert.ok(!lines.join('\n').includes('ms1223-ab12 at'), lines.join('\n'));
+}));
+
+// Dummy values with the shape of a key that is not hex. No pattern finds them, so the run removes the exact values (#4254).
+test('the live operator suite keeps no key of the provider in the cause of a failed case', workspace(async dir => {
+  const env = { RACE_CF_API_TOKEN: 'Zq9x'.repeat(10), RACE_BUNNY_API_KEY: 'Yw8v'.repeat(10) };
+  const cases = [['site list', async () => assert.fail(`refused ${env.RACE_CF_API_TOKEN} ${env.RACE_BUNNY_API_KEY} ${env.RACE_CF_API_TOKEN}`)]];
+  const { result, lines } = await suiteRun(dir, fakeCloudflare(), 'd1', {}, { cases, env });
+  assert.equal(result.race.cases[0].why, 'refused <secret> <secret> <secret>', lines.join('\n'));
+  assert.ok(!lines.join('\n').includes('Zq9x') && !lines.join('\n').includes('Yw8v'), lines.join('\n'));
 }));
 
 test('the operator suite stops at its limit of written rows, and the database is deleted', async () => {
@@ -1426,6 +1464,31 @@ test('a D1 run that could pass the daily limit of rows is "not run", and creates
     assert.equal(result.verdict, 'pass');
     assert.equal(result.limitOfWrittenRows, 20000);
   })();
+});
+
+test('the rows written today are read 3 times, with a wait, and the highest reading counts (#4293)', async () => {
+  await workspace(async dir => {
+    const fake = fakeCloudflare({ rows: [20278, 39730, 21857] }), waits = [];
+    const provider = fetcher => cloudflare({ account: ACCOUNT, token: KEY, fetcher, wait: async ms => { waits.push(ms); } });
+    const { result, lines } = await run(dir, fake, { ...onCloudflare, provider });
+    assert.equal(result.verdict, 'pass', lines.join('\n'));
+    assert.equal(result.rowsWrittenToday, 39730);
+    assert.deepEqual(result.rowsWrittenTodayReadings, [20278, 39730, 21857]);
+    assert.deepEqual(waits.slice(0, 2), [10000, 10000]);
+  })();
+  // Only a later reading is past the limit, or has no permission: the run does not start.
+  for (const [rows, message] of [[[10, 98001, 10], /wrote 98001 D1 rows today.*Readings: 10, 98001, 10/], [[10, 10, 98001], /wrote 98001 D1 rows today/],
+    [[null], /could not be read, status 200.*Account Analytics Read/], [[10, null], /could not be read/]]) {
+    await workspace(async dir => {
+      const fake = fakeCloudflare({ rows }), lines = [];
+      const provider = cloudflare({ account: ACCOUNT, token: KEY, fetcher: fake.fetcher, wait: now, worker: false });
+      const result = await live('d1', provider, { recordPath: join(dir, 'record.json'), revision: 'rev', date: 'today',
+        check: async () => passed, race: async () => assert.fail('the run started'), maxRows: 2000, log: line => lines.push(line) });
+      assert.equal(result.verdict, 'not run', lines.join('\n'));
+      assert.match(result.cause, message);
+      assert.equal(fake.d1.size, 0);
+    })();
+  }
 });
 
 test('a run that made no secret says that none was recorded', async () => {

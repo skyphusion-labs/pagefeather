@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { refuseUnparsed } from './parses.mjs';
-import { oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
+import { literal, oneMutant, refuseFailedBaseline, refuseRepeatedIds, refuseSurvivors, survived } from './survivors.mjs';
 
 const source = resolve(import.meta.dirname, '../../management');
 const read = file => readFileSync(join(source, file), 'utf8');
@@ -90,6 +90,12 @@ const mutants = [
   ['R57', bunny, "import { edgeHandler } from '../edge.mjs';", "import { edgeHandler } from '../edge.mjs';\nimport '../fixtures/authenticator.mjs';", mount, 'no entry file of a host reaches'],
   ['R103', 'pages.mjs', "import { registerPagePath } from './page-paths.mjs';", "const registerPagePath = /^\\/register\\/([^/]+)\\/([^/]+)$/;", 'operator_test.mjs', 'N18: no registration link before'],
   // One check of the writer row for each protected request (#4076).
+  ['R138', 'hosts/store.mjs', 'await verifyWriter(driver, { storeId, generation: Number(generation) });', '', writer, 'cloudflare: ' + warmCopy],
+  ['R139', 'hosts/store.mjs', 'const check = () => checked ?? ready();', 'const check = async () => {};', writer, 'two requests at one time in one copy'],
+  ['R140', guard, 'ready === SELF_CHECKED ? adapters', 'ready ? adapters', writer, notBuilt],
+  ['R141', 'store.mjs', 'row?.store_id === storeId && row.generation === generation', 'row?.generation === generation', writer, 'cloudflare: same generation on another store'],
+  ['R142', http, 'store_unavailable: 503', 'store_unavailable: 401', writer, 'cloudflare: ' + warmCopy],
+  ['R143', 'passkeys.mjs', "unavailable = () => failure('unavailable')", "unavailable = () => failure('refused')", writer, 'bunny: ' + warmCopy],
   ['R106', 'hosts/store.mjs', 'const ready = () => checked = verify()', 'const ready = () => checked ??= verify()', writer, 'cloudflare: ' + warmCopy],
   ['R107', http, "try { await ready(); } catch { return { allowed: false, kind: 'store_unavailable' }; }", '', writer, 'local: ' + warmCopy],
   ['R108', 'pages.mjs', 'try { await ready(); } catch { return unavailable(); }', '', writer, 'local: ' + warmCopy],
@@ -99,7 +105,7 @@ const mutants = [
   ['R112', 'hosts/store.mjs', 'await (version ??= verifyVersion(driver)', 'await (version = verifyVersion(driver)', writer, oneCheck],
   ['R113', 'hosts/store.mjs', 'version = undefined; throw error;', 'throw error;', writer, 'a check that failed once'],
   ['R114', 'hosts/store.mjs', 'checked = undefined; throw error;', 'throw error;', writer, 'a check that failed once'],
-  ['R115', local, 'preflight, writeStore, origin, ready }),', 'preflight, writeStore, origin }),', writer, 'local: ' + coldCopy],
+  ['R115', local, 'preflight, writeStore, siteAdd, versions, origin, ready }),', 'preflight, writeStore, siteAdd, origin }),', writer, 'local: ' + coldCopy],
   // A host with a store and no check of it is not built (#4076).
   ['R116', guard, "adapters.auth && typeof adapters.ready !== 'function'", 'false', writer, notBuilt],
   ['R117', guard, '? checked(createStore(driver)) : {}', '? createStore(driver) : {}', writer, notBuilt],
@@ -134,9 +140,12 @@ const mutants = [
   ['R132', harness, "console.error('the run stopped: ' + redact(error.message, [", "console.error('the run stopped: ' + error.message, void redact('', [", 'e2e_test.mjs', 'a package build that fails is printed redacted'],
   ['R133', harness, 'if (teardownOnly && removeDeadLock(recordPath))', 'if (false)', 'e2e_test.mjs', 'takes the lock of a process that is gone'],
   ['R134', 'install/record.mjs', "try { process.kill(pid, 0); return false; }\n  catch (error) { if (error.code !== 'ESRCH') return false; }", '', 'e2e_test.mjs', 'takes the lock of a process that is gone'],
-  ['R135', 'install/record.mjs', 'writeFileSync(lock, String(process.pid));', '', 'e2e_test.mjs', 'takes the lock of a process that is gone'],
+  ['R135', 'install/record.mjs', 'writeFileSync(lock, `${process.pid} ${hostname()}`);', '', 'e2e_test.mjs', 'takes the lock of a process that is gone'],
   ['R136', harness, "try { service.kill('SIGTERM'); } catch { /* it ended */ }\n  }\n  for", "}\n  for", 'e2e_test.mjs', 'what a signal ends includes the local service'],
   ['R137', 'install/record.mjs', "if (error.code !== 'ESRCH') return false;", '', 'e2e_test.mjs', 'a lock of a process of another user stays'],
+  ['R144', 'install/record.mjs', 'host !== hostname() || ', '', 'e2e_test.mjs', 'a lock of another machine stays'],
+  ['R145', 'install/record.mjs', "if (error.code !== 'ENOENT') throw error;", 'throw error;', 'e2e_test.mjs', 'two --teardown runs on one lock do not cross'],
+  ['R146', 'install/record.mjs', 'if (deadLock(mine)) {', 'if (true) {', 'e2e_test.mjs', 'two --teardown runs on one lock do not cross'],
   // The state move in the end-to-end run: each edit takes one check away.
   ['R80', moveSteps, 'if (hosted) return count(await oldCopiesGone(ask, { waits, trail }));', 'if (hosted) return ask();', 'e2e-move_test.mjs', 'an old copy that answers late after the cancel is waited out'],
   ['R81', moveSteps, 'must(paused.status === 409 || paused.status === 503,', 'must(true,', 'e2e-move_test.mjs', 'a write is taken while the move is stopped'],
@@ -163,6 +172,30 @@ const mutants = [
   ['R58', guard, "if (!plain) headers.set('strict-transport-security', HSTS);", '', mount, 'cloudflare: off or a wrong value'],
   ['R59', guard, "refusal(503, 'unavailable', plain)", "refusal(503, 'unavailable')", mount, 'HTTPS only is '],
   ['R60', guard, 'if (!plain) headers', 'headers', mount, 'local: off or a wrong value'],
+  // The site add routes (#4330) and the site state in the list (#4375).
+  ['R147', 'add-routes.mjs', 'if (decision.allowed) return { digest: decision.digest, holds: true };', 'return { digest: decision.digest ?? \'\', holds: true };', 'add-routes_test.mjs', 'W18 with a switch off'],
+  ['R148', 'add-routes.mjs', 'return { reply: name === \'submit\' ? refuse(403, \'forbidden\') : notFound() };', 'return { reply: refuse(403, \'forbidden\') };', 'add-routes_test.mjs', 'W20 no grant, another tenant'],
+  ['R149', 'add-routes.mjs', 'if (!siteAdd) return caller.holds ? refuse(501, \'capability_unavailable\') : notFound();', 'if (!siteAdd) return refuse(501, \'capability_unavailable\');', 'add-routes_test.mjs', 'W18 with a switch off'],
+  ['R150', 'add-routes.mjs', 'if (!siteAdd.available(tenant)) return refuse(501, \'capability_unavailable\');\n    const { body, reply } = await bodyOf(request, oneName);', 'const { body, reply } = await bodyOf(request, oneName);', 'add-routes_test.mjs', 'W18 a tenant with no write profile'],
+  ['R151', 'add-routes.mjs', 'if (!siteAdd.available(tenant)) return refuse(501, \'capability_unavailable\');\n    if (!uuid', 'if (!uuid', 'add-routes_test.mjs', 'W18 a tenant with no write profile'],
+  ['R152', 'add-routes.mjs', '  if (new URL(request.url).search) return refuse(400, \'invalid_query\');\n', '', 'add-routes_test.mjs', '#4330 submit takes one closed body'],
+  ['R153', 'add-routes.mjs', 'if (request.headers.get(\'content-type\') !== \'application/json\')', 'if (false)', 'add-routes_test.mjs', 'W4 an approval needs another person'],
+  ['R154', 'add-routes.mjs', 'if (!shape.test(text)) return', 'if (false) return', 'add-routes_test.mjs', '#4330 submit takes one closed body'],
+  ['R155', 'add-routes.mjs', 'if (!idempotencyKey.test(key)) return', 'if (false) return', 'add-routes_test.mjs', '#4330 submit takes one closed body'],
+  ['R156', 'add-routes.mjs', 'String(Math.ceil(result.retryAfter / 1000))', 'String(result.retryAfter - result.retryAfter)', 'add-routes_test.mjs', 'W19 a person at the submit limit'],
+  ['R157', 'add-routes.mjs', 'return refuse(503, kind === \'busy\' || kind === \'unknown\' ? kind : \'unavailable\');', 'return refuse(503, \'unavailable\');', 'add-routes_test.mjs', 'W19 a person at the submit limit'],
+  ['R158', 'add-routes.mjs', 'if (text !== \'\') return', 'if (false) return', 'add-routes_test.mjs', 'W20 the requester cancels'],
+  ['R159', 'add-routes.mjs', 'oneDigest = /^\\s*\\{\\s*"digest"\\s*:\\s*"[0-9a-f]{64}"\\s*\\}\\s*$/;', 'oneDigest = /digest/;', 'add-routes_test.mjs', 'W4 an approval needs another person'],
+  ['R160', 'site-add.mjs', 'return { kind: [\'refused\', \'unknown\'].includes(result.kind) ? result.kind : \'unavailable\' };', 'return { kind: \'cancelled\', operationId };', 'add-routes_test.mjs', 'W20 the requester cancels'],
+  ['R161', 'commands.mjs', 'live: writers.size > 0', 'live: true', 'add-routes_test.mjs', 'P19 OpenAPI lists the add routes'],
+  ['R162', 'http.mjs', 'adds ? addRoutePaths() : {}', 'addRoutePaths()', 'add-routes_test.mjs', 'P19 OpenAPI lists the add routes'],
+  ['R163', 'client-routes.mjs', 'Boolean(siteAdd?.available(tenant)), \'tenant\']],\n    [actions.siteAddApprove]', 'true, \'tenant\']],\n    [actions.siteAddApprove]', 'add-routes_test.mjs', '#4330 capabilities name the add actions'],
+  ['R164', 'client-routes.mjs', '.map(({ id, state }) => ({ siteId: id, state })) }];', '.map(({ id }) => ({ siteId: id, state: \'active\' })) }];', 'add-routes_test.mjs', '#4330 a site add goes from submit'],
+  ['R165', 'store.mjs', "sql`o.state = 'queued' AND ${requester}`", "sql`${requester}`", 'add-routes_test.mjs', 'W20 a cancel on a running add'],
+  ['R166', 'store.mjs', "sql`o.state = 'queued' AND ${requester}`", "sql`${requester}`", 'add-routes_test.mjs', 'W20 a cancel on a partial'],
+  ['R167', 'add-routes.mjs', 'return [200, { kind: \'add\', operationId, site, state,', 'return [200, { kind: \'add\', operationId, site, state: \'completed\',', 'add-routes_test.mjs', '#4330 partial, refused'],
+  ['R168', 'add-routes.mjs', 'const result = await siteAdd.approve(digest, tenant, id, body.digest);', 'const result = request.signal.aborted ? { kind: \'unavailable\' } : await siteAdd.approve(digest, tenant, id, body.digest);', 'add-routes_test.mjs', 'W14 a client that leaves'],
+  ['R169', 'add-routes.mjs', 'route.name === \'lookup\' ? \'unavailable\' : \'unknown\'', '\'unavailable\'', 'add-routes_test.mjs', 'a throw after a write gives unknown'],
 ];
 
 refuseRepeatedIds(mutants);
@@ -181,7 +214,7 @@ function run(directory, tests, name) {
   args.push(join(directory, tests));
   return spawnSync('deno', args, { encoding: 'utf8', timeout: 120000, env: { ...process.env, NO_COLOR: '1' } });
 }
-const line = (verdict, name) => new RegExp('^' + verdict + ' \\d+ - .*' + name, 'm');
+const line = (verdict, name) => new RegExp('^' + verdict + ' \\d+ - .*' + literal(name), 'm');
 if (process.argv.includes('--check')) {
   console.log('Verified ' + mutants.length + ' unique route mutation anchors and named tests');
 } else {

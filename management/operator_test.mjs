@@ -90,11 +90,11 @@ Deno.test('a store of another version or digest is refused with the migration st
   try {
     ok(await w.run(['list', ...where]));
     w.db.exec('DROP INDEX operations_active');
-    refused(await enroll(w), /not those of version 2\. .*manage upgrade --provider local/);
+    refused(await enroll(w), /not those of version 3\. .*manage upgrade --provider local/);
     w.db.exec("CREATE UNIQUE INDEX operations_active ON operations(tenant, site) WHERE 0");
-    refused(await enroll(w), /not those of version 2/);
+    refused(await enroll(w), /not those of version 3/);
     w.db.exec('DELETE FROM schema_version; INSERT INTO schema_version VALUES (1)');
-    refused(await enroll(w), /schema version 1, not 2\. .*manage upgrade/);
+    refused(await enroll(w), /schema version 1, not 3\. .*manage upgrade/);
     assert.equal(w.db.prepare('SELECT COUNT(*) AS n FROM enrollments').get().n, 0);
   } finally { await w.done(); }
 });

@@ -6,12 +6,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { actions, requiredAction, testChangeRequest as testRequest } from './actions.mjs';
+import { actions, requiredAction, siteAddRequest, testChangeRequest as testRequest, tenantActions } from './actions.mjs';
 import { issueToken } from './auth.mjs';
 import { authorize } from './authorize.mjs';
 import { StoreError, WORK } from './store-driver.mjs';
 import { EXPIRED_BATCH, MAX_LIVE_CHALLENGES, MAX_QUEUED_OPERATIONS, MAX_QUEUED_PER_PERSON, MAX_SUBMISSIONS,
-  MAX_SUBMISSIONS_PER_PERSON, SUBMISSION_WINDOW, managementStore, newClaimId, shortCode } from './store.mjs';
+  MAX_SUBMISSIONS_PER_PERSON, SUBMISSION_WINDOW, managementStore, newClaimId, shortCode, ADD_EVIDENCE } from './store.mjs';
 
 export const schemaText = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
 export const digestOf = seed => issueToken(seed).digest;
@@ -48,7 +48,7 @@ const anyWork = host => ({ ...host, driver: lifted(host.driver), reopen: async (
 
 export async function setup(host, create = managementStore) {
   const { driver } = host;
-  const identity = { storeId: 'store-1', generation: 1 };
+  const identity = { storeId: 'store-1', generation: 1, commands: ['site-add'] };
   const store = create(driver, identity);
   await kind(store.writers.initialize({ claimId: id(), actor: 'op' }), 'won');
   for (const [tenant, sites] of [['t', ['s', 's2']], ['u', ['s']]]) {
@@ -99,6 +99,52 @@ export async function approved(f, key, extra) {
 const testChange = (f, changeId, extra = {}) => ({ claimId: id(), ...site, key: 'key-' + changeId, request: testRequest,
   action: actions.testChange, requesterDigest: f.dev.digest, ttl: TTL, changeId, enrollmentRevision: 1,
   policyRevision: 1, ...extra });
+
+// A site add (#4327). The request names the site of the operation.
+const siteAdd = (f, name, extra = {}) => ({ claimId: id(), tenant: 't', site: name, key: 'add-' + name,
+  request: siteAddRequest(name), action: actions.siteAdd, requesterDigest: f.dev.digest, ttl: TTL, ...extra });
+// dev can submit an add and lead can approve it, each with a grant for the tenant only.
+async function adders(host, create) {
+  const f = await setup(anyWork(host), create);
+  for (const [principal, action] of [['dev', actions.siteAdd], ['lead', actions.siteAddApprove]]) {
+    await kind(f.store.grants.add(f.grant(principal, action, { tenant: 't', site: null })), 'won');
+  }
+  return f;
+}
+const addRow = async (f, operationId) => (await rows(f, 'SELECT * FROM operations WHERE id = ?', operationId))[0];
+const siteState = async (f, name, tenant = 't') =>
+  (await f.store.sites.list(tenant)).find(row => row.id === name)?.state ?? 'absent';
+async function submitAdd(f, name, extra) {
+  const submission = siteAdd(f, name, extra);
+  await kind(f.store.operations.submit(submission), 'won', 'submit ' + name);
+  return submission.claimId;
+}
+// The input of approvals.issue for one add, with the digest that the approver saw.
+async function approveInput(f, operationId, extra = {}) {
+  const row = await addRow(f, operationId);
+  return { claimId: id(), tenant: row.tenant, site: row.site, operationId, approverDigest: f.lead.digest,
+    configRevision: 'c1', ttl: TTL, digest: row.digest, ...extra };
+}
+async function approvedAdd(f, name, extra) {
+  const input = await approveInput(f, await submitAdd(f, name, extra));
+  await kind(f.store.approvals.issue(input), 'won', 'approve ' + name);
+  return { tenant: input.tenant, site: name, operationId: input.operationId, approvalId: input.claimId, configRevision: 'c1' };
+}
+async function runningAdd(f, name, extra) {
+  const input = await approvedAdd(f, name, extra);
+  const { claimId: runClaimId } = await kind(f.store.operations.claim({ ...input, claimId: id() }), 'won', 'claim ' + name);
+  return { actor: 'op', tenant: input.tenant, site: name, operationId: input.operationId, runClaimId };
+}
+const finishAdd = (f, run, state, steps) => f.store.operations.finish({ ...run, claimId: id(), state,
+  result: steps === null ? null : { steps } });
+const settleAdd = (f, { tenant, site, operationId }, state, evidence) =>
+  f.store.operations.settle({ claimId: id(), actor: 'op', tenant, site, operationId, state, evidence });
+// Each row of the store that a refused or unsupported call must leave as it is.
+const unchanged = async (f, send, expected, message) => {
+  const before = await everything(f);
+  await kind(send(), expected, message);
+  assert.equal(await everything(f), before, message);
+};
 
 export async function registerPasskey(f, principal, credentialId, publicKey = 'key_' + credentialId) {
   const linkDigest = digestOf(), challengeDigest = digestOf(), pendingId = id();
@@ -274,9 +320,25 @@ export async function everyWrite(f, run, { together = false } = {}) {
     const pendingId = await register('two');
     await write('passkey.accept', c => s.passkeys.accept({ ...c, actor: op, ...site, pendingId, code }));
   };
+  const add = async () => {
+    for (const [principal, action] of [['dev', actions.siteAdd], ['lead', actions.siteAddApprove]]) {
+      await write('grant.add', c => s.grants.add({ ...f.grant(principal, action, { tenant: 't', site: null }), ...c }));
+    }
+    let operationId, approvalId;
+    await write('operation.submit', c => { operationId = c.claimId; return s.operations.submit(siteAdd(f, 'new1', c)); });
+    // No row when the store refused the submit, as for an old writer.
+    const [row] = await rows(f, 'SELECT digest FROM operations WHERE id = ?', operationId);
+    const made = { tenant: 't', site: 'new1', operationId };
+    await write('approval.issue', c => { approvalId = c.claimId; return s.approvals.issue({ ...c, ...made,
+      approverDigest: f.lead.digest, configRevision: 'c1', ttl: TTL, digest: row?.digest ?? null }); });
+    await write('operation.claim', c => s.operations.claim({ ...c, ...made, approvalId, configRevision: 'c1' }));
+    await write('operation.recover', c => s.operations.recover({ ...made, actor: op, ...c }));
+    await write('operation.settle.failed.nothing_left', c => s.operations.settle({ ...made, actor: op, ...c,
+      state: 'failed', evidence: 'nothing_left' }));
+  };
   // No lane needs a row of another lane. The confirmations below need the
   // passkey, and a site where nothing runs.
-  const lanes = [people, tokens, grants, secondSite, cancel, expire, runs, refusedKey, acceptedKey];
+  const lanes = [people, tokens, grants, secondSite, cancel, expire, runs, add, refusedKey, acceptedKey];
   if (together) {
     const failed = (await Promise.allSettled(lanes.map(lane => lane()))).find(({ status }) => status === 'rejected');
     if (failed) throw failed.reason;
@@ -525,7 +587,7 @@ export const contractCases = {
       await raise(1);
       await kind(send({ claimId: id() }), 'won', name + ' control');
     });
-    assert.equal(seen.size, 29, [...seen].join(' '));
+    assert.equal(seen.size, 30, [...seen].join(' '));
     await kind(f.store.writers.advance({ claimId: id(), actor: 'op', phase: 'paused' }), 'won');
     const next = f.using(f.driver, 2);
     const grant = f.grant('lead', actions.siteRead);
@@ -622,11 +684,407 @@ export const contractCases = {
       assert.ok(row.actor, name);
       events.add(name);
     });
-    assert.equal(events.size, 29);
+    assert.equal(events.size, 30);
     const chain = await rows(f, 'SELECT digest, previous FROM audit ORDER BY seq');
     chain.forEach((row, i) => assert.equal(row.previous, i ? chain[i - 1].digest : null));
     const { full, ...checked } = await f.store.audit.verify();
     assert.deepEqual(checked, { ok: true, count: chain.length, last: chain.at(-1).digest });
+  },
+
+  async 'site add: a host that does not list the command stores nothing'(host, create) {
+    const f = await adders(host, create);
+    const none = create(f.driver, { storeId: 'store-1', generation: 1 });
+    await unchanged(f, () => none.operations.submit(siteAdd(f, 'n')), 'refused', 'no command list');
+    // A driver that takes the test change only refuses before any request.
+    await unchanged(f, () => testChangeOnly(f).store.operations.submit(siteAdd(f, 'n')), 'unsupported', 'limited driver');
+    // Stored work of another host is not approved and not started by a host with no executor.
+    const operationId = await submitAdd(f, 'n');
+    const issue = await approveInput(f, operationId);
+    await unchanged(f, () => none.approvals.issue(issue), 'refused', 'approve on a host with no executor');
+    await kind(f.store.approvals.issue(issue), 'won');
+    const claim = { tenant: 't', site: 'n', operationId, approvalId: issue.claimId, configRevision: 'c1' };
+    await unchanged(f, () => none.operations.claim({ ...claim, claimId: id() }), 'refused', 'claim on a host with no executor');
+    await kind(f.store.operations.claim({ ...claim, claimId: id() }), 'won', 'control');
+    for (const commands of [['write'], ['site-add', 'x'], 'site-add', null]) {
+      assert.throws(() => create(f.driver, { storeId: 'store-1', generation: 1, commands }), /Invalid store input: commands/);
+    }
+  },
+
+  async 'site add: only the two tenant actions give it, and they give nothing else'(host, create) {
+    const f = await setup(anyWork(host), create);
+    const tenantOnly = tenantActions;
+    const tenant = { tenant: 't', site: null };
+    const person = async (principal, grants) => {
+      const token = issueToken();
+      await kind(f.store.principals.add({ claimId: id(), actor: 'op', tenant: 't', principal }), 'won');
+      await kind(f.store.tokens.issue({ claimId: id(), actor: 'op', tenant: 't', principal, digest: token.digest, ttl: 3600000 }), 'won');
+      // Raw, so that a grant which grants.add refuses is tested too.
+      for (const [where, action] of grants) await raw(f, 'INSERT INTO grants VALUES (?, ?, ?, ?)', 't', principal, where, action);
+      return token;
+    };
+    const held = await person('adder', [[null, actions.siteAdd]]);
+    const target = await submitAdd(f, 'target', { requesterDigest: held.digest });
+    let n = 0;
+    for (const action of Object.values(actions)) {
+      for (const where of [null, 's']) {
+        const name = action + ' ' + (where ?? 'tenant');
+        const token = await person('p' + n, [[where, action]]);
+        const expected = (word) => where === null && action === word ? 'won' : 'refused';
+        await kind(f.store.operations.submit(siteAdd(f, 'site' + n, { requesterDigest: token.digest })),
+          expected(actions.siteAdd), 'submit with ' + name);
+        const issue = await approveInput(f, target, { approverDigest: token.digest });
+        await kind(f.store.approvals.issue(issue), expected(actions.siteAddApprove), 'approve with ' + name);
+        n++;
+      }
+    }
+    // operations.approve on each site of the tenant does not approve an add.
+    const every = await person('all', [['s', actions.approve], ['s2', actions.approve], [null, actions.approve]]);
+    await kind(f.store.approvals.issue(await approveInput(f, target, { approverDigest: every.digest })), 'refused');
+    // Neither new action gives another action: a tenant grant and a site grant of it submit no write.
+    const wide = await person('wide', tenantOnly.flatMap(action => [[null, action], ['s', action]]));
+    await kind(f.store.operations.submit({ claimId: id(), ...site, key: 'w', request: writeRequest, action: actions.write,
+      requesterDigest: wide.digest, ttl: TTL }), 'refused');
+    const [mine] = await Promise.all([submitWrite(f, 'w')]);
+    await kind(f.store.approvals.issue({ claimId: id(), ...site, operationId: mine, approverDigest: wide.digest,
+      configRevision: 'c1', ttl: TTL }), 'refused', 'approve a write');
+    // grants.add makes them for the tenant only, and none for a site.
+    for (const action of tenantOnly) {
+      await unchanged(f, () => f.store.grants.add(f.grant('lead', action)), 'refused', 'a site grant of ' + action);
+      await kind(f.store.grants.add(f.grant('lead', action, tenant)), 'won', action);
+    }
+    assert.equal(requiredAction(siteAddRequest('x')), actions.siteAdd);
+    for (const action of [actions.siteAddApprove, actions.write]) {
+      await assert.rejects(async () => f.store.operations.submit(siteAdd(f, 'bad', { action })), /Invalid store input/);
+    }
+    for (const request of [siteAddRequest('other'), '{"command":"site-add"}',
+      '{"command":"site-add","name":"bad","x":1}', '{"name":"bad","command":"site-add"}']) {
+      await assert.rejects(async () => f.store.operations.submit(siteAdd(f, 'bad', { request })), /Invalid store input/, request);
+    }
+  },
+
+  async 'site add: the submission makes a pending site, and one name is taken one time'(host, create) {
+    const f = await adders(host, create);
+    for (const name of ['s', 's2']) await unchanged(f, () => f.store.operations.submit(siteAdd(f, name)), 'refused', name);
+    const submissions = [siteAdd(f, 'n'), siteAdd(f, 'n')];
+    const results = await Promise.all(submissions.map(input => f.store.operations.submit(input)));
+    assert.deepEqual(results.map(result => result.kind).sort(), ['existing', 'won']);
+    assert.equal((await rows(f, "SELECT count(*) AS n FROM sites WHERE id = 'n'"))[0].n, 1);
+    assert.equal((await rows(f, "SELECT count(*) AS n FROM operations WHERE site = 'n'"))[0].n, 1);
+    assert.equal(await siteState(f, 'n'), 'pending');
+    assert.equal(await siteState(f, 's'), 'active');
+    assert.equal(await siteState(f, 'n', 'u'), 'absent');
+    await unchanged(f, () => f.store.operations.submit(siteAdd(f, 'n', { key: 'other' })), 'refused', 'another key');
+    await unchanged(f, () => f.store.sites.add({ claimId: id(), actor: 'op', tenant: 't', site: 'n' }), 'refused', 'operator');
+    // Nothing can be added to a site that is not active.
+    const pending = { tenant: 't', site: 'n' };
+    await unchanged(f, () => f.store.grants.add(f.grant('dev', actions.write, pending)), 'refused', 'grant');
+    await unchanged(f, () => f.store.enrollments.set({ claimId: id(), actor: 'op', ...pending,
+      adminOrigin: 'https://n.example', state: 'active', expectedRevision: 0 }), 'refused', 'enrollment');
+    await unchanged(f, () => f.store.policies.set({ claimId: id(), actor: 'op', ...pending, selfConfirm: true,
+      expectedRevision: 0 }), 'refused', 'policy');
+    // No other work of a site that is not active is submitted or started, also with a grant that is there.
+    const work = await approved(f, 'held');
+    await raw(f, "UPDATE sites SET state = 'pending' WHERE tenant = 't' AND id = 's'");
+    await unchanged(f, () => f.store.operations.submit({ claimId: id(), ...site, key: 'late', request: writeRequest,
+      action: actions.write, requesterDigest: f.dev.digest, ttl: TTL }), 'refused', 'submit');
+    await unchanged(f, () => f.store.operations.claim({ ...work, claimId: id() }), 'refused', 'claim');
+  },
+
+  async 'site add: a cancelled or expired add that never ran frees its name'(host, create) {
+    const f = await adders(host, create);
+    const cancel = (operationId, name) => f.store.operations.cancel({ claimId: id(), tenant: 't', site: name, operationId,
+      requesterDigest: f.dev.digest });
+    const expire = (operationId, name) => f.store.operations.expire({ claimId: id(), actor: 'op', tenant: 't', site: name, operationId });
+    const first = await submitAdd(f, 'n');
+    await kind(cancel(first, 'n'), 'won');
+    assert.equal(await siteState(f, 'n'), 'absent');
+    const second = await submitAdd(f, 'n', { key: 'again' });
+    await raw(f, 'UPDATE operations SET expires_at = ' + PAST + ' WHERE id = ?', second);
+    await kind(expire(second, 'n'), 'won');
+    assert.equal(await siteState(f, 'n'), 'absent');
+    // An add that waited too long does not hold its name from the next submission.
+    const left = await submitAdd(f, 'n', { key: 'third' });
+    await raw(f, 'UPDATE operations SET expires_at = ' + PAST + ' WHERE id = ?', left);
+    await submitAdd(f, 'n', { key: 'fourth' });
+    assert.equal((await addRow(f, left)).state, 'expired');
+    assert.equal(await siteState(f, 'n'), 'pending');
+    // A row with a run claim was started: a cancel cannot remove its site.
+    const run = await runningAdd(f, 'r', { key: 'r' });
+    await unchanged(f, () => cancel(run.operationId, 'r'), 'refused', 'running');
+    // The end of another operation removes no site.
+    const other = await submitWrite(f, 'w');
+    await raw(f, "UPDATE sites SET state = 'pending' WHERE tenant = 't' AND id = 's'");
+    await kind(f.store.operations.cancel({ claimId: id(), ...site, operationId: other, requesterDigest: f.dev.digest }), 'won');
+    assert.equal(await siteState(f, 's'), 'pending');
+  },
+
+  async 'site add: an approval binds the digest, two persons and one use'(host, create) {
+    const f = await adders(host, create);
+    const operationId = await submitAdd(f, 'n');
+    const good = await approveInput(f, operationId);
+    const refused = async (message, change = {}) =>
+      unchanged(f, () => f.store.approvals.issue({ ...good, claimId: id(), ...change }), 'refused', message);
+    await refused('wrong digest', { digest: 'f'.repeat(64) });
+    await refused('no digest', { digest: null });
+    // The same person with a second token and each grant.
+    const second = digestOf();
+    await kind(f.store.tokens.issue({ claimId: id(), actor: 'op', tenant: 't', principal: 'dev', digest: second, ttl: TTL }), 'won');
+    await kind(f.store.grants.add(f.grant('dev', actions.siteAddApprove, { tenant: 't', site: null })), 'won');
+    await refused('the requester approves with another token', { approverDigest: second });
+    for (const [message, sql] of [['requester token', "UPDATE tokens SET revoked_at = 1 WHERE principal = 'dev'"],
+      ['requester grant', "DELETE FROM grants WHERE action = 'sites.add'"],
+      ['approver token', "UPDATE tokens SET revoked_at = 1 WHERE principal = 'lead'"],
+      ['approver grant', "DELETE FROM grants WHERE action = 'sites.add.approve' AND principal = 'lead'"]]) {
+      const tokens = await rows(f, 'SELECT digest, revoked_at FROM tokens');
+      const grants = await rows(f, 'SELECT * FROM grants');
+      await raw(f, sql);
+      await refused(message);
+      await f.driver.atomic([{ sql: 'DELETE FROM grants', params: [] },
+        ...grants.map(row => ({ sql: 'INSERT INTO grants VALUES (?, ?, ?, ?)', params: Object.values(row) })),
+        ...tokens.map(row => ({ sql: 'UPDATE tokens SET revoked_at = ? WHERE digest = ?', params: [row.revoked_at, row.digest] }))]);
+    }
+    await assert.rejects(async () => f.store.approvals.issue({ ...good, ttl: 300001 }), /Invalid store input: ttl/);
+    await kind(f.store.approvals.issue(good), 'won', 'control');
+    const claim = { tenant: 't', site: 'n', operationId, approvalId: good.claimId, configRevision: 'c1' };
+    const held = async (message, sql, change = {}) => {
+      const approvals = await rows(f, 'SELECT expires_at, consumed_at FROM approvals');
+      if (sql) await raw(f, sql);
+      await unchanged(f, () => f.store.operations.claim({ ...claim, claimId: id(), ...change }), 'refused', message);
+      await raw(f, 'UPDATE approvals SET expires_at = ?, consumed_at = ?', approvals[0].expires_at, approvals[0].consumed_at);
+    };
+    await held('expired approval', 'UPDATE approvals SET expires_at = ' + PAST);
+    await held('used approval', 'UPDATE approvals SET consumed_at = 1');
+    await held('another configuration', null, { configRevision: 'c2' });
+    const results = await Promise.all([1, 2].map(() => f.store.operations.claim({ ...claim, claimId: id() })));
+    assert.deepEqual(results.map(result => result.kind).sort(), ['refused', 'won'], 'two claims give one winner');
+    // The digest of another command is compared too, when it is given.
+    const write = await submitWrite(f, 'w');
+    await unchanged(f, () => f.store.approvals.issue({ claimId: id(), ...site, operationId: write,
+      approverDigest: f.lead.digest, configRevision: 'c1', ttl: TTL, digest: 'f'.repeat(64) }), 'refused', 'wrong digest of a write');
+  },
+
+  async 'site add: one add runs for a tenant and two for the store'(host, create) {
+    const f = await adders(host, create);
+    const tenants = ['t', 'u', 'v'];
+    await kind(f.store.tenants.add({ claimId: id(), actor: 'op', tenant: 'v' }), 'won');
+    for (const principal of ['dev', 'lead']) {
+      await kind(f.store.principals.add({ claimId: id(), actor: 'op', tenant: 'v', principal }), 'won');
+    }
+    const people = { t: { dev: f.dev.digest, lead: f.lead.digest } };
+    for (const tenant of ['u', 'v']) {
+      people[tenant] = {};
+      for (const [principal, action] of [['dev', actions.siteAdd], ['lead', actions.siteAddApprove]]) {
+        people[tenant][principal] = digestOf();
+        await kind(f.store.tokens.issue({ claimId: id(), actor: 'op', tenant, principal, digest: people[tenant][principal], ttl: TTL }), 'won');
+        await kind(f.store.grants.add(f.grant(principal, action, { tenant, site: null })), 'won');
+      }
+    }
+    const approvedFor = async (tenant, name) => {
+      const operationId = await submitAdd(f, name, { tenant, requesterDigest: people[tenant].dev });
+      const input = await approveInput(f, operationId, { approverDigest: people[tenant].lead });
+      await kind(f.store.approvals.issue(input), 'won');
+      return { tenant, site: name, operationId, approvalId: input.claimId, configRevision: 'c1' };
+    };
+    const claim = input => f.store.operations.claim({ ...input, claimId: id() });
+    const [first, second] = [await approvedFor('t', 'a'), await approvedFor('t', 'b')];
+    const [other, third] = [await approvedFor('u', 'a'), await approvedFor(tenants[2], 'a')];
+    await kind(claim(first), 'won');
+    await kind(claim(second), 'refused', 'the second add of a tenant');
+    await kind(claim(other), 'won', 'another tenant');
+    await kind(claim(third), 'refused', 'the third add of the store');
+    await kind(f.store.operations.recover({ claimId: id(), actor: 'op', tenant: 'u', site: 'a', operationId: other.operationId }), 'won');
+    await kind(claim(third), 'won', 'an add that is not running takes no place');
+  },
+
+  async 'site add: an unknown add holds the place of its tenant only'(host, create) {
+    const f = await adders(host, create);
+    const tenants = ['t', 'u'];
+    const person = async principal => {
+      const digest = digestOf();
+      await kind(f.store.tokens.issue({ claimId: id(), actor: 'op', tenant: 'u', principal, digest, ttl: 3600000 }), 'won');
+      await kind(f.store.grants.add(f.grant(principal, principal === 'dev' ? actions.siteAdd : actions.siteAddApprove,
+        { tenant: 'u', site: null })), 'won');
+      return digest;
+    };
+    const dev = await person('dev'), lead = await person('lead');
+    const approvedFor = async (tenant, name) => {
+      if (tenant === tenants[0]) return approvedAdd(f, name);
+      const operationId = await submitAdd(f, name, { tenant, requesterDigest: dev, key: name });
+      const input = await approveInput(f, operationId, { approverDigest: lead });
+      await kind(f.store.approvals.issue(input), 'won');
+      return { tenant, site: name, operationId, approvalId: input.claimId, configRevision: 'c1' };
+    };
+    const claim = input => f.store.operations.claim({ ...input, claimId: id() });
+    const [first, second, other] = [await approvedFor('t', 'a'), await approvedFor('t', 'b'), await approvedFor('u', 'a')];
+    const { claimId: runClaimId } = await kind(claim(first), 'won');
+    await kind(f.store.operations.finish({ claimId: id(), actor: 'op', tenant: 't', site: 'a',
+      operationId: first.operationId, runClaimId, state: 'unknown', result: null }), 'won');
+    await unchanged(f, () => claim(second), 'refused', 'the tenant of the unknown add');
+    await kind(claim(other), 'won', 'another tenant');
+    await kind(settleAdd(f, first, 'failed', 'left_as_named'), 'won');
+    await kind(claim(second), 'won', 'after the settle');
+  },
+
+  async 'site add: only completed makes the site active, and the result is closed words'(host, create) {
+    const f = await adders(host, create);
+    for (const [state, expected] of [['completed', 'active'], ['refused', 'pending'], ['failed', 'pending'],
+      ['partial', 'pending'], ['unknown', 'pending']]) {
+      const run = await runningAdd(f, state);
+      for (const result of [{ steps: ['bucket', 'bucket'] }, { steps: ['worker'] }, { steps: ['route'], url: 'x' },
+        { steps: 'route' }]) {
+        await assert.rejects(async () => f.store.operations.finish({ ...run, claimId: id(), state, result }),
+          /Invalid store input: result/, JSON.stringify(result));
+      }
+      await unchanged(f, () => f.store.operations.finish({ ...run, claimId: id(), state, result: { code: 0, ok: true } }),
+        'refused', 'the result of another command');
+      if (state !== 'unknown') await unchanged(f, () => finishAdd(f, run, state, null), 'refused', 'no result');
+      // #4374: a state and its steps must agree. refused and failed name none.
+      const empty = state === 'refused' || state === 'failed';
+      const steps = empty ? [] : ['script', 'probe', 'database', 'kv'];
+      if (state !== 'unknown') {
+        await assert.rejects(async () => finishAdd(f, run, state, empty ? ['bucket'] : []),
+          /Invalid store input: result/, 'contradiction ' + state);
+      }
+      await kind(finishAdd(f, run, state, steps), 'won', state);
+      assert.equal(await siteState(f, state), expected, state);
+      assert.equal((await addRow(f, run.operationId)).result,
+        JSON.stringify({ site: state, state, steps: empty ? [] : ['probe', 'database', 'kv', 'script'] }));
+      // The name is held until the operator settles.
+      await unchanged(f, () => f.store.operations.submit(siteAdd(f, state, { key: 'again-' + state })), 'refused', 'held ' + state);
+    }
+    // A lost run can end with nothing known. The adds above used the limit of the person.
+    await raw(f, 'UPDATE operations SET created = created - ' + SUBMISSION_WINDOW);
+    await raw(f, "UPDATE operations SET state = 'failed' WHERE state = 'unknown'");
+    const run = await runningAdd(f, 'lost');
+    await kind(finishAdd(f, run, 'unknown', null), 'won');
+    assert.equal((await addRow(f, run.operationId)).result, 'null');
+    // The result of an add is for an add only.
+    const write = await approved(f, 'w');
+    const { claimId: runClaimId } = await kind(f.store.operations.claim({ ...write, claimId: id() }), 'won');
+    await unchanged(f, () => f.store.operations.finish({ claimId: id(), actor: 'op', ...site, operationId: write.operationId,
+      runClaimId, state: 'completed', result: { steps: ['bucket'] } }), 'refused', 'a write with the result of an add');
+  },
+
+  async 'site add: the operator settles with evidence, and a name is freed only when nothing is left'(host, create) {
+    const f = await adders(host, create);
+    const lost = async (name, extra) => {
+      const run = await runningAdd(f, name, extra);
+      await kind(f.store.operations.recover({ claimId: id(), ...run }), 'won');
+      return run;
+    };
+    // W8, #4372: no evidence word closes an add that still runs.
+    const running = await runningAdd(f, 'r');
+    for (const [evidence, states] of Object.entries(ADD_EVIDENCE)) {
+      for (const state of states) {
+        await unchanged(f, () => settleAdd(f, running, state, evidence), 'refused', 'running ' + state + ' ' + evidence);
+      }
+    }
+    await kind(finishAdd(f, running, 'refused', []), 'won');
+    const run = await lost('n');
+    const refused = (state, evidence, message) => unchanged(f, () => settleAdd(f, run, state, evidence), 'refused', message);
+    await unchanged(f, () => f.store.operations.settle({ claimId: id(), actor: 'op', tenant: 't', site: 'n',
+      operationId: run.operationId, state: 'failed' }), 'refused', 'no evidence');
+    for (const [state, evidence] of [['completed', 'nothing_left'], ['completed', 'left_as_named'], ['partial', 'nothing_left'],
+      ['failed', 'site_answers'], ['failed', 'looks_fine']]) {
+      await assert.rejects(async () => settleAdd(f, run, state, evidence), /Invalid store input: evidence/, state + ' ' + evidence);
+    }
+    await kind(settleAdd(f, run, 'failed', 'left_as_named'), 'won');
+    assert.equal(await siteState(f, 'n'), 'pending');
+    await unchanged(f, () => f.store.operations.submit(siteAdd(f, 'n', { key: 'again' })), 'refused', 'the name is held');
+    // Later the operator removed what was left.
+    await kind(settleAdd(f, run, 'failed', 'nothing_left'), 'won');
+    assert.equal(await siteState(f, 'n'), 'absent');
+    assert.equal((await rows(f, "SELECT count(*) AS n FROM audit WHERE event = 'operation.settle.failed.nothing_left'"))[0].n, 1);
+    // A new add of the name is not touched by a settle of the old one.
+    const next = await lost('n', { key: 'next' });
+    await refused('failed', 'nothing_left', 'the old add');
+    await refused('completed', 'site_answers', 'the old add');
+    await kind(settleAdd(f, next, 'completed', 'site_answers'), 'won');
+    assert.equal(await siteState(f, 'n'), 'active');
+    await unchanged(f, () => settleAdd(f, next, 'failed', 'nothing_left'), 'refused', 'an active site');
+    // A settle also ends an add that the run ended as partial, and writes the new state in its result.
+    const partial = await runningAdd(f, 'p');
+    await kind(finishAdd(f, partial, 'partial', ['bucket']), 'won');
+    await kind(settleAdd(f, partial, 'completed', 'site_answers'), 'won');
+    assert.equal((await addRow(f, partial.operationId)).result, JSON.stringify({ site: 'p', state: 'completed', steps: ['bucket'] }));
+    assert.equal(await siteState(f, 'p'), 'active');
+    // Another command takes no evidence word.
+    const write = await approved(f, 'w');
+    await kind(f.store.operations.claim({ ...write, claimId: id() }), 'won');
+    await kind(f.store.operations.recover({ claimId: id(), actor: 'op', ...site, operationId: write.operationId }), 'won');
+    await unchanged(f, () => settleAdd(f, { ...site, operationId: write.operationId }, 'failed', 'nothing_left'),
+      'refused', 'a write');
+  },
+
+  async 'site add: at a start each running add becomes unknown, and nothing else changes'(host, create) {
+    const f = await adders(host, create);
+    const write = await approved(f, 'w');
+    await kind(f.store.operations.claim({ ...write, claimId: id() }), 'won');
+    const run = await runningAdd(f, 'n');
+    const queued = await submitAdd(f, 'q', { key: 'q' });
+    assert.deepEqual(await f.store.operations.recoverAdds({ actor: 'service' }),
+      { kind: 'done', recovered: [run.operationId], left: [] });
+    assert.equal((await addRow(f, run.operationId)).state, 'unknown');
+    assert.equal((await addRow(f, queued)).state, 'queued');
+    assert.equal((await addRow(f, write.operationId)).state, 'running');
+    assert.deepEqual(await f.store.operations.recoverAdds({ actor: 'service' }), { kind: 'done', recovered: [], left: [] });
+    const blind = f.using({ ...f.driver, async read() { throw new StoreError('unavailable'); } });
+    assert.deepEqual(await blind.operations.recoverAdds({ actor: 'service' }), { kind: 'unavailable' });
+  },
+
+  async 'site add: the requester and a holder of a grant can look it up, and no other'(host, create) {
+    const f = await adders(host, create);
+    const operationId = await submitAdd(f, 'n');
+    const look = (callerDigest, tenant = 't') => f.store.operations.getAdd({ tenant, operationId, callerDigest });
+    const row = await addRow(f, operationId);
+    for (const [digest, message] of [[f.dev.digest, 'requester'], [f.lead.digest, 'approver']]) {
+      const found = await look(digest);
+      assert.deepEqual([found.id, found.site, found.state, found.digest, found.request],
+        [operationId, 'n', 'queued', row.digest, siteAddRequest('n')], message);
+      assert.deepEqual(Object.keys(found), ['id', 'tenant', 'site', 'state', 'digest', 'request', 'result',
+        'created', 'updated', 'expires_at']);
+    }
+    assert.equal(await look(f.stranger.digest), null, 'another tenant');
+    assert.equal(await look(f.stranger.digest, 'u'), null, 'another tenant, its own name');
+    const write = await submitWrite(f, 'w');
+    assert.equal(await f.store.operations.getAdd({ tenant: 't', operationId: write, callerDigest: f.dev.digest }), null,
+      'not an add');
+    await raw(f, "DELETE FROM grants WHERE action = 'sites.add.approve'");
+    assert.equal(await look(f.lead.digest), null, 'no grant');
+    await raw(f, "UPDATE tokens SET revoked_at = 1 WHERE principal = 'dev'");
+    assert.equal(await look(f.dev.digest), null, 'revoked requester');
+    assert.equal(await f.store.operations.getAdd({ tenant: 't', operationId: id(), callerDigest: f.lead.digest }), null);
+  },
+
+  async 'site add: a tenant and a person have their own submit limit'(host, create) {
+    const f = await adders(host, create);
+    const people = [f.dev.digest];
+    for (const principal of ['more', 'last']) {
+      const digest = digestOf();
+      await kind(f.store.principals.add({ claimId: id(), actor: 'op', tenant: 't', principal }), 'won');
+      await kind(f.store.tokens.issue({ claimId: id(), actor: 'op', tenant: 't', principal, digest, ttl: 3600000 }), 'won');
+      await kind(f.store.grants.add(f.grant(principal, actions.siteAdd, { tenant: 't', site: null })), 'won');
+      people.push(digest);
+    }
+    let n = 0;
+    const send = requesterDigest => f.store.operations.submit(siteAdd(f, 'n' + ++n, { requesterDigest }));
+    // A cancelled add counts too, so the queue limits are not the cause.
+    const fill = async (requesterDigest, count) => {
+      for (let i = 0; i < count; i++) {
+        const submission = siteAdd(f, 'n' + ++n, { requesterDigest });
+        await kind(f.store.operations.submit(submission), 'won', 'add ' + n);
+        await kind(f.store.operations.cancel({ claimId: id(), tenant: 't', site: submission.site,
+          operationId: submission.claimId, requesterDigest }), 'won');
+      }
+    };
+    await fill(people[0], 5);
+    const own = await kind(send(people[0]), 'limited', 'a person');
+    assert.ok(own.retryAfter > 0 && own.retryAfter <= SUBMISSION_WINDOW);
+    await submitWrite(f, 'a write is not limited by adds');
+    await fill(people[1], 5);
+    await kind(send(people[2]), 'limited', 'the tenant');
+    await raw(f, 'UPDATE operations SET created = created - ' + SUBMISSION_WINDOW);
+    await kind(send(people[2]), 'won', 'after the window');
   },
 
   async 'operator: a resume needs a suspended site and its admin origin'(host, create) {

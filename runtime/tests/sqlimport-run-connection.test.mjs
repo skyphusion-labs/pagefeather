@@ -19,7 +19,7 @@ const kindAEnv = { HYPERDRIVE: { host: 'h' }, PHP_RUNTIME: {}, SPIKE_TOKEN: 'tok
 // mutation run point at a mutated copy of the route.
 async function load() {
 	const dir = mkdtempSync(join(tmpdir(), 'sqlimport-run-'));
-	for (const f of ['sql-import.js', 'token-equal.mjs', 'sqlimport-route.mjs']) {
+	for (const f of ['sql-import.js', 'token-equal.mjs', 'db-lifecycle.mjs', 'sqlimport-route.mjs']) {
 		const dest = f === 'sql-import.js' ? 'sql-import.mjs' : f;
 		const from = f === 'sqlimport-route.mjs' && process.env.ROUTE_FILE ? process.env.ROUTE_FILE : new URL('../' + f, import.meta.url);
 		copyFileSync(from, join(dir, dest));
@@ -237,4 +237,15 @@ test('legacy shape (PHP_IN_DO=on, no DB_IN_DO): a GET with grants=1 is not refus
 	assert.equal(mod.sqlImportRefusal({ PHP_IN_DO: 'on' }, u('?grants=1'), 'GET'), null);
 	assert.equal(mod.sqlImportRefusal({ PHP_IN_DO: 'on' }, u('?grants=1'), 'POST').status, 409);
 	assert.equal(mod.sqlImportRefusal({ PHP_IN_DO: 'on' }, u('?info=1'), 'GET').status, 409);
+});
+
+test('#3748 direct MySQL retains the approach A replace and DROP refusals', async () => {
+	const { serveSqlImport } = await load();
+	const env = { SPIKE_TOKEN: 'tok', MYSQL_TRANSPORT: 'direct' };
+	for (const [search, sql] of [['?replace=1','SELECT 1'],['','DROP TABLE IF EXISTS wp_posts']]) {
+		const url = new URL('https://site.example/_sqlimport'+search);
+		const req = new Request(url,{method:'POST',headers:{'x-spike-token':'tok'},body:JSON.stringify({sql})});
+		const r = await serveSqlImport(req, env, url, {}, () => assert.fail('lock'), () => assert.fail('import'));
+		assert.equal(r.status,409);
+	}
 });

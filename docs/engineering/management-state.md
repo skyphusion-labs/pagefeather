@@ -117,6 +117,52 @@ back. The limit for one hour counts each new operation, whatever became of it.
 A retry adds nothing, so it does not count, and it gives the first operation
 also at a limit.
 
+## Add a site
+
+The store can hold a request for a new site, and its approval and run (#4327).
+The local service can run it: see
+[site add](../../management/README.md#site-add). Its
+[HTTP routes](../../management/README.md#site-add-routes) submit, approve, look
+up and cancel it.
+
+A site has a state, `pending` or `active`. A site that `sites.add` or an
+earlier schema made is `active`. A pending site takes no grant, enrollment,
+policy or other operation.
+
+A host passes the list of commands that it can execute as `commands` in the
+store identity. The list is closed and empty by default. The only entry is
+`site-add`. The driver does not decide it. A host without that entry accepts no
+add, and it does not approve or start one that another host stored.
+
+| Step | Rules |
+| --- | --- |
+| Submit | The grant `sites.add` for the tenant. The request is `{"command":"site-add","name":"<name>"}`, and the name is the site of the operation. The audit row, the pending site and the operation are one transaction. A name that the tenant has is refused |
+| Approve | The grant `sites.add.approve` for the tenant, and another principal. The call names the digest that the approver saw, and the store compares it |
+| Claim | The same configuration revision as the approval. One add runs for a tenant at a time, and two for the store. An add in the state `unknown` also holds the place of its tenant, until an operator settles it |
+| Cancel or expiry | If the add never ran, the pending site is removed. The name is free |
+| Finish | `completed`, `refused`, `failed`, `partial` or `unknown`. Only `completed` makes the site `active`. `refused` and `failed` name no step. `completed` and `partial` name one step or more |
+| Start of the service | `recoverAdds` sets each running add to `unknown` |
+
+The result of an add has the site name, the state word and a list of step words.
+The words are `probe`, `reservation`, `database`, `bucket`, `kv`, `packs`,
+`script`, `route` and `install`. The store refuses each other word and field.
+
+An operator settles an add in the state `unknown`, `refused`, `failed` or
+`partial` with one evidence word:
+
+| Evidence | New state | Effect on the site |
+| --- | --- | --- |
+| `nothing_left` | `refused` or `failed` | The pending site is removed |
+| `site_answers` | `completed` | The site is `active` |
+| `left_as_named` | `refused`, `failed` or `partial` | The site stays pending, and its name stays taken |
+
+A tenant can submit 10 adds in an hour, and a person 5. The
+[limits on submissions](#limits-on-submissions) also apply.
+
+`operations.getAdd` gives one add to its requester, and to a holder of
+`sites.add` or `sites.add.approve` on the tenant. `sites.list` gives the state
+of each site.
+
 ## End of a test change
 
 `operations.completeTest` ends a confirmed test change as `completed`. No
@@ -192,26 +238,25 @@ necessary to find these changes:
 A kept value protects only the rows that it counted. It does not show a change
 that was made before you wrote it down.
 
-## Schema version 2
+## Schema version 3
 
-`management/schema.sql` creates version 2. The service does not create or
+`management/schema.sql` creates version 3. The service does not create or
 change tables. At startup it refuses each other version, and a store whose
-tables, indexes or triggers are not those of version 2.
+tables, indexes or triggers are not those of version 3. So a service of an
+earlier version refuses a version 3 store.
 
-Version 2 is in no release yet, so it can still change without a new number. The
-service refuses a version 2 store that an earlier commit made, because its
-tables, indexes or triggers are different. No migration exists for such a store.
-Make it again.
+Version 3 adds the column `state` to `sites`, and two grant actions. The
+migration makes each site that the store has `active`.
 
-To move a version 1 store:
+To move a version 1 or version 2 store:
 
 1. Stop the service.
 2. Make a backup of the database file.
 3. Run `node management/migrate.mjs /absolute/path/auth.db`.
 4. Start the service.
 
-The migration is one transaction. A failure leaves the version 1 store as it
-was. Version 2 permits one running or unknown operation for each site. If a
+The migration is one transaction. A failure leaves the store as it
+was. Version 2 and later permit one running or unknown operation for each site. If a
 version 1 store has more, the migration fails. Decide the result of that work
 first. The migration also fails if a table, index or trigger is not one that
 version 1 made. It compares them before it commits, so the store stays version 1.
@@ -437,8 +482,8 @@ archive, the [backup](management-backup.md) adds a key.
   gets: `{ tenant, site, ready: true }` for each site.
 - The whole snapshot is in memory. The audit record is not made shorter, so it
   sets the size.
-- An archive of a version 1 store is not restorable with this code. Migrate the
-  store and make a new backup.
+- An archive of a version 1 or 2 store is not restorable with this code. Migrate
+  the store and make a new backup.
 
 | Code | Meaning |
 | --- | --- |

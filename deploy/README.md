@@ -318,18 +318,34 @@ Each `NAME` has its own Terraform workspace, so two sites never share state.
 
 ## When a database query does not answer (#1359)
 
-On approach A (Hyperdrive), each MySQL query is bounded.
+On approach A, each MySQL query has a time limit on both Hyperdrive and direct connections.
+
+Direct connections are experimental: they have not passed their live test, and no deploy command puts one live yet.
 
 | setting | default | what it bounds |
 |---|---|---|
 | `DB_QUERY_TIMEOUT_MS` | `30000` (unset renders nothing; the engine default stands) | How long one query may take, in milliseconds. Digits only, 1 to 600,000. Rendered when set, on variant `a`, on `deploy/wfp` kind a, and on one-click. A bad value stops the deploy and names this setting. Recorded: a later deploy that leaves it out is refused as a difference. |
 
-**On the bound:**
-- the connection is destroyed and never reused;
-- the statement fails as a lost connection (MySQL error 2013), so WordPress gets a database error instead of a request that never ends;
-- the statement is not retried;
-- inside a transaction, the rest of that request fails, as for any lost connection;
-- the Worker logs `@event query-timeout`.
+When the query reaches the limit, the Worker destroys the connection and reports MySQL error 2013 to WordPress. It never retries the statement or reuses the connection. A lost connection inside a transaction also fails the rest of that request.
+
+**Check the Worker log.** Hyperdrive logs `@event` set to `query-timeout`. A direct connection logs `@event` set to `mysql-direct-failure` with `reason` set to `query_timeout` and `errno` set to `2013`. A direct failure returns HTTP 503 to the visitor.
+
+Each direct failure event includes only the event name, a fixed `reason` from the table below and a numeric `errno` (zero when unavailable). It omits `ms`, credentials and server messages.
+
+| Direct reason | What the bridge observed |
+|---|---|
+| `config_invalid` | The transport settings are invalid. No login was attempted. |
+| `name_not_found` | The socket reported `ENOTFOUND`. Whether Cloudflare reports this code is unverified. |
+| `tcp_refused` | The connection failed before a greeting or the cause is unknown. A bad host name and a firewall can look the same. |
+| `greeting_invalid` | The initial handshake was malformed or unsupported. |
+| `greeting_refused` | The server sent an error in its first packet. |
+| `no_tls_offered` | The server did not advertise TLS. |
+| `tls_refused` | The TLS upgrade failed. This alone cannot identify a certificate problem. |
+| `plugin_refused` | The bridge refused the authentication plugin or a plugin switch. |
+| `auth_refused` | The verified server answered the login with a complete MySQL error packet. This alone does not prove a bad password. |
+| `connect_timeout` | The connection or handshake exceeded its time limit. |
+| `query_timeout` | The query exceeded its time limit. |
+| `query_failed` | The direct query failed and the bridge could no longer use the connection. |
 
 **Why it exists:** a query that never answers held its PHP run, and with it the isolate's PHP lock. Every later request on that isolate was then refused with a 503, for as long as the isolate lived (cf759hl, #1277: one isolate for 56 minutes).
 
@@ -372,14 +388,21 @@ Every answer of the object path that the edge never keeps carries `x-pf-call`: a
 
 **The escape hatch for a live site:** `OBJECT_START_BY_S=off` on that site's next `deploy/wfp/site` update or `deploy.sh` run restores the behavior before #708: no start-by, with #703's deadline unchanged. `deploy/wfp` records it, so a later update keeps it; `DROP_SETTINGS=OBJECT_START_BY_S` returns to the default. Do not set it in the dashboard: the next deploy writes `[vars]` again and erases it.
 
-**When the client disconnects (#721).** Every site Worker sets the compatibility flag `enable_request_signal` (the specific flag; the compatibility date is unchanged). With it, a client that drops the connection CAN abort the PHP object's `request.signal`. On #721's plain probe Worker it did so in 206 to 298 ms; without the flag it never fires. On a pagefeather site it often does NOT reach the object: see "What it does not catch" below.
+**When the client disconnects (#721).** Every site Worker sets the compatibility flag `enable_request_signal` (the specific flag; the compatibility date is unchanged). `pagefeather site update <name> --edge cloudflare-wfp` adds it to a site that does not have it (#4408). With it, a client that drops the connection CAN abort the PHP object's `request.signal`. On #721's plain probe Worker it did so in 206 to 298 ms; without the flag it never fires. On a pagefeather site it often does NOT reach the object: see "What it does not catch" below.
 
 - **What it adds:** when the abort DOES reach the object while a request is still QUEUED in the PHP lock, that request sheds and never runs. That holds on arrival, while it waits, or at its turn. It logs `php-lock` event `shed` with `why: disconnect`, and never a `granted` line. The request behind it keeps its place and still waits for the run ahead.
 - **What it does not catch (measured on #755, 2026-11-16):**
   - **A hang-up while the request is queued behind a CPU-bound run,** which on b-dosql is every PHP run. The abort usually never reaches the object, or reaches it only after the lock has granted the request, so the abandoned request RUNS. #755 step 5: 0 of 6 shed; step 7: 1 of 5. The site's Worker saw the hang-up far more often (5 of 5 in step 7), but the Worker does not tell the object (#829, unscheduled).
   - **A guest page through the cached Pages hop:** the Worker sees the hang-up, but the object never does (#823).
-  - **A site with logs ON** (`OBSERVABILITY` 1 or full): never. Script-level `[cache] enabled = true` plus `redact_query_string = true` stops `request.signal` entirely, a platform behavior #755 isolated in a 3 KB Worker. Redaction is set only with logs on, so a live site with logs off (the default) does not have it.
-  - **On deploy/wfp:** the dispatcher in front of the site runs without the flag (#807, open).
+  - **A site with logs ON** (`OBSERVABILITY` 1 or full), two measurements with different results:
+    - November 2026 (#755), plain Workers on workers.dev: with script-level `[cache] enabled = true` and `redact_query_string = true` the signal did not fire.
+    - 24 December 2026, a Workers for Platforms user Worker behind the dispatcher: with both settings on the signal fired for 72 of 72 requests on the default route (the cached `Pages` route does not get it, see below).
+    - The cause of the difference is not known, so this limit stays: if the signal does not fire, a waiter whose client left stays in the queue. Redaction is set only with logs on, so a live site with logs off (the default) does not have it.
+  - **On deploy/wfp, an older dispatcher:** the dispatcher template sets the flag (#807). A dispatcher uploaded from an earlier template does not have it until it is uploaded again.
+- **Approach A sites, where the PHP lock is in the Worker (#1359).** Where the Worker gets the client's signal, a queued request whose client left leaves the queue at once and never runs. The cached page route does not get it:
+  - **A cached page view whose client left still runs to its end (#4408).** A guest page view that misses the page cache is answered by the cached `Pages` entrypoint, and that inner call does not get the visitor's signal. Cloudflare passes it on only with the flag `request_signal_passthrough`, which pagefeather does not set, because it applies to every request the Worker forwards. So the request keeps its turn, renders, and releases the lock.
+  - Measured on 24 December 2026 on Workers for Platforms with the bench's compatibility date (2026-07-01, with `enable_request_signal`), once with query redaction off and once with it on: the platform did not cancel the inner call in 141 of 141 page views whose client left. 23 of these waited for the lock, and all 23 ran. This is measured behaviour, not a platform promise: we did not find it in the Cloudflare docs, and it can change.
+  - **A run whose client left can hold the lock of its isolate for up to 25 s** before it is ended (#1359), where the Worker gets the signal. If that timer does not fire, the next request ends the run from 30 s. A cached page view is not ended this way.
 - **The bound is the start-by,** not the shed. A request whose start-by has passed is never run (#708, #754), so an abandoned request costs at most one PHP run that begins before its start-by.
 - **What still relies on the start-by:** a caller that waits without disconnecting, such as a client whose timeout is longer than the start-by. The start-by is unchanged, and `OBJECT_START_BY_S=off` turns off only the start-by.
 - **Its own off switch:** `OBJECT_DISCONNECT_SHED=off` (`on` or `off`; unset is on), a recorded setting like the two above (`deploy.sh`, `deploy/wfp/site`, the one-click `objectTimeInputs`). With it off, a queued waiter ignores its caller's disconnect and only the start-by applies. The compatibility flag stays on either way, because the 499 answer and the detached container forward below are right with or without the shed.

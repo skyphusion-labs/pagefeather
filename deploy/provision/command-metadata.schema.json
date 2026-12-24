@@ -262,6 +262,9 @@
                         },
                         "preflightExposure": {
                           "const": "remote-preflight"
+                        },
+                        "addExposure": {
+                          "const": "remote-add"
                         }
                       },
                       "required": [

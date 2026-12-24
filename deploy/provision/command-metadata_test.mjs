@@ -214,6 +214,22 @@ test('P2 only the sqlite preflight of add on cloudflare has the preflight class,
   assert.equal(matchesSchema(widened, schema), false);
 });
 
+test('only the sqlite add on cloudflare has the remote add class, and it stands beside the preflight class', async () => {
+  const doc = await metadataDocument();
+  const marked = doc.commands.flatMap(command => (command.capability.variants ?? [])
+    .filter(variant => Object.hasOwn(variant, 'addExposure'))
+    .map(variant => [command.id, variant.edge, variant.db, variant.exposure, variant.preflightExposure, variant.addExposure]));
+  assert.deepEqual(marked, [['site add', 'cloudflare', 'sqlite', 'local', 'remote-preflight', 'remote-add']]);
+  assert.equal(doc.commands.filter(command => JSON.stringify(command).includes('"remote-add"')).length, 1);
+  const { readFile } = await import('node:fs/promises');
+  const schema = JSON.parse(await readFile(new URL('./command-metadata.schema.json', import.meta.url)));
+  assert.equal(matchesSchema(doc, schema), true);
+  const widened = structuredClone(doc);
+  widened.commands.find(command => command.id === 'site add').capability.variants
+    .find(variant => variant.addExposure).addExposure = 'remote';
+  assert.equal(matchesSchema(widened, schema), false);
+});
+
 test('shell options preserve the help descriptions and database choices', async () => {
   const { VERB_HELP, SITE_USAGE } = await import('./grammar.mjs');
   const { commands } = await metadataDocument();

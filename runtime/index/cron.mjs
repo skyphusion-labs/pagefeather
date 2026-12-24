@@ -49,6 +49,11 @@ export async function pruneDedupe(storage, now, ttlMs, limit = 128) {
 	}
 }
 
+// The reset counter and frame report can include the same failure (#4265).
+export function cronLostWrites(leg, mail) {
+	return Math.max(leg?.lostWrites ?? 0, mail.lostWritesSeen());
+}
+
 // runCron(getBooted): getBooted() resolves the runtime INSIDE the PHP lock (#603 B), so no cron boot starts outside
 // it, and a runtime a request released while this leg waited for the lock is never the one it runs on. held (#720):
 // the caller already holds the lock (/_runcron), so runCron's withPhp reuses it instead of waiting for itself.

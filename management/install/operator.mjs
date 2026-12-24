@@ -1,7 +1,7 @@
 // Operator commands for enrollment, policy, tokens and passkeys (#3867). They work through the store
 // contract only and take the driver as an argument. Each act has its audit row in the same
 // transaction (N12). No command sends a write again after a lost reply.
-import { actions } from '../actions.mjs';
+import { actions, tenantActions, tenantGrants } from '../actions.mjs';
 import { issueToken } from '../auth.mjs';
 import { isLinkName, registerLink } from '../page-paths.mjs';
 import { SCHEMA_VERSION, storedVersion, verifySchema } from '../schema.mjs';
@@ -37,9 +37,6 @@ export async function checkStore(driver, provider) {
 const time = value => value === null || value === undefined ? 'unknown' : new Date(value).toISOString();
 
 const SITE = ['tenant', 'site'];
-// The actions that a route of the tenant checks on a grant with no site (TM-MS1223 P13 and P15). A grant
-// for the tenant with another action would authorize nothing.
-const tenantActions = [actions.preflight, actions.siteRead];
 // The options that each command needs.
 const NEEDS = {
   'tenant add': ['tenant'], 'principal add': ['tenant', 'principal'], 'site add': SITE, 'site list': ['tenant'],
@@ -73,8 +70,13 @@ export function checkArguments(command, options, { record, terminal = false }) {
     const [, field, kind] = OPTIONS[name];
     if (!checks[kind](options[name])) refuse(`A value is not valid: ${field}.`);
   }
-  if (options.tenantOnly && !tenantActions.includes(options.action)) {
-    refuse(`--tenant-only takes only these actions: ${tenantActions.join(', ')}.`);
+  if (options.tenantOnly && !tenantGrants.includes(options.action)) {
+    refuse(`--tenant-only takes only these actions: ${tenantGrants.join(', ')}.`);
+  }
+  // The store adds no grant for a site with one of these, and its refusal does not say why
+  // (#4410). A removal is let through, so that an old row can go.
+  if (command === 'grant add' && !options.tenantOnly && tenantActions.includes(options.action)) {
+    refuse(`${options.action} is given for the tenant only: a grant for a site has no effect. Use --tenant-only and no --site.`);
   }
   const made = { 'tenant add': 'tenant', 'site add': 'site' }[command];
   if (made && !isLinkName(options[made])) {
@@ -98,17 +100,23 @@ export function checkArguments(command, options, { record, terminal = false }) {
   }
 }
 
-export async function operate({ command, options, record, driver, out: print, terminal = false, actor = 'operator',
-  sleep = ms => new Promise(done => setTimeout(done, ms)) }) {
-  // Each line is one line, whatever a value from the store holds.
-  const out = line => print(line.replace(HIDDEN, '?'));
-  checkArguments(command, options, { record, terminal });
+// The store of this install, when the install is the active writer of it.
+export async function openStore(driver, record) {
   await checkStore(driver, record.provider);
   const store = managementStore(driver, { storeId: record.storeId, generation: record.generation });
   const writer = await store.writers.get();
   if (writer?.store_id !== record.storeId || writer.generation !== record.generation || writer.phase !== 'active') {
     refuse('This install is not the active writer of the store. Nothing was changed.');
   }
+  return store;
+}
+
+export async function operate({ command, options, record, driver, out: print, terminal = false, actor = 'operator',
+  sleep = ms => new Promise(done => setTimeout(done, ms)) }) {
+  // Each line is one line, whatever a value from the store holds.
+  const out = line => print(line.replace(HIDDEN, '?'));
+  checkArguments(command, options, { record, terminal });
+  const store = await openStore(driver, record);
   const { tenant, site, principal } = options;
   // One write. 'why' says which condition can be false when the store refuses.
   async function write(send, why) {
@@ -181,7 +189,7 @@ export async function operate({ command, options, record, driver, out: print, te
     async 'site list'() {
       const rows = await store.sites.list(tenant);
       if (!rows.length) out('no site listed');
-      for (const row of rows) out(`site ${row.id}`);
+      for (const row of rows) out(row.state === 'active' ? `site ${row.id}` : `site ${row.id} (${row.state})`);
       return 0;
     },
     async status() {
