@@ -11,6 +11,8 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
 copy() {
   rm -rf "$T/rt" && mkdir -p "$T/rt" || exit 1
+  # runtime modules import ../deploy/provision, so the copy keeps deploy/ beside it
+  ln -sfn "$RT/../deploy" "$T/deploy" || exit 1
   local entry
   for entry in "$RT"/*; do
     case ${entry##*/} in
