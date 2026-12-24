@@ -238,7 +238,7 @@ const mutants = [
   ['K09', provider, 'if (made) note(made);', 'if (made) try { note(made); } catch { /* sent with no record */ }', addClient, 'a record error after a create'],
   ['K10', provider, 'process.stderr.write(`site-add record: the identity of ${made.kind} ${made.name} is not recorded\\n`);', 'throw new Error(\'not recorded\');', addClient, 'a record error after a create'],
   // A claim or a finish with no known result (#4393).
-  ['LC01', add, "if (claimed.kind === 'unknown') void follow(", 'if (false) void follow(', adds, '#4393 a lost claim that the store has'],
+  ['LC01', add, "if (claimed.kind === 'unknown') later(", 'if (false) later(', adds, '#4393 a lost claim that the store has'],
   ['LC02', add, "} catch { claimed = { kind: 'unknown' }; }", '} catch (error) { throw error; }', adds, '#4393 a claim that throws after'],
   ['LC03', add, "if (claimed.kind !== 'won') return { kind: claimed.kind };", "if (claimed.kind !== 'won' && claimed.kind !== 'unknown') return { kind: claimed.kind };", adds, '#4393 a lost claim that the store has'],
   ['LC04', add, 'const { kind } = await record(send);', 'const { kind } = await store.operations.recover(send);', adds, '#4393 a row that runs by another claim'],
@@ -253,15 +253,21 @@ const mutants = [
   ['LC13', add, '[1000, 5000, 30000, 120000, 600000]', '[1000, 5000, 30000, 120000]', adds, '#4393 after the last try'],
   ['LC14', add, 'followed.delete(send.runClaimId);', '', adds, '#4393 a row that is done frees its room'],
   ['LC15', add, 'followed.size < MOST_RECHECKS', 'true', adds, '#4393 above the limit'],
-  ['LC16', add, 'void follow(real, unknown);', '', adds, '#4393 a store that is busy'],
-  ['LC17', add, 'void follow(real, unknown);', 'void follow(unknown);', adds, '#4393 a store that is busy'],
+  ['LC16', add, 'later(real, unknown);', '', adds, '#4393 a store that is busy'],
+  ['LC17', add, 'later(real, unknown);', 'later(unknown);', adds, '#4393 a store that is busy'],
   ['LC18', add, 'send = fallback;', 'send = send;', adds, '#4393 an outcome that the store does not take'],
   ['LC19', add, 'ending.abort();', '', adds, '#4393 a stop ends the wait'],
   ['LC20', add, "        // The service stops. Its next start sets the row to unknown.\n        if (ending.signal.aborted) return;\n", '', adds, '#4393 a stop ends the wait'],
   ['LC21', add, "      if (ending.signal.aborted) return;\n      if (now === 'queued')", "      if (now === 'queued')", adds, 'that write says nothing after it'],
-  ['LC22', add, 'void follow(finishOf({ ...op, runClaimId: claimId }, NOT_KNOWN));', '{ const open = follow(finishOf({ ...op, runClaimId: claimId }, NOT_KNOWN)).finally(() => active.delete(open)); active.add(open); }', adds, 'that write says nothing after it'],
+  ['LC22', add, 'later(finishOf({ ...op, runClaimId: claimId }, NOT_KNOWN));', '{ const open = follow(finishOf({ ...op, runClaimId: claimId }, NOT_KNOWN)).finally(() => active.delete(open)); active.add(open); }', adds, 'that write says nothing after it'],
   ['LC23', add, "signal.addEventListener('abort', end);", '', adds, '#4393 the default wait ends'],
   ['LC24', add, "if (claimed.kind !== 'won') return { kind: claimed.kind };", "started = claimed.kind === 'unknown';\n        if (claimed.kind !== 'won') return { kind: claimed.kind };", adds, '#4393 a lost claim holds no place'],
+  ['LC25', add, 'follow(send, fallback).catch(() => {});', 'follow(send, fallback);', adds, '#4393 a wait that throws'],
+  ['LC26', 'management/commands.mjs', 'wait: add.wait,', '', 'management/add-routes_test.mjs', '#4330 a throw after a write'],
+  ['LC27', add, 'const timer = setTimeout(end, ms);', 'const timer = setTimeout(() => {}, ms);', adds, '#4393 the default wait ends when its time passes'],
+  ['LC28', add, 'clearTimeout(timer); ', '', adds, '#4393 the default wait ends at the signal'],
+  ['LC29', add, "if (fallback && String(error?.message).startsWith('Invalid store input')) send = fallback;", 'if (fallback) send = fallback;', adds, '#4393 another error in a later look'],
+  ['LC30', add, 'release();\n        if (!stored) {', 'if (!stored) await follow(real, unknown);\n        release();\n        if (!stored) {', adds, '#4393 a lost finish holds no place'],
 ];
 
 refuseRepeatedIds(mutants);

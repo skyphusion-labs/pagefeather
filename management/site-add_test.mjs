@@ -1120,6 +1120,18 @@ Deno.test('#4393 the control of the lost claim cases: a claim with its reply sta
   assert.equal(spawnCount() - before, 1);
 }));
 
+Deno.test('#4393 a wait that throws ends the looks with no log word and no unhandled error', () => {
+  const { seen, wrap } = lostClaim();
+  let waits = 0;
+  return setup(async f => {
+    const sent = await f.submit();
+    assert.deepEqual(await f.approve(sent), { kind: 'unknown' });
+    await after(() => waits === 1);
+    assert.deepEqual([state(f), seen.finishes.length, words(f)], ['running', 0, [0, 0]]);
+    await f.service.stop();
+  }, { wrap, add: { ...switches, wait: () => { waits++; return Promise.reject(new Error('wait')); } } });
+});
+
 Deno.test('#4393 a claim that the store does not have changes nothing', () =>
   recheck({ stored: false }, async (f, sent, seen) => {
     await after(() => words(f).some(Boolean) || state(f) !== 'queued');
@@ -1238,13 +1250,32 @@ Deno.test('#4393 the default wait ends at the signal and leaves no timer', async
   const controller = new AbortController();
   let ended = 0;
   const count = () => ended++;
-  pause(600000, controller.signal).then(count);
-  await turn();
-  assert.equal(ended, 0);
-  controller.abort();
+  // Records the timers of the wait, to see that each one is cleared.
+  const { setTimeout: start, clearTimeout: clear } = globalThis;
+  const made = [], cleared = [];
+  globalThis.setTimeout = (...args) => { const timer = start(...args); made.push(timer); return timer; };
+  globalThis.clearTimeout = timer => { cleared.push(timer); clear(timer); };
+  try {
+    pause(600000, controller.signal).then(count);
+    assert.deepEqual([made.length, cleared], [1, []]);
+    controller.abort();
+    assert.deepEqual(cleared, made);
+  } finally {
+    globalThis.setTimeout = start;
+    globalThis.clearTimeout = clear;
+    made.forEach(clear);
+  }
   pause(600000, controller.signal).then(count);
   await turn();
   assert.equal(ended, 2);
+});
+
+Deno.test('#4393 the default wait ends when its time passes', async () => {
+  let limit;
+  const first = await Promise.race([pause(5, new AbortController().signal).then(() => 'ended'),
+    new Promise(done => { limit = setTimeout(done, 2000, 'not ended'); })]);
+  clearTimeout(limit);
+  assert.equal(first, 'ended');
 });
 
 // The finish of a run is not stored. The run ran one time. `finish` answers the calls of
@@ -1294,6 +1325,49 @@ Deno.test('#4393 a stored finish that could not be read is found by the same cla
   }, 'completed', (f, seen, ids) => {
     assert.deepEqual([seen.waits, ids.length, new Set(ids).size], [[1000], 2, 1]);
   }, 1));
+
+Deno.test('#4393 another error in a later look does not change the outcome to unknown', () =>
+  lostFinish((store, input, call) => {
+    if (call === 1) return { kind: 'unavailable' };
+    if (call === 2) throw new Error('busy');
+    return store.operations.finish(input);
+  }, 'completed', (f, seen, ids) => {
+    assert.deepEqual([seen.waits, ids.length, new Set(ids).size], [WAITS.slice(0, 2), 3, 1]);
+  }));
+
+Deno.test('#4393 a lost finish holds no place, and a stop does not wait for its looks', () => {
+  const waits = [];
+  let lose = true;
+  return setup(async f => {
+    await f.reply(envelope('blog', 0, ['install']));
+    const first = await f.submit();
+    assert.equal((await f.approve(first)).kind, 'started');
+    try {
+      await until(() => waits.length === 1);
+      // The row is still `running`, so the store refuses a second add of the tenant. `busy`
+      // would mean that the service still holds the place of the first one.
+      const second = await f.submit('a', 'news'), other = await f.submit('b');
+      assert.deepEqual(await f.approve(second), { kind: 'refused' });
+      assert.equal((await f.approve(other, 'b')).kind, 'started');
+      await f.ended(other, 'b');
+      let stopped = false;
+      const stop = f.service.stop().then(() => { stopped = true; });
+      await sleep(50);
+      const free = stopped;
+      waits.forEach(end => end());
+      await stop;
+      assert.equal(free, true, 'the stop waited for the looks');
+    } finally {
+      waits.forEach(end => end());
+    }
+  }, { wrap: store => ({ ...store, operations: { ...store.operations, finish: async input => {
+    if (!lose) return store.operations.finish(input);
+    lose = false;
+    return { kind: 'unavailable' };
+  } } }),
+  // This wait does not end at the stop. Only the test ends it.
+  add: { ...switches, wait: () => new Promise(done => waits.push(done)) } });
+});
 
 Deno.test('#4393 an outcome that the store does not take is stored as unknown', () =>
   lostFinish((store, input, call) => {

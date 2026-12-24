@@ -158,6 +158,8 @@ export function siteAddService({ store, launch, pool, profiles, values, inputs, 
       followed.delete(send.runClaimId);
     }
   }
+  // Nothing waits for these looks. A throw of the log or of the wait must not end the process.
+  const later = (send, fallback) => { follow(send, fallback).catch(() => {}); };
 
   // The disk and the values can change after the start. All of them must still hold.
   async function current(profile) {
@@ -197,7 +199,7 @@ export function siteAddService({ store, launch, pool, profiles, values, inputs, 
         if (!stored) {
           log('add_finish_not_stored');
           // The run ended, so its outcome can be stored later.
-          void follow(real, unknown);
+          later(real, unknown);
         }
       }
     }
@@ -253,7 +255,7 @@ export function siteAddService({ store, launch, pool, profiles, values, inputs, 
             approvalId: issued.claimId, configRevision: second }));
         } catch { claimed = { kind: 'unknown' }; }
         // The approver gets the answer now. A claim that is found to be won later starts nothing.
-        if (claimed.kind === 'unknown') void follow(finishOf({ ...op, runClaimId: claimId }, NOT_KNOWN));
+        if (claimed.kind === 'unknown') later(finishOf({ ...op, runClaimId: claimId }, NOT_KNOWN));
         if (claimed.kind !== 'won') return { kind: claimed.kind };
         started = true;
         const run = start({ tenant, operationId, name: row.site, runClaimId: claimed.claimId, profile, release })

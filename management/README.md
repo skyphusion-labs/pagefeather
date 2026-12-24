@@ -235,8 +235,11 @@ left in the state `running` becomes `unknown`. Nothing starts again.
 The store can lose the reply of the claim that starts an add, or fail the write
 that records how a run ended.
 
-- After a lost claim, the approve reply is 503 `unknown` and no run starts, also
-  when the claim was stored.
+- When the reply of the claim is lost, the service reads the claim one time at
+  once. If it finds the claim, the run starts as normal.
+- If it does not find the claim, or if the claim call fails with an error, the
+  approve reply is 503 `unknown` and no run starts, also when the claim is found
+  later. A claim call that fails with an error gets no read at once.
 - The service looks at the add again after 1 s, 5 s, 30 s, 2 minutes and
   10 minutes. It never starts a run.
 - A claim that was stored: the add becomes `unknown`. Use the operator commands
