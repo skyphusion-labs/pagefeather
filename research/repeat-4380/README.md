@@ -59,8 +59,12 @@ nothing else. Name the form in the record of each window.
 | | Default (no flag) | `--client-signal` |
 |---|---|---|
 | The runtime's request | Its own, with no client signal | Follows the client's abort signal, as a real client's request does |
-| Can test | The failed run of #4377 in its own form. What the runtime does when it does not learn that a client left | What the runtime does on a disconnect: a waiter that leaves the queue, a bound on a run whose client left |
+| Can test | The failed run of #4377 in its own form. What the runtime does when it does not learn that a client left | What a runtime that passes `request.signal` to the PHP lock does on a disconnect |
 | Cannot test | Any path of the runtime that starts from the client's signal | The form of the failed run: a result here does not compare with those windows |
+
+The flag is needed but not enough: it only gives the runtime the signal. A runtime that does not pass
+`request.signal` to the lock does the same in both forms on the request path. The arms of #4380 are such
+runtimes. A test of a waiter that leaves the queue needs that part of the #1359 fix.
 
 Neither form changes what the platform does: it can cancel the invocation of a request whose client left
 in both.
@@ -133,11 +137,12 @@ python3 -B join.py --client $D/forced.json --logs $D/site.jsonl --logs $D/dispat
 
 | Case | Fault | `outcome` | `waitedIn` |
 |---|---|---|---|
-| a | table lock 20 s, one read, client limit 10 s | `finished-late` | `query` |
-| b | 24 reads, limit 1 s, all left; three bursts | `finished-late` | `queue` for the waiters, `query` for the head |
-| c | lock released 1 s after a 10 s limit | `finished-late` | `query` |
+| a | table lock 20 s, one read, client limit 10 s | `cancelled` | `query` |
+| b | 24 reads, limit 1 s, all left; three bursts | `cancelled` | `queue` for the waiters, `query` for the head |
+| c | lock released 1 s after a 10 s limit | `cancelled` | `query` |
 
-In the default form of the gate each request still runs to its end, because the gate hides the disconnect from the runtime. `waitedFrom`
+In the default form the gate hides the disconnect from the runtime. The platform can still cancel a request whose
+client left. `waitedFrom`
 says whether an `abort` line decided (it arrived through the dispatcher) or the settle totals and lock wait.
 If no `abort` line arrives for any case, state that in the result.
 
