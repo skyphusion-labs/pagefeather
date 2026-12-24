@@ -1,7 +1,7 @@
 // Named mutants for the command table and the preflight (#3232). Each edit removes one
 // rule, and the named test must then fail. CI runs all of them. --check reads the
 // anchors only. --only=<id> runs one mutant.
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -17,6 +17,8 @@ const meta = 'deploy/provision/command-metadata_test.mjs';
 const client = 'management/client-routes.mjs', auth = 'management/authorize.mjs', http = 'management/http.mjs';
 const add = 'management/site-add.mjs', runner = 'management/node-runner.mjs', localHost = 'management/hosts/local.mjs';
 const adds = 'management/site-add_test.mjs';
+const addClient = 'management/site-add-client_test.mjs', provider = 'tests/integration/site-add-provider.mjs';
+const resources = 'tests/integration/site-add-resources.mjs';
 const ops = 'management/install/site-add-ops.mjs', alive = 'management/install/site-add-child.mjs';
 const account = 'management/install/site-add-account.mjs', opsTests = 'management/site-add-operator_test.mjs';
 const routes = 'management/client-routes_test.mjs', writes = 'management/write-routes_test.mjs';
@@ -221,6 +223,17 @@ const mutants = [
   ['C94', 'management/execution.mjs', '\\n$/.exec(text)', '/.exec(text)', routes, '#4248 a Node file that gives no version'],
   ['C95', 'management/execution.mjs', '\\.[0-9]{1,4})\\n$', '\\.[0-9]+)\\n$', routes, '#4248 a Node file that gives no version'],
   ['C96', 'management/execution.mjs', 'if (text.length > VERSION_BYTES) return undefined;', '', routes, '#4248 a Node file with endless output'],
+  // #4421: the site add client test (#4332). Each one removes what one of its assertions reads.
+  ['K01', ops, 'await rm(paths.folder, { recursive: true, force: true });\n  if (await exists(paths.folder)) stop(`not confirmed: ${paths.folder} is still there.`);', '', addClient, 'the site add client adds one site'],
+  ['K02', 'management/store.mjs', 'async recoverAdds({ actor }) {\n      check({ actor }, { actor: \'id\' });', 'async recoverAdds({ actor }) {\n      check({ actor }, { actor: \'id\' });\n      return { kind: \'done\', recovered: [], left: [] };', addClient, 'the site add client finishes an add after'],
+  ['K03', provider, 'if (fault === \'refuse-reserve\' &&', 'if (fault === \'no-such-fault\' &&', addClient, 'the site add client fails when the provider refuses'],
+  ['K04', resources, 'if (!await held()) return', 'if (false) return', addClient, 'the cleanup deletes what the run recorded'],
+  ['K05', resources, 'if (identity === undefined) {', 'if (false) {', addClient, 'the cleanup deletes what the run recorded'],
+  ['K06', resources, 'now.result?.creation_date === item.created', 'true', addClient, 'the cleanup deletes what the run recorded'],
+  ['K07', provider, 'writeFileSync(recordFile + \'.tmp\', JSON.stringify(all, null, 2), { mode: 0o600 });', 'writeFileSync(recordFile + \'.tmp\', JSON.stringify(all, null, 2), { mode: 0o644 });', addClient, 'the cleanup deletes what the run recorded'],
+  ['K08', provider, '!existsSync(process.env.PF_CLIENT_SERVICE_PID + \'.killed\') &&', '', addClient, 'the kill fault kills one time'],
+  ['K09', provider, 'if (made) note(made);', 'if (made) try { note(made); } catch { /* sent with no record */ }', addClient, 'a record error after a create'],
+  ['K10', provider, 'process.stderr.write(`site-add record: the identity of ${made.kind} ${made.name} is not recorded\\n`);', 'throw new Error(\'not recorded\');', addClient, 'a record error after a create'],
 ];
 
 refuseRepeatedIds(mutants);
@@ -249,7 +262,10 @@ if (process.argv.includes('--check')) {
     if (!line('ok', name).test(baseline.stdout)) throw new Error('The test for ' + id + ' did not run');
     const scratch = mkdtempSync(join(tmpdir(), 'pf-command-mutant-'));
     try {
-      for (const part of ['management', 'deploy', 'bin', 'package.json']) {
+      // The client packs the package and runs from tests/integration, so it gets the whole tree.
+      const parts = tests === addClient ? readdirSync(source).filter(part => !['.git', 'node_modules'].includes(part))
+        : ['management', 'deploy', 'bin', 'package.json'];
+      for (const part of parts) {
         cpSync(join(source, part), join(scratch, part), { recursive: true, filter: path => !path.endsWith('/node_modules') });
       }
       writeFileSync(join(scratch, file), read(file).split(from).join(to));
