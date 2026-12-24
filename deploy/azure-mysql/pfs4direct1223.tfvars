@@ -11,7 +11,9 @@ geo_redundant_backup  = false
 ha_mode               = "Disabled"
 max_connections       = 1365
 delete_lock           = false
-tags                  = { sprint = "r080s4", arm = "direct" }
+# #4317 (ernst D4): connects and disconnects only. Destroyed with the group.
+audit_log_events = "CONNECTION_V2"
+tags             = { sprint = "r080s4", arm = "direct" }
 
 # Supply the freshly generated Cloudflare direct feed at plan time.
 firewall_cloudflare        = true

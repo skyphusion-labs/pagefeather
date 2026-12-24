@@ -207,3 +207,82 @@ run "reject_combined_rule_limit" {
   }
   expect_failures = [azurerm_mysql_flexible_server_firewall_rule.this]
 }
+
+# #4317: the audit log. The tfvars turns it on; these runs pin exactly what that adds.
+run "audit_log_on" {
+  command = plan
+  assert {
+    condition = (
+      toset(keys(azurerm_mysql_flexible_server_configuration.this)) == toset(["require_secure_transport", "tls_version", "log_bin_trust_function_creators", "sql_mode", "max_connections", "audit_log_enabled", "audit_log_events"]) &&
+      azurerm_mysql_flexible_server_configuration.this["audit_log_enabled"].value == "ON" &&
+      azurerm_mysql_flexible_server_configuration.this["audit_log_events"].value == "CONNECTION_V2"
+    )
+    error_message = "The audit log must be on for CONNECTION_V2 only."
+  }
+  assert {
+    condition = (
+      length(azurerm_log_analytics_workspace.audit) == 1 &&
+      azurerm_log_analytics_workspace.audit[0].name == "pfs4direct1223-audit" &&
+      azurerm_log_analytics_workspace.audit[0].resource_group_name == "rg-pfs4direct1223" &&
+      azurerm_log_analytics_workspace.audit[0].retention_in_days == 30 &&
+      length(azurerm_monitor_diagnostic_setting.audit) == 1 &&
+      [for log in azurerm_monitor_diagnostic_setting.audit[0].enabled_log : log.category] == ["MySqlAuditLogs"]
+    )
+    error_message = "One workspace in the trial group and one diagnostic setting for the audit category only."
+  }
+}
+
+run "audit_log_off" {
+  command = plan
+  variables {
+    audit_log_events = null
+  }
+  assert {
+    condition = (
+      toset(keys(azurerm_mysql_flexible_server_configuration.this)) == toset(["require_secure_transport", "tls_version", "log_bin_trust_function_creators", "sql_mode", "max_connections"]) &&
+      length(azurerm_log_analytics_workspace.audit) == 0 &&
+      length(azurerm_monitor_diagnostic_setting.audit) == 0
+    )
+    error_message = "With the option off there is no audit parameter and no log resource."
+  }
+}
+
+run "reject_audit_general" {
+  command = plan
+  variables {
+    audit_log_events = "GENERAL"
+  }
+  expect_failures = [var.audit_log_events]
+}
+
+run "reject_audit_connection_v1" {
+  command = plan
+  variables {
+    audit_log_events = "CONNECTION"
+  }
+  expect_failures = [var.audit_log_events]
+}
+
+run "reject_audit_dcl" {
+  command = plan
+  variables {
+    audit_log_events = "DCL"
+  }
+  expect_failures = [var.audit_log_events]
+}
+
+run "reject_audit_with_general" {
+  command = plan
+  variables {
+    audit_log_events = "CONNECTION_V2,GENERAL"
+  }
+  expect_failures = [var.audit_log_events]
+}
+
+run "reject_audit_empty" {
+  command = plan
+  variables {
+    audit_log_events = ""
+  }
+  expect_failures = [var.audit_log_events]
+}

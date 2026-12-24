@@ -149,6 +149,20 @@ comparison. Use generated data and remove temporary operator addresses before
 checking repeated Worker connections and a refusal from outside the allowed
 ranges. Destroy the disposable resources and verify their absence.
 
+It also turns on the MySQL audit log (`audit_log_events = "CONNECTION_V2"`,
+#4317): connects and disconnects, with the user, the client address and the
+error code, in a Log Analytics workspace `pfs4direct1223-audit` in the same
+group. It is off for every other server. The workspace needs the providers
+`Microsoft.OperationalInsights` and `Microsoft.Insights` to be registered
+(Terraform does not register them). Its records hold client addresses: keep
+them private and publish counts only. A destroy removes the workspace for
+good (`permanently_delete_on_destroy`). If you ever have to delete the group
+with `az` instead, first delete the diagnostic setting and the workspace
+(`az monitor log-analytics workspace delete --force true`): a workspace that
+goes with its group is kept for 14 days.
+Read the removal back with
+`az monitor log-analytics workspace list-deleted-workspaces --resource-group rg-pfs4direct1223`.
+
 ### Plan a Bunny allowlist from the provider feed
 
 From the repository root, save the [Bunny CDN IPv4 feed](https://bunny.net/docs/cdn/ip-addresses.md)

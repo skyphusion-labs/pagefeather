@@ -44,6 +44,8 @@ locals {
     },
     # #2610: set only where a tfvars asks (rc1212 for sprint mr1214). null keeps the server default and makes no resource.
     { for k, v in { max_connections = var.max_connections } : k => tostring(v) if v != null },
+    # #4317: the two audit log parameters exist only where a tfvars asks.
+    { for k, v in { audit_log_enabled = "ON", audit_log_events = var.audit_log_events } : k => v if var.audit_log_events != null },
   )
 }
 
@@ -132,6 +134,30 @@ resource "azurerm_mysql_flexible_server_firewall_rule" "this" {
       condition     = length(local.firewall_rules) <= var.firewall_rule_limit
       error_message = "${length(local.firewall_rules)} firewall rules is above firewall_rule_limit (Azure allows 500 per server)."
     }
+  }
+}
+
+# #4317: where the connect records go. Both live and die with the server's resource group.
+resource "azurerm_log_analytics_workspace" "audit" {
+  count = var.audit_log_events == null ? 0 : 1
+
+  name                = "${local.server_name}-audit"
+  resource_group_name = azurerm_resource_group.this.name
+  location            = azurerm_resource_group.this.location
+  sku                 = "PerGB2018"
+  retention_in_days   = 30
+  tags                = local.tags
+}
+
+resource "azurerm_monitor_diagnostic_setting" "audit" {
+  count = var.audit_log_events == null ? 0 : 1
+
+  name                       = "${local.server_name}-audit"
+  target_resource_id         = azurerm_mysql_flexible_server.this.id
+  log_analytics_workspace_id = azurerm_log_analytics_workspace.audit[0].id
+
+  enabled_log {
+    category = "MySqlAuditLogs"
   }
 }
 
