@@ -76,6 +76,15 @@ pw() { [ -z "${PF_CUT:-}" ] || return 130; "$@" 2>&1 | redact_auth; return "${PI
 # before report.json exists. A handler, never an ignore: an ignored INT would be inherited by Playwright. The flag keeps a
 # cut run from starting another Playwright command, because the cap signals only once.
 cut_trap() { PF_CUT=; trap 'PF_CUT=1' INT; }
+# A second time bound (#4435). The cap sends INT once; when Playwright does not end on it, nothing else ends the arm.
+# box-job.sh sets PF_KILL_AFTER (seconds from now). The watcher ends when this shell ends. Past the time it sends KILL to
+# the process group that timeout made, so the job goes on and the arm fails (137, no report). Only when timeout, our parent,
+# leads that group: anywhere else the group is the caller's.
+kill_after() {
+  [ -n "${PF_KILL_AFTER:-}" ] || return 0
+  [ "$(ps -o pgid= -p $$ | tr -d ' ')" = "$PPID" ] || { echo "vps-run: no second time bound: the parent does not lead this process group" >&2; return 0; }
+  perl -e '($after, $shell) = @ARGV; $end = time + $after; while (time < $end) { sleep 1; exit 0 unless getppid == $shell } print STDERR "vps-run: the arm still runs $after s after its start: KILL\n"; kill "KILL", 0' "$PF_KILL_AFTER" $$ </dev/null >/dev/null &
+}
 need_run_dir() { run=${1:?run-dir}; x mkdir -p "$run"; }
 # run and baseline refuse a checkout whose HEAD is not the pin. install checks it once; this closes the drift after
 # install (a checkout moved by hand, or a stale clone): every arm must run the one pinned suite (#1158, #1201).
@@ -252,6 +261,7 @@ case "$act" in
     # The env file holds the passwords: it is sourced, never printed.
     if [ "${DRY:-0}" = 1 ]; then echo "+ . $run/env"; else . "$run/env"; fi
     [ "${DRY:-0}" = 1 ] || [ "${PF_CONFORMANCE_SUITE:-}" = "$suite" ] || { echo "vps-run: $run/env is for suite '${PF_CONFORMANCE_SUITE:-}', not '$suite'" >&2; exit 2; }
+    kill_after
     cut_trap
     playwright "$src"
     ;;

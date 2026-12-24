@@ -93,6 +93,36 @@ no boots and no hits stays usable with `prefetch_unobserved`. Keep that
 window, but do not claim a speedup from an unobserved operation. Exit 1
 stops further windows. Never pool a partial block with full repetitions.
 
+### Stage times (#4353)
+
+`stage.py` adds these to `x-trial`, on every arm, and `compare.py` saves one
+record per valid request in `requests` of each window line. Times are in ms.
+
+| Field | What it is |
+| --- | --- |
+| `depth` | Runs in the isolate at arrival, waiting or running |
+| `lockMs` | Wait in the PHP queue |
+| `bootMs` | PHP boot wait |
+| `phpMs` | PHP, database waits included |
+| `dbMs`, `dbConnMs` | Statements, and the connects to Hyperdrive |
+| `dbWaitMax` | The slowest statement |
+| `wallMs` | The run from its grant, boot included |
+| `iso` | Isolate id |
+
+`ms - lockMs - wallMs` is the time outside the queue and the run: network,
+dispatch, isolate start and the reply. The clock of a Worker moves only at
+I/O, so these are wait times and not CPU times. A wait for a pooled origin
+connection has no field of its own.
+
+Staging sets `DB_CLOCK_TICK=on` and keeps Worker logs at sample rate 1. A
+request that fails or reaches the client limit returns no stage times, so
+read its Worker log lines. The added code is in the staged copy only.
+
+The harness gives the runtime a new `Request`, so the runtime does not see
+the signal of the client's request. The log lines for a client that left do
+not appear in this trial. This is left as it is, so that the arms stay
+comparable with earlier runs.
+
 ## Anonymous store replay (#3746)
 
 The gated homepage probes cannot reproduce the older anonymous store control.

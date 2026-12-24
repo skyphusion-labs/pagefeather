@@ -4,6 +4,7 @@ import io
 import zipfile
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import ssl
@@ -499,7 +500,10 @@ class StageTests(unittest.TestCase):
               if (req.headers.has('x-spike-token')) throw Error('operator header');
               const booted = env.BOOT, out = new Headers(), d = {calls: 5};
               let on = false, served = 7;
-              const workerState = {dbHandler: {
+              const bootWaitMs = 4, phpOnlyMs = 9, tBoot = Date.now(), ISOLATE_ID = 'abc123', conn0 = {ms: 2};
+              const dbConnStats = () => ({ms: 5});
+              d.ms = 6;
+              const workerState = {runLockWaitMs: 3, dbClockCur: {summary: () => ({waitMax: 7})}, dbHandler: {
                 prefetchStart(env) { on = env.BOOT_SQL_PREFETCH === 'on'; },
                 prefetchStats() { return {served}; }
               }};
@@ -575,6 +579,68 @@ class StageTests(unittest.TestCase):
                             for r in rows]
                 self.assertEqual([r["served"] for r in accepted], expected)
                 self.assertEqual([r["boot"] for r in accepted], [1, 0])
+                for r in accepted:
+                    self.assertLessEqual(r["stages"].pop("wallMs"), 1000)
+                    self.assertEqual(r["stages"], dict(lockMs=3, bootMs=4, phpMs=9, dbMs=6, dbConnMs=3,
+                                                       dbWaitMax=7, iso="abc123"))
+
+    def test_stage_times_are_saved_per_request(self):
+        trial = dict(boot=0, served=0, n=5, lockMs=120, wallMs=80, depth=3, iso="ab12",
+                     dbMs=-1, phpMs="9", bootMs=True, other="private")
+        item = C.reading(200, {"x-trial": json.dumps(trial)}.get, BODY, b"First post")
+        self.assertEqual(item["stages"], dict(lockMs=120, wallMs=80, depth=3, iso="ab12"))
+        result = C.summarize([dict(item, ms=250, ended=1)], [10], 1, 1)
+        self.assertEqual(result["requests"], [dict(ended=1, ms=250, boot=0, ray_hash=None, **item["stages"])])
+
+    def test_queue_hook_reports_the_depth_at_arrival(self):
+        source = (stage.ROOT / "runtime/index.js").read_text()
+        with self.assertRaises(ValueError):
+            stage.instrument_queue(source + source)
+        program = '''
+        import assert from 'node:assert/strict';
+        const PHP_SHED = Symbol(), phpShedResponse = () => 'shed', tagCallId = r => r, callId = 'c';
+        for (const [workerRun, expected] of [
+          [new Response('', {headers: {'x-trial': '{"boot":0}'}}), '{"boot":0,"depth":3}'],
+          [new Response(''), null]]) {
+          const phpLock = {waiting: 2, running: 1};
+          const out = (() => { HOOKS })();
+          assert.equal(out.headers.get('x-trial'), expected);
+        }
+        '''
+        hooked = stage.instrument_queue("const lockT0 = Date.now();\n        "
+                                        "return tagCallId(workerRun === PHP_SHED ? phpShedResponse() : workerRun, callId);")
+        subprocess.run(["node", "--input-type=module", "-e", program.replace("HOOKS", hooked)], check=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = Path(tmp, "index.js")
+            staged.write_text(stage.instrument_queue(source))
+            Path(tmp, "package.json").write_text('{"type":"module"}')
+            subprocess.run(["node", "--check", staged], check=True)
+            staged = Path(tmp, "php-request.js")
+            staged.write_text(stage.instrument((stage.ROOT / "runtime/index/php-request.mjs").read_text()))
+            subprocess.run(["node", "--check", staged], check=True)
+
+    def test_stage_copies_every_deploy_import_of_the_runtime(self):
+        wanted, queue = set(), [p for p in (stage.ROOT / "runtime").glob("**/*.*js")
+                                if p.parent.name in ("runtime", "index")]
+        while queue:
+            path = queue.pop()
+            for target in re.findall(r"(?:from|import)\s+'(\.[^']+)'", path.read_text()):
+                found = (path.parent / target).resolve()
+                if found.parent == stage.ROOT / "deploy/provision" and found.name not in wanted:
+                    wanted.add(found.name)
+                    if found.suffix == ".mjs":
+                        queue.append(found)
+        self.assertGreaterEqual(wanted, {"mysql-endpoint.mjs", "provider-caps.mjs"})
+        self.assertLessEqual(wanted, set(stage.DEPLOY_FILES))
+
+    def test_every_arm_keeps_logs_and_times_statements(self):
+        with patch.dict(os.environ, {"THROWAWAY": "1"}):
+            for profile in ("prefetch", "placement"):
+                for cfg in self.cfg(profile).values():
+                    self.assertEqual(cfg["vars"]["DB_CLOCK_TICK"], "on")
+                    self.assertEqual(cfg["observability"], dict(enabled=True, head_sampling_rate=1))
+                    text = stage.packed_config(cfg)
+                    self.assertIn("[observability]\nenabled = true\nhead_sampling_rate = 1\n[vars]", text)
 
 
 class StoreReplayTests(unittest.TestCase):

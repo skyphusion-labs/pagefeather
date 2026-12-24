@@ -1,7 +1,8 @@
 // #3748. No secret values are returned, logged, forwarded, or persisted.
 import { constants, openSync, fstatSync, closeSync, readFileSync } from 'node:fs';
+import { isMain } from '../provision/is-main.mjs';
 import { directEndpoint } from '../provision/mysql-endpoint.mjs';
-import { DIRECT_NAMES, DIRECT_EXPOSURE, mysqlTransport } from '../provision/mysql-transport.mjs';
+import { DIRECT_NAMES, DIRECT_EXPOSURE, mysqlTransport, connectionBudget, siteConnections } from '../provision/mysql-transport.mjs';
 
 // Only fixed messages and a three-digit HTTP status may reach stderr.
 class Refusal extends Error {}
@@ -39,10 +40,46 @@ function checkFile(path) {
   }
 }
 
-function run(action) {
+const budgetHelp = 'mysql_budget_refused: the connection limits could not be read. No configuration was printed.';
+
+// #4438, rule C17. `config` is the rendered configuration, `text` the JSON line of `site_db.py limits`.
+export function checkBudget(config, text, say) {
+  let limits;
+  try {
+    limits = JSON.parse(text);
+  } catch {
+    throw new Refusal(budgetHelp);
+  }
+  const { maximum, reserve, siteCap, otherCaps } = limits ?? {};
+  requireValid([maximum, reserve, siteCap].every(Number.isSafeInteger) && Array.isArray(otherCaps), budgetHelp);
+  // The least the site needs to work. Not a forecast: only the database limits the real number.
+  const isolates = 1;
+  const cronObject = /^A_CRON = "on"$/m.test(config);
+  let poolObjects = 0;
+  if (/^PHP_OVERFLOW = /m.test(config)) {
+    poolObjects = Number(config.match(/^PHP_OVERFLOW_POOL = "([0-9]+)"$/m)?.[1]);
+    requireValid(Number.isSafeInteger(poolObjects) && poolObjects > 0, budgetHelp);
+  }
+  const need = siteConnections({ isolates, cronObject, poolObjects });
+  const sum = otherCaps.reduce((total, cap) => total + cap, siteCap + reserve);
+  say('mysql_budget: assumed Worker isolates: ' + isolates + '. That is the least the site needs, not a forecast; ' +
+    'only the database limits the real number. This site needs ' + need + ' connections and its user limit is ' + siteCap +
+    '. All user limits plus the admin reserve of ' + reserve + ': ' + sum + ' of max_connections ' + maximum + '.');
+  requireValid(connectionBudget({ maximum, reserve, otherCaps, siteCap, isolates, cronObject, poolObjects }),
+    'mysql_budget_refused: ' + (need > siteCap ? 'the site user limit is below what the site needs.'
+      : sum > maximum ? 'the user limits plus the admin reserve are above max_connections.' : 'a limit is not a positive number.') +
+    ' No configuration was printed.');
+  say('mysql_budget: checked now only. The upload by hand is not checked again, and a later change of a limit is not seen.');
+}
+
+function run(action, limits) {
   if (action === 'stage') {
     console.error(DIRECT_EXPOSURE);
     checkFile(process.env.MYSQL_DIRECT_SECRETS_FILE);
+    return 'checked';
+  }
+  if (action === 'budget') {
+    checkBudget(readFileSync(0, 'utf8'), limits, line => console.error(line));
     return 'checked';
   }
   requireValid(action === 'version' || action === 'bindings', readHelp);
@@ -79,9 +116,12 @@ function run(action) {
   return id;
 }
 
-try {
-  console.log(run(...process.argv.slice(2)));
-} catch (error) {
-  console.error(error instanceof Refusal ? error.message : process.argv[2] === 'stage' ? fileHelp : readHelp);
-  process.exitCode = 2;
+if (isMain(import.meta.url)) {
+  try {
+    console.log(run(...process.argv.slice(2)));
+  } catch (error) {
+    const action = process.argv[2];
+    console.error(error instanceof Refusal ? error.message : action === 'stage' ? fileHelp : action === 'budget' ? budgetHelp : readHelp);
+    process.exitCode = 2;
+  }
 }

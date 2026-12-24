@@ -9,6 +9,8 @@
 # ./deploy/deploy.sh --stage-mysql-direct
 # The supervisor supplies four site secrets in its own mode-0600 JSON file.
 # This path validates the input and emits only a config for review on stdout.
+# It first reads the connection limits as the server admin (#4438; needs python3 and the mysql client):
+# AZ_MYSQL_HOST, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD, as for deploy/azure-mysql/site_db.py.
 # VARIANT (default b-do):
 #   b-do    PHP in a Durable Object, database on D1 (Workers Free or Paid)
 #   b-dosql PHP in a Durable Object, database in the same object (its SQLite);
@@ -92,6 +94,8 @@ set -euo pipefail
 for key in "${!MYSQL_DIRECT_@}"; do
   [ "$key" = MYSQL_DIRECT_SECRETS_FILE ] || { echo "mysql_transport_refused: remove raw MYSQL_DIRECT_* variables and use MYSQL_DIRECT_SECRETS_FILE only for direct staging." >&2; exit 2; }
 done
+# #4438: on the direct path the admin login reaches one child only, the limits read. export -n keeps it from all others.
+[ "${MYSQL_TRANSPORT-}" != direct ] || export -n AZ_MYSQL_HOST AZ_MYSQL_ADMIN_USER AZ_MYSQL_ADMIN_PASSWORD
 # These commands use existing database bindings and never need the PlanetScale service token.
 unset PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P) # physical, as deploy/wfp/lib.sh: a symlinked checkout path is the same tree
@@ -106,6 +110,14 @@ if [ "${MYSQL_TRANSPORT-}" = direct ]; then
   config=$(env -i PATH="$PATH" MYSQL_TRANSPORT=direct VARIANT=a MYSQL_DIRECT_SECRETS_FILE="$MYSQL_DIRECT_SECRETS_FILE" \
     NAME="${NAME:-}" SITE_ORIGIN="${SITE_ORIGIN:-}" PLACEMENT="${PLACEMENT:-}" OC_KV_ID="${OC_KV_ID:-}" \
     bash "$ROOT/deploy/lib/mysql-render.sh") || { echo "mysql_stage_refused: check the direct staging inputs and retry the offline render." >&2; exit 2; }
+  # #4438, rule C17: read the connection limits as admin, and print no configuration when they do not fit.
+  secrets=$MYSQL_DIRECT_SECRETS_FILE
+  limits=$(
+    for name in $(compgen -e); do case "$name" in (PATH | TMPDIR | AZ_MYSQL_SSL_CA) ;; (*) unset "$name" ;; esac; done # ( ) for bash 3.2
+    export AZ_MYSQL_HOST AZ_MYSQL_ADMIN_USER AZ_MYSQL_ADMIN_PASSWORD
+    exec python3 -I "$ROOT/deploy/azure-mysql/site_db.py" limits --secrets-file "$secrets"
+  ) || { echo "mysql_budget_refused: the connection limits were not accepted. No configuration was printed." >&2; exit 2; }
+  printf '%s\n' "$config" | node "$ROOT/deploy/lib/mysql-stage.mjs" budget "$limits" >/dev/null || exit 2
   printf '%s\n' "$config"
   exit 0
 fi

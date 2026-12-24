@@ -30,7 +30,7 @@ Put a file where its kind goes. The inventory and the rulings behind this layout
 | [runtime/](runtime/) | The production engine for every tier (approach A, WfP kind a, b-dosql): the Worker, its PHP glue, its build and its tests. |
 | [engine/](engine/) | The build of the pagefeather engine (#582): `engine/build.sh`, its patches, and the contract an engine must meet (`expect/`). The default engine that `runtime/engine.lock` pins is built from here. |
 | [deploy/](deploy/) | Everything an operator runs to deploy or run a site: `deploy.sh`, `deploy/wfp`, `deploy/provision`, `deploy/onboard`, `deploy/import`, `deploy/terraform`, and the scripts these call. `deploy/results` holds deploy output. `deploy/tools` is the pinned Wrangler for `deploy/wr`. |
-| [tools/](tools/) | Maintainer tooling that is not on a deploy path: `tools/box` (a throwaway box for a heavy job) and `tools/bench`. |
+| [tools/](tools/) | Maintainer tooling that is not on a deploy path: `tools/box` (a throwaway box for a heavy job), `tools/bench` and `tools/mysql-l3` (the direct MySQL bad certificate proof). |
 | [tests/](tests/) | Tests and measurement harnesses that CI or a results row runs. |
 | [research/](research/) | Research prototypes and research harnesses. Not the product. `spikes/` is now `research/`. `research/c1-woo-container` is retired (#214), but `VARIANT=c1` still deploys it. |
 | [docs/guide/](docs/guide/) | Pages for a person who runs a site. |

@@ -167,6 +167,7 @@ Approach A's MySQL connection lives exactly one PHP run, never shared across con
 A transient Hyperdrive connect failure is retried once, never cached for the run (#1101)
 Approach A error answers and their log lines carry the call id, x-pf-call (#1101)
 Approach A's default lean bridge: connect retried once, connect and end bounded, a dead socket destroyed (#1101)
+The direct MySQL proof: one added row in the build, and an endpoint that counts what the driver sends (#4368)
 The PHP lock never boots a second runtime beside a live one, and sheds past its bound (#296)
 A versioned object cache key stays in the isolate L1 until memory evicts it (#1078)
 Approach A logs the per-request perf line: timing split, queries, OPcache, packs, HTTP, KV L2 (#1078)

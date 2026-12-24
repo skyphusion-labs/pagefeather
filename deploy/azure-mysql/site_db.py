@@ -16,6 +16,8 @@ login. The admin login is never given to a site, a Worker, a Hyperdrive config o
   site_db.py cap     --database NAME --user NAME [--max-connections N]
                                                           verify, then set an existing site user's MAX_USER_CONNECTIONS (default 70)
                                                           if the server has room; read back (#2583: raise a site made with 20)
+  site_db.py limits  --secrets-file FILE                  read only, for the direct MySQL stage (#4438): one JSON line with
+                                                          @@max_connections, the site user's limit and the other limits
 
 Environment (the admin login; read once, then removed from this process):
   AZ_MYSQL_HOST              <server>.mysql.database.azure.com (exact suffix)
@@ -77,6 +79,9 @@ CONN_MJS = os.path.join(HERE, "..", "onboard", "site-connections.mjs")
 # Connections kept free for the admin login and the server's own sessions when the per-site caps are added up (a margin,
 # not a measured Azure figure).
 ADMIN_RESERVE = 10
+# The accounts MySQL itself makes (manual, "Reserved Accounts"), each by exact user and host. Any other account with no
+# limit refuses a direct site (#4438). The accounts Azure makes are not measured yet (#4317), so none is listed.
+SYSTEM_ACCOUNTS = frozenset((("mysql.infoschema", "localhost"), ("mysql.session", "localhost"), ("mysql.sys", "localhost")))
 # The ONE copy of the Azure MySQL chain root (pagefeather#2371) is the string in deploy/onboard/azure-ca.mjs; onboard uploads
 # it to Hyperdrive and this file reads it, so the two cannot drift. Python cannot import the .mjs, so it reads the text.
 CA_MJS = os.path.join(HERE, "..", "onboard", "azure-ca.mjs")
@@ -290,6 +295,57 @@ def server_room(run, max_connections, replaces=0):
     return total, used
 
 
+def read_limits(run, site_user, admin):
+    """#4438, rule C17: the numbers connectionBudget needs, read as admin. Nothing is changed. A part read, a missing
+    row and an unlocked account with no limit are refusals. A locked account cannot connect and is not counted."""
+    if site_user == admin:
+        raise Refused("the site user of the secrets file is the admin login")
+    maximum = scalar(run, "SELECT @@GLOBAL.max_connections")
+    count = scalar(run, "SELECT COUNT(*) FROM mysql.user")
+    rows = [line.split("\t") for line in run("SELECT User, Host, max_user_connections, account_locked FROM mysql.user").splitlines()]
+    if len(rows) != count or any(len(r) != 4 or not re.fullmatch(r"[0-9]+", r[2]) or r[3] not in ("Y", "N") for r in rows):
+        raise DbError("the account list was not read whole")
+    site, others, unlimited = None, [], []
+    for user, host, cap, locked in rows:
+        cap = int(cap)
+        if locked == "Y":
+            continue
+        if (user, host) == (site_user, "%"):
+            site = cap
+        elif cap:
+            others.append(cap)
+        elif (user, host) != (admin, "%") and (user, host) not in SYSTEM_ACCOUNTS:
+            unlimited.append("'%s'@'%s'" % tuple(re.sub(r"[^A-Za-z0-9_.%:-]", "?", v)[:80] for v in (user, host)))
+    if site is None:
+        raise Refused("the site user of the secrets file is not on the server, unlocked, with host '%'")
+    if not site:
+        raise Refused("the site user has no connection limit (max_user_connections 0). Set one with site_db.py cap")
+    if unlimited:
+        raise Refused("no connection limit (max_user_connections 0) on: %s. Set a limit on each, or drop it" % ", ".join(unlimited))
+    return {"maximum": maximum, "reserve": ADMIN_RESERVE, "siteCap": site, "otherCaps": others}
+
+
+def secrets_site(path):
+    """(host, user) of the direct secrets file. deploy/lib/mysql-stage.mjs has checked the file before this runs."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        host, user = data["MYSQL_DIRECT_HOST"], data["MYSQL_DIRECT_USER"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise DbError("the direct secrets file could not be read")
+    return host, user
+
+
+def fixed_error(e):
+    """No text from the database client leaves `limits`: only the exit number and the MySQL error number."""
+    m = re.match(r"mysql exited (-?[0-9]+): (?:ERROR ([0-9]{3,5}))?", str(e))
+    if m:
+        return "the mysql client exited %s%s" % (m.group(1), " (MySQL error %s)" % m.group(2) if m.group(2) else "")
+    if str(e).startswith("an answer that is not one number"):
+        return "the server gave an answer that is not a number"
+    return str(e)
+
+
 def rollback_site(run, database, user, made):
     """Drop what create made (the user, then the database). Returns what could not be dropped."""
     left = []
@@ -496,6 +552,8 @@ def main(argv):
     sub = ap.add_subparsers(dest="cmd", required=True)
     sp = sub.add_parser("sweep")
     sp.add_argument("--keep-tag", required=True)
+    lp = sub.add_parser("limits")
+    lp.add_argument("--secrets-file", required=True)
     rp = sub.add_parser("room")
     rp.add_argument("--creates", type=int, required=True)
     for name in ("create", "rotate", "check", "verify", "drop", "plan", "cap"):
@@ -522,6 +580,15 @@ def main(argv):
         if a.cmd in ("check", "verify", "drop", "cap") and not a.user:
             raise Refused("--user is required")
         host, admin, run = admin_session()
+        if a.cmd == "limits":
+            site_host, site_user = secrets_site(a.secrets_file)
+            if site_host != host:
+                raise Refused("AZ_MYSQL_HOST is not the MYSQL_DIRECT_HOST of the secrets file")
+            try:
+                print(json.dumps(read_limits(run, site_user, admin), separators=(",", ":")))
+            except DbError as e:
+                raise DbError(fixed_error(e))
+            return 0
         if a.cmd == "sweep":
             sweep(run, a.keep_tag)
             return 0

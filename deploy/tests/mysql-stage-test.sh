@@ -24,17 +24,30 @@ for cmd in terraform curl wrangler; do
   printf '#!/bin/bash\ntouch "%s/called"\nexit 9\n' "$T" > "$T/$cmd"
   chmod 700 "$T/$cmd"
 done
+# #4438: a stand-in mysql client on PATH. It holds the fake server of the site_db tests.
+admin_pw=$(python3 -IB -c 'import secrets; print(secrets.token_hex(24))')
+mkdir "$T/db"
+printf '{"dbs":[],"users":{"synthetic_user":{"max":30},"other":{"max":100}}}' > "$T/db/server.json"
+printf '#!/bin/bash\nexport FAKE_MYSQL_STATE="%s"\n[ ! -e "%s/knobs" ] || . "%s/knobs"\nexec python3 -I "%s" "$@"\n' \
+  "$T/db" "$T" "$T" "$ROOT/deploy/azure-mysql/tests/fake-mysql.py" > "$T/mysql"
+for cmd in node bash; do
+  printf '#!/bin/bash\nif [ -n "${AZ_MYSQL_ADMIN_USER+x}${AZ_MYSQL_ADMIN_PASSWORD+x}" ]; then touch "%s/leaked"; fi\nexec "%s" "$@"\n' "$T" "$(command -v "$cmd")" > "$T/$cmd"
+done
+chmod 700 "$T/mysql" "$T/node" "$T/bash"
 run() {
   local input=$1; shift
-  env -i PATH="$T:$PATH" NAME=test SITE_ORIGIN=https://test.example.workers.dev PLACEMENT=azure:eastus \
+  env -i PATH="$T:$PATH" AZ_MYSQL_HOST=staged.mysql.database.azure.com AZ_MYSQL_ADMIN_USER=pfadmin \
+    AZ_MYSQL_ADMIN_PASSWORD="$admin_pw" NAME=test SITE_ORIGIN=https://test.example.workers.dev PLACEMENT=azure:eastus \
     MYSQL_TRANSPORT=direct VARIANT=a OC_KV_ID=00000000000000000000000000000001 \
     MYSQL_DIRECT_SECRETS_FILE="$T/$input" "$@" > "$T/out" 2> "$T/err"
 }
-stage=(bash "$ROOT/deploy/deploy.sh" --stage-mysql-direct)
+bash_bin=$(command -v bash) # the entry itself gets the admin values; the stubs record a child that does
+stage=("$bash_bin" "$ROOT/deploy/deploy.sh" --stage-mysql-direct)
 refuse() {
   local rc=0
   run "$@" || rc=$?
-  [ "$rc" = 2 ] && [ ! -s "$T/out" ] && [ ! -e "$T/called" ] || exit 1
+  [ "$rc" = 2 ] && [ ! -s "$T/out" ] && [ ! -e "$T/called" ] || { cat "$T/err" >&2; echo "not refused: $*" >&2; exit 1; }
+  if grep -Fq "$admin_pw" "$T/err"; then exit 1; fi
   if grep -Eq 'staged\.mysql\.database|synthetic_(user|database)|[[:xdigit:]]{64}' "$T/err"; then exit 1; fi
 }
 run good "${stage[@]}"
@@ -54,14 +67,50 @@ d=Path(sys.argv[1])
 output=(d/'out').read_text()+(d/'err').read_text()
 assert all(value not in output for value in json.loads((d/'good').read_text()).values())
 PY
-refuse good bash "$ROOT/deploy/deploy.sh"
-refuse good MYSQL_TRANSPORT=hyperdrive bash "$ROOT/deploy/deploy.sh"
-refuse good bash "$ROOT/deploy/deploy.sh" --stage-mysql-direct --yes
+refuse good "$bash_bin" "$ROOT/deploy/deploy.sh"
+refuse good MYSQL_TRANSPORT=hyperdrive "$bash_bin" "$ROOT/deploy/deploy.sh"
+refuse good "$bash_bin" "$ROOT/deploy/deploy.sh" --stage-mysql-direct --yes
 for bad in extra dup missing empty host public link pipe; do refuse "$bad" "${stage[@]}"; done
 for bad in VARIANT=b-do A_CLIENT=mysql2 MYSQL_TRANSPORT= MYSQL_TRANSPORT=other MYSQL_TRANSPORT=hyperdrive \
     BOOT_SQL_PREFETCH=on MYSQL_PORT=3306 MYSQL_HOST=x HYPERDRIVE_ID=x HYPERDRIVE=x MYSQL_DIRECT_HOST=x MYSQL_DIRECT_UNKNOWN=x; do
   refuse good "$bad" "${stage[@]}"
 done
+# #4438, rule C17. 30 (site) + 100 (other) + 10 (admin reserve) = 140.
+limit() { printf '{"dbs":[],"users":{"synthetic_user":{"max":%s},"other":{"max":100}}}' "$1" > "$T/db/server.json"; }
+knobs() { printf 'export %s\n' "$@" > "$T/knobs"; }
+knobs FAKE_MAX_CONNECTIONS=140
+run good "${stage[@]}"
+grep -qx 'MYSQL_TRANSPORT = "direct"' "$T/out"
+grep -Fq 'assumed Worker isolates: 1.' "$T/err"
+grep -Fq 'needs 2 connections and its user limit is 30. All user limits plus the admin reserve of 10: 140 of max_connections 140.' "$T/err"
+grep -Fq 'The upload by hand is not checked again' "$T/err"
+if grep -Fq "$admin_pw" "$T/out" "$T/err"; then exit 1; fi
+if grep -Fq "$admin_pw" "$T/db/calls.log"; then exit 1; fi
+knobs FAKE_MAX_CONNECTIONS=139
+refuse good "${stage[@]}"
+grep -Fq 'mysql_budget_refused: the user limits plus the admin reserve are above max_connections.' "$T/err"
+knobs FAKE_MAX_CONNECTIONS=171
+limit 1
+refuse good "${stage[@]}"
+grep -Fq 'mysql_budget_refused: the site user limit is below what the site needs.' "$T/err"
+limit 2
+run good "${stage[@]}"
+limit 0
+refuse good "${stage[@]}"
+grep -Fq 'the site user has no connection limit' "$T/err"
+limit 30
+knobs 'FAKE_ACCOUNTS=freeuser@%:0'
+refuse good "${stage[@]}"
+grep -Fq "'freeuser'@'%'" "$T/err"
+for knob in FAKE_MAX_CONNECTIONS=lots FAKE_ROWS_SHORT=1 FAKE_FAIL_ON=account_locked; do
+  knobs "$knob"
+  refuse good "${stage[@]}"
+done
+rm "$T/knobs"
+refuse good AZ_MYSQL_ADMIN_PASSWORD= "${stage[@]}"
+grep -Fq 'must be set' "$T/err"
+[ ! -e "$T/leaked" ] || { echo 'the admin values reached a child other than the limits read' >&2; exit 1; }
+rm "$T/node" "$T/bash"
 # An ordinary deploy must reject the stage flag before looking for credentials.
 rc=0
 env -i PATH="$T:$PATH" VARIANT=a bash "$ROOT/deploy/deploy.sh" --stage-mysql-direct >"$T/out" 2>"$T/err" || rc=$?
@@ -89,7 +138,7 @@ D="$T/fixture"
 mkdir -p "$D/deploy/lib" "$D/deploy/provision" "$D/deploy/wfp" "$D/runtime/node_modules"
 cp "$ROOT/deploy/deploy.sh" "$D/deploy/"
 cp "$ROOT/deploy/lib/mysql-transport.sh" "$ROOT/deploy/lib/mysql-stage.mjs" "$D/deploy/lib/"
-cp "$ROOT/deploy/provision/mysql-endpoint.mjs" "$ROOT/deploy/provision/mysql-transport.mjs" "$D/deploy/provision/"
+cp "$ROOT/deploy/provision/mysql-endpoint.mjs" "$ROOT/deploy/provision/mysql-transport.mjs" "$ROOT/deploy/provision/is-main.mjs" "$D/deploy/provision/"
 for path in a-settings boot-sql-prefetch conformance db-clock-tick deploy-upload deploy-url fault-inject \
     install object-time observability page-cache-ttl pdf-invoice render-conf tf-backend \
     lib/apply-retry lib/child-env lib/cron-schedules lib/cron-version lib/custom-domain lib/media-guard \

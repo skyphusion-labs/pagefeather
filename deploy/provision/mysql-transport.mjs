@@ -27,15 +27,19 @@ export const DIRECT_CONNECTIONS = Object.freeze({
   poolObject: 1,  // each overflow pool object (PHP_OVERFLOW): its PHP run. Not measured on direct.
 });
 
+// What one site can hold open. The number of isolates is not known; a caller states the number it assumes.
+export function siteConnections({ isolates, cronObject, poolObjects }) {
+  return isolates * DIRECT_CONNECTIONS.isolate + (cronObject ? DIRECT_CONNECTIONS.cronObject : 0)
+    + poolObjects * DIRECT_CONNECTIONS.poolObject;
+}
+
 // Count the old user as well as the staged one until the old one is revoked.
 // MySQL interprets a zero user cap as unlimited.
 export function connectionBudget({ maximum, reserve, otherCaps, siteCap, isolates, cronObject, poolObjects }) {
   const positive = value => Number.isSafeInteger(value) && value > 0;
   if (!Array.isArray(otherCaps) || ![maximum, reserve, siteCap, isolates, ...otherCaps].every(positive)
     || typeof cronObject !== 'boolean' || !Number.isSafeInteger(poolObjects) || poolObjects < 0) return false;
-  const site = isolates * DIRECT_CONNECTIONS.isolate + (cronObject ? DIRECT_CONNECTIONS.cronObject : 0)
-    + poolObjects * DIRECT_CONNECTIONS.poolObject;
-  if (site > siteCap) return false;
+  if (siteConnections({ isolates, cronObject, poolObjects }) > siteCap) return false;
   return otherCaps.reduce((sum, cap) => sum + cap, siteCap + reserve) <= maximum;
 }
 
