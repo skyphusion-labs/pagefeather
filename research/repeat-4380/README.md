@@ -69,6 +69,15 @@ runtimes. A test of a waiter that leaves the queue needs that part of the #1359 
 Neither form changes what the platform does: it can cancel the invocation of a request whose client left
 in both.
 
+## The cached page route (#4408)
+
+`wfp.py deploy --client-signal --pages unredacted|redacted` gives the site the page cache of a real approach A
+site and admits one guest page view at the gate. `unredacted` leaves query strings in the site's logs, so use
+it only on this bench. `pages.py run` then reads both routes, the cached `Pages` entrypoint and the product
+read, with clients that leave early, and `pages.py report` says for each route whether the call got the
+signal, ran to its end and released the PHP lock. Deploy, export and remove as in "One window"; `run` takes
+`client.config.json` and a MySQL option file, and `report` takes the client file and the site log export.
+
 ## One window
 
 `W` is the window name (`c1`, `m1`, ...), `D` a new private directory for it, outside the checkout, mode 700.

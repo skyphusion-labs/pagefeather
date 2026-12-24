@@ -5,6 +5,12 @@ makes the dispatch namespace and the site map KV first, and the Hyperdrive confi
     python3 -B wfp.py deploy  --run DIR ...same...
     python3 -B wfp.py remove  --run DIR ...same...
 
+--pages redacted|unredacted (#4408, with --client-signal) is the page cache of a real approach A site: the script
+[cache] block and the cached Pages entrypoint of deploy/provision (pageCacheMetadata), PAGE_CACHE_TTL unset, and the
+gate admits one guest page view. redacted deploys through deploy/wr as every run does. unredacted leaves query strings
+in the site's logs, as a logs-off default site has no redaction; it is for this bench only, where the two tokens travel
+in the authorization header and never in a URL.
+
 Run it inside the arm checkout. Token in CLOUDFLARE_API_TOKEN, account in CLOUDFLARE_ACCOUNT_ID. DIR is private:
 it must be outside the checkout and mode 700 (it is made so), gets the two secrets and the client and operator
 configs mode 600, and `remove` deletes those three. `deploy` stops unless all three names are free, and records them
@@ -56,7 +62,22 @@ def origin(a):
     return 'https://%s.%s.workers.dev' % (a.dispatcher, a.subdomain)
 
 
+# deploy/provision/ops.mjs pageCacheMetadata() and wrangler-toml.mjs, as TOML. A test compares the two.
+PAGE_CACHE_TOML = """[cache]
+enabled = true
+[exports.default]
+type = "worker"
+[exports.default.cache]
+enabled = false
+[exports.Pages]
+type = "worker"
+[exports.Pages.cache]
+enabled = true
+"""
+
+
 def site_toml(a):
+    pages = getattr(a, 'pages', None)
     lines = ['name = ' + q(SITE), 'main = "../entry.mjs"', 'compatibility_date = ' + q(COMPAT_DATE),
              'compatibility_flags = ["nodejs_compat", "enable_request_signal"]', '',
              '[[rules]]', 'type = "Data"', 'globs = ["**/*.zip"]', 'fallthrough = false', '',
@@ -66,9 +87,11 @@ def site_toml(a):
              '[vars]', 'SITE_ORIGIN = ' + q(origin(a))]
     if getattr(a, 'client_signal', False):  # #4404: off is the form of the failed run
         lines.append('GATE_CLIENT_SIGNAL = "on"')
-    lines += ['%s = %s' % (k, q(v)) for k, v in VARS.items()]
+    if pages:
+        lines.append('GATE_PAGES = "on"')
+    lines += ['%s = %s' % (k, q(v)) for k, v in VARS.items() if not (pages and k == 'PAGE_CACHE_TTL')]
     lines += ['', '[[hyperdrive]]', 'binding = "HYPERDRIVE"', 'id = ' + q(a.hyperdrive), '']
-    return '\n'.join(lines) + '\n' + OBSERVABILITY
+    return '\n'.join(lines) + '\n' + (PAGE_CACHE_TOML if pages else '') + OBSERVABILITY
 
 
 def dispatcher_toml(a):
@@ -131,12 +154,43 @@ def observability_ok(settings):
             and logs.get('head_sampling_rate', o.get('head_sampling_rate')) == 1 and o.get('redact_query_string') is True)
 
 
-def readback(namespace, script):
+def unredacted_ok(settings):
+    """--pages unredacted: every request logged, and the query strings NOT redacted."""
+    o = settings or {}
+    logs = o.get('logs') or {}
+    return (o.get('enabled') is True and logs.get('enabled') is True and logs.get('invocation_logs') is True
+            and logs.get('head_sampling_rate', o.get('head_sampling_rate')) == 1 and o.get('redact_query_string') is not True)
+
+
+def page_cache_ok(exports, cache_options):
+    entry = lambda name: ((exports or {}).get(name) or {}).get('cache', {}).get('enabled')
+    return entry('default') is False and entry('Pages') is True and (cache_options or {}).get('enabled') is True
+
+
+def cache_readback(namespace, script):
+    out = subprocess.check_output([sys.executable, '-I', '-c',
+                                   'import json,sys; sys.path.insert(0, sys.argv[1]); import obs_settings as s\n'
+                                   'd = s.call("GET", s.settings_path(sys.argv[2], sys.argv[3]))\n'
+                                   'print(json.dumps([s.live_exports(sys.argv[2], sys.argv[3])[1], (d.get("result") or {}).get("cache_options")]))',
+                                   os.path.join(ROOT, 'deploy', 'wfp'), namespace, script])
+    exports, cache_options = json.loads(out.decode().strip().splitlines()[-1])
+    if not page_cache_ok(exports, cache_options):
+        raise SystemExit('%s: the page cache does not read back: exports %s, cache_options %s' % (script, json.dumps(exports), json.dumps(cache_options)))
+    print('%s: page cache read back: exports %s, cache_options %s' % (script, json.dumps(exports), json.dumps(cache_options)))
+
+
+def wrangler_unredacted(*args):
+    """The pinned Wrangler without deploy/wr, which turns redaction on. Only --pages unredacted uses it."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith('PLANETSCALE_')}
+    subprocess.run([os.path.join(ROOT, 'deploy', 'tools', 'node_modules', '.bin', 'wrangler'), *args], check=True, cwd=HERE, env=env)
+
+
+def readback(namespace, script, ok=observability_ok):
     out = subprocess.check_output([sys.executable, '-I', '-c',
                                    'import json,sys; sys.path.insert(0, sys.argv[1]); import obs_settings as s; print(json.dumps(s.show(sys.argv[2], sys.argv[3])))',
                                    os.path.join(ROOT, 'deploy', 'wfp'), namespace, script])
     settings = json.loads(out.decode().strip().splitlines()[-1])
-    if not observability_ok(settings):
+    if not ok(settings):
         raise SystemExit('%s: observability does not read back as required: %s' % (script, json.dumps(settings)))
     print('%s: observability read back: %s' % (script, json.dumps(settings)))
 
@@ -200,9 +254,13 @@ def deploy(a):
     private(os.path.join(a.run, 'keys.json'), keys)
     private(os.path.join(a.run, 'client.config.json'), dict(origin=origin(a), load_key=keys['LOAD_KEY'], window=a.window))
     private(os.path.join(a.run, 'operator.config.json'), dict(origin=origin(a), spike_token=keys['SPIKE_TOKEN'], window=a.window))
-    wr('deploy', '--config', os.path.join(CONF, 'site.toml'), '--dispatch-namespace', a.namespace,
-       '--secrets-file', os.path.abspath(os.path.join(a.run, 'keys.json')))
-    readback(a.namespace, SITE)
+    pages = getattr(a, 'pages', None)
+    send = wrangler_unredacted if pages == 'unredacted' else wr
+    send('deploy', '--config', os.path.join(CONF, 'site.toml'), '--dispatch-namespace', a.namespace,
+         '--secrets-file', os.path.abspath(os.path.join(a.run, 'keys.json')))
+    readback(a.namespace, SITE, unredacted_ok if pages == 'unredacted' else observability_ok)
+    if pages:
+        cache_readback(a.namespace, SITE)
     entry = json.dumps(dict(script=SITE, outbound=False)).encode()
     status, _ = api('PUT', '/storage/kv/namespaces/%s/values/%s' % (a.kv, host(a)), entry)
     if status != 200:
@@ -241,7 +299,10 @@ def main(argv):
     for name in ('namespace', 'dispatcher', 'kv', 'hyperdrive', 'subdomain', 'window'):
         p.add_argument('--' + name, required=True)
     p.add_argument('--client-signal', action='store_true', help='the gate passes the client disconnect signal to the runtime (#4404)')
+    p.add_argument('--pages', choices=('redacted', 'unredacted'), help='the page cache of a real approach A site, with query redaction on or off (#4408)')
     a = p.parse_args(argv)
+    if a.pages and not a.client_signal:
+        raise SystemExit('--pages needs --client-signal')
     for name in ('namespace', 'dispatcher', 'kv', 'hyperdrive', 'subdomain', 'window'):
         if not re.fullmatch(NAME_RE, getattr(a, name)):
             raise SystemExit('bad --' + name)

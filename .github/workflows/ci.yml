@@ -1625,7 +1625,7 @@ jobs:
         run: |
           set -euo pipefail
           [ -x deploy/tools/node_modules/.bin/esbuild ] || (cd deploy/tools && npm ci --silent)
-          node --test research/repeat-4380/tests/observer.test.mjs research/repeat-4380/tests/gate.test.mjs research/repeat-4380/tests/workerd.test.mjs research/repeat-4380/tests/bundle.test.mjs
+          node --test research/repeat-4380/tests/observer.test.mjs research/repeat-4380/tests/gate.test.mjs research/repeat-4380/tests/pages.test.mjs research/repeat-4380/tests/workerd.test.mjs research/repeat-4380/tests/bundle.test.mjs
           python3 -B research/repeat-4380/tests/tools_test.py
           python3 -B research/repeat-4380/tests/ledger-controls.py
           old=c2280e456bcb7ff006221cc9be126195d5f612db
