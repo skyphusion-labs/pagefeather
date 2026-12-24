@@ -21,6 +21,27 @@ export function cronVersionAbort({ own, tick, lastAbortAt, now }) {
 	return true;
 }
 
+/** #3908: the #1152 reset itself. A PHP run can be queued or start during any of the awaits here, and then the object is
+ * not reset. So nothing that says a reset happened stays behind unless it does: the rate-limit time and the cleared
+ * pending record are written after the retirement, and put back when a run starts during the writes. commit() runs with
+ * no await after the last idle check. false means no reset; the caller goes on with its leg. */
+export async function resetForNewBuild({ storage, keys, pending, lastAbortAt, busy, retire, commit }) {
+	await retire(); // the runtime (and its database writer) is retired before the abort
+	if (busy()) return false;
+	await storage.put(keys.abort, Date.now()); // the rate limit is stored before the reset
+	await storage.delete(keys.pending);
+	await storage.sync(); // an abort can drop a write that is not yet on disk
+	if (!busy()) {
+		commit();
+		return true;
+	}
+	// A tick during the writes can have stored a newer record: keep that one.
+	if ((await storage.get(keys.pending)) === undefined) await storage.put(keys.pending, pending);
+	if (lastAbortAt === undefined) await storage.delete(keys.abort);
+	else await storage.put(keys.abort, lastAbortAt);
+	return false;
+}
+
 // #1215: the #969 email-due wake, handed from a request that does not own the cron to the cron object. Worker to
 // PhpRuntime only (the Worker 404s the path); the header gates it inside the object.
 export const EMAIL_DUE_PATH = '/_email-due';
