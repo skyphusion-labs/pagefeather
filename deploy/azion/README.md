@@ -93,6 +93,9 @@ If a WooCommerce smoke check stops before the service checks, run the
 [cache, cron, and mail probe](../../research/azion-edge/STAGING.md#check-cache-cron-and-mail)
 on its own.
 
+On the published 0.7.2 package, the admin themes screen returned an empty HTTP
+503. The cause is not known, and no retest is recorded (#4186).
+
 ## Update and rollback
 
 Keep the run directory for the life of the site. The update records the

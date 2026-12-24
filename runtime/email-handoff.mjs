@@ -23,6 +23,9 @@
 //   one) before it runs it, and tags the mail with whether those writes were saved (wp_cron 1) or
 //   not (wp_cron -1). Saved: the event does not run again, so the mail is handed off. Not saved:
 //   the event runs again on a later tick, so the mail is held (not sent) and that run sends it.
+//   On b-dosql "saved" is not final (#4264): the leg's frame can undo the unschedule (a rollback,
+//   or recovery after a killed leg). The event then runs again and sends the mail again, and a
+//   WP-Cron mail has no dedupe key.
 // - Anywhere else (plugin code that runs while WordPress loads). The tick cannot tell whether the
 //   state change behind the mail was saved. After a reset in this tick the mail is held, as the
 //   #353 request guard refuses a request with lost writes. Before any reset it is handed off.

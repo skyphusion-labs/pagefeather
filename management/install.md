@@ -252,6 +252,12 @@ that names its earlier writer.
 A run that stops can be repeated. It reads what is done from the two stores, and not only from the
 record. While a move is not finished, `install` with writes on and `upgrade` are refused.
 
+Step 2 is refused while an operation is running, and the message does not name the site. Wait for
+live work to end, then run `move-store` again. A test change that a stopped service left running
+ends at the next submit or confirm on its site. A site add that was left running becomes `unknown`
+at the next start of the service and then does not block the move;
+[settle it](README.md#operator-commands-of-an-add).
+
 `move-store --cancel` goes back to the old store. It is possible until the new store is open and in
 the record. The new database then takes no write, and it cannot be used again. If the old store is
 retired and the new store does not answer, the old store stays closed to writes. The output says if
