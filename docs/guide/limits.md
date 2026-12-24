@@ -399,7 +399,7 @@ Deactivating WooCommerce in wp-admin, on a `b-dosql` isolate that WooCommerce al
 
 ### Scheduled actions run at about one a minute (#4306)
 
-On b-dosql one cron run takes one Action Scheduler action and one WP-Cron event, and runs are at least 60 s apart, so N due actions need at least N minutes. This rate is read from the code; do not raise `CRON_AS_ACTIONS`, because at 4, 12 of 13 runs reset the isolate (#357).
+On b-dosql one cron run takes one Action Scheduler action and one WP-Cron event. By default runs are about 60 s apart (`CRON_INTERVAL_MS`), so N due actions need about N minutes. A request that queues a WooCommerce email pulls one run forward (#969). A run is skipped while PHP is busy, so the drain can be slower. This rate is read from the code; do not raise `CRON_AS_ACTIONS`, because at 4, 12 of 13 runs reset the isolate (#357).
 
 ### A slow database export holds PHP (#3912)
 
