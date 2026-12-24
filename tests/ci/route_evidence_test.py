@@ -6,7 +6,7 @@ import re
 import sys
 
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../docs/results/route-evidence.md')
-MARK = re.compile(r'^(unsupported|unmeasured|fixture|hosted|hosted, other command|upstream)( \((failed|mixed)\))?$')
+MARK = re.compile(r'^(unsupported|unmeasured|fixture|hosted|hosted, other command|upstream)( \((failed|mixed|part)\))?$')
 
 
 def problems(text):
@@ -19,7 +19,7 @@ def problems(text):
             table.update({(cells[0], c): m for c, m in zip(cols, cells[2:], strict=True)})
         elif m := re.match(r'### (\d+)\. ', line):
             route = m[1]
-        elif m := re.match(r'- \*\*(.+?)\*\* \((.+?(?:\((?:failed|mixed)\))?)\): ', line):
+        elif m := re.match(r'- \*\*(.+?)\*\* \((.+?(?:\((?:failed|mixed|part)\))?)\): ', line):
             notes[route, m[1]] = m[2]
     bad = [] if table else ['no table was found']
     for key, mark in table.items():

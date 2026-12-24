@@ -16,23 +16,26 @@ No release 0.8.0 exists yet, and **no cell here is evidence for 0.8.0**. Each ho
 | upstream | A test suite of WordPress or WooCommerce ran on a hosted site of this edge and database. It is never a pass: the linked rows give the counts. |
 | (failed) | Added to a mark when every cited run failed. |
 | (mixed) | Added to a mark when some cited runs failed and some passed. On `upstream` it means that a suite gave no result. Test failures inside a suite add no suffix. |
+| (part) | The record covers only a part of what the column means. |
+
+For (failed) and (mixed), a run also counts as failed when the command passed and the record shows that its result was not usable as documented.
 
 A hosted result is one run or a few runs. A test suite run used the deploy scripts or a source build, not `site add`.
 
-The columns: **cache invalidation** means that a change to the site is seen after it, in the object cache or in the guest page cache, and the note says which. **Outage and recovery** means that a provider, database or storage that the running site needs stops, and the site serves again after it. The note says when a record covers only a part.
+The columns: **cache invalidation** means that a change to the site is seen after it, in the object cache or in the guest page cache, and the note says which. **Outage and recovery** means that a provider, database or storage that the running site needs stops, and the site serves again after it.
 
 ## Table
 
 | # | Route | Add | Upstream suite | Cache invalidation | Outage and recovery | Site isolation | Restore | Removal |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | Cloudflare, SQLite | hosted | upstream | hosted, other command | unmeasured | unmeasured | hosted | hosted (mixed) |
+| 1 | Cloudflare, SQLite | hosted (mixed) | upstream | hosted, other command | unmeasured | unmeasured | hosted | hosted (mixed) |
 | 2 | Cloudflare Workers for Platforms, SQLite | hosted | upstream | fixture | unmeasured | hosted, other command | unsupported | hosted, other command (mixed) |
 | 3 | Bunny, SQLite | hosted (mixed) | upstream | hosted, other command | unmeasured | unmeasured | unsupported | hosted |
 | 4 | Azion, SQLite | hosted (mixed) | unmeasured | unmeasured | unmeasured | unmeasured | hosted | hosted (mixed) |
-| 5 | FastEdge, SQLite | hosted, other command (mixed) | unmeasured | hosted, other command | hosted, other command | unmeasured | unsupported | hosted, other command |
+| 5 | FastEdge, SQLite | hosted, other command (mixed) | unmeasured | hosted, other command | hosted, other command (part) | unmeasured | unsupported | hosted, other command |
 | 6 | Cloudflare, MySQL attach | hosted (mixed) | upstream | fixture | unmeasured | unmeasured | hosted, other command (mixed) | hosted (failed) |
-| 7 | Cloudflare Workers for Platforms, MySQL attach | hosted | upstream | fixture | unmeasured | unmeasured | unsupported | hosted, other command |
-| 8 | Bunny, MySQL attach | hosted, other command | upstream | fixture | hosted, other command | unmeasured | unsupported | hosted, other command |
+| 7 | Cloudflare Workers for Platforms, MySQL attach | hosted (mixed) | upstream | fixture | unmeasured | unmeasured | unsupported | hosted, other command |
+| 8 | Bunny, MySQL attach | hosted, other command | upstream | fixture | hosted, other command (part) | unmeasured | unsupported | hosted, other command |
 | 9 | FastEdge, MySQL attach | hosted, other command (mixed) | unmeasured | unmeasured | unmeasured | unmeasured | unsupported | hosted, other command |
 | 10 | Wasmer, MySQL attach | hosted, other command (mixed) | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured |
 | 11 | Cloudflare, MySQL create PlanetScale | hosted | upstream (mixed) | fixture | unmeasured | unmeasured | unmeasured | hosted (failed) |
@@ -43,7 +46,7 @@ The columns: **cache invalidation** means that a change to the site is seen afte
 
 ### 1. Cloudflare, SQLite
 
-- **Add** (hosted): 0.7.2, 2026-12-23, Workers Free and Paid: [0.7.2 run](runs/3740-cli-matrix.md). Published 0.7.2 does not serve static files on a new Cloudflare site ([#4489 record](runs/4489-static-files.md)). With the fix, `main`, 2026-12-24: [N1](runs/4489-static-files.md).
+- **Add** (hosted (mixed)): 0.7.2, 2026-12-23, Workers Free and Paid: [0.7.2 run](runs/3740-cli-matrix.md). Published 0.7.2 does not serve static files on a new Cloudflare site ([#4489 record](runs/4489-static-files.md)). With the fix, `main`, 2026-12-24: [N1](runs/4489-static-files.md).
 - **Upstream suite** (upstream): WordPress browser suite, 2026-12-14: [#2536 rows](../results.md#standalone-approach-a-and-b-dosql-on-wordpress-72).
 - **Cache invalidation** (hosted, other command): 2026-11-06, Workers Free, deploy scripts: `cache_coherence.py` changed the site and read logged-out pages with 0 failures ([coherence rows](../results.md#results)), and the `break.py` check that a new post purges the cached page passed ([approach B research](../research/approach-b.md)). The rows do not show the shared KV tier on. Fixture: [object-cache.test.mjs](../../runtime/tests/object-cache.test.mjs).
 - **Restore** (hosted): 0.7.2, 2026-12-23, Free: restore to a new site passed. The removal of the restored copy needed a manual bucket cleanup: [0.7.2 run](runs/3740-cli-matrix.md).
@@ -76,7 +79,7 @@ The columns: **cache invalidation** means that a change to the site is seen afte
 
 - **Add** (hosted, other command (mixed)): 2026-12-16, `pagefeather fastedge add`: the first add answered HTTP 502, because the staged WordPress fixture was outdated. The CLI removed the app. The next run passed: [FastEdge npm SQLite fixture rows](../results.md#standard-wasi-on-gcore-fastedge).
 - **Cache invalidation** (hosted, other command): 2026-12-16, research scripts. Guest page cache: after a WordPress write, one miss and then a hit on the new revision: [guest cache rows](../results.md#standard-wasi-on-gcore-fastedge). Object cache: only a theme cache group flush between two apps through Redis was checked, not a database write: [shared theme object cache row](../results.md#standard-wasi-on-gcore-fastedge).
-- **Outage and recovery** (hosted, other command): 2026-12-16, outage only: with the storage bridge removed, a warm guest page answered HTTP 503. Recovery was not run: [warm cache outage row](../results.md#standard-wasi-on-gcore-fastedge).
+- **Outage and recovery** (hosted, other command (part)): 2026-12-16, outage only: with the storage bridge removed, a warm guest page answered HTTP 503. Recovery was not run: [warm cache outage row](../results.md#standard-wasi-on-gcore-fastedge).
 - **Removal** (hosted, other command): 2026-12-16, `pagefeather fastedge remove`, the database was kept: [FastEdge npm SQLite fixture rows](../results.md#standard-wasi-on-gcore-fastedge).
 
 ### 6. Cloudflare, MySQL attach
@@ -89,7 +92,7 @@ The columns: **cache invalidation** means that a change to the site is seen afte
 
 ### 7. Cloudflare Workers for Platforms, MySQL attach
 
-- **Add** (hosted): 0.7.2, 2026-12-24: exit 0: [step 1](runs/4470-wfp-update-packs.md). Published 0.7.2 does not serve static files on a new Cloudflare site ([#4489 record](runs/4489-static-files.md)). `main` with #4496: [N3](runs/4489-static-files.md).
+- **Add** (hosted (mixed)): 0.7.2, 2026-12-24: exit 0: [step 1](runs/4470-wfp-update-packs.md). Published 0.7.2 does not serve static files on a new Cloudflare site ([#4489 record](runs/4489-static-files.md)). `main` with #4496: [N3](runs/4489-static-files.md).
 - **Upstream suite** (upstream): 2026-12-21: [ca1216-cq61u7 WfP kind a rows](../results.md#packed-npm-browser-sign-in-and-standalone-sqlite-2891).
 - **Cache invalidation** (fixture): [object-cache.test.mjs](../../runtime/tests/object-cache.test.mjs), with a stand-in KV. No hosted check of a stale read.
 - **Removal** (hosted, other command): 2026-11-28, `cli.mjs remove --delete-data` from a source tree: a clean run removed this site and one SQLite site: [rr1128 criterion 4 row](../results.md#results). On 2026-12-24 three sites of this route were removed, with no exit code recorded, and the leftovers named under route 6 were over all sites ([end note](https://github.com/skyphusion-labs/pagefeather/issues/4039)).
@@ -99,7 +102,7 @@ The columns: **cache invalidation** means that a change to the site is seen afte
 - **Add** (hosted, other command): 2026-12-14, source installer, not `site add`: [operator-owned MySQL installer row](../results.md#automated-bunny-edge-deployment).
 - **Upstream suite** (upstream): WordPress suite, 2026-12-14: [conformance row at #2523](../results.md#automated-bunny-edge-deployment).
 - **Cache invalidation** (fixture): Guest page cache (`--guest-cache`): [guest-cache.test.mjs](../../research/bunny-edge/guest-cache.test.mjs), with a stand-in Redis and no database. No hosted check on MySQL.
-- **Outage and recovery** (hosted, other command): 2026-12-13, not `site add`: with the Azure firewall blocking the path, the site answered HTTP 503, and 200 after a rule was added: [Bunny Azure firewall control row](../results.md#automated-bunny-edge-deployment). This was a blocked path on a fresh server, not a database that stopped under a running site.
+- **Outage and recovery** (hosted, other command (part)): 2026-12-13, not `site add`: with the Azure firewall blocking the path, the site answered HTTP 503, and 200 after a rule was added: [Bunny Azure firewall control row](../results.md#automated-bunny-edge-deployment). This was a blocked path on a fresh server, not a database that stopped under a running site.
 - **Restore** (unsupported): `site restore` is refused. A restore at add time, `bunny add --restore-bundle`, on 2026-12-15 failed once and passed on the retry. The source had no uploads: [Bunny Azure MySQL site restore rows](../results.md#automated-bunny-edge-deployment).
 - **Removal** (hosted, other command): 2026-12-14, the source installer teardown, not `site remove`: [operator-owned MySQL installer row](../results.md#automated-bunny-edge-deployment).
 
