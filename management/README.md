@@ -363,6 +363,19 @@ Limits:
   `nothing_left`. The folder of an add that ended as `left_as_named` stays.
 - These commands were tested with a simulated provider, not with a live account.
 
+### A client run of an add
+
+`tests/integration/site-add-client.mjs` adds one site as a client of the served OpenAPI document
+(#4332). It uses a real local service, the packed CLI and the operator commands. CI runs it with
+a stand-in for the provider (`management/site-add-client_test.mjs`): one full add, one add whose
+service is killed after the upload, and one refused reservation.
+
+That run is no proof for a real account. The stand-in answers for Cloudflare and for the new
+site, the bundle is a file of one line, and the pin is a placeholder. The `--live` form makes a
+real Worker and a real bucket. Use it only under a change request (#4387). The run does not
+delete them: each create is in `resources.json` of the run folder, and `--cleanup` deletes from
+that file only. A resource with no recorded id is reported and stays.
+
 ## Submission and approval
 
 Each write goes through the contract in `management/store.mjs`. See

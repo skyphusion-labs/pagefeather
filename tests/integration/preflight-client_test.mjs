@@ -1,8 +1,10 @@
 // The children of the preflight client get a fixed list of variables, not those of the caller (#4294).
+// The site add client uses the same function (#4332).
 //   deno test --no-remote --no-lock -A tests/integration/preflight-client_test.mjs
 import assert from 'node:assert/strict';
 import { nodePath } from '../../management/fixtures/command-fixture.mjs';
 import * as client from './preflight-client.mjs';
+import * as adder from './site-add-client.mjs';
 
 const canary = 'PF_TEST_CANARY';
 
@@ -25,7 +27,8 @@ async function shims(dir, log) {
   }
 }
 
-Deno.test('npm, tar and each manage call of the preflight client get no other variable of the caller', async () => {
+for (const [which, run] of [['preflight', client.run], ['site add', adder.run]]) {
+Deno.test('npm, tar and each manage call of the ' + which + ' client get no other variable of the caller', async () => {
   const dir = await Deno.realPath(await Deno.makeTempDir({ prefix: 'pf-preflight-env-' }));
   const path = Deno.env.get('PATH');
   try {
@@ -33,7 +36,7 @@ Deno.test('npm, tar and each manage call of the preflight client get no other va
     await shims(dir, log);
     Deno.env.set('PATH', dir + ':' + path);
     Deno.env.set(canary, 'not-a-secret');
-    await client.run();
+    await run();
     const calls = (await Deno.readTextFile(log)).trim().split('\n').map(JSON.parse);
     // Each kind of child was seen, so the check below cannot pass on no calls.
     assert.ok(calls.some(call => call.tool === 'npm'), 'no npm call was seen');
@@ -47,6 +50,7 @@ Deno.test('npm, tar and each manage call of the preflight client get no other va
     await Deno.remove(dir, { recursive: true });
   }
 });
+}
 
 Deno.test('a call of the preflight client with no list of variables throws', async () => {
   await assert.rejects(async () => await client.command('true', [], '.'), /list of variables/);
