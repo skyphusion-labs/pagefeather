@@ -54,7 +54,8 @@ are added on both arms, so name them in the result: the observer, the observabil
 ## Two forms of the gate
 
 `wfp.py deploy` takes `--client-signal`. It sets `GATE_CLIENT_SIGNAL = "on"` on the site script and changes
-nothing else. Name the form in the record of each window.
+nothing else. It then reads the binding back from the script and stops, before the site map entry, when the form
+is not the one asked for. Name the form in the record of each window.
 
 | | Default (no flag) | `--client-signal` |
 |---|---|---|
