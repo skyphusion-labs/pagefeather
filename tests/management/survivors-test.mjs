@@ -251,6 +251,8 @@ for (const script of ['state', 'route', 'command', 'passkey', 'page'].map(name =
       cpSync(here, scripts, { recursive: true });
       // The command list also reads files in deploy.
       for (const folder of ['management', 'deploy']) symlinkSync(join(here, '../..', folder), join(scratch, folder));
+      // And the stand-in files of the site add client.
+      symlinkSync(join(here, '../integration'), join(scratch, 'tests/integration'));
       const text = readFileSync(join(here, script), 'utf8');
       const check = source => {
         writeFileSync(join(scripts, script), source);

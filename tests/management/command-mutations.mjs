@@ -266,7 +266,8 @@ if (process.argv.includes('--check')) {
     const scratch = mkdtempSync(join(tmpdir(), 'pf-command-mutant-'));
     try {
       // The client packs the package and runs from tests/integration, so it gets the whole tree.
-      const parts = tests === addClient ? readdirSync(source).filter(part => !['.git', 'node_modules'].includes(part))
+      // No name from the header here: survivors-test.mjs runs this part with its own list.
+      const parts = tests.endsWith('/site-add-client_test.mjs') ? readdirSync(source).filter(part => !['.git', 'node_modules'].includes(part))
         : ['management', 'deploy', 'bin', 'package.json'];
       for (const part of parts) {
         cpSync(join(source, part), join(scratch, part), { recursive: true, filter: path => !path.endsWith('/node_modules') });
