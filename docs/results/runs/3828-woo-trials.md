@@ -4,7 +4,7 @@ Eleven new b-dosql stores, one for each case, at tree `e3ab15b4246c6cd82ec8b6244
 
 A window passes only if the correctness grade and the speed grade both pass. The speed target is 600,000 ms from the last checkout until the due work is done. The case `plain1` ran first as a gate on correctness. **The two reservation cases failed: each gave 2 orders and 2 payment events for one purchase** ([#4542](https://github.com/skyphusion-labs/pagefeather/issues/4542)).
 
-Command: `python3 -IB research/woo-trial-3828/run_case.py` (on the trial branch; it runs the driver `tests/live/woo_checkout.py` and only adds a read of the queued email schedule) with the mode and client count below, `--verifier research/checkout-reconcile/reconcile.py --run`. `plain1` also had `--email-diagnostics`.
+Command: `python3 -IB research/woo-trial-3828/run_case.py` (on the trial branch; it runs the driver `tests/live/woo_checkout.py` and only adds a read of the queued email schedule) with the mode and client count below, `--verifier research/checkout-reconcile/reconcile.py --run`, `--config` (the per-case file with the store, sink and keys) and `--out` (the result file of the case). `plain1` also had `--email-diagnostics`.
 
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |
 | --- | --- | --- | --- | --- | --- |
