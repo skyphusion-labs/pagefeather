@@ -155,6 +155,9 @@ const storeMutants = [
   ['S46', store, ' AND a.requester_token = o.requester_token', '', 'approvals: a changed approval'],
   ['S47', store, 'ELSE g.site = ${site} END', 'ELSE (g.site = ${site} OR g.site IS NULL) END', 'approvals: an approval needs'],
   // The limits and the completion for the write routes (#3234).
+  // Only a queued row becomes running (#4393).
+  ['S121', store, 'startPermitted, tokenApproves, queued, requesterCurrent', 'startPermitted, tokenApproves, requesterCurrent', 'only a queued row becomes running'],
+  ['S122', store, 'const conditions = [queued, revisionsCurrent, passkey, challenge];', 'const conditions = [revisionsCurrent, passkey, challenge];', 'only a queued row becomes running'],
   ['S53', store, "AND state = 'queued' AND expires_at > ${NOW}`;\n      const inWindow", "AND state = 'queued'`;\n      const inWindow", 'submissions: the number'],
   ['S54', store, 'queueWait, MAX_QUEUED_OPERATIONS]', 'queueWait, 1000000]', 'submissions: the number'],
   ['S55', store, 'windowWait, MAX_SUBMISSIONS]', 'windowWait, 1000000]', 'submissions: the number'],

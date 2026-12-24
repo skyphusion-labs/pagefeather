@@ -286,7 +286,7 @@ export async function commandService({ packageRoot, version, node, sites, profil
     // a management store with the command 'site-add'.
     siteAdd(store) {
       if (!addOn) return undefined;
-      const service = siteAddService({ store, launch: launchAdd, pool, profiles: writers, values, log: refused,
+      const service = siteAddService({ store, launch: launchAdd, pool, profiles: writers, values, log: refused, wait: add.wait,
         // Read before the claim, so a file in the folder leaves the add queued.
         workFolder: async () => await emptyFolder(workDir) || (refused('work_folder_refused'), false),
         // W5: the inputs that the approval holds. The service reads them again before the claim.
