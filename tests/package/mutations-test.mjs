@@ -15,7 +15,11 @@ const ANCHORS_ONLY = process.argv.includes('--anchors-only');
 const STATIC = ANCHORS_ONLY || process.env.PF_MUTANTS_STATIC === '1';
 export const mutants = [];
 const T = (f) => join(repoRoot, 'tests', 'package', f);
-const testRun = (file, copy, args = []) => spawnSync(process.execPath, [T(file), ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, PKG_ROOT: copy, PACK_ROOT: copy } });
+// site-add-kill-test.mjs uses node:test. Only its test of the step list runs here, with TAP output.
+const KILL = 'site-add-kill-test.mjs';
+const nodeOptions = (file) => (file === KILL ? ['--test-reporter=tap', '--test-name-pattern=each write step'] : []);
+const testRun = (file, copy, args = []) => spawnSync(process.execPath, [...nodeOptions(file), T(file), ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, PKG_ROOT: copy, PACK_ROOT: copy } });
+const failed = (file) => (file === KILL ? /^not ok \d+ - /m : /^FAIL /m);
 
 // edits: [[file, from, to]]. extra(copy): optional planted files.
 function mutant(label, file, edits, extra, expectedFailures = []) {
@@ -32,7 +36,7 @@ function mutant(label, file, edits, extra, expectedFailures = []) {
     }
     if (extra) extra(copy);
     const r = testRun(file, copy, file === 'standalone-test.mjs' ? ['--fail-fast'] : []);
-    ok(`${label}: ${file} goes RED`, r.status !== 0 && /^FAIL /m.test(r.stdout)
+    ok(`${label}: ${file} goes RED`, r.status !== 0 && failed(file).test(r.stdout)
       && expectedFailures.every((name) => r.stdout.split('\n').some((line) => line.startsWith('FAIL ' + name + ' '))), `status ${r.status}; ${(r.stdout + r.stderr).slice(-300)}`);
   } finally { rmSync(copy, { recursive: true, force: true }); }
 }
@@ -40,7 +44,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of STATIC ? [] : ['recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'bunny-jobs-shell-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs', 'site-add-made-test.mjs']) {
+for (const f of STATIC ? [] : ['recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'bunny-jobs-shell-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs', 'site-add-made-test.mjs', KILL]) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -600,6 +604,10 @@ mutant('a refused run deletes a token file that it took over (pagefeather#4326)'
 mutant('a taken over admin file is removed when WordPress was already there (pagefeather#4326)', MD, [[SF4, 'if (already && !adminMade) fileLeft = true;', 'if (false) fileLeft = true;']]);
 mutant('an admin file of another site is taken over (pagefeather#4326)', MD, [[SF4, 'saved.site === a.name && ', '']]);
 mutant('the site add envelope has no made list (pagefeather#4326)', MD, [['deploy/provision/site-command.mjs', 'const made = ctx.made ? { made: ctx.made } : {};', 'const made = {};']]);
+// pagefeather#4421: the site lock, and a kill case for each step.
+mutant('site add runs under a held site lock (pagefeather#4421)', MD, [['deploy/provision/site-command.mjs', '!shell.preflight ? withLock(dir, target, exec) : exec();', '!shell.preflight ? exec() : exec();']],
+  undefined, ['a held site lock: exit 2, made [], no non-GET request, no secret file']);
+mutant('the CLI has a step with no kill case (pagefeather#4421)', KILL, [[SF4, "'route', 'install']);", "'route', 'install', 'queue']);"]]);
 
 if (ANCHORS_ONLY) {
   const { checkAnchors, anchorsPassed, reportAnchors } = await import('./mutants-anchors.mjs');

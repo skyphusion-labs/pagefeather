@@ -1,7 +1,7 @@
 // Named mutants for the command table and the preflight (#3232). Each edit removes one
 // rule, and the named test must then fail. CI runs all of them. --check reads the
 // anchors only. --only=<id> runs one mutant.
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -17,6 +17,8 @@ const meta = 'deploy/provision/command-metadata_test.mjs';
 const client = 'management/client-routes.mjs', auth = 'management/authorize.mjs', http = 'management/http.mjs';
 const add = 'management/site-add.mjs', runner = 'management/node-runner.mjs', localHost = 'management/hosts/local.mjs';
 const adds = 'management/site-add_test.mjs';
+const addClient = 'management/site-add-client_test.mjs', provider = 'tests/integration/site-add-provider.mjs';
+const resources = 'tests/integration/site-add-resources.mjs';
 const ops = 'management/install/site-add-ops.mjs', alive = 'management/install/site-add-child.mjs';
 const account = 'management/install/site-add-account.mjs', opsTests = 'management/site-add-operator_test.mjs';
 const routes = 'management/client-routes_test.mjs', writes = 'management/write-routes_test.mjs';
@@ -156,6 +158,18 @@ const mutants = [
   ['A51', 'management/execution.mjs', "      keep !== undefined && !(typeof keep === 'string' && isAbsolute(keep) && !keep.includes('\\0')) ||\n", '', adds, 'W14 the executor refuses a reply file'],
   ['A52', table, 'available: (id, tenant) => id !== ADD_COMMAND && live.has(id) &&', 'available: (id, tenant) => live.has(id) &&', adds, 'W9 available() never gives the add'],
   ['A53', localHost, '    void service?.stop();\n', '', adds, 'W14 no new run is accepted while the server drains'],
+  // The claim holds the approval two times, in its condition and in the write that uses it. A54 and A55 take both out.
+  ['A54', 'management/store.mjs', 'sql`EXISTS (SELECT 1 FROM approvals a WHERE a.id = ${approvalId} AND a.operation_id = o.id\n          AND a.tenant = o.tenant AND a.site = o.site AND a.consumed_at IS NULL AND a.expires_at > ${NOW}\n          AND a.requester = o.principal AND a.approver <> o.principal AND a.requester_token = o.requester_token\n          AND a.action = o.required_action AND a.digest = o.digest AND a.config_revision = ${configRevision}\n          AND ${approver})`)),\n      won => [\n        sql`UPDATE approvals SET consumed_at = ${NOW}, consumed_claim = ${claimId}\n          WHERE id = ${approvalId} AND consumed_at IS NULL AND ${won}`,', 'sql`1 = 1 OR EXISTS (SELECT 1 FROM approvals a WHERE a.id = ${approvalId} AND a.operation_id = o.id\n          AND a.tenant = o.tenant AND a.site = o.site AND a.consumed_at IS NULL AND a.expires_at > ${NOW}\n          AND a.requester = o.principal AND a.approver <> o.principal AND a.requester_token = o.requester_token\n          AND a.action = o.required_action AND a.digest = o.digest AND a.config_revision = ${configRevision}\n          AND ${approver})`)),\n      won => [\n        { optional: sql`UPDATE approvals SET consumed_at = ${NOW}, consumed_claim = ${claimId}\n          WHERE id = ${approvalId} AND consumed_at IS NULL AND ${won}` },', adds, 'W2 with no stored approval'],
+  ['A55', 'management/store.mjs', 'a.consumed_at IS NULL AND a.expires_at > ${NOW}\n          AND a.requester = o.principal AND a.approver <> o.principal AND a.requester_token = o.requester_token\n          AND a.action = o.required_action AND a.digest = o.digest AND a.config_revision = ${configRevision}\n          AND ${approver})`)),\n      won => [\n        sql`UPDATE approvals SET consumed_at = ${NOW}, consumed_claim = ${claimId}\n          WHERE id = ${approvalId} AND consumed_at IS NULL AND ${won}`,', 'a.expires_at > ${NOW}\n          AND a.requester = o.principal AND a.approver <> o.principal AND a.requester_token = o.requester_token\n          AND a.action = o.required_action AND a.digest = o.digest AND a.config_revision = ${configRevision}\n          AND ${approver})`)),\n      won => [\n        sql`UPDATE approvals SET consumed_at = ${NOW}, consumed_claim = ${claimId}\n          WHERE id = ${approvalId} AND ${won}`,', adds, 'W2 with a used approval'],
+  // The condition of the claim alone: the CLI still does not start, and the reply is not 'refused'.
+  ['A62', 'management/store.mjs', 'sql`EXISTS (SELECT 1 FROM approvals a WHERE a.id = ${approvalId}', 'sql`1 = 1 OR EXISTS (SELECT 1 FROM approvals a WHERE a.id = ${approvalId}', adds, 'W2 with no stored approval'],
+  ['A63', 'management/store.mjs', 'a.consumed_at IS NULL AND a.expires_at > ${NOW}', 'a.expires_at > ${NOW}', adds, 'W2 with a used approval'],
+  ['A56', 'management/store.mjs', 'all(startPermitted, tokenApproves, queued, requesterCurrent, revisionsCurrent, siteFree,', 'all(startPermitted, tokenApproves, queued, revisionsCurrent, siteFree,', adds, 'W2 with a revoked token of the requester'],
+  ['A57', 'management/store.mjs', '\n          AND ${approver})`)),', ')`)),', adds, 'W2 with a revoked token of the approver'],
+  ['A58', 'management/store.mjs', 'sql`NOT EXISTS (SELECT 1 FROM sites WHERE tenant = ${tenant} AND id = ${site})`', 'sql`1 = 1`', adds, 'W3 parallel submissions of one name from two persons'],
+  ['A59', table, 'const token = values[tokenEnv];', "const token = values[tokenEnv.replace('READ_', 'WRITE_')];", adds, 'W13 no variable of a preflight child'],
+  ['A60', add, "return { kind: 'add', operationId: row.id,", "return { kind: 'add', profile: profiles.get(tenant), operationId: row.id,", adds, 'W16 no secret and no provider fact'],
+  ['A61', add, 'paths.envelope), name);', 'paths.envelope).then(value => (log(JSON.stringify(value.result)), value)), name);', adds, 'W16 no secret and no provider fact'],
   // The operator commands of a site add (#4331).
   ['O01', alive, "return { alive: true, why: `process ${pid} holds the site lock ${siteLock}` };", "", opsTests, "W21 what shows"],
   ['O02', alive, "Math.abs(actual - start) <= SAME_START_MS", "true", opsTests, "W21 what shows"],
@@ -212,6 +226,17 @@ const mutants = [
   ['C94', 'management/execution.mjs', '\\n$/.exec(text)', '/.exec(text)', routes, '#4248 a Node file that gives no version'],
   ['C95', 'management/execution.mjs', '\\.[0-9]{1,4})\\n$', '\\.[0-9]+)\\n$', routes, '#4248 a Node file that gives no version'],
   ['C96', 'management/execution.mjs', 'if (text.length > VERSION_BYTES) return undefined;', '', routes, '#4248 a Node file with endless output'],
+  // #4421: the site add client test (#4332). Each one removes what one of its assertions reads.
+  ['K01', ops, 'await rm(paths.folder, { recursive: true, force: true });\n  if (await exists(paths.folder)) stop(`not confirmed: ${paths.folder} is still there.`);', '', addClient, 'the site add client adds one site'],
+  ['K02', 'management/store.mjs', 'async recoverAdds({ actor }) {\n      check({ actor }, { actor: \'id\' });', 'async recoverAdds({ actor }) {\n      check({ actor }, { actor: \'id\' });\n      return { kind: \'done\', recovered: [], left: [] };', addClient, 'the site add client finishes an add after'],
+  ['K03', provider, 'if (fault === \'refuse-reserve\' &&', 'if (fault === \'no-such-fault\' &&', addClient, 'the site add client fails when the provider refuses'],
+  ['K04', resources, 'if (!await held()) return', 'if (false) return', addClient, 'the cleanup deletes what the run recorded'],
+  ['K05', resources, 'if (identity === undefined) {', 'if (false) {', addClient, 'the cleanup deletes what the run recorded'],
+  ['K06', resources, 'now.result?.creation_date === item.created', 'true', addClient, 'the cleanup deletes what the run recorded'],
+  ['K07', provider, 'writeFileSync(recordFile + \'.tmp\', JSON.stringify(all, null, 2), { mode: 0o600 });', 'writeFileSync(recordFile + \'.tmp\', JSON.stringify(all, null, 2), { mode: 0o644 });', addClient, 'the cleanup deletes what the run recorded'],
+  ['K08', provider, '!existsSync(process.env.PF_CLIENT_SERVICE_PID + \'.killed\') &&', '', addClient, 'the kill fault kills one time'],
+  ['K09', provider, 'if (made) note(made);', 'if (made) try { note(made); } catch { /* sent with no record */ }', addClient, 'a record error after a create'],
+  ['K10', provider, 'process.stderr.write(`site-add record: the identity of ${made.kind} ${made.name} is not recorded\\n`);', 'throw new Error(\'not recorded\');', addClient, 'a record error after a create'],
 ];
 
 refuseRepeatedIds(mutants);
@@ -240,7 +265,11 @@ if (process.argv.includes('--check')) {
     if (!line('ok', name).test(baseline.stdout)) throw new Error('The test for ' + id + ' did not run');
     const scratch = mkdtempSync(join(tmpdir(), 'pf-command-mutant-'));
     try {
-      for (const part of ['management', 'deploy', 'bin', 'package.json']) {
+      // The client packs the package and runs from tests/integration, so it gets the whole tree.
+      // No name from the header here: survivors-test.mjs runs this part with its own list.
+      const parts = tests.endsWith('/site-add-client_test.mjs') ? readdirSync(source).filter(part => !['.git', 'node_modules'].includes(part))
+        : ['management', 'deploy', 'bin', 'package.json'];
+      for (const part of parts) {
         cpSync(join(source, part), join(scratch, part), { recursive: true, filter: path => !path.endsWith('/node_modules') });
       }
       writeFileSync(join(scratch, file), read(file).split(from).join(to));

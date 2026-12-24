@@ -142,6 +142,8 @@ if (file) {
     const state = load();
     const method = init.method || 'GET';
     const point = pointOf(method, String(url));
+    // Each request that writes, for the test that asks for a kill case of each.
+    if (process.env.PF_POINT_LOG && method !== 'GET') fs.appendFileSync(process.env.PF_POINT_LOG, `${point}\n`);
     const kill = () => { process.kill(process.pid, 'SIGKILL'); return new Promise(() => {}); };
     if (process.env.PF_KILL_AT === `${point}-lost`) return kill();
     const response = await createFetch(state)(url, init);

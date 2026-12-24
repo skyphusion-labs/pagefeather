@@ -8,7 +8,8 @@ import { join } from 'node:path';
 const dir = join(import.meta.dirname, '..'), path = name => join(dir, name);
 const args = process.argv.slice(2), name = args[2];
 appendFileSync(path('starts'), process.pid + ' ' + args.join(' ') + '\\n');
-writeFileSync(path('env'), JSON.stringify({ names: Object.keys(process.env).sort(), cwd: process.cwd() }));
+writeFileSync(path('env'), JSON.stringify({ names: Object.keys(process.env).sort(), cwd: process.cwd(),
+  values: Object.values(process.env) }));
 writeFileSync(path('token'), String(process.env.CLOUDFLARE_API_TOKEN));
 const deadline = Date.now() + 15000;
 while (existsSync(path('hold')) && Date.now() < deadline) await new Promise(done => setTimeout(done, 10));
