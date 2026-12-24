@@ -49,6 +49,7 @@ import { withDbRun } from './db-lifecycle.mjs';
 import { endDbRun, runBound } from './db-lifecycle.mjs'; // #1359: the end of an ended run's database handle
 import { createDbClock } from './db-clock.mjs'; // pq1210 (#2099): the DB wait timing mode, off by default
 import { serveUpload } from './upload-scope.mjs';
+import { isMediaUploadRequest } from './upload-intent.mjs';
 import { tokensEqual } from './token-equal.mjs';
 import { templateQueuePriority, templateLookupYield, templateLookupForwardYield } from './template-boot.mjs';
 import * as cacheVersions from './cache-versions.mjs';
@@ -692,7 +693,8 @@ const site = {
 		}
 		let ovCall = null; // #1101: the overflow call id, when this request was offered to the pool first
 		// Uploads never move: media uploads, and any request whose declared body is over 1 MiB (the Font Library, #591).
-		const ovUpload = isMediaUpload(req, url) || Number(req.headers.get('content-length') || 0) > OVERFLOW_MAX_BODY;
+		// #4437: also every request that starts the upload sweep, so a pool object never runs one.
+		const ovUpload = isMediaUpload(req, url) || isMediaUploadRequest(req.method, url.pathname, url.search) || Number(req.headers.get('content-length') || 0) > OVERFLOW_MAX_BODY;
 		if (ovs.on && env.PHP_RUNTIME && env.PHP_IN_DO !== 'on' && env.DB_IN_DO !== 'on' && (shouldOverflow(ovs, { running: phpLock.running, waiting: phpLock.waiting }, url, ovUpload) || overflowHeldToPool(ovs, ovHeld, runtimeLive(), url, ovUpload))) {
 			// #714: at the cap, refuse before anything is forwarded: a fast, retry-safe 503 that never ran.
 			if (overHeld(ovs, ovHeld)) {
