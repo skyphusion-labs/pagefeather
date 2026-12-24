@@ -62,6 +62,17 @@ variable "location" {
   default     = "eastus"
 }
 
+variable "audit_log_events" {
+  description = "#4317: null (the default) keeps the MySQL audit log off and makes no log resource. CONNECTION_V2 turns the log on for connects and disconnects only, with a Log Analytics workspace and a diagnostic setting in the server's own resource group. No other value is taken: the other event types record statement text, and a statement that makes a user holds its password."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.audit_log_events == null || var.audit_log_events == "CONNECTION_V2"
+    error_message = "audit_log_events must be null or CONNECTION_V2. Other event types record statement text."
+  }
+}
+
 variable "sku_name" {
   description = "Compute SKU, in the azurerm form: B_Standard_B1ms, B_Standard_B2s (Burstable), GP_Standard_D2ds_v4 (General Purpose). High availability needs a GP or MO SKU."
   type        = string
