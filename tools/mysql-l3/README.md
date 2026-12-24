@@ -47,7 +47,8 @@ read them until the instance is gone.
 
 acme.sh keeps the DNS token in plain text in `<folder>/acme` until `remove`, so use one DNS token for each day and
 revoke the first one as soon as E is made. The external account key is an argument of acme.sh, so the process list
-shows it for that moment; it is good for one registration only.
+shows it for that moment; it is good for one registration only. The DNS hook of acme.sh hands the DNS token to curl as
+an argument, so the process list shows it during each call of that hook.
 
 When G is already revoked, `certs.mjs remove` fails each time: confirm the revoke at Google Trust Services, delete the
 folder by hand and read back that it is gone.
