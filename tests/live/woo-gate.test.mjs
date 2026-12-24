@@ -37,6 +37,16 @@ test('load credential cannot start, restart, forward credentials or inject fault
 	assert.equal((await call(setup, true)).status, 404);
 });
 
+test('a bearer that is only near a key is refused', async () => {
+	const { env, call, calls } = entry();
+	for (const token of [env.SPIKE_TOKEN, env.LOAD_KEY]) {
+		for (const near of [token.slice(0, -1), token + '0', token.slice(0, -1) + (token.endsWith('0') ? '1' : '0')]) {
+			assert.equal((await call(checkout, false, { authorization: 'Bearer ' + near })).status, 404);
+		}
+	}
+	assert.equal(calls.length, 0);
+});
+
 test('admin controls discard only a successful reply or inject frame close on checkout', async () => {
 	const { call, calls, env } = entry();
 	const lost = await call(checkout, true, { 'x-trial-fault': 'discard' });

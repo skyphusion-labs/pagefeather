@@ -109,6 +109,8 @@ class Tests(unittest.TestCase):
                                      env=dict(woo.os.environ, PF_QUOTA_STOP=str(marker)), capture_output=True)
             self.assertEqual(process.returncode, 75)
             self.assertTrue(json.loads(result.read_text())['quota_stop'])
+            for key in values.values():
+                self.assertNotIn(key, result.read_text())
 
     def test_ledger_controls(self):
         run = sample()
@@ -215,6 +217,8 @@ class Tests(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, 'restart not verified', trial.execute)
                 else:
                     trial.execute()
+                    for key in cfg.values():
+                        self.assertNotIn(key, json.dumps(run))
                     clock.sleep.assert_called_once_with(5)
                     self.assertEqual(run['drain_ms'], round(1000 * first))
                     self.assertEqual(run['observed_ms'], round(1000 * second))

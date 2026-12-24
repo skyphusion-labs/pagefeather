@@ -50,6 +50,23 @@ test('only the intended reservation accepts GET, all methods need the key', asyn
 		['payment', 'reserve-post', 'notification', 'reserve-get']);
 });
 
+test('the ledger object gets the event path and method, never the key or other input', async () => {
+	const seen = [];
+	const env = { WOO_KEY: randomBytes(32).toString('hex'), LEDGER: {
+		idFromName: name => name,
+		get: () => ({ fetch(request) { seen.push(request); return new Response(null, { status: 204 }); } })
+	} };
+	await worker.fetch(new Request('https://sink.example/v1/0123456789abcdef/payment/1/3', {
+		method: 'POST', body: 'caller body',
+		headers: { 'X-PF-Woo-Key': env.WOO_KEY, authorization: 'Bearer caller', cookie: 'a=b', 'x-caller': 'x' }
+	}), env);
+	assert.equal(seen.length, 1);
+	assert.equal(seen[0].url, 'https://ledger.invalid/payment/1/3');
+	assert.equal(seen[0].method, 'POST');
+	assert.deepEqual([...seen[0].headers], []);
+	assert.equal(seen[0].body, null);
+});
+
 test('only the first kill marker signals the alarm to abort', async () => {
 	const call = fixture();
 	assert.equal((await call('/kill/1/1', 'POST')).status, 205);

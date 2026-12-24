@@ -1,16 +1,24 @@
+// Every character is read, so a reply time does not show how much of a key matched.
+function same(supplied, expected) {
+	let diff = supplied.length ^ expected.length;
+	for (let i = 0; i < expected.length; i++) diff |= supplied.charCodeAt(i) ^ expected.charCodeAt(i);
+	return diff === 0;
+}
+
 // Disposable b-dosql entry only. Do not bind static assets ahead of this gate.
 export function gate(site) {
 	return { async fetch(request, env, ctx) {
 		const miss = () => new Response(null, { status: 404 });
 		const url = new URL(request.url);
 		const { method } = request;
-		const key = request.headers.get('authorization');
+		const key = request.headers.get('authorization') ?? '';
 		const secrets = [env.SPIKE_TOKEN, env.LOAD_KEY, env.WOO_KEY];
 		if (env.CRON_INTERVAL_MS !== undefined || env.CRON_AS_ACTIONS !== undefined) return miss();
 		if (secrets.some(v => typeof v !== 'string' || v.length < 32) || new Set(secrets).size !== 3 ||
 			!/^([a-f0-9]{64})$/.test(env.WOO_KEY) || env.DB_IN_DO !== 'on' || url.search || url.protocol !== 'https:') return miss();
-		const admin = key === 'Bearer ' + env.SPIKE_TOKEN;
-		if (!admin && key !== 'Bearer ' + env.LOAD_KEY) return miss();
+		const admin = same(key, 'Bearer ' + env.SPIKE_TOKEN);
+		const load = same(key, 'Bearer ' + env.LOAD_KEY);
+		if (!admin && !load) return miss();
 		if (url.pathname === '/diagnostics/email') {
 			if (!admin || method !== 'POST' || url.origin !== env.SITE_ORIGIN) return miss();
 			return emailReport(env.PHP_RUNTIME);
