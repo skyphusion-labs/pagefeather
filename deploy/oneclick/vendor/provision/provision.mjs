@@ -422,7 +422,7 @@ export async function updateNamespaceSite(ctx, {
     compatibilityDate, compatibilityFlags,
     keepBindings: UPDATE_KEEP_BINDINGS,
     placement: placement || undefined,
-    assets, // pagefeather#1805
+    assets, // pagefeather#4472
     pageCache: true, // #1778: a re-upload replaces the script, so it must carry the cache config again
   });
   return { script, bindings, secrets, keepBindings: UPDATE_KEEP_BINDINGS };

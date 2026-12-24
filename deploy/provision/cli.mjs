@@ -31,7 +31,7 @@ import { placementFromHost } from '../onboard/derive.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
 import { preflightAdd, resolveAccount, resolveSiteMap, bindSaasHost, DOMAIN_RE } from './preflight.mjs';
-import { loadLocalPacks, packProblems, wpPackProblems } from './local-packs.mjs';
+import { loadLocalPacks, packProblems, packBuildProblems, wpPackProblems } from './local-packs.mjs';
 import { fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
 import { planDataTeardown, executeDataTeardown, plannedLeft, leftLines, leftWords } from './data-teardown.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
@@ -424,7 +424,7 @@ async function buildCfg(parsed, env, fetched) {
       ...objectTimeInputs(env),
       ...lazyArenaInputs(env), // #1611: the opt-out reaches a b-dosql site, not only kind a
     };
-    if (env.BDOSQL_BUNDLE_DIR) { // pagefeather#1805
+    if (env.BDOSQL_BUNDLE_DIR) { // pagefeather#4472
       const problems = await wpPackProblems(env.BDOSQL_BUNDLE_DIR);
       if (problems.length) throw refused(`site add: ${problems.join('; ')}. Nothing was made.`);
     }
@@ -454,6 +454,10 @@ async function buildCfg(parsed, env, fetched) {
     };
   }
   if (kind === 'a') {
+    if (!fetched && env.A_BUNDLE_DIR) { // pagefeather#4472: packs of another build, before the first write
+      const wrong = await packBuildProblems(env);
+      if (wrong.length) throw refused(`site add: ${wrong[0]}. Nothing was made.`);
+    }
     // Approach A (#218/#241): PHP-WASM in the WORKER, managed MySQL via a
     // Hyperdrive binding. The entry is index-a-lean.js (it imports index.js and
     // sets the lean MySQL client); the bundle is built with ENGINE=a WOO=1.
@@ -829,11 +833,18 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
   const dir = kind === 'wp' ? env.BDOSQL_BUNDLE_DIR : env.A_BUNDLE_DIR;
   const mainModule = useFetched ? fetched.mainModule : kind === 'wp' ? (env.WP_MAIN || 'index.js') : (env.A_MAIN || 'index-a-lean.js');
   const modules = useFetched ? fetched.modules : await loadModules(dir);
-  // pagefeather#1805: a kind a bundle's remote packs are read and checked before the first write. The new Worker reads
+  // pagefeather#4472: a kind a bundle's remote packs are read and checked before the first write. The new Worker reads
   // /_pf/<its build id>/, so an upload without them leaves it with no WordPress files.
   let remote = null;
+  // pagefeather#4472: the provisioning Worker attaches packs to kind wp sites too, and this command cannot send them again. An
+  // upload would drop them from a site that works, with no rollback, so it is refused (pagefeather#4473).
+  const packBound = kind === 'wp' ? live.filter((b) => b && ((b.type === 'assets' && b.name === 'ASSETS')
+    || (b.type === 'plain_text' && (b.name === 'OPCACHE_REMOTE' || b.name === 'SITE_REMOTE') && b.text !== 'off'))).map((b) => b.name) : [];
+  if (packBound.length) {
+    throw refused(`site update: ${script} reads remote packs (${packBound.join(', ')}), and this command cannot carry packs for kind wp (pagefeather#4473), so the upload would drop them. Nothing was uploaded.`);
+  }
   try {
-    const problems = useFetched ? [] : await (kind === 'a' ? packProblems(env) : wpPackProblems(dir));
+    const problems = useFetched ? [] : await (kind === 'a' ? packProblems(env) : wpPackProblems(dir, { update: true }));
     if (problems.length) throw new Error(`${problems.join('; ')}.`);
     if (kind === 'a') remote = remotePackConfig(env, useFetched ? fetched.packs : await loadLocalPacks(env));
   } catch (e) { throw refused(`site update: ${e.message} Nothing was uploaded.`); }
@@ -847,7 +858,7 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
     oc.bindings.find((b) => b.type === 'kv_namespace' && b.name === 'OC_KV').namespace_id = kv.id;
     err(`site update: KV namespace ${title} (${kv.id}) for the object cache.`);
   }
-  // pagefeather#1805: the live ASSETS and remote-pack bindings belong to the build that is replaced. They are dropped, and
+  // pagefeather#4472: the live ASSETS and remote-pack bindings belong to the build that is replaced. They are dropped, and
   // what this bundle carries is bound: a bundle with no packs gets none of them.
   const liveBindings = applyRemotePackBindings(oc.bindings.filter((b) => !(b && b.type === 'assets' && b.name === 'ASSETS')),
     remote || { opcacheRemote: false, siteRemote: false });

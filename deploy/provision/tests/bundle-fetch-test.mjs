@@ -398,7 +398,7 @@ for (const [label, to] of [
   const js = C.body() && Buffer.from(await C.body().get('index-a-lean.js').arrayBuffer());
   ok('update kind a: the verified bundle is uploaded', js && Buffer.compare(js, files.get('a.index-a-lean.js')) === 0 && C.calls.some((c) => c.startsWith('PUT ')));
   const sent = C.body() && JSON.parse(await C.body().get('metadata').text());
-  ok('update kind a: the fetched packs go up with it (pagefeather#1805)', sent?.assets?.jwt === 'SESSIONJWT' && sent.bindings.some((b) => b.name === 'ASSETS'));
+  ok('update kind a: the fetched packs go up with it (pagefeather#4472)', sent?.assets?.jwt === 'SESSIONJWT' && sent.bindings.some((b) => b.name === 'ASSETS'));
 }
 
 // ===== 13. kind wp: the b-dosql bundle, unprefixed assets, its own pin digest (pagefeather#2244) =====

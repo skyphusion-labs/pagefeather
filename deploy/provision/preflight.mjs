@@ -143,7 +143,7 @@ export async function preflightAdd(ctx, parsed, env, { log = (m) => console.erro
     else if (!names.includes(main)) problems.push(`${dirVar}=${dir} has no ${main} (the bundle's main module); point it at the bundle's modules folder`);
     // #1813: the remote packs (the /_pf/ assets) of an approach A bundle: found, whole, and matching the index. A remote-packs
     // build has empty pack zips, so a modules folder with no index beside it would deploy a site that answers 503.
-    else problems.push(...await (kindA ? packProblems(env) : wpPackProblems(dir))); // wp: pagefeather#1805
+    else problems.push(...await (kindA ? packProblems(env) : wpPackProblems(dir))); // wp: pagefeather#4472
   }
 
   // 5. the zone

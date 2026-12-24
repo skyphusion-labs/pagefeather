@@ -267,7 +267,7 @@ export async function updateNamespaceScript(ctx, {
     compatibility_flags: compatibilityFlags,
     bindings,
   };
-  // pagefeather#1805: the /_pf/ packs of this upload, as at deployNamespaceScript. The completion jwt comes from uploadDispatchAssets.
+  // pagefeather#4472: the /_pf/ packs of this upload, as at deployNamespaceScript. The completion jwt comes from uploadDispatchAssets.
   if (assets && assets.jwt) {
     metadata.assets = assetsMetadata(assets);
     metadata.bindings = [...bindings, ASSETS_BINDING];

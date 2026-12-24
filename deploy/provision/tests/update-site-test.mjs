@@ -514,14 +514,14 @@ for (const [what, args, flags, warns] of [
   ok('#1480 update kind a: an entry with no recorded region gets one', e2 && e2.placementRegion === 'azure:westus2');
 }
 
-// pagefeather#1805: update of an approach A bundle with remote packs.
+// pagefeather#4472: update of an approach A bundle with remote packs.
 const EMPTY_ZIP = Buffer.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]);
 const sha = (b) => createHash('sha256').update(b).digest('hex');
-async function packBundle({ packs = true, mutate } = {}) {
-  const out = mkdtempSync(join(tmpdir(), 'pf1805-'));
+async function packBundle({ packs = true, mutate, builtFor = 'BID' } = {}) {
+  const out = mkdtempSync(join(tmpdir(), 'pf4472-'));
   const modules = join(out, 'modules'), release = join(out, 'release');
   mkdirSync(modules); mkdirSync(release);
-  writeFileSync(join(modules, 'index-a-lean.js'), 'export default {}');
+  writeFileSync(join(modules, 'index-a-lean.js'), `var build_id_default = "${builtFor}"; export default {}`);
   writeFileSync(join(modules, 'site.zip'), EMPTY_ZIP);
   writeFileSync(join(modules, 'opcache.zip'), EMPTY_ZIP);
   const files = [];
@@ -554,11 +554,11 @@ async function run(A, env, opts = {}) {
   const names = meta ? meta.bindings.map((x) => x.name) : [];
   const session = at(A.calls, 'POST /accounts/ACCT/workers/dispatch/namespaces/NS/scripts/site-acme/assets-upload-session');
   const put = at(A.calls, 'PUT /accounts/ACCT/workers/dispatch/namespaces/NS/scripts/site-acme');
-  ok('#1805 update with packs: an assets session opens for the script, before the upload', threw === null && session >= 0 && put > session);
-  ok('#1805 update with packs: the completion token is in the metadata, /_pf/ reaches the Worker first',
+  ok('#4472 update with packs: an assets session opens for the script, before the upload', threw === null && session >= 0 && put > session);
+  ok('#4472 update with packs: the completion token is in the metadata, /_pf/ reaches the Worker first',
     meta?.assets?.jwt === 'DONEJWT' && JSON.stringify(meta.assets.config.run_worker_first) === '["/_pf/*"]');
-  ok('#1805 update with packs: ASSETS, OPCACHE_REMOTE and SITE_REMOTE are bound once each', PACK_BINDINGS.every((n) => names.filter((x) => x === n).length === 1));
-  ok('#1805 update with packs: the other live bindings are kept', ['MEDIA', 'OC_KV', 'SITE_ORIGIN', 'PLANTED'].every((n) => names.includes(n)));
+  ok('#4472 update with packs: ASSETS, OPCACHE_REMOTE and SITE_REMOTE are bound once each', PACK_BINDINGS.every((n) => names.filter((x) => x === n).length === 1));
+  ok('#4472 update with packs: the other live bindings are kept', ['MEDIA', 'OC_KV', 'SITE_ORIGIN', 'PLANTED'].every((n) => names.includes(n)));
 }
 {
   // A release bundle that was fetched: its packs are in memory, and no folder is read.
@@ -568,36 +568,77 @@ async function run(A, env, opts = {}) {
   const A = account({ entry: A_ENTRY });
   const { threw, meta } = await run(A, {}, { fetched });
   const names = meta ? meta.bindings.map((x) => x.name) : [];
-  ok('#1805 update with a fetched bundle: its packs go up', threw === null && meta?.assets?.jwt === 'SESSIONJWT' && names.includes('OPCACHE_REMOTE') && !names.includes('SITE_REMOTE'));
+  ok('#4472 update with a fetched bundle: its packs go up', threw === null && meta?.assets?.jwt === 'SESSIONJWT' && names.includes('OPCACHE_REMOTE') && !names.includes('SITE_REMOTE'));
 }
 {
   const dir = compatBundle();
   const A = account({ entry: A_ENTRY, bindings: STALE });
   const { threw, meta } = await run(A, { A_BUNDLE_DIR: dir });
   rmSync(dir, { recursive: true, force: true });
-  ok('#1805 update with no packs: no session, no assets, no ASSETS, OPCACHE_REMOTE or SITE_REMOTE',
+  ok('#4472 update with no packs: no session, no assets, no ASSETS, OPCACHE_REMOTE or SITE_REMOTE',
     threw === null && meta && !Object.hasOwn(meta, 'assets') && !meta.bindings.some((x) => PACK_BINDINGS.includes(x.name)) && at(A.calls, 'POST ') < 0);
 }
 for (const [what, opts, env, re] of [
   ['empty pack zips and no index', { packs: false }, {}, /empty pack zips/],
   ['a pack whose size is wrong', { mutate: (i) => { i.files[1].size += 1; } }, {}, /size/],
   ['SITE_REMOTE=0 with packs', {}, { SITE_REMOTE: '0' }, /cannot be turned off/],
+  ['packs of another build', { builtFor: 'NEWER' }, {}, /are of build BID/],
 ]) {
   const b = await packBundle(opts);
   const A = account({ entry: A_ENTRY });
   const { threw } = await run(A, { A_BUNDLE_DIR: b.modules, ...env });
   rmSync(b.out, { recursive: true, force: true });
-  ok(`#1805 update with ${what}: refused, nothing written`, threw !== null && threw.exitCode === 2 && re.test(threw.message) && writes(A.calls).length === 0);
+  ok(`#4472 update with ${what}: refused, nothing written`, threw !== null && threw.exitCode === 2 && re.test(threw.message) && writes(A.calls).length === 0);
 }
 
-// pagefeather#1805: kind wp takes no remote-packs build. OBJECT_CACHE_L2=on with no OC_KV would write a namespace first.
+// pagefeather#4472: kind wp takes no remote-packs build. OBJECT_CACHE_L2=on with no OC_KV would write a namespace first.
 {
   const dir = bundleDir();
   writeFileSync(join(dir, 'opcache.zip'), EMPTY_ZIP);
   const A = account({ bindings: LIVE.filter((b) => b.name !== 'OC_KV') });
   const { threw } = await run(A, { BDOSQL_BUNDLE_DIR: dir, OBJECT_CACHE_L2: 'on' });
   rmSync(dir, { recursive: true, force: true });
-  ok('#1805 update kind wp with empty pack zips: refused, nothing written', threw !== null && threw.exitCode === 2 && /does not upload the packs of a kind wp/.test(threw.message) && writes(A.calls).length === 0);
+  ok('#4472 update kind wp with empty pack zips: refused, nothing written', threw !== null && threw.exitCode === 2 && /does not upload the packs of a kind wp/.test(threw.message) && writes(A.calls).length === 0);
+}
+
+// pagefeather#4472: a live kind wp site that reads remote packs (the provisioning Worker binds them) is not updated.
+for (const bound of [{ type: 'assets', name: 'ASSETS' }, { type: 'plain_text', name: 'OPCACHE_REMOTE', text: 'on' }]) {
+  const dir = bundleDir();
+  const A = account({ bindings: [...LIVE, bound] });
+  const { threw } = await run(A, { BDOSQL_BUNDLE_DIR: dir });
+  rmSync(dir, { recursive: true, force: true });
+  ok(`#4472 update kind wp whose live script binds ${bound.name}: refused, nothing written`,
+    threw !== null && threw.exitCode === 2 && /would drop them/.test(threw.message) && writes(A.calls).length === 0);
+}
+{
+  const dir = bundleDir();
+  writeFileSync(join(dir, 'opcache.zip'), EMPTY_ZIP);
+  const { threw } = await run(account(), { BDOSQL_BUNDLE_DIR: dir });
+  rmSync(dir, { recursive: true, force: true });
+  ok('#4472 update kind wp refusal names no deploy/wfp/site way out', threw !== null && /cannot carry packs for kind wp/.test(threw.message) && !/deploy\/wfp\/site/.test(threw.message));
+}
+
+// pagefeather#4472: the assets upload passes and the script PUT fails. Nothing else was written, and a rerun goes through.
+{
+  const b = await packBundle();
+  const A = account({ entry: A_ENTRY });
+  const inner = A.ctx.fetchImpl;
+  let failPut = true;
+  A.ctx.fetchImpl = async (url, init) => {
+    if (failPut && init.method === 'PUT' && /\/scripts\/site-acme$/.test(url)) {
+      A.calls.push(`PUT ${url.split('/client/v4')[1]}`);
+      return res(500, { success: false, errors: [{ code: 10000, message: 'stand-in failure' }] });
+    }
+    return inner(url, init);
+  };
+  const first = await run(A, { A_BUNDLE_DIR: b.modules });
+  failPut = false;
+  const firstWrites = [...new Set(writes(A.calls).map((c) => c.replace(/ .*scripts\/site-acme/, ' script')))]; // the client retries the PUT
+  ok('#4472 update whose PUT fails: the only writes are the assets session and the failed PUT',
+    first.threw !== null && JSON.stringify(firstWrites) === JSON.stringify(['POST script/assets-upload-session', 'PUT script']));
+  const again = await run(A, { A_BUNDLE_DIR: b.modules });
+  rmSync(b.out, { recursive: true, force: true });
+  ok('#4472 the rerun goes through, with the session token as the completion token', again.threw === null && again.meta?.assets?.jwt === 'SESSIONJWT');
 }
 
 console.log(fails + ' failing');

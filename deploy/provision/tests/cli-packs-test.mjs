@@ -21,11 +21,11 @@ const EMPTY_ZIP = Buffer.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]
 
 const root = mkdtempSync(join(tmpdir(), 'cli-packs-test-'));
 // One bundle on disk the way build-bundle.sh lays it out: <out>/modules and <out>/release (names prefixed a.).
-async function makeBundle(name, { packs = true, emptyZips = true, mutate } = {}) {
+async function makeBundle(name, { packs = true, emptyZips = true, mutate, builtFor = 'BID' } = {}) {
   const out = join(root, name);
   mkdirSync(join(out, 'modules'), { recursive: true });
   mkdirSync(join(out, 'release'), { recursive: true });
-  writeFileSync(join(out, 'modules', 'index-a-lean.js'), 'export default {}');
+  writeFileSync(join(out, 'modules', 'index-a-lean.js'), `var build_id_default = "${builtFor}"; export default {}`);
   if (emptyZips) { writeFileSync(join(out, 'modules', 'site.zip'), EMPTY_ZIP); writeFileSync(join(out, 'modules', 'opcache.zip'), EMPTY_ZIP); }
   if (packs) {
     const oc = Buffer.from('opcache pack bytes'), st = Buffer.from('site pack bytes!!');
@@ -75,7 +75,7 @@ const sessionFiles = (api) => {
   return s ? JSON.parse(s.body).manifest : null;
 };
 
-// pagefeather#1805: kind wp takes no remote-packs build, at the add and at its preflight.
+// pagefeather#4472: kind wp takes no remote-packs build, at the add and at its preflight.
 {
   const b = await makeBundle('wp-empty', { packs: false });
   writeFileSync(join(b.modules, 'index.js'), 'export default {}');
@@ -134,6 +134,16 @@ await refused('bad asset name', (idx) => { idx.files[0].asset = '../oc-1.zip'; }
   const b = await makeBundle('missingpack');
   rmSync(join(b.release, 'a.st-1.zip'));
   ok('missing pack: refused', /missing pack \/_pf\/BID\/st-1.zip/.test((await rej(() => loadLocalPacks({ A_BUNDLE_DIR: b.modules }))) || ''));
+}
+// pagefeather#4472: the packs of another build are refused: the add, the preflight and the loader every door reads.
+{
+  const b = await makeBundle('otherbuild', { builtFor: 'NEWER' });
+  const api = fakeApi();
+  const msg = await rej(() => addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsed, envFor(b), { out: () => {}, err: () => {} }));
+  ok('packs of another build: add refused, nothing written', /are of build BID/.test(msg || '') && api.calls.every((c) => c.method === 'GET'));
+  const pf = await rej(() => preflightAdd({ acct: 'ACCT', token: 'CFTOK', fetchImpl: preflightFetch }, parsed, envFor(b), { log: () => {} }));
+  ok('packs of another build: the preflight reports it', /are of build BID/.test(pf || ''));
+  ok('packs of another build: the pack loader refuses', /are of build BID/.test((await rej(() => loadLocalPacks({ A_BUNDLE_DIR: b.modules }))) || ''));
 }
 // OPCACHE_REMOTE=0 cannot turn the packs off
 {
