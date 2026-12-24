@@ -272,6 +272,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	let stranded = false;
 	let frameOpen = false;
 	let points = 0;
+	let sentOutside = false; // #4543
 	let kinds = [];
 	let deferred = [];
 	let recovered = false;
@@ -649,8 +650,11 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			points = 0;
 			kinds = [];
 			deferred = [];
+			sentOutside = false;
 		},
 		frameOpen: () => frameOpen,
+		/** #4543: true after this request sent something that a rollback cannot undo (an outbound write, an R2 copy or delete). */
+		sentOutside: () => sentOutside,
 		/** #809: true while a stranded frame waits for a recovery that succeeds; writes are refused meanwhile. */
 		stranded: () => stranded,
 		phpTxnOpen: () => !!txnFrames,
@@ -729,7 +733,9 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		},
 		/** Close the frame KEPT just before an effect that cannot be undone. */
 		commitPoint(db, kind) {
-			if (!armedReq || !frameOpen) return;
+			if (!armedReq) return;
+			if (kind !== 'ddl') sentOutside = true; // #4543: noted with no frame open too (a POST before the first write)
+			if (!frameOpen) return;
 			points++;
 			counts.points++;
 			kinds.push(kind);
