@@ -271,7 +271,7 @@ export async function checkStaticFiles({ origin, samples, fetchImpl = fetch, tim
   const ask = async ({ path, type, sha256 }) => {
     let res, bytes;
     try {
-      res = await fetchImpl(`${origin}${path}?pfcheck=${sha256.slice(0, 8)}`, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'pagefeather-site-check/1' } });
+      res = await fetchImpl(`${origin}${path}?pfcheck=${sha256.slice(0, 8)}`, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'pagefeather-site-check/1' } }); // GET
       bytes = await boundedBody(res, maxBytes);
     } catch { return { level: 'FAIL', text: `static GET ${path}: no answer` }; }
     if (bytes === null) return { level: 'FAIL', text: `static GET ${path}: the answer is larger than a Worker asset can be` };
