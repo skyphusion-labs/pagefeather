@@ -375,6 +375,7 @@ for (const [label, to] of [
       if (/scripts\/site-acme\/bindings$/.test(p)) return okJ(LIVE);
       if (/scripts\/site-acme$/.test(p) && m === 'GET') return okJ({ script: { id: 'site-acme', compatibility_date: '2026-07-01', compatibility_flags: ['nodejs_compat'] } });
       if (/scripts\/site-acme$/.test(p) && m === 'PUT') { body = init.body; return okJ({ id: 'site-acme' }); }
+      if (/assets-upload-session$/.test(p) && m === 'POST') return okJ({ jwt: 'SESSIONJWT', buckets: [] });
       return okJ({});
     };
     return { calls, ctx: { acct: 'ACCT', token: 'tok', fetchImpl }, body: () => body };
@@ -396,6 +397,8 @@ for (const [label, to] of [
   await updateCommand(C.ctx, args, { ...ENV, ...w3.env }, { out: () => {}, err: () => {}, bundleOpts: { fetchImpl: fakeFetch(files).impl, root: w3.root, pinPath: w3.pinPath } });
   const js = C.body() && Buffer.from(await C.body().get('index-a-lean.js').arrayBuffer());
   ok('update kind a: the verified bundle is uploaded', js && Buffer.compare(js, files.get('a.index-a-lean.js')) === 0 && C.calls.some((c) => c.startsWith('PUT ')));
+  const sent = C.body() && JSON.parse(await C.body().get('metadata').text());
+  ok('update kind a: the fetched packs go up with it (pagefeather#1805)', sent?.assets?.jwt === 'SESSIONJWT' && sent.bindings.some((b) => b.name === 'ASSETS'));
 }
 
 // ===== 13. kind wp: the b-dosql bundle, unprefixed assets, its own pin digest (pagefeather#2244) =====
