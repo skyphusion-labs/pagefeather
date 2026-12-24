@@ -21,6 +21,8 @@ const serve = async (handler) => {
 };
 let n = 0;
 const site = await serve((req, res) => {
+  if (req.url === '/go') { res.writeHead(302, { location: '/end' }); return res.end(); }
+  if (req.url === '/end') { res.writeHead(200, { 'x-pf-build': '1' }); return res.end('end'); }
   if (++n === 1) { res.writeHead(404, { 'cf-ray': '0123456789abcdef-EWR' }); return res.end('REPLY-SECRET early'); }
   res.writeHead(200, { 'x-d1-failures': '0', 'x-pf-build': 'HEADER-VALUE', link: '<x>; rel="https://api.w.org/"' });
   res.end('REPLY-SECRET page');
@@ -53,6 +55,31 @@ try {
   delete env.PF_TRACE_FILE;
   await assert.rejects(run(process.execPath, ['-e', ''], { env }), /set both PF_TRACE_HOST and PF_TRACE_FILE/);
   console.log('ok    with one setting missing the run stops, so a run cannot go on without a trace');
+
+  for (const bad of ['Site.example.invalid', 'site.example.invalid:443', 'site.example.invalid:80', 'https://site.example.invalid', 'site.example.invalid/']) {
+    await assert.rejects(run(process.execPath, ['-e', ''], { env: { ...env, PF_TRACE_FILE: join(dir, 'bad.jsonl'), PF_TRACE_HOST: bad } }),
+      /PF_TRACE_HOST is a host name only/, bad);
+  }
+  console.log('ok    a host setting that could match no request stops the run at start');
+
+  const traced = (script, out) => run(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...env, NODE_OPTIONS: `--import ${preload}`, PF_TRACE_FILE: out },
+  });
+  const redirected = join(dir, 'redirect.jsonl');
+  await traced(`await (await fetch('http://${site.host}/go')).text();`, redirected);
+  const [, row, ...rest] = readFileSync(redirected, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual([Object.keys(row).sort(), row.path, row.redirected, rest.length], [['method', 'ms', 'path', 'redirected', 't'], '/go', true, 0]);
+  console.log('ok    a followed redirect does not give the first path the last answer');
+
+  // The trace file becomes a directory after the start, so every later write fails.
+  const broken = join(dir, 'broken.jsonl');
+  const { stdout, stderr } = await traced(`import { mkdirSync, rmSync } from 'node:fs';
+    rmSync(${JSON.stringify(broken)}); mkdirSync(${JSON.stringify(broken)});
+    const res = await fetch('http://${site.host}/end');
+    process.stdout.write(res.status + ' ' + await res.text());`, broken);
+  assert.equal(stdout, '200 end');
+  assert.match(stderr, /a row was not written \(EISDIR\)/);
+  console.log('ok    a row that cannot be written does not make the fetch reject, and it is said');
 } finally {
   site.s.close();
   other.s.close();
