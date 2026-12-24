@@ -9,9 +9,14 @@
 //   kill-after-upload  after the answer to the site script upload, SIGKILL the process in
 //                      the file PF_CLIENT_SERVICE_PID, the supervisor and this process
 //   refuse-reserve     the reservation of the site name is answered 403 and is not sent
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+//
+// PF_CLIENT_RESOURCES names a file of mode 600. Each create of this process is written there
+// before it is sent (kind and name) and after the answer (the exact id, or the creation date
+// of a bucket), so that the cleanup needs no search by name.
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 const stateFile = process.env.PF_CLIENT_PROVIDER, fault = process.env.PF_CLIENT_FAULT;
+const recordFile = process.env.PF_CLIENT_RESOURCES;
 const real = globalThis.fetch;
 
 const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -25,6 +30,7 @@ async function account(url, method, body) {
   if (url.host !== 'api.cloudflare.com') {
     if (!state.scripts[url.host.split('.')[0]]) return new Response('', { status: 404 });
     if (url.pathname === '/wp-login.php') {
+      if (method === 'GET') return new Response('<html>', { status: 200 });
       return new Response('', { status: 302, headers: { 'set-cookie': 'wordpress_logged_in_x=1; path=/', location: '/wp-admin/' } });
     }
     if (url.pathname === '/wp-json/wc/store/v1/products') return new Response('{}', { status: 404 });
@@ -40,9 +46,21 @@ async function account(url, method, body) {
     if (method === 'GET') return good(Object.values(state.workers));
     const { name, tags } = JSON.parse(body);
     if (state.workers[name]) return bad(409, 10040);
-    state.workers[name] = { name, tags, id: 'a'.repeat(32) };
+    state.workers[name] = { name, tags, id: crypto.randomUUID().replaceAll('-', '') };
     save();
     return good(state.workers[name]);
+  }
+  const workerId = path.match(/^\/workers\/workers\/([^/]+)$/)?.[1];
+  if (workerId) {
+    const found = Object.values(state.workers).find(one => one.id === workerId || one.name === workerId);
+    if (!found) return bad(404, 10007);
+    if (method === 'DELETE') {
+      delete state.scripts[found.name];
+      delete state.workers[found.name];
+      save();
+      return good({});
+    }
+    return good(found);
   }
   if (path === '/workers/scripts') {
     const tag = /tags=([^:]+):yes/.exec(url.search)?.[1];
@@ -83,8 +101,9 @@ async function account(url, method, body) {
     const { name } = JSON.parse(body);
     if (state.buckets.includes(name)) return bad(409, 10004);
     state.buckets.push(name);
+    state.dates = { ...state.dates, [name]: new Date().toISOString() };
     save();
-    return good({ name });
+    return good({ name, creation_date: state.dates[name] });
   }
   if (/^\/r2\/buckets\/[^/]+\/objects$/.test(path)) return good({ objects: [] });
   if (bucket) {
@@ -93,20 +112,61 @@ async function account(url, method, body) {
       save();
       return good({});
     }
-    return state.buckets.includes(bucket) ? good({ name: bucket }) : bad(404, 10006);
+    return state.buckets.includes(bucket) ? good({ name: bucket, creation_date: state.dates?.[bucket] }) : bad(404, 10006);
   }
   appendFileSync(stateFile + '.requests', 'UNKNOWN ' + method + ' ' + path + url.search + '\n');
   return bad(404, 7000);
 }
 
-if (stateFile || fault) {
+// The create that a request is, or null: its kind, its account and its name.
+function creating(url, method, body) {
+  const [, id, path] = url.pathname.match(/^\/client\/v4\/accounts\/([0-9a-f]{32})(\/.*)$/) ?? [];
+  if (url.host !== 'api.cloudflare.com' || !id) return null;
+  const probe = method === 'PUT' && path.match(/^\/workers\/scripts\/(pf-plancheck-[^/]+)$/)?.[1];
+  if (probe) return { kind: 'probe', account: id, name: probe };
+  const kind = method === 'POST' && { '/workers/workers': 'worker', '/r2/buckets': 'bucket',
+    '/storage/kv/namespaces': 'kv' }[path];
+  if (!kind) return null;
+  const asked = JSON.parse(body);
+  return { kind, account: id, name: asked.name ?? asked.title };
+}
+
+function note(made, found) {
+  const all = JSON.parse(readFileSync(recordFile, 'utf8'));
+  let item = all.resources.find(one => one.kind === made.kind && one.account === made.account && one.name === made.name);
+  if (!item) all.resources.push(item = { ...made });
+  Object.assign(item, found);
+  writeFileSync(recordFile + '.tmp', JSON.stringify(all, null, 2), { mode: 0o600 });
+  renameSync(recordFile + '.tmp', recordFile);
+}
+
+if (stateFile || fault || recordFile) {
   globalThis.fetch = async (input, options = {}) => {
     const url = new URL(input), method = options.method ?? 'GET';
     const send = () => stateFile ? account(url, method, options.body) : real(input, options);
     if (fault === 'refuse-reserve' && method === 'POST' && /\/workers\/workers$/.test(url.pathname)) return bad(403, 10000);
+    const made = recordFile ? creating(url, method, options.body) : null;
+    if (made) note(made);
     const response = await send();
+    if (made && made.kind !== 'probe' && response.ok) {
+      const result = (await response.clone().json()).result ?? {};
+      if (made.kind !== 'bucket') note(made, { id: result.id });
+      else {
+        // An answer with no date is followed by one read of the bucket that was just made.
+        let created = result.creation_date;
+        if (!created) {
+          const one = new URL(url + '/' + made.name);
+          const read = stateFile ? await account(one, 'GET') : await real(one, { headers: options.headers, redirect: 'manual' });
+          created = (await read.json()).result?.creation_date;
+        }
+        note(made, { created });
+      }
+    }
     if (fault === 'kill-after-upload' && method === 'PUT' && response.ok &&
         /\/workers\/scripts\/(?!pf-plancheck-)[^/]+$/.test(url.pathname)) {
+      // The pids first, so that the client can show that the two are gone.
+      writeFileSync(process.env.PF_CLIENT_SERVICE_PID + '.killed',
+        JSON.stringify({ supervisor: process.ppid, cli: process.pid }));
       process.kill(Number(readFileSync(process.env.PF_CLIENT_SERVICE_PID, 'utf8')), 'SIGKILL');
       process.kill(process.ppid, 'SIGKILL');
       process.kill(process.pid, 'SIGKILL');

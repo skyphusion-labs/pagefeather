@@ -2,16 +2,23 @@
 // with the packed CLI (#4332): capabilities, preflight, submit, approve, look up, hand over.
 // Each step has an expected value.
 //
+// After the add it reads the front page and the login page of the site. Each create is in
+// resources.json in the run folder, and --cleanup deletes from that file only.
+//
 // Offline (the test runs this): the provider and the site are a stand-in in the CLI
 // process (site-add-provider.mjs), and the bundle is a file of one line. So this is no
 // proof for a real account, a real bundle or the pin check.
 //   deno run -A tests/integration/site-add-client.mjs [--fault kill-after-upload|refuse-reserve]
-// Live. It makes a real Worker and a real bucket, and it does NOT delete them. Use it only
+// Live. It makes a real Worker and a real bucket, and the run does not delete them. Use it only
 // under a change request (#4387). --package is an npm tarball with a written bundle pin.
 // --dir is a new folder: the store, the write root and the secrets of the site stay there.
 //   deno run -A tests/integration/site-add-client.mjs --live --account <32 hex> \
 //     --read-token-file <mode 600 file> --write-token-file <mode 600 file> \
 //     --name <new site name> --package <tgz> --dir <new folder> [--fault <word>]
+// Then, also after a run that ended red. --control-bucket is a bucket that the run did not
+// make and that must stay:
+//   deno run -A tests/integration/site-add-client.mjs --cleanup --dir <run folder> \
+//     --write-token-file <mode 600 file> --control-bucket <name>
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -21,10 +28,33 @@ import { childEnv, command, healthy, liveToken, port } from './preflight-client.
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const provider = fileURLToPath(new URL('site-add-provider.mjs', import.meta.url));
+const resourcesTool = fileURLToPath(new URL('site-add-resources.mjs', import.meta.url));
 const faults = ['kill-after-upload', 'refuse-reserve'];
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
-export async function run({ live, fault, step = () => {}, inspect = () => {} } = {}) {
+// The pids of the two processes that the fault kills. Both must be gone.
+async function gone(pids) {
+  for (const end = Date.now() + 10000; ; await new Promise(resolve => setTimeout(resolve, 100))) {
+    const found = await new Deno.Command('/bin/ps', { args: ['-o', 'pid=', '-p', pids.join(',')] }).output();
+    if (!new TextDecoder().decode(found.stdout).trim()) return;
+    assert.ok(Date.now() < end, 'A killed process is still there');
+  }
+}
+
+// node: the node of the run. It prints one JSON line and fails when a check did not hold.
+async function tool(node, token, args) {
+  const done = await new Deno.Command(node, { args: [resourcesTool, ...args], clearEnv: true,
+    env: { ...childEnv(), PF_CLIENT_TOKEN: token }, stdout: 'piped', stderr: 'inherit' }).output();
+  return { good: done.success, line: JSON.parse(new TextDecoder().decode(done.stdout)) };
+}
+
+// An offline run folder has a stand-in, and its node.sh is the only way to it.
+export async function cleanup({ dir, token, control }) {
+  const offline = await Deno.stat(join(dir, 'provider.json')).then(() => true, () => false);
+  return tool(offline ? join(dir, 'node.sh') : 'node', token, ['cleanup', join(dir, 'resources.json'), control]);
+}
+
+export async function run({ live, fault, keep, step = () => {}, inspect = () => {} } = {}) {
   if (fault !== undefined) assert.ok(faults.includes(fault), 'Unknown fault');
   let dir;
   if (live) {
@@ -51,7 +81,9 @@ export async function run({ live, fault, step = () => {}, inspect = () => {} } =
     // The node of the service and of the operator. It sets what the stand-in and a fault need.
     let node = (await command('node', ['-p', 'process.execPath'], undefined, childEnv())).trim();
     const state = join(dir, 'provider.json'), pidFile = join(dir, 'service.pid');
-    const set = {};
+    const resources = join(dir, 'resources.json');
+    await Deno.writeTextFile(resources, JSON.stringify({ resources: [] }), { mode: 0o600 });
+    const set = { PF_CLIENT_RESOURCES: resources };
     if (!live) {
       // A clone has a placeholder pin, and the add needs a pin of its own version. The CLI
       // takes the local bundle, so no byte is checked against this pin.
@@ -62,15 +94,13 @@ export async function run({ live, fault, step = () => {}, inspect = () => {} } =
       Object.assign(set, { PF_CLIENT_PROVIDER: state, BDOSQL_BUNDLE_DIR: bundle });
     }
     if (fault) Object.assign(set, { PF_CLIENT_FAULT: fault, PF_CLIENT_SERVICE_PID: pidFile });
-    if (!live || fault) {
-      set.NODE_OPTIONS = '--import=' + pathToFileURL(provider).href;
-      const wrapper = join(dir, 'node.sh');
-      await Deno.writeTextFile(wrapper, '#!/bin/sh\n' + Object.entries(set)
-        .map(([key, value]) => key + '=' + quote(value) + ' ').join('') + 'export ' + Object.keys(set).join(' ') +
-        '\nexec ' + quote(node) + ' "$@"\n');
-      await Deno.chmod(wrapper, 0o700);
-      node = wrapper;
-    }
+    set.NODE_OPTIONS = '--import=' + pathToFileURL(provider).href;
+    const wrapper = join(dir, 'node.sh');
+    await Deno.writeTextFile(wrapper, '#!/bin/sh\n' + Object.entries(set)
+      .map(([key, value]) => key + '=' + quote(value) + ' ').join('') + 'export ' + Object.keys(set).join(' ') +
+      '\nexec ' + quote(node) + ' "$@"\n');
+    await Deno.chmod(wrapper, 0o700);
+    node = wrapper;
 
     const readToken = live ? await liveToken(live.readTokenFile) : 'offline-read-token';
     const writeToken = live ? await liveToken(live.writeTokenFile) : 'offline-write-token';
@@ -174,6 +204,9 @@ export async function run({ live, fault, step = () => {}, inspect = () => {} } =
       // The CLI kills the service and its supervisor. A new start sets the add to unknown.
       await service.status;
       service = undefined;
+      const killed = JSON.parse(await Deno.readTextFile(pidFile + '.killed'));
+      await gone([killed.supervisor, killed.cli]);
+      step('killed by the fault', { supervisor: 'gone', cli: 'gone' });
       await start();
     }
     const ended = async () => {
@@ -206,6 +239,10 @@ export async function run({ live, fault, step = () => {}, inspect = () => {} } =
       assert.equal(result.state, 'completed', 'The add did not complete');
     }
 
+    const answers = await tool(node, readToken, ['answers', account, name, live ? '300000' : '2000']);
+    step('site answers', answers.line);
+    assert.ok(answers.good, 'The site does not answer');
+
     const after = await client.listSites({ path: tenant });
     step('sites after', after.body);
     assert.deepEqual(after, { status: 200, body: { sites: [{ siteId: name, state: 'active' }] } });
@@ -219,12 +256,19 @@ export async function run({ live, fault, step = () => {}, inspect = () => {} } =
     step('hand over', { file: secrets });
   } finally {
     await stop('SIGTERM');
-    if (!live) await Deno.remove(dir, { recursive: true });
+    if (!live && !keep) await Deno.remove(dir, { recursive: true });
   }
+  return { dir };
 }
 
 if (import.meta.main) {
   const flag = name => Deno.args.includes(name) ? Deno.args[Deno.args.indexOf(name) + 1] : assert.fail('Give ' + name);
+  if (Deno.args.includes('--cleanup')) {
+    const done = await cleanup({ dir: await Deno.realPath(flag('--dir')),
+      token: await liveToken(flag('--write-token-file')), control: flag('--control-bucket') });
+    for (const line of done.line) console.log(line);
+    Deno.exit(done.good ? 0 : 1);
+  }
   const live = Deno.args.includes('--live')
     ? { account: flag('--account'), readTokenFile: flag('--read-token-file'), writeTokenFile: flag('--write-token-file'),
       name: flag('--name'), packageFile: flag('--package'), dir: flag('--dir') } : undefined;

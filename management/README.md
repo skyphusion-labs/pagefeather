@@ -372,8 +372,9 @@ service is killed after the upload, and one refused reservation.
 
 That run is no proof for a real account. The stand-in answers for Cloudflare and for the new
 site, the bundle is a file of one line, and the pin is a placeholder. The `--live` form makes a
-real Worker and a real bucket, does not delete them and does not open the site. Use it only
-under a change request (#4387).
+real Worker and a real bucket. Use it only under a change request (#4387). The run does not
+delete them: each create is in `resources.json` of the run folder, and `--cleanup` deletes from
+that file only. A resource with no recorded id is reported and stays.
 
 ## Submission and approval
 
