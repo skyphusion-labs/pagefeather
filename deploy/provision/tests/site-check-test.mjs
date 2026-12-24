@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const modPath = process.argv[2] ? resolve(process.argv[2]) : resolve(here, '../site-check.mjs');
-const { checkSite, formatCheck, checkReply, postInstallCheck } = await import(pathToFileURL(modPath).href);
+const { checkSite, formatCheck, checkReply, postInstallCheck, notReadyAnswer } = await import(pathToFileURL(modPath).href);
 
 let pass = 0, fail = 0;
 const ok = (n, c) => { if (c) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n); } };
@@ -341,6 +341,83 @@ for (const o of ['http://127.0.0.1:8787', 'http://localhost', 'http://localhost:
   const pr = await postInstallCheck({ hostname: 'shop.example', token: TOK, kind: 'a', woo: false, fetchImpl: async () => new Response('x', { status: 404, headers: { 'x-wfp-error': 'no-site' } }), settleMs: 0, log: (m) => logs.push(m) });
   globalThis.setTimeout = realTimeout;
   ok('1784: postInstallCheck defaults to a 75 s no-site bound and answers pending', pr.passed === false && pr.pending === true && t >= 75000 && t <= 78000 && logs.length > 20);
+  Date.now = realNow;
+}
+// ---- pagefeather#4501: a new Worker answers unevenly for some seconds. A 404 or 500 without a mark of the site is asked again ----
+// The clock is fake: sleep() advances it and Date.now() reads it. gate(n, path, op) gives the answer of read n of one request, or
+// null for the good world.
+{
+  const realNow = Date.now;
+  let t = 0;
+  Date.now = () => t;
+  const sleep = async (ms) => { if (t > 10_000_000) throw new Error('the wait never ended'); t += ms; };
+  const ready = async (gate, extra = {}) => {
+    t = 0;
+    const good = world('good');
+    const reads = new Map();
+    const seen = [];
+    const fetchImpl = async (url, init) => {
+      const u = new URL(url);
+      const op = Object.keys(init.headers || {}).some((k) => k.toLowerCase() === 'x-spike-token');
+      const key = `${op} ${u.pathname}${u.search}`;
+      const n = (reads.get(key) || 0) + 1; reads.set(key, n);
+      seen.push(key);
+      const g = gate(n, u.pathname, op);
+      if (g) return new Response(g.body || '', { status: g.status, headers: g.headers || {} });
+      return good.fetchImpl(url, init);
+    };
+    const logs = [];
+    const r = await checkSite({ origin: 'https://shop.example', token: TOK, kind: 'a', fetchImpl, settleMs: 0, waitMs: 30000, retryMs: 3000, sleep, log: (m) => logs.push(m), ...extra });
+    return { r, text: formatCheck(r), seen, logs, clock: t, reads };
+  };
+  const EMPTY500 = { status: 500 };
+  const EMPTY404 = { status: 404, body: '<html>nothing here yet' };
+
+  let g = await ready(() => null);
+  ok('4501: right at once: passed, no pause, nothing asked again', g.r.ok === true && g.clock === 0 && !/asked again/.test(g.text));
+
+  // The measured shape: the front page answers 200, then other requests meet the edge that is not ready.
+  const slow = (n, path, op) => (op && path === '/' && n <= 2 ? EMPTY500 : !op && path === '/' && n === 2 ? EMPTY500 : path === '/_ocversions' && n === 1 ? EMPTY404 : null);
+  g = await ready(slow);
+  ok('4501: slow start then right: passed', g.r.ok === true);
+  ok('4501: slow start then right: it paused once per re-ask (4 x 3 s)', g.clock === 12000);
+  ok('4501: the output says what was asked again, and how often', /operator GET \/: asked again 2 time\(s\)/.test(g.text) && /guest GET \/: asked again 1 time\(s\)/.test(g.text) && /operator GET \/_ocversions: asked again 1 time\(s\)/.test(g.text) && g.logs.length === 4);
+
+  g = await ready((n, path, op) => (op && path === '/' ? (n <= 2 ? EMPTY500 : { status: 200, headers: { 'x-d1-failures': '2' } }) : null));
+  ok('4501: slow start then wrong: FAILED with the wrong value', g.r.ok === false && /operator GET \/: x-d1-failures is 2/.test(g.text));
+
+  g = await ready((n, path, op) => (!op && path === '/' && n === 1 ? null : EMPTY500));
+  ok('4501: never ready: FAILED, and it says the last answer and the used limit', g.r.ok === false && /site check: FAILED$/.test(g.text) && /operator GET \/: HTTP 500, not 200/.test(g.text) && /the limit of 30s is used up/.test(g.text));
+  ok('4501: never ready: all requests share one limit of 30 s', g.clock === 30000);
+
+  for (const [name, answer] of [
+    ['a 500 with a header of our Worker', { status: 500, headers: { 'x-d1-failures': '1' } }],
+    ['a 500 with a body', { status: 500, body: 'error' }],
+    ['a 404 with the WordPress REST link', { status: 404, body: '<html>', headers: { link: '<https://shop.example/wp-json/>; rel="https://api.w.org/"' } }],
+    ['a 503', { status: 503 }],
+    ['a 403', { status: 403 }],
+  ]) {
+    g = await ready((n, path, op) => (op && path === '/' && n === 1 ? answer : null));
+    ok(`4501: ${name} is judged at once, and a good next answer does not count`, g.r.ok === false && g.clock === 0 && g.reads.get('true /') === 1);
+  }
+  // The same at the readiness request: a marked fault of the new Worker is not waited on.
+  for (const [name, answer] of [['500 with a body', { status: 500, body: 'error' }], ['404 with a header', { status: 404, headers: { 'x-entrypoint': 'pages' } }]]) {
+    g = await ready((n, path, op) => (!op && path === '/' && n === 1 ? answer : null));
+    ok(`4501: the readiness request: a ${name} fails at once`, g.r.ok === false && g.clock === 0 && g.seen.length === 1);
+  }
+
+  g = await ready((n, path, op) => (op && path === '/' && n === 1 ? EMPTY500 : null), { waitMs: 0 });
+  ok('4501: waitMs 0 (a later check): nothing is asked again', g.r.ok === false && g.clock === 0 && g.reads.get('true /') === 1);
+  g = await ready((n, path, op) => (op && path === '/' ? EMPTY500 : null), { retryMs: 0 });
+  ok('4501: retryMs 0 asks once more, not for ever', g.r.ok === false && g.reads.get('true /') === 2);
+
+  g = await ready((n, path) => (path === '/wp-json/wc/store/v1/products' && n === 1 ? EMPTY404 : null));
+  ok('4501: an unmarked 404 on the WooCommerce probe is asked again, so the shop is still checked', g.r.ok === true && g.seen.includes('true /shop/'));
+
+  const h = (o = {}) => new Headers(o);
+  for (const name of ['x-pf-rendered', 'x-d1-calls', 'x-php-ms', 'x-entrypoint']) ok(`4501: ${name} marks an answer as the site's`, notReadyAnswer({ status: 404, h: h({ [name]: '1' }), text: '' }) === false);
+  ok('4501: a header of the edge is no mark', notReadyAnswer({ status: 500, h: h({ 'x-frame-options': 'SAMEORIGIN', 'cf-ray': 'x' }), text: '' }) === true);
+  ok('4501: only 404 and 500 can be not ready', [0, 200, 301, 403, 429, 502, 503].every((status) => notReadyAnswer({ status, h: h(), text: '' }) === false));
   Date.now = realNow;
 }
 

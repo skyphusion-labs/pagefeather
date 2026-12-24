@@ -88,6 +88,16 @@ mutate "plain mode keeps the hardcoded /shop/" "paths[1] = '/?post_type=product'
 mutate "any query permalink is requested (loose)" 'if (QUERY_PRODUCT_RE.test(h[1])) paths.push(h[1]);' 'if (true) paths.push(h[1]);'
 mutate "a too-long slug is requested" '{0,199}$/;' '{0,1999}$/;'
 mutate "the slug regex admits any character" '[a-z0-9][a-z0-9-]{0,199}$/;' '[^#]*$/;'
+# pagefeather#4501: the wait for a new Worker that is not ready.
+mutate "a not-ready answer is judged at once" "while (notReadyAnswer(r) && budget.left > 0) {" "while (false) {"
+mutate "the wait has no limit" "    budget.left -= step;
+" ""
+mutate "each request has its own limit" "label, budget, retryMs, sleep, log });" "label, budget: { left: waitMs }, retryMs, sleep, log });"
+mutate "a marked 404 or 500 is asked again" "if (MARK_HEADER_RE.test(name)) return false;" "if (MARK_HEADER_RE.test(name)) continue;"
+mutate "a 500 with a body is asked again" "if (status === 500 && text !== '') return false;" ""
+mutate "the REST link is no mark" "if ((h.get('link') || '').includes(WP_REST_REL)) return false;" ""
+mutate "any status is asked again" "if (status !== 404 && status !== 500) return false;" ""
+mutate "the readiness request waits on a marked fault" "if (fault || elapsed >=" "if (elapsed >="
 node "$HERE/site-check-test.mjs" "$SRC" > "$T/after" 2>&1 && echo "PASS the original is green after the mutations (restored)" || { echo "FAIL the original is not green after the mutations"; bad=$((bad + 1)); }
 echo "$n mutants, $bad problem(s)"
 exit "$bad"
