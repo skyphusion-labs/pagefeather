@@ -163,7 +163,7 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 		// signal (#721): the caller's request.signal. A waiter whose caller disconnected sheds (why: disconnect) and never
 		// runs: on arrival, while it waits, or at its grant. A run that has started is never stopped by it.
 		// priority (#962): higher runs before an earlier lower waiter. Default 0 is arrival order.
-		run(fn, { shedMs = 0, onStale = () => {}, onStuck = null, tag = null, shedWhy = null, recheck = null, signal = null, priority = 0, staleAction = defaultStaleAction } = {}) {
+		run(fn, { shedMs = 0, onStale = () => {}, onStuck = null, tag = null, shedWhy = null, recheck = null, signal = null, priority = 0, ctx = null, staleAction = defaultStaleAction } = {}) {
 			const lg = tag ? (e) => log({ ...e, ...tag }) : log;
 			if (signal && signal.aborted) {
 				// Gone before it queued: it takes no place in the order.
@@ -182,7 +182,7 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 			waiters.push(item);
 			if (blocking === 0) pump();
 			const took = !waiters.includes(item);
-			return (async () => {
+			return keepRunAlive(ctx, (async () => { // #1359
 				let why = took ? 'turn' : await waitTurn(granted, t0, shedMs, signal, staleAction);
 				waiting--;
 				if (reservedFor === item) reservedFor = null; // #1116: this grant started in time
@@ -284,7 +284,7 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 					if (blocking === 0) headSince = null;
 					pump();
 				}
-			})();
+			})());
 		},
 	};
 }
@@ -305,6 +305,15 @@ export function shedMsFor(env, _inObject) {
 	const n = /^[0-9]+$/.test(s) ? Number(s) : NaN;
 	if (n >= 1000 && n <= 120000) return { ms: n, source: 'PHP_QUEUE_SHED_MS' };
 	return { ms: def, source: 'default', refused: 'PHP_QUEUE_SHED_MS must be an integer from 1000 to 120000, or off, not ' + JSON.stringify(s) };
+}
+
+// #1359: the platform cancels a Worker request soon after its client leaves. A run cancelled while it had this lock never
+// reached its finally, so the lock was never freed. waitUntil on the run keeps its context alive (at most 30 s more, the platform's
+// limit), so the run can end and release the lock itself. ctx: the Worker's fetch context (none in a Durable Object, which the
+// platform does not cancel this way). Returns run unchanged.
+export function keepRunAlive(ctx, run) {
+	if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(run.then(() => {}, () => {}));
+	return run;
 }
 
 // bd1201 (#1571, R1584B-ERNST note 5, the lead's ruling): an outbound call in flight is progress, but only for CAP: WordPress's longest core timeout

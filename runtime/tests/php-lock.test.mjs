@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 // php-lock.mjs (#296 step 1.1): the one-at-a-time PHP lock, on a fake clock.
 // The defect it fixes (#296 step 0, 2026-11-15, checkout ladder): under concurrency requests queue in
 // one isolate; at 60 s of WAITING the old rule booted a second PHP runtime beside the live one, the
@@ -5,7 +6,7 @@
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight, OUTBOUND_PROGRESS_CAP_MS } from '../php-lock.mjs';
+import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight, OUTBOUND_PROGRESS_CAP_MS, keepRunAlive } from '../php-lock.mjs';
 
 // A fake clock: timers run in time order when advanced, with the microtasks between them drained.
 function fakeClock() {
@@ -599,4 +600,41 @@ test('#1571 index.js: the outbound call keeps the lock alive through the capped 
 	const src = engineSrc();
 	assert.match(src, /const stopKeep = progressWhileInFlight\(\(\) => \{ if \(epoch === workerState\.runEpoch\) phpLock\.progress\(\); \}\);/);
 	assert.match(src, /try \{ return JSON\.stringify\(await httpOp\(m\.http, httpContext\)\); \} finally \{ stopKeep\(\); \}/);
+});
+
+test('#1359: a run is registered with waitUntil, a rejection included, and returns unchanged', async () => {
+	const waited = [];
+	const ctx = { waitUntil: (p) => waited.push(p) };
+	const ok = Promise.resolve(7);
+	assert.equal(keepRunAlive(ctx, ok), ok);
+	const bad = Promise.reject(new Error('php fatal'));
+	assert.equal(keepRunAlive(ctx, bad), bad);
+	await assert.rejects(bad, /php fatal/);
+	await Promise.all(waited);
+	assert.equal(waited.length, 2);
+	assert.equal(keepRunAlive(null, ok), ok);
+});
+
+test('#1359: a run and a waiter with a ctx are registered with waitUntil; without one nothing is', async () => {
+	const h = harness();
+	const waited = [];
+	const ctx = { waitUntil: (p) => waited.push(p) };
+	const a = h.lock.run(h.job(10, 'a'), { ctx });
+	const b = h.lock.run(h.job(10, 'b'), { ctx });
+	const c = h.lock.run(h.job(10, 'c'));
+	await h.c.advance(100);
+	assert.deepEqual(await Promise.all([a, b, c]), ['a', 'b', 'c']);
+	assert.equal(waited.length, 2);
+	await Promise.all(waited);
+	const bad = h.lock.run(async () => { throw new Error('php fatal'); }, { ctx });
+	await assert.rejects(bad, /php fatal/);
+	await waited[2]; // the registered promise never rejects
+});
+
+test('#1359: every Worker request path runs PHP through the ctx of its request', () => {
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const serve = src.slice(src.indexOf('async serve(req, env, ctx) {'));
+	assert.ok(serve.indexOf('const withPhp = (fn, o) => withRequestPhp(ctx, fn, o);') > 0 && serve.indexOf('const withPhp = (fn, o) => withRequestPhp(ctx, fn, o);') < serve.indexOf('await withPhp('), 'shadowed before the first lock use');
+	assert.match(src, /function withRequestPhp\(ctx, fn, o = \{\}\) \{\n\treturn withPhp\(fn, \{ \.\.\.o, ctx \}\);/);
+	assert.match(src, /siteOrigin\(env, url\), \{ \.\.\.wpCliRuntime, withPhp \}\)/);
 });

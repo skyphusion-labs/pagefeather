@@ -330,7 +330,7 @@ async function abandonRun(info = {}) {
 	console.log(JSON.stringify({ m: 'php-lock', iso: ISOLATE_ID, event: 'run-ended', epoch: runEpoch, undone: rb ? rb.undone : null, ...info }));
 	phpLock.forceRelease({ epoch: runEpoch });
 }
-function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, held = false, signal = null, priority = 0, staleAction = 'wait' } = {}) {
+function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, held = false, signal = null, priority = 0, ctx = null, staleAction = 'wait' } = {}) {
 	if (held) return fn();
 	return phpLock.run(
 		async () => {
@@ -356,6 +356,7 @@ function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, h
 			shedWhy,
 			recheck,
 			signal, // #721: the caller's request.signal (a disconnect sheds a waiter)
+			ctx, // #1359: a Worker request's context; its run is held with waitUntil
 			priority, // #962: a templates list GET runs before other queued boot calls
 			staleAction, // #1060: shed (request paths) or wait (everything else); never take over a live runtime
 			onStuck: abandonRun, // bd1201 (#1571): a stuck head is ended, not only shed around
@@ -365,6 +366,10 @@ function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, h
 			},
 		},
 	);
+}
+// #1359: withPhp for one Worker request. Every run and waiter it starts is held with that request's ctx.waitUntil.
+function withRequestPhp(ctx, fn, o = {}) {
+	return withPhp(fn, { ...o, ctx });
 }
 // Every statement failure goes through here. resetFailTotal counts the isolate memory resets among
 // them and only grows, so a cron tick can read how many writes it has lost so far (#362) even when
@@ -500,6 +505,8 @@ const site = {
 	},
 	async serve(req, env, ctx) {
 		ENV = env;
+		// #1359: on this request path every withPhp holds its run with this request's ctx (it shadows the module's withPhp).
+		const withPhp = (fn, o) => withRequestPhp(ctx, fn, o);
 		// #708 review 8: only this Worker sets the start-by and the call id. A client copy is dropped on EVERY path
 		// (the object path, and this Worker's own PHP, where WordPress would see HTTP_X_PF_*).
 		if (req.headers.has(START_BY_HEADER) || req.headers.has(CALL_HEADER)) {
@@ -517,7 +524,7 @@ const site = {
 			const { serveWpCli } = await import('./wp-cli-endpoint.mjs');
 			return serveWpCli(req, env, {
 				forward: (r) => toPhpObject(r, env, url, ctx),
-				runCli: (argv, ctl) => runSiteWpCli(argv, ctl, siteOrigin(env, url), wpCliRuntime),
+				runCli: (argv, ctl) => runSiteWpCli(argv, ctl, siteOrigin(env, url), { ...wpCliRuntime, withPhp }),
 			});
 		}
 		// #394 L1: the OPcache boot packs live under /_pf/ in the static assets. They hold compiled PHP of
