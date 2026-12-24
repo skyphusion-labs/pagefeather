@@ -2,7 +2,8 @@
 //   node --import ./runtime/tests/fixtures/lean/register.mjs --test tools/mysql-l3/tests/l3.test.mjs
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -10,9 +11,9 @@ import { after, before, test } from 'node:test';
 import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { ENDPOINT, addRow, checkClean, checkSubZone, proveBundles, proveOneRow, refuseRelease, render, rowTo } from '../build.mjs';
-import { down, names, up } from '../dns.mjs';
-import { connections, judge } from '../report.mjs';
-import { checkEnv, destroy, hostFor, readContent, readSurface, reasons, testConfig } from '../worker.mjs';
+import { checkZoneEnv, down, names, up } from '../dns.mjs';
+import { connections, firewall, judge, report } from '../report.mjs';
+import { checkEnv, checkReach, delivered, destroy, hostFor, readContent, readSurface, reasons, testConfig } from '../worker.mjs';
 import { connectDirect, directFailure } from '../../../runtime/mysql-transport.mjs';
 import { LeanMysql } from '../../../runtime/mysql-lean.js';
 
@@ -97,12 +98,17 @@ test('this folder is in no package file list', () => {
 	for (const file of ['tests/package/golden-files.txt', 'package.json']) assert.ok(!readFileSync(join(root, file), 'utf8').includes('mysql-l3'), file);
 });
 
-test('the test deploy: throwaway account, no real database variable, hosts under the sub-zone', () => {
-	const env = { CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32), CLOUDFLARE_API_TOKEN: 't' };
-	assert.equal(checkEnv(env), env.CLOUDFLARE_ACCOUNT_ID);
-	for (const extra of [{ MYSQL_DIRECT_SECRETS_FILE: '/x' }, { MYSQL_PASSWORD: 'x' }, { CLOUDFLARE_ACCOUNT_ID: `b7fc7545${'0'.repeat(24)}` }, { CLOUDFLARE_ACCOUNT_ID: `32ce15b8${'0'.repeat(24)}` }, { NPM_TOKEN: 'x' }]) {
-		assert.throws(() => checkEnv({ ...env, ...extra }), /refused/, Object.keys(extra)[0]);
+test('the test deploy: the one named account, no real database variable, hosts under the sub-zone', () => {
+	const env = { PF_L3_ACCOUNT: 'a'.repeat(32), CLOUDFLARE_API_TOKEN: 't' };
+	assert.equal(checkEnv(env), env.PF_L3_ACCOUNT);
+	for (const extra of [
+		{ MYSQL_DIRECT_SECRETS_FILE: '/x' }, { MYSQL_PASSWORD: 'x' }, { NPM_TOKEN: 'x' },
+		{ PF_L3_ACCOUNT: `fabcb25d${'0'.repeat(24)}` }, { PF_L3_ACCOUNT: `b7fc7545${'0'.repeat(24)}` }, { PF_L3_ACCOUNT: `32ce15b8${'0'.repeat(24)}` },
+		{ PF_L3_ACCOUNT: 'aaaaaaaa' }, { CLOUDFLARE_ACCOUNT_ID: 'b'.repeat(32) },
+	]) {
+		assert.throws(() => checkEnv({ ...env, ...extra }), /refused/, JSON.stringify(extra));
 	}
+	assert.throws(() => checkEnv({ CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32), CLOUDFLARE_API_TOKEN: 't' }), /PF_L3_ACCOUNT/, 'the account is named apart');
 	assert.equal(hostFor('T', 'g', Z), `g.${Z}`);
 	assert.match(hostFor('P', 'nx', Z), /^l3-[0-9a-f]{12}\.mysql\.database\.azure\.com$/);
 	assert.throws(() => hostFor('T', 'nx', Z), /no case/);
@@ -158,40 +164,65 @@ test('any way to the Worker but workers.dev is refused', async () => {
 	]) await assert.rejects(readSurface(fake({ ...good, [key]: value }), 'a'), /refused/, key);
 });
 
+const reach = (...ids) => ({ 'GET /accounts': ids.map((id) => ({ id })) });
+
+test('a token that reaches another account is refused, and nothing is deleted', async () => {
+	await checkReach(fake(reach('a')), 'a');
+	for (const ids of [['b'], ['a', 'b'], []]) {
+		await assert.rejects(checkReach(fake(reach(...ids)), 'a'), /must reach the allowed one only/, ids.join());
+		await assert.rejects(destroy(fake(reach(...ids)), 'a'), /must reach the allowed one only/, ids.join());
+	}
+});
+
 test('teardown reads the Worker list back', async () => {
 	const list = 'GET /accounts/a/workers/scripts';
 	const drop = 'DELETE /accounts/a/workers/scripts/l3-mysql-direct';
 	let there = true;
-	const gone = fake({ [list]: () => (there ? [{ id: 'l3-mysql-direct' }] : []), [drop]: () => (there = false) });
+	const gone = fake({ ...reach('a'), [list]: () => (there ? [{ id: 'l3-mysql-direct' }] : []), [drop]: () => (there = false) });
 	assert.deepEqual(await destroy(gone, 'a'), { before: ['l3-mysql-direct'], after: [] });
-	await assert.rejects(destroy(fake({ [list]: [{ id: 'l3-mysql-direct' }], [drop]: null }), 'a'), /still listed/);
+	await assert.rejects(destroy(fake({ ...reach('a'), [list]: [{ id: 'l3-mysql-direct' }], [drop]: null }), 'a'), /still listed/);
 });
 
-test('DNS records are unproxied, and their removal is read back', async () => {
+test('DNS: the named zone, unproxied records with the run mark, and only those are deleted', async () => {
+	const env = { PF_L3_ZONE_ID: 'c'.repeat(32), PF_L3_ZONE_ACCOUNT: 'a'.repeat(32), PF_L3_DNS_TOKEN: 't' };
+	const zone = checkZoneEnv(env);
+	for (const extra of [{ PF_L3_ZONE_ID: '' }, { PF_L3_ZONE_ACCOUNT: '' }, { PF_L3_ZONE_ACCOUNT: `32ce15b8${'0'.repeat(24)}` }]) {
+		assert.throws(() => checkZoneEnv({ ...env, ...extra }), /refused/, JSON.stringify(extra));
+	}
 	const records = new Map();
 	let stuck = false;
+	let owner = zone.account;
 	const cf = {
 		json: async (path, init) => {
-			if (path === '/zones/z') return { name: 'example.net', account: { id: 'a'.repeat(32) } };
+			if (path === `/zones/${zone.id}`) return { name: 'example.net', account: { id: owner } };
 			if (init?.method === 'POST') {
 				const body = JSON.parse(init.body);
 				assert.equal(body.proxied, false);
-				return records.set(body.name, { id: body.name });
+				return records.set(body.name, { id: body.name, name: body.name, comment: body.comment });
 			}
 			if (init?.method === 'DELETE') return stuck || records.delete(path.split('/').pop());
 			const r = records.get(new URL(path, 'http://x').searchParams.get('name'));
 			return r ? [r] : [];
 		},
 	};
-	await up(cf, 'z', Z, '192.0.2.1');
+	await up(cf, zone, Z, '192.0.2.1', 'run-1');
 	assert.deepEqual([...records.keys()], names(Z));
-	await assert.rejects(up(cf, 'z', Z, '192.0.2.1'), /already has a record/);
-	await down(cf, 'z', Z);
+	assert.equal(records.get(`g.${Z}`).comment, 'pf-l3 run-1');
+	await assert.rejects(up(cf, zone, Z, '192.0.2.1', 'run-1'), /already has a record/);
+	await assert.rejects(down(cf, zone, Z, 'run-2'), /nothing was deleted/);
+	records.get(`e.${Z}`).comment = null;
+	await assert.rejects(down(cf, zone, Z, 'run-1'), new RegExp(`do not carry this run's mark: e\\.${Z}`));
+	assert.equal(records.size, 5, 'one unmarked record stops the whole removal');
+	records.get(`e.${Z}`).comment = 'pf-l3 run-1';
+	await assert.rejects(down(cf, zone, Z, undefined), /--mark/);
+	await down(cf, zone, Z, 'run-1');
 	assert.equal(records.size, 0);
-	await up(cf, 'z', Z, '192.0.2.1');
+	await up(cf, zone, Z, '192.0.2.1', 'run-1');
 	stuck = true;
-	await assert.rejects(down(cf, 'z', Z), /still there/);
-	await assert.rejects(up(cf, 'z', 'l3.other.org', '192.0.2.1'), /not in that zone/);
+	await assert.rejects(down(cf, zone, Z, 'run-1'), /still there/);
+	await assert.rejects(up(cf, zone, 'l3.other.org', '192.0.2.1', 'run-1'), /not in that zone/);
+	owner = 'd'.repeat(32);
+	await assert.rejects(down(cf, zone, Z, 'run-1'), /another account/);
 });
 
 // ---- the endpoint, driven by the real direct driver ----
@@ -328,11 +359,13 @@ test('the record holds no payload and no peer address', () => {
 
 // ---- the report ----
 
+const rec = { P: { sha256: 'p'.repeat(64) }, T: { sha256: 't'.repeat(64) } };
+const at = (s) => new Date(Date.UTC(2026, 0, 1, 0, 0, s)).toISOString();
+const conn = (extra) => ({ t: at(5), case: 'N', pre: 36, tls: false, inside: 0, sni: null, open: 1, ...extra });
+const run = (variant, kase, reason, errno = 0, from = 0) => ({ variant, case: kase, start: at(from), end: at(from + 10), statuses: [503, 503, 503], tailed: 3, sha256: rec[variant].sha256, reasons: reason ? [{ reason, errno }] : [] });
+
 test('the report applies the pass rules', () => {
-	const at = (s) => `2026-01-01T00:00:${s}.000+00:00`;
-	const conn = (extra) => ({ t: at('05'), case: 'N', pre: 36, tls: false, inside: 0, sni: null, open: 1, ...extra });
-	const run = (variant, kase, reason, errno = 0) => ({ variant, case: kase, start: at('00'), end: at('10'), statuses: [503, 503, 503], reasons: reason ? [{ reason, errno }] : [] });
-	const verdict = (r, seen) => judge(r, seen).verdict;
+	const verdict = (r, seen) => judge(r, seen, rec).verdict;
 	assert.equal(verdict(run('T', 'n', 'tls_refused'), [conn()]), 'pass');
 	assert.match(verdict(run('T', 'n', 'tls_refused'), [conn(), conn({ case: '-', inside: 1 })]), /inside TLS/, 'a stranger too');
 	assert.match(verdict(run('T', 'n', 'tls_refused'), [conn({ pre: 80 })]), /before TLS/);
@@ -340,31 +373,119 @@ test('the report applies the pass rules', () => {
 	assert.match(verdict(run('T', 'n', 'auth_refused'), [conn()]), /reason is not/);
 	assert.equal(verdict(run('T', 'g', 'auth_refused', 1045), [conn({ case: 'G', tls: true, inside: 90 })]), 'pass');
 	assert.match(verdict(run('T', 'g', 'auth_refused', 1045), [conn({ case: 'G', tls: true })]), /no login/);
+	assert.equal(verdict(run('T', 'g', 'connect_timeout'), []), 'FAIL: the endpoint saw nothing: firewall list or endpoint');
 	assert.equal(verdict(run('P', 'g', null), []), 'pass');
 	assert.match(verdict(run('P', 'g', null), [conn()]), /saw a connection/);
 	assert.match(verdict({ ...run('P', 'g', null), statuses: [503, 200, 503] }, []), /503/);
-	const two = judge(run('T', 'g', 'auth_refused', 1045), [conn({ case: 'G', tls: true, inside: 90 }), conn({ case: 'G', tls: true, inside: 90, open: 2 })]);
+	assert.match(verdict({ ...run('P', 'g', null), tailed: 0 }, []), /log tail/);
+	assert.match(verdict({ ...run('P', 'g', null), sha256: rec.T.sha256 }, []), /recorded bundle/);
+	const two = judge(run('T', 'g', 'auth_refused', 1045), [conn({ case: 'G', tls: true, inside: 90 }), conn({ case: 'G', tls: true, inside: 90, open: 2 })], rec);
 	assert.deepEqual([two.maxOpen, two.logins], [2, 2]);
 	assert.equal(connections(`Dec 24 host l3: ${JSON.stringify(conn())}\nnoise\n`).length, 1);
 	assert.deepEqual(reasons('"message": [ "{\\"@event\\":\\"mysql-direct-failure\\",\\"reason\\":\\"tls_refused\\",\\"errno\\":0}" ]'), [{ reason: 'tls_refused', errno: 0 }]);
+	assert.equal(delivered('"url": "https://x.workers.dev/?l3=aa11" "url": "https://x.workers.dev/?l3=bb22"', ['aa11', 'bb22', 'cc33']), 2);
+	const egress = { time: at(0), sha256: 'e'.repeat(64), ranges: 198, rules: 1 };
+	assert.match(firewall(egress), /198 ranges in 1 rule/);
+	assert.throws(() => firewall({ ...egress, ranges: 0 }), /not complete/);
 });
 
-// ---- the box, with a stand-in gcloud ----
+test('the report passes only a whole run list, with the endpoint proven up around the P runs', () => {
+	const runs = [];
+	const seen = [];
+	let s = 0;
+	const add = (variant, kase) => {
+		const reason = variant === 'P' ? (kase === 'nx' ? 'name_not_found' : null) : { g: 'auth_refused', n: 'tls_refused', u: 'tls_refused', s: 'no_tls_offered', e: 'tls_refused' }[kase];
+		runs.push(run(variant, kase, reason, kase === 'g' ? 1045 : 0, s));
+		if (variant === 'T') seen.push(conn({ t: at(s + 5), case: kase.toUpperCase(), pre: kase === 's' ? 0 : 36, tls: kase === 'g', inside: kase === 'g' ? 90 : 0 }));
+		s += 60;
+	};
+	for (const c of ['g', 'n', 'u', 's', 'e']) add('T', c);
+	for (const c of ['g', 'n', 'u', 's', 'e', 'nx']) add('P', c);
+	const early = [...runs];
+	add('T', 'g');
+	assert.equal(report(runs, seen, rec).pass, true, JSON.stringify(report(runs, seen, rec)));
 
-test('box.sh opens only tcp 3306 and reads the teardown back', () => {
+	assert.deepEqual([report([], seen, rec).pass, report([], seen, rec).missing.length], [false, 11], 'an empty requests file');
+	const partial = runs.filter((r) => !(r.variant === 'P' && r.case === 'u'));
+	assert.deepEqual([report(partial, seen, rec).pass, report(partial, seen, rec).missing], [false, ['P u']]);
+	const noE = runs.filter((r) => r.case !== 'e');
+	assert.equal(report(noE, seen, rec).pass, false);
+	assert.equal(report(noE, seen, rec, { e: 'later' }).pass, true);
+	assert.throws(() => report(runs, seen, {}), /no sha256/);
+	assert.match(report(early, seen, rec).rows.at(-1).verdict, /no passing T case G after it/);
+	assert.match(report(runs.slice(1), seen, rec).rows.find((r) => r.variant === 'P').verdict, /no passing T case G before it/);
+	assert.equal(report(runs, seen.slice(0, -1), rec).pass, false, 'the last G saw nothing: it proves nothing for P');
+});
+
+// ---- the box, with a stand-in gcloud and a stand-in range generator ----
+
+test('box.sh opens tcp 3306 to the Cloudflare lists only and reads the teardown back', () => {
 	const bin = join(work, 'bin');
-	mkdirSync(bin);
+	const state = join(work, 'rules');
+	for (const dir of [bin, state]) mkdirSync(dir);
 	const calls = join(work, 'gcloud.calls');
-	writeFileSync(join(bin, 'gcloud'), '#!/bin/bash\necho "$*" >> "$CALLS"\ncase "$*" in *" list "*) printf %s "${LEFT:-}"; exit "${LISTRC:-0}" ;; esac\n');
+	writeFileSync(join(bin, 'gcloud'), [
+		'#!/bin/bash',
+		'echo "$*" >> "$CALLS"',
+		'case "$*" in',
+		'  *"firewall-rules create "*) : > "$STATE/$7" ;;',
+		'  *"firewall-rules delete "*) [ -n "${STUCK:-}" ] || rm "$STATE/$7" ;;',
+		'  *"firewall-rules list "*) ls "$STATE"; exit "${LISTRC:-0}" ;;',
+		'  *" list "*) exit "${LISTRC:-0}" ;;',
+		'esac',
+		'',
+	].join('\n'));
 	chmodSync(join(bin, 'gcloud'), 0o755);
-	const box = (args, extra = {}) => spawnSync('bash', [join(here, '../box.sh'), ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, PF_L3_PROJECT: 'p', ...extra } });
-	const made = box(['up', Z, certs]);
+	// The script in a tree of its own, with a range generator that answers from the environment.
+	const tree = join(work, 'boxtree');
+	mkdirSync(join(tree, 'tools/mysql-l3'), { recursive: true });
+	mkdirSync(join(tree, 'deploy/lib'), { recursive: true });
+	for (const f of ['box.sh', 'box-start.sh', 'listener.py', 'egress.py']) cpSync(join(here, '..', f), join(tree, 'tools/mysql-l3', f));
+	writeFileSync(join(tree, 'deploy/lib/edge_egress.py'), [
+		'import json, os, sys',
+		'source, out = sys.argv[1], sys.argv[sys.argv.index("--output") + 1]',
+		'assert source in ("cloudflare-hyperdrive", "cloudflare-direct")',
+		'standard = source == "cloudflare-hyperdrive"',
+		'value = os.environ.get("STANDARD" if standard else "DIRECT", "173.245.48.0/20,103.21.244.0/22" if standard else "8.8.8.0/24")',
+		'if value == "fail": sys.exit(1)',
+		'ranges = ["8.8.4.0/24"] * int(value[5:]) if value.startswith("many:") else [v for v in value.split(",") if v]',
+		'json.dump({"ipv4": ranges}, open(out, "w"))',
+	].join('\n'));
+	const out = join(work, 'boxout');
+	mkdirSync(out);
+	const box = (args, extra = {}) => spawnSync('bash', [join(tree, 'tools/mysql-l3/box.sh'), ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CALLS: calls, STATE: state, PF_L3_PROJECT: 'p', ...extra } });
+	const up1 = (extra) => box(['up', Z, certs, out], extra);
+
+	// An unusable feed stops it before anything is made.
+	for (const extra of [{ STANDARD: '' }, { DIRECT: '' }, { DIRECT: 'fail' }, { DIRECT: '0.0.0.0/0' }, { DIRECT: '192.168.0.0/16' }]) {
+		writeFileSync(calls, '');
+		assert.notEqual(up1(extra).status, 0, JSON.stringify(extra));
+		assert.equal(readFileSync(calls, 'utf8'), '', 'no gcloud call');
+	}
+
+	writeFileSync(calls, '');
+	const made = up1();
 	assert.equal(made.status, 0, made.stderr);
 	const log = readFileSync(calls, 'utf8');
 	assert.equal(log.match(/firewall-rules create/g).length, 1);
-	assert.match(log, /firewall-rules create .*--rules=tcp:3306 /);
+	assert.match(log, /firewall-rules create .*--rules=tcp:3306 --source-ranges=173\.245\.48\.0\/20,103\.21\.244\.0\/22,8\.8\.8\.0\/24$/m);
 	assert.match(log, /instances create .*--no-service-account --no-scopes .*--max-run-duration=12h/);
-	assert.equal(box(['down']).status, 0);
-	assert.notEqual(box(['down'], { LEFT: 'l3-endpoint' }).status, 0, 'something is still listed');
-	assert.notEqual(box(['down'], { LISTRC: '1' }).status, 0, 'a list that fails is not a teardown');
+	const list = readFileSync(join(out, 'egress-ranges.txt'), 'utf8');
+	const record = JSON.parse(readFileSync(join(out, 'egress-record.json'), 'utf8'));
+	assert.deepEqual([record.ranges, record.rules, record.sha256], [3, 1, createHash('sha256').update(list).digest('hex')]);
+	assert.doesNotMatch(JSON.stringify(record), /173\.245/, 'the record holds no range');
+	assert.notEqual(up1().status, 0, 'the list of a box that was not torn down is kept');
+
+	assert.notEqual(box(['down', out], { STUCK: '1' }).status, 0, 'a rule is still listed');
+	assert.ok(existsSync(join(out, 'egress-ranges.txt')), 'the list stays until the teardown is read back');
+	assert.notEqual(box(['down', out], { LISTRC: '1' }).status, 0, 'a list that fails is not a teardown');
+	assert.equal(box(['down', out]).status, 0);
+	assert.ok(!existsSync(join(out, 'egress-ranges.txt')) && existsSync(join(out, 'egress-record.json')));
+
+	// More ranges than one rule takes: more rules, and the teardown covers all of them.
+	writeFileSync(calls, '');
+	assert.equal(up1({ DIRECT: 'many:5000' }).status, 0);
+	assert.deepEqual(readdirSync(state).sort(), ['l3-endpoint', 'l3-endpoint-2']);
+	assert.equal(box(['down', out]).status, 0);
+	assert.deepEqual(readdirSync(state), []);
 });
