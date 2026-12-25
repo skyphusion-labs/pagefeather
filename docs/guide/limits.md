@@ -588,6 +588,16 @@ Mail is a remote action too. On b-dosql, when a cron run that sent mail from a W
 
 An isolate memory reset follows the lost write rules above (#4020). The statement failure rules below cover other platform failures.
 
+On b-dosql, a failed statement on the platform, a write too, rolls back the database changes of the request (#4543). A commit point (see above) limits this:
+
+- After a sent outbound call with a method other than GET, HEAD or OPTIONS, an R2 copy or delete, or a message sent through the SMTP bridge, a failed write does not roll anything back. The other writes of the request stay, so the request can be kept in half. A failed read still rolls back the changes after the last commit point.
+- After a DDL statement, the DDL and the changes before it stay, and the answer is HTTP 500 with `x-write-loss: unknown` (#4569).
+- If the rollback after a failed write fails too (a full database can do this), the writes are kept, the answer is HTTP 500 with `x-write-loss: unknown`, and the site continues.
+- If the rollback after a failed read fails, the site answers HTTP 503 until a recovery works.
+- A cron run always rolls back, also after it sent something. With request frames off, nothing is rolled back.
+
+We tested this with an injected failure in a local test, not on a hosted site.
+
 If the site database kept no write, the engine returns HTTP 503 with `x-sql-failure` and `x-write-loss: none`. Before PHP starts, a request refused because recovery is still pending gets `Retry-After: 5`. After PHP starts, only GET, HEAD and OPTIONS get that header and a request to try again in a few seconds.
 
 A REST request with `_method` or `X-HTTP-Method-Override` can run a write route even on GET. The engine treats a request with either override as one that can write (#4037). This covers every query name that PHP reads as `_method`, such as `.method` or `_method[]`, and every header spelling that PHP reads as `HTTP_X_HTTP_METHOD_OVERRIDE`. An override that names GET counts too.

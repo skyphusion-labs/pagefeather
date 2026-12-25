@@ -272,6 +272,9 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	let stranded = false;
 	let frameOpen = false;
 	let points = 0;
+	let sentOutside = false; // #4543
+	let ddlEarly = false; // #4569: a DDL ran before the frame opened; it stays, so it counts as a point
+	const pointsNow = () => points + (ddlEarly ? 1 : 0);
 	let kinds = [];
 	let deferred = [];
 	let recovered = false;
@@ -481,7 +484,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		}
 	}
 	function frameRow(db, req, state) {
-		own(db.exec('INSERT INTO _wp_frame (req, state, points, kinds, undone, t) VALUES (?, ?, ?, ?, 0, ?) ON CONFLICT (req) DO UPDATE SET state = excluded.state, points = excluded.points, kinds = excluded.kinds, t = excluded.t', req, state, points, kinds.join(','), Date.now()));
+		own(db.exec('INSERT INTO _wp_frame (req, state, points, kinds, undone, t) VALUES (?, ?, ?, ?, 0, ?) ON CONFLICT (req) DO UPDATE SET state = excluded.state, points = excluded.points, kinds = excluded.kinds, t = excluded.t', req, state, pointsNow(), (ddlEarly ? ['ddl', ...kinds] : kinds).join(','), Date.now()));
 	}
 	function frameOpenNow(db, sql, storage) {
 		openedBy = sql ? shapeOf(sql) : 'php-begin';
@@ -649,8 +652,18 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			points = 0;
 			kinds = [];
 			deferred = [];
+			sentOutside = false;
+			ddlEarly = false;
 		},
 		frameOpen: () => frameOpen,
+		/** #4543: true after this request sent something that a rollback cannot undo (an outbound write, an R2 copy or delete). */
+		sentOutside: () => sentOutside,
+		/** #4543: a send that is not a commit point (the SMTP bridge). */
+		markSentOutside() {
+			if (armedReq) sentOutside = true;
+		},
+		/** #4569: true after a DDL statement of this request ran with no frame open. No rollback takes it back. */
+		ddlStayed: () => ddlEarly,
 		/** #809: true while a stranded frame waits for a recovery that succeeds; writes are refused meanwhile. */
 		stranded: () => stranded,
 		phpTxnOpen: () => !!txnFrames,
@@ -662,6 +675,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		/** Before every PHP statement: open the frame just before the first one that may write; a DDL is a commit point. */
 		beforeStatement(db, sql, storage) {
 			if (!armedReq) return;
+			if (!frameOpen && isDdl(sql)) ddlEarly = true;
 			if (frameOpen && isDdl(sql)) return this.commitPoint(db, 'ddl');
 			if (!frameOpen && mayWrite(sql) && !isDdl(sql)) frameOpenNow(db, sql, storage);
 		},
@@ -729,7 +743,9 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		},
 		/** Close the frame KEPT just before an effect that cannot be undone. */
 		commitPoint(db, kind) {
-			if (!armedReq || !frameOpen) return;
+			if (!armedReq) return;
+			if (kind !== 'ddl') sentOutside = true; // #4543: noted with no frame open too (a POST before the first write)
+			if (!frameOpen) return;
 			points++;
 			counts.points++;
 			kinds.push(kind);
@@ -782,7 +798,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		 * last commit point (what was kept at a point stays kept), the frame marked rolled-back (what /_frame proves), the
 		 * deferred work (L2 sets) dropped, never run. Returns { undone, points } or null when no frame is open.
 		 */
-		rollbackFrame(db, storage) {
+		// keepOnFailure (#4543, a failed write): the whole rollback is one storage transaction. When it throws (a full
+		// database: the restored rows and their undo copies are there together), nothing of it applied and the frame is
+		// NOT stranded: it stays open, and end() keeps it.
+		rollbackFrame(db, storage, { keepOnFailure = false } = {}) {
 			// No open segment: a commit point already kept the earlier rows. Plugin status is still put back (#938).
 			if (!frameOpen) {
 				deferred = []; // a held options-cache set must not run from a later end()
@@ -790,26 +809,34 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				return null;
 			}
 			let n;
+			const close = () => {
+				setIdle(db);
+				own(db.exec('DELETE FROM _wp_undo'));
+				restorePluginHolds(db, armedReq); // active is 0, so the undo triggers do not log this write
+				frameRow(db, armedReq, 'rolled-back');
+				own(db.exec('UPDATE _wp_frame SET undone = ? WHERE req = ?', n, armedReq));
+			};
 			try {
-				n = undoTo(db, storage, 0, false, true);
+				if (keepOnFailure) storage.transactionSync(() => { n = undoTo(db, null, 0, false, true); close(); });
+				else n = undoTo(db, storage, 0, false, true);
 			} catch (e) {
+				if (keepOnFailure) {
+					syncPluginHeld(db); // the hold rows came back with the transaction
+					throw e;
+				}
 				// #794 review: the undo met the same ceiling (likely: the request just failed there). Inside
 				// transactionSync nothing of it applied, and the stored frame is intact (active = 1, its undo rows, its
 				// row 'open'): the next request in this isolate, or the next isolate, rolls it back.
 				strand(e);
 				throw e;
 			}
+			if (!keepOnFailure) close();
 			txnFrames = null;
 			txnTouched.clear();
-			setIdle(db);
-			own(db.exec('DELETE FROM _wp_undo'));
 			frameOpen = false;
 			counts.rolledBack = (counts.rolledBack || 0) + 1;
-			restorePluginHolds(db, armedReq); // active is 0, so the undo triggers do not log this write
-			frameRow(db, armedReq, 'rolled-back');
-			own(db.exec('UPDATE _wp_frame SET undone = ? WHERE req = ?', n, armedReq));
 			deferred = [];
-			const out = { undone: n, points, req: armedReq, r2: r2KeysOf(db, armedReq) };
+			const out = { undone: n, points: pointsNow(), req: armedReq, r2: r2KeysOf(db, armedReq) };
 			armedReq = null; // end() must not mark it again
 			return out;
 		},

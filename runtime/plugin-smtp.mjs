@@ -8,7 +8,8 @@ export function smtpPluginRelay(env) {
 	return demoLocked(env) ? null : parseSmtpRelay(env?.SMTP_PLUGIN_RELAY);
 }
 
-export async function pluginSmtp(request, env, dial) {
+// sending: called just before the message can leave (#4543).
+export async function pluginSmtp(request, env, dial, sending = () => {}) {
 	const relay = smtpPluginRelay(env);
 	if (!relay || typeof request?.hostname !== 'string' || request.hostname.toLowerCase() !== relay.hostname || request.port !== relay.port) {
 		return { ok: false, error: 'SMTP relay does not match the deployment configuration' };
@@ -21,6 +22,7 @@ export async function pluginSmtp(request, env, dial) {
 		}
 		if (typeof request.mime !== 'string') return { ok: false, error: 'SMTP message is missing' };
 		const { username, password, from, recipients, mime } = request;
+		sending();
 		await sendSmtp({ ...relay, username, password }, { from, recipients, mime }, dial);
 		return { ok: true };
 	} catch (error) {

@@ -355,8 +355,8 @@ test('#795 index.js: a PLATFORM failure is answered as a failure (after the rese
 	assert.ok(lost > 0 && any > lost && copy > any, 'after the reset branch, before PHP headers are copied');
 	const blk = src.slice(any, copy);
 	assert.ok(!/SETUP_PATHS/.test(src), 'no path exclusion: the class decides');
-	assert.match(blk, /if \(platform\) \{[\s\S]*readFailed\(d\.failures\)\) \{\s*try \{ rb = dbState\.undoLog && dbState\.sqlDb \? dbState\.undoLog\.rollbackFrame/, 'a platform failure with a failed read rolls the frame back');
-	assert.match(blk, /const filesGone = rb \? await deleteFrameR2\(rb\.req, rb\.r2\) : true;[\s\S]*const saved = \(rb \? !\(filesGone && frameProvesRollback\(fr\)\) : wrote\) \|\| writeOutcomeUnknown\(d\.failures\);/, '"nothing saved" only on the proof AND with its files gone (#1039), or when nothing was written');
+	assert.match(blk, /if \(platform\) \{[\s\S]*if \(readFailed\(d\.failures\) \|\| !\(dbState\.undoLog && dbState\.undoLog\.sentOutside\(\)\)\) \{\s*try \{ rb = dbState\.undoLog && dbState\.sqlDb \? dbState\.undoLog\.rollbackFrame/, 'a platform failure rolls the frame back: a failed read always, a failed write when nothing left the request');
+	assert.match(blk, /const filesGone = rb \? await deleteFrameR2\(rb\.req, rb\.r2\) : true;[\s\S]*const saved = \(rb \? !\(filesGone && frameProvesRollback\(fr\)\) : wrote \|\| undoFailed \|\| Boolean\(dbState\.undoLog && dbState\.undoLog\.ddlStayed\(\)\)\) \|\| writeOutcomeUnknown\(d\.failures\);/, '"nothing saved" only on the proof AND with its files gone (#1039), or when nothing was written');
 	assert.match(blk, /class: 'deterministic'/, 'a deterministic failure is logged and falls through to PHP own answer');
 	assert.match(src, /pageCacheHeaders\(req, url, r, out, env, d\.failures\.length\);/, 'and is still never edge-cached (#766)');
 });
@@ -468,7 +468,7 @@ test('#1178 PLATFORM_FAILURE knows the lean bridge connection faults', async () 
 });
 test('#1178 index.js: a platform failure counts a connection-fault write as maybe saved (500, check before retry)', () => {
 	const src = engineSrc();
-	assert.match(src, /const saved = \(rb \? !\(filesGone && frameProvesRollback\(fr\)\) : wrote\) \|\| writeOutcomeUnknown\(d\.failures\);/);
+	assert.match(src, /const saved = \(rb \? !\(filesGone && frameProvesRollback\(fr\)\) : wrote \|\| undoFailed \|\| Boolean\(dbState\.undoLog && dbState\.undoLog\.ddlStayed\(\)\)\) \|\| writeOutcomeUnknown\(d\.failures\);/);
 });
 
 // bd1201 (#1578): the classifier fails closed for the storage layer; (#1579): a refused WRITE is found.
