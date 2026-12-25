@@ -99,7 +99,19 @@ On a Hyperdrive store (approach A), WooCommerce admin screens and bulk product e
 
 ### A database query is cut off after 30 s on the MySQL option (#1359)
 
-On approach A, one MySQL query may take at most 30 s (`DB_QUERY_TIMEOUT_MS`, default 30,000). Set `DB_QUERY_TIMEOUT_MS` to override it (digits only, 1 to 600,000). `deploy.sh`, `deploy/wfp` (kind a) and one-click render it when it is set. Leave it unset and the 30 s default stands. Past the bound, the query fails as a lost connection, and WordPress shows a database error for that request. In three full WooCommerce suite runs, no query came near it: the longest requests are thousands of short queries. The bound exists because a query that never answers holds the isolate's PHP lock, and every later request on that isolate is refused with a 503. **What it covers:** a query that never answers in a request that is still running (for example a Hyperdrive hang). **Not yet:** the case #1277 measured, where a client hangs up mid-request. If the platform stops that request's work, the bound cannot fire there either. That is being measured, and a second fix is planned (#1359). The bound and its reasons are in [the deploy README](../../deploy/README.md#when-a-database-query-does-not-answer-1359).
+On approach A, one MySQL query may take at most 30 s (`DB_QUERY_TIMEOUT_MS`, default 30,000). Set `DB_QUERY_TIMEOUT_MS` to override it (digits only, 1 to 600,000). `deploy.sh`, `deploy/wfp` (kind a) and one-click render it when it is set. Leave it unset and the 30 s default stands. Past the bound, the query fails as a lost connection, and WordPress shows a database error for that request. In three full WooCommerce suite runs, no query came near it: the longest requests are thousands of short queries. The bound exists because a query that never answers holds the isolate's PHP lock, and every later request on that isolate is refused with a 503. **What it covers:** a query that never answers in a request that is still running (for example a Hyperdrive hang). The bound and its reasons are in [the deploy README](../../deploy/README.md#when-a-database-query-does-not-answer-1359).
+
+### A request can wait behind a canceled MySQL run (#4407)
+
+On the MySQL option (approach A), if a client disconnects and the run
+does not stop, the runtime ends it 25 s after cancellation. The queue
+then continues. This timer does not apply to Durable Object runs.
+
+In [one load test window](https://github.com/skyphusion-labs/pagefeather/issues/4380#issuecomment-8023214261)
+with 100 clients on Workers for Platforms, approach A and Azure MySQL,
+the longest wait was 48 s. The test used the uncached route and a 150 s
+client timeout. No request that stayed connected failed. A client or
+proxy with a shorter timeout can still give up.
 
 ### A database user capped at 20 connections gives errors above about 60 clients (#2583, #2549)
 
@@ -586,11 +598,6 @@ A REST request with `_method` or `X-HTTP-Method-Override` can run a write route 
 For such a request, the gateway does not send it to the site again after an isolate reset or a missed object-call deadline. It does not give retry advice after PHP may have started. A reset, a platform internal error or a missed deadline returns HTTP 500 and asks you to check before you try again. An ordinary GET, HEAD or OPTIONS is still sent once more. After a missed deadline the first run can still be going, so a GET that changes data (`post-new.php` makes a draft, for example) can write twice: check before you try again (#1009). A request refused before it reaches PHP, such as by a full queue, can still ask you to try again. A Turnstile outage during checkout does not add a retry delay to a failed SQL write (#4019).
 
 A POST or other write request that reached PHP gets no retry delay. The response asks the client to check external services before trying again. A remote action may have succeeded even if the database kept nothing. If a database write might have survived, the engine returns HTTP 500 with `x-write-loss: unknown` and no retry delay.
-
-### A request can wait behind a canceled run (#4407)
-
-The runtime ends a stuck run 25 s after cancellation. The queue then continues.
-In the [load test](https://github.com/skyphusion-labs/pagefeather/issues/4380#issuecomment-8023214261) with 100 clients on Workers for Platforms, approach A and Azure MySQL, the longest wait was 48 s. No request that stayed connected failed. A client or proxy with a shorter timeout can still give up.
 
 ### Do not leave a site on an older release after a rollback from 0.8.0 (#4356)
 
