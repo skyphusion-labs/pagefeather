@@ -563,7 +563,9 @@ Limits:
   `remove` ran on an empty reservation, and on a deployed Worker with
   `--delete-site`. See the
   [record](../docs/results/runs/4595-management-api-remove.md). That run failed
-  at a later check, a `site remove --delete-data` of the CLI. An
+  at a later check, a `site remove --delete-data` of the CLI. A
+  [later run](../docs/results/runs/4654-site-remove-refusal.md) of that CLI
+  command passed. An
   [earlier record](../docs/results/runs/4324-management-api-site-add.md) holds a
   run of `inspect`, `finish`, `settle` and `hand-over` with an older version. The
   tests of all five use a simulated provider.
