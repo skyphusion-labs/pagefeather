@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { sqliteDriver, sqliteStore } from './sqlite.mjs';
 import { migrateStore } from './schema.mjs';
+import { checkedCopy } from './fixtures/checked-copy.mjs';
 import { execute } from './execution.mjs';
 
 async function nodePath() {
@@ -85,7 +86,8 @@ Deno.test('startup refuses each store that is not the current version and never 
     assert.match(await start(), /Unsupported management schema/);
     store.db.exec(readFileSync('management/fixtures/schema-v1.sql', 'utf8'));
     assert.match(await start(), /Expected version 4\. For a store of an older version, .*run management\/migrate\.mjs/);
-    await migrateStore(sqliteDriver(store.db), readFileSync('management/schema.sql', 'utf8'));
+    const old = sqliteDriver(store.db);
+    await migrateStore(old, readFileSync('management/schema.sql', 'utf8'), await checkedCopy(old));
     store.db.exec("INSERT INTO writer_authority VALUES (1, 'store-1', 1, 'active')");
     // No network grant. Only a supported schema and the named store may reach the bind attempt.
     assert.match(await start(), /Requires net access/);

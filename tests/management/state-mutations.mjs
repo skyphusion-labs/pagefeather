@@ -256,6 +256,17 @@ const storeMutants = [
     'site add: a late finish does not complete'],
   ['S136', 'sql-store.mjs', "s.id = grants.site AND s.state = 'removed'", "s.id = grants.site AND s.state = 'gone'", 'site state: a removed site'],
   ['S147', 'schema.mjs', "'UPDATE sites SET state_next = state', ", '', 'a version 3 store moves to version 4'],
+  // The guards of the move to version 4 (#4692).
+  ['S155', 'schema.mjs', "!/^[0-9a-f]{64}$/.test(backup?.sha256) || backup.from !== from ||", 'backup?.from !== from ||', 'move: no store above version 0 moves without'],
+  ['S156', 'schema.mjs', "backup.from !== from || (from", '(from', 'move: no store above version 0 moves without'],
+  ['S157', 'schema.mjs', 'if (from !== 1) before.unshift(guard(HEAD, backup.head));', '', 'move: a write after the copy stops the move'],
+  ['S158', 'schema.mjs', '(SELECT digest FROM audit ORDER BY seq DESC LIMIT 1)', '(SELECT 1)', 'move: a write after the copy stops the move'],
+  ['S159', 'schema.mjs', 'json_array(store_id, generation, phase)', 'json_array(store_id)', 'move: a write after the copy stops the move'],
+  ['S160', 'schema.mjs', 'await backup.unchanged?.() !== true', 'false', 'move: a version 1 store that is not the one of the copy'],
+  ['S161', 'schema.mjs', "if (backup.reserved === undefined && (await reservedGrants(driver)).text !== '[]') {", 'if (false) {', 'move: a grant of a reserved word stops the move'],
+  ['S162', 'schema.mjs', "after.push(guard(STOPPED_LIST, backup.reserved ?? '[]'));", '', 'move: a reserved grant that came after the list'],
+  ['S163', 'schema.mjs', "OR length(CAST(action AS BLOB)) > 64 OR length(CAST(action AS BLOB)) <> length(action)", '', 'move: a word of another form'],
+  ['S164', 'schema.mjs', "OR action NOT GLOB '[a-z]*' OR action GLOB '*[^a-z0-9_.]*'", '', 'move: a word of another form'],
   ['S137', 'sql-store.mjs', "site IS NULL OR action = 'operations.read'", 'site IS NULL', 'site state: a removed site'],
 ];
 
