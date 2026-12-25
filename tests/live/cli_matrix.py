@@ -1738,7 +1738,7 @@ class Run:
         if rd is not None:
             self.rundirs[case["site"]] = os.path.realpath(os.path.expanduser(rd))
 
-    def execute(self, argv, json_flag, env, cwd, timeout, allow=(READ, ADD), case=None):
+    def execute(self, argv, json_flag, env, cwd, timeout, allow=(READ, ADD), case=None, before_launch=None):
         """Run a read or an add. A delete-class command is refused here and runs only in execute_delete."""
         p = classify(argv[1:])
         if p.kind not in allow:
@@ -1748,6 +1748,8 @@ class Run:
         with self.case_source(p, argv) as args:
             if p.first("--source"):
                 self.guard(case or {}, p, env)
+            if before_launch is not None:
+                before_launch()
             return run_child(self.command(args + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
 
     @contextlib.contextmanager
@@ -2048,16 +2050,24 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
                 row["wasmer_run_dir"] = os.path.realpath(os.path.expanduser(wasmer_rundir(p)))
             started = dict(row)
             started["status"] = "started"
-            emit(started)  # SM-19: the intent row is on disk before the child starts
-            defer = p.kind == ADD and probe_ok(case) and not wasmer_prepare(p)  # #3606: a probe add makes nothing unless its exit says it did
-            if p.kind == ADD and not defer and not wasmer_prepare(p) and not row.get("bunny_pending"):
-                run.note_add(case, p)
-                if row["database"]:
-                    run.databases.add((case["site"], row["database"]))
+            defer = p.kind == ADD and probe_ok(case) and not wasmer_prepare(p)
+
+        authorize_add = p.kind == ADD and not defer and not wasmer_prepare(p) and not row.get("bunny_pending")
+        if p.kind != READ and not authorize_add:
+            emit(started)
+
+        def record_launch():
+            # Keep the SM-19 intent durable before launch, after source preparation.
+            emit(started)
+            run.note_add(case, p)
+            if row["database"]:
+                run.databases.add((case["site"], row["database"]))
+
         if p.kind == DELETE:
             rc, so, se, dur, err = run.execute_delete(case, argv, jflag, env, cwd, timeout)
         else:
-            rc, so, se, dur, err = run.execute(argv, jflag, env, cwd, timeout, case=case)
+            rc, so, se, dur, err = run.execute(argv, jflag, env, cwd, timeout, case=case,
+                                               before_launch=record_launch if authorize_add else None)
     except CaseRefused as e:
         row["error_kind"] = "refused"
         row["error_message"] = scrub(str(e))[:200]

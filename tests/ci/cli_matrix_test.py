@@ -1017,6 +1017,13 @@ with patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
         initial = (src_case("initial", name) if edge == "bunny" else
                    wcase("initial", [edge, "add", DD + name, "--source", SRC], name))
         update = wcase("renew", [edge, "update", DD + name, "--source", SRC], name)
+        if edge == "azion":
+            reset_log()
+            with patch.object(cm, "prepare_runtime", side_effect=[cm.CaseRefused("refused: preparation failed"), None]):
+                _, rejected, _, _ = drive([initial, update], header={"source_sha": SRCSHA})
+            ok("a refused preparation gives no authority to update (#4168)",
+               "preparation failed" in rejected["initial"]["error_message"]
+               and "earlier case" in (rejected["renew"].get("error_message") or "") and not stub_calls())
         aliases = [wcase(cid, prefix + ["update", name, "--edge", edge, "--state", DD + name,
                                           "--source", SRC], name)
                    for cid, prefix in (("short", ["site"]), ("long", ["wfp", "site"]))]
