@@ -16,7 +16,7 @@ import contract as C  # noqa: E402
 
 W = os.path.join(HERE, "worker")
 PROD_ACCOUNT_PREFIX = "fabcb25d"
-ALLOWED_TOP = {"name", "main", "compatibility_date", "account_id", "workers_dev", "preview_urls", "tail_consumers", "streaming_tail_consumers", "logpush", "observability", "kv_namespaces", "ratelimits"}
+ALLOWED_TOP = {"name", "main", "compatibility_date", "account_id", "workers_dev", "preview_urls", "upload_source_maps", "tail_consumers", "streaming_tail_consumers", "logpush", "observability", "kv_namespaces", "ratelimits"}
 FAILS = []
 
 
@@ -55,6 +55,8 @@ def toml_problems(text):
         bad.append("workers-dev-not-true")
     if t.get("preview_urls") is not False:
         bad.append("preview-urls-not-false")
+    if t.get("upload_source_maps") is not False:   # a second module part fails the read-back of deploy.py
+        bad.append("upload-source-maps-not-false")
     kv = t.get("kv_namespaces", [])
     if len(kv) != 1 or kv[0].get("binding") != "BOXLOG_LIVE" or kv[0].get("id") != C.KV_NAMESPACE_ID or set(kv[0]) != {"binding", "id"}:
         bad.append("kv-binding")
@@ -141,6 +143,8 @@ mutations = {
     "workers-dev-not-true": ("workers_dev = true", "workers_dev = false"),
     "preview-urls-not-false": ("preview_urls = false", "preview_urls = true"),
     "preview-urls-not-false|absent": ("preview_urls = false\n", ""),
+    "upload-source-maps-not-false": ("upload_source_maps = false", "upload_source_maps = true"),
+    "upload-source-maps-not-false|absent": ("upload_source_maps = false\n", ""),
     "observability-extra-key (a destination or export)": ("persist = true", 'persist = true\ndestinations = ["x"]'),
     "production-account-named": ("# Account:", "# Account fabcb25d:"),
 }

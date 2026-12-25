@@ -12,6 +12,9 @@ workers_dev = true
 # token (Editor on pf-box-log only) cannot read the account subdomain that previews need. deploy.py reads it back.
 preview_urls = false
 
+# Wrangler 4.150.0 and later uploads source maps by default. deploy.py reads the upload back and accepts one module only.
+upload_source_maps = false
+
 # N14: written out so a Worker left by an older round cannot keep a consumer. deploy.py reads the deployed settings back and fails on any other value.
 tail_consumers = []
 streaming_tail_consumers = []
