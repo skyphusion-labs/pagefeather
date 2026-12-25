@@ -1,7 +1,8 @@
 // `pagefeather worker` (pagefeather#2230): the gates of the adopt1211 threat model, in process, against a stateful stand-in for the
 // Cloudflare API. No network, no account. Every gate has a mutation in mutations-test.mjs that turns the test of it RED.
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, statSync, rmSync, existsSync, writeFileSync, symlinkSync, lstatSync, chmodSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import fs, { mkdtempSync, mkdirSync, readFileSync, statSync, rmSync, existsSync, writeFileSync, symlinkSync, lstatSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -1208,6 +1209,13 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const repeated = await go(['remove', 'mystore', '--delete-data', '--confirm', 'mystore'], shared);
   ok('another binding uses the same config (#4526)', repeated.code === 2 && !shared.writes().length
     && repeated.err.includes('uses the same config') && !repeated.err.includes('retained too'), repeated.err);
+  const mixed = makeCf();
+  seed(mixed, 'mystore', [sa.TAG], [...A, { type: 'hyperdrive', name: 'SHARED', id: HD },
+    { type: 'hyperdrive', name: 'OTHER', id: 'e'.repeat(32) }]);
+  const both = await go(['remove', 'mystore', '--delete-data', '--confirm', 'mystore'], mixed);
+  ok('shared and distinct Hyperdrive bindings get both warnings (#4526)', both.code === 2 && !mixed.writes().length
+    && both.err.includes('uses the same config') && /1 other Hyperdrive binding\(s\).*retained too/.test(both.err)
+    && both.err.includes('steps below are for the binding named HYPERDRIVE only'), both.err);
   const second = makeCf(); seed(second, 'mystore', [sa.TAG], [...A, { type: 'hyperdrive', name: 'OTHER', id: 'e'.repeat(32) }]);
   const two = await go(['remove', 'mystore', '--delete-data', '--confirm', 'mystore'], second);
   ok('a second Hyperdrive binding: the ID of HYPERDRIVE is reported and the other binding is named as retained',
@@ -2387,6 +2395,25 @@ for (const [kind, inventory] of [
     ok(`after an ${what}, the corrected command completes (#4461)`, good.code === 0, good.err);
   }
   chmodSync(locked, 0o700);
+}
+
+// The record is absent and only the claim lookup fails (#4526).
+{
+  const retry = join(work, 'missing-retry'), made = [];
+  const original = fs.lstatSync;
+  try {
+    fs.lstatSync = (path, ...args) => {
+      if (path === retry + '.claim') throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      return original(path, ...args);
+    };
+    syncBuiltinESMExports();
+    sa.noteEarlierRun({ made }, retry, 'blog');
+  } finally {
+    fs.lstatSync = original;
+    syncBuiltinESMExports();
+  }
+  ok('an unreadable claim without a record still lists resources (#4526)',
+    ['probe', 'reservation', 'bucket', 'kv', 'packs'].every(word => made.includes(word)), made.join(','));
 }
 
 // A regular file as parent makes every marker lookup fail with ENOTDIR (#4526).

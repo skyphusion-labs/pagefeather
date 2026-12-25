@@ -630,7 +630,7 @@ mutant('site add does not list the bucket before its request (pagefeather#4326)'
 mutant('a refused rerun does not list what an earlier run left (pagefeather#4326)', MD, [['deploy/provision/site-command.mjs', 'for (const path of retryFiles) noteEarlierRun(cio, path, name);', '']]);
 mutant('a finished or started upload does not list the KV namespace (pagefeather#4358)', MD, [['deploy/provision/standalone.mjs', "const done = ['reservation', 'bucket', 'kv', ", "const done = ['reservation', 'bucket', "]]);
 mutant('worker remove: a second Hyperdrive binding hides the retained ID (pagefeather#4363)', SA, [[SF, "const named = configs.filter(b => b.name === 'HYPERDRIVE');", 'const named = configs.length === 1 ? configs.filter(b => b.name === \'HYPERDRIVE\') : [];']]);
-mutant('worker remove: the other Hyperdrive bindings are not named as retained (pagefeather#4363)', SA, [[SF, '...(configs.length > 1 ? [', '...(configs.length > 99 ? [']]);
+mutant('worker remove: the other Hyperdrive bindings are not named as retained (pagefeather#4363)', SA, [[SF, '...(distinct.length > 0 ? [', '...(distinct.length > 99 ? [']]);
 mutant('worker remove: a binding of another name gives the deletion target (pagefeather#4363)', SA, [[SF, "const named = configs.filter(b => b.name === 'HYPERDRIVE');", 'const named = configs.slice(0, 1);']]);
 mutant('a new retry record is written beside a private file that is already there (pagefeather#4326)', MD, [[SF4, 'open(file); // refuses', '; // refuses']]);
 mutant('a rerun does not take over its empty admin file (pagefeather#4326)', MD, [[SF4, 'heldAdmin: () => (earlier && ', 'heldAdmin: () => (false && ']]);

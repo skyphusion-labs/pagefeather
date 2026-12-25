@@ -1857,12 +1857,15 @@ function retainedMysql(bindings, acct) {
   if (named.length !== 1 || typeof id !== 'string' || !HYPERDRIVE_ID_RE.test(id)) {
     return warning + ' The binding does not identify one valid Hyperdrive ID. Stop and verify ownership and sharing before cleanup.';
   }
+  const distinct = configs.filter(b => b.id !== id);
   return [
     warning,
-    ...(configs.length > 1 ? [
-      configs.some(b => b !== named[0] && b.id === id)
-        ? 'Another Hyperdrive binding uses the same config as HYPERDRIVE. Deleting that config affects both bindings. Check all bindings before cleanup.'
-        : `This Worker has ${configs.length - 1} other Hyperdrive binding(s). The config and database behind each one are retained too. The steps below are for the binding named HYPERDRIVE only.`] : []),
+    ...(configs.some(b => b !== named[0] && b.id === id) ? [
+      'Another Hyperdrive binding uses the same config as HYPERDRIVE. Deleting that config affects all bindings that use it. Check all bindings before cleanup.',
+    ] : []),
+    ...(distinct.length > 0 ? [
+      `This Worker has ${distinct.length} other Hyperdrive binding(s). The config and database behind each one are retained too. The steps below are for the binding named HYPERDRIVE only.`,
+    ] : []),
     `Bound Hyperdrive ID ${id}. Verify the Cloudflare account, ownership and backups. Stop if shared or uncertain.`,
     'For PlanetScale only, verify the exact organization and database from the original create record and the config origin. Never infer them from the site name.',
     'After the Worker is gone, if retiring these resources, set HD_TO_REMOVE to the verified ID and PS_DATABASE and PS_ORG to the verified names.',
