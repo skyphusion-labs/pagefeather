@@ -286,31 +286,40 @@ after(() => listener?.kill());
 // cloudflare:sockets over node's net and tls: nothing is read before the driver asks, so TLS can take the socket over.
 function cfSocket(name) {
 	const sock = net.connect(port, '127.0.0.1');
-	const streams = (s) => {
+	// `platform`: the order of the socket from startTls() on Workers (#4687). A write resolves at once,
+	// and a refused certificate gives no error: the read just ends.
+	const streams = (s, platform = false) => {
 		let detach = () => {};
 		const readable = new ReadableStream({
 			pull: (c) =>
 				new Promise((done) => {
+					if (platform && (s.destroyed || s.readableEnded)) return (c.close(), done());
 					const data = (d) => (detach(), s.pause(), c.enqueue(new Uint8Array(d)), done());
 					const end = () => (detach(), c.close(), done());
 					detach = () => (s.off('data', data), s.off('end', end), s.off('close', end));
 					s.on('data', data).on('end', end).on('close', end).resume();
 				}),
 		}, { highWaterMark: 0 });
-		const writable = new WritableStream({ write: (chunk) => new Promise((ok, no) => s.write(chunk, (e) => (e ? no(e) : ok()))) });
+		const writable = new WritableStream({ write: (chunk) => (platform ? void s.write(chunk, () => {})
+			: new Promise((ok, no) => s.write(chunk, (e) => (e ? no(e) : ok())))) });
 		return { readable, writable, detach: () => detach() };
 	};
 	sock.on('error', () => {});
 	const plain = streams(sock);
+	let endPlain;
 	return {
 		...plain,
+		closed: new Promise((ok) => { endPlain = ok; }),
 		opened: new Promise((ok, no) => sock.once('connect', ok).once('error', no)),
 		close: async () => sock.destroy(),
 		startTls() {
 			plain.detach();
 			const secure = tls.connect({ socket: sock, servername: name, ca });
 			secure.on('error', () => {});
-			return { ...streams(secure), opened: new Promise((ok, no) => secure.once('secureConnect', ok).once('error', no)), close: async () => secure.destroy() };
+			endPlain();
+			// opened does not wait for the certificate, as measured on Workers (#4687).
+			return { ...streams(secure, true), opened: Promise.resolve({}),
+				closed: new Promise((ok) => secure.once('close', () => ok())), close: async () => secure.destroy() };
 		},
 	};
 }
@@ -394,8 +403,14 @@ test('the report applies the pass rules', () => {
 	silent.requests = [silent.requests[0], silent.requests[1], []];
 	assert.match(verdict(silent, three(conn())), /for each request/);
 	assert.equal(judge(silent, three(conn()), rec).answered, 2);
-	assert.equal(verdict(run('P', 'nx', 'name_not_found'), []), 'pass');
-	assert.match(verdict(run('P', 'nx', 'tcp_refused'), []), /not name_not_found; C18 item 6 is not met/);
+	const nx = run('P', 'nx', 'tcp_refused');
+	assert.equal(verdict(nx, []), 'pass');
+	const wrongNx = /not tcp_refused with errno 0 for each request/;
+	for (const bad of [run('P', 'nx', 'name_not_found'), run('P', 'nx', 'connect_timeout'), run('P', 'nx', 'tcp_refused', 1045), run('P', 'nx', null),
+		{ ...nx, requests: [nx.requests[0], nx.requests[1], []] }, { ...nx, requests: [nx.requests[0], nx.requests[1], null] },
+		{ ...nx, reasons: [...nx.reasons, { reason: 'query_failed', errno: 0 }] }]) {
+		assert.match(verdict(bad, []), wrongNx);
+	}
 	assert.match(verdict(run('T', 'n', 'tls_refused'), [...three(conn()), conn({ case: '-', inside: 1 })]), /inside TLS/, 'a stranger too');
 	assert.match(verdict(run('T', 'n', 'tls_refused'), three(conn({ pre: 80 }))), /before TLS/);
 	assert.match(verdict(run('T', 'n', 'tls_refused'), []), /saw 0 connections/);
@@ -434,7 +449,7 @@ test('the report passes only a whole run list, with the endpoint proven up aroun
 	const seen = [];
 	let s = 0;
 	const add = (variant, kase) => {
-		const reason = variant === 'P' ? (kase === 'nx' ? 'name_not_found' : null) : { g: 'auth_refused', n: 'tls_refused', u: 'tls_refused', s: 'no_tls_offered', e: 'tls_refused' }[kase];
+		const reason = variant === 'P' ? (kase === 'nx' ? 'tcp_refused' : null) : { g: 'auth_refused', n: 'tls_refused', u: 'tls_refused', s: 'no_tls_offered', e: 'tls_refused' }[kase];
 		runs.push(run(variant, kase, reason, kase === 'g' ? 1045 : 0, s));
 		if (variant === 'T') for (let i = 0; i < 3; i++) seen.push(conn({ t: at(s + 5), case: kase.toUpperCase(), pre: kase === 's' ? 0 : 36, tls: kase === 'g', inside: kase === 'g' ? 90 : 0 }));
 		s += 60;

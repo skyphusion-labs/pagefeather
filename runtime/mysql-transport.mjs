@@ -54,7 +54,7 @@ const probeCodes = new Map([
 	['config_invalid', unavailable],
 ]);
 // #4364. Neither a plaintext greeting nor a reason alone proves that
-// the verified server answered a login. No Azure firewall code is proven.
+// a server with proved TLS answered a login. No Azure firewall code is proven.
 const loginRefusals = new WeakSet();
 const failures = new WeakSet();
 export function directProbeCode(e) {
@@ -96,8 +96,14 @@ export async function connectDirect(env, LeanMysql, connect) {
 			client.inbuf = new Uint8Array(0);
 			client.reader = tls.readable.getReader();
 			client.writer = tls.writable.getWriter();
-			client.verified = true;
-			client.directPhase = 'tcp_refused'; // a failed write or EOF is not a login refusal
+			// #4687. TLS is started here, not proved. `opened` resolves before the platform checks the
+			// certificate, and a refused one gives no error: writes resolve, then the read ends. So the
+			// phase stays tls_refused until readPacket reads the first bytes through this socket. The login
+			// is therefore given to the TLS stream before the certificate is proved, and it is the platform
+			// that keeps it off the wire (measured: no login bytes at the endpoint for a wrong name, an
+			// untrusted chain or an expired certificate). MySQL sends nothing first after TLS, so there is
+			// no proof to wait for.
+			client.tlsStarted = true;
 		});
 		// Close even a socket that never answers. The outer connector alone
 		// cannot destroy a client it has not yet received.
@@ -105,17 +111,18 @@ export async function connectDirect(env, LeanMysql, connect) {
 		await Promise.race([Promise.all([tcp.opened, handshake]), new Promise((_, reject) => {
 			timer = setTimeout(() => reject(directFailure(null, 'connect_timeout')), CONNECT_MS - 100);
 		})]);
-		if (!client.verified) throw directFailure(null, 'tls_refused');
+		if (!client.tlsProved) throw directFailure(null, 'tls_refused');
 		return client;
 	} catch (e) {
 		if (client) client.destroy();
 		else if (tcp) { try { tcp.close().catch(() => {}); } catch {} }
 		const phase = client?.directPhase ?? 'tcp_refused';
-		// L3 still needs to measure whether cloudflare:sockets reports
-		// ENOTFOUND. Without that signal the probe returns the generic code.
-		const dns = phase === 'tcp_refused' && !client?.verified && e?.code === 'ENOTFOUND';
+		// #4689. Measured on Workers, 25 December 2026: a name with no address gives a plain Error
+		// with no code, so the probe returns the generic code. The message does not name DNS and is not
+		// read. The branch stays for a platform that gives ENOTFOUND.
+		const dns = phase === 'tcp_refused' && !client?.tlsStarted && e?.code === 'ENOTFOUND';
 		const failure = directFailure(e, dns ? 'name_not_found' : phase);
-		if (client?.verified && client.loginSent) loginRefusals.add(failure);
+		if (client?.tlsProved && client.loginSent) loginRefusals.add(failure);
 		throw failure;
 	} finally { clearTimeout(timer); }
 }

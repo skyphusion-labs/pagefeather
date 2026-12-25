@@ -337,12 +337,12 @@ Each direct failure event includes only the event name, a fixed `reason` from th
 | Direct reason | What the bridge observed |
 |---|---|
 | `config_invalid` | The transport settings are invalid. No login was attempted. |
-| `name_not_found` | The socket reported `ENOTFOUND`. Whether Cloudflare reports this code is unverified. |
-| `tcp_refused` | The connection failed before a greeting or the cause is unknown. A bad host name and a firewall can look the same. |
+| `name_not_found` | The socket reported `ENOTFOUND`. Workers did not report it in our measurement (25 December 2026), so a wrong name shows as `tcp_refused`. |
+| `tcp_refused` | The connection failed before a greeting or the cause is unknown. A wrong host name and a host that cannot be reached look the same. Check the name first. |
 | `greeting_invalid` | The initial handshake was malformed or unsupported. |
 | `greeting_refused` | The server sent an error in its first packet. |
 | `no_tls_offered` | The server did not advertise TLS. |
-| `tls_refused` | The TLS upgrade failed. This alone cannot identify a certificate problem. |
+| `tls_refused` | The TLS upgrade failed, or the connection ended before the first bytes came through TLS. The certificate can be the cause (name, issuer or end date). A server that closed after TLS with no answer looks the same. |
 | `plugin_refused` | The bridge refused the authentication plugin or a plugin switch. |
 | `auth_refused` | The verified server answered the login with a complete MySQL error packet. This alone does not prove a bad password. |
 | `connect_timeout` | The connection or handshake exceeded its time limit. |

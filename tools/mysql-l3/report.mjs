@@ -22,7 +22,7 @@ export function connections(log) {
 // retried (runtime/mysql-transport.mjs, noRetry) and the request guard starts no second one.
 export const REQUESTS = 3;
 
-const EXPECT = { g: 'auth_refused', n: 'tls_refused', u: 'tls_refused', s: 'no_tls_offered', e: 'tls_refused' };
+const EXPECT = { g: 'auth_refused', n: 'tls_refused', u: 'tls_refused', s: 'no_tls_offered', e: 'tls_refused', nx: 'tcp_refused' };
 
 export function judge(run, all, record) {
 	const from = Date.parse(run.start) - 2000;
@@ -32,14 +32,14 @@ export function judge(run, all, record) {
 	if (run.sha256 !== record[run.variant]?.sha256) bad.push('not the recorded bundle');
 	const requests = run.requests ?? [];
 	const tailed = requests.filter(Boolean).length;
-	const answered = requests.filter((r) => r?.length && r.every((x) => x.reason === EXPECT[run.case] && (run.case !== 'g' || x.errno === 1045))).length;
+	const answered = requests.filter((r) => r?.length && r.every((x) => x.reason === EXPECT[run.case] && (run.case !== 'g' || x.errno === 1045) && (run.case !== 'nx' || x.errno === 0))).length;
 	const own = seen.filter((c) => c.case === run.case.toUpperCase()).length;
 	if (tailed !== REQUESTS) bad.push('the log tail did not deliver the three requests');
 	if (run.statuses.length !== 3 || run.statuses.some((s) => s !== 503)) bad.push('not three 503 answers');
 	if (run.variant === 'P') {
 		if (run.case === 'nx') {
-			if (!run.reasons.length || run.reasons.some((r) => r.reason !== 'name_not_found')) bad.push('log reason is not name_not_found');
-			if (run.reasons.some((r) => r.reason === 'tcp_refused')) bad.push('C18 item 6 is not met for a bad name');
+			// #4689: Workers gives no code for a name with no address, so the decided reason is tcp_refused (#3748).
+			if (answered !== REQUESTS || run.reasons.some((r) => r.reason !== EXPECT.nx || r.errno !== 0)) bad.push('log reason is not tcp_refused with errno 0 for each request');
 		} else {
 			if (run.reasons.length) bad.push('P logged a direct failure');
 			if (seen.length) bad.push('the endpoint saw a connection');

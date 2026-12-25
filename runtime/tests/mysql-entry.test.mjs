@@ -149,7 +149,7 @@ test('#4320 only the pending quit packet can write during shutdown', async () =>
 		writable: { getWriter: () => ({ write(packet) { if (writes.push(packet[4]) === 1) return pending.promise; } }) },
 		close() {},
 	});
-	client.direct = client.verified = true;
+	client.direct = client.tlsStarted = true;
 	const ending = client.end();
 	try {
 		await assert.rejects(client.writePacket(0, Uint8Array.of(3)), /MYSQL_DIRECT_UNVERIFIED/);
