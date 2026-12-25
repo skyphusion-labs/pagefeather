@@ -995,6 +995,16 @@ await ok('#4551 a MySQL store with no store files is refused before anything is 
   assert(res.status === 200 && r.ok && r.tier === 'a', `with files: ${res.status} ${JSON.stringify(r)}`);
 });
 
+await ok('#4556 Site Health allows a pinned download to be repeated after a legacy partial download', async () => {
+  const cf = fakeCloudflare();
+  const env = makeEnv({ BUNDLE_MANIFEST_SHA256: 'a'.repeat(64) });
+  const page = await (await call(get('/health'), env, access(), cf)).text();
+  assert(page.includes('Get WordPress files again') && page.split('id="get-files"').length === 2, 'no single retry action');
+  env.A_BUNDLE_MANIFEST_SHA256 = 'b'.repeat(64);
+  const missing = await (await call(get('/health'), env, access(), cf)).text();
+  assert(missing.split('id="get-files"').length === 2, 'duplicate download buttons');
+});
+
 await ok('#4551 Site Health offers Get WordPress files when only the store files are missing', async () => {
   const cf = fakeCloudflare();
   // #4554: with no store pin a download gets no store files, so that row has no button and names the setting.

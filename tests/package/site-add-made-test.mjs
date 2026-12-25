@@ -1,9 +1,9 @@
 // pagefeather#4326: the --json envelope of a real `site add` on cloudflare lists, in `made`, each step that can still
 // have something left. In process, against tests/package/add-provider.cjs. No network, no account.
-import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
+import fs, { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { imp, harness } from './lib.mjs';
 
 const { ok, done } = harness();
@@ -148,6 +148,27 @@ for (const which of ['admin', 'token']) {
   ok(`an empty ${which} file of this attempt is made again and the add finishes`, r.code === 0, why(r));
 }
 
+// Fill the empty file between validation and the write descriptor check (#4361).
+{
+  const c = fresh(), file = paths(c).admin;
+  await run(c, addArgs(c), { fail: (method, url) => method === 'POST' && url.endsWith('/workers/workers') ? json(403, 10000) : null });
+  writeFileSync(file, '', { mode: 0o600 });
+  const original = fs.openSync;
+  try {
+    fs.openSync = (path, flags, ...rest) => {
+      if (path === file && flags === (fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW)) writeFileSync(file, 'changed');
+      return original(path, flags, ...rest);
+    };
+    syncBuiltinESMExports();
+    const r = await run(c, addArgs(c));
+    ok('a file filled after validation stays unchanged', r.code === 2 && readFileSync(file, 'utf8') === 'changed'
+      && !r.sent.some(s => s.step === 'script'), why(r));
+  } finally {
+    fs.openSync = original;
+    syncBuiltinESMExports();
+  }
+}
+
 // Only a token of the form this command writes is taken over. Another secret at that path is not uploaded.
 const other = fresh();
 await run(other, addArgs(other), { fail: (method, url) => method === 'POST' && url.endsWith('/workers/workers') ? json(403, 10000) : null });
@@ -185,6 +206,13 @@ const siteHeld = await withLock(join(claimed.dir, 'state'), 'blog', () => run(cl
 ok('a rerun at a held site lock lists what the earlier run can have left', siteHeld.code === 2 && siteHeld.envelope.error.kind === 'locked' && listsEarly(siteHeld), why(siteHeld));
 const badWords = await run(claimed, addArgs(claimed, ['--no-such-flag']));
 ok('a rerun with refused words lists what the earlier run can have left', badWords.code === 2 && listsEarly(badWords), why(badWords));
+// Stop inside parseSite, before the second read of the retry files (#4361).
+const missingValue = await run(claimed, [...addArgs(claimed), '--state']);
+ok('a missing state value preserves earlier resources', missingValue.code === 2 && listsEarly(missingValue), why(missingValue));
+const leading = await withLock(join(claimed.dir, 'state'), 'blog',
+  () => run(claimed, ['--json', ...addArgs(claimed).slice(0, -1)]));
+ok('a leading JSON flag preserves earlier resources at a held lock',
+  leading.code === 2 && leading.envelope.error.kind === 'locked' && listsEarly(leading), why(leading));
 const newFolder = fresh();
 const newNoToken = await run(newFolder, addArgs(newFolder), { extraEnv: { CLOUDFLARE_API_TOKEN: '' } });
 ok('a first run with an empty API token has made []', newNoToken.code === 2 && same(newNoToken, []), why(newNoToken));
