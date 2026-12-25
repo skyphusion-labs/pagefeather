@@ -8,7 +8,7 @@ New to this from a traditional LAMP WordPress host (a Linux box with Apache or n
 
 ## Two kinds of site: `wp` (b-dosql, WordPress) and `a` (the store path)
 
-This page is about `wp` (called b-dosql), the kind with zero outside infrastructure. The second kind is `a`: PHP-WASM in a Worker with MySQL through Hyperdrive. That is the real store path. It has its own flow in [onboarding.md](onboarding.md) (`site add --kind a`). Both kinds go through the same provisioning core.
+This page is about `wp` (called b-dosql), the kind with zero outside infrastructure. The second kind is `a`: PHP-WASM in a Worker with MySQL through Hyperdrive. That is the store path. It has its own flow in [onboarding.md](onboarding.md) (`site add --kind a`). Both kinds go through the same provisioning core. Pagefeather is pre-alpha: test with it, and do not run a real shop on it yet.
 
 **Kind `wp` on the `deploy/wfp/site` command.** That command has no `wp` option. A plain `site add <name>` makes a `wp` site (a `b-dosql` site; it is the default), and `KIND=a site add <name>` makes a kind a site. The `--kind wp` flag exists only in the provisioning CLI below, which needs a SaaS zone.
 
@@ -184,7 +184,7 @@ The operator path is one command per side: `site hostname add <name> --domain <d
 
 ## Honest limits
 
-- A site is ONE Durable Object: one writer, one region. The limit that binds the site is the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)). Throughput is about 1 divided by the CPU time of one request (about 4 public pages a second at 230 ms; see `docs/research/perf-dosql.md`). A real store with sustained concurrent load uses approach A or a VPS ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)).
+- A site is ONE Durable Object: one writer, one region. The limit that binds the site is the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)). Throughput is about 1 divided by the CPU time of one request (about 4 public pages a second at 230 ms; see `docs/research/perf-dosql.md`). A store with sustained concurrent load uses approach A or a VPS ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)). Pagefeather is pre-alpha: test with it, and do not run a real shop on it yet.
 - There is no container store. The c1 path was retired (#214); see [../approach-c1.md](../research/approach-c1.md) for the record. A site that outgrows b-dosql uses approach A or a VPS, not a container.
 - Open items are listed in [limits.md](limits.md).
 - Custom hostnames bill per hostname beyond the Cloudflare for SaaS free allowance.

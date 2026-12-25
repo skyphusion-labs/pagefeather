@@ -51,7 +51,7 @@ TIER_WORDS = {
     "w-kind-a": "Workers for Platforms, MySQL option",
     "w-b-dosql": "Workers for Platforms, built-in database",
 }
-ALPHA = "Latency is being worked on, and it is one reason Pagefeather is alpha."
+ALPHA = "Latency is being worked on, and it is one reason Pagefeather is pre-alpha."
 NONE_TEXT = "No automated run has measured this yet. " + ALPHA
 NO_TIER = "This run did not measure this tier. " + ALPHA
 NOT_MEASURED = "not measured"

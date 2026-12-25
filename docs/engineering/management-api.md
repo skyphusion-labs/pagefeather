@@ -1,8 +1,11 @@
 # Management API architecture
 
 Design for #3228 under #3227. The CLI contract is tracked in #3203 and
-#3230. The routes below are proposals until the producer contract and
-authorization review are complete.
+#3230. [The management README](../../management/README.md) describes the
+routes that the service ships, and [Client routes](#client-routes) on this
+page describes the client reads. The rest of
+this page is design, and a part that no shipped route covers is a proposal.
+The management service is Preview.
 
 ## Ownership and calls
 

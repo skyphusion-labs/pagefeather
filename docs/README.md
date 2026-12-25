@@ -24,7 +24,7 @@ Friendly never means selling. Each capability states its limit next to it. Measu
 ## WordPress / LAMP (easy path)
 
 - [guide/start-here.md](guide/start-here.md). Install one site with the built-in database, log in, and know the limits.
-- [guide/start-here-mysql.md](guide/start-here-mysql.md). The MySQL option for a real WooCommerce store (pre-alpha, #1077).
+- [guide/start-here-mysql.md](guide/start-here-mysql.md). The MySQL option for a WooCommerce store (#1077). Pagefeather is pre-alpha: test with it, and do not run a real shop on it yet.
 - [guide/move-to-azure.md](guide/move-to-azure.md). Move a Free blog to an approach A site on Azure MySQL (tested from Paid only, #1750).
 - [guide/from-lamp.md](guide/from-lamp.md). A LAMP WordPress host, mapped onto this stack.
 - [guide/adopt-existing-site.md](guide/adopt-existing-site.md). Move an existing WordPress site from a LAMP host to an approach A site on Azure MySQL (not yet proven on a live account, #1748).

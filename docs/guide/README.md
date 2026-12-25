@@ -47,13 +47,15 @@ Manual: [Provision from a Worker](framework.md#provision-from-a-worker).
 
 ### A real store (MySQL)
 
-You want a real WooCommerce store. Use the MySQL option (approach A). PHP runs in a Worker. Your MySQL is reached through Hyperdrive. Deploy with `deploy/deploy.sh` and `VARIANT=a`.
+You want a WooCommerce store. Pagefeather is pre-alpha: test with it, and do not run a real shop on it yet. Use the MySQL option (approach A). PHP runs in a Worker. Your MySQL is reached through Hyperdrive. Deploy with `deploy/deploy.sh` and `VARIANT=a`.
 
 - Workers Paid only ($5 a month), plus a MySQL host you choose ([cost](cost.md)). PlanetScale is a supported option: one Cloudflare bill, but slower (#2083).
 - This path does not run on Workers Free (measured, ([#2195](https://github.com/skyphusion-labs/pagefeather/issues/2195))). Cloudflare refuses the Worker upload with code 100328, after Terraform and the build ran, so run `deploy/destroy.sh` then. Without the `cpu_ms` setting, PHP stops at the 10 ms CPU limit. On Free, use the built-in database above.
 - Checkout and admin screens have measured timing limits ([limits](limits.md)).
 
 Manual: [Start here: MySQL](start-here-mysql.md). More notes: [Onboarding](onboarding.md).
+
+The management service (`pagefeather manage`, new in 0.8.0) is Preview: [what it serves](../../management/README.md).
 
 ## Day-2 pages
 

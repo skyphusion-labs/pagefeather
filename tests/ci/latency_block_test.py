@@ -86,7 +86,7 @@ with tempfile.TemporaryDirectory() as base:
        "(`p-paid-dosql`)" in rd(d, 0) and "(`p-approach-a`)" in rd(d, 1) and "(`p-approach-a`)" in rd(d, 2))
     ok("a paid-dosql cell holds its own number and not the other tier's", "| uncached | 100 | 29 |" in rd(d, 0) and "| uncached | 100 | 27 |" not in rd(d, 0))
     ok("the sentences: answered requests, timeouts apart, one box, alpha",
-       "cover answered requests" in t and "no HTTP answer (a timeout or a broken connection) has no latency and counts only under Timeouts" in t and "one test box in one region at one time" in t and "one reason Pagefeather is alpha" in t)
+       "cover answered requests" in t and "no HTTP answer (a timeout or a broken connection) has no latency and counts only under Timeouts" in t and "one test box in one region at one time" in t and "one reason Pagefeather is pre-alpha" in t)
     ok("a relative link to the run file", "](../results/latency/cq7k2m.md)" in t)
     ok("text outside the markers is kept", t.startswith("# T\n\nintro\n\n## Latency\n\n") and t.endswith("<!-- latency:end -->\n\ntail\n"))
 
@@ -186,7 +186,7 @@ with tempfile.TemporaryDirectory() as base:
     make_root(d2, "none", {"cq7k2m": good_run()})
     rc, out = run(d2)
     t = rd(d2)
-    ok("MUST 30: run=none renders one fixed sentence and no number", rc == 0 and "No automated run has measured this yet." in t and "one reason Pagefeather is alpha" in t and not re.search(r"[0-9]{3}", t.split("latency:begin")[1]))
+    ok("MUST 30: run=none renders one fixed sentence and no number", rc == 0 and "No automated run has measured this yet." in t and "one reason Pagefeather is pre-alpha" in t and not re.search(r"[0-9]{3}", t.split("latency:begin")[1]))
 
     # MUST 30: a tier the run did not hold
     d2 = fresh(runs={"cq7k2m": good_run(extra_tier=False)})
