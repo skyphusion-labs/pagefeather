@@ -58,6 +58,8 @@ const rebuilt = {
 // The newest audit row and the writer row, as one text. Each write of the store makes an audit row.
 const HEAD = `SELECT json_array((SELECT max(seq) FROM audit), (SELECT digest FROM audit ORDER BY seq DESC LIMIT 1),
   (SELECT json_group_array(json_array(store_id, generation, phase)) FROM writer_authority))`;
+// Cancels a batch if the store has another head than this one.
+export const headGuard = head => guard(HEAD, head);
 export async function storeHead(driver) {
   return (await driver.read({ sql: `SELECT (${HEAD}) AS head`, params: [] })).rows[0].head;
 }
@@ -141,7 +143,7 @@ export async function migrateStore(driver, schemaText, { backup } = {}) {
       ' FROM ' + table + '_v1', params: [] }, { sql: 'DROP TABLE ' + table + '_v1', params: [] });
   }
   // The value of the head is from the copy. It is not read again here, so a late write cannot pass.
-  if (from !== 1) before.unshift(guard(HEAD, backup.head));
+  if (from !== 1) before.unshift(headGuard(backup.head));
   after.push(guard(STOPPED_LIST, backup.reserved ?? '[]'));
   if (backup.reserved !== undefined) after.push({ sql: 'DELETE FROM grants WHERE ' + STOPPED, params: [] });
   if (from === 1 && await backup.unchanged?.() !== true) throw stop('late_write', 'The store changed after the copy.');

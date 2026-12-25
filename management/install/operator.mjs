@@ -16,8 +16,8 @@ const loses = new Set(['bunny']);
 const DAY = 86400000;
 
 const migration = provider => provider === 'local'
-  ? 'Stop the service, make a backup, then run "pagefeather manage upgrade --provider local".'
-  : `Make a backup, then run "pagefeather manage upgrade --provider ${provider}".`;
+  ? 'Stop the service, then run "pagefeather manage upgrade --provider local". It makes a private copy first.'
+  : `Run "pagefeather manage upgrade --provider ${provider}". It makes a private copy first.`;
 
 // Each command checks the version marker and the schema digest before it reads or writes.
 export async function checkStore(driver, provider) {
@@ -278,7 +278,8 @@ export async function operate({ command, options, record, driver, out: print, te
       const policy = await store.policies.get(tenant, site);
       out(policy ? `policy: self_confirm = ${policy.self_confirm}` : 'policy: none');
       for (const row of [...await store.grants.list(tenant, null), ...await store.grants.list(tenant, site)]) {
-        out(`grant ${row.principal} ${row.action}: ${row.site === null ? 'the tenant' : 'this site'}`);
+        // An old store can hold a word that is not safe to print.
+        out(`grant ${row.principal} ${checks.word(row.action) ? row.action : '(a word of another form)'}: ${row.site === null ? 'the tenant' : 'this site'}`);
       }
       for (const row of await store.passkeys.list(tenant, site)) {
         out(`passkey ${row.credential_id}: ${row.principal}, ${row.enabled ? 'enabled' : 'revoked'}, created ${time(row.created)}`);

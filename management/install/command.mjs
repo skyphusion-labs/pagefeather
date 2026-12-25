@@ -8,11 +8,12 @@ import { bunnyProvider } from './bunny.mjs';
 import { cloudflareProvider } from './cloudflare.mjs';
 import { HIDDEN } from './audit-lines.mjs';
 import { manager } from './engine.mjs';
-import { installLocal, localTarget, removeLocal, sqliteAt, upgradeLocal } from './local.mjs';
+import { installLocal, localTarget, removeLocal, restoreLocal, sqliteAt, upgradeLocal } from './local.mjs';
 import { addArguments, addOperator, addVerbs } from './site-add-ops.mjs';
 import { moveStore, snapshotLeft, snapshotLine } from './move-store.mjs';
 import { checkArguments, operate } from './operator.mjs';
 import { loadRecord, locked, refuse, reopen } from './record.mjs';
+import { copyName, deleteCopy, listCopies } from './store-copy.mjs';
 import { hostedStore } from './store-ops.mjs';
 import { decodeBase64url } from '../webauthn.mjs';
 
@@ -23,6 +24,9 @@ The management service. The record file is the only list of what install made. K
 service:
   install | status | upgrade | remove     (local: no remove)
   move-store [--cancel]     move the state into a new store, with the same host name
+  copies [--delete NAME]    the private copies that upgrade made of the store, or delete one
+  restore --copy NAME --from file|bookmark --confirm-lost-writes COUNT|unknown
+                            go back to a copy, for the older package. Later writes are lost
 operator:
   tenant add      --tenant T
   tenant list
@@ -83,6 +87,9 @@ move-store:
   --region, --storage-region      Bunny: the regions of the new database, as for install
   --resolve-step, --abandon-step  after a lost reply, as for install
 upgrade:
+  --confirm-store-version N       move an older store to schema version N. The older package cannot
+                                  use the store after that. Without it, upgrade only says what it will do
+  --drop-reserved-grants          delete the grants whose words this package reserves
   --rotate-store-credential       Bunny: end every service store token and make a new one. The
                                   service is down until the new code is published
 remove:
@@ -92,7 +99,7 @@ remove:
 
 Exit: 0 done, 2 refused, 3 not confirmed.`;
 
-const service = ['install', 'status', 'upgrade', 'remove', 'move-store'];
+const service = ['install', 'status', 'upgrade', 'remove', 'move-store', 'copies', 'restore'];
 const passkeyVerbs = ['link', 'pending', 'accept', 'refuse', 'revoke', 'enable'];
 const valued = { '--provider': 'provider', '--record': 'record' };
 const cloud = { '--token-file': 'tokenFile', '--account': 'account' };
@@ -103,7 +110,10 @@ const only = {
     '--storage-region': 'storageRegion', '--writes': 'writes', '--resolve-step': 'resolve',
     '--abandon-step': 'abandon' },
   status: { ...cloud, '--audit-count': 'auditCount', '--audit-full': 'auditFull' },
-  upgrade: { ...cloud, '--rotate-store-credential': true },
+  upgrade: { ...cloud, '--rotate-store-credential': true, '--confirm-store-version': 'confirmStoreVersion',
+    '--drop-reserved-grants': true },
+  copies: { ...cloud, '--delete': 'deleteCopy' },
+  restore: { ...cloud, '--copy': 'copy', '--from': 'from', '--confirm-lost-writes': 'confirmLostWrites' },
   'move-store': { ...cloud, '--cancel': true, '--region': 'region', '--storage-region': 'storageRegion',
     '--resolve-step': 'resolve', '--abandon-step': 'abandon', '--actor': 'actor' },
   remove: { ...cloud, '--delete-store': true, '--accept-unproven-delete': 'acceptUnproven',
@@ -141,7 +151,7 @@ Object.assign(only, {
 // Every operator command takes a label for its audit rows.
 for (const [verb, flags] of Object.entries(only)) if (!service.includes(verb)) flags['--actor'] = 'actor';
 const switches = { '--change-host-name-ending-passkeys': 'changeHost', '--ignore-existing-service': 'ignoreExisting',
-  '--rotate-store-credential': 'rotateCredential', '--cancel': 'cancel', '--delete-store': 'deleteStore', '--print-secret': 'showSecret',
+  '--rotate-store-credential': 'rotateCredential', '--drop-reserved-grants': 'dropReservedGrants', '--cancel': 'cancel', '--delete-store': 'deleteStore', '--print-secret': 'showSecret',
   '--tenant-only': 'tenantOnly', '--yes': 'yes', '--delete-site': 'deleteSite' };
 
 // A passkey id is base64url of random bytes, so 1 in 4096 starts with "--" (#4088). It is a value when the
@@ -227,7 +237,7 @@ async function openHosted({ options, recordPath, store, env, extra }) {
 }
 
 // The commands that make more than one step, so a stop can come after some of them.
-const stepVerbs = ['install', 'upgrade', 'move-store'];
+const stepVerbs = ['install', 'upgrade', 'move-store', 'restore'];
 
 // A store error says only "Store unavailable". Put the reason of the provider with it, and say what a stop
 // left behind (#4001). A request that is "unavailable" stored nothing, so that is a known stop.
@@ -307,9 +317,22 @@ async function manageCommand(argv, env, io, { store, openDriver, terminal = Bool
     finally { opened.close?.(); }
   }
 
+  if (verb === 'copies') {
+    return locked(recordPath, async () => {
+      const record = loadRecord(recordPath) ?? refuse('There is no record. Nothing was run.');
+      if (record.provider !== target) refuse('The record belongs to another provider. Nothing was run.');
+      if (options.deleteCopy === undefined) { listCopies(record, out); return 0; }
+      const entry = record.copies?.find(item => copyName(item) === options.deleteCopy) ??
+        refuse('The record names no such copy. "copies" lists them. Nothing was changed.');
+      if (record.restore?.copy === options.deleteCopy) refuse('A restore from this copy is not finished. Nothing was changed.');
+      await deleteCopy(record, recordPath, entry, out);
+      return 0;
+    });
+  }
   if (target === 'local') {
     if (verb === 'install') return installLocal({ options, recordPath, out, actor });
-    if (verb === 'upgrade') return upgradeLocal({ recordPath, out });
+    if (verb === 'upgrade') return upgradeLocal({ options, recordPath, out });
+    if (verb === 'restore') return restoreLocal({ options, recordPath, out });
     if (verb === 'remove') return removeLocal({ options, recordPath, out });
     if (verb === 'move-store') return moveStore(localTarget({ recordPath, out }), { recordPath, options, out, actor });
     refuse(`manage ${verb} is not built for the local target. The record names the store file.`);

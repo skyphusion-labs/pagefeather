@@ -1,14 +1,16 @@
 // The local target (#3867): a SQLite store file with mode 600 on this machine. It never replaces a store.
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
-import { connect } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-// The address that the local service listens on (hosts/local.mjs).
-const LOCAL_ADDRESS = '127.0.0.1';
-import { migrateStore } from '../schema.mjs';
+import { SCHEMA_VERSION, migrateStore } from '../schema.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
-import { dropSnapshot } from './move-store.mjs';
-import { loadRecord, locked, newRecord, refuse, saveRecord, switchText } from './record.mjs';
+import { quoted } from './audit-lines.mjs';
+import { stoppedAt } from './local-port.mjs';
+import { dropSnapshot, OLD_MOVE } from './move-store.mjs';
+import { loadRecord, locked, newRecord, noOpenRestore, OLD_STORE, refuse, restoreLine, saveRecord, switchText } from './record.mjs';
+import { copiesFolder, deleteCopy, recordedCopy } from './store-copy.mjs';
+import { localRestore, restoreFile, restoreStore } from './store-restore.mjs';
+import { upgradeStore, versionOf } from './store-upgrade.mjs';
 import { GENERATION_VAR, STORE_ID_VAR } from '../hosts/store-vars.mjs';
 
 const schema = () => readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
@@ -23,7 +25,11 @@ export async function sqliteAt(path) {
   return { driver: sqlite.sqliteDriver(store.db), close: () => store.close() };
 }
 
-const quoted = value => `'${String(value).replaceAll("'", `'\\''`)}'`;
+async function versionAt(path) {
+  const { driver, close } = await sqliteAt(path);
+  try { return await versionOf(driver); } finally { close(); }
+}
+const portOf = record => Number(new URL(record.origin).port || 80);
 
 export function startCommand(record) {
   if (!existsSync(serve)) return 'To start the service, use a source checkout: this package does not hold it.';
@@ -53,6 +59,18 @@ export async function installLocal({ options, recordPath, out, actor }) {
       if (record.origin !== origin) refuse('A new port is a new origin, and passkeys belong to the origin. Nothing was changed.');
       if (options.store !== undefined && resolve(options.store) !== record.storePath) refuse('The record names another store. Nothing was changed.');
       if (record.store.setUp && !existsSync(record.storePath)) refuse(`The store ${record.storePath} is not there. It is not made again.`);
+    }
+    // A store that this package cannot use stays as it is. Only "off" can go in the record.
+    const old = record.restore ? restoreLine(record)
+      : record.store.setUp && await versionAt(record.storePath) !== SCHEMA_VERSION ? OLD_STORE : null;
+    if (old) {
+      const more = options.acceptHost !== undefined || options.writes !== 'off';
+      if (more) refuse(old);
+      record.writes = false;
+      saveRecord(recordPath, record);
+      out(switchText(record));
+      out(old);
+      return 0;
     }
     if (!existsSync(record.storePath)) {
       mkdirSync(dirname(record.storePath), { recursive: true, mode: 0o700 });
@@ -91,16 +109,6 @@ export async function installLocal({ options, recordPath, out, actor }) {
     return 0;
   });
 }
-
-// True when a program takes a connection on the port. A result that is neither is refused.
-const answers = port => new Promise((resolve, reject) => {
-  const socket = connect({ host: LOCAL_ADDRESS, port });
-  const done = (act, value) => { socket.destroy(); act(value); };
-  socket.setTimeout(3000, () => done(reject, new Error('timeout')));
-  socket.on('connect', () => done(resolve, true));
-  socket.on('error', error => done(error.code === 'ECONNREFUSED' ? resolve : reject,
-    error.code === 'ECONNREFUSED' ? false : error));
-});
 
 // The store id in the file, read while no other program has a transaction on it.
 async function storeIn(path) {
@@ -190,21 +198,22 @@ export async function removeLocal({ options, recordPath, out, unlink = unlinkSyn
     if (!options.deleteStore) {
       for (const other of otherStores(record)) out(`kept: the store database ${other.path}`);
       out(`kept: the store database ${path}`);
+      for (const { path: copy } of record.copies ?? []) out(`kept: the store copy ${copy}`);
       out('Nothing was deleted, and the record is kept. To delete the store and the record, add --delete-store.');
       return 0;
     }
-    const port = Number(new URL(record.origin).port || 80);
-    let open;
-    try { open = await answers(port); }
-    catch { refuse(`It was not read if a program answers on ${LOCAL_ADDRESS}:${port}. Nothing was deleted.`); }
-    if (open) refuse(`A program answers on ${LOCAL_ADDRESS}:${port}. Stop the local service first. Nothing was deleted.`);
+    await stoppedAt(portOf(record), 'Nothing was deleted.');
     await removeOthers(record, recordPath, out, unlink);
+    for (const entry of record.copies ?? []) await deleteCopy(record, recordPath, entry, out, unlink);
     // The main file first. If its delete fails, the store keeps its side files and its data. While
     // the record is here, "install" makes no new database beside what is left.
+    // A restore that did not end leaves the store with no writer row, and maybe its new file.
+    if (ownFile(restoreFile(path))) unlink(restoreFile(path));
     const files = [path, `${path}-wal`, `${path}-shm`];
     const main = files.map(file => ownFile(file))[0];
     if (main) {
-      if (await storeIn(path) !== record.storeId) refuse(`The file ${path} is not the store of this record. Nothing was deleted.`);
+      const found = await storeIn(path);
+      if (found !== record.storeId && !(record.restore && found === null)) refuse(`The file ${path} is not the store of this record. Nothing was deleted.`);
       // The open of the store can end a side file. The mark holds which files were shown to be the
       // store with this id, so that a later run can end a delete that stopped here.
       record.store.deleting = { storeId: record.storeId, files: files.map(fileId) };
@@ -256,19 +265,28 @@ export function localTarget({ recordPath, out }) {
     load() {
       const record = loadRecord(recordPath) ?? refuse('There is no record. Run "install".');
       if (record.provider !== 'local') refuse('The record belongs to another provider. Nothing was run.');
+      noOpenRestore(record);
       return record;
     },
     async check(record) {
       there(record);
       const { driver, close } = await sqliteAt(record.storePath);
       try {
+        if (await versionOf(driver) !== SCHEMA_VERSION) refuse(OLD_STORE);
         const writer = await managementStore(driver, record).writers.get();
         if (writer?.store_id !== record.storeId || writer.generation !== record.generation || writer.phase !== 'active') {
           refuse('This install is not the active writer of the store. Nothing was changed.');
         }
       } finally { close(); }
     },
-    again: async record => there(record),
+    // Both stores of an open move must have the schema of this package (#4696). A new file can be empty.
+    async again(record) {
+      there(record);
+      const { old, new: next } = paths(record);
+      const made = next && existsSync(next) ? await versionAt(next) : 0;
+      // A lost old file is named by the step that needs it. It is not made here.
+      if (existsSync(old) && await versionAt(old) !== SCHEMA_VERSION || ![0, SCHEMA_VERSION].includes(made)) refuse(OLD_MOVE);
+    },
     async create(record) {
       const { move } = record;
       if (!move.path) {
@@ -311,17 +329,41 @@ export function localTarget({ recordPath, out }) {
   };
 }
 
-// The migration step of a local store. The operator stops the service first and makes the backup.
-export async function upgradeLocal({ recordPath, out }) {
+// The move of a local store to the schema of this package. The operator stops the service first.
+export async function upgradeLocal({ options = {}, recordPath, out }) {
   return locked(recordPath, async () => {
     const record = loadRecord(recordPath);
     if (record?.provider !== 'local' || !existsSync(record.storePath)) refuse('There is no local install. Run "install".');
     if (record.move) refuse('A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
+    noOpenRestore(record);
     const { driver, close } = await sqliteAt(realpathSync(record.storePath));
     try {
-      const { from, to } = await migrateStore(driver, schema());
+      const { from, to } = await upgradeStore(driver, { owner: { record, save: () => saveRecord(recordPath, record) }, provider: 'local',
+        options, folder: copiesFolder(recordPath), out, stopped: () => stoppedAt(portOf(record)),
+        copy: version => recordedCopy(driver, { record, recordPath, from: version, out }) });
       out(from === to ? `the store already has schema version ${to}` : `the store moved from schema version ${from} to ${to}`);
     } finally { close(); }
     return 0;
+  });
+}
+
+// Back to a private copy, for the older package. The operator stops the service first.
+export async function restoreLocal({ options, recordPath, out }) {
+  return locked(recordPath, async () => {
+    const record = loadRecord(recordPath);
+    if (record?.provider !== 'local') refuse('There is no local install. Nothing was changed.');
+    if (record.move) refuse('A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
+    const path = record.storePath;
+    const code = await restoreStore({ record, save: () => saveRecord(recordPath, record), options, provider: 'local', out, host: {
+      async stopped() {
+        await stoppedAt(portOf(record));
+        for (const file of [path, `${path}-wal`, `${path}-shm`, restoreFile(path)]) ownFile(file, why => refuse(`${file} ${why}. Nothing was changed.`));
+      },
+      live: async () => existsSync(path) ? sqliteAt(path) : null,
+      ...localRestore(path),
+    } });
+    out('After that work, start the service of the older package with this command. The path of serve.mjs in it must be the one of the older package. The old start command is refused.');
+    out(startCommand(record));
+    return code;
   });
 }

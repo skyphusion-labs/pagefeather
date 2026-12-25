@@ -30,12 +30,12 @@ async function openFolder(folder) {
   }
 }
 
-async function columnsOf(driver, table) {
+export async function columnsOf(driver, table) {
   return (await driver.read({ sql: `PRAGMA table_info(${id(table)})`, params: [] })).rows.map(row => row.name);
 }
 
 // Each row of a table, in the order of the source, one page at a time.
-async function* pages(driver, table, columns) {
+export async function* pages(driver, table, columns) {
   for (let last = null; ;) {
     const { rows } = await driver.read({ sql: `SELECT rowid AS "copy rowid", ${columns.map(id).join(', ')} FROM ${id(table)}
       WHERE ? IS NULL OR rowid > ? ORDER BY rowid LIMIT ${PAGE}`, params: [last, last] });
@@ -213,7 +213,7 @@ export async function openCopy(entry) {
     if (await storedVersion(driver) !== entry.from || store !== entry.storeId) {
       refuse(`The copy ${entry.path} has another store id or version than the record names. Nothing was changed.`);
     }
-    return { driver, close };
+    return { driver, path, close };
   } catch (error) {
     close();
     throw error;

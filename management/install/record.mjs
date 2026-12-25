@@ -88,6 +88,14 @@ function deadLock(lock) {
   return true;
 }
 
+// A restore that stopped left a store that the service refuses. Only the same command goes on with it.
+export const restoreLine = ({ restore }) => 'A restore is not finished. Run "restore ' +
+  `--copy ${restore.copy} --from ${restore.from} --confirm-lost-writes ${restore.count}" again.`;
+export function noOpenRestore(record) {
+  if (record?.restore) refuse(`${restoreLine(record)} Nothing was changed.`);
+}
+export const OLD_STORE = 'The store has an older schema. Run "upgrade". Nothing was changed.';
+
 // A command that was ended at once leaves its lock. Remove it only when its process is gone: a lock of a live
 // process, and a lock that names no process, stay. Another run can do the same at the same time, so the lock
 // is taken under a name of its own and read again. One case stays open: a third command takes the lock while

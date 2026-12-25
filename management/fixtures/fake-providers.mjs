@@ -104,7 +104,7 @@ export function fakeCloud({ app = false } = {}) {
   const state = {
     // now and expiry: a token with expires_at is refused from that time and the grace of the provider.
     now: () => Date.now(), expiry: new Map(),
-    databases: new Map(), scripts: new Map(), domains: new Map(), pullzones: new Map(),
+    bookmarks: new Map(), databases: new Map(), scripts: new Map(), domains: new Map(), pullzones: new Map(),
     calls: [], generated: [], emptyLists: new Set(), tamper: null, afterRevoke: null, revokeStatus: 200, serviceDown: false, lose: new Set(), refuseWrite: new Set(),
   };
   let next = 100;
@@ -127,6 +127,20 @@ export function fakeCloud({ app = false } = {}) {
         if (state.storeRefusal) return reply(state.storeRefusal.status, state.storeRefusal.body);
         try { return reply(200, { success: true, result: d1Query(state.databases.get(key).db, json) }); }
         catch (error) { return reply(400, { success: false, errors: [{ message: error.message }] }); }
+      }
+      // Time Travel: a bookmark names the whole database of that moment.
+      if (path.includes('/time_travel/')) {
+        if (state.noTimeTravel) return reply(400, { success: false, errors: [{ message: 'no time travel' }] });
+        const item = state.databases.get(key);
+        if (method === 'GET' && path.endsWith('/time_travel/bookmark')) {
+          const made = 'bookmark-' + id();
+          state.bookmarks.set(made, item.db.serialize());
+          return reply(200, { success: true, result: { bookmark: made } });
+        }
+        const wanted = state.bookmarks.get(new URL('http://x' + path).searchParams.get('bookmark'));
+        if (method !== 'POST' || !wanted) return reply(400);
+        item.db.deserialize(wanted);
+        return reply(200, { success: true, result: { bookmark: 'bookmark-' + id() } });
       }
       if (method === 'DELETE') { state.databases.delete(key); return reply(200, {}); }
       return reply(200, { result: { uuid: key, name: state.databases.get(key).name } });
@@ -450,7 +464,7 @@ export function fakeCloud({ app = false } = {}) {
     cloudflare: { open: binding => gated(ungatedD1Driver(binding), writes.cloudflare), writes: writes.cloudflare },
     bunny: { open: config => gated(ungatedBunnyDriver(config), writes.bunny), writes: writes.bunny },
   });
-  const storeWith = writes => hostedStore({ fetchImpl, sleep: async () => {}, drivers: drivers(writes) });
+  const storeWith = (writes, through = fetchImpl) => hostedStore({ fetchImpl: through, sleep: async () => {}, drivers: drivers(writes) });
   return { state, fetchImpl, store: storeWith({ cloudflare: true, bunny: true }), storeWith };
 }
 

@@ -6,11 +6,12 @@
 import { readFileSync } from 'node:fs';
 import { BUNNY_WRITES_ENABLED, bunnyDriver } from '../bunny-driver.mjs';
 import { D1_WRITES_ENABLED, d1Driver } from '../d1-driver.mjs';
-import { SCHEMA_VERSION, migrateStore, storedVersion, verifySchema } from '../schema.mjs';
+import { SCHEMA_VERSION, migrateStore, storeHead, storedVersion, verifySchema } from '../schema.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
 import { apiClient, required } from './api.mjs';
 import { refusalOf } from './provider-reason.mjs';
 import { refuse } from './record.mjs';
+import { writerIn } from './store-copy.mjs';
 
 // A database token of an operator run ends by itself after this time.
 export const OPERATOR_TOKEN_MS = 15 * 60000;
@@ -88,7 +89,8 @@ export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep, 
       "AND name IN ('schema_version', 'tenants', 'tokens')", params: [] });
     if (!rows[0].n) return { version: 0, writer: null, passkeys: 0 };
     const version = await storedVersion(driver);
-    if (version !== SCHEMA_VERSION) return { version, writer: null, passkeys: 0 };
+    // Versions 2 and 3 have a writer too, so a store of another install is seen before it is moved.
+    if (version !== SCHEMA_VERSION) return { version, writer: [2, 3].includes(version) ? writerIn(await storeHead(driver)) : null, passkeys: 0 };
     await verifySchema(driver);
     const writer = (await driver.read({ sql: 'SELECT store_id, generation FROM writer_authority WHERE singleton = 1',
       params: [] })).rows[0];

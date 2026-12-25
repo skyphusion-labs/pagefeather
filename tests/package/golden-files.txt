@@ -95,6 +95,7 @@ management/install/bunny.mjs
 management/install/cloudflare.mjs
 management/install/command.mjs
 management/install/engine.mjs
+management/install/local-port.mjs
 management/install/local.mjs
 management/install/move-store.mjs
 management/install/operator.mjs
@@ -105,7 +106,10 @@ management/install/record.mjs
 management/install/site-add-account.mjs
 management/install/site-add-child.mjs
 management/install/site-add-ops.mjs
+management/install/store-copy.mjs
 management/install/store-ops.mjs
+management/install/store-restore.mjs
+management/install/store-upgrade.mjs
 management/node-runner.mjs
 management/operations.mjs
 management/page-paths.mjs

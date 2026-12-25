@@ -11,6 +11,8 @@ import { readSnapshot, stageSnapshot, stagedGeneration, validateSnapshot } from 
 import { managementStore, newClaimId } from '../store.mjs';
 import { locked, refuse, saveRecord } from './record.mjs';
 
+export const OLD_MOVE = 'This move was started by an older package. Finish or cancel it with that package. Nothing was changed.';
+
 export const snapshotPath = recordPath => `${recordPath}.move-snapshot`;
 export function snapshotLeft(recordPath) {
   try { lstatSync(snapshotPath(recordPath)); return true; }

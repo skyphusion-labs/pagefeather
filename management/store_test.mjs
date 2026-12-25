@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SCHEMA_DIGEST, SCHEMA_VERSION, migrateStore, reservedGrants, schemaDigest, schemaStatements, storeHead, verifySchema } from './schema.mjs';
 import { sqliteDriver } from './sqlite.mjs';
@@ -340,25 +341,49 @@ test('migration refuses a store that it does not know', async () => {
   assert.throws(() => schemaStatements('CREATE TABLE x (y)'), /Invalid schema file/);
 });
 
-test('the operator command migrates one existing store', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'pf-migrate-'));
-  const path = join(dir, 'auth.db');
-  const run = target => spawnSync('node', [fileURLToPath(new URL('./migrate.mjs', import.meta.url)), target], { encoding: 'utf8' });
+test('the operator command migrates one existing store, and stops before each step that it cannot prove', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'pf-migrate-'))), path = join(dir, 'auth.db'), folder = join(dir, 'copies');
+  const run = (target, ...args) => new Promise(done => {
+    const child = spawn('node', [fileURLToPath(new URL('./migrate.mjs', import.meta.url)), target, ...args]), text = { stdout: '', stderr: '' };
+    for (const name of ['stdout', 'stderr']) child[name].on('data', part => { text[name] += part; });
+    child.on('close', status => done({ status, ...text }));
+  });
+  const make = (file, text) => { const db = new DatabaseSync(file); db.exec(text); db.close(); };
+  const server = createServer(socket => socket.end());
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  const port = String(server.address().port), confirm = ['--confirm-store-version', '4'];
+  const stops = async (pattern, ...args) => {
+    const before = readFileSync(path), done = await run(path, ...args);
+    assert.equal(done.status, 2, done.stderr);
+    assert.match(done.stderr, pattern);
+    assert.ok(readFileSync(path).equals(before) && !existsSync(folder), 'something was changed');
+    return done;
+  };
   try {
-    assert.notEqual(run(path).status, 0);
-    const db = new DatabaseSync(path);
-    db.exec(version1);
-    db.close();
-    assert.match(run(path).stdout, /from version 1 to 4/);
-    assert.match(run(path).stdout, /already has version 4/);
+    assert.notEqual((await run(path)).status, 0);
+    make(path, version1);
+    assert.match((await stops(/--confirm-store-version 4/)).stdout, /cannot be undone by an older package/);
+    await stops(/must be 4/, '--confirm-store-version', '5');
+    await stops(/needs --port/, ...confirm);
+    await stops(/Stop the local service first/, ...confirm, '--port', port);
+    await new Promise(done => server.close(done));
+    make(path, "INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t', 'p'); DROP TRIGGER grants_action_insert; " +
+      "INSERT INTO grants VALUES ('t', 'p', NULL, 'sites.update');" + /CREATE TRIGGER IF NOT EXISTS grants_action_insert[^]*?END;/.exec(version1)[0]);
+    await stops(/--drop-reserved-grants/, ...confirm, '--port', port);
+    const done = await run(path, ...confirm, '--port', port, '--drop-reserved-grants');
+    assert.match(done.stdout, /from version 1 to 4/, done.stderr);
+    assert.match(done.stdout, /deleted grant: p sites\.update on the tenant t/);
+    assert.equal(readdirSync(folder).length, 1);
+    assert.match((await run(path)).stdout, /already has version 4/);
     const other = join(dir, 'other.db');
-    const db2 = new DatabaseSync(other);
-    db2.exec(version1 + 'CREATE TABLE extra (x);');
-    db2.close();
-    const refused = run(other);
+    make(other, version1 + 'CREATE TABLE extra (x);');
+    const refused = await run(other, ...confirm, '--port', port);
     assert.notEqual(refused.status, 0);
-    assert.match(refused.stderr, /The store was not changed/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+    assert.match(refused.stderr, /not changed|Nothing was changed/);
+    const db = new DatabaseSync(other);
+    assert.equal(db.prepare('SELECT version FROM schema_version').get().version, 1);
+    db.close();
+  } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
 // The product modules of this directory. The rest are tests and test tools. No
@@ -410,7 +435,8 @@ test('only the store contract and the schema module write to a store', () => {
   // state-snapshot.mjs fills an empty store with a copy. Its writes need a store
   // that is empty, or the paused writer row that the first of them made.
   // install/store-copy.mjs fills the new private file of a copy.
-  assert.deepEqual(having(writesRows), ['install/store-copy.mjs', 'schema.mjs', 'state-snapshot.mjs', 'store-driver.mjs', 'store.mjs']);
+  // install/store-restore.mjs puts such a copy back. Its first write takes the writer row away.
+  assert.deepEqual(having(writesRows), ['install/store-copy.mjs', 'install/store-restore.mjs', 'schema.mjs', 'state-snapshot.mjs', 'store-driver.mjs', 'store.mjs']);
   const { text } = product.find(({ name }) => name === 'store-driver.mjs');
   assert.doesNotMatch(withoutGate(text), writesRows);
   assert.match(withoutGate(text + '\ndriver.atomic(statements);'), writesRows, 'control: a second write in that file');
