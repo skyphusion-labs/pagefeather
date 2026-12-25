@@ -50,7 +50,7 @@ export async function installLocal({ options, recordPath, out, actor }) {
     await sqlite();
     let record = loadRecord(recordPath);
     if (record && record.provider !== 'local') refuse('The record belongs to another provider. Nothing was run.');
-    if (record?.move) refuse('A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
+    if (record?.move) refuse(record.restore ? OLD_MOVE : 'A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
     const port = Number(options.port ?? (record ? new URL(record.origin).port || 80 : 8080));
     if (!Number.isInteger(port) || port < 1 || port > 65535) refuse('--port must be a port number.');
     const origin = new URL(`http://localhost:${port}`).origin;
@@ -360,8 +360,8 @@ export async function upgradeLocal({ options = {}, recordPath, out }) {
   return locked(recordPath, async () => {
     const record = loadRecord(recordPath);
     if (record?.provider !== 'local' || !existsSync(record.storePath)) refuse('There is no local install. Run "install".');
-    if (record.move) refuse('A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
     noOpenRestore(record, recordPath);
+    if (record.move) refuse('A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
     ownStores([record.storePath]);
     await notHalf(record);
     const { driver, close } = await sqliteAt(record.storePath);
@@ -381,7 +381,7 @@ export async function restoreLocal({ options, recordPath, out }) {
   return locked(recordPath, async () => {
     const record = loadRecord(recordPath);
     if (record?.provider !== 'local') refuse('There is no local install. Nothing was changed.');
-    if (record.move) refuse('A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
+    if (record.move) refuse(record.restore ? OLD_MOVE : 'A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
     const path = record.storePath;
     const code = await restoreStore({ record, path: recordPath, save: () => saveRecord(recordPath, record), options, out, host: {
       async stopped() {
@@ -391,6 +391,7 @@ export async function restoreLocal({ options, recordPath, out }) {
       live: async () => existsSync(path) ? sqliteAt(path) : null,
       ...localRestore(path),
     } });
+    out('The older package does not know the private copies: its "remove --delete-store" deletes the record and leaves the copies. Before you run that, delete each copy with "copies --delete" of this package.');
     out('After that work, start the service of the older package with this command. Put the path of that package in it. The old start command is refused.');
     out(startCommand(record, OLDER_SERVE));
     return code;

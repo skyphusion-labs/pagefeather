@@ -346,7 +346,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       // Off always works. An incomplete install whose service is off goes on as a normal install.
       if (options.writes === 'off' && record?.steps.script?.state === 'created' &&
         (record.release || await provider.liveWrites(record))) return marked(record, () => turnOff(record, bundle, options));
-      if (record?.move && options.writes !== 'off') refuse(UNFINISHED);
+      if (record?.move && options.writes !== 'off') refuse(record.restore ? OLD_MOVE : UNFINISHED);
       // With hosted writes off, install stops here. The record has no part in this: it can be changed.
       store.ready(provider.name);
       if (options.origin !== undefined && !parseOrigin(options.origin)) refuse('--origin must be an https origin, for example https://confirm.example.com.');
@@ -511,7 +511,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   async function restore(options) {
     return locked(recordPath, async () => {
       const record = open() ?? refuse('There is no record. Nothing was run.');
-      if (record.move) refuse(UNFINISHED);
+      if (record.move) refuse(record.restore ? OLD_MOVE : UNFINISHED);
       store.ready(provider.name);
       if (unknownSteps(record).length) refuse(unknownSteps(record).map(unknownLine).join('\n'));
       if (record.steps.database?.state !== 'created' || record.steps.script?.state !== 'created' || !record.origin) {

@@ -826,12 +826,26 @@ for (const host of HOSTS) {
       const tail = ` --provider ${host} --record '${at.path}'${host === 'cloudflare' ? ' --account "$CLOUDFLARE_ACCOUNT_ID"' : ''}`;
       const wanted = LIST.map((name, i) => `${name}: pagefeather manage ${COMMANDS[i]}${tail}`);
       assert.deepEqual(items(done.text, 'restored: '), [...wanted, `operation.expire t/s ${OP}`], done.text);
-      assert.doesNotMatch(done.text, /No lost write/);
+      assert.doesNotMatch(done.text, NONE);
       const copies = await at.run('copies');
       assert.deepEqual(items(copies.text), [...wanted, `operation.expire t/s ${OP}`], copies.text);
     }, { seed: RIGHTS + `INSERT INTO operations (id, tenant, principal, site, key, digest, state, created, updated, request, required_action, requester_token)
       VALUES ('${OP}', 't', 'p', 's', 'k', 'd', 'queued', 1, 1, '{}', 'sites.write', '${TOKEN}');` }));
 }
+
+test('restore: a passkey that waited in the copy waits again after a refuse, and the text names "passkey refuse"', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  const refuse = () => at.run('passkey refuse', ...S, '--id', OP);
+  assert.equal((await refuse()).code, 0);
+  const done = await back(at, 'file', 1);
+  assert.equal(done.code, 0, done.text);
+  assert.match(done.text, /A passkey that waited then can be accepted again, also if it was refused after the copy\./);
+  assert.match(done.text, /Passkeys that waited then wait again: "passkey pending" shows them, and "passkey refuse" ends one\./);
+  assert.match(done.text, NONE);
+  assert.match(done.text, /its "remove --delete-store" deletes the record and leaves the copies\. Before you run that, delete each copy with "copies --delete"/);
+  assert.equal(await at.live(db => db.prepare('SELECT state FROM pending_registrations').get().state), 'pending');
+}, { seed: `INSERT INTO registration_links VALUES ('${'e'.repeat(64)}', 't', 's', 'p', 1, 9999999999999, NULL);
+  INSERT INTO pending_registrations VALUES ('${OP}', '${'e'.repeat(64)}', 't', 's', 'p', 'Y3JlZA', 'k', '123456', 0, 0, 0, 1, 9999999999999, 'pending');` }));
 
 test('restore: a site add that was sent as an operation is in the list', () => fixture('local', 3, async at => {
   await upgraded(at);
@@ -842,7 +856,7 @@ test('restore: a site add that was sent as an operation is in the list', () => f
   assert.deepEqual(items((await back(at, 'file')).text), [`site.add t/s9 ${claimId}`]);
 }, { seed: "INSERT INTO grants VALUES ('t', 'p', NULL, 'sites.add');" }));
 
-const NONE = /No lost write gives a right back/, revokeLine = at => `token ${TOKEN} of p in tenant t: pagefeather manage revoke --tenant 't' --token-id '${TOKEN}' --provider local --record '${at.path}'`;
+const NONE = /The compare of the tokens, grants, passkeys, enrollments and policies found no right that comes back\./, revokeLine = at => `token ${TOKEN} of p in tenant t: pagefeather manage revoke --tenant 't' --token-id '${TOKEN}' --provider local --record '${at.path}'`;
 const revoke = at => all(at, [['revoke', '--tenant', 't', '--token-id', TOKEN]]);
 
 test('restore: the text that no right comes back is only for a list that was compared and is empty', () => fixture('local', 3, async at => {
@@ -1700,6 +1714,41 @@ for (const host of HOSTS) {
     assert.equal(at.read().generation, 2);
     await at.live(db => serviceStore({ storeId: at.read().storeId, generation: '2' })(sqliteDriver(db)).ready());
   }));
+  test(`${host}: a move that an older package started while a restore was open is named as that by each command`, () => fixture(host, 3, async at => {
+    await upgraded(at);
+    const { restored } = (assert.equal((await back(at, 'file', 0)).code, 0), at.read());
+    at.edit(record => { record.restore = { ...restored, phase: 'sent' }; record.move = { state: 'started', destination: { storeId: 'x', generation: 1 } }; });
+    for (const [verb, ...args] of [['install'], ['upgrade'], ['move-store'], ['move-store', '--cancel'], ['restore', ...nameOf(at), '--from', 'file']]) {
+      const done = await unchanged(at, () => at.run(verb, ...args));
+      assert.deepEqual([done.code, done.text], [2, 'This move was started by an older package. Finish or cancel it with that package. Nothing was changed.'], verb);
+    }
+  }));
+
+  test(`${host}: a restore of the store before a finished move of an older package leaves the record`, () => fixture(host, 3, async at => {
+    await upgraded(at);
+    assert.equal((await back(at, 'file', 0)).code, 0);
+    at.edit(record => { record.restore = { ...record.restored, phase: 'sent' }; record.storeId = 'the-new-store'; });
+    const store = at.bytes(), done = await back(at, 'file', 0);
+    assert.equal(done.code, 2, done.text);
+    assert.match(done.text, /A store move ended after this restore began.*The store was not changed\./);
+    sameBytes(at.bytes(), store);
+    assert.equal(at.read().restore, undefined);
+  }));
+
+  test(`${host}: the advice for a store of another version is a whole command, and an open restore goes first`, () => fixture(host, 3, async at => {
+    const account = host === 'cloudflare' ? ' --account "$CLOUDFLARE_ACCOUNT_ID"' : '';
+    const old = await at.run('list', ...S);
+    assert.equal(old.code, 2, old.text);
+    assert.ok(old.text.endsWith(`Run this command: pagefeather manage upgrade --provider ${host} --record '${at.path}'${account}`), old.text);
+    await upgraded(at);
+    assert.equal((await back(at, 'file', 0)).code, 0);
+    at.edit(record => { record.restore = { ...record.restored, phase: 'sent' }; });
+    const open = await at.run('list', ...S);
+    assert.equal(open.code, 2, open.text);
+    assert.match(open.text, /A restore is not finished\. Run this command again: pagefeather manage restore --copy /);
+    assert.doesNotMatch(open.text, /manage upgrade/);
+  }));
+
   test(`restore: an open store move is refused, ${host}`, () => fixture(host, 3, async at => {
     await upgraded(at);
     at.edit(record => { record.move = { state: 'started', destination: { storeId: 'x', generation: 1 }, schema: 4 }; });

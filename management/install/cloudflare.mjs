@@ -110,8 +110,9 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
     names: record => ({ database: record.name, script: record.name,
       domain: record.origin ? new URL(record.origin).hostname : null }),
     defaultOrigin: async record => `https://${record.name}.${await subdomain()}.workers.dev`,
-    // D1 Time Travel (#4692). Not checked live: the calls are as the API documents give them. The bookmark goes
-    // in the query, and a restore puts the database back in place.
+    // D1 Time Travel (#4692). The bookmark goes in the query, and a restore puts the database back in place.
+    // Both calls ran live on 2026-12-25 UTC, on Workers Free. Not checked live: a bookmark older than 21
+    // minutes, and a restore call that lands late.
     // https://developers.cloudflare.com/api/resources/d1/subresources/database/subresources/time_travel/
     bookmark: async record => required((await call('GET',
       `${root}/d1/database/${id(record.steps.database.id)}/time_travel/bookmark`)).result?.bookmark),

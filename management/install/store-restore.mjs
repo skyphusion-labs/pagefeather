@@ -93,10 +93,10 @@ export function sayAgain(list, out) {
 
 function sayWork({ count, again }, { record, path, from, out }) {
   out('Do this work NOW, before the service starts or is deployed. A token that was revoked after the copy can read from the moment that the service answers, also with writes off.');
-  out('Queued work, approvals and policies are as they were in the copy. Look at each of them before you turn writes on.');
+  out('Queued work, approvals and policies are as they were in the copy. Look at each of them before you turn writes on. Passkeys that waited then wait again: "passkey pending" shows them, and "passkey refuse" ends one.');
   out(`Run each command with the older package, for store version ${from}. It works with writes off.`);
   if (count === 'unknown') out('The lost writes are not known. Look at each token, grant, passkey, policy and enrollment with "list", and remove what must not come back.');
-  else if (!record.openRights?.length) out('No lost write gives a right back.');
+  else if (!record.openRights?.length) out('The compare of the tokens, grants, passkeys, enrollments and policies found no right that comes back.');
   sayOpenRights({ record, path, older: true, out });
   sayAgain(again, out);
 }
@@ -314,6 +314,12 @@ export async function restoreStore({ record, path, save, options, out, host }) {
   const toFile = open?.copy === name && open.from === 'bookmark' && from === 'file';
   if (open && !toFile && (open.copy !== name || open.from !== from)) refuse(`${NOTHING} ${restoreLine(record, path)}`);
   const entry = record.copies?.find(item => copyName(item) === name) ?? refuse(`The record names no such copy. "copies" lists them. ${NOTHING}`);
+  // An older package does not see an open restore, so it can finish a move. This restore can then never go on.
+  if (open && entry.storeId !== record.storeId) {
+    delete record.restore;
+    save();
+    refuse('A store move ended after this restore began, so the copy is of the store before that move. The restore is no longer in the record. The store was not changed.');
+  }
   if (entry.storeId !== record.storeId) refuse(`The copy is of another store than the record names now. ${NOTHING}`);
   if (from === 'bookmark' && (!host.bookmarks || !entry.bookmark?.id)) refuse(`This copy has no D1 bookmark. Use --from file. ${NOTHING}`);
   if (!open && from === 'bookmark' && !(Date.now() - Date.parse(entry.bookmark.at) < BOOKMARK_DAYS * 86_400_000)) {
@@ -343,7 +349,7 @@ export async function restoreStore({ record, path, save, options, out, host }) {
       head = lost?.head ?? null;
     }
     out(`The store will go back to the copy ${name}, of store version ${entry.from}. Each write after the copy is lost, and this cannot be undone.`);
-    out('Queued work, approvals, policies, tokens and grants come back as they were in the copy.');
+    out('Queued work, approvals, policies, tokens, grants and passkeys that wait come back as they were in the copy. A passkey that waited then can be accepted again, also if it was refused after the copy.');
     sayLost(restore, out);
     if (confirmLostWrites !== String(restore.count)) {
       refuse(`${confirmLostWrites === undefined ? '' : '--confirm-lost-writes does not match. '}${NOTHING} To go back, run the command again with --confirm-lost-writes ${restore.count}.`);
