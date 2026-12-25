@@ -206,8 +206,8 @@ link until you run `install --accept-host-name HOST`. A new host name ends every
 `install --provider local` makes a SQLite store file with mode 600 beside the record, applies
 the schema, and prints the command that starts the service on the loopback address. It never
 replaces a store. `--port` and `--store` set the port and the file. A new port is a new origin,
-and it is refused. To move a store to a new schema, stop the service, make a backup, and run
-`upgrade --provider local`.
+and it is refused. To move a store to a new schema, stop the service and run
+`upgrade --provider local`. See [the next part](#move-to-a-new-store-version).
 
 `remove --provider local` keeps the store file and the record, and prints the path of the store.
 With `--delete-store` it deletes the store file, then its `-wal` and `-shm` files and then the
@@ -220,6 +220,63 @@ It refuses while the local service runs. It checks two things: a program that an
 port of the record, and a transaction on the store file. It does not see a service that was
 started on another port, or another program that has the file open and does nothing with it.
 Stop each of those yourself first.
+
+## Move to a new store version
+
+A new package can need a store of a new version. `install` and `move-store` refuse an older store
+and change nothing. `upgrade` moves it, and an older package cannot use the store after that.
+
+Before you start: finish or cancel each `move-store` with the older package. A move that an older
+package started is refused here: "This move was started by an older package. Finish or cancel it
+with that package. Nothing was changed." On local, stop the service. A version 1 store on
+Cloudflare or Bunny also needs `install --writes off` first, because it has no audit trail that
+shows a late write.
+
+1. Run `upgrade`. It prints what will change and the grants to check, and it changes nothing.
+2. Run `upgrade --confirm-store-version 4`. The command makes a private copy, compares it with the
+   store, and moves the store in one batch. On Cloudflare it also saves a D1 bookmark. If a write
+   came after the copy, the move is refused and nothing is changed. Run it again.
+3. The command reads the store again and then deploys. A hosted service answers 503 until the new
+   code runs. On local, start the service again.
+
+If the store has grants of [reserved words](../docs/engineering/management-authorization.md#grants),
+the move stops and prints them. `--drop-reserved-grants` deletes all of them in the move. The
+record keeps the list in `droppedGrants`. A word of another form is only counted.
+
+### The private copy
+
+The copy is one SQLite file with mode 600 in the folder `copies` (mode 700) beside the record. It
+holds token digests, grants, passkeys and the audit trail, so keep it as private as the record.
+The record holds its path and SHA-256. `copies` lists the copies, and `copies --delete NAME`
+deletes one. Delete it when the new version works. `remove` names each copy that it keeps, and
+`remove --delete-store` deletes them.
+
+### Go back to a copy
+
+`restore` puts a copy back, for the older package. **Each write after the copy is lost, and this
+cannot be undone.** Tokens and grants that you removed after the copy come back.
+
+1. Cloudflare and Bunny: run `install --writes off`. Local: stop the service.
+2. Run `restore --copy NAME --from file`. It prints the lost writes and changes nothing. On
+   Cloudflare, `--from bookmark` uses D1 Time Travel. It is refused after 7 days, the
+   [shorter limit of Cloudflare](https://developers.cloudflare.com/d1/reference/time-travel/).
+   The file has the same state and no limit.
+3. Run it again with `--confirm-lost-writes N`, where N is the printed count. The word is `unknown`
+   when the store cannot show which writes are lost. That is always so for a version 1 copy.
+4. Do the work that it prints, before the service answers. Use the older package. **A token that
+   was revoked after the copy can read from the moment that the service answers, also with writes
+   off.** The record keeps the list in `restored`.
+5. Cloudflare and Bunny: run `upgrade` with the older package, and later `install --writes on`.
+   Local: use the printed start command, with the path of the older package. The old start command
+   is refused, because the writer generation is a new one.
+
+A site that was added after the copy stays at your provider and has no row in the store.
+
+A restore that stops leaves a store that the service refuses. Run the same command again. Until it
+ends, `install`, `upgrade` and `move-store` are refused. If Cloudflare does not take the bookmark,
+run the command with `--from file` and the same copy. After that, it cannot go back to the bookmark.
+
+`restore` was tested with simulated providers and local files only.
 
 ## Move the store
 

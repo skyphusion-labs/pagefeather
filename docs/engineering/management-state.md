@@ -273,10 +273,28 @@ site becomes `active`. The new columns stay empty, because the store does not gu
 
 To move a store of an older version:
 
-1. Stop the service.
-2. Make a backup of the database file.
-3. Run `node management/migrate.mjs /absolute/path/auth.db`.
-4. Start the service.
+- With an install record, use
+  [`pagefeather manage upgrade`](../../management/install.md#move-to-a-new-store-version).
+- For a store file with no record:
+  1. Stop the service.
+  2. Run `node management/migrate.mjs /absolute/path/auth.db`. It prints what will change.
+  3. Run it again with `--confirm-store-version 4`. A version 1 store also needs `--port` with the
+     port of the service, to see that it is stopped. `--drop-reserved-grants` deletes the grants of
+     reserved words.
+  4. Start the service.
+
+`migrate.mjs` makes a private copy in the folder `copies` beside the store and prints its path and
+SHA-256. No record names this copy, so `restore` does not take it. To go back, stop the service,
+put the file in the place of the store by hand, and delete the `-wal` and `-shm` files.
+
+`migrateStore` takes no store above version 0 without a checked copy. The batch of the move first
+compares the head of the audit trail and the writer row with those of the copy, so a write after the
+copy cancels the move. A version 1 store has no audit trail: there every table is compared again.
+If the move is refused, the command prints one cause: `already_moved`, `late_write`,
+`store_altered` or `unknown`.
+
+A restored store has the next writer generation. A service or a start command of an earlier
+generation gets `wrong_store`.
 
 The migration is one transaction. A failure leaves the store as it
 was. Version 2 and later permit one running or unknown operation for each site. If a
