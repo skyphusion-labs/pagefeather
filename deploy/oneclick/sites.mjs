@@ -476,7 +476,7 @@ export async function health(env, { fetchImpl }) {
     add('platforms', false, 'the key is needed first');
     add('subdomain', false, 'the key is needed first');
   }
-  add('files', await filesReady(env, bundlePrefix(env)));
+  checks.push({ id: 'files', ok: await filesReady(env, bundlePrefix(env)), canRepeat: !!env.BUNDLE_MANIFEST_SHA256 });
   // Hyperdrive store rows (#431): optional, so a blog-only owner is not told to do them.
   if (ctx) {
     const r = await cfFetch(ctx.token, 'GET', `/accounts/${ctx.acct}/hyperdrive/configs?per_page=1`, { fetchImpl });
