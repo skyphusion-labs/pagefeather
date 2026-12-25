@@ -39,6 +39,15 @@ when expired drafts are already present.
    export default { ...site, ...gate(site) };
    ```
 
+   The example above is for an installed store. For setup use the staged
+   [trial entry](../../research/woo-trial-3828/woo-entry.js). The gate alone
+   refuses setup. Send HTTPS POST requests with the store `x-spike-token`
+   header. First call `/_install` with `x-admin-password` and no query.
+   Then call `/_activate?plugin=woocommerce/woocommerce.php` exactly as
+   written. Check both replies before starting the trial. Keep the gate
+   on all shopper traffic. The [smoke test](../../research/woo-trial-3828/smoke.sh)
+   also checks that an install without the token returns 404.
+
    This keeps the scheduled handlers. Disable static asset bypass. Bind
    `SPIKE_TOKEN`, `LOAD_KEY` and `WOO_KEY` separately. Both reservation
    controls require `FAULT_INJECT=sql-fail` on this disposable store.
