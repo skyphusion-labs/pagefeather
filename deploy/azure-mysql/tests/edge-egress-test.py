@@ -116,6 +116,12 @@ class PublishedEgressTests(unittest.TestCase):
                      "8.9.0.0/17,,,,\n8.9.128.0/17,,,,"):
             with self.subTest(line=line), self.assertRaises(ValueError):
                 edge_egress.direct_ipv4(line, ["8.8.8.0/24"])
+        # A valid supplement prevents the empty-result guard from hiding a skipped row.
+        good = "8.8.9.0/24,,,,"
+        for bad_row in ("nonsense", "8.8.9.0/24,US", '8.8.9.0/24,US,,,"broken,',
+                        "8.8.9.1/24,,,,", "10.1.2.3/32,,,,", "224.0.0.0/24,,,,"):
+            with self.subTest(bad_row=bad_row), self.assertRaises(ValueError):
+                edge_egress.direct_ipv4(good + "\n" + bad_row, ["8.8.8.0/24"])
         for bad in ([], ["0.0.0.0/0"], ["8.8.8.0/25"]):
             with self.assertRaises(ValueError):
                 edge_egress.direct_ipv4("8.9.0.0/24,,,,", bad)
