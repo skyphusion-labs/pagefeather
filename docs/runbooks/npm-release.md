@@ -2,7 +2,7 @@
 
 **Status: written 2026-12-09 for sprint np1209 (epic #2002, issue #2007).** This page is the operator's step list for one release. [releasing.md](../engineering/releasing.md) is the contract: it says what a release is and why. If this page and that page disagree, that page wins and this page has a defect.
 
-A release makes three things: a GitHub Release with the bundle assets, an attestation of `a.SHA256SUMS`, of `SHA256SUMS` (the b-dosql bundle, #2244; the first release cut after #2244 merged is the first that has it) and of the WASIX operator `wasix.operator.tar.gz`, and the npm package `pagefeather` with provenance. One tag starts all three.
+A release makes three things: a GitHub Release with the bundle assets, an attestation of `a.SHA256SUMS`, of `SHA256SUMS` (the b-dosql bundle, #2244; the first release cut after #2244 merged is the first that has it) and of the WASIX operator `wasix.operator.tar.gz`, and the npm package `pagefeather` with provenance. Publishing the GitHub Release starts `release-bundle.yml`. That workflow dispatches `npm-publish.yml`. Pushing the tag alone starts neither workflow.
 
 ## Who does what
 
