@@ -423,7 +423,9 @@ async function settle({ options, profile, paths, out, store, actor, sleep, ctx, 
     if (!nonce) out(`the Worker ${id} is taken as of this add: it holds the CLI mark and one attempt tag, the reply of the last child says completed, and the site accepted the saved login`);
   } else {
     await read();
-    out(`What is listed above stays in the account. ${site ? 'The site name stays held.' : 'No site row is there, so this add holds no name.'}`);
+    // The row can be of this add, of another add or of a live site. The text claims no owner.
+    out('What is listed above stays in the account. ' + (site ? 'The site row stays (state ' + site.state + '), so the name stays held.'
+      : 'No site row is there, so this add holds no name.'));
   }
   await write(store, claimId => store.operations.settle({ claimId, actor, tenant, site: id, operationId, state, evidence }),
     'The add was changed by another command.');

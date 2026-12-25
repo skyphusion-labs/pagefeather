@@ -414,7 +414,7 @@ Each command starts with `pagefeather manage add` and takes
 | --- | --- | --- |
 | `nothing_left` | `refused`, `failed` | Two readings of the account, 120 seconds apart. Each read answers, and nothing has the name or the nonce. Both times, the settings of the site name answer 404 with code 10007 or 10222. The site name is free again. |
 | `site_answers` | `completed` | The Worker has the Pagefeather mark and is shown to be of this add (see Limits). Then the site takes the saved administrator login: `wp-login.php` at its `workers.dev` address answers with a redirect and a login cookie. The home page is not read. |
-| `left_as_named` | `refused`, `failed`, `partial` | One complete reading. What it lists stays, and the site name stays held. |
+| `left_as_named` | `refused`, `failed`, `partial` | One complete reading. What it lists stays. A site row, if one is there, stays and keeps the name held. |
 
 If a run was killed:
 

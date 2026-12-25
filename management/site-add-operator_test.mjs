@@ -318,7 +318,7 @@ Deno.test('an unknown add that owns its pending row follows the rule of every ad
   setup(async f => {
     await f.old();
     const done = await f.add('settle', ['--state', 'partial', '--evidence', 'left_as_named']);
-    assert.match(done.text, /The site name stays held\./);
+    assert.match(done.text, /The site row stays \(state pending\), so the name stays held\./);
     assert.equal(await f.siteRow(), 'pending');
     // It is not unknown any more, and it still owns the row: a later settle is permitted.
     assert.equal((await f.add('settle', ['--state', 'failed', '--evidence', 'nothing_left'])).code, 0);
@@ -342,7 +342,10 @@ Deno.test('an unknown add whose site row is not its own is ended with left_as_na
     await f.old();
     f.db.exec("UPDATE sites SET state = 'active' WHERE id = 'blog'");
     await refused(f.add('settle', ['--state', 'failed', '--evidence', 'nothing_left']), /This add is not open/);
-    assert.equal((await f.add('settle', ['--state', 'failed', '--evidence', 'left_as_named'])).code, 0);
+    const done = await f.add('settle', ['--state', 'failed', '--evidence', 'left_as_named']);
+    assert.equal(done.code, 0);
+    // The name is held by the active site, and the text does not say that this add holds it.
+    assert.match(done.text, /The site row stays \(state active\), so the name stays held\./);
     assert.deepEqual([(await f.row()).state, await f.siteRow()], ['failed', 'active']);
     await refused(f.add('settle', ['--state', 'partial', '--evidence', 'left_as_named']), /This add is not open/);
   }));
