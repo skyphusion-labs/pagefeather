@@ -234,31 +234,50 @@ name = "PHP_RUNTIME"
 
 
 class Scope(unittest.TestCase):
-    OWN, OTHER = ACCOUNT, 'a' * 32
+    OWN, OTHER, ZONE = ACCOUNT, 'a' * 32, 'b' * 32
+
+    def answers(self, **change):
+        own, zone = self.OWN, f'/zones/{self.ZONE}/'
+        answers = {f'/accounts/{own}/workers/scripts': (200, [1, 2, 3]),
+                   f'/accounts/{self.OTHER}/workers/scripts': (403, []),
+                   f'/accounts/{own}/r2/buckets': (403, []),
+                   '/accounts?per_page=50': (200, [dict(id=own)]),
+                   '/zones?per_page=50': (200, [dict(id=self.ZONE, account=dict(id=own))])}
+        answers.update({zone + part: (403, []) for part in stores.ZONE_READS})
+        keys = dict(scripts=f'/accounts/{own}/workers/scripts', other=f'/accounts/{self.OTHER}/workers/scripts',
+                    r2=f'/accounts/{own}/r2/buckets', accounts='/accounts?per_page=50', zones='/zones?per_page=50',
+                    dns=zone + 'dns_records', routes=zone + 'workers/routes', settings=zone + 'settings',
+                    rulesets=zone + 'rulesets')
+        answers.update({keys[k]: v for k, v in change.items()})
+        return answers
 
     def scope(self, answers, other=OTHER):
-        saved, env = stores.read, os.environ.get('CLOUDFLARE_ACCOUNT_ID')
-        os.environ['CLOUDFLARE_ACCOUNT_ID'] = self.OWN
-        stores.read = lambda path: answers[0 if self.OWN in path else 1 if other in path else 2]
+        saved = stores.read
+        stores.read = answers.__getitem__
         try:
-            stores.scope(other, self.OWN[:8])
+            with contextlib.redirect_stdout(io.StringIO()):
+                stores.scope(other, self.OWN[:8])
         finally:
             stores.read = saved
-            if env is None:
-                del os.environ['CLOUDFLARE_ACCOUNT_ID']
-            else:
-                os.environ['CLOUDFLARE_ACCOUNT_ID'] = env
 
-    def test_both_refused_passes(self):
-        self.scope([(200, 3), (403, 0), (200, 0)])
-        self.scope([(200, 3), (401, 0), (403, 0)])
+    def test_own_zones_with_nothing_readable_pass(self):
+        self.scope(self.answers())
+        self.scope(self.answers(zones=(200, []), accounts=(403, []), other=(401, [])))
+        self.scope(self.answers(zones=(403, [])))
 
     def test_a_wide_or_dead_token_is_refused(self):
-        for answers in ([(401, 0), (403, 0), (403, 0)], [(200, 3), (200, 0), (403, 0)], [(200, 3), (403, 0), (200, 1)]):
-            with self.assertRaises(stores.Refused, msg=answers):
-                self.scope(answers)
+        own_zone = dict(id=self.ZONE, account=dict(id=self.OWN))
+        for change in (dict(scripts=(401, [])), dict(other=(200, [])), dict(r2=(200, [])), dict(r2=(500, [])),
+                       dict(accounts=(200, [dict(id=self.OWN), dict(id=self.OTHER)])),
+                       dict(accounts=(200, [dict(id=self.OTHER)])),
+                       dict(zones=(200, [dict(id=self.ZONE, account=dict(id=self.OTHER))])),
+                       dict(zones=(200, [own_zone] * 50)), dict(zones=(500, [])),
+                       dict(dns=(200, [])), dict(routes=(200, [])), dict(settings=(200, [])), dict(rulesets=(200, [])),
+                       dict(dns=(500, []))):
+            with self.assertRaises(stores.Refused, msg=change):
+                self.scope(self.answers(**change))
         with self.assertRaises(stores.Refused):
-            self.scope([(200, 3), (403, 0), (403, 0)], other=self.OWN)
+            self.scope(self.answers(), other=self.OWN)
 
 
 class Leaks(unittest.TestCase):

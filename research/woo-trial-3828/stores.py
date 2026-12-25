@@ -318,31 +318,56 @@ def check(state_path):
 
 
 def read(path):
-    """GET an API path outside the run's account. Returns the status and the count of results."""
+    """GET any API path with the run's token. Returns the status and the result rows."""
     request = urllib.request.Request('https://api.cloudflare.com/client/v4' + path,
                                      headers={'Authorization': 'Bearer ' + os.environ['CLOUDFLARE_API_TOKEN']})
     try:
         with urllib.request.urlopen(request, timeout=60) as reply:
-            return reply.status, len(json.loads(reply.read()).get('result') or [])
+            return reply.status, json.loads(reply.read()).get('result') or []
     except urllib.error.HTTPError as exc:
-        return exc.code, 0
+        return exc.code, []
+
+
+ZONE_READS = ('dns_records', 'workers/routes', 'settings', 'rulesets')
+PAGE = 50
 
 
 def scope(other, expected):
-    """Two reads the token must be refused. Its own Workers list is read first, so a dead token cannot pass."""
+    """Reads that prove the token stops at its own account. Its own Workers list is read first, so a dead token
+    cannot pass. A token that can edit Workers sees the zone names of its account, so a zone list is allowed when
+    every zone is of this account and nothing inside a zone can be read. Prints statuses and counts only."""
     own = account(expected or '')
     if not re.fullmatch('[0-9a-f]{32}', other or '') or other == own:
         raise Refused('--other-account must be the id of a different account')
-    status, count = read(f'/accounts/{own}/workers/scripts')
-    print(f'own account Workers list: HTTP {status}, {count} rows')
+    wide = []
+
+    def show(label, status, rows, good):
+        print(f'{label}: HTTP {status}, {len(rows)} rows')
+        if not good:
+            wide.append(label)
+
+    status, rows = read(f'/accounts/{own}/workers/scripts')
+    print(f'own account Workers list: HTTP {status}, {len(rows)} rows')
     if status != 200:
         raise Refused('the token cannot read its own account')
-    status, count = read(f'/accounts/{other}/workers/scripts')
-    print(f'other account Workers list: HTTP {status}, {count} rows')
-    zones, found = read('/zones')
-    print(f'zones: HTTP {zones}, {found} rows')
-    if status not in (401, 403) or not (zones in (401, 403) or (zones == 200 and not found)):
-        raise Refused('the token reaches more than the run needs')
+    status, rows = read(f'/accounts/{other}/workers/scripts')
+    show('other account Workers list', status, rows, status in (401, 403))
+    status, rows = read(f'/accounts/{own}/r2/buckets')
+    show('own account R2 buckets', status, rows, status in (401, 403))
+    status, rows = read(f'/accounts?per_page={PAGE}')
+    show('accounts', status, rows, status in (401, 403) or status == 200 and [r['id'] for r in rows] in ([], [own]))
+    status, zones = read(f'/zones?per_page={PAGE}')
+    # A full page may hide a zone, so it is refused.
+    show('zones', status, zones, status in (401, 403) or status == 200 and len(zones) < PAGE
+         and all((z.get('account') or {}).get('id') == own for z in zones))
+    for number, zone in enumerate(zones, 1):
+        if not re.fullmatch('[0-9a-f]{32}', str(zone.get('id', ''))):
+            raise Refused('a zone row has no zone id')
+        for part in ZONE_READS:
+            status, rows = read(f'/zones/{zone["id"]}/{part}')
+            show(f'zone {number} {part}', status, rows, status == 403)
+    if wide:
+        raise Refused('the token reaches more than the run needs: ' + ', '.join(wide))
 
 
 def state_values(state_dir):

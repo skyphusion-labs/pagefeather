@@ -50,13 +50,14 @@ The change request issue of a run has the account, the values above, the tokens,
    `<tree>` is the product that the stores run. `<h>` is the harness. Run every script below from `<h>`.
 
 2. Prove the tokens and the bucket key, then make the sink and the stores.
-   `CLOUDFLARE_API_TOKEN` is the stores token (Workers Scripts Edit and Account Settings Read, on the test
-   account only) and `CLOUDFLARE_ACCOUNT_ID` is that account. The `BOX_R2_*` names hold the bucket key and the
+   `CLOUDFLARE_API_TOKEN` is the stores token (Workers Scripts Edit, on the test account only) and `CLOUDFLARE_ACCOUNT_ID` is that account. The `BOX_R2_*` names hold the bucket key and the
    bucket name. `<state>` is a new private directory outside any checkout.
 
-   Before the first write, record the output of both. `scope` reads the Workers list of another account
-   and `GET /zones`; both must be refused or empty. `probe` proves the bucket key still works after the
-   bucket setup token is revoked.
+   Before the first write, record the output of both. `scope` must end with exit 0. It needs a refused
+   Workers list of another account, a refused R2 bucket list and no account but this one in `GET /accounts`.
+   The token sees the zones of its account (Workers Scripts Edit gives that list): each zone must be of this
+   account, and its DNS records, Workers routes, settings and rulesets must be refused. `probe` proves the
+   bucket key still works after the bucket setup token is revoked.
 
    ```sh
    cd <h>
@@ -134,6 +135,3 @@ The change request issue of a run has the account, the values above, the tokens,
    ```
 
 `<state>` holds the trial keys. Delete it after the read-back and a `leaks` result with 0.
-
-`scope` does not read R2. Read the R2 bucket list of the test account with the stores token by hand, and record
-that it is refused (#4513).
