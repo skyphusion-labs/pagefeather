@@ -48,7 +48,7 @@ gh api graphql -f query='{repository(owner:"skyphusion-labs",name:"pagefeather")
 
 ## 3. The signed tag
 
-Tag the merge commit, with a signed annotated tag. Never tag a branch head.
+Tag the merge commit, with a signed annotated tag. Never tag a branch head. Sign it with the signing key that is registered on the GitHub account of the person or seat who makes the tag.
 
 ```sh
 git fetch origin
@@ -59,6 +59,16 @@ git push origin vX.Y.Z
 ```
 
 `git push` of a `v*` tag works only for an admin. Do not move or delete a tag after you push it. A wrong tag means a new PATCH version.
+
+**Check what GitHub says about the signature.** Do this right after the push, before you create the Release (step 4) and before you announce anything. `git tag -v` only shows that your own machine accepts the signature.
+
+```sh
+gh api repos/skyphusion-labs/pagefeather/git/tags/$(git rev-parse vX.Y.Z) --jq '.verification | {verified, reason}'
+```
+
+It must read `"verified": true` and `"reason": "valid"`. If it reads anything else, do not create the Release and do not announce. Do not move or delete the tag. Stop and report it.
+
+Why: v0.7.0 and v0.7.1 read `valid`. v0.7.2 was signed with a key that GitHub does not know, and it reads `unknown_key` (#3838, measured 2026-12-24).
 
 ## 4. The GitHub Release
 
