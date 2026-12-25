@@ -61,6 +61,32 @@ test('an alarm that is not due still sends purges and leaves the next alarm in p
 	assert.equal(state.ENV, env);
 });
 
+test('the alarm record, done log and manual cron reply keep a leg loss without a memory reset (#4298)', async (t) => {
+	const values = new Map();
+	const env = { SITE_ORIGIN: 'https://site.example', A_CRON: 'on' };
+	const storage = {
+		get: async key => values.get(key),
+		put: async (key, value) => values.set(key, value),
+		delete: async key => values.delete(key),
+		getAlarm: async () => Date.now() + 30_000,
+	};
+	const object = { env, ctx: { storage }, cronIdle: async () => ({ idle: false }), async sendDuePurge() {} };
+	const state = {
+		phpPending: 0, lastSpikeEndAt: 0, SPIKE_CRON_GRACE_MS: 0, dbState: {}, stats: {}, lfs: {}, rt: {},
+		PURGE_STATE_KEY: 'purges', resetFailTotal: 0, oc: {}, siteOrigin: () => env.SITE_ORIGIN,
+		sqlMeter: { reset() {} }, mailState: { pendingEmails: [] }, packs: { storage: null },
+		cronCtx: { getEnv: () => env, withPhp: async () => ({ ran: true, lostWrites: 1 }) },
+	};
+	const logs = [];
+	t.mock.method(console, 'log', line => logs.push(JSON.parse(line)));
+	await runRuntimeAlarm.call(object, state);
+	assert.equal(values.get('purges').cron.lostWrites, 1);
+	assert.equal(logs.find(row => row.m === 'cron' && row.done === 1).lostWrites, 1);
+	const req = new Request(env.SITE_ORIGIN + '/_runcron');
+	const response = await handleInner(state, req, env, new URL(req.url), true, 0, {});
+	assert.equal((await response.json()).lostWrites, 1);
+});
+
 test('a move hold set during the cron idle check prevents a new cron leg', async () => {
 	const checkingIdle = Promise.withResolvers();
 	const idleResult = Promise.withResolvers();
