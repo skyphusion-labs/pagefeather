@@ -1003,7 +1003,7 @@ upgrade_redeploy() {  # upgrade_redeploy <site> <tag>: the release under test ($
     approach-a|paid-dosql) ;;   # deploy.sh: it has no recorded-engine check
     *)   # #4702: deploy/wfp/site update refuses another engine than the site runs. When the two releases pin different ones, run the documented ENGINE_UPGRADE=1 (deploy/wfp/README.md), else never set it
       if ! old=$(engine_pin "$UPGRADE_FROM_SHA") || ! new=$(engine_pin "$PF_SHA"); then
-        UPG_CLASS=engine-pin-unreadable
+        UPG_CLASS="engine-pin-unreadable"
         log "arm upgrade: an engine pin (runtime/engine.lock at the old release or at PF_SHA) is unreadable or not 64 hex: refused, no update was run"
         jobfail "arm upgrade: an engine pin is unreadable: no update was run"
         return 1
