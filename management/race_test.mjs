@@ -16,7 +16,7 @@ import { liftedCases, limitCases, passkeyCases } from './fixtures/passkeys-contr
 import { live, localCheck, localFlowCheck, localMoveCheck, main } from './race/cli.mjs';
 import { DEFECTS, runFlow } from './race/flow.mjs';
 import { WORKER_LIFE, workerModules } from './race/modules.mjs';
-import { connect } from './race/connect.mjs';
+import { connect, rowsOf } from './race/connect.mjs';
 import { operatorTest, SUITE_MAX_ROWS, SUITE_PREFIX } from './race/operator.mjs';
 import { CASE_NAMES } from './fixtures/operator-contract.mjs';
 import { judgePauses, LIVE_CASES, runMove } from './race/move.mjs';
@@ -1522,4 +1522,21 @@ test('nothing is created if the local check, the account or the token is wrong',
       assert.equal(existsSync(join(dir, 'record.json')), false);
     })();
   }
+});
+
+test('race estimates ignore the preceding insert count on schema statements (#4360)', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('CREATE TABLE seed (id INTEGER PRIMARY KEY)');
+    const insert = 'INSERT OR IGNORE INTO seed VALUES (1), (2)';
+    const { changes } = db.prepare(insert).run();
+    assert.ok(rowsOf(insert, changes) >= 2);
+    for (const sql of ['CREATE TABLE copy (id INTEGER)', 'CREATE INDEX ids ON copy(id)',
+      'CREATE TRIGGER added AFTER INSERT ON seed BEGIN INSERT INTO copy VALUES (new.id); END']) {
+      db.exec(sql);
+      const count = db.prepare('SELECT changes() AS n').get().n;
+      assert.equal(count, 2);
+      assert.equal(rowsOf(sql, count), 0);
+    }
+  } finally { db.close(); }
 });
