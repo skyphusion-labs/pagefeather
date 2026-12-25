@@ -117,8 +117,9 @@ export async function connectDirect(env, LeanMysql, connect) {
 		if (client) client.destroy();
 		else if (tcp) { try { tcp.close().catch(() => {}); } catch {} }
 		const phase = client?.directPhase ?? 'tcp_refused';
-		// L3 still needs to measure whether cloudflare:sockets reports
-		// ENOTFOUND. Without that signal the probe returns the generic code.
+		// #4689. Measured on Workers, 25 December 2026: a name with no address gives a plain Error
+		// with no code, so the probe returns the generic code. The message does not name DNS and is not
+		// read. The branch stays for a platform that gives ENOTFOUND.
 		const dns = phase === 'tcp_refused' && !client?.tlsStarted && e?.code === 'ENOTFOUND';
 		const failure = directFailure(e, dns ? 'name_not_found' : phase);
 		if (client?.tlsProved && client.loginSent) loginRefusals.add(failure);

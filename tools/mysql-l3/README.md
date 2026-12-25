@@ -67,7 +67,7 @@ A failed run stays in `requests.jsonl` and fails the report. To repeat, build in
 - Every run is there: T `g n u s e`, P `g n u s e nx` (`--e later` leaves out E until its certificate has run out).
 - Each run used the recorded bundle, and the log tail delivered its three requests.
 - A T run has the expected reason for each of the three requests and at least three connections of its case. One per
-  request is what the code does: a failed direct connect is not retried. P `nx` must log `name_not_found`.
+  request is what the code does: a failed direct connect is not retried. P `nx` must log `tcp_refused` with errno 0 for each request, and no other reason (#4689).
 - A T case G passes before and after the P runs, which shows that the endpoint was up. A T case G with nothing at the
   endpoint means the firewall list or the endpoint, not the driver.
 - Three answers of 503 in every run.
