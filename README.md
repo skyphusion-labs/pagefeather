@@ -6,7 +6,7 @@
 
 **A multi-edge framework for WordPress and WooCommerce, in your own accounts.**
 
-**[Pagefeather 0.8.0](https://github.com/skyphusion-labs/pagefeather/releases/tag/v0.8.0) is out** (pre-alpha, TBD-RELEASE-DATE). A new `site add` site now serves CSS, JavaScript and images. Before you roll a site back to an older release, read [what a rollback from 0.8.0 needs](docs/guide/limits.md#do-not-leave-a-site-on-an-older-release-after-a-rollback-from-080-4356).
+**[Pagefeather 0.8.0](https://github.com/skyphusion-labs/pagefeather/releases/tag/v0.8.0) is out** (pre-alpha, TBD-RELEASE-DATE). `site add` and `site update` now upload the WordPress static files ([which sites](docs/guide/limits.md#the-npm-package-npx-pagefeather)). Before you roll a site back to an older release, read [what a rollback from 0.8.0 needs](docs/guide/limits.md#do-not-leave-a-site-on-an-older-release-after-a-rollback-from-080-4356).
 
 You build WordPress sites and you are tired of looking after a server. Pagefeather runs WordPress on edge platforms instead. It builds PHP as WebAssembly and gives each platform a thin host layer: the request path, the database, media, cache, cron and mail. Use wp-admin for content and settings. Add or update [plugins and themes at deploy time](docs/guide/plugins-and-themes.md). You keep your own accounts, data and bills. There is no hosted Pagefeather service, and nothing here sells you one.
 
