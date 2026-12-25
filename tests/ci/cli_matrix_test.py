@@ -367,6 +367,22 @@ ok("--json is appended", "site status ok --json" in stub_calls())
 rc, r, _, _ = drive([case("g1", "ok"), case("g2", "rc2", expect_exit=2)])
 ok("driver exits 0 when every case passes", rc == 0)
 
+real_child = cm.run_child
+
+
+def command_cleanup_failure(cmd, *args, **kwargs):
+    if "ok" in cmd:
+        return None, "", "", 600, "timeout_cleanup_failed"
+    return real_child(cmd, *args, **kwargs)
+
+
+with patch.object(cm, "run_child", command_cleanup_failure):
+    rc, rows, _, _ = drive([case("timeout", "ok"), case("later", "ok")])
+ok("failed cleanup of a normal command stops the matrix (#4634)",
+   rc == 1 and rows["timeout"]["status"] == "fail"
+   and rows["timeout"]["envelope_reason"] == "timeout_cleanup_failed"
+   and "later" not in rows)
+
 print("secrets")
 reset_log()
 rc, r, out, _ = drive([case("s-echo", "echo"), case("s-echoerr", "echoerr", expect_exit=2)])
@@ -994,6 +1010,22 @@ with patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
        and all(x["status"] == "pass" and x.get("bunny_name") for x in r.values())
        and r["seq-a"]["bunny_name"] != r["seq-b"]["bunny_name"]
        and not os.path.exists(os.path.join(SRC, "ignored-build")))
+    real_child = cm.run_child
+    for command in (["npm", "ci"], ["bash", "prepare.sh"]):
+        def failed_cleanup(cmd, *args, **kwargs):
+            if cmd[:2] == command:
+                return None, "", "", 600, "timeout_cleanup_failed"
+            return real_child(cmd, *args, **kwargs)
+
+        reset_log()
+        with patch.object(cm, "run_child", failed_cleanup):
+            rc, rows, _, _ = drive([src_case("timeout", "ls1220-timeout"), case("later", "ok")],
+                                   header={"source_sha": SRCSHA})
+        ok("failed cleanup in %s stops the matrix (#4634)" % command[0],
+           rc == 1 and rows["timeout"]["status"] == "fail" and rows["timeout"].get("stop_run")
+           and rows["timeout"].get("envelope_reason") == "timeout_cleanup_failed"
+           and "later" not in rows and not stub_calls())
+
     az = wcase("az-prep", ["azion", "setup", DD + "ls1220-azprep", "--source", SRC,
                            "--wordpress-archive", SCR + "/wp.zip"], "ls1220-azprep")
     rc, rows, _, _ = drive([az], header={"source_sha": SRCSHA})
@@ -1036,22 +1068,6 @@ with patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
         with patch.object(cm, "prepare_runtime") as prepare:
             ok(edge + " update without a matching add is refused before preparing runtime",
                row_refused([update], "renew", "earlier case", header={"source_sha": SRCSHA}) and not prepare.called)
-    real_child = cm.run_child
-    for command in (["npm", "ci"], ["bash", "prepare.sh"]):
-        def failed_cleanup(cmd, *args, **kwargs):
-            if cmd[:2] == command:
-                return None, "", "", 600, "timeout_cleanup_failed"
-            return real_child(cmd, *args, **kwargs)
-
-        reset_log()
-        with patch.object(cm, "run_child", failed_cleanup):
-            rc, rows, _, _ = drive([src_case("timeout", "ls1220-timeout"), case("later", "ok")],
-                                   header={"source_sha": SRCSHA})
-        ok("failed cleanup in %s stops the matrix (#4634)" % command[0],
-           rc == 1 and rows["timeout"]["status"] == "fail" and rows["timeout"].get("stop_run")
-           and rows["timeout"].get("envelope_reason") == "timeout_cleanup_failed"
-           and "later" not in rows and not stub_calls())
-
     # A late patch can fail after the loader already exists (#4167).
     npm.write_text(npm.read_text() + "touch node_modules/fail-after-loader\n")
     ok("a partial loader refuses Bunny before CLI launch", row_refused(
