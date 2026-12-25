@@ -10,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 from pathlib import Path
 
@@ -310,6 +311,24 @@ class Scope(unittest.TestCase):
 
 
 class Deploy(unittest.TestCase):
+    def test_countless_page_is_visible(self):
+        warning = io.StringIO()
+        with contextlib.redirect_stderr(warning):
+            self.assertEqual(stores.whole('/scripts', dict(success=True, result=[])), [])
+        self.assertIn('/scripts: no total_count', warning.getvalue())
+
+    def test_save_printed_version_before_serving_lookup(self):
+        version = '11111111-2222-3333-4444-555555555555'
+        reply = subprocess.CompletedProcess([], 0, 'Current Version ID: ' + version, '')
+        with (tempfile.TemporaryDirectory() as temp, patch.object(stores, 'script_names', return_value=set()),
+              patch.object(stores.subprocess, 'run', return_value=reply),
+              patch.object(stores, 'serving', side_effect=stores.Refused('lost read'))):
+            state = stores.State(Path(temp) / 's', new=True)
+            with self.assertRaisesRegex(stores.Refused, 'lost read'):
+                stores.deploy(state, Path(temp), NAME, Path(temp) / 'w.toml', {})
+            self.assertEqual(stores.State(state.dir).ledger['workers'][NAME]['versions'], [version])
+
+
     def test_a_failed_deploy_records_only_its_own_version(self):
         saved = stores.script_names, stores.serving, stores.subprocess.run
         printed = dict(out='')
@@ -378,10 +397,17 @@ class Fetch(unittest.TestCase):
 
         saved, fetch.gh = fetch.gh, gh
         try:
-            with contextlib.redirect_stdout(io.StringIO()):
+            with (contextlib.redirect_stdout(io.StringIO()),
+                  patch.object(fetch.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1, b'HTTP/2.0 404 Not Found', b''))):
                 fetch.fetch(self.REPO, '7', self.HARNESS, self.BUILT, Path(temp) / 'out')
         finally:
             fetch.gh = saved
+
+    def test_main_tag_requires_explicit_absence(self):
+        for code, header in [(0, b'HTTP/2.0 200 OK'), (1, b'HTTP/2.0 403 Forbidden'), (1, b'')]:
+            with patch.object(fetch.subprocess, 'run', return_value=subprocess.CompletedProcess([], code, header, b'')):
+                with self.assertRaises(fetch.Refused):
+                    fetch.require_no_main_tag(self.REPO)
 
     def test_a_proved_artifact_is_written(self):
         with tempfile.TemporaryDirectory() as temp:
