@@ -120,6 +120,7 @@ The job runs in the GitHub environment `npm`, on a `v*` tag ref only. A run on a
 4. **Verifies the attestations** of `a.SHA256SUMS`, `SHA256SUMS` and `wasix.operator.tar.gz` (`gh attestation verify`: this repository, `release-bundle.yml`, the tag ref, the tag commit). It checks every asset of each set against its sums file. Then it **writes the pin**: the sha256 of each sums file and of the WASIX operator (`sha256`, `sha256Wp`, `sha256Wasmer`) and the tag, into `deploy/provision/bundle-pin.json`. The publish job tests the same tarball from an empty directory and npm cache on Node 22 and 24 before it publishes.
 5. **Pack check.** It packs once. It checks the file list against `tests/package/golden-files.txt`, scans the unpacked tarball for secrets, and checks the pin inside it.
 6. **Publishes that exact tarball.** The step before it prints one `publish-record:` line with the file name, version, commit, SHA-256 and sha512 integrity of the archive (#4599); the release record takes the digests from that line. The publish command is `npm publish <tgz> --provenance --access public --ignore-scripts`.
+   Use that line for the release record only after the publish job succeeds, including the read-back from npm.
 7. **Reads it back.** It polls `npm view` every 20 s, up to 45 times (15 minutes). The version must exist, `dist.integrity` must equal the packed tarball, and `dist.attestations` must be present. A different integrity is red at once.
 
 ## 7. The trusted publisher (OIDC)
