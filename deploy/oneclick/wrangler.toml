@@ -25,9 +25,9 @@ WFP_COMPAT = "2026-07-01"
 # manifest.json, and a.manifest.json for the Hyperdrive store files (#431). All three
 # come from one release. oneclick-pins.yml (#4553) opens a pull request that
 # sets them after each release. Empty: the manager downloads nothing.
-BUNDLE_VERSION = ""
-BUNDLE_MANIFEST_SHA256 = ""
-A_BUNDLE_MANIFEST_SHA256 = ""
+BUNDLE_VERSION = "v0.7.2"
+BUNDLE_MANIFEST_SHA256 = "582dd39ca1f9f2681ea4f4f2723e735ef85b70166807553c4bcb259331503677"
+A_BUNDLE_MANIFEST_SHA256 = "52f9ab332968305cc5765d920f687f273291e400861da79183a749dcce44d0c2"
 
 [[r2_buckets]]
 binding = "BUNDLES"
