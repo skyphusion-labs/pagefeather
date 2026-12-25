@@ -279,6 +279,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     if (step?.state !== 'created' || !record.store.setUp || !await provider.kinds.database.read(step.id)) return;
     const { version } = await store.read(accessTo(record));
     if (version && version < store.version) refuse(OLD_STORE);
+    if (record.schemaMove) refuse('An "upgrade" did not end. Run "upgrade" again. Nothing was changed.');
   }
 
   // The record, the provider and the running service all say that writes are off.
@@ -495,8 +496,9 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       await present(record);
       await sameSwitch(record);
       const state = await storeState(record);
-      // Only this command, run by the operator, moves the schema. It never lowers it.
-      if (state.version < store.version) {
+      // Only this command, run by the operator, moves the schema. It never lowers it. A move whose end was not
+      // seen is read again, after the time in which the provider can lose it.
+      if (state.version < store.version || record.schemaMove) {
         store.ready(provider.name);
         await moveSchema(record, options);
       }

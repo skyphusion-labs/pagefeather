@@ -119,6 +119,13 @@ export async function shortCode(publicKey) {
 // cannot cover seq, at and previous. It has no secret key, so it finds damage,
 // but not a change by a party who can write to the database.
 export const auditDigest = row => sha256(JSON.stringify([1, row.claim_id, row.event, row.tenant, row.site, row.subject, row.actor]));
+// The writer of a version 1 store, for the batch that moves it: the service takes no store without one.
+export async function firstWriter({ storeId, generation, claimId, actor }) {
+  const row = { claim_id: claimId, event: 'writer.initialize', tenant: null, site: null, subject: `${storeId}/${generation}`, actor: 'operator:' + actor };
+  return [{ sql: 'INSERT INTO audit (claim_id, event, subject, actor, at, digest) VALUES (?, ?, ?, ?, ?, ?)',
+    params: [claimId, row.event, row.subject, row.actor, Date.now(), await auditDigest(row)] },
+  { sql: "INSERT INTO writer_authority (singleton, store_id, generation, phase) VALUES (1, ?, ?, 'active')", params: [storeId, generation] }];
+}
 // The digest of all rows up to this one, with each column. The store never
 // holds it, so a value that the operator keeps outside shows each change.
 const fullDigest = (before, row) => sha256(JSON.stringify([before, row.seq, row.claim_id, row.tenant, row.site,

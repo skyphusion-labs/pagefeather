@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { actions, reservedActions } from '../actions.mjs';
 import { SCHEMA_DIGEST, SCHEMA_VERSION, migrateStore, reservedGrants, schemaDigest, storeHead, storedVersion } from '../schema.mjs';
-import { checks, managementStore, newClaimId } from '../store.mjs';
+import { checks, firstWriter, newClaimId } from '../store.mjs';
 import { HIDDEN, quoted } from './audit-lines.mjs';
 import { refuse } from './record.mjs';
 import { copyName, writerIn } from './store-copy.mjs';
@@ -102,16 +102,34 @@ async function causeOf(driver, { from, head, rules, code }) {
   } catch { return { code: 'unknown' }; }
 }
 
-// The grants that a move deletes are in the record before it, and stay there when the copy is deleted (R6).
-function drops(owner, { words, other }, entry) {
-  if (!owner) return { done() {}, undo() {} };
-  const { record, save } = owner, item = { at: new Date().toISOString(), copy: copyName(entry), state: 'sent', grants: words, other };
-  record.droppedGrants = [...record.droppedGrants ?? [], item];
+// The record says before the move which copy it has, and which grants it deletes. A run that stops then leaves
+// the mark, and the next one ends what is left. The grants stay in the record when the copy is deleted (R6).
+function markMove({ record, save }, from, entry, dropping, { words, other }) {
+  const at = new Date().toISOString(), copy = copyName(entry), earlier = record.droppedGrants;
+  record.schemaMove = { copy, from, at };
+  if (dropping) record.droppedGrants = [...earlier ?? [], { at, copy, state: 'sent', grants: words, other }];
   save();
-  return {
-    done() { item.state = 'done'; save(); },
-    undo() { record.droppedGrants = record.droppedGrants.filter(one => one !== item); save(); },
+  return () => {
+    delete record.schemaMove;
+    if (earlier) record.droppedGrants = earlier; else delete record.droppedGrants;
+    save();
   };
+}
+
+// The move of the mark is in the store. An earlier one whose reply was lost is not.
+function endMove({ record, save }, out) {
+  const { copy } = record.schemaMove;
+  for (const item of record.droppedGrants ?? []) {
+    if (item.state !== 'sent') continue;
+    item.state = item.copy === copy ? 'done' : 'not done';
+    if (item.copy === copy) sayDeleted(item, out);
+  }
+  delete record.schemaMove;
+  save();
+}
+function sayDeleted({ grants, other }, out) {
+  for (const row of grants) out(`deleted grant:${grantLine(row).slice(1)}`);
+  if (other) out(`deleted grants with a word of another form: ${other}`);
 }
 
 // owner: { record, save } of an install, or null for migrate.mjs.
@@ -120,16 +138,23 @@ function drops(owner, { words, other }, entry) {
 export async function upgradeStore(driver, { owner = null, provider, options, folder, stopped, copy,
   beforeMove = () => {}, settled = () => {}, out }) {
   const from = await versionOf(driver), byHand = !owner;
+  const notSeen = () => Object.assign(new Error(`The move was sent, and a new read of the store does not show it. Run ${byHand ? 'the command' : '"upgrade"'} again.`), { exitCode: 3 });
+  const readsBack = async isRight => {
+    try { return await versionOf(driver) === SCHEMA_VERSION && await schemaDigest(driver) === SCHEMA_DIGEST && await isRight(); }
+    catch { return false; }
+  };
   if (![1, 2, 3].includes(from)) {
     const result = await migrateStore(driver, schemaText());
-    // A move of an earlier run whose reply was lost: the deleted grants went with it.
-    const sent = (owner?.record.droppedGrants ?? []).filter(item => item.state === 'sent');
-    for (const item of sent) item.state = 'done';
-    if (sent.length) owner.save();
+    if (from === SCHEMA_VERSION && owner?.record.schemaMove) {
+      await settled();
+      if (!await readsBack(async () => isWriter(writerIn(await storeHead(driver)), owner.record))) throw notSeen();
+      endMove(owner, out);
+    }
     return result;
   }
-  const writer = from === 1 ? null : writerIn(await storeHead(driver));
-  if (owner && from !== 1 && !isWriter(writer, owner.record)) {
+  const writer = from === 1 ? owner && { storeId: owner.record.storeId, generation: owner.record.generation, phase: 'active' }
+    : writerIn(await storeHead(driver));
+  if (owner && !isWriter(writer, owner.record)) {
     refuse(`The store belongs to another install, or it has another generation than the record. ${NOTHING}`);
   }
   const lists = await grantLists(driver);
@@ -148,18 +173,19 @@ export async function upgradeStore(driver, { owner = null, provider, options, fo
   const rules = await schemaDigest(driver);
   const { entry, unchanged } = await copy(from);
   await beforeMove(entry);
-  const dropped = dropping ? drops(owner, lists.reserved, entry) : null;
+  const first = owner && from === 1 ? { writer: await firstWriter({ ...owner.record, claimId: newClaimId(), actor: 'upgrade' }) } : {};
+  const undo = owner ? markMove(owner, from, entry, dropping, lists.reserved) : () => {};
   try {
-    const moved = await migrateStore(driver, schemaText(), { backup: { from, sha256: entry.sha256, head: entry.head, unchanged,
+    const moved = await migrateStore(driver, schemaText(), { backup: { from, sha256: entry.sha256, head: entry.head, unchanged, ...first,
       ...(dropping ? { reserved: lists.reserved.text } : {}) } });
     if (moved.from !== from) throw new Error('another command moved the store');
   } catch (error) {
     const { code, same } = await causeOf(driver, { from, head: entry.head, rules, code: error.code });
-    if (code === 'late_write') dropped?.undo();
+    if (code === 'late_write') undo();
     if (code !== 'unknown') refuse(`${code}: ${stops(byHand)[code]}`);
     // The database refused the batch, and a new read shows the old store.
     if (same && error.kind === 'unavailable') {
-      dropped?.undo();
+      undo();
       throw Object.assign(new Error('unknown: The store was not changed. A site can have more than one running or unknown operation, or the ' +
         'store did not take the request. See docs/engineering/management-state.md.', { cause: error }), { exitCode: 2 });
     }
@@ -167,25 +193,8 @@ export async function upgradeStore(driver, { owner = null, provider, options, fo
       { cause: error }), { exitCode: 3 });
   }
   await settled();
-  let good = false;
-  try {
-    good = await versionOf(driver) === SCHEMA_VERSION && await schemaDigest(driver) === SCHEMA_DIGEST &&
-      (from === 1 || JSON.stringify(writerIn(await storeHead(driver))) === JSON.stringify(writer));
-  } catch { /* not proven */ }
-  if (!good) {
-    throw Object.assign(new Error(`The move was sent, and a new read of the store does not show it. Run ${byHand ? 'the command' : '"upgrade"'} again.`), { exitCode: 3 });
-  }
-  dropped?.done();
-  if (dropping) {
-    for (const row of lists.reserved.words) out(`deleted grant:${grantLine(row).slice(1)}`);
-    if (lists.reserved.other) out(`deleted grants with a word of another form: ${lists.reserved.other}`);
-  }
-  // Version 1 has no writer, and the service takes no store without one.
-  if (owner && from === 1) {
-    const { storeId, generation } = owner.record, writers = n => managementStore(driver, { storeId, generation: n }).writers;
-    await writers(1).initialize({ claimId: newClaimId(), actor: 'upgrade' });
-    // After a restore the record has a later generation than 1.
-    for (let n = 1; n < generation; n++) await writers(n).advance({ claimId: newClaimId(), actor: 'upgrade', phase: 'active' });
-  }
+  if (!await readsBack(async () => JSON.stringify(writerIn(await storeHead(driver))) === JSON.stringify(writer))) throw notSeen();
+  if (owner) endMove(owner, out);
+  else if (dropping) sayDeleted({ grants: lists.reserved.words, other: lists.reserved.other }, out);
   return { from, to: SCHEMA_VERSION };
 }

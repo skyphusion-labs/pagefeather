@@ -312,6 +312,88 @@ test('bunny: a move that the provider lost is seen after the wait, and nothing i
   assert.deepEqual(sent(at.state), []);
 }));
 
+// ---- the mark of a move (E, F) ----
+const isMove = init => String(init?.body).includes('ALTER TABLE');
+const loseReply = at => { at.hooks.after = async (url, init) => { if (isMove(init)) { at.hooks.after = null; throw new Error('lost'); } }; };
+for (const host of HOSTED) {
+  test(`${host}: a move whose reply was lost: a version 1 store has its writer row of the record generation at once`, () => fixture(host, 1, async at => {
+    at.edit(record => { record.writes = false; record.generation = 3; });
+    loseReply(at);
+    const stop = await at.run('upgrade', ...CONFIRM);
+    assert.equal(stop.code, 2, stop.text);
+    await at.live(async db => {
+      await serviceStore({ storeId: at.read().storeId, generation: '3' })(sqliteDriver(db)).ready();
+      assert.deepEqual((await at.store(db).audit.verify()).ok, true);
+      assert.deepEqual(db.prepare('SELECT event, actor FROM audit').all().map(row => ({ ...row })), [{ event: 'writer.initialize', actor: 'operator:upgrade' }]);
+    });
+    assert.equal((await at.run('upgrade')).code, 0);
+  }));
+
+  test(`${host}: a move whose reply was lost ends in the next upgrade, with the wait, the read and the deleted grants`, () => fixture(host, 3, async at => {
+    // The first try does not reach the store, and nobody knows it.
+    let states;
+    at.hooks.answer = (url, init) => {
+      if (!isMove(init)) return null;
+      states ??= [at.read().schemaMove?.copy, at.read().droppedGrants?.[0].state];
+      throw new Error('lost');
+    };
+    const move = [...CONFIRM, '--drop-reserved-grants'], first = await at.run('upgrade', ...move);
+    assert.equal(first.code, 3, first.text);
+    assert.deepEqual(states, [at.read().copies[0].path.split('/').at(-1), 'sent'], 'the mark and the list are in the record before the move');
+    at.hooks.answer = null;
+    await nextSecond();
+    loseReply(at);
+    assert.match((await at.run('upgrade', ...move)).text, /already_moved/);
+    assert.ok(at.read().schemaMove);
+    const install = await unchanged(at, () => at.run('install'));
+    assert.deepEqual([install.code, /An "upgrade" did not end/.test(install.text)], [2, true], install.text);
+    assert.deepEqual(sent(at.state), []);
+    if (host === 'bunny') {
+      // The provider loses the move in the wait.
+      const [now, old] = [at.bytes(), readFileSync(at.read().copies[1].path)];
+      at.hooks.sleep = ms => ms === 15000 ? at.live(db => db.deserialize(old)) : undefined;
+      const lost = await at.run('upgrade');
+      assert.deepEqual([lost.code, /does not show it/.test(lost.text)], [3, true], lost.text);
+      assert.deepEqual(sent(at.state), []);
+      assert.ok(at.read().schemaMove);
+      at.hooks.sleep = null;
+      await at.live(db => db.deserialize(now));
+    }
+    const done = await at.run('upgrade');
+    assert.equal(done.code, 0, done.text);
+    assert.deepEqual(done.text.split('\n').filter(line => line.startsWith('deleted grant')), ['deleted grant: p sites.update on t/s', 'deleted grants with a word of another form: 1']);
+    assert.deepEqual(at.read().droppedGrants.map(item => item.state), ['not done', 'done']);
+    assert.equal(at.read().schemaMove, undefined);
+  }, { seed: grants(3, 'sites.update', 'evil\nword') }));
+}
+
+test('a move that is refused leaves no mark, and one that ends takes the list of an earlier try as not done', () => fixture('cloudflare', 3, async at => {
+  let late = true;
+  at.hooks.before = async (url, init) => {
+    if (!late || !isMove(init)) return;
+    late = false;
+    await at.live(db => at.store(db).tenants.add({ claimId: newClaimId(), actor: 'late', tenant: 'late' }));
+  };
+  const move = [...CONFIRM, '--drop-reserved-grants'];
+  assert.match((await at.run('upgrade', ...move)).text, /late_write/);
+  assert.deepEqual([at.read().schemaMove, at.read().droppedGrants], [undefined, undefined]);
+  await nextSecond();
+  at.edit(record => { record.droppedGrants = [{ copy: 'earlier.db', state: 'sent', grants: [], other: 0 }]; });
+  assert.equal((await at.run('upgrade', ...move)).code, 0);
+  assert.deepEqual(at.read().droppedGrants.map(item => item.state), ['not done', 'done']);
+}, { seed: grants(3, 'sites.update') }));
+
+test('local: a version 1 store moves in one batch with its writer row', () => fixture('local', 1, async at => {
+  const record = at.read(), db = new DatabaseSync(record.storePath), real = sqliteDriver(db), sizes = [];
+  try {
+    const driver = { ...real, atomic: list => { sizes.push(list.length); return real.atomic(list); } };
+    await upgradeStore(driver, { ...base, owner: { record: { ...record, generation: 2 }, save() {} },
+      copy: async () => ({ entry: { path: '/x', sha256: 'a'.repeat(64), head: null }, unchanged: async () => true }) });
+    assert.equal(sizes.length, 1);
+    await serviceStore({ storeId: record.storeId, generation: '2' })(real).ready();
+  } finally { db.close(); }
+}));
+
 // The four causes of a refused move, from a new read of the store.
 const base = { provider: 'local', options: { confirmStoreVersion: '4' }, folder: '/copies', stopped() {}, out() {} };
 async function refusedMove(change, { after, fail, inBatch = false } = {}) {

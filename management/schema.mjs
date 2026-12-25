@@ -91,6 +91,7 @@ const guard = (test, value) => ({ sql: `INSERT INTO write_guard (ok) SELECT 0 WH
 //   head           storeHead of the source at the time of the copy, null for version 1
 //   unchanged      version 1 has no audit: a function that compares the store with the copy again
 //   reserved       the text of reservedGrants that the owner saw, if the owner said to delete them
+//   writer         version 1 has no writer: the statements that give the store the one of its install record
 export async function migrateStore(driver, schemaText, { backup } = {}) {
   const read = async (sql, params = []) => (await driver.read({ sql, params })).rows;
   const statements = schemaStatements(schemaText);
@@ -146,6 +147,7 @@ export async function migrateStore(driver, schemaText, { backup } = {}) {
   if (from !== 1) before.unshift(headGuard(backup.head));
   after.push(guard(STOPPED_LIST, backup.reserved ?? '[]'));
   if (backup.reserved !== undefined) after.push({ sql: 'DELETE FROM grants WHERE ' + STOPPED, params: [] });
+  if (from === 1) after.push(...backup.writer ?? []);
   if (from === 1 && await backup.unchanged?.() !== true) throw stop('late_write', 'The store changed after the copy.');
   await driver.atomic([...before, ...statements, ...after,
     { sql: 'DELETE FROM schema_version WHERE version = ?', params: [from] }, sameObjects(statements)]);

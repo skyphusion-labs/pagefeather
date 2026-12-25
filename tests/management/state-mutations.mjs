@@ -530,15 +530,15 @@ const copyMutants = [
 ];
 const upgradeMutants = [
   ['U01', 'install/store-upgrade.mjs', 'if (options.confirmStoreVersion !== String(SCHEMA_VERSION)) {', 'if (options.confirmStoreVersion === undefined) {', 'local: without the right --confirm-store-version'],
-  ['U02', 'install/store-upgrade.mjs', 'if (owner && from !== 1 && !isWriter(writer, owner.record)) {', 'if (false) {', 'local: a version 3 store of another install'],
+  ['U02', 'install/store-upgrade.mjs', 'if (owner && !isWriter(writer, owner.record)) {', 'if (false) {', 'local: a version 3 store of another install'],
   ['U03', 'install/store-upgrade.mjs', 'if (dropping && !options.dropReservedGrants) {', 'if (false) {', 'local: reserved grants stop the move'],
-  ['U04', 'install/store-upgrade.mjs', '  save();\n  return {\n    done()', '  return {\n    done()', 'local: reserved grants stop the move'],
-  ['U05', 'install/store-upgrade.mjs', '  await settled();\n', '', 'bunny: a move that the provider lost'],
+  ['U04', 'install/store-upgrade.mjs', '  save();\n  return () => {', '  return () => {', 'cloudflare: a move whose reply was lost ends'],
+  ['U05', 'install/store-upgrade.mjs', '  await settled();\n  if (!await readsBack(async () => JSON', '  if (!await readsBack(async () => JSON', 'bunny: a move that the provider lost'],
   ['U06', 'install/store-upgrade.mjs', 'if (moved.from !== from) throw new Error(\'another command moved the store\');', '', 'a refused move names one cause'],
   ['U07', 'install/store-upgrade.mjs', '  } catch { return { code: \'unknown\' }; }', '  } catch { return { code: \'store_altered\' }; }', 'a refused move names one cause'],
   ['U08', 'install/store-upgrade.mjs', '(OLD_DIGESTS[from] ?? rules) !== digest', 'false', 'a refused move names one cause'],
   ['U09', 'install/store-upgrade.mjs', 'await storeHead(driver) !== head) return { code: \'late_write\' };', 'false) return { code: \'late_write\' };', 'a refused move names one cause'],
-  ['U10', 'install/store-upgrade.mjs', 'for (let n = 1; n < generation; n++)', 'for (let n = 1; n < 1; n++)', 'restore: a version 1 store gets its writer'],
+  ['U10', 'schema.mjs', '  if (from === 1) after.push(...backup.writer ?? []);\n', '', 'local: a version 1 store moves in one batch'],
   ['U47', 'install/store-restore.mjs', 'sameHead(await storeHead(driver), head)', 'await storeHead(driver) === head', 'cloudflare, file: restore gives the rows'],
   ['U11', 'install/store-restore.mjs', 'const state = open ? await leftAs(host.live, copy, entry, record) : \'open\';', 'const state = \'open\';', 'restore: a bookmark that Cloudflare does not take'],
   ['U12', 'install/store-restore.mjs', 'const landed = state === \'landed\' && from === \'file\';', 'const landed = false;', 'restore: a version 3 bookmark restore that landed'],
@@ -599,6 +599,13 @@ const upgradeMutants = [
   ['U69', 'install/store-rights.mjs', 'AND rowid > ? ORDER BY rowid LIMIT ${PAGE}', 'AND rowid > ? ORDER BY rowid LIMIT 2', 'restore: a token that ended by its time'],
   ['U50', 'install/command.mjs', '    if (writesStore(options)) noOpenRestore(record, recordPath);\n    const add', '    const add', 'local, file: a restore that stops'],
   ['U70', 'install/command.mjs', '    if (writesStore(options)) noOpenRestore(record, recordPath);\n    return store.open', '    return store.open', 'cloudflare: a restore that starts after'],
+  // A mark in the record ends a move whose reply was lost.
+  ['U71', 'install/engine.mjs', 'if (state.version < store.version || record.schemaMove) {', 'if (state.version < store.version) {', 'cloudflare: a move whose reply was lost ends'],
+  ['U72', 'install/store-upgrade.mjs', '      await settled();\n', '', 'bunny: a move whose reply was lost ends'],
+  ['U73', 'install/store-upgrade.mjs', "item.state = item.copy === copy ? 'done' : 'not done';", "item.state = 'done';", 'a move that is refused leaves no mark'],
+  ['U74', 'install/store-upgrade.mjs', 'if (!await readsBack(async () => isWriter(writerIn(await storeHead(driver)), owner.record))) throw notSeen();', '', 'bunny: a move whose reply was lost ends'],
+  ['U75', 'install/engine.mjs', 'if (record.schemaMove) refuse(', 'if (false) refuse(', 'cloudflare: a move whose reply was lost ends'],
+  ['U76', 'install/store-upgrade.mjs', "if (code === 'late_write') undo();", '', 'a move that is refused leaves no mark'],
 ];
 const operatorMutants = [
   ['OS09', operator, "old && name === 'action' ? 'word' : kind", 'kind', 'grant remove takes an old word'],
