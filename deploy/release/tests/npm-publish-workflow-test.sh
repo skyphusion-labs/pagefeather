@@ -46,6 +46,31 @@ has "$pub" 'npm-pack-check\.sh' && has "$dry" 'npm-pack-check\.sh'; ok "both job
 steps=$(awk '/^      - /{n++} n{print n "\t" $0}' <<< "$pub")
 smoke=$(awk -F'\t' '/npx-smoke\.sh/{print $1}' <<< "$steps" | sort -un); pubn=$(awk -F'\t' '/npm publish /{print $1}' <<< "$steps" | sort -un)
 [ "$(wc -l <<< "$smoke" | tr -d ' ')" = 2 ] && [ "$(wc -l <<< "$pubn" | tr -d ' ')" = 1 ] && [ "$(sort -n <<< "$smoke" | tail -1)" -lt "$pubn" ]; ok "both smoke steps come BEFORE the npm publish step, by step position" $?
+# The release record takes the digests from the log (#4599). The step that prints them and the publish step are one pinned block,
+# so the line is printed directly before npm publish, from the same TGZ, with nothing between them that could change the file.
+IFS= read -r -d '' rec <<'REC'
+      - name: Print what is about to be published, for the release record
+        env:
+          TGZ: ${{ steps.pack.outputs.tgz }}
+        run: |
+          set -euo pipefail
+          sha256=$(sha256sum "$TGZ" | cut -d' ' -f1)
+          integrity="sha512-$(openssl dgst -sha512 -binary "$TGZ" | openssl base64 -A)"
+          echo "publish-record: file=$(basename "$TGZ") version=${TAG#v} commit=$GITHUB_SHA sha256=$sha256 integrity=$integrity"
+      - name: Publish that exact tarball, with provenance
+        env:
+          TGZ: ${{ steps.pack.outputs.tgz }}
+        run: npm publish "$TGZ" --provenance --access public --ignore-scripts
+REC
+got=$(awk -F'\t' -v p="$pubn" '$1==p-1 || $1==p' <<< "$steps" | cut -f2- | head -n "$(grep -c '' <<< "${rec%$'\n'}")")
+[ "$got" = "${rec%$'\n'}" ]; ok "the step directly before npm publish prints file, version, commit, SHA-256 and integrity of the same TGZ" $?
+# run the pinned script on the three bytes "abc", whose digests are published test vectors (FIPS 180-2)
+recd=$(mktemp -d "${TMPDIR:-/tmp}/npm-wf-rec.XXXXXX") || exit 1
+printf abc > "$recd/x.tgz"
+out=$(TGZ="$recd/x.tgz" TAG=v1.2.3 GITHUB_SHA=c0ffee bash -c "$(awk '/^        run: \|$/{on=1; next} /^      - /{on=0} on' <<< "$rec" | sed 's/^          //')")
+rm -rf "${recd:?}"
+[ "$out" = "publish-record: file=x.tgz version=1.2.3 commit=c0ffee sha256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad integrity=sha512-3a81oZNherrMQXNJriBBMRLm+k6JqX6iCp7u5ktV05ohkpkqJ0/BqDa6PCOj/uu9RU1EI2Q86A4qmslPpUyknw==" ]; ok "that script prints the right digests" $?
+
 ! has "$pub" 'continue-on-error'; ok "no step of publish has continue-on-error, so a failed smoke blocks the publish" $?
 has "$pub" 'dist\.integrity|m\.dist\.integrity' && has "$pub" 'm\.dist\.attestations'; ok "publish reads back the integrity and the attestation" $?
 has "$pub" 'git merge-base --is-ancestor "\$GITHUB_SHA" origin/main' && has "$pub" 'VERSION' && has "$pub" 'package\.json'; ok "publish refuses a tag not on main and a VERSION or package.json mismatch" $?
@@ -234,6 +259,19 @@ if [ -z "${WF_DIR:-}" ]; then
           TGZ: ${{ steps.pack.outputs.tgz }}
         run: npm publish "$TGZ" --provenance --access public --ignore-scripts
       - name: Use the oldest supported Node major for the packed smoke'
+  # #4599: the record line removed, taken from another file, or printed after the publish
+  rec_line='          echo "publish-record: file=$(basename "$TGZ") version=${TAG#v} commit=$GITHUB_SHA sha256=$sha256 integrity=$integrity"
+'
+  mutate no-record-line npm-publish.yml "$rec_line" ''
+  mutate record-other-file npm-publish.yml 'sha256=$(sha256sum "$TGZ"' 'sha256=$(sha256sum package.json'
+  pub_step='      - name: Publish that exact tarball, with provenance
+        env:
+          TGZ: ${{ steps.pack.outputs.tgz }}
+        run: npm publish "$TGZ" --provenance --access public --ignore-scripts
+'
+  rec_head='      - name: Print what is about to be published, for the release record
+'
+  mutate record-after-publish npm-publish.yml "$pub_step" '' "$rec_head" "$pub_step$rec_head"
   mutate smoke-continue-on-error npm-publish.yml 'run: bash tests/ci/npx-smoke.sh "$TGZ"' 'run: bash tests/ci/npx-smoke.sh "$TGZ"
         continue-on-error: true'
   mutate pack-or-true npm-pack-check.sh 'tarball-scan.sh "$tgz" >&2' 'tarball-scan.sh "$tgz" >&2 || true'
