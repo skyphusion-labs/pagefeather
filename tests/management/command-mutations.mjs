@@ -290,6 +290,9 @@ const mutants = [
   ['O117', ops, 'next: `${SITE_REPAIR}run', 'next: `run', opsTests, '#4537 a failed static file check names the update'],
   ['O118', 'deploy/provision/standalone.mjs', 'a resumed run compared the site with the static files of', 'a resumed run read the static files of', opsTests, '#4503 each known sentence is a sentence of the CLI'],
   ['O119', 'deploy/provision/standalone.mjs', 'ADDED, but the static files were NOT checked', 'ADDED, static files not checked', opsTests, '#4503 each known sentence is a sentence of the CLI'],
+  ['O122', 'management/README.md', 'the tenant id as `tenant`, the site name as', 'the site name as', unit, '#4539 an entry with the keys'],
+  ['O120', 'management/README.md', 'up to 51 minutes from', 'up to 41 minutes from', opsTests, '#4539 the README gives the minutes'],
+  ['O121', 'management/README.md', 'stop time of at least 51', 'stop time of at least 40', opsTests, '#4539 the README gives the minutes'],
   ['O51', ops, "catch (error) { if (error.code === 'ENOENT') continue; throw error; }", "catch (error) { throw error; }", opsTests, "#4350 finish gets past"],
   // The versions in the capabilities reply (#4248).
   ['C90', 'management/execution.mjs', 'return success ? ', 'return true ? ', routes, '#4248 a Node file that gives no version'],

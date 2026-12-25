@@ -1652,3 +1652,16 @@ Deno.test('#4393 settle works on an add whose lost claim was set to unknown, wit
     assert.equal(done.code, 0, done.text);
     assert.equal(await f.siteRow(), 'absent');
   }, { recover: false, claim: false, folder: false }));
+
+// The operator sets the stop time of the service and waits after a lost run by these numbers.
+Deno.test('#4539 the README gives the minutes of the time limit of an add', () => {
+  const readme = readFileSync(join(here, 'README.md'), 'utf8').replace(/\s+/g, ' ');
+  const limit = SITE_ADD_TIMEOUT / 60000, wait = (SITE_ADD_TIMEOUT + LIMIT_MARGIN_MS) / 60000;
+  for (const [sentence, minutes] of [
+    [/A run has a time limit of 3000000 ms \((\d+) minutes\)/, limit],
+    [/A normal stop of the service can wait up to (\d+) minutes for a run/, limit],
+    [/a stop time of at least (\d+) minutes/, wait],
+    [/wait up to (\d+) minutes from the start of the run/, wait],
+  ]) assert.equal(Number(readme.match(sentence)?.[1]), minutes, String(sentence));
+  assert.ok(readme.includes(`time limit of ${SITE_ADD_TIMEOUT} ms`));
+});
