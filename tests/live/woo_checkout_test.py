@@ -39,6 +39,22 @@ def sample():
 
 
 class Tests(unittest.TestCase):
+    def test_interim_samples_are_visible_before_the_next_poll(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'result.json'
+            trial = object.__new__(woo.Trial)
+            trial.run = {'samples': []}
+            with woo.sample_log(path) as trial.progress:
+                for ms in (0, 5000):
+                    trial.record_sample(dict(ms=ms))
+                    log = Path(str(path) + '.samples.jsonl')
+                    self.assertEqual([json.loads(line) for line in log.read_text().splitlines()],
+                                     trial.run['samples'])
+                    self.assertEqual(log.stat().st_mode & 0o077, 0)
+            with self.assertRaises(FileExistsError):
+                woo.sample_log(path)
+
+
     def test_plan(self):
         for n in (1, 10, 50, 100):
             self.assertEqual(woo.plan('plain', n)['expected_orders'], n)
