@@ -73,6 +73,13 @@ export const ABSENT_GAP_MS = 120000;
 const LAG_HINT = 'A write to this Worker in the last 2 minutes (an upload or a settings PATCH) can cause this: the account answers inconsistently for about 2 minutes after a write. Wait 3 minutes and run it again.';
 const POLL_MS = 2000;
 const HYPERDRIVE_ID_RE = /^[0-9a-f]{32}$/;
+// pagefeather#4636: a value from Cloudflare is checked before it is printed. Account and KV namespace ids are 32 hex characters.
+const ID32_RE = /^[0-9a-f]{32}$/;
+// R2 bucket names: developers.cloudflare.com/r2/buckets/create-buckets/ (read 2026-12-25).
+const R2_BUCKET_RE = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+// Worker names: letters, digits and dashes, up to 255 characters (developers.cloudflare.com/workers/wrangler/configuration/,
+// read 2026-12-25). The underscore is let through too: the API name pattern of the deployments route accepts it.
+const WORKER_NAME_RE = /^[A-Za-z0-9_-]{1,255}$/;
 const FLAGS = ['nodejs_compat', 'enable_request_signal']; // as cli.mjs buildCfg
 export const mediaBucketFor = (name) => `pf-sa-${name}-media`;
 export const ocKvTitleFor = (name) => `pf-sa-${name}-oc`;
@@ -1644,9 +1651,20 @@ const UNREAD_LISTS = {
 };
 // pagefeather#4602: an unread item is what was not read, and how to let it be read. A refusal says both. A resource that another
 // fact already keeps says only the first, since the Worker is gone by then and there is nothing to run again.
+// Error text from Cloudflare: printable ASCII on one line.
+const oneLine = (s) => printable(String(s).replace(/\s+/g, ' '));
+// The first three names that can be shown. The others are counted, so a name that cannot be shown is still reported.
+const workerList = (ids) => {
+  const shown = ids.filter((id) => WORKER_NAME_RE.test(id));
+  const parts = shown.slice(0, 3);
+  if (shown.length > 3) parts.push(`and ${shown.length - 3} more`);
+  const hidden = ids.length - shown.length;
+  if (hidden) parts.push(`${parts.length ? 'and ' : ''}${hidden} with a name that cannot be shown`);
+  return parts.join(', ');
+};
 const answerOf = (r) => {
   const codes = Array.isArray(r.errors) ? r.errors.map((e) => e && e.code).filter((c) => c !== undefined && c !== null) : [];
-  return `HTTP ${r.status}${codes.length ? `, Cloudflare code ${codes.join(', ')}` : ''}${r.status === 0 ? ' (no answer)' : ''}`;
+  return `HTTP ${r.status}${codes.length ? `, Cloudflare code ${oneLine(codes.join(', ')).slice(0, 100)}` : ''}${r.status === 0 ? ' (no answer)' : ''}`;
 };
 const unreadText = (key, r, note) => {
   const [label, grant] = UNREAD_LISTS[key];
@@ -1708,10 +1726,12 @@ async function bindingsOfOthers(ctx, name) {
   ]);
   const broken = [];
   const split = []; // Workers in a gradual deployment: more permission would not help
+  const bare = []; // Workers with an empty deployment list, which is an answer and not a failed read (pagefeather#4636)
   const read = async (fn, script) => {
     try { await fn(); } catch (e) {
       if (e?.gradual && script) split.push(script);
-      else broken.push(e && e.message ? String(e.message).slice(0, 200) : '');
+      else if (e?.noDeployment && script) bare.push(script);
+      else broken.push(e && e.message ? oneLine(e.message).slice(0, 200) : '');
     }
   };
   for (const worker of workers || []) {
@@ -1761,10 +1781,8 @@ async function bindingsOfOthers(ctx, name) {
     const more = named.length > 3 ? `, and ${named.length - 3} more` : '';
     unread.push({ what: `a script or project in those lists could not be read${named.length ? ` (${named.slice(0, 3).join(', ')}${more})` : ''}`, fix: 'Give the token Workers Scripts Read and Pages Read, and run again' });
   }
-  if (split.length) {
-    const more = split.length > 3 ? `, and ${split.length - 3} more` : '';
-    unread.push({ what: `these Workers are in a gradual deployment (no version at 100%), so what they bind cannot be read: ${split.slice(0, 3).join(', ')}${more}`, fix: 'Finish or roll back the gradual deployment of each, and run again' });
-  }
+  if (split.length) unread.push({ what: `these Workers are in a gradual deployment (no version at 100%), so what they bind cannot be read: ${workerList(split)}`, fix: 'Finish or roll back the gradual deployment of each, and run again' });
+  if (bare.length) unread.push({ what: `these Workers have no deployment, so what they bind cannot be read: ${workerList(bare)}`, fix: 'Deploy or delete each one, then run again' });
   const lost = [];
   let notStatic = false;
   for (const project of pages || []) {
@@ -1784,32 +1802,40 @@ async function bindingsOfOthers(ctx, name) {
 // pagefeather#4602: wrangler has its own login, which can reach another account with a Worker of the same name, so each printed
 // command names the account. In wrangler 4.107.0 an `account_id` in a configuration file wins over the variable.
 const onAccount = (acct) => {
-  if (typeof acct !== 'string' || !acct) throw new Error('a printed wrangler command needs the account id');
+  if (typeof acct !== 'string' || !ID32_RE.test(acct)) refuse('worker remove: Nothing was deleted. The Cloudflare account id is not a 32 character hex id, so no command can name the account.');
   return `CLOUDFLARE_ACCOUNT_ID=${acct} wrangler`;
 };
 const NO_CONFIG = 'in a folder with no Wrangler configuration file (an account_id in such a file wins over CLOUDFLARE_ACCOUNT_ID)';
 
 // Cloudflare refuses to delete a bucket that holds objects
 // (developers.cloudflare.com/r2/buckets/delete-buckets/, read 2026-12-25), so the hand step empties it first.
-const handDelete = (part, id, acct) => (part === 'R2 bucket'
-  ? `empty the bucket ${id} (Cloudflare dashboard of account ${acct}: R2 object storage, the bucket, Settings, Empty Bucket; this deletes every object in it, with no undo, and Cloudflare refuses to delete a bucket that holds objects), then run: ${onAccount(acct)} r2 bucket delete ${id}`
-  : `run: ${onAccount(acct)} kv namespace delete --namespace-id ${id}`);
+const idShown = (part, id) => typeof id === 'string' && (part === 'R2 bucket' ? R2_BUCKET_RE : ID32_RE).test(id);
+const partText = (part, id) => (idShown(part, id) ? `${part} ${id}` : `${part} (its ${part === 'R2 bucket' ? 'name' : 'id'} cannot be shown)`);
+// `title` is the KV namespace title that Pagefeather made for the site. A value that fails its check gets no command.
+const handDelete = (part, id, acct, title) => {
+  if (part === 'R2 bucket') return idShown(part, id)
+    ? `empty the bucket ${id} (Cloudflare dashboard of account ${acct}: R2 object storage, the bucket, Settings, Empty Bucket; this deletes every object in it, with no undo, and Cloudflare refuses to delete a bucket that holds objects), then run: ${onAccount(acct)} r2 bucket delete ${id}`
+    : `check the buckets on the R2 object storage page of the Cloudflare dashboard of account ${acct}. The bucket name that Cloudflare gave is not a valid R2 bucket name, so no command is printed`;
+  return idShown(part, id)
+    ? `run: ${onAccount(acct)} kv namespace delete --namespace-id ${id}`
+    : `open the Workers KV page of the Cloudflare dashboard of account ${acct} and delete the namespace with the title ${title}. The id that Cloudflare gave is not 32 hex characters, so no command is printed. If no namespace has that title, delete nothing`;
+};
 
 // Said while the Worker is still there, so "run again" works. A read that fails each time must not trap the operator, so it also
 // says how to remove the site by hand, without the proof, and what stays: after the Worker is gone nothing else names it.
-function unprovenRemoval({ name, kind, acct, items, live }) {
+function unprovenRemoval({ name, kind, acct, items, live, title }) {
   const blocked = items.filter((i) => i.gaps?.length);
   const stays = items.filter((i) => i.keep);
   const goes = items.filter((i) => !i.keep);
   const gaps = [...new Set(blocked.flatMap((i) => i.gaps))];
   return [
     `worker remove ${name}: Nothing was deleted.`,
-    `It is not proven that ${blocked.map((i) => `${i.part} ${i.id}`).join(' and ')} can be deleted, because:`,
+    `It is not proven that ${blocked.map((i) => partText(i.part, i.id)).join(' and ')} can be deleted, because:`,
     ...gaps.map((g) => `  ${g.what}. ${g.fix}.`),
     `If the same read fails each time, you can remove the site by hand, without this proof, on Cloudflare account ${acct}. First verify yourself that what you delete belongs to this site and that no other Worker or Pages project uses it. Run each wrangler command ${NO_CONFIG}.`,
     `  Delete the Worker${kind === 'wp' ? ' (this DELETES its database with all its content; there is no undo)' : ''}, run: ${onAccount(acct)} delete --name ${name}`,
-    ...goes.map((i) => `  Then ${handDelete(i.part, i.id, acct)}`),
-    ...(stays.length ? ['These are not part of those steps. Note them before the Worker is gone:', ...stays.map((i) => `  ${i.part} ${i.id}: ${i.keep}`)] : []),
+    ...goes.map((i) => `  Then ${handDelete(i.part, i.id, acct, title)}`),
+    ...(stays.length ? ['These are not part of those steps. Note them before the Worker is gone:', ...stays.map((i) => `  ${partText(i.part, i.id)}: ${i.keep}`)] : []),
     ...(kind === 'a' ? [retainedMysql(live, acct)] : []),
   ].join('\n');
 }
@@ -1880,8 +1906,9 @@ function retainedMysql(bindings, acct) {
   ].join('\n');
 }
 
-async function readRemoval(ctx, a) {
+export async function readRemoval(ctx, a) {
   const name = a.name;
+  onAccount(ctx.acct); // pagefeather#4636: before the first request, because every printed command names the account
   const own = await ownership(ctx, name);
   requireOurs(own, 'remove', name);
   const nonce = retryNonceOf(own.tags);
@@ -1910,17 +1937,17 @@ async function readRemoval(ctx, a) {
   const kvB = live.find((b) => b.type === 'kv_namespace' && b.name === 'OC_KV');
   if (kvB) {
     const id = kvB.namespace_id;
-    const t = await call(ctx, 'GET', `/accounts/${ctx.acct}/storage/kv/namespaces/${id}`);
+    const t = await call(ctx, 'GET', removalResourcePath(ctx, { part: 'KV namespace', id }));
     const title = t.ok ? t.result?.title : undefined;
     const bound = (b) => b.type === 'kv_namespace' && b.namespace_id === id;
     // pagefeather#4626: a title that was not read is a failed read. A 404 and another title are facts.
-    const own = t.status !== 404 && typeof title !== 'string' ? [{ what: `the title of KV namespace ${id} could not be read (${answerOf(t)})`, fix: 'If the token lacks the permission, give it "Workers KV Storage Read" or "Workers KV Storage Edit" and run again' }] : [];
+    const own = t.status !== 404 && typeof title !== 'string' ? [{ what: `the title of ${idShown('KV namespace', id) ? `KV namespace ${id}` : 'the KV namespace that OC_KV binds'} could not be read (${answerOf(t)})`, fix: 'If the token lacks the permission, give it "Workers KV Storage Read" or "Workers KV Storage Edit" and run again' }] : [];
     const proof = !own.length && title !== retryName(ocKvTitleFor(name), nonce) ? { keep: `its title is not the one pagefeather made for this site (${ocKvTitleFor(name)}), or the namespace was not found` }
       : shared(bound, own);
     items.push({ part: 'KV namespace', id, ...proof });
   }
   // pagefeather#4602: refused here, before the report file and the first DELETE. After the Worker is gone a second run cannot finish.
-  if (items.some((i) => i.gaps?.length)) refuse(unprovenRemoval({ name, kind, acct: ctx.acct, items, live }));
+  if (items.some((i) => i.gaps?.length)) refuse(unprovenRemoval({ name, kind, acct: ctx.acct, items, live, title: retryName(ocKvTitleFor(name), nonce) }));
   return { kind, live, items, nonce };
 }
 
@@ -1962,16 +1989,17 @@ async function removeCmd(ctx, a, io) {
         await deleteR2Bucket(ctx, it.id);
         if (!await poll(io, READBACK_BOUND_MS, async () => (await call(ctx, 'GET', `/accounts/${ctx.acct}/r2/buckets/${it.id}`)).status === 404)) throw new Error('it did not read back gone');
       } else {
-        const d = await call(ctx, 'DELETE', `/accounts/${ctx.acct}/storage/kv/namespaces/${it.id}`);
+        const d = await call(ctx, 'DELETE', removalResourcePath(ctx, it));
         if (!d.ok && d.status !== 404) throw new Error(why(d));
-        if (!await poll(io, READBACK_BOUND_MS, async () => (await call(ctx, 'GET', `/accounts/${ctx.acct}/storage/kv/namespaces/${it.id}`)).status === 404)) throw new Error('it did not read back gone');
+        if (!await poll(io, READBACK_BOUND_MS, async () => (await call(ctx, 'GET', removalResourcePath(ctx, it))).status === 404)) throw new Error('it did not read back gone');
       }
-      io.out(`deleted the ${it.part} ${it.id} (read back gone)`);
-    } catch (e) { left.push({ ...it, keep: `the delete failed (${(e && e.message) || 'error'})` }); }
+      io.out(`deleted the ${partText(it.part, it.id)} (read back gone)`);
+    } catch (e) { left.push({ ...it, keep: `the delete failed (${oneLine((e && e.message) || 'error').slice(0, 300)})` }); }
   }
   for (const l of left) {
-    if (l.info) { io.err(`  kept: ${l.part} ${l.id}: ${l.keep}`); continue; }
-    io.err(`  LEFT BEHIND: ${l.part} ${l.id}: ${l.keep}. Verify nothing else uses it, then by hand, ${NO_CONFIG}: ${handDelete(l.part, l.id, ctx.acct)}`);
+    if (l.info) { io.err(`  kept: ${partText(l.part, l.id)}: ${l.keep}`); continue; }
+    const where = idShown(l.part, l.id) ? `, ${NO_CONFIG}` : '';
+    io.err(`  LEFT BEHIND: ${partText(l.part, l.id)}: ${l.keep}. Verify nothing else uses it, then by hand${where}: ${handDelete(l.part, l.id, ctx.acct, retryName(ocKvTitleFor(name), nonce))}`);
   }
   if (kind === 'a') {
     const notice = retainedMysql(again, ctx.acct);
