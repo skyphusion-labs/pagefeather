@@ -2330,6 +2330,34 @@ for (const [kind, inventory] of [
     uncertain.code === 2 && !/abandon/i.test(uncertain.err) && cf.writes().length === before);
 }
 
+// The record is absent and only the claim lookup fails (#4526).
+{
+  const retry = join(work, 'missing-retry'), made = [];
+  const original = fs.lstatSync;
+  try {
+    fs.lstatSync = (path, ...args) => {
+      if (path === retry + '.claim') throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      return original(path, ...args);
+    };
+    syncBuiltinESMExports();
+    sa.noteEarlierRun({ made }, retry, 'blog');
+  } finally {
+    fs.lstatSync = original;
+    syncBuiltinESMExports();
+  }
+  ok('an unreadable claim without a record still lists resources (#4526)',
+    ['probe', 'reservation', 'bucket', 'kv', 'packs'].every(word => made.includes(word)), made.join(','));
+}
+
+// A regular file as parent makes every marker lookup fail with ENOTDIR (#4526).
+{
+  const parent = join(work, 'blocked-parent'), made = [];
+  writeFileSync(parent, '');
+  sa.noteEarlierRun({ made }, join(parent, 'retry'), 'blog');
+  ok('unknown markers keep possible resources (#4526)',
+    ['probe', 'reservation', 'bucket', 'kv', 'packs', 'script', 'route', 'install'].every(word => made.includes(word)), made.join(','));
+}
+
 // pagefeather#4461: a rerun of a retry file uses the credential files that it records.
 {
   const retry = join(work, 'paths.retry.json'), admin = join(work, 'paths.admin.json'), token = join(work, 'paths.token');
@@ -2395,34 +2423,6 @@ for (const [kind, inventory] of [
     ok(`after an ${what}, the corrected command completes (#4461)`, good.code === 0, good.err);
   }
   chmodSync(locked, 0o700);
-}
-
-// The record is absent and only the claim lookup fails (#4526).
-{
-  const retry = join(work, 'missing-retry'), made = [];
-  const original = fs.lstatSync;
-  try {
-    fs.lstatSync = (path, ...args) => {
-      if (path === retry + '.claim') throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
-      return original(path, ...args);
-    };
-    syncBuiltinESMExports();
-    sa.noteEarlierRun({ made }, retry, 'blog');
-  } finally {
-    fs.lstatSync = original;
-    syncBuiltinESMExports();
-  }
-  ok('an unreadable claim without a record still lists resources (#4526)',
-    ['probe', 'reservation', 'bucket', 'kv', 'packs'].every(word => made.includes(word)), made.join(','));
-}
-
-// A regular file as parent makes every marker lookup fail with ENOTDIR (#4526).
-{
-  const parent = join(work, 'blocked-parent'), made = [];
-  writeFileSync(parent, '');
-  sa.noteEarlierRun({ made }, join(parent, 'retry'), 'blog');
-  ok('unknown markers keep possible resources (#4526)',
-    ['probe', 'reservation', 'bucket', 'kv', 'packs', 'script', 'route', 'install'].every(word => made.includes(word)), made.join(','));
 }
 
 // pagefeather#4461: a record that names a folder that is gone, and recorded files that add does not take over.
