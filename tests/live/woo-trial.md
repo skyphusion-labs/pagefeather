@@ -16,8 +16,7 @@ when expired drafts are already present.
 2. Install only `woo-fixture.php` from this directory as an MU plugin before
    building the private site. Supply PHP constants `PF_WOO_TEST=true`,
    `PF_WOO_ORIGIN` (store HTTPS origin), `PF_WOO_SINK` (sink HTTPS origin)
-   and `PF_WOO_KEY` (the sink key) privately at runtime. Never embed a key
-   in a package, tracked config or static asset.
+   and `PF_WOO_KEY` (the sink key) privately at runtime.
 
    From the repository root, run
    `python3 research/woo-trial-3828/stage.py /absolute/path/to/throwaway-checkout`
@@ -26,8 +25,12 @@ when expired drafts are already present.
    hand. The patched `runtime/index/boot.mjs` writes the four constants to
    `wp-runtime.php` only when the store has the `WOO_KEY` secret. Use the
    store and sink HTTPS origins without paths for `SITE_ORIGIN` and
-   `TRIAL_SINK`. Bind the same 64 lowercase hexadecimal characters as the secret on
-   both Workers. Never deploy the staged tree to a production site.
+   `TRIAL_SINK`. Bind the same 64 lowercase hexadecimal characters as
+   the secret on both Workers. Never deploy the staged tree to a production
+   site.
+
+   Keep the secret in the Worker bindings. Never embed a key
+   in a package, tracked config or static asset.
 3. Use the staged `runtime/woo-entry.js` for setup and the entire trial.
    In the store Worker config beside the entry, replace `main = "index.js"`
    with `main = "woo-entry.js"`. The entry and the HTTP bridge must share
