@@ -1015,9 +1015,11 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 {
   const free = makeCf({ plan: 'free' });
   const r = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'aws:us-east-1'], free);
-  ok('Free account: exit 2 with the Free text and the b-dosql way out', r.code === 2 && /Workers Free/.test(r.err) && /worker add --kind wp/.test(r.err), r.err);
+  ok('Free account: exit 2 with the Free text and the b-dosql way out', r.code === 2 && /this account is on Workers Free/.test(r.err) && /worker add --kind wp/.test(r.err), r.err);
   const w = free.writes();
   ok('Free account: the only write is the probe upload; no bucket, no KV namespace, no script, no delete', w.length === 1 && /PUT .*pf-plancheck-/.test(w[0]) && free.scripts.size === 0 && free.buckets.size === 0 && free.kvs.size === 0, w.join(' | '));
+  const line = /^plan check \(#2197\): is this account on Workers Paid\? One probe upload, pf-plancheck-[0-9a-f]{12}\. Workers Free refuses it; on Workers Paid it is made and deleted at once\.$/m;
+  ok('the plan check line says the probe is made and deleted on Workers Paid only (pagefeather#4672)', line.test(`${r.out}\n${r.err}`), `${r.out}\n${r.err}`);
   const weird = makeCf({ plan: 'weird' });
   const r2 = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'aws:us-east-1'], weird);
   ok('an answer that is neither Free nor Paid fails closed: it throws (exit 1), makes nothing', r2.thrown && /could not tell Free from Paid/.test(r2.thrown.message) && weird.buckets.size === 0 && weird.kvs.size === 0 && ![...weird.scripts.keys()].includes('mystore'), `${r2.code} ${r2.thrown && r2.thrown.message}`);
@@ -1128,6 +1130,25 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     const before = cf.calls.length;
     const r = await go(['remove-status', 'blog', '--report', put(why2, obj)], cf);
     ok(`remove-status refuses a report with ${why2} (exit 2, no request)`, r.code === 2 && /invalid or belongs to another/.test(r.err) && cf.calls.length === before, `${r.code} ${r.err}`);
+  }
+}
+
+// pagefeather#4670: the database text follows the state of the Worker. Kind a keeps its database in every state.
+{
+  const states = {
+    present: { make: () => { const cf = makeCf(); seed(cf, 'blog', [sa.TAG], WP); return cf; }, code: 3, wp: 'attached to the Worker' },
+    absent: { make: () => makeCf(), code: 0, wp: 'deleted with the Worker' },
+    unverified: { make: () => { const cf = makeCf({ tagsFail: true }); seed(cf, 'blog', [sa.TAG], WP); return cf; }, code: 3, wp: 'unverified' },
+  };
+  for (const [state, { make, code, wp }] of Object.entries(states)) {
+    for (const [kind, database] of [['wp', wp], ['a', 'retained']]) {
+      const report = join(work, `rs-db-${kind}-${state}.json`);
+      writeFileSync(report, JSON.stringify({ version: 1, account: ACCT, name: 'blog', kind, resources: [{ part: 'R2 bucket', id: 'pf-sa-blog-media', retained: false }] }), { mode: 0o600 });
+      const r = await go(['remove-status', 'blog', '--report', report], make());
+      const got = r.out ? JSON.parse(r.out) : {};
+      ok(`remove-status database text, kind ${kind}, Worker ${state}: "${database}", exit ${code} (pagefeather#4670)`,
+        got.worker === state && got.database === database && r.code === code, `${r.code} ${got.worker} ${got.database} ${r.err}`);
+    }
   }
 }
 
@@ -1353,7 +1374,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   // O2: the Free refusal makes no onboard call (red on the old code: it refused the missing --hyperdrive and never reached the probe)
   const free = makeCf({ plan: 'free' }); const ob0 = onboardStub(free);
   const rf = await go(A1, free, { extra: { onboard: ob0 } });
-  ok('one command, Free account: exit 2 with the Free text (the plan check ran)', rf.code === 2 && /Workers Free/.test(rf.err), `${rf.code} ${rf.err}`);
+  ok('one command, Free account: exit 2 with the Free text (the plan check ran)', rf.code === 2 && /this account is on Workers Free/.test(rf.err), `${rf.code} ${rf.err}`);
   ok('one command, Free account: onboard is NEVER called (no billed database, then a refusal)', ob0.calls.length === 0 && !free.calls.includes('ONBOARD'));
   ok('one command, Free account: the only write is the probe upload', free.writes().length === 1 && /PUT .*pf-plancheck-/.test(free.writes()[0]), free.writes().join(' | '));
   const weird = makeCf({ plan: 'weird' }); const obw = onboardStub(weird);

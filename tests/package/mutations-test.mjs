@@ -306,6 +306,9 @@ mutant('worker remove-status accepts a bad resource id (pagefeather#2929)', SA, 
 mutant('worker remove-status accepts more than two resources (pagefeather#2929)', SA, [[SF,
   "report.resources.length > 2 ||", "false ||"]]);
 
+mutant('worker remove-status says a gone Worker still holds the database (pagefeather#4670)', SA, [[SF,
+  "absent: 'deleted with the Worker'", "absent: 'attached to the Worker'"]]);
+
 // #2901: the restore checksum and resource ownership guards fail closed.
 const recovery = 'deploy/provision/worker-recovery.mjs';
 mutant('worker restore accepts media with a different digest', SA, [[recovery,
