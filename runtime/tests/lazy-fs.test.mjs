@@ -337,3 +337,14 @@ test('index.js: every call into the lazy file system passes the state it needs',
 	]) assert.equal(src.split(text).length - 1, 1, who + ' passes lfs and stats');
 	assert.equal(count(/(?<!function )\bnoteInflated\((?:drop, contents\.length|drop, bytes), lfs, stats\)/g), 2, 'a node read, and a split file');
 });
+
+test('a whole read after MEMFS truncation needs no remote pack (#4499)', () => {
+	const node = {};
+	attachLazyContents(node, 12, () => assert.fail('pack is absent'),
+		{ src: 'site', path: '/a.php', pin: 'read' }, createLfs(() => ({})), stat0());
+	// MEMFS.resizeFileStorage clears the buffer and length at size zero.
+	node.contents = null;
+	node.usedBytes = 0;
+	assert.deepEqual(node.contents, new Uint8Array(0));
+	assert.equal(node.pfWritten(), true);
+});

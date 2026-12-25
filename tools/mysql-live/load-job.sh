@@ -12,8 +12,9 @@
 # step failed; 23 the secret scan found a secret or did not work (nothing is shipped). What was measured before a stop
 # still ships, but only after a scan that answered "nothing found".
 # ADMIN_PASSWORD and SPIKE_TOKEN may hold only A-Z a-z 0-9 . _ ~ - (the generated ones are hex). No such value has an
-# escaped or URL-encoded second form, so the scan of the written form is enough (#4519).
+# escaped or URL-encoded second form. The scan misses derived values such as base64 and hashes.
 set -uo pipefail
+export LC_ALL=C
 umask 077
 PF_SHA=__PF_SHA__
 RT=${BOX_ROOT:-/root}
@@ -29,7 +30,7 @@ finish() {
   local rc=$?
   [ -z "$VMSTAT_PID" ] || kill "$VMSTAT_PID" 2>/dev/null
   # With no patterns the job stopped before it measured anything, and there is nothing to ship.
-  if [ -s "$PATTERNS" ]; then scan_and_ship; fi
+  if [ -s "$PATTERNS" ]; then scan_and_ship; elif [ "$rc" -eq 0 ]; then withhold "missing scan patterns"; fi
   rm -f "$PATTERNS"
   exit "$rc"
 }

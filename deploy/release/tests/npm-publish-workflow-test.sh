@@ -62,7 +62,7 @@ IFS= read -r -d '' rec <<'REC'
           TGZ: ${{ steps.pack.outputs.tgz }}
         run: npm publish "$TGZ" --provenance --access public --ignore-scripts
 REC
-got=$(awk -F'\t' -v p="$pubn" '$1==p-1 || $1==p' <<< "$steps" | cut -f2- | head -n "$(grep -c '' <<< "${rec%$'\n'}")")
+got=$(awk -F'\t' -v p="$pubn" '$1==p-1 || $1==p' <<< "$steps" | cut -f2-)
 [ "$got" = "${rec%$'\n'}" ]; ok "the step directly before npm publish prints file, version, commit, SHA-256 and integrity of the same TGZ" $?
 # run the pinned script on the three bytes "abc", whose digests are published test vectors (FIPS 180-2)
 recd=$(mktemp -d "${TMPDIR:-/tmp}/npm-wf-rec.XXXXXX") || exit 1
@@ -268,6 +268,10 @@ if [ -z "${WF_DIR:-}" ]; then
         env:
           TGZ: ${{ steps.pack.outputs.tgz }}
         run: npm publish "$TGZ" --provenance --access public --ignore-scripts
+'
+  mutate skip-publish npm-publish.yml "$pub_step" "$pub_step"'        if: ${{ false }}
+'
+  mutate replace-publish-shell npm-publish.yml "$pub_step" "$pub_step"'        shell: bash -c "true" {0}
 '
   rec_head='      - name: Print what is about to be published, for the release record
 '

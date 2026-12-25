@@ -392,6 +392,10 @@ ok("a changed broker file after the receipt is refused", r is not None and "para
 print("the preflight's own self-check goes red when the broker would refuse")
 sys.path.insert(0, HERE)
 import preflight as pf
+for i, box in enumerate(("mr1214p-b1", "mr1214p-b001", "mr1214p-b01\n")):
+    invalid = base()
+    invalid["jobs"][0]["box"] = box
+    red_on("malformed box %r" % box, invalid, "plan", "stem%d" % i)
 plan, probs = pf.load_plan(os.path.join(ROUND, "plan.json"))
 ok("the green plan loads in-process with no problem", not probs, str(probs))
 texts = {j["name"]: pf.build_text(j, ROUND) for j in plan["jobs"]}
@@ -406,13 +410,12 @@ w3 = json.loads(json.dumps(w)); w3["receipt"]["receipt_format"] = 1; w3["digest"
 ok("broker_accepts names a wrong format", any("format" in x for x in pf.broker_accepts(plan, w3, lead, fb)), str(pf.broker_accepts(plan, w3, lead, fb)))
 
 print("ernst review of #2566 (findings 1, 2, 3, 7)")
-# finding 1: a plan that only the self-check refuses. The box mr1214p-b1 passes the plan grammar and every job check, but is not a broker stem (mr1214<letter>-bNN), so
-# parallel.verify_receipt refuses it. The exit 1, the one red check and NO receipt prove main() runs broker-accepts-receipt before it writes.
-plan = base(); jb = plan["jobs"][0]
-jb["box"] = "mr1214p-b1"
-jb["inputs"].update({"SITE_WP": "mr1214pb1a", "SITE_WC": "mr1214pb1b", "SITE_WCAPI": "mr1214pb1c", "SITE_STORE": "mr1214pb1d", "STATE_BUCKET_NAME": "mr1214p-b1-tfstate"})
-rc, out, rcpt8 = run(plan, "selfcheck", only=None)
-ok("a box the broker refuses: the self-check alone is red, exit 1, NO receipt (main runs broker-accepts-receipt before the write)",
+# A malformed box now fails plan validation (#4221). Produce an old receipt
+# in a disposable copy so only the broker self-check can stop the write.
+broken = tree_copy("selfcheck", {"tests/conformance/preflight.py": (
+    '"receipt_format": par.RECEIPT_FORMAT,', '"receipt_format": 1,')})
+rc, out, rcpt8 = run(base(), "selfcheck", only=None, sh=broken)
+ok("an old receipt: the self-check alone is red, exit 1, NO receipt (main checks before writing)",
    rc == 1 and failed_names(out) == ["broker-accepts-receipt"] and "the broker would refuse the receipt for lane p" in out and not os.path.exists(rcpt8), "%s\n%s" % (failed_names(out), out[-700:]))
 # finding 2 and CR #2659: the host is bound per JOB; the plan does not pick it freely (the broker's exact set, imported)
 AZ = ".mysql.database.azure.com"

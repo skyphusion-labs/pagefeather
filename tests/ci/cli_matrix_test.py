@@ -1016,6 +1016,13 @@ with patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
         initial = (src_case("initial", name) if edge == "bunny" else
                    wcase("initial", [edge, "add", DD + name, "--source", SRC], name))
         update = wcase("renew", [edge, "update", DD + name, "--source", SRC], name)
+        if edge == "azion":
+            reset_log()
+            with patch.object(cm, "prepare_runtime", side_effect=[cm.CaseRefused("refused: preparation failed"), None]):
+                _, rejected, _, _ = drive([initial, update], header={"source_sha": SRCSHA})
+            ok("a refused preparation gives no authority to update (#4168)",
+               "preparation failed" in rejected["initial"]["error_message"]
+               and "earlier case" in (rejected["renew"].get("error_message") or "") and not stub_calls())
         aliases = [wcase(cid, prefix + ["update", name, "--edge", edge, "--state", DD + name,
                                           "--source", SRC], name)
                    for cid, prefix in (("short", ["site"]), ("long", ["wfp", "site"]))]
@@ -1543,6 +1550,10 @@ with patch.object(cm, "check_write", side_effect=check_other_writes):
 ok("#3739: a probe add cannot pair a database with a different site either",
    r["m4-mismatch-db"]["exit"] == 0 and r["m4-mismatch-del"]["status"] == "fail"
    and r["m4-mismatch-del"]["error_kind"] == "refused" and "remove" not in stub_calls())
+for key in ("ps_db_name", "Ps_Db_Name"):
+    ok("refuse database overrides regardless of case: " + key,
+       "PS_DB_NAME" in (cm.ps_problem(cm.classify(["site", "add", "ls1220-u1"]), {key: ""}, psheader, pairs, "ls1220-u1") or ""))
+
 ps_override = mkenv("ps-override.env", "PS_DB_NAME=ls1220-u2\n")
 reset_log()
 rc, r, _, _ = drive([wcase("m4-override", ["site", "add", "ls1220-u1", "--db", "mysql", "--create", "planetscale"],

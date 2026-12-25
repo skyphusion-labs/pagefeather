@@ -31,6 +31,12 @@ def gh(path, out=None):
     return None if out else json.loads(result.stdout)
 
 
+def require_no_main_tag(repo):
+    reply = subprocess.run(['gh', 'api', '--include', f'repos/{repo}/git/ref/tags/main'], capture_output=True)
+    if reply.returncode != 1 or not re.match(rb'HTTP/[0-9.]+ 404\b', reply.stdout):
+        raise Refused('could not confirm that the main tag is absent')
+
+
 def on_main(repo, commit, label):
     # compare/<base>...<head>: "ahead" or "identical" means that main holds the base commit.
     if gh(f'repos/{repo}/compare/{commit}...main').get('status') not in ('ahead', 'identical'):
@@ -47,6 +53,7 @@ def checked_artifact(repo, run_id, harness, commit):
     if (run.get('head_repository') or {}).get('full_name') != repo:
         raise Refused(f'run {run_id}: it ran the code of another repository')
     # A tag can have the name main, so the branch name alone does not prove the code.
+    require_no_main_tag(repo)
     on_main(repo, harness, 'harness')
     on_main(repo, commit, 'built')
     name = f'woo-runtime-{commit}'

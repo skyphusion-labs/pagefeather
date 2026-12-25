@@ -20,6 +20,8 @@ FAKE_LOAD = '''import json, os, time
 mode, level = os.environ["LOAD_MODE"], int(os.environ["LEVELS"])
 with open(os.environ["CALLS"], "a") as f:
     f.write("%s %d setup=%s seconds=%s woo=%s\\n" % (mode, level, os.environ["SETUP"], os.environ["SECONDS"], os.environ["WOO"]))
+if os.environ.get("EMPTY_PATTERNS"):
+    open(os.path.join(os.environ["BOX_ROOT"], "patterns"), "w").close()
 if os.environ.get("UNREADABLE"):
     locked = os.path.join(os.path.dirname(os.environ["ERRLOG"]), "locked")
     if not os.path.exists(locked):
@@ -150,6 +152,10 @@ class Job(unittest.TestCase):
     def test_ships_nothing_when_a_secret_is_in_the_output(self):
         self.refused(23, LEAK='1')
         self.assertFalse(os.path.exists(os.path.join(self.rt, 'out', 'out.tgz')))
+
+    def test_empty_patterns_prevent_success(self):
+        self.refused(23, EMPTY_PATTERNS="1")
+        self.assertFalse(os.path.exists(os.path.join(self.rt, "out", "out.tgz")))
 
     def test_ships_nothing_when_the_scan_cannot_read_a_file(self):
         # A real read error from grep: one staged file has mode 0.

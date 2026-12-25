@@ -29,6 +29,10 @@ const reasonOf = (errLines, code) => {
   if (text.length <= limit) return text;
   const usage = text.lastIndexOf('\nusage:');
   const error = text.lastIndexOf('\nerror:');
+  // pagefeather#4602: a refusal with hand steps is longer than the limit, and its first line says that nothing was deleted. One
+  // error block is kept from its start, up to a larger bound.
+  const block = error >= 0 ? text.slice(error + 1) : text.startsWith('error:') ? text : '';
+  if (usage < 0 && block.length > limit && block.length <= 8000) return block;
   if (usage > error) return text.slice(error + 1, usage).trim().slice(-limit);
   if (error < 0 && text.startsWith('usage:')) return text.slice(0, limit);
   return text.slice(-limit);

@@ -2,7 +2,7 @@
 
 **Status: written 2026-12-09 for sprint np1209 (epic #2002, issue #2007).** This page is the operator's step list for one release. [releasing.md](../engineering/releasing.md) is the contract: it says what a release is and why. If this page and that page disagree, that page wins and this page has a defect.
 
-A release makes three things: a GitHub Release with the bundle assets, an attestation of `a.SHA256SUMS`, of `SHA256SUMS` (the b-dosql bundle, #2244; the first release cut after #2244 merged is the first that has it) and of the WASIX operator `wasix.operator.tar.gz`, and the npm package `pagefeather` with provenance. One tag starts all three.
+A release makes three things: a GitHub Release with the bundle assets, an attestation of `a.SHA256SUMS`, of `SHA256SUMS` (the b-dosql bundle, #2244; the first release cut after #2244 merged is the first that has it) and of the WASIX operator `wasix.operator.tar.gz`, and the npm package `pagefeather` with provenance. Publishing the GitHub Release starts `release-bundle.yml`. That workflow dispatches `npm-publish.yml`. Pushing the tag alone starts neither workflow.
 
 ## Who does what
 
@@ -11,6 +11,18 @@ A release makes three things: a GitHub Release with the bundle assets, an attest
 - **An npm owner of the package** re-creates the trusted publisher when it expires (step 7). No one else can.
 
 ## 1. The release pull request
+
+For each release, check both direct MySQL assumptions (#4310). Record the
+date and both answers in the release pull request. On 2026-12-24 the
+[Workers TCP socket guide](https://developers.cloudflare.com/workers/runtime-apis/tcp-sockets/)
+said that outbound `connect()` uses a source prefix outside the published IP
+ranges. The [VPC network guide](https://developers.cloudflare.com/workers-vpc/configuration/vpc-networks/)
+said that the private binding does not support `starttls`.
+
+If either answer changes, review the firewall rules and the private connection
+path with the transport maintainer. Repeat the affected connection tests and
+update the provider guide and support limits before changing the recommendation.
+
 
 1. Change `VERSION` and `version` in `package.json` to the same new value, in one pull request. Before 1.0, a change that adds something is a MINOR bump. A fix is a PATCH bump.
 2. Run `node tests/package/pack-files-test.mjs`. It fails when the two files differ.
@@ -120,6 +132,7 @@ The job runs in the GitHub environment `npm`, on a `v*` tag ref only. A run on a
 4. **Verifies the attestations** of `a.SHA256SUMS`, `SHA256SUMS` and `wasix.operator.tar.gz` (`gh attestation verify`: this repository, `release-bundle.yml`, the tag ref, the tag commit). It checks every asset of each set against its sums file. Then it **writes the pin**: the sha256 of each sums file and of the WASIX operator (`sha256`, `sha256Wp`, `sha256Wasmer`) and the tag, into `deploy/provision/bundle-pin.json`. The publish job tests the same tarball from an empty directory and npm cache on Node 22 and 24 before it publishes.
 5. **Pack check.** It packs once. It checks the file list against `tests/package/golden-files.txt`, scans the unpacked tarball for secrets, and checks the pin inside it.
 6. **Publishes that exact tarball.** The step before it prints one `publish-record:` line with the file name, version, commit, SHA-256 and sha512 integrity of the archive (#4599); the release record takes the digests from that line. The publish command is `npm publish <tgz> --provenance --access public --ignore-scripts`.
+   Use that line for the release record only after the publish job succeeds, including the read-back from npm.
 7. **Reads it back.** It polls `npm view` every 20 s, up to 45 times (15 minutes). The version must exist, `dist.integrity` must equal the packed tarball, and `dist.attestations` must be present. A different integrity is red at once.
 
 ## 7. The trusted publisher (OIDC)

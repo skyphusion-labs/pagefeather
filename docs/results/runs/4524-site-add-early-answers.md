@@ -100,7 +100,7 @@ The trace came from `tests/live/request-trace.mjs`. It records only the requests
 ### Limits
 
 - One run met an early answer after the first 200. It passed. One case does not show that the wait is long enough.
-- No early 404 or 500 came on the admin login or on the Store API path, so those waits were not exercised live.
+- No unmarked 404 or 500 came on the admin login or on the Store API path, so those waits were not exercised live.
 - One account, one evening, one location, `workers.dev` with MySQL only. Not covered: SQLite, Workers for Platforms, a release download.
 
 ### Cleanup

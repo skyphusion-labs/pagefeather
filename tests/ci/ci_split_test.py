@@ -34,6 +34,14 @@ def red(label, text=None, oth=None, bs=None, want=None, nt=None, plan=None):
           bool(errs) and (want is None or any(want in e for e in errs)))
 
 
+# Removing only one copy must fail even though the union still contains the step.
+for part in ("ci-rest-b2", "ci-mgmt", "ci-mgmt2"):
+    start = ci.index("  " + part + ":\n")
+    for switch in ("node-version: '24'", "python-version: '3.12'"):
+        end = ci.index("\n", ci.index(switch, start)) + 1
+        begin = ci.rindex("      - uses:", start, end)
+        red(part + " without " + switch, ci[:begin] + ci[end:], want="runner switch")
+
 # a part's step dropped: the first test step of ci-rest-a
 red("a step dropped from a part", ci.replace("      - name: PHP syntax\n        run: for f in runtime/php/*.php runtime/tests/*.php deploy/import/*.php; do php -l \"$f\"; done\n", "", 1), want="a step is in no part")
 # a part dropped from needs

@@ -19,6 +19,8 @@ A release is a version of this repository, `vX.Y.Z`. The version is in the file 
    git fetch origin && git tag -s -a v0.1.0 -m "v0.1.0" <merge commit sha> && git push origin v0.1.0
    ```
 
+   Before publishing, [verify the signed tag on GitHub](../runbooks/npm-release.md#3-the-signed-tag). Stop if GitHub cannot verify the signature or the tag points to another commit.
+
 3. Publish the GitHub Release from the tag. Write the notes to a file first; never put the notes in a quoted shell string:
 
    ```sh
