@@ -1746,6 +1746,8 @@ class Run:
         self.guard(case or {}, p, env)
         self.check_wasmer_identity(case or {}, p)
         with self.case_source(p, argv) as args:
+            if p.first("--source"):
+                self.guard(case or {}, p, env)
             return run_child(self.command(args + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
 
     @contextlib.contextmanager
@@ -1770,6 +1772,9 @@ class Run:
                     raise CaseRefused(bad)
                 if self.version == GRAMMAR_VERSION and self.header["source_sha"] == PINNED_SOURCE_SHA:
                     prepare_runtime(p, checkout, tmp)
+                if (run_git(checkout, ["rev-parse", "HEAD"]) != self.header["source_sha"]
+                        or run_git(checkout, ["status", "--porcelain", "--untracked-files=all"]) != ""):
+                    raise CaseRefused("refused: private source changed during preparation")
                 args = list(argv)
                 for i, arg in enumerate(args):
                     if arg == "--source":
@@ -1810,6 +1815,8 @@ class Run:
             del self.wasmer_steps[case["site"]]  # Consume before dispatch, including on timeout or failure.
         # All delete-class commands with --source get a fresh private clone (#4169).
         with self.case_source(p, argv) as args:
+            if p.first("--source"):
+                self.guard(case or {}, p, env)
             return run_child(self.command(args + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
 
 

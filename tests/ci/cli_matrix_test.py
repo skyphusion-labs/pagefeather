@@ -977,6 +977,7 @@ touch node_modules/prepared
 npm.chmod(0o700)
 with open(os.path.join(SRC, "f.txt"), "w") as f:
     f.write("x\n")
+Path(SRC, ".gitignore").write_text("runtime/node_modules/\nruntime/vendor/\n")
 git("add", ".")
 git("commit", "-q", "-m", "x")
 SRCSHA = git("rev-parse", "HEAD")
@@ -1029,6 +1030,17 @@ with patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
         with patch.object(cm, "prepare_runtime") as prepare:
             ok(edge + " update without a matching add is refused before preparing runtime",
                row_refused([update], "renew", "earlier case", header={"source_sha": SRCSHA}) and not prepare.called)
+    real_prepare = cm.prepare_runtime
+
+    def dirty_checkout(parsed, checkout, temp):
+        real_prepare(parsed, checkout, temp)
+        Path(checkout, "f.txt").write_text("changed")
+
+    with patch.object(cm, "prepare_runtime", dirty_checkout):
+        ok("preparation cannot change tracked source (#4171)", row_refused(
+            [src_case("dirty-prep", "ls1220-dirty")], "dirty-prep", "changed during preparation",
+            header={"source_sha": SRCSHA}))
+
     # A late patch can fail after the loader already exists (#4167).
     npm.write_text(npm.read_text() + "touch node_modules/fail-after-loader\n")
     ok("a partial loader refuses Bunny before CLI launch", row_refused(
