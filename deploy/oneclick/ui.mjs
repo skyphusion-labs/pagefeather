@@ -150,7 +150,9 @@ export function healthScreen(checks) {
     // One button: on the WordPress files row, or on the store files row when only the store files are missing.
     // #4554: with no store pin, a download gets no store files, so that row has no button.
     const wants = c.id === 'files' || (c.id === 'filesA' && !c.noDownload && checks.some((o) => o.id === 'files' && o.ok));
-    const action = wants && !c.ok ? '<p><button id="get-files" class="button" type="button">Get WordPress files</button></p><p id="files-result" class="description" hidden></p>' : '';
+    // A pre-#4552 manifest may exist without every pack. Reuse the pinned download.
+    const repeat = c.id === 'files' && c.ok && c.canRepeat && !checks.some(o => o.id === 'filesA' && !o.ok && !o.noDownload);
+    const action = (wants && !c.ok) || repeat ? '<p><button id="get-files" class="button" type="button">Get WordPress files' + (repeat ? ' again' : '') + '</button></p><p id="files-result" class="description" hidden></p>' : '';
     const badge = c.ok ? 'ok' : (c.optional ? 'optional' : 'todo');
     return `<li><span class="badge ${badge}">${c.ok ? 'Done' : (c.optional ? 'For a store' : 'To do')}</span><div><b>${esc(title)}</b><p>${esc(c.ok ? okText : todoText)}</p>${c.ok || !c.detail ? '' : `<p class="description">${esc(c.detail)}</p>`}${action}</div></li>`;
   }).join('');
