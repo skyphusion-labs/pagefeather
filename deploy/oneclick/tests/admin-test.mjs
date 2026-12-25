@@ -944,7 +944,7 @@ await ok('#4548 the add form recommends and preselects the MySQL store; the buil
   assert(mysql && builtIn && radios.length === 2, `tier radios: ${JSON.stringify(radios)}`);
   assert(mysql.checked && !builtIn.checked, 'the built-in database is preselected for a store');
   assert(/recommended/.test(mysql.label) && !/recommended/.test(builtIn.label), 'the recommendation is on the wrong store type');
-  assert(/Not recommended for a store/.test(builtIn.help) && /second order and a second payment/.test(builtIn.help) && /docs\/guide\/limits\.md/.test(builtIn.help), `built-in warning: ${builtIn.help}`);
+  assert(/Experimental and unsupported for a store/.test(builtIn.help) && /second order and a second payment/.test(builtIn.help) && /docs\/guide\/limits\.md/.test(builtIn.help), `built-in warning: ${builtIn.help}`);
   assert(!/name="busy"|Good for most stores|A standard store is right|Start with a standard store/.test(body + JS), 'old advice is still on the page');
 });
 

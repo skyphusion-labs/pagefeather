@@ -270,7 +270,7 @@ The deploy paths are `deploy/deploy.sh`, `deploy/wfp`, and one-click (the Deploy
 
 ## WooCommerce
 
-**On b-dosql (Free DO, Paid DO, WfP), we do not recommend WooCommerce until the write loss is fixed.** Under load the site's Durable Object isolate runs out of memory and resets, and writes in flight can be lost. That is a tracked limit with measured counts in [guide/limits.md](limits.md) (#1022). Any store uses approach A on Hyperdrive.
+**On b-dosql (Free DO, Paid DO, WfP), WooCommerce is [experimental and unsupported](limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557).** Under load the site's Durable Object isolate runs out of memory and resets, and writes in flight can be lost. That is a tracked limit with measured counts in [guide/limits.md](limits.md) (#1022). Any store uses approach A on Hyperdrive.
 
 | feature | Free DO | Paid DO | WfP | Hyperdrive |
 |---|---|---|---|---|
@@ -313,7 +313,7 @@ A b-dosql site has one PHP object, and that object has a memory ceiling. `post-n
 
 A bisection traced the peak on 2026-11-16 (#768). WooCommerce costs about 37 MiB. The wc blocks package costs about 8 MiB. The REST preload costs about 6 MiB. The REST route registration step costs about 10 MiB in the hook trace. Shipped mitigations include `wc-route-defer.php`, `woo-blocks-scope.php`, and `rest-route-cache.php`. None of them alone is measured to clear the write ceiling. The next step is a measured cut at the root, with a red test.
 
-On Workers Free, a WooCommerce store's editor does not fit the memory limit (#638). Use Workers Paid to edit a store.
+On Workers Free, a WooCommerce store's editor does not fit the memory limit (#638). For a store, use MySQL on Workers Paid.
 
 ### A site cannot fetch its own URL on the DO tiers, a Cloudflare limit (#1157)
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // site CLI over the provisioning core (#154): site add --kind wp|a <name>.
-// The c1 'shop' store path was retired (#214); a store is a b-dosql site.
+// The c1 'shop' store path was retired (#214). A store uses kind 'a' (MySQL); WooCommerce on b-dosql is unsupported (#4557).
 // kind 'a' is approach A (#218/#241): PHP-WASM in the WORKER with managed MySQL
 // through a Hyperdrive binding (the config id comes from onboarding, passed as
 // --hyperdrive). Thin: parse args, assemble config from env + the PRE-BUILT
@@ -191,8 +191,8 @@ function parseArgsBody(argv) {
     else throw new Error(`unknown flag ${a}`);
   }
   if (cmd === 'add') {
-    // c1 'shop' store path retired (#214): a store is a b-dosql site, kind wp.
-    if (kind === 'shop' || kind === 'store') throw new Error('the c1 store path was retired (#214); a store is a b-dosql site, use --kind wp');
+    // c1 'shop' store path retired (#214). A store uses kind a; WooCommerce on b-dosql (kind wp) is unsupported (#4557).
+    if (kind === 'shop' || kind === 'store') throw new Error('the c1 store path was retired (#214); for a store use --kind a (MySQL). --kind wp is b-dosql, where WooCommerce is experimental and unsupported');
     if (kind !== 'wp' && kind !== 'a') throw new Error('add needs --kind wp (b-dosql) or --kind a (approach A)');
     if (!name || !SITE_NAME_RE.test(name)) throw new Error('add needs a valid <name> (lower case, digits, hyphens, 1 to 30)');
     if (isCallerReservedName(name)) throw new Error('<name> is reserved (an infrastructure, service, or demo-lane label); pick another');

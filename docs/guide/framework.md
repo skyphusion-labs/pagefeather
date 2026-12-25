@@ -15,11 +15,11 @@ This page is about `wp` (called b-dosql), the kind with zero outside infrastruct
 A `wp` site is WordPress with PHP and its SQLite database inside one Durable Object. It runs as a user Worker in the dispatch namespace. A site can be:
 
 - a content site (a blog or a brochure site); or
-- a light WooCommerce storefront. Shop, cart, and checkout work on b-dosql. This is measured on Workers Paid: an order places under the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)), and `runtime/tests/woo.py` is green (see the README matrix and `docs/results.md`). Under load the isolate can reset, and a write in flight can be lost ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)). A real store uses approach `a`.
+- a site with WooCommerce, which is [experimental and unsupported](limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557). Shop, cart, and checkout work on b-dosql. This is measured on Workers Paid: an order places under the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)), and `runtime/tests/woo.py` is green (see the README matrix and `docs/results.md`). Under load the isolate can reset, and a write in flight can be lost ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)). A store uses approach `a`.
 
 There is no container store. The older "c1" store path (WordPress in a Cloudflare Container) was retired in #214, because b-dosql now does checkout directly. Its notes stay as a record in [../approach-c1.md](../research/approach-c1.md). The CLI and the provisioning Worker refuse `kind: shop`.
 
-**The limit to know:** a b-dosql site is one Durable Object. It has one writer and one region. The limit that binds the site is the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)). A blog fits under that write ceiling. We do not recommend WooCommerce on b-dosql until its write-loss defects are fixed ([#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)). For any store, use approach `a` ([onboarding.md](onboarding.md); [#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)). A site that outgrows b-dosql can also go to a VPS (the normal LAMP stack). See [from-lamp.md](from-lamp.md) and [limits.md](limits.md).
+**The limit to know:** a b-dosql site is one Durable Object. It has one writer and one region. The limit that binds the site is the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)). A blog fits under that write ceiling. WooCommerce on b-dosql is [experimental and unsupported](limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557). For any store, use approach `a` ([onboarding.md](onboarding.md); [#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)). A site that outgrows b-dosql can also go to a VPS (the normal LAMP stack). See [from-lamp.md](from-lamp.md) and [limits.md](limits.md).
 
 ## Default integrations
 
@@ -104,7 +104,7 @@ export BDOSQL_BUNDLE_DIR=<the built b-dosql bundle dir>
 node deploy/provision/cli.mjs add --kind wp blog      # `wp` is the b-dosql kind; deploy/wfp/site add has no --kind flag
 ```
 
-A store is the same kind of site. You turn on WooCommerce inside the site, as you would on any WordPress host.
+A store is not a separate kind. You turn on WooCommerce inside the site, as you would on any WordPress host. On a `wp` site, WooCommerce is [experimental and unsupported](limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557). A store uses kind `a`.
 
 `add` is idempotent and does only its own site. It creates the media bucket, deploys the namespace script with the site's secrets inside the same upload, writes the KV routing entry and places the SaaS zone's routing record. `cli.mjs` implements `add`, `list`, `hostname`, `remove` and `update`. `BDOSQL_BUNDLE_DIR` is the `modules` folder of a bundle built with `deploy/release/build-bundle.sh <an empty folder>` (the default engine is dosql; see [deploy/release/README.md](../../deploy/release/README.md)).
 
@@ -193,7 +193,7 @@ The operator path is one command per side: `site hostname add <name> --domain <d
 ## The architecture, each claim measured
 
 - **A Worker can make a site, with no build.** The core is only API calls (issues #154, #182). See `deploy/provision/README.md`.
-- **Transactional checkout runs on b-dosql, but we do not recommend WooCommerce there.** `runtime/tests/woo.py` is green on Workers Paid (see the README matrix and `docs/results.md`). Under load, writes are lost; until that is fixed, use approach `a` for any store ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)).
+- **Transactional checkout runs on b-dosql, but WooCommerce there is experimental and unsupported.** `runtime/tests/woo.py` is green on Workers Paid (see the README matrix and `docs/results.md`). Under load, writes are lost. Use approach `a` for any store ([why](limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557)).
 - **Concurrent multi-site load.** WooCommerce and WordPress sites under concurrent load: issue #152.
 - **Isolation.** Each site has its own user Worker, Durable Object and SQLite, R2 bucket, secrets, and per-call limits; one site cannot read another's. `deploy/wfp/bindings.py` checks after every upload that a script binds only its own resources.
 

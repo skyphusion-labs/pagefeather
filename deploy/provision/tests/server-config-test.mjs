@@ -32,6 +32,9 @@ ok('authorize: a non-string PROVISION_AUTH (a bound KV/R2/Secrets object) fails 
   ok('validateRequest: rejects a bad name', await throwsWith(() => validateRequest({ kind: 'wp', name: 'Bad_Name', domain: 'skyphusionwp.dev' }), /name must be/));
   ok('validateRequest: rejects a bad kind', await throwsWith(() => validateRequest({ kind: 'x', name: 'blog', domain: 'skyphusionwp.dev' }), /kind must be/));
   ok('validateRequest: rejects the retired shop kind (#214)', await throwsWith(() => validateRequest({ kind: 'shop', name: 'blog', domain: 'skyphusionwp.dev' }), /retired/));
+  const said = (kinds) => { try { validateRequest({ kind: 'store', name: 'blog', domain: 'skyphusionwp.dev' }, { kinds }); } catch (e) { return e.message; } return ''; };
+  ok('4557: a caller limited to wp is not told to send kind a, and is told the b-dosql store is unsupported', !/kind "a"|use kind/.test(said(['wp'])) && /a store uses MySQL\. .*experimental and unsupported/.test(said(['wp'])));
+  ok('4557: a caller that may send kind a is told to', /a store uses MySQL \(kind "a"\)/.test(said(['wp', 'a'])));
   ok('validateRequest: rejects a missing domain', await throwsWith(() => validateRequest({ kind: 'wp', name: 'blog' }), /domain is required/));
   ok('validateRequest: rejects a reserved name (www)', await throwsWith(() => validateRequest({ kind: 'wp', name: 'www', domain: 'skyphusionwp.dev' }), /reserved/));
   ok('validateRequest: rejects a demo-lane name (caller cannot pick the demo lane)', await throwsWith(() => validateRequest({ kind: 'wp', name: 'demo-abc123def45678', domain: 'skyphusionwp.dev' }), /reserved/));

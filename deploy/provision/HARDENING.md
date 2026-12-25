@@ -86,8 +86,8 @@ return, so a re-add does not hash them.
 
 ## Decision 2: ONE token policy (the lead mints; never minted here)
 
-The c1 'shop' container store path was retired (#214): a store is a b-dosql site
-with WooCommerce active, not a separate provisioning kind. So the provisioning
+The c1 'shop' container store path was retired (#214): a store is not a
+separate provisioning kind (a store uses 'a'; WooCommerce on b-dosql is experimental and unsupported, #4557). So the provisioning
 Worker mints b-dosql ('wp') and approach A ('a', #1455) on a SINGLE restricted
 token. The
 elevated `SHOP_PROVISION_TOKEN`, which could mint account tokens and edit
