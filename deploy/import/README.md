@@ -211,6 +211,8 @@ cutover workflow are part of the [site portability plan](../../docs/engineering/
 
 **Known limit: no step here makes this file from a stock site.** A stock WordPress site on MySQL has no driver-made SQLite file, and this repository has no command that makes one from it. For that site, use `DUMP` (steps 1 to 4 above). Use `SQLITE` only when you already have the file. The SQLite path was not run in the pi1211 stranger rows for this reason.
 
+WooCommerce on b-dosql is [experimental and unsupported](../../docs/guide/limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557). Use MySQL when you move a store.
+
 A site that already keeps its database in SQLite made by the `sqlite-database-integration` driver needs no MySQL dump. A c1 container store is one example, and so is its Litestream replica restored to a file. Give the file as `SQLITE` in place of `DUMP` (variants `b-dosql`, `d1`, and `bunny-sqlite`):
 
 ```sh
