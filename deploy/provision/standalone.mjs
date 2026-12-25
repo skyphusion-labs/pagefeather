@@ -2287,10 +2287,13 @@ async function previewCmd(ctx, a, env, io) {
     if (report.placement) io.out(`  Placement ${report.placement}`);
     if (bundle) io.out(`  Bundle ${report.bundle}. Overrides set: ${report.overrides.join(', ') || 'none'}.`);
     for (const r of [database, ...resources]) {
-      io.out(`  ${r.action} ${r.type} ${r.id}${r.host ? ` (host ${r.host})` : ''}${r.reason ? ` (${r.reason})` : ''}`);
+      // pagefeather#4684: a bucket name or KV id that was read from a binding is printed only when it passes its check.
+      // A KV namespace that update creates has a title made here, not an id. --json keeps every value, because JSON escapes it.
+      const shown = Object.hasOwn(removalResourceTypes, r.type) && r.action !== 'create' ? partText(r.type, r.id) : `${r.type} ${r.id}`;
+      io.out(`  ${r.action} ${shown}${r.host ? ` (host ${r.host})` : ''}${r.reason ? ` (${r.reason})` : ''}`);
     }
     if (database.configRead === 'unverified') io.out(`  Hyperdrive config ${database.id} could not be read (HTTP ${database.readStatus}). Check the ID, account and read access before adding the site.`);
-    if (database.scheme && database.scheme !== 'mysql') io.out(`  Warning: Hyperdrive config ${database.id} points to ${database.scheme}, not MySQL. WordPress approach A needs MySQL.`);
+    if (database.scheme && database.scheme !== 'mysql') io.out(`  Warning: Hyperdrive config ${database.id} points to ${oneLine(database.scheme).slice(0, 40)}, not MySQL. WordPress approach A needs MySQL.`);
     io.out(`  Write permissions are unverified.${report.checks.workersPaid ? ' Workers Paid and the MySQL connection are unverified.' : ''}`);
   }
   return 0;

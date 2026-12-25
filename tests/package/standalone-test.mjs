@@ -2411,6 +2411,54 @@ for (const [kind, inventory] of [
   ok('#4683 site remove --json with a failed delete (exit 3): the message is over 2000 characters and starts with its first line',
     exit3.length > 2000 && exit3.length <= 8000 && exit3.startsWith('kept: R2 bucket pf-sa-mystore-media: ') && exit3.includes(`LEFT BEHIND: KV namespace ${goodKv}: the delete failed (`), `${exit3.length} ${exit3.slice(0, 200)}`);
 
+  // pagefeather#4684: the text of worker preview prints no provider value that fails its check; --json keeps the value.
+  const look = async (argv, cf) => {
+    const text = await go(['preview', ...argv], cf);
+    const json = await go(['preview', ...argv, '--json'], cf);
+    return { text, rows: text.out.split('\n'), report: json.out ? JSON.parse(json.out) : {} };
+  };
+  const badBucket = 'Bad_Bucket ' + dirty;
+  const badBindings = [{ type: 'hyperdrive', name: 'HYPERDRIVE', id: HD }, { type: 'r2_bucket', name: 'MEDIA', bucket_name: badBucket }, kvBinding(badKv)];
+  const upd = setup({}, goodKv); seed(upd, 'mystore', [sa.TAG], badBindings);
+  const u = await look(['update', 'mystore', '--placement', 'none'], upd);
+  ok('#4684 preview update text: a bad bucket name and a bad KV id are not printed',
+    u.text.code === 0 && u.rows.includes('  retain R2 bucket (its name cannot be shown)') && u.rows.includes('  retain KV namespace (its id cannot be shown)')
+    && !/Bad_Bucket|not\/hex|evil|forged/.test(u.text.out) && clean(u.text.out), `${u.text.code} ${u.text.out}${u.text.err}`);
+  ok('#4684 preview update --json keeps the bucket name and the KV id as they are',
+    u.report.resources?.some((r) => r.type === 'R2 bucket' && r.id === badBucket) && u.report.resources.some((r) => r.type === 'KV namespace' && r.id === badKv), JSON.stringify(u.report.resources));
+  const rem = setup({}, goodKv); seed(rem, 'mystore', [sa.TAG], badBindings.filter((b) => b.name !== 'OC_KV'));
+  const rmv = await look(['remove', 'mystore'], rem);
+  ok('#4684 preview remove text: a bad bucket name is not printed, and --json keeps it',
+    rmv.text.code === 0 && rmv.rows.some((l) => l.startsWith('  retain R2 bucket (its name cannot be shown) (media files are data'))
+    && !/Bad_Bucket|evil|forged/.test(rmv.text.out) && clean(rmv.text.out) && rmv.report.resources?.some((r) => r.id === badBucket), `${rmv.text.code} ${rmv.text.out}${rmv.text.err}`);
+  const badScheme = 'post\nerror: forged line \u001b[2J ' + 's'.repeat(100);
+  const sch = setup({ hyperdrive: { id: HD, origin: { scheme: badScheme, host: 'db.example.test' } } }, goodKv); seed(sch, 'mystore', [sa.TAG], A);
+  const s = await look(['update', 'mystore', '--placement', 'none'], sch);
+  const warning = s.rows.find((l) => l.startsWith('  Warning: '));
+  ok('#4684 preview text: a scheme with a newline stays in its one warning line, printable and bounded',
+    s.text.code === 0 && warning === `  Warning: Hyperdrive config ${HD} points to post error: forged line [2J ${'s'.repeat(12)}, not MySQL. WordPress approach A needs MySQL.`
+    && clean(s.text.out) && s.report.database?.scheme === badScheme, `${s.text.code} ${s.text.out}${s.text.err}`);
+  // The reasons are made safe where they are built: a Cloudflare error code is the provider value in them.
+  const codes = setup({ pagesCode: 'x\nerror: forged', pagesDenied: true }, goodKv); seed(codes, 'mystore', [sa.TAG], A); codes.kvs.set(goodKv, 'pf-sa-mystore-oc'); codes.scripts.delete('blog');
+  const cr = await go(['preview', 'remove', 'mystore'], codes);
+  ok('#4684 control: a reason or refusal with a bad Cloudflare error code has no forged line', clean(cr.out) && clean(cr.err) && /forged/.test(cr.out + cr.err), `${cr.code} ${cr.out}${cr.err}`);
+  const plain = setup({ hyperdrive: { id: HD, origin: { scheme: 'mysql', host: 'db.example.test' } } }, goodKv); seed(plain, 'mystore', [sa.TAG], A); plain.kvs.set(goodKv, 'other-title');
+  const first = `on Cloudflare account ${ACCT} (https://mystore.acme.workers.dev)`;
+  const mysqlRow = `  retain MySQL through Hyperdrive ${HD} (host db.example.test)`;
+  const pu = await look(['update', 'mystore', '--placement', 'none'], plain);
+  ok('#4684 control: preview update text for normal values is as before, byte for byte', pu.text.out.trimEnd() === [
+    `Preview worker update mystore ${first}`, '  Placement none', '  Bundle local. Overrides set: none.', mysqlRow,
+    '  replace code Worker mystore', '  retain R2 bucket pf-sa-mystore-media', `  retain KV namespace ${goodKv}`, '  Write permissions are unverified.'].join('\n'), pu.text.out + pu.text.err);
+  const pr = await look(['remove', 'mystore'], plain);
+  ok('#4684 control: preview remove text for normal values is as before, byte for byte', pr.text.out.trimEnd() === [
+    `Preview worker remove mystore ${first}`, mysqlRow, '  delete Worker mystore',
+    '  retain R2 bucket pf-sa-mystore-media (media files are data, kept unless --delete-data (not available for approach A))',
+    `  retain KV namespace ${goodKv} (its title is not the one pagefeather made for this site (pf-sa-mystore-oc), or the namespace was not found)`,
+    '  Write permissions are unverified.'].join('\n'), pr.text.out + pr.text.err);
+  const makeKv = setup({}, goodKv); seed(makeKv, 'blog', [sa.TAG], WP);
+  const mk = await go(['preview', 'update', 'blog'], makeKv, { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } });
+  ok('#4684 control: a KV namespace that update creates is shown by its title', mk.code === 0 && mk.out.split('\n').includes('  create KV namespace pf-sa-blog-oc'), `${mk.code} ${mk.out}${mk.err}`);
+
   // 3. The account id: checked before the first request.
   for (const acct of ['a'.repeat(31), 'a'.repeat(32) + ';id', 'A'.repeat(32), dirty, '', undefined]) {
     const cf = setup();
