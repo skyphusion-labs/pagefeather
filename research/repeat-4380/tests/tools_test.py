@@ -1,4 +1,6 @@
 """Controls for the Python tools of the #4380 harness. No network outside 127.0.0.1, no real store."""
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -7,6 +9,8 @@ import subprocess
 import sys
 import tomllib
 import tempfile
+import time
+import tarfile
 import threading
 import unittest
 import zipfile
@@ -20,6 +24,7 @@ import export  # noqa: E402
 import forced  # noqa: E402
 import join  # noqa: E402
 import load  # noqa: E402
+import reconcile  # noqa: E402
 import seed  # noqa: E402
 import wfp  # noqa: E402
 
@@ -487,6 +492,247 @@ class Database(unittest.TestCase):
         self.assertTrue(any(s.startswith('CREATE TABLE pf_trial_receipts') for s in sql))
         self.assertEqual(sum(s.startswith('CREATE TRIGGER wp_skyph_v_options_') for s in sql), 3)
         self.assertEqual(sql[-1], 'DELIMITER ;')
+
+
+class LeaveServer(Server):
+    wait, broken = 0.0, False
+
+    def answer(self):
+        if self.broken and self.command == 'GET':
+            self.close_connection = True
+            return
+        time.sleep(self.wait)
+        if self.command == 'GET':
+            slot = load.PRODUCT_IDS.index(int(self.path.rsplit('/', 1)[1]))
+            body = json.dumps(dict(id=load.PRODUCT_IDS[slot], sku='WC-TRIAL-%d' % (slot + 1), prices=dict(price=str((11 + slot) * 100)),
+                                   name='Version6', description='Pair6')).encode()
+        else:
+            _, op, n, slot = self.path.split('/')
+            self.rfile.read(int(self.headers['content-length']))
+            body = json.dumps(dict(intent=int(n), error='', before='Version6', during='Version' + n,
+                                   after='Version6' if op == 'abort' else 'Version' + n)).encode()
+        try:
+            self.send_response(200)
+            self.send_header('content-length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except OSError:  # the client left
+            pass
+
+    do_GET = do_POST = answer
+
+
+class Leave(unittest.TestCase):
+    small = dict(reads=(5, 0.0, 0.5), writes=(2, 0.0, 0.5), holds=(1, 0.0, 0.0), delay=(0.1, 0.2), holdDelay=0.2, timeout=10)
+
+    def serve(self, **kw):
+        server = type('S', (LeaveServer,), kw)
+        s = ThreadingHTTPServer(('127.0.0.1', 0), server)
+        s.daemon_threads = True
+        s.handle_error = lambda *a: None
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.server_close)
+        self.addCleanup(s.shutdown)
+        return 'http://127.0.0.1:%d' % s.server_port
+
+    def test_the_stated_number_of_clients_leave_and_each_is_marked(self):
+        data = load.run(self.serve(wait=0.5), 'k', 'c1', clients=12, writers=2, seconds=3, leave=self.small)
+        left = [r for r in data['requests'] if r.get('left')]
+        run = data['runs'][0]
+        self.assertEqual(len(left), 8)
+        self.assertEqual(run['left']['hold'], 1)
+        self.assertEqual(sum(v for k, v in run['left'].items() if k not in ('read', 'hold')), 2)
+        for r in left:
+            self.assertEqual((r['status'], r['error'], r['stage']), (None, 'Left', 'headers'))
+            self.assertGreaterEqual(r['leftAfterMs'], 90)
+            self.assertLess(r['leftAfterMs'], 450)
+        self.assertEqual([r['number'] for r in left if r['op'] == 'hold'], [70001])
+        self.assertEqual({f['id'] for f in run['failures'] if f.get('left')}, {r['id'] for r in left})
+        self.assertEqual((run['stayedFailed'], run['stayedOver35s'], run['timeout']), (0, 0, 10))
+        self.assertEqual(run['valid'] + len(run['failures']), run['admitted'])
+
+    def test_a_request_answered_first_has_not_left(self):
+        leave = dict(self.small, delay=(2.0, 2.0), holds=(0, 0.0, 0.0))
+        data = load.run(self.serve(), 'k', 'c1', clients=8, writers=2, seconds=1, leave=leave)
+        self.assertEqual(data['runs'][0]['left'], {})
+        self.assertEqual(data['runs'][0]['failures'], [])
+
+    def test_a_network_failure_is_not_counted_as_left(self):
+        leave = dict(self.small, writes=(0, 0.0, 0.0), holds=(0, 0.0, 0.0), delay=(2.0, 2.0))
+        data = load.run(self.serve(broken=True), 'k', 'c1', clients=4, writers=0, seconds=1, leave=leave)
+        run = data['runs'][0]
+        self.assertEqual(run['left'], {})
+        self.assertGreater(run['stayedFailed'], 0)
+        self.assertFalse(any(r.get('left') for r in data['requests']))
+
+    def test_off_by_default_and_the_rows_are_as_before(self):
+        self.assertIsNone(load.run.__kwdefaults__['leave'])
+        data = load.run(self.serve(), 'k', 'c1', clients=4, writers=1, seconds=1)
+        self.assertNotIn('left', data['runs'][0])
+        self.assertEqual(set(data['requests'][0]), {'id', 'op', 'slot', 'number', 'utc', 'ms', 'status', 'error', 'stage', 'ray'})
+
+    def test_the_stated_load_leaves_enough(self):
+        self.assertEqual(load.LEAVE['reads'][0] + load.LEAVE['writes'][0] + load.LEAVE['holds'][0], 90)
+        self.assertGreaterEqual(min(load.LEAVE[k][1] for k in ('reads', 'writes', 'holds')), 40)
+        due = load.Due(3, 40.0, 60.0)
+        self.assertEqual([due.claim(t) for t in (39.9, 40, 40, 50, 60, 100)], [False, True, False, True, True, False])
+        due.back()
+        self.assertTrue(due.claim(100))
+
+
+def audit_of(products, receipts):
+    rows = [[pid, 'Version%d' % v, 'Pair%d' % v, 'WC-TRIAL-%d' % (i + 1)] for i, (pid, v) in enumerate(zip(load.PRODUCT_IDS, products))]
+    return dict(error='', count=2609, published=2609, orders=900, products=rows,
+                heads=[dict(ID=str(r[0]), post_title=r[1], post_content=r[2]) for r in rows],
+                receipts=[dict(intent=str(n), lane=str(s), kind=k, prior_version=str(p)) for n, s, k, p in receipts])
+
+
+class LeftWrites(unittest.TestCase):
+    start = audit_of([6] * 8, [])
+
+    def window(self, left, extra=()):
+        events = [[i * 0.1, i * 0.1 + 0.05, 'commit', 1000 + i, dict(slot=i, before=6, after=1000 + i)] for i in range(8)]
+        events += [[5 + i, 5.5 + i, 'read', (2001 if i == 0 else 1000 + i), dict(slot=i, reader=None)] for i in range(1, 8)]
+        events += [[9, 9.5, 'read', 1000, dict(slot=0, reader=None)]]
+        failures = [dict(id='l%d' % i, start=s, end=s + 1, op=op, slot=slot, version=n, error='Left', left=True)
+                    for i, (s, op, slot, n) in enumerate(left)] + list(extra)
+        return dict(mode='wide', admitted=len(events) + len(failures), valid=len(events), timeline=events, failures=failures, errors={})
+
+    def final(self, heads=None, extra=()):
+        values = [1000 + i for i in range(8)]
+        for slot, v in (heads or {}).items():
+            values[slot] = v
+        return audit_of(values, [(1000 + i, i, 'commit', 6) for i in range(8)] + list(extra))
+
+    def test_a_left_write_that_is_absent_passes(self):
+        run = self.window([(10, 'commit', 0, 2002)])
+        run['timeline'][8][3] = 1001
+        out = reconcile.reconcile(run, self.start, self.final(), False, joined=[dict(id='l0', shedLeft=True)])
+        self.assertEqual((out['result'], out['leftAbsent'], out['leftPresent'], out['stayedFailed']), ('pass', 1, 0, 0))
+        unread = reconcile.reconcile(run, self.start, self.final(), False)
+        self.assertEqual((unread['result'], unread['strict']), ('left writes not checked', False))
+
+    def test_a_left_write_that_is_present_in_full_passes_the_order_check(self):
+        run = self.window([(10, 'commit', 0, 2002), (10, 'abort', 0, 90001)])
+        run['timeline'][8][3] = 1001
+        final = self.final({0: 2002}, [(2002, 0, 'commit', 1000), (90001, 0, 'abort', 2002)])
+        joined = [dict(id='l0', shedLeft=False), dict(id='l1', shedLeft=False)]
+        out = reconcile.reconcile(run, self.start, final, False, joined=joined)
+        self.assertEqual((out['result'], out['audited'], out['leftPresent'], out['leftAbsent']), ('pass', True, 2, 0))
+        with self.assertRaisesRegex(ValueError, 'left while it waited, receipt present'):
+            reconcile.reconcile(run, self.start, final, False, joined=[dict(id='l0', shedLeft=True), joined[1]])
+
+    def test_a_half_write_fails(self):
+        run = self.window([(10, 'commit', 0, 2002)])
+        run['timeline'][8][3] = 1001
+        final = self.final()
+        final['heads'][0]['post_title'] = 'Version2002'
+        with self.assertRaisesRegex(ValueError, 'durable product mismatch'):
+            reconcile.reconcile(run, self.start, final, False)
+        with self.assertRaisesRegex(ValueError, 'durable product mismatch'):
+            reconcile.reconcile(run, self.start, self.final(extra=[(2002, 0, 'commit', 1000)]), False)
+
+    def test_a_request_that_stayed_and_failed_is_not_a_pass(self):
+        lost = dict(id='x', start=1, end=2, op='read', slot=0, version=None, error='TimeoutError')
+        run = self.window([(10, 'commit', 0, 2002)], [lost])
+        run['timeline'][8][3] = 1001
+        out = reconcile.reconcile(run, self.start, self.final(), False)
+        self.assertEqual((out['result'], out['strict'], out['stayedFailed']), ('not audited', False, 1))
+
+    def hold(self, case, present):
+        run = self.window([(10, 'hold', 0, 70001)])
+        run['timeline'][8][3] = 1001
+        final = self.final(extra=[(70001, 0, 'hold', 0)] if present else [])
+        joined = None if case is None else [dict(id='l0', holdCase=case)]
+        return reconcile.reconcile(run, self.start, final, False, joined=joined)
+
+    def test_the_receipt_of_a_hold_follows_its_case(self):
+        for case in ('waited', 'ended'):
+            out = self.hold(case, False)
+            self.assertEqual((out['result'], out['holdCases']), ('pass', {case: 1}))
+            with self.assertRaisesRegex(ValueError, 'hold %s, receipt present' % case):
+                self.hold(case, True)
+        for present in (True, False):
+            with self.assertRaisesRegex(ValueError, 'ran to its own end'):
+                self.hold('ran', present)
+        with self.assertRaisesRegex(ValueError, 'not classified'):
+            self.hold('unknown', False)
+        out = self.hold(None, False)
+        self.assertEqual((out['result'], out['strict']), ('left writes not checked', False))
+
+class Holds(unittest.TestCase):
+    def case(self, *lines):
+        return join.hold_case([(i, dict(m='php-lock', **l)) for i, l in enumerate(lines)])
+
+    def test_each_case_of_a_hold(self):
+        cancelled, ended = dict(event='holder-cancelled'), dict(event='run-ended', why='cancelled')
+        self.assertEqual(self.case(dict(event='queued'), dict(event='shed', why='disconnect')), 'waited')
+        self.assertEqual(self.case(cancelled, ended, dict(event='released', outcome='threw')), 'ended')
+        self.assertEqual(self.case(cancelled, dict(event='stuck-released', why='cancelled')), 'ended')
+        self.assertEqual(self.case(cancelled, dict(event='released', outcome='ok')), 'ran')
+        self.assertEqual(self.case(dict(event='released')), 'ran')
+        for lines in ((), (cancelled,), (ended,), (dict(event='released', outcome='threw'),), (cancelled, ended, dict(event='released'))):
+            self.assertEqual(self.case(*lines), 'unknown', lines)
+
+    # One isolate has two ids: the observer's on its lines, and another on the lock and perf lines.
+    def joined(self, requests, lines):
+        client = dict(requests=[dict(dict(op='read', status=200, error='', stage='', ms=1000, utc=100.0), **q) for q in requests])
+        events = []
+        for q in client['requests']:
+            events.append(event(dict(m='obs', at='start', id=q['id'], iso='observer-id'), q['id'], 100000))
+        events += [event(dict(dict(m='php-lock', iso='lock-id'), **line), call, ts) for call, ts, line in lines]
+        return join.join(client, events)
+
+    def test_a_long_stayed_wait_is_tied_to_an_end_on_its_isolate(self):
+        summary, rows = self.joined(
+            [dict(id='tied', ms=40000), dict(id='other', ms=36000), dict(id='before', ms=90000), dict(id='quick'),
+             dict(id='gone', ms=50000, left=True)],
+            [('tied', 138000, dict(event='granted', waitMs=38000)), ('other', 135000, dict(event='granted', waitMs=35500, iso='b')),
+             ('before', 190000, dict(event='granted', waitMs=40000)), ('quick', 101000, dict(event='released')),
+             ('holder', 126000, dict(event='run-ended', why='cancelled'))])
+        self.assertEqual([(r['id'], r['lockWaitMs'], r['iso'], r['endsOnIsolate']) for r in summary['stayedOver35s']],
+                         [('tied', 38000, 'lock-id', [26000]), ('other', 35500, 'b', None), ('before', 40000, 'lock-id', None)])
+        self.assertIn('2 long wait(s) with no end', summary['stop'])
+
+    def test_the_stop_field_names_each_reason(self):
+        rows = lambda *cases: [dict(op='hold', holdCase=c) for c in cases]
+        self.assertEqual(join.stops(rows('ended', 'ended', 'ended', 'waited')), [])
+        self.assertEqual(join.stops(rows('ended', 'ended', 'ran', 'unknown')),
+                         ['1 hold(s) ran', '1 hold(s) unknown', '2 hold(s) ended, need 3'])
+
+    def test_a_stop_makes_the_command_exit_nonzero(self):
+        with tempfile.TemporaryDirectory() as d:
+            client, logs = pathlib.Path(d, 'c.json'), pathlib.Path(d, 'l.jsonl')
+            client.write_text(json.dumps(dict(requests=[dict(id='h', op='hold', status=None, error='Left', stage='headers',
+                                                             ms=16000, utc=100.0, left=True)])))
+            logs.write_text('')
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(join.main(['--client', str(client), '--logs', str(logs)]), 1)
+            self.assertEqual(json.loads(printed.getvalue())['stop'], ['1 hold(s) unknown', '0 hold(s) ended, need 3'])
+
+
+class Payload(unittest.TestCase):
+    def test_the_leave_option_reaches_the_load_command_and_only_then(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'client'))
+        import payload
+        with tempfile.TemporaryDirectory() as d:
+            config = pathlib.Path(d, 'config.json')
+            config.write_text(json.dumps(dict(origin='https://x.invalid', load_key='k', window='c1')))
+            config.chmod(0o600)
+            jobs = []
+            for name, leave in (('a', False), ('b', True)):
+                payload.build(config, pathlib.Path(d, name), leave=leave)
+                with tarfile.open(pathlib.Path(d, name)) as tar:
+                    self.assertEqual(sorted(tar.getnames()), ['config.json', 'job.sh', 'load.py', 'warm.py'])
+                    jobs.append(tar.extractfile('job.sh').read())
+        self.assertNotIn(b'--leave', jobs[0])
+        self.assertIn(b'"$PF_OUT/client.json" --leave\n', jobs[1])
+
+    def test_the_hold_write_is_a_site_var_and_off_by_default(self):
+        a = Render.a
+        on = tomllib.loads(wfp.site_toml(SimpleNamespace(**vars(a), hold=True)))
+        self.assertEqual(on['vars'].pop('GATE_HOLD'), 'on')
+        self.assertEqual(on, tomllib.loads(wfp.site_toml(a)))
 
 
 if __name__ == '__main__':

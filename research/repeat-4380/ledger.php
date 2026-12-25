@@ -26,13 +26,22 @@ add_action( 'init', function () {
 			'heads' => $wpdb->get_results( "SELECT ID,post_title,post_content FROM $posts WHERE ID IN (" . implode(',', $ids) . ')', ARRAY_A ),
 			'cache' => wp_using_ext_object_cache(), 'error' => $wpdb->last_error ) );
 	}
-	if ( ! in_array( $op, array( 'commit', 'savepoint', 'abort' ), true ) || $n < 1 ) $fail();
+	if ( ! in_array( $op, array( 'commit', 'savepoint', 'abort', 'hold' ), true ) || $n < 1 ) $fail();
 	$query = function ( $sql ) use ( $wpdb, $fail ) {
 		if ( false === $wpdb->query( $sql ) ) {
 			$wpdb->query( 'ROLLBACK' );
 			$fail();
 		}
 	};
+	// A run of 55 s for the leave load: one receipt in a transaction, then short waits, so no query reaches its time
+	// limit. No product row is touched or locked. A run that is ended leaves no receipt.
+	if ( 'hold' === $op ) {
+		$query( 'START TRANSACTION' );
+		$query( "INSERT INTO $table (intent,lane,kind,prior_version) VALUES ($n,$slot,'hold',0)" );
+		for ( $i = 0; $i < 11; $i++ ) $query( 'SELECT SLEEP(5)' );
+		$query( 'COMMIT' );
+		wp_send_json( array( 'intent' => $n, 'kind' => 'hold' ) );
+	}
 	$query( 'START TRANSACTION' );
 	$read = "SELECT post_title FROM $posts WHERE ID=$pid";
 	$before = $wpdb->get_var( $read . ( defined('DB_ENGINE') && 'sqlite' === DB_ENGINE ? '' : ' FOR UPDATE' ) );

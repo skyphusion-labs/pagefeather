@@ -13,8 +13,9 @@ export function gate(site) {
 			if ((!admin && !load) || url.search) return miss();
 			const headers = new Headers({ 'cache-control': 'no-cache' });
 			if (req.method === 'POST') {
-				const tx = url.pathname.match(/^\/(commit|abort|savepoint)\/([1-9][0-9]{0,4})\/([0-7])$/);
+				const tx = url.pathname.match(/^\/(commit|abort|savepoint|hold)\/([1-9][0-9]{0,4})\/([0-7])$/);
 				if (!tx && !(admin && url.pathname === '/audit')) return miss();
+				if (tx?.[1] === 'hold' && env.GATE_HOLD !== 'on') return miss(); // the leave load only (wfp.py --hold)
 				headers.set('x-trial-op', tx?.[1] || 'audit');
 				headers.set('x-trial-id', tx?.[2] || '0');
 				headers.set('x-trial-slot', tx?.[3] || '0');

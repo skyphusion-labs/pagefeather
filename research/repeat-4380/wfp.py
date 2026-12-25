@@ -66,6 +66,8 @@ def site_toml(a):
              '[vars]', 'SITE_ORIGIN = ' + q(origin(a))]
     if getattr(a, 'client_signal', False):  # #4404: off is the form of the failed run
         lines.append('GATE_CLIENT_SIGNAL = "on"')
+    if getattr(a, 'hold', False):  # the 55 s hold write of the leave load
+        lines.append('GATE_HOLD = "on"')
     lines += ['%s = %s' % (k, q(v)) for k, v in VARS.items()]
     lines += ['', '[[hyperdrive]]', 'binding = "HYPERDRIVE"', 'id = ' + q(a.hyperdrive), '']
     return '\n'.join(lines) + '\n' + OBSERVABILITY
@@ -196,6 +198,7 @@ def deploy(a):
     private(os.path.join(a.run, 'target.json'), target(a))
     render(a)
     print('gate: client signal %s' % ('on' if getattr(a, 'client_signal', False) else 'off (the form of the failed run)'))
+    print('gate: hold write %s' % ('on' if getattr(a, 'hold', False) else 'off'))
     keys = dict(LOAD_KEY=secrets.token_hex(32), SPIKE_TOKEN=secrets.token_hex(32))
     private(os.path.join(a.run, 'keys.json'), keys)
     private(os.path.join(a.run, 'client.config.json'), dict(origin=origin(a), load_key=keys['LOAD_KEY'], window=a.window))
@@ -240,6 +243,7 @@ def main(argv):
     p.add_argument('--run', required=True)
     for name in ('namespace', 'dispatcher', 'kv', 'hyperdrive', 'subdomain', 'window'):
         p.add_argument('--' + name, required=True)
+    p.add_argument('--hold', action='store_true', help='the gate admits the hold write of the leave load (load.py --leave)')
     p.add_argument('--client-signal', action='store_true', help='the gate passes the client disconnect signal to the runtime (#4404)')
     a = p.parse_args(argv)
     for name in ('namespace', 'dispatcher', 'kv', 'hyperdrive', 'subdomain', 'window'):

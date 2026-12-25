@@ -22,3 +22,15 @@ test('the default gate hides the client disconnect from the runtime', async () =
 test('GATE_CLIENT_SIGNAL=on: the inner request follows the client signal', async () => {
 	assert.equal(await innerSignal({ GATE_CLIENT_SIGNAL: 'on' }), true);
 });
+
+test('the hold write is admitted only with GATE_HOLD=on, and only with the load key', async () => {
+	const site = { fetch: async (req) => new Response(req.headers.get('x-trial-op')) };
+	const post = async (vars, auth = 'Bearer k') => {
+		const res = await gate(site).fetch(new Request('https://site.example/hold/70001/3', { method: 'POST', headers: { authorization: auth } }), { LOAD_KEY: 'k', ...vars }, {});
+		return res.status === 200 ? res.text() : res.status;
+	};
+	assert.equal(await post({}), 404);
+	assert.equal(await post({ GATE_HOLD: 'off' }), 404);
+	assert.equal(await post({ GATE_HOLD: 'on' }), 'hold');
+	assert.equal(await post({ GATE_HOLD: 'on' }, 'Bearer x'), 404);
+});

@@ -2,7 +2,8 @@
 
     python3 -B trial.py preflight config.json DIR     preflight writes, then DIR/initial.json
     python3 -B trial.py audit config.json DIR/final.json
-    python3 -B trial.py reconcile DIR/client.json DIR/initial.json DIR/final.json"""
+    python3 -B trial.py reconcile DIR/client.json DIR/initial.json DIR/final.json [DIR/joined.jsonl]
+    (the last file is needed after a leave load: it says what happened to each hold write)"""
 import http.client
 import json
 import secrets
@@ -66,7 +67,8 @@ def main(argv):
     else:
         data, initial, final = [json.load(open(p)) for p in argv[1:4]]
         assert not data['quota_stop'], 'quota stop: the window is incomplete'
-        result = reconcile(data['runs'][0], initial, final, False)
+        joined = [json.loads(line) for line in open(argv[4])] if argv[4:] else None
+        result = reconcile(data['runs'][0], initial, final, False, joined=joined)
         print(json.dumps(result))
         sys.exit(0 if result['strict'] else 1)
 

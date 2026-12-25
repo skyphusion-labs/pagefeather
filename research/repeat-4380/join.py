@@ -2,6 +2,9 @@
 
     python3 -B join.py --client client.json --logs site.jsonl --logs dispatcher.jsonl [--audit final.json] [--out joined.jsonl]
 
+Exit 1 when a leave run has a reason in summary.stop: a hold that ran or is unknown, fewer than 3 ended holds, or a
+stayed request over 35 s with no ended run on its isolate inside its lock wait.
+
 Each request gets two fields.
   outcome   completed (the client got an answer), never-started (the dispatcher sent it, the site Worker has no start
             line), finished-late (the site Worker answered after the client left), cancelled (a disconnect or a platform
@@ -31,6 +34,7 @@ OUTCOMES = ('completed', 'never-started', 'finished-late', 'cancelled', 'unknown
 WAITS = ('queue', 'connect', 'query', 'other', 'unknown')
 CONNECT_LIMIT_MS = 3000  # runtime/connector.mjs CONNECT_MS, the same on both arms
 DOMINANT = 0.8
+MIN_ENDED = 3  # ended holds a leave run needs
 TIMEOUTS = ('connect-timeout', 'query-timeout', 'db-end-timeout')
 
 
@@ -169,10 +173,60 @@ def bursts(rows):
     return out
 
 
+def hold_case(lines):
+    """Where the client of a hold write was when it left, from the lock lines of its invocation. waited: still in the
+    queue. ended: it held the run lock and the fix ended the run. ran: the run reached its own end. Else unknown."""
+    lock = [l for _, l in lines if l.get('m') == 'php-lock']
+    cancelled = any(l.get('event') == 'holder-cancelled' for l in lock)
+    ended = any(l.get('event') in ('run-ended', 'stuck-released') and l.get('why') in (None, 'cancelled') for l in lock)
+    shed = any(l.get('event') == 'shed' and l.get('why') == 'disconnect' for l in lock)
+    released = any(l.get('event') == 'released' and l.get('outcome') in (None, 'ok') for l in lock)
+    if shed:
+        return 'unknown' if cancelled or ended or released else 'waited'
+    if ended:
+        return 'ended' if cancelled and not released else 'unknown'
+    return 'ran' if released else 'unknown'
+
+
+def cancelled_ends(events):
+    """(isolate, log time) of each cancelled run that the fix ended."""
+    return [(l.get('iso'), e.get('timestamp')) for e in events for l in [message(e)]
+            if l.get('m') == 'php-lock' and l.get('event') in ('run-ended', 'stuck-released') and l.get('why') == 'cancelled']
+
+
+def stops(rows):
+    """Why a leave run cannot be judged a pass from these rows. Empty: go on."""
+    out = []
+    cases = collections.Counter(r['holdCase'] for r in rows if r['op'] == 'hold')
+    out += ['%d hold(s) %s' % (cases[c], c) for c in ('ran', 'unknown') if cases[c]]
+    if cases['ended'] < MIN_ENDED:
+        out.append('%d hold(s) ended, need %d' % (cases['ended'], MIN_ENDED))
+    return out
+
+
+def over_35s(rows, events, waits):
+    """Each request whose client stayed and waited over 35 s, with the ends of a cancelled run on its isolate inside
+    its lock wait (1 s of slack), as ms from the start of the wait. waits: id to (waitMs, log time of the grant or
+    shed line). Both ends of the comparison are log times. None in endsOnIsolate: nothing explains the wait."""
+    ends = cancelled_ends(events)
+    out = []
+    for r in rows:
+        if r.get('left') or r['clientMs'] <= 35000:
+            continue
+        wait, until = waits.get(r['id'], (None, None))
+        since = None if until is None else until - wait
+        mine = [round(t - since) for iso, t in ends if since is not None and t is not None and iso == r.get('runIso') and iso
+                and since - 1000 <= t <= until + 1000]
+        out.append(dict(id=r['id'], op=r['op'], status=r['status'], error=r['error'], clientMs=r['clientMs'],
+                        lockWaitMs=r.get('lockWaitMs', wait), iso=r.get('runIso'), endsOnIsolate=mine or None))
+    return out
+
+
 def join(client, events, audit=None):
     by_id, by_call, outcome = index(events)
     receipts = {int(r['intent']) for r in audit['receipts']} if audit else None
     rows, mismatch = [], dict(compared=0, observerAbove=0, observerBelow=0)
+    lock_waits = {}
     for q in client['requests']:
         rec = by_id.get(q['id']) or dict(disp={}, obs={}, calls=set(), ambiguous=False)
         lines = [x for c in rec['calls'] for x in by_call.get(c, [])]
@@ -188,12 +242,25 @@ def join(client, events, audit=None):
                    timeouts=[l['m'] for _, l in lines if l.get('m') in TIMEOUTS],
                    **{k: v for k, v in settle.items() if k in ('ageMs', 'connectMs', 'queryMs', 'queries')},
                    **{k: perf[k] for k in ('lockWaitMs', 'dbN', 'ocCalls', 'ocHits') if k in perf})
+        row.update({k: q[k] for k in ('left', 'leftUtc', 'leftAfterMs') if k in q})
+        # The isolate as the lock and perf lines name it. The observer's iso is another id for the same isolate.
+        row['runIso'] = next((l['iso'] for _, l in lines if l.get('m') in ('php-lock', 'perf') and l.get('iso')), None)
+        if q.get('left'):
+            row['shedLeft'] = any(l.get('m') == 'php-lock' and l.get('event') == 'shed' and l.get('why') == 'disconnect'
+                                  for _, l in lines)
         if receipts is not None and q.get('number') is not None:
             row['receipt'] = q['number'] in receipts
+        if q['op'] == 'hold':
+            row['holdCase'] = hold_case(lines)
+        waits = [(l['waitMs'], t) for t, l in lines
+                 if l.get('m') == 'php-lock' and l.get('event') in ('granted', 'shed') and 'waitMs' in l and t is not None]
+        if waits:
+            lock_waits[q['id']] = max(waits)
         rows.append(row)
     full = sum(r['dispatcher'] and r['start'] and (r['settle'] or r['abort']) for r in rows)
     unattributed = max([l.get('unknownCalls', 0) for r in by_id.values() for l in r['obs'].values()] or [0])
-    failed = [r for r in rows if r['error']]
+    failed = [r for r in rows if r['error'] and not r.get('left')]
+    left = [r for r in rows if r.get('left')]
     summary = dict(requests=len(rows), outcome={c: sum(r['outcome'] == c for r in rows) for c in OUTCOMES},
                    failedOutcome={c: sum(r['outcome'] == c for r in failed) for c in OUTCOMES},
                    failedWaitedIn={c: sum(r['waitedIn'] == c for r in failed) for c in WAITS},
@@ -202,6 +269,22 @@ def join(client, events, audit=None):
                    failedWithoutStart=sum(not r['start'] for r in failed), maxUnknownCallsPerIsolate=unattributed,
                    queryCount=mismatch, timeoutLines=dict(collections.Counter(
                        l['m'] for x in by_call.values() for _, l in x if l.get('m') in TIMEOUTS)))
+    if left:
+        summary['left'] = dict(requests=len(left), op=dict(collections.Counter(r['op'] for r in left)),
+                               outcome=dict(collections.Counter(r['outcome'] for r in left)),
+                               waitedIn=dict(collections.Counter(str(r['waitedIn']) for r in left)))
+        holds = [r for r in rows if r['op'] == 'hold']
+        if holds:
+            summary['holds'] = dict(collections.Counter(r['holdCase'] for r in holds))
+        slow = over_35s(rows, events, lock_waits)
+        summary['stayedOver35s'] = slow
+        summary['stayedOver35sWithoutAnEnd'] = sum(not r['endsOnIsolate'] for r in slow)
+    if left or any(r['op'] == 'hold' for r in rows):
+        summary['stayedFailed'] = len(failed)
+        summary['stop'] = stops(rows)
+        unexplained = summary.get('stayedOver35sWithoutAnEnd', 0)
+        if unexplained:
+            summary['stop'].append('%d long wait(s) with no end' % unexplained)
     if bursts(rows):
         summary['caseB'] = bursts(rows)
     return summary, rows
@@ -220,7 +303,8 @@ def main(argv):
         with open(a.out, 'x') as f:
             f.writelines(json.dumps(r) + '\n' for r in rows)
     print(json.dumps(summary, indent=2))
+    return 1 if summary.get('stop') else 0
 
 
 if __name__ == '__main__':
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))
