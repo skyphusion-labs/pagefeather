@@ -1,5 +1,5 @@
 // The local target (#3867): a SQLite store file with mode 600 on this machine. It never replaces a store.
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SCHEMA_VERSION, migrateStore, storeHead } from '../schema.mjs';
@@ -7,7 +7,7 @@ import { managementStore, newClaimId } from '../store.mjs';
 import { quoted } from './audit-lines.mjs';
 import { stoppedAt } from './local-port.mjs';
 import { dropSnapshot, OLD_MOVE } from './move-store.mjs';
-import { loadRecord, locked, newRecord, noOpenRestore, OLD_SCHEMA, OLD_STORE, refuse, restoreLine, saveRecord, switchText } from './record.mjs';
+import { EMPTY_STORE, loadRecord, locked, newRecord, noOpenRestore, OLD_SCHEMA, OLD_STORE, refuse, restoreLine, saveRecord, switchText } from './record.mjs';
 import { copiesFolder, deleteCopy, recordedCopy, sideFiles, sqlite, writerIn } from './store-copy.mjs';
 import { localRestore, restoreFile, restoreStore } from './store-restore.mjs';
 import { openRights } from './store-rights.mjs';
@@ -50,7 +50,7 @@ export async function installLocal({ options, recordPath, out, actor }) {
     await sqlite();
     let record = loadRecord(recordPath);
     if (record && record.provider !== 'local') refuse('The record belongs to another provider. Nothing was run.');
-    if (record?.move) refuse('A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
+    if (record?.move) refuse(record.restore ? OLD_MOVE : 'A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
     const port = Number(options.port ?? (record ? new URL(record.origin).port || 80 : 8080));
     if (!Number.isInteger(port) || port < 1 || port > 65535) refuse('--port must be a port number.');
     const origin = new URL(`http://localhost:${port}`).origin;
@@ -65,8 +65,9 @@ export async function installLocal({ options, recordPath, out, actor }) {
       if (record.store.setUp && !existsSync(record.storePath)) refuse(`The store ${record.storePath} is not there. It is not made again.`);
     }
     // A store that this package cannot use stays as it is. Only "off" can go in the record.
+    const version = record.store.setUp && !record.restore ? await versionAt(record.storePath) : SCHEMA_VERSION;
     const old = record.restore ? restoreLine(record, recordPath)
-      : record.store.setUp && await versionAt(record.storePath) !== SCHEMA_VERSION ? OLD_SCHEMA : null;
+      : !version ? EMPTY_STORE : version !== SCHEMA_VERSION ? OLD_SCHEMA : null;
     if (old) {
       const more = options.acceptHost !== undefined || options.writes !== 'off';
       if (more) refuse(`${old} Nothing was changed.`);
@@ -174,6 +175,11 @@ function ownFile(path, stop = why => refuse(`${path} ${why}. Nothing was deleted
   }
   return true;
 }
+
+// Before a command that changes or replaces a store file. A link is not followed.
+const ownStores = paths => {
+  for (const file of paths.flatMap(path => [path, ...sideFiles(path)])) ownFile(file, why => refuse(`${file} ${why}. Nothing was changed.`));
+};
 
 // The other store files that a record names: of earlier moves, and of a move that is not finished.
 const otherStores = record => [...record.retired ?? [],
@@ -354,10 +360,11 @@ export async function upgradeLocal({ options = {}, recordPath, out }) {
   return locked(recordPath, async () => {
     const record = loadRecord(recordPath);
     if (record?.provider !== 'local' || !existsSync(record.storePath)) refuse('There is no local install. Run "install".');
-    if (record.move) refuse('A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
     noOpenRestore(record, recordPath);
+    if (record.move) refuse('A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
+    ownStores([record.storePath]);
     await notHalf(record);
-    const { driver, close } = await sqliteAt(realpathSync(record.storePath));
+    const { driver, close } = await sqliteAt(record.storePath);
     try {
       const { from, to } = await upgradeStore(driver, { owner: { record, path: recordPath, save: () => saveRecord(recordPath, record) }, options,
         folder: copiesFolder(recordPath), out, stopped: () => stoppedAt(portOf(record)),
@@ -374,16 +381,17 @@ export async function restoreLocal({ options, recordPath, out }) {
   return locked(recordPath, async () => {
     const record = loadRecord(recordPath);
     if (record?.provider !== 'local') refuse('There is no local install. Nothing was changed.');
-    if (record.move) refuse('A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
+    if (record.move) refuse(record.restore ? OLD_MOVE : 'A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
     const path = record.storePath;
     const code = await restoreStore({ record, path: recordPath, save: () => saveRecord(recordPath, record), options, out, host: {
       async stopped() {
         await stoppedAt(portOf(record));
-        for (const file of [path, restoreFile(path)].flatMap(file => [file, ...sideFiles(file)])) ownFile(file, why => refuse(`${file} ${why}. Nothing was changed.`));
+        ownStores([path, restoreFile(path)]);
       },
       live: async () => existsSync(path) ? sqliteAt(path) : null,
       ...localRestore(path),
     } });
+    out('The older package does not know the private copies: its "remove --delete-store" deletes the record and leaves the copies. Before you run that, delete each copy with "copies --delete" of this package.');
     out('After that work, start the service of the older package with this command. Put the path of that package in it. The old start command is refused.');
     out(startCommand(record, OLDER_SERVE));
     return code;

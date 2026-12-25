@@ -5,7 +5,7 @@ import { actions, reservedActions } from '../actions.mjs';
 import { SCHEMA_DIGEST, SCHEMA_VERSION, migrateStore, reservedGrants, schemaDigest, storeHead, storedVersion } from '../schema.mjs';
 import { checks, firstWriter, newClaimId } from '../store.mjs';
 import { HIDDEN, quoted } from './audit-lines.mjs';
-import { commandLine, refuse } from './record.mjs';
+import { commandLine, EMPTY_STORE, refuse } from './record.mjs';
 import { copyName, writerIn } from './store-copy.mjs';
 
 const schemaText = () => readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
@@ -63,8 +63,9 @@ function notice({ from, folder, lists, owner, byHand }) {
     `A private copy is made first in ${folder}. It holds token digests and passkeys. Writes after the move are not in it.`,
     `Delete the copy ${byHand ? 'by hand' : 'with "manage copies --delete"'} when the new version works and you do not need the way back.`,
     'A way back also brings back tokens and grants that you removed after the copy, and the policies, approvals and queued work of that time. ' +
-      'A token that comes back can read at once, also with writes off. A site that was added after the copy stays in Cloudflare with no row in the store.',
-    `D1 only: Cloudflare keeps the bookmark of this moment for ${BOOKMARK_LIFE}. "restore" takes a bookmark for ${BOOKMARK_DAYS} days, and the copy file at any time.`,
+      'A token that comes back can read at once, also with writes off. A site that was added after the copy stays at your provider with no row in the store.',
+    ...owner?.record.provider !== 'cloudflare' ? [] : [`Cloudflare keeps the bookmark of this moment for ${BOOKMARK_LIFE}. ` +
+      `"restore" takes a bookmark for ${BOOKMARK_DAYS} days, and the copy file at any time.`],
     'A table that you added yourself with a name that starts with "_" is not in the copy, and a restore of a local store does not keep it.',
     'A hosted service answers 503 until the new code runs. A local service must be stopped first.',
     `If this command stops, run ${byHand ? 'it' : '"upgrade"'} again. Do not install the older package.`,
@@ -88,31 +89,34 @@ function notice({ from, folder, lists, owner, byHand }) {
 const again = byHand => `Run ${byHand ? 'the command' : '"upgrade"'} again: it makes a new copy.`;
 const stops = byHand => ({
   already_moved: `The store has version ${SCHEMA_VERSION} now. Another command moved it, or the reply of this one was lost. Run ${byHand ? 'the command' : '"upgrade"'} again.`,
-  late_write: `A write came after the copy. The store was not changed. ${again(byHand)}`,
+  late_write: `A write came after the copy. The store was not changed by this command. ${again(byHand)}`,
   store_altered: 'The tables, indexes or triggers are not those that this version of the store has. The store was not changed by this command.',
 });
 
 // Why a move was refused: one of a closed list, from a new read. A read that fails proves nothing.
 async function causeOf(driver, { from, head, rules, code }) {
-  if (['late_write', 'reserved_grants'].includes(code)) return { code: 'late_write' };
+  // This command saw the write itself, and sent no move.
+  const late = ['late_write', 'reserved_grants'].includes(code) ? { code: 'late_write' } : null;
   try {
     const version = await versionOf(driver), digest = await schemaDigest(driver);
-    if (version === SCHEMA_VERSION && digest === SCHEMA_DIGEST) return { code: 'already_moved' };
+    if (version === SCHEMA_VERSION && digest === SCHEMA_DIGEST) return { code: 'already_moved', late };
+    if (late) return late;
     if (version !== from || digest !== rules || (OLD_DIGESTS[from] ?? rules) !== digest) return { code: 'store_altered' };
     if (from > 1 && await storeHead(driver) !== head) return { code: 'late_write' };
     return { code: 'unknown', same: true };
-  } catch { return { code: 'unknown' }; }
+  } catch { return late ?? { code: 'unknown' }; }
 }
 
 // The record says before the move which copy it has, and which grants it deletes. A run that stops then leaves
 // the mark, and the next one ends what is left. The grants stay in the record when the copy is deleted (R6).
 function markMove({ record, save }, from, entry, dropping, { words, other }) {
-  const at = new Date().toISOString(), copy = copyName(entry), earlier = record.droppedGrants;
+  const at = new Date().toISOString(), copy = copyName(entry), earlier = record.droppedGrants, mark = record.schemaMove;
   record.schemaMove = { copy, from, at };
   if (dropping) record.droppedGrants = [...earlier ?? [], { at, copy, state: 'sent', grants: words, other }];
   save();
   return () => {
-    delete record.schemaMove;
+    // The mark of an earlier run stays: that move can be in the store.
+    if (mark) record.schemaMove = mark; else delete record.schemaMove;
     if (earlier) record.droppedGrants = earlier; else delete record.droppedGrants;
     save();
   };
@@ -145,6 +149,7 @@ export async function upgradeStore(driver, { owner = null, options, folder, stop
     try { return await versionOf(driver) === SCHEMA_VERSION && await schemaDigest(driver) === SCHEMA_DIGEST && await isRight(); }
     catch { return false; }
   };
+  if (!from && owner?.record.store.setUp) refuse(`${EMPTY_STORE} ${NOTHING}`);
   if (![1, 2, 3].includes(from)) {
     const result = await migrateStore(driver, schemaText());
     if (from === SCHEMA_VERSION && owner?.record.schemaMove) {
@@ -188,8 +193,8 @@ export async function upgradeStore(driver, { owner = null, options, folder, stop
       ...(dropping ? { reserved: lists.reserved.text } : {}) } });
     if (moved.from !== from) throw new Error('another command moved the store');
   } catch (error) {
-    const { code, same } = await causeOf(driver, { from, head: entry.head, rules, code: error.code });
-    if (code === 'late_write') undo();
+    const { code, same, late } = await causeOf(driver, { from, head: entry.head, rules, code: error.code });
+    if (code === 'late_write' || late) undo();
     if (code !== 'unknown') refuse(`${code}: ${stops(byHand)[code]}`);
     // The database refused the batch, and a new read shows the old store.
     if (same && error.kind === 'unavailable') {

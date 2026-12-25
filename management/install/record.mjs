@@ -96,13 +96,20 @@ export const commandLine = ({ provider }, path, words) => `pagefeather manage ${
   (path === defaultRecord(provider) ? '' : ` --record ${quoted(resolve(path))}`) +
   (provider === 'cloudflare' ? ' --account "$CLOUDFLARE_ACCOUNT_ID"' : '');
 
+export const OLD_MOVE = 'This move was started by an older package. Finish or cancel it with that package. Nothing was changed.';
+
 // Only the same command goes on with a restore that stopped. No other command changes the store until then.
 export const restoreLine = (record, path) => `A restore is not finished. Run this command again: ${commandLine(record, path,
   `restore --copy ${record.restore.copy} --from ${record.restore.from} --confirm-lost-writes ${record.restore.count}`)}`;
 export function noOpenRestore(record, path) {
+  // This package starts no move while a restore is open, so an older package started that one.
+  if (record?.restore && record.move) refuse(OLD_MOVE);
   if (record?.restore) refuse(`Nothing was changed. ${restoreLine(record, path)}`);
 }
 export const OLD_SCHEMA = 'The store has an older schema. Run "upgrade".';
+// A set up store with no version marker. It is never set up again: that would be a store with no writer row.
+export const EMPTY_STORE = 'The store has no version marker: it is empty, or it is not a management store. It is not set up again. ' +
+  '"copies" lists the private copies, and "restore" puts one back.';
 export const OLD_STORE = `${OLD_SCHEMA} Nothing was changed.`;
 // The schema of an older package, and no writer row: "upgrade" and "install" of this package cannot end it.
 export const HALF_STORE = 'An older package did not finish this install. Finish "install" with that package, ' +

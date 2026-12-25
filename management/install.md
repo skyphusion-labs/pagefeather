@@ -260,6 +260,10 @@ The record holds its path and SHA-256. `copies` lists the copies, and `copies --
 deletes one. Delete it when the new version works. `remove` names each copy that it keeps, and
 `remove --delete-store` deletes them.
 
+An older package does not know the copies. On local, its `remove --delete-store` deletes the store
+and the record, and leaves the folder `copies`. Before you run that, delete each copy with
+`copies --delete` of this package.
+
 A table that you added yourself with a name that starts with `_` is not in the copy. A restore of a
 local store replaces the whole file, so it does not keep such a table.
 
@@ -281,7 +285,9 @@ back.
    off.**
 5. Cloudflare and Bunny: run `upgrade` with the older package, and later `install --writes on`.
    Local: use the printed start command, and put the path of the older package in it. The old start command
-   is refused, because the writer generation is a new one.
+   is refused, because the writer generation is a new one. The older package does not know
+   [the private copies](#the-private-copy): delete them with this package before its
+   `remove --delete-store`.
 
 **The rights that come back.** `restore` compares the rows of the copy with the rows of the store. It
 lists each live token, grant, passkey that was not revoked, active enrollment and one-person policy
@@ -295,6 +301,11 @@ shows that it is gone. A passkey leaves it when it is revoked, not when it is of
 `passkey enable` can turn on a passkey that is off. If you want to keep a right that came back, its line stays. A grant word that the older
 package does not know has no command there. Remove that grant after the next upgrade.
 
+If the list is empty, `restore` says what it compared: tokens, grants, passkeys, enrollments and
+policies. Other things of the copy also come back. **A passkey that waited for the operator at the
+time of the copy waits again, also if you refused it after the copy, and it can be accepted until
+its time ends.** `passkey pending` shows it, and `passkey refuse` ends it.
+
 Work after the copy, such as an operation, an approval or a site that was added, is named without a
 command. Check each one by hand. A site that was added after the copy stays at your provider and has
 no row in the store.
@@ -306,7 +317,31 @@ writes to the store are refused. The local start command does not read the recor
 service before the restore ends. If Cloudflare does not take the bookmark, run the command with
 `--from file` and the same copy. After that, it cannot go back to the bookmark.
 
-`restore` was tested with simulated providers and local files only.
+If a Time Travel call got no reply, Cloudflare can still do it later. If the service still refuses
+the store after the restore ended and the older package ran its `upgrade`, run the same `restore`
+again with this package. Then run the older `upgrade` again.
+
+**A store move of an older package.** An older package does not see an open restore, so it can start
+a `move-store` during it. Finish or cancel that move with the older package first. Then run the
+printed `restore` again. After a move that you finished, the copy is of the store before the move, so
+that command only takes the open restore out of the record.
+
+**What was tested.** A live run on 2026-12-25 UTC moved stores from version 3 to 4 and back, on
+Cloudflare (Workers Free, D1) and Bunny (Edge Scripting, Bunny Database), with about 1,500 extra
+token rows. The older package was commit `79bdfec9`. The run was at commit `183a244d`, and later
+changes were tested with simulated providers and local files.
+
+- `upgrade` was stopped after the batch of the move on both hosts, and after the bookmark on
+  Cloudflare. A second `upgrade` ended it.
+- `restore --from file` was stopped at four points on both hosts: during the load, after the batch
+  that closes the store, after the batch that drops the tables, and after the writer row. The service
+  answered 503, and the same command ended the restore.
+- `restore --from bookmark` was stopped before and after the Time Travel call, and was then ended
+  with the bookmark and with the file. The oldest bookmark was 21 minutes old. Each call took about
+  1 second.
+- After each restore that ended, each table was as in the copy.
+- Not checked live: a bookmark older than 21 minutes, a call that lands late, stores of version 1
+  and 2, a large store, and two operators at the same time.
 
 ## Move the store
 
@@ -503,10 +538,11 @@ region, the command shows the refusal text of the provider and nothing is made.
 
 ## Limits
 
-- The end-to-end test on real accounts is the only live test of the `manage` commands (run records:
+- The end-to-end test on real accounts is the main live test of the `manage` commands (run records:
   [2026-12-22](../docs/results/runs/3927-management-service.md) and
   [2026-12-23](../docs/results/runs/4223-management-api-reads-preflight.md)). Only the second one ran
-  `upgrade`, in one run on each host. On 2026-12-22 UTC a probe also ran the provider
+  `upgrade`, in one run on each host. The one other live run is that of
+  [`upgrade` and `restore`](#go-back-to-a-copy) on 2026-12-25 UTC. On 2026-12-22 UTC a probe also ran the provider
   client code on throwaway resources (#3870). Cloudflare: the database, the store queries, the
   Worker upload, read back and delete passed. Bunny: the database, the script, its variables and
   secrets, code upload, publish, read back and delete passed.

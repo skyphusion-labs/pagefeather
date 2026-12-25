@@ -261,7 +261,7 @@ function withReason(error, store, argv) {
   }
   const known = failed.kind === 'unavailable';
   // With a known cause, advice about the store would be wrong. Without one, keep it.
-  const lead = failed === error ? `${error.message}: ` : why.plain ? `${failed.message}: ` : `${error.message} `;
+  const lead = failed === error ? `${error.message}: ` : why.plain ? `${failed.message}: ` : `${error.message}\n`;
   const after = !known ? ' It is not known if the last write was stored.' : ' The refused request stored nothing.';
   const next = unread ? ' The record was not read, so it is not known what was done before this stop. ' +
     'Repair the record before you run a command again.' : done.length ? ` Done before this stop, and in the record: ${done.join(', ')}. ` +
@@ -308,9 +308,9 @@ async function manageCommand(argv, env, io, { store, openDriver, terminal = Bool
     else opened = await openHosted({ options, recordPath, store, env, extra });
     try {
       const code = add
-        ? await addOperator({ verb: add, options, record, driver: opened.driver, env, out, terminal, actor,
+        ? await addOperator({ verb: add, options, record, recordPath, driver: opened.driver, env, out, terminal, actor,
           fetchImpl: extra.fetchImpl, sleep: extra.sleep, stat: extra.stat })
-        : await operate({ command: verb, options, record, driver: opened.driver, out, terminal, actor, sleep: extra.sleep });
+        : await operate({ command: verb, options, record, recordPath, driver: opened.driver, out, terminal, actor, sleep: extra.sleep });
       if (verb !== 'status' || !snapshotLeft(recordPath)) return code;
       out(snapshotLine(recordPath));
       return 3;
