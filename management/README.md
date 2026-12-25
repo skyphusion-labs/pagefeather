@@ -273,6 +273,12 @@ with the CLI on the service machine, as the user of the service, with the
 account token. Give `--state <stateDir>` of the tenant: the add wrote the record
 of the site there.
 
+Before the first run of `pagefeather site remove --delete-data`, give that token
+Pages Read too. Without it, the command deletes the Worker, keeps the R2 bucket
+(and a KV namespace, when the site has one) and exits 3. A second run cannot
+finish the removal: it finds no Worker and exits 2 (#4602). Then empty the
+bucket and delete it by hand.
+
 The CLI does not change the list of sites of the service. After a
 `pagefeather site remove` of the site of a `completed` add, the list still shows
 the name as `active`, and the API cannot add a site with that name again. No
@@ -550,10 +556,15 @@ Limits:
   stops `nothing_left`.
 - `hand-over` is for a `completed` add, or for an add that is settled as
   `nothing_left`. The folder of an add that ended as `left_as_named` stays.
-- `inspect`, `finish`, `settle` and `hand-over` ran on a live account on
-  2026-12-24, on macOS, with an older version of these commands. See the
-  [record](../docs/results/runs/4324-management-api-site-add.md). `remove` did
-  not run on a live account. The tests of all five use a simulated provider.
+- `inspect`, `finish`, `settle`, `hand-over` and `remove` ran on a live account
+  on 2026-12-25 UTC, on macOS, with a package built from main at `06cab9fa`.
+  `remove` ran on an empty reservation, and on a deployed Worker with
+  `--delete-site`. See the
+  [record](../docs/results/runs/4595-management-api-remove.md). That run failed
+  at a later check, a `site remove --delete-data` of the CLI. An
+  [earlier record](../docs/results/runs/4324-management-api-site-add.md) holds a
+  run of `inspect`, `finish`, `settle` and `hand-over` with an older version. The
+  tests of all five use a simulated provider.
 
 ### A client run of an add
 
