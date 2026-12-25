@@ -1174,7 +1174,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('remove of approach A: Worker and KV cache deleted, media bucket kept by design, exit 0, the database is named as untouched', ra.code === 0 && !a.scripts.has('mystore') && a.kvs.size === 0 && a.buckets.has('pf-sa-mystore-media') && /Hyperdrive config and the MySQL database/.test(ra.err), `${ra.code} ${ra.err}`);
   const explainsRetention = text => text.includes('PlanetScale database keeps billing') &&
     text.includes('Hyperdrive ID ' + HD) && text.includes('ownership') && text.includes('shared') &&
-    text.includes('wrangler hyperdrive delete') && text.includes('404') && text.includes('pscale database delete') &&
+    text.includes('wrangler hyperdrive delete') && text.includes('404') && text.includes('pscale database delete') && everyCommandNamesTheAccount(text) &&
     text.includes('pscale database show') && text.includes('not found') && !text.includes('--force');
   ok('MySQL removal reports retained costs and manual cleanup without deleting provider data',
     explainsRetention(ra.err) && !a.calls.some(c => c.includes('/hyperdrive/')), ra.err);
