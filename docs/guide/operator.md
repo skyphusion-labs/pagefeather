@@ -227,13 +227,13 @@ also removes the database with the Worker.
 npx pagefeather@0.8.0 site remove my-blog --delete-data --confirm my-blog --report my-blog.remove.json
 ```
 
-From 0.8.0, the command ends with exit
-status 2 before the first delete when a failed read is the one thing that stops
-the proof for a resource. There is then no report file. Correct the cause and
-run the same command again. When another reason already keeps every resource,
-the command deletes the Worker and exits 3, also with a failed read (see
-[limits](limits.md#standalone-worker-media-bucket-checks-2254)). 0.7.2 deletes
-the Worker in both cases and exits 3.
+From 0.8.0, the command ends with exit status 2 before the first delete
+when a failed read is the one thing that stops the proof for a resource.
+There is then no report file. Correct the cause and run the same command
+again. When another reason already keeps every resource, the command
+deletes the Worker and exits 3, also with a failed read (see
+[limits](limits.md#standalone-worker-media-bucket-checks-2254)). 0.7.2
+deletes the Worker in both cases and exits 3.
 
 Exit status 3 means the removal could not confirm all of its work. Use
 the saved report after the Worker is gone:

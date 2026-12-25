@@ -79,12 +79,15 @@ and the cache namespace, but only when it can prove that nothing else uses
 them. With a token that cannot read your Pages projects (no Pages Read), the
 command exits 2 and deletes nothing: give the permission and run the same
 command again ([when it still deletes the Worker](limits.md#standalone-worker-media-bucket-checks-2254)).
-0.7.2 instead deletes the Worker and the database, keeps the bucket and the KV
-namespace, prints `LEFT BEHIND` for each with the command to delete it by hand,
-and exits 3. The 0.6.0 message did not name the missing permission; the 0.7.0 message names the list it could not read
-([#3297](https://github.com/skyphusion-labs/pagefeather/pull/3297), read from the code, not run on a live account). `--confirm <site>` is new in 0.7.0: it
-is the site name again, to show you mean it. See
+`--confirm <site>` is the site name again, to show you mean it. See
 [npm removal limits](limits.md#the-npm-package-npx-pagefeather).
+
+In older releases: 0.7.2 deletes the Worker and the database, keeps the bucket
+and the KV namespace, prints `LEFT BEHIND` for each with the command to delete
+it by hand, and exits 3. The 0.6.0 message did not name the missing permission;
+the 0.7.0 message names the list it could not read
+([#3297](https://github.com/skyphusion-labs/pagefeather/pull/3297), read from
+the code, not run on a live account). `--confirm <site>` is new in 0.7.0.
 
 In 0.8.0 `worker` is the old spelling of `site`. It works with a note and is
 removed in 0.9.0. Do not run `site` on 0.6.0: it prints `"site" was removed in 0.6.0`.
