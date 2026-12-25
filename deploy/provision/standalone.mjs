@@ -356,7 +356,7 @@ export async function planProbe(ctx, io, say, nonce) {
   const path = `/accounts/${ctx.acct}/workers/scripts/${name}`;
   const metadata = { main_module: 'worker.mjs', compatibility_date: COMPAT, limits: { cpu_ms: PLAN_CPU_MS } };
   const form = buildScriptForm(metadata, [{ name: 'worker.mjs', content: 'export default { fetch () { return new Response("plan check"); } };\n' }]);
-  say(`plan check (#2197): is this account on Workers Paid? One probe upload, ${name}, deleted at once.`);
+  say(`plan check (#2197): is this account on Workers Paid? One probe upload, ${name}. Workers Free refuses it; on Workers Paid it is made and deleted at once.`);
   let made = true;
   let result;
   mayExist(io, 'probe');
@@ -1845,7 +1845,7 @@ async function removeStatus(ctx, a, io) {
     resources.push({ ...item, state, sharing });
   }
   io.out(JSON.stringify({ account: ctx.acct, name: a.name, worker, resources,
-    database: report.kind === 'a' ? 'retained' : 'attached to the Worker' }, null, 2));
+    database: report.kind === 'a' ? 'retained' : { present: 'attached to the Worker', absent: 'deleted with the Worker', unverified: 'unverified' }[worker] }, null, 2));
   return worker !== 'absent' || resources.some((item) => item.state === 'unverified' || (!item.retained && item.state !== 'absent'))
     ? EXIT_INCOMPLETE : 0;
 }

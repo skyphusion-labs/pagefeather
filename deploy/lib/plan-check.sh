@@ -83,7 +83,7 @@ plan_check_a() {
     trap "exit 130" HUP INT QUIT TERM
     printf 'export default { fetch () { return new Response("plan check"); } };\n' > "$w/worker.mjs"
     printf '{"main_module":"worker.mjs","compatibility_date":"%s","limits":{"cpu_ms":%s}}' "$compat" "$cpu" > "$w/meta.json"
-    echo "plan check (#2197): is this account on Workers Paid? One probe upload, $name, deleted at once."
+    echo "plan check (#2197): is this account on Workers Paid? One probe upload, $name. Workers Free refuses it; on Workers Paid it is made and deleted at once."
     made=1 # BEFORE the PUT: a signal during it may land after Cloudflare accepted the upload
     code=$(cf_curl -s -o "$w/body" -w '%{http_code}' -X PUT \
       -F "metadata=<$w/meta.json;type=application/json" \

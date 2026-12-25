@@ -109,9 +109,10 @@ nolefts() { leftovers; ok "$1: no pf-cfapi dir and no file with the test token l
 
 run free
 ok "FREE: exit 2 (rc $rc)" "$([ $rc = 2 ] && echo 1 || echo 0)"
-ok "FREE: names Workers Free, code 100328 and VARIANT=b-dosql" "$([ "$(has 'Workers Free')$(has 100328)$(has 'VARIANT=b-dosql')" = 111 ] && echo 1 || echo 0)"
+ok "FREE: names Workers Free, code 100328 and VARIANT=b-dosql" "$([ "$(has 'this account is on Workers Free')$(has 100328)$(has 'VARIANT=b-dosql')" = 111 ] && echo 1 || echo 0)"
 ok "FREE: terraform, wrangler, npm and npx were never called" "$([ -z "$(calls)" ] && echo 1 || echo 0)"
 ok "FREE: one PUT, no DELETE (nothing was made, nothing to delete)" "$([ "$(alog | grep -c '^PUT')" = 1 ] && ! alog | grep -q '^DELETE' && echo 1 || echo 0)"
+ok "FREE: the plan check line says Free refuses the probe, Paid makes and deletes it (#4672)" "$(grep -qx 'plan check (#2197): is this account on Workers Paid? One probe upload, pf-plancheck-[0-9a-f]\{12\}\. Workers Free refuses it; on Workers Paid it is made and deleted at once\.' "$T/out" && echo 1 || echo 0)"
 ok "FREE: the probe carried limits.cpu_ms from render-conf.sh and a pf-plancheck- name" "$(grep -aq '"cpu_ms":30000' "$T/api.log.put" && alog | grep -q 'scripts/pf-plancheck-[0-9a-f]\{12\}$' && echo 1 || echo 0)"
 ok "FREE: no data-plane stop message (left_behind stays silent)" "$(! grep -q 'AFTER Terraform' "$T/out" && echo 1 || echo 0)"
 nolefts FREE
@@ -165,7 +166,7 @@ ODFAIL=1 run paid; ODFAIL=
 ok "NO RANDOM NAME (od fails): refuses, rc 1, no API call (rc $rc)" "$([ $rc = 1 ] && [ "$(has 'random probe name')" = 1 ] && [ -z "$(alog)" ] && echo 1 || echo 0)"
 # SHOULD 4: the code is matched exactly: 1003281 holds the digits of 100328 and is NOT Workers Free.
 run longcode
-ok "CODE 1003281 is not read as Workers Free: fail closed rc 1, no Free message, cleanup tried (rc $rc)" "$([ $rc = 1 ] && [ "$(has 'Workers Free')" = 0 ] && alog | grep -q '^DELETE' && echo 1 || echo 0)"
+ok "CODE 1003281 is not read as Workers Free: fail closed rc 1, no Free message, cleanup tried (rc $rc)" "$([ $rc = 1 ] && [ "$(has 'this account is on Workers Free')" = 0 ] && alog | grep -q '^DELETE' && echo 1 || echo 0)"
 # Item 4: a read-back that answers 200 for a moment after the delete is read again, bounded, then passes.
 GW=20 run lag
 ok "LAG: two 200s after the delete, then 404: Paid still passes (3 or more GETs, then Terraform)" "$([ "$(alog | grep -c '^GET')" -ge 3 ] && calls | grep -q '^terraform' && echo 1 || echo 0)"
@@ -187,17 +188,17 @@ ok "NO CONNECTION: fail closed, rc 1, nothing ran (rc $rc)" "$([ $rc = 1 ] && ha
 # check ran first, the refusal would be the Workers Free one and the stub log would hold a PUT.)
 for case in "MYSQL_HOST=:MYSQL_HOST" "MYSQL_PASSWORD=:MYSQL_PASSWORD" "MYSQL=vultr VULTR_API_KEY=:VULTR_API_KEY" "MYSQL=vultr MYSQL_ZONE_ID= VULTR_API_KEY=k:MYSQL_ZONE_ID"; do
   XENV=${case%%:*}; want=${case##*:}; run free; XENV=
-  ok "MISSING $want: exit 2, refuses with 'set $want', no API call, nothing ran (rc $rc)" "$([ $rc = 2 ] && grep -q "set $want" "$T/out" && [ -z "$(alog)" ] && [ -z "$(calls)" ] && ! grep -q 'Workers Free' "$T/out" && echo 1 || echo 0)"
+  ok "MISSING $want: exit 2, refuses with 'set $want', no API call, nothing ran (rc $rc)" "$([ $rc = 2 ] && grep -q "set $want" "$T/out" && [ -z "$(alog)" ] && [ -z "$(calls)" ] && ! grep -q 'this account is on Workers Free' "$T/out" && echo 1 || echo 0)"
 done
 for config in "aws wp.cluster-abc123.us-east-1.rds.amazonaws.com" "gcp 203.0.113.10"; do
   provider=${config%% *}; host=${config#* }
   XENV="HYPERDRIVE_PROVIDER=$provider MYSQL_HOST=$host MYSQL_CA_CERTIFICATE_ID=" run free
   ok "$provider needs a CA before the Paid plan probe" "$([ "$rc" = 2 ] && grep -q MYSQL_CA_CERTIFICATE_ID "$T/out" && [ -z "$(alog)" ] && echo 1 || echo 0)"
   XENV="HYPERDRIVE_PROVIDER=$provider MYSQL_HOST=$host MYSQL_CA_CERTIFICATE_ID=01234567-89ab-cdef-0123-456789abcdef" run free
-  ok "$provider with a CA reaches the Paid plan probe" "$(alog | grep -q '^PUT' && grep -q 'Workers Free' "$T/out" && echo 1 || echo 0)"
+  ok "$provider with a CA reaches the Paid plan probe" "$(alog | grep -q '^PUT' && grep -q 'this account is on Workers Free' "$T/out" && echo 1 || echo 0)"
 done
 XENV="MYSQL_HOST=wp.abc123.us-east-1.rds.amazonaws.com" run free
-ok "an existing unlabelled RDS origin needs no new input" "$(alog | grep -q '^PUT' && grep -q 'Workers Free' "$T/out" && echo 1 || echo 0)"
+ok "an existing unlabelled RDS origin needs no new input" "$(alog | grep -q '^PUT' && grep -q 'this account is on Workers Free' "$T/out" && echo 1 || echo 0)"
 ok "plan_check_a (the refusal) runs only for variant a: b-dosql only asks plan_state_b, which never refuses" "$(grep -q 'if \[ "\$VARIANT" = a \]; then' "$ROOT/deploy/deploy.sh" && grep -B1 -A3 'plan-check.sh' "$ROOT/deploy/deploy.sh" | grep -q 'plan_check_a' && echo 1 || echo 0)"
 # #3212: VARIANT=b-dosql asks the same probe for the PACK_STORE default (deploy/lib/plan-check.sh plan_state_b). It never refuses on Free.
 # The stub terraform exits 97, so a run that gets past the probe and the local checks ends at the first terraform call.
