@@ -33,7 +33,7 @@ are errors. The approval and changed-candidate workflow checks remain pending
 until the producer exposes a confirmed contract.
 
 Required CI runs the history, full planner and packed parity checks in
-ci-rest-b2. Run the packed check locally with:
+ci-mgmt. Run the packed check locally with:
 
     bash tests/integration/run-packed.sh tests/integration/packed-parity_test.mjs
 
