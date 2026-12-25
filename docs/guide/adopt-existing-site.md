@@ -7,7 +7,7 @@ This page takes a WordPress site from a LAMP host (Linux, Apache or nginx, PHP a
 ## Who this is for
 
 - You run WordPress, with or without WooCommerce, on a normal host. You can run `mysqldump` there and make a `tar` of `wp-content`.
-- You want the recommended host for a real store: approach A, with your own Azure Database for MySQL ([Start here: MySQL](start-here-mysql.md)).
+- You want the recommended host for a store: approach A, with your own Azure Database for MySQL ([Start here: MySQL](start-here-mysql.md)). Pagefeather is pre-alpha: test with it, and do not run a real shop on it yet.
 - Your site is one WordPress, not a network (multisite), and its address has no path (not `example.com/blog`).
 
 A blog that already runs on Workers has its own guide: [Move a blog to Azure MySQL](move-to-azure.md) ([#1750](https://github.com/skyphusion-labs/pagefeather/issues/1750)). To learn how this stack maps onto a LAMP host, read [From a LAMP host](from-lamp.md).

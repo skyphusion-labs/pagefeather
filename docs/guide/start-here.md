@@ -261,7 +261,7 @@ Keep this password safe. The folder `deploy/terraform/terraform.tfstate.d/` hold
 
 - **Many sites on one account:** the [site manager](../../deploy/oneclick/README.md), with a Deploy button and no terminal, on Workers for Platforms ($30 a month). See also the [operator guide](operator.md).
 - **One MySQL site on Workers Paid, with one command:** [Start here (Workers Paid)](start-paid.md).
-- **A real WooCommerce store from a clone:** the MySQL option, in [its own Start here](start-here-mysql.md).
+- **A WooCommerce store from a clone:** the MySQL option, in [its own Start here](start-here-mysql.md). Pagefeather is pre-alpha: test with it, and do not run a real shop on it yet.
 - **All other ways:** [Other ways to install](other-ways-to-install.md).
 - **Move an existing site here:** [import from a mysqldump](../../deploy/import/README.md).
 - **Move this Free blog to the MySQL option on Azure:** [Move a Free blog to Azure MySQL](move-to-azure.md). The move ran end to end from Workers Paid. A move from Free remains unmeasured.
