@@ -160,7 +160,8 @@ def load_plan(path):
         if bool(j.get("script")) == bool(j.get("inputs") is not None):
             problems.append("job %s: give exactly one of script (a job text file) or inputs (a header for box-job.sh)" % n)
         lp = (lanes.get(j.get("lane"), {}) or {}).get("prefix", "")
-        if not re.match(r"^[a-z0-9-]+-b[0-9]+$", j.get("box", "") or "") or not (j.get("box", "") or "").startswith(lp):
+        box = j.get("box")
+        if not isinstance(box, str) or not par.STEM_RE.fullmatch(box) or not box.startswith(lp):
             problems.append("job %s: box must be the lane prefix and bNN (for example mr1214p-b01)" % n)
     if not plan.get("jobs"):
         problems.append("jobs is empty: nothing is planned")
