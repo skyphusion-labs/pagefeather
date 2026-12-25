@@ -4,12 +4,12 @@
 import { closeSync, constants, existsSync, fsyncSync, openSync, renameSync, unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { actions } from '../actions.mjs';
-import { headGuard, schemaDigest, storeHead, storeObjects, storedVersion } from '../schema.mjs';
-import { checks } from '../store.mjs';
-import { HIDDEN, quoted } from './audit-lines.mjs';
+import { SCHEMA_VERSION, headGuard, schemaDigest, storeHead, storeObjects, storedVersion } from '../schema.mjs';
+import { checks, nextLink } from '../store.mjs';
 import { refuse, restoreLine } from './record.mjs';
 import { columnsOf, copyName, headParts, insertInto, newPrivate, openCopy, pages, readPrivate, sameHead, sha256, tableDigests, writerIn } from './store-copy.mjs';
-import { BOOKMARK_DAYS, grantFlags } from './store-upgrade.mjs';
+import { lostRights, mergeRights, rightsOf, sayOpenRights, sayRights, settleRights, shown } from './store-rights.mjs';
+import { BOOKMARK_DAYS } from './store-upgrade.mjs';
 
 const NOTHING = 'Nothing was changed.';
 const ROWS = 500;
@@ -17,13 +17,12 @@ const ROWS = 500;
 const BATCH = 50, BATCH_SIZE = 500_000;
 const notDone = (message, cause) => { throw Object.assign(new Error(message, { cause }), { exitCode: 3 }); };
 
-// The events whose loss can give a right back or repeat work.
-const WEIGHTY = ['token.revoke', 'grant.remove', 'passkey.disable', 'policy.set', 'enrollment.suspended', 'enrollment.active',
-  'enrollment.resumed', 'operation.claim', 'operation.confirm', 'operation.cancel', 'operation.refuse', 'operation.expire', 'site.add'];
+// The events of work that can run again when the store has no row of it any more. Each one is named.
+const AGAIN = /^(operation|approval|challenge)\.|^passkey\.(link|register|accept|refuse)$|^site\.add$/;
 
-// What the live store has after the head of the copy, or null if that cannot be known: the store is not
-// read, the copy is of version 1, or the store does not have the row of that head (R2).
-async function lostWrites(live, entry, record) {
+// What the live store has after the copy. null: there is no store, or it was not read. known is false when the
+// copy is of version 1, or the store does not have the audit row of the copy and a whole chain after it (R2).
+async function lostWrites(live, copy, entry, record) {
   let opened;
   try { opened = await live(); }
   catch (error) {
@@ -31,88 +30,68 @@ async function lostWrites(live, entry, record) {
     return null;
   }
   if (!opened) return null;
-  try { return await readLost(opened.driver, entry, record); } finally { opened.close?.(); }
-}
-
-async function readLost(driver, entry, record) {
-  let head;
-  try { head = await storeHead(driver); } catch { return null; }
-  const writer = writerIn(head);
-  if (writer && writer.storeId !== record.storeId) refuse(`The store belongs to another install. ${NOTHING}`);
-  if (!entry.head) return null;
-  const { seq, digest } = headParts(entry.head), list = [], others = {};
-  let count = 0;
+  const { driver } = opened;
   try {
-    const { rows: [row] } = await driver.read({ sql: 'SELECT digest FROM audit WHERE seq = ?', params: [seq] });
-    if (!digest || row?.digest !== digest) return null;
-    for (let last = seq; ;) {
-      const { rows } = await driver.read({ sql: `SELECT a.seq, a.tenant, a.site, a.event, a.subject, o.required_action AS action
-        FROM audit a LEFT JOIN operations o ON a.event = 'operation.submit' AND o.id = a.subject
-        WHERE a.seq > ? ORDER BY a.seq LIMIT ${ROWS}`, params: [last] });
-      for (const { tenant, site, event, subject, action } of rows) {
-        const adds = event === 'operation.submit' && action === actions.siteAdd;
-        if (adds || WEIGHTY.includes(event)) list.push({ event: adds ? 'site.add' : event, tenant, site, subject });
-        else {
-          const word = checks.word(event) ? event : '(a word of another form)';
-          others[word] = (others[word] ?? 0) + 1;
-        }
-      }
-      count += rows.length;
-      if (rows.length < ROWS) break;
-      last = rows.at(-1).seq;
-    }
-  } catch { return null; }
-  return { count, list, others, head };
+    let head;
+    try { head = await storeHead(driver); } catch { return null; }
+    const writer = writerIn(head);
+    if (writer && writer.storeId !== record.storeId) refuse(`The store belongs to another install. ${NOTHING}`);
+    try { return { head, ...await eventsAfter(driver, entry), store: await rightsOf(driver) }; } catch { return { head }; }
+  } finally { opened.close?.(); }
 }
 
-const shown = value => value === null || value === undefined ? '-' : String(value).replace(HIDDEN, '?').slice(0, 300);
-function sayLost({ count, list, others }, out) {
+// The audit rows after the copy: how many, those of work that can run again, and a count of each other word.
+async function eventsAfter(driver, entry) {
+  if (!entry.head) return {};
+  const { seq, digest } = headParts(entry.head), again = [], others = {};
+  const { rows: [row] } = await driver.read({ sql: 'SELECT digest FROM audit WHERE seq = ?', params: [seq] });
+  if (!digest || row?.digest !== digest) return {};
+  let chain = { count: 0, last: digest, full: null };
+  for (let last = seq; ;) {
+    const { rows } = await driver.read({ sql: `SELECT a.*, o.required_action AS action
+      FROM audit a LEFT JOIN operations o ON a.event = 'operation.submit' AND o.id = a.subject
+      WHERE a.seq > ? ORDER BY a.seq LIMIT ${ROWS}`, params: [last] });
+    for (const { action, ...one } of rows) {
+      chain = await nextLink(chain, one);
+      if (chain.reason) return {};
+      const { tenant, site, event, subject } = one;
+      const adds = event === 'operation.submit' && action === actions.siteAdd;
+      if (adds || AGAIN.test(event) && checks.word(event)) again.push({ event: adds ? 'site.add' : event, tenant, site, subject });
+      else {
+        const word = checks.word(event) ? event : '(a word of another form)';
+        others[word] = (others[word] ?? 0) + 1;
+      }
+    }
+    if (rows.length < ROWS) return { known: true, count: chain.count, again, others };
+    last = rows.at(-1).seq;
+  }
+}
+
+function sayLost({ count, rights, again, others }, out) {
   if (count === 'unknown') {
-    return out('It is not known which writes are lost: the store was not read, it does not have the last audit row of the copy, or the copy is of version 1.');
+    out('It is not known which writes are lost: the store was not read, it does not have the audit rows of the copy and a whole chain after them, or the copy is of version 1.');
+    if (rights.length) out('Rights of the copy. Each one may have been taken away after it, and will be there again:');
+    return sayRights(rights, out);
   }
   out(`Writes after the copy that will be lost: ${count}`);
-  for (const { event, tenant, site, subject } of list) out(`  ${event} ${shown(tenant)}/${shown(site)} ${shown(subject)}`);
+  if (rights.length) out('Rights that the store does not have now, and that will be there again:');
+  sayRights(rights, out);
+  sayAgain(again, out);
   for (const [word, n] of Object.entries(others)) out(`  ${word}: ${n}`);
 }
-
-// The command that does one lost change again, or null if there is none.
-export function againCommand({ event, tenant, site, subject }) {
-  const plain = value => typeof value === 'string' && value !== '' && value.search(HIDDEN) < 0;
-  if (event === 'grant.remove') {
-    let grant;
-    try { grant = JSON.parse(subject); } catch { return null; }
-    const [principal, of, action] = Array.isArray(grant) ? grant : [];
-    const flags = checks.word(action) && grantFlags({ tenant, principal, site: of ?? null, action });
-    return flags ? `grant remove ${flags}` : null;
-  }
-  if (!plain(tenant) || !plain(subject)) return null;
-  if (event === 'token.revoke') return `revoke --tenant ${quoted(tenant)} --token-id ${quoted(subject)}`;
-  if (!plain(site)) return null;
-  const at = `--tenant ${quoted(tenant)} --site ${quoted(site)}`;
-  if (event === 'passkey.disable') return `passkey revoke ${at} --credential ${quoted(subject)}`;
-  if (event === 'enrollment.suspended') return `suspend ${at}`;
-  if (event === 'policy.set' && /^self_confirm=[01]$/.test(subject)) return `policy ${at} --self-confirm ${subject.endsWith('1') ? 'yes' : 'no'}`;
-  return null;
+export function sayAgain(list, out) {
+  if (list.length) out('Work whose rows after the copy are lost. It can run again, and a site that was added is still at your provider. Check each one by hand:');
+  for (const { event, tenant, site, subject } of list) out(`  ${event} ${shown(tenant)}/${shown(site)} ${shown(subject)}`);
 }
 
-const byHand = {
-  'site.add': 'the site is at your provider and has no row in the store',
-  'enrollment.active': 'the enrollment is as it was in the copy',
-  'enrollment.resumed': 'the enrollment is as it was in the copy',
-};
-
-function sayWork({ count, list }, { from, provider, out }) {
+function sayWork({ count, again }, { record, path, from, out }) {
   out('Do this work NOW, before the service starts or is deployed. A token that was revoked after the copy can read from the moment that the service answers, also with writes off.');
   out('Queued work, approvals and policies are as they were in the copy. Look at each of them before you turn writes on.');
-  out(`Run each command with the older package, for store version ${from}. It works with writes off. An item that was made after the copy is not in the store, and its command then changes nothing.`);
-  if (count === 'unknown') return out('The lost writes are not known. Look at each token, grant, passkey, policy and enrollment with "list", and remove what must not come back.');
-  if (!list.length) out('No lost write gives a right back.');
-  for (const item of list) {
-    const command = againCommand(item);
-    const label = `${item.event} ${shown(item.tenant)}/${shown(item.site)}`;
-    out(command ? `  ${label}: pagefeather manage ${command} --provider ${provider}`
-      : `  ${label} ${shown(item.subject)}: ${byHand[item.event] ?? 'check it by hand, because the work can run again'}`);
-  }
+  out(`Run each command with the older package, for store version ${from}. It works with writes off.`);
+  if (count === 'unknown') out('The lost writes are not known. Look at each token, grant, passkey, policy and enrollment with "list", and remove what must not come back.');
+  else if (!record.openRights?.length) out('No lost write gives a right back.');
+  sayOpenRights({ record, path, older: true, out });
+  sayAgain(again, out);
 }
 
 const id = name => '"' + name.replaceAll('"', '""') + '"';
@@ -186,21 +165,36 @@ async function sameAsCopy(driver, copy, { from }, generation) {
   return JSON.stringify(headParts(await storeHead(driver))) === JSON.stringify(wanted);
 }
 
-// Where a Time Travel call of an earlier run left the database. A read that fails gives an error, never a state.
-// closed: this restore took the marker and the writer row away. landed: the call worked and its reply was lost.
-async function travelState(live, copy, entry) {
-  const opened = await live(), { driver } = opened;
+// Where an earlier run of this restore left the store.
+// closed: the marker and the writer row are gone. loaded: the copy is there with the generation of the restore.
+// landed: a Time Travel call worked and its reply was lost. open: the store is as before the restore. A read
+// that fails gives an error, never a state.
+async function stateOf(live, copy, entry, record) {
+  const opened = await live(), { restore } = record;
+  if (!opened) throw new Error('there is no store');
+  const { driver } = opened;
   try {
     const { rows } = await driver.read(statement(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('${LAST.join("', '")}')`));
     let left = 0;
     for (const { name } of rows) left += (await driver.read(statement(`SELECT count(*) AS n FROM ${id(name)}`))).rows[0].n;
     if (left === 0) return 'closed';
-    if (await storedVersion(driver) !== entry.from) return 'other';
-    if (entry.from === 1) return await sameAsCopy(driver, copy.driver, entry, 1) ? 'landed' : 'other';
-    const now = await storeHead(driver), [one, two] = [headParts(now), headParts(entry.head)];
-    return one.seq === two.seq && one.digest === two.digest && writerIn(now)?.storeId === entry.storeId ? 'landed' : 'other';
+    const version = await storedVersion(driver), travelled = restore.from === 'bookmark' || restore.switched;
+    if (version === 1) return entry.from === 1 && await sameAsCopy(driver, copy.driver, entry, 1) ? travelled ? 'landed' : 'loaded' : 'other';
+    const now = await storeHead(driver), writer = writerIn(now);
+    if (writer?.storeId !== entry.storeId) return 'other';
+    if (version === entry.from) {
+      if (writer.generation === restore.generation) return 'loaded';
+      const [one, two] = [headParts(now), headParts(entry.head)];
+      if (travelled && one.seq === two.seq && one.digest === two.digest) return 'landed';
+    }
+    return version === SCHEMA_VERSION && writer.generation === record.generation ? 'open' : 'other';
   } finally { opened.close?.(); }
 }
+const leftAs = async (...where) => { try { return await stateOf(...where); } catch { return 'unread'; } };
+const STATE = {
+  closed: 'A new read shows that the store is closed: the service refuses it until the restore ends.',
+  unread: 'The store was not read, so it is not known if the service refuses it.',
+};
 
 // The part of a hosted database. open(): a driver that can write. travel(bookmark): the Time Travel call of D1.
 export const hostedRestore = ({ open, travel, settled }) => ({
@@ -278,14 +272,14 @@ async function checkedCopy({ driver }, { from, storeId, head }) {
 }
 
 // host: stopped() refuses if the service can write. live() gives a driver that reads the store. load() does
-// the work and says if the store is as the copy. bookmarks: the host has Time Travel.
-export async function restoreStore({ record, save, options, provider, out, host }) {
+// the work and says if the store is as the copy. bookmarks: the host has Time Travel. path: of the record.
+export async function restoreStore({ record, path, save, options, out, host }) {
   const { copy: name, from, confirmLostWrites } = options, open = record.restore;
   if (!name || !['file', 'bookmark'].includes(from)) refuse(`Give --copy with a name from "copies", and --from file or --from bookmark. ${NOTHING}`);
   // The bookmark and the file of one copy are the same state. A restore can go from the bookmark to the file,
   // and never back.
   const toFile = open?.copy === name && open.from === 'bookmark' && from === 'file';
-  if (open && !toFile && (open.copy !== name || open.from !== from)) refuse(`${restoreLine(record)} ${NOTHING}`);
+  if (open && !toFile && (open.copy !== name || open.from !== from)) refuse(`${NOTHING} ${restoreLine(record, path)}`);
   const entry = record.copies?.find(item => copyName(item) === name) ?? refuse(`The record names no such copy. "copies" lists them. ${NOTHING}`);
   if (entry.storeId !== record.storeId) refuse(`The copy is of another store than the record names now. ${NOTHING}`);
   if (from === 'bookmark' && (!host.bookmarks || !entry.bookmark?.id)) refuse(`This copy has no D1 bookmark. Use --from file. ${NOTHING}`);
@@ -297,12 +291,19 @@ export async function restoreStore({ record, save, options, provider, out, host 
   try {
     await checkedCopy(copy, entry);
     const { writes } = record;
-    let restore = open, head = null, landed = false;
-    if (!restore) {
-      const lost = await lostWrites(host.live, entry, record);
+    const state = open ? await leftAs(host.live, copy, entry, record) : 'open';
+    if (toFile && state === 'unread') refuse(`The store was not read, so it is not known if the bookmark restore ended. ${NOTHING} Run the command again.`);
+    if (toFile && state === 'other') refuse(`The store is not as this restore left it, and it is not as the copy. ${NOTHING}`);
+    const landed = state === 'landed' && from === 'file';
+    let restore = open, head = null;
+    // An open restore that did not close the store: the store can have more writes since the count.
+    const counts = !['closed', 'loaded', 'landed'].includes(state);
+    if (counts) {
+      const lost = await lostWrites(host.live, copy.driver, entry, record), known = Boolean(lost?.known);
       const made = entry.head ? writerIn(entry.head).generation : 1;
-      restore = { copy: name, from, count: lost?.count ?? 'unknown', list: lost?.list ?? [], others: lost?.others ?? {},
-        generation: Math.max(made, record.generation) + 1, phase: 'sent' };
+      restore = { ...open, copy: name, from: open?.from ?? from, count: known ? lost.count : 'unknown',
+        rights: lostRights(await rightsOf(copy.driver), lost?.store, known), again: lost?.again ?? [], others: lost?.others ?? {},
+        generation: open?.generation ?? Math.max(made, record.generation) + 1, phase: 'sent' };
       head = lost?.head ?? null;
     }
     out(`The store will go back to the copy ${name}, of store version ${entry.from}. Each write after the copy is lost, and this cannot be undone.`);
@@ -311,22 +312,17 @@ export async function restoreStore({ record, save, options, provider, out, host 
     if (confirmLostWrites !== String(restore.count)) {
       refuse(`${confirmLostWrites === undefined ? '' : '--confirm-lost-writes does not match. '}${NOTHING} To go back, run the command again with --confirm-lost-writes ${restore.count}.`);
     }
-    if (!open) {
+    const before = record.openRights;
+    if (counts) {
       record.restore = restore;
       record.writes = false;
+      mergeRights(record, restore.rights);
       save();
     }
-    if (toFile) {
-      let state;
-      try { state = await travelState(host.live, copy, entry); }
-      catch { refuse(`The store was not read, so it is not known if the bookmark restore ended. ${NOTHING} Run the command again.`); }
-      if (state === 'other') refuse(`The store is not as this restore left it, and it is not as the copy. ${NOTHING}`);
-      landed = state === 'landed';
-      if (landed) out('The database went back to the bookmark in an earlier run. No file is loaded.');
-      else {
-        Object.assign(restore, { from: 'file', switched: true });
-        save();
-      }
+    if (landed) out('The database went back to the bookmark in an earlier run. No file is loaded.');
+    else if (toFile) {
+      Object.assign(restore, { from: 'file', switched: true });
+      save();
     }
     let good;
     try { good = await host.load({ entry, copy, restore, head, landed }); }
@@ -336,19 +332,26 @@ export async function restoreStore({ record, save, options, provider, out, host 
       if (now && writerIn(now) && (now !== head || error.kind === 'unavailable')) {
         delete record.restore;
         record.writes = writes;
+        if (before) record.openRights = before; else delete record.openRights;
         save();
         refuse(`${now === head ? 'The store did not take the first change.' : 'A write came after the count.'} ${NOTHING} Run "restore" again.`);
       }
-      notDone(`The restore did not end. The service refuses the store until it ends. ${restoreLine(record)}${restore.from === 'bookmark'
+      const left = await leftAs(host.live, copy, entry, record);
+      notDone(`The restore did not end. ${STATE[left] ?? 'A new read shows that the store is not closed.'} ${restoreLine(record, path)}${restore.from === 'bookmark'
         ? ' If Cloudflare does not take the bookmark, run the same command with --from file.' : ''}`, error);
     }
-    if (!good) notDone(`The restore was sent, and a new read of the store does not show the copy. ${restoreLine(record)}`);
+    if (!good) notDone(`The restore was sent, and a new read of the store does not show the copy. ${restoreLine(record, path)}`);
+    // Without this read each item stays. The list is printed before the record says that the restore ended.
+    try {
+      const opened = await host.live();
+      try { await settleRights(record, opened.driver); } finally { opened.close?.(); }
+    } catch { /* not read */ }
+    out(`restored: store version ${entry.from}, writer generation ${restore.generation}, write switch: off`);
+    sayWork(restore, { record, path, from: entry.from, out });
     record.generation = restore.generation;
     record.restored = { ...restore, at: new Date().toISOString(), phase: 'done' };
     delete record.restore;
     save();
-    out(`restored: store version ${entry.from}, writer generation ${restore.generation}, write switch: off`);
-    sayWork(restore, { from: entry.from, provider, out });
   } finally { copy.close(); }
   return 0;
 }

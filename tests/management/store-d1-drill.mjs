@@ -47,7 +47,7 @@ for (const version of [1, 2, 3]) {
     assert.ok(await managementStore(driver, record).tokens.revoke({ ...claim(), tenant: 't', digest: TOKEN }));
     const count = version === 1 ? 'unknown' : 1;
     const open = async () => driver;
-    assert.equal(await restoreStore({ record, save, provider: 'cloudflare', out,
+    assert.equal(await restoreStore({ record, path: "/drill/record.json", save, out,
       options: { copy: copyName(record.copies[0]), from: 'file', confirmLostWrites: String(count) },
       host: { stopped() {}, live: async () => ({ driver }), ...hostedRestore({ open, travel() { throw new Error('no Time Travel here'); }, settled() {} }) } }), 0);
     const after = await tableDigests(driver);

@@ -10,6 +10,7 @@ import { dropSnapshot, OLD_MOVE } from './move-store.mjs';
 import { loadRecord, locked, newRecord, noOpenRestore, OLD_STORE, refuse, restoreLine, saveRecord, switchText } from './record.mjs';
 import { copiesFolder, deleteCopy, recordedCopy } from './store-copy.mjs';
 import { localRestore, restoreFile, restoreStore } from './store-restore.mjs';
+import { openRights } from './store-rights.mjs';
 import { upgradeStore, versionOf } from './store-upgrade.mjs';
 import { GENERATION_VAR, STORE_ID_VAR } from '../hosts/store-vars.mjs';
 
@@ -61,7 +62,7 @@ export async function installLocal({ options, recordPath, out, actor }) {
       if (record.store.setUp && !existsSync(record.storePath)) refuse(`The store ${record.storePath} is not there. It is not made again.`);
     }
     // A store that this package cannot use stays as it is. Only "off" can go in the record.
-    const old = record.restore ? restoreLine(record)
+    const old = record.restore ? restoreLine(record, recordPath)
       : record.store.setUp && await versionAt(record.storePath) !== SCHEMA_VERSION ? OLD_STORE : null;
     if (old) {
       const more = options.acceptHost !== undefined || options.writes !== 'off';
@@ -265,7 +266,7 @@ export function localTarget({ recordPath, out }) {
     load() {
       const record = loadRecord(recordPath) ?? refuse('There is no record. Run "install".');
       if (record.provider !== 'local') refuse('The record belongs to another provider. Nothing was run.');
-      noOpenRestore(record);
+      noOpenRestore(record, recordPath);
       return record;
     },
     async check(record) {
@@ -335,13 +336,14 @@ export async function upgradeLocal({ options = {}, recordPath, out }) {
     const record = loadRecord(recordPath);
     if (record?.provider !== 'local' || !existsSync(record.storePath)) refuse('There is no local install. Run "install".');
     if (record.move) refuse('A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
-    noOpenRestore(record);
+    noOpenRestore(record, recordPath);
     const { driver, close } = await sqliteAt(realpathSync(record.storePath));
     try {
       const { from, to } = await upgradeStore(driver, { owner: { record, save: () => saveRecord(recordPath, record) }, provider: 'local',
         options, folder: copiesFolder(recordPath), out, stopped: () => stoppedAt(portOf(record)),
         copy: version => recordedCopy(driver, { record, recordPath, from: version, out }) });
       out(from === to ? `the store already has schema version ${to}` : `the store moved from schema version ${from} to ${to}`);
+      await openRights({ record, path: recordPath, save: () => saveRecord(recordPath, record), out, open: () => ({ driver }) });
     } finally { close(); }
     return 0;
   });
@@ -354,7 +356,7 @@ export async function restoreLocal({ options, recordPath, out }) {
     if (record?.provider !== 'local') refuse('There is no local install. Nothing was changed.');
     if (record.move) refuse('A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
     const path = record.storePath;
-    const code = await restoreStore({ record, save: () => saveRecord(recordPath, record), options, provider: 'local', out, host: {
+    const code = await restoreStore({ record, path: recordPath, save: () => saveRecord(recordPath, record), options, out, host: {
       async stopped() {
         await stoppedAt(portOf(record));
         for (const file of [path, `${path}-wal`, `${path}-shm`, restoreFile(path)]) ownFile(file, why => refuse(`${file} ${why}. Nothing was changed.`));

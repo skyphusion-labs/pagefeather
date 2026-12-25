@@ -1,8 +1,7 @@
 // "pagefeather manage": arguments and credentials. A credential comes from the environment or from a
 // mode 600 file. It is never an argument.
 import { readFileSync } from 'node:fs';
-import { homedir, userInfo } from 'node:os';
-import { join } from 'node:path';
+import { userInfo } from 'node:os';
 import { readTokenFile } from '../../deploy/provision/site-command.mjs';
 import { bunnyProvider } from './bunny.mjs';
 import { cloudflareProvider } from './cloudflare.mjs';
@@ -12,9 +11,11 @@ import { installLocal, localTarget, removeLocal, restoreLocal, sqliteAt, upgrade
 import { addArguments, addOperator, addVerbs } from './site-add-ops.mjs';
 import { moveStore, snapshotLeft, snapshotLine } from './move-store.mjs';
 import { checkArguments, operate } from './operator.mjs';
-import { loadRecord, locked, refuse, reopen } from './record.mjs';
+import { defaultRecord, loadRecord, locked, noOpenRestore, refuse, reopen, restoreLine, saveRecord } from './record.mjs';
 import { copyName, deleteCopy, listCopies } from './store-copy.mjs';
 import { hostedStore } from './store-ops.mjs';
+import { sayAgain } from './store-restore.mjs';
+import { openRights } from './store-rights.mjs';
 import { decodeBase64url } from '../webauthn.mjs';
 
 export const manageUsage = `usage: pagefeather manage <command> --provider cloudflare|bunny|local [options]
@@ -218,7 +219,7 @@ export function keptPair({ auditCount, auditFull }) {
 }
 
 // Commands that only read the store. Every other operator command writes to it.
-const writesStore = ({ verb, selfConfirm }) => !['status', 'list', 'site list', 'tenant list', 'passkey pending'].includes(verb) &&
+const writesStore = ({ verb, selfConfirm }) => !['status', 'list', 'site list', 'tenant list', 'passkey pending', 'add inspect'].includes(verb) &&
   !(verb === 'policy' && selfConfirm === undefined);
 
 // The store of a hosted install, opened with the operator credential (N10).
@@ -231,6 +232,8 @@ async function openHosted({ options, recordPath, store, env, extra }) {
     const record = loadRecord(recordPath) ?? refuse('There is no record. Run "pagefeather manage install" first.');
     if (provider.account && record.account !== provider.account) refuse('The record belongs to another account. Nothing was run.');
     if (record.steps.database?.state !== 'created' || !record.store.setUp) refuse('The install is not complete. Run "install".');
+    // Again under the lock: a restore can have started since the first look.
+    if (writesStore(options)) noOpenRestore(record, recordPath);
     return store.open({ ...provider.storeAccess(record), issuing: () => reopen(recordPath, record) },
       { readOnly: !writesStore(options) });
   });
@@ -246,7 +249,7 @@ function withReason(error, store, argv) {
   // A command can put its own advice around a store error. That error is then the cause.
   const failed = [error, error?.cause].find(item => item?.name === 'StoreError' || item?.message === 'store_unavailable');
   if (!why || !failed) return error;
-  const { verb, provider, record: path = join(homedir(), '.pagefeather', `manage-${provider}.json`) } = parseManage(argv);
+  const { verb, provider, record: path = defaultRecord(provider) } = parseManage(argv);
   let done = [], unread = false;
   if (stepVerbs.includes(verb)) {
     // A damaged record must not hide the reason of the store error.
@@ -284,12 +287,14 @@ async function manageCommand(argv, env, io, { store, openDriver, terminal = Bool
   }
   options.keep = keptPair(options);
   options.actor = actor;
-  const recordPath = options.record ?? join(homedir(), '.pagefeather', `manage-${target}.json`);
+  const recordPath = options.record ?? defaultRecord(target);
   const out = line => io.out(line);
 
   if (!service.includes(verb) || (target === 'local' && verb === 'status')) {
     const record = loadRecord(recordPath) ?? refuse('There is no record. Run "pagefeather manage install" first.');
     if (record.provider !== target) refuse('The record belongs to another provider. Nothing was run.');
+    // A write now would be lost, or it would change a store that the restore already loaded.
+    if (writesStore(options)) noOpenRestore(record, recordPath);
     const add = verb.startsWith('add ') ? verb.slice(4) : null;
     // Before the store is opened: opening a hosted store makes a token.
     if (add) await addArguments(add, options, { terminal });
@@ -321,7 +326,19 @@ async function manageCommand(argv, env, io, { store, openDriver, terminal = Bool
     return locked(recordPath, async () => {
       const record = loadRecord(recordPath) ?? refuse('There is no record. Nothing was run.');
       if (record.provider !== target) refuse('The record belongs to another provider. Nothing was run.');
-      if (options.deleteCopy === undefined) { listCopies(record, out); return 0; }
+      if (options.deleteCopy === undefined) {
+        listCopies(record, out);
+        if (record.restore) out(restoreLine(record, recordPath));
+        await openRights({ record, path: recordPath, save: () => saveRecord(recordPath, record), out, open: () => {
+          if (target === 'local') return sqliteAt(record.storePath);
+          const { storeAccess, account } = providerFor(options, env, extra);
+          if (account && record.account !== account) refuse('The record belongs to another account.');
+          return store.open({ ...storeAccess(record), issuing: () => reopen(recordPath, record) }, { readOnly: true });
+        } });
+        if (record.restored?.again?.length) out(`Since the last restore, of ${record.restored.at}:`);
+        sayAgain(record.restored?.again ?? [], out);
+        return 0;
+      }
       const entry = record.copies?.find(item => copyName(item) === options.deleteCopy) ??
         refuse('The record names no such copy. "copies" lists them. Nothing was changed.');
       if (record.restore?.copy === options.deleteCopy) refuse('A restore from this copy is not finished. Nothing was changed.');

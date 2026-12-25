@@ -4,9 +4,10 @@
 // given, not a digest (cloudflare.mjs).
 import { randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { hostname } from 'node:os';
-import { dirname } from 'node:path';
+import { homedir, hostname } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
+import { quoted } from './audit-lines.mjs';
 
 export const refuse = message => { throw Object.assign(new Error(message), { exitCode: 2 }); };
 
@@ -88,11 +89,18 @@ function deadLock(lock) {
   return true;
 }
 
-// A restore that stopped left a store that the service refuses. Only the same command goes on with it.
-export const restoreLine = ({ restore }) => 'A restore is not finished. Run "restore ' +
-  `--copy ${restore.copy} --from ${restore.from} --confirm-lost-writes ${restore.count}" again.`;
-export function noOpenRestore(record) {
-  if (record?.restore) refuse(`${restoreLine(record)} Nothing was changed.`);
+export const defaultRecord = provider => join(homedir(), '.pagefeather', `manage-${provider}.json`);
+// A complete command for this install, as a person can paste it. words: the verb and its own flags.
+// The account of a Cloudflare install is not printed, so the shell of that person gives it.
+export const commandLine = ({ provider }, path, words) => `pagefeather manage ${words} --provider ${provider}` +
+  (path === defaultRecord(provider) ? '' : ` --record ${quoted(resolve(path))}`) +
+  (provider === 'cloudflare' ? ' --account "$CLOUDFLARE_ACCOUNT_ID"' : '');
+
+// Only the same command goes on with a restore that stopped. No other command changes the store until then.
+export const restoreLine = (record, path) => `A restore is not finished. Run this command again: ${commandLine(record, path,
+  `restore --copy ${record.restore.copy} --from ${record.restore.from} --confirm-lost-writes ${record.restore.count}`)}`;
+export function noOpenRestore(record, path) {
+  if (record?.restore) refuse(`Nothing was changed. ${restoreLine(record, path)}`);
 }
 export const OLD_STORE = 'The store has an older schema. Run "upgrade". Nothing was changed.';
 

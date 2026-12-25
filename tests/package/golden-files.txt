@@ -109,6 +109,7 @@ management/install/site-add-ops.mjs
 management/install/store-copy.mjs
 management/install/store-ops.mjs
 management/install/store-restore.mjs
+management/install/store-rights.mjs
 management/install/store-upgrade.mjs
 management/node-runner.mjs
 management/operations.mjs

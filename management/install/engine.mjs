@@ -14,6 +14,7 @@ import { isMovedName, kindOf, loadRecord, locked, movedName, newRecord, noOpenRe
 import { LOSS_WINDOW_MS } from './operator.mjs';
 import { copiesFolder, deleteCopy, recordedCopy } from './store-copy.mjs';
 import { hostedRestore, restoreStore } from './store-restore.mjs';
+import { openRights } from './store-rights.mjs';
 import { upgradeStore } from './store-upgrade.mjs';
 
 // The kinds that the operator can record as removed by their own choice.
@@ -273,7 +274,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
   // Before "install" or "move-store" changes anything: a store that this package cannot use stops it.
   async function notOld(record) {
-    noOpenRestore(record);
+    noOpenRestore(record, recordPath);
     const step = record.steps.database;
     if (step?.state !== 'created' || !record.store.setUp || !await provider.kinds.database.read(step.id)) return;
     const { version } = await store.read(accessTo(record));
@@ -365,7 +366,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   }
 
   async function installInto(record, bundle, options) {
-      noOpenRestore(record);
+      noOpenRestore(record, recordPath);
       await settle(record, options);
       if (unknownSteps(record).length) refuse(unknownSteps(record).map(unknownLine).join('\n'));
       await present(record);
@@ -481,7 +482,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     const bundle = await bundleOf();
     return locked(recordPath, async () => {
       const record = open() ?? refuse('There is no record. Run "install".');
-      noOpenRestore(record);
+      noOpenRestore(record, recordPath);
       if (record.move) refuse(UNFINISHED);
       if (unknownSteps(record).length) refuse(unknownSteps(record).map(unknownLine).join('\n'));
       const needed = provider.order.filter(kind => kind !== 'domain');
@@ -499,6 +500,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         store.ready(provider.name);
         await moveSchema(record, options);
       }
+      await openRights({ record, path: recordPath, save: () => save(record), out, open: () => store.open(accessTo(record), { readOnly: true }) });
       return marked(record, () => upgradeFrom(record, bundle, state, options));
     });
   }
@@ -516,7 +518,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       await provider.awaitKey?.();
       await present(record);
       const opened = readOnly => store.open(accessTo(record), { readOnly });
-      const code = await restoreStore({ record, save: () => save(record), options, provider: provider.name, out, host: {
+      const code = await restoreStore({ record, path: recordPath, save: () => save(record), options, out, host: {
         bookmarks: Boolean(provider.timeTravel),
         async stopped() {
           if (!await serviceOff(record)) {
@@ -630,7 +632,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       } catch { bad(`${kind} ${step.name}: not read`); }
       for (const line of await listHints(kindOf(kind), step, record)) out(line);
     }
-    if (record.restore) bad(restoreLine(record));
+    if (record.restore) bad(restoreLine(record, recordPath));
     if (record.move) bad('a store move is not finished. Run "move-store" or "move-store --cancel".');
     if (snapshotLeft(recordPath)) bad(snapshotLine(recordPath));
     if (record.steps.script?.state === 'created') {
@@ -970,7 +972,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         try { await deleteCopy(record, recordPath, entry, out); }
         catch (error) { confirmed = false; out(`not confirmed: ${error.message}`); }
       }
-      if (options.deleteStore) delete record.restore;
+      if (options.deleteStore) { delete record.restore; delete record.openRights; delete record.restored; }
       delete record.move;
       save(record);
       dropSnapshot(recordPath);
@@ -1056,7 +1058,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       load() {
         store.ready(provider.name);
         const record = open() ?? refuse('There is no record. Run "install".');
-        noOpenRestore(record);
+        noOpenRestore(record, recordPath);
         return record;
       },
       async check(record, options) {

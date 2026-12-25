@@ -13,11 +13,14 @@ import { serviceStore } from './hosts/store.mjs';
 import { runManage } from './install/command.mjs';
 import { startCommand } from './install/local.mjs';
 import { makeCopy, tableDigests } from './install/store-copy.mjs';
-import { againCommand, parentsFirst } from './install/store-restore.mjs';
+import { parentsFirst } from './install/store-restore.mjs';
+import { mergeRights, rightCommand, rightsOf } from './install/store-rights.mjs';
 import { OLD_DIGESTS, upgradeStore } from './install/store-upgrade.mjs';
+import { siteAddRequest } from './actions.mjs';
+import { SITE_ADD_SWITCH } from './site-add.mjs';
 import { SCHEMA_VERSION, schemaDigest, storeHead, storeObjects } from './schema.mjs';
 import { sqliteDriver } from './sqlite.mjs';
-import { managementStore, newClaimId } from './store.mjs';
+import { auditDigest, managementStore, newClaimId } from './store.mjs';
 
 const oldSchema = version => readFileSync(new URL(`./fixtures/schema-v${version}.sql`, import.meta.url), 'utf8');
 const environments = { cloudflare: { CLOUDFLARE_API_TOKEN: 'fixture-account-key', CLOUDFLARE_ACCOUNT_ID: 'fixture-account' },
@@ -25,6 +28,7 @@ const environments = { cloudflare: { CLOUDFLARE_API_TOKEN: 'fixture-account-key'
 const HOSTS = ['cloudflare', 'bunny', 'local'], HOSTED = ['cloudflare', 'bunny'];
 const CONFIRM = ['--confirm-store-version', String(SCHEMA_VERSION)];
 const TOKEN = 'a'.repeat(64);
+const TOKEN_RIGHT = { kind: 'token', tenant: 't', site: null, id: TOKEN, principal: 'p', action: null };
 
 async function freePort() {
   const server = createServer();
@@ -61,8 +65,8 @@ async function fixture(host, version, body, { seed = '', writer } = {}) {
   const run = async (verb, ...args) => {
     let text = '';
     try {
-      const code = await runManage([...verb.split(' '), '--provider', host, '--record', path, ...args], environments[host],
-        { out: line => { text += line + '\n'; } },
+      const code = await runManage([...verb.split(' '), '--provider', host, '--record', path, ...args], hooks.env ?? environments[host],
+        { out: line => { text += line + '\n'; hooks.line?.(line); } },
         { store: cloud.storeWith({ cloudflare: true, bunny: true }, fetchImpl), fetchImpl, freshImpl: freshOf(fetchImpl),
           sleep: async ms => { await hooks.sleep?.(ms); } });
       return { code, text };
@@ -109,6 +113,7 @@ const unchanged = async ({ bytes, read }, act) => {
   assert.deepEqual({ ...read(), keyMark: 0 }, { ...record, keyMark: 0 }, 'the record was changed');
   return result;
 };
+const upgraded = async at => { const done = await at.run('upgrade', ...CONFIRM); assert.equal(done.code, 0, done.text); return done; };
 const digestsOf = db => tableDigests(sqliteDriver(db));
 
 test('the digests of the older versions are those of the old schema files', async () => {
@@ -201,7 +206,7 @@ for (const host of HOSTS) {
   }));
 
   test(`${host}: remove keeps and names each copy, and --delete-store deletes them`, () => fixture(host, 3, async at => {
-    assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+    await upgraded(at);
     const [entry] = at.read().copies, short = join(dirname(entry.path), 'short.db');
     writeFileSync(short, 'half', { mode: 0o600 });
     at.edit(record => { record.copies.push({ path: short, storeId: record.storeId, from: 1 }); });
@@ -215,7 +220,7 @@ for (const host of HOSTS) {
   }));
 
   test(`${host}: copies lists the copies and deletes one by its name`, () => fixture(host, 3, async at => {
-    assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+    await upgraded(at);
     const [entry] = at.read().copies, name = entry.path.split('/').at(-1);
     assert.match((await at.run('copies')).text, new RegExp(`${name} version 3 sha256 ${entry.sha256}`));
     assert.equal((await at.run('copies', '--delete', 'm.db')).code, 2);
@@ -231,7 +236,7 @@ test('local: upgrade and restore stop while a program answers on the port', () =
     assert.match(done.text, /Stop the local service first/);
     assert.deepEqual(at.copies(), []);
   });
-  assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+  await upgraded(at);
   await whileOpen(at.port, async () => {
     const done = await unchanged(at, () => at.run('restore', ...nameOf(at), '--from', 'file', '--confirm-lost-writes', '0'));
     assert.match(done.text, /Stop the local service first/);
@@ -268,7 +273,7 @@ test('cloudflare: the bookmark is read after the checked copy and saved in its e
     if (url.endsWith('/time_travel/bookmark')) seen.push(['bookmark', Boolean(at.read().copies[0].sha256), await at.versionNow()]);
     if (String(init?.body).includes('ALTER TABLE')) seen.push(['move', Boolean(at.read().copies[0].bookmark?.id)]);
   };
-  assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+  await upgraded(at);
   assert.deepEqual(seen, [['bookmark', true, '3'], ['move', true]]);
 }));
 
@@ -293,7 +298,7 @@ test('cloudflare: a write between copy and bookmark stops the move, and a second
     assert.match(stop.text, /late_write/);
     assert.equal(await at.versionNow(), '3');
     await nextSecond();
-    assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+    await upgraded(at);
     const { copies: [one, two] } = at.read();
     assert.ok(one.path !== two.path && one.bookmark.id !== two.bookmark.id && one.head !== two.head);
   }));
@@ -368,17 +373,17 @@ for (const [host, from] of ways) {
   test(`${host}, ${from}: restore gives the rows of the copy with the next generation, writes off and the lost revoke as work`, () =>
     fixture(host, 3, async at => {
       const before = await at.live(digestsOf), oldRecord = at.read();
-      assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+      await upgraded(at);
       await at.live(db => at.store(db).tokens.revoke({ claimId: newClaimId(), actor: 'test', tenant: 't', digest: TOKEN }));
       for (const wrong of [undefined, 0, 2, 'unknown']) {
         const done = await unchanged(at, () => back(at, from, wrong));
         assert.equal(done.code, 2, done.text);
-        assert.match(done.text, /that will be lost: 1\n {2}token\.revoke t\/- a{64}/);
+        assert.match(done.text, /that will be lost: 1\nRights that the store does not have now, .*\n {2}token a{64} of p in tenant t\n {2}token\.revoke: 1\n/);
         assert.match(done.text, /this cannot be undone/);
       }
       const done = await back(at, from, 1);
       assert.equal(done.code, 0, done.text);
-      assert.ok(done.text.includes(`pagefeather manage revoke --tenant 't' --token-id '${TOKEN}' --provider ${host}`), done.text);
+      assert.ok(done.text.includes(`pagefeather manage revoke --tenant 't' --token-id '${TOKEN}' --provider ${host} --record '${at.path}'`), done.text);
       assert.match(done.text, /before the service starts or is deployed\. A token that was revoked after the copy can read/);
       const record = at.read();
       assert.deepEqual([record.generation, record.writes, record.restore, record.restored.count], [2, false, undefined, 1]);
@@ -396,7 +401,7 @@ for (const [host, from] of ways) {
         assert.ok(!existsSync(record.storePath + '.restore') && !existsSync(record.storePath + '-wal'));
       }
       await nextSecond();
-      assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0, 'a restored store can move again');
+      await upgraded(at);
       await at.live(async db => {
         const as = generation => serviceStore({ storeId: record.storeId, generation })(sqliteDriver(db)).ready();
         await assert.rejects(as('1'), /wrong_store/, 'an earlier deploy or start command');
@@ -407,13 +412,14 @@ for (const [host, from] of ways) {
   test(`${host}, ${from}: a restore that stops leaves a store that the service refuses, and only the same command goes on`, () =>
     fixture(host, 3, async at => {
       const before = await at.live(digestsOf);
-      assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+      await upgraded(at);
       await at.live(db => at.store(db).tokens.revoke({ claimId: newClaimId(), actor: 'test', tenant: 't', digest: TOKEN }));
       const rename = at.directory + '/m.db.restore';
       if (host === 'local') at.edit(record => {
         // A stopped local run: the record is open, and the old file has no marker and no writer row.
-        record.restore = { copy: nameOf(at)[1], from, count: 1, list: [{ event: 'token.revoke', tenant: 't', site: null, subject: TOKEN }],
+        record.restore = { copy: nameOf(at)[1], from, count: 1, rights: [TOKEN_RIGHT], again: [],
           others: {}, generation: 2, phase: 'sent' };
+        record.openRights = record.restore.rights;
         writeFileSync(rename, 'half', { mode: 0o600 });
         const db = new DatabaseSync(record.storePath);
         db.exec('DELETE FROM schema_version; DELETE FROM writer_authority');
@@ -425,16 +431,20 @@ for (const [host, from] of ways) {
           ? new Response('{}', { status: 500 }) : null;
         const stopped = await back(at, from, 1);
         assert.equal(stopped.code, 3, stopped.text);
-        assert.match(stopped.text, /The service refuses the store until it ends/);
+        assert.match(stopped.text, /A new read shows that the store is closed/);
         at.hooks.answer = null;
       }
       await at.live(db => assert.ok(!db.prepare('SELECT * FROM schema_version').all().length && !db.prepare('SELECT * FROM writer_authority').all().length));
       for (const act of [...from === 'file' ? [() => back(at, 'bookmark', 1)] : [], () => at.run('restore', '--copy', 'x.db', '--from', from, '--confirm-lost-writes', '1'),
-        () => at.run('upgrade', ...CONFIRM), () => at.run('install'), () => at.run('move-store')]) {
+        () => at.run('upgrade', ...CONFIRM), () => at.run('install'), () => at.run('move-store'),
+        () => at.run('revoke', '--tenant', 't', '--token-id', TOKEN), () => at.run('suspend', '--tenant', 't', '--site', 's')]) {
         const no = await unchanged(at, act);
         assert.equal(no.code, 2, no.text);
-        assert.match(no.text, /A restore is not finished\. Run "restore --copy \S+ --from \S+ --confirm-lost-writes 1" again/);
+        assert.match(no.text, /A restore is not finished\. Run this command again: pagefeather manage restore --copy \S+ --from \S+ --confirm-lost-writes 1 --provider \S+ --record '/);
       }
+      const copies = await at.run('copies');
+      assert.match(copies.text, /A restore is not finished/);
+      assert.ok(copies.text.includes(`--token-id '${TOKEN}'`), 'the list stays while the rows are gone');
       const done = await back(at, from, 1);
       assert.equal(done.code, 0, done.text);
       assert.ok(done.text.includes(`--token-id '${TOKEN}'`), 'the saved list is used');
@@ -444,7 +454,7 @@ for (const [host, from] of ways) {
 
   test(`${host}, ${from}: a changed copy file, another store id and a name that is not in the record are refused`, () =>
     fixture(host, 3, async at => {
-      assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+      await upgraded(at);
       const [entry] = at.read().copies, good = readFileSync(entry.path);
       const refused = async pattern => {
         const done = await unchanged(at, () => back(at, from, 0));
@@ -565,7 +575,7 @@ test('restore: a Time Travel call that lands after the load is seen by the last 
 }));
 
 test('restore: a bookmark that can be too old is refused before the first write, and the file is named', () => fixture('cloudflare', 3, async at => {
-  assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+  await upgraded(at);
   for (const time of [new Date(Date.now() - 7 * 86_400_000 - 1000).toISOString(), 'no time']) {
     at.edit(record => { record.copies[0].bookmark.at = time; });
     const done = await unchanged(at, () => back(at, 'bookmark', 0));
@@ -577,7 +587,7 @@ test('restore: a bookmark that can be too old is refused before the first write,
 
 for (const host of HOSTED) {
   test(`${host}: restore needs writes off in the record, the settings and the running service`, () => fixture(host, 3, async at => {
-    assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+    await upgraded(at);
     at.edit(record => { record.writes = true; });
     assert.match((await unchanged(at, () => back(at, 'file', 0))).text, /must all say that writes are off/);
     at.edit(record => { record.writes = false; });
@@ -592,7 +602,7 @@ for (const host of HOSTED) {
 }
 
 test('bunny: a restore that the provider lost is seen after the wait', () => fixture('bunny', 3, async at => {
-  assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+  await upgraded(at);
   const now = at.bytes();
   at.hooks.sleep = async ms => { if (ms === 15000) await at.live(db => db.deserialize(now)); };
   const done = await back(at, 'file', 0);
@@ -601,44 +611,230 @@ test('bunny: a restore that the provider lost is seen after the wait', () => fix
 }));
 
 test('restore: a file for a host with no bookmark, or a copy with none', () => fixture('bunny', 3, async at => {
-  assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+  await upgraded(at);
   assert.match((await unchanged(at, () => back(at, 'bookmark', 0))).text, /has no D1 bookmark/);
 }));
 
-test('restore: each event that can give a right back is printed with its id, and each other word with a count', () =>
-  fixture('local', 3, async at => {
-    assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
-    const events = { 'token.revoke': [TOKEN, 'revoke --tenant'], 'grant.remove': ['["p","s","sites.read"]', 'grant remove --tenant'],
-      'passkey.disable': ['cred', 'passkey revoke --tenant'], 'policy.set': ['self_confirm=0', "--self-confirm no"],
-      'enrollment.suspended': ['https://a.example', 'suspend --tenant'], 'enrollment.active': ['https://b.example'], 'enrollment.resumed': ['https://c.example'],
-      'operation.claim': ['op-1'], 'operation.confirm': ['op-2'], 'operation.cancel': ['op-3'], 'operation.refuse': ['op-4'],
-      'operation.expire': ['op-5'], 'site.add': ['s2'] };
-    await at.live(db => {
-      for (const [event, [subject]] of Object.entries(events)) raw(db, event, subject);
-      raw(db, 'tenant.add', 'hidden-one'); raw(db, 'tenant.add', 'hidden-two'); raw(db, 'Bad\nword', 'x');
-    });
-    const ask = await unchanged(at, () => back(at, 'file'));
-    for (const [event, [subject]] of Object.entries(events)) assert.ok(ask.text.includes(`  ${event} t/s ${subject}\n`), event);
-    assert.match(ask.text, /^ {2}tenant\.add: 2$/m);
-    assert.match(ask.text, /^ {2}\(a word of another form\): 1$/m);
-    assert.doesNotMatch(ask.text, /hidden-|Bad/);
-    const done = await back(at, 'file', 16);
-    assert.equal(done.code, 0, done.text);
-    for (const [event, [, command]] of Object.entries(events)) if (command) assert.match(done.text, new RegExp(`^ {2}${event.replace('.', '\\.')} .*pagefeather manage .*${command}`, 'm'));
-  }));
+const OP = '11111111-1111-4111-8111-111111111111';
+// Rights of the copy, for the tests of the list.
+const RIGHTS = `INSERT INTO sites (tenant, id) VALUES ('t', 's2');
+  INSERT INTO grants VALUES ('t', 'p', 's', 'sites.read'), ('t', 'p', 's2', 'sites.read'), ('t', 'p', NULL, 'sites.preflight');
+  INSERT INTO enrollments VALUES ('t', 's', 'https://a.example', 1, 'active'), ('t', 's2', 'https://b.example', 1, 'active');
+  INSERT INTO policies VALUES ('t', 's', 1, 1), ('t', 's2', 1, 1);
+  INSERT INTO passkeys VALUES ('t', 's', 'Y3JlZA', 'p', 'k', 0, 0, 0, 1, 1), ('t', 's2', 'b3RoZXI', 'p', 'k', 0, 0, 0, 0, 1);
+  INSERT INTO tokens (digest, tenant, principal, expires_at, revoked_at) VALUES ('${'b'.repeat(64)}', 't', 'p', 1, NULL),
+    ('${'c'.repeat(64)}', 't', 'p', 9999999999999, 1), ('${'d'.repeat(64)}', 't', 'p', 9999999999999, NULL);`;
+const S = ['--tenant', 't', '--site', 's'], S2 = ['--tenant', 't', '--site', 's2'], READ = ['--principal', 'p', '--action', 'sites.read'];
+const LIST = [`token ${TOKEN} of p in tenant t`, 'grant p sites.read on t/s', 'grant p sites.preflight on the tenant t', 'passkey Y3JlZA of p on t/s',
+  'active enrollment of t/s', 'policy of t/s: one person can confirm alone'];
+const COMMANDS = [`revoke --tenant 't' --token-id '${TOKEN}'`, "grant remove --tenant 't' --site 's' --principal 'p' --action sites.read",
+  "grant remove --tenant 't' --tenant-only --principal 'p' --action sites.preflight", "passkey revoke --tenant 't' --site 's' --credential 'Y3JlZA'",
+  "suspend --tenant 't' --site 's'", "policy --tenant 't' --site 's' --self-confirm no"];
+const takeAway = [['revoke', '--tenant', 't', '--token-id', TOKEN], ['grant remove', ...S, ...READ],
+  ['grant remove', '--tenant', 't', '--tenant-only', '--principal', 'p', '--action', 'sites.preflight'],
+  ['passkey revoke', ...S, '--credential', 'Y3JlZA'], ['suspend', ...S], ['policy', ...S, '--self-confirm', 'no']];
+const all = async (at, commands) => { for (const command of commands) { const done = await at.run(...command); assert.equal(done.code, 0, done.text); } };
+// The indented lines, and those of them after a mark in the text.
+const items = (text, from = '') => text.slice(text.indexOf(from)).split('\n').filter(line => line.startsWith('  ')).map(line => line.slice(2));
+
+for (const host of HOSTS) {
+  test(`${host}: restore names each right that comes back by its last state, with its command, and work that can run again`, () =>
+    fixture(host, 3, async at => {
+      await upgraded(at);
+      await all(at, [...takeAway, ['suspend', ...S2], ['resume', ...S2], ['grant remove', ...S2, ...READ], ['grant add', ...S2, ...READ], ['tenant add', '--tenant', 'hidden']]);
+      await at.live(async db => assert.equal((await at.store(db).operations.expire({ claimId: newClaimId(), actor: 'test', operationId: OP, tenant: 't', site: 's' })).kind, 'won'));
+      const ask = await unchanged(at, () => back(at, 'file'));
+      assert.deepEqual(items(ask.text), [...LIST, `operation.expire t/s ${OP}`, 'token.revoke: 1', 'grant.remove: 3', 'passkey.disable: 1',
+        'enrollment.suspended: 2', 'policy.set: 1', 'enrollment.resumed: 1', 'grant.add: 1', 'tenant.add: 1'], ask.text);
+      const done = await back(at, 'file', 12);
+      assert.equal(done.code, 0, done.text);
+      const tail = ` --provider ${host} --record '${at.path}'${host === 'cloudflare' ? ' --account "$CLOUDFLARE_ACCOUNT_ID"' : ''}`;
+      const wanted = LIST.map((name, i) => `${name}: pagefeather manage ${COMMANDS[i]}${tail}`);
+      assert.deepEqual(items(done.text, 'restored: '), [...wanted, `operation.expire t/s ${OP}`], done.text);
+      assert.doesNotMatch(done.text, /No lost write/);
+      const copies = await at.run('copies');
+      assert.deepEqual(items(copies.text), [...wanted, `operation.expire t/s ${OP}`], copies.text);
+    }, { seed: RIGHTS + `INSERT INTO operations (id, tenant, principal, site, key, digest, state, created, updated, request, required_action, requester_token)
+      VALUES ('${OP}', 't', 'p', 's', 'k', 'd', 'queued', 1, 1, '{}', 'sites.write', '${TOKEN}');` }));
+}
 
 test('restore: a site add that was sent as an operation is in the list', () => fixture('local', 3, async at => {
-  assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
-  await at.live(db => {
-    db.exec(`PRAGMA foreign_keys = OFF; INSERT INTO operations (id, tenant, principal, site, key, digest, state, created, updated, request, required_action, requester_token)
-      VALUES ('add-op', 't', 'p', 's9', 'k', 'd', 'queued', 1, 1, '{"action":"sites.add"}', 'sites.add', '${TOKEN}')`);
-    raw(db, 'operation.submit', 'add-op', 's9');
-  });
-  assert.match((await back(at, 'file')).text, /^ {2}site\.add t\/s9 add-op$/m);
+  await upgraded(at);
+  const claimId = newClaimId();
+  const sent = await at.live(db => managementStore(sqliteDriver(db), { ...at.read(), commands: [SITE_ADD_SWITCH] }).operations.submit({ claimId,
+    tenant: 't', site: 's9', key: 'k', request: siteAddRequest('s9'), action: 'sites.add', requesterDigest: TOKEN, ttl: 60000 }));
+  assert.equal(sent.kind, 'won', JSON.stringify(sent));
+  assert.deepEqual(items((await back(at, 'file')).text), [`site.add t/s9 ${claimId}`]);
+}, { seed: "INSERT INTO grants VALUES ('t', 'p', NULL, 'sites.add');" }));
+
+const NONE = /No lost write gives a right back/, revokeLine = at => `token ${TOKEN} of p in tenant t: pagefeather manage revoke --tenant 't' --token-id '${TOKEN}' --provider local --record '${at.path}'`;
+const revoke = at => all(at, [['revoke', '--tenant', 't', '--token-id', TOKEN]]);
+
+test('restore: the text that no right comes back is only for a list that was compared and is empty', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  await all(at, [['tenant add', '--tenant', 'new']]);
+  const done = await back(at, 'file', 1);
+  assert.equal(done.code, 0, done.text);
+  assert.match(done.text, NONE);
 }));
 
+test('restore: a token that a cancelled store move ended is in the list', () => fixture('cloudflare', 3, async at => {
+  await upgraded(at);
+  at.hooks.answer = (url, init) => String(init?.body).includes('"writer.open"') ? new Response('{}', { status: 500 }) : null;
+  assert.notEqual((await at.run('move-store')).code, 0);
+  at.hooks.answer = null;
+  await all(at, [['move-store', '--cancel']]);
+  assert.ok(await at.live(db => db.prepare('SELECT revoked_at AS at FROM tokens').get().at), 'the move ended the token');
+  const ask = await back(at, 'file');
+  assert.match(ask.text, new RegExp(`^ {2}token ${TOKEN} of p in tenant t$`, 'm'));
+}));
+
+test('restore: a grant that the upgrade deleted comes back and is in the list, with no command for the older package', () => fixture('local', 3, async at => {
+  await all(at, [['upgrade', ...CONFIRM, '--drop-reserved-grants']]);
+  const done = await back(at, 'file', 0);
+  assert.equal(done.code, 0, done.text);
+  assert.deepEqual(items(done.text, 'restored: '), ['grant p sites.update on t/s: the older package cannot remove this grant. Remove it after the next upgrade']);
+  assert.doesNotMatch(done.text, NONE);
+}, { seed: grants(3, 'sites.update') }));
+
+test('restore: with a broken audit chain after the copy the count is unknown, and each right of the copy is in the list', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  await revoke(at);
+  await all(at, [['tenant add', '--tenant', 'new']]);
+  const good = at.bytes();
+  for (const damage of ["DELETE FROM audit WHERE event = 'token.revoke'", "UPDATE audit SET event = 'tenant.add' WHERE event = 'token.revoke'"]) {
+    writeFileSync(at.read().storePath, good);
+    await at.live(db => {
+      const triggers = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audit'").all();
+      db.exec(`${triggers.map(({ name }) => `DROP TRIGGER ${name};`).join('')} ${damage}; ${triggers.map(({ sql }) => sql + ';').join('')}`);
+    });
+    const ask = await unchanged(at, () => back(at, 'file', 1));
+    assert.match(ask.text, /--confirm-lost-writes unknown\.$/);
+    assert.deepEqual(items(ask.text), [`token ${TOKEN} of p in tenant t`]);
+  }
+  const done = await back(at, 'file', 'unknown');
+  assert.match(done.text, /^Rights of a copy that may have been taken away after it:\n {2}token a/m);
+  assert.doesNotMatch(done.text, NONE);
+}));
+
+test('restore: a second restore keeps the open list of the first, "copies" and "upgrade" print it, and only a read of the store ends it', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  await revoke(at);
+  assert.equal((await back(at, 'file', 1)).code, 0);
+  const second = await back(at, 'file', 0);
+  assert.equal(second.code, 0, second.text);
+  assert.deepEqual(items(second.text, 'restored: '), [revokeLine(at)]);
+  assert.doesNotMatch(second.text, NONE);
+  assert.deepEqual(items((await at.run('copies')).text), [revokeLine(at)]);
+  const good = at.bytes();
+  writeFileSync(at.read().storePath, 'not a store');
+  const unread = await at.run('copies');
+  assert.match(unread.text, /The store was not read, so the next list is the one of the last read/);
+  assert.deepEqual(items(unread.text), [revokeLine(at)]);
+  writeFileSync(at.read().storePath, good);
+  await nextSecond();
+  assert.ok((await upgraded(at)).text.includes('  ' + revokeLine(at)));
+  await revoke(at);
+  assert.deepEqual(items((await at.run('copies')).text), []);
+  assert.equal(at.read().openRights, undefined);
+}));
+
+test('restore: the list is in the record before the load, and is printed before the record says that the restore ended', () => fixture('cloudflare', 3, async at => {
+  await upgraded(at);
+  await at.live(db => at.store(db).tokens.revoke({ claimId: newClaimId(), actor: 'test', tenant: 't', digest: TOKEN }));
+  let saved;
+  at.hooks.before = (url, init) => { if (String(init?.body).includes('DELETE FROM')) saved ??= at.read().openRights; };
+  let printed;
+  at.hooks.line = line => { if (line.includes('--token-id')) printed ??= at.read().restore?.count; };
+  assert.equal((await back(at, 'file', 1)).code, 0);
+  assert.deepEqual([saved, printed], [[TOKEN_RIGHT], 1]);
+}));
+
+test('restore: a lost event with a word of another form is not printed', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  await at.live(async db => {
+    const row = { claim_id: newClaimId(), event: 'x\u001b[2J', tenant: 't', site: null, subject: 's', actor: 'a' };
+    db.prepare(`INSERT INTO audit (claim_id, event, tenant, site, subject, actor, at, digest, previous)
+      SELECT ?, ?, ?, ?, ?, ?, 1, ?, (SELECT digest FROM audit ORDER BY seq DESC LIMIT 1)`).run(...Object.values(row), await auditDigest(row));
+  });
+  assert.deepEqual(items((await back(at, 'file')).text), ['(a word of another form): 1']);
+}));
+
+test('restore: a token that ended by its time is no right, and every page of the rights is read', async () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(oldSchema(3) + `INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t', 'p');
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1203)
+      INSERT INTO tokens (digest, tenant, principal, expires_at) SELECT printf('%064x', i), 't', 'p', CASE i WHEN 7 THEN 1 ELSE 9999999999999 END FROM n`);
+    const found = [...(await rightsOf(sqliteDriver(db))).values()];
+    assert.equal(found.length, 1202);
+    assert.ok(!found.some(({ id }) => id.endsWith('0007')));
+  } finally { db.close(); }
+});
+
+test('restore: a right that is known to come back stays known, and a word that this package does not know gets no command', () => {
+  const record = {}, other = { ...TOKEN_RIGHT, id: 'b' };
+  mergeRights(record, [TOKEN_RIGHT, { ...other, maybe: true }]);
+  mergeRights(record, [{ ...TOKEN_RIGHT, maybe: true }, other]);
+  assert.deepEqual(record.openRights, [TOKEN_RIGHT, other]);
+  const grant = (action, site) => rightCommand({ kind: 'grant', tenant: 't', site, principal: 'p', action }, true);
+  assert.deepEqual([grant('old.word', 's'), grant('old.word', null), grant('sites.write', null)], [null, null, null]);
+  assert.match(grant('sites.write', 's'), /^grant remove --tenant 't' --site 's' .* sites\.write$/);
+  assert.match(rightCommand({ kind: 'grant', tenant: 't', site: 's', principal: 'p', action: 'old.word' }, false), /old\.word$/);
+});
+
+for (const host of HOSTED) test(`${host}: a restore that starts after the first look at the record still stops a command that writes`, () => fixture(host, 3, async at => {
+  await upgraded(at);
+  const start = () => at.edit(record => { record.restore = { copy: nameOf(at)[1], from: 'file', count: 0 }; });
+  at.hooks.env = Object.defineProperties({}, Object.fromEntries(Object.entries(environments[host])
+    .map(([key, value]) => [key, { enumerable: true, get() { start(); return value; } }])));
+  const no = await at.run('revoke', '--tenant', 't', '--token-id', TOKEN);
+  assert.deepEqual([no.code, /A restore is not finished/.test(no.text)], [2, true], no.text);
+}));
+
+// ---- an open restore whose store is not closed (C) ----
+for (const [host, from] of ways) {
+  test(`${host}, ${from}: an open restore whose store is not closed counts again, and commands that write are refused`, () => fixture(host, 3, async at => {
+    await upgraded(at);
+    if (host === 'local') at.edit(record => {
+      // A stop between the save and the first change of the store.
+      record.restore = { copy: nameOf(at)[1], from, count: 0, rights: [], again: [], others: {}, generation: 2, phase: 'sent' };
+    });
+    else {
+      at.hooks.answer = (url, init) => String(init?.body).includes('DELETE FROM') ? new Response('{}', { status: 500 }) : null;
+      const stopped = await back(at, from, 0);
+      assert.equal(stopped.code, 3, stopped.text);
+      assert.match(stopped.text, /A new read shows that the store is not closed/);
+      at.hooks.answer = null;
+    }
+    assert.equal(await at.versionNow(), '4');
+    const no = await unchanged(at, () => at.run('revoke', '--tenant', 't', '--token-id', TOKEN));
+    assert.deepEqual([no.code, /A restore is not finished/.test(no.text)], [2, true], no.text);
+    assert.equal((await at.run('list', '--tenant', 't', '--site', 's')).code, 0, 'a command that reads');
+    // A write from another place, such as an older record or a service.
+    await at.live(db => at.store(db).tokens.revoke({ claimId: newClaimId(), actor: 'test', tenant: 't', digest: TOKEN }));
+    const again = await unchanged(at, () => back(at, from, 0));
+    assert.equal(again.code, 2, again.text);
+    assert.match(again.text, /does not match\. .*--confirm-lost-writes 1\.$/);
+    if (host !== 'local') {
+      let once = true;
+      at.hooks.before = async (url, init) => {
+        if (!once || !String(init?.body).includes('DELETE FROM')) return;
+        once = false;
+        await at.live(db => at.store(db).tenants.add({ claimId: newClaimId(), actor: 'late', tenant: 'late' }));
+      };
+      assert.match((await back(at, from, 1)).text, /A write came after the count/);
+      at.hooks.before = null;
+    }
+    const done = await back(at, from, host === 'local' ? 1 : 2);
+    assert.equal(done.code, 0, done.text);
+    assert.ok(items(done.text, 'restored: ')[0].startsWith(`token ${TOKEN} of p in tenant t: pagefeather manage revoke`), done.text);
+    assert.deepEqual([at.read().generation, at.read().restore], [2, undefined]);
+  }));
+}
+
 test('restore: a live store without the head of the copy needs the word unknown', () => fixture('local', 3, async at => {
-  assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+  await upgraded(at);
   const good = at.bytes();
   await at.live(db => db.exec("DROP TRIGGER audit_update; UPDATE audit SET digest = 'other'"));
   assert.match((await unchanged(at, () => back(at, 'file', 0))).text, /It is not known which writes are lost/);
@@ -652,14 +848,14 @@ test('restore: a live store without the head of the copy needs the word unknown'
 }));
 
 test('restore: a live store of another install is refused', () => fixture('local', 3, async at => {
-  assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+  await upgraded(at);
   await at.live(db => db.exec("UPDATE writer_authority SET store_id = 'another'"));
   assert.match((await unchanged(at, () => back(at, 'file', 'unknown'))).text, /belongs to another install/);
 }));
 
 for (const host of HOSTED) {
   test(`${host}: a write after the count stops the restore with nothing changed`, () => fixture(host, 3, async at => {
-    assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+    await upgraded(at);
     let once = true;
     at.hooks.before = async (url, init) => {
       if (!once || !String(init?.body).includes('DELETE FROM')) return;
@@ -675,8 +871,8 @@ for (const host of HOSTED) {
 }
 
 test('remove --delete-store also deletes what a stopped local restore left', () => fixture('local', 3, async at => {
-  assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
-  at.edit(record => { record.restore = { copy: nameOf(at)[1], from: 'file', count: 0, list: [], others: {}, generation: 2 }; });
+  await upgraded(at);
+  at.edit(record => { record.restore = { copy: nameOf(at)[1], from: 'file', count: 0, rights: [], again: [], others: {}, generation: 2 }; });
   writeFileSync(at.read().storePath + '.restore', 'half', { mode: 0o600 });
   await at.live(db => db.exec('DELETE FROM schema_version; DELETE FROM writer_authority'));
   const done = await at.run('remove', '--delete-store');
@@ -685,10 +881,10 @@ test('remove --delete-store also deletes what a stopped local restore left', () 
 }));
 
 test('restore: a value that a shell or a terminal would read is quoted or gives no command', async () => {
-  const item = { event: 'token.revoke', tenant: "a'; rm x", site: null, subject: TOKEN };
-  assert.equal(againCommand(item), `revoke --tenant 'a'\\''; rm x' --token-id '${TOKEN}'`);
-  assert.equal(againCommand({ ...item, tenant: 'a\u001b[2J' }), null);
-  assert.equal(againCommand({ ...item, event: 'grant.remove', subject: 'not json' }), null);
+  const item = { ...TOKEN_RIGHT, tenant: "a'; rm x" };
+  assert.equal(rightCommand(item, true), `revoke --tenant 'a'\\''; rm x' --token-id '${TOKEN}'`);
+  assert.equal(rightCommand({ ...item, tenant: 'a\u001b[2J' }, true), null);
+  assert.equal(rightCommand({ ...item, kind: 'grant', site: 's', action: 'x; rm' }, true), null);
 });
 
 test('restore: each table is made after the tables that it refers to', async () => {
@@ -706,7 +902,7 @@ test('restore: each table is made after the tables that it refers to', async () 
 });
 
 test('local: a store that another program holds open for a write is not replaced', () => fixture('local', 3, async at => {
-  assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+  await upgraded(at);
   const db = new DatabaseSync(at.read().storePath), before = at.bytes();
   try {
     db.exec('BEGIN IMMEDIATE');
@@ -720,7 +916,7 @@ test('local: a store that another program holds open for a write is not replaced
 
 for (const host of HOSTS) {
   test(`restore: a version 1 store gets its writer row of the record generation in the next upgrade, ${host}`, () => fixture(host, 1, async at => {
-    assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+    await upgraded(at);
     const back1 = await back(at, 'file', 'unknown');
     assert.equal(back1.code, 0, back1.text);
     assert.equal(await at.versionNow(), '1');
@@ -731,7 +927,7 @@ for (const host of HOSTS) {
     await at.live(db => serviceStore({ storeId: at.read().storeId, generation: '2' })(sqliteDriver(db)).ready());
   }));
   test(`restore: an open store move is refused, ${host}`, () => fixture(host, 3, async at => {
-    assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+    await upgraded(at);
     at.edit(record => { record.move = { state: 'started', destination: { storeId: 'x', generation: 1 }, schema: 4 }; });
     const done = await unchanged(at, () => back(at, 'file', 0));
     assert.equal(done.code, 2);

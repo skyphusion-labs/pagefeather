@@ -254,7 +254,8 @@ deletes one. Delete it when the new version works. `remove` names each copy that
 ### Go back to a copy
 
 `restore` puts a copy back, for the older package. **Each write after the copy is lost, and this
-cannot be undone.** Tokens and grants that you removed after the copy come back.
+cannot be undone.** Tokens, grants, passkeys and other rights that you took away after the copy come
+back.
 
 1. Cloudflare and Bunny: run `install --writes off`. Local: stop the service.
 2. Run `restore --copy NAME --from file`. It prints the lost writes and changes nothing. On
@@ -265,16 +266,31 @@ cannot be undone.** Tokens and grants that you removed after the copy come back.
    when the store cannot show which writes are lost. That is always so for a version 1 copy.
 4. Do the work that it prints, before the service answers. Use the older package. **A token that
    was revoked after the copy can read from the moment that the service answers, also with writes
-   off.** The record keeps the list in `restored`.
+   off.**
 5. Cloudflare and Bunny: run `upgrade` with the older package, and later `install --writes on`.
    Local: use the printed start command, with the path of the older package. The old start command
    is refused, because the writer generation is a new one.
 
-A site that was added after the copy stays at your provider and has no row in the store.
+**The rights that come back.** `restore` compares the rows of the copy with the rows of the store. It
+lists each live token, grant, enabled passkey, active enrollment and one-person policy of the copy
+that the store does not have now. If the audit trail after the copy is not whole, or the store cannot
+be read, it lists every such right of the copy as one that may have been taken away.
 
-A restore that stops leaves a store that the service refuses. Run the same command again. Until it
-ends, `install`, `upgrade` and `move-store` are refused. If Cloudflare does not take the bookmark,
-run the command with `--from file` and the same copy. After that, it cannot go back to the bookmark.
+The list stays in the record in `openRights`. `copies` prints it again at any time, and `upgrade` and
+a later `restore` print it too. A right leaves the list only when a read of the store shows that it
+is gone. If you want to keep a right that came back, its line stays. A grant word that the older
+package does not know has no command there. Remove that grant after the next upgrade.
+
+Work after the copy, such as an operation, an approval or a site that was added, is named without a
+command. Check each one by hand. A site that was added after the copy stays at your provider and has
+no row in the store.
+
+**A restore that stops.** Run the printed command again. It reads the store first and says if the
+store is closed. If the store still takes writes, the command counts the lost writes again and asks
+for the new count. Until the restore ends, `install`, `upgrade`, `move-store` and each command that
+writes to the store are refused. The local start command does not read the record, so do not start the
+service before the restore ends. If Cloudflare does not take the bookmark, run the command with
+`--from file` and the same copy. After that, it cannot go back to the bookmark.
 
 `restore` was tested with simulated providers and local files only.
 
