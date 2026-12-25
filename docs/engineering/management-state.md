@@ -265,7 +265,8 @@ indexes and the eight [reserved words](management-authorization.md#grants).
 
 No code writes the first four yet. Two sites that are not removed cannot have the
 same Worker ID or Worker name in one account. No public reply, result or audit row
-has a value of these columns.
+has a value of the four identity columns. `add_id` is not one of them: it is the
+operation ID of the add.
 
 A migration from version 3 keeps the state of each site. From version 1 or 2 each
 site becomes `active`. The new columns stay empty, because the store does not guess.
@@ -304,7 +305,9 @@ These rules are written before the code that removes a site. That code must obey
    `account_id` just before it acts. It refuses unless the three identity values are
    set, the account is the account of the tenant profile now, the ID of the live
    Worker is `worker_id`, and the live Worker has the tag of `nonce` when `nonce` is
-   set. It never acts by name alone, and it never corrects the stored values.
+   set. It never acts by name alone, and it never corrects the stored values. The
+   account compare uses lower case on both sides. An update where the upload
+   worked and the tag check failed is stored as `unknown`.
 2. The row of a removed site is never deleted. Its history needs it.
 3. The removal is one transaction. It deletes each grant of the site except
    `operations.read`, and each passkey. It suspends the enrollment, sets the policy
@@ -316,10 +319,12 @@ These rules are written before the code that removes a site. That code must obey
    clears the identity and sets a new `add_id`. It is refused while a grant, a
    passkey, an open link, a pending registration, an unused challenge or approval, an
    open operation, an active enrollment or a policy with self confirmation is left.
+   An open operation is one that is queued, running or unknown.
 6. If the new add did not run or left nothing, the row goes back to `removed`. This
    includes the copy that a state transfer makes.
 7. After a name is used again, a person sees only the history from the audit row of
-   the present `add_id`.
+   the present `add_id`. An `add_id` of NULL means no filter. After a name is used
+   again, an operation with no submit row is old.
 8. Before the first removal, the writer generation must change, so that a service of
    an older version cannot write.
 

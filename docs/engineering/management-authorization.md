@@ -24,13 +24,24 @@ grant remove` with the word. The word must start with a small letter, have at mo
 64 characters, and have only small letters, numbers, `_` and `.`. The command
 refuses another word and does not print it. `grant add` takes only the actions of
 the table below.
-A snapshot refuses a store that has such a grant.
+A snapshot refuses a store that has such a grant. It also refuses a grant on a
+removed site that is not `operations.read`. The refusal does not name the grant.
+To find it, run `pagefeather manage site list --tenant <tenant>`, and then
+`pagefeather manage list --tenant <tenant> --site <site>` for each site. Removed
+sites are in both. Each `grant` line has the principal, the word and the scope.
+The lines with `the tenant` are the grants for the tenant. Then use `grant
+remove`. `manage` writes only to the active store. So do this before the pause of
+a [move](management-state.md#steps-of-a-move), or resume the source first.
 
 The store also has eight reserved words: `sites.update`, `sites.rollback`,
 `sites.backup`, `sites.rotate_secrets`, `sites.reset_password`,
 `sites.remove.approve`, `sites.delete_data.approve` and `sites.restore.approve`.
 They are in `reservedActions` of management/actions.mjs. No person can get one, and
 they give no right. The change that uses a word moves it to `actions`.
+
+The results of `sites.reset_password` and `sites.rotate_secrets` are secrets. They
+never go into `operations.result`, a public reply or the audit table. The change
+that adds these actions must obey this rule.
 
 Of a removed site, only `operations.read` still gives a right. So a person can read
 the result of the removal.
