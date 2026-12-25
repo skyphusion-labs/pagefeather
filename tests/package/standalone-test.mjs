@@ -1141,7 +1141,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 {
   const st = makeCf(); seed(st, 'blog', [sa.TAG], WP); st.buckets.add('pf-sa-blog-media'); seed(st, 'other', [], [{ type: 'r2_bucket', name: 'X', bucket_name: 'pf-sa-blog-media' }]);
   const r = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], st);
-  ok('a bucket another script binds is kept, reported with its name, exit 3 (the Worker is still deleted)', r.code === 3 && st.buckets.has('pf-sa-blog-media') && !st.scripts.has('blog') && /LEFT BEHIND: R2 bucket pf-sa-blog-media.*by hand: wrangler r2 bucket delete pf-sa-blog-media/.test(r.err), `${r.code} ${r.err}`);
+  ok('a bucket another script binds is kept, reported with its name, exit 3 (the Worker is still deleted)', r.code === 3 && st.buckets.has('pf-sa-blog-media') && !st.scripts.has('blog') && /LEFT BEHIND: R2 bucket pf-sa-blog-media.*by hand: empty the bucket pf-sa-blog-media .*Empty Bucket.*then wrangler r2 bucket delete pf-sa-blog-media/.test(r.err), `${r.code} ${r.err}`);
   const odd = makeCf(); seed(odd, 'blog', [sa.TAG], [WP[0], { type: 'r2_bucket', name: 'MEDIA', bucket_name: 'someone-elses-bucket' }]); odd.buckets.add('someone-elses-bucket');
   const ro = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], odd);
   ok('a bucket that is not the one pagefeather made for this name is never deleted (not built from the argument either)', ro.code === 3 && odd.buckets.has('someone-elses-bucket') && !deletes(odd).some((c) => c.includes('someone-elses-bucket')), `${ro.code} ${ro.err}`);
@@ -1151,7 +1151,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('a KV namespace whose title is not the one made for this site is kept, reported, exit 3 (R3 title proof)', rk.code === 3 && kt.kvs.has(kvA) && !deletes(kt).some((c) => c.includes('/storage/kv/')) && /LEFT BEHIND: KV namespace/.test(rk.err), `${rk.code} ${rk.err}`);
   const ru = makeCf({ unreadable: ['other'] }); seed(ru, 'blog', [sa.TAG], WP); ru.buckets.add('pf-sa-blog-media'); seed(ru, 'other', [], []);
   const rru = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], ru);
-  ok('another script whose bindings cannot be read counts as sharing: the bucket is kept, exit 3 (R3)', rru.code === 3 && ru.buckets.has('pf-sa-blog-media') && !deletes(ru).some((c) => c.includes('/r2/')) && /could not be read/.test(rru.err), `${rru.code} ${rru.err}`);
+  ok('another script whose bindings cannot be read counts as sharing: exit 2, nothing deleted (R3, pagefeather#4602)', rru.code === 2 && ru.buckets.has('pf-sa-blog-media') && ru.scripts.has('blog') && deletes(ru).length === 0 && /could not be read/.test(rru.err), `${rru.code} ${rru.err}`);
   const missing = makeCf({ delete404: true });
   seed(missing, 'blog', [sa.TAG], [...WP, A[2]]);
   missing.buckets.add('pf-sa-blog-media');
@@ -1926,7 +1926,7 @@ for (const [kind, inventory] of [
   cf.buckets.add('pf-sa-blog-media');
   const result = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], cf);
   ok(`worker remove retains media when sharing is found or unproven in ${kind}`,
-    result.code === 3 && cf.buckets.has('pf-sa-blog-media') && !deletes(cf).some((line) => line.includes('/r2/')), result.err);
+    result.code === (inventory.pagesDenied ? 2 : 3) && cf.buckets.has('pf-sa-blog-media') && !deletes(cf).some((line) => line.includes('/r2/')), result.err);
 }
 
 // pagefeather#3208: an account without Workers for Platforms answers the dispatch namespaces list 403 with code 10121 (measured
@@ -1962,14 +1962,14 @@ for (const [kind, inventory] of [
   ]) {
     const cf = setup({ dispatchAnswer: answer });
     const r = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], cf);
-    ok(`dispatch list refused as ${label}: bucket and KV kept, exit 3, names the unproven sharing`,
-      r.code === 3 && cf.buckets.has('pf-sa-blog-media') && cf.kvs.has(kvId) && !deletes(cf).some((c) => c.includes('/r2/') || c.includes('/storage/kv/'))
+    ok(`dispatch list refused as ${label}: exit 2, nothing deleted, names the unproven sharing`,
+      r.code === 2 && cf.scripts.has('blog') && cf.buckets.has('pf-sa-blog-media') && cf.kvs.has(kvId) && deletes(cf).length === 0
       && /could not be read/.test(r.err), `${r.code} ${r.err}`);
   }
 }
 
 // pagefeather#3214: a list that could not be read is named (which list, the HTTP status, the Cloudflare code, the token permission to
-// grant). The behavior is unchanged: the bucket and the KV namespace are kept, exit 3.
+// grant). pagefeather#4602: the command refuses before the first delete, so nothing is deleted, exit 2.
 {
   const kvId = 'kv' + '1'.padStart(30, '0');
   const cases = [
@@ -1982,14 +1982,95 @@ for (const [kind, inventory] of [
     const cf = makeCf(init); seed(cf, 'blog', [sa.TAG], [...WP, { type: 'kv_namespace', name: 'OC_KV', namespace_id: kvId }]);
     cf.buckets.add('pf-sa-blog-media'); cf.kvs.set(kvId, 'pf-sa-blog-oc');
     const r = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], cf);
-    ok(`${label} unread: kept, exit 3, and the message names the list, the status, the code and the permission`,
-      r.code === 3 && cf.buckets.has('pf-sa-blog-media') && cf.kvs.has(kvId) && shape.test(r.err) && grant.test(r.err), `${r.code} ${r.err}`);
+    ok(`${label} unread: exit 2, and the message names the list, the status, the code and the permission`,
+      r.code === 2 && cf.scripts.has('blog') && cf.buckets.has('pf-sa-blog-media') && cf.kvs.has(kvId) && shape.test(r.err) && grant.test(r.err), `${r.code} ${r.err}`);
   }
   const pagesDeployed = makeCf({ pages: [{ deployment_configs: {}, latest_deployment: { id: 'd' } }] });
   seed(pagesDeployed, 'blog', [sa.TAG], WP); pagesDeployed.buckets.add('pf-sa-blog-media');
   const rp = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], pagesDeployed);
   ok('a Pages project with deployments is named as the reason sharing cannot be ruled out',
     rp.code === 3 && pagesDeployed.buckets.has('pf-sa-blog-media') && /Pages project has deployments/.test(rp.err), `${rp.code} ${rp.err}`);
+}
+
+// pagefeather#4602: a failed sharing read refuses BEFORE the first delete, so the printed advice works. Each case fails one read,
+// then answers it (the advice is followed) and runs the same command again.
+{
+  const kvId = 'kv' + '1'.padStart(30, '0');
+  const args = ['remove', 'blog', '--delete-data', '--confirm', 'blog'];
+  const setup = (init, bindings = [...WP, { type: 'kv_namespace', name: 'OC_KV', namespace_id: kvId }]) => {
+    const cf = makeCf(init); seed(cf, 'blog', [sa.TAG], bindings);
+    cf.buckets.add('pf-sa-blog-media'); cf.kvs.set(kvId, 'pf-sa-blog-oc');
+    return cf;
+  };
+  const cases = [
+    ['the Workers scripts list', { scriptsListDeniedOnce: true }, () => {}],
+    ['the dispatch namespaces list', { dispatchAnswer: { status: 403, code: 10000 } }, (cf) => { cf.dispatchAnswer = undefined; }],
+    ['the Pages projects list', { pagesDenied: true }, (cf) => { cf.pagesDenied = false; }],
+    ['one other script', { unreadable: ['other'] }, (cf) => { cf.unreadable = []; }],
+  ];
+  for (const [label, init, grant] of cases) {
+    const cf = setup(init); seed(cf, 'other', [], []);
+    const report = join(work, `4602-${label.replaceAll(' ', '-')}.json`);
+    const r = await go([...args, '--report', report], cf);
+    ok(`#4602 ${label} unread: exit 2, no DELETE, no write, no report file, and it says nothing was deleted`,
+      r.code === 2 && deletes(cf).length === 0 && cf.writes().length === 0 && !existsSync(report) && cf.scripts.has('blog') && /Nothing was deleted\./.test(r.err),
+      `${r.code} ${r.err}`);
+    ok(`#4602 ${label} unread: the message says to run again and how to remove the site by hand, the bucket emptied first`,
+      /run again/.test(r.err) && /wrangler delete --name blog\. This DELETES its database/.test(r.err)
+      && /empty the bucket pf-sa-blog-media .*Empty Bucket.*wrangler r2 bucket delete pf-sa-blog-media/.test(r.err)
+      && r.err.includes(`wrangler kv namespace delete --namespace-id ${kvId}`), r.err);
+    grant(cf);
+    const again = await go([...args, '--report', report], cf);
+    ok(`#4602 ${label}: after the advice the same command removes the Worker, the bucket and the KV namespace, exit 0`,
+      again.code === 0 && !cf.scripts.has('blog') && !cf.buckets.has('pf-sa-blog-media') && !cf.kvs.has(kvId), `${again.code} ${again.err}`);
+  }
+
+  const look = setup({ pagesDenied: true });
+  const pv = await go(['preview', ...args], look);
+  ok('#4602 preview refuses on the same unread list, with no write', pv.code === 2 && look.writes().length === 0 && /Pages projects list could not be read/.test(pv.err), `${pv.code} ${pv.err}`);
+
+  const typed = setup({ pagesDenied: true });
+  const lines = [];
+  const original = globalThis.fetch;
+  let siteCode;
+  try {
+    globalThis.fetch = typed.fetchImpl;
+    siteCode = await shell.run(['site', 'remove', 'blog', '--edge', 'cloudflare', '--state', work, '--delete-data', '--confirm', 'blog'],
+      baseEnv, { out: (m) => lines.push(String(m)), err: (m) => lines.push(String(m)), fetchImpl: typed.fetchImpl, sleep: async () => {} });
+  } finally { globalThis.fetch = original; }
+  ok('#4602 site remove says it in the site spelling, exit 2, and deletes nothing',
+    siteCode === 2 && deletes(typed).length === 0 && /site remove blog: it is not proven/.test(lines.join('\n')) && !/worker remove/.test(lines.join('\n')), `${siteCode} ${lines.join(' ')}`);
+
+  // MySQL with --keep-data: only the KV namespace is to be deleted.
+  const my = makeCf({ pagesDenied: true }); seed(my, 'mystore', [sa.TAG], A); my.kvs.set(kvId, 'pf-sa-mystore-oc');
+  const rm = await go(['remove', 'mystore', '--keep-data'], my);
+  ok('#4602 approach A with --keep-data: an unread list refuses for the KV namespace, with no word of a database delete or of the media bucket',
+    rm.code === 2 && deletes(my).length === 0 && my.scripts.has('mystore') && my.kvs.has(kvId) && !/DELETES its database/.test(rm.err) && !/r2 bucket delete/.test(rm.err), `${rm.code} ${rm.err}`);
+
+  // Controls: a fact that a second run cannot change keeps the resource and still deletes the Worker.
+  const bound = setup({ pagesDenied: true }, WP);
+  seed(bound, 'other', [], [{ type: 'r2_bucket', name: 'X', bucket_name: 'pf-sa-blog-media' }]);
+  const rb = await go(args, bound);
+  ok('#4602 control: a binding that was found wins over an unread list: the bucket is kept, the Worker is deleted, exit 3',
+    rb.code === 3 && !bound.scripts.has('blog') && bound.buckets.has('pf-sa-blog-media') && /another script binds it/.test(rb.err) && !/run again/.test(rb.err), `${rb.code} ${rb.err}`);
+  const later = setup({ unreadable: ['other'] }, WP);
+  seed(later, 'other', [], []); seed(later, 'third', [], [{ type: 'r2_bucket', name: 'X', bucket_name: 'pf-sa-blog-media' }]);
+  const rl = await go(args, later);
+  ok('#4602 control: a binding in a script after an unreadable one is found: kept, the Worker is deleted, exit 3',
+    rl.code === 3 && !later.scripts.has('blog') && later.buckets.has('pf-sa-blog-media') && /another script binds it/.test(rl.err), `${rl.code} ${rl.err}`);
+  const half = setup({ pagesDenied: true });
+  seed(half, 'other', [], [{ type: 'r2_bucket', name: 'X', bucket_name: 'pf-sa-blog-media' }]);
+  const rh = await go(args, half);
+  ok('#4602 a bound bucket and an unproven KV namespace: refused for the KV namespace only',
+    rh.code === 2 && deletes(half).length === 0 && /kv namespace delete/.test(rh.err) && !/r2 bucket delete/.test(rh.err), `${rh.code} ${rh.err}`);
+  const named = setup({ pagesDenied: true }, [WP[0], { type: 'r2_bucket', name: 'MEDIA', bucket_name: 'someone-elses-bucket' }]);
+  const rn = await go(args, named);
+  ok('#4602 control: a bucket with another name is kept with no refusal, even with an unread list',
+    rn.code === 3 && !named.scripts.has('blog') && !/run again/.test(rn.err), `${rn.code} ${rn.err}`);
+  const history = setup({ scriptsListDeniedOnce: true, pages: [{ deployment_configs: {}, latest_deployment: { id: 'd' } }] }, WP);
+  const rhi = await go(args, history);
+  ok('#4602 control: a Pages history that is not proven static keeps the bucket with no refusal and no "run again", also with an unread list',
+    rhi.code === 3 && !history.scripts.has('blog') && history.buckets.has('pf-sa-blog-media') && /Pages project has deployments/.test(rhi.err) && !/run again/.test(rhi.err), `${rhi.code} ${rhi.err}`);
 }
 
 // pagefeather#3206: the kind is read again right before the DELETE. A name that turns into another kind between the two reads is refused,

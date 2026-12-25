@@ -1678,41 +1678,53 @@ async function staticPagesHistory(ctx, project) {
   return false;
 }
 
+// pagefeather#4602: two kinds of gap, never told apart by their text. `unread` is a read that failed, so a later run can answer
+// it: removal refuses before its first delete. `unproven` is a fact that a later run cannot change: removal keeps the resource.
+// Every list and script that did read is still looked at, so a binding that was found counts even when another read failed.
 async function bindingsOfOthers(ctx, name) {
   const base = `/accounts/${ctx.acct}`;
   const unread = [];
+  const unproven = [];
+  const bindings = [];
   const failed = (key) => (r, note) => unread.push(unreadText(key, r, note));
   const [workers, namespaces, pages] = await Promise.all([
     listInventory(ctx, `${base}/workers/scripts`, null, failed('workers')),
     listInventory(ctx, `${base}/workers/dispatch/namespaces`, noDispatchEntitlement, failed('namespaces')),
     listInventory(ctx, `${base}/pages/projects?per_page=10`, null, failed('pages')),
   ]);
-  if (!workers || !namespaces || !pages) return { complete: false, bindings: [], unread };
-  const bindings = [];
-  try {
-    for (const worker of workers) {
+  const broken = [];
+  const read = async (fn) => {
+    try { await fn(); } catch (e) { broken.push(e && e.message ? String(e.message).slice(0, 200) : ''); }
+  };
+  for (const worker of workers || []) {
+    await read(async () => {
       if (typeof worker?.id !== 'string') throw new Error();
-      if (worker.id !== name) {
-        const live = await activeVersionBindings(ctx, encodeURIComponent(worker.id), 'worker remove');
-        if (!Array.isArray(live)) throw new Error();
-        bindings.push(...live);
-      }
-    }
-    for (const ns of namespaces) {
+      if (worker.id === name) return;
+      const live = await activeVersionBindings(ctx, encodeURIComponent(worker.id), 'worker remove');
+      if (!Array.isArray(live)) throw new Error();
+      bindings.push(...live);
+    });
+  }
+  for (const ns of namespaces || []) {
+    await read(async () => {
       const nsName = ns?.namespace_name;
       if (typeof nsName !== 'string' || !nsName) throw new Error();
       const encoded = encodeURIComponent(nsName);
       const scripts = await listInventory(ctx, `${base}/workers/dispatch/namespaces/${encoded}/scripts`);
       if (!scripts || (Number.isInteger(ns.script_count) && scripts.length !== ns.script_count)) throw new Error();
       for (const worker of scripts) {
-        const id = worker?.id;
-        if (typeof id !== 'string' || !id) throw new Error();
-        const live = await namespaceScriptBindings(ctx, { ns: encoded, name: encodeURIComponent(id) });
-        if (!Array.isArray(live)) throw new Error();
-        bindings.push(...live);
+        await read(async () => {
+          const id = worker?.id;
+          if (typeof id !== 'string' || !id) throw new Error();
+          const live = await namespaceScriptBindings(ctx, { ns: encoded, name: encodeURIComponent(id) });
+          if (!Array.isArray(live)) throw new Error();
+          bindings.push(...live);
+        });
       }
-    }
-    for (const project of pages) {
+    });
+  }
+  for (const project of pages || []) {
+    await read(async () => {
       if (!project?.deployment_configs || typeof project.deployment_configs !== 'object' || Array.isArray(project.deployment_configs)) throw new Error();
       for (const cfg of Object.values(project.deployment_configs)) {
         for (const bucket of Object.values(cfg?.r2_buckets || {})) {
@@ -1724,19 +1736,35 @@ async function bindingsOfOthers(ctx, name) {
           bindings.push({ type: 'kv_namespace', namespace_id: kv.namespace_id });
         }
       }
-    }
-  } catch (e) {
-    unread.push(`a script or project in those lists could not be read${e && e.message ? ` (${String(e.message).slice(0, 200)})` : ''}. Give the token Workers Scripts Read and Pages Read, and run again`);
-    return { complete: false, bindings, unread };
+    });
   }
-  for (const project of pages) {
-    if ((project.latest_deployment || project.canonical_deployment) && !await staticPagesHistory(ctx, project)) {
-      unread.push('a Pages project has deployments whose history could not be verified as entirely static');
-      return { complete: false, bindings, unread };
+  if (broken.length) {
+    const named = [...new Set(broken.filter(Boolean))];
+    const more = named.length > 3 ? `, and ${named.length - 3} more` : '';
+    unread.push(`a script or project in those lists could not be read${named.length ? ` (${named.slice(0, 3).join(', ')}${more})` : ''}. Give the token Workers Scripts Read and Pages Read, and run again`);
+  }
+  for (const project of pages || []) {
+    if ((project?.latest_deployment || project?.canonical_deployment) && !await staticPagesHistory(ctx, project)) {
+      unproven.push('a Pages project has deployments whose history could not be verified as entirely static');
+      break;
     }
   }
-  return { complete: true, bindings, unread };
+  return { complete: !unread.length && !unproven.length, bindings, unread, unproven };
 }
+
+// pagefeather#4602: Cloudflare refuses to delete a bucket that holds objects
+// (developers.cloudflare.com/r2/buckets/delete-buckets/, read 2026-12-25), so the hand step empties it first.
+const handDelete = (part, id) => (part === 'R2 bucket'
+  ? `empty the bucket ${id} (Cloudflare dashboard: R2 object storage, the bucket, Settings, Empty Bucket; this deletes every object in it, with no undo, and Cloudflare refuses to delete a bucket that holds objects), then wrangler r2 bucket delete ${id}`
+  : `wrangler kv namespace delete --namespace-id ${id}`);
+
+// pagefeather#4602: said while the Worker is still there, so "run again" works. A read that fails each time must not trap the
+// operator, so it also says how to remove the site by hand, without the proof.
+const unprovenRemoval = (name, kind, blocked, unread) => [
+  `worker remove ${name}: it is not proven that no other script uses ${blocked.map((i) => `${i.part} ${i.id}`).join(' and ')}: ${unread.join('; ')}.`,
+  `If the same read fails each time, you can remove the site by hand, without this proof. First verify yourself that no other Worker or Pages project uses what you delete. Delete the Worker: wrangler delete --name ${name}.${kind === 'wp' ? ' This DELETES its database with all its content. There is no undo.' : ''} Then ${blocked.map((i) => handDelete(i.part, i.id)).join('; then ')}.`,
+  'Nothing was deleted.',
+].join(' ');
 
 const removalResourceTypes = { 'R2 bucket': 'r2_bucket', 'KV namespace': 'kv_namespace' };
 
@@ -1811,25 +1839,29 @@ async function readRemoval(ctx, a) {
   // The proofs (R3): ids from the Worker's own bindings, the name Pagefeather made, and no other script binds them.
   const others = await bindingsOfOthers(ctx, name);
   const shared = (pred) => {
-    if (others.bindings.some(pred)) return 'another script binds it';
-    return others.complete ? null : `another script could not be read, so sharing is not ruled out: ${others.unread.join('; ')}`;
+    if (others.bindings.some(pred)) return { keep: 'another script binds it' };
+    if (others.unproven.length) return { keep: `another script could not be read, so sharing is not ruled out: ${others.unproven.join('; ')}` };
+    return { keep: null, unread: others.unread.length > 0 };
   };
-  const items = []; // { part, id, del, keep (why not) }
+  const items = []; // { part, id, keep (why not), unread (only a failed read stops the proof) }
   const bucketB = live.find((b) => b.type === 'r2_bucket' && b.name === 'MEDIA');
   if (bucketB && kind === 'wp') {
     const id = bucketB.bucket_name;
-    const keep = id !== retryName(mediaBucketFor(name), nonce) ? `the binding names a bucket that is not the one pagefeather made for this site (${mediaBucketFor(name)})`
+    const proof = id !== retryName(mediaBucketFor(name), nonce) ? { keep: `the binding names a bucket that is not the one pagefeather made for this site (${mediaBucketFor(name)})` }
       : shared((b) => b.type === 'r2_bucket' && b.bucket_name === id);
-    items.push({ part: 'R2 bucket', id, keep });
+    items.push({ part: 'R2 bucket', id, ...proof });
   } else if (bucketB) items.push({ part: 'R2 bucket', id: bucketB.bucket_name, keep: 'media files are data, kept unless --delete-data (not available for approach A)', info: true });
   const kvB = live.find((b) => b.type === 'kv_namespace' && b.name === 'OC_KV');
   if (kvB) {
     const id = kvB.namespace_id;
     const t = await call(ctx, 'GET', `/accounts/${ctx.acct}/storage/kv/namespaces/${id}`);
-    const keep = !t.ok || !t.result || t.result.title !== retryName(ocKvTitleFor(name), nonce) ? `its title is not the one pagefeather made for this site (${ocKvTitleFor(name)}), or it could not be read`
+    const proof = !t.ok || !t.result || t.result.title !== retryName(ocKvTitleFor(name), nonce) ? { keep: `its title is not the one pagefeather made for this site (${ocKvTitleFor(name)}), or it could not be read` }
       : shared((b) => b.type === 'kv_namespace' && b.namespace_id === id);
-    items.push({ part: 'KV namespace', id, keep });
+    items.push({ part: 'KV namespace', id, ...proof });
   }
+  // pagefeather#4602: refused here, before the report file and the first DELETE. After the Worker is gone a second run cannot finish.
+  const blocked = items.filter((i) => i.unread);
+  if (blocked.length) refuse(unprovenRemoval(name, kind, blocked, others.unread));
   return { kind, live, items, nonce };
 }
 
@@ -1880,7 +1912,7 @@ async function removeCmd(ctx, a, io) {
   }
   for (const l of left) {
     if (l.info) { io.err(`  kept: ${l.part} ${l.id}: ${l.keep}`); continue; }
-    io.err(`  LEFT BEHIND: ${l.part} ${l.id}: ${l.keep}. Verify nothing else uses it, then by hand: ${l.part === 'R2 bucket' ? `wrangler r2 bucket delete ${l.id}` : `wrangler kv namespace delete --namespace-id ${l.id}`}`);
+    io.err(`  LEFT BEHIND: ${l.part} ${l.id}: ${l.keep}. Verify nothing else uses it, then by hand: ${handDelete(l.part, l.id)}`);
   }
   if (kind === 'a') {
     const notice = retainedMysql(again);
