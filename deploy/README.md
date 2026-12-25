@@ -342,7 +342,7 @@ Each direct failure event includes only the event name, a fixed `reason` from th
 | `greeting_invalid` | The initial handshake was malformed or unsupported. |
 | `greeting_refused` | The server sent an error in its first packet. |
 | `no_tls_offered` | The server did not advertise TLS. |
-| `tls_refused` | The TLS upgrade failed. This alone cannot identify a certificate problem. |
+| `tls_refused` | The TLS upgrade failed, or the connection ended before the first bytes came through TLS. The certificate can be the cause (name, issuer or end date). A server that closed after TLS with no answer looks the same. |
 | `plugin_refused` | The bridge refused the authentication plugin or a plugin switch. |
 | `auth_refused` | The verified server answered the login with a complete MySQL error packet. This alone does not prove a bad password. |
 | `connect_timeout` | The connection or handshake exceeded its time limit. |

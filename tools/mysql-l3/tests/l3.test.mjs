@@ -286,31 +286,40 @@ after(() => listener?.kill());
 // cloudflare:sockets over node's net and tls: nothing is read before the driver asks, so TLS can take the socket over.
 function cfSocket(name) {
 	const sock = net.connect(port, '127.0.0.1');
-	const streams = (s) => {
+	// `platform`: the order of the socket from startTls() on Workers (#4687). A write resolves at once,
+	// and a refused certificate gives no error: the read just ends.
+	const streams = (s, platform = false) => {
 		let detach = () => {};
 		const readable = new ReadableStream({
 			pull: (c) =>
 				new Promise((done) => {
+					if (platform && (s.destroyed || s.readableEnded)) return (c.close(), done());
 					const data = (d) => (detach(), s.pause(), c.enqueue(new Uint8Array(d)), done());
 					const end = () => (detach(), c.close(), done());
 					detach = () => (s.off('data', data), s.off('end', end), s.off('close', end));
 					s.on('data', data).on('end', end).on('close', end).resume();
 				}),
 		}, { highWaterMark: 0 });
-		const writable = new WritableStream({ write: (chunk) => new Promise((ok, no) => s.write(chunk, (e) => (e ? no(e) : ok()))) });
+		const writable = new WritableStream({ write: (chunk) => (platform ? void s.write(chunk, () => {})
+			: new Promise((ok, no) => s.write(chunk, (e) => (e ? no(e) : ok())))) });
 		return { readable, writable, detach: () => detach() };
 	};
 	sock.on('error', () => {});
 	const plain = streams(sock);
+	let endPlain;
 	return {
 		...plain,
+		closed: new Promise((ok) => { endPlain = ok; }),
 		opened: new Promise((ok, no) => sock.once('connect', ok).once('error', no)),
 		close: async () => sock.destroy(),
 		startTls() {
 			plain.detach();
 			const secure = tls.connect({ socket: sock, servername: name, ca });
 			secure.on('error', () => {});
-			return { ...streams(secure), opened: new Promise((ok, no) => secure.once('secureConnect', ok).once('error', no)), close: async () => secure.destroy() };
+			endPlain();
+			// opened does not wait for the certificate, as measured on Workers (#4687).
+			return { ...streams(secure, true), opened: Promise.resolve({}),
+				closed: new Promise((ok) => secure.once('close', () => ok())), close: async () => secure.destroy() };
 		},
 	};
 }

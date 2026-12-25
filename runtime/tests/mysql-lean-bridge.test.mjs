@@ -756,12 +756,41 @@ function hello(plugin = 'caching_sha2_password', capabilities = 0x8a) {
 		Buffer.from([9, capabilities, 45, 2, 0, 8, 0, 21]), Buffer.alloc(10),
 		Buffer.from('123456789012\0' + plugin + '\0')]));
 }
-function fakeDirect(greeting, replies = [], opened = async () => ({}), loginFailure) {
-	const plain = [], secure = [], attempts = [];
+// The platform order for a refused certificate, measured live on 25 December (#4687): the plain socket's
+// `closed` resolves at startTls(), `opened` resolves, the first write resolves, and only then `closed`
+// resolves and the read gives done=true. No step gives an error. A server that completes TLS and closes
+// with no answer looks the same.
+const REFUSED_CERTIFICATE = Symbol('refused certificate');
+// `readError` errors the TLS reader after the replies.
+function fakeDirect(greeting, replies = [], opened = async () => ({}), loginFailure, readError) {
+	const plain = [], secure = [], attempts = [], order = [];
 	let closed = 0;
+	function refusedTls() {
+		let reader, end;
+		const ended = new Promise(resolve => { end = resolve; });
+		return {
+			readable: new ReadableStream({ start(ctrl) { reader = ctrl; } }),
+			writable: new WritableStream({ write(packet) {
+				secure.push(Buffer.from(packet));
+				order.push('write resolves');
+				setTimeout(() => {
+					order.push('closed resolves, read is done');
+					try { reader.close(); } catch {} // the client may have cancelled it
+					end();
+				}, 5);
+			} }),
+			opened: Promise.resolve({}).then(value => { order.push('opened resolves'); return value; }),
+			closed: ended,
+			close() { closed++; },
+		};
+	}
 	function socket(parts, sink) {
 		return {
-			readable: new ReadableStream({ start(ctrl) { for (const part of parts) ctrl.enqueue(part); ctrl.close(); } }),
+			readable: new ReadableStream({
+				start(ctrl) { for (const part of parts) ctrl.enqueue(part); if (!(sink === secure && readError)) ctrl.close(); },
+				// An error in start() would drop the queued replies. Fail on the read after them.
+				pull(ctrl) { if (sink === secure && readError) ctrl.error(readError); },
+			}, { highWaterMark: 0 }),
 			writable: new WritableStream({ write(packet) {
 				if (sink === secure && loginFailure) throw loginFailure;
 				sink.push(Buffer.from(packet));
@@ -771,9 +800,14 @@ function fakeDirect(greeting, replies = [], opened = async () => ({}), loginFail
 	}
 	globalThis.__leanSocket = (destination, options) => {
 		attempts.push({destination, options});
-		return { ...socket([greeting], plain), startTls: () => ({ ...socket(replies, secure), opened: opened() }) };
+		let endPlain;
+		return { ...socket([greeting], plain), closed: new Promise(resolve => { endPlain = resolve; }), startTls: () => {
+			order.push('plain closed resolves');
+			endPlain();
+			return replies === REFUSED_CERTIFICATE ? refusedTls() : { ...socket(replies, secure), opened: opened() };
+		} };
 	};
-	return { plain, secure, attempts, closed: () => closed };
+	return { plain, secure, attempts, order, closed: () => closed };
 }
 
 live('#3748 refuse downgrade, extra bytes, unsupported plugins, failed TLS and saturation before login', async () => {
@@ -839,6 +873,22 @@ live('#3748 a login cannot be written on an unverified connection, even with an 
 		assert.equal(rec.plain.length,1);
 		assert.equal(rec.plain[0].length,36);
 	} finally { c.destroy(); delete globalThis.__leanSocket; }
+});
+
+live('#4687 a refused certificate in the platform order is tls_refused, and the login stays in the TLS stream', async () => {
+	const { connectDirect, directProbeCode } = await import('../mysql-transport.mjs');
+	const rec = fakeDirect(hello(), REFUSED_CERTIFICATE);
+	try {
+		await assert.rejects(connectDirect(directSite, RealLean, globalThis.__leanSocket), e => {
+			assert.equal(e.reason, 'tls_refused');
+			assert.equal(directProbeCode(e), 'db_tls_refused');
+			return true;
+		});
+		assert.deepEqual(rec.order, ['plain closed resolves', 'opened resolves', 'write resolves', 'closed resolves, read is done']);
+		assert.equal(rec.plain.length, 1);
+		assert.equal(rec.plain[0].length, 36); // the SSLRequest only
+		assert.equal(rec.secure.length, 1); // given to the TLS stream before the certificate is proved
+	} finally { delete globalThis.__leanSocket; }
 });
 
 live('#3748 late TLS cannot send a login and direct has no auxiliary socket', async () => {
@@ -997,7 +1047,7 @@ live('#4316 no duplicate quit or late writes, even during a stalled shutdown', a
 		close() { closed++; },
 	});
 	c.direct = true;
-	c.verified = true;
+	c.tlsStarted = true;
 	const end = c.end();
 	await c.end();
 	await assert.rejects(c.query('SELECT 1'), /MYSQL_DIRECT_UNVERIFIED/);
@@ -1058,9 +1108,14 @@ live('#4322 direct failures emit one closed event and the probe gets only a C18 
 		['no_tls_offered', 0, 'db_no_tls_offered', () => fakeDirect(hello(undefined, 0x82))],
 		['plugin_refused', 0, tcp, () => fakeDirect(hello(marker))],
 		['plugin_refused', 0, 'db_auth_refused', () => fakeDirect(hello(), [wire([254, ...Buffer.from(marker), 0])])],
-		['tcp_refused', 0, tcp, () => fakeDirect(hello(), [], undefined, refused('ENOTFOUND'))], // login write failed
-		['tcp_refused', 0, tcp, () => fakeDirect(hello(), [])], // TLS opened, no login answer
-		['tcp_refused', 0, tcp, () => fakeDirect(hello(), [wire([255])])], // incomplete login ERR
+		// #4687. TLS started and no byte was read through it: the certificate is not proved.
+		['tls_refused', 0, 'db_tls_refused', () => fakeDirect(hello(), REFUSED_CERTIFICATE)], // or no login answer
+		['tls_refused', 0, 'db_tls_refused', () => fakeDirect(hello(), [], undefined, refused('ENOTFOUND'))], // login write failed
+		['tls_refused', 0, 'db_tls_refused', () => fakeDirect(hello(), [], undefined, undefined, refused('ENOTFOUND'))], // read failed
+		// Bytes came through TLS, then the connection failed: not a TLS refusal, and not a DNS one.
+		['tcp_refused', 0, tcp, () => fakeDirect(hello(), [wire([0, 1, 0, 2, 0, 0, 0], 3).subarray(0, 6)])], // part of a packet
+		['tcp_refused', 0, tcp, () => fakeDirect(hello(), [wire([1, 4], 3)])],
+		['tcp_refused', 0, tcp, () => fakeDirect(hello(), [wire([1, 3], 3)], undefined, undefined, refused('ENOTFOUND'))],
 		['tls_refused', 0, 'db_tls_refused', () => fakeDirect(hello(), [], async () => { throw refused('ENOTFOUND'); })],
 		['auth_refused', 1045, 'db_auth_refused', () => fakeDirect(hello(), [directErr(1045)])],
 		['query_failed', 2013, tcp, () => fakeDirect(hello(), [directOk, directErr(2013)])],

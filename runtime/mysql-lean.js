@@ -11,8 +11,9 @@
 // text query at a time (COM_QUERY), text result sets, and close. No prepared
 // statements, no pooling (Hyperdrive pools the real connections), no streaming.
 //
-// Hyperdrive uses the binding's host and port. Direct MySQL requires the
-// verified TLS upgrade in mysql-transport.mjs before any login bytes.
+// Hyperdrive uses the binding's host and port. Direct MySQL gives login bytes only
+// to the TLS socket that mysql-transport.mjs starts, never in clear text. The platform
+// checks the certificate after that socket opens (#4687; see mysql-transport.mjs).
 // Hyperdrive runs adjacent to the Worker in Cloudflare's network, so the hop is
 // an internal trusted link; caching_sha2_password full auth sends the password
 // over that link the same way Hyperdrive's own documented drivers do.
@@ -156,12 +157,17 @@ export class LeanMysql {
 			}
 			const { value, done } = await this.reader.read();
 			if (done) throw new Error('mysql: socket closed mid-packet');
+			// #4687. The first bytes read through the TLS socket are the first proof of the certificate.
+			if (this.direct && this.tlsStarted && !this.tlsProved && value.byteLength) {
+				this.tlsProved = true;
+				this.directPhase = 'tcp_refused'; // from here a failed write or EOF is not a TLS refusal
+			}
 			this.inbuf = this.inbuf.length ? concat([this.inbuf, value]) : value;
 		}
 	}
 
 	async writePacket(seq, payload, beforeWrite) {
-		if (this.direct && (this.closed || (this.ending && payload !== this.quitPacket) || (!this.verified && payload !== this.sslRequest))) {
+		if (this.direct && (this.closed || (this.ending && payload !== this.quitPacket) || (!this.tlsStarted && payload !== this.sslRequest))) {
 			throw new Error('MYSQL_DIRECT_UNVERIFIED');
 		}
 		const header = new Uint8Array(4);
@@ -325,7 +331,7 @@ export class LeanMysql {
 		if (database) parts.push(te.encode(database), new Uint8Array([0]));
 		parts.push(te.encode(pluginName), new Uint8Array([0]));
 		if (upgrade) {
-			// Send the fixed SSLRequest header over TCP. Credentials follow only after verified TLS.
+			// Send the fixed SSLRequest header over TCP. Credentials go only into the TLS socket.
 			this.sslRequest = head;
 			await this.writePacket(1, head);
 			this.sslRequest = null;
