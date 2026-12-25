@@ -987,14 +987,33 @@ load_sample() {  # load_sample <site>: the sample store into <site>; returns non
   if [ $rc = 0 ]; then SAMPLE_STATUS="loaded into $1$([ "$SITE_KIND" = a ] && echo ' by the job through the mysql client, kind a, #1478') (exit 0, every readback check passed)"; else SAMPLE_STATUS="NOT loaded into $1 (exit $rc): the arm did not run on it"; jobfail "sample store not loaded into $1 (exit $rc)"; fi
   return $rc
 }
+engine_pin() {  # engine_pin <commit>: "<wasm sha256> <js sha256>" of runtime/engine.lock at that commit of $PFD; non-zero = unreadable or not two 64-hex values (#4702)
+  local lock w j
+  lock=$(git -C "$PFD" show "$1:runtime/engine.lock" 2>/dev/null) || return 1
+  w=$(printf '%s\n' "$lock" | sed -n 's/^LEAN_WASM_SHA256=//p'); j=$(printf '%s\n' "$lock" | sed -n 's/^LEAN_JS_SHA256=//p')
+  [[ $w =~ ^[0-9a-f]{64}$ && $j =~ ^[0-9a-f]{64}$ ]] || return 1
+  echo "$w $j"
+}
 upgrade_redeploy() {  # upgrade_redeploy <site> <tag>: the release under test ($PFD) over the site the old release built; non-zero = it failed, with the class word in UPG_CLASS. Runs at the top level of the job (cwd $PFD)
-  local s=$1 t=$2 line
+  local s=$1 t=$2 line old new engine=""
   UPG_CLASS=other   # pagefeather#4108: a failure before the deploy has no deploy log to read
   line=$(set -o pipefail; bash $C/prepare-content.sh "$ROOT/content-$s-new" wc | tail -1) || { log "prepare-content FAILED (upgrade)"; return 1; }
   case $line in IMPORT_CONTENT=*) ;; *) log "prepare-content gave no IMPORT_CONTENT= line (upgrade): refused"; return 1;; esac
   case $line in *[\;\$\`\&\|\<\>\(\)\\\"]*) log "prepare-content line has a shell metacharacter (upgrade): refused"; return 1;; esac
+  case $SITE_KIND in
+    approach-a|paid-dosql) ;;   # deploy.sh: it has no recorded-engine check
+    *)   # #4702: deploy/wfp/site update refuses another engine than the site runs. When the two releases pin different ones, run the documented ENGINE_UPGRADE=1 (deploy/wfp/README.md), else never set it
+      if ! old=$(engine_pin "$UPGRADE_FROM_SHA") || ! new=$(engine_pin "$PF_SHA"); then
+        UPG_CLASS="engine-pin-unreadable"
+        log "arm upgrade: an engine pin (runtime/engine.lock at the old release or at PF_SHA) is unreadable or not 64 hex: refused, no update was run"
+        jobfail "arm upgrade: an engine pin is unreadable: no update was run"
+        return 1
+      fi
+      [ "$old" = "$new" ] || { engine=1; log "arm upgrade: the two releases pin different engines: the site update runs with ENGINE_UPGRADE=1"; } ;;
+  esac
   log "upgrade deploy $s start ($PF_SHA over $UPGRADE_FROM_SHA, tier $SITE_KIND)"
   ( cd "$PFD" && eval "export $line $TS"; export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1
+    unset ENGINE_UPGRADE; [ -z "$engine" ] || export ENGINE_UPGRADE=1
     case $SITE_KIND in
       approach-a|paid-dosql) deploy_site "$s" "$t" ;;   # a standalone Worker: deploy/wfp/site update has no site for it; the same deploy.sh run on the same NAME and R2 state: for approach A that IS the upgrade
       a) ( mysql_env "$t"; export KIND=a; deploy/wfp/site update "$s" ) ;;
@@ -1005,12 +1024,13 @@ upgrade_redeploy() {  # upgrade_redeploy <site> <tag>: the release under test ($
   log "upgrade_deploy_exit:$rc site=$s$c"   # the site is its own word: joined to the key it can make a run of 32 characters, which the public log withholds
   return $rc
 }
-upgrade_log_class() {  # <upgrade-deploy.log>: ONE word from a FIXED list for a failed upgrade deploy (pagefeather#4108); no log text ever leaves. data-import | build-not-live | unreachable | home-check | upload | build-failed | install, else the word of add_log_class. The patterns are the fixed stop lines of deploy/deploy.sh, deploy/wfp/site and deploy/wfp/lib.sh (wait_site, wait_build)
+upgrade_log_class() {  # <upgrade-deploy.log>: ONE word from a FIXED list for a failed upgrade deploy (pagefeather#4108); no log text ever leaves. data-import | engine-refused | build-not-live | unreachable | home-check | upload | build-failed | install, else the word of add_log_class. The patterns are the fixed stop lines of deploy/deploy.sh, deploy/wfp/site and deploy/wfp/lib.sh (wait_site, wait_build)
   local f=$1 w
   # a database that may be PARTIAL outranks the failure that started the rollback
   if LC_ALL=C grep -aqE '^site [^ ]+: (DATA RESTORE FAILED|the data restore FAILED)' "$f" 2>/dev/null; then echo data-import; return 0; fi
   # the FIRST stop line wins: a rollback that follows prints its own wait lines
   w=$(LC_ALL=C awk '
+    /^this run would build another engine than the site runs; refused\./ { print "engine-refused"; exit }
     /^site [^ ]+: upload failed:/ || /^deploy: the upload failed/ { print "upload"; exit }
     /^the new (build|worker build) [^ ]+ did not go live in / { print "build-not-live"; exit }
     /^could not reach [^ ]+ to read / || /^site [^ ]+: could not reach [^ ]+ to read the home page/ || /^the site did not answer in [0-9]+ s/ { print "unreachable"; exit }
