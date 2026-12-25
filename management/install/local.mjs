@@ -18,7 +18,9 @@ const schema = () => readFileSync(new URL('../schema.sql', import.meta.url), 'ut
 // The service file is in a source checkout only.
 const serve = join(dirname(fileURLToPath(import.meta.url)), '..', 'serve.mjs');
 
+// A store that is not there is not made here.
 export async function sqliteAt(path) {
+  if (!existsSync(path)) refuse(`The store ${path} is not there. Nothing was changed.`);
   const { sqliteStore, sqliteDriver } = await sqlite();
   const store = sqliteStore(path);
   return { driver: sqliteDriver(store.db), close: () => store.close() };

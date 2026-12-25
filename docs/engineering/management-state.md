@@ -433,7 +433,7 @@ So do this before step 4, because a paused store takes no repair.
    | --- | --- |
    | A token was revoked | `tokens.revoke` |
    | A grant was removed | `grants.remove` |
-   | A passkey was disabled | `passkeys.disable` |
+   | A passkey was disabled | `passkeys.disable`, also when the passkey is off |
    | An enrollment was changed or suspended | `enrollments.set`, with the revision that is in the store now |
    | A policy was changed | `policies.set`, with the revision that is in the store now |
 
@@ -451,7 +451,9 @@ Each passkey is off after a move. `passkeys.list(tenant, site)` shows them.
 one of them. There is no call that enables all.
 
 1. Look at `created` of the passkey, and ask its person if they still use it. If
-   a passkey was disabled after the snapshot, the copy does not know it.
+   a passkey was disabled after the snapshot, the copy does not know it. Then call
+   `passkeys.disable` and not `enable`. It also takes a passkey that is off, one
+   time, and its audit row keeps the passkey off.
 2. Call `enable` with the host name from the configuration of the new service.
 
 `management/install/passkey-enable.mjs` has these two steps for an operator

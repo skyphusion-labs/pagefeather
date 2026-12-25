@@ -8,7 +8,7 @@ import { SCHEMA_VERSION, headGuard, schemaDigest, storeHead, storeObjects, store
 import { checks, nextLink } from '../store.mjs';
 import { refuse, restoreLine } from './record.mjs';
 import { columnsOf, copyName, headParts, insertInto, newPrivate, openCopy, pages, readPrivate, sameHead, sha256, sideFiles, sqlite, tableDigests, writerIn } from './store-copy.mjs';
-import { lostRights, mergeRights, rightsOf, sayOpenRights, sayRights, settleRights, shown } from './store-rights.mjs';
+import { NOT_READ, lostRights, mergeRights, rightsOf, sayOpenRights, sayRights, settleRights, shown } from './store-rights.mjs';
 import { BOOKMARK_DAYS } from './store-upgrade.mjs';
 
 const NOTHING = 'Nothing was changed.';
@@ -71,16 +71,23 @@ function sayLost({ count, rights, again, others }, out) {
   if (count === 'unknown') {
     out('It is not known which writes are lost: the store was not read, it does not have the audit rows of the copy and a whole chain after them, or the copy is of version 1.');
     if (rights.length) out('Rights of the copy. Each one may have been taken away after it, and will be there again:');
-    return sayRights(rights, out);
+    sayRights(rights, out);
+    sayAgain(again, out);
+    if (Object.keys(others).length) out('Other lost writes, from an earlier count:');
+    return sayOthers(others, out);
   }
   out(`Writes after the copy that will be lost: ${count}`);
   if (rights.length) out('Rights that the store does not have now, and that will be there again:');
   sayRights(rights, out);
   sayAgain(again, out);
-  for (const [word, n] of Object.entries(others)) out(`  ${word}: ${n}`);
+  sayOthers(others, out);
 }
+const sayOthers = (others, out) => { for (const [word, n] of Object.entries(others)) out(`  ${word}: ${n}`); };
+// The work of the counts of this restore and of the earlier ones, each item one time.
+const mergeWork = (...lists) => [...new Map(lists.flatMap(list => list ?? []).map(item =>
+  [JSON.stringify([item.event, item.tenant, item.site, item.subject]), item])).values()];
 export function sayAgain(list, out) {
-  if (list.length) out('Work whose rows after the copy are lost. It can run again, and a site that was added is still at your provider. Check each one by hand:');
+  if (list.length) out('Work whose rows are lost, in this restore or an earlier one. It can run again, and a site that was added is still at your provider. Check each one by hand:');
   for (const { event, tenant, site, subject } of list) out(`  ${event} ${shown(tenant)}/${shown(site)} ${shown(subject)}`);
 }
 
@@ -309,7 +316,10 @@ export async function restoreStore({ record, path, save, options, out, host }) {
       const lost = await lostWrites(host.live, copy.driver, entry, record), known = Boolean(lost?.known);
       const made = entry.head ? writerIn(entry.head).generation : 1;
       restore = { ...open, copy: name, from: open?.from ?? from, count: known ? lost.count : 'unknown',
-        rights: lostRights(await rightsOf(copy.driver), lost?.store, known), again: lost?.again ?? [], others: lost?.others ?? {},
+        rights: lostRights(await rightsOf(copy.driver), lost?.store, known),
+        // A new count does not take back what an earlier one found.
+        again: mergeWork(record.restored?.again, open?.again, lost?.again),
+        others: lost?.others ?? open?.others ?? record.restored?.others ?? {}, version: entry.from,
         generation: open?.generation ?? Math.max(made, record.generation) + 1, phase: 'sent' };
       head = lost?.head ?? null;
     }
@@ -351,8 +361,8 @@ export async function restoreStore({ record, path, save, options, out, host }) {
     // Without this read each item stays. The list is printed before the record says that the restore ended.
     try {
       const opened = await host.live();
-      try { await settleRights(record, opened.driver); } finally { opened.close?.(); }
-    } catch { /* not read */ }
+      try { await settleRights(record, opened.driver, { generation: restore.generation, version: entry.from }); } finally { opened.close?.(); }
+    } catch { if (record.openRights) out(NOT_READ); }
     out(`restored: store version ${entry.from}, writer generation ${restore.generation}, write switch: off`);
     sayWork(restore, { record, path, from: entry.from, out });
     record.generation = restore.generation;

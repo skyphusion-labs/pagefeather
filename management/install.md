@@ -284,13 +284,15 @@ back.
    is refused, because the writer generation is a new one.
 
 **The rights that come back.** `restore` compares the rows of the copy with the rows of the store. It
-lists each live token, grant, enabled passkey, active enrollment and one-person policy of the copy
-that the store does not have now. If the audit trail after the copy is not whole, or the store cannot
+lists each live token, grant, passkey that was not revoked, active enrollment and one-person policy
+of the copy that the store does not have now. An enrollment with another admin origin is another
+right: its command puts back the origin that the store had. If the audit trail after the copy is not whole, or the store cannot
 be read, it lists every such right of the copy as one that may have been taken away.
 
 The list stays in the record in `openRights`. `copies` prints it again at any time, and `upgrade` and
-a later `restore` print it too. A right leaves the list only when a read of the store shows that it
-is gone. If you want to keep a right that came back, its line stays. A grant word that the older
+a later `restore` print it too. A right leaves the list only when a read of the store of this record
+shows that it is gone. A passkey leaves it when it is revoked, not when it is off, because
+`passkey enable` can turn on a passkey that is off. If you want to keep a right that came back, its line stays. A grant word that the older
 package does not know has no command there. Remove that grant after the next upgrade.
 
 Work after the copy, such as an operation, an approval or a site that was added, is named without a
@@ -396,7 +398,7 @@ again to end it. While another command holds the record, a command does not open
 | `passkey link` | Print a one-time registration link (10 minutes). |
 | `passkey pending` | Show the passkeys that wait. |
 | `passkey accept`, `passkey refuse` | Accept with the short code that the person reads out, or refuse. |
-| `passkey revoke` | Disable one passkey. |
+| `passkey revoke` | Disable one passkey, for good. It also takes a passkey that a store move turned off. |
 | `passkey enable` | After a store move, turn on one passkey. The first run shows when it was made. Ask the person, then run it again with `--created`. |
 
 A token or a link is shown once. The command prints it only to a terminal, unless you add

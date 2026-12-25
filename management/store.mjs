@@ -928,11 +928,13 @@ function parts(driver, { storeId, generation, commands = [] }) {
         pendingRow(tenant, site, pendingId, sql`1 = 1`),
         won => [sql`UPDATE pending_registrations SET state = 'refused' WHERE id = ${pendingId} AND ${won}`]);
     },
+    // Also for a passkey that a state move turned off: only this audit row keeps it off. One time for each passkey.
     disable({ claimId, actor, tenant, site, credentialId }) {
       check({ actor, tenant, site, credentialId }, { actor: 'id', ...scope, credentialId: 'blob' });
       const match = sql`tenant = ${tenant} AND site = ${site} AND credential_id = ${credentialId}`;
       return write({ claimId, event: 'passkey.disable', tenant, site, subject: credentialId, actor },
-        sql`EXISTS (SELECT 1 FROM passkeys WHERE ${match} AND enabled = 1)`,
+        sql`EXISTS (SELECT 1 FROM passkeys WHERE ${match} AND (enabled = 1 OR NOT EXISTS (SELECT 1 FROM audit d
+          WHERE d.event = 'passkey.disable' AND d.tenant = ${tenant} AND d.site = ${site} AND d.subject = ${credentialId})))`,
         won => [sql`UPDATE passkeys SET enabled = 0 WHERE ${match} AND ${won}`]);
     },
     // Turn on one passkey that a state move turned off. host is the host name of

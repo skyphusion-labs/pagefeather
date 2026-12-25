@@ -2,33 +2,39 @@
 // now. The rows are compared, not the audit events, so the last state counts and no audit subject is read.
 // The list stays in the record until a read of the store shows that a right is gone.
 import { actions, tenantGrants } from '../actions.mjs';
-import { SCHEMA_VERSION } from '../schema.mjs';
+import { SCHEMA_VERSION, storeHead } from '../schema.mjs';
 import { checks } from '../store.mjs';
 import { HIDDEN, quoted } from './audit-lines.mjs';
 import { commandLine } from './record.mjs';
-import { versionOf } from './store-upgrade.mjs';
+import { writerIn } from './store-copy.mjs';
+import { isWriter, versionOf } from './store-upgrade.mjs';
 
 const PAGE = 500;
 const live = {
   token: now => ({ from: 'tokens', where: `revoked_at IS NULL AND expires_at > ${now}`, id: 'digest', principal: 'principal' }),
   grant: () => ({ from: 'grants', where: 'true', principal: 'principal', action: 'action' }),
-  passkey: () => ({ from: 'passkeys', where: 'enabled = 1', id: 'credential_id', principal: 'principal' }),
-  enrollment: () => ({ from: 'enrollments', where: "state = 'active'" }),
+  // A store move turns each passkey off, and "passkey enable" turns it on again. Only an audit row of its
+  // revoke keeps it off, so a passkey without that row is a right, on or off.
+  passkey: () => ({ from: 'passkeys', where: `(enabled = 1 OR (tenant, site, credential_id) NOT IN (SELECT tenant, site, subject FROM audit
+    WHERE event = 'passkey.disable' AND tenant IS NOT NULL AND site IS NOT NULL AND subject IS NOT NULL))`,
+  id: 'credential_id', principal: 'principal', more: ', enabled = 0 AS off' }),
+  enrollment: () => ({ from: 'enrollments', where: "state = 'active'", more: ', admin_origin AS origin' }),
   policy: () => ({ from: 'policies', where: 'self_confirm = 1' }),
 };
-const keyOf = ({ kind, tenant, site, id, principal, action }) => JSON.stringify([kind, tenant, site, id, principal, action]);
+// An enrollment with another admin origin is another right.
+const keyOf = ({ kind, tenant, site, id, principal, action, origin = null }) => JSON.stringify([kind, tenant, site, id, principal, action, origin]);
 
 // Every live right of a store of any version. Version 1 does not have all the tables.
 export async function rightsOf(driver) {
   const { rows } = await driver.read({ sql: "SELECT name FROM sqlite_master WHERE type = 'table'", params: [] });
   const tables = rows.map(({ name }) => name), found = new Map();
   for (const [kind, part] of Object.entries(live)) {
-    const { from, where, id = 'NULL', principal = 'NULL', action = 'NULL' } = part(Date.now());
+    const { from, where, id = 'NULL', principal = 'NULL', action = 'NULL', more = '' } = part(Date.now());
     if (!tables.includes(from)) continue;
     for (let last = 0; ;) {
       const { rows: page } = await driver.read({ sql: `SELECT rowid AS n, tenant, ${kind === 'token' ? 'NULL' : 'site'} AS site, ${id} AS id,
-        ${principal} AS principal, ${action} AS action FROM ${from} WHERE ${where} AND rowid > ? ORDER BY rowid LIMIT ${PAGE}`, params: [last] });
-      for (const { n, ...row } of page) { found.set(keyOf({ kind, ...row }), { kind, ...row }); last = n; }
+        ${principal} AS principal, ${action} AS action${more} FROM ${from} WHERE ${where} AND rowid > ? ORDER BY rowid LIMIT ${PAGE}`, params: [last] });
+      for (const { n, off, ...row } of page) { found.set(keyOf({ kind, ...row }), { kind, ...row, ...off ? { off: true } : {} }); last = n; }
       if (page.length < PAGE) break;
     }
   }
@@ -36,10 +42,16 @@ export async function rightsOf(driver) {
 }
 
 // known: the store has the audit rows of the copy and a whole chain after them. Without that, a right of the
-// copy that the store also has can still be one that was taken away.
+// copy that the store also has can still be one that was taken away. was: the admin origin that the store has now.
 export function lostRights(copy, store, known) {
-  return known ? [...copy].filter(([key]) => !store.has(key)).map(([, item]) => item)
-    : [...copy.values()].map(item => ({ ...item, maybe: true }));
+  const now = [...store?.values() ?? []];
+  const withWas = item => {
+    const other = item.kind === 'enrollment' &&
+      now.find(row => row.kind === item.kind && row.tenant === item.tenant && row.site === item.site && row.origin !== item.origin);
+    return other ? { ...item, was: other.origin } : item;
+  };
+  return known ? [...copy].filter(([key]) => !store.has(key)).map(([, item]) => withWas(item))
+    : [...copy.values()].map(item => ({ ...withWas(item), maybe: true }));
 }
 
 // Put new items with the open ones of an earlier restore. A right that is known to come back stays known.
@@ -52,26 +64,30 @@ function setOpen(record, items) {
   if (items.length) record.openRights = items;
   else delete record.openRights;
 }
-// Only a read that shows the right gone takes an item out.
-export async function settleRights(record, driver) {
+// Only a read of the store of this record that shows the right gone takes an item out. A version 1 store has
+// no writer row, so it counts only after a restore of a version 1 copy.
+export async function settleRights(record, driver, { generation, version } = { generation: record.generation, version: record.restored?.version }) {
   if (!record.openRights?.length) return;
+  const found = await versionOf(driver);
+  const right = found === 1 ? version === 1 : found > 1 && isWriter(writerIn(await storeHead(driver)), { storeId: record.storeId, generation });
+  if (!right) throw new Error('not the store of the record');
   const now = await rightsOf(driver);
-  setOpen(record, record.openRights.filter(item => now.has(keyOf(item))));
+  setOpen(record, record.openRights.filter(item => now.has(keyOf(item))).map(({ off, ...item }) => now.get(keyOf(item)).off ? { ...item, off: true } : item));
 }
 
 export const shown = value => value === null || value === undefined ? '-' : String(value).replace(HIDDEN, '?').slice(0, 300);
 const word = action => checks.word(action) ? action : '(a word of another form)';
-function nameOf({ kind, tenant, site, id, principal, action }) {
+function nameOf({ kind, tenant, site, id, principal, action, origin }) {
   const at = `${shown(tenant)}/${shown(site)}`;
   if (kind === 'token') return `token ${shown(id)} of ${shown(principal)} in tenant ${shown(tenant)}`;
   if (kind === 'grant') return `grant ${shown(principal)} ${word(action)} on ${site === null ? `the tenant ${shown(tenant)}` : at}`;
   if (kind === 'passkey') return `passkey ${shown(id)} of ${shown(principal)} on ${at}`;
-  return kind === 'enrollment' ? `active enrollment of ${at}` : `policy of ${at}: one person can confirm alone`;
+  return kind === 'enrollment' ? `active enrollment of ${at} with admin origin ${shown(origin)}` : `policy of ${at}: one person can confirm alone`;
 }
 
 // The words of the command that takes a right away, or null if a value cannot be put in a command as it is
 // printed. A package of an older store takes only the actions that it knows, and fewer of them for a tenant.
-export function rightCommand({ kind, tenant, site, id, principal, action }, older) {
+export function rightCommand({ kind, tenant, site, id, principal, action, was, off }, older) {
   const plain = (...values) => values.every(value => typeof value === 'string' && value !== '' && value.search(HIDDEN) < 0);
   if (kind === 'token') return plain(tenant, id) ? `revoke --tenant ${quoted(tenant)} --token-id ${quoted(id)}` : null;
   if (kind === 'grant') {
@@ -81,7 +97,9 @@ export function rightCommand({ kind, tenant, site, id, principal, action }, olde
   }
   if (!plain(tenant, site)) return null;
   const at = `--tenant ${quoted(tenant)} --site ${quoted(site)}`;
-  if (kind === 'passkey') return plain(id) ? `passkey revoke ${at} --credential ${quoted(id)}` : null;
+  if (kind === 'passkey') return plain(id) && !(older && off) ? `passkey revoke ${at} --credential ${quoted(id)}` : null;
+  // The site had another admin origin when it was counted. That one goes back.
+  if (kind === 'enrollment' && was !== undefined) return plain(was) ? `enroll ${at} --admin-origin ${quoted(was)}` : null;
   return kind === 'enrollment' ? `suspend ${at}` : `policy ${at} --self-confirm no`;
 }
 
@@ -97,13 +115,16 @@ export function sayOpenRights({ record, path, older, out }) {
     for (const item of list) {
       const words = rightCommand(item, older);
       out(`  ${nameOf(item)}: ${words ? commandLine(record, path, words) : item.kind === 'grant' && older && checks.word(item.action)
-        ? 'the older package cannot remove this grant. Remove it after the next upgrade' : 'check it by hand'}`);
+        ? 'the older package cannot remove this grant. Remove it after the next upgrade' : item.off && older
+          ? 'it is off, and the older package cannot revoke a passkey that is off. Do not turn it on. Revoke it after the next upgrade' : 'check it by hand'}`);
     }
   };
   out(`Take away each right of this list that must not be there${older ? ', with the older package' : ''}. "copies" prints the list again. An item leaves the list when a read of the store shows that the right is gone.`);
   say('Rights that were taken away after a copy, and came back with a restore:', sure);
   say('Rights of a copy that may have been taken away after it:', maybe);
 }
+
+export const NOT_READ = 'The store was not read, so the next list is the one of the last read.';
 
 // For "copies" and "upgrade": read the store again, then print what is still open. open(): the store, to read.
 export async function openRights({ record, path, save, open, out }) {
@@ -117,6 +138,6 @@ export async function openRights({ record, path, save, open, out }) {
       if (!record.restore) await settleRights(record, driver);
     } finally { close?.(); }
     save();
-  } catch { out('The store was not read, so the next list is the one of the last read.'); }
+  } catch { out(NOT_READ); }
   sayOpenRights({ record, path, older, out });
 }

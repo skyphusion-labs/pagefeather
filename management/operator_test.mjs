@@ -217,7 +217,7 @@ Deno.test('passkeys: link, pending, accept with the short code, revoke', async (
     assert.match(ok(await w.run(['list', ...where])), /passkey credential-1: p, enabled, created 20/);
     ok(await w.run(['passkey', 'revoke', ...where, '--credential', 'credential-1']));
     assert.match(ok(await w.run(['list', ...where])), /passkey credential-1: p, revoked/);
-    refused(await w.run(['passkey', 'revoke', ...where, '--credential', 'credential-1']), /no enabled passkey/);
+    refused(await w.run(['passkey', 'revoke', ...where, '--credential', 'credential-1']), /no passkey with this id, or it was revoked/);
   } finally { await w.done(); }
 });
 

@@ -242,6 +242,18 @@ export const moveCases = {
     assert.equal((await g.store.audit.verify()).ok, true);
   },
 
+  async 'a passkey that the move turned off can be revoked, one time, and then no operator enables it'(open) {
+    const { f, source, copy, destination } = await begin(open);
+    const { generation } = await activateMove(activation(source, destination, await stagedMove(source, destination)));
+    const { passkeys, audit } = storeAt(copy, 'store-2', generation), { credentialId } = f.open.confirm;
+    assert.equal((await passkeys.get(site.tenant, site.site, credentialId)).enabled, 0);
+    await kind(passkeys.disable({ ...op(), ...site, credentialId: 'no-such-passkey' }), 'refused');
+    await kind(passkeys.disable({ ...op(), ...site, credentialId }), 'won');
+    await kind(passkeys.disable({ ...op(), ...site, credentialId }), 'refused', 'a second time');
+    await kind(passkeys.enable({ ...op(), ...site, credentialId, host: HOST }), 'refused', 'it was revoked');
+    assert.equal((await audit.verify()).ok, true);
+  },
+
   async 'a passkey stays off after a move from another host name'(open) {
     const { f, source, copy, destination } = await begin(open);
     const first = await stagedMove(source, destination);
