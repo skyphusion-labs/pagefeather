@@ -1,6 +1,8 @@
 # #3828. Builds the hosted checkout trial store from a given main commit, with the harness of this checkout.
 # No secret, no deploy, no Cloudflare account. The artifact is what research/woo-trial-3828/stores.py deploys.
 name: woo-trial
+# fetch.py reads the built commit of a manual run from this title.
+run-name: woo-trial ${{ inputs.commit || 'pull request' }}
 on:
   workflow_dispatch:
     inputs:
@@ -26,16 +28,22 @@ jobs:
       TRIAL_PREFIX: ${{ inputs.prefix || 'trialpr' }}
       EVENT: ${{ github.event_name }}
     steps:
+      # Before any checkout or build. A manual run takes the harness from its ref, so only main is allowed.
+      - name: The ref, the commit and the prefix are allowed
+        run: |
+          set -euo pipefail
+          [ "$EVENT" != workflow_dispatch ] || [ "$GITHUB_REF" = refs/heads/main ] || { echo "run this workflow on main" >&2; exit 1; }
+          [[ "$TREE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "commit is not 40 hex characters" >&2; exit 1; }
+          [[ "$TRIAL_PREFIX" =~ ^[a-z][a-z0-9]{4,19}$ ]] || { echo "prefix is not 5 to 20 lower case letters and digits" >&2; exit 1; }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ env.TREE_COMMIT }}
           path: tree
           fetch-depth: 0
-      - name: The commit is a full id, and on main
+      - name: The commit is checked out, and on main
         run: |
           set -euo pipefail
-          [[ "$TREE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "commit is not 40 hex characters" >&2; exit 1; }
           [ "$(git -C tree rev-parse HEAD)" = "$TREE_COMMIT" ]
           [ "$EVENT" = pull_request ] || git -C tree merge-base --is-ancestor "$TREE_COMMIT" origin/main
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -65,7 +73,8 @@ jobs:
           sha256sum woo-runtime.tgz | tee woo-runtime.tgz.sha256
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: woo-runtime-${{ env.TREE_COMMIT }}
+          # A pull request runs its own code, so its artifact has another name.
+          name: woo-runtime-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || env.TREE_COMMIT }}
           path: |
             woo-runtime.tgz
             woo-runtime.tgz.sha256

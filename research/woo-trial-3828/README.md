@@ -35,17 +35,25 @@ The cases run in the order of this table, whatever the order of `<cases>`. If `p
 
 The change request issue of a run has the account, the values above, the tokens, the times and the bucket.
 
-1. Build in CI (workflow `woo-trial`). No build runs on the operator host.
+1. Build in CI (workflow `woo-trial`, on `main` only). No build runs on the operator host.
 
    ```sh
-   gh workflow run woo-trial.yml -f commit=<commit> -f prefix=<prefix>
-   gh run download <run id> -n woo-runtime-<commit> -D <new empty dir>
-   (cd <that dir> && shasum -a 256 -c woo-runtime.tgz.sha256)
-   git clone <repo> <tree> && git -C <tree> checkout <commit>
-   tar -xzf <that dir>/woo-runtime.tgz -C <tree>
-   (cd <tree>/runtime && npm ci)
+   gh workflow run woo-trial.yml --ref main -f commit=<commit> -f prefix=<prefix>
    git clone <repo> <h> && git -C <h> checkout <harness>
+   git clone <repo> <tree> && git -C <tree> checkout <commit>
+   python3 -I <h>/research/woo-trial-3828/fetch.py --repo <owner/name> --run <run id> \
+     --harness <harness> --commit <commit> --out <out> &&
+   tar -xzf <out>/woo-runtime.tgz -C <tree> &&
+   (cd <tree>/runtime && npm ci)
    ```
+
+   `<harness>` is the head of `main` that the run used. `<out>` is a new empty directory.
+
+   Use the artifact only through `fetch.py`. `npm ci` and `stores.py up` run the lock file and the code of the
+   unpacked tree, and `up` has the stores token in its environment. `fetch.py` refuses unless GitHub says that the
+   run is a manual run of this workflow on `main` at `<harness>`, for `<commit>`, and that the download has the
+   digest recorded at the upload. The `.sha256` file in the artifact proves no origin. A pull request run names
+   its artifact `woo-runtime-pr-<number>`.
 
    `<tree>` is the product that the stores run. `<h>` is the harness. Run every script below from `<h>`.
 
@@ -57,7 +65,8 @@ The change request issue of a run has the account, the values above, the tokens,
    Workers list of another account, a refused R2 bucket list and no account but this one in `GET /accounts`.
    The token sees the zones of its account (Workers Scripts Edit gives that list): each zone must be of this
    account, and its DNS records, Workers routes, settings and rulesets must be refused. `probe` proves the
-   bucket key still works after the bucket setup token is revoked.
+   bucket key still works after the bucket setup token is revoked. `scope` reads a fixed sample: a token with
+   other rights on the test account (for example KV, D1 or another zone part) can pass it.
 
    ```sh
    cd <h>
@@ -116,7 +125,7 @@ The change request issue of a run has the account, the values above, the tokens,
    not open a `.gz` file inside the results (#4513).
 
 6. Remove the Workers by recorded name and version, then read back. Revoke the stores token.
-   If a deploy failed in step 2, read that Worker by hand before `remove`.
+   If a deploy failed in step 2, `remove` can refuse that Worker, because the ledger has no version of it. Read it by hand and delete it only when it is of this run.
 
    ```sh
    python3 -I research/woo-trial-3828/stores.py remove --state <state>
