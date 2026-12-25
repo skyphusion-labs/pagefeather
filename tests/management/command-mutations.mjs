@@ -204,7 +204,7 @@ const mutants = [
   ['O33', ops, "// The file is a copy of this command. With no audit row it does not stay.\n    if (target) await unlink(target).catch(() => {});", "", opsTests, "SHOULD 3"],
   ['O34', ops, "if (kept.length !== all.length) writeRecord(", "if (false) writeRecord(", opsTests, "SHOULD 3"],
   ['O35', 'management/store.mjs', "AND o.state IN ('completed', 'refused', 'failed')`), () => []);", "`), () => []);", opsTests, "SHOULD 3"],
-  ['O36', 'management/install/operator.mjs', "row.state === 'active' ? `site ${row.id}` : `site ${row.id} (${row.state})`", "`site ${row.id}`", opsTests, "W8 settle needs"],
+  ['O36', 'management/install/operator.mjs', "row.state === 'active' ? '' : ` (${row.state})`", "''", opsTests, "W8 settle needs"],
   ['O37', ops, "${info.size} bytes", "${info.size} bytes ${await smallFile(join(paths.folder, name), 4096)}", opsTests, "W21 hand over to a terminal"],
   ['O38', ops, "await withRecord(profile.stateDir, id, paths.folder, () => give({ paths, out, store, actor, tenant, id, operationId,\n    target, ...held }));", "await give({ paths, out, store, actor, tenant, id, operationId, target, ...held });\n  await withRecord(profile.stateDir, id, paths.folder, async () => {});", opsTests, "SHOULD 3"],
   ['O39', ops, "if (!reading.answered) refuse('The account was not read completely. Nothing was deleted.');", "", opsTests, "W21 remove deletes nothing when"],

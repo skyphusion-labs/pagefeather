@@ -191,7 +191,11 @@ export async function operate({ command, options, record, driver, out: print, te
     async 'site list'() {
       const rows = await store.sites.list(tenant);
       if (!rows.length) out('no site listed');
-      for (const row of rows) out(row.state === 'active' ? `site ${row.id}` : `site ${row.id} (${row.state})`);
+      // confirmed: the store holds the Worker of the site. No id is shown.
+      for (const row of rows) {
+        const state = row.state === 'active' ? '' : ` (${row.state})`;
+        out(`site ${row.id}${state} ${row.confirmed ? 'confirmed' : 'not confirmed'}`);
+      }
       return 0;
     },
     async status() {

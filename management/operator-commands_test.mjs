@@ -58,7 +58,7 @@ async function withSite(provider, body) {
 }
 
 test('the add commands add, and a second add is refused', () => withSite('local', async w => {
-  assert.match(ok(await w.run(['site', 'list', '--tenant', 't'])), /^site s$/);
+  assert.match(ok(await w.run(['site', 'list', '--tenant', 't'])), /^site s not confirmed$/);
   refused(await w.run(['tenant', 'add', '--tenant', 't']), /there already/);
   refused(await w.run(['principal', 'add', '--tenant', 'none', '--principal', 'p']), /tenant does not exist/);
   refused(await w.run(['site', 'add', ...where]), /there already/);
@@ -93,7 +93,7 @@ for (const host of ['cloudflare', 'bunny']) {
   }));
 
   test(`commands that only read work with writes off (simulated ${host})`, () => withSite(host, async w => {
-    assert.match(ok(await w.run(['site', 'list', '--tenant', 't'], { writes: false })), /^site s$/);
+    assert.match(ok(await w.run(['site', 'list', '--tenant', 't'], { writes: false })), /^site s not confirmed$/);
     assert.match(ok(await w.run(['list', ...where], { writes: false })), /enrollment: none/);
     assert.match(ok(await w.run(['policy', ...where], { writes: false })), /no policy/);
   }));

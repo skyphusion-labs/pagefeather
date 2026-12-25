@@ -1405,3 +1405,147 @@ Deno.test('#4393 an outcome that the store does not take is stored as unknown', 
   }, 'unknown', (f, seen, ids) => {
     assert.deepEqual([seen.waits, ids.length, ids[1] === ids[3]], [[1000, 5000], 4, true]);
   }));
+
+// pagefeather#4692: the identity of the Worker of a site. The account is the one of the
+// run, the name is the site, and the CLI gives two members only.
+const WORKER = '9'.repeat(32), NONCE = '8'.repeat(20);
+const identity = { workerId: WORKER, nonce: NONCE };
+const site = (f, name = 'blog', tenant = 'a') => ({ ...f.db.prepare(
+  'SELECT state, account_id, worker_name, worker_id, nonce FROM sites WHERE tenant = ? AND id = ?').get(tenant, name) });
+const bare = { state: 'active', account_id: null, worker_name: null, worker_id: null, nonce: null };
+const rowNamed = (account, name = 'blog') => ({ state: 'active', account_id: account, worker_name: name, worker_id: WORKER, nonce: NONCE });
+const line = code => 'pagefeather management: identity_dropped_' + code;
+// One add whose CLI says `found`. Gives the operation and the lines that name an identity.
+async function addOf(f, found, { code = 0, name = 'blog', tenant = 'a', before } = {}) {
+  await f.reply(envelope(name, code, ['install'], found === undefined ? {} : { identity: found }));
+  await f.hold();
+  const sent = await f.submit(tenant, name);
+  assert.equal((await f.approve(sent, tenant)).kind, 'started');
+  await until(() => f.starts().length);
+  await before?.();
+  await f.release();
+  const end = await f.ended(sent, tenant);
+  return { sent, end };
+}
+const drops = f => f.logged.filter(text => text.includes('identity'));
+const upper = { change: parts => { for (const list of [parts.profiles, parts.addProfiles]) list[0].accountId = 'AB'.repeat(16); } };
+
+Deno.test('#4692 a completed add stores its Worker, with the account of the run in lower case', () => setup(async f => {
+  const { sent, end } = await addOf(f, identity);
+  assert.equal(end.state, 'completed');
+  assert.deepEqual(site(f), rowNamed('ab'.repeat(16)));
+  assert.deepEqual(drops(f), []);
+  // No public reply, result or audit row holds it, or the add ID of the row.
+  const told = JSON.stringify([sent, end, f.rows('operations').map(row => row.result), f.rows('audit')]);
+  for (const value of [WORKER, NONCE, 'ab'.repeat(16), 'add_id', 'worker']) assert.ok(!told.includes(value), value);
+}, upper));
+
+Deno.test('#4692 a reply with no identity is not a drop, and an add that did not complete writes none', () => setup(async f => {
+  const none = await addOf(f, undefined);
+  assert.equal(none.end.state, 'completed');
+  assert.deepEqual(site(f), bare);
+  const partial = await addOf(f, identity, { code: 1, name: 'shop' });
+  assert.equal(partial.end.state, 'partial');
+  assert.deepEqual(site(f, 'shop'), { ...bare, state: 'pending' });
+  assert.deepEqual(drops(f), []);
+}));
+
+for (const [label, code, found] of [
+  ['another member', 'member', { ...identity, accountId: 'canary' }],
+  ['a missing member', 'member', { workerId: WORKER }],
+  ['a Worker id of another form', 'form', { ...identity, workerId: 'canary' }],
+  ['a nonce of another form', 'form', { ...identity, nonce: 'canary' }],
+  ['a nonce in capitals', 'form', { ...identity, nonce: 'A'.repeat(20) }],
+  ['a Worker id in a list', 'form', { ...identity, workerId: [WORKER] }],
+  ['no object', 'form', 'canary'],
+  ['a null', 'form', null],
+]) {
+  Deno.test('#4692 ' + label + ' gives no identity, the add completes and one fixed word is logged', () => setup(async f => {
+    const { end } = await addOf(f, found);
+    assert.equal(end.state, 'completed');
+    assert.deepEqual(site(f), bare);
+    assert.deepEqual(drops(f), [line(code)]);
+    assert.ok(!JSON.stringify(f.logged).includes('canary'));
+  }));
+}
+
+const give = (f, tenant, name, worker) => () => f.db.prepare(
+  'UPDATE sites SET account_id = ?, worker_name = ?, worker_id = ? WHERE tenant = ? AND id = ?')
+  .run('1'.repeat(32), name, worker, tenant, tenant === 'a' ? name : 'other');
+
+Deno.test('#4692 a Worker that another live site has is dropped as in use', () => setup(async f => {
+  await f.store.sites.add({ claimId: id(), actor: 'op', tenant: 'b', site: 'other' });
+  give(f, 'b', 'elsewhere', WORKER)();
+  const { end } = await addOf(f, identity);
+  assert.equal(end.state, 'completed');
+  assert.deepEqual(site(f), bare);
+  assert.deepEqual(drops(f), [line('in_use')]);
+}));
+
+Deno.test('#4692 a row that has another identity is dropped as not first', () => setup(async f => {
+  const { end } = await addOf(f, identity, { before: give(f, 'a', 'blog', '7'.repeat(32)) });
+  assert.equal(end.state, 'completed');
+  assert.equal(site(f).worker_id, '7'.repeat(32));
+  assert.deepEqual(drops(f), [line('not_first')]);
+}));
+
+// A store with one method of one part changed.
+const changed = (part, method, make) => store => ({ ...store, [part]: { ...store[part], [method]: make(store[part][method], store) } });
+
+Deno.test('#4692 a row that cannot be read back is dropped as not read', () => setup(async f => {
+  const { end } = await addOf(f, identity);
+  assert.equal(end.state, 'completed');
+  assert.deepEqual(drops(f), [line('not_read')]);
+}, { wrap: changed('sites', 'identity', () => () => Promise.reject(new Error('canary read'))) }));
+
+// The first `count` finishes that carry an identity find the store unavailable.
+const away = (count, seen) => changed('operations', 'finish', finish => send => {
+  seen.push('identity' in send);
+  return 'identity' in send && seen.filter(Boolean).length <= count ? Promise.resolve({ kind: 'unavailable' }) : finish(send);
+});
+
+for (const [count, sends, left, words] of [
+  [1, [true, true], rowNamed('1'.repeat(32)), []],
+  [2, [true, true, false], bare, [line('not_read')]],
+]) {
+  const seen = [];
+  Deno.test('#4692 a finish that is unavailable ' + count + ' times with the identity is sent ' + sends.length + ' times', () => setup(async f => {
+    const { end } = await addOf(f, identity);
+    assert.equal(end.state, 'completed');
+    assert.deepEqual(seen, sends);
+    assert.deepEqual(site(f), left);
+    assert.deepEqual(drops(f), words);
+  }, { wrap: away(count, seen) }));
+}
+
+Deno.test('#4692 a constraint error in the identity write never cancels the add', () => setup(async f => {
+  f.db.exec("CREATE TRIGGER pf_forced BEFORE UPDATE OF worker_id ON sites BEGIN SELECT RAISE(ABORT, 'constraint forced'); END");
+  const { end } = await addOf(f, identity);
+  assert.equal(end.state, 'completed');
+  assert.deepEqual(site(f), bare);
+  assert.deepEqual(drops(f), [line('not_read')]);
+}));
+
+// A late finish: the run ended, and the outcome is stored by a later look (follow).
+const atOnce = { add: { ...switches, wait: async () => {} } };
+// The store gives no result for the first finish. With `stores`, it did store it.
+const lost = stores => {
+  let first = true;
+  return changed('operations', 'finish', finish => async send => {
+    if (!first) return finish(send);
+    first = false;
+    if (stores) await finish(send);
+    return { kind: 'unknown' };
+  });
+};
+for (const [label, stores] of [['that a later look stores', false], ['that was stored with a lost reply', true]]) {
+  Deno.test('#4692 a finish ' + label + ' checks its identity too', () => setup(async f => {
+    await f.store.sites.add({ claimId: id(), actor: 'op', tenant: 'b', site: 'other' });
+    give(f, 'b', 'elsewhere', WORKER)();
+    const { end } = await addOf(f, identity);
+    assert.equal(end.state, 'completed');
+    await until(() => drops(f).length);
+    assert.deepEqual(drops(f), [line('in_use')]);
+    assert.ok(f.logged.includes('pagefeather management: add_finish_not_stored'));
+  }, { ...atOnce, wrap: lost(stores) }));
+}

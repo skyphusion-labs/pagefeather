@@ -109,7 +109,7 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
     assert.equal(after.move, undefined);
     await assert.rejects(stat(`${record}.move-snapshot`), { code: 'ENOENT' });
     assert.equal((await run('status')).code, 0, (await run('status')).text);
-    assert.match(await ok('site', 'list', '--tenant', 't'), /^site s$/m);
+    assert.match(await ok('site', 'list', '--tenant', 't'), /^site s not confirmed$/m);
     await ok('site', 'add', '--tenant', 't', '--site', 'later');
     const has = async storeId => Boolean((await storeOf(storeId)).prepare("SELECT 1 FROM sites WHERE id = 'later'").get());
     assert.equal(await has(after.storeId), true);

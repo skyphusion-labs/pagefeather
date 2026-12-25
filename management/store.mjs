@@ -73,6 +73,9 @@ export const checks = {
   id: value => typeof value === 'string' && value.length > 0 && value.length <= 256,
   uuid: value => typeof value === 'string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value),
   digest: value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value),
+  // The forms of a Worker identity (#4692): a Cloudflare id, and the nonce of a CLI attempt.
+  hex32: value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value),
+  hex20: value => typeof value === 'string' && /^[a-f0-9]{20}$/.test(value),
   key: value => typeof value === 'string' && value.length > 0 && value.length <= 128,
   blob: value => typeof value === 'string' && value.length > 0 && value.length <= 4096 && /^[A-Za-z0-9_-]+$/.test(value),
   count: value => Number.isSafeInteger(value) && value >= 0,
@@ -331,7 +334,13 @@ function parts(driver, { storeId, generation, commands = [] }) {
         won => [sql`INSERT INTO sites (tenant, id) SELECT ${tenant}, ${site} WHERE ${won}`]);
     },
     // state is pending while the add of the site did not complete, and then active.
-    list: tenant => read(sql`SELECT tenant, id, state FROM sites WHERE tenant = ${tenant} ORDER BY id`),
+    // confirmed: account, name and Worker id are all set. The list shows no id.
+    list: tenant => read(sql`SELECT tenant, id, state,
+      (account_id IS NOT NULL AND worker_name IS NOT NULL AND worker_id IS NOT NULL) AS confirmed
+      FROM sites WHERE tenant = ${tenant} ORDER BY id`),
+    // Private to the service: no route and no command shows it.
+    identity: (tenant, site) => one(sql`SELECT account_id, worker_name, worker_id, nonce FROM sites
+      WHERE tenant = ${tenant} AND id = ${site}`),
   };
 
   const tokens = {
@@ -579,7 +588,10 @@ function parts(driver, { storeId, generation, commands = [] }) {
     // runClaimId is the claim that started the work. The result of a site add is
     // { steps }, and it is null only with the state unknown. Only the state
     // completed makes the site active.
-    finish({ claimId, actor, tenant, site, operationId, runClaimId, state, result }) {
+    // identity is { accountId, workerId, nonce } of a completed site add, or absent (#4692).
+    // worker_name is the site of the row. Its write is optional: an identity never cancels
+    // a real add.
+    finish({ claimId, actor, tenant, site, operationId, runClaimId, state, result, identity }) {
       check({ actor, tenant, site, operationId, runClaimId }, { actor: 'id', ...scope, operationId: 'uuid', runClaimId: 'uuid' });
       if (state !== 'unknown') check({ state }, { state: 'outcome' });
       // A command result has code. Only the result of a site add has steps alone.
@@ -591,6 +603,10 @@ function parts(driver, { storeId, generation, commands = [] }) {
       if (adds && state !== 'unknown' && (stored.steps.length === 0) !== (state === 'refused' || state === 'failed')) {
         throw new Error('Invalid store input: result');
       }
+      if (identity !== undefined) {
+        if (!adds || state !== 'completed') throw new Error('Invalid store input: identity');
+        check(identity, { accountId: 'hex32', workerId: 'hex32', nonce: 'hex20' });
+      }
       const sameCommand = adds ? sql`o.required_action = ${actions.siteAdd}`
         : result === null && state === 'unknown' ? sql`1 = 1` : sql`o.required_action <> ${actions.siteAdd}`;
       return write({ claimId, event: 'operation.' + state, tenant, site, subject: operationId, actor },
@@ -600,7 +616,14 @@ function parts(driver, { storeId, generation, commands = [] }) {
           WHERE id = ${operationId} AND state = 'running' AND ${won}`,
           ...(adds && state === 'completed' ? [sql`UPDATE sites SET state = 'active'
             WHERE tenant = ${tenant} AND id = ${site} AND state = 'pending'
-              AND (add_id IS NULL OR add_id = ${operationId}) AND ${won}`] : [])]);
+              AND (add_id IS NULL OR add_id = ${operationId}) AND ${won}`] : []),
+          // The NOT EXISTS has the rule of the two unique indexes of a live site.
+          ...(identity === undefined ? [] : [{ optional: sql`UPDATE sites SET account_id = ${identity.accountId},
+              worker_name = ${site}, worker_id = ${identity.workerId}, nonce = ${identity.nonce}
+            WHERE tenant = ${tenant} AND id = ${site} AND state = 'active' AND account_id IS NULL
+              AND (add_id IS NULL OR add_id = ${operationId}) AND ${won}
+              AND NOT EXISTS (SELECT 1 FROM sites x WHERE x.account_id = ${identity.accountId} AND x.state <> 'removed'
+                AND (x.worker_id = ${identity.workerId} OR x.worker_name = ${site}))` }])]);
     },
     // The service itself ends a confirmed test change. No executor runs. The
     // action is a condition here, so this never ends real work. The run claim

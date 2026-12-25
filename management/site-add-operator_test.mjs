@@ -311,7 +311,7 @@ Deno.test('W8 settle needs an evidence word that permits the state', () =>
     assert.match(done.text, /worker blog/);
     assert.equal(await f.siteRow(), 'pending');
     assert.ok((await f.audit()).some(row => row.event === 'operation.settle.failed.left_as_named'));
-    assert.match((await f.manage(['site list', '--tenant', 't'])).text, /^site blog \(pending\)$/);
+    assert.match((await f.manage(['site list', '--tenant', 't'])).text, /^site blog \(pending\) not confirmed$/);
   }));
 
 Deno.test('an unknown add that owns its pending row follows the rule of every add', () =>

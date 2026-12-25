@@ -136,8 +136,25 @@ async function runningAdd(f, name, extra) {
   const { claimId: runClaimId } = await kind(f.store.operations.claim({ ...input, claimId: id() }), 'won', 'claim ' + name);
   return { actor: 'op', tenant: input.tenant, site: name, operationId: input.operationId, runClaimId };
 }
-const finishAdd = (f, run, state, steps) => f.store.operations.finish({ ...run, claimId: id(), state,
-  result: steps === null ? null : { steps } });
+const finishAdd = (f, run, state, steps, identity) => f.store.operations.finish({ ...run, claimId: id(), state,
+  result: steps === null ? null : { steps }, ...(identity && { identity }) });
+// The identity of a Worker that a completed add proved (#4692).
+const ACCOUNT = 'a'.repeat(32), WORKER = 'b'.repeat(32), NONCE = 'c'.repeat(20);
+const proven = { accountId: ACCOUNT, workerId: WORKER, nonce: NONCE };
+const identityOf = async (f, name, tenant = 't') => (await rows(f,
+  'SELECT account_id, worker_name, worker_id, nonce FROM sites WHERE tenant = ? AND id = ?', tenant, name))[0];
+const written = name => ({ account_id: ACCOUNT, worker_name: name, worker_id: WORKER, nonce: NONCE });
+const none = { account_id: null, worker_name: null, worker_id: null, nonce: null };
+const confirmed = async (f, name) => (await f.store.sites.list('t')).find(row => row.id === name).confirmed;
+const giveIdentity = (f, tenant, site, account, name, worker) => raw(f,
+  'UPDATE sites SET account_id = ?, worker_name = ?, worker_id = ? WHERE tenant = ? AND id = ?', account, name, worker, tenant, site);
+// A completed add of a new name, with an identity. Gives the identity of its row.
+async function addWith(f, name, identity = proven) {
+  const run = await runningAdd(f, name);
+  await kind(finishAdd(f, run, 'completed', ['database'], identity), 'won', name);
+  assert.equal(await siteState(f, name), 'active', 'the identity never cancels the add of ' + name);
+  return identityOf(f, name);
+}
 const settleAdd = (f, { tenant, site, operationId }, state, evidence) =>
   f.store.operations.settle({ claimId: id(), actor: 'op', tenant, site, operationId, state, evidence });
 // Each row of the store that a refused or unsupported call must leave as it is.
@@ -960,6 +977,78 @@ export const contractCases = {
     await unchanged(f, () => finishAdd(f, run, 'completed', ['database']), 'refused', 'late finish');
     await kind(finishAdd(f, run, 'unknown', ['database']), 'won');
     assert.equal(await siteState(f, 'n'), 'removed');
+  },
+
+  async 'site identity: a completed add writes it, and no other row or reply holds it'(host, create) {
+    const f = await adders(host, create);
+    assert.deepEqual(await addWith(f, 'n'), written('n'));
+    assert.deepEqual(await f.store.sites.identity('t', 'n'), written('n'));
+    assert.equal(await confirmed(f, 'n'), 1);
+    assert.deepEqual(Object.keys((await f.store.sites.list('t'))[0]).sort(), ['confirmed', 'id', 'state', 'tenant']);
+    const told = JSON.stringify([await rows(f, 'SELECT * FROM operations'), await rows(f, 'SELECT * FROM audit')]);
+    for (const value of [WORKER, NONCE]) assert.ok(!told.includes(value), 'operations and audit');
+    // Without an identity the site stays with NULLs. A site that an operator added has none.
+    const run = await runningAdd(f, 'm');
+    await kind(finishAdd(f, run, 'completed', ['database']), 'won');
+    assert.deepEqual(await identityOf(f, 'm'), none);
+    assert.equal(await confirmed(f, 'm'), 0);
+    assert.equal(await confirmed(f, 's'), 0);
+    // A partial row is not confirmed.
+    await raw(f, 'UPDATE sites SET account_id = ?, worker_name = ? WHERE tenant = ? AND id = ?', ACCOUNT, 'm', 't', 'm');
+    assert.equal(await confirmed(f, 'm'), 0);
+  },
+
+  async 'site identity: a Worker in use keeps the row without one'(host, create) {
+    const f = await adders(host, create);
+    // Another tenant has this Worker id, and a second site has this name in the account.
+    await giveIdentity(f, 'u', 's', ACCOUNT, 'x', WORKER);
+    assert.deepEqual(await addWith(f, 'n'), none, 'the Worker id is in use');
+    await giveIdentity(f, 'u', 's', ACCOUNT, 'm', 'd'.repeat(32));
+    assert.deepEqual(await addWith(f, 'm'), none, 'the name is in use');
+    // The same Worker id and name in another account are another Worker.
+    await giveIdentity(f, 'u', 's', 'e'.repeat(32), 'o', WORKER);
+    assert.deepEqual(await addWith(f, 'o'), written('o'));
+  },
+
+  async 'site identity: a Worker of a removed site is free again'(host, create) {
+    const f = await adders(host, create);
+    assert.deepEqual(await addWith(f, 'n'), written('n'));
+    await raw(f, "UPDATE sites SET state = 'removed' WHERE id = 'n'");
+    assert.deepEqual(await addWith(f, 'm'), written('m'));
+  },
+
+  async 'site identity: a second write does not change the first'(host, create) {
+    const f = await adders(host, create);
+    const run = await runningAdd(f, 'n');
+    await giveIdentity(f, 't', 'n', 'f'.repeat(32), 'n', 'd'.repeat(32));
+    await kind(finishAdd(f, run, 'completed', ['database'], proven), 'won');
+    assert.deepEqual(await identityOf(f, 'n'), { account_id: 'f'.repeat(32), worker_name: 'n', worker_id: 'd'.repeat(32), nonce: null });
+    await unchanged(f, () => finishAdd(f, run, 'completed', ['database'], proven), 'refused', 'the add has ended');
+  },
+
+  async 'site identity: a constraint error in its write stores nothing'(host, create) {
+    const f = await adders(host, create);
+    const run = await runningAdd(f, 'n');
+    await raw(f, "CREATE TRIGGER pf_forced BEFORE UPDATE OF worker_id ON sites BEGIN SELECT RAISE(ABORT, 'constraint forced'); END");
+    await unchanged(f, () => finishAdd(f, run, 'completed', ['database'], proven), 'unavailable', 'the whole batch');
+    // Without the identity the same outcome is stored.
+    await kind(finishAdd(f, run, 'completed', ['database']), 'won');
+    assert.deepEqual(await identityOf(f, 'n'), none);
+  },
+
+  async 'site identity: only a completed add takes it, and only in its forms'(host, create) {
+    const f = await adders(host, create);
+    const run = await runningAdd(f, 'n');
+    for (const [state, steps] of [['partial', ['database']], ['failed', []], ['unknown', null]]) {
+      assert.throws(() => finishAdd(f, run, state, steps, proven), /Invalid store input: identity/, state);
+    }
+    for (const [name, value] of [['accountId', 'A'.repeat(32)], ['accountId', undefined], ['workerId', 'b'.repeat(31)],
+      ['workerId', null], ['nonce', 'c'.repeat(21)], ['nonce', 1]]) {
+      assert.throws(() => finishAdd(f, run, 'completed', ['database'], { ...proven, [name]: value }),
+        new RegExp('Invalid store input: ' + name), name);
+    }
+    assert.throws(() => f.store.operations.finish({ ...run, claimId: id(), state: 'completed',
+      result: { code: 0, ok: true }, identity: proven }), /Invalid store input: identity/, 'not an add');
   },
 
   async 'grants: an old word that is not an action can be removed and not given'(host, create) {
