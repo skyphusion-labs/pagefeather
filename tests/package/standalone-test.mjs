@@ -2151,7 +2151,8 @@ for (const [kind, inventory] of [
   const locked = join(work, 'read-only-folder');
   mkdirSync(locked, { mode: 0o500 });
   for (const [what, key, flag, folder] of [['admin file in an absent folder', 'admin', '--admin-file', join(work, 'no-folder')],
-    ['token file in an absent folder', 'token', '--token-file', join(work, 'no-folder')], ['admin file in a folder that is not writable', 'admin', '--admin-file', locked]]) {
+    ['token file in an absent folder', 'token', '--site-token-out', join(work, 'no-folder')], ['admin file in a folder that is not writable', 'admin', '--admin-file', locked]]) {
+    if (folder === locked && process.getuid?.() === 0) continue; // root can write here (#4491)
     const at = join(work, `bad-${key}-${folder === locked ? 'ro' : 'gone'}`);
     const paths = { admin: at + '.admin', token: at + '.token' };
     const args = (p) => ['add', '--kind', 'wp', 'blog', '--retry-file', at + '.retry', '--admin-file', p.admin, '--token-file', p.token];
@@ -2163,6 +2164,29 @@ for (const [kind, inventory] of [
     ok(`after an ${what}, the corrected command completes (#4461)`, good.code === 0, good.err);
   }
   chmodSync(locked, 0o700);
+}
+
+// Only the token folder disappears between attempts (#4491).
+{
+  const folder = join(work, 'token-only'), retry = join(work, 'token-only.retry');
+  mkdirSync(folder);
+  const args = ['add', '--kind', 'wp', 'blog', '--retry-file', retry, '--admin-file', retry + '.admin', '--token-file', join(folder, 'token')];
+  const cf = makeCf({ kvCreateDenied: true });
+  const opts = { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } };
+  await go(args, cf, opts);
+  const sent = cf.calls.length;
+  rmSync(folder, { recursive: true });
+  for (const kind of ['missing', 'regular file']) {
+    if (kind === 'regular file') writeFileSync(folder, '', { mode: 0o700 });
+    const r = await go(args, cf, opts);
+    ok(`token folder is ${kind} on retry (#4491)`, r.code === 2 && cf.calls.length === sent
+      && r.err.includes('the directory for --site-token-out must exist and be writable'), r.err);
+  }
+  const record = JSON.parse(readFileSync(retry, 'utf8'));
+  writeFileSync(retry, JSON.stringify({ ...record, tokenFile: 42 }));
+  const bad = await go(args, cf, opts);
+  ok('a malformed credential path names the retry file (#4491)', bad.code === 2 && cf.calls.length === sent
+    && bad.err.includes(retry) && !bad.err.includes('TypeError'), bad.err);
 }
 
 // pagefeather#4461: a record that names a folder that is gone, and recorded files that add does not take over.

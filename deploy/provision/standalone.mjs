@@ -34,7 +34,7 @@
 // Node builtins and the package's own modules only. main(argv, env, io) returns the exit code: 0 done, 2 refused, 3 something left
 // behind. Any other failure throws, for the bin's one exit door to scrub.
 import { randomBytes } from 'node:crypto';
-import { openSync, writeSync, writeFileSync, closeSync, linkSync, readdirSync, unlinkSync, readFileSync, fstatSync, lstatSync, existsSync, accessSync, fsyncSync, realpathSync, constants as fsConstants } from 'node:fs';
+import { openSync, writeSync, writeFileSync, closeSync, linkSync, readdirSync, unlinkSync, readFileSync, fstatSync, statSync, lstatSync, existsSync, accessSync, fsyncSync, realpathSync, constants as fsConstants } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { cfFetch, opError, safeErrCode, NO_CREDENTIAL } from './cf.mjs';
 import { resolveAccount } from './preflight.mjs';
@@ -690,6 +690,9 @@ function refuseFinished(path, command) {
 // #3040 may name none: a field that the record does not have is not compared.
 function refuseOtherPaths(a, state, command) {
   const recorded = [['adminFile', 'the admin file'], ['tokenFile', 'the token file']].filter(([key]) => state[key] !== undefined);
+  if (recorded.some(([key]) => typeof state[key] !== 'string')) {
+    refuse(`${command}: the retry file ${a.retryFile} has an invalid credential path. Nothing was changed.`);
+  }
   if (recorded.every(([key]) => state[key] === resolve(a[key]))) return;
   const gone = [...new Set(recorded.map(([key]) => dirname(state[key])).filter((folder) => !existsSync(folder)))];
   refuse(`${command}: the retry file ${a.retryFile} records other credential file paths than this run names. It records ${recorded.map(([key, what]) => `${what} ${state[key]}`).join(' and ')}. Run the same command with these paths. A default path depends on the current folder.${gone.length ? ` First make the folder ${gone.join(' and ')}: it is not there.` : ''} Nothing was changed.`);
@@ -726,7 +729,7 @@ function attemptFile(path, accepts) {
   let text;
   try { text = readPrivateRetryFile(path); }
   catch (e) {
-    if (e.code === 'ENOENT') return null;
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null;
     if (e instanceof Refusal || e.code === 'ELOOP') notOurs();
     throw e;
   }
@@ -807,20 +810,20 @@ async function withRetryFile(ctx, a, io, fn) {
     }
     if (marker && !a.resume) refuse(`Retry file ${path} already reached the Worker upload. Run the same worker add command with --resume to inspect and finish a saved install.`);
     if (earlier && !a.resume) { // before any request: a later refusal would come after the plan probe
-      for (const [file, accepts, flag] of [[state.adminFile, savedAdmin(a.name), '--admin-file'], [state.tokenFile, savedToken, '--token-file']]) {
+      for (const [file, accepts, flag] of [[state.adminFile, savedAdmin(a.name), '--admin-file'], [state.tokenFile, savedToken, '--site-token-out']]) {
         if (file && attemptFile(file, accepts) === null) checkFolder(file, flag, 'worker add');
       }
     }
     if (!earlier) {
       if (a.resume) refuse('Resume needs the original retry file. No Worker was changed.');
+      // Before the record: it would hold a path that no run can use, and another path is then refused.
+      checkFolder(a.adminFile, '--admin-file', 'worker add');
+      checkFolder(a.tokenFile, '--site-token-out', 'worker add');
       // The record is written only when neither private file is there. So a later run can trust that a file at a
       // recorded path is from this attempt, and take it over.
       for (const [file, open] of [[a.adminFile, openAdminFile], [a.tokenFile, openTokenFile]]) {
         if (lstatSync(resolve(file), { throwIfNoEntry: false })) open(file); // refuses
       }
-      // Before the record: it would hold a path that no run can use, and another path is then refused.
-      checkFolder(a.adminFile, '--admin-file', 'worker add');
-      checkFolder(a.tokenFile, '--token-file', 'worker add');
       state = { ...target, nonce: randomBytes(10).toString('hex'),
         adminFile: resolve(a.adminFile), tokenFile: resolve(a.tokenFile) };
       newRetryRecord(path, state);
@@ -1961,8 +1964,10 @@ function refuseExistingTokenOut(path) {
 // The folder of a new credential file is there and takes a new file. add and preview use this check.
 function checkFolder(path, flag, command) {
   const folder = dirname(resolve(path));
-  try { accessSync(folder, fsConstants.W_OK | fsConstants.X_OK); }
-  catch { refuse(`${command}: the directory for ${flag} must exist and be writable (${folder}). Nothing was changed.`); }
+  try {
+    if (!statSync(folder).isDirectory()) throw new Error('not a directory');
+    accessSync(folder, fsConstants.W_OK | fsConstants.X_OK);
+  } catch { refuse(`${command}: the directory for ${flag} must exist and be writable (${folder}). Nothing was changed.`); }
 }
 
 function checkNewPath(path, flag) {
@@ -1970,7 +1975,7 @@ function checkNewPath(path, flag) {
     lstatSync(path);
     refuse(`worker preview: ${flag} already exists. Choose a new file.`);
   } catch (e) {
-    if (e.code !== 'ENOENT') throw e;
+    if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
   }
   checkFolder(path, flag, 'worker preview');
 }
