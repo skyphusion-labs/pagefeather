@@ -105,7 +105,8 @@ export function attachLazyContents(node, size, dataFn, tag, lfs, stats) {
 			return contents;
 		},
 		set(v) {
-			contents = v;
+			// MEMFS truncates to zero with null. Reserve null for unloaded files (#4499).
+			contents = v ?? new Uint8Array(0);
 			written = true; // PHP wrote this file. Keep it.
 		},
 	});
