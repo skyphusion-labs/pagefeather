@@ -1124,7 +1124,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     'another name': { ...good, name: 'other' },
     'a bad id': { ...good, resources: [{ part: 'R2 bucket', id: '../x', retained: false }] },
     'an upper case id': { ...good, resources: [{ part: 'R2 bucket', id: 'Bad', retained: false }] },
-    'more than two resources': { ...good, resources: [good.resources[0], { part: 'KV namespace', id: 'aa', retained: false }, { part: 'KV namespace', id: 'bb', retained: false }] },
+    'more than two resources': { ...good, resources: [good.resources[0], { part: 'KV namespace', id: '1'.padStart(32, '0'), retained: false }, { part: 'KV namespace', id: '2'.padStart(32, '0'), retained: false }] },
     'an unknown part': { ...good, resources: [{ part: 'D1 database', id: 'pf-sa-blog-media', retained: false }] },
     'a non boolean retained': { ...good, resources: [{ part: 'R2 bucket', id: 'pf-sa-blog-media', retained: 'no' }] },
     'a wrong kind': { ...good, kind: 'x' },
