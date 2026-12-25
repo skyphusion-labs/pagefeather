@@ -59,11 +59,25 @@ when expired drafts are already present.
    export default { ...site, ...gate(site) };
    ```
 
+   The [staged entry](../../research/woo-trial-3828/woo-entry.js) passes
+   authenticated setup requests to the store before applying the shopper gate.
+
+   Send both HTTPS POST requests with the store `x-spike-token` header.
+   Require HTTP 200 and parse the JSON string in `out` for each reply.
+
+   - Call `/_install` with `x-admin-password` and no query. Require
+     `installed` to be `true` or `"already"`.
+   - Call `/_activate?plugin=woocommerce/woocommerce.php` exactly as
+     written. Require both `active` and `installed` to be `true`.
+
+   Stop on any other result. The [smoke test](../../research/woo-trial-3828/smoke.sh)
+   also checks that an install without the token returns 404.
+
    This keeps the scheduled handlers. Disable static asset bypass. Bind
    `SPIKE_TOKEN`, `LOAD_KEY` and `WOO_KEY` separately. Both reservation
    controls require `FAULT_INJECT=sql-fail` on this disposable store.
 4. Leave both `CRON_INTERVAL_MS` and `CRON_AS_ACTIONS` unset. Never invoke
-   `/_runcron` during grading. The entry above runs the inherited alarm
+   `/_runcron` during grading. The staged entry runs the inherited alarm
    inside `alarmWithKill`. In the staged HTTP bridge only, call
    `afterSinkResponse(url, res, ctx.env.TRIAL_SINK)` immediately after fetch.
    Both functions come from the same `woo-gate.mjs` module. Only the first
