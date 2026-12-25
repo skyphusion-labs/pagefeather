@@ -90,15 +90,13 @@ We run the official WordPress and WooCommerce test suites against Pagefeather an
 | WfP kind a | Paid (WfP, kind a, Azure eastus) | 79 of 118 | 216 of 229 | 214 of 214 | 52 unclassified |
 | WfP b-dosql | Paid (WfP, b-dosql, built-in Durable Object SQLite) | 103 of 118 | 171 of 229 | 239 of 244 | 9 suite; 37 latency; 7 unexplained; 15 unclassified; [#2089](https://github.com/skyphusion-labs/pagefeather/issues/2089), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572), [#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022), [#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570) |
 | paid-dosql | Paid (paid-dosql, built-in Durable Object SQLite) | 103 of 118 | not measured | not measured | 15 unclassified |
-| approach A | Paid (approach A, Hyperdrive, Azure eastus2) | 104 of 118 | 210 of 229 | 214 of 214 | 33 unclassified |
-| WfP kind a | Paid (WfP, kind a, Azure eastus2) | 103 of 118 | 215 of 229 | 214 of 214 | 29 unclassified |
+| approach A | Paid (approach A, Hyperdrive, Azure eastus2) | 103 of 118 | 217 of 229 | 214 of 214 | 27 unclassified |
+| WfP kind a | Paid (WfP, kind a, Azure eastus2) | 103 of 118 | 216 of 229 | 214 of 214 | 28 unclassified |
 
 Not like for like, WordPress: the totals differ (stock 118; approach A 22; WfP kind a 118; WfP b-dosql 118; paid-dosql 118; approach A 118; WfP kind a 118), so the counts in that column are not comparable.
 Not like for like, WooCommerce REST API: the totals differ (stock 214; approach A 214; WfP kind a 214; WfP b-dosql 244; approach A 214; WfP kind a 214), so the counts in that column are not comparable.
 WfP b-dosql mixes runs: wp from #2548, wc from rc1212-b13, wc-api from rc1212-b13.
-approach A, Paid (approach A, Hyperdrive, Azure eastus2): a later run did not end cleanly, so these results are from an earlier run: WordPress (box failed: JOB_FAILED; 103 expected, 15 unexpected of 118 seen), WooCommerce (box failed: JOB_FAILED), WooCommerce REST API (box failed: JOB_FAILED; 214 expected, 0 unexpected of 214 seen).
-WfP kind a, Paid (WfP, kind a, Azure eastus2): a later run did not end cleanly, so these results are from an earlier run: WordPress (box failed: JOB_FAILED; 104 expected, 14 unexpected of 118 seen), WooCommerce (box failed: JOB_FAILED), WooCommerce REST API (box failed: JOB_FAILED; 214 expected, 0 unexpected of 214 seen).
-Passed tests of expected, per suite. Stock: run #3133, 2026-12-19; Pagefeather: run rc1212-b11, 2026-12-13, build 5c54b93d; Pagefeather: run rc1212-b13, 2026-12-13; Pagefeather: run #2548, 2026-12-19, 2026-12-23, 2026-12-25, build 8b4a85b4, d0aa4f1f, fad7a247. Every row and its command: [results](docs/results.md). Why each test failed: [classification](docs/results-raw/rc1212/README.md). Which tests failed: [failing tests](docs/results/failures/cqaxnr.md).
+Passed tests of expected, per suite. Stock: run #3133, 2026-12-19; Pagefeather: run rc1212-b11, 2026-12-13, build 5c54b93d; Pagefeather: run rc1212-b13, 2026-12-13; Pagefeather: run #2548, 2026-12-19, 2026-12-25, build c7ee6ba5, d0aa4f1f, fad7a247. Every row and its command: [results](docs/results.md). Why each test failed: [classification](docs/results-raw/rc1212/README.md). Which tests failed: [failing tests](docs/results/failures/cqjdbq.md).
 <!-- conformance:end -->
 
 c1 (the container path) was not run: `tests/conformance/box-job.sh` has no c1 kind ([#2489](https://github.com/skyphusion-labs/pagefeather/issues/2489)).
