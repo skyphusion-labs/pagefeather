@@ -1153,6 +1153,13 @@ for (const [host, from] of ways) {
     assert.equal(again.code, 2, again.text);
     assert.match(again.text, /does not match\. .*--confirm-lost-writes 1\.$/);
     if (host !== 'local') {
+      // The store can be read, and it does not have the right. The restore can still bring it back.
+      at.hooks.answer = (url, init) => String(init?.body).includes('DELETE FROM') ? new Response('{}', { status: 500 }) : null;
+      assert.equal((await back(at, from, 1)).code, 3);
+      at.hooks.answer = null;
+      assert.equal(await at.versionNow(), '4');
+      const copies = await at.run('copies');
+      assert.ok(copies.text.includes(`--token-id '${TOKEN}'`), copies.text);
       let once = true;
       at.hooks.before = async (url, init) => {
         if (!once || !String(init?.body).includes('DELETE FROM')) return;
@@ -1355,7 +1362,7 @@ for (const host of HOSTED) {
       const body = String(init?.body);
       if (!/INSERT INTO ."?"?writer_authority/.test(body) || /DROP TABLE/.test(body)) return;
       at.hooks.after = null;
-      await at.live(db => assert.equal(db.prepare('DELETE FROM sites').run().changes > 0, true));
+      await at.live(db => { for (const table of ['sites', 'tokens']) assert.ok(db.prepare(`DELETE FROM ${table}`).run().changes > 0); });
     };
     const done = await back(at, 'file', 0);
     assert.equal(at.hooks.after, null, 'the last batch was seen');
@@ -1369,6 +1376,8 @@ for (const host of HOSTED) {
     assert.deepEqual([at.read().restore.generation, at.read().generation], [3, 1]);
     const next = await back(at, 'file', 0);
     assert.equal(next.code, 0, next.text);
+    // The rows that the load lost are not lost writes: that store is not counted.
+    assert.match(next.text, NONE);
     assert.deepEqual([at.read().generation, await at.live(db => db.prepare('SELECT count(*) AS n FROM sites').get().n)], [3, 1]);
   }));
 
