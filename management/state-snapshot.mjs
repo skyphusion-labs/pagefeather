@@ -87,7 +87,9 @@ const known = new Set(Object.values(actions));
 const siteName = /^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$/;
 // The Worker of a site: nothing is known, or account, name and id are all known.
 const identityFits = r => r.account_id === null && r.worker_name === null && r.worker_id === null ? r.nonce === null
-  : /^[a-f0-9]{32}$/.test(r.account_id) && siteName.test(r.worker_name) && /^[a-f0-9]{32}$/.test(r.worker_id) &&
+  // A regex reads NULL as the text "null", and that is a valid name. So the type is first.
+  : [r.account_id, r.worker_name, r.worker_id].every(v => typeof v === 'string') &&
+    /^[a-f0-9]{32}$/.test(r.account_id) && siteName.test(r.worker_name) && /^[a-f0-9]{32}$/.test(r.worker_id) &&
     (r.nonce === null || /^[a-f0-9]{20}$/.test(r.nonce));
 
 // Sort the rows and check each one. The result is the same for equal stores.

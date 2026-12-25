@@ -952,6 +952,16 @@ export const contractCases = {
     assert.equal(await siteState(f, 'o'), 'absent');
   },
 
+  async 'site add: a late finish does not complete an add of a removed site'(host, create) {
+    const f = await adders(host, create);
+    const run = await runningAdd(f, 'n');
+    // The row still names this add. Only the state of the site is different.
+    await raw(f, "UPDATE sites SET state = 'removed' WHERE id = 'n'");
+    await unchanged(f, () => finishAdd(f, run, 'completed', ['database']), 'refused', 'late finish');
+    await kind(finishAdd(f, run, 'unknown', ['database']), 'won');
+    assert.equal(await siteState(f, 'n'), 'removed');
+  },
+
   async 'grants: an old word that is not an action can be removed and not given'(host, create) {
     const f = await setup(host, create);
     const input = f.grant('dev', 'legacy.word');

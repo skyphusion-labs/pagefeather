@@ -2,14 +2,14 @@
 // side: moveCases[name](open). open(role) resolves to { driver } on a new, empty
 // database that has schema.sql. role is source, copy or third.
 import assert from 'node:assert/strict';
-import { actions } from './actions.mjs';
+import { actions, siteAddRequest } from './actions.mjs';
 import { issueToken } from './auth.mjs';
 import { approved, confirmable, everyWrite, everything, id, kind, raw, registerPasskey, rows, setup, site,
   submitWrite, digestOf, TTL, writeRequest } from './store-contract.mjs';
 import { STATE_TABLES, StateTransferError, canonical, readSnapshot, stageSnapshot, validateSnapshot, verifyStaged } from './state-snapshot.mjs';
 import { activateMove, cancelMove, pauseSource, previewMove, resumeSource } from './state-move.mjs';
 import { HOST_CHANGE_MARGIN, managementStore, moveSteps } from './store.mjs';
-import { StoreError } from './store-driver.mjs';
+import { StoreError, WORK } from './store-driver.mjs';
 
 export const HOST = 'manage.example';
 const PRIVATE = 'PRIVATE-MARKER';
@@ -335,6 +335,7 @@ export const moveCases = {
     const write = snapshot.tables.operations.find(row => row.required_action === actions.write && row.site === 's');
     const edits = {
       'half of an identity': s => { at(s, 't', 's').worker_id = null; },
+      'a Worker with no name': s => { at(s, 't', 's').worker_name = null; },
       'a nonce with no Worker': s => { at(s, 't', 's2').nonce = 'c'.repeat(20); },
       'an account that is not an id': s => { at(s, 't', 's').account_id = 'x'; },
       'a Worker name that is not a name': s => { at(s, 't', 's').worker_name = 'A b'; },
@@ -365,6 +366,10 @@ export const moveCases = {
     for (const row of t.enrollments.filter(mine)) row.state = 'paused';
     for (const row of t.operations.filter(mine)) if (row.state === 'queued') row.state = 'cancelled';
     await checked(bare);
+    // A removed site keeps its Worker values, and a live site can have the same Worker.
+    const reused = structuredClone(bare);
+    Object.assign(at(reused, 't', 's2'), { account_id: hex('a'), worker_name: 'w-one', worker_id: hex('b') });
+    await checked(reused);
     for (const [name, edit] of Object.entries({
       grant: s => { s.tables.grants.find(row => mine(row)).action = actions.write; },
       passkey: s => { s.tables.passkeys.find(row => mine(row)).enabled = 1; },
@@ -380,6 +385,49 @@ export const moveCases = {
     assert.deepEqual(await rows({ driver: destination.driver }, 'SELECT * FROM sites ORDER BY tenant, id'),
       await rows(f, 'SELECT * FROM sites ORDER BY tenant, id'));
     assert.equal(sites.length, (await rows(f, 'SELECT id FROM sites')).length);
+  },
+
+  // Each add_id here is of a real sites.add. Only the site or only the tenant of it is wrong.
+  async 'the snapshot refuses a site with the add of another site'(open) {
+    const { f, source } = await begin(open);
+    const store = managementStore({ ...f.driver, work: WORK.any }, { storeId: 'store-1', generation: 1, commands: ['site-add'] });
+    const add = async (tenant, name, principal, token) => {
+      // The used store can have this grant already.
+      if (!(await rows(f, 'SELECT 1 FROM grants WHERE tenant = ? AND principal = ? AND site IS NULL AND action = ?',
+        tenant, principal, actions.siteAdd)).length) {
+        await kind(store.grants.add({ ...op(), tenant, principal, site: null, action: actions.siteAdd }), 'won', 'grant');
+      }
+      const claimId = id();
+      await kind(store.operations.submit({ claimId, tenant, site: name, key: 'add-' + name, request: siteAddRequest(name),
+        action: actions.siteAdd, requesterDigest: token.digest, ttl: TTL }), 'won', 'submit ' + tenant + '/' + name);
+      return claimId;
+    };
+    const own = await add('t', 'n', 'dev', f.dev);
+    const otherTenant = await add('u', 'n', 'lead', f.stranger);
+    const claimId = id();
+    await kind(store.operations.submit({ claimId, tenant: 't', site: 'm', key: 'add-m', request: siteAddRequest('m'),
+      action: actions.siteAdd, requesterDigest: f.dev.digest, ttl: TTL }), 'won', 'submit t/m');
+    await pauseSource({ source, generation: 1, ...op() });
+    const snapshot = await readSnapshot(source);
+    const given = addId => {
+      const copy = structuredClone(snapshot);
+      copy.tables.sites.find(row => row.tenant === 't' && row.id === 'n').add_id = addId;
+      copy.tables.sites.sort((a, b) => canonical(a) < canonical(b) ? -1 : 1);
+      return sealed(copy).then(validateSnapshot);
+    };
+    await given(own);
+    await refusedWith(given(claimId), 'incompatible');
+    await refusedWith(given(otherTenant), 'incompatible');
+  },
+
+  // A removed site has no binding, and it needs none.
+  async 'a removed site needs no binding for the move'(open) {
+    const { f, source, destination } = await begin(open);
+    await raw(f, "INSERT INTO sites (tenant, id, state) VALUES ('t', 'gone', 'removed')");
+    const preview = await previewMove({ source, destination, bindings });
+    assert.deepEqual([preview.missingBindings, preview.canPause], [[], true]);
+    const snapshot = await stagedMove(source, destination);
+    assert.equal((await activateMove(activation(source, destination, snapshot))).generation, 4);
   },
 
   async 'a copy of a store that was not paused never becomes active'(open) {
