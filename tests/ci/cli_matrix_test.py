@@ -1029,6 +1029,22 @@ with patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
         with patch.object(cm, "prepare_runtime") as prepare:
             ok(edge + " update without a matching add is refused before preparing runtime",
                row_refused([update], "renew", "earlier case", header={"source_sha": SRCSHA}) and not prepare.called)
+    real_child = cm.run_child
+    for command in (["npm", "ci"], ["bash", "prepare.sh"]):
+        def failed_cleanup(cmd, *args, **kwargs):
+            if cmd[:2] == command:
+                return None, "", "", 600, "timeout_cleanup_failed"
+            return real_child(cmd, *args, **kwargs)
+
+        reset_log()
+        with patch.object(cm, "run_child", failed_cleanup):
+            rc, rows, _, _ = drive([src_case("timeout", "ls1220-timeout"), case("later", "ok")],
+                                   header={"source_sha": SRCSHA})
+        ok("failed cleanup in %s stops the matrix (#4634)" % command[0],
+           rc == 1 and rows["timeout"]["status"] == "fail" and rows["timeout"].get("stop_run")
+           and rows["timeout"].get("envelope_reason") == "timeout_cleanup_failed"
+           and "later" not in rows and not stub_calls())
+
     # A late patch can fail after the loader already exists (#4167).
     npm.write_text(npm.read_text() + "touch node_modules/fail-after-loader\n")
     ok("a partial loader refuses Bunny before CLI launch", row_refused(

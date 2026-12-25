@@ -1610,6 +1610,10 @@ def run_child(cmd, env, cwd, timeout):
         return None, "", "", time.time() - t0, "could not start: %s" % type(e).__name__
 
 
+class PreparationCleanupFailed(Exception):
+    """A timed-out preparation left a child outside the owned group."""
+
+
 def prepare_runtime(p, checkout, tmp):
     """Build only the inputs the published installer reads from its private source clone (#4158)."""
     if p.edge not in ("azion", "bunny") or len(p.pos) < 2:
@@ -1624,11 +1628,17 @@ def prepare_runtime(p, checkout, tmp):
     env = {"PATH": os.environ.get("PATH", ""), **private_env_dirs(tmp)}
     runtime = os.path.join(checkout, "runtime")
     cmd = ["npm", "ci", "--ignore-scripts", "--include=optional", "--no-audit", "--no-fund"]
-    if run_child(cmd, env, runtime, 600)[0] != 0:
+    def prepare(words):
+        rc, _, _, _, error = run_child(words, env, runtime, 600)
+        if error == "timeout_cleanup_failed":
+            raise PreparationCleanupFailed()
+        return rc
+
+    if prepare(cmd) != 0:
         raise CaseRefused("refused: npm ci failed in the case runtime")
     if bunny:
         # Same loader as runtime/deno/prepare.sh, without rebuilding the operator's supplied fixture.
-        if run_child(["bash", "prepare.sh"], env, runtime, 600)[0] != 0:
+        if prepare(["bash", "prepare.sh"]) != 0:
             raise CaseRefused("refused: preparing the pinned Bunny loader failed")
         loader = os.path.join(runtime, "vendor", "php_8_3")
         try:
@@ -2051,6 +2061,10 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
             rc, so, se, dur, err = run.execute_delete(case, argv, jflag, env, cwd, timeout)
         else:
             rc, so, se, dur, err = run.execute(argv, jflag, env, cwd, timeout, case=case)
+    except PreparationCleanupFailed:
+        row.update(status="fail", envelope_ok=False, envelope_reason="timeout_cleanup_failed",
+                   error_kind="timeout_cleanup_failed", timeout_tree_stopped=False, stop_run=True)
+        return row
     except CaseRefused as e:
         row["error_kind"] = "refused"
         row["error_message"] = scrub(str(e))[:200]
@@ -2516,6 +2530,9 @@ def execute_cases(a, accounts, cases, header, private_env, candidate=None):
             print("%-6s %s" % (row["status"], row["id"]))
             if row["status"] == "fail":
                 failed += 1
+            if row.get("envelope_reason") == "timeout_cleanup_failed":
+                eprint("could not confirm child process cleanup after timeout; stopping")
+                return 1
             if row.get("stop_run"):
                 eprint("refusal probe did not establish the expected result; stopping")
                 return 1
