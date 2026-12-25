@@ -166,7 +166,7 @@ export const CASES = Object.freeze([
   ['site list', async w => {
     await done(w, ['site', 'add', ...at('listed')]);
     const lines = (await done(w, ['site', 'list', '--tenant', 't'])).text.split('\n');
-    assert.deepEqual(lines, ['site base', 'site listed']);
+    assert.deepEqual(lines, ['site base not confirmed', 'site listed not confirmed']);
   }],
   ['enroll', async w => {
     await enrolled(w, 'enroll');
