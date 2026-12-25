@@ -323,10 +323,11 @@ export async function operate({ command, options, record, driver, out: print, te
     },
     'passkey enable': () => enablePasskey({ store, record, options, actor, write, confirmed, refuse, out }),
     async 'passkey revoke'() {
-      await write(claimId => store.passkeys.disable({ claimId, actor, tenant, site, credentialId: options.credential }),
-        'This site has no enabled passkey with this id.');
+      const claimId = await write(claimId => store.passkeys.disable({ claimId, actor, tenant, site, credentialId: options.credential }),
+        'This site has no passkey with this id, or it was revoked before.');
+      // The passkey can be off before this command, so its audit row is read too.
       return confirmed(`passkey revoked: ${options.credential}`,
-        async () => (await store.passkeys.get(tenant, site, options.credential))?.enabled === 0);
+        async () => (await store.passkeys.get(tenant, site, options.credential))?.enabled === 0 && (await store.resolve(claimId)).kind === 'won');
     },
   };
   try { return await commands[command](); }

@@ -727,7 +727,7 @@ const RIGHTS = `INSERT INTO sites (tenant, id) VALUES ('t', 's2');
     ('${'c'.repeat(64)}', 't', 'p', 9999999999999, 1), ('${'d'.repeat(64)}', 't', 'p', 9999999999999, NULL);`;
 const S = ['--tenant', 't', '--site', 's'], S2 = ['--tenant', 't', '--site', 's2'], READ = ['--principal', 'p', '--action', 'sites.read'];
 const LIST = [`token ${TOKEN} of p in tenant t`, 'grant p sites.read on t/s', 'grant p sites.preflight on the tenant t', 'passkey Y3JlZA of p on t/s',
-  'active enrollment of t/s', 'policy of t/s: one person can confirm alone'];
+  'active enrollment of t/s with admin origin https://a.example', 'policy of t/s: one person can confirm alone'];
 const COMMANDS = [`revoke --tenant 't' --token-id '${TOKEN}'`, "grant remove --tenant 't' --site 's' --principal 'p' --action sites.read",
   "grant remove --tenant 't' --tenant-only --principal 'p' --action sites.preflight", "passkey revoke --tenant 't' --site 's' --credential 'Y3JlZA'",
   "suspend --tenant 't' --site 's'", "policy --tenant 't' --site 's' --self-confirm no"];
@@ -893,6 +893,153 @@ for (const host of HOSTED) test(`${host}: a restore that starts after the first 
   assert.deepEqual([no.code, /A restore is not finished/.test(no.text)], [2, true], no.text);
 }));
 
+// ---- the identity of a right, and the store that it is read from (G3 to G6) ----
+const rightLines = text => items(text, 'Take away each right');
+const mineOf = at => ` --provider local --record '${at.path}'`;
+
+test('restore: an enrollment with another admin origin is another right, and its command puts the lost origin back', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  await all(at, [['enroll', ...S, '--admin-origin', 'https://new.example']]);
+  const done = await back(at, 'file', 1);
+  assert.equal(done.code, 0, done.text);
+  const line = `active enrollment of t/s with admin origin https://a.example: pagefeather manage enroll --tenant 't' --site 's' --admin-origin 'https://new.example'${mineOf(at)}`;
+  assert.deepEqual(rightLines(done.text), [line]);
+  assert.deepEqual(rightLines((await at.run('copies')).text), [line], 'the site is still active with the old origin');
+  await nextSecond();
+  assert.ok((await upgraded(at)).text.includes(line));
+  await all(at, [['enroll', ...S, '--admin-origin', 'https://new.example']]);
+  assert.deepEqual(rightLines((await at.run('copies')).text), []);
+  assert.equal(at.read().openRights, undefined);
+  assert.equal(rightCommand({ kind: 'enrollment', tenant: 't', site: 's', was: 'https://x\u001b[2J' }, true), null);
+}, { seed: RIGHTS }));
+
+test('restore: a store that is not the one of the record takes no item out of the list', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  await revoke(at);
+  // Generation 1, and the token is revoked in it.
+  const earlier = at.bytes(), { storePath } = at.read();
+  assert.equal((await back(at, 'file', 1)).code, 0);
+  const good = at.bytes(), kept = at.read().openRights;
+  const empty = new DatabaseSync(':memory:'), old = new DatabaseSync(':memory:');
+  try {
+    empty.exec('CREATE TABLE x (y)');
+    old.exec(oldSchema(1));
+    for (const bytes of [null, bytesOf(empty), earlier, bytesOf(old)]) {
+      if (bytes) writeFileSync(storePath, bytes); else unlinkSync(storePath);
+      const { text } = await at.run('copies');
+      assert.match(text, /The store was not read, so the next list is the one of the last read/);
+      assert.deepEqual(rightLines(text), [revokeLine(at)]);
+      assert.deepEqual(at.read().openRights, kept);
+      assert.equal(existsSync(storePath), bytes !== null, 'a missing store is not made');
+      if (!bytes) writeFileSync(storePath, '', { mode: 0o600 });
+    }
+  } finally { empty.close(); old.close(); }
+  writeFileSync(storePath, good);
+  assert.doesNotMatch((await at.run('copies')).text, /was not read/, 'control');
+}));
+
+test('restore: an empty hosted database takes no item out of the list', () => fixture('bunny', 3, async at => {
+  await upgraded(at);
+  await at.live(db => at.store(db).tokens.revoke({ claimId: newClaimId(), actor: 'test', tenant: 't', digest: TOKEN }));
+  assert.equal((await back(at, 'file', 1)).code, 0);
+  const empty = new DatabaseSync(':memory:');
+  try { empty.exec('CREATE TABLE x (y)'); at.setStore(bytesOf(empty)); } finally { empty.close(); }
+  assert.match((await at.run('copies')).text, /The store was not read, so the next list/);
+  assert.equal(at.read().openRights.length, 1);
+}));
+
+test('restore: a list that cannot be read again at the end of a restore is kept, and the text says so', () => fixture('cloudflare', 3, async at => {
+  await upgraded(at);
+  await at.live(db => at.store(db).tokens.revoke({ claimId: newClaimId(), actor: 'test', tenant: 't', digest: TOKEN }));
+  // Only the read of the list asks for the version in this way.
+  at.hooks.answer = (url, init) => String(init?.body).includes('SELECT 1 AS n FROM sqlite_master') ? new Response('{}', { status: 500 }) : null;
+  const done = await back(at, 'file', 1);
+  assert.equal(done.code, 0, done.text);
+  assert.match(done.text, /^The store was not read, so the next list is the one of the last read\.$/m);
+  assert.deepEqual(at.read().openRights, [TOKEN_RIGHT]);
+}));
+
+test('restore: a version 1 store ends an item only after a restore of a version 1 copy', () => fixture('local', 1, async at => {
+  await upgraded(at);
+  assert.equal((await back(at, 'file', 'unknown')).code, 0);
+  assert.deepEqual(at.read().openRights, [{ ...TOKEN_RIGHT, maybe: true }]);
+  await at.live(db => db.exec('UPDATE tokens SET revoked_at = 1'));
+  const version = change => at.edit(record => { record.restored.version = change; });
+  version(3);
+  assert.match((await at.run('copies')).text, /The store was not read/);
+  version(1);
+  assert.doesNotMatch((await at.run('copies')).text, /The store was not read/);
+  assert.equal(at.read().openRights, undefined);
+}));
+
+test('restore: the work that can run again stays when a later count cannot be made', () => fixture('cloudflare', 3, async at => {
+  await upgraded(at);
+  await at.live(db => { raw(db, 'operation.expire', OP); raw(db, 'tenant.add', 'x', null); });
+  // A chain that counts: the digests of these rows are right.
+  await at.live(async db => {
+    db.exec('DROP TRIGGER audit_update');
+    let previous = db.prepare('SELECT previous FROM audit WHERE claim_id LIKE ? ORDER BY seq LIMIT 1').get('claim-%').previous;
+    for (const row of db.prepare('SELECT * FROM audit WHERE claim_id LIKE ? ORDER BY seq').all('claim-%')) {
+      const digest = await auditDigest({ ...row, previous });
+      db.prepare('UPDATE audit SET digest = ?, previous = ? WHERE seq = ?').run(digest, previous, row.seq);
+      previous = digest;
+    }
+  });
+  at.hooks.answer = (url, init) => String(init?.body).includes('DELETE FROM') ? new Response('{}', { status: 500 }) : null;
+  const first = await back(at, 'file', 2);
+  assert.equal(first.code, 3, first.text);
+  at.hooks.answer = url => url.endsWith('/query') ? new Response('{}', { status: 500 }) : null;
+  const ask = await back(at, 'file');
+  assert.match(ask.text, /--confirm-lost-writes unknown/);
+  assert.ok(items(ask.text).includes(`operation.expire t/s ${OP}`) && items(ask.text).includes('tenant.add: 1'), ask.text);
+  at.hooks.answer = null;
+}));
+
+test('restore: the work of an earlier restore stays in the list of a later one', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  const claimId = newClaimId(), work = `site.add t/s9 ${claimId}`;
+  await at.live(db => managementStore(sqliteDriver(db), { ...at.read(), commands: [SITE_ADD_SWITCH] }).operations.submit({ claimId,
+    tenant: 't', site: 's9', key: 'k', request: siteAddRequest('s9'), action: 'sites.add', requesterDigest: TOKEN, ttl: 60000 }));
+  await all(at, [['policy', ...S, '--self-confirm', 'no']]);
+  assert.equal((await back(at, 'file', 2)).code, 0);
+  // Now a restore that cannot count. It says what the first one found.
+  const good = at.bytes();
+  writeFileSync(at.read().storePath, 'broken');
+  const ask = await back(at, 'file');
+  assert.match(ask.text, /--confirm-lost-writes unknown/);
+  assert.match(ask.text, /^Other lost writes, from an earlier count:\n  policy\.set: 1$/m);
+  assert.ok(items(ask.text).includes(work), ask.text);
+  writeFileSync(at.read().storePath, good);
+  await nextSecond();
+  await upgraded(at);
+  const second = await back(at, 'file', 0);
+  assert.equal(second.code, 0, second.text);
+  assert.deepEqual(items(second.text, 'restored: ').slice(1), [work]);
+  assert.match(second.text, /in this restore or an earlier one/);
+  assert.deepEqual(items((await at.run('copies')).text).slice(1), [work]);
+  assert.equal(at.read().restored.again.length, 1, 'one time');
+}, { seed: `${RIGHTS} INSERT INTO grants VALUES ('t', 'p', NULL, 'sites.add');` }));
+
+test('restore: a passkey that is off stays in the list until it is revoked', () => fixture('local', 3, async at => {
+  const name = 'passkey b3RoZXI of p on t/s2: ', revokeOff = ['passkey revoke', ...S2, '--credential', 'b3RoZXI'];
+  await upgraded(at);
+  await all(at, [revokeOff, ['passkey revoke', ...S, '--credential', 'Y3JlZA']]);
+  const done = await back(at, 'file', 2);
+  assert.equal(done.code, 0, done.text);
+  const off = `${name}it is off, and the older package cannot revoke a passkey that is off. Do not turn it on. Revoke it after the next upgrade`;
+  const on = `passkey Y3JlZA of p on t/s: pagefeather manage passkey revoke --tenant 't' --site 's' --credential 'Y3JlZA'${mineOf(at)}`;
+  assert.deepEqual(rightLines(done.text), [on, off]);
+  // Off with no audit row of a revoke, as a store move makes it: an operator can turn it on again.
+  await at.live(db => db.exec("UPDATE passkeys SET enabled = 0 WHERE credential_id = 'Y3JlZA'"));
+  assert.deepEqual(rightLines((await at.run('copies')).text), [off.replace(name, 'passkey Y3JlZA of p on t/s: '), off]);
+  await nextSecond();
+  assert.deepEqual(rightLines((await upgraded(at)).text), [on, `${name}pagefeather manage passkey revoke --tenant 't' --site 's2' --credential 'b3RoZXI'${mineOf(at)}`]);
+  await all(at, [revokeOff]);
+  assert.deepEqual(rightLines((await at.run('copies')).text), [on]);
+  await at.live(db => db.exec("DELETE FROM passkeys WHERE credential_id = 'Y3JlZA'"));
+  assert.deepEqual(rightLines((await at.run('copies')).text), []);
+}, { seed: RIGHTS }));
+
 // ---- an open restore whose store is not closed (C) ----
 for (const [host, from] of ways) {
   test(`${host}, ${from}: an open restore whose store is not closed counts again, and commands that write are refused`, () => fixture(host, 3, async at => {
@@ -983,6 +1130,9 @@ async function hotJournal(at) {
     // The first page comes first: the journal has a record only for what SQLite had to write before the end.
     db.exec("BEGIN IMMEDIATE; CREATE TABLE more (x); UPDATE junk SET x = 'y' || x");
     const journal = readFileSync(path + '-journal');
+    // When all changed pages were in memory until now, SQLite did not write the start of the journal yet: its
+    // magic, and a count of records. This count means "all of the file".
+    if (journal[0] === 0) Buffer.from('d9d505f920a163d7ffffffff', 'hex').copy(journal);
     writeFileSync(copy, readFileSync(path));
     writeFileSync(copy + '-journal', journal);
     const other = new DatabaseSync(copy);

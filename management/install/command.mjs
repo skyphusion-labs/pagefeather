@@ -336,7 +336,7 @@ async function manageCommand(argv, env, io, { store, openDriver, terminal = Bool
           if (account && record.account !== account) refuse('The record belongs to another account.');
           return store.open({ ...storeAccess(record), issuing: () => reopen(recordPath, record) }, { readOnly: true });
         } });
-        if (record.restored?.again?.length) out(`Since the last restore, of ${record.restored.at}:`);
+        if (record.restored?.again?.length) out(`From the last restore, of ${record.restored.at}, and each one before it:`);
         sayAgain(record.restored?.again ?? [], out);
         return 0;
       }
