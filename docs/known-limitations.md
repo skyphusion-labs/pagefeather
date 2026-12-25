@@ -10,7 +10,7 @@ The current text is [Open from the sb1120 conformance runs (#759)](guide/limits.
 
 ### A guest product page on a page-cache MISS on Hyperdrive was slow (#1277, open until measured end to end)
 
-The current text is [A guest product page on a page-cache MISS on Hyperdrive was slow (#1277, open until measured end to end)](guide/limits.md#on-the-mysql-option-a-guest-product-page-that-was-not-cached-yet-was-slow-1277-open-until-measured-end-to-end).
+The current text is [A guest product page on a page-cache MISS on Hyperdrive was slow (#1277, closed 2026-11-23)](guide/limits.md#on-the-mysql-option-a-guest-product-page-that-was-not-cached-yet-was-slow-1277-closed-2026-11-23).
 
 ### WooCommerce checkout on Hyperdrive is slow (#1218, #1210)
 

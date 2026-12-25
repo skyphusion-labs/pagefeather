@@ -1,6 +1,6 @@
 # Known limitations
 
-This page lists what does not work yet, or works only with care, so you can plan around it before you build. Each item names its issue, where you can follow it or help. The current paths still run: the built-in database option for WordPress sites (WooCommerce on it is [experimental and unsupported](#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557)), and the MySQL option for a real store and to scale out. The sb1120 items below are open limits on those paths. See the [guide index](README.md).
+This page lists what does not work yet, or works only with care, so you can plan around it before you build. Each item names its issue, where you can follow it or help. The current paths still run: the built-in database option for WordPress sites (WooCommerce on it is [experimental and unsupported](#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557)), and the MySQL option for a store and to scale out (pre-alpha: do not run a real shop on it yet). The sb1120 items below are open limits on those paths. See the [guide index](README.md).
 
 **Names on this page.** The built-in database option is `b-dosql`, and the MySQL option is approach A (MySQL through Hyperdrive). An **isolate** is one running copy of the site's code, with its own memory. The figures below are measured per isolate, so this page keeps the word.
 
@@ -21,7 +21,7 @@ PlanetScale speed: [results](../results.md), sections "#1706 load on PlanetScale
 - **WfP kind a on PlanetScale:** WordPress passes 20 of 22, WooCommerce 184 of 229 and the REST API 213 of 214. Most new WooCommerce failures have a slow request in the window ([#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078)). Five email update-propagation tests read the wrong state with every request answered ([#2086](https://github.com/skyphusion-labs/pagefeather/issues/2086), cause not found).
 - **WfP b-dosql did not run in #2068:** its seeds failed with 500. The lazy engine's hot-profile default was the cause. With that default off, every seed passed (wc 162 of 229, wc-api 239 of 244). The fix, [#2089](https://github.com/skyphusion-labs/pagefeather/issues/2089), is closed, and the rc1212 run above did run this tier.
 
-**The built-in database (b-dosql) is for small or simple sites.** Measured in run #1682 (2026-12-04, v0.3.0): WooCommerce passed 82 of 229 on WfP b-dosql, against 219 of 229 on approach A and 196 of 229 on WfP kind a. In run #2068, b-dosql with the hot profile off passed 162 of 229, and the v0.3.0 engine passed 191 of 229 (one run each). These defects are open (checked on GitHub 2026-12-06):
+**The built-in database (b-dosql) is for small or simple sites.** In an older run, #1682 (2026-12-04, v0.3.0), WooCommerce passed 82 of 229 on WfP b-dosql, against 219 of 229 on approach A and 196 of 229 on WfP kind a. In run #2068, b-dosql with the hot profile off passed 162 of 229, and the v0.3.0 engine passed 191 of 229 (one run each). These defects are open (checked on GitHub 2026-12-06):
 - [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572): write loss and Durable Object memory resets with WooCommerce.
 - [#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570): the engine exceeds the isolate memory limit in the cron alarm path on a big store.
 - [#1702](https://github.com/skyphusion-labs/pagefeather/issues/1702): Elementor activation resets the Durable Object; WooCommerce then fatals.
@@ -60,7 +60,7 @@ Dated 2026-12-14 (sprint rc1212, [#2232](https://github.com/skyphusion-labs/page
 
 The rows are in the results table ([evidence](../results.md)), 2026-11-20 and 2026-11-21. The support matrix summary has the per-tier counts.
 
-### On the MySQL option, a guest product page that was not cached yet was slow (#1277, open until measured end to end)
+### On the MySQL option, a guest product page that was not cached yet was slow (#1277, closed 2026-11-23)
 
 On `cf759hl`, 3 guest product pages on a page-cache MISS took 9 to 12 s at the browser, past the suite's 10 s wait. The render ran in the `Pages` isolate at the visitor's edge, far from the database: about 57 ms per query under load, against about 17 direct.
 
@@ -68,7 +68,7 @@ On `cf759hl`, 3 guest product pages on a page-cache MISS took 9 to 12 s at the b
 - a cookieless guest copy was served to a request with the WooCommerce cart cookies, so the shopper saw an empty cart (#1328);
 - about a quarter of the `Pages` MISS calls stalled about 19 s before the placed render started, and after 15:50Z every guest MISS did. The guest-page timeouts went from 4 to 8 (#1277).
 
-A MISS now renders in the `Pages` isolate again, as described above. A new hand-off must fix both before it merges. This item and #1328 stay open until then.
+A MISS renders in the `Pages` isolate again, as described above. #1277 and #1328 are both closed (2026-11-23, read on GitHub 2026-12-25). #1277 was closed with #1296 still reverted, so a MISS can still be slow; the work to cut queries per page is in [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078).
 
 ### WooCommerce checkout is slow on the MySQL option (#1218, #1210)
 
@@ -154,6 +154,8 @@ The first live measurement of this limit, from the fi1211 stranger run: on the b
 **The pack store (#3176, #3212), on by default on Workers Free.** `deploy.sh` turns it on for a built-in database site (`VARIANT=b-dosql`) when the plan is Free or cannot be read, and leaves it off on Paid; `PACK_STORE=on` or `PACK_STORE=off` always wins, and the deploy prints which default it chose and why. On live Free with the store off, WooCommerce never activated, and with it on the most any request used was 7 subrequests (#3196). With the store on, a built-in database site copies each pack it fetches into its own Durable Object storage, once, after the length and SHA-256 check. A later boot reads the pack from storage: that read is not a subrequest and takes none of the fetch cap. Measured locally with the cap at 50 (main `95fc3a85`, build `95fc3a856f59-dirty-e43d4cb15-wooprimed`, wrangler 4.107.0, workerd 1.20260701.1): with the store off, 4 of 4 activation tries failed in each of 3 runs; with it on, activation passed on the first try in each of 3 runs, and a cold WooCommerce page took 0 fetches against 256. The store does not lower memory: the packs still sit in the isolate while PHP reads them (about 66 MiB of wasm for a cold WooCommerce page, with the store on or off). It needs a Durable Object, so it does nothing on approach A or kind a, where the switch logs why it stayed off. A full copy of this build is 22.78 MiB in 115 parts; the store keeps at most 2 builds and 256 MiB (`PACK_STORE_MAX_MIB`). The local run did not measure the live Free platform (workerd does not enforce its limits), storage latency in a deployed object, and the rows billed. See the #3176 comment for the numbers. **Two costs of the default.** First, when the plan cannot be read the store is turned on, so a Paid account that cannot be read gets it too, and on Paid the stored packs are billed as Durable Object storage (up to 256 MiB by default); set `PACK_STORE=off` on the deploy to avoid that. Second, a site that moves from Free to Paid and is deployed again with `PACK_STORE` unset gets the store off, but the packs it stored stay in its Durable Object storage, unread and still billed, because nothing deletes them when the switch is off. Keep them with `PACK_STORE=on`. There is no command that drops only the packs: `destroy.sh` removes the Worker and the Durable Object with it, and the built-in database lives in that object, so it is for a site you mean to remove (pagefeather#3223). On Free, the first PHP page after a deploy or an evict can return 500 or 503 (a Durable Object memory reset, #1572, #3294) whether the store is on or off; later pages pass ([run file](../results/runs/3212-pack-store-memory-free.md)).
 
 ### WooCommerce on the built-in database is experimental and unsupported (#4557)
+
+**100 shoppers: no result.** In the #3828 trials (2026-12-24), the 100 shopper case on the built-in database gave no result: the driver stopped before any checkout, and the cause is not known ([#4544](https://github.com/skyphusion-labs/pagefeather/issues/4544); [rows](../results/runs/3828-woo-trials.md)).
 
 WooCommerce on the built-in database (b-dosql) is experimental and unsupported. For a store, use MySQL. There are two reasons:
 

@@ -23,8 +23,10 @@ On Workers Free, use [Start here (Workers Free)](start-here.md) instead. For eve
   - One MySQL query may take at most 30 s ([limits: #1359](limits.md#a-database-query-is-cut-off-after-30-s-on-the-mysql-option-1359)).
   - The first request after a quiet spell can take 3 to 9 seconds more ([#1169](https://github.com/skyphusion-labs/pagefeather/issues/1169)). This command uploads the site with its `/_pf/` remote packs ([limits](limits.md#the-npm-package-npx-pagefeather)).
   - `site add` takes at least 2 minutes. It reads "no Worker with this name" twice, 120 s apart, because the account answers inconsistently for about 2 minutes after a write ([limits](limits.md#the-npm-package-npx-pagefeather)).
-  - Conformance of this build, from other install paths: WordPress 20.5 of 22 (median of 6 runs) and the REST API 214 of 214 on approach A; WooCommerce 184 of 229 on WfP kind a ([results, run #2068](../results.md#2068-conformance-on-every-tier-sprint-cf1209); [limits](limits.md#which-tier-and-the-b-dosql-limits)). This one-Worker command has not been run end to end on a Paid account yet ([limits](limits.md#the-npm-package-npx-pagefeather)).
-  - You add plugins when you deploy, not from wp-admin ([plugins and themes](plugins-and-themes.md)).
+  - Conformance of the published 0.7.2 release, from other install paths (run #2548, 2026-12-23, one run each): approach A passed WordPress 103 of 118, WooCommerce 211 of 229 and the REST API 214 of 214; WfP kind a passed 103 of 118, 215 of 229 and 214 of 214 ([results](../results.md), the `#2548` rows with `Release v0.7.2`). 0.8.0 as a published release is not measured (2026-12-25).
+  - This one-Worker command last ran live on the published 0.7.1 (run ls1220, #3469, 2026-12-20, [rows](../results/runs/3469-ls1220-cli-matrix.md)): `--create planetscale` passed once on a Paid account, and the `--attach` attempts to a PlanetScale database failed ([#3539](https://github.com/skyphusion-labs/pagefeather/issues/3539)). It is not measured on a later release (2026-12-25).
+  - A failed checkout can lead to a second order and a second payment on the retry. We measured this on the built-in database with an injected failure. It is not tested on MySQL ([#4542](https://github.com/skyphusion-labs/pagefeather/issues/4542)).
+  - You cannot add plugins from wp-admin. `site add` takes no plugin or theme input; other install paths add them at deploy time ([plugins and themes](plugins-and-themes.md)).
   - All known limits: [limits](limits.md).
 - **Remove it.** [Remove the site](#remove-the-site) below. It is two commands, and then you delete the database.
 
@@ -46,8 +48,14 @@ The p50 and p95 cover answered requests (any HTTP status). A request with no HTT
 
 The numbers come from one test box in one region at one time. The run file: [`docs/results/latency/cq61u7.md`](../results/latency/cq61u7.md).
 
-Latency is being worked on, and it is one reason Pagefeather is alpha.
+Latency is being worked on, and it is one reason Pagefeather is pre-alpha.
 <!-- latency:end -->
+
+## Before you install
+
+- The site gets a `workers.dev` address. There is no `site hostname` command for this install ([support matrix](support-matrix.md)).
+- Mail and a rate limiting rule need your own domain (a zone), and `site add` has no option for a domain or a mail sender. On a `workers.dev` site with no sender, mail is dropped while `wp_mail()` still says it was sent ([#2623](https://github.com/skyphusion-labs/pagefeather/issues/2623); [limits](limits.md#the-top-60-plugins-sprint-pc1202)).
+- `site add` takes no plugin or theme input ([#3247](https://github.com/skyphusion-labs/pagefeather/issues/3247)).
 
 ## What you need
 
@@ -110,7 +118,7 @@ npx pagefeather@0.7.2 site add my-site --db mysql --create planetscale --token-f
 
 In 0.7.2 `worker` is the old spelling of `site`: `worker add --kind a ... --hyperdrive <id>` is `site add ... --db mysql --attach <id>`, and `--planetscale` is `--create planetscale`. The old spelling works with a note and is removed in 0.8.0. Do not run `site` on 0.6.0.
 
-- **The version.** Put a pinned `pagefeather@<version>` on every command, never a bare `npx pagefeather` ([why](onboarding.md#the-npm-package-no-clone)). These examples target `pagefeather@0.7.2`. These commands were run on 0.6.0 with the `worker` spelling; we did not run the 0.7.2 spelling on a live account. The `worker` command first shipped in 0.5.0 ([#2230](https://github.com/skyphusion-labs/pagefeather/issues/2230); `npx -y pagefeather@0.5.0 worker --help` exits 0, run 2026-12-14). A release before 0.5.0 does not have it. Only for such a version, run it from a clone as `node bin/pagefeather.mjs worker add ...`. A clone has no pinned bundle, so first build one: `BUNDLE_ENGINE=a deploy/release/build-bundle.sh <folder>` (2 min 48 s on the laptop, measured 2026-12-11). Then set `A_BUNDLE_DIR=<folder>/modules` on the `worker add` line. Without it, the command refuses and makes nothing ([A_BUNDLE_DIR](onboarding.md#step-3-add-a-type-a-site)).
+- **The version.** Put a pinned `pagefeather@<version>` on every command, never a bare `npx pagefeather` ([why](onboarding.md#the-npm-package-no-clone)). These examples target `pagefeather@0.7.2`. The `site add --db mysql` form last ran live on the published 0.7.1 ([#3469](https://github.com/skyphusion-labs/pagefeather/issues/3469), 2026-12-20). It is not measured on 0.7.2 or later (2026-12-25). The `worker` command first shipped in 0.5.0 ([#2230](https://github.com/skyphusion-labs/pagefeather/issues/2230); `npx -y pagefeather@0.5.0 worker --help` exits 0, run 2026-12-14). A release before 0.5.0 does not have it. Only for such a version, run it from a clone as `node bin/pagefeather.mjs worker add ...`. A clone has no pinned bundle, so first build one: `BUNDLE_ENGINE=a deploy/release/build-bundle.sh <folder>` (2 min 48 s on the laptop, measured 2026-12-11). Then set `A_BUNDLE_DIR=<folder>/modules` on the `worker add` line. Without it, the command refuses and makes nothing ([A_BUNDLE_DIR](onboarding.md#step-3-add-a-type-a-site)).
 - The command checks the plan and fetches the bundle. With `--create planetscale` it creates the database and Hyperdrive config. It then creates the Worker, installs WordPress and checks the site. The text summary shows the site address and check result. Save the `database.name` value if you created a database. To get JSON instead, include `--json` when you run the command.
 - With `--attach <id>`, no database is made and the placement is required.
 - **It never prints the admin password.** It writes `my-site.admin.json` (mode 600) with the user and the password. Log in, change the password, then delete that file.

@@ -24,6 +24,12 @@ with a token that has fewer:
 
 Copy your Cloudflare Account ID too.
 
+**Before you install, know what this path does not do.**
+
+- The site gets a `workers.dev` address. There is no `site hostname` command for this install ([support matrix](support-matrix.md)).
+- Mail and a rate limiting rule need your own domain (a zone), and `site add` has no option for a domain or a mail sender. On a `workers.dev` site with no sender, mail is dropped while `wp_mail()` still says it was sent ([#2623](https://github.com/skyphusion-labs/pagefeather/issues/2623); [limits](limits.md#the-top-60-plugins-sprint-pc1202)).
+- `site add` takes no plugin or theme input ([#3247](https://github.com/skyphusion-labs/pagefeather/issues/3247)).
+
 Open an empty directory. Use Bash or Zsh. Enter the token at the prompt and
 replace the example account ID with yours. Choose a site name with lowercase
 letters, numbers, and hyphens.
@@ -94,7 +100,7 @@ For a WooCommerce store, choose [MySQL on Workers Paid](start-paid.md).
 - **Limits, measured.**
   - On Workers Free: 100,000 Worker requests a day, 5 million database rows read and 100,000 rows written a day, 10 ms of CPU time for each request ([Free or Paid](#free-or-paid)).
   - WooCommerce activated with the [pack store](limits.md#woocommerce-on-workers-free-with-the-pack-store-3212), but memory resets can lose writes. It is [experimental and unsupported](limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557).
-  - The built-in database passes 82 of 229 WooCommerce tests (run #1682), against 196 to 219 for the MySQL option ([limits](limits.md#which-tier-and-the-b-dosql-limits)).
+  - The built-in database passed 171 of 229 WooCommerce tests in run rc1212 (2026-12-13), against 193 (approach A) and 192 (WfP kind a) for the MySQL option in the same run ([rows](../results.md#2232-rc2-conformance-on-azure-mysql-paid-window-w5-sprint-rc1212)).
   - A site resets under heavy WooCommerce load ([limits: #1022](limits.md#woocommerce-on-the-built-in-database-option-the-site-resets-under-heavy-load-a-tracked-limit-1022)). Memory decides how many plugins fit ([limits](limits.md#how-many-plugins-fit)).
   - More: [3. What are my limits?](#3-what-are-my-limits) and the [known limitations](limits.md).
 - **Remove it.** [Remove a site](#remove-a-site): one command. On the npm path it needs a token that can read Pages projects to delete everything.
@@ -102,9 +108,9 @@ For a WooCommerce store, choose [MySQL on Workers Paid](start-paid.md).
 We use two names on this page:
 
 - **The built-in database option.** Your site's database lives inside Cloudflare, next to the site. You need no MySQL server. This page installs this option.
-- **The MySQL option.** Your site uses a MySQL database that you run somewhere else. It is for a real WooCommerce store. It has [its own Start here](start-here-mysql.md).
+- **The MySQL option.** Your site uses a MySQL database that you run somewhere else. It is for a WooCommerce store. Pagefeather is pre-alpha: test with it, and do not run a real shop on it yet. It has [its own Start here](start-here-mysql.md).
 
-**Which one?** We recommend the MySQL option, with your own MySQL through Hyperdrive. This page, the built-in database, is for WordPress sites. WooCommerce on it is [experimental and unsupported](limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557). It passes 82 of 229 WooCommerce tests (run #1682), against 196 to 219 for the MySQL option. The open defects are on the [limits page](limits.md#which-tier-and-the-b-dosql-limits).
+**Which one?** We recommend the MySQL option, with your own MySQL through Hyperdrive. This page, the built-in database, is for WordPress sites. WooCommerce on it is [experimental and unsupported](limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557). It passed 171 of 229 WooCommerce tests in run rc1212 (2026-12-13), against 193 (approach A) and 192 (WfP kind a) for the MySQL option in the same run. The open defects are on the [limits page](limits.md#which-tier-and-the-b-dosql-limits).
 
 ## Latency
 
@@ -124,7 +130,7 @@ The p50 and p95 cover answered requests (any HTTP status). A request with no HTT
 
 The numbers come from one test box in one region at one time. The run file: [`docs/results/latency/cq61u7.md`](../results/latency/cq61u7.md).
 
-Latency is being worked on, and it is one reason Pagefeather is alpha.
+Latency is being worked on, and it is one reason Pagefeather is pre-alpha.
 <!-- latency:end -->
 
 Each site runs one PHP request at a time on the built-in database. Uncached requests can queue or fail. Read replicas are experimental, unsupported and not in 0.8.0. See [the limits of the queue and the read replicas](limits.md#uncached-requests-can-queue-or-fail-on-the-built-in-database-3668-3815).

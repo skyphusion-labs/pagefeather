@@ -6,12 +6,14 @@
 - **Many sites, on Workers for Platforms** ([onboarding guide](onboarding.md)): the account costs $30 (Workers for Platforms Paid $25 plus Workers Paid $5, read 2026-11-06). Each site also has its own database. With PlanetScale that is about $39 each (measured 2026-11-09), so the total is $30 plus $39 for each site: about $69 with one site, about $108 with two. Another host bills you itself.
 - **A database bills until it is deleted,** also when nobody visits the site. Traffic is extra and metered.
 
-**The short version.** This page puts a real WooCommerce store on your own Cloudflare account. The store keeps its data in a MySQL database that you already have, on any provider. You set up Cloudflare in your browser, check your database, then copy and paste the commands below. There is no one-click installer. **Status: pre-alpha (#1077).** Test with it. Do not run a real shop on it yet.
+**The short version.** This page puts a WooCommerce store on your own Cloudflare account. The store keeps its data in a MySQL database that you already have, on any provider. You set up Cloudflare in your browser, check your database, then copy and paste the commands below. There is no one-click installer. **Status: pre-alpha (#1077).** Test with it. Do not run a real shop on it yet.
+
+**Not tested on MySQL:** a checkout that fails part way can lead to a second order and a second payment when the shopper tries again. We measured this on the built-in database with a failure that we injected. We did not test it on MySQL ([#4542](https://github.com/skyphusion-labs/pagefeather/issues/4542)).
 
 We use two names, as on [Start here](start-here.md):
 
 - **The built-in database option.** The database lives inside Cloudflare. [Start here](start-here.md) installs it.
-- **The MySQL option.** Your site uses a MySQL database on a server outside Cloudflare. It is for a real WooCommerce store. This page installs it.
+- **The MySQL option.** Your site uses a MySQL database on a server outside Cloudflare. It is for a WooCommerce store. This page installs it.
 
 **We recommend Azure Database for MySQL.** It has triggers, so the object cache versions stay on. **PlanetScale is a supported option, and it is slower.** One Cloudflare bill, but about twice the queries a page ([#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083)). The cause is measured: it has no triggers, so `OBJECT_CACHE_VERSIONS` is off ([table #2097](https://github.com/skyphusion-labs/pagefeather/issues/2097)). Measured on 2026-12-12 ([#2300 pair](https://github.com/skyphusion-labs/pagefeather/issues/2300#issuecomment-7650106841), raw data #2323): the same WordPress arm made a mean of 31 statements a request on Azure (median 22) and 62 on PlanetScale (median 49). Time per statement was about the same. Its setup is integrated (Cloudflare bills it, and the onboarding step makes it), and it has a primary and 2 replicas with automatic failover. Your own MySQL, reached through Hyperdrive, is the other path on this page. Put the database in the same region as the Worker's placement. Details and sources: [limits](limits.md#which-tier-and-the-b-dosql-limits).
 
@@ -33,7 +35,7 @@ The p50 and p95 cover answered requests (any HTTP status). A request with no HTT
 
 The numbers come from one test box in one region at one time. The run file: [`docs/results/latency/cq61u7.md`](../results/latency/cq61u7.md).
 
-Latency is being worked on, and it is one reason Pagefeather is alpha.
+Latency is being worked on, and it is one reason Pagefeather is pre-alpha.
 <!-- latency:end -->
 
 ## 1. How do I install it?
@@ -244,7 +246,7 @@ Each line has its measured figure and a link to the evidence.
 - **Not on Workers Free** (measured, ([#2195](https://github.com/skyphusion-labs/pagefeather/issues/2195))). Cloudflare refuses the Worker upload with `CPU limits are not supported for the Free plan` (code 100328). The deploy has made its Terraform resources and the build by then, so run `deploy/destroy.sh`. Without that setting, PHP stops at Free's 10 ms CPU limit ([plan limits](cost.md#plan-limits)). On Free, use the built-in database ([Start here](start-here.md)).
 - **Checkout is slow:** the order step took 4.8 to 6.8 s in our tests ([checkout](limits.md#woocommerce-checkout-is-slow-on-the-mysql-option-1218-1210)).
 - **WooCommerce admin and bulk product edits are slow:** a product save takes about 2 to 3 s, and a batch of 5 new products took 6.5 s ([admin](limits.md#woocommerce-admin-screens-and-bulk-product-edits-are-slow-on-the-mysql-option-1078)).
-- **A page that is not in the cache yet can be slow:** 9 to 12 s under load in our tests ([the cache MISS](limits.md#on-the-mysql-option-a-guest-product-page-that-was-not-cached-yet-was-slow-1277-open-until-measured-end-to-end)). A cached page runs no PHP.
+- **A page that is not in the cache yet can be slow:** 9 to 12 s under load in our tests ([the cache MISS](limits.md#on-the-mysql-option-a-guest-product-page-that-was-not-cached-yet-was-slow-1277-closed-2026-11-23)). A cached page runs no PHP.
 - **A new site's first deploy can wait up to 10 minutes** for its background jobs (WP-Cron and WooCommerce's scheduled actions) to start, and they may not start in that time. The site itself works. The last measured run did not wait: the jobs ran 2 s after the upload (whole deploy 668 s, [row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7619680130)). The earlier wait was tracked in [#1381](https://github.com/skyphusion-labs/pagefeather/issues/1381), now closed.
 - **A database query stops after 30 s** ([the query limit](limits.md#a-database-query-is-cut-off-after-30-s-on-the-mysql-option-1359)).
 - **You cannot install plugins from wp-admin,** and **email is off until you set it up**, as on the built-in database option ([Start here, limits](start-here.md#3-what-are-my-limits)).
