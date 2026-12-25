@@ -9,9 +9,9 @@ export const SCHEMA_DIGEST = '62b99ad30bc97c76d9f10ba4d53c28437aa663be9218e090b0
 // Each table, index and trigger, with one space for each run of white space. The
 // filter looks at the table, so a trigger with any name on our tables is seen.
 const spaces = ['char(9)', 'char(10)', 'char(13)'].reduce((text, code) => `replace(${text}, ${code}, ' ')`, 'sql');
-const OBJECTS = `SELECT type, name, tbl_name, trim(replace(replace(replace(${spaces}, ' ', char(1, 2)), char(2, 1), ''), char(1, 2), ' ')) AS sql
-  FROM sqlite_master WHERE sql IS NOT NULL AND tbl_name NOT LIKE 'sqlite!_%' ESCAPE '!'
+const OURS = `FROM sqlite_master WHERE sql IS NOT NULL AND tbl_name NOT LIKE 'sqlite!_%' ESCAPE '!'
     AND tbl_name NOT LIKE '!_%' ESCAPE '!' AND tbl_name NOT LIKE 'libsql!_%' ESCAPE '!'`;
+const OBJECTS = `SELECT type, name, tbl_name, trim(replace(replace(replace(${spaces}, ' ', char(1, 2)), char(2, 1), ''), char(1, 2), ' ')) AS sql ${OURS}`;
 
 // Split schema.sql with the layout rules that its header gives. PRAGMA lines are
 // for the command line only: they have no effect in a transaction.
@@ -148,6 +148,11 @@ export async function migrateStore(driver, schemaText, { backup } = {}) {
   await driver.atomic([...before, ...statements, ...after,
     { sql: 'DELETE FROM schema_version WHERE version = ?', params: [from] }, sameObjects(statements)]);
   return { from, to: SCHEMA_VERSION };
+}
+
+// The same objects with their exact text, for a copy.
+export async function storeObjects(driver) {
+  return (await driver.read({ sql: `SELECT type, name, tbl_name, sql ${OURS} ORDER BY rowid`, params: [] })).rows;
 }
 
 // One digest for the tables, indexes and triggers. Equal digests mean that two

@@ -409,7 +409,8 @@ test('only the store contract and the schema module write to a store', () => {
     'db.prepare("insert into grants values (1)")', 'driver.atomic([statement])']) assert.match(text, writesRows, 'control');
   // state-snapshot.mjs fills an empty store with a copy. Its writes need a store
   // that is empty, or the paused writer row that the first of them made.
-  assert.deepEqual(having(writesRows), ['schema.mjs', 'state-snapshot.mjs', 'store-driver.mjs', 'store.mjs']);
+  // install/store-copy.mjs fills the new private file of a copy.
+  assert.deepEqual(having(writesRows), ['install/store-copy.mjs', 'schema.mjs', 'state-snapshot.mjs', 'store-driver.mjs', 'store.mjs']);
   const { text } = product.find(({ name }) => name === 'store-driver.mjs');
   assert.doesNotMatch(withoutGate(text), writesRows);
   assert.match(withoutGate(text + '\ndriver.atomic(statements);'), writesRows, 'control: a second write in that file');
