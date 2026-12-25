@@ -588,7 +588,7 @@ async function run(A, env, opts = {}) {
 for (const [what, opts, env, re] of [
   ['empty pack zips and no index', { packs: false }, {}, /empty pack zips/],
   ['a pack whose size is wrong', { mutate: (i) => { i.files[1].size += 1; } }, {}, /size/],
-  ['SITE_REMOTE=0 with packs', {}, { SITE_REMOTE: '0' }, /cannot be turned off/],
+  ['SITE_REMOTE=0 with packs', {}, { SITE_REMOTE: '0' }, /cannot be turned off when a site is added or updated/],
   ['packs of another build', { builtFor: 'NEWER' }, {}, /are of build BID/],
   ['an OPcache pack of another build with the same id', { unbuilt: 'oc-1.zip' }, {}, /a pack hash is not/],
   ['a site pack of another build with the same id', { unbuilt: 'st-1.zip' }, {}, /a pack hash is not/],

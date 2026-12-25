@@ -48,7 +48,7 @@ gh api graphql -f query='{repository(owner:"skyphusion-labs",name:"pagefeather")
 
 ## 3. The signed tag
 
-Tag the merge commit, with a signed annotated tag. Never tag a branch head.
+Tag the merge commit, with a signed annotated tag. Never tag a branch head. Sign it with the signing key that is registered on the GitHub account of the person or seat who makes the tag.
 
 ```sh
 git fetch origin
@@ -59,6 +59,16 @@ git push origin vX.Y.Z
 ```
 
 `git push` of a `v*` tag works only for an admin. Do not move or delete a tag after you push it. A wrong tag means a new PATCH version.
+
+**Check what GitHub says about the signature.** Do this right after the push, before you create the Release (step 4) and before you announce anything. `git tag -v` only shows that your own machine accepts the signature.
+
+```sh
+gh api repos/skyphusion-labs/pagefeather/git/tags/$(git rev-parse vX.Y.Z) --jq '.verification | {verified, reason}'
+```
+
+It must read `"verified": true` and `"reason": "valid"`. If it reads anything else, do not create the Release and do not announce. Do not move or delete the tag. Stop and report it.
+
+Why: v0.7.0 and v0.7.1 read `valid`. v0.7.2 was signed with a key that GitHub does not know, and it reads `unknown_key` (#3838, measured 2026-12-24).
 
 ## 4. The GitHub Release
 
@@ -98,6 +108,8 @@ The job runs on the tag ref. It takes about 60 minutes in the worst case; its li
 
 Read the run in the Actions tab. Every step must be green. Then read the Release page: it must hold `manifest.json`, `SHA256SUMS`, `a.SHA256SUMS`, `a.manifest.json`, `wasix.operator.tar.gz`, and the modules. (`gh release view vX.Y.Z --json assets -q '.assets | length'` read 205 for v0.4.2 on 2026-12-09.)
 
+The release is not finished until the pull request "set the one-click download settings to vX.Y.Z" has merged (`oneclick-pins.yml`, #4553). If it did not appear, run `gh workflow run oneclick-pins.yml --ref main -f tag=vX.Y.Z`.
+
 ## 6. `npm-publish.yml` (job `publish`)
 
 The job runs in the GitHub environment `npm`, on a `v*` tag ref only. A run on a branch ends red in the job `not-a-tag`; it never reads green by skipping. The job:
@@ -107,7 +119,7 @@ The job runs in the GitHub environment `npm`, on a `v*` tag ref only. A run on a
 3. Downloads the Release's assets. It keeps `wasix.operator.tar.gz` apart, then splits the rest by the `a.` prefix into two folders.
 4. **Verifies the attestations** of `a.SHA256SUMS`, `SHA256SUMS` and `wasix.operator.tar.gz` (`gh attestation verify`: this repository, `release-bundle.yml`, the tag ref, the tag commit). It checks every asset of each set against its sums file. Then it **writes the pin**: the sha256 of each sums file and of the WASIX operator (`sha256`, `sha256Wp`, `sha256Wasmer`) and the tag, into `deploy/provision/bundle-pin.json`. The publish job tests the same tarball from an empty directory and npm cache on Node 22 and 24 before it publishes.
 5. **Pack check.** It packs once. It checks the file list against `tests/package/golden-files.txt`, scans the unpacked tarball for secrets, and checks the pin inside it.
-6. **Publishes that exact tarball:** `npm publish <tgz> --provenance --access public --ignore-scripts`.
+6. **Publishes that exact tarball.** The step before it prints one `publish-record:` line with the file name, version, commit, SHA-256 and sha512 integrity of the archive (#4599); the release record takes the digests from that line. The publish command is `npm publish <tgz> --provenance --access public --ignore-scripts`.
 7. **Reads it back.** It polls `npm view` every 20 s, up to 45 times (15 minutes). The version must exist, `dist.integrity` must equal the packed tarball, and `dist.attestations` must be present. A different integrity is red at once.
 
 ## 7. The trusted publisher (OIDC)

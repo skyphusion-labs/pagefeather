@@ -35,7 +35,7 @@ The site manager refuses everyone until Cloudflare checks your email when you si
 
 ## Get the WordPress files
 
-The site manager downloads WordPress from a Pagefeather release. The button does not choose the release for you, so set it one time.
+The site manager downloads WordPress from a Pagefeather release. `wrangler.toml` names that release with three settings. After each release, the project fills them in this repository. If they are set in your copy, go to step 6. If they are empty, or you want another release, set them as follows.
 
 1. Open the [latest release](https://github.com/skyphusion-labs/pagefeather/releases/latest). Note its version, for example `vX.Y.Z`.
 2. In the release's files, open `SHA256SUMS`. Copy the long value on the line that ends in `manifest.json`.
@@ -55,7 +55,7 @@ The site manager downloads WordPress from a Pagefeather release. The button does
 
 For a store, choose the **Hyperdrive store**, whatever the number of shoppers. The site manager selects it for you. It keeps the store's data in your own MySQL 8 database, through Cloudflare Hyperdrive.
 
-You can still choose the **Standard store**, which uses the built-in database in Cloudflare. We do not recommend it for a store. If a checkout fails and the shopper tries again, the store can get a second order and a second payment. It can also lose a write when many people edit the store at the same time. Read the [limits](../../docs/guide/limits.md).
+You can still choose the **Standard store**, which uses the built-in database in Cloudflare. WooCommerce on it is [experimental and unsupported](../../docs/guide/limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557). If a checkout fails and the shopper tries again, the store can get a second order and a second payment. It can also lose a write when many people edit the store at the same time.
 
 1. Make a MySQL 8 database. PlanetScale is a supported option (one Cloudflare bill, but slower: about twice the queries a page, pagefeather#2083); use **one database for each store**. Make it in AWS `us-east-1` (the database region is `aws:us-east-1`, `PLACEMENT=aws:us-east-1`), and connect through the direct host `us-east.connect.psdb.cloud`, port 3306. There is no `sql_mode` to set and nothing to turn off: the site manager reads the provider you chose in **Databases** and sets the store's per-statement `sql_mode` (`ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION`) itself, and leaves the options-versions table off, because Vitess cannot make its triggers. You cannot type a `sql_mode`. The provider must match the server name: a PlanetScale database connects through a host that ends in `.connect.psdb.cloud`, and the manager refuses any other pairing. Another choice is Azure Database for MySQL (Flexible Server), with a separate database for each store (one server can hold many databases). On Azure, set the server parameter `sql_mode` to `ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION`, and keep SSL on.
 2. In Cloudflare, make a Hyperdrive configuration for the database, with caching off. Cloudflare keeps the database password. The site manager never asks for it and never sees it.

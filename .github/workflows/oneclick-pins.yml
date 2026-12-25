@@ -1,0 +1,107 @@
+# #4553: the Deploy button builds main, so the three download settings of the one-click site manager
+# live in deploy/oneclick/wrangler.toml there. After a release publishes its assets, release-bundle.yml
+# dispatches this workflow with the tag. It opens ONE pull request that sets the three lines from that
+# release. It never approves, queues or merges, and never pushes to main.
+#
+# The first job holds no secret. The second holds only the app key, in the environment conformance-pr,
+# which admits only the branch main. A pull request of the app starts the required checks; one opened
+# with the job token would not. Safe to run again.
+#
+# The environment conformance-pr is shared with conformance-collect.yml (#4553, Ernst). It keeps
+# "main only" and this one secret, GH_APP_PRIVATE_KEY, and a change to it is a change to both
+# workflows. Tests: deploy/release/tests/oneclick_pins_test.py.
+name: oneclick-pins
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The published release, vX.Y.Z
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: oneclick-pins
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      work: ${{ steps.plan.outputs.work }}
+      manifest: ${{ steps.plan.outputs.manifest }}
+      a_manifest: ${{ steps.plan.outputs.a_manifest }}
+    steps:
+      - name: Check out the ref of the run
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Download the manifests and sums of the release, and verify who built them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::the tag is not vX.Y.Z"
+            exit 1
+          fi
+          state=$(gh release view "$TAG" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"')
+          case "$state" in
+            "false false") ;;
+            "false true") echo "::notice::$TAG is a prerelease; nothing to do"; exit 0 ;;
+            *) echo "::error::$TAG is not a published release"; exit 1 ;;
+          esac
+          d="$RUNNER_TEMP/pins"
+          mkdir -p "$d"
+          for f in manifest.json a.manifest.json SHA256SUMS a.SHA256SUMS; do
+            gh release download "$TAG" --dir "$d" --pattern "$f"
+            [ -s "$d/$f" ] || { echo "::error::release $TAG has no $f"; exit 1; }
+          done
+          git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" > "$d/refs.txt"
+          for f in SHA256SUMS a.SHA256SUMS; do
+            gh attestation verify "$d/$f" --repo "$GH_REPO" \
+              --signer-workflow "$GH_REPO/.github/workflows/release-bundle.yml" --source-ref "refs/tags/$TAG"
+          done
+      - name: Check the files and compare with the pinned release
+        id: plan
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "$RUNNER_TEMP/pins" ]; then
+            echo "work=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node deploy/release/oneclick-pins.mjs plan "$RUNNER_TEMP/pins" "$TAG" deploy/oneclick/wrangler.toml >> "$GITHUB_OUTPUT"
+
+  pull-request:
+    needs: check
+    if: ${{ needs.check.outputs.work == 'yes' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: conformance-pr
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the ref of the run
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Open the pull request
+        env:
+          GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          TAG: ${{ inputs.tag }}
+          PIN_MANIFEST: ${{ needs.check.outputs.manifest }}
+          PIN_A_MANIFEST: ${{ needs.check.outputs.a_manifest }}
+        run: python3 -I deploy/release/oneclick_pins_pr.py

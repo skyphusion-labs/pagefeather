@@ -64,6 +64,17 @@ service does not start without them, or on another store. The command
 `pagefeather manage install --provider local` sets up a store and prints a
 start command with both values.
 
+That command has the permissions for a service with no status config only. It
+has no `--allow-run` and no `--allow-sys`, and it can write the database folder
+only. Add these:
+
+- For status, set `PF_MANAGEMENT_STATUS_CONFIG` and add `--allow-run=<node>`.
+  `<node>` is the `node` of that file.
+- For the preflight, also add `--allow-sys=uid`.
+- For the site add, also set `PF_MANAGEMENT_SITE_ADD=site-add` and
+  `PF_MANAGEMENT_WRITES=test-change`. Use `--allow-sys=uid,gid,userInfo`, and
+  add each `writeRoot` to the list of `--allow-write`.
+
 The routes that submit and cancel a harmless test change, the passkey routes and
 the two pages are off by default. One switch turns them all on. See
 [the switch](edge.md#the-switch). To turn it on for this local
@@ -149,6 +160,31 @@ a token name or a state folder. Add each `tokenEnv` to `--allow-env`, and
 `workDir` and each `stateDir` to `--allow-read`, and add `--allow-sys=uid`. See
 [client routes](../docs/engineering/management-api.md#client-routes).
 
+### A site that the API added
+
+The service reads `sites` one time, at its start. The add does not change the
+status config. Until you add the site there, the status reply is 404
+`not_found` for a caller with a grant on the site, and 403 without one. To get
+the status:
+
+1. Add an entry to `sites`. Use the tenant id as `tenant`, the site name as
+   `id` and as `name`, and `cloudflare` as `edge`. Use the `stateDir`,
+   `accountId` and `tokenEnv` of the preflight profile of the tenant.
+2. Give the caller a grant on the site:
+   `pagefeather manage grant add --provider local --tenant <id> --principal <id>
+   --site <name> --action sites.read`.
+3. Start the service again.
+
+### After a CLI upgrade
+
+The published 0.7.2 has no `manage` command.
+
+The status config holds the exact package `version`. After an upgrade of the
+CLI, set the new version there, then start the service again. With the old
+version, the service does not start. An add that waits for approval stays, and
+you can approve it after the upgrade, before it expires. The service binds each approval to the
+CLI version, so an approval from before the upgrade starts no run.
+
 A valid CLI result returns HTTP 200 even for CLI refusal or failure.
 The response contains the CLI schema, command, code, ok and error kind.
 It exposes only the recognized site state from the CLI output.
@@ -230,6 +266,33 @@ A service with the add on takes a lock on `<database>.service-lock`. A second
 service on the same database does not start. At each start, an add that was
 left in the state `running` becomes `unknown`. Nothing starts again.
 
+### Work that stays with the CLI
+
+In 0.8.0 the API cannot update, back up, restore or remove a site. Run these
+with the CLI on the service machine, as the user of the service, with the
+account token. Give `--state <stateDir>` of the tenant: the add wrote the record
+of the site there.
+
+Before the first run of `pagefeather site remove --delete-data`, give that token
+Pages Read too. Without it, the command deletes the Worker, keeps the R2 bucket
+(and a KV namespace, when the site has one) and exits 3. A second run cannot
+finish the removal: it finds no Worker and exits 2 (#4602). Then empty the
+bucket and delete it by hand.
+
+The CLI does not change the list of sites of the service. After a
+`pagefeather site remove` of the site of a `completed` add, the list still shows
+the name as `active`, and the API cannot add a site with that name again. No
+operator command takes that name off the list. For an add that is settled as
+`left_as_named`, the list shows `pending`: when the site and each resource of
+the name are gone, `add settle --state failed --evidence nothing_left` makes the
+name free. In each case, remove the entry of the site from `sites` in the status
+config, then start the service again.
+
+Keep the site token. After `add hand-over` the service has no copy of it, and a
+backup of this SQLite site needs it. The `--out` file of `hand-over` is JSON, and
+the token is its `siteToken` value. For `pagefeather site backup` with
+`--token-file`, give a file of mode 600 that holds the token only.
+
 ### An add with a lost result
 
 The store can lose the reply of the claim that starts an add, or fail the write
@@ -273,7 +336,7 @@ each run and then ends. It sends no signal to a run. A run ignores `SIGINT`,
   returns holds the stop.
 - A tenant cannot start a second add while one is `running` or `unknown`.
 - A service manager that sends a signal to each process of the unit ends the
-  run too. With systemd, use `KillMode=mixed` and a stop time of more than 40
+  run too. With systemd, use `KillMode=mixed` and a stop time of at least 51
   minutes.
 - After `SIGKILL` of the service, a run can go on until its own time limit. The
   add is `unknown` after the next start, also when the run succeeds.
@@ -339,15 +402,15 @@ Each command starts with `pagefeather manage add` and takes
 
 | Command | What it does |
 | --- | --- |
-| `inspect` | Show the state, if a run can still be alive, the names and sizes of the files, and what the account holds for this add. It changes nothing and prints no secret. |
-| `finish --yes` | Run the CLI again with `--resume` and the same files. The add must be `unknown` or `partial`. It removes the retry lock of a process that is gone. It does not settle the add. |
+| `inspect` | Show the state, if a run can still be alive, the names and sizes of the files, what the account holds for this add, and why the saved run did not complete. It changes nothing and prints no secret. |
+| `finish --yes` | Run the CLI again with `--resume` and the same files. The add must be `unknown` or `partial`. It removes the retry lock of a process that is gone. It does not settle the add. When the run does not complete, it says why. |
 | `settle --state <state> --evidence <word>` | Record how the add ended. See the words below. |
-| `remove --yes` | Delete only the resources that hold the nonce of the add, or its tag, with their data. Then read each one back as gone. It deletes a Worker only with `--delete-site` too, and a KV namespace or a bucket also only with it when the install can have run (see Limits). |
+| `remove --yes` | Delete only the resources that hold the nonce of the add, or its tag, with their data. Then read each one back as gone. It deletes a Worker only with `--delete-site` too, and a KV namespace or a bucket also only with it when the install can have run. Without `--delete-site`, it deletes nothing while the site name can have a deployment (see Limits). When something of the name that is not shown to be of the add stays, it prints the `left_as_named` step, not `nothing_left`. |
 | `hand-over [--out <file>]` | Give the site token and the administrator login, write an audit row with no value, and remove the private folder of the add. `--out` names a new file, with mode 600, outside the write root. Without it, the secrets go to a terminal, never to a pipe. |
 
 | Evidence | States | The command checks |
 | --- | --- | --- |
-| `nothing_left` | `refused`, `failed` | Two readings of the account, 120 seconds apart. Each read answers, and nothing has the name or the nonce. The site name is free again. |
+| `nothing_left` | `refused`, `failed` | Two readings of the account, 120 seconds apart. Each read answers, and nothing has the name or the nonce. Both times, the settings of the site name answer 404 with code 10007 or 10222. The site name is free again. |
 | `site_answers` | `completed` | The Worker has the Pagefeather mark and is shown to be of this add (see Limits). Then the site takes the saved administrator login: `wp-login.php` at its `workers.dev` address answers with a redirect and a login cookie. The home page is not read. |
 | `left_as_named` | `refused`, `failed`, `partial` | One complete reading. What it lists stays, and the site name stays held. |
 
@@ -361,23 +424,36 @@ If a run was killed:
 3. Run `add finish --yes`. Then run
    `add settle --state completed --evidence site_answers`. It logs in to the
    site as `admin` with the saved password.
+   `finish` does not complete when a static file of the site (style sheet,
+   script, image) is wrong or was not checked. Before you settle such an add as
+   `completed`, open the site and see that it shows with its styles. `finish`
+   compares with the release of the installed `pagefeather`, so a site that
+   another release made can fail on a file although it is good. To repair, run
+   `pagefeather site update <name>` with the installed `pagefeather` and the
+   account token (for MySQL add `--placement` as in the add, `none` included).
+   This updates the site to that release. Then run `add finish --yes` again.
 4. If `finish` says that the install is shown as finished, run
    `add settle --state completed --evidence site_answers` first. It checks that
    the site takes the saved login, and it changes nothing when it refuses.
-   Only when `add inspect` lists no
-   Worker with the site name, run `add remove --yes`, then
-   `add settle --state failed --evidence nothing_left`. When `inspect` lists a
-   bucket or a KV namespace of this add, `remove` also needs `--delete-site`: add
-   it only when you do not need the data. To keep the data, run
-   `add settle --state failed --evidence left_as_named`. When the records of the
-   add are gone, `inspect` shows the Worker as
+   Only when `add inspect` lists no Worker and no reservation with the site
+   name, run `add remove --yes`, then use the step that `remove` prints. To keep
+   the data, run `add settle --state failed --evidence left_as_named`. When the
+   records of the add are gone, `inspect` shows the Worker as
    `worker <site> (not shown to be of this add)`. That Worker still counts.
-5. If `finish` does not complete, run it once more first: a run that was killed
+   For a listed reservation, run `add remove --yes` without `--delete-site`
+   first: it reads if a deployment is there. When `inspect` lists a bucket or a
+   KV namespace of this add, `add remove --yes` says if a deployment is there
+   and stops. Use `add remove --delete-site --yes` only when both are true: the
+   command reports no deployment, and you do not need the data. Then use the
+   step that `remove` prints.
+5. When `why:` names the static files, do not remove the site: use the step that
+   `Next:` names (see step 3). In each other case, when `finish` does not
+   complete, run it once more first: a run that was killed
    can have ended the install. If `finish` is refused for another reason, or
-   does not complete again, run `add remove --yes`. Then run
-   `add settle --state failed --evidence nothing_left`. When `remove` refuses, it
-   lists what is left, which can be data with no Worker. If there is a Worker,
-   open the site. Then use one of these:
+   does not complete again, run `add remove --yes`. Then use the step that
+   `remove` prints. When `remove` refuses, it
+   lists what is left, which can be data with no Worker, and says if a deployment
+   is there. If there is a Worker, open the site. Then use one of these:
    - It is the finished site: run
      `add settle --state completed --evidence site_answers`.
    - `settle` says that the site did not accept the login: the install is not
@@ -387,21 +463,23 @@ If a run was killed:
    - `settle` says that the site did not confirm the login, for example because
      it does not answer. Do not delete it. Run `add finish --yes` when all of
      these are true: the add is `unknown` or `partial`, the retry file and its
-     upload record are there, and the install is not shown as finished. It can
+     upload record are there, the install is not shown as finished, and `why:`
+     does not say that WordPress is already installed. It can
      install WordPress and turn on the route. Then run `settle` again. In each
      other case, try again later. To keep the add for later, run
      `add settle --state partial --evidence left_as_named`.
    - You are sure that the site and its data are not needed: run
-     `add remove --delete-site --yes`, then
-     `add settle --state failed --evidence nothing_left`.
-6. Run `add hand-over`.
+     `add remove --delete-site --yes`, then use the step that `remove` prints.
+6. Run `add hand-over`, but only for an add that the command accepts: a
+   `completed` add, or one that is settled as `nothing_left`. Do not run it
+   after `left_as_named`: it is refused.
 
 Limits:
 
 - `finish`, `settle`, `remove` and `hand-over` change nothing until something
   shows that no run of the add is alive: its saved reply, a lock of a process
   that is gone, or the end of the time limit. When none of these is there, wait
-  up to 41 minutes from the start of the run.
+  up to 51 minutes from the start of the run.
 - The CLI removes its retry records when an add succeeds. Then `site_answers`
   needs the saved reply of the add, which must say completed and be no older than
   the start of the run, and one attempt tag on the Worker.
@@ -412,7 +490,10 @@ Limits:
   the accepted login.
 - `site_answers` needs the saved administrator password to still work. After a
   change of that password, set it again first. The file with the login is
-  `<write root>/<operation id>/admin.json`.
+  `<write root>/<operation id>/admin.json`. The `password` value in this file
+  must be 12 to 128 characters, and each one a letter `A-Z` or `a-z`, a digit,
+  `_` or `-`. With another character, `settle` says that the file "is missing,
+  or it is not the administrator login of this site".
 - A login that needs more than the password, or that is not at `wp-login.php`,
   makes `site_answers` refuse.
 - An install that stopped before the administrator user was made is refused,
@@ -447,6 +528,22 @@ Limits:
   for the flag for a KV namespace and a bucket too when the install can have run:
   the upload record is there, the retry file is gone and a `.claim` file is
   there, or a saved reply says completed.
+- The Worker list can omit a deployed Worker. So without `--delete-site`,
+  `remove` first reads the settings of the site name, and deletes nothing when
+  the answer is 200. A reservation of the name goes only on 404 with code 10222,
+  and with `--yes` the account and that answer are read again after 120 seconds.
+  With no reservation, 404 with code 10222 or 10007 goes on. With another answer,
+  nothing is deleted: run the command again later, or keep what is there with
+  `left_as_named`. When it keeps a Worker, a KV namespace or a bucket, the
+  refusal says what that answer was.
+- `remove` holds the site lock of the CLI while it deletes. It refuses when a run
+  of the add can have started since its first look, and without `--delete-site`
+  also when the retry records or the saved reply changed since then. A run that
+  starts after that last check, with no site lock, is not seen.
+- The `why:` line of `finish` and `inspect` is a fixed text of this command,
+  chosen by the saved reply. No text of the reply is printed, stored or sent over
+  HTTP. When no text is known, the line gives the path of the reply. That file can
+  hold a reply of the provider: do not share it unread.
 - `inspect` and `finish` take an install as finished when a `.claim` or
   `.upload` file is there with no retry file, or when a saved reply says
   completed. `finish` then refuses. If the site does not answer, or does not
@@ -459,7 +556,15 @@ Limits:
   stops `nothing_left`.
 - `hand-over` is for a `completed` add, or for an add that is settled as
   `nothing_left`. The folder of an add that ended as `left_as_named` stays.
-- These commands were tested with a simulated provider, not with a live account.
+- `inspect`, `finish`, `settle`, `hand-over` and `remove` ran on a live account
+  on 2026-12-25 UTC, on macOS, with a package built from main at `06cab9fa`.
+  `remove` ran on an empty reservation, and on a deployed Worker with
+  `--delete-site`. See the
+  [record](../docs/results/runs/4595-management-api-remove.md). That run failed
+  at a later check, a `site remove --delete-data` of the CLI. An
+  [earlier record](../docs/results/runs/4324-management-api-site-add.md) holds a
+  run of `inspect`, `finish`, `settle` and `hand-over` with an older version. The
+  tests of all five use a simulated provider.
 
 ### A client run of an add
 

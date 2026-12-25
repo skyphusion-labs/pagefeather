@@ -7,6 +7,7 @@
 // environment, a mode 600 file or a profile; --state names the state dir; a site lock refuses with exit 2 kind "locked".
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { runBackend } from '../azion/cli.mjs';
 import { scrubError, scrubText } from './scrub.mjs';
 import {
   DEFAULT_STATE, SiteError, checkSiteName, fail, kindOfExit, listRecords, readRecord, removeRecord, stateDirOf, withLock, writeRecord,
@@ -280,10 +281,13 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
       code = exitOf(code);
       if (shell.preflight || !site) return code;
       if (verb === 'add' && (code === 0 || code === 3)) {
-        const db = shell.db ?? DEFAULT_DB;
+        // pagefeather#4536: azion takes its database at edge setup, so the run directory says the engine, not --db. When it
+        // cannot say, the record holds no engine: a guess would turn the engine checks on the wrong way.
+        const db = edge === 'azion' ? runBackend(runDir) : shell.db ?? DEFAULT_DB;
+        if (!db) cio.err(`site add ${site}: the database of this run could not be read from ${join(runDir, 'site.json')}, so the site record holds no database engine.`);
         writeRecord(dir, {
           schema: 1, site, edge,
-          db: db === 'sqlite' ? { engine: 'sqlite' } : { engine: 'mysql', mode: shell.attach !== undefined ? 'attach' : 'create', ref: dbRef(edge, shell) },
+          ...(!db ? {} : { db: db === 'sqlite' || edge === 'azion' ? { engine: db } : { engine: 'mysql', mode: shell.attach !== undefined ? 'attach' : 'create', ref: dbRef(edge, shell) } }),
           ...(runDir ? { runDir } : {}),
           credentials: refsOf(edge, shell, p.rest, cenv),
         });

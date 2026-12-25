@@ -5,7 +5,10 @@
 // module keeps in memory is gone, as after an isolate reset; what SQLite stored stays.
 import { httpOp } from '../index/http-op.mjs';
 import { toPhpObject } from '../index/object-transport.mjs';
-import { ROLLED_BACK_MESSAGE, WRITE_LOSS_MESSAGE } from '../write-loss.mjs';
+import { ROLLED_BACK_MESSAGE, WRITE_LOSS_MESSAGE, frameProvesRollback, statementFailureResponse, wantsJson, writeOutcomeUnknown, writeRefusal, refusedReadResponse } from '../write-loss.mjs';
+import { pluginSmtp } from '../plugin-smtp.mjs';
+import { progressWhileInFlight } from '../php-lock.mjs';
+import { readFailed } from '../index/pure.mjs';
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -237,6 +240,284 @@ for (const method of ['GET', 'POST']) {
 		}
 	});
 }
+
+// #4549: the commit point belongs to the SEND. One write, then the shipped httpOp, then the frame is read.
+async function afterOneWrite(t, op, extra = {}) {
+	const { db, raw } = site();
+	t.after(() => raw.close());
+	const { u } = isolate();
+	u.arm(db, 'r4549');
+	run(u, db, "INSERT INTO t (v) VALUES ('before')");
+	const sent = [];
+	t.mock.method(globalThis, 'fetch', async (input, init) => {
+		const hop = new URL(input);
+		if (hop.hostname === 'cloudflare-dns.com') return Response.json({ Status: 0, Answer: [{ type: 1, data: '10.0.0.1' }] });
+		sent.push({ path: hop.pathname, method: init.method, points: u.counts().points });
+		if (hop.pathname === '/moved302') return new Response(null, { status: 302, headers: { location: '/end' } });
+		if (hop.pathname === '/moved307') return new Response(null, { status: 307, headers: { location: '/end' } });
+		return new Response('ok');
+	});
+	const ctx = {
+		bootOrigin: 'https://shop.example', env: { HTTP_ALLOW_HOSTS: 'pay.example,private.example' },
+		dbState: { undoLog: u, sqlDb: db }, oc: { ocCtx: { inObject: true } }, ovHeld: 0, stats: { httpCalls: 0, httpMs: 0 }, ...extra,
+	};
+	const result = await httpOp(op, ctx);
+	return { result, sent, points: u.counts().points, u, db, ctx };
+}
+
+for (const [what, op] of [
+	['a host that is not allowed', { url: 'https://refused.example/x', method: 'POST' }],
+	['the site itself, from the object', { url: 'https://shop.example/x', method: 'POST' }],
+	['an address that does not parse', { url: 'http://', method: 'POST' }],
+	['a scheme that is not http', { url: 'ftp://pay.example/x', method: 'POST' }],
+	['a host that does not resolve to a public address', { url: 'https://private.example/x', method: 'POST', safe: true }],
+	['a refused non-blocking request', { url: 'https://refused.example/x', method: 'POST', blocking: false }],
+]) {
+	test(`#4549 no commit point when nothing is sent: ${what}`, async (t) => {
+		const r = await afterOneWrite(t, op);
+		assert.ok(r.result.error, 'refused');
+		assert.deepEqual(r.sent, []);
+		assert.equal(r.points, 0);
+		r.u.rollbackFrame(r.db, r.db.storage);
+		assert.deepEqual(ids(r.db), ['seed'], 'the whole request still rolls back');
+	});
+}
+
+for (const [what, op, hops] of [
+	['a POST', { url: 'https://pay.example/end', method: 'POST' }, ['POST /end']],
+	['a POST that a 302 turns into a GET', { url: 'https://pay.example/moved302', method: 'POST', redirection: 5 }, ['POST /moved302', 'GET /end']],
+	['a POST that a 307 sends again', { url: 'https://pay.example/moved307', method: 'POST', redirection: 5 }, ['POST /moved307', 'POST /end']],
+	['a non-blocking POST in the object', { url: 'https://pay.example/end', method: 'POST', blocking: false }, ['POST /end']],
+]) {
+	test(`#4549 one commit point, made before the send: ${what}`, async (t) => {
+		const r = await afterOneWrite(t, op);
+		assert.deepEqual(r.sent.map((s) => `${s.method} ${s.path}`), hops);
+		assert.deepEqual(r.sent.map((s) => s.points), hops.map(() => 1), 'made before the first send, and only one');
+		assert.equal(r.points, 1);
+	});
+}
+
+test('#4549 a GET that is sent makes no commit point', async (t) => {
+	const r = await afterOneWrite(t, { url: 'https://pay.example/moved302', redirection: 5 });
+	assert.equal(r.sent.length, 2);
+	assert.equal(r.points, 0);
+});
+
+test('#4549 a queued non-blocking POST outside the object makes its point before the send', async (t) => {
+	const waits = [];
+	const r = await afterOneWrite(t, { url: 'https://pay.example/end', method: 'POST', blocking: false }, { oc: { ocCtx: { waitUntil: (p) => waits.push(p) } } });
+	assert.deepEqual(r.result, { queued: true });
+	await Promise.all(waits);
+	assert.deepEqual(r.sent.map((s) => s.points), [1]);
+});
+
+test('#4549 a POST to the site on a pool object: the point is made before the hop; a refused one makes none', async (t) => {
+	const atHop = [];
+	const pool = (path) => afterOneWrite(t, { url: 'https://shop.example' + path, method: 'POST' }, {
+		env: { PHP_OVERFLOW: 'on', PHP_RUNTIME: {} }, oc: { ocCtx: null },
+		async toPhpObject() { atHop.push(this.dbState.undoLog.counts().points); return new Response('ok'); },
+	});
+	const sent = await pool('/a-page');
+	assert.equal(sent.result.status, 200);
+	assert.deepEqual(atHop, [1]);
+	assert.equal(sent.points, 1);
+	t.mock.restoreAll();
+	const refused = await pool('/_frame');
+	assert.equal(refused.result.status, 403);
+	assert.equal(refused.points, 0);
+});
+
+test('#4549 a POST to the site with no pool takes the cache route: nothing is sent, so no commit point', async (t) => {
+	const r = await afterOneWrite(t, { url: 'https://shop.example/a-page', method: 'POST' }, { oc: { ocCtx: { exports: { Pages: { fetch: () => assert.fail('a POST is never a cached answer') } } } } });
+	assert.ok(r.result.error);
+	assert.equal(r.points, 0);
+});
+
+test('#4549 a commit point that fails: nothing is sent, and the error is not an HTTP answer', async (t) => {
+	await assert.rejects(afterOneWrite(t, { url: 'https://pay.example/end', method: 'POST' }, {
+		dbState: { sqlDb: {}, undoLog: { commitPoint() { throw new Error('database or disk is full'); } } },
+	}), /disk is full/);
+	assert.equal(globalThis.fetch.mock.callCount(), 0);
+});
+
+// #4543: the SHIPPED platform branch of php-request.mjs, cut from its source and run on the real undo log. PHP runs first
+// (its statements, one of them failing), then the branch decides what is kept and what the client is told.
+const shippedBranch = (first, last, extra = []) => {
+	const src = engineSrc();
+	const at = src.indexOf(first);
+	const body = src.slice(at, src.indexOf(last, at) + last.length);
+	assert.ok(at > 0 && body.length > last.length, 'the branch is found');
+	const names = ['platform', 'd', 'oc', 'ocReqForget', 'workerState', 'readFailed', 'dbState', 'deleteFrameR2', 'frameProvesRollback', 'writeOutcomeUnknown',
+		'statementFailureResponse', 'wantsJson', 'url', 'req', 'r', 'memIdOf', 'env', 'callTag', 'ctx', 'purgeRetry', 'shapes', 'errShape', 'console', ...extra];
+	const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+	return (scope) => new AsyncFunction(...names, body)(...names.map((n) => scope[n]));
+};
+const platformBranch = shippedBranch('\t\t\t\tif (platform) {\n', 'return new Response(sf.body, { status: sf.status, headers: sf.headers });\n\t\t\t\t}');
+const refusedWriteBranch = shippedBranch('\t\t\t\tconst wrefusal = writeRefusal(d.failures);\n', 'return new Response(sr.body, { status: sr.status, headers: sr.headers });\n\t\t\t\t}', ['writeRefusal', 'refusedReadResponse']);
+
+async function phpRequest(t, php, storageFor = (db) => db.storage, branch = platformBranch) {
+	const { db, raw } = site();
+	t.after(() => raw.close());
+	const { u } = isolate();
+	u.arm(db, 'r4543');
+	const d = { failures: [], log: [] };
+	const api = {
+		u, db,
+		write(v) { run(u, db, 'INSERT INTO t (v) VALUES (?)', v); d.log.push('ok INSERT INTO t'); },
+		fail(sql, error = 'database or disk is full: SQLITE_FULL') {
+			assert.throws(() => u.statement(db, db.storage, sql, () => { throw new Error(error); }, []));
+			d.failures.push({ sql, error, src: 'storage' });
+		},
+		async post() {
+			t.mock.method(globalThis, 'fetch', async () => new Response('ok'));
+			const r = await httpOp({ url: 'https://pay.example/charge', method: 'POST' }, {
+				bootOrigin: 'https://shop.example', env: { HTTP_ALLOW_HOSTS: 'pay.example' }, dbState: { undoLog: u, sqlDb: db },
+				oc: { ocCtx: null }, ovHeld: 0, stats: { httpCalls: 0, httpMs: 0 },
+			});
+			assert.equal(r.status, 200);
+		},
+	};
+	await php(api);
+	const lines = [];
+	const response = await branch({
+		writeRefusal, refusedReadResponse,
+		platform: true, d, oc: {}, ocReqForget: () => ({ n: 0 }), workerState: {}, readFailed,
+		dbState: { undoLog: u, sqlDb: db, sqlStorage: storageFor(db) }, deleteFrameR2: async () => true, frameProvesRollback, writeOutcomeUnknown,
+		statementFailureResponse, wantsJson, url: new URL('https://shop.example/checkout'), req: new Request('https://shop.example/checkout', { method: 'POST' }),
+		r: { httpStatusCode: 200 }, memIdOf: async () => ({}), env: {}, callTag: () => ({}), ctx: null, purgeRetry: null, shapes: [], errShape: '',
+		console: { log: (l) => lines.push(JSON.parse(l)) },
+	});
+	return {
+		kept: ids(db), status: response.status, loss: response.headers.get('x-write-loss'),
+		rolledBack: lines.find((l) => l.m === 'statement-failure' || l.m === 'sql-refused').rolledBack,
+	};
+}
+
+for (const [what, sql, error] of [
+	['disk full on an UPDATE', "UPDATE t SET v = 'x'", 'database or disk is full: SQLITE_FULL'],
+	['busy on an INSERT', "INSERT INTO t (v) VALUES ('x')", 'database is locked: SQLITE_BUSY'],
+	['an I/O error on a DELETE', 'DELETE FROM t', 'disk I/O error: SQLITE_IOERR'],
+]) {
+	test(`#4543 a platform failure on one write rolls the whole request back: ${what}`, async (t) => {
+		const r = await phpRequest(t, (p) => { p.write('order'); p.fail(sql, error); p.write('email job'); });
+		assert.deepEqual(r, { kept: ['seed'], status: 503, loss: 'none', rolledBack: true });
+	});
+}
+
+test('#4543 the same inside and after PHP transactions: a committed one is undone with the request', async (t) => {
+	const r = await phpRequest(t, (p) => {
+		p.u.txnOp(p.db, p.db.storage, { op: 'begin' }); p.write('committed'); p.u.txnOp(p.db, p.db.storage, { op: 'commit' });
+		p.u.txnOp(p.db, p.db.storage, { op: 'begin' }); p.write('open'); p.fail("UPDATE t SET v = 'x'");
+	});
+	assert.deepEqual(r, { kept: ['seed'], status: 503, loss: 'none', rolledBack: true });
+});
+
+for (const [what, php, kept] of [
+	['after a sent POST', async (p) => { p.write('order'); await p.post(); p.write('paid'); p.fail("UPDATE t SET v = 'x'"); }, ['seed', 'order', 'paid']],
+	['a POST sent before the first write', async (p) => { await p.post(); p.write('paid'); p.fail("UPDATE t SET v = 'x'"); }, ['seed', 'paid']],
+	['a POST sent after the failed write', async (p) => { p.write('order'); p.fail("UPDATE t SET v = 'x'"); await p.post(); p.write('paid'); }, ['seed', 'order', 'paid']],
+	['after an R2 delete before the first write', async (p) => { p.u.commitPoint(p.db, 'r2-delete'); p.write('row gone'); p.fail("UPDATE t SET v = 'x'"); }, ['seed', 'row gone']],
+]) {
+	test(`#4543 a failed write keeps the writes when something left the request: ${what}`, async (t) => {
+		assert.deepEqual(await phpRequest(t, php), { kept, status: 500, loss: 'unknown', rolledBack: false });
+	});
+}
+
+test('#4543 an R2 copy or delete is noted with no frame open: r2-ops.mjs does not test for a frame first', () => {
+	const src = engineSrc();
+	for (const kind of ['r2-copy', 'r2-delete']) assert.ok(src.includes(`if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, '${kind}');`), kind);
+});
+
+test('#4543 a DDL point sends nothing outside: what came after it is undone, and the answer does not say rolled back', async (t) => {
+	const r = await phpRequest(t, (p) => { p.write('before'); run(p.u, p.db, 'CREATE TABLE n (a)'); p.write('after'); p.fail("UPDATE t SET v = 'x'"); });
+	assert.deepEqual(r, { kept: ['seed', 'before'], status: 500, loss: 'unknown', rolledBack: false });
+});
+
+for (const [what, fail, branch] of [
+	['a failed write', "UPDATE t SET v = 'x'", platformBranch],
+	['a failed read', 'SELECT v FROM t', platformBranch],
+	['a refused write', ["UPDATE t SET v = 'x'", 'string or blob too big: SQLITE_TOOBIG'], refusedWriteBranch],
+]) {
+	test(`#4569 a DDL before the first write stays, so the answer never says none: ${what}`, async (t) => {
+		for (const wrote of [true, false]) {
+			const r = await phpRequest(t, (p) => { run(p.u, p.db, 'CREATE TABLE n (a)'); if (wrote) p.write('order'); p.fail(...[fail].flat()); }, undefined, branch);
+			assert.deepEqual([r.kept, r.status, r.rolledBack], [['seed'], 500, false], `wrote ${wrote}`);
+			assert.notEqual(r.loss, 'none');
+		}
+	});
+}
+
+// #4543: the SHIPPED SMTP bridge branch of php-message.mjs, with the real pluginSmtp.
+const smtpBranch = async (u, request) => {
+	const src = engineSrc();
+	const at = src.indexOf('\tif (m.pluginSmtp) {\n');
+	const body = src.slice(at, src.indexOf('\n\t}\n', at) + 3);
+	const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+	const workerState = { runEpoch: 1, ENV: { SMTP_PLUGIN_RELAY: 'smtp.example.com:465' }, smtpDial: () => { throw new Error('no network in a test'); } };
+	return JSON.parse(await new AsyncFunction('m', 'epoch', 'workerState', 'RUN_ENDED_REPLY', 'progressWhileInFlight', 'phpLock', 'pluginSmtp', 'dbState', body)(
+		{ pluginSmtp: request }, 1, workerState, '', progressWhileInFlight, { progress() {} }, pluginSmtp, { undoLog: u }));
+};
+const mail = { hostname: 'smtp.example.com', port: 465, username: 'u', password: 'p', from: 'a@example.com', recipients: ['b@example.com'], mime: 'x' };
+
+test('#4543 mail sent through the SMTP bridge: a failed write after it keeps the writes; a refused one does not', async (t) => {
+	const sent = await phpRequest(t, async (p) => { p.write('order'); await smtpBranch(p.u, mail); p.fail("UPDATE t SET v = 'x'"); });
+	assert.deepEqual(sent, { kept: ['seed', 'order'], status: 500, loss: 'unknown', rolledBack: false });
+	const refused = await phpRequest(t, async (p) => { p.write('order'); await smtpBranch(p.u, { ...mail, port: 25 }); p.fail("UPDATE t SET v = 'x'"); });
+	assert.deepEqual(refused, { kept: ['seed'], status: 503, loss: 'none', rolledBack: true });
+});
+
+// #4543: a REAL full database (max_page_count), not a storage that only throws.
+for (const [what, big] of [
+	['8 rows of 60 KB made small', "UPDATE t SET v = 'small' WHERE id > 1"],
+	['8 rows of 60 KB deleted', 'DELETE FROM t WHERE id > 1'],
+	['1 row of 60 KB deleted', 'DELETE FROM t WHERE id = 2'],
+]) {
+	test(`#4543 a full database: the rollback fails, the writes are kept and the site goes on: ${what}`, async (t) => {
+		const { db, raw } = site();
+		t.after(() => raw.close());
+		for (let i = 0; i < 8; i++) db.exec('INSERT INTO t (v) VALUES (?)', 'b'.repeat(60000));
+		const { u } = isolate();
+		u.arm(db, 'full');
+		run(u, db, big);
+		const kept = ids(db);
+		raw.exec(`PRAGMA max_page_count = ${raw.prepare('PRAGMA page_count').get().page_count}`);
+		const sql = 'INSERT INTO t (v) VALUES (?)';
+		let error;
+		assert.throws(() => u.statement(db, db.storage, sql, () => db.exec(sql, 'c'.repeat(600000)), []), (e) => { error = e.message; return /full/.test(e.message); });
+		const lines = [];
+		const response = await platformBranch({
+			platform: true, d: { failures: [{ sql, error, src: 'storage' }], log: ['ok UPDATE t'] }, oc: {}, ocReqForget: () => ({ n: 0 }), workerState: {}, readFailed,
+			dbState: { undoLog: u, sqlDb: db, sqlStorage: db.storage }, deleteFrameR2: async () => true, frameProvesRollback, writeOutcomeUnknown,
+			statementFailureResponse, wantsJson, url: new URL('https://shop.example/'), req: new Request('https://shop.example/', { method: 'POST' }),
+			r: { httpStatusCode: 200 }, memIdOf: async () => ({}), env: {}, callTag: () => ({}), ctx: null, purgeRetry: null, shapes: [], errShape: '',
+			console: { log: (l) => lines.push(JSON.parse(l)) },
+		});
+		assert.equal(response.status, 500);
+		assert.equal(response.headers.get('x-write-loss'), 'unknown');
+		assert.ok(lines.some((l) => l.m === 'frame-rollback-failed' && /full/.test(l.error)), 'the rollback really failed');
+		assert.equal(u.stranded(), false);
+		u.end(db, db.storage);
+		assert.deepEqual(ids(db), kept, 'kept, as at a normal end');
+		// The NEXT request: it runs, and a small write works, with the database still capped.
+		u.recover(db, db.storage);
+		u.arm(db, 'next');
+		run(u, db, 'INSERT INTO t (v) VALUES (?)', 'ok');
+		u.end(db, db.storage);
+		assert.equal(u.stranded(), false);
+		assert.equal(db.exec('SELECT COUNT(*) AS n FROM t WHERE v = ?', 'ok').one().n, 1);
+	});
+}
+
+test('#4543 the flag does not reach the next request', async (t) => {
+	const r = await phpRequest(t, async (p) => { await p.post(); p.u.end(p.db, p.db.storage); p.u.arm(p.db, 'next'); p.write('order'); p.fail("UPDATE t SET v = 'x'"); });
+	assert.deepEqual(r, { kept: ['seed'], status: 503, loss: 'none', rolledBack: true });
+});
+
+test('#4543 a rollback that fails too is never called rolled back', async (t) => {
+	const r = await phpRequest(t, (p) => { p.write('order'); p.fail("UPDATE t SET v = 'x'"); },
+		() => ({ transactionSync() { throw new Error('database or disk is full: SQLITE_FULL'); } }));
+	assert.deepEqual(r, { kept: ['seed', 'order'], status: 500, loss: 'unknown', rolledBack: false });
+});
 
 test('a COMMIT POINT keeps what came before it: a reset after it rolls back only what came after', () => {
 	const { db, storage } = site();

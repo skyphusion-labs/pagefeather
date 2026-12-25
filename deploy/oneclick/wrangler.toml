@@ -21,12 +21,12 @@ rules = [{ type = "Text", globs = ["**/wfp-dispatcher/worker.js"], fallthrough =
 WFP_NAMESPACE = "pagefeather"
 SITE_MAP_TITLE = "pagefeather-sites"
 WFP_COMPAT = "2026-07-01"
-# The WordPress release to install (#405) and its manifest.json SHA-256. Empty
-# until the first release exists; the manager then downloads nothing.
+# The WordPress release to install (#405) and the SHA-256 of its two manifests:
+# manifest.json, and a.manifest.json for the Hyperdrive store files (#431). All three
+# come from one release. oneclick-pins.yml (#4553) opens a pull request that
+# sets them after each release. Empty: the manager downloads nothing.
 BUNDLE_VERSION = ""
 BUNDLE_MANIFEST_SHA256 = ""
-# The Hyperdrive store files (#431): a.manifest.json SHA-256 of the same release.
-# Empty: the Hyperdrive store files are not downloaded.
 A_BUNDLE_MANIFEST_SHA256 = ""
 
 [[r2_buckets]]

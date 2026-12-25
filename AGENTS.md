@@ -13,7 +13,7 @@ Pagefeather is a framework for WordPress and WooCommerce on Cloudflare. There ar
 
 **Approach A.** PHP runs in a Worker. Your MySQL is reached through Hyperdrive. This path needs Workers Paid. Deploy it with [deploy/deploy.sh](deploy/deploy.sh) and `VARIANT=a`.
 
-WooCommerce on b-dosql is a light storefront. A real store uses approach A ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)).
+WooCommerce on b-dosql is [experimental and unsupported](docs/guide/limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557). A store uses MySQL, for example approach A ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)).
 
 ## Bunny Edge research
 

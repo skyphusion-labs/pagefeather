@@ -7,8 +7,8 @@ at provision time: a vetted worker bundle is built once and reused for every sit
 
 TWO kinds of namespace WordPress site, driven through ONE idempotent code path:
 
-- `wp` (b-dosql): WordPress with PHP and SQLite in one Durable Object. A
-  WooCommerce store is a `wp` site with WooCommerce enabled inside it.
+- `wp` (b-dosql): WordPress with PHP and SQLite in one Durable Object.
+  WooCommerce on a `wp` site is [experimental and unsupported](../../docs/guide/limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557). A store uses `a`.
 - `a` (approach A, #218/#241): PHP-WASM in the Cloudflare WORKER (not a Durable
   Object), with the database on EXTERNAL managed MySQL reached through a
   `HYPERDRIVE` binding. Proven to run full WooCommerce under the measured write

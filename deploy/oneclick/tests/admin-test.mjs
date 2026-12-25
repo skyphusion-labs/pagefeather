@@ -388,6 +388,11 @@ await ok('4031: an unconfirmed password is shown as unconfirmed, with the words 
   assert(JS.includes('note.push(r.passwordNote)'), 'the page does not show the note');
 });
 
+await ok('4516: a failed install that may have set the password shows it, without a sign-in suggestion', async () => {
+  const r = await addWp(['{"installed":false,"new_install":true,"error":"tables"}']);
+  assert(r.ok && r.installed === false && typeof r.unconfirmedPassword === 'string' && /may already be set/.test(r.passwordNote || '') && !/sign in/i.test(r.passwordNote), JSON.stringify(r));
+});
+
 await ok('a store: WooCommerce is turned on through the site itself', async () => {
   const cf = fakeCloudflare();
   const env = makeEnv();
@@ -939,7 +944,7 @@ await ok('#4548 the add form recommends and preselects the MySQL store; the buil
   assert(mysql && builtIn && radios.length === 2, `tier radios: ${JSON.stringify(radios)}`);
   assert(mysql.checked && !builtIn.checked, 'the built-in database is preselected for a store');
   assert(/recommended/.test(mysql.label) && !/recommended/.test(builtIn.label), 'the recommendation is on the wrong store type');
-  assert(/Not recommended for a store/.test(builtIn.help) && /second order and a second payment/.test(builtIn.help) && /docs\/guide\/limits\.md/.test(builtIn.help), `built-in warning: ${builtIn.help}`);
+  assert(/Experimental and unsupported for a store/.test(builtIn.help) && /second order and a second payment/.test(builtIn.help) && /docs\/guide\/limits\.md/.test(builtIn.help), `built-in warning: ${builtIn.help}`);
   assert(!/name="busy"|Good for most stores|A standard store is right|Start with a standard store/.test(body + JS), 'old advice is still on the page');
 });
 

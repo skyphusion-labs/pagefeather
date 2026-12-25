@@ -29,8 +29,8 @@ name: deploy-oneclick
 #                          button layout (deploy/oneclick/.dev.vars.example), and the Access policy's
 #                          one allowed email.
 #   CLOUDFLARE_ACCOUNT_ID  the account.
-# Repo variables: ONECLICK_BUNDLE_VERSION and ONECLICK_BUNDLE_MANIFEST_SHA256 (the WordPress
-# release and its manifest.json sha256; empty = none yet).
+# The WordPress release and its two manifest hashes come from deploy/oneclick/wrangler.toml only
+# (#4553; oneclick-pins.yml opens the pull request that sets them). Empty = no deploy.
 
 on:
   workflow_dispatch:
@@ -85,6 +85,9 @@ jobs:
           [[ "$ADMIN_EMAIL" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || { echo "::error::the ONECLICK_ADMIN_EMAIL secret is not set to an email address"; exit 1; }
           echo "owner email: set"
 
+      - name: The release settings are set
+        run: node deploy/release/oneclick-pins.mjs require deploy/oneclick/wrangler.toml
+
       - name: The dispatch namespace and the R2 bucket exist
         env:
           CF_TOKEN: ${{ secrets.ONECLICK_DEPLOY_TOKEN }}
@@ -94,8 +97,6 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.ONECLICK_DEPLOY_TOKEN }}
           PAGEFEATHER_KEY: ${{ secrets.PAGEFEATHER_KEY }}
-          BUNDLE_VERSION: ${{ vars.ONECLICK_BUNDLE_VERSION }}
-          BUNDLE_MANIFEST_SHA256: ${{ vars.ONECLICK_BUNDLE_MANIFEST_SHA256 }}
         run: |
           set -euo pipefail
           [ -n "${PAGEFEATHER_KEY:+SET}" ] || { echo "::error::the PAGEFEATHER_KEY secret is not set"; exit 1; }
@@ -104,11 +105,8 @@ jobs:
           umask 077
           # Both secrets go from the environment into a mode 600 file, never onto a command line.
           node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ PAGEFEATHER_KEY: process.env.PAGEFEATHER_KEY, ADMIN_EMAIL: process.env.ADMIN_EMAIL }), { mode: 0o600 })' "$sf"
-          vars=()
-          [ -z "$BUNDLE_VERSION" ] || vars+=(--var "BUNDLE_VERSION:$BUNDLE_VERSION")
-          [ -z "$BUNDLE_MANIFEST_SHA256" ] || vars+=(--var "BUNDLE_MANIFEST_SHA256:$BUNDLE_MANIFEST_SHA256")
           cd deploy/oneclick
-          ../wr deploy --secrets-file "$sf" ${vars[@]+"${vars[@]}"}
+          ../wr deploy --secrets-file "$sf"
 
       - name: The Access application allows only the owner
         env:

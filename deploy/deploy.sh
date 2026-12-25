@@ -283,9 +283,9 @@ case "$WOO_ACTIVE" in
   0|1) ;;
   *) echo "WOO_ACTIVE must be 0 or 1, not ${WOO_ACTIVE}" >&2; exit 2 ;;
 esac
-# #4548: a store on the built-in database is allowed and not recommended.
+# #4548, #4557: a store on the built-in database is allowed, and experimental and unsupported.
 if [ "$VARIANT" = b-dosql ] && [ "$WOO_ACTIVE" = 1 ]; then
-  echo "warning: WOO_ACTIVE=1 with VARIANT=b-dosql makes a store on the built-in database. We do not recommend it: a checkout that fails and is tried again can make a second order and a second payment. Use VARIANT=a (MySQL) for a store. See docs/guide/limits.md." >&2
+  echo "warning: WOO_ACTIVE=1 with VARIANT=b-dosql makes a store on the built-in database. It is experimental and unsupported: a checkout that fails and is tried again can make a second order and a second payment. Use VARIANT=a (MySQL) for a store. See docs/guide/limits.md." >&2
 fi
 # PAGE_CACHE_PRODUCT_TTL (#706): unset, or an integer from 5 to 600. The rendered
 # line is render-conf.sh (a store gets 30 when this is unset). A bad value is

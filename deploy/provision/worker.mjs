@@ -6,7 +6,7 @@
 //   Path A (private): POST /         operator bearer, kind wp|a (CLI parity).
 //   Path B (public):  POST /demo     Turnstile, demo-tier b-dosql only, ephemeral.
 import { provisionSite } from './provision.mjs';
-import { PASSWORD_UNCONFIRMED_NOTE } from './ops.mjs';
+import { PASSWORD_UNCONFIRMED_NOTE, PASSWORD_MAY_BE_STORED_NOTE } from './ops.mjs';
 import { readSite } from './registry.mjs';
 import { postInstallCheck } from './site-check.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
@@ -44,7 +44,7 @@ const json = (obj, status) => Response.json(obj, { status });
 export const POST_CHECK = { timeoutMs: 15000, waitMs: 30000, retryMs: 3000, settleMs: 2000, noSiteWaitMs: 75000 };
 
 // pagefeather#4031: an unconfirmed password never goes out without the words that say so.
-const passwordNote = (r) => (r.admin && r.admin.unconfirmedPassword ? { passwordNote: PASSWORD_UNCONFIRMED_NOTE } : {});
+const passwordNote = (r) => (r.admin && r.admin.unconfirmedPassword ? { passwordNote: r.passwordMayBeStored ? PASSWORD_MAY_BE_STORED_NOTE : PASSWORD_UNCONFIRMED_NOTE } : {});
 
 export default {
   async fetch(request, env) {

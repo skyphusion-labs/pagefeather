@@ -118,7 +118,7 @@ async function r2opInner(op, state) {
 		}
 		if (op.op === 'copy') {
 			// Copy inside R2 (rename, staged uploads). The bytes never go to PHP.
-			if (dbState.undoLog && dbState.undoLog.frameOpen() && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-copy'); // #352: may replace bytes
+			if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-copy'); // #352: may replace bytes
 			const o = await B.get(op.from);
 			if (!o) return { ok: true, found: false };
 			await uploadIntentMark(B, op.to, state); // #1039: as a put
@@ -131,7 +131,7 @@ async function r2opInner(op, state) {
 			return { ok: true, found: true };
 		}
 		if (op.op === 'delete') {
-			if (dbState.undoLog && dbState.undoLog.frameOpen() && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-delete'); // #352: the bytes are gone
+			if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-delete'); // #352: the bytes are gone
 			await releaseReservedKey(op.key, state);
 			await B.delete(op.key);
 			return { ok: true };

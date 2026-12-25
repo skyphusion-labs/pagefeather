@@ -597,3 +597,14 @@ Deno.test('#4244 the local host gives named keys only to the command table', () 
   const commands = await localCommands(file, read);
   assert.equal((await commands.run(PREFLIGHT_COMMAND, tenant, { name: 'blog' })).result.state, 'ready');
 }));
+
+// The operator writes the entry of a site that the API added from these words (#4539).
+Deno.test('#4539 an entry with the keys that the README names starts the service', async () => {
+  const readme = readFileSync(new URL('./README.md', import.meta.url), 'utf8').replace(/\s+/g, ' ');
+  const step = readme.match(/1\. Add an entry to `sites`\.(.*?)2\. Give the caller/)[1];
+  const keys = [...step.matchAll(/`(\w+)`/g)].map(found => found[1]).filter(word => word !== 'cloudflare');
+  await setup(() => {}, { sites: ([{ tenant, ...profile }]) => {
+    const values = { tenant, id: 'blog', name: 'blog', edge: 'cloudflare', ...profile };
+    return [Object.fromEntries(keys.map(key => [key, values[key]]))];
+  } });
+});

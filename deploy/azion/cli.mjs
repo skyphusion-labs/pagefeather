@@ -38,11 +38,15 @@ const toolEnvironment = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'SSL_CERT_F
 
 // A MySQL run is backed up and restored by the database, not here. capabilities.mjs shows the same reason.
 const MYSQL_DATA = 'Azion with MySQL has no backup or restore command. Use the Azure database workflow (deploy/azion/README.md).';
-// The run directory says which database it has. A site record cannot: `site add` on this edge has no MySQL flag.
-const refuseMysql = (values, [dir]) => {
+// The run directory says which database it has: `site add` on this edge has no MySQL flag. undefined when
+// site.json cannot say (not there, not readable, not JSON, or another value).
+export const runBackend = (dir) => {
   let backend;
-  try { backend = JSON.parse(readFileSync(join(resolve(dir), 'site.json'), 'utf8')).backend; } catch { return; }
-  if (backend === 'mysql') refuse(MYSQL_DATA);
+  try { backend = JSON.parse(readFileSync(join(resolve(dir), 'site.json'), 'utf8')).backend; } catch { return undefined; }
+  return backend === 'sqlite' || backend === 'mysql' ? backend : undefined;
+};
+const refuseMysql = (values, [dir]) => {
+  if (runBackend(dir) === 'mysql') refuse(MYSQL_DATA);
 };
 
 const needs = (verb, flags) => refuse(`site ${verb} --edge azion needs ${flags}. Nothing was run.`);
