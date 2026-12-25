@@ -48,3 +48,8 @@ export function requiredAction(request) {
   try { return commandActions.get(JSON.parse(request)?.command) ?? null; }
   catch { return null; }
 }
+
+// Words that the store has and that nobody can get yet. The step that uses a word moves
+// it to actions. A word is not in both.
+export const reservedActions = Object.freeze(['sites.update', 'sites.rollback', 'sites.backup', 'sites.rotate_secrets',
+  'sites.reset_password', 'sites.remove.approve', 'sites.delete_data.approve', 'sites.restore.approve']);

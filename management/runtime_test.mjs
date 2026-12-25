@@ -64,7 +64,7 @@ Deno.test('missing entry fails before starting Node', async () => {
   assert.equal((await execute({ node, entry, cwd, args: [], env: {} })).kind, 'spawn_failed');
 });
 
-Deno.test('startup refuses each store that is not version 3 and never migrates it', async () => {
+Deno.test('startup refuses each store that is not the current version and never migrates it', async () => {
   const dir = await Deno.makeTempDir();
   const path = join(dir, 'auth.db');
   const store = sqliteStore(path);
@@ -84,7 +84,7 @@ Deno.test('startup refuses each store that is not version 3 and never migrates i
   try {
     assert.match(await start(), /Unsupported management schema/);
     store.db.exec(readFileSync('management/fixtures/schema-v1.sql', 'utf8'));
-    assert.match(await start(), /Expected version 3\. For a version 1 or 2 store, .*run management\/migrate\.mjs/);
+    assert.match(await start(), /Expected version 4\. For a store of an older version, .*run management\/migrate\.mjs/);
     await migrateStore(sqliteDriver(store.db), readFileSync('management/schema.sql', 'utf8'));
     store.db.exec("INSERT INTO writer_authority VALUES (1, 'store-1', 1, 'active')");
     // No network grant. Only a supported schema and the named store may reach the bind attempt.
@@ -93,7 +93,7 @@ Deno.test('startup refuses each store that is not version 3 and never migrates i
     assert.match(await start(), /Unsupported management schema/);
     store.db.exec(readFileSync('management/schema.sql', 'utf8'));
     assert.match(await start(), /Requires net access/);
-    store.db.exec('INSERT INTO schema_version VALUES (4)');
+    store.db.exec('INSERT INTO schema_version VALUES (5)');
     assert.match(await start(), /Unsupported management schema/);
     store.db.exec('DELETE FROM schema_version');
     assert.match(await start(), /Unsupported management schema/);

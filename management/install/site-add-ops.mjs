@@ -382,7 +382,9 @@ async function saidCompleted(paths, site) {
 
 async function settle({ options, profile, paths, out, store, actor, sleep, ctx, tenant, id, operationId }, { row, site }) {
   const { state, evidence } = options;
-  if (!['unknown', 'refused', 'failed', 'partial'].includes(row.state) || site?.state !== 'pending') {
+  // An unknown add whose site row is not its own any more is ended with left_as_named.
+  const free = row.state === 'unknown' && evidence === 'left_as_named';
+  if (!['unknown', 'refused', 'failed', 'partial'].includes(row.state) || (site?.state !== 'pending' && !free)) {
     refuse('This add is not open: it is completed, or its site is settled. Nothing was changed.');
   }
   const nonce = await nonceOf(paths, id, profile.accountId);

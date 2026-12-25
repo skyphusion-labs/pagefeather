@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { actions, requiredAction, siteAddRequest, testChangeRequest as testRequest, tenantActions } from './actions.mjs';
 import { issueToken } from './auth.mjs';
 import { authorize } from './authorize.mjs';
+import { authStore } from './sql-store.mjs';
 import { StoreError, WORK } from './store-driver.mjs';
 import { EXPIRED_BATCH, MAX_LIVE_CHALLENGES, MAX_QUEUED_OPERATIONS, MAX_QUEUED_PER_PERSON, MAX_SUBMISSIONS,
   MAX_SUBMISSIONS_PER_PERSON, SUBMISSION_WINDOW, managementStore, newClaimId, shortCode, ADD_EVIDENCE } from './store.mjs';
@@ -807,6 +808,101 @@ export const contractCases = {
     await unchanged(f, () => f.store.operations.submit({ claimId: id(), ...site, key: 'late', request: writeRequest,
       action: actions.write, requesterDigest: f.dev.digest, ttl: TTL }), 'refused', 'submit');
     await unchanged(f, () => f.store.operations.claim({ ...work, claimId: id() }), 'refused', 'claim');
+  },
+
+  async 'site state: a removed site takes no work, and keeps only the read of its history'(host, create) {
+    const f = await setup(anyWork(host), create);
+    const open = state => raw(f, "UPDATE sites SET state = ? WHERE tenant = 't' AND id = 's'", state);
+    // Refused while the site is removed, with no changed row. The control is the same call on the active site.
+    const only = async (name, send) => {
+      await open('removed');
+      await unchanged(f, () => send(id()), 'refused', name);
+      await open('active');
+      await kind(send(id()), 'won', name + ' control');
+    };
+    const confirm = await confirmable(f);
+    const write = await submitWrite(f, 'w');
+    let approval, pending;
+    const person = { actor: 'op', ...site, principal: 'dev' };
+    await only('submit', claimId => f.store.operations.submit({ claimId, ...site, key: 'late', request: writeRequest,
+      action: actions.write, requesterDigest: f.dev.digest, ttl: TTL }));
+    await only('grant', claimId => f.store.grants.add({ ...f.grant('dev', actions.siteRead), claimId }));
+    const link = digestOf(), challenge = digestOf();
+    await only('link', claimId => f.store.passkeys.issueLink({ claimId, ...person, digest: link, ttl: TTL }));
+    await only('register challenge', claimId => f.store.challenges.issue({ claimId, actor: 'host', ...site, purpose: 'register',
+      digest: challenge, linkDigest: link, ttl: TTL }));
+    await only('register', claimId => { pending = claimId; return f.store.passkeys.register({ claimId, ...site, linkDigest: link,
+      challengeDigest: challenge, credentialId: 'late', publicKey: 'key_late', signCount: 0, backupEligible: true, backupState: false, ttl: TTL }); });
+    const code = await shortCode('key_late');
+    await only('accept', claimId => f.store.passkeys.accept({ claimId, actor: 'op', ...site, pendingId: pending, code }));
+    await only('approve', claimId => { approval = claimId; return f.store.approvals.issue({ claimId, ...site, operationId: write,
+      approverDigest: f.lead.digest, configRevision: 'c1', ttl: TTL }); });
+    await only('confirm challenge', claimId => f.store.challenges.issue({ claimId, actor: 'host', ...site, purpose: 'confirm',
+      digest: digestOf(), operationId: confirm.operationId, ttl: TTL }));
+    // A person can still end a waiting operation of a removed site.
+    await open('removed');
+    await kind(f.store.challenges.issue({ claimId: id(), actor: 'host', ...site, purpose: 'refuse', digest: digestOf(),
+      operationId: confirm.operationId, ttl: TTL }), 'won', 'refuse challenge');
+    await unchanged(f, () => f.store.challenges.confirm({ claimId: id(), ...confirm }), 'refused', 'confirm');
+    await unchanged(f, () => f.store.operations.claim({ claimId: id(), ...site, operationId: write, approvalId: approval,
+      configRevision: 'c1' }), 'refused', 'claim');
+    // The lookup keeps the read of the operations and the grants of other sites and of the tenant.
+    await kind(f.store.grants.add(f.grant('dev', actions.siteRead, { tenant: 't', site: 's2' })), 'won');
+    await kind(f.store.grants.add(f.grant('dev', actions.preflight, { tenant: 't', site: null })), 'won');
+    const words = async () => (await authStore(async (text, params) => rows(f, text, ...params)).lookup(f.dev.digest)).grants.map(row => row.site + ' ' + row.action).sort();
+    assert.deepEqual(await words(), ['null sites.preflight', 's operations.read', 's2 sites.read']);
+    const auth = authStore(async (text, params) => rows(f, text, ...params));
+    assert.deepEqual((await auth.sites('t')).map(row => row.id), ['s2']);
+    assert.equal(await siteState(f, 's'), 'removed', 'the operator sees it');
+    assert.equal((await f.store.tenants.list()).find(row => row.id === 't').sites, 1);
+    await open('active');
+    assert.ok((await words()).includes('s sites.write'), 'control');
+    await kind(f.store.challenges.confirm({ claimId: id(), ...confirm }), 'won', 'confirm control');
+  },
+
+  async 'site add: an add changes only the site row that it made'(host, create) {
+    const f = await adders(host, create);
+    const owner = async name => (await rows(f, 'SELECT add_id FROM sites WHERE id = ?', name))[0].add_id;
+    const give = (name, value) => raw(f, 'UPDATE sites SET add_id = ? WHERE id = ?', value, name);
+    const steps = ['database'];
+    const run = await runningAdd(f, 'n');
+    assert.equal(await owner('n'), run.operationId);
+    // Another add has the row now. This one cannot open the site, and can only end as unknown.
+    await give('n', id());
+    await unchanged(f, () => finishAdd(f, run, 'completed', steps), 'refused', 'finish of another add');
+    await kind(finishAdd(f, run, 'unknown', steps), 'won');
+    for (const [state, evidence] of [['completed', 'site_answers'], ['failed', 'nothing_left']]) {
+      await unchanged(f, () => settleAdd(f, run, state, evidence), 'refused', 'settle ' + evidence);
+    }
+    // The tenant waits until the operator ends it. That changes no site row.
+    const next = await approvedAdd(f, 'm');
+    const start = () => f.store.operations.claim({ claimId: id(), ...next });
+    await unchanged(f, start, 'refused', 'an unknown add of the tenant');
+    const site = await rows(f, "SELECT * FROM sites WHERE id = 'n'");
+    await kind(settleAdd(f, run, 'failed', 'left_as_named'), 'won');
+    assert.deepEqual(await rows(f, "SELECT * FROM sites WHERE id = 'n'"), site);
+    await unchanged(f, () => settleAdd(f, run, 'partial', 'left_as_named'), 'refused', 'it is ended');
+    const { claimId: runClaimId } = await kind(start(), 'won', 'the next add');
+    // A row from before version 4 names no add. It works as before.
+    await give('m', null);
+    await kind(finishAdd(f, { actor: 'op', tenant: 't', site: 'm', operationId: next.operationId, runClaimId }, 'completed', steps), 'won');
+    assert.equal(await siteState(f, 'm'), 'active');
+    const old = await runningAdd(f, 'o');
+    await give('o', null);
+    await kind(finishAdd(f, old, 'unknown', steps), 'won');
+    await kind(settleAdd(f, old, 'failed', 'nothing_left'), 'won');
+    assert.equal(await siteState(f, 'o'), 'absent');
+  },
+
+  async 'grants: an old word that is not an action can be removed and not given'(host, create) {
+    const f = await setup(host, create);
+    const input = f.grant('dev', 'legacy.word');
+    await f.driver.atomic([{ sql: "INSERT INTO grant_actions VALUES ('legacy.word')", params: [] },
+      { sql: "INSERT INTO grants VALUES ('t', 'dev', 's', 'legacy.word')", params: [] },
+      { sql: "DELETE FROM grant_actions WHERE action = 'legacy.word'", params: [] }]);
+    assert.throws(() => f.store.grants.add(input), /Invalid store input: action/);
+    await kind(f.store.grants.remove(input), 'won');
+    assert.deepEqual(await rows(f, "SELECT * FROM grants WHERE action = 'legacy.word'"), []);
   },
 
   async 'site add: a cancelled or expired add that never ran frees its name'(host, create) {

@@ -6,6 +6,7 @@ import { SCHEMA_DIGEST, SCHEMA_VERSION, migrateStore, schemaDigest, schemaStatem
 import { NOW, StoreError } from '../store-driver.mjs';
 
 const version1 = readFileSync(new URL('../fixtures/schema-v1.sql', import.meta.url), 'utf8');
+const version3 = readFileSync(new URL('../fixtures/schema-v3.sql', import.meta.url), 'utf8');
 const s = (sql, ...params) => ({ sql, params });
 
 // Remove each table. Tables that refer to others are newer, so they go first.
@@ -97,6 +98,12 @@ export function assumptions(schemaText) {
       assert.deepEqual(await migrateStore(d, schemaText), { from: 1, to: SCHEMA_VERSION });
       assert.equal((await rows(d, 'SELECT state FROM operations'))[0].state, 'unknown');
       assert.equal(await schemaDigest(d), SCHEMA_DIGEST, 'migrated store');
+      await emptyStore(d);
+      await d.atomic(schemaStatements(version3));
+      await d.atomic([s("INSERT INTO tenants VALUES ('t')"), s("INSERT INTO sites VALUES ('t', 'a', 'active'), ('t', 'b', 'pending')")]);
+      assert.deepEqual(await migrateStore(d, schemaText), { from: 3, to: SCHEMA_VERSION });
+      assert.deepEqual((await rows(d, 'SELECT state FROM sites ORDER BY id')).map(r => r.state), ['active', 'pending']);
+      assert.equal(await schemaDigest(d), SCHEMA_DIGEST, 'migrated version 3 store');
       await emptyStore(d);
       assert.deepEqual(await migrateStore(d, schemaText), { from: 0, to: SCHEMA_VERSION });
       assert.equal(await schemaDigest(d), SCHEMA_DIGEST, 'new store');

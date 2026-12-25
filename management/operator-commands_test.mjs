@@ -166,6 +166,21 @@ test('grant add of a site add action refuses --site', () => withSite('local', as
   } finally { db.close(); }
 }));
 
+// A store of an older version can hold a word that this release does not know.
+test('grant remove takes an old word, and grant add does not', () => withSite('local', async w => {
+  const db = new DatabaseSync(loadRecord(w.record).storePath);
+  try {
+    for (const [to, site] of [[[...where, '--principal', 'p'], 's'], [tenantOnly, null]]) {
+      db.exec("INSERT INTO grant_actions VALUES ('legacy.word')");
+      db.prepare('INSERT INTO grants (tenant, principal, site, action) VALUES (?, ?, ?, ?)').run('t', 'p', site, 'legacy.word');
+      db.exec("DELETE FROM grant_actions WHERE action = 'legacy.word'");
+      refused(await w.run(['grant', 'add', ...to, '--action', 'legacy.word']), /action/);
+      ok(await w.run(['grant', 'remove', ...to, '--action', 'legacy.word']));
+      assert.deepEqual(grantRows(db), []);
+    }
+  } finally { db.close(); }
+}));
+
 test('--tenant-only takes only the actions of a route of the tenant', () => withSite('local', async w => {
   const db = new DatabaseSync(loadRecord(w.record).storePath);
   try {

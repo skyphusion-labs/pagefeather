@@ -145,6 +145,8 @@ export function siteAddService({ store, launch, pool, profiles, values, inputs, 
         try {
           const { kind } = await record(send);
           if (kind === 'won' || kind === 'refused' && await rowNow(send) === 'ended') return;
+          // The row still runs, but it does not take this outcome: its site has another owner.
+          if (kind === 'refused' && fallback) send = fallback;
         } catch (error) {
           // The store does not take this outcome.
           if (fallback && String(error?.message).startsWith('Invalid store input')) send = fallback;
@@ -192,7 +194,9 @@ export function siteAddService({ store, launch, pool, profiles, values, inputs, 
       try {
         // A finish that throws is tried one more time, with no result. So an outcome that
         // the store does not take leaves no row running.
-        stored = (await record(real).catch(() => record(unknown))).kind === 'won';
+        // The same when the store refuses it, for example for a site row of another owner.
+        const end = await record(real).catch(() => ({ kind: 'refused' }));
+        stored = (end.kind === 'refused' ? await record(unknown) : end).kind === 'won';
       } catch {
         // Not stored.
       } finally {

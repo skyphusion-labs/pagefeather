@@ -1,4 +1,4 @@
-// The portable copy of a version 3 store, and the staging of it in an empty
+// The portable copy of a version 4 store, and the staging of it in an empty
 // store. It uses only a driver (store-driver.mjs), so each provider can be the
 // source or the destination. state-move.mjs uses it to move the authority.
 // An archive of a snapshot must give confidentiality and authenticity itself.
@@ -8,7 +8,7 @@ import { SCHEMA_VERSION, verifySchema } from './schema.mjs';
 import { EMPTY_CHAIN, MOVE_EVENTS, auditDigest, hostName, newClaimId, nextLink } from './store.mjs';
 import { NOW, StoreError, sql } from './store-driver.mjs';
 
-export const SNAPSHOT_VERSION = 3;
+export const SNAPSHOT_VERSION = 4;
 export const SNAPSHOT_FORMAT = 'pagefeather.management.snapshot';
 
 // detail is a fixed text of this code. It never holds data of a row.
@@ -30,7 +30,7 @@ export const STATE_TABLES = Object.freeze({
   tenants: { id: 's' },
   principals: { tenant: 's', id: 's' },
   tokens: { digest: 's', tenant: 's', principal: 's', expires_at: 'i', revoked_at: 'i?' },
-  sites: { tenant: 's', id: 's', state: 's' },
+  sites: { tenant: 's', id: 's', state: 's', account_id: 's?', worker_name: 's?', worker_id: 's?', nonce: 's?', add_id: 's?' },
   grants: { tenant: 's', principal: 's', site: 's?', action: 's' },
   operations: { id: 's', tenant: 's', principal: 's', site: 's', key: 's', digest: 's', state: 's',
     created: 'i', updated: 'i', request: 's', result: 's?', required_action: 's?', requester_token: 's?',
@@ -83,6 +83,13 @@ const validValue = (v, type) => (type.endsWith('?') && v === null) ||
 const projected = (row, value) => (row.required_action === actions.siteAdd && value !== null
   ? publicAddResult(value) : publicResult(value));
 
+const known = new Set(Object.values(actions));
+const siteName = /^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$/;
+// The Worker of a site: nothing is known, or account, name and id are all known.
+const identityFits = r => r.account_id === null && r.worker_name === null && r.worker_id === null ? r.nonce === null
+  : /^[a-f0-9]{32}$/.test(r.account_id) && siteName.test(r.worker_name) && /^[a-f0-9]{32}$/.test(r.worker_id) &&
+    (r.nonce === null || /^[a-f0-9]{20}$/.test(r.nonce));
+
 // Sort the rows and check each one. The result is the same for equal stores.
 function normalizeTables(tables) {
   if (!exact(tables, Object.keys(STATE_TABLES))) transferError('incompatible');
@@ -130,12 +137,26 @@ function normalizeTables(tables) {
   const principal = (tenant, name) => principals.has(canonical([tenant, name]));
   const site = (tenant, name) => sites.has(canonical([tenant, name]));
   const operations = new Map(result.operations.map(r => [r.id, r]));
+  const live = result.sites.filter(r => r.state !== 'removed' && r.account_id !== null);
+  unique(live, r => [r.account_id, r.worker_id]);
+  unique(live, r => [r.account_id, r.worker_name]);
+  // A removed site has history, and nothing that can act on it.
+  const removed = new Set(result.sites.filter(r => r.state === 'removed').map(r => canonical([r.tenant, r.id])));
+  const ofRemoved = r => removed.has(canonical([r.tenant, r.site]));
   if (result.principals.some(r => !tenants.has(canonical(r.tenant))) ||
       result.sites.some(r => !tenants.has(canonical(r.tenant))) ||
       result.tokens.some(r => !hex(r.digest) || !principal(r.tenant, r.principal)) ||
       result.grants.some(r => !principal(r.tenant, r.principal) ||
-        (r.site !== null && !site(r.tenant, r.site)) || !grantActions.has(canonical(r.action))) ||
-      result.sites.some(r => !['pending', 'active'].includes(r.state)) ||
+        (r.site !== null && !site(r.tenant, r.site)) || !grantActions.has(canonical(r.action)) || !known.has(r.action)) ||
+      result.sites.some(r => {
+        const add = operations.get(r.add_id);
+        return !['pending', 'active', 'removed'].includes(r.state) || !identityFits(r) ||
+          (r.add_id !== null && (add?.required_action !== actions.siteAdd || add.tenant !== r.tenant || add.site !== r.id));
+      }) ||
+      result.grants.some(r => r.action !== actions.operationsRead && ofRemoved(r)) ||
+      result.passkeys.some(r => r.enabled === 1 && ofRemoved(r)) ||
+      result.enrollments.some(r => r.state === 'active' && ofRemoved(r)) ||
+      result.operations.some(r => ['queued', 'running'].includes(r.state) && ofRemoved(r)) ||
       // A site add that was cancelled, expired or released has no site row.
       result.operations.some(r => !principal(r.tenant, r.principal) ||
         (r.required_action !== actions.siteAdd && !site(r.tenant, r.site)) ||

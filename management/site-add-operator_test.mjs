@@ -143,7 +143,7 @@ async function setup(body, { recover = true, claim = true, folder = true } = {})
     const put = (path, text) => Deno.writeTextFile(path, text, { mode: 0o600 });
     if (folder) await put(paths.started, '');
     const flags = ['--tenant', 't', '--site', 'blog', '--operation', operationId];
-    Object.assign(f, { store, paths, operationId, put, flags, lead: lead.digest, digest,
+    Object.assign(f, { db: open, store, paths, operationId, put, flags, lead: lead.digest, digest,
       row: () => store.operations.get('t', 'blog', operationId),
       siteRow: async () => (await store.sites.list('t'))[0]?.state ?? 'absent',
       audit: async () => store.audit.list('t'),
@@ -312,6 +312,16 @@ Deno.test('W8 settle needs an evidence word that permits the state', () =>
     assert.equal(await f.siteRow(), 'pending');
     assert.ok((await f.audit()).some(row => row.event === 'operation.settle.failed.left_as_named'));
     assert.match((await f.manage(['site list', '--tenant', 't'])).text, /^site blog \(pending\)$/);
+  }));
+
+Deno.test('an unknown add whose site row is not its own is ended with left_as_named only', () =>
+  setup(async f => {
+    await f.old();
+    f.db.exec("UPDATE sites SET state = 'active' WHERE id = 'blog'");
+    await refused(f.add('settle', ['--state', 'failed', '--evidence', 'nothing_left']), /This add is not open/);
+    assert.equal((await f.add('settle', ['--state', 'failed', '--evidence', 'left_as_named'])).code, 0);
+    assert.deepEqual([(await f.row()).state, await f.siteRow()], ['failed', 'active']);
+    await refused(f.add('settle', ['--state', 'partial', '--evidence', 'left_as_named']), /This add is not open/);
   }));
 
 Deno.test('W8 nothing_left needs two complete readings with nothing of the name or the nonce', () =>

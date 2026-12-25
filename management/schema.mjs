@@ -1,9 +1,9 @@
 import { StoreError } from './store-driver.mjs';
 
 // The version that schema.sql creates and that the service accepts.
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 // schemaDigest of a store that schema.sql made. A test compares the two.
-export const SCHEMA_DIGEST = '5491401441bd3b55c698dc300abe143175b91dc7e3b6e5a53db1a8d3f7c1eeb9';
+export const SCHEMA_DIGEST = '62b99ad30bc97c76d9f10ba4d53c28437aa663be9218e090b0cb388c42c37278';
 
 // Each table, index and trigger, with one space for each run of white space. The
 // filter looks at the table, so a trigger with any name on our tables is seen.
@@ -54,7 +54,7 @@ const rebuilt = {
     'digest', 'config_revision', 'action', 'requester_token', 'approver_token'],
 };
 
-// Create a new store, or move a version 1 or 2 store to the current version, in
+// Create a new store, or move a store of an older version to the current version, in
 // one transaction. Only the operator calls this. The service never migrates.
 export async function migrateStore(driver, schemaText) {
   const read = async (sql, params = []) => (await driver.read({ sql, params })).rows;
@@ -72,16 +72,24 @@ export async function migrateStore(driver, schemaText) {
     await driver.atomic([...statements, sameObjects(statements)]);
     return { from: 0, to: SCHEMA_VERSION };
   }
-  if (versions.length !== 1 || ![1, 2].includes(versions[0])) throw new Error('Unsupported management schema');
+  if (versions.length !== 1 || ![1, 2, 3].includes(versions[0])) throw new Error('Unsupported management schema');
   const [from] = versions;
   // A second migration at the same time stops here on the primary key.
   const before = [{ sql: 'INSERT INTO schema_version VALUES (?)', params: [SCHEMA_VERSION] }], after = [];
-  // Version 3 gave each site a state. The sites of an older store are active.
+  // Version 3 gave each site a state, and version 4 the state removed, its Worker and its add.
+  // The sites of a version 1 or 2 store are active.
   // The table is not renamed, because other tables refer to it by name.
   const siteColumns = (await read('PRAGMA table_info(sites)')).map(row => row.name);
-  if (siteColumns.length && !siteColumns.includes('state')) {
-    before.push({ sql: "ALTER TABLE sites ADD COLUMN state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('pending', 'active'))",
-      params: [] });
+  const add = text => before.push({ sql: 'ALTER TABLE sites ADD COLUMN ' + text, params: [] });
+  const state = "TEXT NOT NULL DEFAULT 'active' CHECK (NAME IN ('pending', 'active', 'removed'))";
+  if (siteColumns.length) {
+    if (!siteColumns.includes('state')) add('state ' + state.replace('NAME', 'state'));
+    else {
+      add('state_next ' + state.replace('NAME', 'state_next'));
+      for (const sql of ['UPDATE sites SET state_next = state', 'ALTER TABLE sites DROP COLUMN state',
+        'ALTER TABLE sites RENAME COLUMN state_next TO state']) before.push({ sql, params: [] });
+    }
+    for (const name of ['account_id', 'worker_name', 'worker_id', 'nonce', 'add_id']) add(name + ' TEXT');
   }
   for (const [table, names] of from === 1 ? Object.entries(rebuilt) : []) {
     const columns = (await read('PRAGMA table_info(' + table + ')')).map(row => row.name);

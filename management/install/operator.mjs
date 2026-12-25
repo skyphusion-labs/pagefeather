@@ -66,11 +66,13 @@ export function checkArguments(command, options, { record, terminal = false }) {
   }
   const needs = (NEEDS[command] ?? []).filter(name => name !== 'site' || !options.tenantOnly);
   for (const name of needs) if (options[name] === undefined) refuse(`This command needs ${OPTIONS[name][0]}.`);
+  const old = command === 'grant remove';
   for (const name of needs) {
     const [, field, kind] = OPTIONS[name];
-    if (!checks[kind](options[name])) refuse(`A value is not valid: ${field}.`);
+    // The store can hold an old word that is not an action any more. It can only be removed.
+    if (!checks[old && name === 'action' ? 'id' : kind](options[name])) refuse(`A value is not valid: ${field}.`);
   }
-  if (options.tenantOnly && !tenantGrants.includes(options.action)) {
+  if (options.tenantOnly && !tenantGrants.includes(options.action) && !(old && !checks.action(options.action))) {
     refuse(`--tenant-only takes only these actions: ${tenantGrants.join(', ')}.`);
   }
   // The store adds no grant for a site with one of these, and its refusal does not say why

@@ -229,6 +229,9 @@ export const moveCases = {
     await kind(enable({}, storeAt(f, 'store-1', 1)), 'refused', 'the old writer');
     for (const host of [undefined, '', 'Manage.example', 'https://manage.example']) assert.throws(() => enable({ host }), /Invalid store input: host/);
     await kind(g.store.challenges.confirm({ claimId: id(), ...input }), 'refused', 'after the refusals');
+    await raw(g, "UPDATE sites SET state = 'removed' WHERE tenant = 't' AND id = 's'");
+    await kind(enable(), 'refused', 'a removed site');
+    await raw(g, "UPDATE sites SET state = 'active' WHERE tenant = 't' AND id = 's'");
     await kind(enable(), 'won');
     const on = await rows(g, 'SELECT credential_id FROM passkeys WHERE enabled = 1');
     assert.deepEqual(on, [{ credential_id: input.credentialId }], 'only the passkey that the operator named');
@@ -309,6 +312,74 @@ export const moveCases = {
     await refusedWith(activateMove(activation(source, third, more)), 'reconcile', /not equal to the snapshot/);
     assert.equal((await writerOf(third)).phase, 'paused');
     await activateMove(activation(source, destination, snapshot));
+  },
+
+  async 'the snapshot keeps the Worker of a site, and refuses site rows that cannot be true'(open) {
+    const { f, source, destination } = await begin(open);
+    const hex = c => c.repeat(32);
+    await raw(f, "UPDATE sites SET account_id = ?, worker_name = 'w-one', worker_id = ?, nonce = ? WHERE tenant = 't' AND id = 's'",
+      hex('a'), hex('b'), 'c'.repeat(20));
+    await pauseSource({ source, generation: 1, ...op() });
+    const snapshot = await readSnapshot(source);
+    // The rows are sorted again, so only the changed value can be the reason of a refusal.
+    const checked = s => {
+      for (const [table, list] of Object.entries(s.tables)) {
+        if (table !== 'audit') list.sort((a, b) => canonical(a) < canonical(b) ? -1 : 1);
+      }
+      return sealed(s).then(validateSnapshot);
+    };
+    const at = (s, tenant, name) => s.tables.sites.find(row => row.tenant === tenant && row.id === name);
+    const sites = snapshot.tables.sites;
+    assert.deepEqual([at(snapshot, 't', 's').worker_id, at(snapshot, 't', 's2').worker_id], [hex('b'), null]);
+    const twin = { account_id: hex('a'), worker_name: 'w-two', worker_id: hex('d') };
+    const write = snapshot.tables.operations.find(row => row.required_action === actions.write && row.site === 's');
+    const edits = {
+      'half of an identity': s => { at(s, 't', 's').worker_id = null; },
+      'a nonce with no Worker': s => { at(s, 't', 's2').nonce = 'c'.repeat(20); },
+      'an account that is not an id': s => { at(s, 't', 's').account_id = 'x'; },
+      'a Worker name that is not a name': s => { at(s, 't', 's').worker_name = 'A b'; },
+      'one Worker id for two sites': s => { Object.assign(at(s, 't', 's2'), twin, { worker_id: hex('b') }); },
+      'one Worker name for two sites': s => { Object.assign(at(s, 't', 's2'), twin, { worker_name: 'w-one' }); },
+      'an add that is not there': s => { at(s, 't', 's2').add_id = id(); },
+      'an add that is another command': s => { at(s, 't', 's').add_id = write.id; },
+      'an unknown state': s => { at(s, 't', 's').state = 'gone'; },
+      'a removed site with rights': s => { at(s, 't', 's').state = 'removed'; },
+      'a reserved word in a grant': s => { s.tables.grants.find(row => row.site === 's').action = 'sites.update'; },
+    };
+    for (const [name, edit] of Object.entries(edits)) {
+      const copy = structuredClone(snapshot);
+      edit(copy);
+      await refusedWith(checked(copy), 'incompatible');
+    }
+    // The controls: two Workers, and a removed site that kept only history.
+    const good = structuredClone(snapshot);
+    Object.assign(at(good, 't', 's2'), twin);
+    await checked(good);
+    // Each part that is left on a removed site is refused alone.
+    const bare = structuredClone(snapshot), mine = row => row.tenant === 't' && row.site === 's';
+    at(bare, 't', 's').state = 'removed';
+    const t = bare.tables;
+    t.grants = t.grants.filter(row => !mine(row) || row.action === actions.operationsRead);
+    bare.counts.grants = t.grants.length;
+    for (const row of t.passkeys.filter(mine)) row.enabled = 0;
+    for (const row of t.enrollments.filter(mine)) row.state = 'paused';
+    for (const row of t.operations.filter(mine)) if (row.state === 'queued') row.state = 'cancelled';
+    await checked(bare);
+    for (const [name, edit] of Object.entries({
+      grant: s => { s.tables.grants.find(row => mine(row)).action = actions.write; },
+      passkey: s => { s.tables.passkeys.find(row => mine(row)).enabled = 1; },
+      enrollment: s => { s.tables.enrollments.find(row => mine(row)).state = 'active'; },
+      operation: s => { s.tables.operations.find(row => mine(row) && row.state === 'cancelled').state = 'queued'; },
+    })) {
+      const copy = structuredClone(bare);
+      edit(copy);
+      await refusedWith(checked(copy), 'incompatible');
+    }
+    await stageSnapshot(destination, snapshot, { expectedStoreId: 'store-2' });
+    await activateMove(activation(source, destination, snapshot));
+    assert.deepEqual(await rows({ driver: destination.driver }, 'SELECT * FROM sites ORDER BY tenant, id'),
+      await rows(f, 'SELECT * FROM sites ORDER BY tenant, id'));
+    assert.equal(sites.length, (await rows(f, 'SELECT id FROM sites')).length);
   },
 
   async 'a copy of a store that was not paused never becomes active'(open) {
