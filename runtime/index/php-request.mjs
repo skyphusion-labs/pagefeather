@@ -222,6 +222,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				// and 0 drops, so one runtime compiled everything the pages used.
 				const dumpHeaders = { 'x-isolate': ISOLATE_ID, 'x-runtime-drops': String(workerState.runtimeDrops), 'x-runtimes': String(rt.runtimeSerial) };
 				if (!rt.bootPromise) return new Response('not booted', { status: 409, headers: dumpHeaders });
+				if (OPCACHE_REMOTE) return new Response('OPcache dump is unavailable with remote packs', { status: 409, headers: dumpHeaders });
 				const { php } = await rt.bootPromise;
 				const files = {};
 				const walk = (dir) => {

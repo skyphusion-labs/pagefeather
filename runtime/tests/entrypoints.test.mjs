@@ -160,3 +160,27 @@ test('the alarm does not end while a write to the persistent cache is not settle
 	await alarm;
 	assert.equal(ended, true);
 });
+
+test('a remote OPcache dump refuses before reading an unheld file and preserves counters (#4500)', async () => {
+	const origin = 'https://site.example';
+	let ended = 0;
+	const packs = { remotePacks: { has: () => false, endRequest() { ended++; } } };
+	const php = {
+		listFiles: () => ['unheld.bin'],
+		isDir: () => false,
+		readFileAsBuffer() { assert.fail('read from an unheld pack'); },
+	};
+	const bootPromise = Promise.resolve({ php });
+	const state = {
+		oc: {}, packs, siteOrigin: () => origin, ISOLATE_ID: 'test', runtimeDrops: 2,
+		OPCACHE_REMOTE: true, rt: { bootPromise, bootOrigin: origin, runtimeSerial: 3 },
+	};
+	const call = path => handleInner(state, new Request(origin + path), {}, new URL(origin + path), true, 0, {});
+	const response = await call('/_opcache-dump');
+	assert.equal(response.status, 409);
+	assert.match(await response.text(), /remote packs/);
+	assert.deepEqual(['x-isolate', 'x-runtime-drops', 'x-runtimes'].map(key => response.headers.get(key)), ['test', '2', '3']);
+	assert.equal(ended, 1);
+	assert.equal(state.rt.bootPromise, bootPromise);
+	assert.equal((await call('/_last')).status, 200);
+});
