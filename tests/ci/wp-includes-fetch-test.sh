@@ -47,7 +47,7 @@ run down "$T/empty"
 
 run good "$T/fresh"
 [ "$rc" = 0 ] && [ "$(ls "$T/fresh" | wc -l)" -eq 4 ] && [ "$(wc -l < "$T/log")" -eq 4 ] && ok "no cache: downloads the four files" || no "no cache, good host (rc=$rc)"
-head -1 "$T/log" | grep -q '^-q -fsSL --retry 8 --retry-all-errors --retry-max-time [0-9]* --connect-timeout 10 --max-time 30 -o ' \
+head -1 "$T/log" | grep -q '^-q -fsSL --retry 8 --retry-all-errors --retry-max-time 120 --connect-timeout 10 --max-time 30 -o ' \
   && ok "the download has 8 retries with curl's growing delay and a time limit" || no "curl arguments"
 
 run wrong "$T/badnet"

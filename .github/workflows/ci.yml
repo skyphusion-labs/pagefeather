@@ -1049,7 +1049,7 @@ jobs:
           path: ${{ runner.temp }}/wp-includes
           key: wp-includes-7.2-3c80d44f6ca0d5d9b0d68274952a645fc174c50d4a563d1b2f05afa757bc04be-f7982d7f73bbdbbdc4ed753580eccd3c313ff17b3ae8b0590b254631caf2da69-68c9c675d3805a343835728d98a0efedf0df9833cb904bebf909c7e0fda5c61c-642ddb2b9c85948d7302d9b216f56eb1f8cc18d5487f2ee8b8d7e21f3460c054
       - name: Fetch the pinned WordPress files, sha256-checked (#4693)
-        # Downloads only what the cache did not give, retries for at most about 5.5 min, and fails on a wrong hash or a file it cannot get.
+        # Downloads only what the cache did not give, retries for at most about 5.6 min, and fails on a wrong hash or a file it cannot get.
         timeout-minutes: 8
         run: bash tests/ci/wp-includes-fetch.sh "$RUNNER_TEMP/wp-includes"
       - name: Save the pinned WordPress files to the cache (#4693)
