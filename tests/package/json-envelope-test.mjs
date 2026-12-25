@@ -136,6 +136,18 @@ for (const [n, argv] of cases.entries()) {
   const cut = await reason([one]);
   ok('4683 one line longer than 8000 characters keeps its start and says that it was cut',
     cut === `${one.slice(0, 7900)}\n[the line is cut here: ${one.length - 7900} characters left out]`, `${cut.length} ${cut.slice(-80)}`);
+  const ended = await reason(['a', 'b', 'x'.repeat(9000)]);
+  ok('4683 a last line that does not fit keeps its end and says how much of it was cut',
+    ended === `a\nb\n[the line is cut here: ${9000 - 7797} characters left out]\n${'x'.repeat(7797)}`, `${ended.length} ${ended.slice(0, 120)}`);
+  const both = await reason(['f'.repeat(7000), 'mm', 'x'.repeat(9000)]);
+  ok('4683 a long first line, a middle line and a long last line: every loss is counted and the result fits',
+    both.length <= 8000 && both === `${'f'.repeat(3900)}\n[the line is cut here: 3100 characters left out]\n[2 characters left out]\n[the line is cut here: 5100 characters left out]\n${'x'.repeat(3900)}`, `${both.length}`);
+  const wideFirst = await reason(['f'.repeat(9000), 'the end']);
+  ok('4683 a first line longer than the bound, then a short last line: both ends are kept',
+    wideFirst === `${'f'.repeat(3900)}\n[the line is cut here: 5100 characters left out]\nthe end`, `${wideFirst.length} ${wideFirst.slice(-80)}`);
+  const help = `usage: x\n${many(100).join('\n')}`;
+  const fromUsage = await reason([help], 2);
+  ok('4683 control: a text that starts with its usage and has no later one keeps its first 2000 characters, as before', fromUsage === help.slice(0, 2000), `${fromUsage.length} ${fromUsage.slice(0, 80)}`);
   const usage = await reason([`refused\n${many(100).join('\n')}\nusage: x`], 2);
   ok('4683 control: text before a usage text keeps its last 2000 characters, as before', usage === many(100).join('\n').slice(-2000), usage.slice(0, 80));
   const failed = await reason([...many(100), 'error: no', ...many(5)], 1);
