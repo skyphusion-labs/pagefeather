@@ -1840,14 +1840,19 @@ function unprovenRemoval({ name, kind, acct, items, live }) {
   const stays = judged.filter((i) => i.keep);
   const goes = judged.filter((i) => !i.keep);
   const gaps = [...new Set(blocked.flatMap((i) => i.gaps))];
+  // pagefeather#4682: for a bad OC_KV id, the reads of the other bindings that did not succeed. A reason that this text
+  // already gives for the bucket is not given again.
+  const unsure = items.find((i) => i.badId)?.unsure || [];
+  const unsaid = unsure.filter((what) => !gaps.some((g) => g.what === what) && !stays.some((i) => i.keep.includes(what)));
   return [
     `worker remove ${name}: Nothing was deleted.`,
     ...(badId ? [BAD_KV_ID] : []),
     ...(badShared ? [BAD_KV_SHARED] : []),
+    ...(unsure.length ? [`It is not known if another Worker or Pages project uses that namespace, ${unsaid.length ? `because: ${unsaid.join('; ')}.` : 'for the reason that this text gives for the R2 bucket.'}`] : []),
     ...(blocked.length ? [`It is not proven that ${blocked.map((i) => partText(i.part, i.id)).join(' and ')} can be deleted, because:`,
       ...gaps.map((g) => (badId ? `  ${g.what}.` : `  ${g.what}. ${g.fix}.`))] : []),
     `${badId ? 'You can remove the site by hand' : 'If the same read fails each time, you can remove the site by hand, without this proof,'} on Cloudflare account ${acct}. First verify yourself that what you delete belongs to this site and that no other Worker or Pages project uses it. Run each wrangler command ${NO_CONFIG}.`,
-    ...(badId ? [`  Before you delete the Worker, open the Cloudflare dashboard of account ${acct}: Workers & Pages, the Worker ${name}, Settings, Bindings. Write down the namespace that OC_KV is bound to.`] : []),
+    ...(badId && !badShared ? [`  Before you delete the Worker, open the Cloudflare dashboard of account ${acct}: Workers & Pages, the Worker ${name}, Settings, Bindings. Write down the namespace that OC_KV is bound to.`] : []),
     `  Delete the Worker${kind === 'wp' ? ' (this DELETES its database with all its content; there is no undo)' : ''}, run: ${onAccount(acct)} delete --name ${name}`,
     ...goes.map((i) => `  Then ${handDelete(i.part, i.id, acct)}`),
     ...(badId && !badShared ? ['  Then, on the Workers KV page of that dashboard, delete exactly the namespace that you wrote down, and only after you checked that no other Worker or Pages project uses it.'] : []),
@@ -1963,7 +1968,8 @@ export async function readRemoval(ctx, a) {
     const id = kvB.namespace_id;
     // pagefeather#4682: a missing id is not the same id as another missing id.
     const badShared = typeof id === 'string' && id !== '' && others.bindings.some((b) => b.type === 'kv_namespace' && b.namespace_id === id);
-    items.push({ part: 'KV namespace', id, badId: true, badShared }); // pagefeather#4636: refused below, with no request for it
+    const unsure = badShared ? [] : [...others.unproven, ...others.unread.map((g) => g.what)];
+    items.push({ part: 'KV namespace', id, badId: true, badShared, unsure }); // pagefeather#4636: refused below, with no request for it
   } else if (kvB) {
     const id = kvB.namespace_id;
     const t = await call(ctx, 'GET', removalResourcePath(ctx, { part: 'KV namespace', id }));

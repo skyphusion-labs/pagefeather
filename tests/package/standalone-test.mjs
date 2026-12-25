@@ -1131,6 +1131,8 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     // pagefeather#4682: a KV id that is not 32 hex can only come from a report that was edited by hand.
     'a short KV id': { ...good, resources: [{ part: 'KV namespace', id: 'aa', retained: false }] },
     'a KV id of 32 characters that are not hex': { ...good, resources: [{ part: 'KV namespace', id: 'z'.repeat(32), retained: false }] },
+    'a good bucket and then a bad KV id': { ...good, resources: [{ part: 'R2 bucket', id: 'pf-sa-blog-media', retained: false }, { part: 'KV namespace', id: 'aa', retained: false }] },
+    'a bad KV id and then a good bucket': { ...good, resources: [{ part: 'KV namespace', id: 'aa', retained: false }, { part: 'R2 bucket', id: 'pf-sa-blog-media', retained: false }] },
   };
   const put = (name, obj) => { const f = join(work, `rs-${name.replaceAll(' ', '-')}.json`); writeFileSync(f, JSON.stringify(obj), { mode: 0o600 }); return f; };
   const partial = join(work, 'rs-partial.json'); writeFileSync(partial, '{', { mode: 0o600 });
@@ -2391,7 +2393,7 @@ for (const [kind, inventory] of [
     const r = await go(args, cf);
     ok(`#4682 ${label} binds the same malformed id: the refusal says so, has no step that deletes the namespace and does not print the id`,
       r.code === 2 && deletes(cf).length === 0 && cf.writes().length === 0 && noKvRequest(cf) && r.err.includes(`${badSentence}\n${sharedSentence}\n`)
-      && !r.err.includes('delete exactly the namespace') && !/kv namespace delete/.test(r.err) && !r.err.includes('not/hex') && clean(r.err), `${r.code} ${r.err}`);
+      && !r.err.includes('delete exactly the namespace') && !r.err.includes('Write down the namespace') && !/kv namespace delete/.test(r.err) && !r.err.includes('not/hex') && clean(r.err), `${r.code} ${r.err}`);
   }
   for (const [label, mine, theirs] of [
     ['another malformed id on another Worker', kvBinding(badKv), kvBinding('other-bad-id')],
@@ -2458,6 +2460,27 @@ for (const [kind, inventory] of [
   const makeKv = setup({}, goodKv); seed(makeKv, 'blog', [sa.TAG], WP);
   const mk = await go(['preview', 'update', 'blog'], makeKv, { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } });
   ok('#4684 control: a KV namespace that update creates is shown by its title', mk.code === 0 && mk.out.split('\n').includes('  create KV namespace pf-sa-blog-oc'), `${mk.code} ${mk.out}${mk.err}`);
+
+  // pagefeather#4682: the other bindings could not all be read, so it is not known who uses the namespace with the bad id.
+  const unsureStart = 'It is not known if another Worker or Pages project uses that namespace, ';
+  const flatHistory = { pages: [{ name: 'docs', deployment_configs: {}, latest_deployment: { id: 'd' } }], history: [{ id: 'd', uses_functions: true }] };
+  const times = (text, part) => text.split(part).length - 1;
+  for (const kind of ['a', 'wp']) {
+    for (const [label, init, reason] of [
+      ['a failed read', { scriptsListDeniedOnce: true }, 'Workers scripts list could not be read (HTTP 403, Cloudflare code 10000)'],
+      ['an unproven Pages history', flatHistory, 'a Pages project has deployments whose history could not be verified as entirely static'],
+    ]) {
+      const cf = setup(init, badKv); if (kind === 'a') seed(cf, 'blog', [sa.TAG], A.map((b) => (b.name === 'OC_KV' ? kvBinding(badKv) : b)));
+      const r = await go(kind === 'a' ? ['remove', 'blog', '--keep-data'] : args, cf);
+      const line = r.err.split('\n').find((l) => l.startsWith(unsureStart)) ?? '';
+      ok(`#4682 kind ${kind}, ${label}, a malformed id: the refusal says it is not known who uses the namespace, gives the reason once and keeps the delete step`,
+        r.code === 2 && deletes(cf).length === 0 && times(r.err, unsureStart) === 1 && times(r.err, reason) === 1
+        && (kind === 'a' ? line === `${unsureStart}because: ${line.slice(unsureStart.length + 9)}` && line.includes(reason) : line === `${unsureStart}for the reason that this text gives for the R2 bucket.`)
+        && r.err.includes('delete exactly the namespace that you wrote down, and only after you checked') && clean(r.err), `${r.code} ${r.err}`);
+    }
+  }
+  const sure = await go(args, setup({}, badKv));
+  ok('#4682 control: with every other binding read, the refusal does not say that the use is not known', sure.code === 2 && !sure.err.includes(unsureStart), sure.err);
 
   // 3. The account id: checked before the first request.
   for (const acct of ['a'.repeat(31), 'a'.repeat(32) + ';id', 'A'.repeat(32), dirty, '', undefined]) {
