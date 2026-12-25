@@ -217,6 +217,8 @@ function placementOf(p, who) {
 // ---------------------------------------------------------------- the account
 
 const why = (r) => (r.errors && r.errors.length ? r.errors.map((e) => `${e.code} ${e.message}`).join('; ') : `HTTP ${r.status}`);
+// pagefeather#4636: the same, on one line and bounded, for a refusal that quotes it.
+const whyLine = (r) => oneLine(why(r)).slice(0, 300);
 async function call(ctx, method, path, body, idempotent = false) {
   try { return await cfFetch(ctx.token, method, path, { body, fetchImpl: ctx.fetchImpl, idempotent }); }
   catch (e) { return { status: 0, ok: false, result: null, json: null, raw: '', errors: [{ code: 0, message: `the request failed (${safeErrCode(e)})` }] }; }
@@ -306,10 +308,10 @@ export async function ownership(ctx, name) {
   if (!listed) {
     if (set.ok) return { state: 'unknown', note: `${name} is not in the Worker list but its settings read answered: the two reads disagree. ${LAG_HINT}` };
     if (isEmptyReservation(set)) return { state: 'unknown', emptyReservation: true, note: 'no deployment reported' };
-    return isAbsentRead(set) ? { state: 'absent' } : { state: 'unknown', note: `${name} is not in the Worker list and its settings read did not confirm that (${why(set)})` };
+    return isAbsentRead(set) ? { state: 'absent' } : { state: 'unknown', note: `${name} is not in the Worker list and its settings read did not confirm that (${whyLine(set)})` };
   }
   const tags = tagsOf(set);
-  if (!tags) return { state: 'unknown', note: `${name} exists and its tags could not be read from its settings (${why(set)})` };
+  if (!tags) return { state: 'unknown', note: `${name} exists and its tags could not be read from its settings (${whyLine(set)})` };
   // The cross-check: the list filter must agree with the settings read. A filter that answers and disagrees is a refusal; a filter
   // that is not answered does not decide anything (the settings read is the record).
   const filt = await listInventory(ctx, `${base}?tags=${TAG}:yes`);
@@ -1710,6 +1712,9 @@ async function staticPagesHistory(ctx, project) {
   return false;
 }
 
+// pagefeather#4636: a Pages project name is also a label of <name>.pages.dev, and a DNS label has at most 63 characters.
+const PAGES_NAME_SHOWN = 63;
+
 // pagefeather#4602: two kinds of gap, never told apart by their text. `unread` is a read that failed, so a later run can answer
 // it: removal refuses before its first delete. `unproven` is a fact that a later run cannot change: removal keeps the resource.
 // Every list and script that did read is still looked at, so a binding that was found counts even when another read failed.
@@ -1782,7 +1787,7 @@ async function bindingsOfOthers(ctx, name) {
     unread.push({ what: `a script or project in those lists could not be read${named.length ? ` (${named.slice(0, 3).join(', ')}${more})` : ''}`, fix: 'Give the token Workers Scripts Read and Pages Read, and run again' });
   }
   if (split.length) unread.push({ what: `these Workers are in a gradual deployment (no version at 100%), so what they bind cannot be read: ${workerList(split)}`, fix: 'Finish or roll back the gradual deployment of each, and run again' });
-  if (bare.length) unread.push({ what: `these Workers have no deployment, so what they bind cannot be read: ${workerList(bare)}`, fix: 'Deploy or delete each one, then run again' });
+  if (bare.length) unread.push({ what: `these Workers have no deployment, so what they bind cannot be read: ${workerList(bare)}`, fix: 'Check each one first; it can be a Worker that is being made now, so wait and run again. If it is not, deploy it, or delete it only if you own it and do not need it' });
   const lost = [];
   let notStatic = false;
   for (const project of pages || []) {
@@ -1794,7 +1799,7 @@ async function bindingsOfOthers(ctx, name) {
   if (notStatic) unproven.push('a Pages project has deployments whose history could not be verified as entirely static');
   if (lost.length) {
     const more = lost.length > 3 ? `, and ${lost.length - 3} more` : '';
-    unread.push({ what: `the deployment history of these Pages projects could not be read: ${lost.slice(0, 3).map((l) => `${l.name} (${l.got})`).join(', ')}${more}`, fix: 'If the token lacks the permission, give it "Pages Read" and run again' });
+    unread.push({ what: `the deployment history of these Pages projects could not be read: ${lost.slice(0, 3).map((l) => `${l.name.length <= PAGES_NAME_SHOWN ? l.name : 'a project whose name cannot be shown'} (${l.got})`).join(', ')}${more}`, fix: 'If the token lacks the permission, give it "Pages Read" and run again' });
   }
   return { complete: !unread.length && !unproven.length, bindings, unread, unproven };
 }
@@ -1811,30 +1816,38 @@ const NO_CONFIG = 'in a folder with no Wrangler configuration file (an account_i
 // (developers.cloudflare.com/r2/buckets/delete-buckets/, read 2026-12-25), so the hand step empties it first.
 const idShown = (part, id) => typeof id === 'string' && (part === 'R2 bucket' ? R2_BUCKET_RE : ID32_RE).test(id);
 const partText = (part, id) => (idShown(part, id) ? `${part} ${id}` : `${part} (its ${part === 'R2 bucket' ? 'name' : 'id'} cannot be shown)`);
-// `title` is the KV namespace title that Pagefeather made for the site. A value that fails its check gets no command.
-const handDelete = (part, id, acct, title) => {
-  if (part === 'R2 bucket') return idShown(part, id)
+// A value that fails its check gets no command.
+const handDelete = (part, id, acct) => {
+  if (!idShown(part, id)) return part === 'R2 bucket'
+    ? `check the buckets on the R2 object storage page of the Cloudflare dashboard of account ${acct}. The bucket name that Cloudflare gave is not a valid R2 bucket name, so no command is printed`
+    : `check the namespaces on the Workers KV page of the Cloudflare dashboard of account ${acct}. The id that Cloudflare gave is not 32 hex characters, so no command is printed`;
+  return part === 'R2 bucket'
     ? `empty the bucket ${id} (Cloudflare dashboard of account ${acct}: R2 object storage, the bucket, Settings, Empty Bucket; this deletes every object in it, with no undo, and Cloudflare refuses to delete a bucket that holds objects), then run: ${onAccount(acct)} r2 bucket delete ${id}`
-    : `check the buckets on the R2 object storage page of the Cloudflare dashboard of account ${acct}. The bucket name that Cloudflare gave is not a valid R2 bucket name, so no command is printed`;
-  return idShown(part, id)
-    ? `run: ${onAccount(acct)} kv namespace delete --namespace-id ${id}`
-    : `open the Workers KV page of the Cloudflare dashboard of account ${acct} and delete the namespace with the title ${title}. The id that Cloudflare gave is not 32 hex characters, so no command is printed. If no namespace has that title, delete nothing`;
+    : `run: ${onAccount(acct)} kv namespace delete --namespace-id ${id}`;
 };
 
 // Said while the Worker is still there, so "run again" works. A read that fails each time must not trap the operator, so it also
 // says how to remove the site by hand, without the proof, and what stays: after the Worker is gone nothing else names it.
-function unprovenRemoval({ name, kind, acct, items, live, title }) {
-  const blocked = items.filter((i) => i.gaps?.length);
-  const stays = items.filter((i) => i.keep);
-  const goes = items.filter((i) => !i.keep);
+// pagefeather#4636: an OC_KV id that is not 32 hex (badId) goes into no request, so the namespace can be neither judged nor deleted
+// here, and a later run reads the same id.
+const BAD_KV_ID = 'Cloudflare gave an id for the OC_KV namespace that is not 32 hex characters, so this command sends no request for that namespace and cannot remove the site. Running it again cannot change this.';
+function unprovenRemoval({ name, kind, acct, items, live }) {
+  const badId = items.some((i) => i.badId);
+  const judged = items.filter((i) => !i.badId);
+  const blocked = judged.filter((i) => i.gaps?.length);
+  const stays = judged.filter((i) => i.keep);
+  const goes = judged.filter((i) => !i.keep);
   const gaps = [...new Set(blocked.flatMap((i) => i.gaps))];
   return [
     `worker remove ${name}: Nothing was deleted.`,
-    `It is not proven that ${blocked.map((i) => partText(i.part, i.id)).join(' and ')} can be deleted, because:`,
-    ...gaps.map((g) => `  ${g.what}. ${g.fix}.`),
-    `If the same read fails each time, you can remove the site by hand, without this proof, on Cloudflare account ${acct}. First verify yourself that what you delete belongs to this site and that no other Worker or Pages project uses it. Run each wrangler command ${NO_CONFIG}.`,
+    ...(badId ? [BAD_KV_ID] : []),
+    ...(blocked.length ? [`It is not proven that ${blocked.map((i) => partText(i.part, i.id)).join(' and ')} can be deleted, because:`,
+      ...gaps.map((g) => (badId ? `  ${g.what}.` : `  ${g.what}. ${g.fix}.`))] : []),
+    `${badId ? 'You can remove the site by hand' : 'If the same read fails each time, you can remove the site by hand, without this proof,'} on Cloudflare account ${acct}. First verify yourself that what you delete belongs to this site and that no other Worker or Pages project uses it. Run each wrangler command ${NO_CONFIG}.`,
+    ...(badId ? [`  Before you delete the Worker, open the Cloudflare dashboard of account ${acct}: Workers & Pages, the Worker ${name}, Settings, Bindings. Write down the namespace that OC_KV is bound to.`] : []),
     `  Delete the Worker${kind === 'wp' ? ' (this DELETES its database with all its content; there is no undo)' : ''}, run: ${onAccount(acct)} delete --name ${name}`,
-    ...goes.map((i) => `  Then ${handDelete(i.part, i.id, acct, title)}`),
+    ...goes.map((i) => `  Then ${handDelete(i.part, i.id, acct)}`),
+    ...(badId ? ['  Then, on the Workers KV page of that dashboard, delete exactly the namespace that you wrote down, and only after you checked that no other Worker or Pages project uses it.'] : []),
     ...(stays.length ? ['These are not part of those steps. Note them before the Worker is gone:', ...stays.map((i) => `  ${partText(i.part, i.id)}: ${i.keep}`)] : []),
     ...(kind === 'a' ? [retainedMysql(live, acct)] : []),
   ].join('\n');
@@ -1842,7 +1855,9 @@ function unprovenRemoval({ name, kind, acct, items, live, title }) {
 
 const removalResourceTypes = { 'R2 bucket': 'r2_bucket', 'KV namespace': 'kv_namespace' };
 
-function removalResourcePath(ctx, item) {
+export function removalResourcePath(ctx, item) {
+  // pagefeather#4636: a KV id that is not 32 hex goes into no request.
+  if (item.part === 'KV namespace' && !idShown(item.part, item.id)) throw new Error('the KV namespace id is not 32 hex characters, so no request is sent for it');
   const id = encodeURIComponent(item.id);
   return item.part === 'R2 bucket'
     ? `/accounts/${ctx.acct}/r2/buckets/${id}`
@@ -1906,13 +1921,18 @@ function retainedMysql(bindings, acct) {
   ].join('\n');
 }
 
+// pagefeather#4636: an opError (cf.mjs) holds Cloudflare's error text as it came. On the remove path it is made one line and bounded.
+// It is done here and not in cf.mjs, so that no other command changes its text.
+const cleanError = (e) => { if (e?.errors) e.message = oneLine(e.message).slice(0, 300); return e; };
+const removalBindings = (ctx, name) => activeVersionBindings(ctx, name, 'worker remove').catch((e) => { throw cleanError(e); });
+
 export async function readRemoval(ctx, a) {
   const name = a.name;
   onAccount(ctx.acct); // pagefeather#4636: before the first request, because every printed command names the account
   const own = await ownership(ctx, name);
   requireOurs(own, 'remove', name);
   const nonce = retryNonceOf(own.tags);
-  const live = await activeVersionBindings(ctx, name, 'worker remove');
+  const live = await removalBindings(ctx, name);
   const kind = kindOf(live);
   if (!kind) refuse(`worker remove: the kind of ${name} could not be told from its bindings. Nothing was deleted.`);
   if (kind === 'wp' && !a.deleteData) refuse(R4_TEXT(name));
@@ -1935,19 +1955,21 @@ export async function readRemoval(ctx, a) {
     items.push({ part: 'R2 bucket', id, ...proof });
   } else if (bucketB) items.push({ part: 'R2 bucket', id: bucketB.bucket_name, keep: 'media files are data, kept unless --delete-data (not available for approach A)', info: true });
   const kvB = live.find((b) => b.type === 'kv_namespace' && b.name === 'OC_KV');
-  if (kvB) {
+  if (kvB && !idShown('KV namespace', kvB.namespace_id)) {
+    items.push({ part: 'KV namespace', id: kvB.namespace_id, badId: true }); // pagefeather#4636: refused below, with no request for it
+  } else if (kvB) {
     const id = kvB.namespace_id;
     const t = await call(ctx, 'GET', removalResourcePath(ctx, { part: 'KV namespace', id }));
     const title = t.ok ? t.result?.title : undefined;
     const bound = (b) => b.type === 'kv_namespace' && b.namespace_id === id;
     // pagefeather#4626: a title that was not read is a failed read. A 404 and another title are facts.
-    const own = t.status !== 404 && typeof title !== 'string' ? [{ what: `the title of ${idShown('KV namespace', id) ? `KV namespace ${id}` : 'the KV namespace that OC_KV binds'} could not be read (${answerOf(t)})`, fix: 'If the token lacks the permission, give it "Workers KV Storage Read" or "Workers KV Storage Edit" and run again' }] : [];
+    const own = t.status !== 404 && typeof title !== 'string' ? [{ what: `the title of KV namespace ${id} could not be read (${answerOf(t)})`, fix: 'If the token lacks the permission, give it "Workers KV Storage Read" or "Workers KV Storage Edit" and run again' }] : [];
     const proof = !own.length && title !== retryName(ocKvTitleFor(name), nonce) ? { keep: `its title is not the one pagefeather made for this site (${ocKvTitleFor(name)}), or the namespace was not found` }
       : shared(bound, own);
     items.push({ part: 'KV namespace', id, ...proof });
   }
   // pagefeather#4602: refused here, before the report file and the first DELETE. After the Worker is gone a second run cannot finish.
-  if (items.some((i) => i.gaps?.length)) refuse(unprovenRemoval({ name, kind, acct: ctx.acct, items, live, title: retryName(ocKvTitleFor(name), nonce) }));
+  if (items.some((i) => i.badId || i.gaps?.length)) refuse(unprovenRemoval({ name, kind, acct: ctx.acct, items, live }));
   return { kind, live, items, nonce };
 }
 
@@ -1959,7 +1981,7 @@ async function removeCmd(ctx, a, io) {
   requireOurs(latest, 'remove', name);
   if (nonce && !latest.tags.includes(retryTagPrefix + nonce)) refuse('The Worker retry tag changed during removal. Nothing was deleted.');
   // pagefeather#3206: read the kind again. A Worker replaced or edited since the first read may now hold its database in the Durable Object.
-  const again = await activeVersionBindings(ctx, name, 'worker remove');
+  const again = await removalBindings(ctx, name);
   const kindNow = Array.isArray(again) ? kindOf(again) : null;
   if (kindNow !== kind) refuse(`worker remove: ${name} changed while this command ran. It was kind ${kind}; its bindings now read as ${kindNow ? `kind ${kindNow}` : 'a kind that cannot be told'}. Nothing was deleted. Check the Worker (pagefeather worker status ${name}), then run worker remove again.`);
   if (a.report) {
@@ -1977,7 +1999,7 @@ async function removeCmd(ctx, a, io) {
   const del = await call(ctx, 'DELETE', `/accounts/${ctx.acct}/workers/scripts/${name}`);
   if (del.status === 403 && (del.errors || []).some((e) => e.code === 10064)) refuse(`worker remove: Cloudflare refused to delete ${name} (403, code 10064): another Worker binds its Durable Object class (a shared namespace). Deleting it would break that Worker, so this command never forces it. Nothing was deleted. Remove or change the other Worker first.`);
   if (del.status === 404) throw Object.assign(new Error(`worker remove: DELETE for ${name} answered HTTP 404. Its data was NOT touched. Check the Worker before retrying.`), { exitCode: EXIT_INCOMPLETE });
-  if (!del.ok) throw opError('worker remove', name, del);
+  if (!del.ok) throw cleanError(opError('worker remove', name, del));
   const gone = await poll(io, READBACK_BOUND_MS, async () => (await ownership(ctx, name)).state === 'absent');
   if (!gone) throw Object.assign(new Error(`worker remove: the Worker ${name} did not read back gone after the delete. Its data was NOT touched. Run worker remove again, or delete ${name} by hand.`), { exitCode: EXIT_INCOMPLETE });
   io.out(`deleted the Worker ${name} (read back gone)${kind === 'wp' ? '; its database went with it' : ''}`);
@@ -1999,7 +2021,7 @@ async function removeCmd(ctx, a, io) {
   for (const l of left) {
     if (l.info) { io.err(`  kept: ${partText(l.part, l.id)}: ${l.keep}`); continue; }
     const where = idShown(l.part, l.id) ? `, ${NO_CONFIG}` : '';
-    io.err(`  LEFT BEHIND: ${partText(l.part, l.id)}: ${l.keep}. Verify nothing else uses it, then by hand${where}: ${handDelete(l.part, l.id, ctx.acct, retryName(ocKvTitleFor(name), nonce))}`);
+    io.err(`  LEFT BEHIND: ${partText(l.part, l.id)}: ${l.keep}. Verify nothing else uses it, then by hand${where}: ${handDelete(l.part, l.id, ctx.acct)}`);
   }
   if (kind === 'a') {
     const notice = retainedMysql(again, ctx.acct);
