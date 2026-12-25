@@ -61,16 +61,30 @@ def api(method, path, ok=(200,)):
     return status, json.loads(raw) if status == 200 and raw else None
 
 
+def whole(path, body):
+    """The rows of a list answer. Refused when the answer is not a success or says that there are more rows."""
+    if body.get('success') is not True or not isinstance(body.get('result'), list):
+        raise Refused(path + ': the answer is not a success')
+    total = (body.get('result_info') or {}).get('total_count')
+    if total is not None and total != len(body['result']):
+        raise Refused(f'{path}: {len(body["result"])} rows of {total}')
+    return body['result']
+
+
+def listed(path):
+    return whole(path, api('GET', path)[1])
+
+
 def script_names():
-    return {row['id'] for row in api('GET', '/workers/scripts')[1]['result']}
+    return {row['id'] for row in listed('/workers/scripts')}
 
 
 def domains():
-    return sorted(d['hostname'] for d in api('GET', '/workers/domains')[1]['result'])
+    return sorted(d['hostname'] for d in listed('/workers/domains'))
 
 
 def workers():
-    return {row['id']: row.get('modified_on') for row in api('GET', '/workers/scripts')[1]['result']}
+    return {row['id']: row.get('modified_on') for row in listed('/workers/scripts')}
 
 
 def namespaces():
@@ -113,7 +127,10 @@ def serving(name):
     status, body = api('GET', f'/workers/scripts/{name}/deployments', ok=(200, 404))
     if status == 404:
         return None
-    return {v['version_id'] for v in body['result']['deployments'][0]['versions']}
+    deployments = body['result']['deployments']
+    if not deployments:
+        raise Refused(name + ': it has no deployment; read the Worker and decide by hand')
+    return {v['version_id'] for v in deployments[0]['versions']}
 
 
 def may_delete(ledger, name, now_serving):
@@ -212,10 +229,11 @@ def deploy(state, tree, name, config, values):
         secrets_file.unlink()
     (state.dir / (name + '.deploy.log')).write_text(result.stdout + result.stderr)
     found = re.findall(r'Current Version ID: (' + UUID.pattern + ')', result.stdout)
-    # Record what serves even after a failed deploy, so that remove can still judge it.
-    state.ledger['workers'][name]['versions'] = sorted(set(found) | (serving(name) or set()))
+    # After a failed deploy, record only what our deploy printed: another party may serve under this name.
+    failed = result.returncode or not found
+    state.ledger['workers'][name]['versions'] = sorted(set(found) | (set() if failed else serving(name) or set()))
     state.save()
-    if result.returncode or not found:
+    if failed:
         raise Refused(name + ': deploy failed, see its log in the state directory')
 
 
@@ -318,14 +336,14 @@ def check(state_path):
 
 
 def read(path):
-    """GET any API path with the run's token. Returns the status and the result rows."""
+    """GET any API path with the run's token. Returns the status and, for a 200, the whole answer."""
     request = urllib.request.Request('https://api.cloudflare.com/client/v4' + path,
                                      headers={'Authorization': 'Bearer ' + os.environ['CLOUDFLARE_API_TOKEN']})
     try:
         with urllib.request.urlopen(request, timeout=60) as reply:
-            return reply.status, json.loads(reply.read()).get('result') or []
+            return reply.status, json.loads(reply.read())
     except urllib.error.HTTPError as exc:
-        return exc.code, []
+        return exc.code, {}
 
 
 ZONE_READS = ('dns_records', 'workers/routes', 'settings', 'rulesets')
@@ -333,41 +351,52 @@ PAGE = 50
 
 
 def scope(other, expected):
-    """Reads that prove the token stops at its own account. Its own Workers list is read first, so a dead token
-    cannot pass. A token that can edit Workers sees the zone names of its account, so a zone list is allowed when
-    every zone is of this account and nothing inside a zone can be read. Prints statuses and counts only."""
+    """A fixed sample of reads that the token must be refused: one other account, the R2 bucket list, the account
+    list, the zone list and four parts of each zone. Other rights on the run account (for example KV, D1 or another
+    zone part) are not tested. Its own Workers list is read first, so a dead token cannot pass. A token that can edit
+    Workers sees the zone names of its account, so a zone list is allowed when every zone is of this account and the
+    four parts are refused. Prints statuses and counts only."""
     own = account(expected or '')
     if not re.fullmatch('[0-9a-f]{32}', other or '') or other == own:
         raise Refused('--other-account must be the id of a different account')
     wide = []
 
-    def show(label, status, rows, good):
-        print(f'{label}: HTTP {status}, {len(rows)} rows')
-        if not good:
+    def check_read(label, path, allowed=()):
+        """Refused with one of `allowed`, else a finding. Returns the status and the answer."""
+        status, body = read(path)
+        rows = body.get('result')
+        print(f'{label}: HTTP {status}, {len(rows) if isinstance(rows, list) else 0} rows')
+        if allowed and status not in allowed:
             wide.append(label)
+        return status, body
 
-    status, rows = read(f'/accounts/{own}/workers/scripts')
-    print(f'own account Workers list: HTTP {status}, {len(rows)} rows')
-    if status != 200:
+    def all_rows(label, path, good):
+        """A list that may be answered only whole: success, a total_count equal to the rows, and each row good."""
+        status, body = check_read(label, path)
+        if status in (401, 403):
+            return []
+        rows, info = body.get('result'), body.get('result_info') or {}
+        complete = status == 200 and body.get('success') is True and isinstance(rows, list) \
+            and info.get('total_count') == len(rows)
+        if not complete or not good(rows):
+            wide.append(label)
+        return rows if isinstance(rows, list) else []
+
+    status, body = check_read('own account Workers list', f'/accounts/{own}/workers/scripts')
+    if status != 200 or body.get('success') is not True:
         raise Refused('the token cannot read its own account')
-    status, rows = read(f'/accounts/{other}/workers/scripts')
-    show('other account Workers list', status, rows, status in (401, 403))
-    status, rows = read(f'/accounts/{own}/r2/buckets')
-    show('own account R2 buckets', status, rows, status in (401, 403))
-    status, rows = read(f'/accounts?per_page={PAGE}')
-    show('accounts', status, rows, status in (401, 403) or status == 200 and [r['id'] for r in rows] in ([], [own]))
-    status, zones = read(f'/zones?per_page={PAGE}')
-    # A full page may hide a zone, so it is refused.
-    show('zones', status, zones, status in (401, 403) or status == 200 and len(zones) < PAGE
-         and all((z.get('account') or {}).get('id') == own for z in zones))
+    check_read('other account Workers list', f'/accounts/{other}/workers/scripts', (401, 403))
+    check_read('own account R2 buckets', f'/accounts/{own}/r2/buckets', (401, 403))
+    all_rows('accounts', f'/accounts?per_page={PAGE}', lambda rows: [r['id'] for r in rows] in ([], [own]))
+    zones = all_rows('zones', f'/zones?per_page={PAGE}',
+                     lambda rows: all((z.get('account') or {}).get('id') == own for z in rows))
     for number, zone in enumerate(zones, 1):
         if not re.fullmatch('[0-9a-f]{32}', str(zone.get('id', ''))):
             raise Refused('a zone row has no zone id')
         for part in ZONE_READS:
-            status, rows = read(f'/zones/{zone["id"]}/{part}')
-            show(f'zone {number} {part}', status, rows, status == 403)
+            check_read(f'zone {number} {part}', f'/zones/{zone["id"]}/{part}', (403,))
     if wide:
-        raise Refused('the token reaches more than the run needs: ' + ', '.join(wide))
+        raise Refused('the token reaches more than the run needs, or a list is not whole: ' + ', '.join(wide))
 
 
 def state_values(state_dir):

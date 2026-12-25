@@ -1,6 +1,7 @@
 """Offline tests of the trial scripts. No network. python3 -IB research/woo-trial-3828/test_trial.py"""
 import contextlib
 import copy
+import hashlib
 import io
 import os
 import shutil
@@ -9,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -16,6 +18,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import bucket  # noqa: E402
 import campaign  # noqa: E402
+import fetch  # noqa: E402
 import stage  # noqa: E402
 import stores  # noqa: E402
 from reconcile_abandon import reconcile  # noqa: E402
@@ -233,21 +236,27 @@ name = "PHP_RUNTIME"
 '''
 
 
+def listing(rows, total=None, success=True):
+    body = dict(success=success, result=rows)
+    if total is not False:
+        body['result_info'] = dict(total_count=len(rows) if total is None else total)
+    return 200, body
+
+
 class Scope(unittest.TestCase):
     OWN, OTHER, ZONE = ACCOUNT, 'a' * 32, 'b' * 32
+    NO = (403, {})
 
     def answers(self, **change):
         own, zone = self.OWN, f'/zones/{self.ZONE}/'
-        answers = {f'/accounts/{own}/workers/scripts': (200, [1, 2, 3]),
-                   f'/accounts/{self.OTHER}/workers/scripts': (403, []),
-                   f'/accounts/{own}/r2/buckets': (403, []),
-                   '/accounts?per_page=50': (200, [dict(id=own)]),
-                   '/zones?per_page=50': (200, [dict(id=self.ZONE, account=dict(id=own))])}
-        answers.update({zone + part: (403, []) for part in stores.ZONE_READS})
         keys = dict(scripts=f'/accounts/{own}/workers/scripts', other=f'/accounts/{self.OTHER}/workers/scripts',
                     r2=f'/accounts/{own}/r2/buckets', accounts='/accounts?per_page=50', zones='/zones?per_page=50',
                     dns=zone + 'dns_records', routes=zone + 'workers/routes', settings=zone + 'settings',
                     rulesets=zone + 'rulesets')
+        answers = {path: self.NO for path in keys.values()}
+        answers[keys['scripts']] = listing([1, 2, 3], total=False)
+        answers[keys['accounts']] = listing([dict(id=own)])
+        answers[keys['zones']] = listing([dict(id=self.ZONE, account=dict(id=own))])
         answers.update({keys[k]: v for k, v in change.items()})
         return answers
 
@@ -262,22 +271,158 @@ class Scope(unittest.TestCase):
 
     def test_own_zones_with_nothing_readable_pass(self):
         self.scope(self.answers())
-        self.scope(self.answers(zones=(200, []), accounts=(403, []), other=(401, [])))
-        self.scope(self.answers(zones=(403, [])))
+        self.scope(self.answers(zones=listing([]), accounts=self.NO, other=(401, {})))
+        self.scope(self.answers(zones=self.NO))
 
     def test_a_wide_or_dead_token_is_refused(self):
-        own_zone = dict(id=self.ZONE, account=dict(id=self.OWN))
-        for change in (dict(scripts=(401, [])), dict(other=(200, [])), dict(r2=(200, [])), dict(r2=(500, [])),
-                       dict(accounts=(200, [dict(id=self.OWN), dict(id=self.OTHER)])),
-                       dict(accounts=(200, [dict(id=self.OTHER)])),
-                       dict(zones=(200, [dict(id=self.ZONE, account=dict(id=self.OTHER))])),
-                       dict(zones=(200, [own_zone] * 50)), dict(zones=(500, [])),
-                       dict(dns=(200, [])), dict(routes=(200, [])), dict(settings=(200, [])), dict(rulesets=(200, [])),
-                       dict(dns=(500, []))):
+        for change in (dict(scripts=(401, {})), dict(scripts=listing([], success=False)), dict(other=listing([])),
+                       dict(r2=listing([])), dict(r2=(500, {})),
+                       dict(accounts=listing([dict(id=self.OWN), dict(id=self.OTHER)])),
+                       dict(accounts=listing([dict(id=self.OTHER)])),
+                       dict(zones=listing([dict(id=self.ZONE, account=dict(id=self.OTHER))])), dict(zones=(500, {})),
+                       dict(dns=listing([])), dict(routes=listing([])), dict(settings=listing([])),
+                       dict(rulesets=listing([])), dict(dns=(500, {}))):
             with self.assertRaises(stores.Refused, msg=change):
                 self.scope(self.answers(**change))
         with self.assertRaises(stores.Refused):
             self.scope(self.answers(), other=self.OWN)
+
+    def test_a_list_that_is_not_whole_is_refused(self):
+        row = dict(id=self.ZONE, account=dict(id=self.OWN))
+        for name, rows in (('zones', [row]), ('accounts', [dict(id=self.OWN)])):
+            for answer in (listing(rows, total=2), listing(rows, total=False), listing(rows, success=False),
+                           (200, dict(success=False, result=None))):
+                with self.assertRaises(stores.Refused, msg=(name, answer)):
+                    self.scope(self.answers(**{name: answer}))
+
+    def test_a_part_of_the_workers_list_is_refused(self):
+        saved = stores.api
+        try:
+            for body in (listing([dict(id='a')], total=2)[1], listing([], success=False)[1], dict(success=True, result=None)):
+                stores.api = lambda *a, **k: (200, body)
+                for call in (stores.script_names, stores.workers):
+                    with self.assertRaises(stores.Refused, msg=body):
+                        call()
+            stores.api = lambda *a, **k: (200, dict(success=True, result=[dict(id='a')]))
+            self.assertEqual(stores.script_names(), {'a'})
+        finally:
+            stores.api = saved
+
+
+class Deploy(unittest.TestCase):
+    def test_a_failed_deploy_records_only_its_own_version(self):
+        saved = stores.script_names, stores.serving, stores.subprocess.run
+        printed = dict(out='')
+        stores.script_names = lambda: set()
+        stores.serving = lambda name: {'someone-else'}
+        stores.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 1, printed['out'], '')
+        try:
+            for number, out in enumerate(('', 'Current Version ID: ' + '1' * 8 + '-2222-3333-4444-' + '5' * 12)):
+                printed['out'] = out
+                with tempfile.TemporaryDirectory() as temp:
+                    state = stores.State(Path(temp) / 's', new=True)
+                    with self.assertRaises(stores.Refused):
+                        stores.deploy(state, Path(temp), NAME, Path(temp) / 'w.toml', {})
+                    self.assertEqual(len(state.ledger['workers'][NAME]['versions']), number)
+        finally:
+            stores.script_names, stores.serving, stores.subprocess.run = saved
+
+    def test_a_worker_with_no_deployment_does_not_stop_the_removal(self):
+        calls, saved = [], stores.api
+
+        def api(method, path, ok=(200,)):
+            calls.append(path.split('/')[3])
+            return 200, dict(result=dict(deployments=[]))
+
+        stores.api = api
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                state = stores.State(Path(temp) / 's', new=True)
+                state.ledger.update(prefix='trialx-', workers={NAME: dict(versions=['v1']), 'trialx-z': dict(versions=['v1'])})
+                state.save()
+                with self.assertRaises(stores.Refused):
+                    stores.remove(state.dir)
+        finally:
+            stores.api = saved
+        self.assertEqual(calls, [NAME, 'trialx-z'])
+
+
+class Fetch(unittest.TestCase):
+    REPO, HARNESS, BUILT = 'o/r', 'c' * 40, 'd' * 40
+
+    def fetch(self, temp, run=(), artifacts=None, compare=(), payload=None, member='woo-runtime.tgz'):
+        def zipped(content):
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, 'w') as archive:
+                archive.writestr(member, content)
+            return buffer.getvalue()
+
+        packed = zipped(b'the store')
+        payload = payload and zipped(payload)
+        good = dict(id=5, name='woo-runtime-' + self.BUILT, expired=False,
+                    digest='sha256:' + hashlib.sha256(packed).hexdigest())
+        answer = dict(event='workflow_dispatch', head_branch='main', head_sha=self.HARNESS, path=fetch.WORKFLOW,
+                      status='completed', conclusion='success', display_title='woo-trial ' + self.BUILT,
+                      head_repository=dict(full_name=self.REPO))
+        answer.update(run)
+
+        def gh(path, out=None):
+            if out:
+                out.write(payload or packed)
+            elif '/compare/' in path:
+                return dict(status=dict(compare).get(path.split('/compare/')[1][:40], 'ahead'))
+            elif '/artifacts?' in path:
+                return dict(artifacts=[good] if artifacts is None else [dict(good, **a) for a in artifacts])
+            else:
+                return answer
+
+        saved, fetch.gh = fetch.gh, gh
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                fetch.fetch(self.REPO, '7', self.HARNESS, self.BUILT, Path(temp) / 'out')
+        finally:
+            fetch.gh = saved
+
+    def test_a_proved_artifact_is_written(self):
+        with tempfile.TemporaryDirectory() as temp:
+            self.fetch(temp)
+            self.assertEqual([p.name for p in (Path(temp) / 'out').iterdir()], ['woo-runtime.tgz'])
+            self.assertEqual((Path(temp) / 'out/woo-runtime.tgz').read_bytes(), b'the store')
+
+    def test_an_unproved_artifact_is_refused_and_nothing_is_left(self):
+        cases = [dict(run={k: v}) for k, v in (
+            ('event', 'pull_request'), ('head_branch', 'other'), ('head_sha', 'e' * 40), ('path', 'x.yml'),
+            ('status', 'in_progress'), ('conclusion', 'failure'), ('display_title', 'woo-trial ' + 'e' * 40),
+            ('head_repository', dict(full_name='x/y')))]
+        cases += [dict(compare={self.HARNESS: 'diverged'}), dict(compare={self.BUILT: 'behind'}),
+                  dict(artifacts=[]), dict(artifacts=[{}, {}]), dict(artifacts=[dict(name='woo-runtime-pr-1')]),
+                  dict(artifacts=[dict(expired=True)]), dict(artifacts=[dict(digest=None)]),
+                  dict(payload=b'other bytes'), dict(member='other.tgz')]
+        for case in cases:
+            with tempfile.TemporaryDirectory() as temp:
+                with self.assertRaises(fetch.Refused, msg=case):
+                    self.fetch(temp, **case)
+                self.assertEqual(list((Path(temp) / 'out').glob('*')), [], case)
+
+
+class Workflow(unittest.TestCase):
+    """The first step of the workflow, run as written."""
+
+    def step(self, **change):
+        lines = (ROOT / '.github/workflows/woo-trial.yml').read_text().splitlines()
+        start = lines.index('      - name: The ref, the commit and the prefix are allowed') + 2
+        end = next(i for i in range(start, len(lines)) if lines[i].startswith('      - '))
+        env = dict(os.environ, EVENT='workflow_dispatch', GITHUB_REF='refs/heads/main', TREE_COMMIT='a' * 40,
+                   TRIAL_PREFIX='trialx')
+        env.update(change)
+        return subprocess.run(['bash', '-c', '\n'.join(lines[start:end])], env=env, capture_output=True).returncode
+
+    def test_only_main_a_full_commit_and_a_good_prefix_pass(self):
+        self.assertEqual(self.step(), 0)
+        self.assertEqual(self.step(EVENT='pull_request', GITHUB_REF='refs/pull/1/merge'), 0)
+        for change in (dict(GITHUB_REF='refs/heads/other'), dict(GITHUB_REF='refs/tags/main'), dict(TREE_COMMIT='abc'),
+                       dict(TRIAL_PREFIX='pf'), dict(TRIAL_PREFIX='Trial-1'), dict(TRIAL_PREFIX='trialx;id')):
+            self.assertNotEqual(self.step(**change), 0, change)
 
 
 class Leaks(unittest.TestCase):
