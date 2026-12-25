@@ -170,6 +170,14 @@ jobs:
         env:
           TGZ: ${{ steps.pack.outputs.tgz }}
         run: bash tests/ci/npx-smoke.sh "$TGZ"
+      - name: Print what is about to be published, for the release record
+        env:
+          TGZ: ${{ steps.pack.outputs.tgz }}
+        run: |
+          set -euo pipefail
+          sha256=$(sha256sum "$TGZ" | cut -d' ' -f1)
+          integrity="sha512-$(openssl dgst -sha512 -binary "$TGZ" | openssl base64 -A)"
+          echo "publish-record: file=$(basename "$TGZ") version=${TAG#v} commit=$GITHUB_SHA sha256=$sha256 integrity=$integrity"
       - name: Publish that exact tarball, with provenance
         env:
           TGZ: ${{ steps.pack.outputs.tgz }}
