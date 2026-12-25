@@ -2,7 +2,7 @@
 
 This page moved to [Known limitations](guide/limits.md).
 
-See [b-dosql rollback from 0.8.0](guide/limits.md#b-dosql-rollback-from-080-4356) before deploying an older release.
+See [b-dosql rollback from 0.8.0](guide/limits.md#do-not-leave-a-site-on-an-older-release-after-a-rollback-from-080-4356) before deploying an older release.
 
 ## Open from the sb1120 conformance runs (#759)
 

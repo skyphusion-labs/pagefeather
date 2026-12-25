@@ -29,18 +29,6 @@ PlanetScale speed: [results](../results.md), sections "#1706 load on PlanetScale
 - [#1714](https://github.com/skyphusion-labs/pagefeather/issues/1714): wordpress-seo activation fails.
 - [#1790](https://github.com/skyphusion-labs/pagefeather/issues/1790): complianz-gdpr, duplicator and google-listings-and-ads break a site.
 
-### b-dosql rollback from 0.8.0 (#4356)
-
-If a request left an UPDATE or DELETE in the new undo log, an older release
-such as 0.7.2 can fail every request during recovery. Look for
-`Wrong number of parameter bindings for SQL query.` Deploy 0.8.0 again to
-recover the site. Do not edit or delete `_wp_undo`. This can also occur
-while the same object moves between versions during a rollout.
-
-While a request frame or PHP transaction is open, an UPDATE or DELETE fails
-with `undo row too large: SQLITE_TOOBIG` if the stored values of one row
-total more than 1,950,000 bytes.
-
 ## What the rc1212 runs did not cover
 
 Dated 2026-12-14 (sprint rc1212, [#2232](https://github.com/skyphusion-labs/pagefeather/issues/2232)). A path with no row is not shown to work, and not shown to fail.
@@ -598,6 +586,11 @@ A REST request with `_method` or `X-HTTP-Method-Override` can run a write route 
 For such a request, the gateway does not send it to the site again after an isolate reset or a missed object-call deadline. It does not give retry advice after PHP may have started. A reset, a platform internal error or a missed deadline returns HTTP 500 and asks you to check before you try again. An ordinary GET, HEAD or OPTIONS is still sent once more. After a missed deadline the first run can still be going, so a GET that changes data (`post-new.php` makes a draft, for example) can write twice: check before you try again (#1009). A request refused before it reaches PHP, such as by a full queue, can still ask you to try again. A Turnstile outage during checkout does not add a retry delay to a failed SQL write (#4019).
 
 A POST or other write request that reached PHP gets no retry delay. The response asks the client to check external services before trying again. A remote action may have succeeded even if the database kept nothing. If a database write might have survived, the engine returns HTTP 500 with `x-write-loss: unknown` and no retry delay.
+
+### A request can wait behind a canceled run (#4407)
+
+The runtime ends a stuck run 25 s after cancellation. The queue then continues.
+In the [load test](https://github.com/skyphusion-labs/pagefeather/issues/4380#issuecomment-8023214261) with 100 clients on Workers for Platforms, approach A and Azure MySQL, the longest wait was 48 s. No request that stayed connected failed. A client or proxy with a shorter timeout can still give up.
 
 ### Do not leave a site on an older release after a rollback from 0.8.0 (#4356)
 

@@ -62,22 +62,6 @@ git push origin vX.Y.Z
 
 ## 4. The GitHub Release
 
-Include this note in the 0.8.0 release notes.
-
-### b-dosql rollback from 0.8.0 (#4356)
-
-If a request left an UPDATE or DELETE in the new undo log, an older release
-such as 0.7.2 can fail every request during recovery. Look for
-`Wrong number of parameter bindings for SQL query.` Deploy 0.8.0 again to
-recover the site. Do not edit or delete `_wp_undo`. This can also occur
-while the same object moves between versions during a rollout.
-
-While a request frame or PHP transaction is open, an UPDATE or DELETE fails
-with `undo row too large: SQLITE_TOOBIG` if the stored values of one row
-total more than 1,950,000 bytes.
-
-### Publish the release
-
 Write the notes to a file first. Never put the notes in a quoted shell string.
 
 Scan the notes for secrets BEFORE you create the Release. A Release is public at once, and you cannot take back what it shows. The scan has a positive control: a planted fake key that the scan MUST catch. A scan that cannot go red proves nothing. Put the control, the scan and the create in ONE chain with `&&`, so a blind scan or a hit stops the upload.
