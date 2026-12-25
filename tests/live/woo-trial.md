@@ -18,16 +18,18 @@ when expired drafts are already present.
    `PF_WOO_ORIGIN` (store HTTPS origin), `PF_WOO_SINK` (sink HTTPS origin)
    and `PF_WOO_KEY` (the sink key) privately at runtime. Never embed a key
    in a package, tracked config or static asset.
-3. Wrap the store fetch handler in `gate(site)` from `woo-gate.mjs`. Export
-   the normal bindings including the primary PHP object. The throwaway
-   subclass needs `trialIdentity()` returning a UUID unique per instance
-   and `trialAbort()` calling `this.ctx.abort()`. Make the private entry
-   this way, here as a file beside `woo-gate.mjs` in the staged tree:
+3. Use the staged `runtime/woo-entry.js` for setup and the entire trial.
+   In the store Worker config beside the entry, replace `main = "index.js"`
+   with `main = "woo-entry.js"`. The entry and the HTTP bridge must share
+   `runtime/woo-gate.mjs`. A second copy cannot see the kill marker.
+
+   This example only illustrates the object and alarm hooks. Do not
+   install it as a separate entry.
 
    ```js
-   import site, { PhpRuntime as Runtime } from '../../runtime/index.js';
+   import site, { PhpRuntime as Runtime } from './index.js';
    import { gate, alarmWithKill } from './woo-gate.mjs';
-   export { Pages } from '../../runtime/index.js';
+   export { Pages } from './index.js';
 
    export class PhpRuntime extends Runtime {
    	instance = crypto.randomUUID();
@@ -39,11 +41,8 @@ when expired drafts are already present.
    export default { ...site, ...gate(site) };
    ```
 
-   Keep the [staged entry](../../research/woo-trial-3828/woo-entry.js)
-   for setup and all trial cases. Set `main = "woo-entry.js"` in the
-   store Worker config. Do not switch to the illustrative code above.
-   The staged entry shares the kill marker with the HTTP bridge and
-   passes setup requests to the store before applying the shopper gate.
+   The [staged entry](../../research/woo-trial-3828/woo-entry.js) passes
+   authenticated setup requests to the store before applying the shopper gate.
 
    Send both HTTPS POST requests with the store `x-spike-token` header.
    Require HTTP 200 and parse the JSON string in `out` for each reply.
