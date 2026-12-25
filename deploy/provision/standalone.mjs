@@ -1652,8 +1652,9 @@ const unreadText = (key, r, note) => {
 // #3799: a static Pages deployment cannot run a Function with an old binding.
 // Require the complete history across production and preview, including both
 // deployment pointers from the project. A missing flag is not evidence.
-// pagefeather#4626: true is proven static, false is a fact (a later run reads the same), `{ failed }` is a history that was not
-// read or whose shape or paging cannot be used.
+// pagefeather#4626: true is proven static. false is "not proven": a row with Functions or no flag, or a deployment pointer that is
+// not in the history (a pointer can move between the two reads, so a later run can answer differently). `{ failed }` is a history
+// that was not read or whose shape or paging cannot be used.
 async function staticPagesHistory(ctx, project) {
   if (typeof project.name !== 'string' || !/^[a-z0-9-]+$/.test(project.name)) return false;
   const path = `/accounts/${ctx.acct}/pages/projects/${project.name}/deployments`;
@@ -1702,8 +1703,12 @@ async function bindingsOfOthers(ctx, name) {
     listInventory(ctx, `${base}/pages/projects?per_page=10`, null, failed('pages')),
   ]);
   const broken = [];
-  const read = async (fn) => {
-    try { await fn(); } catch (e) { broken.push(e && e.message ? String(e.message).slice(0, 200) : ''); }
+  const split = []; // Workers in a gradual deployment: more permission would not help
+  const read = async (fn, script) => {
+    try { await fn(); } catch (e) {
+      if (e?.gradual && script) split.push(script);
+      else broken.push(e && e.message ? String(e.message).slice(0, 200) : '');
+    }
   };
   for (const worker of workers || []) {
     await read(async () => {
@@ -1712,7 +1717,7 @@ async function bindingsOfOthers(ctx, name) {
       const live = await activeVersionBindings(ctx, encodeURIComponent(worker.id), 'worker remove');
       if (!Array.isArray(live)) throw new Error();
       bindings.push(...live);
-    });
+    }, worker?.id);
   }
   for (const ns of namespaces || []) {
     await read(async () => {
@@ -1752,13 +1757,17 @@ async function bindingsOfOthers(ctx, name) {
     const more = named.length > 3 ? `, and ${named.length - 3} more` : '';
     unread.push({ what: `a script or project in those lists could not be read${named.length ? ` (${named.slice(0, 3).join(', ')}${more})` : ''}`, fix: 'Give the token Workers Scripts Read and Pages Read, and run again' });
   }
+  if (split.length) {
+    const more = split.length > 3 ? `, and ${split.length - 3} more` : '';
+    unread.push({ what: `these Workers are in a gradual deployment (no version at 100%), so what they bind cannot be read: ${split.slice(0, 3).join(', ')}${more}`, fix: 'Finish or roll back the gradual deployment of each, and run again' });
+  }
   const lost = [];
   let notStatic = false;
   for (const project of pages || []) {
     if (!project?.latest_deployment && !project?.canonical_deployment) continue;
     const history = await staticPagesHistory(ctx, project);
-    if (history === false) notStatic = true;
-    else if (history !== true) lost.push({ name: project.name, got: history.failed });
+    if (history === false) { notStatic = true; break; } // nothing later can prove sharing absent
+    if (history !== true) lost.push({ name: project.name, got: history.failed });
   }
   if (notStatic) unproven.push('a Pages project has deployments whose history could not be verified as entirely static');
   if (lost.length) {
@@ -1770,7 +1779,10 @@ async function bindingsOfOthers(ctx, name) {
 
 // pagefeather#4602: wrangler has its own login, which can reach another account with a Worker of the same name, so each printed
 // command names the account. In wrangler 4.107.0 an `account_id` in a configuration file wins over the variable.
-const onAccount = (acct) => `CLOUDFLARE_ACCOUNT_ID=${acct} wrangler`;
+const onAccount = (acct) => {
+  if (typeof acct !== 'string' || !acct) throw new Error('a printed wrangler command needs the account id');
+  return `CLOUDFLARE_ACCOUNT_ID=${acct} wrangler`;
+};
 const NO_CONFIG = 'in a folder with no Wrangler configuration file (an account_id in such a file wins over CLOUDFLARE_ACCOUNT_ID)';
 
 // Cloudflare refuses to delete a bucket that holds objects
@@ -1867,7 +1879,7 @@ async function readRemoval(ctx, a) {
   const kind = kindOf(live);
   if (!kind) refuse(`worker remove: the kind of ${name} could not be told from its bindings. Nothing was deleted.`);
   if (kind === 'wp' && !a.deleteData) refuse(R4_TEXT(name));
-  if (kind === 'a' && a.deleteData) refuse(`worker remove ${name} --delete-data: this command cannot delete MySQL data. Nothing was deleted. To remove only the Worker and its cache, use pagefeather worker remove ${name} --keep-data.\n${retainedMysql(live)}`);
+  if (kind === 'a' && a.deleteData) refuse(`worker remove ${name} --delete-data: this command cannot delete MySQL data. Nothing was deleted. To remove only the Worker and its cache, use pagefeather worker remove ${name} --keep-data.\n${retainedMysql(live, ctx.acct)}`);
   // The proofs (R3): ids from the Worker's own bindings, the name Pagefeather made, and no other script binds them.
   const others = await bindingsOfOthers(ctx, name);
   // `own` is a failed read of this resource alone.

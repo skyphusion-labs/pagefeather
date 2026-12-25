@@ -477,9 +477,13 @@ mutant('worker remove: a printed wrangler command names no account (pagefeather#
 mutant('worker remove: the refusal does not list what stays (pagefeather#4602)', SA, [[SF, "const stays = items.filter((i) => i.keep);", "const stays = [];"]]);
 mutant('worker remove: the steps by hand skip a resource that is proven unused (pagefeather#4602)', SA, [[SF, "const goes = items.filter((i) => !i.keep);", "const goes = blocked;"]]);
 mutant('worker remove: the refusal of approach A has no MySQL notice (pagefeather#4602)', SA, [[SF, "...(kind === 'a' ? [retainedMysql(live, acct)] : []),", ""]]);
-mutant('worker remove: --json cuts the start off a long refusal (pagefeather#4602)', SA, [['deploy/provision/site-command.mjs', "if (usage < 0 && block && block.length <= 8000) return block;", ""]]);
+mutant('worker remove: --json cuts the start off a long refusal (pagefeather#4602)', SA, [['deploy/provision/site-command.mjs', "if (usage < 0 && block.length > limit && block.length <= 8000) return block;", ""]]);
 mutant('worker remove: a Pages history that was not read is a fact (pagefeather#4626)', SA, [[SF, "if (!r.ok || r.json?.success !== true) return { failed: answerOf(r) };", "if (!r.ok || r.json?.success !== true) return false;"]]);
 mutant('worker remove: a KV title that was not read is a fact (pagefeather#4626)', SA, [[SF, "const own = t.status !== 404 && typeof title !== 'string' ?", "const own = false ?"]]);
+mutant('worker remove: the --delete-data refusal of approach A passes no account (pagefeather#4602)', SA, [[SF, "retainedMysql(live, ctx.acct)", "retainedMysql(live)"]]);
+mutant('worker remove: --json shortens long progress to the last error alone (pagefeather#4602)', SA, [['deploy/provision/site-command.mjs', "block.length > limit && block.length <= 8000", "block && block.length <= 8000"]]);
+mutant('worker remove: the history reads go on after a project that is not static (pagefeather#4602)', SA, [[SF, "if (history === false) { notStatic = true; break; }", "if (history === false) { notStatic = true; continue; }"]]);
+mutant('worker remove: a gradual deployment gets the permission advice (pagefeather#4602)', SA, [[SF, "if (e?.gradual && script) split.push(script);", "if (false) split.push(script);"]]);
 mutant('worker remove: the unread list message drops the HTTP status and the Cloudflare code (pagefeather#3214)', SA, [[SF, "what: `${label} could not be read (${r ? answerOf(r) : note})`", "what: `${label} could not be read`"]]);
 mutant('worker remove: the Pages list message names the wrong permission (pagefeather#3214)', SA, [[SF, "'Pages Read']", "'Workers Scripts Read']"]]);
 mutant('worker remove: the Pages list failure is not recorded (pagefeather#3214)', SA, [[SF, "null, failed('pages')", "null, null"]]);

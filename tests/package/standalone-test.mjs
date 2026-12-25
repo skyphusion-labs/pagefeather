@@ -129,7 +129,8 @@ function makeCf(init = {}) {
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/subdomain$`).exec(path))) return okJ({ enabled: true });
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/deployments$`).exec(path))) {
       if (!st.scripts.has(m[1])) return nf(10007);
-      return okJ({ deployments: [{ id: 'deployment-1', created_on: '2026-12-11T00:00:00Z', versions: [{ version_id: st.versionId || 'v1', percentage: 100 }] }] });
+      const versions = st.gradual?.includes(m[1]) ? [{ version_id: 'v1', percentage: 90 }, { version_id: 'v2', percentage: 10 }] : [{ version_id: st.versionId || 'v1', percentage: 100 }];
+      return okJ({ deployments: [{ id: 'deployment-1', created_on: '2026-12-11T00:00:00Z', versions }] });
     }
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/versions/v[12]$`).exec(path))) {
       if (st.unreadable && st.unreadable.includes(m[1])) return bad(500, 10001);
@@ -262,7 +263,8 @@ async function go(args0, st, { env = baseEnv, extra = {}, main = sa.main } = {})
 }
 const deletes = (st) => st.calls.filter((c) => c.startsWith('DELETE '));
 // pagefeather#4602: a printed wrangler command without the account would run on whatever account wrangler is logged in to.
-const everyCommandNamesTheAccount = (text) => [...text.matchAll(/(\S*) wrangler (?:delete|r2 bucket delete|kv namespace delete|hyperdrive delete)/g)].every((m) => m[1] === `CLOUDFLARE_ACCOUNT_ID=${ACCT}`);
+// A text with no command at all does not pass.
+const everyCommandNamesTheAccount = (text) => / wrangler (?:delete|r2 bucket|kv namespace|hyperdrive)/.test(text) && [...text.matchAll(/(\S*) wrangler (?:delete|r2 bucket delete|kv namespace delete|hyperdrive delete)/g)].every((m) => m[1] === `CLOUDFLARE_ACCOUNT_ID=${ACCT}`);
 const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWith('POST '));
 
 // #3711: the advertised output path must pass through the worker adapter.
@@ -2153,6 +2155,60 @@ for (const [kind, inventory] of [
   const message = JSON.parse(printed.at(-1)).error.message;
   ok('#4602 --json keeps the whole refusal: it is longer than 2000 characters and still starts with "Nothing was deleted"',
     message.length > 2000 && message.startsWith('error: site remove mystore: Nothing was deleted.\n') && message.includes('Hyperdrive ID ' + HD), `${message.length} ${message.slice(0, 200)}`);
+}
+
+// pagefeather#4602 second review.
+{
+  const args = ['remove', 'blog', '--delete-data', '--confirm', 'blog'];
+  const setup = (init) => {
+    const cf = makeCf(init); seed(cf, 'blog', [sa.TAG], WP); cf.buckets.add('pf-sa-blog-media');
+    return cf;
+  };
+
+  // approach A with --delete-data: this refusal prints the MySQL notice too.
+  const mysql = () => { const cf = makeCf(); seed(cf, 'mystore', [sa.TAG], A); return cf; };
+  for (const verb of [['remove'], ['preview', 'remove']]) {
+    const cf = mysql();
+    const r = await go([...verb, 'mystore', '--delete-data', '--confirm', 'mystore'], cf);
+    ok(`#4602 ${verb.join(' ')} of approach A with --delete-data names the account in its wrangler command`,
+      r.code === 2 && cf.writes().length === 0 && /cannot delete MySQL data/.test(r.err) && everyCommandNamesTheAccount(r.err) && !r.err.includes('undefined'), r.err);
+  }
+  const json = mysql();
+  const printed = [];
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = json.fetchImpl;
+    await shell.run(['site', 'remove', 'mystore', '--edge', 'cloudflare', '--state', work, '--delete-data', '--confirm', 'mystore', '--json'],
+      baseEnv, { out: (m) => printed.push(String(m)), err: () => {}, fetchImpl: json.fetchImpl, sleep: async () => {} });
+  } finally { globalThis.fetch = original; }
+  const message = JSON.parse(printed.at(-1)).error.message;
+  ok('#4602 the same refusal with --json names the account too', /cannot delete MySQL data/.test(message) && everyCommandNamesTheAccount(message) && !message.includes('undefined'), message);
+
+  // --json: only a long error block is kept from its start. Long progress before a short error gives the last 2000, as before.
+  const { machine } = await imp('deploy/provision/site-command.mjs');
+  const said = [...Array.from({ length: 80 }, (_, i) => `progress line ${i} ${'x'.repeat(40)}`), 'error: a short final reason'];
+  const envelope = [];
+  await machine('site remove', ['--json'], {}, { out: (m) => envelope.push(String(m)), err: () => {} }, async (cio) => { for (const l of said) cio.err(l); return 2; });
+  const kept = JSON.parse(envelope.at(-1)).error.message;
+  ok('#4602 --json: long progress and a short final error keep the last 2000 characters', said.join('\n').length > 2000 && kept === said.join('\n').slice(-2000), `${kept.length} ${kept.slice(0, 120)}`);
+
+  // Pages loop: it stops at the first project not proven static, and keeps the failures before it.
+  const pages = ['gone', 'docs', 'third'].map((name) => ({ name, deployment_configs: {}, latest_deployment: { id: 'd' } }));
+  const stop = setup({ pages, history: [{ id: 'd', uses_functions: true }] });
+  const rs = await go(args, stop);
+  const histories = stop.calls.filter((c) => /\/pages\/projects\/[^/]+\/deployments/.test(c));
+  ok('#4602 the history reads stop at the first project that is not static, and the failed read before it is still named',
+    histories.length === 2 && !histories.some((c) => c.includes('/third/')) && rs.code === 3 && /entirely static.*gone \(HTTP 404/.test(rs.err), `${histories.length} ${rs.code} ${rs.err}`);
+
+  // A gradual deployment of another Worker: its own advice, the check is as strict.
+  const slow = setup({ gradual: ['other'] }); seed(slow, 'other', [], []);
+  const rg = await go(args, slow);
+  ok('#4602 another Worker in a gradual deployment: exit 2, no DELETE, advice to finish or roll it back, no permission advice',
+    rg.code === 2 && deletes(slow).length === 0 && /gradual deployment \(no version at 100%\).*: other\. Finish or roll back the gradual deployment of each, and run again\./.test(rg.err)
+    && !/Scripts Read|Pages Read/.test(rg.err), `${rg.code} ${rg.err}`);
+  slow.gradual = [];
+  const done = await go(args, slow);
+  ok('#4602 after the deployment is finished the same command removes all', done.code === 0 && !slow.scripts.has('blog') && !slow.buckets.has('pf-sa-blog-media'), `${done.code} ${done.err}`);
 }
 
 // pagefeather#3206: the kind is read again right before the DELETE. A name that turns into another kind between the two reads is refused,
