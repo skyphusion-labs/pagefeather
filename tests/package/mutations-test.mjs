@@ -509,6 +509,10 @@ mutant('worker remove: the item with the bad id is judged with the others (pagef
 mutant('worker remove: a bad OC_KV id that is bound elsewhere is not said (pagefeather#4682)', SA, [[SF, "...(badShared ? [BAD_KV_SHARED] : []),", ""]]);
 mutant('worker remove: a bad OC_KV id that is bound elsewhere keeps the step that deletes it (pagefeather#4682)', SA, [[SF, "...(badId && !badShared ? [", "...(badId ? ["]]);
 mutant('worker remove: a missing OC_KV id matches another missing id (pagefeather#4682)', SA, [[SF, "typeof id === 'string' && id !== '' && others.bindings", "others.bindings"]]);
+mutant('a long reason with no error line keeps only its last 2000 characters (pagefeather#4683)', SA, [[SC, "if (usage < 0 && error < 0 && !block && !text.startsWith('usage:')) return keepEnds(text, 8000);", ""]]);
+mutant('a long reason over the bound keeps only its end (pagefeather#4683)', 'json-envelope-test.mjs', [[SC, "return keepEnds(text, 8000);", "return text.slice(-8000);"]]);
+mutant('a long reason says nothing about what was left out (pagefeather#4683)', 'json-envelope-test.mjs', [[SC, "`[${left} characters left out]`, ", ""]]);
+mutant('a line longer than the bound is cut with no word about it (pagefeather#4683)', 'json-envelope-test.mjs', [[SC, "\\n[the line is cut here: ${text.length - room} characters left out]", ""]]);
 mutant('worker remove: the unread list message drops the HTTP status and the Cloudflare code (pagefeather#3214)', SA, [[SF, "what: `${label} could not be read (${r ? answerOf(r) : note})`", "what: `${label} could not be read`"]]);
 mutant('worker remove: the Pages list message names the wrong permission (pagefeather#3214)', SA, [[SF, "'Pages Read']", "'Workers Scripts Read']"]]);
 mutant('worker remove: the Pages list failure is not recorded (pagefeather#3214)', SA, [[SF, "null, failed('pages')", "null, null"]]);

@@ -102,5 +102,47 @@ for (const [n, argv] of cases.entries()) {
   ok('3304 worker preview --json: ONE envelope, ok:true, code 0, the report in result.report', code === 0 && o.length === 1 && j?.schema === 1 && j.ok === true && j.code === 0 && j.command === 'worker preview' && j.result?.report?.plan === 'delete blog' && j.result.output.length === 0, o.join('|').slice(0, 300));
 }
 
+// pagefeather#4683: a long reason with no error line and no usage text is not cut to its last 2000 characters.
+{
+  const { machine } = await imp('deploy/provision/site-command.mjs');
+  const reason = async (said, code = 3) => {
+    const o = [];
+    await machine('x', ['--json'], {}, { out: (m) => o.push(m), err: () => {} }, async (cio) => { for (const m of said) cio.err(m); return code; });
+    return JSON.parse(o.at(-1)).error.message;
+  };
+  const line = (i) => `line ${String(i).padStart(4, '0')} ${'x'.repeat(89)}`; // 100 characters
+  const many = (n) => Array.from({ length: n }, (_, i) => line(i));
+  const small = many(19).join('\n');
+  ok('4683 control: a reason under 2000 characters is as it was', await reason(many(19)) === small, String(small.length));
+  const middle = many(60).join('\n');
+  ok('4683 a reason of 6000 characters is kept whole', await reason(many(60)) === middle, (await reason(many(60))).slice(0, 120));
+  const full = `${'a'.repeat(3999)}\n${'b'.repeat(4000)}`;
+  ok('4683 a reason of exactly 8000 characters is kept whole', await reason([full]) === full, String(full.length));
+  const big = await reason(many(200));
+  const rows = big.split('\n');
+  const at = rows.findIndex((r) => /^\[\d+ characters left out\]$/.test(r));
+  const head = rows.slice(0, at);
+  const tail = rows.slice(at + 1);
+  const gone = many(200).slice(head.length, 200 - tail.length).join('\n').length;
+  ok('4683 a reason over 8000 characters keeps whole lines from its start and from its end, and counts what was left out',
+    big.length <= 8000 && big.length > 7600 && head.length > 30 && tail.length > 30
+    && head.join('\n') === many(200).slice(0, head.length).join('\n') && tail.join('\n') === many(200).slice(200 - tail.length).join('\n')
+    && rows[at] === `[${gone} characters left out]`, `${big.length} ${at} ${rows[at]}`);
+  const first = `start ${'y'.repeat(5000)}`;
+  const wide = await reason([first, 'z'.repeat(5000), 'the end']);
+  ok('4683 a long first line that fits is kept whole, before the lines at the end',
+    wide === `${first}\n[5000 characters left out]\nthe end`, `${wide.length} ${wide.slice(-80)}`);
+  const one = `start ${'y'.repeat(20000)}`;
+  const cut = await reason([one]);
+  ok('4683 one line longer than 8000 characters keeps its start and says that it was cut',
+    cut === `${one.slice(0, 7900)}\n[the line is cut here: ${one.length - 7900} characters left out]`, `${cut.length} ${cut.slice(-80)}`);
+  const usage = await reason([`refused\n${many(100).join('\n')}\nusage: x`], 2);
+  ok('4683 control: text before a usage text keeps its last 2000 characters, as before', usage === many(100).join('\n').slice(-2000), usage.slice(0, 80));
+  const failed = await reason([...many(100), 'error: no', ...many(5)], 1);
+  ok('4683 control: text with a late error line keeps its last 2000 characters, as before', failed === [...many(100), 'error: no', ...many(5)].join('\n').slice(-2000), failed.slice(0, 80));
+  const block = await reason([`error: no\n${many(100).join('\n')}`], 2);
+  ok('4683 control: an error block over 8000 characters keeps its last 2000, as before', block === `error: no\n${many(100).join('\n')}`.slice(-2000), block.slice(0, 80));
+}
+
 rmSync(tmp, { recursive: true, force: true });
 done();

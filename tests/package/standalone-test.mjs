@@ -2405,6 +2405,12 @@ for (const [kind, inventory] of [
       r.code === 2 && deletes(cf).length === 0 && !r.err.includes(sharedSentence) && r.err.includes('delete exactly the namespace that you wrote down'), `${r.code} ${r.err}`);
   }
 
+  // pagefeather#4683: an exit 3 writes no error line, so its --json message starts at its first line.
+  const leftOver = makeCf({ kvDeleteText: 'n'.repeat(600) }); seed(leftOver, 'mystore', [sa.TAG], A); leftOver.kvs.set(goodKv, 'pf-sa-mystore-oc');
+  const exit3 = await inJson(leftOver);
+  ok('#4683 site remove --json with a failed delete (exit 3): the message is over 2000 characters and starts with its first line',
+    exit3.length > 2000 && exit3.length <= 8000 && exit3.startsWith('kept: R2 bucket pf-sa-mystore-media: ') && exit3.includes(`LEFT BEHIND: KV namespace ${goodKv}: the delete failed (`), `${exit3.length} ${exit3.slice(0, 200)}`);
+
   // 3. The account id: checked before the first request.
   for (const acct of ['a'.repeat(31), 'a'.repeat(32) + ';id', 'A'.repeat(32), dirty, '', undefined]) {
     const cf = setup();

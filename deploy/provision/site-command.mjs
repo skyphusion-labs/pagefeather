@@ -20,6 +20,24 @@ const exitOf = (v) => (v === undefined || v === 0 ? 0 : Number.isInteger(v) && v
 const CLOUDFLARE_EDGES = ['cloudflare', 'cloudflare-wfp'];
 const FILE_FLAGS = { '--bunny-key-file': 'bunny', '--qstash-token-file': 'qstash', '--azion-token-file': 'azion', '--gcore-token-file': 'gcore' };
 
+// pagefeather#4683: text with no error line and no usage text is kept from its start and from its end, cut at line ends, with
+// one line that counts what was left out. A first line that does not fit is cut inside, and said to be cut.
+const keepEnds = (text, max) => {
+  if (text.length <= max) return text;
+  const room = max - 100; // the rest is for the line that says what was left out
+  const lines = text.split('\n');
+  if (lines[0].length >= room) return `${text.slice(0, room)}\n[the line is cut here: ${text.length - room} characters left out]`;
+  const cost = (i) => lines[i].length + 1;
+  let head = 1;
+  let tail = lines.length;
+  let used = cost(0);
+  while (head < tail && used + cost(head) <= room / 2) used += cost(head++);
+  while (head < tail && used + cost(tail - 1) <= room) used += cost(--tail);
+  while (head < tail && used + cost(head) <= room) used += cost(head++);
+  const left = lines.slice(head, tail).join('\n').length;
+  return [...lines.slice(0, head), `[${left} characters left out]`, ...lines.slice(tail)].join('\n');
+};
+
 // Keep short scrubbed stderr intact. A long usage appendix can crowd the
 // actual refusal out of the tail. Keep the final error before it instead.
 const reasonOf = (errLines, code) => {
@@ -33,6 +51,7 @@ const reasonOf = (errLines, code) => {
   // error block is kept from its start, up to a larger bound.
   const block = error >= 0 ? text.slice(error + 1) : text.startsWith('error:') ? text : '';
   if (usage < 0 && block.length > limit && block.length <= 8000) return block;
+  if (usage < 0 && error < 0 && !block && !text.startsWith('usage:')) return keepEnds(text, 8000);
   if (usage > error) return text.slice(error + 1, usage).trim().slice(-limit);
   if (error < 0 && text.startsWith('usage:')) return text.slice(0, limit);
   return text.slice(-limit);
