@@ -141,6 +141,8 @@ function makeCf(init = {}) {
     }
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/versions/v[12]$`).exec(path))) {
       if (st.unreadable && st.unreadable.includes(m[1])) return bad(500, 10001, st.unreadableText);
+      // pagefeather#4682: failAfter { name, reads, text } fails the version read once the name was read that many times.
+      if (st.failAfter?.name === m[1] && (st.verReads?.[m[1]] ?? 0) >= st.failAfter.reads) return bad(500, 10001, st.failAfter.text);
       const s = st.scripts.get(m[1]);
       // pagefeather#3206: swapAfter { name, reads, bindings } answers other bindings once the name was read that many times.
       st.verReads = st.verReads || {}; st.verReads[m[1]] = (st.verReads[m[1]] || 0) + 1;
@@ -1126,6 +1128,9 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     'an unknown part': { ...good, resources: [{ part: 'D1 database', id: 'pf-sa-blog-media', retained: false }] },
     'a non boolean retained': { ...good, resources: [{ part: 'R2 bucket', id: 'pf-sa-blog-media', retained: 'no' }] },
     'a wrong kind': { ...good, kind: 'x' },
+    // pagefeather#4682: a KV id that is not 32 hex can only come from a report that was edited by hand.
+    'a short KV id': { ...good, resources: [{ part: 'KV namespace', id: 'aa', retained: false }] },
+    'a KV id of 32 characters that are not hex': { ...good, resources: [{ part: 'KV namespace', id: 'z'.repeat(32), retained: false }] },
   };
   const put = (name, obj) => { const f = join(work, `rs-${name.replaceAll(' ', '-')}.json`); writeFileSync(f, JSON.stringify(obj), { mode: 0o600 }); return f; };
   const partial = join(work, 'rs-partial.json'); writeFileSync(partial, '{', { mode: 0o600 });
@@ -1134,6 +1139,9 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     damaged.code === 2 && /rs-partial\.json is empty or not valid JSON/.test(damaged.err) && !/docs\/guide/.test(damaged.err), damaged.err);
   const control = await go(['remove-status', 'blog', '--report', put('good', good)], cf);
   ok('remove-status accepts a well formed report (the control: the guard can say yes)', control.code !== 2 && !!control.out, `${control.code} ${control.err}`);
+  const kvId = '1'.padStart(32, '0');
+  const kvGood = await go(['remove-status', 'blog', '--report', put('kv', { ...good, resources: [{ part: 'KV namespace', id: kvId, retained: false }] })], cf);
+  ok('#4682 control: remove-status accepts a report with a 32 hex KV id and reads that namespace', kvGood.code === 3 && JSON.parse(kvGood.out).resources[0].id === kvId && cf.calls.includes(`GET /accounts/${ACCT}/storage/kv/namespaces/${kvId}`), `${kvGood.code} ${kvGood.err}`);
   for (const [why2, obj] of Object.entries(bads)) {
     const before = cf.calls.length;
     const r = await go(['remove-status', 'blog', '--report', put(why2, obj)], cf);
@@ -2355,6 +2363,47 @@ for (const [kind, inventory] of [
   const rd = await go(args, deleteFails);
   ok('#4636 LEFT BEHIND with a 32 hex id: exit 3, the line is exact and clean',
     rd.code === 3 && clean(rd.err) && rd.err.includes(`LEFT BEHIND: KV namespace ${goodKv}: the delete failed (10000 no more error: forged line [2J). Verify nothing else uses it, then by hand, in a folder with no Wrangler configuration file (an account_id in such a file wins over CLOUDFLARE_ACCOUNT_ID): run: CLOUDFLARE_ACCOUNT_ID=${ACCT} wrangler kv namespace delete --namespace-id ${goodKv}`), `${rd.code} ${rd.err}`);
+
+  // pagefeather#4682: the second bindings read cleans its error too, and a cleaned error keeps its status and errors.
+  for (const [label, text, said] of [['dirty error text', 'no\nerror: forged line \u001b[2J ' + 'y'.repeat(600), '10001 no error: forged line [2J yyy'], ['normal error text', 'stand-in', '10001 stand-in']]) {
+    const cf = setup({ failAfter: { name: 'blog', reads: 1, text } });
+    const r = await go(args, cf);
+    const message = r.thrown?.message ?? '';
+    ok(`#4682 the second bindings read fails with ${label}: no DELETE, the thrown text is one line of at most 300 characters`,
+      cf.verReads.blog === 1 && deletes(cf).length === 0 && message.includes(said) && message.length <= 300 && !/[^\x20-\x7e]/.test(message), `${r.code} ${message.length} ${message}`);
+    ok(`#4682 the second bindings read fails with ${label}: the error keeps its status and errors`,
+      r.thrown?.status === 500 && r.thrown?.errors?.[0]?.code === 10001, `${r.thrown?.status} ${JSON.stringify(r.thrown?.errors)}`);
+  }
+  // pagefeather#4682: the item with the bad id gets no step of its own in the list of proven items.
+  const only = setup({}, badKv);
+  const ro = await go(args, only);
+  ok('#4682 a malformed id: the steps by hand are the bucket and the written-down namespace, and no other',
+    ro.code === 2 && ro.err.split('\n').filter((l) => /^  Then\b/.test(l)).length === 2 && !ro.err.includes('Then check the namespaces'), ro.err);
+
+  // pagefeather#4682: another Worker or Pages project binds the same bad id.
+  const sharedSentence = 'Another Worker or Pages project binds the same id as OC_KV, so do not delete that namespace.';
+  const pagesWith = (id) => ({ pages: [{ name: 'docs', deployment_configs: { production: { kv_namespaces: { C: { namespace_id: id } } } } }] });
+  for (const [label, init, other] of [
+    ['another Worker', {}, badKv],
+    ['a Pages project', pagesWith(badKv), null],
+  ]) {
+    const cf = setup(init, badKv); if (other) seed(cf, 'other', [], [kvBinding(other)]);
+    const r = await go(args, cf);
+    ok(`#4682 ${label} binds the same malformed id: the refusal says so, has no step that deletes the namespace and does not print the id`,
+      r.code === 2 && deletes(cf).length === 0 && cf.writes().length === 0 && noKvRequest(cf) && r.err.includes(`${badSentence}\n${sharedSentence}\n`)
+      && !r.err.includes('delete exactly the namespace') && !/kv namespace delete/.test(r.err) && !r.err.includes('not/hex') && clean(r.err), `${r.code} ${r.err}`);
+  }
+  for (const [label, mine, theirs] of [
+    ['another malformed id on another Worker', kvBinding(badKv), kvBinding('other-bad-id')],
+    ['no id on this site and none on another Worker', { type: 'kv_namespace', name: 'OC_KV' }, { type: 'kv_namespace', name: 'OC_KV' }],
+    ['a null id on this site and on another Worker', kvBinding(null), kvBinding(null)],
+    ['an empty id on this site and on another Worker', kvBinding(''), kvBinding('')],
+  ]) {
+    const cf = setup({}, badKv, [...WP, mine]); seed(cf, 'other', [], [theirs]);
+    const r = await go(args, cf);
+    ok(`#4682 control, ${label}: not called shared, the step for the written-down namespace stays`,
+      r.code === 2 && deletes(cf).length === 0 && !r.err.includes(sharedSentence) && r.err.includes('delete exactly the namespace that you wrote down'), `${r.code} ${r.err}`);
+  }
 
   // 3. The account id: checked before the first request.
   for (const acct of ['a'.repeat(31), 'a'.repeat(32) + ';id', 'A'.repeat(32), dirty, '', undefined]) {

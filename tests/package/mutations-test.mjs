@@ -502,6 +502,13 @@ mutant('worker remove: a Pages project name of any length is printed (pagefeathe
 mutant('worker remove: the account id is not checked before the first request (pagefeather#4636)', SA, [[SF, "  onAccount(ctx.acct); // pagefeather#4636", "  // pagefeather#4636"]]);
 mutant('worker remove: the error text of an unread script is printed as it came (pagefeather#4636)', SA, [[SF, "broken.push(e && e.message ? oneLine(e.message)", "broken.push(e && e.message ? String(e.message)"]]);
 mutant('worker remove: an empty deployment list is read as a failed read (pagefeather#4636)', SA, [['deploy/provision/ops.mjs', "dep.result.deployments.length === 0,", "false,"]]);
+mutant('worker remove-status: a report KV id that is not 32 hex is taken (pagefeather#4682)', SA, [[SF, "(item.part === 'KV namespace' && !idShown(item.part, item.id)) ||", ""]]);
+mutant('worker remove: the second bindings read throws its text as it came (pagefeather#4682)', SA, [[SF, "const again = await removalBindings(ctx, name);", "const again = await activeVersionBindings(ctx, name, 'worker remove');"]]);
+mutant('worker remove: a cleaned error loses its status and errors (pagefeather#4682)', SA, [[SF, "e.message = oneLine(e.message).slice(0, 300); return e;", "return new Error(oneLine(e.message).slice(0, 300)); return e;"]]);
+mutant('worker remove: the item with the bad id is judged with the others (pagefeather#4682)', SA, [[SF, "const judged = items.filter((i) => !i.badId);", "const judged = items;"]]);
+mutant('worker remove: a bad OC_KV id that is bound elsewhere is not said (pagefeather#4682)', SA, [[SF, "...(badShared ? [BAD_KV_SHARED] : []),", ""]]);
+mutant('worker remove: a bad OC_KV id that is bound elsewhere keeps the step that deletes it (pagefeather#4682)', SA, [[SF, "...(badId && !badShared ? [", "...(badId ? ["]]);
+mutant('worker remove: a missing OC_KV id matches another missing id (pagefeather#4682)', SA, [[SF, "typeof id === 'string' && id !== '' && others.bindings", "others.bindings"]]);
 mutant('worker remove: the unread list message drops the HTTP status and the Cloudflare code (pagefeather#3214)', SA, [[SF, "what: `${label} could not be read (${r ? answerOf(r) : note})`", "what: `${label} could not be read`"]]);
 mutant('worker remove: the Pages list message names the wrong permission (pagefeather#3214)', SA, [[SF, "'Pages Read']", "'Workers Scripts Read']"]]);
 mutant('worker remove: the Pages list failure is not recorded (pagefeather#3214)', SA, [[SF, "null, failed('pages')", "null, null"]]);

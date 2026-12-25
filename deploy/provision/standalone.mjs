@@ -1831,8 +1831,10 @@ const handDelete = (part, id, acct) => {
 // pagefeather#4636: an OC_KV id that is not 32 hex (badId) goes into no request, so the namespace can be neither judged nor deleted
 // here, and a later run reads the same id.
 const BAD_KV_ID = 'Cloudflare gave an id for the OC_KV namespace that is not 32 hex characters, so this command sends no request for that namespace and cannot remove the site. Running it again cannot change this.';
+const BAD_KV_SHARED = 'Another Worker or Pages project binds the same id as OC_KV, so do not delete that namespace.';
 function unprovenRemoval({ name, kind, acct, items, live }) {
   const badId = items.some((i) => i.badId);
+  const badShared = items.some((i) => i.badShared);
   const judged = items.filter((i) => !i.badId);
   const blocked = judged.filter((i) => i.gaps?.length);
   const stays = judged.filter((i) => i.keep);
@@ -1841,13 +1843,14 @@ function unprovenRemoval({ name, kind, acct, items, live }) {
   return [
     `worker remove ${name}: Nothing was deleted.`,
     ...(badId ? [BAD_KV_ID] : []),
+    ...(badShared ? [BAD_KV_SHARED] : []),
     ...(blocked.length ? [`It is not proven that ${blocked.map((i) => partText(i.part, i.id)).join(' and ')} can be deleted, because:`,
       ...gaps.map((g) => (badId ? `  ${g.what}.` : `  ${g.what}. ${g.fix}.`))] : []),
     `${badId ? 'You can remove the site by hand' : 'If the same read fails each time, you can remove the site by hand, without this proof,'} on Cloudflare account ${acct}. First verify yourself that what you delete belongs to this site and that no other Worker or Pages project uses it. Run each wrangler command ${NO_CONFIG}.`,
     ...(badId ? [`  Before you delete the Worker, open the Cloudflare dashboard of account ${acct}: Workers & Pages, the Worker ${name}, Settings, Bindings. Write down the namespace that OC_KV is bound to.`] : []),
     `  Delete the Worker${kind === 'wp' ? ' (this DELETES its database with all its content; there is no undo)' : ''}, run: ${onAccount(acct)} delete --name ${name}`,
     ...goes.map((i) => `  Then ${handDelete(i.part, i.id, acct)}`),
-    ...(badId ? ['  Then, on the Workers KV page of that dashboard, delete exactly the namespace that you wrote down, and only after you checked that no other Worker or Pages project uses it.'] : []),
+    ...(badId && !badShared ? ['  Then, on the Workers KV page of that dashboard, delete exactly the namespace that you wrote down, and only after you checked that no other Worker or Pages project uses it.'] : []),
     ...(stays.length ? ['These are not part of those steps. Note them before the Worker is gone:', ...stays.map((i) => `  ${partText(i.part, i.id)}: ${i.keep}`)] : []),
     ...(kind === 'a' ? [retainedMysql(live, acct)] : []),
   ].join('\n');
@@ -1870,6 +1873,7 @@ async function removeStatus(ctx, a, io) {
       !['wp', 'a'].includes(report.kind) || !Array.isArray(report.resources) || report.resources.length > 2 ||
       report.resources.some((item) => !item || !Object.hasOwn(removalResourceTypes, item.part) ||
         typeof item.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(item.id) ||
+        (item.part === 'KV namespace' && !idShown(item.part, item.id)) || // pagefeather#4682: no request can be made for it
         typeof item.retained !== 'boolean')) {
     refuse('The removal report is invalid or belongs to another Worker or account.');
   }
@@ -1956,7 +1960,10 @@ export async function readRemoval(ctx, a) {
   } else if (bucketB) items.push({ part: 'R2 bucket', id: bucketB.bucket_name, keep: 'media files are data, kept unless --delete-data (not available for approach A)', info: true });
   const kvB = live.find((b) => b.type === 'kv_namespace' && b.name === 'OC_KV');
   if (kvB && !idShown('KV namespace', kvB.namespace_id)) {
-    items.push({ part: 'KV namespace', id: kvB.namespace_id, badId: true }); // pagefeather#4636: refused below, with no request for it
+    const id = kvB.namespace_id;
+    // pagefeather#4682: a missing id is not the same id as another missing id.
+    const badShared = typeof id === 'string' && id !== '' && others.bindings.some((b) => b.type === 'kv_namespace' && b.namespace_id === id);
+    items.push({ part: 'KV namespace', id, badId: true, badShared }); // pagefeather#4636: refused below, with no request for it
   } else if (kvB) {
     const id = kvB.namespace_id;
     const t = await call(ctx, 'GET', removalResourcePath(ctx, { part: 'KV namespace', id }));
