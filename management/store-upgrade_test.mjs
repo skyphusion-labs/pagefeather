@@ -117,10 +117,15 @@ async function fixture(host, version, body, { seed = '', writer } = {}) {
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
 const sent = state => state.calls.filter(call => !/^(GET|service) |\/query$|\/v2\/pipeline$|\/auth\/generate$/.test(call));
+// Not deepEqual: when two stores differ, Node makes a text of the difference, and that took all the memory of a CI runner.
+const sameBytes = (one, other, text = 'the bytes are not equal') => {
+  const parts = [one, other].map(value => [value].flat());
+  assert.ok(parts[0].length === parts[1].length && parts[0].every((part, i) => part.equals(parts[1][i])), text);
+};
 const unchanged = async ({ bytes, read }, act) => {
   const [store, record] = [bytes(), read()];
   const result = await act();
-  assert.deepEqual(bytes(), store, 'the store was changed');
+  sameBytes(bytes(), store, 'the store was changed');
   assert.deepEqual({ ...read(), keyMark: 0 }, { ...record, keyMark: 0 }, 'the record was changed');
   return result;
 };
@@ -293,7 +298,7 @@ test('cloudflare: with no bookmark the store does not move', () => fixture('clou
   const before = at.bytes(), done = await at.run('upgrade', ...CONFIRM);
   assert.equal(done.code, 2, done.text);
   assert.match(done.text, /gave no bookmark/);
-  assert.deepEqual(at.bytes(), before);
+  sameBytes(at.bytes(), before);
 }));
 
 test('cloudflare: a write between copy and bookmark stops the move, and a second try has a new copy and bookmark', () =>
@@ -1004,7 +1009,7 @@ test('local: the restored store is read again under its own name, and only the c
   const load = (more = {}) => localRestore(storePath).load({ entry, copy, restore: { generation: 2 }, head: null, ...more });
   try {
     await assert.rejects(load({ entry: { ...entry, sha256: '0'.repeat(64) } }), /the private file changed/);
-    assert.deepEqual(at.bytes(), old, 'the store is not closed before the bytes are checked');
+    sameBytes(at.bytes(), old, 'the store is not closed before the bytes are checked');
     const driver = { ...copy.driver, read: async one => {
       const result = await copy.driver.read(one);
       if (/FROM "tenants"/.test(one.sql) && !existsSync(storePath + '.restore')) result.rows[0].id = 'other';
@@ -1064,7 +1069,7 @@ for (const host of HOSTED) {
     assert.ok(late);
     const store = at.bytes();
     const reply = await at.send(...late);
-    assert.deepEqual(at.bytes(), store, await reply.text());
+    sameBytes(at.bytes(), store, await reply.text());
     // The control: while the store is closed, the same request is taken.
     await at.live(db => db.exec('DELETE FROM schema_version; DELETE FROM writer_authority'));
     await at.send(...late);
@@ -1177,7 +1182,7 @@ for (const host of HOSTS) for (const versions of [[3, 3], [4, 3]]) {
         const no = await unchanged(at, () => at.run('move-store', ...args));
         assert.equal(no.code, 2, no.text);
         assert.match(no.text, /This move was started by an older package\. Finish or cancel it with that package\. Nothing was changed\./);
-        assert.deepEqual(at.all(), before);
+        sameBytes(at.all(), before);
       }
       assert.deepEqual(sent(at.state), []);
     }));
@@ -1192,7 +1197,8 @@ test('migrate: a paused store of a move that is not finished is refused, the old
     const no = await migrate(file, ...CONFIRM);
     assert.equal(no.code, 2, no.text);
     assert.match(no.text, MOVING);
-    assert.deepEqual([at.all(), at.copies()], [before, []]);
+    sameBytes(at.all(), before);
+    assert.deepEqual(at.copies(), []);
   }
 }));
 test('a store that is paused while it is copied is not moved, and a move during the copy is named', async () => {
@@ -1320,7 +1326,7 @@ test('local: a store that another program holds open for a write is not replaced
     db.exec('BEGIN IMMEDIATE');
     const known = await back(at, 'file', 0);
     assert.ok([2, 3].includes(known.code), known.text);
-    assert.deepEqual(at.bytes(), before);
+    sameBytes(at.bytes(), before);
     assert.ok(!existsSync(at.read().storePath + '.restore'));
   } finally { db.exec('ROLLBACK'); db.close(); }
   assert.equal((await back(at, 'file', 0)).code, 0);
