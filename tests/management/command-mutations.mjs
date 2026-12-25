@@ -122,7 +122,7 @@ const mutants = [
   ['A15', add, 'await mkdir(paths.folder, { mode: 0o700 });', "await mkdir(paths.folder, { mode: 0o700, recursive: true });\n      await writeFile(paths.started, '', { mode: 0o600 });\n      await (await import('node:fs/promises')).rm(paths.started);", adds, 'W6 a private folder that is already there'],
   ['A16', add, 'const some = made.length > 0;', 'const some = false;', adds, 'W15 exit '],
   ['A17', add, "code === 0 ? (some ? 'completed' : 'unknown')", "code === 0 ? 'completed'", adds, 'W15 exit '],
-  ['A18', add, 'paths.envelope), name);', 'paths.envelope).then(value => (log(value.result?.error?.message), value)), name);', adds, 'W16 no reply'],
+  ['A18', add, 'paths.envelope);', 'paths.envelope).then(value => (log(value.result?.error?.message), value));', adds, 'W16 no reply'],
   ['A19', add, 'if (mine >= TENANT_ADDS || total >= HOST_ADDS) return null;', 'if (total >= HOST_ADDS) return null;', adds, 'W19 one add of a tenant'],
   ['A20', table, 'maxBytes: row.maxBytes, keep });', 'maxBytes: row.maxBytes });', adds, '#4328 an approved add starts'],
   ['A21', runner, "process.on('SIGINT', () => {});", '', adds, 'W14 SIGINT and SIGHUP'],
@@ -169,7 +169,7 @@ const mutants = [
   ['A58', 'management/store.mjs', 'sql`NOT EXISTS (SELECT 1 FROM sites WHERE tenant = ${tenant} AND id = ${site})`', 'sql`1 = 1`', adds, 'W3 parallel submissions of one name from two persons'],
   ['A59', table, 'const token = values[tokenEnv];', "const token = values[tokenEnv.replace('READ_', 'WRITE_')];", adds, 'W13 no variable of a preflight child'],
   ['A60', add, "return { kind: 'add', operationId: row.id,", "return { kind: 'add', profile: profiles.get(tenant), operationId: row.id,", adds, 'W16 no secret and no provider fact'],
-  ['A61', add, 'paths.envelope), name);', 'paths.envelope).then(value => (log(JSON.stringify(value.result)), value)), name);', adds, 'W16 no secret and no provider fact'],
+  ['A61', add, 'paths.envelope);', 'paths.envelope).then(value => (log(JSON.stringify(value.result)), value));', adds, 'W16 no secret and no provider fact'],
   // The operator commands of a site add (#4331).
   ['O01', alive, "return { alive: true, why: `process ${pid} holds the site lock ${siteLock}` };", "", opsTests, "W21 what shows"],
   ['O02', alive, "Math.abs(actual - start) <= SAME_START_MS", "true", opsTests, "W21 what shows"],
@@ -320,7 +320,7 @@ const mutants = [
   ['LC04', add, 'const { kind } = await record(send);', 'const { kind } = await store.operations.recover(send);', adds, '#4393 a row that runs by another claim'],
   ['LC05', add, "if (kind === 'won' ||", "if (kind === 'won' || kind === 'unavailable' ||", adds, '#4393 a store that is busy'],
   ['LC06', add, 'const { kind } = await record(send);', 'const { kind } = await record({ ...send, claimId: newClaimId() });', adds, '#4393 a finish that fails some times'],
-  ['LC07', add, 'const record = async send => settled(await store.operations.finish(send));', 'const record = send => store.operations.finish(send);', adds, '#4393 a stored finish that could not be read'],
+  ['LC07', add, 'const once = async what => settled(await store.operations.finish(what));', 'const once = what => store.operations.finish(what);', adds, '#4393 a stored finish that could not be read'],
   ['LC08', add, "kind === 'refused' && await rowNow(send) === 'ended'", "kind === 'refused'", adds, '#4393 a claim that the store gets late'],
   ['LC09', add, "kind === 'refused' && await rowNow(send) === 'ended'", 'false', adds, '#4393 a row that runs by another claim'],
   ['LC31', add, "if (kind === 'refused' && fallback) send = fallback;", '', adds, '#4393 an outcome that the store refuses'],
@@ -349,6 +349,21 @@ const mutants = [
   ['LC28', add, 'clearTimeout(timer); ', '', adds, '#4393 the default wait ends at the signal'],
   ['LC29', add, "if (fallback && String(error?.message).startsWith('Invalid store input')) send = fallback;", 'if (fallback) send = fallback;', adds, '#4393 another error in a later look'],
   ['LC30', add, 'release();\n        if (!stored) {', 'if (!stored) await follow(real, unknown);\n        release();\n        if (!stored) {', adds, '#4393 a lost finish holds no place'],
+  // The identity of the Worker of a site (#4692).
+  ['ID01', add, "if (!Object.hasOwn(result, 'identity')) return {};", '', adds, '#4692 a reply with no identity is not a drop'],
+  ['ID02', add, "if (Object.keys(found).sort().join() !== 'nonce,workerId') return { dropped: 'member' };", '', adds, 'another member'],
+  ['ID03', add, "typeof workerId !== 'string' || ", '', adds, 'a Worker id in a list'],
+  ['ID04', add, ' || !/^[a-f0-9]{20}$/.test(nonce)) return', ') return', adds, 'a nonce in capitals'],
+  ['ID05', add, 'accountId: accountId.toLowerCase(), workerId', 'accountId, workerId', adds, '#4692 a completed add stores its Worker'],
+  ['ID06', add, "if (outcome.state === 'completed') {", 'if (true) {', adds, '#4692 a reply with no identity is not a drop'],
+  ['ID07', add, "if (end.kind === 'unavailable') end = await once(send);", '', adds, 'a finish that is unavailable'],
+  ['ID08', add, 'end = await once(bare);', 'end = await once(send);', adds, 'a finish that is unavailable'],
+  ['ID09', add, "if (end.kind === 'won') log('identity_dropped_not_read');", '', adds, 'a finish that is unavailable'],
+  ['ID10', add, "} else if (end.kind === 'won') await confirm(send);", '}', adds, '#4692 a Worker that another live site has'],
+  ['ID11', add, "if (account === null && name === null && worker === null) return log('identity_dropped_in_use');", '', adds, '#4692 a Worker that another live site has'],
+  ['ID12', add, "log('identity_dropped_not_first');", '', adds, '#4692 a row that has another identity'],
+  ['ID13', add, 'try { row = await store.sites.identity(tenant, site); } catch { /* Not read. */ }', 'row = await store.sites.identity(tenant, site);', adds, '#4692 a row that cannot be read back'],
+  ['ID14', 'management/install/operator.mjs', "row.confirmed ? 'confirmed' : 'not confirmed'", "'not confirmed'", opsTests, 'W8 settle needs'],
 ];
 
 refuseRepeatedIds(mutants);

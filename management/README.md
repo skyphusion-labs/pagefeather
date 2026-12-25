@@ -296,6 +296,26 @@ backup of this SQLite site needs it. The `--out` file of `hand-over` is JSON, an
 the token is its `siteToken` value. For `pagefeather site backup` with
 `--token-file`, give a file of mode 600 that holds the token only.
 
+### The Worker of a site
+
+A completed add stores which Worker the site has: the account, the Worker name,
+the Cloudflare id of the Worker and a tag of the claim. The values come only
+from the proof that the run made. No reply shows them.
+`pagefeather manage site list` shows `confirmed` or `not confirmed`.
+
+Without a proof, the add still completes, and the site is `not confirmed`. A
+log word `identity_dropped_` and one of these says why:
+
+| Log word ends in | Why |
+| --- | --- |
+| `member` | The CLI sent another value, or one was missing. |
+| `form` | A value had another form. |
+| `in_use` | A site that is not removed has that Worker or that name in the account. |
+| `not_first` | The site already had another identity. |
+| `not_read` | The row could not be read back, or the store did not take the outcome with the identity two times. |
+
+A run that had no proof logs no word.
+
 ### An add with a lost result
 
 The store can lose the reply of the claim that starts an add, or fail the write

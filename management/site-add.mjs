@@ -183,12 +183,7 @@ export function siteAddService({ store, launch, pool, profiles, values, inputs, 
         if (ending.signal.aborted) return;
         try {
           const { kind } = await record(send);
-          if (kind === 'won') return;
-          if (kind === 'refused' && await rowNow(send) === 'ended') {
-            // An earlier try whose reply was lost can have ended it. Then its identity is checked.
-            if (send.identity && (await store.resolve(send.claimId)).kind === 'won') await confirm(send);
-            return;
-          }
+          if (kind === 'won' || kind === 'refused' && await rowNow(send) === 'ended') return;
           // The row still runs, but it does not take this outcome: its site has another owner.
           if (kind === 'refused' && fallback) send = fallback;
         } catch (error) {

@@ -1024,6 +1024,10 @@ export const contractCases = {
     await kind(finishAdd(f, run, 'completed', ['database'], proven), 'won');
     assert.deepEqual(await identityOf(f, 'n'), { account_id: 'f'.repeat(32), worker_name: 'n', worker_id: 'd'.repeat(32), nonce: null });
     await unchanged(f, () => finishAdd(f, run, 'completed', ['database'], proven), 'refused', 'the add has ended');
+    // A refused finish writes no identity, also into a row that has none.
+    const later = await runningAdd(f, 'm');
+    await kind(finishAdd(f, later, 'completed', ['database']), 'won');
+    await unchanged(f, () => finishAdd(f, later, 'completed', ['database'], proven), 'refused', 'no second outcome');
   },
 
   async 'site identity: a constraint error in its write stores nothing'(host, create) {
