@@ -145,6 +145,13 @@ for (const [n, argv] of cases.entries()) {
   const wideFirst = await reason(['f'.repeat(9000), 'the end']);
   ok('4683 a first line longer than the bound, then a short last line: both ends are kept',
     wideFirst === `${'f'.repeat(3900)}\n[the line is cut here: 5100 characters left out]\nthe end`, `${wideFirst.length} ${wideFirst.slice(-80)}`);
+  // pagefeather#4686: a last line of mixed characters, so that its start and its end differ.
+  const marked = `${'x'.repeat(9000)}THE END`;
+  const lastKept = await reason(['a', marked]);
+  ok('4686 a last line that is cut keeps its end, not its start', lastKept === `a\n[the line is cut here: ${marked.length - 7799} characters left out]\n${marked.slice(-7799)}`, `${lastKept.length} ${lastKept.slice(-40)}`);
+  const long1 = await reason(['f'.repeat(3920), 'mm', 'nn', 'x'.repeat(9000)]);
+  ok('4686 a first line over half of the room, then short lines: the short lines are counted',
+    long1 === `${'f'.repeat(3900)}\n[the line is cut here: 20 characters left out]\n[5 characters left out]\n[the line is cut here: 5100 characters left out]\n${'x'.repeat(3900)}`, `${long1.length} ${long1.slice(3890, 4100)}`);
   const help = `usage: x\n${many(100).join('\n')}`;
   const fromUsage = await reason([help], 2);
   ok('4683 control: a text that starts with its usage and has no later one keeps its first 2000 characters, as before', fromUsage === help.slice(0, 2000), `${fromUsage.length} ${fromUsage.slice(0, 80)}`);

@@ -2479,6 +2479,11 @@ for (const [kind, inventory] of [
         && r.err.includes('delete exactly the namespace that you wrote down, and only after you checked') && clean(r.err), `${r.code} ${r.err}`);
     }
   }
+  // pagefeather#4686: an id that is known to be shared is not also called unknown when a list was not read.
+  const both = setup({ ...pagesWith(badKv), scriptsListDeniedOnce: true }, badKv);
+  const rb = await go(args, both);
+  ok('#4686 a shared malformed id with an unread list: the refusal says it is shared and does not say the use is not known',
+    rb.code === 2 && deletes(both).length === 0 && rb.err.includes(sharedSentence) && rb.err.includes('Workers scripts list could not be read') && !rb.err.includes(unsureStart), `${rb.code} ${rb.err}`);
   const sure = await go(args, setup({}, badKv));
   ok('#4682 control: with every other binding read, the refusal does not say that the use is not known', sure.code === 2 && !sure.err.includes(unsureStart), sure.err);
 

@@ -523,6 +523,9 @@ mutant('worker remove-status: only the first KV item of a report is checked (pag
 mutant('worker remove: a shared bad OC_KV id still has the step that writes it down (pagefeather#4682)', SA, [[SF, "...(badId && !badShared ? [`", "...(badId ? [`"]]);
 mutant('worker remove: a bad OC_KV id with unread bindings says nothing (pagefeather#4682)', SA, [[SF, "...(unsure.length ? [", "...(false ? ["]]);
 mutant('worker remove: the reason given for the bucket is given again for the namespace (pagefeather#4682)', SA, [[SF, "unsaid.length ? `because: ${unsaid.join('; ')}.`", "unsure.length ? `because: ${unsure.join('; ')}.`"]]);
+mutant('a last line that is cut keeps its start (pagefeather#4686)', 'json-envelope-test.mjs', [[SC, "lines[last].slice(-(share - start.length))", "lines[last].slice(0, share - start.length)"]]);
+mutant('the lines after a cut first line are not counted (pagefeather#4686)', 'json-envelope-test.mjs', [[SC, "const from = long ? 1 : head;", "const from = head;"]]);
+mutant('worker remove: a shared bad OC_KV id is also called unknown (pagefeather#4686)', SA, [[SF, "const unsure = badShared ? [] : [", "const unsure = ["]]);
 mutant('worker remove: the unread list message drops the HTTP status and the Cloudflare code (pagefeather#3214)', SA, [[SF, "what: `${label} could not be read (${r ? answerOf(r) : note})`", "what: `${label} could not be read`"]]);
 mutant('worker remove: the Pages list message names the wrong permission (pagefeather#3214)', SA, [[SF, "'Pages Read']", "'Workers Scripts Read']"]]);
 mutant('worker remove: the Pages list failure is not recorded (pagefeather#3214)', SA, [[SF, "null, failed('pages')", "null, null"]]);
