@@ -52,8 +52,8 @@ import { versionsGate, versionsFlagOn } from './hyperdrive-gate.mjs';
 // ('shop') was retired (#214) and is not a kind.
 export async function provisionSite(ctx, cfg) {
   if (cfg.kind === 'wp' || cfg.kind === 'a') return provisionNamespaceSite(ctx, cfg);
-  // The c1 container store ('shop') was retired (#214): a store is a b-dosql site
-  // with WooCommerce active, not a separate provisioning kind. So this core mints
+  // The c1 container store ('shop') was retired (#214): a store is not
+  // a separate provisioning kind (a store uses kind 'a'; WooCommerce on b-dosql is unsupported, #4557). So this core mints
   // only namespace WordPress sites, and never touches account-token minting or
   // Containers.
   throw new Error(`provisionSite: only kind 'wp' (b-dosql) and 'a' (approach A, #218) are supported; the c1 'shop' store path was retired (#214)`);

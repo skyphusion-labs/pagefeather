@@ -11,6 +11,7 @@ ok('site add --kind wp saves the token to <name>.token by default (#3040)', pars
 ok('site add --kind a saves the token to <name>.token by default (#3040)', parseArgs(['add', '--kind', 'a', 'astore', '--hyperdrive', 'd'.repeat(32), '--placement', 'none']).tokenFile === 'astore.token');
 ok('site add keeps a --token-file it is given', parseArgs(['add', '--kind', 'wp', 'blog', '--token-file', '/x/t.token']).tokenFile === '/x/t.token');
 ok('add --kind shop is REJECTED (c1 store path retired #214)', throws(() => parseArgs(['add', 'store', '--kind', 'shop'])));
+ok('4557: --kind store sends a store to kind a, and calls b-dosql WooCommerce unsupported', (() => { try { parseArgs(['add', 'x', '--kind', 'store']); } catch (e) { return /for a store use --kind a \(MySQL\).*experimental and unsupported/.test(e.message); } return false; })());
 ok('add rejects a bad kind', throws(() => parseArgs(['add', '--kind', 'db', 'x'])));
 ok('add rejects a bad name', throws(() => parseArgs(['add', '--kind', 'wp', 'Bad_Name'])));
 ok('add rejects a demo-lane name (caller cannot pick the demo lane)', throws(() => parseArgs(['add', '--kind', 'wp', 'demo-abc123def45678'])));

@@ -68,9 +68,9 @@ export const PLACEMENT_REGION_RE = /^(aws|gcp|azure):[a-z0-9-]{2,40}$/;
 export function validateRequest(body, { kinds = ['wp'] } = {}) {
   if (!body || typeof body !== 'object') throw new BadRequest('body must be a JSON object');
   const { kind, name, domain } = body;
-  // The c1 'shop' store path was retired (#214): a store is a b-dosql site with
-  // WooCommerce active, not a separate kind. Reject it with a clear pointer.
-  if (kind === 'shop' || kind === 'store') throw new BadRequest('the c1 store path was retired (#214); a store is a b-dosql site, use kind "wp"');
+  // The c1 'shop' store path was retired (#214): a store is not a separate kind. Name kind "a" only to a caller that
+  // may send it, and do not send a store to b-dosql, where WooCommerce is unsupported (#4557).
+  if (kind === 'shop' || kind === 'store') throw new BadRequest(`the c1 store path was retired (#214); a store uses MySQL${kinds.includes('a') ? ' (kind "a")' : ''}. WooCommerce on b-dosql (kind "wp") is experimental and unsupported`);
   if (!kinds.includes(kind)) throw new BadRequest(kinds.length === 1 ? `kind must be "${kinds[0]}"` : `kind must be one of ${kinds.map((k) => `"${k}"`).join(', ')}`);
   if (typeof name !== 'string' || !SITE_NAME_RE.test(name)) throw new BadRequest('name must be lower case, digits, hyphens, 1 to 30, no leading or trailing hyphen');
   if (isCallerReservedName(name)) throw new BadRequest('name is reserved (an infrastructure, service, or demo-lane label); pick another');

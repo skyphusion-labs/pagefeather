@@ -1,6 +1,6 @@
 # Known limitations
 
-This page lists what does not work yet, or works only with care, so you can plan around it before you build. Each item names its issue, where you can follow it or help. The current paths still run: the built-in database option for WordPress sites (not stores, until the write loss is fixed), and the MySQL option for a real store and to scale out. The sb1120 items below are open limits on those paths. See the [guide index](README.md).
+This page lists what does not work yet, or works only with care, so you can plan around it before you build. Each item names its issue, where you can follow it or help. The current paths still run: the built-in database option for WordPress sites (WooCommerce on it is [experimental and unsupported](#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557)), and the MySQL option for a real store and to scale out. The sb1120 items below are open limits on those paths. See the [guide index](README.md).
 
 **Names on this page.** The built-in database option is `b-dosql`, and the MySQL option is approach A (MySQL through Hyperdrive). An **isolate** is one running copy of the site's code, with its own memory. The figures below are measured per isolate, so this page keeps the word.
 

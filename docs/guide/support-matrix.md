@@ -313,7 +313,7 @@ A b-dosql site has one PHP object, and that object has a memory ceiling. `post-n
 
 A bisection traced the peak on 2026-11-16 (#768). WooCommerce costs about 37 MiB. The wc blocks package costs about 8 MiB. The REST preload costs about 6 MiB. The REST route registration step costs about 10 MiB in the hook trace. Shipped mitigations include `wc-route-defer.php`, `woo-blocks-scope.php`, and `rest-route-cache.php`. None of them alone is measured to clear the write ceiling. The next step is a measured cut at the root, with a red test.
 
-On Workers Free, a WooCommerce store's editor does not fit the memory limit (#638). Use Workers Paid to edit a store.
+On Workers Free, a WooCommerce store's editor does not fit the memory limit (#638). For a store, use MySQL on Workers Paid.
 
 ### A site cannot fetch its own URL on the DO tiers, a Cloudflare limit (#1157)
 

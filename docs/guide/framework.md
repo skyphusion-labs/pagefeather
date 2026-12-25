@@ -15,7 +15,7 @@ This page is about `wp` (called b-dosql), the kind with zero outside infrastruct
 A `wp` site is WordPress with PHP and its SQLite database inside one Durable Object. It runs as a user Worker in the dispatch namespace. A site can be:
 
 - a content site (a blog or a brochure site); or
-- a light WooCommerce storefront. Shop, cart, and checkout work on b-dosql. This is measured on Workers Paid: an order places under the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)), and `runtime/tests/woo.py` is green (see the README matrix and `docs/results.md`). Under load the isolate can reset, and a write in flight can be lost ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)). A real store uses approach `a`.
+- a site with WooCommerce, which is [experimental and unsupported](limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557). Shop, cart, and checkout work on b-dosql. This is measured on Workers Paid: an order places under the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)), and `runtime/tests/woo.py` is green (see the README matrix and `docs/results.md`). Under load the isolate can reset, and a write in flight can be lost ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)). A store uses approach `a`.
 
 There is no container store. The older "c1" store path (WordPress in a Cloudflare Container) was retired in #214, because b-dosql now does checkout directly. Its notes stay as a record in [../approach-c1.md](../research/approach-c1.md). The CLI and the provisioning Worker refuse `kind: shop`.
 
@@ -104,7 +104,7 @@ export BDOSQL_BUNDLE_DIR=<the built b-dosql bundle dir>
 node deploy/provision/cli.mjs add --kind wp blog      # `wp` is the b-dosql kind; deploy/wfp/site add has no --kind flag
 ```
 
-A store is the same kind of site. You turn on WooCommerce inside the site, as you would on any WordPress host.
+A store is not a separate kind. You turn on WooCommerce inside the site, as you would on any WordPress host. On a `wp` site, WooCommerce is [experimental and unsupported](limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557). A store uses kind `a`.
 
 `add` is idempotent and does only its own site. It creates the media bucket, deploys the namespace script with the site's secrets inside the same upload, writes the KV routing entry and places the SaaS zone's routing record. `cli.mjs` implements `add`, `list`, `hostname`, `remove` and `update`. `BDOSQL_BUNDLE_DIR` is the `modules` folder of a bundle built with `deploy/release/build-bundle.sh <an empty folder>` (the default engine is dosql; see [deploy/release/README.md](../../deploy/release/README.md)).
 
