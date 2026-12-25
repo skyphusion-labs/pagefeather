@@ -2,7 +2,7 @@
 # One command, before every push: a few fast checks, offline, no credentials (#1845, #2978).
 #   deploy/tests/precheck.sh
 # It runs only cheap checks that catch a mistake that must not be pushed: secret scan, dashes, shell and JS syntax,
-# the curl -q and argv tests, doc links, result files, the ci split gate (a ci step missing from the baseline), and its own wiring test. They sum to about 8 s on GitHub's runner (#2978).
+# the curl -q and argv tests, doc links, result files, the ci split gate (a ci step missing from the baseline), and its own wiring test.
 # Suites, mutation runs, box and render tests are slow. They run in CI only, never here.
 # Each `check "<ci step name>" <command>` line runs the SAME script the ci step of that name runs; the command is not
 # copied. tests/ci/precheck_wired.py (a ci step) fails when a name here is not a ci step or the step stops calling the
@@ -82,6 +82,17 @@ if base=$(git merge-base origin/main HEAD 2>/dev/null) &&
 else
 check "Controller state transfer guards, named mutants (#3592)" node --test --test-name-pattern='^(CI runs the full list of each script|state mutants: a bad anchor stops the script before a mutant runs)$' tests/management/survivors-test.mjs
 fi
+# The command list also reads CLI and integration files (#4299). Run on any git error.
+command_inputs_unchanged() {
+  local base changed
+  base=$(git merge-base origin/main HEAD 2>/dev/null) &&
+    changed=$(git diff --name-only "$base" -- "$@" &&
+      git ls-files --others --exclude-standard -- "$@") &&
+    [ -z "$changed" ]
+}
+if ! command_inputs_unchanged management tests/management deploy/provision tests/integration/site-add-provider.mjs tests/integration/site-add-resources.mjs; then
+check "Management write routes, named mutants (#3234)" node tests/management/command-mutations.mjs --check
+fi
 # Check anchors without running the mutants (#4262). Include edits, staged changes
 # and new files. If the base is unavailable, run the checks.
 if base=$(git merge-base origin/main HEAD 2>/dev/null) &&
@@ -92,7 +103,6 @@ if base=$(git merge-base origin/main HEAD 2>/dev/null) &&
 else
 check "Controller state transfer guards, named mutants (#3592)" node tests/management/state-mutations.mjs --check
 check "Management write routes, named mutants (#3234)" node tests/management/route-mutations.mjs --check
-check "Management write routes, named mutants (#3234)" node tests/management/command-mutations.mjs --check
 check "Management passkeys, named mutants (#3865)" node tests/management/passkey-mutations.mjs --check
 check "Management passkeys, named mutants (#3865)" node tests/management/page-mutations.mjs --check
 fi

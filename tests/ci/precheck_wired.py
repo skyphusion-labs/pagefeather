@@ -85,6 +85,22 @@ def ci_steps(text):
 def check(precheck_text, ci_text, exists=os.path.exists):
     errs = []
     entries = precheck_entries(precheck_text)
+    # Track the enclosing blocks. A comment or a sibling filter cannot satisfy #4299.
+    inputs = {"management", "tests/management", "deploy/provision",
+              "tests/integration/site-add-provider.mjs", "tests/integration/site-add-resources.mjs"}
+    blocks = []
+    for line in precheck_text.splitlines():
+        text = line.strip()
+        if text.startswith("if "):
+            match = re.fullmatch(r"if ! command_inputs_unchanged (.+); then", text)
+            blocks.append(bool(match and set(match.group(1).split()) == inputs))
+        elif text == "fi" and blocks:
+            blocks.pop()
+        elif blocks and (text == "else" or text.startswith("elif ")):
+            blocks[-1] = False
+        for _, words in precheck_entries(line):
+            if words == ["node", "tests/management/command-mutations.mjs", "--check"] and blocks != [True]:
+                errs.append("run command-mutations.mjs under its own command input filter")
     if not entries:
         errs.append("precheck.sh lists no check")
     listed = {" ".join(words) for _, words in entries}

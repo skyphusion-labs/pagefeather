@@ -35,6 +35,16 @@ def red(label, p, c, want):
 missing = "precheck.sh missing required command: "
 lines = pre.splitlines()
 commands = {line: " ".join(words) for line in lines for _, words in pw.precheck_entries(line)}
+anchor_line = next(line for line, cmd in commands.items() if cmd == "node tests/management/command-mutations.mjs --check")
+for label, sibling in (("list", "survivors-test.mjs"), ("anchor", "route-mutations.mjs")):
+    target = next(line for line in commands if sibling in line)
+    moved = pre.replace(anchor_line, "# " + anchor_line).replace(target, target + "\n" + anchor_line)
+    red("command check inside the " + label + " filter", moved, ci, "command input filter")
+filter_line = next(line for line in lines if line.startswith("if ! command_inputs_unchanged "))
+for path in ("management", "tests/management", "deploy/provision", "tests/integration/site-add-provider.mjs",
+             "tests/integration/site-add-resources.mjs"):
+    red("command filter omits " + path, pre.replace(filter_line, filter_line.replace(" " + path, "")), ci, "command input filter")
+
 for command in pw.REQUIRED_COMMANDS:
     kept = [line for line in lines if commands.get(line) != command]
     errs = pw.check("\n".join(kept), ci)
