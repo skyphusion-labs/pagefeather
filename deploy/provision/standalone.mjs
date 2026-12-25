@@ -708,15 +708,16 @@ export function noteEarlierRun(io, path, name) {
   catch (e) { absent = e.code === 'ENOENT'; } // a record that cannot be read proves nothing: the markers below decide
   if (record && name && record.name !== name) return;
   const [lock, claim, upload] = ['.lock', '.claim', '.upload'].map((suffix) => {
-    try { return isThere(`${path}${suffix}`); } catch { return false; }
+    try { return isThere(`${path}${suffix}`); } catch { return null; }
   });
-  if (absent && !lock && !claim && !upload) return;
+  if (absent && [lock, claim, upload].every(mark => mark === false)) return;
   // The list always names the KV namespace (#4358): a wp site makes one only with OBJECT_CACHE_L2=on, and no file says
   // whether the earlier run had it. The list may name too much, never too little.
   // Without the retry file, a mark or a lock can be what a finished install left (#4459). Only the upload mark shows
   // that the probe read back gone.
   const done = ['reservation', 'bucket', 'kv', 'packs', 'script', 'route', 'install'];
-  if (upload) mayExist(io, ...done);
+  if ([lock, claim, upload].includes(null)) mayExist(io, 'probe', ...done);
+  else if (upload) mayExist(io, ...done);
   else if (absent) mayExist(io, 'probe', ...done);
   else if (claim) mayExist(io, 'probe', 'reservation', 'bucket', 'kv', 'packs');
   else mayExist(io, 'probe', 'reservation');
@@ -1859,9 +1860,15 @@ function retainedMysql(bindings, acct) {
   if (named.length !== 1 || typeof id !== 'string' || !HYPERDRIVE_ID_RE.test(id)) {
     return warning + ' The binding does not identify one valid Hyperdrive ID. Stop and verify ownership and sharing before cleanup.';
   }
+  const distinct = configs.filter(b => b.id !== id);
   return [
     warning,
-    ...(configs.length > 1 ? [`This Worker has ${configs.length - 1} other Hyperdrive binding(s). The config and database behind each one are retained too. The steps below are for the binding named HYPERDRIVE only.`] : []),
+    ...(configs.some(b => b !== named[0] && b.id === id) ? [
+      'Another Hyperdrive binding uses the same config as HYPERDRIVE. Deleting that config affects all bindings that use it. Check all bindings before cleanup.',
+    ] : []),
+    ...(distinct.length > 0 ? [
+      `This Worker has ${distinct.length} other Hyperdrive binding(s). The config and database behind each one are retained too. The steps below are for the binding named HYPERDRIVE only.`,
+    ] : []),
     `Bound Hyperdrive ID ${id}. Verify the Cloudflare account, ownership and backups. Stop if shared or uncertain.`,
     'For PlanetScale only, verify the exact organization and database from the original create record and the config origin. Never infer them from the site name.',
     'After the Worker is gone, if retiring these resources, set HD_TO_REMOVE to the verified ID and PS_DATABASE and PS_ORG to the verified names.',
