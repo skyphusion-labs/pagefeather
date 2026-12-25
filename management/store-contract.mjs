@@ -860,6 +860,64 @@ export const contractCases = {
     await kind(f.store.challenges.confirm({ claimId: id(), ...confirm }), 'won', 'confirm control');
   },
 
+  async 'grants: a removal takes only a word of the action form'(host, create) {
+    const f = await adders(host, create);
+    for (const word of ['legacy\nmarker', 'legacy\u001b[31mmarker', 'Legacy.marker', 'legacy-marker', '.marker',
+      'marker\n', 'marker' + 'x'.repeat(60)]) {
+      await assert.rejects(async () => f.store.grants.remove(f.grant('dev', word, { tenant: 't', site: null })),
+        { message: 'Invalid store input: action' }, JSON.stringify(word));
+    }
+    // A word of the form that no grant has is refused by the store, not as input.
+    await unchanged(f, () => f.store.grants.remove(f.grant('dev', 'legacy.word_2', { tenant: 't', site: null })), 'refused', 'no such grant');
+  },
+
+  // TM-V4 R4: the one new case of a settle is an unknown add that does not own a pending row.
+  async 'site add: an unknown add with its own pending row settles by the rule of every add'(host, create) {
+    const f = await adders(host, create);
+    const lost = async (name, extra) => {
+      const run = await runningAdd(f, name, extra);
+      await kind(finishAdd(f, run, 'unknown', ['database']), 'won');
+      return run;
+    };
+    const named = await lost('n');
+    await kind(settleAdd(f, named, 'failed', 'left_as_named'), 'won');
+    assert.equal(await siteState(f, 'n'), 'pending');
+    const gone = await lost('g');
+    await kind(settleAdd(f, gone, 'failed', 'nothing_left'), 'won');
+    assert.equal(await siteState(f, 'g'), 'absent');
+    const up = await lost('u');
+    await kind(settleAdd(f, up, 'completed', 'site_answers'), 'won');
+    assert.equal(await siteState(f, 'u'), 'active');
+    // With no row, only left_as_named ends the add.
+    const rowless = await lost('x');
+    await raw(f, "DELETE FROM sites WHERE id = 'x'");
+    for (const [state, evidence] of [['completed', 'site_answers'], ['failed', 'nothing_left']]) {
+      await unchanged(f, () => settleAdd(f, rowless, state, evidence), 'refused', 'no row, ' + evidence);
+    }
+    await kind(settleAdd(f, rowless, 'failed', 'left_as_named'), 'won');
+    assert.equal(await siteState(f, 'x'), 'absent');
+  },
+
+  // TM-V4 R9: freeName keeps the row of a queued add that has a run claim. No method makes one.
+  async 'site add: a queued add never has a run claim'(host, create) {
+    const f = await adders(host, create);
+    const held = async step => assert.deepEqual(
+      await rows(f, "SELECT id FROM operations WHERE state = 'queued' AND run_claim IS NOT NULL"), [], step);
+    const first = await approvedAdd(f, 'n');
+    await held('after the approval');
+    const { claimId: runClaimId } = await kind(f.store.operations.claim({ claimId: id(), ...first }), 'won');
+    const [row] = await rows(f, 'SELECT state, run_claim FROM operations WHERE id = ?', first.operationId);
+    assert.deepEqual([row.state, row.run_claim], ['running', runClaimId]);
+    await kind(f.store.operations.claim({ claimId: id(), ...first }), 'refused', 'a second claim');
+    await held('after a second claim');
+    await kind(f.store.operations.recover({ claimId: id(), actor: 'op', tenant: 't', site: 'n', operationId: first.operationId }), 'won');
+    await held('after the recovery');
+    await kind(settleAdd(f, first, 'failed', 'nothing_left'), 'won');
+    // The same key again gives the stored operation, and does not queue it again.
+    await f.store.operations.submit(siteAdd(f, 'n', { key: 'n' }));
+    await held('after the same request again');
+  },
+
   async 'site add: an add changes only the site row that it made'(host, create) {
     const f = await adders(host, create);
     const owner = async name => (await rows(f, 'SELECT add_id FROM sites WHERE id = ?', name))[0].add_id;

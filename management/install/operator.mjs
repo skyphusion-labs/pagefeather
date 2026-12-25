@@ -70,7 +70,7 @@ export function checkArguments(command, options, { record, terminal = false }) {
   for (const name of needs) {
     const [, field, kind] = OPTIONS[name];
     // The store can hold an old word that is not an action any more. It can only be removed.
-    if (!checks[old && name === 'action' ? 'id' : kind](options[name])) refuse(`A value is not valid: ${field}.`);
+    if (!checks[old && name === 'action' ? 'word' : kind](options[name])) refuse(`A value is not valid: ${field}.`);
   }
   if (options.tenantOnly && !tenantGrants.includes(options.action) && !(old && !checks.action(options.action))) {
     refuse(`--tenant-only takes only these actions: ${tenantGrants.join(', ')}.`);

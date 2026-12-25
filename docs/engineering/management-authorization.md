@@ -20,7 +20,10 @@ To change an existing store, use the
 should inspect legacy rows whose action is absent from grant_actions and
 reconcile them before relying on those grants. Unknown actions do not
 match the actions used by the service. To remove one, use `pagefeather manage
-grant remove` with the word. `grant add` takes only the actions of the table below.
+grant remove` with the word. The word must start with a small letter, have at most
+64 characters, and have only small letters, numbers, `_` and `.`. The command
+refuses another word and does not print it. `grant add` takes only the actions of
+the table below.
 A snapshot refuses a store that has such a grant.
 
 The store also has eight reserved words: `sites.update`, `sites.rollback`,

@@ -161,8 +161,9 @@ An operator settles an add in the state `unknown`, `refused`, `failed` or
 | `left_as_named` | `refused`, `failed` or `partial` | The site stays pending, and its name stays taken |
 
 The site must be pending, and its `add_id` must be this operation or empty. There is
-one exception: an add in the state `unknown` that does not have its row any more
-takes `left_as_named`. This changes no site. It ends the hold on the tenant.
+one exception: an add in the state `unknown` that does not own a pending site row
+takes `left_as_named`, and no other evidence. This changes no site. It ends the hold
+on the tenant.
 
 A tenant can submit 10 adds in an hour, and a person 5. The
 [limits on submissions](#limits-on-submissions) also apply.

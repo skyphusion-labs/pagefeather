@@ -326,6 +326,7 @@ const mutants = [
   ['LC31', add, "if (kind === 'refused' && fallback) send = fallback;", '', adds, '#4393 an outcome that the store refuses'],
   ['LC32', add, "(end.kind === 'refused' ? await record(unknown) : end)", 'end', adds, 'a completed finish that the store refuses'],
   ['O123', ops, " && !free)", ')', opsTests, 'an unknown add whose site row'],
+  ['O124', ops, "${site ? 'The site name stays held.'", "${true ? 'The site name stays held.'", opsTests, 'an unknown add with no site row'],
   ['LC10', add, "if (row?.state === 'queued') return 'queued';", "if (row?.state === 'queued') return 'ended';", adds, '#4393 a claim that the store does not have'],
   ['LC11', add, "catch { return 'ours'; }", "catch { return 'ended'; }", adds, '#4393 a row that cannot be read'],
   ['LC12', add, "else if (now === 'ours') log('add_row_left_running');", '', adds, '#4393 after the last try'],

@@ -245,7 +245,8 @@ const storeMutants = [
   ['S132', store, "sql`(o.state = 'unknown' OR ${own})` : own", 'own : own', 'site add: an add changes only'],
   ['S133', store, "sql`(o.state = 'unknown' OR ${own})` : own", "sql`(o.state = 'unknown' OR ${own})` : sql`1 = 1`", 'site add: an add changes only'],
   ['S134', store, "'pending', ${claimId} WHERE ${won}", "'pending', NULL WHERE ${won}", 'site add: an add changes only'],
-  ['S135', store, "grantInput(input, 'id')", 'grantInput(input)', 'grants: an old word'],
+  ['S135', store, "grantInput(input, 'word')", 'grantInput(input)', 'grants: an old word'],
+  ['S148', store, "grantInput(input, 'word')", "grantInput(input, 'id')", 'grants: a removal takes only a word'],
   ['S136', 'sql-store.mjs', "s.id = grants.site AND s.state = 'removed'", "s.id = grants.site AND s.state = 'gone'", 'site state: a removed site'],
   ['S147', 'schema.mjs', "'UPDATE sites SET state_next = state', ", '', 'a version 3 store moves to version 4'],
   ['S137', 'sql-store.mjs', "site IS NULL OR action = 'operations.read'", 'site IS NULL', 'site state: a removed site'],
@@ -495,7 +496,8 @@ const switchMutants = [
 const commands = 'install/command.mjs';
 const operator = 'install/operator.mjs';
 const operatorMutants = [
-  ['OS09', operator, "old && name === 'action' ? 'id' : kind", 'kind', 'grant remove takes an old word'],
+  ['OS09', operator, "old && name === 'action' ? 'word' : kind", 'kind', 'grant remove takes an old word'],
+  ['OS10', operator, "old && name === 'action' ? 'word' : kind", "old && name === 'action' ? 'id' : kind", 'grant remove refuses a word of another form'],
   ['O01', commands, 'if (writesStore(options)) store.ready(options.provider);', '', 'writes off refuses a write before any provider call'],
   ['O02', commands, "['status', 'list', 'site list', 'tenant list', 'passkey pending']", "['status', 'list', 'tenant list', 'passkey pending']", 'commands that only read work with writes off'],
   ['O03', commands, 'auditCount === undefined && auditFull === undefined', 'auditCount === undefined || auditFull === undefined', 'a kept pair needs both values'],

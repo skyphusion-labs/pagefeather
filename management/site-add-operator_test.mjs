@@ -314,6 +314,29 @@ Deno.test('W8 settle needs an evidence word that permits the state', () =>
     assert.match((await f.manage(['site list', '--tenant', 't'])).text, /^site blog \(pending\)$/);
   }));
 
+Deno.test('an unknown add that owns its pending row follows the rule of every add', () =>
+  setup(async f => {
+    await f.old();
+    const done = await f.add('settle', ['--state', 'partial', '--evidence', 'left_as_named']);
+    assert.match(done.text, /The site name stays held\./);
+    assert.equal(await f.siteRow(), 'pending');
+    // It is not unknown any more, and it still owns the row: a later settle is permitted.
+    assert.equal((await f.add('settle', ['--state', 'failed', '--evidence', 'nothing_left'])).code, 0);
+    assert.equal(await f.siteRow(), 'absent');
+  }));
+
+Deno.test('an unknown add with no site row is ended with left_as_named, and no name is said to be held', () =>
+  setup(async f => {
+    await f.old();
+    f.db.exec("DELETE FROM sites WHERE id = 'blog'");
+    await refused(f.add('settle', ['--state', 'failed', '--evidence', 'nothing_left']), /This add is not open/);
+    const done = await f.add('settle', ['--state', 'failed', '--evidence', 'left_as_named']);
+    assert.equal(done.code, 0);
+    assert.match(done.text, /No site row is there, so this add holds no name\./);
+    assert.doesNotMatch(done.text, /stays held/);
+    assert.equal((await f.row()).state, 'failed');
+  }));
+
 Deno.test('an unknown add whose site row is not its own is ended with left_as_named only', () =>
   setup(async f => {
     await f.old();

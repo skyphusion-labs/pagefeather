@@ -80,6 +80,8 @@ export const checks = {
   flag: value => typeof value === 'boolean',
   host: hostName,
   action: value => allActions.includes(value),
+  // A stored word that is not an action any more. Only a removal takes it (TM-V4 R3).
+  word: value => typeof value === 'string' && /^[a-z][a-z0-9_.]{0,63}$/.test(value),
   writeAction: value => writeActions.includes(value),
   outcome: value => outcomes.includes(value),
   origin: value => {
@@ -375,7 +377,7 @@ function parts(driver, { storeId, generation, commands = [] }) {
     remove(input) {
       const { claimId, actor, tenant, site } = input;
       // An old store can hold a word that is not in actions. It can be removed, not given.
-      const { subject, match } = grantInput(input, 'id');
+      const { subject, match } = grantInput(input, 'word');
       return write({ claimId, event: 'grant.remove', tenant, site, subject, actor },
         sql`EXISTS (SELECT 1 FROM grants WHERE ${match})`,
         won => [sql`DELETE FROM grants WHERE ${match} AND ${won}`]);
@@ -647,8 +649,9 @@ function parts(driver, { storeId, generation, commands = [] }) {
     // Record what an operator found. Until then the unknown work blocks its site.
     // A site add needs a word of ADD_EVIDENCE, and other work takes none. The add
     // can be settled while its site is pending, so its name is held until then.
-    // An unknown add whose row is not its own any more takes left_as_named only. That
-    // changes no site row, and a new add of the tenant can start.
+    // The one new case: an unknown add that does not own a pending row takes left_as_named.
+    // That changes no site row, and a new add of the tenant can start. An unknown add that
+    // owns its pending row follows the rule of every add.
     settle({ claimId, actor, tenant, site, operationId, state, evidence = null }) {
       check({ actor, tenant, site, operationId, state }, { actor: 'id', ...scope, operationId: 'uuid', state: 'outcome' });
       if (evidence === null) {

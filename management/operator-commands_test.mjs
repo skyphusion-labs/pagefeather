@@ -17,6 +17,7 @@ import { managementHandler } from './http.mjs';
 import { loadRecord } from './install/record.mjs';
 import { authStore } from './sql-store.mjs';
 import { freshOf } from './fixtures/fake-providers.mjs';
+import { checkArguments } from './install/operator.mjs';
 
 const where = ['--tenant', 't', '--site', 's'];
 const grant = [...where, '--principal', 'p', '--action', 'packages.write'];
@@ -177,6 +178,27 @@ test('grant remove takes an old word, and grant add does not', () => withSite('l
       refused(await w.run(['grant', 'add', ...to, '--action', 'legacy.word']), /action/);
       ok(await w.run(['grant', 'remove', ...to, '--action', 'legacy.word']));
       assert.deepEqual(grantRows(db), []);
+    }
+  } finally { db.close(); }
+}));
+
+test('grant remove refuses a word of another form, and does not print it', () => withSite('local', async w => {
+  const db = new DatabaseSync(loadRecord(w.record).storePath);
+  try {
+    for (const word of ['legacy\nmarker', 'legacy\u001b[31mmarker', 'Legacy.marker', 'legacy-marker', '.marker', 'marker' + 'x'.repeat(60)]) {
+      // The command refuses it in its argument check, before it opens a store.
+      assert.throws(() => checkArguments('grant remove', { tenant: 't', site: 's', principal: 'p', action: word },
+        { record: {} }), /A value is not valid: action/);
+      db.prepare('INSERT INTO grant_actions VALUES (?)').run(word);
+      db.prepare('INSERT INTO grants (tenant, principal, site, action) VALUES (?, ?, ?, ?)').run('t', 'p', 's', word);
+      db.prepare('DELETE FROM grant_actions WHERE action = ?').run(word);
+      for (const to of [[...where, '--principal', 'p'], tenantOnly]) {
+        const result = await w.run(['grant', 'remove', ...to, '--action', word]);
+        refused(result, /A value is not valid: action/);
+        assert.doesNotMatch(result.message + result.text, /marker/);
+      }
+      assert.equal(grantRows(db).length, 1);
+      db.exec('DELETE FROM grants');
     }
   } finally { db.close(); }
 }));
