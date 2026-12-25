@@ -974,7 +974,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         try { await deleteCopy(record, recordPath, entry, out); }
         catch (error) { confirmed = false; out(`not confirmed: ${error.message}`); }
       }
-      if (options.deleteStore) { delete record.restore; delete record.openRights; delete record.restored; }
+      if (options.deleteStore) for (const key of ['restore', 'openRights', 'restored', 'schemaMove', 'droppedGrants']) delete record[key];
       delete record.move;
       save(record);
       dropSnapshot(recordPath);

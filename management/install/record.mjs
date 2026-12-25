@@ -103,6 +103,9 @@ export function noOpenRestore(record, path) {
   if (record?.restore) refuse(`Nothing was changed. ${restoreLine(record, path)}`);
 }
 export const OLD_SCHEMA = 'The store has an older schema. Run "upgrade".';
+// A set up store with no version marker. It is never set up again: that would be a store with no writer row.
+export const EMPTY_STORE = 'The store has no version marker: it is empty, or it is not a management store. It is not set up again. ' +
+  '"copies" lists the private copies, and "restore" puts one back.';
 export const OLD_STORE = `${OLD_SCHEMA} Nothing was changed.`;
 // The schema of an older package, and no writer row: "upgrade" and "install" of this package cannot end it.
 export const HALF_STORE = 'An older package did not finish this install. Finish "install" with that package, ' +

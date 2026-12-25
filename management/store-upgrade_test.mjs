@@ -2,7 +2,7 @@
 // package (#4696), on each host. The providers are simulated. Plain node:test, so the mutation runner can run it.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -148,6 +148,7 @@ for (const host of HOSTS) {
         assert.equal(done.code, 2, done.text);
         assert.match(done.text, /from version 3 to version 4\. This cannot be undone by an older package/);
         assert.match(done.text, /A token that comes back can read at once, also with writes off/);
+        assert.equal(/bookmark/.test(done.text), host === 'cloudflare');
         assert.match(done.text, /^ {2}p sites\.write on t\/s$/m);
         assert.match(done.text, /Nothing was changed/);
         assert.deepEqual(at.copies(), []);
@@ -230,9 +231,11 @@ for (const host of HOSTS) {
     for (const path of [entry.path, short]) assert.ok(kept.text.includes(`kept: the store copy ${path}`), kept.text);
     assert.doesNotMatch(kept.text, /Everything in the record is gone/);
     assert.ok(existsSync(at.path) && existsSync(entry.path));
+    at.edit(record => { record.schemaMove = { copy: 'a.db' }; record.droppedGrants = [{ copy: 'a.db', state: 'sent', grants: [], other: 0 }]; });
     const done = await at.run('remove', '--delete-store');
     assert.match(done.text, /Everything in the record is gone/);
     assert.deepEqual(at.copies(), []);
+    if (host !== 'local') assert.deepEqual([at.read().schemaMove, at.read().droppedGrants], [undefined, undefined]);
   }));
 
   test(`${host}: copies lists the copies and deletes one by its name`, () => fixture(host, 3, async at => {
@@ -398,6 +401,77 @@ test('a move that is refused leaves no mark, and one that ends takes the list of
   assert.equal((await at.run('upgrade', ...move)).code, 0);
   assert.deepEqual(at.read().droppedGrants.map(item => item.state), ['not done', 'done']);
 }, { seed: grants(3, 'sites.update') }));
+
+for (const host of HOSTED) {
+  test(`${host}: a version 1 store that another command moved after the copy is named as moved`, () => fixture(host, 1, async at => {
+    at.edit(record => { record.writes = false; });
+    const other = new DatabaseSync(':memory:');
+    let moved;
+    try {
+      other.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+      moved = bytesOf(other);
+    } finally { other.close(); }
+    // The move has read the old tables. The next request is the last compare with the copy.
+    let read = false;
+    at.hooks.before = (url, init) => {
+      if (!at.read().schemaMove) return;
+      if (/PRAGMA table_info|type = 'index'/.test(String(init?.body))) read = true;
+      else if (read) { at.hooks.before = null; at.setStore(moved); }
+    };
+    const done = await at.run('upgrade', ...CONFIRM);
+    assert.deepEqual([done.code, /already_moved/.test(done.text)], [2, true], done.text);
+    assert.doesNotMatch(done.text, /A write came after the copy/);
+    assert.equal(at.read().schemaMove, undefined, 'this command sent no move');
+    sameBytes(at.bytes(), moved);
+  }));
+}
+
+test('version 1: a write after the copy is named as that when the store cannot be read again', async () => {
+  const folder = join(await realpath(await mkdtemp(join(tmpdir(), 'pf-way-'))), 'copies'), db = new DatabaseSync(':memory:');
+  try {
+    db.exec(oldSchema(1));
+    const real = sqliteDriver(db);
+    let broken = false;
+    const driver = { ...real, read: one => broken ? Promise.reject(new Error('no read')) : real.read(one) };
+    const copy = async () => ({ entry: { path: '/x', sha256: 'a'.repeat(64), head: null }, unchanged: async () => { broken = true; return false; } });
+    await assert.rejects(upgradeStore(driver, { ...base, folder, copy }), error => error.exitCode === 2 && /^late_write/.test(error.message));
+  } finally { db.close(); await rm(dirname(folder), { recursive: true, force: true }); }
+});
+
+test('a move that is refused keeps the mark of an earlier move whose end was not seen', () => fixture('cloudflare', 3, async at => {
+  const mark = { copy: 'earlier.db', from: 3, at: '2026-12-01T00:00:00.000Z' };
+  at.edit(record => { record.schemaMove = mark; });
+  at.hooks.before = async (url, init) => {
+    if (!isMove(init)) return;
+    at.hooks.before = null;
+    await at.live(db => at.store(db).tenants.add({ claimId: newClaimId(), actor: 'late', tenant: 'late' }));
+  };
+  assert.match((await at.run('upgrade', ...CONFIRM)).text, /late_write/);
+  assert.deepEqual(at.read().schemaMove, mark);
+}));
+
+test('local: a set up store that is empty is not set up again by "upgrade" or "install", and "restore" puts the copy back', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  writeFileSync(at.read().storePath, '');
+  for (const [verb, ...args] of [['upgrade'], ['upgrade', ...CONFIRM], ['install']]) {
+    const done = await unchanged(at, () => at.run(verb, ...args));
+    assert.equal(done.code, 2, done.text);
+    assert.match(done.text, /The store has no version marker.*"copies" lists the private copies, and "restore" puts one back\. Nothing was changed\./);
+  }
+  const done = await back(at, 'file', 'unknown');
+  assert.equal(done.code, 0, done.text);
+  assert.equal(await at.versionNow(), '3');
+}));
+
+test('local: upgrade does not follow a link to a store, and makes no copy of it', () => fixture('local', 3, async at => {
+  const { storePath } = at.read(), real = join(at.directory, 'real.db');
+  renameSync(storePath, real);
+  symlinkSync(real, storePath);
+  const done = await unchanged(at, () => at.run('upgrade', ...CONFIRM));
+  assert.equal(done.code, 2, done.text);
+  assert.match(done.text, /m\.db is not a regular file of this user\. Nothing was changed\./);
+  assert.deepEqual(at.copies(), []);
+}));
 
 test('local: a version 1 store moves in one batch with its writer row', () => fixture('local', 1, async at => {
   const record = at.read(), db = new DatabaseSync(record.storePath), real = sqliteDriver(db), sizes = [];
