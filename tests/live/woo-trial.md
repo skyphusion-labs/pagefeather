@@ -39,20 +39,28 @@ when expired drafts are already present.
    export default { ...site, ...gate(site) };
    ```
 
-   The example above is for an installed store. For setup use the staged
-   [trial entry](../../research/woo-trial-3828/woo-entry.js). The gate alone
-   refuses setup. Send HTTPS POST requests with the store `x-spike-token`
-   header. First call `/_install` with `x-admin-password` and no query.
-   Then call `/_activate?plugin=woocommerce/woocommerce.php` exactly as
-   written. Check both replies before starting the trial. Keep the gate
-   on all shopper traffic. The [smoke test](../../research/woo-trial-3828/smoke.sh)
+   Keep the [staged entry](../../research/woo-trial-3828/woo-entry.js)
+   for setup and all trial cases. Set `main = "woo-entry.js"` in the
+   store Worker config. Do not switch to the illustrative code above.
+   The staged entry shares the kill marker with the HTTP bridge and
+   passes setup requests to the store before applying the shopper gate.
+
+   Send both HTTPS POST requests with the store `x-spike-token` header.
+   Require HTTP 200 and parse the JSON string in `out` for each reply.
+
+   - Call `/_install` with `x-admin-password` and no query. Require
+     `installed` to be `true` or `"already"`.
+   - Call `/_activate?plugin=woocommerce/woocommerce.php` exactly as
+     written. Require both `active` and `installed` to be `true`.
+
+   Stop on any other result. The [smoke test](../../research/woo-trial-3828/smoke.sh)
    also checks that an install without the token returns 404.
 
    This keeps the scheduled handlers. Disable static asset bypass. Bind
    `SPIKE_TOKEN`, `LOAD_KEY` and `WOO_KEY` separately. Both reservation
    controls require `FAULT_INJECT=sql-fail` on this disposable store.
 4. Leave both `CRON_INTERVAL_MS` and `CRON_AS_ACTIONS` unset. Never invoke
-   `/_runcron` during grading. The entry above runs the inherited alarm
+   `/_runcron` during grading. The staged entry runs the inherited alarm
    inside `alarmWithKill`. In the staged HTTP bridge only, call
    `afterSinkResponse(url, res, ctx.env.TRIAL_SINK)` immediately after fetch.
    Both functions come from the same `woo-gate.mjs` module. Only the first
