@@ -1195,6 +1195,11 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
       !cf.calls.some(c => c.includes('/hyperdrive/')), err.join(''));
   }
   // pagefeather#4363: the binding named HYPERDRIVE is reported; every other Hyperdrive binding is retained too.
+  const shared = makeCf();
+  seed(shared, 'mystore', [sa.TAG], [...A, { type: 'hyperdrive', name: 'OTHER', id: HD }]);
+  const repeated = await go(['remove', 'mystore', '--delete-data', '--confirm', 'mystore'], shared);
+  ok('another binding uses the same config (#4526)', repeated.code === 2 && !shared.writes().length
+    && repeated.err.includes('uses the same config') && !repeated.err.includes('retained too'), repeated.err);
   const second = makeCf(); seed(second, 'mystore', [sa.TAG], [...A, { type: 'hyperdrive', name: 'OTHER', id: 'e'.repeat(32) }]);
   const two = await go(['remove', 'mystore', '--delete-data', '--confirm', 'mystore'], second);
   ok('a second Hyperdrive binding: the ID of HYPERDRIVE is reported and the other binding is named as retained',
@@ -2163,6 +2168,15 @@ for (const [kind, inventory] of [
     ok(`after an ${what}, the corrected command completes (#4461)`, good.code === 0, good.err);
   }
   chmodSync(locked, 0o700);
+}
+
+// A regular file as parent makes every marker lookup fail with ENOTDIR (#4526).
+{
+  const parent = join(work, 'blocked-parent'), made = [];
+  writeFileSync(parent, '');
+  sa.noteEarlierRun({ made }, join(parent, 'retry'), 'blog');
+  ok('unknown markers keep possible resources (#4526)',
+    ['probe', 'reservation', 'bucket', 'kv', 'packs', 'script', 'route', 'install'].every(word => made.includes(word)), made.join(','));
 }
 
 // pagefeather#4461: a record that names a folder that is gone, and recorded files that add does not take over.
