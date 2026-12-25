@@ -8,7 +8,7 @@ New to this from a traditional LAMP WordPress host (a Linux box with Apache or n
 
 ## Two kinds of site: `wp` (b-dosql, WordPress) and `a` (the store path)
 
-This page is about `wp` (called b-dosql), the kind with zero outside infrastructure. The second kind is `a`: PHP-WASM in a Worker with MySQL through Hyperdrive. That is the store path. Pagefeather is pre-alpha: test with it, and do not run a real shop on it yet. It has its own flow in [onboarding.md](onboarding.md) (`site add --kind a`). Both kinds go through the same provisioning core.
+This page is about `wp` (called b-dosql), the kind with zero outside infrastructure. The second kind is `a`: PHP-WASM in a Worker with MySQL through Hyperdrive. That is the store path. It has its own flow in [onboarding.md](onboarding.md) (`site add --kind a`). Both kinds go through the same provisioning core. Pagefeather is pre-alpha: test with it, and do not run a real shop on it yet.
 
 **Kind `wp` on the `deploy/wfp/site` command.** That command has no `wp` option. A plain `site add <name>` makes a `wp` site (a `b-dosql` site; it is the default), and `KIND=a site add <name>` makes a kind a site. The `--kind wp` flag exists only in the provisioning CLI below, which needs a SaaS zone.
 
