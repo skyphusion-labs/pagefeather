@@ -40,7 +40,7 @@ export function packSet(index, files) {
 export function remotePackConfig(env, packs, Refusal = Error) {
   if (!packs) return { opcacheRemote: false, siteRemote: false, assets: null };
   if (env.OPCACHE_REMOTE === '0' || env.SITE_REMOTE === '0') {
-    throw new Refusal('this bundle carries remote packs, so OPCACHE_REMOTE and SITE_REMOTE cannot be turned off when the site is added. Only the build can opt out (OPCACHE_REMOTE=0 while the bundle is built).');
+    throw new Refusal('this bundle carries remote packs, so OPCACHE_REMOTE and SITE_REMOTE cannot be turned off when a site is added or updated. Only the build can opt out (OPCACHE_REMOTE=0 while the bundle is built).');
   }
   const siteRemote = packs.site != null;
   const files = siteRemote ? packs.files : packs.files.filter((f) => f.kind !== 'site');

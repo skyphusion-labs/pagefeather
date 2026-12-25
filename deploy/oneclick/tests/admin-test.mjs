@@ -388,6 +388,11 @@ await ok('4031: an unconfirmed password is shown as unconfirmed, with the words 
   assert(JS.includes('note.push(r.passwordNote)'), 'the page does not show the note');
 });
 
+await ok('4516: a failed install that may have set the password shows it, without a sign-in suggestion', async () => {
+  const r = await addWp(['{"installed":false,"new_install":true,"error":"tables"}']);
+  assert(r.ok && r.installed === false && typeof r.unconfirmedPassword === 'string' && /may already be set/.test(r.passwordNote || '') && !/sign in/i.test(r.passwordNote), JSON.stringify(r));
+});
+
 await ok('a store: WooCommerce is turned on through the site itself', async () => {
   const cf = fakeCloudflare();
   const env = makeEnv();

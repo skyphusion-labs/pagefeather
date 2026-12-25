@@ -213,6 +213,14 @@ const metaOf = async (call) => JSON.parse(await call.body.get('metadata').text()
     && typeof r.json.admin.unconfirmedPassword === 'string' && /not known if this password was set/.test(r.json.passwordNote || ''));
 }
 
+// --- pagefeather#4516: a failed install that may have set the password returns it, without a sign-in suggestion ---
+{
+  const DISPATCHER = { get: () => ({ fetch: async () => ({ ok: true, status: 200, json: async () => ({ out: '{"installed":false,"new_install":true,"error":"tables"}' }) }) }) };
+  const r = await run(makeEnv({ DISPATCHER }), req({ kind: 'wp', name: 'blog', domain: 'skyphusionwp.dev' }));
+  ok('4516: the provisioning Worker returns a password that may be stored, with its own note', r.res.status === 200 && r.json.installed === false
+    && typeof r.json.admin.unconfirmedPassword === 'string' && /may already be set/.test(r.json.passwordNote || '') && !/sign in/i.test(r.json.passwordNote));
+}
+
 // --- wp builds the correct server cfg end to end ---
 {
   const r = await run(makeEnv(), req({ kind: 'wp', name: 'blog', domain: 'skyphusionwp.dev' }));
