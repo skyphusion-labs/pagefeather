@@ -71,11 +71,11 @@ export CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=...
 node deploy/onboard/onboard.mjs <provider> --name wpref-db --out onboard.env
 ```
 
-**Azure CLI sign-in with Pagefeather 0.7.2.** Install the Azure CLI and run `npx pagefeather@0.7.2 auth azure login` in an interactive terminal. Pagefeather runs [Azure CLI interactive login](https://learn.microsoft.com/en-us/cli/azure/authenticate-azure-cli-interactively) with subscription selection disabled for that command. Complete sign-in in the browser. Pagefeather hides the CLI output, including any device code. If no browser opens, run `az login --use-device-code` directly in a trusted terminal. Sign-in does not supply your MySQL password.
+**Azure CLI sign-in with Pagefeather 0.8.0.** Install the Azure CLI and run `npx pagefeather@0.8.0 auth azure login` in an interactive terminal. Pagefeather runs [Azure CLI interactive login](https://learn.microsoft.com/en-us/cli/azure/authenticate-azure-cli-interactively) with subscription selection disabled for that command. Complete sign-in in the browser. Pagefeather hides the CLI output, including any device code. If no browser opens, run `az login --use-device-code` directly in a trusted terminal. Sign-in does not supply your MySQL password.
 
-Run `npx pagefeather@0.7.2 auth azure status --json` to see the cached default subscription ID and tenant ID. It reads [az account list](https://learn.microsoft.com/en-us/cli/azure/account#az-account-list) without a refresh. This cannot prove the session is still valid. Sign in again if it expires. Use `az account set --subscription <id>` to change the default. Pagefeather refuses `--profile` for Azure.
+Run `npx pagefeather@0.8.0 auth azure status --json` to see the cached default subscription ID and tenant ID. It reads [az account list](https://learn.microsoft.com/en-us/cli/azure/account#az-account-list) without a refresh. This cannot prove the session is still valid. Sign in again if it expires. Use `az account set --subscription <id>` to change the default. Pagefeather refuses `--profile` for Azure.
 
-To check token availability, run `npx pagefeather@0.7.2 auth azure status --live --json`. This can contact Azure. The [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/account#az-account-get-access-token) selects only `expires_on` (UTC seconds since the Unix epoch) before writing output. Pagefeather exits nonzero on a failed command or a missing, malformed or expired timestamp. It never falls back to subscription metadata. Azure CLI can reuse a cached token, so success does not prove a resource will accept it or that access has not been revoked.
+To check token availability, run `npx pagefeather@0.8.0 auth azure status --live --json`. This can contact Azure. The [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/account#az-account-get-access-token) selects only `expires_on` (UTC seconds since the Unix epoch) before writing output. Pagefeather exits nonzero on a failed command or a missing, malformed or expired timestamp. It never falls back to subscription metadata. Azure CLI can reuse a cached token, so success does not prove a resource will accept it or that access has not been revoked.
 
 The Azure CLI owns the [credential cache](https://learn.microsoft.com/en-us/cli/azure/msal-based-azure-cli). Protect the [configuration directory](https://learn.microsoft.com/en-us/cli/azure/azure-cli-configuration) at `~/.azure` or the absolute path in `AZURE_CONFIG_DIR`. The cache is plaintext on macOS and Linux and encrypted on Windows. Pagefeather stores no copy. Run [az logout](https://learn.microsoft.com/en-us/cli/azure/reference-index#az-logout) to sign out.
 
@@ -361,17 +361,17 @@ For a single site with built-in SQLite, set `CLOUDFLARE_API_TOKEN` with access
 to your Workers account and use the standalone command:
 
 ```sh
-npx pagefeather@0.7.2 site add my-blog
+npx pagefeather@0.8.0 site add my-blog
 ```
 
-This short form runs on 0.7.2. It saves `my-blog.token` for later site
+This short form runs on 0.8.0. It saves `my-blog.token` for later site
 operations and `my-blog.admin.json` for the first login. It refuses to
 overwrite an existing file. MySQL still requires an explicit database
 choice.
 
-**Pin the version.** Put `pagefeather@0.7.2` on every command. Do not use a bare `npx pagefeather`: a pinned version is the one you can read about and check. `npm view pagefeather@0.7.2 version dist.integrity` shows what npm serves.
+**Pin the version.** Put `pagefeather@0.8.0` on every command. Do not use a bare `npx pagefeather`: a pinned version is the one you can read about and check. `npm view pagefeather@0.8.0 version dist.integrity` shows what npm serves.
 
-In 0.7.2 the SaaS-zone commands are in the `site`, `db` and `edge` groups: `npx pagefeather@0.7.2 edge setup --edge cloudflare-wfp --zone-name <your SaaS zone>` and `npx pagefeather@0.7.2 site add my-store --edge cloudflare-wfp --db mysql --attach "$HYPERDRIVE_ID"`. The steps below use them. The 0.6.0 spellings (`wfp`, `onboard`) still work in 0.7.2.
+In 0.8.0 the SaaS-zone commands are in the `site`, `db` and `edge` groups: `npx pagefeather@0.8.0 edge setup --edge cloudflare-wfp --zone-name <your SaaS zone>` and `npx pagefeather@0.8.0 site add my-store --edge cloudflare-wfp --db mysql --attach "$HYPERDRIVE_ID"`. The steps below use them. The 0.6.0 spellings (`wfp`, `onboard`) still work in 0.8.0.
 
 **What 0.4.2 changed** (the first version with both):
 
@@ -436,16 +436,16 @@ export CLOUDFLARE_ACCOUNT_ID=... PSCALE_ORG=...
 export PLANETSCALE_SERVICE_TOKEN_ID=... PLANETSCALE_SERVICE_TOKEN=...
 export WFP_SAAS_ZONE_ID=... WFP_SAAS_FALLBACK=fallback.<your SaaS zone>
 
-npx pagefeather@0.7.2 --version
-npx pagefeather@0.7.2 db create planetscale --name my-store --out onboard.env
-npx pagefeather@0.7.2 edge setup --edge cloudflare-wfp --zone-name <your SaaS zone>
+npx pagefeather@0.8.0 --version
+npx pagefeather@0.8.0 db create planetscale --name my-store --out onboard.env
+npx pagefeather@0.8.0 edge setup --edge cloudflare-wfp --zone-name <your SaaS zone>
 ```
 
 `edge setup` prints `setup done. WFP_KV_ID=<id>`. Keep that id. Then add the site. `onboard.env` holds `HYPERDRIVE_ID`.
 
 ```sh
 HYPERDRIVE_ID=$(sed -n 's/^HYPERDRIVE_ID=//p' onboard.env)   # read one value; never `source` onboard.env
-npx pagefeather@0.7.2 site add my-store --edge cloudflare-wfp --db mysql --attach "$HYPERDRIVE_ID" --token-file ./my-store.token
+npx pagefeather@0.8.0 site add my-store --edge cloudflare-wfp --db mysql --attach "$HYPERDRIVE_ID" --token-file ./my-store.token
 ```
 
 `site add` prints the admin address, the user and the password once. Copy the password then. The site is at `https://my-store.<your SaaS zone>/`.
@@ -454,14 +454,14 @@ To remove the site and its data, first change the PlanetScale token to the remov
 
 ```sh
 export WFP_KV_ID=<the id from setup> WFP_NAMESPACE=wp-wfp DELETE_DATABASE=my-store
-npx pagefeather@0.7.2 site remove my-store --edge cloudflare-wfp --delete-data --confirm my-store
+npx pagefeather@0.8.0 site remove my-store --edge cloudflare-wfp --delete-data --confirm my-store
 ```
 
 With no PlanetScale token, no organization or no confirmation, the command keeps the database. It prints the hand command and exits 3. A database that is kept still bills. When no site is left in the zone, make the shared pieces go away:
 
 ```sh
-npx pagefeather@0.7.2 edge teardown --edge cloudflare-wfp --zone-name <your SaaS zone>          # a dry run
-npx pagefeather@0.7.2 edge teardown --edge cloudflare-wfp --zone-name <your SaaS zone> --yes
+npx pagefeather@0.8.0 edge teardown --edge cloudflare-wfp --zone-name <your SaaS zone>          # a dry run
+npx pagefeather@0.8.0 edge teardown --edge cloudflare-wfp --zone-name <your SaaS zone> --yes
 ```
 
 Teardown ends with the line `teardown done: every piece was deleted and read back gone.` Exit 3 means it deleted what it may and left the namespace or the site map behind. It refuses while a site is left. It deletes only pieces that carry setup's mark.

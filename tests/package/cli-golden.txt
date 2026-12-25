@@ -393,7 +393,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather worker add my-blog" is now "pagefeather site add my-blog --edge cloudflare"; the old spelling is removed in 0.8.0
+note: "pagefeather worker add my-blog" is now "pagefeather site add my-blog --edge cloudflare"; the old spelling is removed in 0.9.0
 error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["worker","add","my-blog","--kind","wp"]
@@ -401,7 +401,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather worker add my-blog --kind wp" is now "pagefeather site add my-blog --edge cloudflare"; the old spelling is removed in 0.8.0
+note: "pagefeather worker add my-blog --kind wp" is now "pagefeather site add my-blog --edge cloudflare"; the old spelling is removed in 0.9.0
 error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["worker","add","--kind=a","my-blog"]
@@ -439,7 +439,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather worker add my-blog --unknown-flag" is now "pagefeather site add my-blog --edge cloudflare --unknown-flag"; the old spelling is removed in 0.8.0
+note: "pagefeather worker add my-blog --unknown-flag" is now "pagefeather site add my-blog --edge cloudflare --unknown-flag"; the old spelling is removed in 0.9.0
 error: unknown option --unknown-flag. Nothing was run.
 usage: pagefeather site add <site> [--db sqlite|mysql] [--attach <ref> | --create <provider>] [options]
 
@@ -504,7 +504,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather worker remove my-blog" is now "pagefeather site remove my-blog --edge cloudflare"; the old spelling is removed in 0.8.0
+note: "pagefeather worker remove my-blog" is now "pagefeather site remove my-blog --edge cloudflare"; the old spelling is removed in 0.9.0
 error: site remove my-blog requires exactly one of --keep-data or --delete-data. Nothing was run.
 
 === ["worker","remove","my-blog","--delete-data"]
@@ -512,7 +512,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather worker remove my-blog --delete-data" is now "pagefeather site remove my-blog --edge cloudflare --delete-data"; the old spelling is removed in 0.8.0
+note: "pagefeather worker remove my-blog --delete-data" is now "pagefeather site remove my-blog --edge cloudflare --delete-data"; the old spelling is removed in 0.9.0
 error: site remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather site remove my-blog --delete-data --confirm my-blog. Nothing was changed.
 
 === ["worker","remove","my-blog","--keep-data"]
@@ -520,7 +520,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather worker remove my-blog --keep-data" is now "pagefeather site remove my-blog --edge cloudflare --keep-data"; the old spelling is removed in 0.8.0
+note: "pagefeather worker remove my-blog --keep-data" is now "pagefeather site remove my-blog --edge cloudflare --keep-data"; the old spelling is removed in 0.9.0
 error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["worker","backup","my-blog","--out","out-dir"]
@@ -636,7 +636,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather auth login --profile bad name" is now "pagefeather auth cloudflare login --profile bad name"; the old spelling is removed in 0.8.0
+note: "pagefeather auth login --profile bad name" is now "pagefeather auth cloudflare login --profile bad name"; the old spelling is removed in 0.9.0
 error: A Wrangler profile name needs 1 to 63 letters, digits, underscores or hyphens and must start with a letter or digit.
 
 === ["wfp"]
@@ -731,7 +731,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wfp site list" is now "pagefeather site list --edge cloudflare-wfp"; the old spelling is removed in 0.8.0
+note: "pagefeather wfp site list" is now "pagefeather site list --edge cloudflare-wfp"; the old spelling is removed in 0.9.0
 error: site list: no SaaS zone is set. This command acts only on a site in a SaaS zone: set WFP_SAAS_ZONE_ID to the ID of the Cloudflare zone that serves your sites. For a site on workers.dev, use --edge cloudflare. Nothing was changed. To make a SaaS zone, run: pagefeather edge setup --edge cloudflare-wfp --zone-name <zone>.
 
 === ["wfp","site","remove"]
@@ -746,7 +746,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wfp site remove my-blog" is now "pagefeather site remove my-blog --edge cloudflare-wfp --keep-data"; the old spelling is removed in 0.8.0
+note: "pagefeather wfp site remove my-blog" is now "pagefeather site remove my-blog --edge cloudflare-wfp --keep-data"; the old spelling is removed in 0.9.0
 error: site remove: no SaaS zone is set. This command acts only on a site in a SaaS zone: set WFP_SAAS_ZONE_ID to the ID of the Cloudflare zone that serves your sites. For a site on workers.dev, use --edge cloudflare. Nothing was changed.
 
 === ["wfp","site","remove","my-blog","--delete-data","--keep-database"]
@@ -768,7 +768,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wfp site update my-blog" is now "pagefeather site update my-blog --edge cloudflare-wfp"; the old spelling is removed in 0.8.0
+note: "pagefeather wfp site update my-blog" is now "pagefeather site update my-blog --edge cloudflare-wfp"; the old spelling is removed in 0.9.0
 error: site update: no SaaS zone is set. This command acts only on a site in a SaaS zone: set WFP_SAAS_ZONE_ID to the ID of the Cloudflare zone that serves your sites. For a site on workers.dev, use --edge cloudflare. Nothing was changed.
 
 === ["wfp","site","hostname"]
@@ -797,7 +797,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wfp setup" is now "pagefeather edge setup --edge cloudflare-wfp"; the old spelling is removed in 0.8.0
+note: "pagefeather wfp setup" is now "pagefeather edge setup --edge cloudflare-wfp"; the old spelling is removed in 0.9.0
 error: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
@@ -822,7 +822,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wfp setup --zone-name" is now "pagefeather edge setup --edge cloudflare-wfp --zone-name"; the old spelling is removed in 0.8.0
+note: "pagefeather wfp setup --zone-name" is now "pagefeather edge setup --edge cloudflare-wfp --zone-name"; the old spelling is removed in 0.9.0
 error: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
@@ -836,7 +836,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wfp setup --bogus" is now "pagefeather edge setup --edge cloudflare-wfp --bogus"; the old spelling is removed in 0.8.0
+note: "pagefeather wfp setup --bogus" is now "pagefeather edge setup --edge cloudflare-wfp --bogus"; the old spelling is removed in 0.9.0
 error: an argument is not understood (positional values and unknown flags are refused).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
@@ -850,7 +850,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wfp teardown" is now "pagefeather edge teardown --edge cloudflare-wfp"; the old spelling is removed in 0.8.0
+note: "pagefeather wfp teardown" is now "pagefeather edge teardown --edge cloudflare-wfp"; the old spelling is removed in 0.9.0
 error: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
@@ -875,7 +875,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wfp teardown --yes" is now "pagefeather edge teardown --edge cloudflare-wfp --yes"; the old spelling is removed in 0.8.0
+note: "pagefeather wfp teardown --yes" is now "pagefeather edge teardown --edge cloudflare-wfp --yes"; the old spelling is removed in 0.9.0
 error: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
@@ -1024,7 +1024,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather onboard aws" is now "pagefeather db attach aws"; the old spelling is removed in 0.8.0
+note: "pagefeather onboard aws" is now "pagefeather db attach aws"; the old spelling is removed in 0.9.0
 error: set --name <config-name> (or ONBOARD_NAME)
 
 === ["onboard","gcp"]
@@ -1032,7 +1032,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather onboard gcp" is now "pagefeather db attach gcp"; the old spelling is removed in 0.8.0
+note: "pagefeather onboard gcp" is now "pagefeather db attach gcp"; the old spelling is removed in 0.9.0
 error: set --name <config-name> (or ONBOARD_NAME)
 
 === ["onboard","azure"]
@@ -1040,7 +1040,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather onboard azure" is now "pagefeather db create azure"; the old spelling is removed in 0.8.0
+note: "pagefeather onboard azure" is now "pagefeather db create azure"; the old spelling is removed in 0.9.0
 error: set --name <config-name> (or ONBOARD_NAME)
 
 === ["onboard","external"]
@@ -1048,7 +1048,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather onboard external" is now "pagefeather db attach external"; the old spelling is removed in 0.8.0
+note: "pagefeather onboard external" is now "pagefeather db attach external"; the old spelling is removed in 0.9.0
 error: set --name <config-name> (or ONBOARD_NAME)
 
 === ["onboard","planetscale"]
@@ -1056,7 +1056,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather onboard planetscale" is now "pagefeather db create planetscale"; the old spelling is removed in 0.8.0
+note: "pagefeather onboard planetscale" is now "pagefeather db create planetscale"; the old spelling is removed in 0.9.0
 error: set --name <config-name> (or ONBOARD_NAME)
 
 === ["onboard","azure","--help"]
@@ -1080,7 +1080,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather onboard azure --name" is now "pagefeather db create azure --name"; the old spelling is removed in 0.8.0
+note: "pagefeather onboard azure --name" is now "pagefeather db create azure --name"; the old spelling is removed in 0.9.0
 error: --name needs a value: <config-name>; nothing was run
 
 === ["onboard","external","--name","bad name"]
@@ -1088,7 +1088,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather onboard external --name bad name" is now "pagefeather db attach external --name bad name"; the old spelling is removed in 0.8.0
+note: "pagefeather onboard external --name bad name" is now "pagefeather db attach external --name bad name"; the old spelling is removed in 0.9.0
 error: config name "bad name": lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen
 
 === ["site","check","demo","--edge","bunny","--json"]
@@ -1323,7 +1323,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather bunny add --kind sqlite run-dir" is now "pagefeather site add run-dir --edge bunny --state run-dir"; the old spelling is removed in 0.8.0
+note: "pagefeather bunny add --kind sqlite run-dir" is now "pagefeather site add run-dir --edge bunny --state run-dir"; the old spelling is removed in 0.9.0
 error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>
          [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]
          [--terraform-upstash <dir>] [--qstash-token-file <file>] [--qstash-region <region>]
@@ -2211,7 +2211,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather worker remove my-blog --delete-data --confirm other" is now "pagefeather site remove my-blog --edge cloudflare --delete-data --confirm other"; the old spelling is removed in 0.8.0
+note: "pagefeather worker remove my-blog --delete-data --confirm other" is now "pagefeather site remove my-blog --edge cloudflare --delete-data --confirm other"; the old spelling is removed in 0.9.0
 error: site remove my-blog: --confirm names "other", but this site is "my-blog". Nothing was changed.
 
 === ["worker","remove","my-blog","--keep-data","--delete-data","--confirm","my-blog"]
@@ -2219,7 +2219,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather worker remove my-blog --keep-data --delete-data --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare --keep-data --delete-data --confirm my-blog"; the old spelling is removed in 0.8.0
+note: "pagefeather worker remove my-blog --keep-data --delete-data --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare --keep-data --delete-data --confirm my-blog"; the old spelling is removed in 0.9.0
 error: site remove my-blog: --keep-data and --delete-data are opposites. Give one. Nothing was changed.
 
 === ["worker","remove","my-blog","--confirm","my-blog"]
@@ -2227,7 +2227,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather worker remove my-blog --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare --confirm my-blog"; the old spelling is removed in 0.8.0
+note: "pagefeather worker remove my-blog --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare --confirm my-blog"; the old spelling is removed in 0.9.0
 error: site remove my-blog requires exactly one of --keep-data or --delete-data. Nothing was run.
 
 === ["worker","remove","my-blog","--keep-data","--confirm","my-blog"]
@@ -2235,7 +2235,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather worker remove my-blog --keep-data --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare --keep-data --confirm my-blog"; the old spelling is removed in 0.8.0
+note: "pagefeather worker remove my-blog --keep-data --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare --keep-data --confirm my-blog"; the old spelling is removed in 0.9.0
 error: site remove my-blog: --confirm goes only with --delete-data. Nothing was changed.
 
 === ["worker","preview","remove","my-blog","--delete-data"]
@@ -2250,7 +2250,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wfp site remove my-blog --delete-data" is now "pagefeather site remove my-blog --edge cloudflare-wfp --delete-data"; the old spelling is removed in 0.8.0
+note: "pagefeather wfp site remove my-blog --delete-data" is now "pagefeather site remove my-blog --edge cloudflare-wfp --delete-data"; the old spelling is removed in 0.9.0
 error: site remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather site remove my-blog --edge cloudflare-wfp --delete-data --confirm my-blog. Nothing was changed.
 
 === ["wfp","site","remove","my-blog","--delete-data","--confirm","other"]
@@ -2258,7 +2258,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wfp site remove my-blog --delete-data --confirm other" is now "pagefeather site remove my-blog --edge cloudflare-wfp --delete-data --confirm other"; the old spelling is removed in 0.8.0
+note: "pagefeather wfp site remove my-blog --delete-data --confirm other" is now "pagefeather site remove my-blog --edge cloudflare-wfp --delete-data --confirm other"; the old spelling is removed in 0.9.0
 error: site remove my-blog: --confirm names "other", but this site is "my-blog". Nothing was changed.
 
 === ["wfp","site","remove","my-blog","--keep-data","--delete-data","--confirm","my-blog"]
@@ -2266,7 +2266,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wfp site remove my-blog --keep-data --delete-data --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare-wfp --keep-data --delete-data --confirm my-blog"; the old spelling is removed in 0.8.0
+note: "pagefeather wfp site remove my-blog --keep-data --delete-data --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare-wfp --keep-data --delete-data --confirm my-blog"; the old spelling is removed in 0.9.0
 error: site remove my-blog: --keep-data and --delete-data are opposites. Give one. Nothing was changed.
 
 === ["wfp","site","remove","my-blog","--confirm","my-blog"]
@@ -2274,7 +2274,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wfp site remove my-blog --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare-wfp --keep-data --confirm my-blog"; the old spelling is removed in 0.8.0
+note: "pagefeather wfp site remove my-blog --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare-wfp --keep-data --confirm my-blog"; the old spelling is removed in 0.9.0
 error: site remove my-blog: --confirm goes only with --delete-data. Nothing was changed.
 
 === ["wfp","site","remove","my-blog","--keep-database","--delete-data"]
@@ -2289,7 +2289,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wfp site remove my-blog --keep-database --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare-wfp --keep-data --confirm my-blog"; the old spelling is removed in 0.8.0
+note: "pagefeather wfp site remove my-blog --keep-database --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare-wfp --keep-data --confirm my-blog"; the old spelling is removed in 0.9.0
 error: site remove my-blog: --confirm goes only with --delete-data. Nothing was changed.
 
 === ["bunny","remove","run-dir","--bunny-key-file","key","--delete-data"]
@@ -2361,7 +2361,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wasmer remove run-dir --delete-data" is now "pagefeather site remove run-dir --edge wasmer --state run-dir --delete-data"; the old spelling is removed in 0.8.0
+note: "pagefeather wasmer remove run-dir --delete-data" is now "pagefeather site remove run-dir --edge wasmer --state run-dir --delete-data"; the old spelling is removed in 0.9.0
 error: Wasmer remove: --delete-data also needs --confirm <owner/app>. Use: pagefeather site remove <site> --edge wasmer --state <run-dir> --delete-data --confirm <owner/app>. Nothing was changed.
 
 === ["wasmer","remove","run-dir","--discard-database"]
@@ -2369,7 +2369,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wasmer remove run-dir --discard-database" is now "pagefeather site remove run-dir --edge wasmer --state run-dir --delete-data"; the old spelling is removed in 0.8.0
+note: "pagefeather wasmer remove run-dir --discard-database" is now "pagefeather site remove run-dir --edge wasmer --state run-dir --delete-data"; the old spelling is removed in 0.9.0
 error: Wasmer remove: --delete-data also needs --confirm <owner/app>. Use: pagefeather site remove <site> --edge wasmer --state <run-dir> --delete-data --confirm <owner/app>. Nothing was changed.
 
 === ["wasmer","remove","run-dir","--keep-data"]
@@ -2377,7 +2377,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wasmer remove run-dir --keep-data" is now "pagefeather site remove run-dir --edge wasmer --state run-dir --keep-data"; the old spelling is removed in 0.8.0
+note: "pagefeather wasmer remove run-dir --keep-data" is now "pagefeather site remove run-dir --edge wasmer --state run-dir --keep-data"; the old spelling is removed in 0.9.0
 error: Wasmer remove: needs --confirm <owner/app>. Use: pagefeather wasmer remove <run-dir> --keep-data --confirm <owner/app>. Nothing was changed.
 
 === ["wasmer","remove","run-dir","--keep-data","--delete-data","--confirm","a/b"]
@@ -2399,7 +2399,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wasmer remove run-dir --keep-data --discard-uploads --confirm a/b" is now "pagefeather site remove run-dir --edge wasmer --state run-dir --keep-data --discard-uploads --confirm a/b"; the old spelling is removed in 0.8.0
+note: "pagefeather wasmer remove run-dir --keep-data --discard-uploads --confirm a/b" is now "pagefeather site remove run-dir --edge wasmer --state run-dir --keep-data --discard-uploads --confirm a/b"; the old spelling is removed in 0.9.0
 error: Wasmer remove needs a valid private deployment.json for this run. Nothing was changed.
 
 === ["fastedge","remove","run-dir"]
@@ -2494,7 +2494,7 @@ target.site: my-blog
 checks: none
 writes: not checked (preflight only reads; it does not prove the token can write)
 --- err
-note: "pagefeather preflight worker add my-blog" is now "pagefeather site add my-blog --edge cloudflare --preflight"; the old spelling is removed in 0.8.0
+note: "pagefeather preflight worker add my-blog" is now "pagefeather site add my-blog --edge cloudflare --preflight"; the old spelling is removed in 0.9.0
 error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 preflight worker add: missing-credential. The report is above. Nothing was run.
 
@@ -2529,7 +2529,7 @@ target.site: none
 checks: none
 writes: none (this operation writes nothing)
 --- err
-note: "pagefeather preflight wfp site list" is now "pagefeather site list --edge cloudflare-wfp --preflight"; the old spelling is removed in 0.8.0
+note: "pagefeather preflight wfp site list" is now "pagefeather site list --edge cloudflare-wfp --preflight"; the old spelling is removed in 0.9.0
 error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 preflight wfp site list: missing-credential. The report is above. Nothing was run.
 
@@ -2538,7 +2538,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather preflight wfp setup" is now "pagefeather edge setup --edge cloudflare-wfp --preflight"; the old spelling is removed in 0.8.0
+note: "pagefeather preflight wfp setup" is now "pagefeather edge setup --edge cloudflare-wfp --preflight"; the old spelling is removed in 0.9.0
 error: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
@@ -2996,7 +2996,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather worker add my-blog --kind a --hyperdrive hd --placement aws:us-east-1" is now "pagefeather site add my-blog --edge cloudflare --db mysql --attach hd --placement aws:us-east-1"; the old spelling is removed in 0.8.0
+note: "pagefeather worker add my-blog --kind a --hyperdrive hd --placement aws:us-east-1" is now "pagefeather site add my-blog --edge cloudflare --db mysql --attach hd --placement aws:us-east-1"; the old spelling is removed in 0.9.0
 error: add --kind a: --hyperdrive is the Hyperdrive config id (32 hex characters) from `pagefeather onboard`.
 
 === ["worker","add","my-blog","--kind","a","--planetscale"]
@@ -3004,7 +3004,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather worker add my-blog --kind a --planetscale" is now "pagefeather site add my-blog --edge cloudflare --db mysql --create planetscale"; the old spelling is removed in 0.8.0
+note: "pagefeather worker add my-blog --kind a --planetscale" is now "pagefeather site add my-blog --edge cloudflare --db mysql --create planetscale"; the old spelling is removed in 0.9.0
 error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["worker","remove","my-blog","--delete-data","--confirm","my-blog"]
@@ -3012,7 +3012,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather worker remove my-blog --delete-data --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare --delete-data --confirm my-blog"; the old spelling is removed in 0.8.0
+note: "pagefeather worker remove my-blog --delete-data --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare --delete-data --confirm my-blog"; the old spelling is removed in 0.9.0
 error: no Cloudflare credential. Run pagefeather auth cloudflare login, or set CLOUDFLARE_API_TOKEN to a token for this account (Account permissions: Workers Scripts Edit, Workers R2 Storage Edit, Workers KV Storage Edit; site remove --delete-data also needs Pages Read). Set CLOUDFLARE_ACCOUNT_ID too when the token sees more than one account. Create a token at https://developers.cloudflare.com/fundamentals/api/get-started/create-token/. Nothing was run.
 
 === ["wfp","site","add","my-blog","--kind","a","--hyperdrive","hd"]
@@ -3020,7 +3020,7 @@ code: 1
 --- out
 
 --- err
-note: "pagefeather wfp site add my-blog --kind a --hyperdrive hd" is now "pagefeather site add my-blog --edge cloudflare-wfp --db mysql --attach hd"; the old spelling is removed in 0.8.0
+note: "pagefeather wfp site add my-blog --kind a --hyperdrive hd" is now "pagefeather site add my-blog --edge cloudflare-wfp --db mysql --attach hd"; the old spelling is removed in 0.9.0
 error: bundle: this copy of pagefeather has no pinned release bundle (a clone, not a published package). Set A_BUNDLE_DIR to a bundle built with BUNDLE_ENGINE=a build-bundle.sh (from a clone of the repository) (bundle-pin.json is a placeholder or malformed)
 
 === ["wfp","site","remove","my-blog","--keep-database"]
@@ -3028,7 +3028,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wfp site remove my-blog --keep-database" is now "pagefeather site remove my-blog --edge cloudflare-wfp --keep-data"; the old spelling is removed in 0.8.0
+note: "pagefeather wfp site remove my-blog --keep-database" is now "pagefeather site remove my-blog --edge cloudflare-wfp --keep-data"; the old spelling is removed in 0.9.0
 error: site remove: no SaaS zone is set. This command acts only on a site in a SaaS zone: set WFP_SAAS_ZONE_ID to the ID of the Cloudflare zone that serves your sites. For a site on workers.dev, use --edge cloudflare. Nothing was changed.
 
 === ["wfp","setup","--zone-name","z"]
@@ -3036,7 +3036,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wfp setup --zone-name z" is now "pagefeather edge setup --edge cloudflare-wfp --zone-name z"; the old spelling is removed in 0.8.0
+note: "pagefeather wfp setup --zone-name z" is now "pagefeather edge setup --edge cloudflare-wfp --zone-name z"; the old spelling is removed in 0.9.0
 error: --zone-name is not a lower-case DNS name
 Nothing was changed.
 
@@ -3045,7 +3045,7 @@ code: 1
 --- out
 
 --- err
-note: "pagefeather onboard external --name n" is now "pagefeather db attach external --name n"; the old spelling is removed in 0.8.0
+note: "pagefeather onboard external --name n" is now "pagefeather db attach external --name n"; the old spelling is removed in 0.9.0
 error: CLOUDFLARE_API_TOKEN is not set, so the Cloudflare account cannot be derived
 
 === ["onboard","planetscale","--name","n"]
@@ -3053,7 +3053,7 @@ code: 1
 --- out
 
 --- err
-note: "pagefeather onboard planetscale --name n" is now "pagefeather db create planetscale --name n"; the old spelling is removed in 0.8.0
+note: "pagefeather onboard planetscale --name n" is now "pagefeather db create planetscale --name n"; the old spelling is removed in 0.9.0
 error: CLOUDFLARE_API_TOKEN is not set, so the Cloudflare account cannot be derived
 
 === ["bunny","add","--kind","sqlite","my-blog","--assets","a"]
@@ -3061,7 +3061,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather bunny add --kind sqlite my-blog --assets a" is now "pagefeather site add my-blog --edge bunny --state my-blog --assets a"; the old spelling is removed in 0.8.0
+note: "pagefeather bunny add --kind sqlite my-blog --assets a" is now "pagefeather site add my-blog --edge bunny --state my-blog --assets a"; the old spelling is removed in 0.9.0
 error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>
          [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]
          [--terraform-upstash <dir>] [--qstash-token-file <file>] [--qstash-region <region>]
@@ -3085,7 +3085,7 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather bunny-jobs start --ledger my-blog/run.json" is now "pagefeather site jobs start my-blog --edge bunny --state my-blog"; the old spelling is removed in 0.8.0
+note: "pagefeather bunny-jobs start --ledger my-blog/run.json" is now "pagefeather site jobs start my-blog --edge bunny --state my-blog"; the old spelling is removed in 0.9.0
 error: the ledger <HOME>/my-blog/run.json cannot be read as JSON (ENOENT). Nothing was changed.
 
 === ["wasmer","remove","my-blog","--confirm","o/a","--discard-database"]
@@ -3093,5 +3093,5 @@ code: 2
 --- out
 
 --- err
-note: "pagefeather wasmer remove my-blog --confirm o/a --discard-database" is now "pagefeather site remove my-blog --edge wasmer --state my-blog --delete-data --confirm o/a"; the old spelling is removed in 0.8.0
+note: "pagefeather wasmer remove my-blog --confirm o/a --discard-database" is now "pagefeather site remove my-blog --edge wasmer --state my-blog --delete-data --confirm o/a"; the old spelling is removed in 0.9.0
 error: Wasmer remove needs a valid private deployment.json for this run. Nothing was changed.

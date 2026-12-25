@@ -14,7 +14,7 @@ export const REDIS_HELP = 'Only site add --edge bunny --terraform-upstash <dir> 
   + 'The CLI cannot supply Redis settings to other edges or change the backend on update. '
   + 'https://github.com/skyphusion-labs/pagefeather/issues/3478';
 
-export const ALIAS_REMOVE_IN = '0.8.0';
+export const ALIAS_REMOVE_IN = '0.9.0';
 export { EDGES, RUN_DIR_EDGES };
 export const DEFAULT_EDGE = 'cloudflare';
 export const DEFAULT_DB = 'sqlite';

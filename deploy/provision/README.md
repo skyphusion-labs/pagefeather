@@ -265,7 +265,7 @@ bucket (see `HARDENING.md`, bundle source).
 
 ## The `pagefeather` command (npm package shell)
 
-To list the commands without a clone, run `npx pagefeather@0.7.2 --help`. From a checkout, run `node bin/pagefeather.mjs --help`.
+To list the commands without a clone, run `npx pagefeather@0.8.0 --help`. From a checkout, run `node bin/pagefeather.mjs --help`.
 
 - The standalone browser sign-in pilot uses the installed Wrangler CLI. Run `pagefeather auth cloudflare login --profile work` in a terminal,
   then `pagefeather auth cloudflare status --profile work` to check the selected account. If the session can see several accounts,
