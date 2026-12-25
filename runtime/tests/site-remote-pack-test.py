@@ -5,7 +5,7 @@ goes to one site-hot.zip; every other site.zip file goes to st-<n>.zip packs in 
 order; site.zip is left empty; the index keeps every directory (empty ones too) and the length
 and SHA-256 of each pack; the OPcache packs of opcache-remote.py beside them are NOT touched.
 A trace that cannot be trusted, an unsafe build id, or a missing OPcache remote index is refused."""
-import hashlib, json, os, subprocess, sys, tempfile, zipfile
+import hashlib, json, os, subprocess, sys, tempfile, time, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACK = os.path.join(HERE, '..', 'site-remote.py')
@@ -52,6 +52,17 @@ def index(b):
     p = os.path.join(b, 'site-remote-index.js')
     if not os.path.isfile(p): return {'packs': [], 'files': {}, 'dirs': [], 'hot': None}
     return json.loads(open(p).read()[len('export default '):].rstrip(';\n'))
+
+def pack_hashes():
+    with tempfile.TemporaryDirectory() as d:
+        b = setup(d)
+        assert run(b, 0).returncode == 0
+        idx = index(b)
+        return [pk['sha256'] for pk in idx['packs'] + [idx['hot']]]
+
+first = pack_hashes()
+time.sleep(2.1)  # Cross a DOS timestamp boundary (#4482).
+ok('hot and cold pack hashes survive a clock change', first == pack_hashes())
 
 with tempfile.TemporaryDirectory() as d:
     b = setup(d)

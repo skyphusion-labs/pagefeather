@@ -84,7 +84,8 @@ def main():
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             for n in members:
-                z.writestr(n, src.read(entries[n]))
+                info = zipfile.ZipInfo(n, date_time=(1980, 1, 1, 0, 0, 0))
+                z.writestr(info, src.read(entries[n]), compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
         data = buf.getvalue()
         if len(data) > 25 * 1048576:
             sys.exit('site-remote: %s is over the 25 MiB static asset limit' % name)
