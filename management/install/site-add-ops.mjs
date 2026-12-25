@@ -171,6 +171,9 @@ const finished = async (paths, site) => await retryGone(paths) || completedReply
 // printed. An exact sentence of the CLI, or its kind "locked" or "auth", picks a fixed text of this file.
 const REMOVE_STOPS = ' When a bucket or a KV namespace of this add is listed, that command says if a deployment is there and stops: use "add remove --delete-site --yes" only if it says that there is none and you do not need the data.';
 
+// pagefeather#4537: a run that failed on a static file also prints the FAILED sentence. The first match wins.
+const SITE_REPAIR = 'Next: run "pagefeather site update <name>" with the installed pagefeather and the account token (for MySQL add --placement as in the add, none included). It updates the site to that release. Then ';
+const OPEN_AND_SETTLE = 'open the site, see that it shows with its styles, and run "add settle --state completed --evidence site_answers".';
 export const CLI_SENTENCES = [
   { said: 'WordPress is already installed. Resume could not verify the saved admin login',
     why: 'WordPress is already installed, and the run could not verify the saved administrator login. "add finish" ends the same way until the site takes that login.',
@@ -187,8 +190,14 @@ export const CLI_SENTENCES = [
   { said: 'The active version changed while the retry was being checked.', why: 'the version of the Worker changed during the run.' },
   { said: 'The Worker name is reserved by another attempt or the reservation could not be verified.', why: 'the reservation of the Worker name was not verified as of this add.' },
   { said: 'Resume needs the saved Worker ID.', why: 'the record of the reserved Worker is missing.' },
+  { said: 'a resumed run compared the site with the static files of', why: 'the site was added, and it failed the check against the static files of the release of the installed pagefeather.',
+    next: `${SITE_REPAIR}run "add finish --yes".`,
+    last: `${SITE_REPAIR}${OPEN_AND_SETTLE}` },
   { said: 'ADDED, but the post-install check FAILED', why: 'the site was added, and the check after the install failed.' },
   { said: 'ADDED, but the post-install check could not reach the site yet', why: 'the site was added, and the check after the install could not reach it.' },
+  { said: 'ADDED, but the static files were NOT checked', why: 'the site was added, and its static files were not checked.',
+    next: `Next: run "add finish --yes" again. Or ${OPEN_AND_SETTLE}`,
+    last: `Next: ${OPEN_AND_SETTLE}` },
   { said: 'is locked. Check that the recorded process has stopped', why: 'the retry file is locked by another run.' },
 ];
 const CLI_KINDS = {

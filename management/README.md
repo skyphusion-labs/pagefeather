@@ -361,6 +361,14 @@ If a run was killed:
 3. Run `add finish --yes`. Then run
    `add settle --state completed --evidence site_answers`. It logs in to the
    site as `admin` with the saved password.
+   `finish` does not complete when a static file of the site (style sheet,
+   script, image) is wrong or was not checked. Before you settle such an add as
+   `completed`, open the site and see that it shows with its styles. `finish`
+   compares with the release of the installed `pagefeather`, so a site that
+   another release made can fail on a file although it is good. To repair, run
+   `pagefeather site update <name>` with the installed `pagefeather` and the
+   account token (for MySQL add `--placement` as in the add, `none` included).
+   This updates the site to that release. Then run `add finish --yes` again.
 4. If `finish` says that the install is shown as finished, run
    `add settle --state completed --evidence site_answers` first. It checks that
    the site takes the saved login, and it changes nothing when it refuses.
@@ -375,7 +383,9 @@ If a run was killed:
    and stops. Use `add remove --delete-site --yes` only when both are true: the
    command reports no deployment, and you do not need the data. Then use the
    step that `remove` prints.
-5. If `finish` does not complete, run it once more first: a run that was killed
+5. When `why:` names the static files, do not remove the site: use the step that
+   `Next:` names (see step 3). In each other case, when `finish` does not
+   complete, run it once more first: a run that was killed
    can have ended the install. If `finish` is refused for another reason, or
    does not complete again, run `add remove --yes`. Then use the step that
    `remove` prints. When `remove` refuses, it

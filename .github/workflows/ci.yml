@@ -2427,6 +2427,7 @@ jobs:
           node tests/package/main-guard-test.mjs
           node tests/package/standalone-test.mjs
           node tests/package/site-add-made-test.mjs
+          node tests/package/resume-static-test.mjs
           node --test tests/package/site-add-kill-test.mjs
           node tests/package/mutants-static-check.mjs
           node tests/package/mutants-static-check-test.mjs

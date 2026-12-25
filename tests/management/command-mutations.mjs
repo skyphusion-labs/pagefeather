@@ -285,6 +285,11 @@ const mutants = [
   ['O112', ops, "if (answered === 'deployed') refuse(", "if (false) refuse(", opsTests, '#4505 nothing_left reads the settings'],
   ['O113', ops, "if (answered !== 'absent' && answered !== 'empty') refuse(", "if (false) refuse(", opsTests, '#4505 nothing_left reads the settings'],
   ['O114', ops, "others.length ? 'left_as_named' : 'nothing_left'", "'nothing_left'", opsTests, '#4505 with a thing of the name that stays'],
+  ['O115', ops, 'return CLI_SENTENCES.find(', 'return CLI_SENTENCES.findLast(', opsTests, '#4537 a failed static file check names the update'],
+  ['O116', ops, "said: 'ADDED, but the static files were NOT checked'", "said: 'no such line'", opsTests, '#4537 unchecked static files are said'],
+  ['O117', ops, 'next: `${SITE_REPAIR}run', 'next: `run', opsTests, '#4537 a failed static file check names the update'],
+  ['O118', 'deploy/provision/standalone.mjs', 'a resumed run compared the site with the static files of', 'a resumed run read the static files of', opsTests, '#4503 each known sentence is a sentence of the CLI'],
+  ['O119', 'deploy/provision/standalone.mjs', 'ADDED, but the static files were NOT checked', 'ADDED, static files not checked', opsTests, '#4503 each known sentence is a sentence of the CLI'],
   ['O51', ops, "catch (error) { if (error.code === 'ENOENT') continue; throw error; }", "catch (error) { throw error; }", opsTests, "#4350 finish gets past"],
   // The versions in the capabilities reply (#4248).
   ['C90', 'management/execution.mjs', 'return success ? ', 'return true ? ', routes, '#4248 a Node file that gives no version'],

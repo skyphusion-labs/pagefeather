@@ -1227,6 +1227,7 @@ async function resumeInstall(ctx, a, env, io, retry) {
   }
   const sub = await readSubdomain(ctx);
   const origin = `https://${a.name}.${sub}.workers.dev`;
+  const files = await resumeStatics(a, env, io); // before the last checks: a download takes time
   await requireAttempt();
   if ((await activeWorkerVersion(ctx, a.name, 'worker resume')).id !== active.id) {
     refuse('The active version changed while the retry was being checked. No Worker was changed.');
@@ -1234,11 +1235,24 @@ async function resumeInstall(ctx, a, env, io, retry) {
   mayExist(io, 'route');
   await enableWorkersDevSubdomain(ctx, a.name);
   return finishAdd(a, env, io, { sub, origin, spike, adminPassword: admin.password,
-    versionsOn: versionsFlagOn(bindings), onInstallStart: () => {} });
+    versionsOn: versionsFlagOn(bindings), onInstallStart: () => {}, ...files });
 }
 
-// statics: the static files this run uploaded. A resumed install uploaded none, so it asks for none.
-async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminMade, versionsOn, onboarded, onInstallStart, statics }) {
+// pagefeather#4537: a resumed run uploads nothing, so it compares the site with the static files of the release of this
+// CLI. No file records the release that made the site. A match shows that the site serves these files.
+async function resumeStatics(a, env, io) {
+  try {
+    const bundle = await (io.loadBundle || defaultLoadBundle)(a.kind, env, io);
+    if (bundle.static?.samples?.length) return { statics: bundle.static, release: bundle.tag ? `${bundle.tag}, the release of this CLI` : 'your local bundle' };
+    return { unchecked: 'the release bundle holds none' };
+  } catch (e) {
+    return { unchecked: `the release bundle could not be loaded (${String(e?.message).replace(/ ?Nothing was made\.$/, '')})` };
+  }
+}
+
+// statics: the static files to ask the site for: those this run uploaded, or for a resumed run those of release.
+// unchecked: why a resumed run has none. Such a run is not a success.
+async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminMade, versionsOn, onboarded, onInstallStart, statics, release, unchecked }) {
   const { out, err } = io;
   let installed = null;
   try {
@@ -1314,6 +1328,7 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminM
     name: a.name, kind: a.kind, url: origin, admin: { user: 'admin', passwordFile: a.adminFile }, ...(already ? { admin: { user: 'admin', passwordFile: fileLeft ? a.adminFile : null }, alreadyInstalled: true, ...(fileLeft ? { adminFileHoldsWrongPassword: true } : {}) } : {}), tokenFile: a.tokenFile,
     ...(installed?.cacheNotDropped ? { cacheWarning: installCacheWarning(installed) } : {}),
     ...(check ? { check: checkState } : {}),
+    ...(unchecked ? { staticFiles: 'not checked' } : {}),
     ...(onboarded ? { database: { hyperdriveId: onboarded.hyperdrive_id, provider: 'planetscale', org: onboarded.ps_org || null, name: onboarded.ps_database || null, madeBy: 'worker add' } } : {}),
   };
   out(io.json === false ? humanLines(addReport).join('\n') : JSON.stringify(addReport, null, 2)); // text: a summary; --json: the object (pagefeather#3306)
@@ -1329,8 +1344,16 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminM
     return EXIT_INCOMPLETE;
   }
   if (check && !check.ok) {
-    err(`worker add ${a.name}: ADDED, but the post-install check FAILED (read it above). The site stays; fix the cause, then run: ${a.kind === 'a' ? siteFinishCheck(origin, a.tokenFile) : `pagefeather worker update ${a.name}`}. A failed check is exit 1.`);
+    // pagefeather#4537: an update uploads the static files of this release. The next --resume then compares with them.
+    const staticFault = check.results.some((r) => r.level === 'FAIL' && r.text.startsWith('static GET '));
+    const update = `pagefeather worker update ${a.name}${a.kind === 'a' ? ` --placement ${a.placement || '<aws|gcp|azure>:<region> or none'}` : ''}`;
+    if (release && staticFault) err(`worker add ${a.name}: a resumed run compared the site with the static files of ${release}. To repair, run: ${update} (it updates the site to that release and uploads its static files). Then run this add again with --resume.`);
+    err(`worker add ${a.name}: ADDED, but the post-install check FAILED (read it above). The site stays; fix the cause, then run: ${a.kind === 'a' ? `${staticFault ? `${update}, then ` : ''}${siteFinishCheck(origin, a.tokenFile)}` : `pagefeather worker update ${a.name}`}. A failed check is exit 1.`);
     return 1;
+  }
+  if (unchecked) {
+    err(`worker add ${a.name}: ADDED, but the static files were NOT checked, because ${unchecked}. Open ${origin} and see that its stylesheets and images load, or run the same command again. Exit status ${EXIT_INCOMPLETE}.`);
+    return EXIT_INCOMPLETE;
   }
   return 0;
 }

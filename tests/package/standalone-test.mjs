@@ -25,7 +25,7 @@ const TOKEN = 'tok_' + 'Q7x'.repeat(14);
 const HD = 'h'.repeat(0) + 'c'.repeat(32);
 const API = 'https://api.cloudflare.com/client/v4';
 const baseEnv = { CLOUDFLARE_API_TOKEN: TOKEN, CLOUDFLARE_ACCOUNT_ID: ACCT };
-const { writeStatic, staticResponse } = await import('../../deploy/provision/tests/static-fixture.mjs');
+const { writeStatic, staticResponse, staticArchive } = await import('../../deploy/provision/tests/static-fixture.mjs');
 const work = mkdtempSync(join(tmpdir(), 'pf-standalone-test-'));
 process.on('exit', () => rmSync(work, { recursive: true, force: true })); // also on a crash (the mutations run this test red on purpose)
 
@@ -127,9 +127,9 @@ function makeCf(init = {}) {
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/subdomain$`).exec(path))) return okJ({ enabled: true });
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/deployments$`).exec(path))) {
       if (!st.scripts.has(m[1])) return nf(10007);
-      return okJ({ deployments: [{ id: 'deployment-1', created_on: '2026-12-11T00:00:00Z', versions: [{ version_id: 'v1', percentage: 100 }] }] });
+      return okJ({ deployments: [{ id: 'deployment-1', created_on: '2026-12-11T00:00:00Z', versions: [{ version_id: st.versionId || 'v1', percentage: 100 }] }] });
     }
-    if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/versions/v1$`).exec(path))) {
+    if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/versions/v[12]$`).exec(path))) {
       if (st.unreadable && st.unreadable.includes(m[1])) return bad(500, 10001);
       const s = st.scripts.get(m[1]);
       // pagefeather#3206: swapAfter { name, reads, bindings } answers other bindings once the name was read that many times.
@@ -207,6 +207,9 @@ const WP = [{ type: 'durable_object_namespace', name: 'PHP_RUNTIME', class_name:
 const A = [{ type: 'hyperdrive', name: 'HYPERDRIVE', id: HD }, { type: 'r2_bucket', name: 'MEDIA', bucket_name: 'pf-sa-mystore-media' }, { type: 'kv_namespace', name: 'OC_KV', namespace_id: 'kv' + '1'.padStart(30, '0') }, { type: 'secret_text', name: 'SPIKE_TOKEN' }];
 const seed = (st, name, tags, bindings) => st.scripts.set(name, { tags, bindings, meta: {}, mods: [] });
 const bundle = async () => ({ mainModule: 'index.js', modules: [{ name: 'index.js', content: 'export default {}' }] });
+const { staticSet } = await imp('deploy/provision/static-files.mjs');
+// #4537: a resumed install compares the site with the static files of the release bundle.
+const filesBundle = async () => ({ ...(await bundle()), static: staticSet(staticArchive()) });
 
 // The site the post-install check (#1723) talks to: a stand-in that answers as a healthy approach A site (operator reads x-d1-failures 0, the second
 // guest read is a HIT, /_ocversions complete). Knobs: failures (the x-d1-failures value), noSite (every answer is the 404 of a site map entry not yet
@@ -2237,10 +2240,67 @@ for (const [kind, inventory] of [
       && cf.writes().length === before && rejected.installs.length === 0, rejected.err);
   }
   script.bindings = original;
-  const resumed = await go([...args, '--resume'], cf);
+  // pagefeather#4537: a resumed kind a install checks the static files too.
+  const brokenFiles = () => { const good = makeSite(); return { asked: good.seen, fetchImpl: async (url, init) => (staticResponse(url) ? new Response('', { status: 404 }) : good.fetchImpl(url, init)) }; };
+  const wrong = await go([...args, '--resume'], cf, { extra: { loadBundle: filesBundle, checkFetch: brokenFiles().fetchImpl } });
+  ok('MySQL resume with a wrong static file: exit 1, the retry file is kept, the update with its placement is named before doctor',
+    wrong.code === 1 && existsSync(retry) && /static GET .*HTTP 404/.test(wrong.err) && /compared the site with the static files of your local bundle\./.test(wrong.err)
+    && !/release of this CLI/.test(wrong.err) && /To repair, run: pagefeather worker update blog --placement none /.test(wrong.err)
+    && /then run: pagefeather worker update blog --placement none, then SPIKE_TOKEN=/.test(wrong.err), `${wrong.code} ${wrong.err}`);
+  const other = await go([...args, '--resume'], cf, { extra: { loadBundle: filesBundle, checkFetch: makeSite({ failures: 3 }).fetchImpl } });
+  ok('MySQL resume with a fault that is not a static file does not advise an update',
+    other.code === 1 && existsSync(retry) && /post-install check FAILED/.test(other.err) && !/worker update|compared the site/.test(other.err), `${other.code} ${other.err}`);
+  const noFiles = await go([...args, '--resume'], cf);
+  ok('MySQL resume with a bundle that holds no static files: exit 3, the retry file is kept',
+    noFiles.code === 3 && existsSync(retry) && /static files were NOT checked/.test(noFiles.err), `${noFiles.code} ${noFiles.err}`);
+  let loadedKind = null;
+  const good = makeSite();
+  const resumed = await go([...args, '--resume'], cf, { extra: { loadBundle: async (kind) => { loadedKind = kind; return filesBundle(); }, checkFetch: good.fetchImpl } });
+  const samples = (await filesBundle()).static.samples;
+  ok('MySQL resume loads the bundle of its kind and asks for the three sample files',
+    loadedKind === 'a' && samples.length === 3 && samples.every((s) => good.seen.some((x) => x.path.split('?')[0].endsWith(s.path.replace(/^\/?/, '/')))) && !existsSync(retry), `${loadedKind} ${JSON.stringify(good.seen.map((x) => x.path))}`);
   ok('MySQL resume finishes the saved install without a second upload',
     first.thrown && resumed.code === 0 && resumed.installs.length === 1
     && cf.writes().slice(before).every((call) => call.endsWith('/subdomain')), resumed.err);
+}
+
+// pagefeather#4537: the repair that a failed resume names works on an add that is not finished.
+// The management API adds wp sites only; kind a is the other kind of the command line.
+for (const [kind, addFlags, updateFlags] of [['a', ['--hyperdrive', HD, '--placement', 'none'], ['--placement', 'none']], ['wp', [], []]]) {
+  const retry = join(work, `repair-${kind}.retry.json`);
+  const args = ['add', '--kind', kind, 'blog', ...addFlags,
+    '--retry-file', retry, '--admin-file', retry + '.admin', '--token-file', retry + '.token'];
+  const cf = makeCf();
+  await go(args, cf, { extra: { install: async () => { throw Error('lost install response'); } } });
+  const mark = cf.writes().length;
+  const uploaded = () => cf.writes().slice(mark).some((w) => w.startsWith('PUT ') && w.endsWith('/workers/scripts/blog'));
+  const good = makeSite();
+  const checkFetch = async (url, init) => (staticResponse(url) && !uploaded() ? new Response('', { status: 404 }) : good.fetchImpl(url, init));
+  const tags = () => [...cf.scripts.get('blog').tags].sort().join();
+  const before = tags();
+  const failed = await go([...args, '--resume'], cf, { extra: { loadBundle: filesBundle, checkFetch } });
+  const updated = await go(['update', 'blog', ...updateFlags], cf, { extra: { loadBundle: filesBundle, checkFetch } });
+  ok(`kind ${kind}: update works on a site whose add is not finished: it keeps the attempt tag and the retry files`,
+    failed.code === 1 && /static GET .*HTTP 404/.test(failed.err) &&
+    failed.code === 1 && updated.code === 0 && uploaded() && /pagefeather-add-/.test(tags()) && tags() === before && existsSync(retry) && existsSync(retry + '.claim') && existsSync(retry + '.upload'),
+    `${failed.code} ${updated.code} ${before} -> ${tags()} ${updated.err}`);
+  const resumed = await go([...args, '--resume'], cf, { extra: { loadBundle: filesBundle, checkFetch, install: async () => ({ installed: true, already: true }) } });
+  ok(`kind ${kind}: --resume after that update: exit 0, the retry file is removed`, resumed.code === 0 && !existsSync(retry), `${resumed.code} ${resumed.err}`);
+}
+
+// pagefeather#4537: the bundle load can take long, so the Worker is checked again after it.
+for (const [what, change, text] of [
+  ['the active version', (cf) => { cf.versionId = 'v2'; }, /active version changed/],
+  ['the Worker ID', (cf) => { cf.reservations.get('blog').id = 'd'.repeat(32); }, /reservation could not be verified/],
+]) {
+  const retry = join(work, `late-${what.replaceAll(' ', '-')}.retry.json`);
+  const args = ['add', '--kind', 'wp', 'blog', '--retry-file', retry, '--admin-file', retry + '.admin', '--token-file', retry + '.token'];
+  const cf = makeCf();
+  await go(args, cf, { extra: { install: async () => { throw Error('lost install response'); } } });
+  const before = cf.writes().length;
+  const r = await go([...args, '--resume'], cf, { extra: { loadBundle: async () => { change(cf); return filesBundle(); } } });
+  ok(`resume refuses when ${what} changes while the release bundle loads: exit 2, no write`,
+    r.code === 2 && text.test(r.err) && cf.writes().length === before && r.installs.length === 0 && existsSync(retry), `${r.code} ${r.err}`);
 }
 
 // #2900: a lost install response leaves the original credentials and deployment.
@@ -2262,7 +2322,7 @@ for (const [kind, inventory] of [
   ok('resume refuses a Worker whose immutable ID changed even though its attempt tag matches',
     wrongId.code === 2 && cf.writes().length === before);
   cf.reservations.get('blog').id = originalId;
-  const resumed = await go([...args, '--resume'], cf, { extra: { install: async ({ adminPassword, spikeToken }) => {
+  const resumed = await go([...args, '--resume'], cf, { extra: { loadBundle: filesBundle, install: async ({ adminPassword, spikeToken }) => {
     if (adminPassword !== password || spikeToken !== readFileSync(token, 'utf8').trim()) throw Error('replaced credentials');
     return { already: true };
   } } });

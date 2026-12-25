@@ -264,7 +264,16 @@ If the command stops before upload, rerun the same command with the original
 files. If an upload may have deployed, repeat the command with `--resume`.
 The CLI verifies the saved Worker ID, attempt tag, and storage before it
 finishes WordPress with the saved credentials. It stops if it cannot verify
-that the upload deployed. Keep the retry files together on the machine where
+that the upload deployed. A resumed run also asks the site for some of its static
+files and compares each one with the release of the CLI that you run, because
+no file records the release that made the site. It does not end with exit 0
+when one is wrong (exit 1), or when it cannot load the release bundle and so
+checks none (exit 3). The retry files then stay. When another release made the
+site, a file can differ although the site is good. To repair a wrong file, run
+`pagefeather site update <name>` with the same CLI and account (with `--kind a`
+add `--placement` as in the add, `none` included). This updates the site to the
+release of that CLI and uploads its static files. Then repeat the command with
+`--resume`. Keep the retry files together on the machine where
 you started the install. Resume requires `--retry-file` and the original token
 file: pass the same `--token-file`, or none if the first run used the default
 `<name>.token` and you run it from the same folder (in a release after 0.5.0, #3040).
