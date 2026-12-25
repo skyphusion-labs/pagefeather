@@ -85,6 +85,10 @@ def ci_steps(text):
 def check(precheck_text, ci_text, exists=os.path.exists):
     errs = []
     entries = precheck_entries(precheck_text)
+    # The command list also reads deploy/provision, outside the management path filter (#4299).
+    command_check = "node tests/management/command-mutations.mjs --check"
+    if command_check not in precheck_text.partition("# Check anchors")[0]:
+        errs.append("run the command mutation check before the management path filter")
     if not entries:
         errs.append("precheck.sh lists no check")
     listed = {" ".join(words) for _, words in entries}

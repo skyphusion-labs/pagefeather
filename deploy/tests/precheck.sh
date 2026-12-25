@@ -82,6 +82,8 @@ if base=$(git merge-base origin/main HEAD 2>/dev/null) &&
 else
 check "Controller state transfer guards, named mutants (#3592)" node --test --test-name-pattern='^(CI runs the full list of each script|state mutants: a bad anchor stops the script before a mutant runs)$' tests/management/survivors-test.mjs
 fi
+# The command list reads deploy/provision as well as management (#4299).
+check "Management write routes, named mutants (#3234)" node tests/management/command-mutations.mjs --check
 # Check anchors without running the mutants (#4262). Include edits, staged changes
 # and new files. If the base is unavailable, run the checks.
 if base=$(git merge-base origin/main HEAD 2>/dev/null) &&
@@ -92,7 +94,6 @@ if base=$(git merge-base origin/main HEAD 2>/dev/null) &&
 else
 check "Controller state transfer guards, named mutants (#3592)" node tests/management/state-mutations.mjs --check
 check "Management write routes, named mutants (#3234)" node tests/management/route-mutations.mjs --check
-check "Management write routes, named mutants (#3234)" node tests/management/command-mutations.mjs --check
 check "Management passkeys, named mutants (#3865)" node tests/management/passkey-mutations.mjs --check
 check "Management passkeys, named mutants (#3865)" node tests/management/page-mutations.mjs --check
 fi
