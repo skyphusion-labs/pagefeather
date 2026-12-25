@@ -22,6 +22,8 @@ has() { grep -qE -e "$2" <<< "$1"; }   # has <text> <regex>
 body() { grep -vE '^\s*#' "$1"; }       # the file without comment lines
 
 pub=$(job "$npm" publish); dry=$(job "$npm" dry); rpub=$(job "$rb" publish)
+! has "$(body "$npm")" "^defaults[[:space:]]*:"; ok "no workflow defaults can override the publish shell" $?
+! has "$pub" "^    defaults[[:space:]]*:"; ok "no publish job defaults can override the shell" $?
 [ -n "$pub" ] && [ -n "$dry" ] && [ -n "$rpub" ]; ok "the jobs publish, dry and release-bundle publish are found" $?
 
 [ "$(grep -E '^    if:' <<< "$pub")" = "    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')" ]; ok "publish's whole condition is: dispatch, on a tag ref, v*, and nothing else" $?
@@ -196,6 +198,14 @@ if [ -z "${WF_DIR:-}" ]; then
     WF_DIR="$d" bash "$0" > "$work/out" 2>&1
     if [ $? -ne 0 ]; then echo "PASS mutation $1 turns the test red ($(grep -c '^FAIL' "$work/out") check(s))"; else echo "FAIL mutation $1 stayed green"; fail=1; fi
   }
+  mutate workflow-shell npm-publish.yml 'jobs:' 'defaults:
+  run:
+    shell: bash -c "true" {0}
+jobs:'
+  mutate publish-shell npm-publish.yml '  publish:' '  publish:
+    defaults:
+      run:
+        shell: bash -c "true" {0}'
   mutate branch-publish npm-publish.yml "github.ref_type == 'tag' && " ""
   mutate pr-publish npm-publish.yml "if: github.event_name == 'workflow_dispatch' && github.ref_type" "if: (github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request') && github.ref_type"
   mutate no-environment npm-publish.yml "    environment: npm" "    # none"
