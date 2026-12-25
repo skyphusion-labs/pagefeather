@@ -204,8 +204,8 @@ mutant('worker remove: any 403 of the dispatch list reads as no namespaces (page
 mutant('worker remove: any failure of the dispatch list reads as no namespaces (pagefeather#3208)', SA, [[SF, "r.status === 403 && Array.isArray(r.errors) && r.errors.some((e) => e.code === NO_WFP_CODE)", "true"]]);
 mutant('worker remove: the entitlement code is not checked, only the status and an any-code match (pagefeather#3208)', SA, [[SF, "r.errors.some((e) => e.code === NO_WFP_CODE)", "r.errors.length >= 0"]]);
 mutant('worker remove: the 10121 answer with another status reads as no namespaces (pagefeather#3208)', SA, [[SF, "r.status === 403 && Array.isArray(r.errors) &&", "Array.isArray(r.errors) &&"]]);
-mutant('worker remove: the KV title proof is gone (R3)', SA, [[SF, "!t.ok || !t.result || t.result.title !== retryName(ocKvTitleFor(name), nonce) ?", "!t.ok || !t.result ?"]]);
-mutant('worker remove: an unreadable other script does not count as sharing (R3)', SA, [[SF, "return { keep: null, unread: others.unread.length > 0 };", "return { keep: null };"]]);
+mutant('worker remove: the KV title proof is gone (R3)', SA, [[SF, "!own.length && title !== retryName(ocKvTitleFor(name), nonce) ?", "false ?"]]);
+mutant('worker remove: an unreadable other script does not count as sharing (R3)', SA, [[SF, "return { keep: null, gaps };", "return { keep: null };"]]);
 mutant('worker add --kind wp: an existing KV namespace is adopted (R2)', SA, [[SF, "        refuseAdoption('kv', title, kv.created !== true, retry);\n        made.push(`KV namespace ${title} (${kv.id})`);\n        const ocKv = bindings.find", "        refuseAdoption('kv', title, false, retry);\n        made.push(`KV namespace ${title} (${kv.id})`);\n        const ocKv = bindings.find"]]);
 mutant('worker add --kind a: an existing KV namespace is adopted (R2)', SA, [[SF, "      refuseAdoption('kv', title, kv.created !== true, retry);\n      made.push(`KV namespace ${title} (${kv.id})`);\n      bindings = aBindings", "      refuseAdoption('kv', title, false, retry);\n      made.push(`KV namespace ${title} (${kv.id})`);\n      bindings = aBindings"]]);
 mutant('worker: the mark read back after the settings PATCH is skipped (a PATCH that drops tags passes)', SA, [[SF, "    if (await poll(io, READBACK_BOUND_MS, has)) return;\n    throw new Error(`tagWorker(${name}): the mark did not read back", "    return;\n    throw new Error(`tagWorker(${name}): the mark did not read back"]]);
@@ -465,15 +465,22 @@ mutant('ps prints a start time in the system zone and it is read in the zone of 
 mutant('worker status: the backup field is always unrecorded (pagefeather#2967)', SA, [[SF, 'backup: await backupRecord(ctx, a.name, kind, active.bindings),', "backup: { state: 'unrecorded' },"]]);
 mutant('worker status: an unreadable backup record is reported as unrecorded (pagefeather#2967)', SA, [[SF, "catch { return { state: 'unreadable', reason: 'The backup record could not be read.'", "catch { return { state: 'unrecorded', reason: 'The backup record could not be read.'"]]);
 
-mutant('worker remove: an unread list is not named in the message (pagefeather#3214)', SA, [[SF, ": ${unread.join('; ')}.`,", ".`,"]]);
-mutant('worker remove: no refusal on an unread sharing read (pagefeather#4602)', SA, [[SF, "if (blocked.length) refuse(unprovenRemoval(name, kind, blocked, others.unread));", ""]]);
+mutant('worker remove: an unread list is not named in the message (pagefeather#3214)', SA, [[SF, "...gaps.map((g) => `  ${g.what}. ${g.fix}.`),", ""]]);
+mutant('worker remove: no refusal on an unread sharing read (pagefeather#4602)', SA, [[SF, "if (items.some((i) => i.gaps?.length)) refuse(unprovenRemoval({ name, kind, acct: ctx.acct, items, live }));", ""]]);
 mutant('worker remove: the refusal comes after the Worker delete (pagefeather#4602)', SA, [
-  [SF, "if (blocked.length) refuse(unprovenRemoval(name, kind, blocked, others.unread));", ""],
-  [SF, "  const left = [];\n  for (const it of items) {", "  if (items.some((i) => i.unread)) refuse('unproven');\n  const left = [];\n  for (const it of items) {"],
+  [SF, "if (items.some((i) => i.gaps?.length)) refuse(unprovenRemoval({ name, kind, acct: ctx.acct, items, live }));", ""],
+  [SF, "  const left = [];\n  for (const it of items) {", "  if (items.some((i) => i.gaps?.length)) refuse('unproven');\n  const left = [];\n  for (const it of items) {"],
 ]);
 mutant('worker remove: a found binding does not win over an unread list (pagefeather#4602)', SA, [[SF, "if (others.bindings.some(pred)) return", "if (others.complete && others.bindings.some(pred)) return"]]);
 mutant('worker remove: an unproven Pages history refuses like a failed read (pagefeather#4602)', SA, [[SF, "unproven.push('a Pages project", "unread.push('a Pages project"]]);
-mutant('worker remove: the unread list message drops the HTTP status and the Cloudflare code (pagefeather#3214)', SA, [[SF, "const got = r ? `HTTP ${r.status}", "const got = r ? `HTTP"]]);
+mutant('worker remove: a printed wrangler command names no account (pagefeather#4602)', SA, [[SF, "`CLOUDFLARE_ACCOUNT_ID=${acct} wrangler`", "`wrangler`"]]);
+mutant('worker remove: the refusal does not list what stays (pagefeather#4602)', SA, [[SF, "const stays = items.filter((i) => i.keep);", "const stays = [];"]]);
+mutant('worker remove: the steps by hand skip a resource that is proven unused (pagefeather#4602)', SA, [[SF, "const goes = items.filter((i) => !i.keep);", "const goes = blocked;"]]);
+mutant('worker remove: the refusal of approach A has no MySQL notice (pagefeather#4602)', SA, [[SF, "...(kind === 'a' ? [retainedMysql(live, acct)] : []),", ""]]);
+mutant('worker remove: --json cuts the start off a long refusal (pagefeather#4602)', SA, [['deploy/provision/site-command.mjs', "if (usage < 0 && block && block.length <= 8000) return block;", ""]]);
+mutant('worker remove: a Pages history that was not read is a fact (pagefeather#4626)', SA, [[SF, "if (!r.ok || r.json?.success !== true) return { failed: answerOf(r) };", "if (!r.ok || r.json?.success !== true) return false;"]]);
+mutant('worker remove: a KV title that was not read is a fact (pagefeather#4626)', SA, [[SF, "const own = t.status !== 404 && typeof title !== 'string' ?", "const own = false ?"]]);
+mutant('worker remove: the unread list message drops the HTTP status and the Cloudflare code (pagefeather#3214)', SA, [[SF, "what: `${label} could not be read (${r ? answerOf(r) : note})`", "what: `${label} could not be read`"]]);
 mutant('worker remove: the Pages list message names the wrong permission (pagefeather#3214)', SA, [[SF, "'Pages Read']", "'Workers Scripts Read']"]]);
 mutant('worker remove: the Pages list failure is not recorded (pagefeather#3214)', SA, [[SF, "null, failed('pages')", "null, null"]]);
 
