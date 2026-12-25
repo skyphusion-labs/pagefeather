@@ -23,9 +23,15 @@ function run(db, sql, args) {
   return { names, rows: [], changes: Number(prepared.run(...args).changes) };
 }
 
+// The SQLite of D1 keeps the JSON type of a subquery, so its head of a store has the writer rows as a list.
+// SQLite in Node gives them as a string. json() gives the D1 form here (tests/management/store-d1-drill.mjs).
+const WRITERS = '(SELECT json_group_array(json_array(store_id, generation, phase)) FROM writer_authority)';
+const asD1 = sql => sql.replaceAll(WRITERS, `json(${WRITERS})`);
+
 function d1Query(db, body) {
   const written = () => Number(db.prepare('SELECT total_changes() AS n').get().n);
-  const one = ({ sql, params = [] }) => {
+  const one = ({ sql: sent, params = [] }) => {
+    const sql = asD1(sent);
     const before = written();
     const { rows, changes } = run(db, sql, params);
     const rows_written = written() - before;

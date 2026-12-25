@@ -8,7 +8,7 @@ import { headGuard, schemaDigest, storeHead, storeObjects, storedVersion } from 
 import { checks } from '../store.mjs';
 import { HIDDEN, quoted } from './audit-lines.mjs';
 import { refuse, restoreLine } from './record.mjs';
-import { columnsOf, copyName, insertInto, newPrivate, openCopy, pages, readPrivate, sha256, tableDigests, writerIn } from './store-copy.mjs';
+import { columnsOf, copyName, headParts, insertInto, newPrivate, openCopy, pages, readPrivate, sameHead, sha256, tableDigests, writerIn } from './store-copy.mjs';
 import { BOOKMARK_DAYS, grantFlags } from './store-upgrade.mjs';
 
 const NOTHING = 'Nothing was changed.';
@@ -40,7 +40,7 @@ async function readLost(driver, entry, record) {
   const writer = writerIn(head);
   if (writer && writer.storeId !== record.storeId) refuse(`The store belongs to another install. ${NOTHING}`);
   if (!entry.head) return null;
-  const [seq, digest] = JSON.parse(entry.head), list = [], others = {};
+  const { seq, digest } = headParts(entry.head), list = [], others = {};
   let count = 0;
   try {
     const { rows: [row] } = await driver.read({ sql: 'SELECT digest FROM audit WHERE seq = ?', params: [seq] });
@@ -181,11 +181,9 @@ async function sameAsCopy(driver, copy, { from }, generation) {
   delete one.writer_authority; delete other.writer_authority;
   if (JSON.stringify(one) !== JSON.stringify(other)) return false;
   if (from === 1) return true;
-  const [seq, digest, writers] = JSON.parse(await storeHead(copy));
-  const row = (typeof writers === 'string' ? JSON.parse(writers) : writers)[0];
-  const now = JSON.parse(await storeHead(driver));
-  const live = typeof now[2] === 'string' ? JSON.parse(now[2]) : now[2];
-  return JSON.stringify([now[0], now[1], live]) === JSON.stringify([seq, digest, [[row[0], generation, row[2]]]]);
+  const wanted = headParts(await storeHead(copy));
+  wanted.writers[0][1] = generation;
+  return JSON.stringify(headParts(await storeHead(driver))) === JSON.stringify(wanted);
 }
 
 // Where a Time Travel call of an earlier run left the database. A read that fails gives an error, never a state.
@@ -199,8 +197,8 @@ async function travelState(live, copy, entry) {
     if (left === 0) return 'closed';
     if (await storedVersion(driver) !== entry.from) return 'other';
     if (entry.from === 1) return await sameAsCopy(driver, copy.driver, entry, 1) ? 'landed' : 'other';
-    const now = await storeHead(driver), [one, two] = [JSON.parse(now), JSON.parse(entry.head)];
-    return one[0] === two[0] && one[1] === two[1] && writerIn(now)?.storeId === entry.storeId ? 'landed' : 'other';
+    const now = await storeHead(driver), [one, two] = [headParts(now), headParts(entry.head)];
+    return one.seq === two.seq && one.digest === two.digest && writerIn(now)?.storeId === entry.storeId ? 'landed' : 'other';
   } finally { opened.close?.(); }
 }
 
@@ -274,7 +272,7 @@ async function checkedCopy({ driver }, { from, storeId, head }) {
   let good = false;
   try {
     good = await storedVersion(driver) === from &&
-      (from === 1 ? head === null : await storeHead(driver) === head && writerIn(head)?.storeId === storeId);
+      (from === 1 ? head === null : sameHead(await storeHead(driver), head) && writerIn(head)?.storeId === storeId);
   } catch { /* not proven */ }
   if (!good) refuse(`The copy is not the one that its entry in the record describes. ${NOTHING}`);
 }

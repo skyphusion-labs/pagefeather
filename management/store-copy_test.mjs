@@ -93,6 +93,25 @@ test('copy: a file that is not equal to the store is not used', () => older(3, a
   assert.equal(db.prepare('SELECT version FROM schema_version').get().version, 3);
 }));
 
+test('copy: a head in the form of D1 is equal to that of the file, and another head is refused', () => older(3, async ({ driver, copy }) => {
+  const heads = change => ({ ...driver, read: async statement => {
+    const result = await driver.read(statement);
+    if (result.rows[0]?.head) {
+      const [seq, digest, writers] = JSON.parse(result.rows[0].head);
+      result.rows[0] = { head: JSON.stringify(change([seq, digest, JSON.parse(writers)])) };
+    }
+    return result;
+  } });
+  const { entry } = await copy({ driver: heads(head => head) });
+  assert.ok(Array.isArray(JSON.parse(entry.head)[2]), 'the entry keeps the text of the store');
+  (await openCopy(entry)).close();
+  let now = NOW;
+  for (const change of [([seq, digest, writers]) => [seq + 1, digest, writers], ([seq, , writers]) => [seq, 'other', writers],
+    ([seq, digest, [[storeId, generation]]]) => [seq, digest, [[storeId, generation, 'paused']]]]) {
+    await assert.rejects(copy({ driver: heads(change), now: now += 1000 }), refused(/not equal to the store \(head\)/));
+  }
+}));
+
 test('copy: a store that changes while it is read is read again, and after three times refused', () => older(3, async ({ store, driver, record, copy }) => {
   let left = 1;
   const busy = { ...driver, read: async statement => {
@@ -169,7 +188,7 @@ test('copy: only the file that the record names is opened: one changed byte, ano
     await assert.rejects(openCopy({ ...entry, path: join(dir, 'link.db') }), refused(/was not read/));
     assert.equal(existsSync(entry.path + '.load'), false);
     (await openCopy(entry)).close();
-    assert.deepEqual(writerIn(entry.head), { storeId: record.storeId, generation: 1 });
+    assert.deepEqual(writerIn(entry.head), { storeId: record.storeId, generation: 1, phase: 'active' });
   }));
 
 test('copy: a copy is deleted by the path of the record and read back gone', () => older(1, async ({ dir, record, recordPath, copy, out, said }) => {

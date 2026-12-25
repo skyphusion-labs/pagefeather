@@ -65,10 +65,18 @@ export async function tableDigests(driver) {
 
 const same = (one, other) => JSON.stringify(one) === JSON.stringify(other);
 
-// The writer row in a head: { storeId, generation } or null.
+// The parts of a head: the sequence and the digest of the newest audit row, and the writer rows. SQLite in Node
+// gives the rows as a string in the list and D1 gives them as a list, so the text of two databases can differ.
+export function headParts(head) {
+  const [seq, digest, writers] = JSON.parse(head);
+  return { seq, digest, writers: typeof writers === 'string' ? JSON.parse(writers) : writers };
+}
+export const sameHead = (one, other) => JSON.stringify(headParts(one)) === JSON.stringify(headParts(other));
+
+// The writer row in a head: { storeId, generation, phase } or null.
 export function writerIn(head) {
-  const rows = [JSON.parse(head)[2]].flatMap(list => typeof list === 'string' ? JSON.parse(list) : list);
-  return rows.length === 1 ? { storeId: rows[0][0], generation: rows[0][1] } : null;
+  const { writers } = headParts(head);
+  return writers.length === 1 ? { storeId: writers[0][0], generation: writers[0][1], phase: writers[0][2] } : null;
 }
 
 // Read the head, all objects and all rows, and the head again. An equal head means that no write came between.
@@ -156,6 +164,8 @@ export async function makeCopy(driver, { folder, storeId, from, now = Date.now()
     if (db.prepare('PRAGMA integrity_check').all().map(row => row.integrity_check).join() !== 'ok') damaged('integrity');
     if (db.prepare('PRAGMA foreign_key_check').all().length) damaged('foreign keys');
     if (from !== 1) {
+      // The same compare as in "restore", so a copy that it would refuse stops the move.
+      if (!sameHead(await storeHead(copy), source.head)) damaged('head');
       const trail = await managementStore(copy, { storeId, generation: writerIn(source.head)?.generation ?? 1 }).audit.verify();
       if (!trail.ok) refuse(`The audit trail in the copy ${path} is not whole. The store is not moved. Nothing was changed.`);
     }

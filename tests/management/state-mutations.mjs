@@ -524,6 +524,8 @@ const copyMutants = [
   ['C06', 'install/store-copy.mjs', 'if (!trail.ok) refuse', 'if (false) refuse', 'copy: a store with an audit trail'],
   ['C07', 'install/store-copy.mjs', 'if (sha256(bytes) !== entry.sha256) refuse', 'if (false) refuse', 'copy: only the file that the record names'],
   ['C08', 'install/store-copy.mjs', 'if (!gone(file)) stop(\'is still there\');', '', 'copy: a copy is deleted by the path'],
+  ['C10', 'install/store-copy.mjs', "writers: typeof writers === 'string' ? JSON.parse(writers) : writers };", 'writers };', 'copy: a head in the form of D1'],
+  ['C11', 'install/store-copy.mjs', "if (!sameHead(await storeHead(copy), source.head)) damaged('head');", '', 'copy: a head in the form of D1'],
   ['C09', 'install/store-copy.mjs', 'for (const { type, sql } of objects) if (type === \'table\') db.exec(sql);', 'for (const { sql } of objects) db.exec(sql);', 'copy: a version 3 store gives one'],
 ];
 const upgradeMutants = [
@@ -537,10 +539,11 @@ const upgradeMutants = [
   ['U08', 'install/store-upgrade.mjs', '(OLD_DIGESTS[from] ?? rules) !== digest', 'false', 'a refused move names one cause'],
   ['U09', 'install/store-upgrade.mjs', 'await storeHead(driver) !== head) return { code: \'late_write\' };', 'false) return { code: \'late_write\' };', 'a refused move names one cause'],
   ['U10', 'install/store-upgrade.mjs', 'for (let n = 1; n < generation; n++)', 'for (let n = 1; n < 1; n++)', 'restore: a version 1 store gets its writer'],
+  ['U47', 'install/store-restore.mjs', 'sameHead(await storeHead(driver), head)', 'await storeHead(driver) === head', 'cloudflare, file: restore gives the rows'],
   ['U11', 'install/store-restore.mjs', 'if (toFile) {\n      let state;', 'if (false) {\n      let state;', 'restore: a bookmark that Cloudflare does not take'],
   ['U12', 'install/store-restore.mjs', 'landed = state === \'landed\';', 'landed = false;', 'restore: a version 3 bookmark restore that landed'],
   ['U13', 'install/store-restore.mjs', 'if (state === \'other\') refuse(', 'if (false) refuse(', 'restore: from bookmark to file, a store'],
-  ['U14', 'install/store-restore.mjs', 'one[1] === two[1] && ', '', 'restore: from bookmark to file, a store'],
+  ['U14', 'install/store-restore.mjs', 'one.digest === two.digest && ', '', 'restore: from bookmark to file, a store'],
   ['U15', 'install/store-restore.mjs', '      catch { refuse(`The store was not read,', '      catch { state = \'closed\'; if (!state) refuse(`The store was not read,', 'restore: from bookmark to file, a store'],
   ['U16', 'install/store-restore.mjs', 'Object.assign(restore, { from: \'file\', switched: true });\n        save();', 'Object.assign(restore, { from: \'file\', switched: true });', 'restore: from bookmark to file is saved'],
   ['U17', 'install/store-restore.mjs', 'Object.assign(restore, { from: \'file\', switched: true });', 'Object.assign(restore, { switched: true });', 'restore: from bookmark to file is saved'],
