@@ -199,3 +199,34 @@ jobs:
           fi
           gh workflow run npm-publish.yml --ref "refs/tags/$TAG"
           echo "started npm-publish.yml on refs/tags/$TAG"
+
+  # #4553: ask oneclick-pins.yml, on main, to open the pull request that sets the one-click
+  # download settings from this release. It is a dispatch because the app key is in an environment
+  # that admits only the branch main, and this run is on a tag.
+  pins:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch oneclick-pins on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "pins: the tag is not vX.Y.Z"
+            exit 1
+          fi
+          dispatch() {
+            gh api --silent --method POST "repos/$GH_REPO/actions/workflows/oneclick-pins.yml/dispatches" -f ref=main -f "inputs[tag]=$TAG" >/dev/null 2>&1
+          }
+          if ! dispatch; then
+            sleep 30
+            if ! dispatch; then
+              echo "::error::pins: the dispatch failed; run: gh workflow run oneclick-pins.yml --ref main -f tag=$TAG"
+              exit 1
+            fi
+          fi
