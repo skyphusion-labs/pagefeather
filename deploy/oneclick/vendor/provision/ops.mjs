@@ -329,8 +329,12 @@ export async function activeWorkerVersion(ctx, name, op) {
   const latest = deps.reduce((a, d) => (!a || Date.parse(d.created_on) > Date.parse(a.created_on) ? d : a), null);
   const v = latest && (latest.versions || []).find((x) => Number(x.percentage) === 100);
   if (!v || !v.version_id) {
-    // pagefeather#4602: a split between versions is marked, so a caller can give advice for it without reading the text.
-    throw Object.assign(new Error(`${op}(${name}): no active version at 100% in the newest deployment`), { gradual: (latest?.versions?.length || 0) > 1 });
+    // pagefeather#4602 and #4636: a split and an empty list are marked, so a caller can give advice for it without reading the text.
+    throw Object.assign(new Error(`${op}(${name}): no active version at 100% in the newest deployment`), {
+      gradual: (latest?.versions?.length || 0) > 1,
+      // pagefeather#4636: true only when the read said success and answered with an empty list. A missing list is not that fact.
+      noDeployment: dep.json?.success === true && Array.isArray(dep.result?.deployments) && dep.result.deployments.length === 0,
+    });
   }
   const ver = await cfFetch(ctx.token, 'GET', `${base}/versions/${v.version_id}`, { fetchImpl: ctx.fetchImpl });
   if (!ver.ok) throw opError(`${op} versions`, name, ver);
