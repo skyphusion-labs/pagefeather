@@ -16,10 +16,21 @@ action. Missing grants deny access.
 
 schema.sql creates the action vocabulary and its insert and update triggers.
 To change an existing store, use the
-[migration](management-state.md#schema-version-3). It keeps the grant rows. Operators
+[migration](management-state.md#schema-version-4). It keeps the grant rows. Operators
 should inspect legacy rows whose action is absent from grant_actions and
 reconcile them before relying on those grants. Unknown actions do not
-match the actions used by the service.
+match the actions used by the service. To remove one, use `pagefeather manage
+grant remove` with the word. `grant add` takes only the actions of the table below.
+A snapshot refuses a store that has such a grant.
+
+The store also has eight reserved words: `sites.update`, `sites.rollback`,
+`sites.backup`, `sites.rotate_secrets`, `sites.reset_password`,
+`sites.remove.approve`, `sites.delete_data.approve` and `sites.restore.approve`.
+They are in `reservedActions` of management/actions.mjs. No person can get one, and
+they give no right. The change that uses a word moves it to `actions`.
+
+Of a removed site, only `operations.read` still gives a right. So a person can read
+the result of the removal.
 
 | Action | Scope | Status |
 | --- | --- | --- |
