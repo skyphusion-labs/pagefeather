@@ -78,11 +78,11 @@ for i, l in enumerate(lines):
             body.append(l2[10:])
         out.append("\n".join(body).rstrip() + "\n")
 assert len(out) == 15, len(out)
-assert len(set(out)) == 1, "the thirteen install steps differ"
+assert len(set(out)) == 1, "the 15 install steps differ"
 open(sys.argv[2], "w").write(out[0])
-print("13 install steps read from ci.yml, byte-identical")
+print("15 install steps read from ci.yml, byte-identical")
 PY
-check "the thirteen install steps are one script" "$?" 0
+check "the 15 install steps are one script" "$?" 0
 grep -q 'sha256sum -c' "$T/step.sh"; check "the shipped step verifies the sha256" "$?" 0
 printf 'not a real zip, only bytes\n' > "$T/good.zip"
 printf 'bytes the pinned sha256 does not match\n' > "$T/bad.zip"
