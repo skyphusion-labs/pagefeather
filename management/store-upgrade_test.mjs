@@ -412,7 +412,7 @@ test('local: a version 1 store moves in one batch with its writer row', () => fi
 
 // The four causes of a refused move, from a new read of the store.
 const base = { options: { confirmStoreVersion: '4' }, folder: '/copies', stopped() {}, out() {} };
-async function refusedMove(change, { after, fail, inBatch = false } = {}) {
+async function refusedMove(change, { after, fail, inBatch = false, first = false } = {}) {
   const db = new DatabaseSync(':memory:'), real = sqliteDriver(db);
   let broken = false;
   const driver = { ...real, read: one => broken ? Promise.reject(new Error('no read')) : real.read(one),
@@ -424,7 +424,8 @@ async function refusedMove(change, { after, fail, inBatch = false } = {}) {
   try {
     db.exec(oldSchema(3) + "INSERT INTO writer_authority VALUES (1, 'store-1', 1, 'active');");
     const head = await storeHead(driver);
-    return await upgradeStore(driver, { ...base, copy: async () => { if (!inBatch) await change(db); return { entry: { path: '/x', sha256: 'a'.repeat(64), head }, unchanged: async () => true }; } })
+    if (first) change(db);
+    return await upgradeStore(driver, { ...base, copy: async () => { if (!inBatch && !first) await change(db); return { entry: { path: '/x', sha256: 'a'.repeat(64), head }, unchanged: async () => true }; } })
       .then(() => 'moved', error => `${error.exitCode} ${error.message.split(':')[0]}`);
   } finally { db.close(); }
 }
@@ -433,7 +434,7 @@ test('a refused move names one cause of a closed list, and a read that fails giv
   const failure = Object.assign(new Error('x'), { kind: 'unknown' });
   assert.equal(await refusedMove(() => {}), 'moved', 'control');
   assert.equal(await refusedMove(db => db.exec(row)), '2 late_write');
-  assert.equal(await refusedMove(db => db.exec('CREATE TABLE extra (x)')), '2 store_altered');
+  for (const first of [false, true]) assert.equal(await refusedMove(db => db.exec('CREATE TABLE extra (x)'), { first }), '2 store_altered', `before the command: ${first}`);
   const moved = db => {
     db.exec('DROP TABLE audit; DROP TABLE writer_authority');
     for (const { type, name } of db.prepare("SELECT type, name FROM sqlite_master WHERE type = 'trigger'").all()) db.exec(`DROP ${type} ${name}`);
@@ -956,16 +957,17 @@ test('restore: a live store of another install is refused', () => fixture('local
 for (const host of HOSTED) {
   test(`${host}: a write after the count stops the restore with nothing changed`, () => fixture(host, 3, async at => {
     await upgraded(at);
+    await at.live(db => at.store(db).tokens.revoke({ claimId: newClaimId(), actor: 'test', tenant: 't', digest: TOKEN }));
     let once = true;
     at.hooks.before = async (url, init) => {
       if (!once || !String(init?.body).includes('DELETE FROM')) return;
       once = false;
       await at.live(db => at.store(db).tenants.add({ claimId: newClaimId(), actor: 'late', tenant: 'late' }));
     };
-    const done = await back(at, 'file', 0);
+    const done = await back(at, 'file', 1);
     assert.equal(done.code, 2, done.text);
     assert.match(done.text, /A write came after the count/);
-    assert.equal(at.read().restore, undefined);
+    assert.deepEqual([at.read().restore, at.read().openRights], [undefined, undefined]);
     assert.equal(await at.versionNow(), '4');
   }));
 }
@@ -978,7 +980,8 @@ async function hotJournal(at) {
   try {
     db.exec("PRAGMA journal_mode = DELETE; PRAGMA cache_size = 1; CREATE TABLE junk (x)");
     for (let i = 0; i < 200; i++) db.prepare('INSERT INTO junk VALUES (?)').run('x'.repeat(1000));
-    db.exec("BEGIN IMMEDIATE; UPDATE junk SET x = 'y' || x; UPDATE tenants SET id = id");
+    // The first page comes first: the journal has a record only for what SQLite had to write before the end.
+    db.exec("BEGIN IMMEDIATE; CREATE TABLE more (x); UPDATE junk SET x = 'y' || x");
     const journal = readFileSync(path + '-journal');
     writeFileSync(copy, readFileSync(path));
     writeFileSync(copy + '-journal', journal);

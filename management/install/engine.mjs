@@ -303,8 +303,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         let id;
         try { id = await provider.bookmark(record); }
         catch { refuse('Cloudflare gave no bookmark of the database, so there is no second way back. The store was not changed.'); }
+        // The mark of the move saves the record, before the move.
         entry.bookmark = { id, at: now() };
-        save(record);
       },
       settled: () => settleMs ? sleep(settleMs) : undefined });
   }
