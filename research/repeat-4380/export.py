@@ -111,7 +111,7 @@ def export(query, service, lo, hi, path, tokens):
     unique = {json.dumps(e, sort_keys=True): e for e in events}
     with open(path, 'x') as f:
         f.writelines(json.dumps(project(e)) + '\n' for e in unique.values())
-    return dict(events=len(unique))
+    return dict(read=len(events), events=len(unique))
 
 
 def main(argv):

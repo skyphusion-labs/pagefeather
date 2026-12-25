@@ -199,7 +199,7 @@ class Export(unittest.TestCase):
             report = export.export(lambda body: [event('a'), event('b'), event('a')], 'site-a', 0, 9, d + '/out', ['f' * 64, 'e' * 64])
             with open(d + '/out') as f:
                 kept = [json.loads(line)['$metadata']['requestId'] for line in f]
-        self.assertEqual((report, sorted(kept)), ({'events': 2}, ['a', 'b']))
+        self.assertEqual((report, sorted(kept)), ({'read': 3, 'events': 2}, ['a', 'b']))
 
     def test_a_full_page_is_split_and_never_cut(self):
         rows = [dict(timestamp=t, **{'$metadata': {'id': str(t)}, '$workers': {}}) for t in range(5000)]
