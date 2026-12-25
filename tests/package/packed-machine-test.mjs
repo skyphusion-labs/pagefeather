@@ -191,7 +191,8 @@ test('packed worker preview keeps the refusal before long usage in JSON', () => 
 
 test('packed worker JSON keeps short reasons and bounds scrubbed diagnostics', async () => {
   const secret = 'fixture-only-sensitive-value-723';
-  async function message(lines) {
+  // pagefeather#4683: text with no error line and no usage text is bounded at 8000 characters, every other case at 2000.
+  async function message(lines, bound = 2000) {
     const output = [], errors = [];
     const worker = { about: 'fixture', run: async (_args, _env, io) => {
       for (const line of lines) io.err(line);
@@ -204,7 +205,7 @@ test('packed worker JSON keeps short reasons and bounds scrubbed diagnostics', a
     assert.equal(output.length, 1);
     assert.ok(![...output, ...errors].join('').includes(secret));
     const reason = JSON.parse(output[0]).error.message;
-    assert.ok(reason.length > 0 && reason.length <= 2000);
+    assert.ok(reason.length > 0 && reason.length <= bound);
     return reason;
   }
   const long = 'x'.repeat(2500);
@@ -217,7 +218,12 @@ test('packed worker JSON keeps short reasons and bounds scrubbed diagnostics', a
   assert.equal(await message(['error: invalid ' + secret, 'usage: pagefeather ' + long]), 'error: invalid [hidden]');
   assert.equal(await message([long, 'error: invalid option', 'usage: pagefeather ' + long]), 'error: invalid option');
   assert.match(await message(['usage: pagefeather ' + long, 'error: final failure']), /error: final failure$/);
-  assert.equal(await message([long]), long.slice(-2000));
+  assert.equal(await message([long], 8000), long);
+  // The secret sits where the line is cut: it is hidden before the cut, so no part of it can be left.
+  const cut = await message(['a'.repeat(7890) + secret + 'b'.repeat(3000)], 8000);
+  assert.ok(cut.startsWith('a'.repeat(7890) + '[hidden]'));
+  assert.match(cut, /\n\[the line is cut here: \d+ characters left out\]$/);
+  assert.ok(!cut.includes('fixture-'));
   assert.match(await message(['usage: pagefeather ' + long]), /^usage: pagefeather/);
   assert.match(await message([]), /wrote no reason/);
 });

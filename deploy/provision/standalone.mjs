@@ -1831,23 +1831,31 @@ const handDelete = (part, id, acct) => {
 // pagefeather#4636: an OC_KV id that is not 32 hex (badId) goes into no request, so the namespace can be neither judged nor deleted
 // here, and a later run reads the same id.
 const BAD_KV_ID = 'Cloudflare gave an id for the OC_KV namespace that is not 32 hex characters, so this command sends no request for that namespace and cannot remove the site. Running it again cannot change this.';
+const BAD_KV_SHARED = 'Another Worker or Pages project binds the same id as OC_KV, so do not delete that namespace.';
 function unprovenRemoval({ name, kind, acct, items, live }) {
   const badId = items.some((i) => i.badId);
+  const badShared = items.some((i) => i.badShared);
   const judged = items.filter((i) => !i.badId);
   const blocked = judged.filter((i) => i.gaps?.length);
   const stays = judged.filter((i) => i.keep);
   const goes = judged.filter((i) => !i.keep);
   const gaps = [...new Set(blocked.flatMap((i) => i.gaps))];
+  // pagefeather#4682: for a bad OC_KV id, the reads of the other bindings that did not succeed. A reason that this text
+  // already gives for the bucket is not given again.
+  const unsure = items.find((i) => i.badId)?.unsure || [];
+  const unsaid = unsure.filter((what) => !gaps.some((g) => g.what === what) && !stays.some((i) => i.keep.includes(what)));
   return [
     `worker remove ${name}: Nothing was deleted.`,
     ...(badId ? [BAD_KV_ID] : []),
+    ...(badShared ? [BAD_KV_SHARED] : []),
+    ...(unsure.length ? [`It is not known if another Worker or Pages project uses that namespace, ${unsaid.length ? `because: ${unsaid.join('; ')}.` : 'for the reason that this text gives for the R2 bucket.'}`] : []),
     ...(blocked.length ? [`It is not proven that ${blocked.map((i) => partText(i.part, i.id)).join(' and ')} can be deleted, because:`,
       ...gaps.map((g) => (badId ? `  ${g.what}.` : `  ${g.what}. ${g.fix}.`))] : []),
     `${badId ? 'You can remove the site by hand' : 'If the same read fails each time, you can remove the site by hand, without this proof,'} on Cloudflare account ${acct}. First verify yourself that what you delete belongs to this site and that no other Worker or Pages project uses it. Run each wrangler command ${NO_CONFIG}.`,
-    ...(badId ? [`  Before you delete the Worker, open the Cloudflare dashboard of account ${acct}: Workers & Pages, the Worker ${name}, Settings, Bindings. Write down the namespace that OC_KV is bound to.`] : []),
+    ...(badId && !badShared ? [`  Before you delete the Worker, open the Cloudflare dashboard of account ${acct}: Workers & Pages, the Worker ${name}, Settings, Bindings. Write down the namespace that OC_KV is bound to.`] : []),
     `  Delete the Worker${kind === 'wp' ? ' (this DELETES its database with all its content; there is no undo)' : ''}, run: ${onAccount(acct)} delete --name ${name}`,
     ...goes.map((i) => `  Then ${handDelete(i.part, i.id, acct)}`),
-    ...(badId ? ['  Then, on the Workers KV page of that dashboard, delete exactly the namespace that you wrote down, and only after you checked that no other Worker or Pages project uses it.'] : []),
+    ...(badId && !badShared ? ['  Then, on the Workers KV page of that dashboard, delete exactly the namespace that you wrote down, and only after you checked that no other Worker or Pages project uses it.'] : []),
     ...(stays.length ? ['These are not part of those steps. Note them before the Worker is gone:', ...stays.map((i) => `  ${partText(i.part, i.id)}: ${i.keep}`)] : []),
     ...(kind === 'a' ? [retainedMysql(live, acct)] : []),
   ].join('\n');
@@ -1870,6 +1878,7 @@ async function removeStatus(ctx, a, io) {
       !['wp', 'a'].includes(report.kind) || !Array.isArray(report.resources) || report.resources.length > 2 ||
       report.resources.some((item) => !item || !Object.hasOwn(removalResourceTypes, item.part) ||
         typeof item.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(item.id) ||
+        (item.part === 'KV namespace' && !idShown(item.part, item.id)) || // pagefeather#4682: no request can be made for it
         typeof item.retained !== 'boolean')) {
     refuse('The removal report is invalid or belongs to another Worker or account.');
   }
@@ -1956,7 +1965,11 @@ export async function readRemoval(ctx, a) {
   } else if (bucketB) items.push({ part: 'R2 bucket', id: bucketB.bucket_name, keep: 'media files are data, kept unless --delete-data (not available for approach A)', info: true });
   const kvB = live.find((b) => b.type === 'kv_namespace' && b.name === 'OC_KV');
   if (kvB && !idShown('KV namespace', kvB.namespace_id)) {
-    items.push({ part: 'KV namespace', id: kvB.namespace_id, badId: true }); // pagefeather#4636: refused below, with no request for it
+    const id = kvB.namespace_id;
+    // pagefeather#4682: a missing id is not the same id as another missing id.
+    const badShared = typeof id === 'string' && id !== '' && others.bindings.some((b) => b.type === 'kv_namespace' && b.namespace_id === id);
+    const unsure = badShared ? [] : [...others.unproven, ...others.unread.map((g) => g.what)];
+    items.push({ part: 'KV namespace', id, badId: true, badShared, unsure }); // pagefeather#4636: refused below, with no request for it
   } else if (kvB) {
     const id = kvB.namespace_id;
     const t = await call(ctx, 'GET', removalResourcePath(ctx, { part: 'KV namespace', id }));
@@ -2280,10 +2293,13 @@ async function previewCmd(ctx, a, env, io) {
     if (report.placement) io.out(`  Placement ${report.placement}`);
     if (bundle) io.out(`  Bundle ${report.bundle}. Overrides set: ${report.overrides.join(', ') || 'none'}.`);
     for (const r of [database, ...resources]) {
-      io.out(`  ${r.action} ${r.type} ${r.id}${r.host ? ` (host ${r.host})` : ''}${r.reason ? ` (${r.reason})` : ''}`);
+      // pagefeather#4684: a bucket name or KV id that was read from a binding is printed only when it passes its check.
+      // A KV namespace that update creates has a title made here, not an id. --json keeps every value, because JSON escapes it.
+      const shown = Object.hasOwn(removalResourceTypes, r.type) && r.action !== 'create' ? partText(r.type, r.id) : `${r.type} ${r.id}`;
+      io.out(`  ${r.action} ${shown}${r.host ? ` (host ${r.host})` : ''}${r.reason ? ` (${r.reason})` : ''}`);
     }
     if (database.configRead === 'unverified') io.out(`  Hyperdrive config ${database.id} could not be read (HTTP ${database.readStatus}). Check the ID, account and read access before adding the site.`);
-    if (database.scheme && database.scheme !== 'mysql') io.out(`  Warning: Hyperdrive config ${database.id} points to ${database.scheme}, not MySQL. WordPress approach A needs MySQL.`);
+    if (database.scheme && database.scheme !== 'mysql') io.out(`  Warning: Hyperdrive config ${database.id} points to ${oneLine(database.scheme).slice(0, 40)}, not MySQL. WordPress approach A needs MySQL.`);
     io.out(`  Write permissions are unverified.${report.checks.workersPaid ? ' Workers Paid and the MySQL connection are unverified.' : ''}`);
   }
   return 0;

@@ -20,6 +20,39 @@ const exitOf = (v) => (v === undefined || v === 0 ? 0 : Number.isInteger(v) && v
 const CLOUDFLARE_EDGES = ['cloudflare', 'cloudflare-wfp'];
 const FILE_FLAGS = { '--bunny-key-file': 'bunny', '--qstash-token-file': 'qstash', '--azion-token-file': 'azion', '--gcore-token-file': 'gcore' };
 
+// pagefeather#4683: text with no error line and no usage text is kept from its start and from its end, cut at line ends, with
+// a line that counts what was left out. A line that does not fit is cut inside, and said to be cut: the only line keeps its
+// start, and a last line keeps its end.
+const keepEnds = (text, max) => {
+  if (text.length <= max) return text;
+  const room = max - 100; // the rest is for the line that says what was left out
+  const lines = text.split('\n');
+  const cut = (n) => `[the line is cut here: ${n} characters left out]`;
+  const out = (n) => `[${n} characters left out]`;
+  if (lines.length === 1) return `${text.slice(0, room)}\n${cut(text.length - room)}`;
+  const cost = (i) => lines[i].length + 1;
+  const last = lines.length - 1;
+  let head = 1;
+  let used = cost(0);
+  while (head < last && used + cost(head) <= room / 2) used += cost(head++);
+  if (used + cost(last) > room) { // the last line does not fit after the start: there can be three lines that count
+    const share = max - 200;
+    const long = lines[0].length > share / 2;
+    const start = long ? lines[0].slice(0, share / 2) : lines.slice(0, head).join('\n');
+    const from = long ? 1 : head;
+    const end = lines[last].slice(-(share - start.length));
+    return [start,
+      ...(long ? [cut(lines[0].length - start.length)] : []),
+      ...(from < last ? [out(lines.slice(from, last).join('\n').length)] : []),
+      ...(end.length < lines[last].length ? [cut(lines[last].length - end.length)] : []),
+      end].join('\n');
+  }
+  let tail = lines.length;
+  while (head < tail && used + cost(tail - 1) <= room) used += cost(--tail);
+  while (head < tail && used + cost(head) <= room) used += cost(head++);
+  return [...lines.slice(0, head), out(lines.slice(head, tail).join('\n').length), ...lines.slice(tail)].join('\n');
+};
+
 // Keep short scrubbed stderr intact. A long usage appendix can crowd the
 // actual refusal out of the tail. Keep the final error before it instead.
 const reasonOf = (errLines, code) => {
@@ -33,6 +66,7 @@ const reasonOf = (errLines, code) => {
   // error block is kept from its start, up to a larger bound.
   const block = error >= 0 ? text.slice(error + 1) : text.startsWith('error:') ? text : '';
   if (usage < 0 && block.length > limit && block.length <= 8000) return block;
+  if (usage < 0 && error < 0 && !block && !text.startsWith('usage:')) return keepEnds(text, 8000);
   if (usage > error) return text.slice(error + 1, usage).trim().slice(-limit);
   if (error < 0 && text.startsWith('usage:')) return text.slice(0, limit);
   return text.slice(-limit);
