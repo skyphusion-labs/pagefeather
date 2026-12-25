@@ -33,6 +33,8 @@ The write token did not have Pages Read. This was an error of the change request
 
 The lead approved an [amendment](https://github.com/skyphusion-labs/pagefeather/issues/4595): add Pages Read to the write token, then run the same `site remove` one time. At 02:43:32 it exited 2: `no Worker named pfm080-b80f2e-main on this account. Nothing was changed.` The advice "run again" cannot work after the Worker is gone (#4602). The bucket then held two objects: the media object and a backup snapshot.
 
+A later run on a new site showed a `site remove --delete-data` that refuses first and then exits 0: [record of #4654](4654-site-remove-refusal.md).
+
 ### Not shown by this run
 
 - A `site remove --delete-data` that exits 0.
