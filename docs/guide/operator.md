@@ -326,6 +326,12 @@ names each step that can still have something in the account or on the site:
 `route` and `install`. The list is empty when nothing can remain. It can name
 a step that made nothing, because a lost reply proves nothing.
 
+The same answer can have a top-level object `identity` with `workerId` and
+`nonce`. It is there only when this run reserved the Worker, sent the upload
+and then read its own reservation back. An add with no retry file, a retry
+file with no token file, and `--resume` give no `identity`. No `identity`
+proves nothing about the site.
+
 A rerun adds what the retry files show to be possible from an earlier run, also
 when it stops at once. It reads them from the `--retry-file` words. So an empty
 list from a rerun without `--retry-file`, or with a `--retry-file` that has no
