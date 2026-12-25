@@ -1201,7 +1201,7 @@ def ps_problem(p, env, header, databases, site):
     driver rows of this run recorded for the same site by db create or site add --create planetscale."""
     # The matrix derives the database from the case site. An explicit override
     # would make the recorded name differ from the database actually created.
-    if "PS_DB_NAME" in env:
+    if any(key.upper() == "PS_DB_NAME" for key in env):
         return "PS_DB_NAME is refused; the matrix derives the database from the site (N10)"
     names = [k for k in env if PS_VAR_RE.fullmatch(k)]
     if not names:
