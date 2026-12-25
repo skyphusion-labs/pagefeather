@@ -101,6 +101,10 @@ conformance on Cloudflare Browser Run, the CDP preload against a stub (#759)
 b-dosql mail From address
 b-dosql demo site lock
 Admin memory trace is operator-only, and its harness summary (#434)
+Restore the pinned WordPress files from the cache (#4693)
+Fetch the pinned WordPress files, sha256-checked (#4693)
+Save the pinned WordPress files to the cache (#4693)
+Pinned WordPress files, the cache, hash and host-down cases (#4693)
 Memory trace hooks mode against WordPress's own hook code (#504)
 b-dosql rows-only export for a store move, against a real SQLite (#479)
 b-dosql performance headers need the spike token

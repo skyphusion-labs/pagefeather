@@ -139,7 +139,13 @@ curl_good() {
   v=$(curl_opt_val "$line" --retry-max-time); [ -n "$v" ] && [ "$v" -ge 1 ] && [ "$v" -le 120 ] || return 1
   return 0
 }
-for spec in "$CI:raw.githubusercontent.com" "$ROOT/.github/workflows/workflow-lint.yml:github.com/rhysd/actionlint"; do
+# #4693: ci.yml gets the pinned WordPress files through tests/ci/wp-includes-fetch.sh, so the rule reads the curl there. Its line names
+# the file as $base/, so base= is held to the host; ci.yml has to run the script, and has no raw.githubusercontent.com curl of its own.
+WPF="$ROOT/tests/ci/wp-includes-fetch.sh"
+ok "wp-includes-fetch.sh: base= is on raw.githubusercontent.com (the control)" "$(grep -qE '^base=https://raw\.githubusercontent\.com/' "$WPF" && echo 1 || echo 0)"
+ok "ci.yml runs tests/ci/wp-includes-fetch.sh" "$(grep -qE '^ *run: bash tests/ci/wp-includes-fetch\.sh ' "$CI" && echo 1 || echo 0)"
+ok "ci.yml has no curl of raw.githubusercontent.com outside that script" "$(grep -q 'curl .*raw\.githubusercontent\.com' "$CI" && echo 0 || echo 1)"
+for spec in "$WPF:\$base/" "$ROOT/.github/workflows/workflow-lint.yml:github.com/rhysd/actionlint"; do
   f=${spec%%:*}; pat=${spec#*:}
   n=$(grep -c "curl .*$pat" "$f")
   ok "$(basename "$f"): the curl of $pat is there (the control; $n found)" "$([ "$n" -ge 1 ] && echo 1 || echo 0)"

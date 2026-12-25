@@ -1041,22 +1041,32 @@ jobs:
           node --test runtime/tests/upload-scope.test.mjs
           node --test runtime/tests/conformance-reset-gate.test.mjs
           python3 -I tests/wfp/admin-mem-test.py
+      - name: Restore the pinned WordPress files from the cache (#4693)
+        # raw.githubusercontent.com answered 503 for 9 s twice in one day and failed this job. The key holds the four pinned
+        # sha256 and there is NO restore-keys; a key proves nothing about the bytes, so the next step checks them on a hit too.
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/wp-includes
+          key: wp-includes-7.2-3c80d44f6ca0d5d9b0d68274952a645fc174c50d4a563d1b2f05afa757bc04be-f7982d7f73bbdbbdc4ed753580eccd3c313ff17b3ae8b0590b254631caf2da69-68c9c675d3805a343835728d98a0efedf0df9833cb904bebf909c7e0fda5c61c-642ddb2b9c85948d7302d9b216f56eb1f8cc18d5487f2ee8b8d7e21f3460c054
+      - name: Fetch the pinned WordPress files, sha256-checked (#4693)
+        # Downloads only what the cache did not give, retries for at most about 5.6 min, and fails on a wrong hash or a file it cannot get.
+        timeout-minutes: 8
+        run: bash tests/ci/wp-includes-fetch.sh "$RUNNER_TEMP/wp-includes"
+      - name: Save the pinned WordPress files to the cache (#4693)
+        # After the check above, so a bad file is never saved. On a cache hit the key exists already and nothing is written.
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/wp-includes
+          key: wp-includes-7.2-3c80d44f6ca0d5d9b0d68274952a645fc174c50d4a563d1b2f05afa757bc04be-f7982d7f73bbdbbdc4ed753580eccd3c313ff17b3ae8b0590b254631caf2da69-68c9c675d3805a343835728d98a0efedf0df9833cb904bebf909c7e0fda5c61c-642ddb2b9c85948d7302d9b216f56eb1f8cc18d5487f2ee8b8d7e21f3460c054
+      - name: Pinned WordPress files, the cache, hash and host-down cases (#4693)
+        run: bash tests/ci/wp-includes-fetch-test.sh
       - name: Memory trace hooks mode against WordPress's own hook code (#504)
         # The four wp-includes files of the pinned WordPress (runtime/build.sh
-        # WP_VERSION=7.2; plugin.php and class-wp-hook.php change in 7.2, class-wp-filter-sentinel.php and class-wpdb.php do not), each checked against its sha256 (equal to the copies in the
-        # sha1-verified release zip) before the test reads them.
+        # WP_VERSION=7.2; plugin.php and class-wp-hook.php change in 7.2, class-wp-filter-sentinel.php and class-wpdb.php do not). Their sha256
+        # (tests/ci/wp-includes-7.2.sha256, equal to the copies in the sha1-verified release zip) were checked by the fetch step above.
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/wp-includes"
-          mkdir -p "$d"
-          for f in plugin.php:3c80d44f6ca0d5d9b0d68274952a645fc174c50d4a563d1b2f05afa757bc04be \
-                   class-wp-hook.php:f7982d7f73bbdbbdc4ed753580eccd3c313ff17b3ae8b0590b254631caf2da69 \
-                   class-wp-filter-sentinel.php:68c9c675d3805a343835728d98a0efedf0df9833cb904bebf909c7e0fda5c61c \
-                   class-wpdb.php:642ddb2b9c85948d7302d9b216f56eb1f8cc18d5487f2ee8b8d7e21f3460c054; do
-            name="${f%%:*}"; sum="${f##*:}"
-            curl -q -fsSL --retry 3 --retry-all-errors --retry-delay 3 --retry-max-time 90 --connect-timeout 10 --max-time 30 -o "$d/$name" "https://raw.githubusercontent.com/WordPress/WordPress/7.2/wp-includes/$name"
-            echo "$sum  $d/$name" | sha256sum -c - || { echo "::error::$name sha256 mismatch"; exit 1; }
-          done
           php runtime/tests/mem-trace-hooks-test.php "$d"
           # The reserved stock batch on the real class-wpdb.php and hyperdrive-db.php (#2590): no SKIP allowed here.
           WPDB="$d/class-wpdb.php" REQUIRE_REAL_WPDB=1 php runtime/tests/reserved-stock-wpdb-test.php
