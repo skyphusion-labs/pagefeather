@@ -52,7 +52,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of STATIC || ONLY ? [] : ['static-rule-test.mjs', 'recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'bunny-jobs-shell-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs', 'site-add-made-test.mjs', KILL, PACKED]) {
+for (const f of STATIC || ONLY ? [] : ['static-rule-test.mjs', 'recorded-db-test.mjs', 'site-grammar-test.mjs', 'exit-gaps-test.mjs', 'bunny-jobs-shell-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs', 'site-add-made-test.mjs', 'resume-static-test.mjs', KILL, PACKED]) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -635,6 +635,24 @@ function killMutant(label, pattern, from, to) {
   killTests = pattern;
   mutant(label, KILL, [[SF4, from, to]]);
 }
+// pagefeather#4537: a resumed `site add` checks the static files (resume-static-test.mjs).
+const RS = 'resume-static-test.mjs';
+mutant('a resumed add asks for no static file (pagefeather#4537)', RS, [[SF4, 'onInstallStart: () => {}, ...files });', 'onInstallStart: () => {} });']]);
+mutant('a resumed add that checked no file is a success (pagefeather#4537)', RS, [[SF4, '  if (unchecked) {\n', '  if (false) {\n']]);
+mutant('a release bundle that cannot load ends the resume (pagefeather#4537)', RS, [[SF4, 'return { unchecked: `the release bundle could not be loaded', 'throw e; return { unchecked: `the release bundle could not be loaded']]);
+mutant('a bundle without static files counts as checked (pagefeather#4537)', RS, [[SF4, "return { unchecked: 'the release bundle holds none' };", 'return {};']]);
+mutant('a resumed add does not name the release it compared with (pagefeather#4537)', RS, [[SF4, 'if (release && staticFault) err(', 'if (false) err(']]);
+const ST = 'standalone-test.mjs';
+mutant('a resumed kind a add drops the static files (pagefeather#4537)', ST, [[SF4, 'onInstallStart: () => {}, ...files });', "onInstallStart: () => {}, ...(a.kind === 'a' ? {} : files) });"]]);
+mutant('a resumed kind a add that checked no file is a success (pagefeather#4537)', ST, [[SF4, '  if (unchecked) {\n', "  if (unchecked && a.kind !== 'a') {\n"]]);
+mutant('a resumed kind a check gets no static file list (pagefeather#4537)', ST, [[SF4, 'staticFiles: statics?.samples, // pagefeather#4489', 'staticFiles: release ? undefined : statics?.samples, // pagefeather#4489']]);
+mutant('a failed check of a resumed kind a add is not a failure (pagefeather#4537)', ST, [[SF4, '  if (check && !check.ok) {\n    // pagefeather#4537', "  if (check && !check.ok && !(a.kind === 'a' && a.resume)) {\n    // pagefeather#4537"]]);
+mutant('any failed check advises an update (pagefeather#4537)', ST, [[SF4, "r.level === 'FAIL' && r.text.startsWith('static GET ')", "r.level === 'FAIL'"]]);
+mutant('resume does not read the Worker again after the bundle load (pagefeather#4537)', ST, [[SF4, "  await requireAttempt();\n  if ((await activeWorkerVersion", "  if ((await activeWorkerVersion"]]);
+mutant('resume does not compare the active version again after the bundle load (pagefeather#4537)', ST, [[SF4, "'worker resume')).id !== active.id) {", "'worker resume')).id !== active.id && false) {"]]);
+mutant('a local bundle is called the release of this CLI (pagefeather#4537)', RS, [[SF4, ": 'your local bundle' };", ": 'your local bundle, the release of this CLI' };"]]);
+mutant('the report of a resumed add does not say not checked (pagefeather#4537)', RS, [[SF4, "...(unchecked ? { staticFiles: 'not checked' } : {}),", '']]);
+
 const F = '#4350 ';
 killMutant('a record is written at its final name (pagefeather#4350)', F + 'killed at the partial step of retry.json:', "  let whole = true;\n", "  writeNewFile(path, text); return;\n  let whole = true;\n");
 killMutant('a link writes over a name that is there (pagefeather#4350)', F + 'a link does not write over', 'try { linkSync(temp, path); }', 'try { unlinkRetryFile(path); linkSync(temp, path); }');

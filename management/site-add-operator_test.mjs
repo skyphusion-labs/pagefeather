@@ -582,8 +582,10 @@ const PRINTED = [
   'the version of the Worker changed during the run.',
   'the reservation of the Worker name was not verified as of this add.',
   'the record of the reserved Worker is missing.',
+  'the site was added, and it failed the check against the static files of the release of the installed pagefeather.',
   'the site was added, and the check after the install failed.',
   'the site was added, and the check after the install could not reach it.',
+  'the site was added, and its static files were not checked.',
   'the retry file is locked by another run.',
 ];
 
@@ -620,6 +622,31 @@ Deno.test('#4503 the next step of a reservation with no deployment follows the s
     assert.equal(why(closed).length, 1);
     assert.deepEqual(next(closed), []);
   }));
+
+// The CLI prints the static file sentence and the FAILED sentence in one reply. The first match wins.
+const STATIC_FAULT = 'site add blog: a resumed run compared the site with the static files of v0.8.0, the release of this CLI. To repair, run it.\nsite add blog: ADDED, but the post-install check FAILED (read it above).';
+const UNCHECKED = 'site add blog: ADDED, but the static files were NOT checked, because the release bundle holds none.';
+const settle = '"add settle --state completed --evidence site_answers"';
+const update = 'Next: run "pagefeather site update <name>" with the installed pagefeather and the account token (for MySQL add --placement as in the add, none included). It updates the site to that release. Then ';
+for (const [name, message, open, closed] of [
+  ['#4537 a failed static file check names the update', STATIC_FAULT, update + 'run "add finish --yes".',
+    update + 'open the site, see that it shows with its styles, and run ' + settle + '.'],
+  ['#4537 unchecked static files are said', UNCHECKED, 'Next: run "add finish --yes" again. Or open the site, see that it shows with its styles, and run ' + settle + '.',
+    'Next: open the site, see that it shows with its styles, and run ' + settle + '.'],
+]) {
+  Deno.test(name, () =>
+    setup(async f => {
+      await ready(f);
+      const reply = failed({ kind: 'refused', message });
+      const said = await ends(f, reply);
+      assert.deepEqual(next(said.text), [open]);
+      assert.deepEqual(next((await f.add('inspect')).text), [open]);
+      // An add that "finish" does not take any more.
+      assert.equal((await f.add('settle', ['--state', 'failed', '--evidence', 'left_as_named'])).code, 0);
+      await f.put(f.paths.envelope, reply);
+      assert.deepEqual(next((await f.add('inspect')).text), [closed]);
+    }));
+}
 
 Deno.test('#4503 a running add gets no next step', () =>
   setup(async f => {
