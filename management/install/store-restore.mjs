@@ -120,13 +120,22 @@ export function parentsFirst(objects) {
 const LAST = ['schema_version', 'writer_authority'];
 
 // First of all: without the version marker and the writer row the service refuses the store. With a known
-// head, a write that came after the count stops the restore.
-async function closeStore(driver, head) {
+// head, a write that came after the count stops the restore. A request can also land after the restore ended.
+// With a known head it then changes nothing, because the head is another one. generation: without a known
+// head it changes nothing in a store that has the generation of this restore or a later one. A version 1 store
+// has no generation to compare, but a request that names writer_authority fails there.
+async function closeStore(driver, head, generation) {
   // first: no later step ran, so a store that still has its writer row is not changed.
   try {
-    const { rows } = await driver.read(statement(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('${LAST.join("', '")}')`));
-    const list = [...head ? [headGuard(head)] : [], ...rows.map(({ name }) => statement(`DELETE FROM ${id(name)}`))];
-    if (list.length) await driver.atomic(list);
+    const { rows } = await driver.read(statement(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('${[...LAST, 'write_guard'].join("', '")}')`));
+    const names = rows.map(({ name }) => name), last = LAST.filter(name => names.includes(name));
+    let left = 0;
+    for (const name of last) left += (await driver.read(statement(`SELECT count(*) AS n FROM ${id(name)}`))).rows[0].n;
+    // A closed store gets no request that can land later.
+    if (left === 0) return;
+    const late = generation && names.length === LAST.length + 1
+      ? [statement('INSERT INTO write_guard (ok) SELECT 0 WHERE EXISTS (SELECT 1 FROM writer_authority WHERE generation >= ?)', [generation])] : [];
+    await driver.atomic([...head ? [headGuard(head)] : late, ...last.map(name => statement(`DELETE FROM ${id(name)}`))]);
   }
   catch (error) { throw Object.assign(new Error('the store was not closed', { cause: error }), { first: true, kind: error.kind }); }
 }
@@ -135,13 +144,13 @@ async function closeStore(driver, head) {
 async function loadRows(driver, copy, generation) {
   const live = await storeObjects(driver), objects = await storeObjects(copy);
   // A request of an earlier run can land after the restore ended. The store then has its last rows, and a second
-  // row with the same key cancels the batch.
-  const once = live.filter(({ name, type }) => type === 'table' && LAST.includes(name)).map(({ name }) => statement(`INSERT INTO ${id(name)} SELECT * FROM ${id(name)}`));
-  await driver.atomic([...once, ...named(live, 'view').map(({ name }) => statement(`DROP VIEW ${id(name)}`)),
+  // row with the same key cancels the batch. The rows of a table with no key would come back without this.
+  const once = list => named(list, 'table').filter(({ name }) => LAST.includes(name)).map(({ name }) => statement(`INSERT INTO ${id(name)} SELECT * FROM ${id(name)}`));
+  await driver.atomic([...once(live), ...named(live, 'view').map(({ name }) => statement(`DROP VIEW ${id(name)}`)),
     ...parentsFirst(live).reverse().map(({ name }) => statement(`DROP TABLE ${id(name)}`)),
     ...parentsFirst(objects).map(({ sql }) => statement(sql))]);
   let batch = [], size = 0;
-  const send = async () => { if (batch.length) await driver.atomic(batch); batch = []; size = 0; };
+  const send = async () => { if (batch.length) await driver.atomic([...once(objects), ...batch]); batch = []; size = 0; };
   const end = [];
   for (const { name } of parentsFirst(objects)) {
     const columns = await columnsOf(copy, name), sql = insertInto(name, columns);
@@ -163,7 +172,7 @@ async function loadRows(driver, copy, generation) {
 }
 
 const nextWriter = (storeId, generation) =>
-  statement('UPDATE writer_authority SET generation = ? WHERE singleton = 1 AND store_id = ?', [generation, storeId]);
+  statement('UPDATE writer_authority SET generation = ? WHERE singleton = 1 AND store_id = ? AND generation < ?', [generation, storeId, generation]);
 
 // Everything but the generation of the writer row must be as in the copy.
 async function sameAsCopy(driver, copy, { from }, generation) {
@@ -178,7 +187,8 @@ async function sameAsCopy(driver, copy, { from }, generation) {
 }
 
 // Where an earlier run of this restore left the store.
-// closed: the marker and the writer row are gone. loaded: the copy is there with the generation of the restore.
+// closed: the marker and the writer row are gone. done: the copy is there with the generation of the restore.
+// loaded: the store has a generation of this restore, and it is not as the copy.
 // landed: a Time Travel call worked and its reply was lost. open: the store is as before the restore. A read
 // that fails gives an error, never a state.
 async function stateOf(live, copy, entry, record) {
@@ -191,11 +201,12 @@ async function stateOf(live, copy, entry, record) {
     for (const { name } of rows) left += (await driver.read(statement(`SELECT count(*) AS n FROM ${id(name)}`))).rows[0].n;
     if (left === 0) return 'closed';
     const version = await storedVersion(driver), travelled = restore.from === 'bookmark' || restore.switched;
-    if (version === 1) return entry.from === 1 && await sameAsCopy(driver, copy.driver, entry, 1) ? travelled ? 'landed' : 'loaded' : 'other';
+    if (version === 1) return entry.from === 1 && await sameAsCopy(driver, copy.driver, entry, 1) ? travelled ? 'landed' : 'done' : 'other';
     const now = await storeHead(driver), writer = writerIn(now);
     if (writer?.storeId !== entry.storeId) return 'other';
     if (version === entry.from) {
-      if (writer.generation === restore.generation) return 'loaded';
+      if (writer.generation === restore.generation && await sameAsCopy(driver, copy.driver, entry, restore.generation)) return 'done';
+      if (writer.generation > record.generation && writer.generation <= restore.generation) return 'loaded';
       const [one, two] = [headParts(now), headParts(entry.head)];
       if (travelled && one.seq === two.seq && one.digest === two.digest) return 'landed';
     }
@@ -210,9 +221,10 @@ const STATE = {
 
 // The part of a hosted database. open(): a driver that can write. travel(bookmark): the Time Travel call of D1.
 export const hostedRestore = ({ open, travel, settled }) => ({
-  async load({ entry, copy, restore, head, landed }) {
-    if (!landed) await closeStore(await open(), head);
-    if (landed || restore.from === 'bookmark') {
+  async load({ entry, copy, restore, head, landed, done }) {
+    if (!landed && !done) await closeStore(await open(), head, restore.generation);
+    if (done) { /* only the wait and the read */ }
+    else if (landed || restore.from === 'bookmark') {
       if (!landed) await travel(entry.bookmark.id);
       const next = await open();
       if (entry.from !== 1) {
@@ -229,39 +241,46 @@ export const hostedRestore = ({ open, travel, settled }) => ({
 const unlinkIfThere = path => { try { unlinkSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; } };
 export const restoreFile = storePath => storePath + '.restore';
 
-// The part of the local target: a new file takes the place of the store file.
-export const localRestore = storePath => ({
-  async load({ entry, copy, restore, head }) {
-    const { DatabaseSync, sqliteDriver } = await sqlite();
-    const bytes = readPrivate(copy.path);
-    if (sha256(bytes) !== entry.sha256) throw new Error('the private file changed');
-    if (existsSync(storePath)) {
-      const db = new DatabaseSync(storePath);
-      try {
-        db.exec('PRAGMA busy_timeout = 0; PRAGMA locking_mode = EXCLUSIVE');
-        await closeStore(sqliteDriver(db), head);
-      } catch (error) {
-        if (head || /database is (locked|busy)/.test(`${error.message} ${error.cause?.message} ${error.cause?.cause?.message}`)) throw error;
-        // A file that is no store. It is replaced.
-      } finally { db.close(); }
-    }
-    const path = restoreFile(storePath);
-    for (const file of [path, ...sideFiles(path)]) unlinkIfThere(file);
-    newPrivate(path, bytes);
-    const db = new DatabaseSync(path);
+// A new file takes the place of the store file. false: the new file is not as the copy.
+async function replaceFile(storePath, { entry, copy, restore, head }) {
+  const { DatabaseSync, sqliteDriver } = await sqlite();
+  const bytes = readPrivate(copy.path);
+  if (sha256(bytes) !== entry.sha256) throw new Error('the private file changed');
+  if (existsSync(storePath)) {
+    const db = new DatabaseSync(storePath);
     try {
-      const driver = sqliteDriver(db);
-      if (entry.from !== 1) await driver.atomic([nextWriter(entry.storeId, restore.generation)]);
-      if (!await sameAsCopy(driver, copy.driver, entry, restore.generation)) return false;
+      db.exec('PRAGMA busy_timeout = 0; PRAGMA locking_mode = EXCLUSIVE');
+      await closeStore(sqliteDriver(db), head);
+    } catch (error) {
+      if (head || /database is (locked|busy)/.test(`${error.message} ${error.cause?.message} ${error.cause?.cause?.message}`)) throw error;
+      // A file that is no store. It is replaced.
     } finally { db.close(); }
-    // SQLite would play an old side file into the new store.
-    for (const file of sideFiles(storePath)) unlinkIfThere(file);
-    for (const file of [path, dirname(path)]) {
-      const fd = openSync(file, constants.O_RDONLY);
-      try { fsyncSync(fd); } finally { closeSync(fd); }
-    }
-    renameSync(path, storePath);
-    const fd = openSync(dirname(path), constants.O_RDONLY);
+  }
+  const path = restoreFile(storePath);
+  for (const file of [path, ...sideFiles(path)]) unlinkIfThere(file);
+  newPrivate(path, bytes);
+  const db = new DatabaseSync(path);
+  try {
+    const driver = sqliteDriver(db);
+    if (entry.from !== 1) await driver.atomic([nextWriter(entry.storeId, restore.generation)]);
+    if (!await sameAsCopy(driver, copy.driver, entry, restore.generation)) return false;
+  } finally { db.close(); }
+  // SQLite would play an old side file into the new store.
+  for (const file of sideFiles(storePath)) unlinkIfThere(file);
+  for (const file of [path, dirname(path)]) {
+    const fd = openSync(file, constants.O_RDONLY);
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+  }
+  renameSync(path, storePath);
+  return true;
+}
+
+// The part of the local target.
+export const localRestore = storePath => ({
+  async load({ entry, copy, restore, head, done }) {
+    const { DatabaseSync, sqliteDriver } = await sqlite();
+    if (!done && !await replaceFile(storePath, { entry, copy, restore, head })) return false;
+    const fd = openSync(dirname(storePath), constants.O_RDONLY);
     try { fsyncSync(fd); } finally { closeSync(fd); }
     const store = new DatabaseSync(storePath);
     try { return await sameAsCopy(sqliteDriver(store), copy.driver, entry, restore.generation); } finally { store.close(); }
@@ -311,7 +330,7 @@ export async function restoreStore({ record, path, save, options, out, host }) {
     const landed = state === 'landed' && from === 'file';
     let restore = open, head = null;
     // An open restore that did not close the store: the store can have more writes since the count.
-    const counts = !['closed', 'loaded', 'landed'].includes(state);
+    const counts = !['closed', 'loaded', 'landed', 'done'].includes(state);
     if (counts) {
       const lost = await lostWrites(host.live, copy.driver, entry, record), known = Boolean(lost?.known);
       const made = entry.head ? writerIn(entry.head).generation : 1;
@@ -341,8 +360,14 @@ export async function restoreStore({ record, path, save, options, out, host }) {
       Object.assign(restore, { from: 'file', switched: true });
       save();
     }
+    const done = state === 'done';
+    if (done) out('The store is as the copy already. Nothing is loaded.');
+    // The store has a generation of this restore, but not the rows of the copy. The next load has a later one,
+    // so that no request of the earlier load can count as one of it.
+    const now = head || done ? null : await headNow(host.live), writer = now && writerIn(now);
+    if (writer?.generation >= restore.generation) { restore.generation = writer.generation + 1; save(); }
     let good;
-    try { good = await host.load({ entry, copy, restore, head, landed }); }
+    try { good = await host.load({ entry, copy, restore, head, landed, done }); }
     catch (error) {
       // A first batch that was refused changed nothing, and then the store still has its writer row.
       const now = error.first && head && await headNow(host.live);
@@ -363,10 +388,16 @@ export async function restoreStore({ record, path, save, options, out, host }) {
       const opened = await host.live();
       try { await settleRights(record, opened.driver, { generation: restore.generation, version: entry.from }); } finally { opened.close?.(); }
     } catch { if (record.openRights) out(NOT_READ); }
+    record.writes = false;
     out(`restored: store version ${entry.from}, writer generation ${restore.generation}, write switch: off`);
     sayWork(restore, { record, path, from: entry.from, out });
     record.generation = restore.generation;
     record.restored = { ...restore, at: new Date().toISOString(), phase: 'done' };
+    // The mark of a move that did not end: the store is as before that move, with its grants.
+    for (const item of record.droppedGrants ?? []) {
+      if (item.state === 'sent') item.state = item.copy === record.schemaMove?.copy ? 'restored' : 'not done';
+    }
+    delete record.schemaMove;
     delete record.restore;
     save();
   } finally { copy.close(); }
