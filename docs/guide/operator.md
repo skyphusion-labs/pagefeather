@@ -227,7 +227,7 @@ also removes the database with the Worker.
 npx pagefeather@0.8.0 site remove my-blog --delete-data --confirm my-blog --report my-blog.remove.json
 ```
 
-In a release after 0.7.2 with the fix for #4602, the command ends with exit
+From 0.8.0, the command ends with exit
 status 2 before the first delete when a failed read is the one thing that stops
 the proof for a resource. There is then no report file. Correct the cause and
 run the same command again. When another reason already keeps every resource,
