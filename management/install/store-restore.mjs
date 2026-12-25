@@ -7,7 +7,7 @@ import { actions } from '../actions.mjs';
 import { SCHEMA_VERSION, headGuard, schemaDigest, storeHead, storeObjects, storedVersion } from '../schema.mjs';
 import { checks, nextLink } from '../store.mjs';
 import { refuse, restoreLine } from './record.mjs';
-import { columnsOf, copyName, headParts, insertInto, newPrivate, openCopy, pages, readPrivate, sameHead, sha256, tableDigests, writerIn } from './store-copy.mjs';
+import { columnsOf, copyName, headParts, insertInto, newPrivate, openCopy, pages, readPrivate, sameHead, sha256, sideFiles, sqlite, tableDigests, writerIn } from './store-copy.mjs';
 import { lostRights, mergeRights, rightsOf, sayOpenRights, sayRights, settleRights, shown } from './store-rights.mjs';
 import { BOOKMARK_DAYS } from './store-upgrade.mjs';
 
@@ -115,17 +115,22 @@ const LAST = ['schema_version', 'writer_authority'];
 // First of all: without the version marker and the writer row the service refuses the store. With a known
 // head, a write that came after the count stops the restore.
 async function closeStore(driver, head) {
-  const { rows } = await driver.read(statement(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('${LAST.join("', '")}')`));
-  const list = [...head ? [headGuard(head)] : [], ...rows.map(({ name }) => statement(`DELETE FROM ${id(name)}`))];
   // first: no later step ran, so a store that still has its writer row is not changed.
-  try { if (list.length) await driver.atomic(list); }
+  try {
+    const { rows } = await driver.read(statement(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('${LAST.join("', '")}')`));
+    const list = [...head ? [headGuard(head)] : [], ...rows.map(({ name }) => statement(`DELETE FROM ${id(name)}`))];
+    if (list.length) await driver.atomic(list);
+  }
   catch (error) { throw Object.assign(new Error('the store was not closed', { cause: error }), { first: true, kind: error.kind }); }
 }
 
 // Load the copy into a database of a provider, in batches. The marker and the writer row go last, in one batch.
 async function loadRows(driver, copy, generation) {
   const live = await storeObjects(driver), objects = await storeObjects(copy);
-  await driver.atomic([...named(live, 'view').map(({ name }) => statement(`DROP VIEW ${id(name)}`)),
+  // A request of an earlier run can land after the restore ended. The store then has its last rows, and a second
+  // row with the same key cancels the batch.
+  const once = live.filter(({ name, type }) => type === 'table' && LAST.includes(name)).map(({ name }) => statement(`INSERT INTO ${id(name)} SELECT * FROM ${id(name)}`));
+  await driver.atomic([...once, ...named(live, 'view').map(({ name }) => statement(`DROP VIEW ${id(name)}`)),
     ...parentsFirst(live).reverse().map(({ name }) => statement(`DROP TABLE ${id(name)}`)),
     ...parentsFirst(objects).map(({ sql }) => statement(sql))]);
   let batch = [], size = 0;
@@ -220,7 +225,9 @@ export const restoreFile = storePath => storePath + '.restore';
 // The part of the local target: a new file takes the place of the store file.
 export const localRestore = storePath => ({
   async load({ entry, copy, restore, head }) {
-    const { DatabaseSync } = await import('node:sqlite'), { sqliteDriver } = await import('../sqlite.mjs');
+    const { DatabaseSync, sqliteDriver } = await sqlite();
+    const bytes = readPrivate(copy.path);
+    if (sha256(bytes) !== entry.sha256) throw new Error('the private file changed');
     if (existsSync(storePath)) {
       const db = new DatabaseSync(storePath);
       try {
@@ -232,9 +239,7 @@ export const localRestore = storePath => ({
       } finally { db.close(); }
     }
     const path = restoreFile(storePath);
-    unlinkIfThere(path);
-    const bytes = readPrivate(copy.path);
-    if (sha256(bytes) !== entry.sha256) throw new Error('the private file changed');
+    for (const file of [path, ...sideFiles(path)]) unlinkIfThere(file);
     newPrivate(path, bytes);
     const db = new DatabaseSync(path);
     try {
@@ -242,7 +247,8 @@ export const localRestore = storePath => ({
       if (entry.from !== 1) await driver.atomic([nextWriter(entry.storeId, restore.generation)]);
       if (!await sameAsCopy(driver, copy.driver, entry, restore.generation)) return false;
     } finally { db.close(); }
-    for (const side of ['-wal', '-shm']) unlinkIfThere(storePath + side);
+    // SQLite would play an old side file into the new store.
+    for (const file of sideFiles(storePath)) unlinkIfThere(file);
     for (const file of [path, dirname(path)]) {
       const fd = openSync(file, constants.O_RDONLY);
       try { fsyncSync(fd); } finally { closeSync(fd); }
@@ -250,7 +256,8 @@ export const localRestore = storePath => ({
     renameSync(path, storePath);
     const fd = openSync(dirname(path), constants.O_RDONLY);
     try { fsyncSync(fd); } finally { closeSync(fd); }
-    return true;
+    const store = new DatabaseSync(storePath);
+    try { return await sameAsCopy(sqliteDriver(store), copy.driver, entry, restore.generation); } finally { store.close(); }
   },
 });
 

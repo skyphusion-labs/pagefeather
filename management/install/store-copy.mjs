@@ -15,10 +15,17 @@ const READS = 3;
 const id = name => '"' + name.replaceAll('"', '""') + '"';
 const mine = stat => typeof process.getuid !== 'function' || stat.uid === process.getuid();
 
-async function sqlite() {
-  try { return { ...await import('node:sqlite'), ...await import('../sqlite.mjs') }; }
-  catch { refuse('This command needs node:sqlite: use Node 22.13 or later. Nothing was changed.'); }
+// sqlite.mjs calls columns(), and Node 22.13 to 22.15 have node:sqlite without it.
+export async function sqlite() {
+  try {
+    const node = await import('node:sqlite');
+    if (typeof node.StatementSync.prototype.columns === 'function') return { ...node, ...await import('../sqlite.mjs') };
+  } catch { /* refused below */ }
+  return refuse('This command needs Node 22.16 or later. Nothing was changed.');
 }
+
+// The files that SQLite can keep beside a database file.
+export const sideFiles = path => ['-wal', '-shm', '-journal'].map(end => path + end);
 
 export const copiesFolder = recordPath => join(dirname(resolve(recordPath)), 'copies');
 
@@ -161,6 +168,7 @@ export async function makeCopy(driver, { folder, storeId, from, now = Date.now()
     if (await schemaDigest(copy) !== await schemaDigest(driver)) damaged('schema');
     digests = await tableDigests(copy);
     if (!same(digests, await tableDigests(driver))) damaged('rows');
+    // No test reaches this one: only a fault of the disk or of SQLite makes a file with these rows and a bad page.
     if (db.prepare('PRAGMA integrity_check').all().map(row => row.integrity_check).join() !== 'ok') damaged('integrity');
     if (db.prepare('PRAGMA foreign_key_check').all().length) damaged('foreign keys');
     if (from !== 1) {

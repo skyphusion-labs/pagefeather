@@ -283,9 +283,11 @@ To move a store of an older version:
      reserved words.
   4. Start the service.
 
-`migrate.mjs` makes a private copy in the folder `copies` beside the store and prints its path and
+`migrate.mjs` needs Node 22.16 or later. It refuses a store that is part of a store move that is not
+finished. It makes a private copy in the folder `copies` beside the store and prints its path and
 SHA-256. No record names this copy, so `restore` does not take it. To go back, stop the service,
-put the file in the place of the store by hand, and delete the `-wal` and `-shm` files.
+delete the store and its `-wal`, `-shm` and `-journal` files, and put the copy in the place of the store
+by hand.
 
 `migrateStore` takes no store above version 0 without a checked copy. The batch of the move first
 compares the head of the audit trail and the writer row with those of the copy, so a write after the

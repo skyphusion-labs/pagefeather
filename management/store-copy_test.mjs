@@ -93,6 +93,17 @@ test('copy: a file that is not equal to the store is not used', () => older(3, a
   assert.equal(db.prepare('SELECT version FROM schema_version').get().version, 3);
 }));
 
+test('copy: a schema that changes after the read, and a row without its parent, are not used', () => older(3, async ({ db, driver, record, copy }) => {
+  const late = { ...driver, read: async statement => {
+    if (record.copies?.length === 1 && !db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'late'").get()) db.exec('CREATE INDEX late ON tenants (id)');
+    return driver.read(statement);
+  } };
+  await assert.rejects(copy({ driver: late }), refused(/not equal to the store \(schema\)/));
+  db.exec("DROP INDEX late; PRAGMA foreign_keys = OFF; INSERT INTO principals VALUES ('none', 'p')");
+  await assert.rejects(copy({ now: NOW + 1000 }), refused(/not equal to the store \(foreign keys\)/));
+  assert.deepEqual(record.copies.map(entry => entry.sha256), [undefined, undefined]);
+}));
+
 test('copy: a head in the form of D1 is equal to that of the file, and another head is refused', () => older(3, async ({ driver, copy }) => {
   const heads = change => ({ ...driver, read: async statement => {
     const result = await driver.read(statement);
@@ -208,6 +219,13 @@ test('copy: a copy is deleted by the path of the record and read back gone', () 
     assert.equal(existsSync(one.path), false);
   }
   assert.deepEqual(loadRecord(recordPath).copies, [outside]);
+  chmodSync(dirname(half.path), 0o755);
+  record.copies = [half];
+  writeFileSync(half.path, 'half', { mode: 0o600 });
+  await assert.rejects(deleteCopy(record, recordPath, half, out), refused(/not a private folder of this user/));
+  assert.ok(existsSync(half.path));
+  chmodSync(dirname(half.path), 0o700);
+  rmSync(half.path);
   // A copy that is gone already is no error. A folder or a link in its place is not deleted.
   record.copies = [half];
   await deleteCopy(record, recordPath, half, out);

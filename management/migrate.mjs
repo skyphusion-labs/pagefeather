@@ -5,7 +5,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { stoppedAt } from './install/local-port.mjs';
-import { makeCopy, sayCopy, writerIn } from './install/store-copy.mjs';
+import { makeCopy, sayCopy, sqlite, writerIn } from './install/store-copy.mjs';
 import { upgradeStore } from './install/store-upgrade.mjs';
 import { storeHead } from './schema.mjs';
 import { sqliteDriver, sqliteStore } from './sqlite.mjs';
@@ -22,6 +22,7 @@ async function main([path, ...rest]) {
     else if (flag === '--port' && rest.length) options.port = rest.shift();
     else refuse('An argument is not known, or a flag has no value. Nothing was changed.');
   }
+  await sqlite();
   const file = realpathSync(path), folder = join(dirname(file), 'copies');
   const store = sqliteStore(file);
   try {

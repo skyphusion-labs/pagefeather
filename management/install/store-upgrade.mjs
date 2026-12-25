@@ -5,11 +5,12 @@ import { actions, reservedActions } from '../actions.mjs';
 import { SCHEMA_DIGEST, SCHEMA_VERSION, migrateStore, reservedGrants, schemaDigest, storeHead, storedVersion } from '../schema.mjs';
 import { checks, firstWriter, newClaimId } from '../store.mjs';
 import { HIDDEN, quoted } from './audit-lines.mjs';
-import { refuse } from './record.mjs';
+import { commandLine, refuse } from './record.mjs';
 import { copyName, writerIn } from './store-copy.mjs';
 
 const schemaText = () => readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
 const NOTHING = 'Nothing was changed.';
+const MOVING = `This store is part of a store move that is not finished. Finish or cancel the move with the package that started it. ${NOTHING}`;
 // schemaDigest of each older version that has a writer. A test compares them with the old schema files.
 export const OLD_DIGESTS = Object.freeze({
   2: '9561d26f68085c7d195f18af006b63f17b17d8d5cf204f851d461bd675e18e10',
@@ -54,8 +55,8 @@ export const BOOKMARK_LIFE = 'a limited time (its documents say 30 days on Worke
 // The plan of the account is not known here, so "restore" uses the shorter time.
 export const BOOKMARK_DAYS = 7;
 
-// byHand: migrate.mjs, which has no record.
-function notice({ from, folder, lists, provider, byHand }) {
+// owner: null for migrate.mjs, which has no record.
+function notice({ from, folder, lists, owner, byHand }) {
   const { reserved, more, unknown } = lists;
   const lines = [
     `The store will move from version ${from} to version ${SCHEMA_VERSION}. This cannot be undone by an older package, and an older package cannot use the store after it.`,
@@ -64,6 +65,7 @@ function notice({ from, folder, lists, provider, byHand }) {
     'A way back also brings back tokens and grants that you removed after the copy, and the policies, approvals and queued work of that time. ' +
       'A token that comes back can read at once, also with writes off. A site that was added after the copy stays in Cloudflare with no row in the store.',
     `D1 only: Cloudflare keeps the bookmark of this moment for ${BOOKMARK_LIFE}. "restore" takes a bookmark for ${BOOKMARK_DAYS} days, and the copy file at any time.`,
+    'A table that you added yourself with a name that starts with "_" is not in the copy, and a restore of a local store does not keep it.',
     'A hosted service answers 503 until the new code runs. A local service must be stopped first.',
     `If this command stops, run ${byHand ? 'it' : '"upgrade"'} again. Do not install the older package.`,
     'Finish or cancel a store move with the older package first.',
@@ -76,8 +78,8 @@ function notice({ from, folder, lists, provider, byHand }) {
   if (unknown.length) {
     lines.push('These grants have a word that no package knows. They do not stop this move, but a store move refuses them. After the upgrade, remove each one:');
     for (const row of unknown) {
-      const flags = provider && grantFlags(row);
-      lines.push(grantLine(row), ...flags ? [`    pagefeather manage grant remove --provider ${provider} ${flags}`] : []);
+      const flags = owner && grantFlags(row);
+      lines.push(grantLine(row), ...flags ? [`    ${commandLine(owner.record, owner.path, `grant remove ${flags}`)}`] : []);
     }
   }
   return lines;
@@ -132,10 +134,10 @@ function sayDeleted({ grants, other }, out) {
   if (other) out(`deleted grants with a word of another form: ${other}`);
 }
 
-// owner: { record, save } of an install, or null for migrate.mjs.
+// owner: { record, path, save } of an install, or null for migrate.mjs.
 // stopped(from): refuses if the service can still write. copy(from): makes the checked copy.
 // beforeMove(entry): the last step before the move. settled(): waits until a lost write can be seen.
-export async function upgradeStore(driver, { owner = null, provider, options, folder, stopped, copy,
+export async function upgradeStore(driver, { owner = null, options, folder, stopped, copy,
   beforeMove = () => {}, settled = () => {}, out }) {
   const from = await versionOf(driver), byHand = !owner;
   const notSeen = () => Object.assign(new Error(`The move was sent, and a new read of the store does not show it. Run ${byHand ? 'the command' : '"upgrade"'} again.`), { exitCode: 3 });
@@ -157,8 +159,9 @@ export async function upgradeStore(driver, { owner = null, provider, options, fo
   if (owner && !isWriter(writer, owner.record)) {
     refuse(`The store belongs to another install, or it has another generation than the record. ${NOTHING}`);
   }
+  if (writer && writer.phase !== 'active') refuse(MOVING);
   const lists = await grantLists(driver);
-  for (const line of notice({ from, folder, lists, provider, byHand })) out(line);
+  for (const line of notice({ from, folder, lists, owner, byHand })) out(line);
   if (options.confirmStoreVersion === undefined) {
     refuse(`${NOTHING} To move the store, run the command again with --confirm-store-version ${SCHEMA_VERSION}.`);
   }
@@ -171,7 +174,12 @@ export async function upgradeStore(driver, { owner = null, provider, options, fo
   }
   await stopped(from);
   const rules = await schemaDigest(driver);
-  const { entry, unchanged } = await copy(from);
+  const { entry, unchanged } = await copy(from).catch(async error => {
+    if (await versionOf(driver).catch(() => from) !== from) refuse('Another command changed the store during the copy. Run the command again.');
+    throw error;
+  });
+  // The move takes only a store with the head of the copy, so a pause after this read stops it.
+  if (from !== 1 && writerIn(entry.head) && writerIn(entry.head).phase !== 'active') refuse(MOVING);
   await beforeMove(entry);
   const first = owner && from === 1 ? { writer: await firstWriter({ ...owner.record, claimId: newClaimId(), actor: 'upgrade' }) } : {};
   const undo = owner ? markMove(owner, from, entry, dropping, lists.reserved) : () => {};

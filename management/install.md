@@ -210,9 +210,9 @@ and it is refused. To move a store to a new schema, stop the service and run
 `upgrade --provider local`. See [the next part](#move-to-a-new-store-version).
 
 `remove --provider local` keeps the store file and the record, and prints the path of the store.
-With `--delete-store` it deletes the store file, then its `-wal` and `-shm` files and then the
-record. It deletes only a regular file that the record names and that holds the store id of the
-record. It deletes nothing for a link, a directory, another store or a missing store. If a delete
+With `--delete-store` it checks the store file first. It then deletes the private copies, the store
+file, its `-wal`, `-shm` and `-journal` files, and last the record. It deletes only a regular file
+that the record names and that holds the store id of the record. It deletes nothing for a link, a directory, another store or a missing store. If a delete
 fails, it says which files it deleted and keeps the record. Run it again to finish. A run that
 finishes a delete removes only the side files that were there at the store id check.
 
@@ -232,12 +232,21 @@ with that package. Nothing was changed." On local, stop the service. A version 1
 Cloudflare or Bunny also needs `install --writes off` first, because it has no audit trail that
 shows a late write.
 
+`upgrade`, `restore` and each local command need Node 22.16 or later. An earlier version is refused
+before anything is made.
+
+A store that is paused, because a store move is not finished, is refused too. If an older package
+stopped in the middle of its first `install`, finish that install with the same package.
+
 1. Run `upgrade`. It prints what will change and the grants to check, and it changes nothing.
 2. Run `upgrade --confirm-store-version 4`. The command makes a private copy, compares it with the
    store, and moves the store in one batch. On Cloudflare it also saves a D1 bookmark. If a write
    came after the copy, the move is refused and nothing is changed. Run it again.
 3. The command reads the store again and then deploys. A hosted service answers 503 until the new
    code runs. On local, start the service again.
+
+If a reply is lost, run `upgrade` again. The record has a mark of the move. The next run reads the
+store, says if the move was done, and removes the mark. `install` is refused until then.
 
 If the store has grants of [reserved words](../docs/engineering/management-authorization.md#grants),
 the move stops and prints them. `--drop-reserved-grants` deletes all of them in the move. The
@@ -250,6 +259,9 @@ holds token digests, grants, passkeys and the audit trail, so keep it as private
 The record holds its path and SHA-256. `copies` lists the copies, and `copies --delete NAME`
 deletes one. Delete it when the new version works. `remove` names each copy that it keeps, and
 `remove --delete-store` deletes them.
+
+A table that you added yourself with a name that starts with `_` is not in the copy. A restore of a
+local store replaces the whole file, so it does not keep such a table.
 
 ### Go back to a copy
 
@@ -268,7 +280,7 @@ back.
    was revoked after the copy can read from the moment that the service answers, also with writes
    off.**
 5. Cloudflare and Bunny: run `upgrade` with the older package, and later `install --writes on`.
-   Local: use the printed start command, with the path of the older package. The old start command
+   Local: use the printed start command, and put the path of the older package in it. The old start command
    is refused, because the writer generation is a new one.
 
 **The rights that come back.** `restore` compares the rows of the copy with the rows of the store. It

@@ -102,7 +102,11 @@ export const restoreLine = (record, path) => `A restore is not finished. Run thi
 export function noOpenRestore(record, path) {
   if (record?.restore) refuse(`Nothing was changed. ${restoreLine(record, path)}`);
 }
-export const OLD_STORE = 'The store has an older schema. Run "upgrade". Nothing was changed.';
+export const OLD_SCHEMA = 'The store has an older schema. Run "upgrade".';
+export const OLD_STORE = `${OLD_SCHEMA} Nothing was changed.`;
+// The schema of an older package, and no writer row: "upgrade" and "install" of this package cannot end it.
+export const HALF_STORE = 'An older package did not finish this install. Finish "install" with that package, ' +
+  'or run "remove --delete-store" and then "install". Nothing was changed.';
 
 // A command that was ended at once leaves its lock. Remove it only when its process is gone: a lock of a live
 // process, and a lock that names no process, stay. Another run can do the same at the same time, so the lock

@@ -9,7 +9,7 @@ import { fromService } from './api.mjs';
 import { quiet, readerFor } from './quiet.mjs';
 import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
 import { dropSnapshot, moveStore, OLD_MOVE, snapshotLeft, snapshotLine } from './move-store.mjs';
-import { isMovedName, kindOf, loadRecord, locked, movedName, newRecord, noOpenRestore, OLD_STORE, refuse, reopen, restoreLine,
+import { HALF_STORE, isMovedName, kindOf, loadRecord, locked, movedName, newRecord, noOpenRestore, OLD_STORE, refuse, reopen, restoreLine,
   saveRecord, switchDiffers, switchText, unknownSteps } from './record.mjs';
 import { LOSS_WINDOW_MS } from './operator.mjs';
 import { copiesFolder, deleteCopy, recordedCopy } from './store-copy.mjs';
@@ -288,7 +288,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   // Move the store to the schema of this package. The deploy comes after it.
   async function moveSchema(record, options) {
     const { driver } = await store.open(accessTo(record));
-    return upgradeStore(driver, { owner: { record, save: () => save(record) }, provider: provider.name, options, out,
+    return upgradeStore(driver, { owner: { record, path: recordPath, save: () => save(record) }, options, out,
       folder: copiesFolder(recordPath),
       // Version 1 has no audit trail, so a write after the copy is seen only if none is possible.
       async stopped(version) {
@@ -384,7 +384,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
       const access = accessTo(record);
       let state = await storeState(record);
-      if (state.version && state.version < store.version) refuse(OLD_STORE);
+      if (state.version && state.version < store.version) refuse(record.store.setUp || state.writer ? OLD_STORE : HALF_STORE);
       // A set-up that stopped after the schema left no writer. It is finished here.
       if (!state.writer && !record.store.setUp) {
         state = await store.setup(access, { storeId: record.storeId, generation: record.generation });

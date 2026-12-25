@@ -94,7 +94,8 @@ upgrade:
   --rotate-store-credential       Bunny: end every service store token and make a new one. The
                                   service is down until the new code is published
 remove:
-  --delete-store                  delete the database too (default: keep it)
+  --delete-store                  delete the database and its private copies too. This cannot be undone
+                                  (default: keep them)
   --accept-unproven-delete KIND   KIND is not there and its delete cannot be proven (another key
                                   sent it, or you deleted it): record it as removed. Exits 3
 

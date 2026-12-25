@@ -72,7 +72,7 @@ export function checkArguments(command, options, { record, terminal = false }) {
     // The store can hold an old word that is not an action any more. It can only be removed.
     if (!checks[old && name === 'action' ? 'word' : kind](options[name])) refuse(`A value is not valid: ${field}.`);
   }
-  if (options.tenantOnly && !tenantGrants.includes(options.action) && !(old && !checks.action(options.action))) {
+  if (options.tenantOnly && !old && !tenantGrants.includes(options.action)) {
     refuse(`--tenant-only takes only these actions: ${tenantGrants.join(', ')}.`);
   }
   // The store adds no grant for a site with one of these, and its refusal does not say why

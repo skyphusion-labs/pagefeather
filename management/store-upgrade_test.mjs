@@ -1,19 +1,22 @@
 // "manage upgrade" of an older store, "manage restore" and "manage copies" (#4692), and an open move of an older
 // package (#4696), on each host. The providers are simulated. Plain node:test, so the mutation runner can run it.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, StatementSync } from 'node:sqlite';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { fakeCloud, freshOf } from './fixtures/fake-providers.mjs';
 import { serviceStore } from './hosts/store.mjs';
 import { runManage } from './install/command.mjs';
-import { startCommand } from './install/local.mjs';
-import { makeCopy, tableDigests } from './install/store-copy.mjs';
-import { parentsFirst } from './install/store-restore.mjs';
+import { localTarget, startCommand } from './install/local.mjs';
+import { moveStore } from './install/move-store.mjs';
+import { makeCopy, openCopy, tableDigests } from './install/store-copy.mjs';
+import { localRestore, parentsFirst } from './install/store-restore.mjs';
 import { mergeRights, rightCommand, rightsOf } from './install/store-rights.mjs';
 import { OLD_DIGESTS, upgradeStore } from './install/store-upgrade.mjs';
 import { siteAddRequest } from './actions.mjs';
@@ -68,7 +71,7 @@ async function fixture(host, version, body, { seed = '', writer } = {}) {
       const code = await runManage([...verb.split(' '), '--provider', host, '--record', path, ...args], hooks.env ?? environments[host],
         { out: line => { text += line + '\n'; hooks.line?.(line); } },
         { store: cloud.storeWith({ cloudflare: true, bunny: true }, fetchImpl), fetchImpl, freshImpl: freshOf(fetchImpl),
-          sleep: async ms => { await hooks.sleep?.(ms); } });
+          sleep: async ms => { await hooks.sleep?.(ms); }, ...hooks.options });
       return { code, text };
     } catch (error) { return { code: error.exitCode ?? 1, text: text + error.message }; }
   };
@@ -102,7 +105,8 @@ async function fixture(host, version, body, { seed = '', writer } = {}) {
     assert.equal((await run('install', ...host === 'local' ? ['--port', String(port), '--store', join(directory, 'm.db')] : [])).code, 0);
     if (version) await put(version, seed, writer ?? read());
     cloud.state.calls.length = 0;
-    await body({ state: cloud.state, run, read, edit, live, put, store, bytes, copies, hooks, directory, path, port, versionNow });
+    await body({ state: cloud.state, run, read, edit, live, put, store, bytes, copies, hooks, directory, path, port, versionNow,
+      send: cloud.fetchImpl });
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
 const sent = state => state.calls.filter(call => !/^(GET|service) |\/query$|\/v2\/pipeline$|\/auth\/generate$/.test(call));
@@ -395,7 +399,7 @@ test('local: a version 1 store moves in one batch with its writer row', () => fi
 }));
 
 // The four causes of a refused move, from a new read of the store.
-const base = { provider: 'local', options: { confirmStoreVersion: '4' }, folder: '/copies', stopped() {}, out() {} };
+const base = { options: { confirmStoreVersion: '4' }, folder: '/copies', stopped() {}, out() {} };
 async function refusedMove(change, { after, fail, inBatch = false } = {}) {
   const db = new DatabaseSync(':memory:'), real = sqliteDriver(db);
   let broken = false;
@@ -477,7 +481,7 @@ for (const [host, from] of ways) {
           { store_id: record.storeId, generation: 2, phase: 'active' });
       });
       if (host === 'local') {
-        assert.match(done.text, /^start: /m);
+        assert.match(done.text, /^start: .* '\/PATH\/OF\/OLDER\/PACKAGE\/management\/serve\.mjs'$/m);
         assert.ok(done.text.includes('PF_MANAGEMENT_GENERATION=2 ') && !done.text.includes('PF_MANAGEMENT_WRITES'));
         assert.notEqual(startCommand({ ...oldRecord, writes: true }), startCommand(record));
         assert.ok(!existsSync(record.storePath + '.restore') && !existsSync(record.storePath + '-wal'));
@@ -952,11 +956,329 @@ for (const host of HOSTED) {
   }));
 }
 
+// The bytes of a journal that SQLite plays back when it opens the store file beside it.
+async function hotJournal(at) {
+  const path = join(at.directory, 'hot'), copy = join(at.directory, 'hot-copy');
+  writeFileSync(path, at.bytes(), { mode: 0o600 });
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("PRAGMA journal_mode = DELETE; PRAGMA cache_size = 1; CREATE TABLE junk (x)");
+    for (let i = 0; i < 200; i++) db.prepare('INSERT INTO junk VALUES (?)').run('x'.repeat(1000));
+    db.exec("BEGIN IMMEDIATE; UPDATE junk SET x = 'y' || x; UPDATE tenants SET id = id");
+    const journal = readFileSync(path + '-journal');
+    writeFileSync(copy, readFileSync(path));
+    writeFileSync(copy + '-journal', journal);
+    const other = new DatabaseSync(copy);
+    try { assert.match(other.prepare('SELECT x FROM junk').get().x, /^x/, 'the journal is played back'); } finally { other.close(); }
+    assert.ok(!existsSync(copy + '-journal'));
+    unlinkSync(copy);
+    db.exec('ROLLBACK');
+    return journal;
+  } finally { db.close(); unlinkSync(path); }
+}
+test('local: a journal that an older store file left is not played into the restored store', () => fixture('local', 3, async at => {
+  const before = await at.live(digestsOf);
+  await upgraded(at);
+  const journal = await hotJournal(at), { storePath } = at.read();
+  unlinkSync(storePath);
+  for (const side of ['-journal', '.restore-journal']) writeFileSync(storePath + side, journal, { mode: 0o600 });
+  writeFileSync(storePath + '-wal', 'old', { mode: 0o600 });
+  const done = await back(at, 'file', 'unknown');
+  assert.equal(done.code, 0, done.text);
+  assert.deepEqual({ ...await at.live(digestsOf), writer_authority: 0 }, { ...before, writer_authority: 0 });
+  assert.deepEqual(readdirSync(at.directory).sort(), ['copies', 'm.db', 'record.json']);
+}));
+
+test('local: the restored store is read again under its own name, and only the checked bytes are loaded', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  const { storePath, copies: [entry] } = at.read(), copy = await openCopy(entry), old = at.bytes();
+  const load = (more = {}) => localRestore(storePath).load({ entry, copy, restore: { generation: 2 }, head: null, ...more });
+  try {
+    await assert.rejects(load({ entry: { ...entry, sha256: '0'.repeat(64) } }), /the private file changed/);
+    assert.deepEqual(at.bytes(), old, 'the store is not closed before the bytes are checked');
+    const driver = { ...copy.driver, read: async one => {
+      const result = await copy.driver.read(one);
+      if (/FROM "tenants"/.test(one.sql) && !existsSync(storePath + '.restore')) result.rows[0].id = 'other';
+      return result;
+    } };
+    assert.equal(await load({ copy: { ...copy, driver } }), false);
+    assert.equal(await load(), true);
+  } finally { copy.close(); }
+}));
+
+test('local: a store that another program has open in WAL mode is not replaced', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  const db = new DatabaseSync(at.read().storePath);
+  try {
+    db.exec('PRAGMA journal_mode = WAL');
+    db.prepare('SELECT count(*) FROM tenants').get();
+    const done = await back(at, 'file', 0);
+    assert.equal(done.code, 2, done.text);
+    assert.match(done.text, /did not take the first change/);
+    assert.equal(db.prepare('SELECT version FROM schema_version').get().version, 4);
+  } finally { db.close(); }
+  assert.equal((await back(at, 'file', 0)).code, 0);
+}));
+
+test('restore: a second restore from the oldest copy has a generation that no earlier service has', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  assert.equal((await back(at, 'file', 0)).code, 0);
+  await nextSecond();
+  await upgraded(at);
+  // The live store has generation 2 now, and the copy has 1.
+  const done = await back(at, 'file', 0);
+  assert.equal(done.code, 0, done.text);
+  assert.equal(at.read().generation, 3);
+}));
+
+for (const host of HOSTED) {
+  test(`${host}: a load that loses one row is not a restore that ended`, () => fixture(host, 3, async at => {
+    await upgraded(at);
+    at.hooks.after = async (url, init) => {
+      const body = String(init?.body);
+      if (!/INSERT INTO ."?"?writer_authority/.test(body) || /DROP TABLE/.test(body)) return;
+      at.hooks.after = null;
+      await at.live(db => assert.equal(db.prepare('DELETE FROM sites').run().changes > 0, true));
+    };
+    const done = await back(at, 'file', 0);
+    assert.equal(at.hooks.after, null, 'the last batch was seen');
+    assert.equal(done.code, 3, done.text);
+    assert.match(done.text, /a new read of the store does not show the copy/);
+    assert.ok(at.read().restore);
+  }));
+
+  test(`${host}: the first load request of an earlier run that lands after the restore ended changes nothing`, () => fixture(host, 3, async at => {
+    await upgraded(at);
+    let late;
+    at.hooks.before = (url, init) => { if (/DROP TABLE/.test(String(init?.body))) late = [url, { ...init }]; };
+    assert.equal((await back(at, 'file', 0)).code, 0);
+    assert.ok(late);
+    const store = at.bytes();
+    const reply = await at.send(...late);
+    assert.deepEqual(at.bytes(), store, await reply.text());
+    // The control: while the store is closed, the same request is taken.
+    await at.live(db => db.exec('DELETE FROM schema_version; DELETE FROM writer_authority'));
+    await at.send(...late);
+    assert.equal(await at.live(db => db.prepare('SELECT count(*) AS n FROM tenants').get().n), 0);
+  }));
+
+  test(`${host}: a switch that is on in the settings stops a restore, also while the running service still shows off`, () => fixture(host, 3, async at => {
+    await upgraded(at);
+    const script = () => [...at.state.scripts.values()][0];
+    const turn = on => host === 'bunny' ? script().variables.set('PF_MANAGEMENT_WRITES', on ? 'test-change' : 'off')
+      : script().bindings = [...script().bindings.filter(item => item.name !== 'PF_MANAGEMENT_WRITES'),
+        ...on ? [{ type: 'plain_text', name: 'PF_MANAGEMENT_WRITES', text: 'test-change' }] : []];
+    turn(true);
+    at.hooks.answer = async (url, init) => {
+      if (!url.endsWith('/pf-check/operations') || init?.method !== 'POST') return null;
+      turn(false);
+      try { return await at.send(url, init); } finally { turn(true); }
+    };
+    const no = await unchanged(at, () => back(at, 'file', 0));
+    assert.equal(no.code, 2, no.text);
+    assert.match(no.text, /The record,/);
+    turn(false);
+    assert.equal((await back(at, 'file', 0)).code, 0, 'control');
+  }));
+}
+
+// ---- remove: a copy can be the only good data (I) ----
+test('local: remove checks the main store before it deletes a copy', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  const { storePath, copies: [entry] } = at.read(), good = at.bytes();
+  const other = () => { const db = new DatabaseSync(storePath); try { db.exec("UPDATE writer_authority SET store_id = 'another'"); } finally { db.close(); } };
+  for (const [spoil, pattern] of [[() => writeFileSync(storePath, 'not a store'), /was not read/], [other, /not the store of this record/],
+    [() => unlinkSync(storePath), /is not there/]]) {
+    writeFileSync(storePath, good, { mode: 0o600 });
+    spoil();
+    const no = await at.run('remove', '--delete-store');
+    assert.equal(no.code, 2, no.text);
+    assert.match(no.text, pattern);
+    assert.match(no.text, /Nothing was deleted/);
+    assert.ok(existsSync(entry.path) && at.read().copies.length === 1);
+  }
+}));
+
+// ---- a store move that an older package started (#4696) ----
+// The rows of a store, in the schema of an older version.
+function inVersion(bytes, version) {
+  const now = new DatabaseSync(':memory:'), old = new DatabaseSync(':memory:');
+  try {
+    now.deserialize(bytes);
+    old.exec(oldSchema(version) + 'PRAGMA foreign_keys = OFF; DELETE FROM schema_version');
+    for (const { name } of old.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()) {
+      const names = db => db.prepare(`PRAGMA table_info(${name})`).all().map(row => row.name);
+      const both = names(old).filter(column => names(now).includes(column));
+      const insert = old.prepare(`INSERT OR IGNORE INTO ${name} (${both}) VALUES (${both.map(() => '?')})`);
+      for (const row of now.prepare(`SELECT ${both} FROM ${name}`).all()) insert.run(...Object.values(row));
+    }
+    old.exec(`UPDATE schema_version SET version = ${version}`);
+    return old.serialize();
+  } finally { now.close(); old.close(); }
+}
+// A move that stopped before "writer.open": both stores are there and paused.
+async function stoppedMove(host, versions, body) {
+  await fixture(host, 0, async at => {
+    await at.live(async db => {
+      const store = at.store(db), by = { actor: 'test', tenant: 't' };
+      await store.tenants.add({ ...by, claimId: newClaimId() });
+      await store.principals.add({ ...by, claimId: newClaimId(), principal: 'p' });
+      await store.sites.add({ ...by, claimId: newClaimId(), site: 's' });
+    });
+    const isOpen = text => /INSERT INTO audit/.test(text) && String(text).includes('"writer.open"');
+    let stop;
+    if (host === 'local') {
+      const target = localTarget({ recordPath: at.path, out() {} });
+      stop = await moveStore({ ...target, side: async (...of) => {
+        const made = await target.side(...of);
+        return { ...made, driver: { ...made.driver, atomic: list => {
+          if (isOpen(JSON.stringify(list))) throw new Error('stopped');
+          return made.driver.atomic(list);
+        } } };
+      } }, { recordPath: at.path, out() {}, actor: 'test', lossWindow: 0, options: { abandon: [], resolve: {} } }).then(() => null, error => error);
+    } else {
+      at.hooks.options = { lossWindow: 0 };
+      at.hooks.answer = (url, init) => isOpen(init?.body) ? new Response('{}', { status: 500 }) : null;
+      stop = (await at.run('move-store')).code;
+      at.hooks.answer = null;
+    }
+    assert.ok(stop, 'the move stopped');
+    const { move, storePath, steps } = at.read();
+    assert.ok(move && !move.pointed);
+    const files = host === 'local' ? [storePath, move.path] : [at.state.databases.get(steps.database.id).db, at.state.databases.get(steps[move.key].id).db];
+    const get = one => host === 'local' ? readFileSync(one) : one.serialize();
+    for (const [i, one] of files.entries()) {
+      if (versions[i] === SCHEMA_VERSION) continue;
+      const bytes = inVersion(get(one), versions[i]);
+      if (host === 'local') writeFileSync(one, bytes); else one.deserialize(bytes);
+    }
+    const all = () => files.map(get);
+    for (const bytes of all()) {
+      const db = new DatabaseSync(':memory:');
+      try { db.deserialize(bytes); assert.equal(db.prepare('SELECT phase FROM writer_authority').get().phase, 'paused'); } finally { db.close(); }
+    }
+    at.state.calls.length = 0;
+    await body({ ...at, files, all });
+  });
+}
+for (const host of HOSTS) for (const versions of [[3, 3], [4, 3]]) {
+  test(`${host}: a stopped store move with an old store of version ${versions[0]} and a new one of version 3 is not touched (#4696)`, () =>
+    stoppedMove(host, versions, async at => {
+      const before = at.all();
+      for (const args of [[], ['--cancel']]) {
+        const no = await unchanged(at, () => at.run('move-store', ...args));
+        assert.equal(no.code, 2, no.text);
+        assert.match(no.text, /This move was started by an older package\. Finish or cancel it with that package\. Nothing was changed\./);
+        assert.deepEqual(at.all(), before);
+      }
+      assert.deepEqual(sent(at.state), []);
+    }));
+}
+
+const migrate = (...args) => new Promise(done => execFile('node', [fileURLToPath(new URL('./migrate.mjs', import.meta.url)), ...args],
+  (error, stdout, stderr) => done({ code: error?.code ?? 0, text: stdout + stderr })));
+const MOVING = /part of a store move that is not finished\. Finish or cancel the move with the package that started it\. Nothing was changed\./;
+test('migrate: a paused store of a move that is not finished is refused, the old one and the new one', () => stoppedMove('local', [3, 3], async at => {
+  const before = at.all();
+  for (const file of at.files) {
+    const no = await migrate(file, ...CONFIRM);
+    assert.equal(no.code, 2, no.text);
+    assert.match(no.text, MOVING);
+    assert.deepEqual([at.all(), at.copies()], [before, []]);
+  }
+}));
+test('a store that is paused while it is copied is not moved, and a move during the copy is named', async () => {
+  const start = async copy => {
+    const db = new DatabaseSync(':memory:'), real = sqliteDriver(db);
+    let batches = 0;
+    try {
+      db.exec(oldSchema(3) + "INSERT INTO writer_authority VALUES (1, 'store-1', 1, 'active');");
+      return await upgradeStore({ ...real, atomic: list => { batches++; return real.atomic(list); } }, { ...base, copy: () => copy(db, real) })
+        .then(() => 'moved', error => `${batches} ${error.exitCode} ${error.message}`);
+    } finally { db.close(); }
+  };
+  assert.match(await start(async (db, driver) => {
+    db.exec("UPDATE writer_authority SET phase = 'paused'");
+    return { entry: { path: '/x', sha256: 'a'.repeat(64), head: await storeHead(driver) }, unchanged: async () => true };
+  }), new RegExp('^0 2 .*' + MOVING.source));
+  assert.equal(await start(async db => { db.exec('UPDATE schema_version SET version = 4'); throw new Error('no such column'); }),
+    '0 2 Another command changed the store during the copy. Run the command again.');
+  assert.equal(await start(async () => { throw new Error('no such column'); }), '0 undefined no such column', 'control');
+});
+test('a move that reads back with another writer row is not confirmed', () => fixture('cloudflare', 3, async at => {
+  at.hooks.after = async (url, init) => {
+    if (!isMove(init)) return;
+    at.hooks.after = null;
+    await at.live(db => db.exec('UPDATE writer_authority SET generation = 7'));
+  };
+  const done = await at.run('upgrade', ...CONFIRM);
+  assert.equal(done.code, 3, done.text);
+  assert.match(done.text, /a new read of the store does not show it/);
+}));
+
+// ---- an install that an older package did not finish (F4), and the switch of a store that cannot be used (F31) ----
+for (const host of HOSTS) {
+  test(`${host}: an older install that stopped before its writer row gets one true way on`, () => fixture(host, 3, async at => {
+    await at.live(db => db.exec('DELETE FROM writer_authority'));
+    at.edit(record => { delete record.store.setUp; });
+    for (const verb of ['install', ...host === 'local' ? ['upgrade'] : []]) {
+      const no = await unchanged(at, () => at.run(verb));
+      assert.equal(no.code, 2, no.text);
+      assert.match(no.text, /An older package did not finish this install\. Finish "install" with that package/);
+      assert.match(no.text, /Nothing was changed\.$/);
+      assert.doesNotMatch(no.text, /Run "upgrade"/);
+      assert.equal(/or delete the empty file/.test(no.text), false, 'the store has rows');
+    }
+    if (host !== 'local') return;
+    // No row at all: the named file can go, and "install" then works.
+    const db = new DatabaseSync(':memory:');
+    try { db.exec(oldSchema(3)); writeFileSync(at.read().storePath, db.serialize()); } finally { db.close(); }
+    const { storePath } = at.read(), no = await unchanged(at, () => at.run('install'));
+    assert.ok(no.text.includes(`or delete the empty file ${storePath} and run "install" again`), no.text);
+    unlinkSync(storePath);
+    assert.equal((await at.run('install')).code, 0);
+  }));
+}
+test('local: an older store with its writer row and an install that did not end moves with "upgrade"', () => fixture('local', 3, async at => {
+  at.edit(record => { delete record.store.setUp; });
+  const no = await unchanged(at, () => at.run('install'));
+  assert.deepEqual([no.code, /older schema\. Run "upgrade"/.test(no.text)], [2, true], no.text);
+  await upgraded(at);
+  assert.equal((await at.run('install')).code, 0);
+}));
+test('local: "install --writes off" on an older store says what it changed', () => fixture('local', 3, async at => {
+  at.edit(record => { record.writes = true; });
+  const off = await at.run('install', '--writes', 'off');
+  assert.deepEqual([off.code, at.read().writes], [0, false], off.text);
+  assert.match(off.text, /^The switch in the record is off\. The store has an older schema\. Run "upgrade"\.$/m);
+  assert.doesNotMatch(off.text, /Nothing was changed/);
+  assert.match((await unchanged(at, () => at.run('install', '--writes', 'on'))).text, /Run "upgrade"\. Nothing was changed\.$/);
+}));
+
+for (const host of HOSTS) {
+  test(`${host}: the notice gives a complete command for a grant of a word that no package knows`, () => fixture(host, 3, async at => {
+    const { text } = await at.run('upgrade');
+    assert.ok(text.includes(`    pagefeather manage grant remove --tenant 't' --site 's' --principal 'p' --action old.word --provider ${host} --record '${at.path}'`), text);
+    assert.match(text, /A table that you added yourself with a name that starts with "_" is not in the copy/);
+  }, { seed: grants(3, 'old.word') }));
+}
+
+test('without columns() in node:sqlite, a command that needs it makes nothing', () => fixture('local', 3, async at => {
+  const own = Object.getOwnPropertyDescriptor(StatementSync.prototype, 'columns');
+  delete StatementSync.prototype.columns;
+  try {
+    const no = await at.run('upgrade', ...CONFIRM);
+    assert.equal(no.code, 2, no.text);
+    assert.match(no.text, /needs Node 22\.16 or later\. Nothing was changed\./);
+    assert.deepEqual([at.copies(), at.read().copies], [[], undefined]);
+  } finally { Object.defineProperty(StatementSync.prototype, 'columns', own); }
+}));
+
 test('remove --delete-store also deletes what a stopped local restore left', () => fixture('local', 3, async at => {
   await upgraded(at);
   at.edit(record => { record.restore = { copy: nameOf(at)[1], from: 'file', count: 0, rights: [], again: [], others: {}, generation: 2 }; });
-  writeFileSync(at.read().storePath + '.restore', 'half', { mode: 0o600 });
   await at.live(db => db.exec('DELETE FROM schema_version; DELETE FROM writer_authority'));
+  for (const end of ['.restore', '.restore-journal', '-journal']) writeFileSync(at.read().storePath + end, end === '.restore' ? 'half' : '', { mode: 0o600 });
   const done = await at.run('remove', '--delete-store');
   assert.equal(done.code, 0, done.text);
   assert.deepEqual(readdirSync(at.directory), ['copies']);
