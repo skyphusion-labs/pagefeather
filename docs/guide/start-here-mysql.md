@@ -75,7 +75,7 @@ Latency is being worked on, and it is one reason Pagefeather is alpha.
    - Account, **Workers KV Storage**, Edit
    - Account, **Workers R2 Storage**, Edit
    - Account, **Hyperdrive**, Edit
-   - Account, **SSL and Certificates**, Write, account scope (only for Azure and PlanetScale: `db create` or `onboard` with `azure` or `planetscale`, and `site add --create planetscale`; not the Access mutual TLS group: it finds or uploads the CA certificate that makes the connection check the server's host name, [why](../../deploy/azure-mysql/README.md#tls-to-hyperdrive-measured-pagefeather2371))
+   - Account, **SSL and Certificates**, Write, account scope (only for Azure and PlanetScale: `db create` or `onboard` with `azure` or `planetscale`, and `site add --create planetscale`; not the Access mutual TLS group: it finds or uploads the CA certificate that makes the connection check the server's host name, [why](../../deploy/azure-mysql/README.md#tls-to-hyperdrive-measured-pagefeather2371)). For `aws` and `gcp`, upload the CA yourself and set `MYSQL_CA_CERTIFICATE_ID` to its ID.
    - Account, **Hyperdrive PlanetScale Setup** (only for a new PlanetScale database made through Cloudflare, see [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare); Hyperdrive Edit does not cover it)
    - Account, **Account Settings**, Read (in the measured token of the site commands; not shown to be needed, [the measured list](../../deploy/wfp/README.md#the-deploy-token))
    - Account, **Vectorize**, Read (the `deploy/wfp/site` commands of the [onboarding guide](onboarding.md) read the site's search index, to check what exists. Read cannot make or delete an index.)

@@ -104,7 +104,9 @@ $wpdb = new class {
 			'scheduled_date_gmt' => '2026-01-10 11:00:00', 'last_attempt_gmt' => '2026-01-10 11:00:03' );
 		$unscheduled = (object) array( 'hook' => 'odd <hook>', 'status' => 'canceled',
 			'scheduled_date_gmt' => '2026-01-10 11:00:00', 'last_attempt_gmt' => '2026-01-10 11:00:03' );
-		return array_merge( array( $other, $unscheduled, $unscheduled ), array_map( static function ( $status ) {
+		$empty = clone $unscheduled;
+		$empty->hook = '';
+		return array_merge( array( $other, $unscheduled, $unscheduled, $empty ), array_map( static function ( $status ) {
 			return (object) array( 'hook' => 'woocommerce_send_queued_transactional_email', 'status' => $status,
 				'scheduled_date_gmt' => '2026-01-10 11:00:00', 'last_attempt_gmt' => '2026-01-10 11:00:03' );
 		}, array( 'failed', 'canceled', 'canceled', 'complete' ) ) );
@@ -130,7 +132,7 @@ foreach ( array( 9 => 'invalid_schedule', 10 => 'invalid_arguments', 11 => 'mixe
 }
 $q = Pagefeather\WooTrial\queue_state();
 check( 1 === $q['failed_emails'] && 2 === $q['canceled_emails'] && 2 === $q['failed_actions'] );
-check( array( 'odd??hook?' => 2, 'woocommerce_send_queued_transactional_email' => 2 ) === (array) $q['canceled_actions'] );
+check( array( 'odd??hook?' => 2, '?' => 1, 'woocommerce_send_queued_transactional_email' => 2 ) === (array) $q['canceled_actions'] );
 
 // A store with a failed action of any hook is refused before anything is made.
 function untrailingslashit( $url ) {
@@ -176,10 +178,10 @@ function wc_get_product() {
 	};
 }
 $added = 0;
-$wpdb->failed = array( 'other_hook', 'second_hook' );
+$wpdb->failed = array( 'other_hook', 'second_hook', '' );
 $refused = Pagefeather\WooTrial\control( $start );
-check( 'failed_actions' === $refused->code && array( 'other_hook', 'second_hook' ) === $refused->data['hooks'] );
-check( 'The store already has failed actions: other_hook, second_hook' === $refused->message );
+check( 'failed_actions' === $refused->code && array( 'other_hook', 'second_hook', '?' ) === $refused->data['hooks'] );
+check( 'The store already has failed actions: other_hook, second_hook, ?' === $refused->message );
 check( 0 === $added );
 $wpdb->failed = array();
 check( 'invalid_trial' === Pagefeather\WooTrial\control( $start )->code && 1 === $added );

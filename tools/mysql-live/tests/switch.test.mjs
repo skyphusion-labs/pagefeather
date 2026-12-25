@@ -61,6 +61,7 @@ function cloudflare(fault = {}) {
       }
       return reply();
     }
+    if (state.writes.length && fault.lostRead === path) throw new TypeError('lost read');
     if (path === '/deployments') return ok({ deployments: [{ created_on: '2026-12-24T00:00:00Z', versions: [{ version_id: version(state.n), percentage: 100 }] }] });
     if (path.startsWith('/versions/')) return ok({ resources: { bindings: state.bindings } });
     if (path === '/settings') return ok({ ...state.settings, bindings: fault.stale ?? state.bindings });
@@ -177,4 +178,11 @@ test('the command line prints no secret and refuses a wrong account', () => {
   assert.equal(run.status, 1);
   assert.match(run.stderr, /switch refused/);
   assert.ok(!(run.stdout + run.stderr).includes(PASSWORD));
+});
+
+test('a lost read after switching names the version to restore', async () => {
+  for (const lostRead of ['/deployments', '/versions/' + version(2), '/script-settings', '/settings']) {
+    refused(await run({ lostRead }), new RegExp('WAS changed; the version before was ' + version(1)),
+      ['/settings', '/script-settings'].includes(lostRead) ? 2 : 1);
+  }
 });

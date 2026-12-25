@@ -54,16 +54,18 @@ SETUP = (
 # A step key a part may repeat: the setup steps, the driver clone, the two npm ci installs and the provider cache pair of the
 # parts that run terraform init. Every other step key is in exactly one part.
 NPM_KEY = "Install the runtime locked dependencies, as the earlier engine steps leave them (#2635)"
+RUNNER_SWITCHES = (
+    # The runner switches that ci-rest-b2 makes and the two management parts repeat (#4432).
+    "uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=24]",
+    "uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 [python-version=3.12]",
+)
 COPY_KEYS = frozenset(SETUP + (
     "Fetch the SQLite driver",
     NPM_KEY,
     "b-dosql Worker dependencies, as locked (for the arena test)",
     "uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
     "Warm the Terraform provider cache (bounded retry, #2071)",
-    # The runner switches that ci-rest-b2 makes and the two management parts repeat (#4432).
-    "uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=24]",
-    "uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 [python-version=3.12]",
-))
+) + RUNNER_SWITCHES)
 # The two setup steps that carry the Terraform zip (#2635, ernst TM-CT1216-13), pinned line for line (comments and blank lines
 # are skipped). Any edit of them is a change to these constants in the same PR, which is the reviewed act. The cache key holds
 # the pinned sha256 and has no restore-keys; the install step checks that sha256 on a hit and on a download, before the unzip.
@@ -642,6 +644,10 @@ def check(ci_text, others, baseline, nightly=None, plan=None):
     for p in parts:
         for k in set(jobs[p]["steps"]):
             in_parts.setdefault(k, []).append(p)
+    for key in RUNNER_SWITCHES:
+        if set(in_parts.get(key, [])) != {"ci-rest-b2", "ci-mgmt", "ci-mgmt2"}:
+            errs.append("runner switch %r must be in ci-rest-b2, ci-mgmt and ci-mgmt2, found %s" %
+                        (key, in_parts.get(key, [])))
     for k, ps in sorted(in_parts.items()):
         if len(ps) > 1 and k not in COPY_KEYS:
             errs.append("step %r is in %d parts (%s); only a setup or state step may be repeated (COPY_KEYS in tests/ci/ci_split.py), "

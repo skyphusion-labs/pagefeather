@@ -129,10 +129,17 @@ export async function switchToDirect(options, { fetchImpl = fetch, say = console
 
   // From here the Worker is changed. A failed read back names the version to go back to.
   const changed = message => refuse(`${message}. The Worker WAS changed; the version before was ${before.version}.`);
-  let after = await serving(call);
+  const readBack = async operation => {
+    try { return await operation; }
+    catch (error) {
+      if (error instanceof Refusal) changed(error.message);
+      throw error;
+    }
+  };
+  let after = await readBack(serving(call));
   for (let i = 0; after.version === before.version && i < 20; i++) {
     await sleep(3000);
-    after = await serving(call);
+    after = await readBack(serving(call));
   }
   if (after.version === before.version) changed('no new serving version');
   if (after.bindings.some(b => b.name === 'HYPERDRIVE' || b.type === 'hyperdrive')) changed('a Hyperdrive binding stayed'); // guard:stayed
@@ -144,10 +151,10 @@ export async function switchToDirect(options, { fetchImpl = fetch, say = console
     changed(error.message); // guard:logswrite
     throw error;
   });
-  const logs = await call('GET', '/script-settings', 'script settings');
+  const logs = await readBack(call('GET', '/script-settings', 'script settings'));
   if (logs?.observability?.logs?.invocation_logs !== true || logs.observability.enabled !== true) changed('Workers Logs with invocation logs does not read back');
   if (!isDeepStrictEqual(logs.tags ?? null, scriptSettings?.tags ?? null)) changed('the Worker tags moved');
-  const now = await call('GET', '/settings', 'settings');
+  const now = await readBack(call('GET', '/settings', 'settings'));
   const settingsMoved = KEPT_SETTINGS.filter(key => !isDeepStrictEqual(settings[key], now?.[key]));
   if (settingsMoved.length) changed(`settings changed: ${settingsMoved.join(', ')}`); // guard:settings
   say(`after: version ${after.version}, transport direct`);

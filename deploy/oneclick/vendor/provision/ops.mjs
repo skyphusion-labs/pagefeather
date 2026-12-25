@@ -328,7 +328,10 @@ export async function activeWorkerVersion(ctx, name, op) {
   if (deps.some((d) => !Number.isFinite(Date.parse(d && d.created_on)))) throw new Error(`${op}(${name}): a deployment has no readable created_on`);
   const latest = deps.reduce((a, d) => (!a || Date.parse(d.created_on) > Date.parse(a.created_on) ? d : a), null);
   const v = latest && (latest.versions || []).find((x) => Number(x.percentage) === 100);
-  if (!v || !v.version_id) throw new Error(`${op}(${name}): no active version at 100% in the newest deployment`);
+  if (!v || !v.version_id) {
+    // pagefeather#4602: a split between versions is marked, so a caller can give advice for it without reading the text.
+    throw Object.assign(new Error(`${op}(${name}): no active version at 100% in the newest deployment`), { gradual: (latest?.versions?.length || 0) > 1 });
+  }
   const ver = await cfFetch(ctx.token, 'GET', `${base}/versions/${v.version_id}`, { fetchImpl: ctx.fetchImpl });
   if (!ver.ok) throw opError(`${op} versions`, name, ver);
   const bindings = ver.result?.resources?.bindings;

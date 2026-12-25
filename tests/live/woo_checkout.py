@@ -218,7 +218,20 @@ EMAIL_FIELDS = {
 }
 
 
+def sample_log(path):
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_APPEND
+    return os.fdopen(os.open(str(path) + '.samples.jsonl', flags, 0o600), 'a')
+
+
 class Trial:
+    progress = None
+
+    def record_sample(self, sample):
+        self.run['samples'].append(sample)
+        if self.progress is not None:
+            print(json.dumps(sample, sort_keys=True), file=self.progress, flush=True)
+
+
     def __init__(self, config, run):
         self.site, self.sink = config['site'], config['sink']
         require(ORIGIN.fullmatch(self.site) and ORIGIN.fullmatch(self.sink) and self.site != self.sink,
@@ -371,7 +384,7 @@ class Trial:
                          and o['sku'] == run['sku'] for o in state['orders'])
             notified = sum(e['kind'] == 'notification' for e in state['events'])
             elapsed = math.ceil(1000 * (time.monotonic() - end))
-            run['samples'].append(dict(ms=elapsed, jobs=state['jobs'], drafts=drafts,
+            self.record_sample(dict(ms=elapsed, jobs=state['jobs'], drafts=drafts,
                                        notifications=notified, stock=state['stock'], queue=queue))
             # Observe the same settled inventory and sink twice across a poll interval.
             done = not waiting
@@ -423,7 +436,7 @@ class Trial:
             ms = math.ceil((time.monotonic() - start_time) * 1000)
             markers = sum(e['kind'] == 'kill' for e in state['events'])
             effects = sum(e['kind'] == 'job' for e in state['events'])
-            run['samples'].append(dict(ms=ms, job=current, effects=effects, markers=markers, queue=state['queue']))
+            self.record_sample(dict(ms=ms, job=current, effects=effects, markers=markers, queue=state['queue']))
             if markers and killed_ms is None:
                 killed_ms = ms
                 run['restarted'] = self.read('/identity/primary', {})['id'] != before
@@ -488,7 +501,8 @@ def main():
 
     with os.fdopen(os.open(args.out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as output:
         try:
-            trial.execute()
+            with sample_log(args.out) as trial.progress:
+                trial.execute()
             if run['mode'] not in ABANDON and run['correctness'] != 'incomplete':
                 run['reconciliation'] = check(run, oracle)
                 run['correctness'] = 'pass'

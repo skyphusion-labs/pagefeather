@@ -1603,6 +1603,10 @@ with patch.object(cm, "check_write", side_effect=check_other_writes):
 ok("#3739: a probe add cannot pair a database with a different site either",
    r["m4-mismatch-db"]["exit"] == 0 and r["m4-mismatch-del"]["status"] == "fail"
    and r["m4-mismatch-del"]["error_kind"] == "refused" and "remove" not in stub_calls())
+for key in ("ps_db_name", "Ps_Db_Name"):
+    ok("refuse database overrides regardless of case: " + key,
+       "PS_DB_NAME" in (cm.ps_problem(cm.classify(["site", "add", "ls1220-u1"]), {key: ""}, psheader, pairs, "ls1220-u1") or ""))
+
 ps_override = mkenv("ps-override.env", "PS_DB_NAME=ls1220-u2\n")
 reset_log()
 rc, r, _, _ = drive([wcase("m4-override", ["site", "add", "ls1220-u1", "--db", "mysql", "--create", "planetscale"],

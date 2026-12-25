@@ -220,6 +220,8 @@ Deno.test('#3935 parallel bundles keep declaration order within a host', async (
 // #3884: the minified bundle holds no license comment, so the package ships the notices beside it.
 Deno.test('each package in deno.lock is named in the third-party notices', async () => {
   const lock = JSON.parse(await Deno.readTextFile(new URL('bundle/deno.lock', import.meta.url)));
+  assert.deepEqual(Object.keys(lock).sort(), ['npm', 'specifiers', 'version'],
+    'Review new lock sections and extend the third-party notice check before shipping them');
   const lines = (await Deno.readTextFile(new URL('bundle/THIRD-PARTY-NOTICES.txt', import.meta.url))).split('\n');
   const packages = Object.keys(lock.npm).map(key => key.match(/^(@?[^@]+)@([^_]+)/).slice(1).join(' '));
   assert.ok(packages.length, 'deno.lock names no package');

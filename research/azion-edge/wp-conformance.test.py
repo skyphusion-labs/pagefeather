@@ -1,4 +1,6 @@
 """Offline controls for the disposable Azion WordPress adapter (#4153)."""
+from contextlib import redirect_stdout
+import io
 import importlib.util
 import json
 import os
@@ -97,6 +99,66 @@ class Direct(unittest.TestCase):
         (self.site / 'public/sneaky.js').symlink_to(self.site / 'secrets.json')
         with self.assertRaises(runner.Stop):
             direct.pack(self.site, self.site / 'other.zip')
+
+    def test_unsafe_archive_entries(self):
+        script = self.site / 'public/wp-includes/js/jquery/jquery.min.js'
+        script.parent.mkdir(parents=True)
+        script.touch()
+        for name in ('outside', 'wordpress/../outside', 'wordpress/link'):
+            with self.subTest(name=name):
+                with zipfile.ZipFile(self.site / 'site.zip', 'w') as archive:
+                    archive.writestr('wordpress/wp-load.php', 'php')
+                    archive.write(direct.CONFORMANCE / 'php' / direct.MARKER,
+                                  'wordpress/wp-content/mu-plugins/' + direct.MARKER)
+                    archive.writestr('wordpress/wp-content/themes/twentytwentyone/style.css', 'Version: ' + direct.VERSION)
+                    entry = zipfile.ZipInfo(name)
+                    if name.endswith('/link'):
+                        entry.external_attr = 0o120777 << 16
+                    archive.writestr(entry, 'target')
+                with self.assertRaisesRegex(runner.Stop, 'Unsafe WordPress archive'):
+                    direct.pack(self.site, self.site / 'bad.zip')
+
+    def test_matching_but_foreign_origin(self):
+        foreign = 'https://other.example.workers.dev'
+        with patch.dict(os.environ, PF_AZION_CONFORMANCE_ORIGIN=foreign):
+            with self.assertRaisesRegex(runner.Stop, 'exact gateway'):
+                runner.Site(foreign)
+
+    def test_private_direct_records_only(self):
+        self.site.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, 'mode 700'):
+            direct.fixture(self.site)
+        self.site.chmod(0o700)
+        for name in ('site', 'seed-config', 'secrets', 'staging'):
+            path = self.site / (name + '.json')
+            target = path.rename(path.with_suffix('.copy'))
+            path.symlink_to(target)
+            with self.subTest(name=name), self.assertRaisesRegex(runner.Stop, 'directly'):
+                direct.fixture(self.site)
+            path.unlink()
+            target.rename(path)
+        for key in ('a' * 63, 'g' * 64):
+            self.record('secrets', dict(access=key))
+            with self.assertRaisesRegex(runner.Stop, 'matching WordPress'):
+                direct.fixture(self.site)
+        self.record('secrets', dict(access=self.key))
+        self.seed_record(json.dumps(dict(self.sample, password='short')))
+        with self.assertRaisesRegex(runner.Stop, 'matching WordPress'):
+            direct.fixture(self.site)
+
+    def test_prepare_masks_both_output_and_stop(self):
+        def stop(args):
+            print(MOCK_OUTPUT)
+            raise runner.Stop('stop ' + MOCK_OUTPUT)
+
+        capture = io.StringIO()
+        with (patch.object(direct.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, direct.PIN)),
+              patch.object(direct, 'seed_wordpress'), patch.object(runner, 'cmd_prepare', side_effect=stop),
+              redirect_stdout(capture), self.assertRaisesRegex(runner.Stop, 'stop') as caught):
+            direct.run(self.args)
+        for value in (self.key, self.sample['password']):
+            self.assertNotIn(value, capture.getvalue())
+            self.assertNotIn(value, str(caught.exception))
 
     def test_key_is_for_one_origin_and_request_only(self):
         for wrong in [self.origin + '.invalid', self.origin + ':8443', self.origin.replace('https:', 'http:')]:
@@ -246,6 +308,8 @@ class Direct(unittest.TestCase):
             self.args.run_dir = out
             self.args.hello = hello
             def suite(args, forms, **kwargs):
+                self.assertNotIn('WP_PASSWORD', os.environ)
+                (args.run_dir / 'playwright.log').write_text(MOCK_OUTPUT)
                 self.assertEqual(args.spec, [direct.HELLO] if hello else [])
                 self.assertIn(self.key, forms)
                 self.assertIn(self.sample['password'], forms)
@@ -260,6 +324,9 @@ class Direct(unittest.TestCase):
                 with self.assertRaisesRegex(runner.Stop, 'fixture refusal'):
                     direct.run(self.args)
                 seed.assert_called_once_with(self.origin, self.sample['password'], 'stageadmin', direct.VERSION)
+            exported = (out / 'playwright.log').read_text()
+            for value in (self.key, self.sample['password']):
+                self.assertNotIn(value, exported)
             self.assertFalse((out / 'env').exists())
             self.assertNotIn('WP_PASSWORD', os.environ)
 

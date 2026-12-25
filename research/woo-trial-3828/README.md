@@ -41,7 +41,7 @@ The change request issue of a run has the account, the values above, the tokens,
    gh workflow run woo-trial.yml --ref main -f commit=<commit> -f prefix=<prefix>
    git clone <repo> <h> && git -C <h> checkout <harness>
    git clone <repo> <tree> && git -C <tree> checkout <commit>
-   python3 -I <h>/research/woo-trial-3828/fetch.py --repo <owner/name> --run <run id> \
+   python3 -I <h>/research/woo-trial-3828/fetch.py --repo skyphusion-labs/pagefeather --run <run id> \
      --harness <harness> --commit <commit> --out <out> &&
    tar -xzf <out>/woo-runtime.tgz -C <tree> &&
    (cd <tree>/runtime && npm ci)

@@ -66,7 +66,9 @@ def whole(path, body):
     if body.get('success') is not True or not isinstance(body.get('result'), list):
         raise Refused(path + ': the answer is not a success')
     total = (body.get('result_info') or {}).get('total_count')
-    if total is not None and total != len(body['result']):
+    if total is None:
+        print(f'{path}: no total_count, taken as one page', file=sys.stderr)
+    elif total != len(body['result']):
         raise Refused(f'{path}: {len(body["result"])} rows of {total}')
     return body['result']
 
@@ -231,10 +233,12 @@ def deploy(state, tree, name, config, values):
     found = re.findall(r'Current Version ID: (' + UUID.pattern + ')', result.stdout)
     # After a failed deploy, record only what our deploy printed: another party may serve under this name.
     failed = result.returncode or not found
-    state.ledger['workers'][name]['versions'] = sorted(set(found) | (set() if failed else serving(name) or set()))
+    state.ledger['workers'][name]['versions'] = sorted(set(found))
     state.save()
     if failed:
         raise Refused(name + ': deploy failed, see its log in the state directory')
+    state.ledger['workers'][name]['versions'] = sorted(set(found) | (serving(name) or set()))
+    state.save()
 
 
 def up(tree, state_path, expected, prefix_name, case_names):

@@ -193,6 +193,9 @@ function draft_controls( $run ) {
 
 // Hook names go into operator messages and result files. Keep them to names.
 function hook_name( $hook ) {
+	if ( '' === (string) $hook ) {
+		return '?';
+	}
 	return substr( preg_replace( '/[^A-Za-z0-9_.:\/-]/', '?', (string) $hook ), 0, 191 );
 }
 

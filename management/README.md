@@ -274,10 +274,12 @@ account token. Give `--state <stateDir>` of the tenant: the add wrote the record
 of the site there.
 
 Before the first run of `pagefeather site remove --delete-data`, give that token
-Pages Read too. Without it, the command deletes the Worker, keeps the R2 bucket
-(and a KV namespace, when the site has one) and exits 3. A second run cannot
-finish the removal: it finds no Worker and exits 2 (#4602). Then empty the
-bucket and delete it by hand.
+Pages Read too. A CLI with the fix for #4602 (a release after 0.7.2) refuses
+without it: it exits 2 and deletes nothing. Give the permission and run the same
+command again. In 0.7.2 the command deletes the Worker, keeps the R2 bucket (and
+a KV namespace, when the site has one) and exits 3. A second run cannot finish
+that removal: it finds no Worker and exits 2. Then empty the bucket and delete it
+by hand.
 
 The CLI does not change the list of sites of the service. After a
 `pagefeather site remove` of the site of a `completed` add, the list still shows

@@ -48,8 +48,8 @@ mutant() { # mutant <label> <file> <words of the test title that must be not ok>
 
 mutant "a site file without its bytes is a file" php-source-guard.mjs 'bytes not held is not a file for the handler' \
   "return !(typeof node?.pfNotHeld === 'function' && node.pfNotHeld());" 'return true;'
-mutant "a written file counts as not held" index/packs.mjs 'a site file written empty is still a file' \
-  '!node.pfWritten() && ' ''
+mutant "a written file counts as not held" index/lazy-fs.mjs 'a site file written empty is still a file' \
+  "contents = v ?? new Uint8Array(0);" "contents = v;"
 mutant "the failed read has no answer" index/php-request.mjs 'answers it at the handler call' \
   '.catch(staticReadAnswer)' ''
 mutant "every errno is marked" static-read.mjs 'every other error keeps its own path' \
