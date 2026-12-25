@@ -993,6 +993,7 @@ touch node_modules/prepared
 npm.chmod(0o700)
 with open(os.path.join(SRC, "f.txt"), "w") as f:
     f.write("x\n")
+Path(SRC, ".gitignore").write_text("runtime/node_modules/\nruntime/vendor/\n")
 git("add", ".")
 git("commit", "-q", "-m", "x")
 SRCSHA = git("rev-parse", "HEAD")
@@ -1068,6 +1069,58 @@ with patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
         with patch.object(cm, "prepare_runtime") as prepare:
             ok(edge + " update without a matching add is refused before preparing runtime",
                row_refused([update], "renew", "earlier case", header={"source_sha": SRCSHA}) and not prepare.called)
+    real_prepare = cm.prepare_runtime
+
+    def dirty_checkout(parsed, checkout, temp):
+        real_prepare(parsed, checkout, temp)
+        Path(checkout, "f.txt").write_text("changed")
+
+    with patch.object(cm, "prepare_runtime", dirty_checkout):
+        ok("preparation cannot change tracked source (#4171)", row_refused(
+            [src_case("dirty-prep", "ls1220-dirty")], "dirty-prep", "changed during preparation",
+            header={"source_sha": SRCSHA}))
+
+    def move_checkout(parsed, checkout, temp):
+        real_prepare(parsed, checkout, temp)
+        git("-C", checkout, "commit", "--allow-empty", "-qm", "changed HEAD")
+
+    with patch.object(cm, "prepare_runtime", move_checkout):
+        ok("preparation cannot move a clean private HEAD (#4171)", row_refused(
+            [src_case("moved-prep", "ls1220-moved")], "moved-prep", "changed during preparation",
+            header={"source_sha": SRCSHA}))
+
+    # Change only the original checkout, after the private clone is ready.
+    late_file = Path(SRC, "late-untracked")
+    original_case = cm.run_case
+
+    def dirty_original(parsed, checkout, temp):
+        real_prepare(parsed, checkout, temp)
+        late_file.touch()
+
+    def clean_between_cases(*args, **kwargs):
+        try:
+            return original_case(*args, **kwargs)
+        finally:
+            late_file.unlink(missing_ok=True)
+
+    name = "ls1220-azprep"
+    late_add = wcase("late-add", ["azion", "add", DD + name, "--source", SRC], name)
+    late_update = wcase("late-update", ["azion", "update", DD + name, "--source", SRC], name)
+    _, added, add_record, _ = drive([late_add], header={"source_sha": SRCSHA})
+    ok("the control add for late update passed", added["late-add"]["status"] == "pass")
+    with patch.object(cm, "prepare_runtime", dirty_original), patch.object(cm, "run_case", clean_between_cases):
+        reset_log()
+        _, rejected, intent_log, _ = drive([late_add, late_update], header={"source_sha": SRCSHA})
+        ok("add rechecks the original source after preparation (#4171)",
+           "clean checkout" in (rejected["late-add"].get("error_message") or "") and not stub_calls())
+        ok("a late refusal leaves no add intent or update authority (#4171)",
+           "earlier case" in (rejected["late-update"].get("error_message") or "")
+           and all(row["status"] != "started" for row in raw_rows(intent_log)) and not stub_calls())
+        reset_log()
+        _, rejected, _, _ = drive([late_update], header={"source_sha": SRCSHA}, extra=["--record", add_record])
+        ok("update rechecks the original source after preparation (#4171)",
+           "clean checkout" in (rejected["late-update"].get("error_message") or "") and not stub_calls())
+
     # A late patch can fail after the loader already exists (#4167).
     npm.write_text(npm.read_text() + "touch node_modules/fail-after-loader\n")
     ok("a partial loader refuses Bunny before CLI launch", row_refused(
