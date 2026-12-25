@@ -79,8 +79,8 @@ is the site name again, to show you mean it. See
 [npm removal limits](limits.md#the-npm-package-npx-pagefeather).
 
 This is what 0.7.2 does. A release after 0.7.2 with the fix for #4602 refuses
-instead, when a list or a script that it needs cannot be read: it exits 2 and
-deletes nothing. Give the permission and run the same command again.
+instead, when a read that it needs for the proof fails: it exits 2 and deletes
+nothing. Give the permission and run the same command again.
 
 In 0.7.2 `worker` is the old spelling of `site`. It works with a note and is
 removed in 0.8.0. Do not run `site` on 0.6.0: it prints `"site" was removed in 0.6.0`.

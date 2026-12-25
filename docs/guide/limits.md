@@ -331,10 +331,10 @@ The steps are in [onboarding](onboarding.md#the-npm-package-no-clone). These are
 
 Removal lists the account's Workers and follows any additional pages. It also checks dispatch Workers and Pages project settings before deleting a media bucket or cache namespace. Give the token Pages Metadata Read or Pages Read for the inventory. If a Pages deployment may still use an older binding, the command keeps the resource and reports it. The Worker and its SQLite database can still be removed with `--delete-data`.
 
-If a list, or a script or project in a list, cannot be read, the release decides what happens:
+If a list, a script or project in a list, the deployment history of a Pages project, or the title of the KV namespace cannot be read, the release decides what happens:
 
 - **0.7.2** removes the Worker, keeps the resource and exits 3. A second run cannot finish: it finds no Worker.
-- **A release after 0.7.2 with the fix for #4602** exits 2 and deletes nothing, the Worker included. Correct the cause (for example, give the permission) and run the same command again. If the read fails each time, the message gives the steps to remove the site by hand, without the proof. A failed read of the deployment history of a Pages project is not in this case: the command keeps the resource and removes the Worker, as before.
+- **A release after 0.7.2 with the fix for #4602** exits 2 and deletes nothing, the Worker included, when that failed read is the one thing that stops the proof for a resource. Correct the cause (for example, give the permission) and run the same command again. If the read fails each time, the message gives the steps to remove the site by hand, without the proof. When another reason already keeps every resource (another script binds it, the name is not the one Pagefeather made, or a Pages deployment history is not proven static), the command deletes the Worker, keeps the resources and exits 3, also with a failed read.
 
 Cloudflare refuses to delete an R2 bucket that holds objects. Empty it first: see [Delete buckets](https://developers.cloudflare.com/r2/buckets/delete-buckets/) (read 2026-12-25).
 
