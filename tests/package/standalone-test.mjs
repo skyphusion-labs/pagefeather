@@ -79,6 +79,8 @@ function makeCf(init = {}) {
     }
     if (method === 'GET' && path === `${A}/pages/projects/docs/deployments`) {
       const page = Number(new URLSearchParams(query).get('page') || 1);
+      if (st.historyFail === 'network') throw new TypeError('fetch failed');
+      if (st.historyFail) return bad(st.historyFail, 10000);
       if (!st.history.length) return bad(403, 10000);
       const total = st.history.length;
       const result_info = st.noInfo ? undefined : { page, count: 1, total_pages: total, per_page: 1,
@@ -127,7 +129,8 @@ function makeCf(init = {}) {
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/subdomain$`).exec(path))) return okJ({ enabled: true });
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/deployments$`).exec(path))) {
       if (!st.scripts.has(m[1])) return nf(10007);
-      return okJ({ deployments: [{ id: 'deployment-1', created_on: '2026-12-11T00:00:00Z', versions: [{ version_id: st.versionId || 'v1', percentage: 100 }] }] });
+      const versions = st.gradual?.includes(m[1]) ? [{ version_id: 'v1', percentage: 90 }, { version_id: 'v2', percentage: 10 }] : [{ version_id: st.versionId || 'v1', percentage: 100 }];
+      return okJ({ deployments: [{ id: 'deployment-1', created_on: '2026-12-11T00:00:00Z', versions }] });
     }
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/versions/v[12]$`).exec(path))) {
       if (st.unreadable && st.unreadable.includes(m[1])) return bad(500, 10001);
@@ -195,6 +198,8 @@ function makeCf(init = {}) {
     if (path === `${A}/storage/kv/namespaces` && method === 'GET') return okJ([...st.kvs.entries()].map(([id, title]) => ({ id, title })));
     if ((m = new RegExp(`^${A}/storage/kv/namespaces/([^/]+)$`).exec(path))) {
       const id = m[1];
+      if (method === 'GET' && st.titleFail === 'network') throw new TypeError('fetch failed');
+      if (method === 'GET' && st.titleFail) return bad(st.titleFail, 10000);
       if (method === 'GET') return st.kvs.has(id) ? okJ({ id, title: st.kvs.get(id) }) : nf(10013);
       if (method === 'DELETE') { st.kvs.delete(id); return okJ({}); }
     }
@@ -257,6 +262,9 @@ async function go(args0, st, { env = baseEnv, extra = {}, main = sa.main } = {})
   return { code, thrown, cwd, out: o.join('\n'), err: e.join('\n'), installs, checks: (extra.checkFetch ? [] : site.seen) };
 }
 const deletes = (st) => st.calls.filter((c) => c.startsWith('DELETE '));
+// pagefeather#4602: a printed wrangler command without the account would run on whatever account wrangler is logged in to.
+// A text with no command at all does not pass.
+const everyCommandNamesTheAccount = (text) => / wrangler (?:delete|r2 bucket|kv namespace|hyperdrive)/.test(text) && [...text.matchAll(/(\S*) wrangler (?:delete|r2 bucket delete|kv namespace delete|hyperdrive delete)/g)].every((m) => m[1] === `CLOUDFLARE_ACCOUNT_ID=${ACCT}`);
 const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWith('POST '));
 
 // #3711: the advertised output path must pass through the worker adapter.
@@ -1141,7 +1149,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 {
   const st = makeCf(); seed(st, 'blog', [sa.TAG], WP); st.buckets.add('pf-sa-blog-media'); seed(st, 'other', [], [{ type: 'r2_bucket', name: 'X', bucket_name: 'pf-sa-blog-media' }]);
   const r = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], st);
-  ok('a bucket another script binds is kept, reported with its name, exit 3 (the Worker is still deleted)', r.code === 3 && st.buckets.has('pf-sa-blog-media') && !st.scripts.has('blog') && /LEFT BEHIND: R2 bucket pf-sa-blog-media.*by hand: wrangler r2 bucket delete pf-sa-blog-media/.test(r.err), `${r.code} ${r.err}`);
+  ok('a bucket another script binds is kept, reported with its name, exit 3 (the Worker is still deleted)', r.code === 3 && st.buckets.has('pf-sa-blog-media') && !st.scripts.has('blog') && /LEFT BEHIND: R2 bucket pf-sa-blog-media.*by hand, in a folder with no Wrangler configuration file .*empty the bucket pf-sa-blog-media .*Empty Bucket.*then run: CLOUDFLARE_ACCOUNT_ID=\S+ wrangler r2 bucket delete pf-sa-blog-media/.test(r.err), `${r.code} ${r.err}`);
   const odd = makeCf(); seed(odd, 'blog', [sa.TAG], [WP[0], { type: 'r2_bucket', name: 'MEDIA', bucket_name: 'someone-elses-bucket' }]); odd.buckets.add('someone-elses-bucket');
   const ro = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], odd);
   ok('a bucket that is not the one pagefeather made for this name is never deleted (not built from the argument either)', ro.code === 3 && odd.buckets.has('someone-elses-bucket') && !deletes(odd).some((c) => c.includes('someone-elses-bucket')), `${ro.code} ${ro.err}`);
@@ -1151,7 +1159,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('a KV namespace whose title is not the one made for this site is kept, reported, exit 3 (R3 title proof)', rk.code === 3 && kt.kvs.has(kvA) && !deletes(kt).some((c) => c.includes('/storage/kv/')) && /LEFT BEHIND: KV namespace/.test(rk.err), `${rk.code} ${rk.err}`);
   const ru = makeCf({ unreadable: ['other'] }); seed(ru, 'blog', [sa.TAG], WP); ru.buckets.add('pf-sa-blog-media'); seed(ru, 'other', [], []);
   const rru = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], ru);
-  ok('another script whose bindings cannot be read counts as sharing: the bucket is kept, exit 3 (R3)', rru.code === 3 && ru.buckets.has('pf-sa-blog-media') && !deletes(ru).some((c) => c.includes('/r2/')) && /could not be read/.test(rru.err), `${rru.code} ${rru.err}`);
+  ok('another script whose bindings cannot be read counts as sharing: exit 2, nothing deleted (R3, pagefeather#4602)', rru.code === 2 && ru.buckets.has('pf-sa-blog-media') && ru.scripts.has('blog') && deletes(ru).length === 0 && /could not be read/.test(rru.err), `${rru.code} ${rru.err}`);
   const missing = makeCf({ delete404: true });
   seed(missing, 'blog', [sa.TAG], [...WP, A[2]]);
   missing.buckets.add('pf-sa-blog-media');
@@ -1166,7 +1174,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('remove of approach A: Worker and KV cache deleted, media bucket kept by design, exit 0, the database is named as untouched', ra.code === 0 && !a.scripts.has('mystore') && a.kvs.size === 0 && a.buckets.has('pf-sa-mystore-media') && /Hyperdrive config and the MySQL database/.test(ra.err), `${ra.code} ${ra.err}`);
   const explainsRetention = text => text.includes('PlanetScale database keeps billing') &&
     text.includes('Hyperdrive ID ' + HD) && text.includes('ownership') && text.includes('shared') &&
-    text.includes('wrangler hyperdrive delete') && text.includes('404') && text.includes('pscale database delete') &&
+    text.includes('wrangler hyperdrive delete') && text.includes('404') && text.includes('pscale database delete') && everyCommandNamesTheAccount(text) &&
     text.includes('pscale database show') && text.includes('not found') && !text.includes('--force');
   ok('MySQL removal reports retained costs and manual cleanup without deleting provider data',
     explainsRetention(ra.err) && !a.calls.some(c => c.includes('/hyperdrive/')), ra.err);
@@ -1896,10 +1904,10 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     ['older Function', [latest, { ...older, uses_functions: true }], false],
     ['missing flag', [latest, { id: 'old' }], false],
     ['missing canonical', [latest], false],
-    ['duplicate', [latest, older, older], false],
-    ['no metadata', [latest, older], false, { noInfo: true }],
-    ['count changed', [latest, older], false, { drift: true }],
-    ['unreadable', [], false],
+    ['duplicate', [latest, older, older], false, { code: 2 }],
+    ['no metadata', [latest, older], false, { noInfo: true, code: 2 }],
+    ['count changed', [latest, older], false, { drift: true, code: 2 }],
+    ['unreadable', [], false, { code: 2 }],
     ['current binding', [latest, older], false, { bound: true }],
   ]) {
     const deployment_configs = extra.bound ? { preview: { r2_buckets: { MEDIA: { name: 'pf-sa-blog-media' } } } } : {};
@@ -1908,7 +1916,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     cf.kvs.set(kvId, 'pf-sa-blog-oc');
     cf.buckets.add('pf-sa-blog-media');
     const r = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], cf);
-    ok('#3799 Pages history: ' + label, r.code === (allow ? 0 : 3) &&
+    ok('#3799 Pages history: ' + label, r.code === (extra.code ?? (allow ? 0 : 3)) &&
       cf.buckets.has('pf-sa-blog-media') === !allow && cf.kvs.has(kvId) === !(allow || extra.bound), r.err);
   }
 }
@@ -1926,7 +1934,7 @@ for (const [kind, inventory] of [
   cf.buckets.add('pf-sa-blog-media');
   const result = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], cf);
   ok(`worker remove retains media when sharing is found or unproven in ${kind}`,
-    result.code === 3 && cf.buckets.has('pf-sa-blog-media') && !deletes(cf).some((line) => line.includes('/r2/')), result.err);
+    result.code === (inventory.pagesDenied ? 2 : 3) && cf.buckets.has('pf-sa-blog-media') && !deletes(cf).some((line) => line.includes('/r2/')), result.err);
 }
 
 // pagefeather#3208: an account without Workers for Platforms answers the dispatch namespaces list 403 with code 10121 (measured
@@ -1962,14 +1970,14 @@ for (const [kind, inventory] of [
   ]) {
     const cf = setup({ dispatchAnswer: answer });
     const r = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], cf);
-    ok(`dispatch list refused as ${label}: bucket and KV kept, exit 3, names the unproven sharing`,
-      r.code === 3 && cf.buckets.has('pf-sa-blog-media') && cf.kvs.has(kvId) && !deletes(cf).some((c) => c.includes('/r2/') || c.includes('/storage/kv/'))
+    ok(`dispatch list refused as ${label}: exit 2, nothing deleted, names the unproven sharing`,
+      r.code === 2 && cf.scripts.has('blog') && cf.buckets.has('pf-sa-blog-media') && cf.kvs.has(kvId) && deletes(cf).length === 0
       && /could not be read/.test(r.err), `${r.code} ${r.err}`);
   }
 }
 
 // pagefeather#3214: a list that could not be read is named (which list, the HTTP status, the Cloudflare code, the token permission to
-// grant). The behavior is unchanged: the bucket and the KV namespace are kept, exit 3.
+// grant). pagefeather#4602: the command refuses before the first delete, so nothing is deleted, exit 2.
 {
   const kvId = 'kv' + '1'.padStart(30, '0');
   const cases = [
@@ -1982,14 +1990,225 @@ for (const [kind, inventory] of [
     const cf = makeCf(init); seed(cf, 'blog', [sa.TAG], [...WP, { type: 'kv_namespace', name: 'OC_KV', namespace_id: kvId }]);
     cf.buckets.add('pf-sa-blog-media'); cf.kvs.set(kvId, 'pf-sa-blog-oc');
     const r = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], cf);
-    ok(`${label} unread: kept, exit 3, and the message names the list, the status, the code and the permission`,
-      r.code === 3 && cf.buckets.has('pf-sa-blog-media') && cf.kvs.has(kvId) && shape.test(r.err) && grant.test(r.err), `${r.code} ${r.err}`);
+    ok(`${label} unread: exit 2, and the message names the list, the status, the code and the permission`,
+      r.code === 2 && cf.scripts.has('blog') && cf.buckets.has('pf-sa-blog-media') && cf.kvs.has(kvId) && shape.test(r.err) && grant.test(r.err), `${r.code} ${r.err}`);
   }
   const pagesDeployed = makeCf({ pages: [{ deployment_configs: {}, latest_deployment: { id: 'd' } }] });
   seed(pagesDeployed, 'blog', [sa.TAG], WP); pagesDeployed.buckets.add('pf-sa-blog-media');
   const rp = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], pagesDeployed);
   ok('a Pages project with deployments is named as the reason sharing cannot be ruled out',
     rp.code === 3 && pagesDeployed.buckets.has('pf-sa-blog-media') && /Pages project has deployments/.test(rp.err), `${rp.code} ${rp.err}`);
+}
+
+// pagefeather#4602: a failed sharing read refuses BEFORE the first delete, so the printed advice works. Each case fails one read,
+// then answers it (the advice is followed) and runs the same command again.
+{
+  const kvId = 'kv' + '1'.padStart(30, '0');
+  const args = ['remove', 'blog', '--delete-data', '--confirm', 'blog'];
+  const setup = (init, bindings = [...WP, { type: 'kv_namespace', name: 'OC_KV', namespace_id: kvId }]) => {
+    const cf = makeCf(init); seed(cf, 'blog', [sa.TAG], bindings);
+    cf.buckets.add('pf-sa-blog-media'); cf.kvs.set(kvId, 'pf-sa-blog-oc');
+    return cf;
+  };
+  const cases = [
+    ['the Workers scripts list', { scriptsListDeniedOnce: true }, () => {}],
+    ['the dispatch namespaces list', { dispatchAnswer: { status: 403, code: 10000 } }, (cf) => { cf.dispatchAnswer = undefined; }],
+    ['the Pages projects list', { pagesDenied: true }, (cf) => { cf.pagesDenied = false; }],
+    ['one other script', { unreadable: ['other'] }, (cf) => { cf.unreadable = []; }],
+  ];
+  for (const [label, init, grant] of cases) {
+    const cf = setup(init); seed(cf, 'other', [], []);
+    const report = join(work, `4602-${label.replaceAll(' ', '-')}.json`);
+    const r = await go([...args, '--report', report], cf);
+    ok(`#4602 ${label} unread: exit 2, no DELETE, no write, no report file, and it says nothing was deleted`,
+      r.code === 2 && deletes(cf).length === 0 && cf.writes().length === 0 && !existsSync(report) && cf.scripts.has('blog') && /Nothing was deleted\./.test(r.err),
+      `${r.code} ${r.err}`);
+    ok(`#4602 ${label} unread: the message says to run again and how to remove the site by hand, the bucket emptied first`,
+      /run again/.test(r.err) && /this DELETES its database/.test(r.err) && r.err.includes(`CLOUDFLARE_ACCOUNT_ID=${ACCT} wrangler delete --name blog\n`)
+      && /empty the bucket pf-sa-blog-media .*Empty Bucket/.test(r.err) && r.err.includes(`CLOUDFLARE_ACCOUNT_ID=${ACCT} wrangler r2 bucket delete pf-sa-blog-media`)
+      && r.err.includes(`CLOUDFLARE_ACCOUNT_ID=${ACCT} wrangler kv namespace delete --namespace-id ${kvId}`)
+      && r.err.includes(`on Cloudflare account ${ACCT}`) && everyCommandNamesTheAccount(r.err), r.err);
+    grant(cf);
+    const again = await go([...args, '--report', report], cf);
+    ok(`#4602 ${label}: after the advice the same command removes the Worker, the bucket and the KV namespace, exit 0`,
+      again.code === 0 && !cf.scripts.has('blog') && !cf.buckets.has('pf-sa-blog-media') && !cf.kvs.has(kvId), `${again.code} ${again.err}`);
+  }
+
+  const look = setup({ pagesDenied: true });
+  const pv = await go(['preview', ...args], look);
+  ok('#4602 preview refuses on the same unread list, with no write', pv.code === 2 && look.writes().length === 0 && /Pages projects list could not be read/.test(pv.err), `${pv.code} ${pv.err}`);
+
+  const typed = setup({ pagesDenied: true });
+  const lines = [];
+  const original = globalThis.fetch;
+  let siteCode;
+  try {
+    globalThis.fetch = typed.fetchImpl;
+    siteCode = await shell.run(['site', 'remove', 'blog', '--edge', 'cloudflare', '--state', work, '--delete-data', '--confirm', 'blog'],
+      baseEnv, { out: (m) => lines.push(String(m)), err: (m) => lines.push(String(m)), fetchImpl: typed.fetchImpl, sleep: async () => {} });
+  } finally { globalThis.fetch = original; }
+  ok('#4602 site remove says it in the site spelling, exit 2, and deletes nothing',
+    siteCode === 2 && deletes(typed).length === 0 && /site remove blog: Nothing was deleted\./.test(lines.join('\n')) && !/worker remove/.test(lines.join('\n')), `${siteCode} ${lines.join(' ')}`);
+
+  // MySQL with --keep-data: only the KV namespace is to be deleted.
+  const my = makeCf({ pagesDenied: true }); seed(my, 'mystore', [sa.TAG], A); my.kvs.set(kvId, 'pf-sa-mystore-oc');
+  const rm = await go(['remove', 'mystore', '--keep-data'], my);
+  ok('#4602 approach A with --keep-data: an unread list refuses for the KV namespace, with no word of a database delete or of the media bucket',
+    rm.code === 2 && deletes(my).length === 0 && my.scripts.has('mystore') && my.kvs.has(kvId) && !/DELETES its database/.test(rm.err) && !/r2 bucket delete/.test(rm.err), `${rm.code} ${rm.err}`);
+
+  // Controls: a fact that a second run cannot change keeps the resource and still deletes the Worker.
+  const bound = setup({ pagesDenied: true }, WP);
+  seed(bound, 'other', [], [{ type: 'r2_bucket', name: 'X', bucket_name: 'pf-sa-blog-media' }]);
+  const rb = await go(args, bound);
+  ok('#4602 control: a binding that was found wins over an unread list: the bucket is kept, the Worker is deleted, exit 3',
+    rb.code === 3 && !bound.scripts.has('blog') && bound.buckets.has('pf-sa-blog-media') && /another script binds it/.test(rb.err) && !/run again/.test(rb.err), `${rb.code} ${rb.err}`);
+  const later = setup({ unreadable: ['other'] }, WP);
+  seed(later, 'other', [], []); seed(later, 'third', [], [{ type: 'r2_bucket', name: 'X', bucket_name: 'pf-sa-blog-media' }]);
+  const rl = await go(args, later);
+  ok('#4602 control: a binding in a script after an unreadable one is found: kept, the Worker is deleted, exit 3',
+    rl.code === 3 && !later.scripts.has('blog') && later.buckets.has('pf-sa-blog-media') && /another script binds it/.test(rl.err), `${rl.code} ${rl.err}`);
+  const half = setup({ pagesDenied: true });
+  seed(half, 'other', [], [{ type: 'r2_bucket', name: 'X', bucket_name: 'pf-sa-blog-media' }]);
+  const rh = await go(args, half);
+  ok('#4602 a bound bucket and an unproven KV namespace: refused for the KV namespace only',
+    rh.code === 2 && deletes(half).length === 0 && /kv namespace delete/.test(rh.err) && !/r2 bucket delete/.test(rh.err), `${rh.code} ${rh.err}`);
+  const named = setup({ pagesDenied: true }, [WP[0], { type: 'r2_bucket', name: 'MEDIA', bucket_name: 'someone-elses-bucket' }]);
+  const rn = await go(args, named);
+  ok('#4602 control: a bucket with another name is kept with no refusal, even with an unread list',
+    rn.code === 3 && !named.scripts.has('blog') && !/run again/.test(rn.err), `${rn.code} ${rn.err}`);
+  const history = setup({ scriptsListDeniedOnce: true, pages: [{ name: 'docs', deployment_configs: {}, latest_deployment: { id: 'd' } }], history: [{ id: 'd', uses_functions: true }] }, WP);
+  const rhi = await go(args, history);
+  ok('#4602 control: a Pages history that is not proven static keeps the bucket with no refusal and no "run again", also with an unread list',
+    rhi.code === 3 && !history.scripts.has('blog') && history.buckets.has('pf-sa-blog-media') && /Pages project has deployments.*Workers scripts list could not be read \(HTTP 403, Cloudflare code 10000\)/.test(rhi.err) && !/run again/.test(rhi.err), `${rhi.code} ${rhi.err}`);
+}
+
+// pagefeather#4602 review: the account in every command, what stays, and the MySQL notice. pagefeather#4626: a Pages history and
+// a KV title that were not read are failed reads.
+{
+  const kvId = 'kv' + '1'.padStart(30, '0');
+  const args = ['remove', 'blog', '--delete-data', '--confirm', 'blog'];
+  const project = { name: 'docs', deployment_configs: {}, latest_deployment: { id: 'd' } };
+  const flat = [{ id: 'd', uses_functions: false }];
+  const setup = (init, bindings = [...WP, { type: 'kv_namespace', name: 'OC_KV', namespace_id: kvId }]) => {
+    const cf = makeCf(init); seed(cf, 'blog', [sa.TAG], bindings);
+    cf.buckets.add('pf-sa-blog-media'); cf.kvs.set(kvId, 'pf-sa-blog-oc');
+    return cf;
+  };
+
+  const failures = [
+    ...[403, 500, 'network'].map((how) => [`the Pages history (${how})`, { pages: [project], history: flat, historyFail: how }, (cf) => { cf.historyFail = undefined; },
+      /deployment history of these Pages projects could not be read: docs \(HTTP .*"Pages Read"/]),
+    ['the Pages history (paging that cannot be used)', { pages: [project], history: flat, noInfo: true }, (cf) => { cf.noInfo = false; }, /docs \(HTTP 200, an answer whose list or paging cannot be used\)/],
+    ...[403, 500, 'network'].map((how) => [`the KV title (${how})`, { titleFail: how }, (cf) => { cf.titleFail = undefined; },
+      /title of KV namespace kv0+1 could not be read \(HTTP .*"Workers KV Storage Read" or "Workers KV Storage Edit"/]),
+  ];
+  for (const [label, init, grant, shape] of failures) {
+    const cf = setup(init);
+    const report = join(work, `4626-${label.replace(/\W+/g, '-')}.json`);
+    const r = await go([...args, '--report', report], cf);
+    ok(`#4626 ${label} not read: exit 2, no DELETE, no write, no report file, and the read is named`,
+      r.code === 2 && !r.thrown && deletes(cf).length === 0 && cf.writes().length === 0 && !existsSync(report) && shape.test(r.err), `${r.code} ${r.err}`);
+    ok(`#4626 ${label} not read: the steps by hand hold the bucket and the KV namespace too, each on this account`,
+      r.err.includes('wrangler r2 bucket delete pf-sa-blog-media') && r.err.includes(`wrangler kv namespace delete --namespace-id ${kvId}`) && everyCommandNamesTheAccount(r.err), r.err);
+    grant(cf);
+    const again = await go([...args, '--report', report], cf);
+    ok(`#4626 ${label}: after the read answers, the same command removes all, exit 0`,
+      again.code === 0 && !cf.scripts.has('blog') && !cf.buckets.has('pf-sa-blog-media') && !cf.kvs.has(kvId), `${again.code} ${again.err}`);
+  }
+
+  for (const [label, init, title, why] of [
+    ['a history with Functions', { pages: [project], history: [{ id: 'd', uses_functions: true }] }, null, /could not be verified as entirely static/],
+    ['a history row with no flag', { pages: [project], history: [{ id: 'd' }] }, null, /could not be verified as entirely static/],
+    ['another KV title', {}, 'someone-elses-title', /its title is not the one pagefeather made/],
+    ['a KV title that answers 404', { titleFail: 404 }, null, /or the namespace was not found/],
+  ]) {
+    const cf = setup(init);
+    if (title) cf.kvs.set(kvId, title);
+    const r = await go(args, cf);
+    ok(`#4626 control: ${label} is a fact: the resource is kept, the Worker is deleted, exit 3, no "run again"`,
+      r.code === 3 && !cf.scripts.has('blog') && cf.kvs.has(kvId) && why.test(r.err) && !/run again/.test(r.err) && everyCommandNamesTheAccount(r.err), `${r.code} ${r.err}`);
+  }
+
+  const half = setup({ pagesDenied: true });
+  seed(half, 'other', [], [{ type: 'r2_bucket', name: 'X', bucket_name: 'pf-sa-blog-media' }]);
+  const rh = await go(args, half);
+  ok('#4602 a refusal lists what stays: a bound bucket beside an unproven KV namespace',
+    rh.code === 2 && /not part of those steps.*\n  R2 bucket pf-sa-blog-media: another script binds it/.test(rh.err), rh.err);
+
+  const mysql = () => { const cf = makeCf({ pagesDenied: true }); seed(cf, 'mystore', [sa.TAG], A); cf.kvs.set(kvId, 'pf-sa-mystore-oc'); return cf; };
+  const my = mysql();
+  const rm = await go(['remove', 'mystore', '--keep-data'], my);
+  ok('#4602 approach A: the refusal starts with "Nothing was deleted", on lines, and lists the media bucket as staying',
+    rm.code === 2 && rm.err.startsWith('error: worker remove mystore: Nothing was deleted.\n') && /\n  R2 bucket pf-sa-mystore-media: media files are data/.test(rm.err), rm.err);
+  ok('#4602 approach A: the refusal holds the MySQL notice: the Hyperdrive ID, the database retained, PlanetScale billing, the account',
+    rm.err.includes('Hyperdrive ID ' + HD) && rm.err.includes('MySQL database are retained') && rm.err.includes('PlanetScale database keeps billing')
+    && rm.err.includes(`CLOUDFLARE_ACCOUNT_ID=${ACCT} wrangler hyperdrive delete`) && everyCommandNamesTheAccount(rm.err), rm.err);
+
+  const json = mysql();
+  const printed = [];
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = json.fetchImpl;
+    await shell.run(['site', 'remove', 'mystore', '--edge', 'cloudflare', '--state', work, '--keep-data', '--json'],
+      baseEnv, { out: (m) => printed.push(String(m)), err: () => {}, fetchImpl: json.fetchImpl, sleep: async () => {} });
+  } finally { globalThis.fetch = original; }
+  const message = JSON.parse(printed.at(-1)).error.message;
+  ok('#4602 --json keeps the whole refusal: it is longer than 2000 characters and still starts with "Nothing was deleted"',
+    message.length > 2000 && message.startsWith('error: site remove mystore: Nothing was deleted.\n') && message.includes('Hyperdrive ID ' + HD), `${message.length} ${message.slice(0, 200)}`);
+}
+
+// pagefeather#4602 second review.
+{
+  const args = ['remove', 'blog', '--delete-data', '--confirm', 'blog'];
+  const setup = (init) => {
+    const cf = makeCf(init); seed(cf, 'blog', [sa.TAG], WP); cf.buckets.add('pf-sa-blog-media');
+    return cf;
+  };
+
+  // approach A with --delete-data: this refusal prints the MySQL notice too.
+  const mysql = () => { const cf = makeCf(); seed(cf, 'mystore', [sa.TAG], A); return cf; };
+  for (const verb of [['remove'], ['preview', 'remove']]) {
+    const cf = mysql();
+    const r = await go([...verb, 'mystore', '--delete-data', '--confirm', 'mystore'], cf);
+    ok(`#4602 ${verb.join(' ')} of approach A with --delete-data names the account in its wrangler command`,
+      r.code === 2 && cf.writes().length === 0 && /cannot delete MySQL data/.test(r.err) && everyCommandNamesTheAccount(r.err) && !r.err.includes('undefined'), r.err);
+  }
+  const json = mysql();
+  const printed = [];
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = json.fetchImpl;
+    await shell.run(['site', 'remove', 'mystore', '--edge', 'cloudflare', '--state', work, '--delete-data', '--confirm', 'mystore', '--json'],
+      baseEnv, { out: (m) => printed.push(String(m)), err: () => {}, fetchImpl: json.fetchImpl, sleep: async () => {} });
+  } finally { globalThis.fetch = original; }
+  const message = JSON.parse(printed.at(-1)).error.message;
+  ok('#4602 the same refusal with --json names the account too', /cannot delete MySQL data/.test(message) && everyCommandNamesTheAccount(message) && !message.includes('undefined'), message);
+
+  // --json: only a long error block is kept from its start. Long progress before a short error gives the last 2000, as before.
+  const { machine } = await imp('deploy/provision/site-command.mjs');
+  const said = [...Array.from({ length: 80 }, (_, i) => `progress line ${i} ${'x'.repeat(40)}`), 'error: a short final reason'];
+  const envelope = [];
+  await machine('site remove', ['--json'], {}, { out: (m) => envelope.push(String(m)), err: () => {} }, async (cio) => { for (const l of said) cio.err(l); return 2; });
+  const kept = JSON.parse(envelope.at(-1)).error.message;
+  ok('#4602 --json: long progress and a short final error keep the last 2000 characters', said.join('\n').length > 2000 && kept === said.join('\n').slice(-2000), `${kept.length} ${kept.slice(0, 120)}`);
+
+  // Pages loop: it stops at the first project not proven static, and keeps the failures before it.
+  const pages = ['gone', 'docs', 'third'].map((name) => ({ name, deployment_configs: {}, latest_deployment: { id: 'd' } }));
+  const stop = setup({ pages, history: [{ id: 'd', uses_functions: true }] });
+  const rs = await go(args, stop);
+  const histories = stop.calls.filter((c) => /\/pages\/projects\/[^/]+\/deployments/.test(c));
+  ok('#4602 the history reads stop at the first project that is not static, and the failed read before it is still named',
+    histories.length === 2 && !histories.some((c) => c.includes('/third/')) && rs.code === 3 && /entirely static.*gone \(HTTP 404/.test(rs.err), `${histories.length} ${rs.code} ${rs.err}`);
+
+  // A gradual deployment of another Worker: its own advice, the check is as strict.
+  const slow = setup({ gradual: ['other'] }); seed(slow, 'other', [], []);
+  const rg = await go(args, slow);
+  ok('#4602 another Worker in a gradual deployment: exit 2, no DELETE, advice to finish or roll it back, no permission advice',
+    rg.code === 2 && deletes(slow).length === 0 && /gradual deployment \(no version at 100%\).*: other\. Finish or roll back the gradual deployment of each, and run again\./.test(rg.err)
+    && !/Scripts Read|Pages Read/.test(rg.err), `${rg.code} ${rg.err}`);
+  slow.gradual = [];
+  const done = await go(args, slow);
+  ok('#4602 after the deployment is finished the same command removes all', done.code === 0 && !slow.scripts.has('blog') && !slow.buckets.has('pf-sa-blog-media'), `${done.code} ${done.err}`);
 }
 
 // pagefeather#3206: the kind is read again right before the DELETE. A name that turns into another kind between the two reads is refused,
