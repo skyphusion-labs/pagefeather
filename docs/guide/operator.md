@@ -227,6 +227,12 @@ also removes the database with the Worker.
 npx pagefeather@0.7.2 site remove my-blog --delete-data --confirm my-blog --report my-blog.remove.json
 ```
 
+In a release after 0.7.2 with the fix for #4602, a sharing read that fails
+(see [limits](limits.md#standalone-worker-media-bucket-checks-2254)) ends with
+exit status 2 before the first delete. There is then no report file. Correct the
+cause and run the same command again. 0.7.2 deletes the Worker in that case and
+exits 3.
+
 Exit status 3 means the removal could not confirm all of its work. Use
 the saved report after the Worker is gone:
 

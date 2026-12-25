@@ -20,7 +20,7 @@ with a token that has fewer:
 - To remove the site with `--delete-data`: the same three, and Cloudflare Pages
   Read. The command reads your Workers and your Pages projects to prove that no
   other script uses the bucket or the KV namespace. Without Pages Read it
-  cannot prove that, so it keeps them (see the end of this section).
+  cannot prove that (see the end of this section for what it then does).
 
 Copy your Cloudflare Account ID too.
 
@@ -77,6 +77,10 @@ and exits 3. The 0.6.0 message did not name the missing permission; the 0.7.0 me
 ([#3297](https://github.com/skyphusion-labs/pagefeather/pull/3297), read from the code, not run on a live account). `--confirm <site>` is new in 0.7.0: it
 is the site name again, to show you mean it. See
 [npm removal limits](limits.md#the-npm-package-npx-pagefeather).
+
+This is what 0.7.2 does. A release after 0.7.2 with the fix for #4602 refuses
+instead, when a list or a script that it needs cannot be read: it exits 2 and
+deletes nothing. Give the permission and run the same command again.
 
 In 0.7.2 `worker` is the old spelling of `site`. It works with a note and is
 removed in 0.8.0. Do not run `site` on 0.6.0: it prints `"site" was removed in 0.6.0`.

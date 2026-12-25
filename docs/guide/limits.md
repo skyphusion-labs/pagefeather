@@ -329,7 +329,14 @@ The steps are in [onboarding](onboarding.md#the-npm-package-no-clone). These are
 
 ## Standalone Worker media bucket checks (#2254)
 
-Removal lists the account's Workers and follows any additional pages. It also checks dispatch Workers and Pages project settings before deleting a media bucket or cache namespace. Give the token Pages Metadata Read or Pages Read for the inventory. If the inventory is unreadable, or a Pages deployment may still use an older binding, the command keeps the resource and reports it. The Worker and its SQLite database can still be removed with `--delete-data`.
+Removal lists the account's Workers and follows any additional pages. It also checks dispatch Workers and Pages project settings before deleting a media bucket or cache namespace. Give the token Pages Metadata Read or Pages Read for the inventory. If a Pages deployment may still use an older binding, the command keeps the resource and reports it. The Worker and its SQLite database can still be removed with `--delete-data`.
+
+If a list, or a script or project in a list, cannot be read, the release decides what happens:
+
+- **0.7.2** removes the Worker, keeps the resource and exits 3. A second run cannot finish: it finds no Worker.
+- **A release after 0.7.2 with the fix for #4602** exits 2 and deletes nothing, the Worker included. Correct the cause (for example, give the permission) and run the same command again. If the read fails each time, the message gives the steps to remove the site by hand, without the proof. A failed read of the deployment history of a Pages project is not in this case: the command keeps the resource and removes the Worker, as before.
+
+Cloudflare refuses to delete an R2 bucket that holds objects. Empty it first: see [Delete buckets](https://developers.cloudflare.com/r2/buckets/delete-buckets/) (read 2026-12-25).
 
 Use `worker add ... --retry-file ./site.retry.json` to retry a failed add before the Worker upload starts. Run the same command with the same file. The file records a random suffix for this run's R2 bucket and KV namespace. Keep it private. It contains no passwords or tokens. A successful add removes the file. A rerun must name the same token file and admin file paths as the first run. After a successful add no file shows that run; see [Files of an add that stopped](operator.md#files-of-an-add-that-stopped). If the upload starts, inspect the Worker before deciding how to recover. An interrupted process can leave a lock file. Remove the lock only after you confirm the process recorded in it has stopped. An empty lock names no process: see [Files of an add that stopped](operator.md#files-of-an-add-that-stopped). This option covers plain WordPress and sites using an existing Hyperdrive config. It does not retry PlanetScale database creation.
 
