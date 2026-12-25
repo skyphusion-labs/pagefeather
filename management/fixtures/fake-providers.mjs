@@ -14,6 +14,7 @@ import { hostedStore } from '../install/store-ops.mjs';
 import { sqliteDriver } from '../sqlite.mjs';
 import * as storeDriver from '../store-driver.mjs';
 import { gated } from '../store-driver.mjs';
+import { bytesOf, databaseOf } from './sqlite-bytes.mjs';
 
 // One statement, as both providers answer it: rows for a read, a count for a change.
 function run(db, sql, args) {
@@ -24,7 +25,7 @@ function run(db, sql, args) {
 }
 
 // The SQLite of D1 keeps the JSON type of a subquery, so its head of a store has the writer rows as a list.
-// SQLite in Node gives them as a string. json() gives the D1 form here (tests/management/store-d1-drill.mjs).
+// SQLite in Node gives them as a string. json() gives the D1 form here (management/race/store-drill.mjs).
 const WRITERS = '(SELECT json_group_array(json_array(store_id, generation, phase)) FROM writer_authority)';
 const asD1 = sql => sql.replaceAll(WRITERS, `json(${WRITERS})`);
 
@@ -140,12 +141,13 @@ export function fakeCloud({ app = false } = {}) {
         const item = state.databases.get(key);
         if (method === 'GET' && path.endsWith('/time_travel/bookmark')) {
           const made = 'bookmark-' + id();
-          state.bookmarks.set(made, item.db.serialize());
+          state.bookmarks.set(made, bytesOf(item.db));
           return reply(200, { success: true, result: { bookmark: made } });
         }
         const wanted = state.bookmarks.get(new URL('http://x' + path).searchParams.get('bookmark'));
         if (method !== 'POST' || !wanted) return reply(400);
-        item.db.deserialize(wanted);
+        item.db.close();
+        item.db = databaseOf(wanted);
         return reply(200, { success: true, result: { bookmark: 'bookmark-' + id() } });
       }
       if (method === 'DELETE') { state.databases.delete(key); return reply(200, {}); }

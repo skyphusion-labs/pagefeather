@@ -109,7 +109,7 @@ test('copy: a head in the form of D1 is equal to that of the file, and another h
     const result = await driver.read(statement);
     if (result.rows[0]?.head) {
       const [seq, digest, writers] = JSON.parse(result.rows[0].head);
-      result.rows[0] = { head: JSON.stringify(change([seq, digest, JSON.parse(writers)])) };
+      result.rows[0] = { head: JSON.stringify(change([seq, digest, typeof writers === 'string' ? JSON.parse(writers) : writers])) };
     }
     return result;
   } });

@@ -11,6 +11,7 @@ import { DatabaseSync, StatementSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { fakeCloud, freshOf } from './fixtures/fake-providers.mjs';
+import { bytesOf, databaseOf } from './fixtures/sqlite-bytes.mjs';
 import { serviceStore } from './hosts/store.mjs';
 import { runManage } from './install/command.mjs';
 import { localTarget, startCommand } from './install/local.mjs';
@@ -78,12 +79,18 @@ async function fixture(host, version, body, { seed = '', writer } = {}) {
   const read = () => JSON.parse(readFileSync(path, 'utf8'));
   const edit = change => { const record = read(); change(record); writeFileSync(path, JSON.stringify(record), { mode: 0o600 }); };
   const key = () => read().steps.database.id;
-  const bytes = () => host === 'local' ? readFileSync(read().storePath) : cloud.state.databases.get(key()).db.serialize();
+  const bytes = () => host === 'local' ? readFileSync(read().storePath) : bytesOf(cloud.state.databases.get(key()).db);
   // The live store, open for the time of one call.
   const live = async use => {
     if (host !== 'local') return use(cloud.state.databases.get(key()).db);
     const db = new DatabaseSync(read().storePath);
     try { return await use(db); } finally { db.close(); }
+  };
+  // The bytes become the whole live database.
+  const setStore = (bytes, id = key()) => {
+    const item = cloud.state.databases.get(id);
+    item.db.close();
+    item.db = databaseOf(bytes);
   };
   const put = async (from, text = '', { storeId, generation } = read()) => {
     const db = new DatabaseSync(':memory:');
@@ -94,8 +101,8 @@ async function fixture(host, version, body, { seed = '', writer } = {}) {
       db.exec(`INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t', 'p');
         INSERT INTO sites (tenant, id) VALUES ('t', 's');
         INSERT INTO tokens (digest, tenant, principal, expires_at) VALUES ('${TOKEN}', 't', 'p', 9999999999999); ${text}`);
-      if (host === 'local') writeFileSync(read().storePath, db.serialize());
-      else cloud.state.databases.get(key()).db.deserialize(db.serialize());
+      if (host === 'local') writeFileSync(read().storePath, bytesOf(db));
+      else setStore(bytesOf(db));
     } finally { db.close(); }
   };
   const store = db => managementStore(sqliteDriver(db), read());
@@ -105,7 +112,7 @@ async function fixture(host, version, body, { seed = '', writer } = {}) {
     assert.equal((await run('install', ...host === 'local' ? ['--port', String(port), '--store', join(directory, 'm.db')] : [])).code, 0);
     if (version) await put(version, seed, writer ?? read());
     cloud.state.calls.length = 0;
-    await body({ state: cloud.state, run, read, edit, live, put, store, bytes, copies, hooks, directory, path, port, versionNow,
+    await body({ state: cloud.state, run, read, edit, live, put, store, bytes, copies, hooks, directory, path, port, versionNow, setStore,
       send: cloud.fetchImpl });
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
@@ -309,7 +316,7 @@ test('cloudflare: a write between copy and bookmark stops the move, and a second
 
 test('bunny: a move that the provider lost is seen after the wait, and nothing is deployed', () => fixture('bunny', 3, async at => {
   const old = at.bytes();
-  at.hooks.sleep = async ms => { if (ms === 15000) await at.live(db => db.deserialize(old)); };
+  at.hooks.sleep = async ms => { if (ms === 15000) at.setStore(old); };
   const done = await at.run('upgrade', ...CONFIRM);
   assert.equal(done.code, 3, done.text);
   assert.match(done.text, /a new read of the store does not show it/);
@@ -355,13 +362,13 @@ for (const host of HOSTED) {
     if (host === 'bunny') {
       // The provider loses the move in the wait.
       const [now, old] = [at.bytes(), readFileSync(at.read().copies[1].path)];
-      at.hooks.sleep = ms => ms === 15000 ? at.live(db => db.deserialize(old)) : undefined;
+      at.hooks.sleep = ms => ms === 15000 ? at.setStore(old) : undefined;
       const lost = await at.run('upgrade');
       assert.deepEqual([lost.code, /does not show it/.test(lost.text)], [3, true], lost.text);
       assert.deepEqual(sent(at.state), []);
       assert.ok(at.read().schemaMove);
       at.hooks.sleep = null;
-      await at.live(db => db.deserialize(now));
+      at.setStore(now);
     }
     const done = await at.run('upgrade');
     assert.equal(done.code, 0, done.text);
@@ -575,7 +582,7 @@ async function stoppedBookmark(body, { landed = false, version = 3 } = {}) {
     const count = version > 1 ? 1 : 'unknown';
     const lost = async url => url.includes('/time_travel/restore') ? new Response('{}', { status: 500 }) : null;
     at.hooks.answer = async (url, init) => {
-      if (landed && url.includes('/time_travel/restore')) at.state.databases.get(at.read().steps.database.id).db.deserialize(at.state.bookmarks.get(at.read().copies[0].bookmark.id));
+      if (landed && url.includes('/time_travel/restore')) at.setStore(at.state.bookmarks.get(at.read().copies[0].bookmark.id));
       return lost(url, init);
     };
     const stop = await back(at, 'bookmark', count);
@@ -620,11 +627,13 @@ test('restore: from bookmark to file, a store that is not read or is in another 
   // A store that has only one of the two rows, and one with the version of the copy and another history.
   await at.live(db => db.exec('INSERT INTO schema_version VALUES (4)'));
   assert.match((await unchanged(at, () => back(at, 'file', 1))).text, /not as this restore left it/);
-  await at.live(db => { db.deserialize(at.state.bookmarks.get(at.read().copies[0].bookmark.id)); raw(db, 'late', 'x'); });
+  at.setStore(at.state.bookmarks.get(at.read().copies[0].bookmark.id));
+  await at.live(db => { raw(db, 'late', 'x'); });
   assert.match((await unchanged(at, () => back(at, 'file', 1))).text, /not as this restore left it/);
-  await at.live(db => { db.deserialize(at.state.bookmarks.get(at.read().copies[0].bookmark.id)); db.exec("DROP TRIGGER audit_update; UPDATE audit SET digest = 'other'"); });
+  at.setStore(at.state.bookmarks.get(at.read().copies[0].bookmark.id));
+  await at.live(db => { db.exec("DROP TRIGGER audit_update; UPDATE audit SET digest = 'other'"); });
   assert.match((await unchanged(at, () => back(at, 'file', 1))).text, /not as this restore left it/, 'the same sequence with another digest');
-  await at.live(db => db.deserialize(closed));
+  at.setStore(closed);
   assert.equal((await back(at, 'file', 1)).code, 0);
 }));
 
@@ -652,7 +661,7 @@ test('restore: from bookmark to file is saved before the load and goes one way o
 }));
 
 test('restore: a Time Travel call that lands after the load is seen by the last read', () => stoppedBookmark(async at => {
-  at.hooks.sleep = ms => ms === 15000 ? at.live(db => db.deserialize(at.state.bookmarks.get(at.read().copies[0].bookmark.id))) : undefined;
+  at.hooks.sleep = ms => ms === 15000 ? at.setStore(at.state.bookmarks.get(at.read().copies[0].bookmark.id)) : undefined;
   const late = await back(at, 'file', 1);
   assert.equal(late.code, 3, late.text);
   assert.deepEqual([at.read().restore.from, at.read().writes], ['file', false]);
@@ -690,7 +699,7 @@ for (const host of HOSTED) {
 test('bunny: a restore that the provider lost is seen after the wait', () => fixture('bunny', 3, async at => {
   await upgraded(at);
   const now = at.bytes();
-  at.hooks.sleep = async ms => { if (ms === 15000) await at.live(db => db.deserialize(now)); };
+  at.hooks.sleep = async ms => { if (ms === 15000) at.setStore(now); };
   const done = await back(at, 'file', 0);
   assert.equal(done.code, 3, done.text);
   assert.ok(at.read().restore);
@@ -1102,9 +1111,8 @@ test('local: remove checks the main store before it deletes a copy', () => fixtu
 // ---- a store move that an older package started (#4696) ----
 // The rows of a store, in the schema of an older version.
 function inVersion(bytes, version) {
-  const now = new DatabaseSync(':memory:'), old = new DatabaseSync(':memory:');
+  const now = databaseOf(bytes), old = new DatabaseSync(':memory:');
   try {
-    now.deserialize(bytes);
     old.exec(oldSchema(version) + 'PRAGMA foreign_keys = OFF; DELETE FROM schema_version');
     for (const { name } of old.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()) {
       const names = db => db.prepare(`PRAGMA table_info(${name})`).all().map(row => row.name);
@@ -1113,7 +1121,7 @@ function inVersion(bytes, version) {
       for (const row of now.prepare(`SELECT ${both} FROM ${name}`).all()) insert.run(...Object.values(row));
     }
     old.exec(`UPDATE schema_version SET version = ${version}`);
-    return old.serialize();
+    return bytesOf(old);
   } finally { now.close(); old.close(); }
 }
 // A move that stopped before "writer.open": both stores are there and paused.
@@ -1145,17 +1153,17 @@ async function stoppedMove(host, versions, body) {
     assert.ok(stop, 'the move stopped');
     const { move, storePath, steps } = at.read();
     assert.ok(move && !move.pointed);
-    const files = host === 'local' ? [storePath, move.path] : [at.state.databases.get(steps.database.id).db, at.state.databases.get(steps[move.key].id).db];
-    const get = one => host === 'local' ? readFileSync(one) : one.serialize();
+    const files = host === 'local' ? [storePath, move.path] : [steps.database.id, steps[move.key].id];
+    const get = one => host === 'local' ? readFileSync(one) : bytesOf(at.state.databases.get(one).db);
     for (const [i, one] of files.entries()) {
       if (versions[i] === SCHEMA_VERSION) continue;
       const bytes = inVersion(get(one), versions[i]);
-      if (host === 'local') writeFileSync(one, bytes); else one.deserialize(bytes);
+      if (host === 'local') writeFileSync(one, bytes); else at.setStore(bytes, one);
     }
     const all = () => files.map(get);
     for (const bytes of all()) {
-      const db = new DatabaseSync(':memory:');
-      try { db.deserialize(bytes); assert.equal(db.prepare('SELECT phase FROM writer_authority').get().phase, 'paused'); } finally { db.close(); }
+      const db = databaseOf(bytes);
+      try { assert.equal(db.prepare('SELECT phase FROM writer_authority').get().phase, 'paused'); } finally { db.close(); }
     }
     at.state.calls.length = 0;
     await body({ ...at, files, all });
@@ -1232,7 +1240,7 @@ for (const host of HOSTS) {
     if (host !== 'local') return;
     // No row at all: the named file can go, and "install" then works.
     const db = new DatabaseSync(':memory:');
-    try { db.exec(oldSchema(3)); writeFileSync(at.read().storePath, db.serialize()); } finally { db.close(); }
+    try { db.exec(oldSchema(3)); writeFileSync(at.read().storePath, bytesOf(db)); } finally { db.close(); }
     const { storePath } = at.read(), no = await unchanged(at, () => at.run('install'));
     assert.ok(no.text.includes(`or delete the empty file ${storePath} and run "install" again`), no.text);
     unlinkSync(storePath);

@@ -1,22 +1,22 @@
 // "manage upgrade" and "manage restore --from file" on the local D1 of Wrangler (#4692). The other tests use
 // SQLite in Node, and D1 gives some replies another form. No account and no network. An offline pass says
 // nothing about Time Travel.
-//   node tests/management/store-d1-drill.mjs [the package.json of an installed Wrangler]
+//   node management/race/store-drill.mjs [the package.json of an installed Wrangler]
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { copiesFolder, copyName, headParts, recordedCopy, tableDigests } from '../../management/install/store-copy.mjs';
-import { newRecord, saveRecord } from '../../management/install/record.mjs';
-import { hostedRestore, restoreStore } from '../../management/install/store-restore.mjs';
-import { upgradeStore, versionOf } from '../../management/install/store-upgrade.mjs';
-import { connect } from '../../management/race/connect.mjs';
-import { localD1 } from '../../management/race/rehearse.mjs';
-import { schemaStatements, storeHead } from '../../management/schema.mjs';
-import { managementStore, newClaimId } from '../../management/store.mjs';
+import { copiesFolder, copyName, headParts, recordedCopy, tableDigests } from '../install/store-copy.mjs';
+import { newRecord, saveRecord } from '../install/record.mjs';
+import { hostedRestore, restoreStore } from '../install/store-restore.mjs';
+import { upgradeStore, versionOf } from '../install/store-upgrade.mjs';
+import { connect } from './connect.mjs';
+import { localD1 } from './rehearse.mjs';
+import { schemaStatements, storeHead } from '../schema.mjs';
+import { managementStore, newClaimId } from '../store.mjs';
 
 const wrangler = resolve(process.argv[2] ?? join(import.meta.dirname, '../../deploy/tools/package.json'));
-const oldSchema = version => readFileSync(new URL(`../../management/fixtures/schema-v${version}.sql`, import.meta.url), 'utf8');
+const oldSchema = version => readFileSync(new URL(`../fixtures/schema-v${version}.sql`, import.meta.url), 'utf8');
 const TOKEN = 'a'.repeat(64);
 const claim = () => ({ claimId: newClaimId(), actor: 'drill' });
 
