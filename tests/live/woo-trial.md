@@ -18,6 +18,16 @@ when expired drafts are already present.
    `PF_WOO_ORIGIN` (store HTTPS origin), `PF_WOO_SINK` (sink HTTPS origin)
    and `PF_WOO_KEY` (the sink key) privately at runtime. Never embed a key
    in a package, tracked config or static asset.
+
+   From the repository root, run
+   `python3 research/woo-trial-3828/stage.py /absolute/path/to/throwaway-checkout`
+   once before building. This edits the checkout, copies the fixture and
+   entry files and patches the HTTP bridge. Do not repeat those edits by
+   hand. The patched `runtime/index/boot.mjs` writes the four constants to
+   `wp-runtime.php` only when the store has the `WOO_KEY` secret. Use the
+   store and sink HTTPS origins without paths for `SITE_ORIGIN` and
+   `TRIAL_SINK`. Bind the same 64 hexadecimal characters as the secret on
+   both Workers. Never deploy the staged tree to a production site.
 3. Wrap the store fetch handler in `gate(site)` from `woo-gate.mjs`. Export
    the normal bindings including the primary PHP object. The throwaway
    subclass needs `trialIdentity()` returning a UUID unique per instance
