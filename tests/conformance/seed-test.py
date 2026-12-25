@@ -24,10 +24,21 @@ The full seed (every item set and checked, and a reseed) is verified against a r
       password (DELETE of its uuid). Nothing named conformance-reset-* remains. A failed revoke stops the seed.
 Run: python3 -I tests/conformance/seed-test.py
 """
-import hashlib, json, os, re, subprocess, sys, threading
+import atexit, hashlib, json, os, re, shutil, subprocess, sys, tempfile, threading
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 SEED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seed.py")
 FAKE_IMAGE = b"\x89PNG\r\n\x1a\n stub image for seed-test"
+FAKE_BLOB = hashlib.sha1(b"blob %d\0" % len(FAKE_IMAGE) + FAKE_IMAGE).hexdigest()
+# #4703: seed.py takes the blob shas from pins.env beside it and has no override. So the whole runs use a COPY of seed.py
+# whose pins.env names the stub image; the real pins are judged on their own below.
+REAL_SEED = SEED
+PINS = open(os.path.join(os.path.dirname(SEED), "pins.env")).read()
+FAKE_DIR = tempfile.mkdtemp(prefix="seed-test-pins-")
+atexit.register(shutil.rmtree, FAKE_DIR, True)
+shutil.copy(SEED, FAKE_DIR)
+with open(os.path.join(FAKE_DIR, "pins.env"), "w") as _f:
+    _f.write(re.sub(r'(?m)^WC_IMAGE_BLOBS=.*$', 'WC_IMAGE_BLOBS="%s %s %s"' % ((FAKE_BLOB,) * 3), PINS))
+SEED = os.path.join(FAKE_DIR, "seed.py")
 fails = []
 def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + ("" if ok else "  " + str(detail)[:300]))
@@ -214,14 +225,15 @@ class Site(BaseHTTPRequestHandler):
                 self.send_header("content-length", str(len(body))); self.end_headers(); self.wfile.write(body)
                 return
             return self.reply(200, b"0123456789", "text/plain")
-        # The pinned upstream test images (SEED_GH_API and SEED_GH_RAW point here): the contents API answers the git
-        # blob sha, raw answers the bytes. No network.
-        if path.startswith("/gh-api/repos/woocommerce/woocommerce/contents/") and method == "GET":
-            st.setdefault("gh", []).append("api")
-            return self._json(200, {"sha": hashlib.sha1(b"blob %d\0" % len(FAKE_IMAGE) + FAKE_IMAGE).hexdigest()})
+        # The pinned upstream test images (SEED_GH_RAW points here). No network. raw_fail: that many 503 answers first;
+        # raw_bytes: what a 200 carries. Any other GitHub path is recorded as "other" (there is no API call, #4703).
         if path.startswith("/gh-raw/woocommerce/woocommerce/") and method == "GET":
             st.setdefault("gh", []).append("raw")
-            return self.reply(200, FAKE_IMAGE, "image/png")
+            if st["gh"].count("raw") <= st.get("raw_fail", 0):
+                return self.reply(503, b"busy", "text/plain")
+            return self.reply(200, st.get("raw_bytes", FAKE_IMAGE), "image/png")
+        if path.startswith("/gh-"):
+            st.setdefault("gh", []).append("other")
         if path.startswith("/wp-content/uploads/") and method == "GET":
             name = path.rsplit("/", 1)[-1]
             return self.reply(404 if name in st.get("missing_files", ()) else 200, b"x", "image/png")
@@ -462,7 +474,7 @@ def run_email_editor_seed(extra_env=None, **flags):
     out = os.path.join(os.environ.get("TMPDIR", "/tmp"), "seed-email-%d" % os.getpid())
     stub = "http://127.0.0.1:%d" % srv.server_address[1]
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "B": stub, "ADMIN_PASSWORD": "x",
-           "SEED_GH_API": stub + "/gh-api", "SEED_GH_RAW": stub + "/gh-raw", "SEED_RETRY_BACKOFF": "0"}
+           "SEED_GH_RAW": stub + "/gh-raw", "SEED_RETRY_BACKOFF": "0"}
     env.update(extra_env or {})
     p = subprocess.run([sys.executable, "-I", SEED, out], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
     srv.shutdown()
@@ -569,8 +581,58 @@ check("images whose files load: no delete, no upload", not state.get("media_dele
 p, state, report = run_email_editor_seed(missing_files=["image-02-150x150.png"])
 check("an image whose thumbnail answers 404 is deleted (force) and uploaded again, from the stub (no network)",
       any(r.startswith("/wp/v2/media/") for r in state.get("media_deleted", [])) and any("image-02.png" in d for d in state.get("media_posted", []))
-      and state.get("gh") == ["api", "raw"],
+      and state.get("gh") == ["raw"],
       (state.get("media_deleted"), state.get("media_posted"), state.get("gh")))
+
+# #4703: where the image bytes come from, and what a failure says.
+def image_run(extra_env=None, **flags):
+    p, state, report = run_email_editor_seed(extra_env, missing_files=["image-02-150x150.png"], **flags)
+    checks = (report or {}).get("checks", {})
+    bad = {k: v for k, v in checks.items() if k.startswith("image image-02.png matches the pin")}
+    return state, any("image-02.png" in d for d in state.get("media_posted", [])), state.get("gh", []), bad
+
+state, up, gh, bad = image_run(raw_fail=2)
+check("a download that fails twice and then works: three tries, the image is uploaded, no failed pin check",
+      up and gh == ["raw"] * 3 and not bad, (up, gh, bad))
+state, up, gh, bad = image_run(raw_fail=99)
+check("a download that never works: four tries, no upload, the failed check names the status of each",
+      not up and gh == ["raw"] * 4 and list(bad) == ["image image-02.png matches the pin (http 503 503 503 503)"]
+      and bad[list(bad)[0]].get("http") == [503] * 4 and bad[list(bad)[0]].get("want_blob") == FAKE_BLOB, (up, gh, bad))
+state, up, gh, bad = image_run(raw_bytes=FAKE_IMAGE + b"x")
+check("wrong bytes from the download: one try, no upload, the check fails with both shas",
+      not up and gh == ["raw"] and list(bad) == ["image image-02.png matches the pin"]
+      and bad[list(bad)[0]].get("got_blob") not in (None, FAKE_BLOB) and bad[list(bad)[0]].get("want_blob") == FAKE_BLOB, (up, gh, bad))
+
+def checkout(data):
+    d = tempfile.mkdtemp(prefix="seed-test-wc-", dir=FAKE_DIR)
+    folder = os.path.join(d, "wc-" + _seed.wc_sha(), _seed.IMG_PATH)
+    os.makedirs(folder)
+    with open(os.path.join(folder, "image-02.png"), "wb") as f:
+        f.write(data)
+    return d
+
+state, up, gh, bad = image_run({"SEED_WC_DIR": checkout(FAKE_IMAGE)})
+check("an image in the box's WooCommerce checkout: uploaded with no download", up and gh == [] and not bad, (up, gh, bad))
+state, up, gh, bad = image_run({"SEED_WC_DIR": checkout(b"other bytes")})
+check("wrong bytes in the checkout: no upload and no download instead, the check fails",
+      not up and gh == [] and len(bad) == 1 and bad[list(bad)[0]].get("source") == "checkout", (up, gh, bad))
+state, up, gh, bad = image_run({"SEED_WC_DIR": os.path.join(FAKE_DIR, "no-such-folder")})
+check("no checkout in SEED_WC_DIR: the image is downloaded", up and gh == ["raw"] and not bad, (up, gh, bad))
+
+def pins_agree(text):
+    v = dict(re.findall(r'(?m)^(WC_SHA|WC_IMAGES_AT|WC_IMAGE_BLOBS)="?([0-9a-f ]+?)"?\s*$', text))
+    return bool(v.get("WC_SHA")) and v.get("WC_IMAGES_AT") == v["WC_SHA"] and len(v.get("WC_IMAGE_BLOBS", "").split()) == 3
+
+check("pins.env: the image blob shas were computed at the pinned WC_SHA (WC_IMAGES_AT), and there are three", pins_agree(PINS))
+check("the same check goes red when WC_SHA moves and the blob shas do not",
+      not pins_agree(re.sub(r"(?m)^WC_SHA=.*$", "WC_SHA=" + "1" * 40, PINS)))
+_rspec = importlib.util.spec_from_file_location("seed_real", REAL_SEED); _real = importlib.util.module_from_spec(_rspec); _rspec.loader.exec_module(_real)
+check("seed.py reads the three pinned shas from the real pins.env",
+      sorted(_real.image_blobs()) == sorted(_real.IMAGES) and all(v in PINS for v in _real.image_blobs().values()))
+# box-job.sh names the folder that holds the checkout vps-run.sh install wc makes (<work-dir>/wc-<sha>)
+BOX = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "box-job.sh")).read()
+check("box-job.sh hands the seed the wc work folder it installs into, before any seed",
+      "export SEED_WC_DIR=$ROOT/work-wc" in BOX and 'vps-run.sh install wc "$ROOT/work-wc"' in BOX)
 
 def woo_routes(state):
     return [r for _m, r in state.get("routes", []) if r.startswith("/wc/") or r.startswith("/wc-admin/")]

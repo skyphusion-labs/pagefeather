@@ -125,6 +125,7 @@ set -u
 ulimit -c 0   # no core dump: the admin password of the server is in the memory of the processes of this job
 export HOME=${BOX_HOME:-/root}   # BOX_HOME: the offline preflight (#2546) runs this script on a laptop
 ROOT=${BOX_ROOT:-/root}; OUT=${BOX_OUT:-$ROOT/out}; RAW=$ROOT/job.raw; PFD=$ROOT/pf; C=tests/conformance; S=$PFD/$C
+export SEED_WC_DIR=$ROOT/work-wc   # #4703: seed.py reads the WooCommerce test images from the checkout "vps-run.sh install wc" makes here
 O=$ROOT/stage   # EVERY job file is written here, never to $OUT (RV-1629b B1); finalize moves files to $OUT only after the scans pass
 mkdir -p "$OUT" "$O"; chmod 700 "$OUT" "$O"; : > "$RAW"; chmod 600 "$RAW"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"
 exec >> "$RAW" 2>&1

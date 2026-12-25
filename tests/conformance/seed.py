@@ -27,7 +27,7 @@ half and the browser half. runner.py (the browser half) only checks. It writes, 
   4. the user "customer": role customer, customer@woocommercecoree2etestsuite.com, Jane Smith, a new generated
      password; checked by a form login;
   5. the media items image-01, image-02 and image-03 from WooCommerce's test-data/images at WC_SHA (the files
-     image-0N.png), each checked against the upstream git blob sha before upload, found by search after. Upstream's
+     image-0N.png), each checked against the git blob sha pinned in pins.env (WC_IMAGE_BLOBS) before upload, found by search after. Upstream's
      image-01.png is a JPEG (its first bytes are FF D8 FF E0), so WordPress stores it as image-01.jpg, on stock too
      (wp_check_filetype_and_ext names a file by its content; WP-CLI's media import goes through the same code). So
      an item is matched by its stem, and seed.json records the name WordPress gave it. A found item whose full file
@@ -82,6 +82,8 @@ python3. TLS stays verified. The macOS Command Line Tools python3 ignores SSL_CE
   ADMIN_USER (default admin). ADMIN_PASSWORD is the admin's current password: the workspace's on a first seed,
   or the WP_PASSWORD of <out-dir>/creds.env on a reseed (read from there when ADMIN_PASSWORD is unset).
   WC_SHA: the WooCommerce pin (default: tests/conformance/pins.env, else 11.2.1's commit).
+  SEED_WC_DIR: the folder that holds the WooCommerce checkout wc-<WC_SHA> (box-job.sh: $ROOT/work-wc). A test image
+     in it is read from disk; without it the image is downloaded from raw.githubusercontent.com, at most 4 tries.
   TURNSTILE_TEST_TOKEN: sent as cf-turnstile-response on a login, if set (the throwaway runs TURNSTILE_LOGIN=off).
 
 Writes <out-dir>/creds.env (mode 600; `export` lines, so `. creds.env` hands them to runner.py: WP_USERNAME,
@@ -108,9 +110,10 @@ RESET_GLOBAL_STYLES = os.environ.get("SEED_RESET_GLOBAL_STYLES") == "1"
 CUSTOMER = {"username": "customer", "email": "customer@woocommercecoree2etestsuite.com", "first_name": "Jane", "last_name": "Smith"}
 IMAGES = ("image-01.png", "image-02.png", "image-03.png")
 IMG_PATH = "plugins/woocommerce/tests/e2e/test-data/images/"
-# Where the pinned test images come from. The defaults are GitHub; seed-test.py points both at its stub, so the test
-# never depends on the network (an unauthenticated API call is rate limited on a shared CI runner: a flaky gate).
-GH_API = os.environ.get("SEED_GH_API", "https://api.github.com").rstrip("/")
+# Where the pinned test images come from (#4703): the box's own WooCommerce checkout (SEED_WC_DIR, box-job.sh), else the
+# raw host. Both are checked against the blob shas in pins.env. seed-test.py points the raw host at its stub.
+WC_DIR = os.environ.get("SEED_WC_DIR", "")
+IMAGE_TRIES = 4
 GH_RAW = os.environ.get("SEED_GH_RAW", "https://raw.githubusercontent.com").rstrip("/")
 WC_TAG_SHA = "67e007c3c4cca5725e056ddaaa2ed2fb0e282045"  # woocommerce 11.2.1
 UA = {"User-Agent": "pagefeather-conformance-seed"}
@@ -229,6 +232,50 @@ def wc_sha():
     except OSError:
         pass
     return WC_TAG_SHA
+
+
+def image_blobs():
+    """The pinned git blob sha of each test image (pins.env WC_IMAGE_BLOBS, in IMAGES order). Empty: none is readable."""
+    try:
+        for line in open(os.path.join(HERE, "pins.env")):
+            m = re.match(r'^WC_IMAGE_BLOBS="([0-9a-f]{40}(?: [0-9a-f]{40}){%d})"\s*$' % (len(IMAGES) - 1), line)
+            if m:
+                return dict(zip(IMAGES, m.group(1).split(" ")))
+    except OSError:
+        pass
+    return {}
+
+
+def blob_sha(data):
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def image_bytes(name, sha):
+    """The pinned test image: (data, None, {}), or (None, http, detail) when the check failed. http is "" unless a
+    download got no usable answer; then it is the status of each try. Wrong bytes are never tried again or replaced."""
+    want = image_blobs().get(name)
+    detail = {"wc_sha": sha, "want_blob": want}
+    if not want:
+        return None, "", detail
+    local = os.path.join(WC_DIR, "wc-" + sha, IMG_PATH, name) if WC_DIR else ""
+    if local and os.path.isfile(local):
+        with open(local, "rb") as f:
+            data = f.read()
+        if blob_sha(data) == want:
+            return data, None, {}
+        return None, "", dict(detail, source="checkout", got_blob=blob_sha(data))
+    statuses = []
+    for attempt in range(1, IMAGE_TRIES + 1):
+        c, data, _ = req(jar(), "%s/woocommerce/woocommerce/%s/%s%s" % (GH_RAW, sha, IMG_PATH, name))
+        statuses.append(c)
+        if c == 200:
+            if blob_sha(data) == want:
+                return data, None, {}
+            return None, "", dict(detail, source="download", got_blob=blob_sha(data), http=statuses)
+        if attempt < IMAGE_TRIES:
+            event("image-retry", name=name, attempt=attempt, of=IMAGE_TRIES, status=c)
+            time.sleep(retry_backoff() * attempt)
+    return None, " ".join(map(str, statuses)), dict(detail, source="download", http=statuses)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -785,12 +832,10 @@ def main():
                     continue
                 cd, _ = rest(a, n, "/wp/v2/media/%s?force=true" % match[0].get("id"), None, "DELETE")
                 event("reupload", name=name, missing=broken[:4], deleted=cd)
-            c, meta, _ = req(jar(), "%s/repos/woocommerce/woocommerce/contents/%s%s?ref=%s" % (GH_API, IMG_PATH, name, sha), headers={"Accept": "application/vnd.github+json"})
-            want = (js(meta) or {}).get("sha") if c == 200 else None
-            c, data, _ = req(jar(), "%s/woocommerce/woocommerce/%s/%s%s" % (GH_RAW, sha, IMG_PATH, name))
-            blob = hashlib.sha1(b"blob %d\0" % len(data or b"") + (data or b"")).hexdigest() if c == 200 else None
-            if not (want and blob == want):
-                check("image %s matches the pin" % name, False, wc_sha=sha, upstream_blob=want, got_blob=blob)
+            data, http_tries, why = image_bytes(name, sha)
+            if data is None:
+                # The statuses are in the name: the box log keeps the failed check names, not seed.json.
+                check("image %s matches the pin%s" % (name, " (http %s)" % http_tries if http_tries else ""), False, **why)
                 continue
             c, b, uh = req(a, "/?rest_route=/wp/v2/media", data, {"X-WP-Nonce": n, "Content-Type": "image/png", "Content-Disposition": 'attachment; filename="%s"' % name}, "POST", step="image %s uploads under its own stem" % name)
             r = js(b)
