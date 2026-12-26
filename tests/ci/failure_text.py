@@ -41,6 +41,8 @@ CLASSES = tuple(n for n, _ in RN._ERR_CLASSES) + ("other",)
 _OLD_WAIT = "waiting for expect("   # an older Playwright says `Timed out <n>ms waiting for expect(...)` for a wrong value
 _TIME_LIMIT = re.compile(r"(?i)\bTimeoutError\b|\btimeout\b.{0,80}\bexceeded\b|\btimed out\b|\bETIMEDOUT\b")
 MARKERS = ("(url)", "(secret)", "(long)", "(x)", "(host)", "(ip)", "(mail)", "(query)")
+# A mark as a value of redact.py: whole, or without the `)` that ends a value there. Masked again, the text would grow each pass and be lost as `(x)`.
+_MARKED = frozenset(MARKERS) | frozenset(m[:-1] for m in MARKERS)
 _ANSI = re.compile(r"\x1b\][^\x07\x1b]{0,2000}(?:\x07|\x1b\\)|\x1b\[[0-9;?]{0,32}[ -/]{0,4}[@-~]|\x1b.")
 _MS = re.compile(r"(?<![A-Za-z0-9])([0-9]{1,7})ms(?![A-Za-z0-9])")
 _QUERY = re.compile(r"\?[^\s\"'<>=?]{0,200}=[^\s\"'<>]{0,2000}")
@@ -169,14 +171,14 @@ def _pass(raw, forms):
         line, n = _shorten(_cut(line, _LINE_CUT))
         picked.append(line)
         count += n
-    s, n = RD.redact_text("\n".join(picked))
-    count += n
-    s = s.replace("***", "(secret)")
-    line = " / ".join(l.strip() for l in s.split("\n") if l.strip())
-    # The key and auth masks of runner.py run BEFORE the host mask: a dotted key (`config.auth`, `a.pass`) looks like a host, and as `(host)` it is no key.
-    keyed = RN.mask_keys(line)
-    count += max(0, _marks(keyed) - _marks(line))
-    line, n = _premask(keyed)
+    s = "\n".join(picked)
+    # redact.py and runner.py read the SAME unmasked text: after the mask of one of them, a key of the other that stood as a value is gone, and the
+    # value behind it stays (`password => auth = v`). They run BEFORE the host mask: a dotted key (`config.auth`) looks like a host, and as `(host)` it is no key.
+    keyed = RN.mask_keys(s, [(a, b) for a, b in RD.secret_spans(s) if s[a:b] not in _MARKED])
+    if keyed != s:
+        count += max(1, _marks(keyed) - _marks(s))
+    line = " / ".join(l.strip() for l in keyed.replace("***", "(secret)").split("\n") if l.strip())
+    line, n = _premask(line)
     count += n
     if not line.strip():
         return "", count

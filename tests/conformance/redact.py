@@ -106,39 +106,60 @@ def _spans(s, rx, stop):
         out.append((pos, end))
 
 
-def _mask_shapes(s):
+def _stars(_n):
+    return "***"
+
+
+def _mask_shapes(s, mask):
     """(text, count) with the values of the key, nonce and cookie-header shapes masked. All shapes read the SAME text, so the value one shape
     takes can never hide the key another shape needs (`password => nonce: v`)."""
     spans = _spans(s, SECRET_KV, _SECRET_END) + _spans(s, SECRET_ARROW, _SECRET_END) + _spans(s, WP_NONCE, _NONCE_END) + _spans(s, NONCE_ARROW, _NONCE_END)
     # every name=value pair of a Cookie or Set-Cookie header loses its value; the names stay, so the shape is readable
     for h in COOKIE_HDR.finditer(s):
         spans += [q.span(2) for q in COOKIE_PAIR.finditer(s, h.start(2), h.end(2))]
-    out, end, n = [], 0, 0
+    merged = []
     for a, b in sorted(spans):
-        if a >= end:
-            out += [s[end:a], "***"]
-            n += 1
-        end = max(end, b)
+        if merged and a < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    out, end = [], 0
+    for a, b in merged:
+        out += [s[end:a], mask(b - a)]
+        end = b
     out.append(s[end:])
-    return "".join(out), n
+    return "".join(out), len(merged)
 
 
-def redact_text(s):
-    """Returns (text, count). Only the secret part changes; a clean text comes back identical."""
-    s, a = URL.subn(lambda m: m.group(1) + m.group(2) + ":***@", s)
-    s, h = CURL_UQ.subn(lambda m: m.group(1) + "***", s)
-    s, h2 = CURL_U.subn(lambda m: m.group(1) + "***", s)
+def redact_text(s, mask=_stars):
+    """Returns (text, count). Only the secret part changes; a clean text comes back identical. mask(n) is what stands for n secret characters."""
+    def hide(m):
+        a, b = m.span(m.re.groups)   # the LAST group of each pattern below is the secret
+        return m.string[m.start():a] + mask(b - a) + m.string[b:m.end()]
+
+    s, a = URL.subn(hide, s)
+    s, h = CURL_UQ.subn(hide, s)
+    s, h2 = CURL_U.subn(hide, s)
     h += h2
-    s, i = BARE_USERINFO.subn(lambda m: m.group(1) + "***@", s)
-    s, b = AUTH.subn(lambda m: m.group(1) + "***", s)
-    s, c = COOKIE_NAMED.subn(lambda m: m.group(1) + "***", s)
-    s, d = COOKIE_SETTINGS.subn(lambda m: m.group(1) + "***", s)
-    s, f = _mask_shapes(s)
+    s, i = BARE_USERINFO.subn(hide, s)
+    s, b = AUTH.subn(hide, s)
+    s, c = COOKIE_NAMED.subn(hide, s)
+    s, d = COOKIE_SETTINGS.subn(hide, s)
+    s, f = _mask_shapes(s, mask)
     # A second time on the masked text: a nonce input reaches its value over a bounded distance, and a mask before it makes that distance shorter.
     g = 0
     if f:
-        s, g = _mask_shapes(s)
+        s, g = _mask_shapes(s, mask)
     return s, a + b + c + d + f + g + h + i
+
+
+def secret_spans(s):
+    """(start, end) of each part of s that redact_text hides, as places in s itself. s must hold no NUL character. For a caller that joins these
+    with the spans of another mask, so that neither mask reads a text the other one has cut (tests/ci/failure_text.py)."""
+    def nul(n):
+        return "\0" * n
+    # The second read is the key, nonce and cookie-header shapes on s as it is, with no earlier stage in front of them. Spans may overlap.
+    return [m.span() for out in (redact_text(s, nul)[0], _mask_shapes(s, nul)[0]) for m in re.finditer("\0+", out)]
 
 
 def b64_alignments(v):

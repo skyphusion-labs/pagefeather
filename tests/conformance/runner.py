@@ -41,7 +41,7 @@ Its siblings still run.
 summarize and compare turn reports into the rows of the support matrix: compare marks a
 test that fails on the stock baseline as "upstream", never as ours.
 """
-import argparse, base64, collections, http.cookiejar, importlib.util, json, os, re, shlex, sys, urllib.error, urllib.parse, urllib.request
+import argparse, base64, bisect, collections, http.cookiejar, importlib.util, json, os, re, shlex, sys, urllib.error, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DENY = {"ggc.sh", "www.ggc.sh"}
@@ -652,34 +652,44 @@ _ERR_SECRET_KV = re.compile(r"(?i)(" + _ERR_NAME_PART + r"\s*[:=]\s*)" + _ERR_VA
 # `=>` is ONE separator: a PHP array of var_export, of print_r, which closes a bracket first (`[key] =>`, `[key:Class:private] =>`), and of var_dump,
 # which puts `string(n)` before the value. The class of a private property is found by the `:private]` after it, never by a count of its characters.
 _ERR_SECRET_ARROW = re.compile(r"(?i)(" + _ERR_NAME_PART + r"(?:(?::protected|:[^\]\s]{0,300}:private)?\])?\s*=>\s*(?:string\([0-9]{1,9}\)\s*)?)" + _ERR_VALUE)
-_ERR_AUTH = re.compile(r"(?i)\b(" + _ERR_AUTH_WORDS + r")\s+\S{1,256}")
+_ERR_AUTH = re.compile(r"(?i)\b(?:" + _ERR_AUTH_WORDS + r")\s+(\S{1,256})")
+_ERR_LONG = re.compile(r"[A-Za-z0-9+/=_-]{20,}")   # a run this long is never published
 
 
-def _mask_pairs(line):
-    """line with each key and value of the two shapes above as (secret). Both read the SAME line, and each search starts again at the value of
-    the match before it, so the value one match takes can never hide the key behind it (`password => token => v`, `[password] => [token] => v`)."""
-    spans = []
-    for rx in (_ERR_SECRET_KV, _ERR_SECRET_ARROW):
-        m = rx.search(line)
-        while m:
-            spans.append(m.span())
-            m = rx.search(line, m.end(1))
+def _spans(rx, line, group):
+    """The span `group` of every match of rx. Each search starts again at the value (the end of group 1, or the start of group 2), not after the
+    match, so the value one match takes can never hide the key behind it (`password => token => v`, `[password] => [token] => v`, `bearer basic v`)."""
+    out, m = [], rx.search(line)
+    while m:
+        out.append(m.span(group))
+        m = rx.search(line, m.end(1) if group == 0 else m.start(1))
+    return out
+
+
+def mask_keys(line, more=()):
+    """line with what stands behind an auth word, and each secret-named key with its value, as (secret). Every shape reads the SAME line, so no mask
+    can hide a key from another. more: spans of this line that another mask hides. tests/ci/failure_text.py gives the spans of redact.py there, and
+    asks this before it masks host names: a dotted key (`config.auth`) looks like a host."""
+    runs = [m.span() for m in _ERR_LONG.finditer(line)]
+    spans = _spans(_ERR_AUTH, line, 1) + list(more)
+    prev = 0
+    for a, b in sorted(_spans(_ERR_SECRET_KV, line, 0) + _spans(_ERR_SECRET_ARROW, line, 0)):
+        # The name in a shape is bounded, so a match can start inside a long name (a dotted host). The whole name goes with it.
+        while a > prev and (line[a - 1].isalnum() or line[a - 1] in "_.-"):
+            a -= 1
+        # A long run that the mask cuts goes too: what would be left of it is too short to be masked as a long run.
+        k = bisect.bisect_left(runs, (a,)) - 1
+        if k >= 0 and a < runs[k][1] and a - runs[k][0] < 20:
+            a = max(prev, runs[k][0])
+        spans.append((a, b))
+        prev = max(prev, b)
     out, end = [], 0
     for a, b in sorted(spans):
-        # The name in a shape is bounded, so a match can start inside a long name (a dotted host). The whole name goes with it.
-        while a > end and (line[a - 1].isalnum() or line[a - 1] in "_.-"):
-            a -= 1
         if a >= end:
             out += [line[end:a], "(secret)"]
         end = max(end, b)
     out.append(line[end:])
     return "".join(out)
-
-
-def mask_keys(line):
-    """line with what stands behind an auth word, and each secret-named key with its value, as (secret). tests/ci/failure_text.py asks this
-    before it masks host names: a dotted key (`config.auth`) looks like a host."""
-    return _mask_pairs(_ERR_AUTH.sub(lambda m: m.group(1) + " (secret)", line))
 
 
 _ERR_ANSI = re.compile(r"\x1b\[[0-9;?]{0,16}[ -/]{0,4}[@-~]")
@@ -726,7 +736,7 @@ def top_error_reason(err):
     first = _ERR_URL.sub("(url)", first)
     first = _ERR_USERINFO.sub("(url)", first)
     first = mask_keys(first)
-    first = re.sub(r"[A-Za-z0-9+/=_-]{20,}", "(long)", first)
+    first = _ERR_LONG.sub("(long)", first)
     first = _ERR_TOKENISH.sub(_tokenish, first)
     first = re.sub(r"[^A-Za-z0-9 ._,:()=/-]", " ", first)
     first = re.sub(r":{2,}", ":", re.sub(r" +", " ", first)).strip()[:140].rstrip()

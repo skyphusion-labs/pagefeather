@@ -231,6 +231,27 @@ class Masks(unittest.TestCase):
                     for text in (FT.clean_text(message)[0],) + (() if glued else (RN.top_error_reason({"message": message}),)):
                         self.assertNotIn("OnlyLetters", text, message)
 
+    def test_the_value_of_one_mask_never_hides_a_key_of_the_other(self):
+        # redact.py masked `auth` in `password => auth = v` before runner.py read the line, so runner.py saw no key and the value stayed.
+        keys = sorted({k.replace("[_-]?", "_") for k in (RD.SECRET_KEYS + "|" + RD.NONCE_KEYS + "|" + RN._ERR_SECRET_KEYS).split("|")})
+        words = RN._ERR_AUTH_WORDS.split("|")
+        first = [(k, sep) for k in ("password", "PassWord", "api-key", "token", "nonce", "security", "pw", "cookie", "authorization: Bearer", "bearer")
+                 for sep in ("=", ": ", " => ", "=> string(8) ", "]=> string(8) ", " ")]
+        second = [(k, sep) for k in keys for sep in ("=", ": ", " = ", " => ")] + [(w, " ") for w in words]
+        for key, sep in first:
+            for key2, sep2 in second:
+                message = "Error: " + key + sep + key2 + sep2 + "OnlyLetters"
+                text, n = FT.clean_text(message)
+                self.assertNotIn("OnlyLetters", text, message)
+                self.assertGreater(n, 0, message)
+                self.assertEqual(FT.clean_text(text), (text, 0), message)
+
+    def test_a_masked_value_is_not_masked_again(self):
+        # `security` is a key of redact.py only: it took its own `(secret)` for a value, the text grew each pass and all of it was lost as `(x)`.
+        self.assertEqual(FT.clean_text("Error: security: OnlyLetters"), ("Error: security: (secret)", 1))
+        self.assertEqual(FT.clean_text("Error: security: (secret)"), ("Error: security: (secret)", 0))
+        self.assertNotIn("OnlyLetters", FT.clean_text("Error: security: (secretOnlyLetters")[0])
+
     def test_each_part_of_a_key_list_compiles_alone(self):
         # failure_text.py splits these lists at `|`. A group such as `pass(?:word|wd)` would break that split.
         for name, keys in (("SECRET_KEYS", RD.SECRET_KEYS), ("NONCE_KEYS", RD.NONCE_KEYS), ("_ERR_SECRET_KEYS", RN._ERR_SECRET_KEYS), ("_ERR_AUTH_WORDS", RN._ERR_AUTH_WORDS)):
