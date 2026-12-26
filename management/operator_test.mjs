@@ -246,6 +246,17 @@ Deno.test('a store with no version marker names the copies and "restore", not "u
   } finally { await w.done(); }
 });
 
+Deno.test('a store without the table of the version is an empty store, and one that cannot be read is not', async () => {
+  const w = await world();
+  try {
+    w.db.exec('DROP TABLE schema_version');
+    refused(await w.run(['list', ...where]), /no version marker: .*"restore" puts one back/);
+    // The table is there, and its read fails.
+    w.db.exec('CREATE TABLE schema_version (other INTEGER)');
+    refused(await w.run(['list', ...where]), /The store cannot be read, or it is not a management store\./);
+  } finally { await w.done(); }
+});
+
 Deno.test('suspension stops a queued package change', async () => {
   for (const suspend of [false, true]) {
     const w = await world();

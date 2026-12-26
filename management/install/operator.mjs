@@ -9,6 +9,7 @@ import { MAX_TTL, checks, managementStore, newClaimId } from '../store.mjs';
 import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
 import { enablePasskey } from './passkey-enable.mjs';
 import { commandLine, defaultRecord, EMPTY_STORE, refuse, requireAcceptedHost, restoreLine } from './record.mjs';
+import { versionOf } from './store-upgrade.mjs';
 
 // Bunny Database can lose a write that it reported, inside 10 seconds or 4096 frames (N9).
 export const LOSS_WINDOW_MS = 15000;
@@ -24,9 +25,13 @@ export async function checkStore(driver, record, path) {
   let version;
   try { version = await storedVersion(driver); }
   catch (cause) {
-    // The cause goes with it, so that the command can show why the provider refused the read (#4001).
-    throw Object.assign(new Error(`The store cannot be read, or it is not a management store. ${nextStep(record, path)}`),
-      { exitCode: 2, cause });
+    // A store without the table of the version is empty, or it is no management store. A read says so on each host.
+    // The cause goes with another error, so that the command can show why the provider refused the read (#4001).
+    if (await versionOf(driver).catch(() => null) !== 0) {
+      throw Object.assign(new Error(`The store cannot be read, or it is not a management store. ${nextStep(record, path)}`),
+        { exitCode: 2, cause });
+    }
+    version = null;
   }
   // "upgrade" refuses a store with no version marker.
   if (version === null) refuse(record.restore ? nextStep(record, path) : EMPTY_STORE);

@@ -12,7 +12,7 @@ import { dropSnapshot, moveStore, OLD_MOVE, snapshotLeft, snapshotLine } from '.
 import { EMPTY_STORE, HALF_STORE, isMovedName, kindOf, loadRecord, locked, movedName, newRecord, noOpenRestore, OLD_STORE, refuse, reopen, restoreLine,
   saveRecord, switchDiffers, switchText, unknownSteps } from './record.mjs';
 import { LOSS_WINDOW_MS } from './operator.mjs';
-import { copiesFolder, deleteCopy, recordedCopy } from './store-copy.mjs';
+import { copiesFolder, deleteCopy, noWriterRow, recordedCopy } from './store-copy.mjs';
 import { hostedRestore, restoreStore } from './store-restore.mjs';
 import { WENT_BACK, isBehind, openRights, wentBack } from './store-rights.mjs';
 import { upgradeStore } from './store-upgrade.mjs';
@@ -266,9 +266,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     if (state.version > store.version) refuse('The store has a newer schema than this package. Use the newer package. Nothing was changed.');
     if (record.store.setUp && !state.version) refuse(record.copies?.length ? EMPTY_STORE : 'The store is empty, and the record says that it was set up. It is not set up again.');
     // Version 1 has no writer to compare. A store that is set up must name this install.
-    if (state.version > 1 && (state.writer ? state.writer.storeId !== record.storeId : record.store.setUp)) {
-      refuse('The store belongs to another install. Nothing was changed.');
-    }
+    if (state.version > 1 && !state.writer && record.store.setUp) refuse(noWriterRow(record, recordPath));
+    if (state.version > 1 && state.writer && state.writer.storeId !== record.storeId) refuse('The store belongs to another install. Nothing was changed.');
     return state;
   }
 
@@ -496,7 +495,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       await present(record);
       await sameSwitch(record);
       const state = await storeState(record);
-      if (isBehind(record, state.writer)) {
+      if (isBehind(record, state.writer) || state.version === 1 && record.settledRights) {
         const { driver, close } = await store.open(accessTo(record), { readOnly: true });
         try { if (await wentBack({ record, path: recordPath, save: () => save(record), driver, out })) refuse(WENT_BACK); } finally { close?.(); }
       }
@@ -526,6 +525,10 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       const opened = readOnly => store.open(accessTo(record), { readOnly });
       const code = await restoreStore({ record, path: recordPath, save: () => save(record), options, out, host: {
         bookmarks: Boolean(provider.timeTravel),
+        // The provider gives the code that it has deployed. The record can be of a deploy that did not end.
+        async ownCode() {
+          try { verifyDeployed(await bundleOf(), await provider.deployed(record)); return true; } catch { return false; }
+        },
         async stopped() {
           if (!await serviceOff(record)) {
             refuse('The record, the settings of the service and the running service must all say that writes are off. Run "install --writes off" first. Nothing was changed.');
@@ -978,7 +981,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         try { await deleteCopy(record, recordPath, entry, out); }
         catch (error) { confirmed = false; out(`not confirmed: ${error.message}`); }
       }
-      if (options.deleteStore) for (const key of ['restore', 'openRights', 'restored', 'schemaMove', 'droppedGrants']) delete record[key];
+      if (options.deleteStore) for (const key of ['restore', 'openRights', 'restored', 'schemaMove', 'droppedGrants', 'settledRights']) delete record[key];
       delete record.move;
       save(record);
       dropSnapshot(recordPath);

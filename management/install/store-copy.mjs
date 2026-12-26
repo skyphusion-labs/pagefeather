@@ -9,7 +9,7 @@ import { schemaDigest, storeHead, storeObjects, storedVersion } from '../schema.
 import { managementStore } from '../store.mjs';
 import { privateRoot } from '../tenant-profile.mjs';
 import { quoted } from './audit-lines.mjs';
-import { refuse, saveRecord } from './record.mjs';
+import { commandLine, refuse, saveRecord } from './record.mjs';
 
 const PAGE = 100;
 const READS = 3;
@@ -220,6 +220,7 @@ export async function recordedCopy(driver, { record, recordPath, from, out, now 
 // passed the check. A change of the copy after that has no effect.
 export async function openCopy(entry) {
   const { DatabaseSync, sqliteDriver } = await sqlite(), folder = dirname(entry.path);
+  if (gone(folder)) refuse(`The folder ${folder} is not there, so its copies cannot be read. Put the folder back at this path. Nothing was changed.`);
   if (!await privateRoot(folder) || (lstatSync(folder).mode & 0o777) !== 0o700) {
     refuse(`${folderRule(folder)} If it is yours, run: chmod 700 ${quoted(folder)}`);
   }
@@ -264,10 +265,24 @@ export async function deleteCopy(record, recordPath, entry, out, unlink = unlink
     if (!gone(file)) stop('is still there');
   }
   record.copies = record.copies.filter(item => item !== entry);
-  // Without a copy no restore can bring these back.
-  if (!record.copies.length) delete record.settledRights;
   saveRecord(recordPath, record);
   out(`removed: the store copy ${path}`);
+}
+
+// The copy to go back to: the last one of the generation of the record, or the newest one that ended.
+export function usableCopy(record) {
+  const good = (record.copies ?? []).filter(({ sha256, storeId }) => sha256 && storeId === record.storeId);
+  const last = good.findLast(({ head }) => head && writerIn(head).generation === record.generation);
+  return { copy: last ?? good.at(-1), older: !last };
+}
+
+// A store of version 2 or later that no install can own. A row is not added here: that would take a store whose owner is not known.
+export function noWriterRow(record, path) {
+  const { copy } = usableCopy(record);
+  return `The store has no writer row. An older package leaves it so when it moves a version 1 store. This package does not add the row. ${copy
+    ? `To go back to a private copy, run: ${commandLine(record, path, `restore --copy ${copyName(copy)} --from file`)}`
+    : 'The record names no copy to go back to. If you have the version 1 store of before that move, put it back and run "upgrade". ' +
+      `If not, this command deletes all management data: ${commandLine(record, path, 'remove --delete-store')} After it, run "install".`} Nothing was changed.`;
 }
 
 export function listCopies(record, out) {

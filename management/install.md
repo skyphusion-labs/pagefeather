@@ -277,7 +277,11 @@ back.
 2. Run `restore --copy NAME --from file`. It prints the lost writes and changes nothing. On
    Cloudflare, `--from bookmark` uses D1 Time Travel. It is refused after 7 days, the
    [shorter limit of Cloudflare](https://developers.cloudflare.com/d1/reference/time-travel/).
-   The file has the same state and no limit.
+   The file has the same state and no limit. The bookmark is also refused for a version 1 copy, and
+   while Cloudflare does not show that the deployed service is the one of this package (an `upgrade`
+   that stopped before its deploy leaves the older one). After the Time Travel call the store has its
+   old writer generation for a short time, and an older service would answer from it. The check reads
+   the code from the Cloudflare API. It cannot show if each location already runs that code.
 3. Run it again with `--confirm-lost-writes N`, where N is the printed count. The word is `unknown`
    when the store cannot show which writes are lost. That is always so for a version 1 copy.
 4. Do the work that it prints, before the service answers. Use the older package. **A token that
@@ -292,7 +296,8 @@ back.
 **The rights that come back.** `restore` compares the rows of the copy with the rows of the store. It
 lists each live token, grant, passkey that was not revoked, active enrollment and one-person policy
 of the copy that the store does not have now. An enrollment with another admin origin is another
-right: its command puts back the origin that the store had. If the audit trail after the copy is not whole, or the store cannot
+right: its command puts back the origin that the store had. That origin stays with the right in the
+record. If the enrollment was suspended after that, the command is `suspend`. If the audit trail after the copy is not whole, or the store cannot
 be read, it lists every such right of the copy as one that may have been taken away.
 
 The list stays in the record in `openRights`. `copies` prints it again at any time, and `upgrade` and
@@ -301,8 +306,8 @@ shows that it is gone. A passkey leaves it when it is revoked, not when it is of
 `passkey enable` can turn on a passkey that is off. If you want to keep a right that came back, its line stays. A grant word that the older
 package does not know has no command there. Remove that grant after the next upgrade.
 
-A right that left the list stays in the record in `settledRights`, as long as the record names a
-copy. If a later restore finds such a right in the store again, it puts the right in the list again,
+A right that left the list stays in the record in `settledRights`, also after the last copy is
+deleted. A token leaves it when its time ends, and `remove --delete-store` deletes it. If a later restore finds such a right in the store again, it puts the right in the list again,
 because the store can have gone back. That is also so when you gave the right again yourself.
 
 If the list is empty, `restore` says what it compared: tokens, grants, passkeys, enrollments and
@@ -323,14 +328,33 @@ service before the restore ends. If Cloudflare does not take the bookmark, run t
 
 If a Time Travel call got no reply, Cloudflare can still do it later. The store then goes back to
 the bookmark, and **the work that you did after the restore is lost too**: a right that you took away
-is there again. The service refuses the store, because its writer generation is an earlier one. The
-same is true for a store file or a database that you put back yourself.
+is there again. The same is true for a store file or a database that you put back yourself. What
+refuses such a store:
+
+- Cloudflare and Bunny: a service that was deployed with the writer generation of the record. An
+  older service that was not deployed again after the restore still has the earlier generation, and
+  serves the store.
+- Local: the start command that the last command printed. An old start command has the earlier
+  generation and serves the store. Do not use it.
+- A version 1 store has no writer generation, so no older service refuses it. `restore` starts no
+  Time Travel call for a version 1 copy.
 
 1. Run `copies` with this package. It says that the store went back, names the rights of the list
-   that are there again, and prints the `restore` command.
+   that are there again, and prints the `restore` command. It names the last copy of the generation
+   of the record. If there is none, it names the newest copy, and that one can be older than the lost
+   state. If the record names no copy, this package cannot use the store again: the one way on is
+   `remove --delete-store`, which deletes all management data, and then `install`.
 2. Run that command. The count is `unknown`, because the store does not show what was lost.
 3. Do the work of the list again, before the service answers and before the older `upgrade`.
 4. Run the older `upgrade` again.
+
+For a version 1 store, `copies` and `upgrade` compare the rights only. If a right that had left the
+list is there again, they print it, and `upgrade` stops one time. If the store went back, run the
+printed `restore`. If you gave the right again yourself, run `upgrade` again: it goes on, and the
+right stays in the list. A version 1 store that went back and has no such right cannot be seen.
+
+A version 2 or 3 store with no writer row comes from an older package that moved it from version 1.
+This package refuses it and does not add the row. Its message names the way on.
 
 A request that closes the store can also land late. It changes nothing, with one exception: a version 1
 store that `restore` put back and that had no `upgrade` after it. That store loses its version marker,
