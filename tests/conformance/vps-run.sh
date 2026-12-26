@@ -25,7 +25,7 @@
 # "[<tier>]" skips its spec on that tier only. Without PF_TIER no tier-scoped row applies, so the spec runs.
 #
 # PF_SPECS_FILE (run only, #4732) is a file of "file:line" filters. With PF_NAME_SECS the test phase is one Playwright command for each filter,
-# in the order of the file, each ended after PF_NAME_SECS (KILL PF_NAME_KILL seconds later), and no command starts or runs past PF_TOTAL_SECS
+# in the order of the file (line i of PF_GREPS_FILE is the pattern of filter i, given as PF_NAME_GREP), each ended after PF_NAME_SECS (KILL PF_NAME_KILL seconds later), and no command starts or runs past PF_TOTAL_SECS
 # from the start (box-job.sh gives 60 s less than its cap, so a name ends and its report is written while the output is still read). The i-th filter leaves <run-dir>/name-<i>.started, .json (its report) and .rc (its exit). wc runs setup and check-state once.
 #
 # DRY=1 prints the commands and runs nothing. Before "run": build the throwaway with the line from
@@ -140,8 +140,9 @@ each_name() {
     lim=$PF_NAME_SECS; [ "$lim" -le "$left" ] || lim=$left
     i=$((i + 1)); rc=0
     echo "vps-run: name $i of $n, $lim s at most"
-    x rm -f "$run/report.json"
+    x rm -f "$run/report.json" "$run/name-$i.json" "$run/name-$i.rc"
     x touch "$run/name-$i.started"
+    local -x PF_NAME_GREP=${greps[$((i - 1))]}
     in_dir "$d" pw bounded "$lim" "$PF_NAME_KILL" "$@" "${names[$((i - 1))]}" ${specs[@]+"${specs[@]}"} || rc=$?
     [ "${DRY:-0}" = 1 ] || echo "$rc" > "$run/name-$i.rc"
     [ "${DRY:-0}" = 1 ] || [ ! -f "$run/report.json" ] || mv "$run/report.json" "$run/name-$i.json"
@@ -152,7 +153,7 @@ each_name() {
 }
 playwright() { # dir config: run Playwright with OUR wrapper config (exclusions, one worker, JSON report)
   local d=$1
-  local -a specs=() names=()
+  local -a specs=() names=() greps=()
   if [ -n "${PF_SPECS_FILE:-}" ]; then
     # #4732: the repeat runs of a box. One filter on each line, "file:line", read as data: never split, never an option (TM-RP1226 N7).
     # A line of another form, or no line, is a STOP: an empty filter would run the whole suite.
@@ -168,6 +169,13 @@ playwright() { # dir config: run Playwright with OUR wrapper config (exclusions,
         [[ $v =~ ^[1-9][0-9]{0,4}$ ]] || { echo "vps-run: STOP: PF_NAME_SECS needs numbers in PF_TOTAL_SECS and PF_NAME_KILL" >&2; exit 3; }
       done
       names=("${specs[@]}"); specs=()
+      # One pattern for each filter (a loop holds several names on one file:line). Every title character is a \uXXXX escape: a line of another form is a STOP.
+      local g form='^\\u0020[]A-Za-z0-9\()?:@+*$]+$'
+      while IFS= read -r g; do
+        [[ $g =~ $form ]] || { echo "vps-run: STOP: PF_GREPS_FILE holds a line that is not a name pattern" >&2; exit 3; }
+        greps+=("$g")
+      done < "${PF_GREPS_FILE:-/dev/null}"
+      [ "${#greps[@]}" = "${#names[@]}" ] || { echo "vps-run: STOP: PF_GREPS_FILE needs one line for each filter" >&2; exit 3; }
     fi
   else
     # PF_SPECS: word-split on spaces on purpose (each word is one Playwright file filter).

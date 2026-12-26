@@ -57,7 +57,7 @@ def put(name, obj):
 
 def select(specs, baseline=None, tier="w-kind-a", arm="wp"):
     args = ["select", "--report", put("first.json", report(specs)), "--arm", arm, "--tier", tier,
-            "--plan", path("plan.json"), "--filters", path("filters")]
+            "--plan", path("plan.json"), "--filters", path("filters"), "--greps", path("greps")]
     if baseline is not None:
         args += ["--baseline", baseline]
     rc = R.main(args)
@@ -194,6 +194,26 @@ for label, other in (("both with a location", spec("twice", line=8)), ("one with
     check("S2: a name of two tests (%s) reads ambiguous and does not run" % label,
           filters == ["a.spec.js:9"] and {e["name"]: e["reason"] for e in plan["names"]} == {name("twice"): "ambiguous", name("once"): ""})
 
+# Loops: several names share one file:line. Each name gets an anchored pattern over the title Playwright greps (project, file, suites, title, tags)
+loop = ["Home", "Home page", "Cart (1+1) $x", "Caf\u00e9 \"q\" a > b", "new\nline", "\U0001F600"]
+rc, plan, filters = select([spec(t, line=7) for t in loop])
+with open(path("greps")) as f:
+    greps = f.read().splitlines()
+ran = [e["name"] for e in plan["names"]]
+titles = {name(t): t for t in loop}
+grepped = {t: " e2e-pf a.spec.js D @smoke %s @hpos" % t for t in loop}
+check("loop: the filters are the one shared line and there is one pattern for each selected name", rc == 0 and filters == ["a.spec.js:7"] * len(ran) and len(greps) == len(ran) > 3)
+bmp = [(i, titles[n]) for i, n in enumerate(ran) if all(ord(c) < 0x10000 for c in titles[n])]   # python reads a surrogate pair as two characters, JavaScript as one
+check("loop: each pattern matches its own title and no other", all([t for t in loop if re.search(greps[i], grepped[t])] == [mine] for i, mine in bmp) and len(bmp) > 3)
+check("loop, N7: a pattern holds no character of a title as itself", all(re.fullmatch(r"\\u0020[A-Za-z0-9\\()?:@+*$]+", g) for g in greps))
+
+# the true shape of a Playwright report of one name with --repeat-each=5 (1.65.1, recording off): five tests under one spec
+with open(os.path.join(HERE, "repeat_report_fixture.json"), encoding="utf-8") as fh:
+    REAL = json.load(fh)
+real_name = "a.spec.js > outer > a trivial one"
+put("plan.json", {"names": [{"name": real_name, "reason": ""}], "unreadable": 0})
+check("real report shape: recording off is read and the five runs are counted", one({"name-1.started": "", "name-1.rc": "1", "name-1.json": REAL}) == {real_name: (5, 0, "ok")})
+
 # S4: a box with no tier word gets no hint
 rc, plan, filters = select(specs, baseline=put("base.json", base), tier="none")
 check("S4: tier none: every failed name runs", rc == 0 and len(filters) == 4 and not [e for e in plan["names"] if e["reason"] == "hint"])
@@ -201,11 +221,11 @@ check("S4: tier none: every failed name runs", rc == 0 and len(filters) == 4 and
 # the command line: its own output holds counts only, never a title or a path
 put("first.json", report([spec("SECRET-TITLE")]))
 p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "repeats.py"), "select", "--report", path("first.json"), "--arm", "wp", "--tier", "w-kind-a",
-                    "--plan", path("plan.json"), "--filters", path("filters")], capture_output=True, text=True)
+                    "--plan", path("plan.json"), "--filters", path("filters"), "--greps", path("greps")], capture_output=True, text=True)
 check("command: select prints counts only", p.returncode == 0 and p.stdout == "selected 1, not selected 0, unreadable 0\n" and p.stderr == "")
 put("first.json", "SECRET-TITLE {")
 p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "repeats.py"), "select", "--report", path("first.json"), "--arm", "wp", "--tier", "w-kind-a",
-                    "--plan", path("plan.json"), "--filters", path("filters")], capture_output=True, text=True)
+                    "--plan", path("plan.json"), "--filters", path("filters"), "--greps", path("greps")], capture_output=True, text=True)
 check("command: a bad report is a fixed line, exit 2, and no text of the file", p.returncode == 2 and "SECRET-TITLE" not in p.stdout + p.stderr and p.stderr == "repeats: refused\n")
 check("the baseline tiers of failure_rows are the box site kinds", set(R.TIER_OF.values()) == set(F.FR.TIERS))
 
@@ -225,7 +245,7 @@ for arm, entries in sorted(TREE.items()):
         specs_of.append(top)
     put("tree.json", {"config": {"metadata": {}}, "stats": {}, "suites": specs_of})
     for tier in sorted(F.FR.TIERS):
-        plan, _ = R.select(path("tree.json"), arm, tier, os.path.join(HERE, "..", "ci", "name_baseline.json"))
+        plan, _, _ = R.select(path("tree.json"), arm, tier, os.path.join(HERE, "..", "ci", "name_baseline.json"))
         left_out = {e["name"] for e in plan["names"] if e["reason"] == "hint"}
         want = {e["name"] for e in entries if e["class"] in ("known", "by-design") and tier in e["kinds"]}
         check("tree baseline, %s on %s: the known and by-design names of the kind are not run, and every other name is kept, an unstable one too" % (arm, tier),

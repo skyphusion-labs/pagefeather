@@ -713,12 +713,18 @@ mutate "$here/box-job.sh" "$T/m/rep4.sh" '"$X/counted" "$base" "$creds" "$tier" 
 ok "MUTANT the counted run records: the cases go red" "$(reps "$T/m/rep4.sh" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/rep5.sh" 'NSUITE * (ARM_SECS + REPEAT_SECS + ' 'NSUITE * (ARM_SECS + '
 ok "MUTANT the budget leaves out the counted run: the cases go red" "$(reps "$T/m/rep5.sh" && echo 1 || echo 0)"
-mutate "$here/box-job.sh" "$T/m/rep7.sh" 'REPEAT_PREPARE_SECS + REPEAT_KILL_S + REPEAT_PARSE_SECS' 'REPEAT_PREPARE_SECS + REPEAT_PARSE_SECS'
+mutate "$here/box-job.sh" "$T/m/rep7.sh" '2 * (REPEAT_PREPARE_SECS + REPEAT_KILL_S)' '2 * (REPEAT_PREPARE_SECS)'
 ok "MUTANT the budget leaves out the KILL time of the repeat runs: the cases go red" "$(reps "$T/m/rep7.sh" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/rep8.sh" 'PF_KILL_AFTER=$((rsecs + REPEAT_KILL_S))' 'PF_KILL_AFTER=$((rsecs + 900))'
 ok "MUTANT a repeat run gets a longer KILL time than the budget counts: the cases go red" "$(reps "$T/m/rep8.sh" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/rep9.sh" 'timeout --signal=KILL "$REPEAT_PARSE_SECS" python3 -I $C/repeats.py select' 'python3 -I $C/repeats.py select'
 ok "MUTANT the select has no time limit: the cases go red" "$(reps "$T/m/rep9.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep12.sh" 'rm -rf "${ROOT:?}/repeat-${label:?}"' 'true "${ROOT:?}/repeat-${label:?}"'
+ok "MUTANT the files of an earlier job stay: the cases go red" "$(reps "$T/m/rep12.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep13.sh" 'repeat_count "$label" not-run   #' ':   #'
+ok "MUTANT the counts are written only after the recorded run: the cases go red" "$(reps "$T/m/rep13.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep14.sh" 'case $rc in 0|1)' 'case $rc in *)'
+ok "MUTANT a cut recorded run is evidence that ran: the cases go red" "$(reps "$T/m/rep14.sh" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/rep10.sh" '"$(repeat_name_secs "$label")"; log' '""; log'
 ok "MUTANT the counted run is one command for all names: the cases go red" "$(reps "$T/m/rep10.sh" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/rep11.sh" '*) echo none;; esac; }' '*) echo w-b-dosql;; esac; }'

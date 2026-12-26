@@ -1177,7 +1177,7 @@ def main():
             open(os.path.join(d, "probe.mjs"), "w").write(
                 "import c from './w.mjs';\n"
                 "const k = ( u ) => Object.fromEntries( [ 'trace', 'screenshot', 'video' ].map( ( n ) => [ n, ( u || {} )[ n ] ?? null ] ) );\n"
-                "console.log( JSON.stringify( { meta: c.metadata ?? null, use: k( c.use ), projects: ( c.projects || [] ).map( ( p ) => [ p.name, k( { ...c.use, ...p.use } ) ] ) } ) );\n")
+                "console.log( JSON.stringify( { meta: c.metadata ?? null, use: k( c.use ), projects: ( c.projects || [] ).map( ( p ) => [ p.name, k( { ...c.use, ...p.use } ) ] ), grep: c.grep ? c.grep.source : null } ) );\n")
             r = subprocess.run([node, os.path.join(d, "probe.mjs")], capture_output=True, text=True, cwd=d)
             return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -1194,6 +1194,17 @@ def main():
                     ok("%s default: upstream's recording settings unchanged, states on" % lab) if every and all(u == up for u in every) and got["meta"] == {"keep": "me", "pfRecording": "on"} else bad("%s default: %s" % (lab, got))
                 except Exception as ex:
                     bad("%s: %s: %s" % (lab, type(ex).__name__, str(ex)[:200]))
+            # #4732: the pattern of one name of a loop comes from the env of the command, so no other run is narrowed
+            for sn in ("wp", "wc", "wc-api"):
+                try:
+                    none = rendered(sn, False, os.path.join(t, "grep-%s-none" % sn))["grep"]
+                    os.environ["PF_NAME_GREP"] = r"\u0020a$"
+                    one = rendered(sn, False, os.path.join(t, "grep-%s-one" % sn))["grep"]
+                    ok("%s: PF_NAME_GREP narrows the run, and without it the config sets no pattern" % sn) if (none, one) == (None, r"\u0020a$") else bad("%s pattern: %r %r" % (sn, none, one))
+                except Exception as ex:
+                    bad("%s pattern: %s: %s" % (sn, type(ex).__name__, str(ex)[:200]))
+                finally:
+                    os.environ.pop("PF_NAME_GREP", None)
             os.environ["PF_BUNNY_CONFORMANCE_ORIGIN"] = "https://private.example"
             try:
                 got = rendered("wp", False, os.path.join(t, "rec-private"), recording="on")

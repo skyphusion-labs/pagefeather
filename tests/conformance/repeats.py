@@ -80,7 +80,7 @@ def _specs(rep):
                 raise Refused()
             name = F._spec_name(sp.get("file"), here, sp.get("title"))
             if name is not None and F.FR.valid_name(name):
-                yield name, sp
+                yield name, sp, here
         stack.extend((x, here, depth + 1) for x in reversed(subs))
 
 
@@ -92,6 +92,21 @@ def _location(spec):
     if type(line) is not int or not 0 < line < 1000000:
         return None
     return "%s:%d" % (path, line)
+
+
+def _units(text):
+    """Text as a JavaScript pattern with no character of the text in it: each UTF-16 unit as a backslash, u and four hex digits."""
+    b = text.encode("utf-16-be", "surrogatepass")
+    return "".join("\\u%04x" % int.from_bytes(b[i:i + 2], "big") for i in range(0, len(b), 2))
+
+
+def _grep(spec, chain):
+    """The anchored pattern of one spec over the title Playwright greps: project, file, suites, title, with tags between them."""
+    path, title = spec.get("file"), spec.get("title")
+    parts = list(chain[1:] if chain and chain[0] == path else chain)
+    parts = [path] + [p for p in parts if p] + [title]   # a suite with no title is not in the grepped title
+    tags = r"(?:\u0020@\S+)*"
+    return r"\u0020" + (tags + r"\u0020").join(_units(p) for p in parts) + tags + "$"
 
 
 def _hint(path, arm, tier):
@@ -111,10 +126,10 @@ def select(report_path, arm, tier, baseline_path):
         raise Refused()
     skip = _hint(baseline_path, arm, tier) if baseline_path else set()
     where, specs = {}, {}
-    for name, sp in _specs(rep):
+    for name, sp, chain in _specs(rep):
         specs[name] = specs.get(name, 0) + 1
-        where[name] = _location(sp)
-    names, filters = [], []
+        where[name] = _location(sp), _grep(sp, chain)
+    names, filters, greps = [], [], []
     for name in first["names"]:   # sorted
         if name in skip:
             reason = "hint"
@@ -122,13 +137,14 @@ def select(report_path, arm, tier, baseline_path):
             reason = "ambiguous"   # two tests with one name: no run of one of them belongs to the name
         elif len(filters) >= MAX_NAMES:
             reason = "over-name-cap"
-        elif where.get(name) is None:
+        elif where.get(name, (None, None))[0] is None:
             reason = "no-location"
         else:
             reason = ""
-            filters.append(where[name])   # line i is the i-th selected name
+            filters.append(where[name][0])   # line i is the i-th selected name
+            greps.append(where[name][1])
         names.append({"name": name, "reason": reason})
-    return {"names": names, "unreadable": first["unreadable"]}, filters
+    return {"names": names, "unreadable": first["unreadable"]}, filters, greps
 
 
 def _tally(tests):
@@ -163,7 +179,7 @@ def _one(base, name):
         if rep.get("config", {}).get("metadata", {}).get("pfRecording") != "off":
             return 0, 0, "bad-recording"
         tests = []
-        for found, sp in _specs(rep):
+        for found, sp, _ in _specs(rep):
             if found == name:
                 tests.extend(sp["tests"])
     except (Refused, OSError, AttributeError):
@@ -200,6 +216,7 @@ def main(argv=None):
     s.add_argument("--baseline")
     s.add_argument("--plan", required=True)
     s.add_argument("--filters", required=True)
+    s.add_argument("--greps", required=True)
     c = sub.add_parser("count")
     c.add_argument("--plan", required=True)
     c.add_argument("--reports", required=True)
@@ -209,9 +226,10 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         if a.cmd == "select":
-            plan, filters = select(a.report, a.arm, a.tier, a.baseline)
+            plan, filters, greps = select(a.report, a.arm, a.tier, a.baseline)
             _write(a.plan, json.dumps(plan))
             _write(a.filters, "".join(f + "\n" for f in filters))
+            _write(a.greps, "".join(g + "\n" for g in greps))
             chosen = sum(e["reason"] == "" for e in plan["names"])
             print("selected %d, not selected %d, unreadable %d" % (chosen, len(plan["names"]) - chosen, plan["unreadable"]))
         else:

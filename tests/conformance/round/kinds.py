@@ -38,8 +38,9 @@ LATENCY_ROUND_REQ_MAX = 4 * 3 * 2 * 30000
 INPUT_KEYS = frozenset({"SITE_KIND", "SITE_TAG", "SITE_WP", "SITE_WC", "SITE_WCAPI", "SITE_STORE", "ARMS", "ARM_SECS", "MYSQL_PROVIDER", "WP_STORE", "PF_SHA", "MODE"})   # MODE: canary or round (#3376)
 INSTALL_S = 7200            # installs, adds and the finalize (box-job.sh BUDGET)
 # #4732: the repeat runs of the failed tests of one suite arm, in seconds (box-job.sh REPEAT_SECS, REPEAT_EVIDENCE_SECS, REPEAT_PREPARE_SECS; box-repeats-test.sh compares them):
-# the longest the two repeat runs can take: the counted run and the recorded run, and for each its prepare, its KILL time (REPEAT_KILL_S) and one read (REPEAT_PARSE_SECS).
-REPEAT_ARM_S = 3600 + 900 + 2 * (300 + 600 + 120)
+# the longest the two repeat runs can take: the counted run and the recorded run, and for each its prepare, its KILL time (REPEAT_KILL_S) and one read (REPEAT_PARSE_SECS);
+# one more read for the counts that are written before the recorded run.
+REPEAT_ARM_S = 3600 + 900 + 2 * (300 + 600) + 3 * 80
 
 # ARM_SECS of a suite arm, per mode. A round gives each suite arm 14400 s (the mr1214 value). The canary used to give 1800 s, the smallest value box-job.sh accepts
 # (line 628: ARM_SECS must be 1800 to 36000, refused below); round cqm3n5 cut the wp arm of w-kind-a and w-b-dosql at it, and the wc arm alone ran 3580 to 6694 s on

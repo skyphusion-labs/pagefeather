@@ -617,6 +617,8 @@ def config_text(suite, run_dir, suite_dir, stock=False, tier=None, recording="on
             "config.projects = config.projects?.map( ( p ) => ( { ...p, use: { ...p.use, ...noRecording } } ) );",
         ]
     lines.append("config.metadata = { ...upstream.metadata, pfRecording: %s };" % json.dumps(recording))
+    # #4732: several names can share file:line (a loop). For a repeat run of one name, vps-run.sh gives its anchored pattern as an env value, never as a command word.
+    lines.append("if ( process.env.PF_NAME_GREP ) config.grep = new RegExp( process.env.PF_NAME_GREP );")
     lines.append("export default config;")
     return "\n".join(lines) + "\n"
 
