@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """tests/ci/readme_conformance.py (#1541): the README block is generated from docs/results.md rows, a hand edit
 or a changed row makes --check fail, a STOP row reads "not measured", and a missing row or marker exits 2."""
+import json
 import re
 import os
 import subprocess
@@ -398,47 +399,361 @@ with tempfile.TemporaryDirectory() as d:
     ok("a later failed main is still named", "| 5 of 8 |" in b and "a later run did not end cleanly" in b)
     ok("4218: the footer names the release", "build 11111111 (v0.7.2)" in block_of(good))
 
-# Canary cells come from one round, never from the comparison or another canary.
+# #4731: the failure column counts the names of the committed failure list against the pinned baseline, for each suite and setup.
+NB_DATA = {"rule": {"repeats": 5, "text": ["x"]}, "pinned_rounds": [{"tag": "cqaaaa", "main": "a" * 40}],
+           "suite_shas": {"wordpress": "b" * 40, "woocommerce": "c" * 40},
+           "suites": {"wp": [{"name": "off.js > off", "class": "by-design", "kinds": ["p-approach-a"], "issue": 1, "doc": {"file": "docs/" + "a.md", "text": "Pagefeather turns this feature off."}},
+                             {"name": "old.js > old", "class": "known", "kinds": ["p-approach-a"], "issue": 2},
+                             {"name": "flaky.js > flaky", "class": "unstable", "kinds": ["p-approach-a"], "failed": 2, "arms": 3, "issue": 3},
+                             {"name": "other.js > other", "class": "known", "kinds": ["w-kind-a"], "issue": 4}],
+                      "wc": [], "wc-api": []}}
+NAMED = """| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #9 T1 wp | Paid (t1) | 2026-02-01 | n/a | Main `1234567`, box `cqbbbbp-b01`, mode round, SITE_KIND approach-a, ARMS wp wc wc-api | **4 expected, 6 unexpected of 10**, skipped 0. |
+| #9 T1 wc | Paid (t1) | 2026-02-01 | n/a | Main `1234567`, box `cqbbbbp-b01`, mode round, SITE_KIND approach-a, ARMS wp wc wc-api | **8 expected, 2 unexpected of 10**, skipped 0. 2 LATENCY (#1078). |
+| #9 T1 wc-api | Paid (t1) | 2026-02-01 | n/a | Main `1234567`, box `cqbbbbp-b01`, mode round, SITE_KIND approach-a, ARMS wp wc wc-api | **10 expected, 0 unexpected of 10**, skipped 0. |
+"""
+LIST = ("# Failing tests of round cqbbbb: date 2026-02-01, main " + "d" * 40 + ", mode round\n"
+        "## p-approach-a wp: READ, 5 named, 1 unreadable\n- `flaky.js > flaky`\n- `fresh.js > fresh`\n- `off.js > off`\n- `old.js > old`\n- `other.js > other`\n"
+        "## p-approach-a wc-api: READ, 0 named, 0 unreadable\n")
+with tempfile.TemporaryDirectory() as d:
+    rp, sp, bp = os.path.join(d, "R.md"), os.path.join(d, "res.md"), os.path.join(d, "base.json")
+    fd = os.path.join(d, "results", "failures")
+    os.makedirs(fd)
+    with open(bp, "w") as f:
+        json.dump(NB_DATA, f)
+
+    def named(rows=NAMED, listing=LIST):
+        with open(rp, "w") as f:
+            f.write("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n")
+        with open(sp, "w") as f:
+            f.write(rows)
+        with open(os.path.join(fd, "cqbbbb.md"), "w") as f:
+            f.write(listing)
+        rc, out = run(d, "--baseline", bp)
+        with open(rp) as f:
+            return rc, f.read(), out
+
+    rc, got, out = named()
+    ok("4731: the names of the list are counted by class; a name known on another kind is new",
+       rc == 0 and "WordPress: 1 by design, 1 known, 1 unstable, 2 new, 1 with no readable name<br>" in got)
+    ok("4731: a suite with no section says so and keeps the classes and the bug of its row",
+       "<br>WooCommerce: no name list; 2 latency; [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078)<br>" in got)
+    ok("4731: a suite with no failed test reads zero of each", "<br>WooCommerce REST API: 0 by design, 0 known, 0 unstable, 0 new |" in got)
+    ok("4731: the line under the table says what the counts are", "tests/ci/name_baseline.json" in got)
+    rc, got, out = named(listing=LIST.replace("5 named, 1 unreadable", "5 named, 0 unreadable"))
+    ok("4731: a list that does not add up to its row is no list", rc == 0 and "WordPress: no name list; 6 unclassified<br>" in got)
+    rc, got, out = named(listing="")
+    ok("4731: an empty placeholder is no list", rc == 0 and "; no name list |" in got and "WordPress:" not in got)
+    rc, got, out = named(listing=LIST.replace("- `old.js > old`\n", ""))
+    ok("4731: a list the strict reader refuses exits 2", rc == 2)
+    rc, got, out = named(listing=LIST.replace("round cqbbbb", "round cqcccc"))
+    ok("4731: a list of another round exits 2", rc == 2)
+    with open(bp, "w") as f:
+        f.write("{}")
+    rc, got, out = named()
+    ok("4731: a baseline the reader refuses exits 2", rc == 2)
+    rc, got, out = named(rows=NAMED.replace("SITE_KIND approach-a, ", ""), listing="x")
+    ok("4731: a setup with no list at all says so once", rc == 0 and "6 unclassified; 2 latency" not in got and "; no name list |" in got and "WordPress:" not in got)
+
+# #4731, review of PR 4762: a row that is not measured keeps what it says, one row for two suites is one line, and the legend is not a verdict.
+with tempfile.TemporaryDirectory() as d:
+    rp, sp, bp = os.path.join(d, "R.md"), os.path.join(d, "res.md"), os.path.join(d, "base.json")
+    fd = os.path.join(d, "results", "failures")
+    os.makedirs(fd)
+    with open(bp, "w") as f:
+        json.dump(NB_DATA, f)
+    with open(os.path.join(fd, "cqbbbb.md"), "w") as f:
+        f.write(LIST)
+
+    def cell_of(wc_rows):
+        with open(rp, "w") as f:
+            f.write("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n")
+        with open(sp, "w") as f:
+            f.write("\n".join(NAMED.splitlines()[:3]) + "\n" + wc_rows)
+        rc, out = run(d, "--baseline", bp)
+        with open(rp) as f:
+            return rc, f.read()
+
+    head = "Paid (t1) | 2026-02-01 | n/a | x | "
+    rc, got = cell_of("| #9 T1 wc | " + head + "**STOP, not measured.** OURS, #1572. |\n"
+                      "| #9 T1 wc-api | " + head + "**STOP, box failed: JOB_FAILED; 103 expected, 15 unexpected of 118 seen.** |\n")
+    ok("4731: a suite that is not measured keeps the class and the bug its STOP row names",
+       rc == 0 and "<br>WooCommerce: not measured; ours (data loss); [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)<br>"
+       "WooCommerce REST API: not measured |" in got)
+    rc, got = cell_of("| #9 T1 wc and wc-api | " + head + "**8 expected, 7 unexpected of 15**, skipped 0. 5 SUITE (#1078). |\n")
+    ok("4731: one row for two suites prints its classes once",
+       rc == 0 and got.count("5 suite") == 1 and "<br>WooCommerce and WooCommerce REST API: no name list; 5 suite; 2 unclassified; [#1078](" in got)
+    rc, got = cell_of("| #9 T1 wc and wc-api | " + head + "**STOP, not measured.** OURS, #1572. |\n")
+    ok("4731: one STOP row for two suites is one line", got.count("ours (data loss)") == 1 and "<br>WooCommerce and WooCommerce REST API: not measured; ours" in got)
+    ok("4731: the line under the table says the counts are not the round verdict", "These counts are not the round verdict." in got)
+    ok("4731: the line under the table says when a list is not used", "no committed list of failed names that adds up to the row" in got)
+
+# #4731 with #4658: the counts depend on the baseline, so a PR that changes an entry must also commit the new table, and `name_baseline.py --alone`
+# must admit that generated block and nothing else of README.md. Runs from the commit that brings check_alone (PR 4742).
+import copy  # noqa: E402
+sys.path.insert(0, HERE)
+import name_baseline as NBL  # noqa: E402
+ok("4731: name_baseline has check_alone, so the tests of it run", hasattr(NBL, "check_alone"))
+if hasattr(NBL, "check_alone"):
+    with tempfile.TemporaryDirectory() as d:
+        def put(path, text):
+            full = os.path.join(d, *path.split("/"))
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w") as f:
+                f.write(text)
+
+        def git(*args):
+            return subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"] + list(args),
+                                  capture_output=True, text=True, check=True).stdout.strip()
+
+        def generate():
+            subprocess.run([sys.executable, "-I", GEN, "--baseline", os.path.join(d, "tests", "ci", "name_baseline.json"),
+                            os.path.join(d, "README.md"), os.path.join(d, "docs", "results.md")], check=True, capture_output=True)
+
+        def readme():
+            with open(os.path.join(d, "README.md")) as f:
+                return f.read()
+
+        def alone():
+            git("add", "-A")
+            git("commit", "-q", "-m", "change")
+            try:
+                got = NBL.check_alone(d, base)
+            except NBL.BaselineError as e:
+                got = e.code
+            git("reset", "-q", "--hard", base)
+            return got
+
+        put("docs/results.md", NAMED)
+        put("docs/results/" + "failures/cqbbbb.md", LIST)
+        put("tests/ci/name_baseline.json", json.dumps(NB_DATA))
+        put("README.md", "# T\n\n<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n\ntail\n")
+        generate()
+        git("init", "-q")
+        git("add", "-A")
+        git("commit", "-q", "-m", "base")
+        base = git("rev-parse", "HEAD")
+        changed = copy.deepcopy(NB_DATA)
+        changed["suites"]["wp"].append({"name": "fresh.js > fresh", "class": "known", "kinds": ["p-approach-a"], "issue": 5})
+
+        def entry_change():
+            put("tests/ci/name_baseline.json", json.dumps(changed))
+            generate()
+
+        passes = "the entries change in a PR of their own"
+        entry_change()
+        ok("4731: an entry change with the table it makes passes --alone", alone() == passes)
+        entry_change()
+        put("README.md", readme() + "more\n")
+        ok("4731: an entry change with a README line outside the block is refused", alone() == "NOT_ALONE")
+        entry_change()
+        put("README.md", readme().replace("2 new", "0 new").replace("1 new", "0 new"))
+        ok("4731: an entry change with a hand edit in the block is refused", alone() == "NOT_ALONE")
+        entry_change()
+        put("README.md", readme().replace("run=#9 -->", "run=#9,#9 -->"))
+        generate()
+        ok("4731: an entry change with a changed marker line is refused", alone() == "NOT_ALONE")
+        entry_change()
+        os.chmod(os.path.join(d, "README.md"), 0o755)
+        ok("4731: an entry change with a changed README file mode is refused", alone() == "NOT_ALONE")
+        entry_change()
+        put("docs/results.md", NAMED + "\n")
+        generate()
+        ok("4731: an entry change with a changed results.md and its table is refused", alone() == "NOT_ALONE")
+        # The diff is of the commits, so the generator must judge the same files: a tree that is not HEAD is refused.
+        entry_change()
+        put("README.md", readme().replace("2 new", "0 new").replace("1 new", "0 new"))
+        git("add", "-A")
+        git("commit", "-q", "-m", "hand edit")
+        generate()
+        try:
+            got = NBL.check_alone(d, base)
+        except NBL.BaselineError as e:
+            got = e.code
+        git("reset", "-q", "--hard", base)
+        ok("4731: a hand edit in HEAD with a new table only in the tree is refused", got == "NOT_ALONE")
+        block = b"<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n"
+        outside = getattr(NBL, "_outside_block", None)
+        ok("4731: two different bytes outside the block are not equal",
+           outside is not None and outside(b"\xff\n" + block) != outside(b"\xfe\n" + block) and outside(block) == outside(block.replace(b"x", b"y")))
+else:
+    print("  skip 4731: the 4 tests of an entry change with its table: name_baseline has no check_alone on this tree (PR 4742)")
+
+# #4731: the results PR of a round (results.apply_readme) hands the generator the TEXT of each list, the new one too. A name-only placeholder is not a list.
+import results as AR  # noqa: E402
+with tempfile.TemporaryDirectory() as d:
+    marker = "<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n"
+    empty, full = os.path.join(d, "empty"), os.path.join(d, "full")
+    os.makedirs(empty)
+    os.makedirs(full)
+    with open(os.path.join(full, "cqbbbb.md"), "w") as f:
+        f.write(LIST)
+    for name, kw in (("a list already in the checkout", {"failures_dir": full}),
+                     ("the list this results PR creates", {"failures_dir": empty, "failures_tag": "cqbbbb", "failures_text": LIST})):
+        try:
+            got = AR.apply_readme(marker, NAMED, runs_dir=empty, **kw)
+        except (TypeError, ValueError) as e:
+            got = "%s: %s" % (type(e).__name__, e)
+        ok("4731: the results PR counts %s" % name, "WordPress: 0 by design, 0 known, 0 unstable, 5 new, 1 with no readable name<br>" in got)
+
+# #4731: the whole results PR job (collect_main.pr). The README it commits counts the list that the same PR commits, not a list in the checkout.
+import base64  # noqa: E402
+import contextlib  # noqa: E402
+import io  # noqa: E402
+import collect_main as CM  # noqa: E402
+import pins as PN  # noqa: E402
+from results_test import INFO, END_DONE, FakeApi  # noqa: E402
+wp_box = dict(INFO["boxes"]["cq7k2mp-b01"], arms=["wp"], end=dict(END_DONE, arms={"wp": END_DONE["arms"]["wp"]}))
+new_names = ["new%d.js > planted" % n for n in (1, 2, 3)]
+art = {"status": "closed", "tag": "cq7k2m", "codes": [], "issues": [], "closed": True, "rows": AR.build_rows(dict(INFO, boxes={"cq7k2mp-b01": wp_box}))[0],
+       "failures": {"date": INFO["date"], "sha": INFO["sha"], "mode": INFO["mode"],
+                    "sections": [{"tier": "p-approach-a", "arm": "wp", "expected": 3, "state": "READ", "names": new_names, "unreadable": 0}]}}
+if hasattr(AR, "VD"):   # #4658: from then on a closed round carries its verdict
+    art["verdict"] = {"verdict": AR.VD.UNMEASURED, "mode": "round", "kinds": ["p-approach-a"], "commit": "a" * 40, "baseline_sha256": "b" * 64, "arms": [], "jobs_not_done": [],
+                      "latency_missing": []}
+with tempfile.TemporaryDirectory() as d:
+    os.makedirs(os.path.join(d, "in"))
+    with open(os.path.join(d, "in", "out.json"), "w") as f:
+        json.dump(art, f)
+    with open(os.path.join(d, "pins.json"), "w") as f:
+        json.dump({"GH_APP_PRIVATE_KEY": [PN.pin_of("GH_APP_PRIVATE_KEY", "planted-" * 8)]}, f)
+    with open(os.path.join(d, "results.md"), "w") as f:
+        f.write("| Id | Plan | Date (UTC) | Wrangler | Command | Result |\n| --- | --- | --- | --- | --- | --- |\n")
+    with open(os.path.join(d, "README.md"), "w") as f:
+        f.write("<!-- conformance:begin run=#2548 -->\nx\n<!-- conformance:end -->\n")
+    api = FakeApi()
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            CM.pr(os.path.join(d, "in"), environ={"GH_APP_PRIVATE_KEY": "planted-" * 8}, api=api, readme=os.path.join(d, "README.md"),
+                  results=os.path.join(d, "results.md"), pins_path=os.path.join(d, "pins.json"))
+    except (TypeError, ValueError) as e:
+        print("  %s: %s" % (type(e).__name__, e))
+    put = {c[1].split("/contents/")[1]: base64.b64decode(c[2]["content"]).decode() for c in api.calls if c[0] == "PUT"}
+    ok("4731: the README of the results PR shows the new names of the round as new",
+       "WordPress: 0 by design, 0 known, 0 unstable, 3 new" in put.get("README.md", ""))
+
+    tree = os.path.join(d, "tree")   # the three files of the PR, as its README step reads them
+    os.makedirs(os.path.join(tree, "results", "failures"))
+    for path, to in (("README.md", "R.md"), ("docs/results.md", "res.md"), ("docs/results/" + "failures/cq7k2m.md", "results/failures/cq7k2m.md")):
+        with open(os.path.join(tree, to), "w") as f:
+            f.write(put.get(path, ""))
+    rc, out = run(tree, "--check")
+    ok("4731: --check on the files of the results PR passes with no hand edit", rc == 0)
+
+    stale = os.path.join(d, "stale")
+    os.makedirs(stale)
+    with open(os.path.join(stale, "cqbbbb.md"), "w") as f:
+        f.write(LIST.replace("5 named, 1 unreadable", "6 named, 0 unreadable").replace("- `fresh.js > fresh`\n", "- `fresh.js > fresh`\n- `gone.js > gone`\n"))
+    got = AR.apply_readme("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n", NAMED, runs_dir=stale, failures_dir=stale, failures_tag="cqbbbb", failures_text=LIST)
+    ok("4731: the text the results PR commits wins over a file of the same name in the checkout", "5 new, 1 with no readable name<br>" in got)
+
+# #4731, second review of PR 4762.
+with tempfile.TemporaryDirectory() as d:
+    rp, sp, bp = os.path.join(d, "R.md"), os.path.join(d, "res.md"), os.path.join(d, "base.json")
+    fd = os.path.join(d, "results", "failures")
+    os.makedirs(fd)
+    with open(bp, "w") as f:
+        json.dump(NB_DATA, f)
+    OLD_LIST = LIST.replace("round cqbbbb", "round cqaaaa")   # cqaaaa is the pinned round of NB_DATA
+    OLD_ROWS = "".join(line.replace("T1", "T2").replace("t1", "t2").replace("cqbbbbp", "cqaaaap") + "\n" for line in NAMED.splitlines()[2:])
+
+    def table(rows, lists):
+        for name in os.listdir(fd):
+            os.remove(os.path.join(fd, name))
+        for tag, text in lists.items():
+            with open(os.path.join(fd, tag + ".md"), "w") as f:
+                f.write(text)
+        with open(rp, "w") as f:
+            f.write("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n")
+        with open(sp, "w") as f:
+            f.write(rows)
+        rc, out = run(d, "--baseline", bp)
+        with open(rp) as f:
+            return rc, f.read()
+
+    link = "](docs/results/" + "failures/%s.md)"
+    rc, got = table(NAMED + OLD_ROWS, {"cqbbbb": LIST, "cqaaaa": OLD_LIST})
+    ok("4731: every list that a count came from is linked", rc == 0 and got.count(link % "cqbbbb") == 1 and got.count(link % "cqaaaa") == 1)
+    ok("4731: a counted round that the baseline was pinned from is named, and new is explained for it",
+       "cqaaaa is one of the runs that the baseline was made from" in got and "failed in one pinned run only" in got)
+    rc, got = table(NAMED, {"cqbbbb": LIST})
+    ok("4731: no such sentence when no counted round is pinned", rc == 0 and "5 new" not in got and "the baseline was made from" not in got)
+
+    median = NAMED.replace("**4 expected, 6 unexpected of 10**, skipped 0.", "**median 7 of 10 over 3 runs (6 to 8)**")
+    rc, got = table(median, {"cqbbbb": LIST.replace("5 named, 1 unreadable", "0 named, 0 unreadable").split("- `")[0]})
+    ok("4731: a median row has no unexpected count, so it has no name counts", rc == 0 and "median 7 of 10" in got and "WordPress: 0 by design" not in got)
+
+    rc, got = table(NAMED.replace("SITE_KIND approach-a", "SITE_KIND a"), {"cqbbbb": LIST.replace("p-approach-a", "w-kind-a")})
+    ok("4731: a list is not used for a box of the other plan letter", rc == 0 and "no name list" in got and "by design," not in got)
+
+    shared = "".join(line + "\n" for line in NAMED.splitlines()[:3]) + NAMED.splitlines()[3].replace("T1 wc |", "T1 wc and wc-api |").replace("**8 expected, 2 unexpected of 10**", "**8 expected, 1 unexpected of 9**") + "\n"
+    both = LIST.split("## p-approach-a wc-api")[0] + "## p-approach-a wc: READ, 1 named, 0 unreadable\n- `x.js > x`\n"
+    rc, got = table(shared, {"cqbbbb": both})
+    ok("4731: one row for two suites has no name counts, also when a list adds up to it",
+       rc == 0 and "<br>WooCommerce and WooCommerce REST API: no name list; 2 latency" in got)
+
+    real_list = os.path.join(d, "elsewhere.md")
+    with open(real_list, "w") as f:
+        f.write(LIST)
+    table(NAMED, {})
+    os.symlink(real_list, os.path.join(fd, "cqbbbb.md"))
+    with open(rp, "w") as f:
+        f.write("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n")
+    rc, out = run(d, "--baseline", bp)
+    with open(rp) as f:
+        got = f.read()
+    ok("4731: a list that is a symlink is not counted and not linked", rc == 0 and "by design," not in got and link % "cqbbbb" not in got)
+    got = AR.apply_readme("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n", NAMED, runs_dir=d + "/none", failures_dir=fd)
+    ok("4731: the results PR does not copy a list that is a symlink", "by design," not in got and "no name list" in got)
+    os.remove(os.path.join(fd, "cqbbbb.md"))
+
+    # A refused OLDER list must not hold the rows of the round in hand. Its cell says that there is no list; --check on main stays red for it.
+    for name, bad in (("the strict reader refuses", OLD_LIST.replace("- `old.js > old`\n", "")), ("is of another round", LIST)):
+        table(NAMED, {})
+        with open(os.path.join(fd, "cqaaaa.md"), "w") as f:
+            f.write(bad)
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                got = AR.apply_readme("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n", NAMED + OLD_ROWS, runs_dir=d + "/none",
+                                      failures_dir=fd, failures_tag="cqbbbb", failures_text=LIST)
+        except ValueError as e:
+            got = str(e)
+        ok("4731: an older list that %s does not stop the results PR" % name,
+           "5 new, 1 with no readable name<br>" in got and "WordPress: no name list" not in got and "no name list" in got)
+        ok("4731: and it is named by a fixed code (%s)" % name, err.getvalue() == "collect: README_OLD_LIST_REFUSED cqaaaa\n")
+    try:
+        AR.apply_readme("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n", NAMED, runs_dir=d + "/none", failures_dir=fd,
+                        failures_tag="cqbbbb", failures_text=LIST.replace("- `old.js > old`\n", ""))
+        got = "no error"
+    except ValueError as e:
+        got = str(e)
+    ok("4731: a refused list of the round in hand still stops the README step", got == "README_GENERATOR")
+
+import kinds as KN  # noqa: E402
+import readme_conformance as RK  # noqa: E402
+ok("4731: each job the generator maps is one of kinds.py", sorted(RK.FR._JOB.values()) == sorted(RK.FR.TIERS)
+   and all(KN.BY_NAME[t].site_kind == s and ("p" if t.startswith("p-") else "w") == letter for (letter, s), t in RK.FR._JOB.items()))
+
+# #4731: the README keeps one conformance table. A canary row changes no line of it, and no block of the README is left that the generator does not write.
 with tempfile.TemporaryDirectory() as d:
     rp, sp = os.path.join(d, "R.md"), os.path.join(d, "res.md")
-    old = "| ca1216-cqaaaa x wc | Paid (x) | 2026-02-01 | n/a | Main `12345678`, box `cqaaaap-b01`, mode canary, SITE_KIND a, ARMS wc | **5 expected, 0 unexpected of 5**, skipped 0. |\n"
-    new = old.replace("cqaaaa", "cqbbbb").replace("2026-02-01", "2026-02-02").replace(" wc", " wp")
-    def write(rows):
-        with open(sp, "w") as f:
-            f.write(RES + rows)
-    open(rp, "w").write(README + "<!-- canary:begin latest -->\nold\n<!-- canary:end -->\n")
-    write(new + old)
+    with open(rp, "w") as f:
+        f.write(README)
+    with open(sp, "w") as f:
+        f.write(RES)
     rc, out = run(d)
-    text = open(rp).read()
-    block = text.split("<!-- canary:begin latest -->")[1]
-    ok("latest suite canary only, with no backfill or stock", rc == 0 and "cqbbbb" in block and "cqaaaa" not in block
-       and "stock" not in block and "| 5 of 5 | not measured | not measured |" in block)
-    ok("baseline unchanged", "4 of 5" in text and run(d, "--check")[0] == 0)
-    write(new + old.replace("02-01", "02-02").replace("**5 expected, 0 unexpected of 5**, skipped 0.", "**NOT RUN, deadline.**"))
-    ok("4079: a later canary that measured nothing leaves the block as it is", run(d, "--check")[0] == 0 and open(rp).read() == text)
-    part = old.replace("02-01", "02-03")
-    write(new + part + part.replace(" wc ", " wp ").replace("**5 expected, 0 unexpected of 5**, skipped 0.", "**STOP, box failed: JOB_FAILED.**"))
+    with open(rp) as f:
+        before = f.read()
+    with open(sp, "a") as f:
+        f.write("| ca1216-cqaaaa x wc | Paid (x) | 2099-02-01 | n/a | Main `12345678`, box `cqaaaap-b01`, mode canary, SITE_KIND a, ARMS wc | **5 expected, 0 unexpected of 5**, skipped 0. |\n")
     rc, out = run(d)
-    block = open(rp).read().split("<!-- canary:begin latest -->")[1]
-    ok("a later canary with one measured suite wins, with no backfill", rc == 0 and "cqaaaa" in block and "cqbbbb" not in block and "| not measured | 5 of 5 | not measured |" in block)
-    write(old.replace("**5 expected, 0 unexpected of 5**, skipped 0.", "**NOT RUN, deadline.**"))
-    rc, out = run(d)
-    ok("only unmeasured canaries read not measured", rc == 0 and "5 of 5" not in open(rp).read().split("<!-- canary:begin latest -->")[1])
-    write(new.replace("Main `12345678`", "Release v0.7.2 `12345678`"))
-    rc, out = run(d)
-    ok("4218: a release canary names its release", rc == 0 and "build `12345678` (v0.7.2)." in open(rp).read())
-    write(new + new)
-    ok("duplicate canary suite is refused", run(d)[0] == 2)
-    write(new.replace("cqbbbbp", "cqaaaap"))
-    ok("a mismatched canary box is refused", run(d)[0] == 2)
-    write(new + new.replace(" wp ", " wc ").replace("12345678", "deadbeef"))
-    ok("mixed builds are refused", run(d)[0] == 2)
-    write("")
-    ok("no suite canary cannot preserve stale figures", run(d)[0] == 2)
-
-    write(new)
-    open(rp, "w").write(text.replace("<!-- canary:end -->", ""))
-    ok("a missing canary end marker is refused", run(d)[0] == 2)
+    with open(rp) as f:
+        ok("4731: a canary row leaves a README with no canary markers byte-equal", rc == 0 and f.read() == before)
+with open(os.path.join(os.path.dirname(os.path.dirname(HERE)), "README.md"), encoding="utf-8") as f:
+    real = f.read()
+ok("4731: the README holds one conformance table and no canary block", real.count("<!-- conformance:begin") == 1 and "<!-- canary:" not in real and "Latest canary" not in real)
 
 print("%d failing case(s)" % fails)
 sys.exit(1 if fails else 0)

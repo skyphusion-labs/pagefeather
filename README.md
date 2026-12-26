@@ -16,7 +16,7 @@ Edge compute is stateless, but a WordPress site is not: it holds posts, orders, 
 
 | Platform | Status | Start |
 | --- | --- | --- |
-| **Cloudflare Workers** | **Supported.** For 0.8.0 use `npx pagefeather@0.8.0 site add <site>`. The [comparison](#does-it-behave-like-real-wordpress) names the builds it measures. The latest canary covers selected suites. It does not certify the 0.8.0 package. | [Guide](#install-on-cloudflare-the-supported-path) |
+| **Cloudflare Workers** | **Supported.** For 0.8.0 use `npx pagefeather@0.8.0 site add <site>`. The [comparison](#does-it-behave-like-real-wordpress) names the builds it measures. It does not certify the 0.8.0 package. | [Guide](#install-on-cloudflare-the-supported-path) |
 | **Bunny.net Edge Scripting** | **Preview.** In 0.8.0 `npx pagefeather@0.8.0 site add <site> --edge bunny` installs a site. The `pagefeather bunny` command still works. | [Guide](deploy/bunny/README.md) |
 | **Azion Functions** | **Preview.** In 0.8.0 `npx pagefeather@0.8.0 site add <site> --edge azion` installs a site. The `pagefeather azion` command still works. | [Guide](deploy/azion/README.md) |
 | **Wasmer Edge (WASIX)** | **Research.** In 0.8.0 `npx pagefeather@0.8.0 site add <site> --edge wasmer --db mysql --create wasmer` requests a managed MySQL database. Provider charges can apply. The `pagefeather wasmer` command still works. | [Guide](research/wasmer-edge/README.md) |
@@ -63,43 +63,37 @@ This is pre-alpha. Some parts are measured and solid, some are still being built
 
 ## Does it behave like real WordPress?
 
-### Latest canary with suite results
-
-A canary checks selected deployments and suites on one build. Each count shows how many tests had the expected outcome out of the suite total. Missing or incomplete suites stay unmeasured. This run did not test stock WordPress.
-
-<!-- canary:begin latest -->
-| Tier | Plan | WordPress | WooCommerce | WooCommerce REST API |
-| --- | --- | --- | --- | --- |
-| WfP b-dosql | Paid (WfP, b-dosql, built-in Durable Object SQLite) | 103 of 118 | not measured | not measured |
-
-[Run ca1216-cq0xa2](docs/results.md), 2026-12-26 UTC, build `d9a4694f`. [Failing tests](docs/results/failures/cq0xa2.md).
-<!-- canary:end -->
-
 ### Comparison with stock WordPress
 
-We run the official WordPress and WooCommerce test suites against Pagefeather and stock WordPress. CI checks the following table against the named [baseline runs](docs/results.md). A new canary does not replace those measurements. Different test totals prevent a direct comparison.
+We run the official WordPress and WooCommerce test suites against Pagefeather and stock WordPress. CI checks the following table against the rows of the named runs in [results](docs/results.md). Different test totals prevent a direct comparison.
+
+Small rounds (canaries) do not change this table. Their results can be newer and worse, and they are in [results](docs/results.md).
+
+On 2026-12-26 the small round `cqy1ys` measured approach A at 212 of 229 on WooCommerce, with 4 failed tests that the [pinned baseline](tests/ci/name_baseline.json) does not list, each run once ([names](docs/results/failures/cqy1ys.md)).
 
 <!-- conformance:begin run=#3133:stock,rc1212-b11,rc1212-b12,rc1212-b13,#2548 -->
 | Tier | Plan | Measured | WordPress | WooCommerce | WooCommerce REST API | Failures by class, our open bugs |
 | --- | --- | --- | --- | --- | --- | --- |
 | stock | stock wp-env (Docker, WP 7.2), no Pagefeather | 2026-12-19 | 118 of 118 | 218 of 229 | 211 of 214 | reference |
-| approach A | Paid (approach A, Hyperdrive, Azure) | 2026-12-25 | 103 of 118 | 217 of 229 | 214 of 214 | 27 unclassified |
-| WfP kind a | Paid (WfP, kind a, Azure) | 2026-12-25 | 103 of 118 | 216 of 229 | 214 of 214 | 28 unclassified |
-| WfP b-dosql | Paid (WfP, b-dosql, built-in Durable Object SQLite) | 2026-12-25 | 103 of 118 | 171 of 229 (2026-12-13) | 239 of 244 (2026-12-13) | 9 suite; 37 latency; 7 unexplained; 15 unclassified; [#2089](https://github.com/skyphusion-labs/pagefeather/issues/2089), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572), [#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022), [#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570) |
-| paid-dosql | Paid (paid-dosql, built-in Durable Object SQLite) | 2026-12-25 | 103 of 118 | not measured | not measured | 15 unclassified |
+| approach A | Paid (approach A, Hyperdrive, Azure) | 2026-12-25 | 103 of 118 | 217 of 229 | 214 of 214 | WordPress: 8 by design, 6 known, 1 unstable, 0 new<br>WooCommerce: 0 by design, 9 known, 3 unstable, 0 new<br>WooCommerce REST API: 0 by design, 0 known, 0 unstable, 0 new |
+| WfP kind a | Paid (WfP, kind a, Azure) | 2026-12-25 | 103 of 118 | 216 of 229 | 214 of 214 | WordPress: 8 by design, 6 known, 1 unstable, 0 new<br>WooCommerce: 0 by design, 9 known, 2 unstable, 2 new<br>WooCommerce REST API: 0 by design, 0 known, 0 unstable, 0 new |
+| WfP b-dosql | Paid (WfP, b-dosql, built-in Durable Object SQLite) | 2026-12-25 | 103 of 118 | 171 of 229 (2026-12-13) | 239 of 244 (2026-12-13) | WordPress: 8 by design, 6 known, 1 unstable, 0 new<br>WooCommerce: no name list; 9 suite; 37 latency; 4 unexplained; [#2089](https://github.com/skyphusion-labs/pagefeather/issues/2089), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572), [#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022), [#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570)<br>WooCommerce REST API: no name list; 3 unexplained; [#2089](https://github.com/skyphusion-labs/pagefeather/issues/2089), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572) |
+| paid-dosql | Paid (paid-dosql, built-in Durable Object SQLite) | 2026-12-25 | 103 of 118 | not measured | not measured | WordPress: 8 by design, 6 known, 1 unstable, 0 new<br>WooCommerce: not measured<br>WooCommerce REST API: not measured |
 
 Not like for like, WooCommerce REST API: the totals differ (stock 214; approach A 214; WfP kind a 214; WfP b-dosql 244), so the counts in that column are not comparable.
 WfP b-dosql mixes runs: wp from #2548, wc from rc1212-b13, wc-api from rc1212-b13.
+By design, known, unstable and new: each failed test name against the [pinned baseline](tests/ci/name_baseline.json). These counts are not the round verdict. No name list: the run has no committed list of failed names that adds up to the row.
+cqaxnr and cqjdbq are runs that the baseline was made from. For them, new is not a test against an independent baseline: a name that failed in one pinned run only is not listed, so it counts as new.
 Azure region of the MySQL server: approach A: eastus2; WfP kind a: eastus2.
 Measured: the date of the newest result in the row. A date in a cell: that result is older.
-Passed tests of expected, per suite. Stock: run #3133, 2026-12-19; Pagefeather: run rc1212-b13, 2026-12-13; Pagefeather: run #2548, 2026-12-25, build c7ee6ba5, fad7a247. Every row and its command: [results](docs/results.md). Why each test failed: [classification](docs/results-raw/rc1212/README.md). Which tests failed: [failing tests](docs/results/failures/cqjdbq.md).
+Passed tests of expected, per suite. Stock: run #3133, 2026-12-19; Pagefeather: run rc1212-b13, 2026-12-13; Pagefeather: run #2548, 2026-12-25, build c7ee6ba5, fad7a247. Every row and its command: [results](docs/results.md). Why each test failed: [classification](docs/results-raw/rc1212/README.md). Which tests failed: [failing tests](docs/results/failures/cqjdbq.md), [failing tests of cqaxnr](docs/results/failures/cqaxnr.md).
 <!-- conformance:end -->
 
 c1 (the container path) was not run: `tests/conformance/box-job.sh` has no c1 kind ([#2489](https://github.com/skyphusion-labs/pagefeather/issues/2489)).
 
 In plain words:
 
-- **MySQL:** the newest round is cqjdbq (2026-12-25, main `c7ee6ba5`; [rows](docs/results.md): `#2548`, boxes `cqjdbqp-b01` and `cqjdbqw-b01`). Each arm ran once, and the failures of this round are not classified ([names](docs/results/failures/cqjdbq.md)). An older run, rc1212 on RC2 main `5c54b93d`, passed fewer WooCommerce tests: 193 of 229 on approach A and 192 of 229 on WfP kind a ([rows](docs/results.md#2232-rc2-conformance-on-azure-mysql-paid-window-w5-sprint-rc1212)). PlanetScale was last measured in run #2068, on main f3622c64 ([section](docs/results.md#2068-conformance-on-every-tier-sprint-cf1209)).
+- **MySQL:** the newest round is cqjdbq (2026-12-25, main `c7ee6ba5`; [rows](docs/results.md): `#2548`, boxes `cqjdbqp-b01` and `cqjdbqw-b01`). Each arm ran once. The table counts its failed [names](docs/results/failures/cqjdbq.md) by name; a count says how often a name failed in the pinned runs, not why. An older run, rc1212 on RC2 main `5c54b93d`, passed fewer WooCommerce tests: 193 of 229 on approach A and 192 of 229 on WfP kind a ([rows](docs/results.md#2232-rc2-conformance-on-azure-mysql-paid-window-w5-sprint-rc1212)). PlanetScale was last measured in run #2068, on main f3622c64 ([section](docs/results.md#2068-conformance-on-every-tier-sprint-cf1209)).
 - **Built-in database (b-dosql):** a round does not run the WooCommerce suites on this setup, so those two cells are from run rc1212 (2026-12-13, [rows](docs/results.md#2232-rc2-conformance-on-azure-mysql-paid-window-w5-sprint-rc1212)). That was the first WooCommerce and WooCommerce REST API run here since run #2068, where the seeds failed ([#2089](https://github.com/skyphusion-labs/pagefeather/issues/2089), now closed). But it loses writes after a Durable Object isolate memory reset under WooCommerce. Write-loss events in the arm windows: wp 3, wc 28, wc-api 2. That is the open limit [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572). Use MySQL for a store: WooCommerce here is [experimental and unsupported](docs/guide/limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557). The fi1211 stranger run (main d9360b24, Workers Free, 2 vCPU box, rows on [#1861](https://github.com/skyphusion-labs/pagefeather/issues/1861)) deployed a plain WordPress site in 219 s and 256 s, and it served `/` with 200. WooCommerce did not install there ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)). On Workers Paid (main 3d8fb89b, `WOO_ACTIVE=1`), the pi1211 stranger run installed WooCommerce 11.2.1 in a deploy of 361 s, and `/shop/`, `/cart/` and `/my-account/` answered 200. Placing an order was not tested, and no payment method is set up out of the box ([row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618217358)).
 - **Stranger runs have tried the installer, path by path.** In each, a seat with no memory of this repository followed only the docs on a fresh account (the fi1211 and pi1211 rows on [#1861](https://github.com/skyphusion-labs/pagefeather/issues/1861), for example the MySQL path on PlanetScale, which passed). The doc defects each run found are tracked there. Not every path has been run. If you set it up on a fresh Cloudflare account, please tell us how it went in [#1557](https://github.com/skyphusion-labs/pagefeather/issues/1557).
 

@@ -11,7 +11,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.dirname(HERE)   # tests/conformance
-CI_DEPS = ("latency_rows.py", "failure_rows.py", "name_baseline.py", "name_baseline.json")
+CI_DEPS = ("latency_rows.py", "failure_rows.py", "name_baseline.py", "name_baseline.json", "readme_conformance.py")
 COPY_RED = {"test_the_runbook_names_the_guard_and_the_release_input"}   # reads docs/runbooks outside the copy
 
 B = "broker/broker.py"
