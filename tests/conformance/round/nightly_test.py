@@ -581,8 +581,6 @@ night = P.make_plan("cqaaaa", SHA, N.MODE, ",".join(N.KINDS))["plan"]["jobs"]
 boxes = len(night) * (1 + K.RERUNS_PER_BOX)
 box_s = sum(K.budget(j["inputs"]) for j in night) * (1 + K.RERUNS_PER_BOX)
 lock_s = max(j["token_ttl_s"] for j in night) + T.DEADLINE_SLACK_S
-check("the header states the worst case boxes and box seconds", "Worst case of one night: %d boxes and %d box seconds" % (boxes, box_s) in nightly_wf)
-check("the header states the longest planned lock time", "Longest planned lock: %d s" % lock_s in nightly_wf)
 # The header holds the numbers with and without the repeat runs of #4732; kinds.py holds only one of the two, by which PR is merged.
 has_repeats = hasattr(K, "REPEAT_ARM_S")
 suite = [sum(x in K.SUITE_ARMS for x in j["inputs"]["ARMS"].split()) for j in night]
