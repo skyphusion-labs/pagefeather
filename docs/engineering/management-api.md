@@ -160,8 +160,8 @@ seconds. The Workers and Bunny hosts run no CLI and give no `versions`.
 
 `sites` lists the site records of the service, not of the provider, and
 starts no process. A grant for the tenant shows all of them. Site grants
-show those sites only. `state` is `active`, or `pending` when an add holds
-the name and the site is not ready.
+show those sites only. A removed site is not in the list. `state` is `active`,
+or `pending` when an add holds the name and the site is not ready.
 
 The routes of a site add are in the
 [service README](../../management/README.md#site-add-routes).

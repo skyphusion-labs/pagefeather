@@ -1,5 +1,5 @@
--- Schema version 3. This file creates a new store. Use migrate.mjs, which runs
--- these same statements in one transaction, to move a version 1 or 2 store.
+-- Schema version 4. This file creates a new store. Use migrate.mjs, which runs
+-- these same statements in one transaction, to move a store of an older version.
 -- End each statement with a semicolon at the end of a line. Start each trigger
 -- body with BEGIN on its own line and end it with END on the same line.
 PRAGMA foreign_keys = ON;
@@ -21,14 +21,24 @@ CREATE TABLE IF NOT EXISTS tokens (
 CREATE TABLE IF NOT EXISTS sites (
   tenant TEXT NOT NULL REFERENCES tenants(id),
   id TEXT NOT NULL,
-  state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('pending', 'active')),
+  state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('pending', 'active', 'removed')),
+  account_id TEXT,
+  worker_name TEXT,
+  worker_id TEXT,
+  nonce TEXT,
+  add_id TEXT,
   PRIMARY KEY (tenant, id)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS sites_worker ON sites(account_id, worker_id) WHERE state <> 'removed';
+CREATE UNIQUE INDEX IF NOT EXISTS sites_worker_name ON sites(account_id, worker_name) WHERE state <> 'removed';
 -- Keep this seed in sync with actions.mjs. Existing stores retain their grants.
 CREATE TABLE IF NOT EXISTS grant_actions (action TEXT PRIMARY KEY);
 -- A separate statement before the other seed. The race test counts each CREATE statement
 -- with the row count of the last INSERT, so this order keeps that count (#4360).
-INSERT OR IGNORE INTO grant_actions VALUES ('sites.add'), ('sites.add.approve');
+INSERT OR IGNORE INTO grant_actions VALUES ('sites.add'), ('sites.add.approve'),
+  ('sites.update'), ('sites.rollback'), ('sites.backup'), ('sites.rotate_secrets'),
+  ('sites.reset_password'), ('sites.remove.approve'),
+  ('sites.delete_data.approve'), ('sites.restore.approve');
 INSERT OR IGNORE INTO grant_actions VALUES
   ('operations.read'), ('sites.read'), ('sites.preflight'), ('sites.write'),
   ('sites.restore'), ('sites.remove'), ('sites.delete_data'), ('operations.approve'),
@@ -216,4 +226,4 @@ BEGIN SELECT RAISE(ABORT, 'Audit rows are permanent'); END;
 CREATE TABLE IF NOT EXISTS write_guard (ok INTEGER NOT NULL CHECK (ok = 1));
 
 -- Keep this last. It does not change the marker of an older store.
-INSERT INTO schema_version SELECT 3 WHERE NOT EXISTS (SELECT 1 FROM schema_version);
+INSERT INTO schema_version SELECT 4 WHERE NOT EXISTS (SELECT 1 FROM schema_version);

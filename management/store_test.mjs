@@ -14,6 +14,7 @@ import { StoreError, sql } from './store-driver.mjs';
 
 const version1 = readFileSync(new URL('./fixtures/schema-v1.sql', import.meta.url), 'utf8');
 const version2 = readFileSync(new URL('./fixtures/schema-v2.sql', import.meta.url), 'utf8');
+const version3 = readFileSync(new URL('./fixtures/schema-v3.sql', import.meta.url), 'utf8');
 
 // Local SQLite on a real file, so a second connection is a second writer.
 async function local(run) {
@@ -103,7 +104,7 @@ test('migration keeps the rows, and a conflict leaves version 1 unchanged', asyn
   } finally { good.db.close(); conflict.db.close(); }
 });
 
-test('a version 2 store moves to version 3, and each site that it has is active', async () => {
+test('a version 2 store moves to version 4, and each site that it has is active', async () => {
   const rows = `INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t', 'p'); INSERT INTO sites VALUES ('t', 's');
     INSERT INTO grants VALUES ('t', 'p', 's', 'sites.write');
     INSERT INTO operations (id, tenant, principal, site, key, digest, state, created, updated, request)
@@ -113,18 +114,50 @@ test('a version 2 store moves to version 3, and each site that it has is active'
   try {
     assert.throws(() => old.db.exec("INSERT INTO grants VALUES ('t', 'p', NULL, 'sites.add')"), /Unknown grant action/);
     const before = kept(old.db);
-    assert.deepEqual(await migrateStore(old.driver, schemaText), { from: 2, to: 3 });
+    assert.deepEqual(await migrateStore(old.driver, schemaText), { from: 2, to: 4 });
     await verifySchema(old.driver);
     assert.equal(await schemaDigest(old.driver), await schemaDigest(fresh.driver));
     assert.equal(kept(old.db), before);
-    assert.deepEqual(old.db.prepare('SELECT * FROM sites').all().map(row => ({ ...row })), [{ tenant: 't', id: 's', state: 'active' }]);
-    assert.deepEqual(old.db.prepare('SELECT version FROM schema_version').all().map(r => r.version), [3]);
+    assert.deepEqual(old.db.prepare('SELECT * FROM sites').all().map(row => ({ ...row })), [{ tenant: 't', id: 's', state: 'active', account_id: null, worker_name: null, worker_id: null, nonce: null, add_id: null }]);
+    assert.deepEqual(old.db.prepare('SELECT version FROM schema_version').all().map(r => r.version), [4]);
     old.db.exec("INSERT INTO grants VALUES ('t', 'p', NULL, 'sites.add'), ('t', 'p', NULL, 'sites.add.approve')");
     assert.throws(() => old.db.exec("UPDATE sites SET state = 'gone'"), /CHECK/);
     assert.deepEqual(old.db.prepare('PRAGMA foreign_key_check').all(), []);
     await assert.rejects(migrateStore(extra.driver, schemaText), StoreError);
     assert.deepEqual(extra.db.prepare('SELECT version FROM schema_version').all().map(r => r.version), [2]);
     assert.equal(extra.db.prepare('PRAGMA table_info(sites)').all().length, 2);
+  } finally { for (const { db } of [old, fresh, extra]) db.close(); }
+});
+
+test('a version 3 store moves to version 4: each site keeps its state, and no other row changes', async () => {
+  const text = version3 + `INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t', 'p');
+    INSERT INTO sites VALUES ('t', 'a', 'active'), ('t', 'b', 'pending');
+    INSERT INTO grants VALUES ('t', 'p', 'a', 'sites.write'), ('t', 'p', NULL, 'sites.add');`;
+  const old = memory(text), fresh = memory(schemaText), extra = memory(version3 + 'CREATE TABLE extra (x);');
+  const kept = db => JSON.stringify(['tenants', 'principals', 'grants'].map(name => db.prepare('SELECT * FROM ' + name).all()));
+  try {
+    const before = kept(old.db);
+    assert.deepEqual(await migrateStore(old.driver, schemaText), { from: 3, to: 4 });
+    assert.equal(await schemaDigest(old.driver), await schemaDigest(fresh.driver));
+    assert.equal(kept(old.db), before);
+    const none = { account_id: null, worker_name: null, worker_id: null, nonce: null, add_id: null };
+    assert.deepEqual(old.db.prepare('SELECT * FROM sites ORDER BY id').all().map(row => ({ ...row })),
+      [{ tenant: 't', id: 'a', state: 'active', ...none }, { tenant: 't', id: 'b', state: 'pending', ...none }]);
+    assert.deepEqual(old.db.prepare('PRAGMA foreign_key_check').all(), []);
+    old.db.exec("UPDATE sites SET state = 'removed' WHERE id = 'b'");
+    assert.throws(() => old.db.exec("UPDATE sites SET state = 'gone'"), /CHECK/);
+    // Two live sites cannot name one Worker. A removed site does not hold it.
+    const name = (id, worker, script) => old.db.exec(`UPDATE sites SET account_id = 'x', worker_id = '${worker}', worker_name = '${script}' WHERE id = '${id}'`);
+    old.db.exec("INSERT INTO sites (tenant, id) VALUES ('t', 'c')");
+    name('a', 'w1', 'n1');
+    assert.throws(() => name('c', 'w1', 'n2'), /UNIQUE/);
+    assert.throws(() => name('c', 'w2', 'n1'), /UNIQUE/);
+    name('b', 'w1', 'n1');
+    assert.throws(() => old.db.exec("UPDATE sites SET state = 'active' WHERE id = 'b'"), /UNIQUE/);
+    // A store with another rule is refused and stays at version 3.
+    await assert.rejects(migrateStore(extra.driver, schemaText), StoreError);
+    assert.deepEqual(extra.db.prepare('SELECT version FROM schema_version').all().map(r => r.version), [3]);
+    assert.equal(extra.db.prepare('PRAGMA table_info(sites)').all().length, 3);
   } finally { for (const { db } of [old, fresh, extra]) db.close(); }
 });
 
@@ -181,7 +214,7 @@ test('the objects that a migration expects, also for long hostile text', async (
 });
 
 test('migration refuses a store that it does not know', async () => {
-  for (const text of ['CREATE TABLE tokens (x)', version1 + 'INSERT INTO schema_version VALUES (3);',
+  for (const text of ['CREATE TABLE tokens (x)', version1 + 'INSERT INTO schema_version VALUES (3);', version3 + 'UPDATE schema_version SET version = 5;',
     version1 + 'DELETE FROM schema_version;', version1 + 'ALTER TABLE operations ADD COLUMN extra TEXT;']) {
     const { db, driver } = memory(text);
     try { await assert.rejects(migrateStore(driver, schemaText), /Unsupported management schema/); }
@@ -199,8 +232,8 @@ test('the operator command migrates one existing store', () => {
     const db = new DatabaseSync(path);
     db.exec(version1);
     db.close();
-    assert.match(run(path).stdout, /from version 1 to 3/);
-    assert.match(run(path).stdout, /already has version 3/);
+    assert.match(run(path).stdout, /from version 1 to 4/);
+    assert.match(run(path).stdout, /already has version 4/);
     const other = join(dir, 'other.db');
     const db2 = new DatabaseSync(other);
     db2.exec(version1 + 'CREATE TABLE extra (x);');
@@ -254,7 +287,7 @@ const withoutGate = text => gateTexts.reduce((rest, part) => {
   return rest.replace(part, '');
 }, text);
 
-test('only the store contract and the schema module write to a version 3 store', () => {
+test('only the store contract and the schema module write to a store', () => {
   for (const text of ['db.exec("UPDATE tokens SET revoked_at = 1")', 'db.exec(`delete from tokens where 1`)',
     'db.prepare("insert into grants values (1)")', 'driver.atomic([statement])']) assert.match(text, writesRows, 'control');
   // state-snapshot.mjs fills an empty store with a copy. Its writes need a store
