@@ -638,7 +638,7 @@ _ERR_CLASSES = (
     ("command-failed", re.compile(r"Command failed|spawn|exited with|exit code|status [1-9]", re.I)),
     ("http-status", re.compile(r"\b(?:HTTP|status)\b.{0,12}\b[1-5][0-9]{2}\b|\b[45][0-9]{2}\b (?:Forbidden|Unauthorized|Not Found|Bad)", re.I)),
 )
-# Every pattern below is linear: the line is cut to _ERR_CUT characters first, and each name run and each value is bounded.
+# The cost of the patterns below is bounded: the line is cut to _ERR_CUT characters first, and each name run and each value is bounded (white space is not).
 _ERR_CUT = 4000
 _ERR_URL = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]{0,20}:)?//\S{0,2000}")   # a URL, and a //host/path with no scheme
 _ERR_USERINFO = re.compile(r"[^\s/@]{0,64}:[^\s@]{1,256}@\S{0,256}")   # user:pw@host with no scheme (root:pw@db:3306, root:pw@tcp(h:3306)/wp)
@@ -646,22 +646,40 @@ _ERR_SECRET_KEYS = r"password|passwd|pass|pwd|pw|secret|token|api[_-]?key|consum
 _ERR_AUTH_WORDS = r"bearer|basic"
 _ERR_NAME = r"(?i)[\w.-]{0,40}(?:" + _ERR_SECRET_KEYS + r")[\w.-]{0,40}\\?[\"']?"
 _ERR_VALUE = r"(?:\\?\"[^\"]{0,256}\"|\\?'[^']{0,256}'|\S{1,256})"   # a quoted value runs to the closing quote (spaces too); an unquoted one to white space
-_ERR_SECRET_KV = re.compile(_ERR_NAME + r"\s*[:=]\s*" + _ERR_VALUE)
-# `=>` is ONE separator: a PHP array of var_export, and of print_r, which closes a bracket first (`[key] =>`, `[key:protected] =>`).
-_ERR_SECRET_ARROW = re.compile(_ERR_NAME + r"(?:(?::protected|:[\w\\]{1,80}:private)?\])?\s*=>\s*" + _ERR_VALUE)
+# `(?i)` stays at the start of the whole pattern, so _ERR_NAME is put into a group without it.
+_ERR_NAME_PART = _ERR_NAME[len("(?i)"):]
+_ERR_SECRET_KV = re.compile(r"(?i)(" + _ERR_NAME_PART + r"\s*[:=]\s*)" + _ERR_VALUE)
+# `=>` is ONE separator: a PHP array of var_export, of print_r, which closes a bracket first (`[key] =>`, `[key:Class:private] =>`), and of var_dump,
+# which puts `string(n)` before the value. The class of a private property is found by the `:private]` after it, never by a count of its characters.
+_ERR_SECRET_ARROW = re.compile(r"(?i)(" + _ERR_NAME_PART + r"(?:(?::protected|:[^\]\s]{0,300}:private)?\])?\s*=>\s*(?:string\([0-9]{1,9}\)\s*)?)" + _ERR_VALUE)
 _ERR_AUTH = re.compile(r"(?i)\b(" + _ERR_AUTH_WORDS + r")\s+\S{1,256}")
 
 
 def _mask_pairs(line):
-    """line with each key and value of the two shapes above as (secret). Both read the SAME line, so the value one shape takes can never
-    hide the key the other needs (`password => token: v`)."""
+    """line with each key and value of the two shapes above as (secret). Both read the SAME line, and each search starts again at the value of
+    the match before it, so the value one match takes can never hide the key behind it (`password => token => v`, `[password] => [token] => v`)."""
+    spans = []
+    for rx in (_ERR_SECRET_KV, _ERR_SECRET_ARROW):
+        m = rx.search(line)
+        while m:
+            spans.append(m.span())
+            m = rx.search(line, m.end(1))
     out, end = [], 0
-    for a, b in sorted(m.span() for rx in (_ERR_SECRET_KV, _ERR_SECRET_ARROW) for m in rx.finditer(line)):
+    for a, b in sorted(spans):
+        # The name in a shape is bounded, so a match can start inside a long name (a dotted host). The whole name goes with it.
+        while a > end and (line[a - 1].isalnum() or line[a - 1] in "_.-"):
+            a -= 1
         if a >= end:
             out += [line[end:a], "(secret)"]
         end = max(end, b)
     out.append(line[end:])
     return "".join(out)
+
+
+def mask_keys(line):
+    """line with what stands behind an auth word, and each secret-named key with its value, as (secret). tests/ci/failure_text.py asks this
+    before it masks host names: a dotted key (`config.auth`) looks like a host."""
+    return _mask_pairs(_ERR_AUTH.sub(lambda m: m.group(1) + " (secret)", line))
 
 
 _ERR_ANSI = re.compile(r"\x1b\[[0-9;?]{0,16}[ -/]{0,4}[@-~]")
@@ -707,8 +725,7 @@ def top_error_reason(err):
     first = _ERR_ENC.sub(lambda m: "=" if m.group(0)[2] in "dD" else ":", first)
     first = _ERR_URL.sub("(url)", first)
     first = _ERR_USERINFO.sub("(url)", first)
-    first = _ERR_AUTH.sub(lambda m: m.group(1) + " (secret)", first)
-    first = _mask_pairs(first)
+    first = mask_keys(first)
     first = re.sub(r"[A-Za-z0-9+/=_-]{20,}", "(long)", first)
     first = _ERR_TOKENISH.sub(_tokenish, first)
     first = re.sub(r"[^A-Za-z0-9 ._,:()=/-]", " ", first)

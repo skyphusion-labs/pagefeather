@@ -56,8 +56,13 @@ _OPT = r"(0|[1-9][0-9]{0,6}|-)"
 _HEADER = re.compile(r"# Failure summaries of round (cq[a-z0-9]{4}): date ([0-9]{4}-[0-9]{2}-[0-9]{2}), main ([0-9a-f]{40}), mode (round|canary)", re.ASCII)
 _SECTION = re.compile(r"## (p-approach-a|p-paid-dosql|w-kind-a|w-b-dosql) (wp|wc|wc-api): ([A-Z_]{1,16}), %s written, %s over, %s masked" % (_N, _N, _N), re.ASCII)
 _FAILURE = re.compile(r"- `([^`]{1,600})`: ([a-z-]{1,20}), line %s, column %s, %s ms, run %s, %s other" % (_OPT, _OPT, _OPT, _N, _N), re.ASCII)
-_ERROR = re.compile(r"  - error: `([^`]{1,140})`", re.ASCII)
-_REQUEST = re.compile(r"  - request: (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) `([^`]{1,160})` %s %s ms" % (_N, _N), re.ASCII)
+# The text and path cells have a grammar of their own (N14, N15), apart from the masks: one defect in a mask cannot remove both controls.
+_TEXT = r"(?:(?!::)[A-Za-z0-9 ._,:()=/-]){1,%d}" % FT.TEXT_MAX
+_PART = r"(?:\(x\)|[A-Za-z0-9._-]{1,64})"
+_PATH = r"(?:/|(?:/%s){1,%d}/?)" % (_PART, FT.PATH_PARTS)
+_TEXT_CELL, _PATH_CELL = re.compile(_TEXT, re.ASCII), re.compile(_PATH, re.ASCII)
+_ERROR = re.compile(r"  - error: `(%s)`" % _TEXT, re.ASCII)
+_REQUEST = re.compile(r"  - request: (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) `(%s)` %s %s ms" % (_PATH, _N, _N), re.ASCII)
 _FILE_NAME = re.compile(r"(cq[a-z0-9]{4})\.md", re.ASCII)
 
 
@@ -74,14 +79,14 @@ def _opt(x, lo, hi):
 
 
 def request_ok(r):
-    return (isinstance(r, dict) and set(r) == REQUEST_KEYS and r["method"] in METHODS and isinstance(r["path"], str) and FT.clean_path(r["path"]) == (r["path"], 0) and not FT.residue(r["path"])
+    return (isinstance(r, dict) and set(r) == REQUEST_KEYS and r["method"] in METHODS and isinstance(r["path"], str) and len(r["path"]) <= FT.PATH_MAX and _PATH_CELL.fullmatch(r["path"]) is not None and FT.clean_path(r["path"]) == (r["path"], 0) and not FT.residue(r["path"])
             and (r["status"] == 0 and type(r["status"]) is int or _int(r["status"], 100, 599)) and _int(r["ms"], 0, MAX_REQ_MS))
 
 
 def failure_ok(f):
     return (isinstance(f, dict) and set(f) == FAILURE_KEYS and FR.valid_name(f["name"]) and f["class"] in FT.CLASSES
             and _opt(f["line"], 1, MAX_LINE) and _opt(f["column"], 1, MAX_COLUMN) and _opt(f["ms"], 0, MAX_MS) and _int(f["run"], 0, MAX_RUN) and _int(f["other"], 0, MAX_COUNT)
-            and isinstance(f["text"], str) and len(f["text"]) <= FT.TEXT_MAX and FT.clean_text(f["text"]) == (f["text"], 0) and f["text"] != "(none)" and not FT.residue(f["text"])
+            and isinstance(f["text"], str) and (f["text"] == "" or _TEXT_CELL.fullmatch(f["text"]) is not None) and FT.clean_text(f["text"]) == (f["text"], 0) and f["text"] != "(none)" and not FT.residue(f["text"])
             and isinstance(f["requests"], list) and len(f["requests"]) <= MAX_REQUESTS and all(request_ok(r) for r in f["requests"]))
 
 

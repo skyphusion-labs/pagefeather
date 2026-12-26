@@ -172,7 +172,11 @@ def _pass(raw, forms):
     s, n = RD.redact_text("\n".join(picked))
     count += n
     s = s.replace("***", "(secret)")
-    line, n = _premask(" / ".join(l.strip() for l in s.split("\n") if l.strip()))
+    line = " / ".join(l.strip() for l in s.split("\n") if l.strip())
+    # The key and auth masks of runner.py run BEFORE the host mask: a dotted key (`config.auth`, `a.pass`) looks like a host, and as `(host)` it is no key.
+    keyed = RN.mask_keys(line)
+    count += max(0, _marks(keyed) - _marks(line))
+    line, n = _premask(keyed)
     count += n
     if not line.strip():
         return "", count

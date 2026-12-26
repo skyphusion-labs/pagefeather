@@ -272,6 +272,14 @@ def run(argv, env):
     return rc, out.getvalue(), err.getvalue()
 
 
+def masks_every_key():
+    """#4176: the value one key takes never hides the key behind it (print_r prints an empty value as nothing), and the forms of a PHP array."""
+    for line in ("Array ( [password] => [token] => OnlyLetters )", "[consumer_secret] => [consumer_key] => OnlyLetters", "password => token => OnlyLetters",
+                 "pw          : auth = OnlyLetters", "[api_key:%s:private] => OnlyLetters" % ("A" * 120), '["password"]=> string(11) "OnlyLetters"'):
+        got = runner.top_error_reason({"message": "Error: got " + line})
+        ok("a secret value does not stay: %r" % line[:50]) if "OnlyLetters" not in got else bad("a secret value stays in %r" % got)
+
+
 def main():
     t = tempfile.mkdtemp(prefix="conf-runner.")
     try:
@@ -1162,6 +1170,7 @@ def main():
     finally:
         shutil.rmtree(t, ignore_errors=True)
     pins_agree()
+    masks_every_key()
     print()
     if FAILS:
         print("FAIL runner_test: %d" % len(FAILS))

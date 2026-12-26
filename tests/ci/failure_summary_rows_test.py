@@ -75,6 +75,27 @@ class Form(unittest.TestCase):
         finally:
             FT._HOST, FT._IPV4 = real
 
+    def test_each_cell_has_a_grammar_of_its_own_with_the_masks_off(self):
+        # ernst: the text and path cells were held only by the masks, so one mask defect removed both controls.
+        base = SR.parse_text(GOOD.encode())["sections"][("p-approach-a", "wp")]
+        failure = base["failures"][0]
+        request = failure["requests"][0]
+        real = FT.clean_text, FT.clean_path, FT.residue
+        FT.clean_text, FT.clean_path, FT.residue = lambda s, forms=(): (s, 0), lambda s, forms=(): (s, 0), lambda s: False
+        try:
+            self.assertTrue(SR.section_ok(base))
+            for text in ("a@b", "a#1", "a`b", "[a](b)", "<b>", "::error::", "a+b", "a|b", "a;b", "a?b", "a%20", "a&b", "$(x)", 'a"b', "a'b", "a*b", "a\nb"):
+                self.assertFalse(SR.failure_ok(dict(failure, text=text)), text)
+            for path in ("", "a", "/a b", "/a@b", "/a`b", "/a?b", "/a#b", "/a%2f", "/a//b", "/(y)", "/a:1", "/" + "a" * 65, "/a" * 13, "//", "/a\nb"):
+                self.assertFalse(SR.request_ok(dict(request, path=path)), path)
+            for path in ("/", "/a", "/a/", "/(x)/b.php", "/a" * 12):
+                self.assertTrue(SR.request_ok(dict(request, path=path)), path)
+            for old, new in (("page.goto:", "@someone"), ("upload.php`", "upload.php@`")):
+                with self.assertRaises(SR.RowError, msg=new):
+                    SR.parse_text(GOOD.replace(old, new, 1).encode())
+        finally:
+            FT.clean_text, FT.clean_path, FT.residue = real
+
     def test_one_large_box_does_not_remove_the_small_sections(self):
         req = {"method": "GET", "path": "/abcd" * 12, "status": 200, "ms": 1}
 

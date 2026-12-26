@@ -180,6 +180,47 @@ class Masks(unittest.TestCase):
         for message in ("Error: password => token: OnlyLetters", "Error: password => secret=OnlyLetters", "Error: password=>OnlyLetters"):
             self.assertNotIn("OnlyLetters", RN.top_error_reason({"message": message}), message)
 
+    def assert_no_value(self, message, value="OnlyLetters"):
+        for text in (FT.clean_text(message)[0], RN.top_error_reason({"message": message})):
+            self.assertNotIn(value, text, message)
+
+    def test_a_key_after_an_empty_value_is_still_a_key(self):
+        for tail in ("Array ( [password] => [token] => OnlyLetters )", "[consumer_secret] => [consumer_key] => OnlyLetters", "[password] => [_wpnonce] => OnlyLetters",
+                     "password => token => OnlyLetters", "password => nonce: OnlyLetters", "pw          : auth = OnlyLetters",
+                     '["password"]=> string(11) "OnlyLetters"'):
+            self.assert_no_value("Error: got " + tail)
+            self.assert_no_value("Error: x\nExpected: a\nReceived: " + tail)
+
+        # `security` is a nonce key of redact.py only, so this one is the summary alone.
+        self.assertNotIn("OnlyLetters", FT.clean_text("Error: got secret => security: OnlyLetters")[0])
+
+    def test_a_private_property_of_a_long_class_name(self):
+        real = "Automattic\\WooCommerce\\Internal\\Admin\\Settings\\PaymentProviders\\WooPayments\\WooPaymentsRestController"
+        for name in (real, "A" * 70, "A" * 120, "Ns\\" + "B" * 90):
+            self.assert_no_value("Error: MyObj Object ( [api_key:%s:private] => OnlyLetters [id] => 3 )" % name)
+
+    def test_a_dotted_key_is_masked_before_the_host_mask_takes_it(self):
+        # ernst: the host mask turned `config.auth` into `(host)`, so the key and auth masks of runner.py found nothing.
+        forms = [(k.replace("[_-]?", "_"), sep) for k in RN._ERR_SECRET_KEYS.split("|") for sep in ("=", ": ", " => ", " = ")] + [(w, " ") for w in RN._ERR_AUTH_WORDS.split("|")]
+        for prefix in ("a.", "cfg.", "x.y.", "req.headers.", "a.b_", "auth.example."):
+            for key, sep in forms:
+                if prefix.endswith("_") and sep == " ":
+                    continue   # `b_bearer` is no auth word: runner.py needs a word boundary, before this change too
+                for value in ("OnlyLetters", "'OnlyLetters'"):
+                    message = "Error: opts " + prefix + key + sep + value
+                    self.assertNotIn("OnlyLetters", RN.top_error_reason({"message": message}), message)
+                    text, n = FT.clean_text(message)
+                    self.assertNotIn("OnlyLetters", text, message)
+                    self.assertGreater(n, 0, message)
+                    self.assertEqual(FT.clean_text(text), (text, 0), message)
+        self.assertEqual(FT.clean_text("Error: at auth.example.com now")[0], "Error: at (host) now")
+
+    def test_a_key_mask_takes_the_whole_dotted_name(self):
+        # The name of runner.py is bounded. A mask that starts in the middle of a long host would leave its front, which is no host any more.
+        # Both are under 64 characters, so no shortening takes them, and hold more than 40 characters before the key word.
+        for host in ("tenantlabel." + "a" * 34 + "-auth.example.com", "tenantlabel-" + "b" * 34 + ".sess.io"):
+            self.assertNotIn("tenant", FT.clean_text("Error: connect " + host + ": refused")[0], host)
+
     def test_many_spaces_before_a_value(self):
         for gap in (" " * 9, " " * 40, " " * 500, "\t" * 12):
             for word in ("bearer", "Basic", "password:", "password =", "'password' =>"):
