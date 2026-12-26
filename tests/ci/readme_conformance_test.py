@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """tests/ci/readme_conformance.py (#1541): the README block is generated from docs/results.md rows, a hand edit
 or a changed row makes --check fail, a STOP row reads "not measured", and a missing row or marker exits 2."""
+import json
 import re
 import os
 import subprocess
@@ -397,6 +398,85 @@ with tempfile.TemporaryDirectory() as d:
     b = block_of(main1 + rel2 + bad.replace("02-02", "02-03"))
     ok("a later failed main is still named", "| 5 of 8 |" in b and "a later run did not end cleanly" in b)
     ok("4218: the footer names the release", "build 11111111 (v0.7.2)" in block_of(good))
+
+# #4731: the failure column counts the names of the committed failure list against the pinned baseline, for each suite and setup.
+NB_DATA = {"rule": {"repeats": 5, "text": ["x"]}, "pinned_rounds": [{"tag": "cqaaaa", "main": "a" * 40}],
+           "suite_shas": {"wordpress": "b" * 40, "woocommerce": "c" * 40},
+           "suites": {"wp": [{"name": "off.js > off", "class": "by-design", "kinds": ["p-approach-a"], "issue": 1, "doc": {"file": "docs/" + "a.md", "text": "Pagefeather turns this feature off."}},
+                             {"name": "old.js > old", "class": "known", "kinds": ["p-approach-a"], "issue": 2},
+                             {"name": "flaky.js > flaky", "class": "unstable", "kinds": ["p-approach-a"], "failed": 2, "arms": 3, "issue": 3},
+                             {"name": "other.js > other", "class": "known", "kinds": ["w-kind-a"], "issue": 4}],
+                      "wc": [], "wc-api": []}}
+NAMED = """| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #9 T1 wp | Paid (t1) | 2026-02-01 | n/a | Main `1234567`, box `cqbbbbp-b01`, mode round, SITE_KIND approach-a, ARMS wp wc wc-api | **4 expected, 6 unexpected of 10**, skipped 0. |
+| #9 T1 wc | Paid (t1) | 2026-02-01 | n/a | Main `1234567`, box `cqbbbbp-b01`, mode round, SITE_KIND approach-a, ARMS wp wc wc-api | **8 expected, 2 unexpected of 10**, skipped 0. 2 LATENCY (#1078). |
+| #9 T1 wc-api | Paid (t1) | 2026-02-01 | n/a | Main `1234567`, box `cqbbbbp-b01`, mode round, SITE_KIND approach-a, ARMS wp wc wc-api | **10 expected, 0 unexpected of 10**, skipped 0. |
+"""
+LIST = ("# Failing tests of round cqbbbb: date 2026-02-01, main " + "d" * 40 + ", mode round\n"
+        "## p-approach-a wp: READ, 5 named, 1 unreadable\n- `flaky.js > flaky`\n- `fresh.js > fresh`\n- `off.js > off`\n- `old.js > old`\n- `other.js > other`\n"
+        "## p-approach-a wc-api: READ, 0 named, 0 unreadable\n")
+with tempfile.TemporaryDirectory() as d:
+    rp, sp, bp = os.path.join(d, "R.md"), os.path.join(d, "res.md"), os.path.join(d, "base.json")
+    fd = os.path.join(d, "results", "failures")
+    os.makedirs(fd)
+    with open(bp, "w") as f:
+        json.dump(NB_DATA, f)
+
+    def named(rows=NAMED, listing=LIST):
+        with open(rp, "w") as f:
+            f.write("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n")
+        with open(sp, "w") as f:
+            f.write(rows)
+        with open(os.path.join(fd, "cqbbbb.md"), "w") as f:
+            f.write(listing)
+        rc, out = run(d, "--baseline", bp)
+        with open(rp) as f:
+            return rc, f.read(), out
+
+    rc, got, out = named()
+    ok("4731: the names of the list are counted by class; a name known on another kind is new",
+       rc == 0 and "WordPress: 1 by design, 1 known, 1 unstable, 2 new, 1 with no readable name<br>" in got)
+    ok("4731: a suite with no section says so and keeps the classes and the bug of its row",
+       "<br>WooCommerce: no name list; 2 latency; [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078)<br>" in got)
+    ok("4731: a suite with no failed test reads zero of each", "<br>WooCommerce REST API: 0 by design, 0 known, 0 unstable, 0 new |" in got)
+    ok("4731: the line under the table says what the counts are", "tests/ci/name_baseline.json" in got)
+    rc, got, out = named(listing=LIST.replace("5 named, 1 unreadable", "5 named, 0 unreadable"))
+    ok("4731: a list that does not add up to its row is no list", rc == 0 and "WordPress: no name list; 6 unclassified<br>" in got)
+    rc, got, out = named(listing="")
+    ok("4731: an empty placeholder is no list", rc == 0 and "; no name list |" in got and "WordPress:" not in got)
+    rc, got, out = named(listing=LIST.replace("- `old.js > old`\n", ""))
+    ok("4731: a list the strict reader refuses exits 2", rc == 2)
+    rc, got, out = named(listing=LIST.replace("round cqbbbb", "round cqcccc"))
+    ok("4731: a list of another round exits 2", rc == 2)
+    with open(bp, "w") as f:
+        f.write("{}")
+    rc, got, out = named()
+    ok("4731: a baseline the reader refuses exits 2", rc == 2)
+    rc, got, out = named(rows=NAMED.replace("SITE_KIND approach-a, ", ""), listing="x")
+    ok("4731: a setup with no list at all says so once", rc == 0 and "6 unclassified; 2 latency" not in got and "; no name list |" in got and "WordPress:" not in got)
+
+# #4731: the results PR of a round (results.apply_readme) hands the generator the TEXT of each list, the new one too. A name-only placeholder is not a list.
+import results as AR  # noqa: E402
+with tempfile.TemporaryDirectory() as d:
+    marker = "<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n"
+    empty, full = os.path.join(d, "empty"), os.path.join(d, "full")
+    os.makedirs(empty)
+    os.makedirs(full)
+    with open(os.path.join(full, "cqbbbb.md"), "w") as f:
+        f.write(LIST)
+    for name, kw in (("a list already in the checkout", {"failures_dir": full}),
+                     ("the list this results PR creates", {"failures_dir": empty, "failures_tag": "cqbbbb", "failures_text": LIST})):
+        try:
+            got = AR.apply_readme(marker, NAMED, runs_dir=empty, **kw)
+        except (TypeError, ValueError) as e:
+            got = "%s: %s" % (type(e).__name__, e)
+        ok("4731: the results PR counts %s" % name, "WordPress: 0 by design, 0 known, 0 unstable, 5 new, 1 with no readable name<br>" in got)
+
+import kinds as KN  # noqa: E402
+import readme_conformance as RK  # noqa: E402
+ok("4731: each site kind the generator maps is one of kinds.py", sorted(RK.LIST_KIND) == sorted({k.site_kind for k in KN.BY_NAME.values() if k.name in RK.FR.TIERS})
+   and all(KN.BY_NAME[t].site_kind == s for s, t in RK.LIST_KIND.items()))
 
 # Canary cells come from one round, never from the comparison or another canary.
 with tempfile.TemporaryDirectory() as d:
