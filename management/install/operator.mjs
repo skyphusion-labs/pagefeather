@@ -193,10 +193,10 @@ export async function operate({ command, options, record, recordPath, driver, ou
     async 'site list'() {
       const rows = await store.sites.list(tenant);
       if (!rows.length) out('no site listed');
-      // confirmed: the store holds the Worker of the site. No id is shown.
+      // confirmed: the site is active and the store holds its Worker. No id is shown.
       for (const row of rows) {
         const state = row.state === 'active' ? '' : ` (${row.state})`;
-        out(`site ${row.id}${state} ${row.confirmed ? 'confirmed' : 'not confirmed'}`);
+        out(`site ${row.id}${state} ${row.state === 'active' && row.confirmed ? 'confirmed' : 'not confirmed'}`);
       }
       return 0;
     },

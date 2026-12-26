@@ -301,7 +301,12 @@ the token is its `siteToken` value. For `pagefeather site backup` with
 A completed add stores which Worker the site has: the account, the Worker name,
 the Cloudflare id of the Worker and a tag of the claim. The values come only
 from the proof that the run made. No reply shows them.
-`pagefeather manage site list` shows `confirmed` or `not confirmed`.
+`pagefeather manage site list` shows `confirmed` or `not confirmed`. Only an
+active site can show `confirmed`.
+
+An add that an operator command ends stores no identity and logs no word, also
+when the saved reply has one. `add finish` runs the CLI again, and `add settle`
+records the end.
 
 When the identity is not stored, the add still completes and the site is
 `not confirmed`. If the CLI sent an identity, a log word `identity_dropped_` and

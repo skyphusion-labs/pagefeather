@@ -363,8 +363,9 @@ const mutants = [
   ['ID11', add, "if (row.account_id === null && row.worker_name === null && row.worker_id === null) return log('identity_dropped_in_use');", '', adds, '#4692 a Worker that another live site has'],
   ['ID12', add, "if (!holds(row, send)) log('identity_dropped_not_first');", '', adds, '#4692 a row that has another identity'],
   ['ID13', add, 'try { return await store.sites.identity(tenant, site); } catch { return null; }', 'return await store.sites.identity(tenant, site);', adds, '#4692 a row that cannot be read back'],
-  ['ID14', 'management/install/operator.mjs', "row.confirmed ? 'confirmed' : 'not confirmed'", "'not confirmed'", opsTests, 'W8 settle needs'],
+  ['ID14', 'management/install/operator.mjs', "row.state === 'active' && row.confirmed ? 'confirmed' : 'not confirmed'", "'not confirmed'", opsTests, 'W8 settle needs'],
   ['ID15', add, "if (end.kind === 'won' && !holds(await identityRow(send), send))", "if (end.kind === 'won')", adds, '#4692 an identity that an unavailable copy stored'],
+  ['ID16', 'management/install/operator.mjs', "row.state === 'active' && row.confirmed", "row.confirmed", opsTests, 'W8 settle needs'],
 ];
 
 refuseRepeatedIds(mutants);

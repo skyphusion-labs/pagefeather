@@ -362,6 +362,9 @@ These rules are written before the code that removes a site. That code must obey
    in the copy, with its rights. So a site that was removed after the copy must be in
    the list of the rights that come back, which
    [`restore`](../../management/install.md#go-back-to-a-copy) shows.
+10. No code acts on `confirmed` alone: rule 1 applies each time. The tests of the
+    update and removal code need a row whose stored Worker ID is not the ID of the
+    live Worker.
 
 ## Limits of the store
 
