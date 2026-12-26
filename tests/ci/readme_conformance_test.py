@@ -494,6 +494,7 @@ with tempfile.TemporaryDirectory() as d:
 import copy  # noqa: E402
 sys.path.insert(0, HERE)
 import name_baseline as NBL  # noqa: E402
+ok("4731: name_baseline has check_alone, so the tests of it run", hasattr(NBL, "check_alone"))
 if hasattr(NBL, "check_alone"):
     with tempfile.TemporaryDirectory() as d:
         def put(path, text):
@@ -553,6 +554,26 @@ if hasattr(NBL, "check_alone"):
         put("README.md", readme().replace("run=#9 -->", "run=#9,#9 -->"))
         generate()
         ok("4731: an entry change with a changed marker line is refused", alone() == "NOT_ALONE")
+        entry_change()
+        put("docs/results.md", NAMED + "\n")
+        generate()
+        ok("4731: an entry change with a changed results.md and its table is refused", alone() == "NOT_ALONE")
+        # The diff is of the commits, so the generator must judge the same files: a tree that is not HEAD is refused.
+        entry_change()
+        put("README.md", readme().replace("2 new", "0 new").replace("1 new", "0 new"))
+        git("add", "-A")
+        git("commit", "-q", "-m", "hand edit")
+        generate()
+        try:
+            got = NBL.check_alone(d, base)
+        except NBL.BaselineError as e:
+            got = e.code
+        git("reset", "-q", "--hard", base)
+        ok("4731: a hand edit in HEAD with a new table only in the tree is refused", got == "NOT_ALONE")
+        block = b"<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n"
+        outside = getattr(NBL, "_outside_block", None)
+        ok("4731: two different bytes outside the block are not equal",
+           outside is not None and outside(b"\xff\n" + block) != outside(b"\xfe\n" + block) and outside(block) == outside(block.replace(b"x", b"y")))
 else:
     print("  skip 4731: the 4 tests of an entry change with its table: name_baseline has no check_alone on this tree (PR 4742)")
 

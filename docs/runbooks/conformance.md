@@ -388,7 +388,7 @@ For `new failures` and `not measured`, COLLECT opens the issue `conformance roun
 
 If the baseline or the commit of the checkout cannot be read, the round stays open and keeps its lock, with the code `BASELINE_UNREAD` or `COMMIT_UNREAD`, and the `collect` job is red. COLLECT reads both only after the teardown of each box, so no cloud resource stays alive. The hold ends with a commit on `main` that makes the baseline file and the commit readable: the next pass closes the round. Nobody deletes the lock by hand.
 
-To change an entry of the baseline, open a PR that changes only that file and files under `docs/`, but none under `docs/results/`: a run file comes from a results PR. The CI step `name_baseline.py --alone` is red for any other diff.
+To change an entry of the baseline, open a PR that changes only that file and files under `docs/`, but none under `docs/results/`: a run file comes from a results PR. The README table counts failed names against the baseline, so also run `python3 -I tests/ci/readme_conformance.py` and commit the new conformance block of `README.md`. No other line of `README.md` may change, and `docs/results.md` may not change in a PR that changes `README.md`. The CI step `name_baseline.py --alone` is red for any other diff.
 
 ## 13. START: what the workflow does and its refusal codes (#2761)
 

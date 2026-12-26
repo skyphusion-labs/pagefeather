@@ -17,7 +17,9 @@ The guard cannot read the upstream suites (no network in CI). So a name is "in t
 `suite_shas` must equal tests/conformance/pins.env: a pin move turns the guard red until the baseline is reviewed for the new suite.
 
 A change to the entries (`suites`) is a PR of its own (ernst TM-RP1226 SHOULD 1): check_alone() is red when such a diff also changes a
-file outside this data file and docs/, or a file under docs/results/, so a change cannot bring its own forgiveness or its own evidence.
+file outside this data file and docs/, or a file under docs/results/, so a change cannot bring its own forgiveness or its own evidence. The one
+exception is the generated conformance block of README.md, whose counts come from the baseline (#4731), while docs/results.md stays as it
+is: see _table_only().
 
 For a by-design entry the guard only proves that the cited text exists in one line of the cited file. It does not judge the text: the reviewer
 of the PR must judge whether that line states the limit.
@@ -191,6 +193,33 @@ def _git(root, *args):
     return subprocess.run(["git", "-C", root] + list(args), capture_output=True, timeout=120, env=env)
 
 
+def _outside_block(data):
+    """The bytes of README.md outside the conformance block, or None without the two markers. surrogateescape keeps each byte as it is."""
+    import readme_conformance as RC   # here: it imports this module
+    text = data.decode("utf-8", "surrogateescape")
+    m = RC.BEGIN.search(text)
+    end = text.find(RC.END, m.end()) if m else -1
+    return None if end < 0 else text[:m.end()] + text[end:]
+
+
+def _table_only(root, base_sha):
+    """True when README.md differs from the base only inside the generated conformance block, and the generator passes --check on it (#4731).
+    The counts of that block come from the baseline, so an entry change must commit the new block. The block is an output: the generator
+    writes it, so it can bring no forgiveness of its own. --check reads the files of the tree, so the inputs there must be those of HEAD.
+    Any read that fails is False."""
+    old = _git(root, "show", base_sha + ":README.md")
+    new = _git(root, "show", "HEAD:README.md")
+    tree = _git(root, "status", "--porcelain", "--", "README.md", "docs", "tests/ci/" + BASELINE_NAME)
+    if old.returncode != 0 or new.returncode != 0 or tree.returncode != 0 or tree.stdout:
+        return False
+    before, after = _outside_block(old.stdout), _outside_block(new.stdout)
+    if before is None or before != after:
+        return False
+    run = subprocess.run([sys.executable, "-I", os.path.join(HERE, "readme_conformance.py"), "--check", "--baseline", os.path.join(root, "tests", "ci", BASELINE_NAME),
+                          os.path.join(root, "README.md"), os.path.join(root, "docs", "results.md")], capture_output=True, timeout=120)
+    return run.returncode == 0
+
+
 def check_alone(root, base_sha):
     """The diff base_sha..HEAD of `root`. Returns why it passes; raises BaselineError. A read that fails is a refusal."""
     path = "tests/ci/" + BASELINE_NAME
@@ -218,6 +247,9 @@ def check_alone(root, base_sha):
         return "no entry changed"
     # docs/results/ holds the evidence that check() proves an entry from, so it never changes together with an entry (ernst, review of PR 4742, S1).
     other = [p for p in changed if p != path and (not p.startswith("docs/") or p.startswith("docs/results/"))]
+    # A change of docs/results.md moves the block too, so then the block is not from the baseline alone.
+    if "README.md" in other and "docs/results.md" not in changed and _table_only(root, base_sha):
+        other.remove("README.md")
     _need(not other, "NOT_ALONE", "%d other files change beside the entries" % len(other))
     return "the entries change in a PR of their own"
 
