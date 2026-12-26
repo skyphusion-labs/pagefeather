@@ -29,6 +29,10 @@ specs = [spec("login " + a + " works", "Error: expected 200 for " + a + " and " 
 suite = {"title": "a.spec.ts", "specs": specs}
 if sys.argv[6:] == ["cross"]:   # a suite title and a test title that have a credential shape only when joined into one name
     suite["suites"] = [{"title": "curl", "specs": [spec("-uadmin:" + "hunter2 is refused", "Error: third")]}]
+if sys.argv[6:] == ["flag"]:   # error texts with the user flag of a command: redact.py masks again the text that the summary already masked
+    u = "admin:" + "hunter2"
+    texts = ["curl -u " + u + " http://x", "curl -u" + u, 'curl -u "' + u + '" x', "wget --user=" + u + " http://x"]
+    suite["specs"] = specs = [spec("flag %d" % i, "Error: " + t) for i, t in enumerate(texts)]
 json.dump({"suites": [suite], "stats": {"unexpected": len(specs) + len(suite.get("suites", []))}, "config": {"note": mark}}, open(out, "w"))
 PY
 
@@ -46,6 +50,34 @@ sec = S.read_box(files, ["wp"], names)["wp"]
 assert sec["state"] == SR.READ, sec["state"]
 assert len(sec["failures"]) == 3 and sec["over"] == 2, (len(sec["failures"]), sec["over"])
 assert not any("curl" in f["name"] for f in sec["failures"])
+PY
+
+cat > "$T/flag.py" <<'PY'
+# flag.py <tests dir> <shipped dir>: COLLECT reads the arm with every entry, and each text holds the mask of the summary.
+import sys
+tests, out = sys.argv[1], sys.argv[2]
+sys.path[:0] = [tests + "/conformance/round", tests + "/ci"]
+import failures as FL
+import failure_summary_rows as SR
+import summary as S
+files = {n: open(out + "/" + n, "rb").read() for n in (FL.member("wp"), S.member("wp"))}
+sec = S.read_box(files, ["wp"], FL.box_verdict(["wp"], files=files))["wp"]
+assert sec["state"] == SR.READ and len(sec["failures"]) == 4 and sec["over"] == 0, (sec["state"], len(sec["failures"]), sec["over"])
+assert all("(secret)" in f["text"] for f in sec["failures"]), [f["text"] for f in sec["failures"]]
+PY
+
+cat > "$T/key.py" <<'PY'
+# key.py <tests dir> <report>: a known value that is a key of the file. COLLECT cannot read what redact.py would leave, so the box makes no file.
+import sys
+sys.path[:0] = [sys.argv[1] + "/conformance", sys.argv[1] + "/conformance/round"]
+import redact as RD
+import summary_box as B
+try:
+    B.build(sys.argv[2], RD.all_forms(["column"]))
+except B.Refused as e:
+    assert str(e) == "redacted section", e
+else:
+    raise AssertionError("a file was made")
 PY
 
 cat > "$T/once.py" <<'PY'
@@ -123,6 +155,13 @@ ok "the time limit is a literal constant" "$(literal "$JOB"; echo $?)"
 echo "== a name that redact.py changes only in its joined form: that one entry is left out and counted, the arm is still READ"
 R=$T/cross; mkroot "$R" 'cp "$ROOT/rep.json" "$O/report-wp.json"'; python3 -I "$T/make.py" "$R/rep.json" "$A" "$B" "$Q" "$MARK" cross; run "$R"
 ok "rc 0, ships, COLLECT reads the arm" "$([ "$(cat "$R/rc")" = 0 ] && python3 -I "$T/cross.py" "$R/pf/tests" "$R/x" >/dev/null 2>&1 && echo 0 || echo 1)"
+
+echo "== an error text with a user flag: redact.py masks it again, and the arm keeps its summary"
+R=$T/flag; mkroot "$R" 'cp "$ROOT/rep.json" "$O/report-wp.json"'; python3 -I "$T/make.py" "$R/rep.json" "$A" "$B" "$Q" "$MARK" flag; run "$R"
+ok "rc 0, ships, COLLECT reads every entry of the arm" "$([ "$(cat "$R/rc")" = 0 ] && python3 -I "$T/flag.py" "$R/pf/tests" "$R/x" >/dev/null 2>&1 && echo 0 || echo 1)"
+ok "no password in what ships" "$([ -s "$R/x/summary-wp.json" ] && ! grep -rqa hunter2 "$R/x" && echo 0 || echo 1)"
+R=$T/key; mkroot "$R" true
+ok "a file that COLLECT cannot read after redact.py is not made" "$(python3 -I "$T/key.py" "$R/pf/tests" "$R/rep.json" >/dev/null 2>&1; echo $?)"
 
 echo "== the arm failed, and the job died: the summary is made and the exit code is the same"
 R=$T/fail; mkroot "$R" 'cp "$ROOT/rep.json" "$O/report-wp.json"' 'jobfail "arm wp: made failure"' 'exit 7'; run "$R"

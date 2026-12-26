@@ -71,8 +71,10 @@ def build(report_path, forms):
         left = json.loads(after)   # what redact.py will leave; a text that is no JSON any more ends in Refused
         renamed_again = [f["name"] for f, g in zip(out["failures"], left["failures"]) if f["name"] != g["name"]]
         if not renamed_again:
-            if not _section(left):
-                raise Refused("redacted section")
+            try:   # the reader of COLLECT, which masks each text again: a mask of redact.py in a text is not in the alphabet of the strict rule
+                S._box_section(after.encode("ascii"), forms)
+            except ValueError:
+                raise Refused("redacted section") from None
             break
         for name in renamed_again:
             del kept[name]
