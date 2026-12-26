@@ -12,7 +12,10 @@ if [ $# = 1 ]; then
 	if cmp -s "$HERE/../join.tf" "$D/join.tf"; then echo "join-test: the change did not load: $1"; exit 2; fi
 fi
 cd "$D" || exit 2
-terraform init -input=false >/dev/null 2>&1 || exit 2
+# #2085: deploy code runs init only through the helper. HOME is this script's own, as in tf-test.sh.
+. "$HERE/../../lib/tf-init.sh"
+mkdir "$D/home" && export HOME="$D/home" || exit 2
+tf_init "$D" -input=false >/dev/null 2>&1 || exit 2
 out=$(terraform test -no-color 2>&1)
 rc=$?
 printf '%s\n' "$out"
