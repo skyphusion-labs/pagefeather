@@ -4,9 +4,14 @@
 #
 # The round: mode canary, kinds p-approach-a and w-b-dosql.
 # Worst case of one night: 4 boxes and 108000 box seconds (2 boxes, each with 1 re-run at most; the box seconds are kinds.budget).
-# Longest planned lock: 47700 s (13 h 15 min): the longest token life plus DEADLINE_SLACK_S of start.py. A box or item that teardown KEEPS holds it longer, with no bound.
-# Hour: cron 22:17 UTC. A scheduled run starts a round only from 22:00 to 23:30 UTC, so the longest planned lock ends by 12:45 UTC
-# (08:45 US Eastern in summer, 07:45 in winter) and the lock is free for a candidate round in working hours.
+# Longest planned lock: 47700 s (13 h 15 min): the longest token life plus DEADLINE_SLACK_S of start.py. It counts from when START takes the lock, not from this run.
+# START can wait before that (its gates, the boxlog deploy, its concurrency group), and only a COLLECT pass after the deadline frees the lock; the COLLECT cron is
+# hours late at times. A box or item that teardown KEEPS holds it longer, with no bound.
+# Hour: cron 22:17 UTC. A scheduled run starts a round only from 22:00 to 23:30 UTC. A lock taken then has its deadline by 12:45 UTC
+# (08:45 US Eastern in summer, 07:45 in winter).
+# MEASURED, AND NOT YET SOLVED: the Actions scheduler delivered the daily crons of this repository 5.5 to 10.7 h late (21 of 21 runs, read 2026-12-26:
+# ci.yml 05:17 came 10:46 to 15:58, ci-nightly-check.yml 08:23 came 14:20 to 18:59). At that delay this cron does not come inside the hours, and each
+# scheduled night reads OUT_OF_HOURS. The schedule must not be armed until a scheduled run was seen inside the hours.
 name: conformance-nightly
 
 on:
@@ -37,6 +42,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I tests/conformance/round/nightly.py decide
+      # One step for each skip code: the jobs API shows which one ran, and the watch reads it.
+      - name: "skip: NOT_MAIN"
+        if: ${{ steps.decide.outputs.code == 'NOT_MAIN' }}
+        run: "true"
+      - name: "skip: OUT_OF_HOURS"
+        if: ${{ steps.decide.outputs.code == 'OUT_OF_HOURS' }}
+        run: "true"
+      - name: "skip: NOT_ARMED"
+        if: ${{ steps.decide.outputs.code == 'NOT_ARMED' }}
+        run: "true"
+      - name: "skip: WINDOW_BOOKED"
+        if: ${{ steps.decide.outputs.code == 'WINDOW_BOOKED' }}
+        run: "true"
+      - name: "skip: ROUND_BUSY"
+        if: ${{ steps.decide.outputs.code == 'ROUND_BUSY' }}
+        run: "true"
+      - name: "skip: MAIN_NOT_MOVED"
+        if: ${{ steps.decide.outputs.code == 'MAIN_NOT_MOVED' }}
+        run: "true"
       - name: Dispatch START on main
         if: ${{ steps.decide.outputs.go == 'yes' }}
         env:

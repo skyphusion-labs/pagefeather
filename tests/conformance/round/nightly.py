@@ -22,6 +22,12 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..", "..", "..")
+sys.path.insert(0, HERE)                                   # python3 -I does not add the folder of the script
+sys.path.insert(0, os.path.join(HERE, "..", "..", "ci"))   # the readers of the two run files
+
+import failure_rows as F  # noqa: E402
+import kinds as K  # noqa: E402
+import latency_rows as L  # noqa: E402
 
 REPO = "skyphusion-labs/pagefeather"
 # The schedule is OFF until a reviewed change of this one line: the outside alert on a round past its deadline (modified SM-24) must be seen to fire first,
@@ -36,7 +42,11 @@ WINDOW_ISSUE = 4039
 WINDOW_LABEL = "window-booked"            # only a login with triage or write access can set a label; comment text is never read
 NIGHTLY_WF = "conformance-nightly.yml"
 ROUND_WFS = ("conformance-start.yml", "conformance-collect.yml")
+DECIDE_STEP = "Decide whether to start tonight"
 DISPATCH_STEP = "Dispatch START on main"
+# One step of the workflow for each skip code, so the jobs API shows why a night was skipped.
+SKIP_CODES = ("NOT_MAIN", "OUT_OF_HOURS", "NOT_ARMED", "WINDOW_BOOKED", "ROUND_BUSY", "MAIN_NOT_MOVED")
+SKIP_STEP = "skip: %s"
 APP_LOGIN = "pf-conformance-results[bot]"
 # What a results PR writes. A main that differs only here did not move.
 RESULT_FILES = ("docs/results.md", "README.md")
@@ -44,6 +54,9 @@ RESULT_DIRS = ("docs/results/latency/", "docs/results/failures/")
 FILE_CAP = 300                            # the compare API lists 300 files at most
 RUN_MAX_AGE_S = 26 * 3600
 SKIP_NIGHTS = 3
+RESULT_DUE_S = 47700        # the longest planned lock: a younger round can still be running (a test compares it with the plan)
+RESULT_LOOK_S = 3 * 86400   # a missed watch is seen by the next one
+PULL_PAGES = 10
 ASSIGNEE = "skyphusion-mackaye"
 
 
@@ -104,30 +117,72 @@ def _busy(api):
 
 
 def _nightly_runs(api):
-    return _list(api, "/actions/workflows/%s/runs?branch=main&per_page=30" % NIGHTLY_WF, "workflow_runs", "nightly")
+    return _list(api, "/actions/workflows/%s/runs?branch=main&per_page=100" % NIGHTLY_WF, "workflow_runs", "nightly")
 
 
-def _dispatched(api, run):
+def _night(api, run):
+    """(dispatched, skip code or None) of one nightly run, over EVERY attempt: a re-run replaces no earlier dispatch."""
     if not isinstance(run.get("id"), int):
         raise Unreadable("nightly")
-    jobs = _list(api, "/actions/runs/%d/jobs" % run["id"], "jobs", "jobs")
-    return any(s.get("name") == DISPATCH_STEP and s.get("conclusion") == "success" for j in jobs for s in j.get("steps") or [])
+    jobs = _list(api, "/actions/runs/%d/jobs?filter=all&per_page=100" % run["id"], "jobs", "jobs")
+    steps = [s for j in jobs for s in j.get("steps") or []]
+    # A green run holds the decide step. Another shape is not a skip. A cancelled or red run may hold no step at all.
+    if run.get("conclusion") == "success" and not any(s.get("name") == DECIDE_STEP for s in steps):
+        raise Unreadable("jobs")
+    done = {s.get("name") for s in steps if s.get("conclusion") == "success"}
+    return DISPATCH_STEP in done, next((c for c in SKIP_CODES if SKIP_STEP % c in done), None)
 
 
-def _measures(text, sha):
-    """True when `text` is a latency or failing-test run file of a canary of `sha` that holds at least one measured thing."""
-    head = r"# (?:Latency run|Failing tests of round) cq[a-z0-9]{4}: date [0-9-]{10}, main %s, mode %s(?:, [0-9]+ s per step)?" % (sha, MODE)
-    return bool(re.fullmatch(head, text.split("\n", 1)[0]) and re.search(r"\| MEASURED \||^## [a-z0-9-]+ [a-z-]+: READ,", text, re.M))
+def _measures(latency, failures, sha):
+    """True when the two run files of one canary of `sha` hold a result for EVERY planned arm and latency row of BOTH nightly kinds."""
+    try:
+        lat, fail = L.parse_text(latency), F.parse_text(failures)
+    except (L.RowError, F.RowError):
+        return False
+    if any(x["sha"] != sha or x["mode"] != MODE for x in (lat, fail)):
+        return False
+    for kind in KINDS:
+        for arm in K.BY_NAME[kind].arms.split():
+            if arm in K.SUITE_ARMS and (fail["sections"].get((kind, arm)) or {}).get("state") != F.READ:
+                return False
+            if arm == K.LATENCY_ARM and any((lat["cells"].get((kind, r, c)) or {}).get("state") != L.MEASURED for r in L.ROUTES for c in L.CLIENTS):
+                return False
+    return True
+
+
+def _open_pulls(api):
+    pulls = []
+    for page in range(1, PULL_PAGES + 1):
+        got = _get(api, "/pulls?state=open&per_page=100&page=%d" % page, list, "pulls")
+        pulls += got
+        if len(got) < 100:
+            return pulls
+    raise Unreadable("pulls")
+
+
+def _pr_file(api, path, ref):
+    """The bytes of one file of a results branch, or None when the branch does not hold it."""
+    status, data = api("GET", "/repos/%s/contents/%s?ref=%s" % (REPO, path, ref), None)
+    if status == 404:
+        return None
+    try:
+        if status != 200:
+            raise ValueError
+        return base64.b64decode(data["content"])
+    except (ValueError, KeyError, TypeError):
+        raise Unreadable("result") from None
 
 
 def _has_result(api, sha, root):
-    """A measured result of a canary of `sha`: a run file in this checkout of main, or on an open results PR of the results App in this repository (not a fork)."""
-    for d in RESULT_DIRS:
-        for path in glob.glob(os.path.join(root, d, "cq*.md")):
-            with open(path, encoding="utf-8") as f:
-                if _measures(f.read(), sha):
+    """A full result of a canary of `sha`: two run files in this checkout of main, or on an open results PR of the results App in this repository (not a fork)."""
+    latency_dir, failures_dir = RESULT_DIRS
+    for path in glob.glob(os.path.join(root, latency_dir, "cq*.md")):
+        other = os.path.join(root, failures_dir, os.path.basename(path))
+        if os.path.exists(other):
+            with open(path, "rb") as a, open(other, "rb") as b:
+                if _measures(a.read(), b.read(), sha):
                     return True
-    for pr in _get(api, "/pulls?state=open&per_page=100", list, "pulls"):
+    for pr in _open_pulls(api):
         head = pr.get("head") or {}
         ref = head.get("ref") or ""
         if (pr.get("user") or {}).get("login") != APP_LOGIN or (head.get("repo") or {}).get("full_name") != REPO:
@@ -135,26 +190,17 @@ def _has_result(api, sha, root):
         m = re.fullmatch(r"conformance-results/(cq[a-z0-9]{4})", ref)
         if m is None:
             continue
-        for d in RESULT_DIRS:
-            status, data = api("GET", "/repos/%s/contents/%s%s.md?ref=%s" % (REPO, d, m.group(1), ref), None)
-            if status == 404:
-                continue
-            try:
-                if status != 200:
-                    raise ValueError
-                text = base64.b64decode(data["content"]).decode("utf-8")
-            except (ValueError, KeyError, TypeError):
-                raise Unreadable("result") from None
-            if _measures(text, sha):
-                return True
+        latency, failures = (_pr_file(api, "%s%s.md" % (d, m.group(1)), ref) for d in RESULT_DIRS)
+        if latency is not None and failures is not None and _measures(latency, failures, sha):
+            return True
     return False
 
 
 def _last_measured(api, root):
-    """The commit of the newest nightly run (of the 10 newest that ended) that started a round with a measured result, or None."""
-    for run in [r for r in _nightly_runs(api) if r.get("status") == "completed"][:10]:
+    """The commit of the newest nightly run (of the 100 newest) that started a round with a full result, or None."""
+    for run in [r for r in _nightly_runs(api) if r.get("status") == "completed"]:
         sha = run.get("head_sha")
-        if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) and _dispatched(api, run) and _has_result(api, sha, root):
+        if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) and _night(api, run)[0] and _has_result(api, sha, root):
             return sha
     return None
 
@@ -175,10 +221,11 @@ def decide(api, event, ref, sha, now, root, armed=ARMED):
     if ref != "refs/heads/main" or event not in ("schedule", "workflow_dispatch") or not re.fullmatch(r"[0-9a-f]{40}", sha):
         return False, "NOT_MAIN"
     if event == "schedule":
-        if not armed:
-            return False, "NOT_ARMED"
+        # hours first: while the schedule is not armed, NOT_ARMED then shows that the delivery was inside the hours
         if not EARLIEST_START_S <= now % 86400 <= LATEST_START_S:
             return False, "OUT_OF_HOURS"
+        if not armed:
+            return False, "NOT_ARMED"
     if _booked(api):
         return False, "WINDOW_BOOKED"
     if _busy(api):
@@ -189,30 +236,47 @@ def decide(api, event, ref, sha, now, root, armed=ARMED):
     return True, "START"
 
 
-def watch(api, event, now, root, armed=ARMED):
-    """None, or the code of the alert. Raises Unreadable. A hand run looks even while the schedule is not armed."""
+def _age(run, now):
+    try:
+        return now - calendar.timegm(time.strptime(run["created_at"], "%Y-%m-%dT%H:%M:%SZ"))
+    except (KeyError, TypeError, ValueError):
+        raise Unreadable("nightly") from None
+
+
+def watch(api, event, now, root, armed=ARMED, nights=None):
+    """None, or the code of the alert. Raises Unreadable. A hand run looks even while the schedule is not armed. `nights` gets the skip code of each skipped night."""
     if event == "schedule" and not armed:
         return None
     runs = [r for r in _nightly_runs(api) if r.get("event") == "schedule"]
-    try:
-        age = now - calendar.timegm(time.strptime(runs[0]["created_at"], "%Y-%m-%dT%H:%M:%SZ")) if runs else None
-    except (KeyError, TypeError, ValueError):
-        raise Unreadable("nightly") from None
-    if age is None or age > RUN_MAX_AGE_S:
+    if not runs or _age(runs[0], now) > RUN_MAX_AGE_S:
         return "NO_NIGHTLY_RUN"
     if runs[0].get("status") != "completed" or runs[0].get("conclusion") != "success":
         return "NIGHTLY_RUN_RED"
-    if _dispatched(api, runs[0]):
-        return None if _has_result(api, str(runs[0].get("head_sha")), root) else "NO_RESULT"
-    if len(runs) >= SKIP_NIGHTS and not any(_dispatched(api, r) for r in runs[1:SKIP_NIGHTS]):
-        return "SKIPPED_%d_NIGHTS" % SKIP_NIGHTS
-    return None
+    for run in runs:
+        age = _age(run, now)
+        if age > RESULT_LOOK_S:
+            break
+        if age >= RESULT_DUE_S and _night(api, run)[0] and not _has_result(api, str(run.get("head_sha")), root):
+            return "NO_RESULT"
+    skipped = []
+    for run in runs[:SKIP_NIGHTS]:
+        dispatched, code = _night(api, run)
+        if dispatched or code == "MAIN_NOT_MOVED":   # a quiet main is a correct skip, not a night that was lost
+            return None
+        skipped.append(code or "UNKNOWN")
+    if len(skipped) < SKIP_NIGHTS:
+        return None
+    if nights is not None:
+        nights.extend(skipped)
+    return "SKIPPED_%d_NIGHTS" % SKIP_NIGHTS
 
 
-def _alert(api, code, run_url):
+def _alert(api, code, run_url, nights=()):
     """One open issue per title: a later night adds a comment."""
     title = "conformance nightly: %s" % code
     body = "The nightly conformance round needs a look. Code: %s.\nRun: %s\nWhat each code means: docs/runbooks/conformance.md, \"The nightly round\".\n" % (code, run_url)
+    if nights:
+        body += "Skip code of each night, newest first: %s.\n" % ", ".join(nights)
     found = _get(api, "/issues?state=open&creator=%s&per_page=100" % urllib.parse.quote("github-actions[bot]"), list, "issues")
     number = next((i.get("number") for i in found if i.get("title") == title), None)
     if number is None:
@@ -242,13 +306,14 @@ def main(argv, env, api=None, now=None, root=ROOT, armed=ARMED):
         line = "nightly: %s (%s)" % ("start" if go else "skip", code)
         print(line)
         _write(env, "GITHUB_STEP_SUMMARY", line)
-        _write(env, "GITHUB_OUTPUT", "go=%s" % ("yes" if go else "no"))
+        _write(env, "GITHUB_OUTPUT", "go=%s\ncode=%s" % ("yes" if go else "no", code.split()[0]))
         return red
     if argv == ["watch"]:
+        nights = []
         try:
-            code = watch(api, event, now, root, armed=armed)
+            code = watch(api, event, now, root, armed=armed, nights=nights)
             if code is not None:
-                _alert(api, code, "%s/%s/actions/runs/%s" % (env.get("GITHUB_SERVER_URL", ""), env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_RUN_ID", "")))
+                _alert(api, code, "%s/%s/actions/runs/%s" % (env.get("GITHUB_SERVER_URL", ""), env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_RUN_ID", "")), nights)
         except Unreadable as e:
             print("nightly watch: UNREADABLE %s" % e)
             return 1

@@ -86,11 +86,15 @@ The nightly asks only "is the label set", not from when to when. So set it befor
 
 ### The nightly round
 
-`conformance-nightly` (cron 22:17 UTC) dispatches `conformance-start` on `main` with `mode=canary` and `kinds=p-approach-a,w-b-dosql`. START keeps its gates and its lock. One night is at most 4 boxes and 108000 box seconds. The longest planned lock is 13 h 15 min; a kept teardown item holds it longer. A scheduled run starts a round only from 22:00 to 23:30 UTC.
+`conformance-nightly` (cron 22:17 UTC) dispatches `conformance-start` on `main` with `mode=canary` and `kinds=p-approach-a,w-b-dosql`. START keeps its gates and its lock. One night is at most 4 boxes and 108000 box seconds. The longest planned lock is 13 h 15 min, counted from when START takes the lock. START can wait before that, only a COLLECT pass after the deadline frees the lock (its cron is hours late at times), and a kept teardown item holds it longer. A scheduled run starts a round only from 22:00 to 23:30 UTC.
 
-**The schedule is off** (`ARMED = False` in `tests/conformance/round/nightly.py`). Turn it on with a one-line PR only when all of these are true: the verdict by test name (#4658 part 1) is on `main`; an alert from outside GitHub Actions on a round past its deadline was seen to fire (modified SM-24, not built yet); the watch below was seen to fire; and a nightly started while a round was open was refused by START's lock. A hand run works now: `gh workflow run conformance-nightly.yml --ref main`.
+Before a candidate round in the morning, check that the lock is free: `gh run list --workflow conformance-collect.yml --limit 5`, then read the deadline in the START log of the nightly round (the open-round duty above).
 
-The run summary says `start` or `skip` with a code. A skip is a green run.
+**Delivery delay (measured 2026-12-26).** The scheduler delivered the daily crons of this repository 5.5 to 10.7 h late, 21 of 21 runs. At that delay a 22:17 cron does not come inside the hours and each scheduled night reads `OUT_OF_HOURS`. Before the schedule is armed, the lead must choose: another start trigger that is on time, another cron and window from new measurements, or a shorter lock. The same choice is open for a longer lock (#4744 raises it past the start of US Eastern working hours; the header test then goes red).
+
+**The schedule is off** (`ARMED = False` in `tests/conformance/round/nightly.py`). Turn it on with a one-line PR only. That PR is the blocked merge of modified SM-24 and needs a security review. Merge it only when all of these are true: the verdict by test name (#4658 part 1) is on `main`; an alert from outside GitHub Actions on a round past its deadline was seen to fire (modified SM-24, not built yet); the watch below was seen to fire; a START dispatched while a round was open was refused by START's lock; and a scheduled run was seen with `NOT_ARMED` (the hours are checked first, so this shows that GitHub delivered it inside them). A hand run works now: `gh workflow run conformance-nightly.yml --ref main`.
+
+The run summary says `start` or `skip` with a code. A skip is a green run, and the job shows one step `skip: <code>`.
 
 | Code | Meaning |
 |---|---|
@@ -99,12 +103,12 @@ The run summary says `start` or `skip` with a code. A skip is a green run.
 | `OUT_OF_HOURS` | GitHub delivered the scheduled run outside 22:00 to 23:30 UTC |
 | `WINDOW_BOOKED` | the label is set on #4039 |
 | `ROUND_BUSY` | a START or COLLECT run has not ended |
-| `MAIN_NOT_MOVED` | since the last nightly with a measured result, `main` changed only in result files (`docs/results.md`, `README.md`, the latency and failing-test run files) |
+| `MAIN_NOT_MOVED` | since the last nightly with a full result, `main` changed only in result files (`docs/results.md`, `README.md`, the latency and failing-test run files) |
 | `UNREADABLE <what>` | a state could not be read: red run, nothing started |
 
 A START that the round lock refuses opens or comments the one issue `conformance START refused: <code>`.
 
-`conformance-nightly-watch` (cron 13:47 UTC) opens or comments one issue `conformance nightly: <code>`: `NO_NIGHTLY_RUN` (no scheduled run in 26 h), `NIGHTLY_RUN_RED`, `NO_RESULT` (a round was started and no canary run file of that commit holds a measured row, on `main` or on an open results PR), `SKIPPED_3_NIGHTS`. Its scheduled run is silent while the nightly is off. To see it fire once: `gh workflow run conformance-nightly-watch.yml --ref main`. Before the first scheduled nightly run it must end red and open `conformance nightly: NO_NIGHTLY_RUN`; after three scheduled runs that skipped, `SKIPPED_3_NIGHTS`; between those it ends green. Close the issue it opens.
+`conformance-nightly-watch` (cron 13:47 UTC) opens or comments one issue `conformance nightly: <code>`: `NO_NIGHTLY_RUN` (no scheduled run in 26 h), `NIGHTLY_RUN_RED`, `NO_RESULT` (a round of the last 3 days was started and no canary run files of that commit hold every suite arm of both kinds as `READ` and every latency row as `MEASURED`, on `main` or on an open results PR; a round is not judged while its lock can still be held), `SKIPPED_3_NIGHTS` (the issue names the code of each night; `MAIN_NOT_MOVED` nights do not count). Its scheduled run is silent while the nightly is off. To see it fire once: `gh workflow run conformance-nightly-watch.yml --ref main`. Before the first scheduled nightly run it must end red and open `conformance nightly: NO_NIGHTLY_RUN`; after three scheduled runs that skipped for a cause other than a quiet `main`, `SKIPPED_3_NIGHTS`; between those it ends green. Close the issue it opens.
 
 Limit: the watch runs on GitHub Actions, like the nightly and COLLECT. An Actions outage stops all of them. It does not replace the lead's duty above.
 

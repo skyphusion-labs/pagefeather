@@ -16,7 +16,10 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", "..", "ci"))
 sys.dont_write_bytecode = True
+import failure_rows as F  # noqa: E402
+import latency_rows as L  # noqa: E402
 import kinds as K  # noqa: E402
 import nightly as N  # noqa: E402
 import plan as P  # noqa: E402
@@ -41,8 +44,26 @@ def at(text):
 NOW = at("2026-12-27 22:20")
 
 
-def latency(sha, state="MEASURED", mode="canary"):
-    return "# Latency run cqaaaa: date 2026-12-26, main %s, mode %s, 60 s per step\n| p-approach-a | browse | 1 | 1 | 1 | 1 | 0 | 0 | 0 | %s |\n" % (sha, mode, state)
+def arms(kind):
+    return K.BY_NAME[kind].arms.split()
+
+
+def latency(sha, state="MEASURED", mode="canary", kinds=N.KINDS, bad_row=None):
+    """A latency run file, written by the real writer. `bad_row` is one (kind, route, clients) that is not measured."""
+    cells = {}
+    for k in kinds:
+        for r in L.ROUTES:
+            for c in L.CLIENTS:
+                st = "ARM_NOT_RUN" if bad_row == (k, r, c) else state
+                cells[(k, r, c)] = {"state": st, "p50": 1, "p95": 1, "requests": 30, "e4xx": 0, "e5xx": 0, "timeouts": 0}
+    return L.render_file({"tag": "cqaaaa", "date": "2026-12-26", "sha": sha, "mode": mode, "step_s": 60, "cells": cells}).decode()
+
+
+def failures(sha, mode="canary", kinds=N.KINDS, unread=()):
+    """A failing-test run file, written by the real writer. `unread` holds the (kind, arm) that gave no report."""
+    secs = {(k, a): {"state": "NO_REPORT" if (k, a) in unread else "READ", "names": [], "unreadable": 0}
+            for k in kinds for a in arms(k) if a in K.SUITE_ARMS}
+    return F.render_file({"tag": "cqaaaa", "date": "2026-12-26", "sha": sha, "mode": mode, "sections": secs}).decode()
 
 
 class Fake:
@@ -64,10 +85,13 @@ class Fake:
         self.answers[path] = (status, body)
 
     def __call__(self, method, path, body=None):
-        path = path[len(R):].split("?")[0]
+        full = path[len(R):]
+        path = full.split("?")[0]
         if method == "POST":
             self.posts.append((path, body))
             return 201, {"number": 9}
+        if full in self.answers:   # an answer for one exact query wins
+            return self.answers[full]
         return self.answers.get(path, (404, None))
 
 
@@ -80,15 +104,23 @@ def run(rid, sha=OLD, event="schedule", conclusion="success", status="completed"
     return {"id": rid, "head_sha": sha, "event": event, "status": status, "conclusion": conclusion, "created_at": created, "head_branch": "main"}
 
 
-def jobs(api, rid, dispatched):
-    api.set("/actions/runs/%d/jobs" % rid, 200, {"jobs": [{"steps": [{"name": N.DISPATCH_STEP, "conclusion": "success" if dispatched else "skipped"}]}]})
+def job(dispatched, code=None, decide_step=True):
+    steps = [{"name": N.DECIDE_STEP, "conclusion": "success"}] if decide_step else []
+    steps += [{"name": N.SKIP_STEP % c, "conclusion": "success" if c == code else "skipped"} for c in N.SKIP_CODES]
+    steps.append({"name": N.DISPATCH_STEP, "conclusion": "success" if dispatched else "skipped"})
+    return {"steps": steps}
 
 
-def results_tree(tmp, sha, **kw):
-    d = os.path.join(tmp, "docs", "results", "latency")
-    os.makedirs(d, exist_ok=True)
-    with open(os.path.join(d, "cqaaaa.md"), "w") as f:
-        f.write(latency(sha, **kw))
+def jobs(api, rid, dispatched, code=None):
+    api.set("/actions/runs/%d/jobs?filter=all&per_page=100" % rid, 200, {"jobs": [job(dispatched, code)]})
+
+
+def results_tree(tmp, sha, fail_kw=None, **kw):
+    for d, text in (("latency", latency(sha, **kw)), ("failures", failures(sha, **(fail_kw or {k: v for k, v in kw.items() if k in ("mode", "kinds")})))):
+        path = os.path.join(tmp, "docs", "results", d)
+        os.makedirs(path, exist_ok=True)
+        with open(os.path.join(path, "cqaaaa.md"), "w") as f:
+            f.write(text)
     return tmp
 
 
@@ -96,6 +128,7 @@ def results_tree(tmp, sha, **kw):
 check("a free night starts", decide(Fake()) == (True, "START"))
 check("shipped constant: the schedule is not armed yet", N.ARMED is False and decide(Fake(), armed=N.ARMED) == (False, "NOT_ARMED"))
 check("a hand dispatch does not need the arm", decide(Fake(), event="workflow_dispatch", armed=False) == (True, "START"))
+check("an unarmed scheduled run outside the hours says so (the delivery hours can be seen before the arm)", decide(Fake(), armed=False, now=at("2026-12-28 04:00")) == (False, "OUT_OF_HOURS"))
 check("another ref never starts", decide(Fake(), ref="refs/heads/other") == (False, "NOT_MAIN"))
 check("an event of another kind never starts", decide(Fake(), event="push") == (False, "NOT_MAIN"))
 for when, want in (("2026-12-27 21:59", False), ("2026-12-27 22:00", True), ("2026-12-27 23:30", True), ("2026-12-27 23:31", False), ("2026-12-28 04:00", False)):
@@ -113,19 +146,87 @@ for wf in ("start", "collect"):
         check("a %s %s run skips" % (status, wf), decide(a) == (False, "ROUND_BUSY"))
 
 # fail closed: each read, broken, is an Unreadable and never a start
+ERR = {"message": "Server Error"}   # the real shape of a GitHub error: a non-200 status with a JSON object
+
+
+def answers(api):
+    try:
+        return decide(api)
+    except N.Unreadable:
+        return "unreadable"
+
+
 for path in ("/labels/window-booked", "/issues/4039", "/actions/workflows/conformance-start.yml/runs",
              "/actions/workflows/conformance-collect.yml/runs", "/actions/workflows/conformance-nightly.yml/runs", "/pulls"):
-    for status, body in ((500, None), (404, None), (200, "text"), (200, {})):
+    for status, body in ((500, None), (500, ERR), (404, None), (200, "text"), (200, {})):
         a = Fake()
         if path == "/pulls":   # read only when a nightly that started is looked up
             a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": [run(5)]})
             jobs(a, 5, True)
         a.set(path, status, body)
-        try:
-            got = decide(a)
-        except N.Unreadable:
-            got = "unreadable"
-        check("%s answering %s %r never starts" % (path, status, body), got == "unreadable")
+        check("%s answering %s %r never starts" % (path, status, body), answers(a) == "unreadable")
+
+
+def one_night(sha=OLD, dispatched=True):
+    a = Fake()
+    a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": [run(5, sha)]})
+    jobs(a, 5, dispatched)
+    return a
+
+
+APP_PR = {"user": {"login": N.APP_LOGIN}, "head": {"ref": "conformance-results/cqaaaa", "repo": {"full_name": N.REPO}}}
+
+
+def content(text):
+    return {"content": base64.b64encode(text.encode()).decode()}
+
+
+def on_pr(a, sha, **kw):
+    a.set("/contents/%scqaaaa.md" % N.RESULT_DIRS[0], 200, content(latency(sha, **kw)))
+    a.set("/contents/%scqaaaa.md" % N.RESULT_DIRS[1], 200, content(failures(sha)))
+
+
+# each body has the right shape, so only the status check refuses it
+a = one_night()
+a.set("/actions/runs/5/jobs", 500, {"jobs": [job(True)]})
+a.answers.pop("/actions/runs/5/jobs?filter=all&per_page=100")
+check("the job list answering 500 never starts", answers(a) == "unreadable")
+a = one_night()
+a.set("/pulls", 200, [APP_PR])
+on_pr(a, OLD)
+a.set("/compare/%s...%s" % (OLD, SHA), 500, {"status": "ahead", "files": []})
+check("the compare answering 500 never starts", answers(a) == "unreadable")
+a = one_night()
+a.set("/pulls", 200, [APP_PR])
+on_pr(a, OLD)
+a.set("/contents/%scqaaaa.md" % N.RESULT_DIRS[0], 500, content(latency(OLD)))
+check("a result file answering 500 never starts", answers(a) == "unreadable")
+
+# a re-run of a night replaces no earlier attempt: every attempt is read
+a = one_night(SHA, dispatched=False)
+a.set("/actions/runs/5/jobs", 200, {"jobs": [job(False, "ROUND_BUSY")]})   # what the API gives without filter=all
+a.set("/actions/runs/5/jobs?filter=all&per_page=100", 200, {"jobs": [job(True), job(False, "ROUND_BUSY")]})
+a.set("/pulls", 200, [APP_PR])
+on_pr(a, SHA)
+check("a dispatch of an earlier attempt still counts", decide(a) == (False, "MAIN_NOT_MOVED"))
+a = one_night()
+a.set("/actions/runs/5/jobs?filter=all&per_page=100", 200, {"jobs": [{"steps": []}]})
+check("a green nightly run with no decide step is unreadable, not a skip", answers(a) == "unreadable")
+a = Fake()
+a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": [run(5, conclusion="cancelled")]})
+a.set("/actions/runs/5/jobs?filter=all&per_page=100", 200, {"jobs": []})
+check("a cancelled nightly run with no job does not wedge the next nights", decide(a) == (True, "START"))
+
+# more than one page of open pull requests
+others = [{"user": {"login": "someone"}, "head": {"ref": "x", "repo": {"full_name": N.REPO}}}] * 100
+a = one_night(SHA)
+a.set("/pulls?state=open&per_page=100&page=1", 200, others)
+a.set("/pulls?state=open&per_page=100&page=2", 200, [APP_PR])
+on_pr(a, SHA)
+check("a results PR on the second page of open PRs counts", decide(a) == (False, "MAIN_NOT_MOVED"))
+a = one_night(SHA)
+a.set("/pulls", 200, others)
+check("a pull list that never ends is unreadable", answers(a) == "unreadable")
 
 # main did not move
 a = Fake()
@@ -138,6 +239,20 @@ with tempfile.TemporaryDirectory() as tmp:
     check("a result with no measured row is not a measurement", decide(a, root=results_tree(tmp, SHA, state="ARM_NOT_RUN")) == (True, "START"))
 with tempfile.TemporaryDirectory() as tmp:
     check("a full round result is not a nightly result", decide(a, root=results_tree(tmp, SHA, mode="round")) == (True, "START"))
+# a night is measured only when every planned arm and row of BOTH kinds gave a result
+PARTIAL = [("one suite arm with no report", {"fail_kw": {"unread": ((N.KINDS[0], "wc"),)}}),
+           ("one latency row not measured", {"bad_row": (N.KINDS[1], "cached", 100)}),
+           ("only one of the two kinds", {"kinds": N.KINDS[:1]})]
+for label, kw in PARTIAL:
+    with tempfile.TemporaryDirectory() as tmp:
+        check("%s: the commit is measured again" % label, decide(a, root=results_tree(tmp, SHA, **kw)) == (True, "START"))
+# many quiet nights do not push the last measured nightly out of sight
+quiet = [run(100 + i, SHA) for i in range(40)]
+a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": quiet + [run(5, SHA)]})
+for r in quiet:
+    jobs(a, r["id"], False, "MAIN_NOT_MOVED")
+with tempfile.TemporaryDirectory() as tmp:
+    check("40 skipped nights after a measured one: still not moved", decide(a, root=results_tree(tmp, SHA)) == (False, "MAIN_NOT_MOVED"))
 a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": [run(6, SHA), run(5, OLD)]})
 jobs(a, 6, False)
 jobs(a, 5, True)
@@ -162,10 +277,13 @@ with tempfile.TemporaryDirectory() as tmp:
 a = Fake()
 a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": [run(5, SHA)]})
 jobs(a, 5, True)
-pr = {"user": {"login": N.APP_LOGIN}, "head": {"ref": "conformance-results/cqaaaa", "repo": {"full_name": N.REPO}}}
+pr = APP_PR
 a.set("/pulls", 200, [pr])
-a.set("/contents/%scqaaaa.md" % N.RESULT_DIRS[0], 200, {"content": base64.b64encode(latency(SHA).encode()).decode()})
+on_pr(a, SHA)
 check("a result on an open results PR counts", decide(a) == (False, "MAIN_NOT_MOVED"))
+on_pr(a, SHA, bad_row=(N.KINDS[0], "browse", 1))
+check("a part result on an open results PR does not count", decide(a) == (True, "START"))
+on_pr(a, SHA)
 a.set("/pulls", 200, [dict(pr, user={"login": "someone"})])
 check("a results branch of another author does not count", decide(a) == (True, "START"))
 a.set("/pulls", 200, [dict(pr, head={"ref": "conformance-results/cqaaaa", "repo": {"full_name": "someone/pagefeather"}})])
@@ -177,15 +295,15 @@ with tempfile.TemporaryDirectory() as tmp:
     broken = Fake()
     broken.set("/issues/4039", 500, None)
     check("an unreadable state exits 1", N.main(["decide"], env, broken) == 1)
-    check("and says go=no", open(env["GITHUB_OUTPUT"]).read() == "go=no\n")
+    check("and says go=no", open(env["GITHUB_OUTPUT"]).read() == "go=no\ncode=UNREADABLE\n")
     check("and the summary names it", "UNREADABLE" in open(env["GITHUB_STEP_SUMMARY"]).read())
     open(env["GITHUB_OUTPUT"], "w").close()
     booked = Fake()
     booked.set("/issues/4039", 200, {"number": 4039, "labels": [{"name": "window-booked"}]})
-    check("a skip exits 0 with go=no and names why", N.main(["decide"], env, booked) == 0 and open(env["GITHUB_OUTPUT"]).read() == "go=no\n" and "WINDOW_BOOKED" in open(env["GITHUB_STEP_SUMMARY"]).read())
+    check("a skip exits 0 with go=no and names why", N.main(["decide"], env, booked) == 0 and open(env["GITHUB_OUTPUT"]).read() == "go=no\ncode=WINDOW_BOOKED\n" and "WINDOW_BOOKED" in open(env["GITHUB_STEP_SUMMARY"]).read())
     open(env["GITHUB_OUTPUT"], "w").close()
     free = Fake()
-    check("a free hand run says go=yes and posts nothing itself", N.main(["decide"], env, free) == 0 and open(env["GITHUB_OUTPUT"]).read() == "go=yes\n" and free.posts == [])
+    check("a free hand run says go=yes and posts nothing itself", N.main(["decide"], env, free) == 0 and open(env["GITHUB_OUTPUT"]).read() == "go=yes\ncode=START\n" and free.posts == [])
 
 
 # ---- watch ------------------------------------------------------------------------------------------------------------
@@ -200,8 +318,8 @@ def watch(a, event="schedule", armed=True, root=None):
 def nights(*entries):
     a = Fake()
     a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": [e[0] for e in entries]})
-    for r, dispatched in entries:
-        jobs(a, r["id"], dispatched)
+    for e in entries:
+        jobs(a, e[0]["id"], e[1], e[2] if len(e) > 2 else None)
     return a
 
 
@@ -216,10 +334,26 @@ a = nights((run(1, SHA), True))
 check("a round that was started and has no result", watch(a) == "NO_RESULT")
 with tempfile.TemporaryDirectory() as tmp:
     check("a round that was started and has its result", watch(a, root=results_tree(tmp, SHA)) is None)
-skipped = lambda i: (run(i), False)
-check("one skipped night is not an alert", watch(nights(skipped(3), (run(2, SHA), True))) is None)
-check("two skipped nights are not an alert", watch(nights(skipped(3), skipped(2), (run(1, SHA), True))) is None)
+skipped = lambda i, code="WINDOW_BOOKED": (run(i), False, code)
+with tempfile.TemporaryDirectory() as tmp:
+    root = results_tree(tmp, SHA)
+    check("one skipped night is not an alert", watch(nights(skipped(3), (run(2, SHA), True)), root=root) is None)
+    check("two skipped nights are not an alert", watch(nights(skipped(3), skipped(2), (run(1, SHA), True)), root=root) is None)
 check("three skipped nights in a row are an alert", watch(nights(skipped(3), skipped(2), skipped(1))) == "SKIPPED_3_NIGHTS")
+for code in [c for c in N.SKIP_CODES if c != "MAIN_NOT_MOVED"]:
+    check("three %s nights are an alert" % code, watch(nights(skipped(3, code), skipped(2, code), skipped(1, code))) == "SKIPPED_3_NIGHTS")
+check("three quiet-main nights are not an alert", watch(nights(*[skipped(i, "MAIN_NOT_MOVED") for i in (3, 2, 1)])) is None)
+check("a quiet-main night ends the row of skips", watch(nights(skipped(3), skipped(2, "MAIN_NOT_MOVED"), skipped(1))) is None)
+a = nights(skipped(3, "OUT_OF_HOURS"), skipped(2, "ROUND_BUSY"), skipped(1, "WINDOW_BOOKED"))
+N.main(["watch"], {"GITHUB_EVENT_NAME": "workflow_dispatch"}, a, now=WATCH_NOW)
+check("the skip issue names the code of each night, newest first", len(a.posts) == 1 and "OUT_OF_HOURS, ROUND_BUSY, WINDOW_BOOKED" in a.posts[0][1]["body"])
+
+DAY2, DAY4 = "2026-12-25T22:18:00Z", "2026-12-23T22:18:00Z"
+check("an older night with no result is still seen (a missed watch)", watch(nights(skipped(3), (run(2, SHA, created=DAY2), True))) == "NO_RESULT")
+check("a night older than 3 days is not judged again", watch(nights(skipped(3), (run(2, SHA, created=DAY4), True))) is None)
+check("a round whose lock can still be held is not judged yet", watch(nights((run(2, SHA, created="2026-12-27T12:00:00Z"), True))) is None)
+with tempfile.TemporaryDirectory() as tmp:
+    check("a part result is NO_RESULT", watch(nights((run(1, SHA), True)), root=results_tree(tmp, SHA, bad_row=(N.KINDS[0], "browse", 1))) == "NO_RESULT")
 
 a = Fake()
 check("an alert opens one issue, assigned, and exits 1", N.main(["watch"], {"GITHUB_EVENT_NAME": "workflow_dispatch"}, a, now=WATCH_NOW) == 1
@@ -249,6 +383,8 @@ check("the header states the worst case boxes and box seconds", "Worst case of o
 check("the header states the longest planned lock time", "Longest planned lock: %d s" % lock_s in nightly_wf)
 latest = N.LATEST_START_S
 check("the latest scheduled start frees the lock by 13:00 UTC (09:00 US Eastern in summer)", latest + lock_s - 86400 <= 13 * 3600)
+check("a result is judged only after the longest planned lock", N.RESULT_DUE_S >= lock_s)
+check("the header states the measured delivery delay of the scheduler", "5.5 to 10.7 h" in nightly_wf)
 m = re.search(r'cron: "([0-9]+) ([0-9]+) \* \* \*"', nightly_wf)
 check("the cron is inside the start hours", m and N.EARLIEST_START_S <= int(m.group(2)) * 3600 + int(m.group(1)) * 60 <= latest)
 w = re.search(r'cron: "([0-9]+) ([0-9]+) \* \* \*"', watch_wf)
@@ -279,8 +415,16 @@ def problems(text):
         if not re.fullmatch(r"actions/checkout@[0-9a-f]{40}", u):
             bad.append("action")
     for e in re.findall(r"\$\{\{\s*(.*?)\s*\}\}", body):
-        if e not in ("github.token", "github.repository", "steps.decide.outputs.go == 'yes'"):
+        if e not in ["github.token", "github.repository", "steps.decide.outputs.go == 'yes'"] + ["steps.decide.outputs.code == '%s'" % c for c in N.SKIP_CODES]:
             bad.append("expression")
+    for c in N.SKIP_CODES:
+        step = """      - name: "%s"\n        if: ${{ steps.decide.outputs.code == '%s' }}\n        run: "true"\n""" % (N.SKIP_STEP % c, c)
+        if step not in body + "\n":
+            bad.append("skip-step")
+    if "- name: %s\n" % N.DECIDE_STEP not in body:
+        bad.append("decide-step")
+    if len(re.findall(r"(?<![\w.-])gh\s+[a-z]", body)) != 1 or re.search(r"\b(curl|wget)\b", body):
+        bad.append("one-gh-call")
     if re.findall(r"ref=[^ ]+", body) != ["ref=main"]:
         bad.append("ref-main")
     want = ("""gh api --silent --method POST "repos/$GH_REPO/actions/workflows/conformance-start.yml/dispatches" -f ref=main """
@@ -326,6 +470,10 @@ for name, fn, text, mutants in (
         ("sha-check", '[[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]', "true"),
         ("one-retry-no-loop", "            dispatch\n          fi", "            while true; do dispatch; done\n          fi"),
         ("dispatch-only-on-go", "if: ${{ steps.decide.outputs.go == 'yes' }}", "if: ${{ always() }}"),
+        ("skip-step", "if: ${{ steps.decide.outputs.code == 'ROUND_BUSY' }}", "if: ${{ steps.decide.outputs.code == 'MAIN_NOT_MOVED' }}"),
+        ("decide-step", "- name: Decide whether to start tonight", "- name: Decide"),
+        ("one-gh-call", "            dispatch\n          fi", "            dispatch\n            gh workflow run conformance-start.yml --ref main\n          fi"),
+        ("one-gh-call", "            dispatch\n          fi", "            dispatch\n            curl -X POST https://api.github.com\n          fi"),
     )),
     ("watch", watch_problems, watch_wf, (
         ("top-permissions", "\npermissions: {}\n", "\npermissions: write-all\n"),
@@ -343,8 +491,15 @@ for name, fn, text, mutants in (
 # ---- START opens ONE refusal issue per title (SHOULD 4) -----------------------------------------------------------------
 GH = r'''
 gh() {
-    case "$1 $2" in
-        ("issue list") jq -r "${!#}" issues.json ;;
+    local verb="$1 $2" flag
+    for flag in "$@"; do
+        case "$flag" in
+            (--state|--author|--search|--json|--jq|--title|--body-file) ;;
+            (--*) echo "unknown flag $flag" >&2; return 98 ;;
+        esac
+    done
+    case "$verb" in
+        ("issue list") [ -z "${SEARCH_FAILS:-}" ] || return 1; jq -r "${!#}" issues.json ;;
         ("issue create") echo '[{"number":17,"title":"conformance START refused: ROUND_OPEN"}]' > issues.json; echo create >> actions ;;
         ("issue comment") echo "comment $3" >> actions ;;
         (*) return 99 ;;
@@ -358,6 +513,10 @@ with tempfile.TemporaryDirectory() as tmp:
     codes = [subprocess.run(["bash", "-euo", "pipefail", "-c", GH + script], cwd=tmp, env=env, capture_output=True).returncode for _ in range(2)]
     actions = open(os.path.join(tmp, "actions")).read().split("\n")[:-1] if os.path.exists(os.path.join(tmp, "actions")) else []
     check("START refused twice: one issue and one comment (%s %s)" % (codes, actions), codes == [0, 0] and actions == ["create", "comment 17"])
+    os.remove(os.path.join(tmp, "actions"))
+    code = subprocess.run(["bash", "-euo", "pipefail", "-c", GH + script], cwd=tmp, env=dict(env, SEARCH_FAILS="1"), capture_output=True).returncode
+    actions = open(os.path.join(tmp, "actions")).read().split("\n")[:-1] if os.path.exists(os.path.join(tmp, "actions")) else []
+    check("a failed issue search still opens the refusal issue (%s %s)" % (code, actions), code == 0 and actions == ["create"])
 
 print("\n%s: %d failed" % ("FAILED" if FAILS else "all passed", len(FAILS)))
 sys.exit(1 if FAILS else 0)

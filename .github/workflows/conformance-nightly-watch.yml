@@ -1,9 +1,11 @@
 # Watches the nightly conformance round (#4658 part 2). It opens or comments ONE issue per title when a night gave no result: no scheduled run, a red run,
-# a started round with no measured result, or 3 skipped nights in a row. The logic is tests/conformance/round/nightly.py. While nightly.ARMED is False the
+# a started round of the last 3 days with no full result, or 3 skipped nights in a row
+# (a quiet main, MAIN_NOT_MOVED, does not count). The logic is tests/conformance/round/nightly.py. While nightly.ARMED is False the
 # scheduled watch says nothing; a hand dispatch still looks. It is a separate file because ci-nightly-check.yml holds no checkout by design.
 # LIMIT: it runs on the same Actions scheduler as the nightly and COLLECT. An Actions outage stops all of them and reads as no issue. It does not watch the
 # deadline of an open round from outside GitHub Actions (modified SM-24); that is not built here.
-# 13:47 UTC is after the longest planned lock of the latest nightly start (12:45 UTC).
+# 13:47 UTC is after the longest planned lock of the latest nightly start (12:45 UTC). The scheduler delivers it hours late (see conformance-nightly.yml),
+# so a round younger than that lock is not judged, and each run looks back 3 days.
 name: conformance-nightly-watch
 
 on:
