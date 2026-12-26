@@ -553,6 +553,8 @@ if hasattr(NBL, "check_alone"):
         put("README.md", readme().replace("run=#9 -->", "run=#9,#9 -->"))
         generate()
         ok("4731: an entry change with a changed marker line is refused", alone() == "NOT_ALONE")
+else:
+    print("  skip 4731: the 4 tests of an entry change with its table: name_baseline has no check_alone on this tree (PR 4742)")
 
 # #4731: the results PR of a round (results.apply_readme) hands the generator the TEXT of each list, the new one too. A name-only placeholder is not a list.
 import results as AR  # noqa: E402

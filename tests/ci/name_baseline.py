@@ -38,6 +38,8 @@ PIN_OF = {"wp": "wordpress", "wc": "woocommerce", "wc-api": "woocommerce"}
 MAX_BYTES = 1024 * 1024
 _SHA = re.compile(r"[0-9a-f]{40}", re.ASCII)
 _DOC_FILE = re.compile(r"(?:README\.md|docs/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.md)", re.ASCII)
+# The block that readme_conformance.py writes. Its counts come from the baseline, so it is no doc line for an entry (#4731).
+_GENERATED = re.compile(r"<!-- conformance:begin .*?(?:<!-- conformance:end -->|\Z)", re.S)
 
 
 class BaselineError(Exception):
@@ -161,7 +163,7 @@ def check(root):
             if e["class"] == "by-design":
                 try:
                     with open(os.path.join(root, *e["doc"]["file"].split("/")), encoding="utf-8") as f:
-                        lines = f.read().split("\n")
+                        lines = _GENERATED.sub("", f.read()).split("\n")
                 except (OSError, ValueError):
                     raise BaselineError("DOC_LINE_MISSING", where) from None
                 _need(any(e["doc"]["text"] in line for line in lines), "DOC_LINE_MISSING", where)
