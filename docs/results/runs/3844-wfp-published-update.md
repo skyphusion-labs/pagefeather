@@ -76,3 +76,4 @@ Done on 2026-12-26, by the ids recorded at creation.
 - The account and zone lists are equal to the ones taken before the run: scripts, dispatch and Durable Object namespaces, KV, R2, queues, Hyperdrive, mTLS certificates, custom domains, DNS records, routes, custom hostnames and fallback origin. The run reused a CA certificate that was there and uploaded none.
 - One difference: the zone ruleset list has one more Cloudflare managed ruleset (`http_response_firewall_custom`, a test name of Cloudflare, updated at 07:06:46 UTC). The run made no ruleset and its token cannot.
 - The run tokens are revoked. Each was read back with 404.
+- The delete of the database server started at 07:07 UTC, after the last site stopped using it. Its read-back is in the end note on [#4039](https://github.com/skyphusion-labs/pagefeather/issues/4039).
