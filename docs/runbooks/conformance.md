@@ -374,15 +374,17 @@ The pass that closes a round makes one verdict from the baseline `tests/ci/name_
 
 | Verdict | Meaning |
 |---|---|
-| `pass` | Every planned suite arm is proven (report read, no unread name, name count and test total as expected), every planned job ended done, and no failed name blocks. |
+| `pass` | At least one suite arm is planned, every planned suite arm is proven (report read, no unread name, name count and test total as expected), every planned job ended done, and no failed name blocks. |
 | `new failures` | A failed name blocks: a new name, or a new or unstable name with fewer than 5 repeat runs ("not repeated"). Until the repeat runs exist (#4732), every unstable name that fails blocks. |
-| `not measured` | No name blocks, but a suite arm is not proven or a job did not end done. |
+| `not measured` | No name blocks, but no suite arm was planned, a suite arm is not proven, or a job did not end done. |
+
+Read the verdict word, not the colour of the `collect` job. Until the repeat runs exist (#4732), each unstable name that fails blocks, and so does each new name of the WooCommerce browser suite, so most rounds are red.
 
 For `new failures` and `not measured`, the `collect` job is red, COLLECT opens the issue `conformance round <tag>: test names verdict <word>`, and the results PR holds the same text: the baseline sha256, the COLLECT commit, and the names by class (40 at most, then a count). A missing latency arm is listed there and changes no verdict. The job log holds the word only.
 
-If the baseline or the commit of the checkout cannot be read, the round stays open with the code `BASELINE_UNREAD`, and a later pass with a good checkout closes it.
+If the baseline or the commit of the checkout cannot be read, the round stays open and keeps its lock, with the code `BASELINE_UNREAD`. COLLECT reads it only after the teardown of each box, so no cloud resource stays alive. The hold ends with a commit on `main` that makes the baseline file and the commit readable: the next pass closes the round. Nobody deletes the lock by hand.
 
-To change an entry of the baseline, open a PR that changes only that file and files under `docs/`. The CI step `name_baseline.py --alone` is red for any other diff.
+To change an entry of the baseline, open a PR that changes only that file and files under `docs/`, but none under `docs/results/`: a run file comes from a results PR. The CI step `name_baseline.py --alone` is red for any other diff.
 
 ## 13. START: what the workflow does and its refusal codes (#2761)
 

@@ -108,6 +108,14 @@ class Words(unittest.TestCase):
         got = make(dict(box(), **other), planned={TIER: ["wp", "wc", "wc-api"], "w-upgrade-kind-a": ["upgrade"]})
         self.assertEqual((got["verdict"], got["jobs_not_done"]), ("not measured", ["w-upgrade-kind-a"]))
 
+    def test_a_round_with_no_suite_arm_is_never_a_pass(self):   # nothing was measured by test name
+        other = box(job="w-upgrade-kind-a", stem="cq7k2mw-b04", failed={})
+        got = make(other, planned={"w-upgrade-kind-a": ["upgrade"]})
+        self.assertEqual((got["verdict"], got["arms"], got["jobs_not_done"]), ("not measured", [], []))
+        self.assertIn("No suite arm was planned, so no test name was measured.", VD.report("cq7k2m", got))
+        with self.assertRaisesRegex(ValueError, r"\AOUT_VERDICT\Z"):
+            R.validate_out(closed_out(dict(got, verdict="pass")))
+
     def test_an_arm_that_is_not_proven_shows_no_name_as_passing(self):
         got = make(box(totals={"wp": 3}), baseline(wp=[("old failure", "known")]))
         self.assertEqual(got["arms"][0]["now_passing"], [])
@@ -215,6 +223,15 @@ class Schema(unittest.TestCase):
     def test_a_pass_with_an_unproven_arm_is_refused(self):
         v = make(box(states={"wp": "PARSE"}))
         self.refused(closed_out(dict(v, verdict="pass")))
+
+    def test_a_blocking_or_not_repeated_name_must_come_from_the_list_above_it(self):
+        v = make(box(failed={"wp": ["planted new"]}))
+        arm = v["arms"][0]
+        self.assertEqual((arm["new"], arm["blocking"], arm["not_repeated"]), (["planted new"], ["planted new"], ["planted new"]))
+        R.validate_out(closed_out(v))
+        for change in ({"blocking": ["another"], "not_repeated": []}, {"not_repeated": ["another"]}, {"new": [], "not_repeated": []}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, r"\AOUT_VERDICT\Z"):
+                R.validate_out(closed_out(dict(v, arms=[dict(arm, **change)] + v["arms"][1:])))
 
 
 class Publish(unittest.TestCase):

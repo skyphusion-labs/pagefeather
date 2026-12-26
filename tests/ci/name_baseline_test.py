@@ -250,6 +250,12 @@ class Alone(unittest.TestCase):
         self.commit()
         self.assertEqual(self.alone(), "the entries change in a PR of their own")
 
+    def test_an_entry_change_with_its_own_evidence_is_red(self):   # --check proves an entry from the run files
+        self.put(self.forgiving())
+        self.write("/".join(("docs", "results", "failures", "cq7k2m.md")), "edited")
+        self.commit()
+        self.assertEqual(self.alone(), "NOT_ALONE")
+
     def test_a_pin_move_with_no_entry_change_passes(self):
         d = copy.deepcopy(self.data)
         d["suite_shas"]["woocommerce"] = "0" * 40

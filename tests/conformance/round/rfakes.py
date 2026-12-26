@@ -22,8 +22,9 @@ CREATED = 1_000_000
 # The mutation harnesses run these tests from a copy that is no git checkout, so the commit of the checkout is a fixed one here. verdict_test.py tests the real reader.
 REAL_OWN_COMMIT, COMMIT = VD.own_commit, "c" * 40
 VD.own_commit = lambda: COMMIT
-# A verdict of the closed schema with no suite arm, for the artifacts that tests write by hand.
-PASS_VERDICT = {"verdict": "pass", "commit": COMMIT, "baseline_sha256": "d" * 64, "arms": [], "jobs_not_done": [], "latency_missing": []}
+# A verdict of the closed schema with one proven suite arm, for the artifacts that tests write by hand.
+PROVEN_ARM = dict({"tier": "p-approach-a", "arm": "wp", "why": ""}, **{k: [] for k in VD.NAME_LISTS})
+PASS_VERDICT = {"verdict": "pass", "commit": COMMIT, "baseline_sha256": "d" * 64, "arms": [PROVEN_ARM], "jobs_not_done": [], "latency_missing": []}
 # The fixture deadline is START's own rule (start.py: now + the longest job life + DEADLINE_SLACK_S), taken as the widest over every kind and both modes, so it does not
 # depend on any one ARM_SECS: a rerun fits while the box died inside the slack, whatever the canary cap is (pagefeather#3320). The tests that need no room pass deadline_off.
 DEADLINE_OFF = max(j["token_ttl_s"] for _m in K.MODES for j in P.make_plan("cq7k2m", "a" * 40, _m, list(K.KIND_NAMES))["plan"]["jobs"]) + ST.DEADLINE_SLACK_S

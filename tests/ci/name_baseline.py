@@ -17,7 +17,10 @@ The guard cannot read the upstream suites (no network in CI). So a name is "in t
 `suite_shas` must equal tests/conformance/pins.env: a pin move turns the guard red until the baseline is reviewed for the new suite.
 
 A change to the entries (`suites`) is a PR of its own (ernst TM-RP1226 SHOULD 1): check_alone() is red when such a diff also changes a
-file outside this data file and docs/, so a product change cannot bring its own forgiveness.
+file outside this data file and docs/, or a file under docs/results/, so a change cannot bring its own forgiveness or its own evidence.
+
+For a by-design entry the guard only proves that the cited text exists in one line of the cited file. It does not judge the text: the reviewer
+of the PR must judge whether that line states the limit.
 
 CLI:  python3 -I tests/ci/name_baseline.py --check <repo root>              exit 0 ok, 2 refused
       python3 -I tests/ci/name_baseline.py --alone <repo root> <base sha>   exit 0 ok, 2 refused; an empty sha passes only outside a PR and the merge queue
@@ -211,7 +214,8 @@ def check_alone(root, base_sha):
         raise BaselineError("BASE", "old file unreadable") from None
     if load(os.path.join(root, *path.split("/")))["suites"] == entries:
         return "no entry changed"
-    other = [p for p in changed if p != path and not p.startswith("docs/")]
+    # docs/results/ holds the evidence that check() proves an entry from, so it never changes together with an entry (ernst, review of PR 4742, S1).
+    other = [p for p in changed if p != path and (not p.startswith("docs/") or p.startswith("docs/results/"))]
     _need(not other, "NOT_ALONE", "%d other files change beside the entries" % len(other))
     return "the entries change in a PR of their own"
 

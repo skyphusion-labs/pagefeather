@@ -11,8 +11,8 @@ file; the results-pr job only checks the schema and renders it. It never compute
   report(tag, obj)          -> the text of the results PR and of the round issue: names in code spans, NAME_CAP at most
   issue(tag, obj)           -> the round issue of a verdict that is not "pass"
 
-The verdict is one word of WORDS. A blocking name gives "new failures"; a name that needs repeat runs and has none blocks ("not repeated"). Without a blocking name, any
-suite arm that is not proven, or any job that did not end done, gives "not measured". The latency arm never changes it.
+The verdict is one word of WORDS. A blocking name gives "new failures"; a name that needs repeat runs and has none blocks ("not repeated"). Without a blocking name, a round
+with no planned suite arm, any suite arm that is not proven, or any job that did not end done, gives "not measured". The latency arm never changes it.
 Stdlib only; runs under `python3 -I`.
 """
 import hashlib
@@ -121,7 +121,7 @@ def make(info, planned, baseline, digest, commit, repeats=None):
         arms.extend(_arm(baseline, job, a, end, sections.get(a), repeats) for a in suite)
     if any(e["blocking"] for e in arms):
         word = NEW
-    elif not_done or any(e["why"] for e in arms):
+    elif not arms or not_done or any(e["why"] for e in arms):   # no suite arm: nothing was measured by test name
         word = UNMEASURED
     else:
         word = PASS
@@ -149,9 +149,11 @@ def check(v):
         need(isinstance(e["why"], str) and e["why"] in WHY)
         for k in NAME_LISTS:
             need(isinstance(e[k], list) and len(e[k]) <= 2 * FR.MAX_NAMES and all(isinstance(n, str) and FR.valid_name(n) for n in e[k]) and len(set(e[k])) == len(e[k]))
+    for e in v["arms"]:
+        need(set(e["not_repeated"]) <= set(e["blocking"]) <= set(e["new"]) | set(e["unstable"]))
     blocking = any(e["blocking"] for e in v["arms"])
     need(blocking == (v["verdict"] == NEW))
-    need(v["verdict"] != PASS or not (v["jobs_not_done"] or any(e["why"] for e in v["arms"])))
+    need(v["verdict"] != PASS or (v["arms"] and not (v["jobs_not_done"] or any(e["why"] for e in v["arms"]))))
     return v
 
 
@@ -163,6 +165,8 @@ def report(tag, v):
              "Baseline sha256 `%s`, COLLECT commit `%s`." % (v["baseline_sha256"], v["commit"]), "",
              "Counts: %s, blocking %d (not repeated %d)." % (", ".join("%s %d" % (_LABELS[k], total(k)) for k in CLASS_LISTS), total("blocking"), total("not_repeated"))]
     unproven = ["- `%s %s`: %s" % (e["tier"], e["arm"], e["why"]) for e in arms if e["why"]]
+    if not arms:
+        lines += ["", "No suite arm was planned, so no test name was measured."]
     if unproven:
         lines += ["", "Suite arms not measured:"] + unproven
     if v["jobs_not_done"]:

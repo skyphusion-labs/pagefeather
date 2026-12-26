@@ -2287,7 +2287,7 @@ jobs:
       - name: The pinned test-name baseline is cited and current (#4658, #3662)
         # tests/ci/name_baseline.json holds the unstable-test rule and the names that failed in the pinned rounds. --check is
         # red when an entry has no citation, its doc line is gone, its name is in no pinned report, or a suite pin moved.
-        # --alone is red when a diff changes an entry and also a file outside the baseline and docs/ (TM-RP1226 SHOULD 1).
+        # --alone is red when a diff changes an entry and also a file outside the baseline and docs/, or one under docs/results/ (TM-RP1226 SHOULD 1).
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
