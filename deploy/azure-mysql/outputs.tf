@@ -22,3 +22,8 @@ output "firewall_rule_count" {
 output "location" {
   value = azurerm_resource_group.this.location
 }
+
+output "firewall_direct_rules" {
+  description = "The planned cf-direct rules. firewall_check.py compares them with the rules that the server holds."
+  value       = local.cf_direct_rules
+}

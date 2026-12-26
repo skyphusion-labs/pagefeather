@@ -5,6 +5,7 @@ Run: python3 -I tests/conformance/round/workflow_collect_test.py (reads .github/
 import json
 import os
 import re
+import subprocess
 import sys
 import unittest
 from contextlib import redirect_stdout
@@ -49,6 +50,34 @@ if ! dispatch; then
     exit 1
   fi
 fi"""
+
+
+VERDICT_JOB = """    needs: collect
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Make the run red for a verdict that is not a pass
+        env:
+          VERDICT: ${{ needs.collect.outputs.verdict }}
+          RESULT: ${{ needs.collect.result }}
+        run: |
+          case "$VERDICT" in
+            none) echo "verdict: no round closed in this pass" ;;
+            pass) echo "verdict: pass" ;;
+            new_failures) echo "verdict: new failures"; exit 1 ;;
+            not_measured) echo "verdict: not measured"; exit 1 ;;
+            *)
+              case "$RESULT" in
+                success) echo "verdict: no readable word (collect job: success)" ;;
+                failure) echo "verdict: no readable word (collect job: failure)" ;;
+                cancelled) echo "verdict: no readable word (collect job: cancelled)" ;;
+                skipped) echo "verdict: no readable word (collect job: skipped)" ;;
+                *) echo "verdict: no readable word (collect job: unknown)" ;;
+              esac
+              exit 1 ;;
+          esac"""
 
 
 def blocks(text):
@@ -104,14 +133,16 @@ def check(text, pins=None):
         p.append("PERMISSIONS: the top level is not {}")
     if "concurrency" in top:
         p.append("CONCURRENCY: present at the top level")
-    if set(jobs) != set(ENVS) | {"again"} or list(jobs)[-1:] != ["again"]:
-        p.append("JOBS: expected collect and results-pr with again last")
+    if set(jobs) != set(ENVS) | {"again", "verdict"} or list(jobs)[-2:] != ["again", "verdict"]:
+        p.append("JOBS: expected collect and results-pr, then again, with verdict last")
     for j, lines in jobs.items():
         body = "\n".join(lines)
         if j in ENVS and not re.search(r"^    environment: %s$" % re.escape(ENVS[j]), body, re.M):
             p.append("ENVIRONMENT: %s is not in %s" % (j, ENVS.get(j)))
         if "    timeout-minutes:" not in body:
             p.append("TIMEOUT: %s has none" % j)
+        if j == "verdict":   # its whole text is fixed below
+            continue
         perm = re.search(r"^    permissions:\n((?:      .*\n?)+)", body, re.M)
         if not perm:
             p.append("PERMISSIONS: %s has none of its own" % j)
@@ -130,6 +161,10 @@ def check(text, pins=None):
                 p.append("CONCURRENCY: %s must use conformance-round with cancel-in-progress false" % j)
         elif re.search(r"^    concurrency\s*:", body, re.M):
             p.append("CONCURRENCY: %s has no secrets" % j)
+    if "\n".join(jobs.get("verdict", [])).strip("\n") != VERDICT_JOB.strip("\n"):
+        p.append("VERDICT: the job that judges the word is not the fixed one (no permission, no secret, no environment, no action)")
+    if "      verdict: ${{ steps.flag.outputs.verdict }}" not in jobs.get("collect", []):
+        p.append("OUTPUT: collect must expose the flag step's verdict word")
     again = "\n".join(jobs.get("again", []))
     if re.search(r"environment:|secrets\.|uses:|id-token:", again):
         p.append("ISOLATION: again has an environment, secret, action or id-token")
@@ -200,6 +235,17 @@ class Workflow(unittest.TestCase):
         self.assertIn(a, t, a)
         return check(t.replace(a, b, 1))
 
+    def test_the_verdict_step_is_green_only_for_a_pass_or_no_closed_round(self):   # M1: fail closed
+        _top, jobs = blocks(text())
+        script = dedent("\n".join(run_blocks(jobs["verdict"])))
+        for word, want in (("none", 0), ("pass", 0), ("new_failures", 1), ("not_measured", 1), ("unreadable", 1), ("", 1), ("PASS", 1), ("pass ", 1), ("$(exit 0)", 1), ("*", 1)):
+            got = subprocess.run(["bash", "-e", "-c", script], env={"PATH": os.environ.get("PATH", ""), "VERDICT": word}, capture_output=True, text=True, timeout=30)
+            self.assertEqual(got.returncode, want, (word, got.stdout))
+            self.assertNotIn("$(", got.stdout)
+        for result, want in (("success", "success"), ("failure", "failure"), ("cancelled", "cancelled"), ("skipped", "skipped"), ("$(exit 0)", "unknown"), ("", "unknown")):
+            got = subprocess.run(["bash", "-e", "-c", script], env={"PATH": os.environ.get("PATH", ""), "VERDICT": "", "RESULT": result}, capture_output=True, text=True, timeout=30)
+            self.assertEqual((got.returncode, got.stdout), (1, "verdict: no readable word (collect job: %s)\n" % want), result)
+
     def test_each_rule_goes_red_on_a_mutated_file(self):
         cases = [("  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n    branches: [main]\n", "TRIGGERS"),
                  ("  schedule:\n", "  pull_request_target:\n  schedule:\n", "TRIGGERS"),
@@ -243,6 +289,10 @@ class Workflow(unittest.TestCase):
              "    if: needs.collect.outputs.again == 'yes'\n", "AGAIN"),
             ("      again: ${{ steps.flag.outputs.again }}\n", "", "OUTPUT"),
             ("sleep 780", "sleep 0", "WAIT"),
+            ("    permissions: {}\n    steps:", "    permissions:\n      contents: read\n    steps:", "VERDICT"),
+            ("  verdict:\n", "  verdict:\n    environment: conformance\n", "VERDICT"),
+            ("new_failures) echo \"verdict: new failures\"; exit 1", "new_failures) echo \"verdict: new failures\"", "VERDICT"),
+            ("      verdict: ${{ steps.flag.outputs.verdict }}\n", "", "OUTPUT"),
         ])
         for a, b, code in cases:
             got = self.mutate(a, b)
@@ -280,7 +330,8 @@ class Workflow(unittest.TestCase):
                 output = StringIO()
                 with redirect_stdout(output):
                     self.assertEqual(M.flag(d), 0)
-                self.assertEqual(output.getvalue(), "work=%s\nagain=%s\n" % (work, again))
+                word = "unreadable" if status is None or closed else "none"   # a closed artifact with no verdict is refused as data (#4658 M1)
+                self.assertEqual(output.getvalue(), "work=%s\nagain=%s\nverdict=%s\n" % (work, again, word))
 
 
 if __name__ == "__main__":

@@ -78,7 +78,7 @@ Each suite is pinned to the versions our sites run (`runtime/build.sh`), by full
      - blogname;
      - pretty permalinks: `/wp-json/` must answer the REST index (#760);
      - the seed publishes one post when none are published, then checks that the post link has no `?p=` and no date;
-     - the 3 test images, matched by stem: upstream `image-01.png` is a JPEG, so WordPress stores it as `image-01.jpg`, on stock WordPress too.
+     - the 3 test images, matched by stem: upstream `image-01.png` is a JPEG, so WordPress stores it as `image-01.jpg`, on stock WordPress too. Their git blob shas are pinned in `pins.env` (`WC_IMAGE_BLOBS`, computed at `WC_IMAGES_AT`); the bytes come from the box's WooCommerce checkout, else from `raw.githubusercontent.com` with at most four tries (#4703).
      - the active theme is `twentytwentythree`, as upstream's external setup leaves it. The wp and gb setups switch to `twentytwentyone`, so the seed resets it before each wc or wc-api pass;
      - `woocommerce_allow_tracking` is `yes` (the WooCommerce settings API). Do not deploy the throwaway with `WOO_EXTRAS=off`, which forces it off.
 6. **Our run:** `vps-run.sh run <suite> <work-dir> <our-run>`. The login is ASSERTED before any test, because upstream auth setup never checks its response. An empty login would otherwise read as hundreds of test failures.

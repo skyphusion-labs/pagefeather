@@ -2,7 +2,7 @@
 
 This page says what evidence exists for each database route of `pagefeather site add`. It was written on 2026-12-24. It changes no support level: the [support matrix](../guide/support-matrix.md) and the [README](../../README.md) say what is supported.
 
-No release 0.8.0 exists yet, and **no cell here is evidence for 0.8.0**. Each hosted result names its date or version.
+0.8.0 is released (2026-12-26). **A cell is evidence for 0.8.0 only if its note names 0.8.0.** Each hosted result names its date or version.
 
 ## The marks
 
@@ -34,7 +34,7 @@ The columns: **cache invalidation** means that a change to the site is seen afte
 | 4 | Azion, SQLite | hosted (mixed) | unmeasured | unmeasured | unmeasured | unmeasured | hosted | hosted (mixed) |
 | 5 | FastEdge, SQLite | hosted, other command (mixed) | unmeasured | hosted, other command | hosted, other command (part) | unmeasured | unsupported | hosted, other command |
 | 6 | Cloudflare, MySQL attach | hosted (mixed) | upstream | fixture | unmeasured | unmeasured | hosted, other command (mixed) | hosted (failed) |
-| 7 | Cloudflare Workers for Platforms, MySQL attach | hosted (mixed) | upstream | fixture | unmeasured | unmeasured | unsupported | hosted, other command |
+| 7 | Cloudflare Workers for Platforms, MySQL attach | hosted (mixed) | upstream | fixture | unmeasured | unmeasured | unsupported | hosted, other command (mixed) |
 | 8 | Bunny, MySQL attach | hosted, other command | upstream | fixture | hosted, other command (part) | unmeasured | unsupported | hosted, other command |
 | 9 | FastEdge, MySQL attach | hosted, other command (mixed) | unmeasured | unmeasured | unmeasured | unmeasured | unsupported | hosted, other command |
 | 10 | Wasmer, MySQL attach | hosted, other command (mixed) | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured |
@@ -92,10 +92,10 @@ The columns: **cache invalidation** means that a change to the site is seen afte
 
 ### 7. Cloudflare Workers for Platforms, MySQL attach
 
-- **Add** (hosted (mixed)): 0.7.2, 2026-12-24: exit 0: [step 1](runs/4470-wfp-update-packs.md). Published 0.7.2 does not serve static files on a new Cloudflare site ([#4489 record](runs/4489-static-files.md)). `main` with #4496: [N3](runs/4489-static-files.md).
+- **Add** (hosted (mixed)): 0.8.0 from npm, 2026-12-26: exit 0, its site check passed, 3 of 3 rounds of pages passed and 132 of 132 linked static files were good: [N1](runs/3844-wfp-published-update.md). `site update` of a 0.7.2 site to 0.8.0 passed twice in the same record (U1, U2); this table has no update column. 0.7.2, 2026-12-24: exit 0: [step 1](runs/4470-wfp-update-packs.md). Published 0.7.2 does not serve static files on a new Cloudflare site ([#4489 record](runs/4489-static-files.md)). `main` with #4496: [N3](runs/4489-static-files.md).
 - **Upstream suite** (upstream): 2026-12-21: [ca1216-cq61u7 WfP kind a rows](../results.md#packed-npm-browser-sign-in-and-standalone-sqlite-2891).
 - **Cache invalidation** (fixture): [object-cache.test.mjs](../../runtime/tests/object-cache.test.mjs), with a stand-in KV. No hosted check of a stale read.
-- **Removal** (hosted, other command): 2026-11-28, `cli.mjs remove --delete-data` from a source tree: a clean run removed this site and one SQLite site: [rr1128 criterion 4 row](../results.md#results). On 2026-12-24 three sites of this route were removed, with no exit code recorded, and the leftovers named under route 6 were over all sites ([end note](https://github.com/skyphusion-labs/pagefeather/issues/4039)).
+- **Removal** (hosted, other command (mixed)): 0.8.0 from npm, 2026-12-26: `site remove --delete-data` ended with exit 3 on both sites, because the run token had no Vectorize right and the command could not check for a search index. All parts read back gone, and a separate read found 0 Vectorize indexes: [R1, R2](runs/3844-wfp-published-update.md). No `pagefeather site remove` run of this route has passed. Other command: 2026-11-28, `cli.mjs remove --delete-data` from a source tree: a clean run removed this site and one SQLite site: [rr1128 criterion 4 row](../results.md#results). On 2026-12-24 three sites of this route were removed with `cli.mjs remove` from a branch tree. The run files, which are not in this repository, show exit 3 for the three, with the search index left. The leftovers named under route 6 were over all sites ([end note](https://github.com/skyphusion-labs/pagefeather/issues/4039)).
 
 ### 8. Bunny, MySQL attach
 

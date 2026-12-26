@@ -2235,6 +2235,59 @@ ok "MUTANT a failed restore is not read first: ULC import goes red" "$([ "$(ulc 
 mutate "$here/box-job.sh" "$T/m/ulc3.sh" 'else add_log_class "$f"; fi' 'else tail -n 1 "$f"; fi'
 ok "MUTANT an unknown log echoes its text: ULC unknown goes red" "$([ "$(ulc "$T/m/ulc3.sh" "odd $UL_SEC\n")" = other ] && echo 1 || echo 0)"
 
+echo "-- #4702: the Workers for Platforms upgrade runs ENGINE_UPGRADE=1 only when the two releases pin different engines"
+EG=$T/eng; mkdir -p "$EG/repo/runtime"
+eg() { git -C "$EG/repo" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
+egc() {  # egc <wasm> <js>: a commit with that runtime/engine.lock; prints its sha
+  printf '# fixture\nLEAN_WASM_SHA256=%s\nLEAN_JS_SHA256=%s\n' "$1" "$2" > "$EG/repo/runtime/engine.lock"
+  eg add -A && eg commit -qm c --allow-empty && eg rev-parse HEAD
+}
+H1=$(printf '1%.0s' $(seq 64)); H2=$(printf '2%.0s' $(seq 64)); H3=$(printf '3%.0s' $(seq 64))
+eg init -q
+EOLD=$(egc "$H1" "$H2"); ESAME=$(egc "$H1" "$H2"); EWASM=$(egc "$H3" "$H2"); EJS=$(egc "$H1" "$H3"); EBAD=$(egc "${H1%1}" "$H2"); EUP=$(egc "$H1" ZZ)
+eg rm -q runtime/engine.lock; eg commit -qm gone; EGONE=$(eg rev-parse HEAD)
+wfpup() {  # wfpup <script> <dir> <kind> <from> <to> [ambient ENGINE_UPGRADE]: the real upgrade_redeploy; deploy/wfp/site records the variable it was given
+  local sc=$1 D=$2 kind=$3 from=$4 to=$5 amb=${6:-}
+  mkdir -p "$D/stage"; cp -R "$EG/repo" "$D/pf"; mkdir -p "$D/pf/deploy/wfp"
+  printf '#!/bin/bash\necho "wfp-site $* engine=${ENGINE_UPGRADE-unset}" >> "%s/calls"\nexit 0\n' "$D" > "$D/pf/deploy/wfp/site"; chmod +x "$D/pf/deploy/wfp/site"
+  : > "$D/calls"; : > "$D/log"; : > "$D/jobfail"
+  ( ROOT=$D; PFD=$D/pf; O=$D/stage; C=tests/conformance; SITE_KIND=$kind; TS=""; PF_SHA=$to; UPGRADE_FROM_SHA=$from; MYSQL_PROVIDER=planetscale
+    [ -z "$amb" ] || export ENGINE_UPGRADE=$amb
+    for f in engine_pin upgrade_redeploy upgrade_log_class add_log_class deploy_site cred mysql_pw mysql_env az_box; do eval "$(fn "$sc" $f)"; done
+    log() { echo "$*" >> "$D/log"; }; jobfail() { echo "$*" >> "$D/jobfail"; }; bash() { echo IMPORT_CONTENT=/x; }
+    cd "$D/pf" && upgrade_redeploy bl4702a WP; echo $? > "$D/rc"; echo "$UPG_CLASS" > "$D/class" ) > "$D/harness.out" 2>&1
+}
+eng_ran() { [ "$(cat "$1/rc")" = 0 ] && grep -qx "wfp-site update bl4702a engine=$2" "$1/calls"; }
+eng_refused() { [ "$(cat "$1/rc")" != 0 ] && [ ! -s "$1/calls" ] && [ "$(cat "$1/class")" = engine-pin-unreadable ] && grep -q 'engine pin is unreadable' "$1/jobfail"; }
+for k in a b-dosql; do
+  wfpup "$here/box-job.sh" "$T/e-$k-w" $k "$EOLD" "$EWASM"; ok "ENG $k: another wasm pin: ENGINE_UPGRADE=1, and the log says so" "$(eng_ran "$T/e-$k-w" 1 && grep -qx 'arm upgrade: the two releases pin different engines: the site update runs with ENGINE_UPGRADE=1' "$T/e-$k-w/log" && echo 0 || echo 1)"
+  wfpup "$here/box-job.sh" "$T/e-$k-s" $k "$EOLD" "$ESAME" 1; ok "ENG $k: equal pins: ENGINE_UPGRADE is unset, even when the job environment had it" "$(eng_ran "$T/e-$k-s" unset && ! grep -q ENGINE_UPGRADE "$T/e-$k-s/log" && echo 0 || echo 1)"
+done
+wfpup "$here/box-job.sh" "$T/e-js" a "$EOLD" "$EJS"; ok "ENG: another js pin alone is another engine" "$(eng_ran "$T/e-js" 1 && echo 0 || echo 1)"
+n=0; for pair in "$EGONE $EWASM" "$EOLD $EGONE" "$EBAD $EWASM" "$EOLD $EUP" "$H1 $EWASM"; do
+  n=$((n+1)); read -r f to <<< "$pair"
+  wfpup "$here/box-job.sh" "$T/e-r$n" b-dosql "$f" "$to"; ok "ENG refusal $n: an unreadable or non-hex pin runs no update and fails the job" "$(eng_refused "$T/e-r$n" && echo 0 || echo 1)"
+done
+EREF='this run would build another engine than the site runs; refused. Use the recorded engine (PHP_ENGINE=npm, or PF_ENGINE_JS and PF_ENGINE_WASM), or rerun with ENGINE_UPGRADE=1 to change the engine and keep the recorded content inputs.'
+ulc_case engine engine-refused "  engine: x\n$EREF\nsite s: update refused; nothing was changed\n"
+ulc_src deploy/wfp/lib.sh 'echo "this run would build another engine than the site runs; refused.'
+ok "ENG: the two new public lines pass the box log filter" "$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$here" python3 - <<'PYF' && echo 0 || echo 1
+import sys, boxlog_ship as b
+lines = ("arm upgrade: the two releases pin different engines: the site update runs with ENGINE_UPGRADE=1",
+         "upgrade_deploy_exit:2 site=cqaxnrwb04wp class=engine-refused",
+         "arm upgrade: an engine pin (runtime/engine.lock at the old release or at PF_SHA) is unreadable or not 64 hex: refused, no update was run")
+sys.exit(0 if all(b.filter_line("2026-12-25T00:00:00Z " + l, [])[1] == "ok" for l in lines) else 1)
+PYF
+)"
+mutate "$here/box-job.sh" "$T/m/eng1.sh" '[ -z "$engine" ] || export ENGINE_UPGRADE=1' ':'
+wfpup "$T/m/eng1.sh" "$T/m-eng1" a "$EOLD" "$EWASM"; ok "MUTANT ENGINE_UPGRADE is never exported: ENG different pins goes red" "$(eng_ran "$T/m-eng1" 1 && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/eng2.sh" '[ "$old" = "$new" ] || {' 'false || {'
+wfpup "$T/m/eng2.sh" "$T/m-eng2" a "$EOLD" "$ESAME"; ok "MUTANT the pins are not compared: ENG equal pins goes red" "$(eng_ran "$T/m-eng2" unset && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/eng3.sh" '    unset ENGINE_UPGRADE; ' '    '
+wfpup "$T/m/eng3.sh" "$T/m-eng3" a "$EOLD" "$ESAME" 1; ok "MUTANT an ambient ENGINE_UPGRADE is kept: ENG equal pins goes red" "$(eng_ran "$T/m-eng3" unset && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/eng4.sh" '[[ $w =~ ^[0-9a-f]{64}$ && $j =~ ^[0-9a-f]{64}$ ]] || return 1' ':'
+wfpup "$T/m/eng4.sh" "$T/m-eng4" b-dosql "$EBAD" "$EWASM"; ok "MUTANT a short pin is accepted: ENG refusal goes red" "$(eng_refused "$T/m-eng4" && echo 1 || echo 0)"
+
 echo "-- mr1214 import arm (c15, 2026-12-16): the updates carry CONFORMANCE=on, the Turnstile pair and WOO_ACTIVE=1, and the plain update the recorded secret"
 imparm() {  # imparm <script> <dir>: the real import_arm_run; edges stubbed; deploy/wfp/site is a stand-in that applies the REAL deploy/conformance.sh check, a recorded-secret rule and a woocommerce-in-the-build rule
   local sc=$1 D=$2

@@ -118,6 +118,9 @@ and a unique site password to control database access.
 
 In the site's saved variable file set `firewall_cloudflare_direct = true`,
 keep `firewall_cloudflare = true` and leave `firewall_open_all = false`.
+Set `firewall_direct_join`: `true` for a new server. For a server that already
+has one rule for each direct range, follow [Join the direct rules](#join-the-direct-rules-4717).
+The plan fails until you choose.
 Use absolute paths for `site_tfvars` and the private `scratch` directory.
 From the repository root, with the intended server's backend initialized,
 refresh the feed before every plan. The site CLI does not write firewall rules.
@@ -132,14 +135,35 @@ in addition to the [standard Cloudflare ranges](https://www.cloudflare.com/ips/)
 It covers the additional IPv4 addresses with /24 blocks and combines adjacent
 blocks when a CIDR covers exactly that set. The module requires a nonempty
 feed with prefixes from /17 to /24 and at most 262,144 additional addresses.
-It counts each CIDR as one Azure rule. Supply both variable files for each
-plan, apply and destroy. Keep the generated file until you verify teardown.
-A saved plan already contains both inputs.
+Supply both variable files for each plan, apply and destroy. Keep the generated
+file until you verify teardown. A saved plan already contains both inputs.
 
-Rules use the CIDR as their key. A changed block removes one rule and adds
-another in the same apply. Terraform can do either first. A running site gets
-no notice of a feed change and may lose connectivity. Review additions and
-removals before applying a change. If a
+With `firewall_direct_join = true`, direct ranges that touch or overlap become
+one Azure rule. The rules admit exactly the same addresses: two ranges with one
+address or more between them always stay two rules. A range that stands alone
+is named by its CIDR. A joined rule is named by its first and last address, so
+a rule name never changes what the rule admits. A feed change adds and removes
+only the rules of the runs that changed. Azure adds about one rule each minute
+([#4717](https://github.com/skyphusion-labs/pagefeather/issues/4717)). On the
+feed of 26 December 2026, 183 direct ranges became 123 rules. The published
+Cloudflare ranges are not joined.
+
+An apply adds the new rules before it removes the old ones, so an address that
+stays in the feed is not refused. Limits:
+
+- This order needs one earlier apply of this module version with the same rules.
+  Read "Join the direct rules" for a server that has none.
+- The old and the new rules are both present for a short time. Azure allows 500,
+  and `firewall_rule_limit` counts only the new list. An add above 500 fails and
+  the old rules stay.
+- Terraform applies the same order to the server and the resource group. A
+  change that must replace one of them under the same name now fails, because
+  that name is in use. Nothing is destroyed. To do such a change on purpose,
+  destroy first (see "Destroy").
+- Do not use `-target` for a rule change.
+
+A running site gets no notice of a feed change. It may lose connectivity until
+you apply the change. Review additions and removals before you apply. If a
 staged connection is refused, refresh the feed and review the new plan before
 trying again. Never build a rule from a single observed Worker address.
 
@@ -163,6 +187,45 @@ with `az` instead, first delete the diagnostic setting and the workspace
 goes with its group is kept for 14 days.
 Read the removal back with
 `az monitor log-analytics workspace list-deleted-workspaces --resource-group rg-pfs4direct1223`.
+
+#### Join the direct rules (#4717)
+
+For a server that already has one rule for each direct range. Use one feed file
+for both steps, and do not refresh it between them.
+
+1. Set `firewall_direct_join = false`. Plan and apply. The plan must add
+   `terraform_data.firewall_order` and must not add or remove a firewall rule.
+   If it does, the feed changed: review that change and apply it, then continue.
+2. Set `firewall_direct_join = true`. Plan and apply. The plan adds the joined
+   rules, removes the rules that they cover, and replaces
+   `terraform_data.firewall_order`. Terraform removes a rule only after every
+   new rule exists. If the apply stops, run it again.
+
+Do not start with `true` on such a server. Terraform then removes the old rules
+before the new rules exist, and needed addresses are refused.
+
+Before **each** apply of a direct server, compare the saved plan with the range file. No rule exists yet, and no `az`
+call is made:
+
+```sh
+terraform show -json <saved plan> > plan.json
+python3 -I firewall_check.py --plan-json plan.json --feed <the direct tfvars.json>
+```
+
+Do not apply unless it exits 0.
+
+After **each** apply of a direct server, read the live rules back. A rule that is left over is a failed apply, never a
+thing to ignore. Use the same range file as the plan:
+
+```sh
+terraform output -json firewall_direct_rules > planned.json
+python3 -I firewall_check.py --subscription <subscription id> --resource-group <group> --server <server> \
+  --planned planned.json --feed <the direct tfvars.json>
+```
+
+It prints `ok` and exits 0 only if the server holds exactly the planned `cf-direct-` rules, and they admit exactly the
+addresses of the range file, and no rule of any name starts at `0.0.0.0`. Exit 1 means it is not so; exit 2 means it could not measure. Terraform does not run this
+step: it is yours.
 
 ### Plan a Bunny allowlist from the provider feed
 

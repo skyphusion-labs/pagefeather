@@ -20,4 +20,6 @@ tags             = { sprint = "r080s4", arm = "direct" }
 # Supply the freshly generated Cloudflare direct feed at plan time.
 firewall_cloudflare        = true
 firewall_cloudflare_direct = true
-firewall_open_all          = false
+# #4717: this server is new each time, so it starts with the joined rules.
+firewall_direct_join = true
+firewall_open_all    = false

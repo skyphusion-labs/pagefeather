@@ -20,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import classify as C  # noqa: E402
 import failures as FL  # noqa: E402
+import kinds as K  # noqa: E402
 import latency as LAT  # noqa: E402
 from kinds import ABORT_LINE_RE, Refused, STEM_RE  # noqa: E402
 import record as REC  # noqa: E402
@@ -38,6 +39,9 @@ CODE_RE = re.compile(r"^[A-Z0-9_]{1,40}$")
 ITEM_RE = re.compile(r"^(gone|kept:[A-Z0-9_]{1,40})$")
 ITEM_KEYS = ("token", "instance", "firewall", "azure_rule", "creds", "r2", "cf", "boxlog")
 _STATS = ("expected", "unexpected", "skipped", "flaky", "duration_ms", "total", "want")
+# #4658 S1: the closing save keeps the verdict word and its source, as closed words and hex only, never a test name. verdict_test.py holds VERDICT_WORDS equal to verdict.WORDS.
+VERDICT_WORDS = ("pass", "new failures", "not measured")
+_VERDICT_HEX = {"baseline": re.compile(r"[0-9a-f]{64}", re.ASCII), "commit": re.compile(r"[0-9a-f]{40}", re.ASCII)}
 ENDS += ("aborted",)   # #3376: a canary box torn down at the first defect of another box (its own line, clear of the stream ends of #3379)
 
 
@@ -93,13 +97,21 @@ def _end_ok(e):
     return _end_bad(e) is None
 
 
+def _verdict_ok(v):
+    if not isinstance(v, dict) or set(v) != {"word", "mode"} | set(_VERDICT_HEX) or v["word"] not in VERDICT_WORDS or v["mode"] not in K.MODES:
+        return False
+    return all(isinstance(v[k], str) and rx.fullmatch(v[k]) is not None for k, rx in _VERDICT_HEX.items())
+
+
 def validate(cs, run_id=None):
-    if not isinstance(cs, dict) or set(cs) != {"v", "run_id", "counter", "hold", "date", "log", "boxes"} or cs["v"] != 1:
+    if not isinstance(cs, dict) or set(cs) - {"verdict"} != {"v", "run_id", "counter", "hold", "date", "log", "boxes"} or cs["v"] != 1:   # "verdict" is written by the closing pass; an open round holds it too when the record write after it failed, so read it only with a closed record
         raise Refused("CSTATE_KEYS", "the collect state has a missing or an unknown key")
     if not isinstance(cs["run_id"], str) or REC.RUN_ID_RE.fullmatch(cs["run_id"]) is None or (run_id is not None and cs["run_id"] != run_id):
         raise Refused("CSTATE_RUN", "the collect state is for another run")
     if not _int(cs["counter"], 999999) or cs["counter"] < 1 or not isinstance(cs["hold"], bool) or not isinstance(cs["date"], str) or not re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2})?", cs["date"]):
         raise Refused("CSTATE_FIELD", "a collect state field has the wrong type")
+    if "verdict" in cs and not _verdict_ok(cs["verdict"]):
+        raise Refused("CSTATE_VERDICT", "the saved verdict is not closed words and hex")
     if not isinstance(cs["log"], list) or len(cs["log"]) > 40 or any(not isinstance(x, str) or x != C.safe_line(x, 160) for x in cs["log"]):
         raise Refused("CSTATE_LOG", "the collect log is not a short list of clean lines")
     if not isinstance(cs["boxes"], dict) or len(cs["boxes"]) > 16:

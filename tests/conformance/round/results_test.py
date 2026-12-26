@@ -13,6 +13,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import results as R  # noqa: E402
+import rfakes as F  # noqa: E402
 
 END_DONE = {"end": "done", "code": "DONE", "line": "", "rc": 0, "arms": {a: {"expected": e, "unexpected": u, "skipped": 0, "flaky": 0, "total": e + u, "want": e + u, "match": True}
                                                                             for a, (e, u) in {"wp": (19, 3), "wc": (193, 36), "wc-api": (214, 0)}.items()}}
@@ -21,7 +22,10 @@ INFO = {"tag": "cq7k2m", "sha": "a" * 40, "mode": "round", "date": "2026-12-17",
 
 
 def out_of(rows, issues=(), closed=True):
-    return {"status": "closed", "tag": "cq7k2m", "codes": [], "rows": list(rows), "issues": list(issues), "closed": closed}
+    out = {"status": "closed", "tag": "cq7k2m", "codes": [], "rows": list(rows), "issues": list(issues), "closed": closed}
+    if closed:
+        out["verdict"] = F.PASS_VERDICT
+    return out
 
 
 class Rows(unittest.TestCase):
@@ -363,17 +367,10 @@ class ReadmeMarker(unittest.TestCase):   # the REAL generator, the real README a
         self.assertEqual(self.generate(out, results), out)   # regenerating what COLLECT wrote gives the same bytes
         self.assertEqual(R.apply_readme(out, results), out)
 
-    def test_suite_canary_regenerates_only_the_canary_block(self):
+    def test_a_suite_canary_leaves_the_readme_byte_equal(self):   # #4731: one conformance table; a canary or nightly round does not touch the README
         rows, _ = R.build_rows(dict(INFO, mode="canary"))
-        latest = rows[0].replace("2026-12-17", "2099-01-01")
-        results = R.apply_rows(self.results, [latest])
-        out = R.apply_readme(self.readme, results, failures_tag=INFO["tag"])
-        self.assertIn("<!-- canary:begin latest -->", out)
-        self.assertIn("[Run ca1216-cq7k2m]", out)
-        self.assertIn("19 of 22 | not measured | not measured |", out)
-        self.assertIn("docs/results/failures/%s.md" % INFO["tag"], out)
-        self.assertEqual(out.split("<!-- canary:end -->")[1], self.readme.split("<!-- canary:end -->")[1])
-        self.assertEqual(R.apply_readme(out, results, failures_tag=INFO["tag"]), out)
+        results = R.apply_rows(self.results, [rows[0].replace("2026-12-17", "2099-01-01")])
+        self.assertEqual(R.apply_readme(self.readme, results, failures_tag=INFO["tag"]), self.readme)
 
     def test_a_canary_that_measured_nothing_leaves_the_readme_unchanged(self):   # #4079
         i = copy.deepcopy(dict(INFO, mode="canary", date="2099-01-01"))

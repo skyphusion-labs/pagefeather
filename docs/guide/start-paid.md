@@ -23,7 +23,7 @@ On Workers Free, use [Start here (Workers Free)](start-here.md) instead. For eve
   - One MySQL query may take at most 30 s ([limits: #1359](limits.md#a-database-query-is-cut-off-after-30-s-on-the-mysql-option-1359)).
   - The first request after a quiet spell can take 3 to 9 seconds more ([#1169](https://github.com/skyphusion-labs/pagefeather/issues/1169)). This command uploads the site with its `/_pf/` remote packs ([limits](limits.md#the-npm-package-npx-pagefeather)).
   - `site add` takes at least 2 minutes. It reads "no Worker with this name" twice, 120 s apart, because the account answers inconsistently for about 2 minutes after a write ([limits](limits.md#the-npm-package-npx-pagefeather)).
-  - Conformance of the published 0.7.2 release, from other install paths (run #2548, 2026-12-23, one run each): approach A passed WordPress 103 of 118, WooCommerce 211 of 229 and the REST API 214 of 214; WfP kind a passed 103 of 118, 215 of 229 and 214 of 214 ([results](../results.md), the `#2548` rows with `Release v0.7.2`). 0.8.0 as a published release is not measured (2026-12-25).
+  - Conformance for 0.8.0, from a checkout and not from this command (round cqjdbq, 2026-12-25, main `c7ee6ba5`, one run each): approach A passed WordPress 103 of 118, WooCommerce 217 of 229 and the REST API 214 of 214; WfP kind a passed 103 of 118, 216 of 229 and 214 of 214 ([results](../results.md), the `#2548` rows with boxes `cqjdbqp-b01` and `cqjdbqw-b01`). The published 0.8.0 package is not measured (2026-12-25).
   - This one-Worker command last ran live on the published 0.7.1 (run ls1220, #3469, 2026-12-20, [rows](../results/runs/3469-ls1220-cli-matrix.md)): `--create planetscale` passed once on a Paid account, and the `--attach` attempts to a PlanetScale database failed ([#3539](https://github.com/skyphusion-labs/pagefeather/issues/3539)). It is not measured on a later release (2026-12-25).
   - A failed checkout can lead to a second order and a second payment on the retry. We measured this on the built-in database with an injected failure. It is not tested on MySQL ([#4542](https://github.com/skyphusion-labs/pagefeather/issues/4542)).
   - You cannot add plugins from wp-admin. `site add` takes no plugin or theme input; other install paths add them at deploy time ([plugins and themes](plugins-and-themes.md)).
@@ -61,12 +61,12 @@ Latency is being worked on, and it is one reason Pagefeather is pre-alpha.
 
 - A Cloudflare account on **Workers Paid**, with a **workers.dev** name chosen (Cloudflare asks the first time you open **Workers & Pages**). Check the plan first: see [Check the plan](#check-the-plan).
 - Node.js 22 or later. The command stops at once on an older Node and runs nothing.
-- A MySQL database you can reach, and its Hyperdrive config id. If you do not have one, `npx pagefeather@0.7.2 db attach external --name <config-name>` makes the config for a MySQL you already run ([onboarding](onboarding.md)).
+- A MySQL database you can reach, and its Hyperdrive config id. If you do not have one, `npx pagefeather@0.8.0 db attach external --name <config-name>` makes the config for a MySQL you already run ([onboarding](onboarding.md)).
 - Only if you choose `--create planetscale`: `pscale`, the PlanetScale command line, and a PlanetScale account. The steps to get both are in [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare).
 - A Cloudflare API token and, for `--create planetscale`, a service token. This is what each step needs. The lists are named from the code (`deploy/provision/standalone.mjs`), not measured with a token that has only these groups:
   - **Make the Hyperdrive config** (`onboard`): Hyperdrive Edit. With `--create planetscale` also Hyperdrive PlanetScale Setup Edit. For PlanetScale or Azure also SSL and Certificates Write (account scope).
   - **Make the site** (`site add --db mysql`): Workers Scripts Edit, Workers KV Storage Edit and Workers R2 Storage Edit. With `--attach <id>` also Hyperdrive (the command reads the config you give it; Edit includes read). With `--create planetscale` also Hyperdrive Edit, Hyperdrive PlanetScale Setup Edit and SSL and Certificates Write (account scope).
-  - **Remove the site** (`site remove`): the same three, and Cloudflare Pages Read. The command reads your Workers and your Pages projects to prove that nothing else uses the cache namespace. Without Pages Read, 0.7.2 deletes the Worker, keeps the namespace and exits 3 ("another script could not be read"). A release after 0.7.2 with the fix for #4602 instead exits 2 and deletes nothing: give the permission and run it again.
+  - **Remove the site** (`site remove`): the same three, and Cloudflare Pages Read. The command reads your Workers and your Pages projects to prove that nothing else uses the cache namespace. Without Pages Read, 0.7.2 deletes the Worker, keeps the namespace and exits 3 ("another script could not be read"). 0.8.0 and later instead exit 2 and delete nothing: give the permission and run it again.
   - **Delete the bucket and the Hyperdrive config by hand** (step 3 of [Remove the site](#remove-the-site)): Workers R2 Storage Edit and Hyperdrive Edit.
 
   The full permission list for the clone path is in [Start here: MySQL, step 1](start-here-mysql.md#step-1-set-up-cloudflare-in-your-browser). Set an end date on the token and delete it when you are done. Cloudflare has no narrower scope than the account, so use a separate test account if the account holds other work.
@@ -106,19 +106,19 @@ fi
 ```sh
 export CLOUDFLARE_ACCOUNT_ID=...
 # Your own MySQL, through a Hyperdrive config you have:
-npx pagefeather@0.7.2 site add my-site --db mysql --attach <config-id> --placement <aws|gcp|azure>:<region> --token-file ./my-site.token
+npx pagefeather@0.8.0 site add my-site --db mysql --attach <config-id> --placement <aws|gcp|azure>:<region> --token-file ./my-site.token
 ```
 
 To make a PlanetScale database instead (a supported option: one Cloudflare bill, but slower), give `--create planetscale` and the PlanetScale values in place of `--attach` and `--placement`:
 
 ```sh
 export PSCALE_ORG=... PLANETSCALE_SERVICE_TOKEN_ID=... PLANETSCALE_SERVICE_TOKEN=...
-npx pagefeather@0.7.2 site add my-site --db mysql --create planetscale --token-file ./my-site.token
+npx pagefeather@0.8.0 site add my-site --db mysql --create planetscale --token-file ./my-site.token
 ```
 
-In 0.7.2 `worker` is the old spelling of `site`: `worker add --kind a ... --hyperdrive <id>` is `site add ... --db mysql --attach <id>`, and `--planetscale` is `--create planetscale`. The old spelling works with a note and is removed in 0.8.0. Do not run `site` on 0.6.0.
+In 0.8.0 `worker` is the old spelling of `site`: `worker add --kind a ... --hyperdrive <id>` is `site add ... --db mysql --attach <id>`, and `--planetscale` is `--create planetscale`. The old spelling works with a note and is removed in 0.9.0. Do not run `site` on 0.6.0.
 
-- **The version.** Put a pinned `pagefeather@<version>` on every command, never a bare `npx pagefeather` ([why](onboarding.md#the-npm-package-no-clone)). These examples target `pagefeather@0.7.2`. The one-Worker `site add --db mysql` command last ran live on the published 0.7.1 ([#3469](https://github.com/skyphusion-labs/pagefeather/issues/3469), 2026-12-20). It is not measured on 0.7.2 or later (2026-12-25). The `worker` command first shipped in 0.5.0 ([#2230](https://github.com/skyphusion-labs/pagefeather/issues/2230); `npx -y pagefeather@0.5.0 worker --help` exits 0, run 2026-12-14). A release before 0.5.0 does not have it. Only for such a version, run it from a clone as `node bin/pagefeather.mjs worker add ...`. A clone has no pinned bundle, so first build one: `BUNDLE_ENGINE=a deploy/release/build-bundle.sh <folder>` (2 min 48 s on the laptop, measured 2026-12-11). Then set `A_BUNDLE_DIR=<folder>/modules` on the `worker add` line. Without it, the command refuses and makes nothing ([A_BUNDLE_DIR](onboarding.md#step-3-add-a-type-a-site)).
+- **The version.** Put a pinned `pagefeather@<version>` on every command, never a bare `npx pagefeather` ([why](onboarding.md#the-npm-package-no-clone)). These examples target `pagefeather@0.8.0`. The one-Worker `site add --db mysql` command last ran live on the published 0.7.1 ([#3469](https://github.com/skyphusion-labs/pagefeather/issues/3469), 2026-12-20). It is not measured on 0.7.2 or later (2026-12-25). The `worker` command first shipped in 0.5.0 ([#2230](https://github.com/skyphusion-labs/pagefeather/issues/2230); `npx -y pagefeather@0.5.0 worker --help` exits 0, run 2026-12-14). A release before 0.5.0 does not have it. Only for such a version, run it from a clone as `node bin/pagefeather.mjs worker add ...`. A clone has no pinned bundle, so first build one: `BUNDLE_ENGINE=a deploy/release/build-bundle.sh <folder>` (2 min 48 s on the laptop, measured 2026-12-11). Then set `A_BUNDLE_DIR=<folder>/modules` on the `worker add` line. Without it, the command refuses and makes nothing ([A_BUNDLE_DIR](onboarding.md#step-3-add-a-type-a-site)).
 - The command checks the plan and fetches the bundle. With `--create planetscale` it creates the database and Hyperdrive config. It then creates the Worker, installs WordPress and checks the site. The text summary shows the site address and check result. Save the `database.name` value if you created a database. To get JSON instead, include `--json` when you run the command.
 - With `--attach <id>`, no database is made and the placement is required.
 - **It never prints the admin password.** It writes `my-site.admin.json` (mode 600) with the user and the password. Log in, change the password, then delete that file.
@@ -137,7 +137,7 @@ In 0.7.2 `worker` is the old spelling of `site`: `worker add --kind a ... --hype
 1. Delete the Worker:
 
    ```sh
-   npx pagefeather@0.7.2 site remove my-site --keep-data
+   npx pagefeather@0.8.0 site remove my-site --keep-data
    ```
 
    It acts only on a Worker that carries the `pagefeather-standalone` mark. It deletes the Worker and its cache namespace. It never deletes the database, the Hyperdrive config or the media bucket, and it says so. `--delete-data` is refused for this kind. If you run it within 2 minutes of `worker add`, it may refuse because of the account's read lag. Wait 3 minutes and run it again.

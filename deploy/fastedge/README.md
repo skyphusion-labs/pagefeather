@@ -34,7 +34,7 @@ hash and keep the run's `owner.json` private. The app requires the run's
 probe key through the `X-Pagefeather-Probe` header.
 
 ```bash
-npx pagefeather@0.7.2 fastedge add "$run" --source "$checkout" --kind sqlite \
+npx pagefeather@0.8.0 fastedge add "$run" --source "$checkout" --kind sqlite \
   --artifact "$component" --build "$build" --wordpress "$staged_site/wordpress" \
   --bridge-config "$bridge_config" --gcore-token-file "$gcore_token"
 ```
@@ -54,11 +54,11 @@ Use a different build ID for each update. Keep the private run
 directory for checks, rollout, rollback, and removal.
 
 ```bash
-npx pagefeather@0.7.2 fastedge check "$run" --source "$checkout" --gcore-token-file "$gcore_token"
-npx pagefeather@0.7.2 fastedge update "$run" --source "$checkout" --gcore-token-file "$gcore_token" \
+npx pagefeather@0.8.0 fastedge check "$run" --source "$checkout" --gcore-token-file "$gcore_token"
+npx pagefeather@0.8.0 fastedge update "$run" --source "$checkout" --gcore-token-file "$gcore_token" \
   --artifact "$next_component" --build "$next_build"
-npx pagefeather@0.7.2 fastedge rollback "$run" --source "$checkout" --gcore-token-file "$gcore_token"
-npx pagefeather@0.7.2 fastedge remove "$run" --source "$checkout" --gcore-token-file "$gcore_token"
+npx pagefeather@0.8.0 fastedge rollback "$run" --source "$checkout" --gcore-token-file "$gcore_token"
+npx pagefeather@0.8.0 fastedge remove "$run" --source "$checkout" --gcore-token-file "$gcore_token"
 ```
 
 Remove deletes the app, its verified binary, and the CLI-created

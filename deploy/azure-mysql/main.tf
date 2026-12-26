@@ -10,10 +10,13 @@ locals {
     for c in flatten(data.cloudflare_ip_ranges.this[*].ipv4_cidrs) :
     "cf-${replace(replace(c, ".", "_"), "/", "-")}" => { start = cidrhost(c, 0), end = cidrhost(c, -1) }
   }
-  cf_direct_rules = {
+  # One rule for each direct range, as before #4717. join.tf makes the joined set.
+  direct_single_rules = {
     for c in var.cloudflare_direct_ipv4_cidrs :
     "cf-direct-${replace(replace(c, ".", "_"), "/", "-")}" => { start = cidrhost(c, 0), end = cidrhost(c, -1) }
   }
+  # try(): the null case is refused by the variable, and local values are still evaluated then.
+  cf_direct_rules = try(var.firewall_direct_join ? local.direct_joined_rules : local.direct_single_rules, {})
   bunny_rules = {
     for ip in var.bunny_ipv4_addresses :
     "bunny-${replace(ip, ".", "_")}" => { start = ip, end = ip }
@@ -101,6 +104,17 @@ resource "azurerm_mysql_flexible_server" "this" {
       error_message = "The firewall plan must include at least one IPv4 rule. Supply an allowlist."
     }
 
+    # local.cf_direct_rules is in a try(): no error there may leave a direct server without its rules.
+    precondition {
+      condition     = !var.firewall_cloudflare_direct || length(local.cf_direct_rules) > 0
+      error_message = "Direct MySQL is on and there is no direct rule. This is a fault in main.tf or join.tf."
+    }
+
+    precondition {
+      condition     = !coalesce(var.firewall_direct_join, false) || !var.firewall_cloudflare_direct || local.direct_join_exact
+      error_message = "The joined direct rules do not hold the same number of addresses as the range list. This is a fault in join.tf."
+    }
+
     precondition {
       condition     = !var.firewall_open_all || length(var.additional_firewall_ipv4) == 0
       error_message = "Use additional_firewall_ipv4 with the allowlist, without firewall_open_all."
@@ -130,11 +144,23 @@ resource "azurerm_mysql_flexible_server_firewall_rule" "this" {
   end_ip_address      = each.value.end
 
   lifecycle {
+    # #4717: add the new rule before the old one goes. Without this an apply removes first, and addresses that stay
+    # allowed are refused until their new rule exists. It needs terraform_data.firewall_order below.
+    create_before_destroy = true
+
     precondition {
       condition     = length(local.firewall_rules) <= var.firewall_rule_limit
       error_message = "${length(local.firewall_rules)} firewall rules is above firewall_rule_limit (Azure allows 500 per server)."
     }
   }
+}
+
+# #4717: the order gate. A rule whose NAME leaves the list is not a replacement, so create_before_destroy alone does not
+# order its removal. Something must depend on the rules: Terraform then removes an old rule only after this resource is
+# new again, which is after every new rule exists. It works from the second apply that holds it (README.md).
+resource "terraform_data" "firewall_order" {
+  triggers_replace = sha256(join(",", sort(keys(local.firewall_rules))))
+  depends_on       = [azurerm_mysql_flexible_server_firewall_rule.this]
 }
 
 # #4317: where the connect records go. Both live and die with the server's resource group.

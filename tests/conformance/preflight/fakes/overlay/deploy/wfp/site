@@ -10,7 +10,7 @@ case "${1:-}" in
     echo "create site $2" >> "$PF_PREFLIGHT_ROOT/calls.log"
     : > "$st/$2"; printf '%s' "${MYSQL_DATABASE:-}" > "$st/db-$2"; echo "build id fake"; post_check "$2"; exit 0 ;;
   update) [ -n "${2:-}" ] && [ -e "$st/$2" ] || { echo "no site ${2:-} (run site add first)" >&2; exit 2; }
-    echo "update site $2" >> "$PF_PREFLIGHT_ROOT/calls.log"; echo "site $2: updated"; echo "build id fake"; post_check "$2"; exit 0 ;;
+    echo "update site $2 ENGINE_UPGRADE=${ENGINE_UPGRADE:-unset}" >> "$PF_PREFLIGHT_ROOT/calls.log"; echo "site $2: updated"; echo "build id fake"; post_check "$2"; exit 0 ;;
   import) [ -n "${2:-}" ] || exit 2; [ -e "$st/$2" ] || exit 2; echo "import into site $2" >> "$PF_PREFLIGHT_ROOT/calls.log"
     if [ -n "${DRY_RUN:-}" ]; then echo "NOT IN THE BUILD (preflight fake of the first dry run)"; exit 1; fi
     [ -s "${DUMP:-}" ] && [ -s "${CONTENT:-}" ] || { echo "site import: no DUMP or CONTENT file"; exit 2; }; echo "site import $2: done"; exit 0 ;;

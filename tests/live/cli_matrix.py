@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tests/live/cli_matrix.py (#3459): a re-runnable driver for the published pagefeather CLI.
 
-  run    --cases FILE --out NEWFILE.jsonl --vantage LABEL [--only ID,...] [--version 0.7.2] [--npx-cmd CMD] [--record FILE]
+  run    --cases FILE --out NEWFILE.jsonl --vantage LABEL [--only ID,...] [--version 0.8.0] [--npx-cmd CMD] [--record FILE]
   render --in A.jsonl [B.jsonl ...] --out FILE.md
   scan   --in FILE_OR_DIR... --needles-from ENVFILE...
 
@@ -56,10 +56,10 @@ import urllib.request
 # Frozen account hashes (sha256 of the lowercase 32-hex Cloudflare account id). The labels are for messages only.
 # The tables below are the grammar of this one CLI release (#3496). A run with another --version is refused until the
 # tables are read again for that release and this constant changes in the same pull request.
-GRAMMAR_VERSION = "0.7.2"
-# Published 0.7.2 tarball and source revision (#3505). Update with the grammar version.
-PINNED_TARBALL_SHA256 = "5afb3b5528f7e6b61cc464b37e4f671a8f33bfa6e5ac3fbe5c0536415a0615af"
-PINNED_SOURCE_SHA = "0322432935947736fa641fe888d69d9107776026"
+GRAMMAR_VERSION = "0.8.0"
+# Published 0.8.0 tarball and source revision (#4723). Update with the grammar version.
+PINNED_TARBALL_SHA256 = "5d7a09095fea49673a10c4d0ad19d30129c6c28dc9ccd057066638aaa9c5639c"
+PINNED_SOURCE_SHA = "71214cd8cd38ab8c24c8dd063e4f852d181bf49a"
 # Separate opt-in candidate for the 0.7.1 failure replay (#3755). Never label those bytes as published.
 CANDIDATE_VERSION = "0.7.1"
 CANDIDATE_SOURCE = "7b7e4b73da2bf0ee9a62a31fa2ab8117cb85091d"
@@ -101,7 +101,7 @@ ENVELOPE_KEYS = {"schema", "ok", "code", "command", "site", "result", "error"}
 DASHES = ("\u2013", "\u2014")
 ROW_STATUS_WORDS = ("pass", "fail", "not_run", "started")
 
-# ---- the closed grammar of the published CLI (0.7.2; pagefeather deploy/provision/grammar.mjs and bin/shell.mjs) ----
+# ---- the closed grammar of the published CLI (0.8.0; pagefeather deploy/provision/grammar.mjs and bin/shell.mjs) ----
 EDGE_NAMES = ("cloudflare", "cloudflare-wfp", "bunny", "azion", "fastedge", "wasmer")
 RUNDIR_EDGES = ("bunny", "azion", "fastedge", "wasmer")
 CF_EDGES = ("cloudflare", "cloudflare-wfp", "azion")  # an edge that takes a Cloudflare credential
@@ -128,7 +128,7 @@ PATH_FLAGS = ("--state", "--out", "--token-file", "--site-token-out", "--admin-f
               "--azion-token-file", "--wordpress-archive", "--woocommerce-archive", "--snapshot", "--login-file", "--bundle",
               "--archive-dir", "--assets", "--public-assets", "--bunny-key-file", "--terraform-upstash", "--restore-bundle",
               "--alert-url-file", "--quiesce-script", "--qstash-token-file", "--admin-app-password-file", "--uploads-dir", "--uploads-out")
-# Flags that only the bunny edge reads (0.7.2 deploy/bunny/cli.mjs and bunny-jobs.mjs). --snapshot is a path on azion and a
+# Flags that only the bunny edge reads (0.8.0 deploy/bunny/cli.mjs and bunny-jobs.mjs). --snapshot is a path on azion and a
 # switch on bunny; --archive-dir and --backup-max-age-hours are read by both edges.
 BUNNY_FLAGS = ("--assets", "--bunny-key-file", "--terraform-upstash", "--qstash-region", "--public-assets", "--hostname",
                "--restore-bundle", "--smtp-plugin-relay", "--mail-allowed-to", "--alert-url-file", "--quiesce-script",
@@ -141,7 +141,7 @@ BUNNY_NAME_RE = re.compile(r"pf-edge-[a-f0-9]{16}")
 HOST_RE = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
 RELAY_RE = re.compile(r"[a-z0-9.-]{1,253}:[0-9]{1,5}")
 MAIL_RE = re.compile(r"[A-Za-z0-9._+-]{1,64}@[a-z0-9.-]{1,253}")
-# Wasmer verbs (0.7.2 deploy/wasmer/cli.mjs): the flags each verb takes among the ones the driver scopes (#3606). A scoped flag on
+# Wasmer verbs (0.8.0 deploy/wasmer/cli.mjs): the flags each verb takes among the ones the driver scopes (#3606). A scoped flag on
 # any other Wasmer verb is refused by the CLI ("Unknown option"), and the driver refuses it too. --confirm is a remove flag only.
 WASMER_SCOPED = ("--prepare-only", "--diagnose", "--wasmer-volume", "--stage-only", "--verify-only", "--persistent-uploads", "--uploads-dir",
                  "--uploads-out", "--from-origin", "--confirm", "--out", "--from")
@@ -149,21 +149,21 @@ WASMER_VERB_FLAGS = {"add": ("--persistent-uploads", "--prepare-only"), "resume"
                      "backup": ("--out", "--uploads-dir", "--wasmer-volume"),
                      "restore": ("--from", "--uploads-out", "--from-origin"), "restore-uploads": ("--verify-only",),
                      "remove": ("--confirm",)}
-# Flags that only the wasmer edge reads (0.7.2 deploy/wasmer/cli.mjs); anywhere else the driver refuses them.
+# Flags that only the wasmer edge reads (0.8.0 deploy/wasmer/cli.mjs); anywhere else the driver refuses them.
 WASMER_ONLY_FLAGS = ("--diagnose", "--wasmer-volume", "--stage-only", "--verify-only", "--persistent-uploads", "--uploads-dir",
                      "--uploads-out", "--from-origin")
 # Wasmer verbs that change or read back a deployed app: delete-class, so only an app this run added (N2).
 WASMER_DELETE_VERBS = ("update", "rollback", "backup", "restore", "resume", "restore-uploads", "remove")
-# Words that only a Cloudflare edge has (0.7.2 grammar.mjs): refused on an account-free edge (#3599).
+# Words that only a Cloudflare edge has (0.8.0 grammar.mjs): refused on an account-free edge (#3599).
 CF_ONLY_FLAGS = ("--hyperdrive", "--cust-zone", "--placement", "--dcv-delegation", "--domain", "--mode", "--zone-name")
 CF_NAME_RE = re.compile(r"(?i)(cloudflare|cf_)")
 # An edge that takes no Cloudflare credential, and the commands that reach it.
 NOCF_EDGES = ("bunny", "wasmer", "fastedge")
 NOCF_CMDS = ("site", "bunny", "bunny-jobs", "wasmer", "fastedge", "edge")
-# Flags that only the azion edge reads (0.7.2 deploy/azion/cli.mjs). Anywhere else the driver refuses them.
+# Flags that only the azion edge reads (0.8.0 deploy/azion/cli.mjs). Anywhere else the driver refuses them.
 AZION_FLAGS = ("--azion-token-file", "--wordpress-archive", "--woocommerce-archive", "--woocommerce-url", "--site-url",
                "--snapshot", "--login-file", "--bundle", "--archive-dir", "--backup-max-age-hours")
-# The verbs of `pagefeather azion` as 0.7.2 lists them, with the class of each. update, rollback, backup and remove are
+# The verbs of `pagefeather azion` as 0.8.0 lists them, with the class of each. update, rollback, backup and remove are
 # delete-class (they change, restore or read back a deployed site); status and check are reads.
 AZION_VERBS = {"setup": "add", "restore": "add", "build": "add", "add": "add", "update": "delete", "rollback": "delete",
                "backup": "delete", "remove": "delete", "status": "read", "check": "read"}
@@ -176,7 +176,7 @@ LABEL_PS = "planetscale-test"
 LABEL_UPSTASH = "upstash-management"
 REPO_RE = re.compile(r"skyphusion-labs/[A-Za-z0-9_.-]{1,100}")
 CR_REPO_DEFAULT = "skyphusion-labs/pagefeather"
-# The QStash schedule ids that `bunny-jobs` makes in 0.7.2 are <ledger name>-wp-cron and <ledger name>-snapshot, and a
+# The QStash schedule ids that `bunny-jobs` makes in 0.8.0 are <ledger name>-wp-cron and <ledger name>-snapshot, and a
 # ledger name is pf-edge- and 16 hex characters (the CLI refuses any other ledger).
 SCHED_RE = re.compile(r"(pf-edge-[a-f0-9]{16})-(wp-cron|snapshot)")
 UPSTASH_MEMBER_OK = ("UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN")
@@ -431,7 +431,7 @@ def classify(words):
 
 
 def _scope_check(p):
-    """#3496: --preflight, --dry-run and --check make a command a read only where 0.7.2 has that path. Elsewhere the
+    """#3496: --preflight, --dry-run and --check make a command a read only where 0.8.0 has that path. Elsewhere the
     CLI refuses the flag; the driver must not depend on that, so it refuses too."""
     fl, pos, cmd = p.flags, p.pos, p.cmd
     if "--preflight" in fl:
@@ -446,7 +446,7 @@ def _scope_check(p):
         else:
             ok_ = cmd == "preflight"
         if not ok_:
-            raise ParseError("--preflight is a read only where 0.7.2 has a preflight path")
+            raise ParseError("--preflight is a read only where 0.8.0 has a preflight path")
     for f in AZION_FLAGS:
         if f in fl:
             both = f in ("--snapshot", "--archive-dir", "--backup-max-age-hours")
@@ -502,6 +502,8 @@ def _classify(words):
                 raise ParseError("site needs a verb")
             verb, a = rest[0], rest[1:]
             if verb == "list":
+                # 0.8.0 `site list` also writes a missing local site record. It writes nothing to the account, so it stays a read;
+                # the driver takes delete authority only from its own rows.
                 if a:
                     raise ParseError("site list takes no site")
                 kind = READ
@@ -758,7 +760,7 @@ def is_cf_name(k):
 
 
 def zone_name_cmd(p):
-    """#3587: the commands whose 0.7.2 grammar takes --zone-name: preflight wfp setup|teardown and edge (or wfp) setup|teardown
+    """#3587: the commands whose 0.8.0 grammar takes --zone-name: preflight wfp setup|teardown and edge (or wfp) setup|teardown
     on cloudflare-wfp. A site verb takes its zone from WFP_SAAS_ZONE_ID."""
     if p.cmd == "preflight":
         return len(p.pos) == 3 and p.pos[1] == "wfp" and p.pos[2] in ("setup", "teardown")
@@ -822,7 +824,7 @@ def wasmer_rundir(p):
 
 def probe_ok(case):
     """#3606: a refusal probe is a case that says so and expects exit 2. Only a probe may send a Wasmer remove with no or a wrong
-    --confirm, or an add with --db sqlite. 0.7.2 refuses a bare remove, a remove with no --confirm and --db sqlite at parse, and a
+    --confirm, or an add with --db sqlite. 0.8.0 refuses a bare remove, a remove with no --confirm and --db sqlite at parse, and a
     wrong --confirm in the installer (which compares it with the app of the run directory)."""
     e = case.get("expect_exit")
     return case.get("refusal_probe") is True and type(e) is int and e == 2
@@ -845,7 +847,7 @@ def wasmer_problem(case, p, header):
         if f == "--from" and p.cmd != "site":
             allowed = ()
         if f not in allowed:
-            return "%s is not a flag of wasmer %s in 0.7.2 (the CLI refuses it); the driver refuses it too (#3606)" % (f, verb)
+            return "%s is not a flag of wasmer %s in 0.8.0 (the CLI refuses it); the driver refuses it too (#3606)" % (f, verb)
     if verb == "remove" and case.get("refusal_probe") is True:
         for f in PROBE_REMOVE_REFUSED:
             if f in p.flags:
@@ -1121,7 +1123,7 @@ def is_hostname_write(p):
 
 
 def edge_problem(p, prod):
-    """N4 (ernst M2): the 0.7.2 CLI reads the edge of a site from its record, so a prod site write with no --edge may be WfP."""
+    """N4 (ernst M2): the 0.8.0 CLI reads the edge of a site from its record, so a prod site write with no --edge may be WfP."""
     if prod and p.kind != READ and p.cmd == "site" and p.edge_flag is None:
         return "a site write on prod needs an explicit --edge: the CLI reads the edge from the site record, so none may be WfP (N4)"
     return None
@@ -1182,7 +1184,7 @@ def wasmer_prepare(p):
 
 def created_database(p):
     """The database a PlanetScale create or add of this run makes: --name of `db create planetscale` and `onboard
-    planetscale`, and the site of `site add --create planetscale` (the 0.7.2 teardown wants a database named like the site)."""
+    planetscale`, and the site of `site add --create planetscale` (the 0.8.0 teardown wants a database named like the site)."""
     if p.kind != ADD or wasmer_prepare(p):
         return None
     if p.cmd == "db" and len(p.pos) > 2 and p.pos[1] == "create" and p.pos[2] == "planetscale":
@@ -1213,7 +1215,7 @@ def ps_problem(p, env, header, databases, site):
     if want is None or "PSCALE_ORG" not in env or sha(env["PSCALE_ORG"]) != want:
         return "PSCALE_ORG must be set and hash to planetscale_org_sha256 in the cases header (N10)"
     if "DELETE_DATABASE" in env:
-        # 0.7.2 ties the Hyperdrive and PlanetScale database name to the site.
+        # 0.8.0 ties the Hyperdrive and PlanetScale database name to the site.
         # A database recorded for a different site cannot confirm this removal.
         if not isinstance(site, str) or not SITE_RE.fullmatch(site) or p.cmd != "site" or len(p.pos) < 2 \
                 or p.pos[1] != "remove" or p.target != site or env["DELETE_DATABASE"] != site \
@@ -1832,8 +1834,8 @@ class Run:
             return run_child(self.command(args + (["--json"] if json_flag else [])), self.child_view(p, env), cwd, timeout)
 
 
-def check_envelope(stdout, exit_code):
-    """Return (envelope_ok, reason, parsed_or_None)."""
+def check_envelope(stdout, exit_code, made_allowed=False):
+    """Return (envelope_ok, reason, parsed_or_None). made_allowed: the case is a real add that may also answer `made`."""
     try:
         o = json.loads(stdout)
     except ValueError:
@@ -1841,6 +1843,10 @@ def check_envelope(stdout, exit_code):
     if not isinstance(o, dict):
         return False, "stdout is not one JSON object", None
     keys = set(o)
+    if made_allowed and "made" in keys:
+        if not isinstance(o["made"], list) or not all(isinstance(w, str) for w in o["made"]):
+            return False, "made is not a list of strings", o
+        keys.discard("made")
     if keys != ENVELOPE_KEYS:
         miss = sorted(ENVELOPE_KEYS - keys)
         extra = sorted(keys - ENVELOPE_KEYS)
@@ -2141,7 +2147,10 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
         if err == "timeout":
             row["timeout_tree_stopped"] = True
     elif jflag:
-        okv, reason, obj = check_envelope(so, rc)
+        # 0.8.0 adds the `made` list to a real `site add` (and `worker add`) on cloudflare. No other command has it.
+        made_allowed = (run.version == GRAMMAR_VERSION and p.kind == ADD and p.edge == "cloudflare"
+                        and p.cmd in ("site", "worker") and p.pos[1:2] == ["add"])
+        okv, reason, obj = check_envelope(so, rc, made_allowed)
         row["envelope_ok"] = okv
         row["envelope_reason"] = reason
         if obj is not None and isinstance(obj.get("error"), dict):
