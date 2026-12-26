@@ -259,7 +259,8 @@ class Redaction(unittest.TestCase):
             with open(rp, "w", encoding="utf-8") as f:
                 json.dump(report, f, indent=2, ensure_ascii=False)   # the shape of a Playwright report: redact.py reads raw text, line by line
             with open(cp, "wb") as f:
-                f.write(doc([entry(n, 2) for n in raw_names]))
+                # the box writes one entry on each line before redact.py reads the file (repeats.py mask)
+                f.write((json.dumps(json.loads(doc([entry(n, 2) for n in raw_names])), sort_keys=True, indent=1) + "\n").encode("ascii"))
             subprocess.run([sys.executable, "-I", redact, "--enforce", d], check=True, capture_output=True)
             with open(rp, "rb") as f:
                 first = FL.read_report(f.read())
@@ -277,7 +278,7 @@ class Redaction(unittest.TestCase):
         self.assertEqual(rows(v), {n: (5, 2, "ok") for n in first["names"]})
 
     def test_curl_in_one_name_part_and_the_user_flag_in_a_later_one(self):
-        # the box file holds the whole name on one line, so redact masks there; the report has one line for each title. A box can have masks that leave such a report
+        # the box file holds the whole name of an entry on one line, so redact masks there; the report has one line for each title. A box can have masks that leave such a report
         # line as it is, and #3375 masks it too: the rows must join in both cases
         pairs = [("curl basics", "runs -u admin:hunter2x here"), ("with wget", "takes --user admin:hunt@er here"), ("plain", "runs -u admin:hunter2x here")]   # gitleaks:allow (a fake test value)
         suites = [{"title": outer, "file": "s.spec.ts", "specs": [{"title": t, "file": "s.spec.ts", "tests": [{"status": "unexpected"}]}]} for outer, t in pairs]
