@@ -244,10 +244,12 @@ test('cloudflare: a write between copy and bookmark stops the move, and a second
     assert.equal(stop.code, 2, stop.text);
     assert.match(stop.text, /late_write/);
     assert.equal(await at.versionNow(), '3');
+    // The refused bookmark is another state than its copy, so the record does not keep it.
+    assert.equal(at.read().copies[0].bookmark, undefined);
     await nextSecond();
     await upgraded(at);
     const { copies: [one, two] } = at.read();
-    assert.ok(one.path !== two.path && one.bookmark.id !== two.bookmark.id && one.head !== two.head);
+    assert.ok(one.path !== two.path && !one.bookmark && two.bookmark.id && one.head !== two.head);
   }));
 
 test('bunny: a move that the provider lost is seen after the wait, and nothing is deployed', () => fixture('bunny', 3, async at => {

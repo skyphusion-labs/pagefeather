@@ -411,7 +411,8 @@ export async function restoreStore({ record, path, save, options, out, host }) {
       notDone(`The restore did not end. ${STATE[left] ?? 'A new read shows that the store is not closed.'} ${restoreLine(record, path)}${restore.from === 'bookmark'
         ? ' If Cloudflare does not take the bookmark, run the same command with --from file.' : ''}`, error);
     }
-    if (!good) notDone(`The restore was sent, and a new read of the store does not show the copy. ${restoreLine(record, path)}`);
+    if (!good) notDone(`The restore was sent, and a new read of the store does not show the copy. ${restoreLine(record, path)}${restore.from === 'bookmark'
+      ? ' If this comes again, the bookmark is not the state of the copy: run the same command with --from file.' : ''}`);
     // Without this read each item stays. The list is printed before the record says that the restore ended.
     try {
       const opened = await host.live();
@@ -428,6 +429,8 @@ export async function restoreStore({ record, path, save, options, out, host }) {
     }
     delete record.schemaMove;
     delete record.restore;
+    // The store is back, so a local delete that stopped has no part in it.
+    delete record.store.deleting;
     save();
   } finally { copy.close(); }
   return 0;

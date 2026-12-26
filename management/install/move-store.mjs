@@ -8,6 +8,7 @@
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { abandonCopy, activateMove, cancelMove, pauseSource, resumeSource, LOSS_WINDOW } from '../state-move.mjs';
 import { readSnapshot, stageSnapshot, stagedGeneration, validateSnapshot } from '../state-snapshot.mjs';
+import { SCHEMA_VERSION } from '../schema.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
 import { locked, refuse, saveRecord } from './record.mjs';
 
@@ -28,9 +29,9 @@ export function dropSnapshot(recordPath) {
   drop(partPath(recordPath));
   drop(snapshotPath(recordPath));
 }
-export const snapshotLine = recordPath =>
-  `a snapshot file of a store move is left at ${snapshotPath(recordPath)}. It holds the store. ` +
-  'Run "move-store" or "move-store --cancel" to end the move.';
+export const snapshotLine = (recordPath, quiet) =>
+  `a snapshot file of a store move is left at ${snapshotPath(recordPath)}. It holds the store.` +
+  (quiet ? '' : ' Run "move-store" or "move-store --cancel" to end the move.');
 
 // The snapshot holds token digests and passkeys, so its content is never printed. The file is made new
 // with mode 600: a file or a link that is there is not used. It gets its name only when it is whole, so a
@@ -88,14 +89,14 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
       dropSnapshot(recordPath);
       out('removed the snapshot file of a move that ended');
     }
-    const host = new URL(record.origin).hostname;
     const settle = () => new Promise(done => setTimeout(done, lossWindow));
     const opened = [];
     // One of the two stores of the move, as state-move.mjs takes it.
     async function side(which, storeId) {
       const made = await target.side(record, which);
       opened.push(made);
-      return { driver: made.driver, storeId, host, lossWindow };
+      // The host name at the start of the move: the snapshot has it, and Bunny can give the service another one.
+      return { driver: made.driver, storeId, host: record.move.host ?? new URL(record.origin).hostname, lossWindow };
     }
     const writerOf = async ({ driver, storeId }) => managementStore(driver, { storeId, generation: 1 }).writers.get();
     try { return options.cancel ? await cancel() : await forward(); }
@@ -105,13 +106,13 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
       if (!record.move) {
         // Step 0. Nothing is called at a provider before the plan is in the record.
         await target.check(record, options);
-        record.move = { source: { storeId: record.storeId, generation: record.generation },
+        record.move = { schema: SCHEMA_VERSION, host: new URL(record.origin).hostname, source: { storeId: record.storeId, generation: record.generation },
           destination: { storeId: crypto.randomUUID() },
           claims: Object.fromEntries(['pause', 'resume', 'stage', 'retire', 'open', 'abandon', 'reclaim', 'close']
             .map(name => [name, newClaimId()])) };
         save();
       } else {
-        if (record.move.cancelling) refuse('This move is being cancelled. Run "move-store --cancel" again. Nothing was changed.');
+        if (record.move.cancelling) refuse(target.way?.(record) ?? 'This move is being cancelled. Run "move-store --cancel" again. Nothing was changed.');
         await target.again(record, options);
       }
       const move = record.move;
@@ -195,7 +196,7 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
     async function cancel() {
       const move = record.move ?? refuse('There is no move to cancel.');
       if (move.pointed) {
-        refuse('The new store is active, so this move cannot be cancelled. Run "move-store" to finish it. ' +
+        refuse(target.way?.(record) ?? 'The new store is active, so this move cannot be cancelled. Run "move-store" to finish it. ' +
           'Only a new move goes back. Nothing was changed.');
       }
       // The record says "cancelling" only when the cancel can go on: from then "move-store" does not go on.

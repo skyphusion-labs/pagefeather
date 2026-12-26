@@ -2,7 +2,7 @@
 // file with mode 600 in the folder "copies" beside the install record. It holds token digests, passkeys and
 // requests, so nothing of its content is printed. The record holds its path, SHA-256 and audit head.
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { schemaDigest, storeHead, storeObjects, storedVersion } from '../schema.mjs';
@@ -251,16 +251,28 @@ function unlinkIfThere(path) { try { unlinkSync(path); } catch (error) { if (err
 export const copyName = entry => basename(entry.path);
 
 // Delete one copy by the path of the record. It is not opened: a copy that did not end is no store.
-export async function deleteCopy(record, recordPath, entry, out, unlink = unlinkSync) {
-  const { path } = entry, folder = copiesFolder(recordPath);
+// The checks before a delete of a copy. It gives the files that are there. A record can be named through
+// a link to its folder, but the folder "copies" must not be a link.
+export async function checkCopy(recordPath, { path }) {
+  const real = folder => { try { return join(realpathSync(dirname(folder)), basename(folder)); } catch { return folder; } };
+  const folder = real(copiesFolder(recordPath));
   const stop = why => refuse(`The copy ${path} ${why}. It was not deleted. The record is kept.`);
-  if (dirname(path) !== folder) stop(`is not in the folder ${folder}`);
+  if (real(dirname(path)) !== folder) stop(`is not in the folder ${folder}`);
+  const files = [];
   for (const file of [path, path + '.load']) {
     if (gone(file)) continue;
     if (!await privateRoot(folder)) stop('is in a folder that is not a private folder of this user');
     let stat;
     try { stat = lstatSync(file); } catch { stop('was not read'); }
     if (!stat.isFile() || !mine(stat)) stop('is not a regular file of this user');
+    files.push(file);
+  }
+  return files;
+}
+export async function deleteCopy(record, recordPath, entry, out, unlink = unlinkSync) {
+  const { path } = entry;
+  for (const file of await checkCopy(recordPath, entry)) {
+    const stop = why => refuse(`The copy ${path} ${why}. It was not deleted. The record is kept.`);
     try { unlink(file); } catch (error) { stop(`was not deleted (${error.code ?? 'error'})`); }
     if (!gone(file)) stop('is still there');
   }

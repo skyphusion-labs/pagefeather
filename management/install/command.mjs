@@ -23,7 +23,7 @@ export const manageUsage = `usage: pagefeather manage <command> --provider cloud
 The management service. The record file is the only list of what install made. Keep it.
 
 service:
-  install | status | upgrade | remove     (local: no remove)
+  install | status | upgrade | remove
   move-store [--cancel]     move the state into a new store, with the same host name
   copies [--delete NAME]    the private copies that upgrade made of the store, or delete one
   restore --copy NAME --from file|bookmark --confirm-lost-writes COUNT|unknown

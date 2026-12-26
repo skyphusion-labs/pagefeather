@@ -211,6 +211,7 @@ link until you run `install --accept-host-name HOST`. A new host name ends every
 On Bunny the default `b-cdn.net` name belongs to one pull zone. `remove` deletes the zone, also when
 it keeps the store, so the next `install` has another name and the old passkeys do not work there. The
 commands take the old name out of the record and say so. A name that you gave with `--origin` stays.
+`status` does not offer the old name, and `passkey link` is refused until `install` gave a new one.
 
 ## Local target
 
@@ -221,13 +222,17 @@ and it is refused. To move a store to a new schema, stop the service and run
 `upgrade --provider local`. See [the next part](#move-to-a-new-store-version).
 
 `remove --provider local` keeps the store file and the record, and prints the path of the store.
-With `--delete-store` it checks the store file first. It then deletes the store file,
-its `-wal`, `-shm` and `-journal` files, the private copies, and last the record. It deletes only a regular file
+With `--delete-store` it checks the store file first. It then deletes the private copies, the store file,
+its `-wal`, `-shm` and `-journal` files, and last the record. If a copy cannot be deleted, the store stays.
+If a restore was open at a delete that stopped, `install` and `status` name `remove --delete-store` when
+the copy of that restore is gone. It deletes only a regular file
 that the record names and that holds the store id of the record. It deletes nothing for a link, a directory, another store or a missing store. If a delete
 fails, it says which files it deleted and keeps the record. Run it again to finish. A run that
 finishes a delete removes only the side files that were there at the store id check. The record is the
 only list of the files of an earlier store move, and `remove` names them. After the record is deleted,
-nothing names them. A file `STORE.restore` of a restore that a crash stopped is deleted with the store.
+nothing names them. A file `STORE.restore` of a restore that a crash stopped is deleted before the store.
+If the store file is not there at a later run, that run says that it did not delete it. A `restore` that
+ends also ends a delete that stopped.
 
 It refuses while the local service runs. It checks two things: a program that answers on the
 port of the record, and a transaction on the store file. It does not see a service that was
@@ -261,9 +266,11 @@ pull zone, and package 0.8.0 then stops with `provider_refused (HTTP 400)`.
 1. Run `upgrade`. It prints what will change and the grants to check, and it changes nothing.
 2. Run `upgrade --confirm-store-version 4`. The command makes a private copy, compares it with the
    store, and moves the store in one batch. On Cloudflare it also saves a D1 bookmark. If a write
-   came after the copy, the move is refused and nothing is changed. Run it again.
-3. The command reads the store again and then deploys. A hosted service answers 503 until the new
-   code runs. On local, start the service again.
+   came after the copy, the move is refused and the store is not changed. That copy keeps no bookmark. Run it again.
+3. The command reads the store again and then deploys. A hosted service that already runs the
+   older code can go on until the new code is deployed: it still reads and writes the store. A new start
+   of the older code answers 503. If the deploy fails, run `upgrade` again soon. On local, start the
+   service again.
 
 If a reply is lost, run `upgrade` again. The record has a mark of the move. The next run reads the
 store, says if the move was done, and removes the mark. `install` is refused until then.
@@ -461,7 +468,16 @@ Run it again. A late write of an old copy does not change the old store: that st
 that names its earlier writer.
 
 A run that stops can be repeated. It reads what is done from the two stores, and not only from the
-record. While a move is not finished, `install` with writes on and `upgrade` are refused.
+record. While a move is not finished and its service is complete, `install` with writes on and `upgrade` are refused.
+
+**A move with no complete service.** `move-store` starts only with a complete service. If you run `remove`
+while a move is not finished, the service goes, and the record keeps the move and its snapshot file. Then run
+`install`. It makes the service again, says that the move is not finished, and exits with 3. After it, run
+`move-store` or `move-store --cancel`. If only a part of the service is left, run `remove` first. Each
+command and `status` name these steps. This is also the way when the old store is retired already. On Bunny
+the service then has another `b-cdn.net` name, and the old passkeys do not work there. `remove --delete-store`
+drops the move. `remove` of version 0.8.0 also drops it: do not run it during a move, because
+no command opens the paused store again after that.
 
 Step 2 is refused while an operation is running, and the message does not name the site. Wait for
 live work to end, then run `move-store` again. A test change that a stopped service left running

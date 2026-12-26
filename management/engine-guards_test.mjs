@@ -534,7 +534,7 @@ test('bunny: a command with a missing or wrong argument makes no store token', (
     assert.equal(wrong.code, 2, `${verb}: ${wrong.text}`);
   }
   assert.match((await manage(world, 'rotate', '--tenant', 't', '--principal', 'p')).text, /Add --print-secret/);
-  assert.match((await manage(world, 'passkey link', ...PERSON, '--print-secret')).text, /Accept the host name first/);
+  assert.match((await manage(world, 'passkey link', ...PERSON, '--print-secret')).text, /The service has no host name now\. Run "install" first/);
   assert.equal(tokens(world), before);
   assert.ok((await world.read()).store.revoked);
 }));
