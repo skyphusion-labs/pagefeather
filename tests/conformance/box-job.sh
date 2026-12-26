@@ -942,6 +942,12 @@ finalize() {
     env ${pwenv[@]+"${pwenv[@]}"} python3 -I "$S/scan.py" gather --out "$vf" --need CLOUDFLARE_API_TOKEN,BROWSER_RUN_TOKEN${mysql_need:+,$mysql_need} --env CLOUDFLARE_API_TOKEN,BROWSER_RUN_TOKEN,AWS_SECRET_ACCESS_KEY${mysql_need:+,$mysql_need} ${envf[@]+"${envf[@]}"} --lines-file "$ROOT/vals.extra" > "$ROOT/gather.out" 2>&1 \
       || stop="could not gather the secret values: $(tr -d '\n' < "$ROOT/gather.out" | cut -c1-120)"
   fi
+  if [ -z "$stop" ]; then   # #4732: a repeats file holds ESCAPED names, so its raw titles are masked before redact.py (it reads the first report while that is still raw)
+    for f in "$O"/repeats-*.json; do
+      [ -f "$f" ] || continue
+      python3 -I "$S/repeats.py" mask --values-file "$vf" --counts "$f" --report "$O/report-${f##*/repeats-}" > "$ROOT/mask.out" 2>&1 || stop="the mask of the repeats files failed"
+    done
+  fi
   if [ -z "$stop" ]; then
     msg=$(python3 -I "$S/redact.py" --values-file "$vf" --enforce "$O" 2>&1) || stop="redact failed"
     echo "$msg" > "$O/finalize.log"

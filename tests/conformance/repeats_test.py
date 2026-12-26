@@ -251,6 +251,81 @@ for arm, entries in sorted(TREE.items()):
         check("tree baseline, %s on %s: the known and by-design names of the kind are not run, and every other name is kept, an unstable one too" % (arm, tier),
               sorted(e["name"] for e in plan["names"]) == sorted(e["name"] for e in entries) and left_out == want)
 
+# The value mask of the count file (#4732). The count file holds ESCAPED names, so a mask over its text does not find a value with a character that the encoder
+# escapes. `mask` works on the raw title of the first report, with the values and patterns of redact.py, so a name also joins the name of the redacted report.
+# Every value here is made up.
+def masked(titles, values, keep_report=True, describe="D"):
+    """(rc, names of the report after redact.py, the count file after `mask` and redact.py) for one box with these failed titles."""
+    d = tempfile.mkdtemp(dir=T)
+    out = os.path.join(d, "out")
+    os.mkdir(out)
+    rep = report([spec(t, line=3 + i) for i, t in enumerate(titles)])
+    rep["suites"][0]["suites"][0]["title"] = describe
+    first = os.path.join(out, "report-wp.json")
+    with open(first, "w", encoding="utf-8") as f:
+        json.dump(rep, f, indent=2, ensure_ascii=False)   # the form of a Playwright report: one title on each line
+    plan, _, _ = R.select(first, "wp", "none", None)
+    counts = os.path.join(out, "repeats-wp.json")
+    R._write(counts, json.dumps(R.count(plan, os.path.join(d, "none"), "wp", "not-run")) + "\n")
+    vals = os.path.join(d, "vals")
+    with open(vals, "w", encoding="utf-8") as f:
+        f.write("".join(v + "\n" for v in values))
+    other = os.path.join(d, "kept.json")
+    if not keep_report:
+        os.rename(first, other)
+    rc = R.main(["mask", "--values-file", vals, "--counts", counts, "--report", first])
+    if not keep_report:
+        os.rename(other, first)
+    subprocess.run([sys.executable, "-I", os.path.join(HERE, "redact.py"), "--values-file", vals, "--enforce", out], check=True, capture_output=True)
+    with open(first, "rb") as f, open(counts) as g:
+        return rc, F.read_report(f.read()), json.load(g)
+
+
+def leaks(doc, values):
+    return [v for e in doc["names"] for v in values if v in F.FR.decode_name(e["name"])]
+
+
+VALUES = {
+    "a value with escaped characters": "Dummy!Value@2026",
+    "a value with a quote and a backslash": 'Du"mmy\\Value99',
+    "a value that is not ASCII": "Dummy\u00e9\u00fc\u4e2dValue",
+    "a value with the name separator": "Dummy > Value!",
+    "a value with two colons": "Dummy::Value!",
+}
+for what, v in VALUES.items():
+    rc, seen, doc = masked(["logs in with %s now" % v, "a plain one"], [v])
+    check("mask, %s: the count file does not hold it" % what, rc == 0 and len(doc["names"]) == 2 and not leaks(doc, [v]))
+    check("mask, %s: each name is the name of the redacted report" % what, sorted(e["name"] for e in doc["names"]) == seen["names"])
+
+v = VALUES["a value with escaped characters"]
+rc, seen, doc = masked(["one"], [v], describe="Account " + v)
+check("mask: a value in a suite title is masked and the name joins", rc == 0 and not leaks(doc, [v]) and [e["name"] for e in doc["names"]] == seen["names"])
+rc, seen, doc = masked(["logs in with " + v], [v], keep_report=False)
+check("mask: with no first report the value is still masked", rc == 0 and len(doc["names"]) == 1 and not leaks(doc, [v]))
+
+# the shapes of redact.py, with no known value: the two files give one name
+SHAPES = ["sends password: Ab!cd to the form", "opens https://admin:pw!x@host.example/a", "sends Authorization: Basic ZHVtbXk6ZHVtbXk= now",
+          "keeps cookie: a=b!c > d=e", 'posts {"token": "Ab!cdef"}', "runs curl -u admin:pw!word https://h.example", "a title with no secret: @tag #1"]
+for t in SHAPES:
+    rc, seen, doc = masked([t], [])
+    check("mask, shape %r: the name is the name of the redacted report" % t, rc == 0 and [e["name"] for e in doc["names"]] == seen["names"])
+
+# a mask can make a name longer than the cap: it is counted as unreadable, as the report side counts it
+longv = "Ab!d99"
+long_title = "x" * 570 + " " + longv
+rc, seen, doc = masked([long_title, "short one"], [longv])
+check("mask: a name over the cap after the mask is not written and is counted unreadable, the same as the report side",
+      rc == 0 and [e["name"] for e in doc["names"]] == seen["names"] and doc["unreadable"] == seen["unreadable"])
+rc, seen, doc = masked(["fine"], [])
+check("mask: the counts, reasons and other fields do not change", rc == 0 and rows(doc) == {seen["names"][0]: (0, 0, "not-started")}
+      and (doc["schema"], doc["arm"], doc["recording"], doc["evidence"], doc["unreadable"]) == (1, "wp", "off", "not-run", 0))
+
+bad = put("bad-counts.json", "{")
+good = put("good-counts.json", {"schema": 1, "arm": "wp", "recording": "off", "evidence": "ran", "unreadable": 0, "names": []})
+vals = put("some-values", "Dummy!Value@2026\n")
+check("mask: a count file that cannot be read is exit 2", R.main(["mask", "--values-file", vals, "--counts", bad, "--report", path("no-report")]) == 2)
+check("mask: a values file that cannot be read is exit 2", R.main(["mask", "--values-file", path("no-values"), "--counts", good, "--report", path("no-report")]) == 2)
+
 if FAILS:
     print("FAIL repeats_test: %d" % FAILS)
     sys.exit(1)
