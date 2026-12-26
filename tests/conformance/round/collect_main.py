@@ -177,9 +177,9 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
             new_results = R.apply_rows(open(results).read(), out["rows"])
             files["docs/results.md"] = new_results
             old_readme = open(readme).read()
-            new_readme = R.apply_readme(old_readme, new_results, runs_dir=os.path.join(os.path.dirname(results), "results", "runs"),
+            new_readme = R.apply_readme(old_readme, new_results, failures_text=R.failures_file(out)[1] if out.get("failures") else None, runs_dir=os.path.join(os.path.dirname(results), "results", "runs"),
                                         failures_tag=out["tag"] if out.get("failures") else None, failures_dir=os.path.join(os.path.dirname(results), "results", "failures"))   # the run files of the checkout the PR is built from (pagefeather#3146)
-            if new_readme != old_readme:   # Suite rows can update the comparison or the separate canary block.
+            if new_readme != old_readme:   # Only the rows of a full round change the table (#4731).
                 files["README.md"] = new_readme
         if out.get("latency"):   # TM-LT1218 MUST 13 to 17: the one new file, built here from the validated cells
             path, text = R.latency_file(out)

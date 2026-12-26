@@ -34,14 +34,19 @@ Every docs/results.md row whose Id starts with `<tag> limit ` is read. Its bold 
 `**N of T ok, W write-loss, R resets**`. The block is a table of those rows, so the README holds no number that
 docs/results.md does not.
 
-An optional canary block shows one suite run, separate from the named comparison.
-The latest UTC date wins. For ties, use the last appended run (#3789). A canary with no measured suite is
-passed over (#4079): the block names its run, so an older run stays honest.
+The README holds one conformance table (#4731). A canary or nightly run has no block of its own: its rows stay in
+docs/results.md and the README does not change.
+
+The failure column counts failed tests by name (#4731). The list of a cell is the section for its site kind and suite in docs/results/failures/<round tag>.md (the round
+and the job come from the box, its plan letter and SITE_KIND of the row's command; a list has one section per job, so it does not say which box of that job it came from), and
+tests/ci/name_baseline.py compares it with tests/ci/name_baseline.json: by design, known, unstable and new. A list counts only when the row states its own unexpected count (a
+median row does not) and the names plus unreadable equal it. A counted round that the baseline was pinned from is named under the table. A cell with failed tests and no such list reads "no name list" and keeps the
+classes of its row. A row for two suites has no list for either. A list or a baseline that the strict readers refuse exits 2.
 
 The classification link is the first raw-run directory (`docs/results-raw/<dir>/`) cited by a row the table
 used: the newest tag's rows first, then earlier tags, newest first. A stock row's folder is not used while another row of a listed run cites one (#4731). The failing test names are linked too (#3215): a round's rows name their box (`box cq7k2mw-b01`), and the newest round whose file
-`docs/results/failures/<cq tag>.md` exists is linked after the classification (the folder is `results/failures/` next to RESULTS, or the one given by `--failures DIR`;
-only the file NAME is read here, the file itself is checked by tests/ci/failure_rows.py). The build is `Main <sha>` or `Release vX.Y.Z <sha>` (#4218) in a
+`docs/results/failures/<cq tag>.md` exists is linked after the classification (the folder is `results/failures/` next to RESULTS, or the one given by `--failures DIR`),
+and so is each other round whose list gave a count of the table. For the link only the file NAME matters; for the counts the list is read with the strict reader of tests/ci/failure_rows.py. The build is `Main <sha>` or `Release vX.Y.Z <sha>` (#4218) in a
 row's command cell, with or without a backtick before the sha.
 
 Rows come from RESULTS (docs/results.md, the history) and from every `*.md` file in the runs folder
@@ -50,7 +55,7 @@ RESULTS. A row in a run file is read by the same code and the same strict rules 
 folder is `results/runs/` next to RESULTS, or the folder given by `--runs DIR`. A missing folder holds no rows.
 
 Usage:
-  readme_conformance.py [--check] [--runs DIR] [--failures DIR] [README] [RESULTS]
+  readme_conformance.py [--check] [--runs DIR] [--failures DIR] [--baseline FILE] [README] [RESULTS]
 Without --check the block is rewritten in place. With --check the script exits 1 when the block
 differs from what docs/results.md gives, and prints the expected block.
 Exit 2 when the markers, the run tag or any row is missing or cannot be read.
@@ -59,12 +64,18 @@ import os
 import re
 import sys
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import failure_rows as FR  # noqa: E402  (the one reader of the failing-test files)
+import name_baseline as NB  # noqa: E402  (the one reader and comparison of the pinned names)
+
+BASELINE = os.path.join(HERE, NB.BASELINE_NAME)
+ROW_BOX = re.compile(r"box `(cq[a-z0-9]{4})([pw])-b[0-9]{2}`")
+ROW_KIND = re.compile(r"\bSITE_KIND ([a-z-]+),")
 TAG = r"(?:#\d+|[a-z0-9]+(?:-[a-z0-9]+)*)(?::[A-Za-z0-9_.-]+)?"
 BEGIN = re.compile(r"<!-- conformance:begin run=(%s(?:,%s)*) -->\n" % (TAG, TAG))
 RAW_DIR = re.compile(r"docs/results-raw/([A-Za-z0-9_-]+)/")
 END = "<!-- conformance:end -->"
-CANARY_BEGIN = re.compile(r"<!-- canary:begin (latest) -->\n")
-CANARY_END = "<!-- canary:end -->"
 LIMIT_BEGIN = re.compile(r"<!-- limit:begin run=(#\d+) -->\n")
 LIMIT_END = "<!-- limit:end -->"
 LIMIT_RESULT = re.compile(r"^\*\*(\d+) of (\d+) ok, (\d+) write-loss, (\d+) resets\*\*")
@@ -209,7 +220,7 @@ def classified_of(txt):
     return n
 
 
-def notes(rows, skip_issues=()):
+def notes(rows, skip_issues=(), count_unclassified=True):
     """Failure classes and our open bugs, read from the result cells of the rows a tier's cells came from.
     A row with unexpected tests that its cell does not class is counted as unclassified (#3133): a tier never reads "none" while a test failed."""
     classes = {}
@@ -238,14 +249,69 @@ def notes(rows, skip_issues=()):
     for k in ("SUITE", "LATENCY", "OPEN", "NOT REPRODUCED"):
         if k in classes:
             parts.append("%d %s" % (classes[k], CLASS_NAMES[k]))
-    if unclassified:
+    if unclassified and count_unclassified:
         parts.append("%d unclassified" % unclassified)
     if issues:
         parts.append(", ".join("[#%s](%s%s)" % (i, REPO, i) for i in issues))
     return "; ".join(parts) if parts else "none"
 
 
-def build(results_text, tags, failures_dir=None):
+def name_counts(row, suite, failures_dir, baseline):
+    """(round tag, counts by class of the names that failed in the run of `row`), or None when the run has no committed list. `baseline` is a function that loads it once."""
+    box, site = ROW_BOX.search(row["command"]), ROW_KIND.search(row["command"])
+    kind = FR._JOB.get((box.group(2), site.group(1))) if box and site else None
+    if failures_dir is None or kind is None:
+        return None
+    if not (RAN_OF.match(row["result"]) or RAN_UN.match(row["result"])):   # a median row states no unexpected count, so no list adds up to it
+        return None
+    path = os.path.join(failures_dir, box.group(1) + ".md")
+    if not os.path.isfile(path) or os.path.islink(path):
+        return None
+    try:
+        with open(path, "rb") as f:
+            data = f.read(FR.MAX_BYTES + 1)
+        if not data:   # a name-only placeholder (results.apply_readme, #3215): it links the file and lists nothing
+            return None
+        listed = FR.parse_text(data)
+    except (OSError, FR.RowError) as e:
+        die("failing-test file of %s: %s" % (box.group(1), e))
+    if listed["tag"] != box.group(1):
+        die("failing-test file of %s is of another round" % box.group(1))
+    sec = listed["sections"].get((kind, suite))
+    # A list that does not add up to its row is not the list of that run (a second box of the same kind, for example).
+    if sec is None or sec["state"] != FR.READ or len(sec["names"]) + sec["unreadable"] != unexpected_of(row["result"]):
+        return None
+    got = NB.compare(baseline(), kind, suite, sec["state"], sec["names"], sec["unreadable"])
+    text = "%d by design, %d known, %d unstable, %d new" % tuple(len(got[k]) for k in ("by_design", "known", "unstable", "new"))
+    return box.group(1), text + (", %d with no readable name" % got["unreadable"] if got["unreadable"] else "")
+
+
+def failure_cell(picks, by, chosen, tags, failures_dir, baseline):
+    """The failure column of one setup, and the round tags of the lists that its counts came from."""
+    shared = "wc" in picks and picks.get("wc-api") is picks["wc"]   # one row for both suites: its total is of neither list, and its classes print once
+    counts = {s: None if shared and s != "wp" else name_counts(picks[s], s, failures_dir, baseline) for s in SUITES if s in picks and by[s] != "not measured"}
+    if not any(counts.values()):
+        old = notes(chosen, tags)
+        return (old if old == "none" else old + "; no name list"), set()
+    parts = []
+    for s in SUITES:
+        if shared and s == "wc-api":
+            continue
+        name = "%s and %s" % (SUITE_NAMES[s], SUITE_NAMES["wc-api"]) if shared and s == "wc" else SUITE_NAMES[s]
+        if s not in counts:   # not measured: the row can still name a class, a bug or failures it saw
+            extra = notes([picks[s]], tags) if s in picks else "none"
+            text = "not measured" + ("" if extra == "none" else "; " + extra)
+        elif counts[s]:
+            extra = notes([picks[s]], tags, count_unclassified=False)
+            text = counts[s][1] + ("" if extra == "none" else "; " + extra)
+        else:
+            extra = notes([picks[s]], tags)
+            text = extra if extra == "none" else "no name list; " + extra
+        parts.append("%s: %s" % (name, text))
+    return "<br>".join(parts), {c[0] for c in counts.values() if c}
+
+
+def build(results_text, tags, failures_dir=None, baseline_path=BASELINE):
     """One table from several runs. Tier identity is the setup (the plan text without the region). A cell comes from the last main run with a row
     for that tier and suite (a release run only where no main run measured it), and inside that run a ', repeat' row wins. Tier names come from the first run."""
     specs = [t.split(":", 1) if ":" in t else [t, None] for t in tags]
@@ -267,6 +333,16 @@ def build(results_text, tags, failures_dir=None):
     mixed = []                          # (tier, [(suite, run tag)]): a tier whose cells come from more than one run
     regions = []                        # "tier: region" for the line under the table
     dated = False                       # any cell carries its date
+    counted = set()                     # the round tags of the lists behind the name counts
+    loaded = []
+
+    def baseline():
+        if not loaded:
+            try:
+                loaded.append(NB.load(baseline_path))
+            except NB.BaselineError as e:
+                die(str(e))
+        return loaded[0]
     out = ["| Tier | Plan | Measured | " + " | ".join(SUITE_NAMES[s] for s in SUITES) + " | Failures by class, our open bugs |",
            "| --- | --- | --- | " + " | ".join("---" for _ in SUITES) + " | --- |"]
     for p in order:
@@ -301,7 +377,11 @@ def build(results_text, tags, failures_dir=None):
         src = [(s, picks[s]["tag"]) for s in SUITES if s in picks]
         if len({t for _s, t in src}) > 1:
             mixed.append((names[p], src))
-        note = "reference" if names[p].startswith("stock") else notes(chosen, tags)
+        if names[p].startswith("stock"):
+            note = "reference"
+        else:
+            note, from_lists = failure_cell(picks, by, chosen, tags, failures_dir, baseline)
+            counted |= from_lists
         where = regions_of(picks, by)
         if where:
             regions.append("%s: %s" % (names[p], where))
@@ -321,6 +401,13 @@ def build(results_text, tags, failures_dir=None):
         out.append("%s mixes runs: %s." % (tier, ", ".join("%s from %s" % (s, t) for s, t in src)))
     for tier, plan, words in later_unclean:
         out.append("%s, %s: a later run did not end cleanly, so these results are from an earlier run: %s." % (tier, plan, ", ".join(words)))
+    if counted:
+        out.append("By design, known, unstable and new: each failed test name against the [pinned baseline](tests/ci/name_baseline.json). These counts are not the round verdict. No name list: the run has no committed list of failed names that adds up to the row.")
+        pinned = sorted(counted & {r["tag"] for r in baseline()["pinned_rounds"]})
+        if pinned:
+            one = len(pinned) == 1
+            out.append("%s %s that the baseline was made from. For %s, new is not a test against an independent baseline: a name that failed in one pinned run only is not listed, so it counts as new."
+                       % (" and ".join(pinned), "is one of the runs" if one else "are runs", "it" if one else "them"))
     if regions:
         out.append("Azure region of the MySQL server: %s." % "; ".join(regions))
     out.append("Measured: the date of the newest result in the row." + (" A date in a cell: that result is older." if dated else ""))
@@ -353,56 +440,9 @@ def build(results_text, tags, failures_dir=None):
                     fail_tag = q
     out.append("Passed tests of expected, per suite. %s. Every row and its command: [results](docs/results.md)." % "; ".join(parts)
                + (" Why each test failed: [classification](%s)." % raw if raw else "")
-               + (" Which tests failed: [failing tests](docs/results/failures/%s.md)." % fail_tag if fail_tag else ""))
+               + (" Which tests failed: %s." % ", ".join(["[failing tests](docs/results/failures/%s.md)" % fail_tag]
+                                                         + ["[failing tests of %s](docs/results/failures/%s.md)" % (t, t) for t in sorted(counted - {fail_tag})]) if fail_tag else ""))
     return "\n".join(out) + "\n"
-
-
-def build_canary(results_text, failures_dir):
-    """Select one canary, without carrying forward any older tier or suite."""
-    import datetime
-    newest, measured = {}, set()
-    for index, line in enumerate(results_text.splitlines()):
-        m = re.match(r"^\| (ca1216-cq[a-z0-9]{4}) ", line)  # excludes -arms jobs
-        if not m:
-            continue
-        tag = m.group(1)
-        fields = cells(line)
-        if not fields:
-            die("invalid canary row for " + tag)
-        try:
-            date = datetime.date.fromisoformat(fields[2])
-        except ValueError:
-            die("invalid date for " + tag)
-        if cell(fields[-1]) != "not measured":
-            measured.add(tag)
-        newest[tag] = max(newest.get(tag, (date, index)), (date, index))
-    if not newest:
-        die("no canary suite rows")
-    tag = max(measured or newest, key=newest.get)   # #4079: a canary that measured nothing never replaces one that did
-    rows, _ = read_rows(results_text, tag)
-    builds, tiers = set(), {}
-    for row in rows:
-        match = re.match(r"(?:Main|Release (%s)) `([0-9a-f]{8})`, box `(cq[a-z0-9]{4})[pw]-b[0-9]{2}`, mode canary," % RELEASE, row["command"])
-        if not match or tag != "ca1216-" + match.group(3):
-            die("invalid canary command for " + tag)
-        builds.add("`%s`%s" % (match.group(2), " (%s)" % match.group(1) if match.group(1) else ""))
-        by_suite = tiers.setdefault((row["tier"], row["plan"]), {})
-        for suite in row["suites"]:
-            if suite in by_suite:
-                die("duplicate canary suite for " + tag)
-            by_suite[suite] = cell(row["result"])
-    if len(builds) != 1:
-        die("mixed builds for " + tag)
-    dates = ", ".join(sorted({row["date"] for row in rows}))
-    source = "[Run %s](docs/results.md), %s UTC, build %s." % (tag, dates, builds.pop())
-    path = os.path.join(failures_dir, tag[len("ca1216-"):] + ".md")
-    if os.path.isfile(path) and not os.path.islink(path):
-        source += " [Failing tests](docs/results/failures/%s)." % os.path.basename(path)
-    out = ["| Tier | Plan | " + " | ".join(SUITE_NAMES[s] for s in SUITES) + " |",
-           "| --- | --- | " + " | ".join("---" for _ in SUITES) + " |"]
-    for (tier, plan), by_suite in tiers.items():
-        out.append("| %s | %s | %s |" % (tier, plan, " | ".join(by_suite.get(s, "not measured") for s in SUITES)))
-    return "\n".join(out + ["", source, ""])
 
 
 def build_limit(results_text, tag):
@@ -444,6 +484,7 @@ def main(argv):
     check = "--check" in argv
     runs_dir = None
     failures_dir = None
+    baseline_path = BASELINE
     args = []
     it = iter([a for a in argv if a != "--check"])
     for a in it:
@@ -455,6 +496,10 @@ def main(argv):
             failures_dir = next(it, None)
             if failures_dir is None:
                 die("--failures needs a folder")
+        elif a == "--baseline":
+            baseline_path = next(it, None)
+            if baseline_path is None:
+                die("--baseline needs a file")
         else:
             args.append(a)
     readme = args[0] if len(args) > 0 else "README.md"
@@ -469,12 +514,7 @@ def main(argv):
         die("markers not found in " + readme)
     if failures_dir is None:
         failures_dir = os.path.join(os.path.dirname(os.path.abspath(results)), "results", "failures")
-    blocks = [(m, END, build(rtext, m.group(1).split(","), failures_dir), "conformance")]
-    cm = CANARY_BEGIN.search(text)
-    if "<!-- canary:" in text:
-        if not cm or text.count("<!-- canary:") != 2 or CANARY_END not in text[cm.end():]:
-            die("invalid canary markers in " + readme)
-        blocks.append((cm, CANARY_END, build_canary(rtext, failures_dir), "canary"))
+    blocks = [(m, END, build(rtext, m.group(1).split(","), failures_dir, baseline_path), "conformance")]
     lm = LIMIT_BEGIN.search(text)
     if lm:
         if LIMIT_END not in text[lm.end():]:
