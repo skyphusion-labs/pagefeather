@@ -2,7 +2,7 @@
 
 This page is the map. The repository holds a framework you run on your own Cloudflare account, and the research behind that framework.
 
-**[Pagefeather 0.8.0](https://github.com/skyphusion-labs/pagefeather/releases/tag/v0.8.0) is out** (pre-alpha, TBD-RELEASE-DATE). Start with [WordPress on Workers Free](guide/start-here.md) or [MySQL on Workers Paid](guide/start-paid.md). TBD-RELEASE-RESULTS: link the results of the 0.8.0 candidate checks here.
+**[Pagefeather 0.8.0](https://github.com/skyphusion-labs/pagefeather/releases/tag/v0.8.0) is out** (pre-alpha, 2026-12-26). Start with [WordPress on Workers Free](guide/start-here.md) or [MySQL on Workers Paid](guide/start-paid.md). See the [results of the 0.8.0 candidate checks](results.md).
 
 ## Two paths
 
