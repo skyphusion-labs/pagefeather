@@ -9,7 +9,7 @@ A failing request's dump (Axios in the WooCommerce suite, Playwright's error con
     wordpress_logged_in_<hash>=, wordpress_sec_<hash>= (and other wordpress_*_<hash>=), wp-settings-<n>= and
     wp-settings-time-<n>=, and the whole value of a Cookie or Set-Cookie header, becomes ***.
   - a secret-named key (#1630): password: '<v>', "password":"<v>", admin_password=<v>, consumer_key=<v>, token: <v>,
-    in a config echo, a JSON body or a query string, keeps its original quoting.
+    in a config echo, a JSON body, a query string or a PHP array (#4176: =>), keeps its original quoting.
     The replacement is ***, '***' or "***".
   - common WordPress nonce fields and the X-WP-Nonce header become ***. HTML input fields
     with name within 512 characters before value and URL-encoded equals signs are also covered.
@@ -51,20 +51,43 @@ _Q = r"(?:\\?[\"'])?"
 # The key words of the two shapes below. tests/ci/failure_text.py reads them too (#4176): a key added here is kept there with no other change.
 SECRET_KEYS = r"password|passwd|pwd|secret|token|api[_-]?key|consumer[_-]?key"
 NONCE_KEYS = r"nonce|security"
-SECRET_KV = re.compile(
-    r"(?i)(" + _Q + r"[\w.-]*(?:" + SECRET_KEYS + r")[\w.-]*" + _Q
-    + r"\s*[:=]\s*" + _Q + r")(?!\*\*\*)([^\"'\s,;&}\])\\]{3,})")
+# The arrow of a PHP array is ONE separator: `'key' => 'v'` (var_export) and `[key] => v`, `[key:protected] => v`, `[key:Class:private] => v` (print_r).
+_ARROW = r"(?:(?::protected|:[\w\\]{1,80}:private)?\])?\s*=>\s*"
+_VALUE = r"([^\"'\s,;&}\])\\]{3,})"
+# The name is one whole run of name characters that holds a key word: the lookbehind gives one start per run and the lookahead reads the run once.
+# So the cost is linear in the line. A pattern with an open prefix and suffix around the key word costs the cube of a long run of key words (#4176).
+# What stands before the run is kept either way, so no value is masked less.
+_KEY = r"(?<![\w.-])(?=[\w.-]*(?:" + SECRET_KEYS + r"))[\w.-]+" + _Q
+SECRET_KV = re.compile(r"(?i)(" + _KEY + r"\s*[:=]\s*" + _Q + r")(?!\*\*\*|>\*\*\*)" + _VALUE)
+SECRET_ARROW = re.compile(r"(?i)(" + _KEY + _ARROW + _Q + r")(?!\*\*\*)" + _VALUE)
+_NONCE_START = r"(?i)(?:(?<![\w.-])|(?<=%26)|(?<=%3F))("
+_NONCE_NAME = _Q + r"(?:_wpnonce(?:_[\w-]+)?|_ajax_nonce(?:-[\w-]+)?|[\w-]*_nonce|ajax_nonce|closedpostboxesnonce|x-wp-nonce|" + NONCE_KEYS + r")" + _Q
+_NONCE_VALUE = r"(?!\*\*\*|>\*\*\*)((?:[^%\"'\s,;&}\])\\<>]|%(?!26)){3,})"
 WP_NONCE = re.compile(
-    r"(?i)(?:(?<![\w.-])|(?<=%26)|(?<=%3F))(" + _Q + r"(?:_wpnonce(?:_[\w-]+)?|_ajax_nonce(?:-[\w-]+)?|[\w-]*_nonce|ajax_nonce|closedpostboxesnonce|x-wp-nonce|" + NONCE_KEYS + r")" + _Q
+    _NONCE_START + _NONCE_NAME
     + r"\s*(?:[:=]|%3D)\s*" + _Q
     + r"|\bname\s*=\s*[\"'](?:_wpnonce(?:_[\w-]+)?|_ajax_nonce|nonce|security|woocommerce-[\w-]+-nonce)[\"'][^<>]{0,512}?\svalue\s*=\s*[\"'])"
-    + r"(?!\*\*\*)((?:[^%\"'\s,;&}\])\\<>]|%(?!26)){3,})")
+    + _NONCE_VALUE)
+NONCE_ARROW = re.compile(_NONCE_START + _NONCE_NAME + _ARROW + _Q + r")" + _NONCE_VALUE)
 BINARY_EXT = (".zip", ".png", ".webm", ".jpg", ".jpeg", ".gz", ".tgz")
 ALLOW_EXT = (".log", ".json", ".txt")
 # RULING S2H3: the ONE .jsonl that may leave the box is the harness rows file, by its exact name (rows-<slug>.jsonl, rows-<site>.jsonl).
 # Any other .jsonl is not allowlisted. The file is still text and is still read by the value and shape layers (and by scan.py).
 ROWS_NAME = re.compile(r"rows-[A-Za-z0-9][A-Za-z0-9._-]*\.jsonl")
 MIN_VALUE = 6
+
+
+def _mask_values_of(s, patterns):
+    """(text, count) with group 2 of every match of every pattern masked. All patterns read the SAME text, so the value one shape takes
+    can never hide the key another shape needs (`password => token: v`)."""
+    out, end, n = [], 0, 0
+    for a, b in sorted(m.span(2) for rx in patterns for m in rx.finditer(s)):
+        if a >= end:
+            out += [s[end:a], "***"]
+            n += 1
+        end = max(end, b)
+    out.append(s[end:])
+    return "".join(out), n
 
 
 def redact_text(s):
@@ -77,8 +100,8 @@ def redact_text(s):
     s, b = AUTH.subn(lambda m: m.group(1) + "***", s)
     s, c = COOKIE_NAMED.subn(lambda m: m.group(1) + "***", s)
     s, d = COOKIE_SETTINGS.subn(lambda m: m.group(1) + "***", s)
-    s, f = SECRET_KV.subn(lambda m: m.group(1) + "***", s)
-    s, g = WP_NONCE.subn(lambda m: m.group(1) + "***", s)
+    s, f = _mask_values_of(s, (SECRET_KV, SECRET_ARROW))
+    s, g = _mask_values_of(s, (WP_NONCE, NONCE_ARROW))
     # every name=value pair of a Cookie or Set-Cookie header loses its value; the names stay, so the shape is readable
     e = 0
     def hdr(m):

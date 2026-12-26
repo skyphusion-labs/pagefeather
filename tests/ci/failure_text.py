@@ -29,13 +29,13 @@ PATH_MAX = 160
 PATH_PARTS = 12
 _RAW_CUT = 8000     # characters of one message that are read at all
 _LINE_CUT = 600     # characters of each picked line. The lines are picked and cut BEFORE any shape runs.
-_RUN_MAX = 64       # redact.SECRET_KV costs the cube of one unbroken run of word characters, so no longer run reaches any shape
+_RUN_MAX = 64       # no longer unbroken run of word characters reaches any shape: the cost of each shape on a long run stays bounded
 _LONG_WORD = re.compile(r"[\w.%%-]{%d,}" % (_RUN_MAX + 1))
 # The words of a long run that a shape keys on, from the lists redact.py and runner.py build their shapes of (never a copy). The longest first: at one place the longest word wins.
 _KEY_WORD = re.compile(r"(?i)" + "|".join(sorted(set(RD.SECRET_KEYS.split("|") + RD.NONCE_KEYS.split("|") + RN._ERR_SECRET_KEYS.split("|")), key=lambda w: (-len(w), w))))
 # `basic` and `bearer` key on the space AFTER them, so they count only at the end of a run that no `:` or `=` follows.
 _AUTH_END = re.compile(r"(?i)(?:" + RN._ERR_AUTH_WORDS + r")$")
-_SPACE_VALUE = re.compile(r"\s{1,8}(?![\s:=])")
+_SPACE_VALUE = re.compile(r"\s+(?![\s:=])")
 # The error classes are runner.py's closed list. `timeout` is a TIME LIMIT and nothing else (classify): an expect() that waited and got a wrong value is not one.
 CLASSES = tuple(n for n, _ in RN._ERR_CLASSES) + ("other",)
 _OLD_WAIT = "waiting for expect("   # an older Playwright says `Timed out <n>ms waiting for expect(...)` for a wrong value

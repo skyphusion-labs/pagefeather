@@ -158,4 +158,62 @@ for pat in (redact.CURL_UQ, redact.CURL_U, redact.BARE_USERINFO):   # the three 
         pat.subn("x", blob)
 ok("pf#3375: the pf#3361 patterns cost bounded time on a long line", time.time() - t0 < 10)
 ok("pf#3361: a scheme URL still goes through the old rule once", redact.redact_text("https://admin:" + PW + "@h/x") == ("https://admin:***@h/x", 1))
+# ---- #4176: the PHP array forms (var_export, print_r). `=>` is one separator; a value of letters only is masked. ----
+import random
+for label, form in (
+    ("quoted", "'%s' => '%s'"), ("double-quoted", '"%s" => "%s"'), ("unquoted", "%s => %s"), ("no space", "'%s'=>'%s'"), ("JSON-escaped", '\\"%s\\" => \\"%s\\"'),
+    ("var_export", "array (\n  '%s' => '%s',\n)"), ("print_r", "Array\n(\n    [%s] => %s\n)"),
+    ("print_r protected", "[%s:protected] => %s"), ("print_r private", "[%s:My\\Plugin_Config:private] => %s"),
+):
+    for key in ("password", "db_passwd", "pwd", "client_secret", "api_token", "api_key", "consumer_key", "_wpnonce", "security"):
+        if key in ("_wpnonce", "security") and label.startswith(("JSON", "print_r")):
+            continue   # a nonce is WP_NONCE's shape, checked below for the array forms only
+        line = form % (key, "OnlyLetters")
+        got, n = redact.redact_text(line)
+        ok("php %s: %s is masked" % (label, key), "OnlyLetters" not in got and n >= 1 and key in got)
+        ok("php %s: %s a second pass changes nothing" % (label, key), redact.redact_text(got) == (got, 0))
+for line in ("password=>OnlyLetters", "password => >OnlyLetters", "password => token: OnlyLetters", "password=>***", "password => '***'"):
+    got, n = redact.redact_text(line)
+    ok("php edge: %r holds no value and is stable" % line, "OnlyLetters" not in got and redact.redact_text(got) == (got, 0))
+ok("php edge: a masked arrow value counts nothing", redact.redact_text("password=>***") == ("password=>***", 0))
+ok("php: a clean array is unchanged", redact.redact_text("[user] => admin, 'role' => 'editor'") == ("[user] => admin, 'role' => 'editor'", 0))
+# No value that the pattern before this change masked is left unmasked: old against new on a generated set that holds each key form.
+OLD_KV = re.compile(r"(?i)(" + redact._Q + r"[\w.-]*(?:" + redact.SECRET_KEYS + r")[\w.-]*" + redact._Q
+                    + r"\s*[:=]\s*" + redact._Q + r")(?!\*\*\*)([^\"'\s,;&}\])\\]{3,})")
+rnd = random.Random(4176)
+KEYS = ("password", "PassWord", "passwd", "pwd", "secret", "token", "apikey", "api_key", "api-key", "consumerkey", "consumer_key", "consumer-key")
+parts_seen, lost, old_hits, cases = set(), [], 0, 6000
+for i in range(cases):
+    line, planted = "", []
+    for j in range(rnd.randint(1, 4)):
+        key, tok = rnd.choice(KEYS), "zq%dv%d" % (i, j)
+        planted.append(tok)
+        parts_seen.add(key.lower())
+        q = rnd.choice(("", "'", '"', '\\"'))
+        line += (rnd.choice(("", "admin_", "a.b-", "x" * 70, "my-" + rnd.choice(KEYS) + "_", "%26", "$_")) + q + key + rnd.choice(("", "_x", ".v2", "z" * 90, "_" + rnd.choice(KEYS), "s")) + q
+                 + rnd.choice(("=", ": ", " = ", ":", "=>", " => ", "  :  ", "=> ", "] => ", "]=", " =>\n  ", ":protected] => ", " "))
+                 + rnd.choice(("", "'", '"', '\\"', ">", "token: ", "password=", "secret => ")) + tok
+                 + rnd.choice(("", "'", ",", ";", "&", " ", "}", "]", "=", ":", ".x", "_token", ")", "\\", "\n"))
+                 + rnd.choice(("", " ", ", ", "&", "; ")))
+    old = OLD_KV.sub(lambda m: m.group(1) + "***", line)
+    new = redact.redact_text(line)[0]
+    gone = [t for t in planted if t not in old]
+    old_hits += len(gone)
+    lost += [(line, t) for t in gone if t in new]
+ok("differential: every key form is in the set", len(parts_seen) == len({k.lower() for k in KEYS}))
+ok("differential: the old pattern masks many values of the set (%d)" % old_hits, old_hits > cases)
+ok("differential: no value the old pattern masked stays (%d lost, first %r)" % (len(lost), lost[:1]), not lost)
+# A long run of key words ends fast. The bound is far above the cost (milliseconds) and far below the cost of a cubic pattern (minutes).
+slow = []
+for size in (1200, 8000):
+    for unit in ("pwd", "token", "password", "secret.", "api_key-", "a", "_nonce", "wordpress_", "cookie="):
+        run = (unit * size)[:size]
+        for blob in (run, run + "=", run + " => ", "'" + run + "' => 'x", run + " " * 50 + "x"):
+            if slow:
+                break
+            t0 = time.process_time()
+            redact.redact_text(blob)
+            if time.process_time() - t0 > 2:
+                slow.append((unit, size, len(blob)))
+ok("a 1200 character name and an 8000 character line of key words end fast %r" % slow, not slow)
 print("%d failing case(s)" % fails); sys.exit(1 if fails else 0)

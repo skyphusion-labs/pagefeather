@@ -166,6 +166,38 @@ class Masks(unittest.TestCase):
                 self.assertNotIn("OnlyLetters", text, message)
                 self.assertGreater(n, 0, message)
 
+    def test_a_php_array_form_keeps_its_value(self):
+        forms = ("'%s' => '%s'", "%s => %s", "%s=>%s", "array ( '%s' => '%s', )", "Array ( [%s] => %s )", "[%s:protected] => %s", "[%s:Some_Class:private] => %s", '["%s"] => "%s"')
+        for key in ("password", "db_passwd", "pwd", "pass", "api_token", "client_secret", "auth_key", "session", "cookie"):
+            for form in forms:
+                for run in ("", "z" * 70 + "_"):
+                    message = "Error: got " + form % (run + key, "OnlyLetters")
+                    for text in (FT.clean_text(message)[0], RN.top_error_reason({"message": message})):
+                        self.assertNotIn("OnlyLetters", text, message)
+                        self.assertIn("(secret)", text, message)
+
+    def test_an_arrow_never_uncovers_what_was_masked(self):
+        for message in ("Error: password => token: OnlyLetters", "Error: password => secret=OnlyLetters", "Error: password=>OnlyLetters"):
+            self.assertNotIn("OnlyLetters", RN.top_error_reason({"message": message}), message)
+
+    def test_many_spaces_before_a_value(self):
+        for gap in (" " * 9, " " * 40, " " * 500, "\t" * 12):
+            for word in ("bearer", "Basic", "password:", "password =", "'password' =>"):
+                for run in ("", "z" * 70, "z" * 30 + ".z" * 30 + "."):
+                    message = "Error: env " + run + word + gap + "OnlyLetters"
+                    # `bearer` in the middle of a word is no auth word to runner.py alone; clean_text shortens the long run to it.
+                    glued = run.endswith("z") and word in ("bearer", "Basic")
+                    for text in (FT.clean_text(message)[0],) + (() if glued else (RN.top_error_reason({"message": message}),)):
+                        self.assertNotIn("OnlyLetters", text, message)
+
+    def test_each_part_of_a_key_list_compiles_alone(self):
+        # failure_text.py splits these lists at `|`. A group such as `pass(?:word|wd)` would break that split.
+        for name, keys in (("SECRET_KEYS", RD.SECRET_KEYS), ("NONCE_KEYS", RD.NONCE_KEYS), ("_ERR_SECRET_KEYS", RN._ERR_SECRET_KEYS), ("_ERR_AUTH_WORDS", RN._ERR_AUTH_WORDS)):
+            for part in keys.split("|"):
+                with self.subTest(name=name, part=part):
+                    self.assertTrue(part)
+                    re.compile(part)
+
     def test_a_host_or_an_address_in_any_position_is_masked(self):
         for target in TARGETS:
             for around in AROUND:

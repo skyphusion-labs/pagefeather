@@ -644,11 +644,26 @@ _ERR_URL = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]{0,20}:)?//\S{0,2000}")   # a U
 _ERR_USERINFO = re.compile(r"[^\s/@]{0,64}:[^\s@]{1,256}@\S{0,256}")   # user:pw@host with no scheme (root:pw@db:3306, root:pw@tcp(h:3306)/wp)
 _ERR_SECRET_KEYS = r"password|passwd|pass|pwd|pw|secret|token|api[_-]?key|consumer[_-]?key|key|sig|sid|sess|salt|hash|auth|cookie|nonce|credential"
 _ERR_AUTH_WORDS = r"bearer|basic"
-_ERR_SECRET_KV = re.compile(
-    r"(?i)[\w.-]{0,40}(?:" + _ERR_SECRET_KEYS + r")[\w.-]{0,40}"
-    r"\\?[\"']?\s{0,8}[:=]\s{0,8}"
-    r"(?:\\?\"[^\"]{0,256}\"|\\?'[^']{0,256}'|\S{1,256})")   # a quoted value runs to the closing quote (spaces too); an unquoted one to white space
-_ERR_AUTH = re.compile(r"(?i)\b(" + _ERR_AUTH_WORDS + r")\s{1,8}\S{1,256}")
+_ERR_NAME = r"(?i)[\w.-]{0,40}(?:" + _ERR_SECRET_KEYS + r")[\w.-]{0,40}\\?[\"']?"
+_ERR_VALUE = r"(?:\\?\"[^\"]{0,256}\"|\\?'[^']{0,256}'|\S{1,256})"   # a quoted value runs to the closing quote (spaces too); an unquoted one to white space
+_ERR_SECRET_KV = re.compile(_ERR_NAME + r"\s*[:=]\s*" + _ERR_VALUE)
+# `=>` is ONE separator: a PHP array of var_export, and of print_r, which closes a bracket first (`[key] =>`, `[key:protected] =>`).
+_ERR_SECRET_ARROW = re.compile(_ERR_NAME + r"(?:(?::protected|:[\w\\]{1,80}:private)?\])?\s*=>\s*" + _ERR_VALUE)
+_ERR_AUTH = re.compile(r"(?i)\b(" + _ERR_AUTH_WORDS + r")\s+\S{1,256}")
+
+
+def _mask_pairs(line):
+    """line with each key and value of the two shapes above as (secret). Both read the SAME line, so the value one shape takes can never
+    hide the key the other needs (`password => token: v`)."""
+    out, end = [], 0
+    for a, b in sorted(m.span() for rx in (_ERR_SECRET_KV, _ERR_SECRET_ARROW) for m in rx.finditer(line)):
+        if a >= end:
+            out += [line[end:a], "(secret)"]
+        end = max(end, b)
+    out.append(line[end:])
+    return "".join(out)
+
+
 _ERR_ANSI = re.compile(r"\x1b\[[0-9;?]{0,16}[ -/]{0,4}[@-~]")
 _ERR_ENC = re.compile(r"(?i)%3d|%3a")
 _ERR_TOKENISH = re.compile(r"[A-Za-z0-9]{8,}")
@@ -693,7 +708,7 @@ def top_error_reason(err):
     first = _ERR_URL.sub("(url)", first)
     first = _ERR_USERINFO.sub("(url)", first)
     first = _ERR_AUTH.sub(lambda m: m.group(1) + " (secret)", first)
-    first = _ERR_SECRET_KV.sub("(secret)", first)
+    first = _mask_pairs(first)
     first = re.sub(r"[A-Za-z0-9+/=_-]{20,}", "(long)", first)
     first = _ERR_TOKENISH.sub(_tokenish, first)
     first = re.sub(r"[^A-Za-z0-9 ._,:()=/-]", " ", first)
