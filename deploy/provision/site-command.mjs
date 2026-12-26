@@ -105,7 +105,8 @@ export async function machine(command, argv, env, io, body) {
     const at = lines.findIndex((l) => { try { const v = JSON.parse(l); return v !== null && typeof v === 'object' && !Array.isArray(v); } catch { return false; } });
     const result = at === -1 ? { output: lines } : { output: lines.filter((_, i) => i !== at), report: JSON.parse(lines[at]) };
     const made = ctx.made ? { made: ctx.made } : {}; // pagefeather#4326
-    io.out(JSON.stringify({ schema: 1, ok: code === 0, code, command: ctx.command ?? command, site: ctx.site, result, error, ...made }));
+    const identity = ctx.proven?.identity ? { identity: ctx.proven.identity } : {}; // pagefeather#4692: private, beside made
+    io.out(JSON.stringify({ schema: 1, ok: code === 0, code, command: ctx.command ?? command, site: ctx.site, result, error, ...made, ...identity }));
   }
   return code;
 }
@@ -225,6 +226,7 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     };
     if (argv[0] === 'add' && !argv.includes('--preflight') && !otherEdge) {
       cio.made = ctx.made = [];
+      cio.proven = ctx.proven = {};
       await noteEarlier(argv[1]?.startsWith('-') ? null : argv[1]);
     }
     const p = parseSite(argv);
@@ -249,8 +251,12 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     // The record or the flag order can name another edge than the words above did.
     if (verb === 'add' && edge === 'cloudflare' && !shell.preflight) {
       cio.made = ctx.made ??= [];
+      cio.proven = ctx.proven ??= {};
       await noteEarlier(site); // flags before the verb skip the read above
-    } else delete ctx.made;
+    } else {
+      delete ctx.made;
+      delete ctx.proven;
+    }
     if (verb === 'add' || verb === 'update') {
       const managed = edge === 'bunny' && verb === 'add';
       const unsupported = p.rest.find(arg => /^--(?:upstash|object-cache|object-cache-backend)(?:=|$)/.test(arg)

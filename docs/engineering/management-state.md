@@ -263,7 +263,12 @@ indexes and the eight [reserved words](management-authorization.md#grants).
 | `nonce` | The tag of the claim that made the Worker. It is not a secret |
 | `add_id` | The ID of the site add that made this row |
 
-No code writes the first four yet. Two sites that are not removed cannot have the
+A completed site add writes the first four, and only for the Worker that its
+own claim check proved. This write is in the transaction of the outcome. It is
+optional: it changes a row that is active and has no identity, and no other row.
+If another site that is not removed has the Worker ID or name in the account,
+the site keeps no identity and the add completes. Sites of an older version and
+sites that an operator added have none. Two sites that are not removed cannot have the
 same Worker ID or Worker name in one account. No public reply, result or audit row
 has a value of the four identity columns. `add_id` is not one of them: it is the
 operation ID of the add.
@@ -336,6 +341,9 @@ These rules are written before the code that removes a site. That code must obey
    `operations.read`, and each passkey. It suspends the enrollment, sets the policy
    to no self confirmation, and adds 1 to both revisions. It ends queued work, open
    links, pending registrations, challenges and approvals.
+   The batch that sets `removed` must do all of this. A contract test must read the
+   enrollment, the passkeys, the grants and the queued work after that write. Then a
+   store that the service made always passes its own snapshot check.
 4. The removal deletes the add folder of the site. A completed add cannot be handed
    over when its site is not active or when the row has another `add_id`.
 5. A name is used again only by an update from `removed` to `pending`. The update
@@ -350,6 +358,13 @@ These rules are written before the code that removes a site. That code must obey
    again, an operation with no submit row is old.
 8. Before the first removal, the writer generation must change, so that a service of
    an older version cannot write.
+9. A restore of a copy that was made before a removal brings the site back as it was
+   in the copy, with its rights. So a site that was removed after the copy must be in
+   the list of the rights that come back, which
+   [`restore`](../../management/install.md#go-back-to-a-copy) shows.
+10. No code acts on `confirmed` alone: rule 1 applies each time. The tests of the
+    update and removal code need a row whose stored Worker ID is not the ID of the
+    live Worker.
 
 ## Limits of the store
 
