@@ -85,7 +85,7 @@ Deno.test('startup refuses each store that is not the current version and never 
   try {
     assert.match(await start(), /Unsupported management schema/);
     store.db.exec(readFileSync('management/fixtures/schema-v1.sql', 'utf8'));
-    assert.match(await start(), /Expected version 4\. For a store of an older version, .*run management\/migrate\.mjs/);
+    assert.match(await start(), /Expected version 4\. For a store of an older version, .*"pagefeather manage upgrade --provider local".* with no install record: .*run management\/migrate\.mjs/);
     const old = sqliteDriver(store.db);
     await migrateStore(old, readFileSync('management/schema.sql', 'utf8'), await checkedCopy(old));
     store.db.exec("INSERT INTO writer_authority VALUES (1, 'store-1', 1, 'active')");

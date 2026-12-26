@@ -3,7 +3,7 @@
 // gives 0. A command that is refused two times is a fail.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, unlinkSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -205,13 +205,53 @@ async function reachLocal(at, { version, generation, open }, how) {
     await assert.rejects(removeLocal({ recordPath: at.path, out() {}, unlink, options: { deleteStore: true, abandon: [], acceptUnproven: [], resolve: {} } }), /was not deleted|EPERM|no/);
   }
   const there = existsSync(join(at.directory, 'm.db'));
-  assert.equal(there, !/copy|record|^deleted/.test(how) || how === 'stops at a copy' && !copies.length);
+  assert.equal(there, !/record|^deleted/.test(how));
   if (there) {
-    assert.deepEqual(at.copies(), copies, 'a copy went before the store');
-    for (const key of ['copies', 'restore', 'openRights', 'settledRights', 'restored']) if (JSON.stringify(at.read()[key]) !== JSON.stringify(before[key])) errors.push(`${key} is not kept`);
+    // The owner asked for the delete, so the copies go first: a store that is there never has lost its record.
+    if (how === 'stops at the store') assert.deepEqual([at.copies(), at.read().copies ?? []], [[], []]);
+    else assert.deepEqual(at.copies(), copies);
+    assert.equal(at.read().store.deleting, undefined);
+    for (const key of [...how === 'stops at the store' ? [] : ['copies'], 'restore', 'openRights', 'settledRights', 'restored']) if (JSON.stringify(at.read()[key]) !== JSON.stringify(before[key])) errors.push(`${key} is not kept`);
   }
   return errors;
 }
+test('local: a delete that is refused at a copy leaves the store, and status is 0', () => fixture('local', 3, async at => {
+  assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+  chmodSync(join(at.directory, 'copies'), 0o755);
+  const no = await at.run('remove', '--delete-store');
+  assert.equal(no.code, 2, no.text);
+  assert.deepEqual([existsSync(join(at.directory, 'm.db')), at.read().store.deleting, at.copies().length], [true, undefined, 1]);
+  assert.equal((await at.run('status')).code, 0);
+}));
+// An older package does not know the copies. Its delete can stop at the record, and then a copy is the only good data.
+test('local: a restore after a delete that stopped ends the mark of that delete', () => fixture('local', 3, async at => {
+  const store = join(at.directory, 'm.db'), deleting = { storeId: at.read().storeId, files: [null, null, null, null] };
+  assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+  unlinkSync(store);
+  at.edit(record => { record.store.deleting = deleting; });
+  const install = () => at.run('install', '--port', String(at.port), '--store', store);
+  const no = await install();
+  assert.equal(no.code, 2, no.text);
+  assert.match(no.text, /"restore" puts one back/);
+  assert.doesNotMatch(no.text, /remove --delete-store/);
+  const back = await at.run('restore', ...nameOf(at), '--from', 'file', '--confirm-lost-writes', 'unknown');
+  assert.equal(back.code, 0, back.text);
+  assert.equal(at.read().store.deleting, undefined);
+  // The disk of the store is away.
+  renameSync(store, store + '.away');
+  assert.doesNotMatch((await install()).text, /remove --delete-store/);
+  assert.equal((await at.run('remove', '--delete-store')).code, 2);
+  assert.equal(at.copies().length, 1);
+}));
+test('local: a delete that ends with no store does not say that it removed the store', () => fixture('local', 0, async at => {
+  const store = join(at.directory, 'm.db');
+  renameSync(store, store + '.away');
+  at.edit(record => { record.store.deleting = { storeId: record.storeId, files: [null, null, null, null] }; });
+  const done = await at.run('remove', '--delete-store');
+  assert.equal(done.code, 0, done.text);
+  assert.doesNotMatch(done.text, /removed: the store/);
+  assert.match(done.text, /was not there, so this run did not delete it/);
+}));
 for (const how of LOCAL) test(`local: remove, ${how}: each state has a way out that is printed`, async () => {
   const failed = [];
   for (const generation of [1, 2]) for (const [version, open] of [[3], [4], [4, 'closed']]) await fixture('local', 0, async at => {
@@ -393,3 +433,200 @@ test('bunny: a store that the older package removed the service of, and could no
   assert.equal(why, undefined, log.join('\n'));
   assert.equal(at.read().origin, zoneName(at));
 }, { older }));
+
+// A store move that stopped, and then a service that is gone. Each command names one way, and that way ends at a store
+// that takes a write.
+const NO_LIE = /Nothing was changed/, MOVE = [['move-store'], ['move-store', '--cancel']];
+// stop: the last thing that the move did.
+async function openMove(at, stop) {
+  // Each call after this one is lost.
+  const cut = () => { at.hooks.before = () => { throw new Error('connection reset'); }; };
+  at.hooks.options = { lossWindow: 0 };
+  if (stop === 'paused') at.hooks.line = line => { if (/^The old store is paused/.test(line)) cut(); };
+  const newest = () => at.live(db => db.prepare('SELECT event FROM audit ORDER BY seq DESC LIMIT 1').get().event);
+  if (['retired', 'cancelling'].includes(stop)) at.hooks.after = async () => { if (await newest() === 'writer.moved') cut(); };
+  if (stop === 'pointed') at.hooks.line = line => { if (/^The new store is active/.test(line)) cut(); };
+  assert.notEqual((await at.run('move-store')).code, 0);
+  if (stop === 'cancelling') {
+    at.hooks.before = null;
+    at.hooks.after = async () => { if (at.read().move.cancelling) cut(); };
+    assert.notEqual((await at.run('move-store', '--cancel')).code, 0);
+    assert.equal(at.read().move.cancelling, true);
+  }
+  at.hooks.line = at.hooks.before = at.hooks.after = null;
+  const { move, storeId } = at.read();
+  assert.deepEqual([Boolean(move.pointed), storeId === move.source.storeId], [stop === 'pointed', stop !== 'pointed']);
+  if (stop !== 'cancelling') assert.equal(await newest() === 'writer.moved', stop === 'retired', await newest());
+}
+const takesWrites = async at => {
+  const end = await at.run('status');
+  assert.equal(end.code, 0, end.text);
+  const made = await at.run('tenant add', '--tenant', 'after');
+  assert.equal(made.code, 0, made.text);
+};
+for (const host of HOSTED) for (const stop of ['paused', 'retired', 'pointed', 'cancelling']) for (const end of MOVE) {
+  if (stop === 'cancelling' && end.length === 1) continue;
+  test(`${host}: a move that stopped, then remove and install, takes writes again: ${stop}, ${end.join(' ')}`, () => fixture(host, 0, async at => {
+    await at.live(db => db.exec("INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t', 'p')"));
+    const { origin: first } = at.read();
+    await openMove(at, stop);
+    const last = stop === 'pointed' ? '"move-store"' : stop === 'cancelling' ? '"move-store --cancel"' : '"move-store" or "move-store --cancel"', names = (text, way) => assert.ok(text.includes(`${way} ${last}.`), text);
+    const { move } = at.read(), removed = await at.run('remove');
+    assert.equal(removed.code, 0, removed.text);
+    assert.match(removed.text, /kept: the store move that is not finished/);
+    names(removed.text, 'Run "install", and then');
+    assert.deepEqual(at.read().move, move);
+    for (const words of [['upgrade'], ...MOVE, ['status']]) {
+      // A record of an earlier package still has the lost name.
+      if (host === 'bunny') at.edit(record => { record.origin = first; });
+      const no = await at.run(...words);
+      assert.equal(no.code, words[0] === 'status' ? 3 : 2, no.text);
+      names(no.text, 'its service is not complete. Run "install". Then run');
+      assert.doesNotMatch(no.text, NO_LIE);
+    }
+    const made = await at.run('install');
+    assert.equal(made.code, 3, made.text);
+    names(made.text, 'A store move is not finished. Run');
+    const again = await at.run('install');
+    assert.deepEqual([again.code, NO_LIE.test(again.text)], [2, true], again.text);
+    let done = await at.run(...end);
+    if (stop === 'pointed' && end.length === 2) {
+      assert.equal(done.code, 2, done.text);
+      assert.match(done.text, /Run "move-store" to finish it/);
+      done = await at.run('move-store');
+    }
+    assert.equal(done.code, 0, done.text);
+    assert.equal(at.read().move, undefined);
+    assert.equal(at.read().storeId === move.source.storeId, end.length === 2 && stop !== 'pointed');
+    if (host === 'bunny') assert.equal(at.read().origin, zoneName(at));
+    await takesWrites(at);
+  }));
+}
+test('bunny: a move that stopped, and a remove that stopped after its pull zone: each text names the way', () => fixture('bunny', 0, async at => {
+  await openMove(at, 'paused');
+  at.hooks.line = line => { if (/^removed: pullzone /.test(line)) throw new Error('stopped'); };
+  at.hooks.answer = (url, init) => init?.method === 'DELETE' && url.includes('/compute/script/') ? new Response('{}', { status: 500 }) : null;
+  assert.match((await at.run('remove')).text, /stopped/);
+  at.hooks.line = at.hooks.answer = null;
+  assert.deepEqual([at.read().origin, at.read().steps.script.state], [null, 'created']);
+  for (const words of [['upgrade'], ...MOVE, ['status']]) {
+    const no = await at.run(...words);
+    assert.match(no.text, /Run "remove", and then "install"\. Then run "move-store"/, words.join(' '));
+    assert.doesNotMatch(no.text, NO_LIE);
+  }
+  for (const [words, code] of [[['remove'], 0], [['install'], 3], [['move-store'], 0]]) assert.equal((await at.run(...words)).code, code, words.join(' '));
+  await takesWrites(at);
+}));
+for (const host of HOSTED) test(`${host}: with no service, a move does not start, and the text names install`, () => fixture(host, 0, async at => {
+  at.hooks.options = { lossWindow: 0 };
+  assert.equal((await at.run('remove')).code, 0);
+  const no = await at.run('move-store'), none = await at.run('move-store', '--cancel');
+  assert.deepEqual([no.code, none.code], [2, 2], no.text + none.text);
+  assert.match(no.text, /The install is not complete\. Run "install"\./);
+  assert.match(none.text, /There is no move to cancel/);
+  assert.equal(at.read().move, undefined);
+  assert.match((await at.run('status')).text, host === 'bunny' ? /The service has no host name\. Run "install"\./ : /nothing is deployed/);
+  assert.equal((await at.run('install')).code, 0);
+  for (const words of [['move-store'], ['status']]) assert.equal((await at.run(...words)).code, 0);
+}));
+test('bunny: a refusal after the old host name was dropped does not say that nothing was changed', () => fixture('bunny', 0, async at => {
+  const { origin: first } = at.read();
+  assert.equal((await at.run('remove')).code, 0);
+  at.edit(record => { record.origin = first; record.restore = { copy: 'x', from: 'file', count: 0 }; });
+  const no = await at.run('install');
+  assert.equal(no.code, 2, no.text);
+  assert.match(no.text, /Nothing else was changed/);
+  assert.doesNotMatch(no.text, NO_LIE);
+}));
+test('bunny: install --writes off with a deleted pull zone ends, and names install', () => fixture('bunny', 0, async at => {
+  assert.equal((await at.run('install', '--writes', 'on')).code, 0);
+  at.hooks.answer = (url, init) => init?.method === 'DELETE' && url.includes('/compute/script/') ? new Response('{}', { status: 500 }) : null;
+  await at.run('remove');
+  at.hooks.answer = null;
+  assert.deepEqual([at.read().steps.script.state, at.read().steps.pullzone.state], ['created', 'deleted']);
+  const off = await at.run('install', '--writes', 'off');
+  assert.equal(off.code, 0, off.text);
+  assert.match(off.text, /No service runs: a part of it is deleted\. The next "install" makes it again\./);
+  assert.doesNotMatch(off.text, /not confirmed|--writes off" again/);
+  // A delete that was only accepted proves nothing, so writes can be on.
+  at.edit(record => { record.steps.pullzone.unproven = '2026-12-26T00:00:00.000Z'; });
+  const blind = await at.run('install', '--writes', 'off');
+  assert.equal(blind.code, 3, blind.text);
+  assert.doesNotMatch(blind.text, /No service runs/);
+}));
+test('bunny: a lost host name gets no advice to accept it and no registration link', () => fixture('bunny', 0, async at => {
+  const { origin: first } = at.read(), { hostname } = new URL(first);
+  assert.equal((await at.run('remove')).code, 0);
+  at.edit(record => { record.origin = first; delete record.hostAccepted; });
+  const state = await at.run('status');
+  assert.match(state.text, /this host name went with its pull zone\. Run "install"/);
+  assert.doesNotMatch(state.text, /--accept-host-name/);
+  at.edit(record => { record.hostAccepted = hostname; });
+  const link = ['passkey link', '--tenant', 't', '--site', 's', '--principal', 'p', '--print-secret'];
+  for (const origin of [first, null]) {
+    at.edit(record => { record.origin = origin; });
+    const no = await at.run(...link);
+    assert.equal(no.code, 2, no.text);
+    assert.match(no.text, /The service has no host name now\. Run "install" first\./);
+  }
+}));
+
+for (const host of ['local', ...HOSTED]) {
+  test(`${host}: a record that is named through a link: a copy and the store can be deleted`, () => fixture(host, 3, async at => {
+    assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+    const link = at.directory + '-link', path = join(link, 'record.json');
+    symlinkSync(at.directory, link);
+    try {
+      const run = (...words) => at.exec(...words, '--provider', host, '--record', path);
+      const one = await run('copies', '--delete', at.read().copies[0].path.split('/').at(-1));
+      assert.equal(one.code, 0, one.text);
+      assert.deepEqual(at.copies(), []);
+      await at.put(3);
+      await nextSecond();
+      assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+      const all = await run('remove', '--delete-store');
+      assert.equal(all.code, 0, all.text);
+      assert.deepEqual(at.copies(), []);
+    } finally { unlinkSync(link); }
+  }));
+  test(`${host}: no delete starts when one copy cannot be deleted`, () => fixture(host, 3, async at => {
+    assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+    // The second copy is a link, not a file of its own.
+    const [first] = at.read().copies, second = first.path.replace(/\.db$/, '-x.db');
+    symlinkSync(first.path, second);
+    at.edit(record => { record.copies.push({ ...first, path: second }); });
+    const no = await at.run('remove', '--delete-store');
+    assert.equal(no.code, 2, no.text);
+    assert.match(no.text, /is not a regular file/);
+    assert.doesNotMatch(no.text, /^removed/m);
+    assert.deepEqual([at.read().copies.length, existsSync(first.path)], [2, true]);
+    if (host === 'local') assert.ok(existsSync(join(at.directory, 'm.db')));
+    else assert.deepEqual([at.read().steps.script.state, at.read().steps.database.state], ['created', 'created']);
+  }));
+}
+test('cloudflare: the bookmark of an upgrade that was refused is not kept, and one that is wrong names --from file', () => fixture('cloudflare', 3, async at => {
+  let once = true;
+  at.hooks.before = async url => {
+    if (!url.endsWith('/time_travel/bookmark') || !once) return;
+    once = false;
+    await at.live(db => at.store(db).tenants.add({ claimId: crypto.randomUUID(), actor: 'late', tenant: 'late' }));
+  };
+  const stop = await at.run('upgrade', ...CONFIRM);
+  assert.equal(stop.code, 2, stop.text);
+  assert.match(stop.text, /late_write/);
+  assert.equal(at.read().copies[0].bookmark, undefined);
+  await nextSecond();
+  assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+  assert.ok(at.read().copies[1].bookmark);
+  // A record with a bookmark that is not the state of its copy.
+  at.edit(record => { record.copies[0].bookmark = record.copies[1].bookmark; });
+  const name = at.read().copies[0].path.split('/').at(-1);
+  const go = from => at.run('restore', '--copy', name, '--from', from, '--confirm-lost-writes', 'unknown');
+  let no = await go('bookmark');
+  const count = /--confirm-lost-writes (\d+)/.exec(no.text)?.[1];
+  if (no.code === 2 && count) no = await at.run('restore', '--copy', name, '--from', 'bookmark', '--confirm-lost-writes', count);
+  assert.equal(no.code, 3, no.text);
+  assert.match(no.text, /does not show the copy.*run the same command with --from file\./);
+  const back = await at.run('restore', '--copy', name, '--from', 'file', '--confirm-lost-writes', String(at.read().restore.count));
+  assert.equal(back.code, 0, back.text);
+}));

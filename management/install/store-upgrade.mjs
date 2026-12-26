@@ -67,7 +67,8 @@ function notice({ from, folder, lists, owner, byHand }) {
     ...owner?.record.provider !== 'cloudflare' ? [] : [`Cloudflare keeps the bookmark of this moment for ${BOOKMARK_LIFE}. ` +
       `"restore" takes a bookmark for ${BOOKMARK_DAYS} days, and the copy file at any time.`],
     'A table that you added yourself with a name that starts with "_" is not in the copy, and a restore of a local store does not keep it.',
-    'A hosted service answers 503 until the new code runs. A local service must be stopped first.',
+    'A hosted service that already runs the older code can go on until the new code is deployed. A new start of the older code answers 503. ' +
+      'If the deploy fails, run "upgrade" again soon. A local service must be stopped first.',
     `If this command stops, run ${byHand ? 'it' : '"upgrade"'} again. Do not install the older package.`,
     'Finish or cancel a store move with the older package first.',
     `These grants get more meaning in later packages. Check them:${more.length ? '' : ' none'}`, ...more.map(grantLine)];
@@ -195,7 +196,8 @@ export async function upgradeStore(driver, { owner = null, options, folder, stop
     if (moved.from !== from) throw new Error('another command moved the store');
   } catch (error) {
     const { code, same, late } = await causeOf(driver, { from, head: entry.head, rules, code: error.code });
-    if (code === 'late_write' || late) undo();
+    // The bookmark came after the copy, so with a later write it is another state than the copy.
+    if (code === 'late_write' || late) { delete entry.bookmark; undo(); }
     if (code !== 'unknown') refuse(`${code}: ${stops(byHand)[code]}`);
     // The database refused the batch, and a new read shows the old store.
     if (same && error.kind === 'unavailable') {

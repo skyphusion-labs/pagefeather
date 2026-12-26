@@ -100,7 +100,10 @@ export const OLD_MOVE = 'This move was started by an older package. Finish or ca
 
 // Only the same command goes on with a restore that stopped. No other command changes the store until then.
 // When a part of the service is gone, only the file of the copy is put back: it closes the store first.
-export const restoreLine = (record, path) => `A restore is not finished. Run this command again: ${commandLine(record, path,
+// A local delete takes the copies first, so one that stopped can leave an open restore with no copy.
+export const restoreLine = (record, path) => !record.copies?.some(copy => copy.path.endsWith(`/${record.restore.copy}`))
+  ? `A restore is not finished, and its copy is deleted. To end the delete of the store, run: ${commandLine(record, path, 'remove --delete-store')}`
+  : `A restore is not finished. Run this command again: ${commandLine(record, path,
   `restore --copy ${record.restore.copy} --from ${['script', 'pullzone', 'domain'].some(kind => record.steps?.[kind]?.state === 'deleted') ? 'file' : record.restore.from} --confirm-lost-writes ${record.restore.count}`)}`;
 export function noOpenRestore(record, path) {
   // This package starts no move while a restore is open, so an older package started that one.
@@ -163,9 +166,16 @@ export const isMovedName = (record, name) =>
 export const unknownSteps = record => Object.entries(record.steps)
   .filter(([, step]) => step.state === 'sent').map(([kind, step]) => ({ kind, name: step.name }));
 
+// The default host name of an earlier Bunny pull zone of this install. It went with that zone.
+export function lostOrigin({ name, origin, steps }) {
+  const zone = origin && new RegExp(`^https://(${name}-[a-z0-9]{1,16})\\.b-cdn\\.net$`).exec(origin)?.[1], pullzone = steps?.pullzone;
+  return Boolean(zone) && !(pullzone?.state === 'created' && pullzone.name === zone);
+}
+
 // The CLI calls this before it prints a first registration link (N18).
 export function requireAcceptedHost(record) {
-  if (!record?.origin || record.hostAccepted !== new URL(record.origin).hostname) {
+  if (!record?.origin || lostOrigin(record)) refuse('The service has no host name now. Run "install" first.');
+  if (record.hostAccepted !== new URL(record.origin).hostname) {
     refuse('Accept the host name first: run "pagefeather manage install" with --accept-host-name <host>.');
   }
 }

@@ -30,7 +30,7 @@ import { createHash } from 'node:crypto';
 import { DB_TOKEN_SECRET, DB_URL_SECRET, WRITES_OFF, bunnyEnvironment, checkBunnyEnvironment } from '../hosts/bunny-config.mjs';
 import { NO_CACHE, WRITES_VAR, writesEnabled } from '../hosts/guard.mjs';
 import { ProviderError, apiClient, fromService, required } from './api.mjs';
-import { switchDiffers } from './record.mjs';
+import { lostOrigin, switchDiffers } from './record.mjs';
 
 // The one edge rule of the pull zone: each reply leaves with the header that the service gives it.
 const RULE_NAME = 'Pagefeather: replies are not cached';
@@ -171,11 +171,7 @@ export function bunnyProvider({ key, fetchImpl, sleep = ms => new Promise(done =
       const zone = await readZone(record.steps.pullzone.id);
       return `https://${required(zone?.Hostnames?.find(item => item.IsSystemHostname)?.Value)}`;
     },
-    // The default host name of an earlier pull zone of this install. It went with that zone.
-    lostOrigin({ name, origin, steps: { pullzone } }) {
-      const zone = origin && new RegExp(`^https://(${name}-[a-z0-9]{1,16})\\.b-cdn\\.net$`).exec(origin)?.[1];
-      return Boolean(zone) && !(pullzone?.state === 'created' && pullzone.name === zone);
-    },
+    lostOrigin,
     storeAccess: record => ({ provider: 'bunny', databaseId: record.steps.database.id, key }),
     // A token for one database. The caller hands it on and does not write it down.
     async issueStoreToken(record, { expiresAt } = {}) {
