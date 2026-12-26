@@ -1,0 +1,235 @@
+#!/bin/bash
+# shellcheck disable=SC2034  # the variables are read by the functions sourced from box-job.sh
+# The repeat step of a box job (#4732, TM-RP1226 N7, N10, N12). Offline: the real runarm and repeat functions of box-job.sh, the real
+# repeats.py, stubbed edges. repeats.py is tested in repeats_test.py. Runs under macOS /bin/bash 3.2.
+here=$(cd "$(dirname "$0")" && pwd) || exit 1
+T=$(mktemp -d "${TMPDIR:-/tmp}/box-rep.XXXXXX") || exit 1
+trap 'rm -rf "${T:?}"' EXIT
+JOB=${BOX_JOB:-$here/box-job.sh}
+REAL_TIMEOUT=$(command -v timeout || command -v gtimeout) || { echo "FAIL box-repeats-test: no timeout command"; exit 1; }
+FAILS=0
+ok() { if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; FAILS=$((FAILS + 1)); fi; }
+fn() {  # fn <name>: the source of one function of box-job.sh, up to the first line that is only a closing brace
+  local l; l=$(grep -n "^$1() {" "$JOB" | head -1 | cut -d: -f1); [ -n "$l" ] || return 1
+  if sed -n "${l}p" "$JOB" | grep -q '}[[:space:]]*\(#.*\)\{0,1\}$'; then sed -n "${l}p" "$JOB"; else sed -n "${l},\$p" "$JOB" | awk '{print} /^}/{exit}'; fi
+}
+{ fn runarm; fn repeat_tier; fn repeat_name_secs; fn repeat_run; fn repeat_count; fn repeat_step; } > "$T/fns.src"
+consts=$(grep -m1 '^REPEAT_SECS=' "$JOB")
+
+mkdir -p "$T/c"
+cat > "$T/c/vps-run.sh" <<'EOT'
+#!/bin/bash
+suite=$2 run=$4; which=$(basename "$run")
+mkdir -p "$run"
+specs=$([ -z "${PF_SPECS_FILE:-}" ] || tr '\n' ',' < "$PF_SPECS_FILE")
+echo "$suite $which recording=${PF_RECORDING-unset} each=${PF_REPEAT_EACH-} specs=$specs name=${PF_NAME_SECS-} total=${PF_TOTAL_SECS-} kill=${PF_NAME_KILL-}" >> "$SEEN"
+[ -z "${PF_GREPS_FILE:-}" ] || echo "$which $(wc -l < "$PF_GREPS_FILE" | tr -d ' ')" >> "$SEEN.greps"
+[ "${HANG:-}" != "$which" ] || { [ "$which" != counted ] || : > "$run/name-1.started"; sleep 60; exit 0; }
+python3 -I - "$which" "$run" <<'PY'
+import json, sys
+def spec(title, line, status, first, n=1):
+    return {"title": title, "file": "a.spec.js", "line": line, "tests": [{"status": status, "results": [{"status": first}]}] * n}
+which, run = sys.argv[1:3]
+if which == "counted":
+    specs, rec, out = [spec("SECRET-TITLE $(touch marker)", 3, "expected", "passed", 5)], "off", run + "/name-1.json"
+    open(run + "/name-1.started", "w").close()
+else:
+    specs, rec, out = [spec("SECRET-TITLE $(touch marker)", 3, "unexpected", "failed"), spec("fine", 9, "expected", "passed")], "on", run + "/report.json"
+json.dump({"config": {"metadata": {"pfRecording": rec}}, "stats": {"run": which}, "suites": [{"title": "a.spec.js", "specs": specs}]}, open(out, "w"))
+PY
+[ "$which" != recorded ] || { cp "$(dirname "$SEEN")/O/repeats-$suite.json" "$(dirname "$SEEN")/mid.json" 2>/dev/null; exit "${RECRC:-0}"; }
+EOT
+
+job() {  # job <dir> [total ok 1|0] [seconds of the counted run]: the real runarm of the wc arm, then a marker for the next step of the job
+  mkdir -p "$1/O" "$1/pf"
+  (
+    cd "$1" || exit 1
+    ROOT=$1; O=$1/O; PFD=$1/pf; C=$T/c; SITE_KIND=a; PF_TIER_VAL=Hyperdrive; ARM_SECS=30; RECORDING=on
+    export SEEN=$1/seen
+    eval "$consts"
+    [ -z "${3:-}" ] || { REPEAT_SECS=$3; REPEAT_EVIDENCE_SECS=20; }
+    totalok=${2:-1}
+    site_url() { echo https://x.example; }
+    site_secrets() { APW=x; STOK=x; }
+    log() { echo "$*" >> "$ROOT/log"; }; jobfail() { echo "$*" >> "$ROOT/jobfail"; }; boxlog_stop_lines() { :; }; arm_result_note() { :; }; expected_total() { echo 1; }
+    total_ok() { [ "$totalok" = 1 ]; }; report_total() { echo 1; }
+    python3() {
+      case "$*" in
+        *seed.py*) printf 'x=1\n' > "$ROOT/seed-wc-sitex/creds.env" ;;
+        *"runner.py summarize"*) return 0 ;;
+        *"runner.py prepare"*"/repeat-"*) echo repeat >> "$ROOT/prepared"; [ -s "$O/report-wc.json" ] || echo early >> "$ROOT/early"; [ -z "${REFUSE:-}" ] || return 1 ;;
+        *repeats.py*) shift 2; echo "$1 under=${UNDER:-none}" >> "$ROOT/parsed"; command python3 -I "$here/repeats.py" "$@" ;;
+        *) return 0 ;;
+      esac
+    }
+    timeout() {
+      case "$*" in *vps-run.sh*) "$REAL_TIMEOUT" "$@"; return ;; esac
+      local how=""
+      while case $1 in -*) true ;; *) false ;; esac; do how="$how$1 "; shift; done; UNDER="$how$1"; shift; "$@"; local rc=$?; UNDER=""; return $rc
+    }
+    . "$T/fns.src"
+    runarm wc sitex wc SEED_X=1
+    echo ran > "$ROOT/next"
+  ) > "$1/out" 2>&1
+}
+jsq() { python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); print(";".join("%d/%d/%s" % (e["passed"], e["runs"], e["reason"]) for e in d["names"]))' "$1" 2>/dev/null; }
+
+job "$T/d"
+seen=$(cat "$T/d/seen" 2>/dev/null)
+ok "the failed test runs again: 5 times with recording off, then once with recording on, after the arm" "$([ "$seen" = "wc run-wc recording=on each= specs= name= total= kill=
+wc counted recording=off each=5 specs=a.spec.js:3, name=720 total=3540 kill=600
+wc recorded recording=on each= specs=a.spec.js:3, name= total=840 kill=600" ] && echo 0 || echo 1)"
+ok "loop: the counted and the recorded run get the pattern file of the select, one line for each filter" "$([ "$(cat "$T/d/seen.greps")" = "counted 1
+recorded 1" ] && echo 0 || echo 1)"
+ok "S3: the select and each count run under a hard time limit" "$([ "$(cat "$T/d/parsed")" = "select under=--signal=KILL 80
+count under=--signal=KILL 80
+count under=--signal=KILL 80" ] && echo 0 || echo 1)"
+ok "the count file holds the count of the recording-off run" "$([ "$(jsq "$T/d/O/repeats-wc.json")" = "5/5/ok" ] && echo 0 || echo 1)"
+ok "the count file says recording off and that the recorded run ran" "$(grep -q '"recording": "off"' "$T/d/O/repeats-wc.json" && grep -q '"evidence": "ran"' "$T/d/O/repeats-wc.json" && echo 0 || echo 1)"
+ok "the counts are written before the recorded run, with evidence not-run" "$([ "$(jsq "$T/d/mid.json")" = "5/5/ok" ] && grep -q '"evidence": "not-run"' "$T/d/mid.json" && echo 0 || echo 1)"
+RECRC=124 job "$T/c1"
+ok "a recorded run that was cut is not evidence that ran" "$([ "$(jsq "$T/c1/O/repeats-wc.json")" = "5/5/ok" ] && grep -q '"evidence": "not-run"' "$T/c1/O/repeats-wc.json" && echo 0 || echo 1)"
+RECRC=1 job "$T/c2"
+ok "a recorded run that ends with a failed test is evidence that ran" "$(grep -q '"evidence": "ran"' "$T/c2/O/repeats-wc.json" && echo 0 || echo 1)"
+# a second job on the same root: nothing of the first one may count
+job "$T/old"
+REFUSE=1 job "$T/old"
+ok "a prepare that refuses gives no count: every selected name reads not-started" "$([ "$(jsq "$T/old/O/repeats-wc.json")" = "0/0/not-started" ] && echo 0 || echo 1)"
+ok "old files of an earlier job on the root are not read: no count and no evidence" "$(grep -q '"evidence": "not-run"' "$T/old/O/repeats-wc.json" && [ ! -e "$T/old/repeat-wc/counted/name-1.json" ] && [ ! -e "$T/old/repeat-wc/recorded/report.json" ] && echo 0 || echo 1)"
+ok "N10: the first report did not change (it is the report of the arm run)" "$(cmp -s "$T/d/run-wc/report.json" "$T/d/O/report-wc.json" && grep -q '"run": "run-wc"' "$T/d/O/report-wc.json" && echo 0 || echo 1)"
+ok "N10: the first report is copied before the first repeat" "$([ ! -e "$T/d/early" ] && [ -s "$T/d/prepared" ] && echo 0 || echo 1)"
+ok "N10, N13: the only file the repeats add to the shipped folder is repeats-wc.json" "$([ "$(cd "$T/d/O" && for f in *.json; do printf '%s ' "$f"; done)" = "repeats-wc.json report-wc.json " ] && [ -z "$(find "$T/d/O" -mindepth 1 -type d)" ] && echo 0 || echo 1)"
+ok "SM-11: no job log line holds a test title or a file path of a test" "$(grep -q 'repeats' "$T/d/log" && ! grep -q 'SECRET-TITLE\|a\.spec' "$T/d/log" && echo 0 || echo 1)"
+ok "N7: the planted title made no file" "$([ -z "$(find "$T/d" -name marker)" ] && echo 0 || echo 1)"
+ok "a repeat adds no job failure" "$([ ! -e "$T/d/jobfail" ] && echo 0 || echo 1)"
+
+mkdir -p "$T/h/pf/tests/ci"
+printf '{"suites": {"wc": [{"name": "a.spec.js > SECRET-TITLE \\\\x24(touch marker)", "class": "known", "kinds": ["w-kind-a"]}]}}' > "$T/h/pf/tests/ci/name_baseline.json"
+job "$T/h"
+ok "the baseline file of the box tree is read with the tier of the site kind: a known name is not run again" "$([ "$(jsq "$T/h/O/repeats-wc.json")" = "0/0/hint" ] && [ "$(wc -l < "$T/h/seen" | tr -d ' ')" = 1 ] && echo 0 || echo 1)"
+
+job "$T/n" 0
+ok "an arm with a wrong total is not measured: no repeat runs and no count file" "$([ "$(wc -l < "$T/n/seen" | tr -d ' ')" = 1 ] && [ ! -e "$T/n/O/repeats-wc.json" ] && echo 0 || echo 1)"
+
+start=$(date +%s)
+HANG=counted job "$T/g" 1 2
+took=$(($(date +%s) - start))
+ok "N12: a counted run that hangs is ended by its time limit and the job goes on" "$([ -e "$T/g/next" ] && [ "$took" -lt 40 ] && grep -q 'counted run exit 124' "$T/g/log" && echo 0 || echo 1)"
+ok "N12: the name that was cut reads short" "$([ "$(jsq "$T/g/O/repeats-wc.json")" = "0/0/short" ] && echo 0 || echo 1)"
+
+for k in approach-a:p-approach-a paid-dosql:p-paid-dosql a:w-kind-a b-dosql:w-b-dosql; do
+  got=$( . "$T/fns.src"; SITE_KIND=${k%:*}; repeat_tier )
+  ok "tier of SITE_KIND=${k%:*}" "$([ "$got" = "${k#*:}" ] && echo 0 || echo 1)"
+done
+ok "S4: a SITE_KIND with no tier word gets no hint" "$([ "$( . "$T/fns.src"; SITE_KIND=zzz; repeat_tier )" = none ] && echo 0 || echo 1)"
+ok "the time of one name is 6 test timeouts of the suite: wp 100 s, wc 120 s" "$([ "$( . "$T/fns.src"; echo "$(repeat_name_secs wp) $(repeat_name_secs wc) $(repeat_name_secs wc-api)" )" = "600 720 720" ] && echo 0 || echo 1)"
+
+# SM-05: the time of the repeats is a term of the box budget and of the two copies that judge the token life
+box_budget() { ( ARMS=$1; ARM_SECS=$2; eval "$consts"; eval "$(grep -E '^NSUITE=0; XTRA=0; for a in|^BUDGET=\$\(\(NSUITE' "$JOB")"; echo "$BUDGET" ); }
+for arms in 'wp' 'wp wc wc-api' 'serial wp wc wc-api latency' 'upgrade' 'import'; do
+  want=$(box_budget "$arms" 14400)
+  got=$(python3 -I -c 'import sys; sys.path[:0] = [sys.argv[1] + "/round", sys.argv[1]]; import kinds, preflight; i = {"ARMS": sys.argv[2], "ARM_SECS": "14400"}; print(kinds.budget(i), preflight.token_budget(i))' "$here" "$arms")
+  ok "SM-05: budget of '$arms' is one number in box-job.sh, kinds.py and preflight.py ($want)" "$([ "$got" = "$want $want" ] && echo 0 || echo 1)"
+done
+(
+  cd "$T" || exit 1
+  mkdir -p "$T/k"; : > "$T/kills"; : > "$T/c.env"; C=$T/c; eval "$consts"; . "$T/fns.src"
+  timeout() { while case $1 in -*) true ;; *) false ;; esac; do shift; done; local lim=$1; shift
+    case "$*" in *vps-run.sh*) echo "run $lim ${PF_KILL_AFTER} ${PF_NAME_KILL}" >> "$T/kills" ;; *) echo "other $lim" >> "$T/kills" ;; esac; }
+  export -n PF_KILL_AFTER PF_NAME_KILL 2>/dev/null || true
+  repeat_run wp "$T/work" "$T/k/counted" https://x "$T/c.env" none "$REPEAT_SECS" off "$REPEAT_RUNS" 600
+  repeat_run wp "$T/work" "$T/k/recorded" https://x "$T/c.env" none "$REPEAT_EVIDENCE_SECS" on
+)
+# the longest a suite arm can take: ARM_SECS, each repeat run to its KILL, each prepare and the two reads to their limits
+read -r runs others name_kill <<EOF
+$(awk '$1 == "run" { r += $3; k = k (k == "" || k == $4 ? "" : " ") ; k = $4; if ($3 - $2 != $4) bad = 1 } $1 == "other" { o += $2 } END { print r, o, (bad ? "bad" : k) }' "$T/kills")
+EOF
+parse=$(eval "$consts"; echo "$REPEAT_PARSE_SECS")
+ok "M1: the KILL of one name in vps-run.sh is the KILL of the whole run ($name_kill s)" "$([ "$name_kill" = 600 ] && echo 0 || echo 1)"
+ok "M1: the box budget of wp is ARM_SECS plus the two KILL times plus the two prepares and the two reads plus 7200 (box $(box_budget wp 14400))" "$([ "$(box_budget wp 14400)" = $((14400 + runs + others + 3 * parse + 7200)) ] && echo 0 || echo 1)"
+ok "SM-22: the repeat count of box-job.sh is the one repeats.py demands" "$(eval "$consts"; [ "$REPEAT_RUNS" = "$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import repeats; print(repeats.RUNS)' "$here")" ] && echo 0 || echo 1)"
+
+# vps-run.sh: the filters come from a file, one for each line, and never from a split variable (N7)
+printf 'a.spec.js:3\nsub/b.spec.js:12\n' > "$T/filters"
+dry() { DRY=1 PF_SPECS_FILE=$1 PF_REPEAT_EACH=$2 bash "$here/vps-run.sh" run "$3" "$T/work" "$T/vr" 2>&1; }
+out=$(dry "$T/filters" 5 wp)
+ok "vps-run.sh: the wp run gets each filter and --repeat-each" "$(printf '%s\n' "$out" | grep -q 'playwright test --config=.* a\.spec\.js:3 sub/b\.spec\.js:12 --repeat-each=5' && echo 0 || echo 1)"
+out=$(dry "$T/filters" 5 wc)
+ok "vps-run.sh: the setup projects of wc get no filter and no repeat" "$(printf '%s\n' "$out" | grep 'project=site setup' | grep -vq 'spec\|repeat' && printf '%s\n' "$out" | grep -q 'no-deps a\.spec\.js:3 sub/b\.spec\.js:12 --repeat-each=5' && echo 0 || echo 1)"
+for bad in '--config=x' '-g' 'a b.spec.js:3' 'a.spec.js' 'a.spec.js:3 --x' '$(touch m):1'; do
+  printf '%s\n' "$bad" > "$T/bad"
+  dry "$T/bad" 5 wp > "$T/bad.out"; rc=$?
+  ok "vps-run.sh: the filter line '$bad' stops the run" "$([ $rc = 3 ] && ! grep -q 'playwright test' "$T/bad.out" && echo 0 || echo 1)"
+done
+: > "$T/empty"; dry "$T/empty" 5 wp > "$T/empty.out"; rc=$?
+ok "vps-run.sh: an empty filter file stops the run, so it never runs the whole suite" "$([ $rc = 3 ] && ! grep -q 'playwright test' "$T/empty.out" && echo 0 || echo 1)"
+dry "$T/filters" '5 --x' wp > "$T/each.out"; rc=$?
+ok "vps-run.sh: a repeat number that is not 1 to 9 stops the run" "$([ $rc = 3 ] && ! grep -q 'playwright test' "$T/each.out" && echo 0 || echo 1)"
+
+# S1: one Playwright command for each name, each with its own time limit, all inside one total (the real vps-run.sh)
+mkdir -p "$T/bin"
+ln -s "$REAL_TIMEOUT" "$T/bin/timeout"
+. "$here/pins.env"
+printf '#!/bin/bash\ncase "$*" in */wc-*) echo %s ;; *) echo %s ;; esac\n' "$WC_SHA" "$WP_DEVELOP_SHA" > "$T/bin/git"
+printf '#!/bin/bash\necho "python3 $*" | grep -o "runner.py [a-z-]*" >> "$CALLS"\nexit 0\n' > "$T/bin/python3"
+cat > "$T/bin/npx" <<'EOT'
+#!/bin/bash
+echo "pw $*" >> "$CALLS"
+echo "grep=${PF_NAME_GREP-unset}" >> "$CALLS"
+case "$*" in *'site setup'*) exit 0 ;; esac
+[ -z "${SLOW:-}" ] || case "$*" in *"$SLOW"*) sleep 30 ;; esac
+[ -z "${STUCK:-}" ] || case "$*" in *"$STUCK"*) trap '' INT; sleep 30 > /dev/null 2>&1 & echo $! > "$RUN/child.pid"; wait ;; esac
+[ -z "${LEFT:-}" ] || case "$*" in *"$LEFT"*) (trap '' INT; exec sleep 30) > /dev/null 2>&1 & echo $! > "$RUN/child.pid" ;; esac
+echo '{"report": true}' > "$RUN/report.json"
+case "$*" in *fails.spec*) exit 1 ;; esac
+EOT
+cp "$T/bin/npx" "$T/bin/pnpm"
+chmod +x "$T/bin/git" "$T/bin/python3" "$T/bin/npx" "$T/bin/pnpm"
+names() {  # names <suite> <dir> <seconds of one name> <seconds in total> <filter>...: the real vps-run.sh, not DRY
+  local suite=$1 d=$2 one=$3 total=$4; shift 4
+  mkdir -p "$d/run" "$d/work/wp-$WP_DEVELOP_SHA/tests/e2e" "$d/work/wc-$WC_SHA/plugins/woocommerce/tests/e2e"
+  printf 'PF_CONFORMANCE_SUITE=%s\n' "$suite" > "$d/run/env"
+  printf '%s\n' "$@" > "$d/filters"
+  [ -n "${NOGREPS:-}" ] || local i
+  [ -n "${NOGREPS:-}" ] || for i in $(seq 1 $#); do printf '\\u0020n%s$\n' "$i"; done > "$d/greps"
+  PATH="$T/bin:$PATH" CALLS=$d/calls RUN=$d/run PF_SPECS_FILE=$d/filters PF_GREPS_FILE=$d/greps PF_REPEAT_EACH=5 PF_NAME_SECS=$one PF_TOTAL_SECS=$total PF_NAME_KILL=5 \
+    "$T/bin/timeout" --signal=INT 60 bash "$here/vps-run.sh" run "$suite" "$d/work" "$d/run" > "$d/out" 2>&1
+}
+gone() {  # gone <pid file>: the process of the file does not live (a killed orphan needs a moment to be reaped)
+  local pid; pid=$(cat "$1") && [ -n "$pid" ] || return 1
+  for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || return 0; sleep 0.2; done
+  kill -KILL "$pid" 2>/dev/null; return 1
+}
+have() { (cd "$1/run" && for f in name-*; do [ -e "$f" ] && printf '%s ' "$f"; done); }
+names wp "$T/p" 20 50 'b.spec.js:2' 'fails.spec.js:4' 'a.spec.js:1'
+ok "S1: one Playwright command for each name, in the order of the file, each with one filter" "$([ "$(grep '^pw ' "$T/p/calls" | sed 's/.*config=[^ ]* //')" = "b.spec.js:2 --repeat-each=5
+fails.spec.js:4 --repeat-each=5
+a.spec.js:1 --repeat-each=5" ] && echo 0 || echo 1)"
+ok "S1: each name has its own report, also when a test of it fails" "$([ "$(have "$T/p")" = "name-1.json name-1.rc name-1.started name-2.json name-2.rc name-2.started name-3.json name-3.rc name-3.started " ] && echo 0 || echo 1)"
+names wc "$T/q" 20 50 'b.spec.js:2' 'a.spec.js:1'
+ok "S1: wc runs the setup project and the login check one time, then each name" "$([ "$(grep -c 'site setup' "$T/q/calls")" = 1 ] && [ "$(grep -c 'runner.py check-state' "$T/q/calls")" = 1 ] && [ "$(grep -c -- '--no-deps [ab]\.spec\.js:[12] --repeat-each=5' "$T/q/calls")" = 2 ] && echo 0 || echo 1)"
+ok "S1: the login check is before the first test of a name" "$([ "$(grep -n 'check-state' "$T/q/calls" | cut -d: -f1)" -lt "$(grep -n -- '--no-deps' "$T/q/calls" | head -1 | cut -d: -f1)" ] && echo 0 || echo 1)"
+ok "loop: each name command gets its own pattern, in the order of the filters" "$([ "$(grep '^grep=' "$T/p/calls")" = "$(sed 's/^/grep=/' "$T/p/greps")" ] && echo 0 || echo 1)"
+ok "loop: the setup project of wc gets no pattern" "$([ "$(grep -A1 'site setup' "$T/q/calls" | tail -n 1)" = "grep=unset" ] && echo 0 || echo 1)"
+mkdir -p "$T/g"; printf '\\u0020a$\n' > "$T/g/greps"; NOGREPS=1 names wp "$T/g" 20 40 'a.spec.js:1' 'b.spec.js:2'; rc=$?
+ok "loop: a pattern file with another line count stops the run" "$([ $rc = 3 ] && ! grep -q '^pw ' "$T/g/calls" 2>/dev/null && echo 0 || echo 1)"
+mkdir -p "$T/h"; printf '.*|x y\n' > "$T/h/greps"; NOGREPS=1 names wp "$T/h" 20 40 'a.spec.js:1'; rc=$?
+ok "loop: a pattern line of another form stops the run" "$([ $rc = 3 ] && ! grep -q '^pw ' "$T/h/calls" 2>/dev/null && echo 0 || echo 1)"
+# a name that does not end on the INT is killed PF_NAME_KILL seconds later, and the next name runs
+start=$(date +%s)
+STUCK=stuck.spec names wp "$T/k9" 2 40 'stuck.spec.js:1' 'a.spec.js:1'
+ok "S1: a name that ignores the INT is killed and the next name runs" "$([ $(($(date +%s) - start)) -lt 25 ] && [ "$(cat "$T/k9/run/name-1.rc")" = 137 ] && [ -s "$T/k9/run/name-2.json" ] && echo 0 || echo 1)"
+ok "S6: the KILL leaves no process of the group" "$(gone "$T/k9/run/child.pid" && echo 0 || echo 1)"
+LEFT=a.spec names wp "$T/l" 20 40 'a.spec.js:1'
+ok "S5: after a name ends by itself no process of its group is left" "$([ "$(cat "$T/l/run/name-1.rc")" = 0 ] && gone "$T/l/run/child.pid" && echo 0 || echo 1)"
+ok "S1: vps-run.sh gives no timeout the -k flag (uutils then sends KILL at once, so the INT never lands)" "$(grep -v '^ *#' "$here/vps-run.sh" | grep -Eq 'timeout .*(-k |--kill-after)' && echo 1 || echo 0)"
+mkdir -p "$T/o/run"; echo '{"old": true}' > "$T/o/run/name-1.json"; echo 0 > "$T/o/run/name-1.rc"
+SLOW=slow.spec names wp "$T/o" 2 40 'slow.spec.js:1'
+ok "vps-run.sh: the old report and exit code of a name are removed before the name runs" "$([ ! -e "$T/o/run/name-1.json" ] && [ "$(cat "$T/o/run/name-1.rc")" = 124 ] && echo 0 || echo 1)"
+start=$(date +%s)
+SLOW=slow.spec names wp "$T/s" 2 40 'slow.spec.js:1' 'a.spec.js:1'
+ok "S1: a name past its time is ended and the next name runs" "$([ $(($(date +%s) - start)) -lt 25 ] && [ "$(cat "$T/s/run/name-1.rc")" = 124 ] && [ ! -e "$T/s/run/name-1.json" ] && [ -s "$T/s/run/name-2.json" ] && echo 0 || echo 1)"
+SLOW=slow.spec names wp "$T/u" 20 3 'slow.spec.js:1' 'a.spec.js:1' 'b.spec.js:2'
+ok "S1: after the total time no name starts" "$([ "$(have "$T/u")" = "name-1.rc name-1.started " ] && echo 0 || echo 1)"
+
+if [ "$FAILS" = 0 ]; then echo "PASS box-repeats-test"; else echo "FAIL box-repeats-test: $FAILS"; exit 1; fi
