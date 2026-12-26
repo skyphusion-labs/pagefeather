@@ -162,7 +162,8 @@ cat > "$T/bin/npx" <<'EOT'
 echo "pw $*" >> "$CALLS"
 case "$*" in *'site setup'*) exit 0 ;; esac
 [ -z "${SLOW:-}" ] || case "$*" in *"$SLOW"*) sleep 30 ;; esac
-[ -z "${STUCK:-}" ] || case "$*" in *"$STUCK"*) trap '' INT; sleep 30 ;; esac
+[ -z "${STUCK:-}" ] || case "$*" in *"$STUCK"*) trap '' INT; sleep 30 > /dev/null 2>&1 & echo $! > "$RUN/child.pid"; wait ;; esac
+[ -z "${LEFT:-}" ] || case "$*" in *"$LEFT"*) (trap '' INT; exec sleep 30) > /dev/null 2>&1 & echo $! > "$RUN/child.pid" ;; esac
 echo '{"report": true}' > "$RUN/report.json"
 case "$*" in *fails.spec*) exit 1 ;; esac
 EOT
@@ -175,6 +176,11 @@ names() {  # names <suite> <dir> <seconds of one name> <seconds in total> <filte
   printf '%s\n' "$@" > "$d/filters"
   PATH="$T/bin:$PATH" CALLS=$d/calls RUN=$d/run PF_SPECS_FILE=$d/filters PF_REPEAT_EACH=5 PF_NAME_SECS=$one PF_TOTAL_SECS=$total PF_NAME_KILL=5 \
     "$T/bin/timeout" --signal=INT 60 bash "$here/vps-run.sh" run "$suite" "$d/work" "$d/run" > "$d/out" 2>&1
+}
+gone() {  # gone <pid file>: the process of the file does not live (a killed orphan needs a moment to be reaped)
+  local pid; pid=$(cat "$1") && [ -n "$pid" ] || return 1
+  for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || return 0; sleep 0.2; done
+  kill -KILL "$pid" 2>/dev/null; return 1
 }
 have() { (cd "$1/run" && for f in name-*; do [ -e "$f" ] && printf '%s ' "$f"; done); }
 names wp "$T/p" 20 50 'b.spec.js:2' 'fails.spec.js:4' 'a.spec.js:1'
@@ -189,6 +195,9 @@ ok "S1: the login check is before the first test of a name" "$([ "$(grep -n 'che
 start=$(date +%s)
 STUCK=stuck.spec names wp "$T/k9" 2 40 'stuck.spec.js:1' 'a.spec.js:1'
 ok "S1: a name that ignores the INT is killed and the next name runs" "$([ $(($(date +%s) - start)) -lt 25 ] && [ "$(cat "$T/k9/run/name-1.rc")" = 137 ] && [ -s "$T/k9/run/name-2.json" ] && echo 0 || echo 1)"
+ok "S6: the KILL leaves no process of the group" "$(gone "$T/k9/run/child.pid" && echo 0 || echo 1)"
+LEFT=a.spec names wp "$T/l" 20 40 'a.spec.js:1'
+ok "S5: after a name ends by itself no process of its group is left" "$([ "$(cat "$T/l/run/name-1.rc")" = 0 ] && gone "$T/l/run/child.pid" && echo 0 || echo 1)"
 ok "S1: vps-run.sh gives no timeout the -k flag (uutils then sends KILL at once, so the INT never lands)" "$(grep -v '^ *#' "$here/vps-run.sh" | grep -Eq 'timeout .*(-k |--kill-after)' && echo 1 || echo 0)"
 start=$(date +%s)
 SLOW=slow.spec names wp "$T/s" 2 40 'slow.spec.js:1' 'a.spec.js:1'

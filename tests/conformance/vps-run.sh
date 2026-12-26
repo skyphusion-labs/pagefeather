@@ -88,7 +88,8 @@ bounded() {  # bounded <seconds> <more> <command>...
     alarm $lim;
     1 until waitpid($pid, 0) == $pid;
     $st = $?; alarm 0;
-    if ($cut) { kill "KILL", -$pid; exit($killed ? 137 : 124) }
+    kill "KILL", -$pid;   # no process of the group stays after its name, also after a normal end
+    exit($killed ? 137 : 124) if $cut;
     exit($st & 127 ? 128 + ($st & 127) : $st >> 8)' "$@"
 }
 # The shell that timeout runs must trap the cap's INT (#3696). timeout signals that shell and then its process group, and

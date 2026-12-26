@@ -1338,6 +1338,7 @@ repeat_run() {  # repeat_run <suite> <work dir> <run dir> <base url> <creds.env>
   local rsuite=$1 rwork=$2 rdir=$3 rbase=$4 rcreds=$5 rtier=$6 rsecs=$7 rec=$8 each=${9:-}
   # shellcheck disable=SC1090
   ( set -a; . "$rcreds"; set +a; timeout "$REPEAT_PREPARE_SECS" python3 -I $C/runner.py prepare --suite "$rsuite" --base-url "$rbase" --cache on --run-dir "$rdir" ) > "$rdir.prepare.log" 2>&1 || return 1
+  # The 60 s of PF_TOTAL_SECS must stay: a name runs in its own process group (bounded, vps-run.sh), which the outer KILL does not reach, so its own KILL must come first.
   PF_SPECS_FILE=${rdir%/*}/filters PF_REPEAT_EACH=$each PF_RECORDING=$rec PF_KILL_AFTER=$((rsecs + REPEAT_KILL_S)) PF_NAME_SECS=${10:-} PF_TOTAL_SECS=$((rsecs - 60)) PF_NAME_KILL=$REPEAT_KILL_S PF_TIER=$rtier timeout --signal=INT "$rsecs" bash $C/vps-run.sh run "$rsuite" "$rwork" "$rdir" > "$rdir.run.log" 2>&1
 }
 repeat_step() {  # repeat_step <arm = suite> <work dir> <base url> <creds.env> <PF_TIER>; the output of the runs stays in $ROOT/repeat-<arm> (it holds test names)
