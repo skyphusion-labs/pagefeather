@@ -978,6 +978,7 @@ jobs:
         run: |
           bash tests/conformance/vps-gb-browsers-test.sh
           bash tests/conformance/vps-pw-cut-test.sh
+          bash tests/conformance/box-recording-test.sh
           python3 -I tests/conformance/runner_test.py
           python3 -I tests/conformance/matrix_test.py
           python3 -I tests/conformance/gaps_test.py
