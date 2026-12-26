@@ -52,7 +52,7 @@ _RESULT = (r"\*\*%s expected, %s unexpected of %s\*\*, skipped %s\." % (_N, _N, 
            r"\*\*NOT RUN, arm cut by the [0-9]{1,6} s time cap(; %s expected, %s unexpected of %s seen)?\.\*\*" % (_N, _N, _N),
            r"\*\*done, the box job exited 0\.\*\*",
            r"\*\*NOT RUN, aborted: cq[a-z0-9]{4}[pw]-b[0-9]{2} [A-Z0-9_]{1,40}\.\*\*",   # #3376: a canary box torn down at another box's first defect
-           r"\*\*STOP, box failed: [A-Z0-9_]{1,40}(; %s expected, %s unexpected of %s seen)?\.\*\*" % (_N, _N, _N))   # #4079: this box's own job failed
+           r"\*\*STOP, box failed: [A-Z0-9_]{1,40}(; site add (%s) at step (%s))?(; %s expected, %s unexpected of %s seen)?\.\*\*" % ("|".join(C.ADD_CLASSES), "|".join(C.ADD_STEPS), _N, _N, _N))   # #4079: this box's own job failed
 _VERSION = r"v(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})"   # a final release tag; an -rc tag is not one
 _BUILD = r"(?:Main|Release %s) `[0-9a-f]{8}`" % _VERSION
 # A row is built from integers, the record's own sha and stem, and fixed words. The PR job accepts nothing else (a row is box-derived data until proven otherwise).
@@ -119,12 +119,14 @@ def _stream_text(e):
     return STREAM_WORDS.get(e.get("stream"), "")
 
 
-def _failed_result(code, r=None):
-    """#4079: the fixed cell of a box whose own job failed: the class code and, when the arm was counted, its integers. Never the box's own line."""
+def _failed_result(code, r=None, line=""):
+    """#4079: the fixed cell of a box whose own job failed: the class code, for a failed site add its class and step words (#4185, from the closed lists only), and, when the arm was counted, its integers. Never the box's own line."""
     seen = ""
     if isinstance(r, dict) and all(type(r.get(k)) is int and 0 <= r[k] <= 9999999 for k in ("expected", "unexpected", "total")):
         seen = "; %d expected, %d unexpected of %d seen" % (r["expected"], r["unexpected"], r["total"])
-    return "**STOP, box failed: %s%s.**" % (code if isinstance(code, str) and _CODE.fullmatch(code) else "UNCLASSIFIED", seen)
+    words = C.add_words(line) if isinstance(line, str) else None
+    add = "; site add %s at step %s" % words if words else ""
+    return "**STOP, box failed: %s%s%s.**" % (code if isinstance(code, str) and _CODE.fullmatch(code) else "UNCLASSIFIED", add, seen)
 
 
 def build_rows(rec):
@@ -149,7 +151,7 @@ def build_rows(rec):
             issues.append({"title": "conformance round %s: %s ended in %s" % (rec["tag"], job, e["code"]), "code": e["code"],
                            "body": "Round %s, box %s, class %s, code %s.\n%s%s%s\n" % (rec["tag"], stem, e["end"], e["code"], _scan_text(b.get("scan")), _arms_text(e.get("arms")), _stream_text(e) + line)})
             for a in suite or b["arms"][:1]:
-                rows.append(_row("%s %s %s" % (tag if suite else tag + "-arms", tier, a), plan, date, cmd, _failed_result(e["code"], (e.get("arms") or {}).get(a))))
+                rows.append(_row("%s %s %s" % (tag if suite else tag + "-arms", tier, a), plan, date, cmd, _failed_result(e["code"], (e.get("arms") or {}).get(a), e.get("line"))))
             continue
         if e["end"] == "aborted":   # #3376: the row names the first defect; a line of any other shape is an issue, never a row
             m = K.ABORT_LINE_RE.fullmatch(e.get("line") or "")
