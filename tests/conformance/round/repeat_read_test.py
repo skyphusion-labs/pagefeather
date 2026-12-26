@@ -203,6 +203,25 @@ class Parser(unittest.TestCase):
             RR.RD.redact_text = real
         self.assertLessEqual(sum(len(run) ** 2 for t in seen for run in re.findall(r"[\w.-]+", t) if "pwd" in run), RR.WORK_MAX)
 
+    def test_redact_never_gets_a_long_white_space_run(self):
+        # the time of redact_text grows with the white space after a secret word (and with its square after "authorization:"), and RUN_MAX and the work count do not see it
+        seen, real = [], RR.RD.redact_text
+
+        def spy(text):
+            seen.append(text)
+            return real(text)
+        at, over = "x > pwd" + " " * 8 + "at", "x > pwd" + " " * 9 + "over"
+        others = ["x > token" + "\\xa0" * 9, "x > secret" + "\\u2003" * 9, "x > authorization:" + " " * 500 + "y"]
+        names = [at, over] + others
+        RR.RD.redact_text = spy
+        try:
+            v = self.read(doc([entry(n, 2) for n in names]), first=names)
+        finally:
+            RR.RD.redact_text = real
+        self.assertEqual(sorted(set(seen)), ["pwd" + " " * 8 + "at", "x"])
+        self.assertEqual(RR.SPACE_MAX, 8)
+        self.assertEqual(rows(v), {n: (5, 2, "ok") for n in names})   # not given to redact_text: it still matches as written
+
     def test_many_usual_names_with_secret_words_are_inside_the_work_bound(self):
         names = ["application-passwords.spec.ts > Application passwords > %04d creates an application-password and a consumer_key" % i for i in range(FR.MAX_NAMES)]
         v = self.read(doc([entry(n) for n in names]), first=names)

@@ -20,10 +20,12 @@ The join has limits. Each one reads "not repeated", which blocks, and gives no c
   - a known secret VALUE that was masked in one of the two files and not in the other: COLLECT cannot make that mask;
   - a mask that crosses a name part, or two entries: the box file is ONE line. A curl or wget word in one entry and a user flag in a later one give a mask that the report
     does not have, and a quoted flag value can join two entries into one. The names of those entries read "no-entry";
-  - a part with a word run over RUN_MAX that redaction changed: it is not given to redact_text, which has no time bound of its own, so it matches only as written;
+  - a part with a word run over RUN_MAX, or a white space run over SPACE_MAX, that redaction changed: it is not given to redact_text, which has no time bound of its own, so
+    it matches only as written;
   - two names that the box file holds with one spelling (they differ only in a masked value): the file has a name two times, so each name of that arm has no count.
 
-One read has a bound on the work of redact_text: WORK_MAX. A file over it is REFUSED, so each name of that arm has no count.
+One read has a bound on the work of redact_text: RUN_MAX, SPACE_MAX and WORK_MAX. A file over WORK_MAX is REFUSED, so each name of that arm has no count. The file and the
+first names share that bound, and the first names come from the box report: a box can get its own arm REFUSED through test titles alone. That blocks.
 Stdlib only; runs under `python3 -I`.
 """
 import hmac
@@ -59,7 +61,10 @@ FILE_MAX = 1024 * 1024
 DOMAIN = b"pf-conformance-repeats-v1"
 MAX_BYTES = len(FL.SUITE_ARMS) * FR.MAX_NAMES * (2 * FR.MAX_NAME + 96) + 4096
 RUN_MAX = 64   # the longest run of letters, digits, _ . - in a name part that redact_text gets
-_LONG_RUN = re.compile(r"[\w.-]{%d}" % (RUN_MAX + 1))
+# A rule of redact.py takes white space after its word, and backtracks over it for each start in the run (and, after "authorization:", over its square). So the work count
+# below holds only with short white space.
+SPACE_MAX = 8
+_LONG_RUN = re.compile(r"[\w.-]{%d}|\s{%d}" % (RUN_MAX + 1, SPACE_MAX + 1))
 _RUN = re.compile(r"[\w.-]+")
 # The slow rule of redact.py is SECRET_KV, on a run that holds one of its words; its time grows faster than the length of the run. So one read counts length x length
 # of each such run that it gives to redact_text, over the file and the first names, and stops at WORK_MAX. The number is work, not seconds.
