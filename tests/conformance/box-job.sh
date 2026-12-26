@@ -24,6 +24,8 @@
 # step log open writes to an inode that is no longer in /root/out (RV-1629c B2). Any failure deletes the stage, leaves one
 # STOP.txt in /root/out, and exits 20 or more. A site that was added (or that an arm read from) must give all 5 sensitive
 # outputs: fewer is a STOP, "not readable" is not "not there" (RV-1629c B1). That needs tests/conformance/scan.py at PF_SHA.
+# SUMMARY (#4176): for each report-<arm>.json of the stage the EXIT trap writes summary-<arm>.json (summary_box.py: the closed fields of each
+# failure, no trace and no report body), before redact.py. A failure of that step writes the word summary-failed to finalize.log (not to job.log or the log stream: COLLECT shows their last line) and changes nothing else.
 # Test hooks: BOX_ROOT, BOX_OUT, BOX_FINALIZE_ONLY=1 with BOX_TEST_BODY=<file> (sourced as the job body),
 # BOX_TEST_PAUSE=1 (finalize stops after the trap is cleared) and BOX_TEST_AFTERSCAN=<script> (run with the stage dir
 # between the scan and the tar); tests/conformance/box-job-test.sh uses them.
@@ -145,6 +147,7 @@ ARM_SECS=${ARM_SECS:-36000}   # rc1212 #2232: the time limit of each suite arm (
 UPGRADE_FROM_SHA=${UPGRADE_FROM_SHA:-}; UPGRADE_DB_VERSION=${UPGRADE_DB_VERSION:-}; UPGRADE_FROM_TAG=""; UPGRADE_DB_MODE=""; PFD_OLD=$ROOT/pf-old; UPG_WIN_START=""; UPG_WIN_END=""   # mr1214 #2547
 RECORDING=${RECORDING:-on}; DB_CLOCK_TICK=${DB_CLOCK_TICK:-}; SERIAL_ROUNDS=${SERIAL_ROUNDS:-10}; SERIAL_WIN_START=""; SERIAL_WIN_END=""; WP_WIN_START=""; WP_WIN_END=""   # pq1210 #2101
 REPEAT_SECS=3600; REPEAT_EVIDENCE_SECS=900; REPEAT_PREPARE_SECS=300; REPEAT_KILL_S=600; REPEAT_PARSE_SECS=80; REPEAT_RUNS=5; REPEAT_REFUSED_RC=90   # #4732: the time caps, the repeat count and the exit of a repeat run whose prepare refused (no Playwright exit) of repeat_step; constants, never a job input (round/kinds.py REPEAT_ARM_S)
+SUMMARY_SECS=30   # #4176: the limit of the summary of one arm, in the EXIT trap, after every suite; a constant, never a job input
 FORBID_TAG=pc1202; STATE_BUCKET_IN=${STATE_BUCKET_NAME:-}; STATE_BUCKET_NAME=${STATE_BUCKET_NAME:-wp-on-cf-tfstate}   # STATE_BUCKET_IN: the job input as given, before the default (broker_names compares it)   # TM-BL1203 MUST 3: names carry the sprint tag, never pc1202
 TAG_RE='^([a-z]{2}[0-9]{4}[a-z]?|cq[a-z0-9]{4}[pw])$'   # the mr1214 form, and the automated round form cq + 4 letters or digits + the lane p or w (#2761); nothing wider
 PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; PROD_SITEMAP_PREFIX=6b50a17e; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"   # pagefeather#2069
@@ -907,6 +910,16 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
   } > "$f"
 }
 
+summary_step() {  # summary_step <values file>: #4176, wiring step 1. summary-<arm>.json next to each report-<arm>.json, while the report is still raw. It never sets stop, rc or a job failure
+  local a
+  rm -f "$ROOT/summary.words"
+  for a in wp wc wc-api; do
+    rm -f "$O/summary-$a.json" "$ROOT/summary.tmp"
+    [ -f "$O/report-$a.json" ] || continue
+    timeout --signal=KILL "$SUMMARY_SECS" python3 -I "$S/summary_box.py" --values-file "$1" --report "$O/report-$a.json" --out "$ROOT/summary.tmp" > "$ROOT/summary.out" 2>&1 \
+      && mv "$ROOT/summary.tmp" "$O/summary-$a.json" || { rm -f "$ROOT/summary.tmp"; echo summary-failed >> "$ROOT/summary.words"; }
+  done
+}
 finalize() {
   local rc=$? s stop="" vf=$ROOT/vals.txt msg x="" live="" azl="" bsl="" n
   trap - EXIT
@@ -962,9 +975,11 @@ finalize() {
       timeout --signal=KILL "$REPEAT_PARSE_SECS" python3 -I "$S/repeats.py" mask --values-file "$vf" --counts "$f" --report "$O/report-${f##*/repeats-}" > "$ROOT/mask.out" 2>&1 || stop="the mask of the repeats files failed"
     done
   fi
+  [ -n "$stop" ] || summary_step "$vf"   # before redact.py --enforce: the report it reads is still raw
   if [ -z "$stop" ]; then
     msg=$(python3 -I "$S/redact.py" --values-file "$vf" --enforce "$O" 2>&1) || stop="redact failed"
     echo "$msg" > "$O/finalize.log"
+    [ ! -f "$ROOT/summary.words" ] || cat "$ROOT/summary.words" >> "$O/finalize.log"
   fi
   if [ -z "$stop" ]; then
     python3 -I "$S/scan.py" check --values-file "$vf" "$O" >> "$O/finalize.log" 2>&1 || stop="the pre-ship scan failed (see below)"

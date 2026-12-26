@@ -980,6 +980,7 @@ jobs:
           bash tests/conformance/vps-pw-cut-test.sh
           bash tests/conformance/box-recording-test.sh
           bash tests/conformance/box-repeats-test.sh
+          bash tests/conformance/box-summary-test.sh
           python3 -I tests/conformance/repeats_test.py
           python3 -I tests/conformance/runner_test.py
           python3 -I tests/conformance/matrix_test.py
@@ -2288,6 +2289,14 @@ jobs:
         run: |
           python3 -I tests/ci/failure_rows_test.py
           python3 -I tests/ci/failure_rows.py --check-repo .
+      - name: Failure summaries are masked, strict and name only failed tests (#4176)
+        # tests/ci/failure_summary_rows.py is the one reader of docs/results/failure-summaries/<tag>.md. --check-repo refuses a
+        # byte outside the form, a text or path a mask would change, and a name the names file of that round does not hold.
+        # summary_test.py plants hostile input in the extractor, the masks, the collect filter and the signed object.
+        run: |
+          python3 -I tests/ci/failure_summary_rows_test.py
+          python3 -I tests/conformance/round/summary_test.py
+          python3 -I tests/ci/failure_summary_rows.py --check-repo .
       - name: The pinned test-name baseline is cited and current (#4658, #3662)
         # tests/ci/name_baseline.json holds the unstable-test rule and the names that failed in the pinned rounds. --check is
         # red when an entry has no citation, its doc line is gone, its name is in no pinned report, or a suite pin moved.

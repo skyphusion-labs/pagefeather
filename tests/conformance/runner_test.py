@@ -272,6 +272,23 @@ def run(argv, env):
     return rc, out.getvalue(), err.getvalue()
 
 
+def masks_every_key():
+    """#4176: the value one key takes never hides the key behind it (print_r prints an empty value as nothing), and the forms of a PHP array."""
+    for line in ("Array ( [password] => [token] => OnlyLetters )", "[consumer_secret] => [consumer_key] => OnlyLetters", "password => token => OnlyLetters",
+                 "pw          : auth = OnlyLetters", "[api_key:%s:private] => OnlyLetters" % ("A" * 120), '["password"]=> string(11) "OnlyLetters"'):
+        got = runner.top_error_reason({"message": "Error: got " + line})
+        ok("a secret value does not stay: %r" % line[:50]) if "OnlyLetters" not in got else bad("a secret value stays in %r" % got)
+    # The word behind `bearer` or `basic` was masked before the keys were read, so a key in that place kept its value.
+    for line in ("bearer token= OnlyLetters", "basic password: OnlyLetters", "bearer password => OnlyLetters", "authorization: Bearer password: OnlyLetters",
+                 "bearer basic OnlyLetters"):
+        got = runner.top_error_reason({"message": "Error: got " + line})
+        ok("an auth word does not hide a key: %r" % line) if "OnlyLetters" not in got else bad("a secret value stays in %r" % got)
+    # A key mask takes the whole name, so a short piece before a `/` no longer belongs to a long run: it goes with the mask.
+    for name in ("", "a" * 30, "a" * 60):
+        got = runner.top_error_reason({"message": "Error: got QzdihVx/" + name + "pwd: x"})
+        ok("no piece of a long run stays, name of %d" % len(name)) if "QzdihVx" not in got or not name else bad("a piece of a long run stays in %r" % got)
+
+
 def main():
     t = tempfile.mkdtemp(prefix="conf-runner.")
     try:
@@ -1249,6 +1266,7 @@ def main():
     finally:
         shutil.rmtree(t, ignore_errors=True)
     pins_agree()
+    masks_every_key()
     print()
     if FAILS:
         print("FAIL runner_test: %d" % len(FAILS))
