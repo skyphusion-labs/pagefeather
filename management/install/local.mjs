@@ -10,7 +10,7 @@ import { dropSnapshot, OLD_MOVE } from './move-store.mjs';
 import { EMPTY_STORE, loadRecord, locked, newRecord, noOpenRestore, OLD_SCHEMA, OLD_STORE, refuse, restoreLine, saveRecord, switchText } from './record.mjs';
 import { copiesFolder, deleteCopy, recordedCopy, sideFiles, sqlite, writerIn } from './store-copy.mjs';
 import { localRestore, restoreFile, restoreStore } from './store-restore.mjs';
-import { openRights } from './store-rights.mjs';
+import { WENT_BACK, openRights, wentBack } from './store-rights.mjs';
 import { upgradeStore, versionOf } from './store-upgrade.mjs';
 import { GENERATION_VAR, STORE_ID_VAR } from '../hosts/store-vars.mjs';
 
@@ -366,6 +366,7 @@ export async function upgradeLocal({ options = {}, recordPath, out }) {
     await notHalf(record);
     const { driver, close } = await sqliteAt(record.storePath);
     try {
+      if (await wentBack({ record, path: recordPath, save: () => saveRecord(recordPath, record), driver, out })) refuse(WENT_BACK);
       const { from, to } = await upgradeStore(driver, { owner: { record, path: recordPath, save: () => saveRecord(recordPath, record) }, options,
         folder: copiesFolder(recordPath), out, stopped: () => stoppedAt(portOf(record)),
         copy: version => recordedCopy(driver, { record, recordPath, from: version, out }) });

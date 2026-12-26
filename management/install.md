@@ -301,6 +301,10 @@ shows that it is gone. A passkey leaves it when it is revoked, not when it is of
 `passkey enable` can turn on a passkey that is off. If you want to keep a right that came back, its line stays. A grant word that the older
 package does not know has no command there. Remove that grant after the next upgrade.
 
+A right that left the list stays in the record in `settledRights`, as long as the record names a
+copy. If a later restore finds such a right in the store again, it puts the right in the list again,
+because the store can have gone back. That is also so when you gave the right again yourself.
+
 If the list is empty, `restore` says what it compared: tokens, grants, passkeys, enrollments and
 policies. Other things of the copy also come back. **A passkey that waited for the operator at the
 time of the copy waits again, also if you refused it after the copy, and it can be accepted until
@@ -317,9 +321,24 @@ writes to the store are refused. The local start command does not read the recor
 service before the restore ends. If Cloudflare does not take the bookmark, run the command with
 `--from file` and the same copy. After that, it cannot go back to the bookmark.
 
-If a Time Travel call got no reply, Cloudflare can still do it later. If the service still refuses
-the store after the restore ended and the older package ran its `upgrade`, run the same `restore`
-again with this package. Then run the older `upgrade` again.
+If a Time Travel call got no reply, Cloudflare can still do it later. The store then goes back to
+the bookmark, and **the work that you did after the restore is lost too**: a right that you took away
+is there again. The service refuses the store, because its writer generation is an earlier one. The
+same is true for a store file or a database that you put back yourself.
+
+1. Run `copies` with this package. It says that the store went back, names the rights of the list
+   that are there again, and prints the `restore` command.
+2. Run that command. The count is `unknown`, because the store does not show what was lost.
+3. Do the work of the list again, before the service answers and before the older `upgrade`.
+4. Run the older `upgrade` again.
+
+A request that closes the store can also land late. It changes nothing, with one exception: a version 1
+store that `restore` put back and that had no `upgrade` after it. That store loses its version marker,
+and the service refuses it. The same `restore` command puts it back.
+
+A store that is put back with the same writer generation cannot be seen: the service serves it, and
+`copies` says nothing. If you put a store back yourself, run `restore` after it. It lists the rights
+that had left the list and are there again.
 
 **A store move of an older package.** An older package does not see an open restore, so it can start
 a `move-store` during it. Finish or cancel that move with the older package first. Then run the

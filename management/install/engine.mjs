@@ -9,12 +9,12 @@ import { fromService } from './api.mjs';
 import { quiet, readerFor } from './quiet.mjs';
 import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
 import { dropSnapshot, moveStore, OLD_MOVE, snapshotLeft, snapshotLine } from './move-store.mjs';
-import { HALF_STORE, isMovedName, kindOf, loadRecord, locked, movedName, newRecord, noOpenRestore, OLD_STORE, refuse, reopen, restoreLine,
+import { EMPTY_STORE, HALF_STORE, isMovedName, kindOf, loadRecord, locked, movedName, newRecord, noOpenRestore, OLD_STORE, refuse, reopen, restoreLine,
   saveRecord, switchDiffers, switchText, unknownSteps } from './record.mjs';
 import { LOSS_WINDOW_MS } from './operator.mjs';
 import { copiesFolder, deleteCopy, recordedCopy } from './store-copy.mjs';
 import { hostedRestore, restoreStore } from './store-restore.mjs';
-import { openRights } from './store-rights.mjs';
+import { WENT_BACK, isBehind, openRights, wentBack } from './store-rights.mjs';
 import { upgradeStore } from './store-upgrade.mjs';
 
 // The kinds that the operator can record as removed by their own choice.
@@ -264,7 +264,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   async function storeState(record) {
     const state = await store.read(accessTo(record));
     if (state.version > store.version) refuse('The store has a newer schema than this package. Use the newer package. Nothing was changed.');
-    if (record.store.setUp && !state.version) refuse('The store is empty, and the record says that it was set up. It is not set up again.');
+    if (record.store.setUp && !state.version) refuse(record.copies?.length ? EMPTY_STORE : 'The store is empty, and the record says that it was set up. It is not set up again.');
     // Version 1 has no writer to compare. A store that is set up must name this install.
     if (state.version > 1 && (state.writer ? state.writer.storeId !== record.storeId : record.store.setUp)) {
       refuse('The store belongs to another install. Nothing was changed.');
@@ -496,6 +496,10 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       await present(record);
       await sameSwitch(record);
       const state = await storeState(record);
+      if (isBehind(record, state.writer)) {
+        const { driver, close } = await store.open(accessTo(record), { readOnly: true });
+        try { if (await wentBack({ record, path: recordPath, save: () => save(record), driver, out })) refuse(WENT_BACK); } finally { close?.(); }
+      }
       // Only this command, run by the operator, moves the schema. It never lowers it. A move whose end was not
       // seen is read again, after the time in which the provider can lose it.
       if (state.version < store.version || record.schemaMove) {

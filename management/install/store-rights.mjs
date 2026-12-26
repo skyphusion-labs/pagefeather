@@ -4,14 +4,15 @@
 import { actions, tenantGrants } from '../actions.mjs';
 import { SCHEMA_VERSION, storeHead } from '../schema.mjs';
 import { checks } from '../store.mjs';
+import { decodeBase64url } from '../webauthn.mjs';
 import { HIDDEN, quoted } from './audit-lines.mjs';
 import { commandLine } from './record.mjs';
-import { writerIn } from './store-copy.mjs';
+import { copyName, writerIn } from './store-copy.mjs';
 import { isWriter, versionOf } from './store-upgrade.mjs';
 
 const PAGE = 500;
 const live = {
-  token: now => ({ from: 'tokens', where: `revoked_at IS NULL AND expires_at > ${now}`, id: 'digest', principal: 'principal' }),
+  token: now => ({ from: 'tokens', where: `revoked_at IS NULL AND expires_at > ${now}`, id: 'digest', principal: 'principal', more: ', expires_at AS until' }),
   grant: () => ({ from: 'grants', where: 'true', principal: 'principal', action: 'action' }),
   // A store move turns each passkey off, and "passkey enable" turns it on again. Only an audit row of its
   // revoke keeps it off, so a passkey without that row is a right, on or off.
@@ -21,6 +22,7 @@ const live = {
   enrollment: () => ({ from: 'enrollments', where: "state = 'active'", more: ', admin_origin AS origin' }),
   policy: () => ({ from: 'policies', where: 'self_confirm = 1' }),
 };
+const isPasskeyId = value => { try { decodeBase64url(value); return true; } catch { return false; } };
 // An enrollment with another admin origin is another right.
 const keyOf = ({ kind, tenant, site, id, principal, action, origin = null }) => JSON.stringify([kind, tenant, site, id, principal, action, origin]);
 
@@ -43,15 +45,18 @@ export async function rightsOf(driver) {
 
 // known: the store has the audit rows of the copy and a whole chain after them. Without that, a right of the
 // copy that the store also has can still be one that was taken away. was: the admin origin that the store has now.
-export function lostRights(copy, store, known) {
-  const now = [...store?.values() ?? []];
+// settled: rights that came back with an earlier restore and were then gone. If the store has one again, it can
+// be that the store went back, so it is in the list too.
+export function lostRights(copy, store, known, settled = []) {
+  const now = [...store?.values() ?? []], before = new Set(settled.map(keyOf));
   const withWas = item => {
     const other = item.kind === 'enrollment' &&
       now.find(row => row.kind === item.kind && row.tenant === item.tenant && row.site === item.site && row.origin !== item.origin);
     return other ? { ...item, was: other.origin } : item;
   };
-  return known ? [...copy].filter(([key]) => !store.has(key)).map(([, item]) => withWas(item))
-    : [...copy.values()].map(item => ({ ...withWas(item), maybe: true }));
+  const sure = key => Boolean(store) && !store.has(key) && (known || before.has(key));
+  return [...copy].filter(([key]) => !known || sure(key) || before.has(key))
+    .map(([key, item]) => ({ ...withWas(item), ...sure(key) ? {} : { maybe: true } }));
 }
 
 // Put new items with the open ones of an earlier restore. A right that is known to come back stays known.
@@ -64,6 +69,14 @@ function setOpen(record, items) {
   if (items.length) record.openRights = items;
   else delete record.openRights;
 }
+// The rights that are gone from the store stay in the record while it names a copy: a store that goes back to an
+// earlier state has them again. A token that ended by its time cannot come back.
+export function keepSettled(record, items = []) {
+  const all = new Map([...record.settledRights ?? [], ...items].filter(({ until }) => !(until <= Date.now()))
+    .map(({ maybe, off, was, ...item }) => [keyOf(item), item]));
+  if (all.size && record.copies?.length) record.settledRights = [...all.values()];
+  else delete record.settledRights;
+}
 // Only a read of the store of this record that shows the right gone takes an item out. A version 1 store has
 // no writer row, so it counts only after a restore of a version 1 copy.
 export async function settleRights(record, driver, { generation, version } = { generation: record.generation, version: record.restored?.version }) {
@@ -72,6 +85,7 @@ export async function settleRights(record, driver, { generation, version } = { g
   const right = found === 1 ? version === 1 : found > 1 && isWriter(writerIn(await storeHead(driver)), { storeId: record.storeId, generation });
   if (!right) throw new Error('not the store of the record');
   const now = await rightsOf(driver);
+  keepSettled(record, record.openRights.filter(item => !now.has(keyOf(item))));
   setOpen(record, record.openRights.filter(item => now.has(keyOf(item))).map(({ off, ...item }) => now.get(keyOf(item)).off ? { ...item, off: true } : item));
 }
 
@@ -88,7 +102,9 @@ function nameOf({ kind, tenant, site, id, principal, action, origin }) {
 // The words of the command that takes a right away, or null if a value cannot be put in a command as it is
 // printed. A package of an older store takes only the actions that it knows, and fewer of them for a tenant.
 export function rightCommand({ kind, tenant, site, id, principal, action, was, off }, older) {
-  const plain = (...values) => values.every(value => typeof value === 'string' && value !== '' && value.search(HIDDEN) < 0);
+  const safe = value => typeof value === 'string' && value !== '' && value.search(HIDDEN) < 0;
+  // "pagefeather manage" reads such a value as an option, except the id of a passkey (#4088).
+  const plain = (...values) => values.every(value => safe(value) && !value.startsWith('--'));
   if (kind === 'token') return plain(tenant, id) ? `revoke --tenant ${quoted(tenant)} --token-id ${quoted(id)}` : null;
   if (kind === 'grant') {
     if (!plain(tenant, principal, ...site === null ? [] : [site]) || !checks.word(action)) return null;
@@ -97,7 +113,7 @@ export function rightCommand({ kind, tenant, site, id, principal, action, was, o
   }
   if (!plain(tenant, site)) return null;
   const at = `--tenant ${quoted(tenant)} --site ${quoted(site)}`;
-  if (kind === 'passkey') return plain(id) && !(older && off) ? `passkey revoke ${at} --credential ${quoted(id)}` : null;
+  if (kind === 'passkey') return (plain(id) || isPasskeyId(id)) && !(older && off) ? `passkey revoke ${at} --credential ${quoted(id)}` : null;
   // The site had another admin origin when it was counted. That one goes back.
   if (kind === 'enrollment' && was !== undefined) return plain(was) ? `enroll ${at} --admin-origin ${quoted(was)}` : null;
   return kind === 'enrollment' ? `suspend ${at}` : `policy ${at} --self-confirm no`;
@@ -124,20 +140,45 @@ export function sayOpenRights({ record, path, older, out }) {
   say('Rights of a copy that may have been taken away after it:', maybe);
 }
 
+export const WENT_BACK = 'The store was not changed, and nothing was deployed.';
 export const NOT_READ = 'The store was not read, so the next list is the one of the last read.';
+
+// Only a store that went back has an earlier writer generation than the record.
+export const isBehind = (record, writer) => writer?.storeId === record.storeId && writer.generation < record.generation;
+
+// A late Time Travel call, or a store that was put back: the settled rights that the store has again are open
+// again. Only a restore gives the store the generation of the record or a later one.
+export async function wentBack({ record, path, save, driver, out }) {
+  const version = await versionOf(driver), writer = version > 1 ? writerIn(await storeHead(driver)) : null;
+  if (record.restore || !isBehind(record, writer)) return false;
+  const now = await rightsOf(driver), copies = record.copies ?? [];
+  mergeRights(record, (record.settledRights ?? []).filter(item => now.has(keyOf(item))));
+  save();
+  // A copy that was made after the last restore has the later state.
+  const copy = copies.findLast(({ head }) => head && writerIn(head).generation === record.generation) ??
+    copies.find(entry => copyName(entry) === record.restored?.copy);
+  out(`The store went back to an earlier state: it has writer generation ${writer.generation}, and the record has ${record.generation}. A late Time Travel call does this, and a store that was put back. ` +
+    `The service refuses this store. The work that was done in the store after the last restore is lost, and must be done again. ${copy
+      ? `First run this command: ${commandLine(record, path, `restore --copy ${copyName(copy)} --from file`)}`
+      : 'The record names no copy to go back to.'}`);
+  sayOpenRights({ record, path, older: version !== SCHEMA_VERSION, out });
+  return true;
+}
 
 // For "copies" and "upgrade": read the store again, then print what is still open. open(): the store, to read.
 export async function openRights({ record, path, save, open, out }) {
-  if (!record.openRights?.length) return;
+  keepSettled(record);
+  if (!record.openRights?.length && !record.restored) return;
   let older = true;
   try {
     const { driver, close } = await open();
     try {
+      if (await wentBack({ record, path, save, driver, out })) return;
       older = await versionOf(driver) !== SCHEMA_VERSION;
       // A restore that did not end can have taken the rows away for a time.
       if (!record.restore) await settleRights(record, driver);
     } finally { close?.(); }
     save();
-  } catch { out(NOT_READ); }
+  } catch { if (record.openRights) out(NOT_READ); }
   sayOpenRights({ record, path, older, out });
 }

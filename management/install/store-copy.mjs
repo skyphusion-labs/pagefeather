@@ -8,6 +8,7 @@ import process from 'node:process';
 import { schemaDigest, storeHead, storeObjects, storedVersion } from '../schema.mjs';
 import { managementStore } from '../store.mjs';
 import { privateRoot } from '../tenant-profile.mjs';
+import { quoted } from './audit-lines.mjs';
 import { refuse, saveRecord } from './record.mjs';
 
 const PAGE = 100;
@@ -29,11 +30,13 @@ export const sideFiles = path => ['-wal', '-shm', '-journal'].map(end => path + 
 
 export const copiesFolder = recordPath => join(dirname(resolve(recordPath)), 'copies');
 
+const folderRule = folder => `The folder ${folder} must be a folder of this user with mode 700, and no part of its path can be a link. Nothing was changed.`;
+
 // Make the folder if it is not there. It must be a real folder of this user, closed to others.
 async function openFolder(folder) {
   try { mkdirSync(folder, { mode: 0o700 }); } catch (error) { if (error.code !== 'EEXIST') throw error; }
   if (!await privateRoot(folder)) {
-    refuse(`The folder ${folder} must be a folder of this user with mode 700, and no part of its path can be a link. Nothing was changed.`);
+    refuse(folderRule(folder));
   }
 }
 
@@ -216,7 +219,10 @@ export async function recordedCopy(driver, { record, recordPath, from, out, now 
 // Open the copy of an entry. The bytes are read one time, and a new private file holds exactly the bytes that
 // passed the check. A change of the copy after that has no effect.
 export async function openCopy(entry) {
-  const { DatabaseSync, sqliteDriver } = await sqlite();
+  const { DatabaseSync, sqliteDriver } = await sqlite(), folder = dirname(entry.path);
+  if (!await privateRoot(folder) || (lstatSync(folder).mode & 0o777) !== 0o700) {
+    refuse(`${folderRule(folder)} If it is yours, run: chmod 700 ${quoted(folder)}`);
+  }
   if (!entry.sha256) refuse(`The copy ${entry.path} did not end. It can be deleted and not restored. Nothing was changed.`);
   const bytes = readPrivate(entry.path);
   if (sha256(bytes) !== entry.sha256) refuse(`The copy ${entry.path} is not the file that the record names (SHA-256). Nothing was changed.`);
@@ -258,6 +264,8 @@ export async function deleteCopy(record, recordPath, entry, out, unlink = unlink
     if (!gone(file)) stop('is still there');
   }
   record.copies = record.copies.filter(item => item !== entry);
+  // Without a copy no restore can bring these back.
+  if (!record.copies.length) delete record.settledRights;
   saveRecord(recordPath, record);
   out(`removed: the store copy ${path}`);
 }

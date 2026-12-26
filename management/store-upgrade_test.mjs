@@ -2,7 +2,7 @@
 // package (#4696), on each host. The providers are simulated. Plain node:test, so the mutation runner can run it.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -10,17 +10,20 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { fakeCloud, freshOf } from './fixtures/fake-providers.mjs';
+import { fakeCloud, freshOf, pipeline } from './fixtures/fake-providers.mjs';
 import { bytesOf, databaseOf } from './fixtures/sqlite-bytes.mjs';
-import { serviceStore } from './hosts/store.mjs';
-import { runManage } from './install/command.mjs';
+import { bunnyDriver } from './bunny-driver.mjs';
+import { cloudflareHost } from './hosts/cloudflare.mjs';
+import { serviceStore, verifyWriter } from './hosts/store.mjs';
+import { parseManage, runManage } from './install/command.mjs';
 import { localTarget, startCommand } from './install/local.mjs';
 import { moveStore } from './install/move-store.mjs';
 import { makeCopy, openCopy, tableDigests } from './install/store-copy.mjs';
 import { localRestore, parentsFirst } from './install/store-restore.mjs';
-import { mergeRights, rightCommand, rightsOf } from './install/store-rights.mjs';
+import { isBehind, keepSettled, lostRights, mergeRights, rightCommand, rightsOf } from './install/store-rights.mjs';
 import { OLD_DIGESTS, upgradeStore } from './install/store-upgrade.mjs';
 import { siteAddRequest } from './actions.mjs';
+import { issueToken } from './auth.mjs';
 import { SITE_ADD_SWITCH } from './site-add.mjs';
 import { SCHEMA_VERSION, schemaDigest, storeHead, storeObjects } from './schema.mjs';
 import { sqliteDriver } from './sqlite.mjs';
@@ -32,7 +35,7 @@ const environments = { cloudflare: { CLOUDFLARE_API_TOKEN: 'fixture-account-key'
 const HOSTS = ['cloudflare', 'bunny', 'local'], HOSTED = ['cloudflare', 'bunny'];
 const CONFIRM = ['--confirm-store-version', String(SCHEMA_VERSION)];
 const TOKEN = 'a'.repeat(64);
-const TOKEN_RIGHT = { kind: 'token', tenant: 't', site: null, id: TOKEN, principal: 'p', action: null };
+const TOKEN_RIGHT = { kind: 'token', tenant: 't', site: null, id: TOKEN, principal: 'p', action: null, until: 9999999999999 };
 
 async function freePort() {
   const server = createServer();
@@ -231,11 +234,11 @@ for (const host of HOSTS) {
     for (const path of [entry.path, short]) assert.ok(kept.text.includes(`kept: the store copy ${path}`), kept.text);
     assert.doesNotMatch(kept.text, /Everything in the record is gone/);
     assert.ok(existsSync(at.path) && existsSync(entry.path));
-    at.edit(record => { record.schemaMove = { copy: 'a.db' }; record.droppedGrants = [{ copy: 'a.db', state: 'sent', grants: [], other: 0 }]; });
+    at.edit(record => { record.schemaMove = { copy: 'a.db' }; record.droppedGrants = [{ copy: 'a.db', state: 'sent', grants: [], other: 0 }]; record.settledRights = [TOKEN_RIGHT]; });
     const done = await at.run('remove', '--delete-store');
     assert.match(done.text, /Everything in the record is gone/);
     assert.deepEqual(at.copies(), []);
-    if (host !== 'local') assert.deepEqual([at.read().schemaMove, at.read().droppedGrants], [undefined, undefined]);
+    if (host !== 'local') assert.deepEqual([at.read().schemaMove, at.read().droppedGrants, at.read().settledRights], [undefined, undefined, undefined]);
   }));
 
   test(`${host}: copies lists the copies and deletes one by its name`, () => fixture(host, 3, async at => {
@@ -541,6 +544,58 @@ const raw = (db, event, subject, site = 's') => {
   db.prepare("INSERT INTO audit (claim_id, tenant, site, event, subject, actor, at, digest, previous) VALUES (?, 't', ?, ?, ?, 'a', 1, ?, ?)")
     .run('claim-' + (seq + 1), site, event, subject, 'digest-' + (seq + 1), digest);
 };
+
+// One running copy of the service of this package, for the whole test. It reads the live store at each request.
+// read() is a request over HTTP with a token of its own, which revoke() takes away.
+async function warmService(at) {
+  const { token, digest } = issueToken(), { storeId, generation } = at.read();
+  const driver = { read: one => at.live(db => sqliteDriver(db).read(one)), atomic: list => at.live(db => sqliteDriver(db).atomic(list)) };
+  const service = cloudflareHost({ createDriver: () => driver }), adapters = serviceStore({ storeId, generation: String(generation) })(driver);
+  const env = { PF_MANAGEMENT_STORE_ID: storeId, PF_MANAGEMENT_GENERATION: String(generation), PF_MANAGEMENT_ORIGIN: 'https://manage.example', DB: {} };
+  await at.live(db => db.exec(`INSERT INTO grants VALUES ('t', 'p', 's', 'operations.read');
+    INSERT INTO tokens (digest, tenant, principal, expires_at) VALUES ('${digest}', 't', 'p', 9999999999999)`));
+  return { ready: adapters.ready, named: () => verifyWriter(driver, { storeId, generation }),
+    read: async () => (await service.fetch(new Request('https://manage.example/api/v1/tenants/t/sites/s/operations',
+      { headers: { authorization: 'Bearer ' + token } }), env)).status,
+    revoke: () => at.live(db => at.store(db).tokens.revoke({ claimId: newClaimId(), actor: 'test', tenant: 't', digest })) };
+}
+for (const host of HOSTS) {
+  test(`${host}: a warm service does not serve a version 3 store that has its store id and generation`, () => fixture(host, 3, async at => {
+    const service = await warmService(at), old = at.bytes(), put = bytes => host === 'local' ? writeFileSync(at.read().storePath, bytes) : at.setStore(bytes);
+    await upgraded(at);
+    assert.equal(await service.read(), 200);
+    await service.ready();
+    assert.equal((await service.revoke()).kind, 'won');
+    assert.equal(await service.read(), 401);
+    const now = at.bytes();
+    put(old);
+    for (const check of [service.ready, service.named, service.ready]) await assert.rejects(check, /unsupported_schema/);
+    assert.deepEqual([await service.read(), await service.read()], [503, 503]);
+    put(now);
+    assert.equal(await service.read(), 401);
+  }));
+}
+test('cloudflare, bookmark: a warm service gives no read to a revoked token after any call of a restore, also of one that stops', () => {
+  const run = stops => fixture('cloudflare', 3, async at => {
+    const service = await warmService(at);
+    await upgraded(at);
+    assert.equal(await service.read(), 200);
+    await service.revoke();
+    const seen = [];
+    let landed = false;
+    at.hooks.answer = (url, init) => {
+      if (/time_travel\/restore/.test(url)) landed = true;
+      return stops && landed && /UPDATE writer_authority|INSERT INTO writer_authority/.test(String(init?.body)) ? new Response('{}', { status: 500 }) : null;
+    };
+    at.hooks.after = async () => { seen.push(await service.read()); };
+    const done = await back(at, 'bookmark', 1);
+    seen.push(await service.read());
+    assert.equal(done.code === 0, !stops, done.text);
+    assert.ok(landed && seen.length > 5);
+    assert.deepEqual([...new Set(seen)].sort(), [401, 503]);
+  });
+  return run(false).then(() => run(true));
+});
 
 for (const [host, from] of ways) {
   test(`${host}, ${from}: restore gives the rows of the copy with the next generation, writes off and the lost revoke as work`, () =>
@@ -1015,7 +1070,7 @@ test('restore: a store that is not the one of the record takes no item out of th
     for (const bytes of [null, bytesOf(empty), earlier, bytesOf(old)]) {
       if (bytes) writeFileSync(storePath, bytes); else unlinkSync(storePath);
       const { text } = await at.run('copies');
-      assert.match(text, /The store was not read, so the next list is the one of the last read/);
+      assert.match(text, bytes === earlier ? /The store went back to an earlier state/ : /The store was not read, so the next list is the one of the last read/);
       assert.deepEqual(rightLines(text), [revokeLine(at)]);
       assert.deepEqual(at.read().openRights, kept);
       assert.equal(existsSync(storePath), bytes !== null, 'a missing store is not made');
@@ -1034,6 +1089,14 @@ test('restore: an empty hosted database takes no item out of the list', () => fi
   try { empty.exec('CREATE TABLE x (y)'); at.setStore(bytesOf(empty)); } finally { empty.close(); }
   assert.match((await at.run('copies')).text, /The store was not read, so the next list/);
   assert.equal(at.read().openRights.length, 1);
+}));
+
+test('bunny: the fake server ends a transaction that a refused read left open', () => fixture('bunny', 3, async at => {
+  const driver = db => bunnyDriver({ endpoint: 'https://x.lite.bunnydb.net/v2/pipeline', token: 'x', fetcher: async (url, init) => Response.json(pipeline(db, JSON.parse(init.body))) });
+  await at.live(async db => {
+    await assert.rejects(driver(db).read({ sql: 'SELECT * FROM not_there', params: [] }));
+    assert.equal((await driver(db).read({ sql: 'SELECT count(*) AS n FROM tenants', params: [] })).rows[0].n, 1);
+  });
 }));
 
 test('restore: a list that cannot be read again at the end of a restore is kept, and the text says so', () => fixture('cloudflare', 3, async at => {
@@ -1127,6 +1190,148 @@ test('restore: a passkey that is off stays in the list until it is revoked', () 
   await at.live(db => db.exec("DELETE FROM passkeys WHERE credential_id = 'Y3JlZA'"));
   assert.deepEqual(rightLines((await at.run('copies')).text), []);
 }, { seed: RIGHTS }));
+
+// ---- a store that goes back to an earlier state after a restore (H2) ----
+const putBack = (at, bytes) => at.read().provider === 'local' ? writeFileSync(at.read().storePath, bytes) : at.setStore(bytes);
+const revokeRow = at => at.live(async db => assert.equal((await at.store(db).tokens.revoke({ claimId: newClaimId(), actor: 'test', tenant: 't', digest: TOKEN })).kind, 'won'));
+const tokenLine = new RegExp(`^token ${TOKEN} of p in tenant t: pagefeather manage revoke `);
+const oneToken = text => { const lines = rightLines(text); assert.deepEqual([lines.length, tokenLine.test(lines[0])], [1, true], text); };
+for (const [host, from] of ways) {
+  test(`${host}, ${from}: a store of an earlier generation that comes back after the revokes gives an unknown count and the rights again`, () => fixture(host, 3, async at => {
+    const early = at.bytes();
+    await upgraded(at);
+    await revokeRow(at);
+    assert.equal((await back(at, from, 1)).code, 0);
+    await revokeRow(at);
+    assert.deepEqual(rightLines((await at.run('copies')).text), []);
+    assert.deepEqual([at.read().openRights, at.read().settledRights], [undefined, [TOKEN_RIGHT]]);
+    // A late Time Travel call, or a store file or a database that is put back.
+    putBack(at, early);
+    const line = `restore ${nameOf(at).join(' ')} --from file --provider ${host}`;
+    for (const verb of [['copies'], ['upgrade', ...CONFIRM]]) {
+      const { code, text } = await at.run(...verb);
+      assert.equal(code, verb[0] === 'copies' ? 0 : 2, text);
+      assert.match(text, /The store went back to an earlier state: it has writer generation 1, and the record has 2\./);
+      assert.ok(text.includes(line), text);
+      assert.doesNotMatch(text, /The store was not read/);
+      oneToken(text);
+      assert.deepEqual(at.read().openRights, [TOKEN_RIGHT]);
+      at.edit(record => { delete record.openRights; });
+    }
+    sameBytes(at.bytes(), early, 'the store was changed');
+    const ask = await unchanged(at, () => back(at, from, 0));
+    assert.match(ask.text, /does not match\. .*--confirm-lost-writes unknown\.$/);
+    assert.match(ask.text, /its writer generation is not the one of the record/);
+    assert.deepEqual(items(ask.text), [LIST[0]]);
+    const done = await back(at, from, 'unknown');
+    assert.equal(done.code, 0, done.text);
+    oneToken(done.text);
+    assert.doesNotMatch(done.text, NONE);
+    await revokeRow(at);
+    assert.deepEqual(rightLines((await at.run('copies')).text), []);
+  }));
+
+  test(`${host}, ${from}: a store of the same generation that comes back after the revokes gives the rights again`, () => fixture(host, 3, async at => {
+    await upgraded(at);
+    await revokeRow(at);
+    assert.equal((await back(at, from, 1)).code, 0);
+    const restored = at.bytes();
+    await revokeRow(at);
+    await at.run('copies');
+    putBack(at, restored);
+    const ask = await unchanged(at, () => back(at, from));
+    assert.match(ask.text, /Writes after the copy that will be lost: 0$/m);
+    assert.match(ask.text, /^Rights that an earlier restore gave back/m);
+    assert.deepEqual(items(ask.text), [LIST[0]]);
+    const done = await back(at, from, 0);
+    assert.equal(done.code, 0, done.text);
+    assert.doesNotMatch(done.text, NONE);
+    oneToken(done.text);
+    assert.deepEqual(at.read().openRights, [{ ...TOKEN_RIGHT, maybe: true }]);
+    // The revoke is there again, and a new restore knows that the right comes back.
+    await revokeRow(at);
+    await at.run('copies');
+    assert.equal((await back(at, from, 1)).code, 0);
+    assert.deepEqual(at.read().openRights, [TOKEN_RIGHT]);
+  }));
+}
+
+for (const [host, from] of ways.slice(1)) test(`${host}, ${from}: a restore that stopped keeps the count and the rights that it found first`, () => fixture(host, 3, async at => {
+  await upgraded(at);
+  await revokeRow(at);
+  const part = from === 'file' ? 'ALTER TABLE|CREATE TRIGGER' : 'UPDATE writer_authority';
+  at.hooks.answer = (url, init) => new RegExp(part).test(String(init?.body)) ? new Response('{}', { status: 500 }) : null;
+  assert.equal((await back(at, from, 1)).code, 3);
+  // One read that fails is no reason to lose the count.
+  let once = true;
+  at.hooks.answer = (url, init) => {
+    if (!once || !/sqlite_master/.test(String(init?.body))) return null;
+    once = false;
+    return new Response('{}', { status: 500 });
+  };
+  const ask = await back(at, from);
+  assert.equal(once, false);
+  assert.match(ask.text, /--confirm-lost-writes 1\.$/);
+  assert.deepEqual(items(ask.text).slice(0, 1), [LIST[0]]);
+  assert.equal((await back(at, from, 1)).code, 0);
+  assert.deepEqual(at.read().openRights, [TOKEN_RIGHT]);
+}));
+
+test('restore: the rights that are settled leave the record with the last copy, and a token leaves it when it ends', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  await revoke(at);
+  assert.equal((await back(at, 'file', 1)).code, 0);
+  await revokeRow(at);
+  await at.run('copies');
+  assert.deepEqual(at.read().settledRights, [TOKEN_RIGHT]);
+  at.edit(record => { record.settledRights.push({ ...TOKEN_RIGHT, id: 'b', until: 1 }); });
+  await at.run('copies');
+  assert.deepEqual(at.read().settledRights, [TOKEN_RIGHT]);
+  await nextSecond();
+  await upgraded(at);
+  const [one, two] = at.read().copies.map(entry => entry.path.split('/').at(-1));
+  assert.equal((await at.run('copies', '--delete', two)).code, 0);
+  assert.deepEqual(at.read().settledRights, [TOKEN_RIGHT]);
+  assert.equal((await at.run('copies', '--delete', one)).code, 0);
+  assert.equal(at.read().settledRights, undefined);
+}));
+
+test('restore: a store that went back names the copy that was made after the restore, and says when there is no copy', () => fixture('local', 3, async at => {
+  const early = at.bytes();
+  await upgraded(at);
+  assert.equal((await back(at, 'file', 0)).code, 0);
+  await nextSecond();
+  await upgraded(at);
+  putBack(at, early);
+  // An open restore that landed gives the same generation, and it is no store that went back.
+  at.edit(record => { record.restore = { ...record.restored, phase: 'sent' }; });
+  assert.doesNotMatch((await at.run('copies')).text, /went back/);
+  at.edit(record => { delete record.restore; });
+  const names = at.read().copies.map(entry => entry.path.split('/').at(-1));
+  assert.ok((await at.run('copies')).text.includes(`restore --copy ${names[1]} --from file`));
+  await at.run('copies', '--delete', names[1]);
+  assert.ok((await at.run('copies')).text.includes(`restore --copy ${names[0]} --from file`));
+  await at.run('copies', '--delete', names[0]);
+  assert.match((await at.run('copies')).text, /The store went back .* The record names no copy to go back to/);
+}));
+
+test('restore: the list of rights that can come back, with those of an earlier restore', () => {
+  const key = JSON.stringify(['token', 't', null, TOKEN, 'p', null, null]), copy = new Map([[key, TOKEN_RIGHT]]), empty = new Map();
+  const maybe = [{ ...TOKEN_RIGHT, maybe: true }];
+  assert.deepEqual([lostRights(copy, copy, true), lostRights(copy, copy, true, [TOKEN_RIGHT])], [[], maybe]);
+  assert.deepEqual([lostRights(copy, empty, false), lostRights(copy, empty, false, [TOKEN_RIGHT])], [maybe, [TOKEN_RIGHT]]);
+  assert.deepEqual(lostRights(copy, undefined, false, [TOKEN_RIGHT]), maybe, 'a store that was not read');
+  assert.deepEqual(lostRights(empty, copy, true, [TOKEN_RIGHT]), [], 'the copy does not have it');
+  const record = { copies: [] };
+  keepSettled(record, [TOKEN_RIGHT]);
+  assert.equal(record.settledRights, undefined);
+  record.copies.push({});
+  keepSettled(record, [{ ...TOKEN_RIGHT, maybe: true, off: true }]);
+  assert.deepEqual(record.settledRights, [TOKEN_RIGHT]);
+  const writer = generation => ({ storeId: 'a', generation });
+  assert.deepEqual([1, 2, 3].map(generation => isBehind({ storeId: 'a', generation: 2 }, writer(generation))), [true, false, false]);
+  assert.equal(isBehind({ storeId: 'b', generation: 2 }, writer(1)), false);
+});
 
 // ---- an open restore whose store is not closed (C) ----
 for (const [host, from] of ways) {
@@ -1440,6 +1645,41 @@ for (const host of HOSTED) {
     }));
   }
 
+  test(`${host}: a version 1 copy over a version 1 store: a request to close it that lands after the next upgrade changes nothing`, () => fixture(host, 1, async at => {
+    at.edit(record => { record.writes = false; });
+    await upgraded(at);
+    assert.equal((await back(at, 'file', 'unknown')).code, 0);
+    const { late, first } = await heldRequest(at, body => /DELETE FROM/.test(body), 'unknown');
+    assert.match(first.text, /A new read shows that the store is not closed/);
+    assert.equal((await back(at, 'file', 'unknown')).code, 0);
+    const restored = at.bytes(), empty = () => at.live(db => db.prepare('SELECT count(*) AS n FROM schema_version').get().n === 0);
+    await nextSecond();
+    await upgraded(at);
+    const store = at.bytes(), reply = await at.send(...late);
+    sameBytes(at.bytes(), store, await reply.text());
+    // Without that upgrade the store has no writer row to compare. The request closes it, and the same restore opens it.
+    at.setStore(restored);
+    await at.send(...late);
+    assert.equal(await empty(), true);
+    const done = await back(at, 'file', 'unknown');
+    assert.equal(done.code, 0, done.text);
+    assert.equal(await at.versionNow(), '1');
+  }));
+
+  test(`${host}: a version 1 copy over a version 1 store: a load that stops leaves a closed store, and the same command ends it`, () => fixture(host, 1, async at => {
+    at.edit(record => { record.writes = false; });
+    const before = await at.live(digestsOf);
+    await upgraded(at);
+    assert.equal((await back(at, 'file', 'unknown')).code, 0);
+    at.hooks.answer = (url, init) => /DROP TABLE/.test(String(init?.body)) ? new Response('{}', { status: 500 }) : null;
+    const stop = await back(at, 'file', 'unknown');
+    assert.deepEqual([stop.code, /the store is closed/.test(stop.text)], [3, true], stop.text);
+    at.hooks.answer = null;
+    const done = await back(at, 'file', 'unknown');
+    assert.equal(done.code, 0, done.text);
+    assert.deepEqual(await at.live(digestsOf), before);
+  }));
+
   test(`${host}: the first load request of an earlier run that lands after the restore ended changes nothing`, () => fixture(host, 3, async at => {
     await upgraded(at);
     let late;
@@ -1683,6 +1923,55 @@ test('restore: a value that a shell or a terminal would read is quoted or gives 
   assert.equal(rightCommand({ ...item, tenant: 'a\u001b[2J' }, true), null);
   assert.equal(rightCommand({ ...item, kind: 'grant', site: 's', action: 'x; rm' }, true), null);
 });
+
+test('restore: a value that "pagefeather manage" reads as an option gives no command, and a passkey id gives one', () => {
+  const passkey = { kind: 'passkey', tenant: 't', site: 's', id: '--AQIDBAUGBw', principal: 'p' };
+  assert.equal(rightCommand(passkey), "passkey revoke --tenant 't' --site 's' --credential '--AQIDBAUGBw'");
+  assert.equal(parseManage(['passkey', 'revoke', '--tenant', 't', '--site', 's', '--credential', passkey.id, '--provider', 'local']).credential, passkey.id);
+  const none = [{ ...passkey, tenant: '--t' }, { ...passkey, site: '--s' }, { ...passkey, id: '--a b' }, { ...TOKEN_RIGHT, tenant: '--t' },
+    { ...TOKEN_RIGHT, kind: 'grant', site: '--s', action: 'site.read' }, { ...TOKEN_RIGHT, kind: 'grant', site: null, principal: '--p', action: 'site.add' },
+    { kind: 'policy', tenant: 't', site: '--s' }, { kind: 'enrollment', tenant: '--t', site: 's' }];
+  for (const item of none) assert.equal(rightCommand(item, true), null, JSON.stringify(item));
+});
+
+const emptied = at => at.live(db => { db.exec('DELETE FROM schema_version; DELETE FROM writer_authority'); return bytesOf(db); });
+
+for (const mode of [0o755, 0o500]) test(`restore: a folder of copies with mode ${mode.toString(8)} is refused, and the message has the command that ends that`, () => fixture('local', 3, async at => {
+  await upgraded(at);
+  const folder = dirname(at.read().copies[0].path);
+  chmodSync(folder, mode);
+  const done = await unchanged(at, () => back(at, 'file', 0));
+  assert.equal(done.code, 2, done.text);
+  assert.ok(done.text.includes(`The folder ${folder} must be a folder of this user with mode 700, and no part of its path can be a link. Nothing was changed. If it is yours, run: chmod 700 '${folder}'`), done.text);
+  chmodSync(folder, 0o700);
+  assert.equal((await back(at, 'file', 0)).code, 0);
+}));
+
+test('restore: a folder of copies with a link in its path is refused', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  const above = dirname(dirname(at.read().copies[0].path));
+  renameSync(above, above + '-real');
+  symlinkSync(above + '-real', above);
+  try {
+    const done = await unchanged(at, () => back(at, 'file', 0));
+    assert.deepEqual([done.code, /no part of its path can be a link/.test(done.text)], [2, true], done.text);
+  } finally { unlinkSync(above); renameSync(above + '-real', above); }
+}));
+
+for (const host of HOSTED) test(`${host}: "upgrade" of a set up store that is empty with no copy in the record does not name "restore"`, () => fixture(host, 3, async at => {
+  await upgraded(at);
+  at.edit(record => { delete record.copies; });
+  at.setStore(await emptied(at));
+  const none = await unchanged(at, () => at.run('upgrade', ...CONFIRM));
+  assert.deepEqual([none.code, /It is not set up again/.test(none.text), /"restore"/.test(none.text)], [2, true, false], none.text);
+}));
+
+for (const host of HOSTED) test(`${host}: "upgrade" of a set up store that is empty, with a copy in the record, says which commands put it back`, () => fixture(host, 3, async at => {
+  await upgraded(at);
+  at.setStore(await emptied(at));
+  const done = await unchanged(at, () => at.run('upgrade', ...CONFIRM));
+  assert.deepEqual([done.code, /"copies" lists the private copies, and "restore" puts one back/.test(done.text)], [2, true], done.text);
+}));
 
 test('restore: each table is made after the tables that it refers to', async () => {
   for (const version of [1, 2, 3]) {

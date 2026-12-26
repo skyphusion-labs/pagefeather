@@ -8,7 +8,7 @@ import { SCHEMA_VERSION, storedVersion, verifySchema } from '../schema.mjs';
 import { MAX_TTL, checks, managementStore, newClaimId } from '../store.mjs';
 import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
 import { enablePasskey } from './passkey-enable.mjs';
-import { commandLine, defaultRecord, refuse, requireAcceptedHost, restoreLine } from './record.mjs';
+import { commandLine, defaultRecord, EMPTY_STORE, refuse, requireAcceptedHost, restoreLine } from './record.mjs';
 
 // Bunny Database can lose a write that it reported, inside 10 seconds or 4096 frames (N9).
 export const LOSS_WINDOW_MS = 15000;
@@ -28,6 +28,8 @@ export async function checkStore(driver, record, path) {
     throw Object.assign(new Error(`The store cannot be read, or it is not a management store. ${nextStep(record, path)}`),
       { exitCode: 2, cause });
   }
+  // "upgrade" refuses a store with no version marker.
+  if (version === null) refuse(record.restore ? nextStep(record, path) : EMPTY_STORE);
   if (version > SCHEMA_VERSION) refuse('The store has a newer schema than this package. Use the newer package.');
   if (version !== SCHEMA_VERSION) refuse(`The store has schema version ${version}, not ${SCHEMA_VERSION}. ${nextStep(record, path)}`);
   try { await verifySchema(driver); }
@@ -276,7 +278,8 @@ export async function operate({ command, options, record, recordPath, driver, ou
     },
     async list() {
       const current = await enrollment();
-      const first = (await store.audit.list(tenant)).find(row => row.site === site && row.event.startsWith('enrollment.'));
+      const events = (await store.audit.list(tenant)).filter(row => row.site === site);
+      const first = events.find(row => row.event.startsWith('enrollment.'));
       out(current ? `enrollment: ${current.state}, ${current.admin_origin}, revision ${current.revision}, created ${time(first?.at)}`
         : 'enrollment: none');
       const policy = await store.policies.get(tenant, site);
@@ -286,7 +289,9 @@ export async function operate({ command, options, record, recordPath, driver, ou
         out(`grant ${row.principal} ${checks.word(row.action) ? row.action : '(a word of another form)'}: ${row.site === null ? 'the tenant' : 'this site'}`);
       }
       for (const row of await store.passkeys.list(tenant, site)) {
-        out(`passkey ${row.credential_id}: ${row.principal}, ${row.enabled ? 'enabled' : 'revoked'}, created ${time(row.created)}`);
+        // A store move turns a passkey off. Only the audit row of its revoke keeps it off.
+        const revoked = events.some(({ event, subject }) => event === 'passkey.disable' && subject === row.credential_id);
+        out(`passkey ${row.credential_id}: ${row.principal}, ${row.enabled ? 'enabled' : revoked ? 'revoked' : 'off, not revoked'}, created ${time(row.created)}`);
       }
       for (const row of await store.tokens.list(tenant)) {
         out(`token ${row.digest}: ${row.principal}, ${row.revoked_at === null ? 'not revoked' : 'revoked'}, ` +
