@@ -48,6 +48,7 @@ The lead moved the store of the management service from version 3 to 4 and back 
 - **half:** `install` refused with "is not there. It is not made again. Run "status"." The script expected it to work. The refusal is on purpose, but the message names no next command: #4791. The later failed checks of the case follow from the first one.
 - **halfon:** `remove` and then `install` worked, and the service answered with the same store. The one failed check is an error of the script: it added the same person two times.
 - The first run of **cut** on Bunny also failed, because the script looked for the lost database by its name, and the lists of Bunny are empty for that key. The script was changed to keep the id, and the case passed. The first run is not in the table.
+- **One 503 after a deploy (Cloudflare, s2, 2026-12-26):** after the `upgrade` with 0.8.0 that follows the restore, the service answered 200, and then one of four requests got 503 `store_unavailable`. It used a revoked token, for which 403 was expected; the same request got 403 on Bunny. The script printed this and did not count it as a check, so the table shows no failure for it. An old copy of the service is the likely cause: that code refuses a store of version 3. This was not proven. No request got more access than it should.
 
 ### The identity of a site
 
@@ -59,7 +60,6 @@ A second run on the same day added two sites through the local service (SQLite s
 ### Not tested
 
 A bookmark older than 21 minutes (that age was reached in a first run on 2026-12-25), a call that lands late, stores of version 1 and 2, a large store, two operators at the same time, an identity in a D1 or Bunny store, and MySQL sites. The code of main after the merge of #4712 has the same management change, but was not run live again.
-- **One 503 after a deploy (Cloudflare, s2, 2026-12-26):** after the `upgrade` with 0.8.0 that follows the restore, the service answered 200, and then one of four requests got 503 `store_unavailable`. It used a revoked token, for which 403 was expected; the same request got 403 on Bunny. The script printed this and did not count it as a check, so the table shows no failure for it. An old copy of the service is the likely cause: that code refuses a store of version 3. This was not proven. No request got more access than it should.
 
 ### An earlier run
 
