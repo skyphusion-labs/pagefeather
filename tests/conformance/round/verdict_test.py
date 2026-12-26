@@ -16,6 +16,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import collect as CO  # noqa: E402
+import collect_io as IO  # noqa: E402
 import collect_main as M  # noqa: E402
 import cstate as CS  # noqa: E402
 import kinds as K  # noqa: E402
@@ -229,6 +230,62 @@ class OwnCheckout(unittest.TestCase):
         red, st = collect(failing_output("planted failure"))
         self.assertEqual(st.cstate()["verdict"]["word"], "new failures")
         self.assertNotIn("planted", json.dumps(st.cstate()["verdict"]))
+
+    def cloud(self, st, ops):
+        d = tempfile.mkdtemp()
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            rc = M.cloud(d, environ=MT.VALUES, now=F.NOW, pins_path=MT.pins_file(d), make_store=lambda sec: st, make_ops=lambda sec: ops)
+        with open(os.path.join(d, "out.json")) as f:
+            return rc, log.getvalue(), json.load(f)
+
+    def closing(self):
+        st, ops, _ = F.build(mode="canary")
+        ops.status[STEM], ops.outputs[STEM] = "done", F.good_output()
+        return st, ops
+
+    def test_the_closing_pass_prints_the_source_of_the_word(self):   # S1 read-back
+        rc, log, _ = self.cloud(*self.closing())
+        self.assertIn("COLLECT verdict pass\nCOLLECT verdict source baseline=%s commit=%s mode=canary\n" % (VD.own_baseline()[1], F.COMMIT), log)
+        self.assertEqual(rc, 0)
+
+    def test_the_printed_source_is_read_from_the_saved_state(self):   # S1 read-back: never the value in memory
+        st, ops = self.closing()
+        real = st.save
+
+        def save(rec, cs):
+            cs = copy.deepcopy(cs)
+            if "verdict" in cs:
+                cs["verdict"]["commit"] = "e" * 40
+            real(rec, cs)
+
+        st.save = save
+        _, log, _ = self.cloud(st, ops)
+        self.assertIn(" commit=%s " % ("e" * 40), log)
+        self.assertNotIn(F.COMMIT, log)
+
+    def test_a_saved_state_that_does_not_parse_prints_no_source(self):   # S1 read-back: the round is closed already, so the pass goes on
+        st, ops = self.closing()
+        real = st.save
+
+        def save(rec, cs):
+            real(rec, cs)
+            st.cs_bytes = st.cs_bytes.replace(b'"mode":"canary"', b'"mode":"a b c!"')
+
+        st.save = save
+        rc, log, out = self.cloud(st, ops)
+        self.assertIn("COLLECT verdict source not read\n", log)
+        self.assertNotIn("a b c!", log)
+        self.assertEqual((rc, out["closed"], st.lock), (0, True, False))
+
+    def test_the_real_store_reads_the_saved_verdict_through_the_strict_parser(self):   # S1 read-back
+        _, st = collect(F.good_output())
+        r2, state = MT.FakeR2(), st.cstate()
+        real = IO.RoundStore(r2, F.KEY)
+        r2.put(CS.key_for(F.RUN), CS.seal(state, F.KEY))
+        self.assertEqual(real.saved_verdict(F.RUN), state["verdict"])
+        r2.put(CS.key_for(F.RUN), CS.seal(state, F.KEY).replace(b'"mode":"canary"', b'"mode":"round"'))
+        with self.assertRaises(CS.Refused):
+            real.saved_verdict(F.RUN)
 
     def test_a_state_with_a_malformed_verdict_is_refused(self):   # S1: closed words and hex only
         _, st = collect(F.good_output())

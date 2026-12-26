@@ -135,7 +135,7 @@ def _release_lock(store, run_id, out):
                               "body": "Step release_lock. Code LOCK_RELEASE_FAILED.\n" + ("" if status is None else "HTTP status %d.\n" % status)})
 
 
-def run_collect(store, ops, now, *, log_kept=None):
+def run_collect(store, ops, now, *, log_kept=None, saved=None):
     out = {"status": "no_round", "tag": "?", "codes": [], "rows": [], "issues": [], "closed": False}
     try:
         loaded = store.load()
@@ -184,6 +184,11 @@ def run_collect(store, ops, now, *, log_kept=None):
         cs["counter"] += 1
         rec["counter"] += 1
         store.save(rec, cs)
+    if saved is not None and out["closed"]:   # #4658 S1: this pass closed the round; give the caller what the saved state holds, or None
+        try:
+            saved(store.saved_verdict(rec["run_id"]))
+        except Exception:   # the round is closed and saved: a failed read-back never loses the artifact
+            saved(None)
     if rec["state"] == "closed":
         _release_lock(store, rec["run_id"], out)
     if log_kept is not None:

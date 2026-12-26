@@ -302,7 +302,7 @@ class CloudExit(unittest.TestCase):
         out = {"status": "open", "tag": "cq7k2m", "codes": ["LEFTOVERS", "LEFTOVERS_PAST_DEADLINE"], "rows": [], "closed": False,
                "issues": [{"title": "conformance round holds: final listing KEPT", "code": "LEFTOVERS_PAST_DEADLINE", "body": "b"}]}
         real = M.CO.run_collect
-        M.CO.run_collect = lambda store, ops, now, *, log_kept=None: out
+        M.CO.run_collect = lambda store, ops, now, *, log_kept=None, saved=None: out
         try:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):

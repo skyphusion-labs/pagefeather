@@ -91,6 +91,9 @@ class FakeStore:
         self.history.append(rec["counter"])
         self.saves += 1
 
+    def saved_verdict(self, run_id):
+        return CS.open_signed(self.cs_bytes, self.key, run_id)["verdict"]
+
     def release_lock(self, run_id):
         assert run_id == RUN
         self.lock = False

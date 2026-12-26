@@ -59,11 +59,11 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
         write_out(out_dir, refusal(code, name[:64]))
         print("COLLECT REFUSED %s %s" % (code, name[:64]))
         return 0
-    kept_lines = []
+    kept_lines, source = [], []
     try:
         store = make_store(sec) if make_store else _store(sec)
         ops = make_ops(sec) if make_ops else _ops(sec, store)
-        out = CO.run_collect(store, ops, int(now if now is not None else time.time()), log_kept=kept_lines.append)
+        out = CO.run_collect(store, ops, int(now if now is not None else time.time()), log_kept=kept_lines.append, saved=source.append)
     except Exception as e:   # a code from our own fixed set, never str(e): an API exception string can hold a value (MUST 25e)
         code = getattr(e, "code", None) or e.__class__.__name__.upper()
         code = code if isinstance(code, str) and code.replace("_", "").isalnum() and len(code) <= 40 else "COLLECT_ERROR"
@@ -82,6 +82,8 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
     word = out.get("verdict", {}).get("verdict")
     if word:
         print("COLLECT verdict %s" % word)   # the word only: a job log holds no test name (SM-11)
+    for v in source:   # where the word came from, read back from the saved state: hex and a closed mode word (the strict parser of the state checked them)
+        print("COLLECT verdict source baseline=%s commit=%s mode=%s" % (v["baseline"], v["commit"], v["mode"]) if v else "COLLECT verdict source not read")
     # The artifact is written first, so the issues and the PR still post; the run itself is red (ernst #2778 finding 1; #4658).
     # A verdict word that is not "pass" does NOT fail this step: the `verdict` job makes the run red, so "Re-run failed jobs" never repeats this job.
     return 1 if set(out["codes"]) & {"LEFTOVERS_PAST_DEADLINE", "BASELINE_UNREAD", "COMMIT_UNREAD"} else 0

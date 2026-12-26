@@ -114,6 +114,10 @@ class RoundStore:
             raise Refused("FAILURES_READ", "the failing-test object could not be read")
         return CS.open_failures(b, self.key, run_id, stem)
 
+    def saved_verdict(self, run_id):
+        """The verdict of the SAVED collect state (#4658 S1): read back and parsed by the strict reader of the state (cstate.open_signed), never the value in memory. Raises when it is not there or does not verify."""
+        return CS.open_signed(self._read_cstate(CS.key_for(run_id)), self.key, run_id)["verdict"]
+
     def save(self, rec, cs):
         """The collect state first (an overwrite, repeatable), then the record: ONE exclusive create of the next history object (record.write_record). A crash between the two leaves
         the state ahead of the record, and the next pass keeps every end the state holds (collect._one reads no box that has one); the other order would lose the ends of boxes already torn down."""
