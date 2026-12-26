@@ -18,8 +18,8 @@ because the box saw both on one line. Two first names that then read the same ge
 
 The join has limits. Each one reads "not repeated", which blocks, and gives no count:
   - a known secret VALUE that was masked in one of the two files and not in the other: COLLECT cannot make that mask;
-  - a mask that crosses a name part, or two entries: the box file is ONE line. A curl or wget word in one entry and a user flag in a later one give a mask that the report
-    does not have, and a quoted flag value can join two entries into one. The names of those entries read "no-entry";
+  - a mask that crosses a name part, or two entries. The box writes one entry on each line. A file with its entries on one line can get a mask from a curl or wget word in one
+    entry and a user flag in a later one, which the report does not have; the names of those entries read "no-entry";
   - a part with a word run over RUN_MAX, or a white space run over SPACE_MAX, that redaction changed: it is not given to redact_text, which has no time bound of its own, so
     it matches only as written;
   - two names that the box file holds with one spelling (they differ only in a masked value): the file has a name two times, so each name of that arm has no count.
