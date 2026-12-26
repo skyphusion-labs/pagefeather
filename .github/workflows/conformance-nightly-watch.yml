@@ -5,7 +5,8 @@
 # LIMIT: it runs on the same Actions scheduler as the nightly and COLLECT. An Actions outage stops all of them and reads as no issue. It does not watch the
 # deadline of an open round from outside GitHub Actions (modified SM-24); that is not built here.
 # 13:47 UTC is after the longest planned lock of the latest nightly start (12:45 UTC). The scheduler delivers it hours late (see conformance-nightly.yml),
-# so a round younger than that lock is not judged, and each run looks back 3 days.
+# so a round younger than that lock is not judged, and each run looks back 3 days. A night with no result is named on its issue one time; later runs stay red
+# and add no comment. At the 5.5 to 10.7 h measured for other daily crons (not yet measured for this one) 13:47 is delivered from about 19:15 to 00:30 UTC.
 name: conformance-nightly-watch
 
 on:

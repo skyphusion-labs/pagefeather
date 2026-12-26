@@ -6,6 +6,8 @@ Each structure rule is also run against a MUTATED copy of the file to prove the 
 """
 import base64
 import calendar
+import contextlib
+import io
 import os
 import re
 import subprocess
@@ -167,6 +169,13 @@ for path in ("/labels/window-booked", "/issues/4039", "/actions/workflows/confor
         check("%s answering %s %r never starts" % (path, status, body), answers(a) == "unreadable")
 
 
+def answers_at(api, root):
+    try:
+        return decide(api, root=root)
+    except N.Unreadable:
+        return "unreadable"
+
+
 def one_night(sha=OLD, dispatched=True):
     a = Fake()
     a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": [run(5, sha)]})
@@ -200,6 +209,7 @@ a = one_night()
 a.set("/pulls", 200, [APP_PR])
 on_pr(a, OLD)
 a.set("/contents/%scqaaaa.md" % N.RESULT_DIRS[0], 500, content(latency(OLD)))
+a.set("/compare/%s...%s" % (OLD, SHA), 200, {"status": "ahead", "files": []})   # without it the compare would refuse, not the file
 check("a result file answering 500 never starts", answers(a) == "unreadable")
 
 # a re-run of a night replaces no earlier attempt: every attempt is read
@@ -246,6 +256,8 @@ PARTIAL = [("one suite arm with no report", {"fail_kw": {"unread": ((N.KINDS[0],
 for label, kw in PARTIAL:
     with tempfile.TemporaryDirectory() as tmp:
         check("%s: the commit is measured again" % label, decide(a, root=results_tree(tmp, SHA, **kw)) == (True, "START"))
+with tempfile.TemporaryDirectory() as tmp:
+    check("a full result of another commit is not this commit's result", answers_at(a, results_tree(tmp, OLD)) == (True, "START"))
 # many quiet nights do not push the last measured nightly out of sight
 quiet = [run(100 + i, SHA) for i in range(40)]
 a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": quiet + [run(5, SHA)]})
@@ -354,6 +366,36 @@ check("a night older than 3 days is not judged again", watch(nights(skipped(3), 
 check("a round whose lock can still be held is not judged yet", watch(nights((run(2, SHA, created="2026-12-27T12:00:00Z"), True))) is None)
 with tempfile.TemporaryDirectory() as tmp:
     check("a part result is NO_RESULT", watch(nights((run(1, SHA), True)), root=results_tree(tmp, SHA, bad_row=(N.KINDS[0], "browse", 1))) == "NO_RESULT")
+
+with tempfile.TemporaryDirectory() as tmp:
+    check("a full result of another commit does not quiet the watch", watch(nights((run(1, SHA), True)), root=results_tree(tmp, OLD)) == "NO_RESULT")
+
+
+# a night with no result is told ONE time: the next watch of the same night adds no comment (the run stays red)
+TITLE = "conformance nightly: NO_RESULT"
+BOT = {"login": "github-actions[bot]"}
+
+
+def gap(body="", comments=(200, []), runs=(1,)):
+    a = nights(*[(run(i, SHA), True) for i in runs])
+    if body is not None:
+        a.set("/issues", 200, [{"number": 7, "title": TITLE, "body": body}])
+        a.set("/issues/7/comments", *comments)
+    with contextlib.redirect_stdout(io.StringIO()), tempfile.TemporaryDirectory() as empty:   # no committed result file of this checkout can count
+        rc = N.main(["watch"], {"GITHUB_EVENT_NAME": "workflow_dispatch"}, a, now=WATCH_NOW, root=empty)
+    return rc, [(p, b["body"]) for p, b in a.posts]
+
+
+rc, posts = gap(body=None)
+check("the first NO_RESULT issue names the nightly run", rc == 1 and len(posts) == 1 and "[nightly run 1]" in posts[0][1])
+check("a night named in the issue body is not told again", gap("x [nightly run 1]") == (1, []))
+check("a night named in a comment of the bot is not told again", gap("x", (200, [{"user": BOT, "body": "[nightly run 1]"}])) == (1, []))
+for label, comments in (("a comment of another login does not silence it", (200, [{"user": {"login": "someone"}, "body": "[nightly run 1]"}])),
+                        ("comments that cannot be read do not silence it", (500, ERR))):
+    rc, posts = gap("x", comments)
+    check(label, rc == 1 and [p for p, _ in posts] == ["/issues/7/comments"])
+rc, posts = gap("x [nightly run 1]", runs=(2, 1))
+check("a second night with no result is told, and both are named", rc == 1 and len(posts) == 1 and "[nightly run 2]" in posts[0][1] and "[nightly run 1]" in posts[0][1])
 
 a = Fake()
 check("an alert opens one issue, assigned, and exits 1", N.main(["watch"], {"GITHUB_EVENT_NAME": "workflow_dispatch"}, a, now=WATCH_NOW) == 1
@@ -499,7 +541,12 @@ gh() {
         esac
     done
     case "$verb" in
-        ("issue list") [ -z "${SEARCH_FAILS:-}" ] || return 1; jq -r "${!#}" issues.json ;;
+        ("issue list") [ -z "${SEARCH_FAILS:-}" ] || return 1
+            case "$*" in
+                ('issue list --state open --author app/github-actions --search "conformance START refused: ROUND_OPEN" in:title --json number,title --jq '*) ;;
+                (*) return 97 ;;
+            esac
+            jq -r "${!#}" issues.json ;;
         ("issue create") echo '[{"number":17,"title":"conformance START refused: ROUND_OPEN"}]' > issues.json; echo create >> actions ;;
         ("issue comment") echo "comment $3" >> actions ;;
         (*) return 99 ;;

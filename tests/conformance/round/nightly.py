@@ -42,6 +42,8 @@ WINDOW_ISSUE = 4039
 WINDOW_LABEL = "window-booked"            # only a login with triage or write access can set a label; comment text is never read
 NIGHTLY_WF = "conformance-nightly.yml"
 ROUND_WFS = ("conformance-start.yml", "conformance-collect.yml")
+# The step names are read back from the jobs of PAST runs. A rename of DECIDE_STEP makes every older green run unreadable (red, no start) until a full result newer
+# than the rename exists, so a rename needs a plan for that.
 DECIDE_STEP = "Decide whether to start tonight"
 DISPATCH_STEP = "Dispatch START on main"
 # One step of the workflow for each skip code, so the jobs API shows why a night was skipped.
@@ -243,8 +245,9 @@ def _age(run, now):
         raise Unreadable("nightly") from None
 
 
-def watch(api, event, now, root, armed=ARMED, nights=None):
-    """None, or the code of the alert. Raises Unreadable. A hand run looks even while the schedule is not armed. `nights` gets the skip code of each skipped night."""
+def watch(api, event, now, root, armed=ARMED, nights=None, gaps=None):
+    """None, or the code of the alert. Raises Unreadable. A hand run looks even while the schedule is not armed.
+    `nights` gets the skip code of each skipped night; `gaps` gets the run id of each night with no full result."""
     if event == "schedule" and not armed:
         return None
     runs = [r for r in _nightly_runs(api) if r.get("event") == "schedule"]
@@ -252,12 +255,17 @@ def watch(api, event, now, root, armed=ARMED, nights=None):
         return "NO_NIGHTLY_RUN"
     if runs[0].get("status") != "completed" or runs[0].get("conclusion") != "success":
         return "NIGHTLY_RUN_RED"
+    missing = []
     for run in runs:
         age = _age(run, now)
         if age > RESULT_LOOK_S:
             break
         if age >= RESULT_DUE_S and _night(api, run)[0] and not _has_result(api, str(run.get("head_sha")), root):
-            return "NO_RESULT"
+            missing.append(run["id"])
+    if missing:
+        if gaps is not None:
+            gaps.extend(missing)
+        return "NO_RESULT"
     skipped = []
     for run in runs[:SKIP_NIGHTS]:
         dispatched, code = _night(api, run)
@@ -271,14 +279,34 @@ def watch(api, event, now, root, armed=ARMED, nights=None):
     return "SKIPPED_%d_NIGHTS" % SKIP_NIGHTS
 
 
-def _alert(api, code, run_url, nights=()):
-    """One open issue per title: a later night adds a comment."""
+BOT = "github-actions[bot]"
+
+
+def _told(api, issue, marks):
+    """True when the open issue already names every night of `marks`, in its body or in a comment of the built-in token. A comment of any other login is not
+    read as one (anyone can comment on a public issue), and comments that cannot be read are no proof: the night is told again."""
+    status, data = api("GET", "/repos/%s/issues/%d/comments?per_page=100" % (REPO, issue["number"]), None)
+    texts = [issue.get("body") or ""]
+    if status == 200 and isinstance(data, list):
+        texts += [c.get("body") or "" for c in data if isinstance(c, dict) and (c.get("user") or {}).get("login") == BOT]
+    return all(any(m in t for t in texts) for m in marks)
+
+
+def _alert(api, code, run_url, nights=(), gaps=()):
+    """One open issue per title: a later night adds a comment. A night with no result is named there one time."""
     title = "conformance nightly: %s" % code
     body = "The nightly conformance round needs a look. Code: %s.\nRun: %s\nWhat each code means: docs/runbooks/conformance.md, \"The nightly round\".\n" % (code, run_url)
     if nights:
         body += "Skip code of each night, newest first: %s.\n" % ", ".join(nights)
-    found = _get(api, "/issues?state=open&creator=%s&per_page=100" % urllib.parse.quote("github-actions[bot]"), list, "issues")
-    number = next((i.get("number") for i in found if i.get("title") == title), None)
+    marks = ["[nightly run %d]" % i for i in gaps]
+    if marks:
+        body += "No full result: %s.\n" % ", ".join(marks)
+    found = _get(api, "/issues?state=open&creator=%s&per_page=100" % urllib.parse.quote(BOT), list, "issues")
+    issue = next((i for i in found if i.get("title") == title), None)
+    number = None if issue is None else issue.get("number")
+    if issue is not None and marks and _told(api, issue, marks):
+        print("nightly watch: issue %d already names %s" % (number, ", ".join(marks)))
+        return
     if number is None:
         status, _ = api("POST", "/repos/%s/issues" % REPO, {"title": title, "body": body, "assignees": [ASSIGNEE]})
     else:
@@ -309,11 +337,11 @@ def main(argv, env, api=None, now=None, root=ROOT, armed=ARMED):
         _write(env, "GITHUB_OUTPUT", "go=%s\ncode=%s" % ("yes" if go else "no", code.split()[0]))
         return red
     if argv == ["watch"]:
-        nights = []
+        nights, gaps = [], []
         try:
-            code = watch(api, event, now, root, armed=armed, nights=nights)
+            code = watch(api, event, now, root, armed=armed, nights=nights, gaps=gaps)
             if code is not None:
-                _alert(api, code, "%s/%s/actions/runs/%s" % (env.get("GITHUB_SERVER_URL", ""), env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_RUN_ID", "")), nights)
+                _alert(api, code, "%s/%s/actions/runs/%s" % (env.get("GITHUB_SERVER_URL", ""), env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_RUN_ID", "")), nights, gaps)
         except Unreadable as e:
             print("nightly watch: UNREADABLE %s" % e)
             return 1
