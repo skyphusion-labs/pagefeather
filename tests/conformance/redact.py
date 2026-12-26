@@ -26,17 +26,25 @@ The order of masking (#3375): each round reads a text two ways and joins the pla
   alone    every pattern, in its widest form, on the SAME text, so the value that one takes can never hide the key that another one needs.
   in turn  the narrow forms, each on the text that the ones before it masked, as before #3375: a mask can take away what stopped a value. A wider form
            stays out of this, so it can never take a key name from a later pattern.
-Rounds are repeated on the masked text until nothing more is found (at most PASSES), so a second run changes nothing.
+Rounds are repeated on the masked text until nothing more is found (at most PASSES), so a second run changes nothing. When something is still found
+after PASSES rounds, everything from its first place to the end of the text is masked.
 The bounds (#3375): the time of redact_text grows with the length of the text, not with its square. A user flag counts when a curl or wget word stands
 before it on the same line (a line that ends in a backslash goes on), at any distance. In a test report (lines that start with "title":) such a word in a
-title also counts for the titles after it, because a report prints a suite title and a test title on two lines.
+title also counts for the titles that are indented deeper under it, up to the next title with the same or a smaller indent, because a report prints a
+suite title and a test title on two lines.
+An escaped test name (failure_rows.encode_name, then JSON, as the count file of the repeats holds it) is read again by redact_text. An unquoted curl
+password therefore ends before a \\xNN, \\uNNNN or \\UNNNNNNNN escape (two backslashes in the text): the name in the report and the name in the
+count file stay the same.
 Known limits. Not masked:
   - httpie: --auth user:pw and -a user:pw.
   - A scheme URL whose password holds a slash, a space or a quote.
   - A login with no scheme whose password holds : / or @ (user:pw@host). A host with no dot, port, tcp( or unix( (user:pw@name/db) is not seen as a host.
   - A password of more than 256 characters: a curl pair keeps the part after the first 256, and a login with no scheme is not masked.
+  - An unquoted curl password that starts with one of the escapes above, and the part of one from such an escape on.
+  - A curl password in its own quotes that starts with white space, a comma or a closing bracket, or that has no closing quote.
 Masked although it is no secret (the box log shipper then withholds the whole line): mailto:name@example.org, From:name@example.org,
-MAIL_FROM:name@example.org, curl --user-agent=probe:1.0, and any -u a:b that stands after a curl or wget word on one line.
+MAIL_FROM:name@example.org, curl --user-agent=probe:1.0, and any -u a:b that stands after a curl or wget word on one line (a line that follows one
+that ends in a backslash counts as the same line).
 An open quote and the same quote later on the line can take the text between them, and then a JSON line loses a key or an item. That needs a command
 that was cut. No pattern can tell a JSON line from a log line, so this masks more, never less.
 Without --enforce a binary file (a NUL in its first 8 KiB, or a zip/png/webm/jpeg/gz) is left untouched: a trace.zip cannot be
@@ -56,6 +64,8 @@ import urllib.parse
 _URL_HEAD = r"((?<=[A-Za-z0-9+.-])://)([^/\s:@\"'<>]+):(?!\*\*\*@)"
 URL = re.compile(_URL_HEAD + r"([^@\s\"'<>/]+(?:@[^@\s\"'<>/?#]*(?=@))*)@")
 _URL_NARROW = re.compile(_URL_HEAD + r"([^@\s\"'<>/]+)@")
+_SCHEME_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-")
+_SCHEME_START = re.compile(r"\b[A-Za-z]")
 # pf#3361: a user flag that carries a user and password (short or long flag, space, = or quote). Only the password goes. _curl_spans asks for the curl or wget word.
 # The flag cluster ends in `u`, or the pair is attached behind its FIRST `u`: one way to read each cluster.
 _FLAG_HEAD = r"(?i)(\s(?:(?:-[A-Za-z]*(?<=u)(?![A-Za-z])|--user|--http-user|--ftp-user|--proxy-user)(?:\s+|=)?|-[A-TV-Z]*u(?=[A-Za-z]))"
@@ -63,13 +73,16 @@ _ESCAPED_STARS = r"(?:\\{1,4}x2a){3}"   # `***` as an escaped test name holds it
 # a QUOTED pair (a plain quote, or a JSON-escaped one): the opening quote is kept in group 2 and 3, and the password runs to the SAME closing quote, so a space or the other quote inside it goes too (ernst #3373 B1, B2)
 CURL_UQ = re.compile(_FLAG_HEAD + r"(\\?)([\"'])[^\s:\"'\\]*:)(?!\*\*\*)(?!" + _ESCAPED_STARS + r"\2\3)((?:(?!\2\3)[^\n]){1,256})(?=\2\3)")   # the closing quote MUST exist (ernst #3373 B4): without it the mask would run to the line end and break the JSON around it
 # unquoted. The wide form takes a backslash pair that is not a quote or a JSON line end as part of the password (ernst #3373, item 7 of pf#3375)
-_UNQUOTED_HEAD = _FLAG_HEAD + r"(?:\\?[\"'])?[^\s:\"'\\]*:)(?!\*\*\*)(?!" + _ESCAPED_STARS + r")"
-CURL_U = re.compile(_UNQUOTED_HEAD + r"((?:[^\s\"'\\]|\\\\[^\s\"'\\]|\\[^\s\"'\\nrt]){1,256})")
+_UNQUOTED_HEAD = _FLAG_HEAD + r"(?:\\?[\"'])?[^\s:\"'\\]*:)(?!\*\*\*)"
+_NAME_ESCAPE = r"(?-i:x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8})"   # behind two backslashes: a character of an escaped test name, which ends the password
+CURL_U = re.compile(_UNQUOTED_HEAD + r"((?:[^\s\"'\\]|\\\\(?!" + _NAME_ESCAPE + r")[^\s\"'\\]|\\[^\s\"'\\nrt]){1,256})")
+# a password in its own quotes, behind the colon: the same closing quote MUST exist. A pair that only ends a JSON string (`"-u a:","x"`) is not one
+CURL_UPQ = re.compile(_FLAG_HEAD + r"[^\s:\"'\\]*:(\\?)([\"']))(?!\*\*\*)(?!" + _ESCAPED_STARS + r"\2\3)(?![\s,\]}])((?:(?!\2\3)[^\n]){1,256})(?=\2\3)")
 _CURL_U_NARROW = re.compile(_UNQUOTED_HEAD + r"([^\s\"'\\]{1,256})")
 _NEAR = 200   # the distance from a curl word to its flag in the narrow form
 _CURL_WORD = re.compile(r"(?i)\b(?:curl|wget)\b")
 _LINE_END = re.compile(r"(?<!\\)(?<!\\\r)\n")   # a newline behind a backslash continues the line
-_TITLE_LINE = re.compile(r"(?m)^[ \t]*\"title\"[ \t]*:[^\n]*")
+_TITLE_LINE = re.compile(r"(?m)^([ \t]*)\"title\"[ \t]*:[^\n]*")
 # user:pw@host with no scheme: the host must look like one (a dotted name, localhost, a bracket, name:port, tcp( or unix( ), so a label like p:<hook>@<priority> is not a password (ernst #3373 B3).
 # The match starts at the start of a run; _bare_spans says which runs count.
 _BARE_HEAD = r"(?<![A-Za-z0-9._~%-])([A-Za-z0-9._~%-]+:)(?!\*\*\*@)([^\s@:/\"'<>]{1,256})@(?=(?:[A-Za-z0-9-]+\.[A-Za-z0-9.-]|localhost\b|\["
@@ -78,6 +91,8 @@ _BARE_NARROW = re.compile(_BARE_HEAD + r"))")
 _NO_START = re.compile(r"[\w/.:@%-]")
 # The white space around the optional quote is one run, or a run, a quote and a run: two open runs side by side cost the square of a long one.
 AUTH = re.compile(r"(?i)(authorization[\"']?\s*[:=]\s*(?:[\"']\s*)?(?:basic|bearer)\s+)([A-Za-z0-9+/=._~-]{4,})")
+_SCHEME_WORDS = ("basic", "bearer")
+_AUTH_MORE = re.compile(r"\s+([A-Za-z0-9+/=._~-]{4,})")
 # The name is read one time: a run that ends in 16 hex characters and `=`.
 COOKIE_NAMED = re.compile(r"(\bwordpress_[a-z0-9_]*(?<=[0-9a-f]{16})=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
 COOKIE_SETTINGS = re.compile(r"(\bwp-settings(?:-time)?-\d+=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
@@ -177,14 +192,22 @@ def _curl_spans(s, rx, near=False):
     if not ends:
         return []
     breaks = [] if near else [m.start() for m in _LINE_END.finditer(s)]
-    titles = [] if near else [m.span() for m in _TITLE_LINE.finditer(s)]
-    starts = [a for a, _b in titles]
+    starts, stops, under, open_titles = [], [], [], []   # open_titles: (indent, a curl word here or above) of the titles that hold the next one
+    for t in [] if near else _TITLE_LINE.finditer(s):
+        indent = len(t.group(1))
+        while open_titles and open_titles[-1][0] >= indent:
+            open_titles.pop()
+        above = bool(open_titles) and open_titles[-1][1]
+        k = bisect.bisect_right(ends, t.start())
+        open_titles.append((indent, above or (k < len(ends) and ends[k] <= t.end())))
+        starts.append(t.start())
+        stops.append(t.end())
+        under.append(above)
 
-    def title_of(p):
+    def under_a_curl_title(p):
         t = bisect.bisect_right(starts, p) - 1
-        return t >= 0 and p < titles[t][1]
+        return t >= 0 and p < stops[t] and under[t]
 
-    titled = next((w for w in ends if title_of(w)), None)
     used = [0]   # near: where the last match ended. A word before that is used up
 
     def behind(m):
@@ -198,7 +221,7 @@ def _curl_spans(s, rx, near=False):
             used[0] = m.end()
             return True
         k = bisect.bisect_left(breaks, p)
-        return k == 0 or breaks[k - 1] < ends[i] or (titled is not None and titled <= p and title_of(p))
+        return k == 0 or breaks[k - 1] < ends[i] or under_a_curl_title(p)
 
     return _accepted(s, rx, behind)
 
@@ -219,20 +242,51 @@ def _last_groups(s, rx):
     return [m.span(m.re.groups) for m in rx.finditer(s)]   # the LAST group of each pattern is the secret
 
 
+def _auth_spans(s):
+    """The values of the authorization headers. The search starts again at each value, and a value that is a scheme word takes the word after it too."""
+    out, pos = [], 0
+    while True:
+        m = AUTH.search(s, pos)
+        if m is None:
+            return out
+        pos = m.start(2)
+        a, b = m.span(2)
+        out.append((a, b))
+        while s[a:b].lower() in _SCHEME_WORDS:
+            n = _AUTH_MORE.match(s, b)
+            if n is None:
+                break
+            a, b = n.span(1)
+            out.append((a, b))
+
+
+def _narrow_urls(s):
+    """The passwords of the URLs whose scheme starts with a letter, as before #3375. No two scheme runs overlap, so each is read one time."""
+    out = []
+    for m in _URL_NARROW.finditer(s):
+        at = i = m.end(1) - 3   # where `://` stands
+        while i and s[i - 1] in _SCHEME_CHARS:
+            i -= 1
+        if _SCHEME_START.search(s, i, at):
+            out.append(m.span(m.re.groups))
+    return out
+
+
 # every pattern, in its widest form
 _ALONE = (
     lambda s: _last_groups(s, URL),
     lambda s: _curl_spans(s, CURL_UQ),
     lambda s: _curl_spans(s, CURL_U),
+    lambda s: _curl_spans(s, CURL_UPQ),
     _bare_spans,
-    lambda s: _last_groups(s, AUTH),
+    _auth_spans,
     lambda s: _last_groups(s, COOKIE_NAMED),
     lambda s: _last_groups(s, COOKIE_SETTINGS),
     _shape_spans,
 )
 # the narrow forms, in the order they ran before #3375
 _IN_TURN = (
-    lambda s: _last_groups(s, _URL_NARROW),
+    _narrow_urls,
     lambda s: _curl_spans(s, CURL_UQ, near=True),
     lambda s: _curl_spans(s, _CURL_U_NARROW, near=True),
     lambda s: _bare_spans(s, _BARE_NARROW, near=True),
@@ -304,6 +358,10 @@ def secret_spans(s):
             break
         spans = _join(spans + _places_in(spans, found))
         text = _cut_out(s, spans, _stars)
+    else:   # the rounds are used up: with something still to find, nothing from there on is kept
+        found = [a for a, b in _read(text) if text[a:b] != "***"]
+        if found:
+            spans = _join(spans + _places_in(spans, [(min(found), len(text))]))
     return spans
 
 

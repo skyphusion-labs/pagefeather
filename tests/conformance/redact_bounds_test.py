@@ -3,6 +3,7 @@
 
 The differential part compares redact.py with redact_before_3375.py (the masks at d473b741): every character that was masked there is masked here.
 Test logins are built in pieces, so the repository secret scan does not read this file as a leak."""
+import json
 import os
 import random
 import sys
@@ -12,6 +13,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import redact  # noqa: E402
 import redact_before_3375 as old  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ci"))
+import failure_rows as FR  # noqa: E402  (the escaped form of a test name)
 
 fails = 0
 
@@ -101,11 +104,124 @@ for label, text in (
 for label, line in (("quoted", C + U + "'admin:" + "\\x2a" * 3 + P + "'"), ("quoted with an escape behind the stars", C + U + "'admin:" + "\\x2a" * 3 + "\\x21" + P + "'")):
     masks("a %s password that only starts like an escaped mask" % label, line, P)
 
+# ---- the name of a test in the masked report and in the count file made from it, which redact_text reads again ----
+def pretty(tree):
+    """A test report as the runner writes it: tree is (suite title, [test titles], [child suites])."""
+    def suite(t):
+        return {"title": t[0], "specs": [{"title": x} for x in t[1]], "suites": [suite(c) for c in t[2]]}
+    return json.dumps({"suites": [suite(t) for t in tree]}, indent=2, ensure_ascii=False)
+
+
+def both_names(module, describe, title):
+    """(name read from the masked report, name read from the count file after its own mask). A report that the mask made unreadable gives two unequal marks."""
+    try:
+        seen = json.loads(module.redact_text(pretty([(describe, [title], [])]))[0])["suites"][0]
+    except ValueError:
+        return "unreadable report", ""
+    name = " > ".join(FR.encode_name(x) for x in (seen["title"], seen["specs"][0]["title"]))
+    line = json.dumps({"name": name}, indent=1)
+    return name, json.loads(module.redact_text(line)[0])["name"]
+
+
+Q, B = '"', "\\"
+NAMED = [
+    ("D", "runs " + C + U + "admin:" + Q + "$PASS" + Q + " /wp-json"), ("D", "runs " + C + U + "a:" + Q + "x here"),
+    ("D", "runs " + C + "-ua:" + Q + "x" + Q + " z"), ("D", "runs " + C + U + "a:\tx here"), ("D", "runs " + C + U + "a:\nx here"),
+    ("D", C + "-su admin:" + Q + "a -H 'X: y'"), ("D", "runs " + C + U + "'admin:" + Q + "x]$1" + Q + " end"), ("D", "runs " + C + U + "a:" + B + Q + "x"),
+    ("D", "runs " + C + U + "a:" + B + "x2a" + P), ("D", "runs " + C + U + "a:abc" + Q + "def"), ("D", "runs " + C + U + "a:abc!def"),
+    ("D", "runs " + C + U + "'admin:pw word99' https://h.example"), ("runs " + C.strip(), "passes " + U + "admin:word99 here"),
+]
+for describe, title in NAMED:
+    seen, counted = both_names(redact, describe, title)
+    ok("one name: %r / %r (%r, %r)" % (describe, title, seen, counted), seen == counted)
+STARTS = ("", Q, Q + Q, "'", B, B + B, B + Q, "\t", "\n", "\r", " ", "$", "!", "*", "***", B + "x2a", B + "x22", B + "u0041", "#", "@", "{", "}", ",", "]")
+BODIES = ("x", "word99", "$PASS", "a b", "p!q", "x]$1", "ab" + Q + "cd", "ab" + B + "cd", "")
+FLAGS = (U + "admin:", U + "'admin:", U + '"admin:', U + "a:", "-ua:", "-su admin:", "--user a:", "--user=a:")
+rnd = random.Random(4732)
+split = []
+kept = 0
+for i in range(6000):
+    title = "runs " + C + rnd.choice(FLAGS) + rnd.choice(STARTS) + rnd.choice(BODIES) + rnd.choice(("", Q, "'", " end", Q + " end", "' -H 'X: y'", " > more"))
+    before = both_names(old, "D", title)
+    if before[0] == before[1]:
+        kept += 1
+        now = both_names(redact, "D", title)
+        if now[0] != now[1]:
+            split.append(title)
+ok("one name: the old masks gave one name for most generated titles (%d)" % kept, kept > 3000)
+ok("one name: each of those still has one name (%d do not, first %r)" % (len(split), split[:1]), not split)
+
+# ---- a password that is quoted by itself, after the colon ----
+for label, line in (
+    ("double quotes", C + U + "admin:" + Q + P + Q + " https://h.example"), ("single quotes", C + U + "admin:'" + P + " x' https://h.example"),
+    ("JSON-escaped quotes", '{"a": "' + C + U + "admin:" + B + Q + P + B + Q + '"}'), ("a long flag", C + "--user=admin:" + Q + "$" + P + Q),
+):
+    masks("a password in its own " + label, line, P)
+kept_json = redact.redact_text('["' + C + U + 'admin:","x"]')[0]
+ok("clean: a cut command at the end of a JSON string keeps the JSON (%r)" % kept_json, json.loads(kept_json) == [C + U + "admin:", "x"])
+
+# ---- a curl word in a title counts for the titles under it, and for no other suite ----
+FLAG_TITLE = "calls " + U + "admin:" + P + " now"
+under = pretty([("uses " + C.strip(), [], [("inner", [FLAG_TITLE], [])])])
+ok("mask: a user flag in a title two levels under a curl title", P not in redact.redact_text(under)[0])
+for label, tree in (
+    ("a later suite", [("uses " + C.strip(), ["a"], []), ("other", [FLAG_TITLE], [])]),
+    ("a later test beside a test with the curl word", [("D", ["uses " + C.strip(), FLAG_TITLE], [])]),
+    ("a later suite beside a child suite with the curl word", [("D", [], [("uses " + C.strip(), ["a"], []), ("other", [FLAG_TITLE], [])])]),
+):
+    ok("clean: %s does not get the curl word of another title" % label, redact.redact_text(pretty(tree)) == (pretty(tree), 0))
+
+# ---- a header value that starts with the scheme word or the header name again ----
+for label, line in (
+    ("the scheme word two times", "Authorization: Bearer Bearer " + P), ("the scheme word three times", "authorization: Basic basic BASIC " + P),
+    ("the header name as the value", "Authorization: Bearer authorization: Bearer " + P), ("the header name as the value, Basic", "authorization: Basic authorization: Basic " + P),
+):
+    masks(label, line, P)
+
+
+# ---- more levels than the rounds reach: nothing stays, and a second pass changes nothing ----
+def nest(levels):
+    inner = 'name="nonce" value="%s0"' % P
+    for i in range(1, levels):
+        inner = 'name="nonce" ' + "f" * 300 + " " + inner + ' value="%s%d' % (P, i) + "v" * 400 + '"'
+    return "<input " + inner + ">"
+
+
+for levels in (2, 14, 16, 20, 30):
+    masks("%d nested nonce inputs" % levels, nest(levels), P)
+
 # ---- the places that a caller joins with its own (tests/ci/failure_text.py) ----
 s = "wp-settings-1=password: " + P
 ok("secret_spans gives the places of both stages", all(any(a <= i < b for a, b in redact.secret_spans(s)) for i in range(s.index(P), len(s))))
 
 # ---- no value that was masked before is left unmasked ----
+def star_places(line):
+    """The places of line that the old masks took when each one wrote ***, as production did: a later old pattern read the *** of an earlier one."""
+    text, chain = line, []
+
+    def take(found):
+        nonlocal text, chain
+        found = [(a, b) for a, b in found if text[a:b] != "***"]
+        if found:
+            chain = redact._join(chain + redact._places_in(chain, found))
+            text = redact._cut_out(line, chain, redact._stars)
+
+    def shapes():   # the places of old._mask_shapes, two that touch kept apart, as its own join keeps them
+        found = []
+        for rx, stop in ((old.SECRET_KV, old._SECRET_END), (old.SECRET_ARROW, old._SECRET_END), (old.WP_NONCE, old._NONCE_END), (old.NONCE_ARROW, old._NONCE_END)):
+            found += old._spans(text, rx, stop)
+        for h in old.COOKIE_HDR.finditer(text):
+            found += [q.span(2) for q in old.COOKIE_PAIR.finditer(text, h.start(2), h.end(2))]
+        take(redact._join(found))
+        return bool(found)
+
+    for rx in (old.URL, old.CURL_UQ, old.CURL_U, old.BARE_USERINFO, old.AUTH, old.COOKIE_NAMED, old.COOKIE_SETTINGS):
+        take([m.span(m.re.groups) for m in rx.finditer(text)])
+    if shapes():
+        shapes()
+    return {i for a, b in chain for i in range(a, b)}, text
+
+
 KEYS = ("password", "PassWord", "passwd", "pwd", "secret", "token", "api_key", "consumer_key", "nonce", "security", "_wpnonce", "x-wp-nonce")
 FORMS = (
     "{k}={v}", "{k}: '{v}'", '"{k}":"{v}"', '\\"{k}\\": \\"{v}\\"', "'{k}' => '{v}'", "[{k}] => {v}", '["{k}"]=>\n  string(9) "{v}"', "a%26_wpnonce%3D{v}%26b", "{k}%3D{v}",
@@ -131,15 +247,23 @@ def line_of(rnd, i, values):
 
 VALUES = ("zq%dv%d", "zq%dv%d!x", "zq %d v%d", "zq:%d/%d", "zq@%d@%d", "zq\\$%d%d", "***zq%d%d", ">***zq%d%d", "password%d%d", "zq%d.example:%d")
 rnd = random.Random(3375)
-lost, hit = [], 0
+lost, hit, untrue = [], 0, []
 for i in range(12000):
     line = line_of(rnd, i, VALUES)
-    before = places(old, line)
+    starred, replay = star_places(line)
+    if replay != old.redact_text(line)[0]:
+        untrue.append(line)
+    before = places(old, line) | starred
     hit += bool(before)
     if before - places(redact, line):
         lost.append(line)
+ok("differential: the followed places are those of the old masks (%d differ, first %r)" % (len(untrue), untrue[:1]), not untrue)
 ok("differential: the old masks take something on most lines (%d)" % hit, hit > 9000)
 ok("differential: no place the old masks took stays (%d lines, first %r)" % (len(lost), lost[:1]), not lost)
+# a URL that the old URL rule did not take (its scheme starts with a digit) must not change what a later narrow mask reads
+line = "wp-settings-time-2=x***1://u:zq\\$1@htoken: admin:zq\\$2@db.example:3306"
+gone = star_places(line)[0] - places(redact, line)
+ok("differential: a scheme with no letter at its start leaves no place of the old masks (%r)" % "".join(line[i] for i in sorted(gone)), not gone)
 # each form alone, so that no form of the set is only reached by chance
 alone = [f for f in FORMS if places(old, f.replace("{k}", "password").replace("{v}", "zq1v2")) - places(redact, f.replace("{k}", "password").replace("{v}", "zq1v2"))]
 ok("differential: each form alone keeps its mask %r" % alone, not alone)
@@ -177,6 +301,8 @@ for label, make in (
     ("tildes", rep("~")), ("name and colon pairs", rep("a:")), ("a cookie header with no pair", rep("a", "cookie: ")), ("one long cookie name", rep("a", "wordpress_")),
     ("cookie names", rep("-wordpress_aaaaaaaaaaaaaaaa")), ("white space after authorization:", rep(" ", "authorization:")), ("title lines", rep('"title": "curl",\n')),
     ("quoted flags with no end quote", rep(" " + U + '"a:', C)), ("nonce inputs", rep('name="nonce" ')),
+    ("quoted passwords with no end quote", rep(" " + U + 'a:"', C)), ("scheme words after one header", rep("bearer ", "authorization: bearer ")),
+    ("headers", rep("authorization: bearer ")), ("nested titles", lambda n: "".join(" " * i + '"title": "curl",\n' for i in range(int((2 * n) ** 0.5)))[:n]),
 ):
     quick(label, make)
 for size in (500, 750, 1000):
