@@ -1017,6 +1017,7 @@ jobs:
           python3 -I tests/conformance/round/latency_test.py
           python3 -I tests/conformance/round/verdict_test.py
           python3 -I tests/conformance/round/failures_test.py
+          python3 -I tests/conformance/round/repeat_read_test.py
           python3 -I tests/conformance/round/boxlog_test.py
           python3 -I tests/conformance/latency_arm_test.py
       - name: conformance upload persistence probe against a stub (#759)
