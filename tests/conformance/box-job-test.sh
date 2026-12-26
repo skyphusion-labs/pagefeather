@@ -527,7 +527,7 @@ STUB
   mkdir -p "$AR/pf/deploy/lib"; cp "$here/../../deploy/lib/grants-guard.sh" "$AR/pf/deploy/lib/"
   ( ROOT=$AR; export ROOT AR; PFD=$AR/pf; O=$AR/stage; C=tests/conformance; SUB=sub; MYSQL_PROVIDER=${TEST_MP:-planetscale}; SITE_KIND=$kind; ARMS="${TEST_ARMS:-wp wc wc-api}"; TS=""; ADDED=""; ADDOK=""; DB_CLOCK_TICK=${TEST_DCT:-}; OBJECT_CACHE_L2=${TEST_L2:-}; BOOT_SQL_PREFETCH=${TEST_BSP:-}   # a plain shell variable like the job's own, NOT exported: the add must export it
     SITE_WP=bl1203a; SITE_WC=bl1203b; SITE_WCAPI=bl1203c; SITE_STORE=bl1203d; STATE_BUCKET_NAME=wp-on-cf-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; GRANTS_CODE=$gc; STATE_CODE=$stc; GRANTS_RETRY_S=0; REMOVE_RC=$rmrc
-    for f in standalone mysql_tier cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm store_needed jobfail failed_site_remove addsite add_log_class; do eval "$(fn "$sc" $f)"; done
+    for f in standalone mysql_tier cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm store_needed jobfail failed_site_remove addsite add_log_class add_log_cause; do eval "$(fn "$sc" $f)"; done
     log() { :; }; sleep() { :; }; bash() { echo IMPORT_CONTENT=/x; }; register_site_values() { :; }; tf_out() { echo tok; }
     state_code() { echo "$STATE_CODE"; }; site_remove() { echo "$1" >> "$AR/removes"; return "$REMOVE_RC"; }
     curl() { local o="" u=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && o=$2; u=$1; shift; done; if [ -n "$o" ]; then case $u in *bl1203b*) sed 's/bl1203a/bl1203b/g' "$AR/grants.json" > "$o";; *bl1203d*) sed 's/bl1203a/bl1203d/g' "$AR/grants.json" > "$o";; *) cat "$AR/grants.json" > "$o";; esac; fi; echo x >> "$AR/asks"; if [ "$(wc -l < "$AR/asks")" -le "${TEST_404_FIRST:-0}" ]; then echo "No site at this address." > "$o"; printf 404; else printf %s "$GRANTS_CODE"; fi; }
@@ -2933,7 +2933,7 @@ STUB
   ( ROOT=$AR; export ROOT AR; PFD=$AR/pf; PFD_OLD=$AR/pf; O=$AR/stage; C=tests/conformance; SUB=sub; MYSQL_PROVIDER=planetscale; SITE_KIND=$kind; ARMS="wp wc wc-api upgrade"; TS=""; ADDED=""; ADDOK=""; DB_CLOCK_TICK=; OBJECT_CACHE_L2=; BOOT_SQL_PREFETCH=
     SITE_WP=bl1203a; SITE_WC=bl1203b; SITE_WCAPI=bl1203c; STATE_BUCKET_NAME=wp-on-cf-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; GRANTS_CODE=200; STATE_CODE=200; GRANTS_RETRY_S=0; REMOVE_RC=$rmrc
     . "$here/../../deploy/lib/grants-guard.sh"
-    for f in standalone mysql_tier cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm jobfail failed_site_remove addsite add_log_class upgrade_old_add; do eval "$(fn "$sc" $f)"; done
+    for f in standalone mysql_tier cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm jobfail failed_site_remove addsite add_log_class add_log_cause upgrade_old_add; do eval "$(fn "$sc" $f)"; done
     log() { echo "LOG $*" >> "$AR/log"; }; sleep() { echo "sleep $1" >> "$AR/calls"; }; bash() { echo IMPORT_CONTENT=/x; }; register_site_values() { :; }; tf_out() { echo tok; }
     state_code() { echo "$STATE_CODE"; }; site_remove() { echo "$1" >> "$AR/removes"; return "$REMOVE_RC"; }
     curl() { local o="" u=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && o=$2; u=$1; shift; done; if [ -n "$o" ]; then cat "$AR/grants.json" > "$o"; fi; printf %s "$GRANTS_CODE"; }
@@ -3021,7 +3021,7 @@ ok "ALC9: an empty log, a whitespace-only log and a missing log are empty" "$([ 
 ok "ALC10: anything else is other (the LAST non-empty line decides; trailing blank lines are skipped)" "$([ "$(alc "$here/box-job.sh" "mysql ok\nterraform apply FAILED\n\n\n")" = other ] && echo 0 || echo 1)"
 SEC=https://secret-host.example.net/p?tok=SECRETcanary_q7Wm2
 for body in "$GG 404 after 6 tries (body: $SEC)" "x $SEC SECRETcanary_q7Wm2" "wrangler failed at $SEC" "ERROR 1045 using SECRETcanary_q7Wm2"; do
-  r=$(alc "$here/box-job.sh" "$body\n"); echo "$r" | grep -Eqx 'grants-404|grants-5xx|grants-other|ocv-status|ocv-install|ocv-readback|wrangler|mysql|timeout|empty|other' && ! echo "$r" | grep -q 'SECRET\|secret-host\|http' || r=BAD
+  r=$(alc "$here/box-job.sh" "$body\n"); echo "$r" | grep -Eqx 'grants-404|grants-5xx|grants-other|ocv-status|ocv-install|ocv-readback|upload|redact|unreachable|install|build-failed|post-check|incomplete|refused|terraform|wrangler|mysql|timeout|empty|other' && ! echo "$r" | grep -q 'SECRET\|secret-host\|http' || r=BAD
   [ "$r" != BAD ] || break
 done
 ok "ALC11: a line holding a fake URL and secret (in each class) yields ONLY a class word, never the text" "$([ "$r" != BAD ] && echo 0 || echo 1)"
@@ -3040,28 +3040,28 @@ ok "MUTANT the 404 branch answers grants-other: ALC1 goes red" "$([ "$(alc "$BM/
 mutate "$here/box-job.sh" "$BM/alc2.sh" "[ -n \"\$l\" ] || { echo empty; return 0; }" "[ -n \"\$l\" ] || { echo \"\$l\"; return 0; }"
 ok "MUTANT the empty branch echoes the line: ALC9 goes red" "$([ "$(alc "$BM/alc2.sh" "")" = empty ] && echo 1 || echo 0)"
 A=$T/uoar-twice
-ok "UOB2b: the two 404 failures name their class: attempt 1 'class=grants-404', attempt 2 'class=grants-404 class1=grants-404'" "$([ "$(grep -c 'site add bl1203a failed (exit 1) class=grants-404$' "$A/jobfail.txt")" = 1 ] && [ "$(grep -c 'site add bl1203a failed (exit 1) class=grants-404 class1=grants-404$' "$A/jobfail.txt")" = 1 ] && echo 0 || echo 1)"
+ok "UOB2b: the two 404 failures name their class: attempt 1 'class=grants-404', attempt 2 'class=grants-404 ... class1=grants-404'" "$([ "$(grep -c 'site add bl1203a failed (exit 1) class=grants-404 step=[a-z-]* secs=[0-9]*$' "$A/jobfail.txt")" = 1 ] && [ "$(grep -c 'site add bl1203a failed (exit 1) class=grants-404 step=[a-z-]* secs=[0-9]* class1=grants-404$' "$A/jobfail.txt")" = 1 ] && echo 0 || echo 1)"
 A=$T/uoar-other
-ok "UOB5b: a plain failure names class=other and no class1" "$(grep -q 'site add bl1203a failed (exit 1) class=other$' "$A/jobfail.txt" && echo 0 || echo 1)"
+ok "UOB5b: a plain failure names class=other and no class1" "$(grep -q 'site add bl1203a failed (exit 1) class=other step=none secs=[0-9]*$' "$A/jobfail.txt" && echo 0 || echo 1)"
 A=$T/uoar-pass
 ok "UOB1b: the retry that passes leaves no jobfail line (jl matches the line the real addsite wrote, class included)" "$([ ! -s "$A/jobfail.txt" ] && echo 0 || echo 1)"
 
 echo "-- ernst review of pagefeather#3050: pagefeather#3054 (class1 held to the list, the local held), #3055 (exit 42 has its own class), #3056 (first match wins)"
 A=$T/c3054-env; ADD_CLASS1='INJECTED https://h.example/?t=S' addrun "$here/box-job.sh" "$A" approach-a "$GOODG" 200 200 1
-ok "#3054: ADD_CLASS1 set in the environment, a plain failed add: the line is exactly 'class=empty', no class1=, and nothing of the value is in jobfail.txt" "$([ "$(head -1 "$A/jobfail.txt")" = 'site add bl1203a failed (exit 1) class=empty' ] && ! grep -q 'INJECTED\|h.example\|class1' "$A/jobfail.txt" && echo 0 || echo 1)"
+ok "#3054: ADD_CLASS1 set in the environment, a plain failed add: the line is 'class=empty step=none secs=N', no class1=, and nothing of the value is in jobfail.txt" "$(head -1 "$A/jobfail.txt" | grep -qx 'site add bl1203a failed (exit 1) class=empty step=none secs=[0-9]*' && ! grep -q 'INJECTED\|h.example\|class1' "$A/jobfail.txt" && echo 0 || echo 1)"
 A=$T/c3054-local; uoar "$A" "$here/box-job.sh" approach-a "404 404" 0
 ok "#3054: the retry leaves no ADD_CLASS1 behind (local held): the name is unset after upgrade_old_add, so a later add carries no class1=" "$([ "$(cat "$A/cls1")" = unset ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$BM/c3054a.sh" ' pre_stop=0 jl ADD_CLASS1 ' ' pre_stop=0 jl '
 A=$T/c3054-mut; uoar "$A" "$BM/c3054a.sh" approach-a "404 404" 0
 ok "MUTANT local ADD_CLASS1 removed: the local test goes red (the first attempt's class stays set for every later add)" "$([ "$(cat "$A/cls1")" = unset ] && echo 1 || echo 0)"
-mutate "$here/box-job.sh" "$BM/c3054b.sh" 'case ${ADD_CLASS1:-} in grants-404|grants-5xx|grants-other|ocv-status|ocv-install|ocv-readback|wrangler|mysql|timeout|empty|other) c1=" class1=$ADD_CLASS1";; esac' 'c1=${ADD_CLASS1:+ class1=$ADD_CLASS1}'
+mutate "$here/box-job.sh" "$BM/c3054b.sh" 'case ${ADD_CLASS1:-} in grants-404|grants-5xx|grants-other|ocv-status|ocv-install|ocv-readback|upload|redact|unreachable|install|build-failed|post-check|incomplete|refused|terraform|wrangler|mysql|timeout|empty|other) c1=" class1=$ADD_CLASS1";; esac' 'c1=${ADD_CLASS1:+ class1=$ADD_CLASS1}'
 A=$T/c3054-mutb; ADD_CLASS1='INJECTED https://h.example/?t=S' addrun "$BM/c3054b.sh" "$A" approach-a "$GOODG" 200 200 1
 ok "MUTANT the class1 case replaced by the raw value: the environment test goes red (the value reaches the line)" "$(grep -q 'INJECTED' "$A/jobfail.txt" && echo 0 || echo 1)"
 A=$T/c3055; addrun "$here/box-job.sh" "$A" approach-a "$GOODG" 404
-ok "#3055: the job's own grants guard refuses (exit 42) after a deploy that passed: the line is 'class=grants-job', not a word read from the passed deploy's log" "$(grep -qx 'site add bl1203a failed (exit 42) class=grants-job' "$A/jobfail.txt" && echo 0 || echo 1)"
+ok "#3055: the job's own grants guard refuses (exit 42) after a deploy that passed: the line is 'class=grants-job', not a word read from the passed deploy's log" "$(grep -qx 'site add bl1203a failed (exit 42) class=grants-job step=grants-guard secs=[0-9]*' "$A/jobfail.txt" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$BM/c3055.sh" 'if [ $rc = 42 ]; then cls=grants-job; else cls=$(add_log_class "$O/add-$s.log"); fi' 'cls=$(add_log_class "$O/add-$s.log")'
 A=$T/c3055-mut; addrun "$BM/c3055.sh" "$A" approach-a "$GOODG" 404
-ok "MUTANT the exit 42 branch removed: the #3055 case goes red (the line takes its class from the passed deploy's log)" "$(grep -qx 'site add bl1203a failed (exit 42) class=grants-job' "$A/jobfail.txt" && echo 1 || echo 0)"
+ok "MUTANT the exit 42 branch removed: the #3055 case goes red (the line takes its class from the passed deploy's log)" "$(grep -qx 'site add bl1203a failed (exit 42) class=grants-job step=grants-guard secs=[0-9]*' "$A/jobfail.txt" && echo 1 || echo 0)"
 ok "#3056: a body that repeats the guard phrase with another code cannot change the class (first match wins): 503 with body 404 is grants-5xx, 403 with body 404 is grants-other" "$([ "$(alc "$here/box-job.sh" "$GG 503 after 3 tries (body: answered HTTP 404 after)\n")" = grants-5xx ] && [ "$(alc "$here/box-job.sh" "$GG 403 after 1 tries (body: answered HTTP 404 after)\n")" = grants-other ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$BM/c3056.sh" '    case ${BASH_REMATCH[1]} in 404) echo grants-404;;' '    case $(printf %s "$g" | sed -n "s/.*answered HTTP \([0-9][0-9][0-9]\) after.*/\1/p") in 404) echo grants-404;;'
 ok "MUTANT the LAST match is read (greedy sed): the #3056 case goes red (a body turns a 5xx into grants-404)" "$([ "$(alc "$BM/c3056.sh" "$GG 503 after 3 tries (body: answered HTTP 404 after)\n")" = grants-5xx ] && echo 1 || echo 0)"

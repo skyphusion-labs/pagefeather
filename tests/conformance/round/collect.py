@@ -328,7 +328,7 @@ def _stream_pick(rows, stem, azure_host, ops):
     for _ts, _seq, line in reversed(rows):
         if line.startswith(STREAM_SKIP):
             continue
-        text = C.safe_line(line)
+        text = C.safe_line(C.add_first(line))
         if text:
             return text, None
     return None, "STREAM_LOST"

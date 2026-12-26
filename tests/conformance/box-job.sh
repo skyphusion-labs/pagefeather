@@ -1047,7 +1047,7 @@ upgrade_old_add() {  # c15 (p-upgrade-a, 2026-12-16 18:11Z): the old release's g
   [ "$rc" != 0 ] || return 0
   if grep -qF 'grants guard: GET /_sqlimport?grants=1 answered HTTP 404 after' "$la" 2>/dev/null; then
     cp "$la" "$la.attempt1" 2>/dev/null
-    ADD_CLASS1=$(add_log_class "$la.attempt1"); jl="site add $SITE_WP failed (exit $rc) class=$ADD_CLASS1"   # the first add's own line has no class1=; the second add's line carries class1=
+    ADD_CLASS1=$(add_log_class "$la.attempt1"); jl=${ADD_FAIL_LINE:-}   # the first add's own line has no class1=; the second add's line carries class1=
     log "arm upgrade: the old-release add (attempt 1) exited $rc on the grants guard 404 (propagation race; first log kept as add-$SITE_WP.log.attempt1)"
     case " $ADDED " in *" $SITE_WP "*)
       if mysql_tier; then log "arm upgrade: the site $SITE_WP is still in the added list (its remove after the failed add did not finish): no second add; finalize removes it"; return "$rc"; fi ;;
@@ -1222,9 +1222,10 @@ open(os.environ["ROOT"] + "/fixture.url", "w").write(u)
 PY
 curl -q -fsS -o "$ROOT/sample-store.sql.gz" -K <(printf 'url = "%s"\n' "$(cat "$ROOT/fixture.url")") && rm -f "$ROOT/fixture.url" && log "fixture fetched $(wc -c < "$ROOT/sample-store.sql.gz") bytes" || { log "fixture fetch FAILED"; exit 16; }
 
-add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site add failed; the box log line is public, so no log text ever reaches it (no host, account id, secret or URL). grants-404 | grants-5xx | grants-other | ocv-status | ocv-install | ocv-readback | wrangler | mysql | timeout | empty | other (pagefeather#3026)
-  local f=$1 g l low re='answered HTTP ([0-9][0-9][0-9]) after'
-  l=$(grep -a -v '^[[:space:]]*$' "$f" 2>/dev/null | tail -n 1 | tr -d '\r')
+add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site add failed; the box log line is public, so no log text ever reaches it (no host, account id, secret or URL). The words are listed in docs/engineering/conformance.md, "Add class words" (pagefeather#3026, #4185)
+  local f=$1 g l w low re='answered HTTP ([0-9][0-9][0-9]) after'
+  # the last line, without the two trailers that follow a stop: deploy.sh's "left behind" block and site add's own "the add failed after" line (#4185)
+  l=$(LC_ALL=C awk '/^deploy stopped \(exit [0-9]+\) AFTER Terraform made the data plane/ { exit } /^site [^ ]+: the add failed after its Hyperdrive config was made;/ { next } /[^ \t\r]/ { l = $0 } END { print l }' "$f" 2>/dev/null | tr -d '\r')
   [ -n "$l" ] || { echo empty; return 0; }
   # the grants guard is not the last line of the log (deploy.sh prints its own REFUSED line after it), so it is read from the whole log
   g=$(grep -a '^grants guard: GET /_sqlimport?grants=1 answered HTTP' "$f" 2>/dev/null | tail -n 1)
@@ -1236,6 +1237,20 @@ add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site
   if grep -aq '^versions table: the status ' "$f" 2>/dev/null; then echo ocv-status; return 0; fi
   if grep -aq '^versions table: the install failed' "$f" 2>/dev/null; then echo ocv-install; return 0; fi
   if grep -aq '^versions table: installed, but the read-back' "$f" 2>/dev/null; then echo ocv-readback; return 0; fi
+  # the stop lines of OUR scripts, each from the start of its line. The last one wins: a foreign reply or a tool's output comes before the stop. A build stop ends the read, because the build log's tail follows it
+  w=$(LC_ALL=C awk '
+    /^(build\.sh failed:|prepare\.sh failed|opcache\.sh failed|bundle size: missing |bundle size: [0-9.]+ MiB is over |b-dosql is not built|the remote assets check refused )/ || /^KIND=a: the build in .* is not an approach A build/ { w = "build-failed"; exit }
+    /^(deploy: the upload failed|the dispatcher did not deploy to )/ || /^dispatcher [^ ]+ is not on the account after deploy/ { w = "upload" }
+    /^site [^ ]+: the .*query-string redaction did NOT read back/ { w = "redact" }
+    /^the site did not answer in [0-9]+ s; last: HTTP / || /^the dispatcher answered [0-9]+ (bad-entry|dispatch)[ :]/ { w = "unreachable" }
+    /^deploy: the WordPress install failed/ || /^site [^ ]+: WordPress install or WooCommerce activation failed at / { w = "install" }
+    /^site add [^ ]+: ADDED, but the post-install check FAILED/ { w = "post-check" }
+    /^site [^ ]+: not every part is there after the add/ { w = "incomplete" }
+    /^(bad site name |site [^ ]+ already exists, in part or in full|site [^ ]+: not every part could be read)/ { w = "refused" }
+    /^(site [^ ]+: terraform init or the workspace select failed|site [^ ]+: the workspace list could not be read|site\.sh up [^ ]+: the shared stack has no kv_namespace_id output|the R2 bucket name is still blocked)/ { w = "terraform" }
+    /^site [^ ]+: the grants guard could not read the grants/ { w = "grants-other" }
+    END { print w }' "$f" 2>/dev/null)
+  [ -z "$w" ] || { echo "$w"; return 0; }
   low=$(printf '%s' "$l" | tr '[:upper:]' '[:lower:]')
   case $low in
     *wrangler*|*'[error]'*|*'cloudflare api'*) echo wrangler;;
@@ -1243,6 +1258,32 @@ add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site
     *'timed out'*|*timeout*|*etimedout*) echo timeout;;
     *) echo other;;
   esac
+}
+add_log_cause() {  # <add log>: "step=S", and for a stop in the site wait " http=NNN reason=R". S and R are words from FIXED lists, NNN is three digits: no log text reaches the public line (#4185, #4787). The step is the last header or result line that the ADD path of our scripts printed (the remove path's headers do not match)
+  LC_ALL=C awk '
+    BEGIN { step = "none" }
+    { sub(/\r$/, "") }
+    /^(build\.sh failed:|prepare\.sh failed|opcache\.sh failed)/ { exit }
+    /^== build/ { step = "build" }
+    /^== terraform: / || /^== site [^ ]+: data plane and site map entry/ { step = "data-plane" }
+    /^== site [^ ]+: user Worker [^ ]+ in / || /^== deploy/ { step = "user-upload" }
+    /^== site [^ ]+: (dispatcher [^ ]+(, with | \(kind a)|phase B, routed |its cron-only copy [^ ]+ \(no route)/ { step = "dispatcher" }
+    /^== site [^ ]+: wait for / { step = "site-wait" }
+    /^== grants guard/ { step = "grants-guard" }
+    /^  the site answered HTTP [0-9]+ after / || /^== site [^ ]+: install WordPress/ || /^== (install|activate WooCommerce)/ { step = "install" }
+    /^== measure/ { step = "measure" }
+    /^site [^ ]+: up at / { step = "artifact" }
+    /^site check http/ || /^site add [^ ]+: ADDED, but the post-install check FAILED/ { step = "site-check" }
+    /^the site did not answer in [0-9]+ s; last: HTTP [0-9][0-9][0-9]/ {
+      step = "site-wait"; s = $0; sub(/, body: .*$/, "", s)   # the body is the site text: it is never read
+      match(s, /last: HTTP [0-9][0-9][0-9]/); wait = " http=" substr(s, RSTART + 11, 3)
+      if (match(s, /, x-wfp-error [^,]+/)) { reason = substr(s, RSTART + 14, RLENGTH - 14); if (!(reason ~ /^(no-site|not-deployed|bad-entry|dispatch|moving)$/)) reason = "other" }
+      else if (index(s, "Cloudflare edge error code")) reason = "edge-error"
+      else reason = "none"
+      wait = wait " reason=" reason
+    }
+    /^the dispatcher answered [0-9][0-9][0-9] (bad-entry|dispatch)[ :]/ { step = "site-wait"; split($0, p, /[ :]+/); wait = " http=" p[4] " reason=" p[5] }
+    END { print "step=" step (step == "site-wait" ? wait : "") }' "$1" 2>/dev/null
 }
 addsite() {  # addsite <site> <suite>
   local s=$1 suite=$2 line="" t="" arm=""
@@ -1258,13 +1299,14 @@ addsite() {  # addsite <site> <suite>
     case $line in *[\;\$\`\&\|\<\>\(\)\\\"]*) log "prepare-content line has a shell metacharacter: refused"; return 1;; esac
   fi
   log "site add $s start ($suite, tier $SITE_KIND)"
+  local t0=$SECONDS
   ( cd "${DEPLOY_TREE:-$PFD}" && eval "export $line $TS"   # DEPLOY_TREE: the upgrade row builds the site from the OLD release's clone
     if [ -n "${ADD_PLAIN:-}" ]; then export THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=0; else export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=${ADD_WOO:-1}; fi   # ADD_WOO=0: the clean wp site has no WooCommerce in its build (pagefeather#3512)
     [ -z "${DB_CLOCK_TICK:-}" ] || export DB_CLOCK_TICK   # pq1210 #2101: reaches deploy/deploy.sh, whose gate (#2099) refuses it on a live site
     [ -z "${OBJECT_CACHE_L2:-}" ] || export OBJECT_CACHE_L2
     [ -z "${BOOT_SQL_PREFETCH:-}" ] || export BOOT_SQL_PREFETCH   # bq1211 #2201: the flag runtime/boot-prefetch.mjs reads; deploy/ passes it on once #2246 lands
     deploy_site "$s" "$t" ) > $O/add-$s.log 2>&1
-  local rc=$?; log "site_add_${s}_exit:$rc"
+  local rc=$? secs=$((SECONDS - t0)); log "site_add_${s}_exit:$rc"
   # RV-1629c B1: a good add means terraform holds the site: read all 5 outputs NOW, while the per-run token is fresh
   if [ $rc = 0 ]; then ADDOK="$ADDOK $s"; register_site_values "$s" >> "$O/finalize-values.txt" 2>&1; fi
   if [ $rc = 0 ] && mysql_tier; then   # MUST 6: the grants guard on EVERY MySQL site, approach A included, before any seed write
@@ -1273,11 +1315,16 @@ addsite() {  # addsite <site> <suite>
   if [ $rc = 0 ] && standalone; then   # the positive control for the state read-back at teardown (MUST 13): the probe must SEE the state now
     [ "$(state_code "$s")" = 200 ] || { log "state probe: the state object of $s does not read 200 after the deploy: a 404 at teardown would prove nothing"; jobfail "state probe has no positive control on $s"; }
   fi
-  if [ $rc != 0 ]; then   # pagefeather#3026: the class word is the only channel for the add log's cause; pagefeather#3055: exit 42 is the job's own grants guard (the add log is the log of a deploy that PASSED), pagefeather#3054: class1 only from the fixed list
-    local cls c1=""
+  if [ $rc != 0 ]; then   # pagefeather#3026, #4185: this line of FIXED words is the only channel for the add log's cause (the log goes away with the box); pagefeather#3055: exit 42 is the job's own grants guard (the add log is the log of a deploy that PASSED), pagefeather#3054: class1 only from the fixed list
+    local cls c1="" cz
     if [ $rc = 42 ]; then cls=grants-job; else cls=$(add_log_class "$O/add-$s.log"); fi
-    case ${ADD_CLASS1:-} in grants-404|grants-5xx|grants-other|ocv-status|ocv-install|ocv-readback|wrangler|mysql|timeout|empty|other) c1=" class1=$ADD_CLASS1";; esac
-    jobfail "site add $s failed (exit $rc) class=$cls$c1"
+    if [ $rc = 42 ]; then cz=step=grants-guard; else cz=$(add_log_cause "$O/add-$s.log"); fi
+    case ${ADD_CLASS1:-} in grants-404|grants-5xx|grants-other|ocv-status|ocv-install|ocv-readback|upload|redact|unreachable|install|build-failed|post-check|incomplete|refused|terraform|wrangler|mysql|timeout|empty|other) c1=" class1=$ADD_CLASS1";; esac
+    ADD_FAIL_LINE="site add $s failed (exit $rc) class=$cls ${cz%% *} secs=$secs"   # class1= goes last: it is the field a cut may take
+    case $cz in *" "*) ADD_FAIL_LINE="$ADD_FAIL_LINE ${cz#* }";; esac
+    ADD_FAIL_LINE=$ADD_FAIL_LINE$c1
+    log "$ADD_FAIL_LINE"   # at once: the line is out even if the box dies before the job verdict
+    jobfail "$ADD_FAIL_LINE"
   fi
   # RV-1685 m1, m4: on a MySQL tier ANY failed or refused add stops the tier (deploy/wfp/site answers 2 after it removed a refused
   # site, 1 when that remove did not finish, 42 only inside site.sh; the exit code is not the test) and the site comes down NOW

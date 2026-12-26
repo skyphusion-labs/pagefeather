@@ -174,10 +174,14 @@ def cell(result):
 # The rows COLLECT writes for a box or arm that did not end cleanly: a failed job (#4079), the deadline, the time cap, a stopped canary (#4273). Each pattern is the same text as in
 # _RESULT of tests/conformance/round/results.py (the test compares them, #4281). A row in any other words is a person's statement: it blanks the cell and its text is not copied.
 _N = r"[0-9]{1,7}"
+# the words of a failed site add in such a row (#4185): the same lists as ADD_CLASSES and ADD_STEPS in tests/conformance/round/classify.py
+_ADD_CLASSES = ("grants-404", "grants-5xx", "grants-other", "grants-job", "ocv-status", "ocv-install", "ocv-readback", "upload", "redact", "unreachable", "install", "build-failed",
+                "post-check", "incomplete", "refused", "terraform", "wrangler", "mysql", "timeout", "empty", "other")
+_ADD_STEPS = ("none", "build", "data-plane", "user-upload", "dispatcher", "site-wait", "grants-guard", "install", "measure", "artifact", "site-check")
 UNCLEAN = (r"\*\*NOT RUN, deadline: the box was removed at its deadline without being read\.\*\*",
            r"\*\*NOT RUN, arm cut by the [0-9]{1,6} s time cap(; %s expected, %s unexpected of %s seen)?\.\*\*" % (_N, _N, _N),
            r"\*\*NOT RUN, aborted: cq[a-z0-9]{4}[pw]-b[0-9]{2} [A-Z0-9_]{1,40}\.\*\*",
-           r"\*\*STOP, box failed: [A-Z0-9_]{1,40}(; %s expected, %s unexpected of %s seen)?\.\*\*" % (_N, _N, _N))
+           r"\*\*STOP, box failed: [A-Z0-9_]{1,40}(; site add (%s) at step (%s))?(; %s expected, %s unexpected of %s seen)?\.\*\*" % ("|".join(_ADD_CLASSES), "|".join(_ADD_STEPS), _N, _N, _N))
 
 
 def unclean(result):

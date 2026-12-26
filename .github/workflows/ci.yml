@@ -1000,6 +1000,7 @@ jobs:
           python3 -I tests/conformance/round/record_test.py
           python3 -I tests/conformance/round/teardown_test.py
           python3 -I tests/conformance/round/classify_test.py
+          python3 -I tests/conformance/round/add_cause_test.py
           python3 -I tests/conformance/round/collect_test.py
           python3 -I tests/conformance/round/collect_stream_test.py
           python3 -I tests/conformance/round/results_test.py
