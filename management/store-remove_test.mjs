@@ -960,3 +960,37 @@ for (const verb of ['install', 'upgrade']) test(`local: the right store ends the
   await run();
   assert.ok(at.read().store.deleting);
 }));
+
+// #4749: the create request of a service does not arrive, and the owner gives that step up. The store and its record
+// are whole, so the printed commands must lead back to a service on the same store.
+const CREATES = { cloudflare: ['PUT', /\/workers\/scripts\/[^/]+$/], bunny: ['POST', /\/compute\/script$/] };
+for (const host of HOSTED) for (const then of ['nothing', 'remove', 'remove --delete-store']) {
+  test(`${host}: an abandoned service step, then ${then}: the printed commands give a service again`, () => fixture(host, 0, async at => {
+    await at.live(db => db.exec(`INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t', 'p');
+      INSERT INTO sites (tenant, id) VALUES ('t', 's');
+      INSERT INTO tokens (digest, tenant, principal, expires_at) VALUES ('${TOKEN}', 't', 'p', 9999999999999)`));
+    const rows = () => at.live(db => ['tenants', 'principals', 'sites', 'tokens'].map(table => db.prepare(`SELECT * FROM ${table}`).all()));
+    const before = await rows(), { storeId, steps: { database } } = at.read();
+    assert.equal((await at.run('remove')).code, 0);
+    let lost = 0;
+    const [method, path] = CREATES[host];
+    at.hooks.before = (url, init) => {
+      if (init?.method !== method || !path.test(new URL(url).pathname)) return;
+      lost++;
+      throw new Error('connection reset');
+    };
+    const stop = await at.run('install');
+    at.hooks.before = null;
+    const kinds = [...new Set([...stop.text.matchAll(/--abandon-step ([a-z]+)/g)].map(([, kind]) => kind))];
+    assert.deepEqual([lost, stop.code === 0, at.state.scripts.size, kinds[0]], [1, false, 0, 'script'], stop.text);
+    for (const kind of kinds) await at.run('install', '--abandon-step', kind);
+    if (then !== 'nothing') await at.run(...then.split(' '));
+    const { why, log } = await follow(at);
+    assert.equal(why, undefined, `${why}\n${log.join('\n')}`);
+    assert.equal(at.state.scripts.size, 1);
+    assert.equal(at.state.databases.size, 1);
+    if (then.endsWith('store')) return;
+    assert.deepEqual([at.read().storeId, at.read().steps.database.id], [storeId, database.id]);
+    assert.deepEqual(await rows(), before);
+  }));
+}
