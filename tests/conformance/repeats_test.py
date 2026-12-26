@@ -345,14 +345,14 @@ check("mask: a name that is written already is counted unreadable and the one en
       rc == 0 and [e["name"] for e in doc["names"]] == seen["names"] and len(seen["names"]) == 1 and doc["unreadable"] == seen["unreadable"] == 1
       and (doc["names"][0]["runs"], doc["names"][0]["passed"], doc["names"][0]["reason"]) == (0, 0, "ambiguous"))
 
-# stated limits (docs/engineering/conformance.md): redact.py reads each entry again as one line of escaped text, so it can mask more there than in the report. No value is in either
-# file. The fix belongs in redact.py (#3375); when it lands, these checks fail and the doc sentence goes
+# two cases that were stated limits before #3375: redact.py reads each entry again as one line of escaped text, and masked more there than in the report. It must
+# give both files one name now (docs/engineering/conformance.md). No value is in either file.
 for what, titles, describe in (("a quoted curl pair", ["runs curl -u 'admin:pw word99' https://h.example"], "D"),   # gitleaks:allow (a made value of this test, no real login)
                                ("a curl word in the suite title, a user flag in the test title", ["passes -u admin:word99 here"], "runs curl")):   # gitleaks:allow (the same)
     rc, seen, doc = masked(titles, [], describe=describe)
     got = [e["name"] for e in doc["names"]]
-    check("mask, stated limit, %s: the name of the count file is not the name of the report, and holds no password" % what,
-          rc == 0 and len(got) == 1 and got != seen["names"] and not leaks(doc, ["word99"]))
+    check("mask, %s: the name of the count file is the name of the report, and holds no password" % what,
+          rc == 0 and len(got) == 1 and got == seen["names"] and not leaks(doc, ["word99"]) and not any("word99" in n for n in seen["names"]))
 
 bad = put("bad-counts.json", "{")
 good = put("good-counts.json", {"schema": 1, "arm": "wp", "recording": "off", "evidence": "ran", "unreadable": 0, "names": []})
