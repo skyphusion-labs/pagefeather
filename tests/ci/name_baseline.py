@@ -203,7 +203,7 @@ def _outside_block(data):
 
 
 def _table_only(root, base_sha):
-    """True when README.md differs from the base only inside the generated conformance block, and the generator passes --check on it (#4731).
+    """True when README.md differs from the base only inside the generated conformance block, keeps its file mode, and the generator passes --check on it (#4731).
     The counts of that block come from the baseline, so an entry change must commit the new block. The block is an output: the generator
     writes it, so it can bring no forgiveness of its own. --check reads the files of the tree, so the inputs there must be those of HEAD.
     Any read that fails is False."""
@@ -211,6 +211,9 @@ def _table_only(root, base_sha):
     new = _git(root, "show", "HEAD:README.md")
     tree = _git(root, "status", "--porcelain", "--", "README.md", "docs", "tests/ci/" + BASELINE_NAME)
     if old.returncode != 0 or new.returncode != 0 or tree.returncode != 0 or tree.stdout:
+        return False
+    modes = [_git(root, "ls-tree", rev, "--", "README.md") for rev in (base_sha, "HEAD")]
+    if any(m.returncode != 0 or not m.stdout for m in modes) or modes[0].stdout.split()[0] != modes[1].stdout.split()[0]:
         return False
     before, after = _outside_block(old.stdout), _outside_block(new.stdout)
     if before is None or before != after:

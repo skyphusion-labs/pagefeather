@@ -555,6 +555,9 @@ if hasattr(NBL, "check_alone"):
         generate()
         ok("4731: an entry change with a changed marker line is refused", alone() == "NOT_ALONE")
         entry_change()
+        os.chmod(os.path.join(d, "README.md"), 0o755)
+        ok("4731: an entry change with a changed README file mode is refused", alone() == "NOT_ALONE")
+        entry_change()
         put("docs/results.md", NAMED + "\n")
         generate()
         ok("4731: an entry change with a changed results.md and its table is refused", alone() == "NOT_ALONE")
@@ -645,10 +648,93 @@ with tempfile.TemporaryDirectory() as d:
     got = AR.apply_readme("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n", NAMED, runs_dir=stale, failures_dir=stale, failures_tag="cqbbbb", failures_text=LIST)
     ok("4731: the text the results PR commits wins over a file of the same name in the checkout", "5 new, 1 with no readable name<br>" in got)
 
+# #4731, second review of PR 4762.
+with tempfile.TemporaryDirectory() as d:
+    rp, sp, bp = os.path.join(d, "R.md"), os.path.join(d, "res.md"), os.path.join(d, "base.json")
+    fd = os.path.join(d, "results", "failures")
+    os.makedirs(fd)
+    with open(bp, "w") as f:
+        json.dump(NB_DATA, f)
+    OLD_LIST = LIST.replace("round cqbbbb", "round cqaaaa")   # cqaaaa is the pinned round of NB_DATA
+    OLD_ROWS = "".join(line.replace("T1", "T2").replace("t1", "t2").replace("cqbbbbp", "cqaaaap") + "\n" for line in NAMED.splitlines()[2:])
+
+    def table(rows, lists):
+        for name in os.listdir(fd):
+            os.remove(os.path.join(fd, name))
+        for tag, text in lists.items():
+            with open(os.path.join(fd, tag + ".md"), "w") as f:
+                f.write(text)
+        with open(rp, "w") as f:
+            f.write("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n")
+        with open(sp, "w") as f:
+            f.write(rows)
+        rc, out = run(d, "--baseline", bp)
+        with open(rp) as f:
+            return rc, f.read()
+
+    link = "](docs/results/" + "failures/%s.md)"
+    rc, got = table(NAMED + OLD_ROWS, {"cqbbbb": LIST, "cqaaaa": OLD_LIST})
+    ok("4731: every list that a count came from is linked", rc == 0 and got.count(link % "cqbbbb") == 1 and got.count(link % "cqaaaa") == 1)
+    ok("4731: a counted round that the baseline was pinned from is named, and new is explained for it",
+       "cqaaaa is one of the runs that the baseline was made from" in got and "failed in one pinned run only" in got)
+    rc, got = table(NAMED, {"cqbbbb": LIST})
+    ok("4731: no such sentence when no counted round is pinned", rc == 0 and "5 new" not in got and "the baseline was made from" not in got)
+
+    median = NAMED.replace("**4 expected, 6 unexpected of 10**, skipped 0.", "**median 7 of 10 over 3 runs (6 to 8)**")
+    rc, got = table(median, {"cqbbbb": LIST.replace("5 named, 1 unreadable", "0 named, 0 unreadable").split("- `")[0]})
+    ok("4731: a median row has no unexpected count, so it has no name counts", rc == 0 and "median 7 of 10" in got and "WordPress: 0 by design" not in got)
+
+    rc, got = table(NAMED.replace("SITE_KIND approach-a", "SITE_KIND a"), {"cqbbbb": LIST.replace("p-approach-a", "w-kind-a")})
+    ok("4731: a list is not used for a box of the other plan letter", rc == 0 and "no name list" in got and "by design," not in got)
+
+    shared = "".join(line + "\n" for line in NAMED.splitlines()[:3]) + NAMED.splitlines()[3].replace("T1 wc |", "T1 wc and wc-api |").replace("**8 expected, 2 unexpected of 10**", "**8 expected, 1 unexpected of 9**") + "\n"
+    both = LIST.split("## p-approach-a wc-api")[0] + "## p-approach-a wc: READ, 1 named, 0 unreadable\n- `x.js > x`\n"
+    rc, got = table(shared, {"cqbbbb": both})
+    ok("4731: one row for two suites has no name counts, also when a list adds up to it",
+       rc == 0 and "<br>WooCommerce and WooCommerce REST API: no name list; 2 latency" in got)
+
+    real_list = os.path.join(d, "elsewhere.md")
+    with open(real_list, "w") as f:
+        f.write(LIST)
+    table(NAMED, {})
+    os.symlink(real_list, os.path.join(fd, "cqbbbb.md"))
+    with open(rp, "w") as f:
+        f.write("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n")
+    rc, out = run(d, "--baseline", bp)
+    with open(rp) as f:
+        got = f.read()
+    ok("4731: a list that is a symlink is not counted and not linked", rc == 0 and "by design," not in got and link % "cqbbbb" not in got)
+    got = AR.apply_readme("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n", NAMED, runs_dir=d + "/none", failures_dir=fd)
+    ok("4731: the results PR does not copy a list that is a symlink", "by design," not in got and "no name list" in got)
+    os.remove(os.path.join(fd, "cqbbbb.md"))
+
+    # A refused OLDER list must not hold the rows of the round in hand. Its cell says that there is no list; --check on main stays red for it.
+    for name, bad in (("the strict reader refuses", OLD_LIST.replace("- `old.js > old`\n", "")), ("is of another round", LIST)):
+        table(NAMED, {})
+        with open(os.path.join(fd, "cqaaaa.md"), "w") as f:
+            f.write(bad)
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                got = AR.apply_readme("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n", NAMED + OLD_ROWS, runs_dir=d + "/none",
+                                      failures_dir=fd, failures_tag="cqbbbb", failures_text=LIST)
+        except ValueError as e:
+            got = str(e)
+        ok("4731: an older list that %s does not stop the results PR" % name,
+           "5 new, 1 with no readable name<br>" in got and "WordPress: no name list" not in got and "no name list" in got)
+        ok("4731: and it is named by a fixed code (%s)" % name, err.getvalue() == "collect: README_OLD_LIST_REFUSED cqaaaa\n")
+    try:
+        AR.apply_readme("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n", NAMED, runs_dir=d + "/none", failures_dir=fd,
+                        failures_tag="cqbbbb", failures_text=LIST.replace("- `old.js > old`\n", ""))
+        got = "no error"
+    except ValueError as e:
+        got = str(e)
+    ok("4731: a refused list of the round in hand still stops the README step", got == "README_GENERATOR")
+
 import kinds as KN  # noqa: E402
 import readme_conformance as RK  # noqa: E402
-ok("4731: each site kind the generator maps is one of kinds.py", sorted(RK.LIST_KIND) == sorted({k.site_kind for k in KN.BY_NAME.values() if k.name in RK.FR.TIERS})
-   and all(KN.BY_NAME[t].site_kind == s for s, t in RK.LIST_KIND.items()))
+ok("4731: each job the generator maps is one of kinds.py", sorted(RK.FR._JOB.values()) == sorted(RK.FR.TIERS)
+   and all(KN.BY_NAME[t].site_kind == s and ("p" if t.startswith("p-") else "w") == letter for (letter, s), t in RK.FR._JOB.items()))
 
 # #4731: the README keeps one conformance table. A canary row changes no line of it, and no block of the README is left that the generator does not write.
 with tempfile.TemporaryDirectory() as d:

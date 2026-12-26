@@ -375,16 +375,25 @@ def apply_rows(results_text, rows):
 
 
 def _has_suite_rows(results_text, tag):
-    """True when the text holds a row the generator reads for `tag`: a `| <tag> ` row whose id is not an `-arms` row (canaries have their own block)."""
+    """True when the text holds a row the generator reads for `tag`: a `| <tag> ` row whose id is not an `-arms` row. The README has no canary block (#4731)."""
     for line in results_text.splitlines():
         if line.startswith("| " + tag + " ") and "-arms" not in line.split(" | ")[0]:
             return True
     return False
 
 
+def _old_list_ok(data, tag):
+    """True when the strict reader takes the list of an older round. The generator refuses a bad list; an older one must not hold the rows of the round in hand (#4731)."""
+    try:
+        return FR.parse_text(data)["tag"] == tag
+    except FR.RowError:
+        return False
+
+
 def apply_readme(readme_text, results_text, rule_script=None, runs_dir=None, failures_tag=None, failures_dir=None, failures_text=None):
     """Runs tests/ci/readme_conformance.py (the one generator; the block is never typed by hand) on copies and returns the new README text. The run tag is added to the marker only when it is
     not there AND the new results text has a row the generator reads for it (a canary changes nothing in the README, #4731). Exit 2 from the script (a row it cannot read) raises ValueError("README_GENERATOR").
+    An older list that the strict reader refuses is not copied: its cell says that there is no name list, a fixed code goes to stderr, and the README check of the results PR stays red on the file (#4731).
     The generator also reads the run files of docs/results/runs/ (#2993), so it is told the real folder with --runs (pagefeather#3146): `runs_dir`, or by default docs/results/runs of the checkout this
     script sits in. The folder is read, never copied or written: COLLECT still writes only README.md and docs/results.md (MUST 24)."""
     import subprocess
@@ -413,7 +422,11 @@ def apply_readme(readme_text, results_text, rule_script=None, runs_dir=None, fai
                     out_f.write(failures_text.encode("ascii"))
                 elif os.path.isfile(src) and not os.path.islink(src):
                     with open(src, "rb") as in_f:
-                        out_f.write(in_f.read(FR.MAX_BYTES + 1))
+                        data = in_f.read(FR.MAX_BYTES + 1)
+                    if _old_list_ok(data, n[:-3]):   # left empty, the copy is a name-only placeholder
+                        out_f.write(data)
+                    elif data:
+                        print("collect: README_OLD_LIST_REFUSED %s" % n[:-3], file=sys.stderr)
         r = subprocess.run([sys.executable, "-I", script, "--runs", runs, "--failures", fl, rp, sp], capture_output=True, text=True, timeout=120, cwd=d)
         if r.returncode != 0:
             raise ValueError("README_GENERATOR")

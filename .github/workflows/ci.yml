@@ -2268,6 +2268,8 @@ jobs:
         # The tests plant each failure and the two-branch merge.
         run: |
           python3 -I tests/ci/readme_conformance_test.py
+          # #4731: mutants of the name counts and of the --alone rule for the table; each must turn its named case red. CI only.
+          python3 -I tests/ci/readme_conformance_mutants_test.py
           python3 -I tests/ci/results_runs_test.py
           python3 -I tests/ci/results_runs.py .
           python3 -I tests/ci/readme_conformance.py --check README.md docs/results.md
