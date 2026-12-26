@@ -213,11 +213,13 @@ const queued = sql`o.state = 'queued' AND o.request <> '' AND o.expires_at > ${N
 const siteFree = sql`NOT EXISTS (SELECT 1 FROM operations busy WHERE busy.tenant = o.tenant
   AND busy.site = o.site AND busy.state IN ('running', 'unknown'))`;
 
-// For the start check of a host: whether the writer row of the store names this store and generation.
-// It answers yes or no, so a service never takes its generation from the store.
-export async function namesStore(driver, { storeId, generation }) {
-  const row = await managementStore(driver, { storeId, generation }).writers.get();
-  return row?.store_id === storeId && row.generation === generation;
+// For the check of a host before a protected route: null if the store has this version, and its writer row names this
+// store and generation. Else a word that says why not, so a service never takes its generation from the store.
+export async function notTheStore(driver, { storeId, generation, version }) {
+  const { rows: [row] } = await driver.read({ sql: `SELECT store_id, generation, (SELECT group_concat(version) FROM schema_version) AS version
+    FROM writer_authority WHERE singleton = 1`, params: [] });
+  if (row && String(row.version) !== String(version)) return 'unsupported_schema';
+  return row?.store_id === storeId && row.generation === generation ? null : 'wrong_store';
 }
 
 function parts(driver, { storeId, generation, commands = [] }) {

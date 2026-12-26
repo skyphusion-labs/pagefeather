@@ -12,7 +12,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { fakeCloud, freshOf } from './fixtures/fake-providers.mjs';
 import { bytesOf, databaseOf } from './fixtures/sqlite-bytes.mjs';
-import { serviceStore } from './hosts/store.mjs';
+import { cloudflareHost } from './hosts/cloudflare.mjs';
+import { serviceStore, verifyWriter } from './hosts/store.mjs';
 import { runManage } from './install/command.mjs';
 import { localTarget, startCommand } from './install/local.mjs';
 import { moveStore } from './install/move-store.mjs';
@@ -21,6 +22,7 @@ import { localRestore, parentsFirst } from './install/store-restore.mjs';
 import { mergeRights, rightCommand, rightsOf } from './install/store-rights.mjs';
 import { OLD_DIGESTS, upgradeStore } from './install/store-upgrade.mjs';
 import { siteAddRequest } from './actions.mjs';
+import { issueToken } from './auth.mjs';
 import { SITE_ADD_SWITCH } from './site-add.mjs';
 import { SCHEMA_VERSION, schemaDigest, storeHead, storeObjects } from './schema.mjs';
 import { sqliteDriver } from './sqlite.mjs';
@@ -541,6 +543,58 @@ const raw = (db, event, subject, site = 's') => {
   db.prepare("INSERT INTO audit (claim_id, tenant, site, event, subject, actor, at, digest, previous) VALUES (?, 't', ?, ?, ?, 'a', 1, ?, ?)")
     .run('claim-' + (seq + 1), site, event, subject, 'digest-' + (seq + 1), digest);
 };
+
+// One running copy of the service of this package, for the whole test. It reads the live store at each request.
+// read() is a request over HTTP with a token of its own, which revoke() takes away.
+async function warmService(at) {
+  const { token, digest } = issueToken(), { storeId, generation } = at.read();
+  const driver = { read: one => at.live(db => sqliteDriver(db).read(one)), atomic: list => at.live(db => sqliteDriver(db).atomic(list)) };
+  const service = cloudflareHost({ createDriver: () => driver }), adapters = serviceStore({ storeId, generation: String(generation) })(driver);
+  const env = { PF_MANAGEMENT_STORE_ID: storeId, PF_MANAGEMENT_GENERATION: String(generation), PF_MANAGEMENT_ORIGIN: 'https://manage.example', DB: {} };
+  await at.live(db => db.exec(`INSERT INTO grants VALUES ('t', 'p', 's', 'operations.read');
+    INSERT INTO tokens (digest, tenant, principal, expires_at) VALUES ('${digest}', 't', 'p', 9999999999999)`));
+  return { ready: adapters.ready, named: () => verifyWriter(driver, { storeId, generation }),
+    read: async () => (await service.fetch(new Request('https://manage.example/api/v1/tenants/t/sites/s/operations',
+      { headers: { authorization: 'Bearer ' + token } }), env)).status,
+    revoke: () => at.live(db => at.store(db).tokens.revoke({ claimId: newClaimId(), actor: 'test', tenant: 't', digest })) };
+}
+for (const host of HOSTS) {
+  test(`${host}: a warm service does not serve a version 3 store that has its store id and generation`, () => fixture(host, 3, async at => {
+    const service = await warmService(at), old = at.bytes(), put = bytes => host === 'local' ? writeFileSync(at.read().storePath, bytes) : at.setStore(bytes);
+    await upgraded(at);
+    assert.equal(await service.read(), 200);
+    await service.ready();
+    assert.equal((await service.revoke()).kind, 'won');
+    assert.equal(await service.read(), 401);
+    const now = at.bytes();
+    put(old);
+    for (const check of [service.ready, service.named, service.ready]) await assert.rejects(check, /unsupported_schema/);
+    assert.deepEqual([await service.read(), await service.read()], [503, 503]);
+    put(now);
+    assert.equal(await service.read(), 401);
+  }));
+}
+test('cloudflare, bookmark: a warm service gives no read to a revoked token after any call of a restore, also of one that stops', () => {
+  const run = stops => fixture('cloudflare', 3, async at => {
+    const service = await warmService(at);
+    await upgraded(at);
+    assert.equal(await service.read(), 200);
+    await service.revoke();
+    const seen = [];
+    let landed = false;
+    at.hooks.answer = (url, init) => {
+      if (/time_travel\/restore/.test(url)) landed = true;
+      return stops && landed && /UPDATE writer_authority|INSERT INTO writer_authority/.test(String(init?.body)) ? new Response('{}', { status: 500 }) : null;
+    };
+    at.hooks.after = async () => { seen.push(await service.read()); };
+    const done = await back(at, 'bookmark', 1);
+    seen.push(await service.read());
+    assert.equal(done.code === 0, !stops, done.text);
+    assert.ok(landed && seen.length > 5);
+    assert.deepEqual([...new Set(seen)].sort(), [401, 503]);
+  });
+  return run(false).then(() => run(true));
+});
 
 for (const [host, from] of ways) {
   test(`${host}, ${from}: restore gives the rows of the copy with the next generation, writes off and the lost revoke as work`, () =>

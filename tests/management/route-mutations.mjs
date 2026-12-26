@@ -20,7 +20,7 @@ const one = 'N20: the routes accept one exact text', refusals = 'N22: a submissi
 const offSent = 'N21 off is absent on a Worker';
 const reads = 'N22: a read gives a requester', cancels = 'N22: a cancel stops', retry = 'N3: a retry with the same key', end = 'test change: a lost completion';
 const limit = 'N9: a store with a limit';
-const writer = 'writer-check_test.mjs', oneCheck = 'each protected request reads the writer row once';
+const writer = 'writer-check_test.mjs', oneCheck = 'each protected request reads the version and the writer row once';
 const notBuilt = 'a hosted service with a store and no check of it is not built';
 const warmCopy = 'a warm copy of an old service answers 503 on each protected route', coldCopy = warmCopy.replace('warm', 'cold');
 // [id, file, from, to, test file, part of the test name]
@@ -102,8 +102,9 @@ const mutants = [
   ['R109', local, 'const ready = () => verifyWriter(sqliteDriver(auth.db), named);', 'const ready = async () => {};', writer, 'the local service that runs answers 503'],
   ['R110', 'edge.mjs', 'siteStatus, writeStore, origin, ready });', 'siteStatus, writeStore, origin });', writer, 'bunny: ' + warmCopy],
   ['R111', http, '? await permitted(request, tenant, site, actions.testChange)', '? await authorized(request, tenant, site, actions.testChange)', writer, oneCheck],
-  ['R112', 'hosts/store.mjs', 'await (version ??= verifyVersion(driver)', 'await (version = verifyVersion(driver)', writer, oneCheck],
-  ['R113', 'hosts/store.mjs', 'version = undefined; throw error;', 'throw error;', writer, 'a check that failed once'],
+  ['R112', 'hosts/store.mjs', 'await (schema ??= verifySchema(driver));', 'await verifySchema(driver);', writer, oneCheck],
+  ['R113', 'hosts/store.mjs', 'schema = undefined; throw error;', 'throw error;', writer, 'another version ends the kept check'],
+  ['R170', 'store.mjs', "if (row && String(row.version) !== String(version)) return 'unsupported_schema';", '', writer, 'cloudflare: a warm copy refuses a store of another version'],
   ['R114', 'hosts/store.mjs', 'checked = undefined; throw error;', 'throw error;', writer, 'a check that failed once'],
   ['R115', local, 'preflight, writeStore, siteAdd, versions, origin, ready }),', 'preflight, writeStore, siteAdd, origin }),', writer, 'local: ' + coldCopy],
   // A host with a store and no check of it is not built (#4076).

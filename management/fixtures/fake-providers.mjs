@@ -11,6 +11,7 @@ import { bunnyHost } from '../hosts/bunny.mjs';
 import { cloudflareHost } from '../hosts/cloudflare.mjs';
 import { serviceStore } from '../hosts/store.mjs';
 import { hostedStore } from '../install/store-ops.mjs';
+import { SCHEMA_VERSION } from '../schema.mjs';
 import { sqliteDriver } from '../sqlite.mjs';
 import * as storeDriver from '../store-driver.mjs';
 import { gated } from '../store-driver.mjs';
@@ -68,11 +69,13 @@ function pipeline(db, body) {
 }
 
 // A protected read of the running service, simulated: as hosts/store.mjs, it serves only the database
-// whose writer is the configured store ID and generation, else 503. Then the bearer token is looked up
+// of the version of this package whose writer is the configured store ID and generation, else 503. Then the bearer token is looked up
 // in that database: 200 for a token that it holds, else 401.
 function serviceAnswer(db, storeId, generation, authorization) {
-  const writer = db.prepare('SELECT store_id, generation FROM writer_authority').get();
-  if (!writer || writer.store_id !== storeId || String(writer.generation) !== generation) return 503;
+  let writer = null;
+  try { writer = db.prepare('SELECT store_id, generation, (SELECT max(version) FROM schema_version) AS version FROM writer_authority').get(); }
+  catch { /* no such table: 503 */ }
+  if (!writer || writer.version !== SCHEMA_VERSION || writer.store_id !== storeId || String(writer.generation) !== generation) return 503;
   const token = /^Bearer (.+)$/.exec(authorization ?? '')?.[1];
   if (!token) return 401;
   const digest = createHash('sha256').update(token).digest('hex');

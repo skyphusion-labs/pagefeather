@@ -491,7 +491,7 @@ const switchMutants = [
   ['W16', 'install/engine.mjs', 'if (publish) await provider.publish(record);', 'if (true) await provider.publish(record);', 'bunny: --writes off over other code'],
   ['W17', 'hosts/cloudflare-config.mjs', 'if (databaseId !== undefined && database.id !== databaseId) refuse();', '', 'cloudflare: a binding to another database'],
   ['W18', 'install/engine.mjs', "for (const problem of problems) out(`not confirmed: ${problem}`);\n    return !stopped ||", 'return !stopped ||', 'cloudflare: --writes off over other code'],
-  ['W20', 'hosts/store.mjs', "if (!await namesStore(driver, { storeId, generation })) throw new Error('wrong_store');", '', 'the service store refuses a read of another store'],
+  ['W20', 'hosts/store.mjs', "if (why) throw new Error(why);", '', 'the service store refuses a read of another store'],
   ['W19', 'install/engine.mjs', 'await provider.writesOn(record, draft);', '', 'bunny: off is sent before all other'],
   ['W21', 'install/bunny.mjs', "deployed: record => codeAt(record, 'releases/active'),", "deployed: record => codeAt(record, 'code'),", 'bunny: a publish that takes nothing'],
   ['W22', 'install/engine.mjs', 'if (publish && !await isRecorded(provider.draft)) {', 'if (false) {', 'bunny: a changed draft is not published'],
