@@ -369,7 +369,7 @@ armdirs() {  # armdirs <script> <out file>: runs the real runarm for each suite 
   local sc=$1 out=$2 kind=${3:-b-dosql} rcode
   rcode=$(awk '/^runarm\(\)/{p=1} p{print} p&&/^}/{exit}' "$sc")
   [ -n "$rcode" ] || return 1
-  ( ROOT=$out.root C=/c PFD=/ O=$T/armo SUB=s ARM_SECS=5 SITE_KIND=$kind; mkdir -p "$O" "$ROOT"; : > "$out" "$out.tier"
+  ( ROOT=$out.root C=/c PFD=/ O=$T/armo SUB=s ARM_SECS=5 RECORDING=on SITE_KIND=$kind; mkdir -p "$O" "$ROOT"; : > "$out" "$out.tier"
     case $kind in b-dosql) PF_TIER_VAL=WfP;; *) PF_TIER_VAL=Hyperdrive;; esac; jobfail() { :; }; eval "$(fn "$sc" site_url)"
     log() { :; }; site_secrets() { APW=x; STOK=x; }; cp() { :; }; timeout() { shift 2; "$@"; }
     python3() { case "$*" in *seed.py*) printf x > "$3/creds.env" 2>/dev/null;; esac; return 0; }
@@ -691,6 +691,13 @@ R=$T/v-b; v "$R" wc 229 1 0 0 1; vrun "$R"
 ok "MUST 12: b-dosql (the default) runs the arm with PF_TIER=WfP" "$([ "$(cat "$R/pftier.seen")" = WfP ] && echo 0 || echo 1)"
 R=$T/v-aa; v "$R" wc 229 1 0 0 1; vrun "$R" "" SITE_KIND=approach-a
 ok "MUST 12: approach-a runs the arm with PF_TIER=Hyperdrive" "$([ "$(cat "$R/pftier.seen")" = Hyperdrive ] && echo 0 || echo 1)"
+echo "-- #4715: the recording setting (box-recording-test.sh holds the cases; here are its mutants)"
+rec() { BOX_JOB=$1 bash "$here/box-recording-test.sh" >/dev/null 2>&1; }
+ok "#4715 positive control: the recording cases pass on the real box-job.sh" "$(rec "$here/box-job.sh" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/rec1.sh" 'PF_RECORDING=$RECORDING PF_KILL_AFTER' 'PF_KILL_AFTER'
+ok "MUTANT runarm does not pass the recording setting: the cases go red" "$(rec "$T/m/rec1.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rec2.sh" 'case $RECORDING in on|off) ;;' 'case $RECORDING in *) ;;'
+ok "MUTANT the preflight accepts any recording word: the cases go red" "$(rec "$T/m/rec2.sh" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/tier.sh" 'PF_TIER=$arm_tier timeout' 'PF_TIER=WfP timeout'
 R=$T/m-v-tier; v "$R" wc 229 1 0 0 1; vrun "$R" "$T/m/tier.sh" SITE_KIND=a
 ok "MUTANT PF_TIER hardcoded to WfP (the old line): kind a runs as WfP (the test can go red)" "$([ "$(cat "$R/pftier.seen")" = WfP ] && echo 0 || echo 1)"
@@ -1629,7 +1636,7 @@ EOT
 #!/bin/bash
 bash "$(dirname "$0")/child.sh" "$(dirname "$0")"
 EOT
-  ( C=$d; O=$d/o; label=wp; suite=wp; W=$d/w; R=$d/run; arm_tier=WfP; ARM_SECS=1; eval "$1" ); echo "$?"; [ -s "$d/run/report.json" ] && echo report || echo noreport
+  ( C=$d; O=$d/o; label=wp; suite=wp; W=$d/w; R=$d/run; arm_tier=WfP; ARM_SECS=1; RECORDING=on; eval "$1" ); echo "$?"; [ -s "$d/run/report.json" ] && echo report || echo noreport
 }
 capout=$(cap_run "$capline")
 ok "the time cap has no --kill-after (uutils timeout sends KILL at once with it: rc 137, no report; measured on the Ubuntu 26.04 runner)" "$(case "$capline" in *kill-after*|*" -k "*) echo 1;; *) echo 0;; esac)"

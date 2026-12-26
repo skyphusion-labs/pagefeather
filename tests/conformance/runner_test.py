@@ -1159,6 +1159,71 @@ def main():
         ok("compare exits 1 when a failure is OURS") if rc == 1 and "OURS" in o else bad("compare rc %d" % rc)
         rc, o, e = run(["compare", "--baseline", os.path.join(t, "base.json"), "--ours", os.path.join(t, "base.json")], {})
         ok("compare exits 0 when nothing is ours") if rc == 0 else bad("compare rc %d on identical runs" % rc)
+        # #4715, TM-RP1226 N18: the recording setting. Off: no trace, no screenshot and no video, in config.use and in every
+        # project (upstream's own project settings included), and the config states the word it ran with. On: upstream's settings.
+        rec_stub = ("const u = { trace: 'retain-on-failure', screenshot: 'only-on-failure', video: 'on-first-retry' };\n"
+                    "export const coreSetupProjects = [ { name: 'install wc' }, { name: 'global authentication', use: u }, { name: 'site setup', use: u } ];\n"
+                    "export default { metadata: { keep: 'me' }, use: u, projects: [ { name: 'chromium', use: u }, { name: 'other' } ] };\n")
+        off = {"trace": "off", "screenshot": "off", "video": "off"}
+        up = {"trace": "retain-on-failure", "screenshot": "only-on-failure", "video": "on-first-retry"}
+
+        def rendered(sn, stk, d, **kw):
+            os.makedirs(d, exist_ok=True)
+            open(os.path.join(d, "upstream.mjs"), "w").write(rec_stub)
+            txt = runner.config_text(sn, os.path.join(d, "r"), d, stock=stk, **kw).replace("./" + runner.UPSTREAM_CONFIG[sn], "./upstream.mjs")
+            open(os.path.join(d, "w.mjs"), "w").write(txt)
+            open(os.path.join(d, "probe.mjs"), "w").write(
+                "import c from './w.mjs';\n"
+                "const k = ( u ) => Object.fromEntries( [ 'trace', 'screenshot', 'video' ].map( ( n ) => [ n, ( u || {} )[ n ] ?? null ] ) );\n"
+                "console.log( JSON.stringify( { meta: c.metadata ?? null, use: k( c.use ), projects: ( c.projects || [] ).map( ( p ) => [ p.name, k( { ...c.use, ...p.use } ) ] ) } ) );\n")
+            r = subprocess.run([node, os.path.join(d, "probe.mjs")], capture_output=True, text=True, cwd=d)
+            return json.loads(r.stdout.strip().splitlines()[-1])
+
+        if node:
+            for sn, stk in (("wp", False), ("wp", True), ("gb", False), ("wc", False), ("wc", True), ("wc-api", False), ("wc-cpt", False)):
+                lab = "recording %s %s" % (sn, "stock" if stk else "run")
+                try:
+                    got = rendered(sn, stk, os.path.join(t, "rec-%s-%s-off" % (sn, stk)), recording="off")
+                    every = [got["use"]] + [u for _, u in got["projects"]]
+                    ok("%s off: no trace, screenshot or video in config.use or any project" % lab) if got["projects"] and all(u == off for u in every) else bad("%s off: %s" % (lab, got))
+                    ok("%s off: the config states off, upstream's metadata kept" % lab) if got["meta"] == {"keep": "me", "pfRecording": "off"} else bad("%s off metadata: %s" % (lab, got["meta"]))
+                    got = rendered(sn, stk, os.path.join(t, "rec-%s-%s-on" % (sn, stk)))
+                    every = [u for _, u in got["projects"]]
+                    ok("%s default: upstream's recording settings unchanged, states on" % lab) if every and all(u == up for u in every) and got["meta"] == {"keep": "me", "pfRecording": "on"} else bad("%s default: %s" % (lab, got))
+                except Exception as ex:
+                    bad("%s: %s: %s" % (lab, type(ex).__name__, str(ex)[:200]))
+            os.environ["PF_BUNNY_CONFORMANCE_ORIGIN"] = "https://private.example"
+            try:
+                got = rendered("wp", False, os.path.join(t, "rec-private"), recording="on")
+                ok("recording on a direct existing-site run: it records nothing and says off") if got["use"] == off and got["meta"]["pfRecording"] == "off" else bad("recording private origin: %s" % got)
+            except Exception as ex:
+                bad("recording private origin: %s: %s" % (type(ex).__name__, str(ex)[:200]))
+            finally:
+                del os.environ["PF_BUNNY_CONFORMANCE_ORIGIN"]
+        else:
+            bad("recording: no node (could not measure)")
+        rec_suite = os.path.join(t, "rec-cli")
+        os.makedirs(os.path.join(rec_suite, os.path.dirname(runner.UPSTREAM_CONFIG["wp"])), exist_ok=True)
+        open(os.path.join(rec_suite, runner.UPSTREAM_CONFIG["wp"]), "w").write("")
+        rc, o, e = run(["config", "--suite", "wp", "--suite-dir", rec_suite, "--run-dir", os.path.join(t, "rec-run"), "--recording", "off"], {})
+        rec_out = os.path.join(rec_suite, "pf-conformance.config.mjs")
+        ok("config --recording off writes it") if rc == 0 and '"off"' in open(rec_out).read() and "pfRecording" in open(rec_out).read() else bad("config --recording off: rc %d %s" % (rc, e[-200:]))
+        for word in ("maybe", "", "OFF"):
+            try:
+                runner.config_text("wp", t, t, recording=word)
+                bad("recording %r: config_text accepts it" % word)
+            except runner.Stop:
+                ok("recording %r: config_text refuses it" % word)
+            except Exception as ex:
+                bad("recording %r: %s" % (word, type(ex).__name__))
+        for env_rec, want_tail in (("off", "--recording off"), (None, None)):
+            envr = {"PATH": os.environ.get("PATH", ""), "DRY": "1"}
+            if env_rec:
+                envr["PF_RECORDING"] = env_rec
+            vr = subprocess.run(["bash", os.path.join(HERE, "vps-run.sh"), "run", "wp", vw, os.path.join(t, "vrec%s" % env_rec)], env=envr, capture_output=True, text=True)
+            line = [l for l in vr.stdout.splitlines() if "runner.py config" in l]
+            good = line and (line[0].rstrip().endswith(want_tail) if want_tail else "--recording" not in line[0])
+            ok("vps-run PF_RECORDING=%s: the config step %s" % (env_rec, "passes it" if env_rec else "is as before")) if good else bad("vps-run PF_RECORDING=%s: %s" % (env_rec, line))
     finally:
         shutil.rmtree(t, ignore_errors=True)
     pins_agree()

@@ -125,7 +125,7 @@ playwright() { # dir config: run Playwright with OUR wrapper config (exclusions,
     export NODE_OPTIONS="--require $here/pf-browser-run.cjs${NODE_OPTIONS:+ $NODE_OPTIONS}"
     echo "vps-run: BROWSER RUN (Cloudflare, hosted Chromium over CDP), workers ${PF_WORKERS:-1}"
   fi
-  x python3 -I "$here/runner.py" config --suite "$suite" --suite-dir "$src/$e2e" --run-dir "$run" ${pf_stock:+--stock} ${PF_TIER:+--tier "$PF_TIER"}
+  x python3 -I "$here/runner.py" config --suite "$suite" --suite-dir "$src/$e2e" --run-dir "$run" ${pf_stock:+--stock} ${PF_TIER:+--tier "$PF_TIER"} ${PF_RECORDING:+--recording "$PF_RECORDING"}
   case "$suite" in
     wc|wc-api|wc-cpt) # Two phases, so the login is asserted BEFORE any test (lead ruling): the setup projects
         # (global authentication, site setup; install wc is dropped in pf-conformance.config.mjs),
