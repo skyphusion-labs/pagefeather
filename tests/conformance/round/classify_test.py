@@ -54,6 +54,7 @@ class Line(unittest.TestCase):
         r = C.classify_end(ctx({"job.log": "finalize start (job rc 22)\njob FAILED: " + "x" * 107 + " tail words past the cut"}, status="FAILED"))
         self.assertEqual(len(r["line"]), len(C.safe_line(r["line"])))
         r.pop("failures")   # the names section is the failures channel (failures_test), not the line
+        r.pop("repeats")   # the same for the repeat rows: the state keeps counts only (#4732, verdict_test)
         self.assertIsNone(CS._end_bad(r))
 
     def test_a_closing_keyword_cannot_make_a_reference_because_the_hash_is_gone(self):

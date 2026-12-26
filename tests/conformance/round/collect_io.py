@@ -32,6 +32,7 @@ import kinds as K  # noqa: E402
 import latency as LAT  # noqa: E402
 import plan as P  # noqa: E402
 import record as REC  # noqa: E402
+import repeat_read as RR  # noqa: E402
 from kinds import Refused  # noqa: E402
 import parallel as BP  # noqa: E402
 
@@ -113,6 +114,19 @@ class RoundStore:
         if c != 200:
             raise Refused("FAILURES_READ", "the failing-test object could not be read")
         return CS.open_failures(b, self.key, run_id, stem)
+
+    def put_repeats(self, run_id, stem, verdict):
+        """The signed repeats object of one box (repeat_read.seal). Raises when it is not written: COLLECT stores it BEFORE the box is torn down (#4732, TM-RP1226 N11)."""
+        body = RR.seal(run_id, stem, verdict, self.key)
+        if self.r2.put(RR.object_key(run_id, stem), body) not in (200, 201, 204):
+            raise Refused("REPEATS_WRITE", "the repeats object was not written")
+
+    def get_repeats(self, run_id, stem):
+        """The verified repeats of one box. Raises Refused when the object is absent, unreadable or does not verify."""
+        c, b = self.r2.get(RR.object_key(run_id, stem))
+        if c != 200:
+            raise Refused("REPEATS_READ", "the repeats object could not be read")
+        return RR.open_signed(b, self.key, run_id, stem)
 
     def saved_verdict(self, run_id):
         """The verdict of the SAVED collect state (#4658 S1): read back and parsed by the strict reader of the state (cstate.open_signed), never the value in memory. None when there is no state or no verdict in it; raises when it cannot be read or does not verify."""
@@ -415,7 +429,7 @@ def _read_members(out, results_tgz, stop_file, released, held=frozenset()):
         files["STOP.txt"] = open(st, "rb").read(MEMBER_MAX)
     tg = os.path.join(out, results_tgz)
     if os.path.isfile(tg) and not os.path.islink(tg):
-        seen, rseen, sseen = set(), set(), set()
+        seen, rseen, sseen, pseen = set(), set(), set(), set()
         with tarfile.open(tg, "r:gz") as t:
             for m in t.getmembers():
                 n = _norm(m.name)
@@ -431,6 +445,15 @@ def _read_members(out, results_tgz, stop_file, released, held=frozenset()):
                         files[n + ".bad"] = b"1"
                     else:
                         files[n] = t.extractfile(m).read(FL.MAX_REPORT)
+                    continue
+                if n in RR.MEMBERS:   # #4732: its own rules like a report: a bad repeats file costs the counts of one arm, never the suite row
+                    if n in pseen:
+                        files.pop(n, None)
+                        files[n + ".bad"] = b"1"
+                        continue
+                    pseen.add(n)
+                    if ("results/" + n) in released and n not in held and ("results/" + n) not in held and m.isfile():
+                        files[n] = t.extractfile(m).read(RR.FILE_MAX + 1)   # one byte over the cap reads TOO_LARGE in repeat_read
                     continue
                 if n in C.SUMMARIZE_LOGS:   # #3319: its own rules like a report: a held, repeated or unreleased log costs the STOP line of one arm, never the row
                     if n in sseen:

@@ -19,6 +19,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import failures as FL  # noqa: E402
+import repeat_read as RR  # noqa: E402  (imports cstate, which imports this module: use RR inside functions only)
 import latency as LAT  # noqa: E402
 
 LINE_LEN = 120
@@ -166,6 +167,22 @@ def _last_line(job_log):
     return lines[-1] if lines else ""
 
 
+# N18: the recording setting of each suite arm run, as the box states it in conditions.txt. The box validates it to on or off; anything else here is "unknown", never a guess.
+RECORDING_WORDS = ("on", "off", "unknown")
+_RECORDING = re.compile(r"  arm (?:wp|wc|wc-api) PF_TIER=[A-Za-z0-9_.-]{0,40} recording=(on|off)", re.ASCII)
+
+
+def recording_words(arms, text):
+    """{arm: word}. A word only when each line of the arm has the fixed shape and all say the same."""
+    t = text.decode("utf-8", "replace") if isinstance(text, (bytes, bytearray)) else (text or "")
+    out = {}
+    for arm in arms:
+        got = [_RECORDING.fullmatch(line) for line in t.split("\n") if line.startswith("  arm %s PF_TIER=" % arm)]
+        words = {m.group(1) if m else "unknown" for m in got}
+        out[arm] = words.pop() if len(words) == 1 else "unknown"
+    return out
+
+
 def classify_end(ctx):
     """The suite verdict of a box (_classify_suite, unchanged by the latency arm), plus the latency verdict when the job asked for that arm. The latency verdict is its own channel
     (TM-LT1218 MUST 22): a clean suite box whose latency arm failed is still `done` with its suite rows, and a latency failure is never a job failure."""
@@ -175,6 +192,9 @@ def classify_end(ctx):
     suite = [a for a in FL.SUITE_ARMS if a in (ctx.get("arms") or [])]
     if suite:   # the failing test names (#3215): their own channel too, read only from a released box; it never changes `end` or `code`
         out["failures"] = FL.box_verdict(suite, deadline=bool(ctx.get("deadline")), scan=ctx.get("scan"), files=ctx.get("files"))
+        out["repeats"] = RR.box_verdict(out["failures"], ctx.get("files"), bool(ctx.get("deadline")), ctx.get("scan"))   # #4732: a count only for a name of the first report
+        released = not ctx.get("deadline") and ctx.get("scan") == "release"
+        out["recording"] = recording_words(suite, (ctx.get("files") or {}).get("conditions.txt") if released else None)
     return out
 
 

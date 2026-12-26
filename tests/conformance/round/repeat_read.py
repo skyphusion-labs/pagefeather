@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The reading side of the repeat runs in COLLECT (#4732, epic #4733; TM-RP1226 N8 to N12, SM-11, SM-12). Pure functions, no cloud call. collect.py and verdict.py do not call
-them yet.
+"""The reading side of the repeat runs in COLLECT (#4732, epic #4733; TM-RP1226 N8 to N12, SM-11, SM-12). Pure functions, no cloud call. classify.py, collect.py, collect_io.py,
+cstate.py and verdict.py call them.
 
   read_arm(data, arm, first)        repeats-<arm>.json of one box -> {"state", "rows"}: one row for each name of the signed FIRST failure names, never a name of the file
   box_verdict(failures, files)      every suite arm of one box, against the failures verdict of the same box
