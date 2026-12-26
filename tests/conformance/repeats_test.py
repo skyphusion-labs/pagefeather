@@ -6,6 +6,7 @@ Offline, stdlib only. Run: python3 -I tests/conformance/repeats_test.py
 import atexit
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -162,6 +163,28 @@ p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "repeats.py"), "sel
                     "--plan", path("plan.json"), "--filters", path("filters")], capture_output=True, text=True)
 check("command: a bad report is a fixed line, exit 2, and no text of the file", p.returncode == 2 and "SECRET-TITLE" not in p.stdout + p.stderr and p.stderr == "repeats: refused\n")
 check("the baseline tiers of failure_rows are the box site kinds", set(R.TIER_OF.values()) == set(F.FR.TIERS))
+
+# the hint on the committed baseline of the tree (#4739): a report in which every name of an arm failed
+with open(os.path.join(HERE, "..", "ci", "name_baseline.json"), encoding="utf-8") as fh:
+    TREE = json.load(fh)["suites"]
+for arm, entries in sorted(TREE.items()):
+    specs_of = []
+    for i, e in enumerate(entries):
+        # a name of the baseline is the escaped form; a report holds the plain titles
+        parts = [re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), x) for x in e["name"].split(" > ")]
+        node = {"title": parts[-1], "file": parts[0], "line": i + 1, "tests": [test()]}
+        inner = {"title": parts[-2], "specs": [node]} if len(parts) > 2 else None
+        for title in reversed(parts[1:-2]):
+            inner = {"title": title, "suites": [inner]}
+        top = {"title": parts[0], "suites": [inner]} if inner else {"title": parts[0], "specs": [node]}
+        specs_of.append(top)
+    put("tree.json", {"config": {"metadata": {}}, "stats": {}, "suites": specs_of})
+    for tier in sorted(F.FR.TIERS):
+        plan, _ = R.select(path("tree.json"), arm, tier, os.path.join(HERE, "..", "ci", "name_baseline.json"))
+        left_out = {e["name"] for e in plan["names"] if e["reason"] == "hint"}
+        want = {e["name"] for e in entries if e["class"] in ("known", "by-design") and tier in e["kinds"]}
+        check("tree baseline, %s on %s: the known and by-design names of the kind are not run, and every other name is kept, an unstable one too" % (arm, tier),
+              sorted(e["name"] for e in plan["names"]) == sorted(e["name"] for e in entries) and left_out == want)
 
 if FAILS:
     print("FAIL repeats_test: %d" % FAILS)
