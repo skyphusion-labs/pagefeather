@@ -48,11 +48,14 @@ COOKIE_HDR = re.compile(r"(?i)(\b(?:set-)?cookie[\"']?\s*[:=]\s*[\"']?)([^\"'\r\
 COOKIE_PAIR = re.compile(r"([A-Za-z0-9_.%-]+=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
 # #1630: key (with an optional prefix or suffix and quote, a JSON-escaped quote too), the separator, the opening quote, then the value.
 _Q = r"(?:\\?[\"'])?"
+# The key words of the two shapes below. tests/ci/failure_text.py reads them too (#4176): a key added here is kept there with no other change.
+SECRET_KEYS = r"password|passwd|pwd|secret|token|api[_-]?key|consumer[_-]?key"
+NONCE_KEYS = r"nonce|security"
 SECRET_KV = re.compile(
-    r"(?i)(" + _Q + r"[\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|consumer[_-]?key)[\w.-]*" + _Q
+    r"(?i)(" + _Q + r"[\w.-]*(?:" + SECRET_KEYS + r")[\w.-]*" + _Q
     + r"\s*[:=]\s*" + _Q + r")(?!\*\*\*)([^\"'\s,;&}\])\\]{3,})")
 WP_NONCE = re.compile(
-    r"(?i)(?:(?<![\w.-])|(?<=%26)|(?<=%3F))(" + _Q + r"(?:_wpnonce(?:_[\w-]+)?|_ajax_nonce(?:-[\w-]+)?|[\w-]*_nonce|ajax_nonce|closedpostboxesnonce|x-wp-nonce|nonce|security)" + _Q
+    r"(?i)(?:(?<![\w.-])|(?<=%26)|(?<=%3F))(" + _Q + r"(?:_wpnonce(?:_[\w-]+)?|_ajax_nonce(?:-[\w-]+)?|[\w-]*_nonce|ajax_nonce|closedpostboxesnonce|x-wp-nonce|" + NONCE_KEYS + r")" + _Q
     + r"\s*(?:[:=]|%3D)\s*" + _Q
     + r"|\bname\s*=\s*[\"'](?:_wpnonce(?:_[\w-]+)?|_ajax_nonce|nonce|security|woocommerce-[\w-]+-nonce)[\"'][^<>]{0,512}?\svalue\s*=\s*[\"'])"
     + r"(?!\*\*\*)((?:[^%\"'\s,;&}\])\\<>]|%(?!26)){3,})")

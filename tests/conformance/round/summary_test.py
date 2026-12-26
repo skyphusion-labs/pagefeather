@@ -19,6 +19,7 @@ import failure_rows as FR  # noqa: E402
 import failure_summary_rows as SR  # noqa: E402
 import failure_text as FT  # noqa: E402
 import redact as RD  # noqa: E402
+import runner as RN  # noqa: E402
 from kinds import Refused  # noqa: E402
 
 ZW, RLO, ESC = "\u200b", "\u202e", "\x1b"
@@ -153,6 +154,18 @@ class Masks(unittest.TestCase):
             self.assertNotIn("OnlyLetters", text, key)
             self.assertGreater(n, 0)
 
+    def test_every_key_of_the_masks_keeps_its_value_masked_after_a_long_run(self):
+        keys = set(RD.SECRET_KEYS.split("|") + RD.NONCE_KEYS.split("|") + RN._ERR_SECRET_KEYS.split("|"))
+        cases = [(k.replace("[_-]?", "_"), before, after) for k in keys for before, after in (("=", ""), (": ", ""), ("='", "'"), ('":"', '"'))]
+        cases += [(w, " ", "") for w in RN._ERR_AUTH_WORDS.split("|")]
+        cases += [("password_basic", "=", ""), ("password_bearer", "  =  ", ""), ("password.basic", " ", ""), ("SESSION_HASH", "=", "")]
+        for run in ("z" * 70, "z" * 30 + ".z" * 30 + ".", "Z_" * 40):
+            for key, before, after in cases:
+                message = "Error: env " + run + key + before + "OnlyLetters" + after
+                text, n = FT.clean_text(message)
+                self.assertNotIn("OnlyLetters", text, message)
+                self.assertGreater(n, 0, message)
+
     def test_a_host_or_an_address_in_any_position_is_masked(self):
         for target in TARGETS:
             for around in AROUND:
@@ -165,6 +178,11 @@ class Masks(unittest.TestCase):
                 self.assertNotRegex(path, r"acct-name|azure|203\.0\.113", value)
         for message in ("Error: x.localhost", "Error: localhost_a", "Error: ip:2001:db8:85a3:0:0:8a2e:370:7334", "Error: at 2001:db8:85a3:0:0:8a2e:370:7334: refused", "Error: ip:2001:db8::8a2e:370:7334"):
             self.assertNotRegex(FT.clean_text(message)[0], r"localhost|8a2e", message)
+
+    def test_the_stem_mask_knows_the_name_of_a_box_and_of_its_site(self):
+        for name in ("cqab12p-b01", "cqab12pb01a", "wp-cqab12pb01a", "wp-wfp-cqab12wb02a-media", "wp-cqab12pa"):
+            self.assertIsNotNone(FT._STEM.search(name), name)
+        self.assertIsNone(FT._STEM.search("cqabcdpending"))
 
     def test_the_proof_of_a_fixed_point_counts_nothing(self):
         bits = ["curl -u admin:hunter2", "wget --user u:pw", "-uname:value", "Error:", "Expected:", "password=", "token: 'abc def'", "Authorization: Basic", "Cookie: a=b", "nonce=abc123", "(secret)", "(x)",

@@ -642,11 +642,13 @@ _ERR_CLASSES = (
 _ERR_CUT = 4000
 _ERR_URL = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]{0,20}:)?//\S{0,2000}")   # a URL, and a //host/path with no scheme
 _ERR_USERINFO = re.compile(r"[^\s/@]{0,64}:[^\s@]{1,256}@\S{0,256}")   # user:pw@host with no scheme (root:pw@db:3306, root:pw@tcp(h:3306)/wp)
+_ERR_SECRET_KEYS = r"password|passwd|pass|pwd|pw|secret|token|api[_-]?key|consumer[_-]?key|key|sig|sid|sess|salt|hash|auth|cookie|nonce|credential"
+_ERR_AUTH_WORDS = r"bearer|basic"
 _ERR_SECRET_KV = re.compile(
-    r"(?i)[\w.-]{0,40}(?:password|passwd|pass|pwd|pw|secret|token|api[_-]?key|consumer[_-]?key|key|sig|sid|sess|salt|hash|auth|cookie|nonce|credential)[\w.-]{0,40}"
+    r"(?i)[\w.-]{0,40}(?:" + _ERR_SECRET_KEYS + r")[\w.-]{0,40}"
     r"\\?[\"']?\s{0,8}[:=]\s{0,8}"
     r"(?:\\?\"[^\"]{0,256}\"|\\?'[^']{0,256}'|\S{1,256})")   # a quoted value runs to the closing quote (spaces too); an unquoted one to white space
-_ERR_AUTH = re.compile(r"(?i)\b(bearer|basic)\s{1,8}\S{1,256}")
+_ERR_AUTH = re.compile(r"(?i)\b(" + _ERR_AUTH_WORDS + r")\s{1,8}\S{1,256}")
 _ERR_ANSI = re.compile(r"\x1b\[[0-9;?]{0,16}[ -/]{0,4}[@-~]")
 _ERR_ENC = re.compile(r"(?i)%3d|%3a")
 _ERR_TOKENISH = re.compile(r"[A-Za-z0-9]{8,}")

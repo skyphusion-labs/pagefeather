@@ -31,8 +31,11 @@ _RAW_CUT = 8000     # characters of one message that are read at all
 _LINE_CUT = 600     # characters of each picked line. The lines are picked and cut BEFORE any shape runs.
 _RUN_MAX = 64       # redact.SECRET_KV costs the cube of one unbroken run of word characters, so no longer run reaches any shape
 _LONG_WORD = re.compile(r"[\w.%%-]{%d,}" % (_RUN_MAX + 1))
-# The words of a long run that a shape keys on: the run is replaced by the last one, so the value after it is still masked.
-_KEY_WORD = re.compile(r"(?i)password|passwd|pwd|secret|token|api[_-]?key|consumer[_-]?key|nonce|security|cookie|authorization")
+# The words of a long run that a shape keys on, from the lists redact.py and runner.py build their shapes of (never a copy). The longest first: at one place the longest word wins.
+_KEY_WORD = re.compile(r"(?i)" + "|".join(sorted(set(RD.SECRET_KEYS.split("|") + RD.NONCE_KEYS.split("|") + RN._ERR_SECRET_KEYS.split("|")), key=lambda w: (-len(w), w))))
+# `basic` and `bearer` key on the space AFTER them, so they count only at the end of a run that no `:` or `=` follows.
+_AUTH_END = re.compile(r"(?i)(?:" + RN._ERR_AUTH_WORDS + r")$")
+_SPACE_VALUE = re.compile(r"\s{1,8}(?![\s:=])")
 # The error classes are runner.py's closed list. `timeout` is a TIME LIMIT and nothing else (classify): an expect() that waited and got a wrong value is not one.
 CLASSES = tuple(n for n, _ in RN._ERR_CLASSES) + ("other",)
 _OLD_WAIT = "waiting for expect("   # an older Playwright says `Timed out <n>ms waiting for expect(...)` for a wrong value
@@ -43,7 +46,7 @@ _MS = re.compile(r"(?<![A-Za-z0-9])([0-9]{1,7})ms(?![A-Za-z0-9])")
 _QUERY = re.compile(r"\?[^\s\"'<>=?]{0,200}=[^\s\"'<>]{0,2000}")
 _FRAGMENT = re.compile(r"(?<=[A-Za-z0-9/._-])#[^\s\"'<>]{1,2000}")
 _MAIL = re.compile(r"(?<![^\s\"'<>(\[=:,;/])[^\s@\"'<>(\[=:,;/]{1,64}@[A-Za-z0-9.-]{1,253}")
-_STEM = re.compile(r"(?i)(?:wp-|site-)?(?<![A-Za-z0-9])cq[a-z0-9]{4}[pw](?![A-Za-z0-9]{3})[A-Za-z0-9_-]{0,60}")
+_STEM = re.compile(r"(?i)(?:wp-|site-)?(?<![A-Za-z0-9])cq[a-z0-9]{4}[pw](?!(?!b[0-9]{2})[A-Za-z0-9]{3})[A-Za-z0-9_-]{0,60}")   # a stem (`cq..p-b01`) and a site name of it (`cq..pb01a`)
 _IPV4 = re.compile(r"(?<![0-9])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])(?::[0-9]{1,5})?")
 _IPV6 = re.compile(r"(?<![A-Za-z0-9])(?:[0-9A-Fa-f]{0,4}:){3,7}[0-9A-Fa-f]{0,4}(?![A-Za-z0-9])|(?<![A-Za-z0-9])(?:[0-9A-Fa-f]{1,4}:){0,6}:(?::[0-9A-Fa-f]{1,4}){1,7}(?![A-Za-z0-9])")
 _LOCALHOST = re.compile(r"(?i)(?<![A-Za-z0-9-])localhost(?::[0-9]{1,5})?(?![A-Za-z0-9-])")
@@ -132,6 +135,9 @@ def _marks(s):
 def _shorten(line):
     """line with each run over _RUN_MAX replaced by the key word it holds, else `(long)`. Returns (text, count)."""
     def one(m):
+        auth = _AUTH_END.search(m.group(0))
+        if auth and _SPACE_VALUE.match(m.string, m.end()):
+            return auth.group(0)
         words = _KEY_WORD.findall(m.group(0))
         return words[-1] if words else "(long)"
     return _LONG_WORD.subn(one, line)
