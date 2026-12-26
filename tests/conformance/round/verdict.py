@@ -13,6 +13,8 @@ file; the results-pr job only checks the schema and renders it. It never compute
 
 The verdict is one word of WORDS. A blocking name gives "new failures"; a name that needs repeat runs and has none blocks ("not repeated"). Without a blocking name, a round
 with no planned suite arm, any suite arm that is not proven, or any job that did not end done, gives "not measured". The latency arm never changes it.
+A suite arm is proven only at the test total that the main of COLLECT expects (classify.expected_total), and never when no test of it passed. A round that pins a
+commit with another total is "not measured". The object also carries the mode and the planned kinds: a "pass" of a canary speaks for one kind.
 Stdlib only; runs under `python3 -I`.
 """
 import hashlib
@@ -29,6 +31,7 @@ import name_baseline as NB  # noqa: E402
 import failures as FL  # noqa: E402
 import kinds as K  # noqa: E402
 import latency as LAT  # noqa: E402
+import classify as C  # noqa: E402
 
 PASS, NEW, UNMEASURED = "pass", "new failures", "not measured"
 WORDS = (PASS, NEW, UNMEASURED)
@@ -37,7 +40,7 @@ REPO_ROOT = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 CLASS_LISTS = ("new", "unstable", "known", "by_design", "now_passing")
 NAME_LISTS = CLASS_LISTS + ("blocking", "not_repeated")
 # Why a suite arm is not proven: an arm state of failure_rows, or one of these. "" is proven.
-WHY = ("", "NO_BOX", "UNREADABLE", "TOTAL", "NAME_COUNT", "BAD_NAMES") + tuple(s for s in FR.STATES if s != FR.READ)
+WHY = ("", "NO_BOX", "UNREADABLE", "TOTAL", "NONE_PASSED", "NAME_COUNT", "BAD_NAMES") + tuple(s for s in FR.STATES if s != FR.READ)
 NAME_CAP = 40
 _SHA = re.compile(r"[0-9a-f]{40}", re.ASCII)
 _DIGEST = re.compile(r"[0-9a-f]{64}", re.ASCII)
@@ -45,7 +48,11 @@ _LABELS = {"new": "new", "unstable": "unstable", "known": "known", "by_design": 
 
 
 class Unproven(Exception):
-    """The baseline or the commit of this checkout cannot be read. No verdict is made and the round stays open."""
+    """The baseline or the commit of this checkout cannot be read. No verdict is made and the round stays open. `code` says which of the two."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
 
 
 def own_commit():
@@ -53,10 +60,10 @@ def own_commit():
     try:
         got = subprocess.run(["git", "-C", REPO_ROOT, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=30, env=env)
     except (OSError, subprocess.SubprocessError):
-        raise Unproven() from None
+        raise Unproven("COMMIT_UNREAD") from None
     sha = got.stdout.strip()
     if got.returncode != 0 or _SHA.fullmatch(sha) is None:
-        raise Unproven()
+        raise Unproven("COMMIT_UNREAD")
     return sha
 
 
@@ -67,11 +74,11 @@ def own_baseline():
             data = f.read(NB.MAX_BYTES + 1)
         base = NB.loads(data)
     except (OSError, NB.BaselineError):
-        raise Unproven() from None
+        raise Unproven("BASELINE_UNREAD") from None
     return base, hashlib.sha256(data).hexdigest(), own_commit()
 
 
-def _arm(baseline, job, arm, end, sec, repeats):
+def _arm(baseline, job, arm, site_kind, end, sec, repeats):
     entry = {"tier": job, "arm": arm, "why": ""}
     entry.update({k: [] for k in NAME_LISTS})
     if sec is None:
@@ -91,8 +98,10 @@ def _arm(baseline, job, arm, end, sec, repeats):
     r = (end.get("arms") or {}).get(arm) or {}
     if sec["unreadable"]:
         entry["why"] = "UNREADABLE"
-    elif r.get("match") is not True or type(r.get("total")) is not int or r.get("total") != r.get("want"):
+    elif r.get("match") is not True or type(r.get("total")) is not int or r.get("total") != r.get("want") or r.get("want") != C.expected_total(arm, site_kind):   # `want` is a number the box sends: main's own total decides
         entry["why"] = "TOTAL"
+    elif type(r.get("expected")) is not int or r["expected"] < 1:
+        entry["why"] = "NONE_PASSED"
     elif type(r.get("unexpected")) is not int or len(sec["names"]) != r["unexpected"]:
         entry["why"] = "NAME_COUNT"
     if entry["why"]:
@@ -101,7 +110,7 @@ def _arm(baseline, job, arm, end, sec, repeats):
 
 
 def make(info, planned, baseline, digest, commit, repeats=None):
-    """info: the closed round ({"boxes": {stem: {"job", "arms", "end"}}}, the ends with their names). planned: {job: arms} of every job the record holds.
+    """info: the closed round ({"mode", "boxes": {stem: {"job", "site_kind", "arms", "end"}}}, the ends with their names). planned: {job: arms} of every job the record holds.
     repeats: {(tier, arm): {name: (runs, failed runs)}} that COLLECT verified, or None."""
     latest = {}
     for stem, b in sorted(info["boxes"].items()):
@@ -118,14 +127,16 @@ def make(info, planned, baseline, digest, commit, repeats=None):
         if LAT.ARM in planned[job] and (end is None or any(c["state"] == "ARM_NOT_RUN" for c in LAT.box_cells(end).values())):
             no_latency.append(job)
         sections = FL.box_sections(end, suite) if end is not None else {}
-        arms.extend(_arm(baseline, job, a, end, sections.get(a), repeats) for a in suite)
+        site_kind = latest[job][1]["site_kind"] if job in latest else ""
+        arms.extend(_arm(baseline, job, a, site_kind, end, sections.get(a), repeats) for a in suite)
     if any(e["blocking"] for e in arms):
         word = NEW
     elif not arms or not_done or any(e["why"] for e in arms):   # no suite arm: nothing was measured by test name
         word = UNMEASURED
     else:
         word = PASS
-    return {"verdict": word, "commit": commit, "baseline_sha256": digest, "arms": arms, "jobs_not_done": not_done, "latency_missing": no_latency}
+    return {"verdict": word, "mode": info["mode"], "kinds": [j for j in K.KIND_NAMES if j in planned], "commit": commit, "baseline_sha256": digest, "arms": arms,
+            "jobs_not_done": not_done, "latency_missing": no_latency}
 
 
 def check(v):
@@ -134,18 +145,21 @@ def check(v):
         if not ok:
             raise ValueError("OUT_VERDICT")
 
-    need(isinstance(v, dict) and set(v) == {"verdict", "commit", "baseline_sha256", "arms", "jobs_not_done", "latency_missing"})
+    need(isinstance(v, dict) and set(v) == {"verdict", "mode", "kinds", "commit", "baseline_sha256", "arms", "jobs_not_done", "latency_missing"})
     need(isinstance(v["verdict"], str) and v["verdict"] in WORDS)
     need(isinstance(v["commit"], str) and _SHA.fullmatch(v["commit"]) is not None)
     need(isinstance(v["baseline_sha256"], str) and _DIGEST.fullmatch(v["baseline_sha256"]) is not None)
-    for key in ("jobs_not_done", "latency_missing"):
+    need(isinstance(v["mode"], str) and v["mode"] in K.MODES)
+    for key in ("kinds", "jobs_not_done", "latency_missing"):
         need(isinstance(v[key], list) and all(isinstance(j, str) and j in K.KIND_NAMES for j in v[key]) and len(set(v[key])) == len(v[key]))
+    need(v["kinds"] and set(v["jobs_not_done"]) | set(v["latency_missing"]) <= set(v["kinds"]))
     need(isinstance(v["arms"], list) and len(v["arms"]) <= len(FR.TIERS) * len(FR.ARMS))
     seen = set()
     for e in v["arms"]:
         need(isinstance(e, dict) and set(e) == {"tier", "arm", "why"} | set(NAME_LISTS))
         need(isinstance(e["tier"], str) and isinstance(e["arm"], str) and e["tier"] in FR.TIERS and e["arm"] in FR.ARMS and (e["tier"], e["arm"]) not in seen)
         seen.add((e["tier"], e["arm"]))
+        need(e["tier"] in v["kinds"])
         need(isinstance(e["why"], str) and e["why"] in WHY)
         for k in NAME_LISTS:
             need(isinstance(e[k], list) and len(e[k]) <= 2 * FR.MAX_NAMES and all(isinstance(n, str) and FR.valid_name(n) for n in e[k]) and len(set(e[k])) == len(e[k]))
@@ -161,7 +175,7 @@ def report(tag, v):
     """Fixed text, fixed words and names in code spans (a name is in the escaped form, so it holds no backtick, `@`, `#`, `::` or newline). NAME_CAP names at most, then a count."""
     arms = v["arms"]
     total = lambda k: sum(len(e[k]) for e in arms)   # noqa: E731
-    lines = ["Test names, round %s: **%s**." % (tag, v["verdict"]), "",
+    lines = ["Test names, round %s: **%s** (%s, %d of %d kinds)." % (tag, v["verdict"], v["mode"], len(v["kinds"]), len(K.KIND_NAMES)), "",
              "Baseline sha256 `%s`, COLLECT commit `%s`." % (v["baseline_sha256"], v["commit"]), "",
              "Counts: %s, blocking %d (not repeated %d)." % (", ".join("%s %d" % (_LABELS[k], total(k)) for k in CLASS_LISTS), total("blocking"), total("not_repeated"))]
     unproven = ["- `%s %s`: %s" % (e["tier"], e["arm"], e["why"]) for e in arms if e["why"]]

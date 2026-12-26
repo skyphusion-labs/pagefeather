@@ -556,9 +556,9 @@ def _finish(rec, cs, V, ent, td, out, tag, firsts, now, store):
         return
     try:   # #4658, TM-RP1226 N1 N2: the baseline and the commit of THIS checkout, read once, before the round may close
         base, digest, commit = VD.own_baseline()
-    except VD.Unproven:
-        out["codes"].append("BASELINE_UNREAD")   # no verdict is made and the round holds: a later pass with a good checkout closes it
-        _issue(out, tag, "conformance round %s: the name baseline cannot be read" % tag, "BASELINE_UNREAD")
+    except VD.Unproven as e:
+        out["codes"].append(e.code)   # BASELINE_UNREAD or COMMIT_UNREAD: no verdict is made and the round holds, a later pass with a good checkout closes it
+        _issue(out, tag, "conformance round %s: %s cannot be read" % (tag, "the name baseline" if e.code == "BASELINE_UNREAD" else "the COLLECT commit"), e.code)
         return
     cs["date"] = cs["date"] or _date(now)
     info = {"tag": tag, "sha": rec["sha"], "mode": rec["mode"], "date": cs["date"], "boxes": {}}
@@ -570,6 +570,7 @@ def _finish(rec, cs, V, ent, td, out, tag, firsts, now, store):
     rows, issues = R.build_rows(info)
     out["rows"], out["issues"] = rows, out["issues"] + issues
     out["verdict"] = VD.make(info, {e["kind"]: V[s]["arms"] for s, e in ent.items()}, base, digest, commit)
+    cs["verdict"] = {"word": out["verdict"]["verdict"], "baseline": digest, "commit": commit, "mode": rec["mode"]}   # S1: the same save that closes the round keeps it
     fl = R.build_failures(info)   # #3215: the failing test names of every suite arm of the latest box of each job, and the count each must add up to
     if fl is not None:
         out["failures"] = fl

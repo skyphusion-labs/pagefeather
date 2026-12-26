@@ -183,7 +183,7 @@ class Verdict(unittest.TestCase):
             files = {} if body is None else {"latency.txt": body}
             r = C.classify_end(done_ctx(files))
             self.assertEqual((r["end"], r["code"], r["rc"]), ("done", "DONE", 0))
-            self.assertEqual(r["arms"]["wp"]["total"], 22)
+            self.assertEqual(r["arms"]["wp"]["total"], 118)
             self.assertNotEqual(r["latency"]["code"], "MEASURED")
 
     def test_must_22_the_suite_verdict_is_the_same_with_and_without_the_arm(self):
@@ -455,7 +455,7 @@ class CollectEndToEnd(unittest.TestCase):
         self.assertEqual(out["issues"], [])
         self.assertEqual(len(out["rows"]), 1)
         self.assertIn("ARMS wp latency", out["rows"][0])
-        self.assertIn("**22 expected", out["rows"][0].replace("**22 expected", "**22 expected"))
+        self.assertIn("**118 expected", out["rows"][0])
 
 
 class ArtifactChecks(unittest.TestCase):

@@ -82,8 +82,9 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
     word = out.get("verdict", {}).get("verdict")
     if word:
         print("COLLECT verdict %s" % word)   # the word only: a job log holds no test name (SM-11)
-    # The artifact is written first, so the issues and the PR still post; the run itself is red (ernst #2778 finding 1; #4658)
-    return 1 if "LEFTOVERS_PAST_DEADLINE" in out["codes"] or "BASELINE_UNREAD" in out["codes"] or word not in (None, VD.PASS) else 0
+    # The artifact is written first, so the issues and the PR still post; the run itself is red (ernst #2778 finding 1; #4658).
+    # A verdict word that is not "pass" does NOT fail this step: the `verdict` job makes the run red, so "Re-run failed jobs" never repeats this job.
+    return 1 if set(out["codes"]) & {"LEFTOVERS_PAST_DEADLINE", "BASELINE_UNREAD", "COMMIT_UNREAD"} else 0
 
 
 def _store(sec):
@@ -193,14 +194,18 @@ def _app_api(app_id, pem):
     return app_auth.installation_api(app_id, pem, R.REPO)
 
 
+VERDICT_OUTPUT = {VD.PASS: "pass", VD.NEW: "new_failures", VD.UNMEASURED: "not_measured"}
+
+
 def flag(in_dir):
-    """Emit fixed yes/no words for the PR and dispatch jobs (MUST 25)."""
+    """Emit fixed words for the PR, dispatch and verdict jobs (MUST 25)."""
     try:
         with open(os.path.join(in_dir, "out.json")) as f:
             out = R.validate_out(json.load(f))
     except (OSError, ValueError, KeyError, TypeError):
         print("work=no")
         print("again=no")
+        print("verdict=unreadable")
         return 0
     red = out["closed"] and out["verdict"]["verdict"] != VD.PASS
     print("work=%s" % ("yes" if out["issues"] or red or (out["closed"] and (out["rows"] or out.get("latency") or out.get("failures"))) else "no"))
@@ -210,6 +215,7 @@ def flag(in_dir):
     # Every other status (no_round, closed, record_bad, pin_refused) ends the chain: a refusal cannot close a round, and the cron and the MUST 28 alert cover it (#2850).
     again = (out["status"] == "open" and not out["closed"]) or out["status"] == "stopped"
     print("again=%s" % ("yes" if again else "no"))
+    print("verdict=%s" % (VERDICT_OUTPUT[out["verdict"]["verdict"]] if out["closed"] else "none"))
     return 0
 
 

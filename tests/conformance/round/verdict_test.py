@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import collect as CO  # noqa: E402
 import collect_main as M  # noqa: E402
+import cstate as CS  # noqa: E402
 import kinds as K  # noqa: E402
 import main_test as MT  # noqa: E402
 import results as R  # noqa: E402
@@ -36,24 +37,29 @@ def baseline(**suites):
     return {"suites": {a: [{"name": n, "class": c, "kinds": [TIER]} for n, c in suites.get(a.replace("-", "_"), [])] for a in FR.ARMS}}
 
 
-def box(job=TIER, stem=STEM, failed=None, end="done", rc=0, states=None, unreadable=None, totals=None, unexpected=None, latency=None):
+WANT = {"wp": 118, "wc": 229, "wc-api": 214}
+
+
+def box(job=TIER, stem=STEM, failed=None, end="done", rc=0, states=None, unreadable=None, totals=None, unexpected=None, latency=None, wants=None, passed=None, site="approach-a"):
     """One box of `info`. failed: {arm: [names]}; an arm of `failed` has a READ report."""
     failed = {"wp": [], "wc": [], "wc-api": []} if failed is None else failed
     arms, sections = {}, {}
     for a, names in failed.items():
-        total = (totals or {}).get(a, 100)
-        arms[a] = {"total": total, "want": 100, "match": total == 100, "unexpected": (unexpected or {}).get(a, len(names) + (unreadable or {}).get(a, 0))}
+        want = (wants or {}).get(a, WANT[a])
+        total = (totals or {}).get(a, want)
+        red = (unexpected or {}).get(a, len(names) + (unreadable or {}).get(a, 0))
+        arms[a] = {"total": total, "want": want, "match": total == want, "unexpected": red, "expected": (passed or {}).get(a, max(total - red, 0))}
         state = (states or {}).get(a, FR.READ)
         sections[a] = {"state": state, "names": sorted(names) if state == FR.READ else [], "unreadable": (unreadable or {}).get(a, 0) if state == FR.READ else 0}
     e = {"end": end, "rc": rc, "code": "", "arms": arms, "failures": sections}
     if latency is not None:
         e["latency"] = latency
-    return {stem: {"job": job, "arms": list(failed), "end": e}}
+    return {stem: {"job": job, "site_kind": site, "arms": list(failed), "end": e}}
 
 
-def make(boxes, base=None, planned=None, repeats=None):
+def make(boxes, base=None, planned=None, repeats=None, mode="round"):
     planned = {TIER: ["wp", "wc", "wc-api"]} if planned is None else planned
-    return VD.check(VD.make({"boxes": boxes}, planned, base or baseline(), DIGEST, F.COMMIT, repeats))
+    return VD.check(VD.make({"boxes": boxes, "mode": mode}, planned, base or baseline(), DIGEST, F.COMMIT, repeats))
 
 
 def report_file(*titles):
@@ -64,7 +70,7 @@ def report_file(*titles):
 def failing_output(*titles):
     """A released, done box whose wp report lists these failed tests."""
     out = F.good_output()
-    arms = dict(F.PASSING, wp=(22 - len(titles), len(titles), 0, 0, 640000, 22))
+    arms = dict(F.PASSING, wp=(118 - len(titles), len(titles), 0, 0, 640000, 118))
     out["files"]["conditions.txt"] = F.conditions(arms)
     out["files"]["report-wp.json"] = report_file(*titles)
     return out
@@ -99,6 +105,22 @@ class Words(unittest.TestCase):
             got = make(box(**kw))
             self.assertEqual((got["verdict"], got["arms"][0]["why"]), ("not measured", why), why)
         self.assertEqual(make(box())["verdict"], "pass")
+
+    def test_an_arm_is_proven_only_at_the_total_of_main(self):   # S2: a box that reports 1 of 1, or the old 22 of 22, proves nothing
+        for want in (1, 22):
+            got = make(box(wants={"wp": want}))
+            self.assertEqual((got["verdict"], got["arms"][0]["why"]), ("not measured", "TOTAL"), want)
+        got = make(box(site="b-dosql", wants={"wc-api": 214}))   # wc-api is 244 on b-dosql
+        self.assertEqual([e["why"] for e in got["arms"]], ["", "", "TOTAL"])
+
+    def test_an_arm_where_no_test_passed_is_never_proven(self):   # S3
+        got = make(box(passed={"wc": 0}))
+        self.assertEqual((got["verdict"], [e["why"] for e in got["arms"]]), ("not measured", ["", "NONE_PASSED", ""]))
+
+    def test_the_verdict_names_the_mode_and_the_planned_kinds(self):   # S4
+        got = make(box(), mode="canary")
+        self.assertEqual((got["mode"], got["kinds"]), ("canary", [TIER]))
+        self.assertEqual(VD.report("cq7k2m", got).split("\n")[0], "Test names, round cq7k2m: **pass** (canary, 1 of %d kinds)." % len(K.KIND_NAMES))
 
     def test_a_planned_job_with_no_box_or_no_done_end_is_never_a_pass(self):   # N3
         planned = {TIER: ["wp", "wc", "wc-api"], "w-kind-a": ["wp", "wc", "wc-api"]}
@@ -154,8 +176,7 @@ class OwnCheckout(unittest.TestCase):
         out = failing_output("planted failure")
         forged = {"suites": {"wp": [{"name": run_file_name("planted failure"), "class": "known", "kinds": [TIER], "issue": 1}]}}
         out["files"]["name_baseline.json"] = json.dumps(forged).encode()
-        with mock.patch.dict(os.environ, {"NAME_BASELINE": "x", "BASELINE_PATH": "x"}):
-            got, _ = collect(out)
+        got, _ = collect(out)
         v = got["verdict"]
         self.assertEqual((got["closed"], v["verdict"], v["arms"][0]["new"]), (True, "new failures", [run_file_name("planted failure")]))
         self.assertEqual((v["commit"], v["baseline_sha256"]), (F.COMMIT, VD.own_baseline()[1]))
@@ -164,6 +185,59 @@ class OwnCheckout(unittest.TestCase):
         got, _ = collect(F.good_output())
         self.assertEqual((got["closed"], got["verdict"]["verdict"]), (True, "pass"))
         R.validate_out(json.loads(json.dumps(got)))
+
+    def held(self, got, st, code):
+        self.assertEqual((got["closed"], code in got["codes"], "verdict" in got, st.lock, st.record()["state"]), (False, True, False, True, "open"))
+        self.assertIn(code, [i["code"] for i in got["issues"]])
+        R.validate_out(json.loads(json.dumps(got)))
+
+    def test_a_commit_that_cannot_be_read_holds_the_round(self):   # N-a, N-d: git rev-parse fails in a directory that is no checkout
+        with mock.patch.object(VD, "own_commit", F.REAL_OWN_COMMIT), mock.patch.object(VD, "REPO_ROOT", tempfile.mkdtemp()):
+            got, st = collect(F.good_output())
+        self.held(got, st, "COMMIT_UNREAD")
+
+    def test_each_missing_proof_in_a_real_pass_is_never_a_pass(self):   # N3, through run_collect
+        def made(change):
+            out = F.good_output()
+            change(out["files"])
+            got, _ = collect(out)
+            v = got["verdict"]
+            return v["verdict"], v["arms"][0]["why"]
+
+        def conditions(**arm):
+            return lambda f: f.update({"conditions.txt": F.conditions(dict(F.PASSING, **arm))})
+
+        one = report_file("one failure")
+        cases = {
+            "NO_REPORT": lambda f: f.pop("report-wp.json"),
+            "PARSE": lambda f: f.update({"report-wp.json": b"not a report"}),
+            "TOTAL": conditions(wp=(117, 0, 0, 0, 640000, 118)),
+            "NAME_COUNT": conditions(wp=(116, 2, 0, 0, 640000, 118)),
+            "UNREADABLE": lambda f: (f.update({"report-wp.json": report_file("x" * 1300)}), conditions(wp=(117, 1, 0, 0, 640000, 118))(f)),
+            "NONE_PASSED": conditions(wp=(0, 0, 118, 0, 640000, 118)),
+        }
+        for why, change in cases.items():
+            with self.subTest(why):
+                self.assertEqual(made(change), ("not measured", why))
+        with self.subTest("the report of one failure is read"):
+            word, why = made(lambda f: (f.update({"report-wp.json": one}), conditions(wp=(117, 1, 0, 0, 640000, 118))(f)))
+            self.assertEqual((word, why), ("new failures", ""))
+
+    def test_the_closing_save_keeps_the_verdict_word_and_its_source(self):   # S1
+        got, st = collect(F.good_output())
+        self.assertEqual(st.cstate()["verdict"], {"word": "pass", "baseline": VD.own_baseline()[1], "commit": F.COMMIT, "mode": "canary"})
+        red, st = collect(failing_output("planted failure"))
+        self.assertEqual(st.cstate()["verdict"]["word"], "new failures")
+        self.assertNotIn("planted", json.dumps(st.cstate()["verdict"]))
+
+    def test_a_state_with_a_malformed_verdict_is_refused(self):   # S1: closed words and hex only
+        _, st = collect(F.good_output())
+        good = st.cstate()
+        self.assertEqual(tuple(CS.VERDICT_WORDS), VD.WORDS)
+        CS.validate(good)
+        for bad in ({"word": "passed"}, {"baseline": "x" * 64}, {"commit": "c" * 39}, {"mode": "full"}, {"name": "a"}):
+            with self.subTest(bad=bad), self.assertRaises(CS.Refused):
+                CS.validate(dict(good, verdict=dict(good["verdict"], **bad)))
 
     def test_a_baseline_that_cannot_be_read_holds_the_round(self):
         with mock.patch.object(VD, "BASELINE_PATH", os.path.join(HERE, "no-such-file.json")):
@@ -215,6 +289,13 @@ class Schema(unittest.TestCase):
             "name twice": lambda v: v["arms"][0]["new"].append("planted failure"),
             "job": lambda v: v.update(jobs_not_done=["w-kind-A"]),
             "latency job": lambda v: v.update(latency_missing=[TIER, TIER]),
+            "no mode": lambda v: v.pop("mode"),
+            "mode": lambda v: v.update(mode="full"),
+            "no kinds": lambda v: v.update(kinds=[]),
+            "kind": lambda v: v.update(kinds=[TIER, "w-kind-A"]),
+            "kind twice": lambda v: v.update(kinds=[TIER, TIER]),
+            "arm of a kind that was not planned": lambda v: v.update(kinds=["w-kind-a"]),
+            "job that was not planned": lambda v: v.update(jobs_not_done=["w-kind-a"]),
         }
         for what, f in cases.items():
             with self.subTest(what):
@@ -245,7 +326,7 @@ class Publish(unittest.TestCase):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = M.cloud(d, environ=MT.VALUES, now=F.NOW, pins_path=MT.pins_file(d), make_store=lambda sec: st, make_ops=lambda sec: ops)
-        self.assertEqual(rc, 1)
+        self.assertEqual(rc, 0)   # M1: the run goes red in the `verdict` job, so a re-run of a failed job never repeats the collect job
         self.assertIn("COLLECT verdict new failures\n", buf.getvalue())
         with open(os.path.join(d, "out.json")) as f:
             out = json.load(f)
@@ -302,6 +383,28 @@ class Publish(unittest.TestCase):
             self.assertIn(want, buf.getvalue().split("\n"))
 
 
+class Flag(unittest.TestCase):
+    def said(self, out):
+        d = tempfile.mkdtemp()
+        if out is not None:
+            with open(os.path.join(d, "out.json"), "w") as f:
+                json.dump(out, f)
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            self.assertEqual(M.flag(d), 0)
+        return [ln for ln in buf.getvalue().split("\n") if ln.startswith("verdict=")]
+
+    def test_the_verdict_output_is_one_closed_word(self):   # M1
+        good = closed_out(make(box()))
+        no_round = {"status": "no_round", "tag": "?", "codes": [], "rows": [], "issues": [], "closed": False}
+        cases = {"pass": good, "new_failures": closed_out(make(box(failed={"wp": ["n"], "wc": [], "wc-api": []}))),
+                 "not_measured": closed_out(make(box(states={"wp": "PARSE"}))), "none": no_round,
+                 "unreadable": dict(good, verdict=dict(good["verdict"], verdict="passed"))}
+        for word, out in cases.items():
+            with self.subTest(word):
+                self.assertEqual(self.said(out), ["verdict=" + word])
+        self.assertEqual(self.said(None), ["verdict=unreadable"])
+
+
 class RealRound(unittest.TestCase):
     """The committed failing-test file of round cqjdbq (main c7ee6ba5) with the arm totals of docs/results.md. Every planned job ended done in that round."""
     TOTALS = {("p-approach-a", "wp"): 118, ("p-approach-a", "wc"): 229, ("p-approach-a", "wc-api"): 214, ("w-kind-a", "wp"): 118,
@@ -315,7 +418,7 @@ class RealRound(unittest.TestCase):
         for i, job in enumerate(("p-approach-a", "w-kind-a", "w-b-dosql"), 1):
             arms = [a for a in FR.ARMS if (job, a) in self.TOTALS]
             planned[job] = arms
-            boxes.update(box(job=job, stem="cqjdbqw-b%02d" % i, failed={a: run["sections"][(job, a)]["names"] for a in arms}, totals={a: 100 for a in arms}))
+            boxes.update(box(job=job, stem="cqjdbqw-b%02d" % i, failed={a: run["sections"][(job, a)]["names"] for a in arms}, site={"p-approach-a": "approach-a", "w-kind-a": "a", "w-b-dosql": "b-dosql"}[job]))
         for i, job in enumerate(("w-upgrade-kind-a", "w-upgrade-b-dosql"), 4):
             planned[job] = ["upgrade"]
             boxes.update(box(job=job, stem="cqjdbqw-b%02d" % i, failed={}))
@@ -323,7 +426,7 @@ class RealRound(unittest.TestCase):
             rows = [ln for ln in f if "cqjdbq" in ln and ln.startswith("|")]
         for total in set(self.TOTALS.values()):
             self.assertTrue(any("of %d" % total in ln for ln in rows), total)
-        return VD.check(VD.make({"boxes": boxes}, planned, VD.own_baseline()[0], DIGEST, F.COMMIT, repeats))
+        return VD.check(VD.make({"boxes": boxes, "mode": "round"}, planned, VD.own_baseline()[0], DIGEST, F.COMMIT, repeats))
 
     def test_the_round_is_red_by_two_new_names_and_by_unstable_names_with_no_repeat(self):
         v = self.replay()

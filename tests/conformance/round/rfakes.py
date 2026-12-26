@@ -24,7 +24,8 @@ REAL_OWN_COMMIT, COMMIT = VD.own_commit, "c" * 40
 VD.own_commit = lambda: COMMIT
 # A verdict of the closed schema with one proven suite arm, for the artifacts that tests write by hand.
 PROVEN_ARM = dict({"tier": "p-approach-a", "arm": "wp", "why": ""}, **{k: [] for k in VD.NAME_LISTS})
-PASS_VERDICT = {"verdict": "pass", "commit": COMMIT, "baseline_sha256": "d" * 64, "arms": [PROVEN_ARM], "jobs_not_done": [], "latency_missing": []}
+PASS_VERDICT = {"verdict": "pass", "commit": COMMIT, "baseline_sha256": "d" * 64, "arms": [PROVEN_ARM], "jobs_not_done": [], "latency_missing": [],
+                "mode": "canary", "kinds": ["p-approach-a"]}
 # The fixture deadline is START's own rule (start.py: now + the longest job life + DEADLINE_SLACK_S), taken as the widest over every kind and both modes, so it does not
 # depend on any one ARM_SECS: a rerun fits while the box died inside the slack, whatever the canary cap is (pagefeather#3320). The tests that need no room pass deadline_off.
 DEADLINE_OFF = max(j["token_ttl_s"] for _m in K.MODES for j in P.make_plan("cq7k2m", "a" * 40, _m, list(K.KIND_NAMES))["plan"]["jobs"]) + ST.DEADLINE_SLACK_S
@@ -41,8 +42,9 @@ def conditions(arms, failures="none"):
     return "\n".join(out).encode()
 
 
-PASSING = {"wp": (22, 0, 0, 0, 640000, 22), "wc": (229, 0, 0, 0, 6000000, 229), "wc-api": (214, 0, 0, 0, 1000000, 214)}
-NO_FAILURES = json.dumps({"stats": {}, "suites": []}).encode()   # a Playwright report with no failed test
+PASSING = {"wp": (118, 0, 0, 0, 640000, 118), "wc": (229, 0, 0, 0, 6000000, 229), "wc-api": (214, 0, 0, 0, 1000000, 214)}
+NO_FAILURES = json.dumps({"stats": {"expected": 1, "unexpected": 0, "skipped": 0, "flaky": 0}, "suites": [{"title": "a.spec.js", "file": "a.spec.js", "suites": [], "specs": [
+    {"title": "a test that passes", "ok": True, "file": "a.spec.js", "tests": [{"status": "expected", "results": [{"status": "passed", "retry": 0}]}]}]}]}).encode()   # the shape of a Playwright report with no failed test
 
 
 def good_output():
