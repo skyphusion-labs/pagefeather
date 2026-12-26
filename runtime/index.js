@@ -1,4 +1,5 @@
 // Spike B2: WordPress in a Worker, database on D1.
+import { operatorGate } from './operator-routes.mjs';
 import { toPhpObject as forwardPhpRequest, SENT_HEADER, ORIGIN_HEADER, OVERFLOW_HEADER, OVERFLOW_BUSY_OK_HEADER } from './index/object-transport.mjs';
 import { requestPurge as requestObjectPurge, sendDuePurge as sendObjectPurge, PURGE_STATE_KEY, PURGE_ONLY_KEY } from './index/object-purge.mjs';
 import { createMemoryDiagnostics, HEAP_PHP_PROBE, MEM_ID_RE, heapOf, memIdOf, opcacheStats } from './index/memory-diagnostics.mjs';
@@ -548,6 +549,10 @@ const site = {
 		}
 		const spikeOk = await tokensEqual(req.headers.get('x-spike-token'), env.SPIKE_TOKEN);
 		if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });
+		if (env.PHP_IN_DO !== 'on') {
+			const operatorRefused = operatorGate(req, url, env);
+			if (operatorRefused) return operatorRefused;
+		}
 		// #1152: the Worker's build and the cron object's (its /_build answers from the object's own code), so a deploy can
 		// tell whether the cron object moved to the new version. Spike token (the gate above).
 		if (url.pathname === CRON_BUILD_PATH) {
