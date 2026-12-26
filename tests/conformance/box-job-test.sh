@@ -1084,7 +1084,7 @@ mutate "$here/box-job.sh" "$T/m/arn5.sh" '    if not any(isinstance(r, dict) for
 ' ''
 R=$T/m-arn5; mkroot "$R" "$here"; abody "$R" "$T/m/arn5.sh"; run "$R" "$T/m/arn5.sh" 'RESJSON=[1, 2]'
 ok "MUTANT a rows list with no dict is not refused: the line shows 0/118 pass (the no-dict test can go red)" "$(resline "$R" | grep -qF '0/118 pass, 0 fail, 0 skip' && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/arn6.sh" 'str(r.get("title", "")))[:60]' 'str(r.get("title", "")))[:0]'
+mutate "$here/box-job.sh" "$T/m/arn6.sh" '"_", t)[:60]' '"_", t)[:0]'
 R=$T/m-arn6; mkroot "$R" "$here"; abody "$R" "$T/m/arn6.sh"; run "$R" "$T/m/arn6.sh" "RESJSON=$RES1"
 ok "MUTANT the failing names are emptied: the failed line names no test (the names test can go red)" "$(failline "$R" | grep -qF 'p-b02 login: x' && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/arn4.sh" '([-A-Za-z0-9_]{24})' '([-A-Za-z0-9_]{44})'
