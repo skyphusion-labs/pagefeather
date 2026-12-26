@@ -13,7 +13,7 @@ fn() {  # fn <name>: the source of one function of box-job.sh, up to the first l
   local l; l=$(grep -n "^$1() {" "$JOB" | head -1 | cut -d: -f1); [ -n "$l" ] || return 1
   if sed -n "${l}p" "$JOB" | grep -q '}[[:space:]]*\(#.*\)\{0,1\}$'; then sed -n "${l}p" "$JOB"; else sed -n "${l},\$p" "$JOB" | awk '{print} /^}/{exit}'; fi
 }
-{ fn runarm; fn repeat_tier; fn repeat_name_secs; fn repeat_run; fn repeat_count; fn repeat_step; } > "$T/fns.src"
+{ fn runarm; fn repeat_tier; fn repeat_name_secs; fn repeat_run; fn repeat_note; fn repeat_count; fn repeat_step; } > "$T/fns.src"
 consts=$(grep -m1 '^REPEAT_SECS=' "$JOB")
 
 mkdir -p "$T/c"
@@ -57,7 +57,13 @@ job() {  # job <dir> [total ok 1|0] [seconds of the counted run]: the real runar
       case "$*" in
         *seed.py*) printf 'x=1\n' > "$ROOT/seed-wc-sitex/creds.env" ;;
         *"runner.py summarize"*) return 0 ;;
-        *"runner.py prepare"*"/repeat-"*) echo repeat >> "$ROOT/prepared"; [ -s "$O/report-wc.json" ] || echo early >> "$ROOT/early"; [ -z "${REFUSE:-}" ] || return 1 ;;
+        *"runner.py prepare"*"/repeat-"*)
+          echo repeat >> "$ROOT/prepared"; [ -s "$O/report-wc.json" ] || echo early >> "$ROOT/early"; echo "$*" >> "$ROOT/prepargs"
+          local which=counted; case "$*" in *"/recorded"*) which=recorded ;; esac
+          case ${REFUSE:-} in "$which"|1) echo "PREPLOG_TEXT the reason" >&2; return 3 ;; esac
+          # the global setup of the counted run resets the welcome guide preference: a prepare that checks it stops
+          if grep -q '^wc counted ' "$SEEN"; then case "$*" in *--skip-welcome-guide*) ;; *) return 3 ;; esac; fi ;;
+        *"runner.py prepare"*) echo "$*" >> "$ROOT/scoredargs" ;;
         *repeats.py*) shift 2; echo "$1 under=${UNDER:-none}" >> "$ROOT/parsed"; command python3 -I "$here/repeats.py" "$@" ;;
         *) return 0 ;;
       esac
@@ -91,6 +97,15 @@ RECRC=124 job "$T/c1"
 ok "a recorded run that was cut is not evidence that ran" "$([ "$(jsq "$T/c1/O/repeats-wc.json")" = "5/5/ok" ] && grep -q '"evidence": "not-run"' "$T/c1/O/repeats-wc.json" && echo 0 || echo 1)"
 RECRC=1 job "$T/c2"
 ok "a recorded run that ends with a failed test is evidence that ran" "$(grep -q '"evidence": "ran"' "$T/c2/O/repeats-wc.json" && echo 0 || echo 1)"
+ok "#4732: the scored prepare of the arm checks the welcome guide" "$([ "$(wc -l < "$T/d/scoredargs" | tr -d ' ')" = 1 ] && ! grep -q -e --skip-welcome-guide "$T/d/scoredargs" && echo 0 || echo 1)"
+ok "#4732: both repeat prepares skip the welcome guide, so the reset of the counted run does not stop the recorded run" "$([ "$(grep -c -e --skip-welcome-guide "$T/d/prepargs")" = 2 ] && grep -q '"evidence": "ran"' "$T/d/O/repeats-wc.json" && echo 0 || echo 1)"
+REFUSE=counted job "$T/rc"
+ok "a refused counted prepare has its own line and is no run exit" "$(grep -qx 'arm wc repeats counted run not started: prepare refused (exit 90)' "$T/rc/log" && ! grep -q 'counted run exit' "$T/rc/log" && echo 0 || echo 1)"
+ok "a refused counted prepare gives no count" "$([ "$(jsq "$T/rc/O/repeats-wc.json")" = "0/0/not-started" ] && echo 0 || echo 1)"
+REFUSE=recorded job "$T/rr"
+ok "a refused recorded prepare has its own line and is no run exit" "$(grep -qx 'arm wc repeats recorded run not started: prepare refused (exit 90)' "$T/rr/log" && ! grep -q 'recorded run exit' "$T/rr/log" && echo 0 || echo 1)"
+ok "a refused recorded prepare is not evidence that ran, and the counts stay" "$([ "$(jsq "$T/rr/O/repeats-wc.json")" = "5/5/ok" ] && grep -q '"evidence": "not-run"' "$T/rr/O/repeats-wc.json" && echo 0 || echo 1)"
+ok "the job log holds no text of the prepare log" "$([ -s "$T/rr/log" ] && ! grep -q PREPLOG_TEXT "$T/rr/log" "$T/rc/log" && grep -q PREPLOG_TEXT "$T/rr/repeat-wc/recorded.prepare.log" && echo 0 || echo 1)"
 # a second job on the same root: nothing of the first one may count
 job "$T/old"
 REFUSE=1 job "$T/old"

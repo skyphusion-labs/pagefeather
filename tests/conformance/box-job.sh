@@ -144,7 +144,7 @@ MODE=${MODE:-round}   # #3376: canary or round, a job input (round/plan.py); a c
 ARM_SECS=${ARM_SECS:-36000}   # rc1212 #2232: the time limit of each suite arm (wp, wc, wc-api), a job input; 1800 to 36000 s, so the token budget below can fit a 24 h token
 UPGRADE_FROM_SHA=${UPGRADE_FROM_SHA:-}; UPGRADE_DB_VERSION=${UPGRADE_DB_VERSION:-}; UPGRADE_FROM_TAG=""; UPGRADE_DB_MODE=""; PFD_OLD=$ROOT/pf-old; UPG_WIN_START=""; UPG_WIN_END=""   # mr1214 #2547
 RECORDING=${RECORDING:-on}; DB_CLOCK_TICK=${DB_CLOCK_TICK:-}; SERIAL_ROUNDS=${SERIAL_ROUNDS:-10}; SERIAL_WIN_START=""; SERIAL_WIN_END=""; WP_WIN_START=""; WP_WIN_END=""   # pq1210 #2101
-REPEAT_SECS=3600; REPEAT_EVIDENCE_SECS=900; REPEAT_PREPARE_SECS=300; REPEAT_KILL_S=600; REPEAT_PARSE_SECS=80; REPEAT_RUNS=5   # #4732: the time caps and the repeat count of repeat_step; constants, never a job input (round/kinds.py REPEAT_ARM_S)
+REPEAT_SECS=3600; REPEAT_EVIDENCE_SECS=900; REPEAT_PREPARE_SECS=300; REPEAT_KILL_S=600; REPEAT_PARSE_SECS=80; REPEAT_RUNS=5; REPEAT_REFUSED_RC=90   # #4732: the time caps, the repeat count and the exit of a repeat run whose prepare refused (no Playwright exit) of repeat_step; constants, never a job input (round/kinds.py REPEAT_ARM_S)
 FORBID_TAG=pc1202; STATE_BUCKET_IN=${STATE_BUCKET_NAME:-}; STATE_BUCKET_NAME=${STATE_BUCKET_NAME:-wp-on-cf-tfstate}   # STATE_BUCKET_IN: the job input as given, before the default (broker_names compares it)   # TM-BL1203 MUST 3: names carry the sprint tag, never pc1202
 TAG_RE='^([a-z]{2}[0-9]{4}[a-z]?|cq[a-z0-9]{4}[pw])$'   # the mr1214 form, and the automated round form cq + 4 letters or digits + the lane p or w (#2761); nothing wider
 PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; PROD_SITEMAP_PREFIX=6b50a17e; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"   # pagefeather#2069
@@ -1357,9 +1357,12 @@ repeat_name_secs() { case $1 in wp) echo 600;; *) echo 720;; esac; }   # one nam
 repeat_run() {  # repeat_run <suite> <work dir> <run dir> <base url> <creds.env> <PF_TIER> <seconds> <recording> [repeat each] [seconds of one name: one command for each filter]
   local rsuite=$1 rwork=$2 rdir=$3 rbase=$4 rcreds=$5 rtier=$6 rsecs=$7 rec=$8 each=${9:-}
   # shellcheck disable=SC1090
-  ( set -a; . "$rcreds"; set +a; timeout "$REPEAT_PREPARE_SECS" python3 -I $C/runner.py prepare --suite "$rsuite" --base-url "$rbase" --cache on --run-dir "$rdir" ) > "$rdir.prepare.log" 2>&1 || return 1
+  ( set -a; . "$rcreds"; set +a; timeout "$REPEAT_PREPARE_SECS" python3 -I $C/runner.py prepare --suite "$rsuite" --base-url "$rbase" --cache on --run-dir "$rdir" --skip-welcome-guide ) > "$rdir.prepare.log" 2>&1 || return "$REPEAT_REFUSED_RC"
   # The 60 s of PF_TOTAL_SECS must stay: a name runs in its own process group (bounded, vps-run.sh), which the outer KILL does not reach, so its own KILL must come first.
   PF_SPECS_FILE=${rdir%/*}/filters PF_GREPS_FILE=${rdir%/*}/greps PF_REPEAT_EACH=$each PF_RECORDING=$rec PF_KILL_AFTER=$((rsecs + REPEAT_KILL_S)) PF_NAME_SECS=${10:-} PF_TOTAL_SECS=$((rsecs - 60)) PF_NAME_KILL=$REPEAT_KILL_S PF_TIER=$rtier timeout --signal=INT "$rsecs" bash $C/vps-run.sh run "$rsuite" "$rwork" "$rdir" > "$rdir.run.log" 2>&1
+}
+repeat_note() {  # repeat_note <arm> <counted|recorded> <exit of repeat_run>: fixed words and the number only, never text of a log
+  if [ "$3" = "$REPEAT_REFUSED_RC" ]; then log "arm $1 repeats $2 run not started: prepare refused (exit $3)"; else log "arm $1 repeats $2 run exit $3"; fi
 }
 repeat_count() {  # repeat_count <arm> <ran|not-run>: the count file is written whole or not at all, so a later failure keeps the earlier one
   local X=$ROOT/repeat-$1
@@ -1376,9 +1379,9 @@ repeat_step() {  # repeat_step <arm = suite> <work dir> <base url> <creds.env> <
   log "arm $label repeats: $(tail -n 1 "$X/select.log")"
   if [ -s "$X/filters" ]; then
     log "arm $label repeats counted run start (recording off, $REPEAT_SECS s at most)"
-    repeat_run "$label" "$work" "$X/counted" "$base" "$creds" "$tier" "$REPEAT_SECS" off "$REPEAT_RUNS" "$(repeat_name_secs "$label")"; log "arm $label repeats counted run exit $?"
+    repeat_run "$label" "$work" "$X/counted" "$base" "$creds" "$tier" "$REPEAT_SECS" off "$REPEAT_RUNS" "$(repeat_name_secs "$label")"; repeat_note "$label" counted $?
     repeat_count "$label" not-run   # a job that dies in the recorded run keeps the counts
-    repeat_run "$label" "$work" "$X/recorded" "$base" "$creds" "$tier" "$REPEAT_EVIDENCE_SECS" on; rc=$?; log "arm $label repeats recorded run exit $rc"
+    repeat_run "$label" "$work" "$X/recorded" "$base" "$creds" "$tier" "$REPEAT_EVIDENCE_SECS" on; rc=$?; repeat_note "$label" recorded "$rc"
     case $rc in 0|1) [ ! -s "$X/recorded/report.json" ] || ev=ran ;; esac   # a run that was cut leaves a partial report: that is not "ran"
   fi
   repeat_count "$label" "$ev" || { log "arm $label repeats: the counts were refused"; return 0; }
