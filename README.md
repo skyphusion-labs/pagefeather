@@ -70,9 +70,9 @@ A canary checks selected deployments and suites on one build. Each count shows h
 <!-- canary:begin latest -->
 | Tier | Plan | WordPress | WooCommerce | WooCommerce REST API |
 | --- | --- | --- | --- | --- |
-| approach A | Paid (approach A, Hyperdrive, Azure eastus2) | 103 of 118 | 212 of 229 | 214 of 214 |
+| WfP b-dosql | Paid (WfP, b-dosql, built-in Durable Object SQLite) | 103 of 118 | not measured | not measured |
 
-[Run ca1216-cqy1ys](docs/results.md), 2026-12-26 UTC, build `4f34dc0e`. [Failing tests](docs/results/failures/cqy1ys.md).
+[Run ca1216-cq0xa2](docs/results.md), 2026-12-26 UTC, build `d9a4694f`. [Failing tests](docs/results/failures/cq0xa2.md).
 <!-- canary:end -->
 
 ### Comparison with stock WordPress
