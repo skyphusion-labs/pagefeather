@@ -439,8 +439,10 @@ that command only takes the open restore out of the record.
 
 **What was tested.** A live run on 2026-12-26 UTC at commit `4fa41c5e` moved stores from version 3
 to 4 and back, on Cloudflare (Workers Free, D1) and Bunny (Edge Scripting, Bunny Database), with
-1,500 extra token rows. The older package was the published 0.8.0. An earlier run on 2026-12-25 UTC
-had the same results.
+1,500 extra token rows. The older package was the published 0.8.0. The record of the run is
+[management store version 4, live run](../docs/results/runs/4692-management-store-version-4.md).
+An earlier run on 2026-12-25 UTC, with commit `79bdfec9` as the older package, had the same results
+for `upgrade` and `restore`.
 
 - `upgrade` was stopped after the batch of the move on both hosts, and after the bookmark on
   Cloudflare. A second `upgrade` ended it.
