@@ -824,6 +824,7 @@ const removeMutants = [
   ['U282', 'install/engine.mjs', "['database', 'script', 'pullzone', 'domain']", "['database', 'script', 'pullzone']", 'cloudflare: the domain is gone after another hand'],
   ['U283', 'install/engine.mjs', "'. To have a service, run \"install\".'", "''", 'cloudflare: the script is gone after another hand'],
   ['U284', 'install/engine.mjs', 'if (accepted && said.length) {', 'if (false) {', 'bunny: the script is gone after another hand'],
+  ['U285', 'install/engine.mjs', 'if (accepted && store.length) {', 'if (false) {', 'bunny: the pullzone is gone after another hand'],
 ];
 const operatorMutants = [
   ['OS11', operator, 'options.tenantOnly && !old && ', 'options.tenantOnly && ', '--tenant-only takes only the actions'],
@@ -1025,7 +1026,11 @@ for (const [testFile, list] of [['store-copy_test.mjs', copyMutants], ['store-up
     const way = /^(\w+): remove, (.+)$/.exec(name);
     const row = way && text.includes(`'${way[2]}'`) &&
       (text.includes('`${host}: remove, ${how}: ') && way[1] !== 'local' || text.includes('`local: remove, ${how}: ') && way[1] === 'local');
-    if (read(file).split(from).length !== 2 || !(row || forms.some(form => text.includes(form)))) {
+    // The table of the lost parts has one test for each host, part and cause.
+    const lost = /^(\w+): the (\w+) is gone after (.+)$/.exec(name);
+    const part = lost && text.includes('`${host}: the ${kind} is gone after ${by}: ') &&
+      text.includes(`['${lost[1]}', '${lost[2]}', `) && text.includes(`'${lost[3]}'`);
+    if (read(file).split(from).length !== 2 || !(row || part || forms.some(form => text.includes(form)))) {
       throw new Error('Invalid mutation anchor or test: ' + number);
     }
   }

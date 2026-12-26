@@ -204,7 +204,7 @@ yours, delete it in the Bunny dashboard, then run `remove --accept-unproven-dele
 This records the zone as removed by you, not proven, and `remove` exits 3. It takes a zone only
 when it reads absent, when the script of this install is not linked to it, and when the key is
 taken as above. Do not delete the record file while `remove` says so: the record is the
-only list of what can still be live.
+only list of what can still be live, and of a store that is kept.
 
 `status` does not read the store after `remove` ended its service tokens, because a read would
 make a new token.

@@ -399,7 +399,11 @@ test('bunny: a pull zone that cannot be shown to be ours is named, then accepted
   assert.equal(accepted.code, 3, accepted.text);
   assert.match(accepted.text, /^recorded as removed, not proven: pullzone /m);
   assert.match(accepted.text, /This command sent no delete/);
-  assert.match(accepted.text, /you can delete the record file/);
+  // The store is kept, and only the record names it.
+  assert.match(accepted.text, /Keep the record: it names the store database /);
+  assert.doesNotMatch(accepted.text, /you can delete the record file/);
+  const all = await world.run('remove', '--delete-store');
+  assert.match(all.text, /you can delete the record file/);
   assert.ok((await world.read()).steps.pullzone.unproven);
 }));
 

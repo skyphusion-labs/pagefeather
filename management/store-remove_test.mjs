@@ -1023,9 +1023,14 @@ for (const [host, kind, path] of PARTS) for (const by of ['a cut-off remove', 'a
     assert.match(state.text, new RegExp(`${kind} \\S+: not there\\..* Run "remove", and then "install"`), state.text);
     assert.equal(/another hand/.test(state.text), by === 'another hand', state.text);
     // Without its script, a pull zone cannot be shown to be of this install. The text tells the owner to delete it.
-    at.hooks.line = line => { if (/If it does, delete it there, then run/.test(line)) at.state.pullzones.clear(); };
+    const lines = [];
+    at.hooks.line = line => { lines.push(line); if (/If it does, delete it there, then run/.test(line)) at.state.pullzones.clear(); };
     const { why, log } = await follow(at);
     assert.equal(why, undefined, `${why}\n${log.join('\n')}`);
+    // The store is kept, and the record is the only list that names it.
+    assert.doesNotMatch(lines.join('\n'), /you can delete the record file/);
+    if (kind === 'pullzone' && by === 'another hand') assert.match(lines.join('\n'), /Keep the record: it names the store database/);
+    if (host === 'bunny' && kind === 'script' && by === 'another hand') assert.match(lines.join('\n'), /Keep the record: that script \S+ is gone is your word/);
     assert.equal(at.read().storeId, storeId);
     await takesWrites(at);
   }));

@@ -947,6 +947,10 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     if (accepted && said.length) {
       return [`Keep the record: that ${said.map(([kind, { name }]) => `${kind} ${name}`).join(' and ')} is gone is your word, and no command proves it.`];
     }
+    const store = Object.entries(record.steps).filter(([kind, { state }]) => kindOf(kind) === 'database' && state === 'created');
+    if (accepted && store.length) {
+      return [`Keep the record: it names the store database ${store.map(([, { name }]) => name).join(' and ')}, which is kept.`];
+    }
     if (accepted) {
       return ['Nothing else in the record is left to remove. If that pull zone is not in your Bunny dashboard, ' +
         'you can delete the record file.'];
