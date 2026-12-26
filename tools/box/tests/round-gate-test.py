@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Tests of the open-round guard of a hand box (pagefeather#4771): the real tools/box/box.py main, with the lock read replaced and nothing past the guard reaching a network.
-Run: python3 -I tests/conformance/round/round_guard_test.py"""
+Run: python3 -I tools/box/tests/round-gate-test.py"""
 import contextlib
 import io
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,20 +14,21 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
-sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools", "box"))
 sys.path.insert(0, os.path.join(ROOT, "tests", "conformance", "broker"))
 import box  # noqa: E402
 import broker  # noqa: E402
 import config  # noqa: E402
-import round_guard as G  # noqa: E402
+import parallel  # noqa: E402
+import roundgate as G  # noqa: E402
 
 JOB_ACCOUNT = config.CONSTANTS["job_account"]
 OTHER = "0" * 32
+FLAG_OPEN, FLAG_UNREADABLE = "--despite-open-round", "--despite-unreadable-lock"
 
 
 def listing(*keys):
-    body = json.dumps({"success": True, "result": [{"key": k} for k in keys]}).encode()
+    body = json.dumps({"success": True, "result": [{"key": k} for k in keys], "result_info": {"is_truncated": False, "per_page": 1000, "delimited": []}}).encode()
     return lambda url, token: (200, body)
 
 
@@ -124,14 +127,14 @@ class Guard(unittest.TestCase):
             self.assertFalse(G.conformance([fh.read()], []), "the stock job holds no account: it does not occupy the round's account")
 
     def test_the_flag_goes_on_and_is_written_to_the_output(self):
-        for http, word in ((OPEN, "OPEN"), (unreadable, "UNREADABLE")):
-            rc, out, reached = self.release(http, extra=[G.FLAG, "the lead booked it"])
+        for http, word, flag in ((OPEN, "OPEN", FLAG_OPEN), (unreadable, "UNREADABLE", FLAG_UNREADABLE)):
+            rc, out, reached = self.release(http, extra=[flag, "the lead booked it"])
             self.assertEqual((rc, reached, "ROUND_GUARD_BYPASSED_%s: the lead booked it" % word in out), (0, True, True), out)
         with open(os.path.join(self.d, G.BYPASS_LOG)) as fh:
             self.assertEqual(fh.read().count("ROUND_GUARD_BYPASSED_"), 2)
 
     def test_the_flag_without_a_reason_is_refused(self):
-        for extra in ([G.FLAG], [G.FLAG, " "], [G.FLAG, "--creds"]):
+        for extra in ([FLAG_OPEN], [FLAG_OPEN, " "], [FLAG_OPEN, "--creds"]):
             rc, out, reached = self.release(OPEN, extra=extra)
             self.assertEqual((rc, reached), (2, False), out)
 
@@ -151,6 +154,57 @@ class Guard(unittest.TestCase):
         self.assertEqual((reached, "ROUND_GUARD" in out), (True, False), out)
         rc, out, reached = self.release(OPEN, env=env, run=stem)
         self.assertEqual((rc, reached), (0, True), out)
+
+    def test_the_open_refusal_says_what_to_remove_and_at_release_to_destroy_the_box(self):
+        rc, out, reached = self.create(OPEN, env=dict(self.env, BOX_CREDS_FILE=self.creds()))
+        self.assertIn("Remove what this hand run already made", out)
+        self.assertNotIn("box.py destroy", out)
+        rc, out, reached = self.release(OPEN)
+        self.assertIn("Remove what this hand run already made", out)
+        self.assertIn("box.py destroy hand1", out)
+        rc, out, reached = self.release(unreadable)
+        self.assertIn("box.py destroy hand1", out)
+
+    def test_an_account_named_only_by_the_prep_or_untrusted_script_is_a_conformance_run(self):
+        naming = self.file("naming.sh", "echo %s\n" % JOB_ACCOUNT[:8])
+        plain = self.file("plain.sh", "true\n")
+        for extra in (["--creds-late", "--untrusted", naming], ["--creds-late", "--untrusted", plain, "--prep", naming]):
+            rc, out, reached = self.create(OPEN, extra=extra)
+            self.assertEqual((rc, reached), (3, False), out)
+
+    def test_the_flag_goes_on_at_create(self):
+        rc, out, reached = self.create(OPEN, env=dict(self.env, BOX_CREDS_FILE=self.creds()), extra=[FLAG_OPEN, "booked"])
+        self.assertEqual((reached, "ROUND_GUARD_BYPASSED_OPEN: booked" in out), (True, True), out)
+        with open(os.path.join(self.d, G.BYPASS_LOG)) as fh:
+            self.assertEqual(fh.read().count("ROUND_GUARD_BYPASSED_"), 1)
+
+    def test_the_job_account_anywhere_in_the_creds_is_a_conformance_run(self):
+        for text in ("CLOUDFLARE_ACCOUNT_ID=%s # the account\n", "CLOUDFLARE_ACCOUNT_ID=%s;\n", "ACCOUNT_ID=%s\n", "export ACCOUNT=\"%s\"\r\n"):
+            self.assertTrue(G.conformance([], [text % JOB_ACCOUNT]), text)
+        self.assertFalse(G.conformance([], ["CLOUDFLARE_ACCOUNT_ID=%s\n" % OTHER]))
+
+    def test_a_bad_flag_is_refused_with_no_round_open_too(self):
+        for flag in (FLAG_OPEN, FLAG_UNREADABLE):
+            rc, out, reached = self.release(FREE, extra=[flag])
+            self.assertEqual((rc, reached), (2, False), out)
+
+    def test_each_refusal_has_its_own_flag(self):
+        for http, wrong, code in ((unreadable, FLAG_OPEN, 4), (OPEN, FLAG_UNREADABLE, 3)):
+            rc, out, reached = self.release(http, extra=[wrong, "a script that always passes it"])
+            self.assertEqual((rc, reached), (code, False), out)
+
+    def test_a_copy_of_tools_box_alone_has_no_traceback(self):
+        """box.py is a public tool: without tests/conformance another purpose works as before, and a conformance run is refused, never read as free."""
+        shutil.copytree(os.path.join(ROOT, "tools", "box"), os.path.join(self.d, "copy", "box"), ignore=shutil.ignore_patterns("__pycache__"))
+        job = self.file("job.sh", "#!/bin/bash\n")
+        for account, code, word in ((OTHER, 3, "the R2 key is not active"), (JOB_ACCOUNT, 4, "ROUND_GUARD_REFUSED_UNREADABLE")):
+            env = dict(self.env, BOX_CREDS_FILE=self.creds(account), BOX_R2_KEY_WAIT_S="0", PATH=os.environ.get("PATH", ""))
+            p = subprocess.run([sys.executable, "-I", os.path.join(self.d, "copy", "box", "box.py"), "create", "hand1", job, "--creds"], env=env, capture_output=True, text=True, timeout=120)
+            out = p.stdout + p.stderr
+            self.assertEqual((p.returncode, word in out, "Traceback" in out), (code, True, False), out[-600:])
+
+    def test_the_copied_constants_are_the_ones_of_the_round(self):
+        self.assertEqual((G.JOB_ACCOUNT, "^%s$" % G.ROUND_STEM.pattern), (JOB_ACCOUNT, parallel.OWNED_STEM_RE.pattern))
 
     def test_a_round_name_alone_or_another_tag_is_a_hand_run(self):
         self.assertFalse(G.round_box("cqab12p-b01", {}))
