@@ -115,6 +115,19 @@ class Window(unittest.TestCase):
                 self.assertEqual(log[-2:], ["delete", "list"])
                 self.assertIn("UNVERIFIED", result.stderr)
 
+    def test_order_gate(self):
+        # #4717: deploy/azure-mysql adds or replaces this resource with a rule change. It admits nothing.
+        for actions in (["create"], ["delete", "create"], ["create", "delete"]):
+            with self.subTest(actions=actions):
+                data = plan()
+                data["resource_changes"].append(
+                    {"address": "terraform_data.firewall_order", "change": {"actions": actions}})
+                check_plan(data, SUB)
+        data = plan()
+        data["resource_changes"].append({"address": "terraform_data.other", "change": {"actions": ["create"]}})
+        with self.assertRaisesRegex(ValueError, "unexpected change"):
+            check_plan(data, SUB)
+
     def test_wrong_target(self):
         data = plan()
         data["resource_changes"][1]["change"]["after"]["server_name"] = "lat1221-hd"

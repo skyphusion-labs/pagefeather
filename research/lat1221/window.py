@@ -28,7 +28,8 @@ def check_plan(plan, subscription):
         if addr == "azurerm_mysql_flexible_server.this":
             found = (actions == ["no-op"] and
                      diff["before"]["id"].lower() == server_id.lower())
-        if actions == ["no-op"]:
+        # The order gate of deploy/azure-mysql (#4717) holds a hash of the rule names and changes no access.
+        if actions == ["no-op"] or addr == "terraform_data.firewall_order":
             continue
         if actions == ["create"] and addr == RULE + '["allow-all"]':
             rule = diff["after"]

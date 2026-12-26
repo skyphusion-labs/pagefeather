@@ -10,10 +10,50 @@ locals {
     for c in flatten(data.cloudflare_ip_ranges.this[*].ipv4_cidrs) :
     "cf-${replace(replace(c, ".", "_"), "/", "-")}" => { start = cidrhost(c, 0), end = cidrhost(c, -1) }
   }
-  cf_direct_rules = {
+  # #4717: one rule for each direct range, or one for each run of ranges that touch or overlap. Azure adds about one rule a
+  # minute. A run starts at a range that no earlier range reaches, and ends at a range that no other range goes past, with
+  # "reaches" meaning up to the next address. A gap of one address therefore always separates two rules.
+  direct_spans = [
+    for c in var.cloudflare_direct_ipv4_cidrs : {
+      cidr  = c
+      first = sum([for i, o in split(".", cidrhost(c, 0)) : tonumber(o) * pow(256, 3 - i)])
+      last  = sum([for i, o in split(".", cidrhost(c, -1)) : tonumber(o) * pow(256, 3 - i)])
+    }
+  ]
+  # Zero padded, so that sort() (which compares text) gives the address order. The nth start and the nth end are one run.
+  direct_starts = sort(distinct([
+    for s in local.direct_spans : format("%010d", s.first)
+    if !anytrue([for r in local.direct_spans : r.first < s.first && s.first <= r.last + 1])
+  ]))
+  direct_ends = sort(distinct([
+    for s in local.direct_spans : format("%010d", s.last)
+    if !anytrue([for r in local.direct_spans : r.first <= s.last + 1 && r.last > s.last])
+  ]))
+  direct_runs = [
+    for n, start in local.direct_starts : {
+      members = [for s in local.direct_spans : s if s.first >= tonumber(start) && s.last <= tonumber(local.direct_ends[n])]
+      first   = tonumber(start)
+      last    = tonumber(local.direct_ends[n])
+    }
+  ]
+  direct_joined_rules = {
+    for run in local.direct_runs :
+    # A range alone keeps the name it always had. A joined rule is named by its two ends, so that a name never changes
+    # what it admits: a changed run is a new rule, and the other rules stay.
+    (length(run.members) == 1
+      ? "cf-direct-${replace(replace(run.members[0].cidr, ".", "_"), "/", "-")}"
+      : "cf-direct-${join("-to-", [for a in [run.first, run.last] : join("_", [for p in [24, 16, 8, 0] : floor(a / pow(2, p)) % 256])])}"
+      ) => {
+      start = join(".", [for p in [24, 16, 8, 0] : floor(run.first / pow(2, p)) % 256])
+      end   = join(".", [for p in [24, 16, 8, 0] : floor(run.last / pow(2, p)) % 256])
+    }
+  }
+  direct_single_rules = {
     for c in var.cloudflare_direct_ipv4_cidrs :
     "cf-direct-${replace(replace(c, ".", "_"), "/", "-")}" => { start = cidrhost(c, 0), end = cidrhost(c, -1) }
   }
+  # try(): the null case is refused by the variable, and local values are still evaluated then.
+  cf_direct_rules = try(var.firewall_direct_join ? local.direct_joined_rules : local.direct_single_rules, {})
   bunny_rules = {
     for ip in var.bunny_ipv4_addresses :
     "bunny-${replace(ip, ".", "_")}" => { start = ip, end = ip }
@@ -130,11 +170,23 @@ resource "azurerm_mysql_flexible_server_firewall_rule" "this" {
   end_ip_address      = each.value.end
 
   lifecycle {
+    # #4717: add the new rule before the old one goes. Without this an apply removes first, and addresses that stay
+    # allowed are refused until their new rule exists. It needs terraform_data.firewall_order below.
+    create_before_destroy = true
+
     precondition {
       condition     = length(local.firewall_rules) <= var.firewall_rule_limit
       error_message = "${length(local.firewall_rules)} firewall rules is above firewall_rule_limit (Azure allows 500 per server)."
     }
   }
+}
+
+# #4717: the order gate. A rule whose NAME leaves the list is not a replacement, so create_before_destroy alone does not
+# order its removal. Something must depend on the rules: Terraform then removes an old rule only after this resource is
+# new again, which is after every new rule exists. It works from the second apply that holds it (README.md).
+resource "terraform_data" "firewall_order" {
+  triggers_replace = sha256(join(",", sort(keys(local.firewall_rules))))
+  depends_on       = [azurerm_mysql_flexible_server_firewall_rule.this]
 }
 
 # #4317: where the connect records go. Both live and die with the server's resource group.
