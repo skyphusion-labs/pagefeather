@@ -46,7 +46,7 @@ function d1Query(db, body) {
   catch (error) { db.exec('ROLLBACK'); throw error; }
 }
 
-function pipeline(db, body) {
+export function pipeline(db, body) {
   const results = [], errors = [];
   const holds = condition => !condition ? true : condition.type === 'ok' ? results[condition.step] !== null
     : condition.type === 'not' ? !holds(condition.cond) : condition.conds.every(holds);
@@ -64,6 +64,8 @@ function pipeline(db, body) {
     }
     results.push(result); errors.push(failed);
   }
+  // The stream closes here, and a transaction that is still open ends with it.
+  if (db.isTransaction) db.exec('ROLLBACK');
   return { baton: null, results: [{ type: 'ok', response: { type: 'batch',
     result: { step_results: results, step_errors: errors } } }, { type: 'ok', response: { type: 'close' } }] };
 }

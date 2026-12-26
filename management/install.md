@@ -332,6 +332,10 @@ same is true for a store file or a database that you put back yourself.
 3. Do the work of the list again, before the service answers and before the older `upgrade`.
 4. Run the older `upgrade` again.
 
+A request that closes the store can also land late. It changes nothing, with one exception: a version 1
+store that `restore` put back and that had no `upgrade` after it. That store loses its version marker,
+and the service refuses it. The same `restore` command puts it back.
+
 A store that is put back with the same writer generation cannot be seen: the service serves it, and
 `copies` says nothing. If you put a store back yourself, run `restore` after it. It lists the rights
 that had left the list and are there again.

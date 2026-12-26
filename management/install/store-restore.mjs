@@ -128,7 +128,7 @@ const LAST = ['schema_version', 'writer_authority'];
 // head, a write that came after the count stops the restore. A request can also land after the restore ended.
 // With a known head it then changes nothing, because the head is another one. generation: without a known
 // head it changes nothing in a store that has the generation of this restore or a later one. A version 1 store
-// has no generation to compare, but a request that names writer_authority fails there.
+// has no generation to compare: there it changes nothing after the next "upgrade" made a writer row.
 async function closeStore(driver, head, generation) {
   // first: no later step ran, so a store that still has its writer row is not changed.
   try {
@@ -140,7 +140,10 @@ async function closeStore(driver, head, generation) {
     if (left === 0) return;
     const late = generation && names.length === LAST.length + 1
       ? [statement('INSERT INTO write_guard (ok) SELECT 0 WHERE EXISTS (SELECT 1 FROM writer_authority WHERE generation >= ?)', [generation])] : [];
-    await driver.atomic([...head ? [headGuard(head)] : late, ...last.map(name => statement(`DELETE FROM ${id(name)}`))]);
+    // A second row with the same key cancels the batch.
+    const noWriter = last.includes('writer_authority') ? []
+      : [statement("INSERT INTO schema_version SELECT * FROM schema_version WHERE EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'writer_authority')")];
+    await driver.atomic([...noWriter, ...head ? [headGuard(head)] : late, ...last.map(name => statement(`DELETE FROM ${id(name)}`))]);
   }
   catch (error) { throw Object.assign(new Error('the store was not closed', { cause: error }), { first: true, kind: error.kind }); }
 }

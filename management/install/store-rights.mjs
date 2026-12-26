@@ -4,6 +4,7 @@
 import { actions, tenantGrants } from '../actions.mjs';
 import { SCHEMA_VERSION, storeHead } from '../schema.mjs';
 import { checks } from '../store.mjs';
+import { decodeBase64url } from '../webauthn.mjs';
 import { HIDDEN, quoted } from './audit-lines.mjs';
 import { commandLine } from './record.mjs';
 import { copyName, writerIn } from './store-copy.mjs';
@@ -21,6 +22,7 @@ const live = {
   enrollment: () => ({ from: 'enrollments', where: "state = 'active'", more: ', admin_origin AS origin' }),
   policy: () => ({ from: 'policies', where: 'self_confirm = 1' }),
 };
+const isPasskeyId = value => { try { decodeBase64url(value); return true; } catch { return false; } };
 // An enrollment with another admin origin is another right.
 const keyOf = ({ kind, tenant, site, id, principal, action, origin = null }) => JSON.stringify([kind, tenant, site, id, principal, action, origin]);
 
@@ -100,7 +102,9 @@ function nameOf({ kind, tenant, site, id, principal, action, origin }) {
 // The words of the command that takes a right away, or null if a value cannot be put in a command as it is
 // printed. A package of an older store takes only the actions that it knows, and fewer of them for a tenant.
 export function rightCommand({ kind, tenant, site, id, principal, action, was, off }, older) {
-  const plain = (...values) => values.every(value => typeof value === 'string' && value !== '' && value.search(HIDDEN) < 0);
+  const safe = value => typeof value === 'string' && value !== '' && value.search(HIDDEN) < 0;
+  // "pagefeather manage" reads such a value as an option, except the id of a passkey (#4088).
+  const plain = (...values) => values.every(value => safe(value) && !value.startsWith('--'));
   if (kind === 'token') return plain(tenant, id) ? `revoke --tenant ${quoted(tenant)} --token-id ${quoted(id)}` : null;
   if (kind === 'grant') {
     if (!plain(tenant, principal, ...site === null ? [] : [site]) || !checks.word(action)) return null;
@@ -109,7 +113,7 @@ export function rightCommand({ kind, tenant, site, id, principal, action, was, o
   }
   if (!plain(tenant, site)) return null;
   const at = `--tenant ${quoted(tenant)} --site ${quoted(site)}`;
-  if (kind === 'passkey') return plain(id) && !(older && off) ? `passkey revoke ${at} --credential ${quoted(id)}` : null;
+  if (kind === 'passkey') return (plain(id) || isPasskeyId(id)) && !(older && off) ? `passkey revoke ${at} --credential ${quoted(id)}` : null;
   // The site had another admin origin when it was counted. That one goes back.
   if (kind === 'enrollment' && was !== undefined) return plain(was) ? `enroll ${at} --admin-origin ${quoted(was)}` : null;
   return kind === 'enrollment' ? `suspend ${at}` : `policy ${at} --self-confirm no`;

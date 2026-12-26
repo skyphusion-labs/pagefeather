@@ -287,7 +287,9 @@ To move a store of an older version:
 finished. It makes a private copy in the folder `copies` beside the store and prints its path and
 SHA-256. No record names this copy, so `restore` does not take it. To go back, stop the service,
 delete the store and its `-wal`, `-shm` and `-journal` files, and put the copy in the place of the store
-by hand.
+by hand. **No command then lists the rights that come back**: each token, grant and passkey that you took
+away after the copy is there again, and you must take it away again. The writer generation does not
+change, so an old start command works again too.
 
 `migrateStore` takes no store above version 0 without a checked copy. The batch of the move first
 compares the head of the audit trail and the writer row with those of the copy, so a write after the
@@ -295,8 +297,9 @@ copy cancels the move. A version 1 store has no audit trail: there every table i
 If the move is refused, the command prints one cause: `already_moved`, `late_write`,
 `store_altered` or `unknown`.
 
-A restored store has the next writer generation. A service or a start command of an earlier
-generation gets `wrong_store`.
+`restore` gives the store the next writer generation, so a service or a start command of an earlier
+generation gets `wrong_store`. A store of version 1 has no writer row, so this is true for it only after
+the next `upgrade`. It is not true for a store that you put back by hand.
 
 The migration is one transaction. A failure leaves the store as it
 was. Version 2 and later permit one running or unknown operation for each site. If a

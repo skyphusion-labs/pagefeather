@@ -89,6 +89,9 @@ const mutants = [
   ['R56', http, 'writeStore && origin?.rpId', 'writeStore && origin', mount, 'an IP address has no RP ID'],
   ['R57', bunny, "import { edgeHandler } from '../edge.mjs';", "import { edgeHandler } from '../edge.mjs';\nimport '../fixtures/authenticator.mjs';", mount, 'no entry file of a host reaches'],
   ['R103', 'pages.mjs', "import { registerPagePath } from './page-paths.mjs';", "const registerPagePath = /^\\/register\\/([^/]+)\\/([^/]+)$/;", 'operator_test.mjs', 'N18: no registration link before'],
+  ['R171', 'install/operator.mjs', "revoked ? 'revoked' : 'off, not revoked'", "'revoked'", 'operator_test.mjs', 'list: a passkey that is off'],
+  ['R172', 'install/operator.mjs', "event === 'passkey.disable' && subject === row.credential_id", 'subject === row.credential_id', 'operator_test.mjs', 'list: a passkey that is off'],
+  ['R173', 'install/operator.mjs', 'if (version === null) refuse(', 'if (false) refuse(', 'operator_test.mjs', 'a store with no version marker names'],
   // One check of the writer row for each protected request (#4076).
   ['R138', 'hosts/store.mjs', 'await verifyWriter(driver, { storeId, generation: Number(generation) });', '', writer, 'cloudflare: ' + warmCopy],
   ['R139', 'hosts/store.mjs', 'const check = () => checked ?? ready();', 'const check = async () => {};', writer, 'two requests at one time in one copy'],

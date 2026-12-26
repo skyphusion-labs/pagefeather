@@ -2,7 +2,7 @@
 // package (#4696), on each host. The providers are simulated. Plain node:test, so the mutation runner can run it.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -10,11 +10,12 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { fakeCloud, freshOf } from './fixtures/fake-providers.mjs';
+import { fakeCloud, freshOf, pipeline } from './fixtures/fake-providers.mjs';
 import { bytesOf, databaseOf } from './fixtures/sqlite-bytes.mjs';
+import { bunnyDriver } from './bunny-driver.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
 import { serviceStore, verifyWriter } from './hosts/store.mjs';
-import { runManage } from './install/command.mjs';
+import { parseManage, runManage } from './install/command.mjs';
 import { localTarget, startCommand } from './install/local.mjs';
 import { moveStore } from './install/move-store.mjs';
 import { makeCopy, openCopy, tableDigests } from './install/store-copy.mjs';
@@ -1090,6 +1091,14 @@ test('restore: an empty hosted database takes no item out of the list', () => fi
   assert.equal(at.read().openRights.length, 1);
 }));
 
+test('bunny: the fake server ends a transaction that a refused read left open', () => fixture('bunny', 3, async at => {
+  const driver = db => bunnyDriver({ endpoint: 'https://x.lite.bunnydb.net/v2/pipeline', token: 'x', fetcher: async (url, init) => Response.json(pipeline(db, JSON.parse(init.body))) });
+  await at.live(async db => {
+    await assert.rejects(driver(db).read({ sql: 'SELECT * FROM not_there', params: [] }));
+    assert.equal((await driver(db).read({ sql: 'SELECT count(*) AS n FROM tenants', params: [] })).rows[0].n, 1);
+  });
+}));
+
 test('restore: a list that cannot be read again at the end of a restore is kept, and the text says so', () => fixture('cloudflare', 3, async at => {
   await upgraded(at);
   await at.live(db => at.store(db).tokens.revoke({ claimId: newClaimId(), actor: 'test', tenant: 't', digest: TOKEN }));
@@ -1636,6 +1645,41 @@ for (const host of HOSTED) {
     }));
   }
 
+  test(`${host}: a version 1 copy over a version 1 store: a request to close it that lands after the next upgrade changes nothing`, () => fixture(host, 1, async at => {
+    at.edit(record => { record.writes = false; });
+    await upgraded(at);
+    assert.equal((await back(at, 'file', 'unknown')).code, 0);
+    const { late, first } = await heldRequest(at, body => /DELETE FROM/.test(body), 'unknown');
+    assert.match(first.text, /A new read shows that the store is not closed/);
+    assert.equal((await back(at, 'file', 'unknown')).code, 0);
+    const restored = at.bytes(), empty = () => at.live(db => db.prepare('SELECT count(*) AS n FROM schema_version').get().n === 0);
+    await nextSecond();
+    await upgraded(at);
+    const store = at.bytes(), reply = await at.send(...late);
+    sameBytes(at.bytes(), store, await reply.text());
+    // Without that upgrade the store has no writer row to compare. The request closes it, and the same restore opens it.
+    at.setStore(restored);
+    await at.send(...late);
+    assert.equal(await empty(), true);
+    const done = await back(at, 'file', 'unknown');
+    assert.equal(done.code, 0, done.text);
+    assert.equal(await at.versionNow(), '1');
+  }));
+
+  test(`${host}: a version 1 copy over a version 1 store: a load that stops leaves a closed store, and the same command ends it`, () => fixture(host, 1, async at => {
+    at.edit(record => { record.writes = false; });
+    const before = await at.live(digestsOf);
+    await upgraded(at);
+    assert.equal((await back(at, 'file', 'unknown')).code, 0);
+    at.hooks.answer = (url, init) => /DROP TABLE/.test(String(init?.body)) ? new Response('{}', { status: 500 }) : null;
+    const stop = await back(at, 'file', 'unknown');
+    assert.deepEqual([stop.code, /the store is closed/.test(stop.text)], [3, true], stop.text);
+    at.hooks.answer = null;
+    const done = await back(at, 'file', 'unknown');
+    assert.equal(done.code, 0, done.text);
+    assert.deepEqual(await at.live(digestsOf), before);
+  }));
+
   test(`${host}: the first load request of an earlier run that lands after the restore ended changes nothing`, () => fixture(host, 3, async at => {
     await upgraded(at);
     let late;
@@ -1879,6 +1923,55 @@ test('restore: a value that a shell or a terminal would read is quoted or gives 
   assert.equal(rightCommand({ ...item, tenant: 'a\u001b[2J' }, true), null);
   assert.equal(rightCommand({ ...item, kind: 'grant', site: 's', action: 'x; rm' }, true), null);
 });
+
+test('restore: a value that "pagefeather manage" reads as an option gives no command, and a passkey id gives one', () => {
+  const passkey = { kind: 'passkey', tenant: 't', site: 's', id: '--AQIDBAUGBw', principal: 'p' };
+  assert.equal(rightCommand(passkey), "passkey revoke --tenant 't' --site 's' --credential '--AQIDBAUGBw'");
+  assert.equal(parseManage(['passkey', 'revoke', '--tenant', 't', '--site', 's', '--credential', passkey.id, '--provider', 'local']).credential, passkey.id);
+  const none = [{ ...passkey, tenant: '--t' }, { ...passkey, site: '--s' }, { ...passkey, id: '--a b' }, { ...TOKEN_RIGHT, tenant: '--t' },
+    { ...TOKEN_RIGHT, kind: 'grant', site: '--s', action: 'site.read' }, { ...TOKEN_RIGHT, kind: 'grant', site: null, principal: '--p', action: 'site.add' },
+    { kind: 'policy', tenant: 't', site: '--s' }, { kind: 'enrollment', tenant: '--t', site: 's' }];
+  for (const item of none) assert.equal(rightCommand(item, true), null, JSON.stringify(item));
+});
+
+const emptied = at => at.live(db => { db.exec('DELETE FROM schema_version; DELETE FROM writer_authority'); return bytesOf(db); });
+
+for (const mode of [0o755, 0o500]) test(`restore: a folder of copies with mode ${mode.toString(8)} is refused, and the message has the command that ends that`, () => fixture('local', 3, async at => {
+  await upgraded(at);
+  const folder = dirname(at.read().copies[0].path);
+  chmodSync(folder, mode);
+  const done = await unchanged(at, () => back(at, 'file', 0));
+  assert.equal(done.code, 2, done.text);
+  assert.ok(done.text.includes(`The folder ${folder} must be a folder of this user with mode 700, and no part of its path can be a link. Nothing was changed. If it is yours, run: chmod 700 '${folder}'`), done.text);
+  chmodSync(folder, 0o700);
+  assert.equal((await back(at, 'file', 0)).code, 0);
+}));
+
+test('restore: a folder of copies with a link in its path is refused', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  const above = dirname(dirname(at.read().copies[0].path));
+  renameSync(above, above + '-real');
+  symlinkSync(above + '-real', above);
+  try {
+    const done = await unchanged(at, () => back(at, 'file', 0));
+    assert.deepEqual([done.code, /no part of its path can be a link/.test(done.text)], [2, true], done.text);
+  } finally { unlinkSync(above); renameSync(above + '-real', above); }
+}));
+
+for (const host of HOSTED) test(`${host}: "upgrade" of a set up store that is empty with no copy in the record does not name "restore"`, () => fixture(host, 3, async at => {
+  await upgraded(at);
+  at.edit(record => { delete record.copies; });
+  at.setStore(await emptied(at));
+  const none = await unchanged(at, () => at.run('upgrade', ...CONFIRM));
+  assert.deepEqual([none.code, /It is not set up again/.test(none.text), /"restore"/.test(none.text)], [2, true, false], none.text);
+}));
+
+for (const host of HOSTED) test(`${host}: "upgrade" of a set up store that is empty, with a copy in the record, says which commands put it back`, () => fixture(host, 3, async at => {
+  await upgraded(at);
+  at.setStore(await emptied(at));
+  const done = await unchanged(at, () => at.run('upgrade', ...CONFIRM));
+  assert.deepEqual([done.code, /"copies" lists the private copies, and "restore" puts one back/.test(done.text)], [2, true], done.text);
+}));
 
 test('restore: each table is made after the tables that it refers to', async () => {
   for (const version of [1, 2, 3]) {
