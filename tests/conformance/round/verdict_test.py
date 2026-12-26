@@ -330,8 +330,9 @@ class OwnCheckout(unittest.TestCase):
                 state = CS.open_signed(r2.o[CS.key_for(F.RUN)], F.KEY, F.RUN)
                 change(state)
                 r2.o[CS.key_for(F.RUN)] = CS._canon({"state": state, "mac": CS._mac(key, state)})
-                _, _, out = self.cloud(st, ops)
-                self.assertEqual(self.output(out), want)
+                rc, _, out = self.cloud(st, ops)
+                self.assertEqual((rc, out["status"], self.output(out)), (0, "closed", want))
+                self.assertNotIn(REC.LOCK_KEY, r2.o)   # the pass goes on to release the lock, with a word or without one
                 R.validate_out(out)
 
     def test_an_open_record_with_an_old_verdict_key_is_not_read(self):
@@ -434,6 +435,14 @@ class Schema(unittest.TestCase):
     def test_a_pass_with_an_unproven_arm_is_refused(self):
         v = make(box(states={"wp": "PARSE"}))
         self.refused(closed_out(dict(v, verdict="pass")))
+
+    def test_a_saved_word_is_taken_only_from_a_pass_that_found_a_closed_round(self):
+        late = {"status": "closed", "tag": "cq7k2m", "codes": [], "rows": [], "issues": [], "closed": False, "saved_verdict": "pass"}
+        R.validate_out(late)
+        cases = {"another status": dict(late, status="open"), "a closing pass": dict(closed_out(make(box())), saved_verdict="pass"), "a word outside the set": dict(late, saved_verdict="passed")}
+        for what, out in cases.items():
+            with self.subTest(what):
+                self.refused(out)
 
     def test_a_blocking_or_not_repeated_name_must_come_from_the_list_above_it(self):
         v = make(box(failed={"wp": ["planted new"]}))

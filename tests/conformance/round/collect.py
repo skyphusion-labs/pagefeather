@@ -167,7 +167,7 @@ def run_collect(store, ops, now, *, log_kept=None, saved=None):
     rec0, cs0 = loaded
     if rec0["state"] == "closed":
         out["status"] = "closed"
-        _late_word(store, rec0["run_id"], out, saved)   # #4658: read before the lock goes, since no later pass can find the round
+        _late_word(store, rec0["run_id"], out, saved)   # #4658: a pass that finds a closed round gives its saved word to the verdict job; once the lock is released, no pass finds the round
         _release_lock(store, rec0["run_id"], out)
         return out
     rec, cs = copy.deepcopy(rec0), copy.deepcopy(cs0)
