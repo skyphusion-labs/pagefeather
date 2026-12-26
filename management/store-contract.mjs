@@ -1040,6 +1040,19 @@ export const contractCases = {
     assert.deepEqual(await identityOf(f, 'n'), none);
   },
 
+  // "remove --delete-store" gives the record a new store id. A service of one id
+  // writes no identity into a store of another id, and the values do not depend on it.
+  async 'site identity: a service of another store id writes none'(host, create) {
+    const f = await adders(host, create);
+    const run = await runningAdd(f, 'n');
+    await raw(f, "UPDATE writer_authority SET store_id = 'store-2' WHERE singleton = 1");
+    await kind(finishAdd(f, run, 'completed', ['database'], proven), 'refused', 'the old id');
+    assert.deepEqual(await identityOf(f, 'n'), none);
+    const next = create(f.driver, { storeId: 'store-2', generation: 1, commands: ['site-add'] });
+    await kind(finishAdd({ ...f, store: next }, run, 'completed', ['database'], proven), 'won', 'the new id');
+    assert.deepEqual(await identityOf(f, 'n'), written('n'));
+  },
+
   async 'site identity: only a completed add takes it, and only in its forms'(host, create) {
     const f = await adders(host, create);
     const run = await runningAdd(f, 'n');
