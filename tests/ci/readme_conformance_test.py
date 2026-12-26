@@ -608,7 +608,7 @@ wp_box = dict(INFO["boxes"]["cq7k2mp-b01"], arms=["wp"], end=dict(END_DONE, arms
 new_names = ["new%d.js > planted" % n for n in (1, 2, 3)]
 art = {"status": "closed", "tag": "cq7k2m", "codes": [], "issues": [], "closed": True, "rows": AR.build_rows(dict(INFO, boxes={"cq7k2mp-b01": wp_box}))[0],
        "failures": {"date": INFO["date"], "sha": INFO["sha"], "mode": INFO["mode"],
-                    "sections": [{"tier": "p-approach-a", "arm": "wp", "expected": 3, "state": "READ", "names": new_names, "unreadable": 0}]}}
+                    "sections": [{"tier": "p-approach-a", "arm": "wp", "expected": 3, "state": "READ", "names": new_names, "unreadable": 0, "recording": "off"}]}}
 if hasattr(AR, "VD"):   # #4658: from then on a closed round carries its verdict
     art["verdict"] = {"verdict": AR.VD.UNMEASURED, "mode": "round", "kinds": ["p-approach-a"], "commit": "a" * 40, "baseline_sha256": "b" * 64, "arms": [], "jobs_not_done": [],
                       "latency_missing": []}
