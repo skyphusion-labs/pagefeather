@@ -181,6 +181,9 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
                                         failures_tag=out["tag"] if out.get("failures") else None, failures_dir=os.path.join(os.path.dirname(results), "results", "failures"))   # the run files of the checkout the PR is built from (pagefeather#3146)
             if new_readme != old_readme:   # Suite rows can update the comparison or the separate canary block.
                 files["README.md"] = new_readme
+        if out.get("summary"):   # #4176: the one new file of the masked evidence, built here from the validated rows
+            path, text = R.summary_file(out)
+            files[path] = text
         if out.get("latency"):   # TM-LT1218 MUST 13 to 17: the one new file, built here from the validated cells
             path, text = R.latency_file(out)
             files[path] = text

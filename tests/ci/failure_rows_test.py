@@ -13,7 +13,7 @@ import failure_rows as fr  # noqa: E402
 
 MOD = os.path.join(HERE, "failure_rows.py")
 SHA = "0123456789abcdef0123456789abcdef01234567"
-HEAD = "# Failing tests of round cq7k2m: date 2026-12-18, main %s, mode round" % SHA
+HEAD = "# Failing tests of round cq7k2m: date 2026-12-18, main %s, mode round, form 2" % SHA
 fails = 0
 
 
@@ -23,8 +23,8 @@ def ok(name, cond):
     fails += 0 if cond else 1
 
 
-def sec(tier="p-approach-a", arm="wp", state="READ", names=(), un=0):
-    return ["## %s %s: %s, %d named, %d unreadable" % (tier, arm, state, len(names), un)] + ["- `%s`" % n for n in names]
+def sec(tier="p-approach-a", arm="wp", state="READ", names=(), un=0, word="off"):
+    return ["## %s %s: %s, %d named, %d unreadable, recording %s" % (tier, arm, state, len(names), un, word)] + ["- `%s`" % n for n in names]
 
 
 def doc(lines=None, head=HEAD):
@@ -88,15 +88,15 @@ CASES = [
     ("NO_SECTIONS", (HEAD + "\n").encode()), ("BAD_SECTION", doc(["## nonsense"])),
     ("BAD_SECTION", doc(sec("p-other", "wp"))), ("BAD_SECTION", doc(sec("p-approach-a", "wx"))),
     ("DUPLICATE_SECTION", doc(sec() + sec())), ("OUT_OF_ORDER", doc(sec("p-approach-a", "wc") + sec("p-approach-a", "wp"))),
-    ("BAD_STATE", doc(["## p-approach-a wp: DONE, 0 named, 0 unreadable"])),
-    ("STATE_HAS_NAMES", doc(["## p-approach-a wp: NO_REPORT, 1 named, 0 unreadable", "- `a.ts > S > b`"])),
-    ("STATE_HAS_NAMES", doc(["## p-approach-a wp: PARSE, 0 named, 4 unreadable"])),
-    ("BAD_NAME_LINE", doc(["## p-approach-a wp: READ, 1 named, 0 unreadable", "- a.ts > S > b"])),
+    ("BAD_STATE", doc(["## p-approach-a wp: DONE, 0 named, 0 unreadable, recording off"])),
+    ("STATE_HAS_NAMES", doc(["## p-approach-a wp: NO_REPORT, 1 named, 0 unreadable, recording off", "- `a.ts > S > b`"])),
+    ("STATE_HAS_NAMES", doc(["## p-approach-a wp: PARSE, 0 named, 4 unreadable, recording off"])),
+    ("BAD_NAME_LINE", doc(["## p-approach-a wp: READ, 1 named, 0 unreadable, recording off", "- a.ts > S > b"])),
     ("BAD_NAME", doc(sec(names=["a.ts > S > a`b"]))), ("BAD_NAME", doc(sec(names=["a.ts > S > a@b"]))), ("BAD_NAME", doc(sec(names=["a.ts > S > a::b"]))), ("BAD_NAME", doc(sec(names=["a.ts > S > a#1"]))),
     ("NAMES_NOT_SORTED", doc(sec(names=["a.ts > S > b", "a.ts > S > a"]))), ("NAMES_NOT_SORTED", doc(sec(names=["a.ts > S > a", "a.ts > S > a"]))),
-    ("NAME_COUNT", doc(["## p-approach-a wp: READ, 2 named, 0 unreadable", "- `a.ts > S > a`"])),
-    ("NAME_COUNT", doc(["## p-approach-a wp: READ, 0 named, 0 unreadable", "- `a.ts > S > a`"])),
-    ("TOO_MANY_NAMES", doc(["## p-approach-a wp: READ, %d named, 0 unreadable" % (fr.MAX_NAMES + 1)] + ["- `a.ts > S > n%04d`" % i for i in range(fr.MAX_NAMES + 1)])),
+    ("NAME_COUNT", doc(["## p-approach-a wp: READ, 2 named, 0 unreadable, recording off", "- `a.ts > S > a`"])),
+    ("NAME_COUNT", doc(["## p-approach-a wp: READ, 0 named, 0 unreadable, recording off", "- `a.ts > S > a`"])),
+    ("TOO_MANY_NAMES", doc(["## p-approach-a wp: READ, %d named, 0 unreadable, recording off" % (fr.MAX_NAMES + 1)] + ["- `a.ts > S > n%04d`" % i for i in range(fr.MAX_NAMES + 1)])),
 ]
 for code, data in CASES:
     ok("refused %s" % code, refused(data, code))

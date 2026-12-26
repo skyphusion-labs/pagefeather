@@ -32,7 +32,9 @@ import kinds as K  # noqa: E402
 import latency as LAT  # noqa: E402
 import plan as P  # noqa: E402
 import record as REC  # noqa: E402
+import redact as RD  # noqa: E402
 import repeat_read as RR  # noqa: E402
+import summary as S  # noqa: E402
 from kinds import Refused  # noqa: E402
 import parallel as BP  # noqa: E402
 
@@ -127,6 +129,21 @@ class RoundStore:
         if c != 200:
             raise Refused("REPEATS_READ", "the repeats object could not be read")
         return RR.open_signed(b, self.key, run_id, stem)
+
+    def put_summary(self, run_id, stem, arms):
+        """The signed failure-summary object of one box (summary.seal_summary). Raises when it is not written. COLLECT writes it before teardown; a failed write costs the summary only (N17)."""
+        body = S.seal_summary(run_id, stem, arms, self.key)
+        if self.r2.put(S.summary_key(run_id, stem), body) not in (200, 201, 204):
+            raise Refused("SUMMARY_WRITE", "the failure-summary object was not written")
+
+    def get_summary(self, run_id, stem):
+        """The verified sections of one box, or None when it has no object (a 404 and nothing else). Raises Refused when the object cannot be read or does not verify."""
+        c, b = self.r2.get(S.summary_key(run_id, stem))
+        if c == 404:
+            return None
+        if c != 200:
+            raise Refused("SUMMARY_READ", "the failure-summary object could not be read")
+        return S.open_summary(b, self.key, run_id, stem)
 
     def saved_verdict(self, run_id):
         """The verdict of the SAVED collect state (#4658 S1): read back and parsed by the strict reader of the state (cstate.open_signed), never the value in memory. None when there is no state or no verdict in it; raises when it cannot be read or does not verify."""
@@ -274,6 +291,18 @@ class BrokerOps:
             if not b.control_ok(sec, nd, ids, required=req):
                 return False, 0, 0
             return True, b.scan(data, nd), sum(b.scan_patterns(data).values())
+
+    def mask_forms(self, stem, azure_host):
+        """Every form of each value this job holds for the box (redact.all_forms), for the masks of the failure summary (#4176): the values of the scan above, the database password of the box's
+        host among them. Raises when they cannot be had; COLLECT then writes no text of the box."""
+        b = self.b
+        self.lane(stem)
+        b._stem_of_lane(stem)
+        with b.LIVE.using(b.LIVE.state(stem)):
+            values, token_ids = b.LIVE.scan_values()
+            sec, ids = b.secrets(values, token_ids)
+            az = [b.load_azure_admin(azure_host)[b.AZ_SECRET_KEY]] if azure_host else []
+        return RD.all_forms(list(sec) + list(ids) + az)
 
     def boxlog_read(self, stem, run_id, since, now):
         tok = getattr(self, "obs_token", None)
@@ -429,7 +458,7 @@ def _read_members(out, results_tgz, stop_file, released, held=frozenset()):
         files["STOP.txt"] = open(st, "rb").read(MEMBER_MAX)
     tg = os.path.join(out, results_tgz)
     if os.path.isfile(tg) and not os.path.islink(tg):
-        seen, rseen, sseen, pseen = set(), set(), set(), set()
+        seen, rseen, sseen, pseen, mseen = set(), set(), set(), set(), set()
         with tarfile.open(tg, "r:gz") as t:
             for m in t.getmembers():
                 n = _norm(m.name)
@@ -458,6 +487,19 @@ def _read_members(out, results_tgz, stop_file, released, held=frozenset()):
                         files[n + ".held"] = b"1"   # not read; the arm says scan-hold, not no-file
                     else:
                         files[n] = t.extractfile(m).read(RR.FILE_MAX + 1)   # one byte over the cap reads TOO_LARGE in repeat_read
+                    continue
+                if n in S.MEMBERS:   # #4176: the failure summary of an arm, under the rules of a repeats file: released once, or the arm says why it has no text
+                    if n in mseen:
+                        files.pop(n, None)
+                        files[n + ".bad"] = b"1"
+                        continue
+                    mseen.add(n)
+                    if not m.isfile():
+                        continue
+                    if ("results/" + n) not in released or n in held or ("results/" + n) in held:
+                        files[n + ".held"] = b"1"
+                    else:
+                        files[n] = t.extractfile(m).read(S.MAX_BYTES + 1)   # one byte over the cap reads OVER_CAP in summary.read_box
                     continue
                 if n in C.SUMMARIZE_LOGS:   # #3319: its own rules like a report: a held, repeated or unreleased log costs the STOP line of one arm, never the row
                     if n in sseen:

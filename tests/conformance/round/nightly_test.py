@@ -67,7 +67,7 @@ def latency(sha, state="MEASURED", mode="canary", kinds=N.KINDS, bad_row=None):
 def failures(sha, mode="canary", kinds=N.KINDS, unread=(), lost=()):
     """A failing-test run file, written by the real writer. `unread` holds the (kind, arm) that gave no report; `lost` the ones that are READ with 3 failed
     tests whose names could not be read."""
-    secs = {(k, a): {"state": "NO_REPORT" if (k, a) in unread else "READ", "names": [], "unreadable": 3 if (k, a) in lost else 0}
+    secs = {(k, a): {"state": "NO_REPORT" if (k, a) in unread else "READ", "names": [], "unreadable": 3 if (k, a) in lost else 0, "recording": "off"}
             for k in kinds for a in arms(k) if a in K.SUITE_ARMS}
     return F.render_file({"tag": "cqaaaa", "date": "2026-12-26", "sha": sha, "mode": mode, "sections": secs}).decode()
 

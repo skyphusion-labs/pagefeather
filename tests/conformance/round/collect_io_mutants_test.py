@@ -58,7 +58,7 @@ MUTANTS = [   # (name, [edits], tests that must go red)
 
 VERDICT_MUTANTS = [   # (name, [edits], tests of verdict_test.py Wired that must go red)
     ("the repeats member is read when it is not released or is held",
-     [('if ("results/" + n) not in released or n in held or ("results/" + n) in held:\n                        files[n + ".held"]', 'if False:\n                        files[n + ".held"]')],
+     [('if ("results/" + n) not in released or n in held or ("results/" + n) in held:\n                        files[n + ".held"] = b"1"   # not read', 'if False:\n                        files[n + ".held"] = b"1"   # not read')],
      ["test_a_repeats_file_that_the_scan_holds_reads_scan_hold", "test_the_repeats_member_is_read_only_when_released_and_named_once"]),
     ("a repeated repeats member is not refused", [("                    if n in pseen:\n", "                    if False:\n")], ["test_the_repeats_member_is_read_only_when_released_and_named_once"]),
     ("the status of the repeats PUT is ignored", [('raise Refused("REPEATS_WRITE", "the repeats object was not written")', "pass")], ["test_a_put_that_the_bucket_does_not_take_is_refused"]),
@@ -66,6 +66,27 @@ VERDICT_MUTANTS = [   # (name, [edits], tests of verdict_test.py Wired that must
     ("the repeats object is read with no signature check", [("return RR.open_signed(b, self.key, run_id, stem)", 'return __import__("json").loads(b)["state"]["arms"]')],
      ["test_the_stored_object_is_refused_under_another_domain_stem_or_size"]),
     ("the counts of the repeats object are not compared with the state", [("if RR.counts(full) != cnt:", "if False:", "collect.py")], ["test_a_repeats_object_that_cannot_be_read_at_close_blocks"]),
+]
+
+
+SUMMARY_MUTANTS = [   # (name, [edits], tests of summary_collect_test.py that must go red); the failure summary (#4176), the recording word (#4781) and the assignee (#4785)
+    ("the summary member is read when it is not released or is held",
+     [('if ("results/" + n) not in released or n in held or ("results/" + n) in held:\n                        files[n + ".held"] = b"1"\n                    else:\n                        files[n] = t.extractfile(m).read(S.MAX_BYTES + 1)',
+       'if False:\n                        files[n + ".held"] = b"1"\n                    else:\n                        files[n] = t.extractfile(m).read(S.MAX_BYTES + 1)')], ["Members.test_a_summary_is_read_only_when_released_and_once"]),
+    ("a repeated summary member is not refused", [("                    if n in mseen:\n", "                    if False:\n")], ["Members.test_a_summary_is_read_only_when_released_and_once"]),
+    ("the status of the summary PUT is ignored", [('raise Refused("SUMMARY_WRITE", "the failure-summary object was not written")', "pass")], ["Store.test_the_real_store_signs_reads_back_and_tells_absent_from_broken"]),
+    ("the summary object is read with no signature check", [("return S.open_summary(b, self.key, run_id, stem)", 'return __import__("json").loads(b)["state"]["arms"]')],
+     ["Pass.test_an_object_that_does_not_verify_is_refused"]),
+    ("a box with no forms is read with no mask", [("        secs = {a: S.SR.no_read(\"REFUSED\") for a in arms}\n", "        secs = S.read_box(files, arms, names, scan=decision)\n", "collect.py")],
+     ["Pass.test_a_value_the_job_holds_is_masked_with_the_forms_of_the_ops"]),
+    ("a failed summary write is silent", [('            codes.append("SUMMARY_WRITE")\n', "            pass\n", "collect.py")], ["Pass.test_a_write_that_fails_says_so_and_the_round_closes_the_same"]),
+    ("a summary row is not checked by validate_out", [("        summary_file(obj)\n    if len(obj", "    if len(obj", "results.py")],
+     ["Entry.test_a_row_the_strict_check_refuses_never_leaves_the_collect_job_and_a_planted_one_never_becomes_a_pr"]),
+    ("the failure-summary file is not compared with the rows", [("if sum_paths[0] != want_path or files[want_path] != want_text:", "if sum_paths[0] != want_path:", "results.py")],
+     ["Entry.test_the_summary_path_is_the_one_of_this_round_and_the_file_must_be_the_rendered_one"]),
+    ("the recording word is not carried into the run file", [('word = (b["end"].get("recording") or {}).get(a, "unknown")', 'word = "unknown"', "results.py")],
+     ["Recording.test_the_run_file_holds_the_word_of_each_arm"]),
+    ("a refused assignee loses the issue", [("    if c == 422:", "    if False:", "results.py")], ["Assignee.test_a_refused_assignee_never_loses_the_issue"]),
 ]
 
 
@@ -83,9 +104,9 @@ def apply(tree, edits):
     return True
 
 
-def run_named(tree, names):
-    """(rc, red test names, tests run) of the named Wired tests of verdict_test.py in a copy."""
-    p = subprocess.run([sys.executable, "-I", os.path.join(tree, "round", "verdict_test.py")] + ["Wired." + n for n in names], capture_output=True, text=True, timeout=600,
+def run_named(tree, names, test="verdict_test.py", prefix="Wired."):
+    """(rc, red test names, tests run) of the named tests of one test file in a copy."""
+    p = subprocess.run([sys.executable, "-I", os.path.join(tree, "round", test)] + [prefix + n for n in names], capture_output=True, text=True, timeout=600,
                        env={"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"})
     out = p.stdout + p.stderr
     m = re.findall(r"^Ran (\d+) tests? in ", out, re.M)
@@ -233,6 +254,17 @@ def main():
                 continue
             rc, red, cnt = run_named(tree, want)
             check(rc == 1 and cnt == len(want) and red == set(want), "%s: rc=%d count=%s red=%s, wanted %s red" % (name, rc, cnt, sorted(red), sorted(want)))
+        named = sorted({t for _n, _e, want in SUMMARY_MUTANTS for t in want})
+        rc, red, cnt = run_named(os.path.join(tmp, "base", "conformance"), named, "summary_collect_test.py", "")
+        check(rc == 0 and not red and cnt == len(named), "baseline copy, summary_collect_test.py: rc=%d red=%s count=%s (want %d green)" % (rc, sorted(red), cnt, len(named)))
+        for i, (name, edits, want) in enumerate(SUMMARY_MUTANTS):
+            tree = copy_tree(os.path.join(tmp, "s%d" % i))
+            if not apply(tree, edits):
+                check(False, "%s: the edit did not apply" % name)
+                continue
+            rc, red, cnt = run_named(tree, want, "summary_collect_test.py", "")
+            methods = {w.split(".")[-1] for w in want}
+            check(rc == 1 and cnt == len(want) and red == methods, "%s: rc=%d count=%s red=%s, wanted %s red" % (name, rc, cnt, sorted(red), sorted(methods)))
     sys.exit(1 if bad else 0)
 
 

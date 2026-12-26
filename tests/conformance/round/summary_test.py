@@ -109,7 +109,7 @@ def one(data, names=None, **kw):
 
 def names_file(names=("a.spec.ts > t",), unreadable=0, tier="w-kind-a", date="2026-12-26"):
     return FR.render_file({"tag": "cqab12", "date": date, "sha": "a" * 40, "mode": "round",
-                           "sections": {(tier, "wp"): {"state": "READ", "names": list(names), "unreadable": unreadable}}})
+                           "sections": {(tier, "wp"): {"state": "READ", "names": list(names), "unreadable": unreadable, "recording": "off"}}})
 
 
 # Shapes around a host or an address that a mask with a lookbehind or a file-suffix exemption let through (#4176 review).

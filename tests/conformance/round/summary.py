@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The failure summary of one box and one round (#4176, TM-RP1226 N13 to N17).
 
-Three steps, in the order the data moves. None of them is wired yet; the PR body of #4176 gives the plan.
+Three steps, in the order the data moves. The box writes step 1 (summary_box.py); COLLECT runs step 2 (collect.py) and step 3 (results.py).
   1. extract(report bytes): on the box, a pure read of one Playwright JSON report into the box form `summary-<arm>.json`. It runs code of the sha
      under test, so it proves nothing: it only keeps raw data on the box.
   2. read_box(files, arms): in the collect job, from the workflow's commit. Strict keys and bounds, then every mask again. It never raises.
@@ -38,6 +38,9 @@ ARM_BUDGET_S = 30                 # the masks of one box form take no longer: th
 
 def member(arm):
     return "summary-%s.json" % arm
+
+
+MEMBERS = tuple(member(a) for a in FL.SUITE_ARMS)   # the out.tgz members COLLECT reads for this file (collect_io._read_members)
 
 
 def _canon(o):
@@ -175,6 +178,8 @@ def read_box(files, arms, names, deadline=False, scan="release", forms=()):
             data = (files or {}).get(member(arm))
             if (files or {}).get(member(arm) + ".bad"):
                 out[arm] = SR.no_read("REFUSED")
+            elif (files or {}).get(member(arm) + ".held"):
+                out[arm] = SR.no_read("SCAN_HOLD")
             elif data is None:
                 out[arm] = SR.no_read("NO_SUMMARY")
             elif len(data) > MAX_BYTES:

@@ -36,6 +36,7 @@ import kinds as K  # noqa: E402
 import plan as P  # noqa: E402
 import repeat_read as RR  # noqa: E402
 import results as R  # noqa: E402
+import summary as S  # noqa: E402
 import teardown as T  # noqa: E402
 import verdict as VD  # noqa: E402
 
@@ -466,6 +467,7 @@ def _end_box(stem, e, c, v, status, td, ops, store, run_id, codes=None):
             r = ops.fetch_scan(stem, v["kindkey"], v["azure_host"])
         with _step("classify"):
             end = C.classify_end({"scan": r["decision"], "status": status, "kind": v["site_kind"], "arm_secs": v["arm_secs"], "arms": v["arms"], "files": r.get("files") or {}})
+        names = end.get("failures")   # the failing names of this box, before _counted keeps only the counts
         with _step("names"):   # the names are stored BEFORE teardown purges the box prefix, and never in the collect state (ernst F1): a failed write leaves no end, the box is KEPT and the pass goes on
             c["end"] = _counted(end, store, run_id, stem, codes)
     except Exception:
@@ -474,9 +476,44 @@ def _end_box(stem, e, c, v, status, td, ops, store, run_id, codes=None):
         if status == "FAILED" and not c["end"]:
             c["end"] = {"end": "defect", "code": "FAILED_UNREAD", "line": "", "arms": {}, "rc": None}
         raise
+    _summary_write(store, ops, run_id, stem, v, r["decision"], names, r.get("files"), codes)
     with _step("scan"):
         if r["decision"] != "release":
             c["scan"] = {"hits": int(r.get("hits") or 0), "patterns": {str(k)[:40]: int(n) for k, n in sorted((r.get("patterns") or {}).items())}}
+
+
+def _summary_write(store, ops, run_id, stem, v, decision, names, files, codes):
+    """The failure summary of each suite arm of a box (#4176, N13 to N17), read at the same moment and under the same scan decision as the names, and stored in the box's own signed object before
+    teardown. Never raises and never changes the end: with no forms to mask there is no text, and a failed write says SUMMARY_WRITE."""
+    arms = [a for a in FL.SUITE_ARMS if a in v["arms"]]
+    if not arms or names is None:
+        return
+    try:
+        forms = ops.mask_forms(stem, v["azure_host"]) if hasattr(ops, "mask_forms") else ()
+        secs = S.read_box(files, arms, names, scan=decision, forms=forms)
+    except Exception:   # noqa: BLE001 - N17
+        secs = {a: S.SR.no_read("REFUSED") for a in arms}
+    try:
+        store.put_summary(run_id, stem, secs)
+    except Exception:   # noqa: BLE001 - N17: the box is not kept for a summary
+        if codes is not None:
+            codes.append("SUMMARY_WRITE")
+
+
+def _summaries(store, run_id, stem, end, arms):
+    """The summary section of each suite arm of a box for the results: what open_summary verified, or a state with no text. Never raises."""
+    arms = [a for a in FL.SUITE_ARMS if a in arms]
+    if not arms:
+        return {}
+    code = (end or {}).get("code")
+    if code == "DEADLINE":
+        return {a: S.SR.no_read("DEADLINE") for a in arms}
+    try:
+        got = store.get_summary(run_id, stem) or {}
+    except Exception:   # noqa: BLE001 - N17
+        return {a: S.SR.no_read("REFUSED") for a in arms}
+    absent = "SCAN_HOLD" if code == "SCAN_HIT" else "NO_SUMMARY"
+    return {a: got.get(a) or S.SR.no_read(absent) for a in arms}
 
 
 def _counted(end, store, run_id, stem, codes=None):
@@ -615,7 +652,7 @@ def _finish(rec, cs, V, ent, td, out, tag, firsts, now, store):
         c = cs["boxes"][s]
         if e["state"] == "torn_down" and c["end"]:
             v = V[s]
-            info["boxes"][s] = {"job": v["job"], "site_kind": v["site_kind"], "arms": v["arms"], "arm_secs": v["arm_secs"], "end": _named(store, rec["run_id"], s, c["end"]), "repeats": _repeats(store, rec["run_id"], s, c["end"]), "rerun": bool(c["rerun_of"]), "scan": c["scan"]}
+            info["boxes"][s] = {"job": v["job"], "site_kind": v["site_kind"], "arms": v["arms"], "arm_secs": v["arm_secs"], "end": _named(store, rec["run_id"], s, c["end"]), "repeats": _repeats(store, rec["run_id"], s, c["end"]), "summary": _summaries(store, rec["run_id"], s, c["end"], v["arms"]), "rerun": bool(c["rerun_of"]), "scan": c["scan"]}
     rows, issues = R.build_rows(info)
     out["rows"], out["issues"] = rows, out["issues"] + issues
     out["verdict"] = VD.make(info, {e["kind"]: V[s]["arms"] for s, e in ent.items()}, base, digest, commit)
@@ -623,6 +660,7 @@ def _finish(rec, cs, V, ent, td, out, tag, firsts, now, store):
     fl = R.build_failures(info)   # #3215: the failing test names of every suite arm of the latest box of each job, and the count each must add up to
     if fl is not None:
         out["failures"] = fl
+        out["summary"] = R.build_summaries(info)   # #4176: one row for each section of the names; it changes nothing else (N17)
         short = R.failures_incomplete(fl)
         if short:   # no partial file reaches a PR: open_pr refuses with the same code. The issue names the arms and the numbers, never a name
             out["codes"].append("FAILURES_INCOMPLETE")
