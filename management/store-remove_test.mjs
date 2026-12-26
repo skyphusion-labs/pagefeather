@@ -20,11 +20,8 @@ async function olderPackage() {
     execFileSync('git', ['-C', root, 'archive', '-o', join(to, 'older.tar'), 'v0.8.0', 'management', 'deploy', 'package.json'], { stdio: 'ignore' });
     execFileSync('tar', ['-xf', join(to, 'older.tar'), '-C', to]);
     const at = path => import(pathToFileURL(join(to, 'management', path)).href);
-    const [{ runManage: run }, { hostedStore }, { gated }, d1, bunny] = await Promise.all(['install/command.mjs', 'install/store-ops.mjs',
-      'store-driver.mjs', 'd1-driver.mjs', 'bunny-driver.mjs'].map(at));
-    return { name: 'the code of v0.8.0', run, store: fetchImpl => hostedStore({ fetchImpl, sleep: async () => {}, drivers: {
-      cloudflare: { open: binding => gated(d1.ungatedD1Driver(binding), true), writes: true },
-      bunny: { open: config => gated(bunny.ungatedBunnyDriver(config), true), writes: true } } }) };
+    const [{ runManage: run }, { hostedStore }] = await Promise.all(['install/command.mjs', 'install/store-ops.mjs'].map(at));
+    return { name: 'the code of v0.8.0', run, store: fetchImpl => hostedStore({ fetchImpl, sleep: async () => {} }) };
   } catch { return { name: 'this package with store version 3 (the tag v0.8.0 is not here)', run: null }; }
 }
 
@@ -303,3 +300,93 @@ for (const host of HOSTED) {
     assert.match(await text('upgrade'), /The install is not complete\. Run "install"\./);
   }));
 }
+
+// The default host name goes with its pull zone (#4730). The fake refuses it for another zone, as Bunny does.
+const zoneName = at => `https://${[...at.state.pullzones.values()][0]?.Name}.b-cdn.net`;
+for (const [words, name] of [[['remove', '--delete-store'], 'bunny: after "remove --delete-store", "install" takes the host name of the new pull zone'],
+  [['remove'], 'bunny: after "remove", "install" takes the host name of the new pull zone']]) {
+  test(name, () => fixture('bunny', 0, async at => {
+    const { origin: first } = at.read();
+    assert.equal(first, zoneName(at));
+    at.edit(record => { record.hostAccepted = new URL(first).hostname; });
+    // The command stops at the first line after the save.
+    at.hooks.line = line => { if (/^removed: pullzone /.test(line)) throw new Error('stopped'); };
+    assert.match((await at.run(...words)).text, /stopped/);
+    at.hooks.line = null;
+    assert.deepEqual([at.read().steps.pullzone.state, at.read().origin, at.read().hostAccepted], ['deleted', null, null]);
+    await at.run(...words);
+    const again = await at.run('install');
+    assert.equal(again.code, 0, again.text);
+    assert.notEqual(at.read().origin, first);
+    assert.equal(at.read().origin, zoneName(at));
+    assert.equal((await at.run('status')).code, 0);
+  }));
+}
+test('bunny: remove says which host name went with the pull zone', () => fixture('bunny', 0, async at => {
+  const { hostname } = new URL(at.read().origin), done = await at.run('remove');
+  assert.equal(done.code, 0, done.text);
+  assert.ok(done.text.includes(`origin: the host name ${hostname} went with its pull zone.`), done.text);
+}));
+test('bunny: a host name of your own stays in the record after remove', () => fixture('bunny', 0, async at => {
+  const own = 'https://manage.example.com';
+  assert.equal((await at.run('install', '--origin', own)).code, 0);
+  assert.equal((await at.run('remove')).code, 0);
+  assert.equal(at.read().origin, own);
+  assert.equal((await at.run('install')).code, 0);
+  assert.equal(at.read().origin, own);
+}));
+test('bunny: a record of an earlier package with the host name of a deleted pull zone', () => fixture('bunny', 0, async at => {
+  const { origin: first, name } = at.read();
+  const old = () => at.edit(record => { record.origin = first; });
+  assert.equal((await at.run('remove')).code, 0);
+  old();
+  const state = await at.run('status');
+  assert.equal(state.code, 3);
+  assert.match(state.text, /went with its pull zone\. Run "install"/);
+  assert.equal((await at.run('install')).code, 0);
+  assert.equal(at.read().origin, zoneName(at));
+  // An "install" of 0.8.0 that Bunny refused left the new zone and the old name.
+  old();
+  assert.match((await at.run('status')).text, /went with its pull zone/);
+  assert.equal((await at.run('install')).code, 0);
+  assert.equal(at.read().origin, zoneName(at));
+  // A name of another install is no name of this record.
+  assert.equal((await at.run('remove')).code, 0);
+  at.edit(record => { record.origin = `https://x${name}-abcde.b-cdn.net`; });
+  await at.run('remove');
+  assert.equal(at.read().origin, `https://x${name}-abcde.b-cdn.net`);
+}));
+test('bunny: an older store with an old host name: this package takes the name out, and the older package installs', () => fixture('bunny', 3, async at => {
+  const { origin: first } = at.read();
+  assert.equal((await at.run('remove')).code, 0);
+  for (const verb of ['install', 'upgrade']) {
+    at.edit(record => { record.origin = first; });
+    const no = await at.run(verb);
+    assert.equal(no.code, 2, no.text);
+    assert.match(no.text, /Run "install" with the older package/);
+    assert.equal(at.read().origin, null);
+  }
+  const made = await olderOf(at).run('install');
+  assert.equal(made.code, 0, made.text);
+  assert.equal(at.read().origin, zoneName(at));
+}, { older }));
+test('bunny: a restore with a deleted service takes the old host name out for the older package', () => fixture('bunny', 3, async at => {
+  const { origin: first } = at.read();
+  assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+  assert.equal((await at.run('remove')).code, 0);
+  at.edit(record => { record.origin = first; });
+  const done = await at.run('restore', ...nameOf(at), '--from', 'file', '--confirm-lost-writes', '0');
+  assert.equal(done.code, 0, done.text);
+  assert.equal(at.read().origin, null);
+  assert.equal((await olderOf(at).run('install')).code, 0);
+}, { older }));
+test('bunny: a store that the older package removed the service of, and could not install again, has a way out', () => fixture('bunny', 3, async at => {
+  const take = olderOf(at);
+  assert.equal((await take.run('remove')).code, 0);
+  const no = await take.run('install');
+  // Only the real 0.8.0 keeps the old host name, so only that one is refused by the provider.
+  if (older.run) assert.deepEqual([no.code, /HTTP 400/.test(no.text)], [1, true], no.text);
+  const { why, log } = await follow(at);
+  assert.equal(why, undefined, log.join('\n'));
+  assert.equal(at.read().origin, zoneName(at));
+}, { older }));

@@ -507,8 +507,8 @@ const manage = async (world, verb, ...args) => {
 
 test('bunny: after a revoke, each operator command clears the mark, and remove revokes again', () => fixture('bunny', async world => {
   await installed(world);
-  const [name] = [(await world.read()).origin];
-  await world.run('install', '--accept-host-name', new URL(name).hostname);
+  // A name of your own: the default name goes with the pull zone, and "passkey link" then makes no token.
+  await world.run('install', '--origin', 'https://manage.example.com', '--accept-host-name', 'manage.example.com');
   assert.equal((await world.run('remove')).code, 0);
   for (const [verb, ...args] of OPERATOR) {
     assert.ok((await world.read()).store.revoked, verb);

@@ -115,7 +115,7 @@ export const OLD_STORE = `${OLD_SCHEMA} Nothing was changed.`;
 // The older store that a "remove" kept: "upgrade" needs a service, and only the older package makes one for it. The
 // last deploy names that package, but not after a restore: then a package of the newer schema can have made it.
 export const oldKept = ({ release, restored }, own) => 'The store has an older schema, and its service is not complete. Run "install" with the older package' +
-  `${release && !restored && release.version !== own ? ` (version ${release.version})` : ''}, and then "upgrade" with this package. Nothing was changed.`;
+  `${release && !restored && release.version !== own ? ` (version ${release.version})` : ''}, and then "upgrade" with this package. The store was not changed.`;
 export const PART_LEFT = 'Only a part of the service is left. Run "remove" first. Nothing was changed.';
 // The schema of an older package, and no writer row: "upgrade" and "install" of this package cannot end it.
 export const HALF_STORE = 'An older package did not finish this install. Finish "install" with that package, ' +

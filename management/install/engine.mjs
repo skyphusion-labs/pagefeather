@@ -69,6 +69,20 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     return record;
   }
 
+  // A default host name goes with its pull zone, and the provider refuses it for a new zone (#4730). The next
+  // "install", also of an older package, then takes the name of the new zone. Gives the line to print.
+  function dropOrigin(record) {
+    if (!provider.lostOrigin?.(record)) return null;
+    const { hostname } = new URL(record.origin);
+    record.origin = record.hostAccepted = null;
+    return `origin: the host name ${hostname} went with its pull zone. The next "install" takes the name of the new zone, or give it --origin. A passkey of the old name does not work at another name.`;
+  }
+  function openCurrent() {
+    const record = open(), line = record && dropOrigin(record);
+    if (line) { save(record); out(line); }
+    return record;
+  }
+
   // A record can be changed. A resource is this install's only if the name that the record gives is one
   // that the install name makes, the provider has that name, and its links agree.
   // null when the resource is of this install. Else why it is not, from what was read.
@@ -284,7 +298,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     return parts.every(Boolean) ? 'whole' : parts.some(Boolean) ? 'part' : 'none';
   }
   // Why an older store does not move here. "upgrade" works when all that it needs is there.
-  const canUpgrade = record => needed.every(kind => record.steps[kind]?.state === 'created');
+  const canUpgrade = record => Boolean(record.origin) && needed.every(kind => record.steps[kind]?.state === 'created');
   const whyOld = record => canUpgrade(record) ? OLD_STORE : oldKept(record, packageVersion);
   const staleToken = record => canUpgrade(record) ? STALE_TOKEN : STALE_LATER;
 
@@ -362,7 +376,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   async function install(options = {}) {
     const bundle = await bundleOf();
     return locked(recordPath, async () => {
-      let record = open();
+      let record = openCurrent();
       // Off always works. An incomplete install whose service is off goes on as a normal install.
       if (options.writes === 'off' && record?.steps.script?.state === 'created' &&
         (record.release || await provider.liveWrites(record))) return marked(record, () => turnOff(record, bundle, options));
@@ -502,7 +516,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   async function upgrade(options = {}) {
     const bundle = await bundleOf();
     return locked(recordPath, async () => {
-      const record = open() ?? refuse('There is no record. Run "install".');
+      const record = openCurrent() ?? refuse('There is no record. Run "install".');
       noOpenRestore(record, recordPath);
       if (record.move) refuse(UNFINISHED);
       if (unknownSteps(record).length) refuse(unknownSteps(record).map(unknownLine).join('\n'));
@@ -540,15 +554,14 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   // Back to a private copy, for the older package. The service must have writes off.
   async function restore(options) {
     return locked(recordPath, async () => {
-      const record = open() ?? refuse('There is no record. Nothing was run.');
+      const record = openCurrent() ?? refuse('There is no record. Nothing was run.');
       if (record.move) refuse(record.restore ? OLD_MOVE : UNFINISHED);
       store.ready(provider.name);
       if (unknownSteps(record).length) refuse(unknownSteps(record).map(unknownLine).join('\n'));
       const left = serviceLeft(record), deleted = left === 'none' && needed.every(kind => record.steps[kind]?.state === 'deleted');
-      if (record.steps.database?.state !== 'created' || left === 'none' && !deleted || !record.origin) {
-        refuse('The install is not complete. Nothing was changed.');
-      }
+      if (record.steps.database?.state !== 'created' || left === 'none' && !deleted) refuse('The install is not complete. Nothing was changed.');
       if (left === 'part') refuse(PART_LEFT);
+      if (!record.origin && !deleted) refuse('The install is not complete. Nothing was changed.');
       await provider.awaitKey?.();
       await present(record);
       const opened = readOnly => store.open(accessTo(record), { readOnly });
@@ -659,6 +672,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     const bad = line => { good = false; out(line); };
     out(`install: ${provider.name} ${record.name}`);
     out(`origin: ${record.origin ?? 'not set'}`);
+    if (provider.lostOrigin?.(record)) bad('origin: this host name went with its pull zone. Run "install": it takes the name of the new zone.');
     out(switchText(record));
     for (const step of unknownSteps(record)) bad(unknownLine(step));
     for (const [kind, step] of Object.entries(record.steps)) {
@@ -794,6 +808,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         // In the same save: they are of the store that is gone. A store that can be there keeps all of them.
         for (const item of OF_STORE) delete record[item];
       }
+      const lost = key === 'pullzone' && dropOrigin(record);
+      if (lost) lines.push(lost);
       save(record);
       return { confirmed, text: lines.join('\n') };
     };
@@ -904,7 +920,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   // Remove needs no store write, so it works while hosted writes are off.
   async function remove(options = {}) {
     return locked(recordPath, async () => {
-      const record = open() ?? refuse('There is no record. This command deletes only what a record names.');
+      const record = openCurrent() ?? refuse('There is no record. This command deletes only what a record names.');
       return marked(record, () => removeFrom(record, options));
     });
   }

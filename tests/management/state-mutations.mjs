@@ -568,7 +568,7 @@ const upgradeMutants = [
   ['U31', 'install/store-rights.mjs', 'value !== \'\' && value.search(HIDDEN) < 0;', 'value !== \'\';', 'restore: a value that a shell'],
   ['U32', 'install/store-restore.mjs', 'db.exec(\'PRAGMA busy_timeout = 0; PRAGMA locking_mode = EXCLUSIVE\');\n      await closeStore(sqliteDriver(db), head);', '', 'local: a store that another program holds'],
   ['U33', 'install/store-restore.mjs', '      mergeRights(record, restore.rights);\n      save();', '      mergeRights(record, restore.rights);', 'restore: the list is in the record before'],
-  ['U34', 'install/engine.mjs', '  async function restore(options) {\n    return locked(recordPath, async () => {\n      const record = open() ?? refuse(\'There is no record. Nothing was run.\');\n      if (record.move) refuse(record.restore ? OLD_MOVE : UNFINISHED);', '  async function restore(options) {\n    return locked(recordPath, async () => {\n      const record = open() ?? refuse(\'There is no record. Nothing was run.\');', 'restore: an open store move is refused'],
+  ['U34', 'install/engine.mjs', '  async function restore(options) {\n    return locked(recordPath, async () => {\n      const record = openCurrent() ?? refuse(\'There is no record. Nothing was run.\');\n      if (record.move) refuse(record.restore ? OLD_MOVE : UNFINISHED);', '  async function restore(options) {\n    return locked(recordPath, async () => {\n      const record = openCurrent() ?? refuse(\'There is no record. Nothing was run.\');', 'restore: an open store move is refused'],
   ['U35', 'install/engine.mjs', 'if (!await serviceOff(record)) {\n            refuse(\'The record,', 'if (false) {\n            refuse(\'The record,', 'bunny: restore needs writes off'],
   ['U36', 'install/local.mjs', '...half, recordPath]', 'recordPath]', 'remove --delete-store also deletes'],
   ['U37', 'install/record.mjs', '  if (record?.restore) refuse(', '  if (false) refuse(', 'local, file: a restore that stops'],
@@ -739,7 +739,7 @@ const upgradeMutants = [
 const removeMutants = [
   ['U207', 'install/engine.mjs', '        for (const item of OF_STORE) delete record[item];', '', 'cloudflare: the lists of a restore leave the record in the save'],
   ['U208', 'install/engine.mjs', "const keep = !options.deleteStore || record.steps.database?.state === 'created';", 'const keep = !options.deleteStore;', 'bunny: remove, token stays'],
-  ['U209', 'install/engine.mjs', "|| left === 'none' && !deleted ||", "|| left === 'none' ||", 'cloudflare: remove, database is kept'],
+  ['U209', 'install/engine.mjs', "|| left === 'none' && !deleted) refuse(", "|| left === 'none') refuse(", 'cloudflare: remove, database is kept'],
   ['U210', 'install/engine.mjs', "      if (left === 'part') refuse(PART_LEFT);\n", '', 'cloudflare: remove, a part stays'],
   ['U211', 'install/engine.mjs', "if (options.from !== 'file') refuse(", 'if (false) refuse(', 'cloudflare: with a deleted service, a restore takes only the file'],
   ['U212', 'install/engine.mjs', 'if (there) refuse(`${there} Nothing', 'if (false) refuse(`${there} Nothing', 'bunny: with a deleted service, a restore takes only the file'],
@@ -755,6 +755,15 @@ const removeMutants = [
   ['U223', 'install/local.mjs', 'if (file === recordPath) for (const entry', 'if (file === files[0]) for (const entry', 'local: remove, stops at the store'],
   ['U224', 'install/local.mjs', "record.store.deleting ? ' A delete", "false ? ' A delete", 'local: remove, stops at a copy'],
   ['U215', 'install/engine.mjs', "else lines.push('With the database,", "else void ('With the database,", 'bunny: a database that you accept as deleted takes its lists'],
+  ['U225', 'install/engine.mjs', 'const lost = key === \'pullzone\' && dropOrigin(record);', 'const lost = null;', 'bunny: after "remove", "install" takes the host name'],
+  ['U226', 'install/engine.mjs', '    if (line) { save(record); out(line); }\n', '', 'bunny: an older store with an old host name'],
+  ['U227', 'install/engine.mjs', 'record.origin = record.hostAccepted = null;', 'record.origin = null;', 'bunny: after "remove --delete-store", "install" takes the host name'],
+  ['U228', 'install/bunny.mjs', ' && pullzone.name === zone)', ')', 'bunny: a record of an earlier package with the host name'],
+  ['U229', 'install/bunny.mjs', 'new RegExp(`^https://(${name}-[a-z0-9]{1,16})\\\\.b-cdn\\\\.net$`)', 'new RegExp(\'^https://(.*)\\\\.b-cdn\\\\.net$\')', 'bunny: a record of an earlier package with the host name'],
+  ['U230', 'install/bunny.mjs', 'return Boolean(zone) && !(', 'return Boolean(origin) && !(', 'bunny: a host name of your own stays in the record'],
+  ['U231', 'install/engine.mjs', 'if (provider.lostOrigin?.(record)) bad(\'origin:', 'if (false) bad(\'origin:', 'bunny: a record of an earlier package with the host name'],
+  ['U232', 'install/engine.mjs', 'if (lost) lines.push(lost);', '', 'bunny: remove says which host name went'],
+  ['U233', 'install/engine.mjs', 'Boolean(record.origin) && needed.every(', 'needed.every(', 'bunny: a store that the older package removed the service of'],
 ];
 const operatorMutants = [
   ['OS11', operator, 'options.tenantOnly && !old && ', 'options.tenantOnly && ', '--tenant-only takes only the actions'],
