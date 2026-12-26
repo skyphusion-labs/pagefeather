@@ -417,6 +417,15 @@ def main():
             ok("env has " + key) if has else bad("env lacks " + key)
         ok("no application password was created") if s.app is None else bad("the runner created an application password")
         case("the welcome guide is not dismissed (#759)", r"welcome guide is not dismissed", suite_name="wp", setup=lambda s: setattr(s, "editor_prefs", {"core/edit-post": {"welcomeGuide": True}}))
+        # A repeat run (#4732): the pinned global setup calls resetPreferences() at the start of every run, so the seed's
+        # dismissal is gone after it. The scored prepare must still stop there; only the repeat option skips the check.
+        def preferences_reset(s):
+            s.editor_prefs = {"_modified": "2026-12-26T00:00:00.000Z"}
+
+        for sn in ("wp", "gb"):
+            case("the scored %s prepare still stops after the preferences were reset" % sn, r"welcome guide is not dismissed", suite_name=sn, setup=preferences_reset)
+            case("a repeat %s prepare passes after the preferences were reset, and says the guide is not checked" % sn, None, suite_name=sn,
+                 setup=preferences_reset, expect_rc=0, extra=("--skip-welcome-guide",), want_out=[r"welcome guide NOT CHECKED \(repeat run\): "])
         s, rd = case("wp happy path (cache off, plain permalinks, no WooCommerce checks)", None, suite_name="wp", cache="off",
                      setup=lambda s: (setattr(s, "cache", "DYNAMIC"), setattr(s, "plain", True), setattr(s, "customer_role", None)), expect_rc=0)
         env_text = open(os.path.join(rd, "env")).read()
@@ -1100,7 +1109,9 @@ def main():
         ok("pw masks every Authorization value") if "YWRtaW46c0I2NDRIajJp" not in out and "QUJD" not in out and "abc.def-ghi" not in out and out.count("<redacted>") == 3 else bad("redact: %r" % out)
         ok("pw keeps other lines, and a bare 'Basic' word") if "user-agent: Mozilla/5.0" in out and "Basic idea, no header" in out else bad("redact kept: %r" % out)
         ok("pw returns the command's exit status (7)") if "rc=7" in out else bad("pw rc: %r %r" % (out, pr.stderr[-200:]))
-        ok("every Playwright command in vps-run.sh runs through pw") if vtxt.count(" pw npx playwright test") == 2 and vtxt.count(" pw pnpm exec playwright test") == 2 and " npx playwright test --config" not in vtxt.replace(" pw npx playwright test", "") else bad("an unwrapped playwright command")
+        # each_name (#4732) gets the command as its arguments and runs it through pw, one time for each name
+        rest = re.sub(r'( pw|each_name "[^"]*") (npx|pnpm exec) playwright test', "", vtxt)
+        ok("every Playwright command in vps-run.sh runs through pw") if vtxt.count(" pw npx playwright test") == 2 and vtxt.count(" pw pnpm exec playwright test") == 2 and not re.search(r"(npx|pnpm exec) playwright test", rest) and vtxt.count('pw bounded "$lim" "$PF_NAME_KILL" "$@"') == 1 else bad("an unwrapped playwright command")
         vps_txt = open(os.path.join(HERE, "vps-run.sh")).read()
         ok("vps-run.sh gb: three build attempts on failure") if "for gb_try in 1 2 3" in vps_txt and "gb build failed after 3 attempts" in vps_txt else bad("vps-run.sh gb retry count")
         ok("vps-run.sh gb: clears node_modules/.cache before attempt 3") if "node_modules/.cache" in vps_txt and '[ "$gb_try" = 2 ]' in vps_txt else bad("vps-run.sh gb cache clear")
@@ -1175,7 +1186,7 @@ def main():
             open(os.path.join(d, "probe.mjs"), "w").write(
                 "import c from './w.mjs';\n"
                 "const k = ( u ) => Object.fromEntries( [ 'trace', 'screenshot', 'video' ].map( ( n ) => [ n, ( u || {} )[ n ] ?? null ] ) );\n"
-                "console.log( JSON.stringify( { meta: c.metadata ?? null, use: k( c.use ), projects: ( c.projects || [] ).map( ( p ) => [ p.name, k( { ...c.use, ...p.use } ) ] ) } ) );\n")
+                "console.log( JSON.stringify( { meta: c.metadata ?? null, use: k( c.use ), projects: ( c.projects || [] ).map( ( p ) => [ p.name, k( { ...c.use, ...p.use } ) ] ), grep: c.grep ? c.grep.source : null } ) );\n")
             r = subprocess.run([node, os.path.join(d, "probe.mjs")], capture_output=True, text=True, cwd=d)
             return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -1192,6 +1203,17 @@ def main():
                     ok("%s default: upstream's recording settings unchanged, states on" % lab) if every and all(u == up for u in every) and got["meta"] == {"keep": "me", "pfRecording": "on"} else bad("%s default: %s" % (lab, got))
                 except Exception as ex:
                     bad("%s: %s: %s" % (lab, type(ex).__name__, str(ex)[:200]))
+            # #4732: the pattern of one name of a loop comes from the env of the command, so no other run is narrowed
+            for sn in ("wp", "wc", "wc-api"):
+                try:
+                    none = rendered(sn, False, os.path.join(t, "grep-%s-none" % sn))["grep"]
+                    os.environ["PF_NAME_GREP"] = r"\u0020a$"
+                    one = rendered(sn, False, os.path.join(t, "grep-%s-one" % sn))["grep"]
+                    ok("%s: PF_NAME_GREP narrows the run, and without it the config sets no pattern" % sn) if (none, one) == (None, r"\u0020a$") else bad("%s pattern: %r %r" % (sn, none, one))
+                except Exception as ex:
+                    bad("%s pattern: %s: %s" % (sn, type(ex).__name__, str(ex)[:200]))
+                finally:
+                    os.environ.pop("PF_NAME_GREP", None)
             os.environ["PF_BUNNY_CONFORMANCE_ORIGIN"] = "https://private.example"
             try:
                 got = rendered("wp", False, os.path.join(t, "rec-private"), recording="on")

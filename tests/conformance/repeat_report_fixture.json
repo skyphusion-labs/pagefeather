@@ -1,0 +1,100 @@
+{
+ "config": {
+  "version": "1.65.1",
+  "metadata": {
+   "pfRecording": "off",
+   "actualWorkers": 1
+  }
+ },
+ "suites": [
+  {
+   "title": "a.spec.js",
+   "file": "a.spec.js",
+   "line": 0,
+   "column": 0,
+   "specs": [],
+   "suites": [
+    {
+     "title": "outer",
+     "file": "a.spec.js",
+     "line": 2,
+     "column": 6,
+     "specs": [
+      {
+       "title": "a trivial one",
+       "file": "a.spec.js",
+       "line": 2,
+       "column": 32,
+       "ok": false,
+       "tags": [],
+       "tests": [
+        {
+         "status": "unexpected",
+         "expectedStatus": "passed",
+         "projectName": "",
+         "results": [
+          {
+           "status": "failed",
+           "retry": 0
+          }
+         ]
+        },
+        {
+         "status": "unexpected",
+         "expectedStatus": "passed",
+         "projectName": "",
+         "results": [
+          {
+           "status": "failed",
+           "retry": 0
+          }
+         ]
+        },
+        {
+         "status": "unexpected",
+         "expectedStatus": "passed",
+         "projectName": "",
+         "results": [
+          {
+           "status": "failed",
+           "retry": 0
+          }
+         ]
+        },
+        {
+         "status": "unexpected",
+         "expectedStatus": "passed",
+         "projectName": "",
+         "results": [
+          {
+           "status": "failed",
+           "retry": 0
+          }
+         ]
+        },
+        {
+         "status": "unexpected",
+         "expectedStatus": "passed",
+         "projectName": "",
+         "results": [
+          {
+           "status": "failed",
+           "retry": 0
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "errors": [],
+ "stats": {
+  "expected": 0,
+  "unexpected": 5,
+  "flaky": 0,
+  "skipped": 0
+ }
+}

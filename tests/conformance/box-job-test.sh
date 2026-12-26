@@ -307,6 +307,7 @@ ok "box-job.sh runs token-expiry.py before any site is added and exits 18 on its
 token_preflight() (
   local script=$1
   S=$here ARMS=wp ARM_SECS=3600
+  eval "$(grep '^REPEAT_SECS=' "$script")"   # the budget line reads the job constants (#4732)
   cfapi() { cat "$T/verify.json"; }
   log() { printf '%s\n' "$*"; }
   sed -n '/^ver=$(cfapi tokens\/verify)/,/exit 18; }$/p' "$script" > "$T/token-preflight.sh"
@@ -670,6 +671,7 @@ vbody() {  # vbody <root> <arm> <total> <seed ok 1|0> <run rc> <summarize rc> <r
   cat > "$r/body.sh" <<EOT
 ADDED=""
 . "\$BOX_ROOT/runarm.src"
+repeat_step() { :; }   # #4732: its cases are in box-repeats-test.sh
 SUB=s; ARM_SECS=5; ARMS="$arms"
 ( site_secrets() { APW=x; STOK=x; }
   timeout() { shift 2; "\$@"; }
@@ -698,6 +700,41 @@ mutate "$here/box-job.sh" "$T/m/rec1.sh" 'PF_RECORDING=$RECORDING PF_KILL_AFTER'
 ok "MUTANT runarm does not pass the recording setting: the cases go red" "$(rec "$T/m/rec1.sh" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/rec2.sh" 'case $RECORDING in on|off) ;;' 'case $RECORDING in *) ;;'
 ok "MUTANT the preflight accepts any recording word: the cases go red" "$(rec "$T/m/rec2.sh" && echo 1 || echo 0)"
+echo "-- #4732: the repeat step (box-repeats-test.sh holds the cases; here are its mutants)"
+reps() { BOX_JOB=$1 bash "$here/box-repeats-test.sh" >/dev/null 2>&1; }
+ok "#4732 positive control: the repeat cases pass on the real box-job.sh" "$(reps "$here/box-job.sh" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/rep1.sh" 'total_ok "$label" "$O/report-$label.json"; then repeat_step' 'true; then repeat_step'
+ok "MUTANT an arm with a wrong total is repeated: the cases go red" "$(reps "$T/m/rep1.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep2.sh" 'PF_REPEAT_EACH=$each PF_RECORDING' 'PF_RECORDING'
+ok "MUTANT the counted run does not repeat: the cases go red" "$(reps "$T/m/rep2.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep3.sh" 'timeout --signal=INT "$rsecs" bash' 'bash'
+ok "MUTANT the repeat runs have no time limit: the cases go red" "$(reps "$T/m/rep3.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep4.sh" '"$X/counted" "$base" "$creds" "$tier" "$REPEAT_SECS" off' '"$X/counted" "$base" "$creds" "$tier" "$REPEAT_SECS" on'
+ok "MUTANT the counted run records: the cases go red" "$(reps "$T/m/rep4.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep5.sh" 'NSUITE * (ARM_SECS + REPEAT_SECS + ' 'NSUITE * (ARM_SECS + '
+ok "MUTANT the budget leaves out the counted run: the cases go red" "$(reps "$T/m/rep5.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep7.sh" '2 * (REPEAT_PREPARE_SECS + REPEAT_KILL_S)' '2 * (REPEAT_PREPARE_SECS)'
+ok "MUTANT the budget leaves out the KILL time of the repeat runs: the cases go red" "$(reps "$T/m/rep7.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep8.sh" 'PF_KILL_AFTER=$((rsecs + REPEAT_KILL_S))' 'PF_KILL_AFTER=$((rsecs + 900))'
+ok "MUTANT a repeat run gets a longer KILL time than the budget counts: the cases go red" "$(reps "$T/m/rep8.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep9.sh" 'timeout --signal=KILL "$REPEAT_PARSE_SECS" python3 -I $C/repeats.py select' 'python3 -I $C/repeats.py select'
+ok "MUTANT the select has no time limit: the cases go red" "$(reps "$T/m/rep9.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep12.sh" 'rm -rf "${ROOT:?}/repeat-${label:?}"' 'true "${ROOT:?}/repeat-${label:?}"'
+ok "MUTANT the files of an earlier job stay: the cases go red" "$(reps "$T/m/rep12.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep13.sh" 'repeat_count "$label" not-run   #' ':   #'
+ok "MUTANT the counts are written only after the recorded run: the cases go red" "$(reps "$T/m/rep13.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep14.sh" 'case $rc in 0|1)' 'case $rc in *)'
+ok "MUTANT a cut recorded run is evidence that ran: the cases go red" "$(reps "$T/m/rep14.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep10.sh" '"$(repeat_name_secs "$label")"; repeat_note' '""; repeat_note'
+ok "MUTANT the counted run is one command for all names: the cases go red" "$(reps "$T/m/rep10.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep15.sh" '--run-dir "$rdir" --skip-welcome-guide )' '--run-dir "$rdir" )'
+ok "MUTANT the repeat prepare checks the welcome guide: the cases go red" "$(reps "$T/m/rep15.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep16.sh" '|| return "$REPEAT_REFUSED_RC"' '|| return 1'
+ok "MUTANT a refused prepare has the exit of a failed test: the cases go red" "$(reps "$T/m/rep16.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep17.sh" '--cache on --run-dir "$R" )' '--cache on --run-dir "$R" --skip-welcome-guide )'
+ok "MUTANT the scored prepare skips the welcome guide: the cases go red" "$(reps "$T/m/rep17.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep11.sh" '*) echo none;; esac; }' '*) echo w-b-dosql;; esac; }'
+ok "MUTANT an unknown SITE_KIND gets the hint of a kind: the cases go red" "$(reps "$T/m/rep11.sh" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/tier.sh" 'PF_TIER=$arm_tier timeout' 'PF_TIER=WfP timeout'
 R=$T/m-v-tier; v "$R" wc 229 1 0 0 1; vrun "$R" "$T/m/tier.sh" SITE_KIND=a
 ok "MUTANT PF_TIER hardcoded to WfP (the old line): kind a runs as WfP (the test can go red)" "$([ "$(cat "$R/pftier.seen")" = WfP ] && echo 0 || echo 1)"
@@ -724,6 +761,7 @@ cbody() {  # cbody <root> <mode> <seed ok 1|0> <run rc> <summarize rc> <total>: 
   cat > "$r/body.sh" <<EOT
 ADDED=""
 . "\$BOX_ROOT/runarm.src"
+repeat_step() { :; }   # #4732: its cases are in box-repeats-test.sh
 SUB=s; ARM_SECS=9000; MODE=$mode; ARMS=wc   # only the arm the stand-in runs: job_verdict calls jobfail "arm <a>: no report" for every ARMS arm with no report (c-good wants rc 0)
 ( site_secrets() { APW=x; STOK=x; }
   timeout() { shift 2; "\$@"; }
@@ -1614,11 +1652,11 @@ for v in soak Canary "canary;x" modeFixture3376; do
   R=$T/p-mode-bad-x$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded MODE="$v"
   ok "MODE=$v is refused before any API call and STOP.txt names the variable only" "$(refused "$R" && grep -Fq 'MODE must be canary or round' "$R/out/STOP.txt" && ! grep -Fq 'modeFixture3376' "$R/out/STOP.txt" && echo 0 || echo 1)"
 done
-budget_of() { ( ARMS=$1; ARM_SECS=$2; eval "$(grep -E '^NSUITE=0; XTRA=0; for a in|^BUDGET=\$\(\(NSUITE' "$here/box-job.sh")"; echo "$BUDGET" ); }
-ok "budget: serial wp wc wc-api at ARM_SECS=14400 is 52200 s (fits a 24 h token)" "$([ "$(budget_of 'serial wp wc wc-api' 14400)" = 52200 ] && echo 0 || echo 1)"
-ok "budget: the default three arms at 36000 is 115200 s, as before" "$([ "$(budget_of 'wp wc wc-api' 36000)" = 115200 ] && echo 0 || echo 1)"
-ok "budget: wp alone at 36000 is 43200 s" "$([ "$(budget_of 'wp' 36000)" = 43200 ] && echo 0 || echo 1)"
-ok "budget: serial cache wp at ARM_SECS=1800 is 13500 s" "$([ "$(budget_of 'serial cache wp' 1800)" = 13500 ] && echo 0 || echo 1)"
+budget_of() { ( ARMS=$1; ARM_SECS=$2; eval "$(grep -E '^REPEAT_SECS=|^NSUITE=0; XTRA=0; for a in|^BUDGET=\$\(\(NSUITE' "$here/box-job.sh")"; echo "$BUDGET" ); }
+ok "budget: serial wp wc wc-api at ARM_SECS=14400 is 71820 s (with the margin it fits a 24 h token)" "$([ "$(budget_of 'serial wp wc wc-api' 14400)" = 71820 ] && echo 0 || echo 1)"
+ok "budget: the default three arms at 36000 is 134820 s" "$([ "$(budget_of 'wp wc wc-api' 36000)" = 134820 ] && echo 0 || echo 1)"
+ok "budget: wp alone at 36000 is 49740 s" "$([ "$(budget_of 'wp' 36000)" = 49740 ] && echo 0 || echo 1)"
+ok "budget: serial cache wp at ARM_SECS=1800 is 20040 s" "$([ "$(budget_of 'serial cache wp' 1800)" = 20040 ] && echo 0 || echo 1)"
 ok "the job hands \$BUDGET itself to token-expiry.py (structural, ernst #2450 MUST 1)" "$(grep -Fq 'token-expiry.py" --budget "$BUDGET"' "$here/box-job.sh" && echo 0 || echo 1)"
 ok "the suite arm timeout is ARM_SECS (structural)" "$(grep -Fq '"$ARM_SECS" bash $C/vps-run.sh run' "$here/box-job.sh" && echo 0 || echo 1)"
 # ca1216 #3024: the cap must let Playwright write its report. Run the REAL runarm time-cap line against a stand-in run script that

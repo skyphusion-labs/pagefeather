@@ -130,7 +130,7 @@ class PlanMusts(Refuses):
             self.refuses("ARMS_BAD", P.validate_plan, p)
 
     def test_must_24_every_named_arm_is_a_suite_arm_or_has_a_bound(self):
-        self.assertEqual(K.budget({"ARMS": "wp latency", "ARM_SECS": "1800"}), 1800 + 900 + K.INSTALL_S)
+        self.assertEqual(K.budget({"ARMS": "wp latency", "ARM_SECS": "1800"}), 1800 + K.REPEAT_ARM_S + 900 + K.INSTALL_S)
         for k in K.FIXED:
             for a in k.arms.split():
                 self.assertTrue(a in K.SUITE_ARMS or a in K.ARM_BOUND_S, (k.name, a))
