@@ -68,12 +68,21 @@ def select(specs, baseline=None, tier="w-kind-a", arm="wp"):
 
 
 def count(repeat_report, evidence="ran"):
-    if repeat_report is None:
-        if os.path.exists(path("again.json")):
-            os.remove(path("again.json"))
-    else:
-        put("again.json", repeat_report)
-    rc = R.main(["count", "--plan", path("plan.json"), "--report", path("again.json"), "--arm", "wp", "--evidence", evidence, "--out", path("out.json")])
+    """The same report for every selected name; None: each name started and was ended with no report."""
+    with open(path("plan.json")) as f:
+        chosen = sum(e["reason"] == "" for e in json.load(f)["names"])
+    files = {}
+    for i in range(1, chosen + 1):
+        files["name-%d.started" % i] = ""
+        files["name-%d.rc" % i] = "1\n"
+        if repeat_report is not None:
+            files["name-%d.json" % i] = repeat_report
+    d = path("counted")
+    shutil.rmtree(d, True)
+    os.mkdir(d)
+    for fname, obj in files.items():
+        put(os.path.join("counted", fname), obj)
+    rc = R.main(["count", "--plan", path("plan.json"), "--reports", d, "--arm", "wp", "--evidence", evidence, "--out", path("out.json")])
     if rc != 0:
         return None
     with open(path("out.json")) as f:
@@ -120,7 +129,7 @@ base = {"suites": {"wp": [{"name": name("known one"), "class": "known", "kinds":
 specs = [spec("known one", line=1), spec("design", line=2), spec("shaky", line=4), spec("new one", line=5), spec("passed one", line=6, tests=[test("expected", "passed")])]
 rc, plan, filters = select(specs, baseline=put("base.json", base))
 check("hint: a known name of this kind is not run; a by-design name of another kind, an unstable name and a new name are",
-      filters == ["a.spec.js:2", "a.spec.js:4", "a.spec.js:5"] and [e["reason"] for e in plan["names"] if e["name"] == name("known one")] == ["hint"])
+      filters == ["a.spec.js:2", "a.spec.js:5", "a.spec.js:4"] and [e["reason"] for e in plan["names"] if e["name"] == name("known one")] == ["hint"])
 check("hint: a listed name that did not fail is not added (the hint is only a hint)", name("passed one") not in [e["name"] for e in plan["names"]])
 for label, content in (("no file", path("absent.json")), ("not JSON", put("junk", "{")), ("another shape", put("odd", {"suites": {"wp": [1, {"name": 5}]}})),
                        ("deep", put("deep", "[" * 100000))):
@@ -151,7 +160,43 @@ for label, content in (("no report", None), ("junk report", "{"), ("another shap
 rc, plan, filters = select([spec("fine", tests=[test("expected", "passed")])])
 doc = count(None, evidence="not-run")
 check("nothing failed: the file has an empty name list", filters == [] and doc["names"] == [])
-check("every reason is a word of the closed list", set(R.REASONS) == {"ok", "over-name-cap", "no-location", "hint", "short", "ambiguous", "bad-recording", "no-report"})
+check("every reason is a word of the closed list", set(R.REASONS) == {"ok", "over-name-cap", "no-location", "hint", "short", "ambiguous", "bad-recording", "no-report", "not-started"})
+
+# S1: one report for each selected name; the file of the i-th selected name belongs to that name only
+def one(titles_and_files):
+    d = path("counted")
+    shutil.rmtree(d, True)
+    os.mkdir(d)
+    for fname, obj in titles_and_files.items():
+        put(os.path.join("counted", fname), obj)
+    R.main(["count", "--plan", path("plan.json"), "--reports", d, "--arm", "wp", "--evidence", "ran", "--out", path("out.json")])
+    with open(path("out.json")) as f:
+        return rows(json.load(f))
+
+
+rc, plan, filters = select([spec("c", line=30), spec("a", line=10), spec("b", line=20), spec("d", line=40), spec("e", line=50)])
+check("S1: one filter for each selected name, in the sorted order of the names", filters == ["a.spec.js:%d" % n for n in (10, 20, 30, 40, 50)])
+ran5 = report([spec("a", line=10, tests=five)])
+got = one({"name-1.started": "", "name-1.rc": "1", "name-1.json": ran5,
+           "name-2.started": "", "name-2.rc": "124",                      # ended at its time limit, no report
+           "name-3.started": "",                                          # the whole run was killed during it
+           "name-4.started": "", "name-4.rc": "2"})                       # ended by itself with no report
+check("S1: a finished name keeps its count, a cut name reads short, a lost report reads no-report, a name never started reads not-started",
+      got == {name("a"): (5, 3, "ok"), name("b"): (0, 0, "short"), name("c"): (0, 0, "short"), name("d"): (0, 0, "no-report"), name("e"): (0, 0, "not-started")})
+got = one({"name-1.started": "", "name-1.rc": "1", "name-1.json": ran5, "name-2.started": "", "name-2.rc": "1", "name-2.json": ran5})
+check("N8: the report of another name gives no count", got[name("b")] == (0, 0, "short") and got[name("a")] == (5, 3, "ok"))
+check("S1: no folder of the counted run: no name started", one({}) == {name(t): (0, 0, "not-started") for t in "abcde"})
+
+# S2: a name that more than one test of the first report has: no run of one of them belongs to the name
+for label, other in (("both with a location", spec("twice", line=8)), ("one with no location", spec("twice", line=0)),
+                     ("one that passed", spec("twice", line=8, tests=[test("expected", "passed")]))):
+    rc, plan, filters = select([spec("twice", line=7), other, spec("once", line=9)])
+    check("S2: a name of two tests (%s) reads ambiguous and does not run" % label,
+          filters == ["a.spec.js:9"] and {e["name"]: e["reason"] for e in plan["names"]} == {name("twice"): "ambiguous", name("once"): ""})
+
+# S4: a box with no tier word gets no hint
+rc, plan, filters = select(specs, baseline=put("base.json", base), tier="none")
+check("S4: tier none: every failed name runs", rc == 0 and len(filters) == 4 and not [e for e in plan["names"] if e["reason"] == "hint"])
 
 # the command line: its own output holds counts only, never a title or a path
 put("first.json", report([spec("SECRET-TITLE")]))

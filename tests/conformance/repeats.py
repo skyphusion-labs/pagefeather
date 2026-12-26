@@ -2,14 +2,17 @@
 """The repeat runs of the failed tests of one suite arm (#4732, epic #4733, TM-RP1226 N7, N8, N9, N12). The box calls it from box-job.sh.
 
   select  reads the first report, writes the plan (one entry for each failed name) and the filter file for Playwright
-  count   reads the report of the repeat run and writes repeats-<arm>.json
+  count   reads the reports of the counted run, one for each selected name, and writes repeats-<arm>.json
 
 The report is untrusted text. A test title never leaves this program as a command, an option or a filter: a filter is the file path and the
 line NUMBER of the test, each checked by rule. Names are the escaped form of round/failures.py. The output of this program holds counts and
 fixed words only.
 
-The counted run has recording off and 0 retries. A name has a count only with exactly RUNS first tries in that run, under exactly that name.
-Anything else is "not repeated", with a word of REASONS. COLLECT decides which names need a count: this file is not a verdict.
+The counted run has recording off and 0 retries. It is one Playwright command for each selected name, in sorted order, each with its own time
+limit, all inside one total (vps-run.sh). The folder of that run holds name-<i>.started, name-<i>.json and name-<i>.rc for the i-th selected
+name of the plan. A name has a count only with exactly RUNS first tries in its own report, under exactly that name.
+Anything else is "not repeated", with a word of REASONS. A name whose command was ended at a time limit reads "short"; a name whose command
+never started reads "not-started". COLLECT decides which names need a count: this file is not a verdict.
 
 repeats-<arm>.json:
   {"schema": 1, "arm": "wp", "recording": "off", "evidence": "ran"|"not-run", "unreadable": <failed tests with no writable name>,
@@ -30,7 +33,8 @@ MAX_NAMES = 20            # selected names of one arm, in sorted order
 MAX_REPEAT_REPORT = 32 * 1024 * 1024
 MAX_BASELINE = 1024 * 1024
 SCHEMA = 1
-REASONS = ("ok", "over-name-cap", "no-location", "hint", "short", "ambiguous", "bad-recording", "no-report")
+REASONS = ("ok", "over-name-cap", "no-location", "hint", "short", "ambiguous", "bad-recording", "no-report", "not-started")
+_CUT_RC = ("124", "130", "137")   # the exit of a command that a time limit ended
 EVIDENCE = ("ran", "not-run")
 TIER_OF = {"approach-a": "p-approach-a", "paid-dosql": "p-paid-dosql", "a": "w-kind-a", "b-dosql": "w-b-dosql"}   # box SITE_KIND -> the tier word of the baseline
 _PATH = re.compile(r"[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}", re.ASCII)   # the first character is not "-": a filter is never an option
@@ -106,25 +110,25 @@ def select(report_path, arm, tier, baseline_path):
     if first["state"] != F.FR.READ or rep is None:
         raise Refused()
     skip = _hint(baseline_path, arm, tier) if baseline_path else set()
-    where = {}
+    where, specs = {}, {}
     for name, sp in _specs(rep):
-        loc = _location(sp)
-        if loc is not None:
-            where.setdefault(name, set()).add(loc)
-    names, filters, taken = [], set(), 0
+        specs[name] = specs.get(name, 0) + 1
+        where[name] = _location(sp)
+    names, filters = [], []
     for name in first["names"]:   # sorted
         if name in skip:
             reason = "hint"
-        elif taken >= MAX_NAMES:
+        elif specs.get(name, 0) > 1:
+            reason = "ambiguous"   # two tests with one name: no run of one of them belongs to the name
+        elif len(filters) >= MAX_NAMES:
             reason = "over-name-cap"
-        elif name not in where:
+        elif where.get(name) is None:
             reason = "no-location"
         else:
             reason = ""
-            taken += 1
-            filters |= where[name]
+            filters.append(where[name])   # line i is the i-th selected name
         names.append({"name": name, "reason": reason})
-    return {"names": names, "unreadable": first["unreadable"]}, sorted(filters)
+    return {"names": names, "unreadable": first["unreadable"]}, filters
 
 
 def _tally(tests):
@@ -139,33 +143,44 @@ def _tally(tests):
     return runs, passed
 
 
-def count(plan, report_path, arm, evidence):
-    wanted = [e["name"] for e in plan["names"] if e["reason"] == ""]
-    found, blocked = {n: [] for n in wanted}, "no-report"
+def _rc(path):
+    """The exit word of one command, or None when the command did not end by itself."""
     try:
-        rep = _report(_load(report_path, MAX_REPEAT_REPORT))
-        if rep is not None:
-            meta = rep.get("config", {}).get("metadata", {})
-            if meta.get("pfRecording") != "off":
-                blocked = "bad-recording"
-            else:
-                for name, sp in _specs(rep):
-                    if name in found:
-                        found[name].extend(sp["tests"])
-                blocked = None
+        return _load(path, 16).decode("ascii").strip()
+    except (Refused, OSError, ValueError):
+        return None
+
+
+def _one(base, name):
+    """(runs, passed, reason) of one selected name from the files of its own command."""
+    if not os.path.exists(base + ".started"):
+        return 0, 0, "not-started"
+    lost = "short" if _rc(base + ".rc") in (None,) + _CUT_RC else "no-report"
+    try:
+        rep = _report(_load(base + ".json", MAX_REPEAT_REPORT))
+        if rep is None:
+            return 0, 0, lost
+        if rep.get("config", {}).get("metadata", {}).get("pfRecording") != "off":
+            return 0, 0, "bad-recording"
+        tests = []
+        for found, sp in _specs(rep):
+            if found == name:
+                tests.extend(sp["tests"])
     except (Refused, OSError, AttributeError):
-        pass
-    out = []
+        return 0, 0, lost
+    if len(tests) > RUNS:
+        return 0, 0, "ambiguous"
+    runs, passed = _tally(tests)
+    return runs, passed, "ok" if runs == RUNS else "short"
+
+
+def count(plan, reports, arm, evidence):
+    out, i = [], 0
     for e in plan["names"]:
         name, reason, runs, passed = e["name"], e["reason"], 0, 0
         if reason == "":
-            if blocked:
-                reason = blocked
-            elif len(found[name]) > RUNS:
-                reason = "ambiguous"   # the same name in two places: no count belongs to it
-            else:
-                runs, passed = _tally(found[name])
-                reason = "ok" if runs == RUNS else "short"
+            i += 1
+            runs, passed, reason = _one(os.path.join(reports, "name-%d" % i), name)
         out.append({"name": name, "runs": runs, "passed": passed, "reason": reason})
     return {"schema": SCHEMA, "arm": arm, "recording": "off", "evidence": evidence, "unreadable": plan["unreadable"], "names": out}
 
@@ -181,13 +196,13 @@ def main(argv=None):
     s = sub.add_parser("select")
     s.add_argument("--report", required=True)
     s.add_argument("--arm", required=True, choices=F.SUITE_ARMS)
-    s.add_argument("--tier", required=True, choices=tuple(TIER_OF.values()))
+    s.add_argument("--tier", required=True, choices=tuple(TIER_OF.values()) + ("none",))   # none: a box with no tier word, so no hint
     s.add_argument("--baseline")
     s.add_argument("--plan", required=True)
     s.add_argument("--filters", required=True)
     c = sub.add_parser("count")
     c.add_argument("--plan", required=True)
-    c.add_argument("--report", required=True)
+    c.add_argument("--reports", required=True)
     c.add_argument("--arm", required=True, choices=F.SUITE_ARMS)
     c.add_argument("--evidence", required=True, choices=EVIDENCE)
     c.add_argument("--out", required=True)
@@ -201,9 +216,10 @@ def main(argv=None):
             print("selected %d, not selected %d, unreadable %d" % (chosen, len(plan["names"]) - chosen, plan["unreadable"]))
         else:
             plan = json.loads(_load(a.plan, F.MAX_REPORT).decode("ascii"))
-            doc = count(plan, a.report, a.arm, a.evidence)
+            doc = count(plan, a.reports, a.arm, a.evidence)
             _write(a.out, json.dumps(doc, sort_keys=True) + "\n")
-            print("counted %d of %d names" % (sum(e["reason"] == "ok" for e in doc["names"]), len(doc["names"])))
+            why = [e["reason"] for e in doc["names"]]
+            print("counted %d of %d names, short %d, not started %d" % (why.count("ok"), len(why), why.count("short"), why.count("not-started")))
     except (Refused, OSError, ValueError, KeyError, TypeError, RecursionError, MemoryError):
         print("repeats: refused", file=sys.stderr)
         return 2

@@ -1100,7 +1100,9 @@ def main():
         ok("pw masks every Authorization value") if "YWRtaW46c0I2NDRIajJp" not in out and "QUJD" not in out and "abc.def-ghi" not in out and out.count("<redacted>") == 3 else bad("redact: %r" % out)
         ok("pw keeps other lines, and a bare 'Basic' word") if "user-agent: Mozilla/5.0" in out and "Basic idea, no header" in out else bad("redact kept: %r" % out)
         ok("pw returns the command's exit status (7)") if "rc=7" in out else bad("pw rc: %r %r" % (out, pr.stderr[-200:]))
-        ok("every Playwright command in vps-run.sh runs through pw") if vtxt.count(" pw npx playwright test") == 2 and vtxt.count(" pw pnpm exec playwright test") == 2 and " npx playwright test --config" not in vtxt.replace(" pw npx playwright test", "") else bad("an unwrapped playwright command")
+        # each_name (#4732) gets the command as its arguments and runs it through pw, one time for each name
+        rest = re.sub(r'( pw|each_name "[^"]*") (npx|pnpm exec) playwright test', "", vtxt)
+        ok("every Playwright command in vps-run.sh runs through pw") if vtxt.count(" pw npx playwright test") == 2 and vtxt.count(" pw pnpm exec playwright test") == 2 and not re.search(r"(npx|pnpm exec) playwright test", rest) and vtxt.count('pw timeout --signal=INT -k "$PF_NAME_KILL" "$lim" "$@"') == 1 else bad("an unwrapped playwright command")
         vps_txt = open(os.path.join(HERE, "vps-run.sh")).read()
         ok("vps-run.sh gb: three build attempts on failure") if "for gb_try in 1 2 3" in vps_txt and "gb build failed after 3 attempts" in vps_txt else bad("vps-run.sh gb retry count")
         ok("vps-run.sh gb: clears node_modules/.cache before attempt 3") if "node_modules/.cache" in vps_txt and '[ "$gb_try" = 2 ]' in vps_txt else bad("vps-run.sh gb cache clear")

@@ -256,10 +256,10 @@ def job_inputs(text):
 
 
 def token_budget(inp):
-    """The time the token must outlive: the formula of box-job.sh (suite arms at ARM_SECS plus 5100 s of repeat runs each (#4732), serial 1800, cache 2700, import 5400, upgrade 3600, latency 900, 7200)."""
+    """The time the token must outlive: the formula of box-job.sh (suite arms at ARM_SECS plus 6540 s of repeat runs each (#4732), serial 1800, cache 2700, import 5400, upgrade 3600, latency 900, 7200)."""
     arms = inp.get("ARMS", "wp wc wc-api").split()
     secs = int(inp.get("ARM_SECS", "36000"))
-    return sum(a in SUITE_ARMS for a in arms) * (secs + 5100) + (1800 if "serial" in arms else 0) + (2700 if "cache" in arms else 0) + (5400 if "import" in arms else 0) + (3600 if "upgrade" in arms else 0) + (900 if "latency" in arms else 0) + 7200
+    return sum(a in SUITE_ARMS for a in arms) * (secs + 6540) + (1800 if "serial" in arms else 0) + (2700 if "cache" in arms else 0) + (5400 if "import" in arms else 0) + (3600 if "upgrade" in arms else 0) + (900 if "latency" in arms else 0) + 7200
 
 
 # ---- static checks ---------------------------------------------------------------------------------------------------

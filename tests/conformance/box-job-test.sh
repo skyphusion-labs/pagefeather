@@ -713,6 +713,16 @@ mutate "$here/box-job.sh" "$T/m/rep4.sh" '"$X/counted" "$base" "$creds" "$tier" 
 ok "MUTANT the counted run records: the cases go red" "$(reps "$T/m/rep4.sh" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/rep5.sh" 'NSUITE * (ARM_SECS + REPEAT_SECS + ' 'NSUITE * (ARM_SECS + '
 ok "MUTANT the budget leaves out the counted run: the cases go red" "$(reps "$T/m/rep5.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep7.sh" 'REPEAT_PREPARE_SECS + REPEAT_KILL_S + REPEAT_PARSE_SECS' 'REPEAT_PREPARE_SECS + REPEAT_PARSE_SECS'
+ok "MUTANT the budget leaves out the KILL time of the repeat runs: the cases go red" "$(reps "$T/m/rep7.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep8.sh" 'PF_KILL_AFTER=$((rsecs + REPEAT_KILL_S))' 'PF_KILL_AFTER=$((rsecs + 900))'
+ok "MUTANT a repeat run gets a longer KILL time than the budget counts: the cases go red" "$(reps "$T/m/rep8.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep9.sh" 'timeout --signal=KILL "$REPEAT_PARSE_SECS" python3 -I $C/repeats.py select' 'python3 -I $C/repeats.py select'
+ok "MUTANT the select has no time limit: the cases go red" "$(reps "$T/m/rep9.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep10.sh" '"$(repeat_name_secs "$label")"; log' '""; log'
+ok "MUTANT the counted run is one command for all names: the cases go red" "$(reps "$T/m/rep10.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep11.sh" '*) echo none;; esac; }' '*) echo w-b-dosql;; esac; }'
+ok "MUTANT an unknown SITE_KIND gets the hint of a kind: the cases go red" "$(reps "$T/m/rep11.sh" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/tier.sh" 'PF_TIER=$arm_tier timeout' 'PF_TIER=WfP timeout'
 R=$T/m-v-tier; v "$R" wc 229 1 0 0 1; vrun "$R" "$T/m/tier.sh" SITE_KIND=a
 ok "MUTANT PF_TIER hardcoded to WfP (the old line): kind a runs as WfP (the test can go red)" "$([ "$(cat "$R/pftier.seen")" = WfP ] && echo 0 || echo 1)"
@@ -1631,10 +1641,10 @@ for v in soak Canary "canary;x" modeFixture3376; do
   ok "MODE=$v is refused before any API call and STOP.txt names the variable only" "$(refused "$R" && grep -Fq 'MODE must be canary or round' "$R/out/STOP.txt" && ! grep -Fq 'modeFixture3376' "$R/out/STOP.txt" && echo 0 || echo 1)"
 done
 budget_of() { ( ARMS=$1; ARM_SECS=$2; eval "$(grep -E '^REPEAT_SECS=|^NSUITE=0; XTRA=0; for a in|^BUDGET=\$\(\(NSUITE' "$here/box-job.sh")"; echo "$BUDGET" ); }
-ok "budget: serial wp wc wc-api at ARM_SECS=14400 is 67500 s (with the margin it fits a 24 h token)" "$([ "$(budget_of 'serial wp wc wc-api' 14400)" = 67500 ] && echo 0 || echo 1)"
-ok "budget: the default three arms at 36000 is 130500 s" "$([ "$(budget_of 'wp wc wc-api' 36000)" = 130500 ] && echo 0 || echo 1)"
-ok "budget: wp alone at 36000 is 48300 s" "$([ "$(budget_of 'wp' 36000)" = 48300 ] && echo 0 || echo 1)"
-ok "budget: serial cache wp at ARM_SECS=1800 is 18600 s" "$([ "$(budget_of 'serial cache wp' 1800)" = 18600 ] && echo 0 || echo 1)"
+ok "budget: serial wp wc wc-api at ARM_SECS=14400 is 71820 s (with the margin it fits a 24 h token)" "$([ "$(budget_of 'serial wp wc wc-api' 14400)" = 71820 ] && echo 0 || echo 1)"
+ok "budget: the default three arms at 36000 is 134820 s" "$([ "$(budget_of 'wp wc wc-api' 36000)" = 134820 ] && echo 0 || echo 1)"
+ok "budget: wp alone at 36000 is 49740 s" "$([ "$(budget_of 'wp' 36000)" = 49740 ] && echo 0 || echo 1)"
+ok "budget: serial cache wp at ARM_SECS=1800 is 20040 s" "$([ "$(budget_of 'serial cache wp' 1800)" = 20040 ] && echo 0 || echo 1)"
 ok "the job hands \$BUDGET itself to token-expiry.py (structural, ernst #2450 MUST 1)" "$(grep -Fq 'token-expiry.py" --budget "$BUDGET"' "$here/box-job.sh" && echo 0 || echo 1)"
 ok "the suite arm timeout is ARM_SECS (structural)" "$(grep -Fq '"$ARM_SECS" bash $C/vps-run.sh run' "$here/box-job.sh" && echo 0 || echo 1)"
 # ca1216 #3024: the cap must let Playwright write its report. Run the REAL runarm time-cap line against a stand-in run script that
