@@ -980,6 +980,7 @@ jobs:
           bash tests/conformance/vps-pw-cut-test.sh
           bash tests/conformance/box-recording-test.sh
           bash tests/conformance/box-repeats-test.sh
+          bash tests/conformance/box-summary-test.sh
           python3 -I tests/conformance/repeats_test.py
           python3 -I tests/conformance/runner_test.py
           python3 -I tests/conformance/matrix_test.py
