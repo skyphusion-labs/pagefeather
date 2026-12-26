@@ -14,7 +14,17 @@ GROUP = "rg-" + NAME
 RULE = "azurerm_mysql_flexible_server_firewall_rule.this"
 AZ = ["az", "mysql", "flexible-server", "firewall-rule"]
 TARGET = ["-g", GROUP, "-n", NAME]
+GATE = "terraform_data.firewall_order"
 LIMIT = 12 * 60
+
+
+def check_gate(plan, actions):
+    """Only add or replace, and no provisioner: one would run on this machine under the exemption."""
+    declared = [r for r in plan.get("configuration", {}).get("root_module", {}).get("resources", [])
+                if r.get("address") == GATE]
+    if (actions not in (["no-op"], ["create"], ["delete", "create"], ["create", "delete"])
+            or len(declared) != 1 or declared[0].get("provisioners")):
+        raise ValueError("unexpected order gate change in direct firewall plan")
 
 
 def check_plan(plan, subscription):
@@ -28,6 +38,10 @@ def check_plan(plan, subscription):
         if addr == "azurerm_mysql_flexible_server.this":
             found = (actions == ["no-op"] and
                      diff["before"]["id"].lower() == server_id.lower())
+        # The order gate of deploy/azure-mysql (#4717) holds a hash of the rule names and changes no access.
+        if addr == GATE:
+            check_gate(plan, actions)
+            continue
         if actions == ["no-op"]:
             continue
         if actions == ["create"] and addr == RULE + '["allow-all"]':

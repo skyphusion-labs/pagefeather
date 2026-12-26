@@ -84,7 +84,7 @@ def env(code, ok_, err=None, result=None):
 def out(o):
     print(json.dumps(o))
 err = {"kind": "boom", "message": "UNIQUE-ERROR-TEXT-xyzzy"}
-# 0.7.2 refuses two Cloudflare credential sources: the variable and --cloudflare-token-file (site-command.mjs cloudflareEnv).
+# 0.8.0 refuses two Cloudflare credential sources: the variable and --cloudflare-token-file (site-command.mjs cloudflareEnv).
 if "--cloudflare-token-file" in args and os.environ.get("CLOUDFLARE_API_TOKEN") and (args[0] == "azion" or "azion" in args):
     out(env(2, False, {"kind": "refused", "message": "Use one credential source."}))
     sys.exit(2)
@@ -115,6 +115,8 @@ if mode == "okrc2":
     out(env(2, True)); sys.exit(2)
 if mode == "extra":
     o = env(0, True); o["extra"] = 1; out(o); sys.exit(0)
+if mode.startswith(("made", "ls1220-made")):
+    o = env(0, True); o["made"] = "worker" if "bad" in mode else ["worker"]; out(o); sys.exit(0)
 if mode == "missing":
     o = env(0, True); del o["site"]; out(o); sys.exit(0)
 if mode == "two":
@@ -232,15 +234,15 @@ def wcase(cid, argv, site, **kw):
     return c
 
 
-STUB_PACK = "import os, sys\nopen(os.path.join(sys.argv[-1], 'pagefeather-0.7.2.tgz'), 'wb').write(b'stub tarball bytes')\n"
+STUB_PACK = "import os, sys\nopen(os.path.join(sys.argv[-1], 'pagefeather-0.8.0.tgz'), 'wb').write(b'stub tarball bytes')\n"
 pack_py = os.path.join(tmp, "stub_pack.py")
 with open(pack_py, "w") as f:
     f.write(STUB_PACK)
 PACK = "%s %s" % (sys.executable, pack_py)
 TARBALL = hashlib.sha256(b"stub tarball bytes").hexdigest()
-# #3740: test the actual published tuple before installing any offline overrides.
-release = ("0.7.2", "0322432935947736fa641fe888d69d9107776026",
-           "5afb3b5528f7e6b61cc464b37e4f671a8f33bfa6e5ac3fbe5c0536415a0615af")
+# #3740, #4723: test the actual published tuple before installing any offline overrides.
+release = ("0.8.0", "71214cd8cd38ab8c24c8dd063e4f852d181bf49a",
+           "5d7a09095fea49673a10c4d0ad19d30129c6c28dc9ccd057066638aaa9c5639c")
 ok("published grammar, tag commit and registry bytes agree",
    (cm.GRAMMAR_VERSION, cm.PINNED_SOURCE_SHA, cm.PINNED_TARBALL_SHA256) == release)
 example = json.loads((Path(LIVE) / "cases/example.json").read_text())
@@ -586,7 +588,7 @@ ok("--json in argv refuses the file", refused_file([case("k-5", "ok", argv=["pag
 ok("db delete is not a verb: refused", refused_file([
     wcase("k-6", ["db", "delete", "planetscale", "--name", "ls1220-a"], "ls1220-a")]))
 
-print("N2 writes and the delete spellings of 0.7.2")
+print("N2 writes and the delete spellings of 0.8.0")
 reset_log()
 rc, r, out, _ = drive([wcase("w-ok", ["site", "add", "ls1220-abc1"], "ls1220-abc1")])
 raw = raw_rows(out)
@@ -652,11 +654,11 @@ ok("delete spelling replaces only the target", spelling_target("T", mac_scratch,
 for sp in SPELLINGS:
     label = " ".join(sp)
     ggc = [spelling_target(w, SCR, "ggc") for w in sp]
-    ok("0.7.2 delete spelling, wrong target: refuses the file: %s" % label, refused_file([
+    ok("0.8.0 delete spelling, wrong target: refuses the file: %s" % label, refused_file([
         wcase("sp", [w for w in ggc], "ls1220-a", json=("--json" not in sp))]))
     real = [spelling_target(w, SCR, "ls1220-a") for w in sp]
     real = [w if w != "--confirm" else w for w in real]
-    ok("0.7.2 delete spelling, site not added: refused before spawn: %s" % label,
+    ok("0.8.0 delete spelling, site not added: refused before spawn: %s" % label,
        refused_row([wcase("sp", real, "ls1220-a", json=("--json" not in sp),
                           **({"upstash_id": "pf-edge-0123456789abcdef-wp-cron"} if "jobs" in " ".join(sp) else {}))], "sp") and stub_calls() == "")
 ok("site hostname status with --read-only is a read", cm.classify(["site", "hostname", "x", "status", "--read-only",
@@ -683,7 +685,7 @@ ok("a delete BEFORE the add is refused", r["z-del"]["status"] == "fail" and "ref
 reset_log()
 rc, r, _, _ = drive([wcase("v-yes", ["edge", "teardown", "--edge", "azion", "--yes", "--state", SCR + "/s/ls1220-del5"], "ls1220-del5")])
 ok("edge teardown --yes is a delete and is refused when not added", r["v-yes"]["status"] == "fail" and stub_calls() == "")
-run_o = cm.Run("python3 x", cm.Scrubber(), set(), "0.7.2", {"A": ID_A})
+run_o = cm.Run("python3 x", cm.Scrubber(), set(), "0.8.0", {"A": ID_A})
 dcase = {"id": "d", "site": "ls1220-a", "account": None}
 dargv = ["pagefeather", "site", "remove", "ls1220-a", "--keep-data"]
 try:
@@ -905,7 +907,7 @@ ok("a WfP write on prod whose environment has no WFP_SAAS_ZONE_ID is refused bef
     [pcase("n4-b", w_add, "ls1220-w1")], "n4-b", "N4", accounts=PS, header={"cr_zone": CZ}))
 ok("a WfP write on prod whose zone id is another zone is refused before the child", row_refused(
     [pcase("n4-c", w_add, "ls1220-w1", env_files=[cred_prodz2])], "n4-c", "N4", accounts=PS, header={"cr_zone": CZ}))
-ok("--zone-name on a site verb is refused (the 0.7.2 site verbs have no such flag)", refused_file(
+ok("--zone-name on a site verb is refused (the 0.8.0 site verbs have no such flag)", refused_file(
     [pcase("n4-z", w_add + ["--zone-name", "example.com"], "ls1220-w1", env_files=[cred_prodz])], "--zone-name", accounts=PS,
     header={"cr_zone": CZ}))
 ok("a cr_zone with an issue that is a string is refused", refused_file(
@@ -1193,7 +1195,7 @@ def published_archive_cases():
 
         def child(cmd, env, cwd, timeout):
             if cmd[:2] == ["npm", "pack"]:
-                ok("pack requests the exact published version", cmd[2] == "pagefeather@0.7.2")
+                ok("pack requests the exact published version", cmd[2] == "pagefeather@0.8.0")
                 (Path(cwd) / "archive.tgz").write_bytes(payload)
             else:
                 archive = Path(env["HOME"]) / "pagefeather.tgz"
@@ -1341,7 +1343,7 @@ def candidate_cases():
         for label, kwargs in [
             ("source", dict(source_sha=SRCSHA)), ("digest", dict(tarball_shasum=TARBALL)),
             ("missing", dict(source_sha=None)), ("changed", dict(file=changed)),
-            ("version", dict(extra=["--version", "0.7.2"])), ("override", dict(extra=["--npx-cmd", NPX])), ("api", dict(extra=["--cf-api", CF])),
+            ("version", dict(extra=["--version", "0.8.0"])), ("override", dict(extra=["--npx-cmd", NPX])), ("api", dict(extra=["--cf-api", CF])),
             ("record", dict(extra=["--record", release])), ("artifact", dict(extra=["--record", other])),
             ("pack", dict(extra=["--pack-cmd", PACK])), ("gh", dict(extra=["--gh-cmd", GH])),
         ]:
@@ -1395,7 +1397,7 @@ paths = json.loads(open(out + ".logs/n8-env.out").read())["result"]
 ok("N8 child home and caches are private under scratch", rc == 0 and all(
     paths["paths"][k].startswith(SCR + os.sep) and paths["modes"][k] == 0o700
     for k in ("HOME", "TMPDIR", "XDG_CACHE_HOME", "npm_config_cache")))
-run_g = cm.Run("python3 x", cm.Scrubber(), set(), "0.7.2", {"A": ID_A}, {"scratch_root": SCR})
+run_g = cm.Run("python3 x", cm.Scrubber(), set(), "0.8.0", {"A": ID_A}, {"scratch_root": SCR})
 try:
     run_g.execute(["pagefeather", "site", "add", "ls1220-p1", "--state", SCR + "/link/ls1220-p1"], True, {}, None, 5,
                   case={"id": "g"})
@@ -1799,10 +1801,10 @@ ok("a wasmer write with no wasmer_owner in the header is refused", refused_file(
     [wcase("w-h", W_ADD, "ls1220-wa")], "wasmer_owner", header={"wasmer_owner": None}))
 ok("a wasmer_owner with bad characters is refused", refused_file([wcase("w-h2", W_ADD, "ls1220-wa")], "wasmer_owner", header={"wasmer_owner": "Own/x"}))
 
-print("the read-only class is tied to the 0.7.2 tables (#3496)")
+print("the read-only class is tied to the 0.8.0 tables (#3496)")
 reset_log()
-rc, r, _, msg = drive([case("v-1", "ok")], extra=["--version", "0.8.0"])
-ok("run --version 0.8.0 is refused before any case", rc == 2 and r == {} and stub_calls() == "" and "0.7.2" in msg)
+rc, r, _, msg = drive([case("v-1", "ok")], extra=["--version", "0.7.2"])
+ok("run --version 0.7.2 is refused before any case", rc == 2 and r == {} and stub_calls() == "" and "0.8.0" in msg)
 for label, av in (("azion remove --preflight", ["azion", "remove", DD + "ls1220-a", "--preflight"]),
                   ("bunny-jobs stop --preflight", ["bunny-jobs", "stop", "--ledger", DD + "ls1220-a/run.json", "--preflight"]),
                   ("site remove --edge bunny --preflight", ["site", "remove", "ls1220-a", "--edge", "bunny", "--keep-data", "--preflight"]),
@@ -1832,15 +1834,39 @@ ok("render refuses rows of two CLI versions", cm.main(["render", "--in", mix1, m
 ok("historical version remains readable", cm.main(["render", "--in", mix1, "--out", mixmd]) == 0
    and "pagefeather@0.7.1" in Path(mixmd).read_text())
 old = {"id": "same", "version": "0.7.1", "tarball": TARBALL, "kind": "add", "site": "ls1220-old"}
-mixed = mkenv("versions.jsonl", "".join(json.dumps(r) + "\n" for r in (old, dict(old, version="0.7.2"))))
+mixed = mkenv("versions.jsonl", "".join(json.dumps(r) + "\n" for r in (old, dict(old, version="0.8.0"))))
 ok("duplicate IDs cannot hide mixed versions", cm.main(["render", "--in", mixed, "--out", mixmd]) == 2)
-for label, record in (("version", old), ("digest", dict(old, version="0.7.2", tarball="0" * 64))):
+for label, record in (("version", old), ("digest", dict(old, version="0.8.0", tarball="0" * 64))):
     stale = mkenv("stale-" + label, json.dumps(record) + "\n")
     reset_log()
     rc, rows, _, msg = drive([case("stale", "ok")], extra=["--record", stale])
     ok("refuses stale ownership " + label, rc == 2 and not rows and not stub_calls() and "record" in msg)
 rc, rows, _, msg = drive([case("prior", "ok")], extra=["--version", "0.7.1"])
-ok("published runs refuse the previous grammar", rc == 2 and not rows and "0.7.2" in msg)
+ok("published runs refuse the previous grammar", rc == 2 and not rows and "0.8.0" in msg)
+
+print("0.8.0: the made list of an add, and the manage command (#4723)")
+reset_log()
+rc, r, _, _ = drive([
+    wcase("m-site", ["site", "add", "ls1220-made1"], "ls1220-made1"),
+    wcase("m-worker", ["worker", "add", "ls1220-made2", "--kind", "wp"], "ls1220-made2"),
+    wcase("m-bad", ["site", "add", "ls1220-madebad"], "ls1220-madebad"),
+    wcase("m-wfp", ["site", "add", "ls1220-made3", "--edge", "cloudflare-wfp"], "ls1220-made3"),
+    case("m-read", "made"),
+])
+ok("a site add may answer made", r["m-site"]["envelope_ok"] and r["m-site"]["status"] == "pass")
+ok("a worker add may answer made", r["m-worker"]["envelope_ok"] and r["m-worker"]["status"] == "pass")
+ok("made that is not a list of strings fails", r["m-bad"]["envelope_ok"] is False
+   and r["m-bad"]["envelope_reason"] == "made is not a list of strings")
+ok("made on a cloudflare-wfp add fails", r["m-wfp"]["envelope_ok"] is False and "extra made" in r["m-wfp"]["envelope_reason"])
+ok("made on a read fails", r["m-read"]["envelope_ok"] is False and "extra made" in r["m-read"]["envelope_reason"])
+for label, av in (("manage install", ["manage", "install", "--provider", "local"]),
+                  ("manage status", ["manage", "status"]), ("manage --help", ["manage", "--help"])):
+    try:
+        cm.classify(av)
+        said = ""
+    except cm.ParseError as e:
+        said = str(e)
+    ok("%s is refused" % label, "not in the table" in said or "flag --provider" in said)
 
 print("azion verbs and flags (#3523)")
 AZ = DD + "ls1220-az"
@@ -1878,7 +1904,7 @@ rc, r, az_record, _ = drive([
     az_delete,
     azc("az-restore", az("restore", "--wordpress-archive", SCR + "/wp.zip", "--snapshot", SCR + "/snap.db",
                         "--login-file", SCR + "/seed.json", d=DD + "ls1220-az2"), "ls1220-az2")])
-ok("every 0.7.2 azion verb with its flags runs", len(r) == 11 and all(r[i]["status"] == "pass" for i in r if i.startswith("az-")))
+ok("every 0.8.0 azion verb with its flags runs", len(r) == 11 and all(r[i]["status"] == "pass" for i in r if i.startswith("az-")))
 ok("Azion delete sends the confirmed provider name", "--confirm " + az_name in stub_calls())
 for confirmation in ([], ["--confirm", "ls1220-az"], ["--confirm", "pf-azion-x"]):
     ok("Azion rejects missing or malformed confirmation at file load",
@@ -2289,7 +2315,7 @@ for link in ("file", "directory"):
     ok("Bunny ledger rejects symlink " + link, rc != 0 and not stub_calls())
     os.unlink(owned_dir + "/run.json" if link == "file" else owned_dir)
 
-print("--zone-name only where 0.7.2 takes it (#3587)")
+print("--zone-name only where 0.8.0 takes it (#3587)")
 CZ3 = {"zone": "example.com", "issue": 3485, "zone_id_sha256": sha("zone-id-for-3587")}
 ZN = ["--zone-name", "example.com"]
 reset_log()
@@ -2352,7 +2378,7 @@ with patch.dict(os.environ, STUB_CONFIRM_RC="2"):
        and rows["example-sqlite-keep"]["readback"] == "pass")
     md = out + ".md"
     ok("published report names the package version", cm.main(["render", "--in", out, "--out", md]) == 0
-       and "pagefeather@0.7.2" in Path(md).read_text())
+       and "pagefeather@0.8.0" in Path(md).read_text())
 with patch.dict(os.environ, STUB_CONFIRM_RC="0"):
     rc, rows, _, _ = drive(example_cases)
     ok("unexpected SQLite removal success fails the case", rc == 1 and not rows["example-sqlite-keep"]["exit_ok"])
@@ -2633,7 +2659,7 @@ rc, r, out, _ = drive([case("e-1", "ok")])
 ok("row has the fields", all(k in r["e-1"] for k in (
     "id", "edge", "plan", "family", "verb", "command", "expect_exit", "exit", "exit_ok", "envelope_ok", "envelope_reason",
     "error_kind", "error_message", "readback", "readback_note", "vantage", "version", "started_utc", "duration_s", "status", "kind")))
-ok("vantage and version are recorded", r["e-1"]["vantage"] == "test-vantage" and r["e-1"]["version"] == "0.7.2")
+ok("vantage and version are recorded", r["e-1"]["vantage"] == "test-vantage" and r["e-1"]["version"] == "0.8.0")
 ok("out and err logs exist", os.path.exists(out + ".logs/e-1.out") and os.path.exists(out + ".logs/e-1.err"))
 rc, r2, _, _ = drive([case("e-2", "noleak", json=False)])
 ok("the parent env is not passed to the child", r2["e-2"]["exit"] == 0)

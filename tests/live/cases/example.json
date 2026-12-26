@@ -3,8 +3,8 @@
     "teststrummer": "<32 lowercase hex characters, from your own notes; never commit a real id>"
   },
   "scratch_root": "/path/to/a/directory/outside/any/git/work/tree",
-  "source_sha": "0322432935947736fa641fe888d69d9107776026",
-  "tarball_shasum": "5afb3b5528f7e6b61cc464b37e4f671a8f33bfa6e5ac3fbe5c0536415a0615af",
+  "source_sha": "71214cd8cd38ab8c24c8dd063e4f852d181bf49a",
+  "tarball_shasum": "5d7a09095fea49673a10c4d0ad19d30129c6c28dc9ccd057066638aaa9c5639c",
   "cases": [
     {
       "id": "example-auth-status",

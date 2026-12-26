@@ -5,7 +5,7 @@
 ## Install one WordPress site with npm
 
 Use this path for a small WordPress site with built-in SQLite. These examples
-target Pagefeather 0.7.2 on npm. You need Node.js 22 or later, a Workers
+target Pagefeather 0.8.0 on npm. You need Node.js 22 or later, a Workers
 Free or Workers Paid account with a workers.dev name, and R2 enabled. Free runs
 plain WordPress with the [plan limits below](#free-or-paid).
 
@@ -37,7 +37,7 @@ letters, numbers, and hyphens.
 ```sh
 printf 'Cloudflare API token: '; IFS= read -r -s CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN; printf '\n'
 export CLOUDFLARE_ACCOUNT_ID=your-account-id
-npx --yes pagefeather@0.7.2 site add my-blog --token-file ./my-blog.token
+npx --yes pagefeather@0.8.0 site add my-blog --token-file ./my-blog.token
 ```
 
 `--token-file` names a NEW file where the command saves the site token. It is
@@ -62,9 +62,9 @@ Run the next commands in the same directory. The CLI keeps a local site record i
 To look at your sites, run these:
 
 ```sh
-npx --yes pagefeather@0.7.2 site list
-npx --yes pagefeather@0.7.2 site status my-blog
-npx --yes pagefeather@0.7.2 site check my-blog
+npx --yes pagefeather@0.8.0 site list
+npx --yes pagefeather@0.8.0 site status my-blog
+npx --yes pagefeather@0.8.0 site check my-blog
 ```
 
 `site status` reads the deployment and tries the public homepage. If the
@@ -73,23 +73,24 @@ status before you try another install. `site check` also checks the bundle.
 A working homepage alone does not prove that the database or admin login works.
 
 To remove this site and its built-in database, run
-`npx --yes pagefeather@0.7.2 site remove my-blog --delete-data --confirm my-blog`. This
+`npx --yes pagefeather@0.8.0 site remove my-blog --delete-data --confirm my-blog`. This
 deletes the SQLite database with the Worker. It also deletes the media bucket
 and the cache namespace, but only when it can prove that nothing else uses
 them. With a token that cannot read your Pages projects (no Pages Read), the
-command deletes the Worker and the database, keeps the bucket and the KV
-namespace, prints `LEFT BEHIND` for each with the command to delete it by hand,
-and exits 3. The 0.6.0 message did not name the missing permission; the 0.7.0 message names the list it could not read
-([#3297](https://github.com/skyphusion-labs/pagefeather/pull/3297), read from the code, not run on a live account). `--confirm <site>` is new in 0.7.0: it
-is the site name again, to show you mean it. See
+command exits 2 and deletes nothing: give the permission and run the same
+command again ([when it still deletes the Worker](limits.md#standalone-worker-media-bucket-checks-2254)).
+`--confirm <site>` is the site name again, to show you mean it. See
 [npm removal limits](limits.md#the-npm-package-npx-pagefeather).
 
-This is what 0.7.2 does. A release after 0.7.2 with the fix for #4602 refuses
-instead, when a read that it needs for the proof fails: it exits 2 and deletes
-nothing. Give the permission and run the same command again.
+In older releases: 0.7.2 deletes the Worker and the database, keeps the bucket
+and the KV namespace, prints `LEFT BEHIND` for each with the command to delete
+it by hand, and exits 3. The 0.6.0 message did not name the missing permission;
+the 0.7.0 message names the list it could not read
+([#3297](https://github.com/skyphusion-labs/pagefeather/pull/3297), read from
+the code, not run on a live account). `--confirm <site>` is new in 0.7.0.
 
-In 0.7.2 `worker` is the old spelling of `site`. It works with a note and is
-removed in 0.8.0. Do not run `site` on 0.6.0: it prints `"site" was removed in 0.6.0`.
+In 0.8.0 `worker` is the old spelling of `site`. It works with a note and is
+removed in 0.9.0. Do not run `site` on 0.6.0: it prints `"site" was removed in 0.6.0`.
 
 For a WooCommerce store, choose [MySQL on Workers Paid](start-paid.md).
 
@@ -100,7 +101,7 @@ For a WooCommerce store, choose [MySQL on Workers Paid](start-paid.md).
 - **Limits, measured.**
   - On Workers Free: 100,000 Worker requests a day, 5 million database rows read and 100,000 rows written a day, 10 ms of CPU time for each request ([Free or Paid](#free-or-paid)).
   - WooCommerce activated with the [pack store](limits.md#woocommerce-on-workers-free-with-the-pack-store-3212), but memory resets can lose writes. It is [experimental and unsupported](limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557).
-  - The built-in database passed 171 of 229 WooCommerce tests in run rc1212 (2026-12-13), against 193 (approach A) and 192 (WfP kind a) for the MySQL option in the same run ([rows](../results.md#2232-rc2-conformance-on-azure-mysql-paid-window-w5-sprint-rc1212)).
+  - The built-in database passed 171 of 229 WooCommerce tests in run rc1212 (2026-12-13), against 193 (approach A) and 192 (WfP kind a) for the MySQL option in the same run ([rows](../results.md#2232-rc2-conformance-on-azure-mysql-paid-window-w5-sprint-rc1212)). That is the newest WooCommerce figure for the built-in database. In round cqjdbq (2026-12-25) the MySQL option passed 217 (approach A) and 216 (WfP kind a) of 229 ([rows](../results.md): `#2548`, boxes `cqjdbqp-b01` and `cqjdbqw-b01`).
   - A site resets under heavy WooCommerce load ([limits: #1022](limits.md#woocommerce-on-the-built-in-database-option-the-site-resets-under-heavy-load-a-tracked-limit-1022)). Memory decides how many plugins fit ([limits](limits.md#how-many-plugins-fit)).
   - More: [3. What are my limits?](#3-what-are-my-limits) and the [known limitations](limits.md).
 - **Remove it.** [Remove a site](#remove-a-site): one command. On the npm path it needs a token that can read Pages projects to delete everything.
@@ -110,7 +111,7 @@ We use two names on this page:
 - **The built-in database option.** Your site's database lives inside Cloudflare, next to the site. You need no MySQL server. This page installs this option.
 - **The MySQL option.** Your site uses a MySQL database that you run somewhere else. It is for a WooCommerce store. Pagefeather is pre-alpha: test with it, and do not run a real shop on it yet. It has [its own Start here](start-here-mysql.md).
 
-**Which one?** We recommend the MySQL option, with your own MySQL through Hyperdrive. This page, the built-in database, is for WordPress sites. WooCommerce on it is [experimental and unsupported](limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557). It passed 171 of 229 WooCommerce tests in run rc1212 (2026-12-13), against 193 (approach A) and 192 (WfP kind a) for the MySQL option in the same run. The open defects are on the [limits page](limits.md#which-tier-and-the-b-dosql-limits).
+**Which one?** We recommend the MySQL option, with your own MySQL through Hyperdrive. This page, the built-in database, is for WordPress sites. WooCommerce on it is [experimental and unsupported](limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557). It passed 171 of 229 WooCommerce tests in run rc1212 (2026-12-13), against 193 (approach A) and 192 (WfP kind a) for the MySQL option in the same run. In round cqjdbq (2026-12-25) the MySQL option passed 217 and 216 of 229 ([rows](../results.md): `#2548`, boxes `cqjdbqp-b01` and `cqjdbqw-b01`); the built-in database was not run on WooCommerce in that round. The open defects are on the [limits page](limits.md#which-tier-and-the-b-dosql-limits).
 
 ## Latency
 

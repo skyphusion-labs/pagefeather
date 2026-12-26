@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "broker"))
 import collect as CO  # noqa: E402
 import kinds as K  # noqa: E402
 import results as R  # noqa: E402
+import verdict as VD  # noqa: E402
 
 GH_APP_ID = 6258046   # the conformance GitHub App: a small public number, a CONSTANT here, not a secret (ernst MUST 31.5); same value as start.GH_APP_ID
 CLOUD_SECRETS = ("CF_MINT_TOKEN", "CF_SWEEP_TOKEN", "CF_BOXLOG_KV_TOKEN", "VULTR_API_KEY", "RESULTS_R2_ACCESS_KEY_ID", "RESULTS_R2_SECRET_ACCESS_KEY", "RUN_RECORD_HMAC_KEY",
@@ -58,11 +59,11 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
         write_out(out_dir, refusal(code, name[:64]))
         print("COLLECT REFUSED %s %s" % (code, name[:64]))
         return 0
-    kept_lines = []
+    kept_lines, source = [], []
     try:
         store = make_store(sec) if make_store else _store(sec)
         ops = make_ops(sec) if make_ops else _ops(sec, store)
-        out = CO.run_collect(store, ops, int(now if now is not None else time.time()), log_kept=kept_lines.append)
+        out = CO.run_collect(store, ops, int(now if now is not None else time.time()), log_kept=kept_lines.append, saved=source.append)
     except Exception as e:   # a code from our own fixed set, never str(e): an API exception string can hold a value (MUST 25e)
         code = getattr(e, "code", None) or e.__class__.__name__.upper()
         code = code if isinstance(code, str) and code.replace("_", "").isalnum() and len(code) <= 40 else "COLLECT_ERROR"
@@ -78,7 +79,14 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
     print("COLLECT %s tag %s codes %s rows %d issues %d" % (out["status"], out["tag"], ",".join(out["codes"]) or "-", len(out["rows"]), len(out["issues"])))
     for line in kept_lines:
         print(line)
-    return 1 if "LEFTOVERS_PAST_DEADLINE" in out["codes"] else 0   # the artifact is written first, so the issue still posts; the run itself is red (ernst #2778 finding 1)
+    word = out.get("verdict", {}).get("verdict") or out.get("saved_verdict")
+    if word:
+        print("COLLECT verdict %s" % word)   # the word only: a job log holds no test name (SM-11)
+    for v in source:   # where the word came from, read back from the saved state: hex and a closed mode word (the strict parser of the state checked them)
+        print("COLLECT verdict source baseline=%s commit=%s mode=%s" % (v["baseline"], v["commit"], v["mode"]) if v else "COLLECT verdict source not read")
+    # The artifact is written first, so the issues and the PR still post; the run itself is red (ernst #2778 finding 1; #4658).
+    # A verdict word that is not "pass" does NOT fail this step: the `verdict` job makes the run red, so "Re-run failed jobs" never repeats this job.
+    return 1 if set(out["codes"]) & {"LEFTOVERS_PAST_DEADLINE", "BASELINE_UNREAD", "COMMIT_UNREAD"} else 0
 
 
 def _store(sec):
@@ -160,6 +168,8 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
             continue
         seen.add(i["title"])
         print("issue", R.open_issue(api, i))
+    if out["closed"] and out["verdict"]["verdict"] != VD.PASS:
+        print("issue", R.open_issue(api, VD.issue(out["tag"], out["verdict"])))
     if out["closed"] and (out["rows"] or out.get("latency") or out.get("failures")):
         files = {}
         if out["rows"]:
@@ -186,22 +196,29 @@ def _app_api(app_id, pem):
     return app_auth.installation_api(app_id, pem, R.REPO)
 
 
+VERDICT_OUTPUT = {VD.PASS: "pass", VD.NEW: "new_failures", VD.UNMEASURED: "not_measured"}
+
+
 def flag(in_dir):
-    """Emit fixed yes/no words for the PR and dispatch jobs (MUST 25)."""
+    """Emit fixed words for the PR, dispatch and verdict jobs (MUST 25)."""
     try:
         with open(os.path.join(in_dir, "out.json")) as f:
             out = R.validate_out(json.load(f))
     except (OSError, ValueError, KeyError, TypeError):
         print("work=no")
         print("again=no")
+        print("verdict=unreadable")
         return 0
-    print("work=%s" % ("yes" if out["issues"] or (out["closed"] and (out["rows"] or out.get("latency") or out.get("failures"))) else "no"))
+    red = out["closed"] and out["verdict"]["verdict"] != VD.PASS
+    print("work=%s" % ("yes" if out["issues"] or red or (out["closed"] and (out["rows"] or out.get("latency") or out.get("failures"))) else "no"))
     # run_collect sets status "open" only after the record verified (collect.run_collect). A verified open round always needs another pass,
     # even if cloud exits 1 for LEFTOVERS_PAST_DEADLINE. The again job uses always() so it can dispatch after that failure.
     # `stopped` (a pass that raised, for example a state refused at save or an R2 5xx) also dispatches again: the cron proved not to fire, so a stop must not end the chain, and the next pass tears down past the deadline (#3259).
     # Every other status (no_round, closed, record_bad, pin_refused) ends the chain: a refusal cannot close a round, and the cron and the MUST 28 alert cover it (#2850).
     again = (out["status"] == "open" and not out["closed"]) or out["status"] == "stopped"
     print("again=%s" % ("yes" if again else "no"))
+    word = out["verdict"]["verdict"] if out["closed"] else out.get("saved_verdict")   # the second: a later pass that found the closed round
+    print("verdict=%s" % ("none" if word is None else VERDICT_OUTPUT.get(word, "unreadable")))
     return 0
 
 
