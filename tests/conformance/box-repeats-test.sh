@@ -247,4 +247,67 @@ ok "S1: a name past its time is ended and the next name runs" "$([ $(($(date +%s
 SLOW=slow.spec names wp "$T/u" 20 3 'slow.spec.js:1' 'a.spec.js:1' 'b.spec.js:2'
 ok "S1: after the total time no name starts" "$([ "$(have "$T/u")" = "name-1.rc name-1.started " ] && echo 0 || echo 1)"
 
+# The value mask of the count files in finalize (#4732): the real finalize, the real redact.py, scan.py and repeats.py, stubbed edges. The value is made up.
+ship() {  # ship <dir> <box-job.sh>: finalize over one stage that holds a report and a count file whose test title holds a known value
+  mkdir -p "$1/stage" "$1/out"; : > "$1/raw"; printf 'Dummy!Value@2026\n' > "$1/vals.extra"
+  python3 -I -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import repeats as R
+rep = {"stats": {}, "suites": [{"title": "a.spec.js", "specs": [{"title": "logs in with Dummy!Value@2026", "file": "a.spec.js", "line": 3, "tests": [{"status": "unexpected"}]}]}]}
+for arm in ("wp", "wc-api"):
+    json.dump(rep, open("%s/report-%s.json" % (sys.argv[2], arm), "w"), indent=2)
+    plan = R.select("%s/report-%s.json" % (sys.argv[2], arm), arm, "none", None)[0]
+    json.dump(R.count(plan, sys.argv[2] + "/none", arm, "not-run"), open("%s/repeats-%s.json" % (sys.argv[2], arm), "w"))' "$here" "$1/stage"
+  (
+    export CLOUDFLARE_API_TOKEN=dummy-api-token-0001 BROWSER_RUN_TOKEN=dummy-browser-token-01
+    REPEAT_PARSE_SECS=2; timeout() { "$REAL_TIMEOUT" "$@"; }
+    ROOT=$1; O=$1/stage; OUT=$1/out; RAW=$1/raw; S=${SDIR:-$here}; ADDED=""; ADDOK=""; CREDS_LOADED=1; NSENS=0
+    log() { echo "$*" >> "$ROOT/log"; }; conditions() { :; }; az_drop_all() { :; }; box_stack_drop() { :; }; az_box() { return 1; }; mysql_need_names() { :; }; mysql_need_tags() { :; }; boxlog_stop() { :; }
+    eval "$(JOB=$2 fn finalize)"
+    finalize
+  ) > "$1/run.log" 2>&1
+  echo $? > "$1/rc"
+  mkdir -p "$1/x"; [ ! -f "$1/out/out.tgz" ] || tar -xzf "$1/out/out.tgz" -C "$1/x"
+}
+held() {  # held <dir>: the arms whose shipped count file holds the value, plain or escaped
+  python3 -I -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import repeats as R
+print(" ".join(a for a in ("wp", "wc", "wc-api") for p in ["%s/repeats-%s.json" % (sys.argv[2], a)] if __import__("os").path.exists(p)
+               and any("Dummy!Value@2026" in R.F.FR.decode_name(e["name"]) for e in json.load(open(p))["names"])))' "$here" "$1/x"
+}
+ship "$T/f" "$JOB"
+ok "finalize ships the count files (rc $(cat "$T/f/rc"))" "$([ "$(cat "$T/f/rc")" = 0 ] && [ -s "$T/f/x/repeats-wp.json" ] && [ -s "$T/f/x/repeats-wc-api.json" ] && echo 0 || echo 1)"
+ok "finalize: no shipped count file holds a known value in its escaped form" "$([ -z "$(held "$T/f")" ] && echo 0 || echo 1)"
+grep -v 'repeats\.py" mask' "$JOB" > "$T/nomask.sh"
+ship "$T/fm" "$T/nomask.sh"
+ok "MUTANT finalize with no mask step ships the value in each count file (the test can go red)" "$(! cmp -s "$JOB" "$T/nomask.sh" && [ "$(held "$T/fm")" = "wp wc-api" ] && echo 0 || echo 1)"
+mkdir -p "$T/fb"; sed 's/repeats\.py" mask /repeats.py" no-such-command /' "$JOB" > "$T/badmask.sh"
+ship "$T/fb/d" "$T/badmask.sh"
+ok "finalize: a mask step that fails ships nothing but STOP.txt" "$([ "$(cat "$T/fb/d/rc")" != 0 ] && [ "$(ls "$T/fb/d/out")" = STOP.txt ] && grep -q 'mask of the repeats' "$T/fb/d/out/STOP.txt" && echo 0 || echo 1)"
+
+mkdir -p "$T/hang"; cp "$here/redact.py" "$here/scan.py" "$T/hang/"; printf 'import time\ntime.sleep(20)\n' > "$T/hang/repeats.py"
+t0=$(date +%s); SDIR=$T/hang ship "$T/fh" "$JOB"
+ok "finalize: a mask step that hangs is ended at its time limit and ships only STOP.txt" "$([ $(($(date +%s) - t0)) -lt 15 ] && [ "$(cat "$T/fh/rc")" != 0 ] && [ "$(ls "$T/fh/out")" = STOP.txt ] && grep -q 'mask of the repeats' "$T/fh/out/STOP.txt" && echo 0 || echo 1)"
+
+# The result note of a finished arm (#3646) puts failed test titles into the job log: the values are masked BEFORE the title is changed and cut. Every value here is made up.
+note() {  # note <dir> <box-job.sh> [a creds.env line]: the real arm_result_note with one known value from each source in a failed title
+  mkdir -p "$1/out" "$1/seed-wp-x"; : > "$1/log"
+  printf 'Dummy!Lines@2026\n' > "$1/vals.extra"
+  printf 'export WP_PASSWORD=DummySeedAbcdefghij0123456789KLMNOPqrstu\n' > "$1/seed-wp-x/creds.env"
+  printf 'SMTP_PASSWORD=Dummy?Creds#77\n%s\n' "${3:-}" > "$1/creds.env"
+  python3 -I -c 'import json, sys
+json.dump([{"title": "logs in with %s" % v, "status": "unexpected"} for v in ("Dummy!Lines@2026", "DummySeedAbcdefghij0123456789KLMNOPqrstu", "Dummy?Creds#77", "Dummy!Env@2026x")], open(sys.argv[1], "w"))' "$1/out/results-wp.json"
+  (
+    export AWS_SECRET_ACCESS_KEY='Dummy!Env@2026x'
+    ROOT=$1; O=$1/out; S=$here
+    log() { echo "$*" >> "$ROOT/log"; }
+    eval "$(JOB=$2 fn arm_result_note)"
+    arm_result_note wp 118
+  ) > "$1/run.log" 2>&1
+}
+note "$T/an" "$JOB"
+ok "arm note: the failed names are logged with no known value of vals.extra, a seed, creds.env or the job environment" "$([ "$(grep -o 'logs in with' "$T/an/log" | wc -l | tr -d ' ')" = 4 ] && ! grep -q Dummy "$T/an/log" && echo 0 || echo 1)"
+sed 's/repeats\.mask_title(str(r\.get("title", "")), forms)/str(r.get("title", ""))/' "$JOB" > "$T/nonote.sh"
+note "$T/an-mut" "$T/nonote.sh"
+ok "MUTANT the arm note with no mask logs each changed value (the test above can go red)" "$(! cmp -s "$JOB" "$T/nonote.sh" && grep -q 'Dummy_Lines_2026' "$T/an-mut/log" && grep -q 'DummySeedAbcdefghij0123' "$T/an-mut/log" && grep -q 'Dummy_Creds_77' "$T/an-mut/log" && grep -q 'Dummy_Env_2026x' "$T/an-mut/log" && echo 0 || echo 1)"
+note "$T/an-stop" "$JOB" 'X_PASSWORD=abc'
+ok "arm note: when the values cannot be gathered, the counts are logged and no name is" "$(grep -q 'arm wp result: 0/118 pass, 4 fail' "$T/an-stop/log" && grep -q 'arm wp failed: 4 test(s), names withheld' "$T/an-stop/log" && ! grep -q 'logs in' "$T/an-stop/log" && echo 0 || echo 1)"
+
 if [ "$FAILS" = 0 ]; then echo "PASS box-repeats-test"; else echo "FAIL box-repeats-test: $FAILS"; exit 1; fi

@@ -3,6 +3,7 @@
 
   select  reads the first report, writes the plan (one entry for each failed name) and the filter file for Playwright
   count   reads the reports of the counted run, one for each selected name, and writes repeats-<arm>.json
+  mask    in finalize, before redact.py: writes each name of repeats-<arm>.json as it reads in the first report after the masks
 
 The report is untrusted text. A test title never leaves this program as a command, an option or a filter: a filter is the file path and the
 line NUMBER of the test, each checked by rule. Names are the escaped form of round/failures.py. The output of this program holds counts and
@@ -13,6 +14,11 @@ limit, all inside one total (vps-run.sh). The folder of that run holds name-<i>.
 name of the plan. A name has a count only with exactly RUNS first tries in its own report, under exactly that name.
 Anything else is "not repeated", with a word of REASONS. A name whose command was ended at a time limit reads "short"; a name whose command
 never started reads "not-started". COLLECT decides which names need a count: this file is not a verdict.
+
+A name is escaped, so redact.py over the text of the file does not find a value that has an escaped character. `mask` runs the two masks of redact.py (the known values,
+then the patterns) over the whole first report in memory and takes each name from that masked report. When the report cannot be read before or after the masks, it masks
+each title as one text. So a name here is also the name COLLECT reads from the redacted report, except where the later pass of redact.py over this file masks more
+(the limits in docs/engineering/conformance.md).
 
 repeats-<arm>.json:
   {"schema": 1, "arm": "wp", "recording": "off", "evidence": "ran"|"not-run", "unreadable": <failed tests with no writable name>,
@@ -27,6 +33,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "round"))
 import failures as F  # noqa: E402  (the one reader of failed names; it puts tests/ci on the path for the name rule)
+sys.path.insert(0, HERE)
+import redact as RD  # noqa: E402  (the masks of the report; `mask` runs the same ones)
 
 RUNS = 5                  # repeats of each selected name (TM-RP1226 SM-22)
 MAX_NAMES = 20            # selected names of one arm, in sorted order
@@ -61,8 +69,8 @@ def _report(data):
     return rep if isinstance(rep, dict) and isinstance(rep.get("suites"), list) else None
 
 
-def _specs(rep):
-    """(escaped name, spec) for each spec with a writable name, in the depth and node bounds of failures.py."""
+def _specs(rep, every=False):
+    """(escaped name, spec, suite titles) for each spec with a writable name (every=True: each spec; the name can be unwritable or None), in the depth and node bounds of failures.py."""
     nodes = 0
     stack = [(s, (), 1) for s in reversed(rep["suites"])]
     while stack:
@@ -79,7 +87,7 @@ def _specs(rep):
             if nodes > F.MAX_NODES or not isinstance(sp, dict) or not isinstance(sp.get("tests"), list):
                 raise Refused()
             name = F._spec_name(sp.get("file"), here, sp.get("title"))
-            if name is not None and F.FR.valid_name(name):
+            if every or (name is not None and F.FR.valid_name(name)):
                 yield name, sp, here
         stack.extend((x, here, depth + 1) for x in reversed(subs))
 
@@ -201,6 +209,51 @@ def count(plan, reports, arm, evidence):
     return {"schema": SCHEMA, "arm": arm, "recording": "off", "evidence": evidence, "unreadable": plan["unreadable"], "names": out}
 
 
+def mask_title(raw, forms):
+    """One raw text, masked with the known values, then the patterns of redact.py, over its JSON form. A title the mask leaves unreadable is "***".
+    box-job.sh uses it too, for the failed names of the arm result note."""
+    text, _ = RD.mask_values(json.dumps(raw, ensure_ascii=False), forms)
+    text, _ = RD.redact_text(text)
+    try:
+        out = json.loads(text)
+    except ValueError:
+        return "***"
+    return out if isinstance(out, str) else "***"
+
+
+def _masked_names(report_path, forms):
+    """{name of the first report: the name of the redacted report}. The two masks of redact.py run over the whole text of the report, in memory, so a mask that needs two
+    lines of it is the same in both files. Empty when the report cannot be read before or after the masks: `mask` then masks each name as one text."""
+    try:
+        data = _load(report_path, F.MAX_REPORT)
+        text, _ = RD.mask_values(data.decode("utf-8", "surrogateescape"), forms)
+        text, _ = RD.redact_text(text)
+        before, after = _report(data), _report(text.encode("utf-8", "surrogateescape"))
+        if before is None or after is None:
+            return {}
+        a, b = list(_specs(before, every=True)), list(_specs(after, every=True))
+    except (Refused, OSError, UnicodeError):
+        return {}
+    return {x[0]: y[0] for x, y in zip(a, b) if x[0] is not None} if len(a) == len(b) else {}
+
+
+def mask(doc, masked, forms):
+    """The count file with each name masked before the escape. As in the report: a name over the cap after its mask is not written and counts as unreadable, and so does
+    a name that is written already. The one entry of such a name gets no count, because its count is of one of two tests."""
+    names, written, unreadable = [], {}, doc["unreadable"]
+    for e in doc["names"]:
+        name = masked[e["name"]] if e["name"] in masked else F.FR.encode_name(mask_title(F.FR.decode_name(e["name"]), forms))
+        if name is None or not F.FR.valid_name(name):
+            unreadable += 1
+        elif name in written:
+            unreadable += 1
+            written[name].update(runs=0, passed=0, reason="ambiguous")
+        else:
+            written[name] = dict(e, name=name)
+            names.append(written[name])
+    return dict(doc, names=names, unreadable=min(unreadable, 9999))
+
+
 def _write(path, text):
     with open(path, "w", encoding="ascii") as f:
         f.write(text)
@@ -223,6 +276,10 @@ def main(argv=None):
     c.add_argument("--arm", required=True, choices=F.SUITE_ARMS)
     c.add_argument("--evidence", required=True, choices=EVIDENCE)
     c.add_argument("--out", required=True)
+    m = sub.add_parser("mask")
+    m.add_argument("--values-file", required=True)
+    m.add_argument("--counts", required=True)
+    m.add_argument("--report", required=True)
     a = ap.parse_args(argv)
     try:
         if a.cmd == "select":
@@ -232,6 +289,11 @@ def main(argv=None):
             _write(a.greps, "".join(g + "\n" for g in greps))
             chosen = sum(e["reason"] == "" for e in plan["names"])
             print("selected %d, not selected %d, unreadable %d" % (chosen, len(plan["names"]) - chosen, plan["unreadable"]))
+        elif a.cmd == "mask":
+            forms = RD.all_forms(RD.load_values(a.values_file))
+            doc = mask(json.loads(_load(a.counts, F.MAX_REPORT).decode("ascii")), _masked_names(a.report, forms), forms)
+            _write(a.counts, json.dumps(doc, sort_keys=True, indent=1) + "\n")   # one entry on each line: redact.py reads the file next, and its patterns work line by line
+            print("masked %d names" % len(doc["names"]))
         else:
             plan = json.loads(_load(a.plan, F.MAX_REPORT).decode("ascii"))
             doc = count(plan, a.reports, a.arm, a.evidence)
