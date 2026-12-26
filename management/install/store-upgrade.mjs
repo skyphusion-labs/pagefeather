@@ -161,7 +161,7 @@ export async function upgradeStore(driver, { owner = null, options, folder, stop
   }
   const writer = from === 1 ? owner && { storeId: owner.record.storeId, generation: owner.record.generation, phase: 'active' }
     : writerIn(await storeHead(driver));
-  if (owner && !writer) refuse(noWriterRow(owner.record, owner.path));
+  if (owner && !writer) refuse(`${noWriterRow(owner.record, owner.path)} Nothing was changed.`);
   if (owner && !isWriter(writer, owner.record)) {
     refuse(`The store belongs to another install, or it has another generation than the record. ${NOTHING}`);
   }

@@ -278,11 +278,13 @@ export function usableCopy(record) {
 
 // A store of version 2 or later that no install can own. A row is not added here: that would take a store whose owner is not known.
 export function noWriterRow(record, path) {
-  const { copy } = usableCopy(record);
+  const { copy } = usableCopy(record), local = record.provider === 'local';
   return `The store has no writer row. An older package leaves it so when it moves a version 1 store. This package does not add the row. ${copy
     ? `To go back to a private copy, run: ${commandLine(record, path, `restore --copy ${copyName(copy)} --from file`)}`
     : 'The record names no copy to go back to. If you have the version 1 store of before that move, put it back and run "upgrade". ' +
-      `If not, this command deletes all management data: ${commandLine(record, path, 'remove --delete-store')} After it, run "install".`} Nothing was changed.`;
+      (local ? `If not, start again with no management data. "remove --delete-store" refuses this store, because nothing shows that it is the one of the record. This command deletes nothing and names each file of the record: ${commandLine(record, path, 'remove')} ` +
+        `Stop the service and delete by hand each file that you do not want to keep, and all of these: ${[record.storePath, ...sideFiles(record.storePath), path].map(quoted).join(' ')} Then run "install".`
+        : `If not, this command deletes all management data: ${commandLine(record, path, 'remove --delete-store')} After it, run "install".`)}`;
 }
 
 export function listCopies(record, out) {

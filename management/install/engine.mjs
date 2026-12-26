@@ -1,6 +1,7 @@
 // install, status, upgrade and remove for the hosted management service (#3866). It takes the provider,
 // the store operations and the bundle check as arguments, so it holds no provider call of its own.
 // It never prints an account id, a token or a key. Exit codes: 0 done, 2 refused, 3 not confirmed.
+import { randomUUID } from 'node:crypto';
 import { verifyBundle, verifyDeployed, sha256 } from '../bundle/verify.mjs';
 import { issueToken } from '../auth.mjs';
 import { parseOrigin } from '../hosts/guard.mjs';
@@ -266,7 +267,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     if (state.version > store.version) refuse('The store has a newer schema than this package. Use the newer package. Nothing was changed.');
     if (record.store.setUp && !state.version) refuse(record.copies?.length ? EMPTY_STORE : 'The store is empty, and the record says that it was set up. It is not set up again.');
     // Version 1 has no writer to compare. A store that is set up must name this install.
-    if (state.version > 1 && !state.writer && record.store.setUp) refuse(noWriterRow(record, recordPath));
+    if (state.version > 1 && !state.writer && record.store.setUp) refuse(`${noWriterRow(record, recordPath)} Nothing was changed.`);
     if (state.version > 1 && state.writer && state.writer.storeId !== record.storeId) refuse('The store belongs to another install. Nothing was changed.');
     return state;
   }
@@ -747,7 +748,11 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       }
       const confirmed = lines.length === 1;
       record.steps[key] = { ...record.steps[key], state: 'deleted', ...(unproven && { unproven: now() }) };
-      if (key === 'database') record.store = {};
+      if (key === 'database') {
+        record.store = {};
+        // A later "install" makes a new store: it begins at generation 1, and no earlier service has its id.
+        if (!unproven) Object.assign(record, { storeId: randomUUID(), generation: 1 });
+      }
       save(record);
       return { confirmed, text: lines.join('\n') };
     };

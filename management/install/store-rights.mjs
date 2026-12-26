@@ -7,7 +7,7 @@ import { checks } from '../store.mjs';
 import { decodeBase64url } from '../webauthn.mjs';
 import { HIDDEN, quoted } from './audit-lines.mjs';
 import { commandLine } from './record.mjs';
-import { copyName, usableCopy, writerIn } from './store-copy.mjs';
+import { copyName, noWriterRow, usableCopy, writerIn } from './store-copy.mjs';
 import { isWriter, versionOf } from './store-upgrade.mjs';
 
 const PAGE = 500;
@@ -44,44 +44,34 @@ export async function rightsOf(driver) {
 }
 
 // known: the store has the audit rows of the copy and a whole chain after them. Without that, a right of the
-// copy that the store also has can still be one that was taken away. was: the admin origin that the store has now,
-// or the one of a settled item. A store with a whole chain and no active enrollment there has the last state: suspended.
+// copy that the store also has can still be one that was taken away.
 // settled: rights that came back with an earlier restore and were then gone. If the store has one again, it can
 // be that the store went back, so it is in the list too.
 export function lostRights(copy, store, known, settled = []) {
-  const now = [...store?.values() ?? []], before = new Map(settled.map(item => [keyOf(item), item]));
-  const withWas = item => {
-    if (item.kind !== 'enrollment') return item;
-    const row = now.find(({ kind, tenant, site }) => kind === item.kind && tenant === item.tenant && site === item.site);
-    const was = row && row.origin !== item.origin ? row.origin : row || !known ? before.get(keyOf(item))?.was : undefined;
-    return was === undefined ? item : { ...item, was };
-  };
+  const before = new Set(settled.map(keyOf));
   const sure = key => Boolean(store) && !store.has(key) && (known || before.has(key));
   return [...copy].filter(([key]) => !known || sure(key) || before.has(key))
-    .map(([key, item]) => ({ ...withWas(item), ...sure(key) ? {} : { maybe: true } }));
+    .map(([key, item]) => sure(key) ? item : { ...item, maybe: true });
 }
 
-// Put new items with the open ones of an earlier restore. A right that is known to come back stays known, and an
-// admin origin that was lost stays with its enrollment.
+// Put new items with the open ones of an earlier restore. A right that is known to come back stays known. An open
+// right is not a settled one any more.
 export function mergeRights(record, items) {
   const all = new Map((record.openRights ?? []).map(item => [keyOf(item), item]));
-  for (const item of items) {
-    const old = all.get(keyOf(item)), was = old?.was ?? item.was;
-    all.set(keyOf(item), old && item.maybe ? { ...old, ...was === undefined ? {} : { was } } : item);
-  }
-  setOpen(record, [...all.values()]);
+  for (const item of items) if (!all.has(keyOf(item)) || !item.maybe) all.set(keyOf(item), item);
+  put(record, 'openRights', [...all.values()]);
+  put(record, 'settledRights', (record.settledRights ?? []).filter(item => !all.has(keyOf(item))));
 }
-function setOpen(record, items) {
-  if (items.length) record.openRights = items;
-  else delete record.openRights;
+function put(record, list, items) {
+  if (items.length) record[list] = items;
+  else delete record[list];
 }
 // The rights that are gone from the store stay in the record, also with no copy: a store that is put back by hand has
 // them again. A token that ended by its time cannot come back.
 export function keepSettled(record, items = []) {
   const all = new Map([...record.settledRights ?? [], ...items].filter(({ until }) => !(until <= Date.now()))
     .map(({ maybe, off, ...item }) => [keyOf(item), item]));
-  if (all.size) record.settledRights = [...all.values()];
-  else delete record.settledRights;
+  put(record, 'settledRights', [...all.values()]);
 }
 // A passkey can be off now and on at the last read, and the other way round.
 const asRead = now => item => {
@@ -97,7 +87,7 @@ export async function settleRights(record, driver, { generation, version } = { g
   if (!right) throw new Error('not the store of the record');
   const now = await rightsOf(driver);
   keepSettled(record, record.openRights.filter(item => !now.has(keyOf(item))));
-  setOpen(record, record.openRights.filter(item => now.has(keyOf(item))).map(asRead(now)));
+  put(record, 'openRights', record.openRights.filter(item => now.has(keyOf(item))).map(asRead(now)));
 }
 
 export const shown = value => value === null || value === undefined ? '-' : String(value).replace(HIDDEN, '?').slice(0, 300);
@@ -112,7 +102,7 @@ function nameOf({ kind, tenant, site, id, principal, action, origin }) {
 
 // The words of the command that takes a right away, or null if a value cannot be put in a command as it is
 // printed. A package of an older store takes only the actions that it knows, and fewer of them for a tenant.
-export function rightCommand({ kind, tenant, site, id, principal, action, was, off }, older) {
+export function rightCommand({ kind, tenant, site, id, principal, action, off }, older) {
   const safe = value => typeof value === 'string' && value !== '' && value.search(HIDDEN) < 0;
   // "pagefeather manage" reads such a value as an option, except the id of a passkey (#4088).
   const plain = (...values) => values.every(value => safe(value) && !value.startsWith('--'));
@@ -125,8 +115,6 @@ export function rightCommand({ kind, tenant, site, id, principal, action, was, o
   if (!plain(tenant, site)) return null;
   const at = `--tenant ${quoted(tenant)} --site ${quoted(site)}`;
   if (kind === 'passkey') return (plain(id) || isPasskeyId(id)) && !(older && off) ? `passkey revoke ${at} --credential ${quoted(id)}` : null;
-  // The site had another admin origin when it was counted. That one goes back.
-  if (kind === 'enrollment' && was !== undefined) return plain(was) ? `enroll ${at} --admin-origin ${quoted(was)}` : null;
   return kind === 'enrollment' ? `suspend ${at}` : `policy ${at} --self-confirm no`;
 }
 
@@ -149,6 +137,7 @@ export function sayOpenRights({ record, path, older, out }) {
   out(`Take away each right of this list that must not be there${older ? ', with the older package' : ''}. "copies" prints the list again. An item leaves the list when a read of the store shows that the right is gone.`);
   say('Rights that were taken away after a copy, and came back with a restore:', sure);
   say('Rights of a copy that may have been taken away after it:', maybe);
+  if (items.some(({ kind }) => kind === 'enrollment')) out('If a site of the list must stay in use, do not suspend it: "enroll" it with the admin origin that is right now. The record does not know that origin.');
 }
 
 export const WENT_BACK = 'The store was not changed, and nothing was deployed.';
@@ -169,10 +158,10 @@ export async function wentBack({ record, path, save, driver, out }) {
   const behind = isBehind(record, writer);
   if (record.restore || !behind && (writer || !version || !record.settledRights)) return false;
   const now = await rightsOf(driver), open = new Set((record.openRights ?? []).map(keyOf));
-  const again = (record.settledRights ?? []).filter(item => now.has(keyOf(item)));
-  if (!behind && again.every(item => open.has(keyOf(item)))) return false;
+  const again = (record.settledRights ?? []).filter(item => now.has(keyOf(item)) && !open.has(keyOf(item)));
+  if (!behind && !again.length) return false;
   mergeRights(record, behind ? again : again.map(item => ({ ...item, maybe: true })));
-  setOpen(record, (record.openRights ?? []).map(asRead(now)));
+  put(record, 'openRights', (record.openRights ?? []).map(asRead(now)));
   save();
   const { copy, older } = usableCopy(record);
   const command = copy && `${commandLine(record, path, `restore --copy ${copyName(copy)} --from file`)}${older ? ' That copy can be older than the lost state.' : ''}`;
@@ -182,7 +171,8 @@ export async function wentBack({ record, path, save, driver, out }) {
       : `A service that was deployed with the generation of the record refuses this store. One that still has writer generation ${writer.generation} does not.`} ${LOST} ${copy ? `First run this command: ${command}`
       : 'The record names no copy to go back to, and "upgrade" refuses this store. The one way on that this package has deletes ' +
         `all management data: ${commandLine(record, path, 'remove --delete-store')} After it, run "install".`}`);
-  } else {
+  } else if (version > 1) out(noWriterRow(record, path));
+  else {
     out(`The store has no writer row to compare with the record, and it has rights again that were gone at an earlier read. You gave them again, or the store went back to an earlier state. ${LATER} ` +
       `If you gave them again, run "upgrade": it goes on, and the list stays. If not: ${LOST} ${copy ? `First run this command: ${command}`
         : 'The record names no copy to go back to, so take away each right of the list that must not be there.'}`);

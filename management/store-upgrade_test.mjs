@@ -1,7 +1,7 @@
 // "manage upgrade" of an older store, "manage restore" and "manage copies" (#4692), and an open move of an older
 // package (#4696), on each host. The providers are simulated. Plain node:test, so the mutation runner can run it.
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -69,16 +69,17 @@ async function fixture(host, version, body, { seed = '', writer } = {}) {
     await hooks.after?.(String(url), init);
     return reply;
   };
-  const run = async (verb, ...args) => {
+  const exec = async (...words) => {
     let text = '';
     try {
-      const code = await runManage([...verb.split(' '), '--provider', host, '--record', path, ...args], hooks.env ?? environments[host],
+      const code = await runManage(words, hooks.env ?? environments[host],
         { out: line => { text += line + '\n'; hooks.line?.(line); } },
         { store: cloud.storeWith({ cloudflare: true, bunny: true }, fetchImpl), fetchImpl, freshImpl: freshOf(fetchImpl),
           sleep: async ms => { await hooks.sleep?.(ms); }, ...hooks.options });
       return { code, text };
     } catch (error) { return { code: error.exitCode ?? 1, text: text + error.message }; }
   };
+  const run = (verb, ...args) => exec(...verb.split(' '), '--provider', host, '--record', path, ...args);
   const read = () => JSON.parse(readFileSync(path, 'utf8'));
   const edit = change => { const record = read(); change(record); writeFileSync(path, JSON.stringify(record), { mode: 0o600 }); };
   const key = () => read().steps.database.id;
@@ -115,7 +116,7 @@ async function fixture(host, version, body, { seed = '', writer } = {}) {
     assert.equal((await run('install', ...host === 'local' ? ['--port', String(port), '--store', join(directory, 'm.db')] : [])).code, 0);
     if (version) await put(version, seed, writer ?? read());
     cloud.state.calls.length = 0;
-    await body({ state: cloud.state, run, read, edit, live, put, store, bytes, copies, hooks, directory, path, port, versionNow, setStore,
+    await body({ state: cloud.state, run, exec, read, edit, live, put, store, bytes, copies, hooks, directory, path, port, versionNow, setStore,
       send: cloud.fetchImpl });
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
@@ -1046,12 +1047,17 @@ for (const host of HOSTED) test(`${host}: a restore that starts after the first 
 const rightLines = text => items(text, 'Take away each right');
 const mineOf = at => ` --provider local --record '${at.path}'`;
 
-test('restore: an enrollment with another admin origin is another right, and its command puts the lost origin back', () => fixture('local', 3, async at => {
+test('restore: an enrollment with another admin origin is another right, and its command is "suspend"', () => fixture('local', 3, async at => {
   await upgraded(at);
   await all(at, [['enroll', ...S, '--admin-origin', 'https://new.example']]);
+  const ask = await unchanged(at, () => back(at, 'file')), had = /^At the count of 20\S+Z the store had admin origin https:\/\/new\.example for t\/s\.$/gm;
+  assert.equal(ask.text.match(had)?.length, 1, ask.text);
   const done = await back(at, 'file', 1);
   assert.equal(done.code, 0, done.text);
-  const line = `active enrollment of t/s with admin origin https://a.example: pagefeather manage enroll --tenant 't' --site 's' --admin-origin 'https://new.example'${mineOf(at)}`;
+  assert.equal(done.text.match(had)?.length, 1, done.text);
+  assert.ok(!readFileSync(at.path, 'utf8').includes('new.example'), 'the origin is only told');
+  const line = `active enrollment of t/s with admin origin https://a.example: pagefeather manage suspend --tenant 't' --site 's'${mineOf(at)}`;
+  assert.match(done.text, STAY);
   assert.deepEqual(rightLines(done.text), [line]);
   assert.deepEqual(rightLines((await at.run('copies')).text), [line], 'the site is still active with the old origin');
   await nextSecond();
@@ -1059,8 +1065,284 @@ test('restore: an enrollment with another admin origin is another right, and its
   await all(at, [['enroll', ...S, '--admin-origin', 'https://new.example']]);
   assert.deepEqual(rightLines((await at.run('copies')).text), []);
   assert.equal(at.read().openRights, undefined);
-  assert.equal(rightCommand({ kind: 'enrollment', tenant: 't', site: 's', was: 'https://x\u001b[2J' }, true), null);
+  assert.doesNotMatch((await at.run('copies')).text, STAY);
 }, { seed: RIGHTS }));
+
+test('restore: a right is in one of the two lists of the record, and a restore that changed nothing gives both lists back', () => fixture('local', 3, async at => {
+  const record = { openRights: [{ ...TOKEN_RIGHT, maybe: true }], settledRights: [TOKEN_RIGHT, { ...TOKEN_RIGHT, id: 'b' }] };
+  mergeRights(record, []);
+  assert.deepEqual(record, { openRights: [{ ...TOKEN_RIGHT, maybe: true }], settledRights: [{ ...TOKEN_RIGHT, id: 'b' }] });
+  await upgraded(at);
+  at.edit(record => { record.settledRights = [TOKEN_RIGHT]; });
+  await revoke(at);
+  const before = at.read();
+  // A write that lands after the count.
+  at.hooks.line = line => {
+    if (!line.startsWith('Writes after the copy')) return;
+    const db = new DatabaseSync(at.read().storePath);
+    try { raw(db, 'grant.add', 'p:sites.read'); } finally { db.close(); }
+  };
+  const no = await back(at, 'file', 1);
+  at.hooks.line = null;
+  assert.deepEqual([no.code, /A write came after the count/.test(no.text)], [2, true], no.text);
+  assert.deepEqual([at.read().openRights, at.read().settledRights], [before.openRights, before.settledRights]);
+  // A record that has a right in both lists: the open one stays as it is.
+  at.edit(record => { Object.assign(record, { generation: 2, openRights: [{ ...TOKEN_RIGHT, maybe: true }], settledRights: [TOKEN_RIGHT] }); });
+  await at.live(db => db.exec('UPDATE tokens SET revoked_at = NULL'));
+  assert.match((await at.run('copies')).text, /The store went back/);
+  assert.deepEqual([at.read().openRights, at.read().settledRights], [[{ ...TOKEN_RIGHT, maybe: true }], undefined]);
+}));
+
+test('restore: a store of the same generation that has the admin origin of the copy again gives no words of an origin', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  await all(at, [enrollB]);
+  assert.equal((await back(at, 'file', 1)).code, 0);
+  const restored = at.bytes();
+  await olderSet(at, 'active', B);
+  await at.run('copies');
+  putBack(at, restored);
+  const done = await back(at, 'file', 0);
+  assert.equal(done.code, 0, done.text);
+  noOrigin(done.text);
+  assert.doesNotMatch(done.text, /had admin origin/);
+  assert.equal(rightLines(done.text).length, 1);
+  await suspendAll(at);
+}, { seed: ENROLLED }));
+
+// Each command that a message prints is run as it is printed. The words are split by the rules of a shell for plain
+// text, '...', \' and "$NAME". Text that a shell can read in another way is an error.
+const shellWords = (line, env) => {
+  const words = [''], parts = line.match(/ +|[\w.\/:=@%+,-]+|'[^']*'|\\'|"\$[A-Z_]+"/g) ?? [];
+  assert.equal(parts.join(''), line, 'text that is not plain');
+  for (const part of parts) {
+    if (part[0] === ' ') words.push('');
+    else words[words.length - 1] += part[0] === "'" ? part.slice(1, -1) : part === "\\'" ? "'" : part[0] === '"' ? env[part.slice(2, -1)] : part;
+  }
+  return words;
+};
+test('the words of a printed command are the words that a shell gives', () => {
+  const line = `pagefeather manage a --x 'b c' --y 'd'\\''e  f' --z "$HOME" --w '$HOME \`g\` ; "h"'`;
+  const words = execFileSync('sh', ['-c', `pagefeather() { printf '%s\\0' "$@"; }\n${line}`],
+    { env: { HOME: '/i j' }, encoding: 'utf8' }).split('\0').slice(0, -1);
+  assert.deepEqual(shellWords(line, { HOME: '/i j' }), ['pagefeather', ...words]);
+  for (const bad of ['a $HOME', 'a;b', 'a `b`', 'a "b"', "a 'b", 'a*', 'a > b', 'a\nb']) assert.throws(() => shellWords(bad, {}), bad);
+});
+const STAY = /^If a site of the list must stay in use, do not suspend it: "enroll" it with the admin origin that is right now\./m;
+const printedIn = text => text.match(/pagefeather manage .*? --record '[^']*'(?: --account "\$CLOUDFLARE_ACCOUNT_ID")?/g) ?? [];
+const asPrinted = (at, command, more = '') => {
+  const [program, verb, ...words] = shellWords(command + more, environments[at.read().provider]);
+  assert.deepEqual([program, verb], ['pagefeather', 'manage']);
+  return at.exec(...words);
+};
+const oneOf = (text, words) => {
+  const found = printedIn(text).filter(line => line.startsWith('pagefeather manage ' + words));
+  assert.equal(found.length, 1, text);
+  return found[0];
+};
+// The restore that a text names: it asks for the count, and then goes on with the count that it prints.
+const goBack = async (at, text) => {
+  const command = oneOf(text, 'restore '), ask = await asPrinted(at, command);
+  assert.equal(ask.code, 2, ask.text);
+  const done = await asPrinted(at, command, / --confirm-lost-writes \S+(?=\.$)/.exec(ask.text)[0]);
+  assert.equal(done.code, 0, done.text);
+  return done.text;
+};
+const siteOf = at => at.live(db => { const row = db.prepare("SELECT state, admin_origin FROM enrollments WHERE tenant = 't' AND site = 's'").get(); return `${row.state} ${row.admin_origin}`; });
+// A change with the older package, which works on the older store.
+const olderSet = (at, state, adminOrigin) => at.live(async db => {
+  const { enrollments } = at.store(db), { revision } = await enrollments.get('t', 's');
+  assert.equal((await enrollments.set({ claimId: newClaimId(), actor: 'test', tenant: 't', site: 's', adminOrigin, state, expectedRevision: revision })).kind, 'won');
+});
+const noOrigin = text => {
+  assert.equal(printedIn(text).some(line => /manage (enroll|resume) /.test(line)), false, text);
+  assert.doesNotMatch(text, /had admin origin https:\/\/a\.example/);
+};
+const A = 'https://a.example', B = 'https://b.example', ENROLLED = `INSERT INTO enrollments VALUES ('t', 's', '${A}', 1, 'active');`;
+const enrollB = ['enroll', ...S, '--admin-origin', B];
+// The next upgrade, and then each printed "suspend".
+async function suspendAll(at) {
+  await nextSecond();
+  const { text } = await upgraded(at);
+  noOrigin(text);
+  const commands = printedIn(text).filter(line => line.startsWith('pagefeather manage suspend '));
+  assert.ok(commands.length, text);
+  for (const command of commands) assert.equal((await asPrinted(at, command)).code, 0);
+  assert.match(await siteOf(at), /^suspended /);
+  const after = await at.run('copies');
+  assert.doesNotMatch(after.text, /active enrollment/);
+}
+
+for (const host of HOSTS) {
+  test(`${host}: no list after a store that went back names an old admin origin as the one to put back`, () => fixture(host, 3, async at => {
+    const early = at.bytes();
+    await upgraded(at);
+    await all(at, [enrollB]);
+    const first = await back(at, 'file', 1);
+    assert.match(first.text, /the store had admin origin https:\/\/b\.example for t\/s\./);
+    noOrigin(first.text);
+    await olderSet(at, 'active', B);
+    noOrigin((await at.run('copies')).text);
+    assert.equal(at.read().openRights, undefined);
+    await nextSecond();
+    noOrigin((await upgraded(at)).text);
+    putBack(at, early);
+    const seen = await at.run('copies');
+    noOrigin(seen.text);
+    assert.match(rightLines(seen.text).join('\n'), /with admin origin https:\/\/a\.example: pagefeather manage suspend /);
+    const done = await goBack(at, seen.text);
+    noOrigin(done);
+    assert.doesNotMatch(done, /had admin origin/, 'the store went back');
+    assert.equal(await siteOf(at), `active ${B}`);
+    // The site must stay in use: the operator gives the origin, after the upgrade.
+    await nextSecond();
+    assert.match((await upgraded(at)).text, STAY);
+    await all(at, [enrollB]);
+    assert.equal(await siteOf(at), `active ${B}`);
+    await suspendAll(at);
+  }, { seed: ENROLLED }));
+
+  test(`${host}: a site that was suspended after its admin origin changed is suspended after the printed commands`, () => fixture(host, 3, async at => {
+    const early = at.bytes();
+    await upgraded(at);
+    await all(at, [enrollB]);
+    assert.equal((await back(at, 'file', 1)).code, 0);
+    await olderSet(at, 'active', B);
+    await at.run('copies');
+    await nextSecond();
+    await upgraded(at);
+    await all(at, [['suspend', ...S]]);
+    const again = await back(at, 'file', 'unknown'), count = /--confirm-lost-writes (\d+)\.$/.exec(again.text)?.[1];
+    const done = await back(at, 'file', count);
+    assert.equal(done.code, 0, done.text);
+    noOrigin(done.text);
+    assert.doesNotMatch(done.text, /had admin origin/, 'the store had no active enrollment');
+    putBack(at, early);
+    const seen = await at.run('copies');
+    noOrigin(seen.text);
+    assert.match(rightLines(seen.text).join('\n'), /: pagefeather manage suspend /);
+    noOrigin(await goBack(at, seen.text));
+    await suspendAll(at);
+  }, { seed: ENROLLED }));
+
+  for (const [name, change] of [['a later "suspend"', ['suspend', ...S]], ['a later admin origin', ['enroll', ...S, '--admin-origin', 'https://c.example']]]) {
+    test(`${host}: a settled enrollment with ${name} gets "suspend" when the store goes back`, () => fixture(host, 3, async at => {
+      const early = at.bytes();
+      await upgraded(at);
+      await all(at, [enrollB]);
+      assert.equal((await back(at, 'file', 1)).code, 0);
+      await olderSet(at, 'active', B);
+      await at.run('copies');
+      assert.equal(at.read().settledRights.length, 1);
+      await nextSecond();
+      await upgraded(at);
+      await all(at, [change]);
+      putBack(at, early);
+      const seen = await at.run('copies');
+      noOrigin(seen.text);
+      assert.match(rightLines(seen.text).join('\n'), /: pagefeather manage suspend /);
+      assert.equal(at.read().settledRights, undefined, 'an open right is not a settled one');
+      noOrigin(await goBack(at, seen.text));
+      await suspendAll(at);
+    }, { seed: ENROLLED }));
+  }
+
+  test(`${host}: with an unknown count no admin origin is told, and the command is "suspend"`, () => fixture(host, 3, async at => {
+    await upgraded(at);
+    await all(at, [enrollB]);
+    await at.live(db => {
+      const triggers = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audit'").all();
+      db.exec(`${triggers.map(({ name }) => `DROP TRIGGER ${name};`).join('')} UPDATE audit SET subject = 'x' WHERE event = 'enrollment.active'; ${triggers.map(({ sql }) => sql + ';').join('')}`);
+    });
+    const done = await back(at, 'file', 'unknown');
+    assert.equal(done.code, 0, done.text);
+    noOrigin(done.text);
+    assert.doesNotMatch(done.text, /had admin origin/);
+    assert.match(rightLines(done.text).join('\n'), /with admin origin https:\/\/a\.example: pagefeather manage suspend /);
+    await suspendAll(at);
+  }, { seed: ENROLLED }));
+
+  test(`${host}: "remove --delete-store" and "install" start again with a store that works and that no earlier service can use`, () => fixture(host, 3, async at => {
+    const early = at.bytes();
+    await upgraded(at);
+    const services = [await warmService(at)];
+    assert.equal(await services[0].read(), 200, 'control');
+    const ask = await back(at, 'file');
+    assert.equal((await back(at, 'file', /--confirm-lost-writes (\S+)\.$/.exec(ask.text)[1])).code, 0);
+    assert.equal((await at.run('copies', '--delete', nameOf(at)[1])).code, 0);
+    await nextSecond();
+    await upgraded(at);
+    services.push(await warmService(at));
+    assert.equal(await services[1].read(), 200, 'control');
+    assert.equal((await at.run('copies', '--delete', nameOf(at)[1])).code, 0);
+    const { storeId, generation } = at.read();
+    assert.equal(generation, 2);
+    putBack(at, early);
+    const { text } = await at.run('copies'), way = oneOf(text, 'remove --delete-store');
+    assert.match(text, /After it, run "install"\./);
+    const gone = await asPrinted(at, way);
+    assert.equal(gone.code, 0, gone.text);
+    const again = await at.run('install', ...host === 'local' ? ['--port', String(at.port)] : []);
+    assert.equal(again.code, 0, again.text);
+    assert.notEqual(at.read().storeId, storeId);
+    assert.equal(at.read().generation, 1);
+    if (host !== 'local') { const status = await at.run('status'); assert.equal(status.code, 0, status.text); }
+    await all(at, [['tenant add', '--tenant', 'new']]);
+    assert.deepEqual(await at.live(db => ({ ...db.prepare('SELECT store_id, generation, phase FROM writer_authority').get() })), { store_id: at.read().storeId, generation: 1, phase: 'active' });
+    assert.equal(await at.live(db => db.prepare("SELECT count(*) AS n FROM tenants WHERE id = 'new'").get().n), 1);
+    for (const service of services) {
+      await assert.rejects(service.named);
+      assert.notEqual(await service.read(), 200);
+    }
+    assert.doesNotMatch((await at.run('copies')).text, /went back|no writer row/);
+  }));
+}
+
+for (const host of HOSTED) test(`${host}: a database whose delete was not proven keeps the generation, "install" says why it stops, and its way on works`, () => fixture(host, 3, async at => {
+  await upgraded(at);
+  assert.equal((await back(at, 'file', 0)).code, 0);
+  assert.equal((await at.run('copies', '--delete', nameOf(at)[1])).code, 0);
+  const { storeId, generation } = at.read();
+  at.state.databases.clear();
+  assert.equal((await at.run('remove', '--delete-store')).code, 3);
+  const accepted = await at.run('remove', '--delete-store', '--accept-unproven-delete', 'database');
+  assert.equal(accepted.code, 3, accepted.text);
+  assert.deepEqual([at.read().storeId, at.read().generation], [storeId, generation]);
+  for (let i = 0; i < 2; i++) {
+    const no = await at.run('install');
+    assert.equal(no.code, 2, no.text);
+    assert.match(no.text, /The new store has no writer row: only a store of writer generation 1 gets one, and the record has 2\. .* Run "remove --delete-store", and then "install"\./);
+    assert.equal(at.read().store.setUp, undefined);
+  }
+  const gone = await at.run('remove', '--delete-store');
+  assert.match(gone.text, /^removed: database /m);
+  assert.equal((await at.run('install')).code, 0);
+  assert.equal((await at.run('status')).code, 0);
+}));
+
+for (const version of [2, 3]) test(`local: a version ${version} store with no writer row and no copy has a way on that works, also when the lists see it`, () => fixture('local', version, async at => {
+  const { storePath } = at.read(), none = () => at.live(db => db.exec('DELETE FROM writer_authority'));
+  await none();
+  at.edit(record => { record.settledRights = [TOKEN_RIGHT]; });
+  const record = at.read();
+  for (const [verb, ...args] of [['copies'], ['upgrade', ...CONFIRM]]) {
+    writeFileSync(at.path, JSON.stringify(record));
+    const { code, text } = await at.run(verb, ...args);
+    assert.equal(code, verb === 'copies' ? 0 : 2, text);
+    assert.match(text, /The store has no writer row\. An older package leaves it so/);
+    assert.doesNotMatch(text, /it goes on|manage remove --delete-store/);
+    oneToken(text);
+  }
+  const { text } = await at.run('upgrade', ...CONFIRM);
+  // The check of the owner stays.
+  assert.match((await at.run('remove', '--delete-store')).text, /is not the store of this record/);
+  const kept = await asPrinted(at, oneOf(text, 'remove'));
+  assert.deepEqual([kept.code, kept.text.includes(`kept: the store database ${storePath}`)], [0, true], kept.text);
+  const files = [.../ and all of these: (.*?) Then run "install"\./.exec(text)[1].matchAll(/'([^']*)'/g)].map(([, file]) => file);
+  assert.deepEqual(files, [storePath, ...['-wal', '-shm', '-journal'].map(end => storePath + end), at.path]);
+  for (const file of files) await rm(file, { force: true });
+  assert.equal((await at.run('install', '--port', String(at.port))).code, 0);
+  await all(at, [['tenant add', '--tenant', 'new']]);
+}));
 
 test('restore: a store that is not the one of the record takes no item out of the list', () => fixture('local', 3, async at => {
   await upgraded(at);
@@ -1214,15 +1496,16 @@ for (const [host, from] of ways) {
     // A late Time Travel call, or a store file or a database that is put back.
     putBack(at, early);
     const line = `restore ${nameOf(at).join(' ')} --from file --provider ${host}`;
+    const record = at.read();
     for (const verb of [['copies'], ['upgrade', ...CONFIRM]]) {
+      writeFileSync(at.path, JSON.stringify(record));
       const { code, text } = await at.run(...verb);
       assert.equal(code, verb[0] === 'copies' ? 0 : 2, text);
       assert.match(text, /The store went back to an earlier state: it has writer generation 1, and the record has 2\./);
       assert.ok(text.includes(line), text);
       assert.doesNotMatch(text, /The store was not read/);
       oneToken(text);
-      assert.deepEqual(at.read().openRights, [TOKEN_RIGHT]);
-      at.edit(record => { delete record.openRights; });
+      assert.deepEqual([at.read().openRights, at.read().settledRights], [[TOKEN_RIGHT], undefined]);
     }
     sameBytes(at.bytes(), early, 'the store was changed');
     const ask = await unchanged(at, () => back(at, from, 0));
@@ -1407,6 +1690,8 @@ for (const host of HOSTS) test(`${host}: a version 1 store that went back is not
   }
   sameBytes(at.bytes(), early, 'the store was changed');
   assert.equal(at.read().copies.length, 1);
+  // A settled right that the store does not have is no sign.
+  at.edit(record => { record.settledRights = [{ ...TOKEN_RIGHT, id: 'b' }]; });
   await nextSecond();
   const done = await upgraded(at);
   oneToken(done.text);
@@ -1432,40 +1717,6 @@ test('restore: a passkey that is off in a store that went back has no command of
     at.edit(record => { delete record.openRights[0].off; });
   }
 }, { seed: RIGHTS }));
-
-test('restore: the admin origin that was lost stays with a settled enrollment', () => fixture('local', 3, async at => {
-  const enroll = ['enroll', ...S, '--admin-origin', 'https://new.example'];
-  const line = `active enrollment of t/s with admin origin https://a.example: pagefeather manage enroll --tenant 't' --site 's' --admin-origin 'https://new.example'${mineOf(at)}`;
-  const early = at.bytes();
-  await upgraded(at);
-  await all(at, [enroll]);
-  assert.equal((await back(at, 'file', 1)).code, 0);
-  const restored = at.bytes();
-  await at.live(db => db.exec("UPDATE enrollments SET admin_origin = 'https://new.example' WHERE site = 's'"));
-  await at.run('copies');
-  assert.equal(at.read().openRights, undefined);
-  // The store goes back, with the generation of the record and with an earlier one.
-  putBack(at, early);
-  assert.deepEqual(rightLines((await at.run('copies')).text), [line]);
-  at.edit(record => { delete record.openRights; });
-  putBack(at, restored);
-  const done = await back(at, 'file', 0);
-  assert.equal(done.code, 0, done.text);
-  assert.deepEqual(rightLines(done.text), [line]);
-}, { seed: RIGHTS }));
-
-test('restore: which admin origin an enrollment of the copy gets', () => {
-  const item = { kind: 'enrollment', tenant: 't', site: 's', id: null, principal: null, action: null, origin: 'https://a.example' };
-  const mapOf = (...list) => new Map(list.map(row => [JSON.stringify([row.kind, row.tenant, row.site, row.id, row.principal, row.action, row.origin]), row]));
-  const copy = mapOf(item), settled = [{ ...item, was: 'https://b.example' }], wasOf = (...args) => lostRights(copy, ...args)[0].was;
-  assert.equal(wasOf(mapOf(item), true, settled), 'https://b.example');
-  assert.equal(wasOf(undefined, false, settled), 'https://b.example');
-  assert.equal(wasOf(mapOf({ ...item, origin: 'https://c.example' }), true, settled), 'https://c.example', 'the store now comes first');
-  assert.equal(wasOf(mapOf(), true, settled), undefined, 'the last state is suspended');
-  const record = { openRights: [{ ...item, maybe: true }] };
-  mergeRights(record, [{ ...settled[0], maybe: true }]);
-  assert.deepEqual(record.openRights, [{ ...settled[0], maybe: true }]);
-});
 
 test('restore: the list of rights that can come back, with those of an earlier restore', () => {
   const key = JSON.stringify(['token', 't', null, TOKEN, 'p', null, null]), copy = new Map([[key, TOKEN_RIGHT]]), empty = new Map();
@@ -2139,8 +2390,14 @@ for (const host of HOSTS) for (const version of [2, 3]) test(`${host}: a version
   await none();
   const no = await unchanged(at, () => at.run('upgrade', ...CONFIRM));
   assert.equal(no.code, 2, no.text);
-  assert.match(no.text, /The store has no writer row\. An older package leaves it so when it moves a version 1 store\..*The record names no copy to go back to\..*manage remove --delete-store .*Nothing was changed\./);
+  assert.match(no.text, /The store has no writer row\. An older package leaves it so when it moves a version 1 store\..*The record names no copy to go back to\..*manage remove .*Nothing was changed\./);
   assert.doesNotMatch(no.text, /another install/);
+  if (host !== 'local') {
+    // The way with no copy, as it is printed.
+    const gone = await asPrinted(at, oneOf(no.text, 'remove --delete-store'));
+    assert.equal(gone.code, 0, gone.text);
+    for (const verb of ['install', 'status']) { const done = await at.run(verb); assert.equal(done.code, 0, done.text); }
+  }
   await at.put(version);
   await upgraded(at);
   if (host !== 'local') {
@@ -2153,8 +2410,9 @@ for (const host of HOSTS) for (const version of [2, 3]) test(`${host}: a version
   const way = await unchanged(at, () => at.run('upgrade', ...CONFIRM));
   assert.equal(way.code, 2, way.text);
   assert.ok(way.text.includes(`run: pagefeather manage restore ${nameOf(at).join(' ')} --from file --provider ${host}`), way.text);
-  const done = await back(at, 'file', 'unknown');
-  assert.equal(done.code, 0, done.text);
+  await goBack(at, way.text);
+  await nextSecond();
+  await upgraded(at);
 }));
 
 test('cloudflare: a version 1 copy is not put back from its bookmark, and the file is named', () => fixture('cloudflare', 1, async at => {

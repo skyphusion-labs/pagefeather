@@ -125,7 +125,12 @@ export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep, 
       await migrateStore(driver, schemaText());
       const store = managementStore(driver, { storeId, generation });
       if (!await store.writers.get()) await store.writers.initialize({ claimId: newClaimId(), actor: 'install' });
-      return stateOf(driver);
+      const state = await stateOf(driver);
+      if (!state.writer) {
+        refuse(`The new store has no writer row: only a store of writer generation 1 gets one, and the record has ${generation}. ` +
+          'A record keeps its generation when the delete of its database was not proven. Run "remove --delete-store", and then "install".');
+      }
+      return state;
     },
     async migrate(access) {
       writable(access);
