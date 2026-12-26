@@ -120,7 +120,7 @@ with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
     put(b, "docs/results.md", "# R\n\n" + HDR)
     put(b, RUNS + "/2993-x.md", "## X (#2993)\n\n" + HDR + ROW)
     rc, out, text = gen(b)
-    ok("a row in a run file feeds the README exactly as the same row in results.md", rc == 0 and text == via_results and "| tierx | Paid (x) | 3 of 3 |" in text)
+    ok("a row in a run file feeds the README exactly as the same row in results.md", rc == 0 and text == via_results and "| tierx | Paid (x) | 2026-12-01 | 3 of 3 |" in text)
     rc, out, text = gen(b, "--check")
     ok("--check is green on the generated block", rc == 0)
     put(b, "R.md", README)

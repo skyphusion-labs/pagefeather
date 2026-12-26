@@ -42,9 +42,9 @@ with tempfile.TemporaryDirectory() as d:
     text = open(os.path.join(d, "R.md")).read()
     ok("the generator rewrites the block", rc == 0 and "old\n" not in text)
     ok("text outside the markers is kept", text.startswith("# T\n\n") and text.endswith("<!-- conformance:end -->\n\ntail\n"))
-    ok("stock comes first and reads as reference", "| stock | stock | 5 of 5 | not measured | not measured | reference |" in text)
-    ok("both count spellings become N of T", "| tierx | Paid (x) | 4 of 5 |" in text)
-    ok("a STOP row reads not measured for both suites it names", "| tiery | Paid (y) | not measured | not measured | not measured |" in text)
+    ok("stock comes first and reads as reference", "| stock | stock | 2026-01-02 | 5 of 5 | not measured | not measured | reference |" in text)
+    ok("both count spellings become N of T", "| tierx | Paid (x) | 2026-01-02 | 4 of 5 |" in text)
+    ok("a STOP row reads not measured for both suites it names", "| tiery | Paid (y) | not measured | not measured | not measured | not measured |" in text)
     ok("classes and our issues are linked", "1 latency" in text and "issues/1078)" in text and "ours (data loss)" in text and "issues/1572)" in text)
     ok("rows of another run are left out", "other" not in text)
     ok("the run, its date and build are read from the rows", "Pagefeather: run #9, 2026-01-02, build 1234567" in text and "Stock: run #9" not in text)
@@ -110,10 +110,10 @@ with tempfile.TemporaryDirectory() as d:
     ok("multi: --check is RED on a stale block", rc == 1)
     rc, out = run(d)
     got = open(os.path.join(d, "R.md")).read()
-    ok("multi: stock cells come from the older run", "| stock | stock | 5 of 5 | not measured | 7 of 8 | reference |" in got)
-    ok("multi: the repeat row is the cell, over the NOT RUN first row", "| old | Paid (old) | 5 of 5 | not measured | 240 of 244 (2026-01-02) |" in got)
+    ok("multi: stock cells come from the older run", "| stock | stock | 2026-01-01 | 5 of 5 | not measured | 7 of 8 | reference |" in got)
+    ok("multi: the repeat row is the cell, over the NOT RUN first row", "| old | Paid (old) | 2026-01-03 | 5 of 5 | not measured | 240 of 244 (2026-01-02) |" in got)
     ok("multi: M is the row's own total and a zero OURS is not ours", "240 of 244" in got and "ours (data loss)" not in got and "2 unexplained" in got)
-    ok("multi: a NOT RUN row with no repeat reads not measured", "| new | Paid (new) | not measured | not measured | not measured | none |" in got)
+    ok("multi: a NOT RUN row with no repeat reads not measured", "| new | Paid (new) | not measured | not measured | not measured | not measured | none |" in got)
     ok("multi: the older run's own rows are not used where a newer run has the tier", "1 of 5" not in got and "#5000" not in got)
     ok("multi: the line names both runs and links the classification", "Stock: run #5, 2026-01-01" in got and "Pagefeather: run #6" in got and "build ccccccc" not in got and "[classification](docs/results-raw/bl1203/README.md)" in got)
     rc, out = run(d, "--check")
@@ -150,7 +150,7 @@ with tempfile.TemporaryDirectory() as d:
     open(os.path.join(d, "R.md"), "w").write(README.replace("#9", "#3"))
     rc, out = run(d)
     got = open(os.path.join(d, "R.md")).read()
-    ok("median: the cell is the median and the range of the runs", rc == 0 and "| ap | Paid (ap) | median 20.5 of 22 (6 runs, 17 to 22) | not measured | not measured | 9 latency; [#2083]" in got)
+    ok("median: the cell is the median and the range of the runs", rc == 0 and "| ap | Paid (ap) | 2026-01-01 | median 20.5 of 22 (6 runs, 17 to 22) | not measured | not measured | 9 latency; [#2083]" in got)
     open(os.path.join(d, "res.md"), "w").write(MED_RES.replace("median 20.5 of 22 over 6 runs (17 to 22)", "median 20.5 of 22 over 6 runs"))
     rc, out = run(d)
     ok("median: a median with no range is not a result (exit 2)", rc == 2)
@@ -174,9 +174,9 @@ with tempfile.TemporaryDirectory() as d:
     rc, out = run(d)
     got = open(os.path.join(d, "R.md")).read()
     ok("rc1212: a word tag is accepted (1)", rc == 0 and "| aa | Paid (aa, eastus) |" in got and "| bb | Paid (bb) |" in got)
-    ok("rc1212: a tier filter reads only the matching tier of that tag (2)", "| stock | stock | 5 of 5 |" in got and "other" not in got)
+    ok("rc1212: a tier filter reads only the matching tier of that tag (2)", "| stock | stock | 2026-01-01 | 5 of 5 |" in got and "other" not in got)
     ok("rc1212: a serial row is skipped, not fatal (3)", rc == 0 and "serial" not in got)
-    ok("rc1212: As above takes the plan of the row before it, a skipped serial row included (3, 4)", "| aa | Paid (aa, eastus) | 19 of 22 | 193 of 229 | not measured |" in got and "| bb | Paid (bb) | 22 of 22 | 192 of 229 |" in got)
+    ok("rc1212: As above takes the plan of the row before it, a skipped serial row included (3, 4)", "| aa | Paid (aa, eastus) | 2026-01-02 | 19 of 22 | 193 of 229 | not measured |" in got and "| bb | Paid (bb) | 2026-01-03 | 22 of 22 | 192 of 229 |" in got)
     ok("rc1212: the raw link falls back to an earlier tag, newest first (6)", "[classification](docs/results-raw/cf1209/README.md)" in got)
     rc, out = run(d, "--check")
     ok("rc1212: --check is GREEN after the rewrite", rc == 0)
@@ -227,9 +227,9 @@ with tempfile.TemporaryDirectory() as d:
     open(os.path.join(d, "R.md"), "w").write(R3_README)
     rc, out = run(d)
     got = open(os.path.join(d, "R.md")).read()
-    ok("3133: a row with unexpected tests and no class reads N unclassified, never none", rc == 0 and "| tierx | Paid (x) | 79 of 118 | 214 of 229 | 213 of 214 | 39 unclassified; 1 suite" not in got and "39 unclassified" in got)
+    ok("3133: a row with unexpected tests and no class reads N unclassified, never none", rc == 0 and "| tierx | Paid (x) | 2026-01-02 | 79 of 118 | 214 of 229 | 213 of 214 | 39 unclassified; 1 suite" not in got and "39 unclassified" in got)
     ok("3133: the classed failures of the same tier are still counted as classed", "5 suite; 10 latency; 1 unexplained; 39 unclassified" in got)
-    ok("3133: a tier with no unexpected test still reads none", "| tiery | Paid (y) | 5 of 5 | not measured | not measured | none |" in got)
+    ok("3133: a tier with no unexpected test still reads none", "| tiery | Paid (y) | 2026-01-02 | 5 of 5 | not measured | not measured | none |" in got)
     ok("3133: a column whose totals differ is named as not like for like", "Not like for like, WordPress: the totals differ (stock 22; tierx 118; tiery 5)" in got)
     ok("3133: a column whose totals agree is not named", "Not like for like, WooCommerce" not in got)
     ok("3133: a tier whose cells come from two runs says so", "tierx mixes runs: wp from #8, wc from #8, wc-api from #6." in got)
@@ -256,8 +256,8 @@ with tempfile.TemporaryDirectory() as d:
     rc, out = run(d)
     got = open(os.path.join(d, "R.md")).read()
     ok("4731: two regions of one setup are one row, the region is not in its name", rc == 0 and got.count("\n| aa |") == 1 and "| aa | Paid (aa, Azure) |" in got)
-    ok("4731: the newest result wins and an older cell of the row shows its date", "| aa | Paid (aa, Azure) | 103 of 118 | 171 of 229 (2026-01-02) | not measured |" in got and "19 of 22" not in got)
-    ok("4731: a row whose cells share the newest date shows no date", "| bb | Paid (bb, Azure) | 5 of 5 | 6 of 6 | not measured |" in got)
+    ok("4731: the newest result wins and an older cell of the row shows its date", "| aa | Paid (aa, Azure) | 2026-01-09 | 103 of 118 | 171 of 229 (2026-01-02) | not measured |" in got and "19 of 22" not in got)
+    ok("4731: a row whose cells share the newest date shows no date", "| bb | Paid (bb, Azure) | 2026-01-09 | 5 of 5 | 6 of 6 | not measured |" in got)
     ok("4731: the region of each result stays readable", "Azure region of the MySQL server: aa: WordPress eastus2, WooCommerce eastus; bb: eastus2." in got)
     ok("4731: a dated cell still counts in the like for like rule", "Not like for like, WordPress: the totals differ (aa 118; bb 5)" in got
        and "Not like for like, WooCommerce: the totals differ (aa 229; bb 6)" in got)
@@ -268,6 +268,28 @@ with tempfile.TemporaryDirectory() as d:
     open(os.path.join(d, "res.md"), "w").write(TWO.replace("| 2026-01-02 |", "| early January |"))
     rc, out = run(d)
     ok("4731: a counted row with no ISO date exits 2", rc == 2 and "date" in out)
+
+# #4731: a row whose results are all old shows its own date, beside a row with new results.
+AGE = """| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #2 old wp | Paid (old) | 2026-01-02 | 4 | x | **19 expected, 3 unexpected of 22** |
+| #2 old wc | Paid (old) | 2026-01-02 | 4 | x | **171 expected, 58 unexpected of 229** |
+| #2 none wp | Paid (none) | 2026-01-02 | 4 | x | **NOT RUN, no box.** |
+| #3 new wp | Paid (new) | 2026-01-09 | 4 | x | **5 expected, 0 unexpected of 5** |
+"""
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, "res.md"), "w").write(AGE)
+    open(os.path.join(d, "R.md"), "w").write("# T\n\n<!-- conformance:begin run=#2,#3 -->\nold\n<!-- conformance:end -->\n")
+    rc, out = run(d)
+    got = open(os.path.join(d, "R.md")).read()
+    ok("4731: the table has a Measured column after Plan", rc == 0 and "| Tier | Plan | Measured | WordPress |" in got)
+    ok("4731: a row whose results are all old shows its own date, beside a new row", "| old | Paid (old) | 2026-01-02 | 19 of 22 | 171 of 229 | not measured |" in got
+       and "| new | Paid (new) | 2026-01-09 | 5 of 5 |" in got)
+    ok("4731: a row with no count reads not measured in Measured", "| none | Paid (none) | not measured | not measured | not measured | not measured |" in got)
+    ok("4731: the line under the table says what Measured is, and says nothing of cell dates when there is none",
+       "\nMeasured: the date of the newest result in the row.\n" in got and "A date in a cell" not in got)
+    open(os.path.join(d, "R.md"), "w").write(got.replace("| 2026-01-02 |", "| 2026-01-09 |"))
+    ok("4731: --check is RED when a Measured date is changed by hand", run(d, "--check")[0] == 1)
 
 # #4731: a replaced row can be the only one that cites the classification; it stays linked, and the stock raw folder does not take its place.
 LINK = """| Id | Plan | Date (UTC) | Wrangler | Command | Result |
@@ -326,7 +348,7 @@ with tempfile.TemporaryDirectory() as d:
     b = block_of(bad + good)
     ok("4079: a good run after a failed one has no such line", "| 7 of 8 |" in b and "a later run did not end cleanly" not in b)
     b = block_of(bad)
-    ok("4079: a box that only ever failed reads not measured", "| T1 | Paid (t1) | not measured |" in b and "a later run did not end cleanly" not in b)
+    ok("4079: a box that only ever failed reads not measured", "| T1 | Paid (t1) | not measured | not measured |" in b and "a later run did not end cleanly" not in b)
     b = block_of(bad + bad.replace("22222222", "33333333").replace("02-02", "02-03"))
     ok("4225: when every run failed, the footer names the newest", "33333333" in b and "22222222" not in b)
     b = block_of(good.replace("v0.7.2", "v\uff10.7.2")) + block_of(good.replace("v0.7.2", "v" + "9" * 60 + ".7.2"))
@@ -341,7 +363,7 @@ with tempfile.TemporaryDirectory() as d:
     ok("a failed release says nothing about main", "| 5 of 8 |" in b and "a later run did not end cleanly" not in b)
     norun = main1.replace("**5 expected, 3 unexpected of 8**, skipped 0.", "**NOT RUN, no box.**")
     ok("4272: a main row that did not run hides no release, either order", all("| 7 of 8 |" in block_of(x) for x in (norun + rel2, rel2 + norun)))
-    ok("4272: alone it reads not measured", "| T1 | Paid (t1) | not measured |" in block_of(norun))
+    ok("4272: alone it reads not measured", "| T1 | Paid (t1) | not measured | not measured |" in block_of(norun))
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "conformance", "round"))
     import results as RR
     ok_cell = "**5 expected, 3 unexpected of 8**, skipped 0."
@@ -354,7 +376,7 @@ with tempfile.TemporaryDirectory() as d:
         want = "a later run did not end cleanly, so these results are from an earlier run: WordPress (%s)." % word
         for name, b in (("", block_of(main1 + late)), (", a release between", block_of(main1 + rel2 + late)), (", two run tags", block_of(main1 + late.replace("#9 ", "#10 "), "#9,#10"))):
             ok("4273: %s keeps the earlier result and says so%s" % (word, name), "| 5 of 8 |" in b and want in b and "55555555" not in b)
-        ok("4273: %s alone reads not measured" % word, "| T1 | Paid (t1) | not measured |" in block_of(late))
+        ok("4273: %s alone reads not measured" % word, "| T1 | Paid (t1) | not measured | not measured |" in block_of(late))
         b = block_of(late.replace("02-03", "01-01") + main1)
         ok("4273: %s before a good run leaves no line" % word, "| 5 of 8 |" in b and "did not end cleanly" not in b)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -364,12 +386,12 @@ with tempfile.TemporaryDirectory() as d:
                 "**STOP, box failed: JOB_FAILED: some lower words.**", "**NOT RUN, arm cut by the 9000 s time cap: it was slow.**",
                 "**NOT RUN, aborted: cqaaaap-b01 JOB_FAILED: the canary stopped.**", "**NOT RUN, aborted: cqaaaap-b01 JOB_FAILED.** [x](https://example.invalid)"):
         b = block_of(main1 + main1.replace("02-01", "02-03").replace(ok_cell, res))
-        ok("4281: other words blank the cell: " + res, "| T1 | Paid (t1) | not measured |" in b and "did not end cleanly" not in b and "example.invalid" not in b)
+        ok("4281: other words blank the cell: " + res, "| T1 | Paid (t1) | not measured | not measured |" in b and "did not end cleanly" not in b and "example.invalid" not in b)
     b = block_of(main1 + "".join(main1.replace("02-01", d).replace(ok_cell, r) for d, r in (
         ("02-02", "**NOT RUN, no box.**"), ("02-03", "**NOT RUN, deadline: the box was removed at its deadline without being read.**"))))
-    ok("4281: no line under a cell that has no count", "| T1 | Paid (t1) | not measured |" in b and "did not end cleanly" not in b)
+    ok("4281: no line under a cell that has no count", "| T1 | Paid (t1) | not measured | not measured |" in b and "did not end cleanly" not in b)
     b = block_of(main1 + main1.replace("02-01", "02-03").replace(ok_cell, "**NOT RUN, no result.** The seed refused."))
-    ok("4273: a hand-written NOT RUN row still blanks the cell", "| T1 | Paid (t1) | not measured |" in b)
+    ok("4273: a hand-written NOT RUN row still blanks the cell", "| T1 | Paid (t1) | not measured | not measured |" in b)
     b = block_of(main1 + main1.replace("02-01", "02-03").replace(ok_cell, "**NOT RUN, aborted: <img src=x> [a](https://example.invalid).**"))
     ok("4273: free text in such a cell is not copied", "<img" not in b and "example.invalid" not in b)
     b = block_of(main1 + rel2 + bad.replace("02-02", "02-03"))

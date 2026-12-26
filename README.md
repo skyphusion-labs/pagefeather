@@ -83,18 +83,18 @@ A canary checks selected deployments and suites on one build. Each count shows h
 We run the official WordPress and WooCommerce test suites against Pagefeather and stock WordPress. CI checks the following table against the named [baseline runs](docs/results.md). A new canary does not replace those measurements. Different test totals prevent a direct comparison.
 
 <!-- conformance:begin run=#3133:stock,rc1212-b11,rc1212-b12,rc1212-b13,#2548 -->
-| Tier | Plan | WordPress | WooCommerce | WooCommerce REST API | Failures by class, our open bugs |
-| --- | --- | --- | --- | --- | --- |
-| stock | stock wp-env (Docker, WP 7.2), no Pagefeather | 118 of 118 | 218 of 229 | 211 of 214 | reference |
-| approach A | Paid (approach A, Hyperdrive, Azure) | 103 of 118 | 217 of 229 | 214 of 214 | 27 unclassified |
-| WfP kind a | Paid (WfP, kind a, Azure) | 103 of 118 | 216 of 229 | 214 of 214 | 28 unclassified |
-| WfP b-dosql | Paid (WfP, b-dosql, built-in Durable Object SQLite) | 103 of 118 | 171 of 229 (2026-12-13) | 239 of 244 (2026-12-13) | 9 suite; 37 latency; 7 unexplained; 15 unclassified; [#2089](https://github.com/skyphusion-labs/pagefeather/issues/2089), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572), [#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022), [#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570) |
-| paid-dosql | Paid (paid-dosql, built-in Durable Object SQLite) | 103 of 118 | not measured | not measured | 15 unclassified |
+| Tier | Plan | Measured | WordPress | WooCommerce | WooCommerce REST API | Failures by class, our open bugs |
+| --- | --- | --- | --- | --- | --- | --- |
+| stock | stock wp-env (Docker, WP 7.2), no Pagefeather | 2026-12-19 | 118 of 118 | 218 of 229 | 211 of 214 | reference |
+| approach A | Paid (approach A, Hyperdrive, Azure) | 2026-12-25 | 103 of 118 | 217 of 229 | 214 of 214 | 27 unclassified |
+| WfP kind a | Paid (WfP, kind a, Azure) | 2026-12-25 | 103 of 118 | 216 of 229 | 214 of 214 | 28 unclassified |
+| WfP b-dosql | Paid (WfP, b-dosql, built-in Durable Object SQLite) | 2026-12-25 | 103 of 118 | 171 of 229 (2026-12-13) | 239 of 244 (2026-12-13) | 9 suite; 37 latency; 7 unexplained; 15 unclassified; [#2089](https://github.com/skyphusion-labs/pagefeather/issues/2089), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572), [#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022), [#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570) |
+| paid-dosql | Paid (paid-dosql, built-in Durable Object SQLite) | 2026-12-25 | 103 of 118 | not measured | not measured | 15 unclassified |
 
 Not like for like, WooCommerce REST API: the totals differ (stock 214; approach A 214; WfP kind a 214; WfP b-dosql 244), so the counts in that column are not comparable.
 WfP b-dosql mixes runs: wp from #2548, wc from rc1212-b13, wc-api from rc1212-b13.
 Azure region of the MySQL server: approach A: eastus2; WfP kind a: eastus2.
-A date in a cell: that result is from an older run than the newest one in its row.
+Measured: the date of the newest result in the row. A date in a cell: that result is older.
 Passed tests of expected, per suite. Stock: run #3133, 2026-12-19; Pagefeather: run rc1212-b13, 2026-12-13; Pagefeather: run #2548, 2026-12-25, build c7ee6ba5, fad7a247. Every row and its command: [results](docs/results.md). Why each test failed: [classification](docs/results-raw/rc1212/README.md). Which tests failed: [failing tests](docs/results/failures/cqjdbq.md).
 <!-- conformance:end -->
 

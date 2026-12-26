@@ -16,7 +16,7 @@ is wp, wc or wc-api (one row may hold `wc and wc-api`; a row may end `, repeat`)
 takes the plan of the row before it in the same tag (the script exits 2 when there is none).
 A tier is one setup: the plan text of its rows WITHOUT the Azure region (#4731), so a move to a new region makes no second row. The regions of the rows
 behind the cells are named in one line under the table.
-A table cell comes from the LAST listed run that has a row for that tier and suite; a cell from an older date than the newest cell of its row carries its date; inside that run
+A table cell comes from the LAST listed run that has a row for that tier and suite; the Measured column is the date of the newest count in the row, and a cell with an older date carries it; inside that run
 a `, repeat` row wins over the first row. The cell is the row's own bold result:
 `**N of T expected, ...**`, `**N expected, M unexpected of T**` (M skipped may follow), or
 `**median M of T over K runs (A to B)**` (several runs of one arm, #2068: the cell is
@@ -267,8 +267,8 @@ def build(results_text, tags, failures_dir=None):
     mixed = []                          # (tier, [(suite, run tag)]): a tier whose cells come from more than one run
     regions = []                        # "tier: region" for the line under the table
     dated = False                       # any cell carries its date
-    out = ["| Tier | Plan | " + " | ".join(SUITE_NAMES[s] for s in SUITES) + " | Failures by class, our open bugs |",
-           "| --- | --- | " + " | ".join("---" for _ in SUITES) + " | --- |"]
+    out = ["| Tier | Plan | Measured | " + " | ".join(SUITE_NAMES[s] for s in SUITES) + " | Failures by class, our open bugs |",
+           "| --- | --- | --- | " + " | ".join("---" for _ in SUITES) + " | --- |"]
     for p in order:
         by, picks, chosen, failed = {}, {}, [], []
         for s in SUITES:
@@ -306,11 +306,12 @@ def build(results_text, tags, failures_dir=None):
         if where:
             regions.append("%s: %s" % (names[p], where))
         dates = {s: date_of(picks[s]) for s in picks if by[s] != "not measured"}
+        newest = max(dates.values(), default="not measured")   # the Measured column, so a row with only old results does not look new
         for s, day in dates.items():   # after the totals are read: a date is a label, not part of the count
-            if day < max(dates.values()):
+            if day < newest:
                 by[s] += " (%s)" % day
                 dated = True
-        out.append("| %s | %s | %s | %s |" % (names[p], p, " | ".join(by.get(s, "not measured") for s in SUITES), note))
+        out.append("| %s | %s | %s | %s | %s |" % (names[p], p, newest, " | ".join(by.get(s, "not measured") for s in SUITES), note))
     out.append("")
     for s in SUITES:
         if len(set(totals[s].values())) > 1:
@@ -322,8 +323,7 @@ def build(results_text, tags, failures_dir=None):
         out.append("%s, %s: a later run did not end cleanly, so these results are from an earlier run: %s." % (tier, plan, ", ".join(words)))
     if regions:
         out.append("Azure region of the MySQL server: %s." % "; ".join(regions))
-    if dated:
-        out.append("A date in a cell: that result is from an older run than the newest one in its row.")
+    out.append("Measured: the date of the newest result in the row." + (" A date in a cell: that result is older." if dated else ""))
     parts = []
     for t in tags:
         rows = [r for r in used if r["tag"] == t]
