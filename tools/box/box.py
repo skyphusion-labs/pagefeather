@@ -15,6 +15,9 @@
                                                 delete them (always, even on Ctrl-C), read back 404 (a HEAD that still finds
                                                 them FAILS). A --creds-late run is REFUSED unless build-done reads 200 and
                                                 FAILED and done read 404.
+                                                OPEN ROUND (#4771): `create` and `release` of a CONFORMANCE run (tests/conformance/round/round_guard.py says which) are
+                                                refused while the round lock is held or cannot be read (ROUND_READ_TOKEN). `--despite-open-round "<reason>"` goes on:
+                                                printed and appended to `round-guard-bypass.log` in the state dir. Other runs read nothing.
   box.py release2 <run> <creds2-file>           (--creds2 runs) the SECOND one-shot release, at the step the job chooses: the delete token for the remove.
                                                 REFUSED, nothing put, unless build-done, creds-read and wants-creds2 read 200 and creds2-read, FAILED and done
                                                 read 404, the instance (ids.json) reads active and running in the Vultr API, and destroy has not run. It puts at
@@ -729,6 +732,24 @@ def creds_values(path, public="", *, endpoint=""):
     return vals, sorted(pub - seen)
 
 
+def _text(path):
+    """The text of a file for the round guard, or "" for one that cannot be read (the step that needs it fails on its own)."""
+    try:
+        with open(path, errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def _round_guard():
+    """tests/conformance/round/round_guard.py (#4771: a hand box must not start in the account of an open round), loaded only by the two commands that ask it."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tests", "conformance", "round")
+    if path not in sys.path:
+        sys.path.insert(0, path)
+    import round_guard
+    return round_guard
+
+
 def main(argv):
     if len(argv) < 3:
         print(__doc__, file=sys.stderr); return 2
@@ -758,6 +779,9 @@ def main(argv):
                 fh.write(line + "\n")
         elif why_prebox:
             print("pre-box check refused the create: %s. Nothing was created. (A bypass is --no-prebox \"<reason>\": logged, never silent.)" % why_prebox, file=sys.stderr); return 2
+        stop = _round_guard().check(run, flags, d, texts=(job, untrusted, prep), creds=(_text(os.environ.get("BOX_CREDS_FILE", "")),))  # before any call that starts the box
+        if stop is not None:
+            return stop
         key_wait = os.environ.get("BOX_R2_KEY_WAIT_S", "120")
         if not re.fullmatch(r"[0-9]{1,3}", key_wait) or int(key_wait) > 600:
             print("BOX_R2_KEY_WAIT_S must be from 0 to 600 seconds: refused, nothing created", file=sys.stderr); return 2
@@ -850,6 +874,9 @@ def main(argv):
         print("created", r, "user-data bytes", len(ud)); return 0
     if cmd == "release":
         ids = _ids(d)
+        stop = _round_guard().check(run, argv[4:], d, creds=(_text(argv[3]),))  # the creds are what let the box into the account
+        if stop is not None:
+            return stop
         r = release(st, key, open(argv[3], "rb").read(), late=bool(ids.get("late")), creds_name=ids["creds_name"], state_dir=d)
         print("release", {k: v for k, v in r.items()}); return 0 if r["ok"] else 1
     if cmd == "release2":

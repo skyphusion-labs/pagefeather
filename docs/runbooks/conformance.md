@@ -158,6 +158,15 @@ Before the first write, read the account back with a short read token (section 4
 - Use the sprint tag in every name (`cf1209da`, `cf1209-wfp`, ...).
 - The WfP stack on a shared test account needs its own names. Set `NAMESPACE`, `WFP_OUTBOUND`, `WFP_SITEMAP_TITLE` and `WFP_STATE_BUCKET` (#2072). Never use `wp-wfp`, `wp-wfp-sites`, `wp-dispatch` or `wp-wfp-outbound`: another sprint's teardown deletes those by exact name on the same account.
 - A sprint that shares the account (for example the npx exit proof) may refuse to start while any WfP namespace exists. Agree a window with it, and create your stack outside its window.
+- **One account holds one round or one hand run, never both** (#4771). A separate database server is not enough: a round reads every box token, bucket and site that a hand run makes in the job account as `left`, holds at `CF_NOT_CLEAN`, opens an issue after its try limit, and cannot close until the other run is removed. A hand run makes its stacks, tokens and databases before its box, so read the lock BEFORE the first one, joined with `&&` to that step:
+
+  ```
+  ROUND_READ_TOKEN=<a token with Workers R2 Storage Read on the results account> python3 -I tests/conformance/round/rotation_guard.py && <the first step of the hand run>
+  ```
+
+  It is the reader of the token rotation step, so its refusal words start with `ROTATION_REFUSED`. Exit 0 is the only go. Mint and delete that token as section 4 says.
+- `tools/box/box.py` reads the lock again at `create` and at `release` of a conformance run (`ROUND_READ_TOKEN` in its environment). A run is a conformance run when a creds file handed to `box.py` (`BOX_CREDS_FILE`, or the file of `release`) names the job account, or its job, prep or untrusted script is `box-job.sh` or names that account. A held lock prints `ROUND_GUARD_REFUSED_OPEN` (exit 3). A lock that cannot be read prints `ROUND_GUARD_REFUSED_UNREADABLE` (exit 4). No lock prints `ROUND_GUARD free`. Other runs read nothing and need no token. To go on anyway, add `--despite-open-round "<reason>"`: it prints `ROUND_GUARD_BYPASSED_...` and appends that line to `round-guard-bypass.log` in the box state directory.
+- A round's own boxes pass: their run name is a round stem (`cqXXXXp-bNN` or `cqXXXXw-bNN`) and `BOX_RUN_MUST_CONTAIN` is that round's tag, as the broker sets them. Never give a hand run such a name. Limits: the check is against a mistake, not an enforcement; it reads the lock once, so a round that starts a moment later is not seen; it does not see a token, bucket or site made outside `box.py`; with `--creds-late`, no `BOX_CREDS_FILE` and a job that names no account, only `release` sees the run.
 
 ## 4. Tokens (mint, use, delete, read back)
 
