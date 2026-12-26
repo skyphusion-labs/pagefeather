@@ -75,6 +75,58 @@ An open round is a record in R2 that is not closed. GitHub can delay or drop a s
 
 Limit: no alert from outside GitHub Actions exists yet. MUST 28 asks for one from `skyphusion-monitor`, which needs read access to the record prefix and no delete power. I searched the open issues of this repository on 2026-12-18 and found none. Until it exists, the steps above are the only watch on an open round.
 
+### Book and free the window
+
+The window issue is #4039 (it is closed; comments and labels still work). The comment says who has the window and until when. The **label** `window-booked` on that issue is what the nightly reads. It never reads comment text: anyone can comment in a public repository.
+
+    gh issue edit 4039 --repo skyphusion-labs/pagefeather --add-label window-booked      # book: with the window comment
+    gh issue edit 4039 --repo skyphusion-labs/pagefeather --remove-label window-booked   # free: with the end note
+
+The nightly asks only "is the label set", not from when to when. So set it before the first hour of the night (22:00 UTC) whose round could still hold the lock when your window starts. A forgotten label skips each night; the watch names each such night. The label must exist in the repository. If it does not, the nightly is red (`UNREADABLE label`) and starts nothing. To make it: `gh label create window-booked --repo skyphusion-labs/pagefeather --description "A conformance window is booked: the nightly skips"`.
+
+### The nightly round
+
+`conformance-nightly` (cron each hour, at minute 17 UTC) dispatches `conformance-start` on `main` with `mode=canary` and `kinds=p-approach-a,w-b-dosql`. START keeps its gates and its lock. A scheduled run starts a round only from 22:00 to 05:00 UTC, **one start for each night**; every other hour ends green and does nothing. A night is named by the UTC date on which its window opens: 01:00 UTC on the 28th belongs to the night of the 27th. A START that failed or was refused by the lock is still that night's start. A hand dispatch of the nightly in the window counts as the night's start too. A START that a person dispatches does not.
+
+One night is at most 4 boxes and 108000 box seconds (160320 with the repeat runs of #4732). The normal end of a round is 28058 s after its start (a measured canary plus the time limits of the repeat runs; no nightly round is measured yet), so a start at 05:00 UTC ends before 12:48 UTC. The longest planned lock is 13 h 15 min, 18 h 42 min with the repeat runs, counted from when START takes the lock. It can end after 13:00 UTC on a night when a box hangs; a START that meets the lock is refused and harms nothing. Only a COLLECT pass after the deadline frees the lock, and a kept teardown item holds it longer.
+
+Before a candidate round in the morning, check that the lock is free: `gh run list --workflow conformance-collect.yml --limit 5`, then read the deadline in the START log of the nightly round (the open-round duty above).
+
+**Delivery delay (measured 2026-12-26).** The scheduler delivered the daily crons of this repository 5.5 to 10.7 h late, 21 of 21 runs. That is why the cron runs each hour (#4765): no single cron line can hit a window. After the arm, see one scheduled run start inside the window.
+
+**An hourly cron is not delivered each hour.** The `*/15` cron of `conformance-collect` had gaps of 2.7 to 9.5 h, median 5.0 h (read 2026-12-26). A night can get one or two nightly runs, or none. A skip is tried again only by the next delivered run. The watch names a night that got no start. It does not see a merge that lands after the last delivered run of a night said `MAIN_NOT_MOVED`; the next night starts on it.
+
+**The schedule is off** (`ARMED = False` in `tests/conformance/round/nightly.py`). Turn it on with a PR of its own only. That PR is the blocked merge of modified SM-24. It changes a security surface, so it needs an ernst review, and it must change the test that pins `ARMED` as `False`. Merge it only when all of these are true: the verdict by test name (#4658 part 1) is on `main`; an alert from outside GitHub Actions on a round past its deadline was seen to fire (modified SM-24, not built yet: #4764); the watch below was seen to work live; a START dispatched while a round was open was refused by START's lock; and a scheduled run was seen with `NOT_ARMED` (the hours are checked first, so this shows that GitHub delivered it inside them). Its body cites the run ids of the live checks, and gives the number of scheduled runs that were delivered inside the window in each night so far (the `NOT_ARMED` runs). In that PR, judge the result of a night by the verdict word of the round, not by the row states of the run files. After that PR merges, see one scheduled run show `start (START)`. A hand run works now: `gh workflow run conformance-nightly.yml --ref main`.
+
+The run summary says `start` or `skip` with a code. A skip is a green run, and the job shows one step `skip: <code>`.
+
+| Code | Meaning |
+|---|---|
+| `NOT_ARMED` | scheduled run while the schedule is off |
+| `NOT_MAIN` | not a run on `main` |
+| `OUT_OF_HOURS` | GitHub delivered the scheduled run outside 22:00 to 05:00 UTC |
+| `STARTED_TONIGHT` | this night has its start |
+| `WINDOW_BOOKED` | the label is set on #4039 |
+| `ROUND_BUSY` | a START or COLLECT run has not ended |
+| `MAIN_NOT_MOVED` | since the last nightly start with a full result (of the 10 newest), `main` changed only in result files (`docs/results.md`, `README.md`, the latency and failing-test run files) |
+| `RERUN` | a re-run of a scheduled run. It keeps the old commit, so it never starts. Use a hand run |
+| `UNREADABLE <what>` | a state could not be read: red run, nothing started |
+
+A START that the round lock refuses opens or comments the one issue `conformance START refused: <code>`.
+
+`conformance-nightly-watch` (cron 13:47 UTC) opens or comments one issue `conformance nightly: <code>`, one for each code it finds:
+
+| Code | Meaning |
+|---|---|
+| `NO_NIGHTLY_RUN` | no scheduled run in 26 h |
+| `NIGHTLY_RUN_RED` | a scheduled run since the oldest night looked at is red, or one has not ended after 2 h. The issue names each run, `[run <id>]` |
+| `NO_START` | a night ended with no start, and its newest run (not counting `OUT_OF_HOURS`) did not say `MAIN_NOT_MOVED`. The issue gives the skip codes of the night, or `NO_RUN` |
+| `NO_RESULT` | a night has its start and no canary run files of that commit hold every suite arm of both kinds as `READ` with no unreadable name and every latency row as `MEASURED`, on `main` or on an open results PR. A round is not judged while its longest planned lock can still be held |
+
+The watch looks at the last 3 nights that ended (a night ends for the watch at 06:00 UTC). It names each night (`[night <date>]`) and each red run (`[run <id>]`) one time, also when a person closed the issue; later watch runs stay red with no new comment. Its scheduled run is silent while the nightly is off. To see it work: `gh workflow run conformance-nightly-watch.yml --ref main`. Before the first scheduled nightly run it must end red and open `conformance nightly: NO_NIGHTLY_RUN`. While the schedule is off, the nights that have ended are named as `NO_START` with `NOT_ARMED` or `OUT_OF_HOURS`. Close the issue it opens.
+
+Limit: the watch runs on GitHub Actions, like the nightly and COLLECT. An Actions outage stops all of them. It does not replace the lead's duty above.
+
 ### Reading a round's state for a defect's cause
 
 A refusal code tells you the class. The cause is often in the round's state: `run/<id>/collect.json` in the results bucket. The lead reads it with `pf-round-state <tag>` (fleet-chezmoi#2982). The command makes a short-lived token with only R2 read on the results bucket, and deletes it when the command ends. (An R2 token cannot be scoped to a key prefix, so it can read the whole bucket.) Read the state before you guess. The token is read only, so the command cannot change or delete the state. If it cannot read (`CSTATE_UNREADABLE`, section 12), say so; an unread state is not an empty one.
