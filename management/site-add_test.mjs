@@ -1531,6 +1531,8 @@ const late = changed('operations', 'finish', finish => {
 Deno.test('#4692 an identity that an unavailable copy stored is not logged as dropped', () => setup(async f => {
   const { end } = await addOf(f, identity);
   assert.equal(end.state, 'completed');
+  // The row shows completed before the run has sent its last finish.
+  await f.service.stop();
   assert.deepEqual(site(f), rowNamed('1'.repeat(32)));
   assert.deepEqual(drops(f), []);
 }, { wrap: late }));
