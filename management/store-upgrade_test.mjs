@@ -1109,13 +1109,29 @@ test('restore: a store of the same generation that has the admin origin of the c
   await suspendAll(at);
 }, { seed: ENROLLED }));
 
-// Each command that a message prints is run as it is printed: the words come from a shell.
+// Each command that a message prints is run as it is printed. The words are split by the rules of a shell for plain
+// text, '...', \' and "$NAME". Text that a shell can read in another way is an error.
+const shellWords = (line, env) => {
+  const words = [''], parts = line.match(/ +|[\w.\/:=@%+,-]+|'[^']*'|\\'|"\$[A-Z_]+"/g) ?? [];
+  assert.equal(parts.join(''), line, 'text that is not plain');
+  for (const part of parts) {
+    if (part[0] === ' ') words.push('');
+    else words[words.length - 1] += part[0] === "'" ? part.slice(1, -1) : part === "\\'" ? "'" : part[0] === '"' ? env[part.slice(2, -1)] : part;
+  }
+  return words;
+};
+test('the words of a printed command are the words that a shell gives', () => {
+  const line = `pagefeather manage a --x 'b c' --y 'd'\\''e  f' --z "$HOME" --w '$HOME \`g\` ; "h"'`;
+  const words = execFileSync('sh', ['-c', `pagefeather() { printf '%s\\0' "$@"; }\n${line}`],
+    { env: { HOME: '/i j' }, encoding: 'utf8' }).split('\0').slice(0, -1);
+  assert.deepEqual(shellWords(line, { HOME: '/i j' }), ['pagefeather', ...words]);
+  for (const bad of ['a $HOME', 'a;b', 'a `b`', 'a "b"', "a 'b", 'a*', 'a > b', 'a\nb']) assert.throws(() => shellWords(bad, {}), bad);
+});
 const STAY = /^If a site of the list must stay in use, do not suspend it: "enroll" it with the admin origin that is right now\./m;
 const printedIn = text => text.match(/pagefeather manage .*? --record '[^']*'(?: --account "\$CLOUDFLARE_ACCOUNT_ID")?/g) ?? [];
 const asPrinted = (at, command, more = '') => {
-  const words = execFileSync('sh', ['-c', `pagefeather() { printf '%s\\0' "$@"; }\n${command}${more}`],
-    { env: { ...process.env, ...environments[at.read().provider] }, encoding: 'utf8' }).split('\0').slice(0, -1);
-  assert.equal(words.shift(), 'manage');
+  const [program, verb, ...words] = shellWords(command + more, environments[at.read().provider]);
+  assert.deepEqual([program, verb], ['pagefeather', 'manage']);
   return at.exec(...words);
 };
 const oneOf = (text, words) => {
