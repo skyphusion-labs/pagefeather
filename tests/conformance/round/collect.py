@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The COLLECT pass (#2762, #2763; epic #2758 item 5; ernst TM-CA1216 MUST 5, 6, 7, 14, 15, 17 to 19, 23 to 29).
 
-  run_collect(store, ops, now) -> {"status", "tag", "codes", "rows", "issues", "closed"}      one pass over the one open round; idempotent; a crash leaves state the next pass resumes
+  run_collect(store, ops, now) -> {"status", "tag", "codes", "rows", "issues", "closed"}      (a closed pass adds "verdict", see verdict.py) one pass over the one open round; idempotent; a crash leaves state the next pass resumes
 
 `store` (see collect_io.RoundStore, and the FakeStore of collect_test.py):
   store.load()        -> (record, cstate) for an open round, (record, None) for a closed round with its lock held, or None; raises RecordBad(code) on refusal
@@ -36,6 +36,7 @@ import kinds as K  # noqa: E402
 import plan as P  # noqa: E402
 import results as R  # noqa: E402
 import teardown as T  # noqa: E402
+import verdict as VD  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(HERE))
 import redact as RD  # noqa: E402
@@ -134,7 +135,21 @@ def _release_lock(store, run_id, out):
                               "body": "Step release_lock. Code LOCK_RELEASE_FAILED.\n" + ("" if status is None else "HTTP status %d.\n" % status)})
 
 
-def run_collect(store, ops, now, *, log_kept=None):
+def _late_word(store, run_id, out, saved):
+    """A CLOSED record that still holds the lock: the pass that closed it lost the answer to its last save or could not release the lock. Its word goes to the `verdict` job of this pass.
+    A state with no verdict (none written, or written by older code) says nothing; one that does not read or verify says "unreadable", which is red."""
+    try:
+        v = store.saved_verdict(run_id)
+    except Exception:
+        out["saved_verdict"] = "unreadable"
+        return
+    if v:
+        out["saved_verdict"] = v["word"]
+        if saved is not None:
+            saved(v)
+
+
+def run_collect(store, ops, now, *, log_kept=None, saved=None):
     out = {"status": "no_round", "tag": "?", "codes": [], "rows": [], "issues": [], "closed": False}
     try:
         loaded = store.load()
@@ -152,6 +167,7 @@ def run_collect(store, ops, now, *, log_kept=None):
     rec0, cs0 = loaded
     if rec0["state"] == "closed":
         out["status"] = "closed"
+        _late_word(store, rec0["run_id"], out, saved)   # #4658: a pass that finds a closed round gives its saved word to the verdict job; once the lock is released, no pass finds the round
         _release_lock(store, rec0["run_id"], out)
         return out
     rec, cs = copy.deepcopy(rec0), copy.deepcopy(cs0)
@@ -183,6 +199,11 @@ def run_collect(store, ops, now, *, log_kept=None):
         cs["counter"] += 1
         rec["counter"] += 1
         store.save(rec, cs)
+    if saved is not None and out["closed"]:   # #4658 S1: this pass closed the round; give the caller what the saved state holds, or None
+        try:
+            saved(store.saved_verdict(rec["run_id"]))
+        except Exception:   # the round is closed and saved: a failed read-back never loses the artifact
+            saved(None)
     if rec["state"] == "closed":
         _release_lock(store, rec["run_id"], out)
     if log_kept is not None:
@@ -553,6 +574,12 @@ def _finish(rec, cs, V, ent, td, out, tag, firsts, now, store):
             out["codes"].append("LEFTOVERS_PAST_DEADLINE")
             _issue(out, tag, "conformance round holds: final listing KEPT", "LEFTOVERS_PAST_DEADLINE", "; ".join(T.kept_items(lo)))
         return
+    try:   # #4658, TM-RP1226 N1 N2: the baseline and the commit of THIS checkout, read once, before the round may close
+        base, digest, commit = VD.own_baseline()
+    except VD.Unproven as e:
+        out["codes"].append(e.code)   # BASELINE_UNREAD or COMMIT_UNREAD: no verdict is made and the round holds, a later pass with a good checkout closes it
+        _issue(out, tag, "conformance round %s: %s cannot be read" % (tag, "the name baseline" if e.code == "BASELINE_UNREAD" else "the COLLECT commit"), e.code)
+        return
     cs["date"] = cs["date"] or _date(now)
     info = {"tag": tag, "sha": rec["sha"], "mode": rec["mode"], "date": cs["date"], "boxes": {}}
     for s, e in ent.items():
@@ -562,6 +589,8 @@ def _finish(rec, cs, V, ent, td, out, tag, firsts, now, store):
             info["boxes"][s] = {"job": v["job"], "site_kind": v["site_kind"], "arms": v["arms"], "arm_secs": v["arm_secs"], "end": _named(store, rec["run_id"], s, c["end"]), "rerun": bool(c["rerun_of"]), "scan": c["scan"]}
     rows, issues = R.build_rows(info)
     out["rows"], out["issues"] = rows, out["issues"] + issues
+    out["verdict"] = VD.make(info, {e["kind"]: V[s]["arms"] for s, e in ent.items()}, base, digest, commit)
+    cs["verdict"] = {"word": out["verdict"]["verdict"], "baseline": digest, "commit": commit, "mode": rec["mode"]}   # S1: the same save that closes the round keeps it
     fl = R.build_failures(info)   # #3215: the failing test names of every suite arm of the latest box of each job, and the count each must add up to
     if fl is not None:
         out["failures"] = fl

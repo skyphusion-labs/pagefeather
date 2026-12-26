@@ -16,6 +16,7 @@
 #                It uses a fixed yes/no output, prints no response body, and waits outside the group. The cron is a fallback.
 #                Only the newest COLLECT run dispatches, and a failed dispatch gets one retry (#2857).
 #   MUST 29      again honors again=yes even when collect fails because cleanup is incomplete after the deadline.
+#   #4658        verdict makes the run red for a test-name verdict that is not a pass. It holds nothing and reads one closed word, so "Re-run failed jobs" never repeats collect for a red word.
 name: conformance-collect
 
 on:
@@ -39,6 +40,7 @@ jobs:
     outputs:
       work: ${{ steps.flag.outputs.work }}
       again: ${{ steps.flag.outputs.again }}
+      verdict: ${{ steps.flag.outputs.verdict }}
     steps:
       - name: Check out main
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -139,3 +141,31 @@ jobs:
               exit 1
             fi
           fi
+
+  verdict:
+    needs: collect
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Make the run red for a verdict that is not a pass
+        env:
+          VERDICT: ${{ needs.collect.outputs.verdict }}
+          RESULT: ${{ needs.collect.result }}
+        run: |
+          case "$VERDICT" in
+            none) echo "verdict: no round closed in this pass" ;;
+            pass) echo "verdict: pass" ;;
+            new_failures) echo "verdict: new failures"; exit 1 ;;
+            not_measured) echo "verdict: not measured"; exit 1 ;;
+            *)
+              case "$RESULT" in
+                success) echo "verdict: no readable word (collect job: success)" ;;
+                failure) echo "verdict: no readable word (collect job: failure)" ;;
+                cancelled) echo "verdict: no readable word (collect job: cancelled)" ;;
+                skipped) echo "verdict: no readable word (collect job: skipped)" ;;
+                *) echo "verdict: no readable word (collect job: unknown)" ;;
+              esac
+              exit 1 ;;
+          esac

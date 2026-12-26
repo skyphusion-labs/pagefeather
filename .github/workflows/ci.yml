@@ -1015,6 +1015,7 @@ jobs:
           python3 -I tests/conformance/round/start_test.py
           python3 -I tests/conformance/round/preflight_canary_test.py
           python3 -I tests/conformance/round/latency_test.py
+          python3 -I tests/conformance/round/verdict_test.py
           python3 -I tests/conformance/round/failures_test.py
           python3 -I tests/conformance/round/boxlog_test.py
           python3 -I tests/conformance/latency_arm_test.py
@@ -2287,9 +2288,13 @@ jobs:
       - name: The pinned test-name baseline is cited and current (#4658, #3662)
         # tests/ci/name_baseline.json holds the unstable-test rule and the names that failed in the pinned rounds. --check is
         # red when an entry has no citation, its doc line is gone, its name is in no pinned report, or a suite pin moved.
+        # --alone is red when a diff changes an entry and also a file outside the baseline and docs/, or one under docs/results/ (TM-RP1226 SHOULD 1).
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           python3 -I tests/ci/name_baseline_test.py
           python3 -I tests/ci/name_baseline.py --check .
+          python3 -I tests/ci/name_baseline.py --alone . "$BASE_SHA"
       - name: Latency blocks on the start pages match their pinned run files (#2997)
         # tests/ci/latency_block.py renders each block between the latency markers from the one run file the
         # marker names. --check fails on a hand edit (1) or on any refusal (2). The test plants each defect.
