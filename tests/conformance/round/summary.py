@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,6 +33,7 @@ from kinds import Refused, STEM_RE  # noqa: E402
 DOMAIN = b"pf-conformance-summary-v1"
 MAX_BYTES = SR.MAX_BYTES          # the box file and the signed object of one box
 _RAW_TEXT = 100000                # a box form text or path longer than this is not a box form
+ARM_BUDGET_S = 30                 # the masks of one box form take no longer: the collect job goes on to the teardown (N17)
 
 
 def member(arm):
@@ -124,10 +126,16 @@ def extract(data, run=0, forms=()):
     return {"v": 1, "failures": failures, "over": min(over, SR.MAX_COUNT), "masked": min(masked, SR.MAX_COUNT)}
 
 
+def _in_time(stop):
+    if time.monotonic() > stop:
+        raise ValueError("time")
+
+
 def _box_section(data, forms):
-    """One box form to a strict section. Raises ValueError on a key, type or bound the form does not allow; the text and the paths are masked here, not judged."""
+    """One box form to a strict section. Raises ValueError on a key, type or bound the form does not allow, or when the masks pass ARM_BUDGET_S; the text and the paths are masked here, not judged."""
+    stop = time.monotonic() + ARM_BUDGET_S
     obj = json.loads(data.decode("utf-8"), object_pairs_hook=REC._no_dup_pairs, parse_constant=REC._no_const)
-    if not isinstance(obj, dict) or set(obj) != {"v", "failures", "over", "masked"} or obj["v"] != 1 or type(obj["masked"]) is not int or not 0 <= obj["masked"] <= SR.MAX_COUNT:
+    if not isinstance(obj, dict) or set(obj) != {"v", "failures", "over", "masked"} or type(obj["v"]) is not int or obj["v"] != 1 or type(obj["masked"]) is not int or not 0 <= obj["masked"] <= SR.MAX_COUNT:
         raise ValueError("form")
     if not isinstance(obj["failures"], list) or len(obj["failures"]) > SR.MAX_FAILURES:
         raise ValueError("failures")
@@ -136,12 +144,14 @@ def _box_section(data, forms):
         if not isinstance(f, dict) or set(f) != SR.FAILURE_KEYS or not isinstance(f["text"], str) or len(f["text"]) > _RAW_TEXT \
                 or not isinstance(f["requests"], list) or len(f["requests"]) > SR.MAX_REQUESTS:
             raise ValueError("failure")
+        _in_time(stop)
         text, n = FT.clean_text(f["text"], forms)
         masked += n
         reqs = []
         for r in f["requests"]:
             if not isinstance(r, dict) or set(r) != SR.REQUEST_KEYS or not isinstance(r["path"], str) or len(r["path"]) > _RAW_TEXT or re.search(r"[?#%=&@:]", r["path"]):
                 raise ValueError("request")
+            _in_time(stop)
             path, n = FT.clean_path(r["path"], forms)
             masked += n
             reqs.append(dict(r, path=path))
@@ -152,8 +162,9 @@ def _box_section(data, forms):
     return sec
 
 
-def read_box(files, arms, deadline=False, scan="release", forms=()):
-    """files: the released members of the box; arms: the suite arms of the job; forms: redact.all_forms of the values this job holds. One section per arm. NEVER raises (N17).
+def read_box(files, arms, names, deadline=False, scan="release", forms=()):
+    """files: the released members of the box; arms: the suite arms of the job; names: failures.box_verdict of the SAME box; forms: redact.all_forms of the values this job holds.
+    One section per arm. NEVER raises (N17). A section that does not agree with the names of its arm (SR.agreement) is REFUSED.
     The precedence is that of the suite end: a deadline or a held scan reads nothing from the box."""
     out = {}
     for arm in [a for a in FL.SUITE_ARMS if a in arms]:
@@ -169,7 +180,8 @@ def read_box(files, arms, deadline=False, scan="release", forms=()):
             elif len(data) > MAX_BYTES:
                 out[arm] = SR.no_read("OVER_CAP")
             else:
-                out[arm] = _box_section(bytes(data), forms)
+                sec = _box_section(bytes(data), forms)
+                out[arm] = SR.no_read("REFUSED") if SR.agreement(sec, (names or {}).get(arm)) else sec
         except Exception:   # noqa: BLE001 - N17: whatever a box wrote, the summary is a state and nothing else changes
             out[arm] = SR.no_read("REFUSED")
     return out
@@ -218,21 +230,27 @@ def open_summary(data, key, run_id, stem):
     if not ok or not hmac.compare_digest(want.encode("ascii"), env["mac"].encode("utf-8", "replace")):
         raise Refused("SUMMARY_MAC", "the summary object signature does not verify")
     b = env["state"]
-    if set(b) != {"v", "run_id", "stem", "arms"} or b["v"] != 1 or b["run_id"] != run_id or b["stem"] != stem or not _arms_ok(b["arms"]):
+    if set(b) != {"v", "run_id", "stem", "arms"} or type(b["v"]) is not int or b["v"] != 1 or b["run_id"] != run_id or b["stem"] != stem or not _arms_ok(b["arms"]):
         raise Refused("SUMMARY_BODY", "the summary object is for another box or is not well formed")
     return b["arms"]
 
 
-def summary_file(tag, date, sha, mode, rows):
-    """(path, text) of the committed file, from rows of {"tier", "arm", "state", "failures", "over", "masked"}. Raises ValueError("OUT_SUMMARY") on any deviation."""
+def summary_file(tag, date, sha, mode, rows, names_file):
+    """(path, text) of the committed file, from rows of {"tier", "arm", "state", "failures", "over", "masked"} and the bytes of the names file of the same PR.
+    A section that does not agree with that file is written as REFUSED, so this never writes what CI refuses. Raises ValueError("OUT_SUMMARY") on any deviation."""
     try:
+        names = FR.parse_text(names_file)
         secs = {}
         for row in rows:
             key = (row["tier"], row["arm"])
             if key in secs or set(row) != SR.SECTION_KEYS | {"tier", "arm"}:
                 raise ValueError("row")
-            secs[key] = {k: row[k] for k in SR.SECTION_KEYS}
+            sec = {k: row[k] for k in SR.SECTION_KEYS}
+            if not SR.section_ok(sec):
+                raise ValueError("section")
+            secs[key] = SR.no_read("REFUSED") if SR.agreement(sec, names["sections"].get(key)) else sec
         data = SR.render_file({"tag": tag, "date": date, "sha": sha, "mode": mode, "sections": secs})
+        SR.check_names(SR.parse_text(data), names)
     except (SR.RowError, KeyError, TypeError, ValueError):
         raise ValueError("OUT_SUMMARY") from None
     path = "%s/%s.md" % (SR.SUMMARY_DIR, tag)

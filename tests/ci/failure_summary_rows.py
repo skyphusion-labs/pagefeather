@@ -22,7 +22,7 @@ A state other than READ holds no failure and no count.
 This module is stdlib only. Every refusal is a RowError whose text is fixed words and a line number; a message never holds a byte of the input.
 
 CLI:  python3 -I tests/ci/failure_summary_rows.py --check-repo <root>
-          every file of the dir parses, and each of its names is in the names file of the same round, tier and arm (absent dir: ok)
+          every file of the dir parses, and each section agrees with the names file of the same round, tier and arm (absent dir: ok)
 Exit 0 when ok, exit 2 on a refusal.
 """
 import datetime
@@ -74,14 +74,14 @@ def _opt(x, lo, hi):
 
 
 def request_ok(r):
-    return (isinstance(r, dict) and set(r) == REQUEST_KEYS and r["method"] in METHODS and isinstance(r["path"], str) and FT.clean_path(r["path"]) == (r["path"], 0)
+    return (isinstance(r, dict) and set(r) == REQUEST_KEYS and r["method"] in METHODS and isinstance(r["path"], str) and FT.clean_path(r["path"]) == (r["path"], 0) and not FT.residue(r["path"])
             and (r["status"] == 0 and type(r["status"]) is int or _int(r["status"], 100, 599)) and _int(r["ms"], 0, MAX_REQ_MS))
 
 
 def failure_ok(f):
     return (isinstance(f, dict) and set(f) == FAILURE_KEYS and FR.valid_name(f["name"]) and f["class"] in FT.CLASSES
             and _opt(f["line"], 1, MAX_LINE) and _opt(f["column"], 1, MAX_COLUMN) and _opt(f["ms"], 0, MAX_MS) and _int(f["run"], 0, MAX_RUN) and _int(f["other"], 0, MAX_COUNT)
-            and isinstance(f["text"], str) and len(f["text"]) <= FT.TEXT_MAX and FT.clean_text(f["text"]) == (f["text"], 0) and f["text"] != "(none)"
+            and isinstance(f["text"], str) and len(f["text"]) <= FT.TEXT_MAX and FT.clean_text(f["text"]) == (f["text"], 0) and f["text"] != "(none)" and not FT.residue(f["text"])
             and isinstance(f["requests"], list) and len(f["requests"]) <= MAX_REQUESTS and all(request_ok(r) for r in f["requests"]))
 
 
@@ -97,6 +97,20 @@ def section_ok(sec):
         return False
     names = [f["name"] for f in sec["failures"]]
     return names == sorted(set(names))
+
+
+def _count_of(sec):
+    return len(sec["failures"]) + sec["over"]
+
+
+def agreement(sec, names):
+    """None when a READ section agrees with the names section of the same box and arm, else the code: each written name is listed there, and written plus
+    over is the number of failed tests there. COLLECT, the job that opens the results PR and CI all ask this one function."""
+    if sec["state"] != READ:
+        return None
+    if not isinstance(names, dict) or names.get("state") != READ or not set(f["name"] for f in sec["failures"]) <= set(names["names"]):
+        return "NAME_NOT_LISTED"
+    return None if _count_of(sec) == len(names["names"]) + names["unreadable"] else "COUNT_MISMATCH"
 
 
 def _fig(x):
@@ -129,12 +143,16 @@ def render_file(run):
         raise RowError("BAD_RUN", 0)
     keys = [k for k in _ORDER if k in secs]
     out = ["# Failure summaries of round %s: date %s, main %s, mode %s" % (tag, date, sha, mode)]
-    reserve = [_size(_section_lines(k, no_read("OVER_CAP"))) for k in keys]
-    for i, key in enumerate(keys):
-        lines = _section_lines(key, secs[key])
-        if _size(out) + _size(lines) + sum(reserve[i + 1:]) > MAX_BYTES:
-            lines = _section_lines(key, no_read("OVER_CAP"))
-        out += lines
+    full = {k: _section_lines(k, secs[k]) for k in keys}
+    short = {k: _section_lines(k, no_read("OVER_CAP")) for k in keys}
+    used, kept = _size(out) + sum(_size(x) for x in short.values()), set()
+    for key in sorted(keys, key=lambda k: _size(full[k][1:])):   # the smallest first (equal ones in canonical order): one large box cannot push out the others
+        extra = _size(full[key]) - _size(short[key])
+        if used + extra <= MAX_BYTES:
+            kept.add(key)
+            used += extra
+    for key in keys:
+        out += full[key] if key in kept else short[key]
     data = ("\n".join(out) + "\n").encode("ascii")
     parse_text(data)
     return data
@@ -214,13 +232,13 @@ def parse_text(data):
 
 
 def check_names(run, names_run):
-    """Every written name is a name the names file of the same round, tier and arm holds: the summary cannot name a test that did not fail."""
+    """Every section agrees with the names file of the same round, tier and arm (agreement): the summary cannot name a test that did not fail, or lose one."""
     if any(run[k] != names_run[k] for k in ("tag", "date", "sha", "mode")):
         raise RowError("HEADER_MISMATCH", 1)
     for key, sec in run["sections"].items():
-        have = names_run["sections"].get(key)
-        if sec["state"] == READ and (have is None or have["state"] != READ or not set(f["name"] for f in sec["failures"]) <= set(have["names"])):
-            raise RowError("NAME_NOT_LISTED", 0)
+        code = agreement(sec, names_run["sections"].get(key))
+        if code:
+            raise RowError(code, 0)
 
 
 def _read(path):

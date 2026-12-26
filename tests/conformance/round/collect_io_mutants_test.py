@@ -35,6 +35,8 @@ STUBS = ["test_a_job_log_named_in_held_back_cap_is_a_hold_even_when_the_stub_rel
 DIRECT_HELD = ["test_read_members_refuses_a_held_member_on_its_own"]
 DIRECT_DUP = ["test_read_members_refuses_a_repeated_member_name_on_its_own"]
 
+CI_DEPS += ("failure_text.py", "failure_summary_rows.py")   # round/summary.py (#4176)
+
 MUTANTS = [   # (name, [edits], tests that must go red)
     ("latency cap removed", [('if n == "latency.txt" and m.size > LAT.MAX_FILE:', 'if False:')], ["test_latency_member_release_and_size"]),
     ("latency release bypassed", [('if n not in MEMBERS or ("results/" + n) not in released or not m.isfile():',

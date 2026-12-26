@@ -28,9 +28,14 @@ TEXT_MAX = 140
 PATH_MAX = 160
 PATH_PARTS = 12
 _RAW_CUT = 8000     # characters of one message that are read at all
-_LINE_CUT = 4000    # characters of the joined line; every mask below is linear or bounded on a line of this size
+_LINE_CUT = 600     # characters of each picked line. The lines are picked and cut BEFORE any shape runs.
+_RUN_MAX = 64       # redact.SECRET_KV costs the cube of one unbroken run of word characters, so no longer run reaches any shape
+_LONG_WORD = re.compile(r"[\w.%%-]{%d,}" % (_RUN_MAX + 1))
+# The words of a long run that a shape keys on: the run is replaced by the last one, so the value after it is still masked.
+_KEY_WORD = re.compile(r"(?i)password|passwd|pwd|secret|token|api[_-]?key|consumer[_-]?key|nonce|security|cookie|authorization")
 # The error classes are runner.py's closed list. `timeout` is a TIME LIMIT and nothing else (classify): an expect() that waited and got a wrong value is not one.
 CLASSES = tuple(n for n, _ in RN._ERR_CLASSES) + ("other",)
+_OLD_WAIT = "waiting for expect("   # an older Playwright says `Timed out <n>ms waiting for expect(...)` for a wrong value
 _TIME_LIMIT = re.compile(r"(?i)\bTimeoutError\b|\btimeout\b.{0,80}\bexceeded\b|\btimed out\b|\bETIMEDOUT\b")
 MARKERS = ("(url)", "(secret)", "(long)", "(x)", "(host)", "(ip)", "(mail)", "(query)")
 _ANSI = re.compile(r"\x1b\][^\x07\x1b]{0,2000}(?:\x07|\x1b\\)|\x1b\[[0-9;?]{0,32}[ -/]{0,4}[@-~]|\x1b.")
@@ -39,12 +44,19 @@ _QUERY = re.compile(r"\?[^\s\"'<>=?]{0,200}=[^\s\"'<>]{0,2000}")
 _FRAGMENT = re.compile(r"(?<=[A-Za-z0-9/._-])#[^\s\"'<>]{1,2000}")
 _MAIL = re.compile(r"(?<![^\s\"'<>(\[=:,;/])[^\s@\"'<>(\[=:,;/]{1,64}@[A-Za-z0-9.-]{1,253}")
 _STEM = re.compile(r"(?i)(?:wp-|site-)?(?<![A-Za-z0-9])cq[a-z0-9]{4}[pw](?![A-Za-z0-9]{3})[A-Za-z0-9_-]{0,60}")
-_IPV4 = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])(?::[0-9]{1,5})?")
-_IPV6 = re.compile(r"(?<![A-Za-z0-9:])(?:[0-9A-Fa-f]{0,4}:){3,7}[0-9A-Fa-f]{0,4}(?![A-Za-z0-9:])|(?<![A-Za-z0-9:])(?:[0-9A-Fa-f]{1,4}:){0,6}:(?::[0-9A-Fa-f]{1,4}){1,7}(?![A-Za-z0-9:])")
-_LOCALHOST = re.compile(r"(?i)(?<![A-Za-z0-9_.-])localhost(?::[0-9]{1,5})?(?![A-Za-z0-9_-])")
+_IPV4 = re.compile(r"(?<![0-9])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])(?::[0-9]{1,5})?")
+_IPV6 = re.compile(r"(?<![A-Za-z0-9])(?:[0-9A-Fa-f]{0,4}:){3,7}[0-9A-Fa-f]{0,4}(?![A-Za-z0-9])|(?<![A-Za-z0-9])(?:[0-9A-Fa-f]{1,4}:){0,6}:(?::[0-9A-Fa-f]{1,4}){1,7}(?![A-Za-z0-9])")
+_LOCALHOST = re.compile(r"(?i)(?<![A-Za-z0-9-])localhost(?::[0-9]{1,5})?(?![A-Za-z0-9-])")
 # A host with no scheme: dotted labels that end in a label that starts with a letter. Each repeat ends in a dot, so the match cannot backtrack across labels.
-_HOST = re.compile(r"(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]{1,63}\.){1,12}[A-Za-z][A-Za-z0-9-]{1,23}(?![A-Za-z0-9_-])(?::[0-9]{1,5})?")
+# A dot before and a `_` after do NOT end the search: `.shop.example.com` (a cookie domain) and `example.com_backup` are hosts.
+_HOST = re.compile(r"(?<![A-Za-z0-9_-])(?:[A-Za-z0-9_-]{1,63}\.){1,12}[A-Za-z][A-Za-z0-9-]{1,23}(?![A-Za-z0-9-])(?::[0-9]{1,5})?")
 _FILE_SUFFIX = ("js", "mjs", "cjs", "ts", "tsx", "jsx", "json", "php", "css", "png", "jpg", "jpeg", "gif", "svg", "webp", "txt", "html", "xml")
+# The one middle part a file name of three parts may have (`upload.spec.ts`, `jquery.min.js`). A host with a file suffix is still a host.
+_FILE_MIDDLE = ("test", "spec", "min", "setup", "config", "d", "module", "block", "asset")
+# The matcher chains of an expect() message (`).not.toBeVisible`, `).resolves.toBe`): no top-level domain has this `to` and a capital.
+_CHAIN = re.compile(r"(?:(?:resolves|rejects)\.)?(?:not\.)?to[A-Z][A-Za-z]{1,40}")
+# A second look that shares no rule with the masks: the strict parser refuses a text or path that still holds an IPv4 or a domain of the estate.
+_RESIDUE = re.compile(r"(?i)(?<![0-9])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?![0-9])|\.(?:workers\.dev|pages\.dev|azure\.com|azurewebsites\.net|windows\.net|psdb\.cloud)(?![A-Za-z0-9-])")
 # The dotted names of Playwright and JavaScript that an error text holds. An exact list: every other dotted name is taken for a host.
 _CALLS = frozenset(["Object.is"] + ["%s.%s" % (o, m) for o in ("page", "locator", "frame", "frameLocator", "elementHandle", "browserContext", "apiRequestContext", "expect", "browser", "keyboard", "mouse")
                                     for m in ("goto", "click", "dblclick", "fill", "type", "press", "check", "uncheck", "hover", "focus", "reload", "evaluate", "selectOption", "selectText",
@@ -65,14 +77,24 @@ def classify(status, message):
     every expect() failure names its timeout there, and it is a wrong value."""
     lines = [l for l in visible(str(message)[:_RAW_CUT]).split("\n") if l.strip()]
     first = lines[0] if lines else ""
-    if status == "timedOut" or _TIME_LIMIT.search(first):
+    if status == "timedOut" or (_TIME_LIMIT.search(first) and _OLD_WAIT not in first):
         return "timeout"
     return next((n for n, rx in RN._ERR_CLASSES if n != "timeout" and rx.search(first)), "other")
 
 
+def residue(s):
+    """True when s still holds an address or an estate domain, whatever the masks said of it."""
+    return _RESIDUE.search(s) is not None
+
+
+def _is_file(name):
+    parts = name.split(".")
+    return parts[-1].lower() in _FILE_SUFFIX and (len(parts) == 2 or (len(parts) == 3 and parts[1] in _FILE_MIDDLE))
+
+
 def _host(m):
     name = m.group(0).split(":")[0]
-    if name in _CALLS or name.rsplit(".", 1)[1].lower() in _FILE_SUFFIX:
+    if name in _CALLS or _CHAIN.fullmatch(name) or _is_file(name):
         return m.group(0)
     return "(host)"
 
@@ -107,6 +129,24 @@ def _marks(s):
     return sum(s.count(m) for m in MARKERS)
 
 
+def _shorten(line):
+    """line with each run over _RUN_MAX replaced by the key word it holds, else `(long)`. Returns (text, count)."""
+    def one(m):
+        words = _KEY_WORD.findall(m.group(0))
+        return words[-1] if words else "(long)"
+    return _LONG_WORD.subn(one, line)
+
+
+def _pick(lines):
+    """The lines a summary is made of: the first, the two that say what an assertion wanted and got, and the later `Error:` line that says why (a real
+    expect() failure has no `Received:` line). A thrown object starts with `{`: its `message:` line stands for it."""
+    rest = lines[1:]
+    head = lines[:1]
+    if lines[0] == "{":
+        head = [l for l in rest if l.startswith("message:")][:1] or head
+    return head + [l for l in rest if l.startswith(("Expected", "Received"))][:2] + [l for l in rest if l.startswith("Error:")][:1]
+
+
 def _pass(raw, forms):
     s = _cut(raw, _RAW_CUT)
     for _ in range(3):
@@ -115,15 +155,18 @@ def _pass(raw, forms):
     count = 0
     if forms:
         s, count = RD.mask_values(s, forms)
-    s, n = RD.redact_text(s)
-    count += n
-    s = s.replace("***", "(secret)")
     lines = [l.strip() for l in s.split("\n") if l.strip()]
     if not lines:
         return "", count
-    # The first line, and the two lines that say what an assertion wanted and what it got: they are how a wrong value reads.
-    line = " / ".join([lines[0]] + [l for l in lines[1:] if l.startswith(("Expected", "Received"))][:2])
-    line, n = _premask(_cut(line, _LINE_CUT))
+    picked = []
+    for line in _pick(lines):
+        line, n = _shorten(_cut(line, _LINE_CUT))
+        picked.append(line)
+        count += n
+    s, n = RD.redact_text("\n".join(picked))
+    count += n
+    s = s.replace("***", "(secret)")
+    line, n = _premask(" / ".join(l.strip() for l in s.split("\n") if l.strip()))
     count += n
     if not line.strip():
         return "", count
@@ -132,14 +175,14 @@ def _pass(raw, forms):
 
 
 def clean_text(raw, forms=()):
-    """(text, masked) for one error message. Never raises on a string."""
+    """(text, masked) for one error message. Never raises on a string. A text that comes back unchanged masked nothing: its count is 0."""
     if not isinstance(raw, str):
         return "", 0
     text, count = _pass(raw, forms)
     for _ in range(4):
         again, n = _pass(text, forms)
         if again == text:
-            return text, count
+            return text, count if text != raw else 0
         text, count = again, count + n
     return "(x)", count + 1   # no fixed point: publish nothing of it
 

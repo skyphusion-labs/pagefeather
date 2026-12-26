@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -91,8 +92,31 @@ def box(failures, **kw):
     return json.dumps(dict({"v": 1, "failures": failures, "over": 0, "masked": 0}, **kw)).encode()
 
 
-def one(data, **kw):
-    return S.read_box({"summary-wp.json": data}, ["wp"], **kw)["wp"]
+def listed(data):
+    """The names verdict (failures.py form) that goes with a box form: what the box wrote is what the first report named."""
+    try:
+        obj = json.loads(data)
+        names = sorted(set(f["name"] for f in obj["failures"] if isinstance(f["name"], str)))
+        return {"state": "READ", "names": names, "unreadable": obj["over"]}
+    except Exception:   # noqa: BLE001 - a broken box form is refused before the names are read
+        return {"state": "READ", "names": [], "unreadable": 0}
+
+
+def one(data, names=None, **kw):
+    return S.read_box({"summary-wp.json": data}, ["wp"], {"wp": listed(data) if names is None else names}, **kw)["wp"]
+
+
+def names_file(names=("a.spec.ts > t",), unreadable=0, tier="w-kind-a", date="2026-12-26"):
+    return FR.render_file({"tag": "cqab12", "date": date, "sha": "a" * 40, "mode": "round",
+                           "sections": {(tier, "wp"): {"state": "READ", "names": list(names), "unreadable": unreadable}}})
+
+
+# Shapes around a host or an address that a mask with a lookbehind or a file-suffix exemption let through (#4176 review).
+AROUND = (".%s", "*.%s", "...%s", "x.%s", "%s_backup", "%s.html", "%s.json", "%s.png", ".%s.js", "host=%s", "_.%s:443", "%s..")
+TARGETS = (P["host"], P["db-host"], P["ipv4"], "a.b.c.d.e.f.g.h.i.j.k.l.m.n.acct-name.workers.dev")
+# A real Playwright 1.6x failure of an expect(): no `Received:` line, and the reason is on a later `Error:` line.
+VISIBLE = ("Error: expect(locator).toBeVisible() failed\n\nLocator: getByRole('menuitem', { name: 'Physical product' })\nExpected: visible\n"
+           "Timeout: 10000ms\nError: element(s) not found\n\nCall log:\n  - Expect \"toBeVisible\" with timeout 10000ms\n")
 
 
 class Masks(unittest.TestCase):
@@ -110,15 +134,54 @@ class Masks(unittest.TestCase):
         self.assertEqual((text, n), ("Error: at (host) from (ip)", 2))
 
     def test_playwright_words_stay_readable(self):
-        for line in ("TimeoutError: page.goto: Timeout 10000 ms exceeded.", "Error: expect(locator).toBeVisible() failed", "Error: locator.waitFor: media-upload.test.js", "Error: browser.newContext: apiRequestContext.post: page.waitForResponse:"):
+        for line in ("TimeoutError: page.goto: Timeout 10000 ms exceeded.", "Error: expect(locator).toBeVisible() failed", "Error: locator.waitFor: media-upload.test.js", "Error: expect(locator).not.toBeVisible() failed", "Error: expect(received).resolves.not.toBe(expected) upload.spec.ts jquery.min.js", "Error: browser.newContext: apiRequestContext.post: page.waitForResponse:"):
             self.assertEqual(FT.clean_text(line)[0], re.sub(r"\s+", " ", line))
 
     def test_a_very_long_line_is_quick(self):
-        start = time.monotonic()
-        for message in ("a." * 200000, "A1" * 200000, "x " * 200000, "?" * 100000 + "=", ":" * 100000, "a@" * 100000, HOSTILE * 2000):
+        runs = [u * (8000 // len(u)) for u in ("a", "xxxx-", "a.", "pwd", "token", "apassworda", "secret.", "%", "a+", "_nonce", "cookie=")]
+        lines = [r + "\nExpected: " + r + "\nReceived: " + r + "\nError: " + r for r in (("pwd" * 21 + " ") * 40, "cookie: " + "%" * 7000, "curl " + "-u a" * 2000)]
+        for message in runs + lines + ["a." * 200000, "A1" * 200000, "x " * 200000, "?" * 100000 + "=", ":" * 100000, "a@" * 100000, HOSTILE * 2000]:
+            start = time.process_time()
             text, _ = FT.clean_text(message)
+            FT.classify("failed", message)
+            self.assertLess(time.process_time() - start, 0.5, "%r (%d characters)" % (message[:30], len(message)))
             self.assertLessEqual(len(text), 140)
-        self.assertLess(time.monotonic() - start, 20)
+
+    def test_a_long_key_still_masks_its_value(self):
+        for key in ("password", "api_token", "x_nonce", "cookie: a", "authorization: Bearer "):
+            text, n = FT.clean_text("Error: " + "z" * 90 + key + "=OnlyLetters")
+            self.assertNotIn("OnlyLetters", text, key)
+            self.assertGreater(n, 0)
+
+    def test_a_host_or_an_address_in_any_position_is_masked(self):
+        for target in TARGETS:
+            for around in AROUND:
+                value = around % target
+                for message in ("Error: got %s now" % value, "Error: x\nExpected: %s" % value, "Error: " + value):
+                    text, n = FT.clean_text(message)
+                    self.assertNotRegex(text, r"acct-name|azure|203\.0\.113", message)
+                    self.assertGreater(n, 0, message)
+                path, n = FT.clean_path("/%s/x" % value)
+                self.assertNotRegex(path, r"acct-name|azure|203\.0\.113", value)
+        for message in ("Error: x.localhost", "Error: localhost_a", "Error: ip:2001:db8:85a3:0:0:8a2e:370:7334", "Error: at 2001:db8:85a3:0:0:8a2e:370:7334: refused", "Error: ip:2001:db8::8a2e:370:7334"):
+            self.assertNotRegex(FT.clean_text(message)[0], r"localhost|8a2e", message)
+
+    def test_the_proof_of_a_fixed_point_counts_nothing(self):
+        bits = ["curl -u admin:hunter2", "wget --user u:pw", "-uname:value", "Error:", "Expected:", "password=", "token: 'abc def'", "Authorization: Basic", "Cookie: a=b", "nonce=abc123", "(secret)", "(x)",
+                "***", "1234.5.6.7", "1.2.3.4567", ".workers.dev", "u:pw@host.tld", "https://a.b/c?d=1#e", "\n", " ", "=", ":", "/", ".", "a.b.co", "10.0.0.1", "2001:db8::1", "x" * 30, "A1" * 8, "@", "%40", "\"", "'"]
+        rng = random.Random(4176)
+        for _ in range(4000):
+            message = rng.choice(["", " "]).join(rng.choice(bits) for _ in range(rng.randint(1, 8)))
+            text, _n = FT.clean_text(message)
+            self.assertEqual(FT.clean_text(text), (text, 0), repr(message))
+            self.assertFalse(FT.residue(text), repr(message))   # what the filter gives, the parser takes: no box text turns its arm into REFUSED
+
+    def test_a_real_expect_failure_keeps_its_reason(self):
+        text, masked = FT.clean_text(VISIBLE)
+        self.assertEqual((text, masked), ("Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found", 0))
+        self.assertEqual(FT.classify("failed", VISIBLE), "other")
+        thrown = "{\n  code: 'write_loss',\n  message: 'The request did not complete.',\n  data: { status: 503 }\n}"
+        self.assertEqual(FT.clean_text(thrown)[0], "message: The request did not complete. ,")
 
     def test_a_time_limit_is_not_a_wrong_value(self):
         self.assertEqual(FT.classify("failed", "TimeoutError: locator.click: Timeout 10000ms exceeded."), "timeout")
@@ -127,6 +190,7 @@ class Masks(unittest.TestCase):
         wrong = "Error: \x1b[2mexpect(\x1b[22mlocator\x1b[2m).\x1b[22mtoHaveText(expected) failed\n\nExpected: \"a\"\nReceived: \"b\"\nTimeout: 10000ms\n\nCall log:\n  - with timeout 10000ms"
         self.assertEqual(FT.classify("failed", wrong), "other")
         self.assertIn('Expected: a / Received: b', FT.clean_text(wrong)[0])
+        self.assertEqual(FT.classify("failed", "Error: Timed out 5000ms waiting for expect(locator).toHaveText(expected)"), "other")
 
     def test_values_the_job_holds_are_masked_in_every_encoding(self):
         value = "OnlyLettersSecret"
@@ -234,14 +298,48 @@ class Collect(unittest.TestCase):
             self.assertEqual(one(data), SR.no_read("REFUSED"), why)
         self.assertEqual(one(box([failure(requests=[req])]))["state"], "READ")
 
+    def test_a_name_or_a_count_that_the_names_do_not_hold_is_refused(self):
+        held = {"state": "READ", "names": ["a.spec.ts > t"], "unreadable": 2}
+        self.assertEqual(one(box([failure()], over=2), names=held)["state"], "READ")
+        cases = {"a name that did not fail": (box([failure(name="zz.spec.ts > never failed")], over=2), held),
+                 "no failure beside three named": (box([]), held),
+                 "one more than named": (box([failure()], over=3), held),
+                 "names not read": (box([failure()]), {"state": "PARSE", "names": [], "unreadable": 0}),
+                 "no names for the arm": (box([failure()]), {})}
+        for why, (data, names) in cases.items():
+            self.assertEqual(one(data, names=names), SR.no_read("REFUSED"), why)
+        self.assertEqual(S.read_box({"summary-wp.json": box([failure()])}, ["wp"], None)["wp"], SR.no_read("REFUSED"))
+
+    def test_a_box_form_has_a_time_budget(self):
+        clock = [0.0]
+
+        def tick():
+            clock[0] += S.ARM_BUDGET_S / 2.5
+            return clock[0]
+        real, S.time.monotonic = S.time.monotonic, tick
+        try:
+            sec = one(box([failure(name="n%d" % i) for i in range(5)]))
+        finally:
+            S.time.monotonic = real
+        self.assertEqual(sec, SR.no_read("REFUSED"))
+
+    def test_the_version_is_the_integer_1(self):
+        for v in (b"1.0", b"true", b"2"):
+            self.assertEqual(one(b'{"v":%s,"failures":[],"over":0,"masked":0}' % v), SR.no_read("REFUSED"), v)
+        env = json.loads(S.seal_summary(RUN, "cqab12p-b01", {"wp": one(box([]))}, b"k" * 32))
+        for v in (1.0, True):
+            body = dict(env["state"], v=v)
+            with self.assertRaises(Refused):
+                S.open_summary(S._canon({"state": body, "mac": S._mac(b"k" * 32, body)}), b"k" * 32, RUN, "cqab12p-b01")
+
     def test_states_and_precedence(self):
         good = box([failure()])
         self.assertEqual(one(None)["state"], "NO_SUMMARY")
         self.assertEqual(one(good + b" " * S.MAX_BYTES)["state"], "OVER_CAP")
         self.assertEqual(one(good, deadline=True)["state"], "DEADLINE")
         self.assertEqual(one(good, scan="hold")["state"], "SCAN_HOLD")
-        self.assertEqual(S.read_box({"summary-wp.json": good, "summary-wp.json.bad": b"1"}, ["wp"])["wp"]["state"], "REFUSED")
-        self.assertEqual(S.read_box(None, ["wc", "wp", "nope"]), {"wp": SR.no_read("NO_SUMMARY"), "wc": SR.no_read("NO_SUMMARY")})
+        self.assertEqual(S.read_box({"summary-wp.json": good, "summary-wp.json.bad": b"1"}, ["wp"], {"wp": listed(good)})["wp"]["state"], "REFUSED")
+        self.assertEqual(S.read_box(None, ["wc", "wp", "nope"], {}), {"wp": SR.no_read("NO_SUMMARY"), "wc": SR.no_read("NO_SUMMARY")})
 
     def test_signed_object(self):
         key, arms = b"k" * 32, {"wp": one(box([failure()]))}
@@ -272,12 +370,28 @@ class Collect(unittest.TestCase):
 
     def test_summary_file(self):
         row = dict(one(box([failure()])), tier="w-kind-a", arm="wp")
-        path, text = S.summary_file("cqab12", "2026-12-26", "a" * 40, "round", [row])
+        path, text = S.summary_file("cqab12", "2026-12-26", "a" * 40, "round", [row], names_file())
         self.assertEqual(path, "/".join([SR.SUMMARY_DIR, "cqab12" + ".md"]))
         self.assertEqual(SR.parse_text(text.encode())["sections"][("w-kind-a", "wp")]["failures"], [failure()])
         for rows in ([row, row], [dict(row, extra=1)], [dict(row, failures=[failure(text=P["host"])])], [{}], []):
             with self.assertRaisesRegex(ValueError, "OUT_SUMMARY"):
-                S.summary_file("cqab12", "2026-12-26", "a" * 40, "round", rows)
+                S.summary_file("cqab12", "2026-12-26", "a" * 40, "round", rows, names_file())
+        for bad in (b"", names_file(date="2026-12-25")):
+            with self.assertRaisesRegex(ValueError, "OUT_SUMMARY"):
+                S.summary_file("cqab12", "2026-12-26", "a" * 40, "round", [row], bad)
+
+    def test_the_results_pr_never_writes_what_ci_refuses(self):
+        row = dict(one(box([failure()])), tier="w-kind-a", arm="wp")
+        for names in (names_file(names=("another",)), names_file(unreadable=4), names_file(tier="w-b-dosql")):
+            _, text = S.summary_file("cqab12", "2026-12-26", "a" * 40, "round", [row], names)
+            run = SR.parse_text(text.encode())
+            self.assertEqual(run["sections"][("w-kind-a", "wp")], SR.no_read("REFUSED"))
+            SR.check_names(run, FR.parse_text(names))
+
+    def test_the_extractor_counts_as_the_names_reader_does(self):
+        data = report([("t%03d" % i, result("Error: x")) for i in range(75)] + [("z" * 900, result("Error: x")), ("t000", result("Error: x"))])
+        sec = one(json.dumps(S.extract(data)).encode(), names=S.FL.read_report(data))
+        self.assertEqual((sec["state"], len(sec["failures"]), sec["over"]), ("READ", 60, 17))
 
 
 if __name__ == "__main__":

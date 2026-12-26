@@ -49,6 +49,9 @@ MUTANTS = [   # (name, file, old, new, tests that must go red)
 ]
 
 
+CI_DEPS += ("failure_text.py", "failure_summary_rows.py")   # round/summary.py (#4176)
+
+
 def copy_tree(dst):
     conf = os.path.join(dst, "conformance")
     shutil.copytree(SRC, conf, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))

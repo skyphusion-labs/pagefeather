@@ -3,6 +3,7 @@
 import contextlib
 import io
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -12,6 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import failure_rows as FR  # noqa: E402
 import failure_summary_rows as SR  # noqa: E402
+import failure_text as FT  # noqa: E402
 
 SHA = "a" * 40
 NAME = "media.test.js > uploads a JPEG"
@@ -46,6 +48,8 @@ class Form(unittest.TestCase):
             ("column over", "column 3", "column 10000"), ("time over", "10000 ms,", "3600001 ms,"), ("repeat over", "run 0", "run 6"),
             ("a host typed in", "page.goto:", "my.workers.dev"), ("an address typed in", "page.goto:", "203.0.113.57"), ("a mention", "page.goto:", "@someone"),
             ("a command", "page.goto:", "::error::"), ("a long text", "exceeded.", "exceeded." + " word" * 30), ("method", "GET `", "TRACE `"),
+            ("a host after a dot", "page.goto:", ".my.workers.dev"), ("a host with a suffix", "page.goto:", "my.shop.workers.dev.html"), ("a host with a tail", "page.goto:", "example.com_x"),
+            ("an address after a letter", "page.goto:", "x.203.0.113.57"), ("a host after a dot in a path", "upload.php`", ".my.shop.workers.dev`"),
             ("a query", "upload.php`", "upload.php?a=1`"), ("a host in a path", "upload.php`", "my.workers.dev`"), ("status", " 200 ", " 99 "),
             ("request time", "35 ms", "600001 ms"), ("a count", "1 written", "2 written"), ("a state with data", "READ, 1", "REFUSED, 1"),
             ("a state", "NO_SUMMARY", "LOST"), ("a leading zero", "run 0", "run 00"), ("order", "## w-b-dosql wc", "## p-approach-a wp"),
@@ -59,6 +63,41 @@ class Form(unittest.TestCase):
         for data in (b"", GOOD[:-1].encode(), GOOD.split("\n")[0].encode() + b"\n", b"x" * (SR.MAX_BYTES + 1), GOOD):
             with self.assertRaises(SR.RowError):
                 SR.parse_text(data)
+
+    def test_the_parser_refuses_an_address_or_an_estate_host_even_with_the_masks_off(self):
+        real = FT._HOST, FT._IPV4
+        FT._HOST = FT._IPV4 = re.compile(r"(?!x)x")
+        try:
+            for old, new in (("page.goto:", ".my.workers.dev"), ("page.goto:", "v.203.0.113.57"), ("page.goto:", "db.psdb.cloud"), ("upload.php`", "my.pages.dev`")):
+                with self.assertRaises(SR.RowError, msg=new):
+                    SR.parse_text(GOOD.replace(old, new, 1).encode())
+            SR.parse_text(GOOD.encode())
+        finally:
+            FT._HOST, FT._IPV4 = real
+
+    def test_one_large_box_does_not_remove_the_small_sections(self):
+        req = {"method": "GET", "path": "/abcd" * 12, "status": 200, "ms": 1}
+
+        def section(requests, pad=""):
+            return {"state": "READ", "over": 0, "masked": 0, "failures": [{"name": "n%02d%s" % (i, pad), "class": "other", "line": 1, "column": 1, "ms": 1, "run": 0, "text": "x",
+                                                                           "other": 0, "requests": [req] * requests} for i in range(60)]}
+
+        def render(secs):
+            data = SR.render_file({"tag": "cqab12", "date": "2026-12-26", "sha": SHA, "mode": "round", "sections": secs})
+            self.assertLessEqual(len(data), SR.MAX_BYTES)
+            return SR.parse_text(data)["sections"]
+
+        large = [(FR.TIERS[0], FR.ARMS[0]), (FR.TIERS[0], FR.ARMS[1])]
+        small = [(t, a) for t in FR.TIERS[1:] for a in FR.ARMS]
+        secs = {large[0]: section(50)}
+        for k in range(50, 0, -1):   # the second large section takes all the room the first one leaves
+            secs[large[1]] = section(k)
+            if render(secs)[large[1]]["state"] == "READ":
+                break
+        secs.update({k: section(0, "x" * 100) for k in small})
+        got = render(secs)
+        self.assertEqual([got[k]["state"] for k in small], ["READ"] * len(small))
+        self.assertIn("OVER_CAP", [got[k]["state"] for k in large])
 
     def test_the_file_keeps_its_cap(self):
         req = {"method": "GET", "path": "/abcd" * 12, "status": 200, "ms": 1}
@@ -106,7 +145,8 @@ class Repo(unittest.TestCase):
         self.put(self.dir, "cqab12.md", GOOD.encode())
         self.assertIn("NOT_FOUND", self.check()[1])
         other = {("p-approach-a", "wp"): {"state": "READ", "names": ["another"], "unreadable": 0}}
-        for run, code in ((names_run(sections=other), "NAME_NOT_LISTED"), (names_run(date="2026-12-25"), "HEADER_MISMATCH")):
+        more = {("p-approach-a", "wp"): {"state": "READ", "names": [NAME], "unreadable": 3}}
+        for run, code in ((names_run(sections=other), "NAME_NOT_LISTED"), (names_run(sections=more), "COUNT_MISMATCH"), (names_run(date="2026-12-25"), "HEADER_MISMATCH")):
             self.put(self.names, "cqab12.md", FR.render_file(run))
             rc, out = self.check()
             self.assertEqual(rc, 2)
