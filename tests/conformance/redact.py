@@ -68,7 +68,8 @@ _SCHEME_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0
 _SCHEME_START = re.compile(r"\b[A-Za-z]")
 # pf#3361: a user flag that carries a user and password (short or long flag, space, = or quote). Only the password goes. _curl_spans asks for the curl or wget word.
 # The flag cluster ends in `u`, or the pair is attached behind its FIRST `u`: one way to read each cluster.
-_FLAG_HEAD = r"(?i)(\s(?:(?:-[A-Za-z]*(?<=u)(?![A-Za-z])|--user|--http-user|--ftp-user|--proxy-user)(?:\s+|=)?|-[A-TV-Z]*u(?=[A-Za-z]))"
+# White space stands before the flag, or a report's `"title": "`: a test title can START with the flag, and the count file of the repeats holds it behind ` > `.
+_FLAG_HEAD = r"(?i)((?:\s|(?<=\"title\": \"))(?:(?:-[A-Za-z]*(?<=u)(?![A-Za-z])|--user|--http-user|--ftp-user|--proxy-user)(?:\s+|=)?|-[A-TV-Z]*u(?=[A-Za-z]))"
 _ESCAPED_STARS = r"(?:\\{1,4}x2a){3}"   # `***` as an escaped test name holds it (failure_rows.encode_name, then JSON): masked already
 # a QUOTED pair (a plain quote, or a JSON-escaped one): the opening quote is kept in group 2 and 3, and the password runs to the SAME closing quote, so a space or the other quote inside it goes too (ernst #3373 B1, B2)
 CURL_UQ = re.compile(_FLAG_HEAD + r"(\\?)([\"'])[^\s:\"'\\]*:)(?!\*\*\*)(?!" + _ESCAPED_STARS + r"\2\3)((?:(?!\2\3)[^\n]){1,256})(?=\2\3)")   # the closing quote MUST exist (ernst #3373 B4): without it the mask would run to the line end and break the JSON around it
