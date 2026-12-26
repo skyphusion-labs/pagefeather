@@ -59,10 +59,11 @@ A second run on the same day added two sites through the local service (SQLite s
 ### Not tested
 
 A bookmark older than 21 minutes (that age was reached in a first run on 2026-12-25), a call that lands late, stores of version 1 and 2, a large store, two operators at the same time, an identity in a D1 or Bunny store, and MySQL sites. The code of main after the merge of #4712 has the same management change, but was not run live again.
+- **One 503 after a deploy (Cloudflare, s2, 2026-12-26):** after the `upgrade` with 0.8.0 that follows the restore, the service answered 200, and then one of four requests got 503 `store_unavailable`. It used a revoked token, for which 403 was expected; the same request got 403 on Bunny. The script printed this and did not count it as a check, so the table shows no failure for it. An old copy of the service is the likely cause: that code refuses a store of version 3. This was not proven. No request got more access than it should.
 
 ### An earlier run
 
-A run on 2026-12-25 UTC at `183a244d`, with main `79bdfec9` as the older package, tested `upgrade`, `restore` and `remove --delete-store`. Its restores ended with each table as in the copy. The oldest bookmark was 21 minutes old, and each Time Travel call took 0.9 to 1.1 seconds. One check failed: right after a deploy on Cloudflare, one request got 503 while the requests around it were answered correctly. An old copy of the service is the likely cause, but that was not proven. It did not happen again in the run of 2026-12-26.
+A run on 2026-12-25 UTC at `183a244d`, with main `79bdfec9` as the older package, tested `upgrade`, `restore` and `remove --delete-store`. Its restores ended with each table as in the copy. The oldest bookmark was 21 minutes old, and each Time Travel call took 0.9 to 1.1 seconds. One check failed: right after a deploy on Cloudflare, one request got 503 while the requests around it were answered correctly. An old copy of the service is the likely cause, but that was not proven. The same kind of 503 was seen again on 2026-12-26, see above.
 
 ### Cleanup
 

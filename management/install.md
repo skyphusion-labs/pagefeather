@@ -466,6 +466,8 @@ which one.
 - On both hosts, the new `remove` kept a move that 0.8.0 started, and the move ended with the
   printed commands of 0.8.0.
 - The folder of the record was renamed with its copies, and `restore` found them.
+- Right after a deploy on Cloudflare, a single request got 503 in both runs, between requests that
+  were answered correctly. An old copy of the service is the likely cause; it was not proven.
 - Not checked live: a bookmark older than 21 minutes, a call that lands late, stores of version 1
   and 2, a large store, and two operators at the same time.
 
