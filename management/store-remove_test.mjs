@@ -381,11 +381,14 @@ test('bunny: a restore with a deleted service takes the old host name out for th
   assert.equal((await olderOf(at).run('install')).code, 0);
 }, { older }));
 test('bunny: a store that the older package removed the service of, and could not install again, has a way out', () => fixture('bunny', 3, async at => {
-  const take = olderOf(at);
+  const take = olderOf(at), { origin: first } = at.read();
   assert.equal((await take.run('remove')).code, 0);
   const no = await take.run('install');
-  // Only the real 0.8.0 keeps the old host name, so only that one is refused by the provider.
+  // Only the real 0.8.0 keeps the old host name, so only that one is refused by the provider. For the stand-in the
+  // record gets what 0.8.0 leaves: the new zone and the old name.
   if (older.run) assert.deepEqual([no.code, /HTTP 400/.test(no.text)], [1, true], no.text);
+  else at.edit(record => { record.origin = first; });
+  assert.deepEqual([at.read().origin, at.read().steps.pullzone.state], [first, 'created']);
   const { why, log } = await follow(at);
   assert.equal(why, undefined, log.join('\n'));
   assert.equal(at.read().origin, zoneName(at));
