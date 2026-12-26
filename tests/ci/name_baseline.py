@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""The pinned test-name baseline of the conformance suites (#4658, #3662, epic #4733): its strict reader, its CI guard and the comparison.
+
+Data: tests/ci/name_baseline.json. It holds the unstable-test rule, the pinned rounds, the suite pins and, for each suite arm, the names that
+failed in those rounds. Each name has one class:
+
+  by-design   Pagefeather turns the feature off. Needs a doc line that states the limit, and an issue.
+  known       Fails in every pinned arm. Needs an issue.
+  unstable    Fails in some pinned arms, in two pinned rounds or more. Needs its evidence (failed in N of M arms) and an issue.
+
+`kinds` names the site kinds where the name failed. A name that fails on another kind is NEW there. A name is the ESCAPED form of
+failure_rows.encode_name, the form of docs/results/failures/<tag>.md.
+
+compare() is pure: the baseline, one arm and its failed names in, the lists out. A missing report is never a pass.
+
+The guard cannot read the upstream suites (no network in CI). So a name is "in the suite" when a pinned round reported it, and
+`suite_shas` must equal tests/conformance/pins.env: a pin move turns the guard red until the baseline is reviewed for the new suite.
+
+CLI:  python3 -I tests/ci/name_baseline.py --check <repo root>     exit 0 ok, 2 refused
+"""
+import json
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import failure_rows as FR  # noqa: E402  (the one name rule and the one reader of the round files)
+
+BASELINE_NAME = "name_baseline.json"
+REPEATS = 5
+CLASSES = ("by-design", "known", "unstable")
+# The suites where a new name blocks whatever the repeats say. For the others (the WooCommerce browser suite) one failed repeat blocks.
+NEW_ALWAYS_BLOCKS = ("wp", "wc-api")
+# The upstream pins: the key in `suite_shas` and its name in pins.env; then the pin of each suite arm.
+PINS = {"wordpress": "WP_DEVELOP_SHA", "woocommerce": "WC_SHA"}
+PIN_OF = {"wp": "wordpress", "wc": "woocommerce", "wc-api": "woocommerce"}
+MAX_BYTES = 1024 * 1024
+_SHA = re.compile(r"[0-9a-f]{40}", re.ASCII)
+_DOC_FILE = re.compile(r"(?:README\.md|docs/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.md)", re.ASCII)
+
+
+class BaselineError(Exception):
+    """A refusal. `code` is a fixed word, `where` says which entry or field, in fixed words and numbers."""
+
+    def __init__(self, code, where=""):
+        self.code = code
+        self.where = where
+        Exception.__init__(self, "name baseline refused: %s %s" % (code, where))
+
+
+def _need(ok, code, where=""):
+    if not ok:
+        raise BaselineError(code, where)
+
+
+def _count(v):
+    return type(v) is int and v >= 0
+
+
+def _validate(b):
+    """The shape of the data, without the tree."""
+    _need(isinstance(b, dict) and set(b) == {"rule", "pinned_rounds", "suite_shas", "suites"}, "SCHEMA")
+    _need(isinstance(b["rule"], dict) and b["rule"].get("repeats") == REPEATS and isinstance(b["rule"].get("text"), list), "RULE")
+    rounds = b["pinned_rounds"]
+    _need(isinstance(rounds, list) and rounds and all(
+        isinstance(r, dict) and set(r) == {"tag", "main"} and isinstance(r["tag"], str) and FR.TAG_RE.fullmatch(r["tag"])
+        and isinstance(r["main"], str) and _SHA.fullmatch(r["main"]) for r in rounds), "SCHEMA", "pinned_rounds")
+    _need(len({r["tag"] for r in rounds}) == len(rounds), "DUPLICATE", "pinned_rounds")
+    _need(isinstance(b["suite_shas"], dict) and set(b["suite_shas"]) == set(PINS), "SCHEMA", "suite_shas")
+    _need(isinstance(b["suites"], dict) and set(b["suites"]) == set(FR.ARMS), "SCHEMA", "suites")
+    for suite, entries in b["suites"].items():
+        _need(isinstance(entries, list), "SCHEMA", suite)
+        seen = set()
+        for i, e in enumerate(entries):
+            where = "%s entry %d" % (suite, i)
+            _need(isinstance(e, dict) and e.get("class") in CLASSES, "SCHEMA", where)
+            _need("issue" in e, "NO_ISSUE", where)
+            _need(type(e["issue"]) is int and e["issue"] > 0, "BAD_ISSUE", where)
+            keys = {"name", "class", "kinds", "issue"}
+            if e["class"] == "by-design":
+                _need("doc" in e, "NO_DOC", where)
+                doc = e["doc"]
+                _need(isinstance(doc, dict) and set(doc) == {"file", "text"} and isinstance(doc["file"], str)
+                      and _DOC_FILE.fullmatch(doc["file"]) and isinstance(doc["text"], str) and len(doc["text"].strip()) >= 20, "BAD_DOC", where)
+                keys |= {"doc"}
+            if e["class"] == "unstable":
+                keys |= {"failed", "arms"}
+                _need(_count(e.get("failed")) and _count(e.get("arms")), "EVIDENCE", where)
+            _need(set(e) == keys, "SCHEMA", where)
+            _need(FR.valid_name(e["name"]), "SCHEMA", where)
+            _need(e["name"] not in seen, "DUPLICATE", where)
+            seen.add(e["name"])
+            kinds = e["kinds"]
+            _need(isinstance(kinds, list) and kinds and all(k in FR.TIERS for k in kinds) and len(set(kinds)) == len(kinds), "KINDS", where)
+    return b
+
+
+def _unique_keys(pairs):
+    out = dict(pairs)
+    _need(len(out) == len(pairs), "DUPLICATE_KEY")
+    return out
+
+
+def load(path):
+    """Read and validate the baseline file. Returns the data. Raises BaselineError."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(MAX_BYTES + 1)
+        _need(len(data) <= MAX_BYTES, "TOO_LARGE")
+        b = json.loads(data.decode("ascii"), object_pairs_hook=_unique_keys)
+    except (OSError, ValueError, RecursionError):
+        raise BaselineError("UNREADABLE") from None
+    return _validate(b)
+
+
+def _pins(root):
+    out = {}
+    with open(os.path.join(root, "tests", "conformance", "pins.env"), encoding="utf-8") as f:
+        for line in f.read().split("\n"):
+            k, eq, v = line.partition("=")
+            if eq and not k.startswith("#"):
+                out[k] = v.strip()
+    return out
+
+
+def _pinned_arms(root, rounds):
+    """{suite: [(tag, kind, set of names)]} for each arm of a pinned round that has a report."""
+    arms = {a: [] for a in FR.ARMS}
+    for r in rounds:
+        try:
+            with open(os.path.join(root, *FR.FAILURES_DIR.split("/"), r["tag"] + ".md"), "rb") as f:
+                run = FR.parse_text(f.read(FR.MAX_BYTES + 1))
+        except (OSError, FR.RowError):
+            raise BaselineError("PINNED_ROUND", r["tag"]) from None
+        _need(run["tag"] == r["tag"] and run["sha"] == r["main"], "PINNED_ROUND", r["tag"])
+        for (kind, suite), sec in run["sections"].items():
+            if sec["state"] == FR.READ:
+                arms[suite].append((r["tag"], kind, set(sec["names"])))
+    return arms
+
+
+def check(root):
+    """The CI guard: the data against the tree. Returns the baseline. Raises BaselineError."""
+    b = load(os.path.join(root, "tests", "ci", BASELINE_NAME))
+    pins = _pins(root)
+    for suite in FR.ARMS:
+        _need(b["suite_shas"][PIN_OF[suite]] == pins.get(PINS[PIN_OF[suite]]), "SUITE_MOVED", suite)
+    arms = _pinned_arms(root, b["pinned_rounds"])
+    for suite, entries in b["suites"].items():
+        for i, e in enumerate(entries):
+            where = "%s entry %d" % (suite, i)
+            hits = [(tag, kind) for tag, kind, names in arms[suite] if e["name"] in names]
+            _need(hits, "NOT_IN_SUITE", where)
+            if e["class"] == "unstable":
+                _need(e["failed"] == len(hits) and e["arms"] == len(arms[suite]) and len(hits) < len(arms[suite]), "EVIDENCE", where)
+                _need(len({tag for tag, _ in hits}) >= 2, "ONE_ROUND", where)
+            if e["class"] == "known":
+                _need(len(hits) == len(arms[suite]), "NOT_CONSTANT", where)
+            _need(sorted(e["kinds"]) == sorted({kind for _, kind in hits}), "KINDS", where)
+            if e["class"] == "by-design":
+                try:
+                    with open(os.path.join(root, *e["doc"]["file"].split("/")), encoding="utf-8") as f:
+                        lines = f.read().split("\n")
+                except (OSError, ValueError):
+                    raise BaselineError("DOC_LINE_MISSING", where) from None
+                _need(any(e["doc"]["text"] in line for line in lines), "DOC_LINE_MISSING", where)
+    return b
+
+
+def _repeats_of(repeats, name):
+    """(runs, failed) of one name. No entry is (0, 0): the repeats did not run."""
+    got = repeats.get(name, (0, 0))
+    _need(isinstance(got, (tuple, list)) and len(got) == 2 and _count(got[0]) and _count(got[1]) and got[1] <= got[0], "BAD_REPEATS")
+    return got[0], got[1]
+
+
+def compare(baseline, kind, suite, state, failed=(), unreadable=0, repeats=None):
+    """One arm against the baseline. Pure.
+
+    baseline    load() or check() result
+    kind        a tier of failure_rows.TIERS; suite: one of failure_rows.ARMS
+    state       the arm state (failure_rows.STATES), or None for an arm with no verdict. Anything but READ is "not measured".
+    failed      the escaped names of the failed tests of this arm, once each
+    unreadable  failed tests whose name is not written; any makes the arm fail
+    repeats     {name: (runs, failed runs)} of the repeat runs, or None
+
+    Returns {"measured", "passed", "new", "unstable", "known", "by_design", "now_passing", "blocking", "needs_repeats", "unreadable"}.
+    The lists are sorted names. now_passing: known and by-design names of this kind that a READ report does not list as failed.
+    needs_repeats: the new and unstable names with fewer than 5 repeat runs. The caller must give every expected arm to compare():
+    this function cannot see an arm that nobody passes to it, and it does not check that the report ran the whole suite.
+    """
+    _need(kind in FR.TIERS, "BAD_KIND")
+    _need(suite in FR.ARMS, "BAD_SUITE")
+    _need(_count(unreadable), "BAD_INPUT", "unreadable")
+    out = {"measured": state == FR.READ, "passed": False, "new": [], "unstable": [], "known": [], "by_design": [], "now_passing": [],
+           "blocking": [], "needs_repeats": [], "unreadable": unreadable}
+    if not out["measured"]:
+        return out
+    _need(isinstance(failed, (list, tuple)) and all(FR.valid_name(n) for n in failed) and len(set(failed)) == len(failed), "BAD_INPUT", "failed")
+    repeats = repeats or {}
+    mine = {e["name"]: e["class"] for e in baseline["suites"][suite] if kind in e["kinds"]}
+    for name in sorted(failed):
+        cls = mine.get(name, "new")
+        out[cls.replace("-", "_")].append(name)
+        if cls in ("known", "by-design"):
+            continue
+        runs, bad = _repeats_of(repeats, name)
+        short = runs < REPEATS
+        if short:
+            out["needs_repeats"].append(name)
+        if cls == "unstable":
+            blocks = short or bad == runs
+        else:
+            blocks = suite in NEW_ALWAYS_BLOCKS or short or bad > 0
+        if blocks:
+            out["blocking"].append(name)
+    out["now_passing"] = sorted(n for n, c in mine.items() if c != "unstable" and n not in set(failed))
+    out["passed"] = not out["blocking"] and unreadable == 0
+    return out
+
+
+def main(argv):
+    if len(argv) != 3 or argv[1] != "--check":
+        print("name_baseline: usage: --check <repo root>", file=sys.stderr)
+        return 2
+    try:
+        b = check(argv[2])
+    except BaselineError as e:
+        print("name_baseline: refused: %s %s" % (e.code, e.where), file=sys.stderr)
+        return 2
+    except OSError:
+        print("name_baseline: refused: UNREADABLE", file=sys.stderr)
+        return 2
+    for suite in FR.ARMS:
+        classes = [e["class"] for e in b["suites"][suite]]
+        print("name_baseline: %s: %s" % (suite, ", ".join("%d %s" % (classes.count(c), c) for c in CLASSES)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Tests of tests/ci/name_baseline.py (#4658, #3662): the pinned test-name baseline, its guard and the comparison."""
+import copy
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import failure_rows as FR  # noqa: E402
+import name_baseline as NB  # noqa: E402
+
+PLANTED = "planted.spec.ts > a planted new failure"
+KINDS = ("p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql")
+
+
+def base():
+    return NB.load(os.path.join(HERE, NB.BASELINE_NAME))
+
+
+def listed(b, suite, cls, kind):
+    return sorted(e["name"] for e in b["suites"][suite] if e["class"] == cls and kind in e["kinds"])
+
+
+def constant(b, suite, kind):
+    return sorted(listed(b, suite, "known", kind) + listed(b, suite, "by-design", kind))
+
+
+class Compare(unittest.TestCase):
+    def test_the_same_arm_without_a_new_failure_passes(self):
+        b = base()
+        for suite, kind in (("wp", "w-b-dosql"), ("wc", "w-kind-a")):
+            got = NB.compare(b, kind, suite, FR.READ, constant(b, suite, kind))
+            self.assertTrue(got["passed"], got)
+            self.assertEqual([got["new"], got["blocking"], got["now_passing"]], [[], [], []])
+            self.assertEqual(got["known"], listed(b, suite, "known", kind))
+            self.assertEqual(got["by_design"], listed(b, suite, "by-design", kind))
+
+    def test_a_planted_new_failure_is_red(self):
+        b = base()
+        for suite in ("wp", "wc", "wc-api"):
+            got = NB.compare(b, "w-kind-a", suite, FR.READ, constant(b, suite, "w-kind-a") + [PLANTED])
+            self.assertFalse(got["passed"], suite)
+            self.assertEqual(got["new"], [PLANTED])
+            self.assertEqual(got["blocking"], [PLANTED])
+            self.assertEqual(got["needs_repeats"], [PLANTED])
+
+    def test_new_wp_and_wc_api_names_block_even_when_every_repeat_passes(self):
+        for suite in ("wp", "wc-api"):
+            got = NB.compare(base(), "w-kind-a", suite, FR.READ, [PLANTED], repeats={PLANTED: (5, 0)})
+            self.assertEqual([got["blocking"], got["needs_repeats"], got["passed"]], [[PLANTED], [], False])
+
+    def test_a_new_browser_name_blocks_on_one_failed_repeat_or_too_few_repeats(self):
+        for repeats, blocks in (((5, 0), False), ((5, 1), True), ((4, 0), True), ((0, 0), True), (None, True), ((6, 0), False)):
+            got = NB.compare(base(), "w-kind-a", "wc", FR.READ, [PLANTED], repeats=None if repeats is None else {PLANTED: repeats})
+            self.assertEqual(got["passed"], not blocks, repeats)
+            self.assertEqual(got["new"], [PLANTED], "a first failure is listed, also when each repeat passes")
+
+    def test_an_unstable_name_blocks_when_all_repeats_fail_or_did_not_run(self):
+        b = base()
+        name = listed(b, "wp", "unstable", "w-b-dosql")[0]
+        for repeats, blocks in (((5, 4), False), ((5, 5), True), ((4, 0), True), (None, True)):
+            got = NB.compare(b, "w-b-dosql", "wp", FR.READ, [name], repeats=None if repeats is None else {name: repeats})
+            self.assertEqual([got["unstable"], got["passed"]], [[name], not blocks], repeats)
+
+    def test_an_unstable_name_is_new_on_a_kind_that_never_showed_it(self):
+        b = base()
+        e = next(e for e in b["suites"]["wc"] if e["class"] == "unstable" and "w-kind-a" not in e["kinds"])
+        got = NB.compare(b, "w-kind-a", "wc", FR.READ, [e["name"]])
+        self.assertEqual(got["new"], [e["name"]])
+
+    def test_known_and_by_design_names_that_pass_are_reported_and_do_not_block(self):
+        got = NB.compare(base(), "p-paid-dosql", "wp", FR.READ, [])
+        self.assertTrue(got["passed"])
+        self.assertEqual(got["now_passing"], constant(base(), "wp", "p-paid-dosql"))
+
+    def test_no_report_is_not_measured_and_never_a_pass(self):
+        for state in [s for s in FR.STATES if s != FR.READ] + [None]:
+            got = NB.compare(base(), "w-kind-a", "wp", state, [])
+            self.assertEqual([got["measured"], got["passed"], got["now_passing"]], [False, False, []], state)
+
+    def test_an_unreadable_name_is_never_a_pass(self):
+        got = NB.compare(base(), "w-kind-a", "wp", FR.READ, [], unreadable=1)
+        self.assertEqual([got["measured"], got["passed"]], [True, False])
+
+    def test_bad_input_is_refused(self):
+        b = base()
+        bad = (
+            ("w-kind-b", "wp", [], {}),
+            ("w-kind-a", "gb", [], {}),
+            ("w-kind-a", "wp", ["a `b`"], {}),
+            ("w-kind-a", "wp", [PLANTED, PLANTED], {}),
+            ("w-kind-a", "wp", PLANTED, {}),
+            ("w-kind-a", "wp", [PLANTED], {"repeats": {PLANTED: (5, 6)}}),
+            ("w-kind-a", "wp", [PLANTED], {"repeats": {PLANTED: (5, -1)}}),
+            ("w-kind-a", "wp", [PLANTED], {"repeats": {PLANTED: (True, False)}}),
+            ("w-kind-a", "wp", [], {"unreadable": -1}),
+        )
+        for kind, suite, failed, kw in bad:
+            with self.assertRaises(NB.BaselineError, msg=(kind, suite, failed, kw)):
+                NB.compare(b, kind, suite, FR.READ, failed, **kw)
+
+
+class Guard(unittest.TestCase):
+    """Each case plants one defect in a copy of the real tree and expects its refusal code."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="name-baseline-")
+        self.addCleanup(shutil.rmtree, self.tmp)
+        for rel in ("docs", "tests/ci/" + NB.BASELINE_NAME, "tests/conformance/pins.env"):
+            src, dst = os.path.join(ROOT, rel), os.path.join(self.tmp, rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            if os.path.isdir(src):
+                shutil.copytree(src, dst, ignore=shutil.ignore_patterns("results-raw"))
+            else:
+                shutil.copy(src, dst)
+        self.path = os.path.join(self.tmp, "tests", "ci", NB.BASELINE_NAME)
+        with open(self.path, encoding="ascii") as f:
+            self.data = json.load(f)
+
+    def refused(self, edit):
+        data = copy.deepcopy(self.data)
+        edit(data)
+        with open(self.path, "w", encoding="ascii") as f:
+            json.dump(data, f)
+        try:
+            NB.check(self.tmp)
+        except NB.BaselineError as e:
+            return e.code
+        return None
+
+    def entry(self, d, cls, suite="wp"):
+        return next(e for e in d["suites"][suite] if e["class"] == cls)
+
+    def test_the_real_tree_passes(self):
+        self.assertIsNone(self.refused(lambda d: None))
+        NB.check(ROOT)
+
+    def test_each_planted_defect_is_refused(self):
+        cases = {
+            "NO_ISSUE": lambda d: self.entry(d, "known").pop("issue"),
+            "BAD_ISSUE": lambda d: self.entry(d, "unstable").update(issue=0),
+            "NO_DOC": lambda d: self.entry(d, "by-design").pop("doc"),
+            "DOC_LINE_MISSING": lambda d: self.entry(d, "by-design")["doc"].update(text="a line that no doc holds"),
+            "BAD_DOC": lambda d: self.entry(d, "by-design")["doc"].update(file="/".join(("docs", "..", "..", "secret.md"))),
+            "NOT_IN_SUITE": lambda d: self.entry(d, "known").update(name="renamed.test.js > gone"),
+            "SUITE_MOVED": lambda d: d["suite_shas"].update(wordpress="0" * 40),
+            "EVIDENCE": lambda d: self.entry(d, "unstable").update(failed=1),
+            "KINDS": lambda d: self.entry(d, "unstable", "wc")["kinds"].append("p-paid-dosql"),
+            "NOT_CONSTANT": lambda d: [self.entry(d, "unstable").pop(k) for k in ("failed", "arms")] and self.entry(d, "unstable").update({"class": "known"}),
+            "DUPLICATE": lambda d: d["suites"]["wp"].append(dict(d["suites"]["wp"][0])),
+            "PINNED_ROUND": lambda d: d["pinned_rounds"][0].update(main="0" * 40),
+            "RULE": lambda d: d["rule"].update(repeats=1),
+            "SCHEMA": lambda d: d.update(extra=1),
+        }
+        for code, edit in cases.items():
+            self.assertEqual(self.refused(edit), code)
+
+    def test_a_duplicate_json_key_is_refused(self):
+        # json.loads keeps the last of two equal keys, so a second "suites" or "class" would change the verdict unseen.
+        with open(os.path.join(ROOT, "tests", "ci", NB.BASELINE_NAME), encoding="ascii") as f:
+            text = f.read()
+        for old, new in (('{\n "rule"', '{\n "suites": {},\n "rule"'), ('"class": "known"', '"class": "by-design", "class": "known"')):
+            self.assertIn(old, text)
+            with open(self.path, "w", encoding="ascii") as f:
+                f.write(text.replace(old, new, 1))
+            with self.assertRaises(NB.BaselineError) as got:
+                NB.load(self.path)
+            self.assertEqual(got.exception.code, "DUPLICATE_KEY")
+
+    def test_a_one_off_failure_cannot_be_listed_as_unstable(self):
+        # The wc sort test failed in one pinned round only.
+        name = "shop/shop-search-browse-sort.spec.ts > Search, browse by categories and sort items in the shop > should let user sort the products in the shop"
+        def plant(d):
+            d["suites"]["wc"].append({"name": name, "class": "unstable", "kinds": ["p-approach-a"], "failed": 1, "arms": 10, "issue": 3669})
+        self.assertEqual(self.refused(plant), "ONE_ROUND")
+
+    def test_a_pin_move_in_pins_env_is_red(self):
+        pins = os.path.join(self.tmp, "tests", "conformance", "pins.env")
+        with open(pins, encoding="utf-8") as f:
+            text = f.read()
+        with open(pins, "w", encoding="utf-8") as f:
+            f.write(text.replace("WC_SHA=67e0", "WC_SHA=0000"))
+        self.assertEqual(self.refused(lambda d: None), "SUITE_MOVED")
+
+
+if __name__ == "__main__":
+    unittest.main()
