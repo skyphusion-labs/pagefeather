@@ -17,10 +17,13 @@ redact.redact_text ran over each decoded name part and the rest of a masked valu
 because the box saw both on one line. Two first names that then read the same get no count.
 
 The join has limits. Each one reads "not repeated", which blocks, and gives no count:
-  - a known secret VALUE that the box masked: COLLECT cannot make that mask again;
-  - a mask of another rule that crosses a name part in the box file;
+  - a known secret VALUE that was masked in one of the two files and not in the other: COLLECT cannot make that mask;
+  - a mask that crosses a name part, or two entries: the box file is ONE line. A curl or wget word in one entry and a user flag in a later one give a mask that the report
+    does not have, and a quoted flag value can join two entries into one. The names of those entries read "no-entry";
   - a part with a word run over RUN_MAX that redaction changed: it is not given to redact_text, which has no time bound of its own, so it matches only as written;
   - two names that the box file holds with one spelling (they differ only in a masked value): the file has a name two times, so each name of that arm has no count.
+
+One read has a bound on the work of redact_text: WORK_MAX. A file over it is REFUSED, so each name of that arm has no count.
 Stdlib only; runs under `python3 -I`.
 """
 import hmac
@@ -49,6 +52,7 @@ BOX_REASONS = ("ok", "over-name-cap", "no-location", "hint", "short", "ambiguous
 # Why a whole file gives no count. READ is the one state with counts.
 STATES = ("READ", "NO_REPORT", "NO_FILE", "TOO_LARGE", "REFUSED", "DEADLINE", "SCAN_HOLD")
 _FILE_REASON = {s: s.lower().replace("_", "-") for s in ("NO_FILE", "TOO_LARGE", "REFUSED", "DEADLINE", "SCAN_HOLD")}
+# box_verdict makes no row for DEADLINE or SCAN_HOLD (the first verdict then has no name); the two words stay, so that each state has one.
 ROW_REASONS = BOX_REASONS + ("no-entry", "bad-count") + tuple(_FILE_REASON.values())
 # One entry for each first failure name, FR.MAX_NAMES at most, each at most FR.MAX_NAME escaped characters: about 510 KiB with every backslash doubled.
 FILE_MAX = 1024 * 1024
@@ -56,6 +60,12 @@ DOMAIN = b"pf-conformance-repeats-v1"
 MAX_BYTES = len(FL.SUITE_ARMS) * FR.MAX_NAMES * (2 * FR.MAX_NAME + 96) + 4096
 RUN_MAX = 64   # the longest run of letters, digits, _ . - in a name part that redact_text gets
 _LONG_RUN = re.compile(r"[\w.-]{%d}" % (RUN_MAX + 1))
+_RUN = re.compile(r"[\w.-]+")
+# The slow rule of redact.py is SECRET_KV, on a run that holds one of its words; its time grows faster than the length of the run. So one read counts length x length
+# of each such run that it gives to redact_text, over the file and the first names, and stops at WORK_MAX. The number is work, not seconds.
+SECRET_WORDS = r"password|passwd|pwd|secret|token|api[_-]?key|consumer[_-]?key"
+_SECRET_WORD = re.compile("(?i)" + SECRET_WORDS)
+WORK_MAX = 4_000_000
 # What is left of a value after its mask. The box file holds the ESCAPED name, so there the mask stops at the backslash of an escape; in the report it takes the whole value.
 _MASK_REST = re.compile(r"\*\*\*[^\"'\s,;&}\])\\]+")
 _CURL_WORD = re.compile(r"(?i)\b(?:curl|wget)\b")   # redact.py masks a user flag only after one of these words on the same line
@@ -70,33 +80,40 @@ def member(arm):
 MEMBERS = tuple(member(a) for a in FL.SUITE_ARMS)
 
 
+class _OverWork(Exception):
+    """Not a ValueError: _key must not turn it into a name that matches only as written."""
+
+
 def _int(x):
     return type(x) is int   # a bool is not an integer
 
 
-def _masked(part, curl):
-    """curl: an earlier part of the name holds curl or wget. The box file has the whole name on one line, the report one line for each title."""
+def _masked(part, curl, work):
+    """curl: an earlier part of the name holds curl or wget. The box file has the whole name on one line, the report one line for each title. work: [what is left of WORK_MAX]."""
     body = json.dumps(FR.decode_name(part), ensure_ascii=False)[1:-1]   # the form the report file holds
     if _LONG_RUN.search(body):
         raise ValueError("long run")
+    work[0] -= sum(len(run) ** 2 for run in _RUN.findall(body) if _SECRET_WORD.search(run))
+    if work[0] < 0:
+        raise _OverWork()
     head = "curl " if curl else ""
     text, _ = RD.redact_text(head + body)
     return FR.encode_name(_MASK_REST.sub("***", json.loads('"%s"' % text[len(head):])))
 
 
-def _key(name):
+def _key(name, work):
     """One spelling for a name before and after redaction. A name that cannot be given that spelling is its own key: it matches only as written."""
     try:
         out, curl = [], False
         for p in name.split(" > "):
-            out.append(_masked(p, curl))
+            out.append(_masked(p, curl, work))
             curl = curl or _CURL_WORD.search(FR.decode_name(p)) is not None
         return " > ".join(out)
     except (ValueError, OverflowError):
         return name
 
 
-def _entries(data, arm):
+def _entries(data, arm, work):
     """{key: (runs, passed, reason)} of one file. Raises ValueError on anything outside the closed schema."""
     doc = json.loads(bytes(data).decode("utf-8"), object_pairs_hook=REC._no_dup_pairs, parse_constant=REC._no_const)
     if not (isinstance(doc, dict) and set(doc) == {"schema", "arm", "recording", "evidence", "unreadable", "names"}
@@ -108,7 +125,7 @@ def _entries(data, arm):
         if not (isinstance(e, dict) and set(e) == {"name", "runs", "passed", "reason"} and isinstance(e["name"], str) and 0 < len(e["name"]) <= 2 * FR.MAX_NAME
                 and e["reason"] in BOX_REASONS and _int(e["runs"]) and _int(e["passed"])):
             raise ValueError("entry")
-        key = _key(e["name"])
+        key = _key(e["name"], work)
         if key in out:
             raise ValueError("duplicate name")
         out[key] = (e["runs"], e["passed"], e["reason"])
@@ -133,19 +150,19 @@ def _counted_row(name, got):
 def read_arm(data, arm, first):
     """data: the bytes of repeats-<arm>.json or None. first: the failure names of the SIGNED first report of the same box and arm. The size cap is checked before the parse."""
     first = sorted(set(first))
-    state, got = "READ", {}
+    state, got, keys, work = "READ", {}, [], [WORK_MAX]
     if data is None:
         state = "NO_FILE"
     elif len(data) > FILE_MAX:
         state = "TOO_LARGE"
     else:
         try:
-            got = _entries(data, arm)
-        except (ValueError, TypeError, RecursionError, MemoryError):
+            got = _entries(data, arm, work)
+            keys = [_key(n, work) for n in first]
+        except (ValueError, TypeError, RecursionError, MemoryError, _OverWork):
             state = "REFUSED"
     if state != "READ":
         return {"state": state, "rows": [_row(n, reason=_FILE_REASON[state]) for n in first]}
-    keys = [_key(n) for n in first]
     return {"state": state, "rows": [_counted_row(n, got.get(k)) if keys.count(k) == 1 else _row(n, reason="ambiguous") for n, k in zip(first, keys)]}
 
 
@@ -280,7 +297,7 @@ def report_lines(arms, cap):
                 if row is not None and row["reason"] == "ok":
                     marks.append("%d of %d repeats passed" % (row["passed"], RUNS))
                 elif k in ("new", "unstable"):
-                    marks.append("not repeated: %s" % (row["reason"] if row else "no-entry"))
+                    marks.append("not repeated: %s" % (row["reason"] if row else "unread"))   # no row: no repeat result of this box was read
                 block.append("- `%s %s` `%s`%s" % (e["tier"], e["arm"], name, (" (%s)" % ", ".join(marks)) if marks else ""))
         if block:
             lines += ["", "%s:" % _LABELS[k]] + block

@@ -169,6 +169,48 @@ class Parser(unittest.TestCase):
         self.assertEqual(RR.RUN_MAX, 64)
         self.assertEqual(sorted(set(seen)), ["q" * 64])
 
+    def test_a_key_two_times_is_refused(self):
+        # json would take the last value: a box file could then hold two counts for one name
+        good = doc([entry(A)])
+        for old, new in ((b'"unreadable": 0', b'"unreadable": 1, "unreadable": 0'), (b'"passed": 5', b'"passed": 0, "passed": 5')):
+            self.assertEqual(good.count(old), 1)
+            self.refused(good.replace(old, new))
+
+    def test_the_work_bound_counts_each_secret_word_run_of_both_sides(self):
+        name = "x > pwd"   # one run of 3 characters that holds a secret word, in the file and in the first names: 9 + 9
+        old = RR.WORK_MAX
+        try:
+            RR.WORK_MAX = 18
+            self.assertEqual(rows(self.read(doc([entry(name, 1)]), first=(name,))), {name: (5, 1, "ok")})
+            RR.WORK_MAX = 17
+            self.refused(doc([entry(name, 1)]), first=(name,))
+        finally:
+            RR.WORK_MAX = old
+        self.assertEqual(RR.WORK_MAX, 4000000)
+
+    def test_a_file_that_would_make_redact_slow_is_refused_after_a_fixed_amount_of_work(self):
+        # redact_text is slow on a long run with many secret words: 400 such names cost more than 10 s with the run bound alone
+        names = ["%04d" % i + (" " + "pwd" * 21) * 9 for i in range(FR.MAX_NAMES)]
+        seen, real = [], RR.RD.redact_text
+
+        def spy(text):
+            seen.append(text)
+            return real(text)
+        RR.RD.redact_text = spy
+        try:
+            self.refused(doc([entry(n) for n in names]), first=names)
+        finally:
+            RR.RD.redact_text = real
+        self.assertLessEqual(sum(len(run) ** 2 for t in seen for run in re.findall(r"[\w.-]+", t) if "pwd" in run), RR.WORK_MAX)
+
+    def test_many_usual_names_with_secret_words_are_inside_the_work_bound(self):
+        names = ["application-passwords.spec.ts > Application passwords > %04d creates an application-password and a consumer_key" % i for i in range(FR.MAX_NAMES)]
+        v = self.read(doc([entry(n) for n in names]), first=names)
+        self.assertEqual((v["state"], {r["reason"] for r in v["rows"]}), ("READ", {"ok"}))
+
+    def test_the_secret_words_are_the_words_of_redact(self):
+        self.assertIn("(?:%s)" % RR.SECRET_WORDS, RR.RD.SECRET_KV.pattern)
+
     def test_the_size_cap_is_checked_before_the_parse(self):
         good = doc([entry(A)])
         at = good + b" " * (RR.FILE_MAX - len(good))
@@ -304,6 +346,18 @@ class Signed(unittest.TestCase):
         self.assertEqual(self.code(RR.open_signed, data, b"z" * 32, RUN, STEM), "REPEATS_MAC")
         self.assertEqual(self.code(RR.open_signed, data.replace(b'"passed":4', b'"passed":5'), KEY, RUN, STEM), "REPEATS_MAC")
 
+    def test_an_arm_outside_the_suite_arms_is_refused(self):
+        arms = {"xx": good_verdict()["wp"]}
+        self.assertEqual(self.code(RR.seal, RUN, STEM, arms, KEY), "REPEATS_VERDICT")
+        body = {"v": 1, "run_id": RUN, "stem": STEM, "arms": arms}
+        self.assertEqual(self.code(RR.open_signed, CS._canon({"state": body, "mac": CS._mac(KEY, body, RR.DOMAIN)}), KEY, RUN, STEM), "REPEATS_BODY")
+
+    def test_an_extra_key_in_the_envelope_or_in_the_body_is_refused(self):
+        env = json.loads(RR.seal(RUN, STEM, good_verdict(), KEY))
+        self.assertEqual(self.code(RR.open_signed, CS._canon(dict(env, x=1)), KEY, RUN, STEM), "REPEATS_MAC")
+        body = dict(env["state"], x=1)   # signed with the right key: only the key set can refuse it
+        self.assertEqual(self.code(RR.open_signed, CS._canon({"state": body, "mac": CS._mac(KEY, body, RR.DOMAIN)}), KEY, RUN, STEM), "REPEATS_BODY")
+
     def test_the_object_key_checks_the_run_id_and_the_stem(self):
         for run_id, stem in (("../x", STEM), (RUN, "../x"), (None, STEM), (RUN, None), (RUN + "/", STEM), (RUN, STEM + "/x")):
             self.assertEqual(self.code(RR.object_key, run_id, stem), "REPEATS_KEY", (run_id, stem))
@@ -405,6 +459,14 @@ class Report(unittest.TestCase):
         self.assertIn("`%s` (blocks, 0 of 5 repeats passed)" % A, text)
         self.assertIn("`%s` (blocks, not repeated: no-entry)" % B, text)
         self.assertIn("`%s`\n" % known, text + "\n")
+
+    def test_a_name_with_no_row_says_that_no_repeat_result_was_read(self):
+        # no row means COLLECT has no repeat result for the box (a refused signed object, a lost box). "no-entry" is a statement about the box file, and it was not read
+        arm = self.arm("wp", (A, B), [entry(A, 0)])
+        arm["repeats"] = []
+        text = "\n".join(RR.report_lines([arm], 40)[0])
+        self.assertIn("`%s` (blocks, not repeated: unread)" % A, text)
+        self.assertNotIn("no-entry", text)
 
     def test_the_cap_holds_across_arms_and_new_names_come_first(self):
         known = ENTRIES[1][1]
