@@ -588,4 +588,7 @@ def open_issue(api, issue):
         c, d = api("POST", "/repos/%s/issues" % REPO, new)
     if c not in (200, 201):
         raise ValueError("API_ISSUE")
-    return d.get("number")
+    n = d.get("number")
+    if not d.get("assignees"):   # #4785: GitHub drops an assignee the App may not set, with a 201 and no error
+        print("ISSUE_NOT_ASSIGNED %d" % n if type(n) is int else "ISSUE_NOT_ASSIGNED")
+    return n

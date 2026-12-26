@@ -11,6 +11,7 @@ import collect as CO  # noqa: E402
 import cstate as CS  # noqa: E402
 import plan as P  # noqa: E402
 import record as REC  # noqa: E402
+import redact as RD  # noqa: E402
 import repeat_read as RR  # noqa: E402
 import summary as S  # noqa: E402
 import verdict as VD  # noqa: E402
@@ -139,6 +140,10 @@ class FakeRoundOps:
         self.log = self.td.calls
         self.status, self.outputs, self.started = {}, {}, []
         self.protected_tokens = ()
+        self.held = []   # the values this job holds, for mask_forms
+
+    def mask_forms(self, stem, azure_host):
+        return RD.all_forms(self.held)
 
     def box_status(self, stem):
         self.log.append(("box_status", stem))

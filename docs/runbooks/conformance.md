@@ -391,7 +391,7 @@ The lead's duty while a round is open (MUST 28, no outside alert yet): see "Open
 
 **The failure summaries (#4176).** The same results PR creates one more file, `docs/results/failure-summaries/<cq tag>.md`: the masked evidence of each failed test, or the state word that says why an arm has none (the reader and the file form are `tests/ci/failure_summary_rows.py`; the writer on the box is `tests/conformance/summary_box.py`; the collect side is `tests/conformance/round/summary.py`).
 - **Source.** `summary-<arm>.json` of the released, scanned output, read with the same rules as the repeat rows, masked again with the values the job holds, and written to one signed object per box before the teardown. A section whose state is not `READ` holds no text.
-- **Never a gate.** A missing, refused or late summary changes no arm result, verdict or close of the round. A failed write of the object adds code `SUMMARY_WRITE`.
+- **Never a gate.** A missing, refused or late summary changes no arm result, verdict or close of the round. A failed write of the object adds code `SUMMARY_WRITE`. A read that fails two times adds `SUMMARY_READ` and the arms of that box read `REFUSED`. If the artifact check refuses the summary rows, every row is written as `REFUSED` with code `SUMMARY_OUT`. An issue that GitHub leaves with no assignee prints `ISSUE_NOT_ASSIGNED` in the PR job log.
 - **Path rule.** As for the names file: the exact file of this round tag, create-only, and only together with the rows that render it byte for byte.
 - **Recording word (#4781).** A new names file has `form 2` in its header, and each section says `recording on`, `off` or `unknown`. A new-form file with no word is refused. Older files are read as before.
 

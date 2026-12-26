@@ -18,6 +18,7 @@ A section is one tier and one suite arm, in canonical order (tiers of latency_ro
 was read: the names are the specs that failed, sorted, once each. `unreadable` counts the failing tests whose name is not written: a name over the cap (MAX_NAME escaped characters, MAX_NAMES per arm), a report entry that is not a string, or a
 repeat of a name already written. Every other name is written, escaped. Any other state is a code of STATES and the section holds no name and no count.
 `form 2` (#4781): every section ends with the recording word of its arm, on, off or unknown. A file with no `form 2` is older: it is still read, and none of its sections has a word.
+Only the tags of OLD_FORM_TAGS may be older.
 A name is written inside a code span. Outside the SAFE set (letters, digits, space and . _ / - : > ( ) , ' [ ]) every character is escaped as \\xNN, \\uNNNN or \\UNNNNNNNN, so a raw backtick,
 `@`, `#`, `::`, newline, control or non-ASCII character never reaches the file, and a name cannot close the span or open a link, a mention, a reference, a table or a command.
 
@@ -58,6 +59,9 @@ RESULTS_MD = "docs/results.md"
 # Rounds whose names were lost before COLLECT kept them (#3215). Each is a tag that has rows with unexpected tests and no file. Add NO tag here after the commit that landed this:
 # a new round without its file is red. A tag leaves the list when a hand run gives its file (#3169 names the 39 of cq23hy).
 KNOWN_GAPS = ("cq23hy",)
+# The rounds whose file was committed before `form 2` (#4781). A closed list: no other tag may use the old form, so a new file cannot leave out the recording word by leaving out
+# the header mark. Add a tag here only for a file that COLLECT wrote before `form 2` was on main.
+OLD_FORM_TAGS = ("cq0xa2", "cq5a23", "cq61u7", "cq9wye", "cqaxnr", "cqdfh0", "cqftz7", "cqjdbq", "cqlt7b", "cqn4zw", "cqvozi", "cqy1ys")
 
 # The name is ESCAPED, never dropped (#3215). A character outside SAFE is written as \xNN (below 256), \uNNNN or \UNNNNNNNN, lowercase hex; a backslash is \x5c, so the
 # escape is reversible (decode_name) and canonical (valid_name accepts only what encode_name gives back). A second colon of a run is \x3a, so `::` never appears.
@@ -151,6 +155,8 @@ def parse_text(data):
     if not m:
         raise RowError("BAD_HEADER", 1)
     tag, date, sha, mode, form2 = m.groups()
+    if not form2 and tag not in OLD_FORM_TAGS:
+        raise RowError("BAD_HEADER", 1)
     try:
         datetime.date(int(date[0:4]), int(date[5:7]), int(date[8:10]))
     except ValueError:

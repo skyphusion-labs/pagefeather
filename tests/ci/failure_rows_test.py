@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import shutil
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -195,6 +196,29 @@ ok("KNOWN_GAPS is the one round that ran before this check", fr.KNOWN_GAPS == ("
 mut = open(os.path.join(HERE, "..", "..", "docs", "results.md")).read()
 rc, out = run_cli("--check-repo", os.path.join(HERE, "..", ".."))
 ok("the repo today passes and lists its known gaps", rc == 0 and "known gaps" in out and "cq23hy" in out)
+
+# A names file with no `form 2` is one of the files committed before #4781 and no other: a new file cannot leave out the recording word by leaving out the mark.
+def old_form(tag):
+    return ("# Failing tests of round %s: date 2026-12-18, main %s, mode round\n## p-approach-a wp: NO_REPORT, 0 named, 0 unreadable\n" % (tag, SHA)).encode()
+
+
+def code_of(data):
+    try:
+        fr.parse_text(data)
+    except fr.RowError as e:
+        return e.code
+    return None
+
+
+ok("the old form with a tag that is not on the closed list is refused", code_of(old_form("cqzz99")) == "BAD_HEADER")
+ok("the old form of a committed file is still read", code_of(old_form("cqjdbq")) is None)
+ok("the closed list is the files committed in the old form", sorted(fr.OLD_FORM_TAGS) == "cq0xa2 cq5a23 cq61u7 cq9wye cqaxnr cqdfh0 cqftz7 cqjdbq cqlt7b cqn4zw cqvozi cqy1ys".split())
+d = tempfile.mkdtemp()
+with open(os.path.join(d, "cqzz99.md"), "wb") as f:
+    f.write(old_form("cqzz99"))
+rc, out = run_cli("--check-dir", d)
+ok("--check-dir refuses a new file in the old form", rc == 2 and "BAD_HEADER" in out)
+shutil.rmtree(d)
 
 print("FAILURE ROWS TESTS: %d failing case(s)" % fails)
 sys.exit(1 if fails else 0)

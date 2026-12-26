@@ -13,17 +13,22 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "broker"))
+import broker as B  # noqa: E402  (the real one: its release list and the names mask_forms uses)
 import collect as CO  # noqa: E402
 import collect_io as IO  # noqa: E402
 import collect_main as M  # noqa: E402
 import failure_rows as FR  # noqa: E402
 import failure_summary_rows as SR  # noqa: E402
+from kinds import Refused  # noqa: E402
 import pins  # noqa: E402
 import results as R  # noqa: E402
+import summary as S  # noqa: E402
 import rfakes as F  # noqa: E402
 import summary_box as BOX  # noqa: E402
 from results_test import FakeApi  # noqa: E402
@@ -87,6 +92,37 @@ def blank(state, arm="wp"):
 
 def without_summary(out):
     return {k: v for k, v in out.items() if k != "summary"}
+
+
+def held_box():
+    """What BrokerOps.fetch_scan gives for a held scan: no file at all."""
+    return {"decision": "hold", "hits": 1, "patterns": {"cloudflare-token": 1}, "files": {}}
+
+
+def states(out):
+    return [(r["arm"], r["state"]) for r in out["summary"]]
+
+
+def every_arm(state):
+    return [(a, state) for a in FR.ARMS]
+
+
+class NoForms:
+    """An ops object with no mask_forms method: everything else is the fake's."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def __getattr__(self, name):
+        if name == "mask_forms":
+            raise AttributeError(name)
+        return getattr(self.inner, name)
+
+
+def late(st_ops_rec):
+    """A pass after the deadline of the round: the box still runs and is never read."""
+    st, ops, rec = st_ops_rec
+    return CO.run_collect(st, ops, rec["deadline"] + 1), st, ops
 
 
 class Pass(unittest.TestCase):
@@ -155,9 +191,9 @@ class Pass(unittest.TestCase):
     def test_a_value_the_job_holds_is_masked_with_the_forms_of_the_ops(self):
         msg = "expect(received).toBe(expected)\n\nExpected: ok\nReceived: %s" % HELD_WORD
         o, _ = collect(output((("t", msg),)))
-        self.assertIn(HELD_WORD, row(o)["failures"][0]["text"])   # with no form, no mask knows it
+        self.assertIn(HELD_WORD, row(o)["failures"][0]["text"])   # the job does not hold it, and no mask of its own knows it
         st, ops, _ = F.build(mode="canary")
-        ops.mask_forms = lambda stem, host: [HELD_WORD]
+        ops.held = [HELD_WORD]
         o, _ = collect(output((("t", msg),)), (st, ops))
         self.assertEqual(row(o)["state"], "READ")
         self.assertNotIn(HELD_WORD, json.dumps(o["summary"]))
@@ -168,6 +204,62 @@ class Pass(unittest.TestCase):
         ops.mask_forms = fail
         o, _ = collect(output((("t", msg),)), (st, ops))
         self.assertEqual(row(o), blank("REFUSED"))   # no forms, no text
+
+    def test_an_ops_with_no_mask_forms_gives_no_text(self):
+        msg = "boom %s" % HELD_WORD
+        st, ops, _ = F.build(mode="canary")
+        ops.held = [HELD_WORD]
+        o, _ = collect(output((("t", msg),)), (st, NoForms(ops)))
+        self.assertEqual(row(o), blank("REFUSED"))
+        self.assertNotIn(HELD_WORD, json.dumps(o))
+        self.assertNotIn(HELD_WORD.encode(), st.sums[STEM])
+
+    def test_a_box_past_the_deadline_says_deadline_for_each_suite_arm(self):
+        o, _st, _ops = late(F.build(mode="canary"))
+        self.assertTrue(o["closed"], o["codes"])
+        self.assertEqual(states(o), every_arm("DEADLINE"))
+
+    def test_a_held_box_says_scan_hold_also_when_its_object_is_not_written(self):
+        for what, fail in (("written", False), ("not written", True)):
+            with self.subTest(what):
+                st, ops, _ = F.build(mode="canary")
+                if fail:
+                    st.sum_fail.add(STEM)
+                o, _ = collect(held_box(), (st, ops))
+                self.assertTrue(o["closed"], o["codes"])
+                self.assertEqual(states(o), every_arm("SCAN_HOLD"))
+
+    def test_a_held_box_needs_no_forms_and_says_the_hold(self):
+        def fail(stem, host):
+            raise RuntimeError("x")
+        st, ops, _ = F.build(mode="canary")
+        ops.mask_forms = fail
+        o, _ = collect(held_box(), (st, ops))
+        self.assertEqual(states(o), every_arm("SCAN_HOLD"))
+
+    def reading(self, failures):
+        """collect() with the first `failures` reads of the summary object raising. Returns (out, reads)."""
+        st, ops, _ = F.build(mode="canary")
+        real, reads = st.get_summary, []
+
+        def get(run_id, stem):
+            reads.append(stem)
+            if len(reads) <= failures:
+                raise RuntimeError("503")
+            return real(run_id, stem)
+        st.get_summary = get
+        o, _ = collect(output(), (st, ops))
+        return o, len(reads)
+
+    def test_one_failed_read_of_the_summary_is_read_again(self):
+        o, reads = self.reading(1)
+        self.assertEqual((row(o)["state"], o["codes"], reads), ("READ", [], 2))
+
+    def test_a_read_that_keeps_failing_is_named_and_changes_nothing_else(self):
+        good, _ = collect(output())
+        o, reads = self.reading(99)
+        self.assertEqual((states(o), o["codes"], reads), (every_arm("REFUSED"), ["SUMMARY_READ"], 2))
+        self.assertEqual((o["rows"], o["verdict"], o["closed"]), (good["rows"], good["verdict"], True))
 
 
 class Members(unittest.TestCase):
@@ -225,6 +317,33 @@ class Forms(unittest.TestCase):
             self.assertTrue(set(RD.encodings(v)) <= set(forms), v)
 
 
+class RealBroker(unittest.TestCase):
+    """The two seams a fake cannot see (ernst-3): the names of the broker that mask_forms calls, and the release list of the broker scan over a tar shaped like the box's."""
+
+    def test_the_broker_has_every_name_that_mask_forms_calls(self):
+        for n in ("LIVE", "AZ_SECRET_KEY", "_stem_of_lane", "secrets", "load_azure_admin"):
+            self.assertTrue(hasattr(B, n), n)
+        for n in ("state", "using", "scan_values"):
+            self.assertTrue(callable(getattr(B.LIVE, n, None)), n)
+
+    def test_the_summary_the_box_tars_is_released_by_the_broker_scan_and_read(self):
+        with open(os.path.join(os.path.dirname(HERE), "box-job.sh")) as f:
+            job = f.read()
+        self.assertIn('"$O/%s"' % S.member("$a"), job)
+        form = box_form(report([("adds a product", "boom")]))
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with tarfile.open(os.path.join(d, B.RESULTS_TGZ), "w:gz") as t:
+            for arm in FR.ARMS:
+                ti = tarfile.TarInfo("./" + S.member(arm))   # `tar -C $O .` of box-job.sh
+                ti.size = len(form)
+                t.addfile(ti, io.BytesIO(form))
+        files, hits, pat = B.collect_and_scan(d, {}, B.needles(["madeupvalue0123456789abcdef"], []))
+        self.assertEqual((hits, pat), (0, {}))
+        got = IO._read_members(d, B.RESULTS_TGZ, B.STOP_FILE, {f[0] for f in files})
+        self.assertEqual(got, {S.member(a): form for a in FR.ARMS})
+
+
 class Store(unittest.TestCase):
     def test_the_real_store_signs_reads_back_and_tells_absent_from_broken(self):
         class R2:
@@ -246,6 +365,13 @@ class Store(unittest.TestCase):
         self.assertIsNone(st.get_summary(F.RUN, STEM))
         st.put_summary(F.RUN, STEM, arms)
         self.assertEqual(st.get_summary(F.RUN, STEM), arms)
+        key = next(iter(r2.d))
+        signed = r2.d[key]
+        r2.d[key] = signed.replace(b"NO_SUMMARY", b"REFUSED")   # still a well-formed object, with another state than the signed one
+        self.assertNotEqual(r2.d[key], signed)
+        with self.assertRaisesRegex(Refused, "signature"):
+            st.get_summary(F.RUN, STEM)
+        r2.d[key] = signed
         r2.code = 503
         for call in (lambda: st.get_summary(F.RUN, STEM), lambda: st.put_summary(F.RUN, STEM, arms)):
             with self.assertRaises(IO.Refused):
@@ -268,12 +394,13 @@ class Entry(unittest.TestCase):
         shutil.copy(os.path.join(ROOT, "docs", "results.md"), os.path.join(self.d, "results.md"))
         shutil.copy(os.path.join(ROOT, "README.md"), os.path.join(self.d, "README.md"))
 
-    def cloud(self, out_of_box):
-        st, ops, _ = F.build(mode="canary")
-        ops.status[STEM], ops.outputs[STEM] = "done", out_of_box
+    def cloud(self, out_of_box, past_deadline=False):
+        st, ops, rec = F.build(mode="canary")
+        if not past_deadline:
+            ops.status[STEM], ops.outputs[STEM] = "done", out_of_box
         log = io.StringIO()
         with contextlib.redirect_stdout(log):
-            rc = M.cloud(os.path.join(self.d, "out"), environ=VALUES, now=F.NOW, pins_path=self.pf, make_store=lambda s: st, make_ops=lambda s: ops)
+            rc = M.cloud(os.path.join(self.d, "out"), environ=VALUES, now=rec["deadline"] + 1 if past_deadline else F.NOW, pins_path=self.pf, make_store=lambda s: st, make_ops=lambda s: ops)
         with open(os.path.join(self.d, "out", "out.json")) as f:
             return rc, json.load(f), log.getvalue()
 
@@ -350,6 +477,28 @@ class Entry(unittest.TestCase):
             self.pr(api)
         self.assertEqual(api.calls, [])
 
+    def test_the_artifact_of_a_box_past_the_deadline_says_deadline(self):
+        _rc, out, _log = self.cloud(None, past_deadline=True)
+        self.assertTrue(out["closed"], out["codes"])
+        self.assertEqual(states(out), every_arm("DEADLINE"))
+
+    def test_a_summary_the_artifact_check_refuses_never_costs_the_artifact_of_a_closed_round(self):
+        _rc, good, _log = self.cloud(output())
+        real = R.build_summaries
+
+        def planted(info):
+            rows = real(info)
+            rows[0]["failures"][0]["text"] = "see https://evil.example"
+            return rows + rows[:1]
+        shutil.rmtree(os.path.join(self.d, "out"))
+        with mock.patch.object(R, "build_summaries", planted):
+            rc, out, log = self.cloud(output())
+        self.assertEqual((rc, out["closed"], out["codes"]), (0, True, ["SUMMARY_OUT"]))
+        self.assertEqual((out["rows"], out["verdict"], out["failures"]), (good["rows"], good["verdict"], good["failures"]))
+        self.assertEqual(states(out), every_arm("REFUSED"))
+        self.assertNotIn("evil", json.dumps(out) + log)
+        R.summary_file(out)
+
     def test_the_summary_path_is_the_one_of_this_round_and_the_file_must_be_the_rendered_one(self):
         _rc, out, _log = self.cloud(output())
         names_path, names = R.failures_file(out)
@@ -398,7 +547,8 @@ class Recording(unittest.TestCase):
     def test_a_new_form_file_with_no_word_or_a_wrong_word_is_refused(self):
         data = self.names_file({"wp": "on"})
         for what, bad in (("no word", data.replace(b", recording on", b"")), ("another word", data.replace(b"recording on", b"recording yes")),
-                          ("a word in the old form", data.replace(b", form 2", b""))):
+                          ("a word in the old form", data.replace(b", form 2", b"")),
+                          ("the old form with a new tag", data.replace(b", form 2", b"").replace(b", recording on", b"").replace(b", recording unknown", b""))):
             with self.subTest(what):
                 self.assertNotEqual(bad, data)
                 with self.assertRaises(FR.RowError):
@@ -433,9 +583,21 @@ class Assignee(unittest.TestCase):
                 return FakeApi.__call__(self, method, path, body)
         return Api(), posts
 
+    def opened(self, api):
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            n = R.open_issue(api, self.ISSUE)
+        return n, log.getvalue()
+
+    def test_an_issue_that_github_left_without_the_assignee_is_named(self):
+        for what, answers in (("dropped with a 201", [(201, {"number": 77, "assignees": []})]), ("refused", [(422, {}), (201, {"number": 77, "assignees": []})])):
+            with self.subTest(what):
+                api, _posts = self.api(answers)
+                self.assertEqual(self.opened(api), (77, "ISSUE_NOT_ASSIGNED 77\n"))
+
     def test_a_new_issue_has_the_one_assignee(self):
-        api, posts = self.api([(201, {"number": 77})])
-        self.assertEqual(R.open_issue(api, self.ISSUE), 77)
+        api, posts = self.api([(201, {"number": 77, "assignees": [{"login": "skyphusion-mackaye"}]})])
+        self.assertEqual(self.opened(api), (77, ""))
         self.assertEqual([p["assignees"] for p in posts], [["skyphusion-mackaye"]])
 
     def test_a_refused_assignee_never_loses_the_issue(self):

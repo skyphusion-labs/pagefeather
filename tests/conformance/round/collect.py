@@ -489,7 +489,7 @@ def _summary_write(store, ops, run_id, stem, v, decision, names, files, codes):
     if not arms or names is None:
         return
     try:
-        forms = ops.mask_forms(stem, v["azure_host"]) if hasattr(ops, "mask_forms") else ()
+        forms = ops.mask_forms(stem, v["azure_host"]) if decision == "release" else ()   # a held box is not read, so it needs no forms
         secs = S.read_box(files, arms, names, scan=decision, forms=forms)
     except Exception:   # noqa: BLE001 - N17
         secs = {a: S.SR.no_read("REFUSED") for a in arms}
@@ -500,7 +500,7 @@ def _summary_write(store, ops, run_id, stem, v, decision, names, files, codes):
             codes.append("SUMMARY_WRITE")
 
 
-def _summaries(store, run_id, stem, end, arms):
+def _summaries(store, run_id, stem, end, arms, codes):
     """The summary section of each suite arm of a box for the results: what open_summary verified, or a state with no text. Never raises."""
     arms = [a for a in FL.SUITE_ARMS if a in arms]
     if not arms:
@@ -508,9 +508,15 @@ def _summaries(store, run_id, stem, end, arms):
     code = (end or {}).get("code")
     if code == "DEADLINE":
         return {a: S.SR.no_read("DEADLINE") for a in arms}
-    try:
-        got = store.get_summary(run_id, stem) or {}
-    except Exception:   # noqa: BLE001 - N17
+    got = None
+    for _ in range(2):   # a closed round is not read again, so one failed read of a good object is tried once more
+        try:
+            got = store.get_summary(run_id, stem) or {}
+            break
+        except Exception:   # noqa: BLE001 - N17
+            pass
+    if got is None:
+        codes.append("SUMMARY_READ")   # a storage fault is named: REFUSED alone also means a box file the reader refused
         return {a: S.SR.no_read("REFUSED") for a in arms}
     absent = "SCAN_HOLD" if code == "SCAN_HIT" else "NO_SUMMARY"
     return {a: got.get(a) or S.SR.no_read(absent) for a in arms}
@@ -652,7 +658,7 @@ def _finish(rec, cs, V, ent, td, out, tag, firsts, now, store):
         c = cs["boxes"][s]
         if e["state"] == "torn_down" and c["end"]:
             v = V[s]
-            info["boxes"][s] = {"job": v["job"], "site_kind": v["site_kind"], "arms": v["arms"], "arm_secs": v["arm_secs"], "end": _named(store, rec["run_id"], s, c["end"]), "repeats": _repeats(store, rec["run_id"], s, c["end"]), "summary": _summaries(store, rec["run_id"], s, c["end"], v["arms"]), "rerun": bool(c["rerun_of"]), "scan": c["scan"]}
+            info["boxes"][s] = {"job": v["job"], "site_kind": v["site_kind"], "arms": v["arms"], "arm_secs": v["arm_secs"], "end": _named(store, rec["run_id"], s, c["end"]), "repeats": _repeats(store, rec["run_id"], s, c["end"]), "summary": _summaries(store, rec["run_id"], s, c["end"], v["arms"], out["codes"]), "rerun": bool(c["rerun_of"]), "scan": c["scan"]}
     rows, issues = R.build_rows(info)
     out["rows"], out["issues"] = rows, out["issues"] + issues
     out["verdict"] = VD.make(info, {e["kind"]: V[s]["arms"] for s, e in ent.items()}, base, digest, commit)

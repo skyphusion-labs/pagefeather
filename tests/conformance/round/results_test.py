@@ -252,7 +252,7 @@ class FakeApi:
         if method == "GET" and path.startswith("/search/issues"):
             return self.search
         if method == "POST" and path.endswith("/issues"):
-            return 201, {"number": 77}
+            return 201, {"number": 77, "assignees": [{"login": a} for a in (body or {}).get("assignees", [])]}
         return 404, {}
 
 

@@ -413,9 +413,9 @@ NAMED = """| Id | Plan | Date (UTC) | Wrangler | Command | Result |
 | #9 T1 wc | Paid (t1) | 2026-02-01 | n/a | Main `1234567`, box `cqbbbbp-b01`, mode round, SITE_KIND approach-a, ARMS wp wc wc-api | **8 expected, 2 unexpected of 10**, skipped 0. 2 LATENCY (#1078). |
 | #9 T1 wc-api | Paid (t1) | 2026-02-01 | n/a | Main `1234567`, box `cqbbbbp-b01`, mode round, SITE_KIND approach-a, ARMS wp wc wc-api | **10 expected, 0 unexpected of 10**, skipped 0. |
 """
-LIST = ("# Failing tests of round cqbbbb: date 2026-02-01, main " + "d" * 40 + ", mode round\n"
-        "## p-approach-a wp: READ, 5 named, 1 unreadable\n- `flaky.js > flaky`\n- `fresh.js > fresh`\n- `off.js > off`\n- `old.js > old`\n- `other.js > other`\n"
-        "## p-approach-a wc-api: READ, 0 named, 0 unreadable\n")
+LIST = ("# Failing tests of round cqbbbb: date 2026-02-01, main " + "d" * 40 + ", mode round, form 2\n"
+        "## p-approach-a wp: READ, 5 named, 1 unreadable, recording unknown\n- `flaky.js > flaky`\n- `fresh.js > fresh`\n- `off.js > off`\n- `old.js > old`\n- `other.js > other`\n"
+        "## p-approach-a wc-api: READ, 0 named, 0 unreadable, recording unknown\n")
 with tempfile.TemporaryDirectory() as d:
     rp, sp, bp = os.path.join(d, "R.md"), os.path.join(d, "res.md"), os.path.join(d, "base.json")
     fd = os.path.join(d, "results", "failures")
@@ -688,7 +688,7 @@ with tempfile.TemporaryDirectory() as d:
     ok("4731: a list is not used for a box of the other plan letter", rc == 0 and "no name list" in got and "by design," not in got)
 
     shared = "".join(line + "\n" for line in NAMED.splitlines()[:3]) + NAMED.splitlines()[3].replace("T1 wc |", "T1 wc and wc-api |").replace("**8 expected, 2 unexpected of 10**", "**8 expected, 1 unexpected of 9**") + "\n"
-    both = LIST.split("## p-approach-a wc-api")[0] + "## p-approach-a wc: READ, 1 named, 0 unreadable\n- `x.js > x`\n"
+    both = LIST.split("## p-approach-a wc-api")[0] + "## p-approach-a wc: READ, 1 named, 0 unreadable, recording unknown\n- `x.js > x`\n"
     rc, got = table(shared, {"cqbbbb": both})
     ok("4731: one row for two suites has no name counts, also when a list adds up to it",
        rc == 0 and "<br>WooCommerce and WooCommerce REST API: no name list; 2 latency" in got)
