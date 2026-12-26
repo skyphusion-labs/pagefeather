@@ -34,9 +34,8 @@ Every docs/results.md row whose Id starts with `<tag> limit ` is read. Its bold 
 `**N of T ok, W write-loss, R resets**`. The block is a table of those rows, so the README holds no number that
 docs/results.md does not.
 
-An optional canary block shows one suite run, separate from the named comparison.
-The latest UTC date wins. For ties, use the last appended run (#3789). A canary with no measured suite is
-passed over (#4079): the block names its run, so an older run stays honest.
+The README holds one conformance table (#4731). A canary or nightly run has no block of its own: its rows stay in
+docs/results.md and the README does not change.
 
 The failure column counts failed tests by name (#4731). The list of a cell is the section for its site kind and suite in docs/results/failures/<round tag>.md (the round
 and the kind come from the box and SITE_KIND of the row's command), and tests/ci/name_baseline.py compares it with tests/ci/name_baseline.json: by design, known, unstable
@@ -77,8 +76,6 @@ TAG = r"(?:#\d+|[a-z0-9]+(?:-[a-z0-9]+)*)(?::[A-Za-z0-9_.-]+)?"
 BEGIN = re.compile(r"<!-- conformance:begin run=(%s(?:,%s)*) -->\n" % (TAG, TAG))
 RAW_DIR = re.compile(r"docs/results-raw/([A-Za-z0-9_-]+)/")
 END = "<!-- conformance:end -->"
-CANARY_BEGIN = re.compile(r"<!-- canary:begin (latest) -->\n")
-CANARY_END = "<!-- canary:end -->"
 LIMIT_BEGIN = re.compile(r"<!-- limit:begin run=(#\d+) -->\n")
 LIMIT_END = "<!-- limit:end -->"
 LIMIT_RESULT = re.compile(r"^\*\*(\d+) of (\d+) ok, (\d+) write-loss, (\d+) resets\*\*")
@@ -440,54 +437,6 @@ def build(results_text, tags, failures_dir=None, baseline_path=BASELINE):
     return "\n".join(out) + "\n"
 
 
-def build_canary(results_text, failures_dir):
-    """Select one canary, without carrying forward any older tier or suite."""
-    import datetime
-    newest, measured = {}, set()
-    for index, line in enumerate(results_text.splitlines()):
-        m = re.match(r"^\| (ca1216-cq[a-z0-9]{4}) ", line)  # excludes -arms jobs
-        if not m:
-            continue
-        tag = m.group(1)
-        fields = cells(line)
-        if not fields:
-            die("invalid canary row for " + tag)
-        try:
-            date = datetime.date.fromisoformat(fields[2])
-        except ValueError:
-            die("invalid date for " + tag)
-        if cell(fields[-1]) != "not measured":
-            measured.add(tag)
-        newest[tag] = max(newest.get(tag, (date, index)), (date, index))
-    if not newest:
-        die("no canary suite rows")
-    tag = max(measured or newest, key=newest.get)   # #4079: a canary that measured nothing never replaces one that did
-    rows, _ = read_rows(results_text, tag)
-    builds, tiers = set(), {}
-    for row in rows:
-        match = re.match(r"(?:Main|Release (%s)) `([0-9a-f]{8})`, box `(cq[a-z0-9]{4})[pw]-b[0-9]{2}`, mode canary," % RELEASE, row["command"])
-        if not match or tag != "ca1216-" + match.group(3):
-            die("invalid canary command for " + tag)
-        builds.add("`%s`%s" % (match.group(2), " (%s)" % match.group(1) if match.group(1) else ""))
-        by_suite = tiers.setdefault((row["tier"], row["plan"]), {})
-        for suite in row["suites"]:
-            if suite in by_suite:
-                die("duplicate canary suite for " + tag)
-            by_suite[suite] = cell(row["result"])
-    if len(builds) != 1:
-        die("mixed builds for " + tag)
-    dates = ", ".join(sorted({row["date"] for row in rows}))
-    source = "[Run %s](docs/results.md), %s UTC, build %s." % (tag, dates, builds.pop())
-    path = os.path.join(failures_dir, tag[len("ca1216-"):] + ".md")
-    if os.path.isfile(path) and not os.path.islink(path):
-        source += " [Failing tests](docs/results/failures/%s)." % os.path.basename(path)
-    out = ["| Tier | Plan | " + " | ".join(SUITE_NAMES[s] for s in SUITES) + " |",
-           "| --- | --- | " + " | ".join("---" for _ in SUITES) + " |"]
-    for (tier, plan), by_suite in tiers.items():
-        out.append("| %s | %s | %s |" % (tier, plan, " | ".join(by_suite.get(s, "not measured") for s in SUITES)))
-    return "\n".join(out + ["", source, ""])
-
-
 def build_limit(results_text, tag):
     """The write-load limit table (#1572), one line per docs/results.md row whose Id starts with '<tag> limit '."""
     rows = []
@@ -558,11 +507,6 @@ def main(argv):
     if failures_dir is None:
         failures_dir = os.path.join(os.path.dirname(os.path.abspath(results)), "results", "failures")
     blocks = [(m, END, build(rtext, m.group(1).split(","), failures_dir, baseline_path), "conformance")]
-    cm = CANARY_BEGIN.search(text)
-    if "<!-- canary:" in text:
-        if not cm or text.count("<!-- canary:") != 2 or CANARY_END not in text[cm.end():]:
-            die("invalid canary markers in " + readme)
-        blocks.append((cm, CANARY_END, build_canary(rtext, failures_dir), "canary"))
     lm = LIMIT_BEGIN.search(text)
     if lm:
         if LIMIT_END not in text[lm.end():]:

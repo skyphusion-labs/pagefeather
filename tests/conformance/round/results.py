@@ -375,7 +375,7 @@ def _has_suite_rows(results_text, tag):
 
 def apply_readme(readme_text, results_text, rule_script=None, runs_dir=None, failures_tag=None, failures_dir=None, failures_text=None):
     """Runs tests/ci/readme_conformance.py (the one generator; the block is never typed by hand) on copies and returns the new README text. The run tag is added to the marker only when it is
-    not there AND the new results text has a row the generator reads for it (a canary only refreshes its separate block). Exit 2 from the script (a row it cannot read) raises ValueError("README_GENERATOR").
+    not there AND the new results text has a row the generator reads for it (a canary changes nothing in the README, #4731). Exit 2 from the script (a row it cannot read) raises ValueError("README_GENERATOR").
     The generator also reads the run files of docs/results/runs/ (#2993), so it is told the real folder with --runs (pagefeather#3146): `runs_dir`, or by default docs/results/runs of the checkout this
     script sits in. The folder is read, never copied or written: COLLECT still writes only README.md and docs/results.md (MUST 24)."""
     import subprocess

@@ -16,7 +16,7 @@ Edge compute is stateless, but a WordPress site is not: it holds posts, orders, 
 
 | Platform | Status | Start |
 | --- | --- | --- |
-| **Cloudflare Workers** | **Supported.** For 0.8.0 use `npx pagefeather@0.8.0 site add <site>`. The [comparison](#does-it-behave-like-real-wordpress) names the builds it measures. The latest canary covers selected suites. It does not certify the 0.8.0 package. | [Guide](#install-on-cloudflare-the-supported-path) |
+| **Cloudflare Workers** | **Supported.** For 0.8.0 use `npx pagefeather@0.8.0 site add <site>`. The [comparison](#does-it-behave-like-real-wordpress) names the builds it measures. It does not certify the 0.8.0 package. | [Guide](#install-on-cloudflare-the-supported-path) |
 | **Bunny.net Edge Scripting** | **Preview.** In 0.8.0 `npx pagefeather@0.8.0 site add <site> --edge bunny` installs a site. The `pagefeather bunny` command still works. | [Guide](deploy/bunny/README.md) |
 | **Azion Functions** | **Preview.** In 0.8.0 `npx pagefeather@0.8.0 site add <site> --edge azion` installs a site. The `pagefeather azion` command still works. | [Guide](deploy/azion/README.md) |
 | **Wasmer Edge (WASIX)** | **Research.** In 0.8.0 `npx pagefeather@0.8.0 site add <site> --edge wasmer --db mysql --create wasmer` requests a managed MySQL database. Provider charges can apply. The `pagefeather wasmer` command still works. | [Guide](research/wasmer-edge/README.md) |
@@ -63,24 +63,9 @@ This is pre-alpha. Some parts are measured and solid, some are still being built
 
 ## Does it behave like real WordPress?
 
-### Latest canary with suite results
-
-A canary checks selected deployments and suites on one build. Each count shows how many tests had the expected outcome out of the suite total. Missing or incomplete suites stay unmeasured. This run did not test stock WordPress.
-
-<!-- canary:begin latest -->
-| Tier | Plan | WordPress | WooCommerce | WooCommerce REST API |
-| --- | --- | --- | --- | --- |
-| approach A | Paid (approach A, Hyperdrive, Azure eastus) | 103 of 118 | 214 of 229 | 213 of 214 |
-| paid-dosql | Paid (paid-dosql, built-in Durable Object SQLite) | 103 of 118 | not measured | not measured |
-| WfP kind a | Paid (WfP, kind a, Azure eastus) | 104 of 118 | 214 of 229 | 213 of 214 |
-| WfP b-dosql | Paid (WfP, b-dosql, built-in Durable Object SQLite) | 104 of 118 | not measured | not measured |
-
-[Run ca1216-cq61u7](docs/results.md), 2026-12-21 UTC, build `d273d4ba`. [Failing tests](docs/results/failures/cq61u7.md).
-<!-- canary:end -->
-
 ### Comparison with stock WordPress
 
-We run the official WordPress and WooCommerce test suites against Pagefeather and stock WordPress. CI checks the following table against the named [baseline runs](docs/results.md). A new canary does not replace those measurements. Different test totals prevent a direct comparison.
+We run the official WordPress and WooCommerce test suites against Pagefeather and stock WordPress. CI checks the following table against the rows of the named runs in [results](docs/results.md). A canary (a short run of selected setups) does not change this table; its rows are in the same file. Different test totals prevent a direct comparison.
 
 <!-- conformance:begin run=#3133:stock,rc1212-b11,rc1212-b12,rc1212-b13,#2548 -->
 | Tier | Plan | Measured | WordPress | WooCommerce | WooCommerce REST API | Failures by class, our open bugs |
