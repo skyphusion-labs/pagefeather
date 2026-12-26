@@ -220,13 +220,14 @@ def mask_title(raw, forms):
     return out if isinstance(out, str) else "***"
 
 
-def _masked_names(report_path, forms):
+def _masked_names(report_path, forms, text=None):
     """{name of the first report: the name of the redacted report}. The two masks of redact.py run over the whole text of the report, in memory, so a mask that needs two
-    lines of it is the same in both files. Empty when the report cannot be read before or after the masks: `mask` then masks each name as one text."""
+    lines of it is the same in both files. `text` is the masked report, when the caller has it already. Empty when the report cannot be read before or after the masks: `mask` then masks each name as one text."""
     try:
         data = _load(report_path, F.MAX_REPORT)
-        text, _ = RD.mask_values(data.decode("utf-8", "surrogateescape"), forms)
-        text, _ = RD.redact_text(text)
+        if text is None:
+            text, _ = RD.mask_values(data.decode("utf-8", "surrogateescape"), forms)
+            text, _ = RD.redact_text(text)
         before, after = _report(data), _report(text.encode("utf-8", "surrogateescape"))
         if before is None or after is None:
             return {}

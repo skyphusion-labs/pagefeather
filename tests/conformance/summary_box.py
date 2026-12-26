@@ -6,6 +6,9 @@ The content is summary.extract of the raw report: the closed fields of one failu
 is the name of the REDACTED report, because that is the report COLLECT reads the names from, and a summary with another name is refused. Two tests with one
 name after the masks are one entry; the other one counts under `over`.
 
+redact.py reads the finished file too. A joined name (suite > test) can have a shape there that its parts in the report do not have. Such an entry is left out
+and counts under `over`: with another name than the report has, COLLECT refuses the whole arm.
+
 Writes the whole file or nothing: exit 0 with the file, any other exit without one. The output of this program holds a fixed word only.
 """
 import argparse
@@ -27,6 +30,15 @@ class Refused(Exception):
     pass
 
 
+def _masks(text, forms):
+    """The two masks of redact.py, over the whole text, as redact.py runs them."""
+    return RD.redact_text(RD.mask_values(text, forms)[0])[0]
+
+
+def _section(out):
+    return SR.section_ok({"state": SR.READ, "failures": out["failures"], "over": out["over"], "masked": out["masked"]})
+
+
 def build(report_path, forms):
     """The box form of one report, as the bytes of the file. Raises Refused when the report gives none."""
     with open(report_path, "rb") as f:
@@ -34,24 +46,37 @@ def build(report_path, forms):
     box = S.extract(data, 0, forms)
     if box is None:
         raise Refused("report")
-    text, _ = RD.mask_values(data.decode("utf-8", "surrogateescape"), forms)   # the two masks of redact.py, over the whole text, as redact.py runs them
-    text, _ = RD.redact_text(text)
+    text = _masks(data.decode("utf-8", "surrogateescape"), forms)
     listed = FL.read_report(text.encode("utf-8", "surrogateescape"))
     if listed["state"] != FR.READ:
         raise Refused("redacted report")
-    renamed = RP._masked_names(report_path, forms)
-    kept, masked = {}, box["masked"]
+    renamed = RP._masked_names(report_path, forms, text)
+    kept, changed = {}, set()
     for f in box["failures"]:
         old = f["name"]
         name = renamed[old] if old in renamed else FR.encode_name(RP.mask_title(FR.decode_name(old), forms))
         if name in listed["names"] and name not in kept:
             kept[name] = dict(f, name=name)
-            masked += name != old
-    out = {"v": 1, "failures": [kept[n] for n in sorted(kept)], "over": min(len(listed["names"]) + listed["unreadable"] - len(kept), SR.MAX_COUNT),
-           "masked": min(masked, SR.MAX_COUNT)}
-    if not SR.section_ok({"state": SR.READ, "failures": out["failures"], "over": out["over"], "masked": out["masked"]}):   # every bound and closed field of N14, on the box too
-        raise Refused("section")
-    raw = (json.dumps(out, sort_keys=True, indent=1, ensure_ascii=True) + "\n").encode("ascii")   # one field on each line: redact.py reads the file next, line by line
+            if name != old:
+                changed.add(name)
+    while True:   # each round that goes on leaves out one entry or more
+        out = {"v": 1, "failures": [kept[n] for n in sorted(kept)], "over": min(len(listed["names"]) + listed["unreadable"] - len(kept), SR.MAX_COUNT),
+               "masked": min(box["masked"] + len(changed & set(kept)), SR.MAX_COUNT)}
+        if not _section(out):   # every bound and closed field of N14, on the box too
+            raise Refused("section")
+        plain = json.dumps(out, sort_keys=True, indent=1, ensure_ascii=True) + "\n"   # one field on each line: redact.py reads the file next
+        after = _masks(plain, forms)
+        if after == plain:
+            break
+        left = json.loads(after)   # what redact.py will leave; a text that is no JSON any more ends in Refused
+        renamed_again = [f["name"] for f, g in zip(out["failures"], left["failures"]) if f["name"] != g["name"]]
+        if not renamed_again:
+            if not _section(left):
+                raise Refused("redacted section")
+            break
+        for name in renamed_again:
+            del kept[name]
+    raw = plain.encode("ascii")
     if len(raw) > S.MAX_BYTES:
         raise Refused("size")
     return raw
