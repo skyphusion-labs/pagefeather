@@ -158,8 +158,18 @@ def operation(args):
         if custom:
             wait_runtime(canonical, credentials, state['public'], custom)
         validate(origin, credentials, 'database')
-        validate(origin, credentials, 'install', post=True)
-        status = health(canonical, release)
+        try:
+            validate(origin, credentials, 'install', post=True)
+        except TimeoutError:
+            # The server may have committed the install. Do not repeat the POST.
+            if not release:
+                raise
+            print('Wasmer install timed out. Checking the installed release.', file=sys.stderr)
+            status = health(canonical, release)
+            if status.get('origin_matches') is not True:
+                raise RuntimeError('Cannot confirm the stored origin after the Wasmer install timeout')
+        else:
+            status = health(canonical, release)
         if config['public'] and not state['public']:
             provider.set_secrets(app, {'PF_PUBLIC_SITE': '1'})
             state['public'] = True
@@ -253,7 +263,12 @@ def wait_runtime(origin, credentials, public, canonical=None):
 
 
 def validate(origin, credentials, path, *, post=False):
-    status, body = app_request(origin, credentials['PF_PROBE_TOKEN'], path, post=post)
+    try:
+        status, body = app_request(origin, credentials['PF_PROBE_TOKEN'], path, post=post)
+    except (TimeoutError, URLError) as error:
+        if not isinstance(getattr(error, 'reason', error), TimeoutError):
+            raise
+        raise TimeoutError(f'Wasmer {path} request timed out') from error
     if status != 200:
         context = {key: body[key] for key in ('error', 'code', 'client_ip') if body.get(key) is not None}
         message = f'{path} returned HTTP {status} {json.dumps(context)}'
