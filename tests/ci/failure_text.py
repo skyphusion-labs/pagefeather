@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""The masks of a failure summary (#4176, TM-RP1226 N14, N15): one error text and one request path, from hostile input to publishable form.
+
+The input is text a test suite, a plugin or a site under test wrote. The output of clean_text is one line of at most TEXT_MAX characters of
+`A-Za-z0-9 ._,:()=/-` with no `::`, so it can hold no link, mention, issue reference, HTML, backtick or workflow command. The masks are the
+ones the repository has: redact.redact_text (cookies, auth, nonces, secret-named keys) and runner.top_error_reason (URLs, userinfo, long tokens,
+the alphabet). This module adds what N15 names on top: a host with no scheme, an IP address, a mail address, a query, a fragment, a box stem or
+site tag, and characters that hide a value from a mask (ANSI codes, bidi and zero-width characters, URL encoding).
+
+Both functions count what they mask, and both are a FIXED POINT on their own output: clean_text(out) is (out, 0). The strict parser of the
+committed file holds every text and path to that, so a value typed into the file by hand is refused.
+
+Limit: the masks match shapes. A secret with no known shape (letters only, under 20 characters) is masked only when it is given in `forms`.
+Stdlib only; runs under `python3 -I`.
+"""
+import os
+import re
+import sys
+import unicodedata
+import urllib.parse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "conformance"))
+import redact as RD  # noqa: E402
+import runner as RN  # noqa: E402
+
+TEXT_MAX = 140
+PATH_MAX = 160
+PATH_PARTS = 12
+_RAW_CUT = 8000     # characters of one message that are read at all
+_LINE_CUT = 4000    # characters of the joined line; every mask below is linear or bounded on a line of this size
+# The error classes are runner.py's closed list. `timeout` is a TIME LIMIT and nothing else (classify): an expect() that waited and got a wrong value is not one.
+CLASSES = tuple(n for n, _ in RN._ERR_CLASSES) + ("other",)
+_TIME_LIMIT = re.compile(r"(?i)\bTimeoutError\b|\btimeout\b.{0,80}\bexceeded\b|\btimed out\b|\bETIMEDOUT\b")
+MARKERS = ("(url)", "(secret)", "(long)", "(x)", "(host)", "(ip)", "(mail)", "(query)")
+_ANSI = re.compile(r"\x1b\][^\x07\x1b]{0,2000}(?:\x07|\x1b\\)|\x1b\[[0-9;?]{0,32}[ -/]{0,4}[@-~]|\x1b.")
+_MS = re.compile(r"(?<![A-Za-z0-9])([0-9]{1,7})ms(?![A-Za-z0-9])")
+_QUERY = re.compile(r"\?[^\s\"'<>=?]{0,200}=[^\s\"'<>]{0,2000}")
+_FRAGMENT = re.compile(r"(?<=[A-Za-z0-9/._-])#[^\s\"'<>]{1,2000}")
+_MAIL = re.compile(r"(?<![^\s\"'<>(\[=:,;/])[^\s@\"'<>(\[=:,;/]{1,64}@[A-Za-z0-9.-]{1,253}")
+_STEM = re.compile(r"(?i)(?:wp-|site-)?(?<![A-Za-z0-9])cq[a-z0-9]{4}[pw](?![A-Za-z0-9]{3})[A-Za-z0-9_-]{0,60}")
+_IPV4 = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])(?::[0-9]{1,5})?")
+_IPV6 = re.compile(r"(?<![A-Za-z0-9:])(?:[0-9A-Fa-f]{0,4}:){3,7}[0-9A-Fa-f]{0,4}(?![A-Za-z0-9:])|(?<![A-Za-z0-9:])(?:[0-9A-Fa-f]{1,4}:){0,6}:(?::[0-9A-Fa-f]{1,4}){1,7}(?![A-Za-z0-9:])")
+_LOCALHOST = re.compile(r"(?i)(?<![A-Za-z0-9_.-])localhost(?::[0-9]{1,5})?(?![A-Za-z0-9_-])")
+# A host with no scheme: dotted labels that end in a label that starts with a letter. Each repeat ends in a dot, so the match cannot backtrack across labels.
+_HOST = re.compile(r"(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]{1,63}\.){1,12}[A-Za-z][A-Za-z0-9-]{1,23}(?![A-Za-z0-9_-])(?::[0-9]{1,5})?")
+_FILE_SUFFIX = ("js", "mjs", "cjs", "ts", "tsx", "jsx", "json", "php", "css", "png", "jpg", "jpeg", "gif", "svg", "webp", "txt", "html", "xml")
+# The dotted names of Playwright and JavaScript that an error text holds. An exact list: every other dotted name is taken for a host.
+_CALLS = frozenset(["Object.is"] + ["%s.%s" % (o, m) for o in ("page", "locator", "frame", "frameLocator", "elementHandle", "browserContext", "apiRequestContext", "expect", "browser", "keyboard", "mouse")
+                                    for m in ("goto", "click", "dblclick", "fill", "type", "press", "check", "uncheck", "hover", "focus", "reload", "evaluate", "selectOption", "selectText",
+                                              "setInputFiles", "waitFor", "waitForURL", "waitForEvent", "waitForResponse", "waitForRequest", "waitForFunction", "waitForSelector", "waitForLoadState",
+                                              "innerText", "textContent", "newContext", "getAttribute", "inputValue", "isVisible", "count", "screenshot", "get", "post", "put", "patch", "delete", "fetch", "launch", "newPage", "close", "poll", "soft")])
+_PART = re.compile(r"[A-Za-z0-9._-]{1,64}", re.ASCII)
+_LONG_RUN = re.compile(r"[A-Za-z0-9+/=_-]{20,}")
+
+
+def visible(s):
+    """s without ANSI codes and without control, format (bidi, zero-width), surrogate and private-use characters. A newline and a tab stay."""
+    s = _ANSI.sub("", s.replace("\r\n", "\n").replace("\r", "\n"))
+    return "".join(c for c in s if c in "\n\t" or (" " if c in "\u2028\u2029" else unicodedata.category(c)[0]) != "C")
+
+
+def classify(status, message):
+    """The class of one failure, from runner.py's list. `timeout` when Playwright says the test timed out or the FIRST line names a time limit. The call log is not read:
+    every expect() failure names its timeout there, and it is a wrong value."""
+    lines = [l for l in visible(str(message)[:_RAW_CUT]).split("\n") if l.strip()]
+    first = lines[0] if lines else ""
+    if status == "timedOut" or _TIME_LIMIT.search(first):
+        return "timeout"
+    return next((n for n, rx in RN._ERR_CLASSES if n != "timeout" and rx.search(first)), "other")
+
+
+def _host(m):
+    name = m.group(0).split(":")[0]
+    if name in _CALLS or name.rsplit(".", 1)[1].lower() in _FILE_SUFFIX:
+        return m.group(0)
+    return "(host)"
+
+
+def _premask(line):
+    """The masks this module adds, on one line. Returns (text, count)."""
+    total = 0
+    line = _MS.sub(r"\1 ms", line)   # not a mask: `120000ms` would read as a value to the letter-and-digit rule
+    for rx, mark in ((_QUERY, "(query)"), (_FRAGMENT, ""), (RN._ERR_URL, "(url)"), (RN._ERR_USERINFO, "(url)"), (_MAIL, "(mail)"), (_STEM, "(x)"), (_IPV4, "(ip)"), (_IPV6, "(ip)"), (_LOCALHOST, "(host)")):
+        line, n = rx.subn(mark, line)
+        total += n
+    seen = []
+
+    def host(m):
+        out = _host(m)
+        if out != m.group(0):
+            seen.append(1)
+        return out
+    line = _HOST.sub(host, line)
+    return line, total + len(seen)
+
+
+def _cut(s, n):
+    """s cut to n characters. A cut string loses its last word, so a secret split by the cut cannot stay as a prefix."""
+    if len(s) <= n:
+        return s
+    parts = s[:n].rsplit(None, 1)
+    return parts[0] if len(parts) == 2 else "(long)"
+
+
+def _marks(s):
+    return sum(s.count(m) for m in MARKERS)
+
+
+def _pass(raw, forms):
+    s = _cut(raw, _RAW_CUT)
+    for _ in range(3):
+        s = urllib.parse.unquote(s)
+    s = visible(s)
+    count = 0
+    if forms:
+        s, count = RD.mask_values(s, forms)
+    s, n = RD.redact_text(s)
+    count += n
+    s = s.replace("***", "(secret)")
+    lines = [l.strip() for l in s.split("\n") if l.strip()]
+    if not lines:
+        return "", count
+    # The first line, and the two lines that say what an assertion wanted and what it got: they are how a wrong value reads.
+    line = " / ".join([lines[0]] + [l for l in lines[1:] if l.startswith(("Expected", "Received"))][:2])
+    line, n = _premask(_cut(line, _LINE_CUT))
+    count += n
+    if not line.strip():
+        return "", count
+    out = RN.top_error_reason({"message": line}).split(": ", 1)[1]
+    return out, count + max(0, _marks(out) - _marks(line))
+
+
+def clean_text(raw, forms=()):
+    """(text, masked) for one error message. Never raises on a string."""
+    if not isinstance(raw, str):
+        return "", 0
+    text, count = _pass(raw, forms)
+    for _ in range(4):
+        again, n = _pass(text, forms)
+        if again == text:
+            return text, count
+        text, count = again, count + n
+    return "(x)", count + 1   # no fixed point: publish nothing of it
+
+
+def _bad_part(p):
+    if p == "(x)":
+        return False
+    if _PART.fullmatch(p) is None or _LONG_RUN.search(p) or _STEM.search(p) or _IPV4.search(p):
+        return True
+    if any(re.search(r"[0-9]", t) and re.search(r"[A-Za-z]", t) for t in re.findall(r"[A-Za-z0-9]{8,}", p)):
+        return True
+    return any(_host(m) == "(host)" for m in _HOST.finditer(p)) or p.lower() == "localhost"
+
+
+def clean_path(raw, forms=()):
+    """(path, masked) for the path of one request. It is cut at the first `?` or `#` BEFORE any other step. A part that fails N15 becomes `(x)`."""
+    if not isinstance(raw, str):
+        return "/(x)", 1
+    s = re.split(r"[?#]", raw, maxsplit=1)[0][:2000]
+    parts = [p for p in s.split("/") if p]
+    out, count = [], 0
+    for p in parts[:PATH_PARTS]:
+        if _bad_part(p) or any(f in p for f in forms):
+            out.append("(x)")
+            count += 0 if p == "(x)" else 1
+        else:
+            out.append(p)
+    tail = "/" if s.endswith("/") and len(parts) <= PATH_PARTS and out else ""
+    while len("/" + "/".join(out) + tail) > PATH_MAX:
+        out.pop()
+        tail = ""
+    return "/" + "/".join(out) + tail, count

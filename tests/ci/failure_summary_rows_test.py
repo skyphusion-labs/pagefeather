@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""The strict parser of the failure summary files (#4176): the exact form, and one planted defect for each refusal."""
+import contextlib
+import io
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import failure_rows as FR  # noqa: E402
+import failure_summary_rows as SR  # noqa: E402
+
+SHA = "a" * 40
+NAME = "media.test.js > uploads a JPEG"
+GOOD = (
+    "# Failure summaries of round cqab12: date 2026-12-26, main " + SHA + ", mode round\n"
+    "## p-approach-a wp: READ, 1 written, 0 over, 2 masked\n"
+    "- `" + NAME + "`: timeout, line 12, column 3, 10000 ms, run 0, 1 other\n"
+    "  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`\n"
+    "  - request: GET `/wp-admin/upload.php` 200 35 ms\n"
+    "## w-b-dosql wc: NO_SUMMARY, 0 written, 0 over, 0 masked\n"
+)
+
+
+def names_run(**kw):
+    run = {"tag": "cqab12", "date": "2026-12-26", "sha": SHA, "mode": "round", "sections": {("p-approach-a", "wp"): {"state": "READ", "names": [NAME], "unreadable": 0}}}
+    return dict(run, **kw)
+
+
+class Form(unittest.TestCase):
+    def test_round_trip(self):
+        run = SR.parse_text(GOOD.encode())
+        self.assertEqual(SR.render_file(run).decode(), GOOD)
+
+    def test_unknown_figures_and_an_empty_text(self):
+        data = GOOD.replace("line 12, column 3, 10000 ms", "line -, column -, - ms").replace("TimeoutError: page.goto: Timeout 10000 ms exceeded.", "(none)")
+        f = SR.parse_text(data.encode())["sections"][("p-approach-a", "wp")]["failures"][0]
+        self.assertEqual((f["line"], f["column"], f["ms"], f["text"]), (None, None, None, ""))
+
+    def test_each_planted_defect_is_refused(self):
+        defects = [
+            ("NAME", NAME, "a@b"), ("class", ": timeout,", ": evil,"), ("line 0", "line 12", "line 0"), ("line over", "line 12", "line 1000000"),
+            ("column over", "column 3", "column 10000"), ("time over", "10000 ms,", "3600001 ms,"), ("repeat over", "run 0", "run 6"),
+            ("a host typed in", "page.goto:", "my.workers.dev"), ("an address typed in", "page.goto:", "203.0.113.57"), ("a mention", "page.goto:", "@someone"),
+            ("a command", "page.goto:", "::error::"), ("a long text", "exceeded.", "exceeded." + " word" * 30), ("method", "GET `", "TRACE `"),
+            ("a query", "upload.php`", "upload.php?a=1`"), ("a host in a path", "upload.php`", "my.workers.dev`"), ("status", " 200 ", " 99 "),
+            ("request time", "35 ms", "600001 ms"), ("a count", "1 written", "2 written"), ("a state with data", "READ, 1", "REFUSED, 1"),
+            ("a state", "NO_SUMMARY", "LOST"), ("a leading zero", "run 0", "run 00"), ("order", "## w-b-dosql wc", "## p-approach-a wp"),
+            ("a blank line", "## w-b", "\n## w-b"), ("another line", "## w-b", "text\n## w-b"), ("no error line", "  - error: `Ti", "  - note: `Ti"),
+            ("a tab", "ms\n## w-b", "ms\t\n## w-b"), ("non ascii", "exceeded.", "exceeded\u00e9"), ("date", "2026-12-26", "2026-13-26"),
+        ]
+        for why, old, new in defects:
+            self.assertIn(old, GOOD, why)
+            with self.assertRaises(SR.RowError, msg=why):
+                SR.parse_text(GOOD.replace(old, new, 1).encode("utf-8"))
+        for data in (b"", GOOD[:-1].encode(), GOOD.split("\n")[0].encode() + b"\n", b"x" * (SR.MAX_BYTES + 1), GOOD):
+            with self.assertRaises(SR.RowError):
+                SR.parse_text(data)
+
+    def test_the_file_keeps_its_cap(self):
+        req = {"method": "GET", "path": "/abcd" * 12, "status": 200, "ms": 1}
+        big = {"state": "READ", "failures": [{"name": "n%02d" % i, "class": "other", "line": 1, "column": 1, "ms": 1, "run": 0, "text": "x", "other": 0, "requests": [req] * 50} for i in range(60)],
+               "over": 0, "masked": 0}
+        secs = {(t, a): big for t in FR.TIERS for a in FR.ARMS}
+        data = SR.render_file({"tag": "cqab12", "date": "2026-12-26", "sha": SHA, "mode": "round", "sections": secs})
+        self.assertLessEqual(len(data), SR.MAX_BYTES)
+        states = [s["state"] for s in SR.parse_text(data)["sections"].values()]
+        self.assertEqual(len(states), len(secs))
+        self.assertEqual(states[0], "READ")
+        self.assertEqual(states[-1], "OVER_CAP")
+
+    def test_path_rule_of_the_results_pr(self):
+        name = "cqab12" + ".md"
+        self.assertIsNotNone(SR.SUMMARY_PATH_RE.fullmatch("/".join([SR.SUMMARY_DIR, name])))
+        for parts in ((SR.SUMMARY_DIR, "..", name), (SR.SUMMARY_DIR, name + ".sh"), (FR.FAILURES_DIR, name)):
+            self.assertIsNone(SR.SUMMARY_PATH_RE.fullmatch("/".join(parts)))
+
+
+class Repo(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root)
+        self.dir = os.path.join(self.root, *SR.SUMMARY_DIR.split("/"))
+        self.names = os.path.join(self.root, *FR.FAILURES_DIR.split("/"))
+
+    def put(self, directory, name, data):
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, name), "wb") as f:
+            f.write(data)
+
+    def check(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            return SR.main(["x", "--check-repo", self.root]), out.getvalue()
+
+    def test_absent_and_good(self):
+        self.assertEqual(self.check()[0], 0)
+        self.put(self.names, "cqab12.md", FR.render_file(names_run()))
+        self.put(self.dir, "cqab12.md", GOOD.encode())
+        self.assertEqual(self.check(), (0, "failure_summary_rows: 1 summary file(s) ok\n"))
+
+    def test_a_summary_cannot_name_a_test_that_did_not_fail(self):
+        self.put(self.dir, "cqab12.md", GOOD.encode())
+        self.assertIn("NOT_FOUND", self.check()[1])
+        other = {("p-approach-a", "wp"): {"state": "READ", "names": ["another"], "unreadable": 0}}
+        for run, code in ((names_run(sections=other), "NAME_NOT_LISTED"), (names_run(date="2026-12-25"), "HEADER_MISMATCH")):
+            self.put(self.names, "cqab12.md", FR.render_file(run))
+            rc, out = self.check()
+            self.assertEqual(rc, 2)
+            self.assertIn(code, out)
+
+    def test_a_planted_file_is_red_and_its_bytes_are_not_printed(self):
+        self.put(self.names, "cqab12.md", FR.render_file(names_run()))
+        self.put(self.dir, "cqab12.md", GOOD.replace("page.goto:", "my.workers.dev").encode())
+        rc, out = self.check()
+        self.assertEqual(rc, 2)
+        self.assertNotIn("workers.dev", out)
+        os.remove(os.path.join(self.dir, "cqab12.md"))
+        self.put(self.dir, "notes.txt", b"x\n")
+        self.assertIn("BAD_NAME_FILE", self.check()[1])
+        os.remove(os.path.join(self.dir, "notes.txt"))
+        os.symlink(os.path.join(self.names, "cqab12.md"), os.path.join(self.dir, "cqab12.md"))
+        self.assertIn("SYMLINK", self.check()[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

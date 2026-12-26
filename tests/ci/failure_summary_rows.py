@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Failure summary files: the section rule, the form of the file and its strict parser (#4176, TM-RP1226 N14 to N17, modified SM-11 and SM-12).
+
+One file per round, `docs/results/failure-summaries/<tag>.md`, next to the names file `docs/results/failures/<tag>.md` (failure_rows.py).
+It says for each failed browser test what it failed on: the class (a time limit is `timeout`; a wrong value is not), the failed line, the time,
+the masked first line of the error, and the requests to the site when a reader of them exists. The same section_ok runs in COLLECT, in the job
+that opens the results PR and in CI here.
+
+The form is exact. Every line ends in a newline. Every byte is ASCII. There is no blank line and no other line.
+
+    # Failure summaries of round cq7k2m: date 2026-12-18, main <40 hex>, mode round
+    ## p-approach-a wp: READ, 2 written, 0 over, 1 masked
+    - `media.test.js > uploads a JPEG`: timeout, line 12, column 3, 10000 ms, run 0, 0 other
+      - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+      - request: GET `/wp-admin/upload.php` 200 35 ms
+
+A section is one tier and one suite arm, in canonical order, once each. `written` is the failures below it, sorted by name, once each. `over`
+counts the failed tests that are not written. `masked` counts what the filter masked. `run` is the repeat number (0 is the first run). `other`
+counts the requests to hosts that are not the site. A `-` is a figure the report does not hold. An empty error text reads `(none)`.
+A state other than READ holds no failure and no count.
+
+This module is stdlib only. Every refusal is a RowError whose text is fixed words and a line number; a message never holds a byte of the input.
+
+CLI:  python3 -I tests/ci/failure_summary_rows.py --check-repo <root>
+          every file of the dir parses, and each of its names is in the names file of the same round, tier and arm (absent dir: ok)
+Exit 0 when ok, exit 2 on a refusal.
+"""
+import datetime
+import os
+import re
+import stat
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import failure_rows as FR  # noqa: E402  (the tags, tiers, arms, modes and the one name rule)
+import failure_text as FT  # noqa: E402  (the masks)
+
+RowError = FR.RowError
+SUMMARY_DIR = "docs/results/failure-summaries"
+SUMMARY_PATH_RE = re.compile(r"docs/results/failure-summaries/cq[a-z0-9]{4}\.md", re.ASCII)   # the one new path the results PR may create (SM-15)
+READ = FR.READ
+STATES = (READ, "NO_SUMMARY", "REFUSED", "OVER_CAP", "SCAN_HOLD", "DEADLINE")
+METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
+MAX_BYTES = 512 * 1024
+MAX_FAILURES = 60          # per arm
+MAX_REQUESTS = 50          # per failure
+MAX_LINE, MAX_COLUMN, MAX_MS, MAX_RUN, MAX_REQ_MS = 999999, 9999, 3600000, 5, 600000
+MAX_COUNT = 999999
+FAILURE_KEYS = frozenset({"name", "class", "line", "column", "ms", "run", "text", "other", "requests"})
+REQUEST_KEYS = frozenset({"method", "path", "status", "ms"})
+SECTION_KEYS = frozenset({"state", "failures", "over", "masked"})
+_ORDER = [(t, a) for t in FR.TIERS for a in FR.ARMS]
+_N = r"(0|[1-9][0-9]{0,6})"
+_OPT = r"(0|[1-9][0-9]{0,6}|-)"
+_HEADER = re.compile(r"# Failure summaries of round (cq[a-z0-9]{4}): date ([0-9]{4}-[0-9]{2}-[0-9]{2}), main ([0-9a-f]{40}), mode (round|canary)", re.ASCII)
+_SECTION = re.compile(r"## (p-approach-a|p-paid-dosql|w-kind-a|w-b-dosql) (wp|wc|wc-api): ([A-Z_]{1,16}), %s written, %s over, %s masked" % (_N, _N, _N), re.ASCII)
+_FAILURE = re.compile(r"- `([^`]{1,600})`: ([a-z-]{1,20}), line %s, column %s, %s ms, run %s, %s other" % (_OPT, _OPT, _OPT, _N, _N), re.ASCII)
+_ERROR = re.compile(r"  - error: `([^`]{1,140})`", re.ASCII)
+_REQUEST = re.compile(r"  - request: (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) `([^`]{1,160})` %s %s ms" % (_N, _N), re.ASCII)
+_FILE_NAME = re.compile(r"(cq[a-z0-9]{4})\.md", re.ASCII)
+
+
+def no_read(state):
+    return {"state": state, "failures": [], "over": 0, "masked": 0}
+
+
+def _int(x, lo, hi):
+    return type(x) is int and lo <= x <= hi
+
+
+def _opt(x, lo, hi):
+    return x is None or _int(x, lo, hi)
+
+
+def request_ok(r):
+    return (isinstance(r, dict) and set(r) == REQUEST_KEYS and r["method"] in METHODS and isinstance(r["path"], str) and FT.clean_path(r["path"]) == (r["path"], 0)
+            and (r["status"] == 0 and type(r["status"]) is int or _int(r["status"], 100, 599)) and _int(r["ms"], 0, MAX_REQ_MS))
+
+
+def failure_ok(f):
+    return (isinstance(f, dict) and set(f) == FAILURE_KEYS and FR.valid_name(f["name"]) and f["class"] in FT.CLASSES
+            and _opt(f["line"], 1, MAX_LINE) and _opt(f["column"], 1, MAX_COLUMN) and _opt(f["ms"], 0, MAX_MS) and _int(f["run"], 0, MAX_RUN) and _int(f["other"], 0, MAX_COUNT)
+            and isinstance(f["text"], str) and len(f["text"]) <= FT.TEXT_MAX and FT.clean_text(f["text"]) == (f["text"], 0) and f["text"] != "(none)"
+            and isinstance(f["requests"], list) and len(f["requests"]) <= MAX_REQUESTS and all(request_ok(r) for r in f["requests"]))
+
+
+def section_ok(sec):
+    """The strict check of one tier and arm: the closed keys, every bound of N14, every text and path a fixed point of its mask."""
+    if not isinstance(sec, dict) or set(sec) != SECTION_KEYS or sec["state"] not in STATES or not isinstance(sec["failures"], list):
+        return False
+    if not _int(sec["over"], 0, MAX_COUNT) or not _int(sec["masked"], 0, MAX_COUNT):
+        return False
+    if sec["state"] != READ:
+        return sec == no_read(sec["state"])
+    if len(sec["failures"]) > MAX_FAILURES or not all(failure_ok(f) for f in sec["failures"]):
+        return False
+    names = [f["name"] for f in sec["failures"]]
+    return names == sorted(set(names))
+
+
+def _fig(x):
+    return "-" if x is None else "%d" % x
+
+
+def _section_lines(key, sec):
+    out = ["## %s %s: %s, %d written, %d over, %d masked" % (key[0], key[1], sec["state"], len(sec["failures"]), sec["over"], sec["masked"])]
+    for f in sec["failures"]:
+        out.append("- `%s`: %s, line %s, column %s, %s ms, run %d, %d other" % (f["name"], f["class"], _fig(f["line"]), _fig(f["column"]), _fig(f["ms"]), f["run"], f["other"]))
+        out.append("  - error: `%s`" % (f["text"] or "(none)"))
+        out.extend("  - request: %s `%s` %d %d ms" % (r["method"], r["path"], r["status"], r["ms"]) for r in f["requests"])
+    return out
+
+
+def _size(lines):
+    return sum(len(x) + 1 for x in lines)
+
+
+def render_file(run):
+    """A run dict to the exact bytes of the form. A section that would pass MAX_BYTES is written as OVER_CAP, in canonical order; the result is parsed again."""
+    try:
+        tag, date, sha, mode, secs = run["tag"], run["date"], run["sha"], run["mode"], run["sections"]
+    except (KeyError, TypeError):
+        raise RowError("BAD_RUN", 0) from None
+    if not (isinstance(tag, str) and FR.TAG_RE.fullmatch(tag) and isinstance(date, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date, re.ASCII)
+            and isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha, re.ASCII) and mode in FR.MODES):
+        raise RowError("BAD_RUN", 0)
+    if not isinstance(secs, dict) or not secs or any(k not in _ORDER for k in secs) or not all(section_ok(s) for s in secs.values()):
+        raise RowError("BAD_RUN", 0)
+    keys = [k for k in _ORDER if k in secs]
+    out = ["# Failure summaries of round %s: date %s, main %s, mode %s" % (tag, date, sha, mode)]
+    reserve = [_size(_section_lines(k, no_read("OVER_CAP"))) for k in keys]
+    for i, key in enumerate(keys):
+        lines = _section_lines(key, secs[key])
+        if _size(out) + _size(lines) + sum(reserve[i + 1:]) > MAX_BYTES:
+            lines = _section_lines(key, no_read("OVER_CAP"))
+        out += lines
+    data = ("\n".join(out) + "\n").encode("ascii")
+    parse_text(data)
+    return data
+
+
+def _figure(s):
+    return None if s == "-" else int(s)
+
+
+def parse_text(data):
+    """Parse the bytes of one summary file. Returns the run dict. Raises RowError on any deviation."""
+    if not isinstance(data, bytes):
+        raise RowError("NOT_BYTES", 0)
+    if not data:
+        raise RowError("EMPTY", 0)
+    if len(data) > MAX_BYTES:
+        raise RowError("TOO_LARGE", 0)
+    line_no = 1
+    for b in data:
+        if b == 10:
+            line_no += 1
+        elif b >= 127 or b < 32:
+            raise RowError("BAD_BYTE", line_no)
+    if data[-1] != 10:
+        raise RowError("NO_FINAL_NEWLINE", line_no)
+    lines = data.decode("ascii").split("\n")[:-1]
+    m = _HEADER.fullmatch(lines[0])
+    if not m:
+        raise RowError("BAD_HEADER", 1)
+    tag, date, sha, mode = m.groups()
+    try:
+        datetime.date(int(date[0:4]), int(date[5:7]), int(date[8:10]))
+    except ValueError:
+        raise RowError("BAD_DATE", 1) from None
+    secs, last, i = {}, -1, 1
+    while i < len(lines):
+        s = _SECTION.fullmatch(lines[i])
+        if not s:
+            raise RowError("BAD_SECTION", i + 1)
+        key = (s.group(1), s.group(2))
+        if _ORDER.index(key) <= last:
+            raise RowError("OUT_OF_ORDER", i + 1)
+        last = _ORDER.index(key)
+        sec = {"state": s.group(3), "failures": [], "over": int(s.group(5)), "masked": int(s.group(6))}
+        head = i + 1
+        i += 1
+        while i < len(lines) and lines[i].startswith("- "):
+            f = _FAILURE.fullmatch(lines[i])
+            if not f:
+                raise RowError("BAD_FAILURE", i + 1)
+            at = i + 1
+            e = _ERROR.fullmatch(lines[i + 1]) if i + 1 < len(lines) else None
+            if not e:
+                raise RowError("BAD_ERROR_LINE", i + 2)
+            i += 2
+            reqs = []
+            while i < len(lines) and lines[i].startswith("  - request: "):
+                r = _REQUEST.fullmatch(lines[i])
+                req = {"method": r.group(1), "path": r.group(2), "status": int(r.group(3)), "ms": int(r.group(4))} if r else None
+                if req is None or not request_ok(req):
+                    raise RowError("BAD_REQUEST", i + 1)
+                reqs.append(req)
+                i += 1
+            row = {"name": f.group(1), "class": f.group(2), "line": _figure(f.group(3)), "column": _figure(f.group(4)), "ms": _figure(f.group(5)),
+                   "run": int(f.group(6)), "other": int(f.group(7)), "text": "" if e.group(1) == "(none)" else e.group(1), "requests": reqs}
+            if not failure_ok(row):
+                raise RowError("BAD_FAILURE", at)
+            sec["failures"].append(row)
+        if len(sec["failures"]) != int(s.group(4)):
+            raise RowError("FAILURE_COUNT", head)
+        if not section_ok(sec):
+            raise RowError("BAD_SECTION_BODY", head)
+        secs[key] = sec
+    if not secs:
+        raise RowError("NO_SECTIONS", 2)
+    return {"tag": tag, "date": date, "sha": sha, "mode": mode, "sections": secs}
+
+
+def check_names(run, names_run):
+    """Every written name is a name the names file of the same round, tier and arm holds: the summary cannot name a test that did not fail."""
+    if any(run[k] != names_run[k] for k in ("tag", "date", "sha", "mode")):
+        raise RowError("HEADER_MISMATCH", 1)
+    for key, sec in run["sections"].items():
+        have = names_run["sections"].get(key)
+        if sec["state"] == READ and (have is None or have["state"] != READ or not set(f["name"] for f in sec["failures"]) <= set(have["names"])):
+            raise RowError("NAME_NOT_LISTED", 0)
+
+
+def _read(path):
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        raise RowError("SYMLINK", 0)
+    if not stat.S_ISREG(st.st_mode):
+        raise RowError("NOT_REGULAR", 0)
+    if st.st_size > MAX_BYTES:
+        raise RowError("TOO_LARGE", 0)
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        return os.read(fd, MAX_BYTES + 1)
+    finally:
+        os.close(fd)
+
+
+def check_repo(root):
+    """Returns the number of files checked. An absent dir is fine (0). Raises RowError, with `tag` set when the file name was valid."""
+    base = root
+    for part in SUMMARY_DIR.split("/"):
+        base = os.path.join(base, part)
+        if FR._lstat_dir(base) is None:
+            return 0
+    names_dir = os.path.join(root, *FR.FAILURES_DIR.split("/"))
+    have_names = FR._check_chain(root)
+    count = 0
+    for name in sorted(os.listdir(base)):
+        m = _FILE_NAME.fullmatch(name)
+        if not m:
+            raise RowError("BAD_NAME_FILE", 0)
+        try:
+            run = parse_text(_read(os.path.join(base, name)))
+            if run["tag"] != m.group(1):
+                raise RowError("TAG_MISMATCH", 1)
+            if not have_names:
+                raise RowError("NOT_FOUND", 0)
+            check_names(run, FR._read_entry(names_dir, m.group(1)))
+        except RowError as e:
+            e.tag = m.group(1)
+            raise
+        count += 1
+    return count
+
+
+def main(argv):
+    if len(argv) != 3 or argv[1] != "--check-repo":
+        print("failure_summary_rows: usage: --check-repo <root>", file=sys.stderr)
+        return 2
+    try:
+        n = check_repo(os.path.normpath(argv[2]))
+    except RowError as e:
+        tag = getattr(e, "tag", None)
+        print("failure_summary_rows: refused: %s%s at line %d" % (e.code, (" in round " + tag) if tag else "", e.line), file=sys.stderr)
+        return 2
+    except OSError:
+        print("failure_summary_rows: refused: UNREADABLE at line 0", file=sys.stderr)
+        return 2
+    print("failure_summary_rows: %d summary file(s) ok" % n)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
