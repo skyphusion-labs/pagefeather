@@ -12,7 +12,15 @@ function post_message_to_js(string $message): string {
     if ($theme_cache['errors'] && ($op === 'get' || $op === 'set')) {
         return '';
     }
-    $reply = pf_wasi_object_cache_call($message);
+    static $redis;
+    if (getenv('PF_WASI_THEME_CACHE') === 'upstash') {
+        if (!preg_match('/^pagefeather-wasi-[a-f0-9]{12}$/D', getenv('PF_REDIS_NAMESPACE'))) return '';
+        require_once __DIR__ . '/theme-redis.php';
+        $redis ??= new PF_Theme_Redis('fastedge:' . getenv('PF_REDIS_NAMESPACE'), pf_wasi_object_cache_call(...));
+        $reply = $redis->call($message);
+    } else {
+        $reply = pf_wasi_object_cache_call($message);
+    }
     $result = json_decode($reply, true);
     if ($op === 'get') {
         ++$theme_cache['reads'];
