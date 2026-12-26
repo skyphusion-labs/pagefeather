@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""The reading side of the repeat runs in COLLECT (#4732, epic #4733; TM-RP1226 N8 to N12, SM-11, SM-12). Pure functions, no cloud call. collect.py and verdict.py do not call
+them yet.
+
+  read_arm(data, arm, first)        repeats-<arm>.json of one box -> {"state", "rows"}: one row for each name of the signed FIRST failure names, never a name of the file
+  box_verdict(failures, files)      every suite arm of one box, against the failures verdict of the same box
+  seal / open_signed / object_key   the signed object of one box: its own HMAC domain and cap, the run id and stem inside (the primitives of cstate.py)
+  counts / counts_ok                what the 64 KiB collect state may keep: integers and a closed word
+  round_input, for_compare, decide  the input of name_baseline.compare, which is the one place of the rule
+  report_lines                      every first failure with its repeat result, also when each repeat passed
+
+The box file is untrusted. A row has a count only for reason "ok" with runs 5 and passed 0 to 5; every other row is "not repeated" with a word of ROW_REASONS. COLLECT decides
+from the baseline of its own checkout which names needed a count: the box words "hint" and "over-name-cap", and `evidence`, change nothing. `unreadable` is read and not used.
+
+The box redacts report-<arm>.json and repeats-<arm>.json as TEXT, after it counted from the raw report. A test title can so have two spellings. Both sides are compared after
+redact.redact_text ran over the decoded name (_key). The mask of a known secret VALUE cannot be made again here; such a name reads "no-entry", which blocks.
+Stdlib only; runs under `python3 -I`.
+"""
+import hmac
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", "..", "ci"))
+sys.path.insert(0, os.path.dirname(HERE))
+import cstate as CS  # noqa: E402
+import failure_rows as FR  # noqa: E402
+import failures as FL  # noqa: E402
+import name_baseline as NB  # noqa: E402
+import record as REC  # noqa: E402
+import redact as RD  # noqa: E402
+from kinds import Refused, STEM_RE  # noqa: E402
+
+RUNS = NB.REPEATS
+SCHEMA = 1
+EVIDENCE = ("ran", "not-run")
+# The words the box may write (repeats.py of the box part).
+BOX_REASONS = ("ok", "over-name-cap", "no-location", "hint", "short", "ambiguous", "bad-recording", "no-report", "not-started")
+# Why a whole file gives no count. READ is the one state with counts.
+STATES = ("READ", "NO_REPORT", "NO_FILE", "TOO_LARGE", "REFUSED", "DEADLINE", "SCAN_HOLD")
+_FILE_REASON = {s: s.lower().replace("_", "-") for s in ("NO_FILE", "TOO_LARGE", "REFUSED", "DEADLINE", "SCAN_HOLD")}
+ROW_REASONS = BOX_REASONS + ("no-entry", "bad-count") + tuple(_FILE_REASON.values())
+# One entry for each first failure name, FR.MAX_NAMES at most, each at most FR.MAX_NAME escaped characters: about 510 KiB with every backslash doubled.
+FILE_MAX = 1024 * 1024
+DOMAIN = b"pf-conformance-repeats-v1"
+MAX_BYTES = len(FL.SUITE_ARMS) * FR.MAX_NAMES * (2 * FR.MAX_NAME + 96) + 4096
+CLASS_LISTS = ("new", "unstable", "known", "by_design", "now_passing")
+_LABELS = {"new": "New", "unstable": "Unstable", "known": "Known", "by_design": "By design", "now_passing": "Now passing"}
+
+
+def member(arm):
+    return "repeats-%s.json" % arm
+
+
+MEMBERS = tuple(member(a) for a in FL.SUITE_ARMS)
+
+
+def _int(x):
+    return type(x) is int   # a bool is not an integer
+
+
+def _masked(part):
+    raw = FR.decode_name(part)
+    text, _ = RD.redact_text(json.dumps(raw, ensure_ascii=False)[1:-1])   # the form the report file holds
+    return FR.encode_name(json.loads('"%s"' % text))
+
+
+def _key(name):
+    """One spelling for a name before and after redaction, or None."""
+    try:
+        return " > ".join(_masked(p) for p in name.split(" > "))
+    except (ValueError, OverflowError):
+        return None
+
+
+def _entries(data, arm):
+    """{key: (runs, passed, reason)} of one file. Raises ValueError on anything outside the closed schema."""
+    doc = json.loads(bytes(data).decode("utf-8"), object_pairs_hook=REC._no_dup_pairs, parse_constant=REC._no_const)
+    if not (isinstance(doc, dict) and set(doc) == {"schema", "arm", "recording", "evidence", "unreadable", "names"}
+            and _int(doc["schema"]) and doc["schema"] == SCHEMA and doc["arm"] == arm and doc["recording"] == "off" and doc["evidence"] in EVIDENCE
+            and _int(doc["unreadable"]) and 0 <= doc["unreadable"] <= 9999 and isinstance(doc["names"], list) and len(doc["names"]) <= FR.MAX_NAMES):
+        raise ValueError("schema")
+    out = {}
+    for e in doc["names"]:
+        if not (isinstance(e, dict) and set(e) == {"name", "runs", "passed", "reason"} and isinstance(e["name"], str) and 0 < len(e["name"]) <= 2 * FR.MAX_NAME
+                and e["reason"] in BOX_REASONS and _int(e["runs"]) and _int(e["passed"])):
+            raise ValueError("entry")
+        key = _key(e["name"])
+        key = e["name"] if key is None else key
+        if key in out:
+            raise ValueError("duplicate name")
+        out[key] = (e["runs"], e["passed"], e["reason"])
+    return out
+
+
+def _row(name, runs=0, passed=0, reason="no-entry"):
+    return {"name": name, "runs": runs, "passed": passed, "reason": reason}
+
+
+def _counted_row(name, got):
+    if got is None:
+        return _row(name)
+    runs, passed, reason = got
+    if reason != "ok":
+        return _row(name, reason=reason)   # a cut run keeps the runs it saw in the box file ("short"): they are no count
+    if runs != RUNS or not 0 <= passed <= RUNS:
+        return _row(name, reason="bad-count")
+    return _row(name, runs, passed, reason)
+
+
+def read_arm(data, arm, first):
+    """data: the bytes of repeats-<arm>.json or None. first: the failure names of the SIGNED first report of the same box and arm. The size cap is checked before the parse."""
+    first = sorted(set(first))
+    state, got = "READ", {}
+    if data is None:
+        state = "NO_FILE"
+    elif len(data) > FILE_MAX:
+        state = "TOO_LARGE"
+    else:
+        try:
+            got = _entries(data, arm)
+        except (ValueError, TypeError, RecursionError, MemoryError):
+            state = "REFUSED"
+    if state != "READ":
+        return {"state": state, "rows": [_row(n, reason=_FILE_REASON[state]) for n in first]}
+    keys = [_key(n) for n in first]
+    return {"state": state, "rows": [_counted_row(n, got.get(k)) if keys.count(k) == 1 else _row(n, reason="ambiguous") for n, k in zip(first, keys)]}
+
+
+def box_verdict(failures, files, deadline=False, scan="release"):
+    """failures: the failures verdict of the box (failures.box_verdict). files: its released members; `<member>.bad` marks an oversize or repeated one."""
+    files = files or {}
+    out = {}
+    for arm, sec in failures.items():
+        if deadline or scan != "release":
+            state = "DEADLINE" if deadline else "SCAN_HOLD"
+            out[arm] = {"state": state, "rows": [_row(n, reason=_FILE_REASON[state]) for n in sec["names"]]}
+        elif sec["state"] != FR.READ:
+            out[arm] = {"state": "NO_REPORT", "rows": []}
+        elif files.get(member(arm) + ".bad"):
+            out[arm] = {"state": "REFUSED", "rows": [_row(n, reason="refused") for n in sec["names"]]}
+        else:
+            out[arm] = read_arm(files.get(member(arm)), arm, sec["names"])
+    return out
+
+
+def rows_ok(rows):
+    """Sorted unique valid names, closed words, and a count only with reason "ok"."""
+    if not isinstance(rows, list) or len(rows) > FR.MAX_NAMES:
+        return False
+    for r in rows:
+        if not (isinstance(r, dict) and set(r) == {"name", "runs", "passed", "reason"} and FR.valid_name(r["name"]) and r["reason"] in ROW_REASONS
+                and _int(r["runs"]) and _int(r["passed"])):
+            return False
+        if not (r["runs"] == RUNS and 0 <= r["passed"] <= RUNS if r["reason"] == "ok" else r["runs"] == 0 and r["passed"] == 0):
+            return False
+    names = [r["name"] for r in rows]
+    return names == sorted(set(names))
+
+
+def verdict_ok(v):
+    return (isinstance(v, dict) and bool(v) and set(v) <= set(FL.SUITE_ARMS)
+            and all(isinstance(a, dict) and set(a) == {"state", "rows"} and a["state"] in STATES and rows_ok(a["rows"]) for a in v.values()))
+
+
+def object_key(run_id, stem):
+    if not isinstance(run_id, str) or REC.RUN_ID_RE.fullmatch(run_id) is None or not isinstance(stem, str) or STEM_RE.fullmatch(stem) is None:
+        raise Refused("REPEATS_KEY", "the repeats object key needs a run id and a stem")
+    return "%s%s/repeats-%s.json" % (REC.RECORD_PREFIX, run_id, stem)
+
+
+def seal(run_id, stem, verdict, key):
+    """The signed object of one box. Refuses a verdict that is not well formed or an object over MAX_BYTES."""
+    object_key(run_id, stem)
+    if not verdict_ok(verdict):
+        raise Refused("REPEATS_VERDICT", "the repeats verdict is not well formed")
+    body = {"v": 1, "run_id": run_id, "stem": stem, "arms": verdict}
+    out = CS._canon({"state": body, "mac": CS._mac(REC._key_bytes(key), body, DOMAIN)})
+    if len(out) > MAX_BYTES:
+        raise Refused("REPEATS_BIG", "the repeats object is over the size cap")
+    return out
+
+
+def open_signed(data, key, run_id, stem):
+    """The verdict of one box, verified: the size, the mac (its own domain), the run, the stem and the schema. Raises Refused; never returns a half-read object."""
+    object_key(run_id, stem)
+    k = REC._key_bytes(key)
+    if not isinstance(data, (bytes, bytearray)) or len(data) > MAX_BYTES:
+        raise Refused("REPEATS_SIZE", "the repeats object is not bytes or is over the size cap")
+    try:
+        env = json.loads(bytes(data).decode("utf-8"), object_pairs_hook=REC._no_dup_pairs, parse_constant=REC._no_const)
+        ok = isinstance(env, dict) and set(env) == {"state", "mac"} and isinstance(env["mac"], str) and isinstance(env["state"], dict)
+        want = CS._mac(k, env["state"], DOMAIN) if ok else ""
+    except (ValueError, UnicodeDecodeError, RecursionError, TypeError):
+        raise Refused("REPEATS_PARSE", "the repeats object is not valid JSON") from None
+    if not ok or not hmac.compare_digest(want.encode("ascii"), env["mac"].encode("utf-8", "replace")):
+        raise Refused("REPEATS_MAC", "the repeats object signature does not verify")
+    b = env["state"]
+    if set(b) != {"v", "run_id", "stem", "arms"} or b["v"] != 1 or b["run_id"] != run_id or b["stem"] != stem or not verdict_ok(b["arms"]):
+        raise Refused("REPEATS_BODY", "the repeats object is for another box or is not well formed")
+    return b["arms"]
+
+
+def counts(v):
+    return {a: {"state": s["state"], "names": len(s["rows"]), "counted": sum(r["reason"] == "ok" for r in s["rows"])} for a, s in v.items()}
+
+
+def counts_ok(c):
+    if not isinstance(c, dict) or not c or not set(c) <= set(FL.SUITE_ARMS):
+        return False
+    return all(isinstance(s, dict) and set(s) == {"state", "names", "counted"} and s["state"] in STATES and _int(s["names"]) and _int(s["counted"])
+               and 0 <= s["counted"] <= s["names"] <= FR.MAX_NAMES for s in c.values())
+
+
+def for_compare(rows):
+    """{name: (runs, failed runs)}, the `repeats` of name_baseline.compare. A row with no count is left out, and compare reads that as not repeated."""
+    return {r["name"]: (r["runs"], r["runs"] - r["passed"]) for r in rows if r["reason"] == "ok"}
+
+
+def round_input(boxes):
+    """{(tier, arm): rows} from the LATEST box of each job (the same choice as verdict.make). boxes: {stem: {"job", "repeats": verdict or None}}."""
+    latest = {}
+    for stem, b in sorted(boxes.items()):
+        if b["job"] not in latest or int(stem[-2:]) > int(latest[b["job"]][0][-2:]):
+            latest[b["job"]] = (stem, b)
+    return {(job, arm): a["rows"] for job, (_stem, b) in latest.items() for arm, a in (b.get("repeats") or {}).items()}
+
+
+def decide(baseline, tier, arm, section, rows):
+    """name_baseline.compare on the signed first names of one arm (`section`) with the counts of its rows."""
+    return NB.compare(baseline, tier, arm, section["state"], section["names"], section["unreadable"], for_compare(rows))
+
+
+def report_lines(arms, cap):
+    """(lines, names not listed). arms: the arm entries of the verdict, each with "repeats" (rows). One line for each name of each class, `cap` at most over all arms,
+    new and unstable first. A name is in the escaped form and in a code span; the rest is fixed words and integers."""
+    lines, left, held = [], cap, 0
+    for k in CLASS_LISTS:
+        block = []
+        for e in arms:
+            got = {r["name"]: r for r in e["repeats"]}
+            for name in e[k]:
+                if not left:
+                    held += 1
+                    continue
+                left -= 1
+                marks = ["blocks"] if name in e["blocking"] else []
+                row = got.get(name)
+                if row is not None and row["reason"] == "ok":
+                    marks.append("%d of %d repeats passed" % (row["passed"], RUNS))
+                elif k in ("new", "unstable"):
+                    marks.append("not repeated: %s" % (row["reason"] if row else "no-entry"))
+                block.append("- `%s %s` `%s`%s" % (e["tier"], e["arm"], name, (" (%s)" % ", ".join(marks)) if marks else ""))
+        if block:
+            lines += ["", "%s:" % _LABELS[k]] + block
+    return lines, held

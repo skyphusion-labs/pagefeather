@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Tests of the reading side of the repeat runs (#4732, TM-RP1226 N8 to N12; repeat_read.py). No network. The redaction cases run the real redact.py over real files.
+Run: python3 -I tests/conformance/round/repeat_read_test.py"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import cstate as CS  # noqa: E402
+import failures as FL  # noqa: E402
+from kinds import Refused  # noqa: E402
+import repeat_read as RR  # noqa: E402
+
+FR = FL.FR
+KEY = b"k" * 32
+RUN = "run0123456789ab"
+STEM = "cqab12p-b01"
+A, B, C = "a.test.js > Posts > a", "a.test.js > Posts > b", "a.test.js > Posts > c"
+ENTRIES = (("unstable", "u.spec.ts > S > flaky one"), ("known", "u.spec.ts > S > always"), ("by-design", "u.spec.ts > S > off"))
+KINDS = ["p-approach-a", "w-kind-a"]
+
+
+def baseline():
+    entries = [{"name": n, "class": c, "kinds": KINDS} for c, n in ENTRIES]
+    return {"suites": {a: entries for a in FR.ARMS}}
+
+
+def entry(name, passed=5, runs=5, reason="ok"):
+    return {"name": name, "runs": runs, "passed": passed, "reason": reason}
+
+
+def doc(entries, arm="wp", **over):
+    d = {"schema": 1, "arm": arm, "recording": "off", "evidence": "ran", "unreadable": 0, "names": entries}
+    d.update(over)
+    return (json.dumps(d, sort_keys=True) + "\n").encode("ascii")
+
+
+def rows(v):
+    return {r["name"]: (r["runs"], r["passed"], r["reason"]) for r in v["rows"]}
+
+
+def section(*names, **over):
+    s = {"state": "READ", "names": sorted(names), "unreadable": 0}
+    s.update(over)
+    return s
+
+
+class Parser(unittest.TestCase):
+    def read(self, data, first=(A, B), arm="wp"):
+        return RR.read_arm(data, arm, sorted(first))
+
+    def refused(self, data, state="REFUSED", first=(A, B)):
+        v = self.read(data, first)
+        self.assertEqual(v["state"], state)
+        self.assertEqual([r["name"] for r in v["rows"]], sorted(first))
+        self.assertEqual({(r["runs"], r["passed"]) for r in v["rows"]}, {(0, 0)})
+        self.assertEqual(RR.for_compare(v["rows"]), {})
+
+    def test_a_good_file_gives_one_row_for_each_first_name(self):
+        v = self.read(doc([entry(A, 3)]))
+        self.assertEqual(v["state"], "READ")
+        self.assertEqual(rows(v), {A: (5, 3, "ok"), B: (0, 0, "no-entry")})
+        self.assertEqual(RR.for_compare(v["rows"]), {A: (5, 2)})
+
+    def test_N9_a_count_for_a_name_that_did_not_fail_first_gives_nothing(self):
+        v = self.read(doc([entry(C, 5), entry(A, 5)]), first=(A,))
+        self.assertEqual(rows(v), {A: (5, 5, "ok")})
+        self.assertNotIn(C, RR.for_compare(v["rows"]))
+
+    def test_N9_runs_4_and_passed_6_are_not_repeated(self):
+        for bad in (entry(A, 4, 4), entry(A, 6), entry(A, -1), entry(A, 5, 6)):
+            v = self.read(doc([bad, entry(B, 0)]))
+            self.assertEqual(rows(v), {A: (0, 0, "bad-count"), B: (5, 0, "ok")}, bad)
+
+    def test_a_boolean_or_a_float_is_not_an_integer(self):
+        for bad in (entry(A, True), entry(A, 5.0), entry(A, 5, True), entry(A, "5")):
+            self.refused(doc([bad]))
+        for over in ({"schema": True}, {"schema": 1.0}, {"unreadable": False}):
+            self.refused(doc([entry(A)], **over))
+
+    def test_only_reason_ok_gives_a_count_and_a_short_entry_with_runs_does_not_refuse_the_file(self):
+        # repeats.py writes "short" with the runs it did see (1 to 4), so a number beside it must not cost the other names
+        for reason in RR.BOX_REASONS:
+            v = self.read(doc([entry(A, 3, 3, reason) if reason != "ok" else entry(A, 3), entry(B, 1)]))
+            self.assertEqual(rows(v)[B], (5, 1, "ok"), reason)
+            self.assertEqual(rows(v)[A], (5, 3, "ok") if reason == "ok" else (0, 0, reason), reason)
+        self.assertEqual(len(RR.BOX_REASONS), 9)
+
+    def test_the_schema_is_closed(self):
+        extra = dict(entry(A), flaky=1)
+        for data in (doc([entry(A)], note="x"), doc([extra]), doc([entry(A, reason="skipped")]), doc([entry(A, reason="no-entry")]), doc([entry(A)], schema=2),
+                     doc([entry(A)], arm="wc"), doc([entry(A)], recording="on"), doc([entry(A)], evidence="maybe"), doc([entry(A)], unreadable=-1),
+                     doc([{"name": A, "runs": 5, "passed": 5}]), doc([dict(entry(A), name=7)]), doc("x"), doc([["x"]]), b"[]", b"", b"{", b"\xff", b"NaN",
+                     b'{"schema":1,"schema":1}', b"[" * 100000, doc([entry(B)] * (FR.MAX_NAMES + 1))):
+            self.refused(data)
+
+    def test_a_duplicate_name_is_refused(self):
+        self.refused(doc([entry(A, 5), entry(A, 0)]))
+        self.refused(doc([entry(C), entry(C)]))
+        self.refused(doc([entry("x > password: ab12cd34"), entry("x > password: \\x2a\\x2a\\x2a")]))   # one name after redaction
+
+    def test_the_size_cap_is_checked_before_the_parse(self):
+        good = doc([entry(A)])
+        at = good + b" " * (RR.FILE_MAX - len(good))
+        self.assertEqual(self.read(at)["state"], "READ")
+        self.refused(at + b" ", state="TOO_LARGE")
+        self.refused(b"{" * (RR.FILE_MAX + 1), state="TOO_LARGE")
+
+    def test_no_file_is_not_repeated(self):
+        self.refused(None, state="NO_FILE")
+
+
+TITLES = ["login with password: hunter2secret works", 'the "password": hunter2secret field', "sends token=xxxxxxxxxxxx in the query", "shows security: enabled",
+          "a nonce: 1a2b3c4d5e is kept", "opens https://admin:pw123456@example.test/x", "mails admin:pw123456@example.test", "Cookie: a=bbbbbb; c=dddddd", "plain title"]
+
+
+class Redaction(unittest.TestCase):
+    """The box redacts report-<arm>.json and repeats-<arm>.json as text, after the counts were made from the raw report. So one test has two spellings of its name."""
+
+    def test_the_comparison_works_for_names_that_redact_changed(self):
+        redact = os.path.join(HERE, "..", "redact.py")
+        report = {"stats": {}, "suites": [{"title": "s.spec.ts", "file": "s.spec.ts", "specs": [{"title": t, "file": "s.spec.ts", "tests": [{"status": "unexpected"}]} for t in TITLES]}]}
+        raw_names = ["s.spec.ts > " + FR.encode_name(t) for t in TITLES]
+        with tempfile.TemporaryDirectory() as d:
+            rp, cp = os.path.join(d, "report-wp.json"), os.path.join(d, "repeats-wp.json")
+            with open(rp, "w", encoding="utf-8") as f:
+                json.dump(report, f)
+            with open(cp, "wb") as f:
+                f.write(doc([entry(n, 2) for n in raw_names]))
+            subprocess.run([sys.executable, "-I", redact, "--enforce", d], check=True, capture_output=True)
+            with open(rp, "rb") as f:
+                first = FL.read_report(f.read())
+            with open(cp, "rb") as f:
+                v = RR.read_arm(f.read(), "wp", first["names"])
+        self.assertEqual(len(first["names"]), len(TITLES))
+        self.assertGreater(len(set(first["names"]) - set(raw_names)), 4)   # redaction did change names: the case is real
+        self.assertEqual(v["state"], "READ")
+        self.assertEqual(rows(v), {n: (5, 2, "ok") for n in first["names"]})
+
+    def test_a_name_that_matches_no_first_name_stays_unmatched(self):
+        v = RR.read_arm(doc([entry("x > \\U00ffffff"), entry("x > password: other")]), "wp", [A])
+        self.assertEqual(rows(v), {A: (0, 0, "no-entry")})
+
+
+class Box(unittest.TestCase):
+    def test_each_arm_is_read_against_its_own_first_names(self):
+        failures = {"wp": section(A), "wc": section(B), "wc-api": {"state": "NO_REPORT", "names": [], "unreadable": 0}}
+        files = {"repeats-wp.json": doc([entry(A, 1), entry(B, 1)]), "repeats-wc.json": doc([entry(A, 1)], arm="wc"), "repeats-wc-api.json": doc([entry(C)], arm="wc-api")}
+        v = RR.box_verdict(failures, files)
+        self.assertEqual(rows(v["wp"]), {A: (5, 1, "ok")})
+        self.assertEqual(rows(v["wc"]), {B: (0, 0, "no-entry")})
+        self.assertEqual(v["wc-api"], {"state": "NO_REPORT", "rows": []})
+        self.assertTrue(RR.verdict_ok(v))
+
+    def test_a_marked_file_a_deadline_and_a_held_scan(self):
+        failures = {"wp": section(A)}
+        files = {"repeats-wp.json": doc([entry(A)])}
+        self.assertEqual(RR.box_verdict(failures, dict(files, **{"repeats-wp.json.bad": b"1"}))["wp"]["state"], "REFUSED")
+        for kw, state in (({"deadline": True}, "DEADLINE"), ({"scan": "hold"}, "SCAN_HOLD")):
+            v = RR.box_verdict(failures, files, **kw)
+            self.assertEqual((v["wp"]["state"], RR.for_compare(v["wp"]["rows"])), (state, {}))
+            self.assertTrue(RR.verdict_ok(v))
+
+    def test_counts_are_integers_and_closed_words(self):
+        v = RR.box_verdict({"wp": section(A, B)}, {"repeats-wp.json": doc([entry(A)])})
+        c = RR.counts(v)
+        self.assertEqual(c, {"wp": {"state": "READ", "names": 2, "counted": 1}})
+        self.assertTrue(RR.counts_ok(c))
+        for bad in ({}, {"xx": c["wp"]}, {"wp": dict(c["wp"], names=True)}, {"wp": dict(c["wp"], counted=3)}, {"wp": dict(c["wp"], state="OK")}, {"wp": dict(c["wp"], x=1)}):
+            self.assertFalse(RR.counts_ok(bad), bad)
+
+    def test_the_latest_box_of_a_job_is_the_only_one_that_counts(self):
+        old = RR.box_verdict({"wp": section(A)}, {"repeats-wp.json": doc([entry(A)])})
+        boxes = {"cqab12p-b01": {"job": "p-approach-a", "repeats": old}, "cqab12p-b02": {"job": "p-approach-a", "repeats": None}}
+        self.assertEqual(RR.round_input(boxes), {})
+        boxes["cqab12p-b02"]["repeats"] = old
+        self.assertEqual(list(RR.round_input(boxes)), [("p-approach-a", "wp")])
+
+
+def good_verdict(passed=4):
+    return RR.box_verdict({"wp": section(A, B)}, {"repeats-wp.json": doc([entry(A, passed)])})
+
+
+class Signed(unittest.TestCase):
+    def code(self, fn, *a):
+        with self.assertRaises(Refused) as e:
+            fn(*a)
+        return e.exception.code
+
+    def test_it_reads_back_what_it_sealed_with_its_own_key_name(self):
+        v = good_verdict()
+        data = RR.seal(RUN, STEM, v, KEY)
+        self.assertEqual(RR.open_signed(data, KEY, RUN, STEM), v)
+        self.assertEqual(RR.object_key(RUN, STEM), "run/%s/repeats-%s.json" % (RUN, STEM))
+        self.assertNotEqual(RR.DOMAIN, CS.FAIL_DOMAIN)
+
+    def test_N11_a_failures_object_is_refused_by_the_mac_and_the_other_way(self):
+        fv = {"wp": section(A)}
+        self.assertEqual(self.code(RR.open_signed, CS.seal_failures(RUN, STEM, fv, KEY), KEY, RUN, STEM), "REPEATS_MAC")
+        self.assertEqual(self.code(CS.open_failures, RR.seal(RUN, STEM, good_verdict(), KEY), KEY, RUN, STEM), "FAILURES_MAC")
+
+    def test_N11_the_same_body_under_the_failures_domain_is_refused(self):
+        env = json.loads(RR.seal(RUN, STEM, good_verdict(), KEY))
+        env["mac"] = CS._mac(KEY, env["state"], CS.FAIL_DOMAIN)
+        self.assertEqual(self.code(RR.open_signed, CS._canon(env), KEY, RUN, STEM), "REPEATS_MAC")
+
+    def test_N11_another_stem_another_run_another_key_and_a_changed_count_are_refused(self):
+        data = RR.seal(RUN, STEM, good_verdict(), KEY)
+        self.assertEqual(self.code(RR.open_signed, data, KEY, RUN, "cqab12p-b02"), "REPEATS_BODY")
+        self.assertEqual(self.code(RR.open_signed, data, KEY, "runffffffffffff", STEM), "REPEATS_BODY")
+        self.assertEqual(self.code(RR.open_signed, data, b"z" * 32, RUN, STEM), "REPEATS_MAC")
+        self.assertEqual(self.code(RR.open_signed, data.replace(b'"passed":4', b'"passed":5'), KEY, RUN, STEM), "REPEATS_MAC")
+
+    def test_N11_one_byte_over_the_cap_is_refused(self):
+        data = RR.seal(RUN, STEM, good_verdict(), KEY)
+        at = data + b" " * (RR.MAX_BYTES - len(data))
+        self.assertEqual(RR.open_signed(at, KEY, RUN, STEM), good_verdict())
+        self.assertEqual(self.code(RR.open_signed, at + b" ", KEY, RUN, STEM), "REPEATS_SIZE")
+
+    def test_the_writer_refuses_a_bad_verdict_and_an_object_over_the_cap(self):
+        for bad in ({}, {"wp": {"state": "READ", "rows": [entry(A, 6)]}}, {"wp": {"state": "READ", "rows": [entry(B), entry(A)]}},
+                    {"wp": {"state": "READ", "rows": [entry(A, 0, 0, "ok")]}}, {"wp": {"state": "READ", "rows": [entry(A, 1, 5, "short")]}},
+                    {"wp": {"state": "READ", "rows": [entry("x`y")]}}, {"wp": {"state": "NO", "rows": []}}):
+            self.assertEqual(self.code(RR.seal, RUN, STEM, bad, KEY), "REPEATS_VERDICT", bad)
+        old, RR.MAX_BYTES = RR.MAX_BYTES, 100
+        try:
+            self.assertEqual(self.code(RR.seal, RUN, STEM, good_verdict(), KEY), "REPEATS_BIG")
+        finally:
+            RR.MAX_BYTES = old
+
+    def test_the_cap_holds_the_largest_verdict(self):
+        name = "\\x40" * (FR.MAX_NAME // 4 - 2)
+        many = sorted("%s%04d" % (name, i) for i in range(FR.MAX_NAMES))
+        v = {a: {"state": "READ", "rows": [entry(n) for n in many]} for a in FL.SUITE_ARMS}
+        self.assertLessEqual(len(RR.seal(RUN, STEM, v, KEY)), RR.MAX_BYTES)
+
+
+class Rule(unittest.TestCase):
+    """The decision table of the epic body, from a box file to name_baseline.compare."""
+
+    def run_rule(self, arm, name, entries, tier="p-approach-a"):
+        v = RR.box_verdict({arm: section(name)}, {"repeats-%s.json" % arm: doc(entries, arm=arm)})
+        return RR.decide(baseline(), tier, arm, section(name), v[arm]["rows"])
+
+    def test_known_and_by_design_never_block(self):
+        for cls, name in ENTRIES[1:]:
+            for entries in ([], [entry(name, 0)], [entry(name, 0, 0, "hint")]):
+                got = self.run_rule("wc", name, entries)
+                self.assertEqual((got["blocking"], got["needs_repeats"]), ([], []), cls)
+
+    def test_unstable_blocks_when_all_5_fail_or_it_was_not_repeated(self):
+        name = ENTRIES[0][1]
+        for arm in FR.ARMS:
+            for entries, blocks in (([entry(name, 0)], True), ([entry(name, 1)], False), ([entry(name, 5)], False), ([], True), ([entry(name, 0, 0, "short")], True)):
+                self.assertEqual(self.run_rule(arm, name, entries)["blocking"], [name] if blocks else [], (arm, entries))
+
+    def test_a_new_wp_or_wc_api_failure_always_blocks(self):
+        for arm in ("wp", "wc-api"):
+            for entries in ([], [entry(A, 5)], [entry(A, 0)]):
+                self.assertEqual(self.run_rule(arm, A, entries)["blocking"], [A], arm)
+
+    def test_a_new_wc_failure_blocks_on_1_failed_repeat_or_none(self):
+        for entries, blocks in (([entry(A, 5)], False), ([entry(A, 4)], True), ([entry(A, 0)], True), ([], True), ([entry(A, 0, 0, "not-started")], True)):
+            self.assertEqual(self.run_rule("wc", A, entries)["blocking"], [A] if blocks else [], entries)
+
+    def test_N9_a_box_hint_that_calls_a_new_name_known_blocks_as_not_repeated(self):
+        got = self.run_rule("wc", A, [entry(A, 0, 0, "hint")])
+        self.assertEqual((got["new"], got["blocking"], got["needs_repeats"]), ([A], [A], [A]))
+
+    def test_the_box_words_and_evidence_change_nothing(self):
+        name = ENTRIES[0][1]
+        for reason in ("hint", "over-name-cap"):
+            self.assertEqual(self.run_rule("wc", name, [entry(name, 0, 0, reason)])["blocking"], [name])
+        for evidence in RR.EVIDENCE:
+            v = RR.read_arm(doc([entry(A)], arm="wc", evidence=evidence, unreadable=3), "wc", [A])
+            self.assertEqual(RR.for_compare(v["rows"]), {A: (5, 0)})
+
+
+class Report(unittest.TestCase):
+    def arm(self, arm, names, entries, tier="p-approach-a"):
+        v = RR.box_verdict({arm: section(*names)}, {"repeats-%s.json" % arm: doc(entries, arm=arm)})[arm]
+        got = RR.decide(baseline(), tier, arm, section(*names), v["rows"])
+        e = {k: got[k] for k in RR.CLASS_LISTS + ("blocking",)}
+        e.update({"tier": tier, "arm": arm, "not_repeated": [n for n in got["blocking"] if n in got["needs_repeats"]], "repeats": v["rows"]})
+        return e
+
+    def test_a_first_failure_is_listed_also_when_each_repeat_passed(self):
+        name = ENTRIES[0][1]
+        lines, held = RR.report_lines([self.arm("wc", (A, name), [entry(A, 5), entry(name, 5)])], 40)
+        text = "\n".join(lines)
+        self.assertIn("- `p-approach-a wc` `%s` (5 of 5 repeats passed)" % A, text)
+        self.assertIn("- `p-approach-a wc` `%s` (5 of 5 repeats passed)" % name, text)
+        self.assertEqual(held, 0)
+
+    def test_the_marks_say_why_a_name_has_no_count(self):
+        known = ENTRIES[1][1]
+        lines, _ = RR.report_lines([self.arm("wp", (A, B, known), [entry(A, 0), entry(known, 0, 0, "hint")])], 40)
+        text = "\n".join(lines)
+        self.assertIn("`%s` (blocks, 0 of 5 repeats passed)" % A, text)
+        self.assertIn("`%s` (blocks, not repeated: no-entry)" % B, text)
+        self.assertIn("`%s`\n" % known, text + "\n")
+
+    def test_the_cap_holds_across_arms_and_new_names_come_first(self):
+        known = ENTRIES[1][1]
+        arms = [self.arm("wp", (known,), []), self.arm("wc", (A, B), [])]
+        lines, held = RR.report_lines(arms, 2)
+        self.assertEqual(sum(ln.startswith("- ") for ln in lines), 2)
+        self.assertEqual(held, sum(len(e[k]) for e in arms for k in RR.CLASS_LISTS) - 2)
+        self.assertEqual([ln.split("`")[3] for ln in lines if ln.startswith("- ")], [A, B])
+
+
+if __name__ == "__main__":
+    unittest.main()
