@@ -3,7 +3,7 @@
 
   select  reads the first report, writes the plan (one entry for each failed name) and the filter file for Playwright
   count   reads the reports of the counted run, one for each selected name, and writes repeats-<arm>.json
-  mask    in finalize, before redact.py: masks the raw title of each name of repeats-<arm>.json, then escapes it again
+  mask    in finalize, before redact.py: writes each name of repeats-<arm>.json as it reads in the first report after the masks
 
 The report is untrusted text. A test title never leaves this program as a command, an option or a filter: a filter is the file path and the
 line NUMBER of the test, each checked by rule. Names are the escaped form of round/failures.py. The output of this program holds counts and
@@ -15,9 +15,10 @@ name of the plan. A name has a count only with exactly RUNS first tries in its o
 Anything else is "not repeated", with a word of REASONS. A name whose command was ended at a time limit reads "short"; a name whose command
 never started reads "not-started". COLLECT decides which names need a count: this file is not a verdict.
 
-A name is escaped, so redact.py over the text of the file does not find a value that has an escaped character. `mask` reads the raw title from the first report and
-runs the two masks of redact.py on it (the known values, then the patterns) before the escape. So a name here is also the name COLLECT reads from the redacted report,
-except where the later pass of redact.py over this file masks more (the limits in docs/engineering/conformance.md).
+A name is escaped, so redact.py over the text of the file does not find a value that has an escaped character. `mask` runs the two masks of redact.py (the known values,
+then the patterns) over the whole first report in memory and takes each name from that masked report. When the report cannot be read before or after the masks, it masks
+each title as one text. So a name here is also the name COLLECT reads from the redacted report, except where the later pass of redact.py over this file masks more
+(the limits in docs/engineering/conformance.md).
 
 repeats-<arm>.json:
   {"schema": 1, "arm": "wp", "recording": "off", "evidence": "ran"|"not-run", "unreadable": <failed tests with no writable name>,

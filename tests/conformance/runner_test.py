@@ -434,6 +434,15 @@ def main():
             ok("env has " + key) if has else bad("env lacks " + key)
         ok("no application password was created") if s.app is None else bad("the runner created an application password")
         case("the welcome guide is not dismissed (#759)", r"welcome guide is not dismissed", suite_name="wp", setup=lambda s: setattr(s, "editor_prefs", {"core/edit-post": {"welcomeGuide": True}}))
+        # A repeat run (#4732): the pinned global setup calls resetPreferences() at the start of every run, so the seed's
+        # dismissal is gone after it. The scored prepare must still stop there; only the repeat option skips the check.
+        def preferences_reset(s):
+            s.editor_prefs = {"_modified": "2026-12-26T00:00:00.000Z"}
+
+        for sn in ("wp", "gb"):
+            case("the scored %s prepare still stops after the preferences were reset" % sn, r"welcome guide is not dismissed", suite_name=sn, setup=preferences_reset)
+            case("a repeat %s prepare passes after the preferences were reset, and says the guide is not checked" % sn, None, suite_name=sn,
+                 setup=preferences_reset, expect_rc=0, extra=("--skip-welcome-guide",), want_out=[r"welcome guide NOT CHECKED \(repeat run\): "])
         s, rd = case("wp happy path (cache off, plain permalinks, no WooCommerce checks)", None, suite_name="wp", cache="off",
                      setup=lambda s: (setattr(s, "cache", "DYNAMIC"), setattr(s, "plain", True), setattr(s, "customer_role", None)), expect_rc=0)
         env_text = open(os.path.join(rd, "env")).read()
