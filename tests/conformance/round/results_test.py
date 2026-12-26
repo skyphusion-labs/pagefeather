@@ -367,17 +367,10 @@ class ReadmeMarker(unittest.TestCase):   # the REAL generator, the real README a
         self.assertEqual(self.generate(out, results), out)   # regenerating what COLLECT wrote gives the same bytes
         self.assertEqual(R.apply_readme(out, results), out)
 
-    def test_suite_canary_regenerates_only_the_canary_block(self):
+    def test_a_suite_canary_leaves_the_readme_byte_equal(self):   # #4731: one conformance table; a canary or nightly round does not touch the README
         rows, _ = R.build_rows(dict(INFO, mode="canary"))
-        latest = rows[0].replace("2026-12-17", "2099-01-01")
-        results = R.apply_rows(self.results, [latest])
-        out = R.apply_readme(self.readme, results, failures_tag=INFO["tag"])
-        self.assertIn("<!-- canary:begin latest -->", out)
-        self.assertIn("[Run ca1216-cq7k2m]", out)
-        self.assertIn("19 of 22 | not measured | not measured |", out)
-        self.assertIn("docs/results/failures/%s.md" % INFO["tag"], out)
-        self.assertEqual(out.split("<!-- canary:end -->")[1], self.readme.split("<!-- canary:end -->")[1])
-        self.assertEqual(R.apply_readme(out, results, failures_tag=INFO["tag"]), out)
+        results = R.apply_rows(self.results, [rows[0].replace("2026-12-17", "2099-01-01")])
+        self.assertEqual(R.apply_readme(self.readme, results, failures_tag=INFO["tag"]), self.readme)
 
     def test_a_canary_that_measured_nothing_leaves_the_readme_unchanged(self):   # #4079
         i = copy.deepcopy(dict(INFO, mode="canary", date="2099-01-01"))

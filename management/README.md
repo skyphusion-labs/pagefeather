@@ -29,7 +29,7 @@ isolation.
 Run the component tests with `deno test -A management/*test.mjs`.
 
 See [controller state transfer](../docs/engineering/management-state.md)
-for the store contract, the migration from schema version 1 or 2, the logical
+for the store contract, the migration from an older schema version, the logical
 snapshot format and the limits.
 
 ## Bundle order (#3935)
@@ -44,7 +44,7 @@ It checks the key order separately from the digest comparison.
 
 Idempotency keys and request digests remain valid for the lifetime of the
 store. The store keeps each operation. No method removes the request or the
-result of old work from a version 3 store. Removing a store
+result of old work from a store. Removing a store
 also removes its retry protection. An operator must reconcile outstanding
 operations before replacing the store.
 
@@ -83,11 +83,11 @@ service, set `PF_MANAGEMENT_WRITES=test-change` and add that name to
 off. Passkeys also need the `http://localhost` origin.
 
 From the repository root, use a dedicated database directory.
-Startup requires exactly one row in `schema_version` with version 3.
-The service never migrates a store. To move a version 1 or 2 store, stop the
+Startup requires exactly one row in `schema_version` with version 4.
+The service never migrates a store. To move a store of an older version, stop the
 service, make a backup and run
 `node management/migrate.mjs /absolute/path/auth.db`.
-Startup also compares each table, index and trigger with those of version 3,
+Startup also compares each table, index and trigger with those of version 4,
 and refuses a store that differs.
 
 For a local service with status disabled, start with a new database.
@@ -414,7 +414,7 @@ Each command starts with `pagefeather manage add` and takes
 | --- | --- | --- |
 | `nothing_left` | `refused`, `failed` | Two readings of the account, 120 seconds apart. Each read answers, and nothing has the name or the nonce. Both times, the settings of the site name answer 404 with code 10007 or 10222. The site name is free again. |
 | `site_answers` | `completed` | The Worker has the Pagefeather mark and is shown to be of this add (see Limits). Then the site takes the saved administrator login: `wp-login.php` at its `workers.dev` address answers with a redirect and a login cookie. The home page is not read. |
-| `left_as_named` | `refused`, `failed`, `partial` | One complete reading. What it lists stays, and the site name stays held. |
+| `left_as_named` | `refused`, `failed`, `partial` | One complete reading. What it lists stays. A site row, if one is there, stays and keeps the name held. |
 
 If a run was killed:
 

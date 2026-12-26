@@ -164,6 +164,16 @@ class Guard(unittest.TestCase):
         for code, edit in cases.items():
             self.assertEqual(self.refused(edit), code)
 
+    def test_a_line_of_the_generated_readme_block_is_not_a_doc_line(self):
+        # The conformance block counts by the baseline (#4731), so its lines cannot be the evidence of an entry.
+        generated, by_hand = "A generated line about a plugin upload.", "A limit that a person wrote in the README."
+        begin = "<!-- conformance:begin run=#1 -->\n"
+        for block in (begin + generated + "\n<!-- conformance:end -->\n", begin + generated + "\n"):
+            with open(os.path.join(self.tmp, "README.md"), "w", encoding="utf-8") as f:
+                f.write(by_hand + "\n" + block)
+            for text, code in ((generated, "DOC_LINE_MISSING"), (by_hand, None)):
+                self.assertEqual(self.refused(lambda d: self.entry(d, "by-design").update(doc={"file": "README.md", "text": text})), code, block)
+
     def test_a_duplicate_json_key_is_refused(self):
         # json.loads keeps the last of two equal keys, so a second "suites" or "class" would change the verdict unseen.
         with open(os.path.join(ROOT, "tests", "ci", NB.BASELINE_NAME), encoding="ascii") as f:

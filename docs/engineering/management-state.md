@@ -125,9 +125,13 @@ The local service can run it: see
 [HTTP routes](../../management/README.md#site-add-routes) submit, approve, look
 up and cancel it.
 
-A site has a state, `pending` or `active`. A site that `sites.add` or an
+A site has a state: `pending`, `active` or `removed`. No command writes `removed`
+yet. A site that `sites.add` or an
 earlier schema made is `active`. A pending site takes no grant, enrollment,
 policy or other operation.
+
+A removed site takes no work of any kind. Its row and its history stay, and its
+name is not free. See [removed sites](#removed-sites).
 
 A host passes the list of commands that it can execute as `commands` in the
 store identity. The list is closed and empty by default. The only entry is
@@ -136,11 +140,11 @@ add, and it does not approve or start one that another host stored.
 
 | Step | Rules |
 | --- | --- |
-| Submit | The grant `sites.add` for the tenant. The request is `{"command":"site-add","name":"<name>"}`, and the name is the site of the operation. The audit row, the pending site and the operation are one transaction. A name that the tenant has is refused |
+| Submit | The grant `sites.add` for the tenant. The request is `{"command":"site-add","name":"<name>"}`, and the name is the site of the operation. The audit row, the pending site and the operation are one transaction. The site row keeps the ID of the operation in `add_id`. A name that the tenant has is refused |
 | Approve | The grant `sites.add.approve` for the tenant, and another principal. The call names the digest that the approver saw, and the store compares it |
 | Claim | The same configuration revision as the approval. One add runs for a tenant at a time, and two for the store. An add in the state `unknown` also holds the place of its tenant, until an operator settles it |
 | Cancel or expiry | If the add never ran, the pending site is removed. The name is free |
-| Finish | `completed`, `refused`, `failed`, `partial` or `unknown`. Only `completed` makes the site `active`. `refused` and `failed` name no step. `completed` and `partial` name one step or more |
+| Finish | `completed`, `refused`, `failed`, `partial` or `unknown`. Only `completed` makes the site `active`, and only while the site is pending and its `add_id` is this operation or empty. If not, the store refuses `completed` and the service stores `unknown`. `refused` and `failed` name no step. `completed` and `partial` name one step or more |
 | Start of the service | `recoverAdds` sets each running add to `unknown` |
 
 The result of an add has the site name, the state word and a list of step words.
@@ -155,6 +159,11 @@ An operator settles an add in the state `unknown`, `refused`, `failed` or
 | `nothing_left` | `refused` or `failed` | The pending site is removed |
 | `site_answers` | `completed` | The site is `active` |
 | `left_as_named` | `refused`, `failed` or `partial` | The site stays pending, and its name stays taken |
+
+The site must be pending, and its `add_id` must be this operation or empty. There is
+one exception: an add in the state `unknown` that does not own a pending site row
+takes `left_as_named`, and no other evidence. This changes no site. It ends the hold
+on the tenant.
 
 A tenant can submit 10 adds in an hour, and a person 5. The
 [limits on submissions](#limits-on-submissions) also apply.
@@ -238,17 +247,31 @@ necessary to find these changes:
 A kept value protects only the rows that it counted. It does not show a change
 that was made before you wrote it down.
 
-## Schema version 3
+## Schema version 4
 
-`management/schema.sql` creates version 3. The service does not create or
+`management/schema.sql` creates version 4. The service does not create or
 change tables. At startup it refuses each other version, and a store whose
-tables, indexes or triggers are not those of version 3. So a service of an
-earlier version refuses a version 3 store.
+tables, indexes or triggers are not those of version 4. So a service of an
+earlier version refuses a version 4 store.
 
-Version 3 adds the column `state` to `sites`, and two grant actions. The
-migration makes each site that the store has `active`.
+Version 4 adds the state `removed`, five columns of `sites` that can be empty, two
+indexes and the eight [reserved words](management-authorization.md#grants).
 
-To move a version 1 or version 2 store:
+| Column of `sites` | Meaning |
+| --- | --- |
+| `account_id`, `worker_name`, `worker_id` | The Worker of the site. All three are set, or none |
+| `nonce` | The tag of the claim that made the Worker. It is not a secret |
+| `add_id` | The ID of the site add that made this row |
+
+No code writes the first four yet. Two sites that are not removed cannot have the
+same Worker ID or Worker name in one account. No public reply, result or audit row
+has a value of the four identity columns. `add_id` is not one of them: it is the
+operation ID of the add.
+
+A migration from version 3 keeps the state of each site. From version 1 or 2 each
+site becomes `active`. The new columns stay empty, because the store does not guess.
+
+To move a store of an older version:
 
 1. Stop the service.
 2. Make a backup of the database file.
@@ -270,6 +293,40 @@ A store that the migration made has the same tables, indexes and triggers as a
 new store. `SCHEMA_DIGEST` in `management/schema.mjs` is the digest of all of
 them. A change of `schema.sql` must also change that value, and a test compares
 the two. The digest covers the schema, not the rows.
+
+A change of the column `state` in a later version must first drop the indexes
+`sites_worker` and `sites_worker_name`, because both use that column.
+
+## Removed sites
+
+These rules are written before the code that removes a site. That code must obey them.
+
+1. A command that updates or removes a Worker reads the Worker by `worker_name` in
+   `account_id` just before it acts. It refuses unless the three identity values are
+   set, the account is the account of the tenant profile now, the ID of the live
+   Worker is `worker_id`, and the live Worker has the tag of `nonce` when `nonce` is
+   set. It never acts by name alone, and it never corrects the stored values. The
+   account compare uses lower case on both sides. An update where the upload
+   worked and the tag check failed is stored as `unknown`.
+2. The row of a removed site is never deleted. Its history needs it.
+3. The removal is one transaction. It deletes each grant of the site except
+   `operations.read`, and each passkey. It suspends the enrollment, sets the policy
+   to no self confirmation, and adds 1 to both revisions. It ends queued work, open
+   links, pending registrations, challenges and approvals.
+4. The removal deletes the add folder of the site. A completed add cannot be handed
+   over when its site is not active or when the row has another `add_id`.
+5. A name is used again only by an update from `removed` to `pending`. The update
+   clears the identity and sets a new `add_id`. It is refused while a grant, a
+   passkey, an open link, a pending registration, an unused challenge or approval, an
+   open operation, an active enrollment or a policy with self confirmation is left.
+   An open operation is one that is queued, running or unknown.
+6. If the new add did not run or left nothing, the row goes back to `removed`. This
+   includes the copy that a state transfer makes.
+7. After a name is used again, a person sees only the history from the audit row of
+   the present `add_id`. An `add_id` of NULL means no filter. After a name is used
+   again, an operation with no submit row is old.
+8. Before the first removal, the writer generation must change, so that a service of
+   an older version cannot write.
 
 ## Limits of the store
 
@@ -482,7 +539,7 @@ archive, the [backup](management-backup.md) adds a key.
   gets: `{ tenant, site, ready: true }` for each site.
 - The whole snapshot is in memory. The audit record is not made shorter, so it
   sets the size.
-- An archive of a version 1 or 2 store is not restorable with this code. Migrate
+- An archive of a store of an older version is not restorable with this code. Migrate
   the store and make a new backup.
 
 | Code | Meaning |

@@ -80,6 +80,8 @@ export const checks = {
   flag: value => typeof value === 'boolean',
   host: hostName,
   action: value => allActions.includes(value),
+  // A stored word that is not an action any more. Only a removal takes it (TM-V4 R3).
+  word: value => typeof value === 'string' && /^[a-z][a-z0-9_.]{0,63}$/.test(value),
   writeAction: value => writeActions.includes(value),
   outcome: value => outcomes.includes(value),
   origin: value => {
@@ -153,6 +155,15 @@ const approving = action => sql`CASE ${action} WHEN ${actions.siteAdd} THEN ${ac
 const siteIs = (tenant, site, state) => sql`EXISTS (SELECT 1 FROM sites s
   WHERE s.tenant = ${tenant} AND s.id = ${site} AND s.state = ${state})`;
 
+// The site of this work is in the state that the work needs: pending for a site add,
+// active for all other work. A removed site is neither.
+const siteOpen = (tenant, site, action) => sql`EXISTS (SELECT 1 FROM sites s WHERE s.tenant = ${tenant} AND s.id = ${site}
+  AND s.state = CASE ${action} WHEN ${actions.siteAdd} THEN 'pending' ELSE 'active' END)`;
+const opOpen = siteOpen(sql`o.tenant`, sql`o.site`, sql`o.required_action`);
+// The pending row belongs to this add. NULL is a row from before version 4.
+const owns = (tenant, site, id) => sql`EXISTS (SELECT 1 FROM sites s WHERE s.tenant = ${tenant} AND s.id = ${site}
+  AND s.state = 'pending' AND (s.add_id IS NULL OR s.add_id = ${id}))`;
+
 // The token is live, belongs to this principal and has this grant for this site.
 // For an action of tenantActions the grant is for the tenant only.
 const authority = ({ token, tenant, principal, site, action }) => sql`EXISTS (
@@ -175,12 +186,12 @@ const tokenApproves = sql`o.required_action IN (${approvalActions[0]}, ${approva
 // so an unknown add of one tenant does not stop another tenant.
 // Other work starts only on an active site.
 const siteReady = sql`CASE o.required_action WHEN ${actions.siteAdd}
-  THEN ${siteIs(sql`o.tenant`, sql`o.site`, 'pending')}
+  THEN ${opOpen}
     AND NOT EXISTS (SELECT 1 FROM operations r WHERE r.tenant = o.tenant AND r.state IN ('running', 'unknown')
       AND r.required_action = ${actions.siteAdd})
     AND (SELECT count(*) FROM operations r WHERE r.state = 'running'
       AND r.required_action = ${actions.siteAdd}) < ${MAX_RUNNING_SITE_ADDS}
-  ELSE ${siteIs(sql`o.tenant`, sql`o.site`, 'active')} END`;
+  ELSE ${opOpen} END`;
 // One person can start package work only if the policy says so. No policy row
 // means no. Two confirmations cannot be recorded yet, so a policy that needs a
 // second person refuses each confirmation (#3892).
@@ -289,7 +300,7 @@ function parts(driver, { storeId, generation, commands = [] }) {
     },
     // Each tenant with its counts. A token counts while it is live.
     list: () => read(sql`SELECT t.id,
-      (SELECT count(*) FROM sites WHERE tenant = t.id) AS sites,
+      (SELECT count(*) FROM sites WHERE tenant = t.id AND state <> 'removed') AS sites,
       (SELECT count(*) FROM enrollments WHERE tenant = t.id AND state = 'active') AS enrolled,
       (SELECT count(*) FROM principals WHERE tenant = t.id) AS principals,
       (SELECT count(*) FROM passkeys WHERE tenant = t.id AND enabled = 1) AS passkeys,
@@ -339,8 +350,8 @@ function parts(driver, { storeId, generation, commands = [] }) {
       FROM tokens t WHERE t.tenant = ${tenant} ORDER BY t.principal, t.digest`),
   };
 
-  function grantInput({ actor, tenant, principal, site, action }) {
-    check({ actor, tenant, principal, action }, { actor: 'id', tenant: 'id', principal: 'id', action: 'action' });
+  function grantInput({ actor, tenant, principal, site, action }, kind = 'action') {
+    check({ actor, tenant, principal, action }, { actor: 'id', tenant: 'id', principal: 'id', action: kind });
     if (site !== null) check({ site }, { site: 'id' });
     return {
       subject: JSON.stringify([principal, site, action]),
@@ -365,7 +376,8 @@ function parts(driver, { storeId, generation, commands = [] }) {
     },
     remove(input) {
       const { claimId, actor, tenant, site } = input;
-      const { subject, match } = grantInput(input);
+      // An old store can hold a word that is not in actions. It can be removed, not given.
+      const { subject, match } = grantInput(input, 'word');
       return write({ claimId, event: 'grant.remove', tenant, site, subject, actor },
         sql`EXISTS (SELECT 1 FROM grants WHERE ${match})`,
         won => [sql`DELETE FROM grants WHERE ${match} AND ${won}`]);
@@ -499,7 +511,7 @@ function parts(driver, { storeId, generation, commands = [] }) {
       if (adds) await expireLeftAdd(tenant, site);
       const result = await attempt({ claimId, event: 'operation.submit', tenant, site, subject: claimId,
         actor: { kind: 'token', name: requesterDigest } }, all(...conditions, belowLimits),
-      won => [...(adds ? [sql`INSERT INTO sites (tenant, id, state) SELECT ${tenant}, ${site}, 'pending' WHERE ${won}`] : []),
+      won => [...(adds ? [sql`INSERT INTO sites (tenant, id, state, add_id) SELECT ${tenant}, ${site}, 'pending', ${claimId} WHERE ${won}`] : []),
         sql`INSERT INTO operations (id, tenant, principal, site, key, digest, state, created, updated,
           request, required_action, requester_token, expires_at, change_id, enrollment_revision, policy_revision)
         SELECT ${claimId}, ${tenant}, ${principal}, ${site}, ${key}, ${digest}, 'queued', ${NOW}, ${NOW},
@@ -575,11 +587,13 @@ function parts(driver, { storeId, generation, commands = [] }) {
       const sameCommand = adds ? sql`o.required_action = ${actions.siteAdd}`
         : result === null && state === 'unknown' ? sql`1 = 1` : sql`o.required_action <> ${actions.siteAdd}`;
       return write({ claimId, event: 'operation.' + state, tenant, site, subject: operationId, actor },
-        operationRow(tenant, site, operationId, sql`o.state = 'running' AND o.run_claim = ${runClaimId} AND ${sameCommand}`),
+        operationRow(tenant, site, operationId, sql`o.state = 'running' AND o.run_claim = ${runClaimId} AND ${sameCommand}
+          AND ${adds && state === 'completed' ? owns(tenant, site, operationId) : sql`1 = 1`}`),
         won => [sql`UPDATE operations SET state = ${state}, result = ${JSON.stringify(stored)}, updated = ${NOW}
           WHERE id = ${operationId} AND state = 'running' AND ${won}`,
           ...(adds && state === 'completed' ? [sql`UPDATE sites SET state = 'active'
-            WHERE tenant = ${tenant} AND id = ${site} AND ${won}`] : [])]);
+            WHERE tenant = ${tenant} AND id = ${site} AND state = 'pending'
+              AND (add_id IS NULL OR add_id = ${operationId}) AND ${won}`] : [])]);
     },
     // The service itself ends a confirmed test change. No executor runs. The
     // action is a condition here, so this never ends real work. The run claim
@@ -635,6 +649,9 @@ function parts(driver, { storeId, generation, commands = [] }) {
     // Record what an operator found. Until then the unknown work blocks its site.
     // A site add needs a word of ADD_EVIDENCE, and other work takes none. The add
     // can be settled while its site is pending, so its name is held until then.
+    // The one new case: an unknown add that does not own a pending row takes left_as_named.
+    // That changes no site row, and a new add of the tenant can start. An unknown add that
+    // owns its pending row follows the rule of every add.
     settle({ claimId, actor, tenant, site, operationId, state, evidence = null }) {
       check({ actor, tenant, site, operationId, state }, { actor: 'id', ...scope, operationId: 'uuid', state: 'outcome' });
       if (evidence === null) {
@@ -649,17 +666,20 @@ function parts(driver, { storeId, generation, commands = [] }) {
       }
       const released = sql`NOT EXISTS (SELECT 1 FROM audit e WHERE e.subject = o.id
         AND e.event IN ('operation.settle.refused.nothing_left', 'operation.settle.failed.nothing_left'))`;
+      const own = owns(tenant, site, operationId);
       return write({ claimId, event: 'operation.settle.' + state + '.' + evidence, tenant, site,
         subject: operationId, actor },
       operationRow(tenant, site, operationId, all(sql`o.required_action = ${actions.siteAdd}
-        AND o.state IN ('unknown', 'refused', 'failed', 'partial')`, siteIs(sql`o.tenant`, sql`o.site`, 'pending'), released)),
+        AND o.state IN ('unknown', 'refused', 'failed', 'partial')`, evidence === 'left_as_named' ? sql`(o.state = 'unknown' OR ${own})` : own, released)),
       won => [sql`UPDATE operations SET state = ${state}, updated = ${NOW},
           result = CASE WHEN result IS NULL OR result = 'null' THEN result ELSE json_set(result, '$.state', ${state}) END
           WHERE id = ${operationId} AND ${won}`,
         ...(evidence === 'nothing_left' ? [sql`DELETE FROM sites
-          WHERE tenant = ${tenant} AND id = ${site} AND state = 'pending' AND ${won}`] : []),
+          WHERE tenant = ${tenant} AND id = ${site} AND state = 'pending'
+            AND (add_id IS NULL OR add_id = ${operationId}) AND ${won}`] : []),
         ...(evidence === 'site_answers' ? [sql`UPDATE sites SET state = 'active'
-          WHERE tenant = ${tenant} AND id = ${site} AND ${won}`] : [])]);
+          WHERE tenant = ${tenant} AND id = ${site} AND state = 'pending'
+            AND (add_id IS NULL OR add_id = ${operationId}) AND ${won}`] : [])]);
     },
     // The operator takes the secrets of an add from the service machine. The row holds no
     // value of them.
@@ -692,7 +712,7 @@ function parts(driver, { storeId, generation, commands = [] }) {
       const expires = lifetime(ttl, MAX_TTL.approval);
       const approver = principalOf(approverDigest);
       return write({ claimId, event: 'approval.issue', tenant, site, subject: operationId, actor: { kind: 'token', name: approverDigest } },
-        operationRow(tenant, site, operationId, all(startPermitted, queued, tokenApproves, requesterCurrent, revisionsCurrent,
+        operationRow(tenant, site, operationId, all(startPermitted, queued, tokenApproves, requesterCurrent, revisionsCurrent, opOpen,
           authority({ token: approverDigest, tenant, principal: approver, site, action: approving(sql`o.required_action`) }),
           sql`${approver} <> o.principal`,
           sql`(o.digest = ${digest} OR (${digest} IS NULL AND o.required_action <> ${actions.siteAdd}))`)),
@@ -705,7 +725,8 @@ function parts(driver, { storeId, generation, commands = [] }) {
   };
 
   const enrollmentCurrent = (tenant, site, revision) => sql`EXISTS (SELECT 1 FROM enrollments e
-    WHERE e.tenant = ${tenant} AND e.site = ${site} AND e.state = 'active' AND e.revision = ${revision})`;
+    WHERE e.tenant = ${tenant} AND e.site = ${site} AND e.state = 'active' AND e.revision = ${revision}
+      AND ${siteIs(tenant, site, 'active')})`;
   const linkLive = (tenant, site, digest) => sql`EXISTS (SELECT 1 FROM registration_links l
     WHERE l.digest = ${digest} AND l.tenant = ${tenant} AND l.site = ${site} AND l.used_claim IS NULL
       AND l.expires_at > ${NOW} AND ${enrollmentCurrent(tenant, site, sql`l.enrollment_revision`)})`;
@@ -732,7 +753,7 @@ function parts(driver, { storeId, generation, commands = [] }) {
     const passkeyGranted = sql`EXISTS (SELECT 1 FROM passkeys k JOIN grants g ON g.tenant = k.tenant AND g.site = k.site
         AND g.principal = k.principal
       WHERE k.tenant = o.tenant AND k.site = o.site AND k.credential_id = ${credentialId} AND g.action = o.required_action)`;
-    if (confirm) conditions.push(startPermitted, onePersonConfirms, passkeyGranted, requesterCurrent, siteFree);
+    if (confirm) conditions.push(startPermitted, onePersonConfirms, passkeyGranted, requesterCurrent, siteFree, opOpen);
     return write({ claimId, event: 'operation.' + purpose, tenant, site, subject: operationId,
       actor: { kind: 'passkey', name: credentialId } },
     operationRow(tenant, site, operationId, all(...conditions)),
@@ -773,7 +794,7 @@ function parts(driver, { storeId, generation, commands = [] }) {
       check({ operationId }, { operationId: 'uuid' });
       return write(row,
         operationRow(tenant, site, operationId, all(queued, revisionsCurrent, sql`o.enrollment_revision IS NOT NULL`,
-          belowLimit(sql`operation_id = ${operationId}`))),
+          belowLimit(sql`operation_id = ${operationId}`), purpose === 'confirm' ? opOpen : sql`1 = 1`)),
         won => [removeExpired(won), sql`INSERT INTO challenges (digest, tenant, site, purpose, operation_id, change_digest,
             enrollment_revision, policy_revision, expires_at)
           SELECT ${digest}, o.tenant, o.site, ${purpose}, o.id, o.digest, o.enrollment_revision, o.policy_revision, ${expires}
@@ -823,7 +844,8 @@ function parts(driver, { storeId, generation, commands = [] }) {
       const expires = lifetime(ttl, MAX_TTL.link);
       return write({ claimId, event: 'passkey.link', tenant, site, subject: digest, actor },
         sql`EXISTS (SELECT 1 FROM principals WHERE tenant = ${tenant} AND id = ${principal})
-          AND EXISTS (SELECT 1 FROM enrollments WHERE tenant = ${tenant} AND site = ${site} AND state = 'active')`,
+          AND EXISTS (SELECT 1 FROM enrollments WHERE tenant = ${tenant} AND site = ${site} AND state = 'active')
+          AND ${siteIs(tenant, site, 'active')}`,
         won => [sql`INSERT INTO registration_links (digest, tenant, site, principal, enrollment_revision, expires_at)
           SELECT ${digest}, e.tenant, e.site, ${principal}, e.revision, ${expires}
           FROM enrollments e WHERE e.tenant = ${tenant} AND e.site = ${site} AND ${won}`]);
@@ -893,7 +915,7 @@ function parts(driver, { storeId, generation, commands = [] }) {
       const match = sql`k.tenant = ${tenant} AND k.site = ${site} AND k.credential_id = ${credentialId}`;
       const from = sql`json_extract(r.subject, '$[2]')`;
       return write({ claimId, event: 'passkey.enable', tenant, site, subject: credentialId, actor },
-        sql`EXISTS (SELECT 1 FROM passkeys k WHERE ${match} AND k.enabled = 0
+        sql`EXISTS (SELECT 1 FROM passkeys k WHERE ${match} AND k.enabled = 0 AND ${siteIs(tenant, site, 'active')}
           AND (SELECT ${from} FROM audit r WHERE r.event = 'store.restore' ORDER BY r.seq DESC LIMIT 1) = ${host}
           AND NOT EXISTS (SELECT 1 FROM audit r WHERE r.event = 'store.restore' AND ${from} <> ${host}
             AND r.at > k.created - ${HOST_CHANGE_MARGIN})
