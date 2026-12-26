@@ -26,7 +26,12 @@ NAME = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
 MYSQL_DNS = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}')
 MYSQL_NAME = re.compile(r'[A-Za-z0-9_]{1,64}')
 REGIONS = ('us-ashburn', 'us-losa1', 'us-hillsboro', 'fr-roub1', 'de-falkenstein')
-OPCACHE_ARGS = ['-n', '-d', 'opcache.enable_cli=1', '-d', 'display_errors=0', '-d', 'log_errors=1']
+# Web PHP runs from a complete immutable package. A release starts a new
+# process. The persistent uploads mount serves static files only.
+OPCACHE_ARGS = [
+    '-n', '-d', 'opcache.enable_cli=1', '-d', 'opcache.validate_timestamps=0',
+    '-d', 'opcache.file_update_protection=0', '-d', 'display_errors=0', '-d', 'log_errors=1',
+]
 
 
 class BeforeWriteRefusal(ValueError):
