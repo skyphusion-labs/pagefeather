@@ -135,6 +135,20 @@ def _release_lock(store, run_id, out):
                               "body": "Step release_lock. Code LOCK_RELEASE_FAILED.\n" + ("" if status is None else "HTTP status %d.\n" % status)})
 
 
+def _late_word(store, run_id, out, saved):
+    """A CLOSED record that still holds the lock: the pass that closed it lost the answer to its last save or could not release the lock. Its word goes to the `verdict` job of this pass.
+    A state with no verdict (none written, or written by older code) says nothing; one that does not read or verify says "unreadable", which is red."""
+    try:
+        v = store.saved_verdict(run_id)
+    except Exception:
+        out["saved_verdict"] = "unreadable"
+        return
+    if v:
+        out["saved_verdict"] = v["word"]
+        if saved is not None:
+            saved(v)
+
+
 def run_collect(store, ops, now, *, log_kept=None, saved=None):
     out = {"status": "no_round", "tag": "?", "codes": [], "rows": [], "issues": [], "closed": False}
     try:
@@ -153,6 +167,7 @@ def run_collect(store, ops, now, *, log_kept=None, saved=None):
     rec0, cs0 = loaded
     if rec0["state"] == "closed":
         out["status"] = "closed"
+        _late_word(store, rec0["run_id"], out, saved)   # #4658: read before the lock goes, since no later pass can find the round
         _release_lock(store, rec0["run_id"], out)
         return out
     rec, cs = copy.deepcopy(rec0), copy.deepcopy(cs0)

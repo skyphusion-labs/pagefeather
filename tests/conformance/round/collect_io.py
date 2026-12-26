@@ -115,8 +115,9 @@ class RoundStore:
         return CS.open_failures(b, self.key, run_id, stem)
 
     def saved_verdict(self, run_id):
-        """The verdict of the SAVED collect state (#4658 S1): read back and parsed by the strict reader of the state (cstate.open_signed), never the value in memory. Raises when it is not there or does not verify."""
-        return CS.open_signed(self._read_cstate(CS.key_for(run_id)), self.key, run_id)["verdict"]
+        """The verdict of the SAVED collect state (#4658 S1): read back and parsed by the strict reader of the state (cstate.open_signed), never the value in memory. None when there is no state or no verdict in it; raises when it cannot be read or does not verify."""
+        raw = self._read_cstate(CS.key_for(run_id))
+        return None if raw is None else CS.open_signed(raw, self.key, run_id).get("verdict")
 
     def save(self, rec, cs):
         """The collect state first (an overwrite, repeatable), then the record: ONE exclusive create of the next history object (record.write_record). A crash between the two leaves

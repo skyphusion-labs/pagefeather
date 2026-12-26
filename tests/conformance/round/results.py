@@ -302,7 +302,7 @@ def failures_file(out):
 
 def validate_out(obj):
     """The artifact is data. Every field is re-checked by a fixed schema; any odd byte refuses the whole artifact (fixed code, no echo)."""
-    if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed", "latency", "failures", "verdict"}:
+    if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed", "latency", "failures", "verdict", "saved_verdict"}:
         raise ValueError("OUT_SHAPE")
     if obj["status"] not in ("no_round", "open", "closed", "record_bad", "pin_refused", "stopped") or not isinstance(obj.get("closed"), bool):
         raise ValueError("OUT_STATUS")
@@ -314,6 +314,8 @@ def validate_out(obj):
         if obj["tag"] == "?":
             raise ValueError("OUT_VERDICT")
         VD.check(obj["verdict"])
+    if "saved_verdict" in obj and (obj["status"] != "closed" or obj["closed"] or obj["saved_verdict"] not in VD.WORDS + ("unreadable",)):   # #4658: only a pass that finds a closed round carries it
+        raise ValueError("OUT_VERDICT")
     for r in obj["rows"]:
         if not isinstance(r, str) or _ROW.fullmatch(r) is None:
             raise ValueError("OUT_ROW")

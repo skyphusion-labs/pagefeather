@@ -79,7 +79,7 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
     print("COLLECT %s tag %s codes %s rows %d issues %d" % (out["status"], out["tag"], ",".join(out["codes"]) or "-", len(out["rows"]), len(out["issues"])))
     for line in kept_lines:
         print(line)
-    word = out.get("verdict", {}).get("verdict")
+    word = out.get("verdict", {}).get("verdict") or out.get("saved_verdict")
     if word:
         print("COLLECT verdict %s" % word)   # the word only: a job log holds no test name (SM-11)
     for v in source:   # where the word came from, read back from the saved state: hex and a closed mode word (the strict parser of the state checked them)
@@ -217,7 +217,8 @@ def flag(in_dir):
     # Every other status (no_round, closed, record_bad, pin_refused) ends the chain: a refusal cannot close a round, and the cron and the MUST 28 alert cover it (#2850).
     again = (out["status"] == "open" and not out["closed"]) or out["status"] == "stopped"
     print("again=%s" % ("yes" if again else "no"))
-    print("verdict=%s" % (VERDICT_OUTPUT[out["verdict"]["verdict"]] if out["closed"] else "none"))
+    word = out["verdict"]["verdict"] if out["closed"] else out.get("saved_verdict")   # the second: a later pass that found the closed round
+    print("verdict=%s" % ("none" if word is None else VERDICT_OUTPUT.get(word, "unreadable")))
     return 0
 
 

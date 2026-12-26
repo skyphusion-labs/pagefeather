@@ -61,13 +61,22 @@ VERDICT_JOB = """    needs: collect
       - name: Make the run red for a verdict that is not a pass
         env:
           VERDICT: ${{ needs.collect.outputs.verdict }}
+          RESULT: ${{ needs.collect.result }}
         run: |
           case "$VERDICT" in
             none) echo "verdict: no round closed in this pass" ;;
             pass) echo "verdict: pass" ;;
             new_failures) echo "verdict: new failures"; exit 1 ;;
             not_measured) echo "verdict: not measured"; exit 1 ;;
-            *) echo "verdict: no readable word"; exit 1 ;;
+            *)
+              case "$RESULT" in
+                success) echo "verdict: no readable word (collect job: success)" ;;
+                failure) echo "verdict: no readable word (collect job: failure)" ;;
+                cancelled) echo "verdict: no readable word (collect job: cancelled)" ;;
+                skipped) echo "verdict: no readable word (collect job: skipped)" ;;
+                *) echo "verdict: no readable word (collect job: unknown)" ;;
+              esac
+              exit 1 ;;
           esac"""
 
 
@@ -233,6 +242,9 @@ class Workflow(unittest.TestCase):
             got = subprocess.run(["bash", "-e", "-c", script], env={"PATH": os.environ.get("PATH", ""), "VERDICT": word}, capture_output=True, text=True, timeout=30)
             self.assertEqual(got.returncode, want, (word, got.stdout))
             self.assertNotIn("$(", got.stdout)
+        for result, want in (("success", "success"), ("failure", "failure"), ("cancelled", "cancelled"), ("skipped", "skipped"), ("$(exit 0)", "unknown"), ("", "unknown")):
+            got = subprocess.run(["bash", "-e", "-c", script], env={"PATH": os.environ.get("PATH", ""), "VERDICT": "", "RESULT": result}, capture_output=True, text=True, timeout=30)
+            self.assertEqual((got.returncode, got.stdout), (1, "verdict: no readable word (collect job: %s)\n" % want), result)
 
     def test_each_rule_goes_red_on_a_mutated_file(self):
         cases = [("  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n    branches: [main]\n", "TRIGGERS"),

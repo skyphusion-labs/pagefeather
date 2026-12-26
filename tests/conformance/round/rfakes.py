@@ -92,7 +92,7 @@ class FakeStore:
         self.saves += 1
 
     def saved_verdict(self, run_id):
-        return CS.open_signed(self.cs_bytes, self.key, run_id)["verdict"]
+        return CS.open_signed(self.cs_bytes, self.key, run_id).get("verdict") if self.cs_bytes else None
 
     def release_lock(self, run_id):
         assert run_id == RUN

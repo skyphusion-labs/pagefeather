@@ -104,7 +104,7 @@ def _verdict_ok(v):
 
 
 def validate(cs, run_id=None):
-    if not isinstance(cs, dict) or set(cs) - {"verdict"} != {"v", "run_id", "counter", "hold", "date", "log", "boxes"} or cs["v"] != 1:   # "verdict" is there only after the closing pass
+    if not isinstance(cs, dict) or set(cs) - {"verdict"} != {"v", "run_id", "counter", "hold", "date", "log", "boxes"} or cs["v"] != 1:   # "verdict" is written by the closing pass; an open round holds it too when the record write after it failed, so read it only with a closed record
         raise Refused("CSTATE_KEYS", "the collect state has a missing or an unknown key")
     if not isinstance(cs["run_id"], str) or REC.RUN_ID_RE.fullmatch(cs["run_id"]) is None or (run_id is not None and cs["run_id"] != run_id):
         raise Refused("CSTATE_RUN", "the collect state is for another run")

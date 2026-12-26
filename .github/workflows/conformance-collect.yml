@@ -152,11 +152,20 @@ jobs:
       - name: Make the run red for a verdict that is not a pass
         env:
           VERDICT: ${{ needs.collect.outputs.verdict }}
+          RESULT: ${{ needs.collect.result }}
         run: |
           case "$VERDICT" in
             none) echo "verdict: no round closed in this pass" ;;
             pass) echo "verdict: pass" ;;
             new_failures) echo "verdict: new failures"; exit 1 ;;
             not_measured) echo "verdict: not measured"; exit 1 ;;
-            *) echo "verdict: no readable word"; exit 1 ;;
+            *)
+              case "$RESULT" in
+                success) echo "verdict: no readable word (collect job: success)" ;;
+                failure) echo "verdict: no readable word (collect job: failure)" ;;
+                cancelled) echo "verdict: no readable word (collect job: cancelled)" ;;
+                skipped) echo "verdict: no readable word (collect job: skipped)" ;;
+                *) echo "verdict: no readable word (collect job: unknown)" ;;
+              esac
+              exit 1 ;;
           esac

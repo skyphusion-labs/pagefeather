@@ -21,6 +21,7 @@ import collect_main as M  # noqa: E402
 import cstate as CS  # noqa: E402
 import kinds as K  # noqa: E402
 import main_test as MT  # noqa: E402
+import record as REC  # noqa: E402
 import results as R  # noqa: E402
 import rfakes as F  # noqa: E402
 import verdict as VD  # noqa: E402
@@ -286,6 +287,78 @@ class OwnCheckout(unittest.TestCase):
         r2.put(CS.key_for(F.RUN), CS.seal(state, F.KEY).replace(b'"mode":"canary"', b'"mode":"round"'))
         with self.assertRaises(CS.Refused):
             real.saved_verdict(F.RUN)
+
+    def lost_answer(self):
+        """The closing save is written and its answer is lost: (store, r2, ops) after that pass, on the real RoundStore."""
+        st0, ops, _ = F.build(mode="canary")
+        ops.status[STEM], ops.outputs[STEM] = "done", failing_output("planted failure")
+
+        class LostAnswer(MT.FakeR2):
+            def put_if_absent(self, k, d):
+                made = super().put_if_absent(k, d)
+                return False if b'"state":"closed"' in d else made   # only the closing save: COLLECT also saves before a teardown
+
+        r2 = LostAnswer()
+        r2.o[REC.history_key(F.RUN, 1)], r2.o[REC.LOCK_KEY] = st0.rec_bytes, F.RUN.encode()
+        st = IO.RoundStore(r2, F.KEY)
+        rc, _, out = self.cloud(st, ops)
+        self.assertEqual((rc, out["status"], self.output(out)), (1, "stopped", "verdict=none"))
+        return st, r2, ops
+
+    def output(self, out):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "out.json"), "w") as f:
+            json.dump(out, f)
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            M.flag(d)
+        return [ln for ln in buf.getvalue().split("\n") if ln.startswith("verdict=")][0]
+
+    def test_a_lost_answer_to_the_closing_save_is_red_on_the_next_pass(self):
+        st, r2, ops = self.lost_answer()
+        rc, log, out = self.cloud(st, ops)
+        self.assertEqual((rc, out["status"], out["closed"], self.output(out)), (0, "closed", False, "verdict=new_failures"))
+        self.assertIn("COLLECT verdict new failures\nCOLLECT verdict source baseline=%s " % VD.own_baseline()[1], log)
+        self.assertNotIn(REC.LOCK_KEY, r2.o)
+        _, _, out = self.cloud(st, ops)
+        self.assertEqual((out["status"], self.output(out)), ("no_round", "verdict=none"))
+
+    def test_a_closed_state_without_a_verdict_is_none_and_a_bad_one_is_unreadable(self):
+        key = CS.REC._key_bytes(F.KEY)
+        for what, change, want in (("no key", lambda s: s.pop("verdict"), "verdict=none"), ("bad word", lambda s: s["verdict"].update(word="passed"), "verdict=unreadable")):
+            with self.subTest(what):
+                st, r2, ops = self.lost_answer()
+                state = CS.open_signed(r2.o[CS.key_for(F.RUN)], F.KEY, F.RUN)
+                change(state)
+                r2.o[CS.key_for(F.RUN)] = CS._canon({"state": state, "mac": CS._mac(key, state)})
+                _, _, out = self.cloud(st, ops)
+                self.assertEqual(self.output(out), want)
+                R.validate_out(out)
+
+    def test_an_open_record_with_an_old_verdict_key_is_not_read(self):
+        st0, ops, _ = F.build(mode="canary")
+        ops.status[STEM], ops.outputs[STEM] = "done", F.good_output()
+        closed, st1 = collect(F.good_output())
+        state = CS.empty(F.RUN, "")
+        state["verdict"] = st1.cstate()["verdict"]
+        st0.cs_bytes, ops.status[STEM] = CS.seal(state, F.KEY), "running"
+        with mock.patch.object(st0, "saved_verdict", side_effect=AssertionError("read")) as read:
+            _, _, out = self.cloud(st0, ops)
+        self.assertEqual((out["status"], self.output(out), read.called), ("open", "verdict=none", False))
+
+    def test_a_baseline_or_a_commit_that_cannot_be_read_makes_the_collect_step_red(self):
+        cases = {"BASELINE_UNREAD": mock.patch.object(VD, "BASELINE_PATH", os.path.join(HERE, "no-such-file.json")),
+                 "COMMIT_UNREAD": mock.patch.object(VD, "own_commit", side_effect=VD.Unproven("COMMIT_UNREAD"))}
+        for code, broken in cases.items():
+            with self.subTest(code), broken:
+                rc, _, out = self.cloud(*self.closing())
+                self.assertEqual((rc, code in out["codes"], out["closed"]), (1, True, False))
+
+    def test_an_arm_of_a_kind_that_was_not_planned_is_refused_with_no_latency_arm(self):
+        v = make(box())
+        self.assertEqual((v["latency_missing"], v["jobs_not_done"]), ([], []))
+        R.validate_out(closed_out(v))
+        with self.assertRaisesRegex(ValueError, r"\AOUT_VERDICT\Z"):
+            R.validate_out(closed_out(dict(v, kinds=["w-kind-a"])))
 
     def test_a_state_with_a_malformed_verdict_is_refused(self):   # S1: closed words and hex only
         _, st = collect(F.good_output())
