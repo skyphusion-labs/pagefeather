@@ -65,7 +65,11 @@ This is pre-alpha. Some parts are measured and solid, some are still being built
 
 ### Comparison with stock WordPress
 
-We run the official WordPress and WooCommerce test suites against Pagefeather and stock WordPress. CI checks the following table against the rows of the named runs in [results](docs/results.md). A canary (a short run of selected setups) does not change this table; its rows are in the same file. Different test totals prevent a direct comparison.
+We run the official WordPress and WooCommerce test suites against Pagefeather and stock WordPress. CI checks the following table against the rows of the named runs in [results](docs/results.md). Different test totals prevent a direct comparison.
+
+Small rounds (canaries) do not change this table. Their results can be newer and worse, and they are in [results](docs/results.md).
+
+On 2026-12-26 the small round `cqy1ys` measured approach A at 212 of 229 on WooCommerce, with 4 failed tests that the [pinned baseline](tests/ci/name_baseline.json) does not list, each run once ([names](docs/results/failures/cqy1ys.md)).
 
 <!-- conformance:begin run=#3133:stock,rc1212-b11,rc1212-b12,rc1212-b13,#2548 -->
 | Tier | Plan | Measured | WordPress | WooCommerce | WooCommerce REST API | Failures by class, our open bugs |
