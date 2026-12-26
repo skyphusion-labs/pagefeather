@@ -1,0 +1,75 @@
+{
+ "rule": {
+  "repeats": 5,
+  "text": [
+   "Known (fails in every pinned arm): no repeats. It never blocks a release. A known name that now passes is reported.",
+   "By design (Pagefeather turns the feature off): no repeats. It never blocks. A name that now passes is reported.",
+   "Unstable (listed here with its evidence): 5 repeats. It blocks when all 5 repeats fail, because then it is broken and not unstable.",
+   "New, WordPress or REST API: 5 repeats. It always blocks. The repeats say how stable the failure is.",
+   "New, WooCommerce browser: 5 repeats. It blocks when 1 or more of the 5 repeats fail, or the repeats did not run.",
+   "A name that needs repeats and has fewer than 5 blocks.",
+   "A first failure is always listed, also when each repeat passes.",
+   "An arm that did not run, or has no readable report, is not measured and the round does not pass. An unreadable name fails the arm.",
+   "A name is unstable only when it failed in 2 pinned rounds or more. A name that failed in 1 pinned round is not listed: it counts as new.",
+   "The baseline changes only by a reviewed edit."
+  ]
+ },
+ "pinned_rounds": [
+  {"tag": "cq61u7", "main": "d273d4bad52508bca4c575541cd55691a5a5d8d4"},
+  {"tag": "cq9wye", "main": "0322432935947736fa641fe888d69d9107776026"},
+  {"tag": "cqaxnr", "main": "fad7a247dd8e3cee493143ffab34c0782463a793"},
+  {"tag": "cqdfh0", "main": "8b4a85b476484eea51c949c77c93222ca011e569"},
+  {"tag": "cqjdbq", "main": "c7ee6ba5d2ffb74a5df785f189c6701ea77781a1"},
+  {"tag": "cqn4zw", "main": "dc1ccb8ee60c77feb7a774139ddfb7361b8a15cc"}
+ ],
+ "suite_shas": {"wordpress": "790d8bafc313b3d151e7bb8f0e87749a56c2038e", "woocommerce": "67e007c3c4cca5725e056ddaaa2ed2fb0e282045"},
+ "suites": {
+  "wp": [
+   {"name": "plugins.test.js > Plugin management > deletes an inactive plugin after confirmation", "class": "by-design", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "issue": 458, "doc": {"file": "docs/guide/plugins-and-themes.md", "text": "You add a plugin or a theme when you DEPLOY. You do not upload it in wp-admin."}},
+   {"name": "plugins.test.js > Plugin management > replaces an installed plugin with an uploaded version", "class": "by-design", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "issue": 458, "doc": {"file": "docs/guide/plugins-and-themes.md", "text": "You add a plugin or a theme when you DEPLOY. You do not upload it in wp-admin."}},
+   {"name": "plugins.test.js > Plugin management > uploads, activates and deactivates a plugin", "class": "by-design", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "issue": 458, "doc": {"file": "docs/guide/plugins-and-themes.md", "text": "You add a plugin or a theme when you DEPLOY. You do not upload it in wp-admin."}},
+   {"name": "theme-activation.test.js > Theme activation > activates an installed theme from its card", "class": "by-design", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "issue": 458, "doc": {"file": "docs/guide/plugins-and-themes.md", "text": "You add a plugin or a theme when you DEPLOY. You do not upload it in wp-admin."}},
+   {"name": "themes.test.js > Theme management > deletes an inactive theme from its details", "class": "by-design", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "issue": 458, "doc": {"file": "docs/guide/plugins-and-themes.md", "text": "You add a plugin or a theme when you DEPLOY. You do not upload it in wp-admin."}},
+   {"name": "themes.test.js > Theme management > replaces an installed theme with an uploaded version", "class": "by-design", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "issue": 458, "doc": {"file": "docs/guide/plugins-and-themes.md", "text": "You add a plugin or a theme when you DEPLOY. You do not upload it in wp-admin."}},
+   {"name": "themes.test.js > Theme management > searches for an installed theme", "class": "by-design", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "issue": 458, "doc": {"file": "docs/guide/plugins-and-themes.md", "text": "You add a plugin or a theme when you DEPLOY. You do not upload it in wp-admin."}},
+   {"name": "themes.test.js > Theme management > shows an empty result when searching for a missing theme", "class": "by-design", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "issue": 458, "doc": {"file": "docs/guide/plugins-and-themes.md", "text": "You add a plugin or a theme when you DEPLOY. You do not upload it in wp-admin."}},
+   {"name": "cache-control-headers-directives.test.js > Cache Control header directives > No private directive present in cache control when user not logged in.", "class": "known", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "issue": 4736},
+   {"name": "empty-trash.test.js > Empty Trash > Empty Trash", "class": "known", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "issue": 4734},
+   {"name": "general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \\x220\\x22", "class": "known", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "issue": 4735},
+   {"name": "general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \\x22Barry/Gary\\x22", "class": "known", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "issue": 4735},
+   {"name": "general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \\x22\\x22", "class": "known", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "issue": 4735},
+   {"name": "media-new-client-side-upload.test.js > Add New Media File client-side uploads > creates every image size when two sizes share dimensions", "class": "known", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "issue": 4734},
+   {"name": "media-upload.test.js > uploads a JPEG and shows the completed attachment", "class": "unstable", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "failed": 18, "arms": 23, "issue": 3700}
+  ],
+  "wc": [
+   {"name": "email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can edit and save content", "class": "known", "kinds": ["p-approach-a", "w-kind-a"], "issue": 4738},
+   {"name": "email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can preview in new tab", "class": "known", "kinds": ["p-approach-a", "w-kind-a"], "issue": 4738},
+   {"name": "email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can send test email", "class": "known", "kinds": ["p-approach-a", "w-kind-a"], "issue": 4738},
+   {"name": "email-editor/email-editor-reset-template.spec.ts > WooCommerce Email Editor Reset Template > Can reset a customized email template to default", "class": "known", "kinds": ["p-approach-a", "w-kind-a"], "issue": 4738},
+   {"name": "email/editor-tracking-selectors.spec.ts > WooCommerce Email Editor Tracking Selectors > Check selectors for tracking events", "class": "known", "kinds": ["p-approach-a", "w-kind-a"], "issue": 4738},
+   {"name": "email/settings-email-listing.spec.ts > WooCommerce Email Settings List View > Preview action renders the file template for emails without a saved post", "class": "known", "kinds": ["p-approach-a", "w-kind-a"], "issue": 4738},
+   {"name": "onboarding/add-product-task.spec.ts > Add Product Task > Add product task displays options for different product types", "class": "known", "kinds": ["p-approach-a", "w-kind-a"], "issue": 4738},
+   {"name": "product/product-tags-attributes.spec.ts > Browse product tags and attributes from the product page > can see products showcase", "class": "known", "kinds": ["p-approach-a", "w-kind-a"], "issue": 4738},
+   {"name": "settings/colour-picker-swatch-height.spec.ts > Colour picker swatch height on Email settings > colour swatch is correctly sized with WP 7.0 body class", "class": "known", "kinds": ["p-approach-a", "w-kind-a"], "issue": 1514},
+   {"name": "cart/cart.spec.ts > can add and remove products, increase quantity and proceed to checkout - blocks cart", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 3, "arms": 10, "issue": 4175},
+   {"name": "cart/cart.spec.ts > can add and remove products, increase quantity and proceed to checkout - classic cart", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 2, "arms": 10, "issue": 4175},
+   {"name": "checkout/checkout.spec.ts > customer can login at checkout and place the order with a different shipping address blocks checkout", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 4, "arms": 10, "issue": 4175},
+   {"name": "checkout/checkout.spec.ts > guest can checkout paying with cash on delivery on blocks checkout", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 3, "arms": 10, "issue": 4175},
+   {"name": "checkout/checkout.spec.ts > guest can create an account at checkout on blocks checkout", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 4, "arms": 10, "issue": 4175},
+   {"name": "checkout/checkout.spec.ts > logged in customer can checkout with default addresses and direct bank transfer on blocks checkout", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 2, "arms": 10, "issue": 4175},
+   {"name": "coupons/cart-checkout-coupons.spec.ts > Cart applying coupons > applies a coupon via the classic cart form", "class": "unstable", "kinds": ["p-approach-a"], "failed": 2, "arms": 10, "issue": 4738},
+   {"name": "email/order-emails-block-editor.spec.ts > saved email is sent from the customized post", "class": "unstable", "kinds": ["w-kind-a"], "failed": 2, "arms": 10, "issue": 4738},
+   {"name": "product/create-variable-product.spec.ts > Add variable product > can create a variable product", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 4, "arms": 10, "issue": 4738},
+   {"name": "product/create-variations.spec.ts > Add variations > can generate variations from product attributes", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 8, "arms": 10, "issue": 1514},
+   {"name": "product/product-create-simple.spec.ts > can create a simple virtual product", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 3, "arms": 10, "issue": 4738},
+   {"name": "product/product-grouped.spec.ts > Grouped Product Page > should be able to add grouped products to the cart", "class": "unstable", "kinds": ["p-approach-a"], "failed": 2, "arms": 10, "issue": 4738},
+   {"name": "product/product-reviews.spec.ts > Product Reviews > Merchant manages reviews > can approve a product review", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 7, "arms": 10, "issue": 4738},
+   {"name": "product/product-reviews.spec.ts > Product Reviews > Merchant manages reviews > can delete a product review", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 2, "arms": 10, "issue": 4738},
+   {"name": "product/product-variable.spec.ts > Variable Product Page > should be able to add variation products to the cart", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 5, "arms": 10, "issue": 4738},
+   {"name": "shop/shop-search-browse-sort.spec.ts > Search, browse by categories and sort items in the shop > should let user search the store", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 3, "arms": 10, "issue": 4738}
+  ],
+  "wc-api": [
+   {"name": "api-tests/reports/reports-crud.test.ts > Reports API tests > can view sales reports", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 4, "arms": 12, "issue": 3699}
+  ]
+ }
+}

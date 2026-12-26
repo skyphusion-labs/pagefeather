@@ -294,6 +294,7 @@ Docs links resolve (#1305, #1377)
 README conformance table matches docs/results.md (#1541)
 Latency run files are strict (#2995)
 Failing-test run files are strict and carried over (#3215)
+The pinned test-name baseline is cited and current (#4658, #3662)
 Latency blocks on the start pages match their pinned run files (#2997)
 The live CLI matrix driver, offline against a stub CLI and a stub account API (#3459)
 Secret scan

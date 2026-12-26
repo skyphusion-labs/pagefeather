@@ -2283,6 +2283,12 @@ jobs:
         run: |
           python3 -I tests/ci/failure_rows_test.py
           python3 -I tests/ci/failure_rows.py --check-repo .
+      - name: The pinned test-name baseline is cited and current (#4658, #3662)
+        # tests/ci/name_baseline.json holds the unstable-test rule and the names that failed in the pinned rounds. --check is
+        # red when an entry has no citation, its doc line is gone, its name is in no pinned report, or a suite pin moved.
+        run: |
+          python3 -I tests/ci/name_baseline_test.py
+          python3 -I tests/ci/name_baseline.py --check .
       - name: Latency blocks on the start pages match their pinned run files (#2997)
         # tests/ci/latency_block.py renders each block between the latency markers from the one run file the
         # marker names. --check fails on a hand edit (1) or on any refusal (2). The test plants each defect.
