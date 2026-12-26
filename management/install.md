@@ -295,10 +295,15 @@ back.
 
 **The rights that come back.** `restore` compares the rows of the copy with the rows of the store. It
 lists each live token, grant, passkey that was not revoked, active enrollment and one-person policy
-of the copy that the store does not have now. An enrollment with another admin origin is another
-right: its command puts back the origin that the store had. That origin stays with the right in the
-record. If the enrollment was suspended after that, the command is `suspend`. If the audit trail after the copy is not whole, or the store cannot
-be read, it lists every such right of the copy as one that may have been taken away.
+of the copy that the store does not have now. If the audit trail after the copy is not whole, or the
+store cannot be read, it lists every such right of the copy as one that may have been taken away.
+
+An enrollment with another admin origin is another right. The command for an enrollment is always
+`suspend`, and no command puts an admin origin back: the record does not know which one is right now.
+If the site must stay in use, do not suspend it: `enroll` it with the admin origin that is right now.
+A site that is suspended takes `enroll` only after `resume`. When the count of the lost writes is
+known, `restore` tells the admin origin that the store had at the time of that count. It tells it one
+time, in its own output, and does not keep it.
 
 The list stays in the record in `openRights`. `copies` prints it again at any time, and `upgrade` and
 a later `restore` print it too. A right leaves the list only when a read of the store of this record
@@ -308,7 +313,8 @@ package does not know has no command there. Remove that grant after the next upg
 
 A right that left the list stays in the record in `settledRights`, also after the last copy is
 deleted. A token leaves it when its time ends, and `remove --delete-store` deletes it. If a later restore finds such a right in the store again, it puts the right in the list again,
-because the store can have gone back. That is also so when you gave the right again yourself.
+because the store can have gone back. That is also so when you gave the right again yourself. A right
+is never in both lists.
 
 If the list is empty, `restore` says what it compared: tokens, grants, passkeys, enrollments and
 policies. Other things of the copy also come back. **A passkey that waited for the operator at the
@@ -343,18 +349,26 @@ refuses such a store:
    that are there again, and prints the `restore` command. It names the last copy of the generation
    of the record. If there is none, it names the newest copy, and that one can be older than the lost
    state. If the record names no copy, this package cannot use the store again: the one way on is
-   `remove --delete-store`, which deletes all management data, and then `install`.
+   `remove --delete-store`, which deletes all management data, and then `install`. The new store has a
+   new store id and writer generation 1, so no earlier service can use it. If the delete of the
+   database was not proven, the record keeps both, and `install` stops and names the way on.
 2. Run that command. The count is `unknown`, because the store does not show what was lost.
 3. Do the work of the list again, before the service answers and before the older `upgrade`.
 4. Run the older `upgrade` again.
 
 For a version 1 store, `copies` and `upgrade` compare the rights only. If a right that had left the
-list is there again, they print it, and `upgrade` stops one time. If the store went back, run the
+list is there again, the first of these commands that sees it prints it. If that is `upgrade`, it
+stops one time. If the store went back, run the
 printed `restore`. If you gave the right again yourself, run `upgrade` again: it goes on, and the
 right stays in the list. A version 1 store that went back and has no such right cannot be seen.
 
 A version 2 or 3 store with no writer row comes from an older package that moved it from version 1.
-This package refuses it and does not add the row. Its message names the way on.
+This package refuses it and does not add the row. Its message names the way on: a private copy, or a
+new start with no management data. On Cloudflare and Bunny the new start is `remove --delete-store`
+and then `install`. On local, `remove --delete-store` refuses such a store, because nothing shows that
+it is the one of the record. Stop the service, delete the store file, its side files (`-wal`, `-shm`
+and `-journal`) and the record by hand, and run `install`. The record is the only list of the other
+files, such as the private copies: run `remove` before that. It deletes nothing and names them.
 
 A request that closes the store can also land late. It changes nothing, with one exception: a version 1
 store that `restore` put back and that had no `upgrade` after it. That store loses its version marker,

@@ -295,6 +295,9 @@ export const localRestore = storePath => ({
   },
 });
 
+// The same site, with another admin origin.
+const isOther = (item, row) => item.kind === row.kind && item.tenant === row.tenant && item.site === row.site && item.origin !== row.origin;
+
 async function headNow(live) {
   let opened;
   try { opened = await live(); return await storeHead(opened.driver); }
@@ -351,7 +354,7 @@ export async function restoreStore({ record, path, save, options, out, host }) {
     if (toFile && state === 'unread') refuse(`The store was not read, so it is not known if the bookmark restore ended. ${NOTHING} Run the command again.`);
     if (toFile && state === 'other') refuse(`The store is not as this restore left it, and it is not as the copy. ${NOTHING}`);
     const landed = state === 'landed' && from === 'file';
-    let restore = open, head = null;
+    let restore = open, head = null, origins = [];
     // An open restore that did not close the store: the store can have more writes since the count.
     const counts = !['closed', 'loaded', 'landed', 'done'].includes(state);
     if (counts) {
@@ -364,14 +367,17 @@ export async function restoreStore({ record, path, save, options, out, host }) {
         others: lost?.others ?? open?.others ?? record.restored?.others ?? {}, version: entry.from,
         generation: open?.generation ?? Math.max(made, record.generation) + 1, phase: 'sent' };
       head = lost?.head ?? null;
+      if (known) origins = [...lost.store.values()].filter(row => row.kind === 'enrollment' && restore.rights.some(item => isOther(item, row)));
     }
     out(`The store will go back to the copy ${name}, of store version ${entry.from}. Each write after the copy is lost, and this cannot be undone.`);
     out('Queued work, approvals, policies, tokens, grants and passkeys that wait come back as they were in the copy. A passkey that waited then can be accepted again, also if it was refused after the copy.');
     sayLost(restore, out);
+    // Only told here. It is not in the record, because it can change after this count.
+    for (const { tenant, site, origin } of origins) out(`At the count of ${new Date().toISOString()} the store had admin origin ${shown(origin)} for ${shown(tenant)}/${shown(site)}.`);
     if (confirmLostWrites !== String(restore.count)) {
       refuse(`${confirmLostWrites === undefined ? '' : '--confirm-lost-writes does not match. '}${NOTHING} To go back, run the command again with --confirm-lost-writes ${restore.count}.`);
     }
-    const before = record.openRights;
+    const { openRights, settledRights } = record;
     if (counts) {
       record.restore = restore;
       record.writes = false;
@@ -397,7 +403,7 @@ export async function restoreStore({ record, path, save, options, out, host }) {
       if (now && writerIn(now) && (now !== head || error.kind === 'unavailable')) {
         delete record.restore;
         record.writes = writes;
-        if (before) record.openRights = before; else delete record.openRights;
+        Object.assign(record, { openRights, settledRights });
         save();
         refuse(`${now === head ? 'The store did not take the first change.' : 'A write came after the count.'} ${NOTHING} Run "restore" again.`);
       }
