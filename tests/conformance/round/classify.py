@@ -43,6 +43,44 @@ _JOBFAIL = re.compile(r"^job failures: (.*)$", re.M)
 _ONLY_TOTAL_FAIL = re.compile(r"^arm (wp|wc|wc-api): test total [0-9]{1,7} is not the expected [0-9]{1,7} for tier [a-z-]{1,20}: not measured$")
 
 
+# #4185, #4787: the cause of a failed site add, as box-job.sh writes it. Only these words are read; the same lists are in box-job.sh and docs/engineering/conformance.md
+ADD_CLASSES = ("grants-404", "grants-5xx", "grants-other", "grants-job", "ocv-status", "ocv-install", "ocv-readback", "upload", "redact", "unreachable", "install", "build-failed",
+               "post-check", "incomplete", "refused", "terraform", "wrangler", "mysql", "timeout", "empty", "other")
+ADD_STEPS = ("none", "build", "data-plane", "user-upload", "dispatcher", "site-wait", "grants-guard", "install", "measure", "artifact", "site-check")
+ADD_REASONS = ("no-site", "not-deployed", "bad-entry", "dispatch", "moving", "edge-error", "none", "other")
+_ADD_ITEM = re.compile(r"site add [a-z0-9-]{1,30} failed \(exit [0-9]{1,3}\) class=(%s) step=(%s) secs=[0-9]{1,7}(?: http=[0-9]{3} reason=(?:%s))?(?: class1=(?:%s))?"
+                       % ("|".join(ADD_CLASSES), "|".join(ADD_STEPS), "|".join(ADD_REASONS), "|".join(ADD_CLASSES)), re.ASCII)
+_ADD_PREFIX = re.compile(r"(?:[0-9T:.-]{1,32}Z )?(?:job FAILED: |job STORE FAILED \([^)]{0,80}\): )?", re.ASCII)
+
+
+def _add_items(line):
+    """(the `;` items of a box line without its time and verdict words, the index of the first site add item, its match) or None."""
+    items = [i for i in line[_ADD_PREFIX.match(line).end():].split(";") if i]
+    for n, item in enumerate(items):
+        m = _ADD_ITEM.fullmatch(item)
+        if m:
+            return items, n, m
+    return None
+
+
+def add_first(line):
+    """A box line that holds a site add failure, with that item first, so the cut to LINE_LEN does not take its words. Any other line is returned as it is."""
+    found = _add_items(line)
+    if not found:
+        return line
+    items, n, _m = found
+    item = items.pop(n)
+    if len(item) > LINE_LEN:
+        item = item.split(" class1=")[0]
+    return ";".join([item] + items)
+
+
+def add_words(line):
+    """(class word, step word) of the site add item that starts the line, or None."""
+    m = _ADD_ITEM.match(line or "")
+    return (m.group(1), m.group(2)) if m else None
+
+
 def safe_line(text, n=LINE_LEN):
     """Printable ASCII only; `@`, `#` and backticks removed (no mention, no issue reference, no code-span break); `::` cannot form a workflow command; cut to n.
     The result is shown inside a code block and nowhere else (MUST 24)."""
@@ -201,7 +239,7 @@ def _classify_suite(ctx):
             out.update(end="done", code="DONE")
             return out
     text = _text(stop) + "\n" + _text(log)
-    out["line"] = summarize_stop(files, text) or safe_line(_text(stop).splitlines()[0] if _text(stop).strip() else _last_line(log))   # #3319: a setup STOP of summarize is the cause, and teardown purges its log
+    out["line"] = summarize_stop(files, text) or safe_line(add_first(_text(stop).splitlines()[0] if _text(stop).strip() else _last_line(log)))   # #3319: a setup STOP of summarize is the cause, and teardown purges its log
     if arm_cut_only(cond, ctx.get("arm_secs") or 0, log):
         out.update(end="arm_cut", code="ARM_CUT")
         return out
