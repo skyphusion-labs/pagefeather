@@ -994,3 +994,39 @@ for (const host of HOSTED) for (const then of ['nothing', 'remove', 'remove --de
     assert.deepEqual(await rows(), before);
   }));
 }
+
+// #4791: a part of the service is gone and the record still has it, because "remove" was cut off or because another
+// hand deleted the part. The printed commands lead back to a service on the same store.
+const PARTS = [['cloudflare', 'script', '/workers/scripts/'], ['cloudflare', 'domain', '/workers/domains/'],
+  ['bunny', 'pullzone', '/pullzone/'], ['bunny', 'script', '/compute/script/']];
+for (const [host, kind, path] of PARTS) for (const by of ['a cut-off remove', 'another hand']) {
+  test(`${host}: the ${kind} is gone after ${by}: the printed commands give a service again`, () => fixture(host, 0, async at => {
+    if (kind === 'domain') assert.equal((await at.run('install', '--origin', 'https://manage.example.com')).code, 0);
+    await at.live(db => db.exec("INSERT INTO tenants VALUES ('t')"));
+    const { storeId, steps } = at.read(), environment = Object.values(environments[host])[0];
+    if (by === 'another hand') {
+      const url = host === 'bunny' ? `https://api.bunny.net${path}${steps[kind].id}`
+        : `https://api.cloudflare.com/client/v4/accounts/fixture-account${path}${steps[kind].id}`;
+      const gone = await at.send(url, { method: 'DELETE', headers: host === 'bunny' ? { AccessKey: environment } : { authorization: `Bearer ${environment}` } });
+      assert.ok(gone.ok, `${gone.status}`);
+    } else {
+      // The provider deletes the part. The process stops before the record says so.
+      at.hooks.after = (url, init) => {
+        if (init?.method === 'DELETE' && url.includes(path)) at.hooks.before = () => { throw new Error('stopped'); };
+        if (at.hooks.before) throw new Error('stopped');
+      };
+      assert.notEqual((await at.run('remove')).code, 0);
+      at.hooks.before = at.hooks.after = null;
+    }
+    assert.deepEqual([at.read().steps[kind].state, Boolean(at.read().steps[kind].deleteSent)], ['created', by !== 'another hand']);
+    const state = await at.run('status');
+    assert.match(state.text, new RegExp(`${kind} \\S+: not there\\..* Run "remove", and then "install"`), state.text);
+    assert.equal(/another hand/.test(state.text), by === 'another hand', state.text);
+    // Without its script, a pull zone cannot be shown to be of this install. The text tells the owner to delete it.
+    at.hooks.line = line => { if (/If it does, delete it there, then run/.test(line)) at.state.pullzones.clear(); };
+    const { why, log } = await follow(at);
+    assert.equal(why, undefined, `${why}\n${log.join('\n')}`);
+    assert.equal(at.read().storeId, storeId);
+    await takesWrites(at);
+  }));
+}

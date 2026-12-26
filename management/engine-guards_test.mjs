@@ -394,7 +394,7 @@ test('bunny: a pull zone that cannot be shown to be ours is named, then accepted
   assert.match(early.text, /it is there, or it was not read/);
   world.state.pullzones.delete(zone);
   const unsaid = await world.run('remove');
-  assert.match(unsaid.text, /If you deleted it, see --accept-unproven-delete pullzone/);
+  assert.match(unsaid.text, /If you deleted it, run "remove --accept-unproven-delete pullzone"\./);
   const accepted = await world.run('remove', '--accept-unproven-delete', 'pullzone');
   assert.equal(accepted.code, 3, accepted.text);
   assert.match(accepted.text, /^recorded as removed, not proven: pullzone /m);

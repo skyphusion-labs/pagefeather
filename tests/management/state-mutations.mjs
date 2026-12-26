@@ -819,6 +819,11 @@ const removeMutants = [
   ['U277', 'install/command.mjs', 'record.restore && restoreLine(record, recordPath), record.move', 'false, record.move', 'local: an open restore whose copy file'],
   ['U278', 'install/local.mjs', 'record.copies?.length && !record.move ?', 'record.copies?.length ?', 'local: a lost store file and an open move'],
   ['U279', 'install/local.mjs', 'if (record?.store.setUp && !existsSync(record.storePath)) refuse(noStore(record));', '', 'local: a lost store file and an open move'],
+  ['U280', 'install/engine.mjs', "step.deleteSent === undefined ? 'The record", "false ? 'The record", 'cloudflare: the script is gone after another hand'],
+  ['U281', 'install/engine.mjs', "Run \"remove\", and then \"install\".`;", "`;", 'bunny: the pullzone is gone after a cut-off remove'],
+  ['U282', 'install/engine.mjs', "['database', 'script', 'pullzone', 'domain']", "['database', 'script', 'pullzone']", 'cloudflare: the domain is gone after another hand'],
+  ['U283', 'install/engine.mjs', "'. To have a service, run \"install\".'", "''", 'cloudflare: the script is gone after another hand'],
+  ['U284', 'install/engine.mjs', 'if (accepted && said.length) {', 'if (false) {', 'bunny: the script is gone after another hand'],
 ];
 const operatorMutants = [
   ['OS11', operator, 'options.tenantOnly && !old && ', 'options.tenantOnly && ', '--tenant-only takes only the actions'],

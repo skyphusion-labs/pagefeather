@@ -19,7 +19,7 @@ import { WENT_BACK, isBehind, openRights, wentBack } from './store-rights.mjs';
 import { upgradeStore } from './store-upgrade.mjs';
 
 // The kinds that the operator can record as removed by their own choice.
-const ACCEPTABLE = ['database', 'script', 'pullzone'];
+const ACCEPTABLE = ['database', 'script', 'pullzone', 'domain'];
 export const DELETE_READS = 3;
 // A revoke acts some seconds after its answer (#3870), so its effect is read, once each second.
 export const TOKEN_READS = 60;
@@ -115,6 +115,12 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     `unknown: ${kind} ${name} was sent and no id came back. It is a possible leftover, not confirmed. ` +
     `Give its id (--resolve-step ${kind}=ID) or mark it (--abandon-step ${kind}).`;
 
+  // Why a recorded part of the service is not there, and the commands that make it again (#4791). A lost database has
+  // no such way: its data went with it.
+  const goneWay = (kind, step) => kindOf(kind) === 'database' ? '' :
+    ` ${step.deleteSent === undefined ? 'The record holds no delete of it: another hand deleted it, or this key does not see it'
+      : 'A "remove" that did not end sent its delete'}. Run "remove", and then "install".`;
+
   // The two ways out of an unknown step (B2). Both are recorded.
   async function settle(record, { resolve, abandon }) {
     // In the order of creation: a link is read from a resource that is resolved first.
@@ -180,7 +186,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       if (step.state !== 'created') continue;
       const found = await provider.kinds[kindOf(kind)].read(step.id);
       if (!found && kind === mayBeGone && await isGone(kindOf(kind), step)) continue;
-      if (!found) refuse(`The recorded ${kind} ${step.name} is not there. It is not made again. Run "status".`);
+      if (!found) refuse(`The recorded ${kind} ${step.name} is not there. It is not made again.${goneWay(kind, step) || ' Run "status".'}`);
       if (!await owned(record, kind, step, found)) refuse(`The recorded ${kind} has another name. Nothing was changed.`);
       // The key reads a resource of this record. A replaced key of the same account is kept this way.
       record.keyMark = provider.keyMark;
@@ -205,7 +211,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     if (more) refuse('"--writes off" on an installed service changes only the switch. Give it with no other change.');
     const step = record.steps.script;
     const found = await provider.kinds.script.read(step.id);
-    if (!found) refuse(`The recorded script ${step.name} is not there. Run "status".`);
+    if (!found) refuse(`The recorded script ${step.name} is not there.${goneWay('script', step)}`);
     if (!await owned(record, 'script', step, found)) refuse('The recorded script has another name. Nothing was changed.');
     record.writes = false;
     save(record);
@@ -707,7 +713,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       if (step.state !== 'created') continue;
       try {
         const found = await provider.kinds[kindOf(kind)].read(step.id);
-        if (!found) bad(`${kind} ${step.name}: not there`);
+        if (!found) bad(`${kind} ${step.name}: not there${goneWay(kind, step) && `.${goneWay(kind, step)}`}`);
         else {
           const why = await stranger(record, kind, step, found);
           if (why) bad(`${kind} ${step.name}${why === 'name' ? ': the id has another name' : strangerText[why]}`);
@@ -740,7 +746,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       } else out(`running service: write switch ${seen} (one read, from one place)`);
       try { for (const problem of await provider.check(record, { status: true })) bad(`not confirmed: ${problem}`); }
       catch { bad('not confirmed: the route settings were not read'); }
-    } else bad('code: nothing is deployed');
+    // With one of these open, its own line names what comes first.
+    } else bad(`code: nothing is deployed${record.move || record.restore || unknownSteps(record).length ? '' : '. To have a service, run "install".'}`);
     // A store read makes a token. After a revoke none is made, so that the revoke stays complete.
     if (record.store.revoked && !record.store.rotation) {
       bad('store: not read. Its service tokens were ended, and a read would make a new token.');
@@ -849,8 +856,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
           // The owner can have deleted it by hand, so it can be accepted.
           if (!ACCEPTABLE.includes(kind)) return fail('was not there before the delete, so this run proves nothing');
           if (!accepted) {
-            return fail('was not there before the delete, so this run proves nothing. If you deleted it, see ' +
-              `--accept-unproven-delete ${kind}.`);
+            return fail('was not there before the delete, so this run proves nothing. If you deleted it, run ' +
+              `"remove${options.deleteStore ? ' --delete-store' : ''} --accept-unproven-delete ${kind}".`);
           }
           if (!await isGone(kind, step)) return fail(`is still there, or a list shows it. ${again}`);
           return gone('This command sent no delete, and only a read says that it is absent.');
@@ -931,10 +938,15 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     const zone = record.steps.pullzone;
     const accepted = zone?.state === 'deleted' && zone.unproven;
     if (!accepted && foreign.get('pullzone') !== 'no-script') return [];
+    const said = Object.entries(record.steps).filter(([kind, step]) => kind !== 'pullzone' && step.unproven && !live.has(kind));
     const onlyZone = !record.store.rotation && Object.entries(record.steps).every(([kind, step]) => kind === 'pullzone' ||
-      (step.state === 'deleted' && !step.unproven && !live.has(kind)) ||
+      (step.state === 'deleted' && !live.has(kind)) ||
       (kindOf(kind) === 'database' && step.state === 'created' && !options.deleteStore && !foreign.has(kind)));
     if (!onlyZone) return [`Do not delete the record yet: run "remove${options.deleteStore ? ' --delete-store' : ''}" again until this is the only line left.`];
+    // The word of the owner for another resource is enough to look at the zone, and not to let the record go.
+    if (accepted && said.length) {
+      return [`Keep the record: that ${said.map(([kind, { name }]) => `${kind} ${name}`).join(' and ')} is gone is your word, and no command proves it.`];
+    }
     if (accepted) {
       return ['Nothing else in the record is left to remove. If that pull zone is not in your Bunny dashboard, ' +
         'you can delete the record file.'];

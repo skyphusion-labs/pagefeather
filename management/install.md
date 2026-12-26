@@ -157,9 +157,10 @@ If a create call gets no reply, the command stops and does not send it again. `s
 - Give the step up with `--abandon-step KIND`. The record never makes that resource again.
   To install, start a new record with `--record`, and delete the old resource by hand.
 
-If `remove` was cut off, `install` can say that the recorded script or pull zone is not there. Run
-`remove` again, and then `install`. This was tested live on Cloudflare and Bunny: the store was the
-same after it (#4791).
+If `remove` was cut off, a recorded script, custom domain or pull zone can be gone. `install` and
+`status` then name the next commands: `remove`, and then `install`. This was tested live on
+Cloudflare and Bunny, for the script and the pull zone: the store was the same after it (#4791). If
+you deleted the resource by hand, `remove` also prints the option that you need (see the next part).
 
 ## A delete that is not proven
 
@@ -171,7 +172,7 @@ shows its id or name. An empty list proves nothing. `remove` cannot prove a dele
 - you deleted the resource by hand.
 
 First look in the dashboard of the provider. If the resource is not there, add
-`--accept-unproven-delete KIND` to `remove` (`database`, `script` or `pullzone`; with
+`--accept-unproven-delete KIND` to `remove` (`database`, `script`, `domain` or `pullzone`; with
 `--delete-store` for the database). It records the resource as removed, says that this is not
 proven, and exits 3. Each later `remove` of this record also exits 3. When it accepts the
 database, no revoke of the service store token can be sent, and it says so. With the database it also
