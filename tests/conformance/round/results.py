@@ -120,7 +120,7 @@ def _stream_text(e):
 
 
 def _failed_result(code, r=None, line=""):
-    """#4079: the fixed cell of a box whose own job failed: the class code, for a failed site add its class and step words (#4185, from the closed lists only), and, when the arm was counted, its integers. Never the box's own line."""
+    """#4079: the fixed cell of a box whose own job failed: the class code, for a failed site add its class and step words (#4185, from the closed lists only), and, when the arm was counted, its integers. Never the box's own line. The caller gives no line for a streamed one (collect.py, "the box log stream")."""
     seen = ""
     if isinstance(r, dict) and all(type(r.get(k)) is int and 0 <= r[k] <= 9999999 for k in ("expected", "unexpected", "total")):
         seen = "; %d expected, %d unexpected of %d seen" % (r["expected"], r["unexpected"], r["total"])
@@ -151,7 +151,7 @@ def build_rows(rec):
             issues.append({"title": "conformance round %s: %s ended in %s" % (rec["tag"], job, e["code"]), "code": e["code"],
                            "body": "Round %s, box %s, class %s, code %s.\n%s%s%s\n" % (rec["tag"], stem, e["end"], e["code"], _scan_text(b.get("scan")), _arms_text(e.get("arms")), _stream_text(e) + line)})
             for a in suite or b["arms"][:1]:
-                rows.append(_row("%s %s %s" % (tag if suite else tag + "-arms", tier, a), plan, date, cmd, _failed_result(e["code"], (e.get("arms") or {}).get(a), e.get("line"))))
+                rows.append(_row("%s %s %s" % (tag if suite else tag + "-arms", tier, a), plan, date, cmd, _failed_result(e["code"], (e.get("arms") or {}).get(a), "" if e.get("line_src") == "stream" else e.get("line"))))
             continue
         if e["end"] == "aborted":   # #3376: the row names the first defect; a line of any other shape is an issue, never a row
             m = K.ABORT_LINE_RE.fullmatch(e.get("line") or "")

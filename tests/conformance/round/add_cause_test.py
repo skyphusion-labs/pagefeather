@@ -95,6 +95,23 @@ STOPS = [
     ("deploy/wfp/site", "the workspace list could not be read", "site s: the workspace list could not be read (terraform init or workspace list failed); nothing was changed", "terraform"),
     ("deploy/wfp/r2-name-retry.sh", "the R2 bucket name is still blocked (code 10073)", "the R2 bucket name is still blocked (code 10073) after 90 s; run the add again", "terraform"),
     ("deploy/wfp/site.sh", "the grants guard could not read the grants", "site s: the grants guard could not read the grants (HTTP status above); REFUSED, nothing was installed", "grants-other"),
+    ("deploy/wfp/site", "terraform init of the shared root failed (read the error above); nothing was changed",
+     "site add: terraform init of the shared root failed (read the error above); nothing was changed", "terraform"),
+    ("deploy/wfp/site", "terraform init of the site root failed", "site s: terraform init of the site root failed (read the error above); stopping before any change", "terraform"),
+    ("deploy/wfp/site", "its workspace could not be selected", "site s: its workspace could not be selected; stopping before any change", "terraform"),
+    ("deploy/lib/tf-init.sh", "failed after $i attempts (registry or network error); giving up",
+     "tf_init: terraform init in /x/deploy/terraform failed after 4 attempts (registry or network error); giving up", "terraform"),
+    ("deploy/lib/tf-init.sh", "and it is not a registry or network error; not retried",
+     "tf_init: terraform init in /x/deploy/terraform failed (status 1) and it is not a registry or network error; not retried", "terraform"),
+    ("deploy/wfp/lib.sh", "the PHP engine cannot be resolved", "the PHP engine cannot be resolved", "build-failed"),
+    # our own refusals that hold the text MySQL: the last-line fallback read them as mysql
+    ("deploy/deploy.sh", "mysql_transport_changed: the serving version changed.", "mysql_transport_changed: the serving version changed. Check the current deployment before retrying.", "refused"),
+    ("deploy/deploy.sh", "mysql_transport_refused:", "mysql_transport_refused: check the transport inputs. Use only Hyperdrive for deployment. x MySQL", "refused"),
+    ("deploy/deploy.sh", "mysql_stage_refused:", "mysql_stage_refused: check the direct staging inputs, external MySQL", "refused"),
+    ("deploy/deploy.sh", "mysql_budget_refused:", "mysql_budget_refused: the connection limits were not accepted. No configuration was printed.", "refused"),
+    ("deploy/wfp/site", "KIND=a has no scheduled snapshot", "KIND=a has no scheduled snapshot (the data is the owner's MySQL): SNAPSHOT_CRON is refused", "refused"),
+    ("deploy/lib/apply-retry.sh", "A Hyperdrive config named like this site already exists",
+     "  A Hyperdrive config named like this site already exists in the account (x). delete it (docs/guide/start-here-mysql.md, step 4).", "refused"),
 ]
 LEFT = ("\ndeploy stopped (exit 1) AFTER Terraform made the data plane for s (a): the Terraform state is still there:\n"
         "  the D1 database, the Durable Object or Hyperdrive config for this variant.\n  Run the deploy again to carry on.\n")
@@ -160,9 +177,24 @@ class Step(unittest.TestCase):
         self.assertEqual(on_log("add_log_cause", ""), "step=none")
 
     def test_a_remove_after_the_add_does_not_move_the_step(self):
-        down = ("== site s: dispatcher wp-s (the hostname first)\n== site s: user Worker site-s\n"
-                "== site s: phase B, detach the Custom Domain h first\n== site s: its cron-only copy wp-s (#533)\n")
-        self.assertEqual(on_log("add_log_cause", "== grants guard\n" + down), "step=grants-guard")
+        self.assertEqual(on_log("add_log_cause", "== grants guard\n" + REMOVE), "step=grants-guard")
+
+    def test_a_kind_a_grants_refusal_is_the_grants_guard_step(self):
+        # site.sh runs the guard with no header, after the site answered; then site add removes every part
+        site_sh = read("deploy", "wfp", "site.sh")
+        for src in ("the grants guard could not read the grants", "the MySQL user is REFUSED (the grants guard"):
+            self.assertIn(src, site_sh)
+        for guard, rc, word in [
+            (["grants guard: GET /_sqlimport?grants=1 answered HTTP 404 after 10 tries; x-wfp-error: no-site; body: x",
+              "site s: the grants guard could not read the grants (HTTP status above); REFUSED, nothing was installed"], 2, "grants-404"),
+            (["grants guard: a grant on the schema x, not MYSQL_DATABASE y", "site s: the MySQL user is REFUSED (the grants guard, #1545); nothing was installed"], 2, "grants-other"),
+        ]:
+            log = ANSWERED + "\n".join(guard) + "\nsite s: removing every part made so far\n" + REMOVE + "site add s: REFUSED (x); every part was removed\n"
+            jf, _box = real_addsite(log, rc)
+            self.assertRegex(jf[0], r"class=%s step=grants-guard secs=" % word)
+            for line in guard:   # each line alone names the step
+                self.assertEqual(on_log("add_log_cause", ANSWERED + line + "\n" + REMOVE), "step=grants-guard", line)
+        self.assertEqual(on_log("add_log_cause", ANSWERED + "  grants guard: the MySQL user reaches wpdb only\n"), "step=install")
 
     def test_the_site_wait_gives_the_http_code_and_a_reason_word(self):
         for tail, want in [
@@ -180,6 +212,12 @@ class Step(unittest.TestCase):
         self.assertEqual(on_log("add_log_cause", "the dispatcher answered 502 dispatch for 120 s: a fault (x)\n"), "step=site-wait http=502 reason=dispatch")
 
 
+ANSWERED = "== site s: wait for https://h (the site itself)\n  the site answered HTTP 403 after 0 s\n"
+# the headers of the remove that site add runs after a refusal
+REMOVE = ("== site s: dispatcher wp-s (the hostname first)\n== site s: user Worker site-s\n"
+          "== site s: phase B, detach the Custom Domain h first\n== site s: its cron-only copy wp-s (#533)\n")
+
+
 def real_wait_log():
     """The output of the real wait_site of this tree, with a curl that never answers."""
     lib = read("deploy", "wfp", "lib.sh")
@@ -190,7 +228,7 @@ def real_wait_log():
     return "== site s: wait for https://wp-s.example.workers.dev (the site itself, lib.sh wait_site), then install\n" + r.stdout + r.stderr
 
 
-def real_addsite(log_text, rc, site="cqol7xwb05a", class1=""):
+def real_addsite(log_text, rc, site="cqol7xwb05a", class1="", before="", drop_log=False, after=""):
     """The real addsite with a deploy that prints log_text and exits rc. Returns (the jobfail lines, the box log lines)."""
     d = tempfile.mkdtemp()
     with open(os.path.join(d, "deploy.out"), "w") as f:
@@ -200,8 +238,10 @@ def real_addsite(log_text, rc, site="cqol7xwb05a", class1=""):
 ROOT=$1; O=$1; PFD=$1; C=c; SITE_WP=$3; SITE_KIND=b-dosql; ARMS=wp; TS=""; ADDED=""; ADDOK=""; ADD_PLAIN=1; ADD_CLASS1=$4
 want_arm() { return 0; }; store_needed() { return 0; }; resources_add() { :; }; mysql_tier() { return 1; }; standalone() { return 1; }
 log() { printf '2026-12-26T19:36:27Z %s\n' "$*" >> "$ROOT/box.log"; }
-deploy_site() { cat "$ROOT/deploy.out"; return ''' + str(int(rc)) + r'''; }
+deploy_site() { cat "$ROOT/deploy.out"; ''' + ('rm -f "$ROOT/add-$1.log"; ' if drop_log else "") + r'''return ''' + str(int(rc)) + r'''; }
+''' + before + r'''
 addsite "$3" wp
+''' + after + r'''
 true
 '''
     bash(script, d, BOXPATH, site, class1)
@@ -263,6 +303,30 @@ class ToTheIssue(unittest.TestCase):
             self.assertEqual(C.add_first(line), line)
             self.assertIsNone(C.add_words(line))
             self.assertEqual(R._failed_result("JOB_FAILED", None, line), "**STOP, box failed: JOB_FAILED.**")
+
+
+class Edges(unittest.TestCase):
+    def test_a_missing_add_log_still_has_a_step_field(self):
+        jf, _box = real_addsite("", 1, drop_log=True)
+        self.assertRegex(jf[0], r" class=empty step=none secs=[0-9]+$")
+
+    def test_addsite_does_not_keep_an_older_failure_line(self):
+        for before in ('ADD_FAIL_LINE="an earlier line"',):
+            _jf, box = real_addsite("ok\n", 0, before=before, after='log "left=[${ADD_FAIL_LINE-unset}]"')
+            self.assertTrue(box[-1].endswith("left=[]"), box[-1])
+
+    def test_a_streamed_line_picks_no_word_in_the_results_row(self):
+        # collect.py: nothing a box log stream gives reaches the results PR gate
+        line = "site add x failed (exit 1) class=refused step=measure secs=1"
+        for src, cell in (("stream", "**STOP, box failed: JOB_FAILED.**"), (None, "**STOP, box failed: JOB_FAILED; site add refused at step measure.**")):
+            import results_test as T
+            end = {"end": "defect", "code": "JOB_FAILED", "line": line, "arms": {}, "rc": None}
+            if src:
+                end["line_src"] = src
+            rec = dict(T.INFO, boxes={"cq7k2mp-b01": dict(T.INFO["boxes"]["cq7k2mp-b01"], end=end)})
+            rows, issues = R.build_rows(rec)
+            self.assertIn(cell, "\n".join(str(r) for r in rows))
+            self.assertIn(line, issues[0]["body"])   # the words stay in the issue
 
 
 class Lists(unittest.TestCase):

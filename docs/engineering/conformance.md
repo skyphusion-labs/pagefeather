@@ -195,7 +195,7 @@ When the upgrade deploy fails, the box log line is `upgrade_deploy_exit:<rc> sit
 
 ### The line of a failed site add (#4185, #4787)
 
-The add log stays on the box, and the box is removed. So the box log line carries the cause as fixed words: `site add <site> failed (exit N) class=C step=S secs=T`, then `http=NNN reason=R` when the add stopped in the site wait, then `class1=C` when a first attempt failed too. The job writes it at once and again in the `job FAILED:` line. No log text, host, id or URL reaches it. COLLECT puts this item first in the issue line, so the cut to 120 characters does not take it, and writes the class and the step into the results row.
+The add log stays on the box, and the box is removed. So the box log line carries the cause as fixed words: `site add <site> failed (exit N) class=C step=S secs=T`, then `http=NNN reason=R` when the add stopped in the site wait, then `class1=C` when a first attempt failed too. The job writes it at once and again in the `job FAILED:` line. No log text, host, id or URL reaches it. COLLECT puts this item first in the issue line, so the cut to 120 characters does not take it, and writes the class and the step into the results row. A line that COLLECT took from the box log stream gives the row no words.
 
 Add class words: `grants-404`, `grants-5xx`, `grants-other`, `grants-job`, `ocv-status`, `ocv-install`, `ocv-readback`, `upload`, `redact`, `unreachable`, `install`, `build-failed`, `post-check`, `incomplete`, `refused`, `terraform`, `wrangler`, `mysql`, `timeout`, `empty`, `other`.
 
@@ -203,7 +203,7 @@ Add step words: `none`, `build`, `data-plane`, `user-upload`, `dispatcher`, `sit
 
 Add reason words: `no-site`, `not-deployed`, `bad-entry`, `dispatch`, `moving`, `edge-error`, `none`, `other`.
 
-The class comes from the fixed stop lines of `deploy/wfp/site`, `deploy/wfp/site.sh`, `deploy/wfp/lib.sh` and `deploy/deploy.sh`, read from the start of a line; the last one wins. If there is none, it comes from the last line of the log (`wrangler`, `mysql`, `timeout`, `other`). The step is the last header that the add printed. These stay `other`, and the step says where they happened: a refused input of `deploy.sh`, a Terraform apply error, a failed settings or artifact read, and an unexpected shell stop. The job's scripts and the old release's scripts (the upgrade kinds) print the same lines.
+The class comes from the fixed stop lines of `deploy/wfp/site`, `deploy/wfp/site.sh`, `deploy/wfp/lib.sh`, `deploy/deploy.sh`, `deploy/lib/tf-init.sh` and `deploy/lib/apply-retry.sh`, read from the start of a line; the last one wins. A grants guard line or a versions table line is read first. If there is none, it comes from the last line of the log (`wrangler`, `mysql`, `timeout`, `other`). The step is the last header that the add printed. These stay `other`, and the step says where they happened: a refused input of `deploy.sh`, a Terraform apply error, a failed settings or artifact read, and an unexpected shell stop. The job's scripts and the old release's scripts (the upgrade kinds) print the same lines.
 
 Limit: the add log also holds text from others (a tool, the site). When none of our stop lines comes after it, such text can pick the class or the step. It can never put its own text on the line.
 

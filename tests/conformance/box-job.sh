@@ -1239,7 +1239,7 @@ add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site
   if grep -aq '^versions table: installed, but the read-back' "$f" 2>/dev/null; then echo ocv-readback; return 0; fi
   # the stop lines of OUR scripts, each from the start of its line. The last one wins: a foreign reply or a tool's output comes before the stop. A build stop ends the read, because the build log's tail follows it
   w=$(LC_ALL=C awk '
-    /^(build\.sh failed:|prepare\.sh failed|opcache\.sh failed|bundle size: missing |bundle size: [0-9.]+ MiB is over |b-dosql is not built|the remote assets check refused )/ || /^KIND=a: the build in .* is not an approach A build/ { w = "build-failed"; exit }
+    /^(build\.sh failed:|prepare\.sh failed|opcache\.sh failed|the PHP engine cannot be resolved|bundle size: missing |bundle size: [0-9.]+ MiB is over |b-dosql is not built|the remote assets check refused )/ || /^KIND=a: the build in .* is not an approach A build/ { w = "build-failed"; exit }
     /^(deploy: the upload failed|the dispatcher did not deploy to )/ || /^dispatcher [^ ]+ is not on the account after deploy/ { w = "upload" }
     /^site [^ ]+: the .*query-string redaction did NOT read back/ { w = "redact" }
     /^the site did not answer in [0-9]+ s; last: HTTP / || /^the dispatcher answered [0-9]+ (bad-entry|dispatch)[ :]/ { w = "unreachable" }
@@ -1247,7 +1247,8 @@ add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site
     /^site add [^ ]+: ADDED, but the post-install check FAILED/ { w = "post-check" }
     /^site [^ ]+: not every part is there after the add/ { w = "incomplete" }
     /^(bad site name |site [^ ]+ already exists, in part or in full|site [^ ]+: not every part could be read)/ { w = "refused" }
-    /^(site [^ ]+: terraform init or the workspace select failed|site [^ ]+: the workspace list could not be read|site\.sh up [^ ]+: the shared stack has no kv_namespace_id output|the R2 bucket name is still blocked)/ { w = "terraform" }
+    /^(mysql_(transport|stage|budget)_(refused|changed): |KIND=a has no scheduled snapshot |  A Hyperdrive config named like this site already exists )/ { w = "refused" }
+    /^(site [^ ]+: terraform init or the workspace select failed|site [^ ]+: terraform init of the (shared|site) root failed|site [^ ]+: its workspace could not be selected|tf_init: terraform init in .* failed (\(status [0-9]+\)|after [0-9]+ attempts)|site [^ ]+: the workspace list could not be read|site\.sh up [^ ]+: the shared stack has no kv_namespace_id output|the R2 bucket name is still blocked)/ { w = "terraform" }
     /^site [^ ]+: the grants guard could not read the grants/ { w = "grants-other" }
     END { print w }' "$f" 2>/dev/null)
   [ -z "$w" ] || { echo "$w"; return 0; }
@@ -1259,7 +1260,7 @@ add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site
     *) echo other;;
   esac
 }
-add_log_cause() {  # <add log>: "step=S", and for a stop in the site wait " http=NNN reason=R". S and R are words from FIXED lists, NNN is three digits: no log text reaches the public line (#4185, #4787). The step is the last header or result line that the ADD path of our scripts printed (the remove path's headers do not match)
+add_log_cause() {  # <add log>: "step=S", and for a stop in the site wait " http=NNN reason=R". S and R are words from FIXED lists, NNN is three digits: no log text reaches the public line (#4185, #4787). The step is the last header or result line that the ADD path of our scripts printed (the remove path's headers do not match); a grants guard refusal line is final
   LC_ALL=C awk '
     BEGIN { step = "none" }
     { sub(/\r$/, "") }
@@ -1270,6 +1271,8 @@ add_log_cause() {  # <add log>: "step=S", and for a stop in the site wait " http
     /^== site [^ ]+: (dispatcher [^ ]+(, with | \(kind a)|phase B, routed |its cron-only copy [^ ]+ \(no route)/ { step = "dispatcher" }
     /^== site [^ ]+: wait for / { step = "site-wait" }
     /^== grants guard/ { step = "grants-guard" }
+    # kind a on Workers for Platforms has no header for its guard (site.sh runs it after the site answered): the refusal names the step, and it ends the read, because the remove follows
+    /^grants guard: / || /^site [^ ]+: (the grants guard could not read the grants|the MySQL user is REFUSED \(the grants guard)/ { step = "grants-guard"; exit }
     /^  the site answered HTTP [0-9]+ after / || /^== site [^ ]+: install WordPress/ || /^== (install|activate WooCommerce)/ { step = "install" }
     /^== measure/ { step = "measure" }
     /^site [^ ]+: up at / { step = "artifact" }
@@ -1287,6 +1290,7 @@ add_log_cause() {  # <add log>: "step=S", and for a stop in the site wait " http
 }
 addsite() {  # addsite <site> <suite>
   local s=$1 suite=$2 line="" t="" arm=""
+  ADD_FAIL_LINE=""   # upgrade_old_add deletes this exact line from jobfail.txt: only THIS call may set it
   case $s in "$SITE_WP") t=WP; arm="wp";; "$SITE_WC") t=WC; arm="wc";; "$SITE_WCAPI") t=WCAPI; arm="wc-api";; "$SITE_STORE") t=STORE; arm="store";; esac
   if [ "$arm" = store ]; then store_needed || { log "no arm needs the store site: site $s is not added"; return 1; }
   else want_arm "$arm" || { [ "$arm" = wp ] && { want_arm import || want_arm upgrade; }; } || { log "arm $arm is not in ARMS: site $s is not added"; return 1; }; fi
@@ -1319,6 +1323,7 @@ addsite() {  # addsite <site> <suite>
     local cls c1="" cz
     if [ $rc = 42 ]; then cls=grants-job; else cls=$(add_log_class "$O/add-$s.log"); fi
     if [ $rc = 42 ]; then cz=step=grants-guard; else cz=$(add_log_cause "$O/add-$s.log"); fi
+    cz=${cz:-step=none}   # no add log to read (awk printed nothing)
     case ${ADD_CLASS1:-} in grants-404|grants-5xx|grants-other|ocv-status|ocv-install|ocv-readback|upload|redact|unreachable|install|build-failed|post-check|incomplete|refused|terraform|wrangler|mysql|timeout|empty|other) c1=" class1=$ADD_CLASS1";; esac
     ADD_FAIL_LINE="site add $s failed (exit $rc) class=$cls ${cz%% *} secs=$secs"   # class1= goes last: it is the field a cut may take
     case $cz in *" "*) ADD_FAIL_LINE="$ADD_FAIL_LINE ${cz#* }";; esac
