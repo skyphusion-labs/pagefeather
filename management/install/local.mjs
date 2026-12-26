@@ -62,7 +62,9 @@ export async function installLocal({ options, recordPath, out, actor }) {
     } else {
       if (record.origin !== origin) refuse('A new port is a new origin, and passkeys belong to the origin. Nothing was changed.');
       if (options.store !== undefined && resolve(options.store) !== record.storePath) refuse('The record names another store. Nothing was changed.');
-      if (record.store.setUp && !existsSync(record.storePath)) refuse(`The store ${record.storePath} is not there. It is not made again.`);
+      if (record.store.setUp && !existsSync(record.storePath)) {
+        refuse(`The store ${record.storePath} is not there. It is not made again.${record.store.deleting ? ' A delete did not end. Run "remove --delete-store" again.' : ''}`);
+      }
     }
     // A store that this package cannot use stays as it is. Only "off" can go in the record.
     const version = record.store.setUp && !record.restore ? await versionAt(record.storePath) : SCHEMA_VERSION;
@@ -242,8 +244,6 @@ export async function removeLocal({ options, recordPath, out, unlink = unlinkSyn
       if (other) refuse(`The file ${other} is not the one that was beside the store of this record. Nothing was deleted.`);
     }
     await removeOthers(record, recordPath, out, unlink);
-    for (const entry of record.copies ?? []) await deleteCopy(record, recordPath, entry, out, unlink);
-    for (const file of half) unlink(file);
     // The main file goes before its side files. If its delete fails, the store keeps them and its data. While
     // the record is here, "install" makes no new database beside what is left.
     if (main) {
@@ -262,7 +262,9 @@ export async function removeLocal({ options, recordPath, out, unlink = unlinkSyn
       refuse(`Not all was deleted. ${file} ${why}. Deleted: ${done.join(', ') || 'nothing'}. ` +
         'The record is kept. Run this command again.');
     };
-    for (const file of [...files, recordPath]) {
+    for (const file of [...files, ...half, recordPath]) {
+      // The copies go after the store: until then, one of them can be the only good data.
+      if (file === recordPath) for (const entry of record.copies ?? []) await deleteCopy(record, recordPath, entry, out, unlink);
       // A side file can change after the check above, so what was deleted is said.
       if (file !== recordPath && !ownFile(file, why => stopped(file, why))) continue;
       try { unlink(file); }

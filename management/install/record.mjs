@@ -99,8 +99,9 @@ export const commandLine = ({ provider }, path, words) => `pagefeather manage ${
 export const OLD_MOVE = 'This move was started by an older package. Finish or cancel it with that package. Nothing was changed.';
 
 // Only the same command goes on with a restore that stopped. No other command changes the store until then.
+// When a part of the service is gone, only the file of the copy is put back: it closes the store first.
 export const restoreLine = (record, path) => `A restore is not finished. Run this command again: ${commandLine(record, path,
-  `restore --copy ${record.restore.copy} --from ${record.restore.from} --confirm-lost-writes ${record.restore.count}`)}`;
+  `restore --copy ${record.restore.copy} --from ${['script', 'pullzone', 'domain'].some(kind => record.steps?.[kind]?.state === 'deleted') ? 'file' : record.restore.from} --confirm-lost-writes ${record.restore.count}`)}`;
 export function noOpenRestore(record, path) {
   // This package starts no move while a restore is open, so an older package started that one.
   if (record?.restore && record.move) refuse(OLD_MOVE);
@@ -111,6 +112,11 @@ export const OLD_SCHEMA = 'The store has an older schema. Run "upgrade".';
 export const EMPTY_STORE = 'The store has no version marker: it is empty, or it is not a management store. It is not set up again. ' +
   '"copies" lists the private copies, and "restore" puts one back.';
 export const OLD_STORE = `${OLD_SCHEMA} Nothing was changed.`;
+// The older store that a "remove" kept: "upgrade" needs a service, and only the older package makes one for it. The
+// last deploy names that package, but not after a restore: then a package of the newer schema can have made it.
+export const oldKept = ({ release, restored }, own) => 'The store has an older schema, and its service is not complete. Run "install" with the older package' +
+  `${release && !restored && release.version !== own ? ` (version ${release.version})` : ''}, and then "upgrade" with this package. Nothing was changed.`;
+export const PART_LEFT = 'Only a part of the service is left. Run "remove" first. Nothing was changed.';
 // The schema of an older package, and no writer row: "upgrade" and "install" of this package cannot end it.
 export const HALF_STORE = 'An older package did not finish this install. Finish "install" with that package, ' +
   'or run "remove --delete-store" and then "install". Nothing was changed.';
