@@ -158,4 +158,110 @@ for pat in (redact.CURL_UQ, redact.CURL_U, redact.BARE_USERINFO):   # the three 
         pat.subn("x", blob)
 ok("pf#3375: the pf#3361 patterns cost bounded time on a long line", time.time() - t0 < 10)
 ok("pf#3361: a scheme URL still goes through the old rule once", redact.redact_text("https://admin:" + PW + "@h/x") == ("https://admin:***@h/x", 1))
+# ---- #4176: the PHP array forms (var_export, print_r). `=>` is one separator; a value of letters only is masked. ----
+import random
+for label, form in (
+    ("quoted", "'%s' => '%s'"), ("double-quoted", '"%s" => "%s"'), ("unquoted", "%s => %s"), ("no space", "'%s'=>'%s'"), ("JSON-escaped", '\\"%s\\" => \\"%s\\"'),
+    ("var_export", "array (\n  '%s' => '%s',\n)"), ("print_r", "Array\n(\n    [%s] => %s\n)"),
+    ("print_r protected", "[%s:protected] => %s"), ("print_r private", "[%s:My\\Plugin_Config:private] => %s"),
+):
+    for key in ("password", "db_passwd", "pwd", "client_secret", "api_token", "api_key", "consumer_key", "_wpnonce", "security"):
+        if key in ("_wpnonce", "security") and label.startswith(("JSON", "print_r")):
+            continue   # a nonce is WP_NONCE's shape, checked below for the array forms only
+        line = form % (key, "OnlyLetters")
+        got, n = redact.redact_text(line)
+        ok("php %s: %s is masked" % (label, key), "OnlyLetters" not in got and n >= 1 and key in got)
+        ok("php %s: %s a second pass changes nothing" % (label, key), redact.redact_text(got) == (got, 0))
+for line in ("password=>OnlyLetters", "password => >OnlyLetters", "password => token: OnlyLetters", "password=>***", "password => '***'"):
+    got, n = redact.redact_text(line)
+    ok("php edge: %r holds no value and is stable" % line, "OnlyLetters" not in got and redact.redact_text(got) == (got, 0))
+ok("php edge: a masked arrow value counts nothing", redact.redact_text("password=>***") == ("password=>***", 0))
+ok("php: a clean array is unchanged", redact.redact_text("[user] => admin, 'role' => 'editor'") == ("[user] => admin, 'role' => 'editor'", 0))
+# A key after an empty value (print_r prints null, false and '' as nothing) is still a key: no value hides the key after it.
+for line in ("Array\n(\n    [password] => \n    [token] => OnlyLetters\n)", "Array ( [password] => [token] => OnlyLetters )", "[consumer_secret] => \n [consumer_key] => OnlyLetters",
+             "[password] => \n [_wpnonce] => OnlyLetters", "[_wpnonce] => \n [security] => OnlyLetters", "password => token => OnlyLetters", "password => nonce: OnlyLetters",
+             "secret => security: OnlyLetters", "password => password => password => OnlyLetters", "pw          : secret = OnlyLetters"):
+    got, n = redact.redact_text(line)
+    ok("a key after an empty value: %r is masked" % line, "OnlyLetters" not in got and n >= 1)
+    ok("a key after an empty value: %r a second pass changes nothing" % line, redact.redact_text(got) == (got, 0))
+# print_r of a private property: a class name of any real length, with its namespace. var_dump: the type word stands before the value.
+long_class = "Automattic\\WooCommerce\\Internal\\Admin\\Settings\\PaymentProviders\\WooPayments\\WooPaymentsRestController"
+for line in ("[api_key:%s:private] => OnlyLetters" % long_class, "[api_key:%s:private] => OnlyLetters" % ("A" * 120), '["password"]=>\n  string(11) "OnlyLetters"',
+             '["api_key":protected]=>\n  string(11) "OnlyLetters"', '["token":"%s":private]=>\n  string(11) "OnlyLetters"' % long_class, '["_wpnonce"]=>\n  string(11) "OnlyLetters"'):
+    got, n = redact.redact_text(line)
+    ok("print_r or var_dump: %r is masked" % line[:60], "OnlyLetters" not in got and n >= 1)
+    ok("print_r or var_dump: %r a second pass changes nothing" % line[:60], redact.redact_text(got) == (got, 0))
+# A value that starts with `>***` is a value. Only the whole `>***` of a masked `=>***` is skipped.
+for line in ("password=>***OnlyLetters", "password: >***OnlyLetters", "token:>***OnlyLetters"):
+    got, n = redact.redact_text(line)
+    ok("a value that starts with >***: %r is masked" % line, "OnlyLetters" not in got and n >= 1)
+    ok("a value that starts with >***: %r a second pass changes nothing" % line, redact.redact_text(got) == (got, 0))
+# No value that the masks before this change took is left unmasked: the WHOLE old redact_text of the stages that changed against the new one.
+OLD_KV = re.compile(r"(?i)(" + redact._Q + r"[\w.-]*(?:" + redact.SECRET_KEYS + r")[\w.-]*" + redact._Q
+                    + r"\s*[:=]\s*" + redact._Q + r")(?!\*\*\*)([^\"'\s,;&}\])\\]{3,})")
+OLD_NONCE = re.compile(
+    r"(?i)(?:(?<![\w.-])|(?<=%26)|(?<=%3F))(" + redact._Q + r"(?:_wpnonce(?:_[\w-]+)?|_ajax_nonce(?:-[\w-]+)?|[\w-]*_nonce|ajax_nonce|closedpostboxesnonce|x-wp-nonce|nonce|security)" + redact._Q
+    + r"\s*(?:[:=]|%3D)\s*" + redact._Q
+    + r"|\bname\s*=\s*[\"'](?:_wpnonce(?:_[\w-]+)?|_ajax_nonce|nonce|security|woocommerce-[\w-]+-nonce)[\"'][^<>]{0,512}?\svalue\s*=\s*[\"'])"
+    + r"(?!\*\*\*)((?:[^%\"'\s,;&}\])\\<>]|%(?!26)){3,})")
+
+
+def old_redact(s):
+    """redact_text as it was before #4176 for these stages: each one reads the text the one before it masked."""
+    s = OLD_KV.sub(lambda m: m.group(1) + "***", s)
+    s = OLD_NONCE.sub(lambda m: m.group(1) + "***", s)
+    return redact.COOKIE_HDR.sub(lambda m: m.group(1) + redact.COOKIE_PAIR.sub(lambda q: q.group(1) + "***", m.group(2)), s)
+
+
+rnd = random.Random(4176)
+KEYS = ("password", "PassWord", "passwd", "pwd", "secret", "token", "apikey", "api_key", "api-key", "consumerkey", "consumer_key", "consumer-key")
+NONCES = ("nonce", "security", "_wpnonce", "_ajax_nonce", "my_nonce", "x-wp-nonce")
+parts_seen, lost, old_hits, cases = set(), [], 0, 20000
+for i in range(cases):
+    line, planted = rnd.choice(("", "", "", "cookie: a=1; ", "Set-Cookie: ", 'name="security" data-x="%s" value="zz%dv9"' % ("y" * rnd.randint(1, 600), i))), []
+    if "value=" in line:
+        planted.append("zz%dv9" % i)
+    for j in range(rnd.randint(1, 4)):
+        key, tok = rnd.choice(KEYS + NONCES), "zq%dv%d" % (i, j)
+        planted.append(tok)
+        parts_seen.add(key.lower())
+        q = rnd.choice(("", "'", '"', '\\"'))
+        line += (rnd.choice(("", "admin_", "a.b-", "x" * 70, "my-" + rnd.choice(KEYS) + "_", "%26", "$_")) + q + key + rnd.choice(("", "_x", ".v2", "z" * 90, "_" + rnd.choice(KEYS), "s")) + q
+                 + rnd.choice(("=", ": ", " = ", ":", "=>", " => ", "  :  ", "=> ", "] => ", "]=", " =>\n  ", ":protected] => ", " ", "%3D"))
+                 + rnd.choice(("", "'", '"', '\\"', ">", "***", ">***", "token: ", "nonce: ", "security=", "password=", "secret => ", "***&", "=> ")) + tok
+                 + rnd.choice(("", "'", ",", ";", "&", " ", "}", "]", "=", ":", ".x", "_token", ")", "\\", "\n", "%26", "***"))
+                 + rnd.choice(("", " ", ", ", "&", "; ")))
+    old = old_redact(line)
+    new = redact.redact_text(line)[0]
+    gone = [t for t in planted if t not in old]
+    old_hits += len(gone)
+    lost += [(line, t) for t in gone if t in new]
+ok("differential: every key form is in the set", len(parts_seen) == len({k.lower() for k in KEYS + NONCES}))
+ok("differential: the old masks take many values of the set (%d)" % old_hits, old_hits > cases)
+ok("differential: no value the old masks took stays (%d lost, first %r)" % (len(lost), lost[:1]), not lost)
+# A long run of key words ends fast. The bound is far above the cost (milliseconds) and far below the cost of a cubic pattern (minutes).
+slow = []
+for size in (1200, 8000):
+    for unit in ("pwd", "token", "password", "secret.", "api_key-", "a", "_nonce", "wordpress_", "cookie="):
+        run = (unit * size)[:size]
+        for blob in (run, run + "=", run + " => ", "'" + run + "' => 'x", run + " " * 50 + "x"):
+            if slow:
+                break
+            t0 = time.process_time()
+            redact.redact_text(blob)
+            if time.process_time() - t0 > 2:
+                slow.append((unit, size, len(blob)))
+ok("a 1200 character name and an 8000 character line of key words end fast %r" % slow, not slow)
+for unit in ("password=", "nonce=", "password => ", "token=a.", "[api_key:a:"):
+    t0 = time.process_time()
+    redact.redact_text(unit * (400000 // len(unit)))
+    took = time.process_time() - t0
+    ok("400000 characters of %r end fast (%.1f s): each value is read one time, not one time for each key in it" % (unit, took), took < 5)
+# ernst: two open runs of white space around the optional quote of an authorization header cost the square of the run.
+for blob in ("authorization:" + " " * 100000, "authorization" + " " * 100000, 'authorization: "' + " " * 100000):
+    t0 = time.process_time()
+    redact.redact_text(blob)
+    ok("a long run of white space after authorization ends fast %r" % blob[:16], time.process_time() - t0 < 3)
+for text in ("authorization:  Basic  dXNlcg", "authorization :'Basic dXNlcg", 'authorization": "Bearer dXNlcg', "Authorization = \n \" Basic dXNlcg".replace("\\n", "\n")):
+    ok("the authorization shape still masks %r" % text, "dXNlcg" not in redact.redact_text(text)[0])
 print("%d failing case(s)" % fails); sys.exit(1 if fails else 0)

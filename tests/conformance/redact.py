@@ -9,7 +9,7 @@ A failing request's dump (Axios in the WooCommerce suite, Playwright's error con
     wordpress_logged_in_<hash>=, wordpress_sec_<hash>= (and other wordpress_*_<hash>=), wp-settings-<n>= and
     wp-settings-time-<n>=, and the whole value of a Cookie or Set-Cookie header, becomes ***.
   - a secret-named key (#1630): password: '<v>', "password":"<v>", admin_password=<v>, consumer_key=<v>, token: <v>,
-    in a config echo, a JSON body or a query string, keeps its original quoting.
+    in a config echo, a JSON body, a query string or a PHP array (#4176: =>), keeps its original quoting.
     The replacement is ***, '***' or "***".
   - common WordPress nonce fields and the X-WP-Nonce header become ***. HTML input fields
     with name within 512 characters before value and URL-encoded equals signs are also covered.
@@ -41,21 +41,47 @@ CURL_UQ = re.compile(_CURL_HEAD + r"(\\?)([\"'])[^\s:\"'\\]*:)(?!\*\*\*)((?:(?!\
 CURL_U = re.compile(_CURL_HEAD + r"(?:\\?[\"'])?[^\s:\"'\\]*:)(?!\*\*\*)([^\s\"'\\]{1,256})")
 # user:pw@host with no scheme: the host must look like one (a dotted name, localhost, or a bracket), so a label like p:<hook>@<priority> is not a password (ernst #3373 B3)
 BARE_USERINFO = re.compile(r"(?<![\w/.:@%-])([A-Za-z0-9._~%-]+:)(?!\*\*\*@)([^\s@:/\"'<>]{1,256})@(?=(?:[A-Za-z0-9-]+\.[A-Za-z0-9.-]+|localhost\b|\[))")
-AUTH = re.compile(r"(?i)(authorization[\"']?\s*[:=]\s*[\"']?\s*(?:basic|bearer)\s+)([A-Za-z0-9+/=._~-]{4,})")
+# The white space around the optional quote is one run, or a run, a quote and a run: two open runs side by side cost the square of a long one.
+AUTH = re.compile(r"(?i)(authorization[\"']?\s*[:=]\s*(?:[\"']\s*)?(?:basic|bearer)\s+)([A-Za-z0-9+/=._~-]{4,})")
 COOKIE_NAMED = re.compile(r"(\bwordpress_[a-z_]*?_?[0-9a-f]{16,}=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
 COOKIE_SETTINGS = re.compile(r"(\bwp-settings(?:-time)?-\d+=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
 COOKIE_HDR = re.compile(r"(?i)(\b(?:set-)?cookie[\"']?\s*[:=]\s*[\"']?)([^\"'\r\n]{4,})")
 COOKIE_PAIR = re.compile(r"([A-Za-z0-9_.%-]+=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
 # #1630: key (with an optional prefix or suffix and quote, a JSON-escaped quote too), the separator, the opening quote, then the value.
 _Q = r"(?:\\?[\"'])?"
-SECRET_KV = re.compile(
-    r"(?i)(" + _Q + r"[\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|consumer[_-]?key)[\w.-]*" + _Q
-    + r"\s*[:=]\s*" + _Q + r")(?!\*\*\*)([^\"'\s,;&}\])\\]{3,})")
+# The key words of the two shapes below. tests/ci/failure_text.py reads them too (#4176): a key added here is kept there with no other change.
+SECRET_KEYS = r"password|passwd|pwd|secret|token|api[_-]?key|consumer[_-]?key"
+NONCE_KEYS = r"nonce|security"
+# The arrow of a PHP array is ONE separator: `'key' => 'v'` (var_export), `[key] => v`, `[key:protected] => v`, `[key:Class:private] => v` (print_r)
+# and `["key"]=> string(11) "v"` (var_dump). The class of a private property is found by the `:private]` after it, never by a count of its own
+# characters: a namespaced class name is long. The bound keeps the cost linear. The type word of var_dump is either read or not there, so a
+# masked value cannot make the shape go back and take the type word as the value.
+_TYPE = r"(?:string\([0-9]{1,9}\)\s*|(?!string\([0-9]{1,9}\)))"
+_ARROW = r"(?:(?::protected|:[^\]\s]{0,300}:private)?\])?\s*=>\s*" + _TYPE
+# A shape is group 1, the key and the separator, and then a look ahead for a value of 3 characters or more. The value itself is read by _spans,
+# to the next character that cannot be part of it.
+_END = r"\"'\s,;&}\])\\"
+_SECRET_END = re.compile("[" + _END + "]")
+_VALUE = r"(?=[^" + _END + r"]{3})"
+# `=>***` that is already masked, and nothing more: `>***` with more text behind it is a value.
+_DONE = r"(?!\*\*\*|>\*\*\*(?![^" + _END + r"]))"
+# The name is one whole run of name characters that holds a key word: the lookbehind gives one start per run and the lookahead reads the run once.
+# So the cost is linear in the line. A pattern with an open prefix and suffix around the key word costs the cube of a long run of key words (#4176).
+# What stands before the run is kept either way, so no value is masked less.
+_KEY = r"(?<![\w.-])(?=[\w.-]*(?:" + SECRET_KEYS + r"))[\w.-]+" + _Q
+SECRET_KV = re.compile(r"(?i)(" + _KEY + r"\s*[:=]\s*" + _Q + r")" + _DONE + _VALUE)
+SECRET_ARROW = re.compile(r"(?i)(" + _KEY + _ARROW + _Q + r")(?!\*\*\*)" + _VALUE)
+_NONCE_START = r"(?i)(?:(?<![\w.-])|(?<=%26)|(?<=%3F))("
+_NONCE_NAME = _Q + r"(?:_wpnonce(?:_[\w-]+)?|_ajax_nonce(?:-[\w-]+)?|[\w-]*_nonce|ajax_nonce|closedpostboxesnonce|x-wp-nonce|" + NONCE_KEYS + r")" + _Q
+_NONCE_END = re.compile("[" + _END + r"<>]|%26")
+_NONCE_CHAR = r"(?:[^%" + _END + r"<>]|%(?!26))"
+_NONCE_VALUE = r"(?!\*\*\*)(?=" + _NONCE_CHAR + r"{3})"
 WP_NONCE = re.compile(
-    r"(?i)(?:(?<![\w.-])|(?<=%26)|(?<=%3F))(" + _Q + r"(?:_wpnonce(?:_[\w-]+)?|_ajax_nonce(?:-[\w-]+)?|[\w-]*_nonce|ajax_nonce|closedpostboxesnonce|x-wp-nonce|nonce|security)" + _Q
+    _NONCE_START + _NONCE_NAME
     + r"\s*(?:[:=]|%3D)\s*" + _Q
     + r"|\bname\s*=\s*[\"'](?:_wpnonce(?:_[\w-]+)?|_ajax_nonce|nonce|security|woocommerce-[\w-]+-nonce)[\"'][^<>]{0,512}?\svalue\s*=\s*[\"'])"
-    + r"(?!\*\*\*)((?:[^%\"'\s,;&}\])\\<>]|%(?!26)){3,})")
+    + _NONCE_VALUE)
+NONCE_ARROW = re.compile(_NONCE_START + _NONCE_NAME + _ARROW + _Q + r")" + _NONCE_VALUE)
 BINARY_EXT = (".zip", ".png", ".webm", ".jpg", ".jpeg", ".gz", ".tgz")
 ALLOW_EXT = (".log", ".json", ".txt")
 # RULING S2H3: the ONE .jsonl that may leave the box is the harness rows file, by its exact name (rows-<slug>.jsonl, rows-<site>.jsonl).
@@ -64,27 +90,76 @@ ROWS_NAME = re.compile(r"rows-[A-Za-z0-9][A-Za-z0-9._-]*\.jsonl")
 MIN_VALUE = 6
 
 
-def redact_text(s):
-    """Returns (text, count). Only the secret part changes; a clean text comes back identical."""
-    s, a = URL.subn(lambda m: m.group(1) + m.group(2) + ":***@", s)
-    s, h = CURL_UQ.subn(lambda m: m.group(1) + "***", s)
-    s, h2 = CURL_U.subn(lambda m: m.group(1) + "***", s)
-    h += h2
-    s, i = BARE_USERINFO.subn(lambda m: m.group(1) + "***@", s)
-    s, b = AUTH.subn(lambda m: m.group(1) + "***", s)
-    s, c = COOKIE_NAMED.subn(lambda m: m.group(1) + "***", s)
-    s, d = COOKIE_SETTINGS.subn(lambda m: m.group(1) + "***", s)
-    s, f = SECRET_KV.subn(lambda m: m.group(1) + "***", s)
-    s, g = WP_NONCE.subn(lambda m: m.group(1) + "***", s)
+def _spans(s, rx, stop):
+    """(start, end) of the value of every match of rx, at EVERY key: the search starts again at the value, not after it, so a value can never
+    hide the key behind it (`[password] => [token] => v`, where print_r printed nothing for the first value). A value that starts inside the
+    value before it ends where that one ends, so each value is read one time and the cost stays linear."""
+    out, pos, end = [], 0, 0
+    while True:
+        m = rx.search(s, pos)
+        if m is None:
+            return out
+        pos = m.end(1)
+        if pos >= end:
+            t = stop.search(s, pos)
+            end = t.start() if t else len(s)
+        out.append((pos, end))
+
+
+def _stars(_n):
+    return "***"
+
+
+def _mask_shapes(s, mask):
+    """(text, count) with the values of the key, nonce and cookie-header shapes masked. All shapes read the SAME text, so the value one shape
+    takes can never hide the key another shape needs (`password => nonce: v`)."""
+    spans = _spans(s, SECRET_KV, _SECRET_END) + _spans(s, SECRET_ARROW, _SECRET_END) + _spans(s, WP_NONCE, _NONCE_END) + _spans(s, NONCE_ARROW, _NONCE_END)
     # every name=value pair of a Cookie or Set-Cookie header loses its value; the names stay, so the shape is readable
-    e = 0
-    def hdr(m):
-        nonlocal e
-        v, k = COOKIE_PAIR.subn(lambda q: q.group(1) + "***", m.group(2))
-        e += k
-        return m.group(1) + v
-    s = COOKIE_HDR.sub(hdr, s)
-    return s, a + b + c + d + e + f + g + h + i
+    for h in COOKIE_HDR.finditer(s):
+        spans += [q.span(2) for q in COOKIE_PAIR.finditer(s, h.start(2), h.end(2))]
+    merged = []
+    for a, b in sorted(spans):
+        if merged and a < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    out, end = [], 0
+    for a, b in merged:
+        out += [s[end:a], mask(b - a)]
+        end = b
+    out.append(s[end:])
+    return "".join(out), len(merged)
+
+
+def redact_text(s, mask=_stars):
+    """Returns (text, count). Only the secret part changes; a clean text comes back identical. mask(n) is what stands for n secret characters."""
+    def hide(m):
+        a, b = m.span(m.re.groups)   # the LAST group of each pattern below is the secret
+        return m.string[m.start():a] + mask(b - a) + m.string[b:m.end()]
+
+    s, a = URL.subn(hide, s)
+    s, h = CURL_UQ.subn(hide, s)
+    s, h2 = CURL_U.subn(hide, s)
+    h += h2
+    s, i = BARE_USERINFO.subn(hide, s)
+    s, b = AUTH.subn(hide, s)
+    s, c = COOKIE_NAMED.subn(hide, s)
+    s, d = COOKIE_SETTINGS.subn(hide, s)
+    s, f = _mask_shapes(s, mask)
+    # A second time on the masked text: a nonce input reaches its value over a bounded distance, and a mask before it makes that distance shorter.
+    g = 0
+    if f:
+        s, g = _mask_shapes(s, mask)
+    return s, a + b + c + d + f + g + h + i
+
+
+def secret_spans(s):
+    """(start, end) of each part of s that redact_text hides, as places in s itself. s must hold no NUL character. For a caller that joins these
+    with the spans of another mask, so that neither mask reads a text the other one has cut (tests/ci/failure_text.py)."""
+    def nul(n):
+        return "\0" * n
+    # The second read is the key, nonce and cookie-header shapes on s as it is, with no earlier stage in front of them. Spans may overlap.
+    return [m.span() for out in (redact_text(s, nul)[0], _mask_shapes(s, nul)[0]) for m in re.finditer("\0+", out)]
 
 
 def b64_alignments(v):
