@@ -37,6 +37,10 @@ LATENCY_ROUND_REQ_MAX = 4 * 3 * 2 * 30000
 # The only keys a job input may hold (MUST 1): the planner writes these and nothing else, so no dispatcher value, B, SITES, LEVELS, SECONDS or LOAD_MODE can reach a box job.
 INPUT_KEYS = frozenset({"SITE_KIND", "SITE_TAG", "SITE_WP", "SITE_WC", "SITE_WCAPI", "SITE_STORE", "ARMS", "ARM_SECS", "MYSQL_PROVIDER", "WP_STORE", "PF_SHA", "MODE"})   # MODE: canary or round (#3376)
 INSTALL_S = 7200            # installs, adds and the finalize (box-job.sh BUDGET)
+# #4732: the repeat runs of the failed tests of one suite arm, in seconds (box-job.sh REPEAT_SECS, REPEAT_EVIDENCE_SECS, REPEAT_PREPARE_SECS; box-repeats-test.sh compares them):
+# the longest the two repeat runs can take: the counted run and the recorded run, and for each its prepare, its KILL time (REPEAT_KILL_S) and one read (REPEAT_PARSE_SECS);
+# one more read for the counts that are written before the recorded run.
+REPEAT_ARM_S = 3600 + 900 + 2 * (300 + 600) + 3 * 80
 
 # ARM_SECS of a suite arm, per mode. A round gives each suite arm 14400 s (the mr1214 value). The canary used to give 1800 s, the smallest value box-job.sh accepts
 # (line 628: ARM_SECS must be 1800 to 36000, refused below); round cqm3n5 cut the wp arm of w-kind-a and w-b-dosql at it, and the wc arm alone ran 3580 to 6694 s on
@@ -144,7 +148,7 @@ def budget(inputs):
     arms, secs = a.split(), int(s)
     if any(x not in SUITE_ARMS and x not in ARM_BOUND_S for x in arms):   # MUST 24: an arm with no bound is refused, never free (an unknown arm used to add 0 s and let a token end before its job)
         raise Refused("ARMS_BAD", "ARMS names an arm that has no time bound")
-    return sum(x in SUITE_ARMS for x in arms) * secs + sum(ARM_BOUND_S[x] for x in arms if x in ARM_BOUND_S) + INSTALL_S
+    return sum(x in SUITE_ARMS for x in arms) * (secs + REPEAT_ARM_S) + sum(ARM_BOUND_S[x] for x in arms if x in ARM_BOUND_S) + INSTALL_S
 
 
 def has_suite_arm(inputs):
@@ -158,8 +162,8 @@ def life_for(inputs, mode):
     life = b + MARGIN_S
     if life > TOKEN_CAP_S:
         raise Refused("LIFE_OVER_CAP", "the arm budget plus margin is over the 24 h token cap")
-    reason = ("%s mode, arms '%s': budget %d s by the box-job.sh formula (suite arms x ARM_SECS %s, serial 1800, cache 2700, import 5400, upgrade 3600, latency 900, plus %d s of installs and finalize) "
-              "plus %d s margin, one box for the row" % (mode, inputs.get("ARMS", ""), b, inputs.get("ARM_SECS", "unset"), INSTALL_S, MARGIN_S))
+    reason = ("%s mode, arms '%s': budget %d s by the box-job.sh formula (suite arms x (ARM_SECS %s plus %d s of repeat runs), serial 1800, cache 2700, import 5400, upgrade 3600, latency 900, plus %d s of installs and finalize) "
+              "plus %d s margin, one box for the row" % (mode, inputs.get("ARMS", ""), b, inputs.get("ARM_SECS", "unset"), REPEAT_ARM_S, INSTALL_S, MARGIN_S))
     return life, reason
 
 

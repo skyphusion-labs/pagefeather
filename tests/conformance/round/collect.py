@@ -34,6 +34,7 @@ import cstate as CS  # noqa: E402
 import failures as FL  # noqa: E402
 import kinds as K  # noqa: E402
 import plan as P  # noqa: E402
+import repeat_read as RR  # noqa: E402
 import results as R  # noqa: E402
 import teardown as T  # noqa: E402
 import verdict as VD  # noqa: E402
@@ -281,7 +282,7 @@ def _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts, store):
                     _persist_end(rec, cs, store, now)
                 else:
                     st = e["state"] = "ended"
-                    _end_box(stem, e, c, v, stt, td, ops, store, rec["run_id"])
+                    _end_box(stem, e, c, v, stt, td, ops, store, rec["run_id"], out["codes"])
                     _persist_end(rec, cs, store, now)   # #3319: the end is SAVED before teardown purges the box prefix; a refused save leaves the box alive and the next pass reads it again; the counters are stepped back, so the pass goes on and its later saves land
         if st in ("ended", "kept"):
             with _step("teardown"):
@@ -448,7 +449,7 @@ def _one_failed(e, c, stem, out):
         c["kept_tries"] = min(c["kept_tries"] + 1, 99)
 
 
-def _end_box(stem, e, c, v, status, td, ops, store, run_id):
+def _end_box(stem, e, c, v, status, td, ops, store, run_id, codes=None):
     """Revoke, fetch, scan, classify. A token name not proven absent stops the box here: nothing is fetched (MUST 18)."""
     with _step("revoke"):
         try:
@@ -466,7 +467,7 @@ def _end_box(stem, e, c, v, status, td, ops, store, run_id):
         with _step("classify"):
             end = C.classify_end({"scan": r["decision"], "status": status, "kind": v["site_kind"], "arm_secs": v["arm_secs"], "arms": v["arms"], "files": r.get("files") or {}})
         with _step("names"):   # the names are stored BEFORE teardown purges the box prefix, and never in the collect state (ernst F1): a failed write leaves no end, the box is KEPT and the pass goes on
-            c["end"] = _counted(end, store, run_id, stem)
+            c["end"] = _counted(end, store, run_id, stem, codes)
     except Exception:
         # #3391: the box itself said FAILED; a reader that raises after the revoke does not change that. Its end is FAILED_UNREAD, a defect of the box (a canary aborts on it),
         # not COLLECT's own OPS_ERROR, which _one_failed would store and _abort_cause skips. The pass still records OPS_ERROR and keeps the box; the box is never read again.
@@ -478,8 +479,19 @@ def _end_box(stem, e, c, v, status, td, ops, store, run_id):
             c["scan"] = {"hits": int(r.get("hits") or 0), "patterns": {str(k)[:40]: int(n) for k, n in sorted((r.get("patterns") or {}).items())}}
 
 
-def _counted(end, store, run_id, stem):
-    """Split the failures verdict of an end: the names go to the box's own signed object (store.put_failures) and the end keeps only the counts. Nothing is written when no arm has a name."""
+def _counted(end, store, run_id, stem, codes=None):
+    """Split the failures and repeats verdicts of an end: the names go to the box's own signed objects (store.put_failures, store.put_repeats) and the end keeps only the counts. An object is
+    written only when an arm has a name (the deadline end has none, and no store). A failed write of the repeats object costs the repeat counts of the box and never its end: the pass says
+    REPEATS_WRITE, the close reads no object, and each name that needs a count blocks."""
+    rv = end.get("repeats")
+    if rv is not None:
+        if any(s["rows"] for s in rv.values()):
+            try:
+                store.put_repeats(run_id, stem, rv)
+            except Exception:
+                if codes is not None:
+                    codes.append("REPEATS_WRITE")
+        end["repeats"] = RR.counts(rv)
     fv = end.get("failures")
     if fv is None:
         return end
@@ -504,6 +516,23 @@ def _named(store, run_id, stem, end):
     except Exception:
         full = {a: {"state": "PARSE", "names": [], "unreadable": 0} for a in cnt}
     return dict(end, failures=full)
+
+
+def _repeats(store, run_id, stem, end):
+    """The repeat rows of a box for the verdict (#4732). None when the box has none that can be trusted: the object cannot be read, does not verify or does not match the counts of the state.
+    None gives no count, so each name that needs repeats blocks."""
+    cnt = end.get("repeats")
+    if cnt is None:
+        return None
+    if all(s["names"] == 0 for s in cnt.values()):
+        return {a: {"state": s["state"], "rows": []} for a, s in cnt.items()}
+    try:
+        full = store.get_repeats(run_id, stem)
+        if RR.counts(full) != cnt:
+            raise ValueError("counts")
+    except Exception:
+        return None
+    return full
 
 
 def _teardown(stem, e, c, v, td, tag, out):
@@ -586,7 +615,7 @@ def _finish(rec, cs, V, ent, td, out, tag, firsts, now, store):
         c = cs["boxes"][s]
         if e["state"] == "torn_down" and c["end"]:
             v = V[s]
-            info["boxes"][s] = {"job": v["job"], "site_kind": v["site_kind"], "arms": v["arms"], "arm_secs": v["arm_secs"], "end": _named(store, rec["run_id"], s, c["end"]), "rerun": bool(c["rerun_of"]), "scan": c["scan"]}
+            info["boxes"][s] = {"job": v["job"], "site_kind": v["site_kind"], "arms": v["arms"], "arm_secs": v["arm_secs"], "end": _named(store, rec["run_id"], s, c["end"]), "repeats": _repeats(store, rec["run_id"], s, c["end"]), "rerun": bool(c["rerun_of"]), "scan": c["scan"]}
     rows, issues = R.build_rows(info)
     out["rows"], out["issues"] = rows, out["issues"] + issues
     out["verdict"] = VD.make(info, {e["kind"]: V[s]["arms"] for s, e in ent.items()}, base, digest, commit)
