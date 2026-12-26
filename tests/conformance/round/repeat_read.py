@@ -20,8 +20,8 @@ The join has limits. Each one reads "not repeated", which blocks, and gives no c
   - a known secret VALUE that was masked in one of the two files and not in the other: COLLECT cannot make that mask;
   - a mask that crosses a name part, or two entries. The box writes one entry on each line. A file with its entries on one line can get a mask from a curl or wget word in one
     entry and a user flag in a later one, which the report does not have; the names of those entries read "no-entry";
-  - a part with a word run over RUN_MAX, or a white space run over SPACE_MAX, that redaction changed: it is not given to redact_text, which has no time bound of its own, so
-    it matches only as written;
+  - a part with a word run over RUN_MAX, or a white space run over SPACE_MAX, that redaction changed: it is not given to redact_text, so it matches only as written. The bound
+    is this module's own: it does not rest on the cost of the patterns of redact.py;
   - two names that the box file holds with one spelling (they differ only in a masked value): the file has a name two times, so each name of that arm has no count.
 
 One read has a bound on the work of redact_text: RUN_MAX, SPACE_MAX and WORK_MAX. A file over WORK_MAX is REFUSED, so each name of that arm has no count. The file and the
@@ -61,12 +61,12 @@ FILE_MAX = 1024 * 1024
 DOMAIN = b"pf-conformance-repeats-v1"
 MAX_BYTES = len(FL.SUITE_ARMS) * FR.MAX_NAMES * (2 * FR.MAX_NAME + 96) + 4096
 RUN_MAX = 64   # the longest run of letters, digits, _ . - in a name part that redact_text gets
-# A rule of redact.py takes white space after its word, and backtracks over it for each start in the run (and, after "authorization:", over its square). So the work count
-# below holds only with short white space.
+# The work count below assumes short white space and short word runs. A pattern of redact.py that reads a long run from many of its starts costs more than the count says;
+# the two caps keep that cost small whatever the patterns are.
 SPACE_MAX = 8
 _LONG_RUN = re.compile(r"[\w.-]{%d}|\s{%d}" % (RUN_MAX + 1, SPACE_MAX + 1))
 _RUN = re.compile(r"[\w.-]+")
-# The slow rule of redact.py is SECRET_KV, on a run that holds one of its words; its time grows faster than the length of the run. So one read counts length x length
+# A run that holds a secret word is counted as if its cost were the square of its length: a bound that does not rest on how redact.py reads it. So one read counts length x length
 # of each such run that it gives to redact_text, over the file and the first names, and stops at WORK_MAX. The number is work, not seconds.
 SECRET_WORDS = r"password|passwd|pwd|secret|token|api[_-]?key|consumer[_-]?key"
 _SECRET_WORD = re.compile("(?i)" + SECRET_WORDS)
