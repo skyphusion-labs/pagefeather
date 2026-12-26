@@ -167,7 +167,7 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
             new_results = R.apply_rows(open(results).read(), out["rows"])
             files["docs/results.md"] = new_results
             old_readme = open(readme).read()
-            new_readme = R.apply_readme(old_readme, new_results, runs_dir=os.path.join(os.path.dirname(results), "results", "runs"),
+            new_readme = R.apply_readme(old_readme, new_results, failures_text=R.failures_file(out)[1] if out.get("failures") else None, runs_dir=os.path.join(os.path.dirname(results), "results", "runs"),
                                         failures_tag=out["tag"] if out.get("failures") else None, failures_dir=os.path.join(os.path.dirname(results), "results", "failures"))   # the run files of the checkout the PR is built from (pagefeather#3146)
             if new_readme != old_readme:   # Suite rows can update the comparison or the separate canary block.
                 files["README.md"] = new_readme

@@ -373,7 +373,7 @@ def _has_suite_rows(results_text, tag):
     return False
 
 
-def apply_readme(readme_text, results_text, rule_script=None, runs_dir=None, failures_tag=None, failures_dir=None):
+def apply_readme(readme_text, results_text, rule_script=None, runs_dir=None, failures_tag=None, failures_dir=None, failures_text=None):
     """Runs tests/ci/readme_conformance.py (the one generator; the block is never typed by hand) on copies and returns the new README text. The run tag is added to the marker only when it is
     not there AND the new results text has a row the generator reads for it (a canary only refreshes its separate block). Exit 2 from the script (a row it cannot read) raises ValueError("README_GENERATOR").
     The generator also reads the run files of docs/results/runs/ (#2993), so it is told the real folder with --runs (pagefeather#3146): `runs_dir`, or by default docs/results/runs of the checkout this
@@ -391,14 +391,20 @@ def apply_readme(readme_text, results_text, rule_script=None, runs_dir=None, fai
             txt = txt.replace(m.group(0), "<!-- conformance:begin run=%s,%s -->" % (m.group(1), ROUND_EPIC), 1)
         open(rp, "w").write(txt)
         open(sp, "w").write(results_text)
-        fl = os.path.join(d, "failures")   # the generator links a failing-test file by its NAME only (#3215): placeholders for the names in the checkout, and the one this PR creates
+        fl = os.path.join(d, "failures")   # the generator counts the names in each list (#4731): the lists of the checkout, and the text of the one this PR creates
         os.mkdir(fl)
         real = os.path.abspath(failures_dir if failures_dir is not None else os.path.join(repo_root, "docs", "results", "failures"))
         names = [n for n in (os.listdir(real) if os.path.isdir(real) else []) if FR._FILE_NAME.fullmatch(n)]
         if failures_tag is not None and FR.TAG_RE.fullmatch(failures_tag):
             names.append(failures_tag + ".md")
         for n in names:
-            open(os.path.join(fl, n), "w").close()
+            src = os.path.join(real, n)
+            with open(os.path.join(fl, n), "wb") as out_f:
+                if failures_text is not None and n == "%s.md" % failures_tag:   # the text this PR commits, never a second reading of the list
+                    out_f.write(failures_text.encode("ascii"))
+                elif os.path.isfile(src) and not os.path.islink(src):
+                    with open(src, "rb") as in_f:
+                        out_f.write(in_f.read(FR.MAX_BYTES + 1))
         r = subprocess.run([sys.executable, "-I", script, "--runs", runs, "--failures", fl, rp, sp], capture_output=True, text=True, timeout=120, cwd=d)
         if r.returncode != 0:
             raise ValueError("README_GENERATOR")

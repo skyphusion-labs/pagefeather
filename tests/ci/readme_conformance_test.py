@@ -473,6 +473,57 @@ with tempfile.TemporaryDirectory() as d:
             got = "%s: %s" % (type(e).__name__, e)
         ok("4731: the results PR counts %s" % name, "WordPress: 0 by design, 0 known, 0 unstable, 5 new, 1 with no readable name<br>" in got)
 
+# #4731: the whole results PR job (collect_main.pr). The README it commits counts the list that the same PR commits, not a list in the checkout.
+import base64  # noqa: E402
+import contextlib  # noqa: E402
+import io  # noqa: E402
+import collect_main as CM  # noqa: E402
+import pins as PN  # noqa: E402
+from results_test import INFO, END_DONE, FakeApi  # noqa: E402
+wp_box = dict(INFO["boxes"]["cq7k2mp-b01"], arms=["wp"], end=dict(END_DONE, arms={"wp": END_DONE["arms"]["wp"]}))
+new_names = ["new%d.js > planted" % n for n in (1, 2, 3)]
+art = {"status": "closed", "tag": "cq7k2m", "codes": [], "issues": [], "closed": True, "rows": AR.build_rows(dict(INFO, boxes={"cq7k2mp-b01": wp_box}))[0],
+       "failures": {"date": INFO["date"], "sha": INFO["sha"], "mode": INFO["mode"],
+                    "sections": [{"tier": "p-approach-a", "arm": "wp", "expected": 3, "state": "READ", "names": new_names, "unreadable": 0}]}}
+if hasattr(AR, "VD"):   # #4658: from then on a closed round carries its verdict
+    art["verdict"] = {"verdict": AR.VD.UNMEASURED, "mode": "round", "kinds": ["p-approach-a"], "commit": "a" * 40, "baseline_sha256": "b" * 64, "arms": [], "jobs_not_done": [],
+                      "latency_missing": []}
+with tempfile.TemporaryDirectory() as d:
+    os.makedirs(os.path.join(d, "in"))
+    with open(os.path.join(d, "in", "out.json"), "w") as f:
+        json.dump(art, f)
+    with open(os.path.join(d, "pins.json"), "w") as f:
+        json.dump({"GH_APP_PRIVATE_KEY": [PN.pin_of("GH_APP_PRIVATE_KEY", "planted-" * 8)]}, f)
+    with open(os.path.join(d, "results.md"), "w") as f:
+        f.write("| Id | Plan | Date (UTC) | Wrangler | Command | Result |\n| --- | --- | --- | --- | --- | --- |\n")
+    with open(os.path.join(d, "README.md"), "w") as f:
+        f.write("<!-- conformance:begin run=#2548 -->\nx\n<!-- conformance:end -->\n")
+    api = FakeApi()
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            CM.pr(os.path.join(d, "in"), environ={"GH_APP_PRIVATE_KEY": "planted-" * 8}, api=api, readme=os.path.join(d, "README.md"),
+                  results=os.path.join(d, "results.md"), pins_path=os.path.join(d, "pins.json"))
+    except (TypeError, ValueError) as e:
+        print("  %s: %s" % (type(e).__name__, e))
+    put = {c[1].split("/contents/")[1]: base64.b64decode(c[2]["content"]).decode() for c in api.calls if c[0] == "PUT"}
+    ok("4731: the README of the results PR shows the new names of the round as new",
+       "WordPress: 0 by design, 0 known, 0 unstable, 3 new" in put.get("README.md", ""))
+
+    tree = os.path.join(d, "tree")   # the three files of the PR, as its README step reads them
+    os.makedirs(os.path.join(tree, "results", "failures"))
+    for path, to in (("README.md", "R.md"), ("docs/results.md", "res.md"), ("docs/results/" + "failures/cq7k2m.md", "results/failures/cq7k2m.md")):
+        with open(os.path.join(tree, to), "w") as f:
+            f.write(put.get(path, ""))
+    rc, out = run(tree, "--check")
+    ok("4731: --check on the files of the results PR passes with no hand edit", rc == 0)
+
+    stale = os.path.join(d, "stale")
+    os.makedirs(stale)
+    with open(os.path.join(stale, "cqbbbb.md"), "w") as f:
+        f.write(LIST.replace("5 named, 1 unreadable", "6 named, 0 unreadable").replace("- `fresh.js > fresh`\n", "- `fresh.js > fresh`\n- `gone.js > gone`\n"))
+    got = AR.apply_readme("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n", NAMED, runs_dir=stale, failures_dir=stale, failures_tag="cqbbbb", failures_text=LIST)
+    ok("4731: the text the results PR commits wins over a file of the same name in the checkout", "5 new, 1 with no readable name<br>" in got)
+
 import kinds as KN  # noqa: E402
 import readme_conformance as RK  # noqa: E402
 ok("4731: each site kind the generator maps is one of kinds.py", sorted(RK.LIST_KIND) == sorted({k.site_kind for k in KN.BY_NAME.values() if k.name in RK.FR.TIERS})
