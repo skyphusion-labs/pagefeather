@@ -75,6 +75,22 @@ in_dir() { local d=$1; shift; echo "+ (cd $d && $*)"; [ "${DRY:-0}" = 1 ] || (cd
 # never written unmasked.
 redact_auth() { perl -pe 'BEGIN { $| = 1; $SIG{INT} = $SIG{TERM} = sub { alarm(3) unless $cut++ } } s/(authorization["'"'"']?\s*[:=]\s*["'"'"']?)(basic|bearer)\s+[A-Za-z0-9+\/=._~-]+/$1$2 <redacted>/gi'; }
 pw() { [ -z "${PF_CUT:-}" ] || return 130; "$@" 2>&1 | redact_auth; return "${PIPESTATUS[0]}"; }
+# The time bound of one name, in its own process group: INT at <seconds>, KILL <more> seconds later; exit 124 or 137 then.
+# Not `timeout -k`: the uutils timeout of Ubuntu 26.04 sends KILL at once when -k is given, so the INT never lands.
+bounded() {  # bounded <seconds> <more> <command>...
+  perl -e '
+    ($lim, $more) = splice @ARGV, 0, 2;
+    $pid = fork; exit 125 unless defined $pid;
+    if (!$pid) { setpgrp 0, 0; exec { $ARGV[0] } @ARGV; exit 127 }
+    setpgrp $pid, $pid;
+    $SIG{INT} = $SIG{TERM} = sub { kill "INT", -$pid };
+    $SIG{ALRM} = sub { if ($cut++) { $killed = 1; kill "KILL", -$pid } else { kill "INT", -$pid; alarm $more } };
+    alarm $lim;
+    1 until waitpid($pid, 0) == $pid;
+    $st = $?; alarm 0;
+    if ($cut) { kill "KILL", -$pid; exit($killed ? 137 : 124) }
+    exit($st & 127 ? 128 + ($st & 127) : $st >> 8)' "$@"
+}
 # The shell that timeout runs must trap the cap's INT (#3696). timeout signals that shell and then its process group, and
 # without a trap bash sometimes ends on that pair while the Playwright pipeline is still running: box-job.sh then collects
 # before report.json exists. A handler, never an ignore: an ignored INT would be inherited by Playwright. The flag keeps a
@@ -125,7 +141,7 @@ each_name() {
     echo "vps-run: name $i of $n, $lim s at most"
     x rm -f "$run/report.json"
     x touch "$run/name-$i.started"
-    in_dir "$d" pw timeout --signal=INT -k "$PF_NAME_KILL" "$lim" "$@" "${names[$((i - 1))]}" ${specs[@]+"${specs[@]}"} || rc=$?
+    in_dir "$d" pw bounded "$lim" "$PF_NAME_KILL" "$@" "${names[$((i - 1))]}" ${specs[@]+"${specs[@]}"} || rc=$?
     [ "${DRY:-0}" = 1 ] || echo "$rc" > "$run/name-$i.rc"
     [ "${DRY:-0}" = 1 ] || [ ! -f "$run/report.json" ] || mv "$run/report.json" "$run/name-$i.json"
     [ "$rc" = 0 ] || all=1

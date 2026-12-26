@@ -162,6 +162,7 @@ cat > "$T/bin/npx" <<'EOT'
 echo "pw $*" >> "$CALLS"
 case "$*" in *'site setup'*) exit 0 ;; esac
 [ -z "${SLOW:-}" ] || case "$*" in *"$SLOW"*) sleep 30 ;; esac
+[ -z "${STUCK:-}" ] || case "$*" in *"$STUCK"*) trap '' INT; sleep 30 ;; esac
 echo '{"report": true}' > "$RUN/report.json"
 case "$*" in *fails.spec*) exit 1 ;; esac
 EOT
@@ -184,6 +185,11 @@ ok "S1: each name has its own report, also when a test of it fails" "$([ "$(have
 names wc "$T/q" 20 50 'b.spec.js:2' 'a.spec.js:1'
 ok "S1: wc runs the setup project and the login check one time, then each name" "$([ "$(grep -c 'site setup' "$T/q/calls")" = 1 ] && [ "$(grep -c 'runner.py check-state' "$T/q/calls")" = 1 ] && [ "$(grep -c -- '--no-deps [ab]\.spec\.js:[12] --repeat-each=5' "$T/q/calls")" = 2 ] && echo 0 || echo 1)"
 ok "S1: the login check is before the first test of a name" "$([ "$(grep -n 'check-state' "$T/q/calls" | cut -d: -f1)" -lt "$(grep -n -- '--no-deps' "$T/q/calls" | head -1 | cut -d: -f1)" ] && echo 0 || echo 1)"
+# a name that does not end on the INT is killed PF_NAME_KILL seconds later, and the next name runs
+start=$(date +%s)
+STUCK=stuck.spec names wp "$T/k9" 2 40 'stuck.spec.js:1' 'a.spec.js:1'
+ok "S1: a name that ignores the INT is killed and the next name runs" "$([ $(($(date +%s) - start)) -lt 25 ] && [ "$(cat "$T/k9/run/name-1.rc")" = 137 ] && [ -s "$T/k9/run/name-2.json" ] && echo 0 || echo 1)"
+ok "S1: vps-run.sh gives no timeout the -k flag (uutils then sends KILL at once, so the INT never lands)" "$(grep -v '^ *#' "$here/vps-run.sh" | grep -Eq 'timeout .*(-k |--kill-after)' && echo 1 || echo 0)"
 start=$(date +%s)
 SLOW=slow.spec names wp "$T/s" 2 40 'slow.spec.js:1' 'a.spec.js:1'
 ok "S1: a name past its time is ended and the next name runs" "$([ $(($(date +%s) - start)) -lt 25 ] && [ "$(cat "$T/s/run/name-1.rc")" = 124 ] && [ ! -e "$T/s/run/name-1.json" ] && [ -s "$T/s/run/name-2.json" ] && echo 0 || echo 1)"

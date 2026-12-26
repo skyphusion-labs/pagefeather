@@ -1349,7 +1349,6 @@ repeat_step() {  # repeat_step <arm = suite> <work dir> <base url> <creds.env> <
   if [ -s "$X/filters" ]; then
     log "arm $label repeats counted run start (recording off, $REPEAT_SECS s at most)"
     repeat_run "$label" "$work" "$X/counted" "$base" "$creds" "$tier" "$REPEAT_SECS" off "$REPEAT_RUNS" "$(repeat_name_secs "$label")"; log "arm $label repeats counted run exit $?"
-    [ ! -f "$X/counted/report.json" ] || mv "$X/counted/report.json" "$X/counted.json"
     repeat_run "$label" "$work" "$X/recorded" "$base" "$creds" "$tier" "$REPEAT_EVIDENCE_SECS" on; log "arm $label repeats recorded run exit $?"
     [ ! -s "$X/recorded/report.json" ] || ev=ran
   fi

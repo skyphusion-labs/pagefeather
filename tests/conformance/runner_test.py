@@ -1102,7 +1102,7 @@ def main():
         ok("pw returns the command's exit status (7)") if "rc=7" in out else bad("pw rc: %r %r" % (out, pr.stderr[-200:]))
         # each_name (#4732) gets the command as its arguments and runs it through pw, one time for each name
         rest = re.sub(r'( pw|each_name "[^"]*") (npx|pnpm exec) playwright test', "", vtxt)
-        ok("every Playwright command in vps-run.sh runs through pw") if vtxt.count(" pw npx playwright test") == 2 and vtxt.count(" pw pnpm exec playwright test") == 2 and not re.search(r"(npx|pnpm exec) playwright test", rest) and vtxt.count('pw timeout --signal=INT -k "$PF_NAME_KILL" "$lim" "$@"') == 1 else bad("an unwrapped playwright command")
+        ok("every Playwright command in vps-run.sh runs through pw") if vtxt.count(" pw npx playwright test") == 2 and vtxt.count(" pw pnpm exec playwright test") == 2 and not re.search(r"(npx|pnpm exec) playwright test", rest) and vtxt.count('pw bounded "$lim" "$PF_NAME_KILL" "$@"') == 1 else bad("an unwrapped playwright command")
         vps_txt = open(os.path.join(HERE, "vps-run.sh")).read()
         ok("vps-run.sh gb: three build attempts on failure") if "for gb_try in 1 2 3" in vps_txt and "gb build failed after 3 attempts" in vps_txt else bad("vps-run.sh gb retry count")
         ok("vps-run.sh gb: clears node_modules/.cache before attempt 3") if "node_modules/.cache" in vps_txt and '[ "$gb_try" = 2 ]' in vps_txt else bad("vps-run.sh gb cache clear")
