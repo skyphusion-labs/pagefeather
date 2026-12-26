@@ -113,9 +113,25 @@ gb_run_build() {
 playwright() { # dir config: run Playwright with OUR wrapper config (exclusions, one worker, JSON report)
   local d=$1
   local -a specs=()
-  # PF_SPECS: word-split on spaces on purpose (each word is one Playwright file filter).
-  [ -z "${PF_SPECS:-}" ] || read -r -a specs <<< "$PF_SPECS"
+  if [ -n "${PF_SPECS_FILE:-}" ]; then
+    # #4732: the repeat runs of a box. One filter on each line, "file:line", read as data: never split, never an option (TM-RP1226 N7).
+    # A line of another form, or no line, is a STOP: an empty filter would run the whole suite.
+    local f
+    while IFS= read -r f; do
+      [[ $f =~ ^[A-Za-z0-9._/][A-Za-z0-9._/-]*:[0-9]+$ ]] || { echo "vps-run: STOP: PF_SPECS_FILE holds a line that is not file:line" >&2; exit 3; }
+      specs+=("$f")
+    done < "$PF_SPECS_FILE"
+    [ "${#specs[@]}" != 0 ] || { echo "vps-run: STOP: PF_SPECS_FILE holds no filter" >&2; exit 3; }
+  else
+    # PF_SPECS: word-split on spaces on purpose (each word is one Playwright file filter).
+    [ -z "${PF_SPECS:-}" ] || read -r -a specs <<< "$PF_SPECS"
+  fi
   [ "${#specs[@]}" = 0 ] || echo "vps-run: SUBSET run, file filters: ${specs[*]}"
+  case ${PF_REPEAT_EACH:-} in
+    '') ;;
+    [1-9]) specs+=("--repeat-each=$PF_REPEAT_EACH") ;;
+    *) echo "vps-run: STOP: PF_REPEAT_EACH must be 1 to 9" >&2; exit 3 ;;
+  esac
   # PF_BROWSER=browser-run: the browsers are Cloudflare Browser Run (hosted Chromium over CDP), not local ones.
   # pf-browser-run.cjs is preloaded into the runner and each worker; it needs PF_BROWSER_RUN_ACCOUNT and
   # PF_BROWSER_RUN_TOKEN_FILE (never the token itself). Each worker logs "@event browser-run" with the remote version.

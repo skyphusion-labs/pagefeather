@@ -144,6 +144,7 @@ MODE=${MODE:-round}   # #3376: canary or round, a job input (round/plan.py); a c
 ARM_SECS=${ARM_SECS:-36000}   # rc1212 #2232: the time limit of each suite arm (wp, wc, wc-api), a job input; 1800 to 36000 s, so the token budget below can fit a 24 h token
 UPGRADE_FROM_SHA=${UPGRADE_FROM_SHA:-}; UPGRADE_DB_VERSION=${UPGRADE_DB_VERSION:-}; UPGRADE_FROM_TAG=""; UPGRADE_DB_MODE=""; PFD_OLD=$ROOT/pf-old; UPG_WIN_START=""; UPG_WIN_END=""   # mr1214 #2547
 RECORDING=${RECORDING:-on}; DB_CLOCK_TICK=${DB_CLOCK_TICK:-}; SERIAL_ROUNDS=${SERIAL_ROUNDS:-10}; SERIAL_WIN_START=""; SERIAL_WIN_END=""; WP_WIN_START=""; WP_WIN_END=""   # pq1210 #2101
+REPEAT_SECS=3600; REPEAT_EVIDENCE_SECS=900; REPEAT_PREPARE_SECS=300; REPEAT_RUNS=5   # #4732: the time caps and the repeat count of repeat_step; constants, never a job input (round/kinds.py REPEAT_ARM_S)
 FORBID_TAG=pc1202; STATE_BUCKET_IN=${STATE_BUCKET_NAME:-}; STATE_BUCKET_NAME=${STATE_BUCKET_NAME:-wp-on-cf-tfstate}   # STATE_BUCKET_IN: the job input as given, before the default (broker_names compares it)   # TM-BL1203 MUST 3: names carry the sprint tag, never pc1202
 TAG_RE='^([a-z]{2}[0-9]{4}[a-z]?|cq[a-z0-9]{4}[pw])$'   # the mr1214 form, and the automated round form cq + 4 letters or digits + the lane p or w (#2761); nothing wider
 PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; PROD_SITEMAP_PREFIX=6b50a17e; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"   # pagefeather#2069
@@ -1202,7 +1203,7 @@ tid=$(printf %s "$ver" | jq -r .result.id)
 [ -n "$tid" ] && [ "$tid" != null ] || { log "token verify FAILED"; exit 14; }
 # RV-1629c: the token must outlive the run (the job's own time budget). Refuse to start if its expiry is earlier; say so if it cannot be read.
 NSUITE=0; XTRA=0; for a in $ARMS; do case $a in wp|wc|wc-api) NSUITE=$((NSUITE + 1));; serial) XTRA=$((XTRA + 1800));; import) XTRA=$((XTRA + 5400));; upgrade) XTRA=$((XTRA + 3600));; cache) XTRA=$((XTRA + 2700));; latency) XTRA=$((XTRA + 900));; esac; done   # rc1212 #2232: the serial and cache arm bounds (1800; 2400 plus the 300 evidence read); lt1218: the latency arm bound, 900 s (round/kinds.py ARM_BOUND_S, and the tmo of latency_arm_run)
-BUDGET=$((NSUITE * ARM_SECS + XTRA + 7200))   # each named suite arm at its time limit (ARM_SECS), the serial and cache bounds, plus installs, adds and the finalize
+BUDGET=$((NSUITE * (ARM_SECS + REPEAT_SECS + REPEAT_EVIDENCE_SECS + 2 * REPEAT_PREPARE_SECS) + XTRA + 7200))   # each named suite arm at its time limit (ARM_SECS) plus its repeat runs (#4732), the serial and cache bounds, plus installs, adds and the finalize
 log "token budget: $BUDGET s (ARM_SECS=$ARM_SECS per suite arm, $NSUITE suite arms)"
 printf %s "$ver" | python3 -I "$S/token-expiry.py" --budget "$BUDGET"; texp=$?
 [ $texp != 4 ] || { log "token expires before the run can end: refused (mint a token that outlives $BUDGET s)"; exit 18; }
@@ -1326,6 +1327,34 @@ runarm() {  # runarm <label> <site> <suite> <seed-extra-env> [theme]
   cp "$R/report.json" "$O/report-$label.json" 2>/dev/null
   [ -s "$O/report-$label.json" ] || jobfail "arm $label: no report"
   [ ! -s "$O/report-$label.json" ] || total_ok "$label" "$O/report-$label.json" || jobfail "arm $label: test total $(report_total "$O/report-$label.json") is not the expected $(expected_total "$label" "$SITE_KIND") for tier $SITE_KIND: not measured"
+  case $label in wp|wc|wc-api) if [ -s "$O/report-$label.json" ] && total_ok "$label" "$O/report-$label.json"; then repeat_step "$label" "$W" "$base" "$D/creds.env" "$arm_tier"; fi;; esac   # #4732: only for an arm whose total is right, while its site still exists
+}
+# #4732, epic #4733, TM-RP1226 N7 to N13: the failed tests of a suite arm run REPEAT_RUNS more times with recording off (the counted run), then once with recording on for later evidence
+# (no count; its traces stay on this box). Only repeats-<arm>.json ships: names and numbers (repeats.py). Each run has its own folder under $ROOT, so the first report cannot change.
+# Every command has a time limit, the step always returns 0 and it adds no job failure: a name without a count reads "not repeated", which COLLECT judges.
+repeat_tier() { case $SITE_KIND in approach-a) echo p-approach-a;; paid-dosql) echo p-paid-dosql;; a) echo w-kind-a;; *) echo w-b-dosql;; esac; }
+repeat_run() {  # repeat_run <suite> <work dir> <run dir> <base url> <creds.env> <PF_TIER> <seconds> <recording> [repeat each]
+  local rsuite=$1 rwork=$2 rdir=$3 rbase=$4 rcreds=$5 rtier=$6 rsecs=$7 rec=$8 each=${9:-}
+  # shellcheck disable=SC1090
+  ( set -a; . "$rcreds"; set +a; timeout "$REPEAT_PREPARE_SECS" python3 -I $C/runner.py prepare --suite "$rsuite" --base-url "$rbase" --cache on --run-dir "$rdir" ) > "$rdir.prepare.log" 2>&1 || return 1
+  PF_SPECS_FILE=${rdir%/*}/filters PF_REPEAT_EACH=$each PF_RECORDING=$rec PF_KILL_AFTER=$((rsecs + 600)) PF_TIER=$rtier timeout --signal=INT "$rsecs" bash $C/vps-run.sh run "$rsuite" "$rwork" "$rdir" > "$rdir.run.log" 2>&1
+}
+repeat_step() {  # repeat_step <arm = suite> <work dir> <base url> <creds.env> <PF_TIER>; the output of the runs stays in $ROOT/repeat-<arm> (it holds test names)
+  local label=$1 work=$2 base=$3 creds=$4 tier=$5 X=$ROOT/repeat-$1 ev=not-run
+  mkdir -p "$X" && chmod 700 "$X" || return 0
+  python3 -I $C/repeats.py select --report "$O/report-$label.json" --arm "$label" --tier "$(repeat_tier)" --baseline "$PFD/tests/ci/name_baseline.json" --plan "$X/plan.json" --filters "$X/filters" > "$X/select.log" 2>&1 \
+    || { log "arm $label repeats: the first report was refused, no counts"; return 0; }
+  log "arm $label repeats: $(tail -n 1 "$X/select.log")"
+  if [ -s "$X/filters" ]; then
+    log "arm $label repeats counted run start (recording off, $REPEAT_SECS s at most)"
+    repeat_run "$label" "$work" "$X/counted" "$base" "$creds" "$tier" "$REPEAT_SECS" off "$REPEAT_RUNS"; log "arm $label repeats counted run exit $?"
+    [ ! -f "$X/counted/report.json" ] || mv "$X/counted/report.json" "$X/counted.json"
+    repeat_run "$label" "$work" "$X/recorded" "$base" "$creds" "$tier" "$REPEAT_EVIDENCE_SECS" on; log "arm $label repeats recorded run exit $?"
+    [ ! -s "$X/recorded/report.json" ] || ev=ran
+  fi
+  python3 -I $C/repeats.py count --plan "$X/plan.json" --report "$X/counted.json" --arm "$label" --evidence "$ev" --out "$O/repeats-$label.json" > "$X/count.log" 2>&1 \
+    || { log "arm $label repeats: the counts were refused"; return 0; }
+  log "arm $label repeats: $(tail -n 1 "$X/count.log")"
 }
 
 seed_failed_note() {  # seed_failed_note <label> <seed dir> <exit>: ONE stream line naming the checks seed.json lists under failed (pagefeather#3600). COLLECT deletes seed.json and the seed log at teardown, so the line is all that survives. seed.py check names are fixed words; each is cut to a safe alphabet and 60 characters, with a space after every 24 token characters (line_ok withholds a run of 32), and the list to 150 characters with a count. No seed.json (seed.py refused or died first) is said, never guessed

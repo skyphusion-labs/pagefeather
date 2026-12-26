@@ -32,6 +32,7 @@ arm() {  # arm <dir> [RECORDING value]: the real runarm with its edges stubbed; 
     python3() { case "$*" in *seed.py*) printf 'x=1\n' > "$ROOT/seed-wc-sitex/creds.env";; esac; return 0; }
     timeout() { shift 2; "$@"; }
     . "$T/runarm.src"
+    repeat_step() { :; }   # #4732: its cases are in box-repeats-test.sh
     runarm wc sitex wc SEED_X=1
   ) > "$1/out" 2>&1
 }
