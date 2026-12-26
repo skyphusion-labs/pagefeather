@@ -752,7 +752,7 @@ const removeMutants = [
   ['U220', 'install/record.mjs', 'release && !restored &&', 'release &&', 'cloudflare: an older store with no service names the version'],
   ['U221', 'install/engine.mjs', "if (record.steps.domain?.state === 'deleted') problems.push(", 'if (false) problems.push(', 'cloudflare: remove, a part stays'],
   ['U222', 'install/engine.mjs', "out(deleted ? 'After that work", "out(false ? 'After that work", 'bunny: with a deleted service, a restore takes only the file'],
-  ['U223', 'install/local.mjs', 'for (const entry of record.copies ?? []) await deleteCopy(record, recordPath, entry, out, unlink);', '', 'local: a delete that is refused at a copy'],
+  ['U223', 'install/local.mjs', 'for (const entry of record.copies ?? []) await deleteCopy(record, recordPath, entry, out, unlink);', '', 'local: remove, stops at a copy'],
   ['U224', 'install/local.mjs', "' A delete did not end. Run", "'' && ' A delete did not end. Run", 'local: remove, stops at the record'],
   ['U215', 'install/engine.mjs', "else lines.push('With the database,", "else void ('With the database,", 'bunny: a database that you accept as deleted takes its lists'],
   ['U225', 'install/engine.mjs', 'const lost = key === \'pullzone\' && dropOrigin(record);', 'const lost = null;', 'bunny: after "remove", "install" takes the host name'],
