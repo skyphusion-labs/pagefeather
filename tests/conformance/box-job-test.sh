@@ -369,7 +369,7 @@ armdirs() {  # armdirs <script> <out file>: runs the real runarm for each suite 
   local sc=$1 out=$2 kind=${3:-b-dosql} rcode
   rcode=$(awk '/^runarm\(\)/{p=1} p{print} p&&/^}/{exit}' "$sc")
   [ -n "$rcode" ] || return 1
-  ( ROOT=$out.root C=/c PFD=/ O=$T/armo SUB=s ARM_SECS=5 SITE_KIND=$kind; mkdir -p "$O" "$ROOT"; : > "$out" "$out.tier"
+  ( ROOT=$out.root C=/c PFD=/ O=$T/armo SUB=s ARM_SECS=5 RECORDING=on SITE_KIND=$kind; mkdir -p "$O" "$ROOT"; : > "$out" "$out.tier"
     case $kind in b-dosql) PF_TIER_VAL=WfP;; *) PF_TIER_VAL=Hyperdrive;; esac; jobfail() { :; }; eval "$(fn "$sc" site_url)"
     log() { :; }; site_secrets() { APW=x; STOK=x; }; cp() { :; }; timeout() { shift 2; "$@"; }
     python3() { case "$*" in *seed.py*) printf x > "$3/creds.env" 2>/dev/null;; esac; return 0; }
@@ -1636,7 +1636,7 @@ EOT
 #!/bin/bash
 bash "$(dirname "$0")/child.sh" "$(dirname "$0")"
 EOT
-  ( C=$d; O=$d/o; label=wp; suite=wp; W=$d/w; R=$d/run; arm_tier=WfP; ARM_SECS=1; eval "$1" ); echo "$?"; [ -s "$d/run/report.json" ] && echo report || echo noreport
+  ( C=$d; O=$d/o; label=wp; suite=wp; W=$d/w; R=$d/run; arm_tier=WfP; ARM_SECS=1; RECORDING=on; eval "$1" ); echo "$?"; [ -s "$d/run/report.json" ] && echo report || echo noreport
 }
 capout=$(cap_run "$capline")
 ok "the time cap has no --kill-after (uutils timeout sends KILL at once with it: rc 137, no report; measured on the Ubuntu 26.04 runner)" "$(case "$capline" in *kill-after*|*" -k "*) echo 1;; *) echo 0;; esac)"
