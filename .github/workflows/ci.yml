@@ -2064,6 +2064,7 @@ jobs:
           python3 -I deploy/wfp/tests/grants-check-test.py
           bash deploy/wfp/tests/grants-flow-test.sh
           bash deploy/azure-mysql/tests/tf-test.sh
+          bash deploy/azure-mysql/tests/join-mutations.sh
           bash deploy/conformance-azure/tests/tf-test.sh
           python3 -I deploy/wfp/tests/bindings-render-test.py
           python3 deploy/wfp/tests/cross-test.py
