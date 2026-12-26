@@ -15,6 +15,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import urllib.error
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -26,6 +27,7 @@ import latency_rows as L  # noqa: E402
 import kinds as K  # noqa: E402
 import nightly as N  # noqa: E402
 import plan as P  # noqa: E402
+import results as RS  # noqa: E402
 import start as T  # noqa: E402
 
 WFDIR = os.path.join(HERE, "..", "..", "..", ".github", "workflows")
@@ -62,9 +64,10 @@ def latency(sha, state="MEASURED", mode="canary", kinds=N.KINDS, bad_row=None):
     return L.render_file({"tag": "cqaaaa", "date": "2026-12-26", "sha": sha, "mode": mode, "step_s": 60, "cells": cells}).decode()
 
 
-def failures(sha, mode="canary", kinds=N.KINDS, unread=()):
-    """A failing-test run file, written by the real writer. `unread` holds the (kind, arm) that gave no report."""
-    secs = {(k, a): {"state": "NO_REPORT" if (k, a) in unread else "READ", "names": [], "unreadable": 0}
+def failures(sha, mode="canary", kinds=N.KINDS, unread=(), lost=()):
+    """A failing-test run file, written by the real writer. `unread` holds the (kind, arm) that gave no report; `lost` the ones that are READ with 3 failed
+    tests whose names could not be read."""
+    secs = {(k, a): {"state": "NO_REPORT" if (k, a) in unread else "READ", "names": [], "unreadable": 3 if (k, a) in lost else 0}
             for k in kinds for a in arms(k) if a in K.SUITE_ARMS}
     return F.render_file({"tag": "cqaaaa", "date": "2026-12-26", "sha": sha, "mode": mode, "sections": secs}).decode()
 
@@ -351,6 +354,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("a full round result is not a nightly result", decide(a, root=results_tree(tmp, SHA, mode="round")) == (True, "START"))
 # a night is measured only when every planned arm and row of BOTH kinds gave a result
 PARTIAL = [("one suite arm with no report", {"fail_kw": {"unread": ((N.KINDS[0], "wc"),)}}),
+           ("one suite arm with failed tests whose names could not be read", {"fail_kw": {"lost": ((N.KINDS[0], "wc"),)}}),
            ("one latency row not measured", {"bad_row": (N.KINDS[1], "cached", 100)}),
            ("only one of the two kinds", {"kinds": N.KINDS[:1]})]
 for label, kw in PARTIAL:
@@ -380,6 +384,26 @@ with tempfile.TemporaryDirectory() as tmp:
     check("only result files since the last measured nightly: skip", decide(a, root=root) == (False, "MAIN_NOT_MOVED"))
     compare("docs/results.md", "runtime/index/boot.mjs")
     check("a product file since the last measured nightly: start", decide(a, root=root) == (True, "START"))
+    for status in ("behind", "diverged"):
+        compare("docs/results.md", status=status)
+        check("a main that is %s the last measured commit counts as a move" % status, decide(a, root=root) == (True, "START"))
+    a.set("/compare/%s...%s" % (OLD, SHA), 200, {"status": "ahead", "files": [{"filename": N.RESULT_DIRS[0] + "x.md", "status": "renamed", "previous_filename": "runtime/index/boot.mjs"}]})
+    check("a product file renamed into a result folder counts as a move", decide(a, root=root) == (True, "START"))
+    # mythos-2: every path a results PR may write is a result file here. The paths come from results.py, so a new one turns this red.
+    with open(RS.__file__) as f:
+        names = sorted(set(re.findall(r"\b((?:[A-Za-z_]+\.)?[A-Z_]*_PATH_RE)\b", f.read())))
+    written = list(RS.ALLOWED_PATHS)
+    for name in names:
+        regex = RS
+        for part in name.split("."):
+            regex = getattr(regex, part)
+        example = regex.pattern.replace("cq[a-z0-9]{4}", "cqaaaa").replace("\\.", ".")
+        check("an example path of results.py %s can be built" % name, regex.fullmatch(example) is not None)
+        written.append(example)
+    check("results.py has the latency and failing-test patterns (%s)" % " ".join(names), {"LATENCY_PATH_RE", "FAILURES_PATH_RE"} <= set(names))
+    for path in written:
+        compare(path)
+        check("a results PR path does not count as a move: %s" % path, decide(a, root=root) == (False, "MAIN_NOT_MOVED"))
     compare("docs/guide/limits.md")
     check("a doc that no round writes counts as a move", decide(a, root=root) == (True, "START"))
     compare(*["%sx%d.md" % (N.RESULT_DIRS[0], i) for i in range(300)])
@@ -398,6 +422,70 @@ a.set("/pulls", 200, [dict(pr, user={"login": "someone"})])
 check("a results branch of another author does not count", decide(a) == (True, "START"))
 a.set("/pulls", 200, [dict(pr, head={"ref": "conformance-results/cqaaaa", "repo": {"full_name": "someone/pagefeather"}})])
 check("a results branch of a fork does not count", decide(a) == (True, "START"))
+
+# mythos-3: a re-run of a scheduled run keeps its event and its old commit
+a = Fake()
+try:
+    got = N.decide(a, "schedule", "refs/heads/main", SHA, NOW, "", armed=True, attempt="2")
+except TypeError:
+    got = "no attempt argument"
+check("a re-run of a scheduled run never starts, with no API call", got == (False, "RERUN") and a.calls == [])
+with tempfile.TemporaryDirectory() as tmp:
+    out = os.path.join(tmp, "out")
+    env = {"GITHUB_OUTPUT": out, "GITHUB_EVENT_NAME": "schedule", "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": SHA}
+    for attempt, want in (("2", "go=no\ncode=RERUN\n"), ("", "go=no\ncode=RERUN\n"), ("1", "go=yes\ncode=START\n")):
+        open(out, "w").close()
+        N.main(["decide"], dict(env, GITHUB_RUN_ATTEMPT=attempt), Fake(), now=NOW, root=tmp, armed=True)
+        check("main() reads the run attempt %r" % attempt, open(out).read() == want)
+    open(out, "w").close()
+    N.main(["decide"], dict(env, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_RUN_ATTEMPT="2"), Fake(), now=NOW, root=tmp, armed=True)
+    check("a hand run is not held by its attempt number", open(out).read() == "go=yes\ncode=START\n")
+
+# the bot filter holds even when the API answers with a run of another login
+a = Fake()
+a.set("/actions/workflows/conformance-start.yml/runs", 200, {"workflow_runs": [start_run(NIGHT1, login="someone")]})
+check("a START of a person that the actor filter lets through is not this night's start", decide(a, now=at("2026-12-27 23:17")) == (True, "START"))
+# the run that decides is in the list of nightly runs itself: a run that has not ended is not read
+a = Fake()
+a.add("conformance-nightly.yml", **run(9, SHA, status="in_progress", conclusion=None, created="2026-12-27T22:19:00Z"))
+check("a nightly run that has not ended is not read for its jobs", answers(a) == (True, "START"))
+# the last measured start is looked for past a newer start that left no result
+a = Fake()
+nightly(a, 5, "2026-12-25T22:18:00Z", True, sha=SHA)
+nightly(a, 6, "2026-12-26T22:18:00Z", True, sha=OLD)
+a.set("/compare/%s...%s" % (OLD, SHA), 200, {"status": "ahead", "files": [{"filename": "runtime/x"}]})
+with tempfile.TemporaryDirectory() as tmp:
+    check("a start with no result does not hide the measured one before it", decide(a, root=results_tree(tmp, SHA)) == (False, "MAIN_NOT_MOVED"))
+
+
+# the real HTTP client: a GET is retried once on a 5xx, a POST is sent once (N22)
+class Answer(io.BytesIO):
+    status = 200
+
+
+def http(method, *codes):
+    """(status, calls) of one N.github() request against an opener that answers `codes` in turn."""
+    left, calls = list(codes), []
+
+    def opener(req, timeout):
+        calls.append(req.get_method())
+        code = left.pop(0)
+        if code != 200:
+            raise urllib.error.HTTPError(req.full_url, code, "", {}, None)
+        return Answer(b"{}")
+
+    real = N.urllib.request.urlopen, N.time.sleep
+    N.urllib.request.urlopen, N.time.sleep = opener, lambda s: None
+    try:
+        return N.github("t")(method, "/x")[0], len(calls)
+    finally:
+        N.urllib.request.urlopen, N.time.sleep = real
+
+
+check("a GET with a 5xx is retried once", http("GET", 502, 200) == (200, 2))
+check("a GET with a second 5xx gives up", http("GET", 502, 502, 200) == (502, 2))
+check("a GET with a 4xx is not retried", http("GET", 404, 200) == (404, 1))
+check("a POST is sent once", http("POST", 502, 200) == (502, 1))
 
 # main(): a refusal is a red run with go=no, a skip is green with go=no
 with tempfile.TemporaryDirectory() as tmp:
@@ -457,6 +545,12 @@ for label, kw in (("a red", {"conclusion": "failure"}), ("a stuck", {"status": "
     nightly(a, 31, "2026-12-27T03:17:00Z", code="STARTED_TONIGHT")
     check("%s hour is seen although a later hour is green" % label, "NIGHTLY_RUN_RED" in codes(watch(a)))
 a = week()
+nightly(a, 30, "2026-12-25T12:17:00Z", conclusion="failure")
+check("a red hour older than 26 h, inside the nights looked at, is still named by its run", watch(a) == [("NIGHTLY_RUN_RED", {"[run 30]": ""})])
+a.issues = [{"number": 7, "title": "conformance nightly: NIGHTLY_RUN_RED", "body": "x [run 30]", "state": "closed"}]
+with tempfile.TemporaryDirectory() as empty:
+    check("and is told one time", N.main(["watch"], {"GITHUB_EVENT_NAME": "workflow_dispatch"}, a, now=WATCH_NOW, root=empty) == 1 and a.posts == [])
+a = week()
 nightly(a, 30, "2026-12-27T13:40:00Z", status="in_progress", conclusion=None)
 check("an hour that runs now is not red", watch(a) == [])
 
@@ -475,6 +569,16 @@ a = week(skip=(D26,))
 nightly(a, 40, D26 + "T22:17:00Z", code="ROUND_BUSY")
 nightly(a, 41, "2026-12-27T00:17:00Z", code="MAIN_NOT_MOVED")
 check("a night where main did not move is not named, also after a busy hour", watch(a) == [])
+for label, later in (("a booked window", {"code": "WINDOW_BOOKED"}), ("a busy round", {"code": "ROUND_BUSY"}), ("a red hour", {"conclusion": "failure"})):
+    a = week(skip=(D26,))
+    nightly(a, 40, D26 + "T22:17:00Z", code="MAIN_NOT_MOVED")
+    nightly(a, 41, "2026-12-27T04:17:00Z", sha=SHA, **later)
+    got = dict(watch(a))
+    check("a quiet hour and then %s: the night has no start and is named" % label, "[night %s]" % D26 in got.get("NO_START", {}))
+a = week(skip=(D26,))
+nightly(a, 40, D26 + "T22:17:00Z", code="MAIN_NOT_MOVED")
+nightly(a, 41, "2026-12-27T05:05:00Z", code="OUT_OF_HOURS")
+check("a run delivered just after 05:00 does not make a quiet night a lost one", watch(a) == [])
 check("a night that has not ended is not judged", not any("[night %s]" % D26 in notes for _, notes in watch(week(skip=(D26,)), now=at("2026-12-27 05:30"))))
 check("and is judged from 06:00", watch(week(skip=(D26,)), now=at("2026-12-27 06:00")) == [("NO_START", {"[night %s]" % D26: "NO_RUN"})])
 a = week(skip=(D25,))
@@ -496,6 +600,20 @@ for label, kw in (("succeeded", {}), ("failed or was refused", {"conclusion": "f
 a = week(skip=(D25,))
 nightly(a, 50, "2026-12-26T04:59:00Z", True, sha=SHA)     # its START is created at 05:00
 check("a start just before 05:00 belongs to the night of the day before", watch(a) == [("NO_RESULT", {"[night %s]" % D25: ""})])
+a = week(skip=(D25,))
+a.add("conformance-start.yml", **start_run("2026-12-26T05:10:00Z"))
+check("a START created at 05:10 is still the start of the night before", codes(watch(a)) == ["NO_RESULT"])
+a = week(skip=(D25,))
+nightly(a, 50, D25 + "T22:17:00Z", True, sha=SHA)
+nightly(a, 51, "2026-12-26T01:17:00Z", True, sha=OLD)
+with tempfile.TemporaryDirectory() as tmp:
+    check("of two STARTs of one night the first one is judged", watch(a, root=results_tree(tmp, SHA)) == [])
+a = week(skip=(D25,))
+nightly(a, 50, D25 + "T22:17:00Z", True, sha=SHA)
+a.add("conformance-nightly.yml", **run(51, OLD, created="2026-12-25T22:17:30Z"))
+jobs(a, 51, False, "STARTED_TONIGHT")
+with tempfile.TemporaryDirectory() as tmp:
+    check("the commit of a START is the one of the run that dispatched, not of the newest run", watch(a, root=results_tree(tmp, SHA)) == [])
 a = week(skip=(D26,))
 nightly(a, 50, D26 + "T22:18:00Z", True, sha=SHA)
 check("a round whose lock can still be held is not judged yet", watch(a) == [])
@@ -598,6 +716,10 @@ with open(os.path.join(HERE, "..", "box-job.sh")) as f:
 check("the kill time left out of the normal length is the one of box-job.sh, when it has it", (kill is None) == (not has_repeats) and (kill is None or int(kill.group(1)) == N.REPEAT_KILL_S))
 check("the normal length is a canary plus the repeat time limits of the box with the most suite arms", N.NORMAL_S == N.CANARY_MEASURED_S + max(suite) * N.REPEAT_LIMIT_S)
 check("the normal end of a start at 05:00 is before 13:00 UTC", N.LATEST_START_S + N.NORMAL_S < N.NORMAL_END_LIMIT_S == 13 * 3600)
+end = N.LATEST_START_S + N.NORMAL_S
+before = "%02d:%02d UTC" % divmod(-(-end // 60), 60)       # rounded UP: a minute that is not yet over is not "by"
+for name in ("conformance-nightly.yml", "conformance-nightly-watch.yml"):
+    check("%s states the normal end of the latest start as before %s" % (name, before), "before " + before in read(name))
 check("the header states the normal length", "Normal end (#4765): %d s after a start" % N.NORMAL_S in nightly_wf)
 check("the window is 22:00 to 05:00 UTC", (N.EARLIEST_START_S, N.LATEST_START_S) == (22 * 3600, 5 * 3600))
 check("the header states the measured delivery delay of the scheduler", "5.5 to 10.7 h" in nightly_wf)
@@ -612,11 +734,24 @@ def code_of(text):
     return "\n".join(re.sub(r"\s+#.*$", "", l) for l in text.splitlines() if not l.lstrip().startswith("#"))
 
 
-def problems(text):
-    bad, body = [], code_of(text)
+def shared_problems(body, expressions):
+    """The rules of both files: each holds a write token (SM-06 triggers, SM-07 pinned checkout only, SM-08 no text from an event in an expression)."""
+    bad = []
     on = re.search(r"^on:\n((?:  .*\n|\n)+)", body + "\n", re.M)
     if not on or set(re.findall(r"^  ([a-z_]+):", on.group(1), re.M)) != {"schedule", "workflow_dispatch"}:
         bad.append("triggers")
+    for u in re.findall(r"uses:\s*(\S+)", body):
+        if not re.fullmatch(r"actions/checkout@[0-9a-f]{40}", u):
+            bad.append("action")
+    for e in re.findall(r"\$\{\{\s*(.*?)\s*\}\}", body):
+        if e not in expressions:
+            bad.append("expression")
+    return bad
+
+
+def problems(text):
+    body = code_of(text)
+    bad = shared_problems(body, ["github.token", "github.repository", "steps.decide.outputs.go == 'yes'"] + ["steps.decide.outputs.code == '%s'" % c for c in N.SKIP_CODES])
     if len(re.findall(r"cron:", body)) != 1:
         bad.append("one-cron-line")
     if re.search(r"^  workflow_dispatch:\n    ", body, re.M):
@@ -629,12 +764,6 @@ def problems(text):
         bad.append("only-write-is-actions")
     if re.search(r"secrets\.|secrets:|environment:|\bvars\.|private[-_]key|app[-_]id|PAT\b", body):
         bad.append("secret-environment-vars-or-app")
-    for u in re.findall(r"uses:\s*(\S+)", body):
-        if not re.fullmatch(r"actions/checkout@[0-9a-f]{40}", u):
-            bad.append("action")
-    for e in re.findall(r"\$\{\{\s*(.*?)\s*\}\}", body):
-        if e not in ["github.token", "github.repository", "steps.decide.outputs.go == 'yes'"] + ["steps.decide.outputs.code == '%s'" % c for c in N.SKIP_CODES]:
-            bad.append("expression")
     for c in N.SKIP_CODES:
         step = """      - name: "%s"\n        if: ${{ steps.decide.outputs.code == '%s' }}\n        run: "true"\n""" % (N.SKIP_STEP % c, c)
         if step not in body + "\n":
@@ -659,7 +788,8 @@ def problems(text):
 
 
 def watch_problems(text):
-    bad, body = [], code_of(text)
+    body = code_of(text)
+    bad = shared_problems(body, ["github.token"])
     if not re.search(r"^permissions: \{\}$", body, re.M):
         bad.append("top-permissions")
     if re.findall(r"^      ([a-z-]+): (read|write)$", body, re.M) != [("actions", "read"), ("contents", "read"), ("issues", "write"), ("pull-requests", "read")]:
@@ -697,6 +827,10 @@ for name, fn, text, mutants in (
     )),
     ("watch", watch_problems, watch_wf, (
         ("top-permissions", "\npermissions: {}\n", "\npermissions: write-all\n"),
+        ("triggers", "  workflow_dispatch:\n", "  workflow_dispatch:\n  issue_comment:\n"),
+        ("action", "    steps:\n", "    steps:\n      - uses: someone/thing@v1\n"),
+        ("action", "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "actions/checkout@v4"),
+        ("expression", "run: python3 -I tests/conformance/round/nightly.py watch", 'run: echo "${{ github.event.comment.body }}"'),
         ("permissions", "      actions: read\n", "      actions: write\n"),
         ("secret-or-dispatch", "GH_TOKEN: ${{ github.token }}", "GH_TOKEN: ${{ secrets.PAT }}"),
     )),

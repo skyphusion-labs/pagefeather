@@ -62,7 +62,8 @@ ROUND_WFS = ("conformance-start.yml", "conformance-collect.yml")
 DECIDE_STEP = "Decide whether to start tonight"
 DISPATCH_STEP = "Dispatch START on main"
 # One step of the workflow for each skip code, so the jobs API shows why a night was skipped.
-SKIP_CODES = ("NOT_MAIN", "OUT_OF_HOURS", "NOT_ARMED", "STARTED_TONIGHT", "WINDOW_BOOKED", "ROUND_BUSY", "MAIN_NOT_MOVED")
+# RERUN is last: a run with two attempts is read as the code of its first decision.
+SKIP_CODES = ("NOT_MAIN", "OUT_OF_HOURS", "NOT_ARMED", "STARTED_TONIGHT", "WINDOW_BOOKED", "ROUND_BUSY", "MAIN_NOT_MOVED", "RERUN")
 SKIP_STEP = "skip: %s"
 APP_LOGIN = "pf-conformance-results[bot]"
 # What a results PR writes. A main that differs only here did not move.
@@ -227,8 +228,10 @@ def _measures(latency, failures, sha):
         return False
     for kind in KINDS:
         for arm in K.BY_NAME[kind].arms.split():
-            if arm in K.SUITE_ARMS and (fail["sections"].get((kind, arm)) or {}).get("state") != F.READ:
-                return False
+            if arm in K.SUITE_ARMS:
+                section = fail["sections"].get((kind, arm)) or {}
+                if section.get("state") != F.READ or section.get("unreadable") != 0:      # a failed test with no readable name: not measured (N3)
+                    return False
             if arm == K.LATENCY_ARM and any((lat["cells"].get((kind, r, c)) or {}).get("state") != L.MEASURED for r in L.ROUTES for c in L.CLIENTS):
                 return False
     return True
@@ -297,14 +300,18 @@ def _moved(api, last, sha):
     files = data.get("files")
     if data.get("status") != "ahead" or not isinstance(files, list) or len(files) >= FILE_CAP:
         return True     # main went another way, or the list is cut: that is a move
-    names = [f.get("filename") or "" for f in files]
+    # a rename is listed under its new name only, so the old name counts too
+    names = [f.get("filename") or "" for f in files] + [f["previous_filename"] for f in files if f.get("previous_filename")]
     return not all(n in RESULT_FILES or n.startswith(RESULT_DIRS) for n in names)
 
 
-def decide(api, event, ref, sha, now, root, armed=ARMED):
+def decide(api, event, ref, sha, now, root, armed=ARMED, attempt="1"):
     """(go, code). Raises Unreadable. An hour outside the window, and each hour while the schedule is off, makes no API call."""
     if ref != "refs/heads/main" or event not in ("schedule", "workflow_dispatch") or not re.fullmatch(r"[0-9a-f]{40}", sha):
         return False, "NOT_MAIN"
+    # a re-run keeps the event and the commit of its first attempt, so it could spend tonight's start on an old main
+    if event == "schedule" and attempt != "1":
+        return False, "RERUN"
     night = night_of(now)
     if event == "schedule":
         # hours first: while the schedule is not armed, NOT_ARMED then shows that the delivery was inside the hours
@@ -341,13 +348,15 @@ def watch(api, event, now, root, armed=ARMED):
     alerts = []
     if not runs or now - _created(runs[0], "nightly") > RUN_MAX_AGE_S:
         alerts.append(("NO_NIGHTLY_RUN", {}))
-    # every hour of the last day, not only the newest: a later green hour hides no red one. A cancelled run is left to the night check.
+    # every hour since the oldest night looked at, not only the newest: a later green hour hides no red one, and a late watch misses none. Each red run is
+    # named one time. A cancelled run is left to the night check.
+    red = {}
     for run in runs:
-        age = now - _created(run, "nightly")
         done = run.get("status") == "completed"
-        if age <= RUN_MAX_AGE_S and (run.get("conclusion") not in ("success", "cancelled", "skipped") if done else age > STUCK_S):
-            alerts.append(("NIGHTLY_RUN_RED", {}))
-            break
+        if run.get("conclusion") not in ("success", "cancelled", "skipped") if done else now - _created(run, "nightly") > STUCK_S:
+            red["[run %s]" % run.get("id")] = ""
+    if red:
+        alerts.append(("NIGHTLY_RUN_RED", red))
     starts = _nightly_starts(_runs_since(api, ROUND_WFS[0], BOT_QUERY, night_open(closed[-1]), "started")[0], "started")
     no_start, no_result = {}, {}
     for night in closed:
@@ -367,7 +376,9 @@ def watch(api, event, now, root, armed=ARMED):
         for run in runs:
             if night_of(_created(run, "nightly"), START_GRACE_S) == night:
                 codes.append(_night(api, run)[1] or "NO_CODE")
-        if "MAIN_NOT_MOVED" not in codes:        # a quiet main is a correct night with no start
+        # A quiet main is a correct night with no start, but only when the NEWEST run of the night says so (main can move after a quiet hour; `codes` is newest
+        # first). A run that GitHub delivered just after 05:00 says nothing about main.
+        if [c for c in codes if c != "OUT_OF_HOURS"][:1] != ["MAIN_NOT_MOVED"]:
             no_start[mark] = ", ".join(sorted(set(codes))) or "NO_RUN"
     if no_start:
         alerts.append(("NO_START", no_start))
@@ -391,7 +402,7 @@ def _texts(api, issue):
 
 
 def _alert(api, code, run_url, notes):
-    """One issue per title: a later alert adds a comment. A night is named one time, also when a person closed the issue that names it."""
+    """One issue per title: a later alert adds a comment. A night or a red run is named one time, also when a person closed the issue that names it."""
     title = "conformance nightly: %s" % code
     creator = urllib.parse.quote(BOT)
     found = _get(api, "/issues?state=open&creator=%s&per_page=100" % creator, list, "issues")
@@ -403,7 +414,7 @@ def _alert(api, code, run_url, notes):
         told = [t for i in same for t in _texts(api, i)]
         marks = [m for m in marks if not any(m in t for t in told)]
         if not marks:
-            print("nightly watch: %s: each night is named already" % code)
+            print("nightly watch: %s: each one is named already" % code)
             return
     body = "The nightly conformance round needs a look. Code: %s.\nRun: %s\nWhat each code means: docs/runbooks/conformance.md, \"The nightly round\".\n" % (code, run_url)
     for mark in marks:
@@ -429,7 +440,8 @@ def main(argv, env, api=None, now=None, root=ROOT, armed=ARMED):
     if argv == ["decide"]:
         go, red = False, 0
         try:
-            go, code = decide(api, event, env.get("GITHUB_REF", ""), env.get("GITHUB_SHA", ""), now, root, armed=armed)
+            go, code = decide(api, event, env.get("GITHUB_REF", ""), env.get("GITHUB_SHA", ""), now, root, armed=armed,
+                              attempt=env.get("GITHUB_RUN_ATTEMPT", ""))
         except Unreadable as e:
             code, red = "UNREADABLE %s" % e, 1
         line = "nightly: %s (%s)" % ("start" if go else "skip", code)

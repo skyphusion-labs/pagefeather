@@ -7,10 +7,11 @@
 # With the repeat runs of #4732: 4 boxes and 160320 box seconds.
 # Longest planned lock: 47700 s (13 h 15 min); with the repeat runs 67320 s (18 h 42 min): the longest token life plus DEADLINE_SLACK_S of start.py. It counts from
 # when START takes the lock. Only a COLLECT pass after the deadline frees it (the COLLECT cron is hours late at times), and a KEPT box or item holds it with no bound.
-# Normal end (#4765): 28058 s after a start (a measured canary plus the time limits of the repeat runs, nightly.NORMAL_S), so a start at 05:00 UTC ends by 12:47 UTC.
+# Normal end (#4765): 28058 s after a start (a measured canary plus the time limits of the repeat runs, nightly.NORMAL_S), so a start at 05:00 UTC ends before 12:48 UTC.
 # Hours (the lead's decision on #4765): the cron runs each hour and a scheduled run starts a round only from 22:00 to 05:00 UTC, one start for each night. A night is
 # named by the UTC date on which its window opens. The scheduler delivered the daily crons of this repository 5.5 to 10.7 h late (21 of 21 runs, read 2026-12-26),
-# so no single cron line can hit a window; an hour that is late or lost costs nothing. An hour that has nothing to do ends green.
+# so no single cron line can hit a window. An hourly cron is not delivered each hour either (the */15 cron of COLLECT: gaps of 2.7 to 9.5 h, median 5.0 h, read
+# 2026-12-26), so a night can get one or two runs, or none. A skip is tried again only by the next DELIVERED run. An hour that has nothing to do ends green.
 name: conformance-nightly
 
 on:
@@ -64,6 +65,9 @@ jobs:
         run: "true"
       - name: "skip: MAIN_NOT_MOVED"
         if: ${{ steps.decide.outputs.code == 'MAIN_NOT_MOVED' }}
+        run: "true"
+      - name: "skip: RERUN"
+        if: ${{ steps.decide.outputs.code == 'RERUN' }}
         run: "true"
       - name: Dispatch START on main
         if: ${{ steps.decide.outputs.go == 'yes' }}
