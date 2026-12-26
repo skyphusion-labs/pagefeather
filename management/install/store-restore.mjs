@@ -333,6 +333,13 @@ export async function restoreStore({ record, path, save, options, out, host }) {
   if (!open && from === 'bookmark' && !(Date.now() - Date.parse(entry.bookmark.at) < BOOKMARK_DAYS * 86_400_000)) {
     refuse(`The bookmark is older than ${BOOKMARK_DAYS} days, and Cloudflare can have deleted it. Use --from file: it is the same state. ${NOTHING}`);
   }
+  if (!open && from === 'bookmark') {
+    // A late Time Travel call gives a version 1 store that has no generation to compare, so nothing would show it.
+    if (entry.from === 1) refuse(`A version 1 copy is not put back from its bookmark: a Time Travel call that lands late could not be seen. Use --from file: it is the same state. ${NOTHING}`);
+    // After the Time Travel call the store has its old generation for a short time. An older service with that
+    // generation would answer, with the rights that come back. The service of this package refuses an older store.
+    if (!await host.ownCode()) refuse(`Cloudflare does not show that the deployed service is the one of this package. An older service would answer from the store before the restore ends. Use --from file: it closes the store first. ${NOTHING}`);
+  }
   await host.stopped();
   const copy = await openCopy(entry);
   try {

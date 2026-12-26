@@ -6,7 +6,7 @@ import { SCHEMA_DIGEST, SCHEMA_VERSION, migrateStore, reservedGrants, schemaDige
 import { checks, firstWriter, newClaimId } from '../store.mjs';
 import { HIDDEN, quoted } from './audit-lines.mjs';
 import { commandLine, EMPTY_STORE, refuse } from './record.mjs';
-import { copyName, writerIn } from './store-copy.mjs';
+import { copyName, noWriterRow, writerIn } from './store-copy.mjs';
 
 const schemaText = () => readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
 const NOTHING = 'Nothing was changed.';
@@ -161,6 +161,7 @@ export async function upgradeStore(driver, { owner = null, options, folder, stop
   }
   const writer = from === 1 ? owner && { storeId: owner.record.storeId, generation: owner.record.generation, phase: 'active' }
     : writerIn(await storeHead(driver));
+  if (owner && !writer) refuse(noWriterRow(owner.record, owner.path));
   if (owner && !isWriter(writer, owner.record)) {
     refuse(`The store belongs to another install, or it has another generation than the record. ${NOTHING}`);
   }

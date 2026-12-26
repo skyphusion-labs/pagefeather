@@ -707,7 +707,8 @@ for (const [host, from] of ways) {
     }));
 }
 
-// An open restore from the bookmark, whose Time Travel call gave no good reply. landed: the call worked.
+// An open restore from the bookmark, whose Time Travel call gave no good reply. landed: the call worked. This package
+// starts none for a version 1 copy, so that one is made from a file restore that stopped after it closed the store.
 async function stoppedBookmark(body, { landed = false, version = 3 } = {}) {
   await fixture('cloudflare', version, async at => {
     if (version === 1) at.edit(record => { record.writes = false; });
@@ -720,9 +721,14 @@ async function stoppedBookmark(body, { landed = false, version = 3 } = {}) {
       if (landed && url.includes('/time_travel/restore')) at.setStore(at.state.bookmarks.get(at.read().copies[0].bookmark.id));
       return lost(url, init);
     };
-    const stop = await back(at, 'bookmark', count);
+    if (version === 1) at.hooks.answer = (url, init) => String(init?.body).includes('DROP TABLE') ? new Response('{}', { status: 500 }) : null;
+    const stop = await back(at, version === 1 ? 'file' : 'bookmark', count);
     assert.equal(stop.code, 3, stop.text);
-    assert.match(stop.text, /run the same command with --from file/);
+    if (version > 1) assert.match(stop.text, /run the same command with --from file/);
+    else {
+      at.edit(record => { record.restore.from = 'bookmark'; });
+      if (landed) at.setStore(at.state.bookmarks.get(at.read().copies[0].bookmark.id));
+    }
     at.hooks.answer = null;
     const loads = [];
     at.hooks.before = (url, init) => { if (/DROP TABLE/.test(String(init?.body))) loads.push(url); };
@@ -1277,7 +1283,8 @@ for (const [host, from] of ways.slice(1)) test(`${host}, ${from}: a restore that
   assert.deepEqual(at.read().openRights, [TOKEN_RIGHT]);
 }));
 
-test('restore: the rights that are settled leave the record with the last copy, and a token leaves it when it ends', () => fixture('local', 3, async at => {
+test('restore: the rights that are settled stay in the record without a copy, and a token leaves it when it ends', () => fixture('local', 3, async at => {
+  const early = at.bytes();
   await upgraded(at);
   await revoke(at);
   assert.equal((await back(at, 'file', 1)).code, 0);
@@ -1293,7 +1300,19 @@ test('restore: the rights that are settled leave the record with the last copy, 
   assert.equal((await at.run('copies', '--delete', two)).code, 0);
   assert.deepEqual(at.read().settledRights, [TOKEN_RIGHT]);
   assert.equal((await at.run('copies', '--delete', one)).code, 0);
-  assert.equal(at.read().settledRights, undefined);
+  assert.equal((await at.run('copies')).code, 0);
+  assert.deepEqual([at.read().copies, at.read().settledRights], [[], [TOKEN_RIGHT]]);
+  // A store that is put back by hand has the right again, and the list names it with no copy too.
+  putBack(at, early);
+  for (const [verb, ...args] of [['copies'], ['upgrade', ...CONFIRM]]) {
+    const { code, text } = await at.run(verb, ...args);
+    assert.equal(code, verb === 'copies' ? 0 : 2, text);
+    oneToken(text);
+    assert.ok(text.includes(`"upgrade" refuses this store. The one way on that this package has deletes all management data: pagefeather manage remove --delete-store${mineOf(at)} After it, run "install".`), text);
+  }
+  const gone = await at.run('remove', '--delete-store');
+  assert.equal(gone.code, 0, gone.text);
+  assert.equal((await at.run('install', '--port', String(at.port))).code, 0, 'the way that the text names ends well');
 }));
 
 test('restore: a store that went back names the copy that was made after the restore, and says when there is no copy', () => fixture('local', 3, async at => {
@@ -1315,6 +1334,139 @@ test('restore: a store that went back names the copy that was made after the res
   assert.match((await at.run('copies')).text, /The store went back .* The record names no copy to go back to/);
 }));
 
+test('restore: a store that went back names the newest copy that ended, and says that it can be older', () => fixture('local', 3, async at => {
+  const early = at.bytes();
+  await upgraded(at);
+  assert.equal((await back(at, 'file', 0)).code, 0);
+  const older = /That copy can be older than the lost state\./, named = async () => (await at.run('copies')).text;
+  await nextSecond();
+  await upgraded(at);
+  const names = at.read().copies.map(entry => entry.path.split('/').at(-1));
+  putBack(at, early);
+  assert.doesNotMatch(await named(), older, 'a copy of the generation of the record');
+  at.edit(record => { record.copies.reverse(); });
+  assert.ok((await named()).includes(`restore --copy ${names[1]} --from file`), 'the generation comes before the place');
+  at.edit(record => { record.copies.reverse(); });
+  // A cancelled store move gives a later generation, and no copy of that generation is made.
+  at.edit(record => { record.generation = 5; delete record.restored; record.copies.push({ path: join(at.directory, 'copies', 'half.db'), storeId: record.storeId, from: 3 },
+    { ...record.copies[0], path: join(at.directory, 'copies', 'other.db'), storeId: 'other' }); });
+  const text = await named();
+  assert.ok(text.includes(`restore --copy ${names[1]} --from file`), text);
+  assert.match(text, older);
+  assert.match(text, /it has writer generation 1, and the record has 5\./);
+  assert.doesNotMatch(text, /last restore/);
+}));
+
+for (const host of HOSTS) test(`${host}: a store from before a cancelled store move is seen by "copies", with no restore in the record`, () => fixture(host, 0, async at => {
+  const early = at.bytes();
+  at.hooks.answer = (url, init) => String(init?.body).includes('"writer.open"') ? new Response('{}', { status: 500 }) : null;
+  if (host === 'local') at.edit(record => { record.generation = 2; });
+  else {
+    assert.notEqual((await at.run('move-store')).code, 0);
+    at.hooks.answer = null;
+    await all(at, [['move-store', '--cancel']]);
+    assert.ok(at.read().generation > 1);
+    assert.doesNotMatch((await at.run('copies')).text, /went back/, 'control');
+    putBack(at, early);
+  }
+  const { text } = await at.run('copies');
+  assert.match(text, /The store went back to an earlier state: it has writer generation 1/);
+  assert.match(text, host === 'local' ? /An old start command, with writer generation 1, does not: do not use it\./
+    : /One that still has writer generation 1 does not\./);
+  // A read that fails is said, also when nothing is open.
+  at.hooks.answer = url => url.endsWith('/query') || url.endsWith('/v2/pipeline') ? new Response('{}', { status: 500 }) : null;
+  if (host === 'local') renameSync(at.read().storePath, at.read().storePath + '-away');
+  assert.match((await at.run('copies')).text, /The store was not read, so it is not known if it went back/);
+  if (host === 'local') renameSync(at.read().storePath + '-away', at.read().storePath);
+  at.hooks.answer = null;
+  // After the tokens of the service were ended, a read would make a new one.
+  at.edit(record => { record.store.revoked = 'then'; });
+  at.state.calls.length = 0;
+  assert.doesNotMatch((await at.run('copies')).text, /went back/);
+  assert.deepEqual([at.state.calls, at.read().store.revoked], [[], 'then']);
+}));
+
+for (const host of HOSTS) test(`${host}: a version 1 store that went back is not moved in silence, and a right that was given again does not stop the next "upgrade"`, () => fixture(host, 1, async at => {
+  at.edit(record => { record.writes = false; });
+  const early = at.bytes();
+  await upgraded(at);
+  assert.equal((await back(at, 'file', 'unknown')).code, 0);
+  await at.live(db => db.exec('UPDATE tokens SET revoked_at = 1'));
+  assert.deepEqual(rightLines((await at.run('copies')).text), []);
+  assert.deepEqual(at.read().settledRights, [TOKEN_RIGHT]);
+  putBack(at, early);
+  const record = at.read(), [entry] = record.copies;
+  for (const [verb, ...args] of [['copies'], ['upgrade', ...CONFIRM]]) {
+    writeFileSync(at.path, JSON.stringify(record));
+    const { code, text } = await at.run(verb, ...args);
+    assert.equal(code, verb === 'copies' ? 0 : 2, text);
+    assert.match(text, /no writer row to compare .* You gave them again, or the store went back to an earlier state\./);
+    assert.ok(text.includes(`restore --copy ${entry.path.split('/').at(-1)} --from file --provider ${host}`), text);
+    oneToken(text);
+    assert.deepEqual(at.read().openRights, [{ ...TOKEN_RIGHT, maybe: true }]);
+  }
+  sameBytes(at.bytes(), early, 'the store was changed');
+  assert.equal(at.read().copies.length, 1);
+  await nextSecond();
+  const done = await upgraded(at);
+  oneToken(done.text);
+  assert.equal(await at.versionNow(), '4');
+}));
+
+test('restore: a passkey that is off in a store that went back has no command of the older package', () => fixture('local', 3, async at => {
+  const early = at.bytes(), revokeOff = ['passkey revoke', ...S2, '--credential', 'b3RoZXI'];
+  await upgraded(at);
+  await all(at, [revokeOff]);
+  assert.equal((await back(at, 'file', 1)).code, 0);
+  await nextSecond();
+  await upgraded(at);
+  await all(at, [revokeOff]);
+  await at.run('copies');
+  assert.equal(at.read().openRights, undefined);
+  putBack(at, early);
+  for (let i = 0; i < 2; i++) {
+    const lines = rightLines((await at.run('copies')).text);
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /^passkey b3RoZXI of p on t\/s2: it is off, and the older package cannot revoke/);
+    // The item of an earlier read is open and says that the passkey is on.
+    at.edit(record => { delete record.openRights[0].off; });
+  }
+}, { seed: RIGHTS }));
+
+test('restore: the admin origin that was lost stays with a settled enrollment', () => fixture('local', 3, async at => {
+  const enroll = ['enroll', ...S, '--admin-origin', 'https://new.example'];
+  const line = `active enrollment of t/s with admin origin https://a.example: pagefeather manage enroll --tenant 't' --site 's' --admin-origin 'https://new.example'${mineOf(at)}`;
+  const early = at.bytes();
+  await upgraded(at);
+  await all(at, [enroll]);
+  assert.equal((await back(at, 'file', 1)).code, 0);
+  const restored = at.bytes();
+  await at.live(db => db.exec("UPDATE enrollments SET admin_origin = 'https://new.example' WHERE site = 's'"));
+  await at.run('copies');
+  assert.equal(at.read().openRights, undefined);
+  // The store goes back, with the generation of the record and with an earlier one.
+  putBack(at, early);
+  assert.deepEqual(rightLines((await at.run('copies')).text), [line]);
+  at.edit(record => { delete record.openRights; });
+  putBack(at, restored);
+  const done = await back(at, 'file', 0);
+  assert.equal(done.code, 0, done.text);
+  assert.deepEqual(rightLines(done.text), [line]);
+}, { seed: RIGHTS }));
+
+test('restore: which admin origin an enrollment of the copy gets', () => {
+  const item = { kind: 'enrollment', tenant: 't', site: 's', id: null, principal: null, action: null, origin: 'https://a.example' };
+  const mapOf = (...list) => new Map(list.map(row => [JSON.stringify([row.kind, row.tenant, row.site, row.id, row.principal, row.action, row.origin]), row]));
+  const copy = mapOf(item), settled = [{ ...item, was: 'https://b.example' }], wasOf = (...args) => lostRights(copy, ...args)[0].was;
+  assert.equal(wasOf(mapOf(item), true, settled), 'https://b.example');
+  assert.equal(wasOf(undefined, false, settled), 'https://b.example');
+  assert.equal(wasOf(mapOf({ ...item, origin: 'https://c.example' }), true, settled), 'https://c.example', 'the store now comes first');
+  assert.equal(wasOf(mapOf(), true, settled), undefined, 'the last state is suspended');
+  const record = { openRights: [{ ...item, maybe: true }] };
+  mergeRights(record, [{ ...settled[0], maybe: true }]);
+  assert.deepEqual(record.openRights, [{ ...settled[0], maybe: true }]);
+});
+
 test('restore: the list of rights that can come back, with those of an earlier restore', () => {
   const key = JSON.stringify(['token', 't', null, TOKEN, 'p', null, null]), copy = new Map([[key, TOKEN_RIGHT]]), empty = new Map();
   const maybe = [{ ...TOKEN_RIGHT, maybe: true }];
@@ -1323,9 +1475,8 @@ test('restore: the list of rights that can come back, with those of an earlier r
   assert.deepEqual(lostRights(copy, undefined, false, [TOKEN_RIGHT]), maybe, 'a store that was not read');
   assert.deepEqual(lostRights(empty, copy, true, [TOKEN_RIGHT]), [], 'the copy does not have it');
   const record = { copies: [] };
-  keepSettled(record, [TOKEN_RIGHT]);
+  keepSettled(record);
   assert.equal(record.settledRights, undefined);
-  record.copies.push({});
   keepSettled(record, [{ ...TOKEN_RIGHT, maybe: true, off: true }]);
   assert.deepEqual(record.settledRights, [TOKEN_RIGHT]);
   const writer = generation => ({ storeId: 'a', generation });
@@ -1971,6 +2122,73 @@ for (const host of HOSTED) test(`${host}: "upgrade" of a set up store that is em
   at.setStore(await emptied(at));
   const done = await unchanged(at, () => at.run('upgrade', ...CONFIRM));
   assert.deepEqual([done.code, /"copies" lists the private copies, and "restore" puts one back/.test(done.text)], [2, true], done.text);
+}));
+
+test('restore: a folder of copies that is not there is named as that, with no chmod', () => fixture('local', 3, async at => {
+  await upgraded(at);
+  const folder = dirname(at.read().copies[0].path);
+  renameSync(folder, folder + '-away');
+  const done = await unchanged(at, () => back(at, 'file', 0));
+  assert.equal(done.code, 2, done.text);
+  assert.ok(done.text.includes(`The folder ${folder} is not there, so its copies cannot be read.`), done.text);
+  assert.doesNotMatch(done.text, /chmod/);
+}));
+
+for (const host of HOSTS) for (const version of [2, 3]) test(`${host}: a version ${version} store with no writer row is named as that, with the way on`, () => fixture(host, version, async at => {
+  const none = () => at.live(db => db.exec('DELETE FROM writer_authority'));
+  await none();
+  const no = await unchanged(at, () => at.run('upgrade', ...CONFIRM));
+  assert.equal(no.code, 2, no.text);
+  assert.match(no.text, /The store has no writer row\. An older package leaves it so when it moves a version 1 store\..*The record names no copy to go back to\..*manage remove --delete-store .*Nothing was changed\./);
+  assert.doesNotMatch(no.text, /another install/);
+  await at.put(version);
+  await upgraded(at);
+  if (host !== 'local') {
+    await none();
+    const install = await unchanged(at, () => at.run('install'));
+    assert.deepEqual([install.code, /The store has no writer row\./.test(install.text)], [2, true], install.text);
+  }
+  await at.put(version);
+  await none();
+  const way = await unchanged(at, () => at.run('upgrade', ...CONFIRM));
+  assert.equal(way.code, 2, way.text);
+  assert.ok(way.text.includes(`run: pagefeather manage restore ${nameOf(at).join(' ')} --from file --provider ${host}`), way.text);
+  const done = await back(at, 'file', 'unknown');
+  assert.equal(done.code, 0, done.text);
+}));
+
+test('cloudflare: a version 1 copy is not put back from its bookmark, and the file is named', () => fixture('cloudflare', 1, async at => {
+  at.edit(record => { record.writes = false; });
+  await upgraded(at);
+  at.state.calls.length = 0;
+  const done = await unchanged(at, () => back(at, 'bookmark', 'unknown'));
+  assert.equal(done.code, 2, done.text);
+  assert.match(done.text, /A version 1 copy is not put back from its bookmark: .* Use --from file/);
+  assert.deepEqual(sent(at.state), []);
+  assert.equal((await back(at, 'file', 'unknown')).code, 0);
+}));
+
+test('cloudflare: while the service of an older package is deployed, a restore from the bookmark is refused, and the file is taken', () => fixture('cloudflare', 3, async at => {
+  const [script] = at.state.scripts.values(), own = script.code;
+  script.code = 'older';
+  // The move is in the store, and the upload of the new code fails.
+  at.hooks.answer = (url, init) => init?.method === 'PUT' && /\/scripts\/[^/]+$/.test(url) ? new Response('{}', { status: 500 }) : null;
+  assert.notEqual((await at.run('upgrade', ...CONFIRM)).code, 0);
+  at.hooks.answer = null;
+  assert.equal(await at.versionNow(), '4');
+  at.state.calls.length = 0;
+  const no = await unchanged(at, () => back(at, 'bookmark', 0));
+  assert.equal(no.code, 2, no.text);
+  assert.match(no.text, /Cloudflare does not show that the deployed service is the one of this package\. .* Use --from file/);
+  assert.deepEqual(sent(at.state), []);
+  // The same for a read that fails. With the code of this package the bookmark is taken.
+  script.code = own;
+  at.hooks.answer = url => url.endsWith('/content/v2') ? new Response('{}', { status: 500 }) : null;
+  assert.match((await unchanged(at, () => back(at, 'bookmark', 0))).text, /does not show that the deployed service/);
+  at.hooks.answer = null;
+  assert.match((await unchanged(at, () => back(at, 'bookmark'))).text, /To go back, run the command again/);
+  script.code = 'older';
+  assert.equal((await back(at, 'file', 0)).code, 0);
 }));
 
 test('restore: each table is made after the tables that it refers to', async () => {
