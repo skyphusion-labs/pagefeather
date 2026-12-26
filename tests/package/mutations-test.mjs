@@ -681,7 +681,7 @@ mutant('a new retry record is written beside a private file that is already ther
 mutant('a rerun does not take over its empty admin file (pagefeather#4326)', MD, [[SF4, 'heldAdmin: () => (earlier && ', 'heldAdmin: () => (false && ']]);
 mutant('a rerun does not take over its empty token file (pagefeather#4326)', MD, [[SF4, 'heldToken: () => (earlier && ', 'heldToken: () => (false && ']]);
 mutant('a rerun takes over any secret at its token path (pagefeather#4326)', MD, [[SF4, 'const SITE_TOKEN = /^[0-9a-f]{48}$/;', 'const SITE_TOKEN = /^\\S{16,}$/;']]);
-mutant('the made list is lost on the --profile path (pagefeather#4326)', MD, [['bin/cloudflare-auth.mjs', '{ ...streams, made: io.made }', 'streams']]);
+mutant('the made list is lost on the --profile path (pagefeather#4326)', MD, [['bin/cloudflare-auth.mjs', 'made: io.made, ', '']]);
 mutant('the list of a claim file has no probe (pagefeather#4326)', MD, [[SF4, "mayExist(io, 'probe', 'reservation', 'bucket', 'kv', 'packs');", "mayExist(io, 'reservation', 'bucket', 'kv', 'packs');"]]);
 mutant('a refused run deletes an admin file that it took over (pagefeather#4326)', MD, [[SF4, 'ours = admin.made;', 'ours = true;']]);
 mutant('a refused run deletes a token file that it took over (pagefeather#4326)', MD, [[SF4, 'if (!uploadStarted && madeToken) {', 'if (!uploadStarted) {']]);
@@ -691,6 +691,11 @@ mutant('the site add envelope has no made list (pagefeather#4326)', MD, [['deplo
 // pagefeather#4421: the site lock, and a kill case for each step.
 mutant('site add runs under a held site lock (pagefeather#4421)', MD, [['deploy/provision/site-command.mjs', '!shell.preflight ? withLock(dir, target, exec) : exec();', '!shell.preflight ? exec() : exec();']],
   undefined, ['a held site lock: exit 2, made [], no non-GET request, no secret file']);
+// pagefeather#4692: the identity of a site is in the envelope only after the claim proof of this run.
+mutant('the identity is set before the claim is read back (pagefeather#4692)', MD, [[SF4, "      requireClaim(await readClaim(ctx, a.name), retry, claimed.id);\n      // pagefeather#4692: the only proof of which Worker this add owns. No other path sets it.\n      if (io.proven) io.proven.identity = { workerId: claimed.id, nonce: retry.nonce };\n", "      if (io.proven) io.proven.identity = { workerId: claimed.id, nonce: retry.nonce };\n      requireClaim(await readClaim(ctx, a.name), retry, claimed.id);\n"]]);
+mutant('the identity is set with no claim (pagefeather#4692)', MD, [[SF4, "    made.push(`Worker ${a.name}`);\n", "    made.push(`Worker ${a.name}`);\n    if (!claimed && retry && io.proven) io.proven.identity = { workerId: 'a'.repeat(32), nonce: retry.nonce };\n"]]);
+mutant('the site add envelope has no identity (pagefeather#4692)', MD, [['deploy/provision/site-command.mjs', 'result, error, ...made, ...identity }', 'result, error, ...made }']]);
+mutant('the identity is lost on the --profile path (pagefeather#4692)', MD, [['bin/cloudflare-auth.mjs', ', proven: io.proven });', ' });']]);
 mutant('the CLI has a step with no kill case (pagefeather#4421)', KILL, [[SF4, "'route', 'install']);", "'route', 'install', 'queue']);"]]);
 
 // pagefeather#4350: a record of an add is complete or absent. Each mutant runs only the tests that its pattern names.

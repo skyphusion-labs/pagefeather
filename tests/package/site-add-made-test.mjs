@@ -1,5 +1,5 @@
 // pagefeather#4326: the --json envelope of a real `site add` on cloudflare lists, in `made`, each step that can still
-// have something left. In process, against tests/package/add-provider.cjs. No network, no account.
+// have something left. pagefeather#4692: it holds `identity` only after a claim proof of this run. In process, against tests/package/add-provider.cjs. No network, no account.
 import fs, { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -178,7 +178,7 @@ const notOurs = await run(other, addArgs(other));
 ok('a token file that holds another secret is refused, unchanged, and nothing is uploaded', existsSync(paths(other).retry) && notOurs.code === 2 && readFileSync(paths(other).token, 'utf8') === `${secret}\n` && !notOurs.sent.some((s) => s.step === 'script'), why(notOurs));
 
 // --profile takes another path into the same command. The list reaches the envelope on it too.
-const prof = fresh();
+const prof = fresh(); let r4692Profile;
 {
   const tools = join(prof.dir, 'tools'); mkdirSync(tools);
   writeFileSync(join(tools, 'wrangler'), `#!/bin/sh\necho '${JSON.stringify({ type: 'oauth', token: env.CLOUDFLARE_API_TOKEN })}'\n`, { mode: 0o755 });
@@ -186,6 +186,7 @@ const prof = fresh();
   (await import('../../deploy/provision/tests/static-fixture.mjs')).writeStatic(join(prof.dir, '..', 'release'), ''); // pagefeather#4489
   const extraEnv = { CLOUDFLARE_API_TOKEN: '', PATH: `${tools}:/bin:/usr/bin`, BDOSQL_BUNDLE_DIR: prof.dir };
   const r = await run(prof, addArgs(prof, ['--profile', 'work']), { extraEnv });
+  r4692Profile = r;
   ok('--profile: the envelope has the made list of the add', r.code === 0 && same(r, ['reservation', 'bucket', 'packs', 'script', 'route', 'install']), why(r));
 }
 
@@ -249,10 +250,42 @@ writeFileSync(paths(reused).admin, kept, { mode: 0o600 });
 const already = await run(reused, addArgs(reused), { io: { install: async () => ({ installed: true, already: true }) } });
 ok('WordPress already there: a taken over admin file is kept and reported', already.code === 1 && existsSync(paths(reused).admin) && readFileSync(paths(reused).admin, 'utf8') === kept && already.err.includes('holds a password that does NOT work'), why(already));
 
+// pagefeather#4692: `identity` is there only when this run proved its claim after the upload.
+const noIdentity = (r) => !Object.hasOwn(r.envelope, 'identity');
+const show = (r) => `${why(r)} identity ${JSON.stringify(r.envelope.identity)}`;
+const own = fresh(); let ownNonce = null;
+const added = await run(own, addArgs(own), { fail: (method) => { if (method !== 'GET') ownNonce ??= JSON.parse(readFileSync(paths(own).retry, 'utf8')).nonce; return null; } });
+ok('identity: the Worker id of the claim and the nonce of this attempt, and nothing else',
+  added.code === 0 && JSON.stringify(added.envelope.identity) === JSON.stringify({ workerId: 'a'.repeat(32), nonce: ownNonce })
+  && /^[a-f0-9]{20}$/.test(ownNonce) && own.state.scripts.blog.tags.includes(`pagefeather-add-${ownNonce}`), show(added));
+const bare = (c, drop) => { const args = addArgs(c); args.splice(args.indexOf(drop), 2); return args; };
+const noRetry = fresh();
+const plain = await run(noRetry, bare(noRetry, '--retry-file'));
+ok('identity: an add with no retry file has none', plain.code === 0 && noIdentity(plain), show(plain));
+// R7: a retry record from before #3040 records no token file. Its add runs, and it makes no claim.
+const noTokenFile = fresh();
+writeFileSync(paths(noTokenFile).retry, JSON.stringify({ account: env.CLOUDFLARE_ACCOUNT_ID, name: 'blog', kind: 'wp', hyperdrive: '', placement: '', nonce: 'e'.repeat(20) }) + '\n', { mode: 0o600 });
+const oldRecord = await run(noTokenFile, addArgs(noTokenFile));
+ok('identity: a retry record with no token file makes no claim, so no identity (R7)', oldRecord.code === 0 && noIdentity(oldRecord), show(oldRecord));
+const early2 = fresh();
+const notSent = await run(early2, addArgs(early2), { fail: (method, url) => method === 'PUT' && url.endsWith('/workers/scripts/blog') ? json(403, 10000) : null });
+ok('identity: a refused upload gives none', notSent.code !== 0 && noIdentity(notSent), show(notSent));
+// The read of the claim after the upload answers with another Worker. No proof, so no identity.
+const swapped = fresh();
+const other2 = await run(swapped, addArgs(swapped), { fail: (method, url) => method === 'GET' && swapped.state.scripts.blog && url.includes('/workers/workers?')
+  ? new Response(JSON.stringify({ success: true, errors: [], result: [{ name: 'blog', id: 'f'.repeat(32), tags: [] }], result_info: { page: 1, per_page: 100, count: 1, total_count: 1, total_pages: 1 } }), { status: 200 }) : null });
+ok('identity: a claim that the read after the upload does not prove gives none', other2.code !== 0 && noIdentity(other2) && other2.envelope.made.includes('script'), show(other2));
+const halted = fresh();
+const first2 = await run(halted, addArgs(halted), { io: { install: async () => { throw new Error('stand-in install stop'); } } });
+const resumed = await run(halted, addArgs(halted, ['--resume']));
+ok('identity: a run that proved the claim and then stopped still says it', first2.code !== 0 && first2.envelope.identity?.workerId === 'a'.repeat(32), show(first2));
+ok('identity: --resume has none, because it makes no claim in this run', [0, 3].includes(resumed.code) && resumed.envelope.made.includes('install') && noIdentity(resumed), show(resumed));
+ok('identity: the --profile path says it too', /^[a-f0-9]{20}$/.test(r4692Profile.envelope.identity?.nonce), show(r4692Profile));
+
 // Other commands keep their envelope.
 const pre = fresh();
 const preflight = await run(pre, ['add', 'blog', '--edge', 'cloudflare', '--state', join(pre.dir, 'state'), '--preflight', '--json']);
-ok('the preflight envelope has no made field', !Object.hasOwn(preflight.envelope, 'made'), JSON.stringify(Object.keys(preflight.envelope)));
+ok('the preflight envelope has no made field and no identity', !Object.hasOwn(preflight.envelope, 'made') && noIdentity(preflight), JSON.stringify(Object.keys(preflight.envelope)));
 const removed = await run(pre, ['remove', 'blog', '--edge', 'cloudflare', '--state', join(pre.dir, 'state'), '--keep-data', '--json']);
-ok('another verb has no made field', !Object.hasOwn(removed.envelope, 'made'), JSON.stringify(Object.keys(removed.envelope)));
+ok('another verb has no made field and no identity', !Object.hasOwn(removed.envelope, 'made') && noIdentity(removed), JSON.stringify(Object.keys(removed.envelope)));
 done();

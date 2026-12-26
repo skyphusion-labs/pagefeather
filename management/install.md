@@ -157,6 +157,10 @@ If a create call gets no reply, the command stops and does not send it again. `s
 - Give the step up with `--abandon-step KIND`. The record never makes that resource again.
   To install, start a new record with `--record`, and delete the old resource by hand.
 
+If `remove` was cut off, `install` can say that the recorded script or pull zone is not there. Run
+`remove` again, and then `install`. This was tested live on Cloudflare and Bunny: the store was the
+same after it (#4791).
+
 ## A delete that is not proven
 
 `remove` counts a resource as gone only after some reads in a row do not find it, and no list
@@ -302,6 +306,8 @@ An older package does not know the copies. On local, its `remove --delete-store`
 and the record, and leaves the folder `copies`. Before you run that, delete each copy with
 `copies --delete` of this package.
 
+If you moved the folder of the record without `copies`, delete the old copy file by hand.
+
 A table that you added yourself with a name that starts with `_` is not in the copy. A restore of a
 local store replaces the whole file, so it does not keep such a table.
 
@@ -335,6 +341,9 @@ If `remove` deleted the service, step 1 is not necessary, and only `--from file`
 also so for a restore that was open when you ran `remove`: the printed command has `--from file`. If only
 a part of the service is left, run `remove` first. After the restore, run `install` with the older
 package in place of its `upgrade` in step 5.
+
+A restored site shows `not confirmed` in `site list`, also when an add had stored its Worker. No
+command can store the Worker again yet (#4786).
 
 **The rights that come back.** `restore` compares the rows of the copy with the rows of the store. It
 lists each live token, grant, passkey that was not revoked, active enrollment and one-person policy
@@ -428,10 +437,10 @@ a `move-store` during it. Finish or cancel that move with the older package firs
 printed `restore` again. After a move that you finished, the copy is of the store before the move, so
 that command only takes the open restore out of the record.
 
-**What was tested.** A live run on 2026-12-25 UTC moved stores from version 3 to 4 and back, on
-Cloudflare (Workers Free, D1) and Bunny (Edge Scripting, Bunny Database), with about 1,500 extra
-token rows. The older package was commit `79bdfec9`. The run was at commit `183a244d`, and later
-changes were tested with simulated providers and local files.
+**What was tested.** A live run on 2026-12-26 UTC at commit `4fa41c5e` moved stores from version 3
+to 4 and back, on Cloudflare (Workers Free, D1) and Bunny (Edge Scripting, Bunny Database), with
+1,500 extra token rows. The older package was the published 0.8.0. An earlier run on 2026-12-25 UTC
+had the same results.
 
 - `upgrade` was stopped after the batch of the move on both hosts, and after the bookmark on
   Cloudflare. A second `upgrade` ended it.
@@ -439,9 +448,16 @@ changes were tested with simulated providers and local files.
   that closes the store, after the batch that drops the tables, and after the writer row. The service
   answered 503, and the same command ended the restore.
 - `restore --from bookmark` was stopped before and after the Time Travel call, and was then ended
-  with the bookmark and with the file. The oldest bookmark was 21 minutes old. Each call took about
-  1 second.
+  with the bookmark and with the file. The oldest bookmark was 21 minutes old, in the run on
+  2026-12-25. Each call took about 1 second.
 - After each restore that ended, each table was as in the copy.
+- `remove --delete-store`, and then `install` with the same record, worked on both hosts.
+- `move-store` ended with the printed commands on both hosts after each of these: the reply of its
+  create call was lost (the id was given with `--resolve-step`), it stopped after the pause, or its
+  deletes failed.
+- On both hosts, the new `remove` kept a move that 0.8.0 started, and the move ended with the
+  printed commands of 0.8.0.
+- The folder of the record was renamed with its copies, and `restore` found them.
 - Not checked live: a bookmark older than 21 minutes, a call that lands late, stores of version 1
   and 2, a large store, and two operators at the same time.
 
@@ -534,7 +550,7 @@ again to end it. While another command holds the record, a command does not open
 | --- | --- |
 | `tenant add`, `principal add`, `site add` | Add a tenant, a person or a site. A tenant or site id has 1 to 256 of `A-Z a-z 0-9 _ -`, so that it fits in a link. |
 | `tenant list` | Show each tenant with its counts. `status` shows the same lines. |
-| `site list` | Show the sites of a tenant, with the state of a site that is not active. An empty list does not prove that there are none. |
+| `site list` | Show the sites of a tenant, with the state of a site that is not active, and `confirmed` or `not confirmed`. `confirmed` means that the site is active and the store holds the account, the name and the Cloudflare id of the Worker. The list shows no id. An empty list does not prove that there are none. |
 | `add inspect`, `add finish`, `add settle`, `add remove`, `add hand-over` | Local only. End a site add that did not complete, and take its secrets. See [site add](README.md#operator-commands-of-an-add). |
 | `enroll` | Enroll a site with its exact `https` admin origin. It is refused while the site is suspended. |
 | `policy` | Show or set `--self-confirm yes\|no`. |
@@ -655,8 +671,8 @@ region, the command shows the refusal text of the provider and nothing is made.
 - The end-to-end test on real accounts is the main live test of the `manage` commands (run records:
   [2026-12-22](../docs/results/runs/3927-management-service.md) and
   [2026-12-23](../docs/results/runs/4223-management-api-reads-preflight.md)). Only the second one ran
-  `upgrade`, in one run on each host. The one other live run is that of
-  [`upgrade` and `restore`](#go-back-to-a-copy) on 2026-12-25 UTC. On 2026-12-22 UTC a probe also ran the provider
+  `upgrade`, in one run on each host. Other live runs, on 2026-12-25 and 2026-12-26 UTC, tested
+  [`upgrade` and `restore`](#go-back-to-a-copy). On 2026-12-22 UTC a probe also ran the provider
   client code on throwaway resources (#3870). Cloudflare: the database, the store queries, the
   Worker upload, read back and delete passed. Bunny: the database, the script, its variables and
   secrets, code upload, publish, read back and delete passed.
@@ -664,8 +680,10 @@ region, the command shows the refusal text of the provider and nothing is made.
   `remove`, `move-store` and, since 2026-12-23, `upgrade --rotate-store-credential`.
 - Not checked live: adding a host name and its certificate, the provider lists, and each part that
   no test called.
-- `move-store` ran live in the end-to-end runs only (the two run records above).
-  The failure cases were tested with simulated providers only.
+- `move-store` ran live in the end-to-end runs (the two run records above) and on 2026-12-26 UTC.
+  The run on 2026-12-26 tested [these failure cases](#go-back-to-a-copy): a lost reply of the create
+  call, a stop after the pause, deletes that failed, and a move that 0.8.0 started. The other
+  failure cases were tested with simulated providers only.
 - No command turns on a passkey that an operator revoked. `passkey enable` is for a move only.
 - The command does not turn off the `b-cdn.net` name of a Bunny pull zone. The service
   refuses each request that is not for its one origin.

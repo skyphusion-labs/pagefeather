@@ -1159,7 +1159,11 @@ async function addRun(ctx, a, env, io, admin, retry, onInstallStart) {
     const up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
     if (!up.ok) throw opError('worker add upload', a.name, up);
     made.push(`Worker ${a.name}`);
-    if (claimed) requireClaim(await readClaim(ctx, a.name), retry, claimed.id);
+    if (claimed) {
+      requireClaim(await readClaim(ctx, a.name), retry, claimed.id);
+      // pagefeather#4692: the only proof of which Worker this add owns. No other path sets it.
+      if (io.proven) io.proven.identity = { workerId: claimed.id, nonce: retry.nonce };
+    }
     await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags);
     if (!a.recovery || a.kind === 'wp') {
       mayExist(io, 'route');

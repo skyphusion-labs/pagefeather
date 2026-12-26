@@ -114,6 +114,15 @@ const moveMutants = [
 // The store contract (#3864). Each edit removes one rule from the store, and the
 // named case of store_test.mjs must fail.
 const storeMutants = [
+  ['S165', store, "AND worker_name IS NOT NULL AND worker_id IS NOT NULL) AS confirmed", "AND worker_name IS NOT NULL) AS confirmed", 'site identity: a completed add writes it'],
+  ['S166', store, "if (!adds || state !== 'completed') throw", "if (!adds) throw", 'site identity: only a completed add takes it'],
+  ['S167', store, "check(identity, { accountId: 'hex32', workerId: 'hex32', nonce: 'hex20' });", '', 'site identity: only a completed add takes it'],
+  ['S169', store, "AND state = 'active' AND account_id IS NULL", "AND state = 'active'", 'site identity: a second write does not change the first'],
+  ['S171', store, 'AND (add_id IS NULL OR add_id = ${operationId}) AND ${won}\n              AND NOT EXISTS', 'AND (add_id IS NULL OR add_id = ${operationId})\n              AND NOT EXISTS', 'site identity: a second write does not change the first'],
+  ['S172', store, "AND x.state <> 'removed'\n", '\n', 'site identity: a Worker of a removed site is free again'],
+  ['S173', store, '(x.worker_id = ${identity.workerId} OR x.worker_name = ${site})', '(x.worker_name = ${site})', 'site identity: a Worker in use keeps the row without one'],
+  ['S174', store, '(x.worker_id = ${identity.workerId} OR x.worker_name = ${site})', '(x.worker_id = ${identity.workerId})', 'site identity: a Worker in use keeps the row without one'],
+  ['S175', store, "AND store_id = ${storeId} AND generation = ${generation} AND phase = 'active')", "AND generation = ${generation} AND phase = 'active')", 'site identity: a service of another store id writes none'],
   ['S01', store, 'WHERE ${fence} AND ${where}`', 'WHERE ${where}`', 'N4: after the generation moves'],
   ['S02', store, 'AND a.action = o.required_action AND a.digest = o.digest AND a.config_revision = ${configRevision}\n          AND ${approver})`',
     'AND a.action = o.required_action AND a.digest = o.digest AND a.config_revision = ${configRevision})`', 'N1: a withdrawal'],
