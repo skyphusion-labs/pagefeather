@@ -691,6 +691,13 @@ R=$T/v-b; v "$R" wc 229 1 0 0 1; vrun "$R"
 ok "MUST 12: b-dosql (the default) runs the arm with PF_TIER=WfP" "$([ "$(cat "$R/pftier.seen")" = WfP ] && echo 0 || echo 1)"
 R=$T/v-aa; v "$R" wc 229 1 0 0 1; vrun "$R" "" SITE_KIND=approach-a
 ok "MUST 12: approach-a runs the arm with PF_TIER=Hyperdrive" "$([ "$(cat "$R/pftier.seen")" = Hyperdrive ] && echo 0 || echo 1)"
+echo "-- #4715: the recording setting (box-recording-test.sh holds the cases; here are its mutants)"
+rec() { BOX_JOB=$1 bash "$here/box-recording-test.sh" >/dev/null 2>&1; }
+ok "#4715 positive control: the recording cases pass on the real box-job.sh" "$(rec "$here/box-job.sh" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/rec1.sh" 'PF_RECORDING=$RECORDING PF_KILL_AFTER' 'PF_KILL_AFTER'
+ok "MUTANT runarm does not pass the recording setting: the cases go red" "$(rec "$T/m/rec1.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rec2.sh" 'case $RECORDING in on|off) ;;' 'case $RECORDING in *) ;;'
+ok "MUTANT the preflight accepts any recording word: the cases go red" "$(rec "$T/m/rec2.sh" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/tier.sh" 'PF_TIER=$arm_tier timeout' 'PF_TIER=WfP timeout'
 R=$T/m-v-tier; v "$R" wc 229 1 0 0 1; vrun "$R" "$T/m/tier.sh" SITE_KIND=a
 ok "MUTANT PF_TIER hardcoded to WfP (the old line): kind a runs as WfP (the test can go red)" "$([ "$(cat "$R/pftier.seen")" = WfP ] && echo 0 || echo 1)"

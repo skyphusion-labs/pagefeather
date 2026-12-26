@@ -490,7 +490,14 @@ def pf_workers():
     return int(n)
 
 
-def config_text(suite, run_dir, suite_dir, stock=False, tier=None):
+# #4715, TM-RP1226 N18: whether an arm records. "on" leaves upstream's own trace, screenshot and video settings; "off" turns
+# all three off. The config puts the word in config.metadata.pfRecording, so the JSON report of the run states what it ran with.
+RECORDING = ("on", "off")
+
+
+def config_text(suite, run_dir, suite_dir, stock=False, tier=None, recording="on"):
+    if recording not in RECORDING:
+        raise Stop("recording must be one of %s" % ", ".join(RECORDING))
     rows = read_excludes(suite, tier)
     ign = [r.path for r in rows if r.kind == "file"]
     titles = [(r.path, r.title) for r in rows if r.kind == "title"]
@@ -597,11 +604,19 @@ def config_text(suite, run_dir, suite_dir, stock=False, tier=None):
     if os.environ.get("PF_BUNNY_CONFORMANCE_ORIGIN") or os.environ.get("PF_AZION_CONFORMANCE_ORIGIN"):
         if suite != "wp" or stock:
             raise Stop("Direct existing-site mode runs the WordPress suite only")
+        recording = "off"   # a run on an existing site never records, whatever was asked
         lines += [
-            "const privateUse = { trace: 'off', screenshot: 'off', video: 'off', serviceWorkers: 'block' };",
+            "const privateUse = { serviceWorkers: 'block' };",
             "config.use = { ...config.use, ...privateUse };",
             "config.projects = config.projects?.map( ( p ) => ( { ...p, use: { ...p.use, ...privateUse } } ) );",
         ]
+    if recording == "off":
+        lines += [
+            "const noRecording = { trace: 'off', screenshot: 'off', video: 'off' };",
+            "config.use = { ...config.use, ...noRecording };",
+            "config.projects = config.projects?.map( ( p ) => ( { ...p, use: { ...p.use, ...noRecording } } ) );",
+        ]
+    lines.append("config.metadata = { ...upstream.metadata, pfRecording: %s };" % json.dumps(recording))
     lines.append("export default config;")
     return "\n".join(lines) + "\n"
 
@@ -612,7 +627,8 @@ def cmd_config(a):
         raise Stop("no upstream config %s" % up)
     p = os.path.join(a.suite_dir, "pf-conformance.config.mjs")
     with open(p, "w") as f:
-        f.write(config_text(a.suite, a.run_dir, a.suite_dir, stock=getattr(a, "stock", False), tier=getattr(a, "tier", None)))
+        f.write(config_text(a.suite, a.run_dir, a.suite_dir, stock=getattr(a, "stock", False), tier=getattr(a, "tier", None),
+                            recording=getattr(a, "recording", "on")))
     print(p)
 
 
@@ -801,6 +817,7 @@ def main(argv=None):
     p.add_argument("--run-dir", required=True)
     p.add_argument("--stock", action="store_true", help="a stock baseline: upstream's own config (baseURL, storageState, globalSetup; for wc its projects too) plus our exclusions (wp, gb, wc, wc-api)")
     p.add_argument("--tier", choices=TIERS, help="the tier this run is on: applies its tier-scoped exclude rows")
+    p.add_argument("--recording", choices=RECORDING, default="on", help="off: no trace, screenshot or video (#4715); on: upstream's own settings")
     p = sub.add_parser("wp-env-without-gutenberg-plugin", help="write the gb wp-env config with the Gutenberg plugin not mounted (the core-only stock arm)")
     p.add_argument("--suite-dir", required=True, help="the Gutenberg checkout (it holds .wp-env.test.json)")
     p = sub.add_parser("check-state")
