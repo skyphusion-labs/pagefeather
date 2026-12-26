@@ -155,7 +155,7 @@ test('copy: the record names the file before it is there, and a file with that n
   assert.equal(loadRecord(recordPath).copies.length, 1);
 }));
 
-test('copy: a folder that others can open, and a link in its path, are refused', () => older(3, async ({ dir, recordPath, record, copy }) => {
+test('copy: a folder that others can open, and a folder that is a link, are refused', () => older(3, async ({ dir, recordPath, record, copy }) => {
   const folder = copiesFolder(recordPath);
   mkdirSync(folder, { mode: 0o755 });
   chmodSync(folder, 0o755);
@@ -164,10 +164,12 @@ test('copy: a folder that others can open, and a link in its path, are refused',
   mkdirSync(join(dir, 'real'), { mode: 0o700 });
   symlinkSync(join(dir, 'real'), folder);
   await assert.rejects(copy(), refused(/mode 700/));
-  symlinkSync(join(dir, 'real'), join(dir, 'link'));
-  await assert.rejects(copy({ recordPath: join(dir, 'link', 'management.json') }), refused(/no part of its path can be a link/));
   assert.equal(record.copies, undefined);
   assert.deepEqual(readdirSync(join(dir, 'real')).filter(name => name.endsWith('.db')), []);
+  // A link above it is no fault: the copy goes to the folder that the link names.
+  symlinkSync(join(dir, 'real'), join(dir, 'link'));
+  const { entry } = await copy({ recordPath: join(dir, 'link', 'management.json') });
+  assert.equal(dirname(entry.path), join(realpathSync(dir), 'real', 'copies'));
 }));
 
 test('copy: a store with an audit trail that is not whole gives no copy that a move can use', () => older(3, async ({ db, record, copy }) => {
@@ -210,15 +212,17 @@ test('copy: a copy is deleted by the path of the record and read back gone', () 
   listCopies(record, out);
   assert.ok(said.includes(`${copyName(entry)} version 1 sha256 ${entry.sha256}`));
   assert.ok(said.some(line => line.startsWith('half.db version 1 did not end')));
-  await assert.rejects(deleteCopy(record, recordPath, outside, out), refused(/is not in the folder/));
+  // A path outside the folder is never used: only its name counts.
+  await deleteCopy(record, recordPath, outside, out);
   assert.ok(existsSync(recordPath));
-  await assert.rejects(deleteCopy(record, recordPath, entry, out, () => {}), refused(/is still there/));
-  assert.equal(record.copies.length, 3);
+  assert.match(said.at(-1), /management\.json was not there, so this run did not delete it\. The record named it /);
+  await assert.rejects(deleteCopy(record, recordPath, entry, out, { unlink: () => {} }), refused(/is still there/));
+  assert.equal(record.copies.length, 2);
   for (const one of [entry, half]) {
     await deleteCopy(record, recordPath, one, out);
     assert.equal(existsSync(one.path), false);
   }
-  assert.deepEqual(loadRecord(recordPath).copies, [outside]);
+  assert.deepEqual(loadRecord(recordPath).copies, []);
   chmodSync(dirname(half.path), 0o755);
   record.copies = [half];
   writeFileSync(half.path, 'half', { mode: 0o600 });

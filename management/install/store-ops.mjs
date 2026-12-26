@@ -92,10 +92,10 @@ export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep, 
     // Versions 2 and 3 have a writer too, so a store of another install is seen before it is moved.
     if (version !== SCHEMA_VERSION) return { version, writer: [2, 3].includes(version) ? writerIn(await storeHead(driver)) : null, passkeys: 0 };
     await verifySchema(driver);
-    const writer = (await driver.read({ sql: 'SELECT store_id, generation FROM writer_authority WHERE singleton = 1',
+    const writer = (await driver.read({ sql: 'SELECT store_id, generation, phase FROM writer_authority WHERE singleton = 1',
       params: [] })).rows[0];
     const passkeys = (await driver.read({ sql: 'SELECT count(*) AS n FROM passkeys WHERE enabled = 1', params: [] })).rows[0].n;
-    return { version, writer: writer ? { storeId: writer.store_id, generation: writer.generation } : null, passkeys };
+    return { version, writer: writer ? { storeId: writer.store_id, generation: writer.generation, phase: writer.phase } : null, passkeys };
   }
 
   const writable = access => drivers[access.provider].writes === true || refuse(writesOff(access.provider));

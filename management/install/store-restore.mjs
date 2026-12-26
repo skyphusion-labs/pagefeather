@@ -6,7 +6,7 @@ import { dirname } from 'node:path';
 import { actions } from '../actions.mjs';
 import { SCHEMA_VERSION, headGuard, schemaDigest, storeHead, storeObjects, storedVersion } from '../schema.mjs';
 import { checks, nextLink } from '../store.mjs';
-import { refuse, restoreLine } from './record.mjs';
+import { copyPath, noCopyLeft, refuse, restoreLine } from './record.mjs';
 import { columnsOf, copyName, headParts, insertInto, newPrivate, openCopy, pages, readPrivate, sameHead, sha256, sideFiles, sqlite, tableDigests, writerIn } from './store-copy.mjs';
 import { NOT_READ, lostRights, mergeRights, rightsOf, sayOpenRights, sayRights, settleRights, shown } from './store-rights.mjs';
 import { BOOKMARK_DAYS } from './store-upgrade.mjs';
@@ -323,6 +323,8 @@ export async function restoreStore({ record, path, save, options, out, host }) {
   // The bookmark and the file of one copy are the same state. A restore can go from the bookmark to the file,
   // and never back.
   const toFile = open?.copy === name && open.from === 'bookmark' && from === 'file';
+  const lost = open && noCopyLeft(record, path);
+  if (lost) refuse(`${NOTHING} ${lost}`);
   if (open && !toFile && (open.copy !== name || open.from !== from)) refuse(`${NOTHING} ${restoreLine(record, path)}`);
   const entry = record.copies?.find(item => copyName(item) === name) ?? refuse(`The record names no such copy. "copies" lists them. ${NOTHING}`);
   // An older package does not see an open restore, so it can finish a move. This restore can then never go on.
@@ -344,7 +346,7 @@ export async function restoreStore({ record, path, save, options, out, host }) {
     if (!await host.ownCode()) refuse(`Cloudflare does not show that the deployed service is the one of this package. An older service would answer from the store before the restore ends. Use --from file: it closes the store first. ${NOTHING}`);
   }
   await host.stopped();
-  const copy = await openCopy(entry);
+  const copy = await openCopy(entry, copyPath(path, entry));
   try {
     await checkedCopy(copy, entry);
     const { writes } = record;

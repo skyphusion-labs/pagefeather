@@ -3,9 +3,9 @@
 // this is 16 hex characters of a digest of the API key (bunny.mjs). On Cloudflare it is the account id as
 // given, not a digest (cloudflare.mjs).
 import { randomBytes, randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { quoted } from './audit-lines.mjs';
 
@@ -98,12 +98,28 @@ export const commandLine = ({ provider }, path, words) => `pagefeather manage ${
 
 export const OLD_MOVE = 'This move was started by an older package. Finish or cancel it with that package. Nothing was changed.';
 
+export const deleteAll = (record, path) => commandLine(record, path, 'remove --delete-store');
+
+export const gone = path => { try { lstatSync(path); return false; } catch (error) { return error.code === 'ENOENT'; } };
+
+// The private copies are in the folder "copies" beside the record, by their names. The folder of the record can move
+// or be named through a link, so its path is read each time. The folder "copies" itself must not be a link.
+export function copiesFolder(recordPath) {
+  const folder = dirname(resolve(recordPath));
+  try { return join(realpathSync(folder), 'copies'); } catch { return join(folder, 'copies'); }
+}
+export const copyName = entry => basename(entry.path);
+export const copyPath = (recordPath, entry) => join(copiesFolder(recordPath), copyName(entry));
+
 // Only the same command goes on with a restore that stopped. No other command changes the store until then.
 // When a part of the service is gone, only the file of the copy is put back: it closes the store first.
-// A local delete takes the copies first, so one that stopped can leave an open restore with no copy.
-export const restoreLine = (record, path) => !record.copies?.some(copy => copy.path.endsWith(`/${record.restore.copy}`))
-  ? `A restore is not finished, and its copy is deleted. To end the delete of the store, run: ${commandLine(record, path, 'remove --delete-store')}`
-  : `A restore is not finished. Run this command again: ${commandLine(record, path,
+// A delete that stopped, or a person, can leave an open restore with no copy.
+export function noCopyLeft(record, path) {
+  const entry = record.copies?.find(copy => copyName(copy) === record.restore.copy);
+  if (entry && !gone(copyPath(path, entry))) return null;
+  return `A restore is not finished, and its copy is ${entry ? `not there: ${copyPath(path, entry)} If you have that file, put it back. If not` : 'deleted. To end the delete of the store'}, run: ${deleteAll(record, path)}`;
+}
+export const restoreLine = (record, path) => noCopyLeft(record, path) ?? `A restore is not finished. Run this command again: ${commandLine(record, path,
   `restore --copy ${record.restore.copy} --from ${['script', 'pullzone', 'domain'].some(kind => record.steps?.[kind]?.state === 'deleted') ? 'file' : record.restore.from} --confirm-lost-writes ${record.restore.count}`)}`;
 export function noOpenRestore(record, path) {
   // This package starts no move while a restore is open, so an older package started that one.

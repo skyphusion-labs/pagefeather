@@ -2,14 +2,16 @@
 // file with mode 600 in the folder "copies" beside the install record. It holds token digests, passkeys and
 // requests, so nothing of its content is printed. The record holds its path, SHA-256 and audit head.
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { schemaDigest, storeHead, storeObjects, storedVersion } from '../schema.mjs';
 import { managementStore } from '../store.mjs';
 import { privateRoot } from '../tenant-profile.mjs';
 import { quoted } from './audit-lines.mjs';
-import { commandLine, refuse, saveRecord } from './record.mjs';
+import { commandLine, copiesFolder, copyName, copyPath, deleteAll, gone, refuse, saveRecord } from './record.mjs';
+
+export { copiesFolder, copyName, copyPath } from './record.mjs';
 
 const PAGE = 100;
 const READS = 3;
@@ -28,9 +30,7 @@ export async function sqlite() {
 // The files that SQLite can keep beside a database file.
 export const sideFiles = path => ['-wal', '-shm', '-journal'].map(end => path + end);
 
-export const copiesFolder = recordPath => join(dirname(resolve(recordPath)), 'copies');
-
-const folderRule = folder => `The folder ${folder} must be a folder of this user with mode 700, and no part of its path can be a link. Nothing was changed.`;
+const folderRule = folder => `The folder ${folder} must be a folder of this user with mode 700, and it cannot be a link. Nothing was changed.`;
 
 // Make the folder if it is not there. It must be a real folder of this user, closed to others.
 async function openFolder(folder) {
@@ -216,18 +216,18 @@ export async function recordedCopy(driver, { record, recordPath, from, out, now 
   return { entry, unchanged };
 }
 
-// Open the copy of an entry. The bytes are read one time, and a new private file holds exactly the bytes that
+// Open the copy of an entry. path: where it is now. The bytes are read one time, and a new private file holds exactly the bytes that
 // passed the check. A change of the copy after that has no effect.
-export async function openCopy(entry) {
-  const { DatabaseSync, sqliteDriver } = await sqlite(), folder = dirname(entry.path);
+export async function openCopy(entry, file = entry.path) {
+  const { DatabaseSync, sqliteDriver } = await sqlite(), folder = dirname(file);
   if (gone(folder)) refuse(`The folder ${folder} is not there, so its copies cannot be read. Put the folder back at this path. Nothing was changed.`);
   if (!await privateRoot(folder) || (lstatSync(folder).mode & 0o777) !== 0o700) {
     refuse(`${folderRule(folder)} If it is yours, run: chmod 700 ${quoted(folder)}`);
   }
-  if (!entry.sha256) refuse(`The copy ${entry.path} did not end. It can be deleted and not restored. Nothing was changed.`);
-  const bytes = readPrivate(entry.path);
-  if (sha256(bytes) !== entry.sha256) refuse(`The copy ${entry.path} is not the file that the record names (SHA-256). Nothing was changed.`);
-  const path = entry.path + '.load';
+  if (!entry.sha256) refuse(`The copy ${file} did not end. It can be deleted and not restored. Nothing was changed.`);
+  const bytes = readPrivate(file);
+  if (sha256(bytes) !== entry.sha256) refuse(`The copy ${file} is not the file that the record names (SHA-256). Nothing was changed.`);
+  const path = file + '.load';
   unlinkIfThere(path);
   newPrivate(path, bytes);
   const db = new DatabaseSync(path);
@@ -236,7 +236,7 @@ export async function openCopy(entry) {
     const driver = sqliteDriver(db);
     const store = entry.from === 1 ? entry.storeId : writerIn(await storeHead(driver))?.storeId;
     if (await storedVersion(driver) !== entry.from || store !== entry.storeId) {
-      refuse(`The copy ${entry.path} has another store id or version than the record names. Nothing was changed.`);
+      refuse(`The copy ${file} has another store id or version than the record names. Nothing was changed.`);
     }
     return { driver, path, close };
   } catch (error) {
@@ -245,40 +245,36 @@ export async function openCopy(entry) {
   }
 }
 
-const gone = path => { try { lstatSync(path); return false; } catch (error) { return error.code === 'ENOENT'; } };
 function unlinkIfThere(path) { try { unlinkSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
 
-export const copyName = entry => basename(entry.path);
-
-// Delete one copy by the path of the record. It is not opened: a copy that did not end is no store.
-// The checks before a delete of a copy. It gives the files that are there. A record can be named through
-// a link to its folder, but the folder "copies" must not be a link.
-export async function checkCopy(recordPath, { path }) {
-  const real = folder => { try { return join(realpathSync(dirname(folder)), basename(folder)); } catch { return folder; } };
-  const folder = real(copiesFolder(recordPath));
+// The checks before a delete of a copy. It gives the files that are there, and the copy is the last one: while it is
+// there, the entry says the truth. It is not opened: a copy that did not end is no store.
+export async function checkCopy(recordPath, entry) {
+  const folder = copiesFolder(recordPath), path = copyPath(recordPath, entry);
   const stop = why => refuse(`The copy ${path} ${why}. It was not deleted. The record is kept.`);
-  if (real(dirname(path)) !== folder) stop(`is not in the folder ${folder}`);
-  const files = [];
-  for (const file of [path, path + '.load']) {
-    if (gone(file)) continue;
-    if (!await privateRoot(folder)) stop('is in a folder that is not a private folder of this user');
+  if (gone(folder)) return [];
+  if (!await privateRoot(folder)) stop('is in a folder that is not a private folder of this user, or that is a link');
+  return [path + '.load', path].filter(file => {
+    if (gone(file)) return false;
     let stat;
     try { stat = lstatSync(file); } catch { stop('was not read'); }
     if (!stat.isFile() || !mine(stat)) stop('is not a regular file of this user');
-    files.push(file);
-  }
-  return files;
+    return true;
+  });
 }
-export async function deleteCopy(record, recordPath, entry, out, unlink = unlinkSync) {
-  const { path } = entry;
-  for (const file of await checkCopy(recordPath, entry)) {
-    const stop = why => refuse(`The copy ${path} ${why}. It was not deleted. The record is kept.`);
+// done: gets each file that this run deleted.
+export async function deleteCopy(record, recordPath, entry, out, { unlink = unlinkSync, done = [] } = {}) {
+  const path = copyPath(recordPath, entry), files = await checkCopy(recordPath, entry);
+  for (const file of files) {
+    const stop = why => refuse(`The copy ${path} was not deleted: ${file} ${why}. Deleted: ${done.join(', ') || 'nothing'}. The record is kept. Run this command again.`);
     try { unlink(file); } catch (error) { stop(`was not deleted (${error.code ?? 'error'})`); }
     if (!gone(file)) stop('is still there');
+    done.push(file);
   }
   record.copies = record.copies.filter(item => item !== entry);
   saveRecord(recordPath, record);
-  out(`removed: the store copy ${path}`);
+  out(files.includes(path) ? `removed: the store copy ${path}`
+    : `The copy ${path} was not there, so this run did not delete it.${entry.path === path ? '' : ` The record named it ${entry.path}`}`);
 }
 
 // The copy to go back to: the last one of the generation of the record, or the newest one that ended.
@@ -296,7 +292,7 @@ export function noWriterRow(record, path) {
     : 'The record names no copy to go back to. If you have the version 1 store of before that move, put it back and run "upgrade". ' +
       (local ? `If not, start again with no management data. "remove --delete-store" refuses this store, because nothing shows that it is the one of the record. This command deletes nothing and names each file of the record: ${commandLine(record, path, 'remove')} ` +
         `Stop the service and delete by hand each file that you do not want to keep, and all of these: ${[record.storePath, ...sideFiles(record.storePath), path].map(quoted).join(' ')} Then run "install".`
-        : `If not, this command deletes all management data: ${commandLine(record, path, 'remove --delete-store')} After it, run "install".`)}`;
+        : `If not, this command deletes all management data: ${deleteAll(record, path)} After it, run "install".`)}`;
 }
 
 export function listCopies(record, out) {

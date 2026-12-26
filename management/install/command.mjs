@@ -9,7 +9,7 @@ import { HIDDEN } from './audit-lines.mjs';
 import { manager } from './engine.mjs';
 import { installLocal, localTarget, removeLocal, restoreLocal, sqliteAt, upgradeLocal } from './local.mjs';
 import { addArguments, addOperator, addVerbs } from './site-add-ops.mjs';
-import { moveStore, snapshotLeft, snapshotLine } from './move-store.mjs';
+import { moveOpen, moveStore, snapshotLeft, snapshotLine } from './move-store.mjs';
 import { checkArguments, operate } from './operator.mjs';
 import { defaultRecord, loadRecord, locked, noOpenRestore, refuse, reopen, restoreLine, saveRecord } from './record.mjs';
 import { copyName, deleteCopy, listCopies } from './store-copy.mjs';
@@ -302,6 +302,9 @@ async function manageCommand(argv, env, io, { store, openDriver, terminal = Bool
     else {
       checkArguments(verb, options, { record, terminal });
     }
+    // What is not finished. "status" names it also when the store refuses the read.
+    const left = verb !== 'status' ? [] : [record.restore && restoreLine(record, recordPath), record.move && moveOpen(record, recordPath),
+      snapshotLeft(recordPath) && snapshotLine(recordPath, record.move)].filter(Boolean);
     let opened;
     if (openDriver) opened = await openDriver(record);
     else if (target === 'local') opened = await sqliteAt(record.storePath);
@@ -311,13 +314,11 @@ async function manageCommand(argv, env, io, { store, openDriver, terminal = Bool
         ? await addOperator({ verb: add, options, record, recordPath, driver: opened.driver, env, out, terminal, actor,
           fetchImpl: extra.fetchImpl, sleep: extra.sleep, stat: extra.stat })
         : await operate({ command: verb, options, record, recordPath, driver: opened.driver, out, terminal, actor, sleep: extra.sleep });
-      if (verb !== 'status' || !snapshotLeft(recordPath)) return code;
-      out(snapshotLine(recordPath));
-      return 3;
+      for (const line of left) out(line);
+      return left.length ? 3 : code;
     }
-    // In the middle of a move the store can refuse "status". The file that is left is still named.
     catch (error) {
-      if (verb === 'status' && snapshotLeft(recordPath)) out(snapshotLine(recordPath));
+      for (const line of left) out(line);
       throw error;
     }
     finally { opened.close?.(); }

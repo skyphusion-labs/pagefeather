@@ -71,13 +71,13 @@ export function pipeline(db, body) {
 }
 
 // A protected read of the running service, simulated: as hosts/store.mjs, it serves only the database
-// of the version of this package whose writer is the configured store ID and generation, else 503. Then the bearer token is looked up
+// of the version of its code (this package, or state.serves for an older one) whose writer is the configured store ID and generation, else 503. Then the bearer token is looked up
 // in that database: 200 for a token that it holds, else 401.
-function serviceAnswer(db, storeId, generation, authorization) {
+function serviceAnswer(db, storeId, generation, authorization, version = SCHEMA_VERSION) {
   let writer = null;
   try { writer = db.prepare('SELECT store_id, generation, (SELECT max(version) FROM schema_version) AS version FROM writer_authority').get(); }
   catch { /* no such table: 503 */ }
-  if (!writer || writer.version !== SCHEMA_VERSION || writer.store_id !== storeId || String(writer.generation) !== generation) return 503;
+  if (!writer || writer.version !== version || writer.store_id !== storeId || String(writer.generation) !== generation) return 503;
   const token = /^Bearer (.+)$/.exec(authorization ?? '')?.[1];
   if (!token) return 401;
   const digest = createHash('sha256').update(token).digest('hex');
@@ -452,7 +452,7 @@ export function fakeCloud({ app = false } = {}) {
       const vars = Object.fromEntries(worker.bindings.map(binding => [binding.name, binding.text ?? binding.id]));
       const found = state.databases.get(vars.DB);
       return fromTheService(!state.serviceDown && found
-        ? serviceAnswer(found.db, vars.PF_MANAGEMENT_STORE_ID, vars.PF_MANAGEMENT_GENERATION, authorization) : 503);
+        ? serviceAnswer(found.db, vars.PF_MANAGEMENT_STORE_ID, vars.PF_MANAGEMENT_GENERATION, authorization, state.serves) : 503);
     }
     if (script?.published && pathname.startsWith('/api/v1/tenants/')) {
       state.calls.push(`service ${pathname}`);
@@ -462,7 +462,7 @@ export function fakeCloud({ app = false } = {}) {
       const token = script.live.get('PF_MANAGEMENT_DB_TOKEN');
       const reads = !state.serviceDown && found?.tokens.has(token) && !found.ending?.tokens.has(token);
       return fromTheService(reads ? serviceAnswer(found.db, script.liveVariables.get('PF_MANAGEMENT_STORE_ID'),
-        script.liveVariables.get('PF_MANAGEMENT_GENERATION'), authorization) : 503);
+        script.liveVariables.get('PF_MANAGEMENT_GENERATION'), authorization, state.serves) : 503);
     }
     // A workers.dev name or a version URL that is off, of a Worker that exists. That a live account answers
     // with this page is not proven.

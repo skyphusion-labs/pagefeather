@@ -75,7 +75,8 @@ rule of the pull zone that the install did not make, and exits 3. Such a rule ca
 visitor gets on a path that `status` does not read.
 
 If `--writes off` stops with an error, or exits 3, writes can still be on. Use `suspend`, then
-run the command again.
+run the command again. If a part of the install is deleted, the running service cannot show its switch: the
+command says so, exits 3 and names `install`, which makes the service whole again.
 
 ### Bunny
 
@@ -176,7 +177,8 @@ next `install` stops at the new store and names the way on. If it is 1, `install
 
 While the database can still be there (it is kept, its delete failed, or its service token was not
 proven to be ended), `remove --delete-store` keeps the private copies, an open restore and the list of
-rights.
+rights. A `move-store` that is not finished and its snapshot file stay until each of its two databases is at
+its end: the delete is proven, or you gave your word for it. The command says when your word ended the move.
 
 A Bunny key of another account also reads "absent". So the option is taken only when the key
 works (the provider answers a read) and one of these is true:
@@ -222,17 +224,19 @@ and it is refused. To move a store to a new schema, stop the service and run
 `upgrade --provider local`. See [the next part](#move-to-a-new-store-version).
 
 `remove --provider local` keeps the store file and the record, and prints the path of the store.
-With `--delete-store` it checks the store file first. It then deletes the private copies, the store file,
-its `-wal`, `-shm` and `-journal` files, and last the record. If a copy cannot be deleted, the store stays.
+With `--delete-store` it checks all files first: the store, the copies and the stores of a move. It then
+deletes the private copies, a file `STORE.restore` of a restore that a crash stopped, the other stores of the
+record, the store file, its `-wal`, `-shm` and `-journal` files, and last the record. If a copy cannot be
+deleted, each store stays. An open move and its snapshot file stay until the record is deleted.
 If a restore was open at a delete that stopped, `install` and `status` name `remove --delete-store` when
 the copy of that restore is gone. It deletes only a regular file
 that the record names and that holds the store id of the record. It deletes nothing for a link, a directory, another store or a missing store. If a delete
 fails, it says which files it deleted and keeps the record. Run it again to finish. A run that
 finishes a delete removes only the side files that were there at the store id check. The record is the
 only list of the files of an earlier store move, and `remove` names them. After the record is deleted,
-nothing names them. A file `STORE.restore` of a restore that a crash stopped is deleted before the store.
+nothing names them.
 If the store file is not there at a later run, that run says that it did not delete it. A `restore` that
-ends also ends a delete that stopped.
+ends also ends a delete that stopped. So does an `install` or `upgrade` that finds the right store there.
 
 It refuses while the local service runs. It checks two things: a program that answers on the
 port of the record, and a transaction on the store file. It does not see a service that was
@@ -246,7 +250,10 @@ and change nothing. `upgrade` moves it, and an older package cannot use the stor
 
 Before you start: finish or cancel each `move-store` with the older package. A move that an older
 package started is refused here: "This move was started by an older package. Finish or cancel it
-with that package. Nothing was changed." On local, stop the service. A version 1 store on
+with that package. Nothing was changed." Plain `remove` keeps such a move and its snapshot file, and says
+how the older package ends it. After that `remove`, a hosted service is gone, so run `install --writes off`
+of the older package first. On Bunny only `move-store --cancel` works then, if the move did not yet name the
+new store: the new pull zone has another host name. On local, stop the service. A version 1 store on
 Cloudflare or Bunny also needs `install --writes off` first, because it has no audit trail that
 shows a late write.
 
@@ -283,8 +290,12 @@ record keeps the list in `droppedGrants`. A word of another form is only counted
 
 The copy is one SQLite file with mode 600 in the folder `copies` (mode 700) beside the record. It
 holds token digests, grants, passkeys and the audit trail, so keep it as private as the record.
-The record holds its path and SHA-256. `copies` lists the copies, and `copies --delete NAME`
-deletes one. Delete it when the new version works. `remove` names each copy that it keeps, and
+The record holds its name and SHA-256. Each command looks for a copy by its name in the folder `copies`
+beside the record. So you can move or rename the folder of the record together with `copies`. The folder
+`copies` must not be a link. `copies` lists the copies, and `copies --delete NAME`
+deletes one. If its file is not there, the command says so and takes the entry out of the record. If the
+copy of an open restore is not there, put the file back, or run `remove --delete-store`. Delete a copy when
+the new version works. `remove` names each copy that it keeps, and
 `remove --delete-store` deletes them.
 
 An older package does not know the copies. On local, its `remove --delete-store` deletes the store
@@ -476,7 +487,8 @@ while a move is not finished, the service goes, and the record keeps the move an
 `move-store` or `move-store --cancel`. If only a part of the service is left, run `remove` first. Each
 command and `status` name these steps. This is also the way when the old store is retired already. On Bunny
 the service then has another `b-cdn.net` name, and the old passkeys do not work there. `remove --delete-store`
-drops the move. `remove` of version 0.8.0 also drops it: do not run it during a move, because
+ends the move only when both databases are at their end. If one delete fails, the move and the snapshot file
+stay, and the command prints the full command to run again. `remove` of version 0.8.0 drops the move: do not run it during a move, because
 no command opens the paused store again after that.
 
 Step 2 is refused while an operation is running, and the message does not name the site. Wait for
@@ -489,11 +501,13 @@ at the next start of the service and then does not block the move;
 the record. The new database then takes no write, and it cannot be used again. If the old store is
 retired and the new store does not answer, the old store stays closed to writes. The output says if
 the new store is open. Run the cancel again. A cancel also goes on when the new database is gone and
-the old store is not retired.
+the old store is not retired, or when the new database has no table yet, because the move stopped just after
+it was made. If the new database was not read, that is not taken as "no table".
 
-Two cases have no way out. The old store then stays closed to writes, and no command opens it:
+Two cases have no way out. The old store then stays closed to writes, and no command opens it.
+The old database still holds the data:
 
-- Bunny and Cloudflare: the old store is retired and the new database is gone (on local, run
+- Bunny and Cloudflare: the old store is retired and the new database is gone or given up (on local, run
   `move-store` again: it makes the new file again from the snapshot file);
 - the old store is retired and the snapshot file is gone or changed. Keep this file until the move
   ends.
