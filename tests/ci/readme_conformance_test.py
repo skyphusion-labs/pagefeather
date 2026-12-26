@@ -111,7 +111,7 @@ with tempfile.TemporaryDirectory() as d:
     rc, out = run(d)
     got = open(os.path.join(d, "R.md")).read()
     ok("multi: stock cells come from the older run", "| stock | stock | 5 of 5 | not measured | 7 of 8 | reference |" in got)
-    ok("multi: the repeat row is the cell, over the NOT RUN first row", "| old | Paid (old) | 5 of 5 | not measured | 240 of 244 |" in got)
+    ok("multi: the repeat row is the cell, over the NOT RUN first row", "| old | Paid (old) | 5 of 5 | not measured | 240 of 244 (2026-01-02) |" in got)
     ok("multi: M is the row's own total and a zero OURS is not ours", "240 of 244" in got and "ours (data loss)" not in got and "2 unexplained" in got)
     ok("multi: a NOT RUN row with no repeat reads not measured", "| new | Paid (new) | not measured | not measured | not measured | none |" in got)
     ok("multi: the older run's own rows are not used where a newer run has the tier", "1 of 5" not in got and "#5000" not in got)
@@ -239,6 +239,50 @@ with tempfile.TemporaryDirectory() as d:
     rc, out = run(d)
     got = open(os.path.join(d, "R.md")).read()
     ok("3133: with no unexpected test the unclassified part is gone (the guard can go red both ways)", "unclassified" not in got)
+
+# #4731: two regions of one setup are one row. The newest result wins, an older cell carries its date, and the region stays readable.
+TWO = """| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #2 aa wp | Paid (aa, Azure eastus) | 2026-01-02 | 4 | x | **19 expected, 3 unexpected of 22** |
+| #2 aa wc | Paid (aa, Azure eastus) | 2026-01-02 | 4 | x | **171 expected, 58 unexpected of 229** |
+| #3 aa wp | Paid (aa, Azure eastus2) | 2026-01-09 | 4 | x | **103 expected, 15 unexpected of 118** |
+| #3 bb wp | Paid (bb, Azure eastus2) | 2026-01-09 | 4 | x | **5 expected, 0 unexpected of 5** |
+| #3 bb wc | Paid (bb, Azure eastus2) | 2026-01-09 | 4 | x | **6 expected, 0 unexpected of 6** |
+"""
+TWO_README = "# T\n\n<!-- conformance:begin run=#2,#3 -->\nold\n<!-- conformance:end -->\n"
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, "res.md"), "w").write(TWO)
+    open(os.path.join(d, "R.md"), "w").write(TWO_README)
+    rc, out = run(d)
+    got = open(os.path.join(d, "R.md")).read()
+    ok("4731: two regions of one setup are one row, the region is not in its name", rc == 0 and got.count("\n| aa |") == 1 and "| aa | Paid (aa, Azure) |" in got)
+    ok("4731: the newest result wins and an older cell of the row shows its date", "| aa | Paid (aa, Azure) | 103 of 118 | 171 of 229 (2026-01-02) | not measured |" in got and "19 of 22" not in got)
+    ok("4731: a row whose cells share the newest date shows no date", "| bb | Paid (bb, Azure) | 5 of 5 | 6 of 6 | not measured |" in got)
+    ok("4731: the region of each result stays readable", "Azure region of the MySQL server: aa: WordPress eastus2, WooCommerce eastus; bb: eastus2." in got)
+    ok("4731: a dated cell still counts in the like for like rule", "Not like for like, WordPress: the totals differ (aa 118; bb 5)" in got
+       and "Not like for like, WooCommerce: the totals differ (aa 229; bb 6)" in got)
+    rc, out = run(d, "--check")
+    ok("4731: --check is green on the merged block", rc == 0)
+    open(os.path.join(d, "R.md"), "w").write(got.replace(" (2026-01-02)", ""))
+    ok("4731: --check is RED when the date is taken out by hand", run(d, "--check")[0] == 1)
+    open(os.path.join(d, "res.md"), "w").write(TWO.replace("| 2026-01-02 |", "| early January |"))
+    rc, out = run(d)
+    ok("4731: a counted row with no ISO date exits 2", rc == 2 and "date" in out)
+
+# #4731: a replaced row can be the only one that cites the classification; it stays linked, and the stock raw folder does not take its place.
+LINK = """| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #1 stock wp | stock | 2026-01-01 | n/a | x | **5 of 5 expected, 0 unexpected**. Raw: `docs/results-raw/cf1209/`. |
+| #2 aa wp | Paid (aa, Azure eastus) | 2026-01-02 | 4 | x | **4 expected, 1 unexpected of 5**. 1 OPEN. Raw: `docs/results-raw/rc1212/`. |
+| #2 bd wp | Paid (bd) | 2026-01-02 | 4 | x | **4 expected, 1 unexpected of 5**. 1 OPEN. |
+| #3 aa wp | Paid (aa, Azure eastus2) | 2026-01-09 | 4 | x | **5 expected, 0 unexpected of 5** |
+"""
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, "res.md"), "w").write(LINK)
+    open(os.path.join(d, "R.md"), "w").write("# T\n\n<!-- conformance:begin run=#1:stock,#2,#3 -->\nold\n<!-- conformance:end -->\n")
+    rc, out = run(d)
+    got = open(os.path.join(d, "R.md")).read()
+    ok("4731: the classification link stays on the run's own page, not on the stock raw folder", rc == 0 and "[classification](docs/results-raw/rc1212/README.md)" in got)
 
 # #3215: the README block links the failing-test file of the newest round that has one, by name only, and never a symlink.
 RF = """| Id | Plan | Date (UTC) | Wrangler | Command | Result |

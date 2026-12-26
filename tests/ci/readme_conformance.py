@@ -14,8 +14,9 @@ Every docs/results.md row whose Id starts with a tag is read. An Id is `<tag> <t
 is wp, wc or wc-api (one row may hold `wc and wc-api`; a row may end `, repeat`). A row whose Id ends in
 ` serial` is not a suite arm: it is skipped, but its plan counts for the next rule and its build counts for the footer. A plan cell `As above`
 takes the plan of the row before it in the same tag (the script exits 2 when there is none).
-A tier is the plan text of its rows.
-A table cell comes from the LAST listed run that has a row for that tier and suite; inside that run
+A tier is one setup: the plan text of its rows WITHOUT the Azure region (#4731), so a move to a new region makes no second row. The regions of the rows
+behind the cells are named in one line under the table.
+A table cell comes from the LAST listed run that has a row for that tier and suite; a cell from an older date than the newest cell of its row carries its date; inside that run
 a `, repeat` row wins over the first row. The cell is the row's own bold result:
 `**N of T expected, ...**`, `**N expected, M unexpected of T**` (M skipped may follow), or
 `**median M of T over K runs (A to B)**` (several runs of one arm, #2068: the cell is
@@ -38,7 +39,7 @@ The latest UTC date wins. For ties, use the last appended run (#3789). A canary 
 passed over (#4079): the block names its run, so an older run stays honest.
 
 The classification link is the first raw-run directory (`docs/results-raw/<dir>/`) cited by a row the table
-used: the newest tag's rows first, then earlier tags, newest first. The failing test names are linked too (#3215): a round's rows name their box (`box cq7k2mw-b01`), and the newest round whose file
+used: the newest tag's rows first, then earlier tags, newest first. A stock row's folder is not used while another row of a listed run cites one (#4731). The failing test names are linked too (#3215): a round's rows name their box (`box cq7k2mw-b01`), and the newest round whose file
 `docs/results/failures/<cq tag>.md` exists is linked after the classification (the folder is `results/failures/` next to RESULTS, or the one given by `--failures DIR`;
 only the file NAME is read here, the file itself is checked by tests/ci/failure_rows.py). The build is `Main <sha>` or `Release vX.Y.Z <sha>` (#4218) in a
 row's command cell, with or without a backtick before the sha.
@@ -75,6 +76,29 @@ RAN_MED = re.compile(r"^\*\*median (\d+(?:\.\d+)?) of (\d+) over (\d+) runs \((\
 STOP = re.compile(r"^\*\*(STOP|NOT RUN)")
 ISSUE = re.compile(r"#(\d{3,5})\b")
 REPO = "https://github.com/skyphusion-labs/pagefeather/issues/"
+REGION = re.compile(r"(, Azure) ([a-z]+[0-9]*)(?=\))")   # "Azure eastus2)" at the end of a plan cell (#4731)
+ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+
+
+def setup_of(plan):
+    """The name of a setup: its plan text without the Azure region."""
+    return REGION.sub(r"\1", plan)
+
+
+def date_of(row):
+    found = ISO_DATE.findall(row["date"])
+    if not found:
+        die("row has a count and no YYYY-MM-DD date: %s %s" % (row["tag"], row["tier"]))
+    return found[-1]
+
+
+def regions_of(picks, by):
+    """The Azure regions of the rows behind the counts of one setup: "eastus2", or "WordPress eastus2, WooCommerce eastus"; "" for none."""
+    got = [(s, REGION.search(picks[s]["plan"])) for s in SUITES if s in picks and by[s] != "not measured"]
+    got = [(s, m.group(2)) for s, m in got if m]
+    if len({r for _s, r in got}) > 1:
+        return ", ".join("%s %s" % (SUITE_NAMES[s], r) for s, r in got)
+    return got[0][1] if got else ""
 
 
 def die(msg):
@@ -222,7 +246,7 @@ def notes(rows, skip_issues=()):
 
 
 def build(results_text, tags, failures_dir=None):
-    """One table from several runs. Tier identity is the plan text. A cell comes from the last main run with a row
+    """One table from several runs. Tier identity is the setup (the plan text without the region). A cell comes from the last main run with a row
     for that tier and suite (a release run only where no main run measured it), and inside that run a ', repeat' row wins. Tier names come from the first run."""
     specs = [t.split(":", 1) if ":" in t else [t, None] for t in tags]
     tags = [t for t, _p in specs]
@@ -232,26 +256,28 @@ def build(results_text, tags, failures_dir=None):
     names, order = {}, []
     for _t, rows in per:
         for r in rows:
-            if r["plan"] not in names:
-                names[r["plan"]] = r["tier"]
-                order.append(r["plan"])
+            if setup_of(r["plan"]) not in names:
+                names[setup_of(r["plan"])] = r["tier"]
+                order.append(setup_of(r["plan"]))
     stock = [p for p in order if names[p].startswith("stock")]
     order = stock + [p for p in order if p not in stock]
     used = []
     totals = {s: {} for s in SUITES}    # suite -> plan -> the T of "N of T" (#3133: a column is like for like only when every T is the same)
     later_unclean = []                  # (tier, plan, [words]): a tier whose newest run did not end cleanly, so its count is from an earlier run (#4079, #4273)
     mixed = []                          # (tier, [(suite, run tag)]): a tier whose cells come from more than one run
+    regions = []                        # "tier: region" for the line under the table
+    dated = False                       # any cell carries its date
     out = ["| Tier | Plan | " + " | ".join(SUITE_NAMES[s] for s in SUITES) + " | Failures by class, our open bugs |",
            "| --- | --- | " + " | ".join("---" for _ in SUITES) + " | --- |"]
     for p in order:
-        by, chosen, failed = {}, [], []
+        by, picks, chosen, failed = {}, {}, [], []
         for s in SUITES:
             pick, last = None, None
-            mine = [r for _t, rows in per for r in rows if r["plan"] == p and s in r["suites"]]
+            mine = [r for _t, rows in per for r in rows if setup_of(r["plan"]) == p and s in r["suites"]]
             main_ran = any(not is_release(r) and not STOP.match(r["result"]) for r in mine)   # the table compares main: a release row counts only where no main run measured the suite
             rel_ran = not main_ran and any(is_release(r) and not STOP.match(r["result"]) for r in mine)   # then a main row that did not run hides nothing (#4272); a failed box is still named below
             for _t, rows in per:  # later runs overwrite earlier ones
-                cand = [r for r in rows if r["plan"] == p and s in r["suites"] and not (main_ran and is_release(r))
+                cand = [r for r in rows if setup_of(r["plan"]) == p and s in r["suites"] and not (main_ran and is_release(r))
                         and not (rel_ran and not is_release(r) and STOP.match(r["result"]) and not unclean(r["result"]))]
                 if cand:
                     last = cand[-1]
@@ -262,6 +288,7 @@ def build(results_text, tags, failures_dir=None):
                 failed.append("%s (%s)" % (SUITE_NAMES[s], unclean(last["result"])))   # the code and any counts it saw, so a worse newer count is not hidden
             if pick:
                 by[s] = cell(pick["result"])
+                picks[s] = pick
                 if pick not in chosen:
                     chosen.append(pick)
         used += chosen
@@ -271,10 +298,18 @@ def build(results_text, tags, failures_dir=None):
             m = re.search(r" of (\d+)(?: |$)", by.get(s, ""))
             if m:
                 totals[s][p] = m.group(1)
-        src = [(s, r["tag"]) for s in SUITES for r in chosen if s in r["suites"] and cell(r["result"]) == by.get(s)]
+        src = [(s, picks[s]["tag"]) for s in SUITES if s in picks]
         if len({t for _s, t in src}) > 1:
             mixed.append((names[p], src))
         note = "reference" if names[p].startswith("stock") else notes(chosen, tags)
+        where = regions_of(picks, by)
+        if where:
+            regions.append("%s: %s" % (names[p], where))
+        dates = {s: date_of(picks[s]) for s in picks if by[s] != "not measured"}
+        for s, day in dates.items():   # after the totals are read: a date is a label, not part of the count
+            if day < max(dates.values()):
+                by[s] += " (%s)" % day
+                dated = True
         out.append("| %s | %s | %s | %s |" % (names[p], p, " | ".join(by.get(s, "not measured") for s in SUITES), note))
     out.append("")
     for s in SUITES:
@@ -285,24 +320,30 @@ def build(results_text, tags, failures_dir=None):
         out.append("%s mixes runs: %s." % (tier, ", ".join("%s from %s" % (s, t) for s, t in src)))
     for tier, plan, words in later_unclean:
         out.append("%s, %s: a later run did not end cleanly, so these results are from an earlier run: %s." % (tier, plan, ", ".join(words)))
+    if regions:
+        out.append("Azure region of the MySQL server: %s." % "; ".join(regions))
+    if dated:
+        out.append("A date in a cell: that result is from an older run than the newest one in its row.")
     parts = []
     for t in tags:
         rows = [r for r in used if r["tag"] == t]
         if not rows:
             continue
-        who = "Stock" if all(r["plan"] in stock for r in rows) else "Pagefeather"
+        who = "Stock" if all(setup_of(r["plan"]) in stock for r in rows) else "Pagefeather"
         dates = ", ".join(sorted({r["date"] for r in rows}))
         cmds = [r["command"] for r in rows] + skipped[t]
         builds = sorted({sha + (" (%s)" % v if v else "") for c in cmds for v, sha in re.findall(r"\b(?:Main|Release (%s)) `?([0-9a-f]{7,40})\b" % RELEASE, c)})
         parts.append("%s: run %s, %s%s" % (who, t, dates, ", build " + ", ".join(builds) if builds else ""))
     # The classification page is the raw-run directory the newest run's rows cite, else an earlier run's.
     raw = None
-    for t in reversed(tags):
-        for r in used:
-            if r["tag"] == t and raw is None:
-                m = RAW_DIR.search(r["result"] + " " + r["command"])
-                if m:
-                    raw = "docs/results-raw/%s/README.md" % m.group(1)
+    every = [r for _t, rows in per for r in rows]   # a replaced row can be the only one that cites the classification (#4731)
+    for pool in ([r for r in used if setup_of(r["plan"]) not in stock], [r for r in every if setup_of(r["plan"]) not in stock], used):
+        for t in reversed(tags):
+            for r in pool:
+                if r["tag"] == t and raw is None:
+                    m = RAW_DIR.search(r["result"] + " " + r["command"])
+                    if m:
+                        raw = "docs/results-raw/%s/README.md" % m.group(1)
     fail_tag = None   # the newest round of the used rows that has a failing-test file (#3215); a symlink or a non-file is not one
     if failures_dir is not None:
         for r in used:   # `used` runs newest tag first, so the first file found is the newest round's
