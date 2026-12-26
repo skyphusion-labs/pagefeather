@@ -16,11 +16,19 @@ compare() is pure: the baseline, one arm and its failed names in, the lists out.
 The guard cannot read the upstream suites (no network in CI). So a name is "in the suite" when a pinned round reported it, and
 `suite_shas` must equal tests/conformance/pins.env: a pin move turns the guard red until the baseline is reviewed for the new suite.
 
-CLI:  python3 -I tests/ci/name_baseline.py --check <repo root>     exit 0 ok, 2 refused
+A change to the entries (`suites`) is a PR of its own (ernst TM-RP1226 SHOULD 1): check_alone() is red when such a diff also changes a
+file outside this data file and docs/, or a file under docs/results/, so a change cannot bring its own forgiveness or its own evidence.
+
+For a by-design entry the guard only proves that the cited text exists in one line of the cited file. It does not judge the text: the reviewer
+of the PR must judge whether that line states the limit.
+
+CLI:  python3 -I tests/ci/name_baseline.py --check <repo root>              exit 0 ok, 2 refused
+      python3 -I tests/ci/name_baseline.py --alone <repo root> <base sha>   exit 0 ok, 2 refused; an empty sha passes only outside a PR and the merge queue
 """
 import json
 import os
 import re
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -104,16 +112,24 @@ def _unique_keys(pairs):
     return out
 
 
+def loads(data):
+    """Validate the bytes of the baseline file. Returns the data. Raises BaselineError."""
+    try:
+        _need(len(data) <= MAX_BYTES, "TOO_LARGE")
+        b = json.loads(data.decode("ascii"), object_pairs_hook=_unique_keys)
+    except (ValueError, RecursionError):
+        raise BaselineError("UNREADABLE") from None
+    return _validate(b)
+
+
 def load(path):
     """Read and validate the baseline file. Returns the data. Raises BaselineError."""
     try:
         with open(path, "rb") as f:
             data = f.read(MAX_BYTES + 1)
-        _need(len(data) <= MAX_BYTES, "TOO_LARGE")
-        b = json.loads(data.decode("ascii"), object_pairs_hook=_unique_keys)
-    except (OSError, ValueError, RecursionError):
+    except OSError:
         raise BaselineError("UNREADABLE") from None
-    return _validate(b)
+    return loads(data)
 
 
 def _pins(root):
@@ -170,6 +186,42 @@ def check(root):
     return b
 
 
+def _git(root, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(["git", "-C", root] + list(args), capture_output=True, timeout=120, env=env)
+
+
+def check_alone(root, base_sha):
+    """The diff base_sha..HEAD of `root`. Returns why it passes; raises BaselineError. A read that fails is a refusal."""
+    path = "tests/ci/" + BASELINE_NAME
+    _need(isinstance(base_sha, str) and _SHA.fullmatch(base_sha), "BASE", "not a commit sha")
+    if _git(root, "cat-file", "-e", base_sha + "^{commit}").returncode != 0:
+        for _ in range(4):   # github.com drops a connection now and then (#3084)
+            if _git(root, "fetch", "-q", "--no-tags", "--depth=1", "origin", base_sha).returncode == 0:
+                break
+    diff = _git(root, "diff", "--name-only", "-z", "--no-renames", base_sha, "HEAD")
+    _need(diff.returncode == 0, "BASE", "no diff")
+    changed = [p.decode("utf-8", "replace") for p in diff.stdout.split(b"\0") if p]
+    if path not in changed:
+        return "the baseline did not change"
+    listed = _git(root, "ls-tree", "--name-only", base_sha, "--", path)
+    _need(listed.returncode == 0, "BASE", "no tree")
+    if not listed.stdout.strip():
+        return "the baseline is new"
+    old = _git(root, "show", "%s:%s" % (base_sha, path))
+    try:
+        _need(old.returncode == 0, "BASE", "no old file")
+        entries = json.loads(old.stdout.decode("ascii"))["suites"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise BaselineError("BASE", "old file unreadable") from None
+    if load(os.path.join(root, *path.split("/")))["suites"] == entries:
+        return "no entry changed"
+    # docs/results/ holds the evidence that check() proves an entry from, so it never changes together with an entry (ernst, review of PR 4742, S1).
+    other = [p for p in changed if p != path and (not p.startswith("docs/") or p.startswith("docs/results/"))]
+    _need(not other, "NOT_ALONE", "%d other files change beside the entries" % len(other))
+    return "the entries change in a PR of their own"
+
+
 def _repeats_of(repeats, name):
     """(runs, failed) of one name. No entry is (0, 0): the repeats did not run."""
     got = repeats.get(name, (0, 0))
@@ -223,8 +275,21 @@ def compare(baseline, kind, suite, state, failed=(), unreadable=0, repeats=None)
 
 
 def main(argv):
+    if len(argv) == 4 and argv[1] == "--alone":
+        if not argv[3] and os.environ.get("GITHUB_EVENT_NAME") not in ("pull_request", "merge_group"):
+            print("name_baseline: alone: no base commit on this event, not judged")
+            return 0
+        try:
+            print("name_baseline: alone: %s" % check_alone(argv[2], argv[3]))
+        except BaselineError as e:
+            print("name_baseline: refused: %s %s" % (e.code, e.where), file=sys.stderr)
+            return 2
+        except (OSError, subprocess.SubprocessError):
+            print("name_baseline: refused: BASE", file=sys.stderr)
+            return 2
+        return 0
     if len(argv) != 3 or argv[1] != "--check":
-        print("name_baseline: usage: --check <repo root>", file=sys.stderr)
+        print("name_baseline: usage: --check <repo root> | --alone <repo root> <base sha>", file=sys.stderr)
         return 2
     try:
         b = check(argv[2])

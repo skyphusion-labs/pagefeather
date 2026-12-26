@@ -13,6 +13,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import results as R  # noqa: E402
+import rfakes as F  # noqa: E402
 
 END_DONE = {"end": "done", "code": "DONE", "line": "", "rc": 0, "arms": {a: {"expected": e, "unexpected": u, "skipped": 0, "flaky": 0, "total": e + u, "want": e + u, "match": True}
                                                                             for a, (e, u) in {"wp": (19, 3), "wc": (193, 36), "wc-api": (214, 0)}.items()}}
@@ -21,7 +22,10 @@ INFO = {"tag": "cq7k2m", "sha": "a" * 40, "mode": "round", "date": "2026-12-17",
 
 
 def out_of(rows, issues=(), closed=True):
-    return {"status": "closed", "tag": "cq7k2m", "codes": [], "rows": list(rows), "issues": list(issues), "closed": closed}
+    out = {"status": "closed", "tag": "cq7k2m", "codes": [], "rows": list(rows), "issues": list(issues), "closed": closed}
+    if closed:
+        out["verdict"] = F.PASS_VERDICT
+    return out
 
 
 class Rows(unittest.TestCase):

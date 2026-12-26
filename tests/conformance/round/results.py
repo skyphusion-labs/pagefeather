@@ -22,6 +22,7 @@ import classify as C  # noqa: E402
 import failures as FL  # noqa: E402
 import kinds as K  # noqa: E402
 import latency as LAT  # noqa: E402
+import verdict as VD  # noqa: E402
 LR = LAT.LR   # tests/ci/latency_rows.py: the one reader and writer of the latency run file
 FR = FL.FR    # tests/ci/failure_rows.py: the one reader and writer of the failing-test run file (#3215)
 
@@ -301,12 +302,20 @@ def failures_file(out):
 
 def validate_out(obj):
     """The artifact is data. Every field is re-checked by a fixed schema; any odd byte refuses the whole artifact (fixed code, no echo)."""
-    if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed", "latency", "failures"}:
+    if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed", "latency", "failures", "verdict", "saved_verdict"}:
         raise ValueError("OUT_SHAPE")
     if obj["status"] not in ("no_round", "open", "closed", "record_bad", "pin_refused", "stopped") or not isinstance(obj.get("closed"), bool):
         raise ValueError("OUT_STATUS")
     if not isinstance(obj["tag"], str) or not re.fullmatch(r"cq[a-z0-9]{4}|\?", obj["tag"]):
         raise ValueError("OUT_TAG")
+    if obj["closed"] != ("verdict" in obj):   # #4658: a pass that closes a round carries its verdict, and no other pass does; a verdict that is dropped never reads as green
+        raise ValueError("OUT_VERDICT")
+    if "verdict" in obj:
+        if obj["tag"] == "?":
+            raise ValueError("OUT_VERDICT")
+        VD.check(obj["verdict"])
+    if "saved_verdict" in obj and (obj["status"] != "closed" or obj["closed"] or obj["saved_verdict"] not in VD.WORDS + ("unreadable",)):   # #4658: only a pass that finds a closed round carries it
+        raise ValueError("OUT_VERDICT")
     for r in obj["rows"]:
         if not isinstance(r, str) or _ROW.fullmatch(r) is None:
             raise ValueError("OUT_ROW")
@@ -476,6 +485,8 @@ def open_pr(api, out, files, base="main", now_tag="0"):
             "Rows: %d. Only docs/results.md and the README block change%s%s. Nothing here was read by a person before it was written.\n"
             % (out["tag"], len(out["rows"]), ", and one new latency run file is created" if lat_paths else "",
                ", and one new failing-test file is created (names that matched the strict rule, and a count of those that did not)" if fail_paths else ""))
+    if "verdict" in out:
+        body += "\n" + VD.report(out["tag"], out["verdict"])
     c, pr = api("POST", "/repos/%s/pulls" % REPO, {"title": "docs(conformance): results of round %s" % out["tag"], "head": branch, "base": base, "body": body})
     if c not in (200, 201):
         raise ValueError("API_PR")

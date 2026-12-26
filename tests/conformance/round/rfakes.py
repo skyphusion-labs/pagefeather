@@ -11,6 +11,7 @@ import collect as CO  # noqa: E402
 import cstate as CS  # noqa: E402
 import plan as P  # noqa: E402
 import record as REC  # noqa: E402
+import verdict as VD  # noqa: E402
 from fakes import FakeOps, UUID, TID  # noqa: E402
 from kinds import Refused  # noqa: E402
 
@@ -18,6 +19,13 @@ TAG, SHA, KEY, RUN = "cq7k2m", "a" * 40, b"k" * 32, "run000000000001"
 import kinds as K  # noqa: E402
 import start as ST  # noqa: E402
 CREATED = 1_000_000
+# The mutation harnesses run these tests from a copy that is no git checkout, so the commit of the checkout is a fixed one here. verdict_test.py tests the real reader.
+REAL_OWN_COMMIT, COMMIT = VD.own_commit, "c" * 40
+VD.own_commit = lambda: COMMIT
+# A verdict of the closed schema with one proven suite arm, for the artifacts that tests write by hand.
+PROVEN_ARM = dict({"tier": "p-approach-a", "arm": "wp", "why": ""}, **{k: [] for k in VD.NAME_LISTS})
+PASS_VERDICT = {"verdict": "pass", "commit": COMMIT, "baseline_sha256": "d" * 64, "arms": [PROVEN_ARM], "jobs_not_done": [], "latency_missing": [],
+                "mode": "canary", "kinds": ["p-approach-a"]}
 # The fixture deadline is START's own rule (start.py: now + the longest job life + DEADLINE_SLACK_S), taken as the widest over every kind and both modes, so it does not
 # depend on any one ARM_SECS: a rerun fits while the box died inside the slack, whatever the canary cap is (pagefeather#3320). The tests that need no room pass deadline_off.
 DEADLINE_OFF = max(j["token_ttl_s"] for _m in K.MODES for j in P.make_plan("cq7k2m", "a" * 40, _m, list(K.KIND_NAMES))["plan"]["jobs"]) + ST.DEADLINE_SLACK_S
@@ -34,11 +42,14 @@ def conditions(arms, failures="none"):
     return "\n".join(out).encode()
 
 
-PASSING = {"wp": (22, 0, 0, 0, 640000, 22), "wc": (229, 0, 0, 0, 6000000, 229), "wc-api": (214, 0, 0, 0, 1000000, 214)}
+PASSING = {"wp": (118, 0, 0, 0, 640000, 118), "wc": (229, 0, 0, 0, 6000000, 229), "wc-api": (214, 0, 0, 0, 1000000, 214)}
+NO_FAILURES = json.dumps({"stats": {"expected": 1, "unexpected": 0, "skipped": 0, "flaky": 0}, "suites": [{"title": "a.spec.js", "file": "a.spec.js", "suites": [], "specs": [
+    {"title": "a test that passes", "ok": True, "file": "a.spec.js", "tests": [{"status": "expected", "results": [{"status": "passed", "retry": 0}]}]}]}]}).encode()   # the shape of a Playwright report with no failed test
 
 
 def good_output():
-    return {"decision": "release", "hits": 0, "patterns": {}, "files": {"conditions.txt": conditions(PASSING), "job.log": b"finalize start (job rc 0)\n"}}
+    return {"decision": "release", "hits": 0, "patterns": {}, "files": {"conditions.txt": conditions(PASSING), "job.log": b"finalize start (job rc 0)\n",
+                                                                   **{"report-%s.json" % a: NO_FAILURES for a in PASSING}}}
 
 
 def stop_output(text, rc=None):
@@ -79,6 +90,9 @@ class FakeStore:
         self.rec_bytes, self.cs_bytes = REC.seal(rec, self.key), CS.seal(cs, self.key)
         self.history.append(rec["counter"])
         self.saves += 1
+
+    def saved_verdict(self, run_id):
+        return CS.open_signed(self.cs_bytes, self.key, run_id).get("verdict") if self.cs_bytes else None
 
     def release_lock(self, run_id):
         assert run_id == RUN

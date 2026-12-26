@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Tests of tests/ci/name_baseline.py (#4658, #3662): the pinned test-name baseline, its guard and the comparison."""
+import contextlib
 import copy
+import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -196,6 +200,93 @@ class Guard(unittest.TestCase):
         with open(pins, "w", encoding="utf-8") as f:
             f.write(text.replace("WC_SHA=67e0", "WC_SHA=0000"))
         self.assertEqual(self.refused(lambda d: None), "SUITE_MOVED")
+
+
+class Alone(unittest.TestCase):
+    """A change to the entries is a PR of its own (ernst TM-RP1226 SHOULD 1). A real throwaway git repo."""
+
+    PATH = "tests/ci/name_baseline.json"
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.git("init", "-q")
+        self.write("product.txt", "one")
+        self.first = self.commit()
+        self.data = base()
+        self.put(self.data)
+        self.base = self.commit()
+
+    def git(self, *args):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        return subprocess.run(["git", "-C", self.d] + who + list(args), check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+    def write(self, path, text):
+        full = os.path.join(self.d, *path.split("/"))
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def put(self, data):
+        self.write(self.PATH, json.dumps(data))
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "c")
+        return self.git("rev-parse", "HEAD")
+
+    def alone(self, sha=None):
+        try:
+            return NB.check_alone(self.d, sha or self.base)
+        except NB.BaselineError as e:
+            return e.code
+
+    def forgiving(self):
+        d = copy.deepcopy(self.data)
+        d["suites"]["wp"].append(dict(d["suites"]["wp"][0], name=PLANTED))
+        return d
+
+    def test_an_entry_change_with_a_product_change_is_red(self):
+        self.put(self.forgiving())
+        self.write("product.txt", "two")
+        self.commit()
+        self.assertEqual(self.alone(), "NOT_ALONE")
+
+    def test_an_entry_change_with_docs_only_passes(self):
+        self.put(self.forgiving())
+        self.write("/".join(("docs", "note.md")), "why")   # a path of the throwaway repo, not of this one
+        self.commit()
+        self.assertEqual(self.alone(), "the entries change in a PR of their own")
+
+    def test_an_entry_change_with_its_own_evidence_is_red(self):   # --check proves an entry from the run files
+        self.put(self.forgiving())
+        self.write("/".join(("docs", "results", "failures", "cq7k2m.md")), "edited")
+        self.commit()
+        self.assertEqual(self.alone(), "NOT_ALONE")
+
+    def test_a_pin_move_with_no_entry_change_passes(self):
+        d = copy.deepcopy(self.data)
+        d["suite_shas"]["woocommerce"] = "0" * 40
+        self.put(d)
+        self.write("tests/conformance/pins.env", "WC_SHA=" + "0" * 40)
+        self.commit()
+        self.assertEqual(self.alone(), "no entry changed")
+
+    def test_a_product_change_alone_and_a_new_baseline_pass(self):
+        self.write("product.txt", "two")
+        self.commit()
+        self.assertEqual((self.alone(), self.alone(self.first)), ("the baseline did not change", "the baseline is new"))
+
+    def test_a_base_that_cannot_be_read_is_red(self):
+        for sha in ("0" * 40, "main", "-x"):
+            self.assertEqual(self.alone(sha), "BASE", sha)
+
+    def test_the_command_refuses_an_empty_base_on_a_pull_request_only(self):
+        for event, want in (("pull_request", 2), ("merge_group", 2), ("schedule", 0)):
+            with mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": event}), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(NB.main(["x", "--alone", self.d, ""]), want, event)
 
 
 if __name__ == "__main__":
