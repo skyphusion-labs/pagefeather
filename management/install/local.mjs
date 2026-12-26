@@ -6,8 +6,8 @@ import { SCHEMA_VERSION, migrateStore, storeHead } from '../schema.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
 import { quoted } from './audit-lines.mjs';
 import { stoppedAt } from './local-port.mjs';
-import { dropSnapshot, OLD_MOVE } from './move-store.mjs';
-import { EMPTY_STORE, loadRecord, locked, newRecord, noOpenRestore, OLD_SCHEMA, OLD_STORE, refuse, restoreLine, saveRecord, switchText } from './record.mjs';
+import { dropSnapshot, keptMove, moveOpen, notOurMove, OLD_MOVE, UNFINISHED } from './move-store.mjs';
+import { EMPTY_STORE, copyPath, gone, loadRecord, locked, newRecord, noOpenRestore, OLD_SCHEMA, OLD_STORE, refuse, restoreLine, saveRecord, switchText } from './record.mjs';
 import { checkCopy, copiesFolder, deleteCopy, recordedCopy, sideFiles, sqlite, writerIn } from './store-copy.mjs';
 import { localRestore, restoreFile, restoreStore } from './store-restore.mjs';
 import { WENT_BACK, openRights, wentBack } from './store-rights.mjs';
@@ -45,12 +45,28 @@ export function startCommand(record, program = serve) {
     `--allow-net=127.0.0.1:${port} ${quoted(program)}`].join(' ');
 }
 
+// A store file that is lost comes before an open move: neither "install" nor "move-store" goes on without it.
+const noStore = record => `The store ${record.storePath} is not there. It is not made again.${!record.store.deleting ? ''
+  : record.copies?.length && !record.move ? ' A delete did not end. "copies" lists the private copies, and "restore" puts one back.'
+    : ' A delete did not end. Run "remove --delete-store" again.'}`;
+const openMove = (record, recordPath) => {
+  const other = notOurMove(record, recordPath);
+  return record.restore ? OLD_MOVE : other ? `${other} Nothing was changed.` : UNFINISHED;
+};
+// The right store is there, so a delete that stopped before is over: its mark must not let a later delete go on.
+async function storeIsBack(record, recordPath, driver) {
+  if (!record.store.deleting || writerIn(await storeHead(driver))?.storeId !== record.storeId) return;
+  delete record.store.deleting;
+  saveRecord(recordPath, record);
+}
+
 export async function installLocal({ options, recordPath, out, actor }) {
   return locked(recordPath, async () => {
     await sqlite();
     let record = loadRecord(recordPath);
     if (record && record.provider !== 'local') refuse('The record belongs to another provider. Nothing was run.');
-    if (record?.move) refuse(record.restore ? OLD_MOVE : 'A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
+    if (record?.store.setUp && !existsSync(record.storePath)) refuse(noStore(record));
+    if (record?.move) refuse(openMove(record, recordPath));
     const port = Number(options.port ?? (record ? new URL(record.origin).port || 80 : 8080));
     if (!Number.isInteger(port) || port < 1 || port > 65535) refuse('--port must be a port number.');
     const origin = new URL(`http://localhost:${port}`).origin;
@@ -62,11 +78,6 @@ export async function installLocal({ options, recordPath, out, actor }) {
     } else {
       if (record.origin !== origin) refuse('A new port is a new origin, and passkeys belong to the origin. Nothing was changed.');
       if (options.store !== undefined && resolve(options.store) !== record.storePath) refuse('The record names another store. Nothing was changed.');
-      if (record.store.setUp && !existsSync(record.storePath)) {
-        refuse(`The store ${record.storePath} is not there. It is not made again.${!record.store.deleting ? ''
-          : record.copies?.length ? ' A delete did not end. "copies" lists the private copies, and "restore" puts one back.'
-            : ' A delete did not end. Run "remove --delete-store" again.'}`);
-      }
     }
     // A store that this package cannot use stays as it is. Only "off" can go in the record.
     const version = record.store.setUp && !record.restore ? await versionAt(record.storePath) : SCHEMA_VERSION;
@@ -86,6 +97,10 @@ export async function installLocal({ options, recordPath, out, actor }) {
     if (!existsSync(record.storePath)) {
       mkdirSync(dirname(record.storePath), { recursive: true, mode: 0o700 });
       closeSync(openSync(record.storePath, 'wx', 0o600));
+    }
+    if (record.store.deleting) {
+      const { driver, close } = await sqliteAt(record.storePath);
+      try { await storeIsBack(record, recordPath, driver); } finally { close(); }
     }
     if (!record.store.setUp) {
       const { driver, close } = await sqliteAt(record.storePath);
@@ -161,11 +176,6 @@ function fileId(path) {
   }
 }
 
-const gone = path => {
-  try { lstatSync(path); return false; }
-  catch (error) { return error.code === 'ENOENT'; }
-};
-
 // A file of this user, or nothing. A link, a directory and each other thing are refused.
 function ownFile(path, stop = why => refuse(`${path} ${why}. Nothing was deleted.`)) {
   let stat;
@@ -190,26 +200,14 @@ const otherStores = record => [...record.retired ?? [],
   ...record.move?.path && !record.move.pointed ? [{ path: record.move.path, storeId: record.move.destination.storeId, open: true }] : []];
 
 // Each one is deleted only if it is the store of this record. A new one can have no writer yet.
-async function removeOthers(record, recordPath, out, unlink) {
-  for (const other of otherStores(record)) {
-    const files = [other.path, ...sideFiles(other.path)];
-    if (files.map(file => ownFile(file))[0]) {
-      const found = await storeIn(other.path);
-      if (found !== other.storeId && !((other.open || other.copy) && found === null)) {
-        refuse(`The file ${other.path} is not the store of this record. It was not deleted.`);
-      }
-    }
-    for (const file of files) {
-      if (!ownFile(file)) continue;
-      try { unlink(file); }
-      catch (error) { refuse(`Not all was deleted. ${file} was not deleted (${error.code ?? 'error'}). The record is kept.`); }
-    }
-    record.retired = (record.retired ?? []).filter(item => item.path !== other.path);
-    if (other.open) delete record.move;
-    saveRecord(recordPath, record);
-    out(`removed: the store database ${other.path}`);
+async function checkOther(other) {
+  const files = [other.path, ...sideFiles(other.path)].filter(file => ownFile(file));
+  if (files[0] !== other.path) return files;
+  const found = await storeIn(other.path);
+  if (found !== other.storeId && !((other.open || other.copy) && found === null)) {
+    refuse(`The file ${other.path} is not the store of this record. Nothing was deleted.`);
   }
-  dropSnapshot(recordPath);
+  return files;
 }
 
 // The record is the only inventory: this deletes each store file that it names, and the record.
@@ -225,7 +223,8 @@ export async function removeLocal({ options, recordPath, out, unlink = unlinkSyn
     if (!options.deleteStore) {
       for (const other of otherStores(record)) out(`kept: the store database ${other.path}`);
       out(`kept: the store database ${path}`);
-      for (const { path: copy } of record.copies ?? []) out(`kept: the store copy ${copy}`);
+      for (const entry of record.copies ?? []) out(`kept: the store copy ${copyPath(recordPath, entry)}`);
+      if (record.move) out(keptMove(record, recordPath, moveOpen(record, recordPath)));
       out('Nothing was deleted, and the record is kept. To delete the store and the record, add --delete-store.');
       return 0;
     }
@@ -245,10 +244,35 @@ export async function removeLocal({ options, recordPath, out, unlink = unlinkSyn
       const other = files.find((file, i) => fileId(file) !== null && fileId(file) !== mark.files[i]);
       if (other) refuse(`The file ${other} is not the one that was beside the store of this record. Nothing was deleted.`);
     }
+    const others = [];
+    for (const other of otherStores(record)) others.push({ path: other.path, there: (await checkOther(other)).includes(other.path) });
     for (const entry of record.copies ?? []) await checkCopy(recordPath, entry);
-    await removeOthers(record, recordPath, out, unlink);
-    for (const entry of record.copies ?? []) await deleteCopy(record, recordPath, entry, out, unlink);
-    for (const file of half) unlink(file);
+    // All is checked. From here each stop says what this run deleted. An open move and its snapshot stay until the
+    // record goes: with them, the store is opened again.
+    const done = [];
+    const stopped = (file, why) => {
+      // With the store file still here, the next run checks it again.
+      if (record.store.deleting && !gone(path)) {
+        delete record.store.deleting;
+        saveRecord(recordPath, record);
+      }
+      refuse(`Not all was deleted. ${file} ${why}. Deleted: ${done.join(', ') || 'nothing'}. ` +
+        'The record is kept. Run this command again.');
+    };
+    const deleteFile = file => {
+      // A side file can change after the check above, so what was deleted is said.
+      if (file !== recordPath && !ownFile(file, why => stopped(file, why))) return;
+      try { unlink(file); }
+      catch (error) { stopped(file, `was not deleted (${error.code ?? 'error'})`); }
+      if (!gone(file)) stopped(file, 'is still there');
+      done.push(file);
+    };
+    for (const entry of [...record.copies ?? []]) await deleteCopy(record, recordPath, entry, out, { unlink, done });
+    for (const file of half) deleteFile(file);
+    for (const other of others) {
+      for (const file of [other.path, ...sideFiles(other.path)]) deleteFile(file);
+      out(other.there ? `removed: the store database ${other.path}` : `The store database ${other.path} was not there, so this run did not delete it.`);
+    }
     // The main file goes before its side files. If its delete fails, the store keeps them and its data. While
     // the record is here, "install" makes no new database beside what is left.
     if (main) {
@@ -257,24 +281,9 @@ export async function removeLocal({ options, recordPath, out, unlink = unlinkSyn
       record.store.deleting = { storeId: record.storeId, files: files.map(fileId) };
       saveRecord(recordPath, record);
     }
-    const done = [];
-    const stopped = (file, why) => {
-      // With the store file still here nothing was deleted, and the next run checks it again.
-      if (!done.length && !gone(path)) {
-        delete record.store.deleting;
-        saveRecord(recordPath, record);
-      }
-      refuse(`Not all was deleted. ${file} ${why}. Deleted: ${done.join(', ') || 'nothing'}. ` +
-        'The record is kept. Run this command again.');
-    };
-    for (const file of [...files, recordPath]) {
-      // A side file can change after the check above, so what was deleted is said.
-      if (file !== recordPath && !ownFile(file, why => stopped(file, why))) continue;
-      try { unlink(file); }
-      catch (error) { stopped(file, `was not deleted (${error.code ?? 'error'})`); }
-      if (!gone(file)) stopped(file, 'is still there');
-      done.push(file);
-    }
+    for (const file of files) deleteFile(file);
+    dropSnapshot(recordPath);
+    deleteFile(recordPath);
     const left = files.find(file => !gone(file));
     if (left) refuse(`Not all was deleted. ${left} is there again. The record is gone.`);
     out(main ? `removed: the store database ${path}` : `The store database ${path} was not there, so this run did not delete it.`);
@@ -289,10 +298,12 @@ export function localTarget({ recordPath, out }) {
   const paths = record => record.move.pointed
     ? { old: record.retired.at(-1).path, new: record.storePath } : { old: record.storePath, new: record.move.path };
   const there = record => {
-    if (!record.store.setUp || !existsSync(record.storePath)) refuse('The install is not complete. Run "install". Nothing was changed.');
+    if (!record.store.setUp) refuse('The install is not complete. Run "install". Nothing was changed.');
+    if (!existsSync(record.storePath)) refuse(`${noStore(record)} Nothing was changed.`);
   };
   return {
     lossWindow: 0,
+    way: record => notOurMove(record, recordPath),
     load() {
       const record = loadRecord(recordPath) ?? refuse('There is no record. Run "install".');
       if (record.provider !== 'local') refuse('The record belongs to another provider. Nothing was run.');
@@ -366,12 +377,13 @@ export async function upgradeLocal({ options = {}, recordPath, out }) {
     const record = loadRecord(recordPath);
     if (record?.provider !== 'local' || !existsSync(record.storePath)) refuse('There is no local install. Run "install".');
     noOpenRestore(record, recordPath);
-    if (record.move) refuse('A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
+    if (record.move) refuse(openMove(record, recordPath));
     ownStores([record.storePath]);
     await notHalf(record);
     const { driver, close } = await sqliteAt(record.storePath);
     try {
       if (await wentBack({ record, path: recordPath, save: () => saveRecord(recordPath, record), driver, out })) refuse(WENT_BACK);
+      await storeIsBack(record, recordPath, driver);
       const { from, to } = await upgradeStore(driver, { owner: { record, path: recordPath, save: () => saveRecord(recordPath, record) }, options,
         folder: copiesFolder(recordPath), out, stopped: () => stoppedAt(portOf(record)),
         copy: version => recordedCopy(driver, { record, recordPath, from: version, out }) });
@@ -387,7 +399,7 @@ export async function restoreLocal({ options, recordPath, out }) {
   return locked(recordPath, async () => {
     const record = loadRecord(recordPath);
     if (record?.provider !== 'local') refuse('There is no local install. Nothing was changed.');
-    if (record.move) refuse(record.restore ? OLD_MOVE : 'A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.');
+    if (record.move) refuse(openMove(record, recordPath));
     const path = record.storePath;
     const code = await restoreStore({ record, path: recordPath, save: () => saveRecord(recordPath, record), options, out, host: {
       async stopped() {

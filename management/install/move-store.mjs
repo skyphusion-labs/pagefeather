@@ -8,9 +8,9 @@
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { abandonCopy, activateMove, cancelMove, pauseSource, resumeSource, LOSS_WINDOW } from '../state-move.mjs';
 import { readSnapshot, stageSnapshot, stagedGeneration, validateSnapshot } from '../state-snapshot.mjs';
-import { SCHEMA_VERSION } from '../schema.mjs';
+import { SCHEMA_VERSION, storeObjects } from '../schema.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
-import { locked, refuse, saveRecord } from './record.mjs';
+import { deleteAll, locked, refuse, saveRecord } from './record.mjs';
 
 export { OLD_MOVE } from './record.mjs';
 
@@ -32,6 +32,26 @@ export function dropSnapshot(recordPath) {
 export const snapshotLine = (recordPath, quiet) =>
   `a snapshot file of a store move is left at ${snapshotPath(recordPath)}. It holds the store.` +
   (quiet ? '' : ' Run "move-store" or "move-store --cancel" to end the move.');
+
+export const UNFINISHED = 'A store move is not finished. Run "move-store" or "move-store --cancel" first. Nothing was changed.';
+// How a move ends: a cancel is possible until the record names the new store, and a cancel that began goes on.
+export const moveEnd = ({ move }) => move.pointed ? '"move-store"' : move.cancelling ? '"move-store --cancel"' : '"move-store" or "move-store --cancel"';
+// Why no command of this package ends the move, or null: an older package made it, or a delete of its stores began.
+export function notOurMove(record, recordPath) {
+  if (record.steps?.database?.state === 'deleted') {
+    return `A store move is not finished, and the delete of its stores did not end. Run: ${deleteAll(record, recordPath)}`;
+  }
+  if (record.move.schema === SCHEMA_VERSION) return null;
+  // The last step of a move needs the service, and "remove" can have deleted it.
+  const lost = key => record.steps?.[key] && record.steps[key].state !== 'created';
+  // A snapshot is for one host name. A new pull zone has a new one, so the older package can only cancel then.
+  const end = lost('pullzone') && !record.move.pointed ? '"move-store --cancel"' : moveEnd(record);
+  return `A store move of an older package is not finished. Finish or cancel it with that package: run its ${lost('script') || lost('pullzone') ? '"install --writes off", and then its ' : ''}${end}.`;
+}
+export const moveOpen = (record, recordPath) => notOurMove(record, recordPath) ?? `A store move is not finished. Run ${moveEnd(record)}.`;
+// The move and its snapshot are the only way to open a paused store again. So they stay as long as a store can be there.
+export const keptMove = (record, recordPath, way) =>
+  `kept: the store move that is not finished${snapshotLeft(recordPath) ? `, and its snapshot file ${snapshotPath(recordPath)}` : ''}. ${way}`;
 
 // The snapshot holds token digests and passkeys, so its content is never printed. The file is made new
 // with mode 600: a file or a link that is there is not used. It gets its name only when it is whole, so a
@@ -72,8 +92,9 @@ async function fileSnapshot(recordPath, digest) {
 // old store is retired.
 const NO_SNAPSHOT = 'The old store is retired, and without this file the move cannot end and cannot be ' +
   'cancelled. The old store stays closed to writes.';
-const NEW_STORE_GONE = 'not confirmed: the new database is gone, and the old store is retired. The old store ' +
-  'stays closed to writes, and no command opens it again.';
+const newStoreGone = (record, recordPath) => `not confirmed: the new database is ${record.steps[record.move.key]?.state === 'abandoned' ? 'given up by you' : 'gone'}, ` +
+  'and the old store is retired. The old store stays closed to writes, and no command opens it again. ' +
+  `What is left: the old database${snapshotLeft(recordPath) ? ` and the snapshot file ${snapshotPath(recordPath)}` : ''}. They hold the data. To delete them, run: ${deleteAll(record, recordPath)}`;
 // A local run makes the lost file again from the snapshot file.
 const NEW_STORE_REMADE = 'not confirmed: the new database is gone, and the old store is retired. The old store ' +
   'stays closed to writes. Run "move-store" again: it makes the new file again and ends the move.';
@@ -210,7 +231,7 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
         // After a cancel started, "move-store" does not go on. So the cancel makes a lost local file again.
         const remake = target.remakes && move.cancelling;
         if (!made && !remake) {
-          out(target.remakes ? NEW_STORE_REMADE : NEW_STORE_GONE);
+          out(target.remakes ? NEW_STORE_REMADE : newStoreGone(record, recordPath));
           return 3;
         }
         let destination;
@@ -266,8 +287,11 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
     // Give up the new store: it can never become active, and its credential ends.
     async function close(move) {
       try {
-        await abandonCopy({ copy: await side('new', move.destination.storeId), sourceStoreId: move.source.storeId,
-          digest: move.digest, claimId: move.claims.close, actor });
+        const copy = await side('new', move.destination.storeId);
+        // A database with no table has nothing to give up. A failed read does not say that.
+        if ((await storeObjects(copy.driver)).length) {
+          await abandonCopy({ copy, sourceStoreId: move.source.storeId, digest: move.digest, claimId: move.claims.close, actor });
+        }
       } catch { return 'the new store did not record that it is given up'; }
       return target.end(record, 'new');
     }

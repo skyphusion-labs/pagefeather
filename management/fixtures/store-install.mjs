@@ -42,8 +42,10 @@ export async function fixture(host, version, body, { seed = '', writer, older = 
     await hooks.after?.(String(url), init);
     return reply;
   };
-  const execWith = (manage, storeOf) => async (...words) => {
+  const execWith = (manage, storeOf, serves) => async (...words) => {
     let text = '';
+    // The code that a command publishes knows one store version.
+    cloud.state.serves = serves;
     try {
       const code = await manage(words, hooks.env ?? environments[host],
         { out: line => { text += line + '\n'; hooks.line?.(line); } },
@@ -53,7 +55,7 @@ export async function fixture(host, version, body, { seed = '', writer, older = 
     } catch (error) { return { code: error.exitCode ?? 1, text: text + error.message }; }
   };
   const storeOf = fetchImpl => cloud.storeWith({ cloudflare: true, bunny: true }, fetchImpl), exec = execWith(runManage, storeOf);
-  const olderExec = execWith(older.run ?? runManage, older.store ?? (fetchImpl => ({ ...storeOf(fetchImpl), version: 3 })));
+  const olderExec = execWith(older.run ?? runManage, older.store ?? (fetchImpl => ({ ...storeOf(fetchImpl), version: 3 })), older.run ? 3 : undefined);
   const runWith = exec => (verb, ...args) => exec(...verb.split(' '), '--provider', host, '--record', path, ...args);
   const run = runWith(exec);
   const read = () => JSON.parse(readFileSync(path, 'utf8'));

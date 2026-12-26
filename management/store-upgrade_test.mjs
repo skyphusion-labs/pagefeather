@@ -2259,19 +2259,19 @@ for (const mode of [0o755, 0o500]) test(`restore: a folder of copies with mode $
   chmodSync(folder, mode);
   const done = await unchanged(at, () => back(at, 'file', 0));
   assert.equal(done.code, 2, done.text);
-  assert.ok(done.text.includes(`The folder ${folder} must be a folder of this user with mode 700, and no part of its path can be a link. Nothing was changed. If it is yours, run: chmod 700 '${folder}'`), done.text);
+  assert.ok(done.text.includes(`The folder ${folder} must be a folder of this user with mode 700, and it cannot be a link. Nothing was changed. If it is yours, run: chmod 700 '${folder}'`), done.text);
   chmodSync(folder, 0o700);
   assert.equal((await back(at, 'file', 0)).code, 0);
 }));
 
-test('restore: a folder of copies with a link in its path is refused', () => fixture('local', 3, async at => {
+test('restore: a folder of copies that is a link is refused', () => fixture('local', 3, async at => {
   await upgraded(at);
-  const above = dirname(dirname(at.read().copies[0].path));
+  const above = dirname(at.read().copies[0].path);
   renameSync(above, above + '-real');
   symlinkSync(above + '-real', above);
   try {
     const done = await unchanged(at, () => back(at, 'file', 0));
-    assert.deepEqual([done.code, /no part of its path can be a link/.test(done.text)], [2, true], done.text);
+    assert.deepEqual([done.code, /mode 700, and it cannot be a link/.test(done.text)], [2, true], done.text);
   } finally { unlinkSync(above); renameSync(above + '-real', above); }
 }));
 
