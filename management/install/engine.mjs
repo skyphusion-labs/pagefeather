@@ -14,7 +14,7 @@ import { HALF_STORE, isMovedName, kindOf, loadRecord, locked, movedName, newReco
 import { LOSS_WINDOW_MS } from './operator.mjs';
 import { copiesFolder, deleteCopy, recordedCopy } from './store-copy.mjs';
 import { hostedRestore, restoreStore } from './store-restore.mjs';
-import { openRights } from './store-rights.mjs';
+import { WENT_BACK, isBehind, openRights, wentBack } from './store-rights.mjs';
 import { upgradeStore } from './store-upgrade.mjs';
 
 // The kinds that the operator can record as removed by their own choice.
@@ -496,6 +496,10 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       await present(record);
       await sameSwitch(record);
       const state = await storeState(record);
+      if (isBehind(record, state.writer)) {
+        const { driver, close } = await store.open(accessTo(record), { readOnly: true });
+        try { if (await wentBack({ record, path: recordPath, save: () => save(record), driver, out })) refuse(WENT_BACK); } finally { close?.(); }
+      }
       // Only this command, run by the operator, moves the schema. It never lowers it. A move whose end was not
       // seen is read again, after the time in which the provider can lose it.
       if (state.version < store.version || record.schemaMove) {

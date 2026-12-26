@@ -258,6 +258,8 @@ export async function deleteCopy(record, recordPath, entry, out, unlink = unlink
     if (!gone(file)) stop('is still there');
   }
   record.copies = record.copies.filter(item => item !== entry);
+  // Without a copy no restore can bring these back.
+  if (!record.copies.length) delete record.settledRights;
   saveRecord(recordPath, record);
   out(`removed: the store copy ${path}`);
 }

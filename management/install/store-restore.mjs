@@ -22,6 +22,7 @@ const AGAIN = /^(operation|approval|challenge)\.|^passkey\.(link|register|accept
 
 // What the live store has after the copy. null: there is no store, or it was not read. known is false when the
 // copy is of version 1, or the store does not have the audit row of the copy and a whole chain after it (R2).
+// A store of another generation than the record went back, so what it does not have any more is not known.
 async function lostWrites(live, copy, entry, record) {
   let opened;
   try { opened = await live(); }
@@ -36,7 +37,8 @@ async function lostWrites(live, copy, entry, record) {
     try { head = await storeHead(driver); } catch { return null; }
     const writer = writerIn(head);
     if (writer && writer.storeId !== record.storeId) refuse(`The store belongs to another install. ${NOTHING}`);
-    try { return { head, ...await eventsAfter(driver, entry), store: await rightsOf(driver) }; } catch { return { head }; }
+    const back = writer !== null && writer.generation !== record.generation;
+    try { return { head, ...await eventsAfter(driver, entry), ...back ? { known: false } : {}, store: await rightsOf(driver) }; } catch { return { head }; }
   } finally { opened.close?.(); }
 }
 
@@ -69,7 +71,7 @@ async function eventsAfter(driver, entry) {
 
 function sayLost({ count, rights, again, others }, out) {
   if (count === 'unknown') {
-    out('It is not known which writes are lost: the store was not read, it does not have the audit rows of the copy and a whole chain after them, or the copy is of version 1.');
+    out('It is not known which writes are lost: the store was not read, it does not have the audit rows of the copy and a whole chain after them, it went back to an earlier state (its writer generation is not the one of the record), or the copy is of version 1.');
     if (rights.length) out('Rights of the copy. Each one may have been taken away after it, and will be there again:');
     sayRights(rights, out);
     sayAgain(again, out);
@@ -77,8 +79,11 @@ function sayLost({ count, rights, again, others }, out) {
     return sayOthers(others, out);
   }
   out(`Writes after the copy that will be lost: ${count}`);
-  if (rights.length) out('Rights that the store does not have now, and that will be there again:');
-  sayRights(rights, out);
+  const sure = rights.filter(({ maybe }) => !maybe), other = rights.filter(({ maybe }) => maybe);
+  if (sure.length) out('Rights that the store does not have now, and that will be there again:');
+  sayRights(sure, out);
+  if (other.length) out('Rights that an earlier restore gave back, that were then taken away, and that the store has again. The store can have gone back to an earlier state:');
+  sayRights(other, out);
   sayAgain(again, out);
   sayOthers(others, out);
 }
@@ -330,7 +335,9 @@ export async function restoreStore({ record, path, save, options, out, host }) {
   try {
     await checkedCopy(copy, entry);
     const { writes } = record;
-    const state = open ? await leftAs(host.live, copy, entry, record) : 'open';
+    // A count that was made before the store was closed cannot be made again, so one failed read does not end it.
+    let state = open ? await leftAs(host.live, copy, entry, record) : 'open';
+    if (state === 'unread') state = await leftAs(host.live, copy, entry, record);
     if (toFile && state === 'unread') refuse(`The store was not read, so it is not known if the bookmark restore ended. ${NOTHING} Run the command again.`);
     if (toFile && state === 'other') refuse(`The store is not as this restore left it, and it is not as the copy. ${NOTHING}`);
     const landed = state === 'landed' && from === 'file';
@@ -341,7 +348,7 @@ export async function restoreStore({ record, path, save, options, out, host }) {
       const lost = await lostWrites(host.live, copy.driver, entry, record), known = Boolean(lost?.known);
       const made = entry.head ? writerIn(entry.head).generation : 1;
       restore = { ...open, copy: name, from: open?.from ?? from, count: known ? lost.count : 'unknown',
-        rights: lostRights(await rightsOf(copy.driver), lost?.store, known),
+        rights: lostRights(await rightsOf(copy.driver), lost?.store, known, record.settledRights),
         // A new count does not take back what an earlier one found.
         again: mergeWork(record.restored?.again, open?.again, lost?.again),
         others: lost?.others ?? open?.others ?? record.restored?.others ?? {}, version: entry.from,
