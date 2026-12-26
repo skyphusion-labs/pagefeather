@@ -1,0 +1,87 @@
+# The small round that starts each night on main (#4658 part 2; TM-RP1226 N19 to N22). It only dispatches conformance-start.yml, which keeps its own gates and lock.
+# It holds no secret, no environment, no vars and no App: the built-in token with actions: write is its only write power. The logic is tests/conformance/round/nightly.py.
+# THE SCHEDULE IS OFF: nightly.ARMED is False, so a scheduled run skips with NOT_ARMED. A hand dispatch works. The runbook says what must be true before it is turned on.
+#
+# The round: mode canary, kinds p-approach-a and w-b-dosql.
+# Worst case of one night: 4 boxes and 108000 box seconds (2 boxes, each with 1 re-run at most; the box seconds are kinds.budget).
+# With the repeat runs of #4732: 4 boxes and 160320 box seconds.
+# Longest planned lock: 47700 s (13 h 15 min); with the repeat runs 67320 s (18 h 42 min): the longest token life plus DEADLINE_SLACK_S of start.py. It counts from
+# when START takes the lock. Only a COLLECT pass after the deadline frees it (the COLLECT cron is hours late at times), and a KEPT box or item holds it with no bound.
+# Normal end (#4765): 28058 s after a start (a measured canary plus the time limits of the repeat runs, nightly.NORMAL_S), so a start at 05:00 UTC ends before 12:48 UTC.
+# Hours (the lead's decision on #4765): the cron runs each hour and a scheduled run starts a round only from 22:00 to 05:00 UTC, one start for each night. A night is
+# named by the UTC date on which its window opens. The scheduler delivered the daily crons of this repository 5.5 to 10.7 h late (21 of 21 runs, read 2026-12-26),
+# so no single cron line can hit a window. An hourly cron is not delivered each hour either (the */15 cron of COLLECT: gaps of 2.7 to 9.5 h, median 5.0 h, read
+# 2026-12-26), so a night can get one or two runs, or none. A skip is tried again only by the next DELIVERED run. An hour that has nothing to do ends green.
+name: conformance-nightly
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+# One nightly run at a time: a second one waits, and then sees the start of the first one.
+concurrency:
+  group: conformance-nightly
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Decide whether to start tonight
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tests/conformance/round/nightly.py decide
+      # One step for each skip code: the jobs API shows which one ran, and the watch reads it.
+      - name: "skip: NOT_MAIN"
+        if: ${{ steps.decide.outputs.code == 'NOT_MAIN' }}
+        run: "true"
+      - name: "skip: OUT_OF_HOURS"
+        if: ${{ steps.decide.outputs.code == 'OUT_OF_HOURS' }}
+        run: "true"
+      - name: "skip: NOT_ARMED"
+        if: ${{ steps.decide.outputs.code == 'NOT_ARMED' }}
+        run: "true"
+      - name: "skip: STARTED_TONIGHT"
+        if: ${{ steps.decide.outputs.code == 'STARTED_TONIGHT' }}
+        run: "true"
+      - name: "skip: WINDOW_BOOKED"
+        if: ${{ steps.decide.outputs.code == 'WINDOW_BOOKED' }}
+        run: "true"
+      - name: "skip: ROUND_BUSY"
+        if: ${{ steps.decide.outputs.code == 'ROUND_BUSY' }}
+        run: "true"
+      - name: "skip: MAIN_NOT_MOVED"
+        if: ${{ steps.decide.outputs.code == 'MAIN_NOT_MOVED' }}
+        run: "true"
+      - name: "skip: RERUN"
+        if: ${{ steps.decide.outputs.code == 'RERUN' }}
+        run: "true"
+      - name: Dispatch START on main
+        if: ${{ steps.decide.outputs.go == 'yes' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          dispatch() {
+            gh api --silent --method POST "repos/$GH_REPO/actions/workflows/conformance-start.yml/dispatches" -f ref=main -f "inputs[sha]=$GITHUB_SHA" -f 'inputs[mode]=canary' -f 'inputs[kinds]=p-approach-a,w-b-dosql' >/dev/null 2>&1
+          }
+          if ! dispatch; then
+            echo "nightly: the dispatch failed; one retry in 30 seconds"
+            sleep 30
+            dispatch
+          fi

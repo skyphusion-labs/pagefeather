@@ -77,6 +77,58 @@ An open round is a record in R2 that is not closed. GitHub can delay or drop a s
 
 Limit: no alert from outside GitHub Actions exists yet. MUST 28 asks for one from `skyphusion-monitor`, which needs read access to the record prefix and no delete power. I searched the open issues of this repository on 2026-12-18 and found none. Until it exists, the steps above are the only watch on an open round.
 
+### Book and free the window
+
+The window issue is #4039 (it is closed; comments and labels still work). The comment says who has the window and until when. The **label** `window-booked` on that issue is what the nightly reads. It never reads comment text: anyone can comment in a public repository.
+
+    gh issue edit 4039 --repo skyphusion-labs/pagefeather --add-label window-booked      # book: with the window comment
+    gh issue edit 4039 --repo skyphusion-labs/pagefeather --remove-label window-booked   # free: with the end note
+
+The nightly asks only "is the label set", not from when to when. So set it before the first hour of the night (22:00 UTC) whose round could still hold the lock when your window starts. A forgotten label skips each night; the watch names each such night. The label must exist in the repository. If it does not, the nightly is red (`UNREADABLE label`) and starts nothing. To make it: `gh label create window-booked --repo skyphusion-labs/pagefeather --description "A conformance window is booked: the nightly skips"`.
+
+### The nightly round
+
+`conformance-nightly` (cron each hour, at minute 17 UTC) dispatches `conformance-start` on `main` with `mode=canary` and `kinds=p-approach-a,w-b-dosql`. START keeps its gates and its lock. A scheduled run starts a round only from 22:00 to 05:00 UTC, **one start for each night**; every other hour ends green and does nothing. A night is named by the UTC date on which its window opens: 01:00 UTC on the 28th belongs to the night of the 27th. A START that failed or was refused by the lock is still that night's start. A hand dispatch of the nightly in the window counts as the night's start too. A START that a person dispatches does not.
+
+One night is at most 4 boxes and 108000 box seconds (160320 with the repeat runs of #4732). The normal end of a round is 28058 s after its start (a measured canary plus the time limits of the repeat runs; no nightly round is measured yet), so a start at 05:00 UTC ends before 12:48 UTC. The longest planned lock is 13 h 15 min, 18 h 42 min with the repeat runs, counted from when START takes the lock. It can end after 13:00 UTC on a night when a box hangs; a START that meets the lock is refused and harms nothing. Only a COLLECT pass after the deadline frees the lock, and a kept teardown item holds it longer.
+
+Before a candidate round in the morning, check that the lock is free: `gh run list --workflow conformance-collect.yml --limit 5`, then read the deadline in the START log of the nightly round (the open-round duty above).
+
+**Delivery delay (measured 2026-12-26).** The scheduler delivered the daily crons of this repository 5.5 to 10.7 h late, 21 of 21 runs. That is why the cron runs each hour (#4765): no single cron line can hit a window. After the arm, see one scheduled run start inside the window.
+
+**An hourly cron is not delivered each hour.** The `*/15` cron of `conformance-collect` had gaps of 2.7 to 9.5 h, median 5.0 h (read 2026-12-26). A night can get one or two nightly runs, or none. A skip is tried again only by the next delivered run. The watch names a night that got no start. It does not see a merge that lands after the last delivered run of a night said `MAIN_NOT_MOVED`; the next night starts on it.
+
+**The schedule is off** (`ARMED = False` in `tests/conformance/round/nightly.py`). Turn it on with a PR of its own only. That PR is the blocked merge of modified SM-24. It changes a security surface, so it needs an ernst review, and it must change the test that pins `ARMED` as `False`. Merge it only when all of these are true: the verdict by test name (#4658 part 1) is on `main`; an alert from outside GitHub Actions on a round past its deadline was seen to fire (modified SM-24, not built yet: #4764); the watch below was seen to work live; a START dispatched while a round was open was refused by START's lock; and a scheduled run was seen with `NOT_ARMED` (the hours are checked first, so this shows that GitHub delivered it inside them). Its body cites the run ids of the live checks, and gives the number of scheduled runs that were delivered inside the window in each night so far (the `NOT_ARMED` runs). In that PR, judge the result of a night by the verdict word of the round, not by the row states of the run files. After that PR merges, see one scheduled run show `start (START)`. A hand run works now: `gh workflow run conformance-nightly.yml --ref main`.
+
+The run summary says `start` or `skip` with a code. A skip is a green run, and the job shows one step `skip: <code>`.
+
+| Code | Meaning |
+|---|---|
+| `NOT_ARMED` | scheduled run while the schedule is off |
+| `NOT_MAIN` | not a run on `main` |
+| `OUT_OF_HOURS` | GitHub delivered the scheduled run outside 22:00 to 05:00 UTC |
+| `STARTED_TONIGHT` | this night has its start |
+| `WINDOW_BOOKED` | the label is set on #4039 |
+| `ROUND_BUSY` | a START or COLLECT run has not ended |
+| `MAIN_NOT_MOVED` | since the last nightly start with a full result (of the 10 newest), `main` changed only in result files (`docs/results.md`, `README.md`, the latency and failing-test run files) |
+| `RERUN` | a re-run of a scheduled run. It keeps the old commit, so it never starts. Use a hand run |
+| `UNREADABLE <what>` | a state could not be read: red run, nothing started |
+
+A START that the round lock refuses opens or comments the one issue `conformance START refused: <code>`.
+
+`conformance-nightly-watch` (cron 13:47 UTC) opens or comments one issue `conformance nightly: <code>`, one for each code it finds:
+
+| Code | Meaning |
+|---|---|
+| `NO_NIGHTLY_RUN` | no scheduled run in 26 h |
+| `NIGHTLY_RUN_RED` | a scheduled run since the oldest night looked at is red, or one has not ended after 2 h. The issue names each run, `[run <id>]` |
+| `NO_START` | a night ended with no start, and its newest run (not counting `OUT_OF_HOURS`) did not say `MAIN_NOT_MOVED`. The issue gives the skip codes of the night, or `NO_RUN` |
+| `NO_RESULT` | a night has its start and no canary run files of that commit hold every suite arm of both kinds as `READ` with no unreadable name and every latency row as `MEASURED`, on `main` or on an open results PR. A round is not judged while its longest planned lock can still be held |
+
+The watch looks at the last 3 nights that ended (a night ends for the watch at 06:00 UTC). It names each night (`[night <date>]`) and each red run (`[run <id>]`) one time, also when a person closed the issue; later watch runs stay red with no new comment. Its scheduled run is silent while the nightly is off. To see it work: `gh workflow run conformance-nightly-watch.yml --ref main`. Before the first scheduled nightly run it must end red and open `conformance nightly: NO_NIGHTLY_RUN`. While the schedule is off, the nights that have ended are named as `NO_START` with `NOT_ARMED` or `OUT_OF_HOURS`. Close the issue it opens.
+
+Limit: the watch runs on GitHub Actions, like the nightly and COLLECT. An Actions outage stops all of them. It does not replace the lead's duty above.
+
 ### Reading a round's state for a defect's cause
 
 A refusal code tells you the class. The cause is often in the round's state: `run/<id>/collect.json` in the results bucket. The lead reads it with `pf-round-state <tag>` (fleet-chezmoi#2982). The command makes a short-lived token with only R2 read on the results bucket, and deletes it when the command ends. (An R2 token cannot be scoped to a key prefix, so it can read the whole bucket.) Read the state before you guess. The token is read only, so the command cannot change or delete the state. If it cannot read (`CSTATE_UNREADABLE`, section 12), say so; an unread state is not an empty one.
@@ -160,6 +212,16 @@ Before the first write, read the account back with a short read token (section 4
 - Use the sprint tag in every name (`cf1209da`, `cf1209-wfp`, ...).
 - The WfP stack on a shared test account needs its own names. Set `NAMESPACE`, `WFP_OUTBOUND`, `WFP_SITEMAP_TITLE` and `WFP_STATE_BUCKET` (#2072). Never use `wp-wfp`, `wp-wfp-sites`, `wp-dispatch` or `wp-wfp-outbound`: another sprint's teardown deletes those by exact name on the same account.
 - A sprint that shares the account (for example the npx exit proof) may refuse to start while any WfP namespace exists. Agree a window with it, and create your stack outside its window.
+- **One account holds one round or one hand run, never both** (#4771). A separate database server is not enough: a round reads every box token, bucket and site that a hand run makes in the job account as `left`, holds at `CF_NOT_CLEAN`, opens an issue after its try limit, and cannot close until the other run is removed. A hand run makes its stacks, tokens and databases before its box, so read the lock BEFORE the first one, joined with `&&` to that step:
+
+  ```
+  ROUND_READ_TOKEN=<a token with Workers R2 Storage Read on the results account> python3 -I tests/conformance/round/rotation_guard.py && <the first step of the hand run>
+  ```
+
+  It is the reader of the token rotation step, so its refusal words start with `ROTATION_REFUSED`. Exit 0 is the only go. Mint and delete that token as section 4 says. It can read every object on the results account, so give it an expiry of 30 minutes. It must be valid when `box.py create` runs and until `box.py release` returns; if the release comes later, mint a new one for it.
+- `tools/box/box.py` reads the lock again at `create` and at `release` of a conformance run (`ROUND_READ_TOKEN` in its environment). A run is a conformance run when a creds file handed to `box.py` (`BOX_CREDS_FILE`, or the file of `release`) holds the job account id (under any key), or its job, prep or untrusted script is `box-job.sh` or names that account. So every `box-job.sh` run is treated as a run in the round's account, whatever account its creds name. A held lock prints `ROUND_GUARD_REFUSED_OPEN` (exit 3). A lock that cannot be read prints `ROUND_GUARD_REFUSED_UNREADABLE` (exit 4). No lock prints `ROUND_GUARD free`. Other runs read nothing and need no token. To go on past a held lock, add `--despite-open-round "<reason>"`; past a lock that cannot be read, add `--despite-unreadable-lock "<reason>"`. Each covers its own refusal only. The flag prints `ROUND_GUARD_BYPASSED_...` and appends that line to `round-guard-bypass.log` in the box state directory.
+- **On a refusal, do not only wait.** A round cannot close while the job account holds what your hand run made (stack, tokens, databases), so remove those first. A refusal at `release` means the box is already up and bills: run `box.py destroy <run>`. Then wait for the round to close.
+- A round's own boxes pass: their run name is a round stem (`cqXXXXp-bNN` or `cqXXXXw-bNN`) and `BOX_RUN_MUST_CONTAIN` is that round's tag, as the broker sets them. Never give a hand run such a name. Limits: the check is against a mistake, not an enforcement; it reads the lock once, so a round that starts a moment later is not seen; it does not see a token, bucket or site made outside `box.py`; a `--creds` or `--creds-late` run with no `BOX_CREDS_FILE` and a job that names no account is seen at `release` only.
 
 ## 4. Tokens (mint, use, delete, read back)
 
@@ -377,12 +439,44 @@ The pass that closes a round makes one verdict from the baseline `tests/ci/name_
 | Verdict | Meaning |
 |---|---|
 | `pass` | At least one suite arm is planned, every planned suite arm is proven (report read, no unread name, name count as counted, the test total of COLLECT's own `main`, and at least one test that passed), every planned job ended done, and no failed name blocks. |
-| `new failures` | A failed name blocks: a new name, or a new or unstable name with fewer than 5 repeat runs ("not repeated"). Until the repeat runs exist (#4732), every unstable name that fails blocks. |
+| `new failures` | A failed name blocks. The table below says when. |
 | `not measured` | No name blocks, but no suite arm was planned, a suite arm is not proven, or a job did not end done. |
+
+The box runs each first failure again, 5 times (#4732). The rule by name:
+
+| First failure | Blocks when |
+|---|---|
+| Known or by design | never |
+| New, WordPress or REST API | always |
+| New, WooCommerce browser | 1 or more of the 5 repeats fail, or there is no count |
+| Unstable (listed in the baseline) | all 5 repeats fail, or there is no count |
+
+The report gives `N of 5 repeats passed` for each first failure with a count. For a new or unstable name with no count it gives `not repeated: <word>`. Do not clear such a name by hand. Read the word:
+
+| Word | Meaning | Action |
+|---|---|---|
+| `no-file` | the box shipped no repeats file for the arm | read the repeat step in the job log of the box |
+| `scan-hold` | the broker scan did not release the file, or the whole box | read the scan hits of the run |
+| `refused` | the file broke its schema, had a name or itself two times, or needed too much redaction work | open an issue with the run id |
+| `too-large` | the file is over 1 MiB | open an issue with the run id |
+| `deadline` | the box was read after the round deadline | find why the box was late; start a new round |
+| `unread` | COLLECT could not read its own signed repeats object at close; `REPEATS_WRITE` in the codes of a pass means the write failed | check R2; start a new round |
+| `short` | a time limit cut the runs of this name | read the duration of the test; open an issue if it repeats |
+| `not-started` | the time for all repeats ended before this name | read how many names failed in the arm |
+| `over-name-cap` | more than 20 names of the arm needed repeats | fix the failures of the arm first |
+| `no-location` | the report gave no file and line for the name | open an issue with the run id |
+| `hint` | the baseline on the box calls the name known, and the baseline of `main` does not | compare the two baseline files |
+| `ambiguous` | two tests or two entries have this name | give each test its own title |
+| `bad-recording` | the repeat report does not state recording off | open an issue with the run id |
+| `no-report` | a repeat command left no report that could be read | read the repeat step in the job log of the box |
+| `no-entry` | the file has no entry for this name | open an issue with the run id |
+| `bad-count` | the entry does not have 5 runs and 0 to 5 passes | open an issue with the run id |
+
+The report also gives the recording setting of each suite arm run: `on`, `off`, or `unknown` when the box line is absent, has another shape or gives two words.
 
 A `pass` speaks only for what was planned, so the report says it in its first line, for example `pass (canary, 1 of 9 kinds)`. A round that pins a commit whose test total is not the total of `main` (for example an older release) is `not measured`.
 
-Read the result in the `verdict` job, the last job of the run that closed the round. It is red for `new failures`, for `not measured` and when there is no readable word, and green for `pass` and for a pass that closed no round. A later pass that finds a closed round which still holds its lock is red for its saved word in the same way. A line with no readable word ends with the result of the `collect` job. It holds no secret and no permission. The `collect` job stays green for a red word, so "Re-run failed jobs" after a failed `results-pr` never repeats `collect`. Until the repeat runs exist (#4732), each unstable name that fails blocks, and so does each new name of the WooCommerce browser suite, so most rounds are red.
+Read the result in the `verdict` job, the last job of the run that closed the round. It is red for `new failures`, for `not measured` and when there is no readable word, and green for `pass` and for a pass that closed no round. A later pass that finds a closed round which still holds its lock is red for its saved word in the same way. A line with no readable word ends with the result of the `collect` job. It holds no secret and no permission. The `collect` job stays green for a red word, so "Re-run failed jobs" after a failed `results-pr` never repeats `collect`.
 
 For `new failures` and `not measured`, COLLECT opens the issue `conformance round <tag>: test names verdict <word>`, and the results PR holds the same text: the baseline sha256, the COLLECT commit, and the names by class (40 at most, then a count). A missing latency arm is listed there and changes no verdict. The job log holds the word and its source line, and no test name. The save that closes the round also keeps the word, the baseline sha256, the COLLECT commit and the mode in the signed collect state (`run/<run id>/collect.json`), with no test name. After the lock is released, read them in the job log of the `collect` job of the run that closed the round, on the line `COLLECT verdict source baseline=... commit=... mode=...`, which follows the word and holds what was read back from that state.
 
