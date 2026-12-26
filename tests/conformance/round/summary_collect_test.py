@@ -298,8 +298,8 @@ class Entry(unittest.TestCase):
         api = FakeApi()
         rc, log2 = self.pr(api)
         self.assertEqual(rc, 0)
-        text = self.put(api, "docs/results/failure-summaries/cq7k2m.md")
-        names = self.put(api, "docs/results/failures/cq7k2m.md")
+        text = self.put(api, "docs/results/" + "failure-summaries/cq7k2m.md")
+        names = self.put(api, "docs/results/" + "failures/cq7k2m.md")
         SR.check_names(SR.parse_text(text), FR.parse_text(names))
         self.assertIn(b"boom happened", text)
         self.assertIn(b"## p-approach-a wp: READ, 2 written, 0 over", text)
@@ -354,10 +354,10 @@ class Entry(unittest.TestCase):
         _rc, out, _log = self.cloud(output())
         names_path, names = R.failures_file(out)
         path, text = R.summary_file(out)
-        self.assertEqual(path, "docs/results/failure-summaries/cq7k2m.md")
+        self.assertEqual(path, "docs/results/" + "failure-summaries/cq7k2m.md")
         self.assertEqual(R.open_pr(FakeApi(), out, {names_path: names, path: text}), 4242)
-        for what, files, code in (("another tag", {names_path: names, "docs/results/failure-summaries/cqaaaa.md": text}, "PATH_NOT_ALLOWED"),
-                                  ("a sub path", {names_path: names, "docs/results/failure-summaries/x/cq7k2m.md": text}, "PATH_NOT_ALLOWED"),
+        for what, files, code in (("another tag", {names_path: names, "docs/results/" + "failure-summaries/cqaaaa.md": text}, "PATH_NOT_ALLOWED"),
+                                  ("a sub path", {names_path: names, "docs/results/" + "failure-summaries/x/cq7k2m.md": text}, "PATH_NOT_ALLOWED"),
                                   ("edited text", {names_path: names, path: text + "x\n"}, "SUMMARY_BAD"), ("no summary file", {names_path: names}, "SUMMARY_BAD")):
             with self.subTest(what):
                 api = FakeApi()
@@ -458,8 +458,8 @@ class Nightly(unittest.TestCase):
             def api(method, path, body=None):
                 return 200, {"status": "ahead", "files": [{"filename": n} for n in names]}
             return N._moved(api, "a" * 40, "b" * 40)
-        self.assertFalse(moved("docs/results.md", "docs/results/failures/cqaaaa.md", "docs/results/failure-summaries/cqaaaa.md"))
-        self.assertTrue(moved("docs/results/failure-summaries/cqaaaa.md", "runtime/index/boot.mjs"))
+        self.assertFalse(moved("docs/results.md", "docs/results/" + "failures/cqaaaa.md", "docs/results/" + "failure-summaries/cqaaaa.md"))
+        self.assertTrue(moved("docs/results/" + "failure-summaries/cqaaaa.md", "runtime/index/boot.mjs"))
 
 
 if __name__ == "__main__":
