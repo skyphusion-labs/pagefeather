@@ -173,7 +173,9 @@ def check(v):
         counted = {r["name"]: r["passed"] for r in e["repeats"] if r["reason"] == "ok"}
         need({r["name"] for r in e["repeats"]} <= {n for k in CLASS_LISTS for n in e[k]})
         need(set(e["not_repeated"]) == set(e["blocking"]) - set(counted))
-        need(all(counted.get(n, 0) > 0 for n in (set(e["new"]) | set(e["unstable"])) - set(e["blocking"])))   # a name is cleared only by a count with a pass
+        need(all(counted.get(n, 0) > 0 for n in set(e["unstable"]) - set(e["blocking"])))   # an unstable name is cleared only by a count with a pass
+        for n in set(e["new"]) - set(e["blocking"]):   # a new name is cleared only on an arm where the repeats can clear it, and only by 5 of 5
+            need(e["arm"] not in NB.NEW_ALWAYS_BLOCKS and counted.get(n) == RR.RUNS)
     blocking = any(e["blocking"] for e in v["arms"])
     need(blocking == (v["verdict"] == NEW))
     need(v["verdict"] != PASS or (v["arms"] and not (v["jobs_not_done"] or any(e["why"] for e in v["arms"]))))

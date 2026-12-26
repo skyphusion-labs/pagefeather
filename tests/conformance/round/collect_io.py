@@ -452,7 +452,11 @@ def _read_members(out, results_tgz, stop_file, released, held=frozenset()):
                         files[n + ".bad"] = b"1"
                         continue
                     pseen.add(n)
-                    if ("results/" + n) in released and n not in held and ("results/" + n) not in held and m.isfile():
+                    if not m.isfile():
+                        continue
+                    if ("results/" + n) not in released or n in held or ("results/" + n) in held:
+                        files[n + ".held"] = b"1"   # not read; the arm says scan-hold, not no-file
+                    else:
                         files[n] = t.extractfile(m).read(RR.FILE_MAX + 1)   # one byte over the cap reads TOO_LARGE in repeat_read
                     continue
                 if n in C.SUMMARIZE_LOGS:   # #3319: its own rules like a report: a held, repeated or unreleased log costs the STOP line of one arm, never the row

@@ -172,7 +172,8 @@ def read_arm(data, arm, first):
 
 
 def box_verdict(failures, files, deadline=False, scan="release"):
-    """failures: the failures verdict of the box (failures.box_verdict). files: its released members; `<member>.bad` marks an oversize or repeated one."""
+    """failures: the failures verdict of the box (failures.box_verdict). files: its released members; `<member>.bad` marks an oversize or repeated one, `<member>.held` one that the
+    scan did not release."""
     files = files or {}
     out = {}
     for arm, sec in failures.items():
@@ -183,6 +184,8 @@ def box_verdict(failures, files, deadline=False, scan="release"):
             out[arm] = {"state": "NO_REPORT", "rows": []}
         elif files.get(member(arm) + ".bad"):
             out[arm] = {"state": "REFUSED", "rows": [_row(n, reason="refused") for n in sec["names"]]}
+        elif files.get(member(arm) + ".held"):
+            out[arm] = {"state": "SCAN_HOLD", "rows": [_row(n, reason=_FILE_REASON["SCAN_HOLD"]) for n in sec["names"]]}
         else:
             out[arm] = read_arm(files.get(member(arm)), arm, sec["names"])
     return out

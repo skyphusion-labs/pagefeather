@@ -169,7 +169,8 @@ def _last_line(job_log):
 
 # N18: the recording setting of each suite arm run, as the box states it in conditions.txt. The box validates it to on or off; anything else here is "unknown", never a guess.
 RECORDING_WORDS = ("on", "off", "unknown")
-_RECORDING = re.compile(r"  arm (?:wp|wc|wc-api) PF_TIER=[A-Za-z0-9_.-]{0,40} recording=(on|off)", re.ASCII)
+# The tier part is one of the words of box-job.sh PF_TIER_VAL; one of them holds a space.
+_RECORDING = re.compile(r"  arm (?:wp|wc|wc-api) PF_TIER=(?:WfP|Hyperdrive|Paid DO) recording=(on|off)", re.ASCII)
 
 
 def recording_words(arms, text):

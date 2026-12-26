@@ -19,11 +19,13 @@ sys.path.insert(0, HERE)
 import collect as CO  # noqa: E402
 import collect_io as IO  # noqa: E402
 import collect_main as M  # noqa: E402
+import classify as C  # noqa: E402
 import cstate as CS  # noqa: E402
 import kinds as K  # noqa: E402
 import main_test as MT  # noqa: E402
 import record as REC  # noqa: E402
 import repeat_read as RR  # noqa: E402
+import repeats as RP  # noqa: E402  (the writer of the box; tests/conformance is on the path by repeat_read)
 import results as R  # noqa: E402
 import rfakes as F  # noqa: E402
 import verdict as VD  # noqa: E402
@@ -644,11 +646,21 @@ def wired_output(failed, repeats=None, recording=None):
         out["files"]["report-%s.json" % a] = nested_report(tests)
     cond = F.conditions(arms)
     for a, word in (recording or {}).items():
-        cond += ("\n  arm %s PF_TIER=approach-a recording=%s" % (a, word)).encode()
+        cond += ("\n  arm %s PF_TIER=Hyperdrive recording=%s" % (a, word)).encode()
     out["files"]["conditions.txt"] = cond
     for a, got in (repeats or {}).items():
         out["files"]["repeats-%s.json" % a] = got if isinstance(got, bytes) else repeat_file(a, got)
     return out
+
+
+def read_members(members, released, held=()):
+    d = tempfile.mkdtemp()
+    with tarfile.open(os.path.join(d, "out.tgz"), "w:gz") as t:
+        for name, data in members:
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            t.addfile(ti, io.BytesIO(data))
+    return IO._read_members(d, "out.tgz", "STOP.txt", set(released), set(held))
 
 
 class Wired(unittest.TestCase):
@@ -728,13 +740,23 @@ class Wired(unittest.TestCase):
         self.assertEqual(st.rep_log, [])
         self.assertEqual(st.cstate()["boxes"][STEM]["end"]["repeats"]["wc"], {"state": "NO_FILE", "names": 0, "counted": 0})
 
-    def test_a_failed_repeats_write_keeps_the_box(self):
-        st, ops, _ = F.build(mode="canary")
-        st.rep_fail.add(STEM)
-        ops.status[STEM], ops.outputs[STEM] = "done", wired_output({"wc": [NEW_WC]}, {"wc": [(NEW_WC, 5)]})
-        out = CO.run_collect(st, ops, F.NOW)
-        self.assertFalse(out["closed"])
-        self.assertNotIn(("r2_purge", STEM), ops.td.calls)
+    def test_a_failed_repeats_write_costs_the_counts_and_not_the_box(self):
+        for what, arm, parts, word, blocking in (("a new name", "wc", NEW_WC, "new failures", [escaped(NEW_WC)]), ("a known name", "wp", KNOWN_WP, "pass", [])):
+            with self.subTest(what):
+                st, ops, _ = F.build(mode="canary")
+                st.rep_fail.add(STEM)
+                ops.status[STEM], ops.outputs[STEM] = "done", wired_output({arm: [parts]}, {arm: [(parts, 5)]})
+                out = CO.run_collect(st, ops, F.NOW)
+                self.assertTrue(out["closed"], out["codes"])
+                R.validate_out(out)
+                self.assertIn("REPEATS_WRITE", out["codes"])
+                self.assertNotIn("OPS_ERROR", out["codes"])
+                end = st.cstate()["boxes"][STEM]["end"]
+                self.assertEqual((end["end"], end["repeats"][arm]["counted"], st.rep_log), ("done", 1, []))
+                v = out["verdict"]
+                self.assertEqual((v["verdict"], v["jobs_not_done"], self.arm(v, arm)["blocking"]), (word, [], blocking))
+                if blocking:
+                    self.assertIn("(blocks, not repeated: unread)", VD.report("cq7k2m", v))
 
     def test_a_box_read_after_the_deadline_is_never_green_and_writes_no_object(self):
         st, ops, rec = F.build(mode="canary")
@@ -788,17 +810,69 @@ class Wired(unittest.TestCase):
                     store.get_repeats(F.RUN, stem)
                 self.assertEqual(got.exception.code, code)
 
+    def test_a_put_that_the_bucket_does_not_take_is_refused(self):   # N11: written before teardown, so a lost write must be seen
+        class Refuses(MT.FakeR2):
+            def put(self, k, d):
+                return 500
+
+        store = IO.RoundStore(Refuses(), F.KEY)
+        for put, sec, code in ((store.put_repeats, {"state": "NO_FILE", "rows": []}, "REPEATS_WRITE"), (store.put_failures, {"state": "READ", "names": [], "unreadable": 0}, "FAILURES_WRITE")):
+            with self.subTest(code), self.assertRaises(IO.Refused) as got:
+                put(F.RUN, STEM, {"wc": sec})
+            self.assertEqual(got.exception.code, code)
+
+    def test_a_repeats_file_that_the_scan_holds_reads_scan_hold(self):
+        for what, held in (("not on the release list", {"release": []}), ("named as held", {"held": ["repeats-wc.json"]})):
+            with self.subTest(what):
+                files = read_members([("repeats-wc.json", repeat_file("wc", [(NEW_WC, 5)]))], held.get("release", ["results/repeats-wc.json"]), held.get("held", []))
+                got = RR.box_verdict({"wc": {"state": "READ", "names": [escaped(NEW_WC)], "unreadable": 0}}, files)["wc"]
+                self.assertEqual((got["state"], [r["reason"] for r in got["rows"]]), ("SCAN_HOLD", ["scan-hold"]))
+
+    def test_the_file_of_the_box_writer_is_read_by_collect(self):   # repeats.py writes it, repeat_read.py reads it
+        self.assertEqual((RP.REASONS, RP.RUNS, RP.SCHEMA), (RR.BOX_REASONS, RR.RUNS, RR.SCHEMA))
+        for what, statuses, mark, blocks in (("5 of 5", ["passed"] * 5, "5 of 5 repeats passed)", False), ("4 of 5", ["passed"] * 4 + ["failed"], "blocks, 4 of 5 repeats passed)", True),
+                                             ("cut", ["passed"] * 3, "blocks, not repeated: short)", True)):
+            with self.subTest(what):
+                d = tempfile.mkdtemp()
+                report = json.loads(nested_report([NEW_WC]))
+                report["config"] = {"metadata": {"pfRecording": "off"}}
+                report["suites"][0]["specs"][0]["tests"] = [{"status": "expected" if s == "passed" else "unexpected", "results": [{"status": s}]} for s in statuses]
+                for suffix, text in ((".started", ""), (".rc", "0"), (".json", json.dumps(report))):
+                    with open(os.path.join(d, "name-1" + suffix), "w") as f:
+                        f.write(text)
+                doc = RP.count({"names": [{"name": escaped(NEW_WC), "reason": ""}], "unreadable": 0}, d, "wc", "ran")
+                data = json.dumps(RP.mask(doc, {}, []), indent=1).encode()
+                self.expect("wc", NEW_WC, None, blocks, mark, {"wc": data})
+
+    def test_the_runbook_names_each_reason_word(self):
+        with open(os.path.join(ROOT, "docs", "runbooks", "conformance.md"), encoding="utf-8") as f:
+            text = f.read()
+        part = text[text.index("### The verdict by test name"):text.index("## 13.")]
+        self.assertEqual([w for w in RR.ROW_REASONS + ("unread",) if w != "ok" and "`%s`" % w not in part], [])
+        self.assertNotIn("Until the repeat runs exist", part)
+
     def test_the_report_says_whether_each_arm_was_recorded(self):   # N18
         v, _st = self.verdict(wired_output({}, recording={"wp": "off", "wc": "on"}))
         self.assertEqual([(e["arm"], e["recording"]) for e in v["arms"]], [("wp", "off"), ("wc", "on"), ("wc-api", "unknown")])
         self.assertIn("Recording in the arm run, as the box stated it: `p-approach-a wp` off, `p-approach-a wc` on, `p-approach-a wc-api` unknown.", VD.report("cq7k2m", v))
 
+    def test_the_tier_line_of_each_suite_site_kind_gives_its_recording_word(self):   # N18
+        with open(os.path.join(ROOT, "tests", "conformance", "box-job.sh"), encoding="utf-8") as f:
+            tiers = dict(re.findall(r'^  (b-dosql|a|approach-a|paid-dosql)\)\s+PF_TIER_VAL=("[^"]*"|\w+);', f.read(), re.M))
+        self.assertEqual({k: w.strip('"') for k, w in tiers.items()}, {"b-dosql": "WfP", "a": "Hyperdrive", "approach-a": "Hyperdrive", "paid-dosql": "Paid DO"})
+        for kind, word in tiers.items():
+            line = "  arm wp PF_TIER=%s recording=off" % word.strip('"')
+            with self.subTest(kind):
+                self.assertEqual(C.recording_words(["wp"], line.encode()), {"wp": "off"})
+        self.assertEqual(C.recording_words(["wp"], b"  arm wp PF_TIER=Paid recording=off"), {"wp": "unknown"})
+
     def test_a_recording_word_that_is_not_certain_is_unknown(self):
-        for what, lines in (("a word outside the list", ["maybe"]), ("two words", ["on", "off"]), ("a good word and a bad line", ["on", "on extra"])):
+        for what, lines in (("a word outside the list", ["maybe"]), ("two words", ["on", "off"]), ("a good word and a bad line", ["on", "on extra"]),
+                            ("two recording parts on one line", ["on recording=off"])):
             with self.subTest(what):
                 output = wired_output({})
                 for word in lines:
-                    output["files"]["conditions.txt"] += ("\n  arm wp PF_TIER=approach-a recording=%s" % word).encode()
+                    output["files"]["conditions.txt"] += ("\n  arm wp PF_TIER=Hyperdrive recording=%s" % word).encode()
                 v, _st = self.verdict(output)
                 self.assertEqual(self.arm(v, "wp")["recording"], "unknown")
 
@@ -809,6 +883,16 @@ class Wired(unittest.TestCase):
         for what, rows in (("no row", []), ("no run passed", [dict(row, passed=0)]), ("a name of no list", [row, dict(row, name="z")])):
             with self.subTest(what), self.assertRaisesRegex(ValueError, r"\AOUT_VERDICT\Z"):
                 VD.check(dict(v, arms=v["arms"][:i] + [dict(v["arms"][i], repeats=rows)] + v["arms"][i + 1:]))
+
+    def test_a_verdict_that_clears_a_name_the_rule_blocks_is_refused(self):
+        for what, arm, parts, passed in (("a new wordpress name, 5 of 5", "wp", NEW_WP, 5), ("a new woocommerce name, 4 of 5", "wc", NEW_WC, 4),
+                                         ("an unstable name, 0 of 5", "wp", UNSTABLE_WP, 0)):
+            with self.subTest(what):
+                v, _st = self.verdict(wired_output({arm: [parts]}, {arm: [(parts, passed)]}))
+                self.assertEqual(v["verdict"], "new failures")
+                cleared = dict(v, verdict="pass", arms=[dict(e, blocking=[], not_repeated=[]) for e in v["arms"]])
+                with self.assertRaisesRegex(ValueError, r"\AOUT_VERDICT\Z"):
+                    VD.check(cleared)
 
     def test_a_verdict_cannot_hide_that_a_blocking_name_was_not_repeated(self):
         v, _st = self.verdict(wired_output({"wc": [NEW_WC]}))
@@ -822,19 +906,11 @@ class Wired(unittest.TestCase):
         self.assertEqual([r["name"] for r in v["arms"][0]["repeats"]], ["x"])
 
     def test_the_repeats_member_is_read_only_when_released_and_named_once(self):
-        def read(members, released, held=()):
-            d = tempfile.mkdtemp()
-            with tarfile.open(os.path.join(d, "out.tgz"), "w:gz") as t:
-                for name, data in members:
-                    ti = tarfile.TarInfo(name)
-                    ti.size = len(data)
-                    t.addfile(ti, io.BytesIO(data))
-            return IO._read_members(d, "out.tgz", "STOP.txt", set(released), set(held))
-
+        read = read_members
         n, rel = "repeats-wc.json", ["results/repeats-wc.json"]
         self.assertEqual(read([(n, b"one")], rel), {n: b"one"})
-        self.assertEqual(read([(n, b"one")], []), {})
-        self.assertEqual(read([(n, b"one")], rel, [n]), {})
+        self.assertEqual(read([(n, b"one")], []), {n + ".held": b"1"})   # the bytes are not read: only the fact that the scan held them
+        self.assertEqual(read([(n, b"one")], rel, [n]), {n + ".held": b"1"})
         self.assertEqual(read([(n, b"one"), (n, b"two")], rel), {n + ".bad": b"1"})
         self.assertEqual(len(read([(n, b" " * (RR.FILE_MAX + 9))], rel)[n]), RR.FILE_MAX + 1)
 

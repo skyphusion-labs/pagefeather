@@ -3,7 +3,10 @@
 Run: python3 -I tests/conformance/round/classify_test.py"""
 import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -59,6 +62,24 @@ class Line(unittest.TestCase):
 
     def test_a_closing_keyword_cannot_make_a_reference_because_the_hash_is_gone(self):
         self.assertNotIn("#", C.safe_line("Closes #2548 resolves #1"))
+
+
+class CiBoxCopy(unittest.TestCase):
+    def test_the_copy_that_ci_box_holds_can_import_classify(self):   # tools/box/tests/cf1209-test.py imports classify.py from a copy that holds only the paths of cibox-paths.txt
+        root = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
+        with open(os.path.join(root, "tests", "ci", "cibox-paths.txt"), encoding="utf-8") as f:
+            entries = [ln for ln in f.read().split("\n") if ln and not ln.startswith("#")]
+        with tempfile.TemporaryDirectory() as d:
+            for e in entries:
+                src, dst = os.path.join(root, e.rstrip("/")), os.path.join(d, e.rstrip("/"))
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                if os.path.isdir(src):
+                    shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
+                else:
+                    shutil.copy2(src, dst)
+            p = subprocess.run([sys.executable, "-I", "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import classify; print(classify.expected_total('wp', 'a'))",
+                                os.path.join(d, "tests", "conformance", "round")], capture_output=True, text=True)
+            self.assertEqual((p.returncode, p.stdout.strip()), (0, str(C.expected_total("wp", "a"))), p.stderr[-600:])
 
 
 class Conditions(unittest.TestCase):
