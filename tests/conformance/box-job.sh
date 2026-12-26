@@ -649,8 +649,11 @@ boxlog_stop() {  # pf#3324: the EXIT flush, once, bounded to 10 s (contract EXIT
   BOXLOG_PID=""
   return 0
 }
-arm_result_note() {  # arm_result_note <arm> <expected total>: pagefeather#3646, the moment an arm ends, TWO stream lines from the summarize rows of results-<arm>.json: the counts (`arm wp result: 100/118 pass, 15 fail, 3 skip`) and the failing test names (the safe alphabet, cut and cap of seed_failed_note, `(+k more)`). COLLECT is the only other place the counts reach the lead, after the store arms
-  local out
+arm_result_note() {  # arm_result_note <arm> <expected total>: pagefeather#3646, the moment an arm ends, TWO stream lines from the summarize rows of results-<arm>.json: the counts (`arm wp result: 100/118 pass, 15 fail, 3 skip`) and the failing test names (the safe alphabet, cut and cap of seed_failed_note, `(+k more)`). COLLECT is the only other place the counts reach the lead, after the store arms. #4732: each title is masked with the known values and the patterns of redact.py BEFORE the alphabet and the cut; when the values cannot be gathered, no name is logged
+  local out f nenv=() vf=$ROOT/vals.note
+  for f in "$ROOT"/creds.env "$ROOT"/seed-*/creds.env; do [ -f "$f" ] && nenv+=(--env-file "$f"); done
+  rm -f "${vf:?}"
+  python3 -I "$S/scan.py" gather --out "$vf" --env CLOUDFLARE_API_TOKEN,BROWSER_RUN_TOKEN,AWS_SECRET_ACCESS_KEY ${nenv[@]+"${nenv[@]}"} --lines-file "$ROOT/vals.extra" > /dev/null 2>&1 || rm -f "${vf:?}"
   out=$(python3 -I -c 'import sys, json, re
 arm, exp = sys.argv[1], sys.argv[3]
 try:
@@ -665,7 +668,17 @@ except Exception:
 n = lambda k: sum(1 for x in st if x == k)
 flaky = n("flaky")
 print("arm %s result: %d/%s pass, %d fail, %d skip%s" % (arm, n("expected") + flaky, re.sub(r"[^0-9]", "", exp)[:7] or "?", n("unexpected"), n("skipped"), (", %d flaky" % flaky) if flaky else ""))
-names_l = [re.sub(r"([-A-Za-z0-9_]{24})(?=[A-Za-z0-9_-])", r"\1 ", re.sub(r"::+", ":", re.sub(r"[^A-Za-z0-9 ._=:()/-]", "_", str(r.get("title", "")))[:60])) for r in rows if isinstance(r, dict) and r.get("status") == "unexpected"]
+failed = [r for r in rows if isinstance(r, dict) and r.get("status") == "unexpected"]
+try:
+    sys.path.insert(0, sys.argv[4])
+    import redact, repeats
+    forms = redact.all_forms(redact.load_values(sys.argv[5]))
+    titles = [repeats.mask_title(str(r.get("title", "")), forms) for r in failed]
+except Exception:
+    if failed:
+        print("arm %s failed: %d test(s), names withheld (the values to mask could not be read)" % (arm, len(failed)))
+    sys.exit(0)
+names_l = [re.sub(r"([-A-Za-z0-9_]{24})(?=[A-Za-z0-9_-])", r"\1 ", re.sub(r"::+", ":", re.sub(r"[^A-Za-z0-9 ._=:()/-]", "_", t)[:60])) for t in titles]
 if names_l:
     kept = []
     for nm in names_l:
@@ -673,7 +686,8 @@ if names_l:
             break
         kept.append(nm)
     dropped = len(names_l) - len(kept)
-    print("arm %s failed: %s%s" % (arm, ",".join(kept), " (+%d more)" % dropped if dropped else ""))' "$1" "$O/results-$1.json" "$2" 2>/dev/null) || out="arm $1 result: results not read"
+    print("arm %s failed: %s%s" % (arm, ",".join(kept), " (+%d more)" % dropped if dropped else ""))' "$1" "$O/results-$1.json" "$2" "$S" "$vf" 2>/dev/null) || out="arm $1 result: results not read"
+  rm -f "${vf:?}"
   local l; while IFS= read -r l; do [ -z "$l" ] || log "$l"; done <<< "$out"
   return 0
 }
@@ -945,7 +959,7 @@ finalize() {
   if [ -z "$stop" ]; then   # #4732: a repeats file holds ESCAPED names, so its raw titles are masked before redact.py (it reads the first report while that is still raw)
     for f in "$O"/repeats-*.json; do
       [ -f "$f" ] || continue
-      python3 -I "$S/repeats.py" mask --values-file "$vf" --counts "$f" --report "$O/report-${f##*/repeats-}" > "$ROOT/mask.out" 2>&1 || stop="the mask of the repeats files failed"
+      timeout --signal=KILL "$REPEAT_PARSE_SECS" python3 -I "$S/repeats.py" mask --values-file "$vf" --counts "$f" --report "$O/report-${f##*/repeats-}" > "$ROOT/mask.out" 2>&1 || stop="the mask of the repeats files failed"
     done
   fi
   if [ -z "$stop" ]; then

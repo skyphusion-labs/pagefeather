@@ -273,7 +273,14 @@ def masked(titles, values, keep_report=True, describe="D"):
     other = os.path.join(d, "kept.json")
     if not keep_report:
         os.rename(first, other)
+    before = None
+    if keep_report:
+        with open(first, "rb") as f:
+            before = f.read()
     rc = R.main(["mask", "--values-file", vals, "--counts", counts, "--report", first])
+    if keep_report:
+        with open(first, "rb") as f:
+            check("mask: the first report has the same bytes after the step (%r)" % titles[0][:40], f.read() == before)
     if not keep_report:
         os.rename(other, first)
     subprocess.run([sys.executable, "-I", os.path.join(HERE, "redact.py"), "--values-file", vals, "--enforce", out], check=True, capture_output=True)
@@ -319,6 +326,24 @@ check("mask: a name over the cap after the mask is not written and is counted un
 rc, seen, doc = masked(["fine"], [])
 check("mask: the counts, reasons and other fields do not change", rc == 0 and rows(doc) == {seen["names"][0]: (0, 0, "not-started")}
       and (doc["schema"], doc["arm"], doc["recording"], doc["evidence"], doc["unreadable"]) == (1, "wp", "off", "not-run", 0))
+
+# a pattern that needs two parts of one name: the mask works part by part, as the report has one title on each line
+rc, seen, doc = masked(["a=b1234 here"], [], describe="sets cookie: x")
+check("mask: a pattern does not run across the parts of one name, so the name joins", rc == 0 and [e["name"] for e in doc["names"]] == seen["names"])
+# a pattern that needs two lines of the report (a nonce field named in one title, its value in the next): the count file gets the same names
+rc, seen, doc = masked(["has name='nonce' set", "has value='abcdef1234' here"], [])
+check("mask: a pattern that runs over two lines of the report gives the same names in both files",
+      rc == 0 and sorted(e["name"] for e in doc["names"]) == sorted(seen["names"]) and len(seen["names"]) == 2 and not leaks(doc, ["abcdef1234"]))
+# redact.py runs over the count file after `mask`: one entry on each line, so a pattern does not join two entries
+rc, seen, doc = masked(["a runs curl now", "b passes -u admin:word99 here"], [])   # gitleaks:allow (a made value of this test, no real login)
+check("mask: redact.py does not join two entries of the count file, so both names join",
+      rc == 0 and sorted(e["name"] for e in doc["names"]) == seen["names"] and len(seen["names"]) == 2)
+# two names that differ only inside a known value are one name after the mask: written one time, with no count, as the report side does
+two = ["logs in with Dummy!Value@2026", "logs in with Other!Value@2026"]
+rc, seen, doc = masked(two, ["Dummy!Value@2026", "Other!Value@2026"])
+check("mask: a name that is written already is counted unreadable and the one entry gets no count",
+      rc == 0 and [e["name"] for e in doc["names"]] == seen["names"] and len(seen["names"]) == 1 and doc["unreadable"] == seen["unreadable"] == 1
+      and (doc["names"][0]["runs"], doc["names"][0]["passed"], doc["names"][0]["reason"]) == (0, 0, "ambiguous"))
 
 bad = put("bad-counts.json", "{")
 good = put("good-counts.json", {"schema": 1, "arm": "wp", "recording": "off", "evidence": "ran", "unreadable": 0, "names": []})
