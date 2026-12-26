@@ -331,8 +331,8 @@ for (const host of HOSTED) {
   test(`${host}: an older store with no service names the version of the older package only when the record knows it`, () => fixture(host, 3, async at => {
     assert.equal((await at.run('remove')).code, 0);
     const text = async verb => { const done = await at.run(verb); assert.equal(done.code, 2, done.text); return done.text; };
-    at.edit(record => { record.release.version = '0.8.0'; });
-    for (const verb of ['install', 'upgrade']) assert.match(await text(verb), /Run "install" with the older package \(version 0\.8\.0\), and then "upgrade" with this package\./);
+    at.edit(record => { record.release.version = '0.7.2'; });
+    for (const verb of ['install', 'upgrade']) assert.match(await text(verb), /Run "install" with the older package \(version 0\.7\.2\), and then "upgrade" with this package\./);
     // After a restore the last deploy can be of a package of the newer schema.
     at.edit(record => { record.restored = { version: 3 }; });
     assert.match(await text('install'), /Run "install" with the older package, and then/);
