@@ -66,6 +66,7 @@ SKIP_DIRS = ("node_modules", ".git")
 # runner must itself be wired, and must exist (a stale entry fails). Add one here, in a PR, when a runner runs a test by name.
 RUNNERS = (
     "deploy/azure-mysql/tests/tf-test.sh",       # terraform test of names, sprint and mr1214 .tftest.hcl, with tfvars
+    "deploy/azure-mysql/tests/join-test.sh",     # terraform test of join-probe/join.tftest.hcl, alone with join.tf (#4717)
     "deploy/conformance-azure/tests/tf-test.sh",  # terraform test of the conformance principal (ca1216, #2759)
     "deploy/import/tests/run.sh",                # the python unit tests of deploy/import, by name
     "deploy/tests/heap-probe-test.sh",           # runs deploy/heap-probe.sh against fixtures

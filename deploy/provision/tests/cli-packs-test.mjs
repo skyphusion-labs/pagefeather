@@ -170,7 +170,9 @@ await refused('bad asset name', (idx) => { idx.files[0].asset = '../oc-1.zip'; }
   for (const [what, check] of [['the preflight', async (b) => (await packProblems(envFor(b)))[0]], ['kind wp', async (b) => (await wpPackProblems(b.modules))[0]]]) {
     ok(`${what}, empty site zip: says it would answer 503`, /would answer 503/.test(await check(both)));
     const m = await check(oc);
-    ok(`${what}, empty OPcache zip only: still refused, and says no 503`, /without its precompiled OPcache/.test(m) && !/503/.test(m));
+    // #4745: the message names folders under the temp path, whose random name can hold the digits 503. Judge the words only.
+    const words = m.split(root).join('<tmp>');
+    ok(`${what}, empty OPcache zip only: still refused, and says no 503`, /without its precompiled OPcache/.test(words) && !/503/.test(words));
   }
 }
 
