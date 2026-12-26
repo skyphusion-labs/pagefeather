@@ -1518,6 +1518,23 @@ for (const [count, sends, left, words] of [
   }, { wrap: away(count, seen) }));
 }
 
+// The store says unavailable two times. It commits the second copy before the next call.
+const late = changed('operations', 'finish', finish => {
+  let count = 0;
+  return async send => {
+    if (!('identity' in send) || count >= 2) return finish(send);
+    if (++count === 2) await finish(send);
+    return { kind: 'unavailable' };
+  };
+});
+
+Deno.test('#4692 an identity that an unavailable copy stored is not logged as dropped', () => setup(async f => {
+  const { end } = await addOf(f, identity);
+  assert.equal(end.state, 'completed');
+  assert.deepEqual(site(f), rowNamed('1'.repeat(32)));
+  assert.deepEqual(drops(f), []);
+}, { wrap: late }));
+
 Deno.test('#4692 a constraint error in the identity write never cancels the add', () => setup(async f => {
   f.db.exec("CREATE TRIGGER pf_forced BEFORE UPDATE OF worker_id ON sites BEGIN SELECT RAISE(ABORT, 'constraint forced'); END");
   const { end } = await addOf(f, identity);

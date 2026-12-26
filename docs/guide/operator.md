@@ -327,8 +327,9 @@ names each step that can still have something in the account or on the site:
 a step that made nothing, because a lost reply proves nothing.
 
 The same answer can have a top-level object `identity` with `workerId` and
-`nonce`. It is there only when this run reserved the Worker, sent the upload
-and then read its own reservation back. An add with no retry file, a retry
+`nonce`. It is there only when this run sent the upload and then read the
+reservation of its retry file back. An earlier run with the same retry file can
+have made that reservation. An add with no retry file, a retry
 file with no token file, and `--resume` give no `identity`. No `identity`
 proves nothing about the site.
 

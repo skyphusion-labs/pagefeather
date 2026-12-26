@@ -142,21 +142,25 @@ export function siteAddService({ store, launch, pool, profiles, values, inputs, 
     if (end.kind === 'unavailable') end = await once(send);
     if (end.kind === 'unavailable') {
       end = await once(bare);
-      if (end.kind === 'won') log('identity_dropped_not_read');
+      // The store can commit a copy with the identity after its answer of unavailable.
+      if (end.kind === 'won' && !holds(await identityRow(send), send)) log('identity_dropped_not_read');
     } else if (end.kind === 'won') await confirm(send);
     return end;
   }
 
+  // The identity of the row of a site, or null when it cannot be read.
+  async function identityRow({ tenant, site }) {
+    try { return await store.sites.identity(tenant, site); } catch { return null; }
+  }
+  const holds = (row, { site, identity }) => row?.account_id === identity.accountId && row.worker_name === site &&
+    row.worker_id === identity.workerId && row.nonce === identity.nonce;
+
   // The store does not say that the write of an identity changed no row. So the row is read.
-  async function confirm({ tenant, site, identity }) {
-    let row = null;
-    try { row = await store.sites.identity(tenant, site); } catch { /* Not read. */ }
+  async function confirm(send) {
+    const row = await identityRow(send);
     if (!row) return log('identity_dropped_not_read');
-    const { account_id: account, worker_name: name, worker_id: worker, nonce } = row;
-    if (account === null && name === null && worker === null) return log('identity_dropped_in_use');
-    if (account !== identity.accountId || name !== site || worker !== identity.workerId || nonce !== identity.nonce) {
-      log('identity_dropped_not_first');
-    }
+    if (row.account_id === null && row.worker_name === null && row.worker_id === null) return log('identity_dropped_in_use');
+    if (!holds(row, send)) log('identity_dropped_not_first');
   }
 
   // queued: a claim that is on its way can still be stored. ours: it runs by this claim,

@@ -358,12 +358,13 @@ const mutants = [
   ['ID06', add, "if (outcome.state === 'completed') {", 'if (true) {', adds, '#4692 a reply with no identity is not a drop'],
   ['ID07', add, "if (end.kind === 'unavailable') end = await once(send);", '', adds, 'a finish that is unavailable'],
   ['ID08', add, 'end = await once(bare);', 'end = await once(send);', adds, 'a finish that is unavailable'],
-  ['ID09', add, "if (end.kind === 'won') log('identity_dropped_not_read');", '', adds, 'a finish that is unavailable'],
+  ['ID09', add, "if (end.kind === 'won' && !holds(await identityRow(send), send)) log('identity_dropped_not_read');", '', adds, 'a finish that is unavailable'],
   ['ID10', add, "} else if (end.kind === 'won') await confirm(send);", '}', adds, '#4692 a Worker that another live site has'],
-  ['ID11', add, "if (account === null && name === null && worker === null) return log('identity_dropped_in_use');", '', adds, '#4692 a Worker that another live site has'],
+  ['ID11', add, "if (row.account_id === null && row.worker_name === null && row.worker_id === null) return log('identity_dropped_in_use');", '', adds, '#4692 a Worker that another live site has'],
   ['ID12', add, "log('identity_dropped_not_first');", '', adds, '#4692 a row that has another identity'],
-  ['ID13', add, 'try { row = await store.sites.identity(tenant, site); } catch { /* Not read. */ }', 'row = await store.sites.identity(tenant, site);', adds, '#4692 a row that cannot be read back'],
+  ['ID13', add, 'try { return await store.sites.identity(tenant, site); } catch { return null; }', 'return await store.sites.identity(tenant, site);', adds, '#4692 a row that cannot be read back'],
   ['ID14', 'management/install/operator.mjs', "row.confirmed ? 'confirmed' : 'not confirmed'", "'not confirmed'", opsTests, 'W8 settle needs'],
+  ['ID15', add, "if (end.kind === 'won' && !holds(await identityRow(send), send))", "if (end.kind === 'won')", adds, '#4692 an identity that an unavailable copy stored'],
 ];
 
 refuseRepeatedIds(mutants);

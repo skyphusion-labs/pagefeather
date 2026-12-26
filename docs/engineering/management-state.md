@@ -355,6 +355,10 @@ These rules are written before the code that removes a site. That code must obey
    again, an operation with no submit row is old.
 8. Before the first removal, the writer generation must change, so that a service of
    an older version cannot write.
+9. A restore of a copy that was made before a removal brings the site back as it was
+   in the copy, with its rights. So a site that was removed after the copy must be in
+   the list of the rights that come back, which
+   [`restore`](../../management/install.md#go-back-to-a-copy) shows.
 
 ## Limits of the store
 
