@@ -204,6 +204,16 @@ for both steps, and do not refresh it between them.
 Do not start with `true` on such a server. Terraform then removes the old rules
 before the new rules exist, and needed addresses are refused.
 
+Before **each** apply of a direct server, compare the saved plan with the range file. No rule exists yet, and no `az`
+call is made:
+
+```sh
+terraform show -json <saved plan> > plan.json
+python3 -I firewall_check.py --plan-json plan.json --feed <the direct tfvars.json>
+```
+
+Do not apply unless it exits 0.
+
 After **each** apply of a direct server, read the live rules back. A rule that is left over is a failed apply, never a
 thing to ignore. Use the same range file as the plan:
 
@@ -214,7 +224,7 @@ python3 -I firewall_check.py --subscription <subscription id> --resource-group <
 ```
 
 It prints `ok` and exits 0 only if the server holds exactly the planned `cf-direct-` rules, and they admit exactly the
-addresses of the range file. Exit 1 means they differ; exit 2 means it could not measure. Terraform does not run this
+addresses of the range file, and no rule of any name starts at `0.0.0.0`. Exit 1 means it is not so; exit 2 means it could not measure. Terraform does not run this
 step: it is yours.
 
 ### Plan a Bunny allowlist from the provider feed

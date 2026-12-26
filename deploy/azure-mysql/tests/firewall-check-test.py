@@ -76,6 +76,49 @@ class ReadBack(unittest.TestCase):
         self.assertEqual(code, 1, text)
         self.assertIn("admitted addresses differ", text)
 
+    def test_prefix_is_read_without_case(self):
+        # Azure names do not depend on case (S2).
+        rows = live(PLANNED) + [{"name": "CF-DIRECT-old", "startIpAddress": "8.8.9.0", "endIpAddress": "8.8.9.0"}]
+        code, text, _ = self.check(rows)
+        self.assertEqual(code, 1, text)
+        self.assertIn("left over", text)
+
+    def test_a_rule_from_zero_outside_the_prefix(self):
+        # "Allow Azure services" is 0.0.0.0 to 0.0.0.0; allow-all starts there too (S3).
+        for end in ("0.0.0.0", "255.255.255.255"):
+            with self.subTest(end=end):
+                rows = live(PLANNED) + [{"name": "AllowSome", "startIpAddress": "0.0.0.0", "endIpAddress": end}]
+                code, text, _ = self.check(rows)
+                self.assertEqual(code, 1, text)
+                self.assertIn("starts at 0.0.0.0", text)
+
+    def plan_check(self, document, feed=FEED):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "plan.json").write_text(json.dumps(document))
+            (root / "feed.json").write_text(json.dumps(feed))
+            # No az on PATH: this mode must not need one (S1).
+            result = subprocess.run(
+                [sys.executable, "-I", str(TOOL), "--plan-json", str(root / "plan.json"), "--feed", str(root / "feed.json")],
+                env={"PATH": temp}, text=True, capture_output=True, timeout=30)
+            return result.returncode, result.stdout + result.stderr
+
+    def test_the_plan_before_an_apply(self):
+        def document(rules):
+            return {"planned_values": {"outputs": {"firewall_direct_rules": {"value": rules}}}}
+
+        code, text = self.plan_check(document(PLANNED))
+        self.assertEqual(code, 0, text)
+        self.assertIn("the plan", text)
+        wider = json.loads(json.dumps(PLANNED))
+        wider["cf-direct-8_8_13_0-24"]["end"] = "8.8.14.0"
+        code, text = self.plan_check(document(wider))
+        self.assertEqual(code, 1, text)
+        self.assertIn("admitted addresses differ", text)
+        for broken in ({}, document({}), {"planned_values": {"outputs": {}}}):
+            with self.subTest(broken=broken):
+                self.assertEqual(self.plan_check(broken)[0], 2)
+
     def test_could_not_measure(self):
         for kwargs in (dict(rows=live(PLANNED), az_status=1), dict(rows={"not": "a list"}), dict(rows=live(PLANNED), planned={}),
                        dict(rows=live(PLANNED), feed={"cloudflare_direct_ipv4_cidrs": []})):

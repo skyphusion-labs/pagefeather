@@ -104,6 +104,12 @@ resource "azurerm_mysql_flexible_server" "this" {
       error_message = "The firewall plan must include at least one IPv4 rule. Supply an allowlist."
     }
 
+    # local.cf_direct_rules is in a try(): no error there may leave a direct server without its rules.
+    precondition {
+      condition     = !var.firewall_cloudflare_direct || length(local.cf_direct_rules) > 0
+      error_message = "Direct MySQL is on and there is no direct rule. This is a fault in main.tf or join.tf."
+    }
+
     precondition {
       condition     = !coalesce(var.firewall_direct_join, false) || !var.firewall_cloudflare_direct || local.direct_join_exact
       error_message = "The joined direct rules do not hold the same number of addresses as the range list. This is a fault in join.tf."
