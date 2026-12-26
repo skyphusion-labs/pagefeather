@@ -307,6 +307,7 @@ ok "box-job.sh runs token-expiry.py before any site is added and exits 18 on its
 token_preflight() (
   local script=$1
   S=$here ARMS=wp ARM_SECS=3600
+  eval "$(grep '^REPEAT_SECS=' "$script")"   # the budget line reads the job constants (#4732)
   cfapi() { cat "$T/verify.json"; }
   log() { printf '%s\n' "$*"; }
   sed -n '/^ver=$(cfapi tokens\/verify)/,/exit 18; }$/p' "$script" > "$T/token-preflight.sh"
