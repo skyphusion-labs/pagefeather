@@ -15,6 +15,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -68,33 +69,60 @@ def failures(sha, mode="canary", kinds=N.KINDS, unread=()):
     return F.render_file({"tag": "cqaaaa", "date": "2026-12-26", "sha": sha, "mode": mode, "sections": secs}).decode()
 
 
+BOTNAME = "github-actions[bot]"
+
+
+def stamp(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
 class Fake:
-    """A GitHub with no booked window, no open run and no nightly yet. `set` replaces one answer; every POST is kept."""
+    """A GitHub with no booked window, no open run and no nightly yet. The run lists are served like the API: newest first, by page, with the actor, event and
+    created filters. `set` replaces one answer; every POST is kept, and every call is counted."""
 
     def __init__(self):
-        self.posts = []
+        self.posts, self.calls = [], []
+        self.runs = {"conformance-start.yml": [], "conformance-collect.yml": [], "conformance-nightly.yml": []}
         self.answers = {
             "/labels/window-booked": (200, {"name": "window-booked"}),
             "/issues/4039": (200, {"number": 4039, "labels": []}),
-            "/actions/workflows/conformance-start.yml/runs": (200, {"workflow_runs": [{"status": "completed"}]}),
-            "/actions/workflows/conformance-collect.yml/runs": (200, {"workflow_runs": [{"status": "completed"}]}),
-            "/actions/workflows/conformance-nightly.yml/runs": (200, {"workflow_runs": []}),
             "/pulls": (200, []),
-            "/issues": (200, []),
         }
+        self.issues = []
 
     def set(self, path, status, body):
         self.answers[path] = (status, body)
 
+    def add(self, wf, **run):
+        self.runs[wf].append(run)
+        self.runs[wf].sort(key=lambda r: r.get("created_at", ""), reverse=True)
+
     def __call__(self, method, path, body=None):
         full = path[len(R):]
-        path = full.split("?")[0]
+        path, _, query = full.partition("?")
+        self.calls.append(full)
         if method == "POST":
             self.posts.append((path, body))
             return 201, {"number": 9}
         if full in self.answers:   # an answer for one exact query wins
             return self.answers[full]
-        return self.answers.get(path, (404, None))
+        if path in self.answers:
+            return self.answers[path]
+        q = dict(urllib.parse.parse_qsl(query))
+        if path == "/issues":
+            return 200, [i for i in self.issues if i.get("state", "open") == q["state"]]
+        m = re.fullmatch(r"/actions/workflows/([a-z-]+\.yml)/runs", path)
+        if m is None:
+            return 404, None
+        runs = self.runs[m.group(1)]
+        if "actor" in q:
+            runs = [r for r in runs if (r.get("actor") or {}).get("login") == q["actor"]]
+        if "event" in q:
+            runs = [r for r in runs if r.get("event") == q["event"]]
+        if "created" in q:
+            runs = [r for r in runs if r["created_at"] <= q["created"][2:]]
+        size, page = int(q.get("per_page", 30)), int(q.get("page", 1))
+        return 200, {"workflow_runs": runs[(page - 1) * size:page * size]}
 
 
 def decide(api, event="schedule", now=NOW, armed=True, ref="refs/heads/main", root=None):
@@ -106,6 +134,10 @@ def run(rid, sha=OLD, event="schedule", conclusion="success", status="completed"
     return {"id": rid, "head_sha": sha, "event": event, "status": status, "conclusion": conclusion, "created_at": created, "head_branch": "main"}
 
 
+def start_run(created, conclusion="success", status="completed", login=BOTNAME):
+    return {"created_at": created, "conclusion": conclusion, "status": status, "event": "workflow_dispatch", "actor": {"login": login}}
+
+
 def job(dispatched, code=None, decide_step=True):
     steps = [{"name": N.DECIDE_STEP, "conclusion": "success"}] if decide_step else []
     steps += [{"name": N.SKIP_STEP % c, "conclusion": "success" if c == code else "skipped"} for c in N.SKIP_CODES]
@@ -115,6 +147,14 @@ def job(dispatched, code=None, decide_step=True):
 
 def jobs(api, rid, dispatched, code=None):
     api.set("/actions/runs/%d/jobs?filter=all&per_page=100" % rid, 200, {"jobs": [job(dispatched, code)]})
+
+
+def nightly(api, rid, created, dispatched=False, code=None, sha=OLD, **kw):
+    """One nightly run with its job; a run that dispatched also has its START run, one minute later."""
+    api.add("conformance-nightly.yml", **run(rid, sha, created=created, **kw))
+    jobs(api, rid, dispatched, code)
+    if dispatched:
+        api.add("conformance-start.yml", **start_run(stamp(calendar.timegm(time.strptime(created, "%Y-%m-%dT%H:%M:%SZ")) + 60)))
 
 
 def results_tree(tmp, sha, fail_kw=None, **kw):
@@ -130,12 +170,76 @@ def results_tree(tmp, sha, fail_kw=None, **kw):
 check("a free night starts", decide(Fake()) == (True, "START"))
 check("shipped constant: the schedule is not armed yet", N.ARMED is False and decide(Fake(), armed=N.ARMED) == (False, "NOT_ARMED"))
 check("a hand dispatch does not need the arm", decide(Fake(), event="workflow_dispatch", armed=False) == (True, "START"))
-check("an unarmed scheduled run outside the hours says so (the delivery hours can be seen before the arm)", decide(Fake(), armed=False, now=at("2026-12-28 04:00")) == (False, "OUT_OF_HOURS"))
+check("an unarmed scheduled run outside the hours says so (the delivery hours can be seen before the arm)", decide(Fake(), armed=False, now=at("2026-12-28 09:00")) == (False, "OUT_OF_HOURS"))
 check("another ref never starts", decide(Fake(), ref="refs/heads/other") == (False, "NOT_MAIN"))
 check("an event of another kind never starts", decide(Fake(), event="push") == (False, "NOT_MAIN"))
-for when, want in (("2026-12-27 21:59", False), ("2026-12-27 22:00", True), ("2026-12-27 23:30", True), ("2026-12-27 23:31", False), ("2026-12-28 04:00", False)):
-    check("a scheduled run at %s UTC %s" % (when, "starts" if want else "is late"), decide(Fake(), now=at(when)) == ((True, "START") if want else (False, "OUT_OF_HOURS")))
+for when, want in (("2026-12-27 21:59", False), ("2026-12-27 22:00", True), ("2026-12-27 23:59", True), ("2026-12-28 00:01", True), ("2026-12-28 04:59", True),
+                   ("2026-12-28 05:00", True), ("2026-12-28 05:01", False), ("2026-12-28 13:00", False)):
+    check("a scheduled run at %s UTC %s" % (when, "starts" if want else "does nothing"), decide(Fake(), now=at(when)) == ((True, "START") if want else (False, "OUT_OF_HOURS")))
+check("a night is named by the date on which its window opens", [N.night_of(at(w)) for w in ("2026-12-27 23:59", "2026-12-28 00:01", "2026-12-28 04:59", "2026-12-28 05:01")]
+      == ["2026-12-27", "2026-12-27", "2026-12-27", None])
 check("a hand dispatch has no hour", decide(Fake(), event="workflow_dispatch", now=at("2026-12-27 15:00")) == (True, "START"))
+
+# a no-op hour is cheap: no API call at all
+for label, kw in (("outside the window", {"now": at("2026-12-28 09:17")}), ("while the schedule is off", {"armed": False})):
+    a = Fake()
+    decide(a, **kw)
+    check("an hour %s makes no API call" % label, a.calls == [] and a.posts == [])
+
+# one start for each night
+NIGHT1 = "2026-12-27T22:17:30Z"
+for label, kw in (("still runs", {"status": "in_progress", "conclusion": None}), ("succeeded", {}), ("failed or was refused by the lock", {"conclusion": "failure"}),
+                  ("was cancelled", {"conclusion": "cancelled"})):
+    for when in ("2026-12-27 23:17", "2026-12-28 04:59"):
+        a = Fake()
+        a.add("conformance-start.yml", **start_run(NIGHT1, **kw))
+        check("a second run at %s after a START that %s does not start" % (when, label), decide(a, now=at(when)) == (False, "STARTED_TONIGHT"))
+a = Fake()
+a.add("conformance-start.yml", **start_run(NIGHT1))
+check("the next night starts again", decide(a, now=at("2026-12-28 22:17")) == (True, "START"))
+check("a hand dispatch in the window does not make a second start", decide(a, event="workflow_dispatch", now=at("2026-12-28 01:00")) == (False, "STARTED_TONIGHT"))
+a = Fake()
+a.add("conformance-start.yml", **start_run("2026-12-27T21:00:00Z"))
+a.add("conformance-start.yml", **start_run(NIGHT1, login="someone"))
+check("a START of a person, or before the window, is not this night's start", decide(a, now=at("2026-12-27 23:17")) == (True, "START"))
+
+# two runs at once: the concurrency group makes the second one wait. It then sees the START, or (the START list can lag) the dispatch step of the first one
+a = Fake()
+check("the first of two runs starts", decide(a, now=at("2026-12-27 22:20")) == (True, "START"))
+a.add("conformance-nightly.yml", **run(8, SHA, created="2026-12-27T22:19:00Z"))
+jobs(a, 8, True)
+check("the second of two runs does not start, with the START run not yet listed", decide(a, now=at("2026-12-27 22:21")) == (False, "STARTED_TONIGHT"))
+a.add("conformance-start.yml", **start_run("2026-12-27T22:20:30Z"))
+check("the second of two runs does not start, with the START run listed", decide(a, now=at("2026-12-27 22:21")) == (False, "STARTED_TONIGHT"))
+
+# the START list survives paging: this night's start of the built-in token is behind 150 newer entries of the same list
+a = Fake()
+a.add("conformance-start.yml", **start_run(NIGHT1))
+for i in range(150):
+    a.add("conformance-start.yml", **start_run("2026-12-27T23:%02d:%02dZ" % (i // 60, i % 60), login="someone"))
+a.set("/actions/workflows/conformance-start.yml/runs?actor=github-actions%5Bbot%5D&per_page=100&page=1", 200, {"workflow_runs": a.runs["conformance-start.yml"][:100]})
+a.set("/actions/workflows/conformance-start.yml/runs?actor=github-actions%5Bbot%5D&per_page=100&page=2", 200, {"workflow_runs": a.runs["conformance-start.yml"][100:]})
+check("a START on the second page of the run list is found", decide(a, now=at("2026-12-28 00:01")) == (False, "STARTED_TONIGHT"))
+a = Fake()
+a.set("/actions/workflows/conformance-start.yml/runs", 200, {"workflow_runs": [start_run(NIGHT1, login="someone")] * 100})
+
+
+def tried(api, now=NOW):
+    try:
+        return decide(api, now=now)
+    except N.Unreadable:
+        return "unreadable"
+
+
+check("a START list that never ends is unreadable, never a start", tried(a) == "unreadable")
+for label, body in (("no created_at", {"actor": {"login": BOTNAME}}), ("no actor", {"created_at": NIGHT1})):
+    a = Fake()
+    a.set("/actions/workflows/conformance-start.yml/runs", 200, {"workflow_runs": [body]})
+    check("a START list entry with %s is unreadable, never a start" % label, tried(a, at("2026-12-27 23:00")) == "unreadable")
+for status, body in ((500, None), (500, {"workflow_runs": []}), (404, None), (200, "text"), (200, {}), (200, {"workflow_runs": ["x"]})):
+    a = Fake()
+    a.set("/actions/workflows/conformance-start.yml/runs", status, body)
+    check("a START list answering %s %r is never a start" % (status, body), tried(a) == "unreadable")
 
 a = Fake()
 a.set("/issues/4039", 200, {"number": 4039, "labels": [{"name": "window-booked"}]})
@@ -144,7 +248,7 @@ check("a booked window skips a hand dispatch too", decide(a, event="workflow_dis
 for wf in ("start", "collect"):
     for status in ("queued", "in_progress", "waiting", "pending", "requested"):
         a = Fake()
-        a.set("/actions/workflows/conformance-%s.yml/runs" % wf, 200, {"workflow_runs": [{"status": "completed"}, {"status": status}]})
+        a.add("conformance-%s.yml" % wf, **start_run("2026-12-27T15:00:00Z", status=status, conclusion=None, login="someone"))
         check("a %s %s run skips" % (status, wf), decide(a) == (False, "ROUND_BUSY"))
 
 # fail closed: each read, broken, is an Unreadable and never a start
@@ -158,13 +262,16 @@ def answers(api):
         return "unreadable"
 
 
+def one_night(sha=OLD, dispatched=True):
+    a = Fake()
+    nightly(a, 5, "2026-12-26T22:18:00Z", dispatched, sha=sha)
+    return a
+
+
 for path in ("/labels/window-booked", "/issues/4039", "/actions/workflows/conformance-start.yml/runs",
              "/actions/workflows/conformance-collect.yml/runs", "/actions/workflows/conformance-nightly.yml/runs", "/pulls"):
     for status, body in ((500, None), (500, ERR), (404, None), (200, "text"), (200, {})):
-        a = Fake()
-        if path == "/pulls":   # read only when a nightly that started is looked up
-            a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": [run(5)]})
-            jobs(a, 5, True)
+        a = one_night()   # the pull list is read only when a nightly START is looked up
         a.set(path, status, body)
         check("%s answering %s %r never starts" % (path, status, body), answers(a) == "unreadable")
 
@@ -174,13 +281,6 @@ def answers_at(api, root):
         return decide(api, root=root)
     except N.Unreadable:
         return "unreadable"
-
-
-def one_night(sha=OLD, dispatched=True):
-    a = Fake()
-    a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": [run(5, sha)]})
-    jobs(a, 5, dispatched)
-    return a
 
 
 APP_PR = {"user": {"login": N.APP_LOGIN}, "head": {"ref": "conformance-results/cqaaaa", "repo": {"full_name": N.REPO}}}
@@ -197,8 +297,7 @@ def on_pr(a, sha, **kw):
 
 # each body has the right shape, so only the status check refuses it
 a = one_night()
-a.set("/actions/runs/5/jobs", 500, {"jobs": [job(True)]})
-a.answers.pop("/actions/runs/5/jobs?filter=all&per_page=100")
+a.set("/actions/runs/5/jobs?filter=all&per_page=100", 500, {"jobs": [job(True)]})
 check("the job list answering 500 never starts", answers(a) == "unreadable")
 a = one_night()
 a.set("/pulls", 200, [APP_PR])
@@ -214,6 +313,7 @@ check("a result file answering 500 never starts", answers(a) == "unreadable")
 
 # a re-run of a night replaces no earlier attempt: every attempt is read
 a = one_night(SHA, dispatched=False)
+a.add("conformance-start.yml", **start_run("2026-12-26T22:19:00Z"))
 a.set("/actions/runs/5/jobs", 200, {"jobs": [job(False, "ROUND_BUSY")]})   # what the API gives without filter=all
 a.set("/actions/runs/5/jobs?filter=all&per_page=100", 200, {"jobs": [job(True), job(False, "ROUND_BUSY")]})
 a.set("/pulls", 200, [APP_PR])
@@ -223,9 +323,9 @@ a = one_night()
 a.set("/actions/runs/5/jobs?filter=all&per_page=100", 200, {"jobs": [{"steps": []}]})
 check("a green nightly run with no decide step is unreadable, not a skip", answers(a) == "unreadable")
 a = Fake()
-a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": [run(5, conclusion="cancelled")]})
+a.add("conformance-nightly.yml", **run(5, conclusion="cancelled", created="2026-12-27T22:17:00Z"))
 a.set("/actions/runs/5/jobs?filter=all&per_page=100", 200, {"jobs": []})
-check("a cancelled nightly run with no job does not wedge the next nights", decide(a) == (True, "START"))
+check("a cancelled nightly run with no job does not wedge the next hours", decide(a) == (True, "START"))
 
 # more than one page of open pull requests
 others = [{"user": {"login": "someone"}, "head": {"ref": "x", "repo": {"full_name": N.REPO}}}] * 100
@@ -239,11 +339,11 @@ a.set("/pulls", 200, others)
 check("a pull list that never ends is unreadable", answers(a) == "unreadable")
 
 # main did not move
-a = Fake()
-a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": [run(5, SHA)]})
-jobs(a, 5, True)
+a = one_night(SHA)
 with tempfile.TemporaryDirectory() as tmp:
-    check("the same commit with a measured result skips", decide(a, root=results_tree(tmp, SHA)) == (False, "MAIN_NOT_MOVED"))
+    root = results_tree(tmp, SHA)
+    check("the same commit with a measured result skips", decide(a, root=root) == (False, "MAIN_NOT_MOVED"))
+    check("and skips each hour of the night", [decide(a, root=root, now=at(w)) for w in ("2026-12-27 23:59", "2026-12-28 00:01", "2026-12-28 04:59")] == [(False, "MAIN_NOT_MOVED")] * 3)
     check("the same commit with no result starts again", decide(a) == (True, "START"))
 with tempfile.TemporaryDirectory() as tmp:
     check("a result with no measured row is not a measurement", decide(a, root=results_tree(tmp, SHA, state="ARM_NOT_RUN")) == (True, "START"))
@@ -258,16 +358,16 @@ for label, kw in PARTIAL:
         check("%s: the commit is measured again" % label, decide(a, root=results_tree(tmp, SHA, **kw)) == (True, "START"))
 with tempfile.TemporaryDirectory() as tmp:
     check("a full result of another commit is not this commit's result", answers_at(a, results_tree(tmp, OLD)) == (True, "START"))
-# many quiet nights do not push the last measured nightly out of sight
-quiet = [run(100 + i, SHA) for i in range(40)]
-a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": quiet + [run(5, SHA)]})
-for r in quiet:
-    jobs(a, r["id"], False, "MAIN_NOT_MOVED")
+# many quiet hours do not push the last measured start out of sight
+for i in range(300):
+    nightly(a, 1000 + i, "2026-12-27T%02d:%02d:00Z" % (i // 60, i % 60), code="MAIN_NOT_MOVED", sha=SHA)
 with tempfile.TemporaryDirectory() as tmp:
-    check("40 skipped nights after a measured one: still not moved", decide(a, root=results_tree(tmp, SHA)) == (False, "MAIN_NOT_MOVED"))
-a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": [run(6, SHA), run(5, OLD)]})
-jobs(a, 6, False)
-jobs(a, 5, True)
+    a.calls = []
+    check("300 quiet hours after a measured start: still not moved", decide(a, root=results_tree(tmp, SHA)) == (False, "MAIN_NOT_MOVED"))
+    check("and a quiet hour stays cheap (%d calls)" % len(a.calls), len(a.calls) < 25)
+a = Fake()
+nightly(a, 5, "2026-12-25T22:18:00Z", True, sha=OLD)
+nightly(a, 6, "2026-12-26T22:18:00Z", False, sha=SHA)
 
 
 def compare(*files, status="ahead"):
@@ -286,9 +386,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("a file list at the API cap counts as a move", decide(a, root=root) == (True, "START"))
 
 # the result can sit on an open results PR of the App, and only of the App in this repo
-a = Fake()
-a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": [run(5, SHA)]})
-jobs(a, 5, True)
+a = one_night(SHA)
 pr = APP_PR
 a.set("/pulls", 200, [pr])
 on_pr(a, SHA)
@@ -319,93 +417,155 @@ with tempfile.TemporaryDirectory() as tmp:
 
 
 # ---- watch ------------------------------------------------------------------------------------------------------------
-WATCH_NOW = at("2026-12-27 13:47")
+WATCH_NOW = at("2026-12-27 13:47")      # the nights of the 24th, 25th and 26th have ended
+D24, D25, D26 = "2026-12-24", "2026-12-25", "2026-12-26"
 
 
-def watch(a, event="schedule", armed=True, root=None):
+def watch(a, event="schedule", armed=True, root=None, now=WATCH_NOW):
     with tempfile.TemporaryDirectory() as empty:
-        return N.watch(a, event, WATCH_NOW, root or empty, armed=armed)
+        return N.watch(a, event, now, root or empty, armed=armed)
 
 
-def nights(*entries):
+def codes(alerts):
+    return [c for c, _ in alerts]
+
+
+def week(skip=()):
+    """Three quiet nights, an older run (the workflow existed) and an hour of today. `skip` is the nights a test fills itself."""
     a = Fake()
-    a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": [e[0] for e in entries]})
-    for e in entries:
-        jobs(a, e[0]["id"], e[1], e[2] if len(e) > 2 else None)
+    nightly(a, 1, "2026-12-20T22:18:00Z", code="MAIN_NOT_MOVED")
+    nightly(a, 2, "2026-12-27T12:20:00Z", code="OUT_OF_HOURS")
+    for i, day in enumerate((D24, D25, D26)):
+        if day not in skip:
+            nightly(a, 10 + i, day + "T22:18:00Z", code="MAIN_NOT_MOVED")
     return a
 
 
-check("not armed: the scheduled watch is silent", watch(Fake(), armed=False) is None)
-check("not armed: a hand run of the watch still looks (the fire test)", watch(Fake(), event="workflow_dispatch", armed=False) == "NO_NIGHTLY_RUN")
-check("no nightly run at all", watch(Fake()) == "NO_NIGHTLY_RUN")
-check("a nightly run older than 26 h", watch(nights((run(1, created="2026-12-25T22:18:00Z"), True))) == "NO_NIGHTLY_RUN")
-check("a red nightly run", watch(nights((run(1, conclusion="failure"), False))) == "NIGHTLY_RUN_RED")
-check("a nightly run that did not end", watch(nights((run(1, status="in_progress", conclusion=None), False))) == "NIGHTLY_RUN_RED")
-check("a hand dispatched nightly does not stand in for the scheduled one", watch(nights((run(1, event="workflow_dispatch"), True))) == "NO_NIGHTLY_RUN")
-a = nights((run(1, SHA), True))
-check("a round that was started and has no result", watch(a) == "NO_RESULT")
-with tempfile.TemporaryDirectory() as tmp:
-    check("a round that was started and has its result", watch(a, root=results_tree(tmp, SHA)) is None)
-skipped = lambda i, code="WINDOW_BOOKED": (run(i), False, code)
-with tempfile.TemporaryDirectory() as tmp:
-    root = results_tree(tmp, SHA)
-    check("one skipped night is not an alert", watch(nights(skipped(3), (run(2, SHA), True)), root=root) is None)
-    check("two skipped nights are not an alert", watch(nights(skipped(3), skipped(2), (run(1, SHA), True)), root=root) is None)
-check("three skipped nights in a row are an alert", watch(nights(skipped(3), skipped(2), skipped(1))) == "SKIPPED_3_NIGHTS")
+check("not armed: the scheduled watch is silent", watch(Fake(), armed=False) == [])
+check("not armed: a hand run of the watch still looks (the fire test)", codes(watch(Fake(), event="workflow_dispatch", armed=False)) == ["NO_NIGHTLY_RUN"])
+check("no nightly run at all: no night before the first run is called lost", watch(Fake()) == [("NO_NIGHTLY_RUN", {})])
+check("quiet nights are correct nights", watch(week()) == [])
+check("a no-op hour of today is no alert and no result", watch(week(), now=at("2026-12-27 13:47")) == [])
+a = week()
+a.runs["conformance-nightly.yml"] = [r for r in a.runs["conformance-nightly.yml"] if r["id"] != 2 and r["created_at"] < "2026-12-25"]
+got = watch(a)
+check("a scheduler that stopped: the alert, and each night with no run is named", codes(got) == ["NO_NIGHTLY_RUN", "NO_START"]
+      and got[1][1] == {"[night %s]" % D26: "NO_RUN", "[night %s]" % D25: "NO_RUN"})
+for label, kw in (("a red", {"conclusion": "failure"}), ("a stuck", {"status": "in_progress", "conclusion": None})):
+    a = week()
+    nightly(a, 30, "2026-12-27T02:17:00Z", **kw)
+    nightly(a, 31, "2026-12-27T03:17:00Z", code="STARTED_TONIGHT")
+    check("%s hour is seen although a later hour is green" % label, "NIGHTLY_RUN_RED" in codes(watch(a)))
+a = week()
+nightly(a, 30, "2026-12-27T13:40:00Z", status="in_progress", conclusion=None)
+check("an hour that runs now is not red", watch(a) == [])
+
+# a night with no start
+a = week(skip=(D25,))
+nightly(a, 40, D25 + "T23:17:00Z", code="ROUND_BUSY")
+nightly(a, 41, "2026-12-26T01:17:00Z", code="WINDOW_BOOKED")
+nightly(a, 42, "2026-12-26T02:17:00Z", code="ROUND_BUSY")
+nightly(a, 43, "2026-12-26T09:17:00Z", code="OUT_OF_HOURS")
+check("a night with no start is named with its codes; an hour after 05:00 is not of it", watch(a) == [("NO_START", {"[night %s]" % D25: "ROUND_BUSY, WINDOW_BOOKED"})])
 for code in [c for c in N.SKIP_CODES if c != "MAIN_NOT_MOVED"]:
-    check("three %s nights are an alert" % code, watch(nights(skipped(3, code), skipped(2, code), skipped(1, code))) == "SKIPPED_3_NIGHTS")
-check("three quiet-main nights are not an alert", watch(nights(*[skipped(i, "MAIN_NOT_MOVED") for i in (3, 2, 1)])) is None)
-check("a quiet-main night ends the row of skips", watch(nights(skipped(3), skipped(2, "MAIN_NOT_MOVED"), skipped(1))) is None)
-a = nights(skipped(3, "OUT_OF_HOURS"), skipped(2, "ROUND_BUSY"), skipped(1, "WINDOW_BOOKED"))
-N.main(["watch"], {"GITHUB_EVENT_NAME": "workflow_dispatch"}, a, now=WATCH_NOW)
-check("the skip issue names the code of each night, newest first", len(a.posts) == 1 and "OUT_OF_HOURS, ROUND_BUSY, WINDOW_BOOKED" in a.posts[0][1]["body"])
+    a = week(skip=(D26,))
+    nightly(a, 40, D26 + "T22:17:00Z", code=code)
+    check("one %s night is named" % code, watch(a) == [("NO_START", {"[night %s]" % D26: code})])
+a = week(skip=(D26,))
+nightly(a, 40, D26 + "T22:17:00Z", code="ROUND_BUSY")
+nightly(a, 41, "2026-12-27T00:17:00Z", code="MAIN_NOT_MOVED")
+check("a night where main did not move is not named, also after a busy hour", watch(a) == [])
+check("a night that has not ended is not judged", not any("[night %s]" % D26 in notes for _, notes in watch(week(skip=(D26,)), now=at("2026-12-27 05:30"))))
+check("and is judged from 06:00", watch(week(skip=(D26,)), now=at("2026-12-27 06:00")) == [("NO_START", {"[night %s]" % D26: "NO_RUN"})])
+a = week(skip=(D25,))
+a.add("conformance-start.yml", **start_run("2026-12-25T22:00:00Z", login="someone"))
+check("a START of a person does not stand in for the nightly's", codes(watch(a)) == ["NO_START"])
 
-DAY2, DAY4 = "2026-12-25T22:18:00Z", "2026-12-23T22:18:00Z"
-check("an older night with no result is still seen (a missed watch)", watch(nights(skipped(3), (run(2, SHA, created=DAY2), True))) == "NO_RESULT")
-check("a night older than 3 days is not judged again", watch(nights(skipped(3), (run(2, SHA, created=DAY4), True))) is None)
-check("a round whose lock can still be held is not judged yet", watch(nights((run(2, SHA, created="2026-12-27T12:00:00Z"), True))) is None)
-with tempfile.TemporaryDirectory() as tmp:
-    check("a part result is NO_RESULT", watch(nights((run(1, SHA), True)), root=results_tree(tmp, SHA, bad_row=(N.KINDS[0], "browse", 1))) == "NO_RESULT")
+# a night with a start and no result
+for label, kw in (("succeeded", {}), ("failed or was refused", {"conclusion": "failure"})):
+    a = week(skip=(D25,))
+    nightly(a, 50, D25 + "T23:17:00Z", True, sha=SHA)
+    a.runs["conformance-start.yml"][0].update(kw)
+    check("a night whose START %s and left no result is named" % label, watch(a) == [("NO_RESULT", {"[night %s]" % D25: ""})])
+    with tempfile.TemporaryDirectory() as tmp:
+        check("the same night with its result is not", watch(a, root=results_tree(tmp, SHA)) == [])
+    with tempfile.TemporaryDirectory() as tmp:
+        check("a part result is NO_RESULT", codes(watch(a, root=results_tree(tmp, SHA, bad_row=(N.KINDS[0], "browse", 1)))) == ["NO_RESULT"])
+    with tempfile.TemporaryDirectory() as tmp:
+        check("a full result of another commit does not quiet the watch", codes(watch(a, root=results_tree(tmp, OLD))) == ["NO_RESULT"])
+a = week(skip=(D25,))
+nightly(a, 50, "2026-12-26T04:59:00Z", True, sha=SHA)     # its START is created at 05:00
+check("a start just before 05:00 belongs to the night of the day before", watch(a) == [("NO_RESULT", {"[night %s]" % D25: ""})])
+a = week(skip=(D26,))
+nightly(a, 50, D26 + "T22:18:00Z", True, sha=SHA)
+check("a round whose lock can still be held is not judged yet", watch(a) == [])
+check("and is judged the next day", watch(a, now=WATCH_NOW + 86400)[-1] == ("NO_RESULT", {"[night %s]" % D26: ""}))
+a = week()
+nightly(a, 50, "2026-12-23T23:17:00Z", True, sha=SHA)
+check("a night older than the look back is not judged again", watch(a) == [])
 
-with tempfile.TemporaryDirectory() as tmp:
-    check("a full result of another commit does not quiet the watch", watch(nights((run(1, SHA), True)), root=results_tree(tmp, OLD)) == "NO_RESULT")
+# the run list of the watch survives paging
+a = week(skip=(D24,))
+nightly(a, 60, D24 + "T22:17:00Z", code="ROUND_BUSY")
+for i in range(250):
+    a.add("conformance-nightly.yml", **run(2000 + i, created="2026-12-27T%02d:%02d:00Z" % (6 + i // 60, i % 60)))
+    jobs(a, 2000 + i, False, "OUT_OF_HOURS")
+check("a night behind 250 newer runs is still read", watch(a) == [("NO_START", {"[night %s]" % D24: "ROUND_BUSY"})])
+a = week()
+a.set("/actions/workflows/conformance-nightly.yml/runs", 200, {"workflow_runs": [run(1, created="2026-12-27T12:00:00Z")] * 100})
+try:
+    watch(a)
+    check("a run list that never ends is unreadable", False)
+except N.Unreadable:
+    check("a run list that never ends is unreadable", True)
 
 
-# a night with no result is told ONE time: the next watch of the same night adds no comment (the run stays red)
-TITLE = "conformance nightly: NO_RESULT"
-BOT = {"login": "github-actions[bot]"}
+# each night is told ONE time: the next watch of the same night adds no comment (the run stays red)
+TITLE = "conformance nightly: NO_START"
+BOT = {"login": BOTNAME}
+MARK25, MARK26 = "[night %s]" % D25, "[night %s]" % D26
 
 
-def gap(body="", comments=(200, []), runs=(1,)):
-    a = nights(*[(run(i, SHA), True) for i in runs])
+def told(body=None, comments=(200, []), state="open", lost=(D25,), closed_answer=None):
+    a = week(skip=lost)
+    for i, day in enumerate(lost):
+        nightly(a, 40 + i, day + "T22:17:00Z", code="ROUND_BUSY")
     if body is not None:
-        a.set("/issues", 200, [{"number": 7, "title": TITLE, "body": body}])
+        a.issues = [{"number": 7, "title": TITLE, "body": body, "state": state}]
         a.set("/issues/7/comments", *comments)
-    with contextlib.redirect_stdout(io.StringIO()), tempfile.TemporaryDirectory() as empty:   # no committed result file of this checkout can count
+    if closed_answer:
+        a.set("/issues?state=closed&creator=github-actions%5Bbot%5D&sort=updated&per_page=100", *closed_answer)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), tempfile.TemporaryDirectory() as empty:   # no committed result file of this checkout can count
         rc = N.main(["watch"], {"GITHUB_EVENT_NAME": "workflow_dispatch"}, a, now=WATCH_NOW, root=empty)
-    return rc, [(p, b["body"]) for p, b in a.posts]
+    return rc, [(p, b["body"]) for p, b in a.posts], a
 
 
-rc, posts = gap(body=None)
-check("the first NO_RESULT issue names the nightly run", rc == 1 and len(posts) == 1 and "[nightly run 1]" in posts[0][1])
-check("a night named in the issue body is not told again", gap("x [nightly run 1]") == (1, []))
-check("a night named in a comment of the bot is not told again", gap("x", (200, [{"user": BOT, "body": "[nightly run 1]"}])) == (1, []))
-for label, comments in (("a comment of another login does not silence it", (200, [{"user": {"login": "someone"}, "body": "[nightly run 1]"}])),
+rc, posts, a = told()
+check("the first alert opens one issue, assigned, that names the night and its codes", rc == 1 and [p for p, _ in posts] == ["/issues"] and a.posts[0][1]["title"] == TITLE
+      and a.posts[0][1]["assignees"] == ["skyphusion-mackaye"] and MARK25 + " skip codes: ROUND_BUSY" in posts[0][1])
+check("a night named in the issue body is not told again", told("x " + MARK25)[:2] == (1, []))
+check("a night named in a comment of the bot is not told again", told("x", (200, [{"user": BOT, "body": MARK25}]))[:2] == (1, []))
+check("a night named on an issue that a person closed is not told again", told("x " + MARK25, state="closed")[:2] == (1, []))
+check("closed issues that cannot be read do not silence it", [p for p, _ in told("x " + MARK25, state="closed", closed_answer=(500, None))[1]] == ["/issues"])
+for label, comments in (("a comment of another login does not silence it", (200, [{"user": {"login": "someone"}, "body": MARK25}])),
                         ("comments that cannot be read do not silence it", (500, ERR))):
-    rc, posts = gap("x", comments)
+    rc, posts, _ = told("x", comments)
     check(label, rc == 1 and [p for p, _ in posts] == ["/issues/7/comments"])
-rc, posts = gap("x [nightly run 1]", runs=(2, 1))
-check("a second night with no result is told, and both are named", rc == 1 and len(posts) == 1 and "[nightly run 2]" in posts[0][1] and "[nightly run 1]" in posts[0][1])
+a = week()
+a.set("/issues/7/comments?per_page=100&page=1", 200, [{"user": BOT, "body": "y"}] * 100)
+a.set("/issues/7/comments?per_page=100&page=2", 200, [{"user": BOT, "body": MARK25}])
+check("a night named on the second page of comments is found", any(MARK25 in t for t in N._texts(a, {"number": 7, "body": ""})))
+rc, posts, _ = told("x " + MARK25, lost=(D25, D26))
+check("a second lost night is told, and only that one", rc == 1 and len(posts) == 1 and MARK26 in posts[0][1] and MARK25 not in posts[0][1])
 
 a = Fake()
-check("an alert opens one issue, assigned, and exits 1", N.main(["watch"], {"GITHUB_EVENT_NAME": "workflow_dispatch"}, a, now=WATCH_NOW) == 1
-      and len(a.posts) == 1 and a.posts[0][0] == "/issues" and a.posts[0][1]["title"] == "conformance nightly: NO_NIGHTLY_RUN" and a.posts[0][1]["assignees"] == ["skyphusion-mackaye"])
-a = Fake()
-a.set("/issues", 200, [{"number": 7, "title": "conformance nightly: NO_NIGHTLY_RUN"}])
+a.issues = [{"number": 7, "title": "conformance nightly: NO_NIGHTLY_RUN", "state": "open"}]
 check("an open issue of the same title gets a comment, not a twin", N.main(["watch"], {"GITHUB_EVENT_NAME": "workflow_dispatch"}, a, now=WATCH_NOW) == 1 and [p for p, _ in a.posts] == ["/issues/7/comments"])
-a = Fake()
-a.set("/actions/workflows/conformance-nightly.yml/runs", 500, None)
-check("a watch that cannot read is red and posts nothing", N.main(["watch"], {"GITHUB_EVENT_NAME": "schedule"}, a, now=WATCH_NOW, armed=True) == 1 and a.posts == [])
+for path, status, body in (("/actions/workflows/conformance-nightly.yml/runs", 500, None), ("/actions/workflows/conformance-start.yml/runs", 500, None)):
+    a = week()
+    a.set(path, status, body)
+    check("a watch that cannot read %s is red and posts nothing" % path, N.main(["watch"], {"GITHUB_EVENT_NAME": "schedule"}, a, now=WATCH_NOW, armed=True) == 1 and a.posts == [])
 
 
 # ---- the constants and the header numbers ------------------------------------------------------------------------------
@@ -423,14 +583,30 @@ box_s = sum(K.budget(j["inputs"]) for j in night) * (1 + K.RERUNS_PER_BOX)
 lock_s = max(j["token_ttl_s"] for j in night) + T.DEADLINE_SLACK_S
 check("the header states the worst case boxes and box seconds", "Worst case of one night: %d boxes and %d box seconds" % (boxes, box_s) in nightly_wf)
 check("the header states the longest planned lock time", "Longest planned lock: %d s" % lock_s in nightly_wf)
-latest = N.LATEST_START_S
-check("the latest scheduled start frees the lock by 13:00 UTC (09:00 US Eastern in summer)", latest + lock_s - 86400 <= 13 * 3600)
-check("a result is judged only after the longest planned lock", N.RESULT_DUE_S >= lock_s)
+# The header holds the numbers with and without the repeat runs of #4732; kinds.py holds only one of the two, by which PR is merged.
+has_repeats = hasattr(K, "REPEAT_ARM_S")
+suite = [sum(x in K.SUITE_ARMS for x in j["inputs"]["ARMS"].split()) for j in night]
+extra_box_s = sum(suite) * N.REPEAT_ARM_MAX_S * (1 + K.RERUNS_PER_BOX)
+extra_lock_s = max(suite) * N.REPEAT_ARM_MAX_S
+base_box_s, base_lock_s = box_s - (extra_box_s if has_repeats else 0), lock_s - (extra_lock_s if has_repeats else 0)
+check("the header states the worst case boxes and box seconds", "Worst case of one night: %d boxes and %d box seconds" % (boxes, base_box_s) in nightly_wf)
+check("the header states them with the repeat runs", "With the repeat runs of #4732: %d boxes and %d box seconds" % (boxes, base_box_s + extra_box_s) in nightly_wf)
+check("the header states the longest planned lock time, with and without the repeat runs", "Longest planned lock: %d s" % base_lock_s in nightly_wf
+      and "with the repeat runs %d s" % (base_lock_s + extra_lock_s) in nightly_wf)
+check("a result is judged only after the longest planned lock, repeat runs included", N.RESULT_DUE_S == base_lock_s + extra_lock_s)
+check("the repeat time of one arm is the one of kinds.py, when kinds.py has it", not has_repeats or K.REPEAT_ARM_S == N.REPEAT_ARM_MAX_S)
+with open(os.path.join(HERE, "..", "box-job.sh")) as f:
+    kill = re.search(r"\bREPEAT_KILL_S=([0-9]+)", f.read())
+check("the kill time left out of the normal length is the one of box-job.sh, when it has it", (kill is None) == (not has_repeats) and (kill is None or int(kill.group(1)) == N.REPEAT_KILL_S))
+check("the normal length is a canary plus the repeat time limits of the box with the most suite arms", N.NORMAL_S == N.CANARY_MEASURED_S + max(suite) * N.REPEAT_LIMIT_S)
+check("the normal end of a start at 05:00 is before 13:00 UTC", N.LATEST_START_S + N.NORMAL_S < N.NORMAL_END_LIMIT_S == 13 * 3600)
+check("the header states the normal length", "Normal end (#4765): %d s after a start" % N.NORMAL_S in nightly_wf)
+check("the window is 22:00 to 05:00 UTC", (N.EARLIEST_START_S, N.LATEST_START_S) == (22 * 3600, 5 * 3600))
 check("the header states the measured delivery delay of the scheduler", "5.5 to 10.7 h" in nightly_wf)
-m = re.search(r'cron: "([0-9]+) ([0-9]+) \* \* \*"', nightly_wf)
-check("the cron is inside the start hours", m and N.EARLIEST_START_S <= int(m.group(2)) * 3600 + int(m.group(1)) * 60 <= latest)
+m = re.search(r'cron: "([0-9]+) \* \* \* \*"', nightly_wf)
+check("the cron runs each hour, not at minute 0", m is not None and 0 < int(m.group(1)) < 60)
 w = re.search(r'cron: "([0-9]+) ([0-9]+) \* \* \*"', watch_wf)
-check("the watch runs after the longest lock has ended", w and int(w.group(2)) * 3600 + int(w.group(1)) * 60 > latest + lock_s - 86400)
+check("the watch runs after the normal end of the latest start", w and int(w.group(2)) * 3600 + int(w.group(1)) * 60 > N.LATEST_START_S + N.NORMAL_S)
 
 
 # ---- structure of the nightly workflow (N19, N20, N22) -----------------------------------------------------------------
@@ -449,6 +625,8 @@ def problems(text):
         bad.append("no-inputs")
     if not re.search(r"^permissions: \{\}$", body, re.M):
         bad.append("top-permissions")
+    if not re.search(r"^concurrency:\n  group: conformance-nightly\n  cancel-in-progress: false$", body, re.M):
+        bad.append("one-run-at-a-time")
     if not re.search(r"^    permissions:\n      actions: write\n      contents: read\n      issues: read\n      pull-requests: read\n    [a-z]", body, re.M) or len(re.findall(r": write\b", body)) != 1:
         bad.append("only-write-is-actions")
     if re.search(r"secrets\.|secrets:|environment:|\bvars\.|private[-_]key|app[-_]id|PAT\b", body):
@@ -496,7 +674,9 @@ def watch_problems(text):
 for name, fn, text, mutants in (
     ("nightly", problems, nightly_wf, (
         ("triggers", "  workflow_dispatch:\n", "  workflow_dispatch:\n  issue_comment:\n"),
-        ("one-cron-line", '    - cron: "17 22 * * *"\n', '    - cron: "17 22 * * *"\n    - cron: "17 2 * * *"\n'),
+        ("one-cron-line", '    - cron: "17 * * * *"\n', '    - cron: "17 * * * *"\n    - cron: "47 * * * *"\n'),
+        ("one-run-at-a-time", "  cancel-in-progress: false\n", "  cancel-in-progress: true\n"),
+        ("one-run-at-a-time", "  group: conformance-nightly\n", "  group: conformance-nightly-${{ github.run_id }}\n"),
         ("no-inputs", "  workflow_dispatch:\n", "  workflow_dispatch:\n    inputs:\n      kinds:\n        type: string\n"),
         ("top-permissions", "\npermissions: {}\n", "\npermissions: write-all\n"),
         ("only-write-is-actions", "      contents: read\n", "      contents: write\n"),

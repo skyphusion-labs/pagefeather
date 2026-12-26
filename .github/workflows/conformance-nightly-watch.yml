@@ -1,12 +1,11 @@
-# Watches the nightly conformance round (#4658 part 2). It opens or comments ONE issue per title when a night gave no result: no scheduled run, a red run,
-# a started round of the last 3 days with no full result, or 3 skipped nights in a row
-# (a quiet main, MAIN_NOT_MOVED, does not count). The logic is tests/conformance/round/nightly.py. While nightly.ARMED is False the
-# scheduled watch says nothing; a hand dispatch still looks. It is a separate file because ci-nightly-check.yml holds no checkout by design.
+# Watches the nightly conformance round (#4658 part 2). It opens or comments ONE issue per title: no scheduled run in 26 h, a red run of the last 26 h, a night with
+# no start (a quiet main, MAIN_NOT_MOVED, is a correct night), or a night whose start has no full result. Each night is named one time. The logic is
+# tests/conformance/round/nightly.py. While nightly.ARMED is False the scheduled watch says nothing; a hand dispatch still looks. It is a separate file because
+# ci-nightly-check.yml holds no checkout by design.
 # LIMIT: it runs on the same Actions scheduler as the nightly and COLLECT. An Actions outage stops all of them and reads as no issue. It does not watch the
 # deadline of an open round from outside GitHub Actions (modified SM-24); that is not built here.
-# 13:47 UTC is after the longest planned lock of the latest nightly start (12:45 UTC). The scheduler delivers it hours late (see conformance-nightly.yml),
-# so a round younger than that lock is not judged, and each run looks back 3 days. A night with no result is named on its issue one time; later runs stay red
-# and add no comment. At the 5.5 to 10.7 h measured for other daily crons (not yet measured for this one) 13:47 is delivered from about 19:15 to 00:30 UTC.
+# 13:47 UTC is after the normal end of the latest nightly start (12:47 UTC). A round whose longest planned lock can still be held is not judged; each run looks at
+# the last 3 nights that ended. The scheduler delivers this cron hours late (see conformance-nightly.yml).
 name: conformance-nightly-watch
 
 on:
