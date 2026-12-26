@@ -3,6 +3,9 @@
 // one, the blank Braille cell and a lone surrogate. A printed value cannot hide or move text.
 export const HIDDEN = /(?! )[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Zs}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
+// One value for a shell command that a person copies.
+export const quoted = value => `'${String(value).replaceAll("'", `'\\''`)}'`;
+
 // The audit lines of "status". now: verify() of the whole trail. then: verify() to the kept count.
 export function auditLines(now, then, keep) {
   const lines = [];

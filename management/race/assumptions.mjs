@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { SCHEMA_DIGEST, SCHEMA_VERSION, migrateStore, schemaDigest, schemaStatements } from '../schema.mjs';
+import { checkedCopy } from '../fixtures/checked-copy.mjs';
 import { NOW, StoreError } from '../store-driver.mjs';
 
 const version1 = readFileSync(new URL('../fixtures/schema-v1.sql', import.meta.url), 'utf8');
@@ -95,13 +96,15 @@ export function assumptions(schemaText) {
       await d.atomic(schemaStatements(version1));
       await d.atomic([s("INSERT INTO tenants VALUES ('t')"), s("INSERT INTO principals VALUES ('t', 'p')"),
         s("INSERT INTO sites VALUES ('t', 's')"), s(`INSERT INTO operations VALUES ('a', 't', 'p', 's', 'k', 'd', 'unknown', 1, 2, '{}', NULL, 'sites.write', 'd')`)]);
-      assert.deepEqual(await migrateStore(d, schemaText), { from: 1, to: SCHEMA_VERSION });
+      assert.deepEqual(await migrateStore(d, schemaText, await checkedCopy(d)), { from: 1, to: SCHEMA_VERSION });
       assert.equal((await rows(d, 'SELECT state FROM operations'))[0].state, 'unknown');
       assert.equal(await schemaDigest(d), SCHEMA_DIGEST, 'migrated store');
       await emptyStore(d);
       await d.atomic(schemaStatements(version3));
       await d.atomic([s("INSERT INTO tenants VALUES ('t')"), s("INSERT INTO sites VALUES ('t', 'a', 'active'), ('t', 'b', 'pending')")]);
-      assert.deepEqual(await migrateStore(d, schemaText), { from: 3, to: SCHEMA_VERSION });
+      const copy = await checkedCopy(d);
+      await refused(migrateStore(d, schemaText, await checkedCopy(d, { head: '[1,"x","[]"]' })), 'a head that is not that of the copy');
+      assert.deepEqual(await migrateStore(d, schemaText, copy), { from: 3, to: SCHEMA_VERSION });
       assert.deepEqual((await rows(d, 'SELECT state FROM sites ORDER BY id')).map(r => r.state), ['active', 'pending']);
       assert.equal(await schemaDigest(d), SCHEMA_DIGEST, 'migrated version 3 store');
       await emptyStore(d);
@@ -175,7 +178,7 @@ export function assumptions(schemaText) {
       await emptyStore(d);
       await d.atomic([...schemaStatements(version1), s('CREATE TABLE probe_extra (x)')]);
       const before = await schemaDigest(d);
-      await refused(migrateStore(d, schemaText), 'a store with an extra table');
+      await refused(migrateStore(d, schemaText, await checkedCopy(d)), 'a store with an extra table');
       assert.equal(await schemaDigest(d), before);
       assert.deepEqual((await rows(d, 'SELECT version FROM schema_version')).map(r => r.version), [1]);
     }, true],

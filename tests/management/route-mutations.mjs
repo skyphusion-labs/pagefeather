@@ -20,7 +20,7 @@ const one = 'N20: the routes accept one exact text', refusals = 'N22: a submissi
 const offSent = 'N21 off is absent on a Worker';
 const reads = 'N22: a read gives a requester', cancels = 'N22: a cancel stops', retry = 'N3: a retry with the same key', end = 'test change: a lost completion';
 const limit = 'N9: a store with a limit';
-const writer = 'writer-check_test.mjs', oneCheck = 'each protected request reads the writer row once';
+const writer = 'writer-check_test.mjs', oneCheck = 'each protected request reads the version and the writer row once';
 const notBuilt = 'a hosted service with a store and no check of it is not built';
 const warmCopy = 'a warm copy of an old service answers 503 on each protected route', coldCopy = warmCopy.replace('warm', 'cold');
 // [id, file, from, to, test file, part of the test name]
@@ -89,6 +89,11 @@ const mutants = [
   ['R56', http, 'writeStore && origin?.rpId', 'writeStore && origin', mount, 'an IP address has no RP ID'],
   ['R57', bunny, "import { edgeHandler } from '../edge.mjs';", "import { edgeHandler } from '../edge.mjs';\nimport '../fixtures/authenticator.mjs';", mount, 'no entry file of a host reaches'],
   ['R103', 'pages.mjs', "import { registerPagePath } from './page-paths.mjs';", "const registerPagePath = /^\\/register\\/([^/]+)\\/([^/]+)$/;", 'operator_test.mjs', 'N18: no registration link before'],
+  ['R171', 'install/operator.mjs', "revoked ? 'revoked' : 'off, not revoked'", "'revoked'", 'operator_test.mjs', 'list: a passkey that is off'],
+  ['R172', 'install/operator.mjs', "event === 'passkey.disable' && subject === row.credential_id", 'subject === row.credential_id', 'operator_test.mjs', 'list: a passkey that is off'],
+  ['R173', 'install/operator.mjs', 'if (version === null) refuse(', 'if (false) refuse(', 'operator_test.mjs', 'a store with no version marker names'],
+  ['R174', 'install/operator.mjs', '.catch(() => null) !== 0', '.catch(() => null) !== -1', 'operator_test.mjs', 'a store without the table of the version is an empty store'],
+  ['R175', 'install/operator.mjs', 'if (await versionOf(driver).catch(() => null) !== 0) {', 'if (false) {', 'operator_test.mjs', 'a store without the table of the version is an empty store'],
   // One check of the writer row for each protected request (#4076).
   ['R138', 'hosts/store.mjs', 'await verifyWriter(driver, { storeId, generation: Number(generation) });', '', writer, 'cloudflare: ' + warmCopy],
   ['R139', 'hosts/store.mjs', 'const check = () => checked ?? ready();', 'const check = async () => {};', writer, 'two requests at one time in one copy'],
@@ -102,8 +107,9 @@ const mutants = [
   ['R109', local, 'const ready = () => verifyWriter(sqliteDriver(auth.db), named);', 'const ready = async () => {};', writer, 'the local service that runs answers 503'],
   ['R110', 'edge.mjs', 'siteStatus, writeStore, origin, ready });', 'siteStatus, writeStore, origin });', writer, 'bunny: ' + warmCopy],
   ['R111', http, '? await permitted(request, tenant, site, actions.testChange)', '? await authorized(request, tenant, site, actions.testChange)', writer, oneCheck],
-  ['R112', 'hosts/store.mjs', 'await (version ??= verifyVersion(driver)', 'await (version = verifyVersion(driver)', writer, oneCheck],
-  ['R113', 'hosts/store.mjs', 'version = undefined; throw error;', 'throw error;', writer, 'a check that failed once'],
+  ['R112', 'hosts/store.mjs', 'await (schema ??= verifySchema(driver));', 'await verifySchema(driver);', writer, oneCheck],
+  ['R113', 'hosts/store.mjs', 'schema = undefined; throw error;', 'throw error;', writer, 'another version ends the kept check'],
+  ['R170', 'store.mjs', "if (row && String(row.version) !== String(version)) return 'unsupported_schema';", '', writer, 'cloudflare: a warm copy refuses a store of another version'],
   ['R114', 'hosts/store.mjs', 'checked = undefined; throw error;', 'throw error;', writer, 'a check that failed once'],
   ['R115', local, 'preflight, writeStore, siteAdd, versions, origin, ready }),', 'preflight, writeStore, siteAdd, origin }),', writer, 'local: ' + coldCopy],
   // A host with a store and no check of it is not built (#4076).

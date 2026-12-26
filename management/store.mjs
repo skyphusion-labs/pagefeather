@@ -119,6 +119,13 @@ export async function shortCode(publicKey) {
 // cannot cover seq, at and previous. It has no secret key, so it finds damage,
 // but not a change by a party who can write to the database.
 export const auditDigest = row => sha256(JSON.stringify([1, row.claim_id, row.event, row.tenant, row.site, row.subject, row.actor]));
+// The writer of a version 1 store, for the batch that moves it: the service takes no store without one.
+export async function firstWriter({ storeId, generation, claimId, actor }) {
+  const row = { claim_id: claimId, event: 'writer.initialize', tenant: null, site: null, subject: `${storeId}/${generation}`, actor: 'operator:' + actor };
+  return [{ sql: 'INSERT INTO audit (claim_id, event, subject, actor, at, digest) VALUES (?, ?, ?, ?, ?, ?)',
+    params: [claimId, row.event, row.subject, row.actor, Date.now(), await auditDigest(row)] },
+  { sql: "INSERT INTO writer_authority (singleton, store_id, generation, phase) VALUES (1, ?, ?, 'active')", params: [storeId, generation] }];
+}
 // The digest of all rows up to this one, with each column. The store never
 // holds it, so a value that the operator keeps outside shows each change.
 const fullDigest = (before, row) => sha256(JSON.stringify([before, row.seq, row.claim_id, row.tenant, row.site,
@@ -206,11 +213,13 @@ const queued = sql`o.state = 'queued' AND o.request <> '' AND o.expires_at > ${N
 const siteFree = sql`NOT EXISTS (SELECT 1 FROM operations busy WHERE busy.tenant = o.tenant
   AND busy.site = o.site AND busy.state IN ('running', 'unknown'))`;
 
-// For the start check of a host: whether the writer row of the store names this store and generation.
-// It answers yes or no, so a service never takes its generation from the store.
-export async function namesStore(driver, { storeId, generation }) {
-  const row = await managementStore(driver, { storeId, generation }).writers.get();
-  return row?.store_id === storeId && row.generation === generation;
+// For the check of a host before a protected route: null if the store has this version, and its writer row names this
+// store and generation. Else a word that says why not, so a service never takes its generation from the store.
+export async function notTheStore(driver, { storeId, generation, version }) {
+  const { rows: [row] } = await driver.read({ sql: `SELECT store_id, generation, (SELECT group_concat(version) FROM schema_version) AS version
+    FROM writer_authority WHERE singleton = 1`, params: [] });
+  if (row && String(row.version) !== String(version)) return 'unsupported_schema';
+  return row?.store_id === storeId && row.generation === generation ? null : 'wrong_store';
 }
 
 function parts(driver, { storeId, generation, commands = [] }) {
@@ -898,11 +907,13 @@ function parts(driver, { storeId, generation, commands = [] }) {
         pendingRow(tenant, site, pendingId, sql`1 = 1`),
         won => [sql`UPDATE pending_registrations SET state = 'refused' WHERE id = ${pendingId} AND ${won}`]);
     },
+    // Also for a passkey that a state move turned off: only this audit row keeps it off. One time for each passkey.
     disable({ claimId, actor, tenant, site, credentialId }) {
       check({ actor, tenant, site, credentialId }, { actor: 'id', ...scope, credentialId: 'blob' });
       const match = sql`tenant = ${tenant} AND site = ${site} AND credential_id = ${credentialId}`;
       return write({ claimId, event: 'passkey.disable', tenant, site, subject: credentialId, actor },
-        sql`EXISTS (SELECT 1 FROM passkeys WHERE ${match} AND enabled = 1)`,
+        sql`EXISTS (SELECT 1 FROM passkeys WHERE ${match} AND (enabled = 1 OR NOT EXISTS (SELECT 1 FROM audit d
+          WHERE d.event = 'passkey.disable' AND d.tenant = ${tenant} AND d.site = ${site} AND d.subject = ${credentialId})))`,
         won => [sql`UPDATE passkeys SET enabled = 0 WHERE ${match} AND ${won}`]);
     },
     // Turn on one passkey that a state move turned off. host is the host name of

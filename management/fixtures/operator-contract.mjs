@@ -308,7 +308,7 @@ export const CASES = Object.freeze([
     const revoke = ['passkey', 'revoke', ...at('unkey'), '--credential', made.credential];
     waited(w, await done(w, revoke));
     want(await listed(w, 'unkey', /passkey credential-unkey: p, revoked/), 'passkey revoke: list does not show it');
-    await refused(w, revoke, /no enabled passkey/);
+    await refused(w, revoke, /no passkey with this id, or it was revoked/);
   }],
   ['suspension stops a queued change', async w => {
     for (const suspend of [false, true]) {

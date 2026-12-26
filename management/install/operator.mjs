@@ -8,30 +8,37 @@ import { SCHEMA_VERSION, storedVersion, verifySchema } from '../schema.mjs';
 import { MAX_TTL, checks, managementStore, newClaimId } from '../store.mjs';
 import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
 import { enablePasskey } from './passkey-enable.mjs';
-import { refuse, requireAcceptedHost } from './record.mjs';
+import { commandLine, defaultRecord, EMPTY_STORE, refuse, requireAcceptedHost, restoreLine } from './record.mjs';
+import { versionOf } from './store-upgrade.mjs';
 
 // Bunny Database can lose a write that it reported, inside 10 seconds or 4096 frames (N9).
 export const LOSS_WINDOW_MS = 15000;
 const loses = new Set(['bunny']);
 const DAY = 86400000;
 
-const migration = provider => provider === 'local'
-  ? 'Stop the service, make a backup, then run "pagefeather manage upgrade --provider local".'
-  : `Make a backup, then run "pagefeather manage upgrade --provider ${provider}".`;
+// What the operator does next with a store that this package cannot use. An open restore goes on first.
+const nextStep = (record, path = defaultRecord(record.provider)) => record.restore ? restoreLine(record, path)
+  : `"upgrade" makes a private copy first.${record.provider === 'local' ? ' Stop the service.' : ''} Run this command: ${commandLine(record, path, 'upgrade')}`;
 
 // Each command checks the version marker and the schema digest before it reads or writes.
-export async function checkStore(driver, provider) {
+export async function checkStore(driver, record, path) {
   let version;
   try { version = await storedVersion(driver); }
   catch (cause) {
-    // The cause goes with it, so that the command can show why the provider refused the read (#4001).
-    throw Object.assign(new Error(`The store cannot be read, or it is not a management store. ${migration(provider)}`),
-      { exitCode: 2, cause });
+    // A store without the table of the version is empty, or it is no management store. A read says so on each host.
+    // The cause goes with another error, so that the command can show why the provider refused the read (#4001).
+    if (await versionOf(driver).catch(() => null) !== 0) {
+      throw Object.assign(new Error(`The store cannot be read, or it is not a management store. ${nextStep(record, path)}`),
+        { exitCode: 2, cause });
+    }
+    version = null;
   }
+  // "upgrade" refuses a store with no version marker.
+  if (version === null) refuse(record.restore ? nextStep(record, path) : EMPTY_STORE);
   if (version > SCHEMA_VERSION) refuse('The store has a newer schema than this package. Use the newer package.');
-  if (version !== SCHEMA_VERSION) refuse(`The store has schema version ${version}, not ${SCHEMA_VERSION}. ${migration(provider)}`);
+  if (version !== SCHEMA_VERSION) refuse(`The store has schema version ${version}, not ${SCHEMA_VERSION}. ${nextStep(record, path)}`);
   try { await verifySchema(driver); }
-  catch { refuse(`The tables, indexes or triggers of the store are not those of version ${SCHEMA_VERSION}. ${migration(provider)}`); }
+  catch { refuse(`The tables, indexes or triggers of the store are not those of version ${SCHEMA_VERSION}. ${nextStep(record, path)}`); }
 }
 
 const time = value => value === null || value === undefined ? 'unknown' : new Date(value).toISOString();
@@ -72,7 +79,7 @@ export function checkArguments(command, options, { record, terminal = false }) {
     // The store can hold an old word that is not an action any more. It can only be removed.
     if (!checks[old && name === 'action' ? 'word' : kind](options[name])) refuse(`A value is not valid: ${field}.`);
   }
-  if (options.tenantOnly && !tenantGrants.includes(options.action) && !(old && !checks.action(options.action))) {
+  if (options.tenantOnly && !old && !tenantGrants.includes(options.action)) {
     refuse(`--tenant-only takes only these actions: ${tenantGrants.join(', ')}.`);
   }
   // The store adds no grant for a site with one of these, and its refusal does not say why
@@ -103,8 +110,8 @@ export function checkArguments(command, options, { record, terminal = false }) {
 }
 
 // The store of this install, when the install is the active writer of it.
-export async function openStore(driver, record) {
-  await checkStore(driver, record.provider);
+export async function openStore(driver, record, path) {
+  await checkStore(driver, record, path);
   const store = managementStore(driver, { storeId: record.storeId, generation: record.generation });
   const writer = await store.writers.get();
   if (writer?.store_id !== record.storeId || writer.generation !== record.generation || writer.phase !== 'active') {
@@ -113,12 +120,12 @@ export async function openStore(driver, record) {
   return store;
 }
 
-export async function operate({ command, options, record, driver, out: print, terminal = false, actor = 'operator',
+export async function operate({ command, options, record, recordPath, driver, out: print, terminal = false, actor = 'operator',
   sleep = ms => new Promise(done => setTimeout(done, ms)) }) {
   // Each line is one line, whatever a value from the store holds.
   const out = line => print(line.replace(HIDDEN, '?'));
   checkArguments(command, options, { record, terminal });
-  const store = await openStore(driver, record);
+  const store = await openStore(driver, record, recordPath);
   const { tenant, site, principal } = options;
   // One write. 'why' says which condition can be false when the store refuses.
   async function write(send, why) {
@@ -272,16 +279,20 @@ export async function operate({ command, options, record, driver, out: print, te
     },
     async list() {
       const current = await enrollment();
-      const first = (await store.audit.list(tenant)).find(row => row.site === site && row.event.startsWith('enrollment.'));
+      const events = (await store.audit.list(tenant)).filter(row => row.site === site);
+      const first = events.find(row => row.event.startsWith('enrollment.'));
       out(current ? `enrollment: ${current.state}, ${current.admin_origin}, revision ${current.revision}, created ${time(first?.at)}`
         : 'enrollment: none');
       const policy = await store.policies.get(tenant, site);
       out(policy ? `policy: self_confirm = ${policy.self_confirm}` : 'policy: none');
       for (const row of [...await store.grants.list(tenant, null), ...await store.grants.list(tenant, site)]) {
-        out(`grant ${row.principal} ${row.action}: ${row.site === null ? 'the tenant' : 'this site'}`);
+        // An old store can hold a word that is not safe to print.
+        out(`grant ${row.principal} ${checks.word(row.action) ? row.action : '(a word of another form)'}: ${row.site === null ? 'the tenant' : 'this site'}`);
       }
       for (const row of await store.passkeys.list(tenant, site)) {
-        out(`passkey ${row.credential_id}: ${row.principal}, ${row.enabled ? 'enabled' : 'revoked'}, created ${time(row.created)}`);
+        // A store move turns a passkey off. Only the audit row of its revoke keeps it off.
+        const revoked = events.some(({ event, subject }) => event === 'passkey.disable' && subject === row.credential_id);
+        out(`passkey ${row.credential_id}: ${row.principal}, ${row.enabled ? 'enabled' : revoked ? 'revoked' : 'off, not revoked'}, created ${time(row.created)}`);
       }
       for (const row of await store.tokens.list(tenant)) {
         out(`token ${row.digest}: ${row.principal}, ${row.revoked_at === null ? 'not revoked' : 'revoked'}, ` +
@@ -322,10 +333,11 @@ export async function operate({ command, options, record, driver, out: print, te
     },
     'passkey enable': () => enablePasskey({ store, record, options, actor, write, confirmed, refuse, out }),
     async 'passkey revoke'() {
-      await write(claimId => store.passkeys.disable({ claimId, actor, tenant, site, credentialId: options.credential }),
-        'This site has no enabled passkey with this id.');
+      const claimId = await write(claimId => store.passkeys.disable({ claimId, actor, tenant, site, credentialId: options.credential }),
+        'This site has no passkey with this id, or it was revoked before.');
+      // The passkey can be off before this command, so its audit row is read too.
       return confirmed(`passkey revoked: ${options.credential}`,
-        async () => (await store.passkeys.get(tenant, site, options.credential))?.enabled === 0);
+        async () => (await store.passkeys.get(tenant, site, options.credential))?.enabled === 0 && (await store.resolve(claimId)).kind === 'won');
     },
   };
   try { return await commands[command](); }

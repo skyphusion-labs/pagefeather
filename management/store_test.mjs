@@ -1,16 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { SCHEMA_DIGEST, SCHEMA_VERSION, migrateStore, schemaDigest, schemaStatements, verifySchema } from './schema.mjs';
+import { SCHEMA_DIGEST, SCHEMA_VERSION, migrateStore, reservedGrants, schemaDigest, schemaStatements, storeHead, verifySchema } from './schema.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 import { managementStore } from './store.mjs';
 import { brokenStore, contractCases, schemaText } from './store-contract.mjs';
 import { StoreError, sql } from './store-driver.mjs';
+import { checkedCopy } from './fixtures/checked-copy.mjs';
 
 const version1 = readFileSync(new URL('./fixtures/schema-v1.sql', import.meta.url), 'utf8');
 const version2 = readFileSync(new URL('./fixtures/schema-v2.sql', import.meta.url), 'utf8');
@@ -65,7 +67,7 @@ test('N7: a new store, the SQL file and a migrated store have one schema digest'
     assert.equal(SCHEMA_DIGEST, digest, 'set SCHEMA_DIGEST in schema.mjs to the digest of schema.sql');
     for (const store of [file, bare, full, old]) {
       if (store !== file) assert.notEqual(await schemaDigest(store.driver), digest);
-      const { from } = await migrateStore(store.driver, schemaText);
+      const { from } = await migrateStore(store.driver, schemaText, await checkedCopy(store.driver));
       assert.equal(from, store === file ? SCHEMA_VERSION : 1);
       assert.equal(await schemaDigest(store.driver), digest);
       assert.deepEqual(store.db.prepare('SELECT version FROM schema_version').all().map(r => r.version), [SCHEMA_VERSION]);
@@ -86,7 +88,7 @@ test('migration keeps the rows, and a conflict leaves version 1 unchanged', asyn
     .map(name => db.prepare('SELECT * FROM ' + name).all()));
   try {
     const before = good.db.prepare('SELECT * FROM operations ORDER BY id').all();
-    await migrateStore(good.driver, schemaText);
+    await migrateStore(good.driver, schemaText, await checkedCopy(good.driver));
     const after = good.db.prepare('SELECT * FROM operations ORDER BY id').all();
     before.forEach((row, i) => {
       for (const [name, value] of Object.entries(row)) assert.equal(after[i][name], value, name);
@@ -97,10 +99,10 @@ test('migration keeps the rows, and a conflict leaves version 1 unchanged', asyn
 
     conflict.db.exec("UPDATE operations SET state = 'running' WHERE id = 'b'");
     const unchanged = dump(conflict.db);
-    await assert.rejects(migrateStore(conflict.driver, schemaText), StoreError);
+    await assert.rejects(migrateStore(conflict.driver, schemaText, await checkedCopy(conflict.driver)), StoreError);
     assert.equal(dump(conflict.db), unchanged);
     conflict.db.exec("UPDATE operations SET state = 'failed' WHERE id = 'b'");
-    assert.equal((await migrateStore(conflict.driver, schemaText)).from, 1);
+    assert.equal((await migrateStore(conflict.driver, schemaText, await checkedCopy(conflict.driver))).from, 1);
   } finally { good.db.close(); conflict.db.close(); }
 });
 
@@ -114,7 +116,7 @@ test('a version 2 store moves to version 4, and each site that it has is active'
   try {
     assert.throws(() => old.db.exec("INSERT INTO grants VALUES ('t', 'p', NULL, 'sites.add')"), /Unknown grant action/);
     const before = kept(old.db);
-    assert.deepEqual(await migrateStore(old.driver, schemaText), { from: 2, to: 4 });
+    assert.deepEqual(await migrateStore(old.driver, schemaText, await checkedCopy(old.driver)), { from: 2, to: 4 });
     await verifySchema(old.driver);
     assert.equal(await schemaDigest(old.driver), await schemaDigest(fresh.driver));
     assert.equal(kept(old.db), before);
@@ -123,7 +125,7 @@ test('a version 2 store moves to version 4, and each site that it has is active'
     old.db.exec("INSERT INTO grants VALUES ('t', 'p', NULL, 'sites.add'), ('t', 'p', NULL, 'sites.add.approve')");
     assert.throws(() => old.db.exec("UPDATE sites SET state = 'gone'"), /CHECK/);
     assert.deepEqual(old.db.prepare('PRAGMA foreign_key_check').all(), []);
-    await assert.rejects(migrateStore(extra.driver, schemaText), StoreError);
+    await assert.rejects(migrateStore(extra.driver, schemaText, await checkedCopy(extra.driver)), StoreError);
     assert.deepEqual(extra.db.prepare('SELECT version FROM schema_version').all().map(r => r.version), [2]);
     assert.equal(extra.db.prepare('PRAGMA table_info(sites)').all().length, 2);
   } finally { for (const { db } of [old, fresh, extra]) db.close(); }
@@ -137,7 +139,7 @@ test('a version 3 store moves to version 4: each site keeps its state, and no ot
   const kept = db => JSON.stringify(['tenants', 'principals', 'grants'].map(name => db.prepare('SELECT * FROM ' + name).all()));
   try {
     const before = kept(old.db);
-    assert.deepEqual(await migrateStore(old.driver, schemaText), { from: 3, to: 4 });
+    assert.deepEqual(await migrateStore(old.driver, schemaText, await checkedCopy(old.driver)), { from: 3, to: 4 });
     assert.equal(await schemaDigest(old.driver), await schemaDigest(fresh.driver));
     assert.equal(kept(old.db), before);
     const none = { account_id: null, worker_name: null, worker_id: null, nonce: null, add_id: null };
@@ -155,10 +157,126 @@ test('a version 3 store moves to version 4: each site keeps its state, and no ot
     name('b', 'w1', 'n1');
     assert.throws(() => old.db.exec("UPDATE sites SET state = 'active' WHERE id = 'b'"), /UNIQUE/);
     // A store with another rule is refused and stays at version 3.
-    await assert.rejects(migrateStore(extra.driver, schemaText), StoreError);
+    await assert.rejects(migrateStore(extra.driver, schemaText, await checkedCopy(extra.driver)), StoreError);
     assert.deepEqual(extra.db.prepare('SELECT version FROM schema_version').all().map(r => r.version), [3]);
     assert.equal(extra.db.prepare('PRAGMA table_info(sites)').all().length, 3);
   } finally { for (const { db } of [old, fresh, extra]) db.close(); }
+});
+
+// The guards of the move to version 4 (#4692). Each refused move leaves the store as it was.
+const people = `INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t', 'p');`;
+const whole = db => JSON.stringify(db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' ORDER BY name").all()
+  .map(({ name, sql }) => [name, sql, db.prepare('SELECT * FROM "' + name + '"').all()]));
+const audited = (n, digest = 'd' + n) => `INSERT INTO audit VALUES (${n}, 'c${n}', 't', NULL, 'token.revoke', 's', 'a', 1, '${digest}', NULL);`;
+
+test('move: no store above version 0 moves without a checked copy of its version', async () => {
+  for (const [from, text] of [[1, version1], [2, version2], [3, version3]]) {
+    const { db, driver } = memory(text);
+    try {
+      const before = whole(db), { backup } = await checkedCopy(driver);
+      for (const bad of [undefined, {}, { backup: { ...backup, sha256: undefined } }, { backup: { ...backup, from: from + 1 } },
+        { backup: { ...backup, head: from === 1 ? '[]' : null } }]) {
+        await assert.rejects(migrateStore(driver, schemaText, bad), { code: 'no_copy' }, `version ${from}`);
+        assert.equal(whole(db), before);
+      }
+      assert.equal((await migrateStore(driver, schemaText, { backup })).from, from);
+    } finally { db.close(); }
+  }
+});
+
+test('move: a write after the copy stops the move, by its sequence, its digest or the writer row', async () => {
+  const writer = "INSERT INTO writer_authority VALUES (1, 's', 1, 'active');";
+  for (const text of [version2, version3]) {
+    for (const [name, late] of Object.entries({
+      'a new audit row': audited(2),
+      'another audit row with the same number': 'DROP TRIGGER audit_delete; DELETE FROM audit;' + audited(1, 'other') +
+        /CREATE TRIGGER IF NOT EXISTS audit_delete[^]*?END;/.exec(text)[0],
+      'another writer': 'UPDATE writer_authority SET generation = 2',
+    })) {
+      const { db, driver } = memory(text + people + writer + audited(1));
+      try {
+        const copy = await checkedCopy(driver);
+        db.exec(late);
+        const before = whole(db);
+        await assert.rejects(migrateStore(driver, schemaText, copy), StoreError, name);
+        assert.equal(whole(db), before, name);
+        await migrateStore(driver, schemaText, await checkedCopy(driver));
+      } finally { db.close(); }
+    }
+  }
+});
+
+test('move: a version 1 store that is not the one of the copy stays at version 1', async () => {
+  const { db, driver } = memory(version1);
+  try {
+    const before = whole(db);
+    for (const unchanged of [undefined, async () => false]) {
+      await assert.rejects(migrateStore(driver, schemaText, await checkedCopy(driver, { unchanged })), { code: 'late_write' });
+      assert.equal(whole(db), before);
+    }
+  } finally { db.close(); }
+});
+
+const oldGrant = (action, site = 'NULL') => `INSERT INTO grants VALUES ('t', 'p', ${site}, ${action});`;
+const loose = text => text + people + 'DROP TRIGGER grants_action_insert;';
+const triggers = text => /CREATE TRIGGER IF NOT EXISTS grants_action_insert[^]*?END;/.exec(text)[0];
+
+test('move: a grant of a reserved word stops the move, and only the flag deletes it', async () => {
+  for (const [from, text] of [[1, version1], [2, version2], [3, version3]]) {
+    const { db, driver } = memory(loose(text) + oldGrant("'sites.backup'") + oldGrant("'sites.write'") + oldGrant("'old.word'") + triggers(text));
+    try {
+      const before = whole(db);
+      await assert.rejects(migrateStore(driver, schemaText, await checkedCopy(driver)),
+        error => error.code === 'reserved_grants' && !error.message.includes('sites.backup'));
+      assert.equal(whole(db), before);
+      const seen = await reservedGrants(driver);
+      assert.deepEqual(seen.words, [{ tenant: 't', principal: 'p', site: null, action: 'sites.backup' }]);
+      assert.equal(seen.other, 0);
+      assert.equal((await migrateStore(driver, schemaText, await checkedCopy(driver, { reserved: seen.text }))).from, from);
+      // Another unknown word of the right form stays. It gives nothing, and the notice names it.
+      assert.deepEqual(db.prepare('SELECT action FROM grants ORDER BY 1').all().map(row => row.action), ['old.word', 'sites.write']);
+    } finally { db.close(); }
+  }
+});
+
+test('move: a reserved grant that came after the list stops the move, also with the flag', async () => {
+  const { db, driver } = memory(loose(version3) + oldGrant("'sites.backup'"));
+  try {
+    const { text } = await reservedGrants(driver);
+    db.exec(oldGrant("'sites.update'") + triggers(version3));
+    const before = whole(db);
+    await assert.rejects(migrateStore(driver, schemaText, await checkedCopy(driver, { reserved: text })), StoreError);
+    assert.equal(whole(db), before);
+    // A driver that hides the grant on the read before the batch: the guard in the batch sees it.
+    const blind = { ...driver, read: async statement => statement.sql.includes('AS list') ? { rows: [{ list: '[]' }] } : driver.read(statement) };
+    await assert.rejects(migrateStore(blind, schemaText, await checkedCopy(driver)), StoreError);
+    assert.equal(whole(db), before);
+  } finally { db.close(); }
+});
+
+test('move: a word of another form stops the move, is shown as a number only, and the flag deletes it', async () => {
+  const words = ["'Sites.write'", "'sites write'", "'9sites'", "''", `'${'a'.repeat(65)}'`, "'sit' || char(233) || 's'", "'sites.write' || char(0) || 'x'", "'a' || char(10)"];
+  for (const word of words) {
+    const { db, driver } = memory(loose(version3) + oldGrant(word) + triggers(version3));
+    try {
+      const seen = await reservedGrants(driver);
+      assert.deepEqual([seen.words, seen.other], [[], 1], word);
+      await assert.rejects(migrateStore(driver, schemaText, await checkedCopy(driver)), { code: 'reserved_grants' }, word);
+      await migrateStore(driver, schemaText, await checkedCopy(driver, { reserved: seen.text }));
+      assert.equal(db.prepare('SELECT count(*) AS n FROM grants').get().n, 0, word);
+    } finally { db.close(); }
+  }
+  const { db, driver } = memory(loose(version3) + oldGrant(`'${'a'.repeat(64)}'`) + oldGrant("'a_9.z'"));
+  try { assert.deepEqual(await reservedGrants(driver), { text: '[]', words: [], other: 0 }); } finally { db.close(); }
+});
+
+test('move: the head of a store is the newest audit row and the writer row', async () => {
+  const { db, driver } = memory(version3 + people);
+  try {
+    assert.deepEqual(JSON.parse(await storeHead(driver)).slice(0, 2), [null, null]);
+    db.exec(audited(1) + audited(2));
+    assert.deepEqual(JSON.parse(await storeHead(driver)).slice(0, 2), [2, 'd2']);
+  } finally { db.close(); }
 });
 
 test('N7: a store without the rules of the current version is refused, and a migration leaves it at version 1', async () => {
@@ -178,14 +296,14 @@ test('N7: a store without the rules of the current version is refused, and a mig
     const dump = () => JSON.stringify(db.prepare('SELECT * FROM sqlite_master').all());
     try {
       const before = dump();
-      await assert.rejects(migrateStore(driver, schemaText), StoreError, name);
+      await assert.rejects(migrateStore(driver, schemaText, await checkedCopy(driver)), StoreError, name);
       assert.equal(dump(), before, name);
       assert.deepEqual(db.prepare('SELECT version FROM schema_version').all().map(r => r.version), [1], name);
     } finally { db.close(); }
   }
   const control = memory(version1);
   try {
-    await migrateStore(control.driver, schemaText);
+    await migrateStore(control.driver, schemaText, await checkedCopy(control.driver));
     await verifySchema(control.driver);
     control.db.exec('DROP TRIGGER grants_action_insert');
     await assert.rejects(verifySchema(control.driver), /Unsupported management schema/);
@@ -217,31 +335,55 @@ test('migration refuses a store that it does not know', async () => {
   for (const text of ['CREATE TABLE tokens (x)', version1 + 'INSERT INTO schema_version VALUES (3);', version3 + 'UPDATE schema_version SET version = 5;',
     version1 + 'DELETE FROM schema_version;', version1 + 'ALTER TABLE operations ADD COLUMN extra TEXT;']) {
     const { db, driver } = memory(text);
-    try { await assert.rejects(migrateStore(driver, schemaText), /Unsupported management schema/); }
+    try { await assert.rejects(migrateStore(driver, schemaText, { backup: { from: 1, sha256: '0'.repeat(64), head: null, unchanged: async () => true } }), /Unsupported management schema/); }
     finally { db.close(); }
   }
   assert.throws(() => schemaStatements('CREATE TABLE x (y)'), /Invalid schema file/);
 });
 
-test('the operator command migrates one existing store', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'pf-migrate-'));
-  const path = join(dir, 'auth.db');
-  const run = target => spawnSync('node', [fileURLToPath(new URL('./migrate.mjs', import.meta.url)), target], { encoding: 'utf8' });
+test('the operator command migrates one existing store, and stops before each step that it cannot prove', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'pf-migrate-'))), path = join(dir, 'auth.db'), folder = join(dir, 'copies');
+  const run = (target, ...args) => new Promise(done => {
+    const child = spawn('node', [fileURLToPath(new URL('./migrate.mjs', import.meta.url)), target, ...args]), text = { stdout: '', stderr: '' };
+    for (const name of ['stdout', 'stderr']) child[name].on('data', part => { text[name] += part; });
+    child.on('close', status => done({ status, ...text }));
+  });
+  const make = (file, text) => { const db = new DatabaseSync(file); db.exec(text); db.close(); };
+  const server = createServer(socket => socket.end());
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  const port = String(server.address().port), confirm = ['--confirm-store-version', '4'];
+  const stops = async (pattern, ...args) => {
+    const before = readFileSync(path), done = await run(path, ...args);
+    assert.equal(done.status, 2, done.stderr);
+    assert.match(done.stderr, pattern);
+    assert.ok(readFileSync(path).equals(before) && !existsSync(folder), 'something was changed');
+    return done;
+  };
   try {
-    assert.notEqual(run(path).status, 0);
-    const db = new DatabaseSync(path);
-    db.exec(version1);
-    db.close();
-    assert.match(run(path).stdout, /from version 1 to 4/);
-    assert.match(run(path).stdout, /already has version 4/);
+    assert.notEqual((await run(path)).status, 0);
+    make(path, version1);
+    assert.match((await stops(/--confirm-store-version 4/)).stdout, /cannot be undone by an older package/);
+    await stops(/must be 4/, '--confirm-store-version', '5');
+    await stops(/needs --port/, ...confirm);
+    await stops(/Stop the local service first/, ...confirm, '--port', port);
+    await new Promise(done => server.close(done));
+    make(path, "INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t', 'p'); DROP TRIGGER grants_action_insert; " +
+      "INSERT INTO grants VALUES ('t', 'p', NULL, 'sites.update');" + /CREATE TRIGGER IF NOT EXISTS grants_action_insert[^]*?END;/.exec(version1)[0]);
+    await stops(/--drop-reserved-grants/, ...confirm, '--port', port);
+    const done = await run(path, ...confirm, '--port', port, '--drop-reserved-grants');
+    assert.match(done.stdout, /from version 1 to 4/, done.stderr);
+    assert.match(done.stdout, /deleted grant: p sites\.update on the tenant t/);
+    assert.equal(readdirSync(folder).length, 1);
+    assert.match((await run(path)).stdout, /already has version 4/);
     const other = join(dir, 'other.db');
-    const db2 = new DatabaseSync(other);
-    db2.exec(version1 + 'CREATE TABLE extra (x);');
-    db2.close();
-    const refused = run(other);
+    make(other, version1 + 'CREATE TABLE extra (x);');
+    const refused = await run(other, ...confirm, '--port', port);
     assert.notEqual(refused.status, 0);
-    assert.match(refused.stderr, /The store was not changed/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+    assert.match(refused.stderr, /not changed|Nothing was changed/);
+    const db = new DatabaseSync(other);
+    assert.equal(db.prepare('SELECT version FROM schema_version').get().version, 1);
+    db.close();
+  } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
 // The product modules of this directory. The rest are tests and test tools. No
@@ -292,7 +434,9 @@ test('only the store contract and the schema module write to a store', () => {
     'db.prepare("insert into grants values (1)")', 'driver.atomic([statement])']) assert.match(text, writesRows, 'control');
   // state-snapshot.mjs fills an empty store with a copy. Its writes need a store
   // that is empty, or the paused writer row that the first of them made.
-  assert.deepEqual(having(writesRows), ['schema.mjs', 'state-snapshot.mjs', 'store-driver.mjs', 'store.mjs']);
+  // install/store-copy.mjs fills the new private file of a copy.
+  // install/store-restore.mjs puts such a copy back. Its first write takes the writer row away.
+  assert.deepEqual(having(writesRows), ['install/store-copy.mjs', 'install/store-restore.mjs', 'schema.mjs', 'state-snapshot.mjs', 'store-driver.mjs', 'store.mjs']);
   const { text } = product.find(({ name }) => name === 'store-driver.mjs');
   assert.doesNotMatch(withoutGate(text), writesRows);
   assert.match(withoutGate(text + '\ndriver.atomic(statements);'), writesRows, 'control: a second write in that file');
@@ -308,7 +452,9 @@ test('the service takes its generation from its configuration, never from the st
   // The two modules of a state move also do. Only an operator uses them
   // ("manage move-store"), and no module of the service imports them.
   const readers = having(reads).filter(name => !name.startsWith('install/'));
-  assert.deepEqual(readers, ['state-move.mjs', 'state-snapshot.mjs', 'store.mjs']);
+  // schema.mjs has the guard of a migration. Only an operator migrates or reads the head.
+  assert.deepEqual(readers, ['schema.mjs', 'state-move.mjs', 'state-snapshot.mjs', 'store.mjs']);
+  assert.deepEqual(having(/\b(?:migrateStore|storeHead|reservedGrants)\b/).filter(name => !name.startsWith('install/')), ['migrate.mjs', 'schema.mjs']);
   assert.deepEqual(having(/state-(move|snapshot)\.mjs'/), ['install/move-store.mjs', 'state-move.mjs']);
   const { db, driver } = memory(schemaText);
   try {

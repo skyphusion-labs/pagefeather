@@ -118,7 +118,8 @@ export async function startLocal() {
   } catch (cause) {
     auth.close();
     throw new Error('Unsupported management schema. Expected version ' + SCHEMA_VERSION +
-      '. For a store of an older version, stop the service, make a backup, then run management/migrate.mjs', { cause });
+      '. For a store of an older version, stop the service, then run "pagefeather manage upgrade --provider local". ' +
+      'Only for a store file with no install record: make a backup, then run management/migrate.mjs', { cause });
   }
   const port = Number(Deno.env.get('PF_MANAGEMENT_PORT') ?? '8080');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid port');

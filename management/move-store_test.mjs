@@ -291,22 +291,24 @@ for (const host of ['cloudflare', 'bunny', 'local']) {
     });
 
   if (host !== 'local') {
-    pair('one read that does not show the new database does not take it as gone',
-      async ({ ok, run, read, failAt, fetchWith }) => {
-        failAt('writer.moved');
-        await run('move-store');
-        const { move, steps } = await read();
-        let hidden = 0;
-        fetchWith(real => (url, init) => {
-          const one = String(url).includes(steps[move.key].id) && (init?.method ?? 'GET') === 'GET';
-          // The second read of it in the run is the one that asks if it is there.
-          return one && ++hidden === 2 ? Promise.resolve(new Response('{}', { status: 404 })) : real(url, init);
+    // Each of the first reads, one at a time: one of them asks if the new database is there.
+    for (const nth of [1, 2, 3]) {
+      pair(`one read that does not show the new database does not take it as gone, read ${nth}`,
+        async ({ run, read, failAt, fetchWith }) => {
+          failAt('writer.moved');
+          await run('move-store');
+          const { move, steps } = await read();
+          let reads = 0;
+          fetchWith(real => (url, init) => {
+            const one = String(url).endsWith(steps[move.key].id) && (init?.method ?? 'GET') === 'GET';
+            return one && ++reads === nth ? Promise.resolve(new Response('{}', { status: 404 })) : real(url, init);
+          });
+          await run('move-store', '--cancel');
+          fetchWith();
+          assert.ok(reads > nth, `the database was read ${reads} times`);
+          assert.equal((await read()).steps[move.key]?.state ?? 'created', 'created');
         });
-        await run('move-store', '--cancel');
-        fetchWith();
-        assert.ok(hidden > 2, `the database was read ${hidden} times`);
-        assert.equal((await read()).steps[move.key]?.state ?? 'created', 'created');
-      });
+    }
   }
 
   pair('a new database that is gone after the retire leaves the old store closed',
