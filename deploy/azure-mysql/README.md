@@ -167,22 +167,6 @@ you apply the change. Review additions and removals before you apply. If a
 staged connection is refused, refresh the feed and review the new plan before
 trying again. Never build a rule from a single observed Worker address.
 
-#### Join the direct rules (#4717)
-
-For a server that already has one rule for each direct range. Use one feed file
-for both steps, and do not refresh it between them.
-
-1. Set `firewall_direct_join = false`. Plan and apply. The plan must add
-   `terraform_data.firewall_order` and must not add or remove a firewall rule.
-   If it does, the feed changed: review that change and apply it, then continue.
-2. Set `firewall_direct_join = true`. Plan and apply. The plan adds the joined
-   rules, removes the rules that they cover, and replaces
-   `terraform_data.firewall_order`. Terraform removes a rule only after every
-   new rule exists. If the apply stops, run it again.
-
-Do not start with `true` on such a server. Terraform then removes the old rules
-before the new rules exist, and needed addresses are refused.
-
 The #3748 trial uses `pfs4direct1223.tfvars` with its own state key
 `azure-mysql/pfs4direct1223.tfstate`. It is in `eastus2` (#4317), so its rows
 do not compare directly with older `eastus` rows. Keep it separate from the Hyperdrive
@@ -203,6 +187,35 @@ with `az` instead, first delete the diagnostic setting and the workspace
 goes with its group is kept for 14 days.
 Read the removal back with
 `az monitor log-analytics workspace list-deleted-workspaces --resource-group rg-pfs4direct1223`.
+
+#### Join the direct rules (#4717)
+
+For a server that already has one rule for each direct range. Use one feed file
+for both steps, and do not refresh it between them.
+
+1. Set `firewall_direct_join = false`. Plan and apply. The plan must add
+   `terraform_data.firewall_order` and must not add or remove a firewall rule.
+   If it does, the feed changed: review that change and apply it, then continue.
+2. Set `firewall_direct_join = true`. Plan and apply. The plan adds the joined
+   rules, removes the rules that they cover, and replaces
+   `terraform_data.firewall_order`. Terraform removes a rule only after every
+   new rule exists. If the apply stops, run it again.
+
+Do not start with `true` on such a server. Terraform then removes the old rules
+before the new rules exist, and needed addresses are refused.
+
+After **each** apply of a direct server, read the live rules back. A rule that is left over is a failed apply, never a
+thing to ignore. Use the same range file as the plan:
+
+```sh
+terraform output -json firewall_direct_rules > planned.json
+python3 -I firewall_check.py --subscription <subscription id> --resource-group <group> --server <server> \
+  --planned planned.json --feed <the direct tfvars.json>
+```
+
+It prints `ok` and exits 0 only if the server holds exactly the planned `cf-direct-` rules, and they admit exactly the
+addresses of the range file. Exit 1 means they differ; exit 2 means it could not measure. Terraform does not run this
+step: it is yours.
 
 ### Plan a Bunny allowlist from the provider feed
 
