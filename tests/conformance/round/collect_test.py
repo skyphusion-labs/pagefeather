@@ -80,13 +80,13 @@ class Order(unittest.TestCase):
         self.assertEqual((o["status"], o["closed"]), ("closed", True))
         self.assertEqual(len(o["rows"]), 3)
         self.assertTrue(all(r.startswith("| ca1216-cq7k2m approach A ") for r in o["rows"]), o["rows"])
-        self.assertIn("**22 expected, 0 unexpected of 22**, skipped 0.", o["rows"][0])
+        self.assertIn("**118 expected, 0 unexpected of 118**, skipped 0.", o["rows"][0])
         self.assertEqual(st.record()["state"], "closed")
         self.assertFalse(st.lock)
         self.assertEqual(ops.td.tokens, {})
         self.assertEqual(ops.td.vultr["instance"], {})
         self.assertEqual(ops.td.azure["mr1214p-mysql-1.mysql.database.azure.com"], set())
-        R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed")})
+        R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed", "verdict")})
 
     def test_a_raised_lock_release_keeps_rows_and_reports_only_step_and_code(self):
         st, ops = self.good()
@@ -210,7 +210,7 @@ class Classes(unittest.TestCase):
         body = o["issues"][0]["body"]
         for bad in ("@", "#9", "`x`"):
             self.assertNotIn(bad, body)
-        R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed")})
+        R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed", "verdict")})
 
     def test_a_scan_hit_names_families_and_counts_only_and_the_outputs_are_purged(self):   # pagefeather#3168: the code removes the outputs; the issue carries the evidence
         st, ops, rec = F.build()
@@ -494,7 +494,7 @@ class EndBeforeTeardown(unittest.TestCase):
         o = run(self.st, self.ops)
         self.assertEqual((o["status"], o["closed"]), ("closed", True))
         self.assertFalse([r for r in o["rows"] if "NOT RUN, deadline" in r], o["rows"])
-        self.assertIn("**22 expected, 0 unexpected of 22**", o["rows"][0])
+        self.assertIn("**118 expected, 0 unexpected of 118**", o["rows"][0])
 
     def test_one_failed_end_save_stops_nothing_the_next_save_lands_and_the_next_pass_tears_the_box_down(self):   # red at ed9e42dc: the counters stayed stepped, so the final save was refused ADVANCE_COUNTER (ernst F1)
         real, calls = self.st.save, []
@@ -517,7 +517,7 @@ class EndBeforeTeardown(unittest.TestCase):
         o2 = run(self.st, self.ops)   # the next pass: the saved end stands, the box is torn down, the row is a DONE row
         self.assertEqual((o2["status"], o2["closed"]), ("closed", True))
         self.assertFalse([r for r in o2["rows"] if "NOT RUN, deadline" in r], o2["rows"])
-        self.assertIn("**22 expected, 0 unexpected of 22**", o2["rows"][0])
+        self.assertIn("**118 expected, 0 unexpected of 118**", o2["rows"][0])
         self.assertEqual(len(self.ops.td.vultr["instance"]), 0)
 
     def test_the_end_is_in_the_saved_state_when_teardown_starts(self):   # red without _persist_end: the state holds no end at the teardown call
@@ -557,7 +557,7 @@ class CanaryAbort(unittest.TestCase):
         self.assertEqual(o["issues"][0]["code"], "CANARY_ABORT")
         self.assertIn("%s NODE_V18" % self.W, o["issues"][0]["title"])   # the stop issue names the first defect
         self.assertIn("NODE_V18", [i["code"] for i in o["issues"]])
-        R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed")})
+        R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed", "verdict")})
 
     def test_a_failed_box_that_cannot_be_read_still_aborts_the_canary(self):   # #3391: red when the reader failure of a FAILED box ends OPS_ERROR
         st, ops, rec = self.two()
