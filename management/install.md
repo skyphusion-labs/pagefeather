@@ -441,8 +441,9 @@ that command only takes the open restore out of the record.
 to 4 and back, on Cloudflare (Workers Free, D1) and Bunny (Edge Scripting, Bunny Database), with
 1,500 extra token rows. The older package was the published 0.8.0. The record of the run is
 [management store version 4, live run](../docs/results/runs/4692-management-store-version-4.md).
-An earlier run on 2026-12-25 UTC, with commit `79bdfec9` as the older package, had the same results
-for `upgrade` and `restore`.
+An earlier run on 2026-12-25 UTC at commit `183a244d`, with commit `79bdfec9` as the older package,
+tested `upgrade`, `restore` and `remove --delete-store`. One of its checks failed; the record says
+which one.
 
 - `upgrade` was stopped after the batch of the move on both hosts, and after the bookmark on
   Cloudflare. A second `upgrade` ended it.
@@ -450,13 +451,18 @@ for `upgrade` and `restore`.
   that closes the store, after the batch that drops the tables, and after the writer row. The service
   answered 503, and the same command ended the restore.
 - `restore --from bookmark` was stopped before and after the Time Travel call, and was then ended
-  with the bookmark and with the file. The oldest bookmark was 21 minutes old, in the run on
-  2026-12-25. Each call took about 1 second.
-- After each restore that ended, each table was as in the copy.
+  with the bookmark and with the file. In the run on 2026-12-25, the oldest bookmark was 21 minutes
+  old and each call took about 1 second.
+- In the restore cases, after each restore that ended, each table was as in the copy. In the renamed
+  folder case only one later write was checked, and it was gone.
 - `remove --delete-store`, and then `install` with the same record, worked on both hosts.
-- `move-store` ended with the printed commands on both hosts after each of these: the reply of its
-  create call was lost (the id was given with `--resolve-step`), it stopped after the pause, or its
-  deletes failed.
+- A `move-store` that was cut off was closed with the printed commands on both hosts. These moves
+  were cancelled with `move-store --cancel`, and did not finish: the reply of the create call was
+  lost (the id was given with `--resolve-step`), or the command stopped after the pause, also with a
+  `remove` and an `install` between them. A move that stopped at its last question, followed by
+  `remove` and `install`, was finished by `move-store` again.
+- `move-store` was stopped, and then the deletes of `remove --delete-store` failed. The printed
+  command ended the `remove`: the move ended with it, and both databases were deleted.
 - On both hosts, the new `remove` kept a move that 0.8.0 started, and the move ended with the
   printed commands of 0.8.0.
 - The folder of the record was renamed with its copies, and `restore` found them.

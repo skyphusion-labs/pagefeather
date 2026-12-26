@@ -4,7 +4,7 @@ The lead moved the store of the management service from version 3 to 4 and back 
 
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |
 | --- | --- | --- | --- | --- | --- |
-| Run A | Cloudflare (Workers Free, D1) and Bunny (Edge Scripting, Bunny Database) | 2026-12-26, 19:31 to 20:01 | not recorded | a drill script of the lead: `upgrade`, `restore`, `move-store`, `remove` | **No data was lost in a case that the guide describes. One message names no next command (#4791).** |
+| Run A | Cloudflare (Workers Free, D1) and Bunny (Edge Scripting, Bunny Database) | 2026-12-26, 19:31 to 20:01 | n/a, API | a drill script of the lead: `upgrade`, `restore`, `move-store`, `remove` | **No data was lost in a case that the guide describes. One message names no next command (#4791).** |
 
 | Item | Value |
 | --- | --- |
@@ -35,6 +35,14 @@ The lead moved the store of the management service from version 3 to 4 and back 
 | half | 8, 2 | 8, 3 | `remove` stopped after the provider deleted the script or the pull zone, then `install` |
 | halfon | 7, 1 | 7, 1 | The way out of that state: `remove`, `install`, the store kept, then a full delete |
 
+### What the logs show for s2 to s6
+
+- A second `upgrade` ended the stopped one (s4 on Cloudflare, s5 on Bunny).
+- The service answered 503 at each stop of `restore --from file` (s2, s5), and at both stops around the bookmark call (s4).
+- s2 is the stop during the load. The three stops of s5 are: after the batch that closes the store, after the batch that drops the tables, and after the writer row.
+- Tables compared, all equal: on Cloudflare, 6 checks after a bookmark or file restore in s4 to s6 (s4 four, s5 one, s6 one), plus one in s2; on Bunny, one in s2 and one in s5.
+- s6 on Cloudflare restored from the oldest bookmark of this run, 17 minutes old.
+
 ### The failed checks
 
 - **half:** `install` refused with "is not there. It is not made again. Run "status"." The script expected it to work. The refusal is on purpose, but the message names no next command: #4791. The later failed checks of the case follow from the first one.
@@ -54,7 +62,7 @@ A bookmark older than 21 minutes (that age was reached in a first run on 2026-12
 
 ### An earlier run
 
-A run on 2026-12-25 UTC at `183a244d`, with main `79bdfec9` as the older package, tested `upgrade` and `restore` only (s1 to s6), with the same results.
+A run on 2026-12-25 UTC at `183a244d`, with main `79bdfec9` as the older package, tested `upgrade`, `restore` and `remove --delete-store`. Its restores ended with each table as in the copy. The oldest bookmark was 21 minutes old, and each Time Travel call took 0.9 to 1.1 seconds. One check failed: right after a deploy on Cloudflare, one request got 503 while the requests around it were answered correctly. An old copy of the service is the likely cause, but that was not proven. It did not happen again in the run of 2026-12-26.
 
 ### Cleanup
 
