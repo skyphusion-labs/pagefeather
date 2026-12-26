@@ -3,10 +3,11 @@
 // this is 16 hex characters of a digest of the API key (bunny.mjs). On Cloudflare it is the account id as
 // given, not a digest (cloudflare.mjs).
 import { randomBytes, randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { hostname } from 'node:os';
-import { dirname } from 'node:path';
+import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir, hostname } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import process from 'node:process';
+import { quoted } from './audit-lines.mjs';
 
 export const refuse = message => { throw Object.assign(new Error(message), { exitCode: 2 }); };
 
@@ -88,6 +89,57 @@ function deadLock(lock) {
   return true;
 }
 
+export const defaultRecord = provider => join(homedir(), '.pagefeather', `manage-${provider}.json`);
+// A complete command for this install, as a person can paste it. words: the verb and its own flags.
+// The account of a Cloudflare install is not printed, so the shell of that person gives it.
+export const commandLine = ({ provider }, path, words) => `pagefeather manage ${words} --provider ${provider}` +
+  (path === defaultRecord(provider) ? '' : ` --record ${quoted(resolve(path))}`) +
+  (provider === 'cloudflare' ? ' --account "$CLOUDFLARE_ACCOUNT_ID"' : '');
+
+export const OLD_MOVE = 'This move was started by an older package. Finish or cancel it with that package. Nothing was changed.';
+
+export const deleteAll = (record, path) => commandLine(record, path, 'remove --delete-store');
+
+export const gone = path => { try { lstatSync(path); return false; } catch (error) { return error.code === 'ENOENT'; } };
+
+// The private copies are in the folder "copies" beside the record, by their names. The folder of the record can move
+// or be named through a link, so its path is read each time. The folder "copies" itself must not be a link.
+export function copiesFolder(recordPath) {
+  const folder = dirname(resolve(recordPath));
+  try { return join(realpathSync(folder), 'copies'); } catch { return join(folder, 'copies'); }
+}
+export const copyName = entry => basename(entry.path);
+export const copyPath = (recordPath, entry) => join(copiesFolder(recordPath), copyName(entry));
+
+// Only the same command goes on with a restore that stopped. No other command changes the store until then.
+// When a part of the service is gone, only the file of the copy is put back: it closes the store first.
+// A delete that stopped, or a person, can leave an open restore with no copy.
+export function noCopyLeft(record, path) {
+  const entry = record.copies?.find(copy => copyName(copy) === record.restore.copy);
+  if (entry && !gone(copyPath(path, entry))) return null;
+  return `A restore is not finished, and its copy is ${entry ? `not there: ${copyPath(path, entry)} If you have that file, put it back. If not` : 'deleted. To end the delete of the store'}, run: ${deleteAll(record, path)}`;
+}
+export const restoreLine = (record, path) => noCopyLeft(record, path) ?? `A restore is not finished. Run this command again: ${commandLine(record, path,
+  `restore --copy ${record.restore.copy} --from ${['script', 'pullzone', 'domain'].some(kind => record.steps?.[kind]?.state === 'deleted') ? 'file' : record.restore.from} --confirm-lost-writes ${record.restore.count}`)}`;
+export function noOpenRestore(record, path) {
+  // This package starts no move while a restore is open, so an older package started that one.
+  if (record?.restore && record.move) refuse(OLD_MOVE);
+  if (record?.restore) refuse(`Nothing was changed. ${restoreLine(record, path)}`);
+}
+export const OLD_SCHEMA = 'The store has an older schema. Run "upgrade".';
+// A set up store with no version marker. It is never set up again: that would be a store with no writer row.
+export const EMPTY_STORE = 'The store has no version marker: it is empty, or it is not a management store. It is not set up again. ' +
+  '"copies" lists the private copies, and "restore" puts one back.';
+export const OLD_STORE = `${OLD_SCHEMA} Nothing was changed.`;
+// The older store that a "remove" kept: "upgrade" needs a service, and only the older package makes one for it. The
+// last deploy names that package, but not after a restore: then a package of the newer schema can have made it.
+export const oldKept = ({ release, restored }, own) => 'The store has an older schema, and its service is not complete. Run "install" with the older package' +
+  `${release && !restored && release.version !== own ? ` (version ${release.version})` : ''}, and then "upgrade" with this package. The store was not changed.`;
+export const PART_LEFT = 'Only a part of the service is left. Run "remove" first. Nothing was changed.';
+// The schema of an older package, and no writer row: "upgrade" and "install" of this package cannot end it.
+export const HALF_STORE = 'An older package did not finish this install. Finish "install" with that package, ' +
+  'or run "remove --delete-store" and then "install". Nothing was changed.';
+
 // A command that was ended at once leaves its lock. Remove it only when its process is gone: a lock of a live
 // process, and a lock that names no process, stay. Another run can do the same at the same time, so the lock
 // is taken under a name of its own and read again. One case stays open: a third command takes the lock while
@@ -130,9 +182,16 @@ export const isMovedName = (record, name) =>
 export const unknownSteps = record => Object.entries(record.steps)
   .filter(([, step]) => step.state === 'sent').map(([kind, step]) => ({ kind, name: step.name }));
 
+// The default host name of an earlier Bunny pull zone of this install. It went with that zone.
+export function lostOrigin({ name, origin, steps }) {
+  const zone = origin && new RegExp(`^https://(${name}-[a-z0-9]{1,16})\\.b-cdn\\.net$`).exec(origin)?.[1], pullzone = steps?.pullzone;
+  return Boolean(zone) && !(pullzone?.state === 'created' && pullzone.name === zone);
+}
+
 // The CLI calls this before it prints a first registration link (N18).
 export function requireAcceptedHost(record) {
-  if (!record?.origin || record.hostAccepted !== new URL(record.origin).hostname) {
+  if (!record?.origin || lostOrigin(record)) refuse('The service has no host name now. Run "install" first.');
+  if (record.hostAccepted !== new URL(record.origin).hostname) {
     refuse('Accept the host name first: run "pagefeather manage install" with --accept-host-name <host>.');
   }
 }

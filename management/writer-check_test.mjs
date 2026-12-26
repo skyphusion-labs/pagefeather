@@ -137,6 +137,46 @@ for (const [kind, make] of Object.entries(copies)) {
   });
 }
 
+// The store of an earlier time (#4692): its writer row is the same, its version is not, and a token that was revoked
+// since then is live in it. store-upgrade_test.mjs does this with a real version 3 store.
+const CHANGED = [['of version 3', 'UPDATE schema_version SET version = 3'], ['with no version', 'DELETE FROM schema_version'],
+  ['with two versions', "ALTER TABLE schema_version RENAME TO v; CREATE TABLE schema_version (version); INSERT INTO schema_version VALUES (4), (4)"],
+  ['with no version table', 'DROP TABLE schema_version'], ['with no writer row', 'DELETE FROM writer_authority']];
+for (const [kind, make] of Object.entries(copies)) {
+  Deno.test(kind + ': a warm copy refuses a store of another version on each protected route', async () => {
+    for (const [name, change] of CHANGED) {
+      const w = await mountWorld();
+      try {
+        const copy = make(w), { operationId } = (await submit(w, copy)).body, read = protectedRoutes(operationId)['a read of one change'][0];
+        w.db.exec('UPDATE tokens SET revoked_at = 1');
+        assert.equal((await read(w, copy)).status, 401, 'the control: the token is revoked');
+        w.db.exec(`UPDATE tokens SET revoked_at = NULL; ${change}`);
+        await refuses(w, copy, operationId, 'a store ' + name);
+      } finally { w.close(); }
+    }
+  });
+}
+
+Deno.test('another version ends the kept check of the schema, and one read has the version and the writer row', async () => {
+  const w = await mountWorld();
+  try {
+    const { seen, copy } = watched(w), ask = async () => {
+      seen.reads.length = 0;
+      return [(await protectedRoutes(id)['a read with no token'][0](w, copy)).status, seen.reads.length];
+    };
+    const [first, reads] = await ask();
+    assert.ok(first === 401 && reads > 1, 'the first request reads the schema');
+    assert.deepEqual(await ask(), [401, 1]);
+    w.db.exec('UPDATE schema_version SET version = 3');
+    assert.deepEqual(await ask(), [503, 1]);
+    // The same version again, with rules that are not its own.
+    w.db.exec('UPDATE schema_version SET version = 4; DROP INDEX IF EXISTS extra; CREATE INDEX extra ON tokens (principal)');
+    assert.equal((await ask())[0], 503);
+    w.db.exec('DROP INDEX extra');
+    assert.deepEqual(await ask(), [401, reads]);
+  } finally { w.close(); }
+});
+
 // A second store, and the real steps of a move of the state to it. No provider that loses a write is here.
 async function realMove(w) {
   const other = sqliteStore(':memory:'), driver = sqliteDriver(other.db);
@@ -191,7 +231,7 @@ for (const [kind, make] of Object.entries(copies)) {
 
 // A hosted copy on a driver that notes each statement. after runs once, right after the next read of the writer row.
 function watched(w) {
-  const seen = { reads: [], after: null }, isWriter = sql => sql.startsWith('SELECT store_id, generation, phase FROM writer_authority');
+  const seen = { reads: [], after: null }, isWriter = sql => sql.startsWith('SELECT store_id, generation, (SELECT');
   const driver = { work: w.driver.work, atomic: statements => w.driver.atomic(statements), async read(statement) {
     const result = await w.driver.read(statement);
     seen.reads.push(isWriter(statement.sql) ? 'writer' : 'other');
@@ -203,7 +243,7 @@ function watched(w) {
   return { seen, copy: { origin: hosted, handle: bunnyHost({ origin: hosted, writes: ON, environmentNames: [], driver, createStore }) } };
 }
 
-Deno.test('each protected request reads the writer row once, and the version and the schema only the first time', async () => {
+Deno.test('each protected request reads the version and the writer row once, and the schema only the first time', async () => {
   const w = await mountWorld();
   try {
     const { seen, copy } = watched(w), { operationId } = (await submit(w, copy)).body;

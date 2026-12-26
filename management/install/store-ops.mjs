@@ -6,11 +6,12 @@
 import { readFileSync } from 'node:fs';
 import { BUNNY_WRITES_ENABLED, bunnyDriver } from '../bunny-driver.mjs';
 import { D1_WRITES_ENABLED, d1Driver } from '../d1-driver.mjs';
-import { SCHEMA_VERSION, migrateStore, storedVersion, verifySchema } from '../schema.mjs';
+import { SCHEMA_VERSION, migrateStore, storeHead, storedVersion, verifySchema } from '../schema.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
 import { apiClient, required } from './api.mjs';
 import { refusalOf } from './provider-reason.mjs';
 import { refuse } from './record.mjs';
+import { writerIn } from './store-copy.mjs';
 
 // A database token of an operator run ends by itself after this time.
 export const OPERATOR_TOKEN_MS = 15 * 60000;
@@ -88,12 +89,13 @@ export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep, 
       "AND name IN ('schema_version', 'tenants', 'tokens')", params: [] });
     if (!rows[0].n) return { version: 0, writer: null, passkeys: 0 };
     const version = await storedVersion(driver);
-    if (version !== SCHEMA_VERSION) return { version, writer: null, passkeys: 0 };
+    // Versions 2 and 3 have a writer too, so a store of another install is seen before it is moved.
+    if (version !== SCHEMA_VERSION) return { version, writer: [2, 3].includes(version) ? writerIn(await storeHead(driver)) : null, passkeys: 0 };
     await verifySchema(driver);
-    const writer = (await driver.read({ sql: 'SELECT store_id, generation FROM writer_authority WHERE singleton = 1',
+    const writer = (await driver.read({ sql: 'SELECT store_id, generation, phase FROM writer_authority WHERE singleton = 1',
       params: [] })).rows[0];
     const passkeys = (await driver.read({ sql: 'SELECT count(*) AS n FROM passkeys WHERE enabled = 1', params: [] })).rows[0].n;
-    return { version, writer: writer ? { storeId: writer.store_id, generation: writer.generation } : null, passkeys };
+    return { version, writer: writer ? { storeId: writer.store_id, generation: writer.generation, phase: writer.phase } : null, passkeys };
   }
 
   const writable = access => drivers[access.provider].writes === true || refuse(writesOff(access.provider));
@@ -123,7 +125,12 @@ export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep, 
       await migrateStore(driver, schemaText());
       const store = managementStore(driver, { storeId, generation });
       if (!await store.writers.get()) await store.writers.initialize({ claimId: newClaimId(), actor: 'install' });
-      return stateOf(driver);
+      const state = await stateOf(driver);
+      if (!state.writer) {
+        refuse(`The new store has no writer row: only a store of writer generation 1 gets one, and the record has ${generation}. ` +
+          'A record keeps its generation when the delete of its database was not proven, or when an older package did it. Run "remove --delete-store", and then "install".');
+      }
+      return state;
     },
     async migrate(access) {
       writable(access);

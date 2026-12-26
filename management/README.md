@@ -85,8 +85,9 @@ off. Passkeys also need the `http://localhost` origin.
 From the repository root, use a dedicated database directory.
 Startup requires exactly one row in `schema_version` with version 4.
 The service never migrates a store. To move a store of an older version, stop the
-service, make a backup and run
-`node management/migrate.mjs /absolute/path/auth.db`.
+service and run `pagefeather manage upgrade`
+([steps](install.md#move-to-a-new-store-version)). A store file with no install record has
+[its own command](../docs/engineering/management-state.md#schema-version-4).
 Startup also compares each table, index and trigger with those of version 4,
 and refuses a store that differs.
 

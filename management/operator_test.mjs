@@ -217,7 +217,43 @@ Deno.test('passkeys: link, pending, accept with the short code, revoke', async (
     assert.match(ok(await w.run(['list', ...where])), /passkey credential-1: p, enabled, created 20/);
     ok(await w.run(['passkey', 'revoke', ...where, '--credential', 'credential-1']));
     assert.match(ok(await w.run(['list', ...where])), /passkey credential-1: p, revoked/);
-    refused(await w.run(['passkey', 'revoke', ...where, '--credential', 'credential-1']), /no enabled passkey/);
+    refused(await w.run(['passkey', 'revoke', ...where, '--credential', 'credential-1']), /no passkey with this id, or it was revoked/);
+  } finally { await w.done(); }
+});
+
+Deno.test('list: a passkey that is off and has no audit row of its revoke is off, not revoked', async () => {
+  const w = await world();
+  try {
+    ok(await enroll(w));
+    const { id, code } = await pending(w);
+    ok(await w.run(['passkey', 'accept', ...where, '--id', id, '--code', code]));
+    // As after a store move, "passkey enable" and a second move.
+    w.db.exec(`UPDATE passkeys SET enabled = 0; INSERT INTO audit (claim_id, tenant, site, event, subject, actor, at, digest, previous)
+      SELECT 'x', 't', 's', 'passkey.enable', 'credential-1', 'operator:x', 1, 'x', digest FROM audit ORDER BY seq DESC LIMIT 1`);
+    assert.match(ok(await w.run(['list', ...where])), /passkey credential-1: p, off, not revoked, created/);
+    ok(await w.run(['passkey', 'revoke', ...where, '--credential', 'credential-1']));
+    assert.match(ok(await w.run(['list', ...where])), /passkey credential-1: p, revoked, created/);
+  } finally { await w.done(); }
+});
+
+Deno.test('a store with no version marker names the copies and "restore", not "upgrade"', async () => {
+  const w = await world();
+  try {
+    w.db.exec('DELETE FROM schema_version');
+    const done = await w.run(['list', ...where]);
+    refused(done, /no version marker: .*"copies" lists the private copies, and "restore" puts one back/);
+    assert.doesNotMatch(JSON.stringify(done), /manage upgrade/);
+  } finally { await w.done(); }
+});
+
+Deno.test('a store without the table of the version is an empty store, and one that cannot be read is not', async () => {
+  const w = await world();
+  try {
+    w.db.exec('DROP TABLE schema_version');
+    refused(await w.run(['list', ...where]), /no version marker: .*"restore" puts one back/);
+    // The table is there, and its read fails.
+    w.db.exec('CREATE TABLE schema_version (other INTEGER)');
+    refused(await w.run(['list', ...where]), /The store cannot be read, or it is not a management store\./);
   } finally { await w.done(); }
 });
 

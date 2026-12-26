@@ -22,13 +22,15 @@
 // "public, max-age=0" in place of the header of the service. No pair of the two override values with
 // Smart Cache off gave that header and kept the cache bypassed. An edge rule that sets the header did.
 //
-// Not checked: addHostname, loadFreeCertificate, the three lists of this file, and whether a second
+// Checked live on 2026-12-26 (#4730): addHostname refuses, with 400, the b-cdn.net name of a deleted zone.
+//
+// Not checked: addHostname with a name of your own, loadFreeCertificate, the three lists of this file, and whether a second
 // edge rule is made by a send with no Guid. The rules are thus read before a send.
 import { createHash } from 'node:crypto';
 import { DB_TOKEN_SECRET, DB_URL_SECRET, WRITES_OFF, bunnyEnvironment, checkBunnyEnvironment } from '../hosts/bunny-config.mjs';
 import { NO_CACHE, WRITES_VAR, writesEnabled } from '../hosts/guard.mjs';
 import { ProviderError, apiClient, fromService, required } from './api.mjs';
-import { switchDiffers } from './record.mjs';
+import { lostOrigin, switchDiffers } from './record.mjs';
 
 // The one edge rule of the pull zone: each reply leaves with the header that the service gives it.
 const RULE_NAME = 'Pagefeather: replies are not cached';
@@ -169,6 +171,7 @@ export function bunnyProvider({ key, fetchImpl, sleep = ms => new Promise(done =
       const zone = await readZone(record.steps.pullzone.id);
       return `https://${required(zone?.Hostnames?.find(item => item.IsSystemHostname)?.Value)}`;
     },
+    lostOrigin,
     storeAccess: record => ({ provider: 'bunny', databaseId: record.steps.database.id, key }),
     // A token for one database. The caller hands it on and does not write it down.
     async issueStoreToken(record, { expiresAt } = {}) {

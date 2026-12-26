@@ -5,6 +5,9 @@ trusted controller host. The same methods serve a local operator tool and
 a future console. There is no public CLI command, HTTP route, timer or
 activation step in this module. No provider has been tested live here.
 
+The private copy of `manage upgrade` is another thing: see
+[the way back](../../management/install.md#go-back-to-a-copy).
+
 The archive protects management history only. Recover the WordPress
 database, media, package ZIPs and executor files separately. Keep site
 code and DNS unchanged during recovery. A backup does not fence a writer.

@@ -124,11 +124,11 @@ export async function addArguments(verb, options, { terminal }) {
   }
 }
 
-export async function addOperator({ verb, options, record, driver, env, out: print, terminal = false, actor,
+export async function addOperator({ verb, options, record, recordPath, driver, env, out: print, terminal = false, actor,
   fetchImpl, sleep = ms => new Promise(done => setTimeout(done, ms)), now = Date.now, stat = lstat }) {
   const out = text => print(text.replace(HIDDEN, '?'));
   await addArguments(verb, options, { terminal });
-  const store = await openStore(driver, record);
+  const store = await openStore(driver, record, recordPath);
   const { tenant, site: id, operation: operationId } = options;
   const profile = await profileOf(options, env, tenant);
   if (needsToken.includes(verb) && !profile.token) refuse('The token variable of the add profile is not set. Nothing was changed.');

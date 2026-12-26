@@ -75,7 +75,8 @@ rule of the pull zone that the install did not make, and exits 3. Such a rule ca
 visitor gets on a path that `status` does not read.
 
 If `--writes off` stops with an error, or exits 3, writes can still be on. Use `suspend`, then
-run the command again.
+run the command again. If a part of the install is deleted, the running service cannot show its switch: the
+command says so, exits 3 and names `install`, which makes the service whole again.
 
 ### Bunny
 
@@ -169,7 +170,15 @@ First look in the dashboard of the provider. If the resource is not there, add
 `--accept-unproven-delete KIND` to `remove` (`database`, `script` or `pullzone`; with
 `--delete-store` for the database). It records the resource as removed, says that this is not
 proven, and exits 3. Each later `remove` of this record also exits 3. When it accepts the
-database, no revoke of the service store token can be sent, and it says so.
+database, no revoke of the service store token can be sent, and it says so. With the database it also
+deletes the private copies and the list of rights that a restore gave back: you say that the store is
+gone. The store id and the writer generation stay in the record. So if that generation is not 1, the
+next `install` stops at the new store and names the way on. If it is 1, `install` ends.
+
+While the database can still be there (it is kept, its delete failed, or its service token was not
+proven to be ended), `remove --delete-store` keeps the private copies, an open restore and the list of
+rights. A `move-store` that is not finished and its snapshot file stay until each of its two databases is at
+its end: the delete is proven, or you gave your word for it. The command says when your word ended the move.
 
 A Bunny key of another account also reads "absent". So the option is taken only when the key
 works (the provider answers a read) and one of these is true:
@@ -201,25 +210,240 @@ Passkeys belong to the host name of the service. Use a name on a domain that you
 provider name (`workers.dev`, `b-cdn.net`) cannot move with you. Give no first registration
 link until you run `install --accept-host-name HOST`. A new host name ends every passkey.
 
+On Bunny the default `b-cdn.net` name belongs to one pull zone. `remove` deletes the zone, also when
+it keeps the store, so the next `install` has another name and the old passkeys do not work there. The
+commands take the old name out of the record and say so. A name that you gave with `--origin` stays.
+`status` does not offer the old name, and `passkey link` is refused until `install` gave a new one.
+
 ## Local target
 
 `install --provider local` makes a SQLite store file with mode 600 beside the record, applies
 the schema, and prints the command that starts the service on the loopback address. It never
 replaces a store. `--port` and `--store` set the port and the file. A new port is a new origin,
-and it is refused. To move a store to a new schema, stop the service, make a backup, and run
-`upgrade --provider local`.
+and it is refused. To move a store to a new schema, stop the service and run
+`upgrade --provider local`. See [the next part](#move-to-a-new-store-version).
 
 `remove --provider local` keeps the store file and the record, and prints the path of the store.
-With `--delete-store` it deletes the store file, then its `-wal` and `-shm` files and then the
-record. It deletes only a regular file that the record names and that holds the store id of the
-record. It deletes nothing for a link, a directory, another store or a missing store. If a delete
+With `--delete-store` it checks all files first: the store, the copies and the stores of a move. It then
+deletes the private copies, a file `STORE.restore` of a restore that a crash stopped, the other stores of the
+record, the store file, its `-wal`, `-shm` and `-journal` files, and last the record. If a copy cannot be
+deleted, each store stays. An open move and its snapshot file stay until the record is deleted.
+If a restore was open at a delete that stopped, `install` and `status` name `remove --delete-store` when
+the copy of that restore is gone. It deletes only a regular file
+that the record names and that holds the store id of the record. It deletes nothing for a link, a directory, another store or a missing store. If a delete
 fails, it says which files it deleted and keeps the record. Run it again to finish. A run that
-finishes a delete removes only the side files that were there at the store id check.
+finishes a delete removes only the side files that were there at the store id check. The record is the
+only list of the files of an earlier store move, and `remove` names them. After the record is deleted,
+nothing names them.
+If the store file is not there at a later run, that run says that it did not delete it. A `restore` that
+ends also ends a delete that stopped. So does an `install` or `upgrade` that finds the right store there.
 
 It refuses while the local service runs. It checks two things: a program that answers on the
 port of the record, and a transaction on the store file. It does not see a service that was
 started on another port, or another program that has the file open and does nothing with it.
 Stop each of those yourself first.
+
+## Move to a new store version
+
+A new package can need a store of a new version. `install` and `move-store` refuse an older store
+and change nothing. `upgrade` moves it, and an older package cannot use the store after that.
+
+Before you start: finish or cancel each `move-store` with the older package. A move that an older
+package started is refused here: "This move was started by an older package. Finish or cancel it
+with that package. Nothing was changed." Plain `remove` keeps such a move and its snapshot file, and says
+how the older package ends it. After that `remove`, a hosted service is gone, so run `install --writes off`
+of the older package first. On Bunny only `move-store --cancel` works then, if the move did not yet name the
+new store: the new pull zone has another host name. On local, stop the service. A version 1 store on
+Cloudflare or Bunny also needs `install --writes off` first, because it has no audit trail that
+shows a late write.
+
+`upgrade`, `restore` and each local command need Node 22.16 or later. An earlier version is refused
+before anything is made.
+
+A store that is paused, because a store move is not finished, is refused too. If an older package
+stopped in the middle of its first `install`, finish that install with the same package.
+
+**An older store with no complete service.** `remove` deletes the service and keeps the store. `upgrade`
+needs the service, and this package does not install on an older store. So run `install` with the older
+package first, and then `upgrade` with this one. The message names the version of the older package when
+the record knows it. On Bunny, run `install` with this package before that: it changes nothing in the
+store, but it takes the old default host name out of the record. Bunny refuses that name for the new
+pull zone, and package 0.8.0 then stops with `provider_refused (HTTP 400)`.
+
+1. Run `upgrade`. It prints what will change and the grants to check, and it changes nothing.
+2. Run `upgrade --confirm-store-version 4`. The command makes a private copy, compares it with the
+   store, and moves the store in one batch. On Cloudflare it also saves a D1 bookmark. If a write
+   came after the copy, the move is refused and the store is not changed. That copy keeps no bookmark. Run it again.
+3. The command reads the store again and then deploys. A hosted service that already runs the
+   older code can go on until the new code is deployed: it still reads and writes the store. A new start
+   of the older code answers 503. If the deploy fails, run `upgrade` again soon. On local, start the
+   service again.
+
+If a reply is lost, run `upgrade` again. The record has a mark of the move. The next run reads the
+store, says if the move was done, and removes the mark. `install` is refused until then.
+
+If the store has grants of [reserved words](../docs/engineering/management-authorization.md#grants),
+the move stops and prints them. `--drop-reserved-grants` deletes all of them in the move. The
+record keeps the list in `droppedGrants`. A word of another form is only counted.
+
+### The private copy
+
+The copy is one SQLite file with mode 600 in the folder `copies` (mode 700) beside the record. It
+holds token digests, grants, passkeys and the audit trail, so keep it as private as the record.
+The record holds its name and SHA-256. Each command looks for a copy by its name in the folder `copies`
+beside the record. So you can move or rename the folder of the record together with `copies`. The folder
+`copies` must not be a link. `copies` lists the copies, and `copies --delete NAME`
+deletes one. If its file is not there, the command says so and takes the entry out of the record. If the
+copy of an open restore is not there, put the file back, or run `remove --delete-store`. Delete a copy when
+the new version works. `remove` names each copy that it keeps, and
+`remove --delete-store` deletes them.
+
+An older package does not know the copies. On local, its `remove --delete-store` deletes the store
+and the record, and leaves the folder `copies`. Before you run that, delete each copy with
+`copies --delete` of this package.
+
+A table that you added yourself with a name that starts with `_` is not in the copy. A restore of a
+local store replaces the whole file, so it does not keep such a table.
+
+### Go back to a copy
+
+`restore` puts a copy back, for the older package. **Each write after the copy is lost, and this
+cannot be undone.** Tokens, grants, passkeys and other rights that you took away after the copy come
+back.
+
+1. Cloudflare and Bunny: run `install --writes off`. Local: stop the service.
+2. Run `restore --copy NAME --from file`. It prints the lost writes and changes nothing. On
+   Cloudflare, `--from bookmark` uses D1 Time Travel. It is refused after 7 days, the
+   [shorter limit of Cloudflare](https://developers.cloudflare.com/d1/reference/time-travel/).
+   The file has the same state and no limit. The bookmark is also refused for a version 1 copy, and
+   while Cloudflare does not show that the deployed service is the one of this package (an `upgrade`
+   that stopped before its deploy leaves the older one). After the Time Travel call the store has its
+   old writer generation for a short time, and an older service would answer from it. The check reads
+   the code from the Cloudflare API. It cannot show if each location already runs that code.
+3. Run it again with `--confirm-lost-writes N`, where N is the printed count. The word is `unknown`
+   when the store cannot show which writes are lost. That is always so for a version 1 copy.
+4. Do the work that it prints, before the service answers. Use the older package. **A token that
+   was revoked after the copy can read from the moment that the service answers, also with writes
+   off.**
+5. Cloudflare and Bunny: run `upgrade` with the older package, and later `install --writes on`.
+   Local: use the printed start command, and put the path of the older package in it. The old start command
+   is refused, because the writer generation is a new one. The older package does not know
+   [the private copies](#the-private-copy): delete them with this package before its
+   `remove --delete-store`.
+
+If `remove` deleted the service, step 1 is not necessary, and only `--from file` is possible. This is
+also so for a restore that was open when you ran `remove`: the printed command has `--from file`. If only
+a part of the service is left, run `remove` first. After the restore, run `install` with the older
+package in place of its `upgrade` in step 5.
+
+**The rights that come back.** `restore` compares the rows of the copy with the rows of the store. It
+lists each live token, grant, passkey that was not revoked, active enrollment and one-person policy
+of the copy that the store does not have now. If the audit trail after the copy is not whole, or the
+store cannot be read, it lists every such right of the copy as one that may have been taken away.
+
+An enrollment with another admin origin is another right. The command for an enrollment is always
+`suspend`, and no command puts an admin origin back: the record does not know which one is right now.
+If the site must stay in use, do not suspend it: `enroll` it with the admin origin that is right now.
+A site that is suspended takes `enroll` only after `resume`. When the count of the lost writes is
+known, `restore` tells the admin origin that the store had at the time of that count. It tells it one
+time, in its own output, and does not keep it.
+
+The list stays in the record in `openRights`. `copies` prints it again at any time, and `upgrade` and
+a later `restore` print it too. A right leaves the list only when a read of the store of this record
+shows that it is gone. A passkey leaves it when it is revoked, not when it is off, because
+`passkey enable` can turn on a passkey that is off. If you want to keep a right that came back, its line stays. A grant word that the older
+package does not know has no command there. Remove that grant after the next upgrade.
+
+A right that left the list stays in the record in `settledRights`, also after the last copy is
+deleted. A token leaves it when its time ends, and `remove --delete-store` deletes it. If a later restore finds such a right in the store again, it puts the right in the list again,
+because the store can have gone back. That is also so when you gave the right again yourself. A right
+is never in both lists.
+
+If the list is empty, `restore` says what it compared: tokens, grants, passkeys, enrollments and
+policies. Other things of the copy also come back. **A passkey that waited for the operator at the
+time of the copy waits again, also if you refused it after the copy, and it can be accepted until
+its time ends.** `passkey pending` shows it, and `passkey refuse` ends it.
+
+Work after the copy, such as an operation, an approval or a site that was added, is named without a
+command. Check each one by hand. A site that was added after the copy stays at your provider and has
+no row in the store.
+
+**A restore that stops.** Run the printed command again. It reads the store first and says if the
+store is closed. If the store still takes writes, the command counts the lost writes again and asks
+for the new count. Until the restore ends, `install`, `upgrade`, `move-store` and each command that
+writes to the store are refused. The local start command does not read the record, so do not start the
+service before the restore ends. If Cloudflare does not take the bookmark, run the command with
+`--from file` and the same copy. After that, it cannot go back to the bookmark.
+
+If a Time Travel call got no reply, Cloudflare can still do it later. The store then goes back to
+the bookmark, and **the work that you did after the restore is lost too**: a right that you took away
+is there again. The same is true for a store file or a database that you put back yourself. What
+refuses such a store:
+
+- Cloudflare and Bunny: a service that was deployed with the writer generation of the record. An
+  older service that was not deployed again after the restore still has the earlier generation, and
+  serves the store.
+- Local: the start command that the last command printed. An old start command has the earlier
+  generation and serves the store. Do not use it.
+- A version 1 store has no writer generation, so no older service refuses it. `restore` starts no
+  Time Travel call for a version 1 copy.
+
+1. Run `copies` with this package. It cannot see a store with the same writer generation: see the
+   exception at the end of this part. For each other store it says that the store went back, names the rights of the list
+   that are there again, and prints the `restore` command. It names the last copy of the generation
+   of the record. If there is none, it names the newest copy, and that one can be older than the lost
+   state. If the record names no copy, this package cannot use the store again: the one way on is
+   `remove --delete-store`, which deletes all management data, and then `install`. The new store has a
+   new store id and writer generation 1, so no earlier service can use it. If the delete of the
+   database was not proven, the record keeps both, and `install` stops and names the way on, unless the
+   generation is 1.
+2. Run that command. The count is `unknown`, because the store does not show what was lost.
+3. Do the work of the list again, before the service answers and before the older `upgrade`.
+4. Run the older `upgrade` again.
+
+For a version 1 store, `copies` and `upgrade` compare the rights only. If a right that had left the
+list is there again, the first of these commands that sees it prints it. If that is `upgrade`, it
+stops one time. If the store went back, run the
+printed `restore`. If you gave the right again yourself, run `upgrade` again: it goes on, and the
+right stays in the list. A version 1 store that went back and has no such right cannot be seen.
+
+A version 2 or 3 store with no writer row comes from an older package that moved it from version 1.
+This package refuses it and does not add the row. Its message names the way on: a private copy, or a
+new start with no management data. On Cloudflare and Bunny the new start is `remove --delete-store`
+and then `install`. On local, `remove --delete-store` refuses such a store, because nothing shows that
+it is the one of the record. Stop the service, delete the store file, its side files (`-wal`, `-shm`
+and `-journal`), a file `STORE.restore` if there is one, and the record by hand, and run `install`. The record is the only list of the other
+files, such as the private copies: run `remove` before that. It deletes nothing and names them.
+
+A request that closes the store can also land late. It changes nothing, with one exception: a version 1
+store that `restore` put back and that had no `upgrade` after it. That store loses its version marker,
+and the service refuses it. The same `restore` command puts it back.
+
+A store that is put back with the same writer generation cannot be seen: the service serves it, and
+`copies` says nothing. If you put a store back yourself, run `restore` after it. It lists the rights
+that had left the list and are there again.
+
+**A store move of an older package.** An older package does not see an open restore, so it can start
+a `move-store` during it. Finish or cancel that move with the older package first. Then run the
+printed `restore` again. After a move that you finished, the copy is of the store before the move, so
+that command only takes the open restore out of the record.
+
+**What was tested.** A live run on 2026-12-25 UTC moved stores from version 3 to 4 and back, on
+Cloudflare (Workers Free, D1) and Bunny (Edge Scripting, Bunny Database), with about 1,500 extra
+token rows. The older package was commit `79bdfec9`. The run was at commit `183a244d`, and later
+changes were tested with simulated providers and local files.
+
+- `upgrade` was stopped after the batch of the move on both hosts, and after the bookmark on
+  Cloudflare. A second `upgrade` ended it.
+- `restore --from file` was stopped at four points on both hosts: during the load, after the batch
+  that closes the store, after the batch that drops the tables, and after the writer row. The service
+  answered 503, and the same command ended the restore.
+- `restore --from bookmark` was stopped before and after the Time Travel call, and was then ended
+  with the bookmark and with the file. The oldest bookmark was 21 minutes old. Each call took about
+  1 second.
+- After each restore that ended, each table was as in the copy.
+- Not checked live: a bookmark older than 21 minutes, a call that lands late, stores of version 1
+  and 2, a large store, and two operators at the same time.
 
 ## Move the store
 
@@ -255,7 +479,17 @@ Run it again. A late write of an old copy does not change the old store: that st
 that names its earlier writer.
 
 A run that stops can be repeated. It reads what is done from the two stores, and not only from the
-record. While a move is not finished, `install` with writes on and `upgrade` are refused.
+record. While a move is not finished and its service is complete, `install` with writes on and `upgrade` are refused.
+
+**A move with no complete service.** `move-store` starts only with a complete service. If you run `remove`
+while a move is not finished, the service goes, and the record keeps the move and its snapshot file. Then run
+`install`. It makes the service again, says that the move is not finished, and exits with 3. After it, run
+`move-store` or `move-store --cancel`. If only a part of the service is left, run `remove` first. Each
+command and `status` name these steps. This is also the way when the old store is retired already. On Bunny
+the service then has another `b-cdn.net` name, and the old passkeys do not work there. `remove --delete-store`
+ends the move only when both databases are at their end. If one delete fails, the move and the snapshot file
+stay, and the command prints the full command to run again. `remove` of version 0.8.0 drops the move: do not run it during a move, because
+no command opens the paused store again after that.
 
 Step 2 is refused while an operation is running, and the message does not name the site. Wait for
 live work to end, then run `move-store` again. A test change that a stopped service left running
@@ -267,11 +501,13 @@ at the next start of the service and then does not block the move;
 the record. The new database then takes no write, and it cannot be used again. If the old store is
 retired and the new store does not answer, the old store stays closed to writes. The output says if
 the new store is open. Run the cancel again. A cancel also goes on when the new database is gone and
-the old store is not retired.
+the old store is not retired, or when the new database has no table yet, because the move stopped just after
+it was made. If the new database was not read, that is not taken as "no table".
 
-Two cases have no way out. The old store then stays closed to writes, and no command opens it:
+Two cases have no way out. The old store then stays closed to writes, and no command opens it.
+The old database still holds the data:
 
-- Bunny and Cloudflare: the old store is retired and the new database is gone (on local, run
+- Bunny and Cloudflare: the old store is retired and the new database is gone or given up (on local, run
   `move-store` again: it makes the new file again from the snapshot file);
 - the old store is retired and the snapshot file is gone or changed. Keep this file until the move
   ends.
@@ -311,7 +547,7 @@ again to end it. While another command holds the record, a command does not open
 | `passkey link` | Print a one-time registration link (10 minutes). |
 | `passkey pending` | Show the passkeys that wait. |
 | `passkey accept`, `passkey refuse` | Accept with the short code that the person reads out, or refuse. |
-| `passkey revoke` | Disable one passkey. |
+| `passkey revoke` | Disable one passkey, for good. It also takes a passkey that a store move turned off. |
 | `passkey enable` | After a store move, turn on one passkey. The first run shows when it was made. Ask the person, then run it again with `--created`. |
 
 A token or a link is shown once. The command prints it only to a terminal, unless you add
@@ -416,10 +652,11 @@ region, the command shows the refusal text of the provider and nothing is made.
 
 ## Limits
 
-- The end-to-end test on real accounts is the only live test of the `manage` commands (run records:
+- The end-to-end test on real accounts is the main live test of the `manage` commands (run records:
   [2026-12-22](../docs/results/runs/3927-management-service.md) and
   [2026-12-23](../docs/results/runs/4223-management-api-reads-preflight.md)). Only the second one ran
-  `upgrade`, in one run on each host. On 2026-12-22 UTC a probe also ran the provider
+  `upgrade`, in one run on each host. The one other live run is that of
+  [`upgrade` and `restore`](#go-back-to-a-copy) on 2026-12-25 UTC. On 2026-12-22 UTC a probe also ran the provider
   client code on throwaway resources (#3870). Cloudflare: the database, the store queries, the
   Worker upload, read back and delete passed. Bunny: the database, the script, its variables and
   secrets, code upload, publish, read back and delete passed.

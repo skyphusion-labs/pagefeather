@@ -11,9 +11,11 @@ import { bunnyHost } from '../hosts/bunny.mjs';
 import { cloudflareHost } from '../hosts/cloudflare.mjs';
 import { serviceStore } from '../hosts/store.mjs';
 import { hostedStore } from '../install/store-ops.mjs';
+import { SCHEMA_VERSION } from '../schema.mjs';
 import { sqliteDriver } from '../sqlite.mjs';
 import * as storeDriver from '../store-driver.mjs';
 import { gated } from '../store-driver.mjs';
+import { bytesOf, databaseOf } from './sqlite-bytes.mjs';
 
 // One statement, as both providers answer it: rows for a read, a count for a change.
 function run(db, sql, args) {
@@ -23,9 +25,15 @@ function run(db, sql, args) {
   return { names, rows: [], changes: Number(prepared.run(...args).changes) };
 }
 
+// The SQLite of D1 keeps the JSON type of a subquery, so its head of a store has the writer rows as a list.
+// SQLite in Node gives them as a string. json() gives the D1 form here (management/race/store-drill.mjs).
+const WRITERS = '(SELECT json_group_array(json_array(store_id, generation, phase)) FROM writer_authority)';
+const asD1 = sql => sql.replaceAll(WRITERS, `json(${WRITERS})`);
+
 function d1Query(db, body) {
   const written = () => Number(db.prepare('SELECT total_changes() AS n').get().n);
-  const one = ({ sql, params = [] }) => {
+  const one = ({ sql: sent, params = [] }) => {
+    const sql = asD1(sent);
     const before = written();
     const { rows, changes } = run(db, sql, params);
     const rows_written = written() - before;
@@ -38,7 +46,7 @@ function d1Query(db, body) {
   catch (error) { db.exec('ROLLBACK'); throw error; }
 }
 
-function pipeline(db, body) {
+export function pipeline(db, body) {
   const results = [], errors = [];
   const holds = condition => !condition ? true : condition.type === 'ok' ? results[condition.step] !== null
     : condition.type === 'not' ? !holds(condition.cond) : condition.conds.every(holds);
@@ -56,16 +64,20 @@ function pipeline(db, body) {
     }
     results.push(result); errors.push(failed);
   }
+  // The stream closes here, and a transaction that is still open ends with it.
+  if (db.isTransaction) db.exec('ROLLBACK');
   return { baton: null, results: [{ type: 'ok', response: { type: 'batch',
     result: { step_results: results, step_errors: errors } } }, { type: 'ok', response: { type: 'close' } }] };
 }
 
 // A protected read of the running service, simulated: as hosts/store.mjs, it serves only the database
-// whose writer is the configured store ID and generation, else 503. Then the bearer token is looked up
+// of the version of its code (this package, or state.serves for an older one) whose writer is the configured store ID and generation, else 503. Then the bearer token is looked up
 // in that database: 200 for a token that it holds, else 401.
-function serviceAnswer(db, storeId, generation, authorization) {
-  const writer = db.prepare('SELECT store_id, generation FROM writer_authority').get();
-  if (!writer || writer.store_id !== storeId || String(writer.generation) !== generation) return 503;
+function serviceAnswer(db, storeId, generation, authorization, version = SCHEMA_VERSION) {
+  let writer = null;
+  try { writer = db.prepare('SELECT store_id, generation, (SELECT max(version) FROM schema_version) AS version FROM writer_authority').get(); }
+  catch { /* no such table: 503 */ }
+  if (!writer || writer.version !== version || writer.store_id !== storeId || String(writer.generation) !== generation) return 503;
   const token = /^Bearer (.+)$/.exec(authorization ?? '')?.[1];
   if (!token) return 401;
   const digest = createHash('sha256').update(token).digest('hex');
@@ -104,7 +116,7 @@ export function fakeCloud({ app = false } = {}) {
   const state = {
     // now and expiry: a token with expires_at is refused from that time and the grace of the provider.
     now: () => Date.now(), expiry: new Map(),
-    databases: new Map(), scripts: new Map(), domains: new Map(), pullzones: new Map(),
+    bookmarks: new Map(), databases: new Map(), scripts: new Map(), domains: new Map(), pullzones: new Map(),
     calls: [], generated: [], emptyLists: new Set(), tamper: null, afterRevoke: null, revokeStatus: 200, serviceDown: false, lose: new Set(), refuseWrite: new Set(),
   };
   let next = 100;
@@ -127,6 +139,21 @@ export function fakeCloud({ app = false } = {}) {
         if (state.storeRefusal) return reply(state.storeRefusal.status, state.storeRefusal.body);
         try { return reply(200, { success: true, result: d1Query(state.databases.get(key).db, json) }); }
         catch (error) { return reply(400, { success: false, errors: [{ message: error.message }] }); }
+      }
+      // Time Travel: a bookmark names the whole database of that moment.
+      if (path.includes('/time_travel/')) {
+        if (state.noTimeTravel) return reply(400, { success: false, errors: [{ message: 'no time travel' }] });
+        const item = state.databases.get(key);
+        if (method === 'GET' && path.endsWith('/time_travel/bookmark')) {
+          const made = 'bookmark-' + id();
+          state.bookmarks.set(made, bytesOf(item.db));
+          return reply(200, { success: true, result: { bookmark: made } });
+        }
+        const wanted = state.bookmarks.get(new URL('http://x' + path).searchParams.get('bookmark'));
+        if (method !== 'POST' || !wanted) return reply(400);
+        item.db.close();
+        item.db = databaseOf(wanted);
+        return reply(200, { success: true, result: { bookmark: 'bookmark-' + id() } });
       }
       if (method === 'DELETE') { state.databases.delete(key); return reply(200, {}); }
       return reply(200, { result: { uuid: key, name: state.databases.get(key).name } });
@@ -287,6 +314,8 @@ export function fakeCloud({ app = false } = {}) {
       const zone = state.pullzones.get(key);
       if (!zone) return reply(404);
       if (method === 'DELETE') { state.pullzones.delete(key); return reply(204); }
+      // As measured (#4730): a provider name is taken only for the zone that it belongs to.
+      if (action === '/addHostname' && json.Hostname.endsWith('.b-cdn.net') && json.Hostname !== `${zone.Name}.b-cdn.net`) return reply(400);
       if (action === '/addHostname') { zone.Hostnames.push({ Value: json.Hostname, ForceSSL: false }); return reply(204); }
       if (action === '/setForceSSL') { zone.Hostnames.find(item => item.Value === json.Hostname).ForceSSL = json.ForceSSL; return reply(204); }
       if (method === 'POST') { Object.assign(zone, json); return reply(200, {}); }
@@ -423,7 +452,7 @@ export function fakeCloud({ app = false } = {}) {
       const vars = Object.fromEntries(worker.bindings.map(binding => [binding.name, binding.text ?? binding.id]));
       const found = state.databases.get(vars.DB);
       return fromTheService(!state.serviceDown && found
-        ? serviceAnswer(found.db, vars.PF_MANAGEMENT_STORE_ID, vars.PF_MANAGEMENT_GENERATION, authorization) : 503);
+        ? serviceAnswer(found.db, vars.PF_MANAGEMENT_STORE_ID, vars.PF_MANAGEMENT_GENERATION, authorization, state.serves) : 503);
     }
     if (script?.published && pathname.startsWith('/api/v1/tenants/')) {
       state.calls.push(`service ${pathname}`);
@@ -433,7 +462,7 @@ export function fakeCloud({ app = false } = {}) {
       const token = script.live.get('PF_MANAGEMENT_DB_TOKEN');
       const reads = !state.serviceDown && found?.tokens.has(token) && !found.ending?.tokens.has(token);
       return fromTheService(reads ? serviceAnswer(found.db, script.liveVariables.get('PF_MANAGEMENT_STORE_ID'),
-        script.liveVariables.get('PF_MANAGEMENT_GENERATION'), authorization) : 503);
+        script.liveVariables.get('PF_MANAGEMENT_GENERATION'), authorization, state.serves) : 503);
     }
     // A workers.dev name or a version URL that is off, of a Worker that exists. That a live account answers
     // with this page is not proven.
@@ -450,7 +479,7 @@ export function fakeCloud({ app = false } = {}) {
     cloudflare: { open: binding => gated(ungatedD1Driver(binding), writes.cloudflare), writes: writes.cloudflare },
     bunny: { open: config => gated(ungatedBunnyDriver(config), writes.bunny), writes: writes.bunny },
   });
-  const storeWith = writes => hostedStore({ fetchImpl, sleep: async () => {}, drivers: drivers(writes) });
+  const storeWith = (writes, through = fetchImpl) => hostedStore({ fetchImpl: through, sleep: async () => {}, drivers: drivers(writes) });
   return { state, fetchImpl, store: storeWith({ cloudflare: true, bunny: true }), storeWith };
 }
 
