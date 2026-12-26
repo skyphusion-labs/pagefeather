@@ -277,13 +277,23 @@ class Redaction(unittest.TestCase):
         self.assertEqual(rows(v), {n: (5, 2, "ok") for n in first["names"]})
 
     def test_curl_in_one_name_part_and_the_user_flag_in_a_later_one(self):
-        # the box file holds the whole name on one line, so redact masks there; the report has one line for each title, so it does not
+        # the box file holds the whole name on one line, so redact masks there; the report has one line for each title. A box can have masks that leave such a report
+        # line as it is, and #3375 masks it too: the rows must join in both cases
         pairs = [("curl basics", "runs -u admin:hunter2x here"), ("with wget", "takes --user admin:hunt@er here"), ("plain", "runs -u admin:hunter2x here")]   # gitleaks:allow (a fake test value)
         suites = [{"title": outer, "file": "s.spec.ts", "specs": [{"title": t, "file": "s.spec.ts", "tests": [{"status": "unexpected"}]}]} for outer, t in pairs]
         raw_names = ["s.spec.ts > %s > %s" % (FR.encode_name(o), FR.encode_name(t)) for o, t in pairs]
         first, v = self.redacted({"suites": suites}, raw_names)
-        self.assertEqual(sorted(first["names"]), sorted(raw_names))   # the report is unmasked: the difference is real
         self.assertEqual(rows(v), {n: (5, 2, "ok") for n in first["names"]})
+
+    def test_a_report_that_is_not_masked_joins_the_masked_box_file(self):
+        # the spelling of a box whose masks do not count a curl word across two title lines: written here, so it does not change with redact.py
+        pairs = [("curl basics", "runs -u admin:hunter2x here"), ("with wget", "takes --user admin:hunt@er here")]   # gitleaks:allow (a fake test value)
+        first_names = ["s.spec.ts > %s > %s" % (FR.encode_name(o), FR.encode_name(t)) for o, t in pairs]
+        stars = FR.encode_name("***")
+        box_names = [first_names[0].replace("hunter2x", stars), first_names[1].replace(FR.encode_name("hunt@er"), stars)]
+        self.assertFalse(set(box_names) & set(first_names))   # the two spellings differ: the case is real
+        v = RR.read_arm(doc([entry(n, 2) for n in box_names]), "wp", first_names)
+        self.assertEqual(rows(v), {n: (5, 2, "ok") for n in first_names})
 
     def test_a_name_that_matches_no_first_name_stays_unmatched(self):
         v = RR.read_arm(doc([entry("x > \\U00ffffff"), entry("x > password: other")]), "wp", [A])
