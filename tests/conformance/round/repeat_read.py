@@ -13,12 +13,15 @@ The box file is untrusted. A row has a count only for reason "ok" with runs 5 an
 from the baseline of its own checkout which names needed a count: the box words "hint" and "over-name-cap", and `evidence`, change nothing. `unreadable` is read and not used.
 
 The box redacts report-<arm>.json and repeats-<arm>.json as TEXT, after it counted from the raw report. A test title can so have two spellings. Both sides are compared after
-redact.redact_text ran over the decoded name (_key). The mask of a known secret VALUE cannot be made again here; such a name reads "no-entry", which blocks.
+redact.redact_text ran over each decoded name part and the rest of a masked value was cut off (_key). Two names that then read the same get no count. A name that this cannot
+join (a known secret VALUE that the box masked) reads "no-entry", which blocks. A part with a word run over RUN_MAX is not given to redact_text, which has no time bound of its
+own; such a name matches only as it is written.
 Stdlib only; runs under `python3 -I`.
 """
 import hmac
 import json
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -46,6 +49,10 @@ ROW_REASONS = BOX_REASONS + ("no-entry", "bad-count") + tuple(_FILE_REASON.value
 FILE_MAX = 1024 * 1024
 DOMAIN = b"pf-conformance-repeats-v1"
 MAX_BYTES = len(FL.SUITE_ARMS) * FR.MAX_NAMES * (2 * FR.MAX_NAME + 96) + 4096
+RUN_MAX = 64   # the longest run of letters, digits, _ . - in a name part that redact_text gets
+_LONG_RUN = re.compile(r"[\w.-]{%d}" % (RUN_MAX + 1))
+# What is left of a value after its mask. The box file holds the ESCAPED name, so there the mask stops at the backslash of an escape; in the report it takes the whole value.
+_MASK_REST = re.compile(r"\*\*\*[^\"'\s,;&}\])\\]+")
 CLASS_LISTS = ("new", "unstable", "known", "by_design", "now_passing")
 _LABELS = {"new": "New", "unstable": "Unstable", "known": "Known", "by_design": "By design", "now_passing": "Now passing"}
 
@@ -62,17 +69,19 @@ def _int(x):
 
 
 def _masked(part):
-    raw = FR.decode_name(part)
-    text, _ = RD.redact_text(json.dumps(raw, ensure_ascii=False)[1:-1])   # the form the report file holds
-    return FR.encode_name(json.loads('"%s"' % text))
+    body = json.dumps(FR.decode_name(part), ensure_ascii=False)[1:-1]   # the form the report file holds
+    if _LONG_RUN.search(body):
+        raise ValueError("long run")
+    text, _ = RD.redact_text(body)
+    return FR.encode_name(_MASK_REST.sub("***", json.loads('"%s"' % text)))
 
 
 def _key(name):
-    """One spelling for a name before and after redaction, or None."""
+    """One spelling for a name before and after redaction. A name that cannot be given that spelling is its own key: it matches only as written."""
     try:
         return " > ".join(_masked(p) for p in name.split(" > "))
     except (ValueError, OverflowError):
-        return None
+        return name
 
 
 def _entries(data, arm):
@@ -88,7 +97,6 @@ def _entries(data, arm):
                 and e["reason"] in BOX_REASONS and _int(e["runs"]) and _int(e["passed"])):
             raise ValueError("entry")
         key = _key(e["name"])
-        key = e["name"] if key is None else key
         if key in out:
             raise ValueError("duplicate name")
         out[key] = (e["runs"], e["passed"], e["reason"])
@@ -160,9 +168,17 @@ def rows_ok(rows):
     return names == sorted(set(names))
 
 
+def _arm_ok(a):
+    """One arm: NO_REPORT has no row, and a state with no counts has only its own word in each row."""
+    if not (isinstance(a, dict) and set(a) == {"state", "rows"} and a["state"] in STATES and rows_ok(a["rows"])):
+        return False
+    if a["state"] == "NO_REPORT":
+        return not a["rows"]
+    return a["state"] == "READ" or all(r["reason"] == _FILE_REASON[a["state"]] for r in a["rows"])
+
+
 def verdict_ok(v):
-    return (isinstance(v, dict) and bool(v) and set(v) <= set(FL.SUITE_ARMS)
-            and all(isinstance(a, dict) and set(a) == {"state", "rows"} and a["state"] in STATES and rows_ok(a["rows"]) for a in v.values()))
+    return isinstance(v, dict) and bool(v) and set(v) <= set(FL.SUITE_ARMS) and all(_arm_ok(a) for a in v.values())
 
 
 def object_key(run_id, stem):
@@ -198,7 +214,7 @@ def open_signed(data, key, run_id, stem):
     if not ok or not hmac.compare_digest(want.encode("ascii"), env["mac"].encode("utf-8", "replace")):
         raise Refused("REPEATS_MAC", "the repeats object signature does not verify")
     b = env["state"]
-    if set(b) != {"v", "run_id", "stem", "arms"} or b["v"] != 1 or b["run_id"] != run_id or b["stem"] != stem or not verdict_ok(b["arms"]):
+    if set(b) != {"v", "run_id", "stem", "arms"} or not _int(b["v"]) or b["v"] != 1 or b["run_id"] != run_id or b["stem"] != stem or not verdict_ok(b["arms"]):
         raise Refused("REPEATS_BODY", "the repeats object is for another box or is not well formed")
     return b["arms"]
 
@@ -234,18 +250,19 @@ def decide(baseline, tier, arm, section, rows):
 
 
 def report_lines(arms, cap):
-    """(lines, names not listed). arms: the arm entries of the verdict, each with "repeats" (rows). One line for each name of each class, `cap` at most over all arms,
-    new and unstable first. A name is in the escaped form and in a code span; the rest is fixed words and integers."""
-    lines, left, held = [], cap, 0
+    """(lines, names not listed). arms: the arm entries of the verdict, each with "repeats" (rows). One line for each name of each class, `cap` at most over all arms.
+    A blocking name takes its place in the cap before any other; the lines stay grouped by class. A name is in the escaped form and in a code span; the rest is fixed words
+    and integers."""
+    listed = [(k, i, name) for k in CLASS_LISTS for i, e in enumerate(arms) for name in e[k]]
+    keep = set(sorted(listed, key=lambda x: x[2] not in arms[x[1]]["blocking"])[:cap])   # a stable sort: the class and arm order stays inside each half
+    lines = []
     for k in CLASS_LISTS:
         block = []
-        for e in arms:
+        for i, e in enumerate(arms):
             got = {r["name"]: r for r in e["repeats"]}
             for name in e[k]:
-                if not left:
-                    held += 1
+                if (k, i, name) not in keep:
                     continue
-                left -= 1
                 marks = ["blocks"] if name in e["blocking"] else []
                 row = got.get(name)
                 if row is not None and row["reason"] == "ok":
@@ -255,4 +272,4 @@ def report_lines(arms, cap):
                 block.append("- `%s %s` `%s`%s" % (e["tier"], e["arm"], name, (" (%s)" % ", ".join(marks)) if marks else ""))
         if block:
             lines += ["", "%s:" % _LABELS[k]] + block
-    return lines, held
+    return lines, len(listed) - len(keep)

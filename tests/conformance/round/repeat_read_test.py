@@ -3,6 +3,7 @@
 Run: python3 -I tests/conformance/round/repeat_read_test.py"""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -88,7 +89,16 @@ class Parser(unittest.TestCase):
             v = self.read(doc([entry(A, 3, 3, reason) if reason != "ok" else entry(A, 3), entry(B, 1)]))
             self.assertEqual(rows(v)[B], (5, 1, "ok"), reason)
             self.assertEqual(rows(v)[A], (5, 3, "ok") if reason == "ok" else (0, 0, reason), reason)
-        self.assertEqual(len(RR.BOX_REASONS), 9)
+        self.assertEqual(RR.BOX_REASONS, ("ok", "over-name-cap", "no-location", "hint", "short", "ambiguous", "bad-recording", "no-report", "not-started"))
+
+    def test_the_box_words_are_the_words_of_the_box_writer(self):
+        # repeats.py comes with the box part (#4744); until it is on the tree the literal list above is the check
+        path = os.path.join(HERE, "..", "repeats.py")
+        if not os.path.exists(path):
+            self.skipTest("repeats.py is not on this tree")
+        with open(path, encoding="utf-8") as f:
+            words = re.search(r"^REASONS = \(([^)]*)\)", f.read(), re.M).group(1)
+        self.assertEqual(RR.BOX_REASONS, tuple(re.findall(r'"([^"]*)"', words)))
 
     def test_the_schema_is_closed(self):
         extra = dict(entry(A), flaky=1)
@@ -103,6 +113,48 @@ class Parser(unittest.TestCase):
         self.refused(doc([entry(C), entry(C)]))
         self.refused(doc([entry("x > password: ab12cd34"), entry("x > password: \\x2a\\x2a\\x2a")]))   # one name after redaction
 
+    def test_the_entry_cap_and_the_name_length_cap(self):
+        many = [entry("n %04d" % i) for i in range(FR.MAX_NAMES + 1)]   # all different: only the cap can refuse them
+        self.assertEqual(self.read(doc(many[:-1]))["state"], "READ")
+        self.refused(doc(many))
+        self.assertEqual(self.read(doc([entry("n" + " n" * 599 + "n")]))["state"], "READ")   # 1200 characters
+        self.refused(doc([entry("n" + " n" * 600)]))                                          # 1201
+        self.refused(doc([entry("")]))
+
+    def test_the_bounds_of_unreadable(self):
+        self.assertEqual(self.read(doc([entry(A)], unreadable=9999))["state"], "READ")
+        self.refused(doc([entry(A)], unreadable=10000))
+
+    def test_data_that_is_not_bytes_is_refused(self):
+        self.refused(doc([entry(A)]).decode("ascii"))
+
+    def test_two_first_names_with_one_key_get_no_count(self):
+        one, two = "x > password: aaaaaa", "x > password: bbbbbb"
+        v = self.read(doc([entry(one)]), first=(one, two, A))
+        self.assertEqual(rows(v), {one: (0, 0, "ambiguous"), two: (0, 0, "ambiguous"), A: (0, 0, "no-entry")})
+
+    def test_each_name_part_is_redacted_on_its_own_as_in_the_report(self):
+        one, two = "x > Cookie: h > k=barbaz", "x > Cookie: h > k=quxqux"   # redacted as ONE string, the two would mask to one key
+        v = self.read(doc([entry(one, 1), entry(two, 2)]), first=(one, two))
+        self.assertEqual(rows(v), {one: (5, 1, "ok"), two: (5, 2, "ok")})
+
+    def test_a_long_word_run_is_not_given_to_redact_and_still_matches_exactly(self):
+        # the time of redact_text is not linear in the length of one word run, and a name is box or suite text
+        long_name, other, plain = "x > " + "ab" * 300, "y > " + "cd" * 598, "z > " + "word " * 100
+        seen, real = [], RR.RD.redact_text
+
+        def spy(text):
+            seen.append(text)
+            return real(text)
+        RR.RD.redact_text = spy
+        try:
+            v = self.read(doc([entry(long_name, 1), entry(other), entry(plain.strip(), 2)]), first=(long_name, plain.strip(), A))
+        finally:
+            RR.RD.redact_text = real
+        self.assertEqual(rows(v), {long_name: (5, 1, "ok"), plain.strip(): (5, 2, "ok"), A: (0, 0, "no-entry")})
+        self.assertTrue(seen)
+        self.assertEqual([t for t in seen if re.search(r"[\w.-]{101}", t)], [])
+
     def test_the_size_cap_is_checked_before_the_parse(self):
         good = doc([entry(A)])
         at = good + b" " * (RR.FILE_MAX - len(good))
@@ -115,7 +167,9 @@ class Parser(unittest.TestCase):
 
 
 TITLES = ["login with password: hunter2secret works", 'the "password": hunter2secret field', "sends token=xxxxxxxxxxxx in the query", "shows security: enabled",
-          "a nonce: 1a2b3c4d5e is kept", "opens https://admin:pw123456@example.test/x", "mails admin:pw123456@example.test", "Cookie: a=bbbbbb; c=dddddd", "plain title"]
+          "a nonce: 1a2b3c4d5e is kept", "opens https://admin:pw123456@example.test/x", "mails admin:pw123456@example.test", "Cookie: a=bbbbbb; c=dddddd", "plain title",
+          # a value with a character that the escaped form of the box file writes as \\xNN: redact stops there in that file and not in the report
+          "sets password: hunt@er on the form", "shows token: abc123! in the list", "user password: passw\u00f6rt", "a nonce: abc#def is refused", "api_key: sk_live$123"]
 
 
 class Redaction(unittest.TestCase):
@@ -128,7 +182,7 @@ class Redaction(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             rp, cp = os.path.join(d, "report-wp.json"), os.path.join(d, "repeats-wp.json")
             with open(rp, "w", encoding="utf-8") as f:
-                json.dump(report, f)
+                json.dump(report, f, indent=2, ensure_ascii=False)   # the shape of a Playwright report: redact.py reads raw text, line by line
             with open(cp, "wb") as f:
                 f.write(doc([entry(n, 2) for n in raw_names]))
             subprocess.run([sys.executable, "-I", redact, "--enforce", d], check=True, capture_output=True)
@@ -164,6 +218,12 @@ class Box(unittest.TestCase):
             v = RR.box_verdict(failures, files, **kw)
             self.assertEqual((v["wp"]["state"], RR.for_compare(v["wp"]["rows"])), (state, {}))
             self.assertTrue(RR.verdict_ok(v))
+
+    def test_a_state_with_no_counts_carries_no_count_and_no_report_carries_no_row(self):
+        self.assertTrue(RR.verdict_ok({"wp": {"state": "NO_REPORT", "rows": []}}))
+        self.assertFalse(RR.verdict_ok({"wp": {"state": "NO_REPORT", "rows": [entry(A)]}}))
+        for state in RR.STATES[2:]:
+            self.assertFalse(RR.verdict_ok({"wp": {"state": state, "rows": [entry(A)]}}), state)
 
     def test_counts_are_integers_and_closed_words(self):
         v = RR.box_verdict({"wp": section(A, B)}, {"repeats-wp.json": doc([entry(A)])})
@@ -214,6 +274,19 @@ class Signed(unittest.TestCase):
         self.assertEqual(self.code(RR.open_signed, data, KEY, "runffffffffffff", STEM), "REPEATS_BODY")
         self.assertEqual(self.code(RR.open_signed, data, b"z" * 32, RUN, STEM), "REPEATS_MAC")
         self.assertEqual(self.code(RR.open_signed, data.replace(b'"passed":4', b'"passed":5'), KEY, RUN, STEM), "REPEATS_MAC")
+
+    def test_the_object_key_checks_the_run_id_and_the_stem(self):
+        for run_id, stem in (("../x", STEM), (RUN, "../x"), (None, STEM), (RUN, None), (RUN + "/", STEM), (RUN, STEM + "/x")):
+            self.assertEqual(self.code(RR.object_key, run_id, stem), "REPEATS_KEY", (run_id, stem))
+
+    def test_a_signed_object_with_a_bad_body_is_refused(self):
+        def signed(**over):
+            body = {"v": 1, "run_id": RUN, "stem": STEM, "arms": good_verdict()}
+            body.update(over)
+            return CS._canon({"state": body, "mac": CS._mac(KEY, body, RR.DOMAIN)})
+        self.assertEqual(RR.open_signed(signed(), KEY, RUN, STEM), good_verdict())
+        for over in ({"arms": {}}, {"arms": {"wp": {"state": "READ", "rows": [entry(A, 6)]}}}, {"v": True}, {"v": 1.0}, {"v": 2}):
+            self.assertEqual(self.code(RR.open_signed, signed(**over), KEY, RUN, STEM), "REPEATS_BODY", over)
 
     def test_N11_one_byte_over_the_cap_is_refused(self):
         data = RR.seal(RUN, STEM, good_verdict(), KEY)
@@ -311,6 +384,16 @@ class Report(unittest.TestCase):
         self.assertEqual(sum(ln.startswith("- ") for ln in lines), 2)
         self.assertEqual(held, sum(len(e[k]) for e in arms for k in RR.CLASS_LISTS) - 2)
         self.assertEqual([ln.split("`")[3] for ln in lines if ln.startswith("- ")], [A, B])
+
+    def test_a_blocking_name_is_inside_the_cap_when_many_others_come_before_it(self):
+        passed = ["p %02d" % i for i in range(5)]   # new wc names that passed each repeat: listed, not blocking
+        flaky = ENTRIES[0][1]
+        arm = self.arm("wc", passed + [flaky], [entry(n) for n in passed] + [entry(flaky, 0)])
+        self.assertEqual(arm["blocking"], [flaky])
+        lines, held = RR.report_lines([arm], 3)
+        listed = [ln.split("`")[3] for ln in lines if ln.startswith("- ")]
+        total = sum(len(arm[k]) for k in RR.CLASS_LISTS)
+        self.assertEqual((listed, held), ([passed[0], passed[1], flaky], total - 3))
 
 
 if __name__ == "__main__":
