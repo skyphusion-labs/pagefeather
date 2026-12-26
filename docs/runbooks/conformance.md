@@ -75,6 +75,39 @@ An open round is a record in R2 that is not closed. GitHub can delay or drop a s
 
 Limit: no alert from outside GitHub Actions exists yet. MUST 28 asks for one from `skyphusion-monitor`, which needs read access to the record prefix and no delete power. I searched the open issues of this repository on 2026-12-18 and found none. Until it exists, the steps above are the only watch on an open round.
 
+### Book and free the window
+
+The window issue is #4039 (it is closed; comments and labels still work). The comment says who has the window and until when. The **label** `window-booked` on that issue is what the nightly reads. It never reads comment text: anyone can comment in a public repository.
+
+    gh issue edit 4039 --repo skyphusion-labs/pagefeather --add-label window-booked      # book: with the window comment
+    gh issue edit 4039 --repo skyphusion-labs/pagefeather --remove-label window-booked   # free: with the end note
+
+The nightly asks only "is the label set", not from when to when. So set it before the last nightly start (22:00 UTC) that could still hold the lock when your window starts. A forgotten label skips each night; the watch opens an issue after 3 skipped nights. The label must exist in the repository. If it does not, the nightly is red (`UNREADABLE label`) and starts nothing. To make it: `gh label create window-booked --repo skyphusion-labs/pagefeather --description "A conformance window is booked: the nightly skips"`.
+
+### The nightly round
+
+`conformance-nightly` (cron 22:17 UTC) dispatches `conformance-start` on `main` with `mode=canary` and `kinds=p-approach-a,w-b-dosql`. START keeps its gates and its lock. One night is at most 4 boxes and 108000 box seconds. The longest planned lock is 13 h 15 min; a kept teardown item holds it longer. A scheduled run starts a round only from 22:00 to 23:30 UTC.
+
+**The schedule is off** (`ARMED = False` in `tests/conformance/round/nightly.py`). Turn it on with a one-line PR only when all of these are true: the verdict by test name (#4658 part 1) is on `main`; an alert from outside GitHub Actions on a round past its deadline was seen to fire (modified SM-24, not built yet); the watch below was seen to fire; and a nightly started while a round was open was refused by START's lock. A hand run works now: `gh workflow run conformance-nightly.yml --ref main`.
+
+The run summary says `start` or `skip` with a code. A skip is a green run.
+
+| Code | Meaning |
+|---|---|
+| `NOT_ARMED` | scheduled run while the schedule is off |
+| `NOT_MAIN` | not a run on `main` |
+| `OUT_OF_HOURS` | GitHub delivered the scheduled run outside 22:00 to 23:30 UTC |
+| `WINDOW_BOOKED` | the label is set on #4039 |
+| `ROUND_BUSY` | a START or COLLECT run has not ended |
+| `MAIN_NOT_MOVED` | since the last nightly with a measured result, `main` changed only in result files (`docs/results.md`, `README.md`, the latency and failing-test run files) |
+| `UNREADABLE <what>` | a state could not be read: red run, nothing started |
+
+A START that the round lock refuses opens or comments the one issue `conformance START refused: <code>`.
+
+`conformance-nightly-watch` (cron 13:47 UTC) opens or comments one issue `conformance nightly: <code>`: `NO_NIGHTLY_RUN` (no scheduled run in 26 h), `NIGHTLY_RUN_RED`, `NO_RESULT` (a round was started and no canary run file of that commit holds a measured row, on `main` or on an open results PR), `SKIPPED_3_NIGHTS`. Its scheduled run is silent while the nightly is off. To see it fire once: `gh workflow run conformance-nightly-watch.yml --ref main`. Before the first scheduled nightly run it must end red and open `conformance nightly: NO_NIGHTLY_RUN`; after three scheduled runs that skipped, `SKIPPED_3_NIGHTS`; between those it ends green. Close the issue it opens.
+
+Limit: the watch runs on GitHub Actions, like the nightly and COLLECT. An Actions outage stops all of them. It does not replace the lead's duty above.
+
 ### Reading a round's state for a defect's cause
 
 A refusal code tells you the class. The cause is often in the round's state: `run/<id>/collect.json` in the results bucket. The lead reads it with `pf-round-state <tag>` (fleet-chezmoi#2982). The command makes a short-lived token with only R2 read on the results bucket, and deletes it when the command ends. (An R2 token cannot be scoped to a key prefix, so it can read the whole bucket.) Read the state before you guess. The token is read only, so the command cannot change or delete the state. If it cannot read (`CSTATE_UNREADABLE`, section 12), say so; an unread state is not an empty one.

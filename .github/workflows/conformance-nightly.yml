@@ -1,0 +1,55 @@
+# The small round that starts each night on main (#4658 part 2; TM-RP1226 N19 to N22). It only dispatches conformance-start.yml, which keeps its own gates and lock.
+# It holds no secret, no environment, no vars and no App: the built-in token with actions: write is its only write power. The logic is tests/conformance/round/nightly.py.
+# THE SCHEDULE IS OFF: nightly.ARMED is False, so a scheduled run skips with NOT_ARMED. A hand dispatch works. The runbook says what must be true before it is turned on.
+#
+# The round: mode canary, kinds p-approach-a and w-b-dosql.
+# Worst case of one night: 4 boxes and 108000 box seconds (2 boxes, each with 1 re-run at most; the box seconds are kinds.budget).
+# Longest planned lock: 47700 s (13 h 15 min): the longest token life plus DEADLINE_SLACK_S of start.py. A box or item that teardown KEEPS holds it longer, with no bound.
+# Hour: cron 22:17 UTC. A scheduled run starts a round only from 22:00 to 23:30 UTC, so the longest planned lock ends by 12:45 UTC
+# (08:45 US Eastern in summer, 07:45 in winter) and the lock is free for a candidate round in working hours.
+name: conformance-nightly
+
+on:
+  schedule:
+    - cron: "17 22 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+      issues: read
+      pull-requests: read
+    concurrency:
+      group: conformance-nightly
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Decide whether to start tonight
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tests/conformance/round/nightly.py decide
+      - name: Dispatch START on main
+        if: ${{ steps.decide.outputs.go == 'yes' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          dispatch() {
+            gh api --silent --method POST "repos/$GH_REPO/actions/workflows/conformance-start.yml/dispatches" -f ref=main -f "inputs[sha]=$GITHUB_SHA" -f 'inputs[mode]=canary' -f 'inputs[kinds]=p-approach-a,w-b-dosql' >/dev/null 2>&1
+          }
+          if ! dispatch; then
+            echo "nightly: the dispatch failed; one retry in 30 seconds"
+            sleep 30
+            dispatch
+          fi
