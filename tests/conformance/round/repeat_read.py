@@ -13,9 +13,14 @@ The box file is untrusted. A row has a count only for reason "ok" with runs 5 an
 from the baseline of its own checkout which names needed a count: the box words "hint" and "over-name-cap", and `evidence`, change nothing. `unreadable` is read and not used.
 
 The box redacts report-<arm>.json and repeats-<arm>.json as TEXT, after it counted from the raw report. A test title can so have two spellings. Both sides are compared after
-redact.redact_text ran over each decoded name part and the rest of a masked value was cut off (_key). Two names that then read the same get no count. A name that this cannot
-join (a known secret VALUE that the box masked) reads "no-entry", which blocks. A part with a word run over RUN_MAX is not given to redact_text, which has no time bound of its
-own; such a name matches only as it is written.
+redact.redact_text ran over each decoded name part and the rest of a masked value was cut off (_key). A part after one that holds curl or wget gets the same user flag mask,
+because the box saw both on one line. Two first names that then read the same get no count.
+
+The join has limits. Each one reads "not repeated", which blocks, and gives no count:
+  - a known secret VALUE that the box masked: COLLECT cannot make that mask again;
+  - a mask of another rule that crosses a name part in the box file;
+  - a part with a word run over RUN_MAX that redaction changed: it is not given to redact_text, which has no time bound of its own, so it matches only as written;
+  - two names that the box file holds with one spelling (they differ only in a masked value): the file has a name two times, so each name of that arm has no count.
 Stdlib only; runs under `python3 -I`.
 """
 import hmac
@@ -53,6 +58,7 @@ RUN_MAX = 64   # the longest run of letters, digits, _ . - in a name part that r
 _LONG_RUN = re.compile(r"[\w.-]{%d}" % (RUN_MAX + 1))
 # What is left of a value after its mask. The box file holds the ESCAPED name, so there the mask stops at the backslash of an escape; in the report it takes the whole value.
 _MASK_REST = re.compile(r"\*\*\*[^\"'\s,;&}\])\\]+")
+_CURL_WORD = re.compile(r"(?i)\b(?:curl|wget)\b")   # redact.py masks a user flag only after one of these words on the same line
 CLASS_LISTS = ("new", "unstable", "known", "by_design", "now_passing")
 _LABELS = {"new": "New", "unstable": "Unstable", "known": "Known", "by_design": "By design", "now_passing": "Now passing"}
 
@@ -68,18 +74,24 @@ def _int(x):
     return type(x) is int   # a bool is not an integer
 
 
-def _masked(part):
+def _masked(part, curl):
+    """curl: an earlier part of the name holds curl or wget. The box file has the whole name on one line, the report one line for each title."""
     body = json.dumps(FR.decode_name(part), ensure_ascii=False)[1:-1]   # the form the report file holds
     if _LONG_RUN.search(body):
         raise ValueError("long run")
-    text, _ = RD.redact_text(body)
-    return FR.encode_name(_MASK_REST.sub("***", json.loads('"%s"' % text)))
+    head = "curl " if curl else ""
+    text, _ = RD.redact_text(head + body)
+    return FR.encode_name(_MASK_REST.sub("***", json.loads('"%s"' % text[len(head):])))
 
 
 def _key(name):
     """One spelling for a name before and after redaction. A name that cannot be given that spelling is its own key: it matches only as written."""
     try:
-        return " > ".join(_masked(p) for p in name.split(" > "))
+        out, curl = [], False
+        for p in name.split(" > "):
+            out.append(_masked(p, curl))
+            curl = curl or _CURL_WORD.search(FR.decode_name(p)) is not None
+        return " > ".join(out)
     except (ValueError, OverflowError):
         return name
 

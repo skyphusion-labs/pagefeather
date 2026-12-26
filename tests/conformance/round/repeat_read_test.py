@@ -155,6 +155,20 @@ class Parser(unittest.TestCase):
         self.assertTrue(seen)
         self.assertEqual([t for t in seen if re.search(r"[\w.-]{101}", t)], [])
 
+    def test_the_run_bound_is_64_exactly(self):
+        seen, real = [], RR.RD.redact_text
+
+        def spy(text):
+            seen.append(text)
+            return real(text)
+        RR.RD.redact_text = spy
+        try:
+            self.read(doc([]), first=("q" * 64, "r" * 65))
+        finally:
+            RR.RD.redact_text = real
+        self.assertEqual(RR.RUN_MAX, 64)
+        self.assertEqual(sorted(set(seen)), ["q" * 64])
+
     def test_the_size_cap_is_checked_before_the_parse(self):
         good = doc([entry(A)])
         at = good + b" " * (RR.FILE_MAX - len(good))
@@ -175,10 +189,10 @@ TITLES = ["login with password: hunter2secret works", 'the "password": hunter2se
 class Redaction(unittest.TestCase):
     """The box redacts report-<arm>.json and repeats-<arm>.json as text, after the counts were made from the raw report. So one test has two spellings of its name."""
 
-    def test_the_comparison_works_for_names_that_redact_changed(self):
+    def redacted(self, top, raw_names):
+        """(first names, the read of the box file) after the real redact.py ran over both files."""
         redact = os.path.join(HERE, "..", "redact.py")
-        report = {"stats": {}, "suites": [{"title": "s.spec.ts", "file": "s.spec.ts", "specs": [{"title": t, "file": "s.spec.ts", "tests": [{"status": "unexpected"}]} for t in TITLES]}]}
-        raw_names = ["s.spec.ts > " + FR.encode_name(t) for t in TITLES]
+        report = {"stats": {}, "suites": [dict({"title": "s.spec.ts", "file": "s.spec.ts"}, **top)]}
         with tempfile.TemporaryDirectory() as d:
             rp, cp = os.path.join(d, "report-wp.json"), os.path.join(d, "repeats-wp.json")
             with open(rp, "w", encoding="utf-8") as f:
@@ -190,9 +204,24 @@ class Redaction(unittest.TestCase):
                 first = FL.read_report(f.read())
             with open(cp, "rb") as f:
                 v = RR.read_arm(f.read(), "wp", first["names"])
+        return first, v
+
+    def test_the_comparison_works_for_names_that_redact_changed(self):
+        raw_names = ["s.spec.ts > " + FR.encode_name(t) for t in TITLES]
+        specs = [{"title": t, "file": "s.spec.ts", "tests": [{"status": "unexpected"}]} for t in TITLES]
+        first, v = self.redacted({"specs": specs}, raw_names)
         self.assertEqual(len(first["names"]), len(TITLES))
         self.assertGreater(len(set(first["names"]) - set(raw_names)), 4)   # redaction did change names: the case is real
         self.assertEqual(v["state"], "READ")
+        self.assertEqual(rows(v), {n: (5, 2, "ok") for n in first["names"]})
+
+    def test_curl_in_one_name_part_and_the_user_flag_in_a_later_one(self):
+        # the box file holds the whole name on one line, so redact masks there; the report has one line for each title, so it does not
+        pairs = [("curl basics", "runs -u admin:hunter2x here"), ("with wget", "takes --user admin:hunt@er here"), ("plain", "runs -u admin:hunter2x here")]   # gitleaks:allow (a fake test value)
+        suites = [{"title": outer, "file": "s.spec.ts", "specs": [{"title": t, "file": "s.spec.ts", "tests": [{"status": "unexpected"}]}]} for outer, t in pairs]
+        raw_names = ["s.spec.ts > %s > %s" % (FR.encode_name(o), FR.encode_name(t)) for o, t in pairs]
+        first, v = self.redacted({"suites": suites}, raw_names)
+        self.assertEqual(sorted(first["names"]), sorted(raw_names))   # the report is unmasked: the difference is real
         self.assertEqual(rows(v), {n: (5, 2, "ok") for n in first["names"]})
 
     def test_a_name_that_matches_no_first_name_stays_unmatched(self):
