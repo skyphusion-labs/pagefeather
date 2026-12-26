@@ -93,7 +93,7 @@ We run the official WordPress and WooCommerce test suites against Pagefeather an
 
 Not like for like, WooCommerce REST API: the totals differ (stock 214; approach A 214; WfP kind a 214; WfP b-dosql 244), so the counts in that column are not comparable.
 WfP b-dosql mixes runs: wp from #2548, wc from rc1212-b13, wc-api from rc1212-b13.
-By design, known, unstable and new: each failed test name against the [pinned baseline](tests/ci/name_baseline.json). No name list: the run has no committed list of failed names.
+By design, known, unstable and new: each failed test name against the [pinned baseline](tests/ci/name_baseline.json). These counts are not the round verdict. No name list: the run has no committed list of failed names that adds up to the row.
 Azure region of the MySQL server: approach A: eastus2; WfP kind a: eastus2.
 Measured: the date of the newest result in the row. A date in a cell: that result is older.
 Passed tests of expected, per suite. Stock: run #3133, 2026-12-19; Pagefeather: run rc1212-b13, 2026-12-13; Pagefeather: run #2548, 2026-12-25, build c7ee6ba5, fad7a247. Every row and its command: [results](docs/results.md). Why each test failed: [classification](docs/results-raw/rc1212/README.md). Which tests failed: [failing tests](docs/results/failures/cqjdbq.md).

@@ -40,8 +40,8 @@ passed over (#4079): the block names its run, so an older run stays honest.
 
 The failure column counts failed tests by name (#4731). The list of a cell is the section for its site kind and suite in docs/results/failures/<round tag>.md (the round
 and the kind come from the box and SITE_KIND of the row's command), and tests/ci/name_baseline.py compares it with tests/ci/name_baseline.json: by design, known, unstable
-and new. A list counts only when its names plus unreadable equal the unexpected count of its row. A cell with no such list reads "no name list" and keeps the classes of its
-row. A list or a baseline that the strict readers refuse exits 2.
+and new. A list counts only when its names plus unreadable equal the unexpected count of its row. A cell with failed tests and no such list reads "no name list" and keeps the
+classes of its row. A row for two suites has no list for either. A list or a baseline that the strict readers refuse exits 2.
 
 The classification link is the first raw-run directory (`docs/results-raw/<dir>/`) cited by a row the table
 used: the newest tag's rows first, then earlier tags, newest first. A stock row's folder is not used while another row of a listed run cites one (#4731). The failing test names are linked too (#3215): a round's rows name their box (`box cq7k2mw-b01`), and the newest round whose file
@@ -289,22 +289,26 @@ def name_counts(row, suite, failures_dir, baseline):
 
 def failure_cell(picks, by, chosen, tags, failures_dir, baseline):
     """The failure column of one setup, and whether it holds name counts."""
-    counts = {s: name_counts(picks[s], s, failures_dir, baseline) for s in SUITES if s in picks and by[s] != "not measured"}
+    shared = "wc" in picks and picks.get("wc-api") is picks["wc"]   # one row for both suites: its total is of neither list, and its classes print once
+    counts = {s: None if shared and s != "wp" else name_counts(picks[s], s, failures_dir, baseline) for s in SUITES if s in picks and by[s] != "not measured"}
     if not any(counts.values()):
         old = notes(chosen, tags)
         return (old if old == "none" else old + "; no name list"), False
     parts = []
     for s in SUITES:
-        if s not in counts:
-            parts.append("%s: not measured" % SUITE_NAMES[s])
+        if shared and s == "wc-api":
             continue
-        if counts[s]:
+        name = "%s and %s" % (SUITE_NAMES[s], SUITE_NAMES["wc-api"]) if shared and s == "wc" else SUITE_NAMES[s]
+        if s not in counts:   # not measured: the row can still name a class, a bug or failures it saw
+            extra = notes([picks[s]], tags) if s in picks else "none"
+            text = "not measured" + ("" if extra == "none" else "; " + extra)
+        elif counts[s]:
             extra = notes([picks[s]], tags, count_unclassified=False)
             text = counts[s] + ("" if extra == "none" else "; " + extra)
         else:
             extra = notes([picks[s]], tags)
             text = extra if extra == "none" else "no name list; " + extra
-        parts.append("%s: %s" % (SUITE_NAMES[s], text))
+        parts.append("%s: %s" % (name, text))
     return "<br>".join(parts), True
 
 
@@ -399,7 +403,7 @@ def build(results_text, tags, failures_dir=None, baseline_path=BASELINE):
     for tier, plan, words in later_unclean:
         out.append("%s, %s: a later run did not end cleanly, so these results are from an earlier run: %s." % (tier, plan, ", ".join(words)))
     if counted:
-        out.append("By design, known, unstable and new: each failed test name against the [pinned baseline](tests/ci/name_baseline.json). No name list: the run has no committed list of failed names.")
+        out.append("By design, known, unstable and new: each failed test name against the [pinned baseline](tests/ci/name_baseline.json). These counts are not the round verdict. No name list: the run has no committed list of failed names that adds up to the row.")
     if regions:
         out.append("Azure region of the MySQL server: %s." % "; ".join(regions))
     out.append("Measured: the date of the newest result in the row." + (" A date in a cell: that result is older." if dated else ""))

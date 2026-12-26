@@ -456,6 +456,104 @@ with tempfile.TemporaryDirectory() as d:
     rc, got, out = named(rows=NAMED.replace("SITE_KIND approach-a, ", ""), listing="x")
     ok("4731: a setup with no list at all says so once", rc == 0 and "6 unclassified; 2 latency" not in got and "; no name list |" in got and "WordPress:" not in got)
 
+# #4731, review of PR 4762: a row that is not measured keeps what it says, one row for two suites is one line, and the legend is not a verdict.
+with tempfile.TemporaryDirectory() as d:
+    rp, sp, bp = os.path.join(d, "R.md"), os.path.join(d, "res.md"), os.path.join(d, "base.json")
+    fd = os.path.join(d, "results", "failures")
+    os.makedirs(fd)
+    with open(bp, "w") as f:
+        json.dump(NB_DATA, f)
+    with open(os.path.join(fd, "cqbbbb.md"), "w") as f:
+        f.write(LIST)
+
+    def cell_of(wc_rows):
+        with open(rp, "w") as f:
+            f.write("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n")
+        with open(sp, "w") as f:
+            f.write("\n".join(NAMED.splitlines()[:3]) + "\n" + wc_rows)
+        rc, out = run(d, "--baseline", bp)
+        with open(rp) as f:
+            return rc, f.read()
+
+    head = "Paid (t1) | 2026-02-01 | n/a | x | "
+    rc, got = cell_of("| #9 T1 wc | " + head + "**STOP, not measured.** OURS, #1572. |\n"
+                      "| #9 T1 wc-api | " + head + "**STOP, box failed: JOB_FAILED; 103 expected, 15 unexpected of 118 seen.** |\n")
+    ok("4731: a suite that is not measured keeps the class and the bug its STOP row names",
+       rc == 0 and "<br>WooCommerce: not measured; ours (data loss); [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)<br>"
+       "WooCommerce REST API: not measured |" in got)
+    rc, got = cell_of("| #9 T1 wc and wc-api | " + head + "**8 expected, 7 unexpected of 15**, skipped 0. 5 SUITE (#1078). |\n")
+    ok("4731: one row for two suites prints its classes once",
+       rc == 0 and got.count("5 suite") == 1 and "<br>WooCommerce and WooCommerce REST API: no name list; 5 suite; 2 unclassified; [#1078](" in got)
+    rc, got = cell_of("| #9 T1 wc and wc-api | " + head + "**STOP, not measured.** OURS, #1572. |\n")
+    ok("4731: one STOP row for two suites is one line", got.count("ours (data loss)") == 1 and "<br>WooCommerce and WooCommerce REST API: not measured; ours" in got)
+    ok("4731: the line under the table says the counts are not the round verdict", "These counts are not the round verdict." in got)
+    ok("4731: the line under the table says when a list is not used", "no committed list of failed names that adds up to the row" in got)
+
+# #4731 with #4658: the counts depend on the baseline, so a PR that changes an entry must also commit the new table, and `name_baseline.py --alone`
+# must admit that generated block and nothing else of README.md. Runs from the commit that brings check_alone (PR 4742).
+import copy  # noqa: E402
+sys.path.insert(0, HERE)
+import name_baseline as NBL  # noqa: E402
+if hasattr(NBL, "check_alone"):
+    with tempfile.TemporaryDirectory() as d:
+        def put(path, text):
+            full = os.path.join(d, *path.split("/"))
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w") as f:
+                f.write(text)
+
+        def git(*args):
+            return subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"] + list(args),
+                                  capture_output=True, text=True, check=True).stdout.strip()
+
+        def generate():
+            subprocess.run([sys.executable, "-I", GEN, "--baseline", os.path.join(d, "tests", "ci", "name_baseline.json"),
+                            os.path.join(d, "README.md"), os.path.join(d, "docs", "results.md")], check=True, capture_output=True)
+
+        def readme():
+            with open(os.path.join(d, "README.md")) as f:
+                return f.read()
+
+        def alone():
+            git("add", "-A")
+            git("commit", "-q", "-m", "change")
+            try:
+                got = NBL.check_alone(d, base)
+            except NBL.BaselineError as e:
+                got = e.code
+            git("reset", "-q", "--hard", base)
+            return got
+
+        put("docs/results.md", NAMED)
+        put("docs/results/" + "failures/cqbbbb.md", LIST)
+        put("tests/ci/name_baseline.json", json.dumps(NB_DATA))
+        put("README.md", "# T\n\n<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n\ntail\n")
+        generate()
+        git("init", "-q")
+        git("add", "-A")
+        git("commit", "-q", "-m", "base")
+        base = git("rev-parse", "HEAD")
+        changed = copy.deepcopy(NB_DATA)
+        changed["suites"]["wp"].append({"name": "fresh.js > fresh", "class": "known", "kinds": ["p-approach-a"], "issue": 5})
+
+        def entry_change():
+            put("tests/ci/name_baseline.json", json.dumps(changed))
+            generate()
+
+        passes = "the entries change in a PR of their own"
+        entry_change()
+        ok("4731: an entry change with the table it makes passes --alone", alone() == passes)
+        entry_change()
+        put("README.md", readme() + "more\n")
+        ok("4731: an entry change with a README line outside the block is refused", alone() == "NOT_ALONE")
+        entry_change()
+        put("README.md", readme().replace("2 new", "0 new").replace("1 new", "0 new"))
+        ok("4731: an entry change with a hand edit in the block is refused", alone() == "NOT_ALONE")
+        entry_change()
+        put("README.md", readme().replace("run=#9 -->", "run=#9,#9 -->"))
+        generate()
+        ok("4731: an entry change with a changed marker line is refused", alone() == "NOT_ALONE")
+
 # #4731: the results PR of a round (results.apply_readme) hands the generator the TEXT of each list, the new one too. A name-only placeholder is not a list.
 import results as AR  # noqa: E402
 with tempfile.TemporaryDirectory() as d:
