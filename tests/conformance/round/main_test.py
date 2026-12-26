@@ -73,7 +73,7 @@ class Cloud(unittest.TestCase):
         ops.status[w], ops.outputs[w] = "FAILED", F.stop_output("node FAILED: reads [v18.1.0]", 11)
         rc, out, log = self.run_cloud(make_store=lambda sec: st, make_ops=lambda sec: ops)
         first = log.splitlines()[0]
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, 1)   # #4658: no arm of this round is proven, so the verdict is not measured and the run is red
         self.assertRegex(first, r"^COLLECT closed tag cq7k2m codes [A-Za-z0-9_:,-]+ rows [0-9]+ issues [0-9]+$")
         codes = first.split(" codes ", 1)[1].split(" rows ", 1)[0].split(",")
         self.assertIn(w + ":NODE_V18", codes)
@@ -125,7 +125,7 @@ class Cloud(unittest.TestCase):
         ops.outputs[stem] = {"decision": "release", "hits": 0, "patterns": {}, "files": {"conditions.txt": b"", "job.log": ("finalize start (job rc 22)\njob FAILED: " + last + "\n").encode()}}
         rc, out, log = self.run_cloud(make_store=lambda sec: st, make_ops=lambda sec: ops)
         self.assertNotIn("COLLECT STOPPED", log)
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, 1)   # #4658: no arm of this round is proven, so the verdict is not measured and the run is red
         line = st.cstate()["boxes"][stem]["end"]["line"]
         self.assertEqual(line, M.CO.C.safe_line(line))
         self.assertFalse(line.endswith(" "))
@@ -196,7 +196,7 @@ class Pr(unittest.TestCase):
         self.d = tempfile.mkdtemp()
         self.pf = pins_file(self.d)
         rows, _ = R.build_rows(__import__("results_test").INFO)
-        self.out = {"status": "closed", "tag": "cq7k2m", "codes": [], "rows": rows, "closed": True,
+        self.out = {"status": "closed", "tag": "cq7k2m", "codes": [], "rows": rows, "closed": True, "verdict": F.PASS_VERDICT,
                     "issues": [{"title": "conformance round cq7k2m: x ended in JOB_FAILED", "code": "JOB_FAILED", "body": "Round cq7k2m. Code: JOB_FAILED.\n"}]}
         os.makedirs(os.path.join(self.d, "in"))
         json.dump(self.out, open(os.path.join(self.d, "in", "out.json"), "w"))

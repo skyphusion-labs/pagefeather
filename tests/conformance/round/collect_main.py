@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "broker"))
 import collect as CO  # noqa: E402
 import kinds as K  # noqa: E402
 import results as R  # noqa: E402
+import verdict as VD  # noqa: E402
 
 GH_APP_ID = 6258046   # the conformance GitHub App: a small public number, a CONSTANT here, not a secret (ernst MUST 31.5); same value as start.GH_APP_ID
 CLOUD_SECRETS = ("CF_MINT_TOKEN", "CF_SWEEP_TOKEN", "CF_BOXLOG_KV_TOKEN", "VULTR_API_KEY", "RESULTS_R2_ACCESS_KEY_ID", "RESULTS_R2_SECRET_ACCESS_KEY", "RUN_RECORD_HMAC_KEY",
@@ -78,7 +79,11 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
     print("COLLECT %s tag %s codes %s rows %d issues %d" % (out["status"], out["tag"], ",".join(out["codes"]) or "-", len(out["rows"]), len(out["issues"])))
     for line in kept_lines:
         print(line)
-    return 1 if "LEFTOVERS_PAST_DEADLINE" in out["codes"] else 0   # the artifact is written first, so the issue still posts; the run itself is red (ernst #2778 finding 1)
+    word = out.get("verdict", {}).get("verdict")
+    if word:
+        print("COLLECT verdict %s" % word)   # the word only: a job log holds no test name (SM-11)
+    # The artifact is written first, so the issues and the PR still post; the run itself is red (ernst #2778 finding 1; #4658)
+    return 1 if "LEFTOVERS_PAST_DEADLINE" in out["codes"] or "BASELINE_UNREAD" in out["codes"] or word not in (None, VD.PASS) else 0
 
 
 def _store(sec):
@@ -160,6 +165,8 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
             continue
         seen.add(i["title"])
         print("issue", R.open_issue(api, i))
+    if out["closed"] and out["verdict"]["verdict"] != VD.PASS:
+        print("issue", R.open_issue(api, VD.issue(out["tag"], out["verdict"])))
     if out["closed"] and (out["rows"] or out.get("latency") or out.get("failures")):
         files = {}
         if out["rows"]:
@@ -195,7 +202,8 @@ def flag(in_dir):
         print("work=no")
         print("again=no")
         return 0
-    print("work=%s" % ("yes" if out["issues"] or (out["closed"] and (out["rows"] or out.get("latency") or out.get("failures"))) else "no"))
+    red = out["closed"] and out["verdict"]["verdict"] != VD.PASS
+    print("work=%s" % ("yes" if out["issues"] or red or (out["closed"] and (out["rows"] or out.get("latency") or out.get("failures"))) else "no"))
     # run_collect sets status "open" only after the record verified (collect.run_collect). A verified open round always needs another pass,
     # even if cloud exits 1 for LEFTOVERS_PAST_DEADLINE. The again job uses always() so it can dispatch after that failure.
     # `stopped` (a pass that raised, for example a state refused at save or an R2 5xx) also dispatches again: the cron proved not to fire, so a stop must not end the chain, and the next pass tears down past the deadline (#3259).

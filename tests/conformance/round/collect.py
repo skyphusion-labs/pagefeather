@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The COLLECT pass (#2762, #2763; epic #2758 item 5; ernst TM-CA1216 MUST 5, 6, 7, 14, 15, 17 to 19, 23 to 29).
 
-  run_collect(store, ops, now) -> {"status", "tag", "codes", "rows", "issues", "closed"}      one pass over the one open round; idempotent; a crash leaves state the next pass resumes
+  run_collect(store, ops, now) -> {"status", "tag", "codes", "rows", "issues", "closed"}      (a closed pass adds "verdict", see verdict.py) one pass over the one open round; idempotent; a crash leaves state the next pass resumes
 
 `store` (see collect_io.RoundStore, and the FakeStore of collect_test.py):
   store.load()        -> (record, cstate) for an open round, (record, None) for a closed round with its lock held, or None; raises RecordBad(code) on refusal
@@ -36,6 +36,7 @@ import kinds as K  # noqa: E402
 import plan as P  # noqa: E402
 import results as R  # noqa: E402
 import teardown as T  # noqa: E402
+import verdict as VD  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(HERE))
 import redact as RD  # noqa: E402
@@ -553,6 +554,12 @@ def _finish(rec, cs, V, ent, td, out, tag, firsts, now, store):
             out["codes"].append("LEFTOVERS_PAST_DEADLINE")
             _issue(out, tag, "conformance round holds: final listing KEPT", "LEFTOVERS_PAST_DEADLINE", "; ".join(T.kept_items(lo)))
         return
+    try:   # #4658, TM-RP1226 N1 N2: the baseline and the commit of THIS checkout, read once, before the round may close
+        base, digest, commit = VD.own_baseline()
+    except VD.Unproven:
+        out["codes"].append("BASELINE_UNREAD")   # no verdict is made and the round holds: a later pass with a good checkout closes it
+        _issue(out, tag, "conformance round %s: the name baseline cannot be read" % tag, "BASELINE_UNREAD")
+        return
     cs["date"] = cs["date"] or _date(now)
     info = {"tag": tag, "sha": rec["sha"], "mode": rec["mode"], "date": cs["date"], "boxes": {}}
     for s, e in ent.items():
@@ -562,6 +569,7 @@ def _finish(rec, cs, V, ent, td, out, tag, firsts, now, store):
             info["boxes"][s] = {"job": v["job"], "site_kind": v["site_kind"], "arms": v["arms"], "arm_secs": v["arm_secs"], "end": _named(store, rec["run_id"], s, c["end"]), "rerun": bool(c["rerun_of"]), "scan": c["scan"]}
     rows, issues = R.build_rows(info)
     out["rows"], out["issues"] = rows, out["issues"] + issues
+    out["verdict"] = VD.make(info, {e["kind"]: V[s]["arms"] for s, e in ent.items()}, base, digest, commit)
     fl = R.build_failures(info)   # #3215: the failing test names of every suite arm of the latest box of each job, and the count each must add up to
     if fl is not None:
         out["failures"] = fl

@@ -368,6 +368,22 @@ Codes of the COLLECT pass itself (ernst #2778 review; every one is a fixed word,
 - A kind with no suite arm gets the `done, the box job exited 0` row only for a `done` end whose exit code was read as 0; every other end is an issue.
 - Spare stems never used end `torn_down` (the record has no `failed` state).
 
+### The verdict by test name (#4658, #3662)
+
+The pass that closes a round makes one verdict from the baseline `tests/ci/name_baseline.json` of its own checkout (`tests/conformance/round/verdict.py`). No input, box file or commit under test can change the baseline that is read.
+
+| Verdict | Meaning |
+|---|---|
+| `pass` | Every planned suite arm is proven (report read, no unread name, name count and test total as expected), every planned job ended done, and no failed name blocks. |
+| `new failures` | A failed name blocks: a new name, or a new or unstable name with fewer than 5 repeat runs ("not repeated"). Until the repeat runs exist (#4732), every unstable name that fails blocks. |
+| `not measured` | No name blocks, but a suite arm is not proven or a job did not end done. |
+
+For `new failures` and `not measured`, the `collect` job is red, COLLECT opens the issue `conformance round <tag>: test names verdict <word>`, and the results PR holds the same text: the baseline sha256, the COLLECT commit, and the names by class (40 at most, then a count). A missing latency arm is listed there and changes no verdict. The job log holds the word only.
+
+If the baseline or the commit of the checkout cannot be read, the round stays open with the code `BASELINE_UNREAD`, and a later pass with a good checkout closes it.
+
+To change an entry of the baseline, open a PR that changes only that file and files under `docs/`. The CI step `name_baseline.py --alone` is red for any other diff.
+
 ## 13. START: what the workflow does and its refusal codes (#2761)
 
 Dispatch `conformance-start` (`workflow_dispatch` only) with `sha`, `mode` and optional `kinds` (the inputs are in "Dispatch START" at the top of this file). Job `gate` checks the sha and plan and sets the tag and run id. It has no secret or environment. Job `approve` waits in the `conformance-unmerged` environment for a sha that is not on main. Job `start` uses every START secret in the `conformance` environment and is the only START job with `id-token`. Job `notify` opens an issue with the step and code names. Each secret-holding job holds the shared group `conformance-round` with `cancel-in-progress: false`. A START waiting in `approve` for an unmerged sha leaves the group free for COLLECT teardown. START runs its own code from the dispatched ref (main).

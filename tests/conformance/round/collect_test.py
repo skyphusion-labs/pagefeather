@@ -86,7 +86,7 @@ class Order(unittest.TestCase):
         self.assertEqual(ops.td.tokens, {})
         self.assertEqual(ops.td.vultr["instance"], {})
         self.assertEqual(ops.td.azure["mr1214p-mysql-1.mysql.database.azure.com"], set())
-        R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed")})
+        R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed", "verdict")})
 
     def test_a_raised_lock_release_keeps_rows_and_reports_only_step_and_code(self):
         st, ops = self.good()
@@ -210,7 +210,7 @@ class Classes(unittest.TestCase):
         body = o["issues"][0]["body"]
         for bad in ("@", "#9", "`x`"):
             self.assertNotIn(bad, body)
-        R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed")})
+        R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed", "verdict")})
 
     def test_a_scan_hit_names_families_and_counts_only_and_the_outputs_are_purged(self):   # pagefeather#3168: the code removes the outputs; the issue carries the evidence
         st, ops, rec = F.build()
@@ -557,7 +557,7 @@ class CanaryAbort(unittest.TestCase):
         self.assertEqual(o["issues"][0]["code"], "CANARY_ABORT")
         self.assertIn("%s NODE_V18" % self.W, o["issues"][0]["title"])   # the stop issue names the first defect
         self.assertIn("NODE_V18", [i["code"] for i in o["issues"]])
-        R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed")})
+        R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed", "verdict")})
 
     def test_a_failed_box_that_cannot_be_read_still_aborts_the_canary(self):   # #3391: red when the reader failure of a FAILED box ends OPS_ERROR
         st, ops, rec = self.two()

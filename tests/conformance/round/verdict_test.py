@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""The verdict of a closed round by test name (#4658, #3662; ernst TM-RP1226 N1 to N6, SM-11, SM-12). Offline: the fakes of rfakes.py and the committed files of one real round.
+N6 (no input plants or forgives a failure) keeps its existing red test too: plan_test.py refuses every input key outside INPUT_KEYS."""
+import contextlib
+import copy
+import hashlib
+import io
+import json
+import os
+import re
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import collect as CO  # noqa: E402
+import collect_main as M  # noqa: E402
+import kinds as K  # noqa: E402
+import main_test as MT  # noqa: E402
+import results as R  # noqa: E402
+import rfakes as F  # noqa: E402
+import verdict as VD  # noqa: E402
+from results_test import FakeApi  # noqa: E402
+
+FR, NB = VD.FR, VD.NB
+ROOT = VD.REPO_ROOT
+DIGEST = "d" * 64
+STEM = "cq7k2mp-b01"
+TIER = "p-approach-a"
+
+
+def baseline(**suites):
+    """A small baseline in the shape compare() reads: {suite: [(name, class)]}, each on TIER."""
+    return {"suites": {a: [{"name": n, "class": c, "kinds": [TIER]} for n, c in suites.get(a.replace("-", "_"), [])] for a in FR.ARMS}}
+
+
+def box(job=TIER, stem=STEM, failed=None, end="done", rc=0, states=None, unreadable=None, totals=None, unexpected=None, latency=None):
+    """One box of `info`. failed: {arm: [names]}; an arm of `failed` has a READ report."""
+    failed = {"wp": [], "wc": [], "wc-api": []} if failed is None else failed
+    arms, sections = {}, {}
+    for a, names in failed.items():
+        total = (totals or {}).get(a, 100)
+        arms[a] = {"total": total, "want": 100, "match": total == 100, "unexpected": (unexpected or {}).get(a, len(names) + (unreadable or {}).get(a, 0))}
+        state = (states or {}).get(a, FR.READ)
+        sections[a] = {"state": state, "names": sorted(names) if state == FR.READ else [], "unreadable": (unreadable or {}).get(a, 0) if state == FR.READ else 0}
+    e = {"end": end, "rc": rc, "code": "", "arms": arms, "failures": sections}
+    if latency is not None:
+        e["latency"] = latency
+    return {stem: {"job": job, "arms": list(failed), "end": e}}
+
+
+def make(boxes, base=None, planned=None, repeats=None):
+    planned = {TIER: ["wp", "wc", "wc-api"]} if planned is None else planned
+    return VD.check(VD.make({"boxes": boxes}, planned, base or baseline(), DIGEST, F.COMMIT, repeats))
+
+
+def report_file(*titles):
+    specs = [{"title": t, "file": "a.spec.js", "tests": [{"status": "unexpected"}]} for t in titles]
+    return json.dumps({"stats": {}, "suites": [{"title": "a.spec.js", "specs": specs, "suites": []}]}).encode()
+
+
+def failing_output(*titles):
+    """A released, done box whose wp report lists these failed tests."""
+    out = F.good_output()
+    arms = dict(F.PASSING, wp=(22 - len(titles), len(titles), 0, 0, 640000, 22))
+    out["files"]["conditions.txt"] = F.conditions(arms)
+    out["files"]["report-wp.json"] = report_file(*titles)
+    return out
+
+
+def collect(output, mode="canary"):
+    st, ops, _ = F.build(mode=mode)
+    ops.status[STEM], ops.outputs[STEM] = "done", output
+    return CO.run_collect(st, ops, F.NOW), st
+
+
+def run_file_name(title):
+    return "a.spec.js > " + FR.encode_name(title)
+
+
+class Words(unittest.TestCase):
+    def test_a_planted_new_name_is_red_and_the_same_arm_without_it_is_green(self):
+        known = baseline(wp=[("old failure", "known")])
+        green = make(box(failed={"wp": ["old failure"], "wc": [], "wc-api": []}), known)
+        red = make(box(failed={"wp": ["old failure", "planted failure"], "wc": [], "wc-api": []}), known)
+        self.assertEqual((green["verdict"], red["verdict"]), ("pass", "new failures"))
+        self.assertEqual(red["arms"][0]["new"], ["planted failure"])
+
+    def test_a_name_that_differs_by_one_character_is_new(self):   # N4
+        got = make(box(failed={"wp": ["old failurf"], "wc": [], "wc-api": []}), baseline(wp=[("old failure", "known")]))
+        self.assertEqual((got["verdict"], got["arms"][0]["new"], got["arms"][0]["now_passing"]), ("new failures", ["old failurf"], ["old failure"]))
+
+    def test_each_missing_proof_is_never_a_pass(self):   # N3
+        cases = [({"states": {"wp": s}}, s) for s in ("NO_REPORT", "PARSE", "SCAN_HOLD", "DEADLINE")]
+        cases += [({"unreadable": {"wp": 1}}, "UNREADABLE"), ({"totals": {"wp": 99}}, "TOTAL"), ({"unexpected": {"wp": 1}}, "NAME_COUNT")]
+        for kw, why in cases:
+            got = make(box(**kw))
+            self.assertEqual((got["verdict"], got["arms"][0]["why"]), ("not measured", why), why)
+        self.assertEqual(make(box())["verdict"], "pass")
+
+    def test_a_planned_job_with_no_box_or_no_done_end_is_never_a_pass(self):   # N3
+        planned = {TIER: ["wp", "wc", "wc-api"], "w-kind-a": ["wp", "wc", "wc-api"]}
+        got = make(box(), planned=planned)
+        self.assertEqual((got["verdict"], got["jobs_not_done"], {e["why"] for e in got["arms"] if e["tier"] == "w-kind-a"}), ("not measured", ["w-kind-a"], {"NO_BOX"}))
+        other = box(job="w-upgrade-kind-a", stem="cq7k2mw-b04", failed={}, rc=1)
+        got = make(dict(box(), **other), planned={TIER: ["wp", "wc", "wc-api"], "w-upgrade-kind-a": ["upgrade"]})
+        self.assertEqual((got["verdict"], got["jobs_not_done"]), ("not measured", ["w-upgrade-kind-a"]))
+
+    def test_an_arm_that_is_not_proven_shows_no_name_as_passing(self):
+        got = make(box(totals={"wp": 3}), baseline(wp=[("old failure", "known")]))
+        self.assertEqual(got["arms"][0]["now_passing"], [])
+
+    def test_the_latest_box_of_a_job_is_the_one_read(self):
+        first = box(failed={"wp": ["planted failure"], "wc": [], "wc-api": []})
+        got = make(dict(first, **box(stem="cq7k2mp-b02")))
+        self.assertEqual(got["verdict"], "pass")
+
+    def test_an_unstable_name_blocks_until_five_repeats_pass_once(self):   # N9: the input of the later repeats PR
+        base = baseline(wp=[("flaky one", "unstable")])
+        boxes = box(failed={"wp": ["flaky one"], "wc": [], "wc-api": []})
+        none = make(boxes, base)
+        self.assertEqual((none["verdict"], none["arms"][0]["not_repeated"]), ("new failures", ["flaky one"]))
+        self.assertIn("(blocks, not repeated)", VD.report("cq7k2m", none))
+        ok = make(boxes, base, repeats={(TIER, "wp"): {"flaky one": (5, 4)}})
+        bad = make(boxes, base, repeats={(TIER, "wp"): {"flaky one": (5, 5)}})
+        self.assertEqual((ok["verdict"], bad["verdict"], bad["arms"][0]["not_repeated"]), ("pass", "new failures", []))
+
+    def test_a_latency_arm_that_did_not_run_is_listed_and_changes_no_word(self):
+        got = make(box(), planned={TIER: ["wp", "wc", "wc-api", VD.LAT.ARM]})
+        self.assertEqual((got["verdict"], got["latency_missing"]), ("pass", [TIER]))
+        self.assertIn("Missing measurement, latency arm not run (no change to the verdict): p-approach-a.", VD.report("cq7k2m", got))
+
+
+class OwnCheckout(unittest.TestCase):
+    def test_the_baseline_and_the_commit_are_those_of_this_checkout(self):   # N1, N2, SM-09
+        with mock.patch.object(VD, "own_commit", F.REAL_OWN_COMMIT), mock.patch.dict(os.environ, {"GIT_DIR": "/nonexistent"}):
+            base, digest, commit = VD.own_baseline()
+        with open(os.path.join(ROOT, "tests", "ci", NB.BASELINE_NAME), "rb") as f:
+            self.assertEqual(digest, hashlib.sha256(f.read()).hexdigest())
+        self.assertRegex(commit, r"\A[0-9a-f]{40}\Z")
+        self.assertEqual(base, NB.check(ROOT))
+
+    def test_a_box_that_ships_its_own_baseline_changes_nothing(self):   # N1, N6
+        out = failing_output("planted failure")
+        forged = {"suites": {"wp": [{"name": run_file_name("planted failure"), "class": "known", "kinds": [TIER], "issue": 1}]}}
+        out["files"]["name_baseline.json"] = json.dumps(forged).encode()
+        with mock.patch.dict(os.environ, {"NAME_BASELINE": "x", "BASELINE_PATH": "x"}):
+            got, _ = collect(out)
+        v = got["verdict"]
+        self.assertEqual((got["closed"], v["verdict"], v["arms"][0]["new"]), (True, "new failures", [run_file_name("planted failure")]))
+        self.assertEqual((v["commit"], v["baseline_sha256"]), (F.COMMIT, VD.own_baseline()[1]))
+
+    def test_a_round_with_no_failure_passes(self):
+        got, _ = collect(F.good_output())
+        self.assertEqual((got["closed"], got["verdict"]["verdict"]), (True, "pass"))
+        R.validate_out(json.loads(json.dumps(got)))
+
+    def test_a_baseline_that_cannot_be_read_holds_the_round(self):
+        with mock.patch.object(VD, "BASELINE_PATH", os.path.join(HERE, "no-such-file.json")):
+            got, st = collect(F.good_output())
+        self.assertEqual((got["closed"], "BASELINE_UNREAD" in got["codes"], "verdict" in got, st.lock), (False, True, False, True))
+        self.assertIn("BASELINE_UNREAD", [i["code"] for i in got["issues"]])
+        R.validate_out(json.loads(json.dumps(got)))
+
+
+def closed_out(verdict):
+    return {"status": "closed", "tag": "cq7k2m", "codes": [], "rows": [], "issues": [], "closed": True, "verdict": verdict}
+
+
+class Schema(unittest.TestCase):
+    def good(self):
+        return make(box(failed={"wp": ["planted failure"], "wc": [], "wc-api": []}), planned={TIER: ["wp", "wc", "wc-api", VD.LAT.ARM]})
+
+    def refused(self, out):
+        with self.assertRaisesRegex(ValueError, r"\AOUT_VERDICT\Z"):
+            R.validate_out(out)
+
+    def test_a_closed_artifact_carries_a_verdict_and_no_other_does(self):   # N2
+        R.validate_out(closed_out(self.good()))
+        out = closed_out(self.good())
+        del out["verdict"]
+        self.refused(out)
+        self.refused(dict(closed_out(self.good()), closed=False, status="open"))
+
+    def test_one_broken_cell_refuses_the_whole_artifact(self):   # N2, SM-12
+        def with_(f):
+            v = copy.deepcopy(self.good())
+            f(v)
+            return v
+        cases = {
+            "no baseline hash": lambda v: v.pop("baseline_sha256"),
+            "short hash": lambda v: v.update(baseline_sha256="d" * 63),
+            "upper hash": lambda v: v.update(baseline_sha256="D" * 64),
+            "short commit": lambda v: v.update(commit="c" * 39),
+            "unknown key": lambda v: v.update(note="x"),
+            "word": lambda v: v.update(verdict="passed"),
+            "word against the names": lambda v: v.update(verdict="pass"),
+            "tier": lambda v: v["arms"][0].update(tier="p-approach-b"),
+            "arm": lambda v: v["arms"][0].update(arm="wpx"),
+            "arm twice": lambda v: v["arms"].append(copy.deepcopy(v["arms"][0])),
+            "why": lambda v: v["arms"][0].update(why="TOTALS"),
+            "arm key": lambda v: v["arms"][0].update(extra=[]),
+            "raw name": lambda v: v["arms"][0]["new"].append("x`y"),
+            "name type": lambda v: v["arms"][0]["new"].append(1),
+            "name twice": lambda v: v["arms"][0]["new"].append("planted failure"),
+            "job": lambda v: v.update(jobs_not_done=["w-kind-A"]),
+            "latency job": lambda v: v.update(latency_missing=[TIER, TIER]),
+        }
+        for what, f in cases.items():
+            with self.subTest(what):
+                self.refused(closed_out(with_(f)))
+
+    def test_a_pass_with_an_unproven_arm_is_refused(self):
+        v = make(box(states={"wp": "PARSE"}))
+        self.refused(closed_out(dict(v, verdict="pass")))
+
+
+class Publish(unittest.TestCase):
+    HOSTILE = "@user #1 fixes `x` ::error:: www.example.com\nTitle"
+    RAW = ("@user", "#1", "`x`", "::error::", "www.", "\nTitle")
+
+    def test_no_published_byte_holds_a_raw_name_and_title_and_log_hold_none(self):   # SM-11
+        d = tempfile.mkdtemp()
+        st, ops, _ = F.build(mode="canary")
+        ops.status[STEM], ops.outputs[STEM] = "done", failing_output(self.HOSTILE)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = M.cloud(d, environ=MT.VALUES, now=F.NOW, pins_path=MT.pins_file(d), make_store=lambda sec: st, make_ops=lambda sec: ops)
+        self.assertEqual(rc, 1)
+        self.assertIn("COLLECT verdict new failures\n", buf.getvalue())
+        with open(os.path.join(d, "out.json")) as f:
+            out = json.load(f)
+        name = run_file_name(self.HOSTILE)
+        self.assertIn(name, out["verdict"]["arms"][0]["new"])
+        api = FakeApi()
+        keep = os.getcwd()
+        os.chdir(ROOT)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as log:
+                self.assertEqual(M.pr(d, environ=MT.VALUES, api=api, pins_path=MT.pins_file(d)), 0)
+        finally:
+            os.chdir(keep)
+        posts = [c[2] for c in api.calls if c[0] == "POST" and c[1].endswith(("/issues", "/pulls"))]
+        mine = [p for p in posts if "test names verdict" in p["title"]]
+        self.assertEqual([p["title"] for p in mine], ["conformance round cq7k2m: test names verdict new failures"])
+        pr_body = next(c[2] for c in api.calls if c[0] == "POST" and c[1].endswith("/pulls"))["body"]
+        for body in (mine[0]["body"], pr_body):
+            self.assertIn("`%s`" % name, body)
+            for raw in self.RAW[:3] + ("::error::", "www."):
+                self.assertNotIn(raw, body.replace("`%s`" % name, ""), raw)
+        for raw in ("@user", "::error::", "\nTitle"):
+            self.assertNotIn(raw, name)
+        for text in [p["title"] for p in posts] + [buf.getvalue(), log.getvalue()] + [c[2]["message"] for c in api.calls if c[0] == "PUT"]:
+            self.assertNotIn("spec.js", text)
+
+    def test_forty_names_at_most_then_a_count(self):   # SM-11
+        names = ["planted %02d" % i for i in range(43)]
+        text = VD.report("cq7k2m", make(box(failed={"wp": names, "wc": [], "wc-api": []})))
+        self.assertEqual(len(re.findall(r"(?m)^- `p-approach-a wp` `planted", text)), 40)
+        self.assertIn("3 more names are not listed here.", text)
+        self.assertNotIn("planted 40", text)
+
+    def test_the_lists_are_named_by_class(self):
+        base = baseline(wp=[("k", "known"), ("g", "known"), ("u", "unstable")], wc=[("b", "by-design")])
+        text = VD.report("cq7k2m", make(box(failed={"wp": ["k", "u", "n"], "wc": ["b"], "wc-api": []}), base))
+        for part in ("New:\n- `p-approach-a wp` `n` (blocks, not repeated)", "Unstable:\n- `p-approach-a wp` `u`", "Known:\n- `p-approach-a wp` `k`",
+                     "By design:\n- `p-approach-a wc` `b`", "Now passing:\n- `p-approach-a wp` `g`"):
+            self.assertIn(part, text)
+
+    def test_the_results_pr_can_never_hold_the_baseline(self):   # N5
+        api = FakeApi()
+        with self.assertRaisesRegex(ValueError, "PATH_NOT_ALLOWED"):
+            R.open_pr(api, closed_out(make(box())), {"tests/ci/name_baseline.json": "{}"})
+        self.assertEqual(api.calls, [])
+
+    def test_a_red_verdict_with_no_rows_still_runs_the_pr_job(self):
+        for verdict, want in ((make(box()), "work=no"), (make(box(states={"wp": "PARSE"})), "work=yes")):
+            d = tempfile.mkdtemp()
+            with open(os.path.join(d, "out.json"), "w") as f:
+                json.dump(closed_out(verdict), f)
+            with contextlib.redirect_stdout(io.StringIO()) as buf:
+                M.flag(d)
+            self.assertIn(want, buf.getvalue().split("\n"))
+
+
+class RealRound(unittest.TestCase):
+    """The committed failing-test file of round cqjdbq (main c7ee6ba5) with the arm totals of docs/results.md. Every planned job ended done in that round."""
+    TOTALS = {("p-approach-a", "wp"): 118, ("p-approach-a", "wc"): 229, ("p-approach-a", "wc-api"): 214, ("w-kind-a", "wp"): 118,
+              ("w-kind-a", "wc"): 229, ("w-kind-a", "wc-api"): 214, ("w-b-dosql", "wp"): 118}
+
+    def replay(self, repeats=None):
+        with open(os.path.join(ROOT, *FR.FAILURES_DIR.split("/"), "cqjdbq.md"), "rb") as f:
+            run = FR.parse_text(f.read())
+        self.assertEqual(set(run["sections"]), set(self.TOTALS))
+        boxes, planned = {}, {}
+        for i, job in enumerate(("p-approach-a", "w-kind-a", "w-b-dosql"), 1):
+            arms = [a for a in FR.ARMS if (job, a) in self.TOTALS]
+            planned[job] = arms
+            boxes.update(box(job=job, stem="cqjdbqw-b%02d" % i, failed={a: run["sections"][(job, a)]["names"] for a in arms}, totals={a: 100 for a in arms}))
+        for i, job in enumerate(("w-upgrade-kind-a", "w-upgrade-b-dosql"), 4):
+            planned[job] = ["upgrade"]
+            boxes.update(box(job=job, stem="cqjdbqw-b%02d" % i, failed={}))
+        with open(os.path.join(ROOT, "docs", "results.md"), encoding="utf-8") as f:
+            rows = [ln for ln in f if "cqjdbq" in ln and ln.startswith("|")]
+        for total in set(self.TOTALS.values()):
+            self.assertTrue(any("of %d" % total in ln for ln in rows), total)
+        return VD.check(VD.make({"boxes": boxes}, planned, VD.own_baseline()[0], DIGEST, F.COMMIT, repeats))
+
+    def test_the_round_is_red_by_two_new_names_and_by_unstable_names_with_no_repeat(self):
+        v = self.replay()
+        self.assertEqual((v["verdict"], v["jobs_not_done"], [e["why"] for e in v["arms"] if e["why"]]), ("new failures", [], []))
+        new = [(e["tier"], e["arm"], n) for e in v["arms"] for n in e["new"]]
+        self.assertEqual([(t, a) for t, a, _ in new], [("w-kind-a", "wc")] * 2, new)
+        self.assertTrue(any("does not bulk edit when saving variation changes fails" in n for _, _, n in new))
+        self.assertTrue(any("should let user sort the products in the shop" in n for _, _, n in new))
+        unstable = [n for e in v["arms"] for n in e["unstable"]]
+        self.assertTrue(unstable)
+        self.assertEqual(sum(len(e["not_repeated"]) for e in v["arms"]), len(unstable) + 2)
+
+    def test_it_stays_red_when_every_unstable_name_passes_a_repeat(self):
+        first = self.replay()
+        repeats = {(e["tier"], e["arm"]): {n: (5, 0) for n in e["unstable"]} for e in first["arms"]}
+        v = self.replay(repeats)
+        self.assertEqual((v["verdict"], sum(len(e["blocking"]) for e in v["arms"])), ("new failures", 2))
+
+
+if __name__ == "__main__":
+    unittest.main()

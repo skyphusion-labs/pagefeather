@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""The verdict of a closed conformance round by test name (#4658, #3662; ernst TM-RP1226 N1 to N6, SM-11, SM-12).
+
+COLLECT makes it once, when the round closes, from the baseline of its own checkout (tests/ci/name_baseline.json) and the names it read from the boxes. No path, value or
+name of a box, a record, an input or the environment chooses the baseline. The artifact carries the verdict, the commit of the COLLECT run and the sha256 of the baseline
+file; the results-pr job only checks the schema and renders it. It never computes one.
+
+  own_baseline()            -> (baseline, sha256, commit) of this checkout; raises Unproven
+  make(info, planned, ...)  -> the verdict object
+  check(obj)                -> the closed schema; raises ValueError("OUT_VERDICT")
+  report(tag, obj)          -> the text of the results PR and of the round issue: names in code spans, NAME_CAP at most
+  issue(tag, obj)           -> the round issue of a verdict that is not "pass"
+
+The verdict is one word of WORDS. A blocking name gives "new failures"; a name that needs repeat runs and has none blocks ("not repeated"). Without a blocking name, any
+suite arm that is not proven, or any job that did not end done, gives "not measured". The latency arm never changes it.
+Stdlib only; runs under `python3 -I`.
+"""
+import hashlib
+import os
+import re
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", "..", "ci"))
+import failure_rows as FR  # noqa: E402
+import name_baseline as NB  # noqa: E402
+import failures as FL  # noqa: E402
+import kinds as K  # noqa: E402
+import latency as LAT  # noqa: E402
+
+PASS, NEW, UNMEASURED = "pass", "new failures", "not measured"
+WORDS = (PASS, NEW, UNMEASURED)
+BASELINE_PATH = os.path.join(HERE, "..", "..", "ci", NB.BASELINE_NAME)
+REPO_ROOT = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
+CLASS_LISTS = ("new", "unstable", "known", "by_design", "now_passing")
+NAME_LISTS = CLASS_LISTS + ("blocking", "not_repeated")
+# Why a suite arm is not proven: an arm state of failure_rows, or one of these. "" is proven.
+WHY = ("", "NO_BOX", "UNREADABLE", "TOTAL", "NAME_COUNT", "BAD_NAMES") + tuple(s for s in FR.STATES if s != FR.READ)
+NAME_CAP = 40
+_SHA = re.compile(r"[0-9a-f]{40}", re.ASCII)
+_DIGEST = re.compile(r"[0-9a-f]{64}", re.ASCII)
+_LABELS = {"new": "new", "unstable": "unstable", "known": "known", "by_design": "by design", "now_passing": "now passing"}
+
+
+class Unproven(Exception):
+    """The baseline or the commit of this checkout cannot be read. No verdict is made and the round stays open."""
+
+
+def own_commit():
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        got = subprocess.run(["git", "-C", REPO_ROOT, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=30, env=env)
+    except (OSError, subprocess.SubprocessError):
+        raise Unproven() from None
+    sha = got.stdout.strip()
+    if got.returncode != 0 or _SHA.fullmatch(sha) is None:
+        raise Unproven()
+    return sha
+
+
+def own_baseline():
+    """The baseline of this checkout, the sha256 of the bytes it was read from, and the commit of the checkout."""
+    try:
+        with open(BASELINE_PATH, "rb") as f:
+            data = f.read(NB.MAX_BYTES + 1)
+        base = NB.loads(data)
+    except (OSError, NB.BaselineError):
+        raise Unproven() from None
+    return base, hashlib.sha256(data).hexdigest(), own_commit()
+
+
+def _arm(baseline, job, arm, end, sec, repeats):
+    entry = {"tier": job, "arm": arm, "why": ""}
+    entry.update({k: [] for k in NAME_LISTS})
+    if sec is None:
+        entry["why"] = "NO_BOX"
+        return entry
+    if sec["state"] != FR.READ:
+        entry["why"] = sec["state"] if sec["state"] in FR.STATES else "BAD_NAMES"
+        return entry
+    try:
+        got = NB.compare(baseline, job, arm, FR.READ, sec["names"], sec["unreadable"], (repeats or {}).get((job, arm)))
+    except NB.BaselineError:
+        entry["why"] = "BAD_NAMES"
+        return entry
+    for k in CLASS_LISTS + ("blocking",):
+        entry[k] = list(got[k])
+    entry["not_repeated"] = [n for n in got["blocking"] if n in got["needs_repeats"]]
+    r = (end.get("arms") or {}).get(arm) or {}
+    if sec["unreadable"]:
+        entry["why"] = "UNREADABLE"
+    elif r.get("match") is not True or type(r.get("total")) is not int or r.get("total") != r.get("want"):
+        entry["why"] = "TOTAL"
+    elif type(r.get("unexpected")) is not int or len(sec["names"]) != r["unexpected"]:
+        entry["why"] = "NAME_COUNT"
+    if entry["why"]:
+        entry["now_passing"] = []   # an arm that is not proven cannot show that a name passes
+    return entry
+
+
+def make(info, planned, baseline, digest, commit, repeats=None):
+    """info: the closed round ({"boxes": {stem: {"job", "arms", "end"}}}, the ends with their names). planned: {job: arms} of every job the record holds.
+    repeats: {(tier, arm): {name: (runs, failed runs)}} that COLLECT verified, or None."""
+    latest = {}
+    for stem, b in sorted(info["boxes"].items()):
+        if b["job"] not in latest or int(stem[-2:]) > int(latest[b["job"]][0][-2:]):
+            latest[b["job"]] = (stem, b)
+    arms, not_done, no_latency = [], [], []
+    for job in K.KIND_NAMES:
+        if job not in planned:
+            continue
+        end = latest[job][1]["end"] if job in latest else None
+        suite = [a for a in FL.SUITE_ARMS if a in planned[job]]
+        if end is None or end["end"] != "done" or (not suite and end.get("rc") != 0):
+            not_done.append(job)
+        if LAT.ARM in planned[job] and (end is None or any(c["state"] == "ARM_NOT_RUN" for c in LAT.box_cells(end).values())):
+            no_latency.append(job)
+        sections = FL.box_sections(end, suite) if end is not None else {}
+        arms.extend(_arm(baseline, job, a, end, sections.get(a), repeats) for a in suite)
+    if any(e["blocking"] for e in arms):
+        word = NEW
+    elif not_done or any(e["why"] for e in arms):
+        word = UNMEASURED
+    else:
+        word = PASS
+    return {"verdict": word, "commit": commit, "baseline_sha256": digest, "arms": arms, "jobs_not_done": not_done, "latency_missing": no_latency}
+
+
+def check(v):
+    """The closed schema. A word that the fields beside it contradict is refused too."""
+    def need(ok):
+        if not ok:
+            raise ValueError("OUT_VERDICT")
+
+    need(isinstance(v, dict) and set(v) == {"verdict", "commit", "baseline_sha256", "arms", "jobs_not_done", "latency_missing"})
+    need(isinstance(v["verdict"], str) and v["verdict"] in WORDS)
+    need(isinstance(v["commit"], str) and _SHA.fullmatch(v["commit"]) is not None)
+    need(isinstance(v["baseline_sha256"], str) and _DIGEST.fullmatch(v["baseline_sha256"]) is not None)
+    for key in ("jobs_not_done", "latency_missing"):
+        need(isinstance(v[key], list) and all(isinstance(j, str) and j in K.KIND_NAMES for j in v[key]) and len(set(v[key])) == len(v[key]))
+    need(isinstance(v["arms"], list) and len(v["arms"]) <= len(FR.TIERS) * len(FR.ARMS))
+    seen = set()
+    for e in v["arms"]:
+        need(isinstance(e, dict) and set(e) == {"tier", "arm", "why"} | set(NAME_LISTS))
+        need(isinstance(e["tier"], str) and isinstance(e["arm"], str) and e["tier"] in FR.TIERS and e["arm"] in FR.ARMS and (e["tier"], e["arm"]) not in seen)
+        seen.add((e["tier"], e["arm"]))
+        need(isinstance(e["why"], str) and e["why"] in WHY)
+        for k in NAME_LISTS:
+            need(isinstance(e[k], list) and len(e[k]) <= 2 * FR.MAX_NAMES and all(isinstance(n, str) and FR.valid_name(n) for n in e[k]) and len(set(e[k])) == len(e[k]))
+    blocking = any(e["blocking"] for e in v["arms"])
+    need(blocking == (v["verdict"] == NEW))
+    need(v["verdict"] != PASS or not (v["jobs_not_done"] or any(e["why"] for e in v["arms"])))
+    return v
+
+
+def report(tag, v):
+    """Fixed text, fixed words and names in code spans (a name is in the escaped form, so it holds no backtick, `@`, `#`, `::` or newline). NAME_CAP names at most, then a count."""
+    arms = v["arms"]
+    total = lambda k: sum(len(e[k]) for e in arms)   # noqa: E731
+    lines = ["Test names, round %s: **%s**." % (tag, v["verdict"]), "",
+             "Baseline sha256 `%s`, COLLECT commit `%s`." % (v["baseline_sha256"], v["commit"]), "",
+             "Counts: %s, blocking %d (not repeated %d)." % (", ".join("%s %d" % (_LABELS[k], total(k)) for k in CLASS_LISTS), total("blocking"), total("not_repeated"))]
+    unproven = ["- `%s %s`: %s" % (e["tier"], e["arm"], e["why"]) for e in arms if e["why"]]
+    if unproven:
+        lines += ["", "Suite arms not measured:"] + unproven
+    if v["jobs_not_done"]:
+        lines += ["", "Jobs that did not end done: %s." % ", ".join(v["jobs_not_done"])]
+    if v["latency_missing"]:
+        lines += ["", "Missing measurement, latency arm not run (no change to the verdict): %s." % ", ".join(v["latency_missing"])]
+    left, held = NAME_CAP, 0
+    for k in CLASS_LISTS:
+        rows = []
+        for e in arms:
+            for name in e[k]:
+                if not left:
+                    held += 1
+                    continue
+                left -= 1
+                marks = [w for w, got in (("blocks", name in e["blocking"]), ("not repeated", name in e["not_repeated"])) if got]
+                rows.append("- `%s %s` `%s`%s" % (e["tier"], e["arm"], name, (" (%s)" % ", ".join(marks)) if marks else ""))
+        if rows:
+            lines += ["", "%s:" % _LABELS[k].capitalize()] + rows
+    if held:
+        lines += ["", "%d more names are not listed here. The run file docs/results/failures/%s.md holds every failed name." % (held, tag)]
+    return "\n".join(lines) + "\n"
+
+
+def issue(tag, v):
+    return {"title": "conformance round %s: test names verdict %s" % (tag, v["verdict"]), "body": report(tag, v)}
