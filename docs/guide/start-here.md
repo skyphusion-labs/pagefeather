@@ -101,7 +101,7 @@ For a WooCommerce store, choose [MySQL on Workers Paid](start-paid.md).
 - **Limits, measured.**
   - On Workers Free: 100,000 Worker requests a day, 5 million database rows read and 100,000 rows written a day, 10 ms of CPU time for each request ([Free or Paid](#free-or-paid)).
   - WooCommerce activated with the [pack store](limits.md#woocommerce-on-workers-free-with-the-pack-store-3212), but memory resets can lose writes. It is [experimental and unsupported](limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557).
-  - The built-in database passed 171 of 229 WooCommerce tests in run rc1212 (2026-12-13), against 193 (approach A) and 192 (WfP kind a) for the MySQL option in the same run ([rows](../results.md#2232-rc2-conformance-on-azure-mysql-paid-window-w5-sprint-rc1212)).
+  - The built-in database passed 171 of 229 WooCommerce tests in run rc1212 (2026-12-13), against 193 (approach A) and 192 (WfP kind a) for the MySQL option in the same run ([rows](../results.md#2232-rc2-conformance-on-azure-mysql-paid-window-w5-sprint-rc1212)). That is the newest WooCommerce figure for the built-in database. In round cqjdbq (2026-12-25) the MySQL option passed 217 (approach A) and 216 (WfP kind a) of 229 ([rows](../results.md): `#2548`, boxes `cqjdbqp-b01` and `cqjdbqw-b01`).
   - A site resets under heavy WooCommerce load ([limits: #1022](limits.md#woocommerce-on-the-built-in-database-option-the-site-resets-under-heavy-load-a-tracked-limit-1022)). Memory decides how many plugins fit ([limits](limits.md#how-many-plugins-fit)).
   - More: [3. What are my limits?](#3-what-are-my-limits) and the [known limitations](limits.md).
 - **Remove it.** [Remove a site](#remove-a-site): one command. On the npm path it needs a token that can read Pages projects to delete everything.
@@ -111,7 +111,7 @@ We use two names on this page:
 - **The built-in database option.** Your site's database lives inside Cloudflare, next to the site. You need no MySQL server. This page installs this option.
 - **The MySQL option.** Your site uses a MySQL database that you run somewhere else. It is for a WooCommerce store. Pagefeather is pre-alpha: test with it, and do not run a real shop on it yet. It has [its own Start here](start-here-mysql.md).
 
-**Which one?** We recommend the MySQL option, with your own MySQL through Hyperdrive. This page, the built-in database, is for WordPress sites. WooCommerce on it is [experimental and unsupported](limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557). It passed 171 of 229 WooCommerce tests in run rc1212 (2026-12-13), against 193 (approach A) and 192 (WfP kind a) for the MySQL option in the same run. The open defects are on the [limits page](limits.md#which-tier-and-the-b-dosql-limits).
+**Which one?** We recommend the MySQL option, with your own MySQL through Hyperdrive. This page, the built-in database, is for WordPress sites. WooCommerce on it is [experimental and unsupported](limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557). It passed 171 of 229 WooCommerce tests in run rc1212 (2026-12-13), against 193 (approach A) and 192 (WfP kind a) for the MySQL option in the same run. In round cqjdbq (2026-12-25) the MySQL option passed 217 and 216 of 229 ([rows](../results.md): `#2548`, boxes `cqjdbqp-b01` and `cqjdbqw-b01`); the built-in database was not run on WooCommerce in that round. The open defects are on the [limits page](limits.md#which-tier-and-the-b-dosql-limits).
 
 ## Latency
 

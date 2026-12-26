@@ -10,7 +10,13 @@ This page lists what does not work yet, or works only with care, so you can plan
 
 PlanetScale speed: [results](../results.md), sections "#1706 load on PlanetScale, approach A" and "#1819 load on PlanetScale, WfP kind a", and the "#1738 admin speed" rows.
 
-**Conformance on the release candidate (rc1212, RC2 main `5c54b93d`, 2026-12-13, Azure MySQL eastus, [results](../results.md#2232-rc2-conformance-on-azure-mysql-paid-window-w5-sprint-rc1212)).** Each arm ran once, on a paid test account, so a LATENCY failure here is not reproduced. The per-test tables are in the [raw README](../results-raw/rc1212/README.md).
+**Conformance for 0.8.0 (rounds cqjdbq and cqaxnr, 2026-12-25, [results](../results.md), the `#2548` rows with the boxes named below).** Each arm ran once, from a checkout of main (`c7ee6ba5` in cqjdbq, `fad7a247` in cqaxnr), not from the published package. The failures are not classified; their names are in [cqjdbq](../results/failures/cqjdbq.md) and [cqaxnr](../results/failures/cqaxnr.md).
+- **Approach A** (`cqjdbqp-b01`): WordPress 103 of 118, WooCommerce 217 of 229, REST API 214 of 214.
+- **WfP kind a** (`cqjdbqw-b01`): WordPress 103 of 118, WooCommerce 216 of 229, REST API 214 of 214.
+- **WfP b-dosql** (`cqjdbqw-b02`): WordPress 103 of 118. That is one fewer than 0.7.2 (104, box `cq9wyew-b02`). The extra failure is the JPEG upload test. That test is unstable, and it also failed on 0.7.2 on the other three setups. The cause of this failure is not confirmed. ([#3700](https://github.com/skyphusion-labs/pagefeather/issues/3700)). WooCommerce was not run.
+- **Standalone Worker, built-in database** (`cqaxnrp-b02`): WordPress 103 of 118. WooCommerce was not run.
+
+**Earlier conformance on a release candidate (rc1212, RC2 main `5c54b93d`, 2026-12-13, Azure MySQL eastus, [results](../results.md#2232-rc2-conformance-on-azure-mysql-paid-window-w5-sprint-rc1212)).** Each arm ran once, on a paid test account, so a LATENCY failure here is not reproduced. The per-test tables are in the [raw README](../results-raw/rc1212/README.md).
 - **Approach A:** WordPress 19 of 22, WooCommerce 193 of 229, REST API 214 of 214. The 3 WordPress failures are LATENCY, each with a server request of 2 s or more in its window. Of the 36 WooCommerce failures, 28 are LATENCY (9 of them strict-mode alert failures). No write-loss, memory-reset or PHP-fatal event fell in the arm windows.
 - **WfP kind a:** WordPress 22 of 22, WooCommerce 192 of 229 (3 skipped), REST API 214 of 214. Of the 34 WooCommerce failures, 28 are LATENCY.
 - **WfP b-dosql:** WordPress 19 of 22, WooCommerce 171 of 229 (8 skipped), REST API 239 of 244 (2 skipped). This tier loses writes after isolate memory resets: see [the measured write-load windows](#woocommerce-on-the-built-in-database-the-measured-write-load-windows-1572-1593-1632).
