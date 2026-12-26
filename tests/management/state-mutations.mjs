@@ -42,7 +42,24 @@ const verbMutants = [
   ['V24', verb, 'const remake = target.remakes && move.cancelling;', 'const remake = false;', 'simulated \\w+: a cancel that stopped at writer.abandoned'],
   ['V25', verb, 'if (remake && (!staged', 'if (false && (!staged', 'simulated \\w+: a cancel that stopped at writer.abandoned'],
 ];
+const siteRowTest = 'the snapshot keeps the Worker of a site';
 const moveMutants = [
+  // The rows of a site in a snapshot of version 4, and a passkey of a removed site.
+  ['S138', snapshot, "!identityFits(r) ||", 'false ||', siteRowTest],
+  ['S139', snapshot, 'unique(live, r => [r.account_id, r.worker_id]);', '', siteRowTest],
+  ['S140', snapshot, 'unique(live, r => [r.account_id, r.worker_name]);', '', siteRowTest],
+  ['S141', snapshot, "add?.required_action !== actions.siteAdd", '!add', siteRowTest],
+  ['S142', snapshot, ' || !known.has(r.action)', '', siteRowTest],
+  ['S143', snapshot, 'r.action !== actions.operationsRead && ofRemoved(r)', 'false', siteRowTest],
+  ['S144', snapshot, 'r.enabled === 1 && ofRemoved(r)', 'false', siteRowTest],
+  ['S145', snapshot, "r.state === 'active' && ofRemoved(r)", 'false', siteRowTest],
+  ['S146', snapshot, "['queued', 'running'].includes(r.state) && ofRemoved(r)", 'false', siteRowTest],
+  ['S149', snapshot, "[r.account_id, r.worker_name, r.worker_id].every(v => typeof v === 'string') &&", '', siteRowTest],
+  ['S150', snapshot, "add.tenant !== r.tenant || ", '', 'the snapshot refuses a site with the add of another site'],
+  ['S151', snapshot, " || add.site !== r.id", '', 'the snapshot refuses a site with the add of another site'],
+  ['S152', move, "s.state === 'active' && !ready", "s.state !== 'pending' && !ready", 'a removed site needs no binding'],
+  ['S153', snapshot, "r.state !== 'removed' && r.account_id !== null", 'r.account_id !== null', siteRowTest],
+  ['S129', store, "k.enabled = 0 AND ${siteIs(tenant, site, 'active')}", 'k.enabled = 0', 'a passkey of the source is refused after the move'],
   ['M01', snapshot, "row.state === 'queued' ? { ...row, state: 'cancelled', updated: at } : row", 'row', 'the copy keeps the history'],
   ['M02', snapshot, 'revoked_at: row.revoked_at ?? at', 'revoked_at: row.revoked_at', 'the copy keeps the history'],
   ['M03', snapshot, 'expires_at: 0 }', 'expires_at: Math.min(row.expires_at, at) }', 'the copy keeps the history'],
@@ -115,7 +132,7 @@ const storeMutants = [
   ['S16', store, 'r.short_code = ${code} AND ', '', 'passkeys: a link and challenge work once'],
   ['S17', store, 'if (requiredAction(request) !== (packaged ? null : action))', 'if (false)', 'operations: retry, cancel'],
   ['S18', store, "sql`o.state = 'queued' AND ${requester}`", "sql`o.state = 'queued'`", 'operations: retry, cancel'],
-  ['S19', 'schema.mjs', 'versions.length !== 1 || ![1, 2].includes(versions[0])', 'false', 'migration refuses a store'],
+  ['S19', 'schema.mjs', 'versions.length !== 1 || ![1, 2, 3].includes(versions[0])', 'false', 'migration refuses a store'],
   ['S20', 'sqlite.mjs', "db.exec('BEGIN IMMEDIATE');", '', 'driver: a transaction is whole'],
   ['S21', store, 'queued, tokenApproves, requesterCurrent', 'queued, requesterCurrent', 'N23: two bearer tokens'],
   ['S22', store, 'startPermitted, tokenApproves, queued, ', 'startPermitted, queued, ', 'N23: two bearer tokens'],
@@ -219,8 +236,27 @@ const storeMutants = [
   ['S116', store, 'limits.push([all(inWindow, added), windowWait, MAX_SITE_ADDS],', 'limits.push(', 'site add: a tenant and a person'],
   ['S117', store, '          [all(inWindow, own, added), windowWait, MAX_SITE_ADDS_PER_PERSON]);', '          );', 'site add: a tenant and a person'],
   ['S118', store, 'r.tenant = o.tenant AND r.state IN (\'running\', \'unknown\')', 'r.tenant = o.tenant AND r.state IN (\'running\')', 'site add: an unknown add holds'],
-  ['S119', store, 'IN (\'unknown\', \'refused\', \'failed\', \'partial\')`, siteIs', 'IN (\'unknown\', \'refused\', \'failed\', \'partial\', \'running\')`, siteIs', 'site add: the operator settles'],
+  ['S119', store, 'IN (\'unknown\', \'refused\', \'failed\', \'partial\')`, evidence', 'IN (\'unknown\', \'refused\', \'failed\', \'partial\', \'running\')`, evidence', 'site add: the operator settles'],
   ['S120', store, '(stored.steps.length === 0) !== (state === \'refused\' || state === \'failed\')', 'false', 'site add: only completed'],
+  // Store version 4: a removed site, and the owner of a pending site row.
+  ['S123', store, "WHEN ${actions.siteAdd} THEN 'pending' ELSE 'active' END)`;", "WHEN ${actions.siteAdd} THEN 'pending' ELSE s.state END)`;", 'site state: a removed site'],
+  ['S124', store, 'requesterCurrent, revisionsCurrent, opOpen,', 'requesterCurrent, revisionsCurrent,', 'site state: a removed site'],
+  ['S125', store, 'requesterCurrent, siteFree, opOpen);', 'requesterCurrent, siteFree);', 'site state: a removed site'],
+  ['S126', store, "purpose === 'confirm' ? opOpen : sql`1 = 1`", 'sql`1 = 1`', 'site state: a removed site'],
+  ['S127', store, "e.revision = ${revision}\n      AND ${siteIs(tenant, site, 'active')})`", 'e.revision = ${revision})`', 'site state: a removed site'],
+  ['S128', store, "state = 'active')\n          AND ${siteIs(tenant, site, 'active')}`,", "state = 'active')`,", 'site state: a removed site'],
+  ['S130', store, "tenant = t.id AND state <> 'removed') AS sites", 'tenant = t.id) AS sites', 'site state: a removed site'],
+  ['S131', store, "adds && state === 'completed' ? owns(tenant, site, operationId) : sql`1 = 1`", 'sql`1 = 1`', 'site add: an add changes only'],
+  ['S132', store, "sql`(o.state = 'unknown' OR ${own})` : own", 'own : own', 'site add: an add changes only'],
+  ['S133', store, "sql`(o.state = 'unknown' OR ${own})` : own", "sql`(o.state = 'unknown' OR ${own})` : sql`1 = 1`", 'site add: an add changes only'],
+  ['S134', store, "'pending', ${claimId} WHERE ${won}", "'pending', NULL WHERE ${won}", 'site add: an add changes only'],
+  ['S135', store, "grantInput(input, 'word')", 'grantInput(input)', 'grants: an old word'],
+  ['S148', store, "grantInput(input, 'word')", "grantInput(input, 'id')", 'grants: a removal takes only a word'],
+  ['S154', store, "AND s.state = 'pending' AND (s.add_id IS NULL OR s.add_id = ${id}))", "AND (s.add_id IS NULL OR s.add_id = ${id}))",
+    'site add: a late finish does not complete'],
+  ['S136', 'sql-store.mjs', "s.id = grants.site AND s.state = 'removed'", "s.id = grants.site AND s.state = 'gone'", 'site state: a removed site'],
+  ['S147', 'schema.mjs', "'UPDATE sites SET state_next = state', ", '', 'a version 3 store moves to version 4'],
+  ['S137', 'sql-store.mjs', "site IS NULL OR action = 'operations.read'", 'site IS NULL', 'site state: a removed site'],
 ];
 
 // The hosted drivers and the race test (N8). The named case of race_test.mjs must fail.
@@ -467,6 +503,8 @@ const switchMutants = [
 const commands = 'install/command.mjs';
 const operator = 'install/operator.mjs';
 const operatorMutants = [
+  ['OS09', operator, "old && name === 'action' ? 'word' : kind", 'kind', 'grant remove takes an old word'],
+  ['OS10', operator, "old && name === 'action' ? 'word' : kind", "old && name === 'action' ? 'id' : kind", 'grant remove refuses a word of another form'],
   ['O01', commands, 'if (writesStore(options)) store.ready(options.provider);', '', 'writes off refuses a write before any provider call'],
   ['O02', commands, "['status', 'list', 'site list', 'tenant list', 'passkey pending']", "['status', 'list', 'tenant list', 'passkey pending']", 'commands that only read work with writes off'],
   ['O03', commands, 'auditCount === undefined && auditFull === undefined', 'auditCount === undefined || auditFull === undefined', 'a kept pair needs both values'],

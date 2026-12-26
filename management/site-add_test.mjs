@@ -787,6 +787,17 @@ Deno.test('W15 a finish that throws is tried one more time, as unknown with no r
   } } }) });
 });
 
+Deno.test('a completed finish that the store refuses is stored as unknown', () => {
+  const states = [];
+  return setup(async f => {
+    const end = await f.run(0, ['install']);
+    assert.deepEqual([end.state, end.steps, states], ['unknown', [], ['completed', 'unknown']]);
+  }, { wrap: store => ({ ...store, operations: { ...store.operations, finish: async input => {
+    states.push(input.state);
+    return input.state === 'completed' ? { kind: 'refused' } : store.operations.finish(input);
+  } } }) });
+});
+
 Deno.test('W15 a second finish does not replace a state that is stored', () => {
   let calls = 0;
   return setup(async f => {
@@ -1378,6 +1389,14 @@ Deno.test('#4393 a lost finish holds no place, and a stop does not wait for its 
   // This wait does not end at the stop. Only the test ends it.
   add: { ...switches, wait: () => new Promise(done => waits.push(done)) } });
 });
+
+Deno.test('#4393 an outcome that the store refuses while the row runs is stored as unknown', () =>
+  lostFinish((store, input, call) => {
+    if (call === 1) return lostReply(input);
+    return input.state === 'unknown' ? store.operations.finish(input) : { kind: 'refused' };
+  }, 'unknown', (f, seen, ids) => {
+    assert.deepEqual([seen.waits, ids.length], [[1000, 5000], 3]);
+  }));
 
 Deno.test('#4393 an outcome that the store does not take is stored as unknown', () =>
   lostFinish((store, input, call) => {

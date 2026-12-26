@@ -382,7 +382,11 @@ async function saidCompleted(paths, site) {
 
 async function settle({ options, profile, paths, out, store, actor, sleep, ctx, tenant, id, operationId }, { row, site }) {
   const { state, evidence } = options;
-  if (!['unknown', 'refused', 'failed', 'partial'].includes(row.state) || site?.state !== 'pending') {
+  // The one new case: an unknown add that does not own a pending row takes left_as_named.
+  // An unknown add that owns its pending row follows the rule of every add. The store
+  // reads add_id and decides; this command sees only the state of the row.
+  const free = row.state === 'unknown' && evidence === 'left_as_named';
+  if (!['unknown', 'refused', 'failed', 'partial'].includes(row.state) || (site?.state !== 'pending' && !free)) {
     refuse('This add is not open: it is completed, or its site is settled. Nothing was changed.');
   }
   const nonce = await nonceOf(paths, id, profile.accountId);
@@ -419,7 +423,9 @@ async function settle({ options, profile, paths, out, store, actor, sleep, ctx, 
     if (!nonce) out(`the Worker ${id} is taken as of this add: it holds the CLI mark and one attempt tag, the reply of the last child says completed, and the site accepted the saved login`);
   } else {
     await read();
-    out('What is listed above stays in the account. The site name stays held.');
+    // The row can be of this add, of another add or of a live site. The text claims no owner.
+    out('What is listed above stays in the account. ' + (site ? 'The site row stays (state ' + site.state + '), so the name stays held.'
+      : 'No site row is there, so this add holds no name.'));
   }
   await write(store, claimId => store.operations.settle({ claimId, actor, tenant, site: id, operationId, state, evidence }),
     'The add was changed by another command.');
