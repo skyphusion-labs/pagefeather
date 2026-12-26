@@ -22,31 +22,67 @@ A pattern is never the gate (TM-WC1202 T14). Two more layers, both opt-in so the
                     zip, a HAR, a storage state, a video, a screenshot, an unknown type) is DELETED from a walked
                     directory, because redact cannot scan it. Prints the count by extension, never a value.
 Usage: redact.py [--values-file F] [--enforce] <file or directory>...  Directories are walked.
+The order of masking (#3375): each round reads a text two ways and joins the places of both.
+  alone    every pattern, in its widest form, on the SAME text, so the value that one takes can never hide the key that another one needs.
+  in turn  the narrow forms, each on the text that the ones before it masked, as before #3375: a mask can take away what stopped a value. A wider form
+           stays out of this, so it can never take a key name from a later pattern.
+Rounds are repeated on the masked text until nothing more is found (at most PASSES), so a second run changes nothing.
+The bounds (#3375): the time of redact_text grows with the length of the text, not with its square. A user flag counts when a curl or wget word stands
+before it on the same line (a line that ends in a backslash goes on), at any distance. In a test report (lines that start with "title":) such a word in a
+title also counts for the titles after it, because a report prints a suite title and a test title on two lines.
+Known limits. Not masked:
+  - httpie: --auth user:pw and -a user:pw.
+  - A scheme URL whose password holds a slash, a space or a quote.
+  - A login with no scheme whose password holds : / or @ (user:pw@host). A host with no dot, port, tcp( or unix( (user:pw@name/db) is not seen as a host.
+  - A password of more than 256 characters: a curl pair keeps the part after the first 256, and a login with no scheme is not masked.
+Masked although it is no secret (the box log shipper then withholds the whole line): mailto:name@example.org, From:name@example.org,
+MAIL_FROM:name@example.org, curl --user-agent=probe:1.0, and any -u a:b that stands after a curl or wget word on one line.
+An open quote and the same quote later on the line can take the text between them, and then a JSON line loses a key or an item. That needs a command
+that was cut. No pattern can tell a JSON line from a log line, so this masks more, never less.
 Without --enforce a binary file (a NUL in its first 8 KiB, or a zip/png/webm/jpeg/gz) is left untouched: a trace.zip cannot be
 redacted without rewriting it, so traces stay on the laptop (docs/engineering/conformance.md). Prints one summary line.
 Exit 0, or 2 when a path is missing or a value file is unreadable (a collect step must STOP).
 """
 import base64
+import bisect
 import json
 import os
 import re
 import sys
 import urllib.parse
 
-URL = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]*://)([^/\s:@\"'<>]+):(?!\*\*\*@)([^@\s\"'<>/]+)@")
-# pf#3361: a curl or wget line whose user flag carries a user and password (short or long flag, space, = or quote), and the same pair before an @host with no scheme. Only the password goes.
-_CURL_HEAD = r"(?i)(\b(?:curl|wget)\b[^\n]{0,200}?\s(?:-[A-Za-z]*u|--user|--http-user|--ftp-user)(?:\s+|=)?"   # {0,200}: a bound, so a long line with no flag cannot cost quadratic time (pf#3375)
+# Each pattern starts at a fixed text or at the start of a run, and reads a run one time: the cost of redact_text grows with the length of the text (#3375).
+# A scheme URL: the look behind asks for one scheme character, so a long run of them is not read from each of its starts. A password with `@` goes to the last one.
+_URL_HEAD = r"((?<=[A-Za-z0-9+.-])://)([^/\s:@\"'<>]+):(?!\*\*\*@)"
+URL = re.compile(_URL_HEAD + r"([^@\s\"'<>/]+(?:@[^@\s\"'<>/?#]*(?=@))*)@")
+_URL_NARROW = re.compile(_URL_HEAD + r"([^@\s\"'<>/]+)@")
+# pf#3361: a user flag that carries a user and password (short or long flag, space, = or quote). Only the password goes. _curl_spans asks for the curl or wget word.
+# The flag cluster ends in `u`, or the pair is attached behind its FIRST `u`: one way to read each cluster.
+_FLAG_HEAD = r"(?i)(\s(?:(?:-[A-Za-z]*(?<=u)(?![A-Za-z])|--user|--http-user|--ftp-user|--proxy-user)(?:\s+|=)?|-[A-TV-Z]*u(?=[A-Za-z]))"
+_ESCAPED_STARS = r"(?:\\{1,4}x2a){3}"   # `***` as an escaped test name holds it (failure_rows.encode_name, then JSON): masked already
 # a QUOTED pair (a plain quote, or a JSON-escaped one): the opening quote is kept in group 2 and 3, and the password runs to the SAME closing quote, so a space or the other quote inside it goes too (ernst #3373 B1, B2)
-CURL_UQ = re.compile(_CURL_HEAD + r"(\\?)([\"'])[^\s:\"'\\]*:)(?!\*\*\*)((?:(?!\2\3)[^\n]){1,256})(?=\2\3)")   # the closing quote MUST exist (ernst #3373 B4): without it the mask would run to the line end and break the JSON around it
-CURL_U = re.compile(_CURL_HEAD + r"(?:\\?[\"'])?[^\s:\"'\\]*:)(?!\*\*\*)([^\s\"'\\]{1,256})")
-# user:pw@host with no scheme: the host must look like one (a dotted name, localhost, or a bracket), so a label like p:<hook>@<priority> is not a password (ernst #3373 B3)
-BARE_USERINFO = re.compile(r"(?<![\w/.:@%-])([A-Za-z0-9._~%-]+:)(?!\*\*\*@)([^\s@:/\"'<>]{1,256})@(?=(?:[A-Za-z0-9-]+\.[A-Za-z0-9.-]+|localhost\b|\[))")
+CURL_UQ = re.compile(_FLAG_HEAD + r"(\\?)([\"'])[^\s:\"'\\]*:)(?!\*\*\*)(?!" + _ESCAPED_STARS + r"\2\3)((?:(?!\2\3)[^\n]){1,256})(?=\2\3)")   # the closing quote MUST exist (ernst #3373 B4): without it the mask would run to the line end and break the JSON around it
+# unquoted. The wide form takes a backslash pair that is not a quote or a JSON line end as part of the password (ernst #3373, item 7 of pf#3375)
+_UNQUOTED_HEAD = _FLAG_HEAD + r"(?:\\?[\"'])?[^\s:\"'\\]*:)(?!\*\*\*)(?!" + _ESCAPED_STARS + r")"
+CURL_U = re.compile(_UNQUOTED_HEAD + r"((?:[^\s\"'\\]|\\\\[^\s\"'\\]|\\[^\s\"'\\nrt]){1,256})")
+_CURL_U_NARROW = re.compile(_UNQUOTED_HEAD + r"([^\s\"'\\]{1,256})")
+_NEAR = 200   # the distance from a curl word to its flag in the narrow form
+_CURL_WORD = re.compile(r"(?i)\b(?:curl|wget)\b")
+_LINE_END = re.compile(r"(?<!\\)(?<!\\\r)\n")   # a newline behind a backslash continues the line
+_TITLE_LINE = re.compile(r"(?m)^[ \t]*\"title\"[ \t]*:[^\n]*")
+# user:pw@host with no scheme: the host must look like one (a dotted name, localhost, a bracket, name:port, tcp( or unix( ), so a label like p:<hook>@<priority> is not a password (ernst #3373 B3).
+# The match starts at the start of a run; _bare_spans says which runs count.
+_BARE_HEAD = r"(?<![A-Za-z0-9._~%-])([A-Za-z0-9._~%-]+:)(?!\*\*\*@)([^\s@:/\"'<>]{1,256})@(?=(?:[A-Za-z0-9-]+\.[A-Za-z0-9.-]|localhost\b|\["
+BARE_USERINFO = re.compile(_BARE_HEAD + r"|(?:tcp|unix)\(|[A-Za-z][A-Za-z0-9-]*:[0-9]{1,5}(?![A-Za-z0-9_.])))")
+_BARE_NARROW = re.compile(_BARE_HEAD + r"))")
+_NO_START = re.compile(r"[\w/.:@%-]")
 # The white space around the optional quote is one run, or a run, a quote and a run: two open runs side by side cost the square of a long one.
 AUTH = re.compile(r"(?i)(authorization[\"']?\s*[:=]\s*(?:[\"']\s*)?(?:basic|bearer)\s+)([A-Za-z0-9+/=._~-]{4,})")
-COOKIE_NAMED = re.compile(r"(\bwordpress_[a-z_]*?_?[0-9a-f]{16,}=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
+# The name is read one time: a run that ends in 16 hex characters and `=`.
+COOKIE_NAMED = re.compile(r"(\bwordpress_[a-z0-9_]*(?<=[0-9a-f]{16})=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
 COOKIE_SETTINGS = re.compile(r"(\bwp-settings(?:-time)?-\d+=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
 COOKIE_HDR = re.compile(r"(?i)(\b(?:set-)?cookie[\"']?\s*[:=]\s*[\"']?)([^\"'\r\n]{4,})")
-COOKIE_PAIR = re.compile(r"([A-Za-z0-9_.%-]+=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
+COOKIE_PAIR = re.compile(r"(?<![A-Za-z0-9_.%-])([A-Za-z0-9_.%-]+=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
 # #1630: key (with an optional prefix or suffix and quote, a JSON-escaped quote too), the separator, the opening quote, then the value.
 _Q = r"(?:\\?[\"'])?"
 # The key words of the two shapes below. tests/ci/failure_text.py reads them too (#4176): a key added here is kept there with no other change.
@@ -88,6 +124,7 @@ ALLOW_EXT = (".log", ".json", ".txt")
 # Any other .jsonl is not allowlisted. The file is still text and is still read by the value and shape layers (and by scan.py).
 ROWS_NAME = re.compile(r"rows-[A-Za-z0-9][A-Za-z0-9._-]*\.jsonl")
 MIN_VALUE = 6
+PASSES = 8   # the most rounds of redact_text; a text with nothing to mask takes one round, most others two
 
 
 def _spans(s, rx, stop):
@@ -110,56 +147,170 @@ def _stars(_n):
     return "***"
 
 
-def _mask_shapes(s, mask):
-    """(text, count) with the values of the key, nonce and cookie-header shapes masked. All shapes read the SAME text, so the value one shape
-    takes can never hide the key another shape needs (`password => nonce: v`)."""
+def _shape_spans(s):
+    """The places of the values of the key, nonce and cookie-header shapes."""
     spans = _spans(s, SECRET_KV, _SECRET_END) + _spans(s, SECRET_ARROW, _SECRET_END) + _spans(s, WP_NONCE, _NONCE_END) + _spans(s, NONCE_ARROW, _NONCE_END)
     # every name=value pair of a Cookie or Set-Cookie header loses its value; the names stay, so the shape is readable
     for h in COOKIE_HDR.finditer(s):
         spans += [q.span(2) for q in COOKIE_PAIR.finditer(s, h.start(2), h.end(2))]
-    merged = []
-    for a, b in sorted(spans):
-        if merged and a < merged[-1][1]:
-            merged[-1][1] = max(merged[-1][1], b)
+    return spans
+
+
+def _accepted(s, rx, counts):
+    """The place of the last group of each match of rx that counts(match) takes. A match that does not count hides nothing: the search goes on one character later."""
+    out, pos = [], 0
+    while True:
+        m = rx.search(s, pos)
+        if m is None:
+            return out
+        if counts(m):
+            out.append(m.span(m.re.groups))
+            pos = m.end()
         else:
-            merged.append([a, b])
+            pos = m.start() + 1
+
+
+def _curl_spans(s, rx, near=False):
+    """The passwords of the user flags of rx that stand behind a curl or wget word. The words, line ends and title lines are each found one time.
+    near: the narrow form, one flag for each word, at most _NEAR characters behind it on the same line."""
+    ends = [m.end() for m in _CURL_WORD.finditer(s)]
+    if not ends:
+        return []
+    breaks = [] if near else [m.start() for m in _LINE_END.finditer(s)]
+    titles = [] if near else [m.span() for m in _TITLE_LINE.finditer(s)]
+    starts = [a for a, _b in titles]
+
+    def title_of(p):
+        t = bisect.bisect_right(starts, p) - 1
+        return t >= 0 and p < titles[t][1]
+
+    titled = next((w for w in ends if title_of(w)), None)
+    used = [0]   # near: where the last match ended. A word before that is used up
+
+    def behind(m):
+        p = m.start()
+        i = bisect.bisect_right(ends, p) - 1
+        if i < 0:
+            return False
+        if near:
+            if ends[i] < max(p - _NEAR, used[0] + 3) or "\n" in s[ends[i]:p]:
+                return False
+            used[0] = m.end()
+            return True
+        k = bisect.bisect_left(breaks, p)
+        return k == 0 or breaks[k - 1] < ends[i] or (titled is not None and titled <= p and title_of(p))
+
+    return _accepted(s, rx, behind)
+
+
+def _bare_spans(s, rx=BARE_USERINFO, near=False):
+    def login(m):
+        at = m.start()
+        if at == 0 or not _NO_START.match(s[at - 1]):
+            return True
+        if "~" in m.group(1)[:-2]:   # the user can start behind a `~` of the run
+            return True
+        return not near and s[max(0, at - 2):at] == "//" and s[max(0, at - 3):at - 2] != ":"   # //user:pw@host with no scheme
+
+    return _accepted(s, rx, login)
+
+
+def _last_groups(s, rx):
+    return [m.span(m.re.groups) for m in rx.finditer(s)]   # the LAST group of each pattern is the secret
+
+
+# every pattern, in its widest form
+_ALONE = (
+    lambda s: _last_groups(s, URL),
+    lambda s: _curl_spans(s, CURL_UQ),
+    lambda s: _curl_spans(s, CURL_U),
+    _bare_spans,
+    lambda s: _last_groups(s, AUTH),
+    lambda s: _last_groups(s, COOKIE_NAMED),
+    lambda s: _last_groups(s, COOKIE_SETTINGS),
+    _shape_spans,
+)
+# the narrow forms, in the order they ran before #3375
+_IN_TURN = (
+    lambda s: _last_groups(s, _URL_NARROW),
+    lambda s: _curl_spans(s, CURL_UQ, near=True),
+    lambda s: _curl_spans(s, _CURL_U_NARROW, near=True),
+    lambda s: _bare_spans(s, _BARE_NARROW, near=True),
+    lambda s: _last_groups(s, AUTH),
+    lambda s: _last_groups(s, COOKIE_NAMED),
+    lambda s: _last_groups(s, COOKIE_SETTINGS),
+    _shape_spans,
+    _shape_spans,   # a second time: a nonce input reaches its value over a bounded distance, and a mask before it makes that distance shorter
+)
+
+
+def _join(spans):
+    """spans sorted, with the ones that overlap joined."""
+    out = []
+    for a, b in sorted(spans):
+        if out and a < out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def _cut_out(s, spans, mask):
     out, end = [], 0
-    for a, b in merged:
+    for a, b in spans:
         out += [s[end:a], mask(b - a)]
         end = b
     out.append(s[end:])
-    return "".join(out), len(merged)
+    return "".join(out)
+
+
+def _places_in(spans, found):
+    """The places `found` of _cut_out(s, spans, _stars), as places of s. A place that touches a mask takes all that the mask stands for."""
+    firsts, shifts, shift = [], [0], 0
+    for a, b in spans:
+        firsts.append(a - shift)
+        shift += b - a - 3
+        shifts.append(shift)
+
+    def back(p, is_end):
+        i = bisect.bisect_left(firsts, p) if is_end else bisect.bisect_right(firsts, p)   # the masks that start before p
+        if i and p < firsts[i - 1] + 3 + is_end:
+            return spans[i - 1][1 if is_end else 0]
+        return p + shifts[i]
+
+    return [(back(a, False), back(b, True)) for a, b in found]
+
+
+def _read(s):
+    """(start, end) of every secret that one round finds in s."""
+    spans, chain, text = [], [], s
+    for stage in _ALONE:
+        spans += stage(s)
+    for stage in _IN_TURN:
+        found = [(a, b) for a, b in stage(text) if text[a:b] != "***"]
+        if found:
+            chain = _join(chain + _places_in(chain, found))
+            text = _cut_out(s, chain, _stars)
+    return _join(spans + chain)
+
+
+def secret_spans(s):
+    """(start, end) of each part of s that redact_text hides, as places in s itself. For a caller that joins these with the spans of another mask,
+    so that neither mask reads a text the other one has cut (tests/ci/failure_text.py)."""
+    spans, text = [], s
+    for _ in range(PASSES):
+        found = [(a, b) for a, b in _read(text) if text[a:b] != "***"]
+        if not found:
+            break
+        spans = _join(spans + _places_in(spans, found))
+        text = _cut_out(s, spans, _stars)
+    return spans
 
 
 def redact_text(s, mask=_stars):
     """Returns (text, count). Only the secret part changes; a clean text comes back identical. mask(n) is what stands for n secret characters."""
-    def hide(m):
-        a, b = m.span(m.re.groups)   # the LAST group of each pattern below is the secret
-        return m.string[m.start():a] + mask(b - a) + m.string[b:m.end()]
-
-    s, a = URL.subn(hide, s)
-    s, h = CURL_UQ.subn(hide, s)
-    s, h2 = CURL_U.subn(hide, s)
-    h += h2
-    s, i = BARE_USERINFO.subn(hide, s)
-    s, b = AUTH.subn(hide, s)
-    s, c = COOKIE_NAMED.subn(hide, s)
-    s, d = COOKIE_SETTINGS.subn(hide, s)
-    s, f = _mask_shapes(s, mask)
-    # A second time on the masked text: a nonce input reaches its value over a bounded distance, and a mask before it makes that distance shorter.
-    g = 0
-    if f:
-        s, g = _mask_shapes(s, mask)
-    return s, a + b + c + d + f + g + h + i
-
-
-def secret_spans(s):
-    """(start, end) of each part of s that redact_text hides, as places in s itself. s must hold no NUL character. For a caller that joins these
-    with the spans of another mask, so that neither mask reads a text the other one has cut (tests/ci/failure_text.py)."""
-    def nul(n):
-        return "\0" * n
-    # The second read is the key, nonce and cookie-header shapes on s as it is, with no earlier stage in front of them. Spans may overlap.
-    return [m.span() for out in (redact_text(s, nul)[0], _mask_shapes(s, nul)[0]) for m in re.finditer("\0+", out)]
+    spans = secret_spans(s)
+    return _cut_out(s, spans, mask), len(spans)
 
 
 def b64_alignments(v):
