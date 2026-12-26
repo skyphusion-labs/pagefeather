@@ -24,6 +24,7 @@ import kinds as K  # noqa: E402
 import latency as LAT  # noqa: E402
 from kinds import ABORT_LINE_RE, Refused, STEM_RE  # noqa: E402
 import record as REC  # noqa: E402
+import repeat_read as RR  # noqa: E402  (it imports this module: use RR inside functions only)
 
 COLLECT_DOMAIN = b"pf-conformance-collect-v1"
 MAX_BYTES = 65536
@@ -65,12 +66,16 @@ def _end_bad(e):
     """None when the end is well formed, else a FIXED word naming the first check that failed (#3256): never a value of the end."""
     if e is None:
         return None
-    if not isinstance(e, dict) or set(e) - {"latency", "failures", "line_src", "stream"} != {"end", "code", "line", "arms", "rc"}:   # "latency", "failures", "line_src" and "stream" are optional: a state written before them has none
+    if not isinstance(e, dict) or set(e) - {"latency", "failures", "repeats", "recording", "line_src", "stream"} != {"end", "code", "line", "arms", "rc"}:   # the six others are optional: a state written before them has none
         return "END_KEYS"
     if "latency" in e and not LAT.verdict_ok(e["latency"]):
         return "END_LATENCY"
     if "failures" in e and not FL.counts_ok(e["failures"]):
         return "END_FAILURES"
+    if "repeats" in e and not RR.counts_ok(e["repeats"]):
+        return "END_REPEATS"
+    if "recording" in e and not (isinstance(e["recording"], dict) and set(e["recording"]) <= set(C.SUITE_ARMS) and all(w in C.RECORDING_WORDS for w in e["recording"].values())):
+        return "END_RECORDING"
     if "line_src" in e and (e["line_src"] not in LINE_SRC or (e["line_src"] == "stream" and not e["line"])):
         return "END_LINE_SRC"
     if "stream" in e and (e["stream"] not in STREAM_CODES or e["line"]):

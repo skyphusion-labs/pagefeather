@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The reading side of the repeat runs in COLLECT (#4732, epic #4733; TM-RP1226 N8 to N12, SM-11, SM-12). Pure functions, no cloud call. collect.py and verdict.py do not call
-them yet.
+"""The reading side of the repeat runs in COLLECT (#4732, epic #4733; TM-RP1226 N8 to N12, SM-11, SM-12). Pure functions, no cloud call. classify.py, collect.py, collect_io.py,
+cstate.py and verdict.py call them.
 
   read_arm(data, arm, first)        repeats-<arm>.json of one box -> {"state", "rows"}: one row for each name of the signed FIRST failure names, never a name of the file
   box_verdict(failures, files)      every suite arm of one box, against the failures verdict of the same box
@@ -172,7 +172,8 @@ def read_arm(data, arm, first):
 
 
 def box_verdict(failures, files, deadline=False, scan="release"):
-    """failures: the failures verdict of the box (failures.box_verdict). files: its released members; `<member>.bad` marks an oversize or repeated one."""
+    """failures: the failures verdict of the box (failures.box_verdict). files: its released members; `<member>.bad` marks an oversize or repeated one, `<member>.held` one that the
+    scan did not release."""
     files = files or {}
     out = {}
     for arm, sec in failures.items():
@@ -183,6 +184,8 @@ def box_verdict(failures, files, deadline=False, scan="release"):
             out[arm] = {"state": "NO_REPORT", "rows": []}
         elif files.get(member(arm) + ".bad"):
             out[arm] = {"state": "REFUSED", "rows": [_row(n, reason="refused") for n in sec["names"]]}
+        elif files.get(member(arm) + ".held"):
+            out[arm] = {"state": "SCAN_HOLD", "rows": [_row(n, reason=_FILE_REASON["SCAN_HOLD"]) for n in sec["names"]]}
         else:
             out[arm] = read_arm(files.get(member(arm)), arm, sec["names"])
     return out

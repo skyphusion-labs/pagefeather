@@ -429,12 +429,44 @@ The pass that closes a round makes one verdict from the baseline `tests/ci/name_
 | Verdict | Meaning |
 |---|---|
 | `pass` | At least one suite arm is planned, every planned suite arm is proven (report read, no unread name, name count as counted, the test total of COLLECT's own `main`, and at least one test that passed), every planned job ended done, and no failed name blocks. |
-| `new failures` | A failed name blocks: a new name, or a new or unstable name with fewer than 5 repeat runs ("not repeated"). Until the repeat runs exist (#4732), every unstable name that fails blocks. |
+| `new failures` | A failed name blocks. The table below says when. |
 | `not measured` | No name blocks, but no suite arm was planned, a suite arm is not proven, or a job did not end done. |
+
+The box runs each first failure again, 5 times (#4732). The rule by name:
+
+| First failure | Blocks when |
+|---|---|
+| Known or by design | never |
+| New, WordPress or REST API | always |
+| New, WooCommerce browser | 1 or more of the 5 repeats fail, or there is no count |
+| Unstable (listed in the baseline) | all 5 repeats fail, or there is no count |
+
+The report gives `N of 5 repeats passed` for each first failure with a count. For a new or unstable name with no count it gives `not repeated: <word>`. Do not clear such a name by hand. Read the word:
+
+| Word | Meaning | Action |
+|---|---|---|
+| `no-file` | the box shipped no repeats file for the arm | read the repeat step in the job log of the box |
+| `scan-hold` | the broker scan did not release the file, or the whole box | read the scan hits of the run |
+| `refused` | the file broke its schema, had a name or itself two times, or needed too much redaction work | open an issue with the run id |
+| `too-large` | the file is over 1 MiB | open an issue with the run id |
+| `deadline` | the box was read after the round deadline | find why the box was late; start a new round |
+| `unread` | COLLECT could not read its own signed repeats object at close; `REPEATS_WRITE` in the codes of a pass means the write failed | check R2; start a new round |
+| `short` | a time limit cut the runs of this name | read the duration of the test; open an issue if it repeats |
+| `not-started` | the time for all repeats ended before this name | read how many names failed in the arm |
+| `over-name-cap` | more than 20 names of the arm needed repeats | fix the failures of the arm first |
+| `no-location` | the report gave no file and line for the name | open an issue with the run id |
+| `hint` | the baseline on the box calls the name known, and the baseline of `main` does not | compare the two baseline files |
+| `ambiguous` | two tests or two entries have this name | give each test its own title |
+| `bad-recording` | the repeat report does not state recording off | open an issue with the run id |
+| `no-report` | a repeat command left no report that could be read | read the repeat step in the job log of the box |
+| `no-entry` | the file has no entry for this name | open an issue with the run id |
+| `bad-count` | the entry does not have 5 runs and 0 to 5 passes | open an issue with the run id |
+
+The report also gives the recording setting of each suite arm run: `on`, `off`, or `unknown` when the box line is absent, has another shape or gives two words.
 
 A `pass` speaks only for what was planned, so the report says it in its first line, for example `pass (canary, 1 of 9 kinds)`. A round that pins a commit whose test total is not the total of `main` (for example an older release) is `not measured`.
 
-Read the result in the `verdict` job, the last job of the run that closed the round. It is red for `new failures`, for `not measured` and when there is no readable word, and green for `pass` and for a pass that closed no round. A later pass that finds a closed round which still holds its lock is red for its saved word in the same way. A line with no readable word ends with the result of the `collect` job. It holds no secret and no permission. The `collect` job stays green for a red word, so "Re-run failed jobs" after a failed `results-pr` never repeats `collect`. Until the repeat runs exist (#4732), each unstable name that fails blocks, and so does each new name of the WooCommerce browser suite, so most rounds are red.
+Read the result in the `verdict` job, the last job of the run that closed the round. It is red for `new failures`, for `not measured` and when there is no readable word, and green for `pass` and for a pass that closed no round. A later pass that finds a closed round which still holds its lock is red for its saved word in the same way. A line with no readable word ends with the result of the `collect` job. It holds no secret and no permission. The `collect` job stays green for a red word, so "Re-run failed jobs" after a failed `results-pr` never repeats `collect`.
 
 For `new failures` and `not measured`, COLLECT opens the issue `conformance round <tag>: test names verdict <word>`, and the results PR holds the same text: the baseline sha256, the COLLECT commit, and the names by class (40 at most, then a count). A missing latency arm is listed there and changes no verdict. The job log holds the word and its source line, and no test name. The save that closes the round also keeps the word, the baseline sha256, the COLLECT commit and the mode in the signed collect state (`run/<run id>/collect.json`), with no test name. After the lock is released, read them in the job log of the `collect` job of the run that closed the round, on the line `COLLECT verdict source baseline=... commit=... mode=...`, which follows the word and holds what was read back from that state.
 
