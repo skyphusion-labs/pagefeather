@@ -24,6 +24,10 @@
 # PF_TIER (run and baseline) names the tier ("Free DO", "Paid DO", "WfP", "Hyperdrive"): an exclude row that starts with
 # "[<tier>]" skips its spec on that tier only. Without PF_TIER no tier-scoped row applies, so the spec runs.
 #
+# PF_SPECS_FILE (run only, #4732) is a file of "file:line" filters. With PF_NAME_SECS the test phase is one Playwright command for each filter,
+# in the order of the file (line i of PF_GREPS_FILE is the pattern of filter i, given as PF_NAME_GREP), each ended after PF_NAME_SECS (KILL PF_NAME_KILL seconds later), and no command starts or runs past PF_TOTAL_SECS
+# from the start (box-job.sh gives 60 s less than its cap, so a name ends and its report is written while the output is still read). The i-th filter leaves <run-dir>/name-<i>.started, .json (its report) and .rc (its exit). wc runs setup and check-state once.
+#
 # DRY=1 prints the commands and runs nothing. Before "run": build the throwaway with the line from
 # prepare-content.sh, deploy it, then "runner.py prepare" writes <run-dir>/env. After both runs:
 #   runner.py summarize --report <run-dir>/report.json --out <run-dir>/results.json   (each run)
@@ -71,6 +75,23 @@ in_dir() { local d=$1; shift; echo "+ (cd $d && $*)"; [ "${DRY:-0}" = 1 ] || (cd
 # never written unmasked.
 redact_auth() { perl -pe 'BEGIN { $| = 1; $SIG{INT} = $SIG{TERM} = sub { alarm(3) unless $cut++ } } s/(authorization["'"'"']?\s*[:=]\s*["'"'"']?)(basic|bearer)\s+[A-Za-z0-9+\/=._~-]+/$1$2 <redacted>/gi'; }
 pw() { [ -z "${PF_CUT:-}" ] || return 130; "$@" 2>&1 | redact_auth; return "${PIPESTATUS[0]}"; }
+# The time bound of one name, in its own process group: INT at <seconds>, KILL <more> seconds later; exit 124 or 137 then.
+# Not `timeout -k`: the uutils timeout of Ubuntu 26.04 sends KILL at once when -k is given, so the INT never lands.
+bounded() {  # bounded <seconds> <more> <command>...
+  perl -e '
+    ($lim, $more) = splice @ARGV, 0, 2;
+    $pid = fork; exit 125 unless defined $pid;
+    if (!$pid) { setpgrp 0, 0; exec { $ARGV[0] } @ARGV; exit 127 }
+    setpgrp $pid, $pid;
+    $SIG{INT} = $SIG{TERM} = sub { kill "INT", -$pid };
+    $SIG{ALRM} = sub { if ($cut++) { $killed = 1; kill "KILL", -$pid } else { kill "INT", -$pid; alarm $more } };
+    alarm $lim;
+    1 until waitpid($pid, 0) == $pid;
+    $st = $?; alarm 0;
+    kill "KILL", -$pid;   # no process of the group stays after its name, also after a normal end
+    exit($killed ? 137 : 124) if $cut;
+    exit($st & 127 ? 128 + ($st & 127) : $st >> 8)' "$@"
+}
 # The shell that timeout runs must trap the cap's INT (#3696). timeout signals that shell and then its process group, and
 # without a trap bash sometimes ends on that pair while the Playwright pipeline is still running: box-job.sh then collects
 # before report.json exists. A handler, never an ignore: an ignored INT would be inherited by Playwright. The flag keeps a
@@ -110,12 +131,62 @@ gb_run_build() {
   tail -n 30 "$log" >&2 2>/dev/null || true
   return 1
 }
+# #4732: one Playwright command for each filter of the array "names" (see the head of this file). $1 is the folder, the rest the command.
+each_name() {
+  local d=$1; shift
+  local i=0 n=${#names[@]} left lim rc all=0
+  while [ "$i" -lt "$n" ] && [ -z "${PF_CUT:-}" ]; do
+    left=$((PF_TOTAL_SECS - SECONDS)); [ "$left" -gt 0 ] || break
+    lim=$PF_NAME_SECS; [ "$lim" -le "$left" ] || lim=$left
+    i=$((i + 1)); rc=0
+    echo "vps-run: name $i of $n, $lim s at most"
+    x rm -f "$run/report.json" "$run/name-$i.json" "$run/name-$i.rc"
+    x touch "$run/name-$i.started"
+    local -x PF_NAME_GREP=${greps[$((i - 1))]}
+    in_dir "$d" pw bounded "$lim" "$PF_NAME_KILL" "$@" "${names[$((i - 1))]}" ${specs[@]+"${specs[@]}"} || rc=$?
+    [ "${DRY:-0}" = 1 ] || echo "$rc" > "$run/name-$i.rc"
+    [ "${DRY:-0}" = 1 ] || [ ! -f "$run/report.json" ] || mv "$run/report.json" "$run/name-$i.json"
+    [ "$rc" = 0 ] || all=1
+  done
+  [ "$i" = "$n" ] || echo "vps-run: $((n - i)) names did not start"
+  return "$all"
+}
 playwright() { # dir config: run Playwright with OUR wrapper config (exclusions, one worker, JSON report)
   local d=$1
-  local -a specs=()
-  # PF_SPECS: word-split on spaces on purpose (each word is one Playwright file filter).
-  [ -z "${PF_SPECS:-}" ] || read -r -a specs <<< "$PF_SPECS"
+  local -a specs=() names=() greps=()
+  if [ -n "${PF_SPECS_FILE:-}" ]; then
+    # #4732: the repeat runs of a box. One filter on each line, "file:line", read as data: never split, never an option (TM-RP1226 N7).
+    # A line of another form, or no line, is a STOP: an empty filter would run the whole suite.
+    local f
+    while IFS= read -r f; do
+      [[ $f =~ ^[A-Za-z0-9._/][A-Za-z0-9._/-]*:[0-9]+$ ]] || { echo "vps-run: STOP: PF_SPECS_FILE holds a line that is not file:line" >&2; exit 3; }
+      specs+=("$f")
+    done < "$PF_SPECS_FILE"
+    [ "${#specs[@]}" != 0 ] || { echo "vps-run: STOP: PF_SPECS_FILE holds no filter" >&2; exit 3; }
+    if [ -n "${PF_NAME_SECS:-}" ]; then
+      local v
+      for v in "$PF_NAME_SECS" "${PF_TOTAL_SECS:-}" "${PF_NAME_KILL:-}"; do
+        [[ $v =~ ^[1-9][0-9]{0,4}$ ]] || { echo "vps-run: STOP: PF_NAME_SECS needs numbers in PF_TOTAL_SECS and PF_NAME_KILL" >&2; exit 3; }
+      done
+      names=("${specs[@]}"); specs=()
+      # One pattern for each filter (a loop holds several names on one file:line). Every title character is a \uXXXX escape: a line of another form is a STOP.
+      local g form='^\\u0020[]A-Za-z0-9\()?:@+*$]+$'
+      while IFS= read -r g; do
+        [[ $g =~ $form ]] || { echo "vps-run: STOP: PF_GREPS_FILE holds a line that is not a name pattern" >&2; exit 3; }
+        greps+=("$g")
+      done < "${PF_GREPS_FILE:-/dev/null}"
+      [ "${#greps[@]}" = "${#names[@]}" ] || { echo "vps-run: STOP: PF_GREPS_FILE needs one line for each filter" >&2; exit 3; }
+    fi
+  else
+    # PF_SPECS: word-split on spaces on purpose (each word is one Playwright file filter).
+    [ -z "${PF_SPECS:-}" ] || read -r -a specs <<< "$PF_SPECS"
+  fi
   [ "${#specs[@]}" = 0 ] || echo "vps-run: SUBSET run, file filters: ${specs[*]}"
+  case ${PF_REPEAT_EACH:-} in
+    '') ;;
+    [1-9]) specs+=("--repeat-each=$PF_REPEAT_EACH") ;;
+    *) echo "vps-run: STOP: PF_REPEAT_EACH must be 1 to 9" >&2; exit 3 ;;
+  esac
   # PF_BROWSER=browser-run: the browsers are Cloudflare Browser Run (hosted Chromium over CDP), not local ones.
   # pf-browser-run.cjs is preloaded into the runner and each worker; it needs PF_BROWSER_RUN_ACCOUNT and
   # PF_BROWSER_RUN_TOKEN_FILE (never the token itself). Each worker logs "@event browser-run" with the remote version.
@@ -125,7 +196,7 @@ playwright() { # dir config: run Playwright with OUR wrapper config (exclusions,
     export NODE_OPTIONS="--require $here/pf-browser-run.cjs${NODE_OPTIONS:+ $NODE_OPTIONS}"
     echo "vps-run: BROWSER RUN (Cloudflare, hosted Chromium over CDP), workers ${PF_WORKERS:-1}"
   fi
-  x python3 -I "$here/runner.py" config --suite "$suite" --suite-dir "$src/$e2e" --run-dir "$run" ${pf_stock:+--stock} ${PF_TIER:+--tier "$PF_TIER"}
+  x python3 -I "$here/runner.py" config --suite "$suite" --suite-dir "$src/$e2e" --run-dir "$run" ${pf_stock:+--stock} ${PF_TIER:+--tier "$PF_TIER"} ${PF_RECORDING:+--recording "$PF_RECORDING"}
   case "$suite" in
     wc|wc-api|wc-cpt) # Two phases, so the login is asserted BEFORE any test (lead ruling): the setup projects
         # (global authentication, site setup; install wc is dropped in pf-conformance.config.mjs),
@@ -153,14 +224,22 @@ playwright() { # dir config: run Playwright with OUR wrapper config (exclusions,
         local -a pargs=()
         local pj; for pj in "${projs[@]}"; do pargs+=("--project=$pj"); done
         rc=0
-        in_dir "$src/plugins/woocommerce" pw pnpm exec playwright test --config=tests/e2e/pf-conformance.config.mjs "${pargs[@]}" --no-deps ${specs[@]+"${specs[@]}"} || rc=$?
+        if [ "${#names[@]}" != 0 ]; then
+          each_name "$src/plugins/woocommerce" pnpm exec playwright test --config=tests/e2e/pf-conformance.config.mjs "${pargs[@]}" --no-deps || rc=$?
+        else
+          in_dir "$src/plugins/woocommerce" pw pnpm exec playwright test --config=tests/e2e/pf-conformance.config.mjs "${pargs[@]}" --no-deps ${specs[@]+"${specs[@]}"} || rc=$?
+        fi
         # The wc checkout keeps one test-results folder for every run: copy this run's traces into the run dir, so the
         # next run cannot overwrite the evidence (sb1120: the wc-api traces were gone after the next wc run).
         if [ "${DRY:-0}" != 1 ] && [ -d "$src/$e2e/test-results" ]; then rm -rf "$run/test-results"; cp -R "$src/$e2e/test-results" "$run/test-results"; fi
         return "$rc" ;;
     # Media specs copy ./assets/ from the process directory. Upstream cwd is test/e2e (#980).
     gb) in_dir "$src/$e2e" pw npx playwright test --config=pf-conformance.config.mjs ${specs[@]+"${specs[@]}"} ;;
-    *) in_dir "$d" pw npx playwright test --config="$e2e/pf-conformance.config.mjs" ${specs[@]+"${specs[@]}"} ;;
+    *) if [ "${#names[@]}" != 0 ]; then
+         each_name "$d" npx playwright test --config="$e2e/pf-conformance.config.mjs"
+       else
+         in_dir "$d" pw npx playwright test --config="$e2e/pf-conformance.config.mjs" ${specs[@]+"${specs[@]}"}
+       fi ;;
   esac
 }
 

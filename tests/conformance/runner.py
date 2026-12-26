@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The conformance runner of #759: the upstream browser suites against a THROWAWAY site.
 
-    runner.py prepare --suite wp|wc|wc-api|gb --base-url https://<site> --cache on|off|on-unverified [--arm a] --run-dir <dir>
+    runner.py prepare --suite wp|wc|wc-api|gb --base-url https://<site> --cache on|off|on-unverified [--arm a] [--skip-welcome-guide] --run-dir <dir>
     runner.py config  --suite wp|wc|wc-api|gb --suite-dir <upstream e2e dir> --run-dir <dir> [--stock]
     runner.py check-state --base-url https://<site> --state <storage state json> [--state ...]
     runner.py summarize --report <playwright json> --out <results.json>
@@ -351,7 +351,11 @@ def cmd_prepare(a):
     site.login(user, password)
     say("admin: form login and REST nonce ok")
     if a.suite in ("wp", "gb"):
-        editor_welcome_verify(site)
+        if a.skip_welcome_guide:
+            say("block editor: welcome guide NOT CHECKED (repeat run): the global setup of the suite resets the preference "
+                "at the start of every run, so it says nothing about the seed")
+        else:
+            editor_welcome_verify(site)
     cache, served, raw = check_cache(site, a.cache)
     pairs = [("WP_BASE_URL", site.base), ("WP_USERNAME", user)]
     if a.suite in ("wc", "wc-api", "wc-cpt"):
@@ -490,7 +494,14 @@ def pf_workers():
     return int(n)
 
 
-def config_text(suite, run_dir, suite_dir, stock=False, tier=None):
+# #4715, TM-RP1226 N18: whether an arm records. "on" leaves upstream's own trace, screenshot and video settings; "off" turns
+# all three off. The config puts the word in config.metadata.pfRecording, so the JSON report of the run states what it ran with.
+RECORDING = ("on", "off")
+
+
+def config_text(suite, run_dir, suite_dir, stock=False, tier=None, recording="on"):
+    if recording not in RECORDING:
+        raise Stop("recording must be one of %s" % ", ".join(RECORDING))
     rows = read_excludes(suite, tier)
     ign = [r.path for r in rows if r.kind == "file"]
     titles = [(r.path, r.title) for r in rows if r.kind == "title"]
@@ -597,11 +608,21 @@ def config_text(suite, run_dir, suite_dir, stock=False, tier=None):
     if os.environ.get("PF_BUNNY_CONFORMANCE_ORIGIN") or os.environ.get("PF_AZION_CONFORMANCE_ORIGIN"):
         if suite != "wp" or stock:
             raise Stop("Direct existing-site mode runs the WordPress suite only")
+        recording = "off"   # a run on an existing site never records, whatever was asked
         lines += [
-            "const privateUse = { trace: 'off', screenshot: 'off', video: 'off', serviceWorkers: 'block' };",
+            "const privateUse = { serviceWorkers: 'block' };",
             "config.use = { ...config.use, ...privateUse };",
             "config.projects = config.projects?.map( ( p ) => ( { ...p, use: { ...p.use, ...privateUse } } ) );",
         ]
+    if recording == "off":
+        lines += [
+            "const noRecording = { trace: 'off', screenshot: 'off', video: 'off' };",
+            "config.use = { ...config.use, ...noRecording };",
+            "config.projects = config.projects?.map( ( p ) => ( { ...p, use: { ...p.use, ...noRecording } } ) );",
+        ]
+    lines.append("config.metadata = { ...upstream.metadata, pfRecording: %s };" % json.dumps(recording))
+    # #4732: several names can share file:line (a loop). For a repeat run of one name, vps-run.sh gives its anchored pattern as an env value, never as a command word.
+    lines.append("if ( process.env.PF_NAME_GREP ) config.grep = new RegExp( process.env.PF_NAME_GREP );")
     lines.append("export default config;")
     return "\n".join(lines) + "\n"
 
@@ -612,7 +633,8 @@ def cmd_config(a):
         raise Stop("no upstream config %s" % up)
     p = os.path.join(a.suite_dir, "pf-conformance.config.mjs")
     with open(p, "w") as f:
-        f.write(config_text(a.suite, a.run_dir, a.suite_dir, stock=getattr(a, "stock", False), tier=getattr(a, "tier", None)))
+        f.write(config_text(a.suite, a.run_dir, a.suite_dir, stock=getattr(a, "stock", False), tier=getattr(a, "tier", None),
+                            recording=getattr(a, "recording", "on")))
     print(p)
 
 
@@ -838,6 +860,7 @@ def main(argv=None):
     p.add_argument("--base-url", required=True)
     p.add_argument("--cache", choices=("on", "off", "on-unverified"), required=True)
     p.add_argument("--arm", help="the experiment arm this run belongs to (#1277 round 2); --cache on-unverified needs --arm a")
+    p.add_argument("--skip-welcome-guide", action="store_true", help="repeat runs only (#4732): do not check the editor welcome guide, which an earlier run of the suite has reset")
     p.add_argument("--run-dir", required=True)
     p = sub.add_parser("config")
     p.add_argument("--suite", choices=("wp", "wc", "wc-api", "wc-cpt", "gb"), required=True)
@@ -845,6 +868,7 @@ def main(argv=None):
     p.add_argument("--run-dir", required=True)
     p.add_argument("--stock", action="store_true", help="a stock baseline: upstream's own config (baseURL, storageState, globalSetup; for wc its projects too) plus our exclusions (wp, gb, wc, wc-api)")
     p.add_argument("--tier", choices=TIERS, help="the tier this run is on: applies its tier-scoped exclude rows")
+    p.add_argument("--recording", choices=RECORDING, default="on", help="off: no trace, screenshot or video (#4715); on: upstream's own settings")
     p = sub.add_parser("wp-env-without-gutenberg-plugin", help="write the gb wp-env config with the Gutenberg plugin not mounted (the core-only stock arm)")
     p.add_argument("--suite-dir", required=True, help="the Gutenberg checkout (it holds .wp-env.test.json)")
     p = sub.add_parser("check-state")
