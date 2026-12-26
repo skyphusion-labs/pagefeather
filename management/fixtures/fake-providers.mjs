@@ -314,6 +314,8 @@ export function fakeCloud({ app = false } = {}) {
       const zone = state.pullzones.get(key);
       if (!zone) return reply(404);
       if (method === 'DELETE') { state.pullzones.delete(key); return reply(204); }
+      // As measured (#4730): a provider name is taken only for the zone that it belongs to.
+      if (action === '/addHostname' && json.Hostname.endsWith('.b-cdn.net') && json.Hostname !== `${zone.Name}.b-cdn.net`) return reply(400);
       if (action === '/addHostname') { zone.Hostnames.push({ Value: json.Hostname, ForceSSL: false }); return reply(204); }
       if (action === '/setForceSSL') { zone.Hostnames.find(item => item.Value === json.Hostname).ForceSSL = json.ForceSSL; return reply(204); }
       if (method === 'POST') { Object.assign(zone, json); return reply(200, {}); }

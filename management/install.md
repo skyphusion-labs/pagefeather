@@ -169,7 +169,14 @@ First look in the dashboard of the provider. If the resource is not there, add
 `--accept-unproven-delete KIND` to `remove` (`database`, `script` or `pullzone`; with
 `--delete-store` for the database). It records the resource as removed, says that this is not
 proven, and exits 3. Each later `remove` of this record also exits 3. When it accepts the
-database, no revoke of the service store token can be sent, and it says so.
+database, no revoke of the service store token can be sent, and it says so. With the database it also
+deletes the private copies and the list of rights that a restore gave back: you say that the store is
+gone. The store id and the writer generation stay in the record. So if that generation is not 1, the
+next `install` stops at the new store and names the way on. If it is 1, `install` ends.
+
+While the database can still be there (it is kept, its delete failed, or its service token was not
+proven to be ended), `remove --delete-store` keeps the private copies, an open restore and the list of
+rights.
 
 A Bunny key of another account also reads "absent". So the option is taken only when the key
 works (the provider answers a read) and one of these is true:
@@ -201,6 +208,10 @@ Passkeys belong to the host name of the service. Use a name on a domain that you
 provider name (`workers.dev`, `b-cdn.net`) cannot move with you. Give no first registration
 link until you run `install --accept-host-name HOST`. A new host name ends every passkey.
 
+On Bunny the default `b-cdn.net` name belongs to one pull zone. `remove` deletes the zone, also when
+it keeps the store, so the next `install` has another name and the old passkeys do not work there. The
+commands take the old name out of the record and say so. A name that you gave with `--origin` stays.
+
 ## Local target
 
 `install --provider local` makes a SQLite store file with mode 600 beside the record, applies
@@ -210,11 +221,13 @@ and it is refused. To move a store to a new schema, stop the service and run
 `upgrade --provider local`. See [the next part](#move-to-a-new-store-version).
 
 `remove --provider local` keeps the store file and the record, and prints the path of the store.
-With `--delete-store` it checks the store file first. It then deletes the private copies, the store
-file, its `-wal`, `-shm` and `-journal` files, and last the record. It deletes only a regular file
+With `--delete-store` it checks the store file first. It then deletes the store file,
+its `-wal`, `-shm` and `-journal` files, the private copies, and last the record. It deletes only a regular file
 that the record names and that holds the store id of the record. It deletes nothing for a link, a directory, another store or a missing store. If a delete
 fails, it says which files it deleted and keeps the record. Run it again to finish. A run that
-finishes a delete removes only the side files that were there at the store id check.
+finishes a delete removes only the side files that were there at the store id check. The record is the
+only list of the files of an earlier store move, and `remove` names them. After the record is deleted,
+nothing names them. A file `STORE.restore` of a restore that a crash stopped is deleted with the store.
 
 It refuses while the local service runs. It checks two things: a program that answers on the
 port of the record, and a transaction on the store file. It does not see a service that was
@@ -237,6 +250,13 @@ before anything is made.
 
 A store that is paused, because a store move is not finished, is refused too. If an older package
 stopped in the middle of its first `install`, finish that install with the same package.
+
+**An older store with no complete service.** `remove` deletes the service and keeps the store. `upgrade`
+needs the service, and this package does not install on an older store. So run `install` with the older
+package first, and then `upgrade` with this one. The message names the version of the older package when
+the record knows it. On Bunny, run `install` with this package before that: it changes nothing in the
+store, but it takes the old default host name out of the record. Bunny refuses that name for the new
+pull zone, and package 0.8.0 then stops with `provider_refused (HTTP 400)`.
 
 1. Run `upgrade`. It prints what will change and the grants to check, and it changes nothing.
 2. Run `upgrade --confirm-store-version 4`. The command makes a private copy, compares it with the
@@ -293,6 +313,11 @@ back.
    [the private copies](#the-private-copy): delete them with this package before its
    `remove --delete-store`.
 
+If `remove` deleted the service, step 1 is not necessary, and only `--from file` is possible. This is
+also so for a restore that was open when you ran `remove`: the printed command has `--from file`. If only
+a part of the service is left, run `remove` first. After the restore, run `install` with the older
+package in place of its `upgrade` in step 5.
+
 **The rights that come back.** `restore` compares the rows of the copy with the rows of the store. It
 lists each live token, grant, passkey that was not revoked, active enrollment and one-person policy
 of the copy that the store does not have now. If the audit trail after the copy is not whole, or the
@@ -345,13 +370,15 @@ refuses such a store:
 - A version 1 store has no writer generation, so no older service refuses it. `restore` starts no
   Time Travel call for a version 1 copy.
 
-1. Run `copies` with this package. It says that the store went back, names the rights of the list
+1. Run `copies` with this package. It cannot see a store with the same writer generation: see the
+   exception at the end of this part. For each other store it says that the store went back, names the rights of the list
    that are there again, and prints the `restore` command. It names the last copy of the generation
    of the record. If there is none, it names the newest copy, and that one can be older than the lost
    state. If the record names no copy, this package cannot use the store again: the one way on is
    `remove --delete-store`, which deletes all management data, and then `install`. The new store has a
    new store id and writer generation 1, so no earlier service can use it. If the delete of the
-   database was not proven, the record keeps both, and `install` stops and names the way on.
+   database was not proven, the record keeps both, and `install` stops and names the way on, unless the
+   generation is 1.
 2. Run that command. The count is `unknown`, because the store does not show what was lost.
 3. Do the work of the list again, before the service answers and before the older `upgrade`.
 4. Run the older `upgrade` again.
@@ -367,7 +394,7 @@ This package refuses it and does not add the row. Its message names the way on: 
 new start with no management data. On Cloudflare and Bunny the new start is `remove --delete-store`
 and then `install`. On local, `remove --delete-store` refuses such a store, because nothing shows that
 it is the one of the record. Stop the service, delete the store file, its side files (`-wal`, `-shm`
-and `-journal`) and the record by hand, and run `install`. The record is the only list of the other
+and `-journal`), a file `STORE.restore` if there is one, and the record by hand, and run `install`. The record is the only list of the other
 files, such as the private copies: run `remove` before that. It deletes nothing and names them.
 
 A request that closes the store can also land late. It changes nothing, with one exception: a version 1

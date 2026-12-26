@@ -128,7 +128,7 @@ export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep, 
       const state = await stateOf(driver);
       if (!state.writer) {
         refuse(`The new store has no writer row: only a store of writer generation 1 gets one, and the record has ${generation}. ` +
-          'A record keeps its generation when the delete of its database was not proven. Run "remove --delete-store", and then "install".');
+          'A record keeps its generation when the delete of its database was not proven, or when an older package did it. Run "remove --delete-store", and then "install".');
       }
       return state;
     },
