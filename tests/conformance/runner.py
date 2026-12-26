@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The conformance runner of #759: the upstream browser suites against a THROWAWAY site.
 
-    runner.py prepare --suite wp|wc|wc-api|gb --base-url https://<site> --cache on|off|on-unverified [--arm a] --run-dir <dir>
+    runner.py prepare --suite wp|wc|wc-api|gb --base-url https://<site> --cache on|off|on-unverified [--arm a] [--skip-welcome-guide] --run-dir <dir>
     runner.py config  --suite wp|wc|wc-api|gb --suite-dir <upstream e2e dir> --run-dir <dir> [--stock]
     runner.py check-state --base-url https://<site> --state <storage state json> [--state ...]
     runner.py summarize --report <playwright json> --out <results.json>
@@ -351,7 +351,11 @@ def cmd_prepare(a):
     site.login(user, password)
     say("admin: form login and REST nonce ok")
     if a.suite in ("wp", "gb"):
-        editor_welcome_verify(site)
+        if a.skip_welcome_guide:
+            say("block editor: welcome guide NOT CHECKED (repeat run): the global setup of the suite resets the preference "
+                "at the start of every run, so it says nothing about the seed")
+        else:
+            editor_welcome_verify(site)
     cache, served, raw = check_cache(site, a.cache)
     pairs = [("WP_BASE_URL", site.base), ("WP_USERNAME", user)]
     if a.suite in ("wc", "wc-api", "wc-cpt"):
@@ -812,6 +816,7 @@ def main(argv=None):
     p.add_argument("--base-url", required=True)
     p.add_argument("--cache", choices=("on", "off", "on-unverified"), required=True)
     p.add_argument("--arm", help="the experiment arm this run belongs to (#1277 round 2); --cache on-unverified needs --arm a")
+    p.add_argument("--skip-welcome-guide", action="store_true", help="repeat runs only (#4732): do not check the editor welcome guide, which an earlier run of the suite has reset")
     p.add_argument("--run-dir", required=True)
     p = sub.add_parser("config")
     p.add_argument("--suite", choices=("wp", "wc", "wc-api", "wc-cpt", "gb"), required=True)

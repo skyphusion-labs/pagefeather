@@ -725,8 +725,14 @@ mutate "$here/box-job.sh" "$T/m/rep13.sh" 'repeat_count "$label" not-run   #' ':
 ok "MUTANT the counts are written only after the recorded run: the cases go red" "$(reps "$T/m/rep13.sh" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/rep14.sh" 'case $rc in 0|1)' 'case $rc in *)'
 ok "MUTANT a cut recorded run is evidence that ran: the cases go red" "$(reps "$T/m/rep14.sh" && echo 1 || echo 0)"
-mutate "$here/box-job.sh" "$T/m/rep10.sh" '"$(repeat_name_secs "$label")"; log' '""; log'
+mutate "$here/box-job.sh" "$T/m/rep10.sh" '"$(repeat_name_secs "$label")"; repeat_note' '""; repeat_note'
 ok "MUTANT the counted run is one command for all names: the cases go red" "$(reps "$T/m/rep10.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep15.sh" '--run-dir "$rdir" --skip-welcome-guide )' '--run-dir "$rdir" )'
+ok "MUTANT the repeat prepare checks the welcome guide: the cases go red" "$(reps "$T/m/rep15.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep16.sh" '|| return "$REPEAT_REFUSED_RC"' '|| return 1'
+ok "MUTANT a refused prepare has the exit of a failed test: the cases go red" "$(reps "$T/m/rep16.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/rep17.sh" '--cache on --run-dir "$R" )' '--cache on --run-dir "$R" --skip-welcome-guide )'
+ok "MUTANT the scored prepare skips the welcome guide: the cases go red" "$(reps "$T/m/rep17.sh" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/rep11.sh" '*) echo none;; esac; }' '*) echo w-b-dosql;; esac; }'
 ok "MUTANT an unknown SITE_KIND gets the hint of a kind: the cases go red" "$(reps "$T/m/rep11.sh" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/tier.sh" 'PF_TIER=$arm_tier timeout' 'PF_TIER=WfP timeout'
