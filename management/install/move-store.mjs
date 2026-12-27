@@ -93,14 +93,14 @@ async function fileSnapshot(recordPath, digest) {
 // old store is retired.
 const NO_SNAPSHOT = 'The old store is retired, and without this file the move cannot end and cannot be ' +
   'cancelled. The old store stays closed to writes.';
-const newStoreGone = (record, recordPath) => `not confirmed: the new database is ${record.steps[record.move.key]?.state === 'abandoned' ? 'given up by you' : 'gone'}, ` +
+export const newStoreGone = (record, recordPath) => `the new database is ${record.steps[record.move.key]?.state === 'abandoned' ? 'given up by you' : 'gone'}, ` +
   'and the old store is retired. The old store stays closed to writes, and no command opens it again. ' +
   `What is left: the old database${snapshotLeft(recordPath) ? ` and the snapshot file ${snapshotPath(recordPath)}` : ''}. They hold the data. To delete them, run: ${deleteAll(record, recordPath)}`;
 // A local run makes the lost file again from the snapshot file.
 const NEW_STORE_REMADE = 'not confirmed: the new database is gone, and the old store is retired. The old store ' +
   'stays closed to writes. Run "move-store" again: it makes the new file again and ends the move.';
 
-const newestEvent = async driver =>
+export const newestEvent = async driver =>
   (await driver.read({ sql: 'SELECT event, digest FROM audit ORDER BY seq DESC LIMIT 1', params: [] })).rows[0];
 
 export async function moveStore(target, { recordPath, options, out, actor, lossWindow = target.lossWindow ?? LOSS_WINDOW }) {
@@ -134,7 +134,7 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
             .map(name => [name, newClaimId()])) };
         save();
       } else {
-        if (record.move.cancelling) refuse(target.way?.(record) ?? 'This move is being cancelled. Run "move-store --cancel" again. Nothing was changed.');
+        if (record.move.cancelling) refuse(await target.way?.(record) ?? 'This move is being cancelled. Run "move-store --cancel" again. Nothing was changed.');
         await target.again(record, options);
       }
       const move = record.move;
@@ -220,7 +220,7 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
     async function cancel() {
       const move = record.move ?? refuse('There is no move to cancel.');
       if (move.pointed) {
-        refuse(target.way?.(record) ?? 'The new store is active, so this move cannot be cancelled. Run "move-store" to finish it. ' +
+        refuse(await target.way?.(record) ?? 'The new store is active, so this move cannot be cancelled. Run "move-store" to finish it. ' +
           'Only a new move goes back. Nothing was changed.');
       }
       // The record says "cancelling" only when the cancel can go on: from then "move-store" does not go on.
@@ -234,7 +234,7 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
         // After a cancel started, "move-store" does not go on. So the cancel makes a lost local file again.
         const remake = target.remakes && move.cancelling;
         if (!made && !remake) {
-          out(target.remakes ? NEW_STORE_REMADE : newStoreGone(record, recordPath));
+          out(target.remakes ? NEW_STORE_REMADE : `not confirmed: ${newStoreGone(record, recordPath)}`);
           return 3;
         }
         let destination;

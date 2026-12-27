@@ -656,11 +656,14 @@ it can be the last copy. On Bunny, this read makes a read-only store token that 
 does. After the move ended, run `upgrade`.
 
 If version 0.8.0 began a move, the service was then removed, and the new database is gone, version 0.8.0 cannot
-go on: its `install` stops at the new database. The old database still holds the data. Run
+go on: its `install` stops at the new database. The old database still holds the data. `move-store --cancel` of this
+package reads the old store and says what comes next. If the old store is not retired, run
 `remove --accept-unproven-delete` with the name of the new store that `status` prints. Here your word only takes
 the new store out of the record, and the command exits with 3. The move and the snapshot file stay. Then run
 `install --writes off` and `move-store --cancel` of version 0.8.0, and `upgrade` of this package. Your word is
-taken only when no part of the service is left and the old database is there with the store of this install.
+taken only when no part of the service is left and the old database is there with the store of this install. If the
+old store is retired, your word is refused, and the move and the new store stay in the record: that is the first of the
+two cases below.
 
 While a store of the record is not there, the lines of `status` for the move and for its snapshot file do not
 name `move-store`, also when that store is of an earlier move. First do what the line of that store says. That

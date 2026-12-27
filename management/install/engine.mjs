@@ -9,7 +9,7 @@ import { managementStore, newClaimId } from '../store.mjs';
 import { fromService } from './api.mjs';
 import { quiet, readerFor } from './quiet.mjs';
 import { HIDDEN, auditLines, quoted, tenantLine } from './audit-lines.mjs';
-import { dropSnapshot, keptMove, moveEnd, moveOpen, moveStore, notOurMove, OLD_MOVE, snapshotLeft, snapshotLine, snapshotPath, UNFINISHED } from './move-store.mjs';
+import { dropSnapshot, keptMove, moveEnd, moveOpen, moveStore, newStoreGone, notOurMove, OLD_MOVE, snapshotLeft, snapshotLine, snapshotPath, UNFINISHED } from './move-store.mjs';
 import { commandLine, copyPath, deleteAll, EMPTY_STORE, givenUp, HALF_STORE, isMovedName, kindOf, loadRecord, locked, movedName, newRecord, noOpenRestore, oldGivenUp, oldKept, OLD_SCHEMA, OPEN_FENCE, openFence, PART_LEFT, refuse, reopen, restoreLine,
   saveRecord, switchDiffers, switchText, unknownSteps } from './record.mjs';
 import { giveUpSteps } from './give-up.mjs';
@@ -138,7 +138,9 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       changeHost: '--change-host-name-ending-passkeys', ignoreExisting: '--ignore-existing-service' },
     remove: { deleteStore: '--delete-store', acceptUnproven: '--accept-unproven-delete' },
   };
-  const word = value => /^[\w.:/-]+$/.test(value) ? value : quoted(String(value).replace(HIDDEN, '?'));
+  // A value of a provider or of the owner cannot make a line or hide a part of one.
+  const shown = value => quoted(String(value).replace(HIDDEN, '?'));
+  const word = value => /^[\w.:/-]+$/.test(value) ? value : shown(value);
   function commandOf(record, { verb = 'install', resolve = {}, abandon = [], ...options }) {
     const same = verb === 'move-store' && record.fence ? 'install' : verb;
     const flags = Object.entries(OPTIONS[same] ?? {}).flatMap(([name, flag]) => options[name] === true ? [flag]
@@ -161,13 +163,14 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     [...needed, 'domain'].every(kind => (record.steps[kind]?.state ?? 'deleted') === 'deleted');
   // Why a recorded resource is not there, and the commands that go on (#4750, #4791, #4801). The data of a store went
   // with it, so no command makes a store again. absent: the other resources that this command did not find.
-  // other: what "twins" says of another database with this name.
-  function goneWay(record, key, step, absent = new Set(), other = '') {
+  // other: what "twins" says of another database with this name. back: the old store was read, and it can be opened again.
+  function goneWay(record, key, step, absent = new Set(), other = '', back = false) {
     const { move, steps } = record;
     const why = ` ${step.deleteSent === undefined ? 'The record holds no delete of it: another hand deleted it, or this key does not see it'
       : 'A "remove" that did not end sent its delete'}. ${other}`;
     if (kindOf(key) !== 'database') return `${why}Run "remove", and then "install".`;
-    if (blocksOlder(record, key)) return `${why}The old store has the data. If the new one is gone, run "remove --accept-unproven-delete ${key}": it says what comes next.`;
+    if (blocksOlder(record, key)) return `${why}The old store has the data. ${back ? `If the new one is gone, run "remove --accept-unproven-delete ${key}": it says what comes next.`
+      : 'Run "move-store --cancel": it reads the old store, and says what comes next.'}`;
     if (isNewStore(record, key)) return why + (wayOut(record) ?? 'The old store has the data. Run "move-store --cancel".');
     if (isKept(key)) {
       if (absent.has('database')) return `${why}First do what the line of the store database ${steps.database.name} says.`;
@@ -458,12 +461,22 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     : notMade(record).length ? `A store move is not finished, and its service is not complete. Run ${record.move.pointed ? '"move-store"' : '"move-store --cancel"'}: it ends the move without the service. Then run "install".`
     : `A store move is not finished, and its service is not complete. Run ${serviceLeft(record) === 'part' ? '"remove", and then ' : ''}"install". Then run ${moveEnd(record)}.`);
   // The new store of such a move was read and is not there: that comes before the commands of the older package.
-  async function goneNew(record) {
+  async function goneNew(record, back) {
     const { move: { key }, steps: { [key]: step } } = record;
     if (!blocksOlder(record, key) || await provider.kinds.database.read(step.id).catch(() => true)) return null;
-    return `The recorded ${key} ${step.name} is not there.${goneWay(record, key, step, undefined, await otherStore(key, step))}`;
+    return `The recorded ${key} ${step.name} is not there.${goneWay(record, key, step, undefined, await otherStore(key, step), back)}`;
   }
   const wayNow = async record => await goneNew(record) ?? wayOut(record);
+  // The store that the service uses, read before a word that needs it. After "writer.moved", only the new store of the
+  // move can open it again. The record does not say that, so it is read.
+  async function readActive(record) {
+    const { name } = record.steps.database, { revoked } = record.store;
+    const seen = await store.read(accessTo(record), { last: true }).catch(() => null);
+    // On Bunny, a read makes a token, so an earlier revoke is not complete any more.
+    changed ||= Boolean(revoked && !record.store.revoked);
+    return { why: !seen ? `the store database ${name} of the service was not read` : seen.writer?.storeId !== record.storeId
+      ? `the store database ${name} of the service does not hold the store of this install` : null, retired: seen?.event === 'writer.moved' };
+  }
   const staleToken = record => canUpgrade(record) ? STALE_TOKEN : STALE_LATER;
 
   // Before "install" or "move-store" changes anything: a store that this package cannot use stops it.
@@ -1009,8 +1022,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
   // Bunny takes two resources with one name, so the name alone does not say which one is there.
   async function twins(kind, step) {
-    const ids = (await provider.kinds[kind].list()).filter(item => item.name === step.name && item.id !== step.id).map(item => quoted(String(item.id)));
-    return ids.length ? `The list shows this name with another id: ${ids.join(', ')}. The record holds id ${quoted(String(step.id))}. ` +
+    const ids = (await provider.kinds[kind].list()).filter(item => item.name === step.name && item.id !== step.id).map(item => shown(item.id));
+    return ids.length ? `The list shows this name with another id: ${ids.join(', ')}. The record holds id ${shown(step.id)}. ` +
       'Look at the other one in the dashboard of the provider. If you do not need it, delete it there first. ' : '';
   }
 
@@ -1249,14 +1262,11 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         }
         const ends = endsMove(record, kind);
         if (!options.deleteStore && (ends || blocksOlder(record, kind))) {
-          const { name } = record.steps.database, { revoked } = record.store;
-          const seen = await store.read(accessTo(record)).catch(() => null);
-          // On Bunny, a read makes a token, so an earlier revoke is not complete any more.
-          changed ||= Boolean(revoked && !record.store.revoked);
-          if (seen?.writer?.storeId !== record.storeId) {
-            refuse(`${flag}: ${seen ? `the store database ${name} of the service does not hold the store of this install` : `the store database ${name} of the service was not read`}. ` +
-              `${ends ? `The snapshot file ${snapshotPath(recordPath)} is what is left of the old store, and your word would delete it. ` : ''}Run "status". Nothing was changed.`);
+          const { why, retired } = await readActive(record);
+          if (why) {
+            refuse(`${flag}: ${why}. ${ends ? `The snapshot file ${snapshotPath(recordPath)} is what is left of the old store, and your word would delete it. ` : ''}Run "status". Nothing was changed.`);
           }
+          if (!ends && retired) refuse(`${flag}: ${newStoreGone(record, recordPath)}\nNothing was changed.`);
         }
       }
       // The word for a store that the service does not use changes the record and nothing else.
@@ -1492,7 +1502,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       await present(record, mayBeGone);
     }
     return {
-      way: wayOut,
+      way: wayNow,
       // Hosted writes are a constant of the package. With them off, nothing is called at the provider.
       load() {
         store.ready(provider.name);
@@ -1524,8 +1534,16 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       // Both stores of an open move must have the schema of this package (#4696). A new one can be empty.
       async again(record, options) {
         await provider.awaitKey?.();
-        const gone = await goneNew(record);
-        if (gone) refuse(gone);
+        const gone = await goneNew(record, true);
+        if (gone) {
+          const { why, retired } = await readActive(record);
+          if (why) refuse(`The new store of the move is not there, and ${why}. Run "status".${nothing()}`);
+          if (!retired) refuse(gone + nothing());
+          // That text names the delete of the old store, so one read is not enough for it.
+          const { key } = record.move, step = record.steps[key];
+          if (await isGone('database', step).catch(() => false)) refuse(`This move cannot end: ${newStoreGone(record, recordPath)}${nothing()}`);
+          refuse(`The old store is retired, and it is not proven that the new store is gone. ${await otherStore(key, step)}Give this command again.${nothing()}`);
+        }
         const { old, new: next } = keys(record);
         for (const key of [old, next]) {
           const step = record.steps[key];

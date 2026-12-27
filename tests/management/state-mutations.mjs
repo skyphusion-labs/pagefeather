@@ -38,7 +38,7 @@ const verbMutants = [
   ['V20', verb, 'unserved || same && (await target.uses?.(record) ?? true) ? [] : await target.publish(record)', '[]', 'simulated \\w+: a late reply of an old copy starts the proof after a cancel'],
   ['V21', verb, 'await target.again(record, { ...options, newStoreMayBeGone: true });', 'going();\n      await target.again(record, { ...options, newStoreMayBeGone: true });', 'simulated \\w+: a new database that is gone after the retire'],
   ['V22', verb, 'out(`Keep ${snapshotPath(recordPath)} and the new database until this move ends.`);', '', 'simulated \\w+: the command says what to keep'],
-  ['V23', verb, 'target.remakes ? NEW_STORE_REMADE : newStoreGone(record, recordPath)', 'newStoreGone(record, recordPath)', 'simulated \\w+: a new database that is gone after the retire'],
+  ['V23', verb, 'target.remakes ? NEW_STORE_REMADE : `not confirmed', 'false ? NEW_STORE_REMADE : `not confirmed', 'simulated \\w+: a new database that is gone after the retire'],
   ['V24', verb, 'const remake = target.remakes && move.cancelling;', 'const remake = false;', 'simulated \\w+: a cancel that stopped at writer.abandoned'],
   ['V25', verb, 'if (remake && (!staged', 'if (false && (!staged', 'simulated \\w+: a cancel that stopped at writer.abandoned'],
   // The dead ends of a move (#4802, #4804).
@@ -47,6 +47,9 @@ const verbMutants = [
   ['U373', verb, 'same && (await target.uses?.(record) ?? true) ?', 'same ?', 'simulated \\w+: a cancel before the pause publishes the service again'],
   ['U374', 'install/engine.mjs', ' && Boolean(await readsStore(record).catch(() => false))', '', 'simulated \\w+: a cancel does not say that the service uses the old store'],
   ['U375', 'install/engine.mjs', 'canInstall && !record.move ? problem', 'canInstall ? problem', 'simulated \\w+: an open move sets a wrong route itself'],
+  ['U401', 'install/engine.mjs', '!(await provider.check(record)).length && Boolean(', 'Boolean(', 'simulated \\w+: a cancel before the pause publishes the service again when it'],
+  ['U402', 'install/engine.mjs', "...wantsDomain(record) ? ['domain'] : []].map", '].map', 'simulated \\w+: an open move does not take a custom domain'],
+  ['U403', 'install/engine.mjs', 'if (why) refuse(`The recorded ${kind} has another name.', 'if (false) refuse(`The recorded ${kind} has another name.', 'simulated \\w+: an open move does not take a custom domain'],
   ['U376', 'install/engine.mjs', '(await provider.check(record)).map(noInstall)', 'await provider.check(record)', 'simulated \\w+: a cancel does not say that the service uses the old store'],
 ];
 const siteRowTest = 'the snapshot keeps the Worker of a site';
@@ -851,7 +854,7 @@ const removeMutants = [
   ['U360', 'install/engine.mjs', 'other ? `${other}Then give', 'false ? `${other}Then give', 'bunny: a second script with the same name: the text names the dashboard'],
   ['U361', 'install/engine.mjs', 'let again = onWord ?', 'let again = false ?', 'bunny: a kept store under your word'],
   ['U362', 'install/engine.mjs', '!(options.deleteStore && accept.has(\'database\')) && !await', '!accept.has(\'database\') && !await', 'cloudflare: a key that sees no database proves nothing'],
-  ['U363', 'install/engine.mjs', 'if (seen?.writer?.storeId !== record.storeId) {', 'if (false) {', 'bunny: your word ends a move of the older package only for its old store'],
+  ['U363', 'install/engine.mjs', ': seen.writer?.storeId !== record.storeId', ': false', 'bunny: your word ends a move of the older package only for its old store'],
   ['U364', 'install/engine.mjs', 'record.move?.key === key && !isNewStore(record, key) && record.steps.database?.state === \'created\' && Boolean(', 'record.move && !isNewStore(record, key) && record.steps.database?.state === \'created\' && Boolean(', 'cloudflare: your word ends a move of the older package only for its old store'],
   ['U365', 'install/engine.mjs', 'record.move?.key === key && !isNewStore(record, key) && record.steps.database?.state === \'created\' && Boolean(', 'record.move?.key === key && !isNewStore(record, key) && Boolean(', 'cloudflare: remove --delete-store of a move took the store of the service'],
   ['U366', 'install/engine.mjs', '          dropSnapshot(recordPath);\n          out(\'The store move of the older', '          out(\'The store move of the older', 'cloudflare: your word ends a move of the older package only for its old store'],
@@ -871,10 +874,20 @@ const removeMutants = [
   ['U385', 'install/engine.mjs', '(ends || blocksOlder(record, kind))', 'ends', 'cloudflare: your word for the new store of a move of the older package'],
   ['U386', 'install/engine.mjs', '${ends ? `The snapshot', '${true ? `The snapshot', 'cloudflare: your word for the new store of a move of the older package'],
   ['U387', 'install/engine.mjs', 'if (!blocksOlder(record, key) || await', 'if (true || await', 'cloudflare: your word for the new store of a move of the older package'],
-  ['U388', 'install/engine.mjs', 'if (gone) refuse(gone);', '', 'cloudflare: your word for the new store of a move of the older package'],
+  ['U388', 'install/engine.mjs', 'if (gone) {', 'if (false) {', 'cloudflare: your word for the new store of a move of the older package'],
   ['U389', 'install/engine.mjs', 'absent.has(record.move.key) && blocksOlder(record, record.move.key) ?', 'false ?', 'cloudflare: a move of the older package has no service and no new store'],
   ['U390', 'install/move-store.mjs', " || record.steps?.[record.move.key]?.state === 'deleted')", ')', 'cloudflare: your word for the new store of a move of the older package'],
   ['U391', 'install/engine.mjs', "isNewStore(record, key) && record.steps[key]?.state === 'created' &&", 'isNewStore(record, key) &&', 'cloudflare: your word for the new store of a move of the older package'],
+  // The id of the other database is masked, and a retired old store takes no word (#4829, #4830).
+  ['U392', 'install/engine.mjs', '.map(item => shown(item.id))', '.map(item => quoted(String(item.id)))', 'cloudflare: the id of another database with the name of the new store'],
+  ['U393', 'install/engine.mjs', 'The record holds id ${shown(step.id)}', 'The record holds id ${quoted(String(step.id))}', 'cloudflare: the id of another database with the name of the new store'],
+  ['U394', 'install/engine.mjs', 'if (!ends && retired) refuse(', 'if (false) refuse(', 'cloudflare: a move of the older package whose old store is retired'],
+  ['U395', 'install/engine.mjs', 'if (!retired) refuse(gone', 'if (true) refuse(gone', 'cloudflare: a move of the older package whose old store is retired'],
+  ['U396', 'install/engine.mjs', 'seen?.event === \'writer.moved\' }', 'Boolean(seen) }', 'cloudflare: a move of the older package has no service and no new store'],
+  ['U397', 'install/engine.mjs', 'if (await isGone(\'database\', step).catch(() => false)) refuse(`This move', 'if (true) refuse(`This move', 'cloudflare: a move of the older package whose old store is retired'],
+  ['U398', 'install/engine.mjs', '${back ? `If the new one', '${true ? `If the new one', 'cloudflare: a move of the older package whose old store is retired'],
+  ['U399', 'install/engine.mjs', '      way: wayNow,', '      way: wayOut,', 'cloudflare: a move of the older package whose old store is retired'],
+  ['U400', 'install/engine.mjs', 'if (why) refuse(`The new store of the move', 'if (false) refuse(`The new store of the move', 'cloudflare: a move of the older package whose old store is retired'],
 ];
 // A create of the service that is not known, and the word of the owner that it was not made (#4749).
 const fenceMutants = [

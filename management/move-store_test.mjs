@@ -601,4 +601,65 @@ for (const host of ['cloudflare', 'bunny']) {
     await ok('move-store', '--cancel');
     assert.deepEqual([...state.scripts], before);
   });
+
+  // The generation is equal, so only a read of the service can say that it is not the one of the record.
+  // On Bunny, the variables name the store, and the address is a secret that no command sends before the record names the new store.
+  const SERVICE_IS = {
+    'has the new store': ({ steps, move }) => ({ ...host === 'cloudflare' && { DB: steps.database2.id }, PF_MANAGEMENT_STORE_ID: move.destination.storeId }),
+    'takes writes': () => ({ PF_MANAGEMENT_WRITES: 'test-change' }),
+    'has another generation': ({ generation }) => ({ PF_MANAGEMENT_GENERATION: String(generation + 1) }),
+  };
+  const maps = script => [script.variables, script.liveVariables, script.secrets, script.live];
+  const valuesOf = state => {
+    const [script] = state.scripts.values();
+    return host === 'cloudflare' ? Object.fromEntries(script.bindings.map(item => [item.name, item.text ?? item.id])) : Object.fromEntries(maps(script).flatMap(map => [...map]));
+  };
+  for (const [what, change] of Object.entries(SERVICE_IS)) {
+    pair(`a cancel before the pause publishes the service again when it ${what}`, async ({ state, run, ok, read, failAt }) => {
+      failAt('writer.paused');
+      await run('move-store');
+      const record = await read(), right = valuesOf(state), [script] = state.scripts.values();
+      assert.equal(record.generation, record.move.source.generation);
+      for (const [name, value] of Object.entries(change(record))) {
+        assert.notEqual(right[name], value, name);
+        if (host === 'cloudflare') {
+          const binding = script.bindings.find(item => item.name === name);
+          if (binding) binding['id' in binding ? 'id' : 'text'] = value;
+          else script.bindings.push({ type: 'plain_text', name, text: value });
+        } else for (const map of maps(script)) if (map.has(name)) map.set(name, value);
+        assert.equal(valuesOf(state)[name], value, name);
+      }
+      await ok('move-store', '--cancel');
+      const now = valuesOf(state);
+      // On Bunny, each publish has a new store token.
+      delete now.PF_MANAGEMENT_DB_TOKEN;
+      delete right.PF_MANAGEMENT_DB_TOKEN;
+      assert.deepEqual([now, (await read()).generation], [right, record.generation]);
+      await ok('status');
+    });
+  }
+
+  if (host === 'cloudflare') for (const verb of [[], ['--cancel']]) for (const part of ['another Worker', 'a deleted step']) {
+    pair(`an open move does not take a custom domain: ${['move-store', ...verb].join(' ')}, ${part}`, async ({ state, run, ok, read, record, writer, failAt }) => {
+      await ok('install', '--origin', 'https://confirm.example.com', '--change-host-name-ending-passkeys');
+      failAt('store.restore');
+      assert.notEqual((await run('move-store')).code, 0);
+      const [[, domain]] = [...state.domains];
+      if (part === 'another Worker') domain.service = 'other-worker';
+      else {
+        state.domains.clear();
+        const now = await read();
+        now.steps.domain.state = 'deleted';
+        await writeFile(record, JSON.stringify(now));
+      }
+      const all = async () => [await readFile(record, 'utf8'), structuredClone([...state.scripts]), structuredClone([...state.domains]), await writer((await read()).storeId)];
+      const before = await all();
+      state.calls.length = 0;
+      const said = await run('move-store', ...verb);
+      assert.equal(said.code, 2, said.text);
+      assert.match(said.text, part === 'another Worker' ? /The recorded domain has another name\. Nothing was changed\./ : /its service is not complete/);
+      assert.deepEqual(await all(), before);
+      assert.deepEqual(state.calls.filter(call => !/^GET |^POST .*\/(query|raw)$|^service /.test(call)), []);
+    });
+  }
 }

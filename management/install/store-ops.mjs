@@ -9,6 +9,7 @@ import { D1_WRITES_ENABLED, d1Driver } from '../d1-driver.mjs';
 import { SCHEMA_VERSION, migrateStore, storeHead, storedVersion, verifySchema } from '../schema.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
 import { apiClient, required } from './api.mjs';
+import { newestEvent } from './move-store.mjs';
 import { refusalOf } from './provider-reason.mjs';
 import { refuse } from './record.mjs';
 import { writerIn } from './store-copy.mjs';
@@ -118,7 +119,11 @@ export function hostedStore({ fetchImpl = fetch, now = () => Date.now(), sleep, 
     reason: () => refusal,
     // A command that needs a write stops here, before it changes anything at a provider.
     ready(provider) { if (drivers[provider].writes !== true) refuse(writesOff(provider)); },
-    async read(access) { return stateOf((await open(access, { readOnly: true })).driver); },
+    // last: the newest audit event too. It says if a paused store was retired by a move.
+    async read(access, { last = false } = {}) {
+      const { driver } = await open(access, { readOnly: true }), state = await stateOf(driver);
+      return last && state.version ? { ...state, event: (await newestEvent(driver))?.event } : state;
+    },
     async setup(access, { storeId, generation }) {
       writable(access);
       const { driver } = await open(access);
