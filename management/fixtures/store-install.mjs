@@ -1,12 +1,15 @@
 // An install of this package with the fake providers or a local store file, for the tests of "upgrade", "restore"
 // and "remove" (#4692).
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import process from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fakeCloud, freshOf } from './fake-providers.mjs';
 import { bytesOf, databaseOf } from './sqlite-bytes.mjs';
 import { runManage } from '../install/command.mjs';
@@ -100,6 +103,81 @@ export async function fixture(host, version, body, { seed = '', writer, older = 
 }
 export const isMove = init => String(init?.body).includes('ALTER TABLE');
 export const nameOf = at => ['--copy', at.read().copies[0].path.split('/').at(-1)];
+
+// A store move that stopped. stop: the last thing that the move did.
+export async function openMove(at, stop, by = at) {
+  // Each call after this one is lost.
+  const local = at.read().provider === 'local', cut = () => { at.hooks.before = () => { throw new Error('connection reset'); }; };
+  at.hooks.options = { lossWindow: 0 };
+  // A local store has no network: the text that names the state ends the command. For "retired", another program holds
+  // the new store, so that its open is refused.
+  let held;
+  const halt = local ? () => { throw new Error('stopped'); } : cut;
+  if (local && ['retired', 'cancelling'].includes(stop)) at.hooks.line = line => {
+    if (!/^Keep .*move-snapshot/.test(line)) return;
+    held = new DatabaseSync(at.read().move.path);
+    held.exec('BEGIN IMMEDIATE');
+  };
+  if (stop === 'planned') at.hooks.before = (url, init) => { if (/writer\.paused/.test(String(init?.body))) { cut(); throw new Error('connection reset'); } };
+  if (stop === 'staged') at.hooks.line = line => { if (/^Keep .*move-snapshot/.test(line)) halt(); };
+  if (stop === 'paused') at.hooks.line = line => { if (/^The old store is paused/.test(line)) halt(); };
+  const newest = () => at.live(db => db.prepare('SELECT event FROM audit ORDER BY seq DESC LIMIT 1').get().event);
+  if (['retired', 'cancelling'].includes(stop)) at.hooks.after = async () => { if (await newest() === 'writer.moved') cut(); };
+  if (stop === 'pointed') at.hooks.line = line => { if (/^The new store is active/.test(line)) halt(); };
+  assert.notEqual((await by.run('move-store')).code, 0);
+  held?.close();
+  if (stop === 'cancelling' && local) at.edit(record => { record.move.cancelling = true; });
+  else if (stop === 'cancelling') {
+    at.hooks.before = null;
+    at.hooks.after = async () => { if (at.read().move.cancelling) cut(); };
+    assert.notEqual((await by.run('move-store', '--cancel')).code, 0);
+    assert.equal(at.read().move.cancelling, true);
+  }
+  at.hooks.line = at.hooks.before = at.hooks.after = null;
+  const { move, storeId } = at.read();
+  assert.deepEqual([Boolean(move.pointed), storeId === move.source.storeId], [stop === 'pointed', stop !== 'pointed']);
+  if (stop !== 'cancelling') assert.equal(await newest() === 'writer.moved', stop === 'retired', await newest());
+}
+export const takesWrites = async (at, tenant = 'after') => {
+  const end = await at.run('status');
+  assert.equal(end.code, 0, end.text);
+  const made = await at.run('tenant add', '--tenant', tenant);
+  assert.equal(made.code, 0, made.text);
+};
+// The code of v0.8.0. run is null where this clone does not have the tag.
+export async function olderPackage() {
+  const root = fileURLToPath(new URL('../..', import.meta.url)), to = await mkdtemp(join(tmpdir(), 'pf-older-'));
+  process.once('exit', () => rmSync(to, { recursive: true, force: true }));
+  try {
+    execFileSync('git', ['-C', root, 'archive', '-o', join(to, 'older.tar'), 'v0.8.0', 'management', 'deploy', 'package.json'], { stdio: 'ignore' });
+    execFileSync('tar', ['-xf', join(to, 'older.tar'), '-C', to]);
+    const at = path => import(pathToFileURL(join(to, 'management', path)).href);
+    const [{ runManage: run }, { hostedStore }] = await Promise.all(['install/command.mjs', 'install/store-ops.mjs'].map(at));
+    return { name: 'the code of v0.8.0', run, store: fetchImpl => hostedStore({ fetchImpl, sleep: async () => {} }) };
+  } catch (error) {
+    // In CI the tests with the older package must run: the jobs there fetch the tag. The copy of a mutant has no .git.
+    if (process.env.CI && existsSync(join(root, '.git'))) throw new Error('CI has no tag v0.8.0', { cause: error });
+    return { name: 'this package with store version 3 (the tag v0.8.0 is not here)', run: null };
+  }
+}
+
+// The create call of the service of each host. loseCreate: that call does not arrive, so its steps are "sent".
+export const CREATES = { cloudflare: ['PUT', /\/workers\/scripts\/[^/]+$/], bunny: ['POST', /\/compute\/script$/] };
+export async function loseCreate(at, host, ...words) {
+  const [method, path] = CREATES[host];
+  let lost = 0, request;
+  at.hooks.before = (url, init) => {
+    if (init?.method !== method || !path.test(new URL(url).pathname)) return;
+    lost++;
+    request = { url, init };
+    throw new Error('connection reset');
+  };
+  const said = await at.run('install', ...words);
+  at.hooks.before = null;
+  assert.deepEqual([lost, said.code === 0], [1, false], said.text);
+  // late(): the same call arrives now.
+  return { ...said, late: () => at.send(request.url, request.init) };
+}
 
 // Each command that a message prints is run as it is printed. The words are split by the rules of a shell for plain
 // text, '...', \' and "$NAME". Text that a shell can read in another way is an error.

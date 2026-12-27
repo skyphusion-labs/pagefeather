@@ -8,15 +8,17 @@ reaches the file except as an ESCAPED name (encode_name), and the parser here is
 
 The form is exact. Every line ends in a newline. There is no CR, no tab, no blank line, no other line, and every byte is ASCII.
 
-    # Failing tests of round cq7k2m: date 2026-12-18, main <40 hex>, mode round
-    ## p-approach-a wp: READ, 2 named, 1 unreadable
+    # Failing tests of round cq7k2m: date 2026-12-18, main <40 hex>, mode round, form 2
+    ## p-approach-a wp: READ, 2 named, 1 unreadable, recording off
     - `admin-bar.test.js > Admin Bar > Should show admin bar`
     - `edit-posts.test.js > Edit Posts > allows a post to be deleted`
-    ## p-approach-a wc: NO_REPORT, 0 named, 0 unreadable
+    ## p-approach-a wc: NO_REPORT, 0 named, 0 unreadable, recording unknown
 
 A section is one tier and one suite arm, in canonical order (tiers of latency_rows.TIERS, arms wp, wc, wc-api), once each. State READ means the report
 was read: the names are the specs that failed, sorted, once each. `unreadable` counts the failing tests whose name is not written: a name over the cap (MAX_NAME escaped characters, MAX_NAMES per arm), a report entry that is not a string, or a
 repeat of a name already written. Every other name is written, escaped. Any other state is a code of STATES and the section holds no name and no count.
+`form 2` (#4781): every section ends with the recording word of its arm, on, off or unknown. A file with no `form 2` is older: it is still read, and none of its sections has a word.
+Only the tags of OLD_FORM_TAGS may be older.
 A name is written inside a code span. Outside the SAFE set (letters, digits, space and . _ / - : > ( ) , ' [ ]) every character is escaped as \\xNN, \\uNNNN or \\UNNNNNNNN, so a raw backtick,
 `@`, `#`, `::`, newline, control or non-ASCII character never reaches the file, and a name cannot close the span or open a link, a mention, a reference, a table or a command.
 
@@ -48,6 +50,7 @@ ARMS = ("wp", "wc", "wc-api")
 READ = "READ"
 STATES = (READ, "NO_REPORT", "PARSE", "SCAN_HOLD", "DEADLINE")
 MODES = LR.MODES
+RECORDING_WORDS = ("on", "off", "unknown")   # the words of classify.recording_words (a test holds the two equal)
 FAILURES_DIR = "docs/results/failures"
 MAX_NAMES = 400            # per section; the rest is counted as unreadable
 MAX_NAME = 600             # characters of the ESCAPED name; a longer one is counted as unreadable
@@ -56,14 +59,17 @@ RESULTS_MD = "docs/results.md"
 # Rounds whose names were lost before COLLECT kept them (#3215). Each is a tag that has rows with unexpected tests and no file. Add NO tag here after the commit that landed this:
 # a new round without its file is red. A tag leaves the list when a hand run gives its file (#3169 names the 39 of cq23hy).
 KNOWN_GAPS = ("cq23hy",)
+# The rounds whose file was committed before `form 2` (#4781). A closed list: no other tag may use the old form, so a new file cannot leave out the recording word by leaving out
+# the header mark. Add a tag here only for a file that COLLECT wrote before `form 2` was on main.
+OLD_FORM_TAGS = ("cq0xa2", "cq5a23", "cq61u7", "cq9wye", "cqaxnr", "cqdfh0", "cqftz7", "cqjdbq", "cqlt7b", "cqn4zw", "cqvozi", "cqy1ys")
 
 # The name is ESCAPED, never dropped (#3215). A character outside SAFE is written as \xNN (below 256), \uNNNN or \UNNNNNNNN, lowercase hex; a backslash is \x5c, so the
 # escape is reversible (decode_name) and canonical (valid_name accepts only what encode_name gives back). A second colon of a run is \x3a, so `::` never appears.
 SAFE = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ._/-:>(),'[]")
 _ESC = re.compile(r"\\x([0-9a-f]{2})|\\u([0-9a-f]{4})|\\U([0-9a-f]{8})", re.ASCII)
 _NAME_CHARS = re.compile(r"(?:[A-Za-z0-9 ._/:>(),'\[\]-]|\\x[0-9a-f]{2}|\\u[0-9a-f]{4}|\\U[0-9a-f]{8})+", re.ASCII)
-_HEADER = re.compile(r"# Failing tests of round (cq[a-z0-9]{4}): date ([0-9]{4}-[0-9]{2}-[0-9]{2}), main ([0-9a-f]{40}), mode (round|canary)", re.ASCII)
-_SECTION = re.compile(r"## (p-approach-a|p-paid-dosql|w-kind-a|w-b-dosql) (wp|wc|wc-api): ([A-Z_]{1,16}), (0|[1-9][0-9]{0,3}) named, (0|[1-9][0-9]{0,3}) unreadable", re.ASCII)
+_HEADER = re.compile(r"# Failing tests of round (cq[a-z0-9]{4}): date ([0-9]{4}-[0-9]{2}-[0-9]{2}), main ([0-9a-f]{40}), mode (round|canary)(, form 2)?", re.ASCII)
+_SECTION = re.compile(r"## (p-approach-a|p-paid-dosql|w-kind-a|w-b-dosql) (wp|wc|wc-api): ([A-Z_]{1,16}), (0|[1-9][0-9]{0,3}) named, (0|[1-9][0-9]{0,3}) unreadable(?:, recording (on|off|unknown))?", re.ASCII)
 _FILE_NAME = re.compile(r"(cq[a-z0-9]{4})\.md", re.ASCII)
 _ORDER = [(t, a) for t in TIERS for a in ARMS]
 
@@ -148,7 +154,9 @@ def parse_text(data):
     m = _HEADER.fullmatch(lines[0])
     if not m:
         raise RowError("BAD_HEADER", 1)
-    tag, date, sha, mode = m.groups()
+    tag, date, sha, mode, form2 = m.groups()
+    if not form2 and tag not in OLD_FORM_TAGS:
+        raise RowError("BAD_HEADER", 1)
     try:
         datetime.date(int(date[0:4]), int(date[5:7]), int(date[8:10]))
     except ValueError:
@@ -168,6 +176,9 @@ def parse_text(data):
         if idx < last:
             raise RowError("OUT_OF_ORDER", i + 1)
         last = idx
+        word = s.group(6)
+        if (word is None) == bool(form2):   # a form 2 file has the word in every section; an older file has it in none
+            raise RowError("BAD_SECTION", i + 1)
         if state not in STATES:
             raise RowError("BAD_STATE", i + 1)
         if state != READ and (named or unread):
@@ -191,6 +202,8 @@ def parse_text(data):
         if len(names) != named:
             raise RowError("NAME_COUNT", head)
         secs[key] = {"state": state, "names": names, "unreadable": unread}
+        if form2:
+            secs[key]["recording"] = word
     if not secs:
         raise RowError("NO_SECTIONS", 2)
     return {"tag": tag, "date": date, "sha": sha, "mode": mode, "sections": secs}
@@ -208,14 +221,14 @@ def render_file(run):
         raise RowError("BAD_RUN", 0)
     if not isinstance(secs, dict) or any(k not in _ORDER for k in secs):
         raise RowError("BAD_RUN", 0)
-    out = ["# Failing tests of round %s: date %s, main %s, mode %s" % (tag, date, sha, mode)]
+    out = ["# Failing tests of round %s: date %s, main %s, mode %s, form 2" % (tag, date, sha, mode)]
     for key in _ORDER:
         if key not in secs:
             continue
         sec = secs[key]
-        if not _section_ok(sec):
+        if not isinstance(sec, dict) or sec.get("recording") not in RECORDING_WORDS or not _section_ok({k: v for k, v in sec.items() if k != "recording"}):
             raise RowError("BAD_RUN", 0)
-        out.append("## %s %s: %s, %d named, %d unreadable" % (key[0], key[1], sec["state"], len(sec["names"]), sec["unreadable"]))
+        out.append("## %s %s: %s, %d named, %d unreadable, recording %s" % (key[0], key[1], sec["state"], len(sec["names"]), sec["unreadable"], sec["recording"]))
         out.extend("- `%s`" % n for n in sec["names"])
     data = ("\n".join(out) + "\n").encode("ascii")
     parse_text(data)

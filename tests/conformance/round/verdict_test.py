@@ -183,6 +183,56 @@ class Words(unittest.TestCase):
         self.assertIn("Missing measurement, latency arm not run (no change to the verdict): p-approach-a.", VD.report("cq7k2m", got))
 
 
+FIRST = ("timeout", 12, "Error: the button is not there")
+
+
+def repeated(lines, passed=0, first=FIRST, name="planted", state="READ", base=None):
+    """The verdict of one new wp name with `passed` of 5 repeats, the first-run line `first` and the repeat lines `lines`: (class, line, text) each."""
+    boxes = box(failed={"wp": [name], "wc": [], "wc-api": []})
+    if state is not None:
+        entry = {"name": name, "class": first[0], "line": first[1], "column": 1, "ms": 1, "run": 0, "text": first[2], "other": 0, "requests": [],
+                 "repeats": [{"run": i + 1, "class": c, "line": ln, "text": t} for i, (c, ln, t) in enumerate(lines)]}
+        sec = {"state": state, "failures": [entry], "over": 0, "masked": 0} if state == "READ" else {"state": state, "failures": [], "over": 0, "masked": 0}
+        boxes[STEM]["summary"] = {"wp": sec}
+    return make(boxes, base, repeats={(TIER, "wp"): {name: (5, 5 - passed)}})
+
+
+class RepeatErrors(unittest.TestCase):
+    """#4807: the verdict says if the failed repeats failed with the error of the first run."""
+
+    def word(self, *a, **kw):
+        v = repeated(*a, **kw)
+        self.assertEqual([e["name"] for e in v["arms"][0]["errors"]], ["planted"])
+        return v["arms"][0]["errors"][0]["error"]
+
+    def test_each_word(self):
+        other = ("network", 12, "Error: another thing")
+        cases = [("same error", [FIRST] * 5, {}), ("same error", [FIRST] * 3, {"passed": 2}), ("another error", [FIRST] * 4 + [other], {}),
+                 ("another error", [("timeout", 13, FIRST[2])] * 5, {}), ("another error", [("network", 12, FIRST[2])] * 5, {}), ("another error", [other], {}),
+                 ("no repeat error", [], {}), ("no repeat error", [FIRST] * 4, {}), ("no repeat error", [FIRST] * 4 + [("timeout", 12, "")], {}),
+                 ("no repeat error", [FIRST] * 5, {"passed": 2}), ("no first error", [FIRST] * 5, {"first": ("timeout", 12, "")}),
+                 ("no first error", [("timeout", 12, "")] * 5, {"first": ("timeout", 12, "")}), ("no first error", [], {"state": "REFUSED"}), ("no first error", [], {"state": None})]
+        for want, lines, kw in cases:
+            self.assertEqual(self.word(lines, **kw), want, (want, lines, kw))
+
+    def test_a_name_with_5_of_5_passes_has_no_word(self):
+        self.assertEqual(repeated([], passed=5)["arms"][0]["errors"], [])
+
+    def test_the_report_says_the_word_and_the_one_used_site(self):
+        text = VD.report("cq7k2m", repeated([FIRST] * 5))
+        self.assertIn("(blocks, 0 of 5 repeats passed, same error)", text)
+        self.assertIn("The 5 repeats of a name run on one used site, so 5 failures can be one lasting state counted 5 times.", text)
+        self.assertIn("(blocks, 0 of 5 repeats passed, no repeat error)", VD.report("cq7k2m", repeated([])))
+        self.assertNotIn("used site", VD.report("cq7k2m", make(box())))
+
+    def test_the_schema_is_closed(self):
+        v = repeated([FIRST] * 5)
+        arm = v["arms"][0]
+        for errors in ([], [{"name": "planted", "error": "fine"}], [{"name": "other", "error": "same error"}], [{"name": "planted", "error": "same error", "x": 1}], None):
+            with self.subTest(errors=errors), self.assertRaisesRegex(ValueError, r"\AOUT_VERDICT\Z"):
+                VD.check(dict(v, arms=[dict(arm, errors=errors)] + v["arms"][1:]))
+
+
 class OwnCheckout(unittest.TestCase):
     def test_the_baseline_and_the_commit_are_those_of_this_checkout(self):   # N1, N2, SM-09
         with mock.patch.object(VD, "own_commit", F.REAL_OWN_COMMIT), mock.patch.dict(os.environ, {"GIT_DIR": "/nonexistent"}):
@@ -414,6 +464,15 @@ class OwedNotice(unittest.TestCase):
         self.assertEqual((v["verdict"], v["baseline_owed"]), ("pass", [lost]))
         self.assertIn("**The baseline of this verdict is old. It owes these rounds: %s.**" % lost, VD.report("cq7k2m", v))
         R.validate_out(closed_out(v))
+
+    def test_an_error_word_and_an_owed_round_are_both_in_one_verdict(self):   # #4807 with #4810
+        base, lost = self.behind()
+        v = repeated([FIRST] * 5, base=base)
+        self.assertEqual((v["arms"][0]["errors"], v["baseline_owed"]), ([{"name": "planted", "error": "same error"}], [lost]))
+        R.validate_out(closed_out(v))
+        text = VD.report("cq7k2m", v)
+        self.assertIn("(blocks, 0 of 5 repeats passed, same error)", text)
+        self.assertIn("It owes these rounds: %s." % lost, text.split("\n")[2])
 
     def test_a_list_that_owes_nothing_gives_no_notice(self):
         v = make(box(), VD.own_baseline()[0])
@@ -776,13 +835,13 @@ class Wired(unittest.TestCase):
         self.expect("wc", NEW_WC, [(NEW_WC, 5)], False, "5 of 5 repeats passed)")
 
     def test_a_new_woocommerce_browser_name_blocks_when_one_repeat_of_five_fails(self):
-        self.expect("wc", NEW_WC, [(NEW_WC, 4)], True, "blocks, 4 of 5 repeats passed)")
+        self.expect("wc", NEW_WC, [(NEW_WC, 4)], True, "blocks, 4 of 5 repeats passed, no first error)")
 
     def test_an_unstable_name_blocks_when_five_of_five_repeats_fail(self):
-        self.expect("wp", UNSTABLE_WP, [(UNSTABLE_WP, 0)], True, "blocks, 0 of 5 repeats passed)")
+        self.expect("wp", UNSTABLE_WP, [(UNSTABLE_WP, 0)], True, "blocks, 0 of 5 repeats passed, no first error)")
 
     def test_an_unstable_name_does_not_block_when_four_of_five_repeats_fail(self):
-        self.expect("wp", UNSTABLE_WP, [(UNSTABLE_WP, 1)], False, "1 of 5 repeats passed)")
+        self.expect("wp", UNSTABLE_WP, [(UNSTABLE_WP, 1)], False, "1 of 5 repeats passed, no first error)")
 
     def test_refused_absent_late_and_partly_read_repeats_block(self):
         other = ("a.spec.js", "another name")
@@ -916,7 +975,7 @@ class Wired(unittest.TestCase):
 
     def test_the_file_of_the_box_writer_is_read_by_collect(self):   # repeats.py writes it, repeat_read.py reads it
         self.assertEqual((RP.REASONS, RP.RUNS, RP.SCHEMA), (RR.BOX_REASONS, RR.RUNS, RR.SCHEMA))
-        for what, statuses, mark, blocks in (("5 of 5", ["passed"] * 5, "5 of 5 repeats passed)", False), ("4 of 5", ["passed"] * 4 + ["failed"], "blocks, 4 of 5 repeats passed)", True),
+        for what, statuses, mark, blocks in (("5 of 5", ["passed"] * 5, "5 of 5 repeats passed)", False), ("4 of 5", ["passed"] * 4 + ["failed"], "blocks, 4 of 5 repeats passed, no first error)", True),
                                              ("cut", ["passed"] * 3, "blocks, not repeated: short)", True)):
             with self.subTest(what):
                 d = tempfile.mkdtemp()

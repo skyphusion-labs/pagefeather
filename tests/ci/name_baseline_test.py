@@ -214,7 +214,7 @@ class Guard(unittest.TestCase):
 
 
 def sections(*kinds, state=FR.READ):
-    return {(k, a): {"state": state, "names": [], "unreadable": 0} for k in kinds for a in (FR.ARMS if k.endswith(("approach-a", "kind-a")) else ("wp",))}
+    return {(k, a): {"state": state, "names": [], "unreadable": 0, "recording": "unknown"} for k in kinds for a in (FR.ARMS if k.endswith(("approach-a", "kind-a")) else ("wp",))}
 
 
 class FullRound(unittest.TestCase):
@@ -688,7 +688,7 @@ class Write(unittest.TestCase):
         for tag in tags:
             secs = sections("p-approach-a", "w-kind-a")
             for kind in ("p-approach-a", "w-kind-a"):
-                secs[(kind, "wc")] = {"state": FR.READ, "names": sorted(names), "unreadable": 0}
+                secs[(kind, "wc")] = {"state": FR.READ, "names": sorted(names), "unreadable": 0, "recording": "unknown"}
             run = {"tag": tag, "date": "2026-12-27", "sha": self.data["pinned_rounds"][0]["main"], "mode": "round", "sections": secs}
             self.write("%s/%s.md" % (FR.FAILURES_DIR, tag), FR.render_file(run).decode("ascii"))
 
@@ -734,7 +734,7 @@ class Write(unittest.TestCase):
         before = next(e for e in self.data["suites"]["wc"] if e["name"] == name)
         self.assertEqual((before["class"], before["kinds"]), ("unstable", ["p-approach-a"]))
         secs = sections("p-approach-a", "w-kind-a")
-        secs[("w-kind-a", "wc")] = {"state": FR.READ, "names": [name], "unreadable": 0}
+        secs[("w-kind-a", "wc")] = {"state": FR.READ, "names": [name], "unreadable": 0, "recording": "unknown"}
         run = {"tag": "cqzzzz", "date": "2026-12-27", "sha": self.data["pinned_rounds"][0]["main"], "mode": "round", "sections": secs}
         self.write("%s/cqzzzz.md" % FR.FAILURES_DIR, FR.render_file(run).decode("ascii"))
         code, out, err = self.run_write()

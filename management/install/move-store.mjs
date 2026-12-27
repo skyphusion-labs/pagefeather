@@ -140,7 +140,8 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
       if (!move.pointed) await activate(move);
 
       // Step 6: the service gets the new store, under the same host name.
-      const problems = await target.publish(record);
+      const unserved = target.unserved?.(record);
+      const problems = unserved ? [] : await target.publish(record);
       // Step 7: the old credential ends. A repeat does it again.
       const left = await target.end(record, 'old');
       for (const problem of [...problems, ...(left ? [left] : [])]) out(`not confirmed: ${problem}`);
@@ -152,20 +153,21 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
       const { cancelled } = move;
       delete record.move;
       save();
-      out('moved: the service uses the new store. The host name is the same.');
+      out(unserved ? 'moved: the new store is the store of this install.' : 'moved: the service uses the new store. The host name is the same.');
       out(`Work that was still queued at the pause is cancelled by the move (${cancelled} operation(s)).`);
       out('Every bearer token of the old store is revoked: run "rotate" for each principal that needs one.');
       out('Passkeys are off in the new store until "passkey enable" turns each one on.');
       out('The old database is kept and stays in the record. "remove --delete-store" deletes it.');
-      return unrevoked();
+      return unrevoked(unserved);
     }
 
     // An earlier run can stop between a new token and its publish. The move ends, because only "upgrade"
     // ends that token, and "upgrade" is refused during a move.
-    function unrevoked() {
-      const line = target.stale?.(record);
-      if (line) out(line);
-      return line ? 3 : 0;
+    // unserved: the line of a move that ended without a service.
+    function unrevoked(unserved) {
+      const lines = [unserved, target.stale?.(record)].filter(Boolean);
+      for (const line of lines) out(line);
+      return lines.length ? 3 : 0;
     }
 
     async function activate(move) {
@@ -267,7 +269,8 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
       record.generation = row.generation;
       save();
       // The old store has a new generation after a pause, so the service gets it.
-      const problems = record.generation === move.source.generation ? [] : await target.publish(record);
+      const unserved = target.unserved?.(record);
+      const problems = unserved || record.generation === move.source.generation ? [] : await target.publish(record);
       // The new store holds a copy of tokens and passkeys, so it is closed too.
       const left = made ? await close(move) : null;
       for (const problem of [...problems, ...(left ? [left] : [])]) out(`not confirmed: ${problem}`);
@@ -279,9 +282,9 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
       if (!made) target.forget?.(record);
       delete record.move;
       save();
-      out('cancelled: the service uses the old store.');
+      out(unserved ? 'cancelled: the old store is the store of this install.' : 'cancelled: the service uses the old store.');
       if (made) out('The new database stays in the record, and it takes no write. "remove --delete-store" deletes it.');
-      return unrevoked();
+      return unrevoked(unserved);
     }
 
     // Give up the new store: it can never become active, and its credential ends.

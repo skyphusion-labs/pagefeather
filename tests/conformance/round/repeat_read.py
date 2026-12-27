@@ -287,7 +287,7 @@ def decide(baseline, tier, arm, section, rows):
 
 
 def report_lines(arms, cap):
-    """(lines, names not listed). arms: the arm entries of the verdict, each with "repeats" (rows). One line for each name of each class, `cap` at most over all arms.
+    """(lines, names not listed). arms: the arm entries of the verdict, each with "repeats" (rows) and "errors" (#4807). One line for each name of each class, `cap` at most over all arms.
     A blocking name takes its place in the cap before any other; the lines stay grouped by class. A name is in the escaped form and in a code span; the rest is fixed words
     and integers."""
     listed = [(k, i, name) for k in CLASS_LISTS for i, e in enumerate(arms) for name in e[k]]
@@ -297,6 +297,7 @@ def report_lines(arms, cap):
         block = []
         for i, e in enumerate(arms):
             got = {r["name"]: r for r in e["repeats"]}
+            errors = {x["name"]: x["error"] for x in e.get("errors", [])}
             for name in e[k]:
                 if (k, i, name) not in keep:
                     continue
@@ -304,6 +305,8 @@ def report_lines(arms, cap):
                 row = got.get(name)
                 if row is not None and row["reason"] == "ok":
                     marks.append("%d of %d repeats passed" % (row["passed"], RUNS))
+                    if name in errors:
+                        marks.append(errors[name])
                 elif k in ("new", "unstable"):
                     marks.append("not repeated: %s" % (row["reason"] if row else "unread"))   # no row: no repeat result of this box was read
                 block.append("- `%s %s` `%s`%s" % (e["tier"], e["arm"], name, (" (%s)" % ", ".join(marks)) if marks else ""))

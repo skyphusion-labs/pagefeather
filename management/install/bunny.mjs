@@ -33,6 +33,8 @@ import { ProviderError, apiClient, fromService, required } from './api.mjs';
 import { lostOrigin, switchDiffers } from './record.mjs';
 
 // The one edge rule of the pull zone: each reply leaves with the header that the service gives it.
+// The provider adds characters to the name of a pull zone. loadRecord limits the form of the name.
+const isZone = (base, name) => new RegExp(`^${base}-[a-z0-9]{1,16}$`).test(name);
 const RULE_NAME = 'Pagefeather: replies are not cached';
 const headerRule = () => ({ ActionType: 5, ActionParameter1: 'Cache-Control', ActionParameter2: NO_CACHE,
   Triggers: [{ Type: 0, PatternMatches: ['*'], PatternMatchingType: 0 }], TriggerMatchingType: 0,
@@ -147,9 +149,8 @@ export function bunnyProvider({ key, fetchImpl, sleep = ms => new Promise(done =
     serviceCredential: true,
     // Bunny has no account in the record, so a digest of the key shows that a later run uses the same one.
     keyMark: createHash('sha256').update('pf-key-mark ' + key).digest('hex').slice(0, 16),
-    // Only the pull zone has characters after the name. loadRecord limits the form of record.name.
-    fits: (record, kind, name) => kind === 'pullzone'
-      ? new RegExp(`^${record.name}-[a-z0-9]{1,16}$`).test(name) : name === record.name,
+    // Only the pull zone has characters after the name.
+    fits: (record, kind, name) => kind === 'pullzone' ? isZone(record.name, name) : name === record.name,
     // A pull zone also has to be the one that is linked to the script of this install. The script is
     // read whenever the record has its id, whatever the record says of it. Only when it is not there
     // does the link that was read and kept before its delete count.
@@ -164,6 +165,11 @@ export function bunnyProvider({ key, fetchImpl, sleep = ms => new Promise(done =
       return record.steps.pullzone?.link === `${script.id}/${value}`;
     },
     kinds,
+    // The ids of the resources with this name. Bunny takes more than one script with one name, and a list that does
+    // not show a name proves nothing. A pull zone has the name of its script and some characters.
+    listIsHint: true,
+    idsOf: async (kind, name) => (await kinds[kind].list()).filter(item => item.name === name ||
+      kind === 'pullzone' && isZone(name, item.name)).map(item => item.id),
     order: ['database', 'script', 'pullzone'],
     removeOrder: ['script', 'pullzone'],
     names: record => ({ database: record.name, script: record.name, pullzone: record.name }),

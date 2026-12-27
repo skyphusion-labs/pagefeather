@@ -521,6 +521,8 @@ class Pr(unittest.TestCase):
         if out.get("failures"):   # the artifact names failing-test sections, so its file is among the files (open_pr refuses otherwise, #3219)
             fp, ft = R.failures_file(out)
             files[fp] = ft
+            sp, st = R.summary_file(out)   # #4176: and its failure-summary file
+            files[sp] = st
         return files, path, text
 
     def test_must_13_allowed_paths_stays_an_exact_tuple(self):
@@ -535,7 +537,7 @@ class Pr(unittest.TestCase):
         n = R.open_pr(api, out, files)
         self.assertEqual(n, 4242)
         puts = {c[1].split("/contents/")[1]: c[2] for c in api.puts()}
-        self.assertEqual(sorted(puts), sorted(["README.md", "docs/results.md", path, R.failures_file(out)[0]]))
+        self.assertEqual(sorted(puts), sorted(["README.md", "docs/results.md", path, R.failures_file(out)[0], R.summary_file(out)[0]]))
         self.assertEqual(base64.b64decode(puts[path]["content"]).decode(), text)
         self.assertEqual(LR.parse_text(base64.b64decode(puts[path]["content"]))["tag"], TAG)
         self.assertIn("one new latency run file is created", [c for c in api.calls if c[1].endswith("/pulls")][0][2]["body"])

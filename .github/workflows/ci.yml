@@ -2302,9 +2302,11 @@ jobs:
         # tests/ci/failure_summary_rows.py is the one reader of docs/results/failure-summaries/<tag>.md. --check-repo refuses a
         # byte outside the form, a text or path a mask would change, and a name the names file of that round does not hold.
         # summary_test.py plants hostile input in the extractor, the masks, the collect filter and the signed object.
+        # summary_collect_test.py runs the box writer against COLLECT, up to the results PR (#4176, #4781, #4785).
         run: |
           python3 -I tests/ci/failure_summary_rows_test.py
           python3 -I tests/conformance/round/summary_test.py
+          python3 -I tests/conformance/round/summary_collect_test.py
           python3 -I tests/ci/failure_summary_rows.py --check-repo .
       - name: The pinned test-name baseline is cited and current (#4658, #3662)
         # tests/ci/name_baseline.json holds the unstable-test rule and the names that failed in the pinned rounds. --check is
@@ -2576,6 +2578,8 @@ jobs:
           fi
           sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
           terraform version
+      - name: Fetch the tag v0.8.0 (the tests with the older package)
+        run: git fetch --no-tags --depth=1 origin refs/tags/v0.8.0:refs/tags/v0.8.0
       - name: Fetch the SQLite driver
         run: |
           . runtime/git-clone-retry.sh
@@ -2685,6 +2689,8 @@ jobs:
           fi
           sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
           terraform version
+      - name: Fetch the tag v0.8.0 (the tests with the older package)
+        run: git fetch --no-tags --depth=1 origin refs/tags/v0.8.0:refs/tags/v0.8.0
       - name: Fetch the SQLite driver
         run: |
           . runtime/git-clone-retry.sh

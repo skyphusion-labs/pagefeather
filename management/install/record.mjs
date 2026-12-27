@@ -45,8 +45,51 @@ export function loadRecord(path) {
   if (record.writes !== undefined && typeof record.writes !== 'boolean') {
     refuse(`The record ${path} has a "writes" value that is not true or false. Nothing was run.`);
   }
+  if (!goodNames(record) || !goodFence(record.fence)) refuse(`The record ${path} has an unknown format. Nothing was run.`);
   return record;
 }
+
+// The service parts that the owner gave up (#4749): { kind, name, at }, and noFence when the store got no later writer
+// generation. A name of this list is looked up at the provider and printed, and the record can be changed by hand, so
+// only a name that install makes is taken.
+export const GIVEN_UP_LIMIT = 20;
+export const NO_FENCE = {
+  store_gone: 'the store is proven gone, so a service that lands late has no store',
+  version_1: 'a store of version 1 has no writer generation',
+  no_writer: 'the store has no writer, so it takes no request',
+};
+const GIVEN_UP = { cloudflare: ['script', 'domain'], bunny: ['script', 'pullzone'] };
+const isHost = name => {
+  try { return name.length <= 253 && /^[a-z0-9.-]+$/.test(name) && new URL(`https://${name}`).hostname === name; } catch { return false; }
+};
+const isDate = at => typeof at === 'string' && !Number.isNaN(Date.parse(at)) && new Date(at).toISOString() === at;
+function goodNames(record) {
+  const { abandoned: list, steps, provider } = record, kinds = Object.hasOwn(GIVEN_UP, provider) ? GIVEN_UP[provider] : [];
+  const isName = (kind, name) => kinds.includes(kind) && typeof name === 'string' && (kind === 'domain' ? isHost(name) : name === record.name);
+  for (const [key, step] of Object.entries(steps)) {
+    if (step?.state === 'abandoned' && kindOf(key) !== 'database' && !isName(key, step.name)) return false;
+  }
+  if (list === undefined) return true;
+  return Array.isArray(list) && list.length > 0 && list.length <= GIVEN_UP_LIMIT &&
+    list.every(item => item && ['at,kind,name', 'at,kind,name,noFence'].includes(Object.keys(item).sort().join()) &&
+      (!Object.hasOwn(item, 'noFence') || typeof item.noFence === 'string' && Object.hasOwn(NO_FENCE, item.noFence)) && isName(item.kind, item.name) && isDate(item.at)) &&
+    new Set(list.map(({ kind, name }) => `${kind} ${name}`)).size === list.length;
+}
+// The change of the writer generation that a step waits for: saved before it is sent. A store of version 4 has a claim.
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const goodFence = fence => fence === undefined || Boolean(fence) && Number.isSafeInteger(fence.from) && fence.from > 0 &&
+  fence.to === fence.from + 1 && UUID.test(fence.storeId) && (fence.claimId === undefined || UUID.test(fence.claimId));
+
+// A command that gives up a step raises the generation of the store, and it can stop before the record has that
+// generation. An open move or restore sets the generation itself, and a change of another store or turn is of no use.
+export const OPEN_FENCE = 'A command that changes the writer generation of the store stopped. Run "install".';
+export const openFence = ({ fence, move, restore, storeId, generation }) =>
+  Boolean(fence) && !move && !restore && fence.storeId === storeId && fence.from === generation;
+
+// All of them: the list, and the steps in the form of an older package.
+export const oldGivenUp = ({ steps }) => Object.keys(steps).filter(key => kindOf(key) !== 'database' && steps[key].state === 'abandoned');
+export const givenUp = record => [...record.abandoned ?? [], ...oldGivenUp(record)
+  .map(kind => ({ kind, name: record.steps[kind].name, at: record.steps[kind].abandonedByOperator }))];
 
 // Write a new file, flush it, and rename it over the old one. Flush the directory too.
 export function saveRecord(path, record) {
@@ -119,8 +162,13 @@ export function noCopyLeft(record, path) {
   if (entry && !gone(copyPath(path, entry))) return null;
   return `A restore is not finished, and its copy is ${entry ? `not there: ${copyPath(path, entry)} If you have that file, put it back. If not` : 'deleted. To end the delete of the store'}, run: ${deleteAll(record, path)}`;
 }
+// Cloudflare: each host name but the one of workers.dev is a custom domain.
+export const needsDomain = origin => !new URL(origin).hostname.endsWith('.workers.dev');
+// The step of a custom domain of an earlier origin says nothing about the service of now.
+const partGone = ({ steps, origin }) => ['script', 'pullzone', ...origin && needsDomain(origin) ? ['domain'] : []]
+  .some(kind => ['deleted', 'sent'].includes(steps?.[kind]?.state));
 export const restoreLine = (record, path) => noCopyLeft(record, path) ?? `A restore is not finished. Run this command again: ${commandLine(record, path,
-  `restore --copy ${record.restore.copy} --from ${['script', 'pullzone', 'domain'].some(kind => record.steps?.[kind]?.state === 'deleted') ? 'file' : record.restore.from} --confirm-lost-writes ${record.restore.count}`)}`;
+  `restore --copy ${record.restore.copy} --from ${partGone(record) || record.steps && givenUp(record).some(({ kind }) => kind !== 'domain' && record.steps[kind]?.state !== 'created') ? 'file' : record.restore.from} --confirm-lost-writes ${record.restore.count}`)}`;
 export function noOpenRestore(record, path) {
   // This package starts no move while a restore is open, so an older package started that one.
   if (record?.restore && record.move) refuse(OLD_MOVE);
@@ -133,8 +181,9 @@ export const EMPTY_STORE = 'The store has no version marker: it is empty, or it 
 export const OLD_STORE = `${OLD_SCHEMA} Nothing was changed.`;
 // The older store that a "remove" kept: "upgrade" needs a service, and only the older package makes one for it. The
 // last deploy names that package, but not after a restore: then a package of the newer schema can have made it.
-export const oldKept = ({ release, restored }, own) => 'The store has an older schema, and its service is not complete. Run "install" with the older package' +
-  `${release && !restored && release.version !== own ? ` (version ${release.version})` : ''}, and then "upgrade" with this package. The store was not changed.`;
+// changed: this command changed the store or the record before it stopped.
+export const oldKept = ({ release, restored }, own, changed) => 'The store has an older schema, and its service is not complete. Run "install" with the older package' +
+  `${release && !restored && release.version !== own ? ` (version ${release.version})` : ''}, and then "upgrade" with this package.${changed ? '' : ' The store was not changed.'}`;
 export const PART_LEFT = 'Only a part of the service is left. Run "remove" first. Nothing was changed.';
 // The schema of an older package, and no writer row: "upgrade" and "install" of this package cannot end it.
 export const HALF_STORE = 'An older package did not finish this install. Finish "install" with that package, ' +

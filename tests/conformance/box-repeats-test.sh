@@ -75,6 +75,7 @@ job() {  # job <dir> [total ok 1|0] [seconds of the counted run]: the real runar
     }
     . "$T/fns.src"
     runarm wc sitex wc SEED_X=1
+    echo "${REPEATED-}" > "$ROOT/repeated"
     echo ran > "$ROOT/next"
   ) > "$1/out" 2>&1
 }
@@ -90,6 +91,7 @@ recorded 1" ] && echo 0 || echo 1)"
 ok "S3: the select and each count run under a hard time limit" "$([ "$(cat "$T/d/parsed")" = "select under=--signal=KILL 80
 count under=--signal=KILL 80
 count under=--signal=KILL 80" ] && echo 0 || echo 1)"
+ok "#4807: the arm is marked as repeated by this job, for the summary step" "$([ "$(cat "$T/d/repeated")" = " wc" ] && echo 0 || echo 1)"
 ok "the count file holds the count of the recording-off run" "$([ "$(jsq "$T/d/O/repeats-wc.json")" = "5/5/ok" ] && echo 0 || echo 1)"
 ok "the count file says recording off and that the recorded run ran" "$(grep -q '"recording": "off"' "$T/d/O/repeats-wc.json" && grep -q '"evidence": "ran"' "$T/d/O/repeats-wc.json" && echo 0 || echo 1)"
 ok "the counts are written before the recorded run, with evidence not-run" "$([ "$(jsq "$T/d/mid.json")" = "5/5/ok" ] && grep -q '"evidence": "not-run"' "$T/d/mid.json" && echo 0 || echo 1)"
@@ -304,7 +306,7 @@ json.dump([{"title": "logs in with %s" % v, "status": "unexpected"} for v in ("D
 }
 note "$T/an" "$JOB"
 ok "arm note: the failed names are logged with no known value of vals.extra, a seed, creds.env or the job environment" "$([ "$(grep -o 'logs in with' "$T/an/log" | wc -l | tr -d ' ')" = 4 ] && ! grep -q Dummy "$T/an/log" && echo 0 || echo 1)"
-sed 's/repeats\.mask_title(str(r\.get("title", "")), forms)/str(r.get("title", ""))/' "$JOB" > "$T/nonote.sh"
+sed 's/repeats\.mask_title(head + str(r\.get("title", "")), forms)/head + str(r.get("title", ""))/' "$JOB" > "$T/nonote.sh"
 note "$T/an-mut" "$T/nonote.sh"
 ok "MUTANT the arm note with no mask logs each changed value (the test above can go red)" "$(! cmp -s "$JOB" "$T/nonote.sh" && grep -q 'Dummy_Lines_2026' "$T/an-mut/log" && grep -q 'DummySeedAbcdefghij0123' "$T/an-mut/log" && grep -q 'Dummy_Creds_77' "$T/an-mut/log" && grep -q 'Dummy_Env_2026x' "$T/an-mut/log" && echo 0 || echo 1)"
 note "$T/an-stop" "$JOB" 'X_PASSWORD=abc'

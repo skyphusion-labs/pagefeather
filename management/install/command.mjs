@@ -82,7 +82,10 @@ install:
   --storage-region NAME           Bunny: storage region of a new database (default us-east-1)
 install and remove, after a lost reply:
   --resolve-step KIND=ID          this is the resource that was made
-  --abandon-step KIND             give up this step
+  --abandon-step KIND             the resource was not made: give up this step. For a service step, the
+                                  store then refuses a service that lands late, and install makes a new one
+                                  Bunny: one call makes script and pullzone, so give both or neither,
+                                  with one option for each
 move-store:
   --cancel                        go back to the old store, until the new one is active
   --region, --storage-region      Bunny: the regions of the new database, as for install

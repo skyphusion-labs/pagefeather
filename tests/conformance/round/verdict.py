@@ -31,6 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "..", "ci"))
 import failure_rows as FR  # noqa: E402
+import failure_summary_rows as SR  # noqa: E402
 import name_baseline as NB  # noqa: E402
 import failures as FL  # noqa: E402
 import kinds as K  # noqa: E402
@@ -47,6 +48,9 @@ NAME_LISTS = CLASS_LISTS + ("blocking", "not_repeated")
 # Why a suite arm is not proven: an arm state of failure_rows, or one of these. "" is proven.
 WHY = ("", "NO_BOX", "UNREADABLE", "TOTAL", "NONE_PASSED", "NAME_COUNT", "BAD_NAMES") + tuple(s for s in FR.STATES if s != FR.READ)
 NAME_CAP = 40
+# What the failed repeats of one name say beside its first run (#4807). Only the first word says that nothing differs; a missing line is never "same".
+ERRORS = ("same error", "another error", "no repeat error", "no first error")
+ONE_SITE = "The 5 repeats of a name run on one used site, so 5 failures can be one lasting state counted 5 times."
 _SHA = re.compile(r"[0-9a-f]{40}", re.ASCII)
 _DIGEST = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _LABELS = {"new": "new", "unstable": "unstable", "known": "known", "by_design": "by design", "now_passing": "now passing"}   # the counts line; report_lines has the list heads
@@ -98,8 +102,24 @@ def baseline_word(v):
     return "old_pins" if "baseline_old_pins" in v else "current"
 
 
-def _arm(baseline, job, arm, site_kind, end, sec, rows):
-    entry = {"tier": job, "arm": arm, "why": "", "recording": ((end or {}).get("recording") or {}).get(arm, "unknown"), "repeats": []}
+def _error_word(first, passed):
+    """first: the summary entry of the name from the first report, or None. passed: of RR.RUNS repeats, fewer than all of them."""
+    if first is None or not first["text"]:
+        return "no first error"
+    want = (first["class"], first["line"], first["text"])
+    if any(r["text"] and (r["class"], r["line"], r["text"]) != want for r in first["repeats"]):
+        return "another error"
+    if len(first["repeats"]) != RR.RUNS - passed or not all(r["text"] for r in first["repeats"]):
+        return "no repeat error"
+    return "same error"
+
+
+def _failed_again(rows):
+    return [r for r in rows if r["reason"] == "ok" and r["passed"] < RR.RUNS]
+
+
+def _arm(baseline, job, arm, site_kind, end, sec, rows, summary):
+    entry = {"tier": job, "arm": arm, "why": "", "recording": ((end or {}).get("recording") or {}).get(arm, "unknown"), "repeats": [], "errors": []}
     entry.update({k: [] for k in NAME_LISTS})
     if sec is None:
         entry["why"] = "NO_BOX"
@@ -116,6 +136,8 @@ def _arm(baseline, job, arm, site_kind, end, sec, rows):
         entry[k] = list(got[k])
     entry["not_repeated"] = [n for n in got["blocking"] if n in got["needs_repeats"]]
     entry["repeats"] = [r for r in rows if r["name"] in sec["names"]]   # N9: never a name that the first report does not have
+    first = {f["name"]: f for f in summary["failures"]} if SR.section_ok(summary) else {}
+    entry["errors"] = [{"name": r["name"], "error": _error_word(first.get(r["name"]), r["passed"])} for r in _failed_again(entry["repeats"])]
     r = (end.get("arms") or {}).get(arm) or {}
     if sec["unreadable"]:
         entry["why"] = "UNREADABLE"
@@ -150,7 +172,8 @@ def make(info, planned, baseline, digest, commit):
             no_latency.append(job)
         sections = FL.box_sections(end, suite) if end is not None else {}
         site_kind = latest[job][1]["site_kind"] if job in latest else ""
-        arms.extend(_arm(baseline, job, a, site_kind, end, sections.get(a), repeats.get((job, a), [])) for a in suite)
+        summaries = (latest[job][1].get("summary") or {}) if job in latest else {}
+        arms.extend(_arm(baseline, job, a, site_kind, end, sections.get(a), repeats.get((job, a), []), summaries.get(a)) for a in suite)
     if any(e["blocking"] for e in arms):
         word = NEW
     elif not arms or not_done or any(e["why"] for e in arms):   # no suite arm: nothing was measured by test name
@@ -188,13 +211,15 @@ def check(v):
     need(isinstance(v["arms"], list) and len(v["arms"]) <= len(FR.TIERS) * len(FR.ARMS))
     seen = set()
     for e in v["arms"]:
-        need(isinstance(e, dict) and set(e) == {"tier", "arm", "why", "recording", "repeats"} | set(NAME_LISTS))
+        need(isinstance(e, dict) and set(e) == {"tier", "arm", "why", "recording", "repeats", "errors"} | set(NAME_LISTS))
         need(isinstance(e["tier"], str) and isinstance(e["arm"], str) and e["tier"] in FR.TIERS and e["arm"] in FR.ARMS and (e["tier"], e["arm"]) not in seen)
         seen.add((e["tier"], e["arm"]))
         need(e["tier"] in v["kinds"])
         need(isinstance(e["why"], str) and e["why"] in WHY)
         need(isinstance(e["recording"], str) and e["recording"] in C.RECORDING_WORDS)
         need(RR.rows_ok(e["repeats"]))
+        need(isinstance(e["errors"], list) and all(isinstance(x, dict) and set(x) == {"name", "error"} and x["error"] in ERRORS for x in e["errors"]))
+        need([x["name"] for x in e["errors"]] == [r["name"] for r in _failed_again(e["repeats"])])
         for k in NAME_LISTS:
             need(isinstance(e[k], list) and len(e[k]) <= 2 * FR.MAX_NAMES and all(isinstance(n, str) and FR.valid_name(n) for n in e[k]) and len(set(e[k])) == len(e[k]))
     for e in v["arms"]:
@@ -239,6 +264,8 @@ def report(tag, v):
             "`%s %s` %s" % (e["tier"], e["arm"], e["recording"]) for e in arms)]
     listed, held = RR.report_lines(arms, NAME_CAP)
     lines += listed
+    if any(e["errors"] for e in arms):
+        lines += ["", ONE_SITE + " \"same error\" means the same error class, line and filtered first line of the error as in the first run."]
     if held:
         lines += ["", "%d more names are not listed here. The run file docs/results/failures/%s.md holds every failed name." % (held, tag)]
     return "\n".join(lines) + "\n"

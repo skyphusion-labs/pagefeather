@@ -389,6 +389,12 @@ The lead's duty while a round is open (MUST 28, no outside alert yet): see "Open
 - **CI.** `python3 -I tests/ci/failure_rows.py --check-repo .` (step "Failing-test run files are strict and carried over") parses every file, then holds `docs/results.md` to them: a round whose rows say unexpected > 0 must have its file, a section for each row, and `names + unreadable` equal to the row's count. Rounds from before this landed are `KNOWN_GAPS` in that file and are printed by tag on every run (today `cq23hy`, whose 39 names were lost). Never add a new tag there.
 - **README.** The generated block links the newest round's file ("Which tests failed").
 
+**The failure summaries (#4176).** The same results PR creates one more file, `docs/results/failure-summaries/<cq tag>.md`: the masked evidence of each failed test, or the state word that says why an arm has none (the reader and the file form are `tests/ci/failure_summary_rows.py`; the writer on the box is `tests/conformance/summary_box.py`; the collect side is `tests/conformance/round/summary.py`).
+- **Source.** `summary-<arm>.json` of the released, scanned output, read with the same rules as the repeat rows, masked again with the values the job holds, and written to one signed object per box before the teardown. A section whose state is not `READ` holds no text.
+- **Never a gate.** A missing, refused or late summary changes no arm result, verdict or close of the round. A failed write of the object adds code `SUMMARY_WRITE`. A read that fails two times adds `SUMMARY_READ` and the arms of that box read `REFUSED`. If the artifact check refuses the summary rows, every row is written as `REFUSED` with code `SUMMARY_OUT`. An issue that GitHub leaves with no assignee prints `ISSUE_NOT_ASSIGNED` in the PR job log.
+- **Path rule.** As for the names file: the exact file of this round tag, create-only, and only together with the rows that render it byte for byte.
+- **Recording word (#4781).** A new names file has `form 2` in its header, and each section says `recording on`, `off` or `unknown`. A new-form file with no word is refused. Older files are read as before.
+
 **A red results PR after `main` moves.** The App opens the results PR from its own branch, not a crew branch. When `main` gets a fix after the PR opened, the PR can go red. It then needs the new `main`. Do not rebase it by hand with a lead push (see below). A lead push to the branch voids the lead's own approval (the last pusher cannot approve), so use one of two ways:
 
 1. **A crew seat updates it.** The seat runs `gh api -X PUT repos/skyphusion-labs/pagefeather/pulls/<n>/update-branch -f expected_head_sha=<head> -f update_method=rebase`. The call is refused when the head moved. Then the lead reads the new head, approves it, and runs `pr-requeue <repo> <n> --no-rebase`. `--no-rebase` keeps the new head, so the approval stays valid.
@@ -452,7 +458,7 @@ The box runs each first failure again, 5 times (#4732). The rule by name:
 | New, WooCommerce browser | 1 or more of the 5 repeats fail, or there is no count |
 | Unstable (listed in the baseline) | all 5 repeats fail, or there is no count |
 
-The report gives `N of 5 repeats passed` for each first failure with a count. For a new or unstable name with no count it gives `not repeated: <word>`. Do not clear such a name by hand. Read the word:
+The report gives `N of 5 repeats passed` for each first failure with a count. When N is less than 5 it also says `same error`, `another error`, `no repeat error` or `no first error` ([the words](../engineering/conformance.md)). The 5 repeats run on one used site, so 5 failures can be one lasting state counted 5 times. For a new or unstable name with no count it gives `not repeated: <word>`. Do not clear such a name by hand. Read the word:
 
 | Word | Meaning | Action |
 |---|---|---|
@@ -473,7 +479,15 @@ The report gives `N of 5 repeats passed` for each first failure with a count. Fo
 | `no-entry` | the file has no entry for this name | open an issue with the run id |
 | `bad-count` | the entry does not have 5 runs and 0 to 5 passes | open an issue with the run id |
 
+When the committed summary file is over its size cap, it has no repeat lines, so it cannot show why a name reads `same error` or `another error`. Each arm of a verdict now has an `errors` list, so a `results-pr` job of this code refuses a verdict that an older COLLECT made.
+
 The report also gives the recording setting of each suite arm run: `on`, `off`, or `unknown` when the box line is absent, has another shape or gives two words.
+
+**The recording of a suite arm stays on** ([#4715](https://github.com/skyphusion-labs/pagefeather/issues/4715)). `RECORDING` defaults to `on`, so each arm keeps the trace, screenshot and video settings of its upstream suite. Do not change the default.
+
+- Why: the recording was measured off against on, with a rule written before the runs. The rule blocked the switch: one WooCommerce test (`should see shop catalog with all its products`) failed in both p-approach-a runs with the recording off and in no run with it on. That is a known fault of the upstream test, not of Pagefeather, and the recording hides it ([#4808](https://github.com/skyphusion-labs/pagefeather/issues/4808)). The number of failures showed no gain; the arms were about 18 percent (WordPress) and 13 percent (WooCommerce) shorter on p-approach-a.
+- The strict result of the measurement is NOT MEASURED, because one box did not end cleanly. The recording can also make a test hit its time limit. See [the record](../results/runs/4715-recording-measurement.md) for the table and the limits.
+- **Do not compare a score with the recording off with a score with it on.** In the measurement, some tests failed with only one of the two settings. Read `recording` in `conditions.txt` or in the report before you compare two runs.
 
 A `pass` speaks only for what was planned, so the report says it in its first line, for example `pass (canary, 1 of 9 kinds)`. A round that pins a commit whose test total is not the total of `main` (for example an older release) is `not measured`.
 
@@ -530,7 +544,7 @@ It writes `pinned_rounds` and the entries from the run files, and it writes the 
 
 **Before a candidate round, no round is owed.** Do the two steps in this order.
 
-1. Look for an open results PR: `gh pr list --state open --search 'in:title "docs(conformance): results of round"'`. The check cannot see a run file that is not merged. Merge each one that holds a full round, but not a round of a pin move that is not merged (see the order below). Also look at the results PRs that were closed without a merge since the last pin (the same search with `--state closed`): no check sees them.
+1. Look for an open results PR: `gh pr list --state open --search 'in:title "docs(conformance): results of round"'`. The check cannot see a run file that is not merged. Merge each one that holds a full round, but not a round of a pin move that is not merged (see the order below). Also look at the results PRs that were closed without a merge since the last pin: `gh pr list --state closed --search 'is:unmerged in:title "docs(conformance): results of round"'`. No check sees them. When one holds a full round, land its run file, or write on that PR why it stays out.
 2. On a checkout of `main`, run `python3 -I tests/ci/name_baseline.py --check .` with no base. It must exit 0. If it does not, pin first, then start the round. Read its `rounds:` line too: after a pin move it exits 0 with `no committed full round has the pins of the tree`, and a candidate then carries the old pins warning.
 
 **A full round of a pin move that is not merged has one order.** Such a round is one that ran the commit of the pin move PR before its merge.

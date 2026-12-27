@@ -147,6 +147,7 @@ ARM_SECS=${ARM_SECS:-36000}   # rc1212 #2232: the time limit of each suite arm (
 UPGRADE_FROM_SHA=${UPGRADE_FROM_SHA:-}; UPGRADE_DB_VERSION=${UPGRADE_DB_VERSION:-}; UPGRADE_FROM_TAG=""; UPGRADE_DB_MODE=""; PFD_OLD=$ROOT/pf-old; UPG_WIN_START=""; UPG_WIN_END=""   # mr1214 #2547
 RECORDING=${RECORDING:-on}; DB_CLOCK_TICK=${DB_CLOCK_TICK:-}; SERIAL_ROUNDS=${SERIAL_ROUNDS:-10}; SERIAL_WIN_START=""; SERIAL_WIN_END=""; WP_WIN_START=""; WP_WIN_END=""   # pq1210 #2101
 REPEAT_SECS=3600; REPEAT_EVIDENCE_SECS=900; REPEAT_PREPARE_SECS=300; REPEAT_KILL_S=600; REPEAT_PARSE_SECS=80; REPEAT_RUNS=5; REPEAT_REFUSED_RC=90   # #4732: the time caps, the repeat count and the exit of a repeat run whose prepare refused (no Playwright exit) of repeat_step; constants, never a job input (round/kinds.py REPEAT_ARM_S)
+REPEATED=""   # #4807: the arms THIS job repeated (repeat_step adds each one), so a value the job inherited counts for nothing
 SUMMARY_SECS=30   # #4176: the limit of the summary of one arm, in the EXIT trap, after every suite; a constant, never a job input
 FORBID_TAG=pc1202; STATE_BUCKET_IN=${STATE_BUCKET_NAME:-}; STATE_BUCKET_NAME=${STATE_BUCKET_NAME:-wp-on-cf-tfstate}   # STATE_BUCKET_IN: the job input as given, before the default (broker_names compares it)   # TM-BL1203 MUST 3: names carry the sprint tag, never pc1202
 TAG_RE='^([a-z]{2}[0-9]{4}[a-z]?|cq[a-z0-9]{4}[pw])$'   # the mr1214 form, and the automated round form cq + 4 letters or digits + the lane p or w (#2761); nothing wider
@@ -652,7 +653,7 @@ boxlog_stop() {  # pf#3324: the EXIT flush, once, bounded to 10 s (contract EXIT
   BOXLOG_PID=""
   return 0
 }
-arm_result_note() {  # arm_result_note <arm> <expected total>: pagefeather#3646, the moment an arm ends, TWO stream lines from the summarize rows of results-<arm>.json: the counts (`arm wp result: 100/118 pass, 15 fail, 3 skip`) and the failing test names (the safe alphabet, cut and cap of seed_failed_note, `(+k more)`). COLLECT is the only other place the counts reach the lead, after the store arms. #4732: each title is masked with the known values and the patterns of redact.py BEFORE the alphabet and the cut; when the values cannot be gathered, no name is logged
+arm_result_note() {  # arm_result_note <arm> <expected total>: pagefeather#3646, the moment an arm ends, TWO stream lines from the summarize rows of results-<arm>.json: the counts (`arm wp result: 100/118 pass, 15 fail, 3 skip`) and the failing test names (the safe alphabet, cut and cap of seed_failed_note, `(+k more)`). COLLECT is the only other place the counts reach the lead, after the store arms. #4732: each joined name (spec file > suites > title) is masked with the known values and the patterns of redact.py BEFORE the alphabet and the cut; when the values cannot be gathered, no name is logged
   local out f nenv=() vf=$ROOT/vals.note
   for f in "$ROOT"/creds.env "$ROOT"/seed-*/creds.env; do [ -f "$f" ] && nenv+=(--env-file "$f"); done
   rm -f "${vf:?}"
@@ -676,7 +677,11 @@ try:
     sys.path.insert(0, sys.argv[4])
     import redact, repeats
     forms = redact.all_forms(redact.load_values(sys.argv[5]))
-    titles = [repeats.mask_title(str(r.get("title", "")), forms) for r in failed]
+    titles = []   # #4806: the mask reads the JOINED name (spec file > suites > title), as the count file does; the file is then taken off again
+    for r in failed:
+        head = str(r.get("file") or "") + " > "
+        t = repeats.mask_title(head + str(r.get("title", "")), forms)
+        titles.append(t[len(head):] if t.startswith(head) else t)
 except Exception:
     if failed:
         print("arm %s failed: %d test(s), names withheld (the values to mask could not be read)" % (arm, len(failed)))
@@ -911,12 +916,13 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
 }
 
 summary_step() {  # summary_step <values file>: #4176, wiring step 1. summary-<arm>.json next to each report-<arm>.json, while the report is still raw. It never sets stop, rc or a job failure
-  local a
+  local a rep
   rm -f "$ROOT/summary.words"
   for a in wp wc wc-api; do
     rm -f "$O/summary-$a.json" "$ROOT/summary.tmp"
     [ -f "$O/report-$a.json" ] || continue
-    timeout --signal=KILL "$SUMMARY_SECS" python3 -I "$S/summary_box.py" --values-file "$1" --report "$O/report-$a.json" --out "$ROOT/summary.tmp" > "$ROOT/summary.out" 2>&1 \
+    rep=(); case " ${REPEATED:-} " in *" $a "*) rep=(--repeats-dir "$ROOT/repeat-$a") ;; esac   # #4807: only a folder that THIS job made
+    timeout --signal=KILL "$SUMMARY_SECS" python3 -I "$S/summary_box.py" --values-file "$1" --report "$O/report-$a.json" ${rep[@]+"${rep[@]}"} --out "$ROOT/summary.tmp" > "$ROOT/summary.out" 2>&1 \
       && mv "$ROOT/summary.tmp" "$O/summary-$a.json" || { rm -f "$ROOT/summary.tmp"; echo summary-failed >> "$ROOT/summary.words"; }
   done
 }
@@ -1441,6 +1447,7 @@ repeat_step() {  # repeat_step <arm = suite> <work dir> <base url> <creds.env> <
   [[ -n "${ROOT:-}" && $label =~ ^(wp|wc|wc-api)$ ]] || return 0
   rm -rf "${ROOT:?}/repeat-${label:?}" "${O:?}/repeats-${label:?}.json" || return 0
   mkdir -p "$X" && chmod 700 "$X" || return 0
+  REPEATED="${REPEATED:-} $label"   # #4807: summary_step reads this folder for the lines of the failed repeats
   timeout --signal=KILL "$REPEAT_PARSE_SECS" python3 -I $C/repeats.py select --report "$O/report-$label.json" --arm "$label" --tier "$(repeat_tier)" --baseline "$PFD/tests/ci/name_baseline.json" --plan "$X/plan.json" --filters "$X/filters" --greps "$X/greps" > "$X/select.log" 2>&1 \
     || { log "arm $label repeats: the first report was refused, no counts"; return 0; }
   log "arm $label repeats: $(tail -n 1 "$X/select.log")"
@@ -1455,11 +1462,12 @@ repeat_step() {  # repeat_step <arm = suite> <work dir> <base url> <creds.env> <
   log "arm $label repeats: $(tail -n 1 "$X/count.log")"
 }
 
-seed_failed_note() {  # seed_failed_note <label> <seed dir> <exit>: ONE stream line naming the checks seed.json lists under failed (pagefeather#3600). COLLECT deletes seed.json and the seed log at teardown, so the line is all that survives. seed.py check names are fixed words; each is cut to a safe alphabet and 60 characters, with a space after every 24 token characters (line_ok withholds a run of 32), and the list to 150 characters with a count. No seed.json (seed.py refused or died first) is said, never guessed
-  local names
+seed_failed_note() {  # seed_failed_note <label> <seed dir> <exit>: ONE stream line naming the checks seed.json lists under failed (pagefeather#3600), and for a failed customer check two more: each request and what was read back, as closed words (pagefeather#4818). COLLECT deletes seed.json and the seed log at teardown, so the line is all that survives. seed.py check names are fixed words; each is cut to a safe alphabet and 60 characters, with a space after every 24 token characters (line_ok withholds a run of 32), and the list to 150 characters with a count. No seed.json (seed.py refused or died first) is said, never guessed
+  local names more
   names=$(python3 -I -c 'import sys, json, re
 try:
-    failed_l = json.load(open(sys.argv[1])).get("failed")
+    doc = json.load(open(sys.argv[1]))
+    failed_l = doc.get("failed")
 except Exception:
     print("no readable seed.json"); sys.exit(0)
 if not isinstance(failed_l, list) or not failed_l:
@@ -1471,8 +1479,34 @@ for nm in names_l:
         break
     kept.append(nm)
 dropped = len(names_l) - len(kept)
-print(",".join(kept) + (" (+%d more)" % dropped if dropped else ""))' "$2/seed.json" 2>/dev/null) || names="seed.json not read"
-  log "seed $1 exit $3, failed checks: $names"
+print(",".join(kept) + (" (+%d more)" % dropped if dropped else ""))
+try:
+    mine = [x_check for x_check in failed_l if str(x_check).startswith("customer:")]
+    if mine:
+        seen = doc["customer"]
+        def word(v, allowed):
+            return v if v in allowed else "other"
+        def got(row):
+            return word(row.get("got", "none"), ("new", "old", "none"))
+        def req(x_req):
+            row = seen.get(x_req)
+            if row is None:
+                return "none"
+            status, code = row.get("status"), row.get("code")
+            out = str(status) if type(status) is int and 0 <= status <= 999 else "?"
+            if code is None:
+                return out
+            return out + "/" + (code if isinstance(code, str) and re.fullmatch("[a-z0-9_-]{1,31}", code) else "other")
+        fields = doc["checks"][mine[0]]["fields"]
+        wrong = [x_field for x_field in ("username", "roles", "email", "first_name", "last_name", "name", "login") if fields.get(x_field) is False]
+        lines = ["requests: " + " ".join("%s=%s" % (x_req, req(x_req)) for x_req in ("find", "save", "name", "read")),
+                 "read back: answer=%s read=%s again=%s wrong=%s" % (word(seen.get("answer", "none"), ("new", "old", "none")), got(seen.get("read") or {}),
+                     ",".join(got(x_row) for x_row in seen.get("again", [])[:2]) or "none", ",".join(wrong) or "none")]
+        print("\n".join(lines))
+except Exception:
+    pass' "$2/seed.json" 2>/dev/null) || names="seed.json not read"
+  log "seed $1 exit $3, failed checks: ${names%%$'\n'*}"
+  case $names in *$'\n'*) printf '%s\n' "${names#*$'\n'}" | while IFS= read -r more; do log "seed $1 customer $more"; done ;; esac
 }
 preseed() {  # preseed <site> <theme>: a seed with no store reset, so the test plugins are active before the reset route is called
   local site=$1 theme=$2 D=$ROOT/seed-pre-$1

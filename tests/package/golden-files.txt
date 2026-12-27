@@ -95,6 +95,7 @@ management/install/bunny.mjs
 management/install/cloudflare.mjs
 management/install/command.mjs
 management/install/engine.mjs
+management/install/give-up.mjs
 management/install/local-port.mjs
 management/install/local.mjs
 management/install/move-store.mjs
