@@ -93,7 +93,7 @@ The nightly asks only "is the label set", not from when to when. So set it befor
 
 One night is at most 4 boxes and 108000 box seconds (160320 with the repeat runs of #4732). The normal end of a round is 28058 s after its start (a measured canary plus the time limits of the repeat runs; no nightly round is measured yet), so a start at 05:00 UTC ends before 12:48 UTC. The longest planned lock is 13 h 15 min, 18 h 42 min with the repeat runs, counted from when START takes the lock. It can end after 13:00 UTC on a night when a box hangs; a START that meets the lock is refused and harms nothing. Only a COLLECT pass after the deadline frees the lock, and a kept teardown item holds it longer.
 
-Before a candidate round in the morning, check that the lock is free: `gh run list --workflow conformance-collect.yml --limit 5`, then read the deadline in the START log of the nightly round (the open-round duty above).
+Before a candidate round in the morning, check that the lock is free: `gh run list --workflow conformance-collect.yml --limit 5`, then read the deadline in the START log of the nightly round (the open-round duty above). Check too that the baseline owes no round ([Which rounds the baseline pins](#which-rounds-the-baseline-pins-4810)).
 
 **Delivery delay (measured 2026-12-26).** The scheduler delivered the daily crons of this repository 5.5 to 10.7 h late, 21 of 21 runs. That is why the cron runs each hour (#4765): no single cron line can hit a window. After the arm, see one scheduled run start inside the window.
 
@@ -481,6 +481,8 @@ Read the result in the `verdict` job, the last job of the run that closed the ro
 
 For `new failures` and `not measured`, COLLECT opens the issue `conformance round <tag>: test names verdict <word>`, and the results PR holds the same text: the baseline sha256, the COLLECT commit, and the names by class (40 at most, then a count). A missing latency arm is listed there and changes no verdict. The job log holds the word and its source line, and no test name. The save that closes the round also keeps the word, the baseline sha256, the COLLECT commit and the mode in the signed collect state (`run/<run id>/collect.json`), with no test name. After the lock is released, read them in the job log of the `collect` job of the run that closed the round, on the line `COLLECT verdict source baseline=... commit=... mode=...`, which follows the word and holds what was read back from that state.
 
+When the baseline of that checkout owes a full round, the second paragraph of the report says so and names the rounds. When COLLECT cannot judge that (a run file, or the commit of a round, cannot be read), the report says that it is not known. The verdict word does not change, and the job log does not hold the notice. Do not judge a release candidate from a report with either line: pin the round, then start a new round.
+
 If the baseline or the commit of the checkout cannot be read, the round stays open and keeps its lock, with the code `BASELINE_UNREAD` or `COMMIT_UNREAD`, and the `collect` job is red. COLLECT reads both only after the teardown of each box, so no cloud resource stays alive. The hold ends with a commit on `main` that makes the baseline file and the commit readable: the next pass closes the round. Nobody deletes the lock by hand.
 
 #### Which rounds the baseline pins (#4810)
@@ -505,11 +507,30 @@ The check prints one `name_baseline: rounds:` line. It says if the list was judg
 | An older WordPress version or older suite commits | Does not count and cannot be pinned, when a full round at the pins of the tree exists. |
 | Recording on or off | Not read. A run file holds the first failures of the counted run, not the repeats, and it does not state the setting. |
 
-The results PR of a full round brings the run file, so it cannot also pin it. In that PR the check passes and prints `name_baseline: owed: <tag>`. **After it merges, the check is red for every later diff until a PR pins the round** (`ROUND_MISSING`; for the first full round after a pin move, `ROUND_NOT_FULL` for the old list first). Open that PR at once: add the round to `pinned_rounds`, correct `failed` and `arms` of each unstable entry, look at each name that failed in two pinned rounds or more, and change no file outside the rule below.
+##### A round that is owed, and how to pin it
+
+The results PR of a full round brings the run file, so it does not also pin it. A full round that is not listed is **owed**.
+
+| Diff | An owed round |
+| --- | --- |
+| The scheduled run of `ci` on `main`, a hand dispatch of `ci`, and `--check` with no base commit | red |
+| A diff that changes `tests/ci/name_baseline.json` or `tests/conformance/pins.env` | red |
+| A diff that changes a file under `docs/results/failures/`. The one exception is the diff that adds the run file of that round. | red |
+| Each other diff | not red; the check prints `name_baseline: owed: <tags>` |
+
+So while a round is owed, a results PR of a second round is red too, also the results PR of a nightly round. Pin the owed round first. A listed round that was never right (`ROUND_NOT_FULL`) is red in every diff.
+
+To pin, run one command on a branch of `main`, then read the diff and open the PR:
+
+    python3 -I tests/ci/name_baseline.py --write .
+
+It writes `pinned_rounds` and the entries from the run files, and it writes the conformance block of `README.md` again when an entry changed. It prints each name whose class changes; `new` means that the list does not hold the name. It never makes up an issue number. For a name that is new to the list it stops with `NEEDS_ISSUE`, names each one and writes nothing. Open or find the issue, then run it again with `--issue <number> '<name>'`, one time for each name. It does not change `suite_shas`, `wordpress_version` or a doc line of a by-design entry, and it cannot make a by-design entry: those are edits by hand.
+
+**Before a candidate round, no round is owed.** On a checkout of `main`, run `python3 -I tests/ci/name_baseline.py --check .` with no base. It must exit 0. If it does not, pin first, then start the round.
 
 A pin move turns the check red (`SUITE_MOVED`) until the same PR updates `suite_shas` or `wordpress_version` in the baseline. Just after it, no full round exists at the new pins. Then the list is judged at the pins of the newest full round (the date of its header): it must still be each of those rounds, and no other. The first full round at the new pins replaces the whole list.
 
-Limits. The rule does not say if the commit of a round is on `main`: a full round of an approved unmerged commit also counts. A full round with no run file is not seen; `failure_rows.py` demands the file of each round that has a failed test. A shallow checkout, as in CI, fetches the `main` commit of each full round. A fetch that fails, or a commit that the repository no longer serves, makes the check red (`ROUND_PINS`). Evidence has no age limit while the pins hold.
+Limits. A PR whose base commit is older than `main` can see the changes of `main` as its own, and be red for them while a round is owed; update the branch then. The rule does not say if the commit of a round is on `main`: a full round of an approved unmerged commit also counts. A full round with no run file is not seen; `failure_rows.py` demands the file of each round that has a failed test. A shallow checkout, as in CI, fetches the `main` commit of each full round. A fetch that fails, or a commit that the repository no longer serves, makes the check red (`ROUND_PINS`). Evidence has no age limit while the pins hold.
 
 | Code | Meaning |
 | --- | --- |

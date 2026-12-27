@@ -395,6 +395,38 @@ class OwnCheckout(unittest.TestCase):
         R.validate_out(json.loads(json.dumps(got)))
 
 
+class OwedNotice(unittest.TestCase):
+    """#4810: the verdict says when the baseline of its checkout owes a round. Real run files, the real rule, no stub of it."""
+
+    def behind(self):
+        base = json.loads(json.dumps(VD.own_baseline()[0]))
+        return base, base["pinned_rounds"].pop()["tag"]
+
+    def test_a_verdict_from_a_list_that_owes_a_round_says_so_in_plain_words(self):
+        base, lost = self.behind()
+        v = make(box(), base)
+        self.assertEqual((v["verdict"], v["baseline_owed"]), ("pass", [lost]))
+        self.assertIn("**The baseline of this verdict is old. It owes these rounds: %s.**" % lost, VD.report("cq7k2m", v))
+        R.validate_out(closed_out(v))
+
+    def test_a_list_that_owes_nothing_gives_no_notice(self):
+        v = make(box(), VD.own_baseline()[0])
+        self.assertNotIn("baseline_owed", v)
+        self.assertNotIn("owes", VD.report("cq7k2m", v))
+
+    def test_a_list_that_cannot_be_judged_says_that_and_keeps_the_word(self):
+        with mock.patch.object(VD, "REPO_ROOT", tempfile.mkdtemp()):
+            v = make(box(), NB.load(VD.BASELINE_PATH))
+        self.assertEqual((v["verdict"], v["baseline_owed"]), ("pass", None))
+        self.assertIn("**It is not known if the baseline of this verdict owes a round.**", VD.report("cq7k2m", v))
+
+    def test_the_schema_refuses_a_bad_owed_value(self):
+        v = make(box(), VD.own_baseline()[0])
+        for bad in ([], ["x"], ["cqaaaa", "cqaaaa"], "cqaaaa", ["cqbbbb", "cqaaaa"]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                VD.check(dict(v, baseline_owed=bad))
+
+
 def closed_out(verdict):
     return {"status": "closed", "tag": "cq7k2m", "codes": [], "rows": [], "issues": [], "closed": True, "verdict": verdict}
 

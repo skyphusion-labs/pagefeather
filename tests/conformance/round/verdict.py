@@ -13,6 +13,8 @@ file; the results-pr job only checks the schema and renders it. It never compute
 
 The verdict is one word of WORDS. A blocking name gives "new failures"; a name that needs repeat runs and has none blocks ("not repeated"). Without a blocking name, a round
 with no planned suite arm, any suite arm that is not proven, or any job that did not end done, gives "not measured". The latency arm never changes it.
+When the baseline owes a full round (name_baseline.owed_rounds on this checkout, #4810), the object holds `baseline_owed`: the tags, or
+None when that could not be judged. The report then says it in its second paragraph. It changes no word: the names are still judged on the list.
 A suite arm is proven only at the test total that the main of COLLECT expects (classify.expected_total), and never when no test of it passed. A round that pins a
 commit with another total is "not measured". The object also carries the mode and the planned kinds: a "pass" of a canary speaks for one kind.
 Stdlib only; runs under `python3 -I`.
@@ -79,6 +81,14 @@ def own_baseline():
     return base, hashlib.sha256(data).hexdigest(), own_commit()
 
 
+def owed_rounds(baseline):
+    """The rounds that `baseline` owes, by this checkout; None when that cannot be judged. Never a reason to hold a closed round."""
+    try:
+        return NB.owed_rounds(REPO_ROOT, baseline)
+    except (NB.BaselineError, OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return None
+
+
 def _arm(baseline, job, arm, site_kind, end, sec, rows):
     entry = {"tier": job, "arm": arm, "why": "", "recording": ((end or {}).get("recording") or {}).get(arm, "unknown"), "repeats": []}
     entry.update({k: [] for k in NAME_LISTS})
@@ -138,8 +148,12 @@ def make(info, planned, baseline, digest, commit):
         word = UNMEASURED
     else:
         word = PASS
-    return {"verdict": word, "mode": info["mode"], "kinds": [j for j in K.KIND_NAMES if j in planned], "commit": commit, "baseline_sha256": digest, "arms": arms,
-            "jobs_not_done": not_done, "latency_missing": no_latency}
+    out = {"verdict": word, "mode": info["mode"], "kinds": [j for j in K.KIND_NAMES if j in planned], "commit": commit, "baseline_sha256": digest, "arms": arms,
+           "jobs_not_done": not_done, "latency_missing": no_latency}
+    owed = owed_rounds(baseline)
+    if owed != []:
+        out["baseline_owed"] = owed
+    return out
 
 
 def check(v):
@@ -148,7 +162,10 @@ def check(v):
         if not ok:
             raise ValueError("OUT_VERDICT")
 
-    need(isinstance(v, dict) and set(v) == {"verdict", "mode", "kinds", "commit", "baseline_sha256", "arms", "jobs_not_done", "latency_missing"})
+    need(isinstance(v, dict) and set(v) - {"baseline_owed"} == {"verdict", "mode", "kinds", "commit", "baseline_sha256", "arms", "jobs_not_done", "latency_missing"})
+    owed = v.get("baseline_owed")
+    if owed is not None:
+        need(isinstance(owed, list) and owed and all(isinstance(t, str) and FR.TAG_RE.fullmatch(t) for t in owed) and owed == sorted(set(owed)))
     need(isinstance(v["verdict"], str) and v["verdict"] in WORDS)
     need(isinstance(v["commit"], str) and _SHA.fullmatch(v["commit"]) is not None)
     need(isinstance(v["baseline_sha256"], str) and _DIGEST.fullmatch(v["baseline_sha256"]) is not None)
@@ -189,6 +206,11 @@ def report(tag, v):
     lines = ["Test names, round %s: **%s** (%s, %d of %d kinds)." % (tag, v["verdict"], v["mode"], len(v["kinds"]), len(K.KIND_NAMES)), "",
              "Baseline sha256 `%s`, COLLECT commit `%s`." % (v["baseline_sha256"], v["commit"]), "",
              "Counts: %s, blocking %d (not repeated %d)." % (", ".join("%s %d" % (_LABELS[k], total(k)) for k in CLASS_LISTS), total("blocking"), total("not_repeated"))]
+    owed = v.get("baseline_owed", [])
+    if owed is None:
+        lines[2:2] = ["**It is not known if the baseline of this verdict owes a round.** Run `python3 -I tests/ci/name_baseline.py --check .` on main before you use this verdict.", ""]
+    elif owed:
+        lines[2:2] = ["**The baseline of this verdict is old. It owes these rounds: %s.** The names were judged on the list without them. Pin them before you judge a release candidate." % ", ".join(owed), ""]
     unproven = ["- `%s %s`: %s" % (e["tier"], e["arm"], e["why"]) for e in arms if e["why"]]
     if not arms:
         lines += ["", "No suite arm was planned, so no test name was measured."]

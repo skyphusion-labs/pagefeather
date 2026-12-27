@@ -18,9 +18,13 @@ a run file of docs/results/failures/ is a full round when it has a section for e
 one of those sections or more is READ (is_full). Its mode is not read. It is at the pinned suite commits when pins.env at its `main` commit
 has the SUITE_PINS of the tree. While no full round has them (just after a pin move), the pins of the newest full round count instead, so the
 list is still judged and is not a choice; the check prints which case it is. A full round at the pins that count and not listed is
-ROUND_MISSING; a listed round that is not one of them is ROUND_NOT_FULL. The one diff that adds a run file cannot list it (check_alone),
-so there the list may be right for the base commit, and the round is owed: named, not refused. The only network use is a fetch of the
-`main` commit of a full round that a shallow checkout does not hold.
+ROUND_MISSING; a listed round that is not one of them is ROUND_NOT_FULL. A list that is only behind (it was right before the missing
+rounds) does not stop an unrelated diff: there each missing round is owed, named and not refused. It is refused without a base (the
+scheduled run on main), and in a diff that touches the baseline, the pins (pins.env) or the run files; the one diff that adds the run file
+of a round is not refused for that file. The only network use is a fetch of the `main` commit of a full round that a shallow checkout does
+not hold.
+
+write() makes the pinned rounds and the entries from the run files. It never makes up an issue number.
 
 The guard does not read the upstream suites. So a name is "in the suite" when a pinned round reported it, and `suite_shas` and
 `wordpress_version` must equal tests/conformance/pins.env: a pin move turns the guard red until the baseline is reviewed for the new suite.
@@ -34,8 +38,10 @@ For a by-design entry the guard only proves that the cited text exists in one li
 of the PR must judge whether that line states the limit.
 
 CLI:  python3 -I tests/ci/name_baseline.py --check <repo root> [<base sha>]  exit 0 ok, 2 refused; without a base no round is owed
+      python3 -I tests/ci/name_baseline.py --write <repo root> [--issue <number> <name>]...  exit 0 written or no change, 2 refused and nothing written
       python3 -I tests/ci/name_baseline.py --alone <repo root> <base sha>   exit 0 ok, 2 refused; an empty sha passes only outside a PR and the merge queue
 """
+import functools
 import json
 import os
 import re
@@ -56,6 +62,7 @@ PINS = {"wordpress": "WP_DEVELOP_SHA", "woocommerce": "WC_SHA"}
 PIN_OF = {"wp": "wordpress", "wc": "woocommerce", "wc-api": "woocommerce"}
 # A full round (#4810): each suite arm of the kinds that run all suites (tests/conformance/round/kinds.py; a test compares).
 FULL_KINDS = ("p-approach-a", "w-kind-a")
+PINS_PATH = "tests/conformance/pins.env"
 # A round counts only when its commit has these keys of pins.env as the tree has them.
 SUITE_PINS = ("WP_VERSION", "WP_DEVELOP_SHA", "WC_SHA")
 MAX_BYTES = 1024 * 1024
@@ -93,7 +100,8 @@ def _validate(b):
         isinstance(r, dict) and set(r) == {"tag", "main"} and isinstance(r["tag"], str) and FR.TAG_RE.fullmatch(r["tag"])
         and isinstance(r["main"], str) and _SHA.fullmatch(r["main"]) for r in rounds), "SCHEMA", "pinned_rounds")
     _need(len({r["tag"] for r in rounds}) == len(rounds), "DUPLICATE", "pinned_rounds")
-    _need(isinstance(b["suite_shas"], dict) and set(b["suite_shas"]) == set(PINS), "SCHEMA", "suite_shas")
+    _need(isinstance(b["suite_shas"], dict) and set(b["suite_shas"]) == set(PINS)
+          and all(isinstance(v, str) and _SHA.fullmatch(v) for v in b["suite_shas"].values()), "SCHEMA", "suite_shas")
     _need(isinstance(b["suites"], dict) and set(b["suites"]) == set(FR.ARMS), "SCHEMA", "suites")
     for suite, entries in b["suites"].items():
         _need(isinstance(entries, list), "SCHEMA", suite)
@@ -180,7 +188,10 @@ def _pinned_arms(root, rounds):
 
 def check(root):
     """The CI guard: the data against the tree. Returns the baseline. Raises BaselineError."""
-    b = load(os.path.join(root, "tests", "ci", BASELINE_NAME))
+    return _check_tree(root, load(os.path.join(root, "tests", "ci", BASELINE_NAME)))
+
+
+def _check_tree(root, b):
     pins = _pins(root)
     for suite in FR.ARMS:
         _need(b["suite_shas"][PIN_OF[suite]] == pins.get(PINS[PIN_OF[suite]]), "SUITE_MOVED", suite)
@@ -220,6 +231,7 @@ def _have_commit(root, sha):
                 break
 
 
+@functools.lru_cache(maxsize=None)   # the content of a commit never changes, and one process asks many times; a refusal is not kept
 def _pins_at(root, sha):
     """pins.env of the commit a round ran."""
     _have_commit(root, sha)
@@ -275,25 +287,153 @@ def _new_tags(root, base_sha):
     return lambda tag: "%s/%s.md" % (FR.FAILURES_DIR, tag) not in old
 
 
-def check_rounds(root, baseline, base_sha="", say=lambda line: None):
-    """The pinned rounds against the committed run files. Returns the owed tags: full rounds that the diff base_sha..HEAD adds and the
-    list must hold after it. `say` gets one line that says which pins judged the list. Raises BaselineError."""
-    is_new = _new_tags(root, base_sha) if base_sha else lambda tag: False
+def _changed(root, base_sha):
+    """The paths of the diff base_sha..HEAD. The base commit must be present."""
+    diff = _git(root, "diff", "--name-only", "-z", "--no-renames", base_sha, "HEAD")
+    _need(diff.returncode == 0, "BASE", "no diff")
+    return [p.decode("utf-8", "replace") for p in diff.stdout.split(b"\0") if p]
+
+
+def _refused_here(root, base_sha, missing):
+    """The missing rounds that refuse this diff. Without a base (the scheduled run) each one does."""
+    if not base_sha:
+        return set(missing)
+    is_new = _new_tags(root, base_sha)
+    changed = _changed(root, base_sha)
+    if "tests/ci/" + BASELINE_NAME in changed or PINS_PATH in changed:
+        return set(missing)
+    if any(p.startswith(FR.FAILURES_DIR + "/") for p in changed):
+        return {tag for tag in missing if not is_new(tag)}
+    return set()
+
+
+def _rounds(root, baseline):
+    """(full rounds, the pins of the tree, the tags the list must hold, the tags it holds)."""
     rounds = full_rounds(root)
     want = _suite_pins(_pins(root))
-    added = {tag for tag in rounds if is_new(tag)}
-    after = _must_pin(rounds, set(rounds), want)
-    held = listed = {r["tag"] for r in baseline["pinned_rounds"]}
-    # A diff that adds a run file cannot list it, so there the list may still be the one of the base commit.
-    if listed != after and not (added and listed == _must_pin(rounds, set(rounds) - added, want)):
-        extra = sorted(listed - after)
-        _need(not extra, "ROUND_NOT_FULL", " ".join(extra))
-        raise BaselineError("ROUND_MISSING", " ".join(sorted(after - listed - added or after - listed)))
-    if any(rounds[tag][2] == want for tag in held):
-        say("rounds: %d pinned, every full round at the pins of the tree" % len(held))
-    else:
-        say("rounds: no committed full round has the pins of the tree; %d pinned, judged at the pins of the newest full round" % len(held))
+    return rounds, want, _must_pin(rounds, set(rounds), want), {r["tag"] for r in baseline["pinned_rounds"]}
+
+
+def owed_rounds(root, baseline):
+    """The full rounds that the list of `baseline` must hold and does not, by the run files and pins of `root`. Sorted."""
+    _, _, after, listed = _rounds(root, baseline)
     return sorted(after - listed)
+
+
+def check_rounds(root, baseline, base_sha="", say=lambda line: None):
+    """The pinned rounds against the committed run files. Returns the owed tags: full rounds that the list must hold, in a diff that they
+    do not refuse (the module text). `say` gets one line that says which pins judged the list. Raises BaselineError."""
+    if base_sha:
+        _new_tags(root, base_sha)   # a base that cannot be read is red also when nothing is missing
+    rounds, want, after, listed = _rounds(root, baseline)
+    missing, extra = after - listed, sorted(listed - after)
+    if missing or extra:
+        behind = not extra or listed == _must_pin(rounds, set(rounds) - missing, want)
+        red = _refused_here(root, base_sha, missing) if behind else set()
+        if red or not behind:
+            _need(not extra, "ROUND_NOT_FULL", " ".join(extra))
+            raise BaselineError("ROUND_MISSING", " ".join(sorted(red)))
+    at_tree = any(rounds[tag][2] == want for tag in after)
+    if missing and at_tree:
+        say("rounds: %d pinned, %d owed: the list is not every full round at the pins of the tree" % (len(listed), len(missing)))
+    elif missing:
+        say("rounds: no committed full round has the pins of the tree; %d pinned, %d owed at the pins of the newest full round" % (len(listed), len(missing)))
+    elif at_tree:
+        say("rounds: %d pinned, every full round at the pins of the tree" % len(listed))
+    else:
+        say("rounds: no committed full round has the pins of the tree; %d pinned, judged at the pins of the newest full round" % len(listed))
+    return sorted(missing)
+
+
+def _wanted_entry(suite, name, hits, arms, old, issue):
+    """The entry of one name after the pinned arms, or None when the rule lists no such name. `issue` is used only for a new entry."""
+    if old is not None and old["class"] == "by-design":
+        cls = "by-design"
+    elif len(hits) == len(arms):
+        cls = "known"
+    elif len({tag for tag, _ in hits}) >= 2:
+        cls = "unstable"
+    else:
+        return None
+    kinds = {kind for _, kind in hits}
+    entry = {"name": name, "class": cls, "kinds": [k for k in FR.TIERS if k in kinds]}
+    if old is not None and set(old["kinds"]) == kinds:
+        entry["kinds"] = old["kinds"]
+    if cls == "unstable":
+        entry.update(failed=len(hits), arms=len(arms))
+    entry["issue"] = old["issue"] if old is not None else issue
+    if cls == "by-design":
+        entry["doc"] = old["doc"]
+    return entry
+
+
+def _new_suites(baseline, arms, issues):
+    """(suites, the class changes as lines, the lines of the new names with no issue, the names of `issues` that were used)."""
+    suites, changes, need, used = {}, [], [], set()
+    for suite in FR.ARMS:
+        old = {e["name"]: e for e in baseline["suites"][suite]}
+        found = set().union(set(), *[names for _, _, names in arms[suite]])
+        out = []
+        for name in list(old) + sorted(found - set(old)):
+            hits = [(tag, kind) for tag, kind, names in arms[suite] if name in names]
+            entry = _wanted_entry(suite, name, hits, arms[suite], old.get(name), issues.get(name)) if hits else None
+            was, now = old[name]["class"] if name in old else "new", entry["class"] if entry else "new"
+            if was != now:
+                changes.append("%s: %s -> %s: %s" % (suite, was, now, name))
+            if entry is None:
+                continue
+            if name not in old:
+                if name in issues:
+                    used.add(name)
+                else:
+                    need.append("%s: new -> %s: %s" % (suite, now, name))
+            out.append(entry)
+        suites[suite] = out
+    return suites, changes, need, used
+
+
+def render(b):
+    """The bytes of the baseline file in its committed layout: one rule line, round and entry per line."""
+    j = json.dumps
+    rows = lambda items, pad: ",\n".join(pad + j(x) for x in items)   # noqa: E731
+    suites = ",\n".join('  %s: [\n%s\n  ]' % (j(s), rows(b["suites"][s], "   ")) for s in FR.ARMS)
+    return ('{\n "rule": {\n  "repeats": %s,\n  "text": [\n%s\n  ]\n },\n "pinned_rounds": [\n%s\n ],\n "wordpress_version": %s,\n'
+            ' "suite_shas": %s,\n "suites": {\n%s\n }\n}\n' % (
+                j(b["rule"]["repeats"]), rows(b["rule"]["text"], "   "),
+                ",\n".join("  {%s}" % j(r)[1:-1] for r in b["pinned_rounds"]), j(b["wordpress_version"]), j(b["suite_shas"]), suites)).encode("ascii")
+
+
+def write(root, issues, say):
+    """Make the pinned rounds and the entries of the baseline from the run files. `issues`: {name: number} for the names that are new to the
+    list. A refusal writes nothing. A pin move is not handled here: suite_shas and wordpress_version are the reviewed edit."""
+    path = os.path.join(root, "tests", "ci", BASELINE_NAME)
+    b = load(path)
+    rounds, _, after, listed = _rounds(root, b)
+    new = dict(b, pinned_rounds=[{"tag": tag, "main": rounds[tag][1]} for tag in sorted(after)])
+    new["suites"], changes, need, used = _new_suites(b, _pinned_arms(root, new["pinned_rounds"]), issues)
+    for line in need:
+        say("needs an issue: " + line)
+    _need(not need, "NEEDS_ISSUE", "%d names, give each with --issue <number> <name>" % len(need))
+    _need(used == set(issues), "ISSUE_UNUSED", "%d names of --issue are not new entries" % len(set(issues) - used))
+    _validate(new)
+    _check_tree(root, new)
+    if new == b:
+        say("write: no change")
+        return
+    for word, tags in (("added", after - listed), ("removed", listed - after)):
+        for tag in sorted(tags):
+            say("write: pinned: %s %s" % (word, tag))
+    for line in changes:
+        say("write: " + line)
+    with open(path + ".new", "wb") as f:
+        f.write(render(new))
+    os.replace(path + ".new", path)
+    readme = os.path.join(root, "README.md")
+    if new["suites"] != b["suites"] and os.path.exists(readme):   # its counts come from the baseline (#4731)
+        run = subprocess.run([sys.executable, "-I", os.path.join(HERE, "readme_conformance.py"), "--baseline", path, readme, os.path.join(root, "docs", "results.md")],
+                             capture_output=True, timeout=120)
+        _need(run.returncode == 0, "README", "the baseline is written; run tests/ci/readme_conformance.py by hand")
+    say("write: done; read the diff")
 
 
 def _outside_block(data):
@@ -331,9 +471,7 @@ def check_alone(root, base_sha):
     path = "tests/ci/" + BASELINE_NAME
     _need(isinstance(base_sha, str) and _SHA.fullmatch(base_sha), "BASE", "not a commit sha")
     _have_commit(root, base_sha)
-    diff = _git(root, "diff", "--name-only", "-z", "--no-renames", base_sha, "HEAD")
-    _need(diff.returncode == 0, "BASE", "no diff")
-    changed = [p.decode("utf-8", "replace") for p in diff.stdout.split(b"\0") if p]
+    changed = _changed(root, base_sha)
     if path not in changed:
         return "the baseline did not change"
     listed = _git(root, "ls-tree", "--name-only", base_sha, "--", path)
@@ -409,7 +547,31 @@ def compare(baseline, kind, suite, state, failed=(), unreadable=0, repeats=None)
     return out
 
 
+def _write_command(root, rest):
+    issues = {}
+    while len(rest) >= 3 and rest[0] == "--issue" and re.fullmatch(r"[1-9][0-9]{0,8}", rest[1], re.ASCII):
+        issues[rest[2]] = int(rest[1])
+        rest = rest[3:]
+    if rest:
+        print("name_baseline: usage: --write <repo root> [--issue <number> <name>]...", file=sys.stderr)
+        return 2
+
+    def say(line):
+        print("name_baseline: " + line, file=sys.stderr if line.startswith("needs") else sys.stdout)
+    try:
+        write(root, issues, say)
+    except BaselineError as e:
+        print("name_baseline: refused: %s %s" % (e.code, e.where), file=sys.stderr)
+        return 2
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print("name_baseline: refused: UNREADABLE", file=sys.stderr)
+        return 2
+    return 0
+
+
 def main(argv):
+    if len(argv) >= 3 and argv[1] == "--write":
+        return _write_command(argv[2], argv[3:])
     if len(argv) == 4 and argv[1] == "--alone":
         if not argv[3] and os.environ.get("GITHUB_EVENT_NAME") not in ("pull_request", "merge_group"):
             print("name_baseline: alone: no base commit on this event, not judged")
@@ -424,7 +586,7 @@ def main(argv):
             return 2
         return 0
     if len(argv) not in (3, 4) or argv[1] != "--check":
-        print("name_baseline: usage: --check <repo root> [<base sha>] | --alone <repo root> <base sha>", file=sys.stderr)
+        print("name_baseline: usage: --check <repo root> [<base sha>] | --alone <repo root> <base sha> | --write <repo root> [--issue <number> <name>]...", file=sys.stderr)
         return 2
     said = []
     try:
@@ -442,7 +604,8 @@ def main(argv):
     for line in said:
         print("name_baseline: " + line)
     if owed:
-        print("name_baseline: owed: %s (new in this diff). Pin it in a PR of its own next: every later diff is refused until then." % " ".join(owed))
+        print("name_baseline: owed: %s. Not refused in this diff. Refused in the scheduled run on main and in a diff that touches the baseline, the pins or the run files. "
+              "Pin in a PR of its own: python3 -I tests/ci/name_baseline.py --write ." % " ".join(owed))
     return 0
 
 
