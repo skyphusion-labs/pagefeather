@@ -72,7 +72,7 @@ function goodNames(record) {
   if (list === undefined) return true;
   return Array.isArray(list) && list.length > 0 && list.length <= GIVEN_UP_LIMIT &&
     list.every(item => item && ['at,kind,name', 'at,kind,name,noFence'].includes(Object.keys(item).sort().join()) &&
-      (!Object.hasOwn(item, 'noFence') || Object.hasOwn(NO_FENCE, item.noFence)) && isName(item.kind, item.name) && isDate(item.at)) &&
+      (!Object.hasOwn(item, 'noFence') || typeof item.noFence === 'string' && Object.hasOwn(NO_FENCE, item.noFence)) && isName(item.kind, item.name) && isDate(item.at)) &&
     new Set(list.map(({ kind, name }) => `${kind} ${name}`)).size === list.length;
 }
 // The change of the writer generation that a step waits for: saved before it is sent. A store of version 4 has a claim.
@@ -162,8 +162,13 @@ export function noCopyLeft(record, path) {
   if (entry && !gone(copyPath(path, entry))) return null;
   return `A restore is not finished, and its copy is ${entry ? `not there: ${copyPath(path, entry)} If you have that file, put it back. If not` : 'deleted. To end the delete of the store'}, run: ${deleteAll(record, path)}`;
 }
+// Cloudflare: each host name but the one of workers.dev is a custom domain.
+export const needsDomain = origin => !new URL(origin).hostname.endsWith('.workers.dev');
+// The step of a custom domain of an earlier origin says nothing about the service of now.
+const partGone = ({ steps, origin }) => ['script', 'pullzone', ...origin && needsDomain(origin) ? ['domain'] : []]
+  .some(kind => ['deleted', 'sent'].includes(steps?.[kind]?.state));
 export const restoreLine = (record, path) => noCopyLeft(record, path) ?? `A restore is not finished. Run this command again: ${commandLine(record, path,
-  `restore --copy ${record.restore.copy} --from ${['script', 'pullzone', 'domain'].some(kind => ['deleted', 'sent'].includes(record.steps?.[kind]?.state)) || record.steps && givenUp(record).some(({ kind }) => kind !== 'domain' && record.steps[kind]?.state !== 'created') ? 'file' : record.restore.from} --confirm-lost-writes ${record.restore.count}`)}`;
+  `restore --copy ${record.restore.copy} --from ${partGone(record) || record.steps && givenUp(record).some(({ kind }) => kind !== 'domain' && record.steps[kind]?.state !== 'created') ? 'file' : record.restore.from} --confirm-lost-writes ${record.restore.count}`)}`;
 export function noOpenRestore(record, path) {
   // This package starts no move while a restore is open, so an older package started that one.
   if (record?.restore && record.move) refuse(OLD_MOVE);

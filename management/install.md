@@ -174,7 +174,7 @@ The lost create call can land later. That service then has a valid store id, so 
 refuse it. `--abandon-step script`, `pullzone` or `domain` does this, in this order:
 
 1. It reads the name at the provider. If the resource is there, or the provider does not answer,
-   nothing is given up. The text prints one command with `--resolve-step` for each id, or the command to
+   nothing is given up. A custom domain that leads to another Worker is not that resource. The text prints one command with `--resolve-step` for each id, or the command to
    run again. A list of Bunny can leave out a live resource, so on Bunny an empty list is a hint
    and not a proof.
 2. It gives the store the next writer generation, and reads it back. The store then
@@ -204,9 +204,16 @@ confirm on its site.
 
 `status` and `remove` read each name of the list `abandoned` every time. If a resource with that
 name is there, `status` exits 3 and prints its id. `remove` deletes it only if it is of this install,
-and prints its id if not. On Cloudflare the entry of a script ends when `install` made that name again. On
+and prints its id if not. A custom domain has an exception, see below. On Cloudflare the entry of a script ends when `install` made that name again. On
 Bunny it stays, because Bunny takes a second script with the same name. The entry of a custom domain also
 stays, because a later change of the origin does not stop the late call. One name is in the list one time.
+
+**If you use the host name of a given up custom domain for another Worker,** the commands do not count that
+domain as the lost one: the lost call can only make a domain that leads to the Worker of this install. `status` and
+`remove` print the name of the other Worker, leave its domain alone, and do not exit 3 for it. The entry
+stays in the list. If the late call takes the host name over, `status` exits 3 again, and `remove` deletes that domain. If the
+provider gives no Worker name for the domain, it is not confirmed. While another Worker has the host name,
+`install --abandon-step domain` needs another host name with `--origin`.
 
 **If your service is complete and a second one lands late,** `status` prints the ids of the late one.
 Delete only those ids in the dashboard of the provider. Do not run `remove` for this: it deletes your

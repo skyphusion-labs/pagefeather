@@ -407,7 +407,7 @@ test('cloudflare: a late upload over the new service shows in "status", and one 
   await takesWrites(at);
 }));
 
-test('cloudflare: a custom domain of another Worker is not given up and not deleted', () => fixture('cloudflare', 0, async at => {
+test('cloudflare: a custom domain that another Worker has: install does not take it, and the step has a way out', () => fixture('cloudflare', 0, async at => {
   const origin = 'https://manage.example.com', name = 'manage.example.com';
   at.hooks.before = (url, init) => { if (init?.method === 'PUT' && /\/workers\/domains$/.test(new URL(url).pathname)) throw new Error('connection reset'); };
   assert.notEqual((await at.run('install', '--origin', origin)).code, 0);
@@ -415,19 +415,23 @@ test('cloudflare: a custom domain of another Worker is not given up and not dele
   at.state.domains.set('dom9', { hostname: name, service: 'another-worker' });
   const rows = await stateOf(at), said = await at.run('install', '--abandon-step', 'domain');
   assert.equal(said.code, 2, said.text);
-  assert.match(said.text, /domain manage\.example\.com is there, with id 'dom9'\. It is not shown to be of this install\./);
+  assert.match(said.text, /domain manage\.example\.com leads to the Worker 'another-worker'\. That is not of this install.*\nGive "install" another host name with --origin, or give the step up with "remove"\./);
+  assert.doesNotMatch(said.text, /delete/i);
   assert.deepEqual(await stateOf(at), rows);
-  at.state.domains.clear();
-  const given = await at.run('install', '--abandon-step', 'domain');
+  const same = await at.run('install', '--abandon-step', 'domain', '--origin', origin);
+  assert.equal(same.code, 2, same.text);
+  assert.deepEqual(await stateOf(at), rows);
+  const given = await at.run('install', '--abandon-step', 'domain', '--origin', 'https://b.example.com', '--change-host-name-ending-passkeys');
   assert.equal(given.code, 0, given.text);
   // The entry stays: the lost call can bring this name back after the origin changes.
-  assert.deepEqual([at.read().abandoned.map(entry => entry.name), at.read().generation, at.state.domains.size], [[name], 2, 1]);
+  assert.deepEqual([at.read().abandoned.map(entry => entry.name), at.read().generation, at.state.domains.size, at.state.domains.get('dom9').service], [[name], 2, 2, 'another-worker']);
 }));
 
 test('cloudflare: a given up custom domain that lands late is deleted only when it leads to this service', () => fixture('cloudflare', 0, async at => {
   at.edit(record => { record.abandoned = [{ kind: 'domain', name: 'old.example.com', at: '2026-12-26T00:00:00.000Z' }]; });
   const { name } = at.read();
-  at.state.domains.set('dom8', { hostname: 'old.example.com', service: 'another-worker' });
+  // With no service name, nothing shows whose it is.
+  at.state.domains.set('dom8', { hostname: 'old.example.com' });
   const no = await at.run('remove');
   assert.deepEqual([no.code, at.state.domains.size], [3, 1], no.text);
   assert.match(no.text, /domain old\.example\.com, with id 'dom8', is there, and you gave it up\. It was not deleted\./);
@@ -776,7 +780,7 @@ for (const host of HOSTED) {
     assert.equal((await at.run('remove', ...words(host))).code, 0);
     assert.deepEqual(at.read().abandoned.map(entry => entry.noFence), KINDS[host].map(() => 'version_1'));
     assert.match((await at.run('status')).text, /given up by you: script .* No fence was made then: a store of version 1 has no writer generation\./);
-    for (const [noFence, code] of [['other', 2], ['constructor', 2], [null, 2], ['store_gone', 3], ['no_writer', 3]]) {
+    for (const [noFence, code] of [['other', 2], ['constructor', 2], [null, 2], [['version_1'], 2], ['store_gone', 3], ['no_writer', 3]]) {
       at.edit(record => { record.abandoned[0].noFence = noFence; });
       assert.equal((await at.run('status')).code, code, String(noFence));
     }
@@ -909,6 +913,80 @@ test('cloudflare: a given up custom domain stays visible after the origin change
   assert.match(red.text, /it is there: domain manage\.example\.com, with id 'dom9'\. .*Delete only this id in the dashboard/);
   const end = await at.run('remove');
   assert.deepEqual([end.code, at.state.domains.size], [0, 0], end.text);
+}));
+
+// The owner puts the host name on another Worker. The lost call can only make a domain of the Worker of this record, so
+// that one is not the lost domain.
+const ANOTHER = ['--origin', 'https://b.example.com', '--change-host-name-ending-passkeys'], OTHER = 'my\u001b[2Jshop';
+const foreignDomain = at => at.state.domains.set('dom9', { hostname: DOMAIN, service: OTHER });
+for (const [how, ...routes] of [['given up, and then another origin', ['install', '--abandon-step', 'domain'], ['install', ...ANOTHER]],
+  ['given up by "remove"', ['remove', '--abandon-step', 'domain']], ['given up with another origin', ['install', '--abandon-step', 'domain', ...ANOTHER]]]) {
+  test(`cloudflare: a given up custom domain that another Worker has now (${how}): no command is red, and a late call is`, () => fixture('cloudflare', 0, async at => {
+    loseDomain(at);
+    assert.notEqual((await at.run('install', '--origin', ORIGIN)).code, 0);
+    at.hooks.before = null;
+    for (const route of routes) { const said = await at.run(...route); assert.equal(said.code, 0, said.text); }
+    const before = await at.run('status');
+    const line = /given up by you: domain manage\.example\.com leads to the Worker 'my\?\[2Jshop'\. That is not of this install, and this command does not change it\./;
+    foreignDomain(at);
+    const status = await at.run('status');
+    assert.deepEqual([status.code, how === 'given up by "remove"' ? 3 : 0], [before.code, status.code], status.text);
+    assert.match(status.text, line);
+    assert.doesNotMatch(status.text.split('\n').find(text => line.test(text)), /dom9|[Dd]elete|not confirmed/);
+    for (const words of [['remove'], ['remove', '--delete-store']]) {
+      const said = await at.run(...words);
+      assert.equal(said.code, 0, said.text);
+      assert.match(said.text, line);
+      assert.equal(at.state.domains.get('dom9')?.service, OTHER);
+    }
+    assert.ok(!at.state.calls.some(call => /DELETE .*dom9/.test(call)));
+    assert.deepEqual(at.read().abandoned.map(({ kind, name }) => [kind, name]), [['domain', DOMAIN]]);
+    // A domain with no service name can be the lost one.
+    for (const service of [undefined, '', ' ', 7]) {
+      at.state.domains.set('dom9', { hostname: DOMAIN, service });
+      const no = await at.run('remove');
+      assert.deepEqual([no.code, at.state.domains.size], [3, 1], no.text);
+      assert.match(no.text, /with id 'dom9', is there, and you gave it up\. It was not deleted\. It is not shown to be of this install\./);
+    }
+    // The late call takes the name over.
+    at.state.domains.clear();
+    at.state.domains.set('dom7', { hostname: DOMAIN, service: at.read().name });
+    const red = await at.run('status');
+    assert.equal(red.code, 3);
+    assert.match(red.text, /given up by you, and it is there: domain manage\.example\.com, with id 'dom7'/);
+    const end = await at.run('remove');
+    assert.deepEqual([end.code, at.state.domains.size], [0, 0], end.text);
+  }));
+}
+test('cloudflare: a given up custom domain that another Worker has now does not stop a restore from the file', () => fixture('cloudflare', 3, async at => {
+  assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+  at.edit(record => { record.abandoned = [{ kind: 'domain', name: DOMAIN, at: '2026-12-26T00:00:00.000Z' }]; });
+  assert.equal((await at.run('remove')).code, 0);
+  const restore = () => at.run('restore', ...nameOf(at), '--from', 'file', '--confirm-lost-writes', '0');
+  at.state.domains.set('dom9', { hostname: DOMAIN });
+  const no = await restore();
+  assert.deepEqual([no.code, /Nothing was changed/.test(no.text)], [2, true], no.text);
+  foreignDomain(at);
+  const done = await restore();
+  assert.deepEqual([done.code, at.state.domains.size], [0, 1], done.text);
+}));
+
+// An open restore keeps its way when only the custom domain of an earlier origin is recorded as deleted.
+test('cloudflare: an open restore from a bookmark, and a deleted custom domain of an earlier origin: the printed command ends it', () => fixture('cloudflare', 0, async at => {
+  const { origin } = at.read(), good = async (...words) => { const said = await at.run(...words); assert.equal(said.code, 0, said.text); };
+  await good('install', '--origin', ORIGIN);
+  await good('remove');
+  await good('install', '--origin', origin, '--change-host-name-ending-passkeys');
+  await at.put(3);
+  await good('upgrade', ...CONFIRM);
+  at.hooks.before = url => { if (String(url).includes('/restore')) DEAD(); };
+  assert.equal((await at.run('restore', ...nameOf(at), '--from', 'bookmark', '--confirm-lost-writes', '0')).code, 3);
+  at.hooks.before = null;
+  assert.deepEqual([at.read().steps.domain.state, at.read().steps.script.state, at.read().restore.from], ['deleted', 'created', 'bookmark']);
+  const { text } = await at.run('status'), [line] = printed(text);
+  assert.match(line, / --from bookmark /);
+  const done = await at.exec(...literal(at, line));
+  assert.equal(done.code, 0, done.text);
 }));
 
 // The service is whole only when it answers at its origin.

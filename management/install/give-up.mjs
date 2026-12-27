@@ -4,15 +4,16 @@
 // lands after that holds the old generation, and the store refuses each of its requests.
 import { managementStore, newClaimId } from '../store.mjs';
 import { givenUp, GIVEN_UP_LIMIT, NO_FENCE, refuse } from './record.mjs';
-import { quoted } from './audit-lines.mjs';
+import { HIDDEN, quoted } from './audit-lines.mjs';
 import { raiseOlder } from './store-restore.mjs';
 
 const READS = 3;
 
 // tools: what the engine has for its other steps.
 export function giveUpSteps({ provider, store, needed, isWhole, commandOf, save, out, sleep, settleMs, now, accessTo, isGone, seesAccount, stranger }) {
-  // Each resource with this name that no step of the record holds: { id, ours, script }. script: the id of the script
-  // that shows a pull zone to be ours. A read that fails is an error.
+  // Each resource with this name that no step of the record holds: { id, ours, script, leadsTo }. script: the id of the
+  // script that shows a pull zone to be ours. leadsTo: another Worker that a custom domain serves. The lost call can only
+  // make a domain of the Worker of this record, so that one is not the lost domain. A read that fails is an error.
   async function shown(record, { kind, name }, reads = 1) {
     const held = String(record.steps[kind]?.id);
     let ids = [];
@@ -30,7 +31,8 @@ export function giveUpSteps({ provider, store, needed, isWhole, commandOf, save,
       const step = { name: found?.name, id };
       let mine;
       for (const view of views) if (!mine && found && !await stranger(view, kind, step, found)) mine = view;
-      items.push({ id, ours: Boolean(mine), ...(kind === 'pullzone' && { script: mine?.steps.script?.id }) });
+      const leadsTo = kind === 'domain' && found?.name === name && typeof found.service === 'string' && found.service.trim() && found.service !== record.name ? found.service : null;
+      items.push({ id, ours: Boolean(mine), leadsTo, ...(kind === 'pullzone' && { script: mine?.steps.script?.id }) });
     }
     return items;
   }
@@ -44,6 +46,8 @@ export function giveUpSteps({ provider, store, needed, isWhole, commandOf, save,
 
   const hint = provider.listIsHint ? ' A list of Bunny that does not show a name is a hint and not a proof.' : '';
   const foreign = 'It is not shown to be of this install. If it is yours, delete it in the dashboard of the provider.';
+
+  const elsewhere = ({ kind, name }, { leadsTo }) => `${kind} ${name} leads to the Worker ${quoted(leadsTo.replace(HIDDEN, '?'))}. That is not of this install, and this command does not change it.`;
 
   // An older package can have changed the store after a run of this command that stopped. Its intent is then of no use.
   function dropOldFence(record) {
@@ -71,12 +75,17 @@ export function giveUpSteps({ provider, store, needed, isWhole, commandOf, save,
     const no = text => refuse(`${kinds.join(' and ') || 'The unknown step'} was not ${kinds.length ? 'given up' : 'changed'}. ${text}`);
     dropOldFence(record);
     if (!kinds.length && !record.fence) return;
-    const names = kinds.map(kind => ({ kind, name: record.steps[kind].name })), there = [];
+    const names = kinds.map(kind => ({ kind, name: record.steps[kind].name })), there = [], others = [];
     for (const entry of names) {
       let items;
       try { items = await shown(record, entry, READS); }
       catch { no(`The provider did not say if ${entry.kind} ${entry.name} is there. The store was not changed. ${again()}`); }
-      there.push(...items.map(item => ({ ...item, ...entry })));
+      others.push(...items.filter(item => item.leadsTo).map(item => elsewhere(entry, item)));
+      there.push(...items.filter(item => !item.leadsTo).map(item => ({ ...item, ...entry })));
+    }
+    // "install" would then put this host name on the Worker of this install.
+    if (others.length && (options.verb ?? 'install') === 'install' && [undefined, record.origin].includes(options.origin)) {
+      no(`The store was not changed.\n${others.join('\n')}\nGive "install" another host name with --origin, or give the step up with "remove".`);
     }
     if (there.length) {
       const lines = there.map(({ kind, name, id, ours }) => `${kind} ${name} is there, with id ${quoted(String(id))}.${ours ? '' : ` ${foreign}`}`);
@@ -97,7 +106,8 @@ export function giveUpSteps({ provider, store, needed, isWhole, commandOf, save,
     if (!record.abandoned.length) delete record.abandoned;
     for (const kind of kinds) delete record.steps[kind];
     save(record);
-    for (const { kind, name } of names) out(`given up: ${kind} ${name}. The provider does not show it.${hint}`);
+    for (const { kind, name } of names) out(`given up: ${kind} ${name}. The provider does not show it${kind === 'domain' && others.length ? ' for this install' : ''}.${hint}`);
+    for (const line of others) out(line);
     out(note);
   }
 
@@ -202,7 +212,7 @@ export function giveUpSteps({ provider, store, needed, isWhole, commandOf, save,
       const why = Object.hasOwn(NO_FENCE, entry.noFence ?? '') ? ` No fence was made then: ${NO_FENCE[entry.noFence]}.` : '';
       if (!items.length) lines.push({ good: true, text: `given up by you: ${kind} ${name}. One read does not show ${isHeld(record, entry) ? `another one than the ${kind} of this install` : 'it'}.${hint}${why}` });
       // Beside a whole service, "remove" would end its host name and passkeys too.
-      for (const item of items) lines.push({ good: false, text: `given up by you, and it is there: ${kind} ${name}, with id ${quoted(String(item.id))}. ${!item.ours ? foreign
+      for (const item of items) lines.push(item.leadsTo ? { good: true, text: `given up by you: ${elsewhere(entry, item)}${why}` } : { good: false, text: `given up by you, and it is there: ${kind} ${name}, with id ${quoted(String(item.id))}. ${!item.ours ? foreign
         : isWhole(record) ? 'The service of this install is another one. Delete only this id in the dashboard of the provider.' : 'Run "remove", and then "install".'}${why}` });
     }
     return lines;
@@ -223,7 +233,9 @@ export function giveUpSteps({ provider, store, needed, isWhole, commandOf, save,
       catch { fail(`${kind} ${name}, which you gave up, was not read. Run "remove" again.`); continue; }
       if (!items.length) out(`given up by you: ${kind} ${name}. The provider does not show ${isHeld(record, entry) ? `another one than the ${kind} of this install` : 'it'}.${hint}`);
       const unknown = record.steps[kind]?.state === 'sent';
-      for (const { id, ours, script } of items) {
+      for (const item of items) {
+        const { id, ours, script } = item;
+        if (item.leadsTo) { out(`given up by you: ${elsewhere(entry, item)}`); continue; }
         const which = `${kind} ${name}, with id ${quoted(String(id))}`;
         // It can be the one of the later create call that is not known either.
         if (unknown && ours) { fail(`${which}, is there, and the last create of a ${kind} is not known. It was not deleted.`); lost.push({ kind, id, ours, script }); continue; }

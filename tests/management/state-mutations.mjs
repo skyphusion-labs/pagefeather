@@ -752,14 +752,13 @@ const removeMutants = [
   ['U210', 'install/engine.mjs', "      if (left === 'part') refuse(PART_LEFT);\n", '', 'cloudflare: remove, a part stays'],
   ['U211', 'install/engine.mjs', "if (options.from !== 'file') refuse(", 'if (false) refuse(', 'cloudflare: with a deleted service, a restore takes only the file'],
   ['U212', 'install/engine.mjs', 'if (there) refuse(`${there} Nothing', 'if (false) refuse(`${there} Nothing', 'bunny: with a deleted service, a restore takes only the file'],
-  ['U213', 'install/record.mjs', "['script', 'pullzone', 'domain'].some(", '[].some(', 'cloudflare: remove, database is kept'],
+  ['U213', 'install/record.mjs', "${partGone(record) || ", '${', 'cloudflare: remove, database is kept'],
   ['U214', 'install/engine.mjs', 'record => canUpgrade(record) ? OLD_SCHEMA', 'record => true ? OLD_SCHEMA', 'cloudflare: remove, database is kept'],
   ['U216', 'install/engine.mjs', '          await notOld(record);\n        } catch', '        } catch', 'bunny: an older store with no service names the version'],
   ['U217', 'install/engine.mjs', 'catch (error) { if (error.exitCode === 2) throw error; }\n        refuse(', 'catch (error) { throw error; }\n        refuse(', 'bunny: an older store with no service names the version'],
   ['U218', 'install/engine.mjs', 'if (canUpgrade(record)) refuse(`An', 'if (true) refuse(`An', 'bunny: remove, database is kept'],
   ['U219', 'install/engine.mjs', 'record => canUpgrade(record) ? STALE_TOKEN :', 'record => true ? STALE_TOKEN :', 'bunny: remove, token stays'],
   ['U220', 'install/record.mjs', 'release && !restored &&', 'release &&', 'cloudflare: an older store with no service names the version'],
-  ['U221', 'install/engine.mjs', 'if (missing) problems.push(missing);', '', 'cloudflare: remove, a part stays'],
   ['U222', 'install/engine.mjs', "out(deleted ? 'After that work", "out(false ? 'After that work", 'bunny: with a deleted service, a restore takes only the file'],
   ['U223', 'install/local.mjs', 'for (const entry of [...record.copies ?? []]) await deleteCopy(record, recordPath, entry, out, { unlink, done });', '', 'local: remove, stops at a copy'],
   ['U224', 'install/local.mjs', "' A delete did not end. Run", "'' && ' A delete did not end. Run", 'local: remove, stops at the record'],
@@ -878,10 +877,18 @@ const fenceMutants = [
   ['U334', 'install/give-up.mjs', "isWhole(record) ? 'The service", "false ? 'The service", 'bunny: the printed commands end: a service that lands after it was given up'],
   ['U335', 'install/engine.mjs', 'beside = Boolean(record.restore) &&', 'beside = false &&', 'cloudflare: an open restore and an unknown service step'],
   ['U336', 'install/give-up.mjs', 'if (!record.store.setUp) no(', 'if (false) no(', 'bunny: a store without a writer that the record'],
-  ['U337', 'install/record.mjs', "(!Object.hasOwn(item, 'noFence') || Object.hasOwn(NO_FENCE, item.noFence)) && ", '', 'cloudflare: an entry keeps why no fence was made'],
+  ['U337', 'install/record.mjs', "(!Object.hasOwn(item, 'noFence') || typeof item.noFence === 'string' && Object.hasOwn(NO_FENCE, item.noFence)) && ", '', 'cloudflare: an entry keeps why no fence was made'],
   ['U338', 'install/engine.mjs', '.some(step => step.resolvedByOperator)', '.some(() => false)', 'cloudflare: the printed commands end: a found service'],
   ['U339', 'install/give-up.mjs', '    if (generation) record.generation = generation;\n    delete record.fence;\n    return note', '    delete record.fence;\n    return note', 'bunny: a found service with a name that was given up gets'],
   ['U340', 'install/engine.mjs', 'if (dropped || changed) error', 'if (dropped) error', 'cloudflare: a found id that is saved: "remove"'],
+  // The second review of #4800.
+  // It was in the list of store-remove_test.mjs. "status" names the missing domain too now, so the walk there ends without it.
+  ['U221', 'install/engine.mjs', 'if (missing) problems.push(missing);', '', 'cloudflare: a custom domain that was not made'],
+  ['U341', 'install/give-up.mjs', "const leadsTo = kind === 'domain' &&", 'const leadsTo = false &&', 'cloudflare: a given up custom domain that another Worker has now ('],
+  ['U342', 'install/give-up.mjs', "typeof found.service === 'string' && found.service.trim() && found.service !== record.name ? found.service : null", "found.service !== record.name ? String(found.service) : null", 'cloudflare: a given up custom domain that another Worker has now ('],
+  ['U343', 'install/give-up.mjs', "if (others.length && (options.verb", 'if (false && (options.verb', 'cloudflare: a custom domain that another Worker has: install does not take it'],
+  ['U344', 'install/record.mjs', "...origin && needsDomain(origin) ? ['domain'] : []", "'domain'", 'cloudflare: an open restore from a bookmark, and a deleted'],
+  ['U345', 'install/record.mjs', "typeof item.noFence === 'string' && ", '', 'cloudflare: an entry keeps why no fence was made'],
 ];
 const operatorMutants = [
   ['OS11', operator, 'options.tenantOnly && !old && ', 'options.tenantOnly && ', '--tenant-only takes only the actions'],
@@ -1125,7 +1132,8 @@ if (process.argv.includes('--check')) {
     const args = ['--test', '--test-reporter=tap'];
     if (name) args.push('--test-name-pattern=^(local SQLite: |move: )?' + pattern(name));
     args.push(join(directory, file));
-    const result = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: seconds * 1000 });
+    // A red test can print far more than the 1 MiB that spawnSync takes by default.
+    const result = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: seconds * 1000, maxBuffer: 256 * 1024 * 1024 });
     // A run that did not end by itself is not a red test.
     if (result.error?.code === 'ETIMEDOUT') throw new Error(`${file}, ${name ?? 'the unmodified file'}: stopped after the limit of ${seconds} s`);
     if (result.error || result.signal) throw new Error(`${file}, ${name ?? 'the unmodified file'}: did not end by itself: ${result.error?.code ?? result.signal}`);

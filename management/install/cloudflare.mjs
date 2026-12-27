@@ -6,7 +6,7 @@ import { WRITES_VAR, writesEnabled } from '../hosts/guard.mjs';
 import { GENERATION_VAR, STORE_ID_VAR } from '../hosts/store-vars.mjs';
 import { apiClient, required } from './api.mjs';
 import { safeText } from './provider-reason.mjs';
-import { switchDiffers } from './record.mjs';
+import { needsDomain, switchDiffers } from './record.mjs';
 
 const COMPATIBILITY_DATE = '2025-09-01';
 
@@ -38,7 +38,6 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
   }
 
   const subdomain = async () => required((await call('GET', `${root}/workers/subdomain`)).result?.subdomain);
-  const needsDomain = origin => !new URL(origin).hostname.endsWith('.workers.dev');
   const usesDefaultName = record => !needsDomain(record.origin);
 
   const kinds = {
