@@ -19,9 +19,9 @@ one of those sections or more is READ (is_full). Its mode is not read. It is at 
 has the SUITE_PINS of the tree. While no full round has them (just after a pin move), the pins of the newest full round count instead, so the
 list is still judged and is not a choice; the check prints which case it is. A full round at the pins that count and not listed is
 ROUND_MISSING; a listed round that is not one of them is ROUND_NOT_FULL. A list that is only behind (it was right before the missing
-rounds) does not stop an unrelated diff: there each missing round is owed, named and not refused. It is refused without a base (the
-scheduled run on main), and in a diff that touches the baseline, the pins (pins.env) or the run files; the one diff that adds the run file
-of a round is not refused for that file. The only network use is a fetch of the `main` commit of a full round that a shallow checkout does
+rounds) does not stop a diff that only adds run files, or does not touch them: there each missing round is owed, named and not refused,
+so the results of any round can be recorded. It is refused without a base (the scheduled run on main), and in a diff that changes the
+baseline or the pins (pins.env), or changes, removes or renames a committed run file. The only network use is a fetch of the `main` commit of a full round that a shallow checkout does
 not hold.
 
 write() makes the pinned rounds and the entries from the run files. It never makes up an issue number.
@@ -277,34 +277,30 @@ def _must_pin(rounds, tags, want):
     return {t for t in tags if rounds[t][2] == want}
 
 
-def _new_tags(root, base_sha):
-    """A function: is the run file of this tag absent at the base commit."""
+def _need_base(root, base_sha):
     _need(isinstance(base_sha, str) and _SHA.fullmatch(base_sha), "BASE", "not a commit sha")
     _have_commit(root, base_sha)
-    listed = _git(root, "ls-tree", "--name-only", base_sha, "--", FR.FAILURES_DIR + "/")
-    _need(listed.returncode == 0, "BASE", "no tree")
-    old = set(listed.stdout.decode("utf-8", "replace").split("\n"))
-    return lambda tag: "%s/%s.md" % (FR.FAILURES_DIR, tag) not in old
+    _need(_git(root, "cat-file", "-e", base_sha + "^{commit}").returncode == 0, "BASE", "no commit")
 
 
 def _changed(root, base_sha):
-    """The paths of the diff base_sha..HEAD. The base commit must be present."""
-    diff = _git(root, "diff", "--name-only", "-z", "--no-renames", base_sha, "HEAD")
+    """{path: status letter of git} of the diff base_sha..HEAD. The base commit must be present. A rename is a D and an A (--no-renames);
+    a change of the mode is an M, and of the type of a file a T."""
+    diff = _git(root, "diff", "--name-status", "-z", "--no-renames", base_sha, "HEAD")
     _need(diff.returncode == 0, "BASE", "no diff")
-    return [p.decode("utf-8", "replace") for p in diff.stdout.split(b"\0") if p]
+    fields = [f.decode("utf-8", "replace") for f in diff.stdout.split(b"\0")]
+    return dict(zip(fields[1::2], fields[0::2]))
 
 
-def _refused_here(root, base_sha, missing):
-    """The missing rounds that refuse this diff. Without a base (the scheduled run) each one does."""
+def _refused_here(root, base_sha):
+    """True when an owed round refuses this diff. Without a base (the scheduled run) it does. With one, it does when the diff changes the
+    baseline or the pins, or does anything to a file of the run files other than add it."""
     if not base_sha:
-        return set(missing)
-    is_new = _new_tags(root, base_sha)
+        return True
     changed = _changed(root, base_sha)
     if "tests/ci/" + BASELINE_NAME in changed or PINS_PATH in changed:
-        return set(missing)
-    if any(p.startswith(FR.FAILURES_DIR + "/") for p in changed):
-        return {tag for tag in missing if not is_new(tag)}
-    return set()
+        return True
+    return any(status != "A" for path, status in changed.items() if path.startswith(FR.FAILURES_DIR + "/"))
 
 
 def _rounds(root, baseline):
@@ -324,12 +320,12 @@ def check_rounds(root, baseline, base_sha="", say=lambda line: None):
     """The pinned rounds against the committed run files. Returns the owed tags: full rounds that the list must hold, in a diff that they
     do not refuse (the module text). `say` gets one line that says which pins judged the list. Raises BaselineError."""
     if base_sha:
-        _new_tags(root, base_sha)   # a base that cannot be read is red also when nothing is missing
+        _need_base(root, base_sha)   # a base that cannot be read is red also when nothing is missing
     rounds, want, after, listed = _rounds(root, baseline)
     missing, extra = after - listed, sorted(listed - after)
     if missing or extra:
         behind = not extra or listed == _must_pin(rounds, set(rounds) - missing, want)
-        red = _refused_here(root, base_sha, missing) if behind else set()
+        red = missing if behind and _refused_here(root, base_sha) else set()
         if red or not behind:
             _need(not extra, "ROUND_NOT_FULL", " ".join(extra))
             raise BaselineError("ROUND_MISSING", " ".join(sorted(red)))

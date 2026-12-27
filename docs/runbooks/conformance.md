@@ -514,11 +514,12 @@ The results PR of a full round brings the run file, so it does not also pin it. 
 | Diff | An owed round |
 | --- | --- |
 | The scheduled run of `ci` on `main`, a hand dispatch of `ci`, and `--check` with no base commit | red |
-| A diff that changes `tests/ci/name_baseline.json` or `tests/conformance/pins.env` | red |
-| A diff that changes a file under `docs/results/failures/`. The one exception is the diff that adds the run file of that round. | red |
+| A diff that changes `tests/ci/name_baseline.json` or `tests/conformance/pins.env`, also when it adds a run file | red |
+| A diff that changes, removes or renames a committed file under `docs/results/failures/` (also a change of the file mode or type) | red |
+| A diff that only adds new files under `docs/results/failures/` (the results PR of any round, also a nightly round), with the other result files of the round | not red; the check prints `name_baseline: owed: <tags>` |
 | Each other diff | not red; the check prints `name_baseline: owed: <tags>` |
 
-So while a round is owed, a results PR of a second round is red too, also the results PR of a nightly round. Pin the owed round first. A listed round that was never right (`ROUND_NOT_FULL`) is red in every diff.
+So the results of a round can always be recorded. A listed round that was never right (`ROUND_NOT_FULL`) is red in every diff.
 
 To pin, run one command on a branch of `main`, then read the diff and open the PR:
 
@@ -530,7 +531,7 @@ It writes `pinned_rounds` and the entries from the run files, and it writes the 
 
 A pin move turns the check red (`SUITE_MOVED`) until the same PR updates `suite_shas` or `wordpress_version` in the baseline. Just after it, no full round exists at the new pins. Then the list is judged at the pins of the newest full round (the date of its header): it must still be each of those rounds, and no other. The first full round at the new pins replaces the whole list.
 
-Limits. A PR whose base commit is older than `main` can see the changes of `main` as its own, and be red for them while a round is owed; update the branch then. The rule does not say if the commit of a round is on `main`: a full round of an approved unmerged commit also counts. A full round with no run file is not seen; `failure_rows.py` demands the file of each round that has a failed test. A shallow checkout, as in CI, fetches the `main` commit of each full round. A fetch that fails, or a commit that the repository no longer serves, makes the check red (`ROUND_PINS`). Evidence has no age limit while the pins hold.
+Limits. A diff is read from the base commit to the checkout. A checkout that does not hold a run file of its base commit shows it as removed, and is red while a round is owed; update the branch then. The rule does not say if the commit of a round is on `main`: a full round of an approved unmerged commit also counts. A full round with no run file is not seen; `failure_rows.py` demands the file of each round that has a failed test. A shallow checkout, as in CI, fetches the `main` commit of each full round. A fetch that fails, or a commit that the repository no longer serves, makes the check red (`ROUND_PINS`). Evidence has no age limit while the pins hold.
 
 | Code | Meaning |
 | --- | --- |

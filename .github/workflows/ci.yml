@@ -2310,7 +2310,8 @@ jobs:
         # tests/ci/name_baseline.json holds the unstable-test rule and the names that failed in the pinned rounds. --check is
         # red when an entry has no citation, its doc line is gone, its name is in no pinned report, or a suite pin or WP_VERSION moved.
         # The pinned rounds are every committed full round at the pinned suite commits (#4810). A missing one is red with no base (the
-        # scheduled run) and in a diff that touches the baseline, the pins or the run files; in each other diff it is printed as owed.
+        # scheduled run) and in a diff that touches the baseline or the pins, or changes or removes a committed run file; in each other
+        # diff, also one that only adds result files, it is printed as owed.
         # --alone is red when a diff changes an entry and also a file outside the baseline and docs/, or one under docs/results/ (TM-RP1226 SHOULD 1).
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}

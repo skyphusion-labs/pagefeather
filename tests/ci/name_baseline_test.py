@@ -355,6 +355,9 @@ class Owed(unittest.TestCase):
         except NB.BaselineError as e:
             return e.code
 
+    def commit_of_head(self):
+        return self.git("rev-parse", "HEAD")
+
     def owe(self):
         """cqbbbb is merged and not pinned. Returns that commit."""
         self.round("cqbbbb")
@@ -381,24 +384,71 @@ class Owed(unittest.TestCase):
                 self.git("reset", "-q", "--hard", self.base)
 
     def test_a_diff_that_edits_or_removes_a_run_file_is_red(self):
-        for change in ("edit", "remove"):
-            with self.subTest(change=change):
+        """Each way to change a committed run file, alone and together with the run file of a new round."""
+        old = os.path.join(self.d, FR.FAILURES_DIR, "cqaaaa.md")
+
+        def mode():
+            os.chmod(old, 0o755)
+
+        def link():   # the same text behind a symlink: the type of the file changes
+            shutil.copy(old, os.path.join(self.d, "docs", "results", "copy.md"))
+            os.remove(old)
+            os.symlink("../copy.md", old)
+
+        def move():
+            os.rename(old, os.path.join(self.d, "docs", "results", "moved.md"))
+            self.data = {"pinned_rounds": []}
+
+        def remove():
+            os.remove(old)
+            self.data = {"pinned_rounds": []}
+
+        def rename():   # inside the folder, to a name that is no run file
+            os.rename(old, os.path.join(self.d, FR.FAILURES_DIR, "old.md"))
+            self.data = {"pinned_rounds": []}
+
+        changes = {"edit": lambda: self.round("cqaaaa", date="2026-12-26"), "mode": mode, "link": link, "move": move, "remove": remove, "rename": rename}
+        for name, change in changes.items():
+            for adds in (False, True):
+                with self.subTest(change=name, adds=adds):
+                    self.data = {"pinned_rounds": [self.first]}
+                    head = self.owe()
+                    change()
+                    if adds:
+                        self.round("cqcccc")
+                    self.commit()
+                    self.assertEqual(self.got(head), "ROUND_MISSING")
+                    self.git("reset", "-q", "--hard", self.base)
+
+    def test_a_diff_that_only_adds_result_files_is_owed_while_a_round_is_owed(self):
+        head = self.owe()
+        self.write("docs/results.md", "a row\n")
+        self.write("README.md", "a block\n")
+        self.commit()
+        for kinds, owed in ((("p-approach-a",), ["cqbbbb"]), (("p-approach-a", "w-kind-a"), ["cqbbbb", "cqcccc"])):   # a nightly round, a full round
+            with self.subTest(owed=owed):
+                before = self.commit_of_head()
+                run = {"tag": "cqcccc", "date": "2026-12-27", "sha": self.main, "mode": "round", "sections": sections(*kinds)}
+                self.write("%s/cqcccc.md" % FR.FAILURES_DIR, FR.render_file(run).decode("ascii"))
+                self.write("docs/results/latency/%s.md" % run["tag"], "latency\n")
+                self.write("docs/results.md", "a row\nanother row\n")
+                self.write("README.md", "a new block\n")
+                self.commit()
+                said = []
+                self.assertEqual(NB.check_rounds(self.d, self.data, before, said.append), owed)
+                self.assertEqual(said, ["rounds: 1 pinned, %d owed: the list is not every full round at the pins of the tree" % len(owed)])
+                self.assertEqual(self.got(""), "ROUND_MISSING")
+                self.git("reset", "-q", "--hard", head)
+
+    def test_an_added_run_file_with_a_change_of_the_baseline_or_the_pins_is_red(self):
+        for path, text in (("tests/ci/name_baseline.json", "{}"), ("tests/conformance/pins.env", "".join("%s=1\n" % k for k in NB.SUITE_PINS) + "# c\n")):
+            with self.subTest(path=path):
                 head = self.owe()
-                if change == "edit":
-                    self.round("cqaaaa", date="2026-12-26")
-                else:
-                    os.remove(os.path.join(self.d, FR.FAILURES_DIR, "cqaaaa.md"))
-                    self.data = {"pinned_rounds": []}
+                self.round("cqcccc")
+                self.write(path, text)
                 self.commit()
                 self.assertEqual(self.got(head), "ROUND_MISSING")
                 self.git("reset", "-q", "--hard", self.base)
-                self.data = {"pinned_rounds": [self.first]}
-
-    def test_the_results_diff_of_another_round_is_red_while_one_is_owed(self):
-        head = self.owe()
-        self.round("cqcccc")
-        self.commit()
-        self.assertEqual(self.got(head), "ROUND_MISSING")
 
     def test_the_results_diff_that_also_touches_the_baseline_and_does_not_pin_is_red(self):
         self.round("cqbbbb")
@@ -427,11 +477,12 @@ class Owed(unittest.TestCase):
         self.data = {"pinned_rounds": [{"tag": "cqzzzz", "main": self.main}]}
         self.assertEqual(self.got(head), "ROUND_NOT_FULL")
 
-    def test_a_round_that_is_on_the_base_is_never_owed(self):
+    def test_a_round_that_is_on_the_base_is_owed_in_an_add_and_red_without_a_base(self):
         self.data = {"pinned_rounds": []}
         self.round("cqbbbb")
         self.commit()
-        self.assertEqual(self.got(self.base), "ROUND_MISSING")
+        self.assertEqual(self.got(self.base), ["cqaaaa", "cqbbbb"])
+        self.assertEqual(self.got(""), "ROUND_MISSING")
 
     def test_the_pins_of_a_round_come_from_its_commit(self):
         self.write("tests/conformance/pins.env", "".join("%s=2\n" % k for k in NB.SUITE_PINS))
