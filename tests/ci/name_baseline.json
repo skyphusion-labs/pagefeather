@@ -11,6 +11,7 @@
    "A first failure is always listed, also when each repeat passes.",
    "An arm that did not run, or has no readable report, is not measured and the round does not pass. An unreadable name fails the arm.",
    "A name is unstable only when it failed in 2 pinned rounds or more. A name that failed in 1 pinned round is not listed: it counts as new.",
+   "The pinned rounds are every committed full round at the pinned suite commits, not a choice. The conformance runbook says what a full round is.",
    "The baseline changes only by a reviewed edit."
   ]
  },

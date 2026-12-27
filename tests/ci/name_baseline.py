@@ -13,6 +13,13 @@ failure_rows.encode_name, the form of docs/results/failures/<tag>.md.
 
 compare() is pure: the baseline, one arm and its failed names in, the lists out. A missing report is never a pass.
 
+The pinned rounds are not chosen by hand (#4810). They are every full round at the pinned suite commits, and check_rounds() finds them:
+a run file of docs/results/failures/ is a full round when it has a section for each of wp, wc and wc-api on both MySQL kinds (FULL_KINDS) and
+one of those sections or more is READ (is_full). Its mode is not read. It is at the pinned suite commits when pins.env at its `main` commit
+has the SUITE_PINS of the tree. A full round that is not listed is ROUND_MISSING; a listed round that is not one of them is ROUND_NOT_FULL.
+The one diff that adds a run file cannot list it (check_alone), so there it is owed: named, not refused. When no full round exists at the
+pinned commits (just after a pin move), the list is not judged.
+
 The guard cannot read the upstream suites (no network in CI). So a name is "in the suite" when a pinned round reported it, and
 `suite_shas` must equal tests/conformance/pins.env: a pin move turns the guard red until the baseline is reviewed for the new suite.
 
@@ -24,7 +31,7 @@ is: see _table_only().
 For a by-design entry the guard only proves that the cited text exists in one line of the cited file. It does not judge the text: the reviewer
 of the PR must judge whether that line states the limit.
 
-CLI:  python3 -I tests/ci/name_baseline.py --check <repo root>              exit 0 ok, 2 refused
+CLI:  python3 -I tests/ci/name_baseline.py --check <repo root> [<base sha>]  exit 0 ok, 2 refused; without a base no round is owed
       python3 -I tests/ci/name_baseline.py --alone <repo root> <base sha>   exit 0 ok, 2 refused; an empty sha passes only outside a PR and the merge queue
 """
 import json
@@ -45,6 +52,10 @@ NEW_ALWAYS_BLOCKS = ("wp", "wc-api")
 # The upstream pins: the key in `suite_shas` and its name in pins.env; then the pin of each suite arm.
 PINS = {"wordpress": "WP_DEVELOP_SHA", "woocommerce": "WC_SHA"}
 PIN_OF = {"wp": "wordpress", "wc": "woocommerce", "wc-api": "woocommerce"}
+# A full round (#4810): each suite arm of the kinds that run all suites (tests/conformance/round/kinds.py; a test compares).
+FULL_KINDS = ("p-approach-a", "w-kind-a")
+# A round counts only when its commit has these keys of pins.env as the tree has them.
+SUITE_PINS = ("WP_VERSION", "WP_DEVELOP_SHA", "WC_SHA")
 MAX_BYTES = 1024 * 1024
 _SHA = re.compile(r"[0-9a-f]{40}", re.ASCII)
 _DOC_FILE = re.compile(r"(?:README\.md|docs/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.md)", re.ASCII)
@@ -134,14 +145,18 @@ def load(path):
     return loads(data)
 
 
-def _pins(root):
+def _parse_pins(text):
     out = {}
-    with open(os.path.join(root, "tests", "conformance", "pins.env"), encoding="utf-8") as f:
-        for line in f.read().split("\n"):
-            k, eq, v = line.partition("=")
-            if eq and not k.startswith("#"):
-                out[k] = v.strip()
+    for line in text.split("\n"):
+        k, eq, v = line.partition("=")
+        if eq and not k.startswith("#"):
+            out[k] = v.strip()
     return out
+
+
+def _pins(root):
+    with open(os.path.join(root, "tests", "conformance", "pins.env"), encoding="utf-8") as f:
+        return _parse_pins(f.read())
 
 
 def _pinned_arms(root, rounds):
@@ -193,6 +208,75 @@ def _git(root, *args):
     return subprocess.run(["git", "-C", root] + list(args), capture_output=True, timeout=120, env=env)
 
 
+def _have_commit(root, sha):
+    """Fetch the commit when the checkout does not hold it (CI clones shallow). The caller reads it and refuses when that fails."""
+    if _git(root, "cat-file", "-e", sha + "^{commit}").returncode != 0:
+        for _ in range(4):   # github.com drops a connection now and then (#3084)
+            if _git(root, "fetch", "-q", "--no-tags", "--depth=1", "origin", sha).returncode == 0:
+                break
+
+
+def _pins_at(root, sha):
+    """pins.env of the commit a round ran."""
+    _have_commit(root, sha)
+    got = _git(root, "show", sha + ":tests/conformance/pins.env")
+    _need(got.returncode == 0, "ROUND_PINS", sha)
+    return _parse_pins(got.stdout.decode("utf-8", "replace"))
+
+
+def is_full(run):
+    """True for a full round (failure_rows.parse_text): every suite arm of FULL_KINDS has a section and one of them or more has a report."""
+    need = [(kind, arm) for kind in FULL_KINDS for arm in FR.ARMS]
+    return all(k in run["sections"] for k in need) and any(run["sections"][k]["state"] == FR.READ for k in need)
+
+
+def full_rounds(root):
+    """{tag: main} of every committed full round at the suite commits of the tree."""
+    folder = os.path.join(root, *FR.FAILURES_DIR.split("/"))
+    want = _pins(root)
+    out = {}
+    for name in sorted(os.listdir(folder)):
+        tag = name[:-3] if name.endswith(".md") else ""
+        if not FR.TAG_RE.fullmatch(tag):
+            continue   # failure_rows.py --check-repo refuses any other entry
+        try:
+            with open(os.path.join(folder, name), "rb") as f:
+                run = FR.parse_text(f.read(FR.MAX_BYTES + 1))
+        except (OSError, FR.RowError):
+            raise BaselineError("ROUND_FILE", tag) from None
+        _need(run["tag"] == tag, "ROUND_FILE", tag)
+        if is_full(run):
+            pins = _pins_at(root, run["sha"])
+            if all(pins.get(k) == want.get(k) for k in SUITE_PINS):
+                out[tag] = run["sha"]
+    return out
+
+
+def _new_tags(root, base_sha):
+    """A function: is the run file of this tag absent at the base commit."""
+    _need(isinstance(base_sha, str) and _SHA.fullmatch(base_sha), "BASE", "not a commit sha")
+    _have_commit(root, base_sha)
+    listed = _git(root, "ls-tree", "--name-only", base_sha, "--", FR.FAILURES_DIR + "/")
+    _need(listed.returncode == 0, "BASE", "no tree")
+    old = set(listed.stdout.decode("utf-8", "replace").split("\n"))
+    return lambda tag: "%s/%s.md" % (FR.FAILURES_DIR, tag) not in old
+
+
+def check_rounds(root, baseline, base_sha=""):
+    """The pinned rounds against the committed run files. Returns the owed tags: full rounds that the diff base_sha..HEAD adds. Raises BaselineError."""
+    is_new = _new_tags(root, base_sha) if base_sha else lambda tag: False
+    found = full_rounds(root)
+    if not found:   # no full round at these suite commits yet: the old list stays until one exists
+        return []
+    listed = {r["tag"] for r in baseline["pinned_rounds"]}
+    extra = sorted(listed - set(found))
+    _need(not extra, "ROUND_NOT_FULL", " ".join(extra))
+    missing = sorted(set(found) - listed)
+    late = [tag for tag in missing if not is_new(tag)]
+    _need(not late, "ROUND_MISSING", " ".join(late))
+    return missing
+
+
 def _outside_block(data):
     """The bytes of README.md outside the conformance block, or None without the two markers. surrogateescape keeps each byte as it is."""
     import readme_conformance as RC   # here: it imports this module
@@ -227,10 +311,7 @@ def check_alone(root, base_sha):
     """The diff base_sha..HEAD of `root`. Returns why it passes; raises BaselineError. A read that fails is a refusal."""
     path = "tests/ci/" + BASELINE_NAME
     _need(isinstance(base_sha, str) and _SHA.fullmatch(base_sha), "BASE", "not a commit sha")
-    if _git(root, "cat-file", "-e", base_sha + "^{commit}").returncode != 0:
-        for _ in range(4):   # github.com drops a connection now and then (#3084)
-            if _git(root, "fetch", "-q", "--no-tags", "--depth=1", "origin", base_sha).returncode == 0:
-                break
+    _have_commit(root, base_sha)
     diff = _git(root, "diff", "--name-only", "-z", "--no-renames", base_sha, "HEAD")
     _need(diff.returncode == 0, "BASE", "no diff")
     changed = [p.decode("utf-8", "replace") for p in diff.stdout.split(b"\0") if p]
@@ -323,20 +404,23 @@ def main(argv):
             print("name_baseline: refused: BASE", file=sys.stderr)
             return 2
         return 0
-    if len(argv) != 3 or argv[1] != "--check":
-        print("name_baseline: usage: --check <repo root> | --alone <repo root> <base sha>", file=sys.stderr)
+    if len(argv) not in (3, 4) or argv[1] != "--check":
+        print("name_baseline: usage: --check <repo root> [<base sha>] | --alone <repo root> <base sha>", file=sys.stderr)
         return 2
     try:
         b = check(argv[2])
+        owed = check_rounds(argv[2], b, argv[3] if len(argv) == 4 else "")
     except BaselineError as e:
         print("name_baseline: refused: %s %s" % (e.code, e.where), file=sys.stderr)
         return 2
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         print("name_baseline: refused: UNREADABLE", file=sys.stderr)
         return 2
     for suite in FR.ARMS:
         classes = [e["class"] for e in b["suites"][suite]]
         print("name_baseline: %s: %s" % (suite, ", ".join("%d %s" % (classes.count(c), c) for c in CLASSES)))
+    if owed:
+        print("name_baseline: owed: %s (new in this diff). Pin it in a PR of its own next: every later diff is refused with ROUND_MISSING until then." % " ".join(owed))
     return 0
 
 
