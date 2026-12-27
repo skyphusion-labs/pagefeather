@@ -401,7 +401,7 @@ with tempfile.TemporaryDirectory() as d:
 
 # #4731: the failure column counts the names of the committed failure list against the pinned baseline, for each suite and setup.
 NB_DATA = {"rule": {"repeats": 5, "text": ["x"]}, "pinned_rounds": [{"tag": "cqaaaa", "main": "a" * 40}],
-           "suite_shas": {"wordpress": "b" * 40, "woocommerce": "c" * 40},
+           "suite_shas": {"wordpress": "b" * 40, "woocommerce": "c" * 40}, "wordpress_version": "7.2",
            "suites": {"wp": [{"name": "off.js > off", "class": "by-design", "kinds": ["p-approach-a"], "issue": 1, "doc": {"file": "docs/" + "a.md", "text": "Pagefeather turns this feature off."}},
                              {"name": "old.js > old", "class": "known", "kinds": ["p-approach-a"], "issue": 2},
                              {"name": "flaky.js > flaky", "class": "unstable", "kinds": ["p-approach-a"], "failed": 2, "arms": 3, "issue": 3},

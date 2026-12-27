@@ -90,6 +90,11 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
     word = out.get("verdict", {}).get("verdict") or out.get("saved_verdict")
     if word:
         print("COLLECT verdict %s" % word)   # the word only: a job log holds no test name (SM-11)
+    got = out.get("verdict", {})
+    if "baseline_owed" in got:   # round tags are not test names
+        print("COLLECT verdict baseline %s" % ("not judged" if got["baseline_owed"] is None else "owes " + " ".join(got["baseline_owed"])))
+    if "baseline_old_pins" in got:
+        print("COLLECT verdict baseline has older pins")
     for v in source:   # where the word came from, read back from the saved state: hex and a closed mode word (the strict parser of the state checked them)
         print("COLLECT verdict source baseline=%s commit=%s mode=%s" % (v["baseline"], v["commit"], v["mode"]) if v else "COLLECT verdict source not read")
     # The artifact is written first, so the issues and the PR still post; the run itself is red (ernst #2778 finding 1; #4658).
@@ -219,6 +224,7 @@ def flag(in_dir):
         print("work=no")
         print("again=no")
         print("verdict=unreadable")
+        print("baseline=unknown")
         return 0
     red = out["closed"] and out["verdict"]["verdict"] != VD.PASS
     print("work=%s" % ("yes" if out["issues"] or red or (out["closed"] and (out["rows"] or out.get("latency") or out.get("failures"))) else "no"))
@@ -230,6 +236,8 @@ def flag(in_dir):
     print("again=%s" % ("yes" if again else "no"))
     word = out["verdict"]["verdict"] if out["closed"] else out.get("saved_verdict")   # the second: a later pass that found the closed round
     print("verdict=%s" % ("none" if word is None else VERDICT_OUTPUT.get(word, "unreadable")))
+    # #4810: a pass that only finds a closed round has no verdict object, so it cannot say what the list was: "unknown".
+    print("baseline=%s" % (VD.baseline_word(out["verdict"]) if out["closed"] else "none" if word is None else "unknown"))
     return 0
 
 

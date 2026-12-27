@@ -93,7 +93,7 @@ The nightly asks only "is the label set", not from when to when. So set it befor
 
 One night is at most 4 boxes and 108000 box seconds (160320 with the repeat runs of #4732). The normal end of a round is 28058 s after its start (a measured canary plus the time limits of the repeat runs; no nightly round is measured yet), so a start at 05:00 UTC ends before 12:48 UTC. The longest planned lock is 13 h 15 min, 18 h 42 min with the repeat runs, counted from when START takes the lock. It can end after 13:00 UTC on a night when a box hangs; a START that meets the lock is refused and harms nothing. Only a COLLECT pass after the deadline frees the lock, and a kept teardown item holds it longer.
 
-Before a candidate round in the morning, check that the lock is free: `gh run list --workflow conformance-collect.yml --limit 5`, then read the deadline in the START log of the nightly round (the open-round duty above).
+Before a candidate round in the morning, check that the lock is free: `gh run list --workflow conformance-collect.yml --limit 5`, then read the deadline in the START log of the nightly round (the open-round duty above). Check too that the baseline owes no round and that no results PR of a full round is open ([Which rounds the baseline pins](#which-rounds-the-baseline-pins-4810)).
 
 **Delivery delay (measured 2026-12-26).** The scheduler delivered the daily crons of this repository 5.5 to 10.7 h late, 21 of 21 runs. That is why the cron runs each hour (#4765): no single cron line can hit a window. After the arm, see one scheduled run start inside the window.
 
@@ -495,7 +495,78 @@ Read the result in the `verdict` job, the last job of the run that closed the ro
 
 For `new failures` and `not measured`, COLLECT opens the issue `conformance round <tag>: test names verdict <word>`, and the results PR holds the same text: the baseline sha256, the COLLECT commit, and the names by class (40 at most, then a count). A missing latency arm is listed there and changes no verdict. The job log holds the word and its source line, and no test name. The save that closes the round also keeps the word, the baseline sha256, the COLLECT commit and the mode in the signed collect state (`run/<run id>/collect.json`), with no test name. After the lock is released, read them in the job log of the `collect` job of the run that closed the round, on the line `COLLECT verdict source baseline=... commit=... mode=...`, which follows the word and holds what was read back from that state.
 
+The report has a notice in its second paragraph in three cases. The baseline of that checkout owes a full round (the notice names the rounds). No round of the list ran the pins of that checkout (just after a pin move). COLLECT cannot judge this (a run file, or the commit of a round, cannot be read). The verdict word does not change. The `verdict` job prints a warning line in the same cases, also on a green `pass`. A later pass that only finds the closed round prints that it is not known. The log of the `collect` job names the owed round tags. Do not judge a release candidate from a report or a run with one of these lines: pin the round, then start a new round.
+
 If the baseline or the commit of the checkout cannot be read, the round stays open and keeps its lock, with the code `BASELINE_UNREAD` or `COMMIT_UNREAD`, and the `collect` job is red. COLLECT reads both only after the teardown of each box, so no cloud resource stays alive. The hold ends with a commit on `main` that makes the baseline file and the commit readable: the next pass closes the round. Nobody deletes the lock by hand.
+
+#### Which rounds the baseline pins (#4810)
+
+Nobody chooses the pinned rounds. They are every committed full round at the pinned suite commits. `name_baseline.py --check` finds them from the run files in `docs/results/failures/` and refuses any other list.
+
+A run file is a **full round** when both of these are true. The data of the file decides.
+
+1. It has a section for each of `wp`, `wc` and `wc-api` on both MySQL kinds, `p-approach-a` and `w-kind-a`. These are the two kinds that run all three suites.
+2. One of those six sections or more has a report (`READ`).
+
+It is at the pinned suite commits when `pins.env` at the `main` commit of its header has the same `WP_VERSION`, `WP_DEVELOP_SHA` and `WC_SHA` as `pins.env` in the tree.
+
+The check prints one `name_baseline: rounds:` line. It says if the list was judged at the pins of the tree or, just after a pin move, at the pins of the newest full round.
+
+| Case | What the rule does |
+| --- | --- |
+| mode `canary` or `round` | Not read. A canary has a shorter time limit for each arm. A canary with all the sections counts. #4810 says "not a canary"; this rule differs. |
+| A round of one MySQL kind, or of one arm, or the nightly round | Not full. It is not pinned and cannot be. |
+| A full round where some arms have no report | Full. Only the arms with a report count as evidence. |
+| A full round where no arm has a report | Not full. |
+| An older WordPress version or older suite commits | Does not count and cannot be pinned, when a full round at the pins of the tree exists. |
+| Recording on or off | Not read. A run file holds the first failures of the counted run, not the repeats, and it does not state the setting. |
+
+##### A round that is owed, and how to pin it
+
+The results PR of a full round brings the run file, so it does not also pin it. A full round that is not listed is **owed**.
+
+| Diff | An owed round |
+| --- | --- |
+| The scheduled run of `ci` on `main`, a hand dispatch of `ci`, and `--check` with no base commit | red |
+| A diff that changes `tests/ci/name_baseline.json` or `tests/conformance/pins.env`, also when it adds a run file | red |
+| A diff that only adds new files under `docs/results/failures/` (the results PR of any round, also a nightly round), with the other result files of the round | not red; the check prints `name_baseline: owed: <tags>` |
+| Each other diff | not red; the check prints `name_baseline: owed: <tags>` |
+
+So the results of a round can always be recorded. A listed round that was never right (`ROUND_NOT_FULL`) is red in every diff.
+
+A committed run file is the whole evidence of its names. Each diff with a base commit that changes, removes or renames a file under `docs/results/failures/` (also its mode or type) is red (`ROUND_CHANGED`), owed or not. A change of the run file format is a change of `name_baseline.py` in the same PR.
+
+To pin, run one command on a branch of `main`, then read the diff and open the PR:
+
+    python3 -I tests/ci/name_baseline.py --write .
+
+It writes `pinned_rounds` and the entries from the run files, and it writes the conformance block of `README.md` again when an entry changed. It prints each name whose class changes; `new` means that the list does not hold the name. It prints a `kinds` line for each listed name that gains or loses a site kind: a kind more makes the name weaker there. It never makes up an issue number. For a name that is new to the list it stops with `NEEDS_ISSUE`, names each one and writes nothing. Open or find the issue, then run it again with `--issue <number> '<name>'`, one time for each name. It does not change `suite_shas`, `wordpress_version` or a doc line of a by-design entry, and it cannot make a by-design entry: those are edits by hand.
+
+**Before a candidate round, no round is owed.** Do the two steps in this order.
+
+1. Look for an open results PR: `gh pr list --state open --search 'in:title "docs(conformance): results of round"'`. The check cannot see a run file that is not merged. Merge each one that holds a full round, but not a round of a pin move that is not merged (see the order below). Also look at the results PRs that were closed without a merge since the last pin: `gh pr list --state closed --search 'is:unmerged in:title "docs(conformance): results of round"'`. No check sees them. When one holds a full round, land its run file, or write on that PR why it stays out.
+2. On a checkout of `main`, run `python3 -I tests/ci/name_baseline.py --check .` with no base. It must exit 0. If it does not, pin first, then start the round. Read its `rounds:` line too: after a pin move it exits 0 with `no committed full round has the pins of the tree`, and a candidate then carries the old pins warning.
+
+**A full round of a pin move that is not merged has one order.** Such a round is one that ran the commit of the pin move PR before its merge.
+
+1. Merge the pin move PR.
+2. Then merge the results PR of the round.
+3. Then pin, with `--write`, in a PR of its own.
+
+The other order stops at step 1. When the results PR is on `main` first, the pin move is red (`ROUND_MISSING`, with the tag of that round), and it cannot pin the round: `pins.env` and the entries then change in one diff (`NOT_ALONE`). A revert of the results PR is `ROUND_CHANGED`. Only a reviewed change of the guard, or a merge by an admin, gets out. So a diff that adds a full round at other pins than the tree prints a `::warning::` line with the tag. The check stays green: the results of a round can always be recorded. A revert of a pin move after its new rounds were pinned stops in the same way: the older rounds are on `main` and count again.
+
+A pin move turns the check red (`SUITE_MOVED`) until the same PR updates `suite_shas` or `wordpress_version` in the baseline. Just after it, no full round exists at the new pins. Then the list is judged at the pins of the newest full round (the date of its header): it must still be each of those rounds, and no other. The first full round at the new pins replaces the whole list.
+
+Limits. A diff is read from the base commit to the checkout. A checkout that does not hold a run file of its base commit shows it as removed, and is red; update the branch then. The rule does not prove who wrote a run file: a full round file that a diff adds by hand is not refused and is then owed, so review each added run file against its round. The rule does not say if the commit of a round is on `main`: a full round of an approved unmerged commit also counts. A full round with no run file is not seen; `failure_rows.py` demands the file of each round that has a failed test. `ROUND_CHANGED` needs a base commit: the scheduled run on `main` does not see a committed run file that a merge by an admin changed. A shallow checkout, as in CI, fetches the `main` commit of each full round. A fetch that fails, or a commit that the repository no longer serves, makes the check red (`ROUND_PINS`). Evidence has no age limit while the pins hold.
+
+| Code | Meaning |
+| --- | --- |
+| `ROUND_MISSING` | a full round at the pinned commits is not in `pinned_rounds`. In a pin move PR, see the order above |
+| `ROUND_NOT_FULL` | a listed round is not full, or ran other pins than the ones that count |
+| `SUITE_MOVED` | `suite_shas` or `wordpress_version` of the baseline is not what `pins.env` says |
+| `ROUND_PINS` | `pins.env` at the commit of a round cannot be read |
+| `ROUND_FILE` | a run file cannot be read |
+| `ROUND_CHANGED` | a diff changes or removes a committed run file |
 
 To change an entry of the baseline, open a PR that changes only that file and files under `docs/`, but none under `docs/results/`: a run file comes from a results PR. The README table counts failed names against the baseline, so also run `python3 -I tests/ci/readme_conformance.py` and commit the new conformance block of `README.md`. No other line of `README.md` may change, and `docs/results.md` may not change in a PR that changes `README.md`. The CI step `name_baseline.py --alone` is red for any other diff.
 

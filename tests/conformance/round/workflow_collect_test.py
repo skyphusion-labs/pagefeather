@@ -62,7 +62,17 @@ VERDICT_JOB = """    needs: collect
         env:
           VERDICT: ${{ needs.collect.outputs.verdict }}
           RESULT: ${{ needs.collect.result }}
+          BASELINE: ${{ needs.collect.outputs.baseline }}
         run: |
+          case "$VERDICT" in
+            pass|new_failures|not_measured)
+              case "$BASELINE" in
+                current) ;;
+                owed) echo "::warning::the baseline of this verdict owes a round. Do not judge a release candidate from it." ;;
+                old_pins) echo "::warning::the baseline of this verdict has older pins than this checkout. Do not judge a release candidate from it." ;;
+                *) echo "::warning::it is not known if the baseline of this verdict is current. Read the results pull request before you judge a release candidate." ;;
+              esac ;;
+          esac
           case "$VERDICT" in
             none) echo "verdict: no round closed in this pass" ;;
             pass) echo "verdict: pass" ;;
@@ -165,6 +175,8 @@ def check(text, pins=None):
         p.append("VERDICT: the job that judges the word is not the fixed one (no permission, no secret, no environment, no action)")
     if "      verdict: ${{ steps.flag.outputs.verdict }}" not in jobs.get("collect", []):
         p.append("OUTPUT: collect must expose the flag step's verdict word")
+    if "      baseline: ${{ steps.flag.outputs.baseline }}" not in jobs.get("collect", []):
+        p.append("OUTPUT: collect must expose the flag step's baseline word")
     again = "\n".join(jobs.get("again", []))
     if re.search(r"environment:|secrets\.|uses:|id-token:", again):
         p.append("ISOLATION: again has an environment, secret, action or id-token")
@@ -246,6 +258,20 @@ class Workflow(unittest.TestCase):
             got = subprocess.run(["bash", "-e", "-c", script], env={"PATH": os.environ.get("PATH", ""), "VERDICT": "", "RESULT": result}, capture_output=True, text=True, timeout=30)
             self.assertEqual((got.returncode, got.stdout), (1, "verdict: no readable word (collect job: %s)\n" % want), result)
 
+    def test_the_verdict_job_warns_when_the_list_of_a_closed_round_is_not_current(self):
+        _top, jobs = blocks(text())
+        script = dedent("\n".join(run_blocks(jobs["verdict"])))
+        owes = "::warning::the baseline of this verdict owes a round. Do not judge a release candidate from it."
+        older = "::warning::the baseline of this verdict has older pins than this checkout. Do not judge a release candidate from it."
+        unknown = "::warning::it is not known if the baseline of this verdict is current. Read the results pull request before you judge a release candidate."
+        for word, rc in (("pass", 0), ("new_failures", 1), ("not_measured", 1)):
+            for value, want in (("current", None), ("owed", owes), ("old_pins", older), ("unknown", unknown), ("", unknown), ("none", unknown), ("$(exit 0)", unknown)):
+                got = subprocess.run(["bash", "-e", "-c", script], env={"PATH": os.environ.get("PATH", ""), "VERDICT": word, "BASELINE": value}, capture_output=True, text=True, timeout=30)
+                self.assertEqual(got.returncode, rc, (word, value, got.stdout))
+                self.assertEqual([ln for ln in got.stdout.split("\n") if ln.startswith("::warning::")], [want] if want else [], (word, value))
+        got = subprocess.run(["bash", "-e", "-c", script], env={"PATH": os.environ.get("PATH", ""), "VERDICT": "none", "BASELINE": "none"}, capture_output=True, text=True, timeout=30)
+        self.assertNotIn("::warning::", got.stdout)
+
     def test_each_rule_goes_red_on_a_mutated_file(self):
         cases = [("  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n    branches: [main]\n", "TRIGGERS"),
                  ("  schedule:\n", "  pull_request_target:\n  schedule:\n", "TRIGGERS"),
@@ -293,6 +319,8 @@ class Workflow(unittest.TestCase):
             ("  verdict:\n", "  verdict:\n    environment: conformance\n", "VERDICT"),
             ("new_failures) echo \"verdict: new failures\"; exit 1", "new_failures) echo \"verdict: new failures\"", "VERDICT"),
             ("      verdict: ${{ steps.flag.outputs.verdict }}\n", "", "OUTPUT"),
+            ("      baseline: ${{ steps.flag.outputs.baseline }}\n", "", "OUTPUT"),
+            ("owed) echo \"::warning::", "owed) : \"::warning::", "VERDICT"),
         ])
         for a, b, code in cases:
             got = self.mutate(a, b)
@@ -331,7 +359,8 @@ class Workflow(unittest.TestCase):
                 with redirect_stdout(output):
                     self.assertEqual(M.flag(d), 0)
                 word = "unreadable" if status is None or closed else "none"   # a closed artifact with no verdict is refused as data (#4658 M1)
-                self.assertEqual(output.getvalue(), "work=%s\nagain=%s\nverdict=%s\n" % (work, again, word))
+                listed = "unknown" if word == "unreadable" else "none"
+                self.assertEqual(output.getvalue(), "work=%s\nagain=%s\nverdict=%s\nbaseline=%s\n" % (work, again, word, listed))
 
 
 if __name__ == "__main__":
