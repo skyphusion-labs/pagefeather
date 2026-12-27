@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { CONFIRM, CREATES, HOSTED, environments, fixture, loseCreate, nameOf, nextSecond, olderPackage, openMove, takesWrites } from './fixtures/store-install.mjs';
+import { CONFIRM, CREATES, HOSTED, environments, fixture, loseCreate, nameOf, nextSecond, olderPackage, openMove, shellWords, takesWrites } from './fixtures/store-install.mjs';
 import { sqliteDriver } from './sqlite.mjs';
 import { managementStore, newClaimId } from './store.mjs';
 
@@ -191,10 +191,10 @@ for (const host of HOSTED) {
   test(`${host}: a service that is there is not given up: the command with its id is printed`, () => fixture(host, 0, async at => {
     const { late } = await unknownService(at, host);
     assert.ok((await late()).ok);
-    const said = await refusedAs(at, host, /script pf-mgmt-\S+ is there, with id/), id = [...at.state.scripts.keys()][0];
-    assert.ok(said.text.includes(`install --resolve-step 'script=${id}' --provider ${host}`), said.text);
-    if (host === 'bunny') assert.ok(said.text.includes(`--resolve-step 'pullzone=${[...at.state.pullzones.keys()][0]}'`), said.text);
-    const back = await at.run('install', ...KINDS[host].flatMap(kind => ['--resolve-step', `${kind}=${[...at.state[kind + 's'].keys()][0]}`]));
+    const said = await refusedAs(at, host, /script pf-mgmt-\S+ is there, with id/), lines = printed(said.text);
+    assert.equal(lines.length, 1, said.text);
+    assert.deepEqual(literal(at, lines[0]).slice(0, 1 + 2 * KINDS[host].length), ['install', ...asResolve(idsNow(at, host))]);
+    const back = await at.exec(...literal(at, lines[0]));
     assert.equal(back.code, 0, back.text);
     await takesWrites(at);
   }));
@@ -420,7 +420,8 @@ test('cloudflare: a custom domain of another Worker is not given up and not dele
   at.state.domains.clear();
   const given = await at.run('install', '--abandon-step', 'domain');
   assert.equal(given.code, 0, given.text);
-  assert.deepEqual([at.read().abandoned, at.read().generation, at.state.domains.size], [undefined, 2, 1]);
+  // The entry stays: the lost call can bring this name back after the origin changes.
+  assert.deepEqual([at.read().abandoned.map(entry => entry.name), at.read().generation, at.state.domains.size], [[name], 2, 1]);
 }));
 
 test('cloudflare: a given up custom domain that lands late is deleted only when it leads to this service', () => fixture('cloudflare', 0, async at => {
@@ -457,7 +458,7 @@ test('bunny: a given up service and a later create that is not known either: "re
   assert.ok((await late()).ok);
   const end = await at.run('remove'), id = [...at.state.scripts.keys()][0];
   assert.deepEqual([end.code, at.state.scripts.size, at.state.pullzones.size], [3, 1, 1], end.text);
-  assert.ok(end.text.includes(`remove --resolve-step 'script=${id}'`), end.text);
+  assert.ok(end.text.includes(`remove --resolve-step 'script=${id}' --resolve-step 'pullzone=`), end.text);
   const done = await at.run('remove', '--resolve-step', `script=${id}`, '--resolve-step', `pullzone=${[...at.state.pullzones.keys()][0]}`);
   assert.deepEqual([done.code, at.state.scripts.size, at.state.pullzones.size], [0, 0, 0], done.text);
 }));
@@ -517,4 +518,441 @@ test('bunny: a delete that a second script with the same name hides names both i
   const said = await at.run('remove');
   assert.equal(said.code, 3, said.text);
   assert.ok(said.text.includes(`The list shows this name with another id: '${other}'. The record holds id '${id}'.`), said.text);
+}));
+
+// The review of #4800. Each command that a text prints is run as it is printed.
+const DEAD = () => { throw new Error('connection reset'); };
+const isRaise = init => /writer\.active/.test(String(init?.body));
+// The change of the generation is cut before or after it reaches the store. The record keeps its intent.
+async function cutFence(at, host, sent) {
+  if (sent) at.hooks.after = (url, init) => { if (isRaise(init)) at.hooks.before = DEAD; };
+  else at.hooks.before = (url, init) => { if (isRaise(init)) { at.hooks.before = DEAD; DEAD(); } };
+  assert.equal((await at.run('install', ...words(host))).code, 3);
+  at.hooks.before = at.hooks.after = null;
+  assert.deepEqual([at.read().fence.from, at.read().fence.to, await generations(at)], [1, 2, [1, sent ? 2 : 1]]);
+}
+const idsNow = (at, host) => Object.fromEntries(KINDS[host].map(kind => [kind, [...at.state[kind + 's'].keys()][0]]));
+const asResolve = ids => Object.entries(ids).flatMap(([kind, id]) => ['--resolve-step', `${kind}=${id}`]);
+const literal = (at, line) => shellWords(line, environments[at.read().provider]).slice(2);
+const printed = text => [...text.matchAll(/Run(?: this command again)?: (pagefeather manage .*)$/gm)].map(([, line]) => line);
+const DOMAIN = 'manage.example.com', ORIGIN = `https://${DOMAIN}`;
+const loseDomain = at => { at.hooks.before = (url, init) => { if (init?.method === 'PUT' && /\/workers\/domains$/.test(new URL(url).pathname)) DEAD(); }; };
+
+// The next commands that a text names, in its order. An unknown step has two ways out: this is the owner who gives it up.
+function named(at, text) {
+  const steps = [];
+  for (const line of text.split('\n')) {
+    const full = printed(line);
+    if (full.length) { steps.push(...full.map(command => literal(at, command))); continue; }
+    if (/^kept: /.test(line)) continue;
+    for (const [, words] of line.matchAll(/"((?:install|remove|upgrade|restore|move-store)(?: --[^"]*)?)"/g)) steps.push(words.split(' '));
+    const [, mark] = /mark it \((?:both parts together: )?((?:--abandon-step [a-z]+ ?)+)\)/.exec(line) ?? [];
+    if (mark && !steps.some(step => step.includes('--abandon-step'))) steps.push(['install', ...mark.trim().split(' ')]);
+  }
+  return steps;
+}
+// Runs what is named until "status" is 0. The same command on the same state two times is a circle.
+async function toItsEnd(at, first = ['status']) {
+  const seen = new Set(), log = [];
+  let queue = [first];
+  for (let n = 0; n < 14; n++) {
+    const next = queue.shift(), full = next.includes('--record');
+    // After a delete of the store there is nothing to read in it.
+    const store = at.state.databases.has(at.read().steps.database?.id) ? await stateOf(at) : JSON.stringify(at.read());
+    const key = JSON.stringify([next, store, [...at.state.scripts], [...at.state.pullzones], [...at.state.domains]]);
+    if (seen.has(key)) return { why: `a circle at "${next.join(' ')}"`, log };
+    seen.add(key);
+    const said = full ? await at.exec(...next) : await at.run(...next);
+    log.push(`${next.join(' ')} = ${said.code}: ${said.text.trim()}`);
+    if (said.code === 0 && next[0] === 'status') return { log };
+    const steps = said.code === 0 ? [] : named(at, said.text);
+    // A refusal names what comes before. After a command that did its part, the ones that were named go on.
+    if (steps.length) queue = steps.filter((step, i) => i === steps.findIndex(other => other.join() === step.join()));
+    if (!queue.length) {
+      if (next[0] === 'status') return { why: 'no command is named', log };
+      queue = [['status']];
+    }
+  }
+  return { why: 'no end', log };
+}
+const endsWell = async (at, first) => {
+  const { why, log } = await toItsEnd(at, first);
+  assert.equal(why, undefined, `${why}\n${log.join('\n\n')}`);
+  await takesWrites(at);
+};
+
+for (const host of HOSTED) {
+  // An open change of the generation is ended by "install" only.
+  for (const sent of [false, true]) test(`${host}: an open change of the generation (${sent ? 'sent' : 'not sent'}): move-store and upgrade save nothing and name install`, () => fixture(host, 0, async at => {
+    const { late } = await unknownService(at, host);
+    await cutFence(at, host, sent);
+    assert.ok((await late()).ok);
+    const before = await stateOf(at);
+    for (const verb of [['move-store', ...asResolve(idsNow(at, host))], ['move-store'], ['upgrade', ...CONFIRM]]) {
+      const said = await at.run(...verb);
+      assert.deepEqual([said.code, /Run "install"/.test(said.text), /[Nn]othing was changed/.test(said.text)], [2, true, true], said.text);
+      assert.deepEqual(await stateOf(at), before);
+    }
+    const back = await at.run('install', ...asResolve(idsNow(at, host)));
+    assert.equal(back.code, 0, back.text);
+    assert.deepEqual([await generations(at), at.read().fence], [[2, 2], undefined]);
+    await takesWrites(at);
+  }));
+  test(`${host}: an open change of the generation: "status" and "tenant add" name install, and restore changes nothing`, () => fixture(host, 3, async at => {
+    await nextSecond();
+    assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+    await unknownService2(at, host);
+    await cutFence(at, host, true);
+    at.edit(record => { for (const kind of KINDS[host]) delete record.steps[kind]; });
+    const before = await stateOf(at);
+    for (const words of [['restore', ...nameOf(at), '--from', 'file'], ['tenant add', '--tenant', 'x'], ['status']]) {
+      const said = await at.run(...words);
+      assert.ok(said.code !== 0 && /changes the writer generation of the store stopped\. Run "install"/.test(said.text), said.text);
+      assert.deepEqual(await stateOf(at), before);
+    }
+    await endsWell(at);
+  }));
+  test(`${host}: "install" with an open move drops the open change of the generation, and "status" does not name it`, () => fixture(host, 0, async at => {
+    await seed(at);
+    await openMove(at, 'paused');
+    at.edit(record => { record.fence = { storeId: record.storeId, from: record.generation, to: record.generation + 1, claimId: newClaimId() }; });
+    const red = await at.run('status');
+    assert.doesNotMatch(red.text, /changes the writer generation of the store stopped/);
+    assert.equal((await at.run('install')).code, 2);
+    assert.equal(at.read().fence, undefined);
+    await endsWell(at);
+  }));
+
+  // One command with each id, for the verb and the options that the owner ran.
+  test(`${host}: a service that is there: one command with the verb, the options and each id`, () => fixture(host, 0, async at => {
+    const { late } = await unknownService(at, host);
+    assert.ok((await late()).ok);
+    const said = await at.run('remove', '--delete-store', ...words(host)), lines = printed(said.text);
+    assert.deepEqual([said.code, lines.length], [2, 1], said.text);
+    const ran = literal(at, lines[0]);
+    assert.deepEqual(ran.slice(0, 2 + 2 * KINDS[host].length), ['remove', '--delete-store', ...asResolve(idsNow(at, host))]);
+    const done = await at.exec(...ran);
+    assert.equal(done.code, 0, done.text);
+    assert.deepEqual([at.state.scripts.size, at.state.pullzones.size, at.state.databases.size], [0, 0, 0]);
+  }));
+
+  // The found service can be the one that was given up, and the later create can land after it.
+  test(`${host}: a found service with a name that was given up gets a new generation, so no lost create is valid`, () => fixture(host, 0, async at => {
+    await unknownService(at, host).then(async first => {
+      assert.equal((await at.run('remove', ...words(host))).code, 0);
+      await loseCreate(at, host, '--writes', 'on');
+      assert.ok((await first.late()).ok);
+    });
+    assert.deepEqual(await generations(at), [2, 2]);
+    const said = await at.run('install', ...asResolve(idsNow(at, host)), '--writes', 'on');
+    assert.equal(said.code, 0, said.text);
+    assert.match(said.text, /can be of the create call that you gave up before\. The store has writer generation 3 now/);
+    assert.deepEqual([await generations(at), await asService(at, 1), await asService(at, 2), await asService(at, 3)], [[3, 3], 'refused', 'refused', 'won']);
+    await takesWrites(at);
+  }));
+  test(`${host}: a found service with a name that was given up is not accepted while a move is open`, () => fixture(host, 0, async at => {
+    await seed(at);
+    await openMove(at, 'paused');
+    assert.equal((await at.run('remove')).code, 0);
+    const { late } = await loseCreate(at, host);
+    at.edit(record => { record.abandoned = KINDS[host].map(kind => ({ kind, name: record.name, at: new Date().toISOString() })); });
+    assert.ok((await late()).ok);
+    const before = await stateOf(at), said = await at.run('install', ...asResolve(idsNow(at, host)));
+    assert.equal(said.code, 2, said.text);
+    assert.match(said.text, /was not accepted, and nothing was changed\. .*move-store --cancel/s);
+    assert.deepEqual(await stateOf(at), before);
+  }));
+
+  // Texts that must be true in their state.
+  test(`${host}: the text of a new generation does not say that nothing was changed, and names the older package`, () => fixture(host, 3, async at => {
+    await givenBack(at, host);
+    const said = await at.run('install', ...words(host));
+    assert.match(said.text, /The store has writer generation 2 now/);
+    assert.match(said.text, /works again after "install" with the older package, and then "upgrade" with this package/);
+    assert.match(said.text, /A passkey works only while the service has the same host name/);
+    assert.doesNotMatch(said.text, /store was not changed|[Nn]othing was changed/);
+  }));
+  test(`${host}: a found id that is saved: the end of the command does not say that nothing was changed`, () => fixture(host, 3, async at => {
+    const { late } = await givenBack(at, host);
+    await late();
+    if (host === 'cloudflare') at.state.scripts.set(at.read().name, { ...at.state.scripts.get(at.read().name) });
+    const said = await at.run('install', ...asResolve(idsNow(at, host)));
+    assert.equal(at.read().steps.script.state, 'created', said.text);
+    assert.notEqual(said.code, 0);
+    assert.doesNotMatch(said.text, /store was not changed|[Nn]othing was changed/);
+  }));
+  test(`${host}: a found id that is saved: "remove" that refuses after it does not say that nothing was changed`, () => fixture(host, 3, async at => {
+    const { late } = await givenBack(at, host);
+    await late();
+    if (host === 'cloudflare') at.state.scripts.set(at.read().name, {});
+    const said = await at.run('remove', ...asResolve(idsNow(at, host)), '--accept-unproven-delete', 'database');
+    assert.deepEqual([said.code, at.read().steps.script.state], [2, 'created'], said.text);
+    assert.match(said.text, /Nothing else was changed/);
+    assert.doesNotMatch(said.text, /Nothing was changed/);
+  }));
+  test(`${host}: no service and no database: "status" names the commands that make a new store`, () => fixture(host, 0, async at => {
+    assert.equal((await at.run('remove')).code, 0);
+    at.state.databases.clear();
+    const said = await at.run('status');
+    assert.doesNotMatch(said.text, /To have a service, run "install"/);
+    assert.match(said.text, /"remove --delete-store --accept-unproven-delete database", and then "install": it makes a new, empty store/);
+    await at.run('remove', '--delete-store', '--accept-unproven-delete', 'database');
+    assert.equal((await at.run('install')).code, 0);
+    await takesWrites(at);
+  }));
+  test(`${host}: no service and a database that was given up: "status" does not name install`, () => fixture(host, 0, async at => {
+    assert.equal((await at.run('remove')).code, 0);
+    at.edit(({ steps, name }) => { steps.database = { state: 'abandoned', name, abandonedByOperator: new Date().toISOString() }; });
+    const said = await at.run('status');
+    assert.match(said.text, /nothing is deployed\. .*Use a new record/);
+    assert.doesNotMatch(said.text, /To have a service, run "install"/);
+  }));
+
+  // An older package gave the step up in its form, and the store is old too.
+  for (const version of [2, 3]) test(`${host}: an old form of a given up step and a version ${version} store: this package goes first`, () => fixture(host, version, async at => {
+    await givenBack(at, host);
+    at.edit(({ steps }) => { for (const kind of KINDS[host]) steps[kind] = { ...steps[kind], state: 'abandoned', abandonedByOperator: new Date().toISOString() }; });
+    const before = await stateOf(at);
+    for (const verb of [['move-store'], ['upgrade', ...CONFIRM]]) {
+      const said = await at.run(...verb);
+      assert.deepEqual([said.code, /Run "install" with this package first\. Nothing was changed\./.test(said.text)], [2, true], said.text);
+      assert.deepEqual(await stateOf(at), before);
+    }
+    assert.match((await at.run('status')).text, /Run "install" with this package/);
+    await at.run('install');
+    assert.deepEqual([await generations(at), at.read().steps.script], [[2, 2], undefined]);
+  }));
+
+  // S1: 0.8.0 can leave an open restore beside an unknown step.
+  test(`${host}: an open restore and an unknown service step: the restore ends from its file, and then the step is given up`, () => fixture(host, 3, async at => {
+    await nextSecond();
+    assert.equal((await at.run('upgrade', ...CONFIRM)).code, 0);
+    assert.equal((await at.run('remove')).code, 0);
+    const ask = await at.run('restore', ...nameOf(at), '--from', 'file'), count = /--confirm-lost-writes (\d+)/.exec(ask.text)[1];
+    let cut = false;
+    at.hooks.after = () => { if (at.read().restore && !cut) { cut = true; at.hooks.before = DEAD; } };
+    assert.notEqual((await at.run('restore', ...nameOf(at), '--from', 'file', '--confirm-lost-writes', count)).code, 0);
+    at.hooks.before = at.hooks.after = null;
+    assert.ok(at.read().restore);
+    at.edit(({ steps, name }) => { for (const kind of KINDS[host]) steps[kind] = { state: 'sent', name }; });
+    const no = await at.run('install', ...words(host)), [line] = printed(no.text);
+    assert.equal(no.code, 2, no.text);
+    assert.match(line, /^pagefeather manage restore .*--from file/);
+    let done = await at.exec(...literal(at, line));
+    const more = /--confirm-lost-writes \d+/.exec(done.text);
+    if (done.code === 2 && more) done = await at.exec(...literal(at, line), ...more[0].split(' '));
+    assert.equal(done.code, 0, done.text);
+    assert.equal(at.read().restore, undefined);
+    assert.match(done.text, /Before that "install", run "install" of this package with one of these:/);
+    // The copy has the schema of before the upgrade, so the older package makes the service of it.
+    const given = await at.run('install', ...words(host));
+    assert.deepEqual([given.code, at.read().steps.script, await at.versionNow()], [2, undefined, '3'], given.text);
+    assert.match(given.text, /Run "install" with the older package, and then "upgrade" with this package\.$/);
+    listed(at, host);
+  }));
+
+  // S2: the set-up is recorded before the first create call of the service.
+  test(`${host}: a store without a writer that the record does not call set up is not "no fence needed"`, () => fixture(host, 0, async at => {
+    assert.equal((await at.run('remove', '--delete-store')).code, 0);
+    let seen;
+    const [method, path] = CREATES[host];
+    at.hooks.before = (url, init) => { if (init?.method === method && path.test(new URL(url).pathname)) { seen = at.read().store.setUp; DEAD(); } };
+    assert.notEqual((await at.run('install')).code, 0);
+    at.hooks.before = null;
+    assert.equal(seen, true);
+    await at.live(db => db.exec('DELETE FROM writer_authority; DELETE FROM schema_version'));
+    at.edit(record => { delete record.store.setUp; });
+    const said = await refusedAs(at, host, /The record does not say that the store was set up/);
+    assert.match(said.text, /Run "remove --delete-store", and then this command again/);
+    await at.run('remove', '--delete-store');
+    const given = await at.run('install', ...words(host));
+    assert.equal(given.code, 0, given.text);
+    await takesWrites(at);
+  }));
+
+  // M7: why the store does not refuse the late service by its generation.
+  test(`${host}: an entry keeps why no fence was made, and "status" shows it`, () => fixture(host, 1, async at => {
+    await givenBack(at, host);
+    assert.equal((await at.run('remove', ...words(host))).code, 0);
+    assert.deepEqual(at.read().abandoned.map(entry => entry.noFence), KINDS[host].map(() => 'version_1'));
+    assert.match((await at.run('status')).text, /given up by you: script .* No fence was made then: a store of version 1 has no writer generation\./);
+    for (const [noFence, code] of [['other', 2], ['constructor', 2], [null, 2], ['store_gone', 3], ['no_writer', 3]]) {
+      at.edit(record => { record.abandoned[0].noFence = noFence; });
+      assert.equal((await at.run('status')).code, code, String(noFence));
+    }
+    at.edit(record => { for (const entry of record.abandoned) delete entry.noFence; });
+    const plain = await at.run('status');
+    assert.deepEqual([plain.code, /No fence was made/.test(plain.text)], [3, false], plain.text);
+  }));
+
+  // Every unknown and given up state, with and without an open move, to its end.
+  const LATE = [false, true];
+  for (const stop of [null, 'planned', 'paused', 'staged', 'retired', 'pointed', 'cancelling']) for (const lands of LATE) {
+    test(`${host}: the printed commands end: ${stop ? `open move (${stop})` : 'no move'}, a lost create${lands ? ' that lands' : ''}`, () => fixture(host, 0, async at => {
+      await seed(at);
+      if (stop) await openMove(at, stop);
+      assert.equal((await at.run('remove')).code, 0);
+      const { late } = await loseCreate(at, host);
+      if (lands) assert.ok((await late()).ok);
+      await endsWell(at);
+    }));
+  }
+  for (const verb of [['install'], ['remove'], ['remove', '--delete-store'], ['move-store'], ['upgrade', ...CONFIRM]]) for (const lands of LATE) {
+    test(`${host}: the printed commands end: "${verb.join(' ')}" first, a lost create${lands ? ' that lands' : ''}`, () => fixture(host, 0, async at => {
+      const { late } = await unknownService(at, host);
+      if (lands) assert.ok((await late()).ok);
+      await endsWell(at, [...verb, ...verb[0] === 'upgrade' ? [] : words(host)]);
+    }));
+  }
+  for (const verb of [['move-store'], ['upgrade', ...CONFIRM], ['remove']]) test(`${host}: the printed commands end: a found service, "install" is cut after the save, then "${verb[0]}"`, () => fixture(host, 0, async at => {
+    const { late } = await unknownService(at, host);
+    assert.ok((await late()).ok);
+    at.hooks.after = () => { if (at.read().steps.script.state === 'created') at.hooks.before = DEAD; };
+    assert.notEqual((await at.run('install', ...asResolve(idsNow(at, host)))).code, 0);
+    at.hooks.before = at.hooks.after = null;
+    await endsWell(at, verb);
+  }));
+  for (const after of ['nothing', 'a new service', 'a new service, removed', 'a second lost create']) test(`${host}: the printed commands end: a service that lands after it was given up, then ${after}`, () => fixture(host, 0, async at => {
+    const { late } = await unknownService(at, host);
+    assert.equal((await at.run('remove', ...words(host))).code, 0);
+    if (after.startsWith('a new')) assert.equal((await at.run('install')).code, 0);
+    if (after.endsWith('removed')) assert.equal((await at.run('remove')).code, 0);
+    if (after.startsWith('a second')) await loseCreate(at, host);
+    assert.ok((await late()).ok);
+    if (after === 'a new service' && host === 'bunny') return beside(at);
+    await endsWell(at);
+  }));
+}
+
+// Beside a whole service, the late one is deleted by its ids in the dashboard. "remove" ends the host name too.
+async function beside(at) {
+  const { origin } = at.read(), red = await at.run('status');
+  assert.equal(red.code, 3);
+  const lines = red.text.split('\n').filter(line => /you, and it is there/.test(line));
+  assert.equal(lines.length, 2, red.text);
+  for (const line of lines) {
+    const [, kind, id] = /there: (script|pullzone) \S+, with id '(\d+)'\. .*Delete only this id in the dashboard/.exec(line) ?? [];
+    assert.ok(kind, line);
+    assert.doesNotMatch(line, /"remove"/);
+    assert.notEqual(String(at.read().steps[kind].id), id);
+    at.state[kind + 's'].delete(id) || at.state[kind + 's'].delete(Number(id));
+  }
+  const green = await at.run('status');
+  assert.deepEqual([green.code, at.read().origin], [0, origin], green.text);
+}
+
+test('bunny: one of the two parts of a lost create is not given up alone', () => fixture('bunny', 0, async at => {
+  await unknownService(at, 'bunny');
+  for (const kind of KINDS.bunny) for (const verb of [['install', '--writes', 'on'], ['remove', '--delete-store']]) {
+    const before = await stateOf(at), said = await at.run(...verb, '--abandon-step', kind), [line] = printed(said.text);
+    assert.equal(said.code, 2, said.text);
+    assert.match(said.text, /One create call makes script and pullzone, so give up both or neither\. Nothing was changed\./);
+    assert.deepEqual(literal(at, line).slice(0, verb.length + 4), [...verb, ...words('bunny')]);
+    assert.deepEqual(await stateOf(at), before);
+  }
+  await endsWell(at, ['install', '--abandon-step', 'script']);
+}));
+for (const alone of KINDS.bunny) test(`bunny: a record of an older package with only the ${alone} given up, and both land: the printed commands end`, () => fixture('bunny', 0, async at => {
+  const { late } = await unknownService(at, 'bunny');
+  at.edit(record => {
+    record.steps[alone] = { ...record.steps[alone], state: 'abandoned', abandonedByOperator: new Date().toISOString() };
+  });
+  assert.ok((await late()).ok);
+  await endsWell(at);
+  assert.deepEqual([at.state.scripts.size, at.state.pullzones.size], [1, 1]);
+}));
+test('bunny: only the script is in the list of given up names, and both parts are there', () => fixture('bunny', 0, async at => {
+  const { late } = await unknownService(at, 'bunny');
+  at.edit(record => {
+    delete record.steps.script;
+    record.abandoned = [{ kind: 'script', name: record.name, at: new Date().toISOString() }];
+  });
+  assert.ok((await late()).ok);
+  await endsWell(at);
+  assert.deepEqual([at.state.scripts.size, at.state.pullzones.size], [1, 1]);
+}));
+test('bunny: a found script and a pull zone that is given up: the text names remove before install', () => fixture('bunny', 0, async at => {
+  const { late } = await unknownService(at, 'bunny');
+  assert.ok((await late()).ok);
+  at.state.pullzones.clear();
+  for (const script of at.state.scripts.values()) script.linked = [];
+  assert.equal((await at.run('install', '--resolve-step', `script=${idsNow(at, 'bunny').script}`)).code, 2);
+  const said = await at.run('install', '--abandon-step', 'pullzone');
+  assert.match(said.text, /works again after "remove", and then "install"\./);
+  await endsWell(at);
+}));
+test('bunny: a pull zone that is left without its script: "status" names remove, and the commands end', () => fixture('bunny', 0, async at => {
+  at.hooks.line = line => { if (/^removed: script /.test(line)) throw new Error('stopped'); };
+  assert.notEqual((await at.run('remove')).code, 0);
+  at.hooks.line = null;
+  const said = await at.run('status');
+  assert.match(said.text, /nothing is deployed\. A part of the service is left\. Run "remove"/);
+  assert.doesNotMatch(said.text, /To have a service, run "install"/);
+}));
+
+// A custom domain that lands late has the old host name, also after the origin changed.
+test('cloudflare: a given up custom domain stays visible after the origin changed', () => fixture('cloudflare', 0, async at => {
+  loseDomain(at);
+  assert.notEqual((await at.run('install', '--origin', ORIGIN)).code, 0);
+  at.hooks.before = null;
+  assert.equal((await at.run('install', '--abandon-step', 'domain')).code, 0);
+  const same = await at.run('status');
+  assert.equal(same.code, 0, same.text);
+  assert.match(same.text, /given up by you: domain manage\.example\.com\. One read does not show another one than the domain of this install\./);
+  const moved = await at.run('install', '--origin', 'https://b.example.com', '--change-host-name-ending-passkeys');
+  assert.equal(moved.code, 0, moved.text);
+  for (const [id, item] of at.state.domains) if (item.hostname === DOMAIN) at.state.domains.delete(id);
+  assert.equal((await at.run('status')).code, 0);
+  at.state.domains.set('dom9', { hostname: DOMAIN, service: at.read().name });
+  const red = await at.run('status');
+  assert.equal(red.code, 3, red.text);
+  assert.match(red.text, /it is there: domain manage\.example\.com, with id 'dom9'\. .*Delete only this id in the dashboard/);
+  const end = await at.run('remove');
+  assert.deepEqual([end.code, at.state.domains.size], [0, 0], end.text);
+}));
+
+// The service is whole only when it answers at its origin.
+test('cloudflare: a custom domain of an earlier origin is no part of the service: move-store changes the Worker', () => fixture('cloudflare', 0, async at => {
+  const { origin } = at.read();
+  assert.equal((await at.run('install', '--origin', ORIGIN)).code, 0);
+  assert.equal((await at.run('remove')).code, 0);
+  assert.equal((await at.run('install', '--origin', origin, '--change-host-name-ending-passkeys')).code, 0);
+  assert.equal(at.read().steps.domain?.state, 'deleted');
+  const moved = await at.run('move-store');
+  assert.equal(moved.code, 0, moved.text);
+  await takesWrites(at);
+}));
+test('cloudflare: a cut move of a service with a custom domain of an earlier origin: the printed commands end', () => fixture('cloudflare', 0, async at => {
+  const { origin } = at.read();
+  assert.equal((await at.run('install', '--origin', ORIGIN)).code, 0);
+  assert.equal((await at.run('remove')).code, 0);
+  assert.equal((await at.run('install', '--origin', origin, '--change-host-name-ending-passkeys')).code, 0);
+  await openMove(at, 'paused');
+  await endsWell(at);
+}));
+test('cloudflare: a custom domain that was not made: status, upgrade and move-store name it', () => fixture('cloudflare', 0, async at => {
+  at.hooks.answer = (url, init) => init?.method === 'PUT' && /\/workers\/domains$/.test(new URL(url).pathname)
+    ? new Response(JSON.stringify({ success: false, errors: [{ code: 1, message: 'no' }] }), { status: 400 }) : undefined;
+  assert.notEqual((await at.run('install', '--origin', ORIGIN)).code, 0);
+  at.hooks.answer = null;
+  assert.equal(at.read().steps.domain?.state === 'created', false);
+  const red = await at.run('status');
+  assert.deepEqual([red.code, /the custom domain manage\.example\.com was not made, so the service does not answer at its origin\. Run "install"/.test(red.text)], [3, true], red.text);
+  const up = await at.run('upgrade', ...CONFIRM);
+  assert.notEqual(up.code, 0, up.text);
+  assert.match(up.text, /the custom domain manage\.example\.com was not made/);
+  const moved = await at.run('move-store');
+  assert.deepEqual([moved.code, /The install is not complete\. Run "install"\. Nothing was changed\./.test(moved.text)], [2, true], moved.text);
+  await endsWell(at);
+}));
+
+test('cloudflare: a Worker that lands after "remove" is named with its way out', () => fixture('cloudflare', 0, async at => {
+  const { late } = await unknownService(at, 'cloudflare');
+  assert.equal((await at.run('install', ...words('cloudflare'))).code, 0);
+  assert.equal((await at.run('remove')).code, 0);
+  assert.ok((await late()).ok);
+  for (const verb of ['remove', 'status']) assert.match((await at.run(verb)).text, /is there at its id\. It was not deleted\. Run "install", and then "remove", or delete it in the dashboard of the provider\./);
+  assert.equal((await at.run('install')).code, 0);
+  const end = await at.run('remove');
+  assert.deepEqual([end.code, at.state.scripts.size], [0, 0], end.text);
 }));

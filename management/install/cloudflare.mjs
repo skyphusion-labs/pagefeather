@@ -151,8 +151,8 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
     async check(record) {
       const problems = [];
       const state = (await call('GET', `${script(record.name)}/subdomain`)).result ?? {};
-      if (state.previews_enabled !== false) problems.push('version URLs are on');
-      if (state.enabled !== usesDefaultName(record)) problems.push('the workers.dev route is wrong');
+      if (state.previews_enabled !== false) problems.push('version URLs are on. Run "install"');
+      if (state.enabled !== usesDefaultName(record)) problems.push('the workers.dev route is wrong. Run "install"');
       const settings = (await call('GET', `${script(record.name)}/settings`)).result?.bindings ?? [];
       const origin = settings.find(binding => binding.name === ORIGIN_VAR);
       if (switchOn(settings) !== (record.writes === true)) problems.push(switchDiffers(switchOn(settings), record));

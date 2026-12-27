@@ -929,7 +929,7 @@ for (const host of HOSTED) for (const then of ['nothing', 'remove', 'remove --de
     at.hooks.before = null;
     const kinds = [...new Set([...stop.text.matchAll(/--abandon-step ([a-z]+)/g)].map(([, kind]) => kind))];
     assert.deepEqual([lost, stop.code === 0, at.state.scripts.size, kinds[0]], [1, false, 0, 'script'], stop.text);
-    for (const kind of kinds) await at.run('install', '--abandon-step', kind);
+    await at.run('install', ...kinds.flatMap(kind => ['--abandon-step', kind]));
     if (then !== 'nothing') await at.run(...then.split(' '));
     const { why, log } = await follow(at);
     assert.equal(why, undefined, `${why}\n${log.join('\n')}`);
@@ -992,7 +992,7 @@ for (const host of HOSTED) {
     };
     assert.notEqual((await at.run('install')).code, 0);
     at.hooks.before = null;
-    for (const kind of host === 'bunny' ? ['script', 'pullzone'] : ['script']) await at.run('install', '--abandon-step', kind);
+    await at.run('install', ...(host === 'bunny' ? ['script', 'pullzone'] : ['script']).flatMap(kind => ['--abandon-step', kind]));
     await at.run('remove', '--delete-store');
     assert.equal(at.state.databases.size, 0);
     const said = await at.run('install');
