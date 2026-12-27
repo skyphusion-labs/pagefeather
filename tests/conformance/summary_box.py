@@ -31,7 +31,7 @@ import failure_summary_rows as SR  # noqa: E402
 import redact as RD        # noqa: E402
 import repeats as RP       # noqa: E402
 
-REPEAT_BUDGET_S = 10   # the lines of the repeats take no longer: the step has one time limit for the whole file
+REPEAT_BUDGET_S = 10   # after this, no counted report is read and no line is made. A read that has started is not cut: the step has one time limit for the whole file
 
 
 class Refused(Exception):
@@ -48,17 +48,22 @@ def _section(out):
 
 
 def repeat_lines(repeats_dir, forms):
-    """{escaped name of the first report: [line]} from the counted run of one arm. Never raises."""
+    """{escaped name of the first report: ([line], masks in those lines)} from the counted run of one arm. Never raises."""
     out, stop = {}, time.monotonic() + REPEAT_BUDGET_S
+
+    def late():
+        return time.monotonic() > stop
+
     try:
-        for name, spec_file, tries in RP.failed_tries(os.path.join(repeats_dir, "plan.json"), os.path.join(repeats_dir, "counted")):
-            lines = []
+        for name, spec_file, tries in RP.failed_tries(os.path.join(repeats_dir, "plan.json"), os.path.join(repeats_dir, "counted"), late):
+            lines, masked = [], 0
             for run, result in tries:
-                if time.monotonic() > stop:
+                if late():
                     return out
-                f = S._failure(name, spec_file, {"results": [result]}, run, forms)[0]
+                f, n = S._failure(name, spec_file, {"results": [result]}, run, forms)
                 lines.append({k: f[k] for k in SR.REPEAT_KEYS})
-            out[name] = lines
+                masked += n
+            out[name] = lines, masked
     except Exception:   # noqa: BLE001 - N17: untrusted reports; a missing line is a named state at COLLECT
         pass
     return out
@@ -86,17 +91,18 @@ def _build(report_path, forms, lines):
     if listed["state"] != FR.READ:
         raise Refused("redacted report")
     renamed = RP._masked_names(report_path, forms, text)
-    kept, changed = {}, set()
+    kept, changed, hidden = {}, set(), {}
     for f in box["failures"]:
         old = f["name"]
         name = renamed[old] if old in renamed else FR.encode_name(RP.mask_title(FR.decode_name(old), forms))
         if name in listed["names"] and name not in kept:
-            kept[name] = dict(f, name=name, repeats=lines.get(old, []))
+            again, hidden[name] = lines.get(old, ([], 0))
+            kept[name] = dict(f, name=name, repeats=again)
             if name != old:
                 changed.add(name)
     while True:   # each round that goes on leaves out one entry or more
         out = {"v": 1, "failures": [kept[n] for n in sorted(kept)], "over": min(len(listed["names"]) + listed["unreadable"] - len(kept), SR.MAX_COUNT),
-               "masked": min(box["masked"] + len(changed & set(kept)), SR.MAX_COUNT)}
+               "masked": min(box["masked"] + len(changed & set(kept)) + sum(hidden[n] for n in kept), SR.MAX_COUNT)}
         if not _section(out):   # every bound and closed field of N14, on the box too
             raise Refused("section")
         plain = json.dumps(out, sort_keys=True, indent=1, ensure_ascii=True) + "\n"   # one field on each line: redact.py reads the file next

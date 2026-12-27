@@ -253,6 +253,8 @@ ok "no secret value and no report body in the summary with repeats" "$([ -s "$R/
 ok "the raw repeat reports stay on the box" "$([ -s "$R/repeat-wp/counted/name-1.json" ] && [ -z "$(find "$R/x" -name 'name-*.json' -o -name plan.json)" ] && echo 0 || echo 1)"
 R=$T/repold; reproot "$R" ''; run "$R"
 ok "a repeat folder that this job did not make is not read" "$([ "$(cat "$R/rc")" = 0 ] && python3 -I "$T/repeats.py" "$R/pf/tests" "$R/x" 0 >/dev/null 2>&1 && echo 0 || echo 1)"
+R=$T/repenv; mkroot "$R" 'cp "$ROOT/rep.json" "$O/report-wp.json"'; PF_TESTS="$R/pf/tests" python3 "$T/counted.py" "$R/repeat-wp" "$R/rep.json" "$A"; (export REPEATED=' wp'; run "$R")
+ok "a REPEATED word that the job inherited is not this job: the folder is not read" "$([ "$(cat "$R/rc")" = 0 ] && python3 -I "$T/repeats.py" "$R/pf/tests" "$R/x" 0 >/dev/null 2>&1 && echo 0 || echo 1)"
 R=$T/repbad; reproot "$R" ' wp'; echo '{' > "$R/repeat-wp/plan.json"; run "$R"
 ok "a plan that cannot be read costs the repeat lines, not the summary of the first run" "$([ "$(cat "$R/rc")" = 0 ] && python3 -I "$T/repeats.py" "$R/pf/tests" "$R/x" 0 >/dev/null 2>&1 && ! grep -q summary-failed "$R/out/finalize.log" && echo 0 || echo 1)"
 

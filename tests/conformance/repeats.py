@@ -200,14 +200,17 @@ def _tests(rep, name):
     return [(sp, t) for found, sp, _ in _specs(rep) if found == name for t in sp["tests"]]
 
 
-def failed_tries(plan_path, reports):
+def failed_tries(plan_path, reports, late=None):
     """(escaped name, spec file, [(run, first result)]) for each selected name of the counted run, with its failed first tries (#4807). `run` is the place of the try
-    among the repeats of the name, from 1. A name with no readable report with recording off, or with more than RUNS tries, is left out."""
+    among the repeats of the name, from 1. A name with no readable report with recording off, or with more than RUNS tries, is left out. When `late()` is true before the
+    report of a name, the walk ends and that report is not read."""
     i = 0
     for e in json.loads(_load(plan_path, F.MAX_REPORT).decode("ascii"))["names"]:
         if e["reason"] != "":
             continue
         i += 1
+        if late is not None and late():
+            return
         try:
             rep = _report(_load(os.path.join(reports, "name-%d.json" % i), MAX_REPEAT_REPORT))
             if rep is None or rep.get("config", {}).get("metadata", {}).get("pfRecording") != "off":

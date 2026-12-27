@@ -7,7 +7,9 @@ import json
 import os
 import random
 import re
+import shutil
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -15,7 +17,9 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(1, os.path.dirname(HERE))
 import summary as S  # noqa: E402
+import summary_box as BOX  # noqa: E402
 import failure_rows as FR  # noqa: E402
 import failure_summary_rows as SR  # noqa: E402
 import failure_text as FT  # noqa: E402
@@ -377,6 +381,73 @@ class Extract(unittest.TestCase):
         many = [("GET", "https://%s/p%d" % (host, i), 200, 1) for i in range(60)]
         rows = S.request_rows(many, host)[0]
         self.assertEqual((len(rows), rows[0]["path"], rows[-1]["path"]), (50, "/p10", "/p59"))
+
+
+class BoxRepeats(unittest.TestCase):
+    """#4807: the lines of the failed repeats on the box. Two failed tests, "a" and "b"; each repeat of each one failed with `message`."""
+
+    VALUE = "Dummy" + "KnownValue2026"   # a made value the box holds
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        os.mkdir(os.path.join(self.d, "counted"))
+
+    def put(self, name, data):
+        with open(os.path.join(self.d, name), "wb") as f:
+            f.write(data)
+        return os.path.join(self.d, name)
+
+    def built(self, message="Error: x", tries=5, recording="off"):
+        """The box form of the report, and the counted reports each load of the repeat step read. `tries`: of "a"; "b" has 5."""
+        report_path = self.put("report.json", report([("a", result("Error: x")), ("b", result("Error: x"))]))
+        names = [f["name"] for f in S.extract(report([("a", result("Error: x")), ("b", result("Error: x"))]))["failures"]]
+        self.put("plan.json", json.dumps({"names": [{"name": n, "reason": ""} for n in names], "unreadable": 0}).encode())
+        for i, title in enumerate(("a", "b"), 1):
+            doc = json.loads(report([(title, result(message))] * (tries if i == 1 else 5)))
+            if recording is not None:
+                doc["config"] = {"metadata": {"pfRecording": recording}}
+            self.put("counted/name-%d.json" % i, json.dumps(doc).encode())
+        loaded, real = [], BOX.RP._load
+        with mock.patch.object(BOX.RP, "_load", lambda path, limit: loaded.append(os.path.basename(path)) or real(path, limit)):
+            out = json.loads(BOX.build(report_path, RD.all_forms([self.VALUE]), self.d))
+        return out, [n for n in loaded if n.startswith("name-")]
+
+    def lines(self, out):
+        return [len(f["repeats"]) for f in out["failures"]]
+
+    def test_each_failed_repeat_has_a_line(self):
+        out, loaded = self.built()
+        self.assertEqual((self.lines(out), out["masked"], loaded), ([5, 5], 0, ["name-1.json", "name-2.json"]))
+
+    def test_the_masked_figure_counts_the_masks_of_the_repeat_lines(self):
+        out, _ = self.built("Error: token %s leaked at %s" % (self.VALUE, P["ipv4"]))
+        self.assertEqual(out["failures"][0]["repeats"][0]["text"], "Error: token (secret) leaked at (ip)")
+        self.assertEqual(out["masked"], 20)   # 2 masks, 5 lines, 2 names; the lines of the first run have none
+
+    def test_a_file_that_is_refused_with_the_lines_is_made_without_them(self):
+        bad = [(9, result("Error: at %s" % self.VALUE))]   # run 9 is out of the closed schema
+        with mock.patch.object(BOX.RP, "failed_tries", lambda *a, **k: [(n, "media/upload.spec.ts", bad) for n in ("media/upload.spec.ts > a", "media/upload.spec.ts > b")]):
+            out, _ = self.built()
+        self.assertEqual((self.lines(out), out["masked"], len(out["failures"])), ([0, 0], 0, 2))
+
+    def test_after_the_budget_no_report_is_read(self):
+        with mock.patch.object(BOX.time, "monotonic", side_effect=[0.0] + [BOX.REPEAT_BUDGET_S + 1.0] * 50):
+            out, loaded = self.built()
+        self.assertEqual((self.lines(out), loaded), ([0, 0], []))
+
+    def test_the_budget_keeps_the_lines_made_before_it_ran_out(self):
+        clock = iter([0.0] + [1.0] * 6)   # the start, then one look before the first report and one before each of its 5 lines
+        with mock.patch.object(BOX.time, "monotonic", side_effect=lambda: next(clock, BOX.REPEAT_BUDGET_S + 1.0)):
+            out, loaded = self.built()
+        self.assertEqual((self.lines(out), loaded), ([5, 0], ["name-1.json"]))
+
+    def test_a_counted_report_without_recording_off_gives_no_line(self):
+        for recording in ("on", None):
+            self.assertEqual(self.lines(self.built(recording=recording)[0]), [0, 0], recording)
+
+    def test_a_counted_report_with_more_than_5_tries_costs_the_lines_of_its_name_only(self):
+        self.assertEqual(self.lines(self.built(tries=6)[0]), [0, 5])
 
 
 class Collect(unittest.TestCase):
