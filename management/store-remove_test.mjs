@@ -1588,3 +1588,118 @@ test('cloudflare: install makes a given up custom domain again', () => fixture('
   const said = await at.run('install', '--abandon-step', 'domain');
   assert.deepEqual([said.code, at.state.domains.size, at.read().origin], [0, 1, 'https://manage.example.com'], said.text);
 }));
+
+// #4829: the owner sees two databases with one name. Only the owner can say which one goes.
+for (const host of HOSTED) for (const first of ['status', 'move-store', 'move-store --cancel', 'install']) {
+  test(`${host}: the new store of a move is gone and another database has its name: the printed text ends it: ${first}`, () => fixture(host, 0, async at => {
+    await seedMove(at);
+    await openMove(at, 'staged');
+    const { steps, move } = at.read(), item = at.state.databases.get(steps.database2.id);
+    byHand(at, 'database2');
+    at.state.databases.set('other-1', { ...item, db: new DatabaseSync(':memory:') });
+    let said = await at.run(...first.split(' '));
+    if (first === 'install') {
+      assert.match(said.text, /"move-store --cancel"/);
+      said = await done(at, 2, 'move-store', '--cancel');
+    }
+    assert.match(said.text, new RegExp(`The list shows this name with another id: '?other-1'?\\. The record holds id '?${steps.database2.id}'?\\. ` +
+      'Look at the other one in the dashboard of the provider\\. If you do not need it, delete it there first\\. The old store has the data\\. Run "move-store --cancel"\\.'));
+    // No command takes the other one, and no word takes the step while the list shows the name.
+    assert.equal((await at.run('remove', WORD, 'database2')).code, 2);
+    assert.deepEqual([at.read().steps.database2.state, at.read().move, at.state.databases.has('other-1'), deletes(at)], ['created', move, true, []]);
+    at.state.databases.delete('other-1');
+    await ends(at, first === 'install' ? 'status' : first);
+    assert.deepEqual([at.read().move, at.read().steps.database.id, await tenants(at)], [undefined, steps.database.id, 1]);
+    await takesWrites(at);
+  }));
+}
+
+// #4830: a move that the older package began, whose new store and service are gone.
+async function olderStopped(at, stop) {
+  if (!older.run) await seedMove(at);
+  await openMove(at, stop, olderMoves(at));
+  if (!older.run) at.edit(record => { delete record.move.schema; });
+}
+for (const host of HOSTED) for (const stop of ['paused', 'staged']) {
+  for (const first of ['status', 'install', 'move-store', 'remove']) {
+    test(`${host}: a move of the older package has no service and no new store: the printed commands end it: ${stop}, ${first}`, () => fixture(host, older.run ? 3 : 0, async at => {
+      await olderStopped(at, stop);
+      const { steps, storeId, move } = at.read();
+      assert.equal(snapshot(at), stop === 'staged');
+      if (first !== 'remove') await at.run('remove');
+      byHand(at, 'database2');
+      if (first === 'remove') {
+        const said = await done(at, 3, 'remove');
+        assert.match(said.text, /kept: the store move that is not finished.*First do what the line of its new store says\./);
+        assert.doesNotMatch(said.text, /install --writes off/);
+      }
+      at.state.calls.length = 0;
+      const { why, log } = await follow(at, olderMoves(at), first);
+      assert.equal(why, undefined, `${why}\n${log.join('\n')}`);
+      const text = log.join('\n');
+      assert.match(text, /remove --accept-unproven-delete database2 = 3[^]*older install --writes off = 0[^]*older move-store --cancel = 0/);
+      assert.deepEqual([at.read().move, snapshot(at), at.read().steps.database.id, at.read().storeId, await tenants(at)],
+        [undefined, false, steps.database.id, storeId, 1], text);
+      assert.equal(move.key, 'database2');
+      assert.deepEqual(deletes(at), []);
+      await takesWrites(at);
+    }, { older }));
+  }
+}
+
+for (const host of HOSTED) {
+  test(`${host}: your word for the new store of a move of the older package keeps the move, and is taken in one state only`, () => fixture(host, older.run ? 3 : 0, async at => {
+    await olderStopped(at, 'staged');
+    const word = ['remove', WORD, 'database2'], { steps, move } = at.read(), item = at.state.databases.get(steps.database2.id);
+    byHand(at, 'database2');
+    // The service is there: the cancel of the older package needs no word.
+    assert.match((await done(at, 2, ...word)).text, /it is the new store of a move that is not finished\. .*"move-store --cancel"\. Nothing was changed\./);
+    at.state.databases.set(steps.database2.id, item);
+    await at.run('remove');
+    // The new store is there.
+    assert.match((await done(at, 2, ...word)).text, /it is there, or it was not read/);
+    byHand(at, 'database2');
+    const bytes = readFileSync(at.path, 'utf8');
+    const refused = async (why, bytesNow = bytes) => {
+      const said = await done(at, 2, ...word);
+      assert.match(said.text, why);
+      assert.doesNotMatch(said.text, /your word would delete it/);
+      const now = at.read(), was = JSON.parse(bytesNow);
+      assert.deepEqual([now.steps, now.move, snapshot(at)], [was.steps, move, true]);
+      // On Bunny, the read of the store made a token after the revoke.
+      assert.match(said.text, now.store.revoked === was.store.revoked ? /Nothing was changed\./ : /Nothing else was changed\./);
+      writeFileSync(at.path, bytes);
+    };
+    // Another database has the name.
+    at.state.databases.set('other-1', { ...item, db: new DatabaseSync(':memory:') });
+    await refused(/another id: '?other-1'?\..*delete it there first\. Then give this command again\./);
+    assert.match((await done(at, 3, 'remove')).text, /^not there: the store database .*another id: '?other-1'?\..*delete it there first\. The old store has the data\. If the new one is gone, run/m);
+    writeFileSync(at.path, bytes);
+    at.state.databases.delete('other-1');
+    // The old store is not seen, or it is not the one of this install.
+    const old = at.state.databases.get(steps.database.id);
+    at.state.databases.delete(steps.database.id);
+    await refused(/this key does not see the store database/);
+    at.state.databases.set(steps.database.id, old);
+    const back = emptyStore(at, steps.database.id);
+    await refused(/does not hold the store of this install\. Run "status"\./);
+    back();
+    // A part of the service is there, or its create is not known.
+    for (const state of ['created', 'sent', 'abandoned']) {
+      at.edit(record => { record.steps.script.state = state; });
+      await refused(/it is the new store of a move that is not finished/, readFileSync(at.path, 'utf8'));
+    }
+    for (const verb of ['install', 'upgrade', 'move-store', 'move-store --cancel', 'restore']) {
+      const said = await done(at, 2, ...verb.split(' '));
+      assert.match(said.text, /If the new one is gone, run "remove --accept-unproven-delete database2": it says what comes next\./, verb);
+      assert.doesNotMatch(said.text, /install --writes off/);
+    }
+    // This package made the move.
+    at.edit(record => { record.move.schema = 4; });
+    assert.match((await done(at, 2, ...word)).text, /it is the new store of a move that is not finished/);
+    writeFileSync(at.path, bytes);
+    const said = await done(at, 3, ...word);
+    assert.match(said.text, /run its "install --writes off", and then its "move-store --cancel"\.$/m);
+    assert.deepEqual([at.read().move, at.read().steps.database2.state, snapshot(at), deletes(at).filter(call => /database/.test(call))], [move, 'deleted', true, []]);
+  }, { older }));
+}

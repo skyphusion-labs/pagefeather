@@ -157,7 +157,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   const isNewStore = ({ move, steps }, key) => Boolean(move) && !move.pointed && key === move.key && steps.database?.state === 'created';
   // The older package makes the service again before it ends its move, and it is refused while the record names a store
   // that is not there (#4830). So after "remove", the word for the new store takes only that store out of the record.
-  const blocksOlder = (record, key) => isNewStore(record, key) && Boolean(notOurMove(record, recordPath)) &&
+  const blocksOlder = (record, key) => isNewStore(record, key) && record.steps[key]?.state === 'created' && Boolean(notOurMove(record, recordPath)) &&
     [...needed, 'domain'].every(kind => (record.steps[kind]?.state ?? 'deleted') === 'deleted');
   // Why a recorded resource is not there, and the commands that go on (#4750, #4791, #4801). The data of a store went
   // with it, so no command makes a store again. absent: the other resources that this command did not find.
@@ -457,6 +457,13 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   const wayOut = record => notOurMove(record, recordPath) ?? (served(record) ? null
     : notMade(record).length ? `A store move is not finished, and its service is not complete. Run ${record.move.pointed ? '"move-store"' : '"move-store --cancel"'}: it ends the move without the service. Then run "install".`
     : `A store move is not finished, and its service is not complete. Run ${serviceLeft(record) === 'part' ? '"remove", and then ' : ''}"install". Then run ${moveEnd(record)}.`);
+  // The new store of such a move was read and is not there: that comes before the commands of the older package.
+  async function goneNew(record) {
+    const { move: { key }, steps: { [key]: step } } = record;
+    if (!blocksOlder(record, key) || await provider.kinds.database.read(step.id)) return null;
+    return `The recorded ${key} ${step.name} is not there.${goneWay(record, key, step, undefined, await otherStore(key, step))}`;
+  }
+  const wayNow = async record => await goneNew(record) ?? wayOut(record);
   const staleToken = record => canUpgrade(record) ? STALE_TOKEN : STALE_LATER;
 
   // Before "install" or "move-store" changes anything: a store that this package cannot use stops it.
@@ -538,7 +545,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       if (options.writes === 'off' && record?.steps.script?.state === 'created' &&
         (record.release || await provider.liveWrites(record))) return marked(record, () => turnOff(record, bundle, options));
       const other = record?.move && !record.restore && notOurMove(record, recordPath);
-      if (other) refuse(`${other} Nothing was changed.`);
+      if (other) refuse(`${await wayNow(record)} Nothing was changed.`);
       // An older package can start a move while a change of the generation is open. The move then sets the generation.
       if (record?.move && record.fence) {
         delete record.fence;
@@ -693,7 +700,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     return locked(recordPath, async () => {
       const record = openCurrent() ?? refuse('There is no record. Run "install".');
       noOpenRestore(record, recordPath);
-      if (record.move) refuse(wayOut(record) ?? UNFINISHED);
+      if (record.move) refuse(await wayNow(record) ?? UNFINISHED);
       installFirst(record);
       if (unknownSteps(record).length) refuse(unknownLines(record).join('\n'));
       if (!record.origin || ['database', ...needed].some(kind => record.steps[kind]?.state !== 'created')) {
@@ -731,7 +738,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   async function restore(options) {
     return locked(recordPath, async () => {
       const record = openCurrent() ?? refuse('There is no record. Nothing was run.');
-      if (record.move) refuse(record.restore ? OLD_MOVE : wayOut(record) ?? UNFINISHED);
+      if (record.move) refuse(record.restore ? OLD_MOVE : await wayNow(record) ?? UNFINISHED);
       store.ready(provider.name);
       if (openFence(record)) refuse(`${OPEN_FENCE} Nothing was changed.`);
       // A step can be given up only after an open restore, so that restore ends beside it. A service that lands late has
@@ -1275,7 +1282,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         }
         if (stays || keptWords.length === accept.size) {
           out('The service and its store were not touched.');
-          if (record.move) out(wayOut(record) ?? moveOpen(record, recordPath));
+          if (record.move) out(await wayNow(record) ?? moveOpen(record, recordPath));
           return proven ? 0 : 3;
         }
       }
@@ -1517,6 +1524,8 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       // Both stores of an open move must have the schema of this package (#4696). A new one can be empty.
       async again(record, options) {
         await provider.awaitKey?.();
+        const gone = await goneNew(record);
+        if (gone) refuse(gone);
         const { old, new: next } = keys(record);
         for (const key of [old, next]) {
           const step = record.steps[key];

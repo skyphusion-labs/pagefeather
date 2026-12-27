@@ -45,11 +45,9 @@ export function notOurMove(record, recordPath) {
   // The last step of a move needs the service, and "remove" can have deleted it.
   const lost = key => record.steps?.[key] && record.steps[key].state !== 'created';
   // A snapshot is for one host name. A new pull zone has a new one, so the older package can only cancel then.
-  const canGoBack = !record.move.pointed, noService = lost('script') || lost('pullzone'), next = record.steps?.[record.move.key];
-  // A store that is out of the record is not made again for a move that can go back.
-  const end = canGoBack && (lost('pullzone') || next?.state === 'deleted') ? '"move-store --cancel"' : moveEnd(record);
-  return `A store move of an older package is not finished. Finish or cancel it with that package: run its ${noService ? '"install --writes off", and then its ' : ''}${end}.` +
-    (noService && canGoBack && next?.state === 'created' ? ` If that "install" says that the database ${next.name} is not there, run "status" with this package.` : '');
+  // A new store that is out of the record is not made again.
+  const end = !record.move.pointed && (lost('pullzone') || record.steps?.[record.move.key]?.state === 'deleted') ? '"move-store --cancel"' : moveEnd(record);
+  return `A store move of an older package is not finished. Finish or cancel it with that package: run its ${lost('script') || lost('pullzone') ? '"install --writes off", and then its ' : ''}${end}.`;
 }
 export const moveOpen = (record, recordPath) => notOurMove(record, recordPath) ?? `A store move is not finished. Run ${moveEnd(record)}.`;
 // The move and its snapshot are the only way to open a paused store again. So they stay as long as a store can be there.

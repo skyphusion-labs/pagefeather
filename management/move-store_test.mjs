@@ -586,7 +586,7 @@ for (const host of ['cloudflare', 'bunny']) {
     for (let run = 1; run <= 2; run++) {
       const said = await w.run('move-store', '--cancel');
       assert.equal(said.code, 3, said.text);
-      assert.doesNotMatch(said.text, /the service uses the old store/);
+      assert.doesNotMatch(said.text, /the service uses the old store|"install"/);
       assert.match(said.text, /not confirmed: .*\n(.*\n)*The cancel is not finished\. Run "move-store --cancel" again\./);
     }
     w.fetchWith(null);
