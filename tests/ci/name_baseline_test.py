@@ -5,6 +5,7 @@ import copy
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -201,6 +202,16 @@ class Guard(unittest.TestCase):
             f.write(text.replace("WC_SHA=67e0", "WC_SHA=0000"))
         self.assertEqual(self.refused(lambda d: None), "SUITE_MOVED")
 
+    def test_a_wordpress_move_alone_or_a_pin_that_is_gone_is_red(self):
+        pins = os.path.join(self.tmp, "tests", "conformance", "pins.env")
+        with open(pins, encoding="utf-8") as f:
+            text = f.read()
+        for key in ("WP_VERSION", "WP_DEVELOP_SHA", "WC_SHA"):
+            for new in ("%s=9.9" % key, ""):
+                with open(pins, "w", encoding="utf-8") as f:
+                    f.write(re.sub("(?m)^%s=.*$" % key, new, text))
+                self.assertEqual(self.refused(lambda d: None), "SUITE_MOVED", (key, new))
+
 
 def sections(*kinds, state=FR.READ):
     return {(k, a): {"state": state, "names": [], "unreadable": 0} for k in kinds for a in (FR.ARMS if k.endswith(("approach-a", "kind-a")) else ("wp",))}
@@ -276,16 +287,43 @@ class Rounds(unittest.TestCase):
         self.assertEqual(self.got(data), "ROUND_NOT_FULL")
 
     def test_a_round_at_an_older_suite_commit_or_wordpress_does_not_count(self):
-        for key in NB.SUITE_PINS:
+        self.assertEqual(NB.SUITE_PINS, ("WP_VERSION", "WP_DEVELOP_SHA", "WC_SHA"))
+        for key in ("WP_VERSION", "WP_DEVELOP_SHA", "WC_SHA"):   # by name: a loop over SUITE_PINS would follow a shorter list
             self.old = {"b" * 40: {key: "0"}}
             self.add("cqzzzz", sha="b" * 40)
             self.assertEqual(self.got(), [], key)
             data = dict(self.data, pinned_rounds=self.data["pinned_rounds"] + [{"tag": "cqzzzz", "main": "b" * 40}])
             self.assertEqual(self.got(data), "ROUND_NOT_FULL", key)
 
-    def test_after_a_pin_move_with_no_new_round_the_old_list_stays(self):
+    def test_after_a_pin_move_with_no_new_round_the_old_list_stays_and_is_still_judged(self):
         self.old = {r["main"]: {"WC_SHA": "0"} for r in self.data["pinned_rounds"]}
-        self.assertEqual(self.got(), [])
+        said = []
+        self.assertEqual(NB.check_rounds(self.tmp, self.data, "", said.append), [])
+        self.assertIn("no committed full round has the pins of the tree", " ".join(said))
+        for r in self.data["pinned_rounds"]:
+            self.assertEqual(self.got(self.without(r["tag"])), "ROUND_MISSING", r["tag"])
+        for hand in ("cqzzzz", "nosuch"):
+            data = dict(self.data, pinned_rounds=[{"tag": hand, "main": "b" * 40}])
+            self.assertEqual(self.got(data), "ROUND_NOT_FULL", hand)
+
+    def test_after_a_pin_move_the_list_is_the_pins_of_the_newest_full_round(self):
+        # A hand cannot keep a still older set of rounds while the tree waits for its first full round.
+        self.old = {r["main"]: {"WC_SHA": "1"} for r in self.data["pinned_rounds"]}
+        self.old["b" * 40] = {"WC_SHA": "0"}
+        self.add("cqzzzz", sha="b" * 40)   # dated after every pinned round
+        self.assertEqual(self.got(), "ROUND_NOT_FULL")
+        self.assertEqual(self.got(dict(self.data, pinned_rounds=[{"tag": "cqzzzz", "main": "b" * 40}])), [])
+
+    def test_the_check_says_how_it_judged_the_list(self):
+        said = []
+        NB.check_rounds(self.tmp, self.data, "", said.append)
+        self.assertEqual(said, ["rounds: %d pinned, every full round at the pins of the tree" % len(self.data["pinned_rounds"])])
+
+    def test_a_run_file_with_the_tag_of_another_round_is_red(self):
+        run = {"tag": "cqyyyy", "date": "2026-12-27", "sha": "b" * 40, "mode": "round", "sections": sections("p-approach-a", "w-b-dosql")}
+        with open(os.path.join(self.tmp, *FR.FAILURES_DIR.split("/"), "cqzzzz.md"), "wb") as f:
+            f.write(FR.render_file(run))
+        self.assertEqual(self.got(), "ROUND_FILE")
 
     def test_a_run_file_that_does_not_parse_is_red(self):
         with open(os.path.join(self.tmp, *FR.FAILURES_DIR.split("/"), "cqzzzz.md"), "w") as f:
@@ -342,6 +380,13 @@ class Owed(unittest.TestCase):
         self.data = {"pinned_rounds": [{"tag": "cqbbbb", "main": moved}]}
         self.assertEqual(self.got(""), [])
 
+    def test_the_first_round_after_a_pin_move_is_owed_in_its_own_diff(self):
+        self.write("tests/conformance/pins.env", "".join("%s=2\n" % k for k in NB.SUITE_PINS))
+        moved = self.commit()
+        self.round("cqbbbb", moved)
+        self.commit()
+        self.assertEqual(self.got(moved), ["cqbbbb"])
+
     def test_a_base_or_a_round_commit_that_cannot_be_read_is_red(self):
         self.round("cqbbbb")
         self.commit()
@@ -354,6 +399,44 @@ class Owed(unittest.TestCase):
     def test_the_ci_step_gives_the_base_to_the_check(self):
         with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
             self.assertIn('python3 -I tests/ci/name_baseline.py --check . "$BASE_SHA"\n', f.read())
+
+
+class Command(unittest.TestCase):
+    """`--check` as CI runs it, on a copy of the tree in a throwaway git repo. The round commits are not in that repo, so their pins are given."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="name-command-")
+        self.addCleanup(shutil.rmtree, self.d)
+        self.data = base()
+        for rel in ["tests/ci/" + NB.BASELINE_NAME, "tests/conformance/pins.env"] + sorted({e["doc"]["file"] for s in self.data["suites"].values() for e in s if "doc" in e}) + [
+                "%s/%s.md" % (FR.FAILURES_DIR, r["tag"]) for r in self.data["pinned_rounds"]]:
+            os.makedirs(os.path.dirname(os.path.join(self.d, rel)), exist_ok=True)
+            shutil.copy(os.path.join(ROOT, rel), os.path.join(self.d, rel))
+        self.git("init", "-q")
+        self.base = self.commit()
+        patcher = mock.patch.object(NB, "_pins_at", lambda root, sha: NB._pins(self.d))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_check(self, *base_sha):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = NB.main(["x", "--check", self.d] + list(base_sha))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_full_round_that_is_not_pinned_is_refused_and_is_owed_only_in_its_own_diff(self):
+        self.assertEqual(self.run_check()[0], 0)
+        run = {"tag": "cqzzzz", "date": "2026-12-27", "sha": self.data["pinned_rounds"][0]["main"], "mode": "round", "sections": sections("p-approach-a", "w-kind-a")}
+        self.write("%s/cqzzzz.md" % FR.FAILURES_DIR, FR.render_file(run).decode("ascii"))
+        head = self.commit()
+        for args in ((), ("",), (head,)):
+            code, _, err = self.run_check(*args)
+            self.assertEqual(code, 2, args)
+            self.assertIn("ROUND_MISSING cqzzzz", err)
+        code, out, _ = self.run_check(self.base)
+        self.assertEqual(code, 0)
+        self.assertIn("name_baseline: owed: cqzzzz", out)
+        self.assertIn("name_baseline: rounds: ", out)
 
 
 class Alone(unittest.TestCase):
@@ -444,6 +527,7 @@ class Alone(unittest.TestCase):
 
 
 Owed.git, Owed.write, Owed.commit = Alone.git, Alone.write, Alone.commit
+Command.git, Command.write, Command.commit = Alone.git, Alone.write, Alone.commit
 
 
 if __name__ == "__main__":

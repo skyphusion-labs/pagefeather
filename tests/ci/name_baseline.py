@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The pinned test-name baseline of the conformance suites (#4658, #3662, epic #4733): its strict reader, its CI guard and the comparison.
 
-Data: tests/ci/name_baseline.json. It holds the unstable-test rule, the pinned rounds, the suite pins and, for each suite arm, the names that
+Data: tests/ci/name_baseline.json. It holds the unstable-test rule, the pinned rounds, the suite pins, the WordPress version and, for each suite arm, the names that
 failed in those rounds. Each name has one class:
 
   by-design   Pagefeather turns the feature off. Needs a doc line that states the limit, and an issue.
@@ -16,12 +16,14 @@ compare() is pure: the baseline, one arm and its failed names in, the lists out.
 The pinned rounds are not chosen by hand (#4810). They are every full round at the pinned suite commits, and check_rounds() finds them:
 a run file of docs/results/failures/ is a full round when it has a section for each of wp, wc and wc-api on both MySQL kinds (FULL_KINDS) and
 one of those sections or more is READ (is_full). Its mode is not read. It is at the pinned suite commits when pins.env at its `main` commit
-has the SUITE_PINS of the tree. A full round that is not listed is ROUND_MISSING; a listed round that is not one of them is ROUND_NOT_FULL.
-The one diff that adds a run file cannot list it (check_alone), so there it is owed: named, not refused. When no full round exists at the
-pinned commits (just after a pin move), the list is not judged.
+has the SUITE_PINS of the tree. While no full round has them (just after a pin move), the pins of the newest full round count instead, so the
+list is still judged and is not a choice; the check prints which case it is. A full round at the pins that count and not listed is
+ROUND_MISSING; a listed round that is not one of them is ROUND_NOT_FULL. The one diff that adds a run file cannot list it (check_alone),
+so there the list may be right for the base commit, and the round is owed: named, not refused. The only network use is a fetch of the
+`main` commit of a full round that a shallow checkout does not hold.
 
-The guard cannot read the upstream suites (no network in CI). So a name is "in the suite" when a pinned round reported it, and
-`suite_shas` must equal tests/conformance/pins.env: a pin move turns the guard red until the baseline is reviewed for the new suite.
+The guard does not read the upstream suites. So a name is "in the suite" when a pinned round reported it, and `suite_shas` and
+`wordpress_version` must equal tests/conformance/pins.env: a pin move turns the guard red until the baseline is reviewed for the new suite.
 
 A change to the entries (`suites`) is a PR of its own (ernst TM-RP1226 SHOULD 1): check_alone() is red when such a diff also changes a
 file outside this data file and docs/, or a file under docs/results/, so a change cannot bring its own forgiveness or its own evidence. The one
@@ -83,7 +85,8 @@ def _count(v):
 
 def _validate(b):
     """The shape of the data, without the tree."""
-    _need(isinstance(b, dict) and set(b) == {"rule", "pinned_rounds", "suite_shas", "suites"}, "SCHEMA")
+    _need(isinstance(b, dict) and set(b) == {"rule", "pinned_rounds", "suite_shas", "wordpress_version", "suites"}, "SCHEMA")
+    _need(isinstance(b["wordpress_version"], str), "SCHEMA", "wordpress_version")
     _need(isinstance(b["rule"], dict) and b["rule"].get("repeats") == REPEATS and isinstance(b["rule"].get("text"), list), "RULE")
     rounds = b["pinned_rounds"]
     _need(isinstance(rounds, list) and rounds and all(
@@ -181,6 +184,7 @@ def check(root):
     pins = _pins(root)
     for suite in FR.ARMS:
         _need(b["suite_shas"][PIN_OF[suite]] == pins.get(PINS[PIN_OF[suite]]), "SUITE_MOVED", suite)
+    _need(b["wordpress_version"] == pins.get("WP_VERSION"), "SUITE_MOVED", "WP_VERSION")
     arms = _pinned_arms(root, b["pinned_rounds"])
     for suite, entries in b["suites"].items():
         for i, e in enumerate(entries):
@@ -230,10 +234,14 @@ def is_full(run):
     return all(k in run["sections"] for k in need) and any(run["sections"][k]["state"] == FR.READ for k in need)
 
 
+def _suite_pins(pins):
+    """The SUITE_PINS of a pins.env, as one value."""
+    return tuple(pins.get(k, "") for k in SUITE_PINS)
+
+
 def full_rounds(root):
-    """{tag: main} of every committed full round at the suite commits of the tree."""
+    """{tag: (date, main, the suite pins of pins.env at main)} of every committed full round."""
     folder = os.path.join(root, *FR.FAILURES_DIR.split("/"))
-    want = _pins(root)
     out = {}
     for name in sorted(os.listdir(folder)):
         tag = name[:-3] if name.endswith(".md") else ""
@@ -246,10 +254,15 @@ def full_rounds(root):
             raise BaselineError("ROUND_FILE", tag) from None
         _need(run["tag"] == tag, "ROUND_FILE", tag)
         if is_full(run):
-            pins = _pins_at(root, run["sha"])
-            if all(pins.get(k) == want.get(k) for k in SUITE_PINS):
-                out[tag] = run["sha"]
+            out[tag] = (run["date"], run["sha"], _suite_pins(_pins_at(root, run["sha"])))
     return out
+
+
+def _must_pin(rounds, tags, want):
+    """The tags of `tags` that the list must hold: those at the pins `want`, or, when none is, those at the pins of the newest one."""
+    if tags and not any(rounds[t][2] == want for t in tags):
+        want = max((rounds[t][0], rounds[t][2]) for t in tags)[1]
+    return {t for t in tags if rounds[t][2] == want}
 
 
 def _new_tags(root, base_sha):
@@ -262,19 +275,25 @@ def _new_tags(root, base_sha):
     return lambda tag: "%s/%s.md" % (FR.FAILURES_DIR, tag) not in old
 
 
-def check_rounds(root, baseline, base_sha=""):
-    """The pinned rounds against the committed run files. Returns the owed tags: full rounds that the diff base_sha..HEAD adds. Raises BaselineError."""
+def check_rounds(root, baseline, base_sha="", say=lambda line: None):
+    """The pinned rounds against the committed run files. Returns the owed tags: full rounds that the diff base_sha..HEAD adds and the
+    list must hold after it. `say` gets one line that says which pins judged the list. Raises BaselineError."""
     is_new = _new_tags(root, base_sha) if base_sha else lambda tag: False
-    found = full_rounds(root)
-    if not found:   # no full round at these suite commits yet: the old list stays until one exists
-        return []
-    listed = {r["tag"] for r in baseline["pinned_rounds"]}
-    extra = sorted(listed - set(found))
-    _need(not extra, "ROUND_NOT_FULL", " ".join(extra))
-    missing = sorted(set(found) - listed)
-    late = [tag for tag in missing if not is_new(tag)]
-    _need(not late, "ROUND_MISSING", " ".join(late))
-    return missing
+    rounds = full_rounds(root)
+    want = _suite_pins(_pins(root))
+    added = {tag for tag in rounds if is_new(tag)}
+    after = _must_pin(rounds, set(rounds), want)
+    held = listed = {r["tag"] for r in baseline["pinned_rounds"]}
+    # A diff that adds a run file cannot list it, so there the list may still be the one of the base commit.
+    if listed != after and not (added and listed == _must_pin(rounds, set(rounds) - added, want)):
+        extra = sorted(listed - after)
+        _need(not extra, "ROUND_NOT_FULL", " ".join(extra))
+        raise BaselineError("ROUND_MISSING", " ".join(sorted(after - listed - added or after - listed)))
+    if any(rounds[tag][2] == want for tag in held):
+        say("rounds: %d pinned, every full round at the pins of the tree" % len(held))
+    else:
+        say("rounds: no committed full round has the pins of the tree; %d pinned, judged at the pins of the newest full round" % len(held))
+    return sorted(after - listed)
 
 
 def _outside_block(data):
@@ -407,9 +426,10 @@ def main(argv):
     if len(argv) not in (3, 4) or argv[1] != "--check":
         print("name_baseline: usage: --check <repo root> [<base sha>] | --alone <repo root> <base sha>", file=sys.stderr)
         return 2
+    said = []
     try:
         b = check(argv[2])
-        owed = check_rounds(argv[2], b, argv[3] if len(argv) == 4 else "")
+        owed = check_rounds(argv[2], b, argv[3] if len(argv) == 4 else "", said.append)
     except BaselineError as e:
         print("name_baseline: refused: %s %s" % (e.code, e.where), file=sys.stderr)
         return 2
@@ -419,8 +439,10 @@ def main(argv):
     for suite in FR.ARMS:
         classes = [e["class"] for e in b["suites"][suite]]
         print("name_baseline: %s: %s" % (suite, ", ".join("%d %s" % (classes.count(c), c) for c in CLASSES)))
+    for line in said:
+        print("name_baseline: " + line)
     if owed:
-        print("name_baseline: owed: %s (new in this diff). Pin it in a PR of its own next: every later diff is refused with ROUND_MISSING until then." % " ".join(owed))
+        print("name_baseline: owed: %s (new in this diff). Pin it in a PR of its own next: every later diff is refused until then." % " ".join(owed))
     return 0
 
 

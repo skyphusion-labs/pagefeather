@@ -24,6 +24,7 @@
   {"tag": "cqjdbq", "main": "c7ee6ba5d2ffb74a5df785f189c6701ea77781a1"},
   {"tag": "cqn4zw", "main": "dc1ccb8ee60c77feb7a774139ddfb7361b8a15cc"}
  ],
+ "wordpress_version": "7.2",
  "suite_shas": {"wordpress": "790d8bafc313b3d151e7bb8f0e87749a56c2038e", "woocommerce": "67e007c3c4cca5725e056ddaaa2ed2fb0e282045"},
  "suites": {
   "wp": [

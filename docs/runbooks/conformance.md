@@ -494,25 +494,28 @@ A run file is a **full round** when both of these are true. The data of the file
 
 It is at the pinned suite commits when `pins.env` at the `main` commit of its header has the same `WP_VERSION`, `WP_DEVELOP_SHA` and `WC_SHA` as `pins.env` in the tree.
 
+The check prints one `name_baseline: rounds:` line. It says if the list was judged at the pins of the tree or, just after a pin move, at the pins of the newest full round.
+
 | Case | What the rule does |
 | --- | --- |
-| mode `canary` or `round` | Not read. A canary has a shorter time limit for each arm. A canary with all the sections counts. |
+| mode `canary` or `round` | Not read. A canary has a shorter time limit for each arm. A canary with all the sections counts. #4810 says "not a canary"; this rule differs. |
 | A round of one MySQL kind, or of one arm, or the nightly round | Not full. It is not pinned and cannot be. |
 | A full round where some arms have no report | Full. Only the arms with a report count as evidence. |
 | A full round where no arm has a report | Not full. |
-| An older WordPress version or older suite commits | Does not count and cannot be pinned. |
+| An older WordPress version or older suite commits | Does not count and cannot be pinned, when a full round at the pins of the tree exists. |
 | Recording on or off | Not read. A run file holds the first failures of the counted run, not the repeats, and it does not state the setting. |
 
-The results PR of a full round brings the run file, so it cannot also pin it. In that PR the check passes and prints `name_baseline: owed: <tag>`. **After it merges, the check is red for every later diff (`ROUND_MISSING`) until a PR pins the round.** Open that PR at once: add the round to `pinned_rounds`, correct `failed` and `arms` of each unstable entry, look at each name that failed in two pinned rounds or more, and change no file outside the rule below.
+The results PR of a full round brings the run file, so it cannot also pin it. In that PR the check passes and prints `name_baseline: owed: <tag>`. **After it merges, the check is red for every later diff until a PR pins the round** (`ROUND_MISSING`; for the first full round after a pin move, `ROUND_NOT_FULL` for the old list first). Open that PR at once: add the round to `pinned_rounds`, correct `failed` and `arms` of each unstable entry, look at each name that failed in two pinned rounds or more, and change no file outside the rule below.
 
-Just after a pin move no full round exists at the new commits. Then the list is not judged. The first full round at the new commits replaces the whole list.
+A pin move turns the check red (`SUITE_MOVED`) until the same PR updates `suite_shas` or `wordpress_version` in the baseline. Just after it, no full round exists at the new pins. Then the list is judged at the pins of the newest full round (the date of its header): it must still be each of those rounds, and no other. The first full round at the new pins replaces the whole list.
 
-Limits. The rule does not say if the commit of a round is on `main`: a full round of an approved unmerged commit also counts. A full round with no run file is not seen; `failure_rows.py` demands the file of each round that has a failed test.
+Limits. The rule does not say if the commit of a round is on `main`: a full round of an approved unmerged commit also counts. A full round with no run file is not seen; `failure_rows.py` demands the file of each round that has a failed test. A shallow checkout, as in CI, fetches the `main` commit of each full round. A fetch that fails, or a commit that the repository no longer serves, makes the check red (`ROUND_PINS`). Evidence has no age limit while the pins hold.
 
 | Code | Meaning |
 | --- | --- |
 | `ROUND_MISSING` | a full round at the pinned commits is not in `pinned_rounds` |
-| `ROUND_NOT_FULL` | a listed round is not full, or ran other suite commits |
+| `ROUND_NOT_FULL` | a listed round is not full, or ran other pins than the ones that count |
+| `SUITE_MOVED` | `suite_shas` or `wordpress_version` of the baseline is not what `pins.env` says |
 | `ROUND_PINS` | `pins.env` at the commit of a round cannot be read |
 | `ROUND_FILE` | a run file cannot be read |
 
