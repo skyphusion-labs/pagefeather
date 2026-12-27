@@ -154,7 +154,11 @@ export async function olderPackage() {
     const at = path => import(pathToFileURL(join(to, 'management', path)).href);
     const [{ runManage: run }, { hostedStore }] = await Promise.all(['install/command.mjs', 'install/store-ops.mjs'].map(at));
     return { name: 'the code of v0.8.0', run, store: fetchImpl => hostedStore({ fetchImpl, sleep: async () => {} }) };
-  } catch { return { name: 'this package with store version 3 (the tag v0.8.0 is not here)', run: null }; }
+  } catch (error) {
+    // In CI the tests with the older package must run: the jobs there fetch the tag. The copy of a mutant has no .git.
+    if (process.env.CI && existsSync(join(root, '.git'))) throw new Error('CI has no tag v0.8.0', { cause: error });
+    return { name: 'this package with store version 3 (the tag v0.8.0 is not here)', run: null };
+  }
 }
 
 // The create call of the service of each host. loseCreate: that call does not arrive, so its steps are "sent".

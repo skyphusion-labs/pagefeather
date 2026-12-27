@@ -5,6 +5,7 @@ Cache the Terraform zip (#2635)
 Install Terraform 1.17.1 (checksum-verified)
 uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
 Warm the Terraform provider cache (bounded retry, #2071)
+Fetch the tag v0.8.0 (the tests with the older package)
 Fetch the SQLite driver
 Install the runtime locked dependencies, as the earlier engine steps leave them (#2635)
 Service images come from our GHCR mirror, pinned by digest (#3713)

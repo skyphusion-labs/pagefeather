@@ -2557,6 +2557,8 @@ jobs:
           fi
           sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
           terraform version
+      - name: Fetch the tag v0.8.0 (the tests with the older package)
+        run: git fetch --no-tags --depth=1 origin refs/tags/v0.8.0:refs/tags/v0.8.0
       - name: Fetch the SQLite driver
         run: |
           . runtime/git-clone-retry.sh
@@ -2666,6 +2668,8 @@ jobs:
           fi
           sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
           terraform version
+      - name: Fetch the tag v0.8.0 (the tests with the older package)
+        run: git fetch --no-tags --depth=1 origin refs/tags/v0.8.0:refs/tags/v0.8.0
       - name: Fetch the SQLite driver
         run: |
           . runtime/git-clone-retry.sh
