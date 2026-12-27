@@ -190,7 +190,7 @@ class Guard(unittest.TestCase):
         # The wc sort test failed in one pinned round only.
         name = "shop/shop-search-browse-sort.spec.ts > Search, browse by categories and sort items in the shop > should let user sort the products in the shop"
         def plant(d):
-            d["suites"]["wc"].append({"name": name, "class": "unstable", "kinds": ["p-approach-a"], "failed": 1, "arms": 10, "issue": 3669})
+            d["suites"]["wc"].append({"name": name, "class": "unstable", "kinds": ["p-approach-a"], "failed": 1, "arms": self.entry(d, "unstable", "wc")["arms"], "issue": 3669})
         self.assertEqual(self.refused(plant), "ONE_ROUND")
 
     def test_a_pin_move_in_pins_env_is_red(self):
