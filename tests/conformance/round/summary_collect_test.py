@@ -203,7 +203,7 @@ class Pass(unittest.TestCase):
                 o, _ = collect(out_of_box)
                 self.assertEqual(words(o), ["no first error"] * 2)
                 self.assertEqual(without_errors(o["verdict"]), without_errors(good["verdict"]))
-                self.assertEqual((o["rows"], o["issues"] == good["issues"], o["failures"], o["codes"], o["closed"]), (good["rows"], o["issues"] == good["issues"], good["failures"], good["codes"], True))
+                self.assertEqual((o["rows"], o["issues"], o["failures"], o["codes"], o["closed"]), (good["rows"], good["issues"], good["failures"], good["codes"], True))
 
     def test_a_write_that_fails_says_so_and_the_round_closes_the_same(self):
         good, _ = collect(output())
