@@ -76,6 +76,35 @@ def output(tests=(("adds a product", "expect(received).toBe(expected)\n\nExpecte
     return out
 
 
+def repeated_output():
+    """A box that ran two new failed tests again: 0 of 5 passes each. The repeats of one failed as the first run did, those of the other did not."""
+    titles = ("adds a product", "edits a product")
+    out = output(tuple((t, "boom") for t in titles), summaries=())
+    names = ["a.spec.js > %s" % t for t in titles]
+    d = tempfile.mkdtemp()
+    try:
+        os.mkdir(os.path.join(d, "counted"))
+        for i, (title, msg) in enumerate(zip(titles, ("boom", "another thing")), 1):
+            doc = json.loads(report([(title, msg)] * 5))
+            doc["config"] = {"metadata": {"pfRecording": "off"}}
+            with open(os.path.join(d, "counted", "name-%d.json" % i), "w") as f:
+                json.dump(doc, f)
+        with open(os.path.join(d, "plan.json"), "w") as f:
+            json.dump({"names": [{"name": n, "reason": ""} for n in names], "unreadable": 0}, f)
+        with open(os.path.join(d, "report.json"), "wb") as f:
+            f.write(out["files"]["report-wp.json"])
+        out["files"]["summary-wp.json"] = BOX.build(os.path.join(d, "report.json"), (), d)
+    finally:
+        shutil.rmtree(d)
+    out["files"]["repeats-wp.json"] = json.dumps({"schema": 1, "arm": "wp", "recording": "off", "evidence": "ran", "unreadable": 0,
+                                                  "names": [{"name": n, "runs": 5, "passed": 0, "reason": "ok"} for n in names]}).encode()
+    return out
+
+
+def without_errors(verdict):
+    return dict(verdict, arms=[{k: v for k, v in e.items() if k != "errors"} for e in verdict["arms"]])
+
+
 def collect(out_of_box, st_ops=None):
     st, ops = st_ops or F.build(mode="canary")[:2]
     ops.status[STEM], ops.outputs[STEM] = "done", out_of_box
@@ -157,6 +186,24 @@ class Pass(unittest.TestCase):
                 o, _ = collect(out_of_box)
                 self.assertEqual(row(o), blank(state))
                 self.assertEqual(without_summary(o), without_summary(good))
+
+    def test_the_summary_sets_only_the_error_words_of_the_verdict(self):   # N17, #4807: from the box files to the verdict
+        def words(o):
+            return [x["error"] for x in o["verdict"]["arms"][0]["errors"]]
+
+        good, _ = collect(repeated_output())
+        self.assertEqual((words(good), good["verdict"]["verdict"], len(good["verdict"]["arms"][0]["blocking"])), (["same error", "another error"], "new failures", 2))
+        for what, data in (("refused", b"{x"), ("over the cap", b" " * (SR.MAX_BYTES + 1)), ("none", None)):
+            with self.subTest(what):
+                out_of_box = repeated_output()
+                if data is None:
+                    del out_of_box["files"]["summary-wp.json"]
+                else:
+                    out_of_box["files"]["summary-wp.json"] = data
+                o, _ = collect(out_of_box)
+                self.assertEqual(words(o), ["no first error"] * 2)
+                self.assertEqual(without_errors(o["verdict"]), without_errors(good["verdict"]))
+                self.assertEqual((o["rows"], o["issues"], o["failures"], o["codes"], o["closed"]), (good["rows"], good["issues"], good["failures"], good["codes"], True))
 
     def test_a_write_that_fails_says_so_and_the_round_closes_the_same(self):
         good, _ = collect(output())

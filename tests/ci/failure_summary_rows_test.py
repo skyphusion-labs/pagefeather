@@ -37,6 +37,29 @@ class Form(unittest.TestCase):
         run = SR.parse_text(GOOD.encode())
         self.assertEqual(SR.render_file(run).decode(), GOOD)
 
+    def test_the_repeat_lines_round_trip_and_each_defect_is_refused(self):
+        lines = "  - repeat 1: timeout, line 12, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`\n  - repeat 3: other, line -, error: `(none)`\n"
+        data = GOOD.replace("  - request: GET", lines + "  - request: GET")
+        run = SR.parse_text(data.encode())
+        self.assertEqual(SR.render_file(run).decode(), data)
+        self.assertEqual([(r["run"], r["class"], r["line"], r["text"]) for r in run["sections"][("p-approach-a", "wp")]["failures"][0]["repeats"]],
+                         [(1, "timeout", 12, "TimeoutError: page.goto: Timeout 10000 ms exceeded."), (3, "other", None, "")])
+        for why, old, new in (("run 0", "repeat 1:", "repeat 0:"), ("run 6", "repeat 3:", "repeat 6:"), ("order", "repeat 3:", "repeat 1:"), ("class", "repeat 1: timeout", "repeat 1: evil"),
+                              ("line", "line 12, error", "line 0, error"), ("a host", "line -, error: `(none)`", "line -, error: `my.workers.dev`"), ("a mention", "line -, error: `(none)`", "line -, error: `@someone`")):
+            self.assertIn(old, data, why)
+            with self.assertRaises(SR.RowError, msg=why):
+                SR.parse_text(data.replace(old, new, 1).encode())
+
+    def test_a_file_over_its_cap_drops_the_repeat_lines_before_a_section(self):
+        many = [{"run": n, "class": "other", "line": 1, "text": ("y " * 60).strip()} for n in range(1, 6)]
+        sec = {"state": "READ", "over": 0, "masked": 0, "failures": [{"name": "n%02d" % i, "class": "other", "line": 1, "column": 1, "ms": 1, "run": 0, "text": "x", "other": 0,
+                                                                      "requests": [], "repeats": many} for i in range(60)]}
+        secs = {(t, a): sec for t in FR.TIERS for a in FR.ARMS}
+        data = SR.render_file({"tag": "cqab12", "date": "2026-12-26", "sha": SHA, "mode": "round", "sections": secs})
+        self.assertLessEqual(len(data), SR.MAX_BYTES)
+        self.assertEqual(set(s["state"] for s in SR.parse_text(data)["sections"].values()), {"READ"})
+        self.assertNotIn(b"- repeat ", data)
+
     def test_unknown_figures_and_an_empty_text(self):
         data = GOOD.replace("line 12, column 3, 10000 ms", "line -, column -, - ms").replace("TimeoutError: page.goto: Timeout 10000 ms exceeded.", "(none)")
         f = SR.parse_text(data.encode())["sections"][("p-approach-a", "wp")]["failures"][0]
@@ -101,7 +124,7 @@ class Form(unittest.TestCase):
 
         def section(requests, pad=""):
             return {"state": "READ", "over": 0, "masked": 0, "failures": [{"name": "n%02d%s" % (i, pad), "class": "other", "line": 1, "column": 1, "ms": 1, "run": 0, "text": "x",
-                                                                           "other": 0, "requests": [req] * requests} for i in range(60)]}
+                                                                           "other": 0, "requests": [req] * requests, "repeats": []} for i in range(60)]}
 
         def render(secs):
             data = SR.render_file({"tag": "cqab12", "date": "2026-12-26", "sha": SHA, "mode": "round", "sections": secs})
@@ -122,7 +145,7 @@ class Form(unittest.TestCase):
 
     def test_the_file_keeps_its_cap(self):
         req = {"method": "GET", "path": "/abcd" * 12, "status": 200, "ms": 1}
-        big = {"state": "READ", "failures": [{"name": "n%02d" % i, "class": "other", "line": 1, "column": 1, "ms": 1, "run": 0, "text": "x", "other": 0, "requests": [req] * 50} for i in range(60)],
+        big = {"state": "READ", "failures": [{"name": "n%02d" % i, "class": "other", "line": 1, "column": 1, "ms": 1, "run": 0, "text": "x", "other": 0, "requests": [req] * 50, "repeats": []} for i in range(60)],
                "over": 0, "masked": 0}
         secs = {(t, a): big for t in FR.TIERS for a in FR.ARMS}
         data = SR.render_file({"tag": "cqab12", "date": "2026-12-26", "sha": SHA, "mode": "round", "sections": secs})

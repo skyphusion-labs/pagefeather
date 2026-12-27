@@ -9,12 +9,18 @@ name after the masks are one entry; the other one counts under `over`.
 redact.py reads the finished file too. A joined name (suite > test) can have a shape there that its parts in the report do not have. Such an entry is left out
 and counts under `over`: with another name than the report has, COLLECT refuses the whole arm.
 
+With --repeats-dir (the folder of the repeat step of this job for the arm, #4807), each entry also gets one line for each failed first try of the counted run:
+the run number, the class, the line and one filtered line of error text, made the same way as the line of the first run. The raw reports stay in that folder. A name
+with no readable report gets no line, and COLLECT reads that as a missing error, never as the same one. The lines never cost the summary of the first run: when the
+file with them is refused, the file is made without them.
+
 Writes the whole file or nothing: exit 0 with the file, any other exit without one. The output of this program holds a fixed word only.
 """
 import argparse
 import json
 import os
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "round")]
@@ -24,6 +30,8 @@ import failure_rows as FR  # noqa: E402
 import failure_summary_rows as SR  # noqa: E402
 import redact as RD        # noqa: E402
 import repeats as RP       # noqa: E402
+
+REPEAT_BUDGET_S = 10   # after this, no counted report is read and no line is made. A read that has started is not cut: the step has one time limit for the whole file
 
 
 class Refused(Exception):
@@ -39,8 +47,40 @@ def _section(out):
     return SR.section_ok({"state": SR.READ, "failures": out["failures"], "over": out["over"], "masked": out["masked"]})
 
 
-def build(report_path, forms):
+def repeat_lines(repeats_dir, forms):
+    """{escaped name of the first report: ([line], masks in those lines)} from the counted run of one arm. Never raises."""
+    out, stop = {}, time.monotonic() + REPEAT_BUDGET_S
+
+    def late():
+        return time.monotonic() > stop
+
+    try:
+        for name, spec_file, tries in RP.failed_tries(os.path.join(repeats_dir, "plan.json"), os.path.join(repeats_dir, "counted"), late):
+            lines, masked = [], 0
+            for run, result in tries:
+                if late():
+                    return out
+                f, n = S._failure(name, spec_file, {"results": [result]}, run, forms)
+                lines.append({k: f[k] for k in SR.REPEAT_KEYS})
+                masked += n
+            out[name] = lines, masked
+    except Exception:   # noqa: BLE001 - N17: untrusted reports; a missing line is a named state at COLLECT
+        pass
+    return out
+
+
+def build(report_path, forms, repeats_dir=None):
     """The box form of one report, as the bytes of the file. Raises Refused when the report gives none."""
+    lines = repeat_lines(repeats_dir, forms) if repeats_dir else {}
+    if lines:
+        try:
+            return _build(report_path, forms, lines)
+        except Exception:   # noqa: BLE001 - the lines of the repeats never cost the summary of the first run
+            pass
+    return _build(report_path, forms, {})
+
+
+def _build(report_path, forms, lines):
     with open(report_path, "rb") as f:
         data = f.read(FL.MAX_REPORT + 1)
     box = S.extract(data, 0, forms)
@@ -51,17 +91,18 @@ def build(report_path, forms):
     if listed["state"] != FR.READ:
         raise Refused("redacted report")
     renamed = RP._masked_names(report_path, forms, text)
-    kept, changed = {}, set()
+    kept, changed, hidden = {}, set(), {}
     for f in box["failures"]:
         old = f["name"]
         name = renamed[old] if old in renamed else FR.encode_name(RP.mask_title(FR.decode_name(old), forms))
         if name in listed["names"] and name not in kept:
-            kept[name] = dict(f, name=name)
+            again, hidden[name] = lines.get(old, ([], 0))
+            kept[name] = dict(f, name=name, repeats=again)
             if name != old:
                 changed.add(name)
     while True:   # each round that goes on leaves out one entry or more
         out = {"v": 1, "failures": [kept[n] for n in sorted(kept)], "over": min(len(listed["names"]) + listed["unreadable"] - len(kept), SR.MAX_COUNT),
-               "masked": min(box["masked"] + len(changed & set(kept)), SR.MAX_COUNT)}
+               "masked": min(box["masked"] + len(changed & set(kept)) + sum(hidden[n] for n in kept), SR.MAX_COUNT)}
         if not _section(out):   # every bound and closed field of N14, on the box too
             raise Refused("section")
         plain = json.dumps(out, sort_keys=True, indent=1, ensure_ascii=True) + "\n"   # one field on each line: redact.py reads the file next
@@ -89,9 +130,10 @@ def main(argv=None):
     ap.add_argument("--values-file", required=True)
     ap.add_argument("--report", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--repeats-dir")
     a = ap.parse_args(argv)
     try:
-        raw = build(a.report, RD.all_forms(RD.load_values(a.values_file)))
+        raw = build(a.report, RD.all_forms(RD.load_values(a.values_file)), a.repeats_dir)
         with open(a.out, "wb") as f:
             f.write(raw)
     except Exception:   # noqa: BLE001 - N17: the report is untrusted text, and no error of it may show in an output or change the job

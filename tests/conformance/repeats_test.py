@@ -371,6 +371,16 @@ vals = put("some-values", "Dummy!Value@2026\n")
 check("mask: a count file that cannot be read is exit 2", R.main(["mask", "--values-file", vals, "--counts", bad, "--report", path("no-report")]) == 2)
 check("mask: a values file that cannot be read is exit 2", R.main(["mask", "--values-file", path("no-values"), "--counts", good, "--report", path("no-report")]) == 2)
 
+# ---- the lines of the failed repeats (#4807): name-<i>.json belongs to the i-th SELECTED name of the plan, not to its i-th entry
+d = path("tries")
+os.mkdir(d)
+plan = {"names": [{"name": name(t), "reason": r} for t, r in (("h", "hint"), ("twice", "ambiguous"), ("first", ""), ("nowhere", "no-location"), ("second", ""))], "unreadable": 0}
+put(os.path.join("tries", "plan.json"), plan)
+put(os.path.join("tries", "name-1.json"), report([spec("first", tests=[test()])]))
+put(os.path.join("tries", "name-2.json"), report([spec("second", tests=[test(), test("expected", "passed"), test()])]))
+got = [(n, [run for run, _ in tries]) for n, _file, tries in R.failed_tries(os.path.join(d, "plan.json"), d)]
+check("repeat lines: the reports belong to the selected names, past the entries that were not selected", got == [(name("first"), [1]), (name("second"), [1, 3])])
+
 if FAILS:
     print("FAIL repeats_test: %d" % FAILS)
     sys.exit(1)

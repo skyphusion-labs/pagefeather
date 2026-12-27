@@ -14,6 +14,12 @@ The form is exact. Every line ends in a newline. Every byte is ASCII. There is n
       - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
       - request: GET `/wp-admin/upload.php` 200 35 ms
 
+A failure can have, between its error line and its requests, one line for each failed first try of the repeat runs (#4807), in run order:
+
+      - repeat 2: timeout, line 12, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+
+A file that would pass MAX_BYTES with these lines is written without all of them, before a section is left out.
+
 A section is one tier and one suite arm, in canonical order, once each. `written` is the failures below it, sorted by name, once each. `over`
 counts the failed tests that are not written. `masked` counts what the filter masked. `run` is the repeat number (0 is the first run). `other`
 counts the requests to hosts that are not the site. A `-` is a figure the report does not hold. An empty error text reads `(none)`.
@@ -47,7 +53,8 @@ MAX_FAILURES = 60          # per arm
 MAX_REQUESTS = 50          # per failure
 MAX_LINE, MAX_COLUMN, MAX_MS, MAX_RUN, MAX_REQ_MS = 999999, 9999, 3600000, 5, 600000
 MAX_COUNT = 999999
-FAILURE_KEYS = frozenset({"name", "class", "line", "column", "ms", "run", "text", "other", "requests"})
+FAILURE_KEYS = frozenset({"name", "class", "line", "column", "ms", "run", "text", "other", "requests", "repeats"})
+REPEAT_KEYS = ("run", "class", "line", "text")   # one failed first try of the repeat runs (#4807)
 REQUEST_KEYS = frozenset({"method", "path", "status", "ms"})
 SECTION_KEYS = frozenset({"state", "failures", "over", "masked"})
 _ORDER = [(t, a) for t in FR.TIERS for a in FR.ARMS]
@@ -63,6 +70,7 @@ _PATH = r"(?:/|(?:/%s){1,%d}/?)" % (_PART, FT.PATH_PARTS)
 _TEXT_CELL, _PATH_CELL = re.compile(_TEXT, re.ASCII), re.compile(_PATH, re.ASCII)
 _ERROR = re.compile(r"  - error: `(%s)`" % _TEXT, re.ASCII)
 _REQUEST = re.compile(r"  - request: (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) `(%s)` %s %s ms" % (_PATH, _N, _N), re.ASCII)
+_REPEAT = re.compile(r"  - repeat %s: ([a-z-]{1,20}), line %s, error: `(%s)`" % (_N, _OPT, _TEXT), re.ASCII)
 _FILE_NAME = re.compile(r"(cq[a-z0-9]{4})\.md", re.ASCII)
 
 
@@ -83,10 +91,24 @@ def request_ok(r):
             and (r["status"] == 0 and type(r["status"]) is int or _int(r["status"], 100, 599)) and _int(r["ms"], 0, MAX_REQ_MS))
 
 
+def _text_ok(t):
+    return isinstance(t, str) and (t == "" or _TEXT_CELL.fullmatch(t) is not None) and FT.clean_text(t) == (t, 0) and t != "(none)" and not FT.residue(t)
+
+
+def _repeats_ok(rows):
+    """At most one line for each repeat, in run order."""
+    if not isinstance(rows, list) or len(rows) > MAX_RUN:
+        return False
+    if not all(isinstance(r, dict) and set(r) == set(REPEAT_KEYS) and _int(r["run"], 1, MAX_RUN) and r["class"] in FT.CLASSES and _opt(r["line"], 1, MAX_LINE) and _text_ok(r["text"]) for r in rows):
+        return False
+    runs = [r["run"] for r in rows]
+    return runs == sorted(set(runs))
+
+
 def failure_ok(f):
     return (isinstance(f, dict) and set(f) == FAILURE_KEYS and FR.valid_name(f["name"]) and f["class"] in FT.CLASSES
             and _opt(f["line"], 1, MAX_LINE) and _opt(f["column"], 1, MAX_COLUMN) and _opt(f["ms"], 0, MAX_MS) and _int(f["run"], 0, MAX_RUN) and _int(f["other"], 0, MAX_COUNT)
-            and isinstance(f["text"], str) and (f["text"] == "" or _TEXT_CELL.fullmatch(f["text"]) is not None) and FT.clean_text(f["text"]) == (f["text"], 0) and f["text"] != "(none)" and not FT.residue(f["text"])
+            and _text_ok(f["text"]) and _repeats_ok(f["repeats"])
             and isinstance(f["requests"], list) and len(f["requests"]) <= MAX_REQUESTS and all(request_ok(r) for r in f["requests"]))
 
 
@@ -127,12 +149,17 @@ def _section_lines(key, sec):
     for f in sec["failures"]:
         out.append("- `%s`: %s, line %s, column %s, %s ms, run %d, %d other" % (f["name"], f["class"], _fig(f["line"]), _fig(f["column"]), _fig(f["ms"]), f["run"], f["other"]))
         out.append("  - error: `%s`" % (f["text"] or "(none)"))
+        out.extend("  - repeat %d: %s, line %s, error: `%s`" % (r["run"], r["class"], _fig(r["line"]), r["text"] or "(none)") for r in f["repeats"])
         out.extend("  - request: %s `%s` %d %d ms" % (r["method"], r["path"], r["status"], r["ms"]) for r in f["requests"])
     return out
 
 
 def _size(lines):
     return sum(len(x) + 1 for x in lines)
+
+
+def without_repeats(sec):
+    return dict(sec, failures=[dict(f, repeats=[]) for f in sec["failures"]])
 
 
 def render_file(run):
@@ -149,6 +176,8 @@ def render_file(run):
     keys = [k for k in _ORDER if k in secs]
     out = ["# Failure summaries of round %s: date %s, main %s, mode %s" % (tag, date, sha, mode)]
     full = {k: _section_lines(k, secs[k]) for k in keys}
+    if _size(out) + sum(_size(x) for x in full.values()) > MAX_BYTES:   # the repeat lines go first: they never push out a section of the first run
+        full = {k: _section_lines(k, without_repeats(secs[k])) for k in keys}
     short = {k: _section_lines(k, no_read("OVER_CAP")) for k in keys}
     used, kept = _size(out) + sum(_size(x) for x in short.values()), set()
     for key in sorted(keys, key=lambda k: _size(full[k][1:])):   # the smallest first (equal ones in canonical order): one large box cannot push out the others
@@ -213,6 +242,13 @@ def parse_text(data):
             if not e:
                 raise RowError("BAD_ERROR_LINE", i + 2)
             i += 2
+            again = []
+            while i < len(lines) and lines[i].startswith("  - repeat "):
+                r = _REPEAT.fullmatch(lines[i])
+                if not r:
+                    raise RowError("BAD_REPEAT", i + 1)
+                again.append({"run": int(r.group(1)), "class": r.group(2), "line": _figure(r.group(3)), "text": "" if r.group(4) == "(none)" else r.group(4)})
+                i += 1
             reqs = []
             while i < len(lines) and lines[i].startswith("  - request: "):
                 r = _REQUEST.fullmatch(lines[i])
@@ -222,7 +258,7 @@ def parse_text(data):
                 reqs.append(req)
                 i += 1
             row = {"name": f.group(1), "class": f.group(2), "line": _figure(f.group(3)), "column": _figure(f.group(4)), "ms": _figure(f.group(5)),
-                   "run": int(f.group(6)), "other": int(f.group(7)), "text": "" if e.group(1) == "(none)" else e.group(1), "requests": reqs}
+                   "run": int(f.group(6)), "other": int(f.group(7)), "text": "" if e.group(1) == "(none)" else e.group(1), "requests": reqs, "repeats": again}
             if not failure_ok(row):
                 raise RowError("BAD_FAILURE", at)
             sec["failures"].append(row)

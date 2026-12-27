@@ -118,7 +118,7 @@ for a, sec in S.read_box(files, arms, names).items():
     assert sec["state"] == SR.READ, (a, sec["state"])
     box = json.loads(files[S.member(a)])
     assert set(box) == {"v", "failures", "over", "masked"}
-    assert all(set(f) == SR.FAILURE_KEYS and f["requests"] == [] and f["run"] == 0 for f in box["failures"])
+    assert all(set(f) == SR.FAILURE_KEYS and f["requests"] == [] and f["repeats"] == [] and f["run"] == 0 for f in box["failures"])
     # 4 failed tests; two titles differ only in a secret, so the redacted report has one name for both
     assert len(box["failures"]) == 3 and box["over"] == 1, (len(box["failures"]), box["over"])
     assert sorted(f["name"] for f in box["failures"]) == names[a]["names"]
@@ -197,6 +197,79 @@ echo "== N13: a trace never leaves the box"
 R=$T/n13; mkroot "$R" 'printf "PK\003\004\000\000TRACEBYTES" > "$O/trace.zip"' 'cp "$O/trace.zip" "$O/summary-wp.json"' 'cp "$O/trace.zip" "$O/trace.json"' 'cp "$ROOT/rep.json" "$O/report-wp.json"'; run "$R"
 ok "a trace.zip, and the same bytes under .json names, are not in out.tgz" "$([ -s "$R/out/out.tgz" ] && [ ! -e "$R/x/trace.zip" ] && [ ! -e "$R/x/trace.json" ] && ! grep -rqa TRACEBYTES "$R/x" "$R/out" && echo 0 || echo 1)"
 
+echo "== the failed repeats (#4807): one cleaned line for each, in the summary of an arm that this job repeated"
+cat > "$T/counted.py" <<'PY'
+# counted.py <repeat dir> <report> <value>: the plan and the counted reports of a repeat step, for the first two failed names of the made report.
+# name 1: runs 1 and 3 fail with the error of the first run, run 2 with another error. name 2: its counted report is cut.
+import json, os, sys
+sys.path[:0] = [os.environ["PF_TESTS"] + "/conformance", os.environ["PF_TESTS"] + "/conformance/round"]
+import failures as F
+x, report, value = sys.argv[1], sys.argv[2], sys.argv[3]
+specs = json.load(open(report))["suites"][0]["specs"]
+login, plain = specs[0], specs[3]
+
+
+def res(message, status="failed"):
+    return {"status": status, "duration": 5, "error": {"message": message}, "errorLocation": {"file": "/w/tests/e2e/a.spec.ts", "line": 7, "column": 3}}
+
+
+first = login["tests"][0]["results"][0]["error"]["message"]
+results = [res(first), res("Error: page crashed for " + value), res(first), res("", "passed"), res("", "passed")]
+tests = [{"status": "expected" if r["status"] == "passed" else "unexpected", "results": [r]} for r in results]
+os.makedirs(x + "/counted", exist_ok=True)
+names = [F._spec_name("a.spec.ts", ("a.spec.ts",), s["title"]) for s in (login, plain)]
+json.dump({"names": [{"name": n, "reason": ""} for n in names], "unreadable": 0}, open(x + "/plan.json", "w"))
+json.dump({"config": {"metadata": {"pfRecording": "off"}}, "suites": [{"title": "a.spec.ts", "specs": [dict(login, tests=tests)]}]}, open(x + "/counted/name-1.json", "w"))
+open(x + "/counted/name-2.json", "w").write("{")
+PY
+cat > "$T/repeats.py" <<'PY'
+# repeats.py <tests dir> <shipped dir> <0|1: lines expected>: COLLECT reads the arm; the entry of the repeated name has its failed repeats.
+import sys
+tests, out, expected = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+sys.path[:0] = [tests + "/conformance/round", tests + "/ci"]
+import failures as FL
+import failure_summary_rows as SR
+import summary as S
+files = {n: open(out + "/" + n, "rb").read() for n in (FL.member("wp"), S.member("wp"))}
+sec = S.read_box(files, ["wp"], FL.box_verdict(["wp"], files=files))["wp"]
+assert sec["state"] == SR.READ and len(sec["failures"]) == 3, sec["state"]
+got = [f for f in sec["failures"] if f["repeats"]]
+if not expected:
+    assert not got, got
+    sys.exit(0)
+assert len(got) == 1, len(got)
+f = got[0]
+assert [r["run"] for r in f["repeats"]] == [1, 2, 3], f["repeats"]
+same = [(r["class"], r["line"], r["text"]) == (f["class"], f["line"], f["text"]) for r in f["repeats"]]
+assert same == [True, False, True] and "page crashed" in f["repeats"][1]["text"], (same, f["repeats"])
+PY
+reproot() {  # reproot <root> <REPEATED value>
+  mkroot "$1" 'cp "$ROOT/rep.json" "$O/report-wp.json"' "REPEATED='$2'"
+  PF_TESTS="$1/pf/tests" python3 "$T/counted.py" "$1/repeat-wp" "$1/rep.json" "$A"
+}
+R=$T/rep; reproot "$R" ' wp'; run "$R"
+ok "rc 0, ships, COLLECT reads one line for each failed repeat, the same error and another one" "$([ "$(cat "$R/rc")" = 0 ] && python3 -I "$T/repeats.py" "$R/pf/tests" "$R/x" 1 >/dev/null 2>&1 && echo 0 || echo 1)"
+ok "no secret value and no report body in the summary with repeats" "$([ -s "$R/x/summary-wp.json" ] && clean "$R/x"/summary-*.json && ! grep -qa -e "$MARK" -e trace.zip -e attachments "$R/x/summary-wp.json" && echo 0 || echo 1)"
+ok "the raw repeat reports stay on the box" "$([ -s "$R/repeat-wp/counted/name-1.json" ] && [ -z "$(find "$R/x" -name 'name-*.json' -o -name plan.json)" ] && echo 0 || echo 1)"
+R=$T/repold; reproot "$R" ''; run "$R"
+ok "a repeat folder that this job did not make is not read" "$([ "$(cat "$R/rc")" = 0 ] && python3 -I "$T/repeats.py" "$R/pf/tests" "$R/x" 0 >/dev/null 2>&1 && echo 0 || echo 1)"
+R=$T/repenv; mkroot "$R" 'cp "$ROOT/rep.json" "$O/report-wp.json"'; PF_TESTS="$R/pf/tests" python3 "$T/counted.py" "$R/repeat-wp" "$R/rep.json" "$A"; (export REPEATED=' wp'; run "$R")
+ok "a REPEATED word that the job inherited is not this job: the folder is not read" "$([ "$(cat "$R/rc")" = 0 ] && python3 -I "$T/repeats.py" "$R/pf/tests" "$R/x" 0 >/dev/null 2>&1 && echo 0 || echo 1)"
+R=$T/repbad; reproot "$R" ' wp'; echo '{' > "$R/repeat-wp/plan.json"; run "$R"
+ok "a plan that cannot be read costs the repeat lines, not the summary of the first run" "$([ "$(cat "$R/rc")" = 0 ] && python3 -I "$T/repeats.py" "$R/pf/tests" "$R/x" 0 >/dev/null 2>&1 && ! grep -q summary-failed "$R/out/finalize.log" && echo 0 || echo 1)"
+
+echo "== the failed names of the arm result note are masked as a joined name (#4806)"
+note() {  # note <dir> <rows json>: the real arm_result_note of the job over a made results-wp.json
+  mkdir -p "$1/out"; printf '%s' "$2" > "$1/out/results-wp.json"
+  { sed -n '/^arm_result_note() {/,/^}/p' "$JOB"; } > "$1/fn.src"
+  ( ROOT=$1; O=$1/out; S=$here; log() { echo "$*" >> "$ROOT/log"; }; CLOUDFLARE_API_TOKEN=$CF BROWSER_RUN_TOKEN=$BR; export CLOUDFLARE_API_TOKEN BROWSER_RUN_TOKEN
+    . "$1/fn.src"; arm_result_note wp 118 )
+}
+pw="hunt""er2"
+note "$T/note" "[{\"file\": \"curl.spec.ts\", \"title\": \"D > -uadmin:$pw is refused\", \"status\": \"unexpected\"}, {\"file\": \"a.spec.ts\", \"title\": \"D > plain one\", \"status\": \"unexpected\"}]"
+ok "a title with a user flag under a curl suite file is masked in the note" "$(grep -qF 'arm wp failed: ' "$T/note/log" && ! grep -qF "$pw" "$T/note/log" && echo 0 || echo 1)"
+ok "a title with nothing to mask reads as before, with no file in front" "$(grep -qF ',D _ plain one' "$T/note/log" && echo 0 || echo 1)"
+
 echo "== the gate can go red"
 R=$T/nocall; mkroot "$R" 'cp "$ROOT/rep.json" "$O/report-wp.json"'
 grep -v '|| summary_step "$vf"' "$JOB" > "$T/nocall.sh"; run "$R" "$T/nocall.sh"
@@ -207,6 +280,12 @@ ok "MUTANT the step runs after redact.py: the value is not masked and the scan s
 sed 's|rm -f "$O/summary-$a.json" "$ROOT/summary.tmp"$|rm -f "$ROOT/summary.tmp"|' "$JOB" > "$T/norm.sh"
 R=$T/norm; stale "$R"; run "$R" "$T/norm.sh"
 ok "MUTANT the step does not remove the old file: the planted one ships" "$(grep -qa STALEMARK "$R/x/summary-wc.json" && echo 0 || echo 1)"
+sed 's/case " ${REPEATED:-} " in \*" $a "\*)/case x in x)/' "$JOB" > "$T/anyrep.sh"
+R=$T/anyrep; reproot "$R" ''; run "$R" "$T/anyrep.sh"
+ok "MUTANT the step reads a repeat folder that this job did not make (the test above can go red)" "$(! cmp -s "$JOB" "$T/anyrep.sh" && ! python3 -I "$T/repeats.py" "$R/pf/tests" "$R/x" 0 >/dev/null 2>&1 && echo 0 || echo 1)"
+sed 's/repeats\.mask_title(head + str(r\.get("title", "")), forms)/repeats.mask_title(str(r.get("title", "")), forms)/' "$JOB" > "$T/alone.sh"
+(JOB=$T/alone.sh; note "$T/note-mut" "[{\"file\": \"curl.spec.ts\", \"title\": \"D > -uadmin:$pw is refused\", \"status\": \"unexpected\"}]")
+ok "MUTANT the note masks the title alone: the value shows (the #4806 test above can go red)" "$(! cmp -s "$JOB" "$T/alone.sh" && grep -qF "$pw" "$T/note-mut/log" && echo 0 || echo 1)"
 sed 's/^SUMMARY_SECS=30/SUMMARY_SECS=${SUMMARY_SECS:-30}/' "$JOB" > "$T/input.sh"
 ok "MUTANT the limit is a job input: not a literal" "$(! literal "$T/input.sh" && echo 0 || echo 1)"
 

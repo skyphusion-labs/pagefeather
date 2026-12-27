@@ -26,7 +26,7 @@ CREATED = 1_000_000
 REAL_OWN_COMMIT, COMMIT = VD.own_commit, "c" * 40
 VD.own_commit = lambda: COMMIT
 # A verdict of the closed schema with one proven suite arm, for the artifacts that tests write by hand.
-PROVEN_ARM = dict({"tier": "p-approach-a", "arm": "wp", "why": "", "recording": "unknown", "repeats": []}, **{k: [] for k in VD.NAME_LISTS})
+PROVEN_ARM = dict({"tier": "p-approach-a", "arm": "wp", "why": "", "recording": "unknown", "repeats": [], "errors": []}, **{k: [] for k in VD.NAME_LISTS})
 PASS_VERDICT = {"verdict": "pass", "commit": COMMIT, "baseline_sha256": "d" * 64, "arms": [PROVEN_ARM], "jobs_not_done": [], "latency_missing": [],
                 "mode": "canary", "kinds": ["p-approach-a"]}
 # The fixture deadline is START's own rule (start.py: now + the longest job life + DEADLINE_SLACK_S), taken as the widest over every kind and both modes, so it does not
