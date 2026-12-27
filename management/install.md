@@ -275,8 +275,9 @@ service. If such a store is gone, `install`, `upgrade` and `move-store` are refu
 `remove --accept-unproven-delete database2`, with the name that `status` prints. Without `--delete-store`,
 this command changes only the record: it sends no delete, and the service and its store stay. It exits 3,
 or 0 when this key sent the delete itself. The key must see the store of the service, else the
-command is refused, because a key with no right to read databases sees none of them. With
-`--delete-store`, the command also deletes the service and each other store.
+command is refused, because a key with no right to read databases sees none of them. Only when you also
+give `--delete-store` and the word for `database` is this check skipped: you then say that both stores are
+gone. With `--delete-store`, the command also deletes the service and each other store.
 
 **The store of the service.** If it is gone, its data is gone too, and no command brings it back.
 `status` and `install` name the two commands that make a new, empty store, and what else they delete.
@@ -642,10 +643,14 @@ If the old database is gone and the new store is already the store of the servic
 `remove --accept-unproven-delete` with the name that `status` prints, and then `move-store`: it ends the move.
 After your word, only this package can finish that move. With version 0.8.0, `install` and `move-store` do
 not end it, and its `remove` drops the open move. If version 0.8.0 began the move, your word also ends the
-move and deletes the snapshot file. Then run `upgrade`.
+move and deletes the snapshot file. So the command first reads the store of the service. If that store does
+not hold the store of this install, or it cannot be read, the command is refused and the snapshot file stays:
+it can be the last copy. On Bunny, this read makes a read-only store token that ends after 15 minutes, as `status`
+does. After the move ended, run `upgrade`.
 
-While a store of the record is not there, `status` does not name `move-store`, also when that store is of an
-earlier move. First do what the line of that store says.
+While a store of the record is not there, the lines of `status` for the move and for its snapshot file do not
+name `move-store`, also when that store is of an earlier move. First do what the line of that store says. That
+can be `move-store --cancel`, when it is the new store of the move.
 
 Two cases have no way out. The old store then stays closed to writes, and no command opens it.
 The old database still holds the data:
