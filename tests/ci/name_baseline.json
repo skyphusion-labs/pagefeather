@@ -15,6 +15,7 @@
   ]
  },
  "pinned_rounds": [
+  {"tag": "cq5a23", "main": "3d4f423680a090c95e64ba10c0d1aa0dfff83c32"},
   {"tag": "cq61u7", "main": "d273d4bad52508bca4c575541cd55691a5a5d8d4"},
   {"tag": "cq9wye", "main": "0322432935947736fa641fe888d69d9107776026"},
   {"tag": "cqaxnr", "main": "fad7a247dd8e3cee493143ffab34c0782463a793"},
@@ -39,7 +40,7 @@
    {"name": "general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \\x22Barry/Gary\\x22", "class": "known", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "issue": 4735},
    {"name": "general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \\x22\\x22", "class": "known", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "issue": 4735},
    {"name": "media-new-client-side-upload.test.js > Add New Media File client-side uploads > creates every image size when two sizes share dimensions", "class": "known", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "issue": 4734},
-   {"name": "media-upload.test.js > uploads a JPEG and shows the completed attachment", "class": "unstable", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "failed": 18, "arms": 23, "issue": 3700}
+   {"name": "media-upload.test.js > uploads a JPEG and shows the completed attachment", "class": "unstable", "kinds": ["p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql"], "failed": 18, "arms": 27, "issue": 3700}
   ],
   "wc": [
    {"name": "email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can edit and save content", "class": "known", "kinds": ["p-approach-a", "w-kind-a"], "issue": 4738},
@@ -51,25 +52,31 @@
    {"name": "onboarding/add-product-task.spec.ts > Add Product Task > Add product task displays options for different product types", "class": "known", "kinds": ["p-approach-a", "w-kind-a"], "issue": 4738},
    {"name": "product/product-tags-attributes.spec.ts > Browse product tags and attributes from the product page > can see products showcase", "class": "known", "kinds": ["p-approach-a", "w-kind-a"], "issue": 4738},
    {"name": "settings/colour-picker-swatch-height.spec.ts > Colour picker swatch height on Email settings > colour swatch is correctly sized with WP 7.0 body class", "class": "known", "kinds": ["p-approach-a", "w-kind-a"], "issue": 1514},
-   {"name": "cart/cart.spec.ts > can add and remove products, increase quantity and proceed to checkout - blocks cart", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 3, "arms": 10, "issue": 4175},
-   {"name": "cart/cart.spec.ts > can add and remove products, increase quantity and proceed to checkout - classic cart", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 2, "arms": 10, "issue": 4175},
-   {"name": "checkout/checkout.spec.ts > customer can login at checkout and place the order with a different shipping address blocks checkout", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 4, "arms": 10, "issue": 4175},
-   {"name": "checkout/checkout.spec.ts > guest can checkout paying with cash on delivery on blocks checkout", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 3, "arms": 10, "issue": 4175},
-   {"name": "checkout/checkout.spec.ts > guest can create an account at checkout on blocks checkout", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 4, "arms": 10, "issue": 4175},
-   {"name": "checkout/checkout.spec.ts > logged in customer can checkout with default addresses and direct bank transfer on blocks checkout", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 2, "arms": 10, "issue": 4175},
-   {"name": "coupons/cart-checkout-coupons.spec.ts > Cart applying coupons > applies a coupon via the classic cart form", "class": "unstable", "kinds": ["p-approach-a"], "failed": 2, "arms": 10, "issue": 4738},
-   {"name": "email/order-emails-block-editor.spec.ts > saved email is sent from the customized post", "class": "unstable", "kinds": ["w-kind-a"], "failed": 2, "arms": 10, "issue": 4738},
-   {"name": "product/create-variable-product.spec.ts > Add variable product > can create a variable product", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 4, "arms": 10, "issue": 4738},
-   {"name": "product/create-variations.spec.ts > Add variations > can generate variations from product attributes", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 8, "arms": 10, "issue": 1514},
-   {"name": "product/product-create-simple.spec.ts > can create a simple virtual product", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 3, "arms": 10, "issue": 4738},
-   {"name": "product/product-grouped.spec.ts > Grouped Product Page > should be able to add grouped products to the cart", "class": "unstable", "kinds": ["p-approach-a"], "failed": 2, "arms": 10, "issue": 4738},
-   {"name": "product/product-reviews.spec.ts > Product Reviews > Merchant manages reviews > can approve a product review", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 7, "arms": 10, "issue": 4738},
-   {"name": "product/product-reviews.spec.ts > Product Reviews > Merchant manages reviews > can delete a product review", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 2, "arms": 10, "issue": 4738},
-   {"name": "product/product-variable.spec.ts > Variable Product Page > should be able to add variation products to the cart", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 5, "arms": 10, "issue": 4738},
-   {"name": "shop/shop-search-browse-sort.spec.ts > Search, browse by categories and sort items in the shop > should let user search the store", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 3, "arms": 10, "issue": 4738}
+   {"name": "cart/cart.spec.ts > can add and remove products, increase quantity and proceed to checkout - blocks cart", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 3, "arms": 12, "issue": 4175},
+   {"name": "cart/cart.spec.ts > can add and remove products, increase quantity and proceed to checkout - classic cart", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 2, "arms": 12, "issue": 4175},
+   {"name": "checkout/checkout.spec.ts > customer can login at checkout and place the order with a different shipping address blocks checkout", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 4, "arms": 12, "issue": 4175},
+   {"name": "checkout/checkout.spec.ts > guest can checkout paying with cash on delivery on blocks checkout", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 3, "arms": 12, "issue": 4175},
+   {"name": "checkout/checkout.spec.ts > guest can create an account at checkout on blocks checkout", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 4, "arms": 12, "issue": 4175},
+   {"name": "checkout/checkout.spec.ts > logged in customer can checkout with default addresses and direct bank transfer on blocks checkout", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 2, "arms": 12, "issue": 4175},
+   {"name": "coupons/cart-checkout-coupons.spec.ts > Cart applying coupons > applies a coupon via the classic cart form", "class": "unstable", "kinds": ["p-approach-a"], "failed": 2, "arms": 12, "issue": 4738},
+   {"name": "email/order-emails-block-editor.spec.ts > saved email is sent from the customized post", "class": "unstable", "kinds": ["w-kind-a"], "failed": 2, "arms": 12, "issue": 4738},
+   {"name": "product/create-variable-product.spec.ts > Add variable product > can create a variable product", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 4, "arms": 12, "issue": 4738},
+   {"name": "product/create-variations.spec.ts > Add variations > can generate variations from product attributes", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 8, "arms": 12, "issue": 1514},
+   {"name": "product/product-create-simple.spec.ts > can create a simple virtual product", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 3, "arms": 12, "issue": 4738},
+   {"name": "product/product-grouped.spec.ts > Grouped Product Page > should be able to add grouped products to the cart", "class": "unstable", "kinds": ["p-approach-a"], "failed": 2, "arms": 12, "issue": 4738},
+   {"name": "product/product-reviews.spec.ts > Product Reviews > Merchant manages reviews > can approve a product review", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 8, "arms": 12, "issue": 4738},
+   {"name": "product/product-reviews.spec.ts > Product Reviews > Merchant manages reviews > can delete a product review", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 2, "arms": 12, "issue": 4738},
+   {"name": "product/product-variable.spec.ts > Variable Product Page > should be able to add variation products to the cart", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 6, "arms": 12, "issue": 4738},
+   {"name": "shop/shop-search-browse-sort.spec.ts > Search, browse by categories and sort items in the shop > should let user search the store", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 4, "arms": 12, "issue": 4738},
+   {"name": "checkout/checkout.spec.ts > customer can login at checkout and place the order with a different shipping address classic checkout", "class": "unstable", "kinds": ["p-approach-a"], "failed": 2, "arms": 12, "issue": 4175},
+   {"name": "checkout/checkout.spec.ts > guest can checkout paying with cash on delivery on classic checkout", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 3, "arms": 12, "issue": 4175},
+   {"name": "checkout/checkout.spec.ts > guest can create an account at checkout on classic checkout", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 3, "arms": 12, "issue": 4175},
+   {"name": "coupons/cart-block-coupons.spec.ts > Cart Block Applying Coupons > applies a coupon via the cart block form", "class": "unstable", "kinds": ["p-approach-a"], "failed": 2, "arms": 12, "issue": 4738},
+   {"name": "customer/customer-list.spec.ts > Merchant > Customer List > Merchant can view a list of all customers, filter and download", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 2, "arms": 12, "issue": 4738},
+   {"name": "email-editor/email-editor-settings-sidebar.spec.ts > WooCommerce Email Editor Settings Sidebar Integration > Can update email status", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 2, "arms": 12, "issue": 4738}
   ],
   "wc-api": [
-   {"name": "api-tests/reports/reports-crud.test.ts > Reports API tests > can view sales reports", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 4, "arms": 12, "issue": 3699}
+   {"name": "api-tests/reports/reports-crud.test.ts > Reports API tests > can view sales reports", "class": "unstable", "kinds": ["p-approach-a", "w-kind-a"], "failed": 4, "arms": 14, "issue": 3699}
   ]
  }
 }
