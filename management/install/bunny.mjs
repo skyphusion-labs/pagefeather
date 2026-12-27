@@ -124,7 +124,12 @@ export function bunnyProvider({ key, fetchImpl, sleep = ms => new Promise(done =
   return {
     name: 'bunny',
     // The value of the variable. The running service can hold another one, until a publish.
-    liveWrites: async record => switchOn(await readScript(record.steps.script.id)),
+    async liveWrites(record) {
+      const script = await readScript(record.steps.script.id);
+      // A script that is not there does not say "off".
+      if (!script) throw new ProviderError('lost');
+      return switchOn(script);
+    },
     // Sends the switch off. Nothing else is sent. The running service can need the publish to see it.
     async writesOff(record) {
       await call('PUT', `${scripts}/${id(record.steps.script.id)}/variables`,
