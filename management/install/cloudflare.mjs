@@ -104,6 +104,9 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
     // A custom domain also has to lead to the Worker of this install.
     belongs: async (record, kind, id, found) => kind !== 'domain' || found.service === record.name,
     kinds,
+    // The ids of the resources with this name. One name has one resource at most.
+    idsOf: async (kind, name) => kind === 'script' ? await kinds.script.read(name) ? [name] : []
+      : (await kinds[kind].list()).filter(item => item.name === name).map(item => item.id),
     // The first call of an install. It is a read, so it can wait for a new token.
     awaitKey: () => call('GET', `${root}/d1/database?per_page=10`, { newKey: true }),
     order: ['database', 'script', 'domain'],
@@ -158,7 +161,7 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
         if (origin.text !== record.origin) problems.push('the Worker has another origin');
         const value = name => settings.find(binding => binding.name === name).text;
         if (value(STORE_ID_VAR) !== record.storeId || value(GENERATION_VAR) !== String(record.generation)) {
-          problems.push('the Worker names another store');
+          problems.push('the Worker names another store or another writer generation. Run "install"');
         }
       } catch { problems.push('the Worker has bindings that install did not send, or another database'); }
       return problems;

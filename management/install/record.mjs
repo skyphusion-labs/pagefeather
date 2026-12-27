@@ -45,8 +45,38 @@ export function loadRecord(path) {
   if (record.writes !== undefined && typeof record.writes !== 'boolean') {
     refuse(`The record ${path} has a "writes" value that is not true or false. Nothing was run.`);
   }
+  if (!goodNames(record) || !goodFence(record.fence)) refuse(`The record ${path} has an unknown format. Nothing was run.`);
   return record;
 }
+
+// The service parts that the owner gave up (#4749): { kind, name, at }. A name of this list is looked up at the
+// provider and printed, and the record can be changed by hand, so only a name that install makes is taken.
+export const GIVEN_UP_LIMIT = 20;
+const GIVEN_UP = { cloudflare: ['script', 'domain'], bunny: ['script', 'pullzone'] };
+const isHost = name => {
+  try { return name.length <= 253 && /^[a-z0-9.-]+$/.test(name) && new URL(`https://${name}`).hostname === name; } catch { return false; }
+};
+const isDate = at => typeof at === 'string' && !Number.isNaN(Date.parse(at)) && new Date(at).toISOString() === at;
+function goodNames(record) {
+  const { abandoned: list, steps, provider } = record, kinds = Object.hasOwn(GIVEN_UP, provider) ? GIVEN_UP[provider] : [];
+  const isName = (kind, name) => kinds.includes(kind) && typeof name === 'string' && (kind === 'domain' ? isHost(name) : name === record.name);
+  for (const [key, step] of Object.entries(steps)) {
+    if (step?.state === 'abandoned' && kindOf(key) !== 'database' && !isName(key, step.name)) return false;
+  }
+  if (list === undefined) return true;
+  return Array.isArray(list) && list.length > 0 && list.length <= GIVEN_UP_LIMIT &&
+    list.every(item => item && Object.keys(item).sort().join() === 'at,kind,name' && isName(item.kind, item.name) && isDate(item.at)) &&
+    new Set(list.map(({ kind, name }) => `${kind} ${name}`)).size === list.length;
+}
+// The change of the writer generation that a step waits for: saved before it is sent. A store of version 4 has a claim.
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const goodFence = fence => fence === undefined || Boolean(fence) && Number.isSafeInteger(fence.from) && fence.from > 0 &&
+  fence.to === fence.from + 1 && UUID.test(fence.storeId) && (fence.claimId === undefined || UUID.test(fence.claimId));
+
+// All of them: the list, and the steps in the form of an older package.
+export const oldGivenUp = ({ steps }) => Object.keys(steps).filter(key => kindOf(key) !== 'database' && steps[key].state === 'abandoned');
+export const givenUp = record => [...record.abandoned ?? [], ...oldGivenUp(record)
+  .map(kind => ({ kind, name: record.steps[kind].name, at: record.steps[kind].abandonedByOperator }))];
 
 // Write a new file, flush it, and rename it over the old one. Flush the directory too.
 export function saveRecord(path, record) {
@@ -120,7 +150,7 @@ export function noCopyLeft(record, path) {
   return `A restore is not finished, and its copy is ${entry ? `not there: ${copyPath(path, entry)} If you have that file, put it back. If not` : 'deleted. To end the delete of the store'}, run: ${deleteAll(record, path)}`;
 }
 export const restoreLine = (record, path) => noCopyLeft(record, path) ?? `A restore is not finished. Run this command again: ${commandLine(record, path,
-  `restore --copy ${record.restore.copy} --from ${['script', 'pullzone', 'domain'].some(kind => record.steps?.[kind]?.state === 'deleted') ? 'file' : record.restore.from} --confirm-lost-writes ${record.restore.count}`)}`;
+  `restore --copy ${record.restore.copy} --from ${['script', 'pullzone', 'domain'].some(kind => record.steps?.[kind]?.state === 'deleted') || record.steps && givenUp(record).some(({ kind }) => record.steps[kind]?.state !== 'created') ? 'file' : record.restore.from} --confirm-lost-writes ${record.restore.count}`)}`;
 export function noOpenRestore(record, path) {
   // This package starts no move while a restore is open, so an older package started that one.
   if (record?.restore && record.move) refuse(OLD_MOVE);

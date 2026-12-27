@@ -8,10 +8,11 @@ import { parseOrigin } from '../hosts/guard.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
 import { fromService } from './api.mjs';
 import { quiet, readerFor } from './quiet.mjs';
-import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
+import { HIDDEN, auditLines, quoted, tenantLine } from './audit-lines.mjs';
 import { dropSnapshot, keptMove, moveEnd, moveOpen, moveStore, notOurMove, OLD_MOVE, snapshotLeft, snapshotLine, UNFINISHED } from './move-store.mjs';
-import { copyPath, deleteAll, EMPTY_STORE, HALF_STORE, isMovedName, kindOf, loadRecord, locked, movedName, newRecord, noOpenRestore, oldKept, OLD_STORE, PART_LEFT, refuse, reopen, restoreLine,
+import { copyPath, deleteAll, EMPTY_STORE, givenUp, HALF_STORE, isMovedName, kindOf, loadRecord, locked, movedName, newRecord, noOpenRestore, oldGivenUp, oldKept, OLD_STORE, PART_LEFT, refuse, reopen, restoreLine,
   saveRecord, switchDiffers, switchText, unknownSteps } from './record.mjs';
+import { giveUpSteps } from './give-up.mjs';
 import { LOSS_WINDOW_MS } from './operator.mjs';
 import { checkCopy, copiesFolder, deleteCopy, noWriterRow, recordedCopy } from './store-copy.mjs';
 import { hostedRestore, restoreStore } from './store-restore.mjs';
@@ -40,7 +41,7 @@ export const STALE_LATER = 'not confirmed: a service store token of this install
   '"upgrade --rotate-store-credential" can end it when the service is there again.';
 const PREFIX = 'pf-mgmt-';
 // What the record holds of one store. It goes with that store.
-const OF_STORE = ['restore', 'openRights', 'settledRights', 'restored', 'schemaMove', 'droppedGrants'];
+const OF_STORE = ['restore', 'openRights', 'settledRights', 'restored', 'schemaMove', 'droppedGrants', 'fence'];
 // The test token of a store move lives only for the reads of the proof.
 const PROOF_MS = 5 * 60000;
 
@@ -121,20 +122,26 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     ` ${step.deleteSent === undefined ? 'The record holds no delete of it: another hand deleted it, or this key does not see it'
       : 'A "remove" that did not end sent its delete'}. Run "remove", and then "install".`;
 
+  // The generation of a store that a move or a restore holds is theirs to change, so no step is given up then.
+  function heldStore(record, kind) {
+    if (record.move) refuse(`${kind} was not given up, and nothing was changed. ${wayOut(record) ?? moveOpen(record, recordPath)}`);
+    if (record.restore) refuse(`${kind} was not given up, and nothing was changed. ${restoreLine(record, recordPath)}`);
+  }
+  const names = giveUpSteps({ provider, store, recordPath, save, out, sleep, settleMs, now, stranger,
+    accessTo: record => accessTo(record), isGone: (...step) => isGone(...step), seesAccount: record => seesAccount(record) });
+
   // The two ways out of an unknown step (B2). Both are recorded.
-  async function settle(record, { resolve, abandon }) {
+  async function settle(record, { resolve, abandon, verb = 'install', cancel, deleteStore, actor }) {
     for (const kind of abandon ?? []) {
-      if (record.steps[kind]?.state !== 'sent' || kindOf(kind) === 'database') continue;
-      // The generation of a store that a move or a restore holds is theirs to change.
-      if (record.move) refuse(`${kind} was not given up, and nothing was changed. ${wayOut(record) ?? moveOpen(record, recordPath)}`);
-      if (record.restore) refuse(`${kind} was not given up, and nothing was changed. ${restoreLine(record, recordPath)}`);
+      if (record.steps[kind]?.state === 'sent' && kindOf(kind) !== 'database') heldStore(record, kind);
     }
     // In the order of creation: a link is read from a resource that is resolved first.
     const at = key => provider.order.indexOf(kindOf(key));
     const given = Object.entries(resolve ?? {}).sort(([a], [b]) => at(a) - at(b));
     for (const [kind, id] of given) {
       const step = record.steps[kind];
-      if (step?.state !== 'sent') refuse(`No unknown step is named ${kind}. Nothing was changed.`);
+      // A step that an older package gave up can still be found.
+      if (step?.state !== 'sent' && !oldGivenUp(record).includes(kind)) refuse(`No unknown step is named ${kind}. Nothing was changed.`);
       const found = await provider.kinds[kindOf(kind)].read(id);
       // The provider can add characters to a name, so the name that it gives is the one that is kept.
       if (!found || !await owned(record, kind, { ...step, name: found.name, id }, found)) {
@@ -144,11 +151,19 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       record.steps[kind] = { ...step, name: found.name, state: 'created', id, resolvedByOperator: now() };
       save(record);
     }
-    for (const kind of abandon ?? []) {
-      const step = record.steps[kind];
-      if (step?.state !== 'sent') refuse(`No unknown step is named ${kind}. Nothing was changed.`);
-      record.steps[kind] = { ...step, state: 'abandoned', abandonedByOperator: now() };
+    const kinds = [...new Set(abandon)];
+    for (const kind of kinds) {
+      if (record.steps[kind]?.state !== 'sent') refuse(`No unknown step is named ${kind}. Nothing was changed.`);
+    }
+    for (const kind of kinds.filter(kind => kindOf(kind) === 'database')) {
+      record.steps[kind] = { ...record.steps[kind], state: 'abandoned', abandonedByOperator: now() };
       save(record);
+    }
+    // A create of the service can land late, so its step is given up only when the store refuses that service.
+    const parts = kinds.filter(kind => kindOf(kind) !== 'database');
+    if (parts.length) {
+      await names.giveUp(record, parts, { actor, command: [verb, cancel && '--cancel', deleteStore && '--delete-store',
+        ...parts.map(kind => `--abandon-step ${kind}`)].filter(Boolean).join(' ') });
     }
   }
 
@@ -162,10 +177,9 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     return false;
   }
   // The same refusals for all that "install" makes, before it makes, changes or deletes anything (#4749).
-  function canMakeAll(record, origin) {
+  function canMakeAll(record) {
     allMade(record, ['database']);
     allMade(record, needed);
-    if (origin && provider.needsDomain?.(origin)) allMade(record, ['domain']);
   }
 
   // Write the step before the create call, and the id when the reply comes (B1).
@@ -453,8 +467,13 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       if (unknownSteps(record).length) refuse([...unknownSteps(record).map(unknownLine), ...record.move ? [wayOut(record)] : []].join('\n'));
       await present(record, record.move?.key);
       if (options.writes === undefined) await sameSwitch(record);
+      // The same for a step that an older package gave up, and the end of a change that stopped. It comes before the
+      // refusal of an older store, so that the older package can go on with this record.
+      const old = oldGivenUp(record);
+      for (const kind of old) heldStore(record, kind);
+      if (old.length || record.fence) await names.giveUp(record, old, { actor: options.actor, command: 'install' });
       await notOld(record);
-      canMakeAll(record, options.origin ?? record.origin ?? record.wantedOrigin);
+      canMakeAll(record);
 
       // The switch of the owner. Without the option the recorded value stays; a new record has it off.
       if (options.writes !== undefined) record.writes = options.writes === 'on';
@@ -486,6 +505,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
       await deploy(record, bundle);
       await provider.route(record, ensure);
+      await names.endNames(record);
       const problems = await provider.check(record);
       const off = await notOn(record);
       if (off) problems.push(off);
@@ -607,7 +627,9 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       if (record.move) refuse(record.restore ? OLD_MOVE : wayOut(record) ?? UNFINISHED);
       store.ready(provider.name);
       if (unknownSteps(record).length) refuse(unknownSteps(record).map(unknownLine).join('\n'));
-      const left = serviceLeft(record), deleted = left === 'none' && needed.every(kind => record.steps[kind]?.state === 'deleted');
+      // A part that was given up counts as deleted: the store refuses it after the restore.
+      const isOut = kind => record.steps[kind]?.state === 'deleted' || record.steps[kind]?.state !== 'created' && givenUp(record).some(item => item.kind === kind);
+      const left = serviceLeft(record), deleted = left === 'none' && needed.every(isOut);
       if (record.steps.database?.state !== 'created' || left === 'none' && !deleted) refuse('The install is not complete. Nothing was changed.');
       if (left === 'part') refuse(PART_LEFT);
       if (!record.origin && !deleted) refuse('The install is not complete. Nothing was changed.');
@@ -624,11 +646,13 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         // file restore closes the store first and gives it the next generation.
         async stopped() {
           if (deleted) {
-            if (options.from !== 'file') refuse('The service is deleted, so only the file of the copy is put back. Use --from file: it closes the store first. Nothing was changed.');
+            if (options.from !== 'file') refuse('There is no service, so only the file of the copy is put back. Use --from file: it closes the store first. Nothing was changed.');
             for (const kind of needed) {
-              const there = await stillThere(kind, record.steps[kind]);
+              const there = record.steps[kind]?.state === 'deleted' && await stillThere(kind, record.steps[kind]);
               if (there) refuse(`${there} Nothing was changed.`);
             }
+            const there = (await names.namesOf(record)).find(({ good }) => !good);
+            if (there) refuse(`${there.text} Nothing was changed.`);
           } else if (!await serviceOff(record)) {
             refuse('The record, the settings of the service and the running service must all say that writes are off. Run "install --writes off" first. Nothing was changed.');
           }
@@ -728,7 +752,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     out(switchText(record));
     for (const step of unknownSteps(record)) bad(unknownLine(step));
     for (const [kind, step] of Object.entries(record.steps)) {
-      if (step.state === 'abandoned') out(`abandoned by you, not checked: ${kind} ${step.name}`);
+      if (step.state === 'abandoned' && kindOf(kind) === 'database') out(`abandoned by you, not checked: ${kind} ${step.name}`);
       if (step.state === 'deleted') {
         out(`removed${step.unproven ? ' by your choice, not proven' : ''}: ${kind} ${step.name}`);
         const there = await stillThere(kindOf(kind), step);
@@ -746,6 +770,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       } catch { bad(`${kind} ${step.name}: not read`); }
       for (const line of await listHints(kindOf(kind), step, record)) out(line);
     }
+    for (const { good: ok, text } of await names.namesOf(record)) (ok ? out : bad)(text);
     if (record.restore) bad(restoreLine(record, recordPath));
     const way = record.move && wayOut(record);
     if (record.move) bad(way || moveOpen(record, recordPath));
@@ -781,7 +806,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         const { writer } = state, ours = writer?.storeId === record.storeId, sameTurn = writer?.generation === record.generation;
         // A paused or retired store, or one of another generation, takes no write of this install.
         const shut = !ours || !state.version || writer.phase === 'active' && sameTurn ? ''
-          : ` It takes no write: it is ${sameTurn ? 'paused or retired' : `of writer generation ${writer.generation}, and the record has ${record.generation}`}.`;
+          : ` It takes no write: it is ${sameTurn ? 'paused or retired' : `of writer generation ${writer.generation}, and the record has ${record.generation}`}.${record.fence && !unknownSteps(record).length ? ' A command that changes it stopped. Run "install".' : ''}`;
         (ours && !shut && state.version === store.version ? out : bad)(
           `store: schema ${state.version} (package ${store.version}), writer ${ours ? 'this install' : 'NOT this install'}, passkeys ${state.passkeys}${shut && `.${shut}`}`);
         if (state.version === store.version) {
@@ -817,6 +842,12 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     }
     if (absent < DELETE_READS) return false;
     return !(await api.list()).some(item => item.id === step.id || item.name === step.name);
+  }
+
+  // Bunny takes two resources with one name, so the name alone does not say which one is there.
+  async function twins(kind, step) {
+    const ids = (await provider.kinds[kind].list()).filter(item => item.name === step.name && item.id !== step.id).map(item => quoted(String(item.id)));
+    return ids.length ? `The list shows this name with another id: ${ids.join(', ')}. The record holds id ${quoted(String(step.id))}. ` : '';
   }
 
   // A Bunny key of another account also reads 404 and an empty list. So before a resource is taken as gone
@@ -883,7 +914,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
             return fail('was not there before the delete, so this run proves nothing. If you deleted it, run ' +
               `"remove${options.deleteStore ? ' --delete-store' : ''} --accept-unproven-delete ${kind}".`);
           }
-          if (!await isGone(kind, step)) return fail(`is still there, or a list shows it. ${again}`);
+          if (!await isGone(kind, step)) return fail(`is still there, or a list shows it. ${await twins(kind, step)}${again}`);
           return gone('This command sent no delete, and only a read says that it is absent.');
         }
         const other = step.deleteSent !== provider.keyMark;
@@ -891,7 +922,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
           return fail('is not found, with another key than the one that sent the delete. Use that key, or see ' +
             `--accept-unproven-delete ${kind}.`);
         }
-        if (!await isGone(kind, step)) return fail(`is still there, or a list shows it. ${again}`);
+        if (!await isGone(kind, step)) return fail(`is still there, or a list shows it. ${await twins(kind, step)}${again}`);
         return gone(other && 'The delete was sent with another key, and only this key read that it is absent.');
       }
       const why = await stranger(record, key, step, before);
@@ -909,7 +940,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         throw error;
       }
       // The list also shows that the key was not lost.
-      if (!await isGone(kind, step)) return fail(`is still there, or a list shows it. ${again}`);
+      if (!await isGone(kind, step)) return fail(`is still there, or a list shows it. ${await twins(kind, step)}${again}`);
     } catch { return fail(`delete or read failed. ${again}`); }
     return gone();
   }
@@ -958,12 +989,12 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
   // A pull zone that remove cannot show to be ours is left to the owner. The record is the only list of
   // what is live, so nothing lets it go before every other step is proven or kept by choice.
-  function zoneAdvice(record, options, foreign, live) {
+  function zoneAdvice(record, options, foreign, live, namesGone) {
     const zone = record.steps.pullzone;
     const accepted = zone?.state === 'deleted' && zone.unproven;
     if (!accepted && foreign.get('pullzone') !== 'no-script') return [];
     const said = Object.entries(record.steps).filter(([kind, step]) => kind !== 'pullzone' && step.unproven && !live.has(kind));
-    const onlyZone = !record.store.rotation && Object.entries(record.steps).every(([kind, step]) => kind === 'pullzone' ||
+    const onlyZone = namesGone && !record.store.rotation && Object.entries(record.steps).every(([kind, step]) => kind === 'pullzone' ||
       (step.state === 'deleted' && !live.has(kind)) ||
       (kindOf(kind) === 'database' && step.state === 'created' && !options.deleteStore && !foreign.has(kind)));
     if (!onlyZone) return [`Do not delete the record yet: run "remove${options.deleteStore ? ' --delete-store' : ''}" again until this is the only line left.`];
@@ -1053,6 +1084,9 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       }
       for (const step of unknownSteps(record)) { confirmed = false; out(unknownLine(step)); }
       const created = kind => record.steps[kind]?.state === 'created' && !foreign.has(kind);
+      // Before the script goes: a pull zone that was given up is known by it.
+      const namesGone = await names.removeNames(record);
+      confirmed = namesGone && confirmed;
       const drop = async kind => {
         const result = await deleteOne(record, kind, accept.has(kind), options);
         confirmed = result.confirmed && confirmed;
@@ -1134,13 +1168,13 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       save(record);
       if (!open) dropSnapshot(recordPath);
       for (const [kind, step] of Object.entries(record.steps)) {
-        if (step.state === 'abandoned') out(`abandoned by you, not checked: ${kind} ${step.name}`);
+        if (step.state === 'abandoned' && kindOf(kind) === 'database') out(`abandoned by you, not checked: ${kind} ${step.name}`);
         if (step.unproven) {
           confirmed = false;
           out(`removed by your choice, not proven: ${kind} ${step.name}`);
         }
       }
-      for (const line of zoneAdvice(record, options, foreign, live)) out(line);
+      for (const line of zoneAdvice(record, options, foreign, live, namesGone)) out(line);
       for (const kind of provider.order) {
         if (record.steps[kind]?.state === 'deleted') for (const line of await listHints(kind, record.steps[kind], record)) out(line);
       }

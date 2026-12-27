@@ -2,29 +2,14 @@
 // provider. Then "install" runs, and each step that a text names runs as it is printed, at most 6 steps, until "status"
 // gives 0. A command that is refused two times is a fail.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { removeLocal } from './install/local.mjs';
-import { CONFIRM, CREATES, HOSTED, HOSTS, TOKEN, environments, fixture, isMove, nameOf, nextSecond, openMove, shellWords, takesWrites } from './fixtures/store-install.mjs';
+import { CONFIRM, CREATES, HOSTED, HOSTS, TOKEN, environments, fixture, isMove, nameOf, nextSecond, olderPackage, openMove, shellWords, takesWrites } from './fixtures/store-install.mjs';
 
 const older = await olderPackage();
-async function olderPackage() {
-  const root = fileURLToPath(new URL('..', import.meta.url)), to = await mkdtemp(join(tmpdir(), 'pf-older-'));
-  process.once('exit', () => rmSync(to, { recursive: true, force: true }));
-  try {
-    execFileSync('git', ['-C', root, 'archive', '-o', join(to, 'older.tar'), 'v0.8.0', 'management', 'deploy', 'package.json'], { stdio: 'ignore' });
-    execFileSync('tar', ['-xf', join(to, 'older.tar'), '-C', to]);
-    const at = path => import(pathToFileURL(join(to, 'management', path)).href);
-    const [{ runManage: run }, { hostedStore }] = await Promise.all(['install/command.mjs', 'install/store-ops.mjs'].map(at));
-    return { name: 'the code of v0.8.0', run, store: fetchImpl => hostedStore({ fetchImpl, sleep: async () => {} }) };
-  } catch { return { name: 'this package with store version 3 (the tag v0.8.0 is not here)', run: null }; }
-}
 
 const STEPS = 6;
 // The steps that a text names, in their order. A right to take away is work of the owner and no step.
@@ -314,7 +299,7 @@ for (const host of HOSTED) {
     if (open) {
       const no = await restore('bookmark', '--confirm-lost-writes', '0');
       assert.equal(no.code, 2, no.text);
-      assert.match(no.text, /The service is deleted, so only the file of the copy is put back\. Use --from file/);
+      assert.match(no.text, /There is no service, so only the file of the copy is put back\. Use --from file/);
     }
     for (const [id, script] of kept) at.state.scripts.set(id, script);
     const there = await restore('file', '--confirm-lost-writes', '0');
@@ -997,9 +982,9 @@ for (const [host, kind, path] of PARTS) for (const by of ['a cut-off remove', 'a
   }));
 }
 
-// #4749: what "install" cannot make again is said before it makes, changes or deletes anything.
+// #4749: a given up service is made again, and what "install" cannot make again is said before it makes, changes or deletes anything.
 for (const host of HOSTED) {
-  test(`${host}: install refuses an abandoned service before it makes a new store`, () => fixture(host, 0, async at => {
+  test(`${host}: install makes a given up service again, also with a new store`, () => fixture(host, 0, async at => {
     assert.equal((await at.run('remove')).code, 0);
     const [method, path] = CREATES[host];
     at.hooks.before = (url, init) => {
@@ -1010,11 +995,9 @@ for (const host of HOSTED) {
     for (const kind of host === 'bunny' ? ['script', 'pullzone'] : ['script']) await at.run('install', '--abandon-step', kind);
     await at.run('remove', '--delete-store');
     assert.equal(at.state.databases.size, 0);
-    const before = at.read();
     const said = await at.run('install');
-    assert.deepEqual([said.code, at.state.databases.size, at.state.scripts.size], [2, 0, 0], said.text);
-    assert.match(said.text, /This record abandoned script/);
-    assert.deepEqual(at.read().steps, before.steps);
+    assert.deepEqual([said.code, at.state.databases.size, at.state.scripts.size], [0, 1, 1], said.text);
+    await takesWrites(at);
   }));
 }
 
@@ -1030,18 +1013,12 @@ test('bunny: install refuses a part of a service before it takes a new host name
   assert.equal(at.read().origin, before.origin);
 }));
 
-test('cloudflare: install refuses an abandoned custom domain before it sends code', () => fixture('cloudflare', 0, async at => {
-  const { origin } = at.read(), sent = [];
+test('cloudflare: install makes a given up custom domain again', () => fixture('cloudflare', 0, async at => {
   at.hooks.before = (url, init) => {
     if (init?.method === 'PUT' && /\/workers\/domains$/.test(new URL(url).pathname)) throw new Error('connection reset');
   };
   assert.notEqual((await at.run('install', '--origin', 'https://manage.example.com')).code, 0);
-  at.hooks.before = (url, init) => { if (init?.method === 'PUT') sent.push(url); };
-  const said = await at.run('install', '--abandon-step', 'domain');
-  assert.deepEqual([said.code, sent], [2, []], said.text);
-  assert.match(said.text, /This record abandoned domain/);
   at.hooks.before = null;
-  // The name of the provider needs no custom domain.
-  const back = await at.run('install', '--origin', origin);
-  assert.equal(back.code, 0, back.text);
+  const said = await at.run('install', '--abandon-step', 'domain');
+  assert.deepEqual([said.code, at.state.domains.size, at.read().origin], [0, 1, 'https://manage.example.com'], said.text);
 }));

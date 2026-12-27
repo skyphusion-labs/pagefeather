@@ -1,12 +1,15 @@
 // An install of this package with the fake providers or a local store file, for the tests of "upgrade", "restore"
 // and "remove" (#4692).
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import process from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fakeCloud, freshOf } from './fake-providers.mjs';
 import { bytesOf, databaseOf } from './sqlite-bytes.mjs';
 import { runManage } from '../install/command.mjs';
@@ -135,26 +138,41 @@ export async function openMove(at, stop, by = at) {
   assert.deepEqual([Boolean(move.pointed), storeId === move.source.storeId], [stop === 'pointed', stop !== 'pointed']);
   if (stop !== 'cancelling') assert.equal(await newest() === 'writer.moved', stop === 'retired', await newest());
 }
-export const takesWrites = async at => {
+export const takesWrites = async (at, tenant = 'after') => {
   const end = await at.run('status');
   assert.equal(end.code, 0, end.text);
-  const made = await at.run('tenant add', '--tenant', 'after');
+  const made = await at.run('tenant add', '--tenant', tenant);
   assert.equal(made.code, 0, made.text);
 };
+// The code of v0.8.0. run is null where this clone does not have the tag.
+export async function olderPackage() {
+  const root = fileURLToPath(new URL('../..', import.meta.url)), to = await mkdtemp(join(tmpdir(), 'pf-older-'));
+  process.once('exit', () => rmSync(to, { recursive: true, force: true }));
+  try {
+    execFileSync('git', ['-C', root, 'archive', '-o', join(to, 'older.tar'), 'v0.8.0', 'management', 'deploy', 'package.json'], { stdio: 'ignore' });
+    execFileSync('tar', ['-xf', join(to, 'older.tar'), '-C', to]);
+    const at = path => import(pathToFileURL(join(to, 'management', path)).href);
+    const [{ runManage: run }, { hostedStore }] = await Promise.all(['install/command.mjs', 'install/store-ops.mjs'].map(at));
+    return { name: 'the code of v0.8.0', run, store: fetchImpl => hostedStore({ fetchImpl, sleep: async () => {} }) };
+  } catch { return { name: 'this package with store version 3 (the tag v0.8.0 is not here)', run: null }; }
+}
+
 // The create call of the service of each host. loseCreate: that call does not arrive, so its steps are "sent".
 export const CREATES = { cloudflare: ['PUT', /\/workers\/scripts\/[^/]+$/], bunny: ['POST', /\/compute\/script$/] };
 export async function loseCreate(at, host, ...words) {
   const [method, path] = CREATES[host];
-  let lost = 0;
+  let lost = 0, request;
   at.hooks.before = (url, init) => {
     if (init?.method !== method || !path.test(new URL(url).pathname)) return;
     lost++;
+    request = { url, init };
     throw new Error('connection reset');
   };
   const said = await at.run('install', ...words);
   at.hooks.before = null;
   assert.deepEqual([lost, said.code === 0], [1, false], said.text);
-  return said;
+  // late(): the same call arrives now.
+  return { ...said, late: () => at.send(request.url, request.init) };
 }
 
 // Each command that a message prints is run as it is printed. The words are split by the rules of a shell for plain
