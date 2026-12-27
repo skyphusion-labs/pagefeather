@@ -1474,15 +1474,15 @@ for nm in names_l:
 dropped = len(names_l) - len(kept)
 print(",".join(kept) + (" (+%d more)" % dropped if dropped else ""))
 try:
-    mine = [n for n in failed_l if str(n).startswith("customer:")]
+    mine = [x_check for x_check in failed_l if str(x_check).startswith("customer:")]
     if mine:
         seen = doc["customer"]
         def word(v, allowed):
             return v if v in allowed else "other"
         def got(row):
             return word(row.get("got", "none"), ("new", "old", "none"))
-        def req(k):
-            row = seen.get(k)
+        def req(x_req):
+            row = seen.get(x_req)
             if row is None:
                 return "none"
             status, code = row.get("status"), row.get("code")
@@ -1491,10 +1491,10 @@ try:
                 return out
             return out + "/" + (code if isinstance(code, str) and re.fullmatch("[a-z0-9_-]{1,31}", code) else "other")
         fields = doc["checks"][mine[0]]["fields"]
-        wrong = [k for k in ("username", "roles", "email", "first_name", "last_name", "name", "login") if fields.get(k) is False]
-        lines = ["requests: " + " ".join("%s=%s" % (k, req(k)) for k in ("find", "save", "name", "read")),
+        wrong = [x_field for x_field in ("username", "roles", "email", "first_name", "last_name", "name", "login") if fields.get(x_field) is False]
+        lines = ["requests: " + " ".join("%s=%s" % (x_req, req(x_req)) for x_req in ("find", "save", "name", "read")),
                  "read back: answer=%s read=%s again=%s wrong=%s" % (word(seen.get("answer", "none"), ("new", "old", "none")), got(seen.get("read") or {}),
-                     ",".join(got(r) for r in seen.get("again", [])[:2]) or "none", ",".join(wrong) or "none")]
+                     ",".join(got(x_row) for x_row in seen.get("again", [])[:2]) or "none", ",".join(wrong) or "none")]
         print("\n".join(lines))
 except Exception:
     pass' "$2/seed.json" 2>/dev/null) || names="seed.json not read"
