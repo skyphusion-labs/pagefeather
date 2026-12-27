@@ -188,7 +188,7 @@ for (const host of ['cloudflare', 'bunny']) {
       const off = await run('install', '--writes', 'off');
       assert.equal(off.code, 3, off.text);
       assert.match(off.text, /^not confirmed: the published code is not the recorded code/m);
-      assert.match(off.text, host === 'cloudflare' ? /^not confirmed: version URLs are on$/m
+      assert.match(off.text, host === 'cloudflare' ? /^not confirmed: version URLs are on\. Run "install"$/m
         : /^not confirmed: the draft of the script is not the recorded code/m);
       assert.equal(service(state).on(), false);
       assert.deepEqual(state.calls.filter(call => /\/publish$/.test(call)), []);

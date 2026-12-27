@@ -182,6 +182,10 @@ async function loadRows(driver, copy, generation) {
 const nextWriter = (storeId, generation) =>
   statement('UPDATE writer_authority SET generation = ? WHERE singleton = 1 AND store_id = ? AND generation < ?', [generation, storeId, generation]);
 
+// For a store of version 2 or 3, which has no claim of this package: only from the generation that the caller read.
+export const raiseOlder = (driver, storeId, from) => driver.atomic([statement(
+  "UPDATE writer_authority SET generation = ? WHERE singleton = 1 AND store_id = ? AND generation = ? AND phase = 'active'", [from + 1, storeId, from])]);
+
 // Everything but the generation of the writer row must be as in the copy.
 async function sameAsCopy(driver, copy, { from }, generation) {
   if (await storedVersion(driver) !== from || await schemaDigest(driver) !== await schemaDigest(copy)) return false;

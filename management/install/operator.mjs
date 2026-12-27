@@ -8,7 +8,7 @@ import { SCHEMA_VERSION, storedVersion, verifySchema } from '../schema.mjs';
 import { MAX_TTL, checks, managementStore, newClaimId } from '../store.mjs';
 import { HIDDEN, auditLines, tenantLine } from './audit-lines.mjs';
 import { enablePasskey } from './passkey-enable.mjs';
-import { commandLine, defaultRecord, EMPTY_STORE, refuse, requireAcceptedHost, restoreLine } from './record.mjs';
+import { commandLine, defaultRecord, EMPTY_STORE, OPEN_FENCE, openFence, refuse, requireAcceptedHost, restoreLine } from './record.mjs';
 import { versionOf } from './store-upgrade.mjs';
 
 // Bunny Database can lose a write that it reported, inside 10 seconds or 4096 frames (N9).
@@ -115,7 +115,7 @@ export async function openStore(driver, record, path) {
   const store = managementStore(driver, { storeId: record.storeId, generation: record.generation });
   const writer = await store.writers.get();
   if (writer?.store_id !== record.storeId || writer.generation !== record.generation || writer.phase !== 'active') {
-    refuse('This install is not the active writer of the store. Nothing was changed.');
+    refuse(`This install is not the active writer of the store. Nothing was changed.${openFence(record) ? ` ${OPEN_FENCE}` : ''}`);
   }
   return store;
 }

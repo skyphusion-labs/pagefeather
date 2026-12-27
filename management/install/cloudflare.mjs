@@ -6,7 +6,7 @@ import { WRITES_VAR, writesEnabled } from '../hosts/guard.mjs';
 import { GENERATION_VAR, STORE_ID_VAR } from '../hosts/store-vars.mjs';
 import { apiClient, required } from './api.mjs';
 import { safeText } from './provider-reason.mjs';
-import { switchDiffers } from './record.mjs';
+import { needsDomain, switchDiffers } from './record.mjs';
 
 const COMPATIBILITY_DATE = '2025-09-01';
 
@@ -38,7 +38,7 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
   }
 
   const subdomain = async () => required((await call('GET', `${root}/workers/subdomain`)).result?.subdomain);
-  const usesDefaultName = record => new URL(record.origin).hostname.endsWith('.workers.dev');
+  const usesDefaultName = record => !needsDomain(record.origin);
 
   const kinds = {
     database: {
@@ -103,9 +103,13 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
     // A custom domain also has to lead to the Worker of this install.
     belongs: async (record, kind, id, found) => kind !== 'domain' || found.service === record.name,
     kinds,
+    // The ids of the resources with this name. One name has one resource at most.
+    idsOf: async (kind, name) => kind === 'script' ? await kinds.script.read(name) ? [name] : []
+      : (await kinds[kind].list()).filter(item => item.name === name).map(item => item.id),
     // The first call of an install. It is a read, so it can wait for a new token.
     awaitKey: () => call('GET', `${root}/d1/database?per_page=10`, { newKey: true }),
     order: ['database', 'script', 'domain'],
+    needsDomain,
     removeOrder: ['domain', 'script'],
     names: record => ({ database: record.name, script: record.name,
       domain: record.origin ? new URL(record.origin).hostname : null }),
@@ -146,8 +150,8 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
     async check(record) {
       const problems = [];
       const state = (await call('GET', `${script(record.name)}/subdomain`)).result ?? {};
-      if (state.previews_enabled !== false) problems.push('version URLs are on');
-      if (state.enabled !== usesDefaultName(record)) problems.push('the workers.dev route is wrong');
+      if (state.previews_enabled !== false) problems.push('version URLs are on. Run "install"');
+      if (state.enabled !== usesDefaultName(record)) problems.push('the workers.dev route is wrong. Run "install"');
       const settings = (await call('GET', `${script(record.name)}/settings`)).result?.bindings ?? [];
       const origin = settings.find(binding => binding.name === ORIGIN_VAR);
       if (switchOn(settings) !== (record.writes === true)) problems.push(switchDiffers(switchOn(settings), record));
@@ -156,7 +160,7 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
         if (origin.text !== record.origin) problems.push('the Worker has another origin');
         const value = name => settings.find(binding => binding.name === name).text;
         if (value(STORE_ID_VAR) !== record.storeId || value(GENERATION_VAR) !== String(record.generation)) {
-          problems.push('the Worker names another store');
+          problems.push('the Worker names another store or another writer generation. Run "install"');
         }
       } catch { problems.push('the Worker has bindings that install did not send, or another database'); }
       return problems;

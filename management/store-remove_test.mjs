@@ -2,29 +2,14 @@
 // provider. Then "install" runs, and each step that a text names runs as it is printed, at most 6 steps, until "status"
 // gives 0. A command that is refused two times is a fail.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { removeLocal } from './install/local.mjs';
-import { CONFIRM, HOSTED, HOSTS, TOKEN, environments, fixture, isMove, nameOf, nextSecond, shellWords } from './fixtures/store-install.mjs';
+import { CONFIRM, CREATES, HOSTED, HOSTS, TOKEN, environments, fixture, isMove, nameOf, nextSecond, olderPackage, openMove, shellWords, takesWrites } from './fixtures/store-install.mjs';
 
 const older = await olderPackage();
-async function olderPackage() {
-  const root = fileURLToPath(new URL('..', import.meta.url)), to = await mkdtemp(join(tmpdir(), 'pf-older-'));
-  process.once('exit', () => rmSync(to, { recursive: true, force: true }));
-  try {
-    execFileSync('git', ['-C', root, 'archive', '-o', join(to, 'older.tar'), 'v0.8.0', 'management', 'deploy', 'package.json'], { stdio: 'ignore' });
-    execFileSync('tar', ['-xf', join(to, 'older.tar'), '-C', to]);
-    const at = path => import(pathToFileURL(join(to, 'management', path)).href);
-    const [{ runManage: run }, { hostedStore }] = await Promise.all(['install/command.mjs', 'install/store-ops.mjs'].map(at));
-    return { name: 'the code of v0.8.0', run, store: fetchImpl => hostedStore({ fetchImpl, sleep: async () => {} }) };
-  } catch { return { name: 'this package with store version 3 (the tag v0.8.0 is not here)', run: null }; }
-}
 
 const STEPS = 6;
 // The steps that a text names, in their order. A right to take away is work of the owner and no step.
@@ -314,7 +299,7 @@ for (const host of HOSTED) {
     if (open) {
       const no = await restore('bookmark', '--confirm-lost-writes', '0');
       assert.equal(no.code, 2, no.text);
-      assert.match(no.text, /The service is deleted, so only the file of the copy is put back\. Use --from file/);
+      assert.match(no.text, /There is no service, so only the file of the copy is put back\. Use --from file/);
     }
     for (const [id, script] of kept) at.state.scripts.set(id, script);
     const there = await restore('file', '--confirm-lost-writes', '0');
@@ -438,44 +423,6 @@ test('bunny: a store that the older package removed the service of, and could no
 // A store move that stopped, and then a service that is gone. Each command names one way, and that way ends at a store
 // that takes a write.
 const NO_LIE = /Nothing was changed/, MOVE = [['move-store'], ['move-store', '--cancel']];
-// stop: the last thing that the move did.
-async function openMove(at, stop, by = at) {
-  // Each call after this one is lost.
-  const local = at.read().provider === 'local', cut = () => { at.hooks.before = () => { throw new Error('connection reset'); }; };
-  at.hooks.options = { lossWindow: 0 };
-  // A local store has no network: the text that names the state ends the command. For "retired", another program holds
-  // the new store, so that its open is refused.
-  let held;
-  const halt = local ? () => { throw new Error('stopped'); } : cut;
-  if (local && ['retired', 'cancelling'].includes(stop)) at.hooks.line = line => {
-    if (!/^Keep .*move-snapshot/.test(line)) return;
-    held = new DatabaseSync(at.read().move.path);
-    held.exec('BEGIN IMMEDIATE');
-  };
-  if (stop === 'paused') at.hooks.line = line => { if (/^The old store is paused/.test(line)) halt(); };
-  const newest = () => at.live(db => db.prepare('SELECT event FROM audit ORDER BY seq DESC LIMIT 1').get().event);
-  if (['retired', 'cancelling'].includes(stop)) at.hooks.after = async () => { if (await newest() === 'writer.moved') cut(); };
-  if (stop === 'pointed') at.hooks.line = line => { if (/^The new store is active/.test(line)) halt(); };
-  assert.notEqual((await by.run('move-store')).code, 0);
-  held?.close();
-  if (stop === 'cancelling' && local) at.edit(record => { record.move.cancelling = true; });
-  else if (stop === 'cancelling') {
-    at.hooks.before = null;
-    at.hooks.after = async () => { if (at.read().move.cancelling) cut(); };
-    assert.notEqual((await by.run('move-store', '--cancel')).code, 0);
-    assert.equal(at.read().move.cancelling, true);
-  }
-  at.hooks.line = at.hooks.before = at.hooks.after = null;
-  const { move, storeId } = at.read();
-  assert.deepEqual([Boolean(move.pointed), storeId === move.source.storeId], [stop === 'pointed', stop !== 'pointed']);
-  if (stop !== 'cancelling') assert.equal(await newest() === 'writer.moved', stop === 'retired', await newest());
-}
-const takesWrites = async at => {
-  const end = await at.run('status');
-  assert.equal(end.code, 0, end.text);
-  const made = await at.run('tenant add', '--tenant', 'after');
-  assert.equal(made.code, 0, made.text);
-};
 for (const host of HOSTED) for (const stop of ['paused', 'retired', 'pointed', 'cancelling']) for (const end of MOVE) {
   if (stop === 'cancelling' && end.length === 1) continue;
   test(`${host}: a move that stopped, then remove and install, takes writes again: ${stop}, ${end.join(' ')}`, () => fixture(host, 0, async at => {
@@ -959,4 +906,119 @@ for (const verb of ['install', 'upgrade']) test(`local: the right store ends the
   await at.live(db => db.exec("UPDATE writer_authority SET store_id = 'another-store'"));
   await run();
   assert.ok(at.read().store.deleting);
+}));
+
+// #4749: the create request of a service does not arrive, and the owner gives that step up. The store and its record
+// are whole, so the printed commands must lead back to a service on the same store.
+for (const host of HOSTED) for (const then of ['nothing', 'remove', 'remove --delete-store']) {
+  test(`${host}: an abandoned service step, then ${then}: the printed commands give a service again`, () => fixture(host, 0, async at => {
+    await at.live(db => db.exec(`INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t', 'p');
+      INSERT INTO sites (tenant, id) VALUES ('t', 's');
+      INSERT INTO tokens (digest, tenant, principal, expires_at) VALUES ('${TOKEN}', 't', 'p', 9999999999999)`));
+    const rows = () => at.live(db => ['tenants', 'principals', 'sites', 'tokens'].map(table => db.prepare(`SELECT * FROM ${table}`).all()));
+    const before = await rows(), { storeId, steps: { database } } = at.read();
+    assert.equal((await at.run('remove')).code, 0);
+    let lost = 0;
+    const [method, path] = CREATES[host];
+    at.hooks.before = (url, init) => {
+      if (init?.method !== method || !path.test(new URL(url).pathname)) return;
+      lost++;
+      throw new Error('connection reset');
+    };
+    const stop = await at.run('install');
+    at.hooks.before = null;
+    const kinds = [...new Set([...stop.text.matchAll(/--abandon-step ([a-z]+)/g)].map(([, kind]) => kind))];
+    assert.deepEqual([lost, stop.code === 0, at.state.scripts.size, kinds[0]], [1, false, 0, 'script'], stop.text);
+    await at.run('install', ...kinds.flatMap(kind => ['--abandon-step', kind]));
+    if (then !== 'nothing') await at.run(...then.split(' '));
+    const { why, log } = await follow(at);
+    assert.equal(why, undefined, `${why}\n${log.join('\n')}`);
+    assert.equal(at.state.scripts.size, 1);
+    assert.equal(at.state.databases.size, 1);
+    if (then.endsWith('store')) return;
+    assert.deepEqual([at.read().storeId, at.read().steps.database.id], [storeId, database.id]);
+    assert.deepEqual(await rows(), before);
+  }));
+}
+
+// #4791: a part of the service is gone and the record still has it, because "remove" was cut off or because another
+// hand deleted the part. The printed commands lead back to a service on the same store.
+const PARTS = [['cloudflare', 'script', '/workers/scripts/'], ['cloudflare', 'domain', '/workers/domains/'],
+  ['bunny', 'pullzone', '/pullzone/'], ['bunny', 'script', '/compute/script/']];
+for (const [host, kind, path] of PARTS) for (const by of ['a cut-off remove', 'another hand']) {
+  test(`${host}: the ${kind} is gone after ${by}: the printed commands give a service again`, () => fixture(host, 0, async at => {
+    if (kind === 'domain') assert.equal((await at.run('install', '--origin', 'https://manage.example.com')).code, 0);
+    await at.live(db => db.exec("INSERT INTO tenants VALUES ('t')"));
+    const { storeId, steps } = at.read(), environment = Object.values(environments[host])[0];
+    if (by === 'another hand') {
+      const url = host === 'bunny' ? `https://api.bunny.net${path}${steps[kind].id}`
+        : `https://api.cloudflare.com/client/v4/accounts/fixture-account${path}${steps[kind].id}`;
+      const gone = await at.send(url, { method: 'DELETE', headers: host === 'bunny' ? { AccessKey: environment } : { authorization: `Bearer ${environment}` } });
+      assert.ok(gone.ok, `${gone.status}`);
+    } else {
+      // The provider deletes the part. The process stops before the record says so.
+      at.hooks.after = (url, init) => {
+        if (init?.method === 'DELETE' && url.includes(path)) at.hooks.before = () => { throw new Error('stopped'); };
+        if (at.hooks.before) throw new Error('stopped');
+      };
+      assert.notEqual((await at.run('remove')).code, 0);
+      at.hooks.before = at.hooks.after = null;
+    }
+    assert.deepEqual([at.read().steps[kind].state, Boolean(at.read().steps[kind].deleteSent)], ['created', by !== 'another hand']);
+    const state = await at.run('status');
+    assert.match(state.text, new RegExp(`${kind} \\S+: not there\\..* Run "remove", and then "install"`), state.text);
+    assert.equal(/another hand/.test(state.text), by === 'another hand', state.text);
+    // Without its script, a pull zone cannot be shown to be of this install. The text tells the owner to delete it.
+    const lines = [];
+    at.hooks.line = line => { lines.push(line); if (/If it does, delete it there, then run/.test(line)) at.state.pullzones.clear(); };
+    const { why, log } = await follow(at);
+    assert.equal(why, undefined, `${why}\n${log.join('\n')}`);
+    // The store is kept, and the record is the only list that names it.
+    assert.doesNotMatch(lines.join('\n'), /you can delete the record file/);
+    if (kind === 'pullzone' && by === 'another hand') assert.match(lines.join('\n'), /Keep the record: it names the store database/);
+    if (host === 'bunny' && kind === 'script' && by === 'another hand') assert.match(lines.join('\n'), /Keep the record: that script \S+ is gone is your word/);
+    assert.equal(at.read().storeId, storeId);
+    await takesWrites(at);
+  }));
+}
+
+// #4749: a given up service is made again, and what "install" cannot make again is said before it makes, changes or deletes anything.
+for (const host of HOSTED) {
+  test(`${host}: install makes a given up service again, also with a new store`, () => fixture(host, 0, async at => {
+    assert.equal((await at.run('remove')).code, 0);
+    const [method, path] = CREATES[host];
+    at.hooks.before = (url, init) => {
+      if (init?.method === method && path.test(new URL(url).pathname)) throw new Error('connection reset');
+    };
+    assert.notEqual((await at.run('install')).code, 0);
+    at.hooks.before = null;
+    await at.run('install', ...(host === 'bunny' ? ['script', 'pullzone'] : ['script']).flatMap(kind => ['--abandon-step', kind]));
+    await at.run('remove', '--delete-store');
+    assert.equal(at.state.databases.size, 0);
+    const said = await at.run('install');
+    assert.deepEqual([said.code, at.state.databases.size, at.state.scripts.size], [0, 1, 1], said.text);
+    await takesWrites(at);
+  }));
+}
+
+test('bunny: install refuses a part of a service before it takes a new host name', () => fixture('bunny', 0, async at => {
+  at.hooks.line = line => { if (/^removed: script /.test(line)) throw new Error('stopped'); };
+  assert.notEqual((await at.run('remove')).code, 0);
+  at.hooks.line = null;
+  const before = at.read();
+  assert.deepEqual([before.steps.pullzone.state, before.steps.script.state], ['created', 'deleted']);
+  const said = await at.run('install', '--origin', 'https://manage.example.com');
+  assert.equal(said.code, 2, said.text);
+  assert.match(said.text, /Only a part of script and pullzone is left\. Run "remove" first\./);
+  assert.equal(at.read().origin, before.origin);
+}));
+
+test('cloudflare: install makes a given up custom domain again', () => fixture('cloudflare', 0, async at => {
+  at.hooks.before = (url, init) => {
+    if (init?.method === 'PUT' && /\/workers\/domains$/.test(new URL(url).pathname)) throw new Error('connection reset');
+  };
+  assert.notEqual((await at.run('install', '--origin', 'https://manage.example.com')).code, 0);
+  at.hooks.before = null;
+  const said = await at.run('install', '--abandon-step', 'domain');
+  assert.deepEqual([said.code, at.state.domains.size, at.read().origin], [0, 1, 'https://manage.example.com'], said.text);
 }));

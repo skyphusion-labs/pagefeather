@@ -60,6 +60,7 @@ RUNNER_SWITCHES = (
     "uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 [python-version=3.12]",
 )
 COPY_KEYS = frozenset(SETUP + (
+    "Fetch the tag v0.8.0 (the tests with the older package)",
     "Fetch the SQLite driver",
     NPM_KEY,
     "b-dosql Worker dependencies, as locked (for the arena test)",

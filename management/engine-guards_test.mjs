@@ -182,6 +182,9 @@ test('bunny: a lost create reply takes only the linked pull zone with a name of 
   const other = otherZone(world);
   const unlinked = await world.run('install', '--resolve-step', 'script=' + script, '--resolve-step', 'pullzone=' + other);
   assert.match(unlinked.text, /is not linked to the recorded script/);
+  // One wrong id: no step of that command is saved.
+  assert.equal((await world.read()).steps.script.state, 'sent');
+  assert.equal((await world.run('install', '--resolve-step', 'script=' + script)).code, 2);
   const held = await world.run('remove');
   assert.match(held.text, /kept: script pf-mgmt-\w{8}, so that the unknown pull zone can still be resolved/);
   assert.equal(world.state.scripts.size, 1);
@@ -364,7 +367,7 @@ test('bunny: a hand-written link is not believed while the script is there', () 
   assert.ok(world.state.pullzones.has(other), removed.text);
   assert.equal(world.state.scripts.size, 1);
   assert.match(removed.text, /: the script of this install is there and is not linked to this zone/);
-  assert.doesNotMatch(removed.text, /dashboard|delete the record/);
+  assert.doesNotMatch(removed.text.split('\n').find(line => line.includes('pullzone')), /dashboard|delete the record/);
 }));
 
 // The script is removed and proven, the zone stays, and no link was kept.
@@ -394,12 +397,16 @@ test('bunny: a pull zone that cannot be shown to be ours is named, then accepted
   assert.match(early.text, /it is there, or it was not read/);
   world.state.pullzones.delete(zone);
   const unsaid = await world.run('remove');
-  assert.match(unsaid.text, /If you deleted it, see --accept-unproven-delete pullzone/);
+  assert.match(unsaid.text, /If you deleted it, run "remove --accept-unproven-delete pullzone"\./);
   const accepted = await world.run('remove', '--accept-unproven-delete', 'pullzone');
   assert.equal(accepted.code, 3, accepted.text);
   assert.match(accepted.text, /^recorded as removed, not proven: pullzone /m);
   assert.match(accepted.text, /This command sent no delete/);
-  assert.match(accepted.text, /you can delete the record file/);
+  // The store is kept, and only the record names it.
+  assert.match(accepted.text, /Keep the record: it names the store database /);
+  assert.doesNotMatch(accepted.text, /you can delete the record file/);
+  const all = await world.run('remove', '--delete-store');
+  assert.match(all.text, /you can delete the record file/);
   assert.ok((await world.read()).steps.pullzone.unproven);
 }));
 
