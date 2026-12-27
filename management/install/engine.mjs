@@ -21,9 +21,9 @@ import { upgradeStore } from './store-upgrade.mjs';
 
 // The kinds that the operator can record as removed by their own choice.
 const ACCEPTABLE = ['database', 'script', 'pullzone', 'domain'];
-// The store of a move or of an earlier one: "database2", "database3". "database" is the store of the service.
 // The problem without its command, where "install" is refused or is named after it.
 const noInstall = problem => problem.replace('. Run "install"', '');
+// The store of a move or of an earlier one: "database2", "database3". "database" is the store of the service.
 const isKept = key => key !== 'database' && kindOf(key) === 'database';
 export const DELETE_READS = 3;
 // A revoke acts some seconds after its answer (#3870), so its effect is read, once each second.
@@ -460,7 +460,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   // The new store of such a move was read and is not there: that comes before the commands of the older package.
   async function goneNew(record) {
     const { move: { key }, steps: { [key]: step } } = record;
-    if (!blocksOlder(record, key) || await provider.kinds.database.read(step.id)) return null;
+    if (!blocksOlder(record, key) || await provider.kinds.database.read(step.id).catch(() => true)) return null;
     return `The recorded ${key} ${step.name} is not there.${goneWay(record, key, step, undefined, await otherStore(key, step))}`;
   }
   const wayNow = async record => await goneNew(record) ?? wayOut(record);
