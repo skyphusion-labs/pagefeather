@@ -97,7 +97,7 @@ def _failure(name, spec_file, test, run, forms):
     dur = res.get("duration")
     ms = _ranged(int(dur), 0, SR.MAX_MS) if type(dur) in (int, float) and 0 <= dur <= SR.MAX_MS else None
     return {"name": name, "class": FT.classify(res.get("status"), message), "line": line, "column": column, "ms": ms, "run": run,
-            "text": "" if text == "(none)" else text, "other": 0, "requests": []}, masked
+            "text": "" if text == "(none)" else text, "other": 0, "requests": [], "repeats": []}, masked
 
 
 def extract(data, run=0, forms=()):
@@ -144,7 +144,9 @@ def _box_section(data, forms):
         raise ValueError("failures")
     masked, out = obj["masked"], []
     for f in obj["failures"]:
-        if not isinstance(f, dict) or set(f) != SR.FAILURE_KEYS or not isinstance(f["text"], str) or len(f["text"]) > _RAW_TEXT \
+        if isinstance(f, dict) and "repeats" not in f:   # a box of an older commit
+            f = dict(f, repeats=[])
+        if not isinstance(f, dict) or set(f) != SR.FAILURE_KEYS or not isinstance(f["repeats"], list) or len(f["repeats"]) > SR.MAX_RUN or not isinstance(f["text"], str) or len(f["text"]) > _RAW_TEXT \
                 or not isinstance(f["requests"], list) or len(f["requests"]) > SR.MAX_REQUESTS:
             raise ValueError("failure")
         _in_time(stop)
@@ -158,7 +160,15 @@ def _box_section(data, forms):
             path, n = FT.clean_path(r["path"], forms)
             masked += n
             reqs.append(dict(r, path=path))
-        out.append(dict(f, text="" if text == "(none)" else text, requests=reqs))
+        again = []
+        for r in f["repeats"]:
+            if not isinstance(r, dict) or set(r) != set(SR.REPEAT_KEYS) or not isinstance(r["text"], str) or len(r["text"]) > _RAW_TEXT:
+                raise ValueError("repeat")
+            _in_time(stop)
+            line, n = FT.clean_text(r["text"], forms)
+            masked += n
+            again.append(dict(r, text="" if line == "(none)" else line))
+        out.append(dict(f, text="" if text == "(none)" else text, requests=reqs, repeats=again))
     sec = {"state": SR.READ, "failures": sorted(out, key=lambda f: str(f["name"])), "over": obj["over"], "masked": min(masked, SR.MAX_COUNT)}
     if not SR.section_ok(sec):
         raise ValueError("section")
@@ -207,7 +217,7 @@ def _mac(key, body):
 
 
 def seal_summary(run_id, stem, arms, key):
-    """The signed object of one box. Over MAX_BYTES the largest sections become OVER_CAP until it fits."""
+    """The signed object of one box. Over MAX_BYTES the repeat lines go first, then the largest sections become OVER_CAP until it fits."""
     summary_key(run_id, stem)
     if not _arms_ok(arms):
         raise Refused("SUMMARY_SECTIONS", "the summary sections are not well formed")
@@ -217,6 +227,9 @@ def seal_summary(run_id, stem, arms, key):
         out = _canon({"state": body, "mac": _mac(k, body)})
         if len(out) <= MAX_BYTES:
             return out
+        if any(f["repeats"] for s in arms.values() for f in s["failures"]):
+            arms = {a: SR.without_repeats(s) for a, s in arms.items()}
+            continue
         arms[max(sorted(arms), key=lambda a: len(_canon(arms[a])))] = SR.no_read("OVER_CAP")
 
 

@@ -186,16 +186,43 @@ def _one(base, name):
             return 0, 0, lost
         if rep.get("config", {}).get("metadata", {}).get("pfRecording") != "off":
             return 0, 0, "bad-recording"
-        tests = []
-        for found, sp, _ in _specs(rep):
-            if found == name:
-                tests.extend(sp["tests"])
+        tests = [t for _spec, t in _tests(rep, name)]
     except (Refused, OSError, AttributeError):
         return 0, 0, lost
     if len(tests) > RUNS:
         return 0, 0, "ambiguous"
     runs, passed = _tally(tests)
     return runs, passed, "ok" if runs == RUNS else "short"
+
+
+def _tests(rep, name):
+    """(spec, test) for each test of one name in a report, in report order."""
+    return [(sp, t) for found, sp, _ in _specs(rep) if found == name for t in sp["tests"]]
+
+
+def failed_tries(plan_path, reports):
+    """(escaped name, spec file, [(run, first result)]) for each selected name of the counted run, with its failed first tries (#4807). `run` is the place of the try
+    among the repeats of the name, from 1. A name with no readable report with recording off, or with more than RUNS tries, is left out."""
+    i = 0
+    for e in json.loads(_load(plan_path, F.MAX_REPORT).decode("ascii"))["names"]:
+        if e["reason"] != "":
+            continue
+        i += 1
+        try:
+            rep = _report(_load(os.path.join(reports, "name-%d.json" % i), MAX_REPEAT_REPORT))
+            if rep is None or rep.get("config", {}).get("metadata", {}).get("pfRecording") != "off":
+                continue
+            found = _tests(rep, e["name"])
+        except (Refused, OSError, AttributeError):
+            continue
+        if not found or len(found) > RUNS:
+            continue
+        tries = []
+        for run, (_spec, t) in enumerate(found, 1):
+            res = t.get("results") if isinstance(t, dict) else None
+            if isinstance(res, list) and res and isinstance(res[0], dict) and res[0].get("status") in ("failed", "timedOut"):
+                tries.append((run, res[0]))
+        yield e["name"], found[0][0].get("file"), tries
 
 
 def count(plan, reports, arm, evidence):

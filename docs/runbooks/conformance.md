@@ -458,7 +458,7 @@ The box runs each first failure again, 5 times (#4732). The rule by name:
 | New, WooCommerce browser | 1 or more of the 5 repeats fail, or there is no count |
 | Unstable (listed in the baseline) | all 5 repeats fail, or there is no count |
 
-The report gives `N of 5 repeats passed` for each first failure with a count. For a new or unstable name with no count it gives `not repeated: <word>`. Do not clear such a name by hand. Read the word:
+The report gives `N of 5 repeats passed` for each first failure with a count. When N is less than 5 it also says `same error`, `another error`, `no repeat error` or `no first error` ([the words](../engineering/conformance.md)). The 5 repeats run on one used site, so 5 failures can be one lasting state counted 5 times. For a new or unstable name with no count it gives `not repeated: <word>`. Do not clear such a name by hand. Read the word:
 
 | Word | Meaning | Action |
 |---|---|---|

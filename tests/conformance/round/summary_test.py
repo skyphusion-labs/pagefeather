@@ -10,6 +10,7 @@ import re
 import sys
 import time
 import unittest
+from unittest import mock
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -86,7 +87,11 @@ def result(message, status="failed", duration=1200, **extra):
 
 
 def failure(**kw):
-    return dict({"name": "a.spec.ts > t", "class": "other", "line": 1, "column": 1, "ms": 1, "run": 0, "text": "x", "other": 0, "requests": []}, **kw)
+    return dict({"name": "a.spec.ts > t", "class": "other", "line": 1, "column": 1, "ms": 1, "run": 0, "text": "x", "other": 0, "requests": [], "repeats": []}, **kw)
+
+
+def again(**kw):
+    return dict({"run": 1, "class": "other", "line": 1, "text": "x"}, **kw)
 
 
 def box(failures, **kw):
@@ -375,6 +380,25 @@ class Extract(unittest.TestCase):
 
 
 class Collect(unittest.TestCase):
+    def test_the_repeat_lines_are_a_closed_form_and_are_masked_again(self):
+        sec = one(box([failure(repeats=[again(text="Error: at " + P["ipv4"]), again(run=2)])]))["failures"][0]
+        self.assertEqual([r["text"] for r in sec["repeats"]], ["Error: at (ip)", "x"])
+        old = failure()
+        del old["repeats"]   # a box of an older commit
+        self.assertEqual(one(box([old]))["failures"][0]["repeats"], [])
+        bad = {"a sixth": [again(run=n) for n in (1, 2, 3, 4, 5, 5)], "run 0": [again(run=0)], "run 6": [again(run=6)], "twice": [again(), again()],
+               "order": [again(run=2), again()], "class": [again(**{"class": "evil"})], "line": [again(line=0)], "a key": [again(extra=1)],
+               "no key": [{"run": 1, "class": "other", "line": 1}], "text type": [again(text=1)], "not a list": {}}
+        for why, repeats in bad.items():
+            self.assertEqual(one(box([failure(repeats=repeats)]))["state"], "REFUSED", why)
+
+    def test_the_signed_object_drops_the_repeat_lines_before_a_section(self):
+        many = [again(run=n, text=("y " * 60).strip()) for n in range(1, 6)]
+        sec = {"state": "READ", "over": 0, "masked": 0, "failures": [failure(name="n%02d" % i, repeats=many) for i in range(60)]}
+        with mock.patch.object(S, "MAX_BYTES", 30000):
+            got = S.open_summary(S.seal_summary(RUN, "cqab12p-b01", {"wp": sec}, b"k" * 32), b"k" * 32, RUN, "cqab12p-b01")
+        self.assertEqual((got["wp"]["state"], len(got["wp"]["failures"]), got["wp"]["failures"][0]["repeats"]), ("READ", 60, []))
+
     def test_a_box_with_every_mask_off_is_clean_after_collect(self):
         sec = one(box([failure(text=HOSTILE, requests=[{"method": "GET", "path": "/rp/%s/%s" % (P["reset-key"], P["host"]), "status": 200, "ms": 1}])]))
         self.assertEqual(sec["state"], "READ")
