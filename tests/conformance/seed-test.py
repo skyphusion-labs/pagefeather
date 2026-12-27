@@ -368,8 +368,8 @@ class Site(BaseHTTPRequestHandler):
                 if st.get("save_fail"):
                     return self._fail(st["save_fail"])
             if method == "GET":
-                return self._json(200, [{"id": 5, "email": "customer@woocommercecoree2etestsuite.com"}])
-            return self._json(200, {"id": 5})
+                return self._json(200, [] if st.get("odd_id") else [{"id": 5, "email": "customer@woocommercecoree2etestsuite.com"}])
+            return self._json(200, {"id": st.get("odd_id") or 5})
         if route == "/wp/v2/users/5":
             shown = None
             if method in ("POST", "PUT") and isinstance(body, dict) and body.get("name"):
@@ -386,8 +386,11 @@ class Site(BaseHTTPRequestHandler):
                 st["customer_reads"] = st.get("customer_reads", 0) + 1
                 if st["customer_reads"] <= st.get("stale_reads", 0):
                     name = "customer"
+            roles = ["customer"]
+            if st.get("odd_user"):
+                name, roles = "jane@host.example.org", ["admin@host.example.org"]
             return self._json(200, {
-                "id": 5, "username": "customer", "roles": ["customer"],
+                "id": 5, "username": "customer", "roles": roles,
                 "email": "customer@woocommercecoree2etestsuite.com",
                 "first_name": "Jane", "last_name": "Smith",
                 "name": name,
@@ -552,8 +555,8 @@ check(
 )
 
 # #4818: the customer step says which request answered what, and what was read back. It judges the FIRST read.
-def customer_run(**flags):
-    p, state, report = run_email_editor_seed(**flags)
+def customer_run(extra_env=None, **flags):
+    p, state, report = run_email_editor_seed(extra_env, **flags)
     chk = customer_chk(report) or {}
     line = next((ln for ln in p.stdout.splitlines() if ln.startswith('@event check {') and '"name": "customer:' in ln), "")
     return p, state, report or {}, chk, line
@@ -596,6 +599,22 @@ p, state, report, chk, line = customer_run(name_fail={"status": 500, "code": "no
 row = (report.get("customer") or {}).get("name") or {}
 check("4818 an error code that is not a plain short word is reported as other", row.get("code") == "other" and "b.example" not in line, (row, line[:600]))
 
+# The engine headers hold short words or a count. A value with a dot can be a host or an address: it is "other".
+HOSTILE = {"x-sql-failure": "db1.internal.example", "x-write-loss": "10.9.8.7", "x-isolate-reset": "someone.name-example.org", "x-pf-call": "edge.internal.example"}
+p, state, report, chk, line = customer_run(name_fail={"status": 500, "code": "db_update_error", "headers": HOSTILE})
+row = (report.get("customer") or {}).get("name") or {}
+check("4818 a host or an address in an engine header reaches neither the check line nor seed.json",
+      {k: row.get(k) for k in HOSTILE} == dict.fromkeys(HOSTILE, "other") and bool(line) and not any(v in line or v in json.dumps(report.get("customer")) for v in HOSTILE.values()), (row, line[:600]))
+p, state, report, chk, line = customer_run(odd_user=True)
+check("4818 a read back name or role that is not an expected word is printed as other, never copied",
+      chk.get("ok") is False and chk.get("display") == "other" and chk.get("roles") == ["other"] and bool(line) and "host.example" not in line, (chk, line[:600]))
+p, state, report, chk, line = customer_run(odd_id="a@host.example.org")
+check("4818 a customer id that is not a number is printed as other",
+      chk.get("ok") is False and chk.get("id") == "other" and bool(line) and "host.example" not in line, (chk, line[:600]))
+p, state, report, chk, line = customer_run(name_lost=True, extra_env={"SEED_REREAD_PAUSES": "-1 nan"})
+check("4818 a pause that cannot be slept does not lose the evidence: the check is recorded with both extra reads",
+      chk.get("ok") is False and seen_of(report).get("again") == ["old", "old"], (p.returncode, p.stderr[-300:], chk))
+
 # #4818 mutants, in CI only: each takes one guard out of a copy of seed.py and must flip what a case above asserts.
 def mutant(name, old, new, **flags):
     src = open(SEED).read()
@@ -614,6 +633,10 @@ if os.environ.get("CI"):
     check("4818 MUTANT the error code is copied as it is: the address reaches the check line", "b.example" in line, line[:600])
     _p, _s, _r, chk, line = mutant("pfcall", 'if k != "x-pf-call"}', '}', name_fail={"status": 500, "code": "db_update_error", "headers": {"x-pf-call": PF_CALL}})
     check("4818 MUTANT the request id stays in the check line (the privacy case can go red)", PF_CALL in line, line[:600])
+    _p, _s, _r, chk, line = mutant("dothdr", 'short_word(v)', 'short_word(v, r"[a-z0-9_.-]{1,64}")', name_fail={"status": 500, "code": "db_update_error", "headers": HOSTILE})
+    check("4818 MUTANT an engine header may hold a dot: the host reaches the check line (the header case can go red)", "db1.internal.example" in line, line[:600])
+    _p, _s, _r, chk, line = mutant("rawname", 'shown = u.get("name") if got in ("new", "old") else got', 'shown = u.get("name")', odd_user=True)
+    check("4818 MUTANT the read back name is copied as it is: the address reaches the check line", "host.example" in line, line[:600])
 else:
     print("SKIP 4818 mutants: they run in CI only")
 

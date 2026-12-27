@@ -455,15 +455,18 @@ CUSTOMER_HEADERS = ("x-write-loss", "x-sql-failure", "x-isolate-reset", "x-pf-ca
 
 
 def reread_pauses():
-    """The pauses before the two extra reads of a wrong display name (#4818)."""
+    """The pauses before the two extra reads of a wrong display name (#4818). A value that cannot be slept (not a number,
+    nan, under 0 or over 60) gives the default, so a bad setting does not lose the evidence."""
     try:
-        return [float(x) for x in os.environ.get("SEED_REREAD_PAUSES", "2 10").split()]
+        pauses = [float(x) for x in os.environ.get("SEED_REREAD_PAUSES", "2 10").split()]
     except ValueError:
-        return [2.0, 10.0]
+        pauses = [-1.0]
+    return pauses if all(0 <= x <= 60 for x in pauses) else [2.0, 10.0]
 
 
 def short_word(value, pattern=r"[a-z0-9_-]{1,31}"):
-    """value when it is a short plain word, else "other": no address, host or message can pass."""
+    """value when it is a short plain word, else "other". The default pattern and the request id pattern have no dot,
+    space or @, so a host name with a domain, an IP address, a mail address or a message cannot pass."""
     return value if isinstance(value, str) and re.fullmatch(pattern, value) else "other"
 
 
@@ -479,7 +482,8 @@ def customer_request(o, nonce, route, data=None, method=None):
     for k in CUSTOMER_HEADERS:
         v = h.get(k) if h else None
         if v:
-            row[k] = short_word(v, r"[A-Za-z0-9_.-]{1,64}")
+            # the engine headers hold short words or a count; x-pf-call is a request id and goes to seed.json only
+            row[k] = short_word(v, r"[A-Za-z0-9_-]{1,64}") if k == "x-pf-call" else short_word(v)
     return r, row
 
 
@@ -492,7 +496,9 @@ def name_word(user, display):
 
 
 def customer_step(a, n, cpw):
-    """Item 4: the user "customer". The seed sends each write once."""
+    """Item 4: the user "customer". This step asks for each write once. req() sends a write again, at most
+    WRITE_RETRIES times, only when the answer says x-write-loss: rolled-back; the row then holds the last answer, its ms
+    covers every try, and each retry is a seed-retry event in the seed log."""
     seen = {}
     found, seen["find"] = customer_request(a, n, "/wc/v3/customers?email=" + urllib.parse.quote(CUSTOMER["email"]) + "&role=all")
     fields = {"first_name": CUSTOMER["first_name"], "last_name": CUSTOMER["last_name"], "password": cpw}
@@ -532,8 +538,13 @@ def customer_step(a, n, cpw):
             return [public(x) for x in v]
         return {k: x for k, x in v.items() if k != "x-pf-call"} if isinstance(v, dict) else v
 
+    # the check line holds no raw text from the site: a name, role or id that is not an expected kind is a word
+    got = name_word(u, display)
+    shown = u.get("name") if got in ("new", "old") else got
+    roles = u.get("roles")
     check("customer: role customer, the email, Jane Smith, and a form login", wrote and all(good.values()),
-          id=cid, roles=u.get("roles"), display=u.get("name"), login=("ok" if co else cwhy), fields=good,
+          id=cid if cid is None or type(cid) is int else "other",
+          roles=[short_word(x) for x in roles] if isinstance(roles, list) else None, display=shown, login=("ok" if co else cwhy), fields=good,
           requests={k: public(v) for k, v in seen.items()})
 
 

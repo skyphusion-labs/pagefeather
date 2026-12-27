@@ -1068,6 +1068,9 @@ ok "MUTANT the customer lines are not logged (the two-line test can go red)" "$(
 mutate "$here/box-job.sh" "$T/m/sn6.sh" 'return v if v in allowed else "other"' 'return str(v)'
 R=$T/m-sn6; mkroot "$R" "$here"; pbody "$R" "$T/m/sn6.sh"; run "$R" "$T/m/sn6.sh" PYRC=1 "SEEDJSON=$CUSTBAD"
 ok "MUTANT the read back words are copied as they are: the hostile value reaches the log (the closed words test can go red)" "$(grep -aq 'host.example' "$R/out/job.log" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/sn7.sh" 'and re.fullmatch("[a-z0-9_-]{1,31}", code)' ''
+R=$T/m-sn7; mkroot "$R" "$here"; pbody "$R" "$T/m/sn7.sh"; run "$R" "$T/m/sn7.sh" PYRC=1 "SEEDJSON=$CUSTBAD"
+ok "MUTANT the error code is not checked: the hostile code of the read row reaches the log (the closed words test can go red)" "$(grep -aqF 'read=?/someone@host.example' "$R/out/job.log" && echo 0 || echo 1)"
 
 # pagefeather#3646: the moment an arm ends, its counts and failing names reach the stream (COLLECT is an hour or more later)
 abody() {  # abody <root> [script]: the real arm_result_note in a subshell, over a results-wp.json the test wrote
