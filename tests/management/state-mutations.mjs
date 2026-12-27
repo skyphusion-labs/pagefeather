@@ -825,6 +825,10 @@ const removeMutants = [
   ['U283', 'install/engine.mjs', "'. To have a service, run \"install\".'", "''", 'cloudflare: the script is gone after another hand'],
   ['U284', 'install/engine.mjs', 'if (accepted && said.length) {', 'if (false) {', 'bunny: the script is gone after another hand'],
   ['U285', 'install/engine.mjs', 'if (accepted && store.length) {', 'if (false) {', 'bunny: the pullzone is gone after another hand'],
+  ['U286', 'install/engine.mjs', "    allMade(record, needed);\n", '', 'cloudflare: install refuses an abandoned service'],
+  ['U287', 'install/engine.mjs', 'canMakeAll(record, options.origin ??', 'false && canMakeAll(record, options.origin ??', 'bunny: install refuses a part of a service'],
+  ['U288', 'install/engine.mjs', "if (origin && provider.needsDomain?.(origin)) allMade(record, ['domain']);", '', 'cloudflare: install refuses an abandoned custom domain'],
+  ['U289', 'install/engine.mjs', "if (origin && provider.needsDomain?.(origin)) allMade", "if (origin) allMade", 'cloudflare: install refuses an abandoned custom domain'],
 ];
 const operatorMutants = [
   ['OS11', operator, 'options.tenantOnly && !old && ', 'options.tenantOnly && ', '--tenant-only takes only the actions'],

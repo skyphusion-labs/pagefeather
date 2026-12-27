@@ -38,7 +38,8 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
   }
 
   const subdomain = async () => required((await call('GET', `${root}/workers/subdomain`)).result?.subdomain);
-  const usesDefaultName = record => new URL(record.origin).hostname.endsWith('.workers.dev');
+  const needsDomain = origin => !new URL(origin).hostname.endsWith('.workers.dev');
+  const usesDefaultName = record => !needsDomain(record.origin);
 
   const kinds = {
     database: {
@@ -106,6 +107,7 @@ export function cloudflareProvider({ token, account, fetchImpl, sleep }) {
     // The first call of an install. It is a read, so it can wait for a new token.
     awaitKey: () => call('GET', `${root}/d1/database?per_page=10`, { newKey: true }),
     order: ['database', 'script', 'domain'],
+    needsDomain,
     removeOrder: ['domain', 'script'],
     names: record => ({ database: record.name, script: record.name,
       domain: record.origin ? new URL(record.origin).hostname : null }),

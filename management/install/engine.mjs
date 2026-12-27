@@ -146,14 +146,26 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     }
   }
 
-  // Write the step before the create call, and the id when the reply comes (B1).
-  const ensureIn = record => async (kinds, create, given) => {
-    const list = [kinds].flat();
+  // Why these steps, which one create call makes together, are not made. Else it returns if they are all there.
+  function allMade(record, list) {
     const states = list.map(kind => record.steps[kind]?.state);
-    if (states.every(state => state === 'created')) return false;
+    if (states.every(state => state === 'created')) return true;
     if (states.includes('abandoned')) refuse(`This record abandoned ${list.join(' and ')}. It is not made again. Use a new record.`);
     if (states.includes('sent')) refuse(unknownSteps(record).map(unknownLine).join('\n'));
     if (states.includes('created')) refuse(`Only a part of ${list.join(' and ')} is left. Run "remove" first.`);
+    return false;
+  }
+  // The same refusals for all that "install" makes, before it makes, changes or deletes anything (#4749).
+  function canMakeAll(record, origin) {
+    allMade(record, ['database']);
+    allMade(record, needed);
+    if (origin && provider.needsDomain?.(origin)) allMade(record, ['domain']);
+  }
+
+  // Write the step before the create call, and the id when the reply comes (B1).
+  const ensureIn = record => async (kinds, create, given) => {
+    const list = [kinds].flat();
+    if (allMade(record, list)) return false;
     const names = given ?? provider.names(record);
     for (const kind of list) record.steps[kind] = { state: 'sent', name: names[kind] };
     save(record);
@@ -431,6 +443,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       await present(record, record.move?.key);
       if (options.writes === undefined) await sameSwitch(record);
       await notOld(record);
+      canMakeAll(record, options.origin ?? record.origin ?? record.wantedOrigin);
 
       // The switch of the owner. Without the option the recorded value stays; a new record has it off.
       if (options.writes !== undefined) record.writes = options.writes === 'on';

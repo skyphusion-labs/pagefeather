@@ -1035,3 +1035,52 @@ for (const [host, kind, path] of PARTS) for (const by of ['a cut-off remove', 'a
     await takesWrites(at);
   }));
 }
+
+// #4749: what "install" cannot make again is said before it makes, changes or deletes anything.
+for (const host of HOSTED) {
+  test(`${host}: install refuses an abandoned service before it makes a new store`, () => fixture(host, 0, async at => {
+    assert.equal((await at.run('remove')).code, 0);
+    const [method, path] = CREATES[host];
+    at.hooks.before = (url, init) => {
+      if (init?.method === method && path.test(new URL(url).pathname)) throw new Error('connection reset');
+    };
+    assert.notEqual((await at.run('install')).code, 0);
+    at.hooks.before = null;
+    for (const kind of host === 'bunny' ? ['script', 'pullzone'] : ['script']) await at.run('install', '--abandon-step', kind);
+    await at.run('remove', '--delete-store');
+    assert.equal(at.state.databases.size, 0);
+    const before = at.read();
+    const said = await at.run('install');
+    assert.deepEqual([said.code, at.state.databases.size, at.state.scripts.size], [2, 0, 0], said.text);
+    assert.match(said.text, /This record abandoned script/);
+    assert.deepEqual(at.read().steps, before.steps);
+  }));
+}
+
+test('bunny: install refuses a part of a service before it takes a new host name', () => fixture('bunny', 0, async at => {
+  at.hooks.line = line => { if (/^removed: script /.test(line)) throw new Error('stopped'); };
+  assert.notEqual((await at.run('remove')).code, 0);
+  at.hooks.line = null;
+  const before = at.read();
+  assert.deepEqual([before.steps.pullzone.state, before.steps.script.state], ['created', 'deleted']);
+  const said = await at.run('install', '--origin', 'https://manage.example.com');
+  assert.equal(said.code, 2, said.text);
+  assert.match(said.text, /Only a part of script and pullzone is left\. Run "remove" first\./);
+  assert.equal(at.read().origin, before.origin);
+}));
+
+test('cloudflare: install refuses an abandoned custom domain before it sends code', () => fixture('cloudflare', 0, async at => {
+  const { origin } = at.read(), sent = [];
+  at.hooks.before = (url, init) => {
+    if (init?.method === 'PUT' && /\/workers\/domains$/.test(new URL(url).pathname)) throw new Error('connection reset');
+  };
+  assert.notEqual((await at.run('install', '--origin', 'https://manage.example.com')).code, 0);
+  at.hooks.before = (url, init) => { if (init?.method === 'PUT') sent.push(url); };
+  const said = await at.run('install', '--abandon-step', 'domain');
+  assert.deepEqual([said.code, sent], [2, []], said.text);
+  assert.match(said.text, /This record abandoned domain/);
+  at.hooks.before = null;
+  // The name of the provider needs no custom domain.
+  const back = await at.run('install', '--origin', origin);
+  assert.equal(back.code, 0, back.text);
+}));
