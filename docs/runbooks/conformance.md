@@ -475,6 +475,12 @@ The report gives `N of 5 repeats passed` for each first failure with a count. Fo
 
 The report also gives the recording setting of each suite arm run: `on`, `off`, or `unknown` when the box line is absent, has another shape or gives two words.
 
+**The recording of a suite arm stays on** ([#4715](https://github.com/skyphusion-labs/pagefeather/issues/4715)). `RECORDING` defaults to `on`, so each arm keeps the trace, screenshot and video settings of its upstream suite. Do not change the default.
+
+- Why: the recording was measured off against on, with a rule written before the runs. The rule blocked the switch: one WooCommerce test (`should see shop catalog with all its products`) failed in both p-approach-a runs with the recording off and in no run with it on. The number of failures showed no gain; the arms were about 18 percent (WordPress) and 13 percent (WooCommerce) shorter on p-approach-a.
+- The strict result of the measurement is NOT MEASURED, because one box did not end cleanly. The recording can also make a test hit its time limit. See [the record](../results/runs/4715-recording-measurement.md) for the table and the limits.
+- **Do not compare a score with the recording off with a score with it on.** In the measurement, some tests failed with only one of the two settings. Read `recording` in `conditions.txt` or in the report before you compare two runs.
+
 A `pass` speaks only for what was planned, so the report says it in its first line, for example `pass (canary, 1 of 9 kinds)`. A round that pins a commit whose test total is not the total of `main` (for example an older release) is `not measured`.
 
 Read the result in the `verdict` job, the last job of the run that closed the round. It is red for `new failures`, for `not measured` and when there is no readable word, and green for `pass` and for a pass that closed no round. A later pass that finds a closed round which still holds its lock is red for its saved word in the same way. A line with no readable word ends with the result of the `collect` job. It holds no secret and no permission. The `collect` job stays green for a red word, so "Re-run failed jobs" after a failed `results-pr` never repeats `collect`.

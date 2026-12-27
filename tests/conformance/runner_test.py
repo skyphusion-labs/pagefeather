@@ -1247,6 +1247,10 @@ def main():
         rc, o, e = run(["config", "--suite", "wp", "--suite-dir", rec_suite, "--run-dir", os.path.join(t, "rec-run"), "--recording", "off"], {})
         rec_out = os.path.join(rec_suite, "pf-conformance.config.mjs")
         ok("config --recording off writes it") if rc == 0 and '"off"' in open(rec_out).read() and "pfRecording" in open(rec_out).read() else bad("config --recording off: rc %d %s" % (rc, e[-200:]))
+        # #4715: the measured decision is that the recording stays on; a run that names no setting (PF_RECORDING unset) records
+        rc, o, e = run(["config", "--suite", "wp", "--suite-dir", rec_suite, "--run-dir", os.path.join(t, "rec-run")], {})
+        txt = open(rec_out).read()
+        ok("config without --recording keeps the recording on") if rc == 0 and 'pfRecording: "on"' in txt and "noRecording" not in txt else bad("config without --recording: rc %d %s" % (rc, e[-200:]))
         for word in ("maybe", "", "OFF"):
             try:
                 runner.config_text("wp", t, t, recording=word)
