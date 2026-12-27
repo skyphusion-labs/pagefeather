@@ -607,11 +607,11 @@ Then:
 - Every passkey is off. Run `passkey enable` for each one.
 - The record holds both databases. `remove` keeps them. `remove --delete-store` deletes them.
 
-After step 6 (Cloudflare and Bunny), an old copy of the service can still answer, and it names the
-old store. So the command sends a short-lived token of the new store to the service until it was
-taken without a break for 30 seconds and at least 20 times, on new connections. Each other answer
-starts both again. If that does not happen in 2 minutes, the move is "not confirmed" and the command exits with 3.
-Run it again. A late write of an old copy does not change the old store: that store refuses each write
+After step 6 (Cloudflare and Bunny), an old copy of the service can still answer, and it names the old store.
+So the command sends a short-lived token of the new store (after a cancel, of the old store) to the service
+until it was taken without a break for 30 seconds and at least 20 times, on new connections. Each other answer
+starts both again. If that does not happen in 2 minutes, the move is "not confirmed" and the command exits
+with 3. Run it again. A late write of an old copy does not change the old store: that store refuses each write
 that names its earlier writer.
 
 A run that stops can be repeated. It reads what is done from the two stores, and not only from the
@@ -633,18 +633,32 @@ ends at the next submit or confirm on its site. A site add that was left running
 at the next start of the service and then does not block the move;
 [settle it](README.md#operator-commands-of-an-add).
 
-`move-store` checks the service before it changes a store: its settings and, on Cloudflare, the route and the
-version URLs. If one is wrong, it is refused and names `install`. If one gets wrong while a move is open, the
-move and its cancel set it again when they publish the service.
+On Bunny and Cloudflare, `move-store` checks the service before it changes a store: its settings and, on
+Cloudflare, the route and the version URLs. If one is wrong, it is refused and names `install`. If one gets
+wrong while a move is open, the move and its cancel set it again when they publish the service. On local, no
+command reads the running service: stop it and start it with the command that is printed.
 
-`move-store --cancel` goes back to the old store. It says that the service uses the old store only after it read
-the settings and the answer of the service. If they are not right, it publishes the service again. If that is
-not confirmed, it exits with 3: run the cancel again. A cancel is possible until the new store is open and in
-the record. The new database then takes no write, and it cannot be used again. If the old store is
-retired and the new store does not answer, the old store stays closed to writes. The output says if
-the new store is open. Run the cancel again. A cancel also goes on when the new database is gone and
-the old store is not retired, or when the new database has no table yet, because the move stopped just after
-it was made. If the new database was not read, that is not taken as "no table".
+A move and its cancel do not turn on writes that are off at the provider (Bunny and Cloudflare). They read the
+write switch before each publish. If it is off and the record says on, it stays off, the record says off, and
+one line says so. When the move has ended, run `install --writes on` to turn it on. This can also be necessary
+when a move stopped in its own publish on Bunny, because that publish turns the switch off first. If the
+switch was not read, nothing is published and the command exits with 3: run it again.
+
+If the settings are right and the service on Bunny does not read its store after the publish, its store token
+is not valid, or the service holds the address of another store. Then the move or the cancel ends all service
+tokens of that store, as `upgrade --rotate-store-credential` does, and gives the service a new one. The
+command first waits up to about 3 minutes. If it stops, run it again.
+
+`move-store --cancel` goes back to the old store. On Bunny and Cloudflare, it says that the service uses the
+old store only after it read the settings and the answer of the service. If they are not right, it publishes
+the service again. If that is not confirmed, it exits with 3: run the cancel again. On local, it reads only
+the stores: after a pause it prints the start command with the new generation, and before a pause the running
+service can stay. A cancel is possible until the new store is open and in the record. The new database then
+takes no write, and it cannot be used again. If the old store is retired and the new store does not answer,
+the old store stays closed to writes. The output says if the new store is open. Run the cancel again. A cancel
+also goes on when the new database is gone and the old store is not retired, or when the new database has no
+table yet, because the move stopped just after it was made. If the new database was not read, that is not
+taken as "no table".
 
 If the old database is gone and the new store is already the store of the service, run
 `remove --accept-unproven-delete` with the name that `status` prints, and then `move-store`: it ends the move.
@@ -662,15 +676,15 @@ package reads the old store and says what comes next. If the old store is not re
 the new store out of the record, and the command exits with 3. The move and the snapshot file stay. Then run
 `install --writes off` and `move-store --cancel` of version 0.8.0, and `upgrade` of this package. Your word is
 taken only when no part of the service is left and the old database is there with the store of this install. If the
-old store is retired, your word is refused, and the move and the new store stay in the record: that is the first of the
-two cases below.
+old store is retired, your word is refused, and the move and the new store stay in the record. This package has no
+proven way to end such a move yet. The old database and the snapshot file hold the data: keep both.
 
 While a store of the record is not there, the lines of `status` for the move and for its snapshot file do not
 name `move-store`, also when that store is of an earlier move. First do what the line of that store says. That
 can be `move-store --cancel`, when it is the new store of the move.
 
-Two cases have no way out. The old store then stays closed to writes, and no command opens it.
-The old database still holds the data:
+Two cases of a move that this package began have no way out. The old store then stays closed to writes, and no
+command opens it. The old database still holds the data:
 
 - Bunny and Cloudflare: the old store is retired and the new database is gone or given up (on local, run
   `move-store` again: it makes the new file again from the snapshot file);

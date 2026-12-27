@@ -45,11 +45,24 @@ const verbMutants = [
   ['U371', 'install/engine.mjs', 'if (problems.length) refuse(`The service is not', 'if (false) refuse(`The service is not', 'simulated \\w+: move-store with a wrong route changes nothing'],
   ['U372', 'install/engine.mjs', 'await provider.route(record, ensureIn(record));', '', 'simulated \\w+: an open move sets a wrong route itself'],
   ['U373', verb, 'same && (await target.uses?.(record) ?? true) ?', 'same ?', 'simulated \\w+: a cancel before the pause publishes the service again'],
-  ['U374', 'install/engine.mjs', ' && Boolean(await readsStore(record).catch(() => false))', '', 'simulated \\w+: a cancel does not say that the service uses the old store'],
+  ['U374', 'install/engine.mjs', ' &&\n        Boolean(await readsStore(record).catch(() => false)),', ',', 'simulated \\w+: a move gives a service that cannot read its store a new token'],
   ['U375', 'install/engine.mjs', 'canInstall && !record.move ? problem', 'canInstall ? problem', 'simulated \\w+: an open move sets a wrong route itself'],
-  ['U401', 'install/engine.mjs', '!(await provider.check(record)).length && Boolean(', 'Boolean(', 'simulated \\w+: a cancel before the pause publishes the service again when it'],
+  ['U401', 'install/engine.mjs', '!(await provider.check(record)).length && await running', 'await running', 'simulated \\w+: a cancel before the pause sets a wrong setting again'],
   ['U402', 'install/engine.mjs', "...wantsDomain(record) ? ['domain'] : []].map", '].map', 'simulated \\w+: an open move does not take a custom domain'],
   ['U403', 'install/engine.mjs', 'if (why) refuse(`The recorded ${kind} has another name.', 'if (false) refuse(`The recorded ${kind} has another name.', 'simulated \\w+: an open move does not take a custom domain'],
+  // A move keeps off what is off, and it gives a new token to a service that does not read its store (#4839).
+  ['U404', 'install/engine.mjs', '    if (live) return;\n', '    return;\n', 'simulated \\w+: a move does not turn on writes that were turned off'],
+  ['U405', 'install/engine.mjs', 'live = await provider.liveWrites(record); }\n    catch (cause)', 'live = await provider.liveWrites(record).catch(() => true); }\n    catch (cause)', 'simulated \\w+: a move publishes nothing after a failed read of the switch'],
+  ['U407', 'install/engine.mjs', 'await keepOff(record);\n          if (provider.service', 'if (provider.service', 'simulated \\w+: a move does not turn on writes that were turned off'],
+  ['U408', 'install/engine.mjs', ' && await running(record) === (record.writes === true ? \'on\' : \'off\')', '', 'simulated \\w+: a cancel before the pause publishes a switch that the running service'],
+  ['U409', 'install/engine.mjs', 'if (!provider.serviceCredential || !problems', 'if (true || !problems', 'simulated \\w+: a move gives a service that cannot read its store a new token'],
+  ['U410', 'install/engine.mjs', ' || wrong || await serviceReads', ' || await serviceReads', 'simulated \\w+: a cancel makes no new token while a setting stays wrong'],
+  ['U411', 'install/engine.mjs', ' || wrong || await serviceReads(record))', ' || wrong)', 'simulated \\w+: a move is not confirmed while an old copy answers'],
+  ['U412', 'install/engine.mjs', 'const unproven = await revoke(record);\n        return', 'const unproven = null;\n        return', 'simulated \\w+: a move gives a service that cannot read its store a new token'],
+  ['U413', 'install/engine.mjs', 'return unproven === NOT_SENT ? [', 'return false ? [', 'simulated \\w+: a cancel sends no revoke and no new token when no test token is made'],
+  ['U414', 'install/engine.mjs', 'record.move.pointed ? \'new\' : \'old\';', '\'new\';', 'simulated \\w+: a cancel sends no revoke and no new token when no test token is made'],
+  ['U415', 'install/bunny.mjs', 'if (!script) throw new ProviderError(\'lost\');\n      return switchOn', 'return switchOn', 'simulated \\w+: a move publishes nothing after a failed read of the switch'],
+  ['U416', verb, 'unserved || same && (await', 'unserved || (await', 'simulated \\w+: a cancel after the pause prints the start command'],
   ['U376', 'install/engine.mjs', '(await provider.check(record)).map(noInstall)', 'await provider.check(record)', 'simulated \\w+: a cancel does not say that the service uses the old store'],
 ];
 const siteRowTest = 'the snapshot keeps the Worker of a site';
@@ -884,9 +897,10 @@ const removeMutants = [
   ['U394', 'install/engine.mjs', 'if (!ends && retired) refuse(', 'if (false) refuse(', 'cloudflare: a move of the older package whose old store is retired'],
   ['U395', 'install/engine.mjs', 'if (!retired) refuse(gone', 'if (true) refuse(gone', 'cloudflare: a move of the older package whose old store is retired'],
   ['U396', 'install/engine.mjs', 'seen?.event === \'writer.moved\' }', 'Boolean(seen) }', 'cloudflare: a move of the older package has no service and no new store'],
-  ['U397', 'install/engine.mjs', 'if (await isGone(\'database\', step).catch(() => false)) refuse(`This move', 'if (true) refuse(`This move', 'cloudflare: a move of the older package whose old store is retired'],
+  ['U397', 'install/engine.mjs', 'if (await isGone(\'database\', step).catch(() => false)) refuse(`The move did', 'if (true) refuse(`The move did', 'cloudflare: a move of the older package whose old store is retired'],
   ['U398', 'install/engine.mjs', '${back ? `If the new one', '${true ? `If the new one', 'cloudflare: a move of the older package whose old store is retired'],
   ['U399', 'install/engine.mjs', '      way: wayNow,', '      way: wayOut,', 'cloudflare: a move of the older package whose old store is retired'],
+  ['U417', 'install/engine.mjs', 'step) => kindOf(key) === \'database\' ? twins', 'step) => true ? twins', 'cloudflare: the script is gone: status does not name the store'],
   ['U400', 'install/engine.mjs', 'if (why) refuse(`The new store of the move', 'if (false) refuse(`The new store of the move', 'cloudflare: a move of the older package whose old store is retired'],
 ];
 // A create of the service that is not known, and the word of the owner that it was not made (#4749).

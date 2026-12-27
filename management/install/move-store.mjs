@@ -93,9 +93,12 @@ async function fileSnapshot(recordPath, digest) {
 // old store is retired.
 const NO_SNAPSHOT = 'The old store is retired, and without this file the move cannot end and cannot be ' +
   'cancelled. The old store stays closed to writes.';
-export const newStoreGone = (record, recordPath) => `the new database is ${record.steps[record.move.key]?.state === 'abandoned' ? 'given up by you' : 'gone'}, ` +
+const newStoreGone = (record, recordPath) => `the new database is ${record.steps[record.move.key]?.state === 'abandoned' ? 'given up by you' : 'gone'}, ` +
   'and the old store is retired. The old store stays closed to writes, and no command opens it again. ' +
   `What is left: the old database${snapshotLeft(recordPath) ? ` and the snapshot file ${snapshotPath(recordPath)}` : ''}. They hold the data. To delete them, run: ${deleteAll(record, recordPath)}`;
+// A move of an older package in the same state: this package takes no word for it, and it names no delete of the data.
+export const olderNewStoreGone = recordPath => 'the new database is gone, and the old store is retired and closed to writes. This package has no proven way to end this move yet. ' +
+  (snapshotLeft(recordPath) ? `The old database and the snapshot file ${snapshotPath(recordPath)} hold the data. Keep both.` : 'The old database holds the data. Keep it.');
 // A local run makes the lost file again from the snapshot file.
 const NEW_STORE_REMADE = 'not confirmed: the new database is gone, and the old store is retired. The old store ' +
   'stays closed to writes. Run "move-store" again: it makes the new file again and ends the move.';

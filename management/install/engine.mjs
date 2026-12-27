@@ -9,7 +9,7 @@ import { managementStore, newClaimId } from '../store.mjs';
 import { fromService } from './api.mjs';
 import { quiet, readerFor } from './quiet.mjs';
 import { HIDDEN, auditLines, quoted, tenantLine } from './audit-lines.mjs';
-import { dropSnapshot, keptMove, moveEnd, moveOpen, moveStore, newStoreGone, notOurMove, OLD_MOVE, snapshotLeft, snapshotLine, snapshotPath, UNFINISHED } from './move-store.mjs';
+import { dropSnapshot, keptMove, moveEnd, moveOpen, moveStore, notOurMove, OLD_MOVE, olderNewStoreGone, snapshotLeft, snapshotLine, snapshotPath, UNFINISHED } from './move-store.mjs';
 import { commandLine, copyPath, deleteAll, EMPTY_STORE, givenUp, HALF_STORE, isMovedName, kindOf, loadRecord, locked, movedName, newRecord, noOpenRestore, oldGivenUp, oldKept, OLD_SCHEMA, OPEN_FENCE, openFence, PART_LEFT, refuse, reopen, restoreLine,
   saveRecord, switchDiffers, switchText, unknownSteps } from './record.mjs';
 import { giveUpSteps } from './give-up.mjs';
@@ -1266,7 +1266,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
           if (why) {
             refuse(`${flag}: ${why}. ${ends ? `The snapshot file ${snapshotPath(recordPath)} is what is left of the old store, and your word would delete it. ` : ''}Run "status". Nothing was changed.`);
           }
-          if (!ends && retired) refuse(`${flag}: ${newStoreGone(record, recordPath)}\nNothing was changed.`);
+          if (!ends && retired) refuse(`${flag}: ${olderNewStoreGone(recordPath)}${nothing()}`);
         }
       }
       // The word for a store that the service does not use changes the record and nothing else.
@@ -1459,10 +1459,12 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     return null;
   }
 
-  // The running service takes a token that only the new store holds. It checks the store ID and the
-  // generation of its own configuration against that store first, so no other store gives this answer.
+  // The running service takes a token that only the store of the record holds: the new one, or after a cancel the old
+  // one. It checks the store ID and the generation of its own configuration against that store first, so no other store
+  // gives this answer.
   // An old copy of the service can still name the old store (#4003), so this wait is the quiet one too.
   async function prove(record) {
+    const which = record.move.pointed ? 'new' : 'old';
     const { driver } = await store.open(accessTo(record));
     const { rows: [who] } = await driver.read({ sql: 'SELECT tenant, id FROM principals LIMIT 1', params: [] });
     if (!who) {
@@ -1473,7 +1475,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
     const { token, digest } = issueToken();
     const issued = await identity.tokens.issue({ claimId: newClaimId(), actor: 'move-store', tenant: who.tenant,
       principal: who.id, digest, ttl: PROOF_MS });
-    if (issued.kind !== 'won') return 'no test token was stored in the new store';
+    if (issued.kind !== 'won') return `no test token was stored in the ${which} store`;
     try {
       const seen = await lasting(async () => {
         const response = await freshImpl(`${record.origin}/api/v1/tenants/${who.tenant}/sites/pf-check/operations`,
@@ -1482,10 +1484,27 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         const body = await response.json().catch(() => null);
         return (response.status === 200 || response.status === 403) && fromService(response, body) && response.connection;
       });
-      return seen ? null : 'the running service did not take a token of the new store';
+      return seen ? null : `the running service did not take a token of the ${which} store`;
     } finally {
       await identity.tokens.revoke({ claimId: newClaimId(), actor: 'move-store', tenant: who.tenant, digest });
     }
+  }
+
+  // A move and its cancel never turn writes on when the provider says off: the owner or an older upload did that. So the
+  // switch is read before each publish, and off goes into the record. A failed read is not "off".
+  async function keepOff(record) {
+    if (record.writes !== true) return;
+    let live;
+    try { live = await provider.liveWrites(record); }
+    catch (cause) {
+      throw Object.assign(new Error('not confirmed: the write switch of the service was not read, so nothing was published. ' +
+        `Run ${moveEnd(record)} again.`, { cause }), { exitCode: 3 });
+    }
+    if (live) return;
+    record.writes = false;
+    save(record);
+    out('The write switch of the service is off, and the record said on. It stays off, and the record says off now. ' +
+      'When the move has ended, run "install --writes on" to turn it on.');
   }
 
   // The part of "move-store" that only a hosted provider has (#3943).
@@ -1539,9 +1558,9 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
           const { why, retired } = await readActive(record);
           if (why) refuse(`The new store of the move is not there, and ${why}. Run "status".${nothing()}`);
           if (!retired) refuse(gone + nothing());
-          // That text names the delete of the old store, so one read is not enough for it.
+          // One read is not enough to say that a store is gone.
           const { key } = record.move, step = record.steps[key];
-          if (await isGone('database', step).catch(() => false)) refuse(`This move cannot end: ${newStoreGone(record, recordPath)}${nothing()}`);
+          if (await isGone('database', step).catch(() => false)) refuse(`The move did not end: ${olderNewStoreGone(recordPath)}${nothing()}`);
           refuse(`The old store is retired, and it is not proven that the new store is gone. ${await otherStore(key, step)}Give this command again.${nothing()}`);
         }
         const { old, new: next } = keys(record);
@@ -1558,7 +1577,9 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
         await ready(record, options, options.newStoreMayBeGone ? record.move.key : undefined, alone);
       },
       // An upload that lands late replaces the service (#4804). So its settings are read, and then one answer that needs the store.
-      uses: async record => !(await provider.check(record)).length && Boolean(await readsStore(record).catch(() => false)),
+      // The switch that runs is read too: on Bunny a variable that was not published does nothing.
+      uses: async record => !(await provider.check(record)).length && await running(record) === (record.writes === true ? 'on' : 'off') &&
+        Boolean(await readsStore(record).catch(() => false)),
       // What to say when the move ends without a service. The next "install" sends the store and its generation.
       unserved: record => served(record) ? null
         : `There is no service that uses this store now. ${unknownLines(record).join('\n') || 'Run "install".'}`,
@@ -1604,18 +1625,31 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       },
       async publish(record) {
         const bundle = await bundleOf();
-        if (provider.serviceCredential && !record.store.credential) await newCredential(record);
-        await deploy(record, bundle);
-        // "install" is refused while a move is open, so the move sets the route itself (#4802).
-        await provider.route(record, ensureIn(record));
-        const problems = (await provider.check(record)).map(noInstall);
-        const off = await notOn(record);
-        if (off) problems.push(off);
-        if (!problems.length) {
-          const not = await prove(record);
-          if (not) problems.push(not);
+        let wrong;
+        async function send() {
+          await keepOff(record);
+          if (provider.serviceCredential && !record.store.credential) await newCredential(record);
+          await deploy(record, bundle);
+          // "install" is refused while a move is open, so the move sets the route itself (#4802).
+          await provider.route(record, ensureIn(record));
+          const problems = (await provider.check(record)).map(noInstall);
+          wrong = problems.length > 0;
+          const off = await notOn(record);
+          if (off) problems.push(off);
+          if (!problems.length) {
+            const not = await prove(record);
+            if (not) problems.push(not);
+          }
+          return problems;
         }
-        return problems;
+        const problems = await send();
+        // The settings are right, and the service does not read its store: its token or its address is not the one of that
+        // store, and "upgrade" is refused while a move is open (#4839). So the tokens end here as "upgrade" ends them.
+        if (!provider.serviceCredential || !problems.length || wrong || await serviceReads(record)) return problems;
+        out('The service did not read its store with its token. All service tokens of that store end now, and the service gets a new one.');
+        // With no test token nothing was ended, so no further token is made.
+        const unproven = await revoke(record);
+        return unproven === NOT_SENT ? [...problems, unproven] : send();
       },
       // A store that you gave your word for takes no revoke.
       async end(record, which) {
