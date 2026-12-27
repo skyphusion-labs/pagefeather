@@ -4,13 +4,15 @@ Does the recording of each test (trace, screenshot, video) change the result of 
 
 **The strict result of the analysis script is NOT MEASURED.** One box, `rm1226g` (w-kind-a, recording on), did not end cleanly, so the script does not count it for any suite.
 
-**Decision: a round keeps the recording on** ([#4715](https://github.com/skyphusion-labs/pagefeather/issues/4715)). The rule written before the runs blocks the switch: rule R1 of the script fired on the p-approach-a runs, where all four runs are complete. `should see shop catalog with all its products` (WooCommerce) fails in both runs with the recording off and in no run with it on.
+**Decision: a round keeps the recording on** ([#4715](https://github.com/skyphusion-labs/pagefeather/issues/4715)). The rule written before the runs blocks the switch: rule R1 of the script fired on the p-approach-a runs, where all four runs are complete. `should see shop catalog with all its products` (WooCommerce) fails in both runs with the recording off and in no run with it on. Over both kinds it failed in 4 of 4 counted runs with the recording off and in 0 of 3 with it on.
+
+**The failure that blocks is a known fault of an upstream test** ([#4808](https://github.com/skyphusion-labs/pagefeather/issues/4808)): four `locator.count()` calls in that test have no `await`, so it can fail with `locator.count: Test ended.` That is not a fault of Pagefeather, and with the recording on the fault did not show in these runs. The link between this name and that error is from the text of #4808; the output of the script gives names and no error text.
 
 The default in the code does not change. A score with the recording off must not be compared with a score with it on.
 
 ### Every run
 
-Each row is one suite of one box. `RECORDING` was set at the top of the job script text. The suites of one box share one deploy.
+Each row is one suite of one box. A hand box has no single command, so the Command column gives the wave and the `RECORDING` setting, which was set at the top of the job script text. The suites of one box share one deploy.
 
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |
 | --- | --- | --- | --- | --- | --- |
@@ -126,7 +128,7 @@ The script marks 1 of 1 failed names as different. Here there is 1 run with the 
 
 ### What showed only with the recording off
 
-These two figures are from the decision comment on [#4715](https://github.com/skyphusion-labs/pagefeather/issues/4715). They are not in the output of the script. The comment counts 4 runs for each setting. There are 4 boxes for each setting, so the count takes both kinds, and `rm1226g` with the recording on.
+These two figures are from the decision comment on [#4715](https://github.com/skyphusion-labs/pagefeather/issues/4715). They are not in the output of the script. The comment counts 4 runs for each setting and does not list them. This record reads that as the 4 boxes of each setting: both kinds, and `rm1226g` with the recording on. [#4808](https://github.com/skyphusion-labs/pagefeather/issues/4808) gives other counts for the first fault, from runs that it does not list: 3 of 4 first runs with the recording off, and 0 of 15 with it on.
 
 - `locator.count: Test ended.` in 4 of 4 runs with the recording off, and in 0 of 4 with it on.
 - The add-to-cart helper of the upstream tests found two alerts 7 times, in 3 of 4 runs with the recording off, and 0 times with it on.
@@ -136,10 +138,10 @@ These two figures are from the decision comment on [#4715](https://github.com/sk
 - **The strict result is NOT MEASURED.** The first WooCommerce seed of `rm1226g` failed ([#4818](https://github.com/skyphusion-labs/pagefeather/issues/4818)). A repeat of that box cannot change the decision: the rule fired on the other kind, where all four runs are complete.
 - Two runs for each setting and kind. The smallest one-sided Fisher p is 0.167 with 2 against 2 runs, and 0.014 with 4 against 4 (both kinds pooled). No name can reach p below 0.05 inside one kind.
 - R1 (a name that fails in both runs with the recording off and in no run with it on) sees a name that fails at rate q with the recording off, and never with it on, with probability q^2: 0.25 at q = 0.5, 0.81 at q = 0.9.
-- R1 fires by chance, on a name that fails at rate p with both settings, with probability p^2 (1-p)^2: at most 0.063 for each such name. 31 WooCommerce names failed on p-approach-a, so one firing by chance cannot be excluded.
+- R1 fires by chance, on a name that fails at rate p with both settings, with probability p^2 (1-p)^2: at most 0.063 for each such name. 31 WooCommerce names failed on p-approach-a, so these counts alone cannot exclude one firing by chance. The name that fired also has the cause that #4808 names.
 - R2, the second rule of the script (on the number of failures), did not fire. The script says it has no noise margin when the two runs with the recording on have the same count.
 - A block can be chance. A result that does not block would not show that the settings are equal; it shows no large, repeatable change.
 - The rules and the analysis script are not in this repository. The figures here are copied from its output.
 - This does not show that the recording is harmless. In a separate measurement of one JPEG upload test with `retain-on-failure` ([#4715](https://github.com/skyphusion-labs/pagefeather/issues/4715)), it passed 9 of 20 times with the recording on and 18 of 20 times with it off. In these boxes that test failed in 1 of 2 p-approach-a runs with the recording on and in none with it off.
 - The measured commit is the head of PR 4741, not a commit of `main`. The upstream suites and the browser service can change.
-- The removal of the eight boxes is not read back in this file. The end note goes on [#4039](https://github.com/skyphusion-labs/pagefeather/issues/4039).
+- The [end note of the window](https://github.com/skyphusion-labs/pagefeather/issues/4039) (2026-12-27 04:04Z) says that the eight boxes are destroyed and read back gone. This record did not read them back itself.
