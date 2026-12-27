@@ -263,7 +263,12 @@ indexes and the eight [reserved words](management-authorization.md#grants).
 | `nonce` | The tag of the claim that made the Worker. It is not a secret |
 | `add_id` | The ID of the site add that made this row |
 
-No code writes the first four yet. Two sites that are not removed cannot have the
+A completed site add writes the first four, and only for the Worker that its
+own claim check proved. This write is in the transaction of the outcome. It is
+optional: it changes a row that is active and has no identity, and no other row.
+If another site that is not removed has the Worker ID or name in the account,
+the site keeps no identity and the add completes. Sites of an older version and
+sites that an operator added have none. Two sites that are not removed cannot have the
 same Worker ID or Worker name in one account. No public reply, result or audit row
 has a value of the four identity columns. `add_id` is not one of them: it is the
 operation ID of the add.
@@ -273,10 +278,33 @@ site becomes `active`. The new columns stay empty, because the store does not gu
 
 To move a store of an older version:
 
-1. Stop the service.
-2. Make a backup of the database file.
-3. Run `node management/migrate.mjs /absolute/path/auth.db`.
-4. Start the service.
+- With an install record, use
+  [`pagefeather manage upgrade`](../../management/install.md#move-to-a-new-store-version).
+- For a store file with no record:
+  1. Stop the service.
+  2. Run `node management/migrate.mjs /absolute/path/auth.db`. It prints what will change.
+  3. Run it again with `--confirm-store-version 4`. A version 1 store also needs `--port` with the
+     port of the service, to see that it is stopped. `--drop-reserved-grants` deletes the grants of
+     reserved words.
+  4. Start the service.
+
+`migrate.mjs` needs Node 22.16 or later. It refuses a store that is part of a store move that is not
+finished. It makes a private copy in the folder `copies` beside the store and prints its path and
+SHA-256. No record names this copy, so `restore` does not take it. To go back, stop the service,
+delete the store and its `-wal`, `-shm` and `-journal` files, and put the copy in the place of the store
+by hand. **No command then lists the rights that come back**: each token, grant and passkey that you took
+away after the copy is there again, and you must take it away again. The writer generation does not
+change, so an old start command works again too.
+
+`migrateStore` takes no store above version 0 without a checked copy. The batch of the move first
+compares the head of the audit trail and the writer row with those of the copy, so a write after the
+copy cancels the move. A version 1 store has no audit trail: there every table is compared again.
+If the move is refused, the command prints one cause: `already_moved`, `late_write`,
+`store_altered` or `unknown`.
+
+`restore` gives the store the next writer generation, so a service or a start command of an earlier
+generation gets `wrong_store`. A store of version 1 has no writer row, so this is true for it only after
+the next `upgrade`. It is not true for a store that you put back by hand.
 
 The migration is one transaction. A failure leaves the store as it
 was. Version 2 and later permit one running or unknown operation for each site. If a
@@ -313,6 +341,9 @@ These rules are written before the code that removes a site. That code must obey
    `operations.read`, and each passkey. It suspends the enrollment, sets the policy
    to no self confirmation, and adds 1 to both revisions. It ends queued work, open
    links, pending registrations, challenges and approvals.
+   The batch that sets `removed` must do all of this. A contract test must read the
+   enrollment, the passkeys, the grants and the queued work after that write. Then a
+   store that the service made always passes its own snapshot check.
 4. The removal deletes the add folder of the site. A completed add cannot be handed
    over when its site is not active or when the row has another `add_id`.
 5. A name is used again only by an update from `removed` to `pending`. The update
@@ -327,6 +358,13 @@ These rules are written before the code that removes a site. That code must obey
    again, an operation with no submit row is old.
 8. Before the first removal, the writer generation must change, so that a service of
    an older version cannot write.
+9. A restore of a copy that was made before a removal brings the site back as it was
+   in the copy, with its rights. So a site that was removed after the copy must be in
+   the list of the rights that come back, which
+   [`restore`](../../management/install.md#go-back-to-a-copy) shows.
+10. No code acts on `confirmed` alone: rule 1 applies each time. The tests of the
+    update and removal code need a row whose stored Worker ID is not the ID of the
+    live Worker.
 
 ## Limits of the store
 
@@ -413,7 +451,7 @@ So do this before step 4, because a paused store takes no repair.
    | --- | --- |
    | A token was revoked | `tokens.revoke` |
    | A grant was removed | `grants.remove` |
-   | A passkey was disabled | `passkeys.disable` |
+   | A passkey was disabled | `passkeys.disable`, also when the passkey is off |
    | An enrollment was changed or suspended | `enrollments.set`, with the revision that is in the store now |
    | A policy was changed | `policies.set`, with the revision that is in the store now |
 
@@ -431,7 +469,9 @@ Each passkey is off after a move. `passkeys.list(tenant, site)` shows them.
 one of them. There is no call that enables all.
 
 1. Look at `created` of the passkey, and ask its person if they still use it. If
-   a passkey was disabled after the snapshot, the copy does not know it.
+   a passkey was disabled after the snapshot, the copy does not know it. Then call
+   `passkeys.disable` and not `enable`. It also takes a passkey that is off, one
+   time, and its audit row keeps the passkey off.
 2. Call `enable` with the host name from the configuration of the new service.
 
 `management/install/passkey-enable.mjs` has these two steps for an operator

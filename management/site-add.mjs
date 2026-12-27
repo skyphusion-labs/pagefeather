@@ -89,6 +89,20 @@ export function addOutcome(execution, name) {
   return { state, result: { steps: [...made] } };
 }
 
+// pagefeather#4692: the identity of the Worker of a completed add, or the word of why it is
+// dropped. The account is the one that the service gave to the run. No value of the CLI is in
+// a word. A reply with no identity is not a drop.
+export function addIdentity(result, accountId) {
+  if (!Object.hasOwn(result, 'identity')) return {};
+  const found = result.identity;
+  if (!found || typeof found !== 'object' || Array.isArray(found)) return { dropped: 'form' };
+  if (Object.keys(found).sort().join() !== 'nonce,workerId') return { dropped: 'member' };
+  const { workerId, nonce } = found;
+  if (typeof workerId !== 'string' || !/^[a-f0-9]{32}$/.test(workerId) ||
+      typeof nonce !== 'string' || !/^[a-f0-9]{20}$/.test(nonce)) return { dropped: 'form' };
+  return { identity: { accountId: accountId.toLowerCase(), workerId, nonce } };
+}
+
 export function siteAddService({ store, launch, pool, profiles, values, inputs, workFolder, log, wait = pause }) {
   const running = new Map(), active = new Set(), ending = new AbortController();
   let total = 0, stopping = false;
@@ -118,7 +132,36 @@ export function siteAddService({ store, launch, pool, profiles, values, inputs, 
   // One finish of the run of a claim, with its own claim ID. Each try of one outcome
   // sends the same one, so a stored finish whose reply was lost is found as won.
   const finishOf = (run, end) => ({ claimId: newClaimId(), actor: SITE_ADD_SWITCH, ...run, ...end });
-  const record = async send => settled(await store.operations.finish(send));
+  async function record(send) {
+    const once = async what => settled(await store.operations.finish(what));
+    const { identity, ...bare } = send;
+    let end = await once(send);
+    if (!identity) return end;
+    // An identity never cancels a real add. A store that two times does not take the write
+    // with it gets the outcome without it, and the cause is not known.
+    if (end.kind === 'unavailable') end = await once(send);
+    if (end.kind === 'unavailable') {
+      end = await once(bare);
+      // The store can commit a copy with the identity after its answer of unavailable.
+      if (end.kind === 'won' && !holds(await identityRow(send), send)) log('identity_dropped_not_read');
+    } else if (end.kind === 'won') await confirm(send);
+    return end;
+  }
+
+  // The identity of the row of a site, or null when it cannot be read.
+  async function identityRow({ tenant, site }) {
+    try { return await store.sites.identity(tenant, site); } catch { return null; }
+  }
+  const holds = (row, { site, identity }) => row?.account_id === identity.accountId && row.worker_name === site &&
+    row.worker_id === identity.workerId && row.nonce === identity.nonce;
+
+  // The store does not say that the write of an identity changed no row. So the row is read.
+  async function confirm(send) {
+    const row = await identityRow(send);
+    if (!row) return log('identity_dropped_not_read');
+    if (row.account_id === null && row.worker_name === null && row.worker_id === null) return log('identity_dropped_in_use');
+    if (!holds(row, send)) log('identity_dropped_not_first');
+  }
 
   // queued: a claim that is on its way can still be stored. ours: it runs by this claim,
   // or it could not be read. ended: it has ended, or it runs by another claim.
@@ -176,20 +219,27 @@ export function siteAddService({ store, launch, pool, profiles, values, inputs, 
   // The one function from a won claim to a process (W6): private folder, start marker,
   // start. A folder that is already there starts nothing. Every end is recorded.
   async function start({ tenant, operationId, name, runClaimId, profile, release }) {
-    let outcome = { state: 'unknown', result: null };
+    let outcome = { state: 'unknown', result: null }, identity;
     try {
       const paths = addPaths(profile.writeRoot, operationId);
       if (!paths || !await privateRoot(profile.writeRoot)) return log('add_write_root_refused');
       await mkdir(paths.folder, { mode: 0o700 });
       await writeFile(paths.started, '', { flag: 'wx', mode: 0o600 });
-      outcome = addOutcome(await launch({ name, stateDir: profile.stateDir, retryFile: paths.retry,
+      const execution = await launch({ name, stateDir: profile.stateDir, retryFile: paths.retry,
         tokenFile: paths.token, adminFile: paths.admin }, values[profile.tokenEnv], profile.accountId,
-      paths.envelope), name);
+      paths.envelope);
+      outcome = addOutcome(execution, name);
+      // Only a completed add writes an identity.
+      if (outcome.state === 'completed') {
+        const proof = addIdentity(execution.result, profile.accountId);
+        if (proof.dropped) log('identity_dropped_' + proof.dropped);
+        identity = proof.identity;
+      }
     } catch {
       log('add_run_failed');
     } finally {
       const run = { tenant, site: name, operationId, runClaimId };
-      const real = finishOf(run, outcome), unknown = finishOf(run, NOT_KNOWN);
+      const real = finishOf(run, identity ? { ...outcome, identity } : outcome), unknown = finishOf(run, NOT_KNOWN);
       let stored = false;
       try {
         // A finish that throws is tried one more time, with no result. So an outcome that

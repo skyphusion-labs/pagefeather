@@ -311,7 +311,14 @@ Deno.test('W8 settle needs an evidence word that permits the state', () =>
     assert.match(done.text, /worker blog/);
     assert.equal(await f.siteRow(), 'pending');
     assert.ok((await f.audit()).some(row => row.event === 'operation.settle.failed.left_as_named'));
-    assert.match((await f.manage(['site list', '--tenant', 't'])).text, /^site blog \(pending\)$/);
+    assert.match((await f.manage(['site list', '--tenant', 't'])).text, /^site blog \(pending\) not confirmed$/);
+    // #4692: the list says only that the store holds a Worker, and shows no id of it.
+    f.db.prepare("UPDATE sites SET account_id = ?, worker_name = 'blog', worker_id = ? WHERE id = 'blog'")
+      .run('1'.repeat(32), '2'.repeat(32));
+    // Only an active site shows confirmed.
+    assert.match((await f.manage(['site list', '--tenant', 't'])).text, /^site blog \(pending\) not confirmed$/);
+    f.db.prepare("UPDATE sites SET state = 'active' WHERE id = 'blog'").run();
+    assert.match((await f.manage(['site list', '--tenant', 't'])).text, /^site blog confirmed$/);
   }));
 
 Deno.test('an unknown add that owns its pending row follows the rule of every add', () =>

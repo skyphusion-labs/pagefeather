@@ -85,8 +85,9 @@ off. Passkeys also need the `http://localhost` origin.
 From the repository root, use a dedicated database directory.
 Startup requires exactly one row in `schema_version` with version 4.
 The service never migrates a store. To move a store of an older version, stop the
-service, make a backup and run
-`node management/migrate.mjs /absolute/path/auth.db`.
+service and run `pagefeather manage upgrade`
+([steps](install.md#move-to-a-new-store-version)). A store file with no install record has
+[its own command](../docs/engineering/management-state.md#schema-version-4).
 Startup also compares each table, index and trigger with those of version 4,
 and refuses a store that differs.
 
@@ -294,6 +295,30 @@ Keep the site token. After `add hand-over` the service has no copy of it, and a
 backup of this SQLite site needs it. The `--out` file of `hand-over` is JSON, and
 the token is its `siteToken` value. For `pagefeather site backup` with
 `--token-file`, give a file of mode 600 that holds the token only.
+
+### The Worker of a site
+
+A completed add stores which Worker the site has: the account, the Worker name,
+the Cloudflare id of the Worker and a tag of the claim. The values come only
+from the proof that the run made. No reply shows them.
+`pagefeather manage site list` shows `confirmed` or `not confirmed`. Only an
+active site can show `confirmed`.
+
+An add that an operator command ends stores no identity and logs no word, also
+when the saved reply has one. `add finish` runs the CLI again, and `add settle`
+records the end.
+
+When the identity is not stored, the add still completes and the site is
+`not confirmed`. If the CLI sent an identity, a log word `identity_dropped_` and
+one of these says why. If it sent none, there is no word.
+
+| Log word ends in | Why |
+| --- | --- |
+| `member` | The CLI sent another value, or one was missing. |
+| `form` | A value had another form. |
+| `in_use` | A site that is not removed has that Worker or that name in the account, or an earlier copy of the outcome was stored without it. |
+| `not_first` | The site already had another identity. |
+| `not_read` | The row could not be read back, or the store did not take the outcome with the identity two times. |
 
 ### An add with a lost result
 

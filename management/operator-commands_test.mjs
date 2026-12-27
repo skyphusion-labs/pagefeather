@@ -12,7 +12,7 @@ import { parseManage, runManage } from './install/command.mjs';
 import { removeLocal } from './install/local.mjs';
 import { fakeCloud } from './fixtures/fake-providers.mjs';
 import { cloudflareHost } from './hosts/cloudflare.mjs';
-import { actions, tenantGrants } from './actions.mjs';
+import { actions, reservedActions, tenantGrants } from './actions.mjs';
 import { managementHandler } from './http.mjs';
 import { loadRecord } from './install/record.mjs';
 import { authStore } from './sql-store.mjs';
@@ -58,7 +58,7 @@ async function withSite(provider, body) {
 }
 
 test('the add commands add, and a second add is refused', () => withSite('local', async w => {
-  assert.match(ok(await w.run(['site', 'list', '--tenant', 't'])), /^site s$/);
+  assert.match(ok(await w.run(['site', 'list', '--tenant', 't'])), /^site s not confirmed$/);
   refused(await w.run(['tenant', 'add', '--tenant', 't']), /there already/);
   refused(await w.run(['principal', 'add', '--tenant', 'none', '--principal', 'p']), /tenant does not exist/);
   refused(await w.run(['site', 'add', ...where]), /there already/);
@@ -93,7 +93,7 @@ for (const host of ['cloudflare', 'bunny']) {
   }));
 
   test(`commands that only read work with writes off (simulated ${host})`, () => withSite(host, async w => {
-    assert.match(ok(await w.run(['site', 'list', '--tenant', 't'], { writes: false })), /^site s$/);
+    assert.match(ok(await w.run(['site', 'list', '--tenant', 't'], { writes: false })), /^site s not confirmed$/);
     assert.match(ok(await w.run(['list', ...where], { writes: false })), /enrollment: none/);
     assert.match(ok(await w.run(['policy', ...where], { writes: false })), /no policy/);
   }));
@@ -208,12 +208,14 @@ test('--tenant-only takes only the actions of a route of the tenant', () => with
   try {
     const others = Object.values(actions).filter(action => !tenantWide.includes(action));
     assert.ok(others.length > 5);
-    for (const change of ['add', 'remove']) {
-      for (const action of others) {
-        refused(await w.run(['grant', change, ...tenantOnly, '--action', action]), /--tenant-only takes only these actions/);
-      }
-    }
+    for (const action of others) refused(await w.run(['grant', 'add', ...tenantOnly, '--action', action]), /--tenant-only takes only these actions/);
     assert.deepEqual(grantRows(db), []);
+    // An older package could give each word for the tenant. A person can take each one away.
+    for (const action of others.filter(action => !reservedActions.includes(action))) {
+      db.prepare("INSERT INTO grants VALUES ('t', 'p', NULL, ?)").run(action);
+      ok(await w.run(['grant', 'remove', ...tenantOnly, '--action', action]));
+      assert.deepEqual(grantRows(db), [], action);
+    }
   } finally { db.close(); }
 }));
 

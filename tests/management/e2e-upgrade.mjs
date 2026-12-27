@@ -7,6 +7,7 @@
 // installer also prints one line more, so the run shows which installer code did the upgrade.
 import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { SCHEMA_VERSION } from '../../management/schema.mjs';
 import { providerFor } from '../../management/install/command.mjs';
 import { sha256 } from '../../management/bundle/verify.mjs';
 import { copyPackage } from '../package/lib.mjs';
@@ -159,7 +160,8 @@ export async function upgradeSteps(run, { owner }) {
     before = await take();
     if (!hosted) await stop();
     upgradePackage();
-    const printed = await manage(['upgrade']);
+    // The flag is needed only if the first package has an older store version.
+    const printed = await manage(['upgrade', '--confirm-store-version', String(SCHEMA_VERSION)]);
     if (hosted) {
       await settle();
       same(await served(), packages.digests.to[provider]['service.mjs'],

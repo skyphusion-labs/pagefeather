@@ -73,6 +73,9 @@ export const checks = {
   id: value => typeof value === 'string' && value.length > 0 && value.length <= 256,
   uuid: value => typeof value === 'string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value),
   digest: value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value),
+  // The forms of a Worker identity (#4692): a Cloudflare id, and the nonce of a CLI attempt.
+  hex32: value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value),
+  hex20: value => typeof value === 'string' && /^[a-f0-9]{20}$/.test(value),
   key: value => typeof value === 'string' && value.length > 0 && value.length <= 128,
   blob: value => typeof value === 'string' && value.length > 0 && value.length <= 4096 && /^[A-Za-z0-9_-]+$/.test(value),
   count: value => Number.isSafeInteger(value) && value >= 0,
@@ -119,6 +122,13 @@ export async function shortCode(publicKey) {
 // cannot cover seq, at and previous. It has no secret key, so it finds damage,
 // but not a change by a party who can write to the database.
 export const auditDigest = row => sha256(JSON.stringify([1, row.claim_id, row.event, row.tenant, row.site, row.subject, row.actor]));
+// The writer of a version 1 store, for the batch that moves it: the service takes no store without one.
+export async function firstWriter({ storeId, generation, claimId, actor }) {
+  const row = { claim_id: claimId, event: 'writer.initialize', tenant: null, site: null, subject: `${storeId}/${generation}`, actor: 'operator:' + actor };
+  return [{ sql: 'INSERT INTO audit (claim_id, event, subject, actor, at, digest) VALUES (?, ?, ?, ?, ?, ?)',
+    params: [claimId, row.event, row.subject, row.actor, Date.now(), await auditDigest(row)] },
+  { sql: "INSERT INTO writer_authority (singleton, store_id, generation, phase) VALUES (1, ?, ?, 'active')", params: [storeId, generation] }];
+}
 // The digest of all rows up to this one, with each column. The store never
 // holds it, so a value that the operator keeps outside shows each change.
 const fullDigest = (before, row) => sha256(JSON.stringify([before, row.seq, row.claim_id, row.tenant, row.site,
@@ -206,11 +216,13 @@ const queued = sql`o.state = 'queued' AND o.request <> '' AND o.expires_at > ${N
 const siteFree = sql`NOT EXISTS (SELECT 1 FROM operations busy WHERE busy.tenant = o.tenant
   AND busy.site = o.site AND busy.state IN ('running', 'unknown'))`;
 
-// For the start check of a host: whether the writer row of the store names this store and generation.
-// It answers yes or no, so a service never takes its generation from the store.
-export async function namesStore(driver, { storeId, generation }) {
-  const row = await managementStore(driver, { storeId, generation }).writers.get();
-  return row?.store_id === storeId && row.generation === generation;
+// For the check of a host before a protected route: null if the store has this version, and its writer row names this
+// store and generation. Else a word that says why not, so a service never takes its generation from the store.
+export async function notTheStore(driver, { storeId, generation, version }) {
+  const { rows: [row] } = await driver.read({ sql: `SELECT store_id, generation, (SELECT group_concat(version) FROM schema_version) AS version
+    FROM writer_authority WHERE singleton = 1`, params: [] });
+  if (row && String(row.version) !== String(version)) return 'unsupported_schema';
+  return row?.store_id === storeId && row.generation === generation ? null : 'wrong_store';
 }
 
 function parts(driver, { storeId, generation, commands = [] }) {
@@ -324,7 +336,13 @@ function parts(driver, { storeId, generation, commands = [] }) {
         won => [sql`INSERT INTO sites (tenant, id) SELECT ${tenant}, ${site} WHERE ${won}`]);
     },
     // state is pending while the add of the site did not complete, and then active.
-    list: tenant => read(sql`SELECT tenant, id, state FROM sites WHERE tenant = ${tenant} ORDER BY id`),
+    // confirmed: account, name and Worker id are all set. The list shows no id.
+    list: tenant => read(sql`SELECT tenant, id, state,
+      (account_id IS NOT NULL AND worker_name IS NOT NULL AND worker_id IS NOT NULL) AS confirmed
+      FROM sites WHERE tenant = ${tenant} ORDER BY id`),
+    // Private to the service: no route and no command shows it.
+    identity: (tenant, site) => one(sql`SELECT account_id, worker_name, worker_id, nonce FROM sites
+      WHERE tenant = ${tenant} AND id = ${site}`),
   };
 
   const tokens = {
@@ -572,7 +590,10 @@ function parts(driver, { storeId, generation, commands = [] }) {
     // runClaimId is the claim that started the work. The result of a site add is
     // { steps }, and it is null only with the state unknown. Only the state
     // completed makes the site active.
-    finish({ claimId, actor, tenant, site, operationId, runClaimId, state, result }) {
+    // identity is { accountId, workerId, nonce } of a completed site add, or absent (#4692).
+    // worker_name is the site of the row. Its write is optional: an identity never cancels
+    // a real add.
+    finish({ claimId, actor, tenant, site, operationId, runClaimId, state, result, identity }) {
       check({ actor, tenant, site, operationId, runClaimId }, { actor: 'id', ...scope, operationId: 'uuid', runClaimId: 'uuid' });
       if (state !== 'unknown') check({ state }, { state: 'outcome' });
       // A command result has code. Only the result of a site add has steps alone.
@@ -584,6 +605,10 @@ function parts(driver, { storeId, generation, commands = [] }) {
       if (adds && state !== 'unknown' && (stored.steps.length === 0) !== (state === 'refused' || state === 'failed')) {
         throw new Error('Invalid store input: result');
       }
+      if (identity !== undefined) {
+        if (!adds || state !== 'completed') throw new Error('Invalid store input: identity');
+        check(identity, { accountId: 'hex32', workerId: 'hex32', nonce: 'hex20' });
+      }
       const sameCommand = adds ? sql`o.required_action = ${actions.siteAdd}`
         : result === null && state === 'unknown' ? sql`1 = 1` : sql`o.required_action <> ${actions.siteAdd}`;
       return write({ claimId, event: 'operation.' + state, tenant, site, subject: operationId, actor },
@@ -593,7 +618,14 @@ function parts(driver, { storeId, generation, commands = [] }) {
           WHERE id = ${operationId} AND state = 'running' AND ${won}`,
           ...(adds && state === 'completed' ? [sql`UPDATE sites SET state = 'active'
             WHERE tenant = ${tenant} AND id = ${site} AND state = 'pending'
-              AND (add_id IS NULL OR add_id = ${operationId}) AND ${won}`] : [])]);
+              AND (add_id IS NULL OR add_id = ${operationId}) AND ${won}`] : []),
+          // The NOT EXISTS has the rule of the two unique indexes of a live site.
+          ...(identity === undefined ? [] : [{ optional: sql`UPDATE sites SET account_id = ${identity.accountId},
+              worker_name = ${site}, worker_id = ${identity.workerId}, nonce = ${identity.nonce}
+            WHERE tenant = ${tenant} AND id = ${site} AND state = 'active' AND account_id IS NULL
+              AND (add_id IS NULL OR add_id = ${operationId}) AND ${won}
+              AND NOT EXISTS (SELECT 1 FROM sites x WHERE x.account_id = ${identity.accountId} AND x.state <> 'removed'
+                AND (x.worker_id = ${identity.workerId} OR x.worker_name = ${site}))` }])]);
     },
     // The service itself ends a confirmed test change. No executor runs. The
     // action is a condition here, so this never ends real work. The run claim
@@ -898,11 +930,13 @@ function parts(driver, { storeId, generation, commands = [] }) {
         pendingRow(tenant, site, pendingId, sql`1 = 1`),
         won => [sql`UPDATE pending_registrations SET state = 'refused' WHERE id = ${pendingId} AND ${won}`]);
     },
+    // Also for a passkey that a state move turned off: only this audit row keeps it off. One time for each passkey.
     disable({ claimId, actor, tenant, site, credentialId }) {
       check({ actor, tenant, site, credentialId }, { actor: 'id', ...scope, credentialId: 'blob' });
       const match = sql`tenant = ${tenant} AND site = ${site} AND credential_id = ${credentialId}`;
       return write({ claimId, event: 'passkey.disable', tenant, site, subject: credentialId, actor },
-        sql`EXISTS (SELECT 1 FROM passkeys WHERE ${match} AND enabled = 1)`,
+        sql`EXISTS (SELECT 1 FROM passkeys WHERE ${match} AND (enabled = 1 OR NOT EXISTS (SELECT 1 FROM audit d
+          WHERE d.event = 'passkey.disable' AND d.tenant = ${tenant} AND d.site = ${site} AND d.subject = ${credentialId})))`,
         won => [sql`UPDATE passkeys SET enabled = 0 WHERE ${match} AND ${won}`]);
     },
     // Turn on one passkey that a state move turned off. host is the host name of
