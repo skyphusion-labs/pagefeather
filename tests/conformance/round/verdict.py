@@ -32,19 +32,20 @@ import failures as FL  # noqa: E402
 import kinds as K  # noqa: E402
 import latency as LAT  # noqa: E402
 import classify as C  # noqa: E402
+import repeat_read as RR  # noqa: E402
 
 PASS, NEW, UNMEASURED = "pass", "new failures", "not measured"
 WORDS = (PASS, NEW, UNMEASURED)
 BASELINE_PATH = os.path.join(HERE, "..", "..", "ci", NB.BASELINE_NAME)
 REPO_ROOT = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
-CLASS_LISTS = ("new", "unstable", "known", "by_design", "now_passing")
+CLASS_LISTS = RR.CLASS_LISTS
 NAME_LISTS = CLASS_LISTS + ("blocking", "not_repeated")
 # Why a suite arm is not proven: an arm state of failure_rows, or one of these. "" is proven.
 WHY = ("", "NO_BOX", "UNREADABLE", "TOTAL", "NONE_PASSED", "NAME_COUNT", "BAD_NAMES") + tuple(s for s in FR.STATES if s != FR.READ)
 NAME_CAP = 40
 _SHA = re.compile(r"[0-9a-f]{40}", re.ASCII)
 _DIGEST = re.compile(r"[0-9a-f]{64}", re.ASCII)
-_LABELS = {"new": "new", "unstable": "unstable", "known": "known", "by_design": "by design", "now_passing": "now passing"}
+_LABELS = {"new": "new", "unstable": "unstable", "known": "known", "by_design": "by design", "now_passing": "now passing"}   # the counts line; report_lines has the list heads
 
 
 class Unproven(Exception):
@@ -78,8 +79,8 @@ def own_baseline():
     return base, hashlib.sha256(data).hexdigest(), own_commit()
 
 
-def _arm(baseline, job, arm, site_kind, end, sec, repeats):
-    entry = {"tier": job, "arm": arm, "why": ""}
+def _arm(baseline, job, arm, site_kind, end, sec, rows):
+    entry = {"tier": job, "arm": arm, "why": "", "recording": ((end or {}).get("recording") or {}).get(arm, "unknown"), "repeats": []}
     entry.update({k: [] for k in NAME_LISTS})
     if sec is None:
         entry["why"] = "NO_BOX"
@@ -88,13 +89,14 @@ def _arm(baseline, job, arm, site_kind, end, sec, repeats):
         entry["why"] = sec["state"] if sec["state"] in FR.STATES else "BAD_NAMES"
         return entry
     try:
-        got = NB.compare(baseline, job, arm, FR.READ, sec["names"], sec["unreadable"], (repeats or {}).get((job, arm)))
+        got = NB.compare(baseline, job, arm, FR.READ, sec["names"], sec["unreadable"], RR.for_compare(rows))
     except NB.BaselineError:
         entry["why"] = "BAD_NAMES"
         return entry
     for k in CLASS_LISTS + ("blocking",):
         entry[k] = list(got[k])
     entry["not_repeated"] = [n for n in got["blocking"] if n in got["needs_repeats"]]
+    entry["repeats"] = [r for r in rows if r["name"] in sec["names"]]   # N9: never a name that the first report does not have
     r = (end.get("arms") or {}).get(arm) or {}
     if sec["unreadable"]:
         entry["why"] = "UNREADABLE"
@@ -109,9 +111,10 @@ def _arm(baseline, job, arm, site_kind, end, sec, repeats):
     return entry
 
 
-def make(info, planned, baseline, digest, commit, repeats=None):
-    """info: the closed round ({"mode", "boxes": {stem: {"job", "site_kind", "arms", "end"}}}, the ends with their names). planned: {job: arms} of every job the record holds.
-    repeats: {(tier, arm): {name: (runs, failed runs)}} that COLLECT verified, or None."""
+def make(info, planned, baseline, digest, commit):
+    """info: the closed round ({"mode", "boxes": {stem: {"job", "site_kind", "arms", "end", "repeats"}}}, the ends with their names, "repeats" the rows COLLECT verified or None).
+    planned: {job: arms} of every job the record holds."""
+    repeats = RR.round_input(info["boxes"])
     latest = {}
     for stem, b in sorted(info["boxes"].items()):
         if b["job"] not in latest or int(stem[-2:]) > int(latest[b["job"]][0][-2:]):
@@ -128,7 +131,7 @@ def make(info, planned, baseline, digest, commit, repeats=None):
             no_latency.append(job)
         sections = FL.box_sections(end, suite) if end is not None else {}
         site_kind = latest[job][1]["site_kind"] if job in latest else ""
-        arms.extend(_arm(baseline, job, a, site_kind, end, sections.get(a), repeats) for a in suite)
+        arms.extend(_arm(baseline, job, a, site_kind, end, sections.get(a), repeats.get((job, a), [])) for a in suite)
     if any(e["blocking"] for e in arms):
         word = NEW
     elif not arms or not_done or any(e["why"] for e in arms):   # no suite arm: nothing was measured by test name
@@ -156,15 +159,23 @@ def check(v):
     need(isinstance(v["arms"], list) and len(v["arms"]) <= len(FR.TIERS) * len(FR.ARMS))
     seen = set()
     for e in v["arms"]:
-        need(isinstance(e, dict) and set(e) == {"tier", "arm", "why"} | set(NAME_LISTS))
+        need(isinstance(e, dict) and set(e) == {"tier", "arm", "why", "recording", "repeats"} | set(NAME_LISTS))
         need(isinstance(e["tier"], str) and isinstance(e["arm"], str) and e["tier"] in FR.TIERS and e["arm"] in FR.ARMS and (e["tier"], e["arm"]) not in seen)
         seen.add((e["tier"], e["arm"]))
         need(e["tier"] in v["kinds"])
         need(isinstance(e["why"], str) and e["why"] in WHY)
+        need(isinstance(e["recording"], str) and e["recording"] in C.RECORDING_WORDS)
+        need(RR.rows_ok(e["repeats"]))
         for k in NAME_LISTS:
             need(isinstance(e[k], list) and len(e[k]) <= 2 * FR.MAX_NAMES and all(isinstance(n, str) and FR.valid_name(n) for n in e[k]) and len(set(e[k])) == len(e[k]))
     for e in v["arms"]:
         need(set(e["not_repeated"]) <= set(e["blocking"]) <= set(e["new"]) | set(e["unstable"]))
+        counted = {r["name"]: r["passed"] for r in e["repeats"] if r["reason"] == "ok"}
+        need({r["name"] for r in e["repeats"]} <= {n for k in CLASS_LISTS for n in e[k]})
+        need(set(e["not_repeated"]) == set(e["blocking"]) - set(counted))
+        need(all(counted.get(n, 0) > 0 for n in set(e["unstable"]) - set(e["blocking"])))   # an unstable name is cleared only by a count with a pass
+        for n in set(e["new"]) - set(e["blocking"]):   # a new name is cleared only on an arm where the repeats can clear it, and only by 5 of 5
+            need(e["arm"] not in NB.NEW_ALWAYS_BLOCKS and counted.get(n) == RR.RUNS)
     blocking = any(e["blocking"] for e in v["arms"])
     need(blocking == (v["verdict"] == NEW))
     need(v["verdict"] != PASS or (v["arms"] and not (v["jobs_not_done"] or any(e["why"] for e in v["arms"]))))
@@ -172,7 +183,7 @@ def check(v):
 
 
 def report(tag, v):
-    """Fixed text, fixed words and names in code spans (a name is in the escaped form, so it holds no backtick, `@`, `#`, `::` or newline). NAME_CAP names at most, then a count."""
+    """Every first failure with its repeat result (repeat_read.report_lines) and the recording word of each arm (N18). Fixed text, fixed words and names in code spans (a name is in the escaped form, so it holds no backtick, `@`, `#`, `::` or newline). NAME_CAP names at most, then a count."""
     arms = v["arms"]
     total = lambda k: sum(len(e[k]) for e in arms)   # noqa: E731
     lines = ["Test names, round %s: **%s** (%s, %d of %d kinds)." % (tag, v["verdict"], v["mode"], len(v["kinds"]), len(K.KIND_NAMES)), "",
@@ -187,19 +198,11 @@ def report(tag, v):
         lines += ["", "Jobs that did not end done: %s." % ", ".join(v["jobs_not_done"])]
     if v["latency_missing"]:
         lines += ["", "Missing measurement, latency arm not run (no change to the verdict): %s." % ", ".join(v["latency_missing"])]
-    left, held = NAME_CAP, 0
-    for k in CLASS_LISTS:
-        rows = []
-        for e in arms:
-            for name in e[k]:
-                if not left:
-                    held += 1
-                    continue
-                left -= 1
-                marks = [w for w, got in (("blocks", name in e["blocking"]), ("not repeated", name in e["not_repeated"])) if got]
-                rows.append("- `%s %s` `%s`%s" % (e["tier"], e["arm"], name, (" (%s)" % ", ".join(marks)) if marks else ""))
-        if rows:
-            lines += ["", "%s:" % _LABELS[k].capitalize()] + rows
+    if arms:
+        lines += ["", "Recording in the arm run, as the box stated it: %s. A repeat count comes only from runs with recording off." % ", ".join(
+            "`%s %s` %s" % (e["tier"], e["arm"], e["recording"]) for e in arms)]
+    listed, held = RR.report_lines(arms, NAME_CAP)
+    lines += listed
     if held:
         lines += ["", "%d more names are not listed here. The run file docs/results/failures/%s.md holds every failed name." % (held, tag)]
     return "\n".join(lines) + "\n"

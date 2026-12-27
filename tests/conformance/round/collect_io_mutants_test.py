@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Mutants of the COLLECT member read (pagefeather#3009, #3010, #3011). Each mutant is a copy of tests/conformance with ONE edit to round/collect_io.py (or to the file a third field of an edit names); the named tests of main_test.py must go red there.
 The read has two layers, the held check and the repeated-name refusal, so the fetch_scan hold tests (a clean alias of a held name) go red only when BOTH are off: that mutant is the 'held check off' of ernst's review.
+The repeats member and object (#4732) have their own list, VERDICT_MUTANTS: each runs only its named tests of verdict_test.py, green first in an unchanged copy.
 Run: python3 -I tests/conformance/round/collect_io_mutants_test.py. It runs in GitHub CI; it is slow-ish on a laptop (one copy and one run per mutant)."""
 import ast
 import os
@@ -35,6 +36,8 @@ STUBS = ["test_a_job_log_named_in_held_back_cap_is_a_hold_even_when_the_stub_rel
 DIRECT_HELD = ["test_read_members_refuses_a_held_member_on_its_own"]
 DIRECT_DUP = ["test_read_members_refuses_a_repeated_member_name_on_its_own"]
 
+CI_DEPS += ("failure_text.py", "failure_summary_rows.py")   # round/summary.py (#4176)
+
 MUTANTS = [   # (name, [edits], tests that must go red)
     ("latency cap removed", [('if n == "latency.txt" and m.size > LAT.MAX_FILE:', 'if False:')], ["test_latency_member_release_and_size"]),
     ("latency release bypassed", [('if n not in MEMBERS or ("results/" + n) not in released or not m.isfile():',
@@ -51,6 +54,42 @@ MUTANTS = [   # (name, [edits], tests that must go red)
     ("no time budget for a pass", [BUDGET_OFF], ["test_the_time_a_pass_may_add_is_bounded"]),
     ("the status is not carried into the refusal", [STATUS_DROPPED], ["test_a_failure_that_stays_refuses_with_the_status", "test_a_pass_that_cannot_read_prints_the_status_and_puts_it_in_the_issue"]),
 ]
+
+
+VERDICT_MUTANTS = [   # (name, [edits], tests of verdict_test.py Wired that must go red)
+    ("the repeats member is read when it is not released or is held",
+     [('if ("results/" + n) not in released or n in held or ("results/" + n) in held:\n                        files[n + ".held"]', 'if False:\n                        files[n + ".held"]')],
+     ["test_a_repeats_file_that_the_scan_holds_reads_scan_hold", "test_the_repeats_member_is_read_only_when_released_and_named_once"]),
+    ("a repeated repeats member is not refused", [("                    if n in pseen:\n", "                    if False:\n")], ["test_the_repeats_member_is_read_only_when_released_and_named_once"]),
+    ("the status of the repeats PUT is ignored", [('raise Refused("REPEATS_WRITE", "the repeats object was not written")', "pass")], ["test_a_put_that_the_bucket_does_not_take_is_refused"]),
+    ("the status of the failures PUT is ignored", [('raise Refused("FAILURES_WRITE", "the failing-test object was not written")', "pass")], ["test_a_put_that_the_bucket_does_not_take_is_refused"]),
+    ("the repeats object is read with no signature check", [("return RR.open_signed(b, self.key, run_id, stem)", 'return __import__("json").loads(b)["state"]["arms"]')],
+     ["test_the_stored_object_is_refused_under_another_domain_stem_or_size"]),
+    ("the counts of the repeats object are not compared with the state", [("if RR.counts(full) != cnt:", "if False:", "collect.py")], ["test_a_repeats_object_that_cannot_be_read_at_close_blocks"]),
+]
+
+
+def apply(tree, edits):
+    """True when every edit found its text in the copy and was written."""
+    texts = {}
+    for old, new, *target in edits:
+        f = os.path.join(tree, "round", target[0] if target else "collect_io.py")
+        s = texts[f] if f in texts else open(f).read()
+        if old not in s:
+            return False
+        texts[f] = s.replace(old, new)
+    for f, s in texts.items():
+        open(f, "w").write(s)
+    return True
+
+
+def run_named(tree, names):
+    """(rc, red test names, tests run) of the named Wired tests of verdict_test.py in a copy."""
+    p = subprocess.run([sys.executable, "-I", os.path.join(tree, "round", "verdict_test.py")] + ["Wired." + n for n in names], capture_output=True, text=True, timeout=600,
+                       env={"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"})
+    out = p.stdout + p.stderr
+    m = re.findall(r"^Ran (\d+) tests? in ", out, re.M)
+    return p.returncode, set(re.findall(r"^(?:FAIL|ERROR): (\S+)", out, re.M)), (int(m[-1]) if len(m) == 1 else None)
 
 
 def _ev(node, env):
@@ -184,6 +223,16 @@ def main():
                     print("     missing red: %s" % sorted(set(want) - extra))
                 continue
             check(False, "%s: the edit did not apply" % name)
+        named = sorted({t for _n, _e, want in VERDICT_MUTANTS for t in want})
+        rc, red, cnt = run_named(os.path.join(tmp, "base", "conformance"), named)
+        check(rc == 0 and not red and cnt == len(named), "baseline copy, verdict_test.py: rc=%d red=%s count=%s (want %d green)" % (rc, sorted(red), cnt, len(named)))
+        for i, (name, edits, want) in enumerate(VERDICT_MUTANTS):
+            tree = copy_tree(os.path.join(tmp, "v%d" % i))
+            if not apply(tree, edits):
+                check(False, "%s: the edit did not apply" % name)
+                continue
+            rc, red, cnt = run_named(tree, want)
+            check(rc == 1 and cnt == len(want) and red == set(want), "%s: rc=%d count=%s red=%s, wanted %s red" % (name, rc, cnt, sorted(red), sorted(want)))
     sys.exit(1 if bad else 0)
 
 

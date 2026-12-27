@@ -18,6 +18,7 @@ sys.path.insert(0, HERE)
 import classify as C  # noqa: E402
 import collect as CO  # noqa: E402
 import cstate as CS  # noqa: E402
+import repeat_read as RR  # noqa: E402
 import failures as FL  # noqa: E402
 import fakes as FK  # noqa: E402
 import kinds as K  # noqa: E402
@@ -130,7 +131,7 @@ class PlanMusts(Refuses):
             self.refuses("ARMS_BAD", P.validate_plan, p)
 
     def test_must_24_every_named_arm_is_a_suite_arm_or_has_a_bound(self):
-        self.assertEqual(K.budget({"ARMS": "wp latency", "ARM_SECS": "1800"}), 1800 + 900 + K.INSTALL_S)
+        self.assertEqual(K.budget({"ARMS": "wp latency", "ARM_SECS": "1800"}), 1800 + K.REPEAT_ARM_S + 900 + K.INSTALL_S)
         for k in K.FIXED:
             for a in k.arms.split():
                 self.assertTrue(a in K.SUITE_ARMS or a in K.ARM_BOUND_S, (k.name, a))
@@ -232,6 +233,7 @@ class Verdict(unittest.TestCase):
         e = C.classify_end(done_ctx({"latency.txt": cells_file()}))
         if "failures" in e:   # the state keeps the counts of the failing-test verdict, never the names (#3215, ernst F1)
             e["failures"] = FL.counts(e["failures"])
+            e["repeats"] = RR.counts(e["repeats"])   # #4732: the same split for the repeat rows
         cs["boxes"][stem]["end"] = e
         CS.validate(cs)
         e2 = dict(e)

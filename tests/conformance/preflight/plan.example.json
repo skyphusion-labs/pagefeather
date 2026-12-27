@@ -2,11 +2,11 @@
   "round": "mr1214",
   "lanes": {
     "p": {
-      "token_ttl_s": 54000,
+      "token_ttl_s": 76320,
       "retries": 1
     },
     "w": {
-      "token_ttl_s": 54000,
+      "token_ttl_s": 76320,
       "retries": 1
     }
   },

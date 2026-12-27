@@ -11,6 +11,7 @@ import collect as CO  # noqa: E402
 import cstate as CS  # noqa: E402
 import plan as P  # noqa: E402
 import record as REC  # noqa: E402
+import repeat_read as RR  # noqa: E402
 import verdict as VD  # noqa: E402
 from fakes import FakeOps, UUID, TID  # noqa: E402
 from kinds import Refused  # noqa: E402
@@ -23,7 +24,7 @@ CREATED = 1_000_000
 REAL_OWN_COMMIT, COMMIT = VD.own_commit, "c" * 40
 VD.own_commit = lambda: COMMIT
 # A verdict of the closed schema with one proven suite arm, for the artifacts that tests write by hand.
-PROVEN_ARM = dict({"tier": "p-approach-a", "arm": "wp", "why": ""}, **{k: [] for k in VD.NAME_LISTS})
+PROVEN_ARM = dict({"tier": "p-approach-a", "arm": "wp", "why": "", "recording": "unknown", "repeats": []}, **{k: [] for k in VD.NAME_LISTS})
 PASS_VERDICT = {"verdict": "pass", "commit": COMMIT, "baseline_sha256": "d" * 64, "arms": [PROVEN_ARM], "jobs_not_done": [], "latency_missing": [],
                 "mode": "canary", "kinds": ["p-approach-a"]}
 # The fixture deadline is START's own rule (start.py: now + the longest job life + DEADLINE_SLACK_S), taken as the widest over every kind and both modes, so it does not
@@ -60,6 +61,20 @@ class FakeStore:
     def __init__(self, rec_bytes=None, cs_bytes=None, key=KEY):
         self.key, self.rec_bytes, self.cs_bytes, self.saves, self.lock, self.history = key, rec_bytes, cs_bytes, 0, True, []
         self.objs, self.put_log, self.put_fail, self.order = {}, [], set(), None   # the signed failing-test objects, one per box (#3215)
+        self.reps, self.rep_log, self.rep_fail = {}, [], set()   # the signed repeats objects, one per box (#4732)
+
+    def put_repeats(self, run_id, stem, verdict):
+        if stem in self.rep_fail:
+            raise Refused("REPEATS_WRITE", "fake")
+        self.reps[stem] = RR.seal(run_id, stem, verdict, self.key)
+        self.rep_log.append(stem)
+        if self.order is not None:
+            self.order.append(("put_repeats", stem))
+
+    def get_repeats(self, run_id, stem):
+        if stem not in self.reps:
+            raise Refused("REPEATS_READ", "fake")
+        return RR.open_signed(self.reps[stem], self.key, run_id, stem)
 
     def put_failures(self, run_id, stem, verdict):
         if stem in self.put_fail:

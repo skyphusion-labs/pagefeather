@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The conformance runner of #759: the upstream browser suites against a THROWAWAY site.
 
-    runner.py prepare --suite wp|wc|wc-api|gb --base-url https://<site> --cache on|off|on-unverified [--arm a] --run-dir <dir>
+    runner.py prepare --suite wp|wc|wc-api|gb --base-url https://<site> --cache on|off|on-unverified [--arm a] [--skip-welcome-guide] --run-dir <dir>
     runner.py config  --suite wp|wc|wc-api|gb --suite-dir <upstream e2e dir> --run-dir <dir> [--stock]
     runner.py check-state --base-url https://<site> --state <storage state json> [--state ...]
     runner.py summarize --report <playwright json> --out <results.json>
@@ -41,7 +41,7 @@ Its siblings still run.
 summarize and compare turn reports into the rows of the support matrix: compare marks a
 test that fails on the stock baseline as "upstream", never as ours.
 """
-import argparse, base64, collections, http.cookiejar, importlib.util, json, os, re, shlex, sys, urllib.error, urllib.parse, urllib.request
+import argparse, base64, bisect, collections, http.cookiejar, importlib.util, json, os, re, shlex, sys, urllib.error, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DENY = {"ggc.sh", "www.ggc.sh"}
@@ -351,7 +351,11 @@ def cmd_prepare(a):
     site.login(user, password)
     say("admin: form login and REST nonce ok")
     if a.suite in ("wp", "gb"):
-        editor_welcome_verify(site)
+        if a.skip_welcome_guide:
+            say("block editor: welcome guide NOT CHECKED (repeat run): the global setup of the suite resets the preference "
+                "at the start of every run, so it says nothing about the seed")
+        else:
+            editor_welcome_verify(site)
     cache, served, raw = check_cache(site, a.cache)
     pairs = [("WP_BASE_URL", site.base), ("WP_USERNAME", user)]
     if a.suite in ("wc", "wc-api", "wc-cpt"):
@@ -490,7 +494,14 @@ def pf_workers():
     return int(n)
 
 
-def config_text(suite, run_dir, suite_dir, stock=False, tier=None):
+# #4715, TM-RP1226 N18: whether an arm records. "on" leaves upstream's own trace, screenshot and video settings; "off" turns
+# all three off. The config puts the word in config.metadata.pfRecording, so the JSON report of the run states what it ran with.
+RECORDING = ("on", "off")
+
+
+def config_text(suite, run_dir, suite_dir, stock=False, tier=None, recording="on"):
+    if recording not in RECORDING:
+        raise Stop("recording must be one of %s" % ", ".join(RECORDING))
     rows = read_excludes(suite, tier)
     ign = [r.path for r in rows if r.kind == "file"]
     titles = [(r.path, r.title) for r in rows if r.kind == "title"]
@@ -597,11 +608,21 @@ def config_text(suite, run_dir, suite_dir, stock=False, tier=None):
     if os.environ.get("PF_BUNNY_CONFORMANCE_ORIGIN") or os.environ.get("PF_AZION_CONFORMANCE_ORIGIN"):
         if suite != "wp" or stock:
             raise Stop("Direct existing-site mode runs the WordPress suite only")
+        recording = "off"   # a run on an existing site never records, whatever was asked
         lines += [
-            "const privateUse = { trace: 'off', screenshot: 'off', video: 'off', serviceWorkers: 'block' };",
+            "const privateUse = { serviceWorkers: 'block' };",
             "config.use = { ...config.use, ...privateUse };",
             "config.projects = config.projects?.map( ( p ) => ( { ...p, use: { ...p.use, ...privateUse } } ) );",
         ]
+    if recording == "off":
+        lines += [
+            "const noRecording = { trace: 'off', screenshot: 'off', video: 'off' };",
+            "config.use = { ...config.use, ...noRecording };",
+            "config.projects = config.projects?.map( ( p ) => ( { ...p, use: { ...p.use, ...noRecording } } ) );",
+        ]
+    lines.append("config.metadata = { ...upstream.metadata, pfRecording: %s };" % json.dumps(recording))
+    # #4732: several names can share file:line (a loop). For a repeat run of one name, vps-run.sh gives its anchored pattern as an env value, never as a command word.
+    lines.append("if ( process.env.PF_NAME_GREP ) config.grep = new RegExp( process.env.PF_NAME_GREP );")
     lines.append("export default config;")
     return "\n".join(lines) + "\n"
 
@@ -612,7 +633,8 @@ def cmd_config(a):
         raise Stop("no upstream config %s" % up)
     p = os.path.join(a.suite_dir, "pf-conformance.config.mjs")
     with open(p, "w") as f:
-        f.write(config_text(a.suite, a.run_dir, a.suite_dir, stock=getattr(a, "stock", False), tier=getattr(a, "tier", None)))
+        f.write(config_text(a.suite, a.run_dir, a.suite_dir, stock=getattr(a, "stock", False), tier=getattr(a, "tier", None),
+                            recording=getattr(a, "recording", "on")))
     print(p)
 
 
@@ -638,15 +660,60 @@ _ERR_CLASSES = (
     ("command-failed", re.compile(r"Command failed|spawn|exited with|exit code|status [1-9]", re.I)),
     ("http-status", re.compile(r"\b(?:HTTP|status)\b.{0,12}\b[1-5][0-9]{2}\b|\b[45][0-9]{2}\b (?:Forbidden|Unauthorized|Not Found|Bad)", re.I)),
 )
-# Every pattern below is linear: the line is cut to _ERR_CUT characters first, and each name run and each value is bounded.
+# The cost of the patterns below is bounded: the line is cut to _ERR_CUT characters first, and each name run and each value is bounded (white space is not).
 _ERR_CUT = 4000
 _ERR_URL = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]{0,20}:)?//\S{0,2000}")   # a URL, and a //host/path with no scheme
 _ERR_USERINFO = re.compile(r"[^\s/@]{0,64}:[^\s@]{1,256}@\S{0,256}")   # user:pw@host with no scheme (root:pw@db:3306, root:pw@tcp(h:3306)/wp)
-_ERR_SECRET_KV = re.compile(
-    r"(?i)[\w.-]{0,40}(?:password|passwd|pass|pwd|pw|secret|token|api[_-]?key|consumer[_-]?key|key|sig|sid|sess|salt|hash|auth|cookie|nonce|credential)[\w.-]{0,40}"
-    r"\\?[\"']?\s{0,8}[:=]\s{0,8}"
-    r"(?:\\?\"[^\"]{0,256}\"|\\?'[^']{0,256}'|\S{1,256})")   # a quoted value runs to the closing quote (spaces too); an unquoted one to white space
-_ERR_AUTH = re.compile(r"(?i)\b(bearer|basic)\s{1,8}\S{1,256}")
+_ERR_SECRET_KEYS = r"password|passwd|pass|pwd|pw|secret|token|api[_-]?key|consumer[_-]?key|key|sig|sid|sess|salt|hash|auth|cookie|nonce|credential"
+_ERR_AUTH_WORDS = r"bearer|basic"
+_ERR_NAME = r"(?i)[\w.-]{0,40}(?:" + _ERR_SECRET_KEYS + r")[\w.-]{0,40}\\?[\"']?"
+_ERR_VALUE = r"(?:\\?\"[^\"]{0,256}\"|\\?'[^']{0,256}'|\S{1,256})"   # a quoted value runs to the closing quote (spaces too); an unquoted one to white space
+# `(?i)` stays at the start of the whole pattern, so _ERR_NAME is put into a group without it.
+_ERR_NAME_PART = _ERR_NAME[len("(?i)"):]
+_ERR_SECRET_KV = re.compile(r"(?i)(" + _ERR_NAME_PART + r"\s*[:=]\s*)" + _ERR_VALUE)
+# `=>` is ONE separator: a PHP array of var_export, of print_r, which closes a bracket first (`[key] =>`, `[key:Class:private] =>`), and of var_dump,
+# which puts `string(n)` before the value. The class of a private property is found by the `:private]` after it, never by a count of its characters.
+_ERR_SECRET_ARROW = re.compile(r"(?i)(" + _ERR_NAME_PART + r"(?:(?::protected|:[^\]\s]{0,300}:private)?\])?\s*=>\s*(?:string\([0-9]{1,9}\)\s*)?)" + _ERR_VALUE)
+_ERR_AUTH = re.compile(r"(?i)\b(?:" + _ERR_AUTH_WORDS + r")\s+(\S{1,256})")
+_ERR_LONG = re.compile(r"[A-Za-z0-9+/=_-]{20,}")   # a run this long is never published
+
+
+def _spans(rx, line, group):
+    """The span `group` of every match of rx. Each search starts again at the value (the end of group 1, or the start of group 2), not after the
+    match, so the value one match takes can never hide the key behind it (`password => token => v`, `[password] => [token] => v`, `bearer basic v`)."""
+    out, m = [], rx.search(line)
+    while m:
+        out.append(m.span(group))
+        m = rx.search(line, m.end(1) if group == 0 else m.start(1))
+    return out
+
+
+def mask_keys(line, more=()):
+    """line with what stands behind an auth word, and each secret-named key with its value, as (secret). Every shape reads the SAME line, so no mask
+    can hide a key from another. more: spans of this line that another mask hides. tests/ci/failure_text.py gives the spans of redact.py there, and
+    asks this before it masks host names: a dotted key (`config.auth`) looks like a host."""
+    runs = [m.span() for m in _ERR_LONG.finditer(line)]
+    spans = _spans(_ERR_AUTH, line, 1) + list(more)
+    prev = 0
+    for a, b in sorted(_spans(_ERR_SECRET_KV, line, 0) + _spans(_ERR_SECRET_ARROW, line, 0)):
+        # The name in a shape is bounded, so a match can start inside a long name (a dotted host). The whole name goes with it.
+        while a > prev and (line[a - 1].isalnum() or line[a - 1] in "_.-"):
+            a -= 1
+        # A long run that the mask cuts goes too: what would be left of it is too short to be masked as a long run.
+        k = bisect.bisect_left(runs, (a,)) - 1
+        if k >= 0 and a < runs[k][1] and a - runs[k][0] < 20:
+            a = max(prev, runs[k][0])
+        spans.append((a, b))
+        prev = max(prev, b)
+    out, end = [], 0
+    for a, b in sorted(spans):
+        if a >= end:
+            out += [line[end:a], "(secret)"]
+        end = max(end, b)
+    out.append(line[end:])
+    return "".join(out)
+
+
 _ERR_ANSI = re.compile(r"\x1b\[[0-9;?]{0,16}[ -/]{0,4}[@-~]")
 _ERR_ENC = re.compile(r"(?i)%3d|%3a")
 _ERR_TOKENISH = re.compile(r"[A-Za-z0-9]{8,}")
@@ -690,9 +757,8 @@ def top_error_reason(err):
     first = _ERR_ENC.sub(lambda m: "=" if m.group(0)[2] in "dD" else ":", first)
     first = _ERR_URL.sub("(url)", first)
     first = _ERR_USERINFO.sub("(url)", first)
-    first = _ERR_AUTH.sub(lambda m: m.group(1) + " (secret)", first)
-    first = _ERR_SECRET_KV.sub("(secret)", first)
-    first = re.sub(r"[A-Za-z0-9+/=_-]{20,}", "(long)", first)
+    first = mask_keys(first)
+    first = _ERR_LONG.sub("(long)", first)
     first = _ERR_TOKENISH.sub(_tokenish, first)
     first = re.sub(r"[^A-Za-z0-9 ._,:()=/-]", " ", first)
     first = re.sub(r":{2,}", ":", re.sub(r" +", " ", first)).strip()[:140].rstrip()
@@ -794,6 +860,7 @@ def main(argv=None):
     p.add_argument("--base-url", required=True)
     p.add_argument("--cache", choices=("on", "off", "on-unverified"), required=True)
     p.add_argument("--arm", help="the experiment arm this run belongs to (#1277 round 2); --cache on-unverified needs --arm a")
+    p.add_argument("--skip-welcome-guide", action="store_true", help="repeat runs only (#4732): do not check the editor welcome guide, which an earlier run of the suite has reset")
     p.add_argument("--run-dir", required=True)
     p = sub.add_parser("config")
     p.add_argument("--suite", choices=("wp", "wc", "wc-api", "wc-cpt", "gb"), required=True)
@@ -801,6 +868,7 @@ def main(argv=None):
     p.add_argument("--run-dir", required=True)
     p.add_argument("--stock", action="store_true", help="a stock baseline: upstream's own config (baseURL, storageState, globalSetup; for wc its projects too) plus our exclusions (wp, gb, wc, wc-api)")
     p.add_argument("--tier", choices=TIERS, help="the tier this run is on: applies its tier-scoped exclude rows")
+    p.add_argument("--recording", choices=RECORDING, default="on", help="off: no trace, screenshot or video (#4715); on: upstream's own settings")
     p = sub.add_parser("wp-env-without-gutenberg-plugin", help="write the gb wp-env config with the Gutenberg plugin not mounted (the core-only stock arm)")
     p.add_argument("--suite-dir", required=True, help="the Gutenberg checkout (it holds .wp-env.test.json)")
     p = sub.add_parser("check-state")
