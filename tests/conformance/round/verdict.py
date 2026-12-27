@@ -13,8 +13,10 @@ file; the results-pr job only checks the schema and renders it. It never compute
 
 The verdict is one word of WORDS. A blocking name gives "new failures"; a name that needs repeat runs and has none blocks ("not repeated"). Without a blocking name, a round
 with no planned suite arm, any suite arm that is not proven, or any job that did not end done, gives "not measured". The latency arm never changes it.
-When the baseline owes a full round (name_baseline.owed_rounds on this checkout, #4810), the object holds `baseline_owed`: the tags, or
-None when that could not be judged. The report then says it in its second paragraph. It changes no word: the names are still judged on the list.
+When the baseline owes a full round (name_baseline.list_state on this checkout, #4810), the object holds `baseline_owed`: the tags, or
+None when that could not be judged. When no round of the list ran the pins of this checkout (just after a pin move), it holds
+`baseline_old_pins`: True. The report says each in its second paragraph, and `flag` of collect_main gives one word of BASELINE_WORDS to
+the `verdict` job. Neither changes the verdict word: the names are still judged on the list.
 A suite arm is proven only at the test total that the main of COLLECT expects (classify.expected_total), and never when no test of it passed. A round that pins a
 commit with another total is "not measured". The object also carries the mode and the planned kinds: a "pass" of a canary speaks for one kind.
 Stdlib only; runs under `python3 -I`.
@@ -81,12 +83,19 @@ def own_baseline():
     return base, hashlib.sha256(data).hexdigest(), own_commit()
 
 
-def owed_rounds(baseline):
-    """The rounds that `baseline` owes, by this checkout; None when that cannot be judged. Never a reason to hold a closed round."""
+def list_state(baseline):
+    """NB.list_state by this checkout; (None, False) when that cannot be judged. Never a reason to hold a closed round."""
     try:
-        return NB.owed_rounds(REPO_ROOT, baseline)
+        return NB.list_state(REPO_ROOT, baseline)
     except (NB.BaselineError, OSError, ValueError, KeyError, subprocess.SubprocessError):
-        return None
+        return None, False
+
+
+def baseline_word(v):
+    """One word of BASELINE_WORDS for a checked verdict object."""
+    if "baseline_owed" in v:
+        return "unknown" if v["baseline_owed"] is None else "owed"
+    return "old_pins" if "baseline_old_pins" in v else "current"
 
 
 def _arm(baseline, job, arm, site_kind, end, sec, rows):
@@ -150,9 +159,11 @@ def make(info, planned, baseline, digest, commit):
         word = PASS
     out = {"verdict": word, "mode": info["mode"], "kinds": [j for j in K.KIND_NAMES if j in planned], "commit": commit, "baseline_sha256": digest, "arms": arms,
            "jobs_not_done": not_done, "latency_missing": no_latency}
-    owed = owed_rounds(baseline)
+    owed, old_pins = list_state(baseline)
     if owed != []:
         out["baseline_owed"] = owed
+    if old_pins:
+        out["baseline_old_pins"] = True
     return out
 
 
@@ -162,7 +173,8 @@ def check(v):
         if not ok:
             raise ValueError("OUT_VERDICT")
 
-    need(isinstance(v, dict) and set(v) - {"baseline_owed"} == {"verdict", "mode", "kinds", "commit", "baseline_sha256", "arms", "jobs_not_done", "latency_missing"})
+    need(isinstance(v, dict) and set(v) - {"baseline_owed", "baseline_old_pins"} == {"verdict", "mode", "kinds", "commit", "baseline_sha256", "arms", "jobs_not_done", "latency_missing"})
+    need(v.get("baseline_old_pins", True) is True)
     owed = v.get("baseline_owed")
     if owed is not None:
         need(isinstance(owed, list) and owed and all(isinstance(t, str) and FR.TAG_RE.fullmatch(t) for t in owed) and owed == sorted(set(owed)))
@@ -207,6 +219,8 @@ def report(tag, v):
              "Baseline sha256 `%s`, COLLECT commit `%s`." % (v["baseline_sha256"], v["commit"]), "",
              "Counts: %s, blocking %d (not repeated %d)." % (", ".join("%s %d" % (_LABELS[k], total(k)) for k in CLASS_LISTS), total("blocking"), total("not_repeated"))]
     owed = v.get("baseline_owed", [])
+    if "baseline_old_pins" in v:
+        lines[2:2] = ["**No pinned round has the pins of this checkout (WordPress version and suite commits). The names were judged on the list of older pins.** Pin a full round at these pins, then start a new round before you judge a release candidate.", ""]
     if owed is None:
         lines[2:2] = ["**It is not known if the baseline of this verdict owes a round.** Run `python3 -I tests/ci/name_baseline.py --check .` on main before you use this verdict.", ""]
     elif owed:

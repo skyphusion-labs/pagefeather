@@ -417,8 +417,22 @@ class Owed(unittest.TestCase):
                     if adds:
                         self.round("cqcccc")
                     self.commit()
-                    self.assertEqual(self.got(head), "ROUND_MISSING")
+                    self.assertEqual(self.got(head), "ROUND_CHANGED")
                     self.git("reset", "-q", "--hard", self.base)
+
+    def test_a_diff_that_changes_a_run_file_is_red_also_when_nothing_is_owed(self):
+        """A pinned run file is the whole evidence of its names, so no diff with a base may touch it."""
+        old = os.path.join(self.d, FR.FAILURES_DIR, "cqaaaa.md")
+        for name, change in (("edit", lambda: self.round("cqaaaa", date="2026-12-26")), ("remove", lambda: os.remove(old))):
+            with self.subTest(change=name):
+                self.data = {"pinned_rounds": [self.first]}
+                self.assertEqual(self.got(self.base), [])
+                change()
+                self.commit()
+                if name == "remove":   # the list drops the round with its file, so no round is owed or wrong
+                    self.data = {"pinned_rounds": []}
+                self.assertEqual(self.got(self.base), "ROUND_CHANGED")
+                self.git("reset", "-q", "--hard", self.base)
 
     def test_a_diff_that_only_adds_result_files_is_owed_while_a_round_is_owed(self):
         head = self.owe()
@@ -653,6 +667,44 @@ class Write(unittest.TestCase):
         got = subprocess.run([sys.executable, "-I", os.path.join(HERE, "readme_conformance.py"), "--check", "--baseline", self.path,
                               os.path.join(self.d, "README.md"), os.path.join(self.d, "docs", "results.md")], capture_output=True, text=True)
         self.assertEqual(got.returncode, 0, got.stdout[:2000])
+
+    def test_a_kind_that_a_listed_name_gains_is_printed(self):
+        name = "coupons/cart-checkout-coupons.spec.ts > Cart applying coupons > applies a coupon via the classic cart form"
+        before = next(e for e in self.data["suites"]["wc"] if e["name"] == name)
+        self.assertEqual((before["class"], before["kinds"]), ("unstable", ["p-approach-a"]))
+        secs = sections("p-approach-a", "w-kind-a")
+        secs[("w-kind-a", "wc")] = {"state": FR.READ, "names": [name], "unreadable": 0}
+        run = {"tag": "cqzzzz", "date": "2026-12-27", "sha": self.data["pinned_rounds"][0]["main"], "mode": "round", "sections": secs}
+        self.write("%s/cqzzzz.md" % FR.FAILURES_DIR, FR.render_file(run).decode("ascii"))
+        code, out, err = self.run_write()
+        self.assertEqual(code, 0, err)
+        self.assertIn("name_baseline: write: wc: kinds +w-kind-a: %s\n" % name, out)
+
+    def test_a_kind_that_a_listed_name_loses_and_a_name_that_leaves_the_list_are_printed(self):
+        data = json.loads(self.bytes())
+        entry = next(e for e in data["suites"]["wc"] if e["class"] == "unstable" and e["kinds"] == ["p-approach-a"])
+        entry["kinds"] = ["p-approach-a", "w-kind-a"]
+        data["suites"]["wc"].append({"name": PLANTED, "class": "known", "kinds": ["w-kind-a"], "issue": 4810})
+        self.write("tests/ci/" + NB.BASELINE_NAME, NB.render(data).decode("ascii"))
+        code, out, err = self.run_write()
+        self.assertEqual(code, 0, err)
+        self.assertIn("name_baseline: write: wc: kinds -w-kind-a: %s\n" % entry["name"], out)
+        self.assertIn("name_baseline: write: wc: known -> new: %s\n" % PLANTED, out)
+
+    def test_a_readme_that_cannot_be_written_leaves_the_baseline_as_it_was(self):
+        before = self.bytes()
+        self.plant(self.PLANTED_ROUNDS, [PLANTED])
+        self.write("README.md", "no conformance block\n")
+        code, _, err = self.run_write("--issue", "4810", PLANTED)
+        self.assertEqual((code, self.bytes()), (2, before), err)
+        self.assertIn("README", err)
+        self.assertEqual(os.listdir(os.path.dirname(self.path)), [NB.BASELINE_NAME])
+
+    def test_two_issues_for_one_name_are_refused(self):
+        before = self.bytes()
+        self.plant(self.PLANTED_ROUNDS, [PLANTED])
+        code, _, err = self.run_write("--issue", "4810", PLANTED, "--issue", "4811", PLANTED)
+        self.assertEqual((code, self.bytes()), (2, before), err)
 
     def test_a_name_of_one_round_is_not_listed(self):
         self.plant(self.PLANTED_ROUNDS[:1], [PLANTED])

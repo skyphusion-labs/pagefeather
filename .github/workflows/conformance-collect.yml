@@ -16,7 +16,8 @@
 #                It uses a fixed yes/no output, prints no response body, and waits outside the group. The cron is a fallback.
 #                Only the newest COLLECT run dispatches, and a failed dispatch gets one retry (#2857).
 #   MUST 29      again honors again=yes even when collect fails because cleanup is incomplete after the deadline.
-#   #4658        verdict makes the run red for a test-name verdict that is not a pass. It holds nothing and reads one closed word, so "Re-run failed jobs" never repeats collect for a red word.
+#   #4658        verdict makes the run red for a test-name verdict that is not a pass. It holds nothing and reads closed words, so "Re-run failed jobs" never repeats collect for a red word.
+#   #4810        verdict warns when the name list of a closed round is not current: it owes a round, has older pins, or could not be judged.
 name: conformance-collect
 
 on:
@@ -41,6 +42,7 @@ jobs:
       work: ${{ steps.flag.outputs.work }}
       again: ${{ steps.flag.outputs.again }}
       verdict: ${{ steps.flag.outputs.verdict }}
+      baseline: ${{ steps.flag.outputs.baseline }}
     steps:
       - name: Check out main
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -153,7 +155,17 @@ jobs:
         env:
           VERDICT: ${{ needs.collect.outputs.verdict }}
           RESULT: ${{ needs.collect.result }}
+          BASELINE: ${{ needs.collect.outputs.baseline }}
         run: |
+          case "$VERDICT" in
+            pass|new_failures|not_measured)
+              case "$BASELINE" in
+                current) ;;
+                owed) echo "::warning::the baseline of this verdict owes a round. Do not judge a release candidate from it." ;;
+                old_pins) echo "::warning::the baseline of this verdict has older pins than this checkout. Do not judge a release candidate from it." ;;
+                *) echo "::warning::it is not known if the baseline of this verdict is current. Read the results pull request before you judge a release candidate." ;;
+              esac ;;
+          esac
           case "$VERDICT" in
             none) echo "verdict: no round closed in this pass" ;;
             pass) echo "verdict: pass" ;;

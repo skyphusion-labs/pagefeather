@@ -420,6 +420,54 @@ class OwedNotice(unittest.TestCase):
         self.assertEqual((v["verdict"], v["baseline_owed"]), ("pass", None))
         self.assertIn("**It is not known if the baseline of this verdict owes a round.**", VD.report("cq7k2m", v))
 
+    def moved(self):
+        real = NB._pins
+        return mock.patch.object(NB, "_pins", lambda root: dict(real(root), WP_VERSION="99.0"))
+
+    def test_a_list_of_older_pins_says_so_after_a_pin_move_with_no_new_round(self):
+        with self.moved():
+            v = make(box(), VD.own_baseline()[0])
+        self.assertEqual((v["verdict"], v["baseline_old_pins"]), ("pass", True))
+        self.assertNotIn("baseline_owed", v)
+        self.assertIn("**No pinned round has the pins of this checkout", VD.report("cq7k2m", v))
+        R.validate_out(closed_out(v))
+
+    def test_the_schema_refuses_a_bad_old_pins_value(self):
+        v = make(box(), VD.own_baseline()[0])
+        self.assertNotIn("baseline_old_pins", v)
+        for bad in (False, None, 1, "true"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                VD.check(dict(v, baseline_old_pins=bad))
+
+    def test_the_flag_step_gives_one_closed_word_for_the_list(self):
+        good = make(box(), VD.own_baseline()[0])
+        late = {"status": "closed", "tag": "cq7k2m", "codes": [], "rows": [], "issues": [], "closed": False, "saved_verdict": "pass"}
+        no_round = {"status": "no_round", "tag": "?", "codes": [], "rows": [], "issues": [], "closed": False}
+        cases = (("current", closed_out(good)), ("owed", closed_out(dict(good, baseline_owed=["cqaaaa"]))), ("old_pins", closed_out(dict(good, baseline_old_pins=True))),
+                 ("unknown", closed_out(dict(good, baseline_owed=None))), ("unknown", late), ("none", no_round), ("unknown", None))
+        for word, out in cases:
+            with self.subTest(word=word, out=out is None):
+                d = tempfile.mkdtemp()
+                if out is not None:
+                    with open(os.path.join(d, "out.json"), "w") as f:
+                        json.dump(out, f)
+                with contextlib.redirect_stdout(io.StringIO()) as buf:
+                    M.flag(d)
+                self.assertEqual([ln for ln in buf.getvalue().split("\n") if ln.startswith("baseline=")], ["baseline=" + word])
+
+    def test_the_collect_log_names_the_owed_rounds_and_no_test_name(self):
+        for owed, old, want in ((["cqaaaa", "cqbbbb"], False, "COLLECT verdict baseline owes cqaaaa cqbbbb\n"), (None, False, "COLLECT verdict baseline not judged\n"),
+                                ([], True, "COLLECT verdict baseline has older pins\n")):
+            with self.subTest(want=want), mock.patch.object(NB, "list_state", return_value=(owed, old), create=True):
+                if owed is None:
+                    NB.list_state.side_effect = ValueError
+                st, ops, _ = F.build(mode="canary")
+                ops.status[STEM], ops.outputs[STEM] = "done", failing_output("planted failure")
+                with contextlib.redirect_stdout(io.StringIO()) as log:
+                    self.assertEqual(M.cloud(tempfile.mkdtemp(), environ=MT.VALUES, now=F.NOW, pins_path=MT.pins_file(tempfile.mkdtemp()), make_store=lambda sec: st, make_ops=lambda sec: ops), 0)
+                self.assertIn(want, log.getvalue())
+                self.assertNotIn("spec.js", log.getvalue())
+
     def test_the_schema_refuses_a_bad_owed_value(self):
         v = make(box(), VD.own_baseline()[0])
         for bad in ([], ["x"], ["cqaaaa", "cqaaaa"], "cqaaaa", ["cqbbbb", "cqaaaa"]):

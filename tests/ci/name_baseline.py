@@ -21,7 +21,11 @@ list is still judged and is not a choice; the check prints which case it is. A f
 ROUND_MISSING; a listed round that is not one of them is ROUND_NOT_FULL. A list that is only behind (it was right before the missing
 rounds) does not stop a diff that only adds run files, or does not touch them: there each missing round is owed, named and not refused,
 so the results of any round can be recorded. It is refused without a base (the scheduled run on main), and in a diff that changes the
-baseline or the pins (pins.env), or changes, removes or renames a committed run file. The only network use is a fetch of the `main` commit of a full round that a shallow checkout does
+baseline or the pins (pins.env).
+
+A committed run file is the whole evidence of its names, so each diff with a base that changes, removes or renames a file of
+docs/results/failures/ is ROUND_CHANGED, owed or not. A change of the run file format is a change of this guard in the same, reviewed PR.
+The rule does not prove who wrote a run file that a diff adds. The only network use is a fetch of the `main` commit of a full round that a shallow checkout does
 not hold.
 
 write() makes the pinned rounds and the entries from the run files. It never makes up an issue number.
@@ -37,7 +41,7 @@ is: see _table_only().
 For a by-design entry the guard only proves that the cited text exists in one line of the cited file. It does not judge the text: the reviewer
 of the PR must judge whether that line states the limit.
 
-CLI:  python3 -I tests/ci/name_baseline.py --check <repo root> [<base sha>]  exit 0 ok, 2 refused; without a base no round is owed
+CLI:  python3 -I tests/ci/name_baseline.py --check <repo root> [<base sha>]  exit 0 ok, 2 refused; without a base an owed round is refused
       python3 -I tests/ci/name_baseline.py --write <repo root> [--issue <number> <name>]...  exit 0 written or no change, 2 refused and nothing written
       python3 -I tests/ci/name_baseline.py --alone <repo root> <base sha>   exit 0 ok, 2 refused; an empty sha passes only outside a PR and the merge queue
 """
@@ -293,14 +297,17 @@ def _changed(root, base_sha):
 
 
 def _refused_here(root, base_sha):
-    """True when an owed round refuses this diff. Without a base (the scheduled run) it does. With one, it does when the diff changes the
-    baseline or the pins, or does anything to a file of the run files other than add it."""
+    """True when an owed round refuses this diff: without a base (the scheduled run), and when the diff changes the baseline or the pins."""
     if not base_sha:
         return True
     changed = _changed(root, base_sha)
-    if "tests/ci/" + BASELINE_NAME in changed or PINS_PATH in changed:
-        return True
-    return any(status != "A" for path, status in changed.items() if path.startswith(FR.FAILURES_DIR + "/"))
+    return "tests/ci/" + BASELINE_NAME in changed or PINS_PATH in changed
+
+
+def _need_run_files_kept(root, base_sha):
+    """The diff only adds under the run file folder. The names of the files are not echoed: a PR chooses them."""
+    gone = [p for p, status in _changed(root, base_sha).items() if p.startswith(FR.FAILURES_DIR + "/") and status != "A"]
+    _need(not gone, "ROUND_CHANGED", "%d committed files under %s are changed or removed" % (len(gone), FR.FAILURES_DIR))
 
 
 def _rounds(root, baseline):
@@ -310,10 +317,16 @@ def _rounds(root, baseline):
     return rounds, want, _must_pin(rounds, set(rounds), want), {r["tag"] for r in baseline["pinned_rounds"]}
 
 
-def owed_rounds(root, baseline):
-    """The full rounds that the list of `baseline` must hold and does not, by the run files and pins of `root`. Sorted."""
-    _, _, after, listed = _rounds(root, baseline)
-    return sorted(after - listed)
+def _at_tree(rounds, tags, want):
+    """True when one of the rounds `tags` ran the pins `want` of the tree."""
+    return any(rounds[tag][2] == want for tag in tags)
+
+
+def list_state(root, baseline):
+    """(owed, old_pins) of the list of `baseline`, by the run files and pins of `root`. owed: the full rounds that the list must hold and
+    does not, sorted. old_pins: no round that the list must hold ran the pins of the tree (just after a pin move)."""
+    rounds, want, after, listed = _rounds(root, baseline)
+    return sorted(after - listed), not _at_tree(rounds, after, want)
 
 
 def check_rounds(root, baseline, base_sha="", say=lambda line: None):
@@ -321,6 +334,7 @@ def check_rounds(root, baseline, base_sha="", say=lambda line: None):
     do not refuse (the module text). `say` gets one line that says which pins judged the list. Raises BaselineError."""
     if base_sha:
         _need_base(root, base_sha)   # a base that cannot be read is red also when nothing is missing
+        _need_run_files_kept(root, base_sha)
     rounds, want, after, listed = _rounds(root, baseline)
     missing, extra = after - listed, sorted(listed - after)
     if missing or extra:
@@ -329,7 +343,7 @@ def check_rounds(root, baseline, base_sha="", say=lambda line: None):
         if red or not behind:
             _need(not extra, "ROUND_NOT_FULL", " ".join(extra))
             raise BaselineError("ROUND_MISSING", " ".join(sorted(red)))
-    at_tree = any(rounds[tag][2] == want for tag in after)
+    at_tree = _at_tree(rounds, after, want)
     if missing and at_tree:
         say("rounds: %d pinned, %d owed: the list is not every full round at the pins of the tree" % (len(listed), len(missing)))
     elif missing:
@@ -376,6 +390,11 @@ def _new_suites(baseline, arms, issues):
             was, now = old[name]["class"] if name in old else "new", entry["class"] if entry else "new"
             if was != now:
                 changes.append("%s: %s -> %s: %s" % (suite, was, now, name))
+            if entry and name in old:   # a kind more makes a name weaker there, with the same class word
+                had, has = set(old[name]["kinds"]), set(entry["kinds"])
+                moved = ["+" + k for k in FR.TIERS if k in has - had] + ["-" + k for k in FR.TIERS if k in had - has]
+                if moved:
+                    changes.append("%s: kinds %s: %s" % (suite, " ".join(moved), name))
             if entry is None:
                 continue
             if name not in old:
@@ -423,12 +442,16 @@ def write(root, issues, say):
         say("write: " + line)
     with open(path + ".new", "wb") as f:
         f.write(render(new))
-    os.replace(path + ".new", path)
-    readme = os.path.join(root, "README.md")
-    if new["suites"] != b["suites"] and os.path.exists(readme):   # its counts come from the baseline (#4731)
-        run = subprocess.run([sys.executable, "-I", os.path.join(HERE, "readme_conformance.py"), "--baseline", path, readme, os.path.join(root, "docs", "results.md")],
-                             capture_output=True, timeout=120)
-        _need(run.returncode == 0, "README", "the baseline is written; run tests/ci/readme_conformance.py by hand")
+    try:   # README.md first, from the new file: when that fails, the baseline stays as it was
+        readme = os.path.join(root, "README.md")
+        if new["suites"] != b["suites"] and os.path.exists(readme):   # its counts come from the baseline (#4731)
+            run = subprocess.run([sys.executable, "-I", os.path.join(HERE, "readme_conformance.py"), "--baseline", path + ".new", readme,
+                                  os.path.join(root, "docs", "results.md")], capture_output=True, timeout=120)
+            _need(run.returncode == 0, "README", "nothing is written; tests/ci/readme_conformance.py refused the README")
+        os.replace(path + ".new", path)
+    finally:
+        if os.path.exists(path + ".new"):
+            os.remove(path + ".new")
     say("write: done; read the diff")
 
 
@@ -545,7 +568,7 @@ def compare(baseline, kind, suite, state, failed=(), unreadable=0, repeats=None)
 
 def _write_command(root, rest):
     issues = {}
-    while len(rest) >= 3 and rest[0] == "--issue" and re.fullmatch(r"[1-9][0-9]{0,8}", rest[1], re.ASCII):
+    while len(rest) >= 3 and rest[0] == "--issue" and re.fullmatch(r"[1-9][0-9]{0,8}", rest[1], re.ASCII) and rest[2] not in issues:
         issues[rest[2]] = int(rest[1])
         rest = rest[3:]
     if rest:
@@ -600,7 +623,7 @@ def main(argv):
     for line in said:
         print("name_baseline: " + line)
     if owed:
-        print("name_baseline: owed: %s. Not refused in this diff. Refused in the scheduled run on main and in a diff that changes the baseline or the pins, or changes or removes a committed run file. "
+        print("name_baseline: owed: %s. Not refused in this diff. Refused in the scheduled run on main and in a diff that changes the baseline or the pins. "
               "Pin in a PR of its own: python3 -I tests/ci/name_baseline.py --write ." % " ".join(owed))
     return 0
 
