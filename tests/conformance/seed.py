@@ -25,7 +25,9 @@ half and the browser half. runner.py (the browser half) only checks. It writes, 
      That route answers 403 woocommerce_rest_cannot_view.
      The seed skips that 403 only after wc/v3 returns no.
   4. the user "customer": role customer, customer@woocommercecoree2etestsuite.com, Jane Smith, a new generated
-     password; checked by a form login;
+     password; checked by a form login. Each request of this step is recorded with its status, time and short error
+     code, and what was read back, as words (#4818). A write that does not answer 2xx fails the check. A wrong name
+     is read two more times to show a late read; the check judges the first read only;
   5. the media items image-01, image-02 and image-03 from WooCommerce's test-data/images at WC_SHA (the files
      image-0N.png), each checked against the git blob sha pinned in pins.env (WC_IMAGE_BLOBS) before upload, found by search after. Upstream's
      image-01.png is a JPEG (its first bytes are FF D8 FF E0), so WordPress stores it as image-01.jpg, on stock too
@@ -361,14 +363,19 @@ def js(body):
 
 
 def rest(o, nonce, route, data=None, method=None, extra=None):
+    c, b, _h = rest_answer(o, nonce, route, data, method, extra)
+    return c, js(b)
+
+
+def rest_answer(o, nonce, route, data=None, method=None, extra=None):
+    """rest() with the body as bytes and the answer headers."""
     q = route.split("?", 1)
     path = "/?rest_route=" + q[0] + ("&" + q[1] if len(q) > 1 else "")
     hd = dict({"X-WP-Nonce": nonce}, **(extra or {}))
     if data is not None and not isinstance(data, bytes):
         data = json.dumps(data).encode()
         hd["Content-Type"] = "application/json"
-    c, b, h = req(o, path, data, hd, method)
-    return c, js(b)
+    return req(o, path, data, hd, method)
 
 
 def login(user, pw):
@@ -442,6 +449,92 @@ def record_nonce_failure(user, pw, status, body, headers, step="rest-nonce"):
             row[k] = v
     report.setdefault("rest_nonce_failures", []).append(row)
     event("rest-nonce-failed", **row)
+
+
+CUSTOMER_HEADERS = ("x-write-loss", "x-sql-failure", "x-isolate-reset", "x-pf-call")
+
+
+def reread_pauses():
+    """The pauses before the two extra reads of a wrong display name (#4818)."""
+    try:
+        return [float(x) for x in os.environ.get("SEED_REREAD_PAUSES", "2 10").split()]
+    except ValueError:
+        return [2.0, 10.0]
+
+
+def short_word(value, pattern=r"[a-z0-9_-]{1,31}"):
+    """value when it is a short plain word, else "other": no address, host or message can pass."""
+    return value if isinstance(value, str) and re.fullmatch(pattern, value) else "other"
+
+
+def customer_request(o, nonce, route, data=None, method=None):
+    """One request of the customer step (#4818): (the JSON answer, a row of status, ms, error code and engine headers).
+    x-pf-call is for seed.json only; the caller takes it out of the event line."""
+    started = time.monotonic()
+    c, b, h = rest_answer(o, nonce, route, data, method)
+    row = {"status": c, "ms": int((time.monotonic() - started) * 1000)}
+    r = js(b)
+    if not 200 <= c < 300:
+        row["code"] = short_word(r.get("code")) if isinstance(r, dict) and r.get("code") else "none"
+    for k in CUSTOMER_HEADERS:
+        v = h.get(k) if h else None
+        if v:
+            row[k] = short_word(v, r"[A-Za-z0-9_.-]{1,64}")
+    return r, row
+
+
+def name_word(user, display):
+    """The display name an answer holds, as a word: new (the wanted one), old (the login), other or none."""
+    name = user.get("name") if isinstance(user, dict) else None
+    if not isinstance(name, str):
+        return "none"
+    return "new" if name == display else "old" if name == CUSTOMER["username"] else "other"
+
+
+def customer_step(a, n, cpw):
+    """Item 4: the user "customer". The seed sends each write once."""
+    seen = {}
+    found, seen["find"] = customer_request(a, n, "/wc/v3/customers?email=" + urllib.parse.quote(CUSTOMER["email"]) + "&role=all")
+    fields = {"first_name": CUSTOMER["first_name"], "last_name": CUSTOMER["last_name"], "password": cpw}
+    if isinstance(found, list) and found:
+        cid = found[0].get("id")
+        _r, seen["save"] = customer_request(a, n, "/wc/v3/customers/%s" % cid, fields, "PUT")
+    else:
+        r, seen["save"] = customer_request(a, n, "/wc/v3/customers", dict(fields, email=CUSTOMER["email"], username=CUSTOMER["username"]), "POST")
+        cid = r.get("id") if isinstance(r, dict) else None
+    # My Account greets by display name. wp user create sets that from the first
+    # and last name. The WooCommerce customer route leaves it as the login (#965).
+    display = "%s %s" % (CUSTOMER["first_name"], CUSTOMER["last_name"])
+    u = None
+    if cid:
+        r, seen["name"] = customer_request(a, n, "/wp/v2/users/%s" % cid, {"name": display}, "POST")
+        seen["answer"] = name_word(r, display)
+        u, seen["read"] = customer_request(a, n, "/wp/v2/users/%s?context=edit" % cid)
+        seen["read"]["got"] = name_word(u, display)
+    u = u if isinstance(u, dict) else {}
+    co, cwhy = login(CUSTOMER["username"], cpw)
+    good = {"username": u.get("username") == CUSTOMER["username"], "roles": u.get("roles") == ["customer"],
+            "email": u.get("email") == CUSTOMER["email"], "first_name": u.get("first_name") == CUSTOMER["first_name"],
+            "last_name": u.get("last_name") == CUSTOMER["last_name"], "name": u.get("name") == display, "login": co is not None}
+    wrote = all(200 <= seen[k]["status"] < 300 for k in ("save", "name") if k in seen)
+    # READS only, and they change nothing in the verdict above: a right name now is a late read, an old one was not kept.
+    if cid and not good["name"]:
+        seen["again"] = []
+        for pause in reread_pauses():
+            time.sleep(pause)
+            r, row = customer_request(a, n, "/wp/v2/users/%s?context=edit" % cid)
+            row["got"] = name_word(r, display)
+            seen["again"].append(row)
+    report["customer"] = seen
+
+    def public(v):
+        if isinstance(v, list):
+            return [public(x) for x in v]
+        return {k: x for k, x in v.items() if k != "x-pf-call"} if isinstance(v, dict) else v
+
+    check("customer: role customer, the email, Jane Smith, and a form login", wrote and all(good.values()),
+          id=cid, roles=u.get("roles"), display=u.get("name"), login=("ok" if co else cwhy), fields=good,
+          requests={k: public(v) for k, v in seen.items()})
 
 
 def stem(url):
@@ -791,26 +884,7 @@ def main():
 
         # 4. the customer
         cpw = secrets.token_urlsafe(18)
-        c, found = rest(a, n, "/wc/v3/customers?email=" + urllib.parse.quote(CUSTOMER["email"]) + "&role=all")
-        fields = {"first_name": CUSTOMER["first_name"], "last_name": CUSTOMER["last_name"], "password": cpw}
-        if isinstance(found, list) and found:
-            cid = found[0].get("id")
-            rest(a, n, "/wc/v3/customers/%s" % cid, fields, "PUT")
-        else:
-            c, r = rest(a, n, "/wc/v3/customers", dict(fields, email=CUSTOMER["email"], username=CUSTOMER["username"]), "POST")
-            cid = r.get("id") if isinstance(r, dict) else None
-        # My Account greets by display name. wp user create sets that from the first
-        # and last name. The WooCommerce customer route leaves it as the login (#965).
-        display = "%s %s" % (CUSTOMER["first_name"], CUSTOMER["last_name"])
-        if cid:
-            rest(a, n, "/wp/v2/users/%s" % cid, {"name": display}, "POST")
-        c, u = rest(a, n, "/wp/v2/users/%s?context=edit" % cid) if cid else (0, None)
-        u = u if isinstance(u, dict) else {}
-        co, cwhy = login(CUSTOMER["username"], cpw)
-        check("customer: role customer, the email, Jane Smith, and a form login",
-              u.get("username") == CUSTOMER["username"] and u.get("roles") == ["customer"] and u.get("email") == CUSTOMER["email"]
-              and u.get("first_name") == "Jane" and u.get("last_name") == "Smith" and u.get("name") == display and co is not None,
-              id=cid, roles=u.get("roles"), display=u.get("name"), login=("ok" if co else cwhy))
+        customer_step(a, n, cpw)
     else:
         skip_woo('3, 3b, 4. woocommerce_allow_tracking, the block email editor option, the customer')
 

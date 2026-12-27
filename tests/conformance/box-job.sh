@@ -1455,11 +1455,12 @@ repeat_step() {  # repeat_step <arm = suite> <work dir> <base url> <creds.env> <
   log "arm $label repeats: $(tail -n 1 "$X/count.log")"
 }
 
-seed_failed_note() {  # seed_failed_note <label> <seed dir> <exit>: ONE stream line naming the checks seed.json lists under failed (pagefeather#3600). COLLECT deletes seed.json and the seed log at teardown, so the line is all that survives. seed.py check names are fixed words; each is cut to a safe alphabet and 60 characters, with a space after every 24 token characters (line_ok withholds a run of 32), and the list to 150 characters with a count. No seed.json (seed.py refused or died first) is said, never guessed
-  local names
+seed_failed_note() {  # seed_failed_note <label> <seed dir> <exit>: ONE stream line naming the checks seed.json lists under failed (pagefeather#3600), and for a failed customer check two more: each request and what was read back, as closed words (pagefeather#4818). COLLECT deletes seed.json and the seed log at teardown, so the line is all that survives. seed.py check names are fixed words; each is cut to a safe alphabet and 60 characters, with a space after every 24 token characters (line_ok withholds a run of 32), and the list to 150 characters with a count. No seed.json (seed.py refused or died first) is said, never guessed
+  local names more
   names=$(python3 -I -c 'import sys, json, re
 try:
-    failed_l = json.load(open(sys.argv[1])).get("failed")
+    doc = json.load(open(sys.argv[1]))
+    failed_l = doc.get("failed")
 except Exception:
     print("no readable seed.json"); sys.exit(0)
 if not isinstance(failed_l, list) or not failed_l:
@@ -1471,8 +1472,34 @@ for nm in names_l:
         break
     kept.append(nm)
 dropped = len(names_l) - len(kept)
-print(",".join(kept) + (" (+%d more)" % dropped if dropped else ""))' "$2/seed.json" 2>/dev/null) || names="seed.json not read"
-  log "seed $1 exit $3, failed checks: $names"
+print(",".join(kept) + (" (+%d more)" % dropped if dropped else ""))
+try:
+    mine = [n for n in failed_l if str(n).startswith("customer:")]
+    if mine:
+        seen = doc["customer"]
+        def word(v, allowed):
+            return v if v in allowed else "other"
+        def got(row):
+            return word(row.get("got", "none"), ("new", "old", "none"))
+        def req(k):
+            row = seen.get(k)
+            if row is None:
+                return "none"
+            status, code = row.get("status"), row.get("code")
+            out = str(status) if type(status) is int and 0 <= status <= 999 else "?"
+            if code is None:
+                return out
+            return out + "/" + (code if isinstance(code, str) and re.fullmatch("[a-z0-9_-]{1,31}", code) else "other")
+        fields = doc["checks"][mine[0]]["fields"]
+        wrong = [k for k in ("username", "roles", "email", "first_name", "last_name", "name", "login") if fields.get(k) is False]
+        lines = ["requests: " + " ".join("%s=%s" % (k, req(k)) for k in ("find", "save", "name", "read")),
+                 "read back: answer=%s read=%s again=%s wrong=%s" % (word(seen.get("answer", "none"), ("new", "old", "none")), got(seen.get("read") or {}),
+                     ",".join(got(r) for r in seen.get("again", [])[:2]) or "none", ",".join(wrong) or "none")]
+        print("\n".join(lines))
+except Exception:
+    pass' "$2/seed.json" 2>/dev/null) || names="seed.json not read"
+  log "seed $1 exit $3, failed checks: ${names%%$'\n'*}"
+  case $names in *$'\n'*) printf '%s\n' "${names#*$'\n'}" | while IFS= read -r more; do log "seed $1 customer $more"; done ;; esac
 }
 preseed() {  # preseed <site> <theme>: a seed with no store reset, so the test plugins are active before the reset route is called
   local site=$1 theme=$2 D=$ROOT/seed-pre-$1

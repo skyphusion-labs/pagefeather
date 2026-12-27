@@ -1048,6 +1048,27 @@ ok "MUTANT names are not split every 24 characters: a 45 character name makes a 
 mutate "$here/box-job.sh" "$T/m/sn4.sh" 'seed_failed_note "$label" "$D" $sx; ' ''
 ok "MUTANT the arm seed failure path no longer calls the note (the structural test above can go red)" "$(grep -qF 'seed_failed_note "$label" "$D" $sx' "$T/m/sn4.sh" && echo 1 || echo 0)"
 
+# pagefeather#4818: a failed customer check also streams what each request answered and what was read back, as closed words
+CUSTJSON='{"failed": ["customer: role customer, the email, Jane Smith, and a form login"], "checks": {"customer: role customer, the email, Jane Smith, and a form login": {"fields": {"name": false, "login": true}}}, "customer": {"find": {"status": 200}, "save": {"status": 201}, "name": {"status": 500, "code": "db_update_error", "x-pf-call": "22222222-3333-4444-5555-666666666666"}, "answer": "none", "read": {"status": 200, "got": "old"}, "again": [{"status": 200, "got": "old"}, {"status": 200, "got": "new"}]}}'
+custline() { grep -aF "seed pre-sitex customer $2: " "$1/out/job.log" | head -1; }
+cust_ok() { local a b; a=$(custline "$1" requests); b=$(custline "$1" "read back"); printf %s "$a" | grep -qF 'customer requests: find=200 save=201 name=500/db_update_error read=200' && printf %s "$b" | grep -qF 'customer read back: answer=none read=old again=old,new wrong=name' && printf %s "$a" | line_ok_of && printf %s "$b" | line_ok_of; }
+R=$T/ps-cust; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=1 "SEEDJSON=$CUSTJSON"
+ok "pagefeather#4818: a failed customer check streams two lines (requests and read back) that pass line_ok, without the request id" "$(cust_ok "$R" && ! grep -aq '22222222-3333' "$R/out/job.log" && [ "$(grep -ac 'seed pre-sitex exit 1' "$R/out/job.log")" = 1 ] && echo 0 || echo 1)"
+CUSTBAD=$(python3 -c 'import json; n="customer: role customer"; bad="someone@host.example"; long="c"*31; r=lambda: {"status": 500, "code": long}; print(json.dumps({"failed": [n], "checks": {n: {"fields": dict.fromkeys(("username","roles","email","first_name","last_name","name","login", bad), False)}}, "customer": {"find": r(), "save": r(), "name": r(), "read": {"status": bad, "code": bad, "got": bad}, "answer": bad, "again": [{"got": bad}, {"got": bad}]}}))')
+R=$T/ps-cust-bad; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=1 "SEEDJSON=$CUSTBAD"
+ok "pagefeather#4818: a value outside the closed words is other or ?, never copied, and the longest lines still pass line_ok" "$(a=$(custline "$R" requests); b=$(custline "$R" "read back"); [ -n "$a" ] && [ -n "$b" ] && ! grep -aq 'host.example' "$R/out/job.log" && printf %s "$a" | grep -qF 'read=?/other' && printf %s "$b" | grep -qF 'answer=other read=other again=other,other wrong=username,roles,email,first_name,last_name,name,login' && printf %s "$a" | line_ok_of && printf %s "$b" | line_ok_of && echo 0 || echo 1)"
+R=$T/ps-cust-odd; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=1 'SEEDJSON={"failed": ["customer: x"], "customer": 7}'
+ok "pagefeather#4818: a customer record that cannot be read still leaves the failed check names" "$(printf %s "$(seedline "$R")" | grep -qF 'failed checks: customer: x' && [ -z "$(custline "$R" requests)" ] && echo 0 || echo 1)"
+CUSTOTHER=$(printf %s "$CUSTJSON" | sed 's/"failed": \["customer:/"failed": ["other:/')
+R=$T/ps-cust-other; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=1 "SEEDJSON=$CUSTOTHER"
+ok "pagefeather#4818: a passing customer check adds no customer line" "$([ -n "$(seedline "$R")" ] && ! grep -aq 'customer requests: ' "$R/out/job.log" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/sn5.sh" 'log "seed $1 customer $more"' ':'
+R=$T/m-sn5; mkroot "$R" "$here"; pbody "$R" "$T/m/sn5.sh"; run "$R" "$T/m/sn5.sh" PYRC=1 "SEEDJSON=$CUSTJSON"
+ok "MUTANT the customer lines are not logged (the two-line test can go red)" "$(cust_ok "$R" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/sn6.sh" 'return v if v in allowed else "other"' 'return str(v)'
+R=$T/m-sn6; mkroot "$R" "$here"; pbody "$R" "$T/m/sn6.sh"; run "$R" "$T/m/sn6.sh" PYRC=1 "SEEDJSON=$CUSTBAD"
+ok "MUTANT the read back words are copied as they are: the hostile value reaches the log (the closed words test can go red)" "$(grep -aq 'host.example' "$R/out/job.log" && echo 0 || echo 1)"
+
 # pagefeather#3646: the moment an arm ends, its counts and failing names reach the stream (COLLECT is an hour or more later)
 abody() {  # abody <root> [script]: the real arm_result_note in a subshell, over a results-wp.json the test wrote
   { fn "${2:-$here/box-job.sh}" arm_result_note; } > "$1/arn.src"
