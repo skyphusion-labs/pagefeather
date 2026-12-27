@@ -157,7 +157,7 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
       out(`Work that was still queued at the pause is cancelled by the move (${cancelled} operation(s)).`);
       out('Every bearer token of the old store is revoked: run "rotate" for each principal that needs one.');
       out('Passkeys are off in the new store until "passkey enable" turns each one on.');
-      out('The old database is kept and stays in the record. "remove --delete-store" deletes it.');
+      if (record.steps?.[move.key]?.state !== 'deleted') out('The old database is kept and stays in the record. "remove --delete-store" deletes it.');
       return unrevoked(unserved);
     }
 

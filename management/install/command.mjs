@@ -100,7 +100,11 @@ remove:
   --delete-store                  delete the database and its private copies too. This cannot be undone
                                   (default: keep them)
   --accept-unproven-delete KIND   KIND is not there and its delete cannot be proven (another key
-                                  sent it, or you deleted it): record it as removed. Exits 3
+                                  sent it, or you deleted it): record it as removed. Exits 3.
+                                  database is the store of the service. database2, database3 and so
+                                  on are stores that it does not use: without --delete-store, this
+                                  changes only the record. With it, this also deletes the service and
+                                  each other store
 
 Exit: 0 done, 2 refused, 3 not confirmed.`;
 
