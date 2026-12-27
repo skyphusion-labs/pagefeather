@@ -600,7 +600,7 @@ def main(argv):
     for line in said:
         print("name_baseline: " + line)
     if owed:
-        print("name_baseline: owed: %s. Not refused in this diff. Refused in the scheduled run on main and in a diff that touches the baseline, the pins or the run files. "
+        print("name_baseline: owed: %s. Not refused in this diff. Refused in the scheduled run on main and in a diff that changes the baseline or the pins, or changes or removes a committed run file. "
               "Pin in a PR of its own: python3 -I tests/ci/name_baseline.py --write ." % " ".join(owed))
     return 0
 
