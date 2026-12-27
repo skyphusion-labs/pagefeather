@@ -815,6 +815,12 @@ for (const host of HOSTED) {
     at.hooks.after = () => { if (at.read().steps.script.state === 'created') at.hooks.before = DEAD; };
     assert.notEqual((await at.run('install', ...asResolve(idsNow(at, host)))).code, 0);
     at.hooks.before = at.hooks.after = null;
+    if (verb[0] === 'move-store') {
+      const said = await at.run(...verb);
+      assert.match(said.text, host === 'bunny' ? /The install is not complete\. Run "install"\. Nothing was changed\./
+        : /The service is not complete: .*\. Run "install" first\. Nothing was changed\./);
+      assert.deepEqual([said.code, at.read().move], [2, undefined]);
+    }
     await endsWell(at, verb);
   }));
   for (const after of ['nothing', 'a new service', 'a new service, removed', 'a second lost create']) test(`${host}: the printed commands end: a service that lands after it was given up, then ${after}`, () => fixture(host, 0, async at => {

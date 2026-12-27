@@ -286,7 +286,8 @@ the store is not there, and exits 3.
 
 **Two resources with one name.** Bunny can have more than one resource with the same name. Then the
 list still shows the name after a delete, and your word is refused. The text gives both ids. Look at the
-other resource in the dashboard. If you do not need it, delete it there first.
+other resource in the dashboard. If you do not need it, delete it there first. The same is true for the new
+store of a move that is not finished: `status` and the refusals name the other database with its id.
 
 While the database can still be there (it is kept, its delete failed, or its service token was not
 proven to be ended), `remove --delete-store` keeps the private copies, an open restore and the list of
@@ -632,7 +633,13 @@ ends at the next submit or confirm on its site. A site add that was left running
 at the next start of the service and then does not block the move;
 [settle it](README.md#operator-commands-of-an-add).
 
-`move-store --cancel` goes back to the old store. It is possible until the new store is open and in
+`move-store` checks the service before it changes a store: its settings and, on Cloudflare, the route and the
+version URLs. If one is wrong, it is refused and names `install`. If one gets wrong while a move is open, the
+move and its cancel set it again when they publish the service.
+
+`move-store --cancel` goes back to the old store. It says that the service uses the old store only after it read
+the settings and the answer of the service. If they are not right, it publishes the service again. If that is
+not confirmed, it exits with 3: run the cancel again. A cancel is possible until the new store is open and in
 the record. The new database then takes no write, and it cannot be used again. If the old store is
 retired and the new store does not answer, the old store stays closed to writes. The output says if
 the new store is open. Run the cancel again. A cancel also goes on when the new database is gone and
@@ -647,6 +654,13 @@ move and deletes the snapshot file. So the command first reads the store of the 
 not hold the store of this install, or it cannot be read, the command is refused and the snapshot file stays:
 it can be the last copy. On Bunny, this read makes a read-only store token that ends after 15 minutes, as `status`
 does. After the move ended, run `upgrade`.
+
+If version 0.8.0 began a move, the service was then removed, and the new database is gone, version 0.8.0 cannot
+go on: its `install` stops at the new database. The old database still holds the data. Run
+`remove --accept-unproven-delete` with the name of the new store that `status` prints. Here your word only takes
+the new store out of the record, and the command exits with 3. The move and the snapshot file stay. Then run
+`install --writes off` and `move-store --cancel` of version 0.8.0, and `upgrade` of this package. Your word is
+taken only when no part of the service is left and the old database is there with the store of this install.
 
 While a store of the record is not there, the lines of `status` for the move and for its snapshot file do not
 name `move-store`, also when that store is of an earlier move. First do what the line of that store says. That
