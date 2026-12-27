@@ -45,8 +45,11 @@ export function notOurMove(record, recordPath) {
   // The last step of a move needs the service, and "remove" can have deleted it.
   const lost = key => record.steps?.[key] && record.steps[key].state !== 'created';
   // A snapshot is for one host name. A new pull zone has a new one, so the older package can only cancel then.
-  const end = lost('pullzone') && !record.move.pointed ? '"move-store --cancel"' : moveEnd(record);
-  return `A store move of an older package is not finished. Finish or cancel it with that package: run its ${lost('script') || lost('pullzone') ? '"install --writes off", and then its ' : ''}${end}.`;
+  const canGoBack = !record.move.pointed, noService = lost('script') || lost('pullzone'), next = record.steps?.[record.move.key];
+  // A store that is out of the record is not made again for a move that can go back.
+  const end = canGoBack && (lost('pullzone') || next?.state === 'deleted') ? '"move-store --cancel"' : moveEnd(record);
+  return `A store move of an older package is not finished. Finish or cancel it with that package: run its ${noService ? '"install --writes off", and then its ' : ''}${end}.` +
+    (noService && canGoBack && next?.state === 'created' ? ` If that "install" says that the database ${next.name} is not there, run "status" with this package.` : '');
 }
 export const moveOpen = (record, recordPath) => notOurMove(record, recordPath) ?? `A store move is not finished. Run ${moveEnd(record)}.`;
 // The move and its snapshot are the only way to open a paused store again. So they stay as long as a store can be there.
@@ -268,9 +271,10 @@ export async function moveStore(target, { recordPath, options, out, actor, lossW
       if (row.phase !== 'active') refuse('The old store is not active. Run "move-store --cancel" again.');
       record.generation = row.generation;
       save();
-      // The old store has a new generation after a pause, so the service gets it.
+      // The old store has a new generation after a pause, so the service gets it. Without a pause, the service is read.
       const unserved = target.unserved?.(record);
-      const problems = unserved || record.generation === move.source.generation ? [] : await target.publish(record);
+      const same = record.generation === move.source.generation;
+      const problems = unserved || same && (await target.uses?.(record) ?? true) ? [] : await target.publish(record);
       // The new store holds a copy of tokens and passkeys, so it is closed too.
       const left = made ? await close(move) : null;
       for (const problem of [...problems, ...(left ? [left] : [])]) out(`not confirmed: ${problem}`);

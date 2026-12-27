@@ -517,4 +517,88 @@ for (const host of ['cloudflare', 'bunny']) {
     fetchWith(null);
     await ok('move-store');
   });
+
+  // #4802: "install" sets the route, and that call was lost.
+  const isRoute = (url, init) => init?.method === 'POST' && (host === 'bunny' ? /\/setForceSSL$/ : /\/scripts\/[^/]+\/subdomain$/).test(new URL(url).pathname);
+  const loseRoute = state => {
+    for (const { Hostnames = [] } of state.pullzones.values()) for (const item of Hostnames) item.ForceSSL = false;
+    for (const script of state.scripts.values()) script.subdomain = { enabled: false, previews_enabled: false };
+  };
+  // The upload or the publish says yes and does nothing.
+  const noUpload = real => (url, init) => ['PUT', 'POST'].includes(init?.method) && (host === 'bunny' ? /\/publish(\/|$)/ : /\/workers\/scripts\/[^/]+$/).test(new URL(url).pathname)
+    ? Promise.resolve(new Response(host === 'bunny' ? null : '{}', { status: host === 'bunny' ? 204 : 200 })) : real(url, init);
+
+  pair('move-store with a wrong route changes nothing and names install, and the printed commands end', async ({ run, ok, read, record, writer, fetchWith }) => {
+    await ok('remove');
+    fetchWith(real => (url, init) => isRoute(url, init) ? Promise.reject(new Error('connection reset')) : real(url, init));
+    assert.notEqual((await run('install')).code, 0);
+    fetchWith(null);
+    const bytes = await readFile(record, 'utf8'), { storeId } = await read(), before = await writer(storeId);
+    const said = await run('move-store');
+    assert.equal(said.code, 2, said.text);
+    assert.match(said.text, /The service is not complete: (.*the workers\.dev route is wrong|the pull zone rule .*)\. Run "install" first\. Nothing was changed\./);
+    assert.deepEqual([await readFile(record, 'utf8'), await writer(storeId)], [bytes, before]);
+    await ok('install');
+    await ok('move-store');
+    await ok('status');
+  });
+
+  for (const [stop, verb] of [['store.restore', []], ['writer.open', []], ['pointed', []], ['store.restore', ['--cancel']], ['writer.open', ['--cancel']]]) {
+    pair(`an open move sets a wrong route itself: ${['move-store', ...verb].join(' ')}, stopped at ${stop}`, async ({ state, run, ok, read, failAt, fetchWith }) => {
+      if (stop === 'pointed') fetchWith(noUpload);
+      else failAt(stop);
+      assert.notEqual((await run('move-store')).code, 0);
+      fetchWith(null);
+      assert.equal(Boolean((await read()).move.pointed), stop === 'pointed');
+      loseRoute(state);
+      // "install" is refused while the move is open, so no line names it.
+      const open = await run('status');
+      assert.match(open.text, /not confirmed: (the workers\.dev route is wrong|the host name is absent or does not force TLS)$/m);
+      assert.doesNotMatch(open.text, /"install"/);
+      await ok('move-store', ...verb);
+      await ok('status');
+    });
+  }
+
+  // #4804: a move that stopped before it paused the old store. An older upload then lands and replaces the service.
+  const oldUpload = async ({ state, run, ok, read, failAt }) => {
+    const older = structuredClone([...state.scripts]);
+    failAt('store.restore');
+    await run('move-store');
+    await ok('move-store', '--cancel');
+    failAt('writer.paused');
+    await run('move-store');
+    const { move, generation } = await read();
+    assert.deepEqual([Boolean(move.digest), generation === move.source.generation], [false, true]);
+    state.scripts.clear();
+    for (const [key, script] of older) state.scripts.set(key, script);
+  };
+
+  pair('a cancel before the pause publishes the service again when an older upload replaced it', async w => {
+    await oldUpload(w);
+    assert.match(await w.ok('move-store', '--cancel'), /^cancelled: the service uses the old store\.$/m);
+    await w.ok('status');
+  });
+
+  pair('a cancel does not say that the service uses the old store when no read shows it', async w => {
+    await oldUpload(w);
+    w.fetchWith(noUpload);
+    for (let run = 1; run <= 2; run++) {
+      const said = await w.run('move-store', '--cancel');
+      assert.equal(said.code, 3, said.text);
+      assert.doesNotMatch(said.text, /the service uses the old store/);
+      assert.match(said.text, /not confirmed: .*\n(.*\n)*The cancel is not finished\. Run "move-store --cancel" again\./);
+    }
+    w.fetchWith(null);
+    await w.ok('move-store', '--cancel');
+    await w.ok('status');
+  });
+
+  pair('a cancel before the pause publishes nothing when the service is right', async ({ state, run, ok, failAt }) => {
+    failAt('writer.paused');
+    await run('move-store');
+    const before = structuredClone([...state.scripts]);
+    await ok('move-store', '--cancel');
+    assert.deepEqual([...state.scripts], before);
+  });
 }
