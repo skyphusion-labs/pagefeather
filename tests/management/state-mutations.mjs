@@ -848,7 +848,7 @@ const fenceMutants = [
   ['U305', 'install/give-up.mjs', 'if (version > store.version) no(', 'if (false) no(', 'bunny: a store that '],
   ['U306', 'install/give-up.mjs', '    if (gone) return { note: lost };\n', '', 'cloudflare: a store that was deleted by hand needs no fence'],
   ['U307', 'install/give-up.mjs', "if (sent === 'refused') {", 'if (false) {', 'cloudflare: a store that is '],
-  ['U308', 'install/give-up.mjs', 'SET generation = ? WHERE singleton = 1', 'SET generation = generation + 0 * ? WHERE singleton = 1', 'cloudflare: a version 3 store gets a fence too'],
+  ['U308', 'install/store-restore.mjs', '[from + 1, storeId, from]', '[from, storeId, from]', 'cloudflare: a version 3 store gets a fence too'],
   ['U309', 'install/give-up.mjs', 'if (version === 1) return', 'if (false) return', 'bunny: a version 1 store has no generation'],
   ['U310', 'install/give-up.mjs', 'if (!ours) { fail(', 'if (false) { fail(', 'cloudflare: a given up custom domain that lands late'],
   ['U311', 'install/give-up.mjs', 'if (unknown && ours) {', 'if (false) {', 'bunny: a given up service and a later create that is not known either'],

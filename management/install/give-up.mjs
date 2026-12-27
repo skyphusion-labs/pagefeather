@@ -5,6 +5,7 @@
 import { managementStore, newClaimId } from '../store.mjs';
 import { commandLine, givenUp, GIVEN_UP_LIMIT, refuse } from './record.mjs';
 import { quoted } from './audit-lines.mjs';
+import { raiseOlder } from './store-restore.mjs';
 
 const READS = 3;
 
@@ -117,7 +118,7 @@ export function giveUpSteps({ provider, store, recordPath, save, out, sleep, set
       if (writer.generation === from) {
         try {
           if (chain) sent = (await identity.writers.advance({ claimId: record.fence.claimId, actor, phase: 'active' })).kind;
-          else await driver.atomic([{ sql: "UPDATE writer_authority SET generation = ? WHERE singleton = 1 AND store_id = ? AND generation = ? AND phase = 'active'", params: [to, record.storeId, from] }]);
+          else await raiseOlder(driver, record.storeId, from);
         } catch { /* the reads below say what the store has */ }
         if (settleMs) await sleep(settleMs);
       }
