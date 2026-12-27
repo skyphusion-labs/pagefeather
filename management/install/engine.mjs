@@ -123,6 +123,12 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
 
   // The two ways out of an unknown step (B2). Both are recorded.
   async function settle(record, { resolve, abandon }) {
+    for (const kind of abandon ?? []) {
+      if (record.steps[kind]?.state !== 'sent' || kindOf(kind) === 'database') continue;
+      // The generation of a store that a move or a restore holds is theirs to change.
+      if (record.move) refuse(`${kind} was not given up, and nothing was changed. ${wayOut(record) ?? moveOpen(record, recordPath)}`);
+      if (record.restore) refuse(`${kind} was not given up, and nothing was changed. ${restoreLine(record, recordPath)}`);
+    }
     // In the order of creation: a link is read from a resource that is resolved first.
     const at = key => provider.order.indexOf(kindOf(key));
     const given = Object.entries(resolve ?? {}).sort(([a], [b]) => at(a) - at(b));
@@ -331,8 +337,13 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   // Why an older store does not move here. "upgrade" works when all that it needs is there.
   const canUpgrade = record => Boolean(record.origin) && needed.every(kind => record.steps[kind]?.state === 'created');
   const whyOld = record => canUpgrade(record) ? OLD_STORE : oldKept(record, packageVersion);
-  // An open move needs a complete service. "remove" keeps the move, and "install" makes the service again.
-  const wayOut = record => notOurMove(record, recordPath) ?? (serviceLeft(record) === 'whole' && record.origin && !provider.lostOrigin?.(record) ? null
+  // The parts of the service whose create is not known, or was given up in the form of an older package.
+  const notMade = ({ steps }) => Object.keys(steps).filter(key => kindOf(key) !== 'database' && ['sent', 'abandoned'].includes(steps[key].state));
+  const served = record => serviceLeft(record) === 'whole' && Boolean(record.origin) && !provider.lostOrigin?.(record);
+  // An open move needs a complete service. "remove" keeps the move, and "install" makes the service again. A create that
+  // is not known can be given up only after the move, so the move then ends without a service.
+  const wayOut = record => notOurMove(record, recordPath) ?? (served(record) ? null
+    : notMade(record).length ? `A store move is not finished, and its service is not complete. Run ${record.move.pointed ? '"move-store"' : '"move-store --cancel"'}: it ends the move without the service. Then run "install".`
     : `A store move is not finished, and its service is not complete. Run ${serviceLeft(record) === 'part' ? '"remove", and then ' : ''}"install". Then run ${moveEnd(record)}.`);
   const staleToken = record => canUpgrade(record) ? STALE_TOKEN : STALE_LATER;
 
@@ -439,7 +450,7 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
   async function installInto(record, bundle, options) {
       noOpenRestore(record, recordPath);
       await settle(record, options);
-      if (unknownSteps(record).length) refuse(unknownSteps(record).map(unknownLine).join('\n'));
+      if (unknownSteps(record).length) refuse([...unknownSteps(record).map(unknownLine), ...record.move ? [wayOut(record)] : []].join('\n'));
       await present(record, record.move?.key);
       if (options.writes === undefined) await sameSwitch(record);
       await notOld(record);
@@ -1193,10 +1204,11 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
       ? { old: record.move.key, new: 'database' } : { old: 'database', new: record.move.key };
     const accessAt = (record, key) => ({ ...provider.storeAccess({ ...record,
       steps: { ...record.steps, database: record.steps[key] } }), issuing: () => reopen(recordPath, record) });
-    async function ready(record, options, mayBeGone) {
+    async function ready(record, options, mayBeGone, alone) {
       await provider.awaitKey?.();
       await settle(record, options);
-      if (unknownSteps(record).length) refuse(unknownSteps(record).map(unknownLine).join('\n'));
+      const unknown = unknownSteps(record).filter(({ kind }) => !alone || kindOf(kind) === 'database');
+      if (unknown.length) refuse(unknown.map(unknownLine).join('\n'));
       await present(record, mayBeGone);
     }
     return {
@@ -1236,10 +1248,15 @@ export function manager({ provider, store, recordPath, out, packageVersion, bund
           const { version } = await store.read(accessAt(record, key));
           if (version !== store.version && !(key === next && version === 0)) refuse(OLD_MOVE);
         }
-        const way = wayOut(record);
+        // The stores of the move need no service, so an unknown create does not hold the move (#4749).
+        const alone = !notOurMove(record, recordPath) && notMade(record).length > 0 && Boolean(record.move.pointed || options.cancel);
+        const way = alone ? null : wayOut(record);
         if (way) refuse(way);
-        await ready(record, options, options.newStoreMayBeGone ? record.move.key : undefined);
+        await ready(record, options, options.newStoreMayBeGone ? record.move.key : undefined, alone);
       },
+      // What to say when the move ends without a service. The next "install" sends the store and its generation.
+      unserved: record => served(record) ? null
+        : `There is no service that uses this store now. ${unknownSteps(record).map(unknownLine).join('\n') || 'Run "install".'}`,
       // The new database is proven gone, so the record does not name it as there any more.
       forget(record) {
         const step = record.steps[record.move.key];

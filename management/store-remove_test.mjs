@@ -11,7 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { removeLocal } from './install/local.mjs';
-import { CONFIRM, HOSTED, HOSTS, TOKEN, environments, fixture, isMove, nameOf, nextSecond, shellWords } from './fixtures/store-install.mjs';
+import { CONFIRM, CREATES, HOSTED, HOSTS, TOKEN, environments, fixture, isMove, nameOf, nextSecond, openMove, shellWords, takesWrites } from './fixtures/store-install.mjs';
 
 const older = await olderPackage();
 async function olderPackage() {
@@ -438,44 +438,6 @@ test('bunny: a store that the older package removed the service of, and could no
 // A store move that stopped, and then a service that is gone. Each command names one way, and that way ends at a store
 // that takes a write.
 const NO_LIE = /Nothing was changed/, MOVE = [['move-store'], ['move-store', '--cancel']];
-// stop: the last thing that the move did.
-async function openMove(at, stop, by = at) {
-  // Each call after this one is lost.
-  const local = at.read().provider === 'local', cut = () => { at.hooks.before = () => { throw new Error('connection reset'); }; };
-  at.hooks.options = { lossWindow: 0 };
-  // A local store has no network: the text that names the state ends the command. For "retired", another program holds
-  // the new store, so that its open is refused.
-  let held;
-  const halt = local ? () => { throw new Error('stopped'); } : cut;
-  if (local && ['retired', 'cancelling'].includes(stop)) at.hooks.line = line => {
-    if (!/^Keep .*move-snapshot/.test(line)) return;
-    held = new DatabaseSync(at.read().move.path);
-    held.exec('BEGIN IMMEDIATE');
-  };
-  if (stop === 'paused') at.hooks.line = line => { if (/^The old store is paused/.test(line)) halt(); };
-  const newest = () => at.live(db => db.prepare('SELECT event FROM audit ORDER BY seq DESC LIMIT 1').get().event);
-  if (['retired', 'cancelling'].includes(stop)) at.hooks.after = async () => { if (await newest() === 'writer.moved') cut(); };
-  if (stop === 'pointed') at.hooks.line = line => { if (/^The new store is active/.test(line)) halt(); };
-  assert.notEqual((await by.run('move-store')).code, 0);
-  held?.close();
-  if (stop === 'cancelling' && local) at.edit(record => { record.move.cancelling = true; });
-  else if (stop === 'cancelling') {
-    at.hooks.before = null;
-    at.hooks.after = async () => { if (at.read().move.cancelling) cut(); };
-    assert.notEqual((await by.run('move-store', '--cancel')).code, 0);
-    assert.equal(at.read().move.cancelling, true);
-  }
-  at.hooks.line = at.hooks.before = at.hooks.after = null;
-  const { move, storeId } = at.read();
-  assert.deepEqual([Boolean(move.pointed), storeId === move.source.storeId], [stop === 'pointed', stop !== 'pointed']);
-  if (stop !== 'cancelling') assert.equal(await newest() === 'writer.moved', stop === 'retired', await newest());
-}
-const takesWrites = async at => {
-  const end = await at.run('status');
-  assert.equal(end.code, 0, end.text);
-  const made = await at.run('tenant add', '--tenant', 'after');
-  assert.equal(made.code, 0, made.text);
-};
 for (const host of HOSTED) for (const stop of ['paused', 'retired', 'pointed', 'cancelling']) for (const end of MOVE) {
   if (stop === 'cancelling' && end.length === 1) continue;
   test(`${host}: a move that stopped, then remove and install, takes writes again: ${stop}, ${end.join(' ')}`, () => fixture(host, 0, async at => {
@@ -963,7 +925,6 @@ for (const verb of ['install', 'upgrade']) test(`local: the right store ends the
 
 // #4749: the create request of a service does not arrive, and the owner gives that step up. The store and its record
 // are whole, so the printed commands must lead back to a service on the same store.
-const CREATES = { cloudflare: ['PUT', /\/workers\/scripts\/[^/]+$/], bunny: ['POST', /\/compute\/script$/] };
 for (const host of HOSTED) for (const then of ['nothing', 'remove', 'remove --delete-store']) {
   test(`${host}: an abandoned service step, then ${then}: the printed commands give a service again`, () => fixture(host, 0, async at => {
     await at.live(db => db.exec(`INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t', 'p');

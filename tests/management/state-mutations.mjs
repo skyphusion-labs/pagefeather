@@ -32,7 +32,7 @@ const verbMutants = [
   ['V14', verb, 'await settle();\n      let row', 'let row', 'simulated \\w+: a cancel waits out the loss window'],
   ['V15', verb, 'newStoreMayBeGone: true', 'newStoreMayBeGone: false', 'simulated \\w+: a cancel goes on when the new database is gone'],
   ['V16', verb, 'if (!made && !remake) {', 'if (false) {', 'simulated \\w+: a new database that is gone after the retire'],
-  ['V17', verb, 'const line = target.stale?.(record);', 'const line = null;', 'simulated \\w+: a move with a store token that may be valid'],
+  ['V17', verb, 'const lines = [unserved, target.stale?.(record)]', 'const lines = [unserved]', 'simulated \\w+: a move with a store token that may be valid'],
   ['V18', 'install/engine.mjs', "|| !(await isGone('database', step));", ';', 'simulated \\w+: one read that does not show the new database'],
   ['V19', verb, "const left = await target.end(record, 'old');", 'const left = null;', 'simulated \\w+: a move ends the service token of the old database'],
   ['V20', verb, 'record.generation === move.source.generation ? [] : await target.publish(record)', '[]', 'simulated \\w+: a late reply of an old copy starts the proof after a cancel'],
@@ -830,6 +830,15 @@ const removeMutants = [
   ['U288', 'install/engine.mjs', "if (origin && provider.needsDomain?.(origin)) allMade(record, ['domain']);", '', 'cloudflare: install refuses an abandoned custom domain'],
   ['U289', 'install/engine.mjs', "if (origin && provider.needsDomain?.(origin)) allMade", "if (origin) allMade", 'cloudflare: install refuses an abandoned custom domain'],
 ];
+// A create of the service that is not known, and the word of the owner that it was not made (#4749).
+const fenceMutants = [
+  ['U290', 'install/engine.mjs', "      if (record.move) refuse(`${kind} was not given up", "      if (false) refuse(`${kind} was not given up", 'cloudflare: an open move (planned)'],
+  ['U291', 'install/engine.mjs', 'Boolean(record.move.pointed || options.cancel)', 'false', 'bunny: an open move (retired)'],
+  ['U292', 'install/engine.mjs', 'Boolean(record.move.pointed || options.cancel)', 'true', 'cloudflare: an open move (staged)'],
+  ['U293', 'install/engine.mjs', "record.move.pointed ? '\"move-store\"' : '\"move-store --cancel\"'}: it ends", "record.move.pointed ? '\"move-store --cancel\"' : '\"move-store --cancel\"'}: it ends", 'cloudflare: an open move (pointed)'],
+  ['U294', 'install/move-store.mjs', 'const problems = unserved ? [] : await', 'const problems = await', 'cloudflare: an open move (pointed)'],
+  ['U295', 'install/move-store.mjs', 'const problems = unserved || record.generation', 'const problems = record.generation', 'bunny: an open move (paused)'],
+];
 const operatorMutants = [
   ['OS11', operator, 'options.tenantOnly && !old && ', 'options.tenantOnly && ', '--tenant-only takes only the actions'],
   ['OS09', operator, "old && name === 'action' ? 'word' : kind", 'kind', 'grant remove takes an old word'],
@@ -941,7 +950,7 @@ const engineMutants = [
 // Check the complete lists before filtering by ID.
 const lists = { verbMutants, moveMutants, storeMutants, raceMutants, hostMutants, installMutants,
   zoneMutants, revokeMutants, operatorMutants, engineMutants, switchMutants, quietMutants, freshMutants, suiteMutants,
-  copyMutants, upgradeMutants, removeMutants };
+  copyMutants, upgradeMutants, removeMutants, fenceMutants };
 for (const [name, list] of Object.entries(lists)) {
   if (!list.length) throw new Error('Empty mutation list: ' + name);
 }
@@ -950,7 +959,7 @@ const root = resolve(import.meta.dirname, '../..');
 const source = join(root, 'management');
 refuseRepeatedIds([...verbMutants, ...moveMutants, ...storeMutants, ...raceMutants, ...hostMutants, ...installMutants,
   ...zoneMutants, ...revokeMutants, ...operatorMutants, ...engineMutants, ...switchMutants, ...quietMutants, ...freshMutants, ...suiteMutants,
-  ...copyMutants, ...upgradeMutants, ...removeMutants]);
+  ...copyMutants, ...upgradeMutants, ...removeMutants, ...fenceMutants]);
 const read = file => readFileSync(join(source, file), 'utf8');
 const moveTests = read('state-move-contract.mjs') + read('state-move_test.mjs');
 const verbTests = read('move-store_test.mjs');
@@ -1020,7 +1029,7 @@ for (const [number, file, from, , name] of switchMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
-for (const [testFile, list] of [['store-copy_test.mjs', copyMutants], ['store-upgrade_test.mjs', upgradeMutants], ['store-remove_test.mjs', removeMutants]]) {
+for (const [testFile, list] of [['store-copy_test.mjs', copyMutants], ['store-upgrade_test.mjs', upgradeMutants], ['store-remove_test.mjs', removeMutants], ['service-fence_test.mjs', fenceMutants]]) {
   const text = read(testFile);
   for (const [number, file, from, , name] of list) {
     // A test of each host has a template for the host and the way at the start of its name.
@@ -1030,11 +1039,14 @@ for (const [testFile, list] of [['store-copy_test.mjs', copyMutants], ['store-up
     const way = /^(\w+): remove, (.+)$/.exec(name);
     const row = way && text.includes(`'${way[2]}'`) &&
       (text.includes('`${host}: remove, ${how}: ') && way[1] !== 'local' || text.includes('`local: remove, ${how}: ') && way[1] === 'local');
+    // The open moves have one test for each host and stop.
+    const move = /^(\w+): an open move \((\w+)\)$/.exec(name);
+    const stop = move && text.includes('`${host}: an open move (${stop})') && text.includes(`'${move[2]}'`);
     // The table of the lost parts has one test for each host, part and cause.
     const lost = /^(\w+): the (\w+) is gone after (.+)$/.exec(name);
     const part = lost && text.includes('`${host}: the ${kind} is gone after ${by}: ') &&
       text.includes(`['${lost[1]}', '${lost[2]}', `) && text.includes(`'${lost[3]}'`);
-    if (read(file).split(from).length !== 2 || !(row || part || forms.some(form => text.includes(form)))) {
+    if (read(file).split(from).length !== 2 || !(row || part || stop || forms.some(form => text.includes(form)))) {
       throw new Error('Invalid mutation anchor or test: ' + number);
     }
   }
@@ -1053,7 +1065,7 @@ for (const [number, file, from, , name] of engineMutants) {
   }
 }
 const all = [...storeMutants, ...raceMutants, ...moveMutants, ...verbMutants, ...hostMutants, ...installMutants, ...zoneMutants,
-  ...revokeMutants, ...operatorMutants, ...engineMutants, ...switchMutants, ...quietMutants, ...freshMutants, ...suiteMutants, ...copyMutants, ...upgradeMutants, ...removeMutants];
+  ...revokeMutants, ...operatorMutants, ...engineMutants, ...switchMutants, ...quietMutants, ...freshMutants, ...suiteMutants, ...copyMutants, ...upgradeMutants, ...removeMutants, ...fenceMutants];
 const only = oneMutant(all);
 const chosen = list => list.filter(([number]) => !only || number === only);
 refuseUnparsed(chosen(all).map(([number, file, from, to]) => ['Store rule ' + number, file, read(file).split(from).join(to)]));
@@ -1079,7 +1091,7 @@ if (process.argv.includes('--check')) {
     ['bunny-names_test.mjs', hostMutants], ['new-key_test.mjs', installMutants],
     ['quiet_test.mjs', quietMutants], ['fresh-read_test.mjs', freshMutants], ['pull-zone_test.mjs', zoneMutants], ['revoke_test.mjs', revokeMutants], ['engine-guards_test.mjs', engineMutants],
     ['operator-commands_test.mjs', operatorMutants], ['write-switch_test.mjs', switchMutants],
-    ['operator-suite_test.mjs', suiteMutants], ['store-copy_test.mjs', copyMutants], ['store-upgrade_test.mjs', upgradeMutants], ['store-remove_test.mjs', removeMutants]]) {
+    ['operator-suite_test.mjs', suiteMutants], ['store-copy_test.mjs', copyMutants], ['store-upgrade_test.mjs', upgradeMutants], ['store-remove_test.mjs', removeMutants], ['service-fence_test.mjs', fenceMutants]]) {
     if (only && !chosen(list).length) continue;
     const storeBaseline = runStore(source, only && chosen(list)[0][4], testFile);
     refuseFailedBaseline(testFile, storeBaseline);
