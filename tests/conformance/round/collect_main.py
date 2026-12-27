@@ -75,7 +75,15 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
                                         "body": "COLLECT stopped with code %s%s%s. A round may be open; the again job dispatches the next pass in about 13 minutes, and the chain goes on until a pass closes the round.\n" % (code, (" at box " + sub) if sub else "", "" if status is None else ", HTTP status %d" % status)}]})
         print("COLLECT STOPPED %s%s%s" % (code, (" box " + sub) if sub else "", "" if status is None else " http_status=%d" % status))
         return 1
-    write_out(out_dir, out)
+    try:
+        write_out(out_dir, out)
+    except ValueError as e:
+        if str(e) != "OUT_SUMMARY":
+            raise
+        # N17: the round is closed already, so a summary that the check refuses costs the summary text and never the rows, the verdict or the results PR.
+        out["summary"] = [dict(R.SR.no_read("REFUSED"), tier=s["tier"], arm=s["arm"]) for s in out["failures"]["sections"]]
+        out["codes"].append("SUMMARY_OUT")
+        write_out(out_dir, out)
     print("COLLECT %s tag %s codes %s rows %d issues %d" % (out["status"], out["tag"], ",".join(out["codes"]) or "-", len(out["rows"]), len(out["issues"])))
     for line in kept_lines:
         print(line)
@@ -181,6 +189,9 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
                                         failures_tag=out["tag"] if out.get("failures") else None, failures_dir=os.path.join(os.path.dirname(results), "results", "failures"))   # the run files of the checkout the PR is built from (pagefeather#3146)
             if new_readme != old_readme:   # Only the rows of a full round change the table (#4731).
                 files["README.md"] = new_readme
+        if out.get("summary"):   # #4176: the one new file of the masked evidence, built here from the validated rows
+            path, text = R.summary_file(out)
+            files[path] = text
         if out.get("latency"):   # TM-LT1218 MUST 13 to 17: the one new file, built here from the validated cells
             path, text = R.latency_file(out)
             files[path] = text

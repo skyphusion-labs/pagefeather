@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import shutil
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -13,7 +14,7 @@ import failure_rows as fr  # noqa: E402
 
 MOD = os.path.join(HERE, "failure_rows.py")
 SHA = "0123456789abcdef0123456789abcdef01234567"
-HEAD = "# Failing tests of round cq7k2m: date 2026-12-18, main %s, mode round" % SHA
+HEAD = "# Failing tests of round cq7k2m: date 2026-12-18, main %s, mode round, form 2" % SHA
 fails = 0
 
 
@@ -23,8 +24,8 @@ def ok(name, cond):
     fails += 0 if cond else 1
 
 
-def sec(tier="p-approach-a", arm="wp", state="READ", names=(), un=0):
-    return ["## %s %s: %s, %d named, %d unreadable" % (tier, arm, state, len(names), un)] + ["- `%s`" % n for n in names]
+def sec(tier="p-approach-a", arm="wp", state="READ", names=(), un=0, word="off"):
+    return ["## %s %s: %s, %d named, %d unreadable, recording %s" % (tier, arm, state, len(names), un, word)] + ["- `%s`" % n for n in names]
 
 
 def doc(lines=None, head=HEAD):
@@ -88,15 +89,15 @@ CASES = [
     ("NO_SECTIONS", (HEAD + "\n").encode()), ("BAD_SECTION", doc(["## nonsense"])),
     ("BAD_SECTION", doc(sec("p-other", "wp"))), ("BAD_SECTION", doc(sec("p-approach-a", "wx"))),
     ("DUPLICATE_SECTION", doc(sec() + sec())), ("OUT_OF_ORDER", doc(sec("p-approach-a", "wc") + sec("p-approach-a", "wp"))),
-    ("BAD_STATE", doc(["## p-approach-a wp: DONE, 0 named, 0 unreadable"])),
-    ("STATE_HAS_NAMES", doc(["## p-approach-a wp: NO_REPORT, 1 named, 0 unreadable", "- `a.ts > S > b`"])),
-    ("STATE_HAS_NAMES", doc(["## p-approach-a wp: PARSE, 0 named, 4 unreadable"])),
-    ("BAD_NAME_LINE", doc(["## p-approach-a wp: READ, 1 named, 0 unreadable", "- a.ts > S > b"])),
+    ("BAD_STATE", doc(["## p-approach-a wp: DONE, 0 named, 0 unreadable, recording off"])),
+    ("STATE_HAS_NAMES", doc(["## p-approach-a wp: NO_REPORT, 1 named, 0 unreadable, recording off", "- `a.ts > S > b`"])),
+    ("STATE_HAS_NAMES", doc(["## p-approach-a wp: PARSE, 0 named, 4 unreadable, recording off"])),
+    ("BAD_NAME_LINE", doc(["## p-approach-a wp: READ, 1 named, 0 unreadable, recording off", "- a.ts > S > b"])),
     ("BAD_NAME", doc(sec(names=["a.ts > S > a`b"]))), ("BAD_NAME", doc(sec(names=["a.ts > S > a@b"]))), ("BAD_NAME", doc(sec(names=["a.ts > S > a::b"]))), ("BAD_NAME", doc(sec(names=["a.ts > S > a#1"]))),
     ("NAMES_NOT_SORTED", doc(sec(names=["a.ts > S > b", "a.ts > S > a"]))), ("NAMES_NOT_SORTED", doc(sec(names=["a.ts > S > a", "a.ts > S > a"]))),
-    ("NAME_COUNT", doc(["## p-approach-a wp: READ, 2 named, 0 unreadable", "- `a.ts > S > a`"])),
-    ("NAME_COUNT", doc(["## p-approach-a wp: READ, 0 named, 0 unreadable", "- `a.ts > S > a`"])),
-    ("TOO_MANY_NAMES", doc(["## p-approach-a wp: READ, %d named, 0 unreadable" % (fr.MAX_NAMES + 1)] + ["- `a.ts > S > n%04d`" % i for i in range(fr.MAX_NAMES + 1)])),
+    ("NAME_COUNT", doc(["## p-approach-a wp: READ, 2 named, 0 unreadable, recording off", "- `a.ts > S > a`"])),
+    ("NAME_COUNT", doc(["## p-approach-a wp: READ, 0 named, 0 unreadable, recording off", "- `a.ts > S > a`"])),
+    ("TOO_MANY_NAMES", doc(["## p-approach-a wp: READ, %d named, 0 unreadable, recording off" % (fr.MAX_NAMES + 1)] + ["- `a.ts > S > n%04d`" % i for i in range(fr.MAX_NAMES + 1)])),
 ]
 for code, data in CASES:
     ok("refused %s" % code, refused(data, code))
@@ -195,6 +196,29 @@ ok("KNOWN_GAPS is the one round that ran before this check", fr.KNOWN_GAPS == ("
 mut = open(os.path.join(HERE, "..", "..", "docs", "results.md")).read()
 rc, out = run_cli("--check-repo", os.path.join(HERE, "..", ".."))
 ok("the repo today passes and lists its known gaps", rc == 0 and "known gaps" in out and "cq23hy" in out)
+
+# A names file with no `form 2` is one of the files committed before #4781 and no other: a new file cannot leave out the recording word by leaving out the mark.
+def old_form(tag):
+    return ("# Failing tests of round %s: date 2026-12-18, main %s, mode round\n## p-approach-a wp: NO_REPORT, 0 named, 0 unreadable\n" % (tag, SHA)).encode()
+
+
+def code_of(data):
+    try:
+        fr.parse_text(data)
+    except fr.RowError as e:
+        return e.code
+    return None
+
+
+ok("the old form with a tag that is not on the closed list is refused", code_of(old_form("cqzz99")) == "BAD_HEADER")
+ok("the old form of a committed file is still read", code_of(old_form("cqjdbq")) is None)
+ok("the closed list is the files committed in the old form", sorted(fr.OLD_FORM_TAGS) == "cq0xa2 cq5a23 cq61u7 cq9wye cqaxnr cqdfh0 cqftz7 cqjdbq cqlt7b cqn4zw cqvozi cqy1ys".split())
+d = tempfile.mkdtemp()
+with open(os.path.join(d, "cqzz99.md"), "wb") as f:
+    f.write(old_form("cqzz99"))
+rc, out = run_cli("--check-dir", d)
+ok("--check-dir refuses a new file in the old form", rc == 2 and "BAD_HEADER" in out)
+shutil.rmtree(d)
 
 print("FAILURE ROWS TESTS: %d failing case(s)" % fails)
 sys.exit(1 if fails else 0)

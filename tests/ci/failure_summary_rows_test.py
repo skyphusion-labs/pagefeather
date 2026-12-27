@@ -28,7 +28,7 @@ GOOD = (
 
 
 def names_run(**kw):
-    run = {"tag": "cqab12", "date": "2026-12-26", "sha": SHA, "mode": "round", "sections": {("p-approach-a", "wp"): {"state": "READ", "names": [NAME], "unreadable": 0}}}
+    run = {"tag": "cqab12", "date": "2026-12-26", "sha": SHA, "mode": "round", "sections": {("p-approach-a", "wp"): {"state": "READ", "names": [NAME], "unreadable": 0, "recording": "off"}}}
     return dict(run, **kw)
 
 
@@ -165,8 +165,8 @@ class Repo(unittest.TestCase):
     def test_a_summary_cannot_name_a_test_that_did_not_fail(self):
         self.put(self.dir, "cqab12.md", GOOD.encode())
         self.assertIn("NOT_FOUND", self.check()[1])
-        other = {("p-approach-a", "wp"): {"state": "READ", "names": ["another"], "unreadable": 0}}
-        more = {("p-approach-a", "wp"): {"state": "READ", "names": [NAME], "unreadable": 3}}
+        other = {("p-approach-a", "wp"): {"state": "READ", "names": ["another"], "unreadable": 0, "recording": "off"}}
+        more = {("p-approach-a", "wp"): {"state": "READ", "names": [NAME], "unreadable": 3, "recording": "off"}}
         for run, code in ((names_run(sections=other), "NAME_NOT_LISTED"), (names_run(sections=more), "COUNT_MISMATCH"), (names_run(date="2026-12-25"), "HEADER_MISMATCH")):
             self.put(self.names, "cqab12.md", FR.render_file(run))
             rc, out = self.check()

@@ -11,7 +11,9 @@ import collect as CO  # noqa: E402
 import cstate as CS  # noqa: E402
 import plan as P  # noqa: E402
 import record as REC  # noqa: E402
+import redact as RD  # noqa: E402
 import repeat_read as RR  # noqa: E402
+import summary as S  # noqa: E402
 import verdict as VD  # noqa: E402
 from fakes import FakeOps, UUID, TID  # noqa: E402
 from kinds import Refused  # noqa: E402
@@ -62,6 +64,17 @@ class FakeStore:
         self.key, self.rec_bytes, self.cs_bytes, self.saves, self.lock, self.history = key, rec_bytes, cs_bytes, 0, True, []
         self.objs, self.put_log, self.put_fail, self.order = {}, [], set(), None   # the signed failing-test objects, one per box (#3215)
         self.reps, self.rep_log, self.rep_fail = {}, [], set()   # the signed repeats objects, one per box (#4732)
+        self.sums, self.sum_fail = {}, set()   # the signed failure-summary objects, one per box (#4176)
+
+    def put_summary(self, run_id, stem, arms):
+        if stem in self.sum_fail:
+            raise Refused("SUMMARY_WRITE", "fake")
+        self.sums[stem] = S.seal_summary(run_id, stem, arms, self.key)
+        if self.order is not None:
+            self.order.append(("put_summary", stem))
+
+    def get_summary(self, run_id, stem):
+        return S.open_summary(self.sums[stem], self.key, run_id, stem) if stem in self.sums else None
 
     def put_repeats(self, run_id, stem, verdict):
         if stem in self.rep_fail:
@@ -127,6 +140,10 @@ class FakeRoundOps:
         self.log = self.td.calls
         self.status, self.outputs, self.started = {}, {}, []
         self.protected_tokens = ()
+        self.held = []   # the values this job holds, for mask_forms
+
+    def mask_forms(self, stem, azure_host):
+        return RD.all_forms(self.held)
 
     def box_status(self, stem):
         self.log.append(("box_status", stem))

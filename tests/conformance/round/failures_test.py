@@ -362,7 +362,7 @@ class PrJob(unittest.TestCase):
     def pr(self, out, files=None):
         api = F.FakeGitApi() if hasattr(F, "FakeGitApi") else __import__("fakes").FakeGitApi()
         if files is None:
-            files = dict([R.failures_file(out)]) if "failures" in out else {}
+            files = dict([R.failures_file(out), R.summary_file(out)]) if "failures" in out else {}   # #4176: the two files go together
         n = R.open_pr(api, out, files)
         return api, n
 
@@ -429,7 +429,7 @@ class PrJob(unittest.TestCase):
         for kw, code in ((dict(modes={"docs": "040000", "results": "040000", "latency": "040000"}, files=("docs/results/failures/%s.md" % TAG,)), "FAILURES_EXISTS"),):
             api = __import__("fakes").FakeGitApi(**kw)
             with self.assertRaises(ValueError) as c:
-                R.open_pr(api, out, dict([R.failures_file(out)]))
+                R.open_pr(api, out, dict([R.failures_file(out), R.summary_file(out)]))
             self.assertIn(str(c.exception), ("FAILURES_EXISTS", "FAILURES_TREE"))
             self.assertEqual(api.writes(), [])
 
