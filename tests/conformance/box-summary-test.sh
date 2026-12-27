@@ -28,12 +28,13 @@ specs = [spec("login " + a + " works", "Error: expected 200 for " + a + " and " 
          spec("quoted " + q + " title", "Test timeout of 30000ms exceeded."), spec("plain title", "Error: expect(received).toBe(expected) " + q)]
 suite = {"title": "a.spec.ts", "specs": specs}
 if sys.argv[6:] == ["cross"]:   # a suite title and a test title that have a credential shape only when joined into one name
-    suite["suites"] = [{"title": "curl", "specs": [spec("-uadmin:" + "hunter2 is refused", "Error: third")]}]
+    # The curl word is in the spec's file name, which is no "title" line of the report: redact.py leaves the report alone and masks the joined name.
+    suite["suites"] = [{"title": "D", "specs": [dict(spec("-uadmin:" + "hunter2 is refused", "Error: third"), file="curl.spec.ts")]}]
 if sys.argv[6:] == ["flag"]:   # error texts with the user flag of a command: redact.py masks again the text that the summary already masked
     u = "admin:" + "hunter2"
     texts = ["curl -u " + u + " http://x", "curl -u" + u, 'curl -u "' + u + '" x', "wget --user=" + u + " http://x"]
     suite["specs"] = specs = [spec("flag %d" % i, "Error: " + t) for i, t in enumerate(texts)]
-json.dump({"suites": [suite], "stats": {"unexpected": len(specs) + len(suite.get("suites", []))}, "config": {"note": mark}}, open(out, "w"))
+json.dump({"suites": [suite], "stats": {"unexpected": len(specs) + len(suite.get("suites", []))}, "config": {"note": mark}}, open(out, "w"), indent=2 if sys.argv[6:] == ["cross"] else None)   # cross: one title on each line, as Playwright writes a report
 PY
 
 cat > "$T/cross.py" <<'PY'

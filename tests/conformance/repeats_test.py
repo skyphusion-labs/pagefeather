@@ -317,6 +317,17 @@ for t in SHAPES:
     rc, seen, doc = masked([t], [])
     check("mask, shape %r: the name is the name of the redacted report" % t, rc == 0 and [e["name"] for e in doc["names"]] == seen["names"])
 
+# a title that STARTS with the flag, under a curl title: the report has a quote before the flag, not a space, and the name of the count file has " > " before it
+for suite, t, v in (("then curl", "-u root:word99one x", "word99one"),   # gitleaks:allow (a made value of this test, no real login)
+                    ("runs curl", "-u root:word99two x", "word99two"),   # gitleaks:allow (the same)
+                    ("curl", "--user root:word99tri", "word99tri"),   # gitleaks:allow (the same)
+                    ("curl", "-uroot:word99for", "word99for"),   # gitleaks:allow (the same)
+                    ("curl", "-u 'root:word99 five'", "word99")):   # gitleaks:allow (the same)
+    rc, seen, doc = masked([t], [], describe=suite)
+    got = [e["name"] for e in doc["names"]]
+    check("mask, %r under %r: the name of the count file is the name of the report" % (t, suite), rc == 0 and len(got) == 1 and got == seen["names"])
+    check("mask, %r under %r: neither file holds the password" % (t, suite), not leaks(doc, [v]) and not any(v in n for n in seen["names"]))
+
 # a mask can make a name longer than the cap: it is counted as unreadable, as the report side counts it
 longv = "Ab!d99"
 long_title = "x" * 570 + " " + longv
