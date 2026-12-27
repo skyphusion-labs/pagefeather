@@ -372,7 +372,7 @@ old1 = json.loads(json.dumps(good["receipt"]))   # the format the merged preflig
 for k in ("broker_sha256", "lanes_file_sha256", "kinds_sha256"):
     del old1[k]
 old1["receipt_format"] = 1
-old1["lanes"] = {"P": {"account": "32ce15b8", "prefix": "mr1214p-", "token_ttl_s": 54000, "retries": 1}, "W": {"account": "32ce15b8", "prefix": "mr1214w-", "token_ttl_s": 54000, "retries": 1}}
+old1["lanes"] = {"P": {"account": "32ce15b8", "prefix": "mr1214p-", "token_ttl_s": 72000, "retries": 1}, "W": {"account": "32ce15b8", "prefix": "mr1214w-", "token_ttl_s": 72000, "retries": 1}}
 old1["caps"] = {"max_boxes": 8, "counter": "lane", "lanes": {"P": {"max_boxes": 6, "parallel": 2}, "W": {"max_boxes": 6, "parallel": 2}}}
 r = refused(reseal(old1), "p", broker_files(lb, kb["p"]))
 ok("an old format 1 receipt (the interim lane and caps model) is refused by the broker", r is not None and "format" in r, str(r))

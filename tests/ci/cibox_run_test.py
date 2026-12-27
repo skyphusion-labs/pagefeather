@@ -41,6 +41,7 @@ REQUIRED = (
     "tests/conformance/",
     "tests/ci/latency_rows.py",
     "tests/ci/failure_rows.py",
+    "tests/ci/name_baseline.py",
     "tests/fixtures/sample-store.env",
     "tests/load/attrib.py",
     "tests/plugins/pc1202-s2/",

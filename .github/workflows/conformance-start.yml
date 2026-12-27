@@ -187,7 +187,17 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           printf 'START refused: step %s, code %s, detail %s.\n\nRun: %s\n\nNames only; the run log holds no value.\n' "$REFUSAL_STEP" "$REFUSAL_CODE" "$REFUSAL_DETAIL" "$RUN_URL" > "$RUNNER_TEMP/body.md"
-          gh issue create --title "conformance START refused: $REFUSAL_CODE" --body-file "$RUNNER_TEMP/body.md"
+          title="conformance START refused: $REFUSAL_CODE"
+          # One open issue per title (#4658): a nightly that meets a long round adds a comment, not an issue. A search that fails opens the issue anyway: a twin is better than silence.
+          if ! existing=$(gh issue list --state open --author app/github-actions --search "\"$title\" in:title" --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty"); then
+            echo "notify: the issue search failed; opening the issue"
+            existing=""
+          fi
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh issue create --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          fi
 
   kick-collect:
     needs: start
