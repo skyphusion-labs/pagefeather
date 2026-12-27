@@ -225,8 +225,9 @@ for (const host of HOSTED) {
     at.state.databases.clear();
     const said = await at.run('remove', ...words(host));
     assert.match(said.text, /No fence was made: the store is proven gone/);
-    // A revoke of Bunny needs the database.
-    assert.equal(said.code, host === 'bunny' ? 3 : 0, said.text);
+    // A store of the record that is not there is never said to be kept, and the end is not confirmed.
+    assert.equal(said.code, 3, said.text);
+    assert.doesNotMatch(said.text, /kept: the store database/);
     const end = await at.run('remove', '--delete-store', '--accept-unproven-delete', 'database');
     // 3: the owner says that the database is gone, and no delete shows it.
     assert.equal(end.code, 3, end.text);

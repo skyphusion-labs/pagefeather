@@ -795,7 +795,7 @@ const removeMutants = [
   ['U246', 'install/engine.mjs', 'refuse(wayOut(record) ?? UNFINISHED);\n      installFirst', 'refuse(UNFINISHED);\n      installFirst', 'cloudflare: a move that stopped, then remove and install, takes writes again'],
   ['U255', 'install/move-store.mjs', 'if (record.move.schema === SCHEMA_VERSION) return null;', 'return null;', 'cloudflare: a plain remove keeps a move of the older package'],
   ['U256', 'install/engine.mjs', 'const open = stores.some(', 'const open = stores.every(', 'cloudflare: a new database that you gave up'],
-  ['U257', 'install/engine.mjs', "if (options.deleteStore && record.move?.key === key && record.steps.database?.state === 'created') {", 'if (false) {', 'cloudflare: remove --delete-store whose database delete fails keeps the move'],
+  ['U257', 'install/engine.mjs', "        if (stays) {", '        if (false) {', 'cloudflare: remove --delete-store whose database delete fails keeps the move'],
   ['U258', 'install/engine.mjs', '=> deleteStore ? `Run:', '=> false ? `Run:', 'bunny: remove --delete-store whose database delete fails keeps the move'],
   ['U259', 'install/move-store.mjs', "if (record.steps?.database?.state === 'deleted') {", 'if (false) {', 'cloudflare: remove --delete-store whose database delete fails keeps the move'],
   ['U260', 'install/engine.mjs', '${said && `', "${'' && `", 'cloudflare: a database that you accept as deleted'],
