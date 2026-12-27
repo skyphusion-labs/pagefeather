@@ -152,12 +152,16 @@ If a create call gets no reply, the command stops and does not send it again. `s
 `remove` name that step and exit 3. Then do one of these:
 
 - Find the resource in the provider dashboard. Run `install` with `--resolve-step KIND=ID`.
-  A lost Edge Script create leaves two steps, `script` and `pullzone`: give both ids. While the
-  pull zone step is unknown, `remove` keeps the script.
+  A lost Edge Script create leaves two steps, `script` and `pullzone`: give both ids in one command.
+  While the pull zone step is unknown, `remove` keeps the script.
 - If the resource is not there, give the step up with `--abandon-step KIND`. For a part of the
   service, the next part tells what this does. For the store database (`database`), the record
   never makes that resource again: start a new record with `--record`, and delete the old
   database by hand if it is there.
+
+On Bunny one call makes `script` and `pullzone`. While both are unknown, give up both in one command, or
+neither: `--abandon-step script --abandon-step pullzone`. One of them alone is refused, and the text
+prints the command with both.
 
 If `remove` was cut off, a recorded script, custom domain or pull zone can be gone. `install` and
 `status` then name the next commands: `remove`, and then `install`. This was tested live on
@@ -170,33 +174,52 @@ The lost create call can land later. That service then has a valid store id, so 
 refuse it. `--abandon-step script`, `pullzone` or `domain` does this, in this order:
 
 1. It reads the name at the provider. If the resource is there, or the provider does not answer,
-   nothing is given up. The text prints the `--resolve-step` command with the id, or the command to
+   nothing is given up. The text prints one command with `--resolve-step` for each id, or the command to
    run again. A list of Bunny can leave out a live resource, so on Bunny an empty list is a hint
    and not a proof.
 2. It gives the store the next writer generation, and reads it back. The store then
    refuses each write of a service with the old generation, and its protected routes answer 503.
-3. It takes the step out of the record, and adds its kind and name to the list `abandoned`.
+3. It takes the step out of the record, and adds its kind and name to the list `abandoned`. If no new
+   generation was needed or possible, the entry also holds why, and `status` shows that.
 
 If the command stops between these steps, run it again. The store does not get a second new
-generation for the same step. Nothing is given up when the store is not read, is paused, or has
+generation for the same step. Until it ended, `move-store`, `upgrade` and `restore` refuse and name
+`install`. Nothing is given up when the store is not read, is paused, or has
 another generation than the record. No option skips this check. If the store is proven gone, it needs
 no new generation, and the text says so.
 
-`install` then makes the service again on the same store, with the new generation. Each token,
-passkey and approval stays and works again after that `install`. If a part of the old service still
+`install` then makes the service again on the same store, with the new generation. Two states need
+another command first, and the text names it:
+
+- A store of version 2 or 3, which is each store of 0.8.0: run `install` with the older package, and
+  then `upgrade` with this one.
+- Bunny, with only the script or only the pull zone left: run `remove` first.
+
+Each token, passkey and approval stays and works again after that. A passkey works only with the same
+host name. On Bunny the default host name goes with its pull zone, so a passkey of that name does not
+work at the new one. If a part of the old service still
 runs, it answers 503 on each protected route until then. `install --writes off` changes only the
 switch, so it does not repair this. A test change that ran at that time ends at the next submit or
-confirm on its site. A site add that ran becomes `unknown` at the next start of the service:
-[settle it](README.md#operator-commands-of-an-add).
+confirm on its site.
 
 `status` and `remove` read each name of the list `abandoned` every time. If a resource with that
 name is there, `status` exits 3 and prints its id. `remove` deletes it only if it is of this install,
-and prints its id if not. On Cloudflare the entry ends when `install` made that name again. On Bunny it
-stays, because Bunny takes a second script with the same name. One name is in the list one time.
+and prints its id if not. On Cloudflare the entry of a script ends when `install` made that name again. On
+Bunny it stays, because Bunny takes a second script with the same name. The entry of a custom domain also
+stays, because a later change of the origin does not stop the late call. One name is in the list one time.
+
+**If your service is complete and a second one lands late,** `status` prints the ids of the late one.
+Delete only those ids in the dashboard of the provider. Do not run `remove` for this: it deletes your
+service too, and a default host name and its passkeys end with it. The entry stays in the list.
+
+If you find the resource later and give its id with `--resolve-step`, and that name was given up before, it
+can be the one of the earlier create call. The store then gets a new generation before the id is taken.
 
 If the late upload lands on Cloudflare after the new `install`, it replaces the code and the
 settings of the Worker. The store refuses that Worker. `status` says that the Worker names another
-store or another writer generation, and one more `install` repairs it.
+store or another writer generation, and one more `install` repairs it. The late upload also brings its own
+write switch. If that is not the switch of the record, `install` refuses: run `install --writes off` and
+then `install`, or run `install --writes on` if writes must be on.
 
 While a store move is open, a service step is not given up. End the move first: the text names
 `move-store --cancel` or `move-store`, and both work while the step is not known.
@@ -216,8 +239,10 @@ Limits:
 - Tested with the fake providers. Measured live on Cloudflare (Workers Free, 2026-12-26 UTC): an
   upload to a new or deleted name makes a Worker whose `workers.dev` route is off. An upload to a
   Worker whose route is on keeps the route on. An upload that binds a deleted database gets HTTP 400,
-  and no Worker is made. Not measured: a late upload while a custom domain still leads to that name,
-  accounts with other defaults, and a late create call on Bunny.
+  and no Worker is made. Measured live on Bunny (2026-12-26 UTC): a second create request with the same
+  name makes a second script with its own pull zone. The record of both is
+  [a create call that is sent again, live run](../docs/results/runs/4749-late-service-create.md). Not
+  measured: a late upload while a custom domain still leads to that name, and accounts with other defaults.
 
 ## A delete that is not proven
 
