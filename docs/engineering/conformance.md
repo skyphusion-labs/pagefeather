@@ -51,6 +51,10 @@ content, and `render_user` checks as the last guard.
 2. **Seed** (it also activates the two WooCommerce test plugins the line copied in; Gutenberg's stay inactive): `B=<site> ADMIN_PASSWORD=<the workspace's> python3 -I tests/conformance/seed.py <out>` (#775). It owns all
    setup and checks each item. `<out>/creds.env` (mode 600, `export` lines) holds the admin's account password, which
    is an application password (one value passes both the login form and Basic, #762), and the customer's.
+   For each request of the customer step, the seed records the status, the time, a short error code and what was read
+   back as words (`new`, `old`, `other`, `none`); a write that does not answer 2xx fails the check. A wrong name is
+   read two more times, and the check still judges the first read. A failed box job streams this as two lines after
+   the failed check names (#4818). The cause of the one wrong name in #4818 is not known.
    On a fresh WooCommerce throwaway, run the first seed without `SEED_RESET_STORE` to activate the cleanup plugin.
    Reuse that seed output directory on the next run so the seed can read the new admin password from `creds.env`.
    For the wc suite (and wc-api on a store that already ran a suite), reseed with `SEED_RESET_STORE=1`; the box job runs wc-api on its own fresh site and does not reset (#1676): the seed first restores Basic auth (a new

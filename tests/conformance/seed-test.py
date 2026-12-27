@@ -161,6 +161,14 @@ class Site(BaseHTTPRequestHandler):
         self.wfile.write(body)
     def _json(self, code, obj):
         self.reply(code, json.dumps(obj).encode())
+    def _fail(self, f):
+        body = json.dumps({"code": f.get("code"), "message": "private words db.internal.example"}).encode()
+        self.send_response(f["status"])
+        for hk, hv in f.get("headers", {}).items():
+            self.send_header(hk, hv)
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
     def _body(self):
         n = int(self.headers.get("content-length") or 0)
         raw = self.rfile.read(n) if n else b""
@@ -356,17 +364,36 @@ class Site(BaseHTTPRequestHandler):
         if route.startswith("/wc/v3/customers"):
             if method in ("POST", "PUT") and isinstance(body, dict) and "password" in body:
                 st.setdefault("seq", []).append(("password", route))
+                st["customer_pw"] = body["password"]
+                if st.get("save_fail"):
+                    return self._fail(st["save_fail"])
             if method == "GET":
-                return self._json(200, [{"id": 5, "email": "customer@woocommercecoree2etestsuite.com"}])
-            return self._json(200, {"id": 5})
+                return self._json(200, [] if st.get("odd_id") else [{"id": 5, "email": "customer@woocommercecoree2etestsuite.com"}])
+            return self._json(200, {"id": st.get("odd_id") or 5})
         if route == "/wp/v2/users/5":
+            shown = None
             if method in ("POST", "PUT") and isinstance(body, dict) and body.get("name"):
-                st["customer_name"] = body["name"]
+                if st.get("name_fail"):
+                    return self._fail(st["name_fail"])
+                if st.get("name_ignored"):  # 200, nothing stored: the answer holds the user as read again
+                    shown = "customer"
+                elif st.get("name_lost"):  # 200 with the new name, but no later read sees it
+                    shown = body["name"]
+                else:
+                    st["customer_name"] = body["name"]
+            name = shown or st.get("customer_name") or "customer"
+            if method == "GET":
+                st["customer_reads"] = st.get("customer_reads", 0) + 1
+                if st["customer_reads"] <= st.get("stale_reads", 0):
+                    name = "customer"
+            roles = ["customer"]
+            if st.get("odd_user"):
+                name, roles = "jane@host.example.org", ["admin@host.example.org"]
             return self._json(200, {
-                "id": 5, "username": "customer", "roles": ["customer"],
+                "id": 5, "username": "customer", "roles": roles,
                 "email": "customer@woocommercecoree2etestsuite.com",
                 "first_name": "Jane", "last_name": "Smith",
-                "name": st.get("customer_name") or "customer",
+                "name": name,
             })
         if route in ("/wp/v2/users/me", "/wp/v2/users/1"):
             basic = self._basic()
@@ -474,9 +501,9 @@ def run_email_editor_seed(extra_env=None, **flags):
     out = os.path.join(os.environ.get("TMPDIR", "/tmp"), "seed-email-%d" % os.getpid())
     stub = "http://127.0.0.1:%d" % srv.server_address[1]
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "B": stub, "ADMIN_PASSWORD": "x",
-           "SEED_GH_RAW": stub + "/gh-raw", "SEED_RETRY_BACKOFF": "0"}
+           "SEED_GH_RAW": stub + "/gh-raw", "SEED_RETRY_BACKOFF": "0", "SEED_REREAD_PAUSES": "0 0"}
     env.update(extra_env or {})
-    p = subprocess.run([sys.executable, "-I", SEED, out], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
+    p = subprocess.run([sys.executable, "-I", state.get("seed_py") or SEED, out], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
     srv.shutdown()
     try:
         state["creds_keys"] = sorted(re.findall(r"^export ([A-Z_]+)=", open(os.path.join(out, "creds.env")).read(), re.M))
@@ -526,6 +553,92 @@ check(
     isinstance(chk_c, dict) and chk_c.get("ok") is True and state.get("customer_name") == "Jane Smith" and chk_c.get("display") == "Jane Smith",
     (chk_c, state.get("customer_name")),
 )
+
+# #4818: the customer step says which request answered what, and what was read back. It judges the FIRST read.
+def customer_run(extra_env=None, **flags):
+    p, state, report = run_email_editor_seed(extra_env, **flags)
+    chk = customer_chk(report) or {}
+    line = next((ln for ln in p.stdout.splitlines() if ln.startswith('@event check {') and '"name": "customer:' in ln), "")
+    return p, state, report or {}, chk, line
+
+def seen_of(report):
+    c = report.get("customer") or {}
+    st = lambda r: (r or {}).get("status")
+    return {"find": st(c.get("find")), "save": st(c.get("save")), "name": st(c.get("name")), "read": st(c.get("read")),
+            "answer": c.get("answer"), "got": (c.get("read") or {}).get("got"), "again": [r.get("got") for r in c.get("again", [])]}
+
+WANT_OK = {"find": 200, "save": 200, "name": 200, "read": 200, "answer": "new", "got": "new", "again": []}
+p, state, report, chk, line = customer_run()
+check("4818 a good customer step: every request is recorded with its status and time, and there is no second read",
+      chk.get("ok") is True and seen_of(report) == WANT_OK and state.get("customer_reads") == 1
+      and all(isinstance(report["customer"][k].get("ms"), int) for k in ("find", "save", "name", "read")), (seen_of(report), chk))
+check("4818   and every compared field is true", chk.get("fields") == dict.fromkeys(("username", "roles", "email", "first_name", "last_name", "name", "login"), True), chk.get("fields"))
+
+PF_CALL = "22222222-3333-4444-5555-666666666666"
+CUSTOMER_CASES = (
+    ("the name write answers 500", {"name_fail": {"status": 500, "code": "db_update_error", "headers": {"x-pf-call": PF_CALL, "x-sql-failure": "statement"}}},
+     dict(WANT_OK, name=500, answer="none", got="old", again=["old", "old"])),
+    ("the name write answers 200 and stores nothing", {"name_ignored": True}, dict(WANT_OK, answer="old", got="old", again=["old", "old"])),
+    ("the first read is old and a later read is right", {"stale_reads": 1}, dict(WANT_OK, got="old", again=["new", "new"])),
+    ("the write answer is right and every read is old", {"name_lost": True}, dict(WANT_OK, got="old", again=["old", "old"])),
+    ("the password write answers 500 and every read is right", {"save_fail": {"status": 500, "code": "db_update_error"}}, dict(WANT_OK, save=500)),
+)
+for label, flags, want in CUSTOMER_CASES:
+    p, state, report, chk, line = customer_run(**flags)
+    check("4818 %s: the check fails and says which request and what was read" % label,
+          chk.get("ok") is False and p.returncode == 1 and seen_of(report) == want, (p.returncode, seen_of(report), chk))
+    pw = state.get("customer_pw") or "-no-password-seen-"
+    check("4818   %s: no password, mail address, host, message or request id in the check line" % label,
+          bool(line) and not any(w in line for w in (pw, "@woo", "127.0.0.1", "db.internal", "private words", PF_CALL)), line[:600])
+
+p, state, report, chk, line = customer_run(name_fail={"status": 500, "code": "db_update_error", "headers": {"x-pf-call": PF_CALL, "x-sql-failure": "statement"}})
+row = (report.get("customer") or {}).get("name") or {}
+check("4818 a refused write keeps the short error code and the engine headers; the request id is in seed.json only",
+      row.get("code") == "db_update_error" and row.get("x-sql-failure") == "statement" and row.get("x-pf-call") == PF_CALL and "db_update_error" in line and PF_CALL not in line, (row, line[:600]))
+p, state, report, chk, line = customer_run(name_fail={"status": 500, "code": "no such user a@b.example"})
+row = (report.get("customer") or {}).get("name") or {}
+check("4818 an error code that is not a plain short word is reported as other", row.get("code") == "other" and "b.example" not in line, (row, line[:600]))
+
+# The engine headers hold short words or a count. A value with a dot can be a host or an address: it is "other".
+HOSTILE = {"x-sql-failure": "db1.internal.example", "x-write-loss": "10.9.8.7", "x-isolate-reset": "someone.name-example.org", "x-pf-call": "edge.internal.example"}
+p, state, report, chk, line = customer_run(name_fail={"status": 500, "code": "db_update_error", "headers": HOSTILE})
+row = (report.get("customer") or {}).get("name") or {}
+check("4818 a host or an address in an engine header reaches neither the check line nor seed.json",
+      {k: row.get(k) for k in HOSTILE} == dict.fromkeys(HOSTILE, "other") and bool(line) and not any(v in line or v in json.dumps(report.get("customer")) for v in HOSTILE.values()), (row, line[:600]))
+p, state, report, chk, line = customer_run(odd_user=True)
+check("4818 a read back name or role that is not an expected word is printed as other, never copied",
+      chk.get("ok") is False and chk.get("display") == "other" and chk.get("roles") == ["other"] and bool(line) and "host.example" not in line, (chk, line[:600]))
+p, state, report, chk, line = customer_run(odd_id="a@host.example.org")
+check("4818 a customer id that is not a number is printed as other",
+      chk.get("ok") is False and chk.get("id") == "other" and bool(line) and "host.example" not in line, (chk, line[:600]))
+p, state, report, chk, line = customer_run(name_lost=True, extra_env={"SEED_REREAD_PAUSES": "-1 nan"})
+check("4818 a pause that cannot be slept does not lose the evidence: the check is recorded with both extra reads",
+      chk.get("ok") is False and seen_of(report).get("again") == ["old", "old"], (p.returncode, p.stderr[-300:], chk))
+
+# #4818 mutants, in CI only: each takes one guard out of a copy of seed.py and must flip what a case above asserts.
+def mutant(name, old, new, **flags):
+    src = open(SEED).read()
+    assert src.count(old) == 1, "mutant %s: the edit does not apply" % name
+    path = os.path.join(FAKE_DIR, "seed-mutant-%s.py" % name)
+    with open(path, "w") as f:
+        f.write(src.replace(old, new))
+    return customer_run(seed_py=path, **flags)
+
+if os.environ.get("CI"):
+    _p, _s, _r, chk, _l = mutant("write2xx", "wrote and all(good.values())", "all(good.values())", save_fail={"status": 500, "code": "db_update_error"})
+    check("4818 MUTANT a failed write no longer fails the check: it passes (the write case can go red)", chk.get("ok") is True, chk)
+    _p, _s, _r, chk, _l = mutant("lateread", 'row["got"] = name_word(r, display)', 'row["got"] = name_word(r, display); good["name"] = good["name"] or row["got"] == "new"', stale_reads=1)
+    check("4818 MUTANT a later read counts in the verdict: it passes (the late read case can go red)", chk.get("ok") is True, chk)
+    _p, _s, _r, chk, line = mutant("rawcode", 'short_word(r.get("code"))', 'str(r.get("code"))', name_fail={"status": 500, "code": "no such user a@b.example"})
+    check("4818 MUTANT the error code is copied as it is: the address reaches the check line", "b.example" in line, line[:600])
+    _p, _s, _r, chk, line = mutant("pfcall", 'if k != "x-pf-call"}', '}', name_fail={"status": 500, "code": "db_update_error", "headers": {"x-pf-call": PF_CALL}})
+    check("4818 MUTANT the request id stays in the check line (the privacy case can go red)", PF_CALL in line, line[:600])
+    _p, _s, _r, chk, line = mutant("dothdr", 'short_word(v)', 'short_word(v, r"[a-z0-9_.-]{1,64}")', name_fail={"status": 500, "code": "db_update_error", "headers": HOSTILE})
+    check("4818 MUTANT an engine header may hold a dot: the host reaches the check line (the header case can go red)", "db1.internal.example" in line, line[:600])
+    _p, _s, _r, chk, line = mutant("rawname", 'shown = u.get("name") if got in ("new", "old") else got', 'shown = u.get("name")', odd_user=True)
+    check("4818 MUTANT the read back name is copied as it is: the address reaches the check line", "host.example" in line, line[:600])
+else:
+    print("SKIP 4818 mutants: they run in CI only")
 
 p, state, report = run_email_editor_seed(wcadmin_forbid=True)
 chk = email_chk(report)
