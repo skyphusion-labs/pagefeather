@@ -15,7 +15,7 @@ The verdict is one word of WORDS. A blocking name gives "new failures"; a name t
 with no planned suite arm, any suite arm that is not proven, or any job that did not end done, gives "not measured". The latency arm never changes it.
 When the baseline owes a full round (name_baseline.list_state on this checkout, #4810), the object holds `baseline_owed`: the tags, or
 None when that could not be judged. When no round of the list ran the pins of this checkout (just after a pin move), it holds
-`baseline_old_pins`: True. The report says each in its second paragraph, and `flag` of collect_main gives one word of BASELINE_WORDS to
+`baseline_old_pins`: True. The report says each in its second paragraph, and `flag` of collect_main gives one closed word for the list to
 the `verdict` job. Neither changes the verdict word: the names are still judged on the list.
 A suite arm is proven only at the test total that the main of COLLECT expects (classify.expected_total), and never when no test of it passed. A round that pins a
 commit with another total is "not measured". The object also carries the mode and the planned kinds: a "pass" of a canary speaks for one kind.
@@ -92,7 +92,7 @@ def list_state(baseline):
 
 
 def baseline_word(v):
-    """One word of BASELINE_WORDS for a checked verdict object."""
+    """The closed word for the list of a checked verdict object: current, owed, old_pins or unknown."""
     if "baseline_owed" in v:
         return "unknown" if v["baseline_owed"] is None else "owed"
     return "old_pins" if "baseline_old_pins" in v else "current"

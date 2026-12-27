@@ -530,16 +530,24 @@ It writes `pinned_rounds` and the entries from the run files, and it writes the 
 
 **Before a candidate round, no round is owed.** Do the two steps in this order.
 
-1. Look for an open results PR: `gh pr list --state open --search 'in:title "docs(conformance): results of round"'`. The check cannot see a run file that is not merged. Merge each one that holds a full round.
-2. On a checkout of `main`, run `python3 -I tests/ci/name_baseline.py --check .` with no base. It must exit 0. If it does not, pin first, then start the round.
+1. Look for an open results PR: `gh pr list --state open --search 'in:title "docs(conformance): results of round"'`. The check cannot see a run file that is not merged. Merge each one that holds a full round, but not a round of a pin move that is not merged (see the order below). Also look at the results PRs that were closed without a merge since the last pin (the same search with `--state closed`): no check sees them.
+2. On a checkout of `main`, run `python3 -I tests/ci/name_baseline.py --check .` with no base. It must exit 0. If it does not, pin first, then start the round. Read its `rounds:` line too: after a pin move it exits 0 with `no committed full round has the pins of the tree`, and a candidate then carries the old pins warning.
+
+**A full round of a pin move that is not merged has one order.** Such a round is one that ran the commit of the pin move PR before its merge.
+
+1. Merge the pin move PR.
+2. Then merge the results PR of the round.
+3. Then pin, with `--write`, in a PR of its own.
+
+The other order stops at step 1. When the results PR is on `main` first, the pin move is red (`ROUND_MISSING`, with the tag of that round), and it cannot pin the round: `pins.env` and the entries then change in one diff (`NOT_ALONE`). A revert of the results PR is `ROUND_CHANGED`. Only a reviewed change of the guard, or a merge by an admin, gets out. So a diff that adds a full round at other pins than the tree prints a `::warning::` line with the tag. The check stays green: the results of a round can always be recorded. A revert of a pin move after its new rounds were pinned stops in the same way: the older rounds are on `main` and count again.
 
 A pin move turns the check red (`SUITE_MOVED`) until the same PR updates `suite_shas` or `wordpress_version` in the baseline. Just after it, no full round exists at the new pins. Then the list is judged at the pins of the newest full round (the date of its header): it must still be each of those rounds, and no other. The first full round at the new pins replaces the whole list.
 
-Limits. A diff is read from the base commit to the checkout. A checkout that does not hold a run file of its base commit shows it as removed, and is red; update the branch then. The rule does not prove who wrote a run file: a full round file that a diff adds by hand is not refused and is then owed, so review each added run file against its round. The rule does not say if the commit of a round is on `main`: a full round of an approved unmerged commit also counts. A full round with no run file is not seen; `failure_rows.py` demands the file of each round that has a failed test. A shallow checkout, as in CI, fetches the `main` commit of each full round. A fetch that fails, or a commit that the repository no longer serves, makes the check red (`ROUND_PINS`). Evidence has no age limit while the pins hold.
+Limits. A diff is read from the base commit to the checkout. A checkout that does not hold a run file of its base commit shows it as removed, and is red; update the branch then. The rule does not prove who wrote a run file: a full round file that a diff adds by hand is not refused and is then owed, so review each added run file against its round. The rule does not say if the commit of a round is on `main`: a full round of an approved unmerged commit also counts. A full round with no run file is not seen; `failure_rows.py` demands the file of each round that has a failed test. `ROUND_CHANGED` needs a base commit: the scheduled run on `main` does not see a committed run file that a merge by an admin changed. A shallow checkout, as in CI, fetches the `main` commit of each full round. A fetch that fails, or a commit that the repository no longer serves, makes the check red (`ROUND_PINS`). Evidence has no age limit while the pins hold.
 
 | Code | Meaning |
 | --- | --- |
-| `ROUND_MISSING` | a full round at the pinned commits is not in `pinned_rounds` |
+| `ROUND_MISSING` | a full round at the pinned commits is not in `pinned_rounds`. In a pin move PR, see the order above |
 | `ROUND_NOT_FULL` | a listed round is not full, or ran other pins than the ones that count |
 | `SUITE_MOVED` | `suite_shas` or `wordpress_version` of the baseline is not what `pins.env` says |
 | `ROUND_PINS` | `pins.env` at the commit of a round cannot be read |

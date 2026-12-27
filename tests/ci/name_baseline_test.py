@@ -311,7 +311,7 @@ class Rounds(unittest.TestCase):
         self.old = {r["main"]: {"WC_SHA": "1"} for r in self.data["pinned_rounds"]}
         self.old["b" * 40] = {"WC_SHA": "0"}
         self.add("cqzzzz", sha="b" * 40)   # dated after every pinned round
-        self.assertEqual(self.got(), "ROUND_NOT_FULL")
+        self.assertEqual(self.got(), "ROUND_MISSING")   # the old list is only behind: the new round is the one to name
         self.assertEqual(self.got(dict(self.data, pinned_rounds=[{"tag": "cqzzzz", "main": "b" * 40}])), [])
 
     def test_the_check_says_how_it_judged_the_list(self):
@@ -504,7 +504,7 @@ class Owed(unittest.TestCase):
         self.assertEqual(self.got(""), [])   # no round at the new pins yet
         self.round("cqbbbb", moved)
         self.commit()
-        self.assertEqual(self.got(""), "ROUND_NOT_FULL")
+        self.assertEqual(self.got(""), "ROUND_MISSING")
         self.data = {"pinned_rounds": [{"tag": "cqbbbb", "main": moved}]}
         self.assertEqual(self.got(""), [])
 
@@ -514,6 +514,57 @@ class Owed(unittest.TestCase):
         self.round("cqbbbb", moved)
         self.commit()
         self.assertEqual(self.got(moved), ["cqbbbb"])
+
+    def move_on_a_side_branch(self):
+        """A pin move that is not merged, with a round that ran it. Returns (the pins text, the commit); the tree is back at the base."""
+        pins = "".join("%s=2\n" % k for k in NB.SUITE_PINS)
+        self.write("tests/conformance/pins.env", pins)
+        moved = self.commit()
+        self.git("reset", "-q", "--hard", self.base)
+        return pins, moved
+
+    def said_of(self, base_sha):
+        said = []
+        NB.check_rounds(self.d, self.data, base_sha, said.append)
+        return said
+
+    def test_a_round_that_is_merged_before_its_pin_move_is_named_as_missing_in_the_pin_move(self):
+        pins, moved = self.move_on_a_side_branch()
+        self.round("cqbbbb", moved)
+        head = self.commit()
+        self.write("tests/conformance/pins.env", pins)
+        self.commit()
+        with self.assertRaises(NB.BaselineError) as got:
+            NB.check_rounds(self.d, self.data, head)
+        self.assertEqual((got.exception.code, got.exception.where), ("ROUND_MISSING", "cqbbbb"))
+
+    def test_the_runbook_order_after_a_pin_move_is_green_at_each_step(self):
+        pins, moved = self.move_on_a_side_branch()
+        self.write("tests/conformance/pins.env", pins)
+        self.commit()
+        self.assertEqual(self.got(self.base), [])   # 1. the pin move
+        head = self.commit_of_head()
+        self.round("cqbbbb", moved)
+        self.commit()
+        self.assertEqual(self.got(head), ["cqbbbb"])   # 2. the results
+        head = self.commit_of_head()
+        self.data = {"pinned_rounds": [{"tag": "cqbbbb", "main": moved}]}
+        self.write("tests/ci/name_baseline.json", "{}")
+        self.commit()
+        self.assertEqual(self.got(head), [])   # 3. the pin
+
+    def test_an_added_full_round_at_other_pins_than_the_tree_warns_to_merge_the_pin_move_first(self):
+        _, moved = self.move_on_a_side_branch()
+        self.round("cqcccc")   # the pins of the tree: no warning
+        self.commit()
+        self.assertEqual([line for line in self.said_of(self.base) if line.startswith("::warning::")], [])
+        self.round("cqbbbb", moved)
+        self.commit()
+        warned = [line for line in self.said_of(self.base) if line.startswith("::warning::")]
+        self.assertEqual(len(warned), 1, warned)
+        self.assertIn("cqbbbb ran suite pins that are not the pins of this tree", warned[0])
+        self.assertNotIn("cqcccc", warned[0])
+        self.assertIn("merge the pin move first", warned[0])
 
     def test_a_base_or_a_round_commit_that_cannot_be_read_is_red(self):
         self.round("cqbbbb")
@@ -575,6 +626,16 @@ class Command(unittest.TestCase):
         code, out, _ = self.run_check(head)
         self.assertEqual(code, 0)
         self.assertIn("name_baseline: owed: cqyyyy cqzzzz.", out)
+
+    def test_the_early_round_warning_is_a_workflow_command_at_the_start_of_its_line(self):
+        other = "b" * 40
+        run = {"tag": "cqzzzz", "date": "2026-12-27", "sha": other, "mode": "round", "sections": sections("p-approach-a", "w-kind-a")}
+        self.write("%s/cqzzzz.md" % FR.FAILURES_DIR, FR.render_file(run).decode("ascii"))
+        self.commit()
+        with mock.patch.object(NB, "_pins_at", lambda root, sha: dict(NB._pins(self.d), **({"WC_SHA": "0"} if sha == other else {}))):
+            code, out, err = self.run_check(self.base)
+        self.assertEqual(code, 0, err)
+        self.assertIn("\n::warning::cqzzzz ran suite pins", "\n" + out)
 
     def test_the_scheduled_run_of_ci_gives_no_base(self):
         with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
@@ -705,6 +766,7 @@ class Write(unittest.TestCase):
         self.plant(self.PLANTED_ROUNDS, [PLANTED])
         code, _, err = self.run_write("--issue", "4810", PLANTED, "--issue", "4811", PLANTED)
         self.assertEqual((code, self.bytes()), (2, before), err)
+        self.assertIn("refused: ISSUE_TWICE", err)
 
     def test_a_name_of_one_round_is_not_listed(self):
         self.plant(self.PLANTED_ROUNDS[:1], [PLANTED])

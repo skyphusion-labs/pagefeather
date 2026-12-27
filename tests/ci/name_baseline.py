@@ -23,6 +23,9 @@ rounds) does not stop a diff that only adds run files, or does not touch them: t
 so the results of any round can be recorded. It is refused without a base (the scheduled run on main), and in a diff that changes the
 baseline or the pins (pins.env).
 
+A full round that ran an unmerged pin move must be merged after that pin move. Merged first, it refuses the pin move (ROUND_MISSING), and
+the pin move cannot pin it (check_alone). So a diff that adds a full round at other pins than the tree prints a warning. The runbook has the order.
+
 A committed run file is the whole evidence of its names, so each diff with a base that changes, removes or renames a file of
 docs/results/failures/ is ROUND_CHANGED, owed or not. A change of the run file format is a change of this guard in the same, reviewed PR.
 The rule does not prove who wrote a run file that a diff adds. The only network use is a fetch of the `main` commit of a full round that a shallow checkout does
@@ -310,6 +313,13 @@ def _need_run_files_kept(root, base_sha):
     _need(not gone, "ROUND_CHANGED", "%d committed files under %s are changed or removed" % (len(gone), FR.FAILURES_DIR))
 
 
+def _early_rounds(root, base_sha, rounds, want):
+    """The full rounds that this diff adds and that ran other suite pins than the tree has, sorted. The module text says why that matters."""
+    added = [p for p, status in _changed(root, base_sha).items() if status == "A" and p.startswith(FR.FAILURES_DIR + "/")]
+    tags = {p[len(FR.FAILURES_DIR) + 1:-3] for p in added if p.endswith(".md")}
+    return sorted(t for t in tags & set(rounds) if rounds[t][2] != want)
+
+
 def _rounds(root, baseline):
     """(full rounds, the pins of the tree, the tags the list must hold, the tags it holds)."""
     rounds = full_rounds(root)
@@ -331,18 +341,21 @@ def list_state(root, baseline):
 
 def check_rounds(root, baseline, base_sha="", say=lambda line: None):
     """The pinned rounds against the committed run files. Returns the owed tags: full rounds that the list must hold, in a diff that they
-    do not refuse (the module text). `say` gets one line that says which pins judged the list. Raises BaselineError."""
+    do not refuse (the module text). `say` gets one line that says which pins judged the list, and before it a warning line for an early
+    round (_early_rounds). Raises BaselineError."""
     if base_sha:
         _need_base(root, base_sha)   # a base that cannot be read is red also when nothing is missing
         _need_run_files_kept(root, base_sha)
     rounds, want, after, listed = _rounds(root, baseline)
     missing, extra = after - listed, sorted(listed - after)
     if missing or extra:
-        behind = not extra or listed == _must_pin(rounds, set(rounds) - missing, want)
-        red = missing if behind and _refused_here(root, base_sha) else set()
-        if red or not behind:
-            _need(not extra, "ROUND_NOT_FULL", " ".join(extra))
-            raise BaselineError("ROUND_MISSING", " ".join(sorted(red)))
+        # A list that was right before the missing rounds is only behind: then the missing rounds are the thing to name.
+        _need(not extra or listed == _must_pin(rounds, set(rounds) - missing, want), "ROUND_NOT_FULL", " ".join(extra))
+        _need(not _refused_here(root, base_sha), "ROUND_MISSING", " ".join(sorted(missing)))
+    early = _early_rounds(root, base_sha, rounds, want) if base_sha else []
+    if early:
+        say("::warning::%s ran suite pins that are not the pins of this tree. If a pin move that is not merged has those pins, merge the pin move first, "
+            "then this diff (docs/runbooks/conformance.md, a round that is owed)." % " ".join(early))
     at_tree = _at_tree(rounds, after, want)
     if missing and at_tree:
         say("rounds: %d pinned, %d owed: the list is not every full round at the pins of the tree" % (len(listed), len(missing)))
@@ -571,6 +584,9 @@ def _write_command(root, rest):
     while len(rest) >= 3 and rest[0] == "--issue" and re.fullmatch(r"[1-9][0-9]{0,8}", rest[1], re.ASCII) and rest[2] not in issues:
         issues[rest[2]] = int(rest[1])
         rest = rest[3:]
+    if len(rest) >= 3 and rest[0] == "--issue" and rest[2] in issues:
+        print("name_baseline: refused: ISSUE_TWICE --issue names one name two times", file=sys.stderr)
+        return 2
     if rest:
         print("name_baseline: usage: --write <repo root> [--issue <number> <name>]...", file=sys.stderr)
         return 2
@@ -621,7 +637,7 @@ def main(argv):
         classes = [e["class"] for e in b["suites"][suite]]
         print("name_baseline: %s: %s" % (suite, ", ".join("%d %s" % (classes.count(c), c) for c in CLASSES)))
     for line in said:
-        print("name_baseline: " + line)
+        print(line if line.startswith("::") else "name_baseline: " + line)   # a workflow command starts its line
     if owed:
         print("name_baseline: owed: %s. Not refused in this diff. Refused in the scheduled run on main and in a diff that changes the baseline or the pins. "
               "Pin in a PR of its own: python3 -I tests/ci/name_baseline.py --write ." % " ".join(owed))

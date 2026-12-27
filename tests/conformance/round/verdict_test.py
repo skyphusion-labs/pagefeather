@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -398,6 +399,11 @@ class OwnCheckout(unittest.TestCase):
 class OwedNotice(unittest.TestCase):
     """#4810: the verdict says when the baseline of its checkout owes a round. Real run files, the real rule, no stub of it."""
 
+    def tmp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        return d
+
     def behind(self):
         base = json.loads(json.dumps(VD.own_baseline()[0]))
         return base, base["pinned_rounds"].pop()["tag"]
@@ -415,7 +421,7 @@ class OwedNotice(unittest.TestCase):
         self.assertNotIn("owes", VD.report("cq7k2m", v))
 
     def test_a_list_that_cannot_be_judged_says_that_and_keeps_the_word(self):
-        with mock.patch.object(VD, "REPO_ROOT", tempfile.mkdtemp()):
+        with mock.patch.object(VD, "REPO_ROOT", self.tmp()):
             v = make(box(), NB.load(VD.BASELINE_PATH))
         self.assertEqual((v["verdict"], v["baseline_owed"]), ("pass", None))
         self.assertIn("**It is not known if the baseline of this verdict owes a round.**", VD.report("cq7k2m", v))
@@ -447,7 +453,7 @@ class OwedNotice(unittest.TestCase):
                  ("unknown", closed_out(dict(good, baseline_owed=None))), ("unknown", late), ("none", no_round), ("unknown", None))
         for word, out in cases:
             with self.subTest(word=word, out=out is None):
-                d = tempfile.mkdtemp()
+                d = self.tmp()
                 if out is not None:
                     with open(os.path.join(d, "out.json"), "w") as f:
                         json.dump(out, f)
@@ -464,7 +470,7 @@ class OwedNotice(unittest.TestCase):
                 st, ops, _ = F.build(mode="canary")
                 ops.status[STEM], ops.outputs[STEM] = "done", failing_output("planted failure")
                 with contextlib.redirect_stdout(io.StringIO()) as log:
-                    self.assertEqual(M.cloud(tempfile.mkdtemp(), environ=MT.VALUES, now=F.NOW, pins_path=MT.pins_file(tempfile.mkdtemp()), make_store=lambda sec: st, make_ops=lambda sec: ops), 0)
+                    self.assertEqual(M.cloud(self.tmp(), environ=MT.VALUES, now=F.NOW, pins_path=MT.pins_file(self.tmp()), make_store=lambda sec: st, make_ops=lambda sec: ops), 0)
                 self.assertIn(want, log.getvalue())
                 self.assertNotIn("spec.js", log.getvalue())
 
