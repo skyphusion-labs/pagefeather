@@ -826,6 +826,22 @@ const removeMutants = [
   ['U285', 'install/engine.mjs', 'if (accepted && store.length) {', 'if (false) {', 'bunny: the pullzone is gone after another hand'],
   ['U286', 'install/engine.mjs', "    allMade(record, needed);\n", '', 'bunny: install refuses a part of a service'],
   ['U287', 'install/engine.mjs', 'canMakeAll(record);', 'false && canMakeAll(record);', 'bunny: install refuses a part of a service'],
+  // #4801 and #4750: a store of the record is gone.
+  ['U346', 'install/engine.mjs', 'if (accepted && isKept(key) && !options.deleteStore) return fail', 'if (false) return fail', 'cloudflare: a kept store that is seen again after the check'],
+  ['U347', 'install/engine.mjs', '!accept.has(\'database\') && !await provider.kinds.database.read(active.id)', 'false && !await provider.kinds.database.read(active.id)', 'bunny: a key that sees no database proves nothing'],
+  ['U348', 'install/engine.mjs', 'if (!options.deleteStore && isNewStore(record, kind)) {', 'if (false) {', 'cloudflare: your word is not taken for the new store'],
+  ['U349', 'install/engine.mjs', 'The service does not use this store. If it is gone, run "remove ${word}".', 'The service does not use this store. If it is gone, run "remove --delete-store ${word}".', 'cloudflare: a second move is open and the store of the first one is gone'],
+  ['U350', 'install/engine.mjs', 'return record.steps[key]?.state === \'deleted\' ? null : endCredential(record, key);', 'return endCredential(record, key);', 'bunny: the old store of an almost finished move is gone'],
+  ['U351', 'install/engine.mjs', '          if (ends) delete record.move;\n', '', 'cloudflare: the old store of a move of the older package is gone'],
+  ['U352', 'install/engine.mjs', 'if (!ACCEPTABLE.includes(kindOf(kind)) || step?.state', 'if (!ACCEPTABLE.includes(kind) || step?.state', 'cloudflare: a kept store that is gone: the printed commands end it'],
+  ['U353', 'install/engine.mjs', 'const lostStore = [...absent].some(key => kindOf(key) === \'database\');', 'const lostStore = absent.has(\'database\') || absent.has(record.move?.key);', 'bunny: a second move is open and the store of the first one is gone'],
+  ['U354', 'install/engine.mjs', 'if (steps.database?.state !== \'created\') return `${why}If it is gone', 'if (false) return `${why}If it is gone', 'cloudflare: remove --delete-store of an almost finished move took the new store'],
+  ['U355', 'install/engine.mjs', '          // The snapshot goes only after a save that ended.\n          save(record);\n', '', 'cloudflare: the word for a move of the older package whose save fails'],
+  ['U356', 'install/engine.mjs', 'if (absent.has(key) && (!options.deleteStore || stays)) {', 'if (absent.has(key) && !options.deleteStore) {', 'cloudflare: remove --delete-store keeps an old store that is there'],
+  ['U357', 'install/engine.mjs', 'const canInstall = !absent.size,', 'const canInstall = true,', 'cloudflare: status names no "install" while something'],
+  ['U358', 'install/engine.mjs', 'if (absent.has(\'database\') && !(options.deleteStore && ended)) notThere(\'database\');\n        else if', 'if', 'cloudflare: remove never says that an absent store is kept'],
+  ['U359', 'install/engine.mjs', 'if (why && why !== \'name\') {', 'if (false) {', 'bunny: the script is gone: install says that as its reason'],
+  ['U360', 'install/engine.mjs', 'other ? `${other}Then give', 'false ? `${other}Then give', 'bunny: a second script with the same name: the text names the dashboard'],
 ];
 // A create of the service that is not known, and the word of the owner that it was not made (#4749).
 const fenceMutants = [

@@ -269,6 +269,24 @@ deletes the private copies and the list of rights that a restore gave back: you 
 gone. The store id and the writer generation stay in the record. So if that generation is not 1, the
 next `install` stops at the new store and names the way on. If it is 1, `install` ends.
 
+**A store that the service does not use.** After a store move, the record also holds the old store, as
+`database2`, `database3` and so on. `status` prints the name. `database` is always the store of the
+service. If such a store is gone, `install`, `upgrade` and `move-store` are refused until you run
+`remove --accept-unproven-delete database2`, with the name that `status` prints. Without `--delete-store`,
+this command changes only the record: it sends no delete, and the service and its store stay. It exits 3,
+or 0 when this key sent the delete itself. The key must see the store of the service, else the
+command is refused, because a key with no right to read databases sees none of them. With
+`--delete-store`, the command also deletes the service and each other store.
+
+**The store of the service.** If it is gone, its data is gone too, and no command brings it back.
+`status` and `install` name the two commands that make a new, empty store, and what else they delete.
+Save first what you need. A plain `remove` never says that a store that is not there is kept. It says that
+the store is not there, and exits 3.
+
+**Two resources with one name.** Bunny can have more than one resource with the same name. Then the
+list still shows the name after a delete, and your word is refused. The text gives both ids. Look at the
+other resource in the dashboard. If you do not need it, delete it there first.
+
 While the database can still be there (it is kept, its delete failed, or its service token was not
 proven to be ended), `remove --delete-store` keeps the private copies, an open restore and the list of
 rights. A `move-store` that is not finished and its snapshot file stay until each of its two databases is at
@@ -619,6 +637,15 @@ retired and the new store does not answer, the old store stays closed to writes.
 the new store is open. Run the cancel again. A cancel also goes on when the new database is gone and
 the old store is not retired, or when the new database has no table yet, because the move stopped just after
 it was made. If the new database was not read, that is not taken as "no table".
+
+If the old database is gone and the new store is already the store of the service, run
+`remove --accept-unproven-delete` with the name that `status` prints, and then `move-store`: it ends the move.
+After your word, only this package can finish that move. With version 0.8.0, `install` and `move-store` do
+not end it, and its `remove` drops the open move. If version 0.8.0 began the move, your word also ends the
+move and deletes the snapshot file. Then run `upgrade`.
+
+While a store of the record is not there, `status` does not name `move-store`, also when that store is of an
+earlier move. First do what the line of that store says.
 
 Two cases have no way out. The old store then stays closed to writes, and no command opens it.
 The old database still holds the data:
