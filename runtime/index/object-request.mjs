@@ -468,7 +468,16 @@ export async function fetchRuntimeObject(workerState, raw) {
 		// #809's seam, read BEFORE the recovery: the request that turns it off is the one whose recovery succeeds.
 		const uf = undoFailSet(env, spikeOk, req.headers);
 		if (uf !== null) { dbState.undoFailOn = uf; console.log(JSON.stringify({ m: 'fault-undo', on: uf })); }
+		const myEpoch = workerState.runEpoch; // bd1201 (#1571): the run this request belongs to
 		if (realTxn) await txnRecover(sql, this.ctx.storage, undo, deleteFrameR2);
+		// #4950: the lock can end this run while the recovery waits on R2. The lock and the undo log are the next run's then: arm()
+		// would roll back its transaction. PHP has not run, so nothing of this request is saved and it is safe to retry.
+		if (myEpoch !== workerState.runEpoch) {
+			console.log(JSON.stringify({ '@event': 'run-ended-in-recovery', m: 'run-ended-in-recovery', iso: ISOLATE_ID, method: req.method, path: url.pathname, answered: 503, ...(callId ? { call: callId } : {}) }));
+			const headers = new Headers({ 'content-type': 'text/plain; charset=utf-8', 'retry-after': '5', 'x-write-loss': 'none' });
+			noStoreAnywhere(headers);
+			return new Response('The request did not start. Nothing was saved. Please try again in a few seconds.\n', { status: 503, headers });
+		}
 		// #352: arm the request frame (REQUEST_FRAMES=on); it opens at the first write. The Worker sends the id.
 		// #4900: arm() throws when a left transaction cannot be rolled back. The log is stranded then, so the check below answers 503.
 		if (realTxn) {
@@ -495,7 +504,6 @@ export async function fetchRuntimeObject(workerState, raw) {
 		fault.killMsg = killNow(env, spikeOk, req.headers, req.headers.get('x-pf-req'));
 		// One PHP run at a time (withPhp), so one slot holds this run's answer.
 		turnstileSlot.set(turnstileHeader);
-		const myEpoch = workerState.runEpoch; // bd1201 (#1571): the run this request belongs to
 		try {
 			// #809: a stranded frame (its rollback and the recovery above both failed) is still stored open. Nothing
 			// may write under it, so no PHP runs: the answer is the retryable platform failure, until a recovery
