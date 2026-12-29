@@ -29,6 +29,9 @@ ok "1. a site is installed and exported ($(wc -l < "$STATE/dump" | tr -d ' ') li
 ./run.sh --stop > /dev/null 2>&1 || fail "stop"
 # wrangler dev keeps a table of its own in the object, and its export holds it. A deployed object has no such table.
 grep -v '__miniflare_do_name' "$STATE/dump" > "$STATE/dump.site"
+# The end line must say what the lines say, or the site keeps the import open (pagefeather#4984).
+rows=$(grep -c '^{"sql":"INSERT INTO ' "$STATE/dump.site")
+sed -i.bak -E '$ s/"rows":[0-9]+/"rows":'"$rows"'/' "$STATE/dump.site"
 
 start target
 code=$(req -o "$STATE/first" -w '%{http_code}' "$B/")
