@@ -144,6 +144,102 @@
 				"SAVEPOINT s",
 				"ROLLBACK -- x\nTO s"
 			]
+		},
+		{
+			"name": "SET, autocommit=1 inside a string",
+			"sql": [
+				"SET autocommit=0",
+				"SET @note='autocommit=1'"
+			]
+		},
+		{
+			"name": "SET, autocommit=1 after a comma inside a string",
+			"sql": [
+				"SET autocommit=0",
+				"SET @note='a, autocommit=1'"
+			]
+		},
+		{
+			"name": "SET PERSIST autocommit=1",
+			"sql": [
+				"SET autocommit=0",
+				"SET PERSIST autocommit=1"
+			]
+		},
+		{
+			"name": "SET PERSIST_ONLY autocommit=1",
+			"sql": [
+				"SET autocommit=0",
+				"SET PERSIST_ONLY autocommit=1"
+			]
+		},
+		{
+			"name": "SET @@persist.autocommit=1",
+			"sql": [
+				"SET autocommit=0",
+				"SET @@persist.autocommit=1"
+			]
+		},
+		{
+			"name": "SET autocommit=1-1",
+			"sql": [
+				"SET autocommit=0",
+				"SET autocommit=1-1"
+			]
+		},
+		{
+			"name": "SET autocommit=0, GLOBAL autocommit=1",
+			"sql": [
+				"SET autocommit=0",
+				"SET autocommit=0, GLOBAL autocommit=1"
+			]
+		},
+		{
+			"name": "SET GLOBAL autocommit=1, autocommit=1 (the word holds)",
+			"sql": [
+				"SET autocommit=0",
+				"SET GLOBAL autocommit=1, autocommit=1"
+			]
+		},
+		{
+			"name": "SET GLOBAL autocommit=1, SESSION autocommit=0",
+			"sql": [
+				"SET autocommit=0",
+				"SET GLOBAL autocommit=1, SESSION autocommit=0"
+			]
+		},
+		{
+			"name": "SET := inside a function call",
+			"sql": [
+				"SET autocommit=0",
+				"SET @x = GREATEST(1, @autocommit := 1)"
+			]
+		},
+		{
+			"name": "COMMIT, AND CHAIN in an executable comment",
+			"sql": [
+				"COMMIT /*! AND CHAIN */"
+			]
+		},
+		{
+			"name": "ROLLBACK, TO in an executable comment",
+			"sql": [
+				"SAVEPOINT s",
+				"ROLLBACK /*!TO*/ s"
+			]
+		},
+		{
+			"name": "COMMIT, a long comment, AND CHAIN",
+			"sql": [
+				"COMMIT /* xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx */ AND CHAIN"
+			]
+		},
+		{
+			"name": "ROLLBACK, a long comment, TO",
+			"sql": [
+				"SAVEPOINT s",
+				"ROLLBACK /* xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx */ TO s"
+			]
 		}
 	],
 	"closes": [
@@ -420,6 +516,140 @@
 				[
 					"r",
 					"UNLOCK TABLES"
+				]
+			]
+		},
+		{
+			"name": "SET autocommit='ON'",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET autocommit='ON'"
+				]
+			]
+		},
+		{
+			"name": "SET autocommit=\"on\"",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET autocommit=\"on\""
+				]
+			]
+		},
+		{
+			"name": "SET `autocommit`=1",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET `autocommit`=1"
+				]
+			]
+		},
+		{
+			"name": "SET @@session.autocommit=1",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET @@SESSION.autocommit=1"
+				]
+			]
+		},
+		{
+			"name": "SET autocommit=1, another variable",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET autocommit=1 /* c */, @a='x,y'"
+				]
+			]
+		},
+		{
+			"name": "SET autocommit=1, GLOBAL autocommit=1",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET autocommit=1, GLOBAL autocommit=1"
+				]
+			]
+		},
+		{
+			"name": "SET GLOBAL autocommit=1, SESSION autocommit=1",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET GLOBAL autocommit=1, SESSION autocommit=1"
+				]
+			]
+		},
+		{
+			"name": "SET @@global.autocommit=1, autocommit=1",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET @@global.autocommit=1, autocommit=1"
+				]
+			]
+		},
+		{
+			"name": "SET autocommit=1 with a semicolon",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET autocommit=1;"
+				]
+			]
+		},
+		{
+			"name": "SET autocommit=1, then autocommit=0 in one statement commits",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET autocommit=1, autocommit=0"
+				],
+				[
+					"r",
+					"SET autocommit=1"
 				]
 			]
 		}

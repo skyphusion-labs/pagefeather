@@ -52,6 +52,58 @@ function skyphusion_hd_in_tx() {
 	return $state['open'] || $state['manual'];
 }
 
+/**
+ * The code of a statement: a comment is a space, a string is emptied unless it is a value of autocommit, and what an
+ * executable comment holds stays (MySQL runs it). Null when the match fails.
+ */
+function skyphusion_hd_txn_code( $sql ) {
+	return preg_replace_callback(
+		'~(\'[^\'\\\\]*+(?:\\\\.[^\'\\\\]*+)*+\'|"[^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+"|`[^`]*+`)|/\*!\d*|\*/|/\*.*?\*/|--(?=\s|$)[^\n]*|#[^\n]*~s',
+		static function ( $m ) {
+			$quoted = $m[1] ?? '';
+			if ( '' === $quoted ) {
+				return ' ';
+			}
+			if ( '`' === $quoted[0] ) {
+				return 0 === strcasecmp( substr( $quoted, 1, -1 ), 'autocommit' ) ? 'autocommit' : 'x';
+			}
+			return preg_match( '~^.(0|1|off|on|false|true).$~i', $quoted ) ? $quoted : "''";
+		},
+		$sql
+	);
+}
+
+/**
+ * The session's autocommit after `SET <list>`: each assignment in order. GLOBAL, PERSIST and PERSIST_ONLY do not change
+ * the session, and the word holds for the names after it that have none (@@ does not). Only a complete literal counts.
+ */
+function skyphusion_hd_txn_set( $list ) {
+	$state = &skyphusion_hd_txn();
+	do {
+		$list = (string) preg_replace( '~\([^()]*+\)~', '_', $list, -1, $count );
+	} while ( $count );
+	$word = 'session';
+	foreach ( explode( ',', (string) preg_replace( '~;\s*$~', '', $list ) ) as $item ) {
+		if ( preg_match( '~^\s*(global|persist_only|persist|session|local)\s+~i', $item, $w ) ) {
+			$word = strtolower( $w[1] );
+			$item = substr( $item, strlen( $w[0] ) );
+		}
+		if ( ! preg_match( '~^\s*(?:(@@)\s*(?:(global|persist_only|persist|session|local)\s*\.\s*)?)?autocommit\s*:?=\s*([\'"]?)(0|1|off|on|false|true)\3\s*$~i', $item, $v ) ) {
+			continue;
+		}
+		$scope = '' !== $v[2] ? strtolower( $v[2] ) : ( '@@' === $v[1] ? 'session' : $word );
+		if ( 'session' !== $scope && 'local' !== $scope ) {
+			continue;
+		}
+		$manual = in_array( strtolower( $v[4] ), array( '0', 'off', 'false' ), true );
+		// Turning autocommit back on commits; setting it to 1 when it is 1 does not.
+		if ( $state['manual'] && ! $manual ) {
+			$state['open'] = false;
+		}
+		$state['manual'] = $manual;
+	}
+}
+
 /** What a statement that answered ok did to the transaction. SAVEPOINT, ROLLBACK TO and the rest change nothing. */
 function skyphusion_hd_txn_note( $sql ) {
 	if ( ! preg_match( '~^' . SKYPHUSION_HD_LEAD . '+(start|begin|commit|rollback|set|create|alter|drop|rename|truncate|lock)\b~is', $sql, $m ) ) {
@@ -59,29 +111,21 @@ function skyphusion_hd_txn_note( $sql ) {
 	}
 	$state = &skyphusion_hd_txn();
 	$word  = strtolower( $m[1] );
-	// The words that decide are near the start; a comment between them counts as a space, a quoted string stays.
-	$rest = substr( $sql, strlen( $m[0] ), 300 );
-	$bare = (string) preg_replace( '~(\'(?:[^\'\\\\]|\\\\.)*\'|"(?:[^"\\\\]|\\\\.)*")|/\*.*?\*/|--(?=\s)[^\n]*|#[^\n]*~s', '$1 ', $rest );
 	if ( 'begin' === $word ) {
 		$state['open'] = true;
-	} elseif ( 'start' === $word ) {
-		if ( preg_match( '~^\s*transaction\b~i', $bare ) ) {
-			$state['open'] = true;
+	} elseif ( 'start' === $word || 'commit' === $word || 'rollback' === $word || 'set' === $word ) {
+		$bare = skyphusion_hd_txn_code( substr( $sql, strlen( $m[0] ) ) );
+		if ( null === $bare ) {
+			return; // In doubt it stays open.
 		}
-	} elseif ( 'commit' === $word || 'rollback' === $word ) {
-		if ( 'rollback' !== $word || ! preg_match( '~^(\s+work)?\s+to\b~i', $bare ) ) {
-			$state['open'] = (bool) preg_match( '~\band\s+chain\b~i', $bare );
-		}
-	} elseif ( 'set' === $word ) {
-		// Not a user variable (@autocommit) and not the global value.
-		if ( preg_match( '~(?<![\w.@])(?:(?:session|local)\s+|@@(?:(?:session|local)\.)?)?autocommit\s*:?=\s*\'?(0|1|off|on|false|true)\b~i', $bare, $v )
-			&& ! preg_match( '~\bglobal\s+autocommit\b~i', $bare ) ) {
-			$manual = in_array( strtolower( $v[1] ), array( '0', 'off', 'false' ), true );
-			// Turning autocommit back on commits; setting it to 1 when it is 1 does not.
-			if ( $state['manual'] && ! $manual ) {
-				$state['open'] = false;
+		if ( 'set' === $word ) {
+			skyphusion_hd_txn_set( $bare );
+		} elseif ( 'start' === $word ) {
+			if ( preg_match( '~^\s*transaction\b~i', $bare ) ) {
+				$state['open'] = true;
 			}
-			$state['manual'] = $manual;
+		} elseif ( 'rollback' !== $word || ! preg_match( '~^(\s+work)?\s+to\b~i', $bare ) ) {
+			$state['open'] = (bool) preg_match( '~\band\s+chain\b~i', $bare );
 		}
 	} elseif ( skyphusion_hd_commits( $sql ) ) {
 		$state['open'] = false;

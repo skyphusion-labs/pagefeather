@@ -60,27 +60,47 @@ const TXN_LEAD = /^(?:\s|\/\*(?!\+)[\s\S]*?\*\/|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$)
 const TXN_GAPS = /\/\*!\d*|\*\/|\/\*(?!!)[\s\S]*?\*\/|--[^\n]*|#[^\n]*/g;
 const TXN_COMMITS = /^(?:(?:create|alter|drop) (?:(?:or replace|unique|fulltext|spatial|online|offline|aggregate|algorithm ?= ?\w+|definer ?= ?(?:current_user(?: ?\( ?\))?|\S+)|sql security \w+) )*(?:table|view|index|database|schema|trigger|procedure|function|event|user|role|server|tablespace)\b|rename (?:tables?|user)\b|truncate\b|lock tables?\b)/i;
 
+// Quoted strings and names, the marks of an executable comment (/*! */, MySQL runs what is inside) and comments.
+const TXN_NOISE = /('[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*"|`[^`]*`)|\/\*!\d*|\*\/|\/\*[\s\S]*?\*\/|--(?=\s|$)[^\n]*|#[^\n]*/g;
+// The code of a statement: a comment is a space; a string is emptied unless it is a value of autocommit.
+const txnCode = (sql) => sql.replace(TXN_NOISE, (_, quoted) => {
+	if (!quoted) return ' ';
+	if (quoted[0] === '`') return quoted.slice(1, -1).toLowerCase() === 'autocommit' ? 'autocommit' : 'x';
+	return /^.(0|1|off|on|false|true).$/i.test(quoted) ? quoted : "''";
+});
+// The session's autocommit after `SET <list>`: each assignment in order. GLOBAL, PERSIST and PERSIST_ONLY do not change
+// the session, and the word holds for the names after it that have none (@@ does not). Only a complete literal counts.
+function txnSet(list, { open, manual }) {
+	let s = list;
+	for (let before; before !== s;) { before = s; s = s.replace(/\([^()]*\)/g, '_'); }
+	let word = 'session';
+	for (let item of s.replace(/;\s*$/, '').split(',')) {
+		const w = /^\s*(global|persist_only|persist|session|local)\s+/i.exec(item);
+		if (w) { word = w[1].toLowerCase(); item = item.slice(w[0].length); }
+		const v = /^\s*(?:@@\s*(?:(global|persist_only|persist|session|local)\s*\.\s*)?)?autocommit\s*:?=\s*(['"]?)(0|1|off|on|false|true)\2\s*$/i.exec(item);
+		if (!v) continue;
+		const scope = v[1]?.toLowerCase() ?? (item.trimStart().startsWith('@@') ? 'session' : word);
+		if (scope !== 'session' && scope !== 'local') continue;
+		const off = ['0', 'off', 'false'].includes(v[3].toLowerCase());
+		// Turning autocommit back on commits; setting it to 1 when it is 1 does not.
+		if (manual && !off) open = false;
+		manual = off;
+	}
+	return { open, manual };
+}
 /** The state after `sql`: open (BEGIN) and manual (autocommit is off). */
 export function txnAfter(sql, { open, manual }) {
 	const text = String(sql).replace(TXN_LEAD, '');
 	const m = /^(start|begin|commit|rollback|set|create|alter|drop|rename|truncate|lock)\b/i.exec(text);
 	if (!m) return { open, manual };
 	const word = m[1].toLowerCase();
-	// The words that decide are near the start; a quoted string stays.
-	const rest = text.slice(m[0].length, m[0].length + 300).replace(/('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")|\/\*[\s\S]*?\*\/|--(?=\s)[^\n]*|#[^\n]*/g, (_, quoted) => (quoted || '') + ' ');
 	if (word === 'begin') return { open: true, manual };
-	if (word === 'start') return { open: open || /^\s*transaction\b/i.test(rest), manual };
-	if (word === 'commit' || word === 'rollback') {
+	if (word === 'start' || word === 'commit' || word === 'rollback' || word === 'set') {
+		const rest = txnCode(text.slice(m[0].length));
+		if (word === 'set') return txnSet(rest, { open, manual });
+		if (word === 'start') return { open: open || /^\s*transaction\b/i.test(rest), manual };
 		if (word === 'rollback' && /^(\s+work)?\s+to\b/i.test(rest)) return { open, manual };
 		return { open: /\band\s+chain\b/i.test(rest), manual };
-	}
-	if (word === 'set') {
-		// Not a user variable (@autocommit) and not the global value.
-		const v = /(?<![\w.@])(?:(?:session|local)\s+|@@(?:(?:session|local)\.)?)?autocommit\s*:?=\s*'?(0|1|off|on|false|true)\b/i.exec(rest);
-		if (!v || /\bglobal\s+autocommit\b/i.test(rest)) return { open, manual };
-		const off = ['0', 'off', 'false'].includes(v[1].toLowerCase());
-		// Turning autocommit back on commits; setting it to 1 when it is 1 does not.
-		return { open: manual && !off ? false : open, manual: off };
 	}
 	const commits = TXN_COMMITS.test(text.slice(0, 600).replace(TXN_GAPS, ' ').replace(/\s+/g, ' '));
 	return { open: commits ? false : open, manual };
