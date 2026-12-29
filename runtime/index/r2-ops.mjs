@@ -3,6 +3,7 @@ import { releaseReservedName, releaseReservedD1, tryReserveName, RESERVE_DDL, RE
 import { sweepOnce, markNewKey } from '../upload-intent.mjs';
 import { verifyDownload, parseDownloadQuery } from '../pdf-invoice.mjs';
 import { tablePrefix, b64encode, b64decode, sqlChanges } from './pure.mjs';
+import { isPlatformFailure } from '../write-loss.mjs';
 
 // D1 keeps a row up to 2 MB. A larger body cannot be stored, and a 4 MB body
 // ran the isolate out of memory (measured 2026-11-04). Override with MAX_BODY_BYTES.
@@ -74,11 +75,11 @@ async function imageJob(B, job, state) {
 
 // One R2 operation for the R2 Uploads mu-plugin (php/r2-uploads.php).
 // Bodies cross the PHP to JS bridge as base64.
-export async function r2op(op, state) {
+export async function r2op(op, state, noteFailure) {
 	const { stats } = state;
 	const t0 = Date.now();
 	try {
-		return await r2opInner(op, state);
+		return await r2opInner(op, state, noteFailure);
 	} finally {
 		// Wall time advances during I/O, so these numbers are real.
 		const ms = Date.now() - t0;
@@ -88,7 +89,14 @@ export async function r2op(op, state) {
 	}
 }
 
-async function r2opInner(op, state) {
+// #4888: a commit point that fails is a failed request: nothing is deleted or replaced, and the answer is not 2xx. A
+// text that is not a platform failure would take wpdb's path and answer 2xx, so it gets a fixed text. No key in it.
+function noteCommitFailure(noteFailure, sql, e) {
+	const error = String((e && e.message) || e);
+	noteFailure?.({ sql, error: isPlatformFailure({ error, src: 'storage' }) ? error : 'commit point failed', src: 'storage' });
+}
+
+async function r2opInner(op, state, noteFailure) {
 	const { dbState } = state;
 	try {
 		// #1729: _build/ is written by the deploy tool only; a write, copy target, move source or delete there is refused.
@@ -118,7 +126,12 @@ async function r2opInner(op, state) {
 		}
 		if (op.op === 'copy') {
 			// Copy inside R2 (rename, staged uploads). The bytes never go to PHP.
-			if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-copy'); // #352: may replace bytes
+			try {
+				if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-copy'); // #352: may replace bytes
+			} catch (e) {
+				noteCommitFailure(noteFailure, 'r2-copy', e);
+				throw e;
+			}
 			const o = await B.get(op.from);
 			if (!o) return { ok: true, found: false };
 			await uploadIntentMark(B, op.to, state); // #1039: as a put
@@ -131,7 +144,12 @@ async function r2opInner(op, state) {
 			return { ok: true, found: true };
 		}
 		if (op.op === 'delete') {
-			if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-delete'); // #352: the bytes are gone
+			try {
+				if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-delete'); // #352: the bytes are gone
+			} catch (e) {
+				noteCommitFailure(noteFailure, 'r2-delete', e);
+				throw e;
+			}
 			await releaseReservedKey(op.key, state);
 			await B.delete(op.key);
 			return { ok: true };
