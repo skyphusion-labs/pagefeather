@@ -528,6 +528,7 @@ jobs:
           bash deploy/tests/child-env-test.sh
           bash deploy/tests/grants-guard-test.sh
           bash deploy/tests/name-guard-test.sh
+          bash deploy/tests/sql-mode-live-test.sh
           bash deploy/tests/db-query-timeout-test.sh
           bash deploy/tests/custom-domain-test.sh
           bash deploy/tests/cron-version-readback-test.sh
