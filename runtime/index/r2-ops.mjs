@@ -91,14 +91,15 @@ export async function r2op(op, state, noteFailure) {
 
 // #4888: a commit point that fails is a failed request: nothing is deleted or replaced, and the answer is not 2xx. A
 // text that is not a platform failure would take wpdb's path and answer 2xx, so it gets a fixed text. No key in it.
-function noteCommitFailure(noteFailure, sql, e, keys) {
+// #4901: also used for the name release below and for the commit point before an HTTP send (php-message.mjs).
+export function noteStorageFailure(noteFailure, sql, e, keys, event = 'r2-commit-point-failed', fixed = 'commit point failed') {
 	const error = String((e && e.message) || e);
 	// The log keeps the cause, which the failure may not: the file keys and quoted values are taken out, then it is cut.
 	let cause = error;
 	for (const k of keys) if (k) cause = cause.split(String(k)).join('?');
 	cause = cause.replace(/'[^']*'|"[^"]*"/g, '?').slice(0, 200);
-	console.log(JSON.stringify({ '@event': 'r2-commit-point-failed', m: 'r2-commit-point-failed', op: sql, error: cause }));
-	noteFailure?.({ sql, error: isPlatformFailure({ error, src: 'storage' }) ? error : 'commit point failed', src: 'storage' });
+	console.log(JSON.stringify({ '@event': event, m: event, op: sql, error: cause }));
+	noteFailure?.({ sql, error: isPlatformFailure({ error, src: 'storage' }) ? error : fixed, src: 'storage' });
 }
 
 async function r2opInner(op, state, noteFailure) {
@@ -134,7 +135,7 @@ async function r2opInner(op, state, noteFailure) {
 			try {
 				if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-copy'); // #352: may replace bytes
 			} catch (e) {
-				noteCommitFailure(noteFailure, 'r2-copy', e, [op.to, op.from]);
+				noteStorageFailure(noteFailure, 'r2-copy', e, [op.to, op.from]);
 				throw e;
 			}
 			const o = await B.get(op.from);
@@ -143,7 +144,7 @@ async function r2opInner(op, state, noteFailure) {
 			await r2RecordIfNew(B, op.to, state); // #1039: as a put
 			await B.put(op.to, o.body, { httpMetadata: { contentType: op.type || o.httpMetadata?.contentType || 'application/octet-stream' } });
 			if (op.move) {
-				await releaseReservedKey(op.from, state);
+				await releaseReservedKey(op.from, state).catch(releaseFailed(op.from, noteFailure));
 				await B.delete(op.from);
 			}
 			return { ok: true, found: true };
@@ -152,10 +153,10 @@ async function r2opInner(op, state, noteFailure) {
 			try {
 				if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-delete'); // #352: the bytes are gone
 			} catch (e) {
-				noteCommitFailure(noteFailure, 'r2-delete', e, [op.key]);
+				noteStorageFailure(noteFailure, 'r2-delete', e, [op.key]);
 				throw e;
 			}
-			await releaseReservedKey(op.key, state);
+			await releaseReservedKey(op.key, state).catch(releaseFailed(op.key, noteFailure));
 			await B.delete(op.key);
 			return { ok: true };
 		}
@@ -284,6 +285,14 @@ export async function runMediaSweep(env, state) {
 	} catch (e) {
 		console.log(JSON.stringify({ m: 'media-sweep', seen: 0, 'kept-attached': 0, deleted: 0, 'kept-error': 0, 'skipped-fresh': 0, 'kept-other': 0, 'kept-shape': 0, error: String((e && e.message) || e).slice(0, 160) }));
 	}
+}
+
+// #4901: after a good commit point. The rows are kept and the file stays, so the request has failed.
+function releaseFailed(key, noteFailure) {
+	return (e) => {
+		noteStorageFailure(noteFailure, 'r2-release', e, [key], 'r2-release-failed', 'name release failed');
+		throw e;
+	};
 }
 
 async function releaseReservedKey(key, state) {
