@@ -1348,8 +1348,14 @@ jobs:
       - name: Approach A error answers and their log lines carry the call id, x-pf-call (#1101)
         run: node --test runtime/tests/call-id-a.test.mjs
       - name: "Approach A's default lean bridge: connect retried once, connect and end bounded, a dead socket destroyed (#1101)"
+        # No --test for the first file (#4983): Node 22 reads a --test child's report frames from a pipe, and a read
+        # that ends inside a frame header breaks the parser. Run directly, the file has no pipe parser. The last line
+        # keeps a run with no tests red.
         run: |
-          node --import ./runtime/tests/fixtures/lean/register.mjs --test runtime/tests/mysql-lean-bridge.test.mjs
+          tap="$RUNNER_TEMP/lean-bridge.tap"
+          node --import ./runtime/tests/fixtures/lean/register.mjs --test-reporter=tap runtime/tests/mysql-lean-bridge.test.mjs > "$tap" || { cat "$tap"; exit 1; }
+          cat "$tap"
+          grep -qE '^# tests [1-9][0-9]{2}' "$tap"
           node --test runtime/tests/mysql-entry.test.mjs
           node --test runtime/tests/mysql-direct-connections.test.mjs
           node runtime/tests/mysql-direct-mutations.mjs
