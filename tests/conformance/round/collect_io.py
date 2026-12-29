@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The outside world of COLLECT (#2762): the run store on R2, Azure firewall rules through OIDC, and the raw calls of teardown.Teardown over the broker library.
 
-  RoundStore(r2, key)        load / save / release_lock over `run/` with the record.py rules (HMAC, check_advance, replay)
+  RoundStore(r2, key, markers) load / save / release_lock over `run/` with the record.py rules (HMAC, check_advance, replay); `markers` is the store of the open-round marker (#4764)
   ArmClient(token, sub)      get, delete and list firewall rules of the five fixed sprint servers (ARM; the resource group is `rg-<server>`)
   oidc_arm_token(env, tenant, client)   the OIDC exchange with curl-grade urllib, no third-party action in the job that holds cloud secrets (MUST 7)
   BrokerOps(broker, ...)     ops.td for Teardown plus box_status and fetch_scan(stem, kindkey, azure_host); the broker module is passed in so a test passes a fake
@@ -32,6 +32,7 @@ import failures as FL  # noqa: E402
 import kinds as K  # noqa: E402
 import latency as LAT  # noqa: E402
 import plan as P  # noqa: E402
+import marker as MARK
 import record as REC  # noqa: E402
 import redact as RD  # noqa: E402
 import repeat_read as RR  # noqa: E402
@@ -48,8 +49,9 @@ REPORTS = FL.MEMBERS   # report-wp.json, report-wc.json, report-wc-api.json (#32
 
 
 class RoundStore:
-    def __init__(self, r2, key):
+    def __init__(self, r2, key, markers=None):
         self.r2, self.key = r2, key
+        self.markers = markers
 
     def _read(self, key):
         c, b = self.r2.get(key)
@@ -218,7 +220,10 @@ class RoundStore:
             raise CO.RecordBad(e.code)
 
     def release_lock(self, run_id):
-        REC.release_lock(self, run_id)
+        """The lock, then the marker (marker.release). Returns None or MARKER_DELETE_FAILED. A store with no marker store releases nothing."""
+        if self.markers is None:
+            raise Refused("MARKER_STORE_ABSENT", "this store has no marker store")
+        return MARK.release(self, self.markers, run_id)
 
     # the store interface of record.py
     def list_keys(self, prefix):
@@ -230,7 +235,7 @@ class RoundStore:
     def put_if_absent(self, key, data):
         return self.r2.put_if_absent(key, data)
 
-    # the two methods record.release_lock needs
+    # the two methods record.release_lock and marker.py need
     def delete(self, key):
         if self.r2.delete(key) not in (200, 204, 404):
             raise Refused("STORE_DELETE_FAILED", "a record delete was not accepted")

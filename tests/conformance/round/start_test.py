@@ -36,7 +36,7 @@ import pins  # noqa: E402
 b = T.b
 
 FAILS = []
-CONSTS = {"job_account": K.TEST_ACCOUNT, "results_account": "b7fc7545" + "b" * 24, "zone_id": "c" * 32, "results_bucket": "pf-conf-results", "azure_admin_user": "pfadmin"}
+CONSTS = {"job_account": K.TEST_ACCOUNT, "results_account": "b7fc7545" + "b" * 24, "zone_id": "c" * 32, "results_bucket": "pf-conf-results", "marker_bucket": "pf-conf-open", "azure_admin_user": "pfadmin"}
 ACC = CONSTS["job_account"]
 SHA = "a" * 40
 TAG = "cq7k2m"
@@ -73,6 +73,7 @@ class World:
         self.calls = 0
         self.tokens, self.n = {}, 0            # id -> {"name","value","policies","expires_on","alive"}
         self.r2, self.box_objs = {}, {}        # run/ keys of the record store; box/ keys
+        self.markers, self.writes = {}, []     # the marker bucket (#4764); every accepted write as (bucket, key), in order
         self.instances, self.fws, self.rules = {}, {}, {}
         self.scripts = list(opt.get("scripts", []))
         self.d1_tables = opt.get("d1_tables", 4)
@@ -242,23 +243,36 @@ class World:
     # --- the R2 record store (a different client, the run/ prefix)
     def r2_transport(self, method, url, headers, body):
         self.calls += 1
+        bucket = url.split("?")[0].split("/")[3]
+        marker = bucket == CONSTS["marker_bucket"]
+        objs = self.markers if marker else self.r2
         key = url.split("?")[0].split("/", 4)[4] if url.count("/") >= 4 else ""
         if method == "PUT":
-            if headers.get("if-none-match") == "*" and key in self.r2:
+            if marker and self.opt.get("marker_ignore_inm"):
+                objs[key] = body
+                return 200, b""
+            if headers.get("if-none-match") == "*" and key in objs:
                 if key == R.RECORD_PREFIX + RUN + "/probe" and self.opt.get("fail_second_probe"):
                     return 503, b""
                 if not (self.opt.get("ignore_inm") or (key == R.LOCK_KEY and self.opt.get("ignore_lock_inm"))):
                     return 412, b""
-            self.r2[key] = body
+            if self.opt.get("record_put_fail") and key.startswith(R.RECORD_PREFIX + RUN + "/h/"):
+                return 500, b""
+            objs[key] = body
+            self.writes.append((bucket, key))
             return 200, b""
         if method == "GET" and "list-type=2" in url:
             pre = re.search(r"prefix=([^&]*)", url)
             pre = __import__("urllib.parse").parse.unquote(pre.group(1)) if pre else ""
-            return 200, ("<R>" + "".join("<Key>%s</Key>" % k for k in sorted(self.r2) if k.startswith(pre)) + "<IsTruncated>false</IsTruncated></R>").encode()
+            return 200, ("<R>" + "".join("<Key>%s</Key>" % k for k in sorted(objs) if k.startswith(pre)) + "<IsTruncated>false</IsTruncated></R>").encode()
         if method == "GET":
-            return (200, self.r2[key]) if key in self.r2 else (404, b"")
+            if marker and self.opt.get("marker_read_lost") and key.startswith(R.RECORD_PREFIX + "open/"):
+                return 404, b""
+            return (200, objs[key]) if key in objs else (404, b"")
         if method == "DELETE":
-            self.r2.pop(key, None)
+            if (marker and self.opt.get("marker_delete_fail") and key.startswith(R.RECORD_PREFIX + "open/")) or (key == R.LOCK_KEY and self.opt.get("lock_delete_fail")):
+                return 403, b""
+            objs.pop(key, None)
             return 204, b""
         return 405, b""
 
@@ -456,10 +470,52 @@ w.r2[R.LOCK_KEY] = b"run000000000000"
 res, log, _ = run(w, env_for("p-paid-dosql"))
 check("a held lock refuses ROUND_OPEN and is left as it was (MUST 26)", isinstance(res, T.Stop) and res.code == "ROUND_OPEN" and w.r2[R.LOCK_KEY] == b"run000000000000" and not w.tokens and not w.instances)
 
+# ============ the open-round marker (#4764, MUST 28) ========================================================================
+MKEY = R.RECORD_PREFIX + "open/" + RUN
+RES, MRK = CONSTS["results_bucket"], CONSTS["marker_bucket"]
+
+w = World()
+res, log, _ = run(w, env_for("p-paid-dosql"))
+want = ('{"deadline":%d,"run_id":"%s"}' % (res["deadline"], RUN)).encode() if isinstance(res, dict) else None
+check("a started round leaves one marker with the run id and the deadline of its record, in the marker bucket only", w.markers == {MKEY: want} and MKEY not in w.r2)
+check("the marker is written BEFORE the lock is taken", (MRK, MKEY) in w.writes and w.writes.index((MRK, MKEY)) < w.writes.index((RES, R.LOCK_KEY)))
+check("the marker is written once", w.writes.count((MRK, MKEY)) == 1)
+
+w = World(record_put_fail=True)
+res, log, _ = run(w, env_for("p-paid-dosql"))
+check("START refused at the step record releases the lock AND the marker (MUST 1)", isinstance(res, T.Stop) and res.step == "record" and (MRK, MKEY) in w.writes and R.LOCK_KEY not in w.r2 and not w.markers)
+
+w = World()
+w.r2[R.LOCK_KEY] = b"run000000000000"
+w.markers[R.RECORD_PREFIX + "open/run000000000000"] = b"theirs"
+res, log, _ = run(w, env_for("p-paid-dosql"))
+check("a START that loses the lock deletes its own marker and no other", isinstance(res, T.Stop) and res.code == "ROUND_OPEN" and (MRK, MKEY) in w.writes
+      and w.markers == {R.RECORD_PREFIX + "open/run000000000000": b"theirs"})
+
+w = World()
+w.markers[MKEY] = b"older"
+res, log, _ = run(w, env_for("p-paid-dosql"))
+check("a marker of this run that is there already refuses MARKER_EXISTS, is never written again and no lock is taken (MUST 4)",
+      isinstance(res, T.Stop) and res.code == "MARKER_EXISTS" and res.step == "marker" and (MRK, MKEY) not in w.writes and (RES, R.LOCK_KEY) not in w.writes)
+
+for opt, code in (("marker_read_lost", "MARKER_NOT_READ_BACK"), ("marker_ignore_inm", "LOCK_NOT_SELF_PROVING")):
+    w = World(**{opt: True})
+    res, log, _ = run(w, env_for("p-paid-dosql"))
+    check("%s refuses %s at the step marker and takes no lock" % (opt, code), isinstance(res, T.Stop) and res.code == code and res.step == "marker" and (RES, R.LOCK_KEY) not in w.writes and not w.tokens)
+
+w = World(marker_delete_fail=True, d1_tables=0)
+res, log, _ = run(w, env_for("p-paid-dosql"))
+check("a marker that cannot be deleted has its own code; the refusal of the round and the released lock stay as they were",
+      isinstance(res, T.Stop) and res.code == "D1_ZERO_TABLES" and R.LOCK_KEY not in w.r2 and MKEY in w.markers and "MARKER_DELETE_FAILED" in log)
+
+w = World(lock_delete_fail=True, d1_tables=0)
+res, log, _ = run(w, env_for("p-paid-dosql"))
+check("a lock that stays keeps the marker (MUST 2)", R.LOCK_KEY in w.r2 and MKEY in w.markers)
+
 w = World(extra_instances=[{"id": "x", "label": "pfbox-cqaaaap-b01"}])
 res, log, _ = run(w, env_for("p-paid-dosql"))
 check("a stem-shaped box of an earlier round refuses VULTR_LEFTOVERS; nothing minted; record closed; lock released", isinstance(res, T.Stop) and res.code == "VULTR_LEFTOVERS" and not w.tokens
-      and R.LOCK_KEY not in w.r2 and record_of(w)["state"] == "closed")
+      and R.LOCK_KEY not in w.r2 and record_of(w)["state"] == "closed" and not w.markers)
 w = World(extra_instances=[{"id": "x%d" % i, "label": "pfbox-other%d" % i} for i in range(16)])
 res, log, _ = run(w, env_for("p-paid-dosql"))
 check("live pfbox- instances over the cap refuse VULTR_OVER_CAP (MUST 26)", isinstance(res, T.Stop) and res.code == "VULTR_OVER_CAP" and not w.tokens)

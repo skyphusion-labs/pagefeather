@@ -19,6 +19,7 @@ CONSTANTS = {
     "job_account": "32ce15b8adb82f5a85b67d6c46b28177",   # serves both lanes
     "results_account": "b7fc7545ad31c86bc8da95d772581621",  # the free test account: holds the results bucket; in no lane
     "results_bucket": "pf-conformance-results",             # one bucket name for both lanes (the prefix of an object is the lane's stem)
+    "marker_bucket": "pf-conformance-open",                 # #4764: one open-round marker per round, for the monitor outside GitHub Actions; same account and key pair as the results bucket
     "zone_id": None,                                      # optional: the zone of the zone lane; None means no zone resource is allowed
     "azure_admin_user": "pfadmin",                        # the MySQL admin login of the five sprint servers (a login name, not a secret; az mysql flexible-server list, 2026-12-17)
 }

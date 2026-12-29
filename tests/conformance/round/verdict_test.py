@@ -352,7 +352,7 @@ class OwnCheckout(unittest.TestCase):
     def test_the_real_store_reads_the_saved_verdict_through_the_strict_parser(self):   # S1 read-back
         _, st = collect(F.good_output())
         r2, state = MT.FakeR2(), st.cstate()
-        real = IO.RoundStore(r2, F.KEY)
+        real = IO.RoundStore(r2, F.KEY, markers=IO.RoundStore(r2, None))
         r2.put(CS.key_for(F.RUN), CS.seal(state, F.KEY))
         self.assertEqual(real.saved_verdict(F.RUN), state["verdict"])
         r2.put(CS.key_for(F.RUN), CS.seal(state, F.KEY).replace(b'"mode":"canary"', b'"mode":"round"'))
@@ -371,7 +371,7 @@ class OwnCheckout(unittest.TestCase):
 
         r2 = LostAnswer()
         r2.o[REC.history_key(F.RUN, 1)], r2.o[REC.LOCK_KEY] = st0.rec_bytes, F.RUN.encode()
-        st = IO.RoundStore(r2, F.KEY)
+        st = IO.RoundStore(r2, F.KEY, markers=IO.RoundStore(r2, None))
         rc, _, out = self.cloud(st, ops)
         self.assertEqual((rc, out["status"], self.output(out)), (1, "stopped", "verdict=none"))
         return st, r2, ops
@@ -672,7 +672,7 @@ class Undelivered(unittest.TestCase):
         ops.status[STEM], ops.outputs[STEM] = "done", failing_output("planted failure")
         r2 = MT.FakeR2() if r2 is None else r2
         r2.o[REC.history_key(F.RUN, 1)], r2.o[REC.LOCK_KEY] = st0.rec_bytes, F.RUN.encode()
-        return IO.RoundStore(r2, F.KEY), r2, ops
+        return IO.RoundStore(r2, F.KEY, markers=IO.RoundStore(r2, None)), r2, ops
 
     def folder(self, out):
         d = tempfile.mkdtemp()
@@ -819,7 +819,7 @@ class Undelivered(unittest.TestCase):
         ops.status[STEM], ops.outputs[STEM] = "done", F.good_output()
         r2 = MT.FakeR2()
         r2.o[REC.history_key(F.RUN, 1)], r2.o[REC.LOCK_KEY] = st0.rec_bytes, F.RUN.encode()
-        st = IO.RoundStore(r2, F.KEY)
+        st = IO.RoundStore(r2, F.KEY, markers=IO.RoundStore(r2, None))
         _, _, a = self.cloud(st, ops)
         self.assertEqual((a["closed"], a["verdict"]["verdict"], a["outbox"]), (True, VD.PASS, F.RUN))
         st1, ops, rec = F.build(mode="canary")
@@ -1349,7 +1349,7 @@ class Wired(unittest.TestCase):
 
     def test_the_stored_object_is_refused_under_another_domain_stem_or_size(self):   # N11, through the store of the cloud job
         r2 = MT.FakeR2()
-        store = IO.RoundStore(r2, F.KEY)
+        store = IO.RoundStore(r2, F.KEY, markers=IO.RoundStore(r2, None))
         rv = {"wc": {"state": "READ", "rows": [{"name": "a", "runs": 5, "passed": 5, "reason": "ok"}]}}
         store.put_repeats(F.RUN, STEM, rv)
         self.assertEqual(store.get_repeats(F.RUN, STEM), rv)

@@ -18,7 +18,7 @@ Status: sections 1 to 10 are complete for sprint cf1209. Its results are the `#2
 ### What happens
 
 1. You dispatch `conformance-start` once (`.github/workflows/conformance-start.yml`).
-2. START checks the inputs and every secret, takes the round lock, writes a signed run record to R2, reads the account baseline, runs the offline preflight, and then for each box mints a token, creates the box, opens one firewall rule and releases the box's credentials. It then dispatches COLLECT. Details and refusal codes: section 13.
+2. START checks the inputs and every secret, writes the open-round marker (#4764), takes the round lock, writes a signed run record to R2, reads the account baseline, runs the offline preflight, and then for each box mints a token, creates the box, opens one firewall rule and releases the box's credentials. It then dispatches COLLECT. Details and refusal codes: section 13.
 3. COLLECT (`.github/workflows/conformance-collect.yml`) runs pass after pass until the round is closed. For each box that has ended, it deletes the box token and reads 404, then fetches the output, scans it, scores it and tears the box down. It then hands the rows to a second job that opens the results PR. Details and failure classes: section 12.
 4. The results PR waits for the normal merge gate. COLLECT never approves, enables auto-merge or merges.
 
@@ -79,9 +79,16 @@ An open round is a record in R2 that is not closed. GitHub can delay or drop a s
 1. Read the deadline in the START log: the line `START done: <n> boxes released, deadline <epoch seconds>`. The deadline is the longest box token life plus 7200 s (`DEADLINE_SLACK_S` in `start.py`). On macOS: `date -u -r <epoch seconds>`.
 2. Before the deadline plus one hour, check that COLLECT ran since: `gh run list --workflow conformance-collect.yml --limit 5`. COLLECT dispatches itself every 13 minutes while the round is open. The 15-minute cron is a fallback only; GitHub ran it about 10 hours late (#2850).
 3. If it did not run, dispatch it: `gh workflow run conformance-collect.yml --ref main`. If it refuses, read the code (section 12), fix the cause, and dispatch again.
-4. If COLLECT cannot be made to run, the box tokens still end at their end dates (24 hours at most, MUST 22). A Vultr box keeps billing until it is destroyed, so the lead reads the record, sweeps by hand and releases the lock (`ROUND_OPEN`, section 13).
+4. If COLLECT cannot be made to run, the box tokens still end at their end dates (24 hours at most, MUST 22). A Vultr box keeps billing until it is destroyed, so the lead reads the record, sweeps by hand and releases the lock (`ROUND_OPEN`, section 13). Then the lead deletes the open-round marker of that run (see below).
 
-Limit: no alert from outside GitHub Actions exists yet. MUST 28 asks for one from `skyphusion-monitor`, which needs read access to the record prefix and no delete power. I searched the open issues of this repository on 2026-12-18 and found none. Until it exists, the steps above are the only watch on an open round.
+**The open-round marker** ([#4764](https://github.com/skyphusion-labs/pagefeather/issues/4764)). START writes one object for the round, `run/open/<run id>` in the bucket `pf-conformance-open` on the results account, before it takes the lock. The object holds the run id and the deadline and nothing else. The function that releases `run/LOCK` deletes the marker after the lock reads gone. A monitor outside GitHub Actions reads that bucket only, so it needs no key of the results bucket. Writers of the bucket: the START and COLLECT jobs of the environment `conformance` (with the results R2 key pair) and the lead. No box and no minted job token can reach it.
+
+- The bucket holds one fixed object, `run/canary`. Never delete it.
+- A marker that stays after its round closed gives the code `MARKER_DELETE_FAILED` (COLLECT opens an issue; START writes it in its log). It changes no result. Delete `run/open/<run id>` by hand and read it gone.
+- A START that stops before it takes the lock can leave a marker with no round. It gives one false alert. Read `run/LOCK`: when the lock is not that run, delete the marker.
+- After a hand sweep, delete `run/LOCK` first, read it gone, then delete the marker. Never delete the marker while the lock of its run is held.
+
+Limit: the alert itself is a change of `skyphusion-monitor` that is not deployed yet (#4764). Until it is, the steps above are the only watch on an open round.
 
 ### Book and free the window
 
@@ -429,6 +436,7 @@ Why: GitHub counts the last push. The approver must be someone other than the la
 | box lost | `collect.run_collect`: a released box with no `done` or `FAILED` status object whose Vultr instance reads a clean 404 on two reads 5 s apart (a 200, a wrong label or a read error ends nothing; the stream is never read for this) | `BOX_LOST` | nothing read from the box (MUST 27); end saved, then the normal teardown; a canary aborts in the same pass; defect: issue, and a row "STOP, box failed" (#4079) |
 | bad record or state | `record.py`, `cstate.py` | `RECORD_MAC`, `RECORD_REPLAY`, `MULTI_OPEN`, ... | reported, never acted on |
 | lock release failed after close | lock read, delete or read-back failed | `LOCK_RELEASE_FAILED` | keeps the closing pass's rows and opens an issue with the step and code. A later pass releases a lock still owned by the closed round and verifies it is gone. It emits zero rows, or the kept copy of the closing pass when job `delivered` did not delete it (#4760). Until a release works, each later pass also gives the saved verdict word to its `verdict` job. |
+| marker delete failed after close | the lock is gone, the marker is not | `MARKER_DELETE_FAILED` | an issue with the run id; no result changes; delete `run/open/<run id>` by hand (section on the open round) |
 
 Scoring is a port written from `box-job.sh` (what it writes to `conditions.txt` and when it calls a total a MISMATCH): the lead diffed it against the kit (`canary.py`, lead 19's rule) and its three missing guards and the exit 124 evidence are in. The kit counts tests from `run-<arm>.log`; COLLECT reads the report stats instead (at least one expected, unexpected or flaky test).
 
@@ -587,7 +595,7 @@ Never dispatch START while a round is open. Reject or cancel a waiting unmerged 
 
 In the `conformance-start` workflow run, open the `start` job and expand the `START (pins first, then every cloud call)` step. Search its log for `FW_RULE_READY`. Each line gives the whole seconds from sending one Azure firewall rule PUT to the first HTTP 200 read of that rule, with only its lane and box index.
 
-Order inside `start`: pins of every secret (before any cloud call), plan and render, Azure OIDC, round lock, write-ahead signed record of every stem (spares included), the account baseline read and signed at `run/<run_id>/baseline.json`, the real offline preflight, then per box: mint, create, firewall rule, release. A final `always()` step runs `start.py cleanup` with `START_OUTCOME` (the outcome of the START step): after a START that SUCCEEDED it does nothing (the round stays open for COLLECT); after a START that failed, was cancelled or was killed it tears down what this run made (token by name, Azure rule, Vultr box, R2 box objects) and closes the record only when every stem reads torn_down. A stem that reached `released` ends `kept` (Cloudflare leftovers need COLLECT's sweep token; START holds none), the record stays open and COLLECT sweeps it.
+Order inside `start`: pins of every secret (before any cloud call), plan and render, Azure OIDC, open-round marker (#4764), round lock, write-ahead signed record of every stem (spares included), the account baseline read and signed at `run/<run_id>/baseline.json`, the real offline preflight, then per box: mint, create, firewall rule, release. A final `always()` step runs `start.py cleanup` with `START_OUTCOME` (the outcome of the START step): after a START that SUCCEEDED it does nothing (the round stays open for COLLECT); after a START that failed, was cancelled or was killed it tears down what this run made (token by name, Azure rule, Vultr box, R2 box objects) and closes the record only when every stem reads torn_down. A stem that reached `released` ends `kept` (Cloudflare leftovers need COLLECT's sweep token; START holds none), the record stays open and COLLECT sweeps it.
 
 Refusal codes (a step and a code, never a value):
 
@@ -602,7 +610,9 @@ Refusal codes (a step and a code, never a value):
 | `OIDC_NO_ID_TOKEN` | GitHub returned no ID token | check that the START job uses the `conformance` environment and has `id-token: write` |
 | `LOCK_NOT_SELF_PROVING` | R2 did not honor a conditional create (a probe key, or the lock key read back) | nothing was written to the record; the lock this run took is released; check the R2 key and the signer |
 | `OUTCOME_BAD`, `INTERNAL_ERROR` | the cleanup got no valid START outcome; or an exception that is not a refusal (the log shows only this code) | read the run's step result; the record, not the log, says what is live |
-| `ROUND_OPEN` | the lock is held | a round is open; COLLECT closes it, or the lead reads the record, sweeps, and releases the lock |
+| `ROUND_OPEN` | the lock is held | a round is open; COLLECT closes it, or the lead reads the record, sweeps, releases the lock and deletes the marker |
+| `MARKER_EXISTS` | a marker of this run is in `pf-conformance-open` already | read `run/LOCK`; when this run does not hold it, delete the marker and dispatch a new run |
+| `MARKER_UNREADABLE`, `MARKER_NOT_READ_BACK` | the marker write answered neither way, or the marker did not read back | nothing was locked or minted; check the bucket `pf-conformance-open` and the R2 key |
 | `VULTR_LEFTOVERS`, `VULTR_OVER_CAP` | a stem-shaped Vultr box exists, or live `pfbox-` boxes are over 16 | COLLECT sweeps; residents (`postern-mail`, `my-temp`) are never counted |
 | `D1_ZERO_TABLES`, `D1_UNREADABLE` | a D1 database reads 0 tables, or cannot be read (#2763) | rerun; a database that reads empty is not trusted as a baseline |
 | `BASELINE_STEM_NAME`, `BASELINE_UNREADABLE`, `HYPERDRIVE_GUARD`, `R2_UNREADABLE` | the account baseline refuses | name only; fix the account, never edit the baseline |

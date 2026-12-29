@@ -407,7 +407,7 @@ class Store(unittest.TestCase):
                 return self.code or 200
 
         r2 = R2()
-        st = IO.RoundStore(r2, F.KEY)
+        st = IO.RoundStore(r2, F.KEY, markers=IO.RoundStore(r2, None))
         arms = {"wp": SR.no_read("NO_SUMMARY")}
         self.assertIsNone(st.get_summary(F.RUN, STEM))
         st.put_summary(F.RUN, STEM, arms)

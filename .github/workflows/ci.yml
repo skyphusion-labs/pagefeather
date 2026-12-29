@@ -1003,6 +1003,7 @@ jobs:
           python3 -I tests/conformance/round/plan_test.py
           python3 -I tests/conformance/round/sha_test.py
           python3 -I tests/conformance/round/record_test.py
+          python3 -I tests/conformance/round/marker_test.py
           python3 -I tests/conformance/round/teardown_test.py
           python3 -I tests/conformance/round/classify_test.py
           python3 -I tests/conformance/round/add_cause_test.py
@@ -1014,6 +1015,7 @@ jobs:
           python3 -I tests/conformance/round/workflow_collect_test.py
           python3 -I tests/conformance/round/rotation_test.py
           python3 -I tests/conformance/round/rotation_mutants_test.py
+          python3 -I tests/conformance/round/marker_mutants_test.py
           python3 -I tests/conformance/round/store_test.py
           python3 -I tests/conformance/round/fw_test.py
           python3 -I tests/conformance/round/logsafe_test.py
