@@ -449,6 +449,18 @@ class BoxRepeats(unittest.TestCase):
             self.assertEqual((r["full"]["sha"], len(r["full"]["elements"])), (hashlib.sha256(strict(*BROKEN).encode()).hexdigest(), 2))
         self.assertEqual(out["failures"][0]["full"]["sha"], hashlib.sha256(b"Error: x").hexdigest())
 
+    def test_the_repeats_and_the_first_run_share_one_time_budget(self):
+        clock, real = [0.0], FT.fingerprint
+
+        def slow(message, forms=()):
+            clock[0] += 1.0
+            return real(message, forms)
+
+        with mock.patch.object(FT, "fingerprint", slow), mock.patch.object(S.time, "perf_counter", lambda: clock[0]):
+            out, _ = self.built()
+        rows = [r for f in out["failures"] for r in [f] + f["repeats"]]
+        self.assertEqual((self.lines(out), len(rows), sum(r["full"]["sha"] != "unread" for r in rows)), ([5, 5], 12, 5))
+
     def test_a_box_file_over_its_cap_drops_the_record_before_a_line(self):
         with mock.patch.object(S, "MAX_BYTES", 2200):
             out, _ = self.built()
@@ -488,7 +500,7 @@ class FullMessage(unittest.TestCase):
         self.assertFalse(SR.same_print(one_, two))
 
     def test_the_end_of_a_long_message_is_hashed(self):
-        head = "Error: x\n" + "word " * 4000
+        head = "Error: x\n" + "word " * 1500
         self.assertNotEqual(self.full(head + "one")["sha"], self.full(head + "two")["sha"])
 
     def test_the_element_lines_of_a_strict_mode_error(self):
@@ -503,7 +515,7 @@ class FullMessage(unittest.TestCase):
 
     def test_a_message_with_a_secret_has_no_fingerprint(self):
         value = BoxRepeats.VALUE
-        cases = {"a known value": "Error: saw " + value, "encoded": "Error: saw " + "".join("%%%02x" % ord(c) for c in value), "a password": "Error: x\n" + "y " * 5000 + "password=" + P["password"],
+        cases = {"a known value": "Error: saw " + value, "encoded": "Error: saw " + "".join("%%%02x" % ord(c) for c in value), "a password": "Error: x\n" + "y " * 3000 + "password=" + P["password"],
                  "a nonce": "Error: /a?_wpnonce=" + P["nonce"], "a bearer": "Error: Authorization: Bearer " + P["bearer"], "split by a colour code": "Error: saw " + value[:4] + ESC + "[31m" + value[4:]}
         for why, message in cases.items():
             self.assertEqual({k: v for k, v in self.full(message, RD.all_forms([value])).items() if k != "elements"}, {"sha": "secret", "length": None}, why)
@@ -512,6 +524,57 @@ class FullMessage(unittest.TestCase):
         for res in ({"status": "failed", "duration": 1}, result("  "), result("x " * 50001)):
             got = S.extract(report([("t", res)]))["failures"][0]["full"]
             self.assertEqual((got["sha"], got["length"]), ("unread", None))
+
+    def test_a_message_over_the_length_the_masks_read_has_no_fingerprint(self):
+        at = ("Error: x\n" + "y " * 4000)[:8000]
+        self.assertEqual((self.full(at)["length"], FT.FULL_MAX), (8000, 8000))
+        self.assertEqual(self.full(at + "z"), {"sha": "unread", "length": None, "elements": []})
+        self.assertEqual(self.full(strict(*BROKEN) + "y " * 4000)["elements"], [])
+
+    def test_an_element_line_has_no_value_attribute_and_no_application_password(self):
+        cases = {'<input value="hunter">': "hunter", '<input value="correct horse battery" type="text">': "horse", "<input value='correct horse'>": "horse",
+                 '<input value = "say "mellon" friend">': "friend", '<input value="an open end': "open", "<input value=hunter>": "hunter",
+                 "<code>abcd EFGH ijkl MNOP qrst UVWX</code>": "EFGH"}
+        for element, hidden in cases.items():
+            got = S.extract(report([("t", result(strict(element)))]))
+            line = got["failures"][0]["full"]["elements"][0]
+            self.assertNotIn(hidden, line, element)
+            self.assertIn("(secret)", line, element)
+            self.assertEqual(FT.clean_text(line), (line, 0), element)
+            self.assertGreater(got["masked"], 0, element)
+        kept = self.full(strict("<input value=\"hunter\"/> aka getByLabel('Name')"))["elements"][0]
+        self.assertIn("aka getByLabel( Name )", kept)
+
+    def test_the_records_of_a_box_file_stop_at_the_time_budget_and_the_summary_goes_on(self):
+        at = ("Error: x\n" + "y " * 4000)[:8000]
+        tests = [("a%d" % i, result(at + "z")) for i in range(3)] + [("t%02d" % i, result(at)) for i in range(60)]
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        path = os.path.join(d, "report.json")
+        with open(path, "wb") as f:
+            f.write(report(tests))
+        clock, real = [0.0], FT.fingerprint
+
+        def slow(message, forms=()):
+            clock[0] += 1.0
+            return real(message, forms)
+
+        with mock.patch.object(FT, "fingerprint", slow), mock.patch.object(S.time, "perf_counter", lambda: clock[0]):
+            raw = BOX.build(path, ())
+        sec = one(raw)
+        self.assertEqual((sec["state"], len(sec["failures"]), sec["over"]), ("READ", 60, 3))
+        self.assertTrue(all(f["text"] for f in sec["failures"]))
+        shas = [f["full"]["sha"] for f in sec["failures"]]
+        self.assertEqual(shas, ["unread"] * 3 + [hashlib.sha256(at.encode()).hexdigest()] * 2 + ["unread"] * 55)
+
+    def test_collect_holds_the_fingerprint_to_the_values_of_the_job(self):
+        value = "ab12" * 16
+        full = {"sha": value, "length": 3, "elements": []}
+        data = box([failure(full=full, repeats=[again(full=full)])])
+        sec = S.read_box({"summary-wp.json": data}, ["wp"], {"wp": listed(data)}, forms=(value,))["wp"]
+        self.assertEqual((sec["state"], sec["masked"]), ("READ", 2))
+        for row in (sec["failures"][0], sec["failures"][0]["repeats"][0]):
+            self.assertEqual(row["full"], {"sha": "secret", "length": None, "elements": []})
 
     def test_a_missing_value_is_never_equal(self):
         have = {"sha": "a" * 64, "length": 3, "elements": []}
@@ -527,7 +590,7 @@ class FullMessage(unittest.TestCase):
         old = one(box([failure(repeats=[again()])]))
         self.assertEqual((old["state"], "full" in old["failures"][0], "full" in old["failures"][0]["repeats"][0]), ("READ", False, False))
         bad = {"a short sha": dict(good, sha="a" * 63), "another word": dict(good, sha="maybe"), "no length": dict(good, length=None), "a length of 0": dict(good, length=0),
-               "a length over the cap": dict(good, length=100001), "a length beside a word": dict(good, sha="secret"), "five elements": dict(good, elements=["x"] * 5),
+               "a length over the cap": dict(good, length=8001), "a length beside a word": dict(good, sha="secret"), "five elements": dict(good, elements=["x"] * 5),
                "an element of no type": dict(good, elements=[1]), "a key": dict(good, extra=1), "not a dict": []}
         for why, full in bad.items():
             self.assertEqual(one(box([failure(full=full)]))["state"], "REFUSED", why)

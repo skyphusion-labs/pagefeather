@@ -11,6 +11,8 @@ Both functions count what they mask, and both are a FIXED POINT on their own out
 committed file holds every text and path to that, so a value typed into the file by hand is refused.
 
 Limit: the masks match shapes. A secret with no known shape (letters only, under 20 characters) is masked only when it is given in `forms`.
+Limit: a fingerprint is a plain SHA-256. A short value of no known shape in a message can be guessed from it; the sites of a round are throwaway
+and are deleted after it (#4808).
 Stdlib only; runs under `python3 -I`.
 """
 import hashlib
@@ -30,10 +32,15 @@ PATH_MAX = 160
 PATH_PARTS = 12
 _RAW_CUT = 8000     # characters of one message that are read at all
 _LINE_CUT = 600     # characters of each picked line. The lines are picked and cut BEFORE any shape runs.
-FULL_MAX = 100000   # a longer message gets no fingerprint: a message is never cut and then hashed (#4808)
+FULL_MAX = _RAW_CUT  # a longer message gets no fingerprint: a message is never cut and then hashed, and the time of the masks stays small (#4808)
 ELEMENTS = 4        # element lines kept of one strict mode violation
 NO_SHA = ("secret", "unread")   # what stands for a fingerprint: the message holds a secret, or it was not read
 _ELEMENT = re.compile(r"[0-9]{1,2}\) <")
+# The two masks of an element line only (#4808). A `value` attribute goes up to the last quote of its kind on the line, so a quote inside it shows nothing;
+# with no closing quote it goes to the end of the line. The WordPress application password shape is six groups of 4: prose of six such words has it too, so
+# it is not a mask of every text.
+_VALUE_ATTR = re.compile(r"(?i)(?<![\w-])value\s*=\s*(?:\"(?:.*\"|.*)|'(?:.*'|.*)|[^\s>]+)")
+_APP_PASSWORD = re.compile(r"(?<![A-Za-z0-9])(?:[A-Za-z0-9]{4} ){5}[A-Za-z0-9]{4}(?![A-Za-z0-9])")
 _RUN_MAX = 64       # no longer unbroken run of word characters reaches any shape: the cost of each shape on a long run stays bounded
 _LONG_WORD = re.compile(r"[\w.%%-]{%d,}" % (_RUN_MAX + 1))
 # The words of a long run that a shape keys on, from the lists redact.py and runner.py build their shapes of (never a copy). The longest first: at one place the longest word wins.
@@ -262,8 +269,10 @@ def element_lines(message, forms=()):
     out = []
     for line in s.split("Call log:", 1)[0].split("\n"):
         if len(out) < ELEMENTS and _ELEMENT.match(line.strip()):
-            text, n = clean_text(line.strip(), forms)
-            masked += n
+            line, values = _VALUE_ATTR.subn("value=(secret)", line.strip())
+            line, passwords = _APP_PASSWORD.subn("(secret)", line)
+            text, n = clean_text(line, forms)
+            masked += values + passwords + n
             if text and text != "(none)":
                 out.append(text)
     return out, masked

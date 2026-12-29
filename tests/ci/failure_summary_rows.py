@@ -119,7 +119,7 @@ def _full_ok(row):
 
 def same_print(a, b):
     """True only for two records with one fingerprint. A missing record, or a word in place of a fingerprint, is never equal, not even to itself.
-    Nothing judges with it yet (#4808)."""
+    Nothing judges with it yet (#4808). A box can forge a fingerprint, so a verdict may use it only after a separate decision."""
     return bool(a) and bool(b) and a["sha"] not in FT.NO_SHA and (a["sha"], a["length"]) == (b["sha"], b["length"])
 
 

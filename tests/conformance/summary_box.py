@@ -48,7 +48,7 @@ def _section(out):
     return SR.section_ok({"state": SR.READ, "failures": out["failures"], "over": out["over"], "masked": out["masked"]})
 
 
-def repeat_lines(repeats_dir, forms):
+def repeat_lines(repeats_dir, forms, records):
     """{escaped name of the first report: ([line], masks in those lines)} from the counted run of one arm. Never raises."""
     out, stop = {}, time.monotonic() + REPEAT_BUDGET_S
 
@@ -61,7 +61,7 @@ def repeat_lines(repeats_dir, forms):
             for run, result in tries:
                 if late():
                     return out
-                f, n = S._failure(name, spec_file, {"results": [result]}, run, forms)
+                f, n = S._failure(name, spec_file, {"results": [result]}, run, forms, records)
                 lines.append({k: f[k] for k in SR.REPEAT_KEYS + ("full",)})
                 masked += n
             out[name] = lines, masked
@@ -72,19 +72,20 @@ def repeat_lines(repeats_dir, forms):
 
 def build(report_path, forms, repeats_dir=None):
     """The box form of one report, as the bytes of the file. Raises Refused when the report gives none."""
-    lines = repeat_lines(repeats_dir, forms) if repeats_dir else {}
+    records = S.Records()
+    lines = repeat_lines(repeats_dir, forms, records) if repeats_dir else {}
     for again, full in ((lines, True), (lines, False)):
         try:
-            return _build(report_path, forms, again, full)
+            return _build(report_path, forms, again, full, records)
         except Exception:   # noqa: BLE001 - neither the records of #4808 nor the lines of the repeats cost the summary of the first run
             pass
-    return _build(report_path, forms, {}, False)
+    return _build(report_path, forms, {}, False, records)
 
 
-def _build(report_path, forms, lines, full):
+def _build(report_path, forms, lines, full, records):
     with open(report_path, "rb") as f:
         data = f.read(FL.MAX_REPORT + 1)
-    box = S.extract(data, 0, forms)
+    box = S.extract(data, 0, forms, records if full else S.Records(0))   # no time is spent on records that are dropped
     if box is None:
         raise Refused("report")
     if not full:
