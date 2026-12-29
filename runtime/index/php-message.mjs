@@ -34,7 +34,14 @@ export async function routePhpMessage(workerState, raw, epoch) {
 	if (m.pluginSmtp) {
 		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
 		const stopKeep = progressWhileInFlight(() => { if (epoch === workerState.runEpoch) phpLock.progress(); });
-		try { return JSON.stringify(await pluginSmtp(m.pluginSmtp, workerState.ENV, workerState.smtpDial, () => dbState.undoLog && dbState.undoLog.markSentOutside())); } finally { stopKeep(); }
+		try { return JSON.stringify(await pluginSmtp(m.pluginSmtp, workerState.ENV, workerState.smtpDial, () => {
+			try {
+				if (dbState.undoLog) dbState.undoLog.markSentOutside(dbState.sqlDb);
+			} catch (e) {
+				noteStorageFailure(noteFailure, 'smtp', e, [], 'smtp-commit-point-failed'); // #4568: nothing is sent; a plugin can ignore that
+				throw e;
+			}
+		})); } finally { stopKeep(); }
 	}
 	if (m.http) {
 		// bd1201 (#1571, ruling on R1584-ERNST finding 3): an outbound call in flight is PROGRESS until its own timeout (httpOp's AbortSignal.timeout),
@@ -78,6 +85,12 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		const mk = cronMarkOf(m.cronMark);
 		console.log(JSON.stringify({ m: 'cron', mark: 'start', ...mk }));
 		if (mailState.cronRunSink) await mailState.cronRunSink({ lastMark: { t: Date.now(), ...mk } });
+		return '1';
+	}
+	// #4568: a cron run starts its next job. Only for the run that sent it; outside a cron run the undo log does nothing.
+	if (m.cronBoundary) {
+		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
+		if (dbState.undoLog) dbState.undoLog.cronBoundary();
 		return '1';
 	}
 	if (m.cronFatal) {

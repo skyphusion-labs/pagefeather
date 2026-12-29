@@ -91,8 +91,9 @@ export function tickEmailDecision(email, lostWrites) {
  */
 export function createTickMail({ handoff, lostWrites, log = () => {}, seen = null, mark = null }) {
 	const counts = { handedOff: 0, held: 0, failed: 0, bounded: 0, deduped: 0, sendFailed: 0, droppedUndeliverable: 0, refusedAllowlist: 0 }; // the last two: index.js emailOp's pre-check (#1135)
-	return {
+	const tick = {
 		counts,
+		sending: null, // #4568: index/cron.mjs sets it in a framed run; called just before a message can leave
 		lostWritesSeen: () => Number(lostWrites()) || 0,
 		async op(email) {
 			const lost = Number(lostWrites()) || 0;
@@ -120,6 +121,7 @@ export function createTickMail({ handoff, lostWrites, log = () => {}, seen = nul
 			// is already saved as in-progress and is not claimed again, so a mail held here can be lost. The dedupe mark stops a
 			// repeat.
 			try {
+				tick.sending?.();
 				const r = await handoff(email);
 				if (r === 'bounded') counts.bounded++;
 				// #1088 B: the send failed for n recipients, who went to the #1057 retry store (durable, so still handed off).
@@ -147,4 +149,5 @@ export function createTickMail({ handoff, lostWrites, log = () => {}, seen = nul
 			}
 		},
 	};
+	return tick;
 }

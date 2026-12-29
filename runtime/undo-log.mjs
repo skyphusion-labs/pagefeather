@@ -277,6 +277,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	let frameStorage = null;
 	let points = 0;
 	let sentOutside = false; // #4543
+	let legStorage = null; // #4568: the storage of a cron run's frame, or null
+	let held = false; // #4568: the run sent something, so no frame opens until its next job
 	let ddlEarly = false; // #4569: a DDL ran before the frame opened; it stays, so it counts as a point
 	const pointsNow = () => points + (ddlEarly ? 1 : 0);
 	let kinds = [];
@@ -607,12 +609,13 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		}
 		deferred = again.concat(deferred);
 	}
-	function frameKeep(db, state, storage) {
+	function frameKeep(db, state, storage, logOn = false) {
 		atOnce(storage, () => {
 			// The row holds the point count, which a proof of rollback reads.
 			frameRow(db, armedReq, state);
 			setIdle(db);
 			own(db.exec('DELETE FROM _wp_undo'));
+			if (logOn) setActive(db, true);
 		});
 		// #4862: memory follows the commit. A failed close leaves the frame as it was: open, and logging.
 		frameOpen = false;
@@ -644,7 +647,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	// #954: an options-cache set taken while the hold is open is not published at a commit point.
 	// The request end publishes it. A restore drops that cache so the next read uses the row.
 	function capturePluginStatus(db, sql, params) {
-		if (!armedReq || !framesOn()) return;
+		if (!armedReq || held || !framesOn()) return; // #4568: a write that no frame covers is not restored
 		const w = pluginStatusWrite(sql, params);
 		if (!w) return;
 		let already = [];
@@ -748,14 +751,28 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			kinds = [];
 			deferred = [];
 			sentOutside = false;
+			legStorage = null; // #4568: cronLeg() sets it, after arm()
+			held = false;
 			ddlEarly = false;
 		},
 		frameOpen: () => frameOpen,
+		/**
+		 * #4568: the frame just armed is a cron run's (index/cron.mjs). In it, a send keeps what the run wrote so far, the record
+		 * of an earlier job with it, and no new frame opens until cronBoundary(): the record of the send is autocommitted.
+		 */
+		cronLeg(storage) {
+			if (armedReq) legStorage = storage || null;
+		},
+		/** #4568: the run starts its next job, so its next write opens a frame again. A PHP transaction open now keeps the hold. */
+		cronBoundary() {
+			if (legStorage && !txnFrames) held = false;
+		},
 		/** #4543: true after this request sent something that a rollback cannot undo (an outbound write, an R2 copy or delete). */
 		sentOutside: () => sentOutside,
 		/** #4543: a send that is not a commit point (the SMTP bridge). */
-		markSentOutside() {
+		markSentOutside(db) {
 			if (!armedReq) return;
+			if (legStorage && db) return this.commitPoint(db, 'smtp'); // #4568: in a cron run a mail is a send like any other
 			sentOutside = true;
 			forgetLostTxn();
 		},
@@ -776,7 +793,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			if (!armedReq) return;
 			if (!frameOpen && isDdl(sql)) ddlEarly = true;
 			if (frameOpen && isDdl(sql)) return this.commitPoint(db, 'ddl');
-			if (!frameOpen && mayWrite(sql) && !isDdl(sql)) frameOpenNow(db, sql, storage);
+			if (!frameOpen && !held && mayWrite(sql) && !isDdl(sql)) frameOpenNow(db, sql, storage);
 		},
 		/**
 		 * Run one PHP statement (fn runs it and returns its result). When it would open the frame, the open,
@@ -795,7 +812,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 					try { return bare(); } finally { db.exec('PRAGMA recursive_triggers = 0'); }
 				};
 			}
-			const opens = armedReq && !frameOpen && mayWrite(sql) && !isDdl(sql) && storage && typeof storage.transactionSync === 'function';
+			const opens = armedReq && !frameOpen && !held && mayWrite(sql) && !isDdl(sql) && storage && typeof storage.transactionSync === 'function';
 			if (!opens) {
 				const was = frameOpen;
 				this.beforeStatement(db, sql, storage);
@@ -835,7 +852,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		},
 		/** After a statement: a write while armed with no frame open is a MISS, counted and logged. */
 		afterStatement(db, sql, rowsWritten) {
-			if (armedReq && !frameOpen && rowsWritten > 0 && !isDdl(sql)) {
+			if (armedReq && !frameOpen && !held && rowsWritten > 0 && !isDdl(sql)) {
 				counts.miss++;
 				log({ m: 'frame-miss', req: armedReq, verb: (String(sql).match(/^\s*(\w+)/) || [, '?'])[1].toUpperCase(), rows: rowsWritten });
 			}
@@ -844,23 +861,28 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		commitPoint(db, kind) {
 			if (!armedReq) return;
 			const sends = kind !== 'ddl';
-			if (!frameOpen) {
+			const inLeg = sends && !!legStorage;
+			if (!frameOpen && !inLeg) {
 				if (sends) {
 					sentOutside = true; // #4543: noted with no frame open too (a POST before the first write)
 					forgetLostTxn();
 				}
 				return;
 			}
+			// #4568: in a cron run the row is written with no frame open too, as 'kept', so no probe reads the run as undone.
+			// A PHP transaction open now stays logged, so its ROLLBACK still works.
+			if (inLeg) setupAtOnce(db, legStorage);
 			points++;
 			kinds.push(kind);
 			try {
-				frameKeep(db, 'open', frameStorage);
+				frameKeep(db, inLeg ? 'kept' : 'open', inLeg ? legStorage : frameStorage, inLeg && !!txnFrames);
 			} catch (e) {
 				points--; // the caller does not send: the throw stops it
 				kinds.pop();
 				throw e;
 			}
 			if (sends) sentOutside = true;
+			if (inLeg) held = true;
 			counts.points++;
 			forgetLostTxn();
 			flushDeferred(false);
@@ -872,7 +894,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		 * recorded. Frames off, unarmed, or stranded: not recorded (and no frame will roll it back).
 		 */
 		r2Created(db, key) {
-			if (!framesOn() || !armedReq || stranded) return false;
+			if (!framesOn() || !armedReq || held || stranded) return false;
 			if (isDeployOwned(key)) return false; // never recorded, so never named for deletion
 			own(db.exec(R2_DDL));
 			own(db.exec('INSERT OR IGNORE INTO _wp_frame_r2 (req, key) VALUES (?, ?)', armedReq, String(key)));
@@ -880,7 +902,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		},
 		/** #1039: whether an R2 key created now would be recorded (so index.js pays its head() only then). */
 		r2Tracking() {
-			return framesOn() && !!armedReq && !stranded;
+			return framesOn() && !!armedReq && !held && !stranded;
 		},
 		/** #1039: the R2 keys recorded for a request. */
 		r2Keys(db, req) {
@@ -929,7 +951,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				setIdle(db);
 				own(db.exec('DELETE FROM _wp_undo'));
 				restorePluginHolds(db, armedReq); // active is 0, so the undo triggers do not log this write
-				frameRow(db, armedReq, 'rolled-back');
+				// #4568: a cron run that sent keeps the rows up to its last send and after it, so it is never named rolled back.
+				frameRow(db, armedReq, legStorage && sentOutside ? 'kept' : 'rolled-back');
 				own(db.exec('UPDATE _wp_frame SET undone = ? WHERE req = ?', n, armedReq));
 			};
 			try {
@@ -1023,7 +1046,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 					try {
 						if (txnFrames && !frameOpen) phpClose(db, storage); // MySQL commits an open transaction first
 						setupAtOnce(db, storage); // the frame's own setup below is then a no-op
-						if (armedReq && !frameOpen) {
+						if (armedReq && !frameOpen && !held) {
 							frameOpenNow(db, undefined, storage);
 							log({ m: 'frame-open', req: armedReq, by: openedBy, tx: false });
 						}
@@ -1121,7 +1144,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				const r = [...db.exec("SELECT req FROM _wp_frame WHERE state = 'open' ORDER BY t DESC, rowid DESC LIMIT 1").raw()];
 				if (r.length) {
 					req = r[0][0];
-					own(db.exec("UPDATE _wp_frame SET state = 'rolled-back', undone = ? WHERE req = ?", n, req));
+					// #4568: a cron run (req cron-...) with points kept rows before this frame, so it is not named rolled back.
+					own(db.exec("UPDATE _wp_frame SET state = CASE WHEN req LIKE 'cron-%' AND points > 0 THEN 'kept' ELSE 'rolled-back' END, undone = ? WHERE req = ?", n, req));
 				}
 			} catch {
 				// frames were never on here

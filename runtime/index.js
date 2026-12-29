@@ -430,7 +430,7 @@ const cronCtx = {
 	cron, oc, fault, stats, lfs, packs, WRITE_LOSS_EVENT, ENGINE_RECYCLE_MIB, OPCACHE_BOOT, PRIVATE: __private__dont__use,
 	getEnv: () => ENV, runEpoch: () => runEpoch, failureSeq: () => failureSeq,
 	withPhp: (fn, o) => withPhp(fn, o), dropRuntime: () => dropRuntime(), undo: (env) => undo(env), deleteFrameR2: (req, keys) => deleteFrameR2(req, keys),
-	setTickMail: (m) => { mailState.tickMail = m; }, pendingMail: () => mailState.pendingEmails,
+	noteFailure: (f) => noteFailure(f), setTickMail: (m) => { mailState.tickMail = m; }, pendingMail: () => mailState.pendingEmails,
 	takeSettle, // #5027
 };
 const remoteOn = () => Boolean(OPCACHE_REMOTE && ENV && ENV.OPCACHE_REMOTE !== 'off');

@@ -14,6 +14,9 @@ import { deleteFrameR2 } from '../index/r2-ops.mjs';
 import { createPhpLock } from '../php-lock.mjs';
 import { frameProvesRollback } from '../write-loss.mjs';
 import { engineSrc } from './engine-src.mjs';
+import { httpOp } from '../index/http-op.mjs';
+import { routePhpMessage } from '../index/php-message.mjs';
+import { tickMailFor } from '../index/email.mjs';
 
 function site() {
 	const d = new DatabaseSync(':memory:');
@@ -419,3 +422,243 @@ test('#4908 a request whose forgotten log cannot be cleared gets the retryable 5
 	assert.equal(s.db.exec("SELECT COUNT(*) AS n FROM t WHERE v = 'kept'").one().n, 1);
 });
 async function quietErr(fn) { const e = console.error; console.error = () => {}; try { return await fn(); } finally { console.error = e; } }
+
+// #4568: a cron run that sent something keeps the record of the send. The real cronFrame, undo log, httpOp, message router
+// and tick mail; only fetch, the SMTP dial and the storage failure are fakes. These prove the decision path, not a live run.
+const sendLeg = async (s, job, { mail = null, epoch = 1 } = {}) => {
+	const stats = { failures: [], httpCalls: 0, httpMs: 0 };
+	const x = cronCtx(s, { stats, runEpoch: () => epoch });
+	const state = { dbState: { undoLog: s.u, sqlDb: s.db, sqlStorage: s.storage }, fault: {}, runEpoch: epoch, phpLock: { progress() {} }, stats, noteFailure() {}, undo: () => s.u, ENV: { SMTP_PLUGIN_RELAY: 'smtp.example:465', SMTP_PLUGIN_USER: 'u' } };
+	const h = {
+		write: s.write,
+		fail: (error = 'database or disk is full: SQLITE_FULL') => stats.failures.push({ seq: 1, sql: 'UPDATE t', error, src: 'storage' }),
+		boundary: (from = epoch) => routePhpMessage(state, JSON.stringify({ cronBoundary: 1 }), from),
+		txn: (op) => assert.equal(s.u.txnOp(s.db, s.storage, { op }).ok, true),
+		post: () => httpOp({ url: 'https://pay.example/charge', method: 'POST' }, { bootOrigin: 'https://shop.example', env: { HTTP_ALLOW_HOSTS: 'pay.example' }, dbState: state.dbState, oc: { ocCtx: null }, ovHeld: 0, stats }),
+		smtp: (dial) => {
+			state.smtpDial = dial;
+			return routePhpMessage(state, JSON.stringify({ pluginSmtp: { hostname: 'smtp.example', port: 465, recipients: ['a@example.org'], mime: 'Subject: x\r\n\r\nx', from: 'shop@example.org', username: 'u', password: 'p' } }), epoch);
+		},
+	};
+	const l = console.log;
+	const lines = [];
+	console.log = (line) => lines.push(String(line));
+	try {
+		const out = await cronFrame({ realTxn: true, sql: s.db, storage: s.storage, env: {} }, async () => { await job(h); return { cleaned: true }; }, x, mail);
+		return { out, lines };
+	} finally { console.log = l; }
+};
+const stubFetch = (t) => { const calls = []; t.mock.method(globalThis, 'fetch', async (u) => { calls.push(String(u)); return new Response('ok'); }); return calls; };
+const pushOrder = async (s, h) => {
+	if (s.value() === 'synced') return false;
+	await h.post();
+	h.write("UPDATE t SET v = 'synced' WHERE id = 1");
+	return true;
+};
+const rows = (s) => [...s.db.exec('SELECT v FROM t ORDER BY id').raw()].map((r) => r[0]);
+const frameStates = (s) => [...s.db.exec('SELECT state FROM _wp_frame').raw()].map((r) => r[0]);
+const READ_FAIL = 'Internal error in Durable Object storage caused object to be reset';
+
+for (const [kind, error] of [['write', 'database or disk is full: SQLITE_FULL'], ['read', READ_FAIL]]) {
+	test(`#4568 (a) a job POSTs and marks, then a failed ${kind}: one call over two legs, and the mark stays`, async (t) => {
+		const s = site();
+		const calls = stubFetch(t);
+		const first = await sendLeg(s, async (h) => { await pushOrder(s, h); h.fail(error); });
+		await sendLeg(s, async (h) => { await pushOrder(s, h); });
+		assert.equal(calls.length, 1);
+		assert.equal(s.value(), 'synced');
+		assert.equal(first.out.lostWrites, 1);
+		assert.equal(first.out.rolledBack, false);
+		assert.ok(!frameStates(s).includes('rolled-back'));
+	});
+	test(`#4568 (b) the job after a sending job has a failed ${kind}: its writes go, the record of the send stays`, async (t) => {
+		const s = site();
+		const calls = stubFetch(t);
+		const first = await sendLeg(s, async (h) => {
+			await h.boundary();
+			await pushOrder(s, h);
+			await h.boundary();
+			h.write("INSERT INTO t (id, v) VALUES (2, 'next job')"); // the unschedule of the next WP-Cron event is such a write
+			h.fail(error);
+		});
+		assert.deepEqual(rows(s), ['synced']);
+		assert.equal(calls.length, 1);
+		assert.equal(first.out.rolledBack, false, 'the leg kept rows after a send');
+		assert.ok(!frameStates(s).includes('rolled-back'));
+	});
+}
+
+test('#4568 (c) one action: the record after the POST, its completion and the next instance stay', async (t) => {
+	const s = site();
+	stubFetch(t);
+	await sendLeg(s, async (h) => {
+		await h.boundary();
+		h.write("UPDATE t SET v = 'in-progress' WHERE id = 1");
+		await h.post();
+		h.write("INSERT INTO t (id, v) VALUES (2, 'record')");
+		h.write("UPDATE t SET v = 'complete' WHERE id = 1");
+		h.write("INSERT INTO t (id, v) VALUES (3, 'next instance')");
+		h.fail();
+	});
+	assert.deepEqual(rows(s), ['complete', 'record', 'next instance']);
+});
+
+test('#4568 a kill after the POST and its mark: recovery keeps the mark and names no rollback', async (t) => {
+	const s = site();
+	stubFetch(t);
+	await s.recover();
+	s.u.arm(s.db, 'cron-kill', s.storage);
+	s.u.cronLeg(s.storage);
+	await httpOp({ url: 'https://pay.example/charge', method: 'POST' }, { bootOrigin: 'https://shop.example', env: { HTTP_ALLOW_HOSTS: 'pay.example' }, dbState: { undoLog: s.u, sqlDb: s.db }, oc: { ocCtx: null }, ovHeld: 0, stats: { httpCalls: 0, httpMs: 0 } });
+	s.write("UPDATE t SET v = 'synced' WHERE id = 1");
+	s.u.cronBoundary();
+	s.write("INSERT INTO t (id, v) VALUES (2, 'next job')");
+	const next = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true });
+	next.recover(s.db, s.storage);
+	assert.deepEqual(rows(s), ['synced']);
+	const fr = next.status(s.db, 'cron-kill');
+	assert.notEqual(fr.state, 'rolled-back');
+	assert.ok(fr.points > 0);
+});
+
+test('#4568 an SMTP send, a write, a failed read: one mail over two legs', async () => {
+	const s = site();
+	let dials = 0;
+	const dial = async () => { dials++; throw new Error('the server is away'); };
+	const job = async (h) => {
+		if (s.value() === 'mailed') return;
+		await h.smtp(dial);
+		h.write("UPDATE t SET v = 'mailed' WHERE id = 1");
+	};
+	await sendLeg(s, async (h) => { await job(h); h.fail(READ_FAIL); });
+	await sendLeg(s, job);
+	assert.equal(dials, 1);
+	assert.equal(s.value(), 'mailed');
+});
+
+test('#4568 a mail of the cron run is a send: the writes after it stay when a later write fails', async () => {
+	const s = site();
+	const sent = [];
+	const env = { MAIL_FROM: 'shop@store-under-test.com', EMAIL: { send: async (m) => { sent.push(m.to); return {}; } } };
+	const stats = {};
+	const job = async (mail) => sendLeg(s, async (h) => {
+		if (s.value() === 'mailed') return;
+		await mail.op({ to: 'a@buyer-under-test.com', subject: 'x', message: 'x', wp_cron: 1 });
+		h.write("UPDATE t SET v = 'mailed' WHERE id = 1");
+		h.fail();
+	}, { mail });
+	const tick = () => tickMailFor(env, null, () => 0, stats, {});
+	await job(tick());
+	await job(tick());
+	assert.equal(sent.length, 1);
+	assert.equal(s.value(), 'mailed');
+});
+
+test('#4568 control: a failed write with no send still rolls the leg back', async () => {
+	const s = site();
+	const { out } = await sendLeg(s, async (h) => { await h.boundary(); h.write("UPDATE t SET v = 'half' WHERE id = 1"); h.fail(); });
+	assert.equal(s.value(), 'v7200');
+	assert.equal(out.rolledBack, true);
+});
+
+test('#4568 the leg after a sending leg starts clean: its failed write rolls back', async (t) => {
+	const s = site();
+	stubFetch(t);
+	await sendLeg(s, async (h) => { await h.post(); h.write("UPDATE t SET v = 'synced' WHERE id = 1"); });
+	const { out } = await sendLeg(s, async (h) => { h.write("UPDATE t SET v = 'half' WHERE id = 1"); h.fail(); });
+	assert.equal(s.value(), 'synced');
+	assert.equal(out.rolledBack, true);
+});
+
+test('#4568 a boundary of an ended run does not end the hold of this run', async (t) => {
+	const s = site();
+	stubFetch(t);
+	await sendLeg(s, async (h) => {
+		await h.post();
+		await h.boundary(0);
+		h.write("UPDATE t SET v = 'synced' WHERE id = 1");
+		h.fail();
+	});
+	assert.equal(s.value(), 'synced');
+});
+
+test('#4568 a boundary outside a cron leg does nothing', async () => {
+	const s = site();
+	await s.start('page');
+	s.write("UPDATE t SET v = 'half' WHERE id = 1");
+	s.u.cronBoundary();
+	assert.equal(s.u.frameOpen(), true);
+	assert.ok(s.u.rollbackFrame(s.db, s.storage));
+	assert.equal(s.value(), 'v7200');
+});
+
+test('#4568 BEGIN after a send opens no frame: the mark before it stays, the transaction is undone', async (t) => {
+	const s = site();
+	stubFetch(t);
+	await sendLeg(s, async (h) => {
+		await h.post();
+		h.write("UPDATE t SET v = 'synced' WHERE id = 1");
+		h.txn('begin');
+		await h.boundary(); // a boundary with BEGIN open ends no hold
+		h.write("INSERT INTO t (id, v) VALUES (2, 'in txn')");
+		h.fail();
+	});
+	assert.deepEqual(rows(s), ['synced']);
+});
+
+test('#4568 ROLLBACK after a send takes back the writes of the transaction only', async (t) => {
+	const s = site();
+	stubFetch(t);
+	await sendLeg(s, async (h) => {
+		h.txn('begin');
+		h.write("INSERT INTO t (id, v) VALUES (2, 'before the send')");
+		await h.post();
+		h.write("INSERT INTO t (id, v) VALUES (3, 'undone')");
+		h.txn('rollback');
+		h.write("UPDATE t SET v = 'synced' WHERE id = 1");
+		h.fail();
+	});
+	assert.deepEqual(rows(s), ['synced', 'before the send']);
+});
+
+test('#4568 a failed close after a send keeps the rows and reports the failure', async (t) => {
+	const s = site();
+	stubFetch(t);
+	const { out, lines } = await sendLeg(s, async (h) => {
+		await h.post();
+		h.write("UPDATE t SET v = 'synced' WHERE id = 1");
+		s.ctl.failOn = /INSERT INTO _wp_frame /;
+	});
+	s.ctl.failOn = null;
+	await s.recover();
+	assert.equal(s.value(), 'synced');
+	assert.equal(out.rolledBack, false);
+	assert.ok(lines.some((l) => l.includes('"phase":"frame-close"')));
+	assert.ok(!frameStates(s).includes('rolled-back'));
+});
+
+test('#4568 a file made after a send is not recorded, so no later rollback deletes it', async (t) => {
+	const s = site();
+	stubFetch(t);
+	await sendLeg(s, async (h) => {
+		await h.post();
+		assert.equal(s.u.r2Created(s.db, 'wp-content/uploads/a.pdf'), false);
+		assert.equal(s.u.r2Tracking(), false);
+	});
+});
+
+test('#4568 a commit point that fails before a mail sends nothing and is a failure of the run', async () => {
+	const s = site();
+	const sent = [];
+	const env = { MAIL_FROM: 'shop@store-under-test.com', EMAIL: { send: async (m) => { sent.push(m.to); return {}; } } };
+	const mail = tickMailFor(env, null, () => 0, {}, {});
+	let reply;
+	const { lines } = await sendLeg(s, async () => {
+		s.ctl.failOn = /INSERT INTO _wp_frame /;
+		reply = await mail.op({ to: 'a@buyer-under-test.com', subject: 'x', message: 'x', wp_cron: 1 });
+		s.ctl.failOn = null;
+	}, { mail });
+	assert.equal(reply.ok, false);
+	assert.equal(sent.length, 0);
+	assert.ok(lines.some((l) => l.includes('mail-commit-point-failed')));
+});

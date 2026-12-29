@@ -29,7 +29,7 @@ function ctx(over = {}) {
 		getEnv: () => state.env, runEpoch: () => state.epoch, failureSeq: () => state.seq,
 		withPhp: async (fn, o) => { calls.push(['withPhp', o]); return fn(); }, dropRuntime: () => calls.push('dropRuntime'),
 		deleteFrameR2: async () => {},
-		undo: () => ({ recover: () => { calls.push('recover'); return null; }, stranded: () => false, arm: (sql, id) => calls.push(['arm', sql, /^cron-\d+-[a-z0-9]+$/.test(id)]), end: () => calls.push('end'), rollbackFrame: () => ({ undone: 1, req: 'r' }), status: () => ({ state: 'rolled-back', points: 0 }) }),
+		undo: () => ({ recover: () => { calls.push('recover'); return null; }, stranded: () => false, arm: (sql, id) => calls.push(['arm', sql, /^cron-\d+-[a-z0-9]+$/.test(id)]), cronLeg: () => {}, end: () => calls.push('end'), rollbackFrame: () => ({ undone: 1, req: 'r' }), status: () => ({ state: 'rolled-back', points: 0 }) }),
 		setTickMail: (m) => { state.tickMail = m; calls.push(['tickMail', m === null ? 'null' : 'set']); },
 		...over,
 	};

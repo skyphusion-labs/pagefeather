@@ -492,3 +492,23 @@ test('#1135 index.js: emailOp pre-checks the recipients before the tick op or th
 	assert.match(body, /mail\.tickMail\.counts\.droppedUndeliverable \+= nUndeliverable; mail\.tickMail\.counts\.refusedAllowlist \+= nNotAllowed;/);
 	assert.doesNotMatch(src, /const dropped = toSend\.reduce/, 'the after-the-handoff count (#1142 draft) is gone: one path');
 });
+
+// #4568: the boundary goes out before the reschedule and the unschedule. After them it would leave them saved with no
+// frame, and an event that then failed would not run again.
+test('runCron: each WP-Cron event starts with a boundary, before its reschedule and unschedule', (t) => {
+	if (spawnSync('php', ['-v']).status !== 0) return t.skip('no php CLI');
+	const stubs = CRON_STUBS
+		.replace("function wp_unschedule_event( $ts, $h, $a ) { ", "function wp_unschedule_event( $ts, $h, $a ) { fwrite( STDERR, \"unschedule\\n\" ); ")
+		.replace("function wp_reschedule_event( $ts, $s, $h, $a, $i = 0 ) { ", "function wp_reschedule_event( $ts, $s, $h, $a, $i = 0 ) { fwrite( STDERR, \"reschedule\\n\" ); ")
+		+ "function post_message_to_js( $m ) { fwrite( STDERR, key( json_decode( $m, true ) ) . \"\\n\" ); return '1'; }\n";
+	const d = mkdtempSync(join(tmpdir(), 'cron-boundary-'));
+	try {
+		writeFileSync(join(d, 'stubs.php'), stubs);
+		writeFileSync(join(d, 'cron.php'), renderCron().replace("require '/wordpress/wp-load.php';", "require '" + join(d, 'stubs.php') + "';"));
+		const r = spawnSync('php', ['-n', join(d, 'cron.php')], { env: { ...process.env, STUB_UNSCHED_OK: '1', STUB_RESCHED_OK: '1', STUB_SCHEDULE: 'hourly' }, encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr + r.stdout);
+		assert.deepEqual(r.stderr.split('\n').slice(0, 4), ['cronBoundary', 'reschedule', 'unschedule', 'cronMark']);
+	} finally {
+		rmSync(d, { recursive: true, force: true });
+	}
+});
