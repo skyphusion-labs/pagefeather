@@ -23,7 +23,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import kinds as K  # noqa: E402
-from parallel import group_age  # noqa: E402
+GROUP_WAIT_SECS = 1800   # #4895: how long the group of a box with no known instance waits, from the first pass that saw it, on the clock of the caller  # noqa: E402
 import logsafe as LS  # noqa: E402
 
 RETRY_LIMIT = 3
@@ -41,7 +41,7 @@ KEPT_CODES = frozenset({
     "AZURE_HOST_REFUSED", "AZURE_NOT_GONE", "AZURE_RULE_REFUSED", "AZURE_RULE_UNPROVEN",
     "AZURE_RULE_UNREADABLE", "BOXLOG_NOT_GONE", "CF_NOT_CLEAN", "CREDS_PRESENT", "OPS_ERROR", "R2_NOT_EMPTY",
     "STEM_NOT_OWNED", "TOKEN_ID_REFUSED", "TOKEN_LIST_UNREADABLE", "TOKEN_NAME_REFUSED",
-    "TOKEN_NOT_GONE", "VULTR_GROUP_UNDATED", "VULTR_GROUP_YOUNG", "VULTR_ID_BAD", "VULTR_LABEL_REFUSED", "VULTR_NOT_GONE",
+    "TOKEN_NOT_GONE", "VULTR_GROUP_YOUNG", "VULTR_ID_BAD", "VULTR_LABEL_REFUSED", "VULTR_NOT_GONE",
 })
 
 
@@ -76,10 +76,11 @@ def azure_server_for(stem, host):
 
 
 class Teardown:
-    def __init__(self, ops, stems, protected_tokens=(), sleep=time.sleep, had_instance=(), now=time.time):
+    def __init__(self, ops, stems, protected_tokens=(), sleep=time.sleep, had_instance=(), now=time.time, group_seen=None):
         self.ops, self.stems, self.protected = ops, frozenset(stems), frozenset(protected_tokens)
         self.sleep, self.now = sleep, now
         self.had_instance = set(had_instance)   # stems whose instance is known to have existed
+        self.group_seen = dict(group_seen or {})   # stem -> first second a pass saw its group with no known instance; COLLECT saves it
         self.errors = {}
         self.details = {}   # stem -> {item: fixed words}; this pass only, never saved to the checkpoint
         for s in self.stems:
@@ -102,9 +103,10 @@ class Teardown:
         if c != 200 or label != label_for(stem, what):   # postern-mail and every resident end here: no DELETE is sent
             raise Kept("VULTR_LABEL_REFUSED")
         if what == "firewall" and stem not in self.had_instance:
-            age = group_age(self.ops.vultr_group_created(vid), self.now())
-            if age != "old":
-                raise Kept("VULTR_GROUP_YOUNG" if age == "young" else "VULTR_GROUP_UNDATED")
+            now = int(self.now())
+            self.group_seen[stem] = min(self.group_seen.get(stem, now), now)   # never a time of Vultr: its group date has no zone. A time past now is reset to now
+            if now - self.group_seen[stem] < GROUP_WAIT_SECS:
+                raise Kept("VULTR_GROUP_YOUNG")
         self.ops.vultr_delete(what, vid)
         c2, _ = self.ops.vultr_get(what, vid)
         if c2 != 404:

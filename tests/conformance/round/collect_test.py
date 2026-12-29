@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Tests of the COLLECT pass against the fakes (#2762, #2763; ernst TM-CA1216 MUST 15, 18, 19, 25, 26, 27, 29).
 Run: python3 -I tests/conformance/round/collect_test.py. A full record goes from open to closed with rows; each failure class of #2763 has a case that goes red without its handling."""
-import datetime
 import os
 import sys
 import unittest
@@ -9,7 +8,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import collect as CO  # noqa: E402
-import collect_io as IO  # noqa: E402
+import cstate as CS  # noqa: E402
 import results as R  # noqa: E402
 import teardown as T  # noqa: E402
 from kinds import Refused  # noqa: E402
@@ -280,33 +279,69 @@ class Classes(unittest.TestCase):
         self.assertTrue(o["closed"])
         self.assertFalse(st.cstate()["hold"])
 
-    def test_a_young_group_of_a_box_START_never_recorded_waits_without_using_a_try(self):   # #4895
+    # ---- #4895: the group of a box with no known instance waits GROUP_WAIT_SECS from the first pass that SAW it, on the clock of COLLECT ----
+    VG = "00000008-0000-0000-0000-000000000008"
+
+    def unclear_create(self):
         st, ops, rec = F.build(state="minted")
-        vid = "00000008-0000-0000-0000-000000000008"
         ops.td.vultr["instance"].clear()
         ops.td.vultr["firewall"].clear()
-        ops.td.vultr["firewall"][vid] = "pfbox-%s sentinel" % STEM
-        ops.td.created[vid] = datetime.datetime.fromtimestamp(F.NOW - 60, datetime.timezone.utc).isoformat()
-        issues = []
-        for _ in range(T.RETRY_LIMIT + 3):
-            o = run(st, ops)
-            issues += o["issues"]
-            self.assertEqual((o["status"], o["rows"]), ("open", []))
-        self.assertEqual(issues, [])
-        self.assertFalse(st.cstate()["hold"])
-        self.assertIn(vid, ops.td.vultr["firewall"])
-        o = run(st, ops, F.NOW + 1800)
+        ops.td.vultr["firewall"][self.VG] = "pfbox-%s sentinel" % STEM
+        return st, ops
+
+    def seen(self, st):
+        return st.cstate()["boxes"][STEM].get("group_seen")
+
+    def test_two_passes_ten_minutes_apart_keep_the_group_and_the_pass_at_thirty_minutes_deletes_it(self):
+        st, ops = self.unclear_create()
+        o = run(st, ops)
+        self.assertEqual((o["status"], o["rows"], o["codes"].count("START_KILLED"), self.seen(st)), ("open", [], 1, F.NOW))
+        for later in (600, T.GROUP_WAIT_SECS - 1):
+            o = run(st, ops, F.NOW + later)
+            self.assertEqual((o["rows"], o["issues"], self.seen(st)), ([], [], F.NOW))
+        self.assertIn(self.VG, ops.td.vultr["firewall"])
+        self.assertEqual((st.cstate()["hold"], st.cstate()["boxes"][STEM]["kept_tries"]), (False, 0))
+        o = run(st, ops, F.NOW + T.GROUP_WAIT_SECS)
         self.assertTrue(o["closed"])
         self.assertEqual(ops.td.vultr["firewall"], {})
 
-    def test_the_adapter_reads_the_creation_time_of_a_firewall_group(self):   # #4895
-        calls, answer = [], [(200, {"firewall_group": {"id": "v", "date_created": "2026-01-01T00:00:00+00:00"}})]
-        ops = IO.BrokerOps.__new__(IO.BrokerOps)
-        ops.b = type("B", (), {"vultr_api": staticmethod(lambda m, p: (calls.append((m, p)), answer[0])[1])})
-        self.assertEqual(ops.vultr_group_created("v"), "2026-01-01T00:00:00+00:00")
-        answer[0] = (500, {})
-        self.assertIsNone(ops.vultr_group_created("v"))
-        self.assertEqual(calls[0], ("GET", "/firewalls/v"))
+    def reseal(self, st, edit):
+        cs = st.cstate()
+        edit(cs["boxes"][STEM])
+        st.cs_bytes = CS.seal(cs, st.key)
+
+    def test_a_checkpoint_with_no_first_sight_loads_and_the_first_sight_is_saved_when_nothing_else_changed(self):
+        st, ops = self.unclear_create()
+        run(st, ops)
+        self.reseal(st, lambda box: box.pop("group_seen"))
+        run(st, ops, F.NOW + 600)
+        self.assertEqual(self.seen(st), F.NOW + 600)
+        for bad in (-1, True, "2026-12-29 15:41:01", 1.5):
+            with self.assertRaises(Refused):
+                self.reseal(st, lambda box: box.update(group_seen=bad))
+
+    def test_a_first_sight_later_than_now_is_reset_to_now(self):
+        st, ops = self.unclear_create()
+        run(st, ops)
+        self.reseal(st, lambda box: box.update(group_seen=F.NOW + 10 ** 6))
+        run(st, ops, F.NOW + 10)
+        self.assertEqual(self.seen(st), F.NOW + 10)
+
+    def test_the_group_of_a_spare_made_long_after_the_record_waits_from_its_first_sight(self):
+        st, ops, rec = F.build()
+        ops.status[STEM], ops.outputs[STEM] = "FAILED", F.stop_output("apt failed", 10)
+        self.assertGreater(F.NOW - rec["created"], T.GROUP_WAIT_SECS)
+
+        def unclear(stem, view):
+            ops.td.vultr["firewall"][self.VG] = "pfbox-%s sentinel" % stem
+            raise Refused("BOX_CREATE_FAILED", "x")
+        ops.start_box = unclear
+        self.assertFalse(run(st, ops)["closed"])
+        self.assertEqual(st.cstate()["boxes"][SPARE]["group_seen"], F.NOW)
+        self.assertFalse(run(st, ops, F.NOW + 600)["closed"])
+        self.assertIn(self.VG, ops.td.vultr["firewall"])
+        self.assertTrue(run(st, ops, F.NOW + T.GROUP_WAIT_SECS)["closed"])
+        self.assertEqual(ops.td.vultr["firewall"], {})
 
     def test_kept_details_allow_only_fixed_stems_items_and_codes(self):
         result = {

@@ -383,10 +383,6 @@ class BrokerOps:
         c, d = self.b.vultr_api("GET", p)
         return c, (((d or {}).get(k) or {}).get(lab) if c == 200 else None)
 
-    def vultr_group_created(self, vid):
-        c, d = self.b.vultr_api("GET", self._vp("firewall", vid)[0])
-        return ((d or {}).get("firewall_group") or {}).get("date_created") if c == 200 else None
-
     def vultr_delete(self, what, vid):
         return self.b.vultr_api("DELETE", self._vp(what, vid)[0])[0]
 

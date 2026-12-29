@@ -258,7 +258,7 @@ def run_collect(store, ops, now, *, log_kept=None, saved=None):
     ent = {e["stem"]: e for e in rec["stems"]}
     for s in ent:
         cs["boxes"].setdefault(s, CS.box_entry())
-    td = T.Teardown(ops.td, sorted(ent), protected_tokens=getattr(ops, "protected_tokens", ()), had_instance=[s for s in ent if ent[s].get("instance_id")], now=lambda: now)
+    td = T.Teardown(ops.td, sorted(ent), protected_tokens=getattr(ops, "protected_tokens", ()), had_instance=[s for s in ent if ent[s].get("instance_id")], now=lambda: now, group_seen={s: c["group_seen"] for s, c in cs["boxes"].items() if s in ent and c.get("group_seen") is not None})
     firsts = set(_firsts(rec).values())
 
     errors = {}
@@ -270,6 +270,8 @@ def run_collect(store, ops, now, *, log_kept=None, saved=None):
             _one_failed(ent[stem], cs["boxes"][stem], stem, out)
     _canary_abort(rec, cs, V, ent, td, ops, out, now, tag, firsts, store, errors)
     _finish(rec, cs, V, ent, td, out, tag, firsts, now, store)
+    for s, t in td.group_seen.items():
+        cs["boxes"][s]["group_seen"] = t   # #4895: after _finish, so the final listing counts too; a new value is a change, so _meaningful saves it
     cs["hold"] = any(e["state"] == "kept" and cs["boxes"][s]["kept_tries"] > T.RETRY_LIMIT for s, e in ent.items())
     if _meaningful(rec, rec0, cs, cs0):
         cs["date"] = cs["date"] or _date(now)

@@ -26,7 +26,6 @@ class FakeOps:
         self.azure_lag = {}   # (host, rule) -> reads that still answer 200 after the DELETE (ARM deletes a rule asynchronously)
         self.azure_pending = {}
         self.calls = []
-        self.created = {}   # firewall id -> date_created; a group a test does not date is old
         self.creds = 404
         self.r2_ok = True
         self.boxlog = {"delete": 200, "get": 404, "gone": True}   # the answer of boxlog_delete (pf#3323)
@@ -44,9 +43,6 @@ class FakeOps:
             return 500, None
         t = self.vultr[what]
         return (200, t[vid]) if vid in t else (404, None)
-
-    def vultr_group_created(self, vid):
-        return self.created.get(vid, "2000-01-01T00:00:00+00:00")
 
     def vultr_delete(self, what, vid):
         self.calls.append(("vultr_delete", what, vid))

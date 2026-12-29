@@ -1,6 +1,6 @@
 """Portable broker (pagefeather #2760, epic #2758): the TM-CA1216 MUSTs the library carries. Each test has a control that passes and a case that goes red. Offline; every id is fake.
 MUST 4 and 17: one owned rule per resource kind (Vultr label, Azure rule name). MUST 25: ids in a log are cut to 8 characters. MUST 18: no fetch before the token is gone."""
-import datetime, hashlib, io, json, os, re, tempfile, time, unittest
+import hashlib, io, json, os, re, tempfile, unittest
 from unittest.mock import patch
 from contextlib import redirect_stdout
 from _h import b, par, B4Case, FakeCF, OUT, ok
@@ -176,14 +176,14 @@ class OwnedVultrDelete(B4Case):
         b.vultr_api = self._va
         super().tearDown()
 
-    def api(self, label, key="instance", lab="label", created="2000-01-01T00:00:00+00:00"):
+    def api(self, label, key="instance", lab="label"):
         state = {"gone": False}
 
         def f(method, path):
             self.calls.append((method, path))
             if method == "DELETE":
                 state["gone"] = True; return 204, {}
-            return (404, {}) if state["gone"] else (200, {key: {lab: label, "date_created": created}})
+            return (404, {}) if state["gone"] else (200, {key: {lab: label}})
         b.vultr_api = f
 
     def test_a_resident_label_is_never_sent_a_delete(self):
@@ -198,30 +198,29 @@ class OwnedVultrDelete(B4Case):
         self.assertEqual((r["delete"], r["get"], r["gone"]), (204, 404, True))
 
     def test_a_firewall_group_needs_the_sentinel_description(self):
+        b.note_instance(STEM)
+        self.addCleanup(b.HAD_INSTANCE.discard, STEM)
         self.api("postern-mail", "firewall_group", "description")
         with self.assertRaises(b.Refused): b.owned_vultr_delete(STEM, VID, "firewall")
         self.assertNotIn("DELETE", [c[0] for c in self.calls])
         self.calls.clear(); self.api("pfbox-" + STEM + " sentinel", "firewall_group", "description")
         self.assertTrue(b.owned_vultr_delete(STEM, VID, "firewall")["gone"])
 
-    def group(self, age_s):
+    def group(self):
         b.HAD_INSTANCE.discard(STEM)
         self.addCleanup(b.HAD_INSTANCE.discard, STEM)
-        made = datetime.datetime.fromtimestamp(time.time() - age_s, datetime.timezone.utc).isoformat()
         self.calls.clear()
-        self.api("pfbox-" + STEM + " sentinel", "firewall_group", "description", made)
+        self.api("pfbox-" + STEM + " sentinel", "firewall_group", "description")
 
-    def test_a_young_group_of_a_stem_with_no_known_instance_is_not_sent_a_delete(self):   # #4895
-        self.group(60)
+    def test_a_group_of_a_stem_with_no_known_instance_is_never_sent_a_delete(self):   # #4895
+        self.group()
         r = b.owned_vultr_delete(STEM, VID, "firewall")
-        self.assertEqual((r["gone"], r["young"], [c[0] for c in self.calls]), (False, True, ["GET"]))
-        self.group(par.YOUNG_GROUP_SECS + 60)
-        self.assertTrue(b.owned_vultr_delete(STEM, VID, "firewall")["gone"])
-        self.group(60)
+        self.assertEqual((r["gone"], r["waiting"], [c[0] for c in self.calls]), (False, True, ["GET"]))
+        self.group()
         b.note_instance(STEM)
         self.assertTrue(b.owned_vultr_delete(STEM, VID, "firewall")["gone"])
 
-    def test_the_instance_this_process_deleted_frees_its_young_group(self):
+    def test_the_instance_this_process_deleted_frees_its_group(self):
         b.HAD_INSTANCE.discard(STEM)
         self.addCleanup(b.HAD_INSTANCE.discard, STEM)
         self.api("pfbox-" + STEM)
@@ -231,7 +230,7 @@ class OwnedVultrDelete(B4Case):
     def destroy(self, leftovers):
         halts = []
         sentinel = "pfbox-%s sentinel" % STEM
-        young = {"delete": None, "get": 200, "gone": False, "young": True}
+        young = {"delete": None, "get": 200, "gone": False, "waiting": True}
         with patch.object(b, "vultr_list", lambda path, key: [{"id": VID, "description": sentinel}]), \
                 patch.object(b, "owned_vultr_delete", lambda stem, vid, what="instance": young), \
                 patch.object(b, "vultr_leftovers", lambda stem=None: leftovers), \
@@ -246,13 +245,6 @@ class OwnedVultrDelete(B4Case):
         self.assertEqual((r["gone"], r["waiting"], halts), (False, True, []))
         r, halts = self.destroy({"instances": ["pfbox-" + STEM], "firewall_groups": [sentinel]})
         self.assertEqual((r["gone"], r["waiting"], len(halts)), (False, False, 1))
-
-    def test_the_age_of_a_group(self):
-        now = 1_800_000_000.0
-        at = lambda s: datetime.datetime.fromtimestamp(now + s, datetime.timezone.utc).isoformat()
-        for made, want in ((at(0), "young"), (at(-par.YOUNG_GROUP_SECS + 1), "young"), (at(-par.YOUNG_GROUP_SECS), "old"), (at(60), "young"),
-                           (at(par.YOUNG_GROUP_SECS + 60), "undated"), (None, "undated"), ("", "undated"), ("2027-01-15T08:00:00", "undated")):
-            self.assertEqual(par.group_age(made, now), want, made)
 
     def test_a_non_uuid_id_is_refused_before_any_call(self):
         self.api("pfbox-" + STEM)

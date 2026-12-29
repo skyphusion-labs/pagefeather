@@ -897,23 +897,3 @@ def host_for_box(receipt, stem):
                 raise Refused("box %s has no sprint database host in the preflight receipt (MUST 17)" % stem)
             return h
     raise Refused("box %s is not in the preflight receipt" % stem)
-
-
-# #4895: a create with no clear answer keeps its firewall group, because Vultr can still make the instance, and an instance without a group takes all inbound.
-# A teardown that knows of no instance of the stem therefore leaves a group younger than this for a later pass.
-YOUNG_GROUP_SECS = 1800
-
-
-def group_age(date_created, now):
-    """"young", "old" or "undated" for the `date_created` of a Vultr firewall group. "undated" (no time, no zone, not a time, or further ahead of `now` than the window)
-    is not proof that the group may be deleted."""
-    try:
-        made = datetime.datetime.fromisoformat(str(date_created).replace("Z", "+00:00"))
-    except ValueError:
-        return "undated"
-    if made.tzinfo is None:
-        return "undated"
-    age = now - made.timestamp()
-    if age < -YOUNG_GROUP_SECS:
-        return "undated"
-    return "young" if age < YOUNG_GROUP_SECS else "old"

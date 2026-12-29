@@ -124,7 +124,7 @@ def validate(cs, run_id=None):
     for s, b in cs["boxes"].items():
         if STEM_RE.fullmatch(s) is None:
             raise Refused("CSTATE_BOX_STEM", "a collect box entry has a bad stem")
-        if not isinstance(b, dict) or set(b) != set(box_entry()):
+        if not isinstance(b, dict) or set(b) - {"group_seen"} != set(box_entry()):   # group_seen (#4895) is optional: a state written before it has none
             raise Refused("CSTATE_BOX_KEYS", "a collect box entry has an unknown key", s)   # the stem passed STEM_RE: a fixed-shape name
         bad = _end_bad(b["end"])
         if bad:
@@ -135,6 +135,8 @@ def validate(cs, run_id=None):
             raise Refused("CSTATE_BOX_RERUNS", "a collect box entry has a bad reruns", s)
         if not isinstance(b["issue_opened"], bool):
             raise Refused("CSTATE_BOX_ISSUE_OPENED", "a collect box entry has a bad issue_opened", s)
+        if b.get("group_seen") is not None and not _int(b["group_seen"], 10 ** 11):
+            raise Refused("CSTATE_BOX_GROUP_SEEN", "a collect box entry has a bad group_seen", s)
         if not isinstance(b["rerun_of"], str) or (b["rerun_of"] != "" and STEM_RE.fullmatch(b["rerun_of"]) is None):
             raise Refused("CSTATE_BOX_RERUN_OF", "a collect box entry has a bad rerun_of", s)
         if not isinstance(b["teardown"], dict) or any(k.split(":")[0] not in ITEM_KEYS + ("instance", "firewall", "azure_rule") or not isinstance(v, str) or not ITEM_RE.fullmatch(v) for k, v in b["teardown"].items()):

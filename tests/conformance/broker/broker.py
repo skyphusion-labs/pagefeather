@@ -3002,7 +3002,7 @@ def note_instance(stem):
 def destroy_box(stem, instance_id=None):
     """STEP: destroy the box and read it gone. With the state of box.py (START's process) it runs box.py destroy (instance, firewall and creds objects read back). Without (COLLECT, a fresh process) it deletes
     the instance by the id of the run record through owned_vultr_delete (label must be exactly pfbox-<stem>) and the firewall group by the same grammar. Then the Vultr leftover list for this stem and the purge of
-    box/<stem>/ in R2. Any item not proven gone halts the account, except a young firewall group of a stem with no known instance, which is left on purpose
+    box/<stem>/ in R2. Any item not proven gone halts the account, except the firewall group of a stem with no known instance, which is left on purpose
     (#4895: "gone" is False, "waiting" is True, COLLECT deletes it later). Returns {"rc", "vultr_leftovers", "r2_purge", "gone", "waiting"}."""
     _delete_stem_of_lane(stem)
     waiting = False
@@ -3019,7 +3019,7 @@ def destroy_box(stem, instance_id=None):
             for g in vultr_list("/firewalls", "firewall_groups"):
                 if g.get("description") == "%s%s sentinel" % (BOX_LABEL_PREFIX, stem):
                     r = owned_vultr_delete(stem, g["id"], what="firewall")
-                    if r.get("young"):
+                    if r.get("waiting"):
                         waiting = True
                     else:
                         rc = rc or (0 if r.get("gone") else 1)
@@ -3083,9 +3083,7 @@ def owned_vultr_delete(stem, vid, what="instance"):
     if not par.vultr_owned(stem, name, what):
         raise Refused("refused to delete Vultr %s %s: its label is not pfbox-%s" % (what, vid[:8], stem))
     if what == "firewall" and stem not in HAD_INSTANCE:
-        age = par.group_age(d[key].get("date_created"), time.time())
-        if age != "old":
-            return {"delete": None, "get": c, "gone": False, "young": age == "young"}
+        return {"delete": None, "get": c, "gone": False, "waiting": True}   # #4895: an instance can still appear. COLLECT times the wait; Vultr's group date has no zone
     dc, _ = vultr_api("DELETE", base + vid)
     gc, _ = vultr_api("GET", base + vid)
     if what == "instance" and gc == 404:
