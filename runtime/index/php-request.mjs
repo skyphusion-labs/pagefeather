@@ -481,6 +481,8 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			// cache: the .bin files written during the request (opcachePlain, stats.opRewrites).
 			const wantOpcache = booted || (spikeOk && req.headers.get('x-perf-opcache') === '1');
 			const op0 = wantOpcache ? opcacheMark(await opcacheStats(php), php) : null;
+			// #4957: the lock can end this run during that await. PHP must not start then, and the upload marks below are the next run's.
+			if (runEpochAtStart !== workerState.runEpoch) throw new RunEnded();
 			workerState.lastR2Trace = null; // #1424: this request's R2 trace only
 			const tPhp = Date.now();
 			// #1039: approach A marks each R2 key this request creates. Armed here, after the early returns, so a
