@@ -83,54 +83,34 @@ sql_mode_new_site() {
   echo "  new site: HYPERDRIVE_SQL_MODE=$HYPERDRIVE_SQL_MODE (the default; set it empty for none)"
 }
 
-# #4909: deploy.sh VARIANT=a when the run set no HYPERDRIVE_SQL_MODE. One GET of the live Worker settings chooses it,
-# before any change: no Worker and no recorded inputs is a new site (the default), a live Worker keeps its value or its
-# none, and every other case is refused, because the database can hold data. Only the value of HYPERDRIVE_SQL_MODE
-# leaves the parser. $1 = the Terraform dir, $2 = NAME. Needs CF_API, cf_curl and recorded_deploy_inputs.
+# #4909: deploy.sh VARIANT=a when the run set no HYPERDRIVE_SQL_MODE, before any change: no Worker and no recorded
+# inputs is a new site (the default), a live Worker keeps the value or the none of its serving version (/settings can
+# be stale, #1063), and every other case is refused, because the database can hold data. $1 = the Terraform dir,
+# $2 = NAME, $3 = the answer of mysql_hyperdrive_version (absent, or the version id at 100%, which the deploy checks
+# again before the upload). Needs CF_API, mysql_transport_read and recorded_deploy_inputs.
 sql_mode_refuse() {
   echo "HYPERDRIVE_SQL_MODE: $1. The run gave no mode and the database can hold data, so deploy.sh does not choose one. Set HYPERDRIVE_SQL_MODE to the value the site had, or set HYPERDRIVE_SQL_MODE= (empty) for none. Nothing was changed. (#4909)" >&2
   return 2
 }
-SQL_MODE_PARSE='
-import json, re, sys
-def out(s):
-    print(s)
-    sys.exit(0)
-body, _, status = sys.stdin.buffer.read().decode("utf-8", "replace").rpartition("\n")
-if status == "404":
-    out("absent")
-if status != "200":
-    out("status " + status if re.fullmatch("[1-9][0-9]{2}", status) else "failed")
-try:
-    reply = json.loads(body)
-    bindings = reply["result"]["bindings"]
-    assert reply["success"] is True and isinstance(bindings, list)
-    found = [b for b in bindings if b.get("name") == "HYPERDRIVE_SQL_MODE"]
-    if not found:
-        out("mode ")
-    assert len(found) == 1 and found[0]["type"] == "plain_text" and "\n" not in found[0]["text"]
-    out("mode " + found[0]["text"])
-except Exception:
-    out("unreadable")
-'
 sql_mode_live() {
   local answer kept mode
   [ -z "${HYPERDRIVE_SQL_MODE+x}" ] || return 0
-  answer=$(set -o pipefail; cf_curl -s -m 30 -w '\n%{http_code}' "$CF_API/accounts/$ACCOUNT_ID/workers/scripts/$2/settings" | python3 -I -c "$SQL_MODE_PARSE") || answer=failed
+  if [ "$3" = absent ]; then
+    kept=$(recorded_deploy_inputs "$1" "$2") || { sql_mode_refuse "there is no Worker $2 and the recorded inputs of the site cannot be read"; return 2; }
+    [ -z "$kept" ] || { sql_mode_refuse "the site $2 has recorded inputs but there is no Worker $2"; return 2; }
+    sql_mode_new_site ""
+    return
+  fi
+  answer=$(mysql_transport_read sql-mode "$CF_API/accounts/$ACCOUNT_ID/workers/scripts/$2/versions/$3") ||
+    { sql_mode_refuse "the mode of the serving version of Worker $2 could not be read"; return 2; }
   case "$answer" in
-    absent)
-      kept=$(recorded_deploy_inputs "$1" "$2") || { sql_mode_refuse "there is no Worker $2 and the recorded inputs of the site cannot be read"; return 2; }
-      [ -z "$kept" ] || { sql_mode_refuse "the site $2 has recorded inputs but there is no Worker $2"; return 2; }
-      sql_mode_new_site "" ;;
-    "mode ") echo "  live Worker $2: no HYPERDRIVE_SQL_MODE, so none" ;;
-    "mode "*)
-      mode=${answer#mode }
+    none | mode:) echo "  live Worker $2: no HYPERDRIVE_SQL_MODE, so none" ;;
+    mode:*)
+      mode=${answer#mode:}
       caps_check_mode "$mode" || { sql_mode_refuse "the value on the live Worker $2 is not allowed"; return 2; }
       HYPERDRIVE_SQL_MODE=$mode; export HYPERDRIVE_SQL_MODE
       echo "  live Worker $2: HYPERDRIVE_SQL_MODE=$mode (kept)" ;;
-    "status "*) sql_mode_refuse "the read of the settings of Worker $2 answered HTTP ${answer#status }" ;;
-    unreadable) sql_mode_refuse "the settings of Worker $2 could not be read from the answer (HTTP 200)" ;;
-    *) sql_mode_refuse "the read of the settings of Worker $2 failed" ;;
+    *) sql_mode_refuse "the mode of the serving version of Worker $2 could not be read"; return 2 ;;
   esac
 }
 

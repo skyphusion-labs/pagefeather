@@ -72,6 +72,16 @@ export function checkBudget(config, text, say) {
   say('mysql_budget: checked now only. The upload by hand is not checked again, and a later change of a limit is not seen.');
 }
 
+// #4909: the one value that leaves a version's bindings for deploy.sh: 'none', or 'mode:<value>'.
+function sqlMode(bindings) {
+  const found = bindings.filter(binding => binding?.name === 'HYPERDRIVE_SQL_MODE');
+  if (!found.length) return 'none';
+  const [{ type, text }] = found;
+  requireValid(found.length === 1 && type === 'plain_text' && typeof text === 'string' && !/[\u0000-\u001f\u007f]/.test(text),
+    'mysql_transport_refused: HYPERDRIVE_SQL_MODE of the serving version is not one plain text value.');
+  return 'mode:' + text;
+}
+
 function run(action, limits) {
   if (action === 'stage') {
     console.error(DIRECT_EXPOSURE);
@@ -82,7 +92,7 @@ function run(action, limits) {
     checkBudget(readFileSync(0, 'utf8'), limits, line => console.error(line));
     return 'checked';
   }
-  requireValid(action === 'version' || action === 'bindings', readHelp);
+  requireValid(action === 'version' || action === 'bindings' || action === 'sql-mode', readHelp);
   const raw = readFileSync(0, 'utf8');
   const status = raw.match(/\n([0-9]{3})$/)?.[1];
   const step = action === 'version' ? 'deployments' : 'version bindings';
@@ -97,9 +107,10 @@ function run(action, limits) {
   }
   requireValid(reply?.success === true, 'mysql_transport_refused: Cloudflare API rejected the ' + step +
     ' read (HTTP 200). Check API access and retry.');
-  if (action === 'bindings') {
+  if (action === 'bindings' || action === 'sql-mode') {
     const bindings = reply.result?.resources?.bindings;
     requireValid(Array.isArray(bindings), readHelp);
+    if (action === 'sql-mode') return sqlMode(bindings);
     requireValid(mysqlTransport(bindings) === 'hyperdrive',
       'mysql_transport_refused: this deploy requires exactly one binding named HYPERDRIVE of type hyperdrive and no direct secrets. Check NAME, the Worker variant and its live bindings.');
     return 'hyperdrive';

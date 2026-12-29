@@ -32,8 +32,8 @@
 # ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION; see
 # runtime/php/hyperdrive-sql-mode.php. A comma list of the allowed mode names,
 # deploy/provision/provider-caps.mjs; empty means none. Unset (#4909): the script
-# reads the live Worker once, before any change. A live Worker keeps its value or
-# its none. A new site (no Worker, no recorded inputs) gets the example above.
+# reads the live Worker before any change. A live Worker keeps the value or the
+# none of its serving version (the one at 100%). A new site (no Worker, no recorded inputs) gets the example above.
 # Any other case is refused, because the database can hold data),
 # HYPERDRIVE_PROVIDER (variant a: planetscale, azure, aws, gcp, vultr or external; planetscale
 # derives HYPERDRIVE_SQL_MODE and turns OBJECT_CACHE_VERSIONS off, #1721),
@@ -377,11 +377,11 @@ backend "$TF"; mkdir -p "$TF/sites"
 tf_init "$TF" -input=false -reconfigure >/dev/null || exit 1
 new_site_worker_guard || exit $?
 if [ "$VARIANT" = a ]; then
-  # #4909: no mode from the run: the live Worker (or a new site) gives it (deploy/lib/provider.sh), before any change.
+  mysql_before=$(mysql_hyperdrive_version) || exit 2
+  # #4909: no mode from the run: the serving version (or a new site) gives it (deploy/lib/provider.sh), before any change.
   # shellcheck source=lib/recorded-inputs.sh
   . "$ROOT/deploy/lib/recorded-inputs.sh"
-  sql_mode_live "$TF" "$NAME" || exit 2
-  mysql_before=$(mysql_hyperdrive_version) || exit 2
+  sql_mode_live "$TF" "$NAME" "$mysql_before" || exit 2
 fi
 # 1a. Variant a with MYSQL=vultr: the database box, its own Terraform root.
 if [ "$VARIANT" = a ]; then
