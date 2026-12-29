@@ -202,6 +202,7 @@ print(json.dumps(o))'
     else
       case "$3" in
         kv_namespace_id) printf kv1 ;;
+        data_hold) echo 'Error: Output "data_hold" not found' >&2; exit 1 ;;
         hostname) printf '%s' "wp-shop.sub.workers.dev" ;;
         spike_token) printf '%s' "$SPIKE" ;;
         snapshot_token) [ -e "$SNAP_FILE" ] || exit 1; printf '%s' snap-value-ddd ;;

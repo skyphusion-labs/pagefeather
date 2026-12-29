@@ -2038,11 +2038,27 @@ footprint_present() { # footprint_present <footprint text>: 0 when every part is
 # the ggc.sh zone), and an update, import or remove that recomputed them
 # would re-key its site map entry and replace its Custom Domain on another
 # zone, which takes the site off its domain.
+# site_read <terraform args...>: one read of the selected site workspace (#4921). 0: read, on stdout. 3: there is nothing to read (a workspace
+# that was never applied has no state file; the output is not in the state). 1: the read failed, said here. A failed read is never "there is none".
+site_read() {
+  local err out rc=0
+  err=$(mktemp) || { echo "site state: no temporary file; nothing was changed" >&2; return 1; }
+  out=$(tfr site "$@" 2>"$err") || rc=$?
+  if [ "$rc" != 0 ]; then
+    if grep -qE 'No state file was found|No outputs found|Output "[a-z0-9_]+" not found' "$err"; then rc=3
+    else cat "$err" >&2; echo "site state: terraform $* failed (read the error above); nothing was changed" >&2; rc=1; fi
+  fi
+  rm -f "$err"
+  [ "$rc" != 0 ] || printf '%s\n' "$out"
+  return "$rc"
+}
 site_recorded() {
-  local host cd=false zone=-
-  host=$(tfr site output -raw hostname 2>/dev/null) || host=""
+  local host cd=false zone=- sl
+  host=$(site_read output -raw hostname) || { [ $? = 3 ] || return 1; host=""; }
   case "$host" in *[!A-Za-z0-9.-]*|"") return 0 ;; esac
-  if tfr site state list 2>/dev/null | grep -qxF 'cloudflare_workers_custom_domain.site[0]'; then
+  # The whole list is read first: a pipe into grep -q reads a match as absent when terraform is still writing (pipefail).
+  sl=$(site_read state list) || { [ $? = 3 ] || return 1; sl=""; }
+  if grep -qxF 'cloudflare_workers_custom_domain.site[0]' <<<"$sl"; then
     cd=true
     zone=$(tfr site state show -no-color 'cloudflare_workers_custom_domain.site[0]' 2>/dev/null | sed -n 's/^ *zone_id *= *"\([0-9a-f]*\)"$/\1/p' | head -1)
     [ -n "$zone" ] || { echo "site_recorded: the Custom Domain in the state has no zone_id; stopping" >&2; return 1; }
@@ -2068,7 +2084,7 @@ site_vars() { # site_vars <site> <workers.dev subdomain> <kv id>
   [ "$zone" = - ] || REC_VARS+=(-var "zone_id=$zone")
   # The recorded data hold (#515) goes to every apply, so an apply that does not mean to clear it
   # keeps it. Only "site restore" clears it (a later -var data_hold= wins).
-  local hold; hold=$(tfr site output -raw data_hold 2>/dev/null) || hold=""
+  local hold; hold=$(site_read output -raw data_hold) || { [ $? = 3 ] || return 1; hold=""; }
   case "$hold" in *[!A-Za-z0-9._/-]*) hold="" ;; esac
   REC_VARS+=(-var "data_hold=$hold")
   # #1319: the kind is the state's (its object cache namespace), never the run's, so an update or a remove cannot
@@ -2077,7 +2093,7 @@ site_vars() { # site_vars <site> <workers.dev subdomain> <kv id>
   # that FAILED leaves REC_KIND at its default but not known, so site_b_known stays false and nothing is skipped.
   REC_KIND=b-dosql; REC_STATE_LISTED=0; REC_HD_ID=""
   local sl
-  if sl=$(tfr site state list 2>/dev/null); then REC_STATE_LISTED=1; fi
+  if sl=$(site_read state list); then REC_STATE_LISTED=1; else [ $? = 3 ] || return 1; sl=""; fi
   if grep -qxF 'cloudflare_workers_kv_namespace.oc[0]' <<<"$sl"; then
     REC_KIND=a
     local hd; hd=$(tfr site output -raw hyperdrive_id 2>/dev/null) || hd=""

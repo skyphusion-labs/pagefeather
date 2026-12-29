@@ -38,7 +38,7 @@ recorded_deploy_inputs() {
     rm -f "$err"
     return 2
   fi
-  if ! printf '%s\n' "$wsl" | sed 's/^[* ]*//' | grep -qx "$name"; then
+  if ! grep -qx "$name" <<<"$(sed 's/^[* ]*//' <<<"$wsl")"; then
     rm -f "$err"
     return 0
   fi
@@ -75,7 +75,7 @@ inputs_check() {
     echo "refused: site $name's recorded inputs could not be read (terraform workspace list failed: $(tr '\n' ' ' < "$err" | cut -c1-200)). Nothing was changed. (#1108)" >&2
     rm -f "$err"; return 2
   fi
-  if ! printf '%s\n' "$wsl" | sed 's/^[* ]*//' | grep -qx "$name"; then
+  if ! grep -qx "$name" <<<"$(sed 's/^[* ]*//' <<<"$wsl")"; then
     rm -f "$err"; echo "site $name: no recorded inputs (a new site); this run records them" >&2; return 0
   fi
   if ! (cd "$dir" && terraform workspace select "$name" >/dev/null 2> "$err"); then

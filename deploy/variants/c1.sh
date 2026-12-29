@@ -466,7 +466,9 @@ c1_check() {
     [ "$try" = 2 ] && break
     # The stop answers still_running true when the container did not stop in
     # 30 s; then the object is not reset (durability), and the check fails.
-    if curl -q -s -m 60 -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$URL/_store-stop" | grep -q '"still_running":true'; then
+    local stopped
+    stopped=$(curl -q -s -m 60 -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$URL/_store-stop") || true
+    if grep -q '"still_running":true' <<<"$stopped"; then
       echo "the container did not stop in 30 s; the Store object was not reset" >&2; return 1
     fi
     START_TIMEOUT=300 c1_up > /dev/null || return 1

@@ -123,8 +123,9 @@ for x in d.get("result") or []:
   [ -n "$ids" ] || { echo "destroy: no Worker custom domain on $svc"; return 0; }
   while read -r id host; do
     [ -n "$id" ] || continue
-    cf_curl -sS -m 60 -o /dev/null -w '%{http_code}' -X DELETE \
-      "$base/accounts/$ACCOUNT_ID/workers/domains/$id" | grep -qx 200 || { echo "destroy: the custom domain $host ($id) of $svc could not be deleted; stopping (#1262)" >&2; return 1; }
+    code=$(cf_curl -sS -m 60 -o /dev/null -w '%{http_code}' -X DELETE \
+      "$base/accounts/$ACCOUNT_ID/workers/domains/$id") || code=""
+    [ "$code" = 200 ] || { echo "destroy: the custom domain $host ($id) of $svc could not be deleted; stopping (#1262)" >&2; return 1; }
     echo "destroy: custom domain $host removed from $svc"
   done <<< "$ids"
   body=$(_cd_list) && ids=$(_cd_ids "$body") || { echo "destroy: the custom domains of $svc could not be read back; stopping (#1262)" >&2; return 1; }

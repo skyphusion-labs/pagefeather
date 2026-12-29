@@ -18,7 +18,13 @@ media_guard() {
     echo "DESTROY_MEDIA=1: this run may delete $name's media bucket and every upload in it" >&2
     return 0
   fi
-  if [ "${MEDIA:-0}" != 1 ] && (cd "$dir" && terraform workspace select "$name" >/dev/null 2>&1 && terraform state list 2>/dev/null) | grep -qx 'cloudflare_r2_bucket.media\[0\]'; then
+  # The list is read whole, then searched: a pipe into grep -q can read a match as absent (pipefail, #4921). A failed
+  # select or list reads as none here, as a new site does; the plan check below still refuses a delete.
+  local listed=""
+  if [ "${MEDIA:-0}" != 1 ]; then
+    listed=$(cd "$dir" && terraform workspace select "$name" >/dev/null 2>&1 && terraform state list 2>/dev/null) || listed=""
+  fi
+  if grep -qx 'cloudflare_r2_bucket.media\[0\]' <<<"$listed"; then
     echo "refused: $name has a media bucket, and this run would delete it with every upload (MEDIA is ${MEDIA:-unset})." >&2
     echo "  Deploy it again with MEDIA=1. To delete its media on purpose, set DESTROY_MEDIA=1. Nothing was changed. (#1108)" >&2
     return 2

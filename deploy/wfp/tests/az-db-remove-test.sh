@@ -63,9 +63,9 @@ case "$*" in
   "workspace list") printf '* default\n'; for f in "$T"/ws/*; do [ -e "$f" ] && printf '  %s\n' "$(basename "$f")"; done; exit 0 ;;
   "workspace select default") rm -f "$T/sel"; exit 0 ;;
   "workspace select "*) n=${3}; [ -e "$T/ws/$n" ] || exit 1; echo "$n" > "$T/sel"; exit 0 ;;
-  "output -raw hostname") exit 1 ;;
+  "output -raw hostname") echo 'Error: Output "hostname" not found' >&2; exit 1 ;;
   "output -raw hyperdrive_id") cat "$T/ws/$(cat "$T/sel")" ;;
-  "output -raw data_hold") exit 1 ;;
+  "output -raw data_hold") echo 'Error: Output "data_hold" not found' >&2; exit 1 ;;
   "state list") echo 'cloudflare_workers_kv_namespace.oc[0]' ;;
   *) echo "stand-in terraform: $* is not expected" >&2; exit 9 ;;
 esac
