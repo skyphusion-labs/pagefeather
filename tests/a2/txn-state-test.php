@@ -254,6 +254,25 @@ w( PAGED );
 check( 'the own BEGIN failed: no COMMIT and no count', $SENT, array( 'BEGIN', PAGED ) );
 check( 'and the next paged query tries again', paged(), PINNED );
 
+// Text built to make the parser backtrack is read in bounded time, and the answer is the safe one.
+$SLOW = array(
+	'repeated definers'                        => 'DROP ' . str_repeat( 'DEFINER=current_user ', 28 ) . '!',
+	'definers joined by comments'              => 'DROP ' . str_repeat( 'definer=x/**/', 40 ) . '!',
+	'an unterminated string of escaped quotes' => "SET a='" . str_repeat( "\\'", 100000 ),
+	'an unterminated double quoted string'     => 'SET a="' . str_repeat( '\\"', 100000 ),
+	'unterminated comments'                    => 'SET a=1 ' . str_repeat( '/*', 100000 ),
+	'deep parentheses'                         => 'SET a=' . str_repeat( '(', 100000 ) . str_repeat( ')', 100000 ),
+);
+foreach ( $SLOW as $name => $sql ) {
+	fresh();
+	r( 'BEGIN' );
+	$at = microtime( true );
+	skyphusion_hd_txn_note( $sql );
+	check( "$name: read in bounded time", microtime( true ) - $at < 1, true );
+	check( "$name: the transaction stays open", skyphusion_hd_in_tx(), true );
+	r( 'ROLLBACK' );
+}
+
 $admin->exec( 'DROP DATABASE IF EXISTS pf_txn_state_extra' );
 $admin->exec( "DROP DATABASE $DB" );
 echo "$runs checks, $fails failed\n";

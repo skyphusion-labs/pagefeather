@@ -507,6 +507,32 @@
 			]
 		},
 		{
+			"name": "a definer account named current_user commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE DEFINER=`current_user`@localhost VIEW v2 AS SELECT a FROM kept"
+				]
+			]
+		},
+		{
+			"name": "a definer with a comment on each side commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE DEFINER=/*a*/CURRENT_USER/*b*/VIEW v3 AS SELECT a FROM kept"
+				]
+			]
+		},
+		{
 			"name": "CREATE PROCEDURE commits",
 			"steps": [
 				[

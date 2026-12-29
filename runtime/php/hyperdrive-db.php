@@ -54,11 +54,12 @@ function skyphusion_hd_in_tx() {
 
 /**
  * The code of a statement: a comment is a space, a string is emptied unless it is a value of autocommit, and what an
- * executable comment holds stays (MySQL runs it). Null when the match fails.
+ * executable comment holds stays (MySQL runs it). A string or comment with no end runs to the end of the text (a match
+ * that fails there is tried again at every later quote). Null when the match fails.
  */
 function skyphusion_hd_txn_code( $sql ) {
 	return preg_replace_callback(
-		'~(\'[^\'\\\\]*+(?:\\\\.[^\'\\\\]*+)*+\'|"[^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+"|`[^`]*+`)|/\*!\d*|\*/|/\*.*?\*/|--(?=\s|$)[^\n]*|#[^\n]*~s',
+		'~(\'[^\'\\\\]*+(?:\\\\.[^\'\\\\]*+)*+(?:\'|\\\\?\z)|"[^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+(?:"|\\\\?\z)|`[^`]*+(?:`|\z))|/\*!\d*|\*/|/\*.*?(?:\*/|\z)|--(?=\s|$)[^\n]*|#[^\n]*~s',
 		static function ( $m ) {
 			$quoted = $m[1] ?? '';
 			if ( '' === $quoted ) {
@@ -73,6 +74,31 @@ function skyphusion_hd_txn_code( $sql ) {
 	);
 }
 
+/** Each parenthesised group becomes `_`, in one pass: a comma inside one does not end an assignment. */
+function skyphusion_hd_ungroup( $text ) {
+	preg_match_all( '~[()]~', $text, $marks, PREG_OFFSET_CAPTURE );
+	$open   = array();
+	$groups = array();
+	foreach ( $marks[0] as list( $mark, $offset ) ) {
+		if ( '(' === $mark ) {
+			$open[] = $offset;
+		} elseif ( $open ) {
+			$from = array_pop( $open );
+			while ( $groups && $groups[ count( $groups ) - 1 ][0] > $from ) {
+				array_pop( $groups );
+			}
+			$groups[] = array( $from, $offset + 1 );
+		}
+	}
+	$out = '';
+	$at  = 0;
+	foreach ( $groups as list( $from, $to ) ) {
+		$out .= substr( $text, $at, $from - $at ) . '_';
+		$at   = $to;
+	}
+	return $out . substr( $text, $at );
+}
+
 /**
  * The session's autocommit after `SET <list>`: each assignment in order. GLOBAL, PERSIST and PERSIST_ONLY do not change
  * the session, and the word holds for the names after it that have none (@@ does not). A session value that is not a
@@ -81,9 +107,7 @@ function skyphusion_hd_txn_code( $sql ) {
  */
 function skyphusion_hd_txn_set( $list ) {
 	$state = &skyphusion_hd_txn();
-	do {
-		$list = (string) preg_replace( '~\([^()]*+\)~', '_', $list, -1, $count );
-	} while ( $count );
+	$list = skyphusion_hd_ungroup( $list );
 	$word = 'session';
 	foreach ( explode( ',', (string) preg_replace( '~;\s*$~', '', $list ) ) as $item ) {
 		if ( preg_match( '~^\s*(global|persist_only|persist|session|local)\s+~i', $item, $w ) ) {
@@ -145,8 +169,9 @@ function skyphusion_hd_txn_note( $sql ) {
  */
 function skyphusion_hd_commits( $sql ) {
 	$gap      = SKYPHUSION_HD_GAP;
+	$around   = '(?:' . $gap . ')?+';
 	$modifier = '(?:or' . $gap . 'replace|unique|fulltext|spatial|online|offline|aggregate'
-		. '|algorithm\s*=\s*\w+|definer\s*=\s*(?:current_user(?:\s*\(\s*\))?|[^\s]+)|sql' . $gap . 'security' . $gap . '\w+)';
+		. '|algorithm\s*=\s*\w+|definer' . $around . '=' . $around . '(?:current_user(?:\s*\(\s*\))?|(?!current_user(?:[\s(]|/\*|\*/|#|--\s|\z))(?:(?!/\*|\*/|#|--\s)\S)++)|sql' . $gap . 'security' . $gap . '\w+)';
 	$object   = '(?:table|view|index|database|schema|trigger|procedure|function|event|user|role|server|tablespace)';
 	$forms    = '(?:(?:create|alter|drop)' . $gap . '(?:' . $modifier . $gap . ')*' . $object . '\b'
 		. '|rename' . $gap . '(?:tables?|user)\b|truncate\b|lock' . $gap . 'tables?\b)';
