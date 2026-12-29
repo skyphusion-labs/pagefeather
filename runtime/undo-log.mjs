@@ -763,6 +763,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		ddlStayed: () => ddlEarly,
 		/** #809: true while a stranded frame waits for a recovery that succeeds; writes are refused meanwhile. */
 		stranded: () => stranded,
+		/** #4908: no PHP may run: stranded, or a log that must be cleared first. Recovery follows stranded() only. */
+		blocked: () => stranded || clearOwed,
 		phpTxnOpen: () => !!txnFrames,
 		counts: () => ({ ...counts }),
 		openedBy: () => openedBy,
@@ -959,6 +961,9 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			return out;
 		},
 		end(db, storage) {
+			// #4908: no PHP ran since a clear became owed, so there is nothing to close, and the next arm() clears. A close
+			// that tried here and failed would strand, and the recovery would take the kept rows back.
+			if (clearOwed) return;
 			// #3990: the close is ONE storage transaction. In parts, a failure after the active flag or the undo rows went
 			// left a write that was answered 500 and that no recovery could undo. A failed close strands the frame (closeFailed).
 			let undone = null;
@@ -988,7 +993,6 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			if (wasOpen) counts.kept++;
 			flushDeferred(true); // after the commit only: a finished request publishes its held sets too
 			txnForgot = false;
-			clearOwed = false;
 			armedReq = null;
 		},
 		/** #3990: end() threw, or a fault stood in for it. The next recover(), in this object or the next, rolls the frame back. */

@@ -364,7 +364,7 @@ test('#795 index.js: a PLATFORM failure is answered as a failure (after the rese
 test('#809 index.js: a stranded frame answers the retryable 503 before PHP runs, and the cron leg is deferred', () => {
 	const src = engineSrc();
 	const rec = src.indexOf("if (realTxn) await txnRecover(sql, this.ctx.storage, undo, deleteFrameR2);\n\t\t// #4950:");
-	const gate = src.indexOf('if (realTxn && undo(env).stranded()) {');
+	const gate = src.indexOf('if (realTxn && undo(env).blocked()) {');
 	const php = src.indexOf('res = await handle(req, env, url, spikeOk, maxBody, ctx);');
 	assert.ok(rec > 0 && gate > rec && php > gate, 'the fetch path: recover, then the gate, then PHP');
 	assert.match(src.slice(gate, php), /statementFailureResponse\(1, wantsJson\(url\.pathname, url\.search, req\.headers\.get\('accept'\)\), false\)/, 'nothing saved: the 503 with Retry-After');
