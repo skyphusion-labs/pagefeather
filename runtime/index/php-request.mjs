@@ -553,12 +553,15 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				// is the platform's, so the frame is rolled back now, as the next isolate's recover() would (undo-log.mjs).
 				let rb = null;
 				try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+				// #4902: the cleanup takes the run's epoch when it is called, so call it with no wait after the rollback.
+				const deleting = rb ? deleteFrameR2(rb.req, rb.r2) : null;
+				deleting?.catch(() => {}); // awaited below
 				if (rb) console.log(JSON.stringify({ m: 'frame-rolled-back', at: 'reset-failure', req: rb.req, undone: rb.undone, points: rb.points, path: url.pathname, ...(await memIdOf(req, env)) }));
 				const json = wantsJson(url.pathname, url.search, req.headers.get('accept'));
 				// "Nothing was saved" only on the proof, the frame's own row as /_frame reads it (#352).
 				const fr = rb && dbState.undoLog ? dbState.undoLog.status(dbState.sqlDb, rb.req) : null;
 				// #1039: and the files it created are gone too, or "nothing was saved" is not claimed.
-				const filesGone = rb ? await deleteFrameR2(rb.req, rb.r2) : true;
+				const filesGone = deleting ? await deleting : true;
 				const rolled = filesGone && frameProvesRollback(fr) ? rolledBackResponse(json, 'memory', fr.undone) : null;
 				const wl = writeLossResponse(lost, json);
 				const answer = rolled || wl;
