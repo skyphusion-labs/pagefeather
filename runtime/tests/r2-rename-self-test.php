@@ -86,6 +86,7 @@ check( 'rename of a missing file to its own name fails', @rename( $a, $a ), fals
 // The head asks the Worker: a found answer that PHP holds is not enough.
 $GLOBALS['files'] = array( 'uploads/2026/a.txt' => 'abc' );
 R2_Uploads_Stream::request_clear();
+clearstatcache(); // or PHP answers file_exists() itself, and no head is cached
 check( 'the file is seen first', file_exists( $a ), true );
 $GLOBALS['files'] = array(); // removed behind PHP
 check( 'rename of a file that is gone to its own name fails', @rename( $a, $a ), false );
