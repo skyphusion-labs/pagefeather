@@ -281,6 +281,7 @@ product-site redirect ruleset (CR #1460)
 WfP reference tests
 Per-site database isolation on MySQL 8.4 (#2324)
 Approach A temporary tables keep the transaction (#4873)
+Approach A has one transaction state for wpdb and mysqli (#4892)
 Golden render gate (issue #328)
 WfP terraform checks (issue #336)
 deploy/destroy.sh checks (offline)

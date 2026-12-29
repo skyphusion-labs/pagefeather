@@ -33,6 +33,62 @@ if ( ! function_exists( 'skyphusion_worker_call' ) ) {
 	}
 }
 
+/**
+ * The transaction state of this request, for every door to the database (wpdb, the mysqli object, the DDL path): it
+ * follows the statements that answered ok (#4892). `open`: START TRANSACTION or BEGIN. `manual`: autocommit is off.
+ * When in doubt it stays open: hd_calc_found_rows() then sends no BEGIN, and a BEGIN too many commits the open one.
+ * A failed statement and a lost connection change nothing; the COMMIT or ROLLBACK that follows closes it.
+ */
+function &skyphusion_hd_txn() {
+	static $state = array(
+		'open'   => false,
+		'manual' => false,
+	);
+	return $state;
+}
+
+function skyphusion_hd_in_tx() {
+	$state = skyphusion_hd_txn();
+	return $state['open'] || $state['manual'];
+}
+
+/** What a statement that answered ok did to the transaction. SAVEPOINT, ROLLBACK TO and the rest change nothing. */
+function skyphusion_hd_txn_note( $sql ) {
+	if ( ! preg_match( '~^' . SKYPHUSION_HD_LEAD . '+(start|begin|commit|rollback|set|create|alter|drop|rename|truncate|lock)\b~is', $sql, $m ) ) {
+		return;
+	}
+	$state = &skyphusion_hd_txn();
+	$word  = strtolower( $m[1] );
+	// The words that decide are near the start; comments between them count as a space.
+	$rest = substr( $sql, strlen( $m[0] ), 300 );
+	$bare = preg_replace( '~/\*.*?\*/~s', ' ', $rest );
+	if ( 'begin' === $word ) {
+		$state['open'] = true;
+	} elseif ( 'start' === $word ) {
+		if ( preg_match( '~^\s*transaction\b~i', $bare ) ) {
+			$state['open'] = true;
+		}
+	} elseif ( 'commit' === $word || 'rollback' === $word ) {
+		if ( 'rollback' !== $word || ! preg_match( '~^(\s+work)?\s+to\b~i', $bare ) ) {
+			$state['open'] = (bool) preg_match( '~\band\s+chain\b~i', $bare );
+		}
+	} elseif ( 'set' === $word ) {
+		// Not a user variable (@autocommit) and not the global value.
+		if ( preg_match( '~(?<![\w.@])(?:(?:session|local)\s+|@@(?:(?:session|local)\.)?)?autocommit\s*:?=\s*\'?(0|1|off|on|false|true)\b~i', $bare, $v )
+			&& ! preg_match( '~\bglobal\s+autocommit\b~i', $bare ) ) {
+			$manual = in_array( strtolower( $v[1] ), array( '0', 'off', 'false' ), true );
+			// Turning autocommit back on commits; setting it to 1 when it is 1 does not.
+			if ( $state['manual'] && ! $manual ) {
+				$state['open'] = false;
+			}
+			$state['manual'] = $manual;
+		}
+	} elseif ( ! preg_match( '~^(\s|/\*!\d*|\*/|/\*(?!!).*?\*/)*temporary\b~is', $rest ) ) {
+		// DDL commits (MySQL), except on a temporary table created or dropped by that name.
+		$state['open'] = false;
+	}
+}
+
 /** One statement on the Worker bridge: {ok, columns, rows} or {ok, affected, insert_id} or {ok: false, error, errno}. */
 function skyphusion_hd_call( $sql ) {
 	// Every door to the database ends here (wpdb::query, the userland mysqli, the DDL path): a statement that is not a read
@@ -54,6 +110,9 @@ function skyphusion_hd_call( $sql ) {
 		$msg['c'] = skyphusion_hd_caller();
 	}
 	$reply = json_decode( skyphusion_worker_call( json_encode( $msg ) ), true );
+	if ( ! empty( $reply['ok'] ) ) {
+		skyphusion_hd_txn_note( $sql );
+	}
 	return is_array( $reply ) ? $reply : array(
 		'ok'    => false,
 		'error' => 'no reply from the Worker',
@@ -109,8 +168,6 @@ class Hyperdrive_WPDB extends wpdb {
 	private $hd_last_insert = null;
 	/** @var string|null What the previous statement was: 'calc', 'write' or null. */
 	private $hd_prev = null;
-	/** @var bool A transaction WordPress or a plugin opened (START TRANSACTION / BEGIN) is open. */
-	private $hd_in_tx = false;
 
 	public function db_connect( $allow_bail = true ) {
 		// As wpdb::db_connect() does: failed queries return false, not an exception.
@@ -156,17 +213,17 @@ class Hyperdrive_WPDB extends wpdb {
 	/**
 	 * #498: a SELECT SQL_CALC_FOUND_ROWS and its FOUND_ROWS() on ONE origin connection. A transaction pins
 	 * the connection in Hyperdrive (the DDL path relies on the same, tests/a2 probe E2). Inside a transaction
-	 * already open (a plugin's START TRANSACTION), no BEGIN is sent: a second BEGIN would COMMIT theirs.
+	 * already open (a plugin's, through either entry, or autocommit off), no BEGIN is sent: it would COMMIT theirs.
 	 */
 	private function hd_calc_found_rows( $query ) {
-		$own = ! $this->hd_in_tx;
+		$own = ! skyphusion_hd_in_tx();
 		if ( $own ) {
 			$begin = skyphusion_hd_call( 'BEGIN' );
 			$own   = ! empty( $begin['ok'] );
 		}
 		$reply = skyphusion_hd_run( $query );
 		$found = null;
-		if ( ! empty( $reply['ok'] ) && ( $own || $this->hd_in_tx ) ) {
+		if ( ! empty( $reply['ok'] ) && ( $own || skyphusion_hd_in_tx() ) ) {
 			$f = skyphusion_hd_call( 'SELECT FOUND_ROWS()' );
 			if ( ! empty( $f['ok'] ) && isset( $f['rows'][0][0] ) ) {
 				$v     = $f['rows'][0][0];
@@ -208,11 +265,6 @@ class Hyperdrive_WPDB extends wpdb {
 		$q    = ltrim( $query );
 		$prev = $this->hd_prev;
 		$this->hd_prev = null;
-		if ( preg_match( '/^(START\s+TRANSACTION|BEGIN)\b/i', $q ) ) {
-			$this->hd_in_tx = true;
-		} elseif ( preg_match( '/^(COMMIT|ROLLBACK)\b/i', $q ) && ! preg_match( '/^ROLLBACK\s+TO\b/i', $q ) ) {
-			$this->hd_in_tx = false;
-		}
 		if ( 'calc' === $prev && null !== $this->hd_found_rows && preg_match( '/^SELECT\s+FOUND_ROWS\(\s*\)\s*;?\s*$/i', $q ) ) {
 			$reply = array( 'ok' => true, 'columns' => array( 'FOUND_ROWS()' ), 'rows' => array( array( (string) $this->hd_found_rows ) ) );
 		} elseif ( 'write' === $prev && null !== $this->hd_last_insert && preg_match( '/^SELECT\s+LAST_INSERT_ID\(\s*\)\s*;?\s*$/i', $q ) ) {
