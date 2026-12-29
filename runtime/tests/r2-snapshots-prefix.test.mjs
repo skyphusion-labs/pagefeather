@@ -148,7 +148,7 @@ test('r2opInner still serves normal keys and leaves _build/ reads and mutation r
 
 test('the Worker snapshot writer and the op path are separate: the op path source has no snapshot call', () => {
 	const src = engineSrc();
-	const a = src.indexOf('async function r2opInner(op, state) {');
+	const a = src.indexOf('async function r2opInner(op, state, noteFailure) {');
 	assert.ok(a >= 0, 'the R2 op exists');
 	const body = src.slice(a, src.indexOf('\n}\n', a));
 	assert.doesNotMatch(body, /takeSnapshot|SNAPSHOT_PREFIX|dbimport/);
