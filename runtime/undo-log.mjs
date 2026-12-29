@@ -517,6 +517,23 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		lostClose = true;
 		if (sentOutside || points || (!framesOn() && !rollingBack)) forgetLostTxn();
 	}
+	// #4900, #4475: a transaction that an earlier run left open (the PHP lock ended it, or a WP-CLI command finished
+	// inside it) is ended as a lost MySQL connection ends it. Left in memory, the next end() rolls back to its BEGIN and
+	// takes the next request's writes. A rollback that fails strands, so the recovery does it.
+	function endLeftTxn(db, storage) {
+		if (!txnFrames) return;
+		let undone;
+		try {
+			atOnce(storage, () => {
+				undone = undoTo(db, null, txnFrames[0].seq, false, false, frameOpen);
+				phpClose(db, null);
+			});
+		} catch (e) {
+			strand(e);
+			throw e;
+		}
+		log({ m: 'txn', rolledBackLeftOpen: true, undone });
+	}
 	// PHP's transaction ends; the frame, if open, goes on (active stays 1).
 	function phpClose(db, storage) {
 		// #4862: the statements in one transaction, and the memory state last. A close that fails leaves no old undo row for
@@ -700,8 +717,9 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	}
 
 	return {
-		/** Arm a frame for this request (frames on). It opens at the first write. */
-		arm(db, req) {
+		/** Start a request: end a transaction left open, then arm a frame (frames on). It opens at the first write. */
+		arm(db, req, storage) {
+			endLeftTxn(db, storage); // #4900: with frames off too
 			pluginHeld = false;
 			if (!framesOn() || stranded) return; // #809: no frame opens over a stranded one
 			armedReq = String(req || 'req-' + Date.now());
@@ -877,7 +895,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			// No open segment: a commit point already kept the earlier rows. Plugin status is still put back (#938).
 			if (!frameOpen) {
 				deferred = []; // a held options-cache set must not run from a later end()
-				if (!stranded) restorePluginHolds(db, armedReq);
+				if (!stranded) {
+					endLeftTxn(db, storage); // #4900: a send closed the frame, the PHP transaction is still held
+					restorePluginHolds(db, armedReq);
+				}
 				return null;
 			}
 			let n;

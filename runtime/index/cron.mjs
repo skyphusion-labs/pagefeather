@@ -75,7 +75,13 @@ export async function cronFrame(frame, fn, x) {
 	const pending = x.pendingMail?.();
 	const first = pending?.length;
 	let out;
-	x.undo(frame.env).arm(frame.sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
+	try {
+		x.undo(frame.env).arm(frame.sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), frame.storage);
+	} catch (e) {
+		// #4900: a left transaction could not be rolled back and the log is stranded. Nothing ran: a deferral, not a death.
+		console.log(JSON.stringify({ m: 'arm-failed', at: 'cron', error: String((e && e.message) || e).slice(0, 160) }));
+		return { deferred: 'frame-stranded' };
+	}
 	try {
 		out = await fn();
 		if (myEpoch !== x.runEpoch()) return { ended: true, cleaned: false };
