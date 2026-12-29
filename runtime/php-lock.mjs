@@ -43,6 +43,8 @@ export const GRANT_START_MS = 5000;
 // arrival does it CANCEL_SLACK_MS later when that timer did not fire.
 export const CANCEL_END_MS = 25000;
 const CANCEL_SLACK_MS = 5000;
+// #4913: a claim (claimHead) older than this was abandoned with its request, and the head can be claimed again.
+export const CLAIM_EXPIRY_MS = 10000;
 
 // deliverGrant (tests): how a grant reaches its waiter; a test drops one to model a continuation that never runs.
 export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: defaultStaleAction = 'take', now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, log = () => {}, deliverGrant = (go) => go(), cancelMs = CANCEL_END_MS } = {}) {
@@ -95,9 +97,8 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 		pump();
 	}
 	// END the head (see forceRelease below).
-	function forceRelease(info = {}) {
-		if (headSince === null || headState === null) return false;
-		headState.superseded = true;
+	function release(state, info) {
+		state.superseded = true;
 		blocking = Math.max(0, blocking - 1);
 		log({ event: 'stuck-released', headMs: headMs(), sinceProgressMs: lastProgress === null ? null : now() - lastProgress, ...info });
 		headState = null;
@@ -105,6 +106,20 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 		lastProgress = null;
 		pump();
 		return true;
+	}
+	function forceRelease(info = {}) {
+		if (headSince === null || headState === null || headState.claim) return false; // #4913: the claimer frees it
+		return release(headState, info);
+	}
+	// #4913: one caller ends the head. The head keeps the lock, also if it settles, until that caller's release. null when
+	// there is no head or another caller is ending it. The release frees that head only, once.
+	function claimHead() {
+		const state = headState;
+		if (headSince === null || state === null || (state.claim && now() - state.claim.at < CLAIM_EXPIRY_MS)) return null;
+		const claim = { at: now() };
+		state.claim = claim;
+		state.superseded = true;
+		return (info = {}) => (headState === state && state.claim === claim ? release(state, info) : false);
 	}
 	function drop(item) {
 		const i = waiters.indexOf(item);
@@ -157,6 +172,7 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 		 * is granted. false when there is no head. The ended run is still counted as running until its promise settles.
 		 */
 		forceRelease,
+		claimHead,
 		get waiting() { return waiting; },
 		get running() { return running; },
 		/** #1060: the running PHP run made progress (a bridge message): it is slow, not stuck. */
@@ -247,7 +263,8 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 					lg({ event: 'shed', at: 'stale', waitMs, depth: waiting + running, headMs: headMs(), why: 'stuck', sinceProgressMs: lastProgress === null ? null : now() - lastProgress });
 					// bd1201 (#1571): a head with no progress for stallMs (and staleMs old) is ENDED, not only shed around: onStuck fences
 					// it and calls forceRelease, so the next request runs on a fresh runtime instead of finding the lock taken for minutes.
-					if (onStuck) { try { await onStuck({ headMs: headMs(), sinceProgressMs: lastProgress === null ? null : now() - lastProgress }); } catch { /* the shed answer goes out either way */ } }
+					// #4913: only while the head is still the stale one. It can have ended, and the next one started, since the timer.
+					if (onStuck && headStale()) { try { await onStuck({ headMs: headMs(), sinceProgressMs: lastProgress === null ? null : now() - lastProgress }); } catch { /* the shed answer goes out either way */ } }
 					return PHP_SHED;
 				}
 				// Still in the queue: the timer shed, or the caller left, before a grant.
@@ -334,7 +351,7 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 					state.running = false;
 					unwatch(); // #1359: a finished run leaves no listener and no timer
 					if (!state.superseded) blocking--;
-					if (headState === state) headState = null;
+					if (headState === state && !state.claim) headState = null; // #4913: a claimed head is freed by its claimer
 					if (blocking === 0) headSince = null;
 					pump();
 				}

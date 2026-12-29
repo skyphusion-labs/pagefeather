@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight, OUTBOUND_PROGRESS_CAP_MS, keepRunAlive } from '../php-lock.mjs';
+import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight, OUTBOUND_PROGRESS_CAP_MS, keepRunAlive, CLAIM_EXPIRY_MS } from '../php-lock.mjs';
 
 // A fake clock: timers run in time order when advanced, with the microtasks between them drained.
 function fakeClock() {
@@ -646,7 +646,7 @@ test('#1359: every approach A request path gives the lock its request ctx and it
 	assert.deepEqual(seen, { shedMs: 7, ctx: 'CTX', signal: 'SIGNAL', endOnCancel: true });
 	const lockCall = src.slice(src.indexOf('\nfunction withPhp('), src.indexOf('\nfunction withRequestPhp('));
 	for (const line of ['\n\t\t\tsignal,', '\n\t\t\tctx,', '\n\t\t\tendOnCancel,']) assert.ok(lockCall.includes(line), 'withPhp hands the lock ' + line.trim());
-	const abandon = src.slice(src.indexOf('async function abandonRun('), src.indexOf('phpLock.forceRelease({ epoch: runEpoch });'));
+	const abandon = src.slice(src.indexOf('async function abandonRun('), src.indexOf('freeHead({ epoch: runEpoch });'));
 	assert.ok(abandon.indexOf('endDbRun(dbHandler);') > 0 && abandon.indexOf('endDbRun(dbHandler);') < abandon.indexOf('await '), 'an ended run loses its connection before any await');
 });
 
@@ -829,4 +829,87 @@ test('#1359: the timer of a cancelled run that no longer holds the lock ends not
 	await turns(h.c);
 	await h.c.advance(25000);
 	assert.equal(h.ended.length, 0, 'the run that holds the lock now is not ended');
+});
+
+// #4913: two shed-path waiters end the same stuck run. abandonRun is the text of index.js, on the real lock.
+function abandonHarness({ deleteFrameR2, deadline = (fn, ms) => setTimeout(fn, ms) }) {
+	const h = cancelHarness({ stallMs: 30000 });
+	const state = { drops: 0, mailState: { tickMail: null, pendingEmails: [] }, cron: { cronMoreGate: null }, oc: [] };
+	const text = engineSrc().match(/^async function abandonRun\(info = \{\}\) \{\n[\s\S]*?\n\}/m)[0];
+	const made = new Function('phpLock', 'deleteFrameR2', 'setTimeout', 'clearTimeout', 'ENDED_R2_DELETE_MS', 'state', `
+		let runEpoch = 0, liveRuns = 1, runRelease = null, runtimeDrops = 0, ENV = {};
+		const holdEndedRunMail = () => { state.mailState.pendingEmails = []; }, endDbRun = () => {}, dbHandler = null;
+		const dbState = { sqlDb: {}, sqlStorage: {}, undoLog: { rollbackFrame: () => (runEpoch === 1 ? { req: 'r1', r2: ['k'], undone: 1 } : null) } };
+		const ocReqForget = () => { state.oc.push('forgot'); }, oc = {}, mailState = state.mailState, cron = state.cron, rt = { bootPromise: null };
+		const dropRuntime = () => { state.drops++; }, ISOLATE_ID = 'i', console = { log() {} };
+		${text}
+		return abandonRun;`);
+	const abandonRun = made(h.lock, deleteFrameR2, deadline, clearTimeout, 20, state);
+	const seen = { executing: 0, most: 0, started: 0 };
+	const body = () => { seen.started++; seen.most = Math.max(seen.most, ++seen.executing); return never(); };
+	return { ...h, state, seen, abandonRun, body };
+}
+const stuckWithQueue = async (h) => {
+	let settle;
+	h.run(() => new Promise((r) => { settle = r; }), null);
+	await turns(h.c);
+	const sheds = [1, 2].map(() => h.run(async () => 'ran', null, { onStuck: h.abandonRun }));
+	h.run(h.body, null, { staleAction: 'wait' });
+	h.run(h.body, null, { staleAction: 'wait' });
+	await h.c.advance(60000);
+	await turns(h.c);
+	return { sheds, settle: () => settle() };
+};
+const assertNextRunKeepsIts = async (h) => {
+	h.state.mailState.tickMail = 'next';
+	h.state.cron.cronMoreGate = 'next';
+	const { drops, oc } = h.state;
+	const forgot = oc.length;
+	await new Promise((r) => setTimeout(r, 40));
+	await turns(h.c);
+	assert.equal(h.seen.started, 1, 'one queued run started');
+	assert.equal(h.seen.most, 1, 'never two PHP runs');
+	assert.equal(h.state.drops, drops, 'its runtime');
+	assert.equal(h.state.mailState.tickMail, 'next', 'its mail');
+	assert.equal(h.state.cron.cronMoreGate, 'next');
+	assert.equal(h.state.oc.length, forgot, 'its opcode cache state');
+};
+
+test('#4913: two shed waiters and a slow R2 delete end the stuck run once; the next run keeps its lock and state', async () => {
+	let finish, deletes = 0;
+	const h = abandonHarness({ deleteFrameR2: () => { deletes++; return new Promise((r) => { finish = r; }); }, deadline: () => 0 });
+	const q = await stuckWithQueue(h);
+	assert.equal(h.seen.started, 0, 'no run starts during the delete');
+	q.settle(); // the ended run settles by itself, during the delete
+	await turns(h.c);
+	await h.c.advance(2000);
+	assert.equal(h.seen.started, 0, 'also not when the ended run settles');
+	finish();
+	await turns(h.c);
+	assert.equal(deletes, 1);
+	assert.equal(h.state.drops, 1);
+	await assertNextRunKeepsIts(h);
+	assert.equal((await Promise.all(q.sheds)).every((v) => typeof v === 'symbol'), true);
+});
+
+for (const [name, deleteFrameR2] of [['throws', async () => { throw new Error('R2 down'); }], ['never answers', () => never()]]) {
+	test(`#4913: the lock comes free when the R2 delete ${name}`, async () => {
+		const h = abandonHarness({ deleteFrameR2 });
+		await stuckWithQueue(h);
+		await new Promise((r) => setTimeout(r, 40));
+		await turns(h.c);
+		await assertNextRunKeepsIts(h);
+	});
+}
+
+test('#4913: an end that was cancelled with its request is done again by a later waiter', async () => {
+	const h = abandonHarness({ deleteFrameR2: () => never(), deadline: () => 0 }); // the timer never fires
+	await stuckWithQueue(h);
+	assert.equal(h.seen.started, 0);
+	await h.c.advance(CLAIM_EXPIRY_MS);
+	h.run(async () => 'ran', null, { onStuck: h.abandonRun });
+	await h.c.advance(2000);
+	await turns(h.c);
+	assert.equal(h.seen.started, 1);
+	assert.equal(h.seen.most, 1);
 });

@@ -162,7 +162,7 @@ test('#1633 B1: the OLD shape (a late hold that owns the list) drops the next re
 });
 test('#1633 B1: an ended run\'s mail is held in abandonRun, so a cron drain cannot send it', () => {
 	const at = src.indexOf('async function abandonRun(');
-	const body = src.slice(at, src.indexOf('phpLock.forceRelease({ epoch: runEpoch });', at));
+	const body = src.slice(at, src.indexOf('freeHead({ epoch: runEpoch });', at));
 	assert.match(body, /runEpoch\+\+;\n\tholdEndedRunMail\(\);/, 'held right after the epoch moves, before any await');
 	assert.match(src, /holdPending\(\{ peek: \(\) => mailState\.pendingEmails, clear: \(\) => \{ mailState\.pendingEmails = \[\]; \}/);
 });
