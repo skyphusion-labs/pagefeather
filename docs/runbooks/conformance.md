@@ -101,7 +101,7 @@ An open round is a record in R2 that is not closed. GitHub can delay or drop a s
 - `could not measure` is not "no open round". Until it is green again, the duty above is the only watch. Read the code in the alert. A read code with `403` can be the read token at its end date: rotate it (section 11.2). `CANARY_MISSING`: put the object `run/canary` again. `MARKER_BODY_BAD` or `MARKER_KEY_BAD`: the round did not write that object; find out who did, then delete it.
 - `/health` of the monitor shows `watch`: the verdict and the number of markers. It shows `1` while a round is open and `0` after COLLECT closed the round.
 
-Limits: the alert sees only the markers. It does not read the lock or the record. If START stops writing markers, the check stays green. A holder of the write key can hide a round by a delete.
+Limits: A check runs every 10 minutes, and it is red only after the third failed read in a row. Until then it shows the last verdict. After failed reads, a marker past its time can show up to about 30 minutes late. The alert sees only the markers. It does not read the lock or the record. If START stops writing markers, the check stays green. A holder of the write key can hide a round by a delete.
 
 ### Book and free the window
 
