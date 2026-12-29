@@ -1287,14 +1287,14 @@ test('#4902 the lost-write rollback calls the cleanup before its first wait', ()
 });
 
 test('#4902 index.js gives the rollback cleanup the run it started in', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const body = src.slice(src.indexOf('function deleteFrameR2(req, keys, progress) {')).split('\n}')[0];
 	assert.match(body, /const epoch = runEpoch;[\s\S]*deleteFrameR2WithState\(req, keys, r2State, progress, \(\) => epoch === runEpoch\)/);
 });
 
 // The recovery's cleanup as it is wired: txnRecover calls the two-argument deleteFrameR2 of index.js, run from its source.
 test('#4902 the cleanup that txnRecover starts stops when its run is ended', async () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const fn = src.slice(src.indexOf('function deleteFrameR2(req, keys, progress) {')).split('\n}')[0] + '\n}';
 	const w = endedRun({ keys: ['a', 'b'] });
 	const run = new Function('deleteFrameR2WithState', 'r2State', `let runEpoch = 0;
