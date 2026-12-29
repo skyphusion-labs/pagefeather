@@ -145,6 +145,8 @@ async function r2opInner(op, state, noteFailure) {
 		}
 		if (op.op === 'copy') {
 			// Copy inside R2 (rename, staged uploads). The bytes never go to PHP.
+			// #4925: two spellings of one name. A file system changes nothing here, and a move would delete the file.
+			if (sameName(op.from, op.to)) return { ok: true, found: !!(await B.head(op.from)) };
 			await afterPendingDelete(op.to, state); // #4913
 			try {
 				if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-copy'); // #352: may replace bytes
@@ -219,6 +221,12 @@ async function r2opInner(op, state, noteFailure) {
 	} catch (e) {
 		return { ok: false, error: String((e && e.message) || e) };
 	}
+}
+
+// True when the two keys differ only in repeated slashes and '.' segments (r2-uploads.php key()).
+function sameName(a, b) {
+	const name = (k) => String(k).split('/').filter((s) => s !== '' && s !== '.').join('/');
+	return name(a) === name(b);
 }
 
 // #1039: record an R2 key the armed request is about to CREATE (undo-log.mjs r2Created). head() only when recording is on.

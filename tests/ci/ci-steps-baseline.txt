@@ -56,6 +56,7 @@ R2 stat cache keeps a real head and a short list (#1424)
 A downloadable product file stored in R2 opens through WooCommerce's force download
 A deleted upload frees its reserved file name (#946)
 A file is not opened for writing while an earlier delete of it is out (#4913)
+A rename of an R2 file to its own name keeps the file (#4925)
 Approach A SQL mode tests (issue #50)
 Engine libgd feature patch (issues #582 and #590)
 Approach A literal tests (issue #79)

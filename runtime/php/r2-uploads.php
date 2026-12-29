@@ -409,10 +409,16 @@ class R2_Uploads_Stream {
 		self::$prefix_buf .= substr( $bytes, 0, $cap - $have );
 	}
 
+	/** One key for each spelling of a name: repeated slashes and '.' segments mean nothing, as on a file system. */
 	public static function key( $uri ) {
-		$path = preg_replace( '#^r2://#', '', $uri );
-		$path = preg_replace( '#/+#', '/', $path );
-		return trim( $path, '/' );
+		$path  = preg_replace( '#^r2://#', '', $uri );
+		$parts = array();
+		foreach ( explode( '/', $path ) as $p ) {
+			if ( '' !== $p && '.' !== $p ) {
+				$parts[] = $p;
+			}
+		}
+		return implode( '/', $parts );
 	}
 
 	private static function content_type( $key ) {
@@ -673,7 +679,13 @@ class R2_Uploads_Stream {
 	public function rename( $from, $to ) {
 		// The Worker copies inside R2. The bytes do not pass through PHP.
 		$from_key = self::key( $from );
-		$r        = self::call( array( 'op' => 'copy', 'from' => $from_key, 'to' => self::key( $to ), 'type' => self::content_type( $to ), 'move' => true ) );
+		$to_key   = self::key( $to );
+		// #4925: a rename to the same name changes nothing: the file, its caches and its name reservation stay.
+		if ( $from_key === $to_key ) {
+			$h = self::call( array( 'op' => 'head', 'key' => $from_key, 'bridge' => true ) );
+			return (bool) ( $h && $h['found'] );
+		}
+		$r = self::call( array( 'op' => 'copy', 'from' => $from_key, 'to' => $to_key, 'type' => self::content_type( $to ), 'move' => true ) );
 		if ( $r && $r['found'] ) {
 			self::release_fallback( $from_key );
 			return true;
