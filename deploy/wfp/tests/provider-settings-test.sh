@@ -397,6 +397,15 @@ for _ in $(seq 1 50); do [ -s "$T/s3port" ] && break; sleep 0.1; done
   rc=$?
   ok "a plain update keeps all three (rc $rc: 9 keep refused, 8 values lost, 7 provider refused, 6 record failed)" "$([ "$rc" = 0 ] && [ "$(cat "$T/e2e-after.txt")" = "$PS_MODE 0 planetscale" ] && echo 1 || echo 0)"
   python3 -I "$SS" get "$B" "$W/stored2.json" && ok "and the record is the same after the update" "$(cmp -s "$W/stored.json" "$W/stored2.json" && echo 1 || echo 0)"
+  # #4514: a live site with no mode stays with none: the default is for site add only
+  printf '{"v":1,"settings":{"HYPERDRIVE_PROVIDER":"azure"},"secrets":[]}' > "$W/nomode.json"
+  python3 -I "$SS" put "$B" "$W/nomode.json" 2>/dev/null
+  r=$( export HYPERDRIVE_SQL_MODE="" OBJECT_CACHE_VERSIONS="" HYPERDRIVE_PROVIDER="" SITE_KIND=a PLACEMENT=aws:us-east-1
+    . "$ROOT/deploy/lib/provider.sh"; SETTINGS_RECORDED=0; keep_settings "$B" "$W" >/dev/null 2>&1 || exit 9; provider_apply a >/dev/null 2>&1 || exit 7
+    record_settings "$B" "$W" >/dev/null 2>&1 || exit 6; python3 -I "$SS" get "$B" "$W/nomode-after.json" || exit 5
+    echo "[${HYPERDRIVE_SQL_MODE:-}] $(grep -c HYPERDRIVE_SQL_MODE "$W/nomode-after.json")" )
+  ok "#4514 a plain update of a site with no mode adds none ($r)" "$([ "$r" = "[] 0" ] && echo 1 || echo 0)"
+  ok "#4514 only the add branch of deploy/wfp/site gives the default" "$([ "$(grep -c 'sql_mode_new_site ' "$WFP/site")" = 1 ] && awk '/^if \[ "\$cmd" = add \]; then/{a=NR} /sql_mode_new_site /{b=NR} /a_inputs_check \|\| exit 2/{c=NR} END{exit !(a && b>a && c && b>c)}' "$WFP/site" && echo 1 || echo 0)"
   # the same update, the record holds a bad mode: it stops and names the key
   printf '{"v":1,"settings":{"HYPERDRIVE_SQL_MODE":"NO_BACKSLASH_ESCAPES","HYPERDRIVE_PROVIDER":"planetscale"},"secrets":[]}' > "$W/badrec.json"
   python3 -I "$SS" put "$B" "$W/badrec.json" 2>/dev/null
@@ -435,6 +444,35 @@ ok "positive control: the first child (terraform init) did see the canary, so th
 ok "no child from the adopt request on holds the canary (a request to the adopted config, then every later child)" "$(awk -v id="hyperdrive/configs/$ID" '/^== /{on = (on || index($0, id) > 0)} on' "$T/envlog" | grep -q "$CANARY" && echo 0 || echo 1)"
 ok "...and that window holds children (a window with none proves nothing)" "$([ "$(awk -v id="hyperdrive/configs/$ID" '/^== /{on = (on || index($0, id) > 0)} on && /^== /' "$T/envlog" | wc -l)" -ge 3 ] && echo 1 || echo 0)"
 ok "the canary is in no output line of the add" "$(grep -q "$CANARY" "$T/n4.out" "$T/n4.err" && echo 0 || echo 1)"
+
+# #4514: a NEW kind a site gets the WordPress-safe mode by default. The REAL site add again, with the same fake children;
+# the mode is read from the environment of the LAST child of the run (what the build and the render inherit). Onboard
+# writes an empty SQL_MODE for every provider but PlanetScale, and that must not count as a value that the run "differs" from.
+cat > "$FB/curl" <<CURL
+#!/bin/bash
+{ echo "== curl \$*"; env; } >> "$T/envlog"
+case "\$*" in
+  *hyperdrive/configs/$ID*) printf '{"success":true,"result":{"id":"$ID","name":"onboard-x","origin":{"scheme":"mysql","host":"%s","port":3306,"database":"shop","user":"psuser"},"caching":{"disabled":true}}}\n200' "\$(cat "$T/dbhost")" ;;
+  *workers/subdomain*) printf '{"success":true,"result":{"subdomain":"acct"}}\n200' ;;
+  *hyperdrive/configs\?*|*storage/kv/namespaces\?*) printf '{"success":true,"result":[],"result_info":{"total_pages":1,"total_count":0}}\n200' ;;
+  *) printf '{"success":true,"result":null}\n404' ;;
+esac
+CURL
+add_mode() { # add_mode <db host> <onboard SQL_MODE> <onboard PROVIDER, or - for no line> [VAR=value ...]: print the mode of the last child
+  local host=$1 fmode=$2 prov=$3; shift 3
+  printf '%s' "$host" > "$T/dbhost"; : > "$T/envlog"
+  { printf 'HYPERDRIVE_ID=%s\nSQL_MODE=%s\n' "$ID" "$fmode"; [ "$prov" = - ] || printf 'PROVIDER=%s\n' "$prov"; } > "$T/m.env"; chmod 600 "$T/m.env"
+  env -i PATH="$FB:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin" HOME="$T" ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa CLOUDFLARE_API_TOKEN=tok CLOUDFLARE_ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+    KIND=a PLACEMENT=aws:us-east-1 ONBOARD_ENV="$T/m.env" "$@" bash "$WFP/site" add pwtest > "$T/m.out" 2> "$T/m.err"
+  grep -q 'adopt: Hyperdrive config' "$T/m.out" || { echo "not-adopted"; return; }
+  awk '/^== /{v="absent"} /^HYPERDRIVE_SQL_MODE=/{v=substr($0, 21)} END{print v}' "$T/envlog"
+}
+r=$(add_mode h.example.mysql.database.azure.com "" azure); ok "#4514 site add, Azure, an empty SQL_MODE in the onboard file: the default mode ($r)" "$([ "$r" = "$PS_MODE" ] && echo 1 || echo 0)"
+r=$(add_mode h.example "" -); ok "#4514 site add, no provider: the default mode ($r)" "$([ "$r" = "$PS_MODE" ] && echo 1 || echo 0)"
+ok "#4514 ...and the run says which mode it gave" "$(grep -q "new site: HYPERDRIVE_SQL_MODE=$PS_MODE" "$T/m.out" && echo 1 || echo 0)"
+r=$(add_mode h.example "" - HYPERDRIVE_SQL_MODE=); ok "#4514 site add, an explicit empty mode: no mode ($r)" "$({ [ "$r" = "" ] || [ "$r" = absent ]; } && echo 1 || echo 0)"
+r=$(add_mode h.example.mysql.database.azure.com "" azure HYPERDRIVE_SQL_MODE=NO_ENGINE_SUBSTITUTION); ok "#4514 site add, an explicit mode with an empty SQL_MODE in the file: not refused, the run's mode ($r)" "$([ "$r" = NO_ENGINE_SUBSTITUTION ] && echo 1 || echo 0)"
+r=$(add_mode h.psdb.cloud "$PS_MODE" planetscale HYPERDRIVE_SQL_MODE=NO_ENGINE_SUBSTITUTION); ok "#4514 site add, a mode that differs from SQL_MODE in the file is still refused ($r)" "$([ "$r" = not-adopted ] && grep -q 'differs from SQL_MODE' "$T/m.err" && echo 1 || echo 0)"
 
 # N7: a config named wp-wfp-<another site> is not adopted
 ( fails=0; export ROOT WFP; . "$WFP/kind-a.sh"; . "$ROOT/deploy/lib/provider.sh"

@@ -1413,6 +1413,11 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('one command, Paid: the placement is the one onboard derived from the database region', sa1 && sa1.meta.placement && sa1.meta.placement.region === 'aws:us-east-1', JSON.stringify(sa1 && sa1.meta.placement));
   const pj = JSON.parse(rp.out);
   ok('one command, Paid: stdout names the database that was made (so it can be deleted by hand), and no secret', pj.database && pj.database.hyperdriveId === PSHD && pj.database.name === 'mystore' && pj.database.org === 'acme-org' && !rp.out.includes(TOKEN), rp.out);
+  for (const value of ['NO_ENGINE_SUBSTITUTION', '']) {
+    const em = makeCf(); const rem = await go(A1, em, { env: { ...baseEnv, HYPERDRIVE_SQL_MODE: value }, extra: { onboard: onboardStub(em) } });
+    const got = em.scripts.get('mystore')?.meta.bindings.find((b) => b.name === 'HYPERDRIVE_SQL_MODE')?.text;
+    ok(`#4514 one command: an explicit ${value ? 'mode' : 'empty mode'} wins over the onboard mode`, rem.code === 0 && em.scripts.has('mystore') && got === (value || undefined), `${rem.code} ${rem.err} ${got}`);
+  }
   // an explicit --placement wins over the derived one; 'host' from onboard is no placement at all
   const pl = makeCf(); const rpl = await go([...A1, '--placement', 'gcp:us-east4'], pl, { extra: { onboard: onboardStub(pl) } });
   ok('one command: a --placement given wins over the derived one', rpl.code === 0 && pl.scripts.get('mystore').meta.placement.region === 'gcp:us-east4', `${rpl.code} ${rpl.err}`);
@@ -1543,6 +1548,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const su = makeCf(); seed(su, 'packsite', [sa.TAG], [...A, { type: 'assets', name: 'ASSETS' }, { type: 'plain_text', name: 'SITE_REMOTE', text: 'on' }]);
   const ru = await go(['update', 'packsite', '--placement', 'none'], su, { extra: { loadBundle: withPacks } });
   const mu = su.scripts.get('packsite').meta;
+  ok('#4514 update --kind a: a live site with no sql_mode variable gets none', !A.some((x) => x.name === 'HYPERDRIVE_SQL_MODE') && ru.code === 0 && !mu.bindings.some((x) => x.name === 'HYPERDRIVE_SQL_MODE'), JSON.stringify(mu.bindings && mu.bindings.map((x) => x.name)));
   ok('#2285 update --kind a: the cache config is sent again', mu.cache_options && mu.cache_options.enabled === true && mu.exports.Pages.cache.enabled === true && mu.exports.default.cache.enabled === false, JSON.stringify(mu.exports));
   ok('#2280 update --kind a with packs: new jwt, one ASSETS binding, one SITE_REMOTE', ru.code === 0 && mu.assets && mu.assets.jwt === 'SESSION-JWT' && mu.bindings.filter((x) => x.name === 'ASSETS').length === 1 && mu.bindings.filter((x) => x.name === 'SITE_REMOTE').length === 1, `${ru.code} ${ru.err} ${ru.thrown && ru.thrown.message} ${JSON.stringify(mu.bindings && mu.bindings.map((x) => x.name))}`);
   // pagefeather#2366: worker add --kind a makes the object cache versions table when the flag is on, and a table that is not complete is exit 1.
@@ -1583,8 +1589,20 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const other = makeCf({ hyperdrive: origin('east.connect.psdb.cloud.example.org') });
   const ordinary = verSite();
   const normal = await go(attach, other, { extra: { siteFetchImpl: ordinary.fetchImpl, checkFetch: ordinary.fetchImpl } });
-  ok('a lookalike suffix keeps the default MySQL triggers and mode', normal.code === 0 && ordinary.st.table &&
-    !other.scripts.get('mystore').meta.bindings.some(b => b.name === 'HYPERDRIVE_SQL_MODE'), normal.err);
+  const modeBinding = (cf) => cf.scripts.get('mystore')?.meta.bindings.find(b => b.name === 'HYPERDRIVE_SQL_MODE')?.text;
+  const WP_MODE = 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
+  ok('a lookalike suffix keeps the default MySQL triggers, and gets the WordPress mode like every new site (#4514)', normal.code === 0 && ordinary.st.table &&
+    modeBinding(other) === WP_MODE, `${normal.err} ${modeBinding(other)}`);
+  // #4514: an explicit mode wins over the default and over the provider's, an explicit empty one too.
+  for (const [label, host, value, want] of [['no provider, an explicit mode', 'db.example.test', 'NO_ENGINE_SUBSTITUTION', 'NO_ENGINE_SUBSTITUTION'],
+    ['no provider, an explicit empty mode', 'db.example.test', '', undefined],
+    ['PlanetScale, an explicit empty mode', 'east.connect.psdb.cloud', '', undefined],
+    ['PlanetScale, an explicit mode', 'east.connect.psdb.cloud', 'NO_ENGINE_SUBSTITUTION', 'NO_ENGINE_SUBSTITUTION']]) {
+    const st = makeCf({ hyperdrive: origin(host) });
+    const site = verSite();
+    const result = await go(attach, st, { env: { ...baseEnv, HYPERDRIVE_SQL_MODE: value }, extra: { siteFetchImpl: site.fetchImpl, checkFetch: site.fetchImpl } });
+    ok(`#4514 attach, ${label}: ${want === undefined ? 'no mode binding' : want}`, result.code === 0 && st.scripts.has('mystore') && modeBinding(st) === want, `${result.code} ${result.err} ${modeBinding(st)}`);
+  }
   for (const config of [null, { id: HD }, { ...origin('db.example.test'), id: 'f'.repeat(32) }]) {
     const st = makeCf({ hyperdrive: config });
     const result = await go(attach, st);

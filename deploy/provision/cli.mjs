@@ -492,7 +492,7 @@ async function buildCfg(parsed, env, fetched) {
         siteName: name,
         siteTitle: env.SITE_TITLE || undefined,
         tablePrefix: env.WP_TABLE_PREFIX || 'wp_',
-        hyperdriveSqlMode: parsed.hyperdriveSqlMode || env.HYPERDRIVE_SQL_MODE || undefined,
+        hyperdriveSqlMode: parsed.hyperdriveSqlMode ?? env.HYPERDRIVE_SQL_MODE, // #4514: empty is explicit
         provider: parsed.provider || env.HYPERDRIVE_PROVIDER || undefined, // #1721
         mailFrom: env.WP_MAIL_FROM,
         mailFromName: env.WP_MAIL_FROM_NAME,

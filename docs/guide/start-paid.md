@@ -7,6 +7,8 @@ For `site add --db mysql`, choose one of these options. If you give both or neit
 - `--attach <id> --placement <provider>:<region>` uses your own MySQL, through a Hyperdrive config you already have. We recommend Azure Database for MySQL: make the config with `db create azure` and the MySQL client ([onboarding](onboarding.md#step-1-choose-a-mysql-provider)). You can also get one from `pagefeather onboard external`, or make it by hand.
 - `--create planetscale`: the command makes a PlanetScale database and the Hyperdrive config first. PlanetScale is a supported option: one Cloudflare bill, but slower. It has no triggers, so the object cache versions are off and a page runs about twice the queries ([#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083), [table #2097](https://github.com/skyphusion-labs/pagefeather/issues/2097); measured 2026-12-12: 31 statements a request on Azure, 62 on PlanetScale, [#2300 pair](https://github.com/skyphusion-labs/pagefeather/issues/2300#issuecomment-7650106841)).
 
+A server with the MySQL 8 default `sql_mode` refuses some WordPress tables. From the next release, a new site gets `HYPERDRIVE_SQL_MODE=ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION` when you set none ([#4514](https://github.com/skyphusion-labs/pagefeather/issues/4514)). On 0.8.0, set that variable in the environment of `site add` on such a server.
+
 On Workers Free, use [Start here (Workers Free)](start-here.md) instead. For every other way to install, see [Other ways to install](other-ways-to-install.md).
 
 ## At a glance

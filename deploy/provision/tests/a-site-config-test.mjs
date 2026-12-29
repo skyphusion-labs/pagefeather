@@ -66,9 +66,10 @@ ok('approach A sets NO DB_IN_DO var (the database is external MySQL, not the obj
 ok('a-paid-lean itself declares no PHP_IN_DO / DB_IN_DO (so the negatives above are faithful to the source)',
   !aLean.includes('PHP_IN_DO = ') && !aLean.includes('DB_IN_DO = '));
 
-// 4. HYPERDRIVE_SQL_MODE: omitted by default (non-strict backend, e.g. Azure
-// MySQL), carried only when the strict-backend flag is supplied, and validated.
-ok('HYPERDRIVE_SQL_MODE omitted by default', !aVars({ siteOrigin: 'https://x' }).some((v) => v.name === 'HYPERDRIVE_SQL_MODE'));
+// 4. HYPERDRIVE_SQL_MODE: the WordPress mode by default (#4514: the MySQL 8 default sql_mode refuses the WordPress
+// tables), none only for an explicit empty value, and validated.
+ok('HYPERDRIVE_SQL_MODE is the WordPress mode by default (#4514)', aVars({ siteOrigin: 'https://x' }).some((v) => v.name === 'HYPERDRIVE_SQL_MODE' && v.text === 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'));
+ok('HYPERDRIVE_SQL_MODE omitted for an explicit empty value (#4514)', !aVars({ siteOrigin: 'https://x', hyperdriveSqlMode: '' }).some((v) => v.name === 'HYPERDRIVE_SQL_MODE'));
 ok('HYPERDRIVE_SQL_MODE carried when set (strict backend)',
   aVars({ siteOrigin: 'https://x', hyperdriveSqlMode: 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION' })
     .some((v) => v.name === 'HYPERDRIVE_SQL_MODE' && v.text === 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'));

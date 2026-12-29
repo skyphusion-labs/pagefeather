@@ -1055,12 +1055,12 @@ await ok('#1709 a PlanetScale store gets HYPERDRIVE_SQL_MODE from the stored pro
   assert(JSON.stringify(vars).indexOf('ANSI') === -1, 'a typed mode reached the site');
 });
 
-await ok('#1709 control: an Azure store gets NO sql_mode and the versions flag on; the page has no sql_mode field', async () => {
+await ok('#1709 control: an Azure store gets the default sql_mode (#4514) and the versions flag on; the page has no sql_mode field', async () => {
   const { cf, env } = await connectedEnv();
   const res = await call(post('/api/sites', { name: 'azshop', tier: 'a', database: HD }), env, access(), cf);
   assert(res.status === 200, `${res.status}`);
   const vars = siteVars(cf, 'site-azshop');
-  assert(!('HYPERDRIVE_SQL_MODE' in vars) && vars.OBJECT_CACHE_VERSIONS === 'on', JSON.stringify(vars));
+  assert(vars.HYPERDRIVE_SQL_MODE === WP_SQL_MODE && vars.OBJECT_CACHE_VERSIONS === 'on', JSON.stringify(vars));
   for (const path of ['/add', '/databases']) {
     const page = await (await call(get(path), env, access(), cf)).text();
     assert(!/<(input|select|textarea)[^>]*(sql_?mode|HYPERDRIVE_SQL)/i.test(page), `${path} has a sql_mode field`);

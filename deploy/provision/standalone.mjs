@@ -1066,12 +1066,13 @@ async function addRun(ctx, a, env, io, admin, retry, onInstallStart) {
   }
   const made = [];
   let uploadStarted = false;
-  let hyperdriveId = a.hyperdrive; let sqlMode = env.HYPERDRIVE_SQL_MODE || undefined; let placementText = a.placement;
+  let hyperdriveId = a.hyperdrive; let sqlMode = env.HYPERDRIVE_SQL_MODE; let placementText = a.placement;
   try {
     if (a.kind === 'a' && a.planetscale) { // O2: after the plan probe above, before the first create
       mayExist(io, 'database');
       onboarded = await onboardFor(ctx, a, env, io, err, made);
       hyperdriveId = onboarded.hyperdrive_id; provider = 'planetscale'; sqlMode = onboarded.sql_mode || undefined;
+      sqlMode = env.HYPERDRIVE_SQL_MODE ?? sqlMode; // #4514: an explicit mode wins over the onboard one, an empty one too
       if (!placementText) placementText = PLACEMENT_REGION_RE.test(String(onboarded.placement || '')) ? onboarded.placement : 'none';
       made.push(`Hyperdrive config ${hyperdriveId}`);
     }
