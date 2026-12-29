@@ -616,7 +616,7 @@ def _counted(end, store, run_id, stem, codes=None):
     fv = end.get("failures")
     if fv is None:
         return end
-    if any(s["names"] for s in fv.values()):
+    if any(FL.has_names(s) for s in fv.values()):
         store.put_failures(run_id, stem, fv)
     end["failures"] = FL.counts(fv)
     return end
@@ -628,8 +628,8 @@ def _named(store, run_id, stem, end):
     cnt = end.get("failures")
     if cnt is None:
         return end
-    if all(s["named"] == 0 for s in cnt.values()):
-        return dict(end, failures={a: {"state": s["state"], "names": [], "unreadable": s["unreadable"]} for a, s in cnt.items()})
+    if all(FL.none_named(s) for s in cnt.values()):
+        return dict(end, failures={a: FL.restored(s) for a, s in cnt.items()})
     try:
         full = store.get_failures(run_id, stem)
         if FL.counts(full) != cnt:

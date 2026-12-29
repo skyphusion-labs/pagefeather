@@ -58,7 +58,7 @@ def box(job=TIER, stem=STEM, failed=None, end="done", rc=0, states=None, unreada
         want = (wants or {}).get(a, WANT[a])
         total = (totals or {}).get(a, want)
         red = (unexpected or {}).get(a, len(names) + (unreadable or {}).get(a, 0))
-        arms[a] = {"total": total, "want": want, "match": total == want, "unexpected": red, "expected": (passed or {}).get(a, max(total - red, 0))}
+        arms[a] = {"total": total, "want": want, "match": total == want, "unexpected": red, "skipped": 0, "expected": (passed or {}).get(a, max(total - red, 0))}
         state = (states or {}).get(a, FR.READ)
         sections[a] = {"state": state, "names": sorted(names) if state == FR.READ else [], "unreadable": (unreadable or {}).get(a, 0) if state == FR.READ else 0}
     e = {"end": end, "rc": rc, "code": "", "arms": arms, "failures": sections}
@@ -1249,6 +1249,90 @@ def read_members(members, released, held=()):
             ti.size = len(data)
             t.addfile(ti, io.BytesIO(data))
     return IO._read_members(d, "out.tgz", "STOP.txt", set(released), set(held))
+
+
+def skip_report(suites):
+    """suites: {suite title: [(title, status, annotation types)]}, each a suite of the file a.spec.js."""
+    subs = [{"title": s, "file": "a.spec.js", "suites": [], "specs": [{"title": t, "file": "a.spec.js", "tests": [{"status": st, "annotations": [{"type": x} for x in notes]}]}
+                                                                     for t, st, notes in specs]} for s, specs in suites.items()]
+    return json.dumps({"stats": {}, "suites": [{"title": "a.spec.js", "file": "a.spec.js", "specs": [], "suites": subs}]}).encode()
+
+
+def skip_output(suites, skipped=None):
+    """A released, done box with this wp report. `skipped`: the count of the conditions, when it is not the count of the report."""
+    every = [st for specs in suites.values() for _t, st, _n in specs]
+    red, skips = every.count("unexpected"), every.count("skipped") if skipped is None else skipped
+    out = F.good_output()
+    out["files"]["conditions.txt"] = F.conditions(dict(F.PASSING, wp=(118 - red - skips, red, skips, 0, 640000, 118)))
+    out["files"]["report-wp.json"] = skip_report(suites)
+    return out
+
+
+class SkippedNames(unittest.TestCase):
+    """#4759: a skipped test must not count toward a pass, through run_collect, the whole COLLECT pass."""
+
+    def judged(self, suites, skipped=None):
+        out, _st = collect(skip_output(suites, skipped))
+        self.assertTrue(out["closed"], out["codes"])
+        R.validate_out(out)
+        v = out["verdict"]
+        return v, next(e for e in v["arms"] if e["arm"] == "wp")
+
+    def name(self, suite, title):
+        return " > ".join(("a.spec.js", suite, title))
+
+    def test_a_planted_skip_with_no_failure_is_not_a_pass_and_is_listed(self):
+        v, e = self.judged({"s": [("one", "expected", []), ("two", "skipped", [])]})
+        self.assertEqual((v["verdict"], e["why"], e.get("skipped")), ("not measured", "SKIPPED", [self.name("s", "two")]))
+        self.assertIn("- `p-approach-a wp` `%s`" % self.name("s", "two"), VD.report("cq7k2m", v))
+
+    def test_a_failed_serial_group_gives_new_failures_with_the_names(self):
+        v, e = self.judged({"s": [("one", "unexpected", []), ("two", "skipped", [])]})
+        self.assertEqual((v["verdict"], e["why"], e["blocking"], e.get("skipped")), ("new failures", "", [self.name("s", "one")], [self.name("s", "two")]))
+        text = VD.report("cq7k2m", v)
+        for n in ("one", "two"):
+            self.assertIn("`%s`" % self.name("s", n), text)
+
+    def test_a_skip_that_the_test_declares_is_not_explained_by_a_failure_beside_it(self):
+        for note in ("skip", "fixme"):
+            with self.subTest(note):
+                v, e = self.judged({"s": [("one", "unexpected", []), ("two", "skipped", [note])]})
+                self.assertEqual((v["verdict"], e["why"]), ("new failures", "SKIPPED"))
+
+    def test_a_failure_in_another_suite_explains_no_skip(self):
+        _v, e = self.judged({"s": [("one", "unexpected", [])], "t": [("two", "skipped", [])]})
+        self.assertEqual(e["why"], "SKIPPED")
+
+    def test_a_skipped_name_on_the_list_is_no_reason_and_did_not_pass(self):
+        base = VD.own_baseline()[0]
+        known = next(x["name"] for x in base["suites"]["wp"] if x["class"] != "unstable" and TIER in x["kinds"])
+        suites = {"s": [("one", "expected", [])]}
+        out = skip_output(suites, 1)
+        parts = known.split(" > ")   # the listed name, skipped, in the report as the box writes it
+        out["files"]["report-wp.json"] = json.dumps({"stats": {}, "suites": [{"title": parts[0], "file": parts[0], "specs": [], "suites": [
+            {"title": parts[1], "file": parts[0], "suites": [], "specs": [{"title": parts[2], "file": parts[0], "tests": [{"status": "skipped"}]}]}]}]}).encode()
+        got, _st = collect(out)
+        v = got["verdict"]
+        e = next(x for x in v["arms"] if x["arm"] == "wp")
+        self.assertEqual((v["verdict"], e["why"], e.get("skipped")), ("pass", "", None))
+        self.assertNotIn(known, e["now_passing"])
+
+    def test_a_skipped_count_with_no_name_for_it_is_not_measured(self):
+        v, e = self.judged({"s": [("one", "expected", [])]}, skipped=1)
+        self.assertEqual((v["verdict"], e["why"]), ("not measured", "SKIP_COUNT"))
+
+    def test_a_skipped_name_that_cannot_be_written_is_not_measured(self):
+        v, e = self.judged({"s": [("one", "unexpected", []), ("x" * 700, "skipped", [])]})
+        self.assertEqual(e["why"], "UNREADABLE")
+
+    def test_the_closed_schema_refuses_a_bad_skipped_list(self):
+        v, e = self.judged({"s": [("two", "skipped", [])]})
+        for bad in (["b", "a"], ["a`b"], "a", []):
+            with self.subTest(bad=bad):
+                w = copy.deepcopy(v)
+                next(x for x in w["arms"] if x["arm"] == "wp")["skipped"] = bad
+                with self.assertRaises(ValueError):
+                    VD.check(w)
 
 
 class Wired(unittest.TestCase):

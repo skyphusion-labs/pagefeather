@@ -452,7 +452,7 @@ The pass that closes a round makes one verdict from the baseline `tests/ci/name_
 
 | Verdict | Meaning |
 |---|---|
-| `pass` | At least one suite arm is planned, every planned suite arm is proven (report read, no unread name, name count as counted, the test total of COLLECT's own `main`, and at least one test that passed), every planned job ended done, and no failed name blocks. |
+| `pass` | At least one suite arm is planned, every planned suite arm is proven (report read, no unread name, name count as counted, the test total of COLLECT's own `main`, at least one test that passed, and no skipped test that nothing explains), every planned job ended done, and no failed name blocks. |
 | `new failures` | A failed name blocks. The table below says when. |
 | `not measured` | No name blocks, but no suite arm was planned, a suite arm is not proven, or a job did not end done. |
 
@@ -495,6 +495,8 @@ The report also gives the recording setting of each suite arm run: `on`, `off`, 
 - Why: the recording was measured off against on, with a rule written before the runs. The rule blocked the switch: one WooCommerce test (`should see shop catalog with all its products`) failed in both p-approach-a runs with the recording off and in no run with it on. That is a known fault of the upstream test, not of Pagefeather, and the recording hides it ([#4808](https://github.com/skyphusion-labs/pagefeather/issues/4808)). The number of failures showed no gain; the arms were about 18 percent (WordPress) and 13 percent (WooCommerce) shorter on p-approach-a.
 - The strict result of the measurement is NOT MEASURED, because one box did not end cleanly. The recording can also make a test hit its time limit. See [the record](../results/runs/4715-recording-measurement.md) for the table and the limits.
 - **Do not compare a score with the recording off with a score with it on.** In the measurement, some tests failed with only one of the two settings. Read `recording` in `conditions.txt` or in the report before you compare two runs.
+
+A skipped test does not count toward a `pass` (pagefeather#4759). The report lists each skipped name that is not in the baseline for that arm and kind. A failure explains a skip only when both are in the same file and suite, and the test has no `skip` or `fixme` annotation. This is what a serial group does. An arm with a listed skip that no failure explains is `SKIPPED`. An arm where the names read are not as many as the skipped count is `SKIP_COUNT`. Both make the verdict `not measured`, or `new failures` when a name blocks. A known failure can explain the skips after it, so read the list also for a `pass`. The run files in `docs/results/failures/` do not hold skipped names.
 
 A `pass` speaks only for what was planned, so the report says it in its first line, for example `pass (canary, 1 of 9 kinds)`. A round that pins a commit whose test total is not the total of `main` (for example an older release) is `not measured`.
 
