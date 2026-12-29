@@ -469,6 +469,41 @@ This CLI path is built and unit-tested, and measured on a live throwaway 2026-11
 - The per-site and shared resources, and the day-one internals: `deploy/wfp/README.md`.
 - The cost line: the top-level `README.md`.
 
+## Update a standalone Worker
+
+```sh
+pagefeather site update blog
+```
+
+After the upload the command asks the site for one of each kind of static file,
+and it reads the home page at `https://<name>.<subdomain>.workers.dev/` a number
+of times. It follows no redirect and sends no token. The old version can still
+answer for some time after an upload. On a Workers Free account (12 updates,
+2026-12-29) it answered up to 72 seconds after the upload, and Cloudflare states
+no limit. So the command does not stop with a good or unreadable result before
+120 seconds after the upload. It stops to read the home page after about two and
+a half minutes at most.
+`check` in the output is one of these:
+
+| `check` | Meaning | Exit status |
+| --- | --- | --- |
+| `passed` | The home page answered 2xx three times in a row, the last one 120 seconds or more after the upload, and the static files that were checked are correct. The check does not read which build answered, so it does not prove that the new build did. | 0 |
+| `failed` | The home page answered 5xx, or a static file is wrong. | 1 |
+| `not-checked` | No answer, a redirect, 401, 403, 404 or another status, or no `workers.dev` address. | 3 if the home page answered 2xx before the update. 0 if it did not. |
+
+`homepage.httpStatusBefore` is the answer before the upload. If it was 5xx too,
+a `failed` check does not show that the update is the cause. A site behind
+Cloudflare Access, or with `workers.dev` off, gives `not-checked`. Open such a
+site and see that it works.
+
+The output also names the version that was live before the update
+(`previousVersionId`) and the command that goes back to it (`rollback`). The
+command does not run by itself. `rollback` is `null` when the version has no
+usable id, or when the update changed the resource bindings (`site rollback`
+refuses such a version). A rollback of the code does not roll back the database.
+An update takes no copy of the database: take one before the update if you need
+it (`site backup`, below).
+
 ## Recover a standalone Worker
 
 Pause site writes and background jobs before taking the backup. Run the npm

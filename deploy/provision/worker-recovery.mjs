@@ -387,7 +387,7 @@ export async function restoreWorkerData(ctx, backup, site, token, io, mysql) {
   return { database: manifest.database.kind, objects: manifest.media.length, sourceRetained: true };
 }
 
-function resourceBindings(bindings) {
+export function resourceBindings(bindings) {
   return bindings.filter((b) => !['plain_text', 'json', 'secret_text', 'assets'].includes(b.type))
     .map((b) => JSON.stringify(Object.entries(b).sort(([a], [z]) => a.localeCompare(z)))).sort().join('\n');
 }
