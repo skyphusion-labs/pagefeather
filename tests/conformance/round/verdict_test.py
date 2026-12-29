@@ -190,12 +190,15 @@ class Words(unittest.TestCase):
 FIRST = ("timeout", 12, "Error: the button is not there")
 
 
-def repeated(lines, passed=0, first=FIRST, name="planted", state="READ", base=None):
+def repeated(lines, passed=0, first=FIRST, name="planted", state="READ", base=None, full=None):
     """The verdict of one new wp name with `passed` of 5 repeats, the first-run line `first` and the repeat lines `lines`: (class, line, text) each."""
     boxes = box(failed={"wp": [name], "wc": [], "wc-api": []})
     if state is not None:
         entry = {"name": name, "class": first[0], "line": first[1], "column": 1, "ms": 1, "run": 0, "text": first[2], "other": 0, "requests": [],
                  "repeats": [{"run": i + 1, "class": c, "line": ln, "text": t} for i, (c, ln, t) in enumerate(lines)]}
+        if full is not None:
+            entry["full"] = full(0)
+            entry["repeats"] = [dict(r, full=full(r["run"])) for r in entry["repeats"]]
         sec = {"state": state, "failures": [entry], "over": 0, "masked": 0} if state == "READ" else {"state": state, "failures": [], "over": 0, "masked": 0}
         boxes[STEM]["summary"] = {"wp": sec}
     return make(boxes, base, repeats={(TIER, "wp"): {name: (5, 5 - passed)}})
@@ -218,6 +221,13 @@ class RepeatErrors(unittest.TestCase):
                  ("no first error", [("timeout", 12, "")] * 5, {"first": ("timeout", 12, "")}), ("no first error", [], {"state": "REFUSED"}), ("no first error", [], {"state": None})]
         for want, lines, kw in cases:
             self.assertEqual(self.word(lines, **kw), want, (want, lines, kw))
+
+    def test_the_record_of_the_whole_message_changes_no_verdict(self):
+        """#4808: record only. A fingerprint that differs, or a word in its place, changes no byte of the verdict."""
+        for lines in ([FIRST] * 5, [FIRST] * 4 + [("network", 12, "Error: another thing")], [FIRST] * 4, []):
+            plain = repeated(lines)
+            for sha, length in (("a" * 64, 3), ("secret", None), ("unread", None)):
+                self.assertEqual(repeated(lines, full=lambda i: {"sha": "b" * 64 if i else sha, "length": 3 if i else length, "elements": ["x"]}), plain)
 
     def test_a_name_with_5_of_5_passes_has_no_word(self):
         self.assertEqual(repeated([], passed=5)["arms"][0]["errors"], [])

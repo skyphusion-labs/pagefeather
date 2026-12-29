@@ -5,6 +5,7 @@ entry points the workflow runs (collect_main.cloud and collect_main.pr). Offline
 Run: python3 -I tests/conformance/round/summary_collect_test.py"""
 import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -164,6 +165,18 @@ class Pass(unittest.TestCase):
         self.assertIn("Expected: 3", r["failures"][0]["text"])
         self.assertEqual([x["state"] for x in o["summary"]], ["READ", "NO_SUMMARY", "NO_SUMMARY"])
         R.validate_out(o)
+
+    def test_the_record_of_each_message_reaches_the_artifact_and_a_value_of_the_job_is_masked_in_it(self):
+        """#4808: the box writer to COLLECT. The element lines are masked again with the values the job holds."""
+        msg = "strict mode violation: getByRole('alert') resolved to 2 elements:\n    1) <p>one %s</p>\n    2) <p>two</p>\n" % HELD_WORD
+        st, ops = F.build(mode="canary")[:2]
+        ops.mask_forms = lambda stem, host: (HELD_WORD,)
+        out = collect(output((("adds a product", msg),)), (st, ops))[0]
+        full = row(out)["failures"][0]["full"]
+        self.assertEqual((full["sha"], full["length"], len(full["elements"])), (hashlib.sha256(msg.encode()).hexdigest(), len(msg), 2))
+        self.assertNotIn(HELD_WORD, json.dumps(row(out)))
+        boxed = collect(repeated_output())[0]
+        self.assertEqual([r["full"]["length"] for r in row(boxed)["failures"][0]["repeats"]], [len("boom")] * 5)
 
     def test_the_object_is_written_before_teardown_and_the_state_keeps_no_text(self):
         st, ops, _ = F.build(mode="canary")

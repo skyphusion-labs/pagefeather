@@ -20,6 +20,12 @@ A failure can have, between its error line and its requests, one line for each f
 
 A file that would pass MAX_BYTES with these lines is written without all of them, before a section is left out.
 
+A failure (after its error line) and a repeat line (indented below it) can have the record of the WHOLE message (#4808): its SHA-256 and length, or why
+there is none, and the element lines of a strict mode violation. Nothing judges with it yet. A file over its cap drops these records before the repeat lines.
+
+      - message: sha256 <64 hex>, 412 characters
+      - element: `1) div role=alert Added to cart /div`
+
 A section is one tier and one suite arm, in canonical order, once each. `written` is the failures below it, sorted by name, once each. `over`
 counts the failed tests that are not written. `masked` counts what the filter masked. `run` is the repeat number (0 is the first run). `other`
 counts the requests to hosts that are not the site. A `-` is a figure the report does not hold. An empty error text reads `(none)`.
@@ -56,6 +62,7 @@ MAX_COUNT = 999999
 FAILURE_KEYS = frozenset({"name", "class", "line", "column", "ms", "run", "text", "other", "requests", "repeats"})
 REPEAT_KEYS = ("run", "class", "line", "text")   # one failed first try of the repeat runs (#4807)
 REQUEST_KEYS = frozenset({"method", "path", "status", "ms"})
+FULL_KEYS = frozenset({"sha", "length", "elements"})   # `full` (#4808): the record of the whole message, on a failure and on a repeat line; absent in an older file
 SECTION_KEYS = frozenset({"state", "failures", "over", "masked"})
 _ORDER = [(t, a) for t in FR.TIERS for a in FR.ARMS]
 _N = r"(0|[1-9][0-9]{0,6})"
@@ -71,6 +78,9 @@ _TEXT_CELL, _PATH_CELL = re.compile(_TEXT, re.ASCII), re.compile(_PATH, re.ASCII
 _ERROR = re.compile(r"  - error: `(%s)`" % _TEXT, re.ASCII)
 _REQUEST = re.compile(r"  - request: (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) `(%s)` %s %s ms" % (_PATH, _N, _N), re.ASCII)
 _REPEAT = re.compile(r"  - repeat %s: ([a-z-]{1,20}), line %s, error: `(%s)`" % (_N, _OPT, _TEXT), re.ASCII)
+_HEX = re.compile(r"[0-9a-f]{64}", re.ASCII)
+_PRINT = r"message: (?:sha256 ([0-9a-f]{64}), %s characters|no fingerprint \((%s)\))" % (_N, "|".join(FT.NO_SHA))
+_ELEMENT = r"element: `(%s)`" % _TEXT
 _FILE_NAME = re.compile(r"(cq[a-z0-9]{4})\.md", re.ASCII)
 
 
@@ -95,18 +105,36 @@ def _text_ok(t):
     return isinstance(t, str) and (t == "" or _TEXT_CELL.fullmatch(t) is not None) and FT.clean_text(t) == (t, 0) and t != "(none)" and not FT.residue(t)
 
 
+def _full_ok(row):
+    """The `full` record of a row, when it has one."""
+    if "full" not in row:
+        return True
+    x = row["full"]
+    if not (isinstance(x, dict) and set(x) == FULL_KEYS and isinstance(x["elements"], list) and len(x["elements"]) <= FT.ELEMENTS and all(t != "" and _text_ok(t) for t in x["elements"])):
+        return False
+    if x["sha"] in FT.NO_SHA:
+        return x["length"] is None
+    return isinstance(x["sha"], str) and _HEX.fullmatch(x["sha"]) is not None and _int(x["length"], 1, FT.FULL_MAX)
+
+
+def same_print(a, b):
+    """True only for two records with one fingerprint. A missing record, or a word in place of a fingerprint, is never equal, not even to itself.
+    Nothing judges with it yet (#4808)."""
+    return bool(a) and bool(b) and a["sha"] not in FT.NO_SHA and (a["sha"], a["length"]) == (b["sha"], b["length"])
+
+
 def _repeats_ok(rows):
     """At most one line for each repeat, in run order."""
     if not isinstance(rows, list) or len(rows) > MAX_RUN:
         return False
-    if not all(isinstance(r, dict) and set(r) == set(REPEAT_KEYS) and _int(r["run"], 1, MAX_RUN) and r["class"] in FT.CLASSES and _opt(r["line"], 1, MAX_LINE) and _text_ok(r["text"]) for r in rows):
+    if not all(isinstance(r, dict) and set(r) - {"full"} == set(REPEAT_KEYS) and _full_ok(r) and _int(r["run"], 1, MAX_RUN) and r["class"] in FT.CLASSES and _opt(r["line"], 1, MAX_LINE) and _text_ok(r["text"]) for r in rows):
         return False
     runs = [r["run"] for r in rows]
     return runs == sorted(set(runs))
 
 
 def failure_ok(f):
-    return (isinstance(f, dict) and set(f) == FAILURE_KEYS and FR.valid_name(f["name"]) and f["class"] in FT.CLASSES
+    return (isinstance(f, dict) and set(f) - {"full"} == FAILURE_KEYS and _full_ok(f) and FR.valid_name(f["name"]) and f["class"] in FT.CLASSES
             and _opt(f["line"], 1, MAX_LINE) and _opt(f["column"], 1, MAX_COLUMN) and _opt(f["ms"], 0, MAX_MS) and _int(f["run"], 0, MAX_RUN) and _int(f["other"], 0, MAX_COUNT)
             and _text_ok(f["text"]) and _repeats_ok(f["repeats"])
             and isinstance(f["requests"], list) and len(f["requests"]) <= MAX_REQUESTS and all(request_ok(r) for r in f["requests"]))
@@ -144,18 +172,54 @@ def _fig(x):
     return "-" if x is None else "%d" % x
 
 
+def _full_lines(row, indent):
+    if "full" not in row:
+        return []
+    x = row["full"]
+    said = "no fingerprint (%s)" % x["sha"] if x["sha"] in FT.NO_SHA else "sha256 %s, %d characters" % (x["sha"], x["length"])
+    return ["%s- message: %s" % (indent, said)] + ["%s- element: `%s`" % (indent, t) for t in x["elements"]]
+
+
+def _read_full(lines, i, indent, row):
+    """Reads the record of `row` at lines[i], when there is one. Returns the next line."""
+    m = re.fullmatch(indent + "- " + _PRINT, lines[i], re.ASCII) if i < len(lines) else None
+    if not m:
+        return i
+    sha, length, word = m.groups()
+    row["full"] = {"sha": sha or word, "length": int(length) if sha else None, "elements": []}
+    i += 1
+    while i < len(lines):
+        e = re.fullmatch(indent + "- " + _ELEMENT, lines[i], re.ASCII)
+        if not e:
+            break
+        row["full"]["elements"].append(e.group(1))
+        i += 1
+    return i
+
+
 def _section_lines(key, sec):
     out = ["## %s %s: %s, %d written, %d over, %d masked" % (key[0], key[1], sec["state"], len(sec["failures"]), sec["over"], sec["masked"])]
     for f in sec["failures"]:
         out.append("- `%s`: %s, line %s, column %s, %s ms, run %d, %d other" % (f["name"], f["class"], _fig(f["line"]), _fig(f["column"]), _fig(f["ms"]), f["run"], f["other"]))
         out.append("  - error: `%s`" % (f["text"] or "(none)"))
-        out.extend("  - repeat %d: %s, line %s, error: `%s`" % (r["run"], r["class"], _fig(r["line"]), r["text"] or "(none)") for r in f["repeats"])
+        out.extend(_full_lines(f, "  "))
+        for r in f["repeats"]:
+            out.append("  - repeat %d: %s, line %s, error: `%s`" % (r["run"], r["class"], _fig(r["line"]), r["text"] or "(none)"))
+            out.extend(_full_lines(r, "    "))
         out.extend("  - request: %s `%s` %d %d ms" % (r["method"], r["path"], r["status"], r["ms"]) for r in f["requests"])
     return out
 
 
 def _size(lines):
     return sum(len(x) + 1 for x in lines)
+
+
+def _bare(row):
+    return {k: v for k, v in row.items() if k != "full"}
+
+
+def without_full(sec):
+    return dict(sec, failures=[dict(_bare(f), repeats=[_bare(r) for r in f["repeats"]]) for f in sec["failures"]])
 
 
 def without_repeats(sec):
@@ -175,9 +239,10 @@ def render_file(run):
         raise RowError("BAD_RUN", 0)
     keys = [k for k in _ORDER if k in secs]
     out = ["# Failure summaries of round %s: date %s, main %s, mode %s" % (tag, date, sha, mode)]
-    full = {k: _section_lines(k, secs[k]) for k in keys}
-    if _size(out) + sum(_size(x) for x in full.values()) > MAX_BYTES:   # the repeat lines go first: they never push out a section of the first run
-        full = {k: _section_lines(k, without_repeats(secs[k])) for k in keys}
+    for drop in (lambda s: s, without_full, lambda s: without_repeats(without_full(s))):   # the records of #4808 go first, so the file says the same to a verdict;
+        full = {k: _section_lines(k, drop(secs[k])) for k in keys}   # then the repeat lines: neither ever pushes out a section of the first run
+        if _size(out) + sum(_size(x) for x in full.values()) <= MAX_BYTES:
+            break
     short = {k: _section_lines(k, no_read("OVER_CAP")) for k in keys}
     used, kept = _size(out) + sum(_size(x) for x in short.values()), set()
     for key in sorted(keys, key=lambda k: _size(full[k][1:])):   # the smallest first (equal ones in canonical order): one large box cannot push out the others
@@ -241,14 +306,15 @@ def parse_text(data):
             e = _ERROR.fullmatch(lines[i + 1]) if i + 1 < len(lines) else None
             if not e:
                 raise RowError("BAD_ERROR_LINE", i + 2)
-            i += 2
+            first = {}
+            i = _read_full(lines, i + 2, "  ", first)
             again = []
             while i < len(lines) and lines[i].startswith("  - repeat "):
                 r = _REPEAT.fullmatch(lines[i])
                 if not r:
                     raise RowError("BAD_REPEAT", i + 1)
                 again.append({"run": int(r.group(1)), "class": r.group(2), "line": _figure(r.group(3)), "text": "" if r.group(4) == "(none)" else r.group(4)})
-                i += 1
+                i = _read_full(lines, i + 1, "    ", again[-1])
             reqs = []
             while i < len(lines) and lines[i].startswith("  - request: "):
                 r = _REQUEST.fullmatch(lines[i])
@@ -258,7 +324,7 @@ def parse_text(data):
                 reqs.append(req)
                 i += 1
             row = {"name": f.group(1), "class": f.group(2), "line": _figure(f.group(3)), "column": _figure(f.group(4)), "ms": _figure(f.group(5)),
-                   "run": int(f.group(6)), "other": int(f.group(7)), "text": "" if e.group(1) == "(none)" else e.group(1), "requests": reqs, "repeats": again}
+                   "run": int(f.group(6)), "other": int(f.group(7)), "text": "" if e.group(1) == "(none)" else e.group(1), "requests": reqs, "repeats": again, **first}
             if not failure_ok(row):
                 raise RowError("BAD_FAILURE", at)
             sec["failures"].append(row)

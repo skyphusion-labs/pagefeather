@@ -50,6 +50,22 @@ class Form(unittest.TestCase):
             with self.assertRaises(SR.RowError, msg=why):
                 SR.parse_text(data.replace(old, new, 1).encode())
 
+    def test_the_message_lines_round_trip_and_each_defect_is_refused(self):
+        hexed = "0123456789abcdef" * 4
+        first = "  - message: sha256 " + hexed + ", 412 characters\n  - element: `1) div role=alert Added`\n  - element: `2) p role=alert Showing`\n"
+        lines = "  - repeat 1: timeout, line 12, error: `x`\n    - message: no fingerprint (secret)\n    - element: `1) div`\n  - repeat 3: other, line -, error: `(none)`\n"
+        data = GOOD.replace("  - request: GET", first + lines + "  - request: GET")
+        run = SR.parse_text(data.encode())
+        self.assertEqual(SR.render_file(run).decode(), data)
+        got = run["sections"][("p-approach-a", "wp")]["failures"][0]
+        self.assertEqual(got["full"], {"sha": hexed, "length": 412, "elements": ["1) div role=alert Added", "2) p role=alert Showing"]})
+        self.assertEqual((got["repeats"][0]["full"], "full" in got["repeats"][1]), ({"sha": "secret", "length": None, "elements": ["1) div"]}, False))
+        for why, old, new in (("a short sha", hexed, hexed[1:]), ("a word", "(secret)", "(other)"), ("length 0", "412 char", "0 char"), ("a mention", "`1) div`", "`@someone`"),
+                              ("an element with no message", "    - message: no fingerprint (secret)\n", ""), ("a fifth element", "  - element: `1) div role=alert Added`\n", "  - element: `x`\n" * 4)):
+            self.assertIn(old, data, why)
+            with self.assertRaises(SR.RowError, msg=why):
+                SR.parse_text(data.replace(old, new, 1).encode())
+
     def test_a_file_over_its_cap_drops_the_repeat_lines_before_a_section(self):
         many = [{"run": n, "class": "other", "line": 1, "text": ("y " * 60).strip()} for n in range(1, 6)]
         sec = {"state": "READ", "over": 0, "masked": 0, "failures": [{"name": "n%02d" % i, "class": "other", "line": 1, "column": 1, "ms": 1, "run": 0, "text": "x", "other": 0,

@@ -105,6 +105,10 @@ SUMMARY_MUTANTS = [   # (name, [edits], tests of summary_collect_test.py that mu
     ("a summary the check refuses costs the artifact", [('        if str(e) != "OUT_SUMMARY":\n', "        if True:\n", "collect.py")],
      ["Entry.test_a_summary_the_artifact_check_refuses_never_costs_the_artifact_of_a_closed_round"]),
     ("an issue with no assignee is silent", [('    if not d.get("assignees"):', "    if False:", "results.py")], ["Assignee.test_an_issue_that_github_left_without_the_assignee_is_named"]),
+    ("the repeat lines of the box have no record", [('SR.REPEAT_KEYS + ("full",)', "SR.REPEAT_KEYS", "../summary_box.py")],
+     ["Pass.test_the_record_of_each_message_reaches_the_artifact_and_a_value_of_the_job_is_masked_in_it"]),
+    ("an element line of a box is not masked again", [("        text, n = FT.clean_text(t, forms)\n", "        text, n = t, 0\n", "summary.py")],
+     ["Pass.test_the_record_of_each_message_reaches_the_artifact_and_a_value_of_the_job_is_masked_in_it"]),
     ("a new names file may use the old form", [("    if not form2 and tag not in OLD_FORM_TAGS:", "    if False:", "../../ci/failure_rows.py")],
      ["Recording.test_a_new_form_file_with_no_word_or_a_wrong_word_is_refused"]),
 ]

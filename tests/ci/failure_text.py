@@ -13,6 +13,7 @@ committed file holds every text and path to that, so a value typed into the file
 Limit: the masks match shapes. A secret with no known shape (letters only, under 20 characters) is masked only when it is given in `forms`.
 Stdlib only; runs under `python3 -I`.
 """
+import hashlib
 import os
 import re
 import sys
@@ -29,6 +30,10 @@ PATH_MAX = 160
 PATH_PARTS = 12
 _RAW_CUT = 8000     # characters of one message that are read at all
 _LINE_CUT = 600     # characters of each picked line. The lines are picked and cut BEFORE any shape runs.
+FULL_MAX = 100000   # a longer message gets no fingerprint: a message is never cut and then hashed (#4808)
+ELEMENTS = 4        # element lines kept of one strict mode violation
+NO_SHA = ("secret", "unread")   # what stands for a fingerprint: the message holds a secret, or it was not read
+_ELEMENT = re.compile(r"[0-9]{1,2}\) <")
 _RUN_MAX = 64       # no longer unbroken run of word characters reaches any shape: the cost of each shape on a long run stays bounded
 _LONG_WORD = re.compile(r"[\w.%%-]{%d,}" % (_RUN_MAX + 1))
 # The words of a long run that a shape keys on, from the lists redact.py and runner.py build their shapes of (never a copy). The longest first: at one place the longest word wins.
@@ -227,3 +232,38 @@ def clean_path(raw, forms=()):
         out.pop()
         tail = ""
     return "/" + "/".join(out) + tail, count
+
+
+def _holds_secret(message, forms):
+    """True when a mask of a secret would change the message, as written or as a reader sees it (no colour codes, URL decoded)."""
+    seen = message
+    for _ in range(3):
+        seen = urllib.parse.unquote(seen)
+    return any(RD.mask_values(t, forms)[1] or RD.secret_spans(t) or RN.mask_keys(t) != t for t in (message, visible(seen)))
+
+
+def fingerprint(message, forms=()):
+    """(sha, length) of the WHOLE message, as the report holds it (#4808). No fingerprint of a message with a secret: a hash of a short secret can be
+    guessed. Then, and for a message that is not read, sha is a word of NO_SHA and length is None."""
+    if not isinstance(message, str) or not message.strip() or len(message) > FULL_MAX:
+        return "unread", None
+    if _holds_secret(message, forms):
+        return "secret", None
+    return hashlib.sha256(message.encode("utf-8", "surrogatepass")).hexdigest(), len(message)
+
+
+def element_lines(message, forms=()):
+    """(lines, masked): the numbered element lines of a strict mode violation, at most ELEMENTS, each through clean_text. The call log is not read."""
+    if not isinstance(message, str) or len(message) > FULL_MAX:
+        return [], 0
+    s, masked = RD.mask_values(visible(message), forms)
+    if "strict mode violation" not in s:
+        return [], 0
+    out = []
+    for line in s.split("Call log:", 1)[0].split("\n"):
+        if len(out) < ELEMENTS and _ELEMENT.match(line.strip()):
+            text, n = clean_text(line.strip(), forms)
+            masked += n
+            if text and text != "(none)":
+                out.append(text)
+    return out, masked

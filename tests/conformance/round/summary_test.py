@@ -334,6 +334,7 @@ class Extract(unittest.TestCase):
     def test_fields(self):
         data = report([("uploads", result("TimeoutError: page.goto: Timeout 10000ms exceeded.\nCall log:", errorLocation={"file": "/w/tests/media/upload.spec.ts", "line": 91, "column": 7}))])
         got = S.extract(data)
+        self.assertEqual(got["failures"][0].pop("full")["elements"], [])
         self.assertEqual(got["failures"], [failure(name="media/upload.spec.ts > uploads", line=91, column=7, ms=1200,
                                                    text="TimeoutError: page.goto: Timeout 10000 ms exceeded.", **{"class": "timeout"})])
         self.assertEqual((got["over"], got["masked"]), (0, 0))
@@ -442,12 +443,103 @@ class BoxRepeats(unittest.TestCase):
             out, loaded = self.built()
         self.assertEqual((self.lines(out), loaded), ([5, 0], ["name-1.json"]))
 
+    def test_each_line_has_the_record_of_its_own_message(self):
+        out, _ = self.built(strict(*BROKEN))
+        for r in out["failures"][0]["repeats"]:
+            self.assertEqual((r["full"]["sha"], len(r["full"]["elements"])), (hashlib.sha256(strict(*BROKEN).encode()).hexdigest(), 2))
+        self.assertEqual(out["failures"][0]["full"]["sha"], hashlib.sha256(b"Error: x").hexdigest())
+
+    def test_a_box_file_over_its_cap_drops_the_record_before_a_line(self):
+        with mock.patch.object(S, "MAX_BYTES", 2200):
+            out, _ = self.built()
+        self.assertEqual((self.lines(out), "full" in out["failures"][0], "full" in out["failures"][0]["repeats"][0]), ([5, 5], False, False))
+
     def test_a_counted_report_without_recording_off_gives_no_line(self):
         for recording in ("on", None):
             self.assertEqual(self.lines(self.built(recording=recording)[0]), [0, 0], recording)
 
     def test_a_counted_report_with_more_than_5_tries_costs_the_lines_of_its_name_only(self):
         self.assertEqual(self.lines(self.built(tries=6)[0]), [0, 5])
+
+
+def strict(*elements):
+    """A strict mode violation as Playwright writes it, with one element line for each of `elements`."""
+    return ("Error: locator.waitFor: Error: strict mode violation: getByRole('alert') resolved to %d elements:\n" % len(elements)
+            + "".join("    %d) %s\n" % (i, e) for i, e in enumerate(elements, 1)) + "\nCall log:\n  - waiting for getByRole('alert')\n    1) <p>not an element line</p>\n")
+
+
+COUNT_ALERT = ('<div role="alert">Added to cart</div>', '<p role="alert" class="woocommerce-result-count">Showing all 12 results</p>')
+BROKEN = ('<div role="alert">There was an error adding to the cart</div>', '<div role="alert">Database error</div>')
+
+
+class FullMessage(unittest.TestCase):
+    """#4808: the record of the whole message. It judges nothing."""
+
+    def full(self, message, forms=()):
+        return S.extract(report([("t", result(message))]), 0, forms)["failures"][0]["full"]
+
+    def test_two_messages_with_one_text_have_two_fingerprints(self):
+        a, b = strict(*COUNT_ALERT), strict(*BROKEN)
+        self.assertEqual(FT.clean_text(a)[0], FT.clean_text(b)[0])
+        one_, two = self.full(a), self.full(b)
+        self.assertEqual((one_["sha"], one_["length"]), (hashlib.sha256(a.encode()).hexdigest(), len(a)))
+        self.assertNotEqual(one_["sha"], two["sha"])
+        self.assertTrue(SR.same_print(one_, self.full(a)))
+        self.assertFalse(SR.same_print(one_, two))
+
+    def test_the_end_of_a_long_message_is_hashed(self):
+        head = "Error: x\n" + "word " * 4000
+        self.assertNotEqual(self.full(head + "one")["sha"], self.full(head + "two")["sha"])
+
+    def test_the_element_lines_of_a_strict_mode_error(self):
+        got = self.full(strict(*COUNT_ALERT))["elements"]
+        self.assertEqual(len(got), 2)
+        self.assertIn("Added to cart", got[0])
+        self.assertIn("Showing all 12 results", got[1])
+        self.assertEqual(len(self.full(strict(*["<b>x</b>"] * 9))["elements"]), 4)
+        self.assertEqual(self.full("Error: x\n    1) <p>y</p>")["elements"], [])
+        for e in self.full(strict("<a href=\"https://%s/x\">%s</a>" % (P["host"], P["mail"])))["elements"]:
+            assert_clean(self, e)
+
+    def test_a_message_with_a_secret_has_no_fingerprint(self):
+        value = BoxRepeats.VALUE
+        cases = {"a known value": "Error: saw " + value, "encoded": "Error: saw " + "".join("%%%02x" % ord(c) for c in value), "a password": "Error: x\n" + "y " * 5000 + "password=" + P["password"],
+                 "a nonce": "Error: /a?_wpnonce=" + P["nonce"], "a bearer": "Error: Authorization: Bearer " + P["bearer"], "split by a colour code": "Error: saw " + value[:4] + ESC + "[31m" + value[4:]}
+        for why, message in cases.items():
+            self.assertEqual({k: v for k, v in self.full(message, RD.all_forms([value])).items() if k != "elements"}, {"sha": "secret", "length": None}, why)
+
+    def test_a_message_that_cannot_be_read_has_no_fingerprint(self):
+        for res in ({"status": "failed", "duration": 1}, result("  "), result("x " * 50001)):
+            got = S.extract(report([("t", res)]))["failures"][0]["full"]
+            self.assertEqual((got["sha"], got["length"]), ("unread", None))
+
+    def test_a_missing_value_is_never_equal(self):
+        have = {"sha": "a" * 64, "length": 3, "elements": []}
+        for x in (None, {"sha": "secret", "length": None, "elements": []}, {"sha": "unread", "length": None, "elements": []}):
+            self.assertFalse(SR.same_print(x, x), x)
+            self.assertFalse(SR.same_print(have, x), x)
+        self.assertFalse(SR.same_print(have, dict(have, length=4)))
+
+    def test_collect_holds_the_record_to_a_closed_form(self):
+        good = {"sha": "a" * 64, "length": 3, "elements": ["x"]}
+        sec = one(box([failure(full=dict(good, elements=["at " + P["ipv4"]]), repeats=[again(full=good)])]))["failures"][0]
+        self.assertEqual((sec["full"]["elements"], sec["repeats"][0]["full"]), (["at (ip)"], good))
+        old = one(box([failure(repeats=[again()])]))
+        self.assertEqual((old["state"], "full" in old["failures"][0], "full" in old["failures"][0]["repeats"][0]), ("READ", False, False))
+        bad = {"a short sha": dict(good, sha="a" * 63), "another word": dict(good, sha="maybe"), "no length": dict(good, length=None), "a length of 0": dict(good, length=0),
+               "a length over the cap": dict(good, length=100001), "a length beside a word": dict(good, sha="secret"), "five elements": dict(good, elements=["x"] * 5),
+               "an element of no type": dict(good, elements=[1]), "a key": dict(good, extra=1), "not a dict": []}
+        for why, full in bad.items():
+            self.assertEqual(one(box([failure(full=full)]))["state"], "REFUSED", why)
+            self.assertEqual(one(box([failure(repeats=[again(full=full)])]))["state"], "REFUSED", why)
+
+    def test_the_record_is_dropped_before_a_repeat_line(self):
+        full = {"sha": "a" * 64, "length": 3, "elements": [("y " * 60).strip()] * 4}
+        sec = {"state": "READ", "over": 0, "masked": 0, "failures": [failure(name="n%02d" % i, full=full, repeats=[again(run=n, full=full) for n in range(1, 6)]) for i in range(20)]}
+        with mock.patch.object(S, "MAX_BYTES", 30000):
+            got = S.open_summary(S.seal_summary(RUN, "cqab12p-b01", {"wp": sec}, b"k" * 32), b"k" * 32, RUN, "cqab12p-b01")
+        rows = got["wp"]["failures"]
+        self.assertEqual((len(rows), len(rows[0]["repeats"]), "full" in rows[0], "full" in rows[0]["repeats"][0]), (20, 5, False, False))
 
 
 class Collect(unittest.TestCase):
