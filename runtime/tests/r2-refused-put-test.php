@@ -41,7 +41,15 @@ function skyphusion_worker_call( $json ) {
 		$how = $GLOBALS['copy'];
 		if ( 'notfound' === $how ) { return json_encode( array( 'ok' => true, 'found' => false ) ); }
 		if ( 'lost' !== $how ) { $GLOBALS['files'][ $op['to'] ] = str_repeat( 'p', $GLOBALS['photo'] ); }
+		if ( 'ok' === $how && ! empty( $op['move'] ) ) { unset( $GLOBALS['files'][ $op['from'] ] ); }
 		return json_encode( 'ok' === $how ? array( 'ok' => true, 'found' => true ) : array( 'ok' => false, 'error' => 'timed out' ) );
+	}
+	// The render of the Cloudflare Images editor and of the Bunny editor.
+	if ( 'image' === $op['op'] || 'bunnyImage' === $op['op'] ) {
+		$GLOBALS['ops'][] = 'render ' . $op['dest'];
+		if ( ! empty( $GLOBALS['refuse'][ $op['dest'] ] ) ) { return json_encode( array( 'ok' => false, 'error' => 'timed out' ) ); }
+		$GLOBALS['files'][ $op['dest'] ] = 'render';
+		return json_encode( array( 'ok' => true, 'size' => 6 ) );
 	}
 	if ( 'delete' === $op['op'] ) {
 		unset( $GLOBALS['files'][ $key ] );
@@ -90,9 +98,29 @@ class WP_Image_Editor {
 	protected function update_size( $w, $h ) { $this->size = array( "width" => (int) $w, "height" => (int) $h ); return true; }
 	protected function set_quality() { return true; }
 	protected function get_quality() { return 82; }
-	protected function get_output_format( $f = null, $m = null ) { return array( null, "jpg", "image/jpeg" ); }
+	protected function get_output_format( $f = null, $m = null ) { return array( $f, "jpg", "image/jpeg" ); }
+	public function maybe_exif_rotate() { return false; }
+	// Core 7.2 make_image() for a stream: the encoder writes to a buffer, file_put_contents() stores it.
+	protected function make_image( $filename, $callback, $arguments ) {
+		ob_start();
+		$result = call_user_func_array( $callback, $arguments );
+		if ( $result && false === @file_put_contents( $filename, ob_get_contents() ) ) { $result = false; }
+		ob_end_clean();
+		return $result;
+	}
 	public function generate_filename( $s = null, $d = null, $e = null ) { return dirname( $this->file ) . "/a-" . $this->size["width"] . "x" . $this->size["height"] . ".jpg"; }
 }' );
+// The part of core's GD editor that save() runs through.
+file_put_contents( $abs . 'wp-includes/class-wp-image-editor-gd.php', '<?php
+class WP_Image_Editor_GD extends WP_Image_Editor {
+	public function save( $f = null, $m = null ) {
+		if ( ! $this->make_image( $f, "stub_encode", array() ) ) { return new WP_Error(); }
+		return array( "path" => $f, "file" => basename( $f ), "width" => 1, "height" => 1, "mime-type" => "image/jpeg", "filesize" => 4 );
+	}
+	protected function make_image( $filename, $callback, $arguments ) { return parent::make_image( $filename, $callback, $arguments ); }
+}' );
+function stub_encode() { echo 'gd'; return true; }
+function wp_getimagesize( $f ) { return array( 1000, 800, 'mime' => 'image/jpeg' ); }
 define( 'ABSPATH', $abs );
 define( 'WPINC', 'wp-includes' );
 class WP_Error {}
@@ -116,8 +144,15 @@ function apply_hook( $hook, $value, ...$more ) {
 	return $value;
 }
 function get_attached_file( $id ) { return 'r2://uploads/2026/12/a.jpg'; }
-require __DIR__ . '/../php/r2-uploads.php';
-require __DIR__ . '/../php/cf-images-editor.php';
+// The plugin and its editors where build.sh puts them, so the wp_image_editors filter loads them as on a site.
+mkdir( $abs . 'mu/r2-uploads', 0700, true );
+copy( __DIR__ . '/../php/r2-uploads.php', $abs . 'mu/r2-uploads.php' );
+foreach ( array( 'cf-images-editor.php', 'bunny-images-editor.php', 'r2-gd-editor.php' ) as $f ) {
+	if ( is_file( __DIR__ . '/../php/' . $f ) ) { copy( __DIR__ . '/../php/' . $f, $abs . 'mu/r2-uploads/' . $f ); }
+}
+require $abs . 'mu/r2-uploads.php';
+require $abs . 'mu/r2-uploads/cf-images-editor.php';
+require $abs . 'mu/r2-uploads/bunny-images-editor.php';
 
 function reset_world() {
 	global $wpdb;
@@ -325,8 +360,74 @@ foreach ( array( false, true ) as $no_head ) {
 	check( $no_head ? 'shared file, the head fails: dropped' : 'shared file that is there: both sizes stay', array_keys( apply_hook( 'wp_generate_attachment_metadata', $shared, 7 )['sizes'] ), $no_head ? array() : array( 'one', 'two' ) );
 }
 
+// 11. A delete and the source of a move drop the remembered head answer: the size is not listed after them.
+foreach ( array(
+	'a delete'           => function () use ( $small ) { unlink( "r2://$small" ); },
+	'the from of a move' => function () use ( $small ) { R2_Uploads_Stream::call( array( 'op' => 'copy', 'from' => $small, 'to' => 'uploads/2026/12/moved.jpg', 'move' => true ) ); },
+) as $label => $remove ) {
+	reset_world();
+	$GLOBALS['put_lands']        = true;
+	$GLOBALS['refuse'][ $small ] = 99;
+	@file_put_contents( "r2://$small", 'x' );
+	$before = apply_hook( 'wp_update_attachment_metadata', $meta, 7 );
+	$remove();
+	$after = apply_hook( 'wp_update_attachment_metadata', $meta, 7 );
+	check( "after $label the size is not listed", array( array_keys( $before['sizes'] ), array_keys( $after['sizes'] ) ), array( array( 'thumbnail' ), array() ) );
+}
+
+// 12. Only an answered head is remembered.
+reset_world();
+$GLOBALS['put_lands']        = true;
+$GLOBALS['refuse'][ $small ] = 99;
+@file_put_contents( "r2://$small", 'x' );
+$GLOBALS['head_fails'] = true;
+$lost                  = apply_hook( 'wp_update_attachment_metadata', $meta, 7 );
+$GLOBALS['head_fails'] = false;
+$next                  = apply_hook( 'wp_update_attachment_metadata', $meta, 7 );
+check( 'a lost head does not drop the size for the rest of the request', array( array_keys( $lost['sizes'] ), array_keys( $next['sizes'] ) ), array( array(), array( 'thumbnail' ) ) );
+
+// 13. The GD editor (#4954): a save that R2 did not take is an error, so core keeps the old attached file,
+// also for a -scaled or -rotated main image and for the REST edit route. They test is_wp_error().
+$edit = 'uploads/2026/12/a-e1.jpg';
+reset_world();
+$editors = apply_hook( 'wp_image_editors', array( 'WP_Image_Editor_Imagick', 'WP_Image_Editor_GD' ) );
+check( 'the GD editor is the R2 one, in its place', $editors, array( 'WP_Image_Editor_Imagick', 'R2_Image_Editor_GD' ) );
+$gd = end( $editors );
+foreach ( array( 'refused' => false, 'stored with the answer lost' => true ) as $label => $lands ) {
+	reset_world();
+	$GLOBALS['put_lands']       = $lands;
+	$GLOBALS['refuse'][ $edit ] = 99;
+	check( "GD save, $label: an error", is_wp_error( ( new $gd( $path ) )->save( "r2://$edit" ) ), true );
+	check( "GD save, $label: no delete", deletes(), 0 );
+}
+reset_world();
+check( 'GD save that R2 took', ( new $gd( $path ) )->save( "r2://$edit" )['path'], "r2://$edit" );
+
+// 14. wp_save_image() of core tests only "! $saved_image", and a WP_Error is not false. The filter it asks
+// answers false, so core says "Unable to save the image." and writes nothing.
+function edit_saved( $editor, $to, $override = null ) {
+	return apply_hook( 'wp_save_image_editor_file', $override, $to, $editor, 'image/jpeg', 7 );
+}
+define( 'PAGEFEATHER_BUNNY_IMAGES', true );
+foreach ( array( 'GD' => $gd, 'Cloudflare Images' => 'CF_Images_Editor', 'Bunny' => 'Pagefeather_Bunny_Images_Editor' ) as $label => $class ) {
+	reset_world();
+	$e = new $class( $path );
+	if ( 'GD' !== $label ) { $e->load(); }
+	$GLOBALS['refuse'][ $edit ] = 99;
+	check( "$label edit that R2 refused: the save answers false", edit_saved( $e, "r2://$edit" ), false );
+	check( "$label edit that R2 refused: no delete", deletes(), 0 );
+	$GLOBALS['refuse'] = array();
+	$saved             = edit_saved( $e, "r2://$edit" );
+	check( "$label edit that R2 took: the saved file", $saved['path'] ?? $saved, "r2://$edit" );
+}
+reset_world();
+check( 'an earlier override is kept', edit_saved( new $gd( $path ), "r2://$edit", true ), true );
+check( 'a file outside R2 is left to core', edit_saved( new $gd( $path ), '/tmp/a.jpg' ), null );
+
 unlink( $tmp );
-unlink( $abs . 'wp-includes/class-wp-image-editor.php' );
+array_map( 'unlink', array_merge( glob( $abs . 'wp-includes/*.php' ), glob( $abs . 'mu/r2-uploads/*.php' ), glob( $abs . 'mu/*.php' ) ) );
+rmdir( $abs . 'mu/r2-uploads' );
+rmdir( $abs . 'mu' );
 rmdir( $abs . 'wp-includes' );
 rmdir( $abs );
 echo $fail ? "\n$fail CASE(S) FAILED\n" : "\nALL CASES PASS\n";
