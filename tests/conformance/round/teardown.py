@@ -96,11 +96,11 @@ class Teardown:
     # ---- Vultr (MUST 9, 17): the mail host guard ----
     def owned_vultr(self, stem, vid, what="instance"):
         self._own(stem)
-        if what not in ("instance", "firewall") or not isinstance(vid, str) or VULTR_ID.fullmatch(vid) is None:
-            raise Kept("VULTR_ID_BAD")
         marked = what == "instance" and stem not in self.instance_unproven
         if what == "instance":
-            self.instance_unproven.add(stem)   # taken off below, when the instance reads gone
+            self.instance_unproven.add(stem)   # taken off below, when the instance reads gone; before the id check, so a bad id counts
+        if what not in ("instance", "firewall") or not isinstance(vid, str) or VULTR_ID.fullmatch(vid) is None:
+            raise Kept("VULTR_ID_BAD")
         c, label = self.ops.vultr_get(what, vid)
         if c == 404:
             if marked:
@@ -248,7 +248,7 @@ class Teardown:
             failed.append(e)
             rows = []
         for rid, label in rows:
-            if rid != vid and label == label_for(stem, what):
+            if (vid is None or rid != vid) and label == label_for(stem, what):
                 one(rid)
         if failed:
             raise failed[0]
