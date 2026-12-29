@@ -37,6 +37,7 @@ Live bindings diff helper (#3003)
 Dialect tests
 The browser installer is refused, and the operator's install is not
 Engine tests that ran in no workflow (#1010)
+A failed code lock check prints its reason (#4962)
 WP-CLI allowlist under the code lock (issue #1258)
 WP-CLI operator endpoint (issue #1258)
 Every engine test is named in a workflow (#1010)
