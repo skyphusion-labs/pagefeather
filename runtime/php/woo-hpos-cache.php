@@ -2,13 +2,13 @@
 /**
  * Plugin Name: WooCommerce HPOS Data Caching (approach A)
  * Description: When WOO_HPOS_CACHE=on on an approach-A site, WooCommerce's HPOS Data Caching reads as on. Unset
- *   leaves WooCommerce's own setting (off by default in 11.2.1). #697.
+ *   leaves WooCommerce's own setting (off by default in 11.2.3). #697.
  *
  * The Worker defines SKYPHUSION_WOO_HPOS_CACHE as 'on' only on approach A and only with WOO_HPOS_CACHE=on
  * (woo-hpos-cache.mjs). The pre_option filter answers "yes" before the database is read, so a stored "no" cannot
  * turn it back off, and nothing is written.
  *
- * From the pinned WooCommerce 11.2.1 (WOO_VERSION in build.sh):
+ * From the pinned WooCommerce 11.2.3 (WOO_VERSION in build.sh):
  *   - the option is CustomOrdersTableController::HPOS_DATASTORE_CACHING_ENABLED_OPTION,
  *     'woocommerce_hpos_datastore_caching_enabled' (feature hpos_datastore_caching, enabled_by_default false);
  *   - hpos_data_caching_is_enabled() is get_option( that ) === 'yes' AND HPOS in use, so on a store that keeps

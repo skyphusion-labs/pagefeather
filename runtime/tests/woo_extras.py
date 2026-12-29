@@ -8,7 +8,7 @@
 #                             no _wc_order_attribution_* order meta.
 # Analytics (woocommerce_analytics_enabled) stays "yes" in both modes.
 #
-# Option names are the ones WooCommerce 11.2.1 reads (WOO_VERSION in build.sh):
+# Option names are the ones WooCommerce 11.2.3 reads (WOO_VERSION in build.sh):
 #   woocommerce_feature_order_attribution_enabled
 #   woocommerce_allow_tracking
 #   woocommerce_show_marketplace_suggestions

@@ -7,7 +7,7 @@
  *   grew the heap from 99.4 to 119.3 MiB and reset the isolate in 19 of 19 ticks (#335). The tick
  *   already skips it (#356). This stops the other way in: the async request runner.
  *
- * In the pinned Action Scheduler (WooCommerce 11.2.1):
+ * In the pinned Action Scheduler (WooCommerce 11.2.3):
  *   - ActionScheduler_QueueRunner::maybe_dispatch_async_request runs on `shutdown` of every admin
  *     page (at most once a minute, a lock that is a database write) and dispatches a loopback POST to
  *     admin-ajax.php?action=as_async_request_queue_runner when allow() says so;
