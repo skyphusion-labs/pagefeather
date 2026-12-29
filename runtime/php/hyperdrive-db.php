@@ -89,7 +89,7 @@ function skyphusion_hd_run( $query ) {
 	if ( null === $mode ) {
 		return skyphusion_hd_call( $query );
 	}
-	if ( skyphusion_hd_is_ddl( $query ) ) {
+	if ( skyphusion_hd_is_ddl( $query ) && ! skyphusion_hd_is_temporary_create( $query ) ) {
 		return skyphusion_hd_ddl( $query, $mode );
 	}
 	return skyphusion_hd_call( skyphusion_hd_hint( $query, $mode ) );

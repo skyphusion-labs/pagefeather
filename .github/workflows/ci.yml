@@ -2193,6 +2193,14 @@ jobs:
             --host="$PF_TEST_MYSQL_HOST" --port="$PF_TEST_MYSQL_PORT" --user="$PF_TEST_MYSQL_ADMIN_USER" \
             --execute='SET GLOBAL log_bin_trust_function_creators = 1'
           python3 -I deploy/azure-mysql/tests/live-isolation-test.py
+      - name: Approach A temporary tables keep the transaction (#4873)
+        # tests/a2/temp-table-test.php: the drop-in against the real MySQL service, through wpdb and the mysqli object.
+        env:
+          PF_TEST_MYSQL_HOST: '127.0.0.1'
+          PF_TEST_MYSQL_PORT: ${{ job.services.mysql.ports['3306'] }}
+          PF_TEST_MYSQL_ADMIN_USER: root
+          PF_TEST_MYSQL_ADMIN_PASSWORD: isolation-fixture
+        run: php tests/a2/temp-table-test.php
       - name: Golden render gate (issue #328)
         # deploy/tests/render-golden: render_user, the CLI and Worker provisioning uploads, and the
         # bindings.py decision, for a fixed set of site configs, byte for byte against goldens/.

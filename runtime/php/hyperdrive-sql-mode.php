@@ -12,7 +12,9 @@
  * - a SET_VAR optimizer hint on SELECT, INSERT, UPDATE, REPLACE and DELETE
  *   (E3): the mode for that one statement, with no extra round trip;
  * - SET SESSION sql_mode inside BEGIN ... COMMIT, for DDL (E2). MySQL commits
- *   before DDL, but the DDL still runs in the relaxed mode.
+ *   before DDL, but the DDL still runs in the relaxed mode. CREATE TEMPORARY
+ *   TABLE does not commit, so it has no BEGIN and COMMIT and gets no mode
+ *   (skyphusion_hd_is_temporary_create(), #4873).
  *
  * Opt-in: only when HYPERDRIVE_SQL_MODE is set to the mode, for example
  * ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION: the PHP constant (the
@@ -55,6 +57,16 @@ const SKYPHUSION_HD_LEAD = '(?:\s+|/\*(?!\+).*?\*/|--[^\n]*(?:\n|$)|#[^\n]*(?:\n
 /** True for CREATE and ALTER statements: these get the transaction wrap. */
 function skyphusion_hd_is_ddl( $sql ) {
 	return (bool) preg_match( '~^' . SKYPHUSION_HD_LEAD . '(create|alter)\b~is', $sql );
+}
+
+// CREATE TEMPORARY TABLE does not commit a transaction, so the BEGIN and COMMIT
+// around DDL would commit the caller's work (#4873). It is never wrapped, and
+// no flag guesses if a transaction is open. Between the words: space, comments,
+// and the marks of a versioned comment, which MySQL runs as text. A match that
+// fails with an error counts as temporary: no BEGIN is the safe side.
+function skyphusion_hd_is_temporary_create( $sql ) {
+	$gap = '(?:\s|/\*!\d*|\*/|/\*(?!!).*?\*/|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))++';
+	return 0 !== preg_match( '~^(?>' . SKYPHUSION_HD_LEAD . ')create' . $gap . '(?:or' . $gap . 'replace' . $gap . ')?temporary\b~is', $sql );
 }
 
 /**

@@ -138,6 +138,22 @@ check( 'on: mode read', skyphusion_hd_sql_mode(), $MODE );
 check( 'on: SELECT carries the hint, one message', sent( 'SELECT 1' ), array( "SELECT $H 1" ) );
 check( 'on: last_query is WordPress\'s own text', $wpdb->last_query, 'SELECT 1' );
 $ddl = "CREATE TABLE wp_posts (post_date_gmt datetime NOT NULL default '0000-00-00 00:00:00')";
+// CREATE TEMPORARY TABLE has no wrapper (#4873); tests/a2/temp-table-test.php runs it on a real MySQL.
+foreach ( array(
+	'CREATE TEMPORARY TABLE t (a int)'                  => true,
+	"create /* x */\ntemporary table t (a int)"         => true,
+	'CREATE /*!32312 TEMPORARY */ TABLE t (a int)'      => true,
+	'CREATE OR REPLACE TEMPORARY TABLE t (a int)'       => true,
+	'CREATE TABLE temporary_t (a int)'                  => false,
+	'CREATE TABLE `temporary` (a int)'                  => false,
+	'CREATE /* temporary */ TABLE t (a int)'            => false,
+	'CREATE' . str_repeat( ' ', 20000 ) . 'TABLE t (a int)' => false,
+	'DROP TEMPORARY TABLE t'                            => false,
+) as $sql => $want ) {
+	check( 'is_temporary_create: ' . substr( $sql, 0, 60 ), skyphusion_hd_is_temporary_create( $sql ), $want );
+}
+$tmp = 'CREATE TEMPORARY TABLE t (a int)';
+check( 'on: CREATE TEMPORARY TABLE is sent as written', sent( $tmp ), array( $tmp ) );
 check( 'on: DDL is wrapped', sent( $ddl ), array( 'BEGIN', "SET SESSION sql_mode = '$MODE'", $ddl, 'COMMIT' ) );
 $n = $wpdb->num_queries;
 $r = $wpdb->query( 'ALTER TABLE wp_x FAILME' );

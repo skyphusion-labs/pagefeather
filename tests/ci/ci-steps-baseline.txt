@@ -280,6 +280,7 @@ zone cache ruleset tests
 product-site redirect ruleset (CR #1460)
 WfP reference tests
 Per-site database isolation on MySQL 8.4 (#2324)
+Approach A temporary tables keep the transaction (#4873)
 Golden render gate (issue #328)
 WfP terraform checks (issue #336)
 deploy/destroy.sh checks (offline)
