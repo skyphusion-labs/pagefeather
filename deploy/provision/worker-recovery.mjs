@@ -32,7 +32,7 @@ const mediaFile = (index) => 'media-' + String(index).padStart(8, '0');
 const bucketPath = (ctx, bucket) => `/accounts/${ctx.acct}/r2/buckets/${bucket}/objects`;
 const objectPath = (ctx, bucket, key) => `${bucketPath(ctx, bucket)}/${key.split('/').map(encodeURIComponent).join('/')}`;
 const sameCounts = (a, b) => Object.keys(a).length === Object.keys(b).length
-  && Object.entries(a).every(([name, rows]) => b[name] === rows);
+  && Object.entries(a).every(([name, rows]) => Object.hasOwn(b, name) && b[name] === rows);
 
 function validKey(key) {
   return typeof key === 'string' && key.startsWith(PREFIX) && Buffer.byteLength(key) <= 1024
@@ -202,8 +202,11 @@ function sqliteDump(data) {
   if (!end || end.rows !== rows || !('wp_posts' in counts) || !('wp_options' in counts) || !('wp_users' in counts)) {
     throw new Error('SQLite backup is incomplete or lacks the standalone WordPress tables.');
   }
+  // pagefeather#4869: a site counts its tables in the same copy. Counts that are there must be right.
+  const sameCopy = Object.hasOwn(end, 'counts');
+  if (sameCopy && !(countsAreValid(end.counts) && sameCounts(counts, end.counts))) throw new Error('SQLite export rows do not match the counts of the same copy. The export is short or damaged. Take the backup again. If it fails again, the site database needs a look before you rely on a backup of it.');
   parts.push(part.join('\n') + '\n');
-  return { parts, counts };
+  return { parts, counts, sameCopy };
 }
 
 function checkFile(info, max) {
@@ -292,9 +295,10 @@ export async function workerBackup(ctx, a, site, io, mysql) {
 }
 
 async function backupSqlite(site, token, io) {
-  const data = await responseBytes(await siteRequest(site, '/_dbexport', token, io), DB_MAX);
-  const { counts } = sqliteDump(data);
-  if (!sameCounts(counts, await sqliteCounts(site, token, io))) throw new Error('SQLite row counts changed during backup.');
+  const data = await responseBytes(await siteRequest(site, '/_dbexport?counts=1', token, io), DB_MAX);
+  const { counts, sameCopy } = sqliteDump(data);
+  // An older site sends no counts. The only check left is a later count, which a write in between also fails.
+  if (!sameCopy && !sameCounts(counts, await sqliteCounts(site, token, io))) throw new Error('SQLite row counts changed during backup. A write on the site or a short export does this, and this site build cannot say which. Run site update for the site, then take the backup again. Or stop all visitor and cron writes and take it again.');
   return { data, counts };
 }
 
