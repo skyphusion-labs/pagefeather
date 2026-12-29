@@ -65,3 +65,56 @@ test('index.js serves uploads through this module, and nowhere else reads an upl
 	assert.ok(src.includes("import { serveUpload } from './upload-scope.mjs';"));
 	assert.ok(!src.includes('async function serveUpload('), 'no second copy left in index.js');
 });
+
+// #4968: only a range R2 cannot serve is 416. R2 ends that error message with (10039)
+// (developers.cloudflare.com/r2/api/error-codes/); any other read error is a server error.
+const CUSTOMER = 'quarterly-salaries.pdf';
+async function failedGet(message, headers = {}, method = 'GET') {
+	const url = new URL('https://x.example/wp-content/uploads/2026/11/' + CUSTOMER);
+	const lines = [];
+	const log = console.log;
+	console.log = (line) => lines.push(String(line));
+	try {
+		const res = await serveUpload(new Request(url, { method, headers }), { MEDIA: { get() { throw new Error(message); } } }, url);
+		return { res, lines };
+	} finally {
+		console.log = log;
+	}
+}
+const UNSATISFIABLE = 'get: The requested range is not satisfiable (10039)';
+
+test('#4968: a range R2 cannot serve is 416, with no log line', async () => {
+	const { res, lines } = await failedGet(UNSATISFIABLE, { range: 'bytes=900-' });
+	assert.equal(res.status, 416);
+	assert.deepEqual(lines, []);
+});
+for (const [what, message, headers, method] of [
+	['a storage error with no Range header', 'get: The specified bucket does not exist. (10006)', {}, 'GET'],
+	['a storage error on a request that has a Range header', 'get: We encountered an internal error. Please try again. (10001)', { range: 'bytes=0-1' }, 'GET'],
+	['a storage error on HEAD', 'Network connection lost.', {}, 'HEAD'],
+	['the range code on a request with no Range header', UNSATISFIABLE, {}, 'GET'],
+]) {
+	test(`#4968: ${what} is 503, not cached, and logged once`, async () => {
+		const { res, lines } = await failedGet(message, headers, method);
+		assert.equal(res.status, 503);
+		assert.equal(res.headers.get('cache-control'), 'no-store');
+		assert.equal(lines.length, 1);
+		assert.deepEqual(JSON.parse(lines[0]), { '@event': 'upload-read-failed', m: 'upload-read-failed', error: message });
+	});
+}
+test('#4968: the log line holds no file name and is cut to 200 characters', async () => {
+	const { lines } = await failedGet(`get: uploads/2026/11/${CUSTOMER} and "${CUSTOMER}" and ${CUSTOMER} failed ` + 'x'.repeat(400));
+	const { error } = JSON.parse(lines[0]);
+	assert.doesNotMatch(error, /salaries/);
+	assert.match(error, /^get: \? and /);
+	assert.equal(error.length, 200);
+});
+test('#4968: the Deno media store ends a range it cannot serve the same way', async () => {
+	const { DatabaseSync } = await import('node:sqlite');
+	const { sqliteMedia } = await import('../deno/media.mjs');
+	const media = sqliteMedia(new DatabaseSync(':memory:'));
+	media.put('uploads/2026/11/a.txt', new TextEncoder().encode('hello'));
+	const url = new URL('https://x.example/wp-content/uploads/2026/11/a.txt');
+	const res = await serveUpload(new Request(url, { headers: { range: 'bytes=900-' } }), { MEDIA: media }, url);
+	assert.equal(res.status, 416);
+});

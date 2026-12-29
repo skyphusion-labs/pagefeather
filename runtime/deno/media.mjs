@@ -1,11 +1,14 @@
 // Implements the object operations used by the uploads bridge on the site's
 // SQLite connection. An open SQLite transaction covers both rows and media.
+// The text R2 throws for this, so serveUpload answers both the same way (#4968).
+const unsatisfiable = () => new Error('get: The requested range is not satisfiable (10039)');
+
 function byteRange(request, size) {
 	const match = /^bytes=(\d*)-(\d*)$/.exec(request);
-	if (!match || (!match[1] && !match[2]) || !size) throw new Error('Invalid range');
+	if (!match || (!match[1] && !match[2]) || !size) throw unsatisfiable();
 	const offset = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
 	const end = !match[1] || !match[2] ? size : Math.min(size, Number(match[2]) + 1);
-	if (offset >= end) throw new Error('Invalid range');
+	if (offset >= end) throw unsatisfiable();
 	return { offset, length: end - offset };
 }
 

@@ -16,8 +16,8 @@ export async function serveUpload(req, env, url, isProtected = protectedUploadKe
 	let o;
 	try {
 		o = await env.MEDIA.get(key, { onlyIf: req.headers, range: req.headers });
-	} catch {
-		return new Response('bad range', { status: 416 });
+	} catch (e) {
+		return failedRead(req, key, url, e);
 	}
 	if (o === null) return new Response('not found', { status: 404 });
 	const h = new Headers();
@@ -39,6 +39,18 @@ export async function serveUpload(req, env, url, isProtected = protectedUploadKe
 	}
 	h.set('content-length', String(length));
 	return new Response(req.method === 'HEAD' ? null : o.body, { status, headers: h });
+}
+
+// #4968: R2 ends the message of a range it cannot serve with (10039)
+// (developers.cloudflare.com/r2/api/error-codes/). Every other read error is a server error, so a monitor sees it.
+function failedRead(req, key, url, e) {
+	let error = String(e?.message || e);
+	if (req.headers.has('range') && error.endsWith('(10039)')) return new Response('bad range', { status: 416 });
+	// No file name in the log: the key, the path and the last name are taken out, then it is cut.
+	for (const name of [key, url.pathname, key.slice(key.lastIndexOf('/') + 1)]) if (name) error = error.split(name).join('?');
+	error = error.replace(/'[^']*'|"[^"]*"/g, '?').slice(0, 200);
+	console.log(JSON.stringify({ '@event': 'upload-read-failed', m: 'upload-read-failed', error }));
+	return new Response('storage error', { status: 503, headers: { 'cache-control': 'no-store' } });
 }
 
 // The upload folders a stock install refuses to the web: WooCommerce writes "deny from all" into each one
