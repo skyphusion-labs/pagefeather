@@ -541,6 +541,10 @@ class R2_Uploads_Stream {
 	public function stream_open( $uri, $mode, $options, &$opened_path ) {
 		$this->key = self::key( $uri );
 		$m         = $mode[0];
+		// #4949: the Worker refuses a '..' part. The put runs at close, where PHP drops the failure, so refuse here.
+		if ( in_array( '..', explode( '/', $this->key ), true ) ) {
+			return false;
+		}
 		// Read-only: fetch ranges on demand. getimagesize() and EXIF read only the
 		// first bytes, so a large photo never comes into PHP whole.
 		if ( 'r' === $m && false === strpos( $mode, '+' ) ) {

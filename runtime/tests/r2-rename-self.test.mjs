@@ -48,3 +48,36 @@ test('#4925 control: a move to another name still moves', async () => {
 	const r = await r2op({ op: 'copy', from: KEY, to: KEY + '.moved', move: true }, w.state);
 	assert.deepEqual([r.found, [...w.files.keys()]], [true, [KEY + '.moved']]);
 });
+
+// #4949: R2 keys are literal, so a '..' part names an object that no uploads URL reaches. PHP and the sweep keep
+// '..' as written, so the Worker does not resolve it either: it refuses the op.
+const DOTDOT = 'uploads/2026/x/../12/a.jpg';
+const REFUSED = { ok: false, error: 'r2 key has a .. part' };
+
+for (const [name, op] of Object.entries({
+	'a write': { op: 'put', key: DOTDOT, body: 'eA==' },
+	'a rename to it': { op: 'copy', from: KEY, to: DOTDOT, move: true },
+	'a rename from it': { op: 'copy', from: DOTDOT, to: KEY + '.moved', move: true },
+	'a delete': { op: 'delete', key: DOTDOT },
+	'a head': { op: 'head', key: DOTDOT },
+	'a listing': { op: 'list', prefix: 'uploads/2026/..' },
+})) {
+	test(`#4949 ${name} with a .. part is refused and changes nothing`, async () => {
+		const w = world();
+		const r = await r2op(op, w.state);
+		assert.deepEqual([r, [...w.files], w.changes], [REFUSED, [[KEY, 'bytes']], []]);
+	});
+}
+
+test('#4949 a name that only holds two dots is a name', async () => {
+	const w = world();
+	const r = await r2op({ op: 'copy', from: KEY, to: 'uploads/2026/12/a..b.jpg', move: true }, w.state);
+	assert.deepEqual([r.found, [...w.files.keys()]], [true, ['uploads/2026/12/a..b.jpg']]);
+});
+
+test('#4949 a deploy-owned key with a .. part is still refused as deploy-owned', async () => {
+	for (const key of ['_build/x/../inputs.json', 'uploads/../_snapshots/s.sql']) {
+		const r = await r2op({ op: 'delete', key }, world().state);
+		assert.equal(r.error, 'r2 key is deploy-owned', key);
+	}
+});

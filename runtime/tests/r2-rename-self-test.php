@@ -20,6 +20,12 @@ $GLOBALS['files']  = array();
 $GLOBALS['writes'] = array();
 function skyphusion_worker_call( $json ) {
 	$op = json_decode( $json, true )['r2'];
+	// The Worker's rule (#4949, r2-owned-prefix.mjs): a key with a '..' part is refused.
+	foreach ( array( 'key', 'from', 'to' ) as $k ) {
+		if ( isset( $op[ $k ] ) && in_array( '..', explode( '/', $op[ $k ] ), true ) ) {
+			return json_encode( array( 'ok' => false, 'error' => 'r2 key has a .. part' ) );
+		}
+	}
 	if ( 'head' === $op['op'] ) {
 		$found = isset( $GLOBALS['files'][ $op['key'] ] );
 		return json_encode( array( 'ok' => true, 'found' => $found, 'size' => 3, 'mtime' => 1 ) );
@@ -95,6 +101,18 @@ check( 'rename of a file that is gone to its own name fails', @rename( $a, $a ),
 $GLOBALS['writes'] = array();
 file_put_contents( 'r2://uploads/./b.txt', 'xy' );
 check( 'a write with a dot segment makes the plain key', $GLOBALS['writes'], array( 'put uploads/b.txt' ) );
+
+// #4949: the put runs at close, and PHP 8.3 drops its result, so the open itself must fail.
+$GLOBALS['files']  = array( 'uploads/a.txt' => 'abc' );
+$GLOBALS['writes'] = array();
+R2_Uploads_Stream::request_clear();
+clearstatcache();
+$dotdot = 'r2://uploads/x/../a.txt';
+check( 'an open for writing with a .. part fails', @fopen( $dotdot, 'w' ), false );
+check( 'file_put_contents() with a .. part fails', @file_put_contents( $dotdot, 'xy' ), false );
+check( 'rename to a .. part fails', @rename( 'r2://uploads/a.txt', $dotdot ), false );
+check( 'rename from a .. part fails', @rename( $dotdot, 'r2://uploads/b.txt' ), false );
+check( 'nothing is written or lost', array( $GLOBALS['files'], $GLOBALS['writes'] ), array( array( 'uploads/a.txt' => 'abc' ), array() ) );
 
 echo $fail ? "\n$fail CASE(S) FAILED\n" : "\nALL CASES PASS\n";
 exit( $fail ? 1 : 0 );

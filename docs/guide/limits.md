@@ -720,6 +720,12 @@ On approach A (external MySQL) there is no token. `wp cache flush`, WP-CLI, the 
 
 The move from the built-in database to MySQL compares row counts. It has no per-table content digest. Equal counts do not catch a changed value, such as a rounded large integer or a change to invalid UTF-8 during export. The JSON export uses JavaScript numbers, which cannot represent every integer above 2^53 - 1 exactly.
 
+## A path with `..` under uploads is refused (#4949)
+
+On a server with a file system, `uploads/x/../a.jpg` names `uploads/a.jpg`. Here a file is an object in a bucket, and its name is not resolved. PHP cannot write, read, rename or delete a name with a `..` part: the call fails. A plugin that builds such a path must resolve it first.
+
+An object that an earlier release stored under such a name stays in the bucket. PHP can no longer remove it, and an export of the media stops and names it. Delete it in the storage dashboard.
+
 ## A killed media upload on approach A (#1039)
 
 On approach A, an upload writes its files and then writes the attachment row. Those are separate steps. If the isolate is killed between them, the files can remain with no attachment, and the file name stays taken.
