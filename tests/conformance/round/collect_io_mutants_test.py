@@ -113,7 +113,7 @@ SKIP_MUTANTS = [   # (name, [edits], tests of verdict_test.py SkippedNames that 
     ("skipped tests are not read", [("            if left:\n", "            if False:\n", "failures.py")],
      ["test_a_planted_skip_with_no_failure_is_not_a_pass_and_is_listed", "test_a_failed_serial_group_gives_new_failures_with_the_names"]),
     ("every skip is explained", [("alone = group not in failed or any(_declared(t) for t in tests)", "alone = False", "failures.py")],
-     ["test_a_planted_skip_with_no_failure_is_not_a_pass_and_is_listed", "test_a_failure_in_another_suite_explains_no_skip"]),
+     ["test_a_failure_in_a_suite_that_only_reads_the_same_explains_no_skip"]),
     ("a declared skip is explained by a failure", [("alone = group not in failed or any(_declared(t) for t in tests)", "alone = group not in failed", "failures.py")],
      ["test_a_skip_that_the_test_declares_is_not_explained_by_a_failure_beside_it"]),
     ("the skipped names are not stored with no failure", [('    return bool(sec["names"]) or bool(s and (s["explained"] or s["alone"]))', '    return bool(sec["names"])', "failures.py")],

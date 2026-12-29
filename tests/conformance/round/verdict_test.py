@@ -1371,6 +1371,11 @@ class SkippedNames(unittest.TestCase):
         _v, e = self.judged({"s": [("one", "unexpected", [])], "t": [("two", "skipped", [])]})
         self.assertEqual(e["why"], "SKIPPED")
 
+    def test_a_failure_in_a_suite_that_only_reads_the_same_explains_no_skip(self):
+        # The failed name is "a.spec.js > s > x > one" (suite "s") and the skipped one "a.spec.js > s > x > two" (suite "s > x"): by name text they share a group, in the report they do not.
+        _v, e = self.judged({"s": [("x > one", "unexpected", [])], "s > x": [("two", "skipped", [])]})
+        self.assertEqual((e["why"], e["blocking"]), ("SKIPPED", [self.name("s", "x > one")]))
+
     def test_a_skipped_name_on_the_list_is_no_reason_and_did_not_pass(self):
         base = VD.own_baseline()[0]
         known = next(x["name"] for x in base["suites"]["wp"] if x["class"] != "unstable" and TIER in x["kinds"])
