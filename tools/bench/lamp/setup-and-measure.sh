@@ -26,7 +26,7 @@ setup_wp(){ # dir db url
 echo "== wp-plain =="; setup_wp /var/www/wp-plain wp_plain http://localhost:8081
 wp --path=/var/www/wp-plain post create --post_title='Hello Bench' --post_status=publish --post_content='Benchmark post body.' --allow-root
 echo "== wp-woo =="; setup_wp /var/www/wp-woo wp_woo http://localhost:8082
-cd /var/www/wp-woo; wp plugin install woocommerce --version=11.2.3 --activate --allow-root 2>/tmp/wcinstall.log || { wp plugin install woocommerce --activate --allow-root; echo "NOTE: WC 11.2.1 unavailable, used $(wp plugin get woocommerce --field=version --allow-root)"; }
+cd /var/www/wp-woo; wp plugin install woocommerce --version=11.2.3 --activate --allow-root 2>/tmp/wcinstall.log || { wp plugin install woocommerce --activate --allow-root; echo "NOTE: WC 11.2.3 unavailable, used $(wp plugin get woocommerce --field=version --allow-root)"; }
 echo "WP: $(wp --path=/var/www/wp-plain core version --allow-root)  WC: $(wp --path=/var/www/wp-woo plugin get woocommerce --field=version --allow-root)"
 chown -R www-data:www-data /var/www/wp-plain /var/www/wp-woo
 grep -q 'Listen 8081' /etc/apache2/ports.conf || printf 'Listen 8081\nListen 8082\n' >> /etc/apache2/ports.conf
