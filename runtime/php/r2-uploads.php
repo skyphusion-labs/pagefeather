@@ -180,8 +180,12 @@ class R2_Uploads_Stream {
 	 * Keys whose put failed in this request: R2 refused it, or did not answer, so nobody knows that the object
 	 * is there. PHP 8.3 copy(), file_put_contents() and move_uploaded_file() still return true. A later put or
 	 * copy to the key that succeeds removes it. The WordPress upload hooks below report it (#4919).
+	 * The value is the staging key when the bytes of the refused put were a large-upload marker, or true.
 	 */
 	private static $refused = array();
+
+	/** The head answer for a refused size, by key, until the key is written again (#4919). */
+	private static $size_there = array();
 
 	/** Attachment ids whose metadata went through the size filter in this request. */
 	public static $listed = array();
@@ -213,6 +217,26 @@ class R2_Uploads_Stream {
 		}
 	}
 
+	/**
+	 * Is the marker at this key the one this request tried to write? After a refused put, an earlier
+	 * upload's marker can still be at the same name.
+	 */
+	public static function own_marker( $key, $staging ) {
+		return ! isset( self::$refused[ $key ] ) || self::$refused[ $key ] === $staging;
+	}
+
+	/**
+	 * Is the object of a refused size there? One head for each key: core stores the metadata after each
+	 * size. A head with no answer counts as not there.
+	 */
+	public static function size_there( $key ) {
+		if ( ! isset( self::$size_there[ $key ] ) ) {
+			$h = self::call( array( 'op' => 'head', 'key' => $key, 'bridge' => true ) );
+			self::$size_there[ $key ] = $h && ! empty( $h['found'] );
+		}
+		return self::$size_there[ $key ];
+	}
+
 	/** Drop the stat map, head cache, directory marks, and prefix bytes. The next request must not see them. */
 	public static function request_clear() {
 		self::$heads          = array();
@@ -223,8 +247,18 @@ class R2_Uploads_Stream {
 		self::$prefix_key     = null;
 		self::$prefix_buf     = '';
 		self::$refused        = array();
+		self::$size_there     = array();
 		self::$listed         = array();
 		self::$clear_armed    = false;
+	}
+
+	/** The large-upload marker these bytes are, or null. See skyphusion_r2_staged(). */
+	public static function marker( $bytes ) {
+		if ( 0 !== strpos( $bytes, "R2STAGED\n" ) ) {
+			return null;
+		}
+		$m = json_decode( substr( $bytes, 9 ), true );
+		return ( is_array( $m ) && ! empty( $m['key'] ) && 0 === strpos( $m['key'], 'staging/' ) ) ? $m : null;
 	}
 
 	/** Send one operation to the Worker. Returns the reply, or null on error. */
@@ -258,6 +292,15 @@ class R2_Uploads_Stream {
 		} elseif ( 'copy' === $op['op'] && isset( $op['to'] ) ) {
 			self::drop_written( $op['to'] );
 		}
+		if ( 'put' === $op['op'] ) {
+			unset( self::$size_there[ $op['key'] ] );
+		} elseif ( 'copy' === $op['op'] ) {
+			unset( self::$size_there[ $op['to'] ] );
+		} elseif ( 'images' === $op['op'] ) {
+			foreach ( $op['jobs'] as $j ) {
+				unset( self::$size_there[ $j['dest'] ] );
+			}
+		}
 		$t0    = microtime( true );
 		$reply = json_decode( skyphusion_worker_call( json_encode( array( 'r2' => $op ) ) ), true );
 		if ( self::tracing() ) {
@@ -265,7 +308,8 @@ class R2_Uploads_Stream {
 		}
 		$reply = ( is_array( $reply ) && ! empty( $reply['ok'] ) ) ? $reply : null;
 		if ( 'put' === $op['op'] && ! $reply ) {
-			self::$refused[ $op['key'] ] = true;
+			$m = isset( $op['body'] ) && strlen( $op['body'] ) <= 5464 ? self::marker( (string) base64_decode( $op['body'] ) ) : null;
+			self::$refused[ $op['key'] ] = $m ? $m['key'] : true;
 		} elseif ( 'put' === $op['op'] ) {
 			unset( self::$refused[ $op['key'] ] );
 		} elseif ( 'copy' === $op['op'] && $reply && ! empty( $reply['found'] ) ) {
@@ -933,12 +977,7 @@ function skyphusion_r2_staged( $path ) {
 	if ( ! is_string( $path ) || '' === $path || ! @is_file( $path ) || @filesize( $path ) > 4096 ) {
 		return null;
 	}
-	$head = (string) @file_get_contents( $path, false, null, 0, 4096 );
-	if ( 0 !== strpos( $head, "R2STAGED\n" ) ) {
-		return null;
-	}
-	$m = json_decode( substr( $head, 9 ), true );
-	return ( is_array( $m ) && ! empty( $m['key'] ) && 0 === strpos( $m['key'], 'staging/' ) ) ? $m : null;
+	return R2_Uploads_Stream::marker( (string) @file_get_contents( $path, false, null, 0, 4096 ) );
 }
 
 // WordPress checks the real type from the file's bytes. For a staged upload the
@@ -976,7 +1015,7 @@ add_filter(
 		$key = R2_Uploads_Stream::key( $upload['file'] );
 		// The marker comes first: its put can have landed with no answer, and then the upload finishes.
 		$m = skyphusion_r2_staged( $upload['file'] );
-		if ( ! $m ) {
+		if ( ! $m || ! R2_Uploads_Stream::own_marker( $key, $m['key'] ) ) {
 			if ( R2_Uploads_Stream::refused( $key ) ) {
 				R2_Uploads_Stream::release_name( $key );
 				return array( 'error' => 'The file could not be saved to R2. Upload it again.' );
@@ -985,10 +1024,9 @@ add_filter(
 		}
 		$r = R2_Uploads_Stream::call( array( 'op' => 'copy', 'from' => $m['key'], 'to' => R2_Uploads_Stream::key( $upload['file'] ), 'type' => $upload['type'], 'move' => true ) );
 		if ( ! $r || ! $r['found'] ) {
-			// A copy with no answer can have landed. Delete only when a head shows the marker, not the photo: a
-			// marker is at most 4096 bytes (skyphusion_r2_staged) and a staged photo is larger (#4919).
-			$h = R2_Uploads_Stream::call( array( 'op' => 'head', 'key' => $key, 'bridge' => true ) );
-			if ( $h && ! empty( $h['found'] ) && (int) $h['size'] <= 4096 ) {
+			// A copy with no answer can have landed, and a staged photo can be as small as a marker. Delete
+			// only when the copy answered that the staged object is not there (#4919).
+			if ( $r ) {
 				@unlink( $upload['file'] );
 			}
 			return array( 'error' => 'The staged upload was not found in R2.' );
@@ -1015,8 +1053,7 @@ foreach ( array( 'wp_generate_attachment_metadata', 'wp_update_attachment_metada
 				}
 				// Two sizes can share a file, and a put with no answer can have landed: the size stays when the
 				// object is there. A head with no answer drops it.
-				$h = R2_Uploads_Stream::call( array( 'op' => 'head', 'key' => $key, 'bridge' => true ) );
-				if ( ! $h || empty( $h['found'] ) ) {
+				if ( ! R2_Uploads_Stream::size_there( $key ) ) {
 					unset( $metadata['sizes'][ $name ] );
 				}
 			}

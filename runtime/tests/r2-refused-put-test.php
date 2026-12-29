@@ -40,7 +40,7 @@ function skyphusion_worker_call( $json ) {
 	if ( 'copy' === $op['op'] ) {
 		$how = $GLOBALS['copy'];
 		if ( 'notfound' === $how ) { return json_encode( array( 'ok' => true, 'found' => false ) ); }
-		if ( 'lost' !== $how ) { $GLOBALS['files'][ $op['to'] ] = str_repeat( 'p', 5000 ); }
+		if ( 'lost' !== $how ) { $GLOBALS['files'][ $op['to'] ] = str_repeat( 'p', $GLOBALS['photo'] ); }
 		return json_encode( 'ok' === $how ? array( 'ok' => true, 'found' => true ) : array( 'ok' => false, 'error' => 'timed out' ) );
 	}
 	if ( 'delete' === $op['op'] ) {
@@ -130,6 +130,7 @@ function reset_world() {
 	$GLOBALS['worker_releases'] = false;
 	$GLOBALS['put_lands']       = false;
 	$GLOBALS['copy']            = 'ok';
+	$GLOBALS['photo']           = 5000;
 	$GLOBALS['images']          = 'new';
 	$GLOBALS['stored']          = null;
 	R2_Uploads_Stream::request_clear();
@@ -261,21 +262,57 @@ $GLOBALS['refuse'][ $key ] = 99;
 staged_upload();
 check( 'large upload: a marker that landed is finished', array( isset( handled( $key )['error'] ), strlen( $GLOBALS['files'][ $key ] ) ), array( false, 5000 ) );
 
-// 9. The copy of a staged upload: delete only when a head shows the marker.
+// 9. The copy of a staged upload: delete only when the copy ANSWERED that the staged object is not there.
+// A request over 1 MB stages every file part, so a staged photo can be smaller than a marker may be.
 foreach ( array(
-	'no answer, the marker is there' => array( 'lost', false, 1 ),
-	'no answer, the photo is there'  => array( 'landed', false, 0 ),
-	'no answer, the head fails'      => array( 'lost', true, 0 ),
-	'the staged object is not found' => array( 'notfound', false, 1 ),
-) as $label => list( $how, $no_head, $want ) ) {
+	'no answer, the marker is there'     => array( 'lost', 5000, 0 ),
+	'no answer, a 2000 byte photo is there' => array( 'landed', 2000, 0 ),
+	'no answer, a large photo is there'  => array( 'landed', 5000, 0 ),
+	'the staged object is not found'     => array( 'notfound', 5000, 1 ),
+) as $label => list( $how, $bytes, $want ) ) {
 	reset_world();
 	staged_upload();
-	$GLOBALS['copy']            = $how;
-	$GLOBALS['fail_after_copy'] = $no_head;
+	$GLOBALS['copy']  = $how;
+	$GLOBALS['photo'] = $bytes;
 	$out = handled( $key );
 	check( "staged copy, $label: an error", isset( $out['error'] ), true );
 	check( "staged copy, $label: deletes", deletes(), $want );
 }
+
+// 9b. A refused put accepts only the marker of this request. An earlier one can be at the same name.
+$old = "R2STAGED\n" . json_encode( array( 'key' => 'staging/old', 'size' => 5000, 'sniffed' => 'image/jpeg' ) );
+foreach ( array( 'plain bytes' => 'jpeg bytes', 'a new marker' => $marker ) as $label => $body ) {
+	reset_world();
+	$GLOBALS['files'][ $key ]  = $old;
+	$GLOBALS['refuse'][ $key ] = 99;
+	file_put_contents( $tmp, $body );
+	@copy( $tmp, $path );
+	$out = handled( $key );
+	check( "an earlier marker under a refused put of $label: an error", isset( $out['error'] ), true );
+	check( "an earlier marker under a refused put of $label: no copy", count( preg_grep( '/^copy /', $GLOBALS['ops'] ) ), 0 );
+	check( "an earlier marker under a refused put of $label: no delete", deletes(), 0 );
+}
+file_put_contents( $tmp, 'jpeg bytes' );
+
+// 9c. Core stores the metadata after each size: one head for each refused size, until the key is written again.
+reset_world();
+$GLOBALS['refuse'][ $small ] = 99;
+@file_put_contents( "r2://$small", 'x' );
+$meta = array( 'file' => '2026/12/a.jpg', 'sizes' => array( 'thumbnail' => array( 'file' => 'a-150x150.jpg' ) ) );
+function heads() {
+	return count( preg_grep( '/^head /', $GLOBALS['ops'] ) );
+}
+$before = heads();
+for ( $i = 0; $i < 5; $i++ ) {
+	$out = apply_hook( 'wp_update_attachment_metadata', $meta, 7 );
+}
+check( 'five stores ask for a refused size once', heads() - $before, 1 );
+check( 'and the size stays dropped', $out['sizes'], array() );
+$GLOBALS['put_lands']        = true;
+$GLOBALS['refuse'][ $small ] = 99;
+@file_put_contents( "r2://$small", 'y' );
+$before = heads();
+check( 'after another put the size is asked for again', array( array_keys( apply_hook( 'wp_update_attachment_metadata', $meta, 7 )['sizes'] ), heads() - $before > 0 ), array( array( 'thumbnail' ), true ) );
 
 // 10. Two size names can share one file.
 $shared = array( 'file' => '2026/12/a.jpg', 'sizes' => array( 'one' => array( 'file' => 'a-150x150.jpg' ), 'two' => array( 'file' => 'a-150x150.jpg' ) ) );

@@ -424,8 +424,9 @@ WordPress media uploads, sideloads, `wp_upload_bits()` and large uploads report 
 
 - A plugin that writes files under uploads itself, without these WordPress functions, gets success.
 - On a site with no image service, the GD editor writes images itself. A `-scaled` or `-rotated` main image that R2 did not save stays the attached file. An image edit (crop, rotate, scale) that R2 did not save shows "Image saved", and the attachment points to a file that is not in R2. The original stays, so a restore is possible ([#4954](https://github.com/skyphusion-labs/pagefeather/issues/4954)).
+- With the Cloudflare Images editor, an image edit that R2 did not save ends in a fatal error. The attachment points to a file that is not in R2, and WordPress has not written its restore data, so it offers no restore. The original file stays in R2 ([#4954](https://github.com/skyphusion-labs/pagefeather/issues/4954)).
 
-When R2 does not answer, the upload can be reported as an error although the file is in R2. Pagefeather does not delete it. When R2 does not answer at all for a large upload, a small text file that points to the staged upload can stay at the public address of the file.
+When R2 does not answer, the upload can be reported as an error although the file is in R2. Pagefeather does not delete it. When the copy of a large upload gets no answer, or an error, a small text file that points to the staged upload can stay at the public address of the file.
 
 ## Two upstream block-bindings image tests race the image load (#1400)
 
