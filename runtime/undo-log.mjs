@@ -262,6 +262,13 @@ const RECOVER_ROWS_MAX = 64;
 // #809: the refusal's message. It names a storage failure, so #795 classes it a PLATFORM failure (a retryable answer).
 export const STRANDED_ERROR = 'storage reset pending: a request frame is stranded until its recovery succeeds (#809)';
 
+// The options of undoTo(). An older call passed booleans in this place: JavaScript reads no property from a boolean, so
+// it would run with every option off and no error (#4573).
+export function undoOptions(options = {}) {
+	if (options === null || typeof options !== 'object') throw new TypeError('undoTo: options must be an object');
+	return options;
+}
+
 export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCache = () => {}, forgetRequestCache = () => {}, log = () => {}, frames = false, undoFault = () => null } = {}) {
 	const framesOn = () => !!(typeof frames === 'function' ? frames() : frames);
 	let undoSchemaSig = null;
@@ -389,8 +396,9 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	// #4573: make the reserve, in a transaction of its own, never in one that holds a request statement: on a full database
 	// the failure would take that statement with it. One look for each isolate, and one more after a rollback used it. A
 	// failure is one log line and nothing else. A database with no undo tables has nothing to reserve for yet.
-	function ensureReserve(db, storage) {
-		if (reserveChecked || frameOpen || txnFrames || stranded || !storage || typeof storage.transactionSync !== 'function') return;
+	// openFrame: arm(), where a frame left open can still be open and no statement of the new request has run.
+	function ensureReserve(db, storage, openFrame = false) {
+		if (reserveChecked || (frameOpen && !openFrame) || txnFrames || stranded || clearOwed || !storage || typeof storage.transactionSync !== 'function') return;
 		try {
 			if (!hasTable(db, '_wp_undo_state')) return;
 			reserveChecked = true;
@@ -483,7 +491,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	// stay (#4862): logging goes on after the undo (a PHP ROLLBACK inside a frame).
 	// free (#4573): drop the reserve for this undo: the frame rollback, the recovery and the engine's own end of a PHP
 	// transaction (end(), one left open), not a PHP ROLLBACK.
-	function undoTo(db, storage, seq, { detail = false, faultable = false, stay = false, free = false } = {}) {
+	function undoTo(db, storage, seq, options) {
+		const { detail = false, faultable = false, stay = false, free = false } = undoOptions(options);
 		// Pass oversized legacy inverses to the parser as bytes. New rows
 		// contain only a short statement, never the values it restores.
 		const raw = db.exec(`SELECT CASE WHEN octet_length(sql) >= 100000 THEN CAST(sql AS BLOB) ELSE sql END, seq${detail ? ', req' : ''} FROM _wp_undo WHERE seq > ? ORDER BY seq DESC`, seq).raw();
@@ -585,6 +594,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			throw e;
 		}
 		log({ m: 'txn', rolledBackLeftOpen: true, undone });
+		return true;
 	}
 	// PHP's transaction ends; the frame, if open, goes on (active stays 1).
 	function phpClose(db, storage) {
@@ -772,8 +782,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	return {
 		/** Start a request: end a transaction left open, then arm a frame (frames on). It opens at the first write. */
 		arm(db, req, storage) {
-			endLeftTxn(db, storage); // #4900: with frames off too
+			// #4900: with frames off too. #4573: that undo used the reserve, so it is made again before this request writes.
+			const ended = endLeftTxn(db, storage);
 			clearForgotten(db, storage); // #4908
+			if (ended) ensureReserve(db, storage, true);
 			pluginHeld = false;
 			if (!framesOn() || stranded) return; // #809: no frame opens over a stranded one
 			armedReq = String(req || 'req-' + Date.now());

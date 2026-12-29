@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { createUndoLog, mayWrite, isDdl, pluginStatusWrite, displacesRows } from '../undo-log.mjs';
+import { createUndoLog, undoOptions, mayWrite, isDdl, pluginStatusWrite, displacesRows } from '../undo-log.mjs';
 import { createDbState, createFaultState, dumpTo, importInto, sqlStatement, txnRecover } from '../index/db-bridge.mjs';
 
 function objectSql(onExec) {
@@ -2379,6 +2379,20 @@ test('#4908 the log cannot be cleared: writes are refused until it is, and none 
 	assert.deepEqual(ids(db), ['seed', 'kept', 'third']);
 });
 
+test('#4573 no reserve is made while the clear of a forgotten log is owed', (t) => {
+	const { db, storage, raw, a } = forgottenCommit(false, false);
+	t.after(() => raw.close());
+	const hasReserve = () => db.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = '_wp_undo_reserve'").one().n === 1;
+	failAt(db, (sql) => sql === 'DELETE FROM _wp_undo');
+	assert.throws(() => a.u.arm(db, 'cmd2', storage), /SQLITE_FULL/);
+	a.u.recover(db, storage);
+	assert.equal(a.u.blocked(), true);
+	assert.equal(hasReserve(), false);
+	a.u.arm(db, 'cmd3', storage); // the clear succeeds
+	a.u.end(db, storage);
+	assert.equal(hasReserve(), true);
+});
+
 test('#4908 an operator command clears a forgotten log before it runs', () => {
 	const src = readFileSync(new URL('../index/object-request.mjs', import.meta.url), 'utf8');
 	assert.match(src, /const operator = [\s\S]*?log\.clearForgotten\(sql, storage\)[\s\S]*?return work\(/);
@@ -2630,4 +2644,37 @@ test('#4573 after a left-open transaction is undone, the open frame still logs: 
 	isolate().u.recover(db, db.storage);
 	assert.deepEqual(ids(db), []);
 	raw.close();
+});
+
+// #4573: the undo of a left-open transaction uses the reserve. It is back before the next request's first statement, or
+// that request writes into its room and a full site is left with no reserve.
+for (const [how, frameIsOpen] of [['the frame still open', true], ['frames off', false]]) {
+	test(`#4573 a left-open transaction, ${how}: the next request does not use up the reserve's room`, () => {
+		const s = fullSite({ rows: 12, bytes: 20000 });
+		s.limit(12);
+		const a = isolate(frameIsOpen);
+		a.u.arm(s.db, 'first', s.db.storage);
+		assert.equal(a.u.txnOp(s.db, s.db.storage, { op: 'begin' }).ok, true);
+		run(a.u, s.db, "UPDATE t SET v = 'x' WHERE id = 1");
+		assert.equal(a.u.frameOpen(), frameIsOpen);
+		a.u.arm(s.db, 'second', s.db.storage);
+		assert.equal(a.u.phpTxnOpen(), false);
+		assert.equal(s.hasReserve(), true, 'before the first statement of the request');
+		let wrote = 0;
+		try {
+			for (; wrote < 1000; wrote++) run(a.u, s.db, 'INSERT INTO t (id, k, v) VALUES (?, ?, ?)', 100 + wrote, 'new', 'y'.repeat(20000));
+		} catch (e) {
+			assert.match(e.message, /full/);
+		}
+		assert.ok(wrote < 20, `the request wrote ${wrote} rows: the reserve's room was free for it`);
+		a.u.end(s.db, s.db.storage);
+		assert.equal(s.hasReserve(), true);
+		assert.deepEqual(a.logs.filter((l) => l.m === 'undo-reserve-failed'), []);
+	});
+}
+
+test('#4573 undoTo refuses options that are not an object, so a positional call from an older branch fails loudly', () => {
+	for (const bad of [false, true, null, 0, '']) assert.throws(() => undoOptions(bad), /options must be an object/);
+	assert.deepEqual(undoOptions(undefined), {});
+	assert.deepEqual(undoOptions({ stay: true }), { stay: true });
 });
