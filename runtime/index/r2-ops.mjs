@@ -188,7 +188,9 @@ async function r2opInner(op, state, noteFailure) {
 			// Several Images jobs in parallel (sub-sizes of one upload).
 			const results = await Promise.allSettled((op.jobs || []).map((j) => imageJob(B, j, state)));
 			const failed = results.filter((x) => x.status === 'rejected').map((x) => String(x.reason));
-			return { ok: true, failed };
+			// #4919: PHP records these and does not list them as sizes. An older plugin reads only `failed`.
+			const failedKeys = (op.jobs || []).filter((j, i) => results[i].status === 'rejected').map((j) => j.dest);
+			return { ok: true, failed, failedKeys };
 		}
 		if (op.op === 'reserve' && dbState.sqlDb) {
 			// #946: one insert owns the name. releaseReservedKey drops that row when the file goes.
@@ -207,6 +209,14 @@ async function r2opInner(op, state, noteFailure) {
 			// Do not drop a leftover row here. Two isolates can reserve one name at once.
 			const r = await state.env.DB.prepare(RESERVE_INSERT).bind(op.key, Date.now()).run();
 			return { ok: true, reserved: r.meta.changes === 1 };
+		}
+		if (op.op === 'release') {
+			// #4919: PHP reports a failed upload. The name is free only when a head answers and finds no object;
+			// a head that throws keeps it. No object is deleted. Approach A keeps the name in PHP, as for reserve.
+			if (!dbState.sqlDb && !state.env.DB) return { ok: false, error: 'unknown r2 op release' };
+			const released = !(await B.head(op.key));
+			if (released) await releaseReservedKey(op.key, state);
+			return { ok: true, released };
 		}
 		if (op.op === 'list') {
 			const l = await B.list({ prefix: op.prefix, delimiter: '/', limit: op.limit || 1000 });

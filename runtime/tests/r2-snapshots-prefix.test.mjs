@@ -96,6 +96,7 @@ test('r2opInner refuses every op kind on _snapshots/ in every spelling and touch
 			{ op: 'put', key: k, body: '' },
 			{ op: 'delete', key: k },
 			{ op: 'reserve', key: k },
+			{ op: 'release', key: k },
 			{ op: 'copy', from: k, to: 'uploads/b.jpg' },
 			{ op: 'copy', from: k, to: 'uploads/b.jpg', move: true },
 			{ op: 'copy', from: 'uploads/a.jpg', to: k },

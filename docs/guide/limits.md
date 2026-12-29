@@ -416,6 +416,18 @@ So whichever answers first wins. On stock WordPress on a local server, the tag c
 
 **What to do:** after you add a new tag, wait until the editor has finished saving it (about a second) before you click Publish. Or check the Tags box after the first save, and save again if the tag is missing. Tags that already exist are not affected: their ids are known at once.
 
+## A plugin that writes its own files can report success when R2 did not save them (#4919)
+
+The engine runs PHP 8.3. On that version `copy()`, `file_put_contents()` and `move_uploaded_file()` return true when the write to R2 fails, and `fclose()` returns true on every version.
+
+WordPress media uploads, sideloads, `wp_upload_bits()` and large uploads report the failure as an upload error. A generated image size that R2 did not save is not listed, with the GD editor and with the Cloudflare Images editor. These cases are not covered:
+
+- A plugin that writes files under uploads itself, without these WordPress functions, gets success.
+- On a site with no image service, the GD editor writes images itself. A `-scaled` or `-rotated` main image that R2 did not save stays the attached file. An image edit (crop, rotate, scale) that R2 did not save shows "Image saved", and the attachment points to a file that is not in R2. The original stays, so a restore is possible ([#4954](https://github.com/skyphusion-labs/pagefeather/issues/4954)).
+- With the Cloudflare Images editor, an image edit that R2 did not save ends in a fatal error. The attachment points to a file that is not in R2, and WordPress has not written its restore data, so it offers no restore. The original file stays in R2 ([#4954](https://github.com/skyphusion-labs/pagefeather/issues/4954)).
+
+When R2 does not answer, the upload can be reported as an error although the file is in R2. Pagefeather does not delete it. When the copy of a large upload gets no answer, or an error, a small text file that points to the staged upload can stay at the public address of the file.
+
 ## Two upstream block-bindings image tests race the image load (#1400)
 
 **What this is:** two Gutenberg end-to-end tests are excluded from our runs. They test the test, not the site: no editor behaviour you can see is wrong. They are "Registered sources > getValues > should show the returned values in image attributes" and "... setValues > should be possible to edit the value of the text custom field from the image alt", in `custom-sources.spec.js`. The block binding itself works on our sites: the bound values reach the image every time.

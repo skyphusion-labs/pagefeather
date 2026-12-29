@@ -176,6 +176,67 @@ class R2_Uploads_Stream {
 		register_shutdown_function( array( __CLASS__, 'request_clear' ) );
 	}
 
+	/**
+	 * Keys whose put failed in this request: R2 refused it, or did not answer, so nobody knows that the object
+	 * is there. PHP 8.3 copy(), file_put_contents() and move_uploaded_file() still return true. A later put or
+	 * copy to the key that succeeds removes it. The WordPress upload hooks below report it (#4919).
+	 * The value is the staging key when the bytes of the refused put were a large-upload marker, or true.
+	 */
+	private static $refused = array();
+
+	/** The head answer for a refused size, by key, until the key is written again (#4919). */
+	private static $size_there = array();
+
+	/** Attachment ids whose metadata went through the size filter in this request. */
+	public static $listed = array();
+
+	/** Did any put fail in this request? */
+	public static function any_refused() {
+		return (bool) self::$refused;
+	}
+
+	/** Did the last put of this key fail? */
+	public static function refused( $key ) {
+		return isset( self::$refused[ $key ] );
+	}
+
+	/**
+	 * Free the reserved name of an upload that failed, only when a head answers and finds no object. No object is
+	 * deleted: a put with no answer can have written it, and a custom name callback can give the name of a file
+	 * that exists. A head with no answer keeps the name.
+	 */
+	public static function release_name( $key ) {
+		// The Worker heads and releases in one operation.
+		if ( self::call( array( 'op' => 'release', 'key' => $key ) ) ) {
+			return;
+		}
+		// Approach A has no reservation in the Worker: the name is an option row.
+		$h = self::call( array( 'op' => 'head', 'key' => $key, 'bridge' => true ) );
+		if ( $h && empty( $h['found'] ) ) {
+			self::release_fallback( $key );
+		}
+	}
+
+	/**
+	 * Is the marker at this key the one this request tried to write? After a refused put, an earlier
+	 * upload's marker can still be at the same name.
+	 */
+	public static function own_marker( $key, $staging ) {
+		return ! isset( self::$refused[ $key ] ) || self::$refused[ $key ] === $staging;
+	}
+
+	/**
+	 * Is the object of a refused size there? One head for each key: core stores the metadata after each
+	 * size. A head with no answer counts as not there.
+	 */
+	public static function size_there( $key ) {
+		if ( ! isset( self::$size_there[ $key ] ) ) {
+			$h = self::call( array( 'op' => 'head', 'key' => $key, 'bridge' => true ) );
+			self::$size_there[ $key ] = $h && ! empty( $h['found'] );
+		}
+		return self::$size_there[ $key ];
+	}
+
 	/** Drop the stat map, head cache, directory marks, and prefix bytes. The next request must not see them. */
 	public static function request_clear() {
 		self::$heads          = array();
@@ -185,7 +246,19 @@ class R2_Uploads_Stream {
 		self::$list_complete  = array();
 		self::$prefix_key     = null;
 		self::$prefix_buf     = '';
+		self::$refused        = array();
+		self::$size_there     = array();
+		self::$listed         = array();
 		self::$clear_armed    = false;
+	}
+
+	/** The large-upload marker these bytes are, or null. See skyphusion_r2_staged(). */
+	public static function marker( $bytes ) {
+		if ( 0 !== strpos( $bytes, "R2STAGED\n" ) ) {
+			return null;
+		}
+		$m = json_decode( substr( $bytes, 9 ), true );
+		return ( is_array( $m ) && ! empty( $m['key'] ) && 0 === strpos( $m['key'], 'staging/' ) ) ? $m : null;
 	}
 
 	/** Send one operation to the Worker. Returns the reply, or null on error. */
@@ -219,12 +292,39 @@ class R2_Uploads_Stream {
 		} elseif ( 'copy' === $op['op'] && isset( $op['to'] ) ) {
 			self::drop_written( $op['to'] );
 		}
+		if ( 'put' === $op['op'] ) {
+			unset( self::$size_there[ $op['key'] ] );
+		} elseif ( 'copy' === $op['op'] ) {
+			unset( self::$size_there[ $op['to'] ] );
+		} elseif ( 'images' === $op['op'] ) {
+			foreach ( $op['jobs'] as $j ) {
+				unset( self::$size_there[ $j['dest'] ] );
+			}
+		}
 		$t0    = microtime( true );
 		$reply = json_decode( skyphusion_worker_call( json_encode( array( 'r2' => $op ) ) ), true );
 		if ( self::tracing() ) {
 			self::trace_record( $op, ( microtime( true ) - $t0 ) * 1000 );
 		}
 		$reply = ( is_array( $reply ) && ! empty( $reply['ok'] ) ) ? $reply : null;
+		if ( 'put' === $op['op'] && ! $reply ) {
+			$m = isset( $op['body'] ) && strlen( $op['body'] ) <= 5464 ? self::marker( (string) base64_decode( $op['body'] ) ) : null;
+			self::$refused[ $op['key'] ] = $m ? $m['key'] : true;
+		} elseif ( 'put' === $op['op'] ) {
+			unset( self::$refused[ $op['key'] ] );
+		} elseif ( 'copy' === $op['op'] && $reply && ! empty( $reply['found'] ) ) {
+			unset( self::$refused[ $op['to'] ] );
+		} elseif ( 'images' === $op['op'] && ( ! $reply || isset( $reply['failedKeys'] ) ) ) {
+			// The image-service sizes. With no answer no destination is known. An older engine names no keys: it
+			// records nothing, as before.
+			foreach ( $op['jobs'] as $j ) {
+				if ( ! $reply || in_array( $j['dest'], $reply['failedKeys'], true ) ) {
+					self::$refused[ $j['dest'] ] = true;
+				} else {
+					unset( self::$refused[ $j['dest'] ] );
+				}
+			}
+		}
 		if ( 'head' === $op['op'] && $reply ) {
 			self::$heads[ $op['key'] ] = $reply;
 			if ( ! empty( $reply['found'] ) ) {
@@ -877,12 +977,7 @@ function skyphusion_r2_staged( $path ) {
 	if ( ! is_string( $path ) || '' === $path || ! @is_file( $path ) || @filesize( $path ) > 4096 ) {
 		return null;
 	}
-	$head = (string) @file_get_contents( $path, false, null, 0, 4096 );
-	if ( 0 !== strpos( $head, "R2STAGED\n" ) ) {
-		return null;
-	}
-	$m = json_decode( substr( $head, 9 ), true );
-	return ( is_array( $m ) && ! empty( $m['key'] ) && 0 === strpos( $m['key'], 'staging/' ) ) ? $m : null;
+	return R2_Uploads_Stream::marker( (string) @file_get_contents( $path, false, null, 0, 4096 ) );
 }
 
 // WordPress checks the real type from the file's bytes. For a staged upload the
@@ -916,17 +1011,75 @@ add_filter(
 		if ( empty( $upload['file'] ) || 0 !== strpos( $upload['file'], 'r2://' ) ) {
 			return $upload;
 		}
+		// This covers media uploads, sideloads, wp_upload_bits() and the marker of a large upload (#4919).
+		$key = R2_Uploads_Stream::key( $upload['file'] );
+		// The marker comes first: its put can have landed with no answer, and then the upload finishes.
 		$m = skyphusion_r2_staged( $upload['file'] );
-		if ( ! $m ) {
+		if ( ! $m || ! R2_Uploads_Stream::own_marker( $key, $m['key'] ) ) {
+			if ( R2_Uploads_Stream::refused( $key ) ) {
+				R2_Uploads_Stream::release_name( $key );
+				return array( 'error' => 'The file could not be saved to R2. Upload it again.' );
+			}
 			return $upload;
 		}
 		$r = R2_Uploads_Stream::call( array( 'op' => 'copy', 'from' => $m['key'], 'to' => R2_Uploads_Stream::key( $upload['file'] ), 'type' => $upload['type'], 'move' => true ) );
 		if ( ! $r || ! $r['found'] ) {
-			@unlink( $upload['file'] );
+			// A copy with no answer can have landed, and a staged photo can be as small as a marker. Delete
+			// only when the copy answered that the staged object is not there (#4919).
+			if ( $r ) {
+				@unlink( $upload['file'] );
+			}
 			return array( 'error' => 'The staged upload was not found in R2.' );
 		}
 		return $upload;
 	}
+);
+
+// A generated size that R2 did not take is not listed (#4919). WordPress stores the metadata through one of these
+// two filters. Priority 5: after the image-service editor has made its queued sizes, before others read the list.
+foreach ( array( 'wp_generate_attachment_metadata', 'wp_update_attachment_metadata' ) as $skyphusion_r2_hook ) {
+	add_filter(
+		$skyphusion_r2_hook,
+		function ( $metadata, $id ) {
+			R2_Uploads_Stream::$listed[ $id ] = true;
+			$file = empty( $metadata['sizes'] ) ? '' : (string) get_attached_file( $id );
+			if ( 0 !== strpos( $file, 'r2://' ) ) {
+				return $metadata;
+			}
+			foreach ( $metadata['sizes'] as $name => $size ) {
+				$key = isset( $size['file'] ) ? R2_Uploads_Stream::key( dirname( $file ) . '/' . $size['file'] ) : '';
+				if ( '' === $key || ! R2_Uploads_Stream::refused( $key ) ) {
+					continue;
+				}
+				// Two sizes can share a file, and a put with no answer can have landed: the size stays when the
+				// object is there. A head with no answer drops it.
+				if ( ! R2_Uploads_Stream::size_there( $key ) ) {
+					unset( $metadata['sizes'][ $name ] );
+				}
+			}
+			return $metadata;
+		},
+		5,
+		2
+	);
+}
+
+// A resumed upload stores its sizes before the image-service queue is sent at shutdown (priority 0). Store them again
+// after it, so the filter above sees what failed.
+add_action(
+	'shutdown',
+	function () {
+		if ( ! R2_Uploads_Stream::any_refused() ) {
+			return;
+		}
+		foreach ( array_keys( R2_Uploads_Stream::$listed ) as $id ) {
+			$metadata = wp_get_attachment_metadata( $id, true );
+			if ( is_array( $metadata ) ) {
+				wp_update_attachment_metadata( $id, $metadata );
+			}
+		}
+	},
+	1
 );
 
 // WooCommerce's force download (WC_Download_Handler::parse_file_path) maps a file URL under the uploads baseurl to
