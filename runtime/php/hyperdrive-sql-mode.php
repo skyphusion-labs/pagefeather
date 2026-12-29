@@ -54,6 +54,9 @@ function skyphusion_hd_sql_mode() {
 // Leading whitespace and comments (but not an optimizer hint /*+ ... */).
 const SKYPHUSION_HD_LEAD = '(?:\s+|/\*(?!\+).*?\*/|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))*';
 
+// Between two words of a statement: space, comments, and the marks of a versioned comment, which MySQL runs as text.
+const SKYPHUSION_HD_GAP = '(?:\s|/\*!\d*|\*/|/\*(?!!).*?\*/|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))++';
+
 /** True for CREATE and ALTER statements: these get the transaction wrap. */
 function skyphusion_hd_is_ddl( $sql ) {
 	return (bool) preg_match( '~^' . SKYPHUSION_HD_LEAD . '(create|alter)\b~is', $sql );
@@ -65,7 +68,7 @@ function skyphusion_hd_is_ddl( $sql ) {
 // and the marks of a versioned comment, which MySQL runs as text. A match that
 // fails with an error counts as temporary: no BEGIN is the safe side.
 function skyphusion_hd_is_temporary_create( $sql ) {
-	$gap = '(?:\s|/\*!\d*|\*/|/\*(?!!).*?\*/|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))++';
+	$gap = SKYPHUSION_HD_GAP;
 	return 0 !== preg_match( '~^(?>' . SKYPHUSION_HD_LEAD . ')create' . $gap . '(?:or' . $gap . 'replace' . $gap . ')?temporary\b~is', $sql );
 }
 

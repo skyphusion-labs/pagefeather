@@ -94,7 +94,7 @@ function skyphusion_hd_txn_note( $sql ) {
  * this does not know, and a match that fails.
  */
 function skyphusion_hd_commits( $sql ) {
-	$gap      = '(?:\s|/\*!\d*|\*/|/\*(?!!).*?\*/|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))++';
+	$gap      = SKYPHUSION_HD_GAP;
 	$modifier = '(?:or' . $gap . 'replace|unique|fulltext|spatial|online|offline|aggregate'
 		. '|algorithm\s*=\s*\w+|definer\s*=\s*(?:current_user(?:\s*\(\s*\))?|[^\s]+)|sql' . $gap . 'security' . $gap . '\w+)';
 	$object   = '(?:table|view|index|database|schema|trigger|procedure|function|event|user|role|server|tablespace)';
