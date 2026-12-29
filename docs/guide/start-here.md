@@ -27,7 +27,7 @@ Copy your Cloudflare Account ID too.
 **Before you install, know what this path does not do.**
 
 - The site gets a `workers.dev` address. There is no `site hostname` command for this install ([support matrix](support-matrix.md)).
-- Mail and a rate limiting rule need your own domain (a zone), and `site add` has no option for a domain or a mail sender. On a `workers.dev` site with no sender, mail is dropped while `wp_mail()` still says it was sent ([#2623](https://github.com/skyphusion-labs/pagefeather/issues/2623); [limits](limits.md#the-top-60-plugins-sprint-pc1202)).
+- A new site sends no email, and `site add` has no option for a domain or a mail sender. See [Turn on email](#turn-on-email). A rate limiting rule also needs your own domain (a zone).
 - `site add` takes no plugin or theme input ([#3247](https://github.com/skyphusion-labs/pagefeather/issues/3247)).
 
 Open an empty directory. Use Bash or Zsh. Enter the token at the prompt and
@@ -93,6 +93,29 @@ In 0.8.0 `worker` is the old spelling of `site`. It works with a note and is
 removed in 0.9.0. Do not run `site` on 0.6.0: it prints `"site" was removed in 0.6.0`.
 
 For a WooCommerce store, choose [MySQL on Workers Paid](start-paid.md).
+
+## Turn on email
+
+A new site sends no email. It has no mail sender, because a `workers.dev` address cannot send. Until you set one:
+
+- `wp_mail()` returns false, so WordPress and your plugins know that the send failed.
+- The WordPress password reset form shows an error, and no email arrives.
+- A WooCommerce account page can still say that it sent a password reset link. No email arrives. We read this in WooCommerce's code.
+- Site Health shows the critical item "This site cannot send email".
+
+This applies to releases after 0.8.0. In 0.8.0 and older, `wp_mail()` still returns true, the email is dropped, and Site Health does not say it.
+
+To set a mail sender on a site that you made with `site add`:
+
+1. Use a domain that has Cloudflare DNS in the same Cloudflare account. In the Cloudflare dashboard, set up that domain in Email Sending.
+2. In the dashboard, open **Workers & Pages**, then the Worker of your site, then **Settings**, then **Variables and Secrets**.
+3. Add `MAIL_FROM` with an email address on that domain.
+
+On the Workers Free plan, mail goes only to addresses that you have verified in your account. To send to any address, you need Workers Paid ([Cloudflare's limits](https://developers.cloudflare.com/email-service/platform/limits/), read 2026-12-29).
+
+`site update` keeps the variables of the Worker, so `MAIL_FROM` stays. We read this in the code. We have not tested these steps on a live `site add` site yet.
+
+If you deployed from a copy of the source code, set `MAIL_FROM` for your deploy and deploy again ([mail](../../deploy/README.md#mail-for-b-dosql)). A variable that you add only in the dashboard is not part of that deploy.
 
 ## At a glance
 
@@ -321,7 +344,7 @@ Each line has its measured figure and a link to the evidence.
 - **WooCommerce here is experimental and unsupported** ([why](limits.md#woocommerce-on-the-built-in-database-is-experimental-and-unsupported-4557)). Under load the site can reset, and a write in progress can be lost. For any store, use the MySQL option ([details](limits.md#woocommerce-on-the-built-in-database-option-the-site-resets-under-heavy-load-a-tracked-limit-1022)).
 - **Busy traffic:** one site handles about 5 uncached requests a second. Cached pages cost nothing extra ([evidence: what sets the limit](../research/perf-dosql.md#what-sets-b-dosqls-limit)).
 - **A changed page can show its old copy for a while.** A visitor can see the old copy for up to 12 minutes in the worst case. Cloudflare allows 5 cache clears a minute per account after a first burst of 25, and a refused clear is tried again ([evidence](../research/approach-a-purge.md); [Cloudflare's purge limits](https://developers.cloudflare.com/cache/how-to/purge-cache/), read 2026-11-23).
-- **Email is off until you set it up.** A `workers.dev` address sends no email, so password-reset emails do not arrive. You need your own domain, set up for Cloudflare Email Sending, and `MAIL_FROM` ([mail](../../deploy/README.md#mail-for-b-dosql)).
+- **Email is off until you set it up.** A `workers.dev` address sends no email, so password-reset emails do not arrive. See [Turn on email](#turn-on-email).
 - **On the MySQL option only:** WooCommerce admin screens and bulk product edits are slow ([details](limits.md#woocommerce-admin-screens-and-bulk-product-edits-are-slow-on-the-mysql-option-1078)).
 
 Everything that does not work yet is on the [known limitations](limits.md) page.

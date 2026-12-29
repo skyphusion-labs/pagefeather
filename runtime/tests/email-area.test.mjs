@@ -2,10 +2,11 @@
 // (it loads php-wasm), so the source-scanning tests could only read the email functions as text. They now
 // live in runtime/index/email.mjs, which node can import, so this file CALLS every export with a fake env,
 // fake storage and a fake send_email binding. The gate helpers read a missing env as "feature off"
-// (demoLocked, precheckRecipients, sender), so each gate is called ON and OFF here, and the missing-env
-// case is pinned as it behaves today: it is NOT checked in the module and it does NOT send.
+// (demoLocked, precheckRecipients, sender), so each gate is called ON and OFF here. A site with no mail
+// sender, a missing env included, is refused at emailOp (#4870), so wp_mail returns false.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { engineSrc } from './engine-src.mjs';
 import * as email from '../index/email.mjs';
 import { emailOp, tickMailFor, sendEmail, sendTimed, sendPending, sendList, sendListOutcome, enqueueEmails, deliverQueuedEmail, deadLetterEmail, consumeEmailQueue, mailStoreFor, mailRetryPut, mailRetryDrain, mailRetryStore, mailRetryArm, mailDeadForHealth, mailDeadCount, emailDueToCron, MAIL_RETRY_PATH, MAIL_RETRY_HEADER, SEND_TIMEOUT_MS } from '../index/email.mjs';
@@ -64,17 +65,127 @@ test('emailOp, gate OFF (no MAIL_ALLOWED_TO): the same address is queued', () =>
 	assert.equal(mail.pendingEmails.length, 1);
 });
 
-test('MISSING ENV, today: emailOp fails open at the pre-check (the message is queued), and nothing is ever sent', async () => {
-	const mail = newMail(), stats = newStats();
-	const r = emailOp(msg(), undefined, mail, stats);
-	assert.equal(r.queued, true, 'precheckRecipients reads a missing env as no allow list');
+// #4870: with no sender, emailOp answered queued, the send dropped the mail and Site Health said good.
+const NO_SENDER_ERROR = 'this site has no mail sender';
+const NO_SENDER_ENVS = {
+	'no env': undefined,
+	'nothing set': {},
+	'a binding and no address': { EMAIL: fakeBinding() },
+	'an address and no binding': { MAIL_FROM: 'wp-test@skyphusion.org' },
+	'a default npm site (workers.dev, binding, no MAIL_FROM)': { SITE_ORIGIN: 'https://my-blog.someone.workers.dev', EMAIL: fakeBinding() },
+	'a MAIL_FROM that cannot send': { MAIL_FROM: 'wordpress@localhost', EMAIL: fakeBinding() },
+};
+
+test('#4870 emailOp on a request: with no sender it answers ok:false, queues nothing, and logs no address', async () => {
+	for (const [name, env] of Object.entries(NO_SENDER_ENVS)) {
+		const mail = newMail(), stats = newStats();
+		const [r, lines] = await quiet(() => emailOp(msg('someone@skyphusion.org'), env, mail, stats));
+		assert.deepEqual(r, { ok: false, error: NO_SENDER_ERROR }, name);
+		assert.equal(mail.pendingEmails.length, 0, name);
+		assert.equal(stats.email, 1, name);
+		assert.ok(lines.some((l) => l.includes('email-no-sender')), name + ': one log line');
+		assert.ok(!lines.join('\n').includes('someone@'), name + ': no address in a log line');
+	}
+});
+
+test('#4870 emailOp in a cron tick: with no sender it answers ok:false, never calls the tick op, and counts a failure', async () => {
+	const mail = newMail();
+	mail.tickMail = { counts: { failed: 0, droppedUndeliverable: 0, refusedAllowlist: 0 }, op: async () => assert.fail('nothing should reach the tick op') };
+	const [r] = await quiet(() => emailOp(msg(), { EMAIL: fakeBinding() }, mail, newStats()));
+	assert.deepEqual(r, { ok: false, error: NO_SENDER_ERROR });
+	assert.equal(mail.tickMail.counts.failed, 1);
+});
+
+test('#4870 control: with a sender the message is queued, from MAIL_FROM or from a site host that can send', () => {
+	for (const env of [siteEnv(), { SITE_ORIGIN: 'https://shop.skyphusion.org', EMAIL: fakeBinding() }]) {
+		const mail = newMail();
+		assert.deepEqual(emailOp(msg(), env, mail, newStats()), { ok: true, queued: true });
+		assert.equal(mail.pendingEmails.length, 1);
+	}
+});
+
+test('#4870 a demo site sends no mail on purpose: emailOp answers as before, and mailDead has no noSender', async () => {
+	const env = { DEMO_LOCK: 'on', PHP_IN_DO: 'on' };
+	const mail = newMail();
+	assert.deepEqual(emailOp(msg(), env, mail, newStats()), { ok: true, queued: true });
 	assert.equal(mail.pendingEmails.length, 1);
-	assert.deepEqual(sendEmail(undefined, msg(), stats), [], 'sendEmail: no env, no sender, no binding: no promise');
-	const [o] = await quiet(() => sendListOutcome(undefined, [msg()], stats, mail));
-	assert.deepEqual(o, { sent: 0, failed: 0 }, 'dropped with a log line, not sent');
-	const [n] = await quiet(() => sendPending(undefined, stats, mail));
-	assert.equal(await n, 0, 'sendPending with no env drains the list and sends none');
-	assert.equal(mail.pendingEmails.length, 0);
+	mail.objStorage = fakeStorage();
+	assert.deepEqual(await mailDeadForHealth(env, mail), { ok: true, dead: 0 });
+});
+
+test('#4870 a refused recipient is still decided first: the reply is the refusal, not the sender error', async () => {
+	const [r] = await quiet(() => emailOp(msg('a@example.com'), { EMAIL: fakeBinding() }, newMail(), newStats()));
+	assert.equal(r.ok, true);
+	assert.equal(r.refused, 1);
+});
+
+// The two places must not differ: what emailOp accepts, the send leg does not drop.
+test('#4870 emailOp refuses exactly the sites where sendListOutcome drops the mail', async () => {
+	for (const [name, env] of Object.entries({ ...NO_SENDER_ENVS, sender: siteEnv() })) {
+		const [op] = await quiet(() => emailOp(msg(), env, newMail(), newStats()));
+		const [o] = await quiet(() => sendListOutcome(env, [msg()], newStats(), newMail()));
+		assert.equal(op.ok, o.sent === 1, name);
+	}
+});
+
+test('#4870 mailDead says noSender in its own field, and does not invent a dead count', async () => {
+	const mail = newMail();
+	mail.objStorage = fakeStorage();
+	assert.deepEqual(await mailDeadForHealth({ PHP_IN_DO: 'on', EMAIL: fakeBinding() }, mail), { ok: true, dead: 0, noSender: true });
+	assert.deepEqual(await mailDeadForHealth({ PHP_IN_DO: 'on', ...siteEnv() }, mail), { ok: true, dead: 0 });
+	// SMTP_PLUGIN_RELAY is a transport of its own (the SMTP plugin sends): not "no sender".
+	assert.deepEqual(await mailDeadForHealth({ PHP_IN_DO: 'on', SMTP_PLUGIN_RELAY: 'smtp.skyphusion.org:465' }, mail), { ok: true, dead: 0 });
+	assert.deepEqual(await mailDeadForHealth({ EMAIL: fakeBinding() }, newMail()), { ok: false, why: 'no durable mail store', noSender: true });
+});
+
+// The reply emailOp gives, run through the real wp-mail-queue.php.
+function wpMailWith(reply) {
+	const plugin = new URL('../php/wp-mail-queue.php', import.meta.url).pathname;
+	const code = `
+		function add_action() { return true; }
+		function apply_filters( $h, $v ) { return $v; }
+		function wp_json_encode( $v ) { return json_encode( $v ); }
+		function post_message_to_js() { return getenv( 'PF_REPLY' ); }
+		class WP_Error { public $message; function __construct( $c, $m, $d = null ) { $this->message = $m; } }
+		$failed = array();
+		function do_action( $hook, $arg = null ) { global $failed; if ( 'wp_mail_failed' === $hook ) { $failed[] = $arg->message; } }
+		define( 'SKYPHUSION_ASYNC_EMAIL', true );
+		require getenv( 'PF_PLUGIN' );
+		$returned = wp_mail( 'a@skyphusion.org', 'Password Reset', 'Body' );
+		echo json_encode( array( 'returned' => $returned, 'failed' => $failed ) );`;
+	return JSON.parse(execFileSync('php', ['-r', code], { env: { ...process.env, PF_PLUGIN: plugin, PF_REPLY: JSON.stringify(reply) }, encoding: 'utf8' }));
+}
+
+test('#4870 wp-mail-queue.php: on a site with no sender wp_mail returns false and wp_mail_failed fires once', async () => {
+	const [reply] = await quiet(() => emailOp(msg(), { EMAIL: fakeBinding() }, newMail(), newStats()));
+	const got = wpMailWith(reply);
+	assert.equal(got.returned, false);
+	assert.equal(got.failed.length, 1);
+	assert.ok(got.failed[0].includes(NO_SENDER_ERROR), got.failed[0]);
+	const control = wpMailWith(emailOp(msg(), siteEnv(), newMail(), newStats()));
+	assert.deepEqual(control, { returned: true, failed: [] });
+});
+
+// Mail already in a queue when the site loses its sender.
+test('#4870 a queued message that finds no sender is acked as before, and now leaves a log line with no address', async () => {
+	let acks = 0;
+	const [, lines] = await quiet(() => deliverQueuedEmail({ attempts: 1, body: msg('someone@skyphusion.org'), ack: () => { acks++; }, retry: () => assert.fail('no retry') }, { EMAIL: fakeBinding() }, newStats()));
+	assert.equal(acks, 1);
+	assert.ok(lines.some((l) => l.includes('email-queue-no-sender')), lines.join('|'));
+	assert.ok(!lines.join('\n').includes('someone@'));
+});
+
+test('#4870 a stored retry that finds no sender is kept for the next try, not deleted', async () => {
+	const st = fakeStorage();
+	const mail = newMail();
+	mail.objStorage = st;
+	await quiet(() => mailRetryPut({ PHP_IN_DO: 'on', ...siteEnv() }, [{ email: msg(), to: 'a@skyphusion.org', error: 'quota', code: '', ms: 1 }], mail));
+	const [key, rec] = [...st.m][0];
+	await st.put(key, { ...rec, next: Date.now() - 1 });
+	const [out] = await quiet(() => mailRetryDrain({ EMAIL: fakeBinding() }, st, newStats()));
+	assert.equal(out.failed, 1);
+	assert.equal(out.sent, 0);
+	assert.ok(st.m.has(key));
 });
 
 test('sendEmail, demo lock ON returns nothing before the binding is touched; OFF sends one promise per recipient', async () => {
@@ -175,10 +286,10 @@ test('mailRetryStore, mailRetryArm, mailDeadCount, mailRetryDrain run on a fake 
 
 test('mailDeadForHealth: reads the state object store in a PHP-in-DO site; no store answers ok:false', async () => {
 	const mail = newMail();
-	assert.deepEqual(await mailDeadForHealth({}, mail), { ok: false, why: 'no durable mail store' });
+	assert.deepEqual(await mailDeadForHealth(siteEnv(), mail), { ok: false, why: 'no durable mail store' });
 	mail.objStorage = fakeStorage();
-	assert.deepEqual(await mailDeadForHealth({ PHP_IN_DO: 'on' }, mail), { ok: true, dead: 0 });
-	assert.deepEqual(await mailDeadForHealth(undefined, mail), { ok: false, why: 'no durable mail store' });
+	assert.deepEqual(await mailDeadForHealth(siteEnv({ PHP_IN_DO: 'on' }), mail), { ok: true, dead: 0 });
+	assert.deepEqual(await mailDeadForHealth(undefined, mail), { ok: false, why: 'no durable mail store', noSender: true });
 });
 
 test('emailDueToCron: a failed hand-off is logged, never thrown', async () => {

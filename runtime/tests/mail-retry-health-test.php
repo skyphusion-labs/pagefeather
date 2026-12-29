@@ -43,5 +43,22 @@ $GLOBALS['reply'] = 'not json';
 $r = call_user_func( $run );
 ok( 'a bad answer: recommended', 'recommended' === $r['status'] );
 
+// #4870: a site with no mail sender is critical, whatever the dead count says.
+$GLOBALS['reply'] = '{"ok":true,"dead":0,"noSender":true}';
+$r = call_user_func( $run );
+ok( '#4870 no sender: critical', 'critical' === $r['status'] && 'This site cannot send email' === $r['label'] );
+ok( '#4870 it names what the owner can set, and where', false !== strpos( $r['description'], 'MAIL_FROM' ) && false !== strpos( $r['description'], 'Variables and Secrets' ) );
+ok( '#4870 it links the guide section', false !== strpos( $r['actions'] ?? '', 'docs/guide/start-here.md#turn-on-email' ) );
+ok( '#4870 no dead mail: no dead count is shown', false === strpos( $r['description'], 'never delivered' ) );
+ok( '#4870 the guide has that heading', false !== strpos( file_get_contents( dirname( __DIR__, 2 ) . '/docs/guide/start-here.md' ), "\n## Turn on email\n" ) );
+
+$GLOBALS['reply'] = '{"ok":true,"dead":3,"noSender":true}';
+$r = call_user_func( $run );
+ok( '#4870 no sender with dead mail: still says it cannot send, and counts the dead', 'This site cannot send email' === $r['label'] && false !== strpos( $r['description'], '3 emails were never delivered' ) );
+
+$GLOBALS['reply'] = '{"ok":false,"why":"no durable mail store","noSender":true}';
+$r = call_user_func( $run );
+ok( '#4870 no sender and no store: critical, not "could not be read"', 'critical' === $r['status'] && 'This site cannot send email' === $r['label'] );
+
 echo $fails . " failing\n";
 exit( $fails ? 1 : 0 );
