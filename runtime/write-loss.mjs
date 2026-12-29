@@ -1,4 +1,4 @@
-import { isConnectionFault, isWriteSql } from './mysql-fault.mjs'; // #1178
+import { isConnectionFault, isWriteSql, mayHaveSaved } from './mysql-fault.mjs'; // #1178
 // A request whose writes were lost to an isolate memory reset must never answer success (#350).
 //
 // When the PHP object's isolate exceeds its memory and the platform resets it in the middle of a
@@ -89,7 +89,7 @@ export const PLATFORM_FAILURE = /socket closed|mid-packet|connection (?:lost|res
  * dies), so the answer must say "check before you try again", never "nothing was saved". A write MySQL refused was not.
  */
 export function writeOutcomeUnknown(failures) {
-	for (const f of failures || []) if (f && isWriteSql(f.sql) && isConnectionFault(f.error)) return true;
+	for (const f of failures || []) if (f && (f.src === 'storage' ? isWriteSql(f.sql) : mayHaveSaved(f.sql)) && isConnectionFault(f.error)) return true; // #4877
 	return false;
 }
 /** The statements of a run that failed by the platform's hand (the reset among them). */

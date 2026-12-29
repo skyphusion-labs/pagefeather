@@ -15,6 +15,24 @@ export function isWriteSql(sql) {
 	return /^\s*\(?\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP|TRUNCATE|RENAME|LOCK|UNLOCK|CALL|DO|LOAD|GRANT|REVOKE|SET|START|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(String(sql || ''));
 }
 
+// #4877: whether a statement with no answer may have saved something. It decides only what the reply says, never a retry
+// (those are below). It fails closed: only a statement that is known to save nothing answers false. A comment does not hide
+// the verb; an executable comment (/*! */, /*M! */) is code, and so is a second statement. The failure list keeps the first
+// 400 characters, so a literal may have no end, and a WITH that long may have lost its verb.
+const QUOTED_OR_COMMENT = /('(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|`(?:[^`]|``)*(?:`|$))|\/\*(?!M?!)[\s\S]*?\*\/|--(?=\s|$)[^\n]*|#[^\n]*/g;
+export function mayHaveSaved(sql) {
+	const text = String(sql || '').replace(QUOTED_OR_COMMENT, (all, quoted) => (quoted ? "''" : ' ')).trim().replace(/[\s;]+$/, '');
+	if (text.includes(';') || text.includes('/*')) return true;
+	const words = (text.match(/[A-Za-z_]+/g) || []).map((w) => w.toLowerCase());
+	const first = /^[\s(]*([A-Za-z]+)/.exec(text)?.[1].toLowerCase();
+	if (first === 'select' || first === 'show' || first === 'describe' || first === 'desc') return false;
+	if (first === 'explain') return words.includes('analyze');
+	if (first === 'begin') return words.length > 2 || (words.length === 2 && words[1] !== 'work');
+	if (first === 'start') return words[1] !== 'transaction';
+	if (first === 'with') return String(sql).length >= 400 || words.some((w) => w === 'insert' || w === 'update' || w === 'delete' || w === 'replace');
+	return true;
+}
+
 // #1810: the retry decision FAILS CLOSED. LIMITS, stated: the classifier reads the statement TEXT only. It cannot see what a name
 // is on the server (a view, a table whose rows are session-scoped); a statement is judged by its words. Rule 1's live arm today is
 // "no connection was made" (c === null in mysql-lean-bridge.js): once query() is entered, querySent is already true, so the

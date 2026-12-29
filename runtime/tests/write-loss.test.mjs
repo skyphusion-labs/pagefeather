@@ -483,6 +483,25 @@ test('#4877 a timed-out write is unknown; a timed-out read, a connect timeout an
 		['a timed-out read', 'SELECT * FROM wp_users', timeout, false],
 		['a connect timeout', 'UPDATE wp_users SET a = 1', 'connect timed out after 3000 ms (database connection cap full or unreachable; not retried)', false],
 		['a write MySQL refused on a lock wait', 'UPDATE wp_users SET a = 1', 'Lock wait timeout exceeded; try restarting transaction', false],
+		// A comment or WITH before the verb does not hide a write.
+		['a write behind a comment', '/* plugin */ UPDATE wp_users SET a = 1', timeout, true],
+		['a write behind a line comment', '-- plugin\nDELETE FROM wp_users', timeout, true],
+		['a write behind a hash comment', '# plugin\n  INSERT INTO wp_users VALUES (1)', timeout, true],
+		['an executable comment', '/*! DELETE FROM wp_users */', timeout, true],
+		['WITH and DELETE', 'WITH x AS (SELECT 1) DELETE FROM wp_users', timeout, true],
+		['WITH and SELECT', "WITH x AS (SELECT 'delete') SELECT * FROM x /* update */", timeout, false],
+		['a read behind a comment', '/* plugin */ (SELECT 1)', timeout, false],
+		// The first statement of a transaction cannot save a row.
+		['BEGIN', 'BEGIN', timeout, false],
+		['START TRANSACTION', ' start transaction;', timeout, false],
+		['COMMIT', 'COMMIT', timeout, true],
+		['two statements', 'BEGIN; DELETE FROM wp_users', timeout, true],
+		['text that cannot be classed', 'HANDLER wp_users OPEN', timeout, true],
+		['a comment that does not end', '/* UPDATE wp_users', timeout, true],
+		['no text', '', timeout, true],
+		// The failure list keeps the first 400 characters of a statement.
+		['a read cut inside a literal', ("SELECT * FROM wp_options WHERE option_value = 'a:1;" + 'x'.repeat(500)).slice(0, 400), timeout, false],
+		['a WITH cut before its verb', ('WITH x AS (SELECT ' + '1,'.repeat(300) + '1) DELETE FROM wp_users').slice(0, 400), timeout, true],
 	]) {
 		const failures = [{ sql, error }];
 		assert.equal(platformFailures(failures), 1, name);
@@ -497,6 +516,11 @@ test('#4877 control: the b-dosql answers do not change', async () => {
 	for (const error of ['SQLITE_BUSY: database is locked', 'query timed out', 'internal error; reference = abc123', 'no reply from the Worker', 'Durable Object storage operation exceeded timeout which caused object to be reset.', "Durable Object's isolate exceeded its memory limit and was reset."]) {
 		assert.equal(writeOutcomeUnknown([{ sql: 'UPDATE wp_options SET a = 1', error, src: 'storage' }]), false, error);
 	}
+	// A storage failure is classed as before: these texts were never writes there.
+	for (const sql of ['transaction rollback', 'PRAGMA foreign_keys = 1', 'SELECT 1']) {
+		assert.equal(writeOutcomeUnknown([{ sql, error: 'Network connection lost.', src: 'storage' }]), false, sql);
+	}
+	assert.equal(writeOutcomeUnknown([{ sql: 'UPDATE wp_options SET a = 1', error: 'Network connection lost.', src: 'storage' }]), true);
 });
 
 // bd1201 (#1578): the classifier fails closed for the storage layer; (#1579): a refused WRITE is found.

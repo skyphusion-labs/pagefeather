@@ -931,6 +931,36 @@ live('#4877 direct: a sent write with no answer is 500 and unknown; a read and a
 	} finally { opened.resolve({}); await real.mysqlEnd(); real.mysqlReset(); delete globalThis.__leanSocket; }
 });
 
+live('#4877 direct: the statement decides what may be saved, and a refused write keeps Retry-After', async () => {
+	const real = await import('../mysql-lean-bridge.js');
+	const { guardMysql } = await import('../mysql-transport.mjs');
+	const env = { ...directSite, DB_QUERY_TIMEOUT_MS: '30' };
+	// [statement, the server's answer to it (none: the query times out), status, x-write-loss, retry-after]
+	for (const [sql, replies, status, loss, retry] of [
+		['/* plugin */ UPDATE t SET a = 1', [], 500, 'unknown', null],
+		['-- plugin\nUPDATE t SET a = 1', [], 500, 'unknown', null],
+		['WITH x AS (SELECT 1) DELETE FROM t', [], 500, 'unknown', null],
+		['WITH x AS (SELECT 1) SELECT * FROM x', [], 503, null, null],
+		['BEGIN', [], 503, null, null],
+		['START TRANSACTION', [], 503, null, null],
+		['COMMIT', [], 500, 'unknown', null],
+		['HANDLER t OPEN', [], 500, 'unknown', null],
+		['UPDATE t SET a = 1', [directErr(1226, '42000')], 503, null, '5'],
+		['UPDATE t SET a = 1', [directErr(1203, '42000')], 503, null, '5'],
+		['UPDATE t SET a = 1', [directErr(2013, 'HY000')], 500, 'unknown', null],
+	]) {
+		const rec = fakeDirect(hello(), [wire([0,1,0,2,0,0,0],3), ...replies], undefined, undefined, undefined, replies.length === 0);
+		try {
+			const res = await guardMysql(env, async () => {
+				assert.equal((await real.mysqlQuery(env, { mysql: sql })).ok, false, sql);
+				return new Response('unexpected');
+			});
+			assert.equal(rec.secure.filter(packet => packet.includes(sql)).length, 1, sql + ': sent once');
+			assert.deepEqual([res.status, res.headers.get('x-write-loss'), res.headers.get('retry-after')], [status, loss, retry], sql);
+		} finally { await real.mysqlEnd(); real.mysqlReset(); delete globalThis.__leanSocket; }
+	}
+});
+
 live('#4877 a timed-out write is sent once; a retried read that times out drops its connection', async () => {
 	const { isConnectionFault } = await import('../mysql-fault.mjs');
 	const env = { ...ENV, DB_QUERY_TIMEOUT_MS: '30' };
