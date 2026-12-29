@@ -69,6 +69,8 @@ It refuses (exit 2, before any write) a site that is not a throwaway: one whose
 GET ?rest_route=/pf-conformance/v1/throwaway does not answer {"throwaway": true, "host": <its own host>} (the
 marker mu-plugin from prepare-content.sh). A local wrangler dev site (host localhost or 127.0.0.1) has no
 marker; it is accepted only with SEED_ALLOW_LOCAL=1, so the gate fails closed.
+A refusal writes seed.json with only a "refused" record (#4937): a reason and a step as closed words, the HTTP
+status (0 for no answer) and the engine headers. The box job prints it in the stream.
 
 A local site needs HTTPS for the password step (#924): WordPress allows application passwords only over HTTPS, so
 over http the seed gets 501 application_passwords_disabled and stops before the password write. Start it with
@@ -378,8 +380,10 @@ def rest_answer(o, nonce, route, data=None, method=None, extra=None):
     return req(o, path, data, hd, method)
 
 
-def login(user, pw):
-    """A form login on a fresh cookie jar. Returns (opener, rest nonce) or (None, why)."""
+def login(user, pw, seen=None):
+    """A form login on a fresh cookie jar. Returns (opener, rest nonce) or (None, why). On a failure, a dict given as
+    seen gets the step, the status and the headers of the answer that failed."""
+    seen = {} if seen is None else seen
     o = jar()
     req(o, "/wp-login.php")  # the test cookie
     form = {"log": user, "pwd": pw, "wp-submit": "Log In", "redirect_to": "/wp-admin/", "testcookie": "1"}
@@ -388,16 +392,18 @@ def login(user, pw):
     c, b, h = req(o, "/wp-login.php", urllib.parse.urlencode(form).encode(), {"Content-Type": "application/x-www-form-urlencoded"})
     if c not in (302, 303):
         record_nonce_failure(user, pw, c, b, h, step="wp-login")
+        seen.update(step="wp-login", status=c, headers=h)
         return None, "wp-login.php answered %s, not a redirect" % c
     c, b, h = req(o, "/wp-admin/admin-ajax.php?action=rest-nonce")
     n = (b or b"").decode("utf-8", "replace").strip()
     if c != 200 or not re.fullmatch(r"[0-9a-f]{10}", n):
         record_nonce_failure(user, pw, c, b, h)
+        seen.update(step="rest-nonce", status=c, headers=h)
         return None, "no REST nonce after the login (%s)" % c
     return o, n
 
 
-NONCE_HEADERS = ("x-pf-call", "x-wasm-mib", "x-isolate-reset", "x-write-loss", "x-sql-failure")
+NONCE_HEADERS = ("x-pf-call", "x-wasm-mib", "x-isolate-reset", "x-write-loss", "x-sql-failure", "x-platform-error", "x-overloaded")
 WASM_UNREADABLE = "x-wasm-mib: not readable without the token"
 RESET_ANSWER_HEADERS = ("x-write-loss", "x-sql-failure", "x-pf-call")
 
@@ -456,7 +462,7 @@ CUSTOMER_HEADERS = ("x-write-loss", "x-sql-failure", "x-isolate-reset", "x-d1-fa
 # What an answer may put into the output, as closed shapes (#4818): a nonce, a token or a password is "other".
 # An error code is lowercase words joined by _ or -: no digit, and never one word alone.
 CODE_WORD = r"(?=.{1,31}\Z)[a-z]+(?:[_-][a-z]+)+"
-HEADER_WORD = r"[0-9]{1,4}|none|unknown|rolled-back|memory|storage"
+HEADER_WORD = r"[0-9]{1,4}|none|unknown|rolled-back|memory|storage|internal"
 ROLE_WORDS = ("administrator", "editor", "author", "contributor", "subscriber", "customer", "shop_manager")
 
 
@@ -673,9 +679,29 @@ def activation_nonce(page, slug):
     m = re.search(rb'action=activate' + amp + rb'stylesheet=' + re.escape(slug.encode()) + amp + rb'_wpnonce=([0-9a-f]+)', page)
     return m.group(1).decode() if m else None
 
-def refuse(why):
+# The engine headers a refusal keeps (#4937). Each value is a closed word (HEADER_WORD) or "other".
+REFUSED_HEADERS = ("x-isolate-reset", "x-write-loss", "x-sql-failure", "x-platform-error", "x-overloaded")
+
+
+def refuse(why, reason, step, status=None, headers=None):
+    """Stop before any write (exit 2). The stream of a box keeps no seed log, so seed.json says why (#4937): a reason
+    and a step as closed words, the HTTP status (0 for no answer) and the engine headers. No password, cookie, nonce,
+    URL or response body goes into it."""
     event("refused", why=why)
     sys.stderr.write("seed: refused: %s\n" % why)
+    row = {"reason": reason, "step": step}
+    if status is not None:
+        row["status"] = status
+    seen = {k: short_word(headers.get(k), HEADER_WORD) for k in REFUSED_HEADERS if headers and headers.get(k)}
+    if seen:
+        row["headers"] = seen
+    if OUT:
+        try:
+            os.makedirs(OUT, exist_ok=True)
+            with open(os.path.join(OUT, "seed.json"), "w") as f:
+                json.dump({"refused": row}, f, indent=1, sort_keys=True)
+        except OSError:
+            sys.stderr.write("seed: refused: seed.json was not written\n")
     sys.exit(2)
 
 
@@ -692,7 +718,7 @@ def halt(why):
 
 def main():
     if not B or not OUT:
-        refuse("usage: B=<site> ADMIN_PASSWORD=... seed.py <out-dir>")
+        refuse("usage: B=<site> ADMIN_PASSWORD=... seed.py <out-dir>", "usage", "usage")
     os.makedirs(OUT, exist_ok=True)
     credsf = os.path.join(OUT, "creds.env")
     old = {}
@@ -705,19 +731,23 @@ def main():
                 k, v = line.split("=", 1)
                 old[k] = v
     host = urllib.parse.urlparse(B).hostname or ""
-    c, b, _ = req(jar(), "/?rest_route=/pf-conformance/v1/throwaway")
+    c, b, h = req(jar(), "/?rest_route=/pf-conformance/v1/throwaway")
     m = js(b) if c == 200 else None
     local = host in ("localhost", "127.0.0.1") and os.environ.get("SEED_ALLOW_LOCAL") == "1"
     marked = isinstance(m, dict) and m.get("throwaway") is True and m.get("host") == host
     if not (marked or local):
-        refuse("%s has no throwaway marker (GET pf-conformance/v1/throwaway answered %s); the seed writes users and passwords" % (host, c))
+        refuse("%s has no throwaway marker (GET pf-conformance/v1/throwaway answered %s); the seed writes users and passwords" % (host, c),
+               "no-throwaway-marker" if c else "no-answer", "marker", c, h)
     report["throwaway"] = "marker" if marked else "localhost"
     pw = os.environ.get("ADMIN_PASSWORD") or old.get("WP_PASSWORD") or ""
     if not pw:
-        refuse("no ADMIN_PASSWORD and no creds.env WP_PASSWORD")
-    a, n = login(ADMIN_USER, pw)
+        refuse("no ADMIN_PASSWORD and no creds.env WP_PASSWORD", "no-password", "credentials")
+    seen = {}
+    a, n = login(ADMIN_USER, pw, seen)
     if not a:
-        refuse("the admin cannot log in through the form: %s" % n)
+        c, step = seen.get("status"), seen.get("step", "wp-login")
+        reason = "no-answer" if c == 0 else "not-a-redirect" if step == "wp-login" else "no-nonce"
+        refuse("the admin cannot log in through the form: %s" % n, reason, step, c, seen.get("headers"))
 
     # 0. SEED_RESET_STORE=1 (the wc and wc-api seeds): reset the store before any content step, as upstream's
     # "reset" project does before its setup (fixtures/reset.setup.ts: GET wc-cleanup/v1/reset). Without it the
@@ -732,7 +762,7 @@ def main():
     # If the revoke fails, stop. A live credential must not be left in silence.
     if RESET_STORE:
         if not marked:
-            refuse("SEED_RESET_STORE=1 needs the throwaway marker (a local site without it is never reset)")
+            refuse("SEED_RESET_STORE=1 needs the throwaway marker (a local site without it is never reset)", "no-throwaway-marker", "store-reset")
         uid, fresh_uuid, fresh = fresh_application_password(a, n)
         t0 = time.time()
         c = 0
@@ -760,9 +790,9 @@ def main():
     # revision specs count them. Only on a marked throwaway: the route deletes every user style the site has.
     if RESET_GLOBAL_STYLES:
         if not marked:
-            refuse("SEED_RESET_GLOBAL_STYLES=1 needs the throwaway marker (a local site without it is never reset)")
+            refuse("SEED_RESET_GLOBAL_STYLES=1 needs the throwaway marker (a local site without it is never reset)", "no-throwaway-marker", "global-styles-reset")
         if not os.environ.get("SPIKE_TOKEN"):
-            refuse("SEED_RESET_GLOBAL_STYLES=1 needs SPIKE_TOKEN: the reset route is gated by the throwaway AND the spike token")
+            refuse("SEED_RESET_GLOBAL_STYLES=1 needs SPIKE_TOKEN: the reset route is gated by the throwaway AND the spike token", "no-spike-token", "global-styles-reset")
         # req() adds x-spike-token for this site; the Worker passes x-pf-conformance-reset to PHP only when it matches.
         cg, bg = rest(a, n, "/pf-conformance/v1/reset-global-styles", {}, "POST", {"x-pf-conformance-reset": "1"})
         bg = bg if isinstance(bg, dict) else {}

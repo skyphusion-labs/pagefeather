@@ -1462,7 +1462,7 @@ repeat_step() {  # repeat_step <arm = suite> <work dir> <base url> <creds.env> <
   log "arm $label repeats: $(tail -n 1 "$X/count.log")"
 }
 
-seed_failed_note() {  # seed_failed_note <label> <seed dir> <exit>: ONE stream line naming the checks seed.json lists under failed (pagefeather#3600), and for a failed customer check two more: each request and what was read back, as closed words, and for the two writes (save,name) the engine counts of failed statements and lost writes when an answer had them (pagefeather#4818). COLLECT deletes seed.json and the seed log at teardown, so the line is all that survives. seed.py check names are fixed words; each is cut to a safe alphabet and 60 characters, with a space after every 24 token characters (line_ok withholds a run of 32), and the list to 150 characters with a count. No seed.json (seed.py refused or died first) is said, never guessed
+seed_failed_note() {  # seed_failed_note <label> <seed dir> <exit>: ONE stream line naming the checks seed.json lists under failed (pagefeather#3600), and for a failed customer check two more: each request and what was read back, as closed words, and for the two writes (save,name) the engine counts of failed statements and lost writes when an answer had them (pagefeather#4818). COLLECT deletes seed.json and the seed log at teardown, so the line is all that survives. seed.py check names are fixed words; each is cut to a safe alphabet and 60 characters, with a space after every 24 token characters (line_ok withholds a run of 32), and the list to 150 characters with a count. A refused seed (#4937) gives the reason, step and HTTP status, and a second line with the engine headers. No seed.json (seed.py died first) is said, never guessed
   local names more
   names=$(python3 -I -c 'import sys, json, re
 try:
@@ -1470,6 +1470,22 @@ try:
     failed_l = doc.get("failed")
 except Exception:
     print("no readable seed.json"); sys.exit(0)
+refused = doc.get("refused")
+if isinstance(refused, dict):
+    def closed(v):
+        return v if isinstance(v, str) and len(v) <= 24 and re.fullmatch("[a-z]+(-[a-z]+)*", v) else "other"
+    status = refused.get("status")
+    shown = "-" if status is None else str(status) if type(status) is int and 0 <= status <= 999 else "?"
+    print("refused: reason=%s step=%s status=%s" % (closed(refused.get("reason")), closed(refused.get("step")), shown))
+    heads = refused.get("headers")
+    words = []
+    for name in ("x-isolate-reset", "x-write-loss", "x-sql-failure", "x-platform-error", "x-overloaded"):
+        v = heads.get(name) if isinstance(heads, dict) else None
+        if v is not None:
+            words.append(name + "=" + (v if isinstance(v, str) and re.fullmatch("[0-9]{1,4}|none|unknown|rolled-back|memory|storage|internal", v) else "other"))
+    if words:
+        print(" ".join(words))
+    sys.exit(0)
 if not isinstance(failed_l, list) or not failed_l:
     print("seed.json lists no failed check"); sys.exit(0)
 names_l = [re.sub(r"([A-Za-z0-9_-]{24})(?=[A-Za-z0-9_-])", r"\1 ", re.sub(r"::+", ":", re.sub(r"[^A-Za-z0-9 ._=:()/-]", "_", str(item))[:60])) for item in failed_l]
@@ -1513,6 +1529,11 @@ try:
         print("\n".join(lines))
 except Exception:
     pass' "$2/seed.json" 2>/dev/null) || names="seed.json not read"
+  if [[ $names = "refused: "* ]]; then  # #4937: seed.py stopped before any write and said why
+    log "seed $1 exit $3, ${names%%$'\n'*}"
+    case $names in *$'\n'*) log "seed $1 refused headers: ${names#*$'\n'}" ;; esac
+    return 0
+  fi
   log "seed $1 exit $3, failed checks: ${names%%$'\n'*}"
   case $names in *$'\n'*) printf '%s\n' "${names#*$'\n'}" | while IFS= read -r more; do log "seed $1 customer $more"; done ;; esac
 }
