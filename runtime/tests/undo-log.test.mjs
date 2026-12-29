@@ -2187,3 +2187,46 @@ test('#4862 the statement count of a request is as before: the active flag is se
 		'rollback after a commit point': 60,
 	});
 });
+
+// #4891: the first setup of the undo tables, on the BEGIN path, is whole or not at all. Half of it left recover()
+// throwing in every later isolate. Each statement of the first BEGIN fails in turn, then the isolate is lost.
+test('#4891 a failed first BEGIN on a new database never blocks the recovery of a later isolate', () => {
+	const wrong = [];
+	let cases = 0;
+	for (const frames of [true, false]) {
+		for (const armed of [true, false]) {
+			// fail -1 runs the BEGIN whole and counts its statements.
+			for (let fail = -1, ran = 0; fail < ran; fail++) {
+				const { db, raw } = site();
+				const u = isolate(frames).u;
+				if (armed) u.arm(db, 'r1');
+				const exec = db.exec;
+				let n = 0;
+				db.exec = (...q) => {
+					if (n++ === fail) throw new Error('database or disk is full: SQLITE_FULL');
+					return exec(...q);
+				};
+				u.txnOp(db, db.storage, { op: 'begin' });
+				db.exec = exec;
+				if (fail === -1) ran = n;
+				cases++;
+				const where = `frames ${frames} / ${armed ? 'armed' : 'unarmed'} / statement ${fail}`;
+				try {
+					const next = isolate(frames).u;
+					next.recover(db, db.storage);
+					next.arm(db, 'r2');
+					assert.equal(next.txnOp(db, db.storage, { op: 'begin' }).ok, true);
+					run(next, db, "INSERT INTO t (v) VALUES ('a')");
+					assert.equal(next.txnOp(db, db.storage, { op: 'commit' }).ok, true);
+					next.end(db, db.storage);
+					assert.deepEqual(valuesOf(db), ['seed', 'a']);
+				} catch (e) {
+					wrong.push(`${where}: ${e.message.split('\n')[0]}`);
+				}
+				raw.close();
+			}
+		}
+	}
+	assert.ok(cases > 60, String(cases));
+	assert.deepEqual(wrong, [], `${wrong.length} of ${cases}`);
+});
