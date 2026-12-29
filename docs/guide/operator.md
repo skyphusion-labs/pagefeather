@@ -85,6 +85,18 @@ Adding or removing a site changes no other site. The removal is verified like a 
 
 An update re-uploads the site with the current build; the site's data (its SQLite) is kept. Before it changes anything it snapshots the data to R2, and it verifies the new version is live before declaring success. If the verify fails it rolls back: it restores the data from the snapshot (a rollback drops any write made since the snapshot) and re-deploys the code that was live, from the rollback artifact it keeps in the site's own R2 bucket (`_build/artifact/<build id>.tar.gz`, #466). With no artifact of the live build, it restores the data only and says to deploy the old build by hand. If the data restore itself fails after its retries, the command exits 3, marks the site, and prints the command that restores it (`deploy/wfp/site restore <name>`); until that runs, `site update` refuses the site (#515). When the restore sends nothing to the database (the read from R2 fails, or the snapshot is missing, damaged or not whole), the database is not changed: the command rolls the code back, says so, exits 3, sets no mark and does not block a later update (#4861). The only interruption is a one-second cold boot of the next request; the address never stops resolving.
 
+### A site that answers 503 after an import stopped
+
+A database import has one request per part. From the first part until the
+last one, a `b-dosql` site answers each visit with 503, `Retry-After` and the
+header `x-pf-importing: 1`. It runs no PHP and no cron, and it takes no
+snapshot (#4984). Nothing ends this by time, because the database is only part
+of a site. To end it, send a whole import:
+
+- A site made with `site add`: `./deploy/wfp/site restore <name> [snapshot key]`.
+- An import by hand with `runtime/dbmove.py`: run the same `import` command again with `--replace`.
+- A new standalone Worker that `pagefeather site restore` did not finish: discard it, as [Recover a standalone Worker](#recover-a-standalone-worker) says.
+
 ## What is isolated
 
 Each site has its own user Worker, its own Durable Object and data, its own R2 media bucket, its own secrets, and its own per-call CPU and subrequest limits. One site cannot read another's bucket, object or secrets. `deploy/wfp/bindings.py` checks after every upload that each script binds only its own resources.
