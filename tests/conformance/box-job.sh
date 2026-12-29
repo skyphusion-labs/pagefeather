@@ -1462,7 +1462,7 @@ repeat_step() {  # repeat_step <arm = suite> <work dir> <base url> <creds.env> <
   log "arm $label repeats: $(tail -n 1 "$X/count.log")"
 }
 
-seed_failed_note() {  # seed_failed_note <label> <seed dir> <exit>: ONE stream line naming the checks seed.json lists under failed (pagefeather#3600), and for a failed customer check two more: each request and what was read back, as closed words (pagefeather#4818). COLLECT deletes seed.json and the seed log at teardown, so the line is all that survives. seed.py check names are fixed words; each is cut to a safe alphabet and 60 characters, with a space after every 24 token characters (line_ok withholds a run of 32), and the list to 150 characters with a count. No seed.json (seed.py refused or died first) is said, never guessed
+seed_failed_note() {  # seed_failed_note <label> <seed dir> <exit>: ONE stream line naming the checks seed.json lists under failed (pagefeather#3600), and for a failed customer check two more: each request and what was read back, as closed words, and for the two writes (save,name) the engine counts of failed statements and lost writes when an answer had them (pagefeather#4818). COLLECT deletes seed.json and the seed log at teardown, so the line is all that survives. seed.py check names are fixed words; each is cut to a safe alphabet and 60 characters, with a space after every 24 token characters (line_ok withholds a run of 32), and the list to 150 characters with a count. No seed.json (seed.py refused or died first) is said, never guessed
   local names more
   names=$(python3 -I -c 'import sys, json, re
 try:
@@ -1496,12 +1496,20 @@ try:
             out = str(status) if type(status) is int and 0 <= status <= 999 else "?"
             if code is None:
                 return out
-            return out + "/" + (code if isinstance(code, str) and re.fullmatch("[a-z0-9_-]{1,31}", code) else "other")
+            return out + "/" + (code if isinstance(code, str) and len(code) <= 31 and re.fullmatch("[a-z]+([_-][a-z]+)+", code) else "other")
+        def signal(header, pattern):
+            out = []
+            for x_req in ("save", "name"):
+                v = (seen.get(x_req) or {}).get(header)
+                out.append("-" if v is None else v if isinstance(v, str) and re.fullmatch(pattern, v) else "other")
+            return ",".join(out)
+        dbfail, loss = signal("x-d1-failures", "[0-9]{1,4}"), signal("x-write-loss", "[0-9]{1,4}|none|unknown|rolled-back")
+        signals = "" if (dbfail, loss) == ("-,-", "-,-") else " write_dbfail=%s write_loss=%s" % (dbfail, loss)
         fields = doc["checks"][mine[0]]["fields"]
         wrong = [x_field for x_field in ("username", "roles", "email", "first_name", "last_name", "name", "login") if fields.get(x_field) is False]
         lines = ["requests: " + " ".join("%s=%s" % (x_req, req(x_req)) for x_req in ("find", "save", "name", "read")),
                  "read back: answer=%s read=%s again=%s wrong=%s" % (word(seen.get("answer", "none"), ("new", "old", "none")), got(seen.get("read") or {}),
-                     ",".join(got(x_row) for x_row in seen.get("again", [])[:2]) or "none", ",".join(wrong) or "none")]
+                     ",".join(got(x_row) for x_row in seen.get("again", [])[:2]) or "none", ",".join(wrong) or "none") + signals]
         print("\n".join(lines))
 except Exception:
     pass' "$2/seed.json" 2>/dev/null) || names="seed.json not read"

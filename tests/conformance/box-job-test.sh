@@ -1054,9 +1054,9 @@ custline() { grep -aF "seed pre-sitex customer $2: " "$1/out/job.log" | head -1;
 cust_ok() { local a b; a=$(custline "$1" requests); b=$(custline "$1" "read back"); printf %s "$a" | grep -qF 'customer requests: find=200 save=201 name=500/db_update_error read=200' && printf %s "$b" | grep -qF 'customer read back: answer=none read=old again=old,new wrong=name' && printf %s "$a" | line_ok_of && printf %s "$b" | line_ok_of; }
 R=$T/ps-cust; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=1 "SEEDJSON=$CUSTJSON"
 ok "pagefeather#4818: a failed customer check streams two lines (requests and read back) that pass line_ok, without the request id" "$(cust_ok "$R" && ! grep -aq '22222222-3333' "$R/out/job.log" && [ "$(grep -ac 'seed pre-sitex exit 1' "$R/out/job.log")" = 1 ] && echo 0 || echo 1)"
-CUSTBAD=$(python3 -c 'import json; n="customer: role customer"; bad="someone@host.example"; long="c"*31; r=lambda: {"status": 500, "code": long}; print(json.dumps({"failed": [n], "checks": {n: {"fields": dict.fromkeys(("username","roles","email","first_name","last_name","name","login", bad), False)}}, "customer": {"find": r(), "save": r(), "name": r(), "read": {"status": bad, "code": bad, "got": bad}, "answer": bad, "again": [{"got": bad}, {"got": bad}]}}))')
+CUSTBAD=$(python3 -c 'import json; n="customer: role customer"; bad="someone@host.example"; long="c"*15+"_"+"c"*15; r=lambda: {"status": 500, "code": long, "x-d1-failures": bad, "x-write-loss": bad}; print(json.dumps({"failed": [n], "checks": {n: {"fields": dict.fromkeys(("username","roles","email","first_name","last_name","name","login", bad), False)}}, "customer": {"find": r(), "save": r(), "name": r(), "read": {"status": bad, "code": bad, "got": bad}, "answer": bad, "again": [{"got": bad}, {"got": bad}]}}))')
 R=$T/ps-cust-bad; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=1 "SEEDJSON=$CUSTBAD"
-ok "pagefeather#4818: a value outside the closed words is other or ?, never copied, and the longest lines still pass line_ok" "$(a=$(custline "$R" requests); b=$(custline "$R" "read back"); [ -n "$a" ] && [ -n "$b" ] && ! grep -aq 'host.example' "$R/out/job.log" && printf %s "$a" | grep -qF 'read=?/other' && printf %s "$b" | grep -qF 'answer=other read=other again=other,other wrong=username,roles,email,first_name,last_name,name,login' && printf %s "$a" | line_ok_of && printf %s "$b" | line_ok_of && echo 0 || echo 1)"
+ok "pagefeather#4818: a value outside the closed words is other or ?, never copied, and the longest lines still pass line_ok" "$(a=$(custline "$R" requests); b=$(custline "$R" "read back"); [ -n "$a" ] && [ -n "$b" ] && ! grep -aq 'host.example' "$R/out/job.log" && printf %s "$a" | grep -qF 'read=?/other' && printf %s "$b" | grep -qF 'answer=other read=other again=other,other wrong=username,roles,email,first_name,last_name,name,login write_dbfail=other,other write_loss=other,other' && printf %s "$a" | line_ok_of && printf %s "$b" | line_ok_of && echo 0 || echo 1)"
 R=$T/ps-cust-odd; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=1 'SEEDJSON={"failed": ["customer: x"], "customer": 7}'
 ok "pagefeather#4818: a customer record that cannot be read still leaves the failed check names" "$(printf %s "$(seedline "$R")" | grep -qF 'failed checks: customer: x' && [ -z "$(custline "$R" requests)" ] && echo 0 || echo 1)"
 CUSTOTHER=$(printf %s "$CUSTJSON" | sed 's/"failed": \["customer:/"failed": ["other:/')
@@ -1068,9 +1068,17 @@ ok "MUTANT the customer lines are not logged (the two-line test can go red)" "$(
 mutate "$here/box-job.sh" "$T/m/sn6.sh" 'return v if v in allowed else "other"' 'return str(v)'
 R=$T/m-sn6; mkroot "$R" "$here"; pbody "$R" "$T/m/sn6.sh"; run "$R" "$T/m/sn6.sh" PYRC=1 "SEEDJSON=$CUSTBAD"
 ok "MUTANT the read back words are copied as they are: the hostile value reaches the log (the closed words test can go red)" "$(grep -aq 'host.example' "$R/out/job.log" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/sn7.sh" 'and re.fullmatch("[a-z0-9_-]{1,31}", code)' ''
+mutate "$here/box-job.sh" "$T/m/sn7.sh" 'and len(code) <= 31 and re.fullmatch("[a-z]+([_-][a-z]+)+", code)' ''
 R=$T/m-sn7; mkroot "$R" "$here"; pbody "$R" "$T/m/sn7.sh"; run "$R" "$T/m/sn7.sh" PYRC=1 "SEEDJSON=$CUSTBAD"
 ok "MUTANT the error code is not checked: the hostile code of the read row reaches the log (the closed words test can go red)" "$(grep -aqF 'read=?/someone@host.example' "$R/out/job.log" && echo 0 || echo 1)"
+
+# pagefeather#4818: a nonce is not an error code, and the engine counts of the two writes reach the line
+CUSTSIG='{"failed": ["customer: x"], "checks": {"customer: x": {"fields": {"name": false}}}, "customer": {"save": {"status": 200}, "name": {"status": 200, "code": "3fa9c1d2e4", "x-d1-failures": "1", "x-write-loss": "unknown"}, "answer": "old", "read": {"status": 200, "got": "old"}}}'
+R=$T/ps-cust-sig; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=1 "SEEDJSON=$CUSTSIG"
+ok "pagefeather#4818: the failed statement count and the write loss of the two writes reach the read back line; a nonce in the code does not" "$(a=$(custline "$R" requests); b=$(custline "$R" "read back"); printf %s "$a" | grep -qF 'name=200/other' && printf %s "$b" | grep -qF 'wrong=name write_dbfail=-,1 write_loss=-,unknown' && ! grep -aq 3fa9c1d2e4 "$R/out/job.log" && printf %s "$a" | line_ok_of && printf %s "$b" | line_ok_of && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/sn8.sh" '+ signals]' ']'
+R=$T/m-sn8; mkroot "$R" "$here"; pbody "$R" "$T/m/sn8.sh"; run "$R" "$T/m/sn8.sh" PYRC=1 "SEEDJSON=$CUSTSIG"
+ok "MUTANT the write counts are not put on the line (the test above can go red)" "$(grep -aqF 'write_dbfail=' "$R/out/job.log" && echo 1 || echo 0)"
 
 # pagefeather#3646: the moment an arm ends, its counts and failing names reach the stream (COLLECT is an hour or more later)
 abody() {  # abody <root> [script]: the real arm_result_note in a subshell, over a results-wp.json the test wrote

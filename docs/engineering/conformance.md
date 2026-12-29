@@ -55,6 +55,10 @@ content, and `render_user` checks as the last guard.
    back as words (`new`, `old`, `other`, `none`); a write that does not answer 2xx fails the check. A wrong name is
    read two more times, and the check still judges the first read. A failed box job streams this as two lines after
    the failed check names (#4818). The cause of the one wrong name in #4818 is not known.
+   The output holds only closed shapes: an error code of lowercase words, a known role, a count or a fixed word from an
+   engine header. Any other value is `other`. For the two writes (create or update, then name), the second line adds
+   `write_dbfail` and `write_loss` when an answer had them. `write_dbfail=-,1` means that one SQL statement failed in
+   the name write (WordPress can then answer 200). `0` means that the engine counted no failed statement.
    On a fresh WooCommerce throwaway, run the first seed without `SEED_RESET_STORE` to activate the cleanup plugin.
    Reuse that seed output directory on the next run so the seed can read the new admin password from `creds.env`.
    For the wc suite (and wc-api on a store that already ran a suite), reseed with `SEED_RESET_STORE=1`; the box job runs wc-api on its own fresh site and does not reset (#1676): the seed first restores Basic auth (a new

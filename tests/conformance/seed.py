@@ -451,7 +451,13 @@ def record_nonce_failure(user, pw, status, body, headers, step="rest-nonce"):
     event("rest-nonce-failed", **row)
 
 
-CUSTOMER_HEADERS = ("x-write-loss", "x-sql-failure", "x-isolate-reset", "x-pf-call")
+# x-d1-failures is the engine count of failed SQL statements. It comes to a request with the spike token, on a 200 too.
+CUSTOMER_HEADERS = ("x-write-loss", "x-sql-failure", "x-isolate-reset", "x-d1-failures", "x-pf-call")
+# What an answer may put into the output, as closed shapes (#4818): a nonce, a token or a password is "other".
+# An error code is lowercase words joined by _ or -: no digit, and never one word alone.
+CODE_WORD = r"(?=.{1,31}\Z)[a-z]+(?:[_-][a-z]+)+"
+HEADER_WORD = r"[0-9]{1,4}|none|unknown|rolled-back|memory|storage"
+ROLE_WORDS = ("administrator", "editor", "author", "contributor", "subscriber", "customer", "shop_manager")
 
 
 def reread_pauses():
@@ -465,8 +471,8 @@ def reread_pauses():
 
 
 def short_word(value, pattern=r"[a-z0-9_-]{1,31}"):
-    """value when it is a short plain word, else "other". The default pattern and the request id pattern have no dot,
-    space or @, so a host name with a domain, an IP address, a mail address or a message cannot pass."""
+    """value when the whole of it has the pattern, else "other". No pattern used here allows a dot, a space or an @,
+    so a host name with a domain, an IP address, a mail address or a message cannot pass."""
     return value if isinstance(value, str) and re.fullmatch(pattern, value) else "other"
 
 
@@ -478,12 +484,12 @@ def customer_request(o, nonce, route, data=None, method=None):
     row = {"status": c, "ms": int((time.monotonic() - started) * 1000)}
     r = js(b)
     if not 200 <= c < 300:
-        row["code"] = short_word(r.get("code")) if isinstance(r, dict) and r.get("code") else "none"
+        row["code"] = short_word(r.get("code"), CODE_WORD) if isinstance(r, dict) and r.get("code") else "none"
     for k in CUSTOMER_HEADERS:
         v = h.get(k) if h else None
         if v:
-            # the engine headers hold short words or a count; x-pf-call is a request id and goes to seed.json only
-            row[k] = short_word(v, r"[A-Za-z0-9_-]{1,64}") if k == "x-pf-call" else short_word(v)
+            # the engine headers hold a count or a fixed word; x-pf-call is a request id and goes to seed.json only
+            row[k] = short_word(v, r"[A-Za-z0-9_-]{1,64}") if k == "x-pf-call" else short_word(v, HEADER_WORD)
     return r, row
 
 
@@ -544,7 +550,7 @@ def customer_step(a, n, cpw):
     roles = u.get("roles")
     check("customer: role customer, the email, Jane Smith, and a form login", wrote and all(good.values()),
           id=cid if cid is None or type(cid) is int else "other",
-          roles=[short_word(x) for x in roles] if isinstance(roles, list) else None, display=shown, login=("ok" if co else cwhy), fields=good,
+          roles=[x if x in ROLE_WORDS else "other" for x in roles] if isinstance(roles, list) else None, display=shown, login=("ok" if co else cwhy), fields=good,
           requests={k: public(v) for k, v in seen.items()})
 
 
