@@ -131,12 +131,17 @@ def _kept_details(stem, result):
 
 def _release_lock(store, run_id, out):
     try:
-        store.release_lock(run_id)
+        code = store.release_lock(run_id)
     except Exception as e:
         status = http_status(getattr(e, "status", None))
         out["codes"].append("LOCK_RELEASE_FAILED")
         out["issues"].append({"title": "conformance COLLECT release_lock failed", "code": "LOCK_RELEASE_FAILED",
                               "body": "Step release_lock. Code LOCK_RELEASE_FAILED.\n" + ("" if status is None else "HTTP status %d.\n" % status)})
+        return
+    if code:   # #4764: the lock is gone and the marker is not; no result changes, the monitor will alert until the lead deletes it
+        out["codes"].append(code)
+        out["issues"].append({"title": "conformance COLLECT marker delete failed", "code": code,
+                              "body": "Step release_lock. Code %s.\nThe round lock is released. Delete the open-round marker of run %s by hand (runbook, MUST 28).\n" % (code, run_id)})
 
 
 def _late_word(store, run_id, out, saved):

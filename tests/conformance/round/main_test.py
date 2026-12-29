@@ -401,7 +401,7 @@ class Retry(unittest.TestCase):
         s3.o[H1] = st0.rec_bytes
         s3.o[REC.LOCK_KEY] = F.RUN.encode()
         r = R2.R2("https://x.r2.cloudflarestorage.com", "b", "i", "s", opener=s3, retry=retry or R2.GetRetry(sleep=waits.append, clock=lambda: 0.0))
-        return IO.RoundStore(r, F.KEY), s3, waits
+        return IO.RoundStore(r, F.KEY, markers=IO.RoundStore(r, None)), s3, waits
 
     def gets(self, s3, key):
         return s3.calls.count(("GET", key))
@@ -500,7 +500,7 @@ class Store(unittest.TestCase):
         r = FakeR2()
         r.o[REC.history_key(F.RUN, 1)] = st0.rec_bytes
         r.o[REC.LOCK_KEY] = F.RUN.encode()
-        return IO.RoundStore(r, F.KEY), r, ops
+        return IO.RoundStore(r, F.KEY, markers=IO.RoundStore(r, None)), r, ops
 
     def test_no_run_means_no_round(self):
         self.assertIsNone(IO.RoundStore(FakeR2(), F.KEY).load())
@@ -585,8 +585,10 @@ class Store(unittest.TestCase):
         exists, readback = r.exists, []
 
         def observe(key):
-            readback.append(exists(key))
-            return readback[-1]
+            if key == REC.LOCK_KEY:   # the marker is read back too (#4764, marker_test.py)
+                readback.append(exists(key))
+                return readback[-1]
+            return exists(key)
 
         r.exists = observe
         out = CO.run_collect(st, None, F.NOW)

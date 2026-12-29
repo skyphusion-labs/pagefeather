@@ -107,8 +107,10 @@ def _store(sec):
     import r2
     import config
     c = config.CONSTANTS
-    return IO.RoundStore(r2.R2("https://%s.r2.cloudflarestorage.com" % c["results_account"], c["results_bucket"], sec["RESULTS_R2_ACCESS_KEY_ID"], sec["RESULTS_R2_SECRET_ACCESS_KEY"]),
-                         sec["RUN_RECORD_HMAC_KEY"])
+    def bucket(name):
+        return r2.R2("https://%s.r2.cloudflarestorage.com" % c["results_account"], c[name], sec["RESULTS_R2_ACCESS_KEY_ID"], sec["RESULTS_R2_SECRET_ACCESS_KEY"])
+
+    return IO.RoundStore(bucket("results_bucket"), sec["RUN_RECORD_HMAC_KEY"], markers=IO.RoundStore(bucket("marker_bucket"), None))
 
 
 def _ops(sec, store):

@@ -35,6 +35,7 @@ from kinds import Refused  # noqa: E402
 import plan as P  # noqa: E402
 import sha as S  # noqa: E402
 import record as R  # noqa: E402
+import marker as MARK  # noqa: E402
 import rundoc as RD  # noqa: E402
 import store as ST  # noqa: E402
 import fw as FW  # noqa: E402
@@ -316,15 +317,27 @@ def teardown_stem(arm, sub, e, pending_rules):
     return ok and c == 404
 
 
-def teardown_round(ctx, run_id, secrets, store, key, arm, sub, rec=None, recorder=None):
+def _marker_word(ctx, code):
+    if code == MARK.LOCK_UNREAD:
+        ctx.out.say("marker: %s: the marker of this run stays; read run/LOCK before you delete it by hand (runbook, MUST 28)" % code)
+    elif code:
+        ctx.out.say("marker: %s: delete the open-round marker of this run by hand (runbook, MUST 28)" % code)
+
+
+def _release(ctx, store, markers, run_id):
+    _marker_word(ctx, guard("teardown", MARK.release, store, markers, run_id))
+
+
+def teardown_round(ctx, run_id, secrets, store, markers, key, arm, sub, rec=None, recorder=None):
     """Tear down what THIS run made. Reads the verified record (or uses `rec`), the verified baseline, configures each lane that holds a live stem. Returns "closed", "open" or "nothing"."""
     rec = rec or load_record(store, key, run_id)
     lock = store.get(R.LOCK_KEY)
     ours = lock[0] == 200 and lock[1] == run_id.encode()
     if rec is None:
         if ours:
-            guard("teardown", R.release_lock, store, run_id)
+            _release(ctx, store, markers, run_id)
             return "closed"
+        _marker_word(ctx, guard("teardown", MARK.discard, store, markers, run_id))   # #4764: a START that does not hold the lock takes its own marker back
         return "nothing"
     if rec["state"] == "closed":
         return "closed"
@@ -366,16 +379,16 @@ def teardown_round(ctx, run_id, secrets, store, key, arm, sub, rec=None, recorde
         rc.update(e["stem"], "torn_down")      # no baseline: nothing was minted
     if all(e["state"] == "torn_down" for e in rc.rec["stems"]):
         rc.update(close=True)
-        guard("teardown", R.release_lock, store, run_id)
+        _release(ctx, store, markers, run_id)
         return "closed"
     return "open"
 
 
 # ---- the round lock proves itself (MUST 26; ernst r2780-1 finding 4) ----------------------------------------------------------
-def prove_conditional_put(store, run_id):
+def prove_conditional_put(store, run_id, probe=None):
     """Before the lock is touched: a key of this run is created, a second create of it must answer False (the `If-None-Match: *` header is honored with this signer), and the key is deleted.
     An R2 that answers True twice would let this run overwrite another run's lock; here that is found on a key nobody else uses."""
-    probe = "%s%s/probe" % (R.RECORD_PREFIX, run_id)
+    probe = probe or "%s%s/probe" % (R.RECORD_PREFIX, run_id)
     first = store.put_if_absent(probe, run_id.encode("ascii"))
     second = None
     if first is True:
@@ -440,12 +453,17 @@ def _quiet_log(*a):
         pass
 
 
+def _record_store(ctx, c, bucket, secrets):
+    """The store of one bucket on the results account (`bucket` names the config constant)."""
+    return ST.RecordStore("https://%s.r2.cloudflarestorage.com" % c["results_account"], c[bucket], secrets["RESULTS_R2_ACCESS_KEY_ID"], secrets["RESULTS_R2_SECRET_ACCESS_KEY"], ctx.r2_transport)
+
+
 def _teardown_after(ctx, st, out):
     """START's own failure path (MUST 19: not the only one). Never raises past the original refusal."""
     if not st.get("store") or not st.get("secrets"):
         return
     try:
-        r = teardown_round(ctx, st["run_id"], st["secrets"], st["store"], st["key"], st["arm"], st["sub"], recorder=st.get("recorder"))
+        r = teardown_round(ctx, st["run_id"], st["secrets"], st["store"], st["markers"], st["key"], st["arm"], st["sub"], recorder=st.get("recorder"))
         out.say("teardown: round %s" % r)
     except Stop as t:
         out.say("teardown stopped at %s code %s: the record stays open for COLLECT" % (t.step, t.code))
@@ -481,18 +499,20 @@ def _run(ctx, st):
         out.mask(token)
         st["arm"], st["sub"] = FW.Arm(token, ctx.arm_transport), secrets["AZURE_SUBSCRIPTION_ID"]
     c = ctx.consts if ctx.consts is not None else BC.CONSTANTS
-    for k in ("results_account", "results_bucket", "azure_admin_user"):
+    for k in ("results_account", "results_bucket", "marker_bucket", "azure_admin_user"):
         if not c.get(k):
             raise Stop("config", "CONFIG_UNSET", k.upper())
-    store = guard("store", ST.RecordStore, "https://%s.r2.cloudflarestorage.com" % c["results_account"], c["results_bucket"], secrets["RESULTS_R2_ACCESS_KEY_ID"],
-                  secrets["RESULTS_R2_SECRET_ACCESS_KEY"], ctx.r2_transport)
-    st["store"] = store
+    store = guard("store", _record_store, ctx, c, "results_bucket", secrets)
+    markers = guard("store", _record_store, ctx, c, "marker_bucket", secrets)
+    st["store"], st["markers"] = store, markers
     guard("lock", prove_conditional_put, store, inp["run_id"])                    # MUST 26: the header works, proven on a key of this run, BEFORE the lock is touched
+    guard("marker", prove_conditional_put, markers, inp["run_id"], R.RECORD_PREFIX + "probe/" + inp["run_id"])                # #4764: the same proof on the marker bucket
+    now = int(ctx.now())
+    deadline = now + max(j["token_ttl_s"] for j in plan["jobs"]) + DEADLINE_SLACK_S
+    guard("marker", MARK.create, markers, inp["run_id"], deadline)                # #4764: BEFORE the lock, so a held lock always has a marker
     guard("lock", R.acquire_lock, store, inp["run_id"])                           # MUST 26
     guard("lock", prove_lock, store, inp["run_id"])                               # and the lock reads back as ours, before any record
-    now = int(ctx.now())
     stems = P.all_stems(tag, result["meta"]["kinds"])      # primaries, then the spares COLLECT may use (rollins #2762)
-    deadline = now + max(j["token_ttl_s"] for j in plan["jobs"]) + DEADLINE_SLACK_S
     rec = guard("record", R.new_record, inp["run_id"], inp["sha"], inp["mode"], inp["kinds"], stems, now, deadline)
     rc = Recorder(store, st["key"], rec)
     st["recorder"] = rc
@@ -657,10 +677,10 @@ def cleanup_cli(ctx):
         return 0
     secrets = load_secrets(ctx)
     c = ctx.consts if ctx.consts is not None else BC.CONSTANTS
-    if not c.get("results_account") or not c.get("results_bucket"):
+    if not c.get("results_account") or not c.get("results_bucket") or not c.get("marker_bucket"):
         raise Stop("cleanup", "CONFIG_UNSET")
-    store = guard("cleanup", ST.RecordStore, "https://%s.r2.cloudflarestorage.com" % c["results_account"], c["results_bucket"], secrets["RESULTS_R2_ACCESS_KEY_ID"],
-                  secrets["RESULTS_R2_SECRET_ACCESS_KEY"], ctx.r2_transport)
+    store = guard("cleanup", _record_store, ctx, c, "results_bucket", secrets)
+    markers = guard("cleanup", _record_store, ctx, c, "marker_bucket", secrets)
     arm = sub = None
     if ctx.env.get("ACTIONS_ID_TOKEN_REQUEST_URL"):
         try:
@@ -672,7 +692,7 @@ def cleanup_cli(ctx):
     saved_cf, saved_log = b.cf, b.log
     b.cf, b.log = LS.masking_cf(b.cf, out), _quiet_log
     try:
-        r = teardown_round(ctx, ctx.env["START_RUN_ID"], secrets, store, secrets["RUN_RECORD_HMAC_KEY"], arm, sub)
+        r = teardown_round(ctx, ctx.env["START_RUN_ID"], secrets, store, markers, secrets["RUN_RECORD_HMAC_KEY"], arm, sub)
     finally:
         b.cf, b.log = saved_cf, saved_log
     out.say("cleanup: round %s" % r)
