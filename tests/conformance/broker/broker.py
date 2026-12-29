@@ -3016,7 +3016,12 @@ def destroy_box(stem, instance_id=None):
             rc = 0
             if instance_id is not None:
                 rc = 0 if owned_vultr_delete(stem, instance_id).get("gone") else 1
-            for g in vultr_list("/firewalls", "firewall_groups") if rc == 0 else []:   # #4982: an instance that is not gone keeps its group
+            if rc == 0:   # #4982: the group stays while the list shows an instance with the label, or cannot be read
+                try:
+                    rc = 1 if any(i.get("label") == BOX_LABEL_PREFIX + stem for i in vultr_list("/instances", "instances")) else 0
+                except Refused:
+                    rc = 1
+            for g in vultr_list("/firewalls", "firewall_groups") if rc == 0 else []:
                 if g.get("description") == "%s%s sentinel" % (BOX_LABEL_PREFIX, stem):
                     r = owned_vultr_delete(stem, g["id"], what="firewall")
                     if r.get("waiting"):

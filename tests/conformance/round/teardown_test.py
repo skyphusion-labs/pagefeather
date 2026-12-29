@@ -306,6 +306,17 @@ class GroupOfALiveBox(unittest.TestCase):   # #4982: an instance with no firewal
         self.assertEqual(td.leftovers(only=STEMS)["firewall:" + STEM_P], "kept:VULTR_INSTANCE_UNPROVEN")
         self.assertEqual(self.group_deletes(o), [])
 
+    def test_every_instance_with_the_label_is_tried_and_one_that_stays_keeps_the_group(self):
+        for ids in ({}, {"instance": UUID(1)}):
+            for stays, goes in ((1, 3), (3, 1)):
+                o, td = self.world()
+                o.vultr["instance"][UUID(3)] = "pfbox-" + STEM_P
+                o.stuck.add(UUID(stays))
+                r = td.box(STEM_P, ids)
+                self.assertEqual((r["instance"], r["firewall"]), ("kept:VULTR_NOT_GONE", "kept:VULTR_INSTANCE_UNPROVEN"), (ids, stays))
+                self.assertNotIn(UUID(goes), o.vultr["instance"], (ids, stays))
+                self.assertEqual(self.group_deletes(o), [], (ids, stays))
+
     def test_an_instance_that_cannot_be_read_keeps_the_group(self):
         o, td = self.world()
         o.unreadable.add(UUID(1))

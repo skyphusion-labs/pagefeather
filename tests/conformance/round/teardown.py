@@ -230,11 +230,28 @@ class Teardown:
         return "gone"
 
     def _by_label(self, stem, what, vid):
+        """The recorded id, then every other row with the label of the stem (found by LISTING with the grammar). One that fails
+        does not stop the next. "gone" only when the list reads and every one is gone; else the first failure is raised (#4982)."""
+        failed = []
+
+        def one(rid):
+            try:
+                self.owned_vultr(stem, rid, what)
+            except Exception as e:
+                failed.append(e)
+
         if vid:
-            return self.owned_vultr(stem, vid, what)
-        for rid, label in self.ops.vultr_list(what):   # no id in the record: found by LISTING with the grammar
-            if label == label_for(stem, what):
-                return self.owned_vultr(stem, rid, what)
+            one(vid)
+        try:
+            rows = self.ops.vultr_list(what)
+        except Exception as e:
+            failed.append(e)
+            rows = []
+        for rid, label in rows:
+            if rid != vid and label == label_for(stem, what):
+                one(rid)
+        if failed:
+            raise failed[0]
         return "gone"
 
     def _no_azure_rule(self, stem):

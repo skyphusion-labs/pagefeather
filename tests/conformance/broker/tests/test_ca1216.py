@@ -273,6 +273,29 @@ class OwnedVultrDelete(B4Case):
             r = b.destroy_box(STEM, VID)
         self.assertEqual((asked, r["gone"], len(halts)), (["instance"], False, 1))
 
+    def test_destroy_box_with_no_id_keeps_the_group_while_the_label_is_listed_or_the_list_is_unreadable(self):   # #4982
+        self.addCleanup(b.HAD_INSTANCE.discard, STEM)
+        b.note_instance(STEM)   # a sweep deleted another instance of the stem, so the group would be sent a DELETE
+        for listed in (True, False):
+            asked, halts = [], []
+
+            def rows(path, key):
+                if path == "/firewalls":
+                    return [{"id": "g1", "description": "pfbox-%s sentinel" % STEM}]
+                if listed:
+                    return [{"id": VID, "label": "pfbox-" + STEM}]
+                raise b.Refused("Vultr list instances unreadable (code 500)")
+
+            def delete(stem, vid, what="instance"):
+                asked.append(what)
+                return {"delete": 204, "get": 404, "gone": True}
+
+            with patch.object(b, "vultr_list", rows), patch.object(b, "owned_vultr_delete", delete), \
+                    patch.object(b, "vultr_leftovers", lambda stem=None: {}), patch.object(b, "purge_prefix", lambda prefix: {"ok": True}), \
+                    patch.object(b, "halt_all", lambda why, account=True: halts.append(why)):
+                r = b.destroy_box(STEM)
+            self.assertEqual((asked, r["gone"], len(halts)), ([], False, 1), listed)
+
     def test_a_non_uuid_id_is_refused_before_any_call(self):
         self.api("pfbox-" + STEM)
         with self.assertRaises(b.Refused): b.owned_vultr_delete(STEM, "../instances")
