@@ -6,6 +6,7 @@ import { link, mkdir, mkdtemp, open, rm, unlink, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { CF_API, cfFetch, cfRetryFetch } from './cf.mjs';
+import { answerDetail, edgeWait, sendThroughEdge } from './ops.mjs';
 
 export const VERSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -145,8 +146,11 @@ async function siteRequest(site, path, token, io, body) {
   } catch { throw new Error(`Site ${method} ${path.split('?')[0]} did not answer.`); }
 }
 
-async function sqliteCounts(site, token, io) {
-  const r = await siteRequest(site, '/_dbcounts', token, io);
+// edge: with it, a read that the edge refuses is asked again (#3807).
+async function sqliteCounts(site, token, io, edge) {
+  const ask = () => siteRequest(site, '/_dbcounts', token, io);
+  const { res: r, text } = edge ? await sendThroughEdge(ask, edge) : { res: await ask(), text: null };
+  if (!r.ok) throw new Error(`Data read failed (HTTP ${r.status}).${await answerDetail(r, text, [token])}`);
   const raw = await responseBytes(r, MANIFEST_MAX);
   const data = parseJson(raw, 'Invalid SQLite row count response.');
   if (!countsAreValid(data.rows)) throw new Error('The site did not return valid SQLite row counts.');
@@ -361,7 +365,8 @@ export async function restoreWorkerData(ctx, backup, site, token, io, mysql) {
   if ((await listObjects(ctx, site.bucket, PREFIX)).size) throw new Error('The restore target already holds media.');
   if (site.kind === 'wp') {
     // Wait for the new Worker to be reachable without posting to an uncertain
-    // route. Import writes are never retried on an ambiguous response.
+    // route. Import writes are never retried on an ambiguous response. The edge
+    // refusal is not ambiguous: the Worker did not get the request (#3807).
     let initial;
     for (let i = 0; i < 12; i++) {
       try { initial = await sqliteCounts(site, token, io); break; }
@@ -373,14 +378,17 @@ export async function restoreWorkerData(ctx, backup, site, token, io, mysql) {
     if (Object.keys(initial).length) throw new Error('The SQLite target database is not empty.');
     // The runtime's first non-append request checks emptiness atomically. No
     // restore ever asks it to drop tables, even if the target changed.
+    const edge = edgeWait(io.sleep);
     for (const [i, part] of backup.sqlite.parts.entries()) {
-      const response = await siteRequest(site, i ? '/_dbimport?append=1' : '/_dbimport', token, io, part);
-      const result = await response.json().catch(() => null);
-      if (!response.ok || result?.ok !== true) {
-        throw new Error(`SQLite restore part ${i + 1} did not verify (HTTP ${response.status}). Inspect the fresh target before retrying.`);
+      const { res, text } = await sendThroughEdge(() => siteRequest(site, i ? '/_dbimport?append=1' : '/_dbimport', token, io, part), edge);
+      const body = text ?? await res.text().catch(() => '');
+      let result = null;
+      try { result = JSON.parse(body); } catch { /* not the answer of the runtime */ }
+      if (!res.ok || result?.ok !== true) {
+        throw new Error(`SQLite restore part ${i + 1} did not verify (HTTP ${res.status}).${await answerDetail(res, body, [token])} Inspect the fresh target before retrying.`);
       }
     }
-    if (!sameCounts(manifest.database.counts, await sqliteCounts(site, token, io))) throw new Error('Restored SQLite row counts do not match.');
+    if (!sameCounts(manifest.database.counts, await sqliteCounts(site, token, io, edge))) throw new Error('Restored SQLite row counts do not match.');
   } else {
     await mysql.restore(backup.data, manifest.database);
   }

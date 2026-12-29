@@ -674,6 +674,35 @@ function cleanInstallError(v, secrets = []) {
   return Array.from(t.replace(/[\p{C}\p{Z}]/gu, ' ').trim()).slice(0, 300).join('');
 }
 
+// #3807: a new workers.dev address answers and then refuses for more than 30 s (measured 2026-12-29: the last refusal came
+// 32 to 38 s after the route went on). The refusal is Cloudflare's: 404 with exactly this body, and the Worker did not get
+// the request. So that answer, and no other, lets the caller send a single write again.
+const EDGE_WAIT_MS = 90_000;
+const EDGE_PAUSE_MS = 2_000;
+export const isEdgeRefusal = (status, text) => status === 404 && text.replace(/\r?\n$/, '') === 'error code: 1042';
+export const EDGE_UNSTABLE = `The new address did not become stable: Cloudflare still refused the request after ${EDGE_WAIT_MS / 1000} s of retries.`;
+// One limit for one run: { pause() } is false when the time is used up.
+export function edgeWait(sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
+  let left = EDGE_WAIT_MS;
+  return { async pause() { if (left < EDGE_PAUSE_MS) return false; left -= EDGE_PAUSE_MS; await sleep(EDGE_PAUSE_MS); return true; } };
+}
+// Sends until the answer is not the edge refusal, or until the limit. text is read for a 404 only; for another status it is
+// null and the body is left to the caller.
+export async function sendThroughEdge(send, wait) {
+  for (;;) {
+    const res = await send();
+    if (res.status !== 404) return { res, text: null };
+    const text = await res.text().catch(() => '');
+    if (!isEdgeRefusal(res.status, text) || !await wait.pause()) return { res, text };
+  }
+}
+// What a stopped run shows of an answer: the short, cleaned body and the cf-ray value. Never a request header.
+export async function answerDetail(res, text, secrets = []) {
+  const body = cleanInstallError(text ?? await res.text?.().catch(() => ''), secrets);
+  const ray = cleanInstallError(res.headers?.get?.('cf-ray'), secrets);
+  return `${isEdgeRefusal(res.status, text ?? '') ? ` ${EDGE_UNSTABLE}` : ''}${body ? ` Answer: ${body}` : ''}${ray ? ` (cf-ray ${ray})` : ''}`;
+}
+
 // #1815 (TM-FR1208-ERNST 20): the dispatcher's OWN no-site answer: 404, x-wfp-error no-site and its exact body
 // (deploy/wfp/dispatcher/worker.js, fail(404, 'no-site', 'No site at this address.')). Anything else is not it.
 // The body is read from a clone, so the install parse still gets the response.
@@ -828,17 +857,20 @@ export async function ensureCacheVersions({
   const request = (method, op) => viaDispatch
     ? dispatcher.get(scriptName).fetch(new Request(`https://internal/_ocversions?op=${op}`, { method, headers }))
     : fetchImpl(`https://${hostname}/_ocversions?op=${op}`, { method, headers, redirect: 'manual' });
+  const edge = edgeWait(sleep);
   const call = async (method, op) => {
-    let res = await request(method, op);
+    // #3807: the edge refusal did not reach the Worker, so it is the one answer after which the install is sent again.
+    const send = () => sendThroughEdge(() => request(method, op), edge);
+    let { res, text } = await send();
     // The workers.dev route and the new Worker can take time to answer.
     // Read readiness again without repeating the installation write.
-    for (let attempt = 0; op === 'status' && attempt < statusRetries && (res.status === 404 || res.status >= 500); attempt++) {
-      await res.body?.cancel();
+    for (let attempt = 0; op === 'status' && attempt < statusRetries && !isEdgeRefusal(res.status, text ?? '') && (res.status === 404 || res.status >= 500); attempt++) {
+      if (text === null) await res.body?.cancel();
       await sleep(2_000);
-      res = await request(method, op);
+      ({ res, text } = await send());
     }
     if (res.status >= 300 && res.status < 400) throw new Error(`/_ocversions?op=${op}: HTTP ${res.status}, a redirect; it is never followed`);
-    if (!res.ok) throw new Error(`/_ocversions?op=${op}: HTTP ${res.status}`);
+    if (!res.ok) throw new Error(`/_ocversions?op=${op}: HTTP ${res.status}.${await answerDetail(res, text, [spikeToken])}`);
     return res.json();
   };
   const before = await call('GET', 'status');

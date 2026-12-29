@@ -3288,6 +3288,65 @@ function recoveryMedia(cf, sourceBucket) {
       && routes.length === 2 && routes[0] === true && routes[1] === false
       && getBucket('pf-sa-partial-sqlite-media').size === 0 && getBucket('pf-sa-blog-media').get('uploads/dog.txt').equals(binary),
     stopped);
+  // #3807: a new workers.dev address can refuse a request at the edge after it has answered: 404, "error code: 1042".
+  // The Worker did not get it. Only that exact answer is sent again, for a limited time.
+  const edge = (status = 404) => new Response('error code: 1042\n', { status, headers: { 'cf-ray': '9f0ec4b1a2b3c4d5-DTW' } });
+  const counted = { wp_posts: 1, wp_options: 0, wp_users: 0 };
+  const edgeRestore = async (name, { post, lastRead = () => null }) => {
+    const seen = { GET: 0, POST: 0 }; const enabled = [];
+    const result = await go(['restore', name, '--from', archive, '--token-file', join(work, `${name}.token`), '--keep-source'], cf, { extra: {
+      fetchImpl: async (url, init) => {
+        if (url.endsWith(`/${name}/subdomain`) && init.method === 'POST') enabled.push(JSON.parse(init.body).enabled);
+        return cf.fetchImpl(url, init);
+      },
+      siteFetchImpl: async (url, init) => {
+        const n = ++seen[init.method];
+        if (init.method === 'POST') return post(n) || Response.json({ ok: init.body === metadata });
+        return (seen.POST && lastRead(n)) || Response.json({ rows: seen.POST ? counted : {} });
+      },
+    } });
+    return { ...result, seen, enabled, message: result.thrown?.message || result.err };
+  };
+  const late = await edgeRestore('edge-late', { post: (n) => (n === 1 ? edge() : null), lastRead: (n) => (n === 2 ? edge() : null) });
+  ok('#3807 the edge refusal of the import and of the last read is asked again, and the restore completes',
+    late.code === 0 && late.seen.POST === 2 && late.seen.GET === 3 && late.enabled.join() === 'true'
+      && getBucket('pf-sa-edge-late-media').get('uploads/dog.txt')?.equals(binary), late.message);
+  const never = await edgeRestore('edge-never', { post: () => edge() });
+  ok('#3807 an edge refusal without end stops at the time limit, with the answer and the cleanup steps',
+    never.code !== 0 && never.seen.POST === 46 && never.enabled.join() === 'true,false'
+      && /SQLite restore part 1 did not verify \(HTTP 404\)/.test(never.message) && /did not become stable.*90 s/.test(never.message)
+      && never.message.includes('error code: 1042') && never.message.includes('9f0ec4b1a2b3c4d5-DTW')
+      && never.message.includes('worker remove edge-never --delete-data --confirm edge-never')
+      && !never.message.includes(readFileSync(join(work, 'edge-never.token'), 'utf8').trim()), never.message);
+  const broken = await edgeRestore('edge-500', { post: () => edge(500) });
+  ok('#3807 the same text with another status stops after one write',
+    broken.code !== 0 && broken.seen.POST === 1 && /did not verify \(HTTP 500\)/.test(broken.message)
+      && !/did not become stable/.test(broken.message), broken.message);
+  {
+    const { ensureCacheVersions } = await imp('deploy/provision/ops.mjs');
+    const run = async (answers) => {
+      const calls = [];
+      const result = await ensureCacheVersions({
+        hostname: 'fresh.example.test', spikeToken: 'fixture-token', sleep: async () => {},
+        fetchImpl: async (url, init) => {
+          calls.push(init.method);
+          return answers(init.method, calls.filter((m) => m === init.method).length);
+        },
+      }).catch((e) => e);
+      return { calls: calls.join(), result };
+    };
+    const made = await run((method, n) => (method === 'POST' ? (n === 1 ? edge() : Response.json({ versioned: true }))
+      : n === 2 ? edge() : Response.json({ complete: n > 1 })));
+    ok('#3807 the cache table install and its last status read are asked again after the edge refusal',
+      made.result.complete === true && made.calls === 'GET,POST,POST,GET,GET', `${made.calls} ${made.result.message || ''}`);
+    const refused = await run((method) => (method === 'POST' ? edge() : Response.json({ complete: false })));
+    ok('#3807 a cache table install that the edge refuses without end stops at the time limit',
+      refused.calls.split(',').filter((m) => m === 'POST').length === 46 && /op=install: HTTP 404.*did not become stable/.test(refused.result.message || ''),
+      refused.result.message);
+    const failed = await run((method) => (method === 'POST' ? edge(500) : Response.json({ complete: false })));
+    ok('#3807 a cache table install with another status is sent once',
+      failed.calls === 'GET,POST' && /op=install: HTTP 500/.test(failed.result.message || ''), failed.result.message);
+  }
   const retired = await go(['backup', 'blog', '--out', join(work, 'bad-backup'), '--token-file', tokenFile, '--writes-paused'],
     cf, { extra: { siteFetchImpl: async (url) => url.endsWith('/_dbcounts') ? pub(url, {}) : new Response(metadata.split('{"end"')[0]) } });
   ok('backup refuses a truncated SQLite export',
