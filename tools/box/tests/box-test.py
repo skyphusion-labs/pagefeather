@@ -233,6 +233,18 @@ check("destroy: instance and firewall read back gone", (d["instance_left"], d["f
 state["instances"]["i2"] = "pfbox-y"; state["firewalls"].add("f2"); state["keep_fw"] = True
 d2 = box.destroy(api, "i2", "f2", settle_s=0)
 check("destroy: a firewall still listed FAILS", (d2["firewall_left"], d2["ok"]), (True, False))
+class KeptInstance:   # #4982: an instance with no firewall group takes all inbound
+    def __init__(self, status): self.status, self.sent = status, []
+    def call(self, method, path):
+        self.sent.append((method, path))
+        if method == "DELETE": return 500, {}
+        if path.startswith("/instances"): return self.status, ({"instances": [{"id": "i3"}]} if self.status == 200 else {})
+        return 200, {"firewall_groups": [{"id": "f3"}]}
+for status, word in ((200, "still listed"), (503, "that cannot be read")):
+    k = KeptInstance(status)
+    d3 = box.destroy(k, "i3", "f3", settle_s=0)
+    check("#4982: an instance %s keeps its firewall group" % word,
+          (("DELETE", "/firewalls/f3") in k.sent, d3["instance_left"], d3["firewall_delete"], d3["ok"]), (False, True, None, False))
 srv.shutdown()
 
 # 5. create: no inbound must hold on IPv6 too. It asks for no v6 address and reads back v6_main_ip; a box that has one is

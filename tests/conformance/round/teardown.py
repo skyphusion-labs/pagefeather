@@ -41,7 +41,7 @@ KEPT_CODES = frozenset({
     "AZURE_HOST_REFUSED", "AZURE_NOT_GONE", "AZURE_RULE_REFUSED", "AZURE_RULE_UNPROVEN",
     "AZURE_RULE_UNREADABLE", "BOXLOG_NOT_GONE", "CF_NOT_CLEAN", "CREDS_PRESENT", "OPS_ERROR", "R2_NOT_EMPTY",
     "STEM_NOT_OWNED", "TOKEN_ID_REFUSED", "TOKEN_LIST_UNREADABLE", "TOKEN_NAME_REFUSED",
-    "TOKEN_NOT_GONE", "VULTR_GROUP_YOUNG", "VULTR_ID_BAD", "VULTR_LABEL_REFUSED", "VULTR_NOT_GONE",
+    "TOKEN_NOT_GONE", "VULTR_GROUP_YOUNG", "VULTR_ID_BAD", "VULTR_INSTANCE_UNPROVEN", "VULTR_LABEL_REFUSED", "VULTR_NOT_GONE",
 })
 
 
@@ -82,6 +82,7 @@ class Teardown:
         self.had_instance = set(had_instance)   # stems whose instance is known to have existed
         self.group_seen = dict(group_seen or {})   # stem -> first second a pass saw its group with no known instance; COLLECT saves it
         self.errors = {}
+        self.instance_unproven = set()   # #4982: stems with an instance delete that this pass did not prove; their group is not sent a DELETE
         self.details = {}   # stem -> {item: fixed words}; this pass only, never saved to the checkpoint
         for s in self.stems:
             if K.STEM_RE.fullmatch(s) is None:
@@ -97,11 +98,18 @@ class Teardown:
         self._own(stem)
         if what not in ("instance", "firewall") or not isinstance(vid, str) or VULTR_ID.fullmatch(vid) is None:
             raise Kept("VULTR_ID_BAD")
+        marked = what == "instance" and stem not in self.instance_unproven
+        if what == "instance":
+            self.instance_unproven.add(stem)   # taken off below, when the instance reads gone
         c, label = self.ops.vultr_get(what, vid)
         if c == 404:
+            if marked:
+                self.instance_unproven.discard(stem)
             return "gone"
         if c != 200 or label != label_for(stem, what):   # postern-mail and every resident end here: no DELETE is sent
             raise Kept("VULTR_LABEL_REFUSED")
+        if what == "firewall" and stem in self.instance_unproven:   # #4982: an instance with no group takes all inbound
+            raise Kept("VULTR_INSTANCE_UNPROVEN")
         if what == "firewall" and stem not in self.had_instance:
             now = int(self.now())
             self.group_seen[stem] = min(self.group_seen.get(stem, now), now)   # never a time of Vultr: its group date has no zone. A time past now is reset to now
@@ -113,6 +121,8 @@ class Teardown:
             raise Kept("VULTR_NOT_GONE")
         if what == "instance":
             self.had_instance.add(stem)
+            if marked:
+                self.instance_unproven.discard(stem)   # only if no other instance of the stem is unproven
         return "gone"
 
     # ---- Azure (MUST 14): the rule name is the stem, the server one of five ----
@@ -189,6 +199,8 @@ class Teardown:
         else:
             self._try(out, stem, "azure_rule", lambda: "gone" if self._no_azure_rule(stem) else _kept("AZURE_RULE_UNPROVEN"))
         self._try(out, stem, "instance", lambda: self._by_label(stem, "instance", ids.get("instance")))
+        if out["instance"] != "gone":
+            self.instance_unproven.add(stem)   # also when the list did not read, so owned_vultr saw no id
         self._try(out, stem, "firewall", lambda: self._by_label(stem, "firewall", ids.get("firewall")))
         self._try(out, stem, "r2", lambda: self._r2_empty(stem))   # box/<stem>/ holds the creds object too: purge first, so the creds read below is right on the first pass
         self._try(out, stem, "creds", lambda: self._creds_gone(stem))

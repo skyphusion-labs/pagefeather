@@ -797,14 +797,15 @@ def create(api, label, user_data, region, plan, os_id=2284, v6_wait_s=60, v6_pol
 
 
 def destroy(api, instance_id, firewall_id, settle_s=20, st=None, creds_key=None, creds2_key=None):
-    """Delete the instance, then the firewall; read both back gone. With st and creds_key it also reads the creds object: unless
+    """Delete the instance, then the firewall; read both back gone. The firewall is deleted only when the instance list reads
+    and does not hold the instance: an instance with no firewall group takes all inbound (#4982). With st and creds_key it also reads the creds object: unless
     it reads 404 it is deleted. The destroy fails on an unreadable HEAD or if the final HEAD does not read 404."""
     out = {"instance_delete": api.call("DELETE", "/instances/" + instance_id)[0] if instance_id else None}
     time.sleep(settle_s)  # Vultr detaches the firewall from a deleted instance a few seconds later
-    out["firewall_delete"] = api.call("DELETE", "/firewalls/" + firewall_id)[0] if firewall_id else None
-    _, i = api.call("GET", "/instances?per_page=500")
+    listed, i = api.call("GET", "/instances?per_page=500")
+    out["instance_left"] = bool(instance_id) and (listed != 200 or any(x.get("id") == instance_id for x in i.get("instances") or []))
+    out["firewall_delete"] = api.call("DELETE", "/firewalls/" + firewall_id)[0] if firewall_id and not out["instance_left"] else None
     _, f = api.call("GET", "/firewalls?per_page=500")
-    out["instance_left"] = any(x.get("id") == instance_id for x in i.get("instances") or [])
     out["firewall_left"] = any(x.get("id") == firewall_id for x in f.get("firewall_groups") or [])
     out["ok"] = not out["instance_left"] and not out["firewall_left"]
     if st is not None:

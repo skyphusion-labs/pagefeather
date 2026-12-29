@@ -246,6 +246,33 @@ class OwnedVultrDelete(B4Case):
         r, halts = self.destroy({"instances": ["pfbox-" + STEM], "firewall_groups": [sentinel]})
         self.assertEqual((r["gone"], r["waiting"], len(halts)), (False, False, 1))
 
+    def test_the_sweep_keeps_the_group_of_an_instance_that_is_not_gone(self):   # #4982
+        rows = {"/instances": [{"id": VID, "label": "pfbox-" + STEM}], "/firewalls": [{"id": "g1", "description": "pfbox-%s sentinel" % STEM}]}
+        asked = []
+
+        def delete(stem, vid, what="instance"):
+            asked.append(what)
+            return {"delete": 500, "get": 200, "gone": False}
+
+        with patch.object(b, "vultr_list", lambda path, key: rows[path]), patch.object(b, "owned_vultr_delete", delete):
+            r = b.vultr_sweep(STEM)
+        self.assertEqual(asked, ["instance"])
+        self.assertEqual(r["left"], ["instance pfbox-" + STEM, "firewall pfbox-%s sentinel" % STEM])
+
+    def test_destroy_box_keeps_the_group_of_an_instance_that_is_not_gone_and_halts(self):   # #4982
+        self.addCleanup(b.HAD_INSTANCE.discard, STEM)
+        asked, halts = [], []
+
+        def delete(stem, vid, what="instance"):
+            asked.append(what)
+            return {"delete": 500, "get": 200, "gone": False}
+
+        with patch.object(b, "vultr_list", lambda path, key: [{"id": "g1", "description": "pfbox-%s sentinel" % STEM}]), \
+                patch.object(b, "owned_vultr_delete", delete), patch.object(b, "vultr_leftovers", lambda stem=None: {}), \
+                patch.object(b, "purge_prefix", lambda prefix: {"ok": True}), patch.object(b, "halt_all", lambda why, account=True: halts.append(why)):
+            r = b.destroy_box(STEM, VID)
+        self.assertEqual((asked, r["gone"], len(halts)), (["instance"], False, 1))
+
     def test_a_non_uuid_id_is_refused_before_any_call(self):
         self.api("pfbox-" + STEM)
         with self.assertRaises(b.Refused): b.owned_vultr_delete(STEM, "../instances")
