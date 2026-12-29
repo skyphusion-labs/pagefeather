@@ -28,6 +28,10 @@ MAX_DEPTH = 16
 MAX_NODES = 100000
 SUITE_ARMS = FR.ARMS
 MEMBERS = tuple("report-%s.json" % a for a in SUITE_ARMS)
+# The skipped tests of a section (#4759): an optional key "skipped", only when the report has one. `explained`: no skip or fixme annotation, and a failed test in the same file and
+# suite (what a serial group leaves behind). `alone`: every other one. Failures and skips share the MAX_NAMES of a section, so the signed object keeps its size cap.
+DECLARED = ("skip", "fixme")
+SKIP_LISTS = ("explained", "alone")
 
 
 def member(arm):
@@ -50,8 +54,32 @@ def _spec_name(file, chain, title):
     return " > ".join(FR.encode_name(p) for p in parts)
 
 
+def _declared(test):
+    """A test that says itself that it is skipped. A shape that cannot be read counts as declared: no failure explains it."""
+    notes = test.get("annotations", [])
+    return not isinstance(notes, list) or any(not isinstance(n, dict) or n.get("type") in DECLARED for n in notes)
+
+
+def _skips(found, failed, room):
+    """found: (name or None, group, the skipped tests) of each spec that has one. failed: the groups with a failed test. room: the names the section can still hold."""
+    seen, got, unreadable = set(), {"explained": [], "alone": []}, 0
+    for n, group, tests in found:
+        if n is None or not FR.valid_name(n) or n in seen:
+            unreadable += len(tests)
+            continue
+        seen.add(n)
+        unreadable += len(tests) - 1
+        alone = group not in failed or any(_declared(t) for t in tests)
+        got["alone" if alone else "explained"].append(n)
+    for k in ("alone", "explained"):   # over the cap: counted, not written; the unexplained names are kept first
+        names = sorted(got[k])
+        got[k], room = names[:room], room - len(names[:room])
+        unreadable += len(names) - len(got[k])
+    return dict(got, unreadable=min(unreadable, 9999))
+
+
 def read_report(data):
-    """data: the bytes of one report. Returns {"state", "names", "unreadable"}: READ with the sorted names of the failed and timed-out specs, or PARSE.
+    """data: the bytes of one report. Returns {"state", "names", "unreadable"}: READ with the sorted names of the failed and timed-out specs, or PARSE. With a skipped test also "skipped" (#4759).
     Every test the report calls `unexpected` (failed, timed out, interrupted) is counted once: as a written name, or under `unreadable`, so len(names) + unreadable is the unexpected count (#3215)."""
     bad = {"state": "PARSE", "names": [], "unreadable": 0}
     if not isinstance(data, (bytes, bytearray)) or len(data) > MAX_REPORT or len(data) == 0:
@@ -63,6 +91,7 @@ def read_report(data):
     if not isinstance(rep, dict) or not isinstance(rep.get("suites"), list) or not isinstance(rep.get("stats"), dict):
         return bad   # not the Playwright report shape: an empty or foreign JSON must never read as "no test failed"
     names, unreadable, nodes = set(), 0, 0
+    failed, skipped = set(), []
     stack = [(s, (), 1) for s in reversed(rep["suites"])]
     while stack:
         s, chain, depth = stack.pop()
@@ -79,9 +108,14 @@ def read_report(data):
             if nodes > MAX_NODES or not isinstance(sp, dict) or not isinstance(sp.get("tests"), list):
                 return bad
             k = sum(1 for t in sp["tests"] if isinstance(t, dict) and t.get("status") == "unexpected")
+            left = [t for t in sp["tests"] if isinstance(t, dict) and t.get("status") == "skipped"]
+            f, st = sp.get("file"), sp.get("title")
+            group = (f if isinstance(f, str) else None, here)
+            if left:
+                skipped.append((_spec_name(f, here, st), group, left))
             if k == 0:
                 continue   # passed, skipped or flaky: not a failure
-            f, st = sp.get("file"), sp.get("title")
+            failed.add(group)
             n = _spec_name(f, here, st)
             if n is not None and FR.valid_name(n) and n not in names:
                 names.add(n)
@@ -94,7 +128,10 @@ def read_report(data):
     if len(out) > FR.MAX_NAMES:
         unreadable += len(out) - FR.MAX_NAMES   # over the cap: counted, not written
         out = out[:FR.MAX_NAMES]
-    return {"state": FR.READ, "names": out, "unreadable": min(unreadable, 9999)}
+    sec = {"state": FR.READ, "names": out, "unreadable": min(unreadable, 9999)}
+    if skipped:
+        sec["skipped"] = _skips(skipped, failed, FR.MAX_NAMES - len(out))
+    return sec
 
 
 def read_box(files, arms):
@@ -125,7 +162,41 @@ def verdict_ok(v):
     """A stored verdict (collect state) is well formed: arms of the closed list, each section valid. The order of the keys is not checked: the signed state sorts its keys (the file form puts the sections in its own order)."""
     if not isinstance(v, dict) or not v or not set(v) <= set(SUITE_ARMS):
         return False
-    return all(FR._section_ok(v[a]) for a in v)
+    return all(_section_ok(v[a]) for a in v)
+
+
+def _section_ok(sec):
+    """A section of failure_rows, with or without the skipped tests."""
+    if not isinstance(sec, dict) or "skipped" not in sec:
+        return FR._section_ok(sec)
+    rest = {k: x for k, x in sec.items() if k != "skipped"}
+    s = sec["skipped"]
+    if not FR._section_ok(rest) or rest["state"] != FR.READ or not isinstance(s, dict) or set(s) != set(SKIP_LISTS) | {"unreadable"}:
+        return False
+    if type(s["unreadable"]) is not int or not 0 <= s["unreadable"] <= 9999:
+        return False
+    if any(not isinstance(s[k], list) or any(not FR.valid_name(n) for n in s[k]) or s[k] != sorted(set(s[k])) for k in SKIP_LISTS):
+        return False
+    both = s["explained"] + s["alone"]
+    return len(set(both)) == len(both) and len(rest["names"]) + len(both) <= FR.MAX_NAMES
+
+
+def has_names(sec):
+    """A section whose names are in the box's signed object, not in the state."""
+    s = sec.get("skipped")
+    return bool(sec["names"]) or bool(s and (s["explained"] or s["alone"]))
+
+
+def restored(count):
+    """The section of a count with no name."""
+    sec = {"state": count["state"], "names": [], "unreadable": count["unreadable"]}
+    if "skipped" in count:
+        sec["skipped"] = {"explained": [], "alone": [], "unreadable": count["skipped"][2]}
+    return sec
+
+
+def none_named(count):
+    return count["named"] == 0 and not any(count.get("skipped", [0, 0])[:2])
 
 
 def box_sections(end, arms):
@@ -139,7 +210,13 @@ def box_sections(end, arms):
 
 def counts(v):
     """The part of a verdict the signed collect state keeps: state, how many names and how many unreadable, per arm. The names themselves live in the box's own signed object (cstate.seal_failures), never in the 64 KiB state (#3215, ernst F1)."""
-    return {a: {"state": s["state"], "named": len(s["names"]), "unreadable": s["unreadable"]} for a, s in v.items()}
+    out = {}
+    for a, s in v.items():
+        out[a] = {"state": s["state"], "named": len(s["names"]), "unreadable": s["unreadable"]}
+        if "skipped" in s:
+            k = s["skipped"]
+            out[a]["skipped"] = [len(k["explained"]), len(k["alone"]), k["unreadable"]]
+    return out
 
 
 def counts_ok(c):
@@ -147,8 +224,14 @@ def counts_ok(c):
     if not isinstance(c, dict) or not c or not set(c) <= set(SUITE_ARMS):
         return False
     for s in c.values():
-        if not isinstance(s, dict) or set(s) != {"state", "named", "unreadable"} or s["state"] not in FR.STATES:
+        if not isinstance(s, dict) or set(s) - {"skipped"} != {"state", "named", "unreadable"} or s["state"] not in FR.STATES:
             return False
+        if "skipped" in s:
+            k = s["skipped"]
+            if s["state"] != FR.READ or not isinstance(k, list) or len(k) != 3 or any(type(x) is not int or not 0 <= x <= 9999 for x in k):
+                return False
+            if type(s["named"]) is not int or s["named"] + k[0] + k[1] > FR.MAX_NAMES:
+                return False
         n, u = s["named"], s["unreadable"]
         if type(n) is not int or type(u) is not int or not 0 <= n <= FR.MAX_NAMES or not 0 <= u <= 9999 or (s["state"] != FR.READ and (n or u)):
             return False

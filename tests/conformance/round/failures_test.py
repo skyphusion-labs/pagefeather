@@ -68,7 +68,23 @@ class Reader(unittest.TestCase):
 
     def test_a_failed_spec_is_a_name_and_a_passed_skipped_or_flaky_one_is_not(self):
         r = self.read([("a", ["unexpected"]), ("b", ["expected"]), ("c", ["skipped"]), ("d", ["flaky"])])
-        self.assertEqual(r, {"state": "READ", "names": ["wp-site.spec.ts > Posts > a"], "unreadable": 0})
+        self.assertEqual(r, {"state": "READ", "names": ["wp-site.spec.ts > Posts > a"], "unreadable": 0,
+                             "skipped": {"explained": ["wp-site.spec.ts > Posts > c"], "alone": [], "unreadable": 0}})
+
+    def test_failed_and_skipped_names_share_the_name_cap_of_a_section(self):
+        specs = [("f%03d" % i, ["unexpected"]) for i in range(FR.MAX_NAMES - 1)] + [("s1", ["skipped"]), ("s2", ["skipped"])]
+        r = self.read(specs)
+        self.assertEqual((len(r["skipped"]["explained"]), r["skipped"]["unreadable"]), (1, 1))
+        self.assertTrue(FL.verdict_ok({"wp": r}))
+        self.assertEqual(FL.counts({"wp": r})["wp"]["skipped"], [1, 0, 1])
+        self.assertTrue(FL.counts_ok(FL.counts({"wp": r})))
+        over = dict(r, skipped=dict(r["skipped"], alone=["a.spec.js > one more"]))
+        self.assertFalse(FL.verdict_ok({"wp": over}))
+
+    def test_an_annotation_list_that_cannot_be_read_explains_nothing(self):
+        data = json.loads(report([("a", ["unexpected"]), ("c", ["skipped"])]))
+        data["suites"][0]["suites"][0]["specs"][1]["tests"][0]["annotations"] = "skip"
+        self.assertEqual(FL.read_report(json.dumps(data).encode())["skipped"]["alone"], ["wp-site.spec.ts > Posts > c"])
 
     def test_names_plus_unreadable_is_the_unexpected_count_of_the_report(self):
         odd = ["bad`tick", "at@sign", "colon::colon", "line\nbreak", "caf\u00e9", "arrow -> x", "pipe | x", "lt<x", "dollar$x"]

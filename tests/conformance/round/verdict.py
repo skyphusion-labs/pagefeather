@@ -46,7 +46,7 @@ REPO_ROOT = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 CLASS_LISTS = RR.CLASS_LISTS
 NAME_LISTS = CLASS_LISTS + ("blocking", "not_repeated")
 # Why a suite arm is not proven: an arm state of failure_rows, or one of these. "" is proven.
-WHY = ("", "NO_BOX", "UNREADABLE", "TOTAL", "NONE_PASSED", "NAME_COUNT", "BAD_NAMES") + tuple(s for s in FR.STATES if s != FR.READ)
+WHY = ("", "NO_BOX", "UNREADABLE", "TOTAL", "NONE_PASSED", "NAME_COUNT", "SKIP_COUNT", "SKIPPED", "BAD_NAMES") + tuple(s for s in FR.STATES if s != FR.READ)
 NAME_CAP = 40
 # What the failed repeats of one name say beside its first run (#4807). Only the first word says that nothing differs; a missing line is never "same".
 ERRORS = ("same error", "another error", "no repeat error", "no first error")
@@ -139,7 +139,13 @@ def _arm(baseline, job, arm, site_kind, end, sec, rows, summary):
     first = {f["name"]: f for f in summary["failures"]} if SR.section_ok(summary) else {}
     entry["errors"] = [{"name": r["name"], "error": _error_word(first.get(r["name"]), r["passed"])} for r in _failed_again(entry["repeats"])]
     r = (end.get("arms") or {}).get(arm) or {}
-    if sec["unreadable"]:
+    skips = sec.get("skipped") or {"explained": [], "alone": [], "unreadable": 0}   # #4759
+    left = set(skips["explained"]) | set(skips["alone"])
+    listed = {e["name"] for e in baseline["suites"][arm] if job in e["kinds"]}
+    if left - listed:
+        entry["skipped"] = sorted(left - listed)
+    entry["now_passing"] = [n for n in entry["now_passing"] if n not in left]   # a skipped test did not pass
+    if sec["unreadable"] or skips["unreadable"]:
         entry["why"] = "UNREADABLE"
     elif r.get("match") is not True or type(r.get("total")) is not int or r.get("total") != r.get("want") or r.get("want") != C.expected_total(arm, site_kind):   # `want` is a number the box sends: main's own total decides
         entry["why"] = "TOTAL"
@@ -147,6 +153,10 @@ def _arm(baseline, job, arm, site_kind, end, sec, rows, summary):
         entry["why"] = "NONE_PASSED"
     elif type(r.get("unexpected")) is not int or len(sec["names"]) != r["unexpected"]:
         entry["why"] = "NAME_COUNT"
+    elif type(r.get("skipped")) is not int or r["skipped"] != len(left) + skips["unreadable"]:   # every skipped test of the total has its name read
+        entry["why"] = "SKIP_COUNT"
+    elif set(skips["alone"]) - listed:
+        entry["why"] = "SKIPPED"
     if entry["why"]:
         entry["now_passing"] = []   # an arm that is not proven cannot show that a name passes
     return entry
@@ -211,7 +221,10 @@ def check(v):
     need(isinstance(v["arms"], list) and len(v["arms"]) <= len(FR.TIERS) * len(FR.ARMS))
     seen = set()
     for e in v["arms"]:
-        need(isinstance(e, dict) and set(e) == {"tier", "arm", "why", "recording", "repeats", "errors"} | set(NAME_LISTS))
+        need(isinstance(e, dict) and set(e) - {"skipped"} == {"tier", "arm", "why", "recording", "repeats", "errors"} | set(NAME_LISTS))
+        left = e.get("skipped", [])   # absent in an arm with no unlisted skip, so an artifact kept from before still reads
+        need(isinstance(left, list) and len(left) <= FR.MAX_NAMES and all(isinstance(n, str) and FR.valid_name(n) for n in left) and left == sorted(set(left)))
+        need(e["why"] != "SKIPPED" or left)
         need(isinstance(e["tier"], str) and isinstance(e["arm"], str) and e["tier"] in FR.TIERS and e["arm"] in FR.ARMS and (e["tier"], e["arm"]) not in seen)
         seen.add((e["tier"], e["arm"]))
         need(e["tier"] in v["kinds"])
@@ -264,6 +277,11 @@ def report(tag, v):
             "`%s %s` %s" % (e["tier"], e["arm"], e["recording"]) for e in arms)]
     listed, held = RR.report_lines(arms, NAME_CAP)
     lines += listed
+    left = ["- `%s %s` `%s`" % (e["tier"], e["arm"], n) for e in arms for n in e.get("skipped", [])]
+    if left:
+        lines += ["", "Skipped tests that are not on the list (SKIPPED: no failure in the same group explains a skip, so the arm is not measured):"] + left[:NAME_CAP]
+        if len(left) > NAME_CAP:
+            lines += ["", "%d more skipped names are not listed here." % (len(left) - NAME_CAP)]
     if any(e["errors"] for e in arms):
         lines += ["", ONE_SITE + " \"same error\" means the same error class, line and filtered first line of the error as in the first run."]
     if held:
