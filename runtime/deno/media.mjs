@@ -35,7 +35,7 @@ export function sqliteMedia(database) {
 	const metadata = database.prepare('SELECT content_type, uploaded, etag, length(body) AS size FROM _pf_deno_media WHERE key = ?');
 	const read = database.prepare('SELECT substr(body, ?, ?) AS body FROM _pf_deno_media WHERE key = ?');
 	const write = database.prepare(`INSERT OR REPLACE INTO _pf_deno_media
-		(key, body, content_type, uploaded, etag) VALUES (?, ?, ?, ?, ?)`);
+		(key, body, content_type, uploaded, etag) VALUES (?, coalesce(?, CASE WHEN ? THEN zeroblob(0) END), ?, ?, ?)`);
 	const remove = database.prepare('DELETE FROM _pf_deno_media WHERE key = ?');
 	const list = database.prepare('SELECT key FROM _pf_deno_media WHERE substr(key, 1, length(?)) = ? ORDER BY key');
 
@@ -71,11 +71,14 @@ export function sqliteMedia(database) {
 				length = range.length;
 			}
 			const { body } = read.get(offset + 1, length, key);
-			return { ...object, body, arrayBuffer: () => new Uint8Array(body).buffer };
+			// substr of an empty blob can be NULL.
+			return { ...object, body: body ?? new Uint8Array(0), arrayBuffer: () => new Uint8Array(body).buffer };
 		},
 		put(key, body, { httpMetadata } = {}) {
 			const type = httpMetadata?.contentType || 'application/octet-stream';
-			write.run(key, body, type, Date.now(), '"' + crypto.randomUUID() + '"');
+			// node:sqlite on Node 22.24.0 binds some empty arrays as NULL. Only a body of 0 bytes becomes an empty file; no
+			// body at all is still refused by NOT NULL.
+			write.run(key, body, body?.byteLength === 0 ? 1 : 0, type, Date.now(), '"' + crypto.randomUUID() + '"');
 		},
 		delete(key) {
 			remove.run(key);

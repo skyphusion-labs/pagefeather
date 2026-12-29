@@ -40,3 +40,21 @@ for (const [range, body] of [['bytes=900-', 'hello'], ['bytes=-0', 'hello'], ['b
 		assert.equal((await upload(range, body)).status, 416);
 	});
 }
+
+// #4969: on Node 22.24.0 (the CI version) node:sqlite binds some empty arrays, TextEncoder's among them, as NULL.
+for (const [what, bytes] of [['a TextEncoder array', new TextEncoder().encode('')], ['a new array', new Uint8Array(0)]]) {
+	test(`#4969: a file of 0 bytes from ${what} is stored and read back`, async () => {
+		const media = sqliteMedia(new DatabaseSync(':memory:'));
+		media.put('uploads/empty.txt', bytes);
+		assert.equal(media.head('uploads/empty.txt').size, 0);
+		const object = media.get('uploads/empty.txt');
+		assert.equal(object.size, 0);
+		assert.deepEqual(object.body, new Uint8Array(0));
+		assert.equal((await object.arrayBuffer()).byteLength, 0);
+	});
+}
+test('#4969: a put with no body is refused and stores nothing', () => {
+	const media = sqliteMedia(new DatabaseSync(':memory:'));
+	for (const none of [null, undefined]) assert.throws(() => media.put('uploads/none.txt', none));
+	assert.equal(media.head('uploads/none.txt'), null);
+});
