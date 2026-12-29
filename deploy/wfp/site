@@ -144,7 +144,7 @@ WFP_MYSQL_PORT_RUN=${MYSQL_PORT-}
 # site map entry (data_hold = the snapshot key), prints the recovery, and exits 3, not 1, so it
 # cannot be read as an ordinary failed update. While the mark is set, an update refuses (exit 2)
 # before it changes anything, so a partial database is never snapshotted as the new truth.
-# Exit codes: 0 updated or nothing to do, 1 failed (rolled back), 2 refused, 3 DATA RESTORE FAILED, 4 NETWORK VERIFY INCOMPLETE.
+# Exit codes: 0 updated or nothing to do, 1 failed (rolled back), 2 refused, 3 the data restore failed (PARTIAL) or sent nothing (#4861), 4 NETWORK VERIFY INCOMPLETE.
 # #1502: a kind a site skips the snapshot and the data restore. It rebuilds approach A and
 # re-uploads the user Worker. MySQL is not read or written. restore and schedule still refuse.
 # The work dir of one update (the recorded inputs, #379), removed however update_one ends.
@@ -409,10 +409,17 @@ update_one_inner() {
   else
   echo "site $s: ROLLING BACK to $rollback. NOTE: a rollback drops any write made between the snapshot and now." >&2
   fi
-  local restore_failed=0 rb_left=0
+  local restore_failed=0 restore_unsent=0 restore_rc=0 rb_left=0 data_note="The database was not changed."
   if [ -n "$snap_key" ]; then
     WFP_S3_ENDPOINT="$EP" SPIKE_TOKEN="$TOK" python3 -I "${WFP_SNAPSHOT:-$WFP/snapshot.py}" dbrestore "$ORIGIN" "$bucket" "$snap_key" \
-      || { restore_failed=1; echo "site $s: the data restore FAILED; the snapshot is $bucket/_snapshots/$snap_key" >&2; }
+      || restore_rc=$?
+    case "$restore_rc" in
+      0) data_note="The data was restored from the snapshot." ;;
+      4) restore_unsent=1; data_note="The data was NOT restored and NOT changed."
+         echo "site $s: the data was not restored: nothing was sent to the database. The snapshot is $bucket/_snapshots/$snap_key" >&2 ;;
+      *) restore_failed=1; data_note="The data restore FAILED."
+         echo "site $s: the data restore FAILED; the snapshot is $bucket/_snapshots/$snap_key" >&2 ;;
+    esac
   fi
   # The saved build must still be this site's live one (#464): never re-deploy another build.
   if [ -n "$SAVED" ] && ! rollback_build_ok "$live_build" "${rollback:-}"; then
@@ -460,7 +467,7 @@ update_one_inner() {
     if [ "$SITE_KIND" = a ]; then
       echo "site $s: no saved build artifact of this site's live build; the old code is NOT re-deployed. Deploy ${rollback:-the old build} by hand. The database was not changed." >&2
     else
-    echo "site $s: no saved build artifact of this site's live build; the old code is NOT re-deployed. Deploy ${rollback:-the old build} by hand. The data was restored from the snapshot." >&2
+    echo "site $s: no saved build artifact of this site's live build; the old code is NOT re-deployed. Deploy ${rollback:-the old build} by hand. $data_note" >&2
     fi
   fi
   [ -n "$SAVED" ] && rm -rf "$SAVED"
@@ -478,6 +485,13 @@ update_one_inner() {
       echo "site $s: the hold could NOT be recorded in the site map entry: do NOT run site update on $s before the restore" >&2
     fi
     print_restore_help "$s" "$ORIGIN" "$bucket" "$snap_key"
+    return 3
+  fi
+  if [ "$restore_unsent" = 1 ]; then
+    # #4861: nothing was sent, so the database is whole: it holds what the new build left. No hold: the
+    # snapshot keeps its own key, and a later update takes another one beside it.
+    echo "site $s: DATA NOT RESTORED: nothing was sent, so the database was NOT changed. It holds what the new build left. No hold is set." >&2
+    echo "  run it again:  deploy/wfp/site restore $s $snap_key   (replaces the whole database: writes made after the snapshot are lost)" >&2
     return 3
   fi
   return 1
@@ -509,8 +523,14 @@ restore_one() {
     return 2
   fi
   echo "site $s: restore the data from $bucket/_snapshots/$key (replaces the whole database)"
-  WFP_S3_ENDPOINT="$EP" SPIKE_TOKEN="$TOK" python3 -I "${WFP_SNAPSHOT:-$WFP/snapshot.py}" dbrestore "$ORIGIN" "$bucket" "$key" || {
-    echo "site $s: the restore FAILED; the hold stays${hold:+ (data_hold=$hold)}" >&2; return 1; }
+  local restore_rc=0
+  WFP_S3_ENDPOINT="$EP" SPIKE_TOKEN="$TOK" python3 -I "${WFP_SNAPSHOT:-$WFP/snapshot.py}" dbrestore "$ORIGIN" "$bucket" "$key" || restore_rc=$?
+  if [ "$restore_rc" = 4 ]; then
+    echo "site $s: the data was NOT restored and NOT changed: nothing was sent.${hold:+ The hold stays (data_hold=$hold).} Run it again: deploy/wfp/site restore $s $key" >&2
+    return 1
+  elif [ "$restore_rc" != 0 ]; then
+    echo "site $s: the restore FAILED; the hold stays${hold:+ (data_hold=$hold)}" >&2; return 1
+  fi
   echo "site $s: rows now: $(row_count "$ORIGIN" "$TOK")"
   if [ -n "$hold" ]; then
     if ! tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$hold_build" -var "config_hash=$hold_hash" -var "data_hold=" >/dev/null \

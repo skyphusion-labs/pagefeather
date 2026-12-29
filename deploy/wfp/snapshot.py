@@ -30,7 +30,8 @@ WFP_S3_SECRET, and WFP_SITE_URL (a template with {name}). The R2 reads use S3 cr
 token id as the key id, the SHA-256 of its value as the secret, as R2
 documents), so a snapshot makes no key and changes nothing.
 """
-import calendar, gzip, hashlib, json, os, random, re, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import calendar, gzip, hashlib, json, os, random, re, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request, zlib
+from http.client import HTTPException
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
@@ -53,8 +54,11 @@ def http(url, method="GET", data=None, headers=None, cf=False, *, follow_redirec
             r = urlopen_no_redirect(req, timeout=60)
         return r.status, r.read()
     except urllib.error.HTTPError as e:
-        return e.code, e.read()
-    except OSError as e:
+        try:
+            return e.code, e.read()
+        except (OSError, HTTPException) as cut:
+            return 0, str(cut).encode()
+    except (OSError, HTTPException) as e:  # a cut answer is no answer (#4861)
         return 0, str(e).encode()
 
 
@@ -112,6 +116,8 @@ def s3(method, path, body=None):
     finally:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
+    if r.returncode:
+        return 0, b""  # curl failed (a cut transfer still prints the status 200): a failed read (#4861)
     out, _, code = r.stdout.rpartition(b"\n")
     return (int(code) if code.strip().isdigit() else 0), out
 
@@ -123,6 +129,8 @@ def s3_head(path):
     ep = ENV.get("WFP_S3_ENDPOINT") or "https://%s.r2.cloudflarestorage.com" % ENV["CLOUDFLARE_ACCOUNT_ID"]
     r = subprocess.run(["curl", "-s", "-m", "60", "-K", "-", "--aws-sigv4", "aws:amz:auto:s3", "-I", ep + path],
                        input=('user = "%s:%s"\n' % (kid, sec)).encode(), capture_output=True)
+    if r.returncode:
+        return 0, {}
     lines = r.stdout.decode("latin-1").splitlines()
     status = 0
     if lines and lines[0].startswith("HTTP/"):
@@ -430,7 +438,10 @@ def dbsnapshot(origin, token, bucket, key):
     gst, gb = s3("GET", "/%s/%s" % (bucket, full))
     grows = sum(1 for line in gb.splitlines() if line.strip())
     if gst != 200 or len(gb) != len(body) or grows != lines:
-        print(json.dumps({"ok": False, "stage": "readback", "status": gst, "want_bytes": len(body), "got_bytes": len(gb), "want_rows": lines, "got_rows": grows})); return 1
+        out = {"ok": False, "stage": "readback", "status": gst, "want_bytes": len(body), "got_bytes": len(gb), "want_rows": lines, "got_rows": grows}
+        if gst == 0:
+            out["next"] = "the read from R2 failed, which says nothing about the stored object: run it again"
+        print(json.dumps(out)); return 1
     print(json.dumps({"ok": True, "key": full, "bytes": len(body), "rows": rows}))
     return 0
 
@@ -556,22 +567,51 @@ def _restore_once(origin, token, parts, before, after, log):
     return None
 
 
-RESTORE_REFUSED_NEXT = ("nothing was sent, so the site database was not changed. Restore an older _snapshots/auto/ key, or use Cloudflare "
+NOT_SENT = 4  # dbrestore: it stopped before part 0, so the database is as it was. `site` reads this code (#4861).
+RESTORE_GET_NEXT = ("nothing was sent, so the site database was not changed. Run the same key again: the read from R2 failed, which says nothing "
+                    "about the snapshot.")
+RESTORE_REFUSED_NEXT = ("nothing was sent, so the site database was not changed. First run the same key again: a download can be cut. "
+                        "If it is refused again, restore an older _snapshots/auto/ key, or use Cloudflare "
                         "point-in-time recovery. A site update rollback can still deploy the old code, on the data as it is now.")
 
 
 def counts_after(origin, token, want, log):
     """Compares /_dbcounts with the dump after the last part: "same", "differ" or "not-checked". Only a
     warning: a live site writes again as soon as the last part is in, and a new pass would drop those writes."""
-    c = _dbcounts(origin, token)
-    if c is None:
+    try:
+        c = _dbcounts(origin, token)
+        bad = None if c is None else sum(1 for t, n in want.items() if c.get(t, 0) != n)
+    except Exception:  # every part is in: no error here may change the result (#4861)
+        bad = None
+    if bad is None:
         log("the row counts after the restore could not be read: not checked")
         return "not-checked"
-    bad = sum(1 for t, n in want.items() if c.get(t, 0) != n)
     if not bad:
         return "same"
     log("warning: %d of %d table(s) with rows differ from the dump after the restore (a live site writes again after the last part)" % (bad, len(want)))
     return "differ"
+
+
+def _restore_load(bucket, key):
+    """Everything before part 0: (body, parts), or the refusal to print. Nothing is sent from here."""
+    full = key if key.startswith("_snapshots/") else "_snapshots/" + key
+    gst, body = s3("GET", "/%s/%s" % (bucket, full))
+    if gst != 200 or not body.strip():
+        return {"ok": False, "stage": "get", "status": gst, "next": RESTORE_GET_NEXT}
+    # A scheduled snapshot (#533, _snapshots/auto/*.ndjson.gz) is gzipped; a hand-taken one is not.
+    if body[:2] == b"\x1f\x8b":
+        try:
+            body = gzip.decompress(body)
+        except (OSError, EOFError, zlib.error) as e:
+            return {"ok": False, "stage": "gunzip", "error": str(e)[:200], "next": RESTORE_REFUSED_NEXT}
+    # Before part 0, which drops every table: a dump that is not whole is never sent (#4861).
+    _, why = dump_check(body)
+    if why:
+        return {"ok": False, "stage": "check", "error": why, "next": RESTORE_REFUSED_NEXT}
+    try:
+        return body, parts_of(body)
+    except ValueError as e:
+        return {"ok": False, "stage": "split", "error": str(e)}
 
 
 def dbrestore(origin, token, bucket, key):
@@ -582,25 +622,15 @@ def dbrestore(origin, token, bucket, key):
     again (_restore_once). If the pass still fails, the WHOLE restore starts again from part 0,
     up to DBRESTORE_ATTEMPTS (3) passes, DBRESTORE_RESTART_S (10) s apart: replace=1 on part 0
     drops every table, so a full restart is safe. Only then does it fail. A failed restore leaves
-    the parts before the failed one: the database is PARTIAL until a restore runs through."""
-    full = key if key.startswith("_snapshots/") else "_snapshots/" + key
-    gst, body = s3("GET", "/%s/%s" % (bucket, full))
-    if gst != 200 or not body.strip():
-        print(json.dumps({"ok": False, "stage": "get", "status": gst})); return 1
-    # A scheduled snapshot (#533, _snapshots/auto/*.ndjson.gz) is gzipped; a hand-taken one is not.
-    if body[:2] == b"\x1f\x8b":
-        try:
-            body = gzip.decompress(body)
-        except (OSError, EOFError) as e:
-            print(json.dumps({"ok": False, "stage": "gunzip", "error": str(e)[:200]})); return 1
-    # Before part 0, which drops every table: a dump that is not whole is never sent (#4861).
-    _, why = dump_check(body)
-    if why:
-        print(json.dumps({"ok": False, "stage": "check", "error": why, "next": RESTORE_REFUSED_NEXT})); return 1
+    the parts before the failed one: the database is PARTIAL until a restore runs through (exit 1).
+    A stop before part 0 sends nothing and ends with NOT_SENT (#4861)."""
     try:
-        parts = parts_of(body)
-    except ValueError as e:
-        print(json.dumps({"ok": False, "stage": "split", "error": str(e)})); return 1
+        ready = _restore_load(bucket, key)
+    except (Exception, SystemExit) as e:  # SystemExit: s3_creds could not read the token id
+        ready = {"ok": False, "stage": "get", "error": str(e)[:200] if isinstance(e, SystemExit) else type(e).__name__, "next": RESTORE_GET_NEXT}
+    if isinstance(ready, dict):
+        print(json.dumps(ready)); return NOT_SENT
+    body, parts = ready
     # The counts each part's tables hold before it and after it, from an empty database.
     before, after, run = [], [], {}
     for part in parts:

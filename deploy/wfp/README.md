@@ -348,7 +348,7 @@ A locally cached DNS failure can cause the same rollback when the update reattac
 **A dump must be whole (#4861).** The site can fail part way through an export and still answer 200. So `snapshot.py` reads each dump before it uses it. Each line must be a JSON object with SQL. There must be no error line. The last line must be the end line, and its row count must be the number of `INSERT` lines.
 
 - `dbsnapshot` checks the export. If the export is not whole, it prints `"stage": "check"`, stores nothing and exits non-zero. A scheduled snapshot keeps the older objects.
-- `dbrestore` checks the stored object before it sends a part. If the object is not whole, it prints `"stage": "check"` and does not change the database. Restore an older `_snapshots/auto/` key, or use Cloudflare point-in-time recovery. This also applies to an object that an older `snapshot.py` stored.
+- `dbrestore` checks the stored object before it sends a part. If the object is not whole, it prints `"stage": "check"` and does not change the database. Run the same key again first: a download can be cut. If it is refused again, restore an older `_snapshots/auto/` key, or use Cloudflare point-in-time recovery. This also applies to an object that an older `snapshot.py` stored.
 - A refusal names a line number and counts. It does not print a line of the dump, because the lines hold password hashes and addresses.
 - After the last part, `dbrestore` compares `/_dbcounts` with the dump. The answer has `"counts": "same"`, `"differ"` or `"not-checked"`. This is a warning only, because a live site writes again as soon as the last part is in.
 
@@ -358,9 +358,11 @@ A locally cached DNS failure can cause the same rollback when the update reattac
 - starts the WHOLE restore again from part 0 when a pass fails on a transient answer, up to 3 passes (`DBRESTORE_ATTEMPTS`), 10 s apart (`DBRESTORE_RESTART_S`). A part the site refuses (a 400) stops at once: a new pass would get the same answer.
 
 If the restore still fails, `site update`:
-- exits **3**, not 1, so it cannot be read as an ordinary failed update (exit codes: 0 updated or nothing to do, 1 failed and rolled back, 2 refused, 3 DATA RESTORE FAILED);
+- exits **3**, not 1, so it cannot be read as an ordinary failed update (exit codes: 0 updated or nothing to do, 1 failed and rolled back, 2 refused, 3 the data restore failed);
 - marks the site map entry, `data_hold = <snapshot key>`, and reads the mark back;
 - prints the recovery: `deploy/wfp/site restore <name>`, and the same restore by hand (`snapshot.py dbrestore` with the token read from the workspace, so no secret is printed).
+
+**A restore that sends nothing (#4861).** A failed read from R2, a damaged object or a dump that is not whole stops `dbrestore` before part 0, with exit **4**. The database is not changed. In a rollback, `site update` then rolls the code back, says `DATA NOT RESTORED`, names the `site restore <name> <key>` command and exits **3**. It sets no mark: the database is whole, with the data that the new build left. `site restore` says that nothing was changed and keeps a mark that was there before.
 
 While the mark is set, `site update` REFUSES (exit 2) before it changes anything, so a partial database is never snapshotted as the new truth. `site_vars` passes the recorded mark to every apply, so no other command clears it by leaving it out. `site restore <name> [snapshot key]` runs the restore from the site's workspace, prints the row count, then clears the mark and reads that back. `update --all` returns the failed site's own exit code.
 

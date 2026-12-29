@@ -54,7 +54,7 @@ for c in 'export-error:line 4 is an error line' 'export-noend:no end line: the l
   ok "#4861 dbsnapshot $mode: exit 1, stage check, nothing stored (exit $got, object $stored, $out)" "$([ "$got" = 1 ] && [ "$stored" = 404 ] && [ "$out" = "$exp" ] && echo 1 || echo 0)"
 done
 # #4861: a broken object that is already stored is refused before part 0, so nothing is dropped.
-NEXT='nothing was sent, so the site database was not changed. Restore an older _snapshots/auto/ key, or use Cloudflare point-in-time recovery. A site update rollback can still deploy the old code, on the data as it is now.'
+NEXT='nothing was sent, so the site database was not changed. First run the same key again: a download can be cut. If it is refused again, restore an older _snapshots/auto/ key, or use Cloudflare point-in-time recovery. A site update rollback can still deploy the old code, on the data as it is now.'
 pid=$(start ok); U="http://127.0.0.1:$(cat "$T/port")"
 put() { printf '%b' "$2" | curl -q -s -o /dev/null --aws-sigv4 aws:amz:auto:s3 -u k:s -X PUT --data-binary @- "$U/b/_snapshots/$1"; }
 C='{"sql":"CREATE TABLE wp_users (h)"}\n'
@@ -63,7 +63,7 @@ refused() { # refused <key> <dump> <reason>
   put "$1" "$2"; local r rr p
   r=$(DBIMPORT_PART_BYTES=130 restore "$U" "$1"); rr=$?; p=$(curl -q -s "$U/_parts")
   local exp="{\"ok\": false, \"stage\": \"check\", \"error\": \"$3\", \"next\": \"$NEXT\"}"
-  ok "#4861 dbrestore $1: exit 1, stage check, no /_dbimport call ($r; parts $p)" "$([ "$rr" = 1 ] && [ "$p" = "[]" ] && [ "$r" = "$exp" ] && echo 1 || echo 0)"
+  ok "#4861 dbrestore $1: exit 4 (nothing sent), stage check, no /_dbimport call ($r; parts $p)" "$([ "$rr" = 4 ] && [ "$p" = "[]" ] && [ "$r" = "$exp" ] && echo 1 || echo 0)"
 }
 refused error-line "$C$I"'{"error":"PLANTED-HASH out of memory"}\n' 'line 3 is an error line'
 refused no-end "$C$I" 'no end line: the last line is line 2'
@@ -107,7 +107,7 @@ ok "CONTROL: one request of the big snapshot is 413 (got $c)" "$([ "$c" = 413 ] 
 # A statement over the part limit is refused before anything is sent.
 pid=$(start ok); U="http://127.0.0.1:$(cat "$T/port")"; snap "$U" "k1.ndjson" >/dev/null; r=$(DBIMPORT_PART_BYTES=10 restore "$U" "k1.ndjson"); rr=$?
 p=$(curl -q -s "$U/_parts"); kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-ok "dbrestore one huge line: exit 1, stage split, nothing sent ($r; parts $p)" "$([ "$rr" = 1 ] && printf '%s' "$r" | grep -q split && [ "$p" = "[]" ] && echo 1 || echo 0)"
+ok "dbrestore one huge line: exit 4, stage split, nothing sent ($r; parts $p)" "$([ "$rr" = 4 ] && printf '%s' "$r" | grep -q split && [ "$p" = "[]" ] && echo 1 || echo 0)"
 # #515: a transient 502 at part 6 (fake-dbsnap.py big-502* modes). Parts of 400 KB: about 10.
 r515() { # r515 <mode>: restore the big snapshot; sets R (output), RR (exit), NP (POSTs), ROWS (in the db)
   local pid; pid=$(start "$1"); U="http://127.0.0.1:$(cat "$T/port")"; snap "$U" "big.ndjson" >/dev/null
@@ -159,7 +159,28 @@ r2=$(restore "$U" "auto/bad.ndjson.gz"); rr2=$?
 p2=$(curl -q -s "$U/_parts")
 kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 ok "dbrestore of a gzipped scheduled snapshot: exit 0, the 3 rows and the end line sent ($r; parts $p)" "$([ "$rr" = 0 ] && printf '%s' "$p" | python3 -I -c 'import json,sys; p=json.load(sys.stdin); print(int(len(p)==1 and p[0][1]==4))' | grep -qx 1 && echo 1 || echo 0)"
-ok "dbrestore of a body that only starts like gzip: exit 1, stage gunzip, nothing more sent ($r2)" "$([ "$rr2" = 1 ] && printf '%s' "$r2" | grep -q '"stage": "gunzip"' && [ "$p2" = "$p" ] && echo 1 || echo 0)"
+ok "dbrestore of a body that only starts like gzip: exit 4, stage gunzip, nothing more sent ($r2)" "$([ "$rr2" = 4 ] && printf '%s' "$r2" | grep -q '"stage": "gunzip"' && [ "$p2" = "$p" ] && echo 1 || echo 0)"
+# A cut answer or a cut download never makes a good restore look failed, or a good snapshot look bad.
+pid=$(start counts-cut); U="http://127.0.0.1:$(cat "$T/port")"; snap "$U" "k1.ndjson" >/dev/null
+r=$(restore "$U" "k1.ndjson" 2> "$T/cut.err"); rr=$?; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+ok "#4861 the /_dbcounts answer is cut after the last part: exit 0, not-checked ($rr $r)" "$([ "$rr" = 0 ] && printf '%s' "$r" | grep -q '"counts": "not-checked"' && ! grep -q Traceback "$T/cut.err" && echo 1 || echo 0)"
+pid=$(start import-cut-once); U="http://127.0.0.1:$(cat "$T/port")"; snap "$U" "k1.ndjson" >/dev/null
+r=$(DBIMPORT_RETRY_DELAYS=0 restore "$U" "k1.ndjson" 2> "$T/cut.err"); rr=$?; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+ok "#4861 the answer to a part is cut: it is sent again, exit 0 ($rr $r)" "$([ "$rr" = 0 ] && ! grep -q Traceback "$T/cut.err" && echo 1 || echo 0)"
+pid=$(start export-cut); U="http://127.0.0.1:$(cat "$T/port")"
+r=$(snap "$U" "k1.ndjson" 2> "$T/cut.err"); rr=$?; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+ok "#4861 the export answer is cut: exit 1, stage export, no traceback ($rr $r)" "$([ "$rr" = 1 ] && printf '%s' "$r" | grep -q '"stage": "export", "status": 0' && ! grep -q Traceback "$T/cut.err" && echo 1 || echo 0)"
+pid=$(start get-cut); U="http://127.0.0.1:$(cat "$T/port")"
+r=$(snap "$U" "k1.ndjson"); rr=$?
+ok "#4861 the read-back is cut: stage readback, status 0, and it says run it again ($rr $r)" "$([ "$rr" = 1 ] && printf '%s' "$r" | grep -q '"stage": "readback", "status": 0' && printf '%s' "$r" | grep -q 'run it again' && echo 1 || echo 0)"
+r=$(restore "$U" "k1.ndjson"); rr=$?; p=$(curl -q -s "$U/_parts"); kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+exp='{"ok": false, "stage": "get", "status": 0, "next": "nothing was sent, so the site database was not changed. Run the same key again: the read from R2 failed, which says nothing about the snapshot."}'
+ok "#4861 the download of a restore is cut: exit 4, stage get, nothing sent ($rr $r; parts $p)" "$([ "$rr" = 4 ] && [ "$r" = "$exp" ] && [ "$p" = "[]" ] && echo 1 || echo 0)"
+pid=$(start ok); U="http://127.0.0.1:$(cat "$T/port")"
+printf '\037\213\010\000\000\000\000\000\000\003\377\377\377\377' > "$T/dmg.gz"
+curl -q -s -o /dev/null --aws-sigv4 aws:amz:auto:s3 -u k:s -X PUT --data-binary @"$T/dmg.gz" "$U/b/_snapshots/auto/dmg.ndjson.gz"
+r=$(restore "$U" "auto/dmg.ndjson.gz" 2> "$T/cut.err"); rr=$?; p=$(curl -q -s "$U/_parts"); kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+ok "#4861 damaged bytes in a gzip snapshot: exit 4, stage gunzip, no traceback, nothing sent ($rr $r)" "$([ "$rr" = 4 ] && printf '%s' "$r" | grep -q '"stage": "gunzip"' && ! grep -q Traceback "$T/cut.err" && [ "$p" = "[]" ] && echo 1 || echo 0)"
 # row_count (lib.sh) reads /_dbexport and counts the rows (the fake ok mode has 3 rows and the end line).
 pid=$(start ok); U="http://127.0.0.1:$(cat "$T/port")"; rc_rows=$(row_count "$U" t)
 kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null

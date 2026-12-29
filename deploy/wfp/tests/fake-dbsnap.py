@@ -22,6 +22,8 @@ names first, then the rows of "wp_a", then of "wp_b"), sized so that the FIRST r
 in part 6 (DBIMPORT_PART_BYTES=4096). As on the site, a CREATE makes an empty table that
 /_dbcounts reports as 0. The pf512 live run, 2026-11-14, found that case. tables-502once-livewrite:
 502 once at part 6, and a visitor's write puts one row in "wp_b" as it answers (neither count).
+Cut answers (the header says the whole length, half is sent, the connection closes): counts-cut (/_dbcounts),
+export-cut (/_dbexport), get-cut (every GET of a stored object), import-cut-once (the answer to the first part 0).
 """
 import http.server, sys, urllib.parse
 
@@ -82,6 +84,13 @@ class H(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def cut(self, body):
+        self.send_response(200)
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body[: len(body) // 2])
+        self.close_connection = True
+
     def do_GET(self):
         p = urllib.parse.urlsplit(self.path).path
         if p == "/_parts":
@@ -91,8 +100,12 @@ class H(http.server.BaseHTTPRequestHandler):
             import json
             if mode == "big-502once-nocounts":
                 return self.send(404, b"no")
+            if mode == "counts-cut":
+                return self.cut(json.dumps({"rows": db["rows"]}).encode())
             return self.send(200, json.dumps({"rows": db["rows"]}).encode(), "application/json")
         if p == "/_dbexport":
+            if mode == "export-cut":
+                return self.cut(ROWS)
             if mode == "export-500":
                 return self.send(500, b"err")
             if mode == "export-empty":
@@ -110,6 +123,8 @@ class H(http.server.BaseHTTPRequestHandler):
             if not self.headers.get("authorization", "").startswith("AWS4-HMAC-SHA256"):
                 return self.send(403, b"<Error/>", "application/xml")
             v = store.get(p)
+            if mode == "get-cut" and v is not None:
+                return self.cut(v)
             return self.send(200 if v is not None else 404, v or b"")
         return self.send(404, b"no")
 
@@ -145,6 +160,9 @@ class H(http.server.BaseHTTPRequestHandler):
                     db["rows"]["wp_b"] = db["rows"].get("wp_b", 0) + 1
                 return self.send(502, b"error code: 502\n", "text/plain")
             apply_part(body)
+            if mode == "import-cut-once" and not db["fired"]:
+                db["fired"] = True
+                return self.cut(b'{"ok": true, "rows": 3}')
             if mode == "extra-row":
                 db["rows"]["wp_options"] = db["rows"].get("wp_options", 0) + 1
             if at and mode in ("big-502applied", "tables-502applied") and not db["fired"]:

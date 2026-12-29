@@ -95,6 +95,8 @@ cat > "$T/snap.py" <<'PY2'
 import json, os, sys
 assert len(sys.argv) == 5 and os.environ.get("SPIKE_TOKEN") == "SECRET-SPIKE-TOKEN"
 open(os.environ["SNAPLOG"], "a").write(sys.argv[1] + "\n")
+if sys.argv[1] == "dbrestore" and os.environ.get("STUB_RESTORE") == "4":
+    print(json.dumps({"ok": False, "stage": "get", "status": 0})); sys.exit(4)
 if sys.argv[1] == "dbrestore" and os.environ.get("STUB_RESTORE", "0") != "0":
     print(json.dumps({"ok": False, "stage": "import", "part": 6, "parts": 17, "status": 502, "attempts": 3})); sys.exit(1)
 print(json.dumps({"ok": True}))
@@ -244,6 +246,24 @@ check "site restore: restores the held snapshot, clears the hold (read back), ex
 check "  it restored the key the hold named" "$(grep -c "restore the data from ${BKT:-wp-wfp}-siteb-media/_snapshots/$key" "$T/rs.out")" 1
 ( restore_one siteb; echo "rc=$?" ) > "$T/rs.out" 2>&1
 check "site restore: no hold and no key: refused (2)" "$(grep -c '^rc=2$' "$T/rs.out")" 1
+# #4861: dbrestore exit 4 says that nothing was sent. The database is whole, so `site` never says PARTIAL.
+rm -f "$T/hold"; : > "$T/snap.log"
+run_update "$LIVE_B" FORCE_FAIL=verify NO_SNAPSHOT=0 STUB_RESTORE=4
+check "#4861: a restore that sent nothing exits 3 and sets no hold" "$(grep -c '^rc=3$' "$T/out"):$(cat "$T/hold" 2>/dev/null)" "1:"
+check "  it says NOT restored and NOT changed, and never PARTIAL" "$(grep -c 'DATA NOT RESTORED: nothing was sent, so the database was NOT changed' "$T/out"):$(grep -c 'PARTIAL' "$T/out")" "1:0"
+check "  it names the command to run again, with the key" "$(grep -c "run it again:  deploy/wfp/site restore siteb siteb/$LIVE_B-.*ndjson" "$T/out")" 1
+check "  the code rollback still ran" "$(tail -1 "$WRLOG")" "deploy $LIVE_B // current tree"
+: > "$T/snap.log"; run_update "$LIVE_B" NO_SNAPSHOT=0
+check "  the next update is not refused and does not say PARTIAL" "$(grep -c '^rc=0$' "$T/out"):$(grep -c 'PARTIAL' "$T/out")" "1:0"
+run_update aaaaaaaaaaaa-wooprimed BKT=none4 FORCE_FAIL=verify NO_SNAPSHOT=0 STUB_RESTORE=4
+check "#4861: with no saved build, the log does not say that the data was restored" "$(grep -c 'The data was restored' "$T/out"):$(grep -c 'by hand. The data was NOT restored and NOT changed' "$T/out")" "0:1"
+printf '%s' "$key" > "$T/hold"
+( export STUB_RESTORE=4; restore_one siteb; echo "rc=$?" ) > "$T/rs.out" 2>&1
+check "#4861: site restore that sent nothing: exit 1, the hold stays" "$(grep -c '^rc=1$' "$T/rs.out"):$(cat "$T/hold")" "1:$key"
+check "  and it says NOT restored and NOT changed, with the command" "$(grep -c 'NOT restored and NOT changed' "$T/rs.out"):$(grep -c "deploy/wfp/site restore siteb $key" "$T/rs.out")" "1:1"
+rm -f "$T/hold"
+( export STUB_RESTORE=4; restore_one siteb "$key"; echo "rc=$?" ) > "$T/rs.out" 2>&1
+check "  and with no hold it names no hold" "$(grep -c '^rc=1$' "$T/rs.out"):$(grep -c 'data_hold\|hold stays' "$T/rs.out")" "1:0"
 # update --all keeps the failed site's code: 3 reaches the caller.
 three() { [ "$1" = b ] && return 3; return 0; }
 update_all three a b c > "$T/ua.out" 2>&1; check "update --all returns the failed site's code (3) and stops there" "$?:$(grep -c 'not reached: c' "$T/ua.out")" "3:1"
