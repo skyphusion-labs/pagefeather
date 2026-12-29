@@ -2,13 +2,15 @@
 // after it, so nothing can delete on rollback (that path is b-dosql, #1047). Instead, the lead's ruling
 // (2026-11-22):
 //   - before each put or copy that CREATES a key, write `_pf-intent/<key>` whose body is the request id
-//     and the time. An overwrite gets no marker. A marker write that fails is a could-not-mark line and
-//     does not fail the upload (that file then cannot be swept);
+//     and the time. An overwrite of a key with no marker gets none. An overwrite of a marked key writes the
+//     marker again and owns it, so the answer of that request clears it (#4952). A marker write that fails is
+//     a could-not-mark line and does not fail the upload (a new file then cannot be swept);
 //   - when PHP answers, any status, the request deletes the markers of its own keys in waitUntil;
 //   - the sweep judges markers older than 15 minutes, at most SWEEP_MAX per run. One indexed SELECT
 //     (meta_key equality, the postmeta index) asks whether an attachment names a dated
 //     uploads/YYYY/MM/<file> key. Attached: drop the marker. Not attached: delete the file, its name
-//     reservation and the marker. Any SELECT error keeps both.
+//     reservation and the marker. Any SELECT error keeps both. Just before the delete the marker is read
+//     again: one that is gone or was written again since the list keeps the file (#4952).
 // A key is deleted only when its path is core's dated attachment shape, uploads/YYYY/MM/<file>
 // (a four-digit year, a month 01-12, then a file name with no further folder). Anything else keeps
 // the file and drops the stale marker so it does not fill the cap. A key outside uploads/ (an invoice,
@@ -49,6 +51,9 @@ export function markerKey(key) {
 	return MARKER_PREFIX + String(key);
 }
 
+// #4952: `./2026/12/a.jpg` and `2026//12/a.jpg` name the same file as the object key uploads/2026/12/a.jpg.
+const plainPath = (p) => String(p).split('/').filter((s) => s !== '' && s !== '.').join('/');
+
 /** Every file name WordPress's attachment metadata names: file (its basename), each size, original_image. */
 export function metadataNames(serialized) {
 	const s = typeof serialized === 'string' ? serialized : '';
@@ -68,7 +73,7 @@ function metadataDir(serialized) {
 	const m = /s:\d+:"file";s:\d+:"([^"]*)";/.exec(String(serialized || ''));
 	if (!m) return null;
 	const v = m[1];
-	return v.includes('/') ? v.slice(0, v.lastIndexOf('/')) : '';
+	return v.includes('/') ? plainPath(v.slice(0, v.lastIndexOf('/'))) : '';
 }
 
 const hex = (s) => "CONVERT(X'" + [...new TextEncoder().encode(String(s))].map((b) => b.toString(16).padStart(2, '0')).join('') + "' USING utf8mb4)";
@@ -92,7 +97,8 @@ export function referenceQuery(prefix, key) {
 	const dir = slash < 0 ? '' : rel.slice(0, slash);
 	const base = slash < 0 ? rel : rel.slice(slash + 1);
 	const p = String(prefix || 'wp_').replace(/[^A-Za-z0-9_]/g, '');
-	const attached = `(SELECT 'a' AS k, meta_value AS v FROM ${p}postmeta WHERE meta_key = '_wp_attached_file' AND meta_value = ${hex(rel)} LIMIT 1)`;
+	// 'a' is the value as the key spells it. 'p' is a value that ends in the same file name, compared as a path below (#4952).
+	const attached = `(SELECT IF(meta_value = ${hex(rel)}, 'a', 'p') AS k, meta_value AS v FROM ${p}postmeta WHERE meta_key = '_wp_attached_file' AND (meta_value = ${hex(rel)} OR meta_value LIKE CONCAT('%', ${hex('/' + base)})) LIMIT ${META_CAP})`;
 	const meta = `(SELECT 'm' AS k, meta_value AS v FROM ${p}postmeta WHERE meta_key = '_wp_attachment_metadata' AND meta_value LIKE CONCAT('%', ${hex('"' + base + '"')}, '%') LIMIT ${META_CAP})`;
 	return { rel, base, dir, sql: `${attached} UNION ALL ${meta}` };
 }
@@ -107,11 +113,17 @@ async function referenced(query, prefix, key) {
 	const a = await query(q.sql);
 	if (!a || !a.ok || !Array.isArray(a.rows)) return null;
 	let metaRows = 0;
+	let pathRows = 0;
 	let matched = false;
 	for (const r of a.rows) {
 		const kind = String(r[0]);
 		const val = r[1] == null ? '' : String(r[1]);
 		if (kind === 'a') return true;
+		if (kind === 'p') {
+			pathRows++;
+			if (plainPath(val) === q.rel) return true;
+			continue;
+		}
 		if (kind !== 'm') continue;
 		metaRows++;
 		if (!metadataNames(val).includes(q.base)) continue;
@@ -119,25 +131,33 @@ async function referenced(query, prefix, key) {
 		if (dir === null || dir === q.dir) matched = true;
 	}
 	if (matched) return true;
-	// A full metadata cap that did not match may have cut off the row that names the file.
-	if (metaRows >= META_CAP) return null;
+	// A full cap that did not match may have cut off the row that names the file.
+	if (metaRows >= META_CAP || pathRows >= META_CAP) return null;
 	return false;
 }
 
 /**
- * Write `_pf-intent/<key>` before a put, only when the key does not exist yet.
+ * Write `_pf-intent/<key>` before a put, when the key does not exist yet, or when it exists and has a marker.
+ * The second case is a file that an ended run left marked: the run that writes it now owns the marker (#4952).
+ * current() is false once the lock ended the run that asked, and then no marker is written.
  * Does not throw: a failed head or a failed marker write is could-not-mark, and the caller's put still runs.
- * Returns { marked, reason }.
+ * Returns { marked, reason }. marked says that the run owns a marker.
  */
-export async function markNewKey(bucket, key, { reqId = '', now = Date.now(), log = () => {} } = {}) {
+export async function markNewKey(bucket, key, { reqId = '', now = Date.now(), log = () => {}, current = () => true } = {}) {
+	let adopted = false;
 	try {
-		if (await bucket.head(key)) return { marked: false, reason: 'exists' };
+		if (await bucket.head(key)) {
+			if (!(await bucket.head(markerKey(key)))) return { marked: false, reason: 'exists' };
+			adopted = true;
+		}
+		if (!current()) return { marked: false, reason: 'ended' };
 		const body = JSON.stringify({ req: reqId == null ? '' : String(reqId), t: now });
 		await bucket.put(markerKey(key), body);
-		return { marked: true, reason: 'created' };
+		return { marked: true, reason: adopted ? 'adopted' : 'created' };
 	} catch (e) {
 		log({ m: 'could-not-mark', key: String(key).slice(0, 200), error: String((e && e.message) || e).slice(0, 160) });
-		return { marked: false, reason: 'could-not-mark' };
+		// A marker that could not be written again is still there, so this run still clears it.
+		return { marked: adopted, reason: 'could-not-mark' };
 	}
 }
 
@@ -163,7 +183,7 @@ function sweepLine(out, extra) {
 }
 
 /**
- * One sweep. bucket: R2 (list, delete). query(sql): the MySQL read, {ok, rows}. release(key): the name reservation.
+ * One sweep. bucket: R2 (list, head, delete). query(sql): the MySQL read, {ok, rows}. release(key): the name reservation.
  * Logs one media-sweep line. Returns the same counts.
  */
 export async function sweepUploadOrphans({ bucket, query, prefix = 'wp_', now = Date.now(), log = () => {}, release = async () => {}, max = SWEEP_MAX } = {}) {
@@ -211,6 +231,13 @@ export async function sweepUploadOrphans({ bucket, query, prefix = 'wp_', now = 
 			continue;
 		}
 		try {
+			// #4952: the list and the SELECT answer are old by now. A marker that is gone or was written again
+			// belongs to a request that wrote the file since then.
+			const mark = await bucket.head(o.key);
+			if (!mark || mark.etag !== o.etag) {
+				out.skippedFresh++;
+				continue;
+			}
 			await release(key);
 			await bucket.delete(key);
 		} catch {
