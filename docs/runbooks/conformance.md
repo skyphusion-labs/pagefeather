@@ -71,6 +71,7 @@ A code is a fixed word. It never holds a value, a token id, an account id or a h
 2. A code that is not in a table: `git grep -n '"<CODE>"' tests/conformance/`. START codes are raised in `start.py`, `plan.py`, `sha.py`, `record.py`, `baseline.py` and `fw.py` under `tests/conformance/round/`. COLLECT codes are in `collect.py`, `classify.py`, `teardown.py`, `cstate.py`, `results.py` and `collect_main.py` in the same directory.
 3. Read what state it leaves. A refusal at the steps `inputs`, `pins` or `config` made no cloud call. Any later code can leave a round open: do the open-round duty below.
 4. A defect (an issue, and a row "STOP, box failed" (#4079)) is not a flaky box. A transient end gets one re-run on a spare stem, and a second is a defect (`TRANSIENT_REPEAT`).
+5. Never use "Re-run job" on a `conformance-start` run. A later attempt keeps the run id, so START refuses it (`START_RERUN`) and its cleanup does nothing ([#4958](https://github.com/skyphusion-labs/pagefeather/issues/4958)). When attempt 1 died and left boxes or tokens behind, COLLECT is the path that removes them: `gh workflow run conformance-collect.yml --ref main`. It sweeps a stem that START minted or created and did not release. A new START is a new dispatch.
 
 ### Open round: the lead's duty (threat model MUST 28)
 
@@ -79,8 +80,7 @@ An open round is a record in R2 that is not closed. GitHub can delay or drop a s
 1. Read the deadline in the START log: the line `START done: <n> boxes released, deadline <epoch seconds>`. The deadline is the longest box token life plus 7200 s (`DEADLINE_SLACK_S` in `start.py`). On macOS: `date -u -r <epoch seconds>`.
 2. Before the deadline plus one hour, check that COLLECT ran since: `gh run list --workflow conformance-collect.yml --limit 5`. COLLECT dispatches itself every 13 minutes while the round is open. The 15-minute cron is a fallback only; GitHub ran it about 10 hours late (#2850).
 3. If it did not run, dispatch it: `gh workflow run conformance-collect.yml --ref main`. If it refuses, read the code (section 12), fix the cause, and dispatch again.
-4. Never use "Re-run job" on a `conformance-start` run. A later attempt keeps the run id, so START refuses it (`START_RERUN`) and its cleanup does nothing ([#4958](https://github.com/skyphusion-labs/pagefeather/issues/4958)). When attempt 1 died and left boxes or tokens behind, COLLECT is the path that removes them: dispatch it as in step 3. It sweeps a stem that START minted or created and did not release. A new START is a new dispatch.
-5. If COLLECT cannot be made to run, the box tokens still end at their end dates (24 hours at most, MUST 22). A Vultr box keeps billing until it is destroyed, so the lead reads the record, sweeps by hand and releases the lock (`ROUND_OPEN`, section 13).
+4. If COLLECT cannot be made to run, the box tokens still end at their end dates (24 hours at most, MUST 22). A Vultr box keeps billing until it is destroyed, so the lead reads the record, sweeps by hand and releases the lock (`ROUND_OPEN`, section 13).
 
 Limit: no alert from outside GitHub Actions exists yet. MUST 28 asks for one from `skyphusion-monitor`, which needs read access to the record prefix and no delete power. I searched the open issues of this repository on 2026-12-18 and found none. Until it exists, the steps above are the only watch on an open round.
 
@@ -602,7 +602,6 @@ Refusal codes (a step and a code, never a value):
 | `OIDC_EXCHANGE_REFUSED` | Azure refused the token exchange | first check whether the federated credential subject matches the GitHub subject in section 11.3 |
 | `OIDC_NO_ID_TOKEN` | GitHub returned no ID token | check that the START job uses the `conformance` environment and has `id-token: write` |
 | `LOCK_NOT_SELF_PROVING` | R2 did not honor a conditional create (a probe key, or the lock key read back) | nothing was written to the record; the lock this run took is released; check the R2 key and the signer |
-| `START_RERUN` | the job is attempt 2 or later of its run ("Re-run job" or "Re-run all jobs") | no cloud call; dispatch a new START. For what attempt 1 left, see the open-round duty |
 | `OUTCOME_BAD`, `INTERNAL_ERROR` | the cleanup got no valid START outcome; or an exception that is not a refusal (the log shows only this code) | read the run's step result; the record, not the log, says what is live |
 | `ROUND_OPEN` | the lock is held | a round is open; COLLECT closes it, or the lead reads the record, sweeps, and releases the lock |
 | `VULTR_LEFTOVERS`, `VULTR_OVER_CAP` | a stem-shaped Vultr box exists, or live `pfbox-` boxes are over 16 | COLLECT sweeps; residents (`postern-mail`, `my-temp`) are never counted |
@@ -611,6 +610,7 @@ Refusal codes (a step and a code, never a value):
 | `CF_NOT_CLEAN` with a resident bucket line `objects N (baseline M)` | the object count of a resident bucket FELL (pagefeather#3097); a rise is not a difference and shows as `accepted` | read the report; never edit the baseline. The count does not see an overwrite or a plant |
 | `BASELINE_STEM_NAME` on a Durable Object namespace owner | a stem-shaped (or mr1214-shaped) script owns a DO namespace on the test account (#3075) | COLLECT does not sweep DO namespaces: a person deletes the owner script by hand (and the namespace, if it is still listed), reads the namespace list back without it, then dispatches again |
 | `FW_IP_BAD`, `FW_RG_UNSET`, `FW_READBACK_*` | the box address is not a global IPv4, or the rule did not read back as one address | `FW_RG_UNSET` is found before any cloud call. A rule that was accepted and did not read back is deleted by name and read 404 for a quiet window (6 reads 5 s apart, 25 s: 2x the measured max of 11 s, #2792); if it cannot be confirmed gone the stem stays `kept` and the record open for COLLECT |
+| `START_RERUN` | the job is attempt 2 or later of its run ("Re-run job" or "Re-run all jobs") | no cloud call; dispatch a new START. For what attempt 1 left, dispatch COLLECT (see "Reading a refusal code") |
 | `CREDS_NOT_RELEASED`, `BOX_NO_CREDS_READ` | the box did not read its creds | stem kept, record open, COLLECT sweeps |
 | `RECORD_*`, `PLAN_RECORD_MISMATCH` | a record in R2 failed its MAC, run binding, chain or plan rebuild | never acted on; the lead reads R2 by hand |
 
