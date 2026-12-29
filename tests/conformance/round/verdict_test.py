@@ -23,6 +23,7 @@ import collect_io as IO  # noqa: E402
 import collect_main as M  # noqa: E402
 import classify as C  # noqa: E402
 import cstate as CS  # noqa: E402
+import failures as FL  # noqa: E402
 import kinds as K  # noqa: E402
 import main_test as MT  # noqa: E402
 import outbox as OB  # noqa: E402
@@ -1336,7 +1337,7 @@ def skip_output(suites, skipped=None):
 
 
 class SkippedNames(unittest.TestCase):
-    """#4759: a skipped test must not count toward a pass, through run_collect, the whole COLLECT pass."""
+    """#4759: a skipped test must not count toward a pass, through run_collect, the whole COLLECT pass. #4885 (the tests that call later_skipped, on _arm): a failed test explains the skips of its group only when that failed name blocks."""
 
     def judged(self, suites, skipped=None):
         out, _st = collect(skip_output(suites, skipped))
@@ -1400,6 +1401,50 @@ class SkippedNames(unittest.TestCase):
                 next(x for x in w["arms"] if x["arm"] == "wp")["skipped"] = bad
                 with self.assertRaises(ValueError):
                     VD.check(w)
+
+    LATER = "a later step that never ran"
+
+    def later_skipped(self, base, failed):
+        """The wc arm of p-approach-a: `failed` fails and LATER is skipped, both in the group of `failed`."""
+        parts = failed.split(" > ")
+        file, chain, title = parts[0], parts[1:-1], parts[-1]
+        spec = lambda t, st: {"title": t, "file": file, "tests": [{"status": st, "annotations": []}]}
+        suite = {"title": chain[-1], "file": file, "suites": [], "specs": [spec(title, "unexpected"), spec(self.LATER, "skipped")]}
+        for t in reversed(chain[:-1]):
+            suite = {"title": t, "file": file, "specs": [], "suites": [suite]}
+        sec = FL.read_report(json.dumps({"stats": {}, "suites": [suite]}).encode())
+        total = C.expected_total("wc", "approach-a")
+        end = {"arms": {"wc": {"match": True, "total": total, "want": total, "expected": total - 2, "unexpected": 1, "skipped": 1}}}
+        return VD._arm(base, TIER, "wc", "approach-a", end, sec, [], None)
+
+    def known_and_later(self):
+        """(the baseline, one known wc failure of the list, the later step of its suite): #4885."""
+        self.base = VD.own_baseline()[0]
+        self.known = next(e["name"] for e in self.base["suites"]["wc"] if e["class"] == "known" and TIER in e["kinds"])
+        self.later = self.known.rsplit(" > ", 1)[0] + " > " + self.LATER
+
+    def test_a_known_failure_explains_no_skip_and_the_report_names_both(self):
+        self.known_and_later()
+        e = self.later_skipped(self.base, self.known)
+        self.assertEqual((e["why"], e["blocking"], e["skipped"], e["now_passing"]), ("SKIPPED", [], [self.later], []))
+        v = VD.make({"boxes": {}, "mode": "canary"}, {}, self.base, DIGEST, F.COMMIT)
+        v["arms"] = [e]
+        self.assertIn("- `%s wc` `%s`, after `%s`" % (TIER, self.later, self.known), VD.report("cq7k2m", v))
+
+    def test_an_entry_for_the_skipped_test_is_the_way_out(self):
+        self.known_and_later()
+        base = copy.deepcopy(self.base)
+        base["not_run"] = {"wc": [{"name": self.later, "kinds": [TIER], "issue": 4885}]}
+        e = self.later_skipped(base, self.known)
+        self.assertEqual((e["why"], e["blocking"], e.get("skipped")), ("", [], None))
+        base["not_run"]["wc"][0]["kinds"] = ["w-kind-a"]   # the entry of another kind is no way out here
+        self.assertEqual(self.later_skipped(base, self.known)["why"], "SKIPPED")
+
+    def test_a_blocking_failure_still_explains_its_skip(self):
+        self.known_and_later()
+        new = self.known.rsplit(" > ", 1)[0] + " > a failure that is not on the list"
+        e = self.later_skipped(self.base, new)
+        self.assertEqual((e["why"], e["blocking"], e["skipped"]), ("", [new], [self.later]))
 
 
 class Wired(unittest.TestCase):

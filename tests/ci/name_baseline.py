@@ -8,6 +8,11 @@ failed in those rounds. Each name has one class:
   known       Fails in every pinned arm. Needs an issue.
   unstable    Fails in some pinned arms, in two pinned rounds or more. Needs its evidence (failed in N of M arms) and an issue.
 
+`not_run`, an optional key beside `suites` (#4885), holds for a suite arm the tests that did not run: {"name", "kinds", "issue"}. It forgives
+no failure: it only lets an arm be proven when that test is skipped. COLLECT asks for it when the failure before the skip does not block. The
+run files hold no skipped name, so check() cannot prove the name; it asks for a listed failure in the same file and suite (NO_LISTED_FAILURE),
+and the reviewer judges the rest. A change of it is a change of the entries (check_alone).
+
 `kinds` names the site kinds where the name failed. A name that fails on another kind is NEW there. A name is the ESCAPED form of
 failure_rows.encode_name, the form of docs/results/failures/<tag>.md.
 
@@ -99,7 +104,7 @@ def _count(v):
 
 def _validate(b):
     """The shape of the data, without the tree."""
-    _need(isinstance(b, dict) and set(b) == {"rule", "pinned_rounds", "suite_shas", "wordpress_version", "suites"}, "SCHEMA")
+    _need(isinstance(b, dict) and set(b) - {"not_run"} == {"rule", "pinned_rounds", "suite_shas", "wordpress_version", "suites"}, "SCHEMA")
     _need(isinstance(b["wordpress_version"], str), "SCHEMA", "wordpress_version")
     _need(isinstance(b["rule"], dict) and b["rule"].get("repeats") == REPEATS and isinstance(b["rule"].get("text"), list), "RULE")
     rounds = b["pinned_rounds"]
@@ -134,7 +139,27 @@ def _validate(b):
             seen.add(e["name"])
             kinds = e["kinds"]
             _need(isinstance(kinds, list) and kinds and all(k in FR.TIERS for k in kinds) and len(set(kinds)) == len(kinds), "KINDS", where)
+    _validate_not_run(b)
     return b
+
+
+def _validate_not_run(b):
+    not_run = b.get("not_run", {})
+    _need(isinstance(not_run, dict) and set(not_run) <= set(FR.ARMS), "SCHEMA", "not_run")
+    for suite, entries in not_run.items():
+        _need(isinstance(entries, list), "SCHEMA", "not_run " + suite)
+        failures = {e["name"] for e in b["suites"][suite]}
+        seen = set()
+        for i, e in enumerate(entries):
+            where = "not_run %s entry %d" % (suite, i)
+            _need(isinstance(e, dict), "SCHEMA", where)
+            _need("issue" in e, "NO_ISSUE", where)
+            _need(type(e["issue"]) is int and e["issue"] > 0, "BAD_ISSUE", where)
+            _need(set(e) == {"name", "kinds", "issue"} and FR.valid_name(e["name"]), "SCHEMA", where)
+            _need(e["name"] not in seen and e["name"] not in failures, "DUPLICATE", where)
+            seen.add(e["name"])
+            kinds = e["kinds"]
+            _need(isinstance(kinds, list) and kinds and all(k in FR.TIERS for k in kinds) and len(set(kinds)) == len(kinds), "KINDS", where)
 
 
 def _unique_keys(pairs):
@@ -204,6 +229,10 @@ def _check_tree(root, b):
         _need(b["suite_shas"][PIN_OF[suite]] == pins.get(PINS[PIN_OF[suite]]), "SUITE_MOVED", suite)
     _need(b["wordpress_version"] == pins.get("WP_VERSION"), "SUITE_MOVED", "WP_VERSION")
     arms = _pinned_arms(root, b["pinned_rounds"])
+    for suite, entries in b.get("not_run", {}).items():   # #4885: an entry belongs to a failure that the list still holds
+        groups = {e["name"].rsplit(" > ", 1)[0] for e in b["suites"][suite]}
+        for i, e in enumerate(entries):
+            _need(e["name"].rsplit(" > ", 1)[0] in groups, "NO_LISTED_FAILURE", "not_run %s entry %d" % (suite, i))
     for suite, entries in b["suites"].items():
         for i, e in enumerate(entries):
             where = "%s entry %d" % (suite, i)
@@ -425,10 +454,12 @@ def render(b):
     j = json.dumps
     rows = lambda items, pad: ",\n".join(pad + j(x) for x in items)   # noqa: E731
     suites = ",\n".join('  %s: [\n%s\n  ]' % (j(s), rows(b["suites"][s], "   ")) for s in FR.ARMS)
+    not_run = b.get("not_run")
+    tail = ',\n "not_run": {\n%s\n }' % ",\n".join('  %s: [\n%s\n  ]' % (j(s), rows(not_run[s], "   ")) for s in FR.ARMS if s in not_run) if not_run else ""
     return ('{\n "rule": {\n  "repeats": %s,\n  "text": [\n%s\n  ]\n },\n "pinned_rounds": [\n%s\n ],\n "wordpress_version": %s,\n'
-            ' "suite_shas": %s,\n "suites": {\n%s\n }\n}\n' % (
+            ' "suite_shas": %s,\n "suites": {\n%s\n }%s\n}\n' % (
                 j(b["rule"]["repeats"]), rows(b["rule"]["text"], "   "),
-                ",\n".join("  {%s}" % j(r)[1:-1] for r in b["pinned_rounds"]), j(b["wordpress_version"]), j(b["suite_shas"]), suites)).encode("ascii")
+                ",\n".join("  {%s}" % j(r)[1:-1] for r in b["pinned_rounds"]), j(b["wordpress_version"]), j(b["suite_shas"]), suites, tail)).encode("ascii")
 
 
 def write(root, issues, say):
@@ -513,10 +544,12 @@ def check_alone(root, base_sha):
     old = _git(root, "show", "%s:%s" % (base_sha, path))
     try:
         _need(old.returncode == 0, "BASE", "no old file")
-        entries = json.loads(old.stdout.decode("ascii"))["suites"]
+        before = json.loads(old.stdout.decode("ascii"))
+        entries = (before["suites"], before.get("not_run", {}))
     except (ValueError, KeyError, TypeError, RecursionError):
         raise BaselineError("BASE", "old file unreadable") from None
-    if load(os.path.join(root, *path.split("/")))["suites"] == entries:
+    now = load(os.path.join(root, *path.split("/")))
+    if (now["suites"], now.get("not_run", {})) == entries:
         return "no entry changed"
     # docs/results/ holds the evidence that check() proves an entry from, so it never changes together with an entry (ernst, review of PR 4742, S1).
     other = [p for p in changed if p != path and (not p.startswith("docs/") or p.startswith("docs/results/"))]

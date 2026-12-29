@@ -118,13 +118,17 @@ SKIP_MUTANTS = [   # (name, [edits], tests of verdict_test.py SkippedNames that 
      ["test_a_skip_that_the_test_declares_is_not_explained_by_a_failure_beside_it"]),
     ("the skipped names are not stored with no failure", [('    return bool(sec["names"]) or bool(s and (s["explained"] or s["alone"]))', '    return bool(sec["names"])', "failures.py")],
      ["test_a_planted_skip_with_no_failure_is_not_a_pass_and_is_listed"]),
-    ("an unexplained skip does not stop the arm", [('    elif set(skips["alone"]) - listed:\n', "    elif False:\n", "verdict.py")],
+    ("an unexplained skip does not stop the arm", [("    elif unexplained - listed:\n", "    elif False:\n", "verdict.py")],
      ["test_a_planted_skip_with_no_failure_is_not_a_pass_and_is_listed", "test_a_failure_in_another_suite_explains_no_skip"]),
     ("the skip count is not compared with the names", [('r["skipped"] != len(left) + skips["unreadable"]', "False", "verdict.py")],
      ["test_a_skipped_count_with_no_name_for_it_is_not_measured"]),
     ("a skipped listed name is now passing", [('entry["now_passing"] if n not in left]', 'entry["now_passing"]]', "verdict.py")], ["test_a_skipped_name_on_the_list_is_no_reason_and_did_not_pass"]),
     ("a skip with no name is passed over", [('    if sec["unreadable"] or skips["unreadable"]:', '    if sec["unreadable"]:', "verdict.py")],
      ["test_a_skipped_name_that_cannot_be_written_is_not_measured"]),
+    ("a failure that does not block explains a skip", [("if _group(n) not in blocked}", "if False}", "verdict.py")],
+     ["test_a_known_failure_explains_no_skip_and_the_report_names_both", "test_an_entry_for_the_skipped_test_is_the_way_out"]),
+    ("the not_run entries are not read", [(' + baseline.get("not_run", {}).get(arm, [])', "", "verdict.py")], ["test_an_entry_for_the_skipped_test_is_the_way_out"]),
+    ("the report does not name the failure before a skip", [('if before else ""', 'if False else ""', "verdict.py")], ["test_a_known_failure_explains_no_skip_and_the_report_names_both"]),
 ]
 
 
