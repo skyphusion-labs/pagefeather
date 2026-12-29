@@ -134,7 +134,9 @@ test('#4321 a sweep that throws frees the place', async () => {
 test('#4321 a sweep that never settles does not block later sweeps, and stops asking', async () => {
 	let now = 0, asked = 0, free;
 	const sweep = sweeper(() => now);
-	const opts = { bucket: bucketOf(3), query: async () => { asked++; await new Promise((r) => { free = r; }); return { ok: false }; } };
+	// Only the first question waits. A later one answers at once, so a sweep that asks again fails on `asked` below. A wait that never ends is no
+	// failure on Node 24: the run stays alive until something kills it (#4989).
+	const opts = { bucket: bucketOf(3), query: async () => { if (++asked === 1) await new Promise((r) => { free = r; }); return { ok: false }; } };
 	const hung = sweep(opts);
 	await new Promise((r) => setImmediate(r));
 	now = SWEEP_HOLD_MS - 1;
