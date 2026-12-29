@@ -478,14 +478,16 @@ pagefeather site update blog
 After the upload the command asks the site for one of each kind of static file,
 and it reads the home page at `https://<name>.<subdomain>.workers.dev/` a number
 of times. It follows no redirect and sends no token. The old version can still
-answer for some time after an upload, so the command does not say `passed` before
-60 seconds after the upload. It stops to read the home page after about two
-minutes at most.
+answer for some time after an upload. On a Workers Free account (12 updates,
+2026-12-29) it answered up to 72 seconds after the upload, and Cloudflare states
+no limit. So the command does not stop with a good or unreadable result before
+120 seconds after the upload. It stops to read the home page after about two and
+a half minutes at most.
 `check` in the output is one of these:
 
 | `check` | Meaning | Exit status |
 | --- | --- | --- |
-| `passed` | The home page answered 2xx three times in a row, the last one 60 seconds or more after the upload, and the static files that were checked are correct. The check does not read which build answered, so it does not prove that the new build did. | 0 |
+| `passed` | The home page answered 2xx three times in a row, the last one 120 seconds or more after the upload, and the static files that were checked are correct. The check does not read which build answered, so it does not prove that the new build did. | 0 |
 | `failed` | The home page answered 5xx, or a static file is wrong. | 1 |
 | `not-checked` | No answer, a redirect, 401, 403, 404 or another status, or no `workers.dev` address. | 3 if the home page answered 2xx before the update. 0 if it did not. |
 

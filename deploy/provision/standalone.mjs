@@ -1566,11 +1566,13 @@ function subdomainFailure(r) {
 const freshUrl = (origin) => `${origin}/?nocache=${randomInt(1e11, 1e12)}`;
 
 export const HOMEPAGE_GOOD = 3; // good answers in a row
-// The old version can answer for some time after an upload (#4105 saw more than 20 s), so passed needs good answers up to
-// this long after it. The check does not read which build answered.
-export const HOMEPAGE_MIN_MS = 60000;
+// The old version can answer for some time after an upload, so passed needs good answers up to this long after it. Measured
+// 2026-12-29 (PR 4889: Workers Free, workers.dev, 12 updates of a warm site): the old build answered up to 72 s after the
+// upload, and past 60 s in one update of the 12. That is not a limit that Cloudflare states. The check does not read which
+// build answered.
+export const HOMEPAGE_MIN_MS = 120000;
 export const HOMEPAGE_GAP_MS = 5000;
-export const HOMEPAGE_BOUND_MS = 90000;
+export const HOMEPAGE_BOUND_MS = 150000;
 
 // { state: passed | failed | not-checked, status }. passed: HOMEPAGE_GOOD answers 2xx in a row, HOMEPAGE_MIN_MS or more after
 // the upload. failed: a 5xx among the last answers.
@@ -1588,7 +1590,7 @@ async function checkHomepage(origin, before, uploadedAt, io) {
     seen.push(status);
     if (seen.length >= HOMEPAGE_GOOD && now() - uploadedAt >= HOMEPAGE_MIN_MS && last().every((x) => x >= 200 && x < 300)) return { state: 'passed', status };
     // The same answer as before the upload, when it was neither good nor a 5xx: a site behind Access, or workers.dev off. More reads say no more.
-    if (seen.length >= HOMEPAGE_GOOD && !(before >= 200 && before < 300) && !(before >= 500) && last().every((x) => x === before)) break;
+    if (seen.length >= HOMEPAGE_GOOD && now() - uploadedAt >= HOMEPAGE_MIN_MS && !(before >= 200 && before < 300) && !(before >= 500) && last().every((x) => x === before)) break;
   } while (now() < end);
   const bad = last().filter((x) => x >= 500).pop();
   return bad === undefined ? { state: 'not-checked', status: seen.at(-1) } : { state: 'failed', status: bad };

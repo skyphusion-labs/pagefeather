@@ -713,12 +713,15 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('#4868 no page content in the output', quiet(down), down.err);
 
   const good = await run(200, [200]);
-  ok('#4868 a healthy site: exit 0, passed, after good answers up to 60 s after the upload, and the rollback line is named', good.code === 0 && good.json.check === 'passed' && good.seen.filter((q) => q.uploaded).length === 12 && good.json.rollback === LINE, `${good.code} ${good.seen.length} ${good.out}`);
+  ok('#4868 a healthy site: exit 0, passed, after good answers up to 120 s after the upload, and the rollback line is named', good.code === 0 && good.json.check === 'passed' && good.seen.filter((q) => q.uploaded).length === 24 && good.json.rollback === LINE, `${good.code} ${good.seen.length} ${good.out}`);
   ok('#4868 passed says what it cannot prove: the check does not read which build answered', /does not read which build answered/.test(good.err), good.err);
   const oldBuild = await run(200, (ms) => (ms <= 20000 ? 200 : 500));
   ok('#4868 the old build answers 200 for 20 s and the new one answers 500: exit 1, failed', oldBuild.code === 1 && oldBuild.json.check === 'failed', `${oldBuild.code} ${oldBuild.out}`);
-  const almost = await run(200, (ms) => (ms < 60000 ? 200 : 500));
-  ok('#4868 500 from 60 s on is not passed', almost.code === 1 && almost.json.check === 'failed', `${almost.code} ${almost.out}`);
+  // measured on a live Free account 2026-12-29: the old build answered up to 72 s after the upload
+  const measured = await run(200, (ms) => (ms <= 75000 ? 200 : 500));
+  ok('#4868 the old build answers 200 for 75 s (more than was measured) and the new one answers 500: exit 1, failed', measured.code === 1 && measured.json.check === 'failed', `${measured.code} ${measured.out}`);
+  const almost = await run(200, (ms) => (ms < 120000 ? 200 : 500));
+  ok('#4868 500 from 120 s on is not passed', almost.code === 1 && almost.json.check === 'failed', `${almost.code} ${almost.out}`);
   const late = await run(200, [200, 500]);
   ok('#4868 one good answer and then 500 (the old version answered first) is not passed', late.code === 1 && late.json.check === 'failed', `${late.code} ${late.out}`);
   const slow = await run(200, [500, 500, 200]);
@@ -734,6 +737,8 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     ok(`#4868 200 before and ${what} after: not checked, exit 3, never passed`, lost.code === 3 && lost.json.check === 'not-checked' && /homepage NOT CHECKED/.test(lost.err) && quiet(lost), `${lost.code} ${lost.out} ${lost.err}`);
     const same = await run(status, [status]);
     ok(`#4868 ${what} before and after (workers.dev off, Access): not checked, exit 0`, same.code === 0 && same.json.check === 'not-checked' && /homepage NOT CHECKED/.test(same.err), `${same.code} ${same.out} ${same.err}`);
+    const late500 = await run(status, (ms) => (ms <= 20000 ? status : 500));
+    ok(`#4868 ${what} before and from the old build for 20 s, then 500: the early stop waits the minimum time, exit 1`, late500.code === 1 && late500.json.check === 'failed', `${late500.code} ${late500.out}`);
   }
   const noSub = await run(200, [200], { knobs: { subdomain: null } });
   ok('#4868 no workers.dev subdomain: not checked, exit 0, no read of the site', noSub.code === 0 && noSub.json.check === 'not-checked' && noSub.seen.length === 0, `${noSub.code} ${noSub.out} ${noSub.err}`);
