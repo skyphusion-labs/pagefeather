@@ -271,6 +271,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	// write it exists to undo. Writes are refused until recover() succeeds; index.js answers a retryable 503 first.
 	let stranded = false;
 	let frameOpen = false;
+	let frameStorage = null;
 	let points = 0;
 	let sentOutside = false; // #4543
 	let ddlEarly = false; // #4569: a DDL ran before the frame opened; it stays, so it counts as a point
@@ -477,13 +478,32 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		txnTouched.clear();
 		return rows.length;
 	}
+	// #4862: the statements of a close commit whole or not at all. No storage: the caller holds the transaction.
+	function atOnce(storage, fn) {
+		if (storage && typeof storage.transactionSync === 'function') storage.transactionSync(fn);
+		else fn();
+	}
+	// #4862: PHP's COMMIT or ROLLBACK failed. After a send or a commit point, forget the transaction: an end() that
+	// undid it would take the writes PHP makes from here, which can be the only record of the send. Its rows are kept.
+	function closeTxnFailed() {
+		if (!sentOutside && !points) return;
+		txnFrames = null;
+		txnTouched.clear();
+	}
 	// PHP's transaction ends; the frame, if open, goes on (active stays 1).
-	function phpClose(db) {
-		// #4862: the log first, and the memory state last. A close that fails leaves the transaction open, so the end rolls
-		// it back and no old undo row stays for the next frame to replay.
+	function phpClose(db, storage) {
+		// #4862: the statements in one transaction, and the memory state last. A close that fails leaves no old undo row for
+		// the next frame to replay. The transaction stays open, so the end rolls it back; after a send: closeTxnFailed.
 		if (!frameOpen) {
-			own(db.exec('DELETE FROM _wp_undo'));
-			setIdle(db);
+			try {
+				atOnce(storage, () => {
+					own(db.exec('DELETE FROM _wp_undo'));
+					setIdle(db);
+				});
+			} catch (e) {
+				closeTxnFailed();
+				throw e;
+			}
 		}
 		txnFrames = null;
 		txnTouched.clear();
@@ -493,6 +513,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	}
 	function frameOpenNow(db, sql, storage) {
 		openedBy = sql ? shapeOf(sql) : 'php-begin';
+		frameStorage = storage; // #4862: a commit point closes this frame in one transaction of it
 		undoSetup(db, storage);
 		undoTriggers(db);
 		own(db.exec('UPDATE _wp_undo_state SET active = 1, req = ? WHERE id = 1', armedReq));
@@ -525,13 +546,16 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		}
 		deferred = again.concat(deferred);
 	}
-	function frameKeep(db, state) {
-		if (txnFrames) txnFrames = txnFrames.map((f) => ({ ...f, seq: 0 })); // a PHP txn spanning a commit point keeps what came before it
-		// #4862: the row first. It holds the point count, so a close that fails part way is never read as "nothing saved".
-		frameRow(db, armedReq, state);
-		setIdle(db);
-		own(db.exec('DELETE FROM _wp_undo'));
+	function frameKeep(db, state, storage) {
+		atOnce(storage, () => {
+			// The row holds the point count, which a proof of rollback reads.
+			frameRow(db, armedReq, state);
+			setIdle(db);
+			own(db.exec('DELETE FROM _wp_undo'));
+		});
+		// #4862: memory follows the commit. A failed close leaves the frame as it was: open, and logging.
 		frameOpen = false;
+		if (txnFrames) txnFrames = txnFrames.map((f) => ({ ...f, seq: 0 })); // a PHP txn spanning a commit point keeps what came before it
 	}
 	// A rollback or a close failed: the frame must never be KEPT. Forget it in memory only (storage is failing; no write
 	// here), so end() has nothing to keep, and run recover() again, which every request calls before PHP. What the
@@ -750,12 +774,22 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		/** Close the frame KEPT just before an effect that cannot be undone. */
 		commitPoint(db, kind) {
 			if (!armedReq) return;
-			if (kind !== 'ddl') sentOutside = true; // #4543: noted with no frame open too (a POST before the first write)
-			if (!frameOpen) return;
+			const sends = kind !== 'ddl';
+			if (!frameOpen) {
+				if (sends) sentOutside = true; // #4543: noted with no frame open too (a POST before the first write)
+				return;
+			}
 			points++;
-			counts.points++;
 			kinds.push(kind);
-			frameKeep(db, 'open');
+			try {
+				frameKeep(db, 'open', frameStorage);
+			} catch (e) {
+				points--; // the caller does not send: the throw stops it
+				kinds.pop();
+				throw e;
+			}
+			if (sends) sentOutside = true;
+			counts.points++;
 			flushDeferred(false);
 			r2ForgetOf(db, armedReq); // #1039: what is kept at a point keeps its files (a kept row may point at them)
 		},
@@ -854,10 +888,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			const close = () => {
 				if (txnFrames) {
 					undone = undoTo(db, null, txnFrames[0].seq); // no storage: this is already inside the transaction
-					phpClose(db);
+					phpClose(db, null);
 					if (frameOpen) setActive(db, true);
 				}
-				if (frameOpen) frameKeep(db, 'kept');
+				if (frameOpen) frameKeep(db, 'kept', null); // already inside the transaction
 				else if (armedReq && points > 0) frameRow(db, armedReq, 'kept');
 				// The frame is kept, or this request never opened one. Drop the snapshot so recovery does not undo a finish.
 				discardPluginHolds(db, armedReq);
@@ -882,7 +916,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				const kind = op.op;
 				if (kind === 'begin') {
 					if (stranded) return { ok: false, error: STRANDED_ERROR }; // #809: its close would wipe the stranded undo
-					if (txnFrames && !frameOpen) phpClose(db); // MySQL commits an open transaction first
+					if (txnFrames && !frameOpen) phpClose(db, storage); // MySQL commits an open transaction first
 					if (armedReq && !frameOpen) {
 						frameOpenNow(db, undefined, storage);
 						log({ m: 'frame-open', req: armedReq, by: openedBy, tx: false });
@@ -895,14 +929,27 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 					return { ok: true };
 				}
 				if (kind === 'commit' || kind === 'ddl') {
-					if (kind === 'ddl' && frameOpen) this.commitPoint(db, 'ddl');
-					if (txnFrames) phpClose(db); // DDL: MySQL's implicit commit
+					if (kind === 'ddl' && frameOpen) {
+						try {
+							this.commitPoint(db, 'ddl'); // part of the implicit commit: a failure is a failed close
+						} catch (e) {
+							closeTxnFailed();
+							throw e;
+						}
+					}
+					if (txnFrames) phpClose(db, storage); // DDL: MySQL's implicit commit
 					return { ok: true };
 				}
 				if (kind === 'rollback') {
 					if (!txnFrames) return { ok: true };
-					const n = undoTo(db, storage, txnFrames[0].seq, false, false, frameOpen);
-					phpClose(db);
+					let n;
+					try {
+						n = undoTo(db, storage, txnFrames[0].seq, false, false, frameOpen);
+					} catch (e) {
+						closeTxnFailed();
+						throw e;
+					}
+					phpClose(db, storage);
 					return { ok: true, undone: n };
 				}
 				if (!txnFrames) return { ok: true }; // a savepoint outside a transaction does nothing (MySQL autocommit)

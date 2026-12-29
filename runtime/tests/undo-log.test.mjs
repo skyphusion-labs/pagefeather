@@ -1994,6 +1994,127 @@ test('#4862 a proven rollback means the start rows, whichever statement of a txn
 	assert.deepEqual(wrong, [], `${wrong.length} of ${cases}`);
 });
 
+// The same sweep with commit points of each kind, inside and outside a PHP transaction, a write after the
+// failure, and an oracle on the rows for a KEPT request too. A failed statement is in one step only.
+const P = ['p'];
+const I = (v) => W(`INSERT INTO t (v) VALUES ('${v}')`);
+const POINT_SCENARIOS = {
+	'outside a transaction': [I('a'), P, I('c'), I('d')],
+	'inside, commit': [I('a'), T('begin'), I('b'), P, I('c'), T('commit'), I('d')],
+	'inside, no write after the point, commit': [I('a'), T('begin'), I('b'), P, T('commit'), I('d')],
+	'inside, rollback': [I('a'), T('begin'), I('b'), P, T('rollback'), I('d')],
+	'inside, a write after the point, rollback': [I('a'), T('begin'), I('b'), P, I('c'), T('rollback'), I('d')],
+	'the transaction opens the frame': [T('begin'), I('b'), P, T('commit'), I('d')],
+	'inside, begin again': [I('a'), T('begin'), I('b'), P, T('begin'), I('c'), T('rollback'), I('d')],
+	'inside, ddl op': [I('a'), T('begin'), I('b'), P, T('ddl'), I('d')],
+	'inside, a write after the point, ddl op': [I('a'), T('begin'), I('b'), P, I('c'), T('ddl'), I('d')],
+};
+const valuesOf = (db) => [...db.exec('SELECT v FROM t ORDER BY id').raw()].map((r) => r[0]);
+// One run. Returns the number of statements the failed step ran, and what the run proves about the rows.
+function pointRun(list, kind, at, fail, how, close) {
+	const { db, raw } = site();
+	let u = isolate().u;
+	u.arm(db, 'r1');
+	const start = rowsOf(db);
+	const exec = db.exec;
+	const wrong = [];
+	const beforeBegin = [];
+	const written = [];
+	let atPoint = null; // the rows when the last commit point that succeeded returned
+	let begun = false;
+	let ran = 0;
+	let n = 0;
+	const faultAt = (i) => {
+		n = 0;
+		db.exec = (...q) => {
+			if (i === at && n === fail) { n++; throw new Error('database or disk is full: SQLITE_FULL'); }
+			n++;
+			return exec(...q);
+		};
+	};
+	list.forEach(([step, arg], i) => {
+		faultAt(i);
+		let ok = true;
+		try {
+			if (step === 'w') run(u, db, arg);
+			else if (step === 't') ok = u.txnOp(db, db.storage, arg).ok;
+			else u.commitPoint(db, kind);
+		} catch (e) {
+			if (!/SQLITE_FULL/.test(e.message)) throw e;
+			ok = false;
+		} finally {
+			db.exec = exec;
+		}
+		if (i === at) ran = n;
+		const v = step === 'w' ? arg.match(/'(\w)'/)[1] : null;
+		if (v && ok) { written.push(v); if (!begun) beforeBegin.push(v); }
+		if (step === 't' && arg.op === 'begin') begun = true;
+		if (step === 'p' && ok) atPoint = valuesOf(db);
+		if (step === 't' && arg.op === 'rollback' && ok) {
+			const lost = beforeBegin.filter((x) => !valuesOf(db).includes(x));
+			if (lost.length) wrong.push(`ROLLBACK erased ${lost}, written before BEGIN`);
+		}
+	});
+	const sent = atPoint !== null;
+	faultAt(list.length); // the close itself fails too
+	const ran1 = u;
+	try {
+		u = close(u, db);
+	} catch (e) {
+		if (!/SQLITE_FULL/.test(e.message)) throw e;
+		if (how === 'end') ran1.closeFailed(e); // what txnEnd does
+		if (how === 'a new isolate') u = isolate().u;
+	} finally {
+		db.exec = exec;
+	}
+	if (at === list.length) ran = n;
+	// The request still ends after a rollback, also a failed one; a new isolate has no such end.
+	if (how.startsWith('rollbackFrame')) u.end(db, db.storage);
+	const now = valuesOf(db);
+	const proven = frameProvesRollback(u.status(db, 'r1'));
+	if (proven && rowsOf(db) !== start) wrong.push('proven rolled back, rows changed');
+	if (atPoint) {
+		const lost = atPoint.filter((x) => !now.includes(x));
+		if (lost.length) wrong.push(`${lost} was kept at a commit point and is gone`);
+	}
+	if (how === 'end' && at < list.length) {
+		const lost = beforeBegin.filter((x) => !now.includes(x));
+		if (lost.length) wrong.push(`end() erased ${lost}, written before BEGIN`);
+		if (sent && written.includes('d') && !now.includes('d')) wrong.push('end() erased the write made after the send');
+	}
+	// The next request writes and is rolled back. It finds what it started with.
+	u.recover(db, db.storage);
+	const next = rowsOf(db);
+	u.arm(db, 'r2');
+	run(u, db, "INSERT INTO t (v) VALUES ('n')");
+	u.rollbackFrame(db, db.storage);
+	if (rowsOf(db) !== next) wrong.push('the next rollback changed rows of the request before it');
+	raw.close();
+	return { ran, wrong };
+}
+
+test('#4862 a failed statement never loses a kept row: commit points in and outside a PHP transaction', () => {
+	const wrong = [];
+	let cases = 0;
+	for (const [name, list] of Object.entries(POINT_SCENARIOS)) {
+		for (const kind of ['http', 'r2-copy', 'r2-delete', 'ddl']) {
+			for (let at = 0; at <= list.length; at++) {
+				for (const [how, close] of Object.entries(ENDS)) {
+					for (let fail = -1, ran = 0; fail < ran; fail++) {
+						const r = pointRun(list, kind, at, fail, how, close);
+						if (fail === -1) ran = r.ran;
+						cases++;
+						for (const w of r.wrong) wrong.push(`${name} / ${kind} / step ${at} ${JSON.stringify(at === list.length ? 'the close' : list[at][1] || 'commit point')} / statement ${fail} / ${how}: ${w}`);
+					}
+				}
+			}
+		}
+	}
+	assert.ok(cases > 4000, String(cases));
+	const kinds = [...new Set(wrong.map((w) => w.split(': ').pop()))];
+	assert.deepEqual(wrong.slice(0, Number(process.env.SWEEP_SHOW || 20)), [], `${wrong.length} of ${cases}: ${kinds.join('; ')}`);
+});
+
 test('#4862 the statement count of a request is as before: the active flag is set inside the undo', () => {
 	const counted = {};
 	for (const [name, list] of Object.entries(TXN_SCENARIOS)) {
