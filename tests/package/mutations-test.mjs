@@ -123,6 +123,8 @@ const siteAddDeploy = '  const { exitCode } = await addCommand(ctx, parsed, env,
 mutant('site add prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', siteAddReport, '']]);
 mutant('site add prints them only AFTER the first write', 'shell-test.mjs', [['deploy/provision/cli.mjs', siteAddReport, ''],
   ['deploy/provision/cli.mjs', siteAddDeploy, siteAddDeploy + siteAddReport]]);
+mutant('#4514: a bad sql_mode is not refused before the first create', 'standalone-test.mjs', [['deploy/provision/standalone.mjs', "if (a.kind === 'a' && mode !== undefined && !sqlModeOk(mode))", 'if (false)']]);
+mutant('#4514: an empty sql_mode is not listed as set', 'shell-test.mjs', [['deploy/provision/effective.mjs', " || k === 'HYPERDRIVE_SQL_MODE'", '']]);
 mutant('the block prints an override VALUE', 'shell-test.mjs', [['deploy/provision/effective.mjs', "overridesSet(env).join(' ')", "overridesSet(env).map((k) => `${k}=${env[k]}`).join(' ')"]]);
 
 // pagefeather#4489: the rule of which static files may be public

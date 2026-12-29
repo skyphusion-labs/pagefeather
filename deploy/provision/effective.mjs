@@ -14,7 +14,8 @@ export const OVERRIDE_NAMES = [
   'A_MAIN', 'A_PACKS_DIR', 'WP_MAIN', 'DISPATCHER', 'PLUGINS', 'IMPORT_PLUGINS',
 ];
 
-export const overridesSet = (env, names = OVERRIDE_NAMES) => names.filter((k) => env[k] !== undefined && env[k] !== '');
+// #4514: an empty HYPERDRIVE_SQL_MODE is a choice (no mode, so the default is off) and is listed. No other empty value is.
+export const overridesSet = (env, names = OVERRIDE_NAMES) => names.filter((k) => env[k] !== undefined && (env[k] !== '' || k === 'HYPERDRIVE_SQL_MODE'));
 
 async function nameOf(ctx, path, fetchImpl) {
   try {

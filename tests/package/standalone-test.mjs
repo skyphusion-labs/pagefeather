@@ -330,6 +330,8 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     add.code === 0 && ![secret, TOKEN, 'hidden-user'].some((v) => (add.out + add.err).includes(v))
       && !existsSync(adminFile) && !existsSync(retryFile) && !existsSync(retryFile + '.lock'));
 
+  const emptyMode = await go(['preview', 'add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none', '--json'], st, { env: { ...baseEnv, HYPERDRIVE_SQL_MODE: '' } });
+  ok('#4514 preview add lists an empty HYPERDRIVE_SQL_MODE, which turns the default off', emptyMode.code === 0 && JSON.parse(emptyMode.out).overrides.includes('HYPERDRIVE_SQL_MODE'), `${emptyMode.err} ${emptyMode.out}`);
   const wp = await go(['preview', 'add', '--kind', 'wp', 'blog'], st);
   ok('human preview identifies the SQLite database and R2',
     wp.code === 0 && ['SQLite', 'pf-sa-blog-media'].every((v) => wp.out.includes(v))
@@ -1417,6 +1419,17 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     const em = makeCf(); const rem = await go(A1, em, { env: { ...baseEnv, HYPERDRIVE_SQL_MODE: value }, extra: { onboard: onboardStub(em) } });
     const got = em.scripts.get('mystore')?.meta.bindings.find((b) => b.name === 'HYPERDRIVE_SQL_MODE')?.text;
     ok(`#4514 one command: an explicit ${value ? 'mode' : 'empty mode'} wins over the onboard mode`, rem.code === 0 && em.scripts.has('mystore') && got === (value || undefined), `${rem.code} ${rem.err} ${got}`);
+  }
+  // #4514: a mode that is not on the list is refused before anything is made, the billed database first of all.
+  for (const [label, value, args] of [['--planetscale, a lower case mode', 'no_engine_substitution', A1],
+    ['--planetscale, a space after the comma', 'ERROR_FOR_DIVISION_BY_ZERO, NO_ENGINE_SUBSTITUTION', A1],
+    ['attach', 'no_engine_substitution', ['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'aws:us-east-1']],
+    ['preview', 'no_engine_substitution', ['preview', 'add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none']]]) {
+    const st = makeCf({ hyperdrive: { id: HD, origin: { scheme: 'mysql', host: 'db.example.test' } } });
+    const ob = onboardStub(st);
+    const res = await go(args, st, { env: { ...baseEnv, HYPERDRIVE_SQL_MODE: value }, extra: { onboard: ob } });
+    ok(`#4514 a bad sql_mode, ${label}: refused with the name and the list, and nothing is made`, res.code === 2 && /HYPERDRIVE_SQL_MODE must be a comma list of these mode names: .*NO_ENGINE_SUBSTITUTION/.test(res.err)
+      && !st.writes().length && !ob.calls.length, `${res.code} ${res.err} ${st.writes().length} ${ob.calls.length}`);
   }
   // an explicit --placement wins over the derived one; 'host' from onboard is no placement at all
   const pl = makeCf(); const rpl = await go([...A1, '--placement', 'gcp:us-east4'], pl, { extra: { onboard: onboardStub(pl) } });
