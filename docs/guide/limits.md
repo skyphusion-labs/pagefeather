@@ -610,8 +610,29 @@ On b-dosql PHP runs one unit of work at a time per site, so two requests never i
 
 These limits apply to recovery:
 - After a commit point. A DDL statement, an outbound HTTP call with a method other than GET, HEAD or OPTIONS, or an R2 copy or delete closes the frame, and what ran before it is kept. A call that is refused before it is sent does not close the frame (#4549). On the built-in database, a checkout can fail after a plugin has sent data to an outside service, such as a payment. The order can then stay in the store while its stock change and its email are lost, and the cart is full again. If the shopper tries again, the store can get a second order and a second payment; in our test the retry was accepted. After a failed checkout, check the orders, the stock and the payment service. We measured this with a failure that we injected, not a real one, and we do not know how often a real one occurs there. For a store, use the MySQL option. We did not test this failure there ([#4542](https://github.com/skyphusion-labs/pagefeather/issues/4542)).
-- When recovery fails. The frame is then stranded and PHP is refused until a recovery works.
+- When recovery fails. The frame is then stranded and PHP is refused until a recovery works. See [When the database is full](#when-the-database-is-full-4573).
 - For R2 files. They are outside the Durable Object's transaction.
+
+### When the database is full (#4573)
+
+A rollback writes the old rows back, so it needs free room. A full database has little.
+
+**What the engine does now.** It frees each undo row as soon as its row is restored. It also keeps about 2.4 MB of each built-in database in a reserve table, `_wp_undo_reserve`. When it rolls back a request, it drops the table in the same transaction and uses that room. A rollback that fails keeps the reserve. A `ROLLBACK` that PHP code runs does not use it. An ordinary request does not write to the reserve.
+
+**What the reserve costs.** It takes about 2.4 MB of Durable Object storage for each site. It counts toward your storage limit, and your content cannot use it. The engine makes it again after a rollback and after an import with `replace=1`, which writes about 2.4 MB (3 rows) again.
+
+**When it does not help.**
+- A database that has no room for the reserve does not get one. The log has one `undo-reserve-failed` line, and requests are not blocked. A new isolate tries again.
+- A site that was stranded before it had a reserve does not get one while it is stranded. Freeing each undo row can still let it recover. It did not always do so in our local test.
+
+**If recovery still fails.**
+- The engine tries again on later requests. PHP is refused until one works. `/_dbimport`, `/_dbexport` and the WP-CLI endpoint answer 503 `recovery-pending`, so they are not a way out, and you cannot take a new backup.
+- Do not edit or delete `_wp_undo`.
+- If the database is at the storage limit of Workers Free, a move to Workers Paid raises the limit ([Cloudflare limits](https://developers.cloudflare.com/durable-objects/platform/limits/)). We did not test a recovery after that move.
+- For a standalone Worker, you can restore an earlier `pagefeather worker backup` to a new name. You lose the changes after that backup.
+- There is no other supported way yet.
+
+**How we tested it.** Local `node:sqlite` with `PRAGMA max_page_count`, not Cloudflare. We killed requests on a full database, with 6 row sizes from 200 bytes to 1.9 MB. With the reserve, all 52 that changed rows recovered. Without it, 15 of 52 recovered. We did not measure a Durable Object at its storage limit.
 
 ### A rollback cannot undo a remote action (#3852)
 
