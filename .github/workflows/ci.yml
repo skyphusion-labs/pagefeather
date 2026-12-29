@@ -1051,6 +1051,7 @@ jobs:
           node --test runtime/tests/operator-headers.test.mjs
           node --test runtime/tests/r2-trace.test.mjs
           node --test runtime/tests/upload-scope.test.mjs
+          node --test runtime/tests/deno-media-range.test.mjs
           node --test runtime/tests/conformance-reset-gate.test.mjs
           python3 -I tests/wfp/admin-mem-test.py
       - name: Restore the pinned WordPress files from the cache (#4693)

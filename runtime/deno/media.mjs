@@ -9,6 +9,14 @@ function byteRange(request, size) {
 	return { offset, length: end - offset };
 }
 
+// #4969: R2 reads the whole object for a Range header that is malformed or names several ranges. byteRange gets only one
+// range that can be read; one that it can read and cannot serve is still an error.
+function isOneRange(header) {
+	const match = /^bytes=(\d*)-(\d*)$/.exec(header);
+	if (!match || (!match[1] && !match[2])) return false;
+	return !match[1] || !match[2] || Number(match[1]) <= Number(match[2]);
+}
+
 function matchesEtag(header, etag) {
 	return header?.split(',').some((item) => {
 		const tag = item.trim().replace(/^W\//, '');
@@ -54,7 +62,7 @@ export function sqliteMedia(database) {
 			if (range instanceof Headers) {
 				const header = range.get('range');
 				const ifRange = range.get('if-range');
-				if (header && (!ifRange || ifRange === object.httpEtag)) {
+				if (header && isOneRange(header) && (!ifRange || ifRange === object.httpEtag)) {
 					object.range = byteRange(header, object.size);
 					({ offset, length } = object.range);
 				}
