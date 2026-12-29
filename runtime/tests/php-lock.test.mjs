@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { r2op, deleteFrameR2 } from '../index/r2-ops.mjs';
 import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight, OUTBOUND_PROGRESS_CAP_MS, keepRunAlive, CLAIM_EXPIRY_MS } from '../php-lock.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
+import { txnRecover } from '../index/db-bridge.mjs';
 
 // A fake clock: timers run in time order when advanced, with the microtasks between them drained.
 function fakeClock() {
@@ -1289,4 +1290,24 @@ test('#4902 index.js gives the rollback cleanup the run it started in', () => {
 	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 	const body = src.slice(src.indexOf('function deleteFrameR2(req, keys, progress) {')).split('\n}')[0];
 	assert.match(body, /const epoch = runEpoch;[\s\S]*deleteFrameR2WithState\(req, keys, r2State, progress, \(\) => epoch === runEpoch\)/);
+});
+
+// The recovery's cleanup as it is wired: txnRecover calls the two-argument deleteFrameR2 of index.js, run from its source.
+test('#4902 the cleanup that txnRecover starts stops when its run is ended', async () => {
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const fn = src.slice(src.indexOf('function deleteFrameR2(req, keys, progress) {')).split('\n}')[0] + '\n}';
+	const w = endedRun({ keys: ['a', 'b'] });
+	const run = new Function('deleteFrameR2WithState', 'r2State', `let runEpoch = 0;
+		${fn}
+		return { deleteFrameR2, end: () => { runEpoch++; } };`)(deleteFrameR2, w.r2State);
+	const undo = () => ({ recover: () => ({ req: 'r1', r2: ['a', 'b'] }) });
+	const g = w.hold('delete a');
+	const done = txnRecover(null, null, undo, run.deleteFrameR2);
+	await g.at;
+	run.end();
+	w.end();
+	w.files.set('b', 'new b');
+	g.open();
+	await done;
+	assert.deepEqual([w.files.get('b'), w.changes], ['new b', []]);
 });
