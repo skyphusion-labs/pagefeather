@@ -12,6 +12,8 @@ export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 // a small marker (php/r2-uploads.php). 20 MB is the Images binding input limit.
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 export const STAGE_MIN_BYTES = 1024 * 1024;
+// #4913: how long a write waits for an unanswered delete of the same key before it fails.
+export const PENDING_DELETE_WAIT_MS = 5000;
 
 // The type of a file from its first bytes, and whether it looks like markup or code.
 function sniff(b) {
@@ -67,6 +69,7 @@ async function imageJob(B, job, state) {
 	const out = await h.output({ format: job.format, ...(job.quality ? { quality: job.quality } : {}) });
 	const bytes = new Uint8Array(await out.response().arrayBuffer());
 	if (job.dest) {
+		await afterPendingDelete(job.dest, state);
 		await uploadIntentMark(B, job.dest, state); // #1039: a sub-size written by the Images binding is a created key too
 		await B.put(job.dest, bytes, { httpMetadata: { contentType: job.format } });
 	}
@@ -120,11 +123,21 @@ async function r2opInner(op, state, noteFailure) {
 			const o = await B.head(op.key);
 			return o ? { ok: true, found: true, size: o.size, mtime: Math.floor(o.uploaded.getTime() / 1000) } : { ok: true, found: false };
 		}
+		// #4913: r2-uploads.php asks this when it opens a file to write. PHP ignores an error of the put at close.
+		if (op.op === 'wait') {
+			try {
+				await afterPendingDelete(op.key, state);
+			} catch {
+				return { ok: true, busy: true };
+			}
+			return { ok: true };
+		}
 		if (op.op === 'put') {
 			// #352: a put may become an orphan if the request rolls back (its attachment rows go). Logged for the sweep.
 			if (dbState.undoLog && dbState.undoLog.frameOpen()) console.log(JSON.stringify({ m: 'frame-r2-put', key: String(op.key).slice(0, 200) }));
 			// #1039: a key this request CREATES is recorded before the put, so a proven rollback deletes it. An overwrite is
 			// never recorded: the old bytes are gone either way, and a kept row may point at the key.
+			await afterPendingDelete(op.key, state); // #4913: before the record below, which heads the key
 			await uploadIntentMark(B, op.key, state); // #1039, approach A: an upload's created file is marked first
 			await r2RecordIfNew(B, op.key, state);
 			await B.put(op.key, b64decode(op.body), { httpMetadata: { contentType: op.type || 'application/octet-stream' } });
@@ -132,6 +145,7 @@ async function r2opInner(op, state, noteFailure) {
 		}
 		if (op.op === 'copy') {
 			// Copy inside R2 (rename, staged uploads). The bytes never go to PHP.
+			await afterPendingDelete(op.to, state); // #4913
 			try {
 				if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-copy'); // #352: may replace bytes
 			} catch (e) {
@@ -219,12 +233,16 @@ async function r2RecordIfNew(B, key, state) {
 }
 // #1039: delete the R2 keys a rolled-back request created, and their name reservations (#946). True when every key went
 // (then the record is forgotten); false keeps the record, and the caller must not claim that nothing was saved.
-export async function deleteFrameR2(req, keys, state) {
+// #4913: progress is from a caller that gives up after a bound: once progress.stop is true no further delete is
+// sent, and progress.sent counts the deletes that were.
+export async function deleteFrameR2(req, keys, state, progress) {
 	const { dbState } = state;
 	if (!keys || !keys.length) return true;
+	let deleted = 0;
 	let failed = 0;
 	let skipped = 0;
 	for (const k of keys) {
+		if (progress?.stop) break;
 		// The list comes from _wp_frame_r2, a table in the SQLite site statements run on: never delete a deploy-owned key.
 		if (isDeployOwned(k)) {
 			skipped++;
@@ -232,14 +250,35 @@ export async function deleteFrameR2(req, keys, state) {
 		}
 		try {
 			await releaseReservedKey(k, state);
-			await state.env.MEDIA.delete(k);
+			if (progress?.stop) break; // the release answered after the bound: the file stays
+			if (progress) progress.sent++;
+			await sendDelete(k, state);
+			deleted++;
 		} catch {
 			failed++;
 		}
 	}
-	console.log(JSON.stringify({ m: 'frame-r2-deleted', req, n: keys.length - failed - skipped, failed, skipped }));
-	if (!failed && dbState.undoLog && dbState.sqlDb) dbState.undoLog.r2Forget(dbState.sqlDb, req);
-	return failed === 0;
+	const left = keys.length - deleted - failed - skipped;
+	console.log(JSON.stringify({ m: 'frame-r2-deleted', req, n: deleted, failed, skipped, ...(left ? { left } : {}) }));
+	if (!failed && !left && dbState.undoLog && dbState.sqlDb) dbState.undoLog.r2Forget(dbState.sqlDb, req);
+	return failed === 0 && !left;
+}
+// #4913: a delete that was sent and has not answered can still land. It is kept by key, so that a write of the
+// same key waits for it and the delete cannot remove the new file.
+function sendDelete(key, state) {
+	const pending = (state.pendingDeletes ||= new Map());
+	const sent = state.env.MEDIA.delete(key);
+	const settled = Promise.allSettled([pending.get(key), sent]);
+	pending.set(key, settled);
+	settled.then(() => { if (pending.get(key) === settled) pending.delete(key); });
+	return sent;
+}
+async function afterPendingDelete(key, state) {
+	const sent = state.pendingDeletes?.get(key);
+	if (!sent) return;
+	let timer;
+	const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('an earlier delete of this file has not finished, so it was not written')), state.pendingDeleteWaitMs ?? PENDING_DELETE_WAIT_MS); });
+	try { await Promise.race([sent, late]); } finally { clearTimeout(timer); }
 }
 // #1039, approach A (upload-intent.mjs): the R2 keys the PHP request now running created, or null when this
 // is not approach A. One PHP run at a time (withPhp), so one slot. Each new key is marked before its put.

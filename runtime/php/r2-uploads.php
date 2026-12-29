@@ -459,6 +459,11 @@ class R2_Uploads_Stream {
 			}
 			return true;
 		}
+		// #4913: ask now. PHP ignores a failed put at close, and file_put_contents() and copy() then report success.
+		$w = self::call( array( 'op' => 'wait', 'key' => $this->key ) );
+		if ( $w && ! empty( $w['busy'] ) ) {
+			return false;
+		}
 		$this->buf = fopen( 'php://temp', 'w+b' );
 		if ( 'x' === $m ) {
 			// Exclusive create always heads. A cached absent value must not skip this head.

@@ -335,11 +335,18 @@ async function abandonRun(info = {}) {
 	dropRuntime();
 	console.log(JSON.stringify({ m: 'php-lock', iso: ISOLATE_ID, event: 'run-ended', epoch: runEpoch, undone: rb ? rb.undone : null, ...info }));
 	// The other rollback sites delete the frame's R2 files too (deleteFrameR2, #1039); the ended run's files go with its rows.
-	// #4913: last, after all shared state, and bounded. The lock is held, so no run can reuse a name during the delete.
+	// #4913: last, after all shared state, and bounded. At the bound no further delete is sent, and r2-ops makes a
+	// later write wait for the one that is out. A file not deleted stays in the bucket with its reservation: the
+	// upload sweep does not remove it on every site.
+	const progress = { stop: false, sent: 0 };
 	let timer;
 	try {
-		if (rb && rb.r2 && rb.r2.length) await Promise.race([deleteFrameR2(rb.req, rb.r2), new Promise((r) => { timer = setTimeout(r, ENDED_R2_DELETE_MS); })]);
-	} catch { /* a leftover file is swept by the upload sweep */ } finally { clearTimeout(timer); }
+		if (rb && rb.r2 && rb.r2.length) await Promise.race([deleteFrameR2(rb.req, rb.r2, progress), new Promise((r) => { timer = setTimeout(() => {
+			progress.stop = true;
+			console.log(JSON.stringify({ m: 'frame-r2-deleted', req: rb.req, left: rb.r2.length - progress.sent }));
+			r();
+		}, ENDED_R2_DELETE_MS); })]);
+	} catch { /* the files stay in the bucket */ } finally { clearTimeout(timer); }
 	freeHead({ epoch: runEpoch });
 }
 function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, held = false, signal = null, priority = 0, ctx = null, endOnCancel = false, staleAction = 'wait' } = {}) {
@@ -474,8 +481,8 @@ let lastOrigin = null;
 const ORIGIN_KEY = 'skyphusion-origin';
 
 // Keep the two-argument rollback callback used by txnRecover.
-function deleteFrameR2(req, keys) {
-	return deleteFrameR2WithState(req, keys, r2State);
+function deleteFrameR2(req, keys, progress) {
+	return deleteFrameR2WithState(req, keys, r2State, progress);
 }
 
 // Read the live Worker state when each HTTP hop uses it.

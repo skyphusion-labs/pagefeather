@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { r2op, deleteFrameR2 } from '../index/r2-ops.mjs';
 import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight, OUTBOUND_PROGRESS_CAP_MS, keepRunAlive, CLAIM_EXPIRY_MS } from '../php-lock.mjs';
 
 // A fake clock: timers run in time order when advanced, with the microtasks between them drained.
@@ -832,14 +833,14 @@ test('#1359: the timer of a cancelled run that no longer holds the lock ends not
 });
 
 // #4913: two shed-path waiters end the same stuck run. abandonRun is the text of index.js, on the real lock.
-function abandonHarness({ deleteFrameR2, deadline = (fn, ms) => setTimeout(fn, ms) }) {
+function abandonHarness({ deleteFrameR2, deadline = (fn, ms) => setTimeout(fn, ms), keys = ['k'] }) {
 	const h = cancelHarness({ stallMs: 30000 });
 	const state = { drops: 0, mailState: { tickMail: null, pendingEmails: [] }, cron: { cronMoreGate: null }, oc: [] };
 	const text = engineSrc().match(/^async function abandonRun\(info = \{\}\) \{\n[\s\S]*?\n\}/m)[0];
 	const made = new Function('phpLock', 'deleteFrameR2', 'setTimeout', 'clearTimeout', 'ENDED_R2_DELETE_MS', 'state', `
 		let runEpoch = 0, liveRuns = 1, runRelease = null, runtimeDrops = 0, ENV = {};
 		const holdEndedRunMail = () => { state.mailState.pendingEmails = []; }, endDbRun = () => {}, dbHandler = null;
-		const dbState = { sqlDb: {}, sqlStorage: {}, undoLog: { rollbackFrame: () => (runEpoch === 1 ? { req: 'r1', r2: ['k'], undone: 1 } : null) } };
+		const dbState = { sqlDb: {}, sqlStorage: {}, undoLog: { rollbackFrame: () => (runEpoch === 1 ? { req: 'r1', r2: ${JSON.stringify(keys)}, undone: 1 } : null) } };
 		const ocReqForget = () => { state.oc.push('forgot'); }, oc = {}, mailState = state.mailState, cron = state.cron, rt = { bootPromise: null };
 		const dropRuntime = () => { state.drops++; }, ISOLATE_ID = 'i', console = { log() {} };
 		${text}
@@ -912,4 +913,121 @@ test('#4913: an end that was cancelled with its request is done again by a later
 	await turns(h.c);
 	assert.equal(h.seen.started, 1);
 	assert.equal(h.seen.most, 1);
+});
+
+// #4913: the delete loop of the ended run and a write of the next run, with the real r2-ops on a bucket whose
+// deletes answer only when the test says so (the delete applies when it answers).
+function slowBucket(names) {
+	const files = new Map(names.map((n) => [n, 'old']));
+	const held = [];
+	return {
+		files, held,
+		answerAll: async () => { while (held.length) held.shift()(); await new Promise((r) => setImmediate(r)); },
+		head: async (k) => (files.has(k) ? { size: 3 } : null),
+		get: async (k) => (files.has(k) ? { body: files.get(k), httpMetadata: {} } : null),
+		put: async (k) => { files.set(k, 'new'); },
+		delete: (k) => new Promise((r) => { held.push(() => { files.delete(k); r(); }); }),
+	};
+}
+const IMAGES = { input: () => ({ transform() { return this; }, output: async () => ({ response: () => new Response('new') }) }) };
+const writers = {
+	put: (key) => ({ op: 'put', key, body: btoa('new') }),
+	'copy target': (key) => ({ op: 'copy', from: 'src', to: key }),
+	'image target': (key) => ({ op: 'image', src: 'src', dest: key, format: 'image/webp' }),
+};
+async function endedWithSlowDelete(names) {
+	const bucket = slowBucket([...names, 'src']);
+	const forgotten = [];
+	const r2State = { dbState: { sqlDb: null, undoLog: null }, stats: { r2: {} }, env: { MEDIA: bucket, IMAGES }, pendingDeleteWaitMs: 1000 };
+	const h = abandonHarness({ keys: names, deleteFrameR2: (req, keys, progress) => deleteFrameR2(req, keys, r2State, progress) });
+	h.run(never, null);
+	await turns(h.c);
+	await h.abandonRun();
+	return { bucket, r2State, forgotten };
+}
+for (const [name, op] of Object.entries(writers)) {
+	test(`#4913: ${name}: a name later in the list is not deleted after the bound`, async () => {
+		const { bucket, r2State } = await endedWithSlowDelete(['a', 'b']);
+		assert.equal((await r2op(op('b'), r2State)).ok, true);
+		await bucket.answerAll();
+		await bucket.answerAll();
+		assert.equal(bucket.files.get('b'), 'new');
+		assert.equal(bucket.files.has('a'), false, 'the delete that was sent did land');
+	});
+	test(`#4913: ${name}: the write waits for the delete already sent on its name`, async () => {
+		const { bucket, r2State } = await endedWithSlowDelete(['a']);
+		const write = r2op(op('a'), r2State);
+		await new Promise((r) => setTimeout(r, 20));
+		assert.equal(bucket.files.get('a'), 'old', 'nothing written while the delete is out');
+		await bucket.answerAll();
+		assert.equal((await write).ok, true);
+		assert.equal(bucket.files.get('a'), 'new');
+	});
+	test(`#4913: ${name}: a delete that passes the wait bound fails the write`, async () => {
+		const { bucket, r2State } = await endedWithSlowDelete(['a']);
+		r2State.pendingDeleteWaitMs = 20;
+		const reply = await r2op(op('a'), r2State);
+		assert.equal(reply.ok, false);
+		assert.match(reply.error, /earlier delete/);
+		assert.equal(bucket.files.get('a'), 'old', 'not written');
+		await bucket.answerAll();
+		assert.equal((await r2op(op('a'), r2State)).ok, true, 'written once the delete has answered');
+		assert.equal(bucket.files.get('a'), 'new');
+	});
+}
+
+test('#4913: the write check answers like a write, without writing', async () => {
+	const { bucket, r2State } = await endedWithSlowDelete(['a']);
+	r2State.pendingDeleteWaitMs = 20;
+	assert.deepEqual(await r2op({ op: 'wait', key: 'a' }, r2State), { ok: true, busy: true });
+	assert.deepEqual(await r2op({ op: 'wait', key: 'other' }, r2State), { ok: true });
+	await bucket.answerAll();
+	assert.deepEqual(await r2op({ op: 'wait', key: 'a' }, r2State), { ok: true });
+	assert.equal(bucket.files.has('a'), false, 'it wrote nothing');
+});
+
+test('#4913: at the bound the log gives how many files were left, and no name', async () => {
+	const lines = [];
+	const log = console.log;
+	console.log = (l) => lines.push(String(l));
+	try {
+		const { bucket } = await endedWithSlowDelete(['secret-name-a', 'secret-name-b', 'secret-name-c']);
+		await bucket.answerAll();
+		assert.equal(bucket.files.has('secret-name-b'), true);
+	} finally { console.log = log; }
+	const out = lines.join('\n');
+	assert.match(out, /"m":"frame-r2-deleted"[^\n]*"left":2/);
+	assert.equal(out.includes('secret-name'), false);
+});
+
+test('#4913: a first claimer that releases late leaves the second claimer and the next run alone', async () => {
+	for (const when of ['while the second claimer still holds the lock', 'after the next run has started']) {
+		const h = cancelHarness({ stallMs: 30000 });
+		let started = 0;
+		h.run(never, null);
+		await turns(h.c);
+		h.run(() => { started++; return never(); }, null, { staleAction: 'wait' });
+		h.run(async () => { started++; }, null, { staleAction: 'wait' });
+		await turns(h.c);
+		const first = h.lock.claimHead();
+		await h.c.advance(CLAIM_EXPIRY_MS);
+		const second = h.lock.claimHead();
+		if (when.startsWith('while')) {
+			assert.equal(first(), false, when);
+			await turns(h.c);
+			assert.equal(started, 0, when);
+			assert.equal(second(), true);
+		} else {
+			assert.equal(second(), true);
+			await turns(h.c);
+			assert.equal(first(), false, when);
+		}
+		await turns(h.c);
+		assert.equal(started, 1, when);
+	}
+});
+
+test('#4913: the shipped bound on the R2 delete is below the claim expiry', () => {
+	const ms = Number(engineSrc().match(/^const ENDED_R2_DELETE_MS = (\d+);/m)[1]);
+	assert.ok(ms > 0 && ms < CLAIM_EXPIRY_MS);
 });
