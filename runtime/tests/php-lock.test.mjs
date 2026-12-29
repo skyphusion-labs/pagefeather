@@ -1001,6 +1001,21 @@ test('#4913: at the bound the log gives how many files were left, and no name', 
 	assert.equal(out.includes('secret-name'), false);
 });
 
+test('#4913: at the bound the log counts the files that did go', async () => {
+	const lines = [];
+	const bucket = slowBucket(['a', 'b']);
+	const slow = bucket.delete;
+	bucket.delete = async (k) => (k === 'a' ? void bucket.files.delete(k) : slow(k));
+	const r2State = { dbState: { sqlDb: null, undoLog: null }, stats: { r2: {} }, env: { MEDIA: bucket } };
+	const h = abandonHarness({ keys: ['a', 'b'], log: (l) => lines.push(String(l)), deleteFrameR2: (req, keys, progress) => deleteFrameR2(req, keys, r2State, progress) });
+	h.run(never, null);
+	await turns(h.c);
+	await h.abandonRun();
+	const line = JSON.parse(lines.find((l) => l.includes('frame-r2-deleted')));
+	await bucket.answerAll();
+	assert.deepEqual([line.n, line.left], [1, 1]);
+});
+
 test('#4913: a first claimer that releases late leaves the second claimer and the next run alone', async () => {
 	for (const when of ['while the second claimer still holds the lock', 'after the next run has started']) {
 		const h = cancelHarness({ stallMs: 30000 });
@@ -1062,6 +1077,15 @@ test('#4913: the rollback record is forgotten only when every file went', async 
 	await stopped.answerAll();
 	assert.equal(await done, false);
 	assert.deepEqual(forgotten, ['all']);
+	// The only delete (or the last one) answers after the bound: a retry of the id may own the record by now.
+	const late = { stop: false, deleted: 0 };
+	const last = slowBucket(['a']);
+	const answered = deleteFrameR2('retried', ['a'], state(last), late);
+	await new Promise((r) => setImmediate(r));
+	late.stop = true;
+	await last.answerAll();
+	assert.equal(await answered, true);
+	assert.deepEqual(forgotten, ['all'], 'the record is left alone');
 });
 
 // The other two deletes of r2-ops: a write of the next run waits for them too.

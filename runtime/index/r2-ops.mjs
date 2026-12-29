@@ -260,7 +260,8 @@ export async function deleteFrameR2(req, keys, state, progress) {
 	}
 	const left = keys.length - deleted - failed - skipped;
 	if (!progress?.stop) console.log(JSON.stringify({ m: 'frame-r2-deleted', req, n: deleted, failed, skipped }));
-	if (!failed && !left && dbState.undoLog && dbState.sqlDb) dbState.undoLog.r2Forget(dbState.sqlDb, req);
+	// After a stop the record is left: a retry with the same id may have written its own by now (arm() clears an old one).
+	if (!progress?.stop && !failed && dbState.undoLog && dbState.sqlDb) dbState.undoLog.r2Forget(dbState.sqlDb, req);
 	return failed === 0 && !left;
 }
 // #4913: a delete that was sent and has not answered can still land. It is kept by key, so that a write of the
