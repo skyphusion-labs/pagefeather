@@ -22,7 +22,7 @@ _KEY_OK = re.compile(r"^run/[A-Za-z0-9/_.-]{1,200}$")
 
 
 # The retry of a record GET (pagefeather#3843). Only a GET, and only on an answer that says nothing about the object: 0 (no answer), 429 and 5xx. A 404, a 403 or any other status is
-# final at once, and a 200 is judged by the caller (MAC, chain). PUT, DELETE and LIST are sent once.
+# final at once, and a 200 is judged by the caller (MAC, chain). A page of a LIST is read again the same way (#4893). PUT and DELETE are sent once.
 GET_WAITS = (1.0, 3.0)   # seconds before the second and the third attempt: at most 3 attempts for one object
 GET_BUDGET_S = 120.0     # seconds one pass (one store object) may ADD: waits plus repeat attempts. No repeat starts at or past it
 
@@ -142,7 +142,7 @@ class R2:
             q = {"list-type": "2", "prefix": prefix}
             if token:
                 q["continuation-token"] = token
-            c, body = self._call("GET", None, q)
+            c, body = self.retry(lambda: self._call("GET", None, q))
             if c != 200:
                 raise R2Refused("LIST_UNREADABLE")
             txt = body.decode("utf-8", "replace")

@@ -99,7 +99,7 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
         print("COLLECT verdict source baseline=%s commit=%s mode=%s" % (v["baseline"], v["commit"], v["mode"]) if v else "COLLECT verdict source not read")
     # The artifact is written first, so the issues and the PR still post; the run itself is red (ernst #2778 finding 1; #4658).
     # A verdict word that is not "pass" does NOT fail this step: the `verdict` job makes the run red, so "Re-run failed jobs" never repeats this job.
-    return 1 if set(out["codes"]) & {"LEFTOVERS_PAST_DEADLINE", "BASELINE_UNREAD", "COMMIT_UNREAD", "OUTBOX_WRITE", "OUTBOX_UNREADABLE", "DELIVERY_GAVE_UP"} else 0
+    return 1 if set(out["codes"]) & {"LEFTOVERS_PAST_DEADLINE", "BASELINE_UNREAD", "COMMIT_UNREAD", "OUTBOX_WRITE", "OUTBOX_UNREADABLE", "NEWER_UNREAD", "DELIVERY_GAVE_UP"} else 0
 
 
 def _store(sec):
@@ -189,10 +189,11 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
     if made is not None:
         print("pr exists", made)
     elif wants_pr:
-        files, newer = {}, []
+        files, newer, was = {}, [], {}   # was: the blob id of each file of the checkout that this job rewrites (#4893)
         if out["rows"]:
             out["rows"] = R.release_label(api, out["rows"])   # #4218: from the tag list, never from the artifact; open_pr validates the rows again
             old_results = open(results).read()
+            was["docs/results.md"] = R.blob_id(results)
             newer = R.newer_in(old_results, out.get("newer", []))
             new_results = R.apply_rows(old_results, out["rows"], newer)
             files["docs/results.md"] = new_results
@@ -201,6 +202,7 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
                                         failures_tag=out["tag"] if out.get("failures") else None, failures_dir=os.path.join(os.path.dirname(results), "results", "failures"))   # the run files of the checkout the PR is built from (pagefeather#3146)
             if new_readme != old_readme:   # Only the rows of a full round change the table (#4731).
                 files["README.md"] = new_readme
+                was["README.md"] = R.blob_id(readme)
         if out.get("summary"):   # #4176: the one new file of the masked evidence, built here from the validated rows
             path, text = R.summary_file(out)
             files[path] = text
@@ -210,7 +212,7 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
         if out.get("failures"):   # #3215: the one failing-test file, built here from the validated names; open_pr refuses an incomplete one before any API call
             path, text = R.failures_file(out)
             files[path] = text
-        print("pr", R.open_pr(api, out, files, redo="outbox" in out, newer=newer))   # redo: existing_pr above read that this round has no PR
+        print("pr", R.open_pr(api, out, files, redo="outbox" in out, newer=newer, was=was))   # redo: existing_pr above read that this round has no PR
     return 0
 
 

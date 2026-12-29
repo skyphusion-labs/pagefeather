@@ -141,6 +141,13 @@ UNDELIVERED_MUTANTS = [   # (name, [edits], tests of verdict_test.py Undelivered
      ["test_a_redelivered_round_names_the_newer_rounds_and_goes_above_their_rows"]),
     ("every issue of a redelivery counts a closed one", [('n < out.get("kept_issues", 0)', "again", "collect_main.py")], ["test_a_closed_issue_does_not_hide_a_problem_of_this_pass"]),
     ("no issue of the kept copy counts a closed one", [('n < out.get("kept_issues", 0)', "False", "collect_main.py")], ["test_a_closed_issue_of_the_kept_copy_is_not_opened_again"]),
+    ("a changed results file on main is written over", [('if cur.get("sha") != old:', "if False:", "results.py")],
+     ["test_a_results_pr_from_an_old_results_file_is_refused", "test_a_results_pr_from_an_old_readme_is_refused"]),
+    ("a failed read of the newer rounds reads as a bad copy", [("            unread = True\n", "            bad.append(run_id)\n", "collect.py")],
+     ["test_a_failed_read_of_the_newer_rounds_is_not_a_bad_copy"]),
+    ("a LIST is sent once", [('c, body = self.retry(lambda: self._call("GET", None, q))', 'c, body = self._call("GET", None, q)', "r2.py")], ["test_one_failed_list_is_read_again"]),
+    ("every newer round is said to stay in the README", [('any(line.startswith("| " + ROUND_EPIC + " ") and _row_of(line, [t]) for line in lines)', "True", "results.py")],
+     ["test_a_newer_canary_round_is_not_said_to_stay_in_the_readme"]),
     ("the give-up pass opens a closed verdict issue again", [('{"REDELIVERY", "DELIVERY_GAVE_UP"}', '{"REDELIVERY"}', "collect_main.py")],
      ["test_the_give_up_pass_does_not_open_a_closed_verdict_issue_again"]),
 ]
