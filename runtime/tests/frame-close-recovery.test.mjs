@@ -8,6 +8,7 @@ import { createUndoLog } from '../undo-log.mjs';
 import { txnRecover, txnEndStrict, txnEnd, undoFor, createDbState } from '../index/db-bridge.mjs';
 import { ocReqBegin } from '../index/object-cache.mjs';
 import { cronFrame } from '../index/cron.mjs';
+import { fetchRuntimeObject } from '../index/object-request.mjs';
 import { engineSrc } from './engine-src.mjs';
 
 function site() {
@@ -227,5 +228,40 @@ test('#3990 the recovery of a cron leg deletes the files of the rolled-back requ
 	assert.deepEqual(calls, [['A', ['k1']]]);
 	const src = engineSrc();
 	assert.match(src.slice(src.indexOf('const cronCtx = {')).split('};')[0], /deleteFrameR2: \(req, keys\) => deleteFrameR2\(req, keys\)/);
+});
+// #4900: arm() rolls a left transaction back first, and throws when the storage fails there.
+test('#4900 a cron leg whose arm cannot roll a left transaction back is deferred; the next one recovers', async () => {
+	const s = site();
+	await s.start('A');
+	s.write("INSERT INTO t (id, v) VALUES (2, 'before')");
+	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'begin' }).ok, true);
+	s.write("UPDATE t SET v = 'new' WHERE id = 1");
+	s.ctl.failOn = /DELETE FROM _wp_undo/;
+	let ran = 0;
+	assert.deepEqual(await quietErr(() => cronLeg(s, async () => { ran++; })), { deferred: 'frame-stranded' });
+	assert.equal(ran, 0);
+	assert.equal(s.u.stranded(), true);
+	s.ctl.failOn = null;
+	await cronLeg(s, async () => { ran++; });
+	assert.equal(ran, 1);
+	assert.equal(s.value(), 'v7200');
+});
+test('#4900 a request whose arm throws gets the retryable 503, not an error, and runs no PHP', async (t) => {
+	let armed = 0;
+	const log = { recover: () => null, arm: () => { armed++; throw new Error('storage reset'); }, stranded: () => armed > 0, end: () => {} };
+	const effect = () => { throw new Error('unexpected work'); };
+	const storage = { sql: { exec: effect }, getAlarm: async () => Date.now() + 10000, get: async () => null, put: async () => {}, delete: async () => {}, setAlarm: async () => {}, transactionSync: effect };
+	const object = { env: { DB_IN_DO: 'on', SITE_ORIGIN: 'https://site.example' }, ctx: { storage, waitUntil: (p) => p.catch(() => {}) } };
+	const state = { ORIGIN_HEADER: 'x-wp-public-origin', mailState: {}, dbState: {}, packs: { storage: null }, phpLock: { configure() {} }, undo: () => log,
+		siteOrigin: () => 'https://site.example', rt: {}, phpPending: 0, runEpoch: 1, evictDrain: { draining: false }, async withPhp(fn) { return fn(); }, fault: { stallResumes: [] }, turnstileSlot: { set() {}, clear() {} },
+		phpShedMs: () => 0, memIdOf: async () => ({}), handle: effect, runEndedResponse: effect, dropRuntime() {}, stats: {}, oc: {} };
+	const lines = [];
+	t.mock.method(console, 'log', (l) => lines.push(String(l)));
+	const response = await fetchRuntimeObject.call(object, state, new Request('https://site.example/', { headers: { 'x-wp-public-origin': 'https://site.example' } }));
+	assert.equal(response.status, 503);
+	assert.equal(response.headers.get('retry-after'), '5');
+	assert.equal(armed, 1);
+	assert.equal(state.phpPending, 0);
+	assert.ok(lines.some((l) => l.includes('"arm-failed"')));
 });
 async function quietErr(fn) { const e = console.error; console.error = () => {}; try { return await fn(); } finally { console.error = e; } }
