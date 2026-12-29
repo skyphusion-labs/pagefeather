@@ -654,7 +654,8 @@ class Command(unittest.TestCase):
 
 
 class Write(unittest.TestCase):
-    """`--write` on a copy of the tree with its docs and README, in a throwaway git repo (#4810)."""
+    """`--write` on a copy of the tree with its docs and README, in a throwaway git repo (#4810). Of the run files the copy
+    holds the pinned rounds only, so no round is owed when a test starts, whatever the committed tree holds (#4936)."""
 
     PLANTED_ROUNDS = ("cqyyyy", "cqzzzz")
 
@@ -665,12 +666,16 @@ class Write(unittest.TestCase):
         for rel in ("README.md", "tests/ci/" + NB.BASELINE_NAME, "tests/conformance/pins.env"):
             os.makedirs(os.path.dirname(os.path.join(self.d, rel)), exist_ok=True)
             shutil.copy(os.path.join(ROOT, rel), os.path.join(self.d, rel))
+        self.path = os.path.join(self.d, "tests", "ci", NB.BASELINE_NAME)
+        pinned = {r["tag"] + ".md" for r in NB.load(self.path)["pinned_rounds"]}
+        folder = os.path.join(self.d, *FR.FAILURES_DIR.split("/"))
+        for name in set(os.listdir(folder)) - pinned:
+            os.remove(os.path.join(folder, name))
         self.git("init", "-q")
         self.commit()
         patcher = mock.patch.object(NB, "_pins_at", lambda root, sha: NB._pins(self.d))
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.path = os.path.join(self.d, "tests", "ci", NB.BASELINE_NAME)
         self.data = base()
 
     def bytes(self):
@@ -691,6 +696,20 @@ class Write(unittest.TestCase):
                 secs[(kind, "wc")] = {"state": FR.READ, "names": sorted(names), "unreadable": 0, "recording": "unknown"}
             run = {"tag": tag, "date": "2026-12-27", "sha": self.data["pinned_rounds"][0]["main"], "mode": "round", "sections": secs}
             self.write("%s/%s.md" % (FR.FAILURES_DIR, tag), FR.render_file(run).decode("ascii"))
+
+    def test_a_round_that_is_not_pinned_in_the_source_tree_does_not_reach_the_copy(self):
+        # A results PR holds such a round: the pin is a PR of its own (#4827), so the source tree of these tests can owe one (#4936).
+        source = self.d   # this copy is the source tree of a second setUp
+        owed = ("cqwwww", "cqxxxx")
+        self.plant(owed, [PLANTED])
+        self.assertEqual(NB.list_state(source, self.data)[0], sorted(owed))
+        with mock.patch.dict(globals(), {"ROOT": source}):
+            self.setUp()
+        self.assertNotEqual(self.d, source)
+        before = self.bytes()
+        code, out, err = self.run_write()
+        self.assertEqual((code, self.bytes()), (0, before), err)
+        self.assertIn("name_baseline: write: no change", out)
 
     def test_on_the_committed_tree_it_changes_no_byte(self):
         before = self.bytes()
