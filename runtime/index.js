@@ -845,7 +845,7 @@ const objectRequestContext = {
 const runtimeAlarmContext = {
 	dbState, stats, rt, dropRuntime, sqlMeter, ledgerLog, SPIKE_CRON_GRACE_MS, lfs, cronCtx, boot, oc,
 	evictDrain, // #3294 (REVIEW-3312-ERNST F7): no cron leg starts while the object drains for /_evict
-	mailState, PURGE_STATE_KEY, ORIGIN_KEY, deleteFrameR2, undo,
+	mailState, PURGE_STATE_KEY, ORIGIN_KEY, deleteFrameR2, undo, withPhp: (fn, o) => withPhp(fn, o),
 	get ENV() { return ENV; },
 	set ENV(value) { ENV = value; },
 	get ledgerActive() { return ledgerActive; },

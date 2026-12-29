@@ -16,7 +16,7 @@ import { ocSettle } from './object-cache.mjs';
 export async function runRuntimeAlarm(workerState) {
 	const {
 		dbState, stats, rt, dropRuntime, sqlMeter, ledgerLog, SPIKE_CRON_GRACE_MS, lfs, cronCtx, boot,
-		mailState, PURGE_STATE_KEY, ORIGIN_KEY, deleteFrameR2, undo,
+		mailState, PURGE_STATE_KEY, ORIGIN_KEY, deleteFrameR2, undo, withPhp,
 	} = workerState;
 	// Phase 2 (#185): run due background work (Action Scheduler + WP-Cron) off the request
 	// path, so deferred WC order emails fire with no traffic. DISABLE_WP_CRON stays on; this
@@ -111,7 +111,10 @@ export async function runRuntimeAlarm(workerState) {
 			dbState.sqlDb = sql;
 			dbState.sqlStorage = sql ? this.ctx.storage : null;
 			const realTxn = sql && this.env.REAL_TRANSACTIONS !== 'off';
-			if (realTxn) await txnRecover(sql, this.ctx.storage, undo, deleteFrameR2);
+			// #4951: under the PHP lock, as the leg's own recovery is (cronFrame): it deletes files.
+			if (realTxn) await withPhp(async () => {
+				await txnRecover(sql, this.ctx.storage, undo, deleteFrameR2);
+			});
 			let cr;
 			let mail = null;
 			try {

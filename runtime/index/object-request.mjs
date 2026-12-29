@@ -42,6 +42,9 @@ import { probeArm, traceColo, PROBE_TRACED_HEADER } from '../placement-probe.mjs
 const checkPlace = onePlace(0);
 const checkHoldMs = (env) => 2 * (2 * CONNECT_MS + queryTimeoutMs(env) + END_MS);
 
+// #4951: how long a /_frame probe waits for the PHP lock before it answers without a recovery.
+const FRAME_PROBE_WAIT_MS = 5000;
+
 export async function fetchRuntimeObject(workerState, raw) {
 	const {
 		sqlImport, PHP_ENGINE, ENGINE_RECYCLE_MIB, BUILD_ID, dbState, fault, WRITE_LOSS_EVENT, oc,
@@ -79,7 +82,14 @@ export async function fetchRuntimeObject(workerState, raw) {
 	if (objectUrl.pathname === '/_frame') {
 		const db = env.DB_IN_DO === 'on' ? this.ctx.storage.sql : null;
 		if (!db || env.REAL_TRANSACTIONS === 'off') return Response.json({ frame: null, reason: 'no undo log' });
-		await txnRecover(db, this.ctx.storage, undo, deleteFrameR2);
+		// #4951: the recovery deletes files, so it takes the PHP lock as a request does: no other request saves a file between two
+		// deletes, and the end of an unrelated run does not stop them. A probe that waits past the bound answers the frame as it
+		// is (an open frame proves nothing), and the next request recovers it.
+		await withPhp(async () => {
+			dbState.sqlDb = db;
+			dbState.sqlStorage = this.ctx.storage;
+			await txnRecover(db, this.ctx.storage, undo, deleteFrameR2);
+		}, { shedMs: FRAME_PROBE_WAIT_MS });
 		return Response.json({ frame: undo(env).status(db, objectUrl.searchParams.get('id') || '') });
 	}
 	// #1215: the #969 email-due wake from an approach A request that does not own the cron (emailDueToCron): what #969

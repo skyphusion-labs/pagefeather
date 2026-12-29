@@ -84,7 +84,25 @@ def mailreq(tag, seam, res, key, timeout=240):
     except Exception as e: res[key] = (0, str(e))
     res[key + "_done"] = time.time()
 def stalls(): return len(re.findall(r'"fault-inject"[^\n]*"at":"stall"', log()))
+# The interleave is read from the ORDER of the server's own lines, not from when A's client got its answer (#4951: that answer
+# waits for the /_frame probe, which queues behind B for the PHP lock). B's stall line: B is mid-run with its mail queued. A's
+# late settle (its late statement refused, epoch 1, and its "released") must come after that line and before B's "released".
+# The two "released" lines are told apart by how long the run took: A stalls for 16000 ms, B for 9000 ms.
+def releases(lines, lo, hi):
+    out = []
+    for i, l in enumerate(lines):
+        m = re.search(r'"event":"released","ranMs":(\d+)', l)
+        if m and lo <= int(m.group(1)) < hi: out.append(i)
+    return out
+def a_released(lines): return releases(lines, 15000, 10**9)
+def interleaved(lines):
+    stall = [i for i, l in enumerate(lines) if '"fault-inject"' in l and '"at":"stall"' in l]
+    refused = [i for i, l in enumerate(lines) if '"event":"late-statement-refused","epoch":1}' in l]
+    a_end, b_end = a_released(lines), releases(lines, 9000, 15000)
+    if len(stall) < 2 or not (refused and a_end and b_end): return False
+    return stall[1] < refused[0] < b_end[0] and stall[1] < a_end[0] < b_end[0]
 res = {}
+mark = len(log())
 sent0, held0, ended0, s0 = count(r'"m":"email-sent"'), count(r'"m":"email-held"'), count(r'"event":"run-ended"'), stalls()
 ta = threading.Thread(target=mailreq, args=("a", {"x-pf-fault": "sql-fail", "x-pf-fault-stall": "pf1633_after_a", "x-pf-fault-stall-ms": "16000"}, res, "a"))
 ta.start()
@@ -108,7 +126,14 @@ tb = threading.Thread(target=mailreq, args=("b", {"x-pf-fault": "sql-fail", "x-p
 tb.start(); tb.join(120); ta.join(60)
 time.sleep(5)
 print("  case 3: A answered %s, B answered %s" % (res.get("a", ("none",))[0], res.get("b", ("none",))[0]))
-check("case 3: the interleave happened: A settled late while B was mid-run (B started, then A answered, then B answered)", res["b_start"] + 2 < res.get("a_done", 0) < res.get("b_done", 0))
+lines = log()[mark:].splitlines()
+happened = interleaved(lines)
+check("case 3: the interleave happened: A settled late while B was mid-run (B stalled, then A's late settle, then B ended)", happened)
+# The control for that check, on this run's own lines: A's late settle moved after B's end, or before B's stall, must not pass.
+late = [i for i, l in enumerate(lines) if '"event":"late-statement-refused"' in l or i in a_released(lines)]
+moved = [lines[i] for i in late]; rest = [l for i, l in enumerate(lines) if i not in late]
+check("case 3: control: A settling after B's end does not count as the interleave", happened and not interleaved(rest + moved))
+check("case 3: control: A settling before B started does not count as the interleave", happened and not interleaved(moved + rest))
 print("  case 3: A answered %.1f s and B %.1f s after B started" % (res.get("a_done", 0) - res["b_start"], res.get("b_done", 0) - res["b_start"]))
 check("case 3: A did not answer a 2xx (it was ended)", res.get("a", (0,))[0] >= 400 or res.get("a", (0,))[0] == 0)
 check("case 3: B answered 200", res.get("b", (0,))[0] == 200)

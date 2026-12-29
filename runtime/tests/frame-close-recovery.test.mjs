@@ -9,6 +9,10 @@ import { txnRecover, txnEndStrict, txnEnd, undoFor, createDbState } from '../ind
 import { ocReqBegin } from '../index/object-cache.mjs';
 import { cronFrame } from '../index/cron.mjs';
 import { fetchRuntimeObject } from '../index/object-request.mjs';
+import { runRuntimeAlarm } from '../index/alarm-driver.mjs';
+import { deleteFrameR2 } from '../index/r2-ops.mjs';
+import { createPhpLock } from '../php-lock.mjs';
+import { frameProvesRollback } from '../write-loss.mjs';
 import { engineSrc } from './engine-src.mjs';
 
 function site() {
@@ -44,6 +48,84 @@ function site() {
 	return { db, storage, u, ctl, quiet, forgotten: () => forgets, write, value, recover, start, close };
 }
 
+// #4951: /_frame and the alarm recovered a frame outside the PHP lock. The recovery deletes files, so another request ran
+// between two of its deletes, and the end of an unrelated run stopped it. The real lock, undo log and delete loop.
+function recoveryRig() {
+	const s = site();
+	const lock = createPhpLock({ staleMs: 60000, log: () => {} });
+	const files = new Map([['k1', 'A'], ['k2', 'A']]);
+	const reached = Promise.withResolvers();
+	const gate = Promise.withResolvers();
+	const MEDIA = { delete: async (k) => { if (k === 'k1') { reached.resolve(); await gate.promise; } files.delete(k); } };
+	const recover = s.u.recover;
+	let due = true;
+	s.u.recover = (...a) => { if (!due) return recover.apply(s.u, a); due = false; return { req: 'A', r2: ['k1', 'k2'] }; };
+	Object.assign(s.storage, { sql: s.db });
+	const state = { runEpoch: 1, phpPending: 0, lastSpikeEndAt: 0, SPIKE_CRON_GRACE_MS: 0, mailState: { pendingEmails: [] }, dbState: {}, packs: { storage: null },
+		phpLock: lock, undo: () => s.u, withPhp: (fn, o) => lock.run(fn, o), stats: {}, lfs: {}, rt: {}, oc: {}, sqlMeter: { reset() {} } };
+	const r2State = { dbState: state.dbState, env: { MEDIA } };
+	// index.js deleteFrameR2: the run that calls is the run the loop belongs to.
+	state.deleteFrameR2 = (req, keys, progress) => { const epoch = state.runEpoch; return deleteFrameR2(req, keys, r2State, progress, () => epoch === state.runEpoch); };
+	return { s, lock, files, reached, gate, state };
+}
+const recoveryCallers = {
+	'the /_frame probe': ({ s, state }) => fetchRuntimeObject.call({ env: { DB_IN_DO: 'on' }, ctx: { storage: s.storage } }, state, new Request('https://do.internal/_frame?id=A')),
+	'the alarm': ({ s, state }) => {
+		const values = new Map();
+		const storage = Object.assign(s.storage, { get: async (k) => values.get(k), put: async (k, v) => values.set(k, v), delete: async (k) => values.delete(k), getAlarm: async () => Date.now() + 30_000 });
+		state.cronCtx = { getEnv: () => ({ A_CRON: 'on' }), withPhp: async () => ({ deferred: 'fixture' }) };
+		const object = { env: { DB_IN_DO: 'on', SITE_ORIGIN: 'https://site.example', A_CRON: 'on' }, ctx: { storage }, cronIdle: async () => ({ idle: false }), async sendDuePurge() {} };
+		return runRuntimeAlarm.call(object, state);
+	},
+};
+const turns = () => new Promise((r) => setTimeout(r, 5));
+for (const [name, call] of Object.entries(recoveryCallers)) {
+	test(`#4951 ${name}: a request cannot save a file between the deletes of the recovery, which then lose it`, async (t) => {
+		t.mock.method(console, 'log', () => {});
+		const rig = recoveryRig();
+		const recovering = call(rig);
+		await rig.reached.promise;
+		const next = rig.lock.run(async () => { rig.files.set('k2', 'B'); });
+		await turns();
+		rig.gate.resolve();
+		await Promise.all([recovering, next]);
+		assert.deepEqual([...rig.files], [['k2', 'B']]);
+	});
+	test(`#4951 ${name}: the end of an unrelated run does not stop the recovery`, async (t) => {
+		t.mock.method(console, 'log', () => {});
+		const rig = recoveryRig();
+		const stuck = Promise.withResolvers();
+		const unrelated = rig.lock.run(() => stuck.promise);
+		await turns();
+		const recovering = call(rig);
+		await turns();
+		rig.state.runEpoch++; // the lock ends the unrelated run (index.js abandonRun) and frees the lock
+		rig.lock.forceRelease();
+		await turns();
+		rig.gate.resolve();
+		stuck.resolve();
+		await Promise.all([recovering, unrelated]);
+		assert.deepEqual([...rig.files], []);
+	});
+}
+test('#4951 a /_frame probe that waits 5 s for the lock answers, gives no proof of rollback and deletes nothing', async (t) => {
+	t.mock.method(console, 'log', () => {});
+	const rig = recoveryRig();
+	const stuck = Promise.withResolvers();
+	const holder = rig.lock.run(() => stuck.promise); // another run holds the real lock for longer than the probe waits
+	await turns();
+	rig.s.u.status = () => ({ state: 'open' });
+	const t0 = Date.now();
+	const response = await recoveryCallers['the /_frame probe'](rig);
+	const waitedMs = Date.now() - t0;
+	const { frame } = await response.json();
+	stuck.resolve();
+	await holder;
+	assert.ok(waitedMs >= 4900 && waitedMs < 15_000, `answered after ${waitedMs} ms`);
+	assert.deepEqual(frame, { state: 'open' });
+	assert.equal(frameProvesRollback(frame), false);
+	assert.equal(rig.files.size, 2);
+});
 const failures = {
 	'the seam': { endFailOn: true },
 	'the active flag write': /UPDATE _wp_undo_state SET active = 0/,
