@@ -54,7 +54,7 @@ Latency is being worked on, and it is one reason Pagefeather is pre-alpha.
 ## Before you install
 
 - The site gets a `workers.dev` address. There is no `site hostname` command for this install ([support matrix](support-matrix.md)).
-- Mail and a rate limiting rule need your own domain (a zone), and `site add` has no option for a domain or a mail sender. On a `workers.dev` site with no sender, mail is dropped while `wp_mail()` still says it was sent ([#2623](https://github.com/skyphusion-labs/pagefeather/issues/2623); [limits](limits.md#the-top-60-plugins-sprint-pc1202)).
+- A new site sends no email, and `site add` has no option for a domain or a mail sender. See [Turn on email](start-here.md#turn-on-email). A rate limiting rule also needs your own domain (a zone).
 - `site add` takes no plugin or theme input ([#3247](https://github.com/skyphusion-labs/pagefeather/issues/3247)).
 
 ## What you need

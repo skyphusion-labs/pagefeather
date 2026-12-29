@@ -531,7 +531,7 @@ Workers for Platforms uses an Outbound Worker, which blocks the direct TCP conne
 With the SMTP option set, deactivating the SMTP plugin or switching it to the default PHP mailer causes
 `wp_mail_failed` without falling back to the platform mail queue. See the [live mail plugin results](../engineering/plugins.md#live-mail-feature-checks-2026-12-15) for the SMTP2GO API and WP Mail SMTP outcomes (#1754).
 
-**Mail with no sender.** With no sender (a `workers.dev` site with no `MAIL_FROM`, for example), the default mail queue drops each message and only the Worker log says so, but `wp_mail()` still returns true (#2623).
+**Mail with no sender.** With no sender (a `workers.dev` site with no `MAIL_FROM`, for example), the default mail queue takes no message: `wp_mail()` returns false, `wp_mail_failed` fires, and Site Health shows a critical item (a recommendation when a plugin uses `pre_wp_mail`). This applies to releases after 0.8.0; in 0.8.0 and older, `wp_mail()` still returns true and the email is dropped. See [Turn on email](start-here.md#turn-on-email). A message that was already in the mail queue when the site lost its sender is not sent; the Worker log says so (`email-queue-no-sender`). A stored retry stays for its next try, and Site Health counts it when the tries run out. A demo site sends no mail on purpose, and its `wp_mail()` still returns true.
 
 **SMTP port on Cloudflare.** Use port 465. A b-dosql send on port 587 failed once, cause unknown, and approach A has no passing run on 587 (#2622).
 

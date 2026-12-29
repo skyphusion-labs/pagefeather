@@ -133,7 +133,7 @@ The token in `CLOUDFLARE_API_TOKEN` must be able to: deploy Workers (Workers Scr
 
 ### Mail for b-dosql
 
-`b-dosql` has no mail program either. `php/wp-mail-queue.php` hands each `wp_mail()` to the Worker, which sends it with the `send_email` binding after the request. The From address is `MAIL_FROM` when you set it. When you do not, and the site host is a domain that can send (not `workers.dev`), the address is `wordpress@<that host>`. A `workers.dev` site sends nothing until you set `MAIL_FROM`. The display name is `MAIL_FROM_NAME` only. It is not the name WooCommerce, and it is not `wordpress@skyphusionwp.dev`, unless you set that address yourself for a demo.
+`b-dosql` has no mail program either. `php/wp-mail-queue.php` hands each `wp_mail()` to the Worker, which sends it with the `send_email` binding after the request. The From address is `MAIL_FROM` when you set it. When you do not, and the site host is a domain that can send (not `workers.dev`), the address is `wordpress@<that host>`. A `workers.dev` site sends nothing until you set `MAIL_FROM`: until then `wp_mail()` returns false and Site Health says that the site cannot send email. The display name is `MAIL_FROM_NAME` only. It is not the name WooCommerce, and it is not `wordpress@skyphusionwp.dev`, unless you set that address yourself for a demo.
 
 The binding can send from that one address. A different From on the message becomes the Reply-To, except an address that cannot receive mail (`example.com`, `workers.dev`, and the other reserved names). The domain has to be onboarded for Email Sending or the send fails. The c1 mail section below says how to onboard a domain. `skyphusionwp.dev` is one such domain only when you set `MAIL_FROM` to an address on it.
 

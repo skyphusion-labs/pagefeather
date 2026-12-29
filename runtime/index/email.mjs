@@ -5,8 +5,7 @@
 //   mail   the mail state object, created once in index.js (mailState there):
 //          { tickMail, cronRunSink, objStorage, inCronLeg, pendingEmails, emailDueRequest }.
 //          Read as mail.field at the point of use, never copied across an await.
-// A missing env is NOT checked here: demoLocked, precheckRecipients and sender read a missing env as
-// "feature off" (see runtime/tests/email-area.test.mjs for what that does today).
+// A missing env has no sender: emailOp refuses the message (#4870).
 import { sender, replyTo, deliverableRecipients, bindingAddress, precheckRecipients } from '../mail-from.mjs';
 import { emailQueueEnabled, chunkBatch, isDeadLetterQueue, handleQueuedEmail } from '../email-queue.mjs';
 import { boundedWait, TIMED_OUT } from '../promise-bound.mjs';
@@ -17,10 +16,22 @@ import { createTickMail } from '../email-handoff.mjs';
 import { drainRetries, DEAD_PREFIX, scrub, permanentRefusal, splitFailures, storeFirstFailures } from '../email-retry.mjs';
 import { demoLocked } from '../site-lock.mjs';
 import { emailFaultRejects } from '../fault-inject.mjs';
+import { smtpPluginRelay } from '../plugin-smtp.mjs';
 
 // The alarm waits at most this long for the deferred-email sends, so a stuck or throttled
 // env.EMAIL.send cannot hold the alarm until the DO wall-clock kills it (#194).
 export const SEND_TIMEOUT_MS = 5000;
+
+// #4870: can the mail queue send from this site? The one condition: emailOp and both send legs use it, so wp_mail
+// is never told "sent" for a message that a send leg drops.
+export function hasQueueSender(env) {
+	return Boolean(env && env.EMAIL && sender(env));
+}
+// #4870: a site whose WordPress mail has no way out, for Site Health. A demo site sends none on purpose; with
+// SMTP_PLUGIN_RELAY the SMTP plugin sends, so wp_mail never comes to the queue (wp-mail-queue.php).
+export function siteHasNoSender(env) {
+	return !demoLocked(env) && !hasQueueSender(env) && !smtpPluginRelay(env);
+}
 
 // Async email (issue #185): PHP's wp_mail hands the message here (the isolate has no
 // mail transport). Record it fast and return so checkout never waits on the send. The
@@ -47,6 +58,12 @@ export function emailOp(email, env, mail, stats) {
 		refusal = { refused: pc.refused.length, of: total, reason: pc.reason, retry: false };
 	}
 	if (!pc.send.length) return { ok: true, queued: false, ...refusal };
+	// #4870: with no sender the send leg drops the message, so wp_mail returns false. A count, never an address.
+	if (!demoLocked(env) && !hasQueueSender(env)) {
+		if (mail.tickMail) mail.tickMail.counts.failed++;
+		console.log(JSON.stringify({ '@event': 'email-no-sender', m: 'email-no-sender', recipients: pc.send.length }));
+		return { ok: false, error: 'this site has no mail sender' };
+	}
 	const toSend = refusal ? { ...email, to: pc.send } : email;
 	if (mail.tickMail) {
 		return Promise.resolve(mail.tickMail.op(toSend)).then((r) => {
@@ -209,7 +226,12 @@ export async function mailRetryDrain(env, storage, stats) {
 	await mailRetryArm(storage, out.next);
 	return out;
 }
+// noSender (#4870) is its own field: it says nothing about the count of dead letters.
 export async function mailDeadForHealth(env, mail) {
+	const out = await deadForHealth(env, mail);
+	return siteHasNoSender(env) ? { ...out, noSender: true } : out;
+}
+async function deadForHealth(env, mail) {
 	try {
 		const st = env && env.PHP_IN_DO === 'on' ? mail.objStorage : null;
 		if (st) return { ok: true, dead: await mailDeadCount(st) };
@@ -248,7 +270,7 @@ export function sendPending(env, stats, mail) {
 // through the send_email binding. Returns a promise of { sent, failed }, or null for an empty list.
 export function sendListOutcome(env, toSend, stats, mail) {
 	if (!toSend.length) return null;
-	if (!env || !env.EMAIL || !sender(env)) {
+	if (!hasQueueSender(env)) {
 		console.log('email send: ' + toSend.length + ' dropped, MAIL_FROM or the send_email binding is not set');
 		return Promise.resolve({ sent: 0, failed: 0 });
 	}
@@ -303,7 +325,12 @@ export async function deliverQueuedEmail(msg, env, stats) {
 	return handleQueuedEmail(
 		msg,
 		async (email) => {
-			if (!env || !env.EMAIL || !sender(env)) return { attempted: 0, failed: 0 };
+			if (!hasQueueSender(env)) {
+				// #4870: queued before the site lost its sender. Acked (a retry cannot send it either), and said.
+				const to = email && email.to;
+				if (!demoLocked(env)) console.log(JSON.stringify({ '@event': 'email-queue-no-sender', m: 'email-queue-no-sender', recipients: (Array.isArray(to) ? to : [to]).filter(Boolean).length }));
+				return { attempted: 0, failed: 0 };
+			}
 			const results = sendEmail(env, email, stats);
 			if (!results.length) return { attempted: 0, failed: 0 };
 			const rs = await Promise.allSettled(results);
