@@ -61,7 +61,7 @@ export async function stageUpload(req, env) {
 }
 
 // Source from R2, transforms by the Images binding, result to R2 (if dest).
-async function imageJob(B, job, state, live) {
+async function imageJob(B, job, state, live, current) {
 	const o = await B.get(job.src);
 	if (!o) throw new Error('source not found: ' + job.src);
 	let h = state.env.IMAGES.input(o.body);
@@ -71,7 +71,7 @@ async function imageJob(B, job, state, live) {
 	if (job.dest) {
 		await afterPendingDelete(job.dest, state);
 		live();
-		await uploadIntentMark(B, job.dest, state); // #1039: a sub-size written by the Images binding is a created key too
+		await uploadIntentMark(B, job.dest, state, current); // #1039: a sub-size written by the Images binding is a created key too
 		live();
 		await B.put(job.dest, bytes, { httpMetadata: { contentType: job.format } });
 	}
@@ -145,7 +145,7 @@ async function r2opInner(op, state, noteFailure, current) {
 			// never recorded: the old bytes are gone either way, and a kept row may point at the key.
 			await afterPendingDelete(op.key, state); // #4913: before the record below, which heads the key
 			live();
-			await uploadIntentMark(B, op.key, state); // #1039, approach A: an upload's created file is marked first
+			await uploadIntentMark(B, op.key, state, current); // #1039, approach A: an upload's created file is marked first
 			await r2RecordIfNew(B, op.key, state, current);
 			live();
 			await B.put(op.key, b64decode(op.body), { httpMetadata: { contentType: op.type || 'application/octet-stream' } });
@@ -166,7 +166,7 @@ async function r2opInner(op, state, noteFailure, current) {
 			const o = await B.get(op.from);
 			if (!o) return { ok: true, found: false };
 			live();
-			await uploadIntentMark(B, op.to, state); // #1039: as a put
+			await uploadIntentMark(B, op.to, state, current); // #1039: as a put
 			await r2RecordIfNew(B, op.to, state, current); // #1039: as a put
 			live();
 			await B.put(op.to, o.body, { httpMetadata: { contentType: op.type || o.httpMetadata?.contentType || 'application/octet-stream' } });
@@ -197,12 +197,12 @@ async function r2opInner(op, state, noteFailure, current) {
 			return { ok: true, found: true, format: i.format, width: i.width, height: i.height, size: i.fileSize };
 		}
 		if (op.op === 'image') {
-			const bytes = await imageJob(B, op, state, live);
+			const bytes = await imageJob(B, op, state, live, current);
 			return { ok: true, size: bytes.length, ...(op.body ? { body: b64encode(bytes) } : {}) };
 		}
 		if (op.op === 'images') {
 			// Several Images jobs in parallel (sub-sizes of one upload).
-			const results = await Promise.allSettled((op.jobs || []).map((j) => imageJob(B, j, state, live)));
+			const results = await Promise.allSettled((op.jobs || []).map((j) => imageJob(B, j, state, live, current)));
 			const failed = results.filter((x) => x.status === 'rejected').map((x) => String(x.reason));
 			// #4919: PHP records these and does not list them as sizes. An older plugin reads only `failed`.
 			const failedKeys = (op.jobs || []).filter((j, i) => results[i].status === 'rejected').map((j) => j.dest);
@@ -320,10 +320,10 @@ async function afterPendingDelete(key, state) {
 }
 // #1039, approach A (upload-intent.mjs): the R2 keys the PHP request now running created, or null when this
 // is not approach A. One PHP run at a time (withPhp), so one slot. Each new key is marked before its put.
-async function uploadIntentMark(B, key, state) {
+async function uploadIntentMark(B, key, state, current = () => true) {
 	const run = state.uploadRun; // of the run that asked: by the time the mark is in, the field can hold the next run's list
 	if (!run) return;
-	const mark = await markNewKey(B, key, { reqId: state.runCallId || '', log: (e) => console.log(JSON.stringify(e)) });
+	const mark = await markNewKey(B, key, { reqId: state.runCallId || '', current, log: (e) => console.log(JSON.stringify(e)) });
 	if (mark.marked) run.push(String(key));
 }
 // The sweep at the start of a media upload, at most once per 10 minutes per site.

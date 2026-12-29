@@ -62,7 +62,7 @@ test('referenceQuery: one statement, hex literals only, meta_key equality on bot
 	assert.doesNotMatch(q.sql, /o'brien|brien/, 'the name never appears as text');
 	assert.match(q.sql, /X'[0-9a-f]+'/);
 	assert.match(q.sql, /wp_postmeta/);
-	assert.match(q.sql, /WHERE meta_key = '_wp_attached_file' AND meta_value = /);
+	assert.match(q.sql, /WHERE meta_key = '_wp_attached_file' AND \(meta_value = [^()]*\([^()]*\) OR meta_value LIKE /);
 	assert.match(q.sql, /WHERE meta_key = '_wp_attachment_metadata' AND /);
 	assert.equal(referenceQuery('wp_', 'invoices/x.pdf'), null, 'not under uploads/: never deleted');
 	assert.equal(referenceQuery('wp_', 'uploads/fonts/x.woff2'), null, 'fonts/ is not the dated attachment shape');
@@ -82,18 +82,20 @@ test('referenceQuery: one statement, hex literals only, meta_key equality on bot
 // A fake bucket and database for the sweep decision. list() ignores limit, so a test can prove the cap.
 function world({ files = {}, markers = {}, attached = {}, metas = [] } = {}) {
 	const objects = new Map();
-	for (const [k, v] of Object.entries(files)) objects.set(k, { body: v, uploaded: new Date(0) });
-	for (const [k, at] of Object.entries(markers)) objects.set(markerKey(k), { body: '{}', uploaded: new Date(at) });
+	let version = 0;
+	const stored = (body, uploaded) => ({ body, uploaded, etag: 'v' + ++version });
+	for (const [k, v] of Object.entries(files)) objects.set(k, stored(v, new Date(0)));
+	for (const [k, at] of Object.entries(markers)) objects.set(markerKey(k), stored('{}', new Date(at)));
 	const deleted = [];
 	let listedLimit = null;
 	const bucket = {
 		async list({ prefix, limit }) {
 			listedLimit = limit;
-			return { objects: [...objects.entries()].filter(([k]) => k.startsWith(prefix)).map(([key, o]) => ({ key, uploaded: o.uploaded })), truncated: false };
+			return { objects: [...objects.entries()].filter(([k]) => k.startsWith(prefix)).map(([key, o]) => ({ key, uploaded: o.uploaded, etag: o.etag })), truncated: false };
 		},
 		async delete(k) { deleted.push(k); objects.delete(k); },
-		async head(k) { return objects.has(k) ? { size: 1 } : null; },
-		async put(k, body) { objects.set(k, { body, uploaded: new Date() }); },
+		async head(k) { const o = objects.get(k); return o ? { size: 1, uploaded: o.uploaded, etag: o.etag } : null; },
+		async put(k, body) { objects.set(k, stored(body, new Date())); },
 	};
 	const calls = [];
 	const query = async (sql) => {
@@ -101,9 +103,10 @@ function world({ files = {}, markers = {}, attached = {}, metas = [] } = {}) {
 		if (!/UNION ALL/.test(sql) || (sql.match(/UNION ALL/g) || []).length !== 1) return { ok: false, error: 'expected one statement' };
 		const hexes = [...sql.matchAll(/X'([0-9a-f]*)'/g)].map((m) => Buffer.from(m[1], 'hex').toString('utf8'));
 		const rel = hexes[0] || '';
-		const needle = hexes[1] || '';
+		const tail = hexes.find((h) => h.startsWith('/'));
+		const needle = hexes[hexes.length - 1] || '';
 		const rows = [];
-		if (attached[rel]) rows.push(['a', rel]);
+		for (const v of Object.keys(attached)) if (v === rel || (tail && v.endsWith(tail))) rows.push([v === rel ? 'a' : 'p', v]);
 		for (const meta of metas) if (needle && String(meta).includes(needle)) rows.push(['m', meta]);
 		return { ok: true, columns: ['k', 'v'], rows };
 	};
@@ -301,7 +304,7 @@ test('a new key gets a marker whose body is the request id and the time', async 
 test('an overwrite makes no marker, and the file put still runs', async () => {
 	const puts = [];
 	const bucket = {
-		async head() { return { size: 4 }; },
+		async head(k) { return k.startsWith(MARKER_PREFIX) ? null : { size: 4 }; },
 		async put(k) { puts.push(k); },
 	};
 	const mark = await markNewKey(bucket, 'uploads/2026/11/a.png', { reqId: 'req-9', now: 1, log: () => {} });
@@ -363,12 +366,97 @@ for (const tracking of [true, false]) {
 	});
 }
 
+// #4952
+const KEY = 'uploads/2026/11/report.csv';
+const later = () => Date.now() + STALE_MS + 60000;
+const sweepLater = (w, over = {}) => sweepUploadOrphans({ bucket: w.bucket, query: w.query, prefix: 'wp_', now: later(), log: w.log, ...over });
+const run = (w, id, list = []) => ({ env: { MEDIA: w.bucket }, dbState: {}, stats: { r2: {} }, runCallId: id, uploadRun: list });
+
+for (const op of ['put', 'copy']) {
+	test(`#4952 a ${op} over a file that an ended run left marked owns the mark, and its answer clears it`, async () => {
+		const w = world({ files: { [KEY]: 'a', 'staging/s': 'b' }, markers: { [KEY]: OLD } });
+		const before = w.objects.get(markerKey(KEY)).etag;
+		const b = run(w, 'req-b');
+		const req = op === 'put' ? { op, key: KEY, body: '' } : { op, from: 'staging/s', to: KEY };
+		w.bucket.get = async () => ({ body: 'b' });
+		assert.equal((await r2op(req, b)).ok, true);
+		assert.deepEqual(b.uploadRun, [KEY]);
+		assert.notEqual(w.objects.get(markerKey(KEY)).etag, before, 'the mark is new, so a sweep does not take it while B runs');
+		await clearMarkers(w.bucket, b.uploadRun);
+		assert.equal((await sweepLater(w)).deleted, 0);
+		assert.equal(w.objects.has(KEY), true);
+	});
+}
+
+test('#4952 a mark that cannot be renewed is still owned by the run that wrote the file', async () => {
+	const w = world({ files: { [KEY]: 'a' }, markers: { [KEY]: OLD } });
+	const put = w.bucket.put;
+	w.bucket.put = async (k, v) => { if (k.startsWith(MARKER_PREFIX)) throw new Error('r2 down'); return put(k, v); };
+	const b = run(w, 'req-b');
+	assert.equal((await r2op({ op: 'put', key: KEY, body: '' }, b)).ok, true);
+	assert.deepEqual(b.uploadRun, [KEY]);
+});
+
+test('#4952 a run that the lock ended while HEAD was open writes no mark', async () => {
+	const w = world({});
+	let current = true;
+	w.bucket.head = async () => { current = false; return null; };
+	const a = run(w, 'req-a');
+	assert.equal((await r2op({ op: 'put', key: KEY, body: '' }, a, undefined, () => current)).ok, false);
+	assert.deepEqual([...w.objects.keys()], []);
+	assert.deepEqual(a.uploadRun, []);
+});
+
+for (const [what, during] of [
+	['a retry wrote the file again', async (w) => { await r2op({ op: 'put', key: KEY, body: '' }, run(w, 'req-b')); }],
+	['the mark went', async (w) => { await w.bucket.delete(markerKey(KEY)); }],
+]) {
+	test(`#4952 the sweep keeps the file when ${what} after it read the mark`, async () => {
+		const w = world({ files: { [KEY]: 'a' }, markers: { [KEY]: OLD } });
+		const released = [];
+		const r = await sweepUploadOrphans({ bucket: w.bucket, query: async (sql) => { const answer = await w.query(sql); await during(w); return answer; }, prefix: 'wp_', now: NOW, log: w.log, release: async (k) => released.push(k) });
+		assert.equal(w.objects.has(KEY), true);
+		assert.deepEqual([r.deleted, released], [0, []]);
+	});
+}
+
+test('#4952 the sweep keeps the file and the mark when it cannot read the mark again', async () => {
+	const w = world({ files: { [KEY]: 'a' }, markers: { [KEY]: OLD } });
+	w.bucket.head = async () => { throw new Error('r2 down'); };
+	const r = await sweepUploadOrphans({ bucket: w.bucket, query: w.query, prefix: 'wp_', now: NOW, log: w.log });
+	assert.deepEqual([r.deleted, r.keptError, w.objects.has(KEY), w.objects.has(markerKey(KEY))], [0, 1, true, true]);
+});
+
+for (const value of ['./2026/11/a.png', '2026//11/a.png', '2026/./11/a.png']) {
+	test(`#4952 an attachment row that spells the path ${value} keeps the file`, async () => {
+		const w = world({ files: { 'uploads/2026/11/a.png': 'x' }, markers: { 'uploads/2026/11/a.png': OLD }, attached: { [value]: true } });
+		const r = await sweepUploadOrphans({ bucket: w.bucket, query: w.query, prefix: 'wp_', now: NOW, log: w.log });
+		assert.deepEqual([r.deleted, r.keptAttached, w.objects.has('uploads/2026/11/a.png')], [0, 1, true]);
+	});
+}
+
+test('#4952 metadata whose file is spelled with ./ keeps its sizes', async () => {
+	const meta = 'a:2:{s:4:"file";s:15:"./2026/11/a.png";s:5:"sizes";a:1:{s:9:"thumbnail";a:1:{s:4:"file";s:13:"a-150x150.png";}}}';
+	const w = world({ files: { 'uploads/2026/11/a-150x150.png': 'x' }, markers: { 'uploads/2026/11/a-150x150.png': OLD }, metas: [meta] });
+	const r = await sweepUploadOrphans({ bucket: w.bucket, query: w.query, prefix: 'wp_', now: NOW, log: w.log });
+	assert.deepEqual([r.deleted, r.keptAttached], [0, 1]);
+});
+
+test('#4952 a row for a file of the same name in another month does not keep the file, and a full list of such rows does', async () => {
+	const key = 'uploads/2026/11/a.png';
+	const other = world({ files: { [key]: 'x' }, markers: { [key]: OLD }, attached: { '2026/10/a.png': true } });
+	assert.equal((await sweepUploadOrphans({ bucket: other.bucket, query: other.query, prefix: 'wp_', now: NOW, log: other.log })).deleted, 1);
+	const many = world({ files: { [key]: 'x' }, markers: { [key]: OLD }, attached: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`${1900 + i}/10/a.png`, true])) });
+	const r = await sweepUploadOrphans({ bucket: many.bucket, query: many.query, prefix: 'wp_', now: NOW, log: many.log });
+	assert.deepEqual([r.deleted, r.keptError, many.objects.has(key)], [0, 1, true]);
+});
+
 test('index.js: mark before the put and the copy, clear on any PHP answer, sweep on upload and on the A_CRON tick', () => {
 	const src = engineSrc();
 	assert.match(src, /await r2op\(m\.r2, r2State, noteFailure, \(\) => epoch === workerState\.runEpoch\)/);
-	assert.match(src, /await uploadIntentMark\(B, op\.key, state\);[^\n]*\n\t+await r2RecordIfNew\(B, op\.key, state, current\);\n\t+live\(\);\n\t+await B\.put\(op\.key/);
-	assert.match(src, /await uploadIntentMark\(B, op\.to, state\);/);
-	assert.match(src, /await uploadIntentMark\(B, job\.dest, state\);/);
+	assert.match(src, /await uploadIntentMark\(B, op\.key, state, current\);[^\n]*\n\t+await r2RecordIfNew\(B, op\.key, state, current\);\n\t+live\(\);\n\t+await B\.put\(op\.key/);
+	assert.match(src, /await uploadIntentMark\(B, op\.to, state, current\);/);
+	assert.match(src, /await uploadIntentMark\(B, job\.dest, state, current\);/);
 	assert.match(src, /markNewKey\(B, key, \{ reqId: state\.runCallId \|\| ''/);
 	assert.match(src, /if \(workerState\.dbHandler && !\(ctx && ctx\.overflowed\) && isMediaUploadRequest\(req\.method, url\.pathname, url\.search\)\) await uploadSweepThrottled\(env, r2State\);/);
 	assert.match(src, /r2State\.uploadRun = workerState\.dbHandler \? \[\] : null;\n\t+workerState\.lastMemTrace = null;\n\t+const r = await handler\.request/);
