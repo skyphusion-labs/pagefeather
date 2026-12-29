@@ -159,10 +159,15 @@ class Site(BaseHTTPRequestHandler):
             self.send_header("location", "/wp-admin/")
         self.end_headers()
         self.wfile.write(body)
-    def _json(self, code, obj):
-        self.reply(code, json.dumps(obj).encode())
+    def _json(self, code, obj, headers=None):
+        if not headers:
+            return self.reply(code, json.dumps(obj).encode())
+        return self._fail({"status": code, "headers": headers, "body": obj})
     def _fail(self, f):
-        body = json.dumps({"code": f.get("code"), "message": "private words db.internal.example"}).encode()
+        code = Site.state.get("customer_pw") if f.get("echo_password") else f.get("code")
+        body = json.dumps({"code": code, "message": "private words db.internal.example %s" % code}).encode()
+        if "body" in f:
+            body = json.dumps(f["body"]).encode()
         self.send_response(f["status"])
         for hk, hv in f.get("headers", {}).items():
             self.send_header(hk, hv)
@@ -382,6 +387,7 @@ class Site(BaseHTTPRequestHandler):
                 else:
                     st["customer_name"] = body["name"]
             name = shown or st.get("customer_name") or "customer"
+            extra = st.get("name_headers") if method != "GET" else None
             if method == "GET":
                 st["customer_reads"] = st.get("customer_reads", 0) + 1
                 if st["customer_reads"] <= st.get("stale_reads", 0):
@@ -389,7 +395,9 @@ class Site(BaseHTTPRequestHandler):
             roles = ["customer"]
             if st.get("odd_user"):
                 name, roles = "jane@host.example.org", ["admin@host.example.org"]
-            return self._json(200, {
+            if st.get("odd_role"):
+                roles = [st["odd_role"]]
+            return self._json(200, headers=extra, obj={
                 "id": 5, "username": "customer", "roles": roles,
                 "email": "customer@woocommercecoree2etestsuite.com",
                 "first_name": "Jane", "last_name": "Smith",
@@ -576,7 +584,7 @@ check("4818   and every compared field is true", chk.get("fields") == dict.fromk
 
 PF_CALL = "22222222-3333-4444-5555-666666666666"
 CUSTOMER_CASES = (
-    ("the name write answers 500", {"name_fail": {"status": 500, "code": "db_update_error", "headers": {"x-pf-call": PF_CALL, "x-sql-failure": "statement"}}},
+    ("the name write answers 500", {"name_fail": {"status": 500, "code": "db_update_error", "headers": {"x-pf-call": PF_CALL, "x-sql-failure": "1"}}},
      dict(WANT_OK, name=500, answer="none", got="old", again=["old", "old"])),
     ("the name write answers 200 and stores nothing", {"name_ignored": True}, dict(WANT_OK, answer="old", got="old", again=["old", "old"])),
     ("the first read is old and a later read is right", {"stale_reads": 1}, dict(WANT_OK, got="old", again=["new", "new"])),
@@ -591,10 +599,10 @@ for label, flags, want in CUSTOMER_CASES:
     check("4818   %s: no password, mail address, host, message or request id in the check line" % label,
           bool(line) and not any(w in line for w in (pw, "@woo", "127.0.0.1", "db.internal", "private words", PF_CALL)), line[:600])
 
-p, state, report, chk, line = customer_run(name_fail={"status": 500, "code": "db_update_error", "headers": {"x-pf-call": PF_CALL, "x-sql-failure": "statement"}})
+p, state, report, chk, line = customer_run(name_fail={"status": 500, "code": "db_update_error", "headers": {"x-pf-call": PF_CALL, "x-sql-failure": "1"}})
 row = (report.get("customer") or {}).get("name") or {}
 check("4818 a refused write keeps the short error code and the engine headers; the request id is in seed.json only",
-      row.get("code") == "db_update_error" and row.get("x-sql-failure") == "statement" and row.get("x-pf-call") == PF_CALL and "db_update_error" in line and PF_CALL not in line, (row, line[:600]))
+      row.get("code") == "db_update_error" and row.get("x-sql-failure") == "1" and row.get("x-pf-call") == PF_CALL and "db_update_error" in line and PF_CALL not in line, (row, line[:600]))
 p, state, report, chk, line = customer_run(name_fail={"status": 500, "code": "no such user a@b.example"})
 row = (report.get("customer") or {}).get("name") or {}
 check("4818 an error code that is not a plain short word is reported as other", row.get("code") == "other" and "b.example" not in line, (row, line[:600]))
@@ -615,6 +623,30 @@ p, state, report, chk, line = customer_run(name_lost=True, extra_env={"SEED_RERE
 check("4818 a pause that cannot be slept does not lose the evidence: the check is recorded with both extra reads",
       chk.get("ok") is False and seen_of(report).get("again") == ["old", "old"], (p.returncode, p.stderr[-300:], chk))
 
+# #4818: a secret an error answer or header holds reaches neither the output nor seed.json. The shapes are closed.
+PLANTS = {"a REST nonce": "3fa9c1d2e4", "a nonce of letters only": "abcdefabcd", "a hex token": "9f8e7d6c5b4a39281706"}  # gitleaks:allow (fake values that the test plants)
+for what, secret in PLANTS.items():
+    p, state, report, chk, line = customer_run(name_fail={"status": 500, "code": secret, "headers": {
+        "x-write-loss": secret, "x-sql-failure": secret, "x-isolate-reset": secret, "x-d1-failures": secret}})  # gitleaks:allow (a loop variable over the fake values)
+    row = (report.get("customer") or {}).get("name") or {}
+    check("4818 %s planted in an error answer is not in the output or seed.json" % what,
+          row.get("code") == "other" and secret not in p.stdout + p.stderr and secret not in json.dumps(report),
+          (row, line[:600]))
+p, state, report, chk, line = customer_run(save_fail={"status": 500, "echo_password": True})
+pw = state.get("customer_pw") or "-no-password-seen-"
+check("4818 the customer password echoed as the error code is not in the output or seed.json",
+      (report.get("customer") or {}).get("save", {}).get("code") == "other" and pw != "-no-password-seen-"
+      and pw not in p.stdout + p.stderr and pw not in json.dumps(report), line[:600])
+p, state, report, chk, line = customer_run(odd_role="abcdefabcd")
+check("4818 a role that is not a WordPress or WooCommerce role is printed as other",
+      chk.get("roles") == ["other"] and "abcdefabcd" not in line + json.dumps(report), line[:600])
+
+# #4818: WordPress answers 200 when its own UPDATE fails. The engine counts the failed statement in x-d1-failures.
+p, state, report, chk, line = customer_run(name_ignored=True, name_headers={"x-d1-failures": "1"})
+row = (report.get("customer") or {}).get("name") or {}
+check("4818 a 200 name write with a failed statement says so in the check line and in seed.json",
+      row.get("status") == 200 and row.get("x-d1-failures") == "1" and '"x-d1-failures": "1"' in line, (row, line[:600]))
+
 # #4818 mutants, in CI only: each takes one guard out of a copy of seed.py and must flip what a case above asserts.
 def mutant(name, old, new, **flags):
     src = open(SEED).read()
@@ -629,14 +661,20 @@ if os.environ.get("CI"):
     check("4818 MUTANT a failed write no longer fails the check: it passes (the write case can go red)", chk.get("ok") is True, chk)
     _p, _s, _r, chk, _l = mutant("lateread", 'row["got"] = name_word(r, display)', 'row["got"] = name_word(r, display); good["name"] = good["name"] or row["got"] == "new"', stale_reads=1)
     check("4818 MUTANT a later read counts in the verdict: it passes (the late read case can go red)", chk.get("ok") is True, chk)
-    _p, _s, _r, chk, line = mutant("rawcode", 'short_word(r.get("code"))', 'str(r.get("code"))', name_fail={"status": 500, "code": "no such user a@b.example"})
+    _p, _s, _r, chk, line = mutant("rawcode", 'short_word(r.get("code"), CODE_WORD)', 'str(r.get("code"))', name_fail={"status": 500, "code": "no such user a@b.example"})
     check("4818 MUTANT the error code is copied as it is: the address reaches the check line", "b.example" in line, line[:600])
     _p, _s, _r, chk, line = mutant("pfcall", 'if k != "x-pf-call"}', '}', name_fail={"status": 500, "code": "db_update_error", "headers": {"x-pf-call": PF_CALL}})
     check("4818 MUTANT the request id stays in the check line (the privacy case can go red)", PF_CALL in line, line[:600])
-    _p, _s, _r, chk, line = mutant("dothdr", 'short_word(v)', 'short_word(v, r"[a-z0-9_.-]{1,64}")', name_fail={"status": 500, "code": "db_update_error", "headers": HOSTILE})
+    _p, _s, _r, chk, line = mutant("dothdr", 'short_word(v, HEADER_WORD)', 'short_word(v, r"[a-z0-9_.-]{1,64}")', name_fail={"status": 500, "code": "db_update_error", "headers": HOSTILE})
     check("4818 MUTANT an engine header may hold a dot: the host reaches the check line (the header case can go red)", "db1.internal.example" in line, line[:600])
     _p, _s, _r, chk, line = mutant("rawname", 'shown = u.get("name") if got in ("new", "old") else got', 'shown = u.get("name")', odd_user=True)
     check("4818 MUTANT the read back name is copied as it is: the address reaches the check line", "host.example" in line, line[:600])
+    _p, _s, _r, chk, line = mutant("loosecode", 'short_word(r.get("code"), CODE_WORD)', 'short_word(r.get("code"))', name_fail={"status": 500, "code": "3fa9c1d2e4"})
+    check("4818 MUTANT the error code takes any short word: the nonce reaches the check line", "3fa9c1d2e4" in line, line[:600])
+    _p, _s, _r, chk, line = mutant("anyrole", 'x if x in ROLE_WORDS else "other"', 'short_word(x)', odd_role="abcdefabcd")
+    check("4818 MUTANT a role takes any short word: the planted word reaches the check line", "abcdefabcd" in line, line[:600])
+    _p, _s, _r, chk, line = mutant("nod1", '"x-d1-failures", ', '', name_ignored=True, name_headers={"x-d1-failures": "1"})
+    check("4818 MUTANT the failed statement count is not read (the 200 case can go red)", "x-d1-failures" not in line, line[:600])
 else:
     print("SKIP 4818 mutants: they run in CI only")
 
