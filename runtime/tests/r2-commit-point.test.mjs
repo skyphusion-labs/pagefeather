@@ -250,3 +250,51 @@ test('#4960 WP-CLI: a run the lock ends during its boot runs no command and drop
 	assert.deepEqual([commands, drops], [0, 0]);
 	assert.match(engineSrc(), /const wpCliRuntime = \{[^}]*runEpoch: \(\) => runEpoch[^}]*\};/, 'index.js gives WP-CLI the live epoch');
 });
+
+// #4966: dropRuntime drops the current runtime, whoever owns it. An operator run the lock ended while its PHP ran must not drop
+// the runtime of the next run, and its own error stays in the log.
+for (const ended of [true, false]) {
+	test(`#4966 /_activate: a failed activation ${ended ? 'of an ended run keeps the runtime of the next run' : 'still drops its runtime'}`, async (t) => {
+		const next = Promise.resolve('next run');
+		let state_;
+		const answer = request(t, { r2: {} }, null, undefined, (state) => {
+			state_ = state;
+			const php = { run: async () => { if (ended) { state.runEpoch++; state.rt.bootPromise = next; } throw new Error('php died first'); } };
+			state.rt = { bootOrigin: ORIGIN, bootPromise: Promise.resolve({ php }) };
+			state.dropRuntime = () => { state.rt.bootPromise = null; };
+			return { env: {}, req: new Request(ORIGIN + '/_activate?plugin=a/a.php', { method: 'POST' }) };
+		});
+		if (ended) {
+			await assert.rejects(answer, { runEnded: true });
+			assert.equal(state_.rt.bootPromise, next);
+			assert.ok(console.log.mock.calls.some((c) => String(c.arguments[0]).includes('php died first')), 'the first error is in the log');
+		} else {
+			assert.equal((await answer).status, 500);
+			assert.equal(state_.rt.bootPromise, null);
+		}
+	});
+}
+
+const CLI = {
+	'returns after': { cli: async () => { throw new Error('cli failed'); }, writeFile() {} },
+	'throws after': { cli: async () => {}, writeFile() { throw new Error('write died first'); } },
+};
+for (const [name, fake] of Object.entries(CLI)) {
+	test(`#4966 WP-CLI: a command that ${name} the lock ended its run keeps the runtime of the next run`, async (t) => {
+		t.mock.method(console, 'log', () => {});
+		let epoch = 0, runtime = 'page';
+		const end = (fn) => (...a) => { epoch = 1; runtime = 'next'; return fn(...a); };
+		const php = { mkdir() {}, writeFile: end(fake.writeFile), cli: fake.cli };
+		const run = runSiteWpCli(['option', 'get', 'x'], {}, ORIGIN, {
+			oc: { objectCache: new Map(), objectCacheBytes: 0 }, withPhp: (fn) => fn(), runEpoch: () => epoch, boot: async () => ({ php }),
+			dropRuntimeIdle() {}, dropRuntime() { runtime = null; },
+		});
+		if (name === 'throws after') await assert.rejects(run, /write died first/);
+		else assert.equal((await run).exit, 1);
+		assert.equal(runtime, 'next');
+		const line = console.log.mock.calls.map((c) => String(c.arguments[0])).find((l) => l.includes('"wp-cli-ended-run"'));
+		assert.ok(line, 'the ended run is logged');
+		if (name === 'throws after') assert.match(line, /write died first/);
+		else assert.match(line, /"exit":1/);
+	});
+}

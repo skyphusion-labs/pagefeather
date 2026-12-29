@@ -202,6 +202,9 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 						// its queue in this request) are printed by the shutdown function above (#289).
 						$GLOBALS['skyphusion_act']['done'] = true;` });
 				} catch (e) {
+					// #4966: an ended run drops nothing, the runtime is the next run's by then. Its error goes to the log, not the answer.
+					if (runEpochAtStart !== workerState.runEpoch) console.log(JSON.stringify({ m: 'activate-ended-run', error: String((e && e.message) || e).slice(0, 200) }));
+					stopEndedRun(runEpochAtStart, workerState.runEpoch);
 					dropRuntime();
 					return new Response('activate failed: ' + String((e && e.message) || e), { status: 500 });
 				}

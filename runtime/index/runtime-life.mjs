@@ -114,10 +114,16 @@ export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRunti
 			dropRuntimeIdle();
 			const booted = await boot(origin);
 			stopEndedRun(epochAtStart, runEpoch?.());
+			let thrown;
 			try {
 				result = await runWpCli(booted.php, argv, ctl || {});
+			} catch (e) {
+				thrown = String((e && e.message) || e).slice(0, 200);
+				throw e;
 			} finally {
-				dropRuntime();
+				// #4966: no throw here, it would hide the command's own error. An ended run drops nothing and says what it saw.
+				if (epochAtStart === runEpoch?.()) dropRuntime();
+				else console.log(JSON.stringify({ m: 'wp-cli-ended-run', exit: result?.exit, error: thrown }));
 			}
 		} finally {
 			moved = await objectCacheBulkChange(oc);
