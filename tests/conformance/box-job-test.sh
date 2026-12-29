@@ -1024,6 +1024,23 @@ mutate "$here/box-job.sh" "$T/m/ps.sh" '[ $px = 0 ] || { seed_failed_note "pre-$
 R=$T/m-ps; mkroot "$R" "$here"; pbody "$R" "$T/m/ps.sh"; run "$R" "$T/m/ps.sh" PYRC=1
 ok "MUTANT a failed preseed is not a failure: rc 0 (the test can go red)" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
 
+# pagefeather#4937: a failed upgrade seed or check names its failed checks, with the HTTP status when a check kept it
+unote() {  # unote <root> <file content, or - for no file>: run the real upgrade_failed_note on upgrade-after.json
+  mkdir -p "$1"; [ "$2" = - ] || printf '%s' "$2" > "$1/upgrade-after.json"
+  ( log() { echo "$*"; }; eval "$(fn "$here/box-job.sh" upgrade_failed_note)"; upgrade_failed_note check "$1/upgrade-after.json" 1 ) > "$1/note.log" 2>&1
+}
+unote "$T/un1" '{"checks": {"login": {"ok": false, "status": 503, "detail": "PLANT-detail"}, "front-page": {"ok": true}, "counts-equal": {"ok": false, "detail": "PLANT"}}}'
+ok "pagefeather#4937: a failed upgrade check: one line with the failed names and the status, no detail, and it passes line_ok" "$([ "$(cat "$T/un1/note.log")" = 'upgrade check exit 1, failed checks: login status=503,counts-equal' ] && line_ok_of < "$T/un1/note.log" && echo 0 || echo 1)"
+unote "$T/un2" -
+ok "pagefeather#4937: no upgrade file is said" "$([ "$(cat "$T/un2/note.log")" = 'upgrade check exit 1, failed checks: no readable upgrade-after.json' ] && echo 0 || echo 1)"
+unote "$T/un3" '{"checks": '
+ok "pagefeather#4937: an upgrade file that cannot be read is said" "$(grep -qF 'no readable upgrade-after.json' "$T/un3/note.log" && echo 0 || echo 1)"
+unote "$T/un4" '{"checks": {"front-page": {"ok": true}}}'
+ok "pagefeather#4937: an upgrade file with no failed check is said, not read as a pass" "$(grep -qF 'exit 1, failed checks: upgrade-after.json lists no failed check' "$T/un4/note.log" && echo 0 || echo 1)"
+unote "$T/un5" '{"checks": {"PLANT secret": {"ok": false, "status": "PLANT"}}}'
+ok "pagefeather#4937: a check name that is not a closed word is other, a status that is not a number is dropped" "$([ "$(cat "$T/un5/note.log")" = 'upgrade check exit 1, failed checks: other' ] && echo 0 || echo 1)"
+ok "pagefeather#4937: both upgrade failure paths call the note" "$(grep -qF 'upgrade_failed_note seed "$O/upgrade-before.json" $rc; jobfail' "$here/box-job.sh" && grep -qF 'upgrade_failed_note check "$O/upgrade-after.json" $rc; jobfail' "$here/box-job.sh" && echo 0 || echo 1)"
+
 # pagefeather#3600: a failed seed or preseed names its failed checks in the stream (COLLECT deletes seed.json at teardown)
 seedline() { grep -aF "seed pre-sitex exit 1, failed checks: " "$1/out/job.log" | head -1; }
 R=$T/ps-note; mkroot "$R" "$here"; pbody "$R"; run "$R" "$here/box-job.sh" PYRC=1 'SEEDJSON={"failed": ["login-ok", "reset: store (x)"]}'

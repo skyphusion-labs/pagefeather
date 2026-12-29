@@ -1143,11 +1143,11 @@ upgrade_arm_run() {  # mr1214 #2547: the old release builds the site, content go
   site_secrets "$SITE_WP"
   ( ADMIN_PASSWORD="$APW" B="$base"; export ADMIN_PASSWORD B; cd "$PFD" && tmo 1800 python3 -I $C/upgrade-check.py seed "$O/upgrade-before.json" ) > "$O/upgrade-seed.log" 2>&1
   rc=$?; log "arm upgrade_seed_exit:$rc"
-  [ $rc = 0 ] || { jobfail "arm upgrade: the seed on the old release failed (exit $rc)"; return 1; }
+  [ $rc = 0 ] || { upgrade_failed_note seed "$O/upgrade-before.json" $rc; jobfail "arm upgrade: the seed on the old release failed (exit $rc)"; return 1; }
   upgrade_redeploy "$SITE_WP" "$t" || { jobfail "arm upgrade: the deploy of ${PF_SHA:0:12} over the site failed class=$UPG_CLASS"; return 1; }   # a full 40-hex sha makes the public line "[withheld: long token]" (#4108)
   ( ADMIN_PASSWORD="$APW" B="$base" EXPECT_DB_VERSION="$UPGRADE_DB_VERSION" EXPECT_DB_MODE="$UPGRADE_DB_MODE"; export ADMIN_PASSWORD B EXPECT_DB_VERSION EXPECT_DB_MODE; cd "$PFD" && tmo 1800 python3 -I $C/upgrade-check.py check "$O/upgrade-before.json" "$O/upgrade-after.json" ) > "$O/upgrade-check.log" 2>&1
   rc=$?; UPG_WIN_END=$(date -u +%FT%TZ); log "arm upgrade_check_exit:$rc window end $UPG_WIN_END"
-  [ $rc = 0 ] || jobfail "arm upgrade: the check after the upgrade failed (exit $rc)"
+  [ $rc = 0 ] || { upgrade_failed_note check "$O/upgrade-after.json" $rc; jobfail "arm upgrade: the check after the upgrade failed (exit $rc)"; }
   return $rc
 }
 trap finalize EXIT
@@ -1536,6 +1536,29 @@ except Exception:
   fi
   log "seed $1 exit $3, failed checks: ${names%%$'\n'*}"
   case $names in *$'\n'*) printf '%s\n' "${names#*$'\n'}" | while IFS= read -r more; do log "seed $1 customer $more"; done ;; esac
+}
+upgrade_failed_note() {  # upgrade_failed_note <seed|check> <upgrade json> <exit>: ONE stream line naming the failed checks of an upgrade-check.py file, with the HTTP status a check kept (#4937). The details (paths, counts) stay in the file. A missing or unreadable file is said, never read as a pass
+  local names
+  names=$(python3 -I -c 'import sys, json, re, os
+try:
+    checks = json.load(open(sys.argv[1]))["checks"]
+    rows = [(k, v) for k, v in checks.items() if not (isinstance(v, dict) and v.get("ok") is True)]
+except Exception:
+    print("no readable " + os.path.basename(sys.argv[1])); sys.exit(0)
+if not rows:
+    print(os.path.basename(sys.argv[1]) + " lists no failed check"); sys.exit(0)
+out = []
+for name, row in rows:
+    word = name if len(name) <= 24 and re.fullmatch("[a-z]+(-[a-z]+)*", name) else "other"
+    status = row.get("status") if isinstance(row, dict) else None
+    out.append(word + (" status=%d" % status if type(status) is int and 0 <= status <= 999 else ""))
+kept = []
+for nm in out:
+    if len(",".join(kept + [nm])) > 150:
+        break
+    kept.append(nm)
+print(",".join(kept) + (" (+%d more)" % (len(out) - len(kept)) if len(out) > len(kept) else ""))' "$2" 2>/dev/null) || names="$(basename "$2") not read"
+  log "upgrade $1 exit $3, failed checks: $names"
 }
 preseed() {  # preseed <site> <theme>: a seed with no store reset, so the test plugins are active before the reset route is called
   local site=$1 theme=$2 D=$ROOT/seed-pre-$1

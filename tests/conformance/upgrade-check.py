@@ -40,8 +40,10 @@ def say(msg):
     print(msg, flush=True)
 
 
-def check(name, ok, detail=""):
+def check(name, ok, detail="", status=None):
     checks[name] = {"ok": bool(ok), "detail": detail}
+    if status is not None:   # #4937: the HTTP status (0 for no answer); the box job prints it in the stream
+        checks[name]["status"] = status
     say("%s %s%s" % ("ok  " if ok else "FAIL", name, (": " + detail) if detail else ""))
     return bool(ok)
 
@@ -121,18 +123,23 @@ def follow(o, path, limit=6):
     return 0, path, b"too many redirects"
 
 
-def login(pw):
+def login(pw, seen=None):
+    """(opener, "") or (None, why). On a failure, a dict given as seen gets the HTTP status."""
     o = jar()
     req(o, "/wp-login.php")
     form = {"log": ADMIN_USER, "pwd": pw, "wp-submit": "Log In", "redirect_to": "/wp-admin/", "testcookie": "1"}
     c, b, h = req(o, "/wp-login.php", urllib.parse.urlencode(form).encode(), {"Content-Type": "application/x-www-form-urlencoded"})
     if c not in (302, 303):
+        if seen is not None:
+            seen["status"] = c
         return None, "wp-login.php answered %s, not a redirect" % c
     return o, ""
 
 
-def nonce(o):
+def nonce(o, seen=None):
     c, b, h = req(o, "/wp-admin/admin-ajax.php?action=rest-nonce")
+    if seen is not None:
+        seen["status"] = c
     n = (b or b"").decode("utf-8", "replace").strip()
     return n if c == 200 and re.fullmatch(r"[0-9a-f]{10}", n) else ""
 
@@ -199,12 +206,13 @@ def seed(out):
     pw = os.environ.get("ADMIN_PASSWORD", "")
     if not B or not pw:
         sys.exit("upgrade-check: B and ADMIN_PASSWORD are required")
-    o, why = login(pw)
+    seen_answer = {}
+    o, why = login(pw, seen_answer)
     if not o:
-        check("login", False, why)
+        check("login", False, why, seen_answer.get("status"))
         return finish(out, {})
-    n = nonce(o)
-    if not check("rest-nonce", bool(n), "" if n else "no REST nonce after the login"):
+    n = nonce(o, seen_answer)
+    if not check("rest-nonce", bool(n), "" if n else "no REST nonce after the login", None if n else seen_answer.get("status")):
         return finish(out, {})
     tag = secrets.token_hex(3)
     made = {"posts": 0, "pages": 0, "users": 0, "media": 0}
@@ -259,14 +267,15 @@ def check_after(before_path, out):
         sys.exit("upgrade-check: EXPECT_DB_MODE (moved or same) and EXPECT_DB_VERSION (a whole number) are required")
     expect = int(os.environ["EXPECT_DB_VERSION"])
     before = json.load(open(before_path))
-    o, why = login(pw)
+    seen_answer = {}
+    o, why = login(pw, seen_answer)
     if not o:
-        check("login", False, why)
+        check("login", False, why, seen_answer.get("status"))
         return finish(out, {})
     ok, note = run_upgrade(o)
     check("wp-admin-load", ok, note)
-    n = nonce(o)
-    if not check("rest-nonce", bool(n), "" if n else "no REST nonce after the upgrade"):
+    n = nonce(o, seen_answer)
+    if not check("rest-nonce", bool(n), "" if n else "no REST nonce after the upgrade", None if n else seen_answer.get("status")):
         return finish(out, {})
     st = read_state(o, n)
     b_ver, a_ver = before.get("db_version"), st["db_version"]
@@ -299,9 +308,10 @@ def update_store():
     if not re.fullmatch(r"[1-9][0-9]{4,6}", os.environ.get("EXPECT_DB_VERSION", "")):
         sys.exit("upgrade-check: EXPECT_DB_VERSION (a whole number) is required")
     expect = int(os.environ["EXPECT_DB_VERSION"])
-    o, why = login(pw)
+    seen_answer = {}
+    o, why = login(pw, seen_answer)
     if not o:
-        check("login", False, why)
+        check("login", False, why, seen_answer.get("status"))
         sys.exit(1)
     ok, note = run_upgrade(o)
     check("wp-admin-load", ok, note)
