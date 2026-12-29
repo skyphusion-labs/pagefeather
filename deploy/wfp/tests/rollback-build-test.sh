@@ -251,6 +251,7 @@ rm -f "$T/hold"; : > "$T/snap.log"
 run_update "$LIVE_B" FORCE_FAIL=verify NO_SNAPSHOT=0 STUB_RESTORE=4
 check "#4861: a restore that sent nothing exits 3 and sets no hold" "$(grep -c '^rc=3$' "$T/out"):$(cat "$T/hold" 2>/dev/null)" "1:"
 check "  it says NOT restored and NOT changed, and never PARTIAL" "$(grep -c 'DATA NOT RESTORED: nothing was sent, so the database was NOT changed' "$T/out"):$(grep -c 'PARTIAL' "$T/out")" "1:0"
+# tests/plugins/pc1202-s2/s2-behaviour-test.sh holds a copy of this line (the dfo case of #4861): change both together.
 check "  it starts with the words that the two log readers look for" "$(grep -c '^site siteb: the data restore FAILED; nothing was sent, so the data was NOT restored and NOT changed\.' "$T/out")" 1
 check "  it names the command to run again, with the key" "$(grep -c "run it again:  deploy/wfp/site restore siteb siteb/$LIVE_B-.*ndjson" "$T/out")" 1
 check "  the code rollback still ran" "$(tail -1 "$WRLOG")" "deploy $LIVE_B // current tree"
