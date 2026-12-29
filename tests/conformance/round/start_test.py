@@ -266,6 +266,8 @@ class World:
             pre = __import__("urllib.parse").parse.unquote(pre.group(1)) if pre else ""
             return 200, ("<R>" + "".join("<Key>%s</Key>" % k for k in sorted(objs) if k.startswith(pre)) + "<IsTruncated>false</IsTruncated></R>").encode()
         if method == "GET":
+            if key == R.LOCK_KEY and self.opt.get("lock_get_fail"):
+                return 500, b""
             if marker and self.opt.get("marker_read_lost") and key.startswith(R.RECORD_PREFIX + "open/"):
                 return 404, b""
             return (200, objs[key]) if key in objs else (404, b"")
@@ -480,6 +482,14 @@ want = ('{"deadline":%d,"run_id":"%s"}' % (res["deadline"], RUN)).encode() if is
 check("a started round leaves one marker with the run id and the deadline of its record, in the marker bucket only", w.markers == {MKEY: want} and MKEY not in w.r2)
 check("the marker is written BEFORE the lock is taken", (MRK, MKEY) in w.writes and w.writes.index((MRK, MKEY)) < w.writes.index((RES, R.LOCK_KEY)))
 check("the marker is written once", w.writes.count((MRK, MKEY)) == 1)
+PKEY = R.RECORD_PREFIX + "probe/" + RUN
+check("the probe of the marker bucket has its own prefix, so a stuck probe is never under the listed prefix run/open/ (#4764)",
+      (MRK, PKEY) in w.writes and [k for b, k in w.writes if b == MRK] == [PKEY, MKEY] and PKEY not in w.markers)
+
+w = World(lock_get_fail=True)
+w.r2[R.LOCK_KEY] = b"run000000000000"
+res, log, _ = run(w, env_for("p-paid-dosql"))
+check("a START that cannot read the lock keeps its marker and says so with a fixed code (#4764)", MKEY in w.markers and "MARKER_KEPT_LOCK_UNREAD" in log)
 
 w = World(record_put_fail=True)
 res, log, _ = run(w, env_for("p-paid-dosql"))

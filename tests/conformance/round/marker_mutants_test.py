@@ -48,7 +48,9 @@ MUTANTS = [
     ("START writes the marker after the lock", ('    guard("marker", MARK.create, markers, inp["run_id"], deadline)                # #4764: BEFORE the lock, so a held lock always has a marker\n    guard("lock", R.acquire_lock, store, inp["run_id"])                           # MUST 26\n',
                                                '    guard("lock", R.acquire_lock, store, inp["run_id"])\n    guard("marker", MARK.create, markers, inp["run_id"], deadline)\n', "start.py"), "start_test.py", "the marker is written BEFORE the lock"),
     ("a START that holds no lock keeps its marker", ('        _marker_word(ctx, guard("teardown", MARK.discard, store, markers, run_id))', "        pass", "start.py"), "start_test.py", "a START that loses the lock deletes its own marker"),
-    ("START says nothing of a marker that stays", ("    if code:\n        ctx.out.say(", "    if False:\n        ctx.out.say(", "start.py"), "start_test.py", "a marker that cannot be deleted has its own code"),
+    ("START says nothing of a marker that stays", ("    elif code:\n        ctx.out.say(", "    elif False:\n        ctx.out.say(", "start.py"), "start_test.py", "a marker that cannot be deleted has its own code"),
+    ("discard says nothing when the lock cannot be read", ("    return None if code == 200 else LOCK_UNREAD\n", "    return None\n", "marker.py"),
+     "marker_test.py", "test_discard_keeps_the_marker_and_says_so_when_the_lock_cannot_be_read"),
 ]
 
 

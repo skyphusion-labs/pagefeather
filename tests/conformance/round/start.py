@@ -312,7 +312,9 @@ def teardown_stem(arm, sub, e, pending_rules):
 
 
 def _marker_word(ctx, code):
-    if code:
+    if code == MARK.LOCK_UNREAD:
+        ctx.out.say("marker: %s: the marker of this run stays; read run/LOCK before you delete it by hand (runbook, MUST 28)" % code)
+    elif code:
         ctx.out.say("marker: %s: delete the open-round marker of this run by hand (runbook, MUST 28)" % code)
 
 
@@ -377,10 +379,10 @@ def teardown_round(ctx, run_id, secrets, store, markers, key, arm, sub, rec=None
 
 
 # ---- the round lock proves itself (MUST 26; ernst r2780-1 finding 4) ----------------------------------------------------------
-def prove_conditional_put(store, run_id):
+def prove_conditional_put(store, run_id, probe=None):
     """Before the lock is touched: a key of this run is created, a second create of it must answer False (the `If-None-Match: *` header is honored with this signer), and the key is deleted.
     An R2 that answers True twice would let this run overwrite another run's lock; here that is found on a key nobody else uses."""
-    probe = "%s%s/probe" % (R.RECORD_PREFIX, run_id)
+    probe = probe or "%s%s/probe" % (R.RECORD_PREFIX, run_id)
     first = store.put_if_absent(probe, run_id.encode("ascii"))
     second = None
     if first is True:
@@ -496,7 +498,7 @@ def _run(ctx, st):
     markers = guard("store", _record_store, ctx, c, "marker_bucket", secrets)
     st["store"], st["markers"] = store, markers
     guard("lock", prove_conditional_put, store, inp["run_id"])                    # MUST 26: the header works, proven on a key of this run, BEFORE the lock is touched
-    guard("marker", prove_conditional_put, markers, inp["run_id"])                # #4764: the same proof on the marker bucket
+    guard("marker", prove_conditional_put, markers, inp["run_id"], R.RECORD_PREFIX + "probe/" + inp["run_id"])                # #4764: the same proof on the marker bucket
     now = int(ctx.now())
     deadline = now + max(j["token_ttl_s"] for j in plan["jobs"]) + DEADLINE_SLACK_S
     guard("marker", MARK.create, markers, inp["run_id"], deadline)                # #4764: BEFORE the lock, so a held lock always has a marker

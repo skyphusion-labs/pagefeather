@@ -18,6 +18,7 @@ PREFIX = R.RECORD_PREFIX + "open/"
 # DEADLINE_SLACK_S (start.py). skyphusion-monitor holds the same number: change both.
 MAX_OPEN_S = 93600
 DELETE_FAILED = "MARKER_DELETE_FAILED"
+LOCK_UNREAD = "MARKER_KEPT_LOCK_UNREAD"
 
 
 def key_for(run_id):
@@ -61,8 +62,12 @@ def release(locks, markers, run_id):
 
 
 def discard(locks, markers, run_id):
-    """Drop the marker only when the lock reads as not held by this run. A lock that cannot be read keeps the marker."""
-    code, holder = locks.get(R.LOCK_KEY)
+    """Drop the marker only when the lock reads as not held by this run. A lock that cannot be read keeps the marker and answers LOCK_UNREAD, so the false alert that follows has a cause in the log.
+    Returns None, DELETE_FAILED or LOCK_UNREAD."""
+    try:
+        code, holder = locks.get(R.LOCK_KEY)
+    except Exception:   # noqa: BLE001 - a fixed code, never the text of an API error (MUST 25e)
+        return LOCK_UNREAD
     if code == 404 or (code == 200 and holder != run_id.encode("ascii")):
         return _delete(markers, run_id)
-    return None
+    return None if code == 200 else LOCK_UNREAD

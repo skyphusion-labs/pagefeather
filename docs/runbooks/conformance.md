@@ -81,11 +81,15 @@ An open round is a record in R2 that is not closed. GitHub can delay or drop a s
 3. If it did not run, dispatch it: `gh workflow run conformance-collect.yml --ref main`. If it refuses, read the code (section 12), fix the cause, and dispatch again.
 4. If COLLECT cannot be made to run, the box tokens still end at their end dates (24 hours at most, MUST 22). A Vultr box keeps billing until it is destroyed, so the lead reads the record, sweeps by hand and releases the lock (`ROUND_OPEN`, section 13). Then the lead deletes the open-round marker of that run (see below).
 
-**The open-round marker** ([#4764](https://github.com/skyphusion-labs/pagefeather/issues/4764)). START writes one object for the round, `run/open/<run id>` in the bucket `pf-conformance-open` on the results account, before it takes the lock. The object holds the run id and the deadline and nothing else. The function that releases `run/LOCK` deletes the marker after the lock reads gone. A monitor outside GitHub Actions reads that bucket only, so it needs no key of the results bucket. Writers of the bucket: the START and COLLECT jobs of the environment `conformance` (with the results R2 key pair) and the lead. No box and no minted job token can reach it.
+**The open-round marker** ([#4764](https://github.com/skyphusion-labs/pagefeather/issues/4764)). START writes one object for the round, `run/open/<run id>` in the bucket `pf-conformance-open` on the results account, before it takes the lock. The object holds the run id and the deadline and nothing else. The function that releases `run/LOCK` deletes the marker after the lock reads gone. A monitor outside GitHub Actions reads that bucket only, so it needs no key of the results bucket. Writers of the bucket are the lead and the holders of the results R2 key pair, which covers both buckets: START, and the jobs `collect` and `delivered` of `conformance-collect`. No box and no minted job token can reach it.
+
+- Accepted exception (security review of 2026-12-29, pagefeather#4953): the job `collect` reads box output and also deletes the marker, because it releases the lock. It holds the results key and the record key already, so the marker gives it no new power over the round. `delivered` holds the pair too and never uses it on this bucket.
 
 - The bucket holds one fixed object, `run/canary`. Never delete it.
 - A marker that stays after its round closed gives the code `MARKER_DELETE_FAILED` (COLLECT opens an issue; START writes it in its log). It changes no result. Delete `run/open/<run id>` by hand and read it gone.
 - A START that stops before it takes the lock can leave a marker with no round. It gives one false alert. Read `run/LOCK`: when the lock is not that run, delete the marker.
+- `MARKER_KEPT_LOCK_UNREAD` in a START log: START could not read `run/LOCK`, so it kept its marker. Do the same as in the line above.
+- START proves the conditional write of this bucket on the key `run/probe/<run id>` and deletes it. If that delete fails, the object stays outside `run/open/`, which is all the monitor lists. Delete `run/probe/<run id>` by hand.
 - After a hand sweep, delete `run/LOCK` first, read it gone, then delete the marker. Never delete the marker while the lock of its run is held.
 
 Limit: the alert itself is a change of `skyphusion-monitor` that is not deployed yet (#4764). Until it is, the steps above are the only watch on an open round.
@@ -608,7 +612,7 @@ Refusal codes (a step and a code, never a value):
 | `CONFIG_UNSET` | a `config.CONSTANTS` value or a `fw.AZURE_RESOURCE_GROUPS` row is not set | lead sets it in code |
 | `OIDC_EXCHANGE_REFUSED` | Azure refused the token exchange | first check whether the federated credential subject matches the GitHub subject in section 11.3 |
 | `OIDC_NO_ID_TOKEN` | GitHub returned no ID token | check that the START job uses the `conformance` environment and has `id-token: write` |
-| `LOCK_NOT_SELF_PROVING` | R2 did not honor a conditional create (a probe key, or the lock key read back) | nothing was written to the record; the lock this run took is released; check the R2 key and the signer |
+| `LOCK_NOT_SELF_PROVING` | R2 did not honor a conditional create (a probe key, or the lock key read back) | nothing was written to the record; the lock this run took is released; check the R2 key and the signer. At step `marker` no lock was taken: check the key on `pf-conformance-open` |
 | `OUTCOME_BAD`, `INTERNAL_ERROR` | the cleanup got no valid START outcome; or an exception that is not a refusal (the log shows only this code) | read the run's step result; the record, not the log, says what is live |
 | `ROUND_OPEN` | the lock is held | a round is open; COLLECT closes it, or the lead reads the record, sweeps, releases the lock and deletes the marker |
 | `MARKER_EXISTS` | a marker of this run is in `pf-conformance-open` already | read `run/LOCK`; when this run does not hold it, delete the marker and dispatch a new run |

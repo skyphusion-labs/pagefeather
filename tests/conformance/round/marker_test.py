@@ -139,8 +139,18 @@ class Release(unittest.TestCase):
         lr, mr, st = stores()
         self.assertIsNone(M.discard(st, st.markers, RUN))
         self.assertIn(KEY, mr.o)
-        lr.fail["get"] = True   # could not read the lock: keep the marker
-        self.assertIsNone(M.discard(st, st.markers, RUN))
+
+    def test_discard_keeps_the_marker_and_says_so_when_the_lock_cannot_be_read(self):
+        lr, mr, st = stores()
+        lr.fail["get"] = True
+        self.assertEqual(M.discard(st, st.markers, RUN), "MARKER_KEPT_LOCK_UNREAD")
+        self.assertIn(KEY, mr.o)
+
+        class Raises:
+            def get(self, key):
+                raise OSError("an API error with text that must not come out")
+
+        self.assertEqual(M.discard(Raises(), st.markers, RUN), "MARKER_KEPT_LOCK_UNREAD")
         self.assertIn(KEY, mr.o)
 
     def test_discard_deletes_when_this_run_does_not_hold_the_lock(self):
