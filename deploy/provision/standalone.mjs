@@ -33,7 +33,7 @@
 // another Worker binds the class (403 code 10064). NOT measured: a Paid account, GET /workers/subdomain.
 // Node builtins and the package's own modules only. main(argv, env, io) returns the exit code: 0 done, 2 refused, 3 something left
 // behind. Any other failure throws, for the bin's one exit door to scrub.
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { openSync, writeSync, writeFileSync, closeSync, linkSync, readdirSync, unlinkSync, readFileSync, fstatSync, statSync, lstatSync, existsSync, accessSync, fsyncSync, realpathSync, constants as fsConstants } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { cfFetch, opError, safeErrCode, NO_CREDENTIAL } from './cf.mjs';
@@ -54,7 +54,7 @@ import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { COMPAT } from './setup.mjs';
 import { PLACEMENT_REGION_RE } from './server-config.mjs';
 import { pageCacheMetadata } from './ops.mjs';
-import { VERSION_ID, inspectWorkerBackup, restoreWorkerData, rollbackWorker, withRestoreBackup, workerBackup } from './worker-recovery.mjs';
+import { VERSION_ID, inspectWorkerBackup, resourceBindings, restoreWorkerData, rollbackWorker, withRestoreBackup, workerBackup } from './worker-recovery.mjs';
 import { withRecoveryMysql } from './recovery-mysql.mjs';
 import { overridesSet } from './effective.mjs';
 import { decideRemove, NO_FLAG_NOTE } from './remove-rule.mjs';
@@ -1420,7 +1420,8 @@ const siteFinishCheck = (origin, tokenFile) => `SPIKE_TOKEN="$(cat '${String(tok
 async function readUpdate(ctx, a, env, io) {
   const own0 = await ownership(ctx, a.name);
   requireOurs(own0, 'update', a.name);
-  const live = await activeVersionBindings(ctx, a.name, 'worker update');
+  const previous = await activeWorkerVersion(ctx, a.name, 'worker update');
+  const live = previous.bindings;
   if (!Array.isArray(live) || live.length === 0) refuse(`worker update: ${a.name} returned no bindings. Refusing to upload, which would drop them. Nothing was uploaded.`);
   const kind = kindOf(live);
   if (kind === 'a' && !mysqlTransport(live)) refuse('worker update: ambiguous MySQL transport. Nothing was uploaded.');
@@ -1437,11 +1438,11 @@ async function readUpdate(ctx, a, env, io) {
   const { bindings } = splitLiveBindings(oc.bindings);
   const bundle = await (io.loadBundle || defaultLoadBundle)(kind, env, io);
   const remote = packConfigOf(kind, bundle, env);
-  return { kind, placement, bindings, bundle, remote, needsKv: oc.needsKv === true };
+  return { kind, placement, bindings, bundle, remote, needsKv: oc.needsKv === true, previous };
 }
 
 async function updateCmd(ctx, a, env, io) {
-  const { kind, placement, bindings, bundle, remote, needsKv } = await readUpdate(ctx, a, env, io);
+  const { kind, placement, bindings, bundle, remote, needsKv, previous } = await readUpdate(ctx, a, env, io);
   const own1 = await ownership(ctx, a.name);
   requireOurs(own1, 'update', a.name); // read again right before the write
   const keepTags = [...new Set([...own1.tags, TAG])]; // an upload replaces the tag list: the user's other tags are sent back
@@ -1462,31 +1463,74 @@ async function updateCmd(ctx, a, env, io) {
     io.err(`worker update: KV namespace ${title} (${kv.id}) for the object cache.`);
     if (kv.created === true) madeKv = { id: kv.id, title };
   }
+  // pagefeather#4868: read the homepage before the upload, so that a later answer can be compared with it.
+  const { subdomain } = await lookupSubdomain(ctx);
+  const origin = subdomain ? `https://${a.name}.${subdomain}.workers.dev` : null;
+  const before = origin ? await readHomepage(freshUrl(origin), io) : null;
   let up;
+  let back = null; // how to go back: { previousVersionId, rollback }
+  let sent = false;
   try {
     await applyPacks(ctx, a.name, remote, metadata, io, io.err);
+    sent = true;
     up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
     if (!up.ok) throw opError('worker update upload', a.name, up);
   } catch (e) {
+    if (sent && !(up?.status >= 400 && up.status < 500)) await rollbackHint(ctx, a.name, previous, needsKv, io); // the upload may have landed
     if (madeKv) await releaseUpdateKv(ctx, a.name, madeKv, up, io);
     throw e;
   }
+  back = await rollbackHint(ctx, a.name, previous, needsKv, io); // before anything else can stop the command
   await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags); // an upload that drops the tags would orphan the site from remove
   // pagefeather#4489: the upload replaced the static files, so ask the site for one of each.
   let check = null;
   if (bundle.static) {
-    const { subdomain } = await lookupSubdomain(ctx);
-    if (subdomain) {
-      check = await checkStatic(`https://${a.name}.${subdomain}.workers.dev`, bundle.static.samples, env, io);
+    if (origin) {
+      check = await checkStatic(origin, bundle.static.samples, env, io);
       io.err(formatCheck(check));
     } else io.err('worker update: the static files were not checked, because the workers.dev subdomain could not be read. Open the site and see that its stylesheets and images load.');
   }
-  io.out(JSON.stringify({ name: a.name, kind, updated: true, ...(check ? { check: check.ok ? 'passed' : 'failed' } : {}) }, null, 2));
+  const home = origin ? await checkHomepage(origin, before, io) : { state: 'not-checked', status: null };
+  const failed = home.state === 'failed' || Boolean(check && !check.ok);
+  const result = failed ? 'failed' : home.state; // passed only when the homepage answered well
+  io.out(JSON.stringify({ name: a.name, kind, updated: true, check: result, homepage: { state: home.state, httpStatusBefore: before, httpStatus: home.status }, ...back }, null, 2));
   if (check && !check.ok) {
     io.err(`worker update ${a.name}: UPDATED, but the static file check FAILED (read it above). Run the update again; if it fails again, the site has no working stylesheets, scripts or images.`);
-    return 1;
   }
-  return 0;
+  if (home.state === 'failed') {
+    io.err(`worker update ${a.name}: UPDATED, but the homepage check FAILED: the homepage answered HTTP ${home.status}.`
+      + (before >= 500 ? ` It answered HTTP ${before} before the update too, so this check does not show that the update is the cause.` : ''));
+  } else if (home.state === 'not-checked') {
+    io.err(`worker update ${a.name}: UPDATED, homepage NOT CHECKED (${!origin ? 'the workers.dev subdomain could not be read' : home.status === null ? 'no answer' : `HTTP ${home.status}; a redirect or a sign-in page is not followed`}). Open the site and see that it works.`);
+  }
+  if (failed) return 1;
+  // It answered well before and cannot be confirmed now: incomplete. A site that could not be read before either (workers.dev off, Access) ends 0.
+  return home.state === 'not-checked' && before >= 200 && before < 300 ? EXIT_INCOMPLETE : 0;
+}
+
+// pagefeather#4868: the version to go back to, on stderr and for the JSON. Only fixed text, the checked name and a UUID are printed.
+// The command is left out when `rollback` would refuse it (other resource bindings). No rollback runs by itself.
+async function rollbackHint(ctx, name, previous, needsKv, io) {
+  const id = VERSION_ID.test(previous.id || '') ? previous.id : null;
+  const note = 'A rollback of the code does not roll back the database, and this command took no copy of the database.';
+  if (!id) {
+    io.err(`worker update: the previous version could not be named, so no rollback command is printed. See the deployments of the Worker ${name} in the Cloudflare dashboard. ${note}`);
+    return { previousVersionId: null, rollback: null };
+  }
+  let other = needsKv;
+  if (!other) {
+    try {
+      const now = await activeWorkerVersion(ctx, name, 'worker update');
+      other = now.id !== previous.id && resourceBindings(now.bindings) !== resourceBindings(previous.bindings);
+    } catch { /* not known: `rollback` checks the bindings itself */ }
+  }
+  if (other) {
+    io.err(`worker update: the version before this update was ${id}. This update changed the resource bindings, so \`site rollback\` refuses that version and no command is printed. ${note}`);
+    return { previousVersionId: id, rollback: null };
+  }
+  const rollback = `pagefeather site rollback ${name} --version ${id} --keep-data`;
+  io.err(`worker update: the version before this update was ${id}. To go back to it, with the same account and token, run:\n  ${rollback}\n${note}`);
+  return { previousVersionId: id, rollback };
 }
 
 // #2648: a failed update must not leave a namespace that stops the next run. A refused upload (4xx), or none, cannot have bound it: it is
@@ -1511,6 +1555,34 @@ function subdomainFailure(r) {
   if (r.status === 0) return 'workers.dev subdomain lookup failed due to a network error.';
   if (isAbsentRead(r) || (r.ok && (r.result?.subdomain === null || r.result?.subdomain === ''))) return 'This account has no workers.dev subdomain configured.';
   return 'The workers.dev subdomain lookup failed.';
+}
+
+// pagefeather#4868: a query that no cache holds, so that the answer comes from the Worker.
+const freshUrl = (origin) => `${origin}/?nocache=${randomInt(1e11, 1e12)}`;
+
+export const HOMEPAGE_GOOD = 3; // good answers in a row: the old version can still answer just after the upload
+export const HOMEPAGE_GAP_MS = 5000;
+export const HOMEPAGE_BOUND_MS = 90000;
+
+// { state: passed | failed | not-checked, status }. passed: HOMEPAGE_GOOD answers 2xx in a row. failed: a 5xx among the last answers.
+// Anything else (no answer, a redirect, 401, 403, 404) says nothing about the page, so it is not-checked. No redirect is followed.
+async function checkHomepage(origin, before, io) {
+  const sleep = io.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const now = io.now || Date.now;
+  const end = now() + HOMEPAGE_BOUND_MS;
+  const seen = [];
+  const last = () => seen.slice(-HOMEPAGE_GOOD);
+  io.err('worker update: checking the homepage.');
+  do {
+    await sleep(HOMEPAGE_GAP_MS);
+    const status = await readHomepage(freshUrl(origin), io);
+    seen.push(status);
+    if (seen.length >= HOMEPAGE_GOOD && last().every((x) => x >= 200 && x < 300)) return { state: 'passed', status };
+    // The same answer as before the upload, when it was neither good nor a 5xx: a site behind Access, or workers.dev off. More reads say no more.
+    if (seen.length >= HOMEPAGE_GOOD && !(before >= 200 && before < 300) && !(before >= 500) && last().every((x) => x === before)) break;
+  } while (now() < end);
+  const bad = last().filter((x) => x >= 500).pop();
+  return bad === undefined ? { state: 'not-checked', status: seen.at(-1) } : { state: 'failed', status: bad };
 }
 
 async function readHomepage(url, io) {

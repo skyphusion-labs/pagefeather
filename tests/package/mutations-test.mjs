@@ -166,7 +166,15 @@ mutant('worker add --kind wp: the OC_KV namespace id is not injected (pagefeathe
 mutant('worker add: adopts a bucket that already exists', SA, [[SF, "refuseAdoption('r2', bucket, b.created !== true, retry);", "refuseAdoption('r2', bucket, false, retry);"]]);
 mutant('worker remove: no ownership check at all (R1)', SA, [[SF, "requireOurs(own, 'remove', name);\n  const nonce", "\n  const nonce"], [SF, "  requireOurs(latest, 'remove', name);", "" ]]);
 mutant('worker remove: the mark is not read again before the delete (R1)', SA, [[SF, "  requireOurs(latest, 'remove', name);", "" ]]);
-mutant('worker update: no ownership check at all (R1)', SA, [[SF, "  requireOurs(own0, 'update', a.name);\n  const live", "  const live"], [SF, "  requireOurs(own1, 'update', a.name); // read again right before the write\n", ""]]);
+mutant('worker update: no ownership check at all (R1)', SA, [[SF, "  requireOurs(own0, 'update', a.name);\n  const previous", "  const previous"], [SF, "  requireOurs(own1, 'update', a.name); // read again right before the write\n", ""]]);
+// pagefeather#4868: the homepage check of `update` and the rollback line
+mutant('worker update: a 500 homepage is not a failure (pagefeather#4868)', SA, [[SF, 'const bad = last().filter((x) => x >= 500).pop();', 'const bad = undefined;']]);
+mutant('worker update: one good homepage answer is enough (pagefeather#4868)', SA, [[SF, 'export const HOMEPAGE_GOOD = 3;', 'export const HOMEPAGE_GOOD = 1;']]);
+mutant('worker update: the homepage read can be served from a cache (pagefeather#4868)', SA, [[SF, '`${origin}/?nocache=${randomInt(1e11, 1e12)}`', '`${origin}/`']]);
+mutant('worker update: a homepage that can no longer be read ends 0 (pagefeather#4868)', SA, [[SF, 'before >= 200 && before < 300 ? EXIT_INCOMPLETE : 0;', 'before >= 200 && before < 300 ? 0 : 0;']]);
+mutant('worker update: a version id that is not a UUID goes into the command (pagefeather#4868)', SA, [[SF, "const id = VERSION_ID.test(previous.id || '') ? previous.id : null;", 'const id = previous.id || null;']]);
+mutant('worker update: a rollback that would be refused is printed (pagefeather#4868)', SA, [[SF, '  if (other) {\n    io.err(`worker update: the version before', '  if (false) {\n    io.err(`worker update: the version before']]);
+mutant('worker update: an upload with no clear answer prints no rollback line (pagefeather#4868)', SA, [[SF, 'if (sent && !(up?.status >= 400', 'if (false && !(up?.status >= 400']]);
 mutant('worker update: the mark is not read again before the upload (R1)', SA, [[SF, "  requireOurs(own1, 'update', a.name); // read again right before the write\n", ""]]);
 mutant('worker remove: b-dosql remove without --delete-data goes ahead (R4)', SA, [[SF, "  if (kind === 'wp' && !a.deleteData) refuse(R4_TEXT(name));\n", ""]]);
 mutant('worker remove: a bucket another script binds is deleted (R3)', SA, [[SF, "    if (others.bindings.some(pred)) return { keep: 'another script binds it' };", "    if (false) return { keep: 'another script binds it' };"]]);
@@ -281,7 +289,7 @@ mutant('worker add: the report drops why the last try got no answer', SA, [[SF, 
 mutant('worker add: retry cleanup turns a successful install into a failed command', SA, [[SF, '          io.err(`worker add: the site is installed. Remove these retry files', "          throw new Error('cleanup failed');\n          io.err(`worker add: the site is installed. Remove these retry files"]]);
 mutant('worker add: the default admin file is not ./<name>.admin.json', SA, [[SF, "o.adminFile || `${o.name}.admin.json`", "o.adminFile || `${o.name}.pw`"]]);
 
-mutant('worker: the module starts a child process (T1 to T3)', SA, [[SF, "import { randomBytes } from 'node:crypto';", "import { randomBytes } from 'node:crypto';\nimport { spawn } from 'node:child_process';"]]);
+mutant('worker: the module starts a child process (T1 to T3)', SA, [[SF, "import { randomBytes, randomInt } from 'node:crypto';", "import { randomBytes, randomInt } from 'node:crypto';\nimport { spawn } from 'node:child_process';"]]);
 mutant('worker: the secret-on-argv guard is off (T2)', SA, [['bin/shell.mjs', 'return argv.some(', 'return false && argv.some(']]);
 mutant('worker: not in the one dispatcher (T5)', SA, [['bin/shell.mjs', '  worker: {\n    ...edgeCommand(', '  workerx: {\n    ...edgeCommand(']]);
 

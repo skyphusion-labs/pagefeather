@@ -132,6 +132,7 @@ function makeCf(init = {}) {
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/deployments$`).exec(path))) {
       const script = decodeURIComponent(m[1]); // the path holds the encoded name
       if (!st.scripts.has(script)) return nf(10007);
+      if (st.afterPutVersionId && st.calls.some((c) => c === `PUT ${A}/workers/scripts/${script}`)) return okJ({ deployments: [{ id: 'deployment-2', created_on: '2026-12-11T00:00:01Z', versions: [{ version_id: st.afterPutVersionId, percentage: 100 }] }] });
       const versions = st.gradual?.includes(script) ? [{ version_id: 'v1', percentage: 90 }, { version_id: 'v2', percentage: 10 }] : [{ version_id: st.versionId || 'v1', percentage: 100 }];
       if (st.noDeployments?.includes(script)) return okJ({ deployments: [] });
       if (st.noSuccess?.includes(script)) return res(200, { errors: [], result: { deployments: [] } });
@@ -139,7 +140,7 @@ function makeCf(init = {}) {
       if (st.noDeploymentList?.includes(script)) return okJ({});
       return okJ({ deployments: [{ id: 'deployment-1', created_on: '2026-12-11T00:00:00Z', versions }] });
     }
-    if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/versions/v[12]$`).exec(path))) {
+    if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/versions/(?:v[12]|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`).exec(path))) {
       if (st.unreadable && st.unreadable.includes(m[1])) return bad(500, 10001, st.unreadableText);
       // pagefeather#4682: failAfter { name, reads, text } fails the version read once the name was read that many times.
       if (st.failAfter?.name === m[1] && (st.verReads?.[m[1]] ?? 0) >= st.failAfter.reads) return bad(500, 10001, st.failAfter.text);
@@ -679,6 +680,69 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const up = makeCf(); seed(up, 'blog', [sa.TAG, 'team:x'], WP);
   const ru = await go(['update', 'blog'], up);
   ok('update sends the other tags back with the mark (an upload replaces the tag list)', ru.code === 0 && up.scripts.get('blog').tags.includes('team:x') && up.scripts.get('blog').tags.includes(sa.TAG), `${ru.code} ${up.scripts.get('blog').tags}`);
+}
+
+// ---- #4868: `update` reads the homepage, says passed only for a site that answers well, and names the version to roll back to
+{
+  const V1 = '11111111-2222-3333-4444-555555555555'; const V2 = '66666666-7777-8888-9999-aaaaaaaaaaaa';
+  const LINE = `pagefeather site rollback blog --version ${V1} --keep-data`;
+  const PAGE = 'PAGE-CONTENT-MARKER';
+  // before: the status before the upload; after: one for each read after it (the last one repeats). 'none' is no answer.
+  const run = async (before, after, { knobs = {} } = {}) => {
+    const st = makeCf({ versionId: V1, ...knobs }); seed(st, 'blog', [sa.TAG], WP);
+    const seen = []; let n = 0;
+    const siteFetchImpl = async (url, init = {}) => {
+      const uploaded = st.calls.some((c) => c.startsWith('PUT ') && c.endsWith('/workers/scripts/blog'));
+      seen.push({ url, init, uploaded });
+      const status = uploaded ? after[Math.min(n++, after.length - 1)] : before;
+      if (status === 'none') throw new Error(`fetch failed ${PAGE}`);
+      return new Response(status >= 300 && status < 400 ? null : PAGE, { status, headers: status >= 300 && status < 400 ? { location: `https://login.example.test/${PAGE}` } : {} });
+    };
+    const r = await go(['update', 'blog'], st, { extra: { siteFetchImpl } });
+    return { ...r, st, seen, json: r.out ? jp(r.out, 'update') : {} };
+  };
+  const quiet = (r) => !`${r.out}${r.err}`.includes(PAGE);
+
+  const down = await run(200, [500]);
+  ok('#4868 a site that answers 500 after the update is not passed: exit 1, check failed', down.code === 1 && down.json.check === 'failed' && down.json.updated === true && /homepage answered HTTP 500/.test(down.err), `${down.code} ${down.out} ${down.err}`);
+  ok('#4868 the JSON and stderr name the previous version and print the exact rollback line', down.json.previousVersionId === V1 && down.err.split('\n').some((l) => l.trim() === LINE) && down.json.rollback === LINE, down.err);
+  ok('#4868 the text says that a code rollback does not roll back the database', /does not roll back the database/.test(down.err), down.err);
+  ok('#4868 no automatic rollback: no deployment write', !down.st.calls.some((c) => c.startsWith('POST ') && c.includes('/deployments')), down.st.calls.join('\n'));
+  ok('#4868 the homepage read follows no redirect, sends no header, has a time limit and a random nocache', down.seen.length > 1 && down.seen.every((q) => q.init.redirect === 'manual' && !q.init.headers && q.init.signal && /^https:\/\/blog\.acme\.workers\.dev\/\?nocache=\d{6,}$/.test(q.url)) && new Set(down.seen.map((q) => q.url)).size === down.seen.length, JSON.stringify(down.seen.map((q) => q.url)));
+  ok('#4868 no page content in the output', quiet(down), down.err);
+
+  const good = await run(200, [200]);
+  ok('#4868 a healthy site: exit 0, passed, after three good answers, and the rollback line is named', good.code === 0 && good.json.check === 'passed' && good.seen.filter((q) => q.uploaded).length === 3 && good.json.rollback === LINE, `${good.code} ${good.out}`);
+  const late = await run(200, [200, 500]);
+  ok('#4868 one good answer and then 500 (the old version answered first) is not passed', late.code === 1 && late.json.check === 'failed', `${late.code} ${late.out}`);
+  const slow = await run(200, [500, 500, 200]);
+  ok('#4868 500 at first and then three good answers is passed', slow.code === 0 && slow.json.check === 'passed', `${slow.code} ${slow.out}`);
+  const flapping = await run(200, Array.from({ length: 80 }, (_, i) => (i % 2 ? 500 : 200)));
+  ok('#4868 answers that keep changing between 200 and 500 are not passed', flapping.code === 1 && flapping.json.check === 'failed', `${flapping.code} ${flapping.out}`);
+
+  const was = await run(500, [500]);
+  ok('#4868 a site that was at 500 before: exit 1, and the update is not named as the cause', was.code === 1 && was.json.check === 'failed' && /before the update too/.test(was.err), `${was.code} ${was.err}`);
+
+  for (const [what, status] of [['no answer', 'none'], ['a redirect', 302], ['401', 401], ['403', 403], ['404', 404]]) {
+    const lost = await run(200, [status]);
+    ok(`#4868 200 before and ${what} after: not checked, exit 3, never passed`, lost.code === 3 && lost.json.check === 'not-checked' && /homepage NOT CHECKED/.test(lost.err) && quiet(lost), `${lost.code} ${lost.out} ${lost.err}`);
+    const same = await run(status, [status]);
+    ok(`#4868 ${what} before and after (workers.dev off, Access): not checked, exit 0`, same.code === 0 && same.json.check === 'not-checked' && /homepage NOT CHECKED/.test(same.err), `${same.code} ${same.out} ${same.err}`);
+  }
+  const noSub = await run(200, [200], { knobs: { subdomain: null } });
+  ok('#4868 no workers.dev subdomain: not checked, exit 0, no read of the site', noSub.code === 0 && noSub.json.check === 'not-checked' && noSub.seen.length === 0, `${noSub.code} ${noSub.out} ${noSub.err}`);
+
+  const odd = await run(200, [500], { knobs: { versionId: 'v1' } });
+  ok('#4868 a version id that is not a UUID: fixed text, no command, previousVersionId null', odd.code === 1 && odd.json.previousVersionId === null && odd.json.rollback === null && !/site rollback/.test(odd.err) && /previous version could not be named/.test(odd.err), `${odd.out} ${odd.err}`);
+
+  const half = await run(200, [200], { knobs: { failUpload: 'unknown' } });
+  ok('#4868 an upload with no clear answer may have landed: exit 1, and the rollback line is printed', half.thrown && half.err.split('\n').some((l) => l.trim() === LINE), `${half.code} ${half.err}`);
+  const refused = await run(200, [200], { knobs: { failUpload: true } });
+  ok('#4868 a refused upload changed nothing: no rollback line', refused.thrown && !/site rollback/.test(refused.err), `${refused.code} ${refused.err}`);
+
+  const other = [...WP, { type: 'kv_namespace', name: 'EXTRA', namespace_id: 'b'.repeat(32) }];
+  const changed = await run(200, [500], { knobs: { afterPutVersionId: V2, swapAfter: { name: 'blog', reads: 1, bindings: other } } });
+  ok('#4868 new resource bindings: the rollback command would be refused, so it is not printed', changed.code === 1 && changed.json.previousVersionId === V1 && changed.json.rollback === null && !/--version/.test(changed.err) && /resource bindings/.test(changed.err), `${changed.out} ${changed.err}`);
 }
 
 // a refused add leaves no token file; an add that got to the upload keeps it (it is then the only copy of the site token)
