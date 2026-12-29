@@ -3233,7 +3233,7 @@ function recoveryMedia(cf, sourceBucket) {
   }
   const older = await take('old-site-busy', { old: true });
   ok('#4869 a site that sends no counts, with a write in between: no manifest, and the error says what to do',
-    older.r.code !== 0 && !older.manifest && older.paths.includes('/_dbcounts') && /site update/.test(older.said || '')
+    older.r.code !== 0 && !older.manifest && older.paths.includes('/_dbcounts') && /pagefeather site update <name>/.test(older.said || '')
       && /short export/.test(older.said || ''), older.said);
   const quiet = await take('old-site-quiet', { old: true, after: false });
   ok('#4869 a site that sends no counts, with no write: the check against a later count still passes',

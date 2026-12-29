@@ -313,6 +313,9 @@ mutant('worker remove-status says a gone Worker still holds the database (pagefe
 const recovery = 'deploy/provision/worker-recovery.mjs';
 mutant('worker restore accepts media with a different digest', SA, [[recovery,
   'data.length !== info.bytes || sha(data) !== info.sha256', 'data.length !== info.bytes']]);
+mutant('#4869: a backup does not ask the export for its counts', SA, [[recovery, "'/_dbexport?counts=1'", "'/_dbexport'"]]);
+mutant('#4869: wrong counts of the same copy are accepted', SA, [[recovery, 'if (sameCopy && !(countsAreValid(end.counts) && sameCounts(counts, end.counts)))', 'if (false)']]);
+mutant('#4869: an export with no counts is not checked against the site', SA, [[recovery, 'if (!sameCopy && !sameCounts(counts, await sqliteCounts(site, token, io)))', 'if (false)']]);
 mutant('worker rollback accepts a different resource binding', SA, [[recovery,
   'if (resourceBindings(candidate.result.resources.bindings) !== resourceBindings(active.bindings)) {', 'if (false) {']]);
 mutant('worker restore accepts MySQL wildcard grants', SA, [['deploy/provision/recovery-mysql.mjs',
