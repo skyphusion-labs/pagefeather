@@ -209,7 +209,8 @@ function lockShape(code) {
 	const alarmUntouched = alarm.includes('cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn, ctx: this.ctx } }, cronCtx);')
 		&& !alarm.includes('runcronHoldsLock')
 		&& !alarm.includes('{ held')
-		&& !alarm.includes('withPhp(');
+		// #4951: the alarm's frame recovery takes the lock and gives it back before the leg; nothing else there does.
+		&& !alarm.replace('if (realTxn) await withPhp(async () => {\n\t\t\t\tawait txnRecover(sql, this.ctx.storage, undo, deleteFrameR2);\n\t\t\t});', '').includes('withPhp(');
 
 	const alarmLocks = alarmUntouched && (alwaysLocks || passesHeld || forwardsHeld) ? 1 : -1;
 	const moduleFlag = passesHeld && heldReturn && bracketed && oneTrue;
