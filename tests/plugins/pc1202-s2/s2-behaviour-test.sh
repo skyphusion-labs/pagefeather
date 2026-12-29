@@ -390,6 +390,8 @@ suite_s2e() {  # ernst RV7-ONE: B1 to B4, S1, S2 and the ALLOW_PLAIN_BUILD guard
   dfo 1 "B1: the old build did not return after the rollback (real text), with verify" "$up$nl$vf$nl$rba$nl$rd${nl}site s: /_build did not return to Y after the rollback re-deploy"
   dfo 1 "B1: the rollback was REFUSED, with verify" "$up$nl$vf$nl$rba$nl$rd${nl}site s: the rollback was REFUSED: its build and this config do not fit"
   dfo 1 "B1: the data restore FAILED (kind b), with verify" "$up$nl$vf$nl$rbb$nl$rd${nl}site s: the data restore FAILED; the snapshot is b/_snapshots/k"
+  dfo 1 "#4861: a data restore that sent nothing (real text), with verify" "$up$nl$vf$nl$rbb$nl$rd${nl}site s: the data restore FAILED; nothing was sent, so the data was NOT restored and NOT changed. The snapshot is b/_snapshots/k"
+  grep -qF 'echo "site $s: the data restore FAILED; nothing was sent, so the data was NOT restored and NOT changed.' "$SPK/../deploy/wfp/site" || echo "FAIL deploy_failed_ok: deploy/wfp/site no longer prints the nothing-sent line of #4861"
   dfo 1 "NOT re-deployed, with verify" "$up$nl$vf$nl$rba$nl$rd${nl}site s: no saved build artifact of this site's live build; the old code is NOT re-deployed."
   dfo 1 "ROLLBACK LEFT, with verify" "$up$nl$vf$nl$rba$nl$rd${nl}site s: ROLLBACK LEFT key k"
   # s2e-b STOP: HTTP_ALLOW_HOSTS, absent or (tier b) exactly the default read from the deploy code

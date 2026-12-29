@@ -24,6 +24,7 @@ in part 6 (DBIMPORT_PART_BYTES=4096). As on the site, a CREATE makes an empty ta
 502 once at part 6, and a visitor's write puts one row in "wp_b" as it answers (neither count).
 Cut answers (the header says the whole length, half is sent, the connection closes): counts-cut (/_dbcounts),
 export-cut (/_dbexport), get-cut (every GET of a stored object), import-cut-once (the answer to the first part 0).
+get-503: every GET of a stored object answers 503.
 """
 import http.server, sys, urllib.parse
 
@@ -123,6 +124,8 @@ class H(http.server.BaseHTTPRequestHandler):
             if not self.headers.get("authorization", "").startswith("AWS4-HMAC-SHA256"):
                 return self.send(403, b"<Error/>", "application/xml")
             v = store.get(p)
+            if mode == "get-503":
+                return self.send(503)
             if mode == "get-cut" and v is not None:
                 return self.cut(v)
             return self.send(200 if v is not None else 404, v or b"")

@@ -181,6 +181,17 @@ printf '\037\213\010\000\000\000\000\000\000\003\377\377\377\377' > "$T/dmg.gz"
 curl -q -s -o /dev/null --aws-sigv4 aws:amz:auto:s3 -u k:s -X PUT --data-binary @"$T/dmg.gz" "$U/b/_snapshots/auto/dmg.ndjson.gz"
 r=$(restore "$U" "auto/dmg.ndjson.gz" 2> "$T/cut.err"); rr=$?; p=$(curl -q -s "$U/_parts"); kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 ok "#4861 damaged bytes in a gzip snapshot: exit 4, stage gunzip, no traceback, nothing sent ($rr $r)" "$([ "$rr" = 4 ] && printf '%s' "$r" | grep -q '"stage": "gunzip"' && ! grep -q Traceback "$T/cut.err" && [ "$p" = "[]" ] && echo 1 || echo 0)"
+# A key that is not there, or an empty object, cannot be restored by running it again: exit 5, not 4.
+pid=$(start ok); U="http://127.0.0.1:$(cat "$T/port")"
+r=$(restore "$U" "auto/none.ndjson.gz"); rr=$?
+exp='{"ok": false, "stage": "get", "status": 404, "next": "nothing was sent, so the site database was not changed. There is no such key: check the name against the _snapshots/ listing."}'
+ok "#4861 a key that is not there: exit 5, no such key ($rr $r)" "$([ "$rr" = 5 ] && [ "$r" = "$exp" ] && echo 1 || echo 0)"
+curl -q -s -o /dev/null --aws-sigv4 aws:amz:auto:s3 -u k:s -X PUT --data-binary '' "$U/b/_snapshots/auto/empty.ndjson"
+r=$(restore "$U" "auto/empty.ndjson"); rr=$?; p=$(curl -q -s "$U/_parts"); kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+ok "#4861 an empty object: exit 5 with the refused text, nothing sent ($rr $r)" "$([ "$rr" = 5 ] && printf '%s' "$r" | grep -qF "\"next\": \"$NEXT\"" && [ "$p" = "[]" ] && echo 1 || echo 0)"
+pid=$(start get-503); U="http://127.0.0.1:$(cat "$T/port")"
+r=$(restore "$U" "k1.ndjson"); rr=$?; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+ok "#4861 the read of a restore answers 503: exit 4, run the same key again ($rr $r)" "$([ "$rr" = 4 ] && printf '%s' "$r" | grep -q 'Run the same key again' && echo 1 || echo 0)"
 # row_count (lib.sh) reads /_dbexport and counts the rows (the fake ok mode has 3 rows and the end line).
 pid=$(start ok); U="http://127.0.0.1:$(cat "$T/port")"; rc_rows=$(row_count "$U" t)
 kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null

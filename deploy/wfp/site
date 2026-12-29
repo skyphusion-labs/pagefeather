@@ -415,8 +415,9 @@ update_one_inner() {
       || restore_rc=$?
     case "$restore_rc" in
       0) data_note="The data was restored from the snapshot." ;;
-      4) restore_unsent=1; data_note="The data was NOT restored and NOT changed."
-         echo "site $s: the data was not restored: nothing was sent to the database. The snapshot is $bucket/_snapshots/$snap_key" >&2 ;;
+      4|5) restore_unsent=1; data_note="The data was NOT restored and NOT changed."
+         # pc1202-s2-job.sh (deploy_failed_ok) and box-job.sh (upgrade_log_class) read these first words.
+         echo "site $s: the data restore FAILED; nothing was sent, so the data was NOT restored and NOT changed. The snapshot is $bucket/_snapshots/$snap_key" >&2 ;;
       *) restore_failed=1; data_note="The data restore FAILED."
          echo "site $s: the data restore FAILED; the snapshot is $bucket/_snapshots/$snap_key" >&2 ;;
     esac
@@ -491,7 +492,11 @@ update_one_inner() {
     # #4861: nothing was sent, so the database is whole: it holds what the new build left. No hold: the
     # snapshot keeps its own key, and a later update takes another one beside it.
     echo "site $s: DATA NOT RESTORED: nothing was sent, so the database was NOT changed. It holds what the new build left. No hold is set." >&2
-    echo "  run it again:  deploy/wfp/site restore $s $snap_key   (replaces the whole database: writes made after the snapshot are lost)" >&2
+    if [ "$restore_rc" = 5 ]; then
+      echo "  This key cannot be restored (see the line above). Restore an older _snapshots/auto/ key (deploy/wfp/site restore $s <key>), or use point-in-time recovery." >&2
+    else
+      echo "  run it again:  deploy/wfp/site restore $s $snap_key   (replaces the whole database: writes made after the snapshot are lost)" >&2
+    fi
     return 3
   fi
   return 1
@@ -527,6 +532,9 @@ restore_one() {
   WFP_S3_ENDPOINT="$EP" SPIKE_TOKEN="$TOK" python3 -I "${WFP_SNAPSHOT:-$WFP/snapshot.py}" dbrestore "$ORIGIN" "$bucket" "$key" || restore_rc=$?
   if [ "$restore_rc" = 4 ]; then
     echo "site $s: the data was NOT restored and NOT changed: nothing was sent.${hold:+ The hold stays (data_hold=$hold).} Run it again: deploy/wfp/site restore $s $key" >&2
+    return 1
+  elif [ "$restore_rc" = 5 ]; then
+    echo "site $s: the data was NOT restored and NOT changed: nothing was sent.${hold:+ The hold stays (data_hold=$hold).} This key cannot be restored (see the line above)." >&2
     return 1
   elif [ "$restore_rc" != 0 ]; then
     echo "site $s: the restore FAILED; the hold stays${hold:+ (data_hold=$hold)}" >&2; return 1

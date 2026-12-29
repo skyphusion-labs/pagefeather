@@ -568,6 +568,9 @@ def _restore_once(origin, token, parts, before, after, log):
 
 
 NOT_SENT = 4  # dbrestore: it stopped before part 0, so the database is as it was. `site` reads this code (#4861).
+NO_SUCH_SNAPSHOT = 5  # the same, and running it again cannot help: there is no object, or it is empty
+RESTORE_GONE_NEXT = ("nothing was sent, so the site database was not changed. There is no such key: check the name against the _snapshots/ "
+                     "listing.")
 RESTORE_GET_NEXT = ("nothing was sent, so the site database was not changed. Run the same key again: the read from R2 failed, which says nothing "
                     "about the snapshot.")
 RESTORE_REFUSED_NEXT = ("nothing was sent, so the site database was not changed. First run the same key again: a download can be cut. "
@@ -596,8 +599,13 @@ def _restore_load(bucket, key):
     """Everything before part 0: (body, parts), or the refusal to print. Nothing is sent from here."""
     full = key if key.startswith("_snapshots/") else "_snapshots/" + key
     gst, body = s3("GET", "/%s/%s" % (bucket, full))
-    if gst != 200 or not body.strip():
-        return {"ok": False, "stage": "get", "status": gst, "next": RESTORE_GET_NEXT}
+    if gst == 404:
+        return {"ok": False, "stage": "get", "status": gst, "next": RESTORE_GONE_NEXT}
+    if gst == 200 and not body.strip():
+        return {"ok": False, "stage": "get", "status": gst, "next": RESTORE_REFUSED_NEXT}
+    if gst != 200:
+        return {"ok": False, "stage": "get", "status": gst, "next": RESTORE_GET_NEXT if gst in (0, 429) or gst >= 500 else
+                "nothing was sent, so the site database was not changed. R2 refused the read: check the key and the Cloudflare token."}
     # A scheduled snapshot (#533, _snapshots/auto/*.ndjson.gz) is gzipped; a hand-taken one is not.
     if body[:2] == b"\x1f\x8b":
         try:
@@ -623,13 +631,15 @@ def dbrestore(origin, token, bucket, key):
     up to DBRESTORE_ATTEMPTS (3) passes, DBRESTORE_RESTART_S (10) s apart: replace=1 on part 0
     drops every table, so a full restart is safe. Only then does it fail. A failed restore leaves
     the parts before the failed one: the database is PARTIAL until a restore runs through (exit 1).
-    A stop before part 0 sends nothing and ends with NOT_SENT (#4861)."""
+    A stop before part 0 sends nothing and ends with NOT_SENT, or NO_SUCH_SNAPSHOT (#4861)."""
     try:
         ready = _restore_load(bucket, key)
     except (Exception, SystemExit) as e:  # SystemExit: s3_creds could not read the token id
         ready = {"ok": False, "stage": "get", "error": str(e)[:200] if isinstance(e, SystemExit) else type(e).__name__, "next": RESTORE_GET_NEXT}
     if isinstance(ready, dict):
-        print(json.dumps(ready)); return NOT_SENT
+        print(json.dumps(ready))
+        gone = ready["stage"] == "get" and ready.get("status") in (200, 404)
+        return NO_SUCH_SNAPSHOT if gone else NOT_SENT
     body, parts = ready
     # The counts each part's tables hold before it and after it, from an empty database.
     before, after, run = [], [], {}
