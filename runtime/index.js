@@ -338,12 +338,12 @@ async function abandonRun(info = {}) {
 	// #4913: last, after all shared state, and bounded. At the bound no further delete is sent, and r2-ops makes a
 	// later write wait for the one that is out. A file not deleted stays in the bucket with its reservation: the
 	// upload sweep does not remove it on every site.
-	const progress = { stop: false, sent: 0 };
+	const progress = { stop: false, deleted: 0 };
 	let timer;
 	try {
 		if (rb && rb.r2 && rb.r2.length) await Promise.race([deleteFrameR2(rb.req, rb.r2, progress), new Promise((r) => { timer = setTimeout(() => {
 			progress.stop = true;
-			console.log(JSON.stringify({ m: 'frame-r2-deleted', req: rb.req, left: rb.r2.length - progress.sent }));
+			console.log(JSON.stringify({ m: 'frame-r2-deleted', req: rb.req, n: progress.deleted, left: rb.r2.length - progress.deleted }));
 			r();
 		}, ENDED_R2_DELETE_MS); })]);
 	} catch { /* the files stay in the bucket */ } finally { clearTimeout(timer); }

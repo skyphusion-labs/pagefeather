@@ -145,11 +145,11 @@ test('D1 release deletes the bound key, ignores a missing table, and rethrows ot
 test('the worker frees the name before it deletes the object, on delete and on move', () => {
 	const del = between("if (op.op === 'delete')", "if (op.op === 'info')");
 	const delRel = del.indexOf('await releaseReservedKey(op.key, state)');
-	const delGone = del.indexOf('await B.delete(op.key)');
+	const delGone = del.indexOf('await sendDelete(op.key, state)');
 	assert.ok(delRel >= 0 && delGone > delRel, 'delete does not free the name before it removes the object');
 	const copy = between("if (op.op === 'copy')", "if (op.op === 'delete')");
 	const moveRel = copy.indexOf('await releaseReservedKey(op.from, state)');
-	const moveGone = copy.indexOf('await B.delete(op.from)');
+	const moveGone = copy.indexOf('await sendDelete(op.from, state)');
 	assert.ok(moveRel >= 0 && moveGone > moveRel, 'a move does not free the old name before it removes the old object');
 	const fn = between('async function releaseReservedKey', '// GET/HEAD /skyphusion-invoice');
 	assert.match(fn, /releaseReservedName\(dbState\.sqlDb, key\)/);

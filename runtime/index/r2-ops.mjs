@@ -159,7 +159,7 @@ async function r2opInner(op, state, noteFailure) {
 			await B.put(op.to, o.body, { httpMetadata: { contentType: op.type || o.httpMetadata?.contentType || 'application/octet-stream' } });
 			if (op.move) {
 				await releaseReservedKey(op.from, state).catch(releaseFailed(op.from, noteFailure));
-				await B.delete(op.from);
+				await sendDelete(op.from, state);
 			}
 			return { ok: true, found: true };
 		}
@@ -171,7 +171,7 @@ async function r2opInner(op, state, noteFailure) {
 				throw e;
 			}
 			await releaseReservedKey(op.key, state).catch(releaseFailed(op.key, noteFailure));
-			await B.delete(op.key);
+			await sendDelete(op.key, state);
 			return { ok: true };
 		}
 		if (op.op === 'info') {
@@ -234,7 +234,7 @@ async function r2RecordIfNew(B, key, state) {
 // #1039: delete the R2 keys a rolled-back request created, and their name reservations (#946). True when every key went
 // (then the record is forgotten); false keeps the record, and the caller must not claim that nothing was saved.
 // #4913: progress is from a caller that gives up after a bound: once progress.stop is true no further delete is
-// sent, and progress.sent counts the deletes that were.
+// sent, and progress.deleted counts the files known to be gone. The caller then logs the line, not this function.
 export async function deleteFrameR2(req, keys, state, progress) {
 	const { dbState } = state;
 	if (!keys || !keys.length) return true;
@@ -251,15 +251,15 @@ export async function deleteFrameR2(req, keys, state, progress) {
 		try {
 			await releaseReservedKey(k, state);
 			if (progress?.stop) break; // the release answered after the bound: the file stays
-			if (progress) progress.sent++;
 			await sendDelete(k, state);
 			deleted++;
+			if (progress) progress.deleted++;
 		} catch {
 			failed++;
 		}
 	}
 	const left = keys.length - deleted - failed - skipped;
-	console.log(JSON.stringify({ m: 'frame-r2-deleted', req, n: deleted, failed, skipped, ...(left ? { left } : {}) }));
+	if (!progress?.stop) console.log(JSON.stringify({ m: 'frame-r2-deleted', req, n: deleted, failed, skipped }));
 	if (!failed && !left && dbState.undoLog && dbState.sqlDb) dbState.undoLog.r2Forget(dbState.sqlDb, req);
 	return failed === 0 && !left;
 }
