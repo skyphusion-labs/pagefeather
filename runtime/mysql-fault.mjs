@@ -2,7 +2,9 @@ import { HINT_SQL_MODES } from './versions-guard.mjs';
 
 // #1178: a CONNECTION fault, as opposed to an error in the statement. The lean client's socket closed mid-packet on a warm
 // isolate (cf759hl), and the request treated 5 failed statements as the statements' own errors.
-export const CONNECTION_FAULT = /socket closed|mid-packet|connection (?:lost|reset|closed|refused)|network connection lost|ECONNRESET|EPIPE|broken pipe|stream (?:was )?(?:closed|cancelled|canceled)|lost earlier in this run/i;
+// #4877: a query past the bound (connector.mjs QueryTimeout) was sent and its connection is dropped, so it is one too.
+// "connect timed out" is not: nothing was sent.
+export const CONNECTION_FAULT = /socket closed|mid-packet|connection (?:lost|reset|closed|refused)|network connection lost|ECONNRESET|EPIPE|broken pipe|stream (?:was )?(?:closed|cancelled|canceled)|lost earlier in this run|mysql: query timed out/i;
 
 export function isConnectionFault(error) {
 	return CONNECTION_FAULT.test(String(error || ''));
@@ -11,6 +13,50 @@ export function isConnectionFault(error) {
 // A write, or any statement whose effect is not a pure read: never retried blind (it may have been applied).
 export function isWriteSql(sql) {
 	return /^\s*\(?\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP|TRUNCATE|RENAME|LOCK|UNLOCK|CALL|DO|LOAD|GRANT|REVOKE|SET|START|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(String(sql || ''));
+}
+
+// #4877: whether a statement with no answer may have saved something. It decides only what the reply says, never a retry
+// (those are below). It fails closed: a statement it does not know answers true, and so does an error in here. A comment does
+// not hide the verb; an executable comment (/*! */, /*M! */) is code, and so is a second statement.
+// LIMITS, stated: only the first 400 characters are read, as in the failure list (the whole text of a large statement
+// overflows the regex stack), so a literal or a comment may have no end, and a long SELECT is read as a read although its
+// end is not seen. A SELECT of a function that writes cannot be seen from the text.
+const HEAD = 400;
+const QUOTED_OR_COMMENT = /('(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|`(?:[^`]|``)*(?:`|$))|\/\*(?!M?!)[\s\S]*?(?:\*\/|$)|--(?=\s|$)[^\n]*|#[^\n]*/g;
+const headOf = (sql) => String(sql || '').slice(0, HEAD);
+const bare = (head) => head.replace(QUOTED_OR_COMMENT, (all, quoted) => (quoted ? "''" : ' ')).trim().replace(/[\s;]+$/, '');
+const firstWord = (text) => /^[\s(]*([A-Za-z]+)/.exec(text)?.[1].toLowerCase();
+
+export function mayHaveSaved(sql) {
+	try {
+		const head = headOf(sql);
+		const cut = head.length >= HEAD;
+		const text = bare(head);
+		if (text.includes(';') || text.includes('/*')) return true;
+		const words = (text.match(/[A-Za-z_]+/g) || []).map((w) => w.toLowerCase());
+		const toFile = /\binto\s+(?:outfile|dumpfile)\b/i.test(text);
+		switch (firstWord(text)) {
+			case 'select': return toFile;
+			case 'show': case 'use': case 'rollback': case 'savepoint': return false;
+			case 'release': return words[1] !== 'savepoint';
+			case 'explain': case 'describe': case 'desc': return words.includes('analyze');
+			case 'begin': return words.length > 2 || (words.length === 2 && words[1] !== 'work');
+			case 'start': return words[1] !== 'transaction';
+			// A cut WITH may have lost its verb. FOR UPDATE locks and saves nothing.
+			case 'with': return cut || toFile || /\b(?:insert|update|delete|replace)\b/i.test(text.replace(/\bfor\s+update\b/gi, ''));
+			// Only these forms of SET save nothing. The last test reads the quoted text too: a name can be in backticks.
+			case 'set': return cut || !/^set\s+(?:names\b|session\b|@(?!@))/i.test(text) || /\b(?:global|persist|persist_only|password|autocommit)\b/i.test(head);
+			default: return true;
+		}
+	} catch {
+		return true;
+	}
+}
+
+/** #4877: BEGIN or START TRANSACTION. MySQL commits an open transaction first, so with one open it may save. */
+export function opensTransaction(sql) {
+	const first = firstWord(bare(headOf(sql)));
+	return (first === 'begin' || first === 'start') && !mayHaveSaved(sql);
 }
 
 // #1810: the retry decision FAILS CLOSED. LIMITS, stated: the classifier reads the statement TEXT only. It cannot see what a name

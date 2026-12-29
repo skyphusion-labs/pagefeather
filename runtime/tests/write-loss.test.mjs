@@ -471,6 +471,99 @@ test('#1178 index.js: a platform failure counts a connection-fault write as mayb
 	assert.match(src, /const saved = \(rb \? !\(filesGone && frameProvesRollback\(fr\)\) : wrote \|\| undoFailed \|\| Boolean\(dbState\.undoLog && dbState\.undoLog\.ddlStayed\(\)\)\) \|\| writeOutcomeUnknown\(d\.failures\);/);
 });
 
+// #4877: a write that timed out was sent, and MySQL can still apply it. The table of the issue.
+test('#4877 a timed-out write is unknown; a timed-out read, a connect timeout and a refused write are not', async () => {
+	const { platformFailures, writeOutcomeUnknown, statementFailureResponse } = await import('../write-loss.mjs');
+	const { QueryTimeout } = await import('../connector.mjs');
+	const timeout = new QueryTimeout(30000).message;
+	const post = new Request('https://site.example/wp-admin/', { method: 'POST' });
+	for (const [name, sql, error, unknown] of [
+		['a timed-out write', 'UPDATE wp_users SET a = 1', timeout, true],
+		['a lost write', 'UPDATE wp_users SET a = 1', 'mysql: connection lost', true],
+		['a timed-out read', 'SELECT * FROM wp_users', timeout, false],
+		['a connect timeout', 'UPDATE wp_users SET a = 1', 'connect timed out after 3000 ms (database connection cap full or unreachable; not retried)', false],
+		['a write MySQL refused on a lock wait', 'UPDATE wp_users SET a = 1', 'Lock wait timeout exceeded; try restarting transaction', false],
+		// A comment or WITH before the verb does not hide a write.
+		['a write behind a comment', '/* plugin */ UPDATE wp_users SET a = 1', timeout, true],
+		['a write behind a line comment', '-- plugin\nDELETE FROM wp_users', timeout, true],
+		['a write behind a hash comment', '# plugin\n  INSERT INTO wp_users VALUES (1)', timeout, true],
+		['an executable comment', '/*! DELETE FROM wp_users */', timeout, true],
+		['WITH and DELETE', 'WITH x AS (SELECT 1) DELETE FROM wp_users', timeout, true],
+		['WITH and SELECT', "WITH x AS (SELECT 'delete') SELECT * FROM x /* update */", timeout, false],
+		['a read behind a comment', '/* plugin */ (SELECT 1)', timeout, false],
+		// The first statement of a transaction cannot save a row.
+		['BEGIN', 'BEGIN', timeout, false],
+		['START TRANSACTION', ' start transaction;', timeout, false],
+		['COMMIT', 'COMMIT', timeout, true],
+		['two statements', 'BEGIN; DELETE FROM wp_users', timeout, true],
+		['text that cannot be classed', 'HANDLER wp_users OPEN', timeout, true],
+		['a comment that does not end', '/* UPDATE wp_users', timeout, true],
+		['no text', '', timeout, true],
+		// A session statement saves nothing; a SET that can commit or changes the server is not one.
+		...['SET NAMES utf8mb4', "SET SESSION sql_mode = ''", 'SET @x = 1', 'USE wordpress', 'ROLLBACK', 'ROLLBACK TO SAVEPOINT a',
+			'SAVEPOINT a', 'RELEASE SAVEPOINT a'].map((sql) => [sql, sql, timeout, false]),
+		...['SET GLOBAL max_connections = 1', 'SET PERSIST max_connections = 1', "SET PASSWORD = 'x'", 'SET autocommit = 1',
+			'SET SESSION `autocommit` = 1', 'SET @x = 1, @@global.y = 2', 'SET NAMES utf8mb4, autocommit = 1', 'SET @@global.y = 2',
+			'SET foreign_key_checks = 0', 'LOCK TABLES wp_users WRITE', 'UNLOCK TABLES', 'DESC ANALYZE DELETE FROM wp_users',
+			'DESCRIBE ANALYZE UPDATE wp_users SET a = 1', "SELECT * FROM wp_users INTO OUTFILE '/x'", "SELECT a INTO DUMPFILE '/x' FROM t",
+			('SET @x = ' + '1,'.repeat(300) + 'autocommit = 1').slice(0, 400)].map((sql) => [sql, sql, timeout, true]),
+		['DESCRIBE a table', 'DESCRIBE wp_users', timeout, false],
+		['a read cut inside a comment', ('SELECT 1 /* ' + 'x'.repeat(500)).slice(0, 400), timeout, false],
+		['a WITH read that locks', 'WITH x AS (SELECT 1) SELECT * FROM x FOR UPDATE', timeout, false],
+		// The failure list keeps the first 400 characters of a statement.
+		['a read cut inside a literal', ("SELECT * FROM wp_options WHERE option_value = 'a:1;" + 'x'.repeat(500)).slice(0, 400), timeout, false],
+		['a WITH cut before its verb', ('WITH x AS (SELECT ' + '1,'.repeat(300) + '1) DELETE FROM wp_users').slice(0, 400), timeout, true],
+	]) {
+		const failures = [{ sql, error }];
+		assert.equal(platformFailures(failures), 1, name);
+		assert.equal(writeOutcomeUnknown(failures), unknown, name);
+		const answer = statementFailureResponse(1, false, writeOutcomeUnknown(failures), post);
+		assert.equal(answer.status, unknown ? 500 : 503, name);
+		assert.equal(answer.headers['x-write-loss'], unknown ? 'unknown' : 'none', name);
+	}
+});
+test('#4877 control: the b-dosql answers do not change', async () => {
+	const { writeOutcomeUnknown } = await import('../write-loss.mjs');
+	for (const error of ['SQLITE_BUSY: database is locked', 'query timed out', 'internal error; reference = abc123', 'no reply from the Worker', 'Durable Object storage operation exceeded timeout which caused object to be reset.', "Durable Object's isolate exceeded its memory limit and was reset."]) {
+		assert.equal(writeOutcomeUnknown([{ sql: 'UPDATE wp_options SET a = 1', error, src: 'storage' }]), false, error);
+	}
+	// A storage failure is classed as before: these texts were never writes there.
+	for (const sql of ['transaction rollback', 'PRAGMA foreign_keys = 1', 'SELECT 1']) {
+		assert.equal(writeOutcomeUnknown([{ sql, error: 'Network connection lost.', src: 'storage' }]), false, sql);
+	}
+	assert.equal(writeOutcomeUnknown([{ sql: 'UPDATE wp_options SET a = 1', error: 'Network connection lost.', src: 'storage' }]), true);
+});
+
+test('#4877 D1: a lost PRAGMA read keeps its answer, and both D1 failure reports are marked', async () => {
+	const { writeOutcomeUnknown } = await import('../write-loss.mjs');
+	const { routePhpMessage } = await import('../index/php-message.mjs');
+	const list = [];
+	const lost = () => { throw new Error('Network connection lost.'); };
+	const workerState = {
+		dbState: {}, fault: {}, stats: { calls: 0, ms: 0, log: [], dbTables: {} }, phpLock: { progress() {} }, noteFailure: (f) => list.push(f), runEpoch: 1,
+		ENV: { DB: { prepare: () => ({ bind: () => ({ raw: lost, run: lost }) }) } },
+	};
+	await routePhpMessage(workerState, JSON.stringify({ sql: 'PRAGMA table_info(t)', params: [] }), 1);
+	await routePhpMessage(workerState, JSON.stringify({ report: true, sql: 'PRAGMA table_info(t)', error: 'Network connection lost.' }), 1);
+	assert.equal(list.length, 2);
+	assert.equal(writeOutcomeUnknown(list), false);
+	await routePhpMessage(workerState, JSON.stringify({ sql: 'UPDATE t SET a = 1', params: [] }), 1);
+	assert.equal(writeOutcomeUnknown(list), true);
+});
+
+test('#4877 a MySQL failure carries to the list that its BEGIN would commit an open transaction', async () => {
+	const { writeOutcomeUnknown } = await import('../write-loss.mjs');
+	const { routePhpMessage } = await import('../index/php-message.mjs');
+	const list = [];
+	const workerState = {
+		dbState: {}, fault: {}, stats: { calls: 0, ms: 0, log: [], dbTables: {} }, phpLock: { progress() {} }, noteFailure: (f) => list.push(f), runEpoch: 1,
+		versionsGuard: { run: async (sql, prefix, send) => ({ reply: await send() }) }, dbClockOff: { time: async (fn) => ({ value: await fn(), dbMs: 0 }) },
+		dbHandler: { query: async () => ({ ok: false, error: 'mysql: query timed out after 30000 ms', commits: true }) }, ENV: {},
+	};
+	await routePhpMessage(workerState, JSON.stringify({ mysql: 'BEGIN' }), 1);
+	assert.equal(writeOutcomeUnknown(list), true);
+});
+
 // bd1201 (#1578): the classifier fails closed for the storage layer; (#1579): a refused WRITE is found.
 import { isPlatformFailure, platformFailures as pf2, writeRefusal as wr2, DETERMINISTIC_FAILURE } from '../write-loss.mjs';
 test('#1578: the platform texts the front Worker knows are platform failures inside the object too', () => {

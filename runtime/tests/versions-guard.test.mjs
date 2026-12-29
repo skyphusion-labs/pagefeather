@@ -157,7 +157,7 @@ test('index.js wiring: the statement path counts a failure only when the guard s
 	// pq1210 (#2099): the guard's run is timed by the db clock (runtime/db-clock.mjs); the verdict is its value.
 	assert.match(src, /\.time\(\(\) => versionsGuard\.run\(sql, tablePrefix\(workerState\.ENV\), \(\) => workerState\.dbHandler\.query\(workerState\.ENV, m\)\), \(v\) => v\.skipped\)/);
 	assert.match(src, /const verdict = timed\.value;/);
-	assert.match(src, /if \(verdict\.noTable\) stats\.log\.push\([^\n]*\n\t\telse if \(reply\.ok\) stats\.log\.push\([^\n]*\n\t\telse \{\n\t\t\tnoteFailure\(\{ sql: sql\.slice\(0, 400\), error: reply\.error \}\);/);
+	assert.match(src, /if \(verdict\.noTable\) stats\.log\.push\([^\n]*\n\t\telse if \(reply\.ok\) stats\.log\.push\([^\n]*\n\t\telse \{\n\t\t\tnoteFailure\(\{ sql: sql\.slice\(0, 400\), error: reply\.error, \.\.\.\(reply\.commits \? \{ commits: true \} : \{\}\) \}\);/);
 	assert.match(src, /if \(op !== 'status'\) versionsGuard\.reset\(\)/);
 	assert.match(src, /versionsGuard\.absent\(\)\) out\.set\('x-oc-versions', 'no-table'\)/);
 	assert.doesNotMatch(src, /dbHandler\.query\(ENV, m\);\n\t\tstats\.ms/, 'the raw query call is gone from the statement path');

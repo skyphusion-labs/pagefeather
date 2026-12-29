@@ -8,12 +8,12 @@
 // Values come back as php/hyperdrive-db.php expects: a text column as a UTF-8
 // string, a binary-charset column (63) as {"$b": base64}, NULL as null.
 import { connect } from 'cloudflare:sockets';
-import { mysqlTransport, connectDirect, directFailure } from './mysql-transport.mjs';
+import { mysqlTransport, connectDirect, directFailure, noteUnknownWrite } from './mysql-transport.mjs';
 import { LeanMysql } from './mysql-lean.js';
 import { Buffer } from 'node:buffer';
 
 import { createConnector, boundedQuery, queryTimeoutMs, CAP_ERRNOS } from './connector.mjs';
-import { isConnectionFault, retryableRead, retryVerdict, tempTableName, isCreateTemporaryTable } from './mysql-fault.mjs';
+import { isConnectionFault, mayHaveSaved, opensTransaction, retryableRead, retryVerdict, tempTableName, isCreateTemporaryTable } from './mysql-fault.mjs';
 
 // #1101: approach A's DEFAULT bridge (index-a-lean.js). One connection per PHP run (#1087), opened on first use. A rejected
 // connect is retried once and never cached; the connect is bounded (3 s) and end() too (2 s, then destroy()), so a dead
@@ -103,9 +103,14 @@ async function runOnce(env, sql) {
 		const res = await boundedQuery(c.query(sql), queryTimeoutMs(env)); // #1359 (a)
 		return replyOf(res);
 	} catch (e) {
+		// #4877: with a transaction open, a BEGIN that was sent commits it first, so "nothing was saved" is not certain.
+		// The bridge knows one only from a BEGIN or SET autocommit that starts the statement (recordSessionState).
+		const commits = Boolean(c && c.querySent !== false && (inTx || manualCommit) && opensTransaction(sql));
 		if (env.MYSQL_TRANSPORT === 'direct') {
 			const statement = c && statementError(e);
 			if (statement) return { ...statement, statement: true };
+			// #4877: a capacity errno is the server's own refusal, so nothing was saved.
+			if (c && c.querySent !== false && !CAP_ERRNOS.has(e && e.errno) && (commits || mayHaveSaved(sql))) noteUnknownWrite();
 			const err = reportFailure(e);
 			return { ok: false, error: err.message, errno: err.errno, conn: c };
 		}
@@ -113,7 +118,7 @@ async function runOnce(env, sql) {
 		// #1810: unsent is true only on proof the query packet never reached writer.write(): no connection was made, or the
 		// client says so (querySent === false). A client that does not report the flag is never taken as proof.
 		const unsent = c === null || (c !== undefined && c.querySent === false);
-		return { ok: false, error, errno: e && e.errno, conn: c, timedOut: !!(e && e.timedOut), ms: e && e.ms, unsent };
+		return { ok: false, error, errno: e && e.errno, conn: c, timedOut: !!(e && e.timedOut), ms: e && e.ms, unsent, ...(commits ? { commits } : {}) };
 	}
 }
 
