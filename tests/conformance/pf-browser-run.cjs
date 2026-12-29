@@ -2,7 +2,8 @@
 // Run (hosted Chromium over CDP) instead of a local browser. Loaded with NODE_OPTIONS=--require into the Playwright
 // runner and every worker. It replaces BrowserType.launch for chromium with connectOverCDP; firefox and webkit are
 // refused (Browser Run is Chromium only). The token is read from PF_BROWSER_RUN_TOKEN_FILE and never printed.
-// It also makes every new context report navigator.deviceMemory = 8 (#3661; see DEVICE_MEMORY_SCRIPT).
+// It also makes every new context report navigator.deviceMemory = 8 (#3661; see DEVICE_MEMORY_SCRIPT), and makes
+// page.waitForEvent('popup') wait for the popup's domcontentloaded before it returns the popup (#4941).
 // Each worker prints one line to stderr: "@event browser-run {...}" with the remote browser version.
 'use strict';
 if (process.env.PF_BROWSER === 'browser-run') {
@@ -15,6 +16,28 @@ if (process.env.PF_BROWSER === 'browser-run') {
 	try { token = fs.readFileSync(tokenFile, 'utf8').trim(); } catch (e) { throw new Error('pf-browser-run: cannot read PF_BROWSER_RUN_TOKEN_FILE'); }
 	if (!token) throw new Error('pf-browser-run: the token file is empty');
 	const DEVICE_MEMORY_SCRIPT = 'Object.defineProperty(Navigator.prototype, "deviceMemory", { get: () => 8, configurable: true });';
+	// #4941: on Browser Run a popup whose page is still loading has a document with no location, and
+	// expect(popup).toHaveURL fails ("Cannot read properties of null (reading 'href')"). The limit is the suites' own
+	// action timeout outside CI (10 s): a page that hangs adds 10 s and then fails by the test's own check, well
+	// inside the test timeout of the suites (100 s and 120 s).
+	const POPUP_LIMIT_MS = 10000;
+	// All pages of one playwright-core copy share one class, so one patch of it covers popups of popups too.
+	const patched = new WeakSet();
+	const waitForPopupLoad = (page) => {
+		const proto = Object.getPrototypeOf(page);
+		if (patched.has(proto)) return;
+		patched.add(proto);
+		const waitForEvent = proto.waitForEvent;
+		proto.waitForEvent = function (event, ...rest) {
+			const waiting = waitForEvent.call(this, event, ...rest);
+			if (event !== 'popup') return waiting;
+			return waiting.then(async (popup) => {
+				// Closed, or still loading at the limit: the test gets the popup, and its own checks decide.
+				try { await popup.waitForLoadState('domcontentloaded', { timeout: POPUP_LIMIT_MS }); } catch (e) { /* see above */ }
+				return popup;
+			});
+		};
+	};
 	const keepAlive = Number(process.env.PF_BROWSER_RUN_KEEPALIVE_MS || 600000);
 	const ws = process.env.PF_BROWSER_RUN_WS ||
 		'wss://api.cloudflare.com/client/v4/accounts/' + account + '/browser-run/devtools/browser?keep_alive=' + keepAlive;
@@ -52,9 +75,19 @@ if (process.env.PF_BROWSER === 'browser-run') {
 				browser.newContext = async function (...args) {
 					const context = await newContext(...args);
 					await context.addInitScript(DEVICE_MEMORY_SCRIPT);
+					// browser.newPage() of the Playwright client also makes its page here.
+					if (typeof context.newPage === 'function') {
+						const newPage = context.newPage.bind(context);
+						context.newPage = async function (...args) {
+							const page = await newPage(...args);
+							waitForPopupLoad(page);
+							return page;
+						};
+					}
 					return context;
 				};
 				process.stderr.write('@event browser_override ' + JSON.stringify({ deviceMemory: 8, reason: 'wp upload-media.js:634 gate' }) + '\n');
+				process.stderr.write('@event browser_override ' + JSON.stringify({ popupWaitsFor: 'domcontentloaded', limitMs: POPUP_LIMIT_MS, reason: 'pagefeather#4941: a loading popup has no location on Browser Run' }) + '\n');
 			}
 			return browser;
 		};
