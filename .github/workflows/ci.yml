@@ -741,6 +741,8 @@ jobs:
       - name: An engine-only database takes a restore, on node:sqlite (#3807)
         # It imports db-bridge.mjs and object-request.mjs (pure.mjs, fflate), so it runs after the installs above.
         run: node --test runtime/tests/engine-tables.test.mjs
+      - name: No visit runs PHP on a half-imported database (#4984)
+        run: node --test runtime/tests/import-open.test.mjs
       - name: The cron leg of the engine, run as code, and the CRON_TEST_FATAL hook (#1997)
         # cron.mjs is imported under node and each export is called with a fake context and a fake php. The test also pins the
         # CRON_TEST_FATAL hook (on renders the fatal, off renders the comment, a context with no env accessor throws). cron.mjs

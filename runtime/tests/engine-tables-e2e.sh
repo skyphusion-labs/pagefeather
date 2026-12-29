@@ -7,6 +7,7 @@
 #   3. the dump goes into that object WITHOUT replace: it drops the engine tables and imports.
 #   4. the same running object serves the imported site, and answers it again after a second request.
 #   5. the same dump without replace is now refused: real tables exist.
+#   6. (#4984) the dump goes in again in two halves: a visit between them gets 503, one after them the page.
 # Needs the primed build of build.sh. Runs from runtime/.
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -68,4 +69,15 @@ ok "4. the same running object serves the imported site"
 code=$(req -o "$STATE/again" -w '%{http_code}' -X POST --data-binary "@$STATE/dump.site" "$B/_dbimport")
 [ "$code" = 400 ] && grep -q 'tables or indexes exist' "$STATE/again" || fail "5. a second import without replace: HTTP $code $(head -c 300 "$STATE/again")"
 ok "5. with real tables there, an import without replace is refused"
+# 6. (#4984) between two parts of an import a visit runs no PHP; the last part ends that and answers with the counts.
+half=$(($(wc -l < "$STATE/dump.site") / 2))
+code=$(head -n "$half" "$STATE/dump.site" | req -o "$STATE/part0" -w '%{http_code}' -X POST --data-binary @- "$B/_dbimport?replace=1")
+[ "$code" = 200 ] || fail "6. the first half: HTTP $code $(head -c 300 "$STATE/part0")"
+code=$(req -D "$STATE/head" -o /dev/null -w '%{http_code}' "$B/?engine-tables=between")
+[ "$code" = 503 ] && grep -qi '^x-pf-importing: 1' "$STATE/head" || fail "6. a visit between two parts: HTTP $code $(head -5 "$STATE/head")"
+code=$(tail -n +"$((half + 1))" "$STATE/dump.site" | req -o "$STATE/part1" -w '%{http_code}' -X POST --data-binary @- "$B/_dbimport?append=1")
+[ "$code" = 200 ] && grep -q '"rows":{' "$STATE/part1" || fail "6. the last half: HTTP $code $(head -c 300 "$STATE/part1")"
+code=$(req -o "$STATE/page" -w '%{http_code}' "$B/?engine-tables=done")
+[ "$code" = 200 ] && grep -q 'wp-block' "$STATE/page" || fail "6. the page after the last part: HTTP $code $(head -c 300 "$STATE/page")"
+ok "6. a visit between two parts is refused, and the site answers after the last part"
 echo "engine-tables-e2e: passed"

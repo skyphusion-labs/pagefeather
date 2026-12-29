@@ -7,7 +7,7 @@ import { CONNECT_MS, END_MS, queryTimeoutMs } from '../connector.mjs';
 import { IDLE_KEY } from '../cron-idle.mjs';
 import { tickAlarmPlan, rearm, pullIn, ALARM_FATAL_KEY, snapshotRearm, setAlarmRecorded, ALARM_SET_KEY, emailAlarmAt, EMAIL_DUE_KEY } from '../alarm-arm.mjs';
 import { objectShedPlan, startByResponse, recheckStartBy, disconnectSignal, tickFetch, START_BY_HEADER, CALL_HEADER } from '../start-by.mjs';
-import { IMPORT_HOLD_KEY, IMPORT_HOLD_MS, cronHeld } from '../import-hold.mjs';
+import { IMPORT_HOLD_KEY, IMPORT_HOLD_MS, cronHeld, importOpen, forgetImportOpen, importRefusal } from '../import-hold.mjs';
 import { moveHoldRequest } from '../move-hold.mjs';
 import { SNAPSHOT_PATH, snapshotGate, gateResponse, takeSnapshot } from '../db-snapshot.mjs';
 import { CRON_RUN_KEY } from '../cron-health.mjs';
@@ -21,10 +21,10 @@ import { createMailGate } from '../mail-gate.mjs';
 import { recycleLine } from '../recycle-line.mjs';
 import { CRON_SKIP_KEY, CRON_VERSION_PENDING_KEY, CRON_ALARM_BUILD_KEY } from './cron.mjs';
 import { objectCacheBulkChange } from './object-cache.mjs';
-import { d1ping, txnRecover, txnEndStrict, txnEnd, dbping, dumpTo, importInto } from './db-bridge.mjs';
+import { d1ping, txnRecover, txnEndStrict, txnEnd, dbping, dumpTo, importInto, tableCounts } from './db-bridge.mjs';
 import { MAIL_RETRY_PATH, MAIL_RETRY_HEADER, sendPending, mailDeadCount, mailRetryStore } from './email.mjs';
 import { DEAD_PREFIX, RETRY_PREFIX } from '../email-retry.mjs';
-import { lockBoundsFromEnv, phpShedResponse, isMediaUpload, quoteId } from './pure.mjs';
+import { lockBoundsFromEnv, phpShedResponse, isMediaUpload } from './pure.mjs';
 import { bindPackStorage, endPackRequest } from './packs.mjs';
 import { headroomStream } from '../headroom.mjs';
 import { evictPlan, drainRefusal } from '../evict.mjs';
@@ -293,7 +293,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 		const sql = env.DB_IN_DO === 'on' ? this.ctx.storage.sql : null;
 		if (!sql || !env.MEDIA) return Response.json({ ok: false, error: 'no-db-or-bucket' }, { status: 409 });
 		return operator(async (verified, progress) => {
-			const held = cronHeld(await this.ctx.storage.get(IMPORT_HOLD_KEY), Date.now());
+			const held = cronHeld(await this.ctx.storage.get(IMPORT_HOLD_KEY), Date.now()) || importOpen(this, sql);
 			const r = await takeSnapshot({ dump: (w) => dumpTo(w, env, 'object', dbState, progress), media: env.MEDIA, build: BUILD_ID, held, alarm: snapAlarm, verified, progress });
 			console.log('@event snapshot ' + JSON.stringify(r.body));
 			return Response.json(r.body, { status: r.status, headers: { 'cache-control': 'private, no-store' } });
@@ -401,10 +401,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 		// page view, so no undo-log tables are made; same data tables as dumpTo.
 		if (!sql) return new Response('DB_IN_DO is off', { status: 409 });
 		const all = [...sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").raw()].map((r) => r[0]);
-		const names = all.filter((n) => !n.startsWith('sqlite_') && !n.startsWith('_cf_') && !n.startsWith('_wp_undo'));
-		const rows = Object.create(null); // #4869: a table may be named __proto__
-		for (const name of names) rows[name] = Number(sql.exec(`SELECT COUNT(*) FROM ${quoteId(name)}`).raw().next().value[0]);
-		return Response.json({ rows, databaseBytes: sql.databaseSize });
+		return Response.json({ rows: tableCounts(sql, all), databaseBytes: sql.databaseSize });
 	}
 	if (url.pathname === '/_dbimport' && req.method === 'POST') {
 		if (!sql) return new Response('DB_IN_DO is off', { status: 409 });
@@ -416,6 +413,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 				// the database changes outside WordPress's cache (#3851)
 				if (!(await objectCacheBulkChange(oc))) throw new Error('the object cache token could not be changed, so nothing was imported');
 				const done = importInto(sql, this.ctx.storage, text, url.searchParams.get('replace') === '1', url.searchParams.get('append') === '1');
+				forgetImportOpen(this); // #4984: a first part opens the import, and the end line closes it
 				// Replacement, and the drop of the engine tables (#3807), remove the old undo schema and triggers.
 				if (url.searchParams.get('replace') === '1' || done.engineDropped) dbState.undoLog = null;
 				// The pages in the page cache show the old database: the object purges them (issue #78).
@@ -442,6 +440,9 @@ export async function fetchRuntimeObject(workerState, raw) {
 	}
 	// #3294: the object drains for /_evict. A request that arrives now never writes, queues or runs PHP (REVIEW-3312-ERNST F2).
 	if (workerState.evictDrain.draining) { console.log(JSON.stringify({ m: 'evict-refused', at: 'arrive', iso: ISOLATE_ID, path: url.pathname })); return drainRefusal(); }
+	// #4984: while an import is open, a request that would run PHP writes nothing and arms nothing.
+	const visit = !url.pathname.startsWith('/_');
+	if (visit && importOpen(this, sql)) return importRefusal();
 	// #715 review3 2: a real request writes its origin and arms cron after the refusal (review2 5: a refused request
 	// writes nothing) and OUTSIDE the PHP lock, so this storage I/O never delays a grant. A request shed later in the
 	// queue has written only these two: the origin key and the alarm, never site data (x-write-loss is about the site).
@@ -478,6 +479,8 @@ export async function fetchRuntimeObject(workerState, raw) {
 	// #296: shed only with PHP_QUEUE_SHED_MS set (the default is never, on every path).
 	const objectTurn = async () => {
 		const waitMs = Date.now() - tArrive;
+		// #4984: asked again with the PHP lock held: a request that waited behind the first part is refused too.
+		if (visit && importOpen(this, sql)) return importRefusal();
 		dbState.sqlDb = sql;
 		dbState.sqlStorage = sql ? this.ctx.storage : null;
 		const realTxn = sql && env.REAL_TRANSACTIONS !== 'off';

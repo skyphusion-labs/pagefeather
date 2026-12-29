@@ -16,3 +16,34 @@ export const IMPORT_HOLD_MS = 120 * 1000;
 export function cronHeld(until, now) {
 	return Number(until || 0) > now;
 }
+
+// #4984: between two parts the database is half imported, and a visit would start PHP on it. A first part
+// with no end line makes this table, in the transaction of its rows. The part with the end line drops it.
+// It does not end by time. It is not data: it is not exported and not counted.
+export const IMPORT_OPEN_TABLE = '_wp_import_open';
+
+// One read for each object instance: only /_dbimport changes the answer, and it calls forgetImportOpen.
+const openByObject = new WeakMap();
+
+/** Is an import open in this object's database? False with no SQLite database (`sql` is null). */
+export function importOpen(object, sql) {
+	if (!sql) return false;
+	let open = openByObject.get(object);
+	if (open === undefined) {
+		open = [...sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", IMPORT_OPEN_TABLE).raw()].length > 0;
+		openByObject.set(object, open);
+	}
+	return open;
+}
+
+export function forgetImportOpen(object) {
+	openByObject.delete(object);
+}
+
+/** The answer to a request that would run PHP while an import is open. */
+export function importRefusal() {
+	return new Response('a database import is in progress: try again', {
+		status: 503,
+		headers: { 'retry-after': '5', 'cache-control': 'private, no-store', 'x-pf-importing': '1' },
+	});
+}

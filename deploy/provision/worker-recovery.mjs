@@ -148,11 +148,9 @@ async function siteRequest(site, path, token, io, body) {
   } catch { throw new Error(`Site ${method} ${path.split('?')[0]} did not answer.`); }
 }
 
-// edge: with it, a read that the edge refuses is asked again (#3807).
-async function sqliteCounts(site, token, io, edge) {
-  const ask = () => siteRequest(site, '/_dbcounts', token, io);
-  const { res: r, text } = edge ? await sendThroughEdge(ask, edge) : { res: await ask(), text: null };
-  if (!r.ok) throw new Error(`Data read failed (HTTP ${r.status}).${await answerDetail(r, text, [token])}`);
+async function sqliteCounts(site, token, io) {
+  const r = await siteRequest(site, '/_dbcounts', token, io);
+  if (!r.ok) throw new Error(`Data read failed (HTTP ${r.status}).${await answerDetail(r, null, [token])}`);
   const raw = await responseBytes(r, MANIFEST_MAX);
   const data = parseJson(raw, 'Invalid SQLite row count response.');
   if (!countsAreValid(data.rows)) throw new Error('The site did not return valid SQLite row counts.');
@@ -382,6 +380,7 @@ export async function restoreWorkerData(ctx, backup, site, token, io, mysql) {
     // rule. No restore sends replace=1. The runtime drops only the engine's own tables
     // (engine-tables.mjs), in the transaction of that part. A table, view or trigger of
     // any other name refuses the part: no row of such a table is dropped.
+    let restored;
     for (const [i, part] of backup.sqlite.parts.entries()) {
       const { res, text } = await sendThroughEdge(() => siteRequest(site, i ? '/_dbimport?append=1' : '/_dbimport', token, io, part), edge);
       const body = text ?? await res.text().catch(() => '');
@@ -390,8 +389,10 @@ export async function restoreWorkerData(ctx, backup, site, token, io, mysql) {
       if (!res.ok || result?.ok !== true) {
         throw new Error(`SQLite restore part ${i + 1} did not verify (HTTP ${res.status}).${await answerDetail(res, body, [token])} Inspect the fresh target before retrying.`);
       }
+      restored = result.rows;
     }
-    if (!sameCounts(manifest.database.counts, await sqliteCounts(site, token, io, edge))) throw new Error('Restored SQLite row counts do not match.');
+    // #4984: the counts of the last part, read in its transaction. A later read would count what a visit wrote.
+    if (!countsAreValid(restored) || !sameCounts(manifest.database.counts, restored)) throw new Error('Restored SQLite row counts do not match.');
   } else {
     await mysql.restore(backup.data, manifest.database);
   }

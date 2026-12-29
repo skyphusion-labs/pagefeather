@@ -16,6 +16,7 @@ import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } fro
 import { objectCacheDrop, ocReqForget } from './object-cache.mjs';
 import { ocGroupOf, dbTableOf, sqlParams, sqlRow, sqlChanges, quoteId } from './pure.mjs';
 import { isEngineTable } from '../../deploy/provision/engine-tables.mjs';
+import { IMPORT_OPEN_TABLE } from '../import-hold.mjs';
 
 // DB_IN_DO=on (issue #2, docs/research/approach-b.md 8j): the PHP object's own SQLite
 // (ctx.storage.sql). The object sets it for each PHP run, under the PHP lock.
@@ -351,7 +352,7 @@ export async function dumpTo(writer, env, from, dbState, progress = () => true, 
 		};
 		// The undo log of real transactions (_wp_undo*: its tables and triggers) is not data:
 		// the target makes its own on the first BEGIN (8l), so it is not in the dump.
-		const master = await q("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE '\\_wp\\_undo%' ESCAPE '\\' AND sql IS NOT NULL ORDER BY rowid");
+		const master = await q("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE '\\_wp\\_undo%' ESCAPE '\\' AND name <> '_wp_import_open' AND sql IS NOT NULL ORDER BY rowid");
 		const tables = master.rows.filter((r) => r[0] === 'table');
 		for (const [, , sql] of tables) await line({ sql });
 		let total = 0;
@@ -401,11 +402,22 @@ const engineOwn = ([type, name, table]) => {
 	if (isEngineTable(table)) return true;
 	return type === 'trigger' && table === '__miniflare_do_name' && name.startsWith('_wp_undo_');
 };
+// The rows of each data table (#165): the answer of /_dbcounts and of the last import part.
+export function tableCounts(db, names = [...db.exec("SELECT name FROM sqlite_master WHERE type = 'table'").raw()].map((r) => r[0])) {
+	const rows = Object.create(null); // #4869: a table may be named __proto__
+	for (const name of names) {
+		if (name.startsWith('sqlite_') || name.startsWith('_cf_') || name.startsWith('_wp_undo') || name === IMPORT_OPEN_TABLE) continue;
+		rows[name] = Number(db.exec(`SELECT COUNT(*) FROM ${quoteId(name)}`).raw().next().value[0]);
+	}
+	return rows;
+}
+
 export function importInto(db, storage, text, replace, append) {
 	if (replace && append) throw new Error('replace=1 and append=1 together: replace is for the first part, append for the others');
 	let n = 0;
 	let end = null;
 	let engineDropped = false;
+	let rows = null;
 	storage.transactionSync(() => {
 		const existing = append ? [] : [...db.exec(USER_OBJECTS).raw()];
 		// #3807: only the engine's own objects (a visit made them) is an empty database for a first part.
@@ -428,6 +440,12 @@ export function importInto(db, storage, text, replace, append) {
 			db.exec(o.sql, ...sqlParams(o.params)).toArray();
 			n++;
 		}
+		// #4984: the end line closes the import, and its counts are read before any request can write.
+		// A first part without it opens one. An append with no first part opens nothing.
+		if (end) {
+			db.exec(`DROP TABLE IF EXISTS ${quoteId(IMPORT_OPEN_TABLE)}`);
+			rows = tableCounts(db);
+		} else if (!append) db.exec(`CREATE TABLE IF NOT EXISTS ${quoteId(IMPORT_OPEN_TABLE)} (open INTEGER)`);
 	});
-	return { ok: true, statements: n, end, ...(engineDropped && { engineDropped }) };
+	return { ok: true, statements: n, end, ...(rows && { rows }), ...(engineDropped && { engineDropped }) };
 }

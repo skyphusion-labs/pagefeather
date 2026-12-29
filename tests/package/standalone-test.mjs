@@ -3256,7 +3256,7 @@ function recoveryMedia(cf, sourceBucket) {
     if (url.endsWith('/_dbcounts')) {
       return Response.json({ rows: requests.some((r) => r[1] === 'POST') ? { wp_posts: 1, wp_options: 0, wp_users: 0 } : {} });
     }
-    return Response.json({ ok: init.body === metadata });
+    return Response.json({ ok: init.body === metadata, rows: { wp_posts: 1, wp_options: 0, wp_users: 0 } });
   };
   const restored = await go(['restore', 'target', '--from', archive, '--token-file', join(work, 'restore-new.token'), '--keep-source'],
     cf, { extra: { siteFetchImpl: targetFetch } });
@@ -3273,14 +3273,31 @@ function recoveryMedia(cf, sourceBucket) {
     const result = await go(['restore', name, '--from', archive, '--token-file', join(work, `${name}.token`), '--keep-source'], cf, { extra: {
       siteFetchImpl: async (url, init) => {
         sent.push([init.method, new URL(url).pathname]);
-        if (url.endsWith('/_dbcounts')) return Response.json({ rows: sent.some(([method]) => method === 'POST') ? { wp_posts: 1, wp_options: 0, wp_users: 0 } : visited });
-        return Response.json({ ok: init.body === metadata });
+        if (url.endsWith('/_dbcounts')) return Response.json({ rows: visited });
+        return Response.json({ ok: init.body === metadata, rows: { wp_posts: 1, wp_options: 0, wp_users: 0 } });
       },
     } });
     const said = result.thrown?.message || result.err;
     ok(`#3807 a target with ${what} ${imports ? 'takes the import' : 'is refused before a write'}`,
       imports ? result.code === 0 && sent.some(([method]) => method === 'POST')
         : result.code !== 0 && /target database is not empty/.test(said) && !sent.some(([method]) => method === 'POST'), said);
+  }
+  // #4984: the last part answers with the row counts of its own transaction. A visit after it changes what
+  // /_dbcounts would say, and the CLI does not ask. A wrong count in that answer still fails the restore.
+  for (const [what, name, rows, passes] of [['a write after the last part', 'write-after', { wp_posts: 1, wp_options: 0, wp_users: 0 }, true],
+    ['a wrong count in the last part', 'wrong-count', { wp_posts: 2, wp_options: 0, wp_users: 0 }, false],
+    ['no counts in the last part', 'no-counts', undefined, false]]) {
+    const sent = [];
+    const result = await go(['restore', name, '--from', archive, '--token-file', join(work, `${name}.token`), '--keep-source'], cf, { extra: {
+      siteFetchImpl: async (url, init) => {
+        sent.push(new URL(url).pathname);
+        if (url.endsWith('/_dbcounts')) return Response.json({ rows: sent.includes('/_dbimport') ? { wp_posts: 1, wp_options: 9, wp_users: 0 } : {} });
+        return Response.json({ ok: true, rows });
+      },
+    } });
+    const said = result.thrown?.message || result.err;
+    ok(`#4984 ${what} ${passes ? 'passes' : 'fails'} the restore, with no read after the import`,
+      (passes ? result.code === 0 : result.code !== 0 && /row counts do not match/.test(said)) && sent.join() === '/_dbcounts,/_dbimport', said || sent.join());
   }
   // #3807: a fresh route returned a 404 on the first import after an empty
   // counts response. The client cannot tell whether the write took effect.
@@ -3320,7 +3337,7 @@ function recoveryMedia(cf, sourceBucket) {
     ['the plain 1042 text with status 500', () => new Response('error code: 1042\n', { status: 500 })]];
   const counted = { wp_posts: 1, wp_options: 0, wp_users: 0 };
   let edgeSite = 0;
-  const edgeRestore = async ({ first = () => null, post = () => null, last = () => null }) => {
+  const edgeRestore = async ({ first = () => null, post = () => null }) => {
     const name = `edge-${++edgeSite}`;
     const seen = { GET: 0, POST: 0 }; const enabled = []; const accepts = new Set(); let start = null;
     const result = await go(['restore', name, '--from', archive, '--token-file', join(work, `${name}.token`), '--keep-source'], cf, { extra: {
@@ -3331,17 +3348,17 @@ function recoveryMedia(cf, sourceBucket) {
       siteFetchImpl: async (url, init) => {
         const n = ++seen[init.method];
         accepts.add(init.headers.accept);
-        if (init.method === 'POST') return post(n) || Response.json({ ok: init.body === metadata });
+        if (init.method === 'POST') return post(n) || Response.json({ ok: init.body === metadata, rows: counted });
         start ??= clock.t; // the add before it waits too, on the same clock
-        return (seen.POST ? last(n) : first(clock.t - start)) || Response.json({ rows: seen.POST ? counted : {} });
+        return first(clock.t - start) || Response.json({ rows: {} });
       },
     } });
     return { ...result, name, seen, enabled, accepts: [...accepts].join(), message: result.thrown?.message || result.err };
   };
   for (const [what, refusal] of refusals) {
-    const r = await edgeRestore({ post: (n) => (n === 1 ? refusal() : null), last: (n) => (n === 2 ? refusal() : null) });
-    ok(`#3807 ${what}: the import and the last read are asked again, and the restore completes`,
-      r.code === 0 && r.seen.POST === 2 && r.seen.GET === 3 && r.enabled.join() === 'true'
+    const r = await edgeRestore({ post: (n) => (n === 1 ? refusal() : null) });
+    ok(`#3807 ${what}: the import is asked again, and the restore completes`,
+      r.code === 0 && r.seen.POST === 2 && r.seen.GET === 1 && r.enabled.join() === 'true'
         && getBucket(`pf-sa-${r.name}-media`).get('uploads/dog.txt')?.equals(binary), r.message);
   }
   for (const [what, answer] of others) {
