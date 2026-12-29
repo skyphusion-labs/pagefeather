@@ -36,6 +36,7 @@ LATENCY_REFS = ("docs", "results", "latency")
 FAILURES_PATH_RE = re.compile(r"docs/results/failures/cq[a-z0-9]{4}\.md", re.ASCII)   # ... and CREATE one failing-test file, checked the same way (#3215; MUST 24 extended by name)
 FAILURES_REFS = ("docs", "results", "failures")
 SUMMARY_REFS = ("docs", "results", "failure-summaries")   # ... and one failure-summary file, by SR.SUMMARY_PATH_RE and the tag (#4176)
+APP_LOGIN = "pf-conformance-results[bot]"   # the GitHub App of environment conformance-pr, which opens the results issues and PRs
 ISSUE_ASSIGNEE = "skyphusion-mackaye"   # who must work an issue that COLLECT opens (#4785): the lead
 RETENTION_DAYS = 7          # artifact retention, in the workflow (MUST 25d); tested there
 TIER = {   # kind -> (Id tier text, plan cell). The plan cells name the real region: eastus2 since #4039, eastus in older rows.
@@ -483,7 +484,7 @@ def apply_readme(readme_text, results_text, rule_script=None, runs_dir=None, fai
         return open(rp).read()
 
 
-def open_pr(api, out, files, base="main", now_tag="0"):
+def open_pr(api, out, files, base="main", now_tag="0", redo=False):
     """files: {path: new text}. Refuses any path outside ALLOWED_PATHS (MUST 24) BEFORE any API call, except at most one latency run file, one failing-test file and one failure-summary file, each by regex AND the tag of this run.
     Refuses a failing-test list that does not carry every failure (FAILURES_INCOMPLETE) before any API call (#3215). Creates a branch from the head of `base`, commits each file through the
     contents API (the App's commits are signed by GitHub), opens the PR. Never approves, never enables auto-merge, never merges. Returns the PR number."""
@@ -537,7 +538,7 @@ def open_pr(api, out, files, base="main", now_tag="0"):
         _latency_preflight(api, sha, sum_paths[0], base, SUMMARY_REFS, "SUMMARY")
     branch = "conformance-results/%s" % out["tag"]
     c, _ = api("POST", "/repos/%s/git/refs" % REPO, {"ref": "refs/heads/" + branch, "sha": sha})
-    if c not in (200, 201) and "REDELIVERY" in out.get("codes", []):   # #4760: an earlier job stopped between the branch and the PR (the caller read that there is no PR): the App makes its own branch again
+    if c not in (200, 201) and redo:   # #4760: `redo` is the word of the caller that it read no PR for this kept artifact (an earlier job stopped between the branch and the PR); the artifact alone never asks for a delete
         api("DELETE", "/repos/%s/git/refs/heads/%s" % (REPO, branch), None)
         c, _ = api("POST", "/repos/%s/git/refs" % REPO, {"ref": "refs/heads/" + branch, "sha": sha})
     if c not in (200, 201):
@@ -591,23 +592,32 @@ def _latency_preflight(api, sha, path, base, refs=None, word="LATENCY"):
         raise ValueError("API_READ")
 
 
+def _by_app(item):
+    user = item.get("user") if isinstance(item, dict) else None
+    return isinstance(user, dict) and user.get("login") == APP_LOGIN and user.get("type") == "Bot"
+
+
 def existing_pr(api, tag):
-    """The number of the results PR of this round in any state (open, merged, closed), else None. An unreadable list refuses: a second PR is never opened blind (#4760)."""
+    """The number of the results PR of this round in any state (open, merged, closed), else None. Only a PR that the App opened counts; a list with other PRs only refuses. An
+    unreadable list refuses too: a second PR is never opened blind (#4760)."""
     c, got = api("GET", "/repos/%s/pulls?state=all&head=%s:conformance-results/%s" % (REPO, REPO.split("/")[0], tag), None)
     if c != 200 or not isinstance(got, list):
         raise ValueError("API_PR_LIST")
-    return got[0].get("number") if got else None
+    mine = [p for p in got if _by_app(p)]
+    if got and not mine:
+        raise ValueError("API_PR_AUTHOR")
+    return mine[0].get("number") if mine else None
 
 
 def open_issue(api, issue, any_state=False):
-    """One OPEN issue per title: the title is the dedup key (a fixed text per round and cause), so a 15 minute schedule cannot open the same issue again and again
+    """Only issues that the App opened count. One OPEN issue per title: the title is the dedup key (a fixed text per round and cause), so a 15 minute schedule cannot open the same issue again and again
     (ernst #2778 finding 5). An unreadable search refuses (the job goes red) instead of posting blind. Returns the number, an existing one included."""
-    q = 'repo:%s is:issue %sin:title "%s"' % (REPO, "" if any_state else "is:open ", issue["title"].replace('"', " "))
+    q = 'repo:%s is:issue author:app/%s %sin:title "%s"' % (REPO, APP_LOGIN[:-len("[bot]")], "" if any_state else "is:open ", issue["title"].replace('"', " "))
     c, found = api("GET", "/search/issues?q=" + urllib.parse.quote(q) + "&per_page=30", None)
     if c != 200 or not isinstance(found, dict) or not isinstance(found.get("items"), list):
         raise ValueError("API_ISSUE_SEARCH")
     for it in found["items"]:
-        if isinstance(it, dict) and it.get("title") == issue["title"] and (any_state or it.get("state", "open") == "open"):
+        if _by_app(it) and it.get("title") == issue["title"] and (any_state or it.get("state", "open") == "open"):
             return it.get("number")
     new = {"title": issue["title"], "body": issue["body"], "labels": []}
     c, d = api("POST", "/repos/%s/issues" % REPO, dict(new, assignees=[ISSUE_ASSIGNEE]))

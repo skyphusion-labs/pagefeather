@@ -151,16 +151,16 @@ class RoundStore:
         raw = self._read_cstate(CS.key_for(run_id))
         return None if raw is None else CS.open_signed(raw, self.key, run_id).get("verdict")
 
-    def put_outbox(self, run_id, out, tries):
+    def put_outbox(self, run_id, out, tries, close):
         """What a closing pass must still deliver (outbox.py, #4760)."""
-        if self.r2.put(OB.key_for(run_id), OB.seal(run_id, out, tries, self.key)) not in (200, 201, 204):
+        if self.r2.put(OB.key_for(run_id), OB.seal(run_id, out, tries, self.key, close)) not in (200, 201, 204):
             raise Refused("OUTBOX_WRITE", "the undelivered artifact was not written")
 
     def pending_outboxes(self):
         return [r for r in (OB.run_of(k) for k in self.list_keys(REC.RECORD_PREFIX)) if r is not None]
 
     def read_outbox(self, run_id):
-        """(out, tries), or None when the record of this run is not verified as closed or the object is gone. The word of the artifact must be the word of the saved state."""
+        """(out, tries, close), or None when the record of this run is not verified as closed or the object is gone. The copy must come from the pass that saved the state, and its word must be the saved word."""
         rec = REC.read_record(self, self.key, run_id)
         if rec is None or rec["state"] != "closed":
             return None
@@ -169,14 +169,27 @@ class RoundStore:
             return None
         if c != 200:
             raise Refused("OUTBOX_READ", "the undelivered artifact could not be read")
-        out, tries = OB.open_signed(b, self.key, run_id)
-        saved = self.saved_verdict(run_id)
+        out, tries, close = OB.open_signed(b, self.key, run_id)
+        raw = self._read_cstate(CS.key_for(run_id))
+        state = {} if raw is None else CS.open_signed(raw, self.key, run_id)
+        if state.get("close") != close:
+            raise Refused("OUTBOX_BODY", "the undelivered artifact is not from the pass that closed the round")
+        saved = state.get("verdict")
         if saved is None or saved["word"] != out["verdict"]["verdict"]:
             raise Refused("OUTBOX_WORD", "the undelivered artifact and the saved state differ")
-        return out, tries
+        return out, tries, close
 
     def drop_outbox(self, run_id):
         """Delivered: the object goes, so no later pass gives it again."""
+        self.delete(OB.key_for(run_id))
+
+    def park_outbox(self, run_id):
+        """The give-up issue was posted: the signed bytes move to a name that no pass lists. A person delivers from them."""
+        c, b = self.r2.get(OB.key_for(run_id))
+        if c == 404:
+            return
+        if c != 200 or self.r2.put(OB.given_up_key_for(run_id), b) not in (200, 201, 204):
+            raise Refused("OUTBOX_PARK", "the undelivered artifact was not moved")
         self.delete(OB.key_for(run_id))
 
     def save(self, rec, cs):

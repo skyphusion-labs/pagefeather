@@ -121,8 +121,8 @@ class FakeStore:
         self.history.append(rec["counter"])
         self.saves += 1
 
-    def put_outbox(self, run_id, out, tries):
-        self.outbox[run_id] = OB.seal(run_id, out, tries, self.key)
+    def put_outbox(self, run_id, out, tries, close):
+        self.outbox[run_id] = OB.seal(run_id, out, tries, self.key, close)
 
     def pending_outboxes(self):
         return list(self.outbox)

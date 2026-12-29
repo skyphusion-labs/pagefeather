@@ -208,7 +208,7 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
         if out.get("failures"):   # #3215: the one failing-test file, built here from the validated names; open_pr refuses an incomplete one before any API call
             path, text = R.failures_file(out)
             files[path] = text
-        print("pr", R.open_pr(api, out, files))
+        print("pr", R.open_pr(api, out, files, redo="outbox" in out))   # redo: existing_pr above read that this round has no PR
     return 0
 
 
@@ -229,7 +229,8 @@ def delivered(in_dir, environ=None, make_store=None, pins_path=None):
         print("DELIVERED REFUSED %s %s" % (code.rstrip(":"), name[:64]))
         return 1
     try:
-        (make_store or _plain_store)(sec).drop_outbox(out["outbox"])
+        store = (make_store or _plain_store)(sec)
+        (store.park_outbox if "DELIVERY_GAVE_UP" in out["codes"] else store.drop_outbox)(out["outbox"])
     except Exception:   # noqa: BLE001 - no text of an API error (MUST 25e)
         print("DELIVERED STOPPED OUTBOX_DELETE")
         return 1

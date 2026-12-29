@@ -261,9 +261,17 @@ class FakeApi:
 class Dedup(unittest.TestCase):   # ernst #2778 finding 5
     ISSUE = {"title": "conformance round cq7k2m: x ended in JOB_FAILED", "code": "JOB_FAILED", "body": "b"}
 
+    def test_an_issue_that_the_app_did_not_open_does_not_stop_the_issue(self):
+        for user in ({"login": "someone", "type": "User"}, {"login": "pf-conformance-results[bot]", "type": "User"}, None):
+            api = FakeApi()
+            api.search = (200, {"items": [{"title": self.ISSUE["title"], "number": 5, "state": "open", "user": user}]})
+            self.assertEqual(R.open_issue(api, self.ISSUE), 77)
+        api.search = (200, {"items": [{"title": self.ISSUE["title"], "number": 5, "state": "open", "user": {"login": "pf-conformance-results[bot]", "type": "Bot"}}]})
+        self.assertEqual(R.open_issue(api, self.ISSUE), 5)
+
     def test_an_open_issue_with_the_same_title_is_not_opened_again(self):
         api = FakeApi()
-        api.search = (200, {"items": [{"title": self.ISSUE["title"], "number": 9, "state": "open"}]})
+        api.search = (200, {"items": [{"title": self.ISSUE["title"], "number": 9, "state": "open", "user": {"login": "pf-conformance-results[bot]", "type": "Bot"}}]})
         self.assertEqual(R.open_issue(api, self.ISSUE), 9)
         self.assertEqual([c for c in api.calls if c[0] == "POST"], [])
 

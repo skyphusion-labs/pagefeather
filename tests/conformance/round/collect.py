@@ -153,7 +153,7 @@ def _late_word(store, run_id, out, saved):
             saved(v)
 
 
-def _keep_outbox(store, run_id, out):
+def _keep_outbox(store, run_id, out, close):
     """#4760: keep the closing artifact BEFORE the save that closes the round, so a job that stops after the save loses neither the issue nor the results PR. A round with nothing to
     deliver keeps nothing. A failed write never holds the round: this pass still delivers, and it is red."""
     if not R.deliverable(out):
@@ -167,7 +167,7 @@ def _keep_outbox(store, run_id, out):
         R.drop_summary(out)
     out["outbox"] = run_id
     try:
-        store.put_outbox(run_id, out, 0)
+        store.put_outbox(run_id, out, 0, close)
     except Exception:   # noqa: BLE001
         del out["outbox"]
         out["codes"].append("OUTBOX_WRITE")
@@ -179,35 +179,36 @@ def _delivery_issue(tag, code, what):
 
 
 def _redeliver(store, first, out):
-    """#4760: a pass with no open round gives ONE undelivered artifact again (`first`, the run that still holds the lock, before the others). True when `out` holds a result of one.
-    read_outbox gives None without a verified closed record, so an open round is never read as closed. An object that cannot be read or does not verify is named and skipped."""
+    """#4760: a pass with no open round gives ONE undelivered artifact again. A pass that holds a locked round (`first`) gives only the copy of that round, so the word of that round is
+    never replaced; every other run waits for a pass with no lock. read_outbox gives None without a verified closed record, so an open round is never read as closed. An object that
+    cannot be read or does not verify is named and skipped. After MAX_TRIES every pass is red with the give-up issue until job `delivered` moved the copy."""
     try:
         ids = store.pending_outboxes()
     except Exception:   # noqa: BLE001
         out["codes"].append("OUTBOX_UNREADABLE")
         out["issues"].append(_delivery_issue("?", "OUTBOX_UNREADABLE", "undelivered results cannot be listed"))
-        return False
-    bad, given = [], False
-    for run_id in sorted(ids, key=lambda r: (r != first, r)):
+        return
+    bad = []
+    for run_id in sorted(r for r in ids if first is None or r == first):
         try:
             got = store.read_outbox(run_id)
         except Exception:   # noqa: BLE001
             bad.append(run_id)
             continue
-        if got is None or got[1] > OB.MAX_TRIES:
+        if got is None:
             continue
-        kept, tries = got
-        given = True
-        try:   # the count is written before the artifact is given: a pass that stops after it still counts
-            store.put_outbox(run_id, kept, tries + 1)
-        except Exception:   # noqa: BLE001 - delivery goes on: a second delivery makes nothing twice
-            out["codes"].append("OUTBOX_WRITE")
-        if tries == OB.MAX_TRIES:   # asked for a person once; the object stays as the record
-            out["codes"].append("DELIVERY_GAVE_UP")
-            out["issues"].append(_delivery_issue(kept["tag"], "DELIVERY_GAVE_UP", "results not delivered"))
-            out.update(status="closed", tag=kept["tag"], saved_verdict=kept["verdict"]["verdict"])
+        kept, tries, close = got
+        codes, issues = out["codes"], out["issues"]
+        if tries >= OB.MAX_TRIES:
+            codes = codes + ["DELIVERY_GAVE_UP"]
+            issues = issues + [_delivery_issue(kept["tag"], "DELIVERY_GAVE_UP", "results not delivered")]
+            out.clear()
+            out.update(status="closed", tag=kept["tag"], closed=True, rows=[], codes=codes, issues=issues, verdict=kept["verdict"], outbox=run_id)
         else:
-            codes, issues = out["codes"], out["issues"]
+            try:   # the count is written before the artifact is given: a pass that stops after it still counts
+                store.put_outbox(run_id, kept, tries + 1, close)
+            except Exception:   # noqa: BLE001 - delivery goes on: a second delivery makes nothing twice
+                codes = codes + ["OUTBOX_WRITE"]
             out.clear()
             out.update(kept)
             out["codes"] = kept["codes"] + codes + ["REDELIVERY"]
@@ -217,7 +218,6 @@ def _redeliver(store, first, out):
         out["codes"].append("OUTBOX_UNREADABLE")
         if len(out["issues"]) < 30:
             out["issues"].append(_delivery_issue("?", "OUTBOX_UNREADABLE", "an undelivered result cannot be read"))
-    return given
 
 
 def run_collect(store, ops, now, *, log_kept=None, saved=None):
@@ -272,7 +272,8 @@ def run_collect(store, ops, now, *, log_kept=None, saved=None):
         cs["counter"] += 1
         rec["counter"] += 1
         if out["closed"]:
-            _keep_outbox(store, rec["run_id"], out)   # #4760: before the save that closes the round
+            cs["close"] = os.urandom(16).hex()   # new on each closing pass, so a copy of an earlier pass whose save failed never matches
+            _keep_outbox(store, rec["run_id"], out, cs["close"])   # #4760: before the save that closes the round
         store.save(rec, cs)
     if saved is not None and out["closed"]:   # #4658 S1: this pass closed the round; give the caller what the saved state holds, or None
         try:
