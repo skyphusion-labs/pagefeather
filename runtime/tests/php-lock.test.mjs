@@ -1132,7 +1132,7 @@ function endedRun({ keys = ['a'] } = {}) {
 	// Without Durable Object SQL the name is released in D1, which can hang.
 	const useD1 = () => {
 		dbState.sqlDb = null;
-		env.DB = { prepare: () => ({ bind: () => ({ run: async () => { await gate('release'); return { meta: { changes: 1 } }; } }) }) };
+		env.DB = { prepare: () => ({ bind: () => ({ run: async () => { changes.push('d1'); await gate('release'); return { meta: { changes: 1 } }; } }) }) };
 	};
 	const workerState = { runEpoch: 0, phpLock: { progress() {} }, r2State, noteFailure: (f) => noted.push(f) };
 	return {
@@ -1250,6 +1250,40 @@ for (const [name, at, d1] of [['delete', 'delete a'], ['name release', 'release'
 		assert.deepEqual([w.files.get('b'), w.changes], ['new b', []]);
 	});
 }
+
+test('#4902 a copy that waits on an earlier delete makes no commit point after its run was ended', async () => {
+	const w = endedRun();
+	let open;
+	w.r2State.pendingDeletes = new Map([['b', new Promise((r) => { open = r; })]]);
+	const reply = w.send(MOVE);
+	w.end();
+	open();
+	assert.deepEqual([(await reply).ok, w.changes], [false, []]);
+});
+
+test('#4902 a move whose run ended during the put keeps the name of its source', async () => {
+	const w = endedRun();
+	w.useD1();
+	const reply = await late(w, MOVE, 'put b', {});
+	assert.deepEqual([reply.ok, w.files.get('a'), w.changes], [false, 'old a', []]);
+});
+
+for (const d1 of [false, true]) {
+	test(`#4902 a reserve in ${d1 ? 'D1' : 'SQL'} that waits on its HEAD writes no row after its run was ended`, async () => {
+		const w = endedRun();
+		if (d1) w.useD1();
+		else w.r2State.dbState.sqlDb = { exec: () => { w.changes.push('sql'); return { rowsWritten: 1, toArray: () => [] }; } };
+		const reply = await late(w, { op: 'reserve', key: 'c' }, 'head c', {});
+		assert.deepEqual([reply.ok, w.changes], [false, []]);
+	});
+}
+
+test('#4902 the lost-write rollback calls the cleanup before its first wait', () => {
+	const src = readFileSync(new URL('../index/php-request.mjs', import.meta.url), 'utf8');
+	const body = src.slice(src.indexOf("if (lost) {"));
+	const call = body.indexOf('deleteFrameR2(rb.req, rb.r2)');
+	assert.ok(call > 0 && call < body.indexOf('await '));
+});
 
 test('#4902 index.js gives the rollback cleanup the run it started in', () => {
 	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
