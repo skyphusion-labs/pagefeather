@@ -38,7 +38,7 @@ shared_apply() { shift; if [ $# -gt 0 ]; then ev "apply-stage1 $*"; else ev "app
 subdomain() { echo sub; }; render_outbound() { :; }; render_shared_dispatcher() { :; }
 wrangler_deploy() { shift 2; ev "deploy $*"; }
 purge_budget_present() { echo yes; }; render_purge_budget() { :; }; api_code() { case "$*" in *"/workers/scripts/wp-dispatch"*) if [ -n "${FAKE_DISP_CODE:-}" ]; then echo "$FAKE_DISP_CODE"; elif [ -n "${FAKE_DISP:-}" ]; then echo 200; else echo 404; fi ;; *) echo 200 ;; esac; }; api() { :; }
-render_dispatcher() { :; }; render_cacheprobe() { :; }; bindings_args() { :; }
+render_dispatcher() { :; }; render_cacheprobe() { :; }; bindings_args() { printf '%s\n' "$@"; } # one line for each site, as the real one (#4927)
 WFP_SUBDOMAIN=
 terraform() {
   case "$1" in output) echo '{"admin_password":{"value":"fixture"},"spike_token":{"value":"fixture"}}' ;; esac
