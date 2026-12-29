@@ -1,5 +1,5 @@
 // Routes messages from the current PHP run through the Worker’s handlers.
-import { r2op } from './r2-ops.mjs';
+import { r2op, noteStorageFailure } from './r2-ops.mjs';
 import { httpOp } from './http-op.mjs';
 import { cronMarkOf, cronFatalOf } from '../cron-health.mjs';
 import { aiAltOp, purgeZoneOp, browserRenderOp, turnstileOp, analyticsOp } from './service-ops.mjs';
@@ -41,7 +41,13 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		// so a slow call that works (a download, a gateway, a model) is never ended by the lock; the stall clock starts when it settles.
 		// Capped at 300 s (progressWhileInFlight), and only for the run that sent it: an ended run's call still in flight must not keep a NEW head alive.
 		const stopKeep = progressWhileInFlight(() => { if (epoch === workerState.runEpoch) phpLock.progress(); });
-		try { return JSON.stringify(await httpOp(m.http, httpContext)); } finally { stopKeep(); }
+		try {
+			try { return JSON.stringify(await httpOp(m.http, httpContext)); } finally { stopKeep(); }
+		} catch (e) {
+			// #4901: httpOp throws only when the commit point before the send failed. Nothing was sent. A plugin can ignore the error.
+			noteStorageFailure(noteFailure, 'http', e, [m.http.url], 'http-commit-point-failed');
+			throw e;
+		}
 	}
 	if (m.txn) {
 		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY; // bd1201 (#1571)
