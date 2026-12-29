@@ -233,7 +233,13 @@ export async function fetchRuntimeObject(workerState, raw) {
 		if (guarded) {
 			await txnRecover(sql, storage, undo, deleteFrameR2);
 			const log = undo(env);
-			if (epoch !== workerState.runEpoch || log.stranded() || log.frameOpen() || log.phpTxnOpen()) {
+			let cleared = true;
+			try {
+				log.clearForgotten(sql, storage); // #4908: a command calls no end(), so the next one must not use its log
+			} catch {
+				cleared = false;
+			}
+			if (!cleared || epoch !== workerState.runEpoch || log.stranded() || log.frameOpen() || log.phpTxnOpen()) {
 				return Response.json({ ok: false, error: 'recovery-pending' }, {
 					status: 503, headers: { 'retry-after': '1', 'cache-control': 'private, no-store' },
 				});
