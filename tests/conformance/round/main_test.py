@@ -266,6 +266,7 @@ class Pr(unittest.TestCase):
                 self.assertEqual(len(json.load(f)["rows"]), expected_rows)
             self.assertEqual(self.go(api=api)[0], 0)
             r.delete = delete
+            st.drop_outbox(F.RUN)   # job `delivered`, after a green results-pr (#4760)
         self.assertFalse(REC.LOCK_KEY in r.o)
         self.assertEqual([c[1].rsplit("/", 1)[1] for c in api.calls if c[0] == "POST"], ["issues", "refs", "pulls"])
 
@@ -575,6 +576,7 @@ class Store(unittest.TestCase):
     def test_next_pass_releases_the_closed_round_lock_and_reads_it_gone(self):
         st, r, ops = self.seeded(state="torn_down")
         CO.run_collect(st, ops, F.NOW)
+        st.drop_outbox(F.RUN)   # delivered (#4760); verdict_test.Undelivered has the case where it is not
         r.o[REC.LOCK_KEY] = F.RUN.encode()
         exists, readback = r.exists, []
 
@@ -594,6 +596,7 @@ class Store(unittest.TestCase):
         r.o[REC.LOCK_KEY] = other
         self.assertEqual(CO.run_collect(st, ops, F.NOW)["codes"], ["LOCK_RELEASE_FAILED"])
         self.assertTrue(r.o.get(REC.LOCK_KEY) == other)
+        st.drop_outbox(F.RUN)   # delivered (#4760)
         out = CO.run_collect(st, None, F.NOW)
         self.assertEqual((out["status"], out["codes"]), ("no_round", []))
         self.assertTrue(r.o.get(REC.LOCK_KEY) == other)

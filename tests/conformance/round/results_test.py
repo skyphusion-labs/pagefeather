@@ -237,6 +237,8 @@ class FakeApi:
             return 200, {"object": {"sha": "b" * 40}}
         if method == "GET" and "/tags?" in path:
             return 200, []   # no release tag: every build is a main build
+        if method == "GET" and "/pulls?" in path:
+            return 200, []   # no results PR of this round yet (#4760)
         if method == "POST" and path.endswith("/git/refs"):
             return 201, {}
         if method == "GET" and "/git/trees/" in path:

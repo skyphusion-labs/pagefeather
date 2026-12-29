@@ -27,6 +27,7 @@ import boxlog as BL  # noqa: E402
 KV_TITLE = "pf-box-log-live"   # the pinned title of BL.C.KV_NAMESPACE_ID (pf#3384)
 import collect as CO  # noqa: E402
 import cstate as CS  # noqa: E402
+import outbox as OB  # noqa: E402
 import failures as FL  # noqa: E402
 import kinds as K  # noqa: E402
 import latency as LAT  # noqa: E402
@@ -149,6 +150,34 @@ class RoundStore:
         """The verdict of the SAVED collect state (#4658 S1): read back and parsed by the strict reader of the state (cstate.open_signed), never the value in memory. None when there is no state or no verdict in it; raises when it cannot be read or does not verify."""
         raw = self._read_cstate(CS.key_for(run_id))
         return None if raw is None else CS.open_signed(raw, self.key, run_id).get("verdict")
+
+    def put_outbox(self, run_id, out, tries):
+        """What a closing pass must still deliver (outbox.py, #4760)."""
+        if self.r2.put(OB.key_for(run_id), OB.seal(run_id, out, tries, self.key)) not in (200, 201, 204):
+            raise Refused("OUTBOX_WRITE", "the undelivered artifact was not written")
+
+    def pending_outboxes(self):
+        return [r for r in (OB.run_of(k) for k in self.list_keys(REC.RECORD_PREFIX)) if r is not None]
+
+    def read_outbox(self, run_id):
+        """(out, tries), or None when the record of this run is not verified as closed or the object is gone. The word of the artifact must be the word of the saved state."""
+        rec = REC.read_record(self, self.key, run_id)
+        if rec is None or rec["state"] != "closed":
+            return None
+        c, b = self.r2.get(OB.key_for(run_id))
+        if c == 404:
+            return None
+        if c != 200:
+            raise Refused("OUTBOX_READ", "the undelivered artifact could not be read")
+        out, tries = OB.open_signed(b, self.key, run_id)
+        saved = self.saved_verdict(run_id)
+        if saved is None or saved["word"] != out["verdict"]["verdict"]:
+            raise Refused("OUTBOX_WORD", "the undelivered artifact and the saved state differ")
+        return out, tries
+
+    def drop_outbox(self, run_id):
+        """Delivered: the object goes, so no later pass gives it again."""
+        self.delete(OB.key_for(run_id))
 
     def save(self, rec, cs):
         """The collect state first (an overwrite, repeatable), then the record: ONE exclusive create of the next history object (record.write_record). A crash between the two leaves

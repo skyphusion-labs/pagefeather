@@ -329,9 +329,21 @@ def summary_file(out):
     return S.summary_file(out["tag"], f["date"], f["sha"], f["mode"], out["summary"], names)
 
 
+def deliverable(out):
+    """True when the artifact has work for job `results-pr`: an issue, a verdict that is not a pass, or a row, a latency cell or a name list of a closed round."""
+    red = out["closed"] and out["verdict"]["verdict"] != VD.PASS
+    return bool(out["issues"] or red or (out["closed"] and (out["rows"] or out.get("latency") or out.get("failures"))))
+
+
+def drop_summary(out):
+    """N17: the round is closed already, so a summary that the check refuses costs the summary text and never the rows, the verdict or the results PR."""
+    out["summary"] = [dict(SR.no_read("REFUSED"), tier=s["tier"], arm=s["arm"]) for s in out["failures"]["sections"]]
+    out["codes"].append("SUMMARY_OUT")
+
+
 def validate_out(obj):
     """The artifact is data. Every field is re-checked by a fixed schema; any odd byte refuses the whole artifact (fixed code, no echo)."""
-    if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed", "latency", "failures", "summary", "verdict", "saved_verdict"}:
+    if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed", "latency", "failures", "summary", "verdict", "saved_verdict", "outbox"}:
         raise ValueError("OUT_SHAPE")
     if obj["status"] not in ("no_round", "open", "closed", "record_bad", "pin_refused", "stopped") or not isinstance(obj.get("closed"), bool):
         raise ValueError("OUT_STATUS")
@@ -345,6 +357,8 @@ def validate_out(obj):
         VD.check(obj["verdict"])
     if "saved_verdict" in obj and (obj["status"] != "closed" or obj["closed"] or obj["saved_verdict"] not in VD.WORDS + ("unreadable",)):   # #4658: only a pass that finds a closed round carries it
         raise ValueError("OUT_VERDICT")
+    if "outbox" in obj and (obj["status"] != "closed" or obj["closed"] is not True or not isinstance(obj["outbox"], str) or not re.fullmatch(r"run[0-9a-f]{12}", obj["outbox"])):   # #4760
+        raise ValueError("OUT_OUTBOX")
     for r in obj["rows"]:
         if not isinstance(r, str) or _ROW.fullmatch(r) is None:
             raise ValueError("OUT_ROW")
@@ -523,6 +537,9 @@ def open_pr(api, out, files, base="main", now_tag="0"):
         _latency_preflight(api, sha, sum_paths[0], base, SUMMARY_REFS, "SUMMARY")
     branch = "conformance-results/%s" % out["tag"]
     c, _ = api("POST", "/repos/%s/git/refs" % REPO, {"ref": "refs/heads/" + branch, "sha": sha})
+    if c not in (200, 201) and "REDELIVERY" in out.get("codes", []):   # #4760: an earlier job stopped between the branch and the PR (the caller read that there is no PR): the App makes its own branch again
+        api("DELETE", "/repos/%s/git/refs/heads/%s" % (REPO, branch), None)
+        c, _ = api("POST", "/repos/%s/git/refs" % REPO, {"ref": "refs/heads/" + branch, "sha": sha})
     if c not in (200, 201):
         raise ValueError("API_BRANCH")
     for p, text in sorted(files.items()):
@@ -574,15 +591,23 @@ def _latency_preflight(api, sha, path, base, refs=None, word="LATENCY"):
         raise ValueError("API_READ")
 
 
-def open_issue(api, issue):
+def existing_pr(api, tag):
+    """The number of the results PR of this round in any state (open, merged, closed), else None. An unreadable list refuses: a second PR is never opened blind (#4760)."""
+    c, got = api("GET", "/repos/%s/pulls?state=all&head=%s:conformance-results/%s" % (REPO, REPO.split("/")[0], tag), None)
+    if c != 200 or not isinstance(got, list):
+        raise ValueError("API_PR_LIST")
+    return got[0].get("number") if got else None
+
+
+def open_issue(api, issue, any_state=False):
     """One OPEN issue per title: the title is the dedup key (a fixed text per round and cause), so a 15 minute schedule cannot open the same issue again and again
     (ernst #2778 finding 5). An unreadable search refuses (the job goes red) instead of posting blind. Returns the number, an existing one included."""
-    q = 'repo:%s is:issue is:open in:title "%s"' % (REPO, issue["title"].replace('"', " "))
+    q = 'repo:%s is:issue %sin:title "%s"' % (REPO, "" if any_state else "is:open ", issue["title"].replace('"', " "))
     c, found = api("GET", "/search/issues?q=" + urllib.parse.quote(q) + "&per_page=30", None)
     if c != 200 or not isinstance(found, dict) or not isinstance(found.get("items"), list):
         raise ValueError("API_ISSUE_SEARCH")
     for it in found["items"]:
-        if isinstance(it, dict) and it.get("title") == issue["title"] and it.get("state", "open") == "open":
+        if isinstance(it, dict) and it.get("title") == issue["title"] and (any_state or it.get("state", "open") == "open"):
             return it.get("number")
     new = {"title": issue["title"], "body": issue["body"], "labels": []}
     c, d = api("POST", "/repos/%s/issues" % REPO, dict(new, assignees=[ISSUE_ASSIGNEE]))

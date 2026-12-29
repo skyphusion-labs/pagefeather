@@ -2,6 +2,7 @@
 """The two entry points of the COLLECT workflow (#2762; ernst TM-CA1216 MUST 23, 24, 25, 31).
 
   collect_main.py cloud --out DIR     job `collect` (environment conformance): checks EVERY secret against its pin before the first network call, runs one pass, writes DIR/out.json
+  collect_main.py delivered --in DIR  job `delivered` (environment conformance, R2 keys only), after a green results-pr: deletes the kept artifact of the round (#4760)
   collect_main.py pr --in DIR         job `results-pr` (environment conformance-pr, no cloud secret): re-validates out.json as data, opens the issues, writes the rows and opens the PR
 
 A pin mismatch or an absent secret is a fixed code and the secret NAME (MUST 31.3): no cloud call, a refusal artifact, an issue that says a round may be open. No decision value comes from the
@@ -27,6 +28,7 @@ CLOUD_SECRETS = ("CF_MINT_TOKEN", "CF_SWEEP_TOKEN", "CF_BOXLOG_KV_TOKEN", "VULTR
                  "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2", "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3", "CF_OBS_READ_TOKEN")
 STREAM_ONLY = ("CF_OBS_READ_TOKEN",)   # in CLOUD_SECRETS because the collect job is the only job that holds it and a bad pin must refuse the pass like any other (SM-09: one pin list, one workflow env); never in the results-pr job, never given to the broker (ernst #3379, pf#3384)
 PR_SECRETS = ("GH_APP_PRIVATE_KEY",)
+DELIVERED_SECRETS = ("RESULTS_R2_ACCESS_KEY_ID", "RESULTS_R2_SECRET_ACCESS_KEY")   # #4760: job `delivered` deletes one object; a subset of CLOUD_SECRETS
 ALL_SECRET_NAMES = CLOUD_SECRETS + PR_SECRETS
 
 
@@ -80,9 +82,7 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
     except ValueError as e:
         if str(e) != "OUT_SUMMARY":
             raise
-        # N17: the round is closed already, so a summary that the check refuses costs the summary text and never the rows, the verdict or the results PR.
-        out["summary"] = [dict(R.SR.no_read("REFUSED"), tier=s["tier"], arm=s["arm"]) for s in out["failures"]["sections"]]
-        out["codes"].append("SUMMARY_OUT")
+        R.drop_summary(out)
         write_out(out_dir, out)
     print("COLLECT %s tag %s codes %s rows %d issues %d" % (out["status"], out["tag"], ",".join(out["codes"]) or "-", len(out["rows"]), len(out["issues"])))
     for line in kept_lines:
@@ -99,7 +99,7 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
         print("COLLECT verdict source baseline=%s commit=%s mode=%s" % (v["baseline"], v["commit"], v["mode"]) if v else "COLLECT verdict source not read")
     # The artifact is written first, so the issues and the PR still post; the run itself is red (ernst #2778 finding 1; #4658).
     # A verdict word that is not "pass" does NOT fail this step: the `verdict` job makes the run red, so "Re-run failed jobs" never repeats this job.
-    return 1 if set(out["codes"]) & {"LEFTOVERS_PAST_DEADLINE", "BASELINE_UNREAD", "COMMIT_UNREAD"} else 0
+    return 1 if set(out["codes"]) & {"LEFTOVERS_PAST_DEADLINE", "BASELINE_UNREAD", "COMMIT_UNREAD", "OUTBOX_WRITE", "OUTBOX_UNREADABLE", "DELIVERY_GAVE_UP"} else 0
 
 
 def _store(sec):
@@ -176,14 +176,19 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
         return 1
     api = api or _app_api(GH_APP_ID, key)
     seen = set()
+    again = "REDELIVERY" in out["codes"]   # #4760: an issue of an earlier delivery counts also when a person closed it
     for i in out["issues"]:
         if i["title"] in seen:   # the search index lags by seconds: two issues of one title in one artifact are posted once (ernst #2778 note 4)
             continue
         seen.add(i["title"])
-        print("issue", R.open_issue(api, i))
+        print("issue", R.open_issue(api, i, again))
     if out["closed"] and out["verdict"]["verdict"] != VD.PASS:
-        print("issue", R.open_issue(api, VD.issue(out["tag"], out["verdict"])))
-    if out["closed"] and (out["rows"] or out.get("latency") or out.get("failures")):
+        print("issue", R.open_issue(api, VD.issue(out["tag"], out["verdict"]), again))
+    wants_pr = out["closed"] and (out["rows"] or out.get("latency") or out.get("failures"))
+    made = R.existing_pr(api, out["tag"]) if wants_pr and "outbox" in out else None   # before any file is built: the rows of a merged PR are on main already
+    if made is not None:
+        print("pr exists", made)
+    elif wants_pr:
         files = {}
         if out["rows"]:
             out["rows"] = R.release_label(api, out["rows"])   # #4218: from the tag list, never from the artifact; open_pr validates the rows again
@@ -207,6 +212,40 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
     return 0
 
 
+def delivered(in_dir, environ=None, make_store=None, pins_path=None):
+    """Job `delivered`, after a green `results-pr` (#4760): the kept artifact of this round goes, so no later pass gives it again. `make_store` is a TEST SEAM."""
+    import pins
+    from parallel import Refused as PRefused
+    environ = os.environ if environ is None else environ
+    with open(os.path.join(in_dir, "out.json")) as f:
+        out = R.validate_out(json.load(f))
+    if "outbox" not in out:
+        print("DELIVERED nothing kept")
+        return 0
+    try:
+        sec = pins.load_secrets(DELIVERED_SECRETS, environ, pins_path)
+    except PRefused as e:
+        code, _, name = str(e).partition(" ")
+        print("DELIVERED REFUSED %s %s" % (code.rstrip(":"), name[:64]))
+        return 1
+    try:
+        (make_store or _plain_store)(sec).drop_outbox(out["outbox"])
+    except Exception:   # noqa: BLE001 - no text of an API error (MUST 25e)
+        print("DELIVERED STOPPED OUTBOX_DELETE")
+        return 1
+    print("DELIVERED tag %s" % out["tag"])
+    return 0
+
+
+def _plain_store(sec):
+    """A store that can delete and cannot sign or verify: the job holds no HMAC key."""
+    import collect_io as IO
+    import r2
+    import config
+    c = config.CONSTANTS
+    return IO.RoundStore(r2.R2("https://%s.r2.cloudflarestorage.com" % c["results_account"], c["results_bucket"], sec["RESULTS_R2_ACCESS_KEY_ID"], sec["RESULTS_R2_SECRET_ACCESS_KEY"]), None)
+
+
 def _app_api(app_id, pem):
     import app_auth
     return app_auth.installation_api(app_id, pem, R.REPO)
@@ -226,8 +265,7 @@ def flag(in_dir):
         print("verdict=unreadable")
         print("baseline=unknown")
         return 0
-    red = out["closed"] and out["verdict"]["verdict"] != VD.PASS
-    print("work=%s" % ("yes" if out["issues"] or red or (out["closed"] and (out["rows"] or out.get("latency") or out.get("failures"))) else "no"))
+    print("work=%s" % ("yes" if R.deliverable(out) else "no"))
     # run_collect sets status "open" only after the record verified (collect.run_collect). A verified open round always needs another pass,
     # even if cloud exits 1 for LEFTOVERS_PAST_DEADLINE. The again job uses always() so it can dispatch after that failure.
     # `stopped` (a pass that raised, for example a state refused at save or an R2 5xx) also dispatches again: the cron proved not to fire, so a stop must not end the chain, and the next pass tears down past the deadline (#3259).
@@ -249,5 +287,7 @@ if __name__ == "__main__":
         sys.exit(cloud(a[2]))
     if len(a) == 3 and a[0] == "pr" and a[1] == "--in":
         sys.exit(pr(a[2]))
-    print("usage: collect_main.py cloud --out DIR | pr --in DIR")
+    if len(a) == 3 and a[0] == "delivered" and a[1] == "--in":
+        sys.exit(delivered(a[2]))
+    print("usage: collect_main.py cloud --out DIR | pr --in DIR | delivered --in DIR")
     sys.exit(2)

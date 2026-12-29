@@ -110,6 +110,24 @@ SUMMARY_MUTANTS = [   # (name, [edits], tests of summary_collect_test.py that mu
 ]
 
 
+# #4760. Only the tests of the class Undelivered that need no file outside tests/conformance: the three that open the results PR read README.md and docs/, which the copy lacks.
+UNDELIVERED_MUTANTS = [   # (name, [edits], tests of verdict_test.py Undelivered that must go red)
+    ("an open record is read as closed", [('rec is None or rec["state"] != "closed":', "rec is None:")], ["test_an_open_record_is_never_read_as_closed"]),
+    ("the word of the copy is not compared with the saved word", [('saved is None or saved["word"] != out["verdict"]["verdict"]', "saved is None")],
+     ["test_an_artifact_that_differs_from_the_saved_word_is_not_delivered"]),
+    ("the copy is read with no signature check", [('if not ok or not hmac.compare_digest(want.encode("ascii"), env["mac"].encode("utf-8", "replace")):', "if not ok:", "outbox.py")],
+     ["test_a_changed_artifact_is_not_delivered_and_is_red"]),
+    ("no bound on the number of deliveries", [("if tries == OB.MAX_TRIES:", "if False:", "collect.py"), ("got[1] > OB.MAX_TRIES", "got[1] > 99", "collect.py")],
+     ["test_after_five_more_passes_a_person_is_asked_once"]),
+    ("a failed write of the copy holds the round", [('    except Exception:   # noqa: BLE001\n        del out["outbox"]', '    except KeyError:\n        del out["outbox"]', "collect.py")],
+     ["test_a_failed_write_of_the_copy_closes_the_round_and_is_red"]),
+    ("the delivered job keeps the copy", [("        self.delete(OB.key_for(run_id))", "        pass")], ["test_a_delivered_round_is_not_delivered_again_to_the_next_pass"]),
+    ("the delivered job reads no pin", [("sec = pins.load_secrets(DELIVERED_SECRETS, environ, pins_path)", "sec = dict(environ)", "collect_main.py")],
+     ["test_the_delivered_job_deletes_only_what_an_artifact_names_and_only_with_pinned_secrets"]),
+    ("a transient error on the saved word is not read again", [("for wait in GET_WAITS:", "for wait in ():", "r2.py")], ["test_two_server_errors_on_the_saved_word_do_not_lose_it"]),
+]
+
+
 def apply(tree, edits):
     """True when every edit found its text in the copy and was written."""
     texts = {}
@@ -273,6 +291,16 @@ def main():
                 check(False, "%s: the edit did not apply" % name)
                 continue
             rc, red, cnt = run_named(tree, want)
+            check(rc == 1 and cnt == len(want) and red == set(want), "%s: rc=%d count=%s red=%s, wanted %s red" % (name, rc, cnt, sorted(red), sorted(want)))
+        named = sorted({t for _n, _e, want in UNDELIVERED_MUTANTS for t in want})
+        rc, red, cnt = run_named(os.path.join(tmp, "base", "conformance"), named, "verdict_test.py", "Undelivered.")
+        check(rc == 0 and not red and cnt == len(named), "baseline copy, Undelivered: rc=%d red=%s count=%s (want %d green)" % (rc, sorted(red), cnt, len(named)))
+        for i, (name, edits, want) in enumerate(UNDELIVERED_MUTANTS):
+            tree = copy_tree(os.path.join(tmp, "u%d" % i))
+            if not apply(tree, edits):
+                check(False, "%s: the edit did not apply" % name)
+                continue
+            rc, red, cnt = run_named(tree, want, "verdict_test.py", "Undelivered.")
             check(rc == 1 and cnt == len(want) and red == set(want), "%s: rc=%d count=%s red=%s, wanted %s red" % (name, rc, cnt, sorted(red), sorted(want)))
         named = sorted({t for _n, _e, want in SUMMARY_MUTANTS for t in want})
         rc, red, cnt = run_named(os.path.join(tmp, "base", "conformance"), named, "summary_collect_test.py", "")

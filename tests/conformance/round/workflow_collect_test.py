@@ -24,8 +24,8 @@ PATH = os.path.join(ROOT, ".github", "workflows", "conformance-collect.yml")
 PINS = os.path.join(HERE, "secret_pins.json")
 CONCURRENCY = "concurrency:\n  group: conformance-round\n  cancel-in-progress: false\n"
 JOB_CONCURRENCY = indent(CONCURRENCY, "    ")
-ENVS = {"collect": "conformance", "results-pr": "conformance-pr"}
-JOB_SECRETS = {"collect": set(M.CLOUD_SECRETS), "results-pr": set(M.PR_SECRETS)}
+ENVS = {"collect": "conformance", "results-pr": "conformance-pr", "delivered": "conformance"}
+JOB_SECRETS = {"collect": set(M.CLOUD_SECRETS), "results-pr": set(M.PR_SECRETS), "delivered": set(M.DELIVERED_SECRETS)}
 SHA_USE = re.compile(r"^\s*(?:-\s*)?uses:\s*[\w.-]+/[\w./-]+@[0-9a-f]{40}(\s+#.*)?\s*$")
 NEWEST_RUN_CHECK = """\
 if ! latest_run=$(gh api "repos/$GH_REPO/actions/workflows/conformance-collect.yml/runs?per_page=5" --jq '.workflow_runs[0].id' 2>/dev/null) ||
@@ -144,7 +144,7 @@ def check(text, pins=None):
     if "concurrency" in top:
         p.append("CONCURRENCY: present at the top level")
     if set(jobs) != set(ENVS) | {"again", "verdict"} or list(jobs)[-2:] != ["again", "verdict"]:
-        p.append("JOBS: expected collect and results-pr, then again, with verdict last")
+        p.append("JOBS: expected collect, results-pr and delivered, then again, with verdict last")
     for j, lines in jobs.items():
         body = "\n".join(lines)
         if j in ENVS and not re.search(r"^    environment: %s$" % re.escape(ENVS[j]), body, re.M):
@@ -177,6 +177,9 @@ def check(text, pins=None):
         p.append("OUTPUT: collect must expose the flag step's verdict word")
     if "      baseline: ${{ steps.flag.outputs.baseline }}" not in jobs.get("collect", []):
         p.append("OUTPUT: collect must expose the flag step's baseline word")
+    done = "\n".join(jobs.get("delivered", []))
+    if not re.search(r"^    needs: \[collect, results-pr\]\n    if: \$\{\{ always\(\) && needs\.results-pr\.result == 'success' \}\}$", done, re.M):
+        p.append("DELIVERED: only a green results-pr may mark a round delivered")
     again = "\n".join(jobs.get("again", []))
     if re.search(r"environment:|secrets\.|uses:|id-token:", again):
         p.append("ISOLATION: again has an environment, secret, action or id-token")
@@ -292,14 +295,18 @@ class Workflow(unittest.TestCase):
             heading = "    environment: " + environment + "\n"
             original = heading + JOB_CONCURRENCY
             code = "CONCURRENCY: " + job + " must use"
+            # two jobs can have the same environment, so the text starts at the heading of this job
+            block = re.search(r"\n  %s:\n(?:    .*\n)*?%s" % (re.escape(job), re.escape(original)), text()).group(0)
             cases.extend([
-                (original, heading, code),
-                (original, original.replace("conformance-round", "other"), code),
-                (original, original.replace("false", "true"), code),
+                (block, block.replace(original, heading), code),
+                (block, block.replace(original, original.replace("conformance-round", "other")), code),
+                (block, block.replace(original, original.replace("false", "true")), code),
             ])
         cases.append(("\njobs:\n", "\njobs:\n  gate:\n" + JOB_CONCURRENCY
                       + "    runs-on: ubuntu-latest\n", "CONCURRENCY: gate has no secrets"))
         cases.extend([
+            ("needs.results-pr.result == 'success'", "needs.results-pr.result != 'skipped'", "DELIVERED"),
+            ("    needs: [collect, results-pr]\n", "    needs: [collect]\n", "DELIVERED"),
             ("      actions: write\n", "      actions: write\n      id-token: write\n", "PERMISSIONS: again"),
             ("      actions: write\n", "      actions: write\n      contents: read\n", "PERMISSIONS: again"),
             ("  again:\n", "  again:\n    environment: conformance\n", "ISOLATION"),
