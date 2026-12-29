@@ -32,6 +32,7 @@ deploy/wr re-applies the Workers Logs redaction after a deploy of a logs-on conf
 Deploy scripts keep the spike token and admin password out of curl's command line
 Deploy and test scripts ignore the caller's curl config (curl -q)
 /_install retries until the site is installed (#811)
+The account purge budget rules, the deploy side (#699)
 Cloudflare API calls go through one retrying helper (#2078)
 Live bindings diff helper (#3003)
 Dialect tests
@@ -284,6 +285,7 @@ sample-store loader finds the site from every install path (pagefeather#1772)
 zone cache ruleset tests
 product-site redirect ruleset (CR #1460)
 WfP reference tests
+The undo log on the workerd that Wrangler pins (#4339)
 Per-site database isolation on MySQL 8.4 (#2324)
 Approach A temporary tables keep the transaction (#4873)
 Approach A has one transaction state for wpdb and mysqli (#4892)

@@ -20,7 +20,7 @@ This checks the file the way no single job can check itself:
      steps; the workflow has no path filter and no `concurrency` but the one pull_request-only form (#2632); every job line parses (a trailing
      comment on a job id is fine; anything else that hides a job is a failure).
   8. The `coverage` checkout has `persist-credentials: false`, and the job is under the gate (#2636, TM-CT1216-16): no `if:`,
-     `continue-on-error`, `name:` or `needs:`, a `timeout-minutes`, the pinned Node 22, one gate step with no floor in its text.
+     `continue-on-error`, `name:` or `needs:`, a `timeout-minutes`, the pinned Node 24.18.0 or later with its floor step, one gate step with no floor in its text.
   9. The Terraform zip cache step and the install step are the pinned text (CACHE_LINES, INSTALL_LINES, #2635, ernst
      TM-CT1216-13): the cache is read back by an exact key, no `restore-keys` in any setup step, and the install step
      checks the pinned sha256 on every path (cache hit or download) before it unzips.
@@ -54,11 +54,25 @@ SETUP = (
 # A step key a part may repeat: the setup steps, the driver clone, the two npm ci installs and the provider cache pair of the
 # parts that run terraform init. Every other step key is in exactly one part.
 NPM_KEY = "Install the runtime locked dependencies, as the earlier engine steps leave them (#2635)"
+# The Node version of each step (pagefeather#4989). runtime/tests/** runs in workerd, so Node is only a test tool there, and
+# it runs on 24.18.0 or later: before that the parent of `node --test` can fail a large file with "Unable to deserialize
+# cloned data" (pagefeather#4983). deploy/**, bin/** and the packed CLI run on 22, the lowest Node that package.json supports.
+# A part opens on 22 (SETUP) and may switch between the two as often as its step order needs; the two switch steps are
+# therefore outside the baseline, the order check and the once-only check. node_errs checks every step against them.
+NODE_RT = "uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=^24.18.0]"
+NODE_LOW = SETUP[2]
+NODE_SWITCHES = (NODE_RT, NODE_LOW)
+FLOOR_KEY = "Node 24.18.0 or later, or stop (pagefeather#4989)"
+FLOOR_LINES = [
+    "      - name: " + FLOOR_KEY,
+    "        run: node tests/ci/node_floor.mjs",
+]
 RUNNER_SWITCHES = (
     # The runner switches that ci-rest-b2 makes and the two management parts repeat (#4432).
     "uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=24]",
     "uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 [python-version=3.12]",
 )
+RUNNER_SWITCH_PARTS = ({"ci-mgmt", "ci-mgmt2"}, {"ci-rest-b2", "ci-mgmt", "ci-mgmt2"})
 COPY_KEYS = frozenset(SETUP + (
     "Fetch the tag v0.8.0 (the tests with the older package)",
     "Fetch the SQLite driver",
@@ -66,7 +80,7 @@ COPY_KEYS = frozenset(SETUP + (
     "b-dosql Worker dependencies, as locked (for the arena test)",
     "uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
     "Warm the Terraform provider cache (bounded retry, #2071)",
-) + RUNNER_SWITCHES)
+) + RUNNER_SWITCHES + (FLOOR_KEY, NODE_RT))
 # The two setup steps that carry the Terraform zip (#2635, ernst TM-CT1216-13), pinned line for line (comments and blank lines
 # are skipped). Any edit of them is a change to these constants in the same PR, which is the reviewed act. The cache key holds
 # the pinned sha256 and has no restore-keys; the install step checks that sha256 on a hit and on a download, before the unzip.
@@ -482,7 +496,8 @@ COVERAGE_LINES = [
     '          persist-credentials: false',
     '      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0',
     '        with:',
-    "          node-version: '22'",
+    "          node-version: '^24.18.0'",
+    *FLOOR_LINES,
     '      - name: Install pcov',
     '        run: |',
     '          sudo apt-get update -q && sudo apt-get install -y -q php-cli php-pcov',
@@ -506,8 +521,85 @@ COVERAGE_LINES = [
 ]
 
 COV_GATE_RUN = "run: python3 -I tests/ci/coverage_gate.py"
-COV_NODE = "uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=22]"
+COV_NODE = NODE_RT
 COV_BASE_ENV = "BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}"
+
+
+RUNTIME_JS = re.compile(r"(?<![\w./-])(?:\./)?runtime/tests/[\w./*-]+\.[mc]?js\b")
+WD_RUNTIME_JS = re.compile(r"(?<![\w./-])(?:\./)?tests/[\w./*-]+\.[mc]?js\b")
+HARNESS = re.compile(r"(?<![\w./-])(?:runtime/)?tests/[\w-]+-mutations\.sh\b")
+CLI_PATH = r"(?<![\w.-])(?:\./)?(?:deploy|bin)/[\w./*-]+"
+NODE_WORD = re.compile(r"(?:^|[\s;&|(`$\"'/])node(?:[\"']?\s+[-\"$\w.]|[\"']\s*,)", re.M)
+
+
+def step_code(text):
+    """The command lines of a step: no comment, no `name:`, and a continued line joined to the next one."""
+    code = "\n".join(code_lines(text))
+    code = re.sub(r"^\s*(?:- )?name:.*$", "", code, flags=re.M)
+    return re.sub(r"\\\n\s*", " ", code)
+
+
+def starts_node(path, root):
+    """True when the deploy or bin script at path runs node itself. A file that is not there starts nothing."""
+    try:
+        with open(os.path.join(root, path), encoding="utf-8", errors="replace") as fh:
+            body = fh.read()
+    except OSError:
+        return False
+    return bool(NODE_WORD.search(re.sub(r"^\s*#.*$", "", body, flags=re.M)))
+
+
+def runs_runtime(text):
+    """True when the step runs Node on a file of runtime/tests/**, itself or through a mutation harness."""
+    code = step_code(text)
+    in_runtime = bool(re.search(r"^\s*working-directory:\s*runtime\s*$", code, re.M))
+    for line in code.split("\n"):
+        if HARNESS.search(line) and (in_runtime or "runtime/tests/" in line):
+            return True
+        if re.search(r"\bnode\b", line):
+            line = re.sub(r"--import[ =]\S+", " ", line)  # a fixture that registers a loader is not a test
+            if RUNTIME_JS.search(line) or (in_runtime and WD_RUNTIME_JS.search(line)):
+                return True
+    return False
+
+
+def runs_cli(text, root=ROOT):
+    """True when the step runs Node on deploy/** or bin/**, itself or through a script there, or tests the packed CLI."""
+    code = step_code(text)
+    if re.search(r"tests/package/|\bnpm (?:pack|publish)\b", code):
+        return True
+    if re.search(r"\bnode\b[^\n]*?" + CLI_PATH, code):
+        return True
+    return any(starts_node(f, root) for f in re.findall(r"(?<![\w.-])(?:\./)?((?:deploy|bin)/[\w./-]+\.(?:sh|py))\b", code))
+
+
+def node_errs(p, job):
+    """Each step of one part against the Node version it runs on (pagefeather#4989)."""
+    errs = []
+    node, floor = NODE_LOW, False
+    for i, (key, text) in enumerate(zip(job["steps"], job["step_text"])):
+        if "actions/setup-node@" in key:
+            node = key
+            continue
+        if key == FLOOR_KEY:
+            if code_lines(text) != FLOOR_LINES:
+                errs.append("part %s: the Node floor step is not the pinned text (FLOOR_LINES in tests/ci/ci_split.py)" % p)
+            elif node != NODE_RT:
+                errs.append("part %s: the Node floor step is not after the switch to 24.18.0 or later" % p)
+            else:
+                floor = True
+            continue
+        rt, cli = runs_runtime(text), runs_cli(text)
+        if rt and cli:
+            errs.append("part %s step %r runs both runtime/tests and deploy, bin or the packed CLI: split it, the two "
+                        "run on different Node versions" % (p, key))
+        elif rt and node != NODE_RT:
+            errs.append("part %s step %r runs runtime/tests on %s: it must run on 24.18.0 or later" % (p, key, node.split(" ")[-1]))
+        elif rt and not floor:
+            errs.append("part %s step %r runs runtime/tests before the Node floor step: add it after the first switch" % (p, key))
+        elif cli and node != NODE_LOW:
+            errs.append("part %s step %r runs deploy, bin or the packed CLI on %s: it must run on 22" % (p, key, node.split(" ")[-1]))
+    return errs
 
 
 def coverage_errs(jobs):
@@ -530,7 +622,7 @@ def coverage_errs(jobs):
     if STEP_KEY.search(body) or re.search(r"^\s+continue-on-error:", body, re.M):
         errs.append("a coverage step has `if:` or `continue-on-error:`; a skipped or soft step leaves coverage green (ernst TM-CT1216-16)")
     if COV_NODE not in j["steps"]:
-        errs.append("the coverage job does not pin Node 22 with the pinned setup-node (ernst TM-CT1216-15)")
+        errs.append("the coverage job does not pin Node 24.18.0 or later with the pinned setup-node (ernst TM-CT1216-15)")
     gate = [i for i, k in enumerate(j["steps"]) if k == "Coverage floors (PHP dialect and runtime/index/*.mjs)"]
     if len(gate) != 1:
         errs.append("the coverage job has %d gate steps, not 1" % len(gate))
@@ -638,17 +730,19 @@ def check(ci_text, others, baseline, nightly=None, plan=None):
         if "persist-credentials: false" not in "\n".join(jobs[p]["lines"]):
             errs.append("part %s checks out with persist credentials" % p)
         errs.extend(setup_errs(p, jobs[p]))
-        dup = sorted(k for k in set(jobs[p]["steps"]) if jobs[p]["steps"].count(k) > 1)
+        own = [k for i, k in enumerate(jobs[p]["steps"]) if i < len(SETUP) or k not in NODE_SWITCHES]
+        dup = sorted(k for k in set(own) if own.count(k) > 1)
         if dup:
             errs.append("part %s runs a step twice: %r; a step runs once in a part" % (p, dup[0]))
     in_parts = {}
     for p in parts:
         for k in set(jobs[p]["steps"]):
             in_parts.setdefault(k, []).append(p)
-    for key in RUNNER_SWITCHES:
-        if set(in_parts.get(key, [])) != {"ci-rest-b2", "ci-mgmt", "ci-mgmt2"}:
-            errs.append("runner switch %r must be in ci-rest-b2, ci-mgmt and ci-mgmt2, found %s" %
-                        (key, in_parts.get(key, [])))
+    for key, want in zip(RUNNER_SWITCHES, RUNNER_SWITCH_PARTS):
+        if set(in_parts.get(key, [])) != want:
+            errs.append("runner switch %r must be in %s, found %s" % (key, ", ".join(sorted(want)), in_parts.get(key, [])))
+    for p in parts:
+        errs.extend(node_errs(p, jobs[p]))
     for k, ps in sorted(in_parts.items()):
         if len(ps) > 1 and k not in COPY_KEYS:
             errs.append("step %r is in %d parts (%s); only a setup or state step may be repeated (COPY_KEYS in tests/ci/ci_split.py), "
@@ -674,7 +768,9 @@ def check(ci_text, others, baseline, nightly=None, plan=None):
     union = set()
     for p in parts:
         last = -1
-        for k in jobs[p]["steps"]:
+        for i, k in enumerate(jobs[p]["steps"]):
+            if i >= len(SETUP) and (k in NODE_SWITCHES or k == FLOOR_KEY):
+                continue
             union.add(k)
             if k not in index:
                 continue

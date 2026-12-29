@@ -556,6 +556,8 @@ jobs:
       - name: /_install retries until the site is installed (#811)
         # A stub answers 403, then the install JSON. A stub that never installs fails the step.
         run: bash deploy/tests/install-retry-test.sh
+      - name: The account purge budget rules, the deploy side (#699)
+        run: node --test deploy/purge-budget/tests/budget-state.test.mjs
   ci-rest-a2:
     # Steps 27 to 84: the engine as code (the inline npm ci steps), the import steps, the conformance content step and the box job test (#2635). About 5.8 min (step medians, as above).
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
@@ -630,6 +632,12 @@ jobs:
       - name: The browser installer is refused, and the operator's install is not
         # The real php/wp-config.php on PHP's built-in server. A copy with the gate cut out must RUN the installer.
         run: php runtime/tests/installer-gate-test.php
+      # runtime/tests run on Node 24.18.0 or later from here (pagefeather#4989); tests/ci/ci_split.py checks each step.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '^24.18.0'
+      - name: Node 24.18.0 or later, or stop (pagefeather#4989)
+        run: node tests/ci/node_floor.mjs
       - name: Engine tests that ran in no workflow (#1010)
         # Each was checked by a mutation: with its code under test broken, the test exits non-zero.
         run: |
@@ -861,6 +869,10 @@ jobs:
         # runtime/index.js: the approach-A gate, the x-oc-off bracket, and
         # the per-table / per-group instrumentation, as shipped-source invariants.
         run: node runtime/tests/oc-isolated-test.mjs
+      # deploy, bin and the packed CLI run on the lowest Node that package.json supports (pagefeather#4989).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
       - name: Import tests
         # deploy/import (issue #31): dump to SQLite, prefix, site address, dbmove dump. Offline.
         run: deploy/import/tests/run.sh
@@ -879,6 +891,9 @@ jobs:
         # deploy/import/mysql-prepare.py applies the checkStatement rule of /_sqlimport to every statement before the
         # mysql client load sees it: a stacked statement, CREATE TABLE ... AS SELECT and a comment are refused, no file written.
         run: deploy/import/tests/mysql-prepare-statement-test.sh
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '^24.18.0'
       - name: approach A /_sqlimport reaches the PhpRuntime object when PHP_IN_DO=on (issue #551)
         # The front Worker used to pass a null db, so the route answered 404. It now
         # goes to the object, which runs it with that isolate's MySQL client. A fake
@@ -889,6 +904,10 @@ jobs:
         # run sqlImport under the PHP lock (withDbRun), or a request reuses another request's socket. Source shape
         # plus a fake socket with workerd's ownership rule: no Cloudflare account and no live site.
         run: node --test runtime/tests/sqlimport-run-connection.test.mjs
+      # deploy, bin and the packed CLI run on the lowest Node that package.json supports (pagefeather#4989).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
       - name: Import refuses early without pdo_sqlite and for a source newer than the build (issue #2215)
         # deploy/import.sh: a stub php whose -m lacks pdo_sqlite, and a fake build whose version.php sets $wp_db_version. DRY_RUN only.
         run: deploy/import/tests/preflight-test.sh
@@ -1051,6 +1070,12 @@ jobs:
         run: python3 -I tests/conformance/wasm-mib-read-test.py
       - name: conformance on Cloudflare Browser Run, the CDP preload against a stub (#759)
         run: node --test tests/conformance/browser-run.test.mjs
+      # runtime/tests run on Node 24.18.0 or later from here (pagefeather#4989); tests/ci/ci_split.py checks each step.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '^24.18.0'
+      - name: Node 24.18.0 or later, or stop (pagefeather#4989)
+        run: node tests/ci/node_floor.mjs
       - name: b-dosql mail From address
         run: node --test runtime/tests/mail-from.test.mjs
       - name: b-dosql demo site lock
@@ -1066,6 +1091,10 @@ jobs:
           node --test runtime/tests/deno-media-range.test.mjs
           node --test runtime/tests/conformance-reset-gate.test.mjs
           python3 -I tests/wfp/admin-mem-test.py
+      # deploy, bin and the packed CLI run on the lowest Node that package.json supports (pagefeather#4989).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
       - name: Restore the pinned WordPress files from the cache (#4693)
         # raw.githubusercontent.com answered 503 for 9 s twice in one day and failed this job. The key holds the four pinned
         # sha256 and there is NO restore-keys; a key proves nothing about the bytes, so the next step checks them on a hit too.
@@ -1144,6 +1173,12 @@ jobs:
           fi
           sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
           terraform version
+      # runtime/tests run on Node 24.18.0 or later from here (pagefeather#4989); tests/ci/ci_split.py checks each step.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '^24.18.0'
+      - name: Node 24.18.0 or later, or stop (pagefeather#4989)
+        run: node tests/ci/node_floor.mjs
       - name: Fetch the SQLite driver
         run: |
           . runtime/git-clone-retry.sh
@@ -1177,7 +1212,6 @@ jobs:
           node --test runtime/tests/a-purge.test.mjs
           # #699 part B: the account purge budget. Its rules, the site's fail-open client, the alarm's shape, the deploy
           # side (presence, the binding, who still binds it), and the load-test driver against a stub.
-          node --test deploy/purge-budget/tests/budget-state.test.mjs
           node --test runtime/tests/purge-budget-client.test.mjs
           node --test runtime/tests/purge-budget-wiring.test.mjs
           bash deploy/purge-budget/tests/budget-sh-test.sh
@@ -1604,9 +1638,19 @@ jobs:
         run: bash runtime/tests/wc-route-defer-test.sh
       - name: "WooCommerce route deferral: a non-wc REST path defers (#987)"
         run: php runtime/tests/wc-route-defer-rest-test.php
+      # runtime/tests run on Node 24.18.0 or later from here (pagefeather#4989); tests/ci/ci_split.py checks each step.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '^24.18.0'
+      - name: Node 24.18.0 or later, or stop (pagefeather#4989)
+        run: node tests/ci/node_floor.mjs
       - name: b-dosql operator endpoints (issue #35)
         # /_build and /_evict are gated and never cached (runtime).
         run: node runtime/tests/build-evict-test.mjs
+      # deploy, bin and the packed CLI run on the lowest Node that package.json supports (pagefeather#4989).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
       - name: WfP slice 5 update tests (issue #35)
         # snapshot/restore, the build activation wait, and the all-sites ordering.
         run: |
@@ -1927,8 +1971,6 @@ jobs:
         run: |
           # Wrangler is installed here, once. deploy/wr installs it on first use, and two scripts that do that at once would corrupt each other (#2634).
           [ -x deploy/tools/node_modules/.bin/wrangler ] || (cd deploy/tools && npm ci --silent)
-          # Exercise the SQLite limits with the workerd pinned by Wrangler (#4339).
-          node runtime/tests/undo-workerd-test.cjs
           # The move of a management store and the way back, on the same local D1 (#4692).
           node management/race/store-drill.mjs
           # #2634: the scripts run in parallel (tests/ci/par_run.py), each in its own checkout and its own TMPDIR: one line per script,
@@ -2115,6 +2157,16 @@ jobs:
           runtime/tests/port-retry-test.sh
           runtime/tests/opcache-a-port-test.sh
           LIST
+      # runtime/tests run on Node 24.18.0 or later from here (pagefeather#4989); tests/ci/ci_split.py checks each step.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '^24.18.0'
+      - name: Node 24.18.0 or later, or stop (pagefeather#4989)
+        run: node tests/ci/node_floor.mjs
+      - name: The undo log on the workerd that Wrangler pins (#4339)
+        run: |
+          [ -x deploy/tools/node_modules/.bin/wrangler ] || (cd deploy/tools && npm ci --silent)
+          node runtime/tests/undo-workerd-test.cjs
   ci-rest-b2:
     # Steps 21 to 57 of the old ci-rest-b: the MySQL 8.4 isolation test, the deploy checks, and, on Node 24 and then Python 3.12 (switched on inside this part only), the engine and package steps (#2635).
     # About 17 min, the MySQL service container included (step times of 6 good runs, 2026-12-24). The management steps are in ci-mgmt and ci-mgmt2 (#4432).
@@ -2399,7 +2451,9 @@ jobs:
       # end of this job does not use Node.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '24'
+          node-version: '^24.18.0'
+      - name: Node 24.18.0 or later, or stop (pagefeather#4989)
+        run: node tests/ci/node_floor.mjs
       - name: WooCommerce checkout and scheduler controls offline (#3828)
         run: |
           python3 -IB tests/live/woo_checkout_test.py
@@ -2524,6 +2578,10 @@ jobs:
       - name: /_activate names the database failures of its own run (#744)
         working-directory: runtime
         run: node --test tests/activate-report.test.mjs
+      # deploy, bin and the packed CLI run on the lowest Node that package.json supports (pagefeather#4989).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
       # pagefeather#2003 (np1209): the npm package shell. A root package.json with an exact `files` list; tests/package/golden-files.txt is
       # the list `npm pack` must match. Each security check has a mutation that turns its test red (tests/package/mutations-test.mjs).
       - name: pagefeather npm package, exact file list, bin, main guard, each check shown red (pagefeather#2003)
@@ -2841,7 +2899,9 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '22'
+          node-version: '^24.18.0'
+      - name: Node 24.18.0 or later, or stop (pagefeather#4989)
+        run: node tests/ci/node_floor.mjs
       - name: Install pcov
         run: |
           # ubuntu-latest moved to 26.04, which has no php8.3-pcov. Install pcov for the
