@@ -827,7 +827,7 @@ jobs:
       - name: b-dosql the request frame answers "nothing saved" only on the /_frame proof (issue #352)
         run: node --test runtime/tests/frame-probe.test.mjs
       - name: /_install keeps its runtime, sets site timezone, and titles the site (#756, #759, #1098)
-        run: node --test runtime/tests/install-keeps-runtime.test.mjs runtime/tests/install-timezone.test.mjs runtime/tests/install-title.test.mjs
+        run: node --test runtime/tests/install-keeps-runtime.test.mjs runtime/tests/install-timezone.test.mjs runtime/tests/install-title.test.mjs runtime/tests/install-reply.test.mjs
       - name: POST /_admin-password sets a user's password on an installed site (#1375)
         # Spike token gate, then WordPress wp_set_password. The password is a header, never a log line.
         run: node --test runtime/tests/admin-password.test.mjs
