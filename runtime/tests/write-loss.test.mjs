@@ -439,7 +439,7 @@ test('#1039 index.js: the write-loss answer says "rolled back" only when the fra
 	const src = engineSrc();
 	assert.match(src, /const deleting = rb \? deleteFrameR2\(rb\.req, rb\.r2\) : null;[\s\S]*?const filesGone = deleting \? await deleting : true;\s*const rolled = filesGone && frameProvesRollback\(fr\) \? rolledBackResponse\(/);
 	assert.match(src, /if \(r && r\.r2 && r\.r2\.length\) await deleteFrameR2\(r\.req, r\.r2\);/, 'the next isolate recovery deletes the dead request files too');
-	assert.match(src, /await r2RecordIfNew\(B, op\.key, state\);\s*await B\.put\(op\.key/, 'a created key is recorded BEFORE its put');
+	assert.match(src, /await r2RecordIfNew\(B, op\.key, state, current\);\s*live\(\);\s*await B\.put\(op\.key/, 'a created key is recorded BEFORE its put');
 });
 
 test('#1101: both write-loss lines carry the call id when the request has one', async () => {
