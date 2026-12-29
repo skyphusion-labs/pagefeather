@@ -7,7 +7,7 @@ import { CONNECT_MS, END_MS, queryTimeoutMs } from '../connector.mjs';
 import { IDLE_KEY } from '../cron-idle.mjs';
 import { tickAlarmPlan, rearm, pullIn, ALARM_FATAL_KEY, snapshotRearm, setAlarmRecorded, ALARM_SET_KEY, emailAlarmAt, EMAIL_DUE_KEY } from '../alarm-arm.mjs';
 import { objectShedPlan, startByResponse, recheckStartBy, disconnectSignal, tickFetch, START_BY_HEADER, CALL_HEADER } from '../start-by.mjs';
-import { IMPORT_HOLD_KEY, IMPORT_HOLD_MS, cronHeld, importOpen, forgetImportOpen, importRefusal } from '../import-hold.mjs';
+import { IMPORT_HOLD_KEY, IMPORT_HOLD_MS, cronHeld, importOpen, forgetImportOpen, importRefusal, importGate } from '../import-hold.mjs';
 import { moveHoldRequest } from '../move-hold.mjs';
 import { SNAPSHOT_PATH, snapshotGate, gateResponse, takeSnapshot } from '../db-snapshot.mjs';
 import { CRON_RUN_KEY } from '../cron-health.mjs';
@@ -44,6 +44,9 @@ const checkHoldMs = (env) => 2 * (2 * CONNECT_MS + queryTimeoutMs(env) + END_MS)
 
 // #4951: how long a /_frame probe waits for the PHP lock before it answers without a recovery.
 const FRAME_PROBE_WAIT_MS = 5000;
+
+// #4984: an export of a half imported database is not a backup.
+const importOpenExport = () => Response.json({ ok: false, error: 'import-open' }, { status: 409, headers: { 'cache-control': 'private, no-store' } });
 
 export async function fetchRuntimeObject(workerState, raw) {
 	const {
@@ -274,8 +277,9 @@ export async function fetchRuntimeObject(workerState, raw) {
 	// Unset: the /_pf/ answer below, and the module is not loaded.
 	if (url.pathname === '/_pf/wp-cli' && env.WP_CLI_ENDPOINT === 'on') {
 		const { handleWpCli } = await import('../wp-cli-endpoint.mjs');
+		const sql = env.DB_IN_DO === 'on' ? this.ctx.storage.sql : null;
 		return handleWpCli(req, env, {
-			runCli: (argv, ctl) => runSiteWpCli(argv, ctl, siteOrigin(env, url), { ...wpCliRuntime, withPhp: operator }),
+			runCli: (argv, ctl) => runSiteWpCli(argv, ctl, siteOrigin(env, url), { ...wpCliRuntime, withPhp: importGate(this, sql, operator) }),
 		});
 	}
 	// #394 L1: the OPcache boot packs live under /_pf/ in the static assets. They hold compiled PHP of
@@ -378,6 +382,8 @@ export async function fetchRuntimeObject(workerState, raw) {
 		// consumer drains the stream, without waiting on backpressure here.
 		return new Promise((resolve, reject) => {
 			const job = operator((verified, progress) => {
+				// #4984: asked with the lock held, so no first part can land between the answer and the dump.
+				if (importOpen(this, sql)) return resolve(importOpenExport());
 				const { readable, writable } = new TransformStream();
 				resolve(new Response(readable, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'private, no-store' } }));
 				// #4869: the per-table counts only on request, so every other reader of this export gets the same lines as before.
@@ -392,6 +398,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 		// #479: a rows-only, paged export of one table (mysql-export.mjs). Raw sql.exec, no PHP
 		// boot, read only; the caller proves it complete against ?stats=1 (COUNT and MAX(rowid)).
 		if (!sql) return new Response('DB_IN_DO is off', { status: 409 });
+		if (importOpen(this, sql)) return importOpenExport();
 		return exportRequest((q, ...b) => { const c = sql.exec(q, ...b); return { columns: c.columnNames, rows: [...c.raw()] }; }, url);
 	}
 	if (url.pathname === '/_dbcounts' && req.method === 'GET') {
@@ -440,9 +447,9 @@ export async function fetchRuntimeObject(workerState, raw) {
 	}
 	// #3294: the object drains for /_evict. A request that arrives now never writes, queues or runs PHP (REVIEW-3312-ERNST F2).
 	if (workerState.evictDrain.draining) { console.log(JSON.stringify({ m: 'evict-refused', at: 'arrive', iso: ISOLATE_ID, path: url.pathname })); return drainRefusal(); }
-	// #4984: while an import is open, a request that would run PHP writes nothing and arms nothing.
-	const visit = !url.pathname.startsWith('/_');
-	if (visit && importOpen(this, sql)) return importRefusal();
+	// #4984: from here on a request can run PHP (a visit, /_install, /_activate, /_runcron, the probes). While an
+	// import is open each one is refused, and writes and arms nothing.
+	if (importOpen(this, sql)) return importRefusal();
 	// #715 review3 2: a real request writes its origin and arms cron after the refusal (review2 5: a refused request
 	// writes nothing) and OUTSIDE the PHP lock, so this storage I/O never delays a grant. A request shed later in the
 	// queue has written only these two: the origin key and the alarm, never site data (x-write-loss is about the site).
@@ -480,7 +487,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 	const objectTurn = async () => {
 		const waitMs = Date.now() - tArrive;
 		// #4984: asked again with the PHP lock held: a request that waited behind the first part is refused too.
-		if (visit && importOpen(this, sql)) return importRefusal();
+		if (importOpen(this, sql)) return importRefusal();
 		dbState.sqlDb = sql;
 		dbState.sqlStorage = sql ? this.ctx.storage : null;
 		const realTxn = sql && env.REAL_TRANSACTIONS !== 'off';

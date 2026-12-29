@@ -13,7 +13,11 @@ page view, so there should be none, and an extra object-only table is not a
 lost row. Exit 0 on a full match, 1 on any mismatch (naming the tables).
 """
 import json
+import os
 import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import engine_tables  # noqa: E402  (#4984)
 
 if len(sys.argv) != 3:
     sys.exit(__doc__)
@@ -21,6 +25,8 @@ sent = json.load(open(sys.argv[1])).get("rows", {})
 do = json.load(open(sys.argv[2])).get("rows", {})
 bad = []
 for table in sorted(sent):
+    if engine_tables.skipped(table):
+        continue
     got = do.get(table)
     if got != sent[table]:
         bad.append((table, sent[table], got))

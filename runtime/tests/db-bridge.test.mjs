@@ -431,9 +431,9 @@ test('#3876: PHP cannot change or query the private recovery tables', () => {
 	const { db, storage } = fakeSql();
 	const state = { ...createDbState(), sqlStorage: storage };
 	const run = (sql, params) => sqlStatement(db, { sql, params }, state, createFaultState(), newStats(), () => {});
-	for (const name of ['_wp_undo', '_WP_UNDO_STATE', '_wp_frame', '_wp_frame_r2', '_wp_plugin_hold']) {
+	for (const name of ['_wp_undo', '_WP_UNDO_STATE', '_wp_frame', '_wp_frame_r2', '_wp_plugin_hold', '_wp_undo_import']) {
 		db.exec('CREATE TABLE "' + name + '" (id INTEGER)');
-		for (const sql of ['SELECT * FROM "' + name + '"', 'DROP TABLE main.[' + name + ']', 'DELETE FROM `' + name + '`']) {
+		for (const sql of ['SELECT * FROM "' + name + '"', 'DROP TABLE main.[' + name + ']', 'DELETE FROM `' + name + '`', 'CREATE TABLE IF NOT EXISTS ' + name + ' (rows INTEGER)', 'INSERT INTO ' + name + ' VALUES (1)', 'UPDATE ' + name + ' SET id = 1']) {
 			assert.match(run(sql).error, /reserved recovery table/);
 		}
 		assert.equal(db.exec('SELECT * FROM "' + name + '"').toArray().length, 0);

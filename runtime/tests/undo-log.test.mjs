@@ -1659,14 +1659,12 @@ for (const replace of [false, true]) {
 		const chunks = [];
 		await dumpTo({ async write(bytes) { chunks.push(bytes); }, async close() {} }, {}, 'object', { sqlDb: source.db });
 		const text = Buffer.concat(chunks).toString();
-		assert.match(text, /_wp_frame/);
-		assert.doesNotMatch(text, /_wp_undo/);
+		assert.doesNotMatch(text, /_wp_frame|_wp_undo/); // #4984: the frame tables are not data either
 		const target = replace ? source : objectSql();
 		assert.ok(importInto(target.db, target.storage, text, replace, false).end.end);
 		const next = isolate().u;
 		await txnRecover(target.db, target.storage, () => next);
 		assert.equal(next.stranded(), false);
-		assert.equal(next.status(target.db, 'finished').state, 'kept');
 		assert.deepEqual(ids(target.db), ['saved']);
 		next.arm(target.db, 'after-restore');
 		run(next, target.db, "UPDATE t SET v = 'pending'");

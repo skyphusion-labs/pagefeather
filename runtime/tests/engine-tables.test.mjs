@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { ENGINE_TABLES } from '../../deploy/provision/engine-tables.mjs';
+import { DUMP_SKIPPED_TABLES, ENGINE_TABLES } from '../../deploy/provision/engine-tables.mjs';
 import { importInto } from '../index/db-bridge.mjs';
 import { fetchRuntimeObject } from '../index/object-request.mjs';
 
@@ -44,7 +44,7 @@ const DUMP = [
 	line('INSERT INTO _wp_sqlite_global_variables VALUES (?, ?)', ['new', '2']),
 	line('CREATE TABLE wp_options (option_name TEXT, option_value TEXT)'),
 	line('INSERT INTO wp_options VALUES (?, ?)', ['blogname', 'restored']),
-	'{"end":true}',
+	'{"end":true,"rows":2}',
 ].join('\n');
 
 test('#3807: a database with only the engine tables takes the first part, and holds only what the part made', () => {
@@ -145,4 +145,11 @@ test('#3807 /_dbimport: the drop of the engine tables resets the undo log state;
 	const plain = await route(site(), undoStub(false));
 	assert.equal(plain.response.status, 200, JSON.stringify(plain.body));
 	assert.notEqual(plain.dbState.undoLog, null);
+});
+
+test('#4984: the Python lists of the tables a dump leaves out are the list of engine-tables.mjs', async () => {
+	for (const [file, find] of [['../../deploy/lib/engine_tables.py', /RUNTIME_TABLES = \(([^)]*)\)/], ['../../deploy/import/sqlite-transfer.py', /or name in \(([^)]*)\)/]]) {
+		const names = find.exec(await readFile(new URL(file, import.meta.url), 'utf8'))?.[1].match(/_wp_\w+/g);
+		assert.deepEqual(names, [...DUMP_SKIPPED_TABLES], file);
+	}
 });

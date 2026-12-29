@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { CF_API, cfFetch, cfRetryFetch } from './cf.mjs';
 import { answerDetail, edgeWait, sendThroughEdge } from './ops.mjs';
-import { isEngineTable } from './engine-tables.mjs';
+import { isDumpSkipped, isEngineTable } from './engine-tables.mjs';
 
 export const VERSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -162,6 +162,15 @@ function countsAreValid(data) {
     && Object.values(data).every((v) => Number.isSafeInteger(v) && v >= 0);
 }
 
+// #4984: a site does not load the request-frame tables of an old dump, and a new dump has none. Both sides of each
+// comparison leave them out.
+function dataCounts(counts) {
+  const data = Object.create(null);
+  for (const [name, rows] of Object.entries(counts)) if (!isDumpSkipped(name)) data[name] = rows;
+  return data;
+}
+const sameData = (a, b) => sameCounts(dataCounts(a), dataCounts(b));
+
 function sqliteDump(data) {
   // Keep original lines and parameters. Parsing them to count rows must not
   // round large values again or rebuild the runtime's blob representation.
@@ -302,7 +311,7 @@ async function backupSqlite(site, token, io) {
   const data = await responseBytes(await siteRequest(site, '/_dbexport?counts=1', token, io), DB_MAX);
   const { counts, sameCopy } = sqliteDump(data);
   // An older site sends no counts. The only check left is a later count, which a write in between also fails.
-  if (!sameCopy && !sameCounts(counts, await sqliteCounts(site, token, io))) throw new Error('SQLite row counts changed during backup. A write on the site or a short export does this, and this site build cannot say which. Run pagefeather site update <name> for the site, then take the backup again. Or stop all visitor and cron writes and take it again.');
+  if (!sameCopy && !sameData(counts, await sqliteCounts(site, token, io))) throw new Error('SQLite row counts changed during backup. A write on the site or a short export does this, and this site build cannot say which. Run pagefeather site update <name> for the site, then take the backup again. Or stop all visitor and cron writes and take it again.');
   return { data, counts };
 }
 
@@ -346,7 +355,7 @@ export async function withRestoreBackup(a, run) {
     }
     if (db.kind === 'wp') {
       sqlite = sqliteDump(data);
-      if (!sameCounts(sqlite.counts, db.counts)) throw new Error('SQLite backup counts did not match the manifest.');
+      if (!sameData(sqlite.counts, db.counts)) throw new Error('SQLite backup counts did not match the manifest.');
     }
     const keys = new Set();
     for (const [i, media] of manifest.media.entries()) {
@@ -392,7 +401,7 @@ export async function restoreWorkerData(ctx, backup, site, token, io, mysql) {
       restored = result.rows;
     }
     // #4984: the counts of the last part, read in its transaction. A later read would count what a visit wrote.
-    if (!countsAreValid(restored) || !sameCounts(manifest.database.counts, restored)) throw new Error('Restored SQLite row counts do not match.');
+    if (!countsAreValid(restored) || !sameData(manifest.database.counts, restored)) throw new Error('Restored SQLite row counts do not match.');
   } else {
     await mysql.restore(backup.data, manifest.database);
   }

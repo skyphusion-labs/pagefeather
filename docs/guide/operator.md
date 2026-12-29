@@ -89,9 +89,20 @@ An update re-uploads the site with the current build; the site's data (its SQLit
 
 A database import has one request per part. From the first part until the
 last one, a `b-dosql` site answers each visit with 503, `Retry-After` and the
-header `x-pf-importing: 1`. It runs no PHP and no cron, and it takes no
-snapshot (#4984). Nothing ends this by time, because the database is only part
-of a site. To end it, send a whole import:
+header `x-pf-importing: 1`. It runs no PHP on any path: no cron, no WP-CLI,
+and no operator path that starts WordPress, such as `/_install`, `/_activate`
+or `/_runcron`. Those answer the same 503. It takes no snapshot, and
+`/_dbexport` and `/_mysqlexport` answer 409 (#4984).
+
+The end line closes the import only when its `rows` is the number of `INSERT`
+lines that the parts had, from the first part. If it is not, the site refuses
+that part and the import stays open. A dump line that names one of the engine's
+own tables is refused too. A dump does not hold the request-frame tables
+(`_wp_frame`, `_wp_frame_r2`, `_wp_plugin_hold`). The site skips the lines for
+them that a dump from an older build holds.
+
+Nothing ends an open import by time, because the database is only part of a
+site. To end it, send a whole import:
 
 - A site made with `site add`: `./deploy/wfp/site restore <name> [snapshot key]`.
 - An import by hand with `runtime/dbmove.py`: run the same `import` command again with `--replace`.

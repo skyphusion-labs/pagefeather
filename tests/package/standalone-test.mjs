@@ -2,7 +2,7 @@
 // Cloudflare API. No network, no account. Every gate has a mutation in mutations-test.mjs that turns the test of it RED.
 import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
-import fs, { mkdtempSync, mkdirSync, readFileSync, statSync, rmSync, existsSync, writeFileSync, symlinkSync, lstatSync, chmodSync } from 'node:fs';
+import fs, { mkdtempSync, mkdirSync, readFileSync, statSync, rmSync, existsSync, writeFileSync, symlinkSync, lstatSync, chmodSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -3299,6 +3299,28 @@ function recoveryMedia(cf, sourceBucket) {
     ok(`#4984 ${what} ${passes ? 'passes' : 'fails'} the restore, with no read after the import`,
       (passes ? result.code === 0 : result.code !== 0 && /row counts do not match/.test(said)) && sent.join() === '/_dbcounts,/_dbimport', said || sent.join());
   }
+  // #4984: an old site wrote its three request-frame tables into the dump and the manifest counts them. A site of
+  // this build does not load their rows, so its answer does not name them.
+  const oldArchive = join(work, 'old-frame-archive');
+  cpSync(archive, oldArchive, { recursive: true });
+  const oldManifest = JSON.parse(readFileSync(join(oldArchive, 'manifest.json'), 'utf8'));
+  const oldLines = readFileSync(join(oldArchive, 'database'), 'utf8').trimEnd().split('\n');
+  const oldEnd = JSON.parse(oldLines.pop());
+  for (const [name, n] of [['_wp_frame', 2], ['_wp_frame_r2', 1], ['_wp_plugin_hold', 1]]) {
+    oldLines.push(JSON.stringify({ sql: `CREATE TABLE ${name} (req TEXT)` }));
+    for (let i = 0; i < n; i++) oldLines.push(JSON.stringify({ sql: `INSERT INTO "${name}" ("req") VALUES (?)`, params: [String(i)] }));
+    oldEnd.rows += n;
+    oldManifest.database.counts[name] = n;
+    if (oldEnd.counts) oldEnd.counts[name] = n;
+  }
+  const oldData = Buffer.from([...oldLines, JSON.stringify(oldEnd)].join('\n') + '\n');
+  writeFileSync(join(oldArchive, 'database'), oldData);
+  Object.assign(oldManifest.database, { bytes: oldData.length, sha256: createHash('sha256').update(oldData).digest('hex') });
+  writeFileSync(join(oldArchive, 'manifest.json'), JSON.stringify(oldManifest));
+  const oldRestore = await go(['restore', 'old-frames', '--from', oldArchive, '--token-file', join(work, 'old-frames.token'), '--keep-source'], cf, { extra: {
+    siteFetchImpl: async (url) => Response.json(url.endsWith('/_dbcounts') ? { rows: {} } : { ok: true, rows: { wp_posts: 1, wp_options: 0, wp_users: 0 } }),
+  } });
+  ok('#4984 an old backup with rows in the three request-frame tables restores', oldRestore.code === 0, oldRestore.thrown?.message || oldRestore.err);
   // #3807: a fresh route returned a 404 on the first import after an empty
   // counts response. The client cannot tell whether the write took effect.
   const attempts = [];

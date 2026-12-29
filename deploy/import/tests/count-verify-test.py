@@ -46,6 +46,44 @@ ok("wrong count: exit 1, names the table", r.returncode == 1 and "wp_postmeta" i
 r = run_check(sent, write("do_missing.json", {"wp_posts": 5, "wp_options": 50}))
 ok("missing table: exit 1, MISSING", r.returncode == 1 and "wp_postmeta" in r.stderr and "MISSING" in r.stderr)
 
+# #4984: the three request-frame tables are not loaded from a dump, so no comparer asks for their rows.
+frames = {"_wp_frame": 2, "_WP_FRAME_R2": 1, "_wp_plugin_hold": 1}
+r = run_check(write("sent_old.json", dict({"wp_posts": 5}, **frames)), write("do_new.json", {"wp_posts": 5}))
+ok("an old dump with rows in the three tables matches a site with none", r.returncode == 0)
+
+spec = importlib.util.spec_from_file_location("snapshot", os.path.join(ROOT, "deploy", "wfp", "snapshot.py"))
+snapshot = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(snapshot)
+
+def ins(table, n):
+    return "".join(json.dumps({"sql": 'INSERT INTO "%s" ("a") VALUES (?)' % table, "params": [i]}) + "\n" for i in range(n)).encode()
+
+ok("part_inserts leaves the three tables out", snapshot.part_inserts(ins("wp_posts", 2) + ins("_wp_frame", 3) + ins("_WP_FRAME_R2", 1)) == {"wp_posts": 2})
+said = []
+ok("the final comparison does not ask for them", snapshot.counts_after("o", "t", {"wp_posts": 2}, said.append, {"wp_posts": 2, "_wp_frame": 7}) == "same")
+
+def resend(part, live):
+    """One restore pass where the answer of part 1 is lost: (result, part numbers sent)."""
+    sent = []
+    def post(origin, token, i, body):
+        sent.append(i)
+        lost = i == 1 and sent.count(1) == 1
+        return (502, b"", False) if lost else (200, b'{"ok": true}', True)
+    snapshot._post_part, snapshot._dbcounts = post, lambda origin, token: live
+    snapshot.ENV = dict(snapshot.ENV, DBIMPORT_RETRY_DELAYS="0")
+    parts = [ins("wp_posts", 1), part]
+    before = [{}, {"wp_posts": 1}]
+    after = [{"wp_posts": 1}, {"wp_posts": 1 + snapshot.part_inserts(part).get("wp_posts", 0)}]
+    return snapshot._restore_once("o", "t", parts, before, after, said.append), sent
+
+mixed = ins("wp_posts", 2) + ins("_wp_frame", 3)
+result, sent = resend(mixed, {"wp_posts": 3})
+ok("a part with real and skipped rows that was applied is not sent again", result is None and sent == [0, 1])
+result, sent = resend(mixed, {"wp_posts": 1})
+ok("the same part that was not applied is sent again", result is None and sent == [0, 1, 1])
+result, sent = resend(ins("_wp_frame", 3), {"wp_posts": 1})
+ok("a part with only skipped rows is not sent again: the pass stops, and the restore starts over", result is not None and "why" in result and sent == [0, 1])
+
 # dbmove.py counts against a stub /_dbcounts
 class H(BaseHTTPRequestHandler):
     redirect_status = None

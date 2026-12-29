@@ -36,6 +36,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare API)
+import engine_tables  # noqa: E402  (#4984)
 from http_no_redirect import urlopen_no_redirect
 
 ENV = os.environ
@@ -485,7 +486,8 @@ def _delays(name, default):
 
 
 def part_inserts(part):
-    """{table: rows} for the INSERT lines of one part (dumpTo writes one row per INSERT)."""
+    """{table: rows} for the INSERT lines of one part (dumpTo writes one row per INSERT). The request-frame
+    tables are left out: the site does not load them (#4984)."""
     out = {}
     for line in part.splitlines():
         try:
@@ -497,6 +499,8 @@ def part_inserts(part):
             t = m.group(1)
             if t[0] in '"`':
                 t = t[1:-1].replace('""', '"')
+            if engine_tables.skipped(t):
+                continue
             out[t] = out.get(t, 0) + 1
     return out
 
@@ -566,7 +570,7 @@ def _restore_once(origin, token, parts, before, after, log, last=None):
             tabs = part_inserts(part)
             c = _dbcounts(origin, token)
             if c is None or not tabs:
-                fail["why"] = "cannot tell whether the failed part was applied (/_dbcounts: %s)" % ("no answer" if c is None else "the part has no rows")
+                fail["why"] = "cannot tell whether the failed part was applied (/_dbcounts: %s)" % ("no answer" if c is None else "the part has no rows that are counted")
                 return fail
             # A table with no rows before this part has no key in before[i]: the site counts it 0
             # (part 0 made it, empty). Missing a 0 here read "neither" on pf512, 2026-11-14, for a
