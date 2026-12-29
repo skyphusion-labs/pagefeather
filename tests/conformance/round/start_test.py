@@ -1032,5 +1032,12 @@ try:
 except T.Stop as e:
     check("an unreadable record stops with its code and status", (e.step, e.code, e.detail) == ("record-read", "RECORD_UNREADABLE", "http-status-503"))
 
+# #4895: teardown_stem tells the broker the instance of a stem BEFORE the sweep, so the sweep does not keep that box's young firewall group
+order = []
+_one = lambda name, val: patch.object(T.b, name, lambda *a, **k: (order.append(name), val)[1])
+with _one("revoke_box_token", {"gone": True}), _one("boxlog_unregister", {"gone": True, "get": 404}), _one("note_instance", None), _one("vultr_sweep", {"left": []}), _one("destroy_box", {"gone": True}), _one("s3", (404, b"")):
+    ok = T.teardown_stem(None, None, {"stem": "cq7k2mp-b02", "kind": "p-paid-dosql", "state": "planned", "instance_id": "00000000-0000-4000-8000-000000000001"}, {})
+check("teardown_stem notes the recorded instance before the Vultr sweep", ok and order.index("note_instance") < order.index("vultr_sweep"))
+
 print("\n%s: %d failed" % ("FAILED" if FAILS else "all passed", len(FAILS)))
 sys.exit(1 if FAILS else 0)

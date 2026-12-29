@@ -198,11 +198,53 @@ class OwnedVultrDelete(B4Case):
         self.assertEqual((r["delete"], r["get"], r["gone"]), (204, 404, True))
 
     def test_a_firewall_group_needs_the_sentinel_description(self):
+        b.note_instance(STEM)
+        self.addCleanup(b.HAD_INSTANCE.discard, STEM)
         self.api("postern-mail", "firewall_group", "description")
         with self.assertRaises(b.Refused): b.owned_vultr_delete(STEM, VID, "firewall")
         self.assertNotIn("DELETE", [c[0] for c in self.calls])
         self.calls.clear(); self.api("pfbox-" + STEM + " sentinel", "firewall_group", "description")
         self.assertTrue(b.owned_vultr_delete(STEM, VID, "firewall")["gone"])
+
+    def group(self):
+        b.HAD_INSTANCE.discard(STEM)
+        self.addCleanup(b.HAD_INSTANCE.discard, STEM)
+        self.calls.clear()
+        self.api("pfbox-" + STEM + " sentinel", "firewall_group", "description")
+
+    def test_a_group_of_a_stem_with_no_known_instance_is_never_sent_a_delete(self):   # #4895
+        self.group()
+        r = b.owned_vultr_delete(STEM, VID, "firewall")
+        self.assertEqual((r["gone"], r["waiting"], [c[0] for c in self.calls]), (False, True, ["GET"]))
+        self.group()
+        b.note_instance(STEM)
+        self.assertTrue(b.owned_vultr_delete(STEM, VID, "firewall")["gone"])
+
+    def test_the_instance_this_process_deleted_frees_its_group(self):
+        b.HAD_INSTANCE.discard(STEM)
+        self.addCleanup(b.HAD_INSTANCE.discard, STEM)
+        self.api("pfbox-" + STEM)
+        self.assertTrue(b.owned_vultr_delete(STEM, VID)["gone"])
+        self.assertIn(STEM, b.HAD_INSTANCE)
+
+    def destroy(self, leftovers):
+        halts = []
+        sentinel = "pfbox-%s sentinel" % STEM
+        young = {"delete": None, "get": 200, "gone": False, "waiting": True}
+        with patch.object(b, "vultr_list", lambda path, key: [{"id": VID, "description": sentinel}]), \
+                patch.object(b, "owned_vultr_delete", lambda stem, vid, what="instance": young), \
+                patch.object(b, "vultr_leftovers", lambda stem=None: leftovers), \
+                patch.object(b, "purge_prefix", lambda prefix: {"ok": True}), \
+                patch.object(b, "halt_all", lambda why, account=True: halts.append(why)):
+            r = b.destroy_box(STEM)
+        return r, halts
+
+    def test_destroy_box_does_not_halt_for_the_group_it_left_and_still_halts_for_anything_else(self):   # #4895
+        sentinel = "pfbox-%s sentinel" % STEM
+        r, halts = self.destroy({"instances": [], "firewall_groups": [sentinel]})
+        self.assertEqual((r["gone"], r["waiting"], halts), (False, True, []))
+        r, halts = self.destroy({"instances": ["pfbox-" + STEM], "firewall_groups": [sentinel]})
+        self.assertEqual((r["gone"], r["waiting"], len(halts)), (False, False, 1))
 
     def test_a_non_uuid_id_is_refused_before_any_call(self):
         self.api("pfbox-" + STEM)
