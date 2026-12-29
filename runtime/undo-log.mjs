@@ -437,7 +437,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	}
 	// Undo every change after seq, newest first, in one storage transaction.
 	// faultable: the frame rollback and the recovery only (#809's seam, fault-inject.mjs); a PHP ROLLBACK never.
-	function undoTo(db, storage, seq, detail = false, faultable = false) {
+	// stay (#4862): logging goes on after the undo (a PHP ROLLBACK inside a frame).
+	function undoTo(db, storage, seq, detail = false, faultable = false, stay = false) {
 		// Pass oversized legacy inverses to the parser as bytes. New rows
 		// contain only a short statement, never the values it restores.
 		const raw = db.exec(`SELECT CASE WHEN octet_length(sql) >= 100000 THEN CAST(sql AS BLOB) ELSE sql END, seq${detail ? ', req' : ''} FROM _wp_undo WHERE seq > ? ORDER BY seq DESC`, seq).raw();
@@ -466,6 +467,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			own(db.exec('DELETE FROM _wp_undo WHERE seq > ?', seq));
 			const injected = faultable ? undoFault() : null;
 			if (injected) throw new Error(injected); // #809's seam: after the statements, so the transaction takes them back
+			// #4862: the last statement, in the same transaction. Alone, its failure left an open frame that logged nothing.
+			if (stay) setActive(db, true);
 		};
 		if (storage && typeof storage.transactionSync === 'function') storage.transactionSync(apply);
 		else apply();
@@ -476,12 +479,14 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	}
 	// PHP's transaction ends; the frame, if open, goes on (active stays 1).
 	function phpClose(db) {
+		// #4862: the log first, and the memory state last. A close that fails leaves the transaction open, so the end rolls
+		// it back and no old undo row stays for the next frame to replay.
+		if (!frameOpen) {
+			own(db.exec('DELETE FROM _wp_undo'));
+			setIdle(db);
+		}
 		txnFrames = null;
 		txnTouched.clear();
-		if (!frameOpen) {
-			setIdle(db);
-			own(db.exec('DELETE FROM _wp_undo'));
-		}
 	}
 	function frameRow(db, req, state) {
 		own(db.exec('INSERT INTO _wp_frame (req, state, points, kinds, undone, t) VALUES (?, ?, ?, ?, 0, ?) ON CONFLICT (req) DO UPDATE SET state = excluded.state, points = excluded.points, kinds = excluded.kinds, t = excluded.t', req, state, pointsNow(), (ddlEarly ? ['ddl', ...kinds] : kinds).join(','), Date.now()));
@@ -522,10 +527,11 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	}
 	function frameKeep(db, state) {
 		if (txnFrames) txnFrames = txnFrames.map((f) => ({ ...f, seq: 0 })); // a PHP txn spanning a commit point keeps what came before it
+		// #4862: the row first. It holds the point count, so a close that fails part way is never read as "nothing saved".
+		frameRow(db, armedReq, state);
 		setIdle(db);
 		own(db.exec('DELETE FROM _wp_undo'));
 		frameOpen = false;
-		frameRow(db, armedReq, state);
 	}
 	// A rollback or a close failed: the frame must never be KEPT. Forget it in memory only (storage is failing; no write
 	// here), so end() has nothing to keep, and run recover() again, which every request calls before PHP. What the
@@ -895,9 +901,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				}
 				if (kind === 'rollback') {
 					if (!txnFrames) return { ok: true };
-					const n = undoTo(db, storage, txnFrames[0].seq);
+					const n = undoTo(db, storage, txnFrames[0].seq, false, false, frameOpen);
 					phpClose(db);
-					if (frameOpen) setActive(db, true);
 					return { ok: true, undone: n };
 				}
 				if (!txnFrames) return { ok: true }; // a savepoint outside a transaction does nothing (MySQL autocommit)
@@ -909,9 +914,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				}
 				if (at < 0) return { ok: false, error: `SAVEPOINT ${op.name} does not exist` };
 				if (kind === 'rollback_to') {
-					const n = undoTo(db, storage, txnFrames[at].seq);
+					const n = undoTo(db, storage, txnFrames[at].seq, false, false, true);
 					txnFrames.length = at + 1; // the savepoint stays, later ones go
-					setActive(db, true);
 					return { ok: true, undone: n };
 				}
 				if (kind === 'release') {

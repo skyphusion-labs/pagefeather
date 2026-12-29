@@ -1895,3 +1895,127 @@ test('#4338 untyped undo slots keep leading NUL, bytes, empty values and integer
 	assert.equal(isolate().u.recover(db, storage).undone, 2);
 	assert.deepEqual(read(), before);
 });
+
+// #4862: the invariant of the proof. Each statement of each txnOp kind (and of a commit point) fails in turn; then
+// the request writes again and is rolled back. If /_frame proves the rollback, the rows are the rows it started with.
+// The next request is checked in the same way, so that no old undo row survives to be replayed under its frame.
+const T = (op, name) => ['t', name ? { op, name } : { op }];
+const W = (sql) => ['w', sql];
+const POINT = ['c'];
+const A = W("INSERT INTO t (v) VALUES ('a')");
+const B = W("UPDATE t SET v = 'b' WHERE v = 'seed'");
+const C = W("INSERT INTO t (v) VALUES ('c')");
+const TXN_SCENARIOS = {
+	'begin': [A, T('begin'), B, T('rollback')],
+	'begin that opens the frame': [T('begin'), B, T('rollback')],
+	'commit': [A, T('begin'), B, T('commit'), C],
+	'commit of the first transaction': [T('begin'), B, T('commit'), C],
+	'ddl': [A, T('begin'), B, T('ddl'), C],
+	'rollback': [A, T('begin'), B, T('rollback')],
+	'rollback with no write before': [T('begin'), B, T('rollback')],
+	'savepoint and rollback_to': [A, T('begin'), B, T('savepoint', 'p'), C, T('rollback_to', 'p'), T('commit')],
+	'release': [A, T('begin'), T('savepoint', 'p'), B, T('release', 'p'), T('rollback')],
+	'commit point': [A, POINT, C],
+	'commit point in a transaction': [A, T('begin'), B, POINT, C, T('commit')],
+	'commit after a commit point': [T('begin'), B, POINT, T('commit'), C],
+	'rollback after a commit point': [A, T('begin'), POINT, B, T('rollback')],
+};
+const rowsOf = (db) => JSON.stringify([...db.exec('SELECT id, v FROM t ORDER BY id').raw()]);
+// Runs the steps. The `fail`th statement of step `at` throws; returns how many statements that step ran.
+function steps(u, db, list, at = -1, fail = -1) {
+	const exec = db.exec;
+	let ran = 0;
+	list.forEach(([kind, arg], i) => {
+		let n = 0;
+		db.exec = (...q) => {
+			if (i === at && n === fail) { n++; throw new Error('database or disk is full: SQLITE_FULL'); }
+			n++;
+			return exec(...q);
+		};
+		try {
+			if (kind === 'w') run(u, db, arg);
+			else if (kind === 't') u.txnOp(db, db.storage, arg);
+			else u.commitPoint(db, 'http');
+		} catch (e) {
+			if (!/SQLITE_FULL/.test(e.message)) throw e;
+		} finally {
+			db.exec = exec;
+		}
+		if (i === at) ran = n;
+	});
+	return ran;
+}
+const ENDS = {
+	rollbackFrame: (u, db) => { u.rollbackFrame(db, db.storage); return u; },
+	'rollbackFrame keepOnFailure': (u, db) => { u.rollbackFrame(db, db.storage, { keepOnFailure: true }); return u; },
+	'a new isolate': (u, db) => { const next = isolate().u; next.recover(db, db.storage); return next; },
+	'end': (u, db) => { u.end(db, db.storage); return u; },
+};
+
+test('#4862 a proven rollback means the start rows, whichever statement of a txnOp or a commit point failed', () => {
+	const wrong = [];
+	let cases = 0;
+	for (const [name, list] of Object.entries(TXN_SCENARIOS)) {
+		for (let at = 0; at < list.length; at++) {
+			if (list[at][0] === 'w') continue;
+			for (const armed of [true, false]) {
+				for (const [how, close] of Object.entries(ENDS)) {
+					// fail -1 runs the step whole and counts its statements.
+					for (let fail = -1, ran = 0; fail < ran; fail++) {
+						const { db, raw } = site();
+						let u = isolate().u;
+						if (armed) u.arm(db, 'r1');
+						else u.recover(db, db.storage);
+						// An unarmed writer (the cron alarm) has no frame: make the undo tables a framed request left.
+						if (!armed) { u.arm(db, 'r0'); run(u, db, "UPDATE t SET v = 'seed' WHERE v = 'none'"); u.txnOp(db, db.storage, { op: 'begin' }); u.end(db, db.storage); }
+						const start = rowsOf(db);
+						const n = steps(u, db, list, at, fail);
+						if (fail === -1) ran = n;
+						steps(u, db, [W("INSERT INTO t (v) VALUES ('after')")]);
+						u = close(u, db);
+						cases++;
+						const where = `${name} / step ${at} ${JSON.stringify(list[at][1] || 'commit point')} / statement ${fail} / ${armed ? 'armed' : 'unarmed'} / ${how}`;
+						if (frameProvesRollback(u.status(db, 'r1')) && rowsOf(db) !== start) wrong.push(where);
+						// The next request: it writes, it is rolled back, and it finds what it started with.
+						if (how === 'end') {
+							const next = rowsOf(db);
+							u.arm(db, 'r2');
+							steps(u, db, [W("INSERT INTO t (v) VALUES ('next')")]);
+							u.rollbackFrame(db, db.storage);
+							if (frameProvesRollback(u.status(db, 'r2')) && rowsOf(db) !== next) wrong.push(where + ' / the next request');
+						}
+						raw.close();
+					}
+				}
+			}
+		}
+	}
+	assert.ok(cases > 1500, String(cases));
+	assert.deepEqual(wrong, [], `${wrong.length} of ${cases}`);
+});
+
+test('#4862 the statement count of a request is as before: the active flag is set inside the undo', () => {
+	const counted = {};
+	for (const [name, list] of Object.entries(TXN_SCENARIOS)) {
+		const { db } = site();
+		const u = isolate().u;
+		u.arm(db, 'r1');
+		const exec = db.exec;
+		let n = 0;
+		db.exec = (...q) => { n++; return exec(...q); };
+		for (const [kind, arg] of list) {
+			if (kind === 'w') run(u, db, arg);
+			else if (kind === 't') assert.equal(u.txnOp(db, db.storage, arg).ok, true);
+			else u.commitPoint(db, 'http');
+		}
+		u.end(db, db.storage);
+		counted[name] = n;
+	}
+	// Measured on main before the fix (89e0ed91): the same numbers.
+	assert.deepEqual(counted, {
+		'begin': 50, 'begin that opens the frame': 44, 'commit': 46, 'commit of the first transaction': 40, 'ddl': 58,
+		'rollback': 50, 'rollback with no write before': 44, 'savepoint and rollback_to': 55, 'release': 51,
+		'commit point': 49, 'commit point in a transaction': 56, 'commit after a commit point': 52,
+		'rollback after a commit point': 60,
+	});
+});
