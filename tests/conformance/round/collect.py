@@ -258,7 +258,7 @@ def run_collect(store, ops, now, *, log_kept=None, saved=None):
     ent = {e["stem"]: e for e in rec["stems"]}
     for s in ent:
         cs["boxes"].setdefault(s, CS.box_entry())
-    td = T.Teardown(ops.td, sorted(ent), protected_tokens=getattr(ops, "protected_tokens", ()))
+    td = T.Teardown(ops.td, sorted(ent), protected_tokens=getattr(ops, "protected_tokens", ()), had_instance=[s for s in ent if ent[s].get("instance_id")], now=lambda: now)
     firsts = set(_firsts(rec).values())
 
     errors = {}
@@ -663,6 +663,8 @@ def _teardown(stem, e, c, v, td, tag, out):
         e["state"] = "torn_down"
         return
     e["state"] = "kept"
+    if {res[k] for k in T.kept_items(res)} == {"kept:VULTR_GROUP_YOUNG"}:
+        return   # #4895: a wait with an end (the group's age), not a failed try
     c["kept_tries"] = min(c["kept_tries"] + 1, 99)
     if c["kept_tries"] > T.RETRY_LIMIT and not c["issue_opened"]:   # MUST 29: hold the round and report the kept items once
         c["issue_opened"] = True

@@ -9,6 +9,9 @@ ernst TM-CA1216 MUST 9, 14, 17, 19, 27, 29).
 `ops` holds RAW calls only (no policy): vultr_get, vultr_delete, vultr_list, azure_get, azure_delete, azure_list, cf_token_get, cf_token_delete, cf_token_find, cf_sweep, creds_status,
 r2_purge. The policy is here, so a test with a fake `ops` exercises the real decision: a Vultr DELETE is sent only for an id whose label, read by id just before, is
 exactly `pfbox-<stem>` of a stem in the verified record. A resident (`postern-mail`, Conrad's personal box) fails that check and no DELETE is sent.
+A sentinel firewall group of a stem with no known instance (none in the record, none deleted by this object) is not deleted while it is young (#4895): the instance
+of an unclear create can still appear.
+
 An item that is not proven gone is KEPT: the caller keeps it in the record, retries it, and past RETRY_LIMIT holds the round and opens an issue (names only).
 Stdlib only; runs under `python3 -I`.
 """
@@ -20,6 +23,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import kinds as K  # noqa: E402
+from parallel import group_age  # noqa: E402
 import logsafe as LS  # noqa: E402
 
 RETRY_LIMIT = 3
@@ -37,7 +41,7 @@ KEPT_CODES = frozenset({
     "AZURE_HOST_REFUSED", "AZURE_NOT_GONE", "AZURE_RULE_REFUSED", "AZURE_RULE_UNPROVEN",
     "AZURE_RULE_UNREADABLE", "BOXLOG_NOT_GONE", "CF_NOT_CLEAN", "CREDS_PRESENT", "OPS_ERROR", "R2_NOT_EMPTY",
     "STEM_NOT_OWNED", "TOKEN_ID_REFUSED", "TOKEN_LIST_UNREADABLE", "TOKEN_NAME_REFUSED",
-    "TOKEN_NOT_GONE", "VULTR_ID_BAD", "VULTR_LABEL_REFUSED", "VULTR_NOT_GONE",
+    "TOKEN_NOT_GONE", "VULTR_GROUP_UNDATED", "VULTR_GROUP_YOUNG", "VULTR_ID_BAD", "VULTR_LABEL_REFUSED", "VULTR_NOT_GONE",
 })
 
 
@@ -72,9 +76,10 @@ def azure_server_for(stem, host):
 
 
 class Teardown:
-    def __init__(self, ops, stems, protected_tokens=(), sleep=time.sleep):
+    def __init__(self, ops, stems, protected_tokens=(), sleep=time.sleep, had_instance=(), now=time.time):
         self.ops, self.stems, self.protected = ops, frozenset(stems), frozenset(protected_tokens)
-        self.sleep = sleep
+        self.sleep, self.now = sleep, now
+        self.had_instance = set(had_instance)   # stems whose instance is known to have existed
         self.errors = {}
         self.details = {}   # stem -> {item: fixed words}; this pass only, never saved to the checkpoint
         for s in self.stems:
@@ -96,10 +101,16 @@ class Teardown:
             return "gone"
         if c != 200 or label != label_for(stem, what):   # postern-mail and every resident end here: no DELETE is sent
             raise Kept("VULTR_LABEL_REFUSED")
+        if what == "firewall" and stem not in self.had_instance:
+            age = group_age(self.ops.vultr_group_created(vid), self.now())
+            if age != "old":
+                raise Kept("VULTR_GROUP_YOUNG" if age == "young" else "VULTR_GROUP_UNDATED")
         self.ops.vultr_delete(what, vid)
         c2, _ = self.ops.vultr_get(what, vid)
         if c2 != 404:
             raise Kept("VULTR_NOT_GONE")
+        if what == "instance":
+            self.had_instance.add(stem)
         return "gone"
 
     # ---- Azure (MUST 14): the rule name is the stem, the server one of five ----
@@ -167,6 +178,8 @@ class Teardown:
         out = {}
         self._own(stem)
         ids = ids or {}
+        if ids.get("instance"):
+            self.had_instance.add(stem)
         self._try(out, stem, "token", lambda: self._token(stem, ids.get("token")))
         host = ids.get("azure_host")
         if host:

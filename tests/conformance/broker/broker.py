@@ -2992,11 +2992,22 @@ def scan_outputs(dest, stem, azure=False, extra_secrets=(), rec=None, *, azure_h
         return {"decision": verdict[0], "why": verdict[1] if verdict[0] == "hold" else "", "files": verdict[1] if verdict[0] == "release" else [], "hits": hits, "patterns": pat, "control_ok": True, "rec": rec}
 
 
+HAD_INSTANCE = set()   # #4895: stems whose instance is known to have existed (recorded, or deleted by this process)
+
+
+def note_instance(stem):
+    HAD_INSTANCE.add(stem)
+
+
 def destroy_box(stem, instance_id=None):
     """STEP: destroy the box and read it gone. With the state of box.py (START's process) it runs box.py destroy (instance, firewall and creds objects read back). Without (COLLECT, a fresh process) it deletes
     the instance by the id of the run record through owned_vultr_delete (label must be exactly pfbox-<stem>) and the firewall group by the same grammar. Then the Vultr leftover list for this stem and the purge of
-    box/<stem>/ in R2. Any item not proven gone halts the account. Returns {"rc", "vultr_leftovers", "r2_purge", "gone"}."""
+    box/<stem>/ in R2. Any item not proven gone halts the account, except a young firewall group of a stem with no known instance, which is left on purpose
+    (#4895: "gone" is False, "waiting" is True, COLLECT deletes it later). Returns {"rc", "vultr_leftovers", "r2_purge", "gone", "waiting"}."""
     _delete_stem_of_lane(stem)
+    waiting = False
+    if instance_id is not None:
+        note_instance(stem)
     with LIVE.using(LIVE.state(stem)):
         sd = os.path.join(S, "state", stem)
         if os.path.exists(os.path.join(sd, "ids.json")):
@@ -3007,15 +3018,22 @@ def destroy_box(stem, instance_id=None):
                 rc = 0 if owned_vultr_delete(stem, instance_id).get("gone") else 1
             for g in vultr_list("/firewalls", "firewall_groups"):
                 if g.get("description") == "%s%s sentinel" % (BOX_LABEL_PREFIX, stem):
-                    rc = rc or (0 if owned_vultr_delete(stem, g["id"], what="firewall").get("gone") else 1)
+                    r = owned_vultr_delete(stem, g["id"], what="firewall")
+                    if r.get("young"):
+                        waiting = True
+                    else:
+                        rc = rc or (0 if r.get("gone") else 1)
         LIVE["run"] = None
         lv = vultr_leftovers(stem)
         purge = purge_prefix("box/%s/" % stem)
         gone = rc == 0 and not any(lv[k] for k in lv) and bool(purge.get("ok"))
         log(stem, "destroy rc", rc, "leftovers", json.dumps({k: (len(v) if isinstance(v, list) else v) for k, v in lv.items()}), "r2 purge ok", purge.get("ok"))
-        if not gone:
+        # the group that was left on purpose is the only thing that may be there: anything else still halts
+        only_waiting = waiting and rc == 0 and bool(purge.get("ok")) and all(
+            k == "firewall_groups" and n == "%s%s sentinel" % (BOX_LABEL_PREFIX, stem) for k in lv for n in lv[k])
+        if not gone and not only_waiting:
             halt_all("destroy not proven for %s" % stem)
-        return {"rc": rc, "vultr_leftovers": lv, "r2_purge": purge, "gone": gone}
+        return {"rc": rc, "vultr_leftovers": lv, "r2_purge": purge, "gone": gone, "waiting": only_waiting}
 
 
 # ---------- owned delete: ONE rule for every resource kind (MUST 17) ----------
@@ -3064,8 +3082,14 @@ def owned_vultr_delete(stem, vid, what="instance"):
     name = ((d or {}).get(key) or {}).get(lab) if c == 200 else None
     if not par.vultr_owned(stem, name, what):
         raise Refused("refused to delete Vultr %s %s: its label is not pfbox-%s" % (what, vid[:8], stem))
+    if what == "firewall" and stem not in HAD_INSTANCE:
+        age = par.group_age(d[key].get("date_created"), time.time())
+        if age != "old":
+            return {"delete": None, "get": c, "gone": False, "young": age == "young"}
     dc, _ = vultr_api("DELETE", base + vid)
     gc, _ = vultr_api("GET", base + vid)
+    if what == "instance" and gc == 404:
+        note_instance(stem)
     return {"delete": dc, "get": gc, "gone": gc == 404}
 
 

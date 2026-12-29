@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the COLLECT teardown (#2762 item 7, #2763 rows KEPT or LEFT BEHIND and START killed mid-run; ernst TM-CA1216 MUST 9, 14, 17, 19, 29).
 Run: python3 -I tests/conformance/round/teardown_test.py. Every case that must refuse asserts the fake saw ZERO delete requests."""
+import datetime
 import os
 import sys
 import unittest
@@ -278,6 +279,44 @@ class Box(unittest.TestCase):
         self.assertEqual(r["instance"], "kept:VULTR_LABEL_REFUSED")
         self.assertIn(UUID(3), o.vultr["instance"])
         self.assertNotIn(("vultr_delete", "instance", UUID(3)), o.calls)
+
+
+class YoungGroup(unittest.TestCase):   # #4895: the instance of an unclear create can still appear, so its group stays
+    NOW = 1_800_000_000.0
+
+    def case(self, age_s=60, **kw):
+        o, td = mk(now=lambda: self.NOW, **kw)
+        o.vultr["firewall"][UUID(2)] = "pfbox-%s sentinel" % STEM_P
+        o.created[UUID(2)] = datetime.datetime.fromtimestamp(self.NOW - age_s, datetime.timezone.utc).isoformat()
+        return o, td
+
+    def test_a_young_group_with_no_known_instance_is_kept_by_box_and_by_leftovers(self):
+        o, td = self.case()
+        self.assertEqual(td.box(STEM_P, {})["firewall"], "kept:VULTR_GROUP_YOUNG")
+        self.assertEqual(td.leftovers(only=STEMS)["firewall:" + STEM_P], "kept:VULTR_GROUP_YOUNG")
+        self.assertNotIn("vultr_delete", [c[0] for c in o.calls])
+
+    def test_an_old_group_is_deleted(self):
+        o, td = self.case(age_s=1800)
+        self.assertEqual(td.box(STEM_P, {})["firewall"], "gone")
+
+    def test_a_recorded_instance_frees_the_group(self):
+        o, td = self.case()
+        self.assertEqual(td.box(STEM_P, {"instance": UUID(1)})["firewall"], "gone")
+        o, td = self.case(had_instance=[STEM_P])
+        self.assertEqual(td.leftovers(only=STEMS)["firewall:" + STEM_P], "gone")
+
+    def test_an_instance_that_appears_is_deleted_and_then_its_group(self):
+        o, td = self.case()
+        o.vultr["instance"][UUID(1)] = "pfbox-" + STEM_P
+        r = td.box(STEM_P, {})
+        self.assertEqual((r["instance"], r["firewall"]), ("gone", "gone"))
+
+    def test_a_group_with_no_date_is_kept_under_its_own_code(self):
+        o, td = self.case()
+        o.created[UUID(2)] = None
+        self.assertEqual(td.box(STEM_P, {})["firewall"], "kept:VULTR_GROUP_UNDATED")
+        self.assertNotIn("vultr_delete", [c[0] for c in o.calls])
 
 
 class Leftovers(unittest.TestCase):

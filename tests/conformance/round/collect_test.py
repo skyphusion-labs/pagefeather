@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the COLLECT pass against the fakes (#2762, #2763; ernst TM-CA1216 MUST 15, 18, 19, 25, 26, 27, 29).
 Run: python3 -I tests/conformance/round/collect_test.py. A full record goes from open to closed with rows; each failure class of #2763 has a case that goes red without its handling."""
+import datetime
 import os
 import sys
 import unittest
@@ -8,6 +9,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import collect as CO  # noqa: E402
+import collect_io as IO  # noqa: E402
 import results as R  # noqa: E402
 import teardown as T  # noqa: E402
 from kinds import Refused  # noqa: E402
@@ -277,6 +279,34 @@ class Classes(unittest.TestCase):
         o = run(st, ops)
         self.assertTrue(o["closed"])
         self.assertFalse(st.cstate()["hold"])
+
+    def test_a_young_group_of_a_box_START_never_recorded_waits_without_using_a_try(self):   # #4895
+        st, ops, rec = F.build(state="minted")
+        vid = "00000008-0000-0000-0000-000000000008"
+        ops.td.vultr["instance"].clear()
+        ops.td.vultr["firewall"].clear()
+        ops.td.vultr["firewall"][vid] = "pfbox-%s sentinel" % STEM
+        ops.td.created[vid] = datetime.datetime.fromtimestamp(F.NOW - 60, datetime.timezone.utc).isoformat()
+        issues = []
+        for _ in range(T.RETRY_LIMIT + 3):
+            o = run(st, ops)
+            issues += o["issues"]
+            self.assertEqual((o["status"], o["rows"]), ("open", []))
+        self.assertEqual(issues, [])
+        self.assertFalse(st.cstate()["hold"])
+        self.assertIn(vid, ops.td.vultr["firewall"])
+        o = run(st, ops, F.NOW + 1800)
+        self.assertTrue(o["closed"])
+        self.assertEqual(ops.td.vultr["firewall"], {})
+
+    def test_the_adapter_reads_the_creation_time_of_a_firewall_group(self):   # #4895
+        calls, answer = [], [(200, {"firewall_group": {"id": "v", "date_created": "2026-01-01T00:00:00+00:00"}})]
+        ops = IO.BrokerOps.__new__(IO.BrokerOps)
+        ops.b = type("B", (), {"vultr_api": staticmethod(lambda m, p: (calls.append((m, p)), answer[0])[1])})
+        self.assertEqual(ops.vultr_group_created("v"), "2026-01-01T00:00:00+00:00")
+        answer[0] = (500, {})
+        self.assertIsNone(ops.vultr_group_created("v"))
+        self.assertEqual(calls[0], ("GET", "/firewalls/v"))
 
     def test_kept_details_allow_only_fixed_stems_items_and_codes(self):
         result = {
