@@ -125,7 +125,8 @@ async function route(s, log) {
 	const response = await fetchRuntimeObject.call(object, state, new Request('https://site.example/_dbimport', { method: 'POST', body: DUMP, headers: { 'x-wp-public-origin': 'https://site.example', 'x-spike-token': 't' } }));
 	return { response, body: await response.json(), dbState };
 }
-const undoStub = (stranded) => ({ recover: () => null, stranded: () => stranded, frameOpen: () => false, phpTxnOpen: () => false });
+// What the operator gate reads. blocked() follows stranded here: recover() does not clear the stub (#4908).
+const undoStub = (stranded) => ({ recover: () => null, stranded: () => stranded, blocked: () => stranded, clearForgotten: () => {}, frameOpen: () => false, phpTxnOpen: () => false });
 
 test('#3807 /_dbimport: a left transaction that is not resolved refuses, and nothing is dropped', async () => {
 	const s = engineOnly();
