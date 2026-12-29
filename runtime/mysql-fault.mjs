@@ -53,6 +53,39 @@ export function mayHaveSaved(sql) {
 	}
 }
 
+// #4899: what a statement that answered ok did to the transaction. The same rules as skyphusion_hd_txn_note() and
+// skyphusion_hd_commits() (php/hyperdrive-db.php); tests/a2/txn-state-cases.json is run by both. In doubt it stays open.
+const TXN_LEAD = /^(?:\s|\/\*(?!\+)[\s\S]*?\*\/|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))*/;
+// A comment between the words of a committing form counts as a space; the text of a /*! comment stays.
+const TXN_GAPS = /\/\*!\d*|\*\/|\/\*(?!!)[\s\S]*?\*\/|--[^\n]*|#[^\n]*/g;
+const TXN_COMMITS = /^(?:(?:create|alter|drop) (?:(?:or replace|unique|fulltext|spatial|online|offline|aggregate|algorithm ?= ?\w+|definer ?= ?(?:current_user(?: ?\( ?\))?|\S+)|sql security \w+) )*(?:table|view|index|database|schema|trigger|procedure|function|event|user|role|server|tablespace)\b|rename (?:tables?|user)\b|truncate\b|lock tables?\b)/i;
+
+/** The state after `sql`: open (BEGIN) and manual (autocommit is off). */
+export function txnAfter(sql, { open, manual }) {
+	const text = String(sql).replace(TXN_LEAD, '');
+	const m = /^(start|begin|commit|rollback|set|create|alter|drop|rename|truncate|lock)\b/i.exec(text);
+	if (!m) return { open, manual };
+	const word = m[1].toLowerCase();
+	// The words that decide are near the start; a quoted string stays.
+	const rest = text.slice(m[0].length, m[0].length + 300).replace(/('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")|\/\*[\s\S]*?\*\/|--(?=\s)[^\n]*|#[^\n]*/g, (_, quoted) => (quoted || '') + ' ');
+	if (word === 'begin') return { open: true, manual };
+	if (word === 'start') return { open: open || /^\s*transaction\b/i.test(rest), manual };
+	if (word === 'commit' || word === 'rollback') {
+		if (word === 'rollback' && /^(\s+work)?\s+to\b/i.test(rest)) return { open, manual };
+		return { open: /\band\s+chain\b/i.test(rest), manual };
+	}
+	if (word === 'set') {
+		// Not a user variable (@autocommit) and not the global value.
+		const v = /(?<![\w.@])(?:(?:session|local)\s+|@@(?:(?:session|local)\.)?)?autocommit\s*:?=\s*'?(0|1|off|on|false|true)\b/i.exec(rest);
+		if (!v || /\bglobal\s+autocommit\b/i.test(rest)) return { open, manual };
+		const off = ['0', 'off', 'false'].includes(v[1].toLowerCase());
+		// Turning autocommit back on commits; setting it to 1 when it is 1 does not.
+		return { open: manual && !off ? false : open, manual: off };
+	}
+	const commits = TXN_COMMITS.test(text.slice(0, 600).replace(TXN_GAPS, ' ').replace(/\s+/g, ' '));
+	return { open: commits ? false : open, manual };
+}
+
 /** #4877: BEGIN or START TRANSACTION. MySQL commits an open transaction first, so with one open it may save. */
 export function opensTransaction(sql) {
 	const first = firstWord(bare(headOf(sql)));

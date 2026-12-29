@@ -1,0 +1,427 @@
+{
+	"begins": [
+		"START TRANSACTION",
+		"BEGIN WORK",
+		"/* a */\n-- b\n# c\n  BEGIN",
+		"/* a */ BEGIN",
+		"START -- x\nTRANSACTION",
+		"SET @@session.autocommit = OFF",
+		"SET autocommit=0"
+	],
+	"keeps": [
+		{
+			"name": "SAVEPOINT",
+			"sql": [
+				"SAVEPOINT s"
+			]
+		},
+		{
+			"name": "ROLLBACK TO",
+			"sql": [
+				"SAVEPOINT s",
+				"ROLLBACK TO SAVEPOINT s"
+			]
+		},
+		{
+			"name": "ROLLBACK WORK TO",
+			"sql": [
+				"SAVEPOINT s",
+				"ROLLBACK WORK TO s"
+			]
+		},
+		{
+			"name": "ROLLBACK, a comment, TO",
+			"sql": [
+				"SAVEPOINT s",
+				"ROLLBACK /* x */ TO s"
+			]
+		},
+		{
+			"name": "RELEASE SAVEPOINT",
+			"sql": [
+				"SAVEPOINT s",
+				"RELEASE SAVEPOINT s"
+			]
+		},
+		{
+			"name": "COMMIT AND CHAIN",
+			"sql": [
+				"COMMIT AND CHAIN"
+			]
+		},
+		{
+			"name": "ROLLBACK AND CHAIN",
+			"sql": [
+				"ROLLBACK WORK AND CHAIN"
+			]
+		},
+		{
+			"name": "SET autocommit=1 when it is 1",
+			"sql": [
+				"SET autocommit = 1"
+			]
+		},
+		{
+			"name": "SET a user variable autocommit",
+			"sql": [
+				"SET @autocommit = 1"
+			]
+		},
+		{
+			"name": "CREATE TEMPORARY TABLE",
+			"sql": [
+				"CREATE TEMPORARY TABLE tmp (a int)"
+			]
+		},
+		{
+			"name": "DROP TEMPORARY TABLE",
+			"sql": [
+				"CREATE TEMPORARY TABLE tmp (a int)",
+				"DROP TEMPORARY TABLE tmp"
+			]
+		},
+		{
+			"name": "CREATE, -- comment, TEMPORARY",
+			"sql": [
+				"CREATE -- x\nTEMPORARY TABLE tmp (a int)"
+			]
+		},
+		{
+			"name": "CREATE, # comment, TEMPORARY",
+			"sql": [
+				"CREATE # x\nTEMPORARY TABLE tmp (a int)"
+			]
+		},
+		{
+			"name": "CREATE, versioned TEMPORARY",
+			"sql": [
+				"CREATE /*!32312 TEMPORARY */ TABLE tmp (a int)"
+			]
+		},
+		{
+			"name": "DROP, -- comment, TEMPORARY",
+			"sql": [
+				"CREATE TEMPORARY TABLE tmp (a int)",
+				"DROP -- x\nTEMPORARY TABLE tmp"
+			]
+		},
+		{
+			"name": "CREATE OR REPLACE TEMPORARY",
+			"sql": [
+				"CREATE OR REPLACE TEMPORARY TABLE tmp (a int)"
+			]
+		},
+		{
+			"name": "OR REPLACE, comment, TEMPORARY",
+			"sql": [
+				"CREATE OR REPLACE -- x\nTEMPORARY TABLE tmp (a int)"
+			]
+		},
+		{
+			"name": "DROP PREPARE",
+			"sql": [
+				"PREPARE p FROM 'SELECT 1'",
+				"DROP PREPARE p"
+			]
+		},
+		{
+			"name": "DEALLOCATE PREPARE",
+			"sql": [
+				"PREPARE p FROM 'SELECT 1'",
+				"DEALLOCATE PREPARE p"
+			]
+		},
+		{
+			"name": "LOCK INSTANCE FOR BACKUP",
+			"sql": [
+				"LOCK INSTANCE FOR BACKUP",
+				"UNLOCK INSTANCE"
+			]
+		},
+		{
+			"name": "ROLLBACK, -- comment, TO",
+			"sql": [
+				"SAVEPOINT s",
+				"ROLLBACK -- x\nTO s"
+			]
+		}
+	],
+	"closes": [
+		{
+			"name": "wpdb begin, mysqli commit()",
+			"steps": [
+				[
+					"w",
+					"START TRANSACTION"
+				],
+				[
+					"r",
+					"COMMIT"
+				]
+			]
+		},
+		{
+			"name": "wpdb begin, mysqli rollback()",
+			"steps": [
+				[
+					"w",
+					"START TRANSACTION"
+				],
+				[
+					"r",
+					"ROLLBACK"
+				]
+			]
+		},
+		{
+			"name": "mysqli begin, wpdb COMMIT",
+			"steps": [
+				[
+					"r",
+					"START TRANSACTION"
+				],
+				[
+					"w",
+					"COMMIT"
+				]
+			]
+		},
+		{
+			"name": "COMMIT AND NO CHAIN",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"COMMIT AND NO CHAIN"
+				]
+			]
+		},
+		{
+			"name": "comment, then COMMIT",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"/* done */ commit"
+				]
+			]
+		},
+		{
+			"name": "autocommit off, then on",
+			"steps": [
+				[
+					"r",
+					"SET autocommit = 0"
+				],
+				[
+					"r",
+					"SET autocommit = 1"
+				]
+			]
+		},
+		{
+			"name": "CREATE TABLE commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE TABLE other (a int)"
+				]
+			]
+		},
+		{
+			"name": "DROP TABLE commits",
+			"steps": [
+				[
+					"w",
+					"CREATE TABLE other (a int)"
+				],
+				[
+					"w",
+					"BEGIN"
+				],
+				[
+					"w",
+					"DROP TABLE other"
+				]
+			]
+		},
+		{
+			"name": "TRUNCATE commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"TRUNCATE TABLE kept"
+				]
+			]
+		},
+		{
+			"name": "TRUNCATE, no TABLE word",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"TRUNCATE kept"
+				]
+			]
+		},
+		{
+			"name": "CREATE, comments, TABLE",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE -- x\n/* y */ TABLE other (a int)"
+				]
+			]
+		},
+		{
+			"name": "CREATE TABLE of another database",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE DATABASE pf_txn_state_extra"
+				]
+			]
+		},
+		{
+			"name": "ALTER TABLE commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"ALTER TABLE kept ADD b int"
+				]
+			]
+		},
+		{
+			"name": "CREATE INDEX commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE UNIQUE INDEX i ON kept (a)"
+				]
+			]
+		},
+		{
+			"name": "DROP INDEX commits",
+			"steps": [
+				[
+					"r",
+					"CREATE INDEX i ON kept (a)"
+				],
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"DROP INDEX i ON kept"
+				]
+			]
+		},
+		{
+			"name": "CREATE VIEW commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE OR REPLACE ALGORITHM=MERGE DEFINER=CURRENT_USER SQL SECURITY INVOKER VIEW v AS SELECT a FROM kept"
+				]
+			]
+		},
+		{
+			"name": "CREATE TRIGGER commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE DEFINER=CURRENT_USER() TRIGGER t BEFORE INSERT ON kept FOR EACH ROW SET NEW.a = 1"
+				]
+			]
+		},
+		{
+			"name": "CREATE PROCEDURE commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE PROCEDURE pr() SELECT 1"
+				]
+			]
+		},
+		{
+			"name": "RENAME TABLE commits",
+			"steps": [
+				[
+					"r",
+					"CREATE TABLE other (a int)"
+				],
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"RENAME TABLE other TO other2"
+				]
+			]
+		},
+		{
+			"name": "LOCK TABLES commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"LOCK TABLES kept WRITE"
+				],
+				[
+					"r",
+					"UNLOCK TABLES"
+				]
+			]
+		}
+	]
+}
