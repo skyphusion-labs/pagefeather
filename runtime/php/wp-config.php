@@ -55,7 +55,12 @@ if ( defined( 'PAGEFEATHER_HYPERDRIVE' ) && PAGEFEATHER_HYPERDRIVE ) {
 		$pf_database = base64_decode( $pf_database['$b'], true );
 	}
 	if ( empty( $pf_schema_reply['ok'] ) || ! is_string( $pf_database ) || '' === $pf_database ) {
-		throw new RuntimeException( 'Hyperdrive could not read the selected database.' );
+		// #4916: name the database error where errors show (a local run). A deploy sets WP_DEBUG to false.
+		$pf_why = '';
+		if ( ( ! defined( 'WP_DEBUG' ) || WP_DEBUG ) && ! empty( $pf_schema_reply['error'] ) ) {
+			$pf_why = ' Database error ' . (int) ( $pf_schema_reply['errno'] ?? 0 ) . ': ' . $pf_schema_reply['error'];
+		}
+		throw new RuntimeException( 'Hyperdrive could not read the selected database.' . $pf_why );
 	}
 	define( 'DB_NAME', $pf_database );
 	unset( $pf_schema_reply, $pf_database );
