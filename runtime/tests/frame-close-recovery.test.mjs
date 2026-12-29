@@ -41,7 +41,7 @@ function site() {
 	const recover = () => quiet(() => txnRecover(db, storage, undo, async () => true));
 	const start = async (req) => { await recover(); u.arm(db, req); };
 	const close = (fault = { endFailOn: false }) => quiet(() => { const err = txnEndStrict(db, storage, undo, fault); txnEnd(db, storage, undo, fault); return err; }); // object-request.mjs: the strict close, then the finally
-	return { db, storage, u, ctl, quiet, forgotten: () => forgets, write, value, recover, start, close };
+	return { raw: d, db, storage, u, ctl, quiet, forgotten: () => forgets, write, value, recover, start, close };
 }
 
 const failures = {
@@ -335,3 +335,27 @@ test('#4908 a request whose forgotten log cannot be cleared gets the retryable 5
 	assert.equal(s.db.exec("SELECT COUNT(*) AS n FROM t WHERE v = 'kept'").one().n, 1);
 });
 async function quietErr(fn) { const e = console.error; console.error = () => {}; try { return await fn(); } finally { console.error = e; } }
+
+// #4573: the close fails on a database that is really full. The next request in the same object recovers.
+test('#4573 a close that fails on a full database is recovered by the next request, which can write', async () => {
+	const s = site();
+	const d = s.raw;
+	s.db.exec('CREATE TABLE big (id INTEGER PRIMARY KEY, v TEXT)');
+	for (let i = 1; i <= 200; i++) s.db.exec('INSERT INTO big (id, v) VALUES (?, ?)', i, 'y'.repeat(3000));
+	await s.start('prime');
+	s.write("UPDATE big SET v = 'y' || substr(v, 2) WHERE id = 1");
+	assert.equal(await s.close(), null);
+	d.exec('VACUUM'); // `3` is all the room there is
+	d.exec('PRAGMA max_page_count = ' + (d.prepare('PRAGMA page_count').get().page_count + 3));
+	await s.start('r1');
+	s.write('DELETE FROM big WHERE id <= 150');
+	s.ctl.failOn = failures['the frame row write'];
+	assert.ok(await s.close());
+	s.ctl.failOn = null;
+	await s.start('r2');
+	assert.equal(s.u.stranded(), false);
+	assert.equal(s.db.exec('SELECT COUNT(*) AS n FROM big WHERE length(v) = 3000').one().n, 200);
+	s.write("UPDATE t SET v = 'after' WHERE id = 1");
+	assert.equal(await s.close(), null);
+	assert.equal(s.value(), 'after');
+});

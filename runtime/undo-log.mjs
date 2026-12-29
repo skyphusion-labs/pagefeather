@@ -43,7 +43,12 @@
 import { replayLegacyUndo } from './undo-legacy.mjs';
 import { isDeployOwned } from './r2-owned-prefix.mjs'; // #1729
 
-const UNDO_TABLES = new Set(['_wp_undo', '_wp_undo_state', '_wp_frame', '_wp_plugin_hold', '_wp_frame_r2']);
+const UNDO_TABLES = new Set(['_wp_undo', '_wp_undo_state', '_wp_undo_reserve', '_wp_frame', '_wp_plugin_hold', '_wp_frame_r2']);
+// #4573: pages held back for a rollback on a full database. The rollback drops the table in its own transaction, so a
+// restored row can use those pages while its undo copy is still there. 2.4 MB, in rows under the 2 MB row limit: more
+// than the largest row. The name has the _wp_undo prefix, so PHP cannot name it and no export reads it.
+const RESERVE_ROWS = 3;
+const RESERVE_ROW_BYTES = 800000;
 // #1039: the R2 keys an armed request CREATED (a put of a key that did not exist), so a proven rollback of its frame can
 // delete them. Outside the undo triggers (UNDO_TABLES): a rollback must not erase its own record.
 const R2_DDL = 'CREATE TABLE IF NOT EXISTS _wp_frame_r2 (req TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (req, key))';
@@ -284,6 +289,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	let recovered = false;
 	let stateReq = null; // the request _wp_undo_state.req names now (#684); null after a frame or txn closes
 	let lastUndone = null; // the shapes of the rows undoTo replayed, when asked (recover)
+	let reserveChecked = false; // #4573: the reserve was looked at, or tried, since the last rollback that used it
 	const counts = { opened: 0, kept: 0, points: 0, miss: 0, noop: 0, own: 0 };
 	// The rows the undo log and the frame write THEMSELVES (state, frame rows, the log cleared or replayed),
 	// which x-db-rows never sees: it counts PHP's statements, their undo-trigger rows included.
@@ -379,6 +385,25 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			throw e;
 		}
 	}
+	const hasTable = (db, name) => db.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?", name).one().n > 0;
+	// #4573: make the reserve, in a transaction of its own, never in one that holds a request statement: on a full database
+	// the failure would take that statement with it. One look for each isolate, and one more after a rollback used it. A
+	// failure is one log line and nothing else. A database with no undo tables has nothing to reserve for yet.
+	function ensureReserve(db, storage) {
+		if (reserveChecked || frameOpen || txnFrames || stranded || !storage || typeof storage.transactionSync !== 'function') return;
+		try {
+			if (!hasTable(db, '_wp_undo_state')) return;
+			reserveChecked = true;
+			if (hasTable(db, '_wp_undo_reserve')) return;
+			storage.transactionSync(() => {
+				db.exec('CREATE TABLE _wp_undo_reserve (b BLOB NOT NULL)');
+				for (let i = 0; i < RESERVE_ROWS; i++) own(db.exec('INSERT INTO _wp_undo_reserve (b) VALUES (zeroblob(?))', RESERVE_ROW_BYTES));
+			});
+		} catch (e) {
+			reserveChecked = true;
+			log({ m: 'undo-reserve-failed', code: /full/i.test(String((e && e.message) || e)) ? 'full' : 'other' });
+		}
+	}
 	function undoTriggers(db) {
 		if (schemaSig(db) === undoSchemaSig) return;
 		ensureReqCols(db);
@@ -445,6 +470,9 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				else if (stmt.endsWith(DATA_ROW) || stmt.endsWith(WIDE_ROW)) own(db.exec(stmt, id));
 				else own(db.exec(stmt)); // old plain SQL, or an inverse that needs only rowids
 				if (move) own(db.exec(move));
+				// #4573: the row is back, so its copy goes now: a full database has no room for both of all rows. Newest
+				// first, so seq >= id holds no row that is still to replay, and nothing at or below a savepoint.
+				own(db.exec('DELETE FROM _wp_undo WHERE seq >= ?', id));
 			}
 		} finally {
 			if (defer) db.exec('PRAGMA defer_foreign_keys = 0');
@@ -453,7 +481,9 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	// Undo every change after seq, newest first, in one storage transaction.
 	// faultable: the frame rollback and the recovery only (#809's seam, fault-inject.mjs); a PHP ROLLBACK never.
 	// stay (#4862): logging goes on after the undo (a PHP ROLLBACK inside a frame).
-	function undoTo(db, storage, seq, detail = false, faultable = false, stay = false) {
+	// free (#4573): drop the reserve for this undo: the frame rollback, the recovery and the engine's own end of a PHP
+	// transaction (end(), one left open), not a PHP ROLLBACK.
+	function undoTo(db, storage, seq, { detail = false, faultable = false, stay = false, free = false } = {}) {
 		// Pass oversized legacy inverses to the parser as bytes. New rows
 		// contain only a short statement, never the values it restores.
 		const raw = db.exec(`SELECT CASE WHEN octet_length(sql) >= 100000 THEN CAST(sql AS BLOB) ELSE sql END, seq${detail ? ', req' : ''} FROM _wp_undo WHERE seq > ? ORDER BY seq DESC`, seq).raw();
@@ -478,6 +508,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		// itself). An undo that fails takes it back with everything else, so a recovery still sees the open frame.
 		const apply = () => {
 			setActive(db, false);
+			if (free && rows.length) {
+				db.exec('DROP TABLE IF EXISTS _wp_undo_reserve'); // inside the transaction: an undo that fails keeps it
+				reserveChecked = false;
+			}
 			if (rows.length) replay(db, rows);
 			own(db.exec('DELETE FROM _wp_undo WHERE seq > ?', seq));
 			const injected = faultable ? undoFault() : null;
@@ -543,7 +577,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		let undone;
 		try {
 			atOnce(storage, () => {
-				undone = undoTo(db, null, txnFrames[0].seq, false, false, frameOpen);
+				undone = undoTo(db, null, txnFrames[0].seq, { stay: frameOpen, free: true });
 				phpClose(db, null);
 			});
 		} catch (e) {
@@ -936,7 +970,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				// #4908: the undo and the close commit together. A close that failed after the undo left a frame open in
 				// memory that logged nothing.
 				atOnce(storage, () => {
-					n = undoTo(db, null, 0, false, true);
+					n = undoTo(db, null, 0, { faultable: true, free: true });
 					close();
 				});
 			} catch (e) {
@@ -970,7 +1004,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			const wasOpen = frameOpen;
 			const close = () => {
 				if (txnFrames) {
-					undone = undoTo(db, null, txnFrames[0].seq); // no storage: this is already inside the transaction
+					undone = undoTo(db, null, txnFrames[0].seq, { free: true }); // no storage: this is already inside the transaction
 					phpClose(db, null);
 					if (frameOpen) setActive(db, true);
 				}
@@ -994,6 +1028,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			flushDeferred(true); // after the commit only: a finished request publishes its held sets too
 			txnForgot = false;
 			armedReq = null;
+			ensureReserve(db, storage); // #4573: after the close committed
 		},
 		/** #3990: end() threw, or a fault stood in for it. The next recover(), in this object or the next, rolls the frame back. */
 		closeFailed(e) {
@@ -1042,7 +1077,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 					if (!txnFrames) return { ok: true };
 					let n;
 					try {
-						n = undoTo(db, storage, txnFrames[0].seq, false, false, frameOpen);
+						n = undoTo(db, storage, txnFrames[0].seq, { stay: frameOpen });
 					} catch (e) {
 						closeTxnFailed(true);
 						throw e;
@@ -1059,7 +1094,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				}
 				if (at < 0) return { ok: false, error: `SAVEPOINT ${op.name} does not exist` };
 				if (kind === 'rollback_to') {
-					const n = undoTo(db, storage, txnFrames[at].seq, false, false, true);
+					const n = undoTo(db, storage, txnFrames[at].seq, { stay: true });
 					txnFrames.length = at + 1; // the savepoint stays, later ones go
 					return { ok: true, undone: n };
 				}
@@ -1091,17 +1126,25 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				stranded = false;
 				return null;
 			}
+			let reserve = 0; // #4573: whether this recovery has one, for its log line
+			try {
+				reserve = hasTable(db, '_wp_undo_reserve') ? 1 : 0;
+			} catch {
+				// a number for the log only: it never stops a recovery
+			}
 			if (!active) {
 				const relabeled = relabelEnded(db);
 				const rebuilt = migrateUndo(db, storage);
-				log({ m: 'frame-recover', active: 0, tables: true, frames: framesOn(), relabeled, rebuilt });
+				log({ m: 'frame-recover', active: 0, tables: true, frames: framesOn(), relabeled, rebuilt, reserve });
 				restoreAllPluginHolds(db); // a commit point then a dead isolate: active is 0, the plugin status hold remains
 				recovered = true;
 				stranded = false;
+				reserveChecked = false;
+				ensureReserve(db, storage);
 				return null;
 			}
 			ensureReqCols(db);
-			const n = undoTo(db, storage, 0, true, true);
+			const n = undoTo(db, storage, 0, { detail: true, faultable: true, free: true });
 			own(db.exec('DELETE FROM _wp_undo'));
 			txnFrames = null;
 			let req = null;
@@ -1123,11 +1166,13 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			const byReq = {};
 			for (const r of shapes) byReq[r.req ?? 'null'] = (byReq[r.req ?? 'null'] || 0) + 1;
 			log({ m: 'frame-recover-rows', frameReq: req, undone: n, rows: shapes.slice(0, RECOVER_ROWS_MAX), truncated: shapes.length > RECOVER_ROWS_MAX, byReq, cross: shapes.filter((r) => r.req !== req).length });
-			log({ m: 'frame-recover', active: 1, tables: true, frames: framesOn(), undone: n, req, relabeled, rebuilt });
+			log({ m: 'frame-recover', active: 1, tables: true, frames: framesOn(), undone: n, req, relabeled, rebuilt, reserve });
 			restoreAllPluginHolds(db);
 			const r2 = r2KeysOf(db, req);
 			recovered = true;
 			stranded = false;
+			reserveChecked = false;
+			ensureReserve(db, storage);
 			return { undone: n, req, r2 };
 		},
 		/** The outcome of a request, for the Worker's /_frame probe: null when unknown. */

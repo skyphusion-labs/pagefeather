@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createUndoLog, mayWrite, isDdl, pluginStatusWrite, displacesRows } from '../undo-log.mjs';
-import { dumpTo, importInto, txnRecover } from '../index/db-bridge.mjs';
+import { createDbState, createFaultState, dumpTo, importInto, sqlStatement, txnRecover } from '../index/db-bridge.mjs';
 
 function objectSql(onExec) {
 	const d = new DatabaseSync(':memory:');
@@ -913,7 +913,7 @@ test('a clean request never pays the relabel: recovery with nothing open writes 
 	const a = isolate();
 	a.u.arm(db, 'e4');
 	run(a.u, db, "INSERT INTO t (v) VALUES ('A')");
-	a.u.end(db);
+	a.u.end(db, storage); // makes the reserve (#4573)
 	const b = isolate();
 	b.u.recover(db, storage);
 	assert.equal(b.u.counts().own, 0, 'no row written by a recovery that found nothing');
@@ -2201,7 +2201,8 @@ test('#4862 the statement count of a request is as before: the active flag is se
 		u.arm(db, 'r1');
 		const exec = db.exec;
 		let n = 0;
-		db.exec = (...q) => { n++; return exec(...q); };
+		// #4573: the statements of the reserve are counted by their own tests below.
+		db.exec = (...q) => { if (!/_wp_undo_reserve|type = 'table' AND name = \?/.test(q[0])) n++; return exec(...q); };
 		for (const [kind, arg] of list) {
 			if (kind === 'w') run(u, db, arg);
 			else if (kind === 't') assert.equal(u.txnOp(db, db.storage, arg).ok, true);
@@ -2210,12 +2211,13 @@ test('#4862 the statement count of a request is as before: the active flag is se
 		u.end(db, db.storage);
 		counted[name] = n;
 	}
-	// Measured on main before the fix (89e0ed91): the same numbers.
+	// Measured on main before the fix (89e0ed91): the same numbers, but each scenario that undoes a row is now one
+	// higher, for the DELETE that frees its copy (#4573). Those are 51, 45, 51, 45, 56, 52 and 61 (main: one less).
 	assert.deepEqual(counted, {
-		'begin': 50, 'begin that opens the frame': 44, 'commit': 46, 'commit of the first transaction': 40, 'ddl': 58,
-		'rollback': 50, 'rollback with no write before': 44, 'savepoint and rollback_to': 55, 'release': 51,
+		'begin': 51, 'begin that opens the frame': 45, 'commit': 46, 'commit of the first transaction': 40, 'ddl': 58,
+		'rollback': 51, 'rollback with no write before': 45, 'savepoint and rollback_to': 56, 'release': 52,
 		'commit point': 49, 'commit point in a transaction': 56, 'commit after a commit point': 52,
-		'rollback after a commit point': 60,
+		'rollback after a commit point': 61,
 	});
 });
 
@@ -2380,4 +2382,252 @@ test('#4908 the log cannot be cleared: writes are refused until it is, and none 
 test('#4908 an operator command clears a forgotten log before it runs', () => {
 	const src = readFileSync(new URL('../index/object-request.mjs', import.meta.url), 'utf8');
 	assert.match(src, /const operator = [\s\S]*?log\.clearForgotten\(sql, storage\)[\s\S]*?return work\(/);
+});
+
+// #4573: a database that is really full (PRAGMA max_page_count). The undo copies take the pages the request freed, so a
+// rollback that holds the copies and the restored rows together has no room.
+function fullSite({ rows = 200, bytes = 3000, reserve = true } = {}) {
+	const s = objectSql();
+	const { db, raw } = s;
+	db.storage.transactionSync = (fn) => {
+		raw.exec('SAVEPOINT ts');
+		try {
+			const r = fn();
+			raw.exec('RELEASE ts');
+			return r;
+		} catch (e) {
+			// On SQLITE_FULL, SQLite can roll the whole transaction back itself: the savepoint is then gone.
+			try { raw.exec('ROLLBACK TO ts'); raw.exec('RELEASE ts'); } catch { /* already rolled back */ }
+			throw e;
+		}
+	};
+	db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, k TEXT, v TEXT)');
+	db.exec('CREATE INDEX t_k ON t (k)');
+	for (let i = 1; i <= rows; i++) db.exec('INSERT INTO t (id, k, v) VALUES (?, ?, ?)', i, 'key' + i, String(i % 10).repeat(bytes));
+	// One finished request: the undo tables, the triggers and, with a storage to make it in, the reserve.
+	const u = isolate().u;
+	u.arm(db, 'prime');
+	run(u, db, "UPDATE t SET k = 'key1' WHERE id = 1");
+	u.end(db, reserve ? db.storage : undefined);
+	// VACUUM first: the seed and the priming request leave free pages, and `free` must be all the room there is.
+	const limit = (free) => {
+		raw.exec('VACUUM');
+		raw.exec('PRAGMA max_page_count = ' + (raw.prepare('PRAGMA page_count').get().page_count + free));
+	};
+	const all = () => JSON.stringify([...db.exec('SELECT id, k, v FROM t ORDER BY id').raw()]);
+	const hasReserve = () => db.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = '_wp_undo_reserve'").one().n === 1;
+	return { ...s, limit, all, hasReserve, before: all() };
+}
+// Three ways a request on a full database is taken back. Each returns the isolate that writes next.
+const UNDOS = {
+	'a killed isolate': (s, write) => {
+		const a = isolate();
+		a.u.arm(s.db, 'r1');
+		write(a.u);
+		const b = isolate();
+		b.u.recover(s.db, s.db.storage);
+		return b.u;
+	},
+	'end() with a PHP transaction open': (s, write) => {
+		const a = isolate();
+		a.u.arm(s.db, 'r1');
+		assert.equal(a.u.txnOp(s.db, s.db.storage, { op: 'begin' }).ok, true);
+		write(a.u);
+		a.u.end(s.db, s.db.storage);
+		return a.u;
+	},
+	'the next request ends a transaction left open': (s, write) => {
+		const a = isolate();
+		a.u.arm(s.db, 'r1');
+		assert.equal(a.u.txnOp(s.db, s.db.storage, { op: 'begin' }).ok, true);
+		write(a.u);
+		a.u.arm(s.db, 'r2', s.db.storage);
+		a.u.end(s.db, s.db.storage);
+		return a.u;
+	},
+	'rollbackFrame without keepOnFailure': (s, write) => {
+		const a = isolate();
+		a.u.arm(s.db, 'r1');
+		write(a.u);
+		assert.ok(a.u.rollbackFrame(s.db, s.db.storage));
+		a.u.end(s.db, s.db.storage);
+		return a.u;
+	},
+};
+const FULL_CASES = {
+	'150 of 200 rows of 3000 bytes deleted, 3 free pages': { site: {}, free: 3, sql: 'DELETE FROM t WHERE id <= 150' },
+	'rows of 20 KB made shorter, 12 free pages': { site: { rows: 12, bytes: 20000 }, free: 12, sql: "UPDATE t SET v = 'x'" },
+	'one row of 1.9 MB deleted, 12 free pages': { site: { rows: 1, bytes: 1900000 }, free: 12, sql: 'DELETE FROM t' },
+	'one row of 1.9 MB made shorter, 12 free pages': { site: { rows: 1, bytes: 1900000 }, free: 12, sql: "UPDATE t SET v = 'x'" },
+};
+for (const [name, c] of Object.entries(FULL_CASES)) {
+	for (const [how, undo] of Object.entries(UNDOS)) {
+		test(`#4573 full database, ${name}: ${how} gets every row back`, () => {
+			const s = fullSite(c.site);
+			s.limit(c.free);
+			const u = undo(s, (w) => run(w, s.db, c.sql));
+			assert.equal(u.stranded(), false);
+			assert.equal(s.all(), s.before);
+			assert.equal(s.db.exec('SELECT COUNT(*) AS n FROM _wp_undo').one().n, 0);
+			assert.equal(s.hasReserve(), true, 'made again after the rollback');
+			u.arm(s.db, 'next');
+			// A small write: the database is still full, so a write that copies a 1.9 MB row would not fit.
+			run(u, s.db, "INSERT INTO t (id, k, v) VALUES (1000, 'after', 'x')");
+			u.end(s.db, s.db.storage);
+			assert.equal(s.db.exec("SELECT COUNT(*) AS n FROM t WHERE k = 'after'").one().n, 1);
+		});
+	}
+}
+
+test('#4573 a failed write (keepOnFailure) on a full database is now rolled back', () => {
+	const s = fullSite({ rows: 12, bytes: 20000 });
+	s.limit(12);
+	const u = isolate().u;
+	u.arm(s.db, 'r1');
+	run(u, s.db, "UPDATE t SET v = 'x'");
+	assert.ok(u.rollbackFrame(s.db, s.db.storage, { keepOnFailure: true }));
+	assert.equal(s.all(), s.before);
+});
+
+test('#4573 a recovery that fails keeps the reserve and the copies, and the next one works', () => {
+	const s = fullSite();
+	s.limit(3);
+	const a = isolate();
+	a.u.arm(s.db, 'r1');
+	run(a.u, s.db, 'DELETE FROM t WHERE id <= 150');
+	const copies = s.db.exec('SELECT COUNT(*) AS n FROM _wp_undo').one().n;
+	const failing = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, frames: true, undoFault: () => 'storage reset' });
+	assert.throws(() => failing.recover(s.db, s.db.storage), /storage reset/);
+	assert.equal(s.hasReserve(), true);
+	assert.equal(s.db.exec('SELECT COUNT(*) AS n FROM _wp_undo').one().n, copies);
+	const b = isolate();
+	b.u.recover(s.db, s.db.storage);
+	assert.equal(s.all(), s.before);
+	assert.equal(b.logs.find((l) => l.m === 'frame-recover').reserve, 1);
+});
+
+test('#4573 N13: a full database with no reserve takes a first DELETE, and the reserve appears later', () => {
+	const s = fullSite({ reserve: false });
+	s.limit(0);
+	const a = isolate();
+	a.u.recover(s.db, s.db.storage); // the one try of this isolate: there is no room
+	assert.equal(s.hasReserve(), false);
+	assert.deepEqual(a.logs.filter((l) => l.m === 'undo-reserve-failed'), [{ m: 'undo-reserve-failed', code: 'full' }]);
+	a.u.arm(s.db, 'r1');
+	run(a.u, s.db, 'DELETE FROM t WHERE id <= 150');
+	a.u.end(s.db, s.db.storage);
+	assert.equal(s.db.exec('SELECT COUNT(*) AS n FROM t').one().n, 50);
+	assert.equal(a.logs.filter((l) => l.m === 'undo-reserve-failed').length, 1, 'one try for each isolate, one line');
+	s.limit(700); // the owner freed more, or the limit went up
+	const b = isolate();
+	b.u.recover(s.db, s.db.storage);
+	assert.equal(s.hasReserve(), true);
+});
+
+test('#4573 an ordinary request with the reserve there runs no statement for it and writes no row for it', () => {
+	const s = fullSite();
+	const a = isolate();
+	a.u.recover(s.db, s.db.storage);
+	const exec = s.db.exec;
+	const seen = [];
+	s.db.exec = (sql, ...p) => { seen.push(sql); return exec(sql, ...p); };
+	for (const req of ['r1', 'r2']) {
+		a.u.arm(s.db, req);
+		run(a.u, s.db, "UPDATE t SET k = 'n' WHERE id = 2");
+		a.u.end(s.db, s.db.storage);
+	}
+	s.db.exec = exec;
+	assert.deepEqual(seen.filter((q) => /_wp_undo_reserve|type = 'table' AND name = \?/.test(q)), []);
+});
+
+test('#4573 N14: a replace=1 import drops the reserve, and the next frame makes it again', () => {
+	const s = fullSite({ rows: 2, bytes: 10 });
+	importInto(s.db, s.db.storage, '{"sql":"CREATE TABLE t (id INTEGER PRIMARY KEY, k TEXT, v TEXT)"}\n{"end":true,"rows":0}', true, false);
+	assert.equal(s.hasReserve(), false);
+	const u = isolate().u; // object-request.mjs drops the undo log after replace=1
+	u.recover(s.db, s.db.storage);
+	u.arm(s.db, 'r1');
+	run(u, s.db, "INSERT INTO t (k, v) VALUES ('a', 'b')");
+	u.end(s.db, s.db.storage);
+	assert.equal(s.hasReserve(), true);
+});
+
+test('#4573 the reserve has no undo trigger and is not in a dump', async () => {
+	const s = fullSite({ rows: 2, bytes: 10 });
+	assert.deepEqual([...s.db.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = '_wp_undo_reserve'").raw()], []);
+	const u = isolate().u;
+	u.arm(s.db, 'r1');
+	run(u, s.db, "INSERT INTO t (k, v) VALUES ('a', 'b')"); // a new frame looks at every table again
+	u.end(s.db, s.db.storage);
+	assert.deepEqual([...s.db.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = '_wp_undo_reserve'").raw()], []);
+	const chunks = [];
+	await dumpTo({ write: async (c) => chunks.push(Buffer.from(c)), close: async () => {}, abort: async () => {} }, {}, 'object', { sqlDb: s.db });
+	const dump = Buffer.concat(chunks).toString();
+	assert.match(dump, /"end":true/);
+	assert.doesNotMatch(dump, /_wp_undo_reserve/);
+});
+
+test('#4573 N12: PHP cannot drop, empty, change or fill the reserve', () => {
+	const s = fullSite({ rows: 2, bytes: 10 });
+	const dbState = createDbState();
+	const rows = () => JSON.stringify([...s.db.exec('SELECT rowid, length(b) FROM _wp_undo_reserve').raw()]);
+	const before = rows();
+	for (const sql of ['DROP TABLE _wp_undo_reserve', 'DELETE FROM _wp_undo_reserve', 'UPDATE `_wp_undo_reserve` SET b = 1', 'INSERT INTO "_WP_UNDO_RESERVE" (b) VALUES (1)', 'ALTER TABLE [_wp_undo_reserve] RENAME TO x']) {
+		const r = sqlStatement(s.db, { sql }, dbState, createFaultState(), { calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0 }, () => {});
+		assert.deepEqual([r.ok, r.error], [false, 'reserved recovery table'], sql);
+	}
+	assert.equal(rows(), before);
+});
+
+test('#4573 savepoint rollbacks keep the copies below them, nested and with a wide row', () => {
+	const s = objectSql();
+	const { db } = s;
+	const cols = Array.from({ length: 99 }, (_, i) => 'c' + i);
+	db.exec(`CREATE TABLE w (id INTEGER PRIMARY KEY, ${cols.join(', ')})`);
+	const fill = (id, x) => db.exec(`INSERT INTO w VALUES (?, ${cols.map(() => '?').join(', ')})`, id, ...cols.map((_, i) => x + i));
+	fill(1, 'a');
+	fill(2, 'b');
+	const all = () => JSON.stringify([...db.exec('SELECT * FROM w ORDER BY id').raw()]);
+	const copies = () => db.exec('SELECT COUNT(*) AS n FROM _wp_undo').one().n;
+	const u = isolate().u;
+	u.arm(db, 'r1');
+	const start = all();
+	run(u, db, "UPDATE w SET c0 = 'frame', c98 = 'frame' WHERE id = 1");
+	const atBegin = all();
+	assert.equal(u.txnOp(db, db.storage, { op: 'begin' }).ok, true);
+	run(u, db, 'DELETE FROM w WHERE id = 2');
+	const atP = all();
+	const logP = copies();
+	u.txnOp(db, db.storage, { op: 'savepoint', name: 'p' });
+	run(u, db, "UPDATE w SET c98 = 'p' WHERE id = 1");
+	const atQ = all();
+	const logQ = copies();
+	u.txnOp(db, db.storage, { op: 'savepoint', name: 'q' });
+	run(u, db, 'DELETE FROM w');
+	assert.equal(u.txnOp(db, db.storage, { op: 'rollback_to', name: 'q' }).ok, true);
+	assert.deepEqual([all(), copies()], [atQ, logQ]);
+	assert.equal(u.txnOp(db, db.storage, { op: 'rollback_to', name: 'p' }).ok, true);
+	assert.deepEqual([all(), copies()], [atP, logP]);
+	assert.equal(u.txnOp(db, db.storage, { op: 'rollback' }).ok, true);
+	assert.equal(all(), atBegin);
+	assert.ok(copies() > 0, 'the copies of the frame stay');
+	assert.ok(u.rollbackFrame(db, db.storage));
+	assert.deepEqual([all(), copies()], [start, 0]);
+});
+
+// #4573 with #4900: the undo of a transaction left open goes on logging while the frame is open.
+test('#4573 after a left-open transaction is undone, the open frame still logs: a kill takes the next write back', () => {
+	const s = objectSql();
+	const { db, raw } = s;
+	db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)');
+	const a = isolate();
+	a.u.arm(db, 'first', db.storage);
+	run(a.u, db, "INSERT INTO t (v) VALUES ('before')");
+	a.u.txnOp(db, db.storage, { op: 'begin' });
+	run(a.u, db, "INSERT INTO t (v) VALUES ('in txn')");
+	a.u.arm(db, 'second', db.storage);
+	run(a.u, db, "INSERT INTO t (v) VALUES ('next')");
+	isolate().u.recover(db, db.storage);
+	assert.deepEqual(ids(db), []);
+	raw.close();
 });
