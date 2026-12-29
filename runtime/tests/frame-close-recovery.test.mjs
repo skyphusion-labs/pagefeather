@@ -582,7 +582,7 @@ test('#4568 a boundary of an ended run does not end the hold of this run', async
 	assert.equal(s.value(), 'synced');
 });
 
-test('#4568 a boundary outside a cron leg does nothing', async () => {
+test('#4568 a boundary in a page request does not close its frame', async () => {
 	const s = site();
 	await s.start('page');
 	s.write("UPDATE t SET v = 'half' WHERE id = 1");
@@ -592,18 +592,32 @@ test('#4568 a boundary outside a cron leg does nothing', async () => {
 	assert.equal(s.value(), 'v7200');
 });
 
-test('#4568 BEGIN after a send opens no frame: the mark before it stays, the transaction is undone', async (t) => {
+test('#4568 BEGIN after a send opens no frame: what the transaction saved stays when a later write fails', async (t) => {
 	const s = site();
 	stubFetch(t);
 	await sendLeg(s, async (h) => {
 		await h.post();
-		h.write("UPDATE t SET v = 'synced' WHERE id = 1");
 		h.txn('begin');
-		await h.boundary(); // a boundary with BEGIN open ends no hold
-		h.write("INSERT INTO t (id, v) VALUES (2, 'in txn')");
+		h.write("UPDATE t SET v = 'synced' WHERE id = 1");
+		h.txn('commit');
 		h.fail();
 	});
-	assert.deepEqual(rows(s), ['synced']);
+	assert.equal(s.value(), 'synced');
+});
+
+test('#4568 a boundary with BEGIN open ends no hold: what COMMIT saved stays when a later write fails', async (t) => {
+	const s = site();
+	stubFetch(t);
+	await sendLeg(s, async (h) => {
+		await h.post();
+		h.txn('begin');
+		h.write("INSERT INTO t (id, v) VALUES (2, 'before the boundary')");
+		await h.boundary();
+		h.write("INSERT INTO t (id, v) VALUES (3, 'after the boundary')");
+		h.txn('commit');
+		h.fail();
+	});
+	assert.deepEqual(rows(s), ['v7200', 'before the boundary', 'after the boundary']);
 });
 
 test('#4568 ROLLBACK after a send takes back the writes of the transaction only', async (t) => {
@@ -661,4 +675,94 @@ test('#4568 a commit point that fails before a mail sends nothing and is a failu
 	assert.equal(reply.ok, false);
 	assert.equal(sent.length, 0);
 	assert.ok(lines.some((l) => l.includes('mail-commit-point-failed')));
+});
+
+const PLUGINS = "SELECT option_value AS v FROM wp_options WHERE option_name = 'active_plugins'";
+const plugins = (s) => s.db.exec(PLUGINS).one().v;
+const setPlugins = (h, value) => h.write(`UPDATE wp_options SET option_value = '${value}' WHERE option_name = 'active_plugins'`);
+const pluginSite = () => {
+	const s = site();
+	s.db.exec('CREATE TABLE wp_options (option_name TEXT PRIMARY KEY, option_value TEXT, autoload TEXT)');
+	s.db.exec("INSERT INTO wp_options VALUES ('active_plugins', 'before', 'yes')");
+	return s;
+};
+// Job 1 of a run: it sets the plugin list, sends, records, and the run goes on to the next job.
+const activate = async (h) => { setPlugins(h, 'job 1'); await h.post(); h.write("UPDATE t SET v = 'synced' WHERE id = 1"); await h.boundary(); };
+
+test('#4568 the plugin status that a job set before its send stays when a later job fails', async (t) => {
+	const s = pluginSite();
+	stubFetch(t);
+	await sendLeg(s, async (h) => {
+		await activate(h);
+		h.write("INSERT INTO t (id, v) VALUES (2, 'job 2')");
+		h.fail();
+	});
+	assert.equal(plugins(s), 'job 1');
+	assert.deepEqual(rows(s), ['synced']);
+	assert.equal(s.u.pluginStatusHeld(), false);
+});
+
+test('#4568 the plugin status that a job set before its send stays through a restart in a later job', async () => {
+	const s = pluginSite();
+	await s.start('cron-1');
+	s.u.cronLeg(s.storage);
+	await activate({ write: s.write, post: () => s.u.commitPoint(s.db, 'http'), boundary: () => s.u.cronBoundary() });
+	s.write("INSERT INTO t (id, v) VALUES (2, 'job 2')");
+	const next = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true });
+	assert.ok(next.recover(s.db, s.storage));
+	assert.equal(plugins(s), 'job 1');
+	assert.deepEqual(rows(s), ['synced']);
+});
+
+test('#4568 a plugin status set after the send is not restored by a later job', async (t) => {
+	const s = pluginSite();
+	stubFetch(t);
+	await sendLeg(s, async (h) => {
+		await h.post();
+		setPlugins(h, 'after the send');
+		await h.boundary();
+		h.write("INSERT INTO t (id, v) VALUES (2, 'job 2')");
+		h.fail();
+	});
+	assert.equal(plugins(s), 'after the send');
+});
+
+test('#4568 a held options-cache set runs at the send of a cron run, not before a commit that fails', async () => {
+	const s = pluginSite();
+	await s.start('cron-1');
+	s.u.cronLeg(s.storage);
+	setPlugins(s, 'job 1');
+	const ran = [];
+	assert.equal(s.u.defer(() => ran.push('set'), s.u.pluginStatusHeld(), 'k'), true);
+	s.ctl.failOn = /DELETE FROM _wp_plugin_hold/;
+	assert.throws(() => s.u.commitPoint(s.db, 'http'));
+	s.ctl.failOn = null;
+	assert.deepEqual([ran, s.u.pluginStatusHeld()], [[], true]);
+	s.u.commitPoint(s.db, 'http');
+	assert.deepEqual([ran, s.u.pluginStatusHeld()], [['set'], false]);
+});
+
+test('#4568 after the cron run a mail closes no frame of a page request', async () => {
+	const s = site();
+	const env = { MAIL_FROM: 'shop@store-under-test.com', EMAIL: { send: async () => ({}) } };
+	const mail = tickMailFor(env, null, () => 0, {}, {});
+	await sendLeg(s, async () => {}, { mail });
+	await s.start('page');
+	s.write("UPDATE t SET v = 'half' WHERE id = 1");
+	await mail.op({ to: 'a@buyer-under-test.com', subject: 'x', message: 'x', wp_cron: 1 });
+	assert.equal(s.u.frameOpen(), true);
+});
+
+test('#4568 a restart after a DDL in a cron run restores the plugin status, as #938 does', async () => {
+	const s = pluginSite();
+	await s.start('cron-1');
+	s.u.cronLeg(s.storage);
+	setPlugins(s, 'activating');
+	s.u.commitPoint(s.db, 'ddl');
+	s.write("UPDATE t SET v = 'half' WHERE id = 1"); // opens the frame again, so the restart has a log to undo
+	const next = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true });
+	next.recover(s.db, s.storage);
+	assert.equal(plugins(s), 'before'); // kept by the DDL point, restored by the hold, as after a restart of a request
+	assert.equal(s.value(), 'v7200');
+	assert.equal(next.pluginStatusHeld(), false);
 });

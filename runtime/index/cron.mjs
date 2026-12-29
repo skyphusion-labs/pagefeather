@@ -113,6 +113,7 @@ export async function cronFrame(frame, fn, x, mail = null) {
 			x.dropRuntime(); // the runtime saw the failure; the next leg boots a new one
 		}
 	} finally {
+		if (mail) mail.sending = null; // #4568: after the run, a mail must not close a frame that another request armed
 		// Close inside the lock. An ended leg no longer owns the frame or mail.
 		if (myEpoch === x.runEpoch() && txnEndStrict(frame.sql, frame.storage, x.undo, x.fault) !== null) {
 			// #4157: recovery is still pending. Count one failed close, not a known number of statements.

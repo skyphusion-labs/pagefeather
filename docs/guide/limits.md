@@ -720,7 +720,7 @@ What is not covered:
 - A GET call that changes data at another service is not a send.
 - The `/_runcron` operator command is a request, so it follows the page rules above.
 
-We tested this with an injected failure in a local test, not on a hosted site.
+We tested this with a fake site and an injected failure, not on a hosted site. It is not yet measured with the real Action Scheduler.
 
 A full storage on a hosted site does not fail a statement. These rules do not apply to it. See [When the site storage is full](#when-the-site-storage-is-full).
 

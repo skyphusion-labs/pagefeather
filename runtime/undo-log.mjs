@@ -609,12 +609,13 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		}
 		deferred = again.concat(deferred);
 	}
-	function frameKeep(db, state, storage, logOn = false) {
+	function frameKeep(db, state, storage, logOn = false, dropHolds = false) {
 		atOnce(storage, () => {
 			// The row holds the point count, which a proof of rollback reads.
 			frameRow(db, armedReq, state);
 			setIdle(db);
 			own(db.exec('DELETE FROM _wp_undo'));
+			if (dropHolds) own(db.exec('DELETE FROM _wp_plugin_hold WHERE req = ?', armedReq)); // #4568: not caught
 			if (logOn) setActive(db, true);
 		});
 		// #4862: memory follows the commit. A failed close leaves the frame as it was: open, and logging.
@@ -765,7 +766,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		},
 		/** #4568: the run starts its next job, so its next write opens a frame again. A PHP transaction open now keeps the hold. */
 		cronBoundary() {
-			if (legStorage && !txnFrames) held = false;
+			if (!txnFrames) held = false; // held is set only in a cron run, so a page request is not affected
 		},
 		/** #4543: true after this request sent something that a rollback cannot undo (an outbound write, an R2 copy or delete). */
 		sentOutside: () => sentOutside,
@@ -871,21 +872,26 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			}
 			// #4568: in a cron run the row is written with no frame open too, as 'kept', so no probe reads the run as undone.
 			// A PHP transaction open now stays logged, so its ROLLBACK still works.
+			// The run's plugin-status holds go in the same transaction: what they would restore is kept now, also after
+			// cronBoundary() opens the next frame of this run.
 			if (inLeg) setupAtOnce(db, legStorage);
 			points++;
 			kinds.push(kind);
 			try {
-				frameKeep(db, inLeg ? 'kept' : 'open', inLeg ? legStorage : frameStorage, inLeg && !!txnFrames);
+				frameKeep(db, inLeg ? 'kept' : 'open', inLeg ? legStorage : frameStorage, inLeg && !!txnFrames, inLeg);
 			} catch (e) {
 				points--; // the caller does not send: the throw stops it
 				kinds.pop();
 				throw e;
 			}
 			if (sends) sentOutside = true;
-			if (inLeg) held = true;
+			if (inLeg) {
+				held = true;
+				pluginHeld = false; // after the commit: a failed one leaves the hold, and the held sets, as they were
+			}
 			counts.points++;
 			forgetLostTxn();
-			flushDeferred(false);
+			flushDeferred(inLeg); // in a cron run no hold is left, so a held options-cache set is true now
 			r2ForgetOf(db, armedReq); // #1039: what is kept at a point keeps its files (a kept row may point at them)
 		},
 		/**
@@ -1139,6 +1145,9 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			const n = undoTo(db, storage, 0, true, true);
 			own(db.exec('DELETE FROM _wp_undo'));
 			txnFrames = null;
+			// #4568: before the rows are relabelled. A hold that is left is of the job after the last send, so it is restored,
+			// also when the row is then named 'kept' for what an earlier point kept (a DDL, #938).
+			restoreAllPluginHolds(db);
 			let req = null;
 			try {
 				const r = [...db.exec("SELECT req FROM _wp_frame WHERE state = 'open' ORDER BY t DESC, rowid DESC LIMIT 1").raw()];
@@ -1160,7 +1169,6 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			for (const r of shapes) byReq[r.req ?? 'null'] = (byReq[r.req ?? 'null'] || 0) + 1;
 			log({ m: 'frame-recover-rows', frameReq: req, undone: n, rows: shapes.slice(0, RECOVER_ROWS_MAX), truncated: shapes.length > RECOVER_ROWS_MAX, byReq, cross: shapes.filter((r) => r.req !== req).length });
 			log({ m: 'frame-recover', active: 1, tables: true, frames: framesOn(), undone: n, req, relabeled, rebuilt });
-			restoreAllPluginHolds(db);
 			const r2 = r2KeysOf(db, req);
 			recovered = true;
 			stranded = false;
