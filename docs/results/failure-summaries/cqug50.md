@@ -1,0 +1,324 @@
+# Failure summaries of round cqug50: date 2026-12-29, main 89e0ed91cdee82f949844253e9550b1f4658bc64, mode round
+## p-approach-a wp: READ, 15 written, 0 over, 8 masked
+- `cache-control-headers-directives.test.js > Cache Control header directives > No private directive present in cache control when user not logged in.`: other, line 21, column 30, 3609 ms, run 0, 0 other
+  - error: `Error: expect(received).not.toContain(expected) (url) indexOf / Expected substring: not no-cache / Received string: no-cache`
+- `empty-trash.test.js > Empty Trash > Empty Trash`: other, line -, column -, 780 ms, run 0, 0 other
+  - error: `message: No route was found matching the URL and request method. ,`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x220\x22`: command-failed, line 13, column 46, 6538 ms, run 0, 0 other
+  - error: `Error: Command failed: /usr/bin/node (long).js exec --user wp_php cli wp --path=/var/www/src --url=(url) eval`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22Barry/Gary\x22`: command-failed, line 13, column 46, 8978 ms, run 0, 0 other
+  - error: `Error: Command failed: /usr/bin/node (long).js exec --user wp_php cli wp --path=/var/www/src --url=(url) eval`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22\x22`: command-failed, line 13, column 46, 6664 ms, run 0, 0 other
+  - error: `Error: Command failed: /usr/bin/node (long).js exec --user wp_php cli wp --path=/var/www/src --url=(url) eval`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > creates every image size when two sizes share dimensions`: other, line 233, column 65, 19374 ms, run 0, 0 other
+  - error: `Error: expect(received).toEqual(expected) (url) deep equality / Expected: ArrayContaining e2e-shared-a , e2e-shared-b / Received: medium , t`
+- `media-upload.test.js > uploads a JPEG and shows the completed attachment`: timeout, line 49, column 38, 20216 ms, run 0, 0 other
+  - error: `TimeoutError: page.waitForResponse: Timeout 10000 ms exceeded while waiting for event response`
+- `plugins.test.js > Plugin management > deletes an inactive plugin after confirmation`: timeout, line 27, column 4, 15283 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `plugins.test.js > Plugin management > replaces an installed plugin with an uploaded version`: timeout, line 27, column 4, 14275 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `plugins.test.js > Plugin management > uploads, activates and deactivates a plugin`: timeout, line 27, column 4, 13504 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `theme-activation.test.js > Theme activation > activates an installed theme from its card`: timeout, line 31, column 3, 17299 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `themes.test.js > Theme management > deletes an inactive theme from its details`: timeout, line 36, column 3, 14802 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `themes.test.js > Theme management > replaces an installed theme with an uploaded version`: timeout, line 36, column 3, 14222 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `themes.test.js > Theme management > searches for an installed theme`: timeout, line 36, column 3, 15885 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `themes.test.js > Theme management > shows an empty result when searching for a missing theme`: timeout, line 36, column 3, 16463 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+## p-approach-a wc: READ, 31 written, 0 over, 1 masked
+- `analytics/analytics-overview.spec.ts > Analytics pages > a user should see 3 sections by default - Performance, Charts, and Leaderboards`: timeout, line 180, column 16, 11456 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `basic/page-loads.spec.ts > can load Products > All Products page`: timeout, line 275, column 15, 12116 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `cart/cart.spec.ts > can add and remove products, increase quantity and proceed to checkout - blocks cart`: other, line 167, column 5, 38111 ms, run 0, 0 other
+  - error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 1: other, line 196, error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 3: other, line 167, error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+- `cart/cart.spec.ts > can undo product removal in classic cart`: other, line 88, column 4, 37558 ms, run 0, 0 other
+  - error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 1: other, line 88, error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 2: other, line 88, error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+- `checkout/checkout-link.spec.ts > Checkout Link Endpoint > Guest user > Guest user redirected to checkout with correct cart`: timeout, line 75, column 16, 25076 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 5: timeout, line 75, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `checkout/checkout.spec.ts > customer can login at checkout and place the order with a different shipping address blocks checkout`: other, line 83, column 2, 42387 ms, run 0, 0 other
+  - error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 1: other, line 101, error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+- `checkout/checkout.spec.ts > customer can login at checkout and place the order with a different shipping address classic checkout`: other, line 83, column 2, 31844 ms, run 0, 0 other
+  - error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 3: other, line 83, error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 4: other, line 83, error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+- `checkout/checkout.spec.ts > guest can checkout paying with cash on delivery on blocks checkout`: other, line 83, column 2, 28693 ms, run 0, 0 other
+  - error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+- `checkout/checkout.spec.ts > guest can checkout paying with cash on delivery on classic checkout`: other, line 83, column 2, 25388 ms, run 0, 0 other
+  - error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 2: other, line 83, error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 3: other, line 101, error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+  - repeat 5: other, line 83, error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+- `checkout/checkout.spec.ts > guest can create an account at checkout on blocks checkout`: other, line 101, column 4, 43767 ms, run 0, 0 other
+  - error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+  - repeat 1: other, line 101, error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+  - repeat 2: other, line 101, error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+- `checkout/checkout.spec.ts > logged in customer can checkout with default addresses and direct bank transfer on blocks checkout`: other, line 101, column 4, 52965 ms, run 0, 0 other
+  - error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+  - repeat 5: other, line 101, error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+- `email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can edit and save content`: timeout, line 111, column 29, 11712 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can preview in new tab`: timeout, line 72, column 9, 30249 ms, run 0, 0 other
+  - error: `TimeoutError: page.waitForEvent: Timeout 10000 ms exceeded while waiting for event popup`
+- `email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can send test email`: timeout, line 89, column 29, 11536 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `email-editor/email-editor-reset-template.spec.ts > WooCommerce Email Editor Reset Template > Can reset a customized email template to default`: other, line 127, column 5, 40195 ms, run 0, 0 other
+  - error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+- `email/editor-tracking-selectors.spec.ts > WooCommerce Email Editor Tracking Selectors > Check selectors for tracking events`: other, line 64, column 5, 41775 ms, run 0, 0 other
+  - error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+- `email/settings-email-listing.spec.ts > WooCommerce Email Settings List View > Preview action renders the file template for emails without a saved post`: other, line 150, column 25, 12018 ms, run 0, 0 other
+  - error: `Error: expect(page).toHaveURL(expected) failed / Expected pattern: (long) / Error: TypeError: Cannot read properties of null (reading href )`
+- `email/settings-email.spec.ts > WooCommerce Email Settings > See email preview`: timeout, line 44, column 14, 14169 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 1: other, line 45, error: `Error: expect(received).toBeTruthy() / Received: false`
+  - repeat 2: other, line 45, error: `Error: expect(received).toBeTruthy() / Received: false`
+  - repeat 3: other, line 45, error: `Error: expect(received).toBeTruthy() / Received: false`
+  - repeat 4: other, line 45, error: `Error: expect(received).toBeTruthy() / Received: false`
+  - repeat 5: other, line 45, error: `Error: expect(received).toBeTruthy() / Received: false`
+- `onboarding/add-product-task.spec.ts > Add Product Task > Add product task displays options for different product types`: other, line 98, column 5, 20373 ms, run 0, 0 other
+  - error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+- `onboarding/setup-checklist.spec.ts > Can connect to WooCommerce.com`: timeout, line 155, column 46, 32705 ms, run 0, 0 other
+  - error: `TimeoutError: page.waitForResponse: Timeout 10000 ms exceeded while waiting for event response`
+  - repeat 4: timeout, line 32, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 5: timeout, line 32, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `order/create-order.spec.ts > WooCommerce Orders > Add new order > can create a simple guest order`: timeout, line 336, column 15, 19053 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 1: timeout, line 336, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `order/order-coupon.spec.ts > WooCommerce Orders > Apply Coupon > can remove a coupon`: timeout, line 124, column 15, 11332 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 1: timeout, line 124, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 4: timeout, line 124, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `product/create-variations.spec.ts > Add variations > can generate variations from product attributes`: other, line 70, column 31, 21098 ms, run 0, 0 other
+  - error: `Error: expect(locator).toHaveCount(expected) failed / Expected: 8 / Received: 0`
+  - repeat 1: timeout, line 40, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 2: other, line 70, error: `Error: expect(locator).toHaveCount(expected) failed / Expected: 8 / Received: 0`
+  - repeat 3: other, line 70, error: `Error: expect(locator).toHaveCount(expected) failed / Expected: 8 / Received: 0`
+  - repeat 4: other, line 70, error: `Error: expect(locator).toHaveCount(expected) failed / Expected: 8 / Received: 0`
+  - repeat 5: other, line 70, error: `Error: expect(locator).toHaveCount(expected) failed / Expected: 8 / Received: 0`
+- `product/create-variations.spec.ts > Add variations > can manually add a variation`: timeout, line 40, column 3, 0 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `product/product-create-simple.spec.ts > can create a simple virtual product`: timeout, line 102, column 16, 15134 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `product/product-tags-attributes.spec.ts > Browse product tags and attributes from the product page > can see products showcase`: timeout, line 305, column 4, 25118 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `product/update-variations.spec.ts > Update variations > can individually edit variations`: timeout, line 179, column 4, 0 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `settings/colour-picker-swatch-height.spec.ts > Colour picker swatch height on Email settings > colour swatch is correctly sized with WP 7.0 body class`: other, line 23, column 26, 19543 ms, run 0, 0 other
+  - error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+- `settings/consumer-token.spec.ts > admin can manage consumer keys`: timeout, line 21, column 14, 11702 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `wp-core/create-page.spec.ts > Can create a new page > can create new page`: timeout, line 28, column 24, 12960 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `wp-core/create-post.spec.ts > Can create a new post > can create new post`: timeout, line 26, column 24, 16874 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+## p-approach-a wc-api: READ, 0 written, 0 over, 0 masked
+## p-paid-dosql wp: NO_SUMMARY, 0 written, 0 over, 0 masked
+## w-kind-a wp: READ, 15 written, 0 over, 8 masked
+- `cache-control-headers-directives.test.js > Cache Control header directives > No private directive present in cache control when user not logged in.`: other, line 21, column 30, 5422 ms, run 0, 0 other
+  - error: `Error: expect(received).not.toContain(expected) (url) indexOf / Expected substring: not no-cache / Received string: no-cache`
+- `empty-trash.test.js > Empty Trash > Empty Trash`: other, line -, column -, 1442 ms, run 0, 0 other
+  - error: `message: No route was found matching the URL and request method. ,`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x220\x22`: command-failed, line 13, column 46, 7159 ms, run 0, 0 other
+  - error: `Error: Command failed: /usr/bin/node (long).js exec --user wp_php cli wp --path=/var/www/src --url=(url) eval`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22Barry/Gary\x22`: command-failed, line 13, column 46, 6169 ms, run 0, 0 other
+  - error: `Error: Command failed: /usr/bin/node (long).js exec --user wp_php cli wp --path=/var/www/src --url=(url) eval`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22\x22`: command-failed, line 13, column 46, 6850 ms, run 0, 0 other
+  - error: `Error: Command failed: /usr/bin/node (long).js exec --user wp_php cli wp --path=/var/www/src --url=(url) eval`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > creates every image size when two sizes share dimensions`: other, line 233, column 65, 17635 ms, run 0, 0 other
+  - error: `Error: expect(received).toEqual(expected) (url) deep equality / Expected: ArrayContaining e2e-shared-a , e2e-shared-b / Received: medium , t`
+- `media-upload.test.js > uploads a JPEG and shows the completed attachment`: timeout, line 49, column 38, 15587 ms, run 0, 0 other
+  - error: `TimeoutError: page.waitForResponse: Timeout 10000 ms exceeded while waiting for event response`
+- `plugins.test.js > Plugin management > deletes an inactive plugin after confirmation`: timeout, line 27, column 4, 16046 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `plugins.test.js > Plugin management > replaces an installed plugin with an uploaded version`: timeout, line 27, column 4, 13732 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `plugins.test.js > Plugin management > uploads, activates and deactivates a plugin`: timeout, line 27, column 4, 14036 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `theme-activation.test.js > Theme activation > activates an installed theme from its card`: timeout, line 31, column 3, 18792 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `themes.test.js > Theme management > deletes an inactive theme from its details`: timeout, line 36, column 3, 17038 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `themes.test.js > Theme management > replaces an installed theme with an uploaded version`: timeout, line 36, column 3, 17811 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `themes.test.js > Theme management > searches for an installed theme`: timeout, line 36, column 3, 15225 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `themes.test.js > Theme management > shows an empty result when searching for a missing theme`: timeout, line 36, column 3, 17120 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+## w-kind-a wc: READ, 47 written, 0 over, 2 masked
+- `analytics/analytics-overview.spec.ts > Analytics pages > a user should see 3 sections by default - Performance, Charts, and Leaderboards`: timeout, line 180, column 16, 12752 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `analytics/analytics-overview.spec.ts > Analytics pages > should allow a user to remove a section`: timeout, line 180, column 16, 11388 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 5: timeout, line 180, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `analytics/analytics-settings.spec.ts > Analytics Settings - Scheduled Import > should show Immediate mode by default when option is not set`: timeout, line 28, column 16, 10735 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `basic/page-loads.spec.ts > can load Products > Add new product page`: timeout, line 275, column 15, 11291 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 1: timeout, line 275, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 4: timeout, line 275, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `basic/page-loads.spec.ts > can load Products > All Products page`: timeout, line 275, column 15, 10897 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 1: timeout, line 275, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 3: timeout, line 275, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `checkout/checkout.spec.ts > customer can login at checkout and place the order with a different shipping address classic checkout`: other, line 83, column 2, 33125 ms, run 0, 0 other
+  - error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 1: timeout, line 366, error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+  - repeat 2: other, line 83, error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 4: other, line 83, error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+- `checkout/checkout.spec.ts > guest can create an account at checkout on blocks checkout`: other, line 101, column 4, 54793 ms, run 0, 0 other
+  - error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+  - repeat 1: other, line 83, error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 2: other, line 83, error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 3: other, line 83, error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 4: other, line 101, error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+  - repeat 5: other, line 101, error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+- `checkout/checkout.spec.ts > guest can create an account at checkout on classic checkout`: other, line 83, column 2, 24811 ms, run 0, 0 other
+  - error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 1: other, line 83, error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 2: other, line 101, error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+  - repeat 3: other, line 83, error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 5: other, line 83, error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+- `coupons/cart-checkout-coupons.spec.ts > Cart applying coupons > applies a coupon via the classic cart form`: other, line 80, column 4, 7211 ms, run 0, 0 other
+  - error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+- `coupons/cart-checkout-restricted-coupons.spec.ts > Cart \x26 Checkout Restricted Coupons > rejected coupon surfaces its error in cart and checkout`: other, line 174, column 5, 7133 ms, run 0, 0 other
+  - error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+  - repeat 4: other, line 187, error: `Error: locator.waitFor: Error: strict mode violation: getByRole( alert ) resolved to 2 elements:`
+- `email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can edit and save content`: timeout, line 111, column 3, 28509 ms, run 0, 0 other
+  - error: `TimeoutError: locator.waitFor: Timeout 20000 ms exceeded.`
+- `email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can preview in new tab`: timeout, line 72, column 9, 32015 ms, run 0, 0 other
+  - error: `TimeoutError: page.waitForEvent: Timeout 10000 ms exceeded while waiting for event popup`
+- `email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can send test email`: timeout, line 89, column 29, 10976 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can use personalization tags in the Button block`: timeout, line 161, column 29, 13189 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 1: timeout, line 161, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 2: timeout, line 161, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 3: timeout, line 161, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 4: timeout, line 168, error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+  - repeat 5: timeout, line 168, error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `email-editor/email-editor-reset-template.spec.ts > WooCommerce Email Editor Reset Template > Can reset a customized email template to default`: other, line 127, column 5, 46807 ms, run 0, 0 other
+  - error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+- `email-editor/email-editor-settings-sidebar.spec.ts > WooCommerce Email Editor Settings Sidebar Integration > Can update email status`: other, line 55, column 5, 40301 ms, run 0, 0 other
+  - error: `Error: expect(locator).toContainText(expected) failed / Expected substring: Inactive / Received string: Active`
+  - repeat 1: timeout, line 39, error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+  - repeat 2: timeout, line 34, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 5: timeout, line 34, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `email-editor/update-propagation/core-flows.spec.ts > Update propagation \u2014 core flows > Review drawer: pick per-conflict yours vs core and apply`: timeout, line 391, column 14, 27485 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 1: timeout, line 391, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 2: timeout, line 391, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 3: timeout, line 391, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 4: timeout, line 391, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 5: timeout, line 391, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `email-editor/update-propagation/core-flows.spec.ts > Update propagation \u2014 core flows > \x40pr Update-available indicator appears on email list and in editor`: timeout, line 149, column 14, 31817 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 1: timeout, line 149, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 3: timeout, line 149, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `email/editor-tracking-selectors.spec.ts > WooCommerce Email Editor Tracking Selectors > Check selectors for tracking events`: other, line 56, column 5, 34575 ms, run 0, 0 other
+  - error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+- `email/order-emails-block-editor.spec.ts > saved email is sent from the customized post`: other, line 140, column 4, 29986 ms, run 0, 0 other
+  - error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+  - repeat 1: timeout, line 134, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 5: other, line 140, error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+- `email/settings-email-listing.spec.ts > WooCommerce Email Settings List View > Preview action renders the file template for emails without a saved post`: other, line 150, column 25, 13891 ms, run 0, 0 other
+  - error: `Error: expect(page).toHaveURL(expected) failed / Expected pattern: (long) / Error: TypeError: Cannot read properties of null (reading href )`
+- `email/settings-email.spec.ts > WooCommerce Email Settings > Choose image in email image url field`: timeout, line 300, column 14, 11430 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 1: timeout, line 300, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `email/settings-email.spec.ts > WooCommerce Email Settings > See email preview`: other, line 52, column 38, 10803 ms, run 0, 0 other
+  - error: `Error: expect(received).toContain(expected) (url) indexOf / Expected substring: Your WooCommerce Core E2E Test Suite order has been received`
+  - repeat 1: timeout, line 44, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `onboarding/add-product-task.spec.ts > Add Product Task > Add product task displays options for different product types`: timeout, line 93, column 14, 11707 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `onboarding/add-product-task.spec.ts > Add Product Task > Products page redirects to add product task when no products exist`: timeout, line 126, column 14, 10840 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 1: timeout, line 126, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 2: timeout, line 126, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `onboarding/add-product-task.spec.ts > Add Product Task > Products page redirects to add product task when no products exist and task list is hidden`: timeout, line 203, column 14, 11791 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `onboarding/add-product-task.spec.ts > Add Product Task > Products page shows products table when products exist`: timeout, line 169, column 14, 14945 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+  - repeat 4: timeout, line 169, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `onboarding/setup-checklist.spec.ts > Can connect to WooCommerce.com`: timeout, line 141, column 14, 23177 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `onboarding/setup-checklist.spec.ts > Can hide the task list`: timeout, line 32, column 14, 12281 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `order/customer-payment-page.spec.ts > WooCommerce Merchant Flow: Orders > Customer Payment Page > can pay for the order through the customer payment page`: timeout, line 120, column 16, 11471 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `order/order-coupon.spec.ts > WooCommerce Orders > Apply Coupon > can remove a coupon`: timeout, line 124, column 15, 11878 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `order/order-item-quantity-validation.spec.ts > Order item quantity validation > the Update button shows a validation message for an invalid item quantity`: timeout, line 118, column 15, 18452 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `order/order-item-quantity-validation.spec.ts > Order item quantity validation > the add products modal blocks a negative quantity and stays open`: timeout, line 91, column 15, 18232 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `order/order-refund.spec.ts > WooCommerce Orders > Refund and restock an order item > can update order after refunding item without automatic stock adjustment`: timeout, line 216, column 15, 11653 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `product/create-variable-product.spec.ts > Add variable product > can create a variable product`: timeout, line 97, column 39, 28271 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `product/create-variations.spec.ts > Add variations > can generate variations from product attributes`: timeout, line 40, column 3, 0 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `product/product-create-simple.spec.ts > can create a simple downloadable product`: timeout, line 102, column 16, 15104 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `product/product-create-simple.spec.ts > can create a simple non virtual product`: timeout, line 102, column 16, 15906 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `product/product-create-simple.spec.ts > can create a simple virtual product`: timeout, line 102, column 16, 14201 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `product/product-grouped-stock-status.spec.ts > resets external product stock settings and keeps it visible when out-of-stock products are hidden`: timeout, line 127, column 14, 24053 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `product/product-linked-products.spec.ts > Products > Related products > add up-sells`: timeout, line 56, column 16, 26399 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `product/product-reviews.spec.ts > Product Reviews > Merchant manages reviews > can approve a product review`: other, line 238, column 36, 33507 ms, run 0, 0 other
+  - error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+- `product/product-tags-attributes.spec.ts > Browse product tags and attributes from the product page > can see products showcase`: timeout, line 303, column 24, 11847 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `product/update-variations.spec.ts > Update variations > waits for unsaved variation changes before bulk editing`: timeout, line 429, column 15, 11257 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `settings/colour-picker-swatch-height.spec.ts > Colour picker swatch height on Email settings > colour swatch is correctly sized with WP 7.0 body class`: other, line 23, column 26, 18406 ms, run 0, 0 other
+  - error: `Error: expect(locator).toBeVisible() failed / Expected: visible / Error: element(s) not found`
+- `wp-core/create-page.spec.ts > Can create a new page > can create new page`: timeout, line 28, column 24, 13014 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+- `wp-core/create-post.spec.ts > Can create a new post > can create new post`: timeout, line 26, column 24, 13126 ms, run 0, 0 other
+  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
+## w-kind-a wc-api: READ, 0 written, 0 over, 0 masked
+## w-b-dosql wp: READ, 15 written, 0 over, 8 masked
+- `cache-control-headers-directives.test.js > Cache Control header directives > No private directive present in cache control when user not logged in.`: other, line 21, column 30, 2756 ms, run 0, 0 other
+  - error: `Error: expect(received).not.toContain(expected) (url) indexOf / Expected substring: not no-cache / Received string: no-cache`
+- `empty-trash.test.js > Empty Trash > Empty Trash`: other, line -, column -, 946 ms, run 0, 0 other
+  - error: `message: No route was found matching the URL and request method. ,`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x220\x22`: command-failed, line 13, column 46, 4738 ms, run 0, 0 other
+  - error: `Error: Command failed: /usr/bin/node (long).js exec --user wp_php cli wp --path=/var/www/src --url=(url) eval`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22Barry/Gary\x22`: command-failed, line 13, column 46, 5043 ms, run 0, 0 other
+  - error: `Error: Command failed: /usr/bin/node (long).js exec --user wp_php cli wp --path=/var/www/src --url=(url) eval`
+- `general-settings-invalid-timezone.test.js > Settings -> General > Does not allow saving an invalid timezone string with \x22\x22`: command-failed, line 13, column 46, 4666 ms, run 0, 0 other
+  - error: `Error: Command failed: /usr/bin/node (long).js exec --user wp_php cli wp --path=/var/www/src --url=(url) eval`
+- `media-new-client-side-upload.test.js > Add New Media File client-side uploads > creates every image size when two sizes share dimensions`: other, line 233, column 65, 18469 ms, run 0, 0 other
+  - error: `Error: expect(received).toEqual(expected) (url) deep equality / Expected: ArrayContaining e2e-shared-a , e2e-shared-b / Received: thumbnail`
+- `media-upload.test.js > uploads a JPEG and shows the completed attachment`: timeout, line 49, column 38, 20462 ms, run 0, 0 other
+  - error: `TimeoutError: page.waitForResponse: Timeout 10000 ms exceeded while waiting for event response`
+- `plugins.test.js > Plugin management > deletes an inactive plugin after confirmation`: timeout, line 27, column 4, 14510 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `plugins.test.js > Plugin management > replaces an installed plugin with an uploaded version`: timeout, line 27, column 4, 14530 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `plugins.test.js > Plugin management > uploads, activates and deactivates a plugin`: timeout, line 27, column 4, 12068 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `theme-activation.test.js > Theme activation > activates an installed theme from its card`: timeout, line 31, column 3, 13301 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `themes.test.js > Theme management > deletes an inactive theme from its details`: timeout, line 36, column 3, 12378 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `themes.test.js > Theme management > replaces an installed theme with an uploaded version`: timeout, line 36, column 3, 13714 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `themes.test.js > Theme management > searches for an installed theme`: timeout, line 36, column 3, 13826 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
+- `themes.test.js > Theme management > shows an empty result when searching for a missing theme`: timeout, line 36, column 3, 14174 ms, run 0, 0 other
+  - error: `TimeoutError: locator.click: Timeout 10000 ms exceeded.`
