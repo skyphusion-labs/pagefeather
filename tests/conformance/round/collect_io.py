@@ -179,6 +179,13 @@ class RoundStore:
             raise Refused("OUTBOX_WORD", "the undelivered artifact and the saved state differ")
         return out, tries, close
 
+    def newer_tags(self, run_id):
+        """The tags of the rounds that were made after this one (#4760), from their verified records: the rows of this one go above theirs."""
+        mine = REC.read_record(self, self.key, run_id)["created"]
+        ids = {m.group(1) for k in self.list_keys(REC.RECORD_PREFIX) for m in [re.fullmatch(r"run/(run[0-9a-f]{12})/h/[^/]+", k)] if m}
+        recs = [REC.read_record(self, self.key, rid) for rid in sorted(ids - {run_id})]
+        return sorted({r["stems"][0]["stem"][:6] for r in recs if r is not None and r["created"] > mine})
+
     def drop_outbox(self, run_id):
         """Delivered: the object goes, so no later pass gives it again."""
         self.delete(OB.key_for(run_id))

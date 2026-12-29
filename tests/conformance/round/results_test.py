@@ -217,6 +217,12 @@ class Artifact(unittest.TestCase):
 
 
 class Files(unittest.TestCase):
+    def test_apply_rows_puts_an_older_round_above_the_rows_of_a_newer_one(self):
+        t = "| Id |\n| --- |\n| a box `cqaaaap-b01` |\n| b box `cqbbbbw-b02` |\n| c box `cqbbbbp-b01` |\n\n[x]: y"
+        out = R.apply_rows(t, ["| late |"], newer=["cqbbbb"]).split("\n")
+        self.assertEqual(out.index("| late |"), 3)
+        self.assertEqual(R.apply_rows(t, ["| late |"], newer=["cqzzzz"]).split("\n").index("| late |"), 5)
+
     def test_apply_rows_appends_after_the_table_before_the_links(self):
         t = "# Results\n\n| Id | a |\n| --- | --- |\n| x | y |\n\n[link](a)\n"
         out = R.apply_rows(t, ["| new | row |"])
@@ -376,6 +382,15 @@ class ReadmeMarker(unittest.TestCase):   # the REAL generator, the real README a
         self.assertNotEqual(out, self.readme)
         self.assertEqual(self.generate(out, results), out)   # regenerating what COLLECT wrote gives the same bytes
         self.assertEqual(R.apply_readme(out, results), out)
+
+    def test_a_late_round_keeps_the_newer_counts_in_the_readme(self):
+        newer, _ = R.build_rows(INFO)
+        older = [re.sub(r"\*\*\d+ expected, \d+ unexpected of \d+\*\*", "**3 expected, 0 unexpected of 991**", r).replace(INFO["tag"], "cq0ld0") for r in newer]
+        merged = R.apply_rows(self.results, newer)
+        want = R.apply_readme(self.readme, merged)
+        self.assertNotIn("3 of 991", want)
+        self.assertIn("3 of 991", R.apply_readme(self.readme, R.apply_rows(merged, older)))   # appended last, it replaces the newer round
+        self.assertNotIn("3 of 991", R.apply_readme(self.readme, R.apply_rows(merged, older, newer=[INFO["tag"]])))
 
     def test_a_suite_canary_leaves_the_readme_byte_equal(self):   # #4731: one conformance table; a canary or nightly round does not touch the README
         rows, _ = R.build_rows(dict(INFO, mode="canary"))

@@ -192,6 +192,7 @@ def _redeliver(store, first, out):
     for run_id in sorted(r for r in ids if first is None or r == first):
         try:
             got = store.read_outbox(run_id)
+            newer = [] if got is None else store.newer_tags(run_id)
         except Exception:   # noqa: BLE001
             bad.append(run_id)
             continue
@@ -213,6 +214,9 @@ def _redeliver(store, first, out):
             out.update(kept)
             out["codes"] = kept["codes"] + codes + ["REDELIVERY"]
             out["issues"] = (kept["issues"] + issues)[:30]
+            out["kept_issues"] = len(kept["issues"])   # only these count a closed issue: the others are of this pass
+            if newer:
+                out["newer"] = newer
         break
     if bad:
         out["codes"].append("OUTBOX_UNREADABLE")

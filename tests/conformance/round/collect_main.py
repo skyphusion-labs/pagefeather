@@ -176,12 +176,12 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
         return 1
     api = api or _app_api(GH_APP_ID, key)
     seen = set()
-    again = "REDELIVERY" in out["codes"]   # #4760: an issue of an earlier delivery counts also when a person closed it
-    for i in out["issues"]:
+    again = bool({"REDELIVERY", "DELIVERY_GAVE_UP"} & set(out["codes"]))   # #4760: the verdict of an earlier delivery counts also when a person closed its issue
+    for n, i in enumerate(out["issues"]):
         if i["title"] in seen:   # the search index lags by seconds: two issues of one title in one artifact are posted once (ernst #2778 note 4)
             continue
         seen.add(i["title"])
-        print("issue", R.open_issue(api, i, again))
+        print("issue", R.open_issue(api, i, n < out.get("kept_issues", 0)))
     if out["closed"] and out["verdict"]["verdict"] != VD.PASS:
         print("issue", R.open_issue(api, VD.issue(out["tag"], out["verdict"]), again))
     wants_pr = out["closed"] and (out["rows"] or out.get("latency") or out.get("failures"))
@@ -189,10 +189,12 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
     if made is not None:
         print("pr exists", made)
     elif wants_pr:
-        files = {}
+        files, newer = {}, []
         if out["rows"]:
             out["rows"] = R.release_label(api, out["rows"])   # #4218: from the tag list, never from the artifact; open_pr validates the rows again
-            new_results = R.apply_rows(open(results).read(), out["rows"])
+            old_results = open(results).read()
+            newer = R.newer_in(old_results, out.get("newer", []))
+            new_results = R.apply_rows(old_results, out["rows"], newer)
             files["docs/results.md"] = new_results
             old_readme = open(readme).read()
             new_readme = R.apply_readme(old_readme, new_results, failures_text=R.failures_file(out)[1] if out.get("failures") else None, runs_dir=os.path.join(os.path.dirname(results), "results", "runs"),
@@ -208,7 +210,7 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
         if out.get("failures"):   # #3215: the one failing-test file, built here from the validated names; open_pr refuses an incomplete one before any API call
             path, text = R.failures_file(out)
             files[path] = text
-        print("pr", R.open_pr(api, out, files, redo="outbox" in out))   # redo: existing_pr above read that this round has no PR
+        print("pr", R.open_pr(api, out, files, redo="outbox" in out, newer=newer))   # redo: existing_pr above read that this round has no PR
     return 0
 
 

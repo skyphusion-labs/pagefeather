@@ -102,7 +102,7 @@ SUMMARY_MUTANTS = [   # (name, [edits], tests of summary_collect_test.py that mu
      ["Pass.test_one_failed_read_of_the_summary_is_read_again"]),
     ("a failed summary read is silent", [('        codes.append("SUMMARY_READ")', "        pass", "collect.py")],
      ["Pass.test_a_read_that_keeps_failing_is_named_and_changes_nothing_else"]),
-    ("a summary the check refuses costs the artifact", [('        if str(e) != "OUT_SUMMARY":\n', "        if True:\n", "collect_main.py")],
+    ("a summary the check refuses costs the artifact", [('        if str(e) != "OUT_SUMMARY":\n', "        if True:\n", "collect.py")],
      ["Entry.test_a_summary_the_artifact_check_refuses_never_costs_the_artifact_of_a_closed_round"]),
     ("an issue with no assignee is silent", [('    if not d.get("assignees"):', "    if False:", "results.py")], ["Assignee.test_an_issue_that_github_left_without_the_assignee_is_named"]),
     ("a new names file may use the old form", [("    if not form2 and tag not in OLD_FORM_TAGS:", "    if False:", "../../ci/failure_rows.py")],
@@ -110,7 +110,7 @@ SUMMARY_MUTANTS = [   # (name, [edits], tests of summary_collect_test.py that mu
 ]
 
 
-# #4760. Only the tests of the class Undelivered that need no file outside tests/conformance: the three that open the results PR read README.md and docs/, which the copy lacks.
+# #4760. Each mutant runs in a copy that also holds what the results-pr job reads (repo_copy): README.md, docs/results.md, docs/results/ and tests/ci.
 UNDELIVERED_MUTANTS = [   # (name, [edits], tests of verdict_test.py Undelivered that must go red)
     ("an open record is read as closed", [('rec is None or rec["state"] != "closed":', "rec is None:")], ["test_an_open_record_is_never_read_as_closed"]),
     ("the word of the copy is not compared with the saved word", [('saved is None or saved["word"] != out["verdict"]["verdict"]', "saved is None")],
@@ -136,7 +136,25 @@ UNDELIVERED_MUTANTS = [   # (name, [edits], tests of verdict_test.py Undelivered
     ("the delivered job reads no pin", [("sec = pins.load_secrets(DELIVERED_SECRETS, environ, pins_path)", "sec = dict(environ)", "collect_main.py")],
      ["test_the_delivered_job_deletes_only_what_an_artifact_names_and_only_with_pinned_secrets"]),
     ("a transient error on the saved word is not read again", [("for wait in GET_WAITS:", "for wait in ():", "r2.py")], ["test_two_server_errors_on_the_saved_word_do_not_lose_it"]),
+    ("the newer rounds are not named", [('out["newer"] = newer', "pass", "collect.py")], ["test_a_redelivered_round_names_the_newer_rounds_and_goes_above_their_rows"]),
+    ("a late round goes after the newer rows", [("at = next((i for i, l in enumerate(lines) if _row_of(l, newer)), last + 1)", "at = last + 1", "results.py")],
+     ["test_a_redelivered_round_names_the_newer_rounds_and_goes_above_their_rows"]),
+    ("every issue of a redelivery counts a closed one", [('n < out.get("kept_issues", 0)', "again", "collect_main.py")], ["test_a_closed_issue_does_not_hide_a_problem_of_this_pass"]),
+    ("no issue of the kept copy counts a closed one", [('n < out.get("kept_issues", 0)', "False", "collect_main.py")], ["test_a_closed_issue_of_the_kept_copy_is_not_opened_again"]),
+    ("the give-up pass opens a closed verdict issue again", [('{"REDELIVERY", "DELIVERY_GAVE_UP"}', '{"REDELIVERY"}', "collect_main.py")],
+     ["test_the_give_up_pass_does_not_open_a_closed_verdict_issue_again"]),
 ]
+
+
+def repo_copy(root):
+    """copy_tree at root/tests, plus the repo files that the results-pr job reads. Returns the conformance dir."""
+    conf = copy_tree(os.path.join(root, "tests"))
+    repo = os.path.join(SRC, "..", "..")
+    shutil.copytree(CI_SRC, os.path.join(root, "tests", "ci"), ignore=shutil.ignore_patterns("__pycache__", "*.pyc"), dirs_exist_ok=True)
+    shutil.copytree(os.path.join(repo, "docs", "results"), os.path.join(root, "docs", "results"))
+    shutil.copy2(os.path.join(repo, "docs", "results.md"), os.path.join(root, "docs", "results.md"))
+    shutil.copy2(os.path.join(repo, "README.md"), os.path.join(root, "README.md"))
+    return conf
 
 
 def apply(tree, edits):
@@ -304,10 +322,10 @@ def main():
             rc, red, cnt = run_named(tree, want)
             check(rc == 1 and cnt == len(want) and red == set(want), "%s: rc=%d count=%s red=%s, wanted %s red" % (name, rc, cnt, sorted(red), sorted(want)))
         named = sorted({t for _n, _e, want in UNDELIVERED_MUTANTS for t in want})
-        rc, red, cnt = run_named(os.path.join(tmp, "base", "conformance"), named, "verdict_test.py", "Undelivered.")
+        rc, red, cnt = run_named(repo_copy(os.path.join(tmp, "ubase")), named, "verdict_test.py", "Undelivered.")
         check(rc == 0 and not red and cnt == len(named), "baseline copy, Undelivered: rc=%d red=%s count=%s (want %d green)" % (rc, sorted(red), cnt, len(named)))
         for i, (name, edits, want) in enumerate(UNDELIVERED_MUTANTS):
-            tree = copy_tree(os.path.join(tmp, "u%d" % i))
+            tree = repo_copy(os.path.join(tmp, "u%d" % i))
             if not apply(tree, edits):
                 check(False, "%s: the edit did not apply" % name)
                 continue

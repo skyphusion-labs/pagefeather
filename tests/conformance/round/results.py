@@ -344,7 +344,7 @@ def drop_summary(out):
 
 def validate_out(obj):
     """The artifact is data. Every field is re-checked by a fixed schema; any odd byte refuses the whole artifact (fixed code, no echo)."""
-    if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed", "latency", "failures", "summary", "verdict", "saved_verdict", "outbox"}:
+    if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed", "latency", "failures", "summary", "verdict", "saved_verdict", "outbox", "kept_issues", "newer"}:
         raise ValueError("OUT_SHAPE")
     if obj["status"] not in ("no_round", "open", "closed", "record_bad", "pin_refused", "stopped") or not isinstance(obj.get("closed"), bool):
         raise ValueError("OUT_STATUS")
@@ -359,6 +359,10 @@ def validate_out(obj):
     if "saved_verdict" in obj and (obj["status"] != "closed" or obj["closed"] or obj["saved_verdict"] not in VD.WORDS + ("unreadable",)):   # #4658: only a pass that finds a closed round carries it
         raise ValueError("OUT_VERDICT")
     if "outbox" in obj and (obj["status"] != "closed" or obj["closed"] is not True or not isinstance(obj["outbox"], str) or not re.fullmatch(r"run[0-9a-f]{12}", obj["outbox"])):   # #4760
+        raise ValueError("OUT_OUTBOX")
+    if "kept_issues" in obj and ("outbox" not in obj or type(obj["kept_issues"]) is not int or not 0 <= obj["kept_issues"] <= 30):
+        raise ValueError("OUT_OUTBOX")
+    if "newer" in obj and ("outbox" not in obj or not isinstance(obj["newer"], list) or not all(isinstance(t, str) and re.fullmatch(r"cq[a-z0-9]{4}", t) for t in obj["newer"])):
         raise ValueError("OUT_OUTBOX")
     for r in obj["rows"]:
         if not isinstance(r, str) or _ROW.fullmatch(r) is None:
@@ -416,13 +420,25 @@ def release_label(api, rows):
     return [re.sub(_BUILD, name, r, count=1) for r in rows]
 
 
-def apply_rows(results_text, rows):
-    """Appends the rows after the last row of the results table, before the link list that follows it."""
+def _row_of(line, tags):
+    """True for a table row that names a box of one of the rounds `tags`."""
+    return line.startswith("| ") and any(re.search(r"box `%s[pw]-b[0-9]{2}`" % re.escape(t), line) for t in tags)
+
+
+def newer_in(results_text, tags):
+    """The rounds of `tags` that have a row in the results text."""
+    return [t for t in tags if any(_row_of(line, [t]) for line in results_text.split("\n"))]
+
+
+def apply_rows(results_text, rows, newer=()):
+    """Appends the rows after the last row of the results table, before the link list that follows it. A round that is delivered late goes above the first row of a round
+    in `newer` (#4760): the README takes the last row of a tier, so the newer round keeps it."""
     lines = results_text.split("\n")
     last = max((i for i, l in enumerate(lines) if l.startswith("| ")), default=None)
     if last is None:
         raise ValueError("RESULTS_NO_TABLE")
-    return "\n".join(lines[:last + 1] + list(rows) + lines[last + 1:])
+    at = next((i for i, l in enumerate(lines) if _row_of(l, newer)), last + 1)
+    return "\n".join(lines[:at] + list(rows) + lines[at:])
 
 
 def _has_suite_rows(results_text, tag):
@@ -484,7 +500,7 @@ def apply_readme(readme_text, results_text, rule_script=None, runs_dir=None, fai
         return open(rp).read()
 
 
-def open_pr(api, out, files, base="main", now_tag="0", redo=False):
+def open_pr(api, out, files, base="main", now_tag="0", redo=False, newer=()):
     """files: {path: new text}. Refuses any path outside ALLOWED_PATHS (MUST 24) BEFORE any API call, except at most one latency run file, one failing-test file and one failure-summary file, each by regex AND the tag of this run.
     Refuses a failing-test list that does not carry every failure (FAILURES_INCOMPLETE) before any API call (#3215). Creates a branch from the head of `base`, commits each file through the
     contents API (the App's commits are signed by GitHub), opens the PR. Never approves, never enables auto-merge, never merges. Returns the PR number."""
@@ -565,6 +581,9 @@ def open_pr(api, out, files, base="main", now_tag="0", redo=False):
                ", and one new failure-summary file is created (masked evidence of each failed test, or why an arm has none)" if sum_paths else ""))
     if "verdict" in out:
         body += "\n" + VD.report(out["tag"], out["verdict"])
+    if newer:
+        body += ("\nThis round is older than a round that is already in docs/results.md (%s). Its rows are above the rows of the newer round, so the newer results stay in the README. %s\n"
+                 % (", ".join(newer), "README.md changes only for what no newer round measured." if "README.md" in files else "README.md is not changed."))
     c, pr = api("POST", "/repos/%s/pulls" % REPO, {"title": "docs(conformance): results of round %s" % out["tag"], "head": branch, "base": base, "body": body})
     if c not in (200, 201):
         raise ValueError("API_PR")

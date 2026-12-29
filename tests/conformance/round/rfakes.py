@@ -127,6 +127,9 @@ class FakeStore:
     def pending_outboxes(self):
         return list(self.outbox)
 
+    def newer_tags(self, run_id):
+        return []
+
     def read_outbox(self, run_id):
         return OB.open_signed(self.outbox[run_id], self.key, run_id) if self.record()["state"] == "closed" else None
 

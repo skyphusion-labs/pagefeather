@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The verdict of a closed round by test name (#4658, #3662; ernst TM-RP1226 N1 to N6, SM-11, SM-12). Offline: the fakes of rfakes.py and the committed files of one real round.
 N6 (no input plants or forgives a failure) keeps its existing red test too: plan_test.py refuses every input key outside INPUT_KEYS."""
+import base64
 import contextlib
 import copy
 import hashlib
@@ -853,6 +854,85 @@ class Undelivered(unittest.TestCase):
         st.put_outbox(B_RUN, kept, OB.MAX_TRIES, close)
         out = self.locked(st, r2, ops)
         self.assertEqual((out["codes"], out["outbox"]), (["DELIVERY_GAVE_UP"], B_RUN))
+
+    def newer_round(self):
+        """Round A (F.RUN, not delivered), then round B with a later creation time and another tag. B closed and released the lock."""
+        st, r2, ops = self.round()
+        self.cloud(st, ops)
+        with mock.patch.object(F, "TAG", "cq9zzz"), mock.patch.object(F, "CREATED", F.CREATED + 100):
+            _, ops_b, rec = F.build(mode="canary")
+        stem = rec["stems"][0]["stem"]
+        ops_b.status[stem], ops_b.outputs[stem] = "done", F.good_output()
+        r2.o[REC.history_key(B_RUN, 1)], r2.o[REC.LOCK_KEY] = REC.seal(dict(rec, run_id=B_RUN), F.KEY), B_RUN.encode()
+        _, _, b = self.cloud(st, ops_b)
+        self.assertEqual((b["closed"], b["outbox"]), (True, B_RUN))
+        return st, ops, b
+
+    def test_a_redelivered_round_names_the_newer_rounds_and_goes_above_their_rows(self):
+        st, ops, b = self.newer_round()
+        self.assertNotIn("newer", b)
+        st.drop_outbox(B_RUN)
+        _, _, out = self.cloud(st, ops)
+        self.assertEqual((out["outbox"], out.get("newer")), (F.RUN, ["cq9zzz"]))
+        api = GitHub()
+        d = self.folder(out)
+        shutil.copytree(os.path.join(ROOT, "docs", "results"), os.path.join(d, "results"))
+        shutil.copy(os.path.join(ROOT, "README.md"), os.path.join(d, "README.md"))
+        with open(os.path.join(ROOT, "docs", "results.md")) as f:
+            merged = R.apply_rows(f.read(), b["rows"])
+        with open(os.path.join(d, "results.md"), "w") as f:
+            f.write(merged)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(M.pr(d, environ=MT.VALUES, api=api, readme=os.path.join(d, "README.md"), results=os.path.join(d, "results.md"), pins_path=MT.pins_file(d)), 0)
+        put = [c for c in api.calls if c[0] == "PUT" and c[1].endswith("/contents/docs/results.md")]
+        new = base64.b64decode(put[0][2]["content"]).decode()
+        self.assertLess(new.index("box `%sp-" % out["tag"]), new.index("box `cq9zzzp-"))
+        body = api.posts("/pulls")[0][2]["body"]
+        self.assertIn("older than a round that is already in docs/results.md", body)
+        self.assertIn("README.md is not changed.", body)
+
+    def test_the_give_up_pass_does_not_open_a_closed_verdict_issue_again(self):
+        st, _, ops = self.round()
+        api = GitHub()
+        _, _, first = self.cloud(st, ops)
+        self.assertEqual(self.results_pr(first, api), 0)
+        title = api.issues[0]["title"]
+        api.issues[0]["state"] = "closed"
+        for _ in range(6):
+            _, _, out = self.cloud(st, ops)
+        self.assertEqual(out["codes"], ["DELIVERY_GAVE_UP"])
+        self.assertEqual(self.results_pr(out, api), 0)
+        self.assertEqual([i["title"] for i in api.issues].count(title), 1)
+
+    def test_a_closed_issue_does_not_hide_a_problem_of_this_pass(self):
+        st, r2, ops = self.two_rounds()
+
+        def stuck(k, _delete=r2.delete):
+            if k == REC.LOCK_KEY:
+                raise OSError("no delete")
+            return _delete(k)
+
+        r2.delete = stuck
+        _, _, out = self.cloud(st, ops)
+        mine = [i["title"] for i in out["issues"] if "LOCK" in i["code"]]
+        self.assertEqual(("REDELIVERY" in out["codes"], len(mine)), (True, 1))
+        api = GitHub()
+        api.issues.append({"title": mine[0], "number": 5, "state": "closed", "user": APP})
+        self.assertEqual(self.results_pr(out, api), 0)
+        self.assertEqual([i["state"] for i in api.issues if i["title"] == mine[0]], ["closed", "open"])
+
+    def test_a_closed_issue_of_the_kept_copy_is_not_opened_again(self):
+        st, _, ops = self.round()
+        self.cloud(st, ops)
+        note = {"title": "conformance round cq7k2m: kept note", "code": "NOTE", "body": "Round cq7k2m."}
+        kept, tries, close = st.read_outbox(F.RUN)
+        kept["issues"] = [note]
+        st.put_outbox(F.RUN, kept, tries, close)
+        _, _, out = self.cloud(st, ops)
+        api = GitHub()
+        api.issues.append({"title": note["title"], "number": 5, "state": "closed", "user": APP})
+        self.assertEqual(self.results_pr(out, api), 0)
+        self.assertEqual([i["title"] for i in api.issues].count(note["title"]), 1)
 
     def stale(self, broken):
         """A pass writes the copy and its save fails; the pass that closes the round cannot write its copy. The old copy is never given."""
