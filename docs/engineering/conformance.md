@@ -132,6 +132,18 @@ always 1.
   `Document-Isolation-Policy` header, so isolation is not the cause. The stock WordPress baseline (`wp-stock-baseline`, 118
   of 118) ran on `ubuntu-latest` with that local Chrome for Testing 159.0.8154.6, not on Browser Run, so it never met this
   gate. `tests/conformance/browser-run.test.mjs` fails if the override is removed.
+- **A popup reaches the test after its `domcontentloaded` (#4941).** Without this, a popup page that is slow to answer
+  fails on Browser Run: `expect(popup).toHaveURL` stops with
+  `TypeError: Cannot read properties of null (reading 'href')`. Measured 2026-12-29 with no Pagefeather and no WordPress
+  (a test Worker, Playwright 1.61.1, Browser Run Chrome 159.0.8154.112): 3 of 3 pass at 0 ms delay, 2 of 3 at 300 ms,
+  0 of 5 at 1000 ms, 0 of 5 at 1500 ms and 0 of 2 at 4000 ms. Local Chrome passed 14 of 15 (the one fail had no popup
+  event). In a second run at 1000 ms, 5 of 5 pass when the test first waits for `domcontentloaded`, and 0 of 5 do not.
+  So `pf-browser-run.cjs` makes `page.waitForEvent('popup')` wait for it, for 10 s at most, and each launch logs one
+  `@event browser_override {"popupWaitsFor":"domcontentloaded","limitMs":10000,...}`. The wait never fails: a popup that
+  closes or still loads at the limit goes to the test, and the test's own checks decide. It covers pages from
+  `context.newPage()` and `browser.newPage()` and their popups. It does not change `page.on('popup')` or
+  `context.waitForEvent('page')`. On local Chrome 159 the same wait returns at once, because the popup still holds its first empty
+  document, so only a Browser Run run shows the effect (measured 2026-12-29).
 - The baseline of this instrument (`cf759p`, the wp suite, 2026-11-20; [results.md](../results.md) row "Browser Run
   baseline"): Browser Run at 1 worker 18 of 18, local at 1 worker 17 of 18 (the one difference a #1022 memory reset on
   the site, not the browser), Browser Run at 4 workers 15 of 18 (interference). Browser Run is the default suite

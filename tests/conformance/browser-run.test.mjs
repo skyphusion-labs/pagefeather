@@ -93,7 +93,7 @@ test('browser-run: every new context reports navigator.deviceMemory 8, and one e
 	assert.equal(out.scripts.length, 2, 'both contexts got the init script');
 	assert.equal(deviceMemoryOf(out.scripts[0]), 8);
 	assert.match(p.stderr, /@event browser_override \{"deviceMemory":8,"reason":"wp upload-media\.js:634 gate"\}/);
-	assert.equal((p.stderr.match(/@event browser_override/g) || []).length, 1, 'one event per launch');
+	assert.equal((p.stderr.match(/@event browser_override \{"deviceMemory"/g) || []).length, 1, 'one event per launch');
 	rmSync(d, { recursive: true });
 });
 
@@ -114,5 +114,89 @@ test('MUTANT: a preload without the override fails the check above (the guard ca
 	writeFileSync(mutant, cut);
 	const out = JSON.parse(run(d, BR_ENV(d), mutant).stdout.trim());
 	assert.equal(out.scripts.length, 0, 'the mutant adds no init script, so the guard above would fail');
+	rmSync(d, { recursive: true });
+});
+
+// #4941: on Browser Run a popup whose page is still loading has no location for expect(popup).toHaveURL, so
+// page.waitForEvent('popup') waits for the popup's domcontentloaded first. The stub Page stands for Playwright's: all
+// pages share one class, and browser.newPage() goes through this.newContext() as the Playwright client does.
+function popupSite() {
+	const d = stubSite();
+	writeFileSync(join(d, 'node_modules', 'playwright-core', 'index.js'), `
+class Page {
+  constructor(how) { this.how = how || 'loads'; this.loaded = false; this.waits = []; }
+  async waitForEvent(event, arg) { globalThis.__args.push(typeof arg === 'function' ? 'predicate' : JSON.stringify(arg) || 'none'); return globalThis.__next; }
+  async waitForLoadState(state, opts) {
+    this.waits.push([state, opts && opts.timeout]);
+    await new Promise((r) => setTimeout(r, 5));
+    if (this.how !== 'loads') throw new Error(this.how);
+    this.loaded = true;
+  }
+}
+globalThis.__args = [];
+globalThis.__page = (how) => new Page(how);
+class BrowserType { name() { return 'chromium'; }
+  async launch() { return this.connectOverCDP(); }
+  async connectOverCDP() { return { version: () => '152.0.0.0',
+    newContext: async () => ({ addInitScript: async () => {}, newPage: async () => new Page() }),
+    async newPage() { const c = await this.newContext(); return c.newPage(); } }; } }
+module.exports = { chromium: new BrowserType() };`);
+	writeFileSync(join(d, 'probe.cjs'), `
+const pw = require('playwright-core');
+(async () => {
+  const b = await pw.chromium.launch();
+  const context = await b.newContext();
+  const out = {};
+  const wait = async (key, opener, how, arg) => {
+    globalThis.__next = globalThis.__page(how);
+    const got = await (arg === undefined ? opener.waitForEvent('popup') : opener.waitForEvent('popup', arg));
+    out[key] = { same: got === globalThis.__next, loaded: got.loaded, waits: got.waits };
+    return got;
+  };
+  const first = await context.newPage();
+  const popup = await wait('plain', first, 'loads');
+  await wait('predicate', first, 'loads', () => true);
+  await wait('options', first, 'loads', { timeout: 1234 });
+  await wait('popupOfPopup', popup, 'loads');
+  await wait('browserNewPage', await b.newPage(), 'loads');
+  await wait('closed', first, 'Target page, context or browser has been closed');
+  await wait('hung', first, 'Timeout 10000ms exceeded');
+  globalThis.__next = globalThis.__page();
+  const other = await first.waitForEvent('download');
+  out.other = { loaded: other.loaded, waits: other.waits };
+  out.args = globalThis.__args;
+  console.log(JSON.stringify(out));
+})().catch((e) => { console.log(JSON.stringify({ error: e.message })); });`);
+	return d;
+}
+
+const WAITED = [['domcontentloaded', 10000]];
+
+test('browser-run: a popup reaches the test after its domcontentloaded (#4941)', () => {
+	const d = popupSite();
+	const p = run(d, BR_ENV(d));
+	const out = JSON.parse(p.stdout.trim());
+	for (const key of ['plain', 'predicate', 'options', 'popupOfPopup', 'browserNewPage']) {
+		assert.deepEqual(out[key], { same: true, loaded: true, waits: WAITED }, key);
+	}
+	assert.deepEqual(out.args, ['none', 'predicate', '{"timeout":1234}', 'none', 'none', 'none', 'none', 'none'], 'the arguments of the test reach Playwright unchanged');
+	assert.deepEqual(out.other, { loaded: false, waits: [] }, 'another event is not touched');
+	assert.equal((p.stderr.match(/@event browser_override \{"popupWaitsFor":"domcontentloaded","limitMs":10000/g) || []).length, 1, 'one event per launch');
+	rmSync(d, { recursive: true });
+});
+
+test('browser-run: a popup that closes or is still loading at the limit still reaches the test (#4941)', () => {
+	const d = popupSite();
+	const out = JSON.parse(run(d, BR_ENV(d)).stdout.trim());
+	for (const key of ['closed', 'hung']) assert.deepEqual(out[key], { same: true, loaded: false, waits: WAITED }, key);
+	rmSync(d, { recursive: true });
+});
+
+test('a local launch does not wait for the popup (#4941)', () => {
+	const d = popupSite();
+	const p = run(d, {});
+	const out = JSON.parse(p.stdout.trim());
+	assert.deepEqual(out.plain, { same: true, loaded: false, waits: [] });
+	assert.ok(!p.stderr.includes('browser_override'));
 	rmSync(d, { recursive: true });
 });
