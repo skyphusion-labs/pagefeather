@@ -16,21 +16,47 @@ export function isWriteSql(sql) {
 }
 
 // #4877: whether a statement with no answer may have saved something. It decides only what the reply says, never a retry
-// (those are below). It fails closed: only a statement that is known to save nothing answers false. A comment does not hide
-// the verb; an executable comment (/*! */, /*M! */) is code, and so is a second statement. The failure list keeps the first
-// 400 characters, so a literal may have no end, and a WITH that long may have lost its verb.
-const QUOTED_OR_COMMENT = /('(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|`(?:[^`]|``)*(?:`|$))|\/\*(?!M?!)[\s\S]*?\*\/|--(?=\s|$)[^\n]*|#[^\n]*/g;
+// (those are below). It fails closed: a statement it does not know answers true, and so does an error in here. A comment does
+// not hide the verb; an executable comment (/*! */, /*M! */) is code, and so is a second statement.
+// LIMITS, stated: only the first 400 characters are read, as in the failure list (the whole text of a large statement
+// overflows the regex stack), so a literal or a comment may have no end, and a long SELECT is read as a read although its
+// end is not seen. A SELECT of a function that writes cannot be seen from the text.
+const HEAD = 400;
+const QUOTED_OR_COMMENT = /('(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|`(?:[^`]|``)*(?:`|$))|\/\*(?!M?!)[\s\S]*?(?:\*\/|$)|--(?=\s|$)[^\n]*|#[^\n]*/g;
+const headOf = (sql) => String(sql || '').slice(0, HEAD);
+const bare = (head) => head.replace(QUOTED_OR_COMMENT, (all, quoted) => (quoted ? "''" : ' ')).trim().replace(/[\s;]+$/, '');
+const firstWord = (text) => /^[\s(]*([A-Za-z]+)/.exec(text)?.[1].toLowerCase();
+
 export function mayHaveSaved(sql) {
-	const text = String(sql || '').replace(QUOTED_OR_COMMENT, (all, quoted) => (quoted ? "''" : ' ')).trim().replace(/[\s;]+$/, '');
-	if (text.includes(';') || text.includes('/*')) return true;
-	const words = (text.match(/[A-Za-z_]+/g) || []).map((w) => w.toLowerCase());
-	const first = /^[\s(]*([A-Za-z]+)/.exec(text)?.[1].toLowerCase();
-	if (first === 'select' || first === 'show' || first === 'describe' || first === 'desc') return false;
-	if (first === 'explain') return words.includes('analyze');
-	if (first === 'begin') return words.length > 2 || (words.length === 2 && words[1] !== 'work');
-	if (first === 'start') return words[1] !== 'transaction';
-	if (first === 'with') return String(sql).length >= 400 || words.some((w) => w === 'insert' || w === 'update' || w === 'delete' || w === 'replace');
-	return true;
+	try {
+		const head = headOf(sql);
+		const cut = head.length >= HEAD;
+		const text = bare(head);
+		if (text.includes(';') || text.includes('/*')) return true;
+		const words = (text.match(/[A-Za-z_]+/g) || []).map((w) => w.toLowerCase());
+		const toFile = /\binto\s+(?:outfile|dumpfile)\b/i.test(text);
+		switch (firstWord(text)) {
+			case 'select': return toFile;
+			case 'show': case 'use': case 'rollback': case 'savepoint': return false;
+			case 'release': return words[1] !== 'savepoint';
+			case 'explain': case 'describe': case 'desc': return words.includes('analyze');
+			case 'begin': return words.length > 2 || (words.length === 2 && words[1] !== 'work');
+			case 'start': return words[1] !== 'transaction';
+			// A cut WITH may have lost its verb. FOR UPDATE locks and saves nothing.
+			case 'with': return cut || toFile || /\b(?:insert|update|delete|replace)\b/i.test(text.replace(/\bfor\s+update\b/gi, ''));
+			// Only these forms of SET save nothing. The last test reads the quoted text too: a name can be in backticks.
+			case 'set': return cut || !/^set\s+(?:names\b|session\b|@(?!@))/i.test(text) || /\b(?:global|persist|persist_only|password|autocommit)\b/i.test(head);
+			default: return true;
+		}
+	} catch {
+		return true;
+	}
+}
+
+/** #4877: BEGIN or START TRANSACTION. MySQL commits an open transaction first, so with one open it may save. */
+export function opensTransaction(sql) {
+	const first = firstWord(bare(headOf(sql)));
+	return (first === 'begin' || first === 'start') && !mayHaveSaved(sql);
 }
 
 // #1810: the retry decision FAILS CLOSED. LIMITS, stated: the classifier reads the statement TEXT only. It cannot see what a name

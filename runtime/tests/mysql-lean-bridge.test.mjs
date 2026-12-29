@@ -961,6 +961,52 @@ live('#4877 direct: the statement decides what may be saved, and a refused write
 	}
 });
 
+live('#4877 direct: a statement of 9 MB with no answer is classed, answered and its connection closed', async () => {
+	const real = await import('../mysql-lean-bridge.js');
+	const { guardMysql } = await import('../mysql-transport.mjs');
+	const { mayHaveSaved } = await import('../mysql-fault.mjs');
+	assert.equal(mayHaveSaved({ toString() { throw new RangeError('injected'); } }), true);
+	const env = { ...directSite, DB_QUERY_TIMEOUT_MS: '30' };
+	const literal = "'" + 'a'.repeat(9_000_000) + "'";
+	for (const [sql, status, loss] of [['UPDATE t SET a = ' + literal, 500, 'unknown'], ['SELECT ' + literal, 503, null]]) {
+		const rec = fakeDirect(hello(), [wire([0,1,0,2,0,0,0],3)], undefined, undefined, undefined, true);
+		try {
+			const res = await guardMysql(env, async () => {
+				assert.equal((await real.mysqlQuery(env, { mysql: sql })).ok, false);
+				assert.equal((await real.mysqlQuery(env, { mysql: 'SELECT 1' })).error, 'MYSQL_DIRECT_UNAVAILABLE');
+				return new Response('unexpected');
+			});
+			assert.deepEqual([res.status, res.headers.get('x-write-loss'), rec.closed()], [status, loss, 1], sql.slice(0, 20));
+		} finally { await real.mysqlEnd(); real.mysqlReset(); delete globalThis.__leanSocket; }
+	}
+});
+
+live('#4877 a BEGIN that would commit an open transaction and gets no answer is unknown', async () => {
+	const real = await import('../mysql-lean-bridge.js');
+	const { guardMysql } = await import('../mysql-transport.mjs');
+	const env = { ...directSite, DB_QUERY_TIMEOUT_MS: '30' };
+	const ok = (seq) => wire([0,0,0,2,0,0,0], seq);
+	for (const [open, sql] of [['BEGIN', 'BEGIN'], ['START TRANSACTION', '/* x */ START TRANSACTION'], ['SET autocommit = 0', 'BEGIN']]) {
+		fakeDirect(hello(), [wire([0,1,0,2,0,0,0],3), ok(1)], undefined, undefined, undefined, true);
+		try {
+			const res = await guardMysql(env, async () => {
+				assert.equal((await real.mysqlQuery(env, { mysql: open })).ok, true, open);
+				assert.equal((await real.mysqlQuery(env, { mysql: sql })).ok, false, sql);
+				return new Response('unexpected');
+			});
+			assert.deepEqual([res.status, res.headers.get('x-write-loss')], [500, 'unknown'], open + '; ' + sql);
+		} finally { await real.mysqlEnd(); real.mysqlReset(); delete globalThis.__leanSocket; }
+	}
+	const hyper = { ...ENV, DB_QUERY_TIMEOUT_MS: '30' };
+	let sent = 0;
+	lean.connect = async () => okConn({ query: (sql) => (sql === 'BEGIN' && sent++ ? never() : Promise.resolve({ kind: 'ok' })) });
+	try {
+		bridge.mysqlReset();
+		assert.equal((await bridge.mysqlQuery(hyper, { mysql: 'BEGIN' })).ok, true);
+		assert.equal((await bridge.mysqlQuery(hyper, { mysql: 'BEGIN' })).commits, true);
+	} finally { lean.connect = null; await bridge.mysqlEnd(); bridge.mysqlReset(); }
+});
+
 live('#4877 a timed-out write is sent once; a retried read that times out drops its connection', async () => {
 	const { isConnectionFault } = await import('../mysql-fault.mjs');
 	const env = { ...ENV, DB_QUERY_TIMEOUT_MS: '30' };

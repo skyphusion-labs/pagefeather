@@ -124,13 +124,13 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		if (verdict.noTable) stats.log.push('ocv no versions table (' + (verdict.skipped ? 'read skipped' : 'probe') + '): options stay per request');
 		else if (reply.ok) stats.log.push('ok  ' + sql.slice(0, 160).replace(/\s+/g, ' '));
 		else {
-			noteFailure({ sql: sql.slice(0, 400), error: reply.error });
+			noteFailure({ sql: sql.slice(0, 400), error: reply.error, ...(reply.commits ? { commits: true } : {}) });
 			stats.log.push('ERR ' + sql.slice(0, 160).replace(/\s+/g, ' ') + ' => ' + String(reply.error).slice(0, 120));
 		}
 		return JSON.stringify(reply);
 	}
 	if (m.report) {
-		noteFailure({ sql: m.sql.slice(0, 400), error: m.error });
+		noteFailure({ sql: m.sql.slice(0, 400), error: m.error, src: 'd1' }); // #4877: only d1-pdo.php reports
 		stats.log.push('ERR ' + m.sql.slice(0, 160).replace(/\s+/g, ' ') + ' => ' + m.error.slice(0, 120));
 		return '{}';
 	}
@@ -199,7 +199,7 @@ export async function routePhpMessage(workerState, raw, epoch) {
 	} catch (e) {
 		stats.ms += Date.now() - t;
 		const error = String((e && e.message) || e);
-		noteFailure({ sql: m.sql.slice(0, 400), error });
+		noteFailure({ sql: m.sql.slice(0, 400), error, src: 'd1' });
 		stats.log.push('ERR ' + m.sql.slice(0, 160).replace(/\s+/g, ' ') + ' => ' + error.slice(0, 120));
 		return JSON.stringify({ ok: false, error });
 	}

@@ -499,6 +499,17 @@ test('#4877 a timed-out write is unknown; a timed-out read, a connect timeout an
 		['text that cannot be classed', 'HANDLER wp_users OPEN', timeout, true],
 		['a comment that does not end', '/* UPDATE wp_users', timeout, true],
 		['no text', '', timeout, true],
+		// A session statement saves nothing; a SET that can commit or changes the server is not one.
+		...['SET NAMES utf8mb4', "SET SESSION sql_mode = ''", 'SET @x = 1', 'USE wordpress', 'ROLLBACK', 'ROLLBACK TO SAVEPOINT a',
+			'SAVEPOINT a', 'RELEASE SAVEPOINT a'].map((sql) => [sql, sql, timeout, false]),
+		...['SET GLOBAL max_connections = 1', 'SET PERSIST max_connections = 1', "SET PASSWORD = 'x'", 'SET autocommit = 1',
+			'SET SESSION `autocommit` = 1', 'SET @x = 1, @@global.y = 2', 'SET NAMES utf8mb4, autocommit = 1', 'SET @@global.y = 2',
+			'SET foreign_key_checks = 0', 'LOCK TABLES wp_users WRITE', 'UNLOCK TABLES', 'DESC ANALYZE DELETE FROM wp_users',
+			'DESCRIBE ANALYZE UPDATE wp_users SET a = 1', "SELECT * FROM wp_users INTO OUTFILE '/x'", "SELECT a INTO DUMPFILE '/x' FROM t",
+			('SET @x = ' + '1,'.repeat(300) + 'autocommit = 1').slice(0, 400)].map((sql) => [sql, sql, timeout, true]),
+		['DESCRIBE a table', 'DESCRIBE wp_users', timeout, false],
+		['a read cut inside a comment', ('SELECT 1 /* ' + 'x'.repeat(500)).slice(0, 400), timeout, false],
+		['a WITH read that locks', 'WITH x AS (SELECT 1) SELECT * FROM x FOR UPDATE', timeout, false],
 		// The failure list keeps the first 400 characters of a statement.
 		['a read cut inside a literal', ("SELECT * FROM wp_options WHERE option_value = 'a:1;" + 'x'.repeat(500)).slice(0, 400), timeout, false],
 		['a WITH cut before its verb', ('WITH x AS (SELECT ' + '1,'.repeat(300) + '1) DELETE FROM wp_users').slice(0, 400), timeout, true],
@@ -521,6 +532,36 @@ test('#4877 control: the b-dosql answers do not change', async () => {
 		assert.equal(writeOutcomeUnknown([{ sql, error: 'Network connection lost.', src: 'storage' }]), false, sql);
 	}
 	assert.equal(writeOutcomeUnknown([{ sql: 'UPDATE wp_options SET a = 1', error: 'Network connection lost.', src: 'storage' }]), true);
+});
+
+test('#4877 D1: a lost PRAGMA read keeps its answer, and both D1 failure reports are marked', async () => {
+	const { writeOutcomeUnknown } = await import('../write-loss.mjs');
+	const { routePhpMessage } = await import('../index/php-message.mjs');
+	const list = [];
+	const lost = () => { throw new Error('Network connection lost.'); };
+	const workerState = {
+		dbState: {}, fault: {}, stats: { calls: 0, ms: 0, log: [], dbTables: {} }, phpLock: { progress() {} }, noteFailure: (f) => list.push(f), runEpoch: 1,
+		ENV: { DB: { prepare: () => ({ bind: () => ({ raw: lost, run: lost }) }) } },
+	};
+	await routePhpMessage(workerState, JSON.stringify({ sql: 'PRAGMA table_info(t)', params: [] }), 1);
+	await routePhpMessage(workerState, JSON.stringify({ report: true, sql: 'PRAGMA table_info(t)', error: 'Network connection lost.' }), 1);
+	assert.equal(list.length, 2);
+	assert.equal(writeOutcomeUnknown(list), false);
+	await routePhpMessage(workerState, JSON.stringify({ sql: 'UPDATE t SET a = 1', params: [] }), 1);
+	assert.equal(writeOutcomeUnknown(list), true);
+});
+
+test('#4877 a MySQL failure carries to the list that its BEGIN would commit an open transaction', async () => {
+	const { writeOutcomeUnknown } = await import('../write-loss.mjs');
+	const { routePhpMessage } = await import('../index/php-message.mjs');
+	const list = [];
+	const workerState = {
+		dbState: {}, fault: {}, stats: { calls: 0, ms: 0, log: [], dbTables: {} }, phpLock: { progress() {} }, noteFailure: (f) => list.push(f), runEpoch: 1,
+		versionsGuard: { run: async (sql, prefix, send) => ({ reply: await send() }) }, dbClockOff: { time: async (fn) => ({ value: await fn(), dbMs: 0 }) },
+		dbHandler: { query: async () => ({ ok: false, error: 'mysql: query timed out after 30000 ms', commits: true }) }, ENV: {},
+	};
+	await routePhpMessage(workerState, JSON.stringify({ mysql: 'BEGIN' }), 1);
+	assert.equal(writeOutcomeUnknown(list), true);
 });
 
 // bd1201 (#1578): the classifier fails closed for the storage layer; (#1579): a refused WRITE is found.

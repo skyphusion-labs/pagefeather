@@ -62,7 +62,9 @@ const cases = [
 	['runtime/mysql-lean-bridge.js', 'if (!reported.has(error))', 'if (true)', '#4322 direct failures'],
 	['runtime/mysql-fault.mjs', '|mysql: query timed out', '', '#4877 a timed-out write is sent once'],
 	[policy, 'refusal(state.error.capFull, state.unknownWrite)', 'refusal(state.error.capFull)', '#4877 direct'],
-	['runtime/mysql-lean-bridge.js', ' && mayHaveSaved(sql)) noteUnknownWrite()', ') noteUnknownWrite()', '#4877 direct'],
+	['runtime/mysql-lean-bridge.js', ' && (commits || mayHaveSaved(sql))) noteUnknownWrite()', ') noteUnknownWrite()', '#4877 direct'],
+	['runtime/mysql-lean-bridge.js', '(commits || mayHaveSaved(sql))', 'mayHaveSaved(sql)', '#4877 a BEGIN that would commit'],
+	['runtime/mysql-fault.mjs', "String(sql || '').slice(0, HEAD)", "String(sql || '')", '#4877 direct: a statement of 9 MB'],
 	['runtime/mysql-lean-bridge.js', ' && !CAP_ERRNOS.has(e && e.errno)', '', '#4877 direct: the statement'],
 ];
 function run(name, changed) {
