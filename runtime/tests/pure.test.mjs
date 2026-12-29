@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { zipSync } from 'fflate';
 import * as pure from '../index/pure.mjs';
 import {
-	tablePrefix, readFailed, OC_SEP, ocGroupOf, dbTableOf, diffCounts, ocL2Key, RunEnded, RUN_ENDED_REPLY,
+	tablePrefix, readFailed, OC_SEP, ocGroupOf, dbTableOf, diffCounts, ocL2Key, RunEnded, stopEndedRun, RUN_ENDED_REPLY,
 	lockBoundsFromEnv, phpShedResponse, isMediaUpload, newStats, zipEntries, siteRefusal, buildZipIndex,
 	lazyEntryData, lazyEntrySize, domainOfAddress, cleanAlt, disposeRpc, b64encode, b64decode, sqlChanges,
 	sqlParams, sqlRow, quoteId,
@@ -22,7 +22,7 @@ test('the module exports exactly the moved names', () => {
 		'b64encode', 'buildZipIndex', 'cleanAlt', 'dbTableOf', 'diffCounts', 'disposeRpc', 'domainOfAddress', 'isMediaUpload', 'lazyEntryData',
 		'lazyEntrySize', 'lockBoundsFromEnv', 'newStats', 'ocDropInOn', 'ocGroupOf', 'ocL2Allowed', 'ocL2FieldOf', 'ocL2HashOf',
 		'ocL2Key', 'ocNamespace', 'ocOwnKey', 'phpShedResponse', 'quoteId', 'readFailed', 'siteRefusal', 'sqlChanges', 'sqlParams', 'sqlRow',
-		'tablePrefix', 'zipEntries',
+		'stopEndedRun', 'tablePrefix', 'zipEntries',
 	]);
 });
 
@@ -251,4 +251,9 @@ test('quoteId: double-quoted, inner quotes doubled', () => {
 	assert.equal(quoteId('wp_posts'), '"wp_posts"');
 	assert.equal(quoteId('a"b'), '"a""b"');
 	assert.equal(quoteId(12), '"12"');
+});
+
+test('#4960 stopEndedRun throws RunEnded only when the epoch moved', () => {
+	assert.doesNotThrow(() => stopEndedRun(3, 3));
+	assert.throws(() => stopEndedRun(3, 4), RunEnded);
 });

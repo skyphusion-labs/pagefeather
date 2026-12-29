@@ -23,7 +23,7 @@ import { dbConnStats, shapeTableNames } from './db-bridge.mjs';
 import { SEND_TIMEOUT_MS, tickMailFor, sendPending, emailDueToCron } from './email.mjs';
 import { routeClass } from '../file-trace.mjs';
 import { __private__dont__use } from '@php-wasm/universal';
-import { readFailed, diffCounts, RunEnded, isMediaUpload } from './pure.mjs';
+import { readFailed, diffCounts, RunEnded, stopEndedRun, isMediaUpload } from './pure.mjs';
 import { tracing, evictLazy } from './lazy-fs.mjs';
 import { remoteCounters, storeDeltas, dropBootPack, endPackRequest } from './packs.mjs';
 import { failuresSince } from '../activate-report.mjs';
@@ -77,6 +77,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			try {
 				rt.bootPromise ??= boot(origin);
 				const { php } = await rt.bootPromise;
+				stopEndedRun(runEpochAtStart, workerState.runEpoch);
 				const r = await php.run({ code: `<?php
 					$a = memory_get_peak_usage(false); $b = memory_get_peak_usage(true);
 					register_shutdown_function(function () use ($a, $b) { while (ob_get_level()) ob_end_clean(); echo 'PEAK' . json_encode(array('before' => array($a, $b), 'peak' => memory_get_peak_usage(false), 'peak_real' => memory_get_peak_usage(true), 'limit' => ini_get('memory_limit'), 'files' => count(get_included_files()))); });
@@ -121,6 +122,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				// Activate a plugin, e.g. ?plugin=woocommerce/woocommerce.php. Spike only.
 				rt.bootPromise ??= boot(origin);
 				const { php } = await rt.bootPromise;
+				stopEndedRun(runEpochAtStart, workerState.runEpoch);
 				const plugin = url.searchParams.get('plugin') || '';
 				// Underscores are allowed (#279: All in One SEO is all-in-one-seo-pack/all_in_one_seo_pack.php).
 				// No dot, quote or second slash: the value is interpolated into the PHP below.
@@ -250,6 +252,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			try {
 				if (!rt.bootPromise) return Response.json({ booted: false });
 				const { php, bootMs } = await rt.bootPromise;
+				stopEndedRun(runEpochAtStart, workerState.runEpoch);
 				const r = await php.run({ code: '<?php echo json_encode(array("opcache" => ini_get("opcache.enable"), "mc" => ini_get("opcache.memory_consumption"), "fco" => ini_get("opcache.file_cache_only"), "cached" => function_exists("opcache_get_status") && ($st = opcache_get_status(false)) ? $st["opcache_statistics"]["num_cached_scripts"] : null, "mem" => isset($st["memory_usage"]) ? $st["memory_usage"] : null, "pf" => function_exists("pagefeather_opcache_stats") ? pagefeather_opcache_stats() : null, "lb" => (isset($st) && is_array($st) && isset($st["pagefeather_lazy_bodies"])) ? $st["pagefeather_lazy_bodies"] : null));' });
 				return Response.json({ bootMs, wasmMemoryBytes: php[__private__dont__use].HEAPU8.length, fileBytes: bootMs.fileBytes, fileCount: bootMs.fileCount, memAt: bootMs.memAt, ini: JSON.parse(r.text || '{}'), remote: packs.remotePacks ? packs.remotePacks.tuning() : null, split: [...packs.segFiles.keys()].length });
 			} finally {
@@ -266,6 +269,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				if (url.searchParams.get('boot') === '1') rt.bootPromise ??= boot(origin);
 				if (!rt.bootPromise) return Response.json({ booted: false });
 				const { php } = await rt.bootPromise;
+				stopEndedRun(runEpochAtStart, workerState.runEpoch);
 				const r = await php.run({ code: HEAP_PHP_PROBE });
 				let phpSide;
 				try { phpSide = JSON.parse(r.text || '{}'); } catch { phpSide = { parse_error: true }; }
@@ -286,6 +290,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				// WooCommerce into the runtime, so run it on an isolate you are done measuring.
 				rt.bootPromise ??= boot(origin);
 				const { php } = await rt.bootPromise;
+				stopEndedRun(runEpochAtStart, workerState.runEpoch);
 				const r = await php.run({ code: `<?php
 					$P = array('limit' => ini_get('memory_limit'), 'use_zend_alloc' => (memory_get_usage(true) > 0 ? '1' : '0')); // #547: not getenv, which php-wasm sets to "0" itself
 					$heap = function () {
@@ -378,6 +383,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			const frame0 = dbState.undoLog ? dbState.undoLog.counts() : null; // #352: the frame counts, before this request
 			rt.bootPromise ??= boot(origin);
 			const { php, handler, bootMs } = await rt.bootPromise;
+			stopEndedRun(runEpochAtStart, workerState.runEpoch); // #4960: /_frame-probe, /_admin-password and /_install start PHP below
 			const bootWaitMs = Date.now() - tBoot;
 			const wasm0 = php[__private__dont__use].HEAPU8.length;
 			ocReqBegin(oc); // #766
@@ -426,6 +432,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				let out, errors;
 				// #3851: the installer must not read an older database's values. #4016: it does not run when the token stays.
 				if (!(await objectCacheBulkChange(oc))) return Response.json({ errors: 'The object cache token could not be changed, so the install did not run.', out: '', bootMs, ms: Date.now() - t0, d1: delta() }, { status: 503 });
+				stopEndedRun(runEpochAtStart, workerState.runEpoch); // #4960
 				try {
 					const r = await php.run({ code: INSTALL });
 					out = r.text;
@@ -482,7 +489,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			const wantOpcache = booted || (spikeOk && req.headers.get('x-perf-opcache') === '1');
 			const op0 = wantOpcache ? opcacheMark(await opcacheStats(php), php) : null;
 			// #4957: the lock can end this run during that await. PHP must not start then, and the upload marks below are the next run's.
-			if (runEpochAtStart !== workerState.runEpoch) throw new RunEnded();
+			stopEndedRun(runEpochAtStart, workerState.runEpoch);
 			workerState.lastR2Trace = null; // #1424: this request's R2 trace only
 			const tPhp = Date.now();
 			// #1039: approach A marks each R2 key this request creates. Armed here, after the early returns, so a

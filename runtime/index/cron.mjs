@@ -18,6 +18,7 @@ import { DEDUPE_PREFIX } from '../email-handoff.mjs';
 import { ocReqBegin, ocReqForget } from './object-cache.mjs';
 import { txnEndStrict, txnRecover } from './db-bridge.mjs';
 import { evictLazy } from './lazy-fs.mjs';
+import { stopEndedRun } from './pure.mjs';
 import { bindPackStorage, dropBootPack, endPackRequest } from './packs.mjs';
 
 // #1120: the running cron leg's gate (cronMore with its clock, budget and heap), or null outside a leg.
@@ -130,6 +131,7 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 		x.oc.ocL2W?.beginRequest();
 		const legT0 = Date.now(); // #1120: the leg's wall time and its PHP heap, on the cron line
 		const { php } = await getBooted();
+		stopEndedRun(runEpochAtStart, x.runEpoch()); // #4960
 		// The tick's mail handoff (#362) is live only for this PHP run.
 		x.setTickMail(mail);
 		let asN = 0;

@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { __private__dont__use } from '@php-wasm/universal';
 import { handleInner } from '../index/php-request.mjs';
+import { runSiteWpCli } from '../index/runtime-life.mjs';
+import { engineSrc } from './engine-src.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
 import { createUndoLog } from '../undo-log.mjs';
 import { createLfs } from '../index/lazy-fs.mjs';
@@ -92,7 +94,8 @@ async function request(t, msg, fail, at, tweak) {
 		},
 	};
 	state.rt = { bootOrigin: ORIGIN, bootPromise: Promise.resolve({ php: { [__private__dont__use]: { HEAPU8: { length: 0 } } }, handler, bootMs: 0 }) };
-	if (tweak) await tweak(state);
+	const route = tweak ? await tweak(state) : null;
+	if (route) return handleInner(state, route.req, route.env, new URL(route.req.url), true, 1e6, { inObject: true, waitUntil() {} });
 	const req = new Request(ORIGIN + '/wp-admin/post.php', { method: 'POST' });
 	const res = await handleInner(state, req, env, new URL(req.url), false, 1e6, { inObject: true, waitUntil() {} });
 	assert.equal(s.fault.error, null, 'the fault was reached');
@@ -203,4 +206,47 @@ test('#4957 a run the lock ends while the OPcache counters are read starts no PH
 	}), (e) => e.runEnded === true);
 	assert.equal(started, 0, 'no PHP request for the ended run');
 	assert.deepEqual(state.r2State.uploadRun, ['the-next-run'], "the next run's upload marks stay");
+});
+
+// #4960: the operator routes start PHP after an await that can take long (the boot, the object-cache token). The lock can end
+// the run there; PHP must not start for that run, beside the next one. Each case ends the run during one await.
+const AT_BOOT = [
+	['/_peak'], ['/_activate?plugin=a/a.php'], ['/_mem'], ['/_heap', { HEAP_PROBE: 'on' }], ['/_memprobe'],
+	['/_install'], ['/_admin-password'], ['/_frame-probe?mode=check', { HEADROOM_PROBE: 'on' }], ['/_frame-probe', { HEADROOM_PROBE: 'on' }],
+];
+function operator(t, path, extra, endsAt) {
+	const runs = [];
+	const php = { writeFile() {}, async unlink() {}, run: async () => { runs.push(path); return { text: '{}', errors: '' }; }, [__private__dont__use]: { HEAPU8: { length: 0 } } };
+	const answer = request(t, { r2: {} }, null, undefined, (state) => {
+		const end = () => { state.runEpoch++; };
+		const booted = { php, handler: {}, bootMs: {} };
+		state.rt = { bootOrigin: ORIGIN, runtimeSerial: 1, bootPromise: endsAt === 'boot' ? { then(res) { end(); res(booted); } } : Promise.resolve(booted) };
+		if (endsAt === 'token') state.oc.token = { change: async () => { end(); return true; } };
+		const env = { SPIKE_TOKEN: 's', ...extra };
+		return { env, req: new Request(ORIGIN + path, { method: 'POST', headers: { 'x-admin-password': 'p'.repeat(20) } }) };
+	});
+	return { runs, answer };
+}
+for (const [path, extra] of AT_BOOT) {
+	test(`#4960 ${path}: a run the lock ends during the boot starts no PHP`, async (t) => {
+		const r = operator(t, path, extra, 'boot');
+		await assert.rejects(r.answer, { runEnded: true });
+		assert.deepEqual(r.runs, []);
+	});
+}
+test('#4960 /_install: a run the lock ends while the object-cache token changes does not run the installer', async (t) => {
+	const r = operator(t, '/_install', {}, 'token');
+	await assert.rejects(r.answer, { runEnded: true });
+	assert.deepEqual(r.runs, []);
+});
+
+test('#4960 WP-CLI: a run the lock ends during its boot runs no command and drops no runtime', async () => {
+	let epoch = 0, drops = 0, commands = 0;
+	const deps = {
+		oc: { objectCache: new Map(), objectCacheBytes: 0 }, dropRuntime() { drops++; }, dropRuntimeIdle() {}, withPhp: (fn) => fn(), runEpoch: () => epoch,
+		boot: async () => { epoch++; return { php: { cli: async () => { commands++; throw new Error('ran'); } } }; },
+	};
+	await assert.rejects(runSiteWpCli(['option', 'get', 'x'], {}, ORIGIN, deps), { runEnded: true });
+	assert.deepEqual([commands, drops], [0, 0]);
+	assert.match(engineSrc(), /const wpCliRuntime = \{[^}]*runEpoch: \(\) => runEpoch[^}]*\};/, 'index.js gives WP-CLI the live epoch');
 });

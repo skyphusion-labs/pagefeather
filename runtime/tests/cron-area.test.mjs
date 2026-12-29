@@ -206,3 +206,12 @@ test('cron reports keep the larger frame or mail loss without counting a reset t
 	assert.equal(cronLostWrites({ lostWrites: 1 }, mail(2)), 2);
 	assert.equal(cronLostWrites({}, mail(0)), 0);
 });
+
+test('#4960 runCron: a run the lock ends during the boot starts no PHP', async () => {
+	const { x, state } = ctx();
+	let runs = 0;
+	const php = fakePhp({ during: () => { runs++; } });
+	const end = async () => { state.epoch++; return { php }; };
+	await assert.rejects(() => runCron(end, false, null, { held: true }, x), { runEnded: true });
+	assert.equal(runs, 0);
+});
