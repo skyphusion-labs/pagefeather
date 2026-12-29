@@ -236,6 +236,24 @@ class RepeatErrors(unittest.TestCase):
                 VD.check(dict(v, arms=[dict(arm, errors=errors)] + v["arms"][1:]))
 
 
+def pinned_checkout(case, source=ROOT):
+    """A tree for name_baseline.list_state that owes no round, whatever the tree `source` holds (#4943): the committed baseline, pins.env and
+    the run files of the pinned rounds, of `source`. VD.REPO_ROOT points at it until `case` ends. The pins of a round still come from the
+    git history of this checkout."""
+    d = tempfile.mkdtemp()
+    case.addCleanup(shutil.rmtree, d, ignore_errors=True)
+    baseline_file = os.path.join("tests", "ci", NB.BASELINE_NAME)
+    pinned = [os.path.join(*FR.FAILURES_DIR.split("/"), r["tag"] + ".md") for r in NB.load(os.path.join(source, baseline_file))["pinned_rounds"]]
+    for rel in [baseline_file, os.path.join(*NB.PINS_PATH.split("/"))] + pinned:
+        os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+        shutil.copy(os.path.join(source, rel), os.path.join(d, rel))
+    real = NB._pins_at
+    for patcher in (mock.patch.object(VD, "REPO_ROOT", d), mock.patch.object(NB, "_pins_at", lambda root, sha: real(ROOT, sha))):
+        patcher.start()
+        case.addCleanup(patcher.stop)
+    return d
+
+
 class OwnCheckout(unittest.TestCase):
     def test_the_baseline_and_the_commit_are_those_of_this_checkout(self):   # N1, N2, SM-09
         with mock.patch.object(VD, "own_commit", F.REAL_OWN_COMMIT), mock.patch.dict(os.environ, {"GIT_DIR": "/nonexistent"}):
@@ -316,6 +334,7 @@ class OwnCheckout(unittest.TestCase):
         return st, ops
 
     def test_the_closing_pass_prints_the_source_of_the_word(self):   # S1 read-back
+        pinned_checkout(self)   # an owed round adds a line between the word and its source
         rc, log, _ = self.cloud(*self.closing())
         self.assertIn("COLLECT verdict pass\nCOLLECT verdict source baseline=%s commit=%s mode=canary\n" % (VD.own_baseline()[1], F.COMMIT), log)
         self.assertEqual(rc, 0)
@@ -452,7 +471,22 @@ class OwnCheckout(unittest.TestCase):
 
 
 class OwedNotice(unittest.TestCase):
-    """#4810: the verdict says when the baseline of its checkout owes a round. Real run files, the real rule, no stub of it."""
+    """#4810: the verdict says when the baseline of its checkout owes a round. Real run files, the real rule, no stub of it.
+    The checkout is a tree with the pinned rounds only (pinned_checkout), so each test says itself what is owed."""
+
+    def setUp(self):
+        self.checkout = pinned_checkout(self)
+
+    def test_an_owed_round_of_the_source_tree_does_not_reach_the_checkout_of_these_tests(self):
+        # A results PR holds such a round: the pin is a PR of its own (#4827), so the committed tree can owe one (#4943).
+        source, base = self.checkout, VD.own_baseline()[0]
+        secs = {(kind, arm): {"state": FR.READ, "names": [], "unreadable": 0, "recording": "unknown"} for kind in NB.FULL_KINDS for arm in FR.ARMS}
+        run = {"tag": "cqwwww", "date": "2026-12-27", "sha": base["pinned_rounds"][0]["main"], "mode": "round", "sections": secs}
+        with open(os.path.join(source, *FR.FAILURES_DIR.split("/"), "cqwwww.md"), "wb") as f:
+            f.write(FR.render_file(run))
+        self.assertEqual(NB.list_state(source, base), (["cqwwww"], False))
+        self.assertNotEqual(pinned_checkout(self, source), source)
+        self.assertNotIn("baseline_owed", make(box(), base))
 
     def tmp(self):
         d = tempfile.mkdtemp()
