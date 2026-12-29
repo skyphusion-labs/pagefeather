@@ -2260,3 +2260,16 @@ test('#4891 a failed first BEGIN on a new database never blocks the recovery of 
 	assert.ok(cases > 60, String(cases));
 	assert.deepEqual(wrong, [], `${wrong.length} of ${cases}`);
 });
+
+test('#4913: arm() forgets the R2 record that an earlier run of the same request id left', () => {
+	const { db } = site();
+	const a = isolate();
+	a.u.arm(db, 'get-1');
+	run(a.u, db, "INSERT INTO t (v) VALUES ('a')");
+	assert.equal(a.u.r2Created(db, 'uploads/b.css'), true);
+	a.u.rollbackFrame(db, db.storage); // the ended run: its delete did not finish, so the record stayed
+	assert.deepEqual(a.u.r2Keys(db, 'get-1'), ['uploads/b.css']);
+	a.u.arm(db, 'get-1'); // the retry keeps its id; another request wrote b.css since
+	run(a.u, db, "INSERT INTO t (v) VALUES ('b')");
+	assert.deepEqual(a.u.rollbackFrame(db, db.storage).r2, []);
+});

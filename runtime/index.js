@@ -315,7 +315,12 @@ function runEndedResponse(req, url) {
 function holdEndedRunMail() {
 	return holdPending({ peek: () => mailState.pendingEmails, clear: () => { mailState.pendingEmails = []; }, log: (e) => console.log(JSON.stringify(e)) }, 'run-ended', {});
 }
+// #4913: the longest the end of a run waits for its R2 delete. Below the 5 s that a cancelled request has left (php-lock.mjs).
+const ENDED_R2_DELETE_MS = 4000;
 async function abandonRun(info = {}) {
+	// #4913: one end for each run, and it frees only that run's lock. Another waiter's call does nothing.
+	const freeHead = phpLock.claimHead();
+	if (!freeHead) return;
 	runEpoch++;
 	holdEndedRunMail();
 	liveRuns = 0; // #3294 F4: the ended run no longer counts as running
@@ -323,15 +328,26 @@ async function abandonRun(info = {}) {
 	endDbRun(dbHandler); // #1359: its connection is destroyed; before any await
 	let rb = null;
 	try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
-	// The other rollback sites delete the frame's R2 files too (deleteFrameR2, #1039); the ended run's files go with its rows.
-	try { if (rb && rb.r2 && rb.r2.length) await deleteFrameR2(rb.req, rb.r2); } catch { /* a leftover file is swept by the upload sweep */ }
 	ocReqForget(oc, () => ENV);
 	mailState.tickMail = null;
 	cron.cronMoreGate = null;
 	if (rt.bootPromise) runtimeDrops++;
 	dropRuntime();
 	console.log(JSON.stringify({ m: 'php-lock', iso: ISOLATE_ID, event: 'run-ended', epoch: runEpoch, undone: rb ? rb.undone : null, ...info }));
-	phpLock.forceRelease({ epoch: runEpoch });
+	// The other rollback sites delete the frame's R2 files too (deleteFrameR2, #1039); the ended run's files go with its rows.
+	// #4913: last, after all shared state, and bounded. At the bound no further delete is sent, and r2-ops makes a
+	// later write wait for the one that is out. A file not deleted stays in the bucket with its reservation: the
+	// upload sweep does not remove it on every site.
+	const progress = { stop: false, deleted: 0 };
+	let timer;
+	try {
+		if (rb && rb.r2 && rb.r2.length) await Promise.race([deleteFrameR2(rb.req, rb.r2, progress), new Promise((r) => { timer = setTimeout(() => {
+			progress.stop = true;
+			console.log(JSON.stringify({ m: 'frame-r2-deleted', req: rb.req, n: progress.deleted, left: rb.r2.length - progress.deleted }));
+			r();
+		}, ENDED_R2_DELETE_MS); })]);
+	} catch { /* the files stay in the bucket */ } finally { clearTimeout(timer); }
+	freeHead({ epoch: runEpoch });
 }
 function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, held = false, signal = null, priority = 0, ctx = null, endOnCancel = false, staleAction = 'wait' } = {}) {
 	if (held) return fn();
@@ -465,8 +481,8 @@ let lastOrigin = null;
 const ORIGIN_KEY = 'skyphusion-origin';
 
 // Keep the two-argument rollback callback used by txnRecover.
-function deleteFrameR2(req, keys) {
-	return deleteFrameR2WithState(req, keys, r2State);
+function deleteFrameR2(req, keys, progress) {
+	return deleteFrameR2WithState(req, keys, r2State, progress);
 }
 
 // Read the live Worker state when each HTTP hop uses it.

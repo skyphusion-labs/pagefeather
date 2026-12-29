@@ -65,6 +65,7 @@ export function mutatedKeys(op) {
 		case 'put':
 		case 'delete':
 		case 'reserve':
+		case 'wait': // #4913: asked before a file is opened for writing
 			return [op.key];
 		case 'copy':
 			return op.move ? [op.to, op.from] : [op.to];
@@ -100,6 +101,7 @@ export function readKeys(op) {
 		case 'put':
 		case 'delete':
 		case 'reserve':
+		case 'wait':
 			return [];
 		default:
 			return null;

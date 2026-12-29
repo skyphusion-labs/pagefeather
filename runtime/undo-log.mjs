@@ -723,6 +723,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			pluginHeld = false;
 			if (!framesOn() || stranded) return; // #809: no frame opens over a stranded one
 			armedReq = String(req || 'req-' + Date.now());
+			r2ForgetOf(db, armedReq); // #4913: a retry keeps its id; an old record could name a file written since
 			points = 0;
 			kinds = [];
 			deferred = [];
