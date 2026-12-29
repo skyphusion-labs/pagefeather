@@ -11,6 +11,8 @@ PUT  /<bucket>/_snapshots/<k>   stores the bytes (unless truncate: stores short)
 GET  /<bucket>/_snapshots/<k>   the stored bytes (needs an AWS4 header)
 GET  /_dbcounts                 per-table row counts of what /_dbimport applied (as the site's)
 Modes: ok; big (about 4 MB, a real store's size); export-empty; export-500; readback-truncate; put-500; import-error.
+#4861: export-error (200, the last line is {"error"}, as dumpTo writes when it fails part way), export-noend (200, no end line),
+extra-row (each applied part also gets one row from a visitor, so the counts after the restore differ).
 #515, on the big export, at the 7th part of a pass (index 6; the index counts applied parts, so a
 retried part keeps its index): big-502once (502 once, not applied), big-502always (always 502),
 big-502applied (applied, then 502 once: a resend would put its rows twice), big-502once-nocounts
@@ -20,6 +22,9 @@ names first, then the rows of "wp_a", then of "wp_b"), sized so that the FIRST r
 in part 6 (DBIMPORT_PART_BYTES=4096). As on the site, a CREATE makes an empty table that
 /_dbcounts reports as 0. The pf512 live run, 2026-11-14, found that case. tables-502once-livewrite:
 502 once at part 6, and a visitor's write puts one row in "wp_b" as it answers (neither count).
+Cut answers (the header says the whole length, half is sent, the connection closes): counts-cut (/_dbcounts),
+export-cut (/_dbexport), get-cut (every GET of a stored object), import-cut-once (the answer to the first part 0).
+get-503: every GET of a stored object answers 503.
 """
 import http.server, sys, urllib.parse
 
@@ -39,6 +44,14 @@ _first = PER - (len(_CREATES) + _L - 1) // _L   # rows of wp_a that fit in part 
 TABLES = _CREATES + b"".join(_row("wp_a", i) for i in range(_first + PER * 5)) + b"".join(_row("wp_b", i) for i in range(PER * 3))
 
 
+def _end(body):
+    """The dump's last line, as dumpTo writes it: the number of rows."""
+    return (_json.dumps({"end": True, "rows": body.count(b'"sql": "INSERT INTO ') + body.count(b'"sql":"INSERT INTO ')}) + "\n").encode()
+
+
+TABLES += _end(TABLES)
+
+
 def apply_part(body):
     import json, re
     for line in body.splitlines():
@@ -55,8 +68,10 @@ def apply_part(body):
             db["rows"][m.group(1)] = db["rows"].get(m.group(1), 0) + 1
     db["applied"] += 1
 MAX_BODY = 2 * 1024 * 1024
-ROWS = b'{"t":"wp_options","r":1}\n{"t":"wp_options","r":2}\n{"t":"wp_posts","r":1}\n'
+DATA = b"".join(b'{"sql":"INSERT INTO wp_options VALUES (?)","params":["%d"]}\n' % i for i in (1, 2, 3))
+ROWS = DATA + _end(DATA)
 BIG = b"".join(b'{"sql":"INSERT INTO wp_postmeta VALUES (?)","params":["%s"]}\n' % (b"x" * 64 + str(i).encode()) for i in range(40000))
+BIG += _end(BIG)
 
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -70,6 +85,13 @@ class H(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def cut(self, body):
+        self.send_response(200)
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body[: len(body) // 2])
+        self.close_connection = True
+
     def do_GET(self):
         p = urllib.parse.urlsplit(self.path).path
         if p == "/_parts":
@@ -79,12 +101,20 @@ class H(http.server.BaseHTTPRequestHandler):
             import json
             if mode == "big-502once-nocounts":
                 return self.send(404, b"no")
+            if mode == "counts-cut":
+                return self.cut(json.dumps({"rows": db["rows"]}).encode())
             return self.send(200, json.dumps({"rows": db["rows"]}).encode(), "application/json")
         if p == "/_dbexport":
+            if mode == "export-cut":
+                return self.cut(ROWS)
             if mode == "export-500":
                 return self.send(500, b"err")
             if mode == "export-empty":
                 return self.send(200, b"\n  \n")
+            if mode == "export-error":
+                return self.send(200, DATA + b'{"error":"SQLITE_NOMEM"}\n')
+            if mode == "export-noend":
+                return self.send(200, DATA)
             if mode.startswith("big"):
                 return self.send(200, BIG)
             if mode.startswith("tables"):
@@ -94,6 +124,10 @@ class H(http.server.BaseHTTPRequestHandler):
             if not self.headers.get("authorization", "").startswith("AWS4-HMAC-SHA256"):
                 return self.send(403, b"<Error/>", "application/xml")
             v = store.get(p)
+            if mode == "get-503":
+                return self.send(503)
+            if mode == "get-cut" and v is not None:
+                return self.cut(v)
             return self.send(200 if v is not None else 404, v or b"")
         return self.send(404, b"no")
 
@@ -129,6 +163,11 @@ class H(http.server.BaseHTTPRequestHandler):
                     db["rows"]["wp_b"] = db["rows"].get("wp_b", 0) + 1
                 return self.send(502, b"error code: 502\n", "text/plain")
             apply_part(body)
+            if mode == "import-cut-once" and not db["fired"]:
+                db["fired"] = True
+                return self.cut(b'{"ok": true, "rows": 3}')
+            if mode == "extra-row":
+                db["rows"]["wp_options"] = db["rows"].get("wp_options", 0) + 1
             if at and mode in ("big-502applied", "tables-502applied") and not db["fired"]:
                 db["fired"] = True
                 return self.send(502, b"error code: 502\n", "text/plain")
