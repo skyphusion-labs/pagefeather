@@ -3264,6 +3264,24 @@ function recoveryMedia(cf, sourceBucket) {
     restored.code === 0 && restored.installs.length === 0 && requests.some(([url, method]) => url.endsWith('/_dbimport') && method === 'POST')
       && getBucket('pf-sa-target-media').get('uploads/dog.txt')?.equals(binary) && getBucket('pf-sa-blog-media').get('uploads/dog.txt').equals(binary),
     restored.thrown?.message || restored.err);
+  // #3807: a visit can make the engine's own tables before the empty check. They do not stop the restore.
+  // Any other name does, before a write.
+  for (const [what, name, extra, imports] of [['only the engine tables', 'engine-only', {}, true],
+    ['one more table named _wp_sqlite_mine', 'engine-and-mine', { _wp_sqlite_mine: 0 }, false]]) {
+    const visited = { _wp_sqlite_global_variables: 1, _wp_sqlite_mysql_information_schema_tables: 0, _wp_frame: 1, _wp_plugin_hold: 0, ...extra };
+    const sent = [];
+    const result = await go(['restore', name, '--from', archive, '--token-file', join(work, `${name}.token`), '--keep-source'], cf, { extra: {
+      siteFetchImpl: async (url, init) => {
+        sent.push([init.method, new URL(url).pathname]);
+        if (url.endsWith('/_dbcounts')) return Response.json({ rows: sent.some(([method]) => method === 'POST') ? { wp_posts: 1, wp_options: 0, wp_users: 0 } : visited });
+        return Response.json({ ok: init.body === metadata });
+      },
+    } });
+    const said = result.thrown?.message || result.err;
+    ok(`#3807 a target with ${what} ${imports ? 'takes the import' : 'is refused before a write'}`,
+      imports ? result.code === 0 && sent.some(([method]) => method === 'POST')
+        : result.code !== 0 && /target database is not empty/.test(said) && !sent.some(([method]) => method === 'POST'), said);
+  }
   // #3807: a fresh route returned a 404 on the first import after an empty
   // counts response. The client cannot tell whether the write took effect.
   const attempts = [];

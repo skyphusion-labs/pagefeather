@@ -406,8 +406,8 @@ export async function fetchRuntimeObject(workerState, raw) {
 				// the database changes outside WordPress's cache (#3851)
 				if (!(await objectCacheBulkChange(oc))) throw new Error('the object cache token could not be changed, so nothing was imported');
 				const done = importInto(sql, this.ctx.storage, text, url.searchParams.get('replace') === '1', url.searchParams.get('append') === '1');
-				// Replacement removes the old undo schema and trigger generation.
-				if (url.searchParams.get('replace') === '1') dbState.undoLog = null;
+				// Replacement, and the drop of the engine tables (#3807), remove the old undo schema and triggers.
+				if (url.searchParams.get('replace') === '1' || done.engineDropped) dbState.undoLog = null;
 				// The pages in the page cache show the old database: the object purges them (issue #78).
 				return Response.json({ ...done, databaseBytes: sql.databaseSize }, { headers: { 'x-cache-purge': await this.requestPurge() } });
 			} catch (e) {

@@ -644,6 +644,7 @@ jobs:
           node --test runtime/tests/ocv-missing.test.mjs
           node --test runtime/tests/remote-perf-boot.test.mjs
           node --test runtime/tests/boot-routes-end-packs.test.mjs
+          node --test runtime/tests/engine-tables.test.mjs
       - name: A failed code lock check prints its reason (#4962)
         run: node --test runtime/tests/code-lock-why.test.mjs
       - name: WP-CLI allowlist under the code lock (issue #1258)

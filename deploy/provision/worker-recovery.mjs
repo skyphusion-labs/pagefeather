@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { CF_API, cfFetch, cfRetryFetch } from './cf.mjs';
 import { answerDetail, edgeWait, sendThroughEdge } from './ops.mjs';
+import { isEngineTable } from './engine-tables.mjs';
 
 export const VERSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -375,9 +376,12 @@ export async function restoreWorkerData(ctx, backup, site, token, io, mysql) {
     }, (answer) => answer.error);
     if (first.error) throw first.error;
     const initial = first.rows;
-    if (Object.keys(initial).length) throw new Error('The SQLite target database is not empty.');
-    // The runtime's first non-append request checks emptiness atomically. No
-    // restore ever asks it to drop tables, even if the target changed.
+    // #3807: a visit before this check can make the engine's own tables. They are not data.
+    if (!Object.keys(initial).every(isEngineTable)) throw new Error('The SQLite target database is not empty.');
+    // The runtime's first non-append request checks emptiness atomically, by the same
+    // rule. No restore sends replace=1. The runtime drops only the engine's own tables
+    // (engine-tables.mjs), in the transaction of that part. A table, view or trigger of
+    // any other name refuses the part: no row of such a table is dropped.
     for (const [i, part] of backup.sqlite.parts.entries()) {
       const { res, text } = await sendThroughEdge(() => siteRequest(site, i ? '/_dbimport?append=1' : '/_dbimport', token, io, part), edge);
       const body = text ?? await res.text().catch(() => '');
