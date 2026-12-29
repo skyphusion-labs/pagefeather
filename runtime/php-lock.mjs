@@ -295,6 +295,12 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 						at = 'clock';
 					}
 				}
+				// #4409: a caller that left during the recheck was past both checks above, and no end timer is set for it: never run.
+				if (why !== 'shed' && signal && signal.aborted) {
+					why = 'shed';
+					at = 'grant';
+					disconnect = true;
+				}
 				if (why === 'shed') {
 					const whyShed = disconnect ? 'disconnect' : at === 'clock' ? (clock.why || 'start-by') : shedWhy; // #752: tick-failed, disconnect
 					lg({ event: 'shed', at, waitMs, depth: waiting + running, headMs: headMs(), ...(whyShed ? { why: whyShed } : {}), ...(at === 'clock' ? { clockMs: clock.clockMs } : {}) });
