@@ -42,7 +42,7 @@ function storage() {
 }
 
 // One POST: PHP deletes the attachment row, then asks for the R2 op, then answers 200.
-async function request(t, msg, fail, at) {
+async function request(t, msg, fail, at, tweak) {
 	const s = storage();
 	if (at) s.fault.at = at;
 	t.after(() => s.raw.close());
@@ -92,6 +92,7 @@ async function request(t, msg, fail, at) {
 		},
 	};
 	state.rt = { bootOrigin: ORIGIN, bootPromise: Promise.resolve({ php: { [__private__dont__use]: { HEAPU8: { length: 0 } } }, handler, bootMs: 0 }) };
+	if (tweak) await tweak(state);
 	const req = new Request(ORIGIN + '/wp-admin/post.php', { method: 'POST' });
 	const res = await handleInner(state, req, env, new URL(req.url), false, 1e6, { inObject: true, waitUntil() {} });
 	assert.equal(s.fault.error, null, 'the fault was reached');
@@ -186,3 +187,20 @@ for (const [name, [op, , after]] of Object.entries(OPS)) {
 		});
 	}
 }
+
+// #4957: the OPcache counters of a boot request are read by a PHP run of their own. The lock can end the request there.
+test('#4957 a run the lock ends while the OPcache counters are read starts no PHP request', async (t) => {
+	let started = 0;
+	let state;
+	await assert.rejects(request(t, {}, null, undefined, async (st) => {
+		state = st;
+		const booted = await st.rt.bootPromise;
+		const php = booted.handler.request;
+		booted.handler.request = (...a) => { started++; return php(...a); };
+		st.rt.bootPromise = undefined; // a boot request: the counters are read
+		st.boot = async () => booted;
+		st.opcacheStats = async () => { st.runEpoch++; st.r2State.uploadRun = ['the-next-run']; return null; };
+	}), (e) => e.runEnded === true);
+	assert.equal(started, 0, 'no PHP request for the ended run');
+	assert.deepEqual(state.r2State.uploadRun, ['the-next-run'], "the next run's upload marks stay");
+});
