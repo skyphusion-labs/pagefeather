@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 // node --import ./runtime/tests/fixtures/lean/register.mjs --test runtime/tests/mysql-lean-bridge.test.mjs
 // #1101: approach A deploys the LEAN client by default (deploy/a-settings.sh a_main: index-a-lean.js, mysql-lean-bridge.js).
 // #1102 fixed mysql-bridge.js (mysql2, only with A_CLIENT=mysql2), so the default path kept both defects:
@@ -158,7 +159,6 @@ live('mysqlOneShot: a connect that never settles answers ok:false within the con
 // The lead's guard against #1101's miss (#1102 fixed the mysql2 bridge, which the default deploy does not load). The DEFAULT
 // approach A path is pinned end to end, so a fix in the unused bridge, or a switch of the default, goes red here:
 // deploy/a-settings.sh a_main -> index-a-lean.js (unless A_CLIENT=mysql2) -> mysql-lean-bridge.js -> connector.mjs.
-import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 test('DEFAULT PATH: a_main renders index-a-lean.js unless A_CLIENT=mysql2', () => {
 	const root = new URL('../../', import.meta.url).pathname;
@@ -271,6 +271,31 @@ live('#1178 a write whose socket closes mid-packet is NOT retried, and the next 
 	assert.equal(st.connects, 2);
 	await bridge.mysqlEnd();
 });
+// #4899: the same statement forms as the PHP side. Open: a lost connection fails the rest of the run. Closed: the read
+// is sent again on a new connection.
+const TXN = JSON.parse(readFileSync(new URL('../../tests/a2/txn-state-cases.json', import.meta.url), 'utf8'));
+for (const [name, statements, open] of [
+	...TXN.begins.map((sql) => [JSON.stringify(sql), [sql], true]),
+	...TXN.keeps.map((c) => [c.name, ['BEGIN', ...c.sql], true]),
+	...TXN.unsure.map((c) => [c.name, c.sql, true]),
+	...TXN.closes.map((c) => [c.name, c.steps.map(([, sql]) => sql), false]),
+]) {
+	live(`#4899 ${name}: the bridge says the transaction is ${open ? 'open' : 'closed'}`, async () => {
+		const st = scripted([[...statements.map(() => okw), new Error(MID)], [rows]]);
+		for (const sql of statements) assert.equal((await bridge.mysqlQuery(ENV, { mysql: sql })).ok, true, sql);
+		const read = { mysql: "SELECT ID FROM wp_users WHERE user_login = 'admin'" };
+		const lost = await bridge.mysqlQuery(ENV, read);
+		if (open) {
+			assert.equal(lost.ok, false, 'not sent again');
+			assert.match((await bridge.mysqlQuery(ENV, read)).error, /not reconnected/);
+			assert.equal(st.connects, 1);
+		} else {
+			assert.equal(lost.ok, true, JSON.stringify(lost));
+			assert.equal(st.connects, 2);
+		}
+		await bridge.mysqlEnd();
+	});
+}
 live('#1178 inside a transaction a connection fault is not retried, and the rest of the run fails until its end', async () => {
 	const st = scripted([[okw, new Error(MID)], [okw]]);
 	assert.equal((await bridge.mysqlQuery(ENV, { mysql: 'START TRANSACTION' })).ok, true);
@@ -1366,4 +1391,31 @@ live('#1359: a statement of a run ended while its connect was pending is never s
 	land();
 	assert.equal((await late).ok, false);
 	assert.deepEqual(sent, []);
+});
+
+// #4899: the state is read from text the server has not checked here, so no text may hold the isolate.
+test('#4899 a statement built to make the parser backtrack is read in bounded time', async () => {
+	const { txnAfter } = await import('../mysql-fault.mjs');
+	const inputs = {
+		'repeated definers': 'DROP ' + 'DEFINER=current_user '.repeat(28) + '!',
+		'definers joined by comments': 'DROP ' + 'definer=x/**/'.repeat(40) + '!',
+		'an unterminated string of escaped quotes': "SET a='" + "\\'".repeat(100000),
+		'an unterminated double quoted string': 'SET a="' + '\\"'.repeat(100000),
+		'unterminated comments': 'SET a=1 ' + '/*'.repeat(100000),
+		'deep parentheses': 'SET a=' + '('.repeat(100000) + ')'.repeat(100000),
+	};
+	for (const [name, sql] of Object.entries(inputs)) {
+		const at = performance.now();
+		assert.equal(txnAfter(sql, { open: true, manual: false }).open, true, name);
+		const took = performance.now() - at;
+		assert.ok(took < 1000, `${name}: ${Math.round(took)} ms`);
+	}
+});
+
+// MySQL 8.4 refuses the unquoted form, so it cannot be a case in the shared file.
+test('#4899 the definer forms still read as a form that commits', async () => {
+	const { txnAfter } = await import('../mysql-fault.mjs');
+	for (const definer of ['current_user', 'CURRENT_USER()', 'current_user ( )', 'current_user@localhost', 'current_users@h', "'a'@'%'"]) {
+		assert.equal(txnAfter(`CREATE DEFINER=${definer} VIEW v AS SELECT 1`, { open: true, manual: false }).open, false, definer);
+	}
 });

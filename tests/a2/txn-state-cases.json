@@ -1,0 +1,823 @@
+{
+	"begins": [
+		"START TRANSACTION",
+		"BEGIN WORK",
+		"/* a */\n-- b\n# c\n  BEGIN",
+		"/* a */ BEGIN",
+		"START -- x\nTRANSACTION",
+		"SET @@session.autocommit = OFF",
+		"SET autocommit=0",
+		"SET autocommit=1-1",
+		"SET autocommit=0+0",
+		"SET autocommit=(SELECT 0)",
+		"SET @@autocommit=IF(1,0,1)"
+	],
+	"keeps": [
+		{
+			"name": "SAVEPOINT",
+			"sql": [
+				"SAVEPOINT s"
+			]
+		},
+		{
+			"name": "ROLLBACK TO",
+			"sql": [
+				"SAVEPOINT s",
+				"ROLLBACK TO SAVEPOINT s"
+			]
+		},
+		{
+			"name": "ROLLBACK WORK TO",
+			"sql": [
+				"SAVEPOINT s",
+				"ROLLBACK WORK TO s"
+			]
+		},
+		{
+			"name": "ROLLBACK, a comment, TO",
+			"sql": [
+				"SAVEPOINT s",
+				"ROLLBACK /* x */ TO s"
+			]
+		},
+		{
+			"name": "RELEASE SAVEPOINT",
+			"sql": [
+				"SAVEPOINT s",
+				"RELEASE SAVEPOINT s"
+			]
+		},
+		{
+			"name": "COMMIT AND CHAIN",
+			"sql": [
+				"COMMIT AND CHAIN"
+			]
+		},
+		{
+			"name": "ROLLBACK AND CHAIN",
+			"sql": [
+				"ROLLBACK WORK AND CHAIN"
+			]
+		},
+		{
+			"name": "SET autocommit=1 when it is 1",
+			"sql": [
+				"SET autocommit = 1"
+			]
+		},
+		{
+			"name": "SET a user variable autocommit",
+			"sql": [
+				"SET @autocommit = 1"
+			]
+		},
+		{
+			"name": "CREATE TEMPORARY TABLE",
+			"sql": [
+				"CREATE TEMPORARY TABLE tmp (a int)"
+			]
+		},
+		{
+			"name": "DROP TEMPORARY TABLE",
+			"sql": [
+				"CREATE TEMPORARY TABLE tmp (a int)",
+				"DROP TEMPORARY TABLE tmp"
+			]
+		},
+		{
+			"name": "CREATE, -- comment, TEMPORARY",
+			"sql": [
+				"CREATE -- x\nTEMPORARY TABLE tmp (a int)"
+			]
+		},
+		{
+			"name": "CREATE, # comment, TEMPORARY",
+			"sql": [
+				"CREATE # x\nTEMPORARY TABLE tmp (a int)"
+			]
+		},
+		{
+			"name": "CREATE, versioned TEMPORARY",
+			"sql": [
+				"CREATE /*!32312 TEMPORARY */ TABLE tmp (a int)"
+			]
+		},
+		{
+			"name": "DROP, -- comment, TEMPORARY",
+			"sql": [
+				"CREATE TEMPORARY TABLE tmp (a int)",
+				"DROP -- x\nTEMPORARY TABLE tmp"
+			]
+		},
+		{
+			"name": "CREATE OR REPLACE TEMPORARY",
+			"sql": [
+				"CREATE OR REPLACE TEMPORARY TABLE tmp (a int)"
+			]
+		},
+		{
+			"name": "OR REPLACE, comment, TEMPORARY",
+			"sql": [
+				"CREATE OR REPLACE -- x\nTEMPORARY TABLE tmp (a int)"
+			]
+		},
+		{
+			"name": "DROP PREPARE",
+			"sql": [
+				"PREPARE p FROM 'SELECT 1'",
+				"DROP PREPARE p"
+			]
+		},
+		{
+			"name": "DEALLOCATE PREPARE",
+			"sql": [
+				"PREPARE p FROM 'SELECT 1'",
+				"DEALLOCATE PREPARE p"
+			]
+		},
+		{
+			"name": "LOCK INSTANCE FOR BACKUP",
+			"sql": [
+				"LOCK INSTANCE FOR BACKUP",
+				"UNLOCK INSTANCE"
+			]
+		},
+		{
+			"name": "ROLLBACK, -- comment, TO",
+			"sql": [
+				"SAVEPOINT s",
+				"ROLLBACK -- x\nTO s"
+			]
+		},
+		{
+			"name": "SET, autocommit=1 inside a string",
+			"sql": [
+				"SET autocommit=0",
+				"SET @note='autocommit=1'"
+			]
+		},
+		{
+			"name": "SET, autocommit=1 after a comma inside a string",
+			"sql": [
+				"SET autocommit=0",
+				"SET @note='a, autocommit=1'"
+			]
+		},
+		{
+			"name": "SET PERSIST autocommit=1",
+			"sql": [
+				"SET autocommit=0",
+				"SET PERSIST autocommit=1"
+			]
+		},
+		{
+			"name": "SET PERSIST_ONLY autocommit=1",
+			"sql": [
+				"SET autocommit=0",
+				"SET PERSIST_ONLY autocommit=1"
+			]
+		},
+		{
+			"name": "SET @@persist.autocommit=1",
+			"sql": [
+				"SET autocommit=0",
+				"SET @@persist.autocommit=1"
+			]
+		},
+		{
+			"name": "SET autocommit=1-1",
+			"sql": [
+				"SET autocommit=0",
+				"SET autocommit=1-1"
+			]
+		},
+		{
+			"name": "SET autocommit=0, GLOBAL autocommit=1",
+			"sql": [
+				"SET autocommit=0",
+				"SET autocommit=0, GLOBAL autocommit=1"
+			]
+		},
+		{
+			"name": "SET GLOBAL autocommit=1, autocommit=1 (the word holds)",
+			"sql": [
+				"SET autocommit=0",
+				"SET GLOBAL autocommit=1, autocommit=1"
+			]
+		},
+		{
+			"name": "SET GLOBAL autocommit=1, SESSION autocommit=0",
+			"sql": [
+				"SET autocommit=0",
+				"SET GLOBAL autocommit=1, SESSION autocommit=0"
+			]
+		},
+		{
+			"name": "SET := inside a function call",
+			"sql": [
+				"SET autocommit=0",
+				"SET @x = GREATEST(1, @autocommit := 1)"
+			]
+		},
+		{
+			"name": "COMMIT, AND CHAIN in an executable comment",
+			"sql": [
+				"COMMIT /*! AND CHAIN */"
+			]
+		},
+		{
+			"name": "ROLLBACK, TO in an executable comment",
+			"sql": [
+				"SAVEPOINT s",
+				"ROLLBACK /*!TO*/ s"
+			]
+		},
+		{
+			"name": "COMMIT, a long comment, AND CHAIN",
+			"sql": [
+				"COMMIT /* xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx */ AND CHAIN"
+			]
+		},
+		{
+			"name": "ROLLBACK, a long comment, TO",
+			"sql": [
+				"SAVEPOINT s",
+				"ROLLBACK /* xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx */ TO s"
+			]
+		},
+		{
+			"name": "off, then autocommit=1-1",
+			"sql": [
+				"SET autocommit=0",
+				"SET autocommit=1-1"
+			]
+		},
+		{
+			"name": "off, then autocommit=@zero",
+			"sql": [
+				"SET @zero=0",
+				"SET autocommit=0",
+				"SET autocommit=@zero"
+			]
+		},
+		{
+			"name": "autocommit=@one then =1 commits nothing",
+			"sql": [
+				"SET @one=1",
+				"SET autocommit=@one",
+				"SET autocommit=1"
+			]
+		},
+		{
+			"name": "autocommit=@one, autocommit=1 in one SET",
+			"sql": [
+				"SET @one=1",
+				"SET autocommit=@one, autocommit=1"
+			]
+		}
+	],
+	"closes": [
+		{
+			"name": "wpdb begin, mysqli commit()",
+			"steps": [
+				[
+					"w",
+					"START TRANSACTION"
+				],
+				[
+					"r",
+					"COMMIT"
+				]
+			]
+		},
+		{
+			"name": "wpdb begin, mysqli rollback()",
+			"steps": [
+				[
+					"w",
+					"START TRANSACTION"
+				],
+				[
+					"r",
+					"ROLLBACK"
+				]
+			]
+		},
+		{
+			"name": "mysqli begin, wpdb COMMIT",
+			"steps": [
+				[
+					"r",
+					"START TRANSACTION"
+				],
+				[
+					"w",
+					"COMMIT"
+				]
+			]
+		},
+		{
+			"name": "COMMIT AND NO CHAIN",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"COMMIT AND NO CHAIN"
+				]
+			]
+		},
+		{
+			"name": "comment, then COMMIT",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"/* done */ commit"
+				]
+			]
+		},
+		{
+			"name": "autocommit off, then on",
+			"steps": [
+				[
+					"r",
+					"SET autocommit = 0"
+				],
+				[
+					"r",
+					"SET autocommit = 1"
+				]
+			]
+		},
+		{
+			"name": "CREATE TABLE commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE TABLE other (a int)"
+				]
+			]
+		},
+		{
+			"name": "DROP TABLE commits",
+			"steps": [
+				[
+					"w",
+					"CREATE TABLE other (a int)"
+				],
+				[
+					"w",
+					"BEGIN"
+				],
+				[
+					"w",
+					"DROP TABLE other"
+				]
+			]
+		},
+		{
+			"name": "TRUNCATE commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"TRUNCATE TABLE kept"
+				]
+			]
+		},
+		{
+			"name": "TRUNCATE, no TABLE word",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"TRUNCATE kept"
+				]
+			]
+		},
+		{
+			"name": "CREATE, comments, TABLE",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE -- x\n/* y */ TABLE other (a int)"
+				]
+			]
+		},
+		{
+			"name": "CREATE TABLE of another database",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE DATABASE pf_txn_state_extra"
+				]
+			]
+		},
+		{
+			"name": "ALTER TABLE commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"ALTER TABLE kept ADD b int"
+				]
+			]
+		},
+		{
+			"name": "CREATE INDEX commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE UNIQUE INDEX i ON kept (a)"
+				]
+			]
+		},
+		{
+			"name": "DROP INDEX commits",
+			"steps": [
+				[
+					"r",
+					"CREATE INDEX i ON kept (a)"
+				],
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"DROP INDEX i ON kept"
+				]
+			]
+		},
+		{
+			"name": "CREATE VIEW commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE OR REPLACE ALGORITHM=MERGE DEFINER=CURRENT_USER SQL SECURITY INVOKER VIEW v AS SELECT a FROM kept"
+				]
+			]
+		},
+		{
+			"name": "CREATE TRIGGER commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE DEFINER=CURRENT_USER() TRIGGER t BEFORE INSERT ON kept FOR EACH ROW SET NEW.a = 1"
+				]
+			]
+		},
+		{
+			"name": "a definer account named current_user commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE DEFINER=`current_user`@localhost VIEW v2 AS SELECT a FROM kept"
+				]
+			]
+		},
+		{
+			"name": "a definer with a comment on each side commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE DEFINER=/*a*/CURRENT_USER/*b*/VIEW v3 AS SELECT a FROM kept"
+				]
+			]
+		},
+		{
+			"name": "CREATE PROCEDURE commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"CREATE PROCEDURE pr() SELECT 1"
+				]
+			]
+		},
+		{
+			"name": "RENAME TABLE commits",
+			"steps": [
+				[
+					"r",
+					"CREATE TABLE other (a int)"
+				],
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"RENAME TABLE other TO other2"
+				]
+			]
+		},
+		{
+			"name": "LOCK TABLES commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"LOCK TABLES kept WRITE"
+				],
+				[
+					"r",
+					"UNLOCK TABLES"
+				]
+			]
+		},
+		{
+			"name": "SET autocommit='ON'",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET autocommit='ON'"
+				]
+			]
+		},
+		{
+			"name": "SET autocommit=\"on\"",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET autocommit=\"on\""
+				]
+			]
+		},
+		{
+			"name": "SET `autocommit`=1",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET `autocommit`=1"
+				]
+			]
+		},
+		{
+			"name": "SET @@session.autocommit=1",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET @@SESSION.autocommit=1"
+				]
+			]
+		},
+		{
+			"name": "SET autocommit=1, another variable",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET autocommit=1 /* c */, @a='x,y'"
+				]
+			]
+		},
+		{
+			"name": "SET autocommit=1, GLOBAL autocommit=1",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET autocommit=1, GLOBAL autocommit=1"
+				]
+			]
+		},
+		{
+			"name": "SET GLOBAL autocommit=1, SESSION autocommit=1",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET GLOBAL autocommit=1, SESSION autocommit=1"
+				]
+			]
+		},
+		{
+			"name": "SET @@global.autocommit=1, autocommit=1",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET @@global.autocommit=1, autocommit=1"
+				]
+			]
+		},
+		{
+			"name": "SET autocommit=1 with a semicolon",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET autocommit=1;"
+				]
+			]
+		},
+		{
+			"name": "SET autocommit=1, then autocommit=0 in one statement commits",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET autocommit=1, autocommit=0"
+				],
+				[
+					"r",
+					"SET autocommit=1"
+				]
+			]
+		},
+		{
+			"name": "autocommit=1-1, then =1 clears it",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=1-1"
+				],
+				[
+					"r",
+					"SET autocommit=1"
+				]
+			]
+		},
+		{
+			"name": "autocommit=1-1, =0, =1 commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"SET autocommit=1-1"
+				],
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET autocommit=1"
+				]
+			]
+		},
+		{
+			"name": "GLOBAL, not a literal, changes nothing",
+			"steps": [
+				[
+					"r",
+					"SET GLOBAL autocommit=0+1"
+				]
+			]
+		},
+		{
+			"name": "PERSIST, not a literal, changes nothing",
+			"steps": [
+				[
+					"r",
+					"SET PERSIST autocommit=0+1"
+				]
+			]
+		},
+		{
+			"name": "a user variable, not a literal, changes nothing",
+			"steps": [
+				[
+					"r",
+					"SET @autocommit=1-1"
+				]
+			]
+		}
+	],
+	"unsure": [
+		{
+			"name": "on, then DEFAULT",
+			"sql": [
+				"SET autocommit=DEFAULT"
+			]
+		},
+		{
+			"name": "on, then a variable that is 1",
+			"sql": [
+				"SET @one=1",
+				"SET autocommit=@one"
+			]
+		},
+		{
+			"name": "on, then an expression that is 1",
+			"sql": [
+				"SET autocommit=0+1"
+			]
+		},
+		{
+			"name": "off, then DEFAULT",
+			"sql": [
+				"SET autocommit=0",
+				"SET autocommit=DEFAULT"
+			]
+		},
+		{
+			"name": "off, then a variable that is 1",
+			"sql": [
+				"SET @one=1",
+				"SET autocommit=0",
+				"SET autocommit=@one"
+			]
+		},
+		{
+			"name": "off, then a variable that is 0, then =1",
+			"sql": [
+				"SET @zero=0",
+				"BEGIN",
+				"SET autocommit=@zero",
+				"SET autocommit=1"
+			]
+		}
+	]
+}

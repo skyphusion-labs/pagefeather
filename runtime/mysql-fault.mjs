@@ -53,6 +53,78 @@ export function mayHaveSaved(sql) {
 	}
 }
 
+// #4899: what a statement that answered ok did to the transaction. The same rules as skyphusion_hd_txn_note() and
+// skyphusion_hd_commits() (php/hyperdrive-db.php); tests/a2/txn-state-cases.json is run by both. In doubt it stays open.
+const TXN_LEAD = /^(?:\s|\/\*(?!\+)[\s\S]*?\*\/|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))*/;
+// A comment between the words of a committing form counts as a space; the text of a /*! comment stays.
+const TXN_GAPS = /\/\*!\d*|\*\/|\/\*(?!!)[\s\S]*?\*\/|--[^\n]*|#[^\n]*/g;
+const TXN_COMMITS = /^(?:(?:create|alter|drop) (?:(?:or replace|unique|fulltext|spatial|online|offline|aggregate|algorithm ?= ?\w+|definer ?= ?(?:current_user(?: ?\( ?\))?|(?!current_user(?:[ (]|$))\S+)|sql security \w+) )*(?:table|view|index|database|schema|trigger|procedure|function|event|user|role|server|tablespace)\b|rename (?:tables?|user)\b|truncate\b|lock tables?\b)/i;
+
+// Quoted strings and names, the marks of an executable comment (/*! */, MySQL runs what is inside) and comments.
+// A string or comment with no end runs to the end of the text: a match that fails there would be tried again at every
+// later quote, in quadratic time.
+const TXN_NOISE = /('[^'\\]*(?:\\[\s\S][^'\\]*)*(?:'|\\?$)|"[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|\\?$)|`[^`]*(?:`|$))|\/\*!\d*|\*\/|\/\*[\s\S]*?(?:\*\/|$)|--(?=\s|$)[^\n]*|#[^\n]*/g;
+// The code of a statement: a comment is a space; a string is emptied unless it is a value of autocommit.
+const txnCode = (sql) => sql.replace(TXN_NOISE, (_, quoted) => {
+	if (!quoted) return ' ';
+	if (quoted[0] === '`') return quoted.slice(1, -1).toLowerCase() === 'autocommit' ? 'autocommit' : 'x';
+	return /^.(0|1|off|on|false|true).$/i.test(quoted) ? quoted : "''";
+});
+// Each parenthesised group becomes `_`, in one pass: a comma inside one does not end an assignment.
+function ungroup(text) {
+	const open = [], groups = [];
+	for (const m of text.matchAll(/[()]/g)) {
+		if (m[0] === '(') { open.push(m.index); continue; }
+		if (!open.length) continue;
+		const from = open.pop();
+		while (groups.length && groups.at(-1)[0] > from) groups.pop();
+		groups.push([from, m.index + 1]);
+	}
+	let out = '', at = 0;
+	for (const [from, to] of groups) { out += text.slice(at, from) + '_'; at = to; }
+	return out + text.slice(at);
+}
+// The session's autocommit after `SET <list>`: each assignment in order. GLOBAL, PERSIST and PERSIST_ONLY do not change
+// the session, and the word holds for the names after it that have none (@@ does not). A session value that is not a
+// complete literal leaves `manual` as 'doubt': it counts as off, but a later 1 is not taken to commit (it may have
+// been on all along).
+function txnSet(list, { open, manual }) {
+	const s = ungroup(list);
+	let word = 'session';
+	for (let item of s.replace(/;\s*$/, '').split(',')) {
+		const w = /^\s*(global|persist_only|persist|session|local)\s+/i.exec(item);
+		if (w) { word = w[1].toLowerCase(); item = item.slice(w[0].length); }
+		const v = /^\s*(?:@@\s*(?:(global|persist_only|persist|session|local)\s*\.\s*)?)?autocommit\s*:?=([\s\S]*)$/i.exec(item);
+		if (!v) continue;
+		const scope = v[1]?.toLowerCase() ?? (item.trimStart().startsWith('@@') ? 'session' : word);
+		if (scope !== 'session' && scope !== 'local') continue;
+		const literal = /^\s*(['"]?)(0|1|off|on|false|true)\1\s*$/i.exec(v[2]);
+		if (!literal) { manual = 'doubt'; continue; }
+		const off = ['0', 'off', 'false'].includes(literal[2].toLowerCase());
+		// Turning autocommit back on commits; setting it to 1 when it is 1 does not.
+		if (manual === true && !off) open = false;
+		manual = off;
+	}
+	return { open, manual };
+}
+/** The state after `sql`: open (BEGIN) and manual (autocommit is off: false, true or 'doubt'). */
+export function txnAfter(sql, { open, manual }) {
+	const text = String(sql).replace(TXN_LEAD, '');
+	const m = /^(start|begin|commit|rollback|set|create|alter|drop|rename|truncate|lock)\b/i.exec(text);
+	if (!m) return { open, manual };
+	const word = m[1].toLowerCase();
+	if (word === 'begin') return { open: true, manual };
+	if (word === 'start' || word === 'commit' || word === 'rollback' || word === 'set') {
+		const rest = txnCode(text.slice(m[0].length));
+		if (word === 'set') return txnSet(rest, { open, manual });
+		if (word === 'start') return { open: open || /^\s*transaction\b/i.test(rest), manual };
+		if (word === 'rollback' && /^(\s+work)?\s+to\b/i.test(rest)) return { open, manual };
+		return { open: /\band\s+chain\b/i.test(rest), manual };
+	}
+	const commits = TXN_COMMITS.test(text.slice(0, 600).replace(TXN_GAPS, ' ').replace(/\s+/g, ' '));
+	return { open: commits ? false : open, manual };
+}
+
 /** #4877: BEGIN or START TRANSACTION. MySQL commits an open transaction first, so with one open it may save. */
 export function opensTransaction(sql) {
 	const first = firstWord(bare(headOf(sql)));

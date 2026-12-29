@@ -20,6 +20,8 @@ foreach ( array( 'HOST', 'PORT', 'ADMIN_USER', 'ADMIN_PASSWORD' ) as $k ) {
 	}
 }
 $DB    = 'pf_txn_state_test';
+// The statement forms, run also by the Worker bridge test (#4899, runtime/tests/mysql-lean-bridge.test.mjs).
+$CASES = json_decode( file_get_contents( __DIR__ . '/txn-state-cases.json' ), true );
 $fails = 0;
 $runs  = 0;
 function check( $name, $got, $want ) {
@@ -161,17 +163,14 @@ const AS_OPEN = array( PAGED, 'SELECT FOUND_ROWS()' );
 
 // ---- The data: begin, write, paged query, rollback -------------------------
 $BEGINS = array(
-	'mysqli begin_transaction()'    => function () { $GLOBALS['raw']->begin_transaction(); },
-	'mysqli START TRANSACTION'      => function () { r( 'START TRANSACTION' ); },
-	'mysqli BEGIN WORK'             => function () { r( 'BEGIN WORK' ); },
-	'mysqli comment, then BEGIN'    => function () { r( "/* a */\n-- b\n# c\n  BEGIN" ); },
-	'mysqli autocommit(false)'      => function () { $GLOBALS['raw']->autocommit( false ); },
-	'mysqli SET @@session, OFF'     => function () { r( 'SET @@session.autocommit = OFF' ); },
-	'wpdb START TRANSACTION'        => function () { w( 'START TRANSACTION' ); },
-	'wpdb comment, then BEGIN'      => function () { w( "/* a */ BEGIN" ); },
-	'mysqli START, -- x, TRANSACTION' => function () { r( "START -- x\nTRANSACTION" ); },
-	'wpdb SET autocommit=0'         => function () { w( 'SET autocommit=0' ); },
+	'mysqli begin_transaction()' => function () { $GLOBALS['raw']->begin_transaction(); },
+	'mysqli autocommit(false)'   => function () { $GLOBALS['raw']->autocommit( false ); },
 );
+foreach ( $CASES['begins'] as $sql ) {
+	foreach ( array( 'mysqli' => 'r', 'wpdb' => 'w' ) as $door => $send ) {
+		$BEGINS[ "$door " . json_encode( $sql ) ] = function () use ( $send, $sql ) { $send( $sql ); };
+	}
+}
 foreach ( $BEGINS as $name => $begin ) {
 	foreach ( array( 'raw write' => 'r', 'wpdb write' => 'w' ) as $writer => $write ) {
 		fresh();
@@ -187,29 +186,7 @@ foreach ( $BEGINS as $name => $begin ) {
 }
 
 // ---- What keeps the transaction open ---------------------------------------
-$KEEPS = array(
-	'SAVEPOINT'                         => array( 'SAVEPOINT s' ),
-	'ROLLBACK TO'                       => array( 'SAVEPOINT s', 'ROLLBACK TO SAVEPOINT s' ),
-	'ROLLBACK WORK TO'                  => array( 'SAVEPOINT s', 'ROLLBACK WORK TO s' ),
-	'ROLLBACK, a comment, TO'           => array( 'SAVEPOINT s', 'ROLLBACK /* x */ TO s' ),
-	'RELEASE SAVEPOINT'                 => array( 'SAVEPOINT s', 'RELEASE SAVEPOINT s' ),
-	'COMMIT AND CHAIN'                  => array( 'COMMIT AND CHAIN' ),
-	'ROLLBACK AND CHAIN'                => array( 'ROLLBACK WORK AND CHAIN' ),
-	'SET autocommit=1 when it is 1'     => array( 'SET autocommit = 1' ),
-	'SET a user variable autocommit'    => array( 'SET @autocommit = 1' ),
-	'CREATE TEMPORARY TABLE'            => array( 'CREATE TEMPORARY TABLE tmp (a int)' ),
-	'DROP TEMPORARY TABLE'              => array( 'CREATE TEMPORARY TABLE tmp (a int)', 'DROP TEMPORARY TABLE tmp' ),
-	'CREATE, -- comment, TEMPORARY'     => array( "CREATE -- x\nTEMPORARY TABLE tmp (a int)" ),
-	'CREATE, # comment, TEMPORARY'      => array( "CREATE # x\nTEMPORARY TABLE tmp (a int)" ),
-	'CREATE, versioned TEMPORARY'       => array( 'CREATE /*!32312 TEMPORARY */ TABLE tmp (a int)' ),
-	'DROP, -- comment, TEMPORARY'       => array( 'CREATE TEMPORARY TABLE tmp (a int)', "DROP -- x\nTEMPORARY TABLE tmp" ),
-	'CREATE OR REPLACE TEMPORARY'       => array( $OTHER_SERVER[0] ),
-	'OR REPLACE, comment, TEMPORARY'    => array( $OTHER_SERVER[1] ),
-	'DROP PREPARE'                      => array( "PREPARE p FROM 'SELECT 1'", 'DROP PREPARE p' ),
-	'DEALLOCATE PREPARE'                => array( "PREPARE p FROM 'SELECT 1'", 'DEALLOCATE PREPARE p' ),
-	'LOCK INSTANCE FOR BACKUP'          => array( 'LOCK INSTANCE FOR BACKUP', 'UNLOCK INSTANCE' ),
-	'ROLLBACK, -- comment, TO'          => array( 'SAVEPOINT s', "ROLLBACK -- x\nTO s" ),
-);
+$KEEPS = array_column( $CASES['keeps'], 'sql', 'name' );
 foreach ( $KEEPS as $name => $statements ) {
 	fresh();
 	$GLOBALS['raw']->begin_transaction();
@@ -222,30 +199,17 @@ foreach ( $KEEPS as $name => $statements ) {
 	check( "$name: ROLLBACK removes the row written after it", committed(), 0 );
 }
 
+// ---- In doubt: MySQL may have closed it, so only what is sent is checked -----
+foreach ( array_column( $CASES['unsure'], 'sql', 'name' ) as $name => $statements ) {
+	fresh();
+	foreach ( $statements as $s ) {
+		r( $s );
+	}
+	check( "$name: in doubt, no BEGIN is sent", paged(), AS_OPEN );
+}
+
 // ---- What closes it: the next paged query pins its own connection again -----
-$CLOSES = array(
-	'wpdb begin, mysqli commit()'       => array( array( 'w', 'START TRANSACTION' ), array( 'r', 'COMMIT' ) ),
-	'wpdb begin, mysqli rollback()'     => array( array( 'w', 'START TRANSACTION' ), array( 'r', 'ROLLBACK' ) ),
-	'mysqli begin, wpdb COMMIT'         => array( array( 'r', 'START TRANSACTION' ), array( 'w', 'COMMIT' ) ),
-	'COMMIT AND NO CHAIN'               => array( array( 'r', 'BEGIN' ), array( 'r', 'COMMIT AND NO CHAIN' ) ),
-	'comment, then COMMIT'              => array( array( 'r', 'BEGIN' ), array( 'r', '/* done */ commit' ) ),
-	'autocommit off, then on'           => array( array( 'r', 'SET autocommit = 0' ), array( 'r', 'SET autocommit = 1' ) ),
-	'CREATE TABLE commits'              => array( array( 'r', 'BEGIN' ), array( 'r', 'CREATE TABLE other (a int)' ) ),
-	'DROP TABLE commits'                => array( array( 'w', 'CREATE TABLE other (a int)' ), array( 'w', 'BEGIN' ), array( 'w', 'DROP TABLE other' ) ),
-	'TRUNCATE commits'                  => array( array( 'r', 'BEGIN' ), array( 'r', 'TRUNCATE TABLE kept' ) ),
-	'TRUNCATE, no TABLE word'           => array( array( 'r', 'BEGIN' ), array( 'r', 'TRUNCATE kept' ) ),
-	'CREATE, comments, TABLE'           => array( array( 'r', 'BEGIN' ), array( 'r', "CREATE -- x\n/* y */ TABLE other (a int)" ) ),
-	'CREATE TABLE of another database'  => array( array( 'r', 'BEGIN' ), array( 'r', 'CREATE DATABASE pf_txn_state_extra' ) ),
-	'ALTER TABLE commits'               => array( array( 'r', 'BEGIN' ), array( 'r', 'ALTER TABLE kept ADD b int' ) ),
-	'CREATE INDEX commits'              => array( array( 'r', 'BEGIN' ), array( 'r', 'CREATE UNIQUE INDEX i ON kept (a)' ) ),
-	'DROP INDEX commits'                => array( array( 'r', 'CREATE INDEX i ON kept (a)' ), array( 'r', 'BEGIN' ), array( 'r', 'DROP INDEX i ON kept' ) ),
-	'CREATE VIEW commits'               => array( array( 'r', 'BEGIN' ), array( 'r', 'CREATE OR REPLACE ALGORITHM=MERGE DEFINER=CURRENT_USER SQL SECURITY INVOKER VIEW v AS SELECT a FROM kept' ) ),
-	'CREATE TRIGGER commits'            => array( array( 'r', 'BEGIN' ), array( 'r', 'CREATE DEFINER=CURRENT_USER() TRIGGER t BEFORE INSERT ON kept FOR EACH ROW SET NEW.a = 1' ) ),
-	'CREATE PROCEDURE commits'          => array( array( 'r', 'BEGIN' ), array( 'r', 'CREATE PROCEDURE pr() SELECT 1' ) ),
-	'RENAME TABLE commits'              => array( array( 'r', 'CREATE TABLE other (a int)' ), array( 'r', 'BEGIN' ), array( 'r', 'RENAME TABLE other TO other2' ) ),
-	'LOCK TABLES commits'               => array( array( 'r', 'BEGIN' ), array( 'r', 'LOCK TABLES kept WRITE' ), array( 'r', 'UNLOCK TABLES' ) ),
-);
-foreach ( $CLOSES as $name => $steps ) {
+foreach ( array_column( $CASES['closes'], 'steps', 'name' ) as $name => $steps ) {
 	fresh();
 	foreach ( $steps as list( $door, $sql ) ) {
 		$door( $sql );
@@ -289,6 +253,25 @@ $SENT = array();
 w( PAGED );
 check( 'the own BEGIN failed: no COMMIT and no count', $SENT, array( 'BEGIN', PAGED ) );
 check( 'and the next paged query tries again', paged(), PINNED );
+
+// Text built to make the parser backtrack is read in bounded time, and the answer is the safe one.
+$SLOW = array(
+	'repeated definers'                        => 'DROP ' . str_repeat( 'DEFINER=current_user ', 28 ) . '!',
+	'definers joined by comments'              => 'DROP ' . str_repeat( 'definer=x/**/', 40 ) . '!',
+	'an unterminated string of escaped quotes' => "SET a='" . str_repeat( "\\'", 100000 ),
+	'an unterminated double quoted string'     => 'SET a="' . str_repeat( '\\"', 100000 ),
+	'unterminated comments'                    => 'SET a=1 ' . str_repeat( '/*', 100000 ),
+	'deep parentheses'                         => 'SET a=' . str_repeat( '(', 100000 ) . str_repeat( ')', 100000 ),
+);
+foreach ( $SLOW as $name => $sql ) {
+	fresh();
+	r( 'BEGIN' );
+	$at = microtime( true );
+	skyphusion_hd_txn_note( $sql );
+	check( "$name: read in bounded time", microtime( true ) - $at < 1, true );
+	check( "$name: the transaction stays open", skyphusion_hd_in_tx(), true );
+	r( 'ROLLBACK' );
+}
 
 $admin->exec( 'DROP DATABASE IF EXISTS pf_txn_state_extra' );
 $admin->exec( "DROP DATABASE $DB" );

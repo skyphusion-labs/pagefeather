@@ -13,7 +13,7 @@ import { LeanMysql } from './mysql-lean.js';
 import { Buffer } from 'node:buffer';
 
 import { createConnector, boundedQuery, queryTimeoutMs, CAP_ERRNOS } from './connector.mjs';
-import { isConnectionFault, mayHaveSaved, opensTransaction, retryableRead, retryVerdict, tempTableName, isCreateTemporaryTable } from './mysql-fault.mjs';
+import { isConnectionFault, mayHaveSaved, opensTransaction, retryableRead, retryVerdict, tempTableName, isCreateTemporaryTable, txnAfter } from './mysql-fault.mjs';
 
 // #1101: approach A's DEFAULT bridge (index-a-lean.js). One connection per PHP run (#1087), opened on first use. A rejected
 // connect is retried once and never cached; the connect is bounded (3 s) and end() too (2 s, then destroy()), so a dead
@@ -134,13 +134,9 @@ function dropDead(conn) {
 }
 
 function recordSessionState(sql) {
-	const auto = /^\s*SET\s+(?:(?:SESSION|LOCAL)\s+|@@(?:(?:SESSION|LOCAL)\.)?)?autocommit\s*=\s*(0|1|OFF|ON)\s*;?\s*$/i.exec(sql);
-	if (auto) {
-		manualCommit = /^(0|OFF)$/i.test(auto[1]);
-		if (!manualCommit) inTx = false;
-	}
-	if (/^\s*(START\s+TRANSACTION|BEGIN)\b/i.test(sql)) inTx = true;
-	else if (/^\s*(COMMIT|ROLLBACK)\b/i.test(sql) && !/^\s*ROLLBACK\s+TO\b/i.test(sql)) inTx = false;
+	const next = txnAfter(sql, { open: inTx, manual: manualCommit });
+	inTx = next.open;
+	manualCommit = next.manual;
 	const tmp = tempTableName(sql);
 	if (tmp) tempTables.add(tmp);
 	else if (isCreateTemporaryTable(sql)) unknownTempTable = true;
@@ -170,7 +166,7 @@ export async function mysqlQuery(env, m) {
 	}
 	if (timedOut) {
 		dropDead(conn);
-		log({ '@event': 'query-timeout', m: 'query-timeout', ms, inTx: inTx || manualCommit, write: !retryableRead(sql, tempTables) });
+		log({ '@event': 'query-timeout', m: 'query-timeout', ms, inTx: Boolean(inTx || manualCommit), write: !retryableRead(sql, tempTables) });
 		if (inTx || manualCommit) {
 			lostInTx = true;
 			inTx = false;
