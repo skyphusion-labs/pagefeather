@@ -506,8 +506,22 @@ it (`site backup`, below).
 
 ## Recover a standalone Worker
 
-Pause site writes and background jobs before taking the backup. Run the npm
-command against the same Cloudflare account that owns the Worker. Use the token
+For a SQLite site (`--kind wp`), the database export is one copy of the
+database, and the site counts its tables in that same copy. So a visitor or cron
+write during the backup does not fail it. A write that lands after the export is
+not in the backup. A media upload or delete during the backup still fails it, so
+stop media changes first. A site built by an older release sends no counts, and
+any write during its backup can fail it: run `pagefeather site update <name>`
+first. For a MySQL site (`--kind a`), a write during the dump can fail the
+backup, so stop site writes and background jobs first. There is no command that
+pauses writes. `--writes-paused` is required: it records that you did what your
+site needs.
+
+On a SQLite site, the export holds the site's PHP until the last line is read,
+so other uncached requests wait and can answer 503
+([Uncached requests can queue or fail](limits.md#uncached-requests-can-queue-or-fail-on-the-built-in-database-3668-3815)).
+
+Run the npm command against the same Cloudflare account that owns the Worker. Use the token
 file from `worker add --token-file` for SQLite. The directory must be new and
 private to the operator. Copy the complete directory to storage you control.
 

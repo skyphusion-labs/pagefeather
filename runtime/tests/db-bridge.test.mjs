@@ -340,6 +340,27 @@ test('dbping refuses the object probe without a database', async () => {
 	assert.equal(r.status, 409);
 });
 
+test('#4869 dumpTo with counts: the end line holds a COUNT of each table, not a tally of the lines sent', async () => {
+	const src = fakeSql();
+	src.db.exec('CREATE TABLE a (id INTEGER)');
+	src.db.exec('CREATE TABLE "__proto__" (id INTEGER)');
+	src.db.exec('CREATE TABLE _wp_undo_x (k)');
+	src.db.exec('INSERT INTO a VALUES (1), (2)');
+	// A page that loses a row, as a short export does.
+	const exec = (sql, ...p) => {
+		const cur = src.db.exec(sql, ...p);
+		if (!sql.startsWith('SELECT * FROM "a"')) return cur;
+		const rows = [...cur.raw()].slice(0, -1);
+		return { columnNames: cur.columnNames, raw: () => rows[Symbol.iterator]() };
+	};
+	let text = '';
+	await dumpTo({ write: async (b) => { text += Buffer.from(b).toString(); }, close: async () => {} },
+		{}, 'object', { sqlDb: { exec } }, () => true, true);
+	const end = JSON.parse(text.trimEnd().split('\n').pop());
+	assert.equal(end.rows, 1);
+	assert.deepEqual(Object.entries(end.counts), [['a', 2], ['__proto__', 0]]);
+});
+
 // ---- the call sites in index.js, pinned with counts (a dropped argument is not an undefined name) ----
 const src = engineSrc();
 const count = (re) => (src.match(re) || []).length;
@@ -355,7 +376,7 @@ test('#1999 index.js call sites pass the state and callbacks the moved functions
 	assert.equal(count(/(?<!function )dbConnStats\(workerState\.dbHandler\)/g), 2);
 	assert.equal(count(/(?<!function )shapeTableNames\(dbState\)/g), 2, 'the provider and the warm read');
 	assert.equal(count(/countTable\(String\(m\.mysql\), stats\)/g), 1);
-	assert.equal(count(/(?<!function )dumpTo\([^()]*(?:\([^()]*\))?[^()]*, dbState, progress\)/g), 2, 'the snapshot and the /_dump route');
+	assert.equal(count(/(?<!function )dumpTo\([^()]*(?:\([^()]*\))?[^()]*, dbState, progress[,)]/g), 2, 'the snapshot and the /_dump route');
 	assert.equal(count(/\(\) => dbState\.undoLog,/g), 1, 'object-cache reads the undo log through an accessor, live');
 	assert.ok(src.includes('return undoFor(dbState, stats, oc, () => ENV, env);'), 'undo() keeps its env = ENV default');
 	assert.ok(src.includes('function undo(env = ENV) {'));

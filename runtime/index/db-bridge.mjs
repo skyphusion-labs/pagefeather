@@ -335,7 +335,7 @@ export function dumpSource(env, from, dbState) {
 		return { columns: cur.columnNames, rows };
 	};
 }
-export async function dumpTo(writer, env, from, dbState, progress = () => true) {
+export async function dumpTo(writer, env, from, dbState, progress = () => true, withCounts = false) {
 	const enc = new TextEncoder();
 	const line = async (o) => {
 		if (!progress()) throw new Error('dump interrupted');
@@ -367,7 +367,14 @@ export async function dumpTo(writer, env, from, dbState, progress = () => true) 
 			}
 		}
 		for (const [, , sql] of master.rows.filter((r) => r[0] !== 'table')) await line({ sql });
-		await line({ end: true, rows: total });
+		// #4869: a COUNT of each table, asked for by the backup. It is made under the same lock as the rows above, so it
+		// is of the same copy, and it is not a tally of the lines sent, so a short export does not agree with it.
+		let counts;
+		if (withCounts) {
+			counts = Object.create(null);
+			for (const [, name] of tables) counts[name] = Number((await q(`SELECT COUNT(*) FROM ${quoteId(name)}`)).rows[0][0]);
+		}
+		await line({ end: true, rows: total, counts });
 	} catch (e) {
 		if (!progress()) return writer.abort(new Error('dump interrupted')).catch(() => {});
 		await line({ error: String((e && e.message) || e) }).catch(() => {});

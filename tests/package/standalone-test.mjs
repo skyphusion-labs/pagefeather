@@ -3262,6 +3262,58 @@ function recoveryMedia(cf, sourceBucket) {
   ok('backup refuses a truncated SQLite export',
     /SQLite backup is incomplete/.test(retired.thrown?.message || '') && !existsSync(join(work, 'bad-backup', 'manifest.json')));
 
+  // pagefeather#4869: a live site takes writes. The counts must be of the same copy as the export, not of a later read.
+  // The fake site speaks the export format of dumpTo (runtime/tests/db-bridge.test.mjs holds the real one to it). The copy
+  // has two posts. `lose` leaves the second out of the lines, as a short export does; `after` is a visitor write that
+  // lands when the export has ended; `old` is a site that sends no counts.
+  const liveSite = ({ lose = false, after = true, old = false, counts } = {}) => {
+    const copy = Object.fromEntries([['wp_posts', 2], ['wp_options', 0], ['wp_users', 0], ['constructor', 0], ['__proto__', 1]]);
+    let posts = 2;
+    const paths = [];
+    const fetch = async (url) => {
+      const u = new URL(url);
+      paths.push(u.pathname);
+      if (u.pathname === '/_dbcounts') return Response.json({ rows: Object.fromEntries(Object.entries(copy).map(([t, n]) => [t, t === 'wp_posts' ? posts : n])) });
+      const lines = [];
+      let sent = 0;
+      for (const [t, n] of Object.entries(copy)) {
+        lines.push({ sql: `CREATE TABLE "${t}" (ID INTEGER)` });
+        for (let i = 0; i < n - (lose && t === 'wp_posts' ? 1 : 0); i++, sent++) lines.push({ sql: `INSERT INTO "${t}" ("ID") VALUES (?)`, params: [i] });
+      }
+      const same = !old && u.searchParams.get('counts') === '1';
+      lines.push({ end: true, rows: sent, ...(counts !== undefined ? { counts } : same ? { counts: copy } : {}) });
+      if (after) posts++;
+      return new Response(lines.map((l) => JSON.stringify(l) + '\n').join(''));
+    };
+    return { fetch, paths };
+  };
+  const take = async (name, options) => {
+    const site = liveSite(options);
+    const out = join(work, name);
+    const r = await go(['backup', 'blog', '--out', out, '--token-file', tokenFile, '--writes-paused'], cf, { extra: { siteFetchImpl: site.fetch } });
+    const manifest = existsSync(join(out, 'manifest.json')) ? JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8')) : null;
+    return { r, manifest, paths: site.paths, said: r.thrown?.message || r.err };
+  };
+  const busy = await take('busy-backup');
+  ok('#4869 a write between the export and the count: the backup completes with the counts of the exported copy',
+    busy.r.code === 0 && busy.manifest?.database.counts.wp_posts === 2 && Object.hasOwn(busy.manifest.database.counts, '__proto__')
+      && busy.manifest.database.counts.__proto__ === 1 && !busy.paths.includes('/_dbcounts'), busy.said);
+  const short = await take('short-backup', { lose: true, after: false });
+  ok('#4869 a short export is refused by its own counts, when a later count of the site would agree with it',
+    short.r.code !== 0 && !short.manifest && /export rows do not match/.test(short.said || ''), short.said);
+  for (const [label, counts] of [['null', null], ['no tables', {}], ['a text count', { wp_posts: '2' }]]) {
+    const bad = await take(`bad-counts-${label.replaceAll(' ', '-')}`, { counts, after: false });
+    ok(`#4869 counts that are present and wrong (${label}) fail the backup, with no fall back to a later count`,
+      bad.r.code !== 0 && !bad.manifest && /export rows do not match/.test(bad.said || '') && !bad.paths.includes('/_dbcounts'), bad.said);
+  }
+  const older = await take('old-site-busy', { old: true });
+  ok('#4869 a site that sends no counts, with a write in between: no manifest, and the error says what to do',
+    older.r.code !== 0 && !older.manifest && older.paths.includes('/_dbcounts') && /pagefeather site update <name>/.test(older.said || '')
+      && /short export/.test(older.said || ''), older.said);
+  const quiet = await take('old-site-quiet', { old: true, after: false });
+  ok('#4869 a site that sends no counts, with no write: the check against a later count still passes',
+    quiet.r.code === 0 && quiet.manifest?.database.counts.wp_posts === 2 && quiet.paths.includes('/_dbcounts'), quiet.said);
+
   const prior = '12345678-1234-1234-1234-1234567890ab';
   wrongBinding = true;
   const unsafe = await go(['rollback', 'blog', '--version', prior, '--keep-data'], cf);

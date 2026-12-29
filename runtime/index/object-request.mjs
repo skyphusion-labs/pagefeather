@@ -364,7 +364,8 @@ export async function fetchRuntimeObject(workerState, raw) {
 			const job = operator((verified, progress) => {
 				const { readable, writable } = new TransformStream();
 				resolve(new Response(readable, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'private, no-store' } }));
-				return dumpTo(writable.getWriter(), env, from, dbState, progress);
+				// #4869: the per-table counts only on request, so every other reader of this export gets the same lines as before.
+				return dumpTo(writable.getWriter(), env, from, dbState, progress, url.searchParams.get('counts') === '1');
 			});
 			this.ctx.waitUntil(job);
 			job.then(resolve, reject);
@@ -385,7 +386,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 		if (!sql) return new Response('DB_IN_DO is off', { status: 409 });
 		const all = [...sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").raw()].map((r) => r[0]);
 		const names = all.filter((n) => !n.startsWith('sqlite_') && !n.startsWith('_cf_') && !n.startsWith('_wp_undo'));
-		const rows = {};
+		const rows = Object.create(null); // #4869: a table may be named __proto__
 		for (const name of names) rows[name] = Number(sql.exec(`SELECT COUNT(*) FROM ${quoteId(name)}`).raw().next().value[0]);
 		return Response.json({ rows, databaseBytes: sql.databaseSize });
 	}
