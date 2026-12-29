@@ -11,7 +11,8 @@ import { cronFrame } from '../index/cron.mjs';
 import { fetchRuntimeObject } from '../index/object-request.mjs';
 import { runRuntimeAlarm } from '../index/alarm-driver.mjs';
 import { deleteFrameR2 } from '../index/r2-ops.mjs';
-import { createPhpLock, PHP_SHED } from '../php-lock.mjs';
+import { createPhpLock } from '../php-lock.mjs';
+import { frameProvesRollback } from '../write-loss.mjs';
 import { engineSrc } from './engine-src.mjs';
 
 function site() {
@@ -107,15 +108,22 @@ for (const [name, call] of Object.entries(recoveryCallers)) {
 		assert.deepEqual([...rig.files], []);
 	});
 }
-test('#4951 a /_frame probe that waits too long for the lock answers the frame as it is and deletes nothing', async (t) => {
+test('#4951 a /_frame probe that waits 5 s for the lock answers, gives no proof of rollback and deletes nothing', async (t) => {
 	t.mock.method(console, 'log', () => {});
 	const rig = recoveryRig();
-	let bound;
-	rig.state.withPhp = async (fn, o) => { bound = o.shedMs; return PHP_SHED; };
+	const stuck = Promise.withResolvers();
+	const holder = rig.lock.run(() => stuck.promise); // another run holds the real lock for longer than the probe waits
+	await turns();
 	rig.s.u.status = () => ({ state: 'open' });
+	const t0 = Date.now();
 	const response = await recoveryCallers['the /_frame probe'](rig);
-	assert.deepEqual(await response.json(), { frame: { state: 'open' } });
-	assert.ok(bound > 0);
+	const waitedMs = Date.now() - t0;
+	const { frame } = await response.json();
+	stuck.resolve();
+	await holder;
+	assert.ok(waitedMs >= 4900 && waitedMs < 15_000, `answered after ${waitedMs} ms`);
+	assert.deepEqual(frame, { state: 'open' });
+	assert.equal(frameProvesRollback(frame), false);
 	assert.equal(rig.files.size, 2);
 });
 const failures = {
