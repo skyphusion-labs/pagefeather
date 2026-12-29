@@ -482,6 +482,10 @@ backup, so stop site writes and background jobs first. There is no command that
 pauses writes. `--writes-paused` is required: it records that you did what your
 site needs.
 
+On a SQLite site, the export holds the site's PHP until the last line is read,
+so other uncached requests wait and can answer 503
+([Uncached requests can queue or fail](limits.md#uncached-requests-can-queue-or-fail-on-the-built-in-database-3668-3815)).
+
 Run the npm command against the same Cloudflare account that owns the Worker. Use the token
 file from `worker add --token-file` for SQLite. The directory must be new and
 private to the operator. Copy the complete directory to storage you control.

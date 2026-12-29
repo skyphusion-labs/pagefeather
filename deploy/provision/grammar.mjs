@@ -113,7 +113,7 @@ export const VERB_HELP = {
   backup: {
     args: '<site> --out <new directory> --writes-paused [--token-file <file>]',
     about: ['Copy a site into a new directory.'],
-    flags: [['--out <new directory>', 'the directory to make; it must not exist'], ['--writes-paused', 'required: you have stopped writes to the site'],
+    flags: [['--out <new directory>', 'the directory to make; it must not exist'], ['--writes-paused', 'required: you did what your site type needs. SQLite: stop media changes. MySQL: stop all writes'],
       ['--token-file <file>', 'a file that holds the site token']],
     example: 'pagefeather site backup my-blog --out my-blog-backup --writes-paused',
   },

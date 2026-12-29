@@ -640,3 +640,18 @@ test('#4869 /_dbexport sends the per-table counts only when ?counts=1 asks, so o
 	assert.deepEqual(await end(''), { end: true, rows: 0 });
 	assert.deepEqual(await end('?counts=1'), { end: true, rows: 0, counts: { a: 0 } });
 });
+
+test('#4869 /_dbcounts keeps a table named __proto__, so a restore can compare it with the backup', async () => {
+	const { fetchRuntimeObject } = await import('../index/object-request.mjs');
+	const exec = (sql) => {
+		const rows = sql.startsWith('SELECT COUNT') ? [[sql.includes('__proto__') ? 2 : 1]] : [['constructor'], ['__proto__']];
+		return { raw: () => rows[Symbol.iterator]() };
+	};
+	const obj = { env: env({ DB_IN_DO: 'on', SPIKE_TOKEN: 'local-spike-token' }), ctx: { storage: { sql: { exec, databaseSize: 0 }, get: async () => null }, waitUntil: () => {} } };
+	const state = { ORIGIN_HEADER: 'x-wp-public-origin', mailState: {}, dbState: {}, phpLock: { configure() {} }, undo: () => null,
+		siteOrigin: () => 'https://shop.example.com', wpCliRuntime: {}, async withPhp(fn) { return fn(); } };
+	const response = await fetchRuntimeObject.call(obj, state, new Request('https://shop.example.com/_dbcounts',
+		{ headers: { 'x-spike-token': 'local-spike-token', 'x-wp-public-origin': 'https://shop.example.com' } }));
+	assert.equal(response.status, 200);
+	assert.deepEqual(Object.entries((await response.json()).rows), [['constructor', 1], ['__proto__', 2]]);
+});
