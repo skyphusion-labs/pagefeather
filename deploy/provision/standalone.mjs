@@ -1468,6 +1468,7 @@ async function updateCmd(ctx, a, env, io) {
   const origin = subdomain ? `https://${a.name}.${subdomain}.workers.dev` : null;
   const before = origin ? await readHomepage(freshUrl(origin), io) : null;
   let up;
+  let uploadedAt;
   let back = null; // how to go back: { previousVersionId, rollback }
   let sent = false;
   try {
@@ -1475,6 +1476,7 @@ async function updateCmd(ctx, a, env, io) {
     sent = true;
     up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
     if (!up.ok) throw opError('worker update upload', a.name, up);
+    uploadedAt = (io.now || Date.now)();
   } catch (e) {
     if (sent && !(up?.status >= 400 && up.status < 500)) await rollbackHint(ctx, a.name, previous, needsKv, io); // the upload may have landed
     if (madeKv) await releaseUpdateKv(ctx, a.name, madeKv, up, io);
@@ -1490,12 +1492,15 @@ async function updateCmd(ctx, a, env, io) {
       io.err(formatCheck(check));
     } else io.err('worker update: the static files were not checked, because the workers.dev subdomain could not be read. Open the site and see that its stylesheets and images load.');
   }
-  const home = origin ? await checkHomepage(origin, before, io) : { state: 'not-checked', status: null };
+  const home = origin ? await checkHomepage(origin, before, uploadedAt, io) : { state: 'not-checked', status: null };
   const failed = home.state === 'failed' || Boolean(check && !check.ok);
   const result = failed ? 'failed' : home.state; // passed only when the homepage answered well
   io.out(JSON.stringify({ name: a.name, kind, updated: true, check: result, homepage: { state: home.state, httpStatusBefore: before, httpStatus: home.status }, ...back }, null, 2));
   if (check && !check.ok) {
     io.err(`worker update ${a.name}: UPDATED, but the static file check FAILED (read it above). Run the update again; if it fails again, the site has no working stylesheets, scripts or images.`);
+  }
+  if (home.state === 'passed') {
+    io.err(`worker update ${a.name}: the homepage answered 2xx up to ${HOMEPAGE_MIN_MS / 1000} seconds or more after the upload. The check does not read which build answered, so it cannot prove that the new build did.`);
   }
   if (home.state === 'failed') {
     io.err(`worker update ${a.name}: UPDATED, but the homepage check FAILED: the homepage answered HTTP ${home.status}.`
@@ -1560,13 +1565,17 @@ function subdomainFailure(r) {
 // pagefeather#4868: a query that no cache holds, so that the answer comes from the Worker.
 const freshUrl = (origin) => `${origin}/?nocache=${randomInt(1e11, 1e12)}`;
 
-export const HOMEPAGE_GOOD = 3; // good answers in a row: the old version can still answer just after the upload
+export const HOMEPAGE_GOOD = 3; // good answers in a row
+// The old version can answer for some time after an upload (#4105 saw more than 20 s), so passed needs good answers up to
+// this long after it. The check does not read which build answered.
+export const HOMEPAGE_MIN_MS = 60000;
 export const HOMEPAGE_GAP_MS = 5000;
 export const HOMEPAGE_BOUND_MS = 90000;
 
-// { state: passed | failed | not-checked, status }. passed: HOMEPAGE_GOOD answers 2xx in a row. failed: a 5xx among the last answers.
+// { state: passed | failed | not-checked, status }. passed: HOMEPAGE_GOOD answers 2xx in a row, HOMEPAGE_MIN_MS or more after
+// the upload. failed: a 5xx among the last answers.
 // Anything else (no answer, a redirect, 401, 403, 404) says nothing about the page, so it is not-checked. No redirect is followed.
-async function checkHomepage(origin, before, io) {
+async function checkHomepage(origin, before, uploadedAt, io) {
   const sleep = io.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const now = io.now || Date.now;
   const end = now() + HOMEPAGE_BOUND_MS;
@@ -1577,7 +1586,7 @@ async function checkHomepage(origin, before, io) {
     await sleep(HOMEPAGE_GAP_MS);
     const status = await readHomepage(freshUrl(origin), io);
     seen.push(status);
-    if (seen.length >= HOMEPAGE_GOOD && last().every((x) => x >= 200 && x < 300)) return { state: 'passed', status };
+    if (seen.length >= HOMEPAGE_GOOD && now() - uploadedAt >= HOMEPAGE_MIN_MS && last().every((x) => x >= 200 && x < 300)) return { state: 'passed', status };
     // The same answer as before the upload, when it was neither good nor a 5xx: a site behind Access, or workers.dev off. More reads say no more.
     if (seen.length >= HOMEPAGE_GOOD && !(before >= 200 && before < 300) && !(before >= 500) && last().every((x) => x === before)) break;
   } while (now() < end);

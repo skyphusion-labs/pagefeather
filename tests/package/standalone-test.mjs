@@ -687,14 +687,15 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const V1 = '11111111-2222-3333-4444-555555555555'; const V2 = '66666666-7777-8888-9999-aaaaaaaaaaaa';
   const LINE = `pagefeather site rollback blog --version ${V1} --keep-data`;
   const PAGE = 'PAGE-CONTENT-MARKER';
-  // before: the status before the upload; after: one for each read after it (the last one repeats). 'none' is no answer.
+  // before: the status before the upload; after: one for each read after it (the last one repeats), or a function of
+  // the milliseconds since the command started (the upload takes no time on the test clock). 'none' is no answer.
   const run = async (before, after, { knobs = {} } = {}) => {
     const st = makeCf({ versionId: V1, ...knobs }); seed(st, 'blog', [sa.TAG], WP);
-    const seen = []; let n = 0;
+    const seen = []; let n = 0; const t0 = clock.t;
     const siteFetchImpl = async (url, init = {}) => {
       const uploaded = st.calls.some((c) => c.startsWith('PUT ') && c.endsWith('/workers/scripts/blog'));
       seen.push({ url, init, uploaded });
-      const status = uploaded ? after[Math.min(n++, after.length - 1)] : before;
+      const status = !uploaded ? before : typeof after === 'function' ? after(clock.t - t0) : after[Math.min(n++, after.length - 1)];
       if (status === 'none') throw new Error(`fetch failed ${PAGE}`);
       return new Response(status >= 300 && status < 400 ? null : PAGE, { status, headers: status >= 300 && status < 400 ? { location: `https://login.example.test/${PAGE}` } : {} });
     };
@@ -712,7 +713,12 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('#4868 no page content in the output', quiet(down), down.err);
 
   const good = await run(200, [200]);
-  ok('#4868 a healthy site: exit 0, passed, after three good answers, and the rollback line is named', good.code === 0 && good.json.check === 'passed' && good.seen.filter((q) => q.uploaded).length === 3 && good.json.rollback === LINE, `${good.code} ${good.out}`);
+  ok('#4868 a healthy site: exit 0, passed, after good answers up to 60 s after the upload, and the rollback line is named', good.code === 0 && good.json.check === 'passed' && good.seen.filter((q) => q.uploaded).length === 12 && good.json.rollback === LINE, `${good.code} ${good.seen.length} ${good.out}`);
+  ok('#4868 passed says what it cannot prove: the check does not read which build answered', /does not read which build answered/.test(good.err), good.err);
+  const oldBuild = await run(200, (ms) => (ms <= 20000 ? 200 : 500));
+  ok('#4868 the old build answers 200 for 20 s and the new one answers 500: exit 1, failed', oldBuild.code === 1 && oldBuild.json.check === 'failed', `${oldBuild.code} ${oldBuild.out}`);
+  const almost = await run(200, (ms) => (ms < 60000 ? 200 : 500));
+  ok('#4868 500 from 60 s on is not passed', almost.code === 1 && almost.json.check === 'failed', `${almost.code} ${almost.out}`);
   const late = await run(200, [200, 500]);
   ok('#4868 one good answer and then 500 (the old version answered first) is not passed', late.code === 1 && late.json.check === 'failed', `${late.code} ${late.out}`);
   const slow = await run(200, [500, 500, 200]);

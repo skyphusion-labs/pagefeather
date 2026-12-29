@@ -170,6 +170,7 @@ mutant('worker update: no ownership check at all (R1)', SA, [[SF, "  requireOurs
 // pagefeather#4868: the homepage check of `update` and the rollback line
 mutant('worker update: a 500 homepage is not a failure (pagefeather#4868)', SA, [[SF, 'const bad = last().filter((x) => x >= 500).pop();', 'const bad = undefined;']]);
 mutant('worker update: one good homepage answer is enough (pagefeather#4868)', SA, [[SF, 'export const HOMEPAGE_GOOD = 3;', 'export const HOMEPAGE_GOOD = 1;']]);
+mutant('worker update: the old build can pass the check before it goes (pagefeather#4868)', SA, [[SF, 'export const HOMEPAGE_MIN_MS = 60000;', 'export const HOMEPAGE_MIN_MS = 0;']]);
 mutant('worker update: the homepage read can be served from a cache (pagefeather#4868)', SA, [[SF, '`${origin}/?nocache=${randomInt(1e11, 1e12)}`', '`${origin}/`']]);
 mutant('worker update: a homepage that can no longer be read ends 0 (pagefeather#4868)', SA, [[SF, 'before >= 200 && before < 300 ? EXIT_INCOMPLETE : 0;', 'before >= 200 && before < 300 ? 0 : 0;']]);
 mutant('worker update: a version id that is not a UUID goes into the command (pagefeather#4868)', SA, [[SF, "const id = VERSION_ID.test(previous.id || '') ? previous.id : null;", 'const id = previous.id || null;']]);
