@@ -31,7 +31,7 @@
 # sql_mode each statement carries, e.g.
 # ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION; see
 # runtime/php/hyperdrive-sql-mode.php. A comma list of the allowed mode names,
-# deploy/provision/provider-caps.mjs; empty means none. Unset (#4909): the script
+# deploy/provision/provider-caps.mjs; empty means none (PlanetScale replaces it with its own mode). Unset (#4909): the script
 # reads the live Worker before any change. A live Worker keeps the value or the
 # none of its serving version (the one at 100%). A new site (no Worker, no recorded inputs) gets the example above.
 # Any other case is refused, because the database can hold data),
