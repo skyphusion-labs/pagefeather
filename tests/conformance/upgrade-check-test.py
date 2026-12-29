@@ -15,6 +15,8 @@ CHECK = os.path.join(HERE, "upgrade-check.py")
 class Site:
     def __init__(self):
         self.no_woo = False
+        self.login_code = None   # when set, the login POST answers this status
+        self.nonce_code = None   # when set, rest-nonce answers this status
         self.loc = None   # when set, /wp-admin/ answers 302 to this Location (a hostile or odd redirect target)
         self.hits = []    # every path the stub was asked for
         self.db, self.code, self.lose, self.product_status, self.hide_db, self.counts = 61833, 64486, 0, 200, False, {"posts": 1, "pages": 1, "users": 1, "media": 0, "products": 0}
@@ -50,6 +52,8 @@ def handler(site):
             if u.path == "/wp-login.php":
                 return self.send(200, b"login")
             if u.path == "/wp-admin/admin-ajax.php":
+                if site.nonce_code:
+                    return self.send(site.nonce_code, b"private-body-4937")
                 return self.send(200, b"0123456789")
             if u.path == "/wp-admin/":
                 if site.loc:
@@ -76,6 +80,8 @@ def handler(site):
             n = int(self.headers.get("Content-Length") or 0)
             self.rfile.read(n)
             if u.path == "/wp-login.php":
+                if site.login_code:
+                    return self.send(site.login_code, b"private-body-4937")
                 return self.send(302, b"", {"Location": "/wp-admin/"})
             key = {"/wp/v2/posts": "posts", "/wp/v2/pages": "pages", "/wp/v2/users": "users", "/wp/v2/media": "media", "/wc/v3/products": "products"}.get(route)
             if key == "products" and site.no_woo:
@@ -119,6 +125,26 @@ def case(name, mutate, expect_fail=None, env=None, pre=None):
             assert r.returncode == 1, "%s: should exit 1, exit %s: %s" % (name, r.returncode, out[-600:])
             assert ("FAIL " + expect_fail) in out, "%s: expected FAIL %s, got: %s" % (name, expect_fail, out[-600:])
     print("ok  ", name)
+
+
+def case_status():
+    """#4937: a failed login or REST nonce keeps the HTTP status in the check, in the seed and in the check after the upgrade. No body, no password."""
+    for check_name, attr, code in (("login", "login_code", 503), ("rest-nonce", "nonce_code", 500)):
+        with tempfile.TemporaryDirectory() as d:
+            b, a = os.path.join(d, "before.json"), os.path.join(d, "after.json")
+            site = Site()
+            setattr(site, attr, code)
+            r = run(site, "seed", b)
+            doc = json.load(open(b))
+            assert r.returncode == 1 and doc["checks"][check_name].get("status") == code, "seed %s: the status is not kept: %s" % (check_name, doc["checks"])
+            assert "private-body-4937" not in json.dumps(doc) and "pw-for-the-stub" not in json.dumps(doc), doc
+            site = Site()
+            assert run(site, "seed", b).returncode == 0
+            setattr(site, attr, code)
+            r = run(site, "check", b, a)
+            doc = json.load(open(a))
+            assert r.returncode == 1 and doc["checks"][check_name].get("status") == code, "check %s: the status is not kept: %s" % (check_name, doc["checks"])
+    print("ok   #4937: a failed login and a failed REST nonce keep the HTTP status")
 
 
 def case_no_woo():
@@ -244,6 +270,7 @@ def main():
     case("a dead product page fails", lambda s: setattr(s, "product_status", 500), "product-page")
     case("an options page that hides db_version is could-not-measure, never a pass", lambda s: setattr(s, "hide_db", True), "db-version")
     case_no_woo()
+    case_status()
     at_new = lambda s: setattr(s, "db", 64486)   # the old release builds the same WordPress: db_version is already the code's
     same = {"EXPECT_DB_MODE": "same"}
     case("same WordPress: an upgrade that leaves db_version equal passes in mode same", lambda s: None, env=same, pre=at_new)
