@@ -160,7 +160,7 @@ bp = M.notrun_block({"wc-api": runner.read_excludes("wc-api", "Paid DO")}, "p1")
 ok("tier row in the Hyperdrive not-run block, marked [Hyperdrive]", ("[Hyperdrive] " + pl) in bh, bh[-300:])
 ok("tier row NOT in the Paid DO not-run block", pl not in bp, bp[-300:])
 ok("not run: paypal stays a file row", "`paypal/paypal.spec.ts`" in bt and "needs wp-env" in bt, bt)
-ok("not run: the email title names the file and the test", "`email/settings-email.spec.ts :: WooCommerce Email Settings > Send email preview`" in bt and "wp-mail-queue.php returns true" in bt, bt)
+ok("not run: the email title names the file and the test", "`email/settings-email.spec.ts :: WooCommerce Email Settings > Send email preview`" in bt and "wp_mail returns false for test@example.com" in bt, bt)
 
 # 7. The CLI end to end, on files, and it never reads <run-dir>/env.
 with tempfile.TemporaryDirectory() as d:
