@@ -41,7 +41,7 @@ function site() {
 	const recover = () => quiet(() => txnRecover(db, storage, undo, async () => true));
 	const start = async (req) => { await recover(); u.arm(db, req); };
 	const close = (fault = { endFailOn: false }) => quiet(() => { const err = txnEndStrict(db, storage, undo, fault); txnEnd(db, storage, undo, fault); return err; }); // object-request.mjs: the strict close, then the finally
-	return { db, storage, u, ctl, forgotten: () => forgets, write, value, recover, start, close };
+	return { db, storage, u, ctl, quiet, forgotten: () => forgets, write, value, recover, start, close };
 }
 
 const failures = {
@@ -248,7 +248,7 @@ test('#4900 a cron leg whose arm cannot roll a left transaction back is deferred
 });
 test('#4900 a request whose arm throws gets the retryable 503, not an error, and runs no PHP', async (t) => {
 	let armed = 0;
-	const log = { recover: () => null, arm: () => { armed++; throw new Error('storage reset'); }, stranded: () => armed > 0, end: () => {} };
+	const log = { recover: () => null, arm: () => { armed++; throw new Error('storage reset'); }, stranded: () => armed > 0, blocked: () => armed > 0, end: () => {} };
 	const effect = () => { throw new Error('unexpected work'); };
 	const storage = { sql: { exec: effect }, getAlarm: async () => Date.now() + 10000, get: async () => null, put: async () => {}, delete: async () => {}, setAlarm: async () => {}, transactionSync: effect };
 	const object = { env: { DB_IN_DO: 'on', SITE_ORIGIN: 'https://site.example' }, ctx: { storage, waitUntil: (p) => p.catch(() => {}) } };
@@ -299,5 +299,39 @@ test('#4950 a request the lock ends during its own recovery leaves the next run 
 	assert.equal(response.headers.get('retry-after'), '5');
 	assert.match(response.headers.get('cache-control'), /no-store/);
 	assert.equal(state.phpPending, 0);
+});
+
+// #4908: a clear that is owed is not a strand, and no PHP may run while it is owed: PHP could send and then save nothing.
+test('#4908 a request whose forgotten log cannot be cleared gets the retryable 503 and runs no PHP', async (t) => {
+	const s = site();
+	await s.start('sent');
+	s.write("INSERT INTO t (id, v) VALUES (2, 'sent')");
+	s.u.commitPoint(s.db, 'http');
+	assert.equal(await s.close(), null);
+	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'begin' }).ok, true); // a command: no arm()
+	s.write("INSERT INTO t (id, v) VALUES (3, 'kept')");
+	s.ctl.failOn = /DELETE FROM _wp_undo$/;
+	assert.equal(await s.quiet(() => s.u.txnOp(s.db, s.storage, { op: 'commit' }).ok), false);
+	let ran = 0;
+	const storage = Object.assign(s.storage, { sql: s.db, getAlarm: async () => Date.now() + 10000, get: async () => null, put: async () => {}, delete: async () => {}, setAlarm: async () => {} });
+	const object = { env: { DB_IN_DO: 'on', SITE_ORIGIN: 'https://site.example' }, ctx: { storage, waitUntil: (p) => p.catch(() => {}) } };
+	const unexpected = () => { throw new Error('unexpected work'); };
+	const state = { ORIGIN_HEADER: 'x-wp-public-origin', mailState: {}, dbState: {}, packs: { storage: null }, phpLock: { configure() {} }, undo: () => s.u,
+		siteOrigin: () => 'https://site.example', rt: {}, phpPending: 0, runEpoch: 1, evictDrain: { draining: false }, async withPhp(fn) { return fn(); }, fault: { stallResumes: [] }, turnstileSlot: { set() {}, clear() {} },
+		phpShedMs: () => 0, memIdOf: async () => ({}), handle: async () => { ran++; return new Response('ran'); }, runEndedResponse: unexpected, dropRuntime() {}, stats: {}, oc: {} };
+	const lines = [];
+	t.mock.method(console, 'log', (l) => lines.push(String(l)));
+	const request = () => s.quiet(() => fetchRuntimeObject.call(object, state, new Request('https://site.example/', { headers: { 'x-wp-public-origin': 'https://site.example' } })));
+	const refused = await request();
+	assert.equal(refused.status, 503);
+	assert.equal(refused.headers.get('retry-after'), '5');
+	assert.equal(ran, 0);
+	assert.equal(s.u.stranded(), false, 'a recovery would take the kept rows back');
+	assert.ok(lines.some((l) => l.includes('"arm-failed"')));
+	s.ctl.failOn = null;
+	const next = await request();
+	assert.equal(next.status, 200);
+	assert.equal(ran, 1);
+	assert.equal(s.db.exec("SELECT COUNT(*) AS n FROM t WHERE v = 'kept'").one().n, 1);
 });
 async function quietErr(fn) { const e = console.error; console.error = () => {}; try { return await fn(); } finally { console.error = e; } }

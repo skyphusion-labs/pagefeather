@@ -265,6 +265,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	const txnTouched = new Set();
 	let lostClose = false; // #4862: a close of the PHP transaction failed, and the transaction is still held
 	let txnForgot = false; // #4862: it was forgotten: end() puts the stored active flag off
+	let clearOwed = false; // #4908: the log of a forgotten transaction could not be cleared: writes wait for it
 	let armedReq = null; // the request id a frame may open for
 	let pluginHeld = false; // #954: a plugin-status hold is open, so options-cache sets wait for the request end
 	// #809: a frame is STRANDED when its rollback failed and no recovery has succeeded since. It is still stored open
@@ -517,6 +518,23 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		lostClose = true;
 		if (sentOutside || points || (!framesOn() && !rollingBack)) forgetLostTxn();
 	}
+	// #4908: a forgotten transaction can leave the stored log active. A command calls no end(), so the log is cleared
+	// before the next run writes into it: a recovery would take those writes back. It is not replayed: its rows are kept.
+	function clearForgotten(db, storage) {
+		if (!txnForgot || frameOpen) return;
+		try {
+			atOnce(storage, () => {
+				setIdle(db);
+				own(db.exec('DELETE FROM _wp_undo'));
+			});
+		} catch (e) {
+			clearOwed = true;
+			log({ m: 'txn', clearFailed: String((e && e.message) || e).slice(0, 160) });
+			throw e;
+		}
+		txnForgot = false;
+		clearOwed = false;
+	}
 	// #4900, #4475: a transaction that an earlier run left open (the PHP lock ended it, or a WP-CLI command finished
 	// inside it) is ended as a lost MySQL connection ends it. Left in memory, the next end() rolls back to its BEGIN and
 	// takes the next request's writes. A rollback that fails strands, so the recovery does it.
@@ -607,6 +625,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		frameOpen = false;
 		dropTxn();
 		txnForgot = false;
+		clearOwed = false;
 		deferred = [];
 		pluginHeld = false;
 		armedReq = null;
@@ -720,6 +739,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		/** Start a request: end a transaction left open, then arm a frame (frames on). It opens at the first write. */
 		arm(db, req, storage) {
 			endLeftTxn(db, storage); // #4900: with frames off too
+			clearForgotten(db, storage); // #4908
 			pluginHeld = false;
 			if (!framesOn() || stranded) return; // #809: no frame opens over a stranded one
 			armedReq = String(req || 'req-' + Date.now());
@@ -743,6 +763,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		ddlStayed: () => ddlEarly,
 		/** #809: true while a stranded frame waits for a recovery that succeeds; writes are refused meanwhile. */
 		stranded: () => stranded,
+		/** #4908: no PHP may run: stranded, or a log that must be cleared first. Recovery follows stranded() only. */
+		blocked: () => stranded || clearOwed,
 		phpTxnOpen: () => !!txnFrames,
 		counts: () => ({ ...counts }),
 		openedBy: () => openedBy,
@@ -764,7 +786,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		 * is (changes 0). An undo row decides, not the reported count alone (a counter may under-report).
 		 */
 		statement(db, storage, sql, fn, params) {
-			if (stranded && mayWrite(sql)) throw new Error(STRANDED_ERROR);
+			if ((stranded || clearOwed) && mayWrite(sql)) throw new Error(STRANDED_ERROR);
 			if (displacesRows(sql)) {
 				// #4162: on for this statement only. Left on, a site's own trigger that updates its own table would call itself.
 				const bare = fn;
@@ -911,8 +933,12 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				own(db.exec('UPDATE _wp_frame SET undone = ? WHERE req = ?', n, armedReq));
 			};
 			try {
-				if (keepOnFailure) storage.transactionSync(() => { n = undoTo(db, null, 0, false, true); close(); });
-				else n = undoTo(db, storage, 0, false, true);
+				// #4908: the undo and the close commit together. A close that failed after the undo left a frame open in
+				// memory that logged nothing.
+				atOnce(storage, () => {
+					n = undoTo(db, null, 0, false, true);
+					close();
+				});
 			} catch (e) {
 				if (keepOnFailure) {
 					syncPluginHeld(db); // the hold rows came back with the transaction
@@ -924,9 +950,9 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				strand(e);
 				throw e;
 			}
-			if (!keepOnFailure) close();
 			dropTxn();
 			txnForgot = false;
+			clearOwed = false;
 			frameOpen = false;
 			counts.rolledBack = (counts.rolledBack || 0) + 1;
 			deferred = [];
@@ -935,6 +961,9 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			return out;
 		},
 		end(db, storage) {
+			// #4908: no PHP ran since a clear became owed, so there is nothing to close, and the next arm() clears. A close
+			// that tried here and failed would strand, and the recovery would take the kept rows back.
+			if (clearOwed) return;
 			// #3990: the close is ONE storage transaction. In parts, a failure after the active flag or the undo rows went
 			// left a write that was answered 500 and that no recovery could undo. A failed close strands the frame (closeFailed).
 			let undone = null;
@@ -970,6 +999,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		closeFailed(e) {
 			if (!stranded) strand(e);
 		},
+		/** #4908: before a run that calls no arm() (an operator command). Throws when the log cannot be cleared. */
+		clearForgotten,
 		/** PHP's transaction ops (php/real-transactions.php). */
 		txnOp(db, storage, op) {
 			stats.txnOps++;
