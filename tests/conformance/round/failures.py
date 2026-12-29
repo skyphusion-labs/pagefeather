@@ -69,7 +69,7 @@ def _skips(found, failed, room):
             continue
         seen.add(n)
         unreadable += len(tests) - 1
-        alone = group not in failed or any(_declared(t) for t in tests)
+        alone = group not in failed or any(_declared(t) for t in tests)   # verdict.py compares groups by name text; a title with ` > ` in it can make two suites read alike, and only `group` here keeps them apart
         got["alone" if alone else "explained"].append(n)
     for k in ("alone", "explained"):   # over the cap: counted, not written; the unexplained names are kept first
         names = sorted(got[k])

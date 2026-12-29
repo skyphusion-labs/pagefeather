@@ -801,6 +801,45 @@ class Write(unittest.TestCase):
             self.assertEqual((code, self.bytes()), (2, before), args)
 
 
+class NotRun(unittest.TestCase):
+    """#4885: `not_run` lists a test that did not run after a listed failure of its group. The entry needs an issue."""
+
+    setUp, refused = Guard.setUp, Guard.refused
+
+    def entry_for(self, d):
+        known = next(e for e in d["suites"]["wc"] if e["class"] == "known")
+        return {"name": known["name"].rsplit(" > ", 1)[0] + " > a later step", "kinds": list(known["kinds"]), "issue": 4885}
+
+    def planted(self, edit=lambda e: None, suite="wc"):
+        def plant(d):
+            e = self.entry_for(d)
+            edit(e)
+            d["not_run"] = {suite: [e]}
+        return self.refused(plant)
+
+    def test_an_entry_beside_a_listed_failure_passes_and_each_defect_is_refused(self):
+        self.assertIsNone(self.planted())
+        listed_name = next(e["name"] for e in self.data["suites"]["wc"] if e["class"] == "known")
+        for code, edit in (("NO_ISSUE", lambda e: e.pop("issue")), ("BAD_ISSUE", lambda e: e.update(issue=0)), ("SCHEMA", lambda e: e.update({"class": "known"})),
+                           ("KINDS", lambda e: e.update(kinds=[])), ("DUPLICATE", lambda e: e.update(name=listed_name)),
+                           ("NO_LISTED_FAILURE", lambda e: e.update(name="other.spec.ts > Other > a later step"))):
+            self.assertEqual(self.planted(edit), code)
+        self.assertEqual(self.planted(suite="gb"), "SCHEMA")
+
+    def test_an_entry_forgives_no_failure(self):
+        b = base()
+        e = self.entry_for(b)
+        b["not_run"] = {"wc": [e]}
+        got = NB.compare(b, e["kinds"][0], "wc", FR.READ, [e["name"]])
+        self.assertEqual((got["new"], got["blocking"], e["name"] in got["now_passing"]), ([e["name"]], [e["name"]], False))
+
+    def test_the_written_file_keeps_the_entries(self):
+        b = base()
+        self.assertNotIn(b"not_run", NB.render(b))
+        b["not_run"] = {"wc": [self.entry_for(b)]}
+        self.assertEqual(NB.loads(NB.render(b)), b)
+
+
 class Alone(unittest.TestCase):
     """A change to the entries is a PR of its own (ernst TM-RP1226 SHOULD 1). A real throwaway git repo."""
 
@@ -849,6 +888,14 @@ class Alone(unittest.TestCase):
 
     def test_an_entry_change_with_a_product_change_is_red(self):
         self.put(self.forgiving())
+        self.write("product.txt", "two")
+        self.commit()
+        self.assertEqual(self.alone(), "NOT_ALONE")
+
+    def test_a_not_run_entry_with_a_product_change_is_red(self):
+        d = copy.deepcopy(self.data)
+        d["not_run"] = {"wp": [{"name": PLANTED, "kinds": ["w-kind-a"], "issue": 4885}]}
+        self.put(d)
         self.write("product.txt", "two")
         self.commit()
         self.assertEqual(self.alone(), "NOT_ALONE")

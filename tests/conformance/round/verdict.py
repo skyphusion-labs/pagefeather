@@ -118,6 +118,11 @@ def _failed_again(rows):
     return [r for r in rows if r["reason"] == "ok" and r["passed"] < RR.RUNS]
 
 
+def _group(name):
+    """The file and suite of an escaped test name (failures._spec_name): what a serial group shares."""
+    return name.rsplit(" > ", 1)[0]
+
+
 def _arm(baseline, job, arm, site_kind, end, sec, rows, summary):
     entry = {"tier": job, "arm": arm, "why": "", "recording": ((end or {}).get("recording") or {}).get(arm, "unknown"), "repeats": [], "errors": []}
     entry.update({k: [] for k in NAME_LISTS})
@@ -141,7 +146,9 @@ def _arm(baseline, job, arm, site_kind, end, sec, rows, summary):
     r = (end.get("arms") or {}).get(arm) or {}
     skips = sec.get("skipped") or {"explained": [], "alone": [], "unreadable": 0}   # #4759
     left = set(skips["explained"]) | set(skips["alone"])
-    listed = {e["name"] for e in baseline["suites"][arm] if job in e["kinds"]}
+    listed = {e["name"] for e in baseline["suites"][arm] + baseline.get("not_run", {}).get(arm, []) if job in e["kinds"]}
+    blocked = {_group(n) for n in entry["blocking"]}   # #4885: a failure explains a skip only when its name blocks
+    unexplained = set(skips["alone"]) | {n for n in skips["explained"] if _group(n) not in blocked}
     if left - listed:
         entry["skipped"] = sorted(left - listed)
     entry["now_passing"] = [n for n in entry["now_passing"] if n not in left]   # a skipped test did not pass
@@ -155,7 +162,7 @@ def _arm(baseline, job, arm, site_kind, end, sec, rows, summary):
         entry["why"] = "NAME_COUNT"
     elif type(r.get("skipped")) is not int or r["skipped"] != len(left) + skips["unreadable"]:   # every skipped test of the total has its name read
         entry["why"] = "SKIP_COUNT"
-    elif set(skips["alone"]) - listed:
+    elif unexplained - listed:
         entry["why"] = "SKIPPED"
     if entry["why"]:
         entry["now_passing"] = []   # an arm that is not proven cannot show that a name passes
@@ -277,9 +284,14 @@ def report(tag, v):
             "`%s %s` %s" % (e["tier"], e["arm"], e["recording"]) for e in arms)]
     listed, held = RR.report_lines(arms, NAME_CAP)
     lines += listed
-    left = ["- `%s %s` `%s`" % (e["tier"], e["arm"], n) for e in arms for n in e.get("skipped", [])]
+    left = []
+    for e in arms:
+        for n in e.get("skipped", []):
+            before = sorted(f for k in CLASS_LISTS for f in e[k] if _group(f) == _group(n))   # #4885: the failures of its group
+            more = " and %d more" % (len(before) - 1) if len(before) > 1 else ""
+            left.append("- `%s %s` `%s`" % (e["tier"], e["arm"], n) + (", after `%s`%s" % (before[0], more) if before else ""))
     if left:
-        lines += ["", "Skipped tests that are not on the list (SKIPPED: no failure in the same group explains a skip, so the arm is not measured):"] + left[:NAME_CAP]
+        lines += ["", "Skipped tests that are not on the list (only a failure that blocks explains a skip in its group; any other skip leaves the arm SKIPPED, not measured):"] + left[:NAME_CAP]
         if len(left) > NAME_CAP:
             lines += ["", "%d more skipped names are not listed here." % (len(left) - NAME_CAP)]
     if any(e["errors"] for e in arms):
