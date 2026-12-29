@@ -34,7 +34,7 @@ render() {
   # shellcheck disable=SC2016
   env -i PATH="$PATH" HOME="$T" ROOT="$ROOT" APP="$APP" COMPAT="$COMPAT" NAME=pfa-render VARIANT=a LOCATION=wnam \
     SITE_ORIGIN=https://pfa-render.example.workers.dev BUCKET=MEDIA_BUCKET AI=0 \
-    PLACEMENT=aws:us-west-2 OBSERVABILITY=0 "${extra[@]}" "$@" bash -c '
+    PLACEMENT=aws:us-west-2 OBSERVABILITY=0 ${extra[@]+"${extra[@]}"} "$@" bash -c '
       set -e
       . "$ROOT/deploy/a-settings.sh"; . "$ROOT/deploy/observability.sh"; . "$ROOT/deploy/render-conf.sh"
       out() { case "$1" in hyperdrive_id) echo HYPERDRIVE_ID ;; oc_kv_id) echo OC_KV_ID ;; *) echo "out: no stub for $1" >&2; return 1 ;; esac; }
