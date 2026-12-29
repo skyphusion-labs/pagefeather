@@ -18,6 +18,7 @@
 #                Only the newest COLLECT run dispatches, and a failed dispatch gets one retry (#2857).
 #   MUST 29      again honors again=yes even when collect fails because cleanup is incomplete after the deadline.
 #   #4658        verdict makes the run red for a test-name verdict that is not a pass. It holds nothing and reads closed words, so "Re-run failed jobs" never repeats collect for a red word.
+#   #4760        the closing pass keeps a signed copy of what it must deliver; job delivered deletes it after a green results-pr. A later pass with no open round gives it again, 5 times at most.
 #   #4810        verdict warns when the name list of a closed round is not current: it owes a round, has older pins, or could not be judged.
 name: conformance-collect
 
@@ -106,6 +107,33 @@ jobs:
         env:
           GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
         run: python3 -I tests/conformance/round/collect_main.py pr --in "$RUNNER_TEMP/collect-in"
+
+  delivered:
+    needs: [collect, results-pr]
+    if: ${{ always() && needs.results-pr.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: conformance
+    concurrency:
+      group: conformance-round
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Check out main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Fetch the rows (data, never a command)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: collect-out
+          path: ${{ runner.temp }}/collect-in
+      - name: Mark the round delivered
+        env:
+          RESULTS_R2_ACCESS_KEY_ID: ${{ secrets.RESULTS_R2_ACCESS_KEY_ID }}
+          RESULTS_R2_SECRET_ACCESS_KEY: ${{ secrets.RESULTS_R2_SECRET_ACCESS_KEY }}
+        run: python3 -I tests/conformance/round/collect_main.py delivered --in "$RUNNER_TEMP/collect-in"
 
   again:
     needs: collect

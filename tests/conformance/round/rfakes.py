@@ -9,6 +9,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import collect as CO  # noqa: E402
 import cstate as CS  # noqa: E402
+import outbox as OB  # noqa: E402
 import plan as P  # noqa: E402
 import record as REC  # noqa: E402
 import redact as RD  # noqa: E402
@@ -62,6 +63,7 @@ def stop_output(text, rc=None):
 class FakeStore:
     def __init__(self, rec_bytes=None, cs_bytes=None, key=KEY):
         self.key, self.rec_bytes, self.cs_bytes, self.saves, self.lock, self.history = key, rec_bytes, cs_bytes, 0, True, []
+        self.outbox = {}   # what a closing pass must still deliver (#4760)
         self.objs, self.put_log, self.put_fail, self.order = {}, [], set(), None   # the signed failing-test objects, one per box (#3215)
         self.reps, self.rep_log, self.rep_fail = {}, [], set()   # the signed repeats objects, one per box (#4732)
         self.sums, self.sum_fail = {}, set()   # the signed failure-summary objects, one per box (#4176)
@@ -118,6 +120,18 @@ class FakeStore:
         self.rec_bytes, self.cs_bytes = REC.seal(rec, self.key), CS.seal(cs, self.key)
         self.history.append(rec["counter"])
         self.saves += 1
+
+    def put_outbox(self, run_id, out, tries, close):
+        self.outbox[run_id] = OB.seal(run_id, out, tries, self.key, close)
+
+    def pending_outboxes(self):
+        return list(self.outbox)
+
+    def newer_tags(self, run_id):
+        return []
+
+    def read_outbox(self, run_id):
+        return OB.open_signed(self.outbox[run_id], self.key, run_id) if self.record()["state"] == "closed" else None
 
     def saved_verdict(self, run_id):
         return CS.open_signed(self.cs_bytes, self.key, run_id).get("verdict") if self.cs_bytes else None

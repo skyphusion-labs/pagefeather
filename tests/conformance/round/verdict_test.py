@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The verdict of a closed round by test name (#4658, #3662; ernst TM-RP1226 N1 to N6, SM-11, SM-12). Offline: the fakes of rfakes.py and the committed files of one real round.
 N6 (no input plants or forgives a failure) keeps its existing red test too: plan_test.py refuses every input key outside INPUT_KEYS."""
+import base64
 import contextlib
 import copy
 import hashlib
@@ -24,6 +25,8 @@ import classify as C  # noqa: E402
 import cstate as CS  # noqa: E402
 import kinds as K  # noqa: E402
 import main_test as MT  # noqa: E402
+import outbox as OB  # noqa: E402
+import r2 as R2  # noqa: E402
 import record as REC  # noqa: E402
 import repeat_read as RR  # noqa: E402
 import repeats as RP  # noqa: E402  (the writer of the box; tests/conformance is on the path by repeat_read)
@@ -384,9 +387,10 @@ class OwnCheckout(unittest.TestCase):
     def test_a_lost_answer_to_the_closing_save_is_red_on_the_next_pass(self):
         st, r2, ops = self.lost_answer()
         rc, log, out = self.cloud(st, ops)
-        self.assertEqual((rc, out["status"], out["closed"], self.output(out)), (0, "closed", False, "verdict=new_failures"))
+        self.assertEqual((rc, out["status"], out["closed"], self.output(out)), (0, "closed", True, "verdict=new_failures"))   # #4760: the results are given again with the word
         self.assertIn("COLLECT verdict new failures\nCOLLECT verdict source baseline=%s " % VD.own_baseline()[1], log)
         self.assertNotIn(REC.LOCK_KEY, r2.o)
+        st.drop_outbox(F.RUN)   # delivered (#4760)
         _, _, out = self.cloud(st, ops)
         self.assertEqual((out["status"], self.output(out)), ("no_round", "verdict=none"))
 
@@ -395,6 +399,7 @@ class OwnCheckout(unittest.TestCase):
         for what, change, want in (("no key", lambda s: s.pop("verdict"), "verdict=none"), ("bad word", lambda s: s["verdict"].update(word="passed"), "verdict=unreadable")):
             with self.subTest(what):
                 st, r2, ops = self.lost_answer()
+                st.drop_outbox(F.RUN)   # a closed round with nothing kept to deliver (one that an older COLLECT closed)
                 state = CS.open_signed(r2.o[CS.key_for(F.RUN)], F.KEY, F.RUN)
                 change(state)
                 r2.o[CS.key_for(F.RUN)] = CS._canon({"state": state, "mac": CS._mac(key, state)})
@@ -614,6 +619,410 @@ class Schema(unittest.TestCase):
         for change in ({"blocking": ["another"], "not_repeated": []}, {"not_repeated": ["another"]}, {"new": [], "not_repeated": []}):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, r"\AOUT_VERDICT\Z"):
                 R.validate_out(closed_out(dict(v, arms=[dict(arm, **change)] + v["arms"][1:])))
+
+
+APP = {"login": "pf-conformance-results[bot]", "type": "Bot"}
+B_RUN = "run0123456789ab"   # a second round, newer than F.RUN
+
+
+class GitHub(FakeApi):
+    """FakeApi that keeps what it was told to make: branches, pull requests and issues. `fail_pulls` refuses that many PR creations."""
+
+    def __init__(self, fail_pulls=0):
+        super().__init__()
+        self.refs, self.prs, self.issues, self.fail_pulls = set(), [], [], fail_pulls
+
+    def __call__(self, method, path, body=None):
+        if method == "GET" and "/pulls?" in path:
+            self.calls.append((method, path, body))
+            return 200, [p for p in self.prs if path.endswith(":" + p["head"])]
+        if method == "GET" and path.startswith("/search/issues"):
+            self.calls.append((method, path, body))
+            only_open = "is%3Aopen" in path or "is:open" in path
+            return 200, {"items": [i for i in self.issues if not only_open or i["state"] == "open"]}
+        got = super().__call__(method, path, body)
+        if method == "POST" and path.endswith("/git/refs"):
+            if body["ref"] in self.refs:
+                return 422, {}
+            self.refs.add(body["ref"])
+        if method == "DELETE" and "/git/refs/heads/" in path:
+            self.refs.discard("refs/heads/" + path.split("/git/refs/heads/")[1])
+            return 204, {}
+        if method == "POST" and path.endswith("/pulls"):
+            if self.fail_pulls:
+                self.fail_pulls -= 1
+                return 500, {}
+            self.prs.append({"head": body["head"], "number": 4242, "user": APP})
+        if method == "POST" and path.endswith("/issues"):
+            self.issues.append({"title": body["title"], "number": 77 + len(self.issues), "state": "open", "user": APP})
+        return got
+
+    def posts(self, end):
+        return [c for c in self.calls if c[0] == "POST" and c[1].endswith(end)]
+
+
+class Undelivered(unittest.TestCase):
+    """#4760: a job that fails after the round is closed loses neither the issue nor the results PR. The real RoundStore over a fake R2."""
+
+    cloud = OwnCheckout.cloud
+    output = OwnCheckout.output
+
+    def round(self, r2=None):
+        st0, ops, _ = F.build(mode="canary")
+        ops.status[STEM], ops.outputs[STEM] = "done", failing_output("planted failure")
+        r2 = MT.FakeR2() if r2 is None else r2
+        r2.o[REC.history_key(F.RUN, 1)], r2.o[REC.LOCK_KEY] = st0.rec_bytes, F.RUN.encode()
+        return IO.RoundStore(r2, F.KEY), r2, ops
+
+    def folder(self, out):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "out.json"), "w") as f:
+            json.dump(out, f)
+        return d
+
+    def work(self, out):
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            M.flag(self.folder(out))
+        return buf.getvalue().split("\n")[0]
+
+    def results_pr(self, out, api):
+        d = self.folder(out)
+        shutil.copytree(os.path.join(ROOT, "docs", "results"), os.path.join(d, "results"))
+        shutil.copy(os.path.join(ROOT, "docs", "results.md"), os.path.join(d, "results.md"))
+        shutil.copy(os.path.join(ROOT, "README.md"), os.path.join(d, "README.md"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            return M.pr(d, environ=MT.VALUES, api=api, readme=os.path.join(d, "README.md"), results=os.path.join(d, "results.md"), pins_path=MT.pins_file(d))
+
+    def delivered(self, out, st, environ=None):
+        d = self.folder(out)
+        with contextlib.redirect_stdout(io.StringIO()):
+            return M.delivered(d, environ=MT.VALUES if environ is None else environ, make_store=lambda sec: st, pins_path=MT.pins_file(d))
+
+    def given_again(self, st, ops, api):
+        rc, _, out = self.cloud(st, ops)
+        self.assertEqual((rc, out["status"], out["closed"], self.output(out), self.work(out)), (0, "closed", True, "verdict=new_failures", "work=yes"))
+        self.assertIn("REDELIVERY", out["codes"])
+        self.assertEqual(self.results_pr(out, api), 0)
+        self.assertEqual((len(api.prs), len(api.posts("/pulls")), len(api.posts("/issues"))), (1, 1, 1))
+        return out
+
+    def test_a_lost_artifact_is_given_again_and_makes_one_results_pr(self):   # case A: the closing pass ran, its artifact never reached results-pr
+        st, r2, ops = self.round()
+        rc, _, first = self.cloud(st, ops)
+        self.assertEqual((rc, first["closed"]), (0, True))
+        self.assertNotIn(REC.LOCK_KEY, r2.o)
+        out = self.given_again(st, ops, GitHub())
+        self.assertEqual((out["tag"], out["rows"], out["failures"]), (first["tag"], first["rows"], first["failures"]))
+
+    def test_a_job_that_stops_after_the_closed_record_is_given_again(self):   # case B
+        class Stops(MT.FakeR2):
+            def delete(self, k):
+                if k == REC.LOCK_KEY:
+                    raise KeyboardInterrupt
+                return super().delete(k)
+
+        r2 = Stops()
+        st, r2, ops = self.round(r2)
+        with self.assertRaises(KeyboardInterrupt):
+            self.cloud(st, ops)
+        r2.delete = lambda k: MT.FakeR2.delete(r2, k)
+        self.given_again(st, ops, GitHub())
+        self.assertNotIn(REC.LOCK_KEY, r2.o)
+
+    def test_a_delivered_round_is_not_delivered_again(self):
+        st, r2, ops = self.round()
+        _, _, first = self.cloud(st, ops)
+        self.assertEqual(self.results_pr(first, GitHub()), 0)
+        self.assertEqual(self.delivered(first, st), 0)
+        self.assertNotIn(OB.key_for(F.RUN), r2.o)
+        _, _, out = self.cloud(st, ops)
+        self.assertEqual((out["status"], self.output(out), self.work(out)), ("no_round", "verdict=none", "work=no"))
+
+    def test_a_delivered_round_is_not_delivered_again_to_the_next_pass(self):   # the same, with no results PR: the mutation list runs it in a copy
+        st, r2, ops = self.round()
+        _, _, first = self.cloud(st, ops)
+        self.assertEqual(self.delivered(first, st), 0)
+        self.assertNotIn(OB.key_for(F.RUN), r2.o)
+        _, _, out = self.cloud(st, ops)
+        self.assertEqual(out["status"], "no_round")
+
+    def test_a_lost_delivered_mark_makes_no_second_pr_and_no_second_issue(self):
+        st, _, ops = self.round()
+        api = GitHub()
+        _, _, first = self.cloud(st, ops)
+        self.assertEqual(self.results_pr(first, api), 0)
+        api.issues[0]["state"] = "closed"   # a person closed the verdict issue before the second delivery
+        self.given_again(st, ops, api)
+
+    def test_a_branch_that_has_no_pr_is_made_again_on_a_redelivery(self):
+        st, _, ops = self.round()
+        api = GitHub(fail_pulls=1)
+        _, _, first = self.cloud(st, ops)
+        with self.assertRaises(ValueError):
+            self.results_pr(first, api)
+        _, _, out = self.cloud(st, ops)
+        self.assertEqual(self.results_pr(out, api), 0)
+        self.assertEqual((len(api.prs), len(api.posts("/pulls")), len(api.posts("/issues"))), (1, 2, 1))
+
+    def test_an_open_record_is_never_read_as_closed(self):
+        st, r2, ops = self.round()
+        _, _, first = self.cloud(st, ops)
+        other, o2, ops2 = self.round()
+        o2.o[OB.key_for(F.RUN)], o2.o[CS.key_for(F.RUN)] = r2.o[OB.key_for(F.RUN)], r2.o[CS.key_for(F.RUN)]
+        self.assertIsNone(other.read_outbox(F.RUN))
+        self.assertEqual(other.pending_outboxes(), [F.RUN])
+
+    def refused(self, st, ops):
+        rc, _, out = self.cloud(st, ops)
+        self.assertEqual((rc, out["closed"], out["rows"], self.output(out)), (1, False, [], "verdict=none"))
+        self.assertEqual((out["codes"], [i["code"] for i in out["issues"]]), (["OUTBOX_UNREADABLE"], ["OUTBOX_UNREADABLE"]))
+
+    def test_a_changed_artifact_is_not_delivered_and_is_red(self):
+        st, r2, ops = self.round()
+        self.cloud(st, ops)
+        r2.o[OB.key_for(F.RUN)] = r2.o[OB.key_for(F.RUN)].replace(b'"tries":0', b'"tries":1')
+        self.refused(st, ops)
+
+    def test_an_artifact_that_differs_from_the_saved_word_is_not_delivered(self):
+        st, r2, ops = self.round()
+        self.cloud(st, ops)
+        state = CS.open_signed(r2.o[CS.key_for(F.RUN)], F.KEY, F.RUN)
+        state["verdict"]["word"] = "pass"
+        r2.o[CS.key_for(F.RUN)] = CS._canon({"state": state, "mac": CS._mac(CS.REC._key_bytes(F.KEY), state)})
+        self.refused(st, ops)
+
+    def test_after_five_more_passes_every_pass_asks_until_results_pr_is_green(self):
+        st, r2, ops = self.round()
+        self.cloud(st, ops)
+        for _ in range(5):
+            _, _, out = self.cloud(st, ops)
+            self.assertIn("REDELIVERY", out["codes"])
+        api = GitHub()
+        for _ in range(3):   # results-pr is red (or did not run): the notice does not go
+            rc, _, out = self.cloud(st, ops)
+            self.assertEqual((rc, out["closed"], out["rows"], out["codes"], self.output(out), self.work(out)), (1, True, [], ["DELIVERY_GAVE_UP"], "verdict=new_failures", "work=yes"))
+            self.assertEqual([i["code"] for i in out["issues"]], ["DELIVERY_GAVE_UP"])
+            R.validate_out(out)
+        kept = r2.o[OB.key_for(F.RUN)]
+        self.assertEqual(self.results_pr(out, api), 0)
+        self.assertIn("conformance round cq7k2m: results not delivered", [i["title"] for i in api.issues])
+        self.assertEqual(api.prs, [])
+        self.assertEqual(self.delivered(out, st), 0)
+        self.assertNotIn(OB.key_for(F.RUN), r2.o)
+        self.assertEqual(r2.o[OB.given_up_key_for(F.RUN)], kept)   # the signed copy stays for the delivery by hand
+        _, _, out = self.cloud(st, ops)
+        self.assertEqual((out["status"], out["issues"]), ("no_round", []))
+
+    def two_rounds(self):
+        """Round A (F.RUN, word pass, not delivered) and the newer round B (B_RUN, word new failures) that closed and still holds the lock."""
+        st0, ops, _ = F.build(mode="canary")
+        ops.status[STEM], ops.outputs[STEM] = "done", F.good_output()
+        r2 = MT.FakeR2()
+        r2.o[REC.history_key(F.RUN, 1)], r2.o[REC.LOCK_KEY] = st0.rec_bytes, F.RUN.encode()
+        st = IO.RoundStore(r2, F.KEY)
+        _, _, a = self.cloud(st, ops)
+        self.assertEqual((a["closed"], a["verdict"]["verdict"], a["outbox"]), (True, VD.PASS, F.RUN))
+        st1, ops, rec = F.build(mode="canary")
+        ops.status[STEM], ops.outputs[STEM] = "done", failing_output("planted failure")
+        r2.o[REC.history_key(B_RUN, 1)], r2.o[REC.LOCK_KEY] = REC.seal(dict(rec, run_id=B_RUN), F.KEY), B_RUN.encode()
+        _, _, b = self.cloud(st, ops)
+        self.assertEqual((b["closed"], b["verdict"]["verdict"], b["outbox"]), (True, VD.NEW, B_RUN))
+        r2.o[REC.LOCK_KEY] = B_RUN.encode()   # the pass that closed B could not release the lock
+        return st, r2, ops
+
+    def locked(self, st, r2, ops):
+        kept = r2.o[OB.key_for(F.RUN)]
+        _, _, out = self.cloud(st, ops)
+        self.assertEqual(self.output(out), "verdict=new_failures")
+        self.assertEqual(r2.o[OB.key_for(F.RUN)], kept)   # A waits for a pass with no lock, and its count does not move
+        self.assertNotIn(REC.LOCK_KEY, r2.o)
+        return out
+
+    def test_a_locked_round_without_its_copy_keeps_its_word(self):
+        st, r2, ops = self.two_rounds()
+        st.drop_outbox(B_RUN)
+        self.locked(st, r2, ops)
+
+    def test_a_locked_round_with_a_refused_copy_keeps_its_word(self):
+        st, r2, ops = self.two_rounds()
+        r2.o[OB.key_for(B_RUN)] = r2.o[OB.key_for(B_RUN)].replace(b'"tries":0', b'"tries":1')
+        self.assertIn("OUTBOX_UNREADABLE", self.locked(st, r2, ops)["codes"])
+
+    def test_a_locked_round_that_gave_up_keeps_its_word(self):
+        st, r2, ops = self.two_rounds()
+        kept, _, close = st.read_outbox(B_RUN)
+        st.put_outbox(B_RUN, kept, OB.MAX_TRIES, close)
+        out = self.locked(st, r2, ops)
+        self.assertEqual((out["codes"], out["outbox"]), (["DELIVERY_GAVE_UP"], B_RUN))
+
+    def newer_round(self):
+        """Round A (F.RUN, not delivered), then round B with a later creation time and another tag. B closed and released the lock."""
+        st, r2, ops = self.round()
+        self.cloud(st, ops)
+        with mock.patch.object(F, "TAG", "cq9zzz"), mock.patch.object(F, "CREATED", F.CREATED + 100):
+            _, ops_b, rec = F.build(mode="canary")
+        stem = rec["stems"][0]["stem"]
+        ops_b.status[stem], ops_b.outputs[stem] = "done", F.good_output()
+        r2.o[REC.history_key(B_RUN, 1)], r2.o[REC.LOCK_KEY] = REC.seal(dict(rec, run_id=B_RUN), F.KEY), B_RUN.encode()
+        _, _, b = self.cloud(st, ops_b)
+        self.assertEqual((b["closed"], b["outbox"]), (True, B_RUN))
+        return st, ops, b
+
+    def test_a_redelivered_round_names_the_newer_rounds_and_goes_above_their_rows(self):
+        st, ops, b = self.newer_round()
+        self.assertNotIn("newer", b)
+        st.drop_outbox(B_RUN)
+        _, _, out = self.cloud(st, ops)
+        self.assertEqual((out["outbox"], out.get("newer")), (F.RUN, ["cq9zzz"]))
+        api = GitHub()
+        d = self.folder(out)
+        shutil.copytree(os.path.join(ROOT, "docs", "results"), os.path.join(d, "results"))
+        shutil.copy(os.path.join(ROOT, "README.md"), os.path.join(d, "README.md"))
+        with open(os.path.join(ROOT, "docs", "results.md")) as f:
+            merged = R.apply_rows(f.read(), b["rows"])
+        with open(os.path.join(d, "results.md"), "w") as f:
+            f.write(merged)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(M.pr(d, environ=MT.VALUES, api=api, readme=os.path.join(d, "README.md"), results=os.path.join(d, "results.md"), pins_path=MT.pins_file(d)), 0)
+        put = [c for c in api.calls if c[0] == "PUT" and c[1].endswith("/contents/docs/results.md")]
+        new = base64.b64decode(put[0][2]["content"]).decode()
+        self.assertLess(new.index("box `%sp-" % out["tag"]), new.index("box `cq9zzzp-"))
+        body = api.posts("/pulls")[0][2]["body"]
+        self.assertIn("older than a round that is already in docs/results.md", body)
+        self.assertIn("README.md is not changed.", body)
+
+    def test_the_give_up_pass_does_not_open_a_closed_verdict_issue_again(self):
+        st, _, ops = self.round()
+        api = GitHub()
+        _, _, first = self.cloud(st, ops)
+        self.assertEqual(self.results_pr(first, api), 0)
+        title = api.issues[0]["title"]
+        api.issues[0]["state"] = "closed"
+        for _ in range(6):
+            _, _, out = self.cloud(st, ops)
+        self.assertEqual(out["codes"], ["DELIVERY_GAVE_UP"])
+        self.assertEqual(self.results_pr(out, api), 0)
+        self.assertEqual([i["title"] for i in api.issues].count(title), 1)
+
+    def test_a_closed_issue_does_not_hide_a_problem_of_this_pass(self):
+        st, r2, ops = self.two_rounds()
+
+        def stuck(k, _delete=r2.delete):
+            if k == REC.LOCK_KEY:
+                raise OSError("no delete")
+            return _delete(k)
+
+        r2.delete = stuck
+        _, _, out = self.cloud(st, ops)
+        mine = [i["title"] for i in out["issues"] if "LOCK" in i["code"]]
+        self.assertEqual(("REDELIVERY" in out["codes"], len(mine)), (True, 1))
+        api = GitHub()
+        api.issues.append({"title": mine[0], "number": 5, "state": "closed", "user": APP})
+        self.assertEqual(self.results_pr(out, api), 0)
+        self.assertEqual([i["state"] for i in api.issues if i["title"] == mine[0]], ["closed", "open"])
+
+    def test_a_closed_issue_of_the_kept_copy_is_not_opened_again(self):
+        st, _, ops = self.round()
+        self.cloud(st, ops)
+        note = {"title": "conformance round cq7k2m: kept note", "code": "NOTE", "body": "Round cq7k2m."}
+        kept, tries, close = st.read_outbox(F.RUN)
+        kept["issues"] = [note]
+        st.put_outbox(F.RUN, kept, tries, close)
+        _, _, out = self.cloud(st, ops)
+        api = GitHub()
+        api.issues.append({"title": note["title"], "number": 5, "state": "closed", "user": APP})
+        self.assertEqual(self.results_pr(out, api), 0)
+        self.assertEqual([i["title"] for i in api.issues].count(note["title"]), 1)
+
+    def stale(self, broken):
+        """A pass writes the copy and its save fails; the pass that closes the round cannot write its copy. The old copy is never given."""
+        class Breaks(MT.FakeR2):
+            save = copy_fails = False
+
+            def put(self, k, d):
+                if self.copy_fails and k == OB.key_for(F.RUN):
+                    return 500
+                if self.save and broken == "state" and k == CS.key_for(F.RUN) and b'"verdict"' in d:   # the closing save only
+                    return 500
+                return super().put(k, d)
+
+            def put_if_absent(self, k, d):
+                if self.save and broken == "record" and k == REC.history_key(F.RUN, 3):   # the closing save only (counter 2 is the end of the box)
+                    return False
+                return super().put_if_absent(k, d)
+
+        r2 = Breaks()
+        st, r2, ops = self.round(r2)
+        r2.save = True
+        _, _, out = self.cloud(st, ops)
+        self.assertEqual(REC.read_record(st, F.KEY, F.RUN)["state"], "open")
+        self.assertIn(OB.key_for(F.RUN), r2.o)
+        r2.save, r2.copy_fails = False, True
+        _, _, out = self.cloud(st, ops)
+        self.assertEqual((out["closed"], "OUTBOX_WRITE" in out["codes"]), (True, True))
+        r2.copy_fails = False
+        r2.o.pop(REC.LOCK_KEY, None)
+        self.refused(st, ops)
+
+    def test_the_copy_of_a_pass_whose_record_write_failed_is_not_given(self):
+        self.stale("record")
+
+    def test_the_copy_of_a_pass_whose_state_write_failed_is_not_given(self):
+        self.stale("state")
+
+    def test_a_pr_that_the_app_did_not_open_does_not_count(self):
+        for user in ({"login": "someone", "type": "User"}, {"login": "pf-conformance-results[bot]", "type": "User"}, None):
+            st, r2, ops = self.round()
+            api = GitHub()
+            _, _, first = self.cloud(st, ops)
+            api.prs.append({"head": "conformance-results/%s" % first["tag"], "number": 9, "user": user})
+            with self.assertRaisesRegex(ValueError, "API_PR_AUTHOR"):
+                self.results_pr(first, api)
+            self.assertEqual(api.posts("/pulls"), [])
+            self.assertIn(OB.key_for(F.RUN), r2.o)
+
+    def test_the_code_redelivery_alone_deletes_no_branch(self):
+        st, _, ops = self.round()
+        api = GitHub()
+        _, _, first = self.cloud(st, ops)
+        api.refs.add("refs/heads/conformance-results/%s" % first["tag"])
+        out = {k: v for k, v in first.items() if k != "outbox"}
+        out["codes"] = ["REDELIVERY"]
+        with self.assertRaisesRegex(ValueError, "API_BRANCH"):
+            self.results_pr(out, api)
+        self.assertEqual([c for c in api.calls if c[0] == "DELETE"], [])
+
+    def test_a_failed_write_of_the_copy_closes_the_round_and_is_red(self):
+        class NoOutbox(MT.FakeR2):
+            def put(self, k, d):
+                return 500 if k == OB.key_for(F.RUN) else super().put(k, d)
+
+        st, r2, ops = self.round(NoOutbox())
+        rc, _, out = self.cloud(st, ops)
+        self.assertEqual((rc, out["closed"], out["codes"], self.work(out)), (1, True, ["OUTBOX_WRITE"], "work=yes"))
+        self.assertNotIn("outbox", out)
+        self.assertEqual(REC.read_record(st, F.KEY, F.RUN)["state"], "closed")
+
+    def test_two_server_errors_on_the_saved_word_do_not_lose_it(self):   # #4760 (c): the client of r2.py tries 3 times (#3843); this test keeps that true for this read
+        st0, ops, _ = F.build(mode="canary")
+        ops.status[STEM], ops.outputs[STEM] = "done", failing_output("planted failure")
+        s3 = MT.FakeS3()
+        s3.o[REC.history_key(F.RUN, 1)], s3.o[REC.LOCK_KEY] = st0.rec_bytes, F.RUN.encode()
+        st = IO.RoundStore(R2.R2("https://x.r2.cloudflarestorage.com", "b", "i", "s", opener=s3, retry=R2.GetRetry(sleep=lambda s: None, clock=lambda: 0.0)), F.KEY)
+        self.cloud(st, ops)
+        st.drop_outbox(F.RUN)
+        s3.o[REC.LOCK_KEY] = F.RUN.encode()
+        s3.fail[("GET", CS.key_for(F.RUN))] = [500, 500]
+        _, _, out = self.cloud(st, ops)
+        self.assertEqual((out["status"], self.output(out)), ("closed", "verdict=new_failures"))
+
+    def test_the_delivered_job_deletes_only_what_an_artifact_names_and_only_with_pinned_secrets(self):
+        st, r2, ops = self.round()
+        _, _, first = self.cloud(st, ops)
+        self.assertEqual(self.delivered(first, st, environ={}), 1)
+        self.assertEqual(self.delivered({k: v for k, v in first.items() if k != "outbox"}, st), 0)
+        self.assertIn(OB.key_for(F.RUN), r2.o)
+        M._plain_store(MT.VALUES).key   # builds with no HMAC key: the job has none
 
 
 class Publish(unittest.TestCase):

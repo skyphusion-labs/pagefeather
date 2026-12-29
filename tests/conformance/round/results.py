@@ -36,6 +36,7 @@ LATENCY_REFS = ("docs", "results", "latency")
 FAILURES_PATH_RE = re.compile(r"docs/results/failures/cq[a-z0-9]{4}\.md", re.ASCII)   # ... and CREATE one failing-test file, checked the same way (#3215; MUST 24 extended by name)
 FAILURES_REFS = ("docs", "results", "failures")
 SUMMARY_REFS = ("docs", "results", "failure-summaries")   # ... and one failure-summary file, by SR.SUMMARY_PATH_RE and the tag (#4176)
+APP_LOGIN = "pf-conformance-results[bot]"   # the GitHub App of environment conformance-pr, which opens the results issues and PRs
 ISSUE_ASSIGNEE = "skyphusion-mackaye"   # who must work an issue that COLLECT opens (#4785): the lead
 RETENTION_DAYS = 7          # artifact retention, in the workflow (MUST 25d); tested there
 TIER = {   # kind -> (Id tier text, plan cell). The plan cells name the real region: eastus2 since #4039, eastus in older rows.
@@ -329,9 +330,21 @@ def summary_file(out):
     return S.summary_file(out["tag"], f["date"], f["sha"], f["mode"], out["summary"], names)
 
 
+def deliverable(out):
+    """True when the artifact has work for job `results-pr`: an issue, a verdict that is not a pass, or a row, a latency cell or a name list of a closed round."""
+    red = out["closed"] and out["verdict"]["verdict"] != VD.PASS
+    return bool(out["issues"] or red or (out["closed"] and (out["rows"] or out.get("latency") or out.get("failures"))))
+
+
+def drop_summary(out):
+    """N17: the round is closed already, so a summary that the check refuses costs the summary text and never the rows, the verdict or the results PR."""
+    out["summary"] = [dict(SR.no_read("REFUSED"), tier=s["tier"], arm=s["arm"]) for s in out["failures"]["sections"]]
+    out["codes"].append("SUMMARY_OUT")
+
+
 def validate_out(obj):
     """The artifact is data. Every field is re-checked by a fixed schema; any odd byte refuses the whole artifact (fixed code, no echo)."""
-    if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed", "latency", "failures", "summary", "verdict", "saved_verdict"}:
+    if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed", "latency", "failures", "summary", "verdict", "saved_verdict", "outbox", "kept_issues", "newer"}:
         raise ValueError("OUT_SHAPE")
     if obj["status"] not in ("no_round", "open", "closed", "record_bad", "pin_refused", "stopped") or not isinstance(obj.get("closed"), bool):
         raise ValueError("OUT_STATUS")
@@ -345,6 +358,12 @@ def validate_out(obj):
         VD.check(obj["verdict"])
     if "saved_verdict" in obj and (obj["status"] != "closed" or obj["closed"] or obj["saved_verdict"] not in VD.WORDS + ("unreadable",)):   # #4658: only a pass that finds a closed round carries it
         raise ValueError("OUT_VERDICT")
+    if "outbox" in obj and (obj["status"] != "closed" or obj["closed"] is not True or not isinstance(obj["outbox"], str) or not re.fullmatch(r"run[0-9a-f]{12}", obj["outbox"])):   # #4760
+        raise ValueError("OUT_OUTBOX")
+    if "kept_issues" in obj and ("outbox" not in obj or type(obj["kept_issues"]) is not int or not 0 <= obj["kept_issues"] <= 30):
+        raise ValueError("OUT_OUTBOX")
+    if "newer" in obj and ("outbox" not in obj or not isinstance(obj["newer"], list) or not all(isinstance(t, str) and re.fullmatch(r"cq[a-z0-9]{4}", t) for t in obj["newer"])):
+        raise ValueError("OUT_OUTBOX")
     for r in obj["rows"]:
         if not isinstance(r, str) or _ROW.fullmatch(r) is None:
             raise ValueError("OUT_ROW")
@@ -401,13 +420,25 @@ def release_label(api, rows):
     return [re.sub(_BUILD, name, r, count=1) for r in rows]
 
 
-def apply_rows(results_text, rows):
-    """Appends the rows after the last row of the results table, before the link list that follows it."""
+def _row_of(line, tags):
+    """True for a table row that names a box of one of the rounds `tags`."""
+    return line.startswith("| ") and any(re.search(r"box `%s[pw]-b[0-9]{2}`" % re.escape(t), line) for t in tags)
+
+
+def newer_in(results_text, tags):
+    """The rounds of `tags` that have a row in the results text."""
+    return [t for t in tags if any(_row_of(line, [t]) for line in results_text.split("\n"))]
+
+
+def apply_rows(results_text, rows, newer=()):
+    """Appends the rows after the last row of the results table, before the link list that follows it. A round that is delivered late goes above the first row of a round
+    in `newer` (#4760): the README takes the last row of a tier, so the newer round keeps it."""
     lines = results_text.split("\n")
     last = max((i for i, l in enumerate(lines) if l.startswith("| ")), default=None)
     if last is None:
         raise ValueError("RESULTS_NO_TABLE")
-    return "\n".join(lines[:last + 1] + list(rows) + lines[last + 1:])
+    at = next((i for i, l in enumerate(lines) if _row_of(l, newer)), last + 1)
+    return "\n".join(lines[:at] + list(rows) + lines[at:])
 
 
 def _has_suite_rows(results_text, tag):
@@ -469,7 +500,7 @@ def apply_readme(readme_text, results_text, rule_script=None, runs_dir=None, fai
         return open(rp).read()
 
 
-def open_pr(api, out, files, base="main", now_tag="0"):
+def open_pr(api, out, files, base="main", now_tag="0", redo=False, newer=()):
     """files: {path: new text}. Refuses any path outside ALLOWED_PATHS (MUST 24) BEFORE any API call, except at most one latency run file, one failing-test file and one failure-summary file, each by regex AND the tag of this run.
     Refuses a failing-test list that does not carry every failure (FAILURES_INCOMPLETE) before any API call (#3215). Creates a branch from the head of `base`, commits each file through the
     contents API (the App's commits are signed by GitHub), opens the PR. Never approves, never enables auto-merge, never merges. Returns the PR number."""
@@ -523,6 +554,9 @@ def open_pr(api, out, files, base="main", now_tag="0"):
         _latency_preflight(api, sha, sum_paths[0], base, SUMMARY_REFS, "SUMMARY")
     branch = "conformance-results/%s" % out["tag"]
     c, _ = api("POST", "/repos/%s/git/refs" % REPO, {"ref": "refs/heads/" + branch, "sha": sha})
+    if c not in (200, 201) and redo:   # #4760: `redo` is the word of the caller that it read no PR for this kept artifact (an earlier job stopped between the branch and the PR); the artifact alone never asks for a delete
+        api("DELETE", "/repos/%s/git/refs/heads/%s" % (REPO, branch), None)
+        c, _ = api("POST", "/repos/%s/git/refs" % REPO, {"ref": "refs/heads/" + branch, "sha": sha})
     if c not in (200, 201):
         raise ValueError("API_BRANCH")
     for p, text in sorted(files.items()):
@@ -547,6 +581,9 @@ def open_pr(api, out, files, base="main", now_tag="0"):
                ", and one new failure-summary file is created (masked evidence of each failed test, or why an arm has none)" if sum_paths else ""))
     if "verdict" in out:
         body += "\n" + VD.report(out["tag"], out["verdict"])
+    if newer:
+        body += ("\nThis round is older than a round that is already in docs/results.md (%s). Its rows are above the rows of the newer round, so the newer results stay in the README. %s\n"
+                 % (", ".join(newer), "README.md changes only for what no newer round measured." if "README.md" in files else "README.md is not changed."))
     c, pr = api("POST", "/repos/%s/pulls" % REPO, {"title": "docs(conformance): results of round %s" % out["tag"], "head": branch, "base": base, "body": body})
     if c not in (200, 201):
         raise ValueError("API_PR")
@@ -574,15 +611,32 @@ def _latency_preflight(api, sha, path, base, refs=None, word="LATENCY"):
         raise ValueError("API_READ")
 
 
-def open_issue(api, issue):
-    """One OPEN issue per title: the title is the dedup key (a fixed text per round and cause), so a 15 minute schedule cannot open the same issue again and again
+def _by_app(item):
+    user = item.get("user") if isinstance(item, dict) else None
+    return isinstance(user, dict) and user.get("login") == APP_LOGIN and user.get("type") == "Bot"
+
+
+def existing_pr(api, tag):
+    """The number of the results PR of this round in any state (open, merged, closed), else None. Only a PR that the App opened counts; a list with other PRs only refuses. An
+    unreadable list refuses too: a second PR is never opened blind (#4760)."""
+    c, got = api("GET", "/repos/%s/pulls?state=all&head=%s:conformance-results/%s" % (REPO, REPO.split("/")[0], tag), None)
+    if c != 200 or not isinstance(got, list):
+        raise ValueError("API_PR_LIST")
+    mine = [p for p in got if _by_app(p)]
+    if got and not mine:
+        raise ValueError("API_PR_AUTHOR")
+    return mine[0].get("number") if mine else None
+
+
+def open_issue(api, issue, any_state=False):
+    """Only issues that the App opened count. One OPEN issue per title: the title is the dedup key (a fixed text per round and cause), so a 15 minute schedule cannot open the same issue again and again
     (ernst #2778 finding 5). An unreadable search refuses (the job goes red) instead of posting blind. Returns the number, an existing one included."""
-    q = 'repo:%s is:issue is:open in:title "%s"' % (REPO, issue["title"].replace('"', " "))
+    q = 'repo:%s is:issue author:app/%s %sin:title "%s"' % (REPO, APP_LOGIN[:-len("[bot]")], "" if any_state else "is:open ", issue["title"].replace('"', " "))
     c, found = api("GET", "/search/issues?q=" + urllib.parse.quote(q) + "&per_page=30", None)
     if c != 200 or not isinstance(found, dict) or not isinstance(found.get("items"), list):
         raise ValueError("API_ISSUE_SEARCH")
     for it in found["items"]:
-        if isinstance(it, dict) and it.get("title") == issue["title"] and it.get("state", "open") == "open":
+        if _by_app(it) and it.get("title") == issue["title"] and (any_state or it.get("state", "open") == "open"):
             return it.get("number")
     new = {"title": issue["title"], "body": issue["body"], "labels": []}
     c, d = api("POST", "/repos/%s/issues" % REPO, dict(new, assignees=[ISSUE_ASSIGNEE]))

@@ -7,6 +7,7 @@
   store.load()        -> (record, cstate) for an open round, (record, None) for a closed round with its lock held, or None; raises RecordBad(code) on refusal
   store.save(r, cs)   -> check_advance, seal and write both (the counter up by one)
   store.release_lock()-> delete the round lock and read it gone, once the record is closed
+  store.put_outbox(run_id, out, tries), pending_outboxes(), read_outbox(run_id) -> (out, tries) or None (no closed record): what a closing pass must still deliver (#4760, outbox.py)
 `ops` holds every outside effect (the CI run uses fakes): ops.td (the raw calls teardown.Teardown needs), ops.box_status(stem) -> "done"|"FAILED"|"running",
 ops.fetch_scan(stem, kindkey, azure_host) -> {"decision","files","hits","patterns"}, ops.start_box(stem, view) -> {"token_id","instance_id"} for the one re-run.
 
@@ -33,6 +34,7 @@ import classify as C  # noqa: E402
 import cstate as CS  # noqa: E402
 import failures as FL  # noqa: E402
 import kinds as K  # noqa: E402
+import outbox as OB  # noqa: E402
 import plan as P  # noqa: E402
 import repeat_read as RR  # noqa: E402
 import results as R  # noqa: E402
@@ -151,6 +153,77 @@ def _late_word(store, run_id, out, saved):
             saved(v)
 
 
+def _keep_outbox(store, run_id, out, close):
+    """#4760: keep the closing artifact BEFORE the save that closes the round, so a job that stops after the save loses neither the issue nor the results PR. A round with nothing to
+    deliver keeps nothing. A failed write never holds the round: this pass still delivers, and it is red."""
+    if not R.deliverable(out):
+        return
+    try:
+        R.validate_out(out)
+    except ValueError as e:
+        if str(e) != "OUT_SUMMARY":
+            out["codes"].append("OUTBOX_WRITE")
+            return
+        R.drop_summary(out)
+    out["outbox"] = run_id
+    try:
+        store.put_outbox(run_id, out, 0, close)
+    except Exception:   # noqa: BLE001
+        del out["outbox"]
+        out["codes"].append("OUTBOX_WRITE")
+
+
+def _delivery_issue(tag, code, what):
+    return {"title": "conformance round %s: %s" % (tag, what), "code": code,
+            "body": "Round %s. Code %s. The runbook section on the verdict job says where the word and the results are.\n" % (tag, code)}
+
+
+def _redeliver(store, first, out):
+    """#4760: a pass with no open round gives ONE undelivered artifact again. A pass that holds a locked round (`first`) gives only the copy of that round, so the word of that round is
+    never replaced; every other run waits for a pass with no lock. read_outbox gives None without a verified closed record, so an open round is never read as closed. An object that
+    cannot be read or does not verify is named and skipped. After MAX_TRIES every pass is red with the give-up issue until job `delivered` moved the copy."""
+    try:
+        ids = store.pending_outboxes()
+    except Exception:   # noqa: BLE001
+        out["codes"].append("OUTBOX_UNREADABLE")
+        out["issues"].append(_delivery_issue("?", "OUTBOX_UNREADABLE", "undelivered results cannot be listed"))
+        return
+    bad = []
+    for run_id in sorted(r for r in ids if first is None or r == first):
+        try:
+            got = store.read_outbox(run_id)
+            newer = [] if got is None else store.newer_tags(run_id)
+        except Exception:   # noqa: BLE001
+            bad.append(run_id)
+            continue
+        if got is None:
+            continue
+        kept, tries, close = got
+        codes, issues = out["codes"], out["issues"]
+        if tries >= OB.MAX_TRIES:
+            codes = codes + ["DELIVERY_GAVE_UP"]
+            issues = issues + [_delivery_issue(kept["tag"], "DELIVERY_GAVE_UP", "results not delivered")]
+            out.clear()
+            out.update(status="closed", tag=kept["tag"], closed=True, rows=[], codes=codes, issues=issues, verdict=kept["verdict"], outbox=run_id)
+        else:
+            try:   # the count is written before the artifact is given: a pass that stops after it still counts
+                store.put_outbox(run_id, kept, tries + 1, close)
+            except Exception:   # noqa: BLE001 - delivery goes on: a second delivery makes nothing twice
+                codes = codes + ["OUTBOX_WRITE"]
+            out.clear()
+            out.update(kept)
+            out["codes"] = kept["codes"] + codes + ["REDELIVERY"]
+            out["issues"] = (kept["issues"] + issues)[:30]
+            out["kept_issues"] = len(kept["issues"])   # only these count a closed issue: the others are of this pass
+            if newer:
+                out["newer"] = newer
+        break
+    if bad:
+        out["codes"].append("OUTBOX_UNREADABLE")
+        if len(out["issues"]) < 30:
+            out["issues"].append(_delivery_issue("?", "OUTBOX_UNREADABLE", "an undelivered result cannot be read"))
+
+
 def run_collect(store, ops, now, *, log_kept=None, saved=None):
     out = {"status": "no_round", "tag": "?", "codes": [], "rows": [], "issues": [], "closed": False}
     try:
@@ -165,11 +238,13 @@ def run_collect(store, ops, now, *, log_kept=None, saved=None):
                 log_kept("COLLECT read refused %s http_status=%d" % (e.code, e.status))
         return out
     if loaded is None:
+        _redeliver(store, None, out)   # #4760
         return out   # SHOULD 4: in seconds, no cloud call
     rec0, cs0 = loaded
     if rec0["state"] == "closed":
         out["status"] = "closed"
         _late_word(store, rec0["run_id"], out, saved)   # #4658: a pass that finds a closed round gives its saved word to the verdict job; once the lock is released, no pass finds the round
+        _redeliver(store, rec0["run_id"], out)   # #4760: a kept artifact replaces the word with the whole result
         _release_lock(store, rec0["run_id"], out)
         return out
     rec, cs = copy.deepcopy(rec0), copy.deepcopy(cs0)
@@ -200,6 +275,9 @@ def run_collect(store, ops, now, *, log_kept=None, saved=None):
         cs["date"] = cs["date"] or _date(now)
         cs["counter"] += 1
         rec["counter"] += 1
+        if out["closed"]:
+            cs["close"] = os.urandom(16).hex()   # new on each closing pass, so a copy of an earlier pass whose save failed never matches
+            _keep_outbox(store, rec["run_id"], out, cs["close"])   # #4760: before the save that closes the round
         store.save(rec, cs)
     if saved is not None and out["closed"]:   # #4658 S1: this pass closed the round; give the caller what the saved state holds, or None
         try:

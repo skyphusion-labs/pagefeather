@@ -27,6 +27,7 @@ import boxlog as BL  # noqa: E402
 KV_TITLE = "pf-box-log-live"   # the pinned title of BL.C.KV_NAMESPACE_ID (pf#3384)
 import collect as CO  # noqa: E402
 import cstate as CS  # noqa: E402
+import outbox as OB  # noqa: E402
 import failures as FL  # noqa: E402
 import kinds as K  # noqa: E402
 import latency as LAT  # noqa: E402
@@ -149,6 +150,54 @@ class RoundStore:
         """The verdict of the SAVED collect state (#4658 S1): read back and parsed by the strict reader of the state (cstate.open_signed), never the value in memory. None when there is no state or no verdict in it; raises when it cannot be read or does not verify."""
         raw = self._read_cstate(CS.key_for(run_id))
         return None if raw is None else CS.open_signed(raw, self.key, run_id).get("verdict")
+
+    def put_outbox(self, run_id, out, tries, close):
+        """What a closing pass must still deliver (outbox.py, #4760)."""
+        if self.r2.put(OB.key_for(run_id), OB.seal(run_id, out, tries, self.key, close)) not in (200, 201, 204):
+            raise Refused("OUTBOX_WRITE", "the undelivered artifact was not written")
+
+    def pending_outboxes(self):
+        return [r for r in (OB.run_of(k) for k in self.list_keys(REC.RECORD_PREFIX)) if r is not None]
+
+    def read_outbox(self, run_id):
+        """(out, tries, close), or None when the record of this run is not verified as closed or the object is gone. The copy must come from the pass that saved the state, and its word must be the saved word."""
+        rec = REC.read_record(self, self.key, run_id)
+        if rec is None or rec["state"] != "closed":
+            return None
+        c, b = self.r2.get(OB.key_for(run_id))
+        if c == 404:
+            return None
+        if c != 200:
+            raise Refused("OUTBOX_READ", "the undelivered artifact could not be read")
+        out, tries, close = OB.open_signed(b, self.key, run_id)
+        raw = self._read_cstate(CS.key_for(run_id))
+        state = {} if raw is None else CS.open_signed(raw, self.key, run_id)
+        if state.get("close") != close:
+            raise Refused("OUTBOX_BODY", "the undelivered artifact is not from the pass that closed the round")
+        saved = state.get("verdict")
+        if saved is None or saved["word"] != out["verdict"]["verdict"]:
+            raise Refused("OUTBOX_WORD", "the undelivered artifact and the saved state differ")
+        return out, tries, close
+
+    def newer_tags(self, run_id):
+        """The tags of the rounds that were made after this one (#4760), from their verified records: the rows of this one go above theirs."""
+        mine = REC.read_record(self, self.key, run_id)["created"]
+        ids = {m.group(1) for k in self.list_keys(REC.RECORD_PREFIX) for m in [re.fullmatch(r"run/(run[0-9a-f]{12})/h/[^/]+", k)] if m}
+        recs = [REC.read_record(self, self.key, rid) for rid in sorted(ids - {run_id})]
+        return sorted({r["stems"][0]["stem"][:6] for r in recs if r is not None and r["created"] > mine})
+
+    def drop_outbox(self, run_id):
+        """Delivered: the object goes, so no later pass gives it again."""
+        self.delete(OB.key_for(run_id))
+
+    def park_outbox(self, run_id):
+        """The give-up issue was posted: the signed bytes move to a name that no pass lists. A person delivers from them."""
+        c, b = self.r2.get(OB.key_for(run_id))
+        if c == 404:
+            return
+        if c != 200 or self.r2.put(OB.given_up_key_for(run_id), b) not in (200, 201, 204):
+            raise Refused("OUTBOX_PARK", "the undelivered artifact was not moved")
+        self.delete(OB.key_for(run_id))
 
     def save(self, rec, cs):
         """The collect state first (an overwrite, repeatable), then the record: ONE exclusive create of the next history object (record.write_record). A crash between the two leaves

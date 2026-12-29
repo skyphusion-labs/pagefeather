@@ -217,6 +217,12 @@ class Artifact(unittest.TestCase):
 
 
 class Files(unittest.TestCase):
+    def test_apply_rows_puts_an_older_round_above_the_rows_of_a_newer_one(self):
+        t = "| Id |\n| --- |\n| a box `cqaaaap-b01` |\n| b box `cqbbbbw-b02` |\n| c box `cqbbbbp-b01` |\n\n[x]: y"
+        out = R.apply_rows(t, ["| late |"], newer=["cqbbbb"]).split("\n")
+        self.assertEqual(out.index("| late |"), 3)
+        self.assertEqual(R.apply_rows(t, ["| late |"], newer=["cqzzzz"]).split("\n").index("| late |"), 5)
+
     def test_apply_rows_appends_after_the_table_before_the_links(self):
         t = "# Results\n\n| Id | a |\n| --- | --- |\n| x | y |\n\n[link](a)\n"
         out = R.apply_rows(t, ["| new | row |"])
@@ -237,6 +243,8 @@ class FakeApi:
             return 200, {"object": {"sha": "b" * 40}}
         if method == "GET" and "/tags?" in path:
             return 200, []   # no release tag: every build is a main build
+        if method == "GET" and "/pulls?" in path:
+            return 200, []   # no results PR of this round yet (#4760)
         if method == "POST" and path.endswith("/git/refs"):
             return 201, {}
         if method == "GET" and "/git/trees/" in path:
@@ -259,9 +267,17 @@ class FakeApi:
 class Dedup(unittest.TestCase):   # ernst #2778 finding 5
     ISSUE = {"title": "conformance round cq7k2m: x ended in JOB_FAILED", "code": "JOB_FAILED", "body": "b"}
 
+    def test_an_issue_that_the_app_did_not_open_does_not_stop_the_issue(self):
+        for user in ({"login": "someone", "type": "User"}, {"login": "pf-conformance-results[bot]", "type": "User"}, None):
+            api = FakeApi()
+            api.search = (200, {"items": [{"title": self.ISSUE["title"], "number": 5, "state": "open", "user": user}]})
+            self.assertEqual(R.open_issue(api, self.ISSUE), 77)
+        api.search = (200, {"items": [{"title": self.ISSUE["title"], "number": 5, "state": "open", "user": {"login": "pf-conformance-results[bot]", "type": "Bot"}}]})
+        self.assertEqual(R.open_issue(api, self.ISSUE), 5)
+
     def test_an_open_issue_with_the_same_title_is_not_opened_again(self):
         api = FakeApi()
-        api.search = (200, {"items": [{"title": self.ISSUE["title"], "number": 9, "state": "open"}]})
+        api.search = (200, {"items": [{"title": self.ISSUE["title"], "number": 9, "state": "open", "user": {"login": "pf-conformance-results[bot]", "type": "Bot"}}]})
         self.assertEqual(R.open_issue(api, self.ISSUE), 9)
         self.assertEqual([c for c in api.calls if c[0] == "POST"], [])
 
@@ -366,6 +382,15 @@ class ReadmeMarker(unittest.TestCase):   # the REAL generator, the real README a
         self.assertNotEqual(out, self.readme)
         self.assertEqual(self.generate(out, results), out)   # regenerating what COLLECT wrote gives the same bytes
         self.assertEqual(R.apply_readme(out, results), out)
+
+    def test_a_late_round_keeps_the_newer_counts_in_the_readme(self):
+        newer, _ = R.build_rows(INFO)
+        older = [re.sub(r"\*\*\d+ expected, \d+ unexpected of \d+\*\*", "**3 expected, 0 unexpected of 991**", r).replace(INFO["tag"], "cq0ld0") for r in newer]
+        merged = R.apply_rows(self.results, newer)
+        want = R.apply_readme(self.readme, merged)
+        self.assertNotIn("3 of 991", want)
+        self.assertIn("3 of 991", R.apply_readme(self.readme, R.apply_rows(merged, older)))   # appended last, it replaces the newer round
+        self.assertNotIn("3 of 991", R.apply_readme(self.readme, R.apply_rows(merged, older, newer=[INFO["tag"]])))
 
     def test_a_suite_canary_leaves_the_readme_byte_equal(self):   # #4731: one conformance table; a canary or nightly round does not touch the README
         rows, _ = R.build_rows(dict(INFO, mode="canary"))
