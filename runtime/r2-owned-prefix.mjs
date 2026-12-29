@@ -110,6 +110,11 @@ export function readKeys(op) {
 	}
 }
 
+// #4949: R2 keys are literal, so 'a/x/../b' is an object of its own, which no uploads URL reaches. r2-uploads.php
+// and the upload sweep keep a '..' part as written, and a file system would resolve it. None of the three picks
+// another file for it: the op is refused. Judged as written: '%2e%2e' and 'a..b' are names.
+const hasDotDot = (key) => String(key == null ? '' : key).split('/').includes('..');
+
 // The first refusal for an op, or null.
 export function refuseOp(op) {
 	const writes = mutatedKeys(op);
@@ -122,6 +127,7 @@ export function refuseOp(op) {
 	for (const k of reads) {
 		if (isReadGuarded(k)) return { ok: false, error: 'r2 key is deploy-owned' };
 	}
+	if (writes.some(hasDotDot) || reads.some(hasDotDot)) return { ok: false, error: 'r2 key has a .. part' };
 	return null;
 }
 
