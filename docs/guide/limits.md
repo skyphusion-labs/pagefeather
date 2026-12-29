@@ -423,8 +423,9 @@ The engine runs PHP 8.3. On that version `copy()`, `file_put_contents()` and `mo
 WordPress media uploads, sideloads, `wp_upload_bits()` and large uploads report the failure as an upload error. A generated image size that R2 did not save is not listed, with the GD editor and with the Cloudflare Images editor. These cases are not covered:
 
 - A plugin that writes files under uploads itself, without these WordPress functions, gets success.
-- On a site with no image service, the GD editor writes images itself. A `-scaled` or `-rotated` main image that R2 did not save stays the attached file. An image edit (crop, rotate, scale) that R2 did not save shows "Image saved", and the attachment points to a file that is not in R2. The original stays, so a restore is possible ([#4954](https://github.com/skyphusion-labs/pagefeather/issues/4954)).
-- With the Cloudflare Images editor, an image edit that R2 did not save ends in a fatal error. The attachment points to a file that is not in R2, and WordPress has not written its restore data, so it offers no restore. The original file stays in R2 ([#4954](https://github.com/skyphusion-labs/pagefeather/issues/4954)).
+- A plugin that replaces the image editor with its own: a `-scaled` or `-rotated` main image that R2 did not save can stay the attached file.
+
+With the GD, Cloudflare Images and Bunny editors, a `-scaled` or `-rotated` main image that R2 did not save is not used: the attachment keeps the original photo. An image edit (crop, rotate, scale) that R2 did not save shows an error, and the attachment keeps the old file. When only a size fails during an edit, that size is not listed (Cloudflare Images) or keeps its earlier file (GD, Bunny).
 
 When R2 does not answer, the upload can be reported as an error although the file is in R2. Pagefeather does not delete it. When the copy of a large upload gets no answer, or an error, a small text file that points to the staged upload can stay at the public address of the file.
 

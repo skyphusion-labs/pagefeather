@@ -184,7 +184,7 @@ class R2_Uploads_Stream {
 	 */
 	private static $refused = array();
 
-	/** The head answer for a refused size, by key, until the key is written again (#4919). */
+	/** The head answer for a refused size, by key, until the key is written, moved or deleted (#4919). */
 	private static $size_there = array();
 
 	/** Attachment ids whose metadata went through the size filter in this request. */
@@ -226,13 +226,16 @@ class R2_Uploads_Stream {
 	}
 
 	/**
-	 * Is the object of a refused size there? One head for each key: core stores the metadata after each
-	 * size. A head with no answer counts as not there.
+	 * Is the object of a refused size there? One answered head for each key: core stores the metadata after
+	 * each size. A head with no answer counts as not there this time, and is asked again.
 	 */
 	public static function size_there( $key ) {
 		if ( ! isset( self::$size_there[ $key ] ) ) {
 			$h = self::call( array( 'op' => 'head', 'key' => $key, 'bridge' => true ) );
-			self::$size_there[ $key ] = $h && ! empty( $h['found'] );
+			if ( ! $h ) {
+				return false;
+			}
+			self::$size_there[ $key ] = ! empty( $h['found'] );
 		}
 		return self::$size_there[ $key ];
 	}
@@ -275,13 +278,14 @@ class R2_Uploads_Stream {
 		}
 		foreach ( array( 'key', 'to', 'from', 'dest' ) as $k ) {
 			if ( isset( $op[ $k ] ) && 'head' !== $op['op'] && 'get' !== $op['op'] && 'info' !== $op['op'] ) {
-				unset( self::$heads[ $op[ $k ] ] );
+				unset( self::$heads[ $op[ $k ] ], self::$size_there[ $op[ $k ] ] );
 			}
 		}
 		if ( 'images' === $op['op'] && isset( $op['jobs'] ) && is_array( $op['jobs'] ) ) {
 			foreach ( $op['jobs'] as $j ) {
 				if ( isset( $j['dest'] ) ) {
 					self::drop_written( $j['dest'] );
+					unset( self::$size_there[ $j['dest'] ] );
 				}
 			}
 		}
@@ -291,15 +295,6 @@ class R2_Uploads_Stream {
 			}
 		} elseif ( 'copy' === $op['op'] && isset( $op['to'] ) ) {
 			self::drop_written( $op['to'] );
-		}
-		if ( 'put' === $op['op'] ) {
-			unset( self::$size_there[ $op['key'] ] );
-		} elseif ( 'copy' === $op['op'] ) {
-			unset( self::$size_there[ $op['to'] ] );
-		} elseif ( 'images' === $op['op'] ) {
-			foreach ( $op['jobs'] as $j ) {
-				unset( self::$size_there[ $j['dest'] ] );
-			}
 		}
 		$t0    = microtime( true );
 		$reply = json_decode( skyphusion_worker_call( json_encode( array( 'r2' => $op ) ) ), true );
@@ -911,8 +906,35 @@ add_filter(
 			require_once __DIR__ . '/r2-uploads/bunny-images-editor.php';
 			array_unshift( $editors, 'Pagefeather_Bunny_Images_Editor' );
 		}
+		// GD stays the editor where there is no image service, and its fallback. Ours sees a refused put (#4954).
+		$gd = array_search( 'WP_Image_Editor_GD', $editors, true );
+		if ( false !== $gd ) {
+			require_once __DIR__ . '/r2-uploads/r2-gd-editor.php';
+			$editors[ $gd ] = 'R2_Image_Editor_GD';
+		}
 		return $editors;
 	}
+);
+
+// An image edit that did not reach R2 (#4954). wp_save_image() tests only "! $saved_image", and every editor
+// answers a failed save with a WP_Error, which is not false: core then pointed the attachment at the missing
+// file and stopped with a fatal error. False makes core say "Unable to save the image." before it writes
+// anything. Last priority: an override of another plugin stays.
+add_filter(
+	'wp_save_image_editor_file',
+	function ( $saved, $filename, $editor, $mime_type ) {
+		if ( null !== $saved || 0 !== strpos( (string) $filename, 'r2://' ) || ! $editor instanceof WP_Image_Editor ) {
+			return $saved;
+		}
+		$saved = $editor->save( $filename, $mime_type );
+		// A plugin's own editor can report success for a refused put.
+		if ( is_wp_error( $saved ) || R2_Uploads_Stream::refused( R2_Uploads_Stream::key( $saved['path'] ?? $filename ) ) ) {
+			return false;
+		}
+		return $saved;
+	},
+	PHP_INT_MAX,
+	4
 );
 
 // wp_unique_filename() checks, then writes. Two uploads of the same name on two
