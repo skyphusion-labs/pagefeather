@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the rows, the PR artifact and the results PR (#2762 item 8; ernst TM-CA1216 MUST 23, 24, 25d).
 Run: python3 -I tests/conformance/round/results_test.py"""
+import hashlib
 import base64
 import copy
 import json
@@ -236,6 +237,7 @@ class FakeApi:
     def __init__(self, fail_at=None):
         self.calls, self.fail_at = [], fail_at
         self.search = (200, {"items": []})
+        self.base = {}   # path: bytes of the file at the head of main; the file of the checkout when not set (#4893)
 
     def __call__(self, method, path, body=None):
         self.calls.append((method, path, body))
@@ -251,6 +253,13 @@ class FakeApi:
             return 200, {"tree": [], "truncated": False}   # no `docs` tree yet: the latency run file may be created
         if method == "GET" and ("/contents/docs/results/latency/" in path or "/contents/docs/results/failures/" in path or "/contents/docs/results/failure-summaries/" in path) and "ref=" in path and "conformance-results" not in path:
             return 404, {}   # create only (TM-LT1218 MUST 15): the file is absent at the head of the base
+        if method == "GET" and path.endswith("?ref=" + "b" * 40):
+            p = path.split("/contents/", 1)[1].split("?")[0]
+            data = self.base.get(p)
+            if data is None:
+                with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", p), "rb") as f:
+                    data = f.read()
+            return 200, {"sha": hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()}
         if method == "GET" and "/contents/" in path:
             return 200, {"sha": "c" * 40}
         if method == "PUT":

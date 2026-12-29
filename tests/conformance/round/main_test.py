@@ -204,6 +204,10 @@ class Pr(unittest.TestCase):
         open(os.path.join(self.d, "README.md"), "w").write("<!-- conformance:begin run=#2548 -->\nx\n<!-- conformance:end -->\n")
 
     def go(self, env=None, api=None):
+        if hasattr(api, "base"):   # the head of main holds the files of this checkout (#4893)
+            for name, path in (("docs/results.md", "results.md"), ("README.md", "README.md")):
+                with open(os.path.join(self.d, path), "rb") as f:
+                    api.base[name] = f.read()
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = M.pr(os.path.join(self.d, "in"), environ=env or VALUES, api=api, readme=os.path.join(self.d, "README.md"), results=os.path.join(self.d, "results.md"), pins_path=self.pf)

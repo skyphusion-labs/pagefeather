@@ -188,17 +188,21 @@ def _redeliver(store, first, out):
         out["codes"].append("OUTBOX_UNREADABLE")
         out["issues"].append(_delivery_issue("?", "OUTBOX_UNREADABLE", "undelivered results cannot be listed"))
         return
-    bad = []
+    bad, unread = [], False
     for run_id in sorted(r for r in ids if first is None or r == first):
         try:
             got = store.read_outbox(run_id)
-            newer = [] if got is None else store.newer_tags(run_id)
         except Exception:   # noqa: BLE001
             bad.append(run_id)
             continue
         if got is None:
             continue
         kept, tries, close = got
+        try:   # #4893: a failed read of the other records says nothing about the copy, so it has its own code; no try is counted
+            newer = [] if tries >= OB.MAX_TRIES else store.newer_tags(run_id)
+        except Exception:   # noqa: BLE001
+            unread = True
+            continue
         codes, issues = out["codes"], out["issues"]
         if tries >= OB.MAX_TRIES:
             codes = codes + ["DELIVERY_GAVE_UP"]
@@ -222,6 +226,10 @@ def _redeliver(store, first, out):
         out["codes"].append("OUTBOX_UNREADABLE")
         if len(out["issues"]) < 30:
             out["issues"].append(_delivery_issue("?", "OUTBOX_UNREADABLE", "an undelivered result cannot be read"))
+    if unread:
+        out["codes"].append("NEWER_UNREAD")
+        if len(out["issues"]) < 30:
+            out["issues"].append(_delivery_issue("?", "NEWER_UNREAD", "the newer rounds cannot be read"))
 
 
 def run_collect(store, ops, now, *, log_kept=None, saved=None):

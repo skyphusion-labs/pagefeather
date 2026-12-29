@@ -623,6 +623,9 @@ with tempfile.TemporaryDirectory() as d:
     with open(os.path.join(d, "README.md"), "w") as f:
         f.write("<!-- conformance:begin run=#2548 -->\nx\n<!-- conformance:end -->\n")
     api = FakeApi()
+    for name, to in (("README.md", "README.md"), ("docs/results.md", "results.md")):   # #4893: the head of main holds the files this run reads
+        with open(os.path.join(d, to), "rb") as f:
+            api.base[name] = f.read()
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             CM.pr(os.path.join(d, "in"), environ={"GH_APP_PRIVATE_KEY": "planted-" * 8}, api=api, readme=os.path.join(d, "README.md"),

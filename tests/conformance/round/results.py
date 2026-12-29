@@ -10,6 +10,7 @@
 The PR job holds no cloud secret. `api` is a callable api(method, path, body) -> (status, json); the real one signs an App JWT with openssl (see collect_main.py), the tests pass a fake.
 Stdlib only; runs under `python3 -I`.
 """
+import hashlib
 import json
 import os
 import re
@@ -500,8 +501,16 @@ def apply_readme(readme_text, results_text, rule_script=None, runs_dir=None, fai
         return open(rp).read()
 
 
-def open_pr(api, out, files, base="main", now_tag="0", redo=False, newer=()):
+def blob_id(path):
+    """The git blob id of the file, the `sha` that the contents API gives."""
+    with open(path, "rb") as f:
+        data = f.read()
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def open_pr(api, out, files, base="main", now_tag="0", redo=False, newer=(), was=None):
     """files: {path: new text}. Refuses any path outside ALLOWED_PATHS (MUST 24) BEFORE any API call, except at most one latency run file, one failing-test file and one failure-summary file, each by regex AND the tag of this run.
+    `was`: {path: blob id of the file the new text was built from}. A file that differs at the head of `base` is refused (BASE_MOVED, #4893): an old checkout would delete newer rows.
     Refuses a failing-test list that does not carry every failure (FAILURES_INCOMPLETE) before any API call (#3215). Creates a branch from the head of `base`, commits each file through the
     contents API (the App's commits are signed by GitHub), opens the PR. Never approves, never enables auto-merge, never merges. Returns the PR number."""
     import base64
@@ -552,6 +561,12 @@ def open_pr(api, out, files, base="main", now_tag="0", redo=False, newer=()):
         _latency_preflight(api, sha, fail_paths[0], base, FAILURES_REFS, "FAILURES")
     if sum_paths:
         _latency_preflight(api, sha, sum_paths[0], base, SUMMARY_REFS, "SUMMARY")
+    for p, old in sorted((was or {}).items()):
+        c, cur = api("GET", "/repos/%s/contents/%s?ref=%s" % (REPO, p, sha), None)
+        if c != 200 or not isinstance(cur, dict):
+            raise ValueError("API_READ")
+        if cur.get("sha") != old:
+            raise ValueError("BASE_MOVED")
     branch = "conformance-results/%s" % out["tag"]
     c, _ = api("POST", "/repos/%s/git/refs" % REPO, {"ref": "refs/heads/" + branch, "sha": sha})
     if c not in (200, 201) and redo:   # #4760: `redo` is the word of the caller that it read no PR for this kept artifact (an earlier job stopped between the branch and the PR); the artifact alone never asks for a delete
@@ -582,8 +597,12 @@ def open_pr(api, out, files, base="main", now_tag="0", redo=False, newer=()):
     if "verdict" in out:
         body += "\n" + VD.report(out["tag"], out["verdict"])
     if newer:
-        body += ("\nThis round is older than a round that is already in docs/results.md (%s). Its rows are above the rows of the newer round, so the newer results stay in the README. %s\n"
-                 % (", ".join(newer), "README.md changes only for what no newer round measured." if "README.md" in files else "README.md is not changed."))
+        lines = files.get("docs/results.md", "").split("\n")
+        full = [t for t in newer if any(line.startswith("| " + ROUND_EPIC + " ") and _row_of(line, [t]) for line in lines)]   # the README takes full rounds only (#4731)
+        body += "\nThis round is older than a round that is already in docs/results.md (%s). Its rows are above the rows of the newer round." % ", ".join(newer)
+        if full:
+            body += " The newer results of the full round %s stay in the README." % ", ".join(full)
+        body += " README.md is changed.\n" if "README.md" in files else " README.md is not changed.\n"
     c, pr = api("POST", "/repos/%s/pulls" % REPO, {"title": "docs(conformance): results of round %s" % out["tag"], "head": branch, "base": base, "body": body})
     if c not in (200, 201):
         raise ValueError("API_PR")

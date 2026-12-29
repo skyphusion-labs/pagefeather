@@ -916,6 +916,7 @@ class Undelivered(unittest.TestCase):
             merged = R.apply_rows(f.read(), b["rows"])
         with open(os.path.join(d, "results.md"), "w") as f:
             f.write(merged)
+        api.base["docs/results.md"] = merged.encode()
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(M.pr(d, environ=MT.VALUES, api=api, readme=os.path.join(d, "README.md"), results=os.path.join(d, "results.md"), pins_path=MT.pins_file(d)), 0)
         put = [c for c in api.calls if c[0] == "PUT" and c[1].endswith("/contents/docs/results.md")]
@@ -924,6 +925,72 @@ class Undelivered(unittest.TestCase):
         body = api.posts("/pulls")[0][2]["body"]
         self.assertIn("older than a round that is already in docs/results.md", body)
         self.assertIn("README.md is not changed.", body)
+
+    def old_checkout(self, path):
+        """#4893: main moved after the checkout of the job: `path` on main holds one more line than the file the job reads."""
+        st, _, ops = self.round()
+        _, _, first = self.cloud(st, ops)
+        api = GitHub()
+        with open(os.path.join(ROOT, path), "rb") as f:
+            api.base[path] = f.read() + b"a row of a newer round\n"
+        with self.assertRaisesRegex(ValueError, r"\ABASE_MOVED\Z"):
+            self.results_pr(first, api)
+        self.assertEqual((api.posts("/git/refs"), api.posts("/pulls")), ([], []))
+
+    def test_a_results_pr_from_an_old_results_file_is_refused(self):
+        self.old_checkout("docs/results.md")
+
+    def test_a_results_pr_from_an_old_readme_is_refused(self):
+        st, _, ops = self.round()
+        _, _, out = self.cloud(st, ops)
+        api = GitHub()
+        api.base["README.md"] = b"a newer README\n"
+        with mock.patch.object(R, "apply_readme", lambda text, *a, **k: text + "changed\n"), self.assertRaisesRegex(ValueError, r"\ABASE_MOVED\Z"):
+            self.results_pr(out, api)
+        self.assertEqual(api.posts("/git/refs"), [])
+
+    def test_a_failed_read_of_the_newer_rounds_is_not_a_bad_copy(self):
+        st, r2, ops = self.round()
+        self.cloud(st, ops)
+        kept = r2.o[OB.key_for(F.RUN)]
+        with mock.patch.object(st, "newer_tags", side_effect=R2.R2Refused("LIST_UNREADABLE")):
+            rc, _, out = self.cloud(st, ops)
+        self.assertEqual((rc, out["closed"], out["codes"], [i["code"] for i in out["issues"]]), (1, False, ["NEWER_UNREAD"], ["NEWER_UNREAD"]))
+        self.assertEqual(r2.o[OB.key_for(F.RUN)], kept)   # no try is counted
+        _, _, out = self.cloud(st, ops)
+        self.assertIn("REDELIVERY", out["codes"])
+
+    def test_one_failed_list_is_read_again(self):
+        answers = [(500, b""), (200, b"<R><Key>run/a</Key></R>")]
+        client = R2.R2("https://x.invalid", "b", "kid", "sec", opener=lambda req: answers.pop(0), retry=R2.GetRetry(sleep=lambda s: None, clock=lambda: 0.0))
+        self.assertEqual(client.list("run/"), ["run/a"])
+
+    def pr_body_after(self, extra_row):
+        """The PR body of round A, delivered late, when docs/results.md also holds the rows of the newer canary round B and `extra_row`."""
+        st, ops, b = self.newer_round()
+        st.drop_outbox(B_RUN)
+        _, _, out = self.cloud(st, ops)
+        with open(os.path.join(ROOT, "docs", "results.md")) as f:
+            merged = R.apply_rows(f.read(), b["rows"] + extra_row(b["rows"]))
+        api = GitHub()
+        api.base["docs/results.md"] = merged.encode()
+        d = self.folder(out)
+        shutil.copytree(os.path.join(ROOT, "docs", "results"), os.path.join(d, "results"))
+        shutil.copy(os.path.join(ROOT, "README.md"), os.path.join(d, "README.md"))
+        with open(os.path.join(d, "results.md"), "w") as f:
+            f.write(merged)
+        with mock.patch.object(R, "apply_readme", lambda text, *a, **k: text), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(M.pr(d, environ=MT.VALUES, api=api, readme=os.path.join(d, "README.md"), results=os.path.join(d, "results.md"), pins_path=MT.pins_file(d)), 0)
+        return api.posts("/pulls")[0][2]["body"]
+
+    def test_a_newer_canary_round_is_not_said_to_stay_in_the_readme(self):
+        body = self.pr_body_after(lambda rows: [])
+        self.assertIn("older than a round that is already in docs/results.md (cq9zzz)", body)
+        self.assertNotIn("stay in the README", body)
+
+    def test_a_newer_full_round_is_said_to_stay_in_the_readme(self):
+        body = self.pr_body_after(lambda rows: ["| #2548 " + rows[0].split(" ", 2)[2]])
+        self.assertIn("The newer results of the full round cq9zzz stay in the README.", body)
 
     def test_the_give_up_pass_does_not_open_a_closed_verdict_issue_again(self):
         st, _, ops = self.round()
