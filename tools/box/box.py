@@ -6,6 +6,8 @@
                                                 --creds-late: <untrusted> runs FIRST as a non-root user with no creds; <job-script>
                                                 runs as root only after build-done and the creds (see build_userdata).
                                                 A run name that already has an ids.json is refused.
+                                                A refused instance create is named by a fixed word, never by the Vultr text. A 400 or 429 is retried once, after a
+                                                pause, only when the instance list reads 200 and shows no instance with the label (see docs in README.md, #4058).
                                                 PRE-BOX GATE (#2571): a job script that holds the line `# BOX_PREBOX: required` (the mr1214 latency job) is created
                                                 only when `prebox-ok` in the run's state dir was written by `prebox.py` for the SAME run, the SAME PF_SHA (the
                                                 `PF_SHA=` line of --prep) and the SAME CONFIGS (the `CONFIGS=` line of the job), under 30 minutes ago. Otherwise create
@@ -47,7 +49,7 @@ Environment: VULTR_API_KEY; BOX_CREDS_FILE and BOX_CREDS2_FILE (every value is c
 its keys that are identifiers, exempt; #1405); BOX_R2_ENDPOINT, BOX_R2_BUCKET, BOX_R2_KEY_ID, BOX_R2_SECRET (an R2 S3 key for the results
 bucket); BOX_REGION (lax), BOX_PLAN (vhf-3c-8gb); BOX_STARTED_WAIT_S (optional startup wait); BOX_R2_KEY_WAIT_S (how long create waits for a fresh R2 key to answer 404 on <run>/keyprobe, default 120); BOX_BUILD_TIMEOUT_S (untrusted build, default 7200); BOX_JOB_TIMEOUT_S (--creds2 only: the limit on the whole job, default 10800). State (ids) goes to $BOX_STATE_DIR (default ~/scratch/box/<run>).
 """
-import base64, calendar, json, os, re, secrets as _secrets, sys, time, urllib.error, urllib.parse, urllib.request
+import base64, calendar, http.client, json, os, re, secrets as _secrets, sys, time, urllib.error, urllib.parse, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import presign as _presign  # noqa: E402
@@ -224,7 +226,7 @@ class S3:
         except (urllib.error.URLError, OSError):  # a network error is "not answered" (0), never an exception that skips a delete
             return 0, b""
 
-    def put(self, key, data): return self._do("PUT", key, data)[0]
+    def put(self, key, data, timeout=120): return self._do("PUT", key, data, timeout=timeout)[0]
     def get(self, key): return self._do("GET", key)
     def delete(self, key): return self._do("DELETE", key)[0]
     def head(self, key, timeout=120): return self._do("HEAD", key, timeout=timeout)[0]
@@ -601,6 +603,65 @@ def release2(st, run, creds_bytes, api, instance_id, state_dir, wait_s=3600, pol
     return out
 
 
+# A refused instance create (#4058). The raw text of the Vultr answer is never printed: it becomes a fixed code word, and for a word that does not say enough a cleaned,
+# bounded copy goes to the private results bucket. Every text below is quoted from a public report of the live API; add one only with its source.
+ERR_READ_BYTES = 2048       # the most of an error answer that is read
+ERR_TEXT_MAX = 200          # the most of it that is kept
+CREATE_RETRY_PAUSE_S = 15
+# 400 and 429 are answers that refuse the request, so no instance is being made. A 5xx or no answer leaves the outcome unknown: a list read right after could miss
+# an instance that appears later, and a second create would then make a second box. They are not retried.
+RETRY_STATUSES = (400, 429)
+CREATE_REREAD_PAUSE_S = 30   # after a status that is no definite refusal: the wait before the second read of the list
+LIST_TIMEOUT_S = 30          # socket limit of the label read, so that create() stays inside the 900 s create limit of the conformance broker
+
+
+def definite_refusal(status):
+    """A 4xx says that Vultr refused the request, so it made no instance. 408, a 5xx and no answer say nothing: an instance can still appear."""
+    return 400 <= status < 500 and status != 408
+
+
+VULTR_REFUSALS = {
+    "Invalid plan chosen.": "invalid-plan",   # vultr/terraform-provider-vultr issue 377, vultr/vultr-cli issue 385
+    "Cannot add instance plan is not available in the selected region": "plan-not-in-region",   # trailofbits/algo issue 14712
+    "Bad request.": "bad-request",   # vultr/ansible-collection-vultr issue 185
+}
+VULTR_REFUSAL_PREFIXES = (("Server add failed: ", "server-add-failed"),)   # vultr/terraform-provider-vultr issues 77 and 322
+REFUSAL_WORDS = tuple(VULTR_REFUSALS.values()) + tuple(w for _, w in VULTR_REFUSAL_PREFIXES) + ("no-answer", "other")
+KEEP_TEXT_WORDS = ("server-add-failed", "other")   # the rest of the text is what tells these apart
+NET_ERRORS = (OSError, ValueError, http.client.HTTPException)
+
+
+def error_field(raw):
+    """The `error` string of a Vultr error answer, or the answer itself when it is not that shape (or was cut)."""
+    try:
+        value = json.loads(raw)["error"]
+    except (ValueError, TypeError, KeyError):
+        return raw
+    return value if isinstance(value, str) else raw
+
+
+def refusal_word(status, raw):
+    if not status:
+        return "no-answer"
+    text = error_field(raw).strip()
+    if text in VULTR_REFUSALS:
+        return VULTR_REFUSALS[text]
+    return next((word for prefix, word in VULTR_REFUSAL_PREFIXES if text.startswith(prefix)), "other")
+
+
+def clean_vultr_text(raw, secrets=()):
+    """A bounded copy of an error text with nothing in it that could be a secret or an address: the known values, urls, email and IP addresses, and every long run
+    of token characters are removed BEFORE the cut, so a cut cannot leave half of one."""
+    text = " ".join("".join(c if 32 <= ord(c) < 127 else " " for c in error_field(raw)).split())
+    for value in sorted((v for v in secrets if v and len(v) >= 4), key=len, reverse=True):
+        for form in (value, base64.b64encode(value.encode()).decode()):
+            text = text.replace(form, "[redacted]")
+    for pattern, mark in ((r"[A-Za-z][A-Za-z0-9+.-]*://\S+", "[url]"), (r"\S+@\S+", "[email]"), (r"(?<![A-Za-z0-9])(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?![A-Za-z0-9]|\.\d)", "[ip]"),
+                          (r"(?i)(?<![\w:])(?:[0-9a-f]{0,4}:){3,7}[0-9a-f]{0,4}", "[ip]"), (r"[A-Za-z0-9+/=_-]{16,}", "[redacted]")):
+        text = re.sub(pattern, mark, text)
+    return text[:ERR_TEXT_MAX]
+
+
 class Vultr:
     def __init__(self, key, base="https://api.vultr.com/v2"):
         self.key, self.base = key, base
@@ -609,14 +670,73 @@ class Vultr:
         r = urllib.request.Request(self.base + path, data=None if body is None else json.dumps(body).encode(), method=method,
                                    headers={"Authorization": "Bearer " + self.key, "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(r, timeout=60) as x:
+            with urllib.request.urlopen(r, timeout=LIST_TIMEOUT_S if path.startswith("/instances?label=") else 60) as x:
                 b = x.read().decode()
                 return x.status, (json.loads(b) if b.strip() else {})
         except urllib.error.HTTPError as e:
-            return e.code, {}
+            try:
+                text = e.read(ERR_READ_BYTES).decode("utf-8", "replace")
+            except NET_ERRORS:
+                text = ""
+            return e.code, {"_error_text": text}
 
 
-def create(api, label, user_data, region, plan, os_id=2284, v6_wait_s=60, v6_poll_s=5):
+def instances_with_label(api, label):
+    """The instances whose label is exactly `label`, or None when the list cannot say (no 200, no list, or no match on a first page of several)."""
+    try:
+        code, body = api.call("GET", "/instances?label=%s&per_page=500" % urllib.parse.quote(label, safe=""))
+    except NET_ERRORS:
+        return None
+    items = body.get("instances") if code == 200 else None
+    if not isinstance(items, list):
+        return None
+    found = [x for x in items if x.get("label") == label]
+    if not found and ((body.get("meta") or {}).get("links") or {}).get("next"):
+        return None
+    return found
+
+
+def delete_quietly(api, path):
+    try:
+        return api.call("DELETE", path)[0] in (200, 204)
+    except NET_ERRORS:
+        return False
+
+
+def refused_create(api, label, fwid, status, word, found, settle_s):
+    """Clean up after a create that is not retried (any more) and return the one line that says what is left. An instance is destroyed only when it wears the
+    firewall group THIS call made: that is the proof that this call made it. Any other instance with the label is named and kept, never deleted."""
+    head = "instance create: HTTP %03d, reason %s, outcome " % (status, word)
+    definite = definite_refusal(status)
+    if found is None:
+        gone = definite and delete_quietly(api, "/firewalls/" + fwid)
+        return head + "list-unreadable: the instance list did not read, so an instance labelled %s may exist, check Vultr (firewall %s %s)" % (label, fwid, "deleted" if gone else "KEPT")
+    if not found:
+        if not definite:
+            return head + "unknown: no instance has the label now, but Vultr may still make one: check Vultr for label %s; firewall %s is KEPT" % (label, fwid)
+        if delete_quietly(api, "/firewalls/" + fwid):
+            return head + "clean: no instance has the label and the firewall is deleted"
+        return head + "firewall-kept: no instance has the label; firewall %s is KEPT, its delete failed" % fwid
+    ours = [x.get("id") for x in found if x.get("firewall_group_id") == fwid and x.get("id")]
+    others = [x.get("id") for x in found if x.get("id") not in ours]
+    for iid in ours:
+        delete_quietly(api, "/instances/" + iid)
+    if ours:
+        time.sleep(settle_s)   # Vultr detaches the firewall from a deleted instance a few seconds later
+    after = instances_with_label(api, label)
+    left = ours if after is None else [i for i in ours if i in [x.get("id") for x in after]]
+    # a box of this call that is not proven gone keeps its firewall: an instance without one takes all inbound
+    # nor after an unclear answer with no box of this call seen: it can still appear
+    fw_gone = not left and (definite or bool(ours)) and delete_quietly(api, "/firewalls/" + fwid)
+    kept = others + left
+    if kept:
+        return head + "instance-kept: KEPT instance %s labelled %s (firewall %s %s), check Vultr" % (" ".join(str(i) for i in kept), label, fwid, "deleted" if fw_gone else "KEPT")
+    if not fw_gone:
+        return head + "firewall-kept: the instance that was made is destroyed; firewall %s is KEPT, its delete failed" % fwid
+    return head + "instance-destroyed: an instance was made; it and the firewall are deleted"
+
+
+def create(api, label, user_data, region, plan, os_id=2284, v6_wait_s=60, v6_poll_s=5, secrets=(), on_refusal=None, retry_pause_s=CREATE_RETRY_PAUSE_S, settle_s=20, reread_pause_s=CREATE_REREAD_PAUSE_S):
     st, plans = api.call("GET", "/plans?type=all&per_page=500")
     p = next((x for x in plans.get("plans") or [] if x.get("id") == plan), None)
     if st != 200 or not p or region not in (p.get("locations") or []):
@@ -631,12 +751,34 @@ def create(api, label, user_data, region, plan, os_id=2284, v6_wait_s=60, v6_pol
     if len(rules.get("firewall_rules") or []) != 1:
         api.call("DELETE", "/firewalls/" + fwid)
         raise SystemExit("the sentinel rule did not read back; the firewall is deleted and no box was made")
-    st, inst = api.call("POST", "/instances", {"region": region, "plan": plan, "os_id": os_id, "label": label, "hostname": label,
-                                               "firewall_group_id": fwid, "backups": "disabled", "tags": [label], "enable_ipv6": False,
-                                               "user_data": base64.b64encode(user_data.encode()).decode()})
-    if st not in (200, 201, 202):
-        api.call("DELETE", "/firewalls/" + fwid)
-        raise SystemExit("instance create: HTTP %s (the firewall is deleted)" % st)
+    body = {"region": region, "plan": plan, "os_id": os_id, "label": label, "hostname": label,
+            "firewall_group_id": fwid, "backups": "disabled", "tags": [label], "enable_ipv6": False,
+            "user_data": base64.b64encode(user_data.encode()).decode()}
+    for attempt in (1, 2):   # one retry at most, with the same firewall group
+        try:
+            st, inst = api.call("POST", "/instances", body)
+        except NET_ERRORS:
+            st, inst = 0, {}
+        if st in (200, 201, 202):
+            break
+        raw = inst.get("_error_text", "")
+        word = refusal_word(st, raw)
+        if on_refusal is not None:
+            try:
+                on_refusal(attempt, st, word, clean_vultr_text(raw, secrets))
+            except Exception:   # keeping the text must never stop the cleanup
+                print("the Vultr error text could not be kept", file=sys.stderr)
+        again = attempt == 1 and st in RETRY_STATUSES
+        if again:
+            time.sleep(retry_pause_s)
+        found = instances_with_label(api, label)   # read after the pause: the retry goes only on a list that answers and shows none
+        if again and found == []:
+            print("instance create refused: HTTP %03d, reason %s; no instance has the label, one retry" % (st, word), file=sys.stderr)
+            continue
+        if found == [] and not definite_refusal(st):
+            time.sleep(reread_pause_s)
+            found = instances_with_label(api, label)
+        raise SystemExit(refused_create(api, label, fwid, st, word, found, settle_s))
     iid = inst["instance"]["id"]
     # The sentinel rule is IPv4. No inbound must hold on IPv6 too, so the box gets no v6 address at all: asked for above
     # (enable_ipv6 false) and read back here. A box that has one is destroyed before it can matter.
@@ -851,7 +993,17 @@ def main(argv):
             print("R2 results key could not pass the write check (%s). No Vultr resources were created." % probe_error, file=sys.stderr)
             return 3
         api = Vultr(os.environ["VULTR_API_KEY"])
-        r = create(api, "pfbox-" + run, ud, region, plan)
+        kept = []
+
+        def keep_refusal(attempt, status, word, text):
+            if word not in KEEP_TEXT_WORDS:
+                return
+            kept.append("attempt %d: HTTP %03d, reason %s: %s" % (attempt, status, word, text or "(empty answer)"))
+            where = "create-refusal/%s.txt" % run   # outside box/<run>/, which teardown purges
+            code = st.put(where, ("\n".join(kept) + "\n").encode(), timeout=10)
+            print("the cleaned Vultr text %s in the results bucket at %s" % ("is" if code in (200, 201, 204) else "could NOT be kept (HTTP %s)" % code, where), file=sys.stderr)
+
+        r = create(api, "pfbox-" + run, ud, region, plan, secrets=secrets, on_refusal=keep_refusal)
         r.update(late=late, creds_name=creds_name)
         if creds2:
             r.update(creds2_name=creds2_name, creds2_wait_s=int(DEFAULT_TUNE["creds2_polls"] * DEFAULT_TUNE["creds2_poll_s"]) + 60, creds2_life_s=life)

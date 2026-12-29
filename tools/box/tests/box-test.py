@@ -275,6 +275,10 @@ except SystemExit as e:
 check("create: a box with a v6_main_ip FAILS", got, "refused")
 check("create: and that box and its firewall are destroyed", (sorted(cs["instances"]), sorted(cs["firewalls"])), ([], []))
 cv.shutdown()
+# 5b. a refused create (#4058): the fixed reason word, one retry behind the label read, the cleanup of each case and the private copy of the text.
+sys.path.insert(0, HERE)
+import create_cases
+create_cases.run(box, check)
 # 6. BOX_PUBLIC_KEYS (#1405): every creds value is checked unless its key is named as a public identifier. No name
 # pattern decides it, so a secret under an unexpected name (DATABASE_URL with a password in it) is still checked.
 _cfd = tempfile.mkdtemp(); TEMPS.append(_cfd); cf = os.path.join(_cfd, "creds.env")
@@ -1444,9 +1448,9 @@ MUTANTS = (
     ("C2-flag-write", "destroy does not write the destroyed flag", 'with open(os.path.join(directory, "destroyed"), "w")', 'with open(os.path.join(directory, "missing-flag"), "w")'),
     ("C2-terminal", "the release2 wait does not stop on FAILED or done", 'if st.head("%s/%s" % (run, m)) != 404:', 'if False:'),
     ("C2-finally", "release2 deletes only on a normal return",
-     '    finally:\n        if not _skip_delete_for_test:\n            out["delete"] = st.delete(k)\n        out["head_after"] = st.head(k)\n    out["ok"] = out["read"] and out["head_after"] == 404\n    return out\n\n\nclass Vultr:',
-     '    except ZeroDivisionError:\n        pass\n    if not _skip_delete_for_test:\n        out["delete"] = st.delete(k)\n    out["head_after"] = st.head(k)\n    out["ok"] = out["read"] and out["head_after"] == 404\n    return out\n\n\nclass Vultr:'),
-    ("C2-ok-read", "release2 passes without the read marker", 'out["ok"] = out["read"] and out["head_after"] == 404\n    return out\n\n\nclass Vultr:', 'out["ok"] = out["head_after"] == 404\n    return out\n\n\nclass Vultr:'),
+     '    finally:\n        if not _skip_delete_for_test:\n            out["delete"] = st.delete(k)\n        out["head_after"] = st.head(k)\n    out["ok"] = out["read"] and out["head_after"] == 404\n    return out\n\n\n# A refused instance create (#4058).',
+     '    except ZeroDivisionError:\n        pass\n    if not _skip_delete_for_test:\n        out["delete"] = st.delete(k)\n    out["head_after"] = st.head(k)\n    out["ok"] = out["read"] and out["head_after"] == 404\n    return out\n\n\n# A refused instance create (#4058).'),
+    ("C2-ok-read", "release2 passes without the read marker", 'out["ok"] = out["read"] and out["head_after"] == 404\n    return out\n\n\n# A refused instance create (#4058).', 'out["ok"] = out["head_after"] == 404\n    return out\n\n\n# A refused instance create (#4058).'),
     ("C2-key", "release2 puts at the creds1 key", 'st.put(k, creds_bytes)\n        end = time.time() + wait_s\n        while out["put"]', 'st.put("%s/creds.env" % run, creds_bytes)\n        end = time.time() + wait_s\n        while out["put"]'),
     ("C2-rel-keys", "release takes a file with a creds2 key", 'ln = holds_keys(creds_bytes.decode("utf-8", "replace"), CREDS2_KEYS)', 'ln = None'),
     ("C2-rel2-keys", "release2 takes a file with any key", 'why = keys_error(creds_bytes.decode("utf-8", "replace"), CREDS2_KEYS)', 'why = None'),
@@ -1532,6 +1536,43 @@ MUTANTS = (
     ("P-key-wait", "create does not wait for a fresh R2 key to be active", "        not_active = key_active_error(st, key, wait_s=int(key_wait))", "        not_active = None"),
     ("PB-limit-create", "prebox creates the Hyperdrive config with no connection limit", '"--ca-id", ca, "--origin-connection-limit", HD_ORIGIN_LIMIT, "--made-file"', '"--ca-id", ca, "--made-file"'),
     ("PB-limit-verify", "prebox verifies the Hyperdrive config with no connection limit", 'db, "--origin-connection-limit", HD_ORIGIN_LIMIT]', 'db]'),
+    # a refused instance create (#4058)
+    ('CR-retry-blind', 'a refused create is retried without the label read',
+        'if again and found == []:', 'if again:'),
+    ('CR-retry-5xx', 'a 503 is retried',
+        'RETRY_STATUSES = (400, 429)', 'RETRY_STATUSES = (400, 429, 503)'),
+    ('CR-not-ours', 'an instance this call did not make is deleted',
+        'if x.get("firewall_group_id") == fwid and x.get("id")]', 'if x.get("id")]'),
+    ('CR-keep-fw', 'a box that stays loses its firewall',
+        'fw_gone = not left and (definite or bool(ours)) and delete_quietly(api, "/firewalls/" + fwid)', 'fw_gone = delete_quietly(api, "/firewalls/" + fwid)'),
+    ('CR-list-code', 'a list read that did not answer 200 reads as no instance',
+        'items = body.get("instances") if code == 200 else None', 'items = body.get("instances", [])'),
+    ('CR-pages', 'the next page of the list is ignored',
+        'if not found and ((body.get("meta") or {}).get("links") or {}).get("next"):', 'if False:'),
+    ('CR-exact', 'a label that only contains the label counts',
+        'if x.get("label") == label]', 'if label in x.get("label", "")]'),
+    ('CR-known-values', 'the known secrets stay in the cleaned text',
+        'text = text.replace(form, "[redacted]")', 'text = text'),
+    ('CR-long-run', 'a long token stays in the cleaned text',
+        '(r"[A-Za-z0-9+/=_-]{16,}", "[redacted]")', '(r"[A-Za-z0-9+/=_-]{64,}", "[redacted]")'),
+    ('CR-unknown-clean', 'an unclear answer and an empty list read as clean',
+     '        if not definite:\n            return head + "unknown:', '        if False:\n            return head + "unknown:'),
+    ('CR-one-read', 'the list is read one time after an unclear answer',
+     '        if found == [] and not definite_refusal(st):', '        if False:'),
+    ('CR-408', 'a 408 counts as a definite refusal',
+     'and status != 408', ''),
+    ('CR-unread-fw', 'an unreadable list after an unclear answer loses the firewall',
+     '        gone = definite and delete_quietly(', '        gone = delete_quietly('),
+    ('CR-absent-fw', 'the firewall goes while the box of this call can still appear',
+     '(definite or bool(ours)) and ', ''),
+    ('CR-ip-before', 'an address after a dot word stays in the cleaned text',
+     '(?<![A-Za-z0-9])(?<!\\d\\.)(?:', '(?<![\\w.])(?:'),
+    ('CR-ip-after', 'an address before a full stop stays in the cleaned text',
+     '(?![A-Za-z0-9]|\\.\\d)', '(?![\\w.])'),
+    ('CR-read-cap', 'the whole error body is read',
+        'text = e.read(ERR_READ_BYTES)', 'text = e.read()'),
+    ('CR-keep-words', 'a copy is kept for a word that says enough',
+        'if word not in KEEP_TEXT_WORDS:', 'if False:'),
 )
 # Each mutant runs only the sub-suite that kills it (#2633). The route of each mutant is an EXPLICIT entry of ROUTES below, measured (the cheapest
 # sub-suite that kills it: prebox, then core, then full), never a name prefix: a prefix rule once sent P-key-wait to prebox-test.py, which does not kill it.
@@ -1547,6 +1588,7 @@ ROUTES = {
         "P-wait-notdone", "P-wait-notfailed", "P-wait-order", "P-wait-failed-rc", "P-wait-timeout-rc", "P-wait-overrun", "P-wait-interval",
     ),
     "core": (
+        "CR-retry-blind", "CR-retry-5xx", "CR-not-ours", "CR-keep-fw", "CR-list-code", "CR-pages", "CR-exact", "CR-known-values", "CR-long-run", "CR-read-cap", "CR-keep-words", "CR-unknown-clean", "CR-one-read", "CR-408", "CR-unread-fw", "CR-absent-fw", "CR-ip-before", "CR-ip-after",
         "M-r2-retry", "M-r2-start-gate", "M-r2-probe", "M-gate", "M-late-flag", "M-kill", "M-meta", "M-userdata-read", "M-root-read", "M-release-gate",
         "M-finally", "M-destroy-creds", "M-required", "M-jrc", "M-optional", "M-opt-names", "M-opt-fetch", "M-opt-refuse", "M-names", "M-dot", "M-need-out",
         "M-fetch-names", "M-create-names", "M-ids", "M-expiry", "M-partfile", "M7-readback", "M7-cron", "M7-at", "M7-unit", "M7-linger", "M7-ruid", "M7-euid",
@@ -1564,9 +1606,9 @@ ROUTES = {
 # The pin (ernst TM-CT1216-6): how many mutants run and the sha256 of their sorted names, one line per name. A change to the table (a mutant added,
 # dropped or renamed) must change this line in the SAME PR, so a dropped mutant is a red check and the edit is the reviewed act (same pattern as
 # NIGHTLY_SHA256 in tests/ci/ci_split.py). The expected count is also derived from the table itself (len of todo), never typed twice.
-MUTANT_PIN = (139, "b3ae3a8235052e1449d8f9dbc06e29e2439ad35271ab5fc9c1eff24e37e31787")
+MUTANT_PIN = (157, "5af6bf1679be4d201c498f9988b492f04fe8e7e789b28a5304211cf86736de2e")
 # The shards (#2691): which mutants each ci-box part runs. EXPLICIT lists, so a part is a plain read of this table and never a computed split. Part 1 (it carries the s2
-# suites, np1209 shard A and prebox) runs 4 core-routed mutants, part 2 (np1209 shard B and cf1209) runs the 37 prebox-routed mutants, part 3 (mr1214) runs the other 98
+# suites, np1209 shard A and prebox) runs 4 core-routed mutants, part 2 (np1209 shard B and cf1209) runs the 37 prebox-routed mutants, part 3 (mr1214) runs the other 116
 # core-routed ones. The core-routed mutants are 2678 of the 2774 mutant seconds (median of 5 runs, 2026-12-16); the 4 of part 1 are about 120 of them. The gate below proves the lists are
 # a partition of the table: a mutant in no shard, in two, or a name that is not in the table is a red check in every part, and a part run asserts it ran exactly its list.
 SHARDS = {
@@ -1580,6 +1622,7 @@ SHARDS = {
         "P-wait-notdone", "P-wait-notfailed", "P-wait-order", "P-wait-failed-rc", "P-wait-timeout-rc", "P-wait-overrun", "P-wait-interval"
     ),
     "3": (
+        "CR-retry-blind", "CR-retry-5xx", "CR-not-ours", "CR-keep-fw", "CR-list-code", "CR-pages", "CR-exact", "CR-known-values", "CR-long-run", "CR-read-cap", "CR-keep-words", "CR-unknown-clean", "CR-one-read", "CR-408", "CR-unread-fw", "CR-absent-fw", "CR-ip-before", "CR-ip-after",
         "M8-sweep-ctl", "M8-sweep", "M-r2-probe",
         "M-r2-retry", "M-r2-start-gate", "M-gate", "M-late-flag", "M-kill", "M-meta", "M-userdata-read", "M-root-read", "M-release-gate", "M-finally",
         "M-destroy-creds", "M-required", "M-jrc", "M-optional", "M-opt-names", "M-opt-fetch", "M-opt-refuse", "M-names", "M-dot", "M-need-out",

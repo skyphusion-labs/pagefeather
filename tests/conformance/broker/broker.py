@@ -2824,14 +2824,17 @@ def mint_box_token(stem, kind):
         return {"token_id": tid, "token_id8": tid[:8], "expires_on": meta["cf_expires_on"], "creds_path": path}
 
 
-# Match the lines emitted by tools/box/box.py. Only the HTTP rules capture a value.
+# Match the lines emitted by tools/box/box.py. Only the HTTP rules capture a value: a status, a word of box.REFUSAL_WORDS and an outcome of the fixed list (#4058).
+REFUSAL_WORD = "(invalid-plan|plan-not-in-region|bad-request|server-add-failed|no-answer|other)"
+CREATE_RETRIED = re.compile(r"^instance create refused: HTTP (\d{3}), reason " + REFUSAL_WORD + r"; no instance has the label, one retry$", re.MULTILINE | re.ASCII)
 CREATE_REASONS = tuple(
     (rc, re.compile(pattern, re.MULTILINE | re.ASCII), code)
     for rc, pattern, code in (
         (1, r"^plan .+ is not offered in .+ now \(GET /plans: .+\); read /regions/.+/availability before concluding why$", "plan-not-offered"),
         (1, r"^firewall create: HTTP (\d{3})$", r"firewall-http-\1"),
         (1, r"^the sentinel rule did not read back; the firewall is deleted and no box was made$", "sentinel-readback"),
-        (1, r"^instance create: HTTP (\d{3}) \(the firewall is deleted\)$", r"instance-http-\1"),
+        (1, r"^instance create: HTTP (\d{3}), reason " + REFUSAL_WORD + r", outcome clean: .*$", r"instance-http-\1-\2"),
+        (1, r"^instance create: HTTP (\d{3}), reason " + REFUSAL_WORD + r", outcome (firewall-kept|list-unreadable|instance-destroyed|instance-kept|unknown): .*$", r"instance-http-\1-\2-\3"),
         (1, r"^the box has an IPv6 address \(v6_main_ip set\); it is destroyed \(ok=(?:True|False)\) and the run stops$", "ipv6-present"),
         (1, r"^the box did not report an IPv6 address \(no read-back\); it is destroyed \(ok=(?:True|False)\) and the run stops$", "ipv6-no-readback"),
         (2, r'^pre-box check refused the create: .+\. Nothing was created\. \(A bypass is --no-prebox "<reason>": logged, never silent\.\)$', "prebox"),
@@ -2885,7 +2888,12 @@ def create_box(stem, job_body, job_name=None):
             f.write(body)
         rc, out = box(stem, "create", stem, job, "--creds")
         log(stem, "create rc", rc)
-        return {"rc": rc, "job_sha256": hashlib.sha256(body).hexdigest(), "why": create_why(rc, out) if rc else None}
+        result = {"rc": rc, "job_sha256": hashlib.sha256(body).hexdigest(), "why": create_why(rc, out) if rc else None}
+        first = CREATE_RETRIED.search(out)
+        if first:   # the first refusal keeps its code word, also when the retry worked; START prints it
+            result["retried"] = "instance-http-%s-%s" % first.groups()
+            log(stem, "create refused once and retried:", result["retried"])
+        return result
 
 
 def release_creds(stem, keep_values=False):

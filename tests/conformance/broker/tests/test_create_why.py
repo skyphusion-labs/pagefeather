@@ -1,22 +1,26 @@
 """Offline checks for the public create refusal codes."""
 import ast
+import contextlib
 import hashlib
+import io
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _h import b
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "tools" / "box"))
+import box
 
 
 BOX_SOURCE = Path(__file__).resolve().parents[4] / "tools" / "box" / "box.py"
 BOX_TREE = ast.parse(BOX_SOURCE.read_text())
 BOX_STRINGS = {node.value for node in ast.walk(BOX_TREE)
                if isinstance(node, ast.Constant) and isinstance(node.value, str)}
-INSTANCE_HTTP = "instance create: HTTP %s (the firewall is deleted)"
+INSTANCE_HTTP = "instance create: HTTP %s, reason other, outcome clean: no instance has the label and the firewall is deleted"
 FAKE_TOKEN = "fixture_" + "Zx" * 20
 FAKE_HOST = "fixture." + "invalid"
 TRACEBACK = "Traceback (most recent call last):\n"
@@ -29,7 +33,6 @@ class CreateWhy(unittest.TestCase):
             (1, "plan-not-offered", "plan %s is not offered in %s now (GET /plans: %s); read /regions/%s/availability before concluding why", ("fixture-plan", "region", 200, "region")),
             (1, "firewall-http-503", "firewall create: HTTP %s", (503,)),
             (1, "sentinel-readback", "the sentinel rule did not read back; the firewall is deleted and no box was made", ()),
-            (1, "instance-http-429", INSTANCE_HTTP, (429,)),
             (1, "ipv6-present", ipv6, ("has", "v6_main_ip set", True)),
             (1, "ipv6-no-readback", ipv6, ("did not report", "no read-back", False)),
             (2, "prebox", 'pre-box check refused the create: %s. Nothing was created. (A bypass is --no-prebox "<reason>": logged, never silent.)', ("fixture reason",)),
@@ -58,6 +61,65 @@ class CreateWhy(unittest.TestCase):
                 self.assertTrue(fmt in BOX_STRINGS, "box.py message changed")
                 self.assertTrue(b.create_why(rc, fmt % args) == code, "wrong create code")
 
+    def test_refused_create_lines(self):
+        """The real lines of box.refused_create, one per outcome, and the real retry line."""
+        self.assertEqual(sorted(b.REFUSAL_WORD.strip("()").split("|")), sorted(box.REFUSAL_WORDS))
+        mine = [{"id": "i1", "label": "pfbox-t", "firewall_group_id": "fw9"}]
+        other = [{"id": "i7", "label": "pfbox-t", "firewall_group_id": "fw-other"}]
+        cases = (
+            ("", None, [], 204), ("-list-unreadable", None, None, 204), ("-firewall-kept", None, [], 500),
+            ("-instance-destroyed", mine, [], 204), ("-instance-kept", other, [], 204),
+        )
+        for word in box.REFUSAL_WORDS:
+            for tail, found, after, fw_delete in cases:
+                if found is None:
+                    found = after
+                api = Mock()
+                api.call.side_effect = lambda method, path, body=None: (200, {"instances": after or []}) if method == "GET" else (fw_delete, {})
+                line = box.refused_create(api, "pfbox-t", "fw9", 400, word, found, 0)
+                self.assertEqual(b.create_why(1, "a line before\n" + line), "instance-http-400-" + word + tail, line)
+
+    def test_unknown_outcome_line(self):
+        """A status that is not a definite refusal and an empty list: the word the broker shows is `unknown`."""
+        line = box.refused_create(Mock(), "pfbox-t", "fw9", 503, "other", [], 0)
+        self.assertEqual(b.create_why(1, line), "instance-http-503-other-unknown", line)
+
+    def test_the_sweep_finds_the_firewall_group_of_a_create(self):
+        """A group that box.py keeps wears the description that the Vultr sweep of this lane reads (box.create posts it; the fake keeps it)."""
+        posted = {}
+
+        class Api:
+            def call(self, method, path, body=None):
+                if method == "POST" and path == "/firewalls":
+                    posted["description"] = body["description"]
+                    return 201, {"firewall_group": {"id": "fw9"}}
+                if path.startswith("/plans"):
+                    return 200, {"plans": [{"id": "p", "locations": ["lax"]}]}
+                if path.endswith("/rules"):
+                    return 200, {"firewall_rules": [{}]}
+                if method == "POST":
+                    return 503, {}
+                return 200, {"instances": []}
+
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):
+            box.create(Api(), "pfbox-cq7k2mp-b02", "", "lax", "p", retry_pause_s=0, reread_pause_s=0)
+        self.assertIn("outcome unknown", str(stop.exception))
+        rows = {"/instances": [], "/firewalls": [{"id": "fw9", "description": posted["description"]}]}
+        with patch.object(b, "PREFIX", "cq7k2m"), patch.object(b, "vultr_list", side_effect=lambda path, key: rows[path]):
+            seen = b.vultr_sweep("cq7k2mp-b02", delete=False)
+        self.assertEqual(seen["left"], ["firewall pfbox-cq7k2mp-b02 sentinel"])
+
+    def test_create_box_logs_the_first_refusal_of_a_retried_create(self):
+        stem, body = "cq7k2mp-b02", b"echo fixture\n"
+        out = "instance create refused: HTTP 400, reason invalid-plan; no instance has the label, one retry\ncreated fixture"
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "jobs").mkdir()
+            with patch.object(b, "S", root), patch.object(b, "_stem_of_lane"), patch.object(b, "refuse_if_halted"), \
+                 patch.object(b, "verify_job", return_value=body), patch.object(b, "box", return_value=(0, out)), patch.object(b, "log") as log:
+                result = b.create_box(stem, body)
+        self.assertEqual((result["why"], result.get("retried")), (None, "instance-http-400-invalid-plan"))
+        self.assertEqual(log.call_args_list[-1], ((stem, "create refused once and retried:", "instance-http-400-invalid-plan"), {}))
+
     def test_usage(self):
         self.assertEqual(b.create_why(2, ast.get_docstring(BOX_TREE, clean=False)), "bad-input")
 
@@ -81,7 +143,7 @@ class CreateWhy(unittest.TestCase):
             with patch.object(b, "S", root), patch.object(b, "_stem_of_lane"), patch.object(b, "refuse_if_halted"), \
                  patch.object(b, "verify_job", return_value=body), patch.object(b, "box", return_value=(1, out)), patch.object(b, "log") as log:
                 result = b.create_box(stem, body)
-        self.assertTrue(result == {"rc": 1, "job_sha256": hashlib.sha256(body).hexdigest(), "why": "instance-http-429"})
+        self.assertTrue(result == {"rc": 1, "job_sha256": hashlib.sha256(body).hexdigest(), "why": "instance-http-429-other"})
         self.assertTrue(log.call_args_list == [((stem, "create rc", 1), {})])
 
 

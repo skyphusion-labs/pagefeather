@@ -539,6 +539,8 @@ def start_one_box(ctx, st, rc, job, assign, rendered, abort=None):
     if abort.is_set():
         return None
     cr = guard("create", b.create_box, stem, rendered[job["name"]][0].encode(), job["name"])
+    if cr.get("retried"):   # #4058: b.log is quiet in START, so the public log gets the fixed code here
+        ctx.out.say("CREATE_RETRIED box=%s first=%s" % (short_box, cr["retried"]))
     if cr["rc"] != 0:
         detail = "%s %s" % (cr.get("why", "unlisted"), short_box)
         raise Stop("create", "BOX_CREATE_FAILED", detail=detail if LS.DETAIL_RE.fullmatch(detail) else "unlisted")
