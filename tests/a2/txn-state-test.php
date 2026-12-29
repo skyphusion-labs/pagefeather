@@ -42,19 +42,24 @@ $SENT = array();
 $CONN = null;
 // The next statement equal to $FAIL[0] is not run; the bridge answers $FAIL[1].
 $FAIL = null;
+// Statements MySQL does not parse (MariaDB's): not run, the bridge answers ok.
+$OTHER_SERVER = array( 'CREATE OR REPLACE TEMPORARY TABLE tmp (a int)', "CREATE OR REPLACE -- x\nTEMPORARY TABLE tmp (a int)" );
 function new_connection() {
 	global $CONN, $DB;
 	$CONN = null;
 	$CONN = connect( $DB );
 }
 function skyphusion_worker_call( $json ) {
-	global $SENT, $CONN, $FAIL;
+	global $SENT, $CONN, $FAIL, $OTHER_SERVER;
 	$m      = json_decode( $json, true );
 	$SENT[] = $m['mysql'];
 	if ( null !== $FAIL && $FAIL[0] === $m['mysql'] ) {
 		$reply = $FAIL[1];
 		$FAIL  = null;
 		return json_encode( $reply );
+	}
+	if ( in_array( $m['mysql'], $OTHER_SERVER, true ) ) {
+		return json_encode( array( 'ok' => true, 'affected' => 0, 'insert_id' => 0 ) );
 	}
 	try {
 		$st = $CONN->query( $m['mysql'] );
@@ -131,6 +136,11 @@ function committed() {
 }
 // A new connection, an empty table, and no state left from the case before.
 function fresh() {
+	global $DB;
+	$admin = connect( '' );
+	$admin->exec( "DROP DATABASE IF EXISTS pf_txn_state_extra" );
+	$admin->exec( "DROP DATABASE $DB" );
+	$admin->exec( "CREATE DATABASE $DB" );
 	new_connection();
 	// The drop-in's own state is per request: close it as a request's end would.
 	r( 'SET autocommit = 0' );
@@ -159,6 +169,7 @@ $BEGINS = array(
 	'mysqli SET @@session, OFF'     => function () { r( 'SET @@session.autocommit = OFF' ); },
 	'wpdb START TRANSACTION'        => function () { w( 'START TRANSACTION' ); },
 	'wpdb comment, then BEGIN'      => function () { w( "/* a */ BEGIN" ); },
+	'mysqli START, -- x, TRANSACTION' => function () { r( "START -- x\nTRANSACTION" ); },
 	'wpdb SET autocommit=0'         => function () { w( 'SET autocommit=0' ); },
 );
 foreach ( $BEGINS as $name => $begin ) {
@@ -188,6 +199,16 @@ $KEEPS = array(
 	'SET a user variable autocommit'    => array( 'SET @autocommit = 1' ),
 	'CREATE TEMPORARY TABLE'            => array( 'CREATE TEMPORARY TABLE tmp (a int)' ),
 	'DROP TEMPORARY TABLE'              => array( 'CREATE TEMPORARY TABLE tmp (a int)', 'DROP TEMPORARY TABLE tmp' ),
+	'CREATE, -- comment, TEMPORARY'     => array( "CREATE -- x\nTEMPORARY TABLE tmp (a int)" ),
+	'CREATE, # comment, TEMPORARY'      => array( "CREATE # x\nTEMPORARY TABLE tmp (a int)" ),
+	'CREATE, versioned TEMPORARY'       => array( 'CREATE /*!32312 TEMPORARY */ TABLE tmp (a int)' ),
+	'DROP, -- comment, TEMPORARY'       => array( 'CREATE TEMPORARY TABLE tmp (a int)', "DROP -- x\nTEMPORARY TABLE tmp" ),
+	'CREATE OR REPLACE TEMPORARY'       => array( $OTHER_SERVER[0] ),
+	'OR REPLACE, comment, TEMPORARY'    => array( $OTHER_SERVER[1] ),
+	'DROP PREPARE'                      => array( "PREPARE p FROM 'SELECT 1'", 'DROP PREPARE p' ),
+	'DEALLOCATE PREPARE'                => array( "PREPARE p FROM 'SELECT 1'", 'DEALLOCATE PREPARE p' ),
+	'LOCK INSTANCE FOR BACKUP'          => array( 'LOCK INSTANCE FOR BACKUP', 'UNLOCK INSTANCE' ),
+	'ROLLBACK, -- comment, TO'          => array( 'SAVEPOINT s', "ROLLBACK -- x\nTO s" ),
 );
 foreach ( $KEEPS as $name => $statements ) {
 	fresh();
@@ -210,8 +231,19 @@ $CLOSES = array(
 	'comment, then COMMIT'              => array( array( 'r', 'BEGIN' ), array( 'r', '/* done */ commit' ) ),
 	'autocommit off, then on'           => array( array( 'r', 'SET autocommit = 0' ), array( 'r', 'SET autocommit = 1' ) ),
 	'CREATE TABLE commits'              => array( array( 'r', 'BEGIN' ), array( 'r', 'CREATE TABLE other (a int)' ) ),
-	'DROP TABLE commits'                => array( array( 'w', 'BEGIN' ), array( 'w', 'DROP TABLE other' ) ),
+	'DROP TABLE commits'                => array( array( 'w', 'CREATE TABLE other (a int)' ), array( 'w', 'BEGIN' ), array( 'w', 'DROP TABLE other' ) ),
 	'TRUNCATE commits'                  => array( array( 'r', 'BEGIN' ), array( 'r', 'TRUNCATE TABLE kept' ) ),
+	'TRUNCATE, no TABLE word'           => array( array( 'r', 'BEGIN' ), array( 'r', 'TRUNCATE kept' ) ),
+	'CREATE, comments, TABLE'           => array( array( 'r', 'BEGIN' ), array( 'r', "CREATE -- x\n/* y */ TABLE other (a int)" ) ),
+	'CREATE TABLE of another database'  => array( array( 'r', 'BEGIN' ), array( 'r', 'CREATE DATABASE pf_txn_state_extra' ) ),
+	'ALTER TABLE commits'               => array( array( 'r', 'BEGIN' ), array( 'r', 'ALTER TABLE kept ADD b int' ) ),
+	'CREATE INDEX commits'              => array( array( 'r', 'BEGIN' ), array( 'r', 'CREATE UNIQUE INDEX i ON kept (a)' ) ),
+	'DROP INDEX commits'                => array( array( 'r', 'CREATE INDEX i ON kept (a)' ), array( 'r', 'BEGIN' ), array( 'r', 'DROP INDEX i ON kept' ) ),
+	'CREATE VIEW commits'               => array( array( 'r', 'BEGIN' ), array( 'r', 'CREATE OR REPLACE ALGORITHM=MERGE DEFINER=CURRENT_USER SQL SECURITY INVOKER VIEW v AS SELECT a FROM kept' ) ),
+	'CREATE TRIGGER commits'            => array( array( 'r', 'BEGIN' ), array( 'r', 'CREATE DEFINER=CURRENT_USER() TRIGGER t BEFORE INSERT ON kept FOR EACH ROW SET NEW.a = 1' ) ),
+	'CREATE PROCEDURE commits'          => array( array( 'r', 'BEGIN' ), array( 'r', 'CREATE PROCEDURE pr() SELECT 1' ) ),
+	'RENAME TABLE commits'              => array( array( 'r', 'CREATE TABLE other (a int)' ), array( 'r', 'BEGIN' ), array( 'r', 'RENAME TABLE other TO other2' ) ),
+	'LOCK TABLES commits'               => array( array( 'r', 'BEGIN' ), array( 'r', 'LOCK TABLES kept WRITE' ), array( 'r', 'UNLOCK TABLES' ) ),
 );
 foreach ( $CLOSES as $name => $steps ) {
 	fresh();
@@ -258,6 +290,7 @@ w( PAGED );
 check( 'the own BEGIN failed: no COMMIT and no count', $SENT, array( 'BEGIN', PAGED ) );
 check( 'and the next paged query tries again', paged(), PINNED );
 
+$admin->exec( 'DROP DATABASE IF EXISTS pf_txn_state_extra' );
 $admin->exec( "DROP DATABASE $DB" );
 echo "$runs checks, $fails failed\n";
 exit( $fails ? 1 : 0 );

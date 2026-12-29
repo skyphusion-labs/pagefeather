@@ -59,9 +59,9 @@ function skyphusion_hd_txn_note( $sql ) {
 	}
 	$state = &skyphusion_hd_txn();
 	$word  = strtolower( $m[1] );
-	// The words that decide are near the start; comments between them count as a space.
+	// The words that decide are near the start; a comment between them counts as a space, a quoted string stays.
 	$rest = substr( $sql, strlen( $m[0] ), 300 );
-	$bare = preg_replace( '~/\*.*?\*/~s', ' ', $rest );
+	$bare = (string) preg_replace( '~(\'(?:[^\'\\\\]|\\\\.)*\'|"(?:[^"\\\\]|\\\\.)*")|/\*.*?\*/|--(?=\s)[^\n]*|#[^\n]*~s', '$1 ', $rest );
 	if ( 'begin' === $word ) {
 		$state['open'] = true;
 	} elseif ( 'start' === $word ) {
@@ -83,10 +83,24 @@ function skyphusion_hd_txn_note( $sql ) {
 			}
 			$state['manual'] = $manual;
 		}
-	} elseif ( ! preg_match( '~^(\s|/\*!\d*|\*/|/\*(?!!).*?\*/)*temporary\b~is', $rest ) ) {
-		// DDL commits (MySQL), except on a temporary table created or dropped by that name.
+	} elseif ( skyphusion_hd_commits( $sql ) ) {
 		$state['open'] = false;
 	}
+}
+
+/**
+ * True only for the forms known to commit (MySQL): CREATE, ALTER and DROP of a named kind of object, RENAME, TRUNCATE
+ * and LOCK TABLES. Anything else leaves the transaction open: DROP PREPARE, LOCK INSTANCE, a TEMPORARY table, a form
+ * this does not know, and a match that fails.
+ */
+function skyphusion_hd_commits( $sql ) {
+	$gap      = '(?:\s|/\*!\d*|\*/|/\*(?!!).*?\*/|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))++';
+	$modifier = '(?:or' . $gap . 'replace|unique|fulltext|spatial|online|offline|aggregate'
+		. '|algorithm\s*=\s*\w+|definer\s*=\s*(?:current_user(?:\s*\(\s*\))?|[^\s]+)|sql' . $gap . 'security' . $gap . '\w+)';
+	$object   = '(?:table|view|index|database|schema|trigger|procedure|function|event|user|role|server|tablespace)';
+	$forms    = '(?:(?:create|alter|drop)' . $gap . '(?:' . $modifier . $gap . ')*' . $object . '\b'
+		. '|rename' . $gap . '(?:tables?|user)\b|truncate\b|lock' . $gap . 'tables?\b)';
+	return 1 === preg_match( '~^(?>' . SKYPHUSION_HD_LEAD . ')' . $forms . '~is', $sql );
 }
 
 /** One statement on the Worker bridge: {ok, columns, rows} or {ok, affected, insert_id} or {ok: false, error, errno}. */
