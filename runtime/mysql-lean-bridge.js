@@ -8,12 +8,12 @@
 // Values come back as php/hyperdrive-db.php expects: a text column as a UTF-8
 // string, a binary-charset column (63) as {"$b": base64}, NULL as null.
 import { connect } from 'cloudflare:sockets';
-import { mysqlTransport, connectDirect, directFailure } from './mysql-transport.mjs';
+import { mysqlTransport, connectDirect, directFailure, noteUnknownWrite } from './mysql-transport.mjs';
 import { LeanMysql } from './mysql-lean.js';
 import { Buffer } from 'node:buffer';
 
 import { createConnector, boundedQuery, queryTimeoutMs, CAP_ERRNOS } from './connector.mjs';
-import { isConnectionFault, retryableRead, retryVerdict, tempTableName, isCreateTemporaryTable } from './mysql-fault.mjs';
+import { isConnectionFault, isWriteSql, retryableRead, retryVerdict, tempTableName, isCreateTemporaryTable } from './mysql-fault.mjs';
 
 // #1101: approach A's DEFAULT bridge (index-a-lean.js). One connection per PHP run (#1087), opened on first use. A rejected
 // connect is retried once and never cached; the connect is bounded (3 s) and end() too (2 s, then destroy()), so a dead
@@ -106,6 +106,7 @@ async function runOnce(env, sql) {
 		if (env.MYSQL_TRANSPORT === 'direct') {
 			const statement = c && statementError(e);
 			if (statement) return { ...statement, statement: true };
+			if (c && c.querySent !== false && isWriteSql(sql)) noteUnknownWrite(); // #4877
 			const err = reportFailure(e);
 			return { ok: false, error: err.message, errno: err.errno, conn: c };
 		}

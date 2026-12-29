@@ -2,7 +2,9 @@ import { HINT_SQL_MODES } from './versions-guard.mjs';
 
 // #1178: a CONNECTION fault, as opposed to an error in the statement. The lean client's socket closed mid-packet on a warm
 // isolate (cf759hl), and the request treated 5 failed statements as the statements' own errors.
-export const CONNECTION_FAULT = /socket closed|mid-packet|connection (?:lost|reset|closed|refused)|network connection lost|ECONNRESET|EPIPE|broken pipe|stream (?:was )?(?:closed|cancelled|canceled)|lost earlier in this run/i;
+// #4877: a query past the bound (connector.mjs QueryTimeout) was sent and its connection is dropped, so it is one too.
+// "connect timed out" is not: nothing was sent.
+export const CONNECTION_FAULT = /socket closed|mid-packet|connection (?:lost|reset|closed|refused)|network connection lost|ECONNRESET|EPIPE|broken pipe|stream (?:was )?(?:closed|cancelled|canceled)|lost earlier in this run|mysql: query timed out/i;
 
 export function isConnectionFault(error) {
 	return CONNECTION_FAULT.test(String(error || ''));

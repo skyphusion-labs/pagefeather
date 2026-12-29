@@ -60,6 +60,9 @@ const cases = [
 	[intent, 'clock() - mine.since < SWEEP_ASK_MS ? query(sql)', 'true ? query(sql)', '#4321 a sweep that never settles'],
 	[tickFile, 'checkPlace.release(mine);', '', '#4321 the idle check of a tick'],
 	['runtime/mysql-lean-bridge.js', 'if (!reported.has(error))', 'if (true)', '#4322 direct failures'],
+	['runtime/mysql-fault.mjs', '|mysql: query timed out', '', '#4877 a timed-out write is sent once'],
+	[policy, 'refusal(state.error.capFull, state.unknownWrite)', 'refusal(state.error.capFull)', '#4877 direct'],
+	['runtime/mysql-lean-bridge.js', ' && isWriteSql(sql)) noteUnknownWrite()', ') noteUnknownWrite()', '#4877 direct'],
 ];
 function run(name, changed) {
 	const result = spawnSync(process.execPath, ['--import', './runtime/tests/fixtures/lean/register.mjs',
@@ -75,7 +78,8 @@ try {
 	mkdirSync(join(root,'runtime/index'),{ recursive:true });
 	for (const path of ['deploy','runtime/tests/fixtures']) symlinkSync(resolve(path),join(root,path),'dir');
 	for (const path of [test,entryTest,counts,versions,intent,tickFile,full,lean,bridge,driver,policy,'runtime/package.json','runtime/tests/require-env.mjs',
-		'runtime/connector.mjs','runtime/mysql-lean-bridge.js','runtime/mysql-fault.mjs','runtime/versions-guard.mjs']) {
+		'runtime/connector.mjs','runtime/mysql-lean-bridge.js','runtime/mysql-fault.mjs','runtime/versions-guard.mjs',
+		'runtime/write-loss.mjs','runtime/object-error.mjs','runtime/php-header-key.mjs']) {
 		copyFileSync(path,join(root,path));
 	}
 	for (const name of new Set(cases.map(c => c[3]))) run(name,false);

@@ -471,6 +471,34 @@ test('#1178 index.js: a platform failure counts a connection-fault write as mayb
 	assert.match(src, /const saved = \(rb \? !\(filesGone && frameProvesRollback\(fr\)\) : wrote \|\| undoFailed \|\| Boolean\(dbState\.undoLog && dbState\.undoLog\.ddlStayed\(\)\)\) \|\| writeOutcomeUnknown\(d\.failures\);/);
 });
 
+// #4877: a write that timed out was sent, and MySQL can still apply it. The table of the issue.
+test('#4877 a timed-out write is unknown; a timed-out read, a connect timeout and a refused write are not', async () => {
+	const { platformFailures, writeOutcomeUnknown, statementFailureResponse } = await import('../write-loss.mjs');
+	const { QueryTimeout } = await import('../connector.mjs');
+	const timeout = new QueryTimeout(30000).message;
+	const post = new Request('https://site.example/wp-admin/', { method: 'POST' });
+	for (const [name, sql, error, unknown] of [
+		['a timed-out write', 'UPDATE wp_users SET a = 1', timeout, true],
+		['a lost write', 'UPDATE wp_users SET a = 1', 'mysql: connection lost', true],
+		['a timed-out read', 'SELECT * FROM wp_users', timeout, false],
+		['a connect timeout', 'UPDATE wp_users SET a = 1', 'connect timed out after 3000 ms (database connection cap full or unreachable; not retried)', false],
+		['a write MySQL refused on a lock wait', 'UPDATE wp_users SET a = 1', 'Lock wait timeout exceeded; try restarting transaction', false],
+	]) {
+		const failures = [{ sql, error }];
+		assert.equal(platformFailures(failures), 1, name);
+		assert.equal(writeOutcomeUnknown(failures), unknown, name);
+		const answer = statementFailureResponse(1, false, writeOutcomeUnknown(failures), post);
+		assert.equal(answer.status, unknown ? 500 : 503, name);
+		assert.equal(answer.headers['x-write-loss'], unknown ? 'unknown' : 'none', name);
+	}
+});
+test('#4877 control: the b-dosql answers do not change', async () => {
+	const { writeOutcomeUnknown } = await import('../write-loss.mjs');
+	for (const error of ['SQLITE_BUSY: database is locked', 'query timed out', 'internal error; reference = abc123', 'no reply from the Worker', 'Durable Object storage operation exceeded timeout which caused object to be reset.', "Durable Object's isolate exceeded its memory limit and was reset."]) {
+		assert.equal(writeOutcomeUnknown([{ sql: 'UPDATE wp_options SET a = 1', error, src: 'storage' }]), false, error);
+	}
+});
+
 // bd1201 (#1578): the classifier fails closed for the storage layer; (#1579): a refused WRITE is found.
 import { isPlatformFailure, platformFailures as pf2, writeRefusal as wr2, DETERMINISTIC_FAILURE } from '../write-loss.mjs';
 test('#1578: the platform texts the front Worker knows are platform failures inside the object too', () => {

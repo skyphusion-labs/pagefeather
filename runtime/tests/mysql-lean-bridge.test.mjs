@@ -762,7 +762,8 @@ function hello(plugin = 'caching_sha2_password', capabilities = 0x8a) {
 // with no answer looks the same.
 const REFUSED_CERTIFICATE = Symbol('refused certificate');
 // `readError` errors the TLS reader after the replies.
-function fakeDirect(greeting, replies = [], opened = async () => ({}), loginFailure, readError) {
+// `hang` leaves the TLS reader open after the replies: the next read never settles.
+function fakeDirect(greeting, replies = [], opened = async () => ({}), loginFailure, readError, hang) {
 	const plain = [], secure = [], attempts = [], order = [];
 	let closed = 0;
 	function refusedTls() {
@@ -787,7 +788,7 @@ function fakeDirect(greeting, replies = [], opened = async () => ({}), loginFail
 	function socket(parts, sink) {
 		return {
 			readable: new ReadableStream({
-				start(ctrl) { for (const part of parts) ctrl.enqueue(part); if (!(sink === secure && readError)) ctrl.close(); },
+				start(ctrl) { for (const part of parts) ctrl.enqueue(part); if (!(sink === secure && (readError || hang))) ctrl.close(); },
 				// An error in start() would drop the queued replies. Fail on the read after them.
 				pull(ctrl) { if (sink === secure && readError) ctrl.error(readError); },
 			}, { highWaterMark: 0 }),
@@ -889,6 +890,75 @@ live('#4687 a refused certificate in the platform order is tls_refused, and the 
 		assert.equal(rec.plain[0].length, 36); // the SSLRequest only
 		assert.equal(rec.secure.length, 1); // given to the TLS stream before the certificate is proved
 	} finally { delete globalThis.__leanSocket; }
+});
+
+// #4877: direct gives PHP one generic text for every failure, so the request answer must carry the unknown write.
+live('#4877 direct: a sent write with no answer is 500 and unknown; a read and a connect timeout stay 503', async () => {
+	const real = await import('../mysql-lean-bridge.js');
+	const { guardMysql } = await import('../mysql-transport.mjs');
+	const ok = wire([0,1,0,2,0,0,0],3);
+	const env = { ...directSite, DB_QUERY_TIMEOUT_MS: '30' };
+	for (const [name, sql, hang, unknown] of [
+		['a timed-out write', 'UPDATE t SET a = 1', true, true],
+		['a write on a socket that closed', 'UPDATE t SET a = 1', false, true],
+		['a timed-out read', 'SELECT 1', true, false],
+	]) {
+		const rec = fakeDirect(hello(), [ok], undefined, undefined, undefined, hang);
+		try {
+			const res = await guardMysql(env, async () => {
+				assert.equal((await real.mysqlQuery(env, { mysql: sql })).error, 'MYSQL_DIRECT_UNAVAILABLE', name);
+				assert.equal((await real.mysqlQuery(env, { mysql: sql })).ok, false, name);
+				return new Response('unexpected');
+			});
+			assert.equal(rec.secure.filter(packet => packet.includes(sql)).length, 1, name + ': sent once');
+			assert.equal(res.status, unknown ? 500 : 503, name);
+			assert.equal(res.headers.get('x-write-loss'), unknown ? 'unknown' : null, name);
+			assert.equal(res.headers.get('cache-control'), 'no-store', name);
+			assert.equal(res.headers.get('retry-after'), null, name);
+			assert.doesNotMatch(await res.text(), /synthetic|UPDATE/, name);
+		} finally { await real.mysqlEnd(); real.mysqlReset(); delete globalThis.__leanSocket; }
+	}
+	// Nothing was sent: the login never gets an answer.
+	const opened = Promise.withResolvers();
+	fakeDirect(hello(), [], () => opened.promise);
+	try {
+		const res = await guardMysql(env, async () => {
+			await real.mysqlQuery(env, { mysql: 'UPDATE t SET a = 1' });
+			return new Response('unexpected');
+		});
+		assert.equal(res.status, 503);
+		assert.equal(res.headers.get('x-write-loss'), null);
+	} finally { opened.resolve({}); await real.mysqlEnd(); real.mysqlReset(); delete globalThis.__leanSocket; }
+});
+
+live('#4877 a timed-out write is sent once; a retried read that times out drops its connection', async () => {
+	const { isConnectionFault } = await import('../mysql-fault.mjs');
+	const env = { ...ENV, DB_QUERY_TIMEOUT_MS: '30' };
+	const sent = [];
+	let destroyed = 0;
+	let lostFirst = false;
+	lean.connect = async () => okConn({
+		query: (sql) => {
+			sent.push(sql);
+			if (lostFirst) { lostFirst = false; return Promise.reject(new Error('mysql: socket closed mid-packet')); }
+			return never();
+		},
+		destroy: () => { destroyed++; },
+	});
+	try {
+		bridge.mysqlReset();
+		const reply = await bridge.mysqlQuery(env, { mysql: 'UPDATE t SET a = 1' });
+		assert.equal(reply.ok, false);
+		assert.equal(isConnectionFault(reply.error), true, reply.error);
+		assert.deepEqual(sent, ['UPDATE t SET a = 1']);
+		assert.equal(destroyed, 1);
+		sent.length = 0;
+		destroyed = 0;
+		lostFirst = true;
+		assert.equal((await bridge.mysqlQuery(env, { mysql: 'SELECT 1' })).ok, false);
+		assert.deepEqual(sent, ['SELECT 1', 'SELECT 1']);
+		assert.equal(destroyed, 2, 'the connection of the retried read is destroyed too');
+	} finally { lean.connect = null; await bridge.mysqlEnd(); }
 });
 
 live('#3748 late TLS cannot send a login and direct has no auxiliary socket', async () => {

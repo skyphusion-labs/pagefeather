@@ -2,6 +2,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { directEndpoint } from '../deploy/provision/mysql-endpoint.mjs';
 import { CAP_ERRNOS, CONNECT_MS, QueryTimeout } from './connector.mjs';
+import { statementFailureResponse } from './write-loss.mjs';
 
 const keys = ['MYSQL_DIRECT_HOST', 'MYSQL_DIRECT_DATABASE', 'MYSQL_DIRECT_USER', 'MYSQL_DIRECT_PASSWORD'];
 const context = new AsyncLocalStorage();
@@ -14,7 +15,17 @@ export function mysqlTransport(env) {
 	return directEndpoint(env.MYSQL_DIRECT_HOST) ? mode : null;
 }
 
-function refusal(capped) {
+// #4877: a write was sent and no answer came, so MySQL may have applied it.
+export function noteUnknownWrite() {
+	const state = context.getStore();
+	if (state) state.unknownWrite = true;
+}
+
+function refusal(capped, unknownWrite) {
+	if (unknownWrite) {
+		const answer = statementFailureResponse(1, false, true);
+		return new Response(answer.body, { status: answer.status, headers: answer.headers });
+	}
 	const headers = { 'cache-control': 'no-store' };
 	if (capped) headers['retry-after'] = '5';
 	return new Response('Database unavailable', { status: 503, headers });
@@ -31,7 +42,7 @@ export async function guardMysql(env, serve, lean = true) {
 		let response;
 		try { response = await serve(); }
 		catch (e) { if (!state.error) throw e; }
-		return state.error ? refusal(state.error.capFull) : response;
+		return state.error ? refusal(state.error.capFull, state.unknownWrite) : response;
 	});
 }
 
