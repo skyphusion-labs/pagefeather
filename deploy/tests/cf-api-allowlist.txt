@@ -31,7 +31,7 @@ deploy/variants/c1.sh | scode=$(curl -q -s -m 60 -o "$sb" | 1 | the site's POST 
 deploy/variants/c1.sh | "$URL$1" | 1 | python3 -c | a GET of a site path with the spike token, not the Cloudflare API
 deploy/variants/c1.sh | -m 15 -w '%{http_code}' "$URL/_boot.txt" | 1 | a GET of the site's /_boot.txt, not the Cloudflare API
 deploy/variants/c1.sh | "$URL/_fpm-ping" | 1 | a GET of the site's /_fpm-ping, not the Cloudflare API
-deploy/variants/c1.sh | grep -q '"still_running":true' | 1 | the site's POST /_store-stop with the spike token, not the Cloudflare API
+deploy/variants/c1.sh | stopped=$(curl -q -s -m 60 -X POST | 1 | the site's POST /_store-stop with the spike token, not the Cloudflare API
 deploy/variants/c1.sh | boot0=$(curl -q -s -m 30 "$URL/_boot.txt" | 1 | a GET of the site's /_boot.txt, not the Cloudflare API
 deploy/variants/c1.sh | > /dev/null || true | 1 | the site's POST /_store-stop with the spike token, not the Cloudflare API
 deploy/variants/c1.sh | b=$(curl -q -s -m 120 "$URL/_boot.txt" | 1 | a GET of the site's /_boot.txt, not the Cloudflare API

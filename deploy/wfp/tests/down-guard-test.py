@@ -87,6 +87,8 @@ case "$*" in
   "show -json") if [ -n "$SHOW_FAIL" ]; then echo "Error: state is locked" >&2; exit 1; fi; cat "@STATE@" ;;
   "output -raw kv_namespace_id") printf kv1 ;;
   "output -raw hostname") printf recorded.example.org ;;
+  "output -raw data_hold") printf 'Error: Output "data_hold" not found\\n' >&2; exit 1 ;;
+  "state list") exit 0 ;; # #4921: an unreadable state list now stops site.sh down
   "workspace select"*|"workspace list") exit 0 ;;
   destroy*) exit 0 ;; # #1976: down.sh destroys the SaaS route first when the state holds it
   *) exit 1 ;;

@@ -80,12 +80,39 @@ NEGATIVE = {
     "an indented comment": PF + "  # printf '%s\\n' \"$x\" | grep -q foo\n",
     "a long flag that holds q": PF + "echo \"$x\" | grep --regexp=quick foo\n",
     "a process substitution writer": PF + "curl -K <(printf 'header = %s\\n' \"$t\") \"$u\" | grep -q ok\n",
-    "a command that is not a writer": PF + "ls | grep -q foo\n",
     "a word that ends in echo": PF + "myecho \"$x\" | grep -q foo\n",
 }
 for name, body in NEGATIVE.items():
     ok, found = hits(body)
     check("leaves alone " + name, (ok, found), (True, []))
+
+# #4921: in a shipped script, any command and any middle stage that end in grep -q are flagged too.
+def shipped(path, body):
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, path)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(body)
+        return [n for n, _ in mod.scan_file(p, frozenset(), mod.is_shipped(path))[1]]
+
+
+ANY = {
+    "a command | grep -q": "ls | grep -q foo\n",
+    "a command | grep -qx": "tfr site state list 2>/dev/null | grep -qxF 'a.b[0]'\n",
+    "a middle stage": "printf '%s\\n' \"$x\" | sed 's/^ *//' | grep -qx foo\n",
+    "a subshell": "(cd d && terraform state list) | grep -qx foo\n",
+    "a backslash continuation": "curl -s \"$u\" \\\n  | grep -qx 200\n",
+    "|& grep -q": "ls |& grep -q foo\n",
+    "an assignment before grep": "ls | LC_ALL=C grep -q foo\n",
+}
+for name, line in ANY.items():
+    for path in ("deploy/lib/x.sh", "tools/box/x.sh", "packages/p/x.sh", "runtime/x.sh"):
+        check("flags in %s: %s" % (path, name), bool(shipped(path, PF + line)), True)
+    for path in ("tests/ci/x.sh", "deploy/tests/x.sh", "runtime/x-test.sh", "engine/x.sh"):
+        check("leaves alone in %s: %s" % (path, name), shipped(path, PF + line), [])
+for name, line in {"an or": "false || grep -q foo \"$f\"\n", "a here-string": "grep -q foo <<<\"$x\"\n",
+                   "a pipe into grep -c": "ls | grep -c foo\n", "a command substitution in a here-string": "grep -q a <<<\"$(ls | sed s/a/b/)\"\n"}.items():
+    check("leaves alone in deploy: " + name, shipped("deploy/x.sh", PF + line), [])
 
 # The same hit line in a file that does not run under pipefail is not checked.
 BAD = "echo \"$x\" | grep -q foo\n"

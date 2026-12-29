@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""No `echo`, `printf` or `cat` piped into `grep -q` in a shell file that runs under pipefail (#3405, #3401, #3386).
+"""No `echo`, `printf` or `cat` piped into `grep -q` in a shell file that runs under pipefail (#3405, #3401, #3386), and in a
+shipped script no pipe at all that ends in `grep -q` (#4921).
 
 Under `set -o pipefail`, `grep -q` exits at the first line that settles the question. The writer upstream (`printf '%s\\n' "$x"`,
 `echo "$x"`, `cat file`) may still be writing, dies of SIGPIPE, and the pipeline status is 141. On Linux bash writes a text one
@@ -10,6 +11,11 @@ What it flags: a logical line (a line that ends in `\\` or `|` is joined to the 
 `printf` or `cat` before a `|` that feeds `grep`, `egrep` or `fgrep` with `-q` in any flag cluster (`-q`, `-Eq`, `-qi`), or
 `--quiet`, or `--silent`. It reports file:line (the line the logical line starts on).
 
+In a shipped script (under deploy/, tools/, packages/ or runtime/) it flags any command before that pipe, and a pipe with
+middle stages (#4921: `terraform state list | grep -q` read a site's Custom Domain as absent). Test files (a `tests`
+directory, or a name that ends in `-test.sh`) and files outside those four directories are NOT checked for this wider rule:
+they hold many such pipes, and only the `echo`, `printf` and `cat` rule covers them.
+
 Which files: every tracked file, plus untracked files git does not ignore, that is a shell file (name ends in `.sh`, or its first
 line is a `sh` or `bash` shebang) AND either has a non-comment line that sets pipefail (`set -o pipefail`, `set -eo pipefail`,
 `set -euo pipefail` and so on; `set +o pipefail` does not count) OR is sourced (`. "$d/lib.sh"`, `source lib.sh`) by a shell file
@@ -17,7 +23,7 @@ that does. A sourced library runs under the pipefail of its caller. It is matche
 is read too (the safe side: a hit there is a rewrite to a here-string, never a loss).
 
 What it cannot see (stated, not wished away): it reads text, not the shell. It does not follow a function or a variable that holds
-the pipe, a pipe with a middle stage (`printf | tr | grep -q` is not flagged), a here-document that carries shell code to another
+the pipe, outside shipped scripts a pipe with a middle stage (`printf | tr | grep -q` is not flagged there), a here-document that carries shell code to another
 file, a workflow `run:` step (GitHub runs those with pipefail on, but they are YAML, not shell files), and a file that gets
 pipefail only from `bash -o pipefail` on its command line. It flags a pipe whose source is one short constant line; that is safe to
 run but cheap to rewrite, so the rule has no exception.
@@ -41,6 +47,17 @@ SOURCED = re.compile(r"""(?:^|[;&(\s])(?:source|\.)\s+[^;&|]*?([\w.-]+\.sh)\b"""
 HIT = re.compile(
     r"(?<![\w./-])(?<!<\()(?:echo|printf|cat)\b[^|]*\|\s*(?:e|f)?grep\b[^|;&)]*?\s(?:-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)(?=\s|$|[;&)])"
 )
+# Shipped scripts: a pipe (not `||`; `|&` too) from anything into a quiet grep.
+ANY_HIT = re.compile(
+    r"(?<!\|)\|(?!\|)&?\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:command\s+)?(?:e|f)?grep\b[^|;&)]*?\s(?:-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)(?=\s|$|[;&)])"
+)
+SHIPPED = ("deploy", "tools", "packages", "runtime")
+
+
+def is_shipped(rel):
+    """rel is a path from the repo root."""
+    parts = rel.replace(os.sep, "/").split("/")
+    return parts[0] in SHIPPED and "tests" not in parts[:-1] and not parts[-1].endswith("-test.sh")
 
 
 def repo_files(root=ROOT):
@@ -90,9 +107,10 @@ def sourced_names(lines):
     return names
 
 
-def scan_text(lines):
+def scan_text(lines, shipped=False):
     """The (line, text) hits of one file's lines. The caller has decided that the file runs under pipefail."""
-    return [(n, t.strip()) for n, t in logical_lines(lines) if not is_comment(t) and HIT.search(t)]
+    return [(n, t.strip()) for n, t in logical_lines(lines)
+            if not is_comment(t) and (HIT.search(t) or (shipped and ANY_HIT.search(t)))]
 
 
 def full_path(p, base):
@@ -111,14 +129,14 @@ def sourced_by_pipefail_files(paths, base):
     return names
 
 
-def scan_file(path, sourced=frozenset()):
+def scan_file(path, sourced=frozenset(), shipped=False):
     """(is_checked, hits): checked means a shell file that sets pipefail, or one that such a file sources."""
     lines = read_lines(path)
     if lines is None or not is_shell(path, lines):
         return False, []
     if not sets_pipefail(lines) and os.path.basename(path) not in sourced:
         return False, []
-    return True, scan_text(lines)
+    return True, scan_text(lines, shipped)
 
 
 def main(argv):
@@ -132,7 +150,7 @@ def main(argv):
         full = full_path(p, base)
         if os.path.isdir(full):
             continue
-        ok, found = scan_file(full, sourced)
+        ok, found = scan_file(full, sourced, is_shipped(os.path.relpath(full, ROOT)))
         checked += ok
         hits.extend((p, n, t) for n, t in found)
     for p, n, t in hits:
@@ -140,7 +158,7 @@ def main(argv):
     print("pipe-grep-q: %d file(s) read, %d under pipefail, %d hit(s) in %d file(s)"
           % (len(paths), checked, len(hits), len({h[0] for h in hits})))
     if hits:
-        print("FAIL: a writer piped into grep -q under pipefail is a SIGPIPE race (#3386). Use: grep -q ... <<<\"$x\"")
+        print("FAIL: a pipe into grep -q under pipefail is a SIGPIPE race (#3386). Use: grep -q ... <<<\"$x\"")
         return 1
     return 0
 

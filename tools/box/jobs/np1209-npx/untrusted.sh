@@ -18,7 +18,7 @@ npx --yes "$SPEC" --version > "$W/untrusted-version.txt" 2> "$W/untrusted-versio
 v=$(cat "$W/untrusted-version.txt")
 [ "$v" = "$PKG_VERSION" ] || { echo "CHECK: --version printed a version that is not $PKG_VERSION"; exit 16; }
 npx --yes "$SPEC" --help > "$W/untrusted-help.txt" 2> "$W/untrusted-help.err"
-head -1 "$W/untrusted-help.txt" | grep -qx "pagefeather $PKG_VERSION" || { echo "CHECK: --help does not open with pagefeather $PKG_VERSION"; exit 16; }
+grep -qx "pagefeather $PKG_VERSION" <<<"$(head -1 "$W/untrusted-help.txt")" || { echo "CHECK: --help does not open with pagefeather $PKG_VERSION"; exit 16; }
 for c in site onboard setup teardown; do grep -q "^  $c " "$W/untrusted-help.txt" || { echo "CHECK: --help does not list $c"; exit 17; }; done
 [ -z "$(ls -A "$E")" ] || { echo "CHECK: the package wrote into the working folder"; exit 18; }
 echo "untrusted phase ok: pagefeather $v ran with no credential in an empty folder"
