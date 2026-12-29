@@ -87,6 +87,12 @@ class Ctx:
 
 
 # ---- the inputs (MUST 5) -----------------------------------------------------------------------------------------------
+def first_attempt(env):
+    """"Re-run job" on `start` keeps the gate job's run id, so a later attempt has the id of a round that may be open: it must not start and must not clean up (#4958). A new START is a new dispatch.
+    GitHub sets GITHUB_RUN_ATTEMPT; anything but the exact word "1" reads as a re-run."""
+    return env.get("GITHUB_RUN_ATTEMPT") == "1"
+
+
 def parse_inputs(env):
     """Every dispatch input, matched in code. Returns {sha, mode, kinds, tag, run_id, merged}."""
     try:
@@ -449,6 +455,8 @@ def _teardown_after(ctx, st, out):
 
 def _run(ctx, st):
     out = ctx.out
+    if not first_attempt(ctx.env):                    # before any cloud call, and before st holds anything the failure path could tear down
+        raise Stop("inputs", "START_RERUN")
     inp = parse_inputs(ctx.env)
     st["run_id"] = inp["run_id"]
     if inp["merged"] == "merged" and guard("inputs", S.check_sha, ctx.repo, inp["sha"]) != "merged":
@@ -643,6 +651,9 @@ def cleanup_cli(ctx):
         raise Stop("cleanup", "OUTCOME_BAD")
     if outcome == "success":
         out.say("cleanup: START finished, the round stays open for COLLECT")
+        return 0
+    if not first_attempt(ctx.env):
+        out.say("cleanup: not the first attempt of this run, so it made nothing and touches nothing")
         return 0
     secrets = load_secrets(ctx)
     c = ctx.consts if ctx.consts is not None else BC.CONSTANTS

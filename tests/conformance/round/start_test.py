@@ -319,7 +319,7 @@ def reset_broker():
 
 def env_for(kinds, **over):
     e = dict(SECRETS)
-    e.update(START_SHA=SHA, START_MODE="canary", START_KINDS=kinds, START_TAG=TAG, START_RUN_ID=RUN, START_MERGED="unmerged", START_OUTCOME="failure", START_BOXLOG_DEPLOY="ok",
+    e.update(START_SHA=SHA, START_MODE="canary", START_KINDS=kinds, START_TAG=TAG, START_RUN_ID=RUN, START_MERGED="unmerged", START_OUTCOME="failure", START_BOXLOG_DEPLOY="ok", GITHUB_RUN_ATTEMPT="1",
              ACTIONS_ID_TOKEN_REQUEST_URL="https://token.example.invalid/x?a=1", ACTIONS_ID_TOKEN_REQUEST_TOKEN="req-token-value")
     e.update(over)
     return e
@@ -580,6 +580,21 @@ res, log, ctx = run(w, e, fn=T.cleanup_cli)
 check("a cleanup with no outcome refuses OUTCOME_BAD and touches nothing", isinstance(res, T.Stop) and res.code == "OUTCOME_BAD" and w.calls == n and len(w.instances) == 1)
 res, log, ctx = run(w, env_for("p-approach-a", START_OUTCOME="whatever"), fn=T.cleanup_cli)
 check("a cleanup with an outcome outside the four GitHub words refuses OUTCOME_BAD", isinstance(res, T.Stop) and res.code == "OUTCOME_BAD" and len(w.instances) == 1)
+
+# ============ 6d. "Re-run this job" on `start` keeps the gate's run id (#4958) =====================================================
+w = World()
+res, log, ctx = run(w, env_for("p-approach-a"))
+check("control: attempt 1 left an open round (%s)" % (res if isinstance(res, T.Stop) else "ok"), isinstance(res, dict) and w.r2[R.LOCK_KEY] == RUN.encode())
+kept = (w.calls, dict(w.r2), dict(w.rules), list(w.instances), [t["alive"] for t in w.tokens.values()])
+now_is = lambda: (w.calls, dict(w.r2), dict(w.rules), list(w.instances), [t["alive"] for t in w.tokens.values()])
+for attempt in ("2", "3", "", None):
+    e = env_for("p-approach-a", GITHUB_RUN_ATTEMPT=attempt)
+    if attempt is None:
+        e.pop("GITHUB_RUN_ATTEMPT")
+    res, log, ctx = run(w, e)
+    check("attempt %r of START refuses START_RERUN at the step inputs, with no request at all" % attempt, isinstance(res, T.Stop) and res.code == "START_RERUN" and res.step == "inputs" and now_is() == kept)
+    res, log, ctx = run(w, dict(e, START_OUTCOME="failure"), fn=T.cleanup_cli)
+    check("the cleanup of attempt %r does nothing: the open round keeps its lock, its record and every stem" % attempt, res == 0 and now_is() == kept and "attempt" in log)
 
 # ============ 6c. a firewall rule Azure makes late is removed (ernst r2780-1 finding 3) ======================================================
 w = World(late_rule=15)
