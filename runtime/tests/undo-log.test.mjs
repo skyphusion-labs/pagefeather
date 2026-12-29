@@ -2377,6 +2377,55 @@ test('#4908 the log cannot be cleared: writes are refused until it is, and none 
 	assert.deepEqual(ids(db), ['seed', 'kept', 'third']);
 });
 
+// #4935: the clear in end() is the first one to fail. A strand replays the log and removes the rows that are kept.
+for (const [frames, point] of [[false, false], [true, true]]) {
+	test(`#4935 frames ${frames}: a failed clear of a forgotten log at end() keeps its rows`, (t) => {
+		const { db, storage, raw, a } = forgottenCommit(frames, point);
+		t.after(() => raw.close());
+		const kept = ids(db);
+		failAt(db, (sql) => sql === 'DELETE FROM _wp_undo');
+		assert.throws(() => a.u.end(db, storage), (e) => {
+			a.u.closeFailed(e); // as txnEnd does
+			return /SQLITE_FULL/.test(e.message);
+		});
+		if (!a.u.stranded()) {
+			assert.equal(a.u.blocked(), true);
+			assert.throws(() => run(a.u, db, "INSERT INTO t (v) VALUES ('refused')"), /stranded/);
+			a.u.end(db, storage); // the request's second close does nothing
+		}
+		if (a.u.stranded()) a.u.recover(db, storage); // the next request: only a strand makes this object recover again
+		a.u.arm(db, 'next', storage);
+		assert.equal(a.u.blocked(), false);
+		isolate(frames).u.recover(db, storage);
+		assert.deepEqual(ids(db), kept);
+	});
+}
+
+test('#4935 a transaction begun after the forget: a failed end() does not take the forgotten rows back', (t) => {
+	const { db, storage, raw, a } = forgottenCommit(false, false);
+	t.after(() => raw.close());
+	assert.equal(a.u.txnOp(db, storage, { op: 'begin' }).ok, true);
+	run(a.u, db, "INSERT INTO t (v) VALUES ('open')");
+	failAt(db, (sql) => sql === 'DELETE FROM _wp_undo');
+	assert.throws(() => a.u.end(db, storage), (e) => {
+		a.u.closeFailed(e);
+		return /SQLITE_FULL/.test(e.message);
+	});
+	if (a.u.stranded()) a.u.recover(db, storage);
+	assert.deepEqual(ids(db), ['seed', 'kept']);
+});
+
+test('#4935 the clear at BEGIN fails: the transaction does not start and writes are refused', (t) => {
+	const { db, storage, raw, a } = forgottenCommit(false, false);
+	t.after(() => raw.close());
+	failAt(db, (sql) => sql === 'DELETE FROM _wp_undo');
+	assert.equal(a.u.txnOp(db, storage, { op: 'begin' }).ok, false);
+	assert.equal(a.u.phpTxnOpen(), false);
+	assert.equal(a.u.blocked(), true);
+	assert.throws(() => run(a.u, db, "INSERT INTO t (v) VALUES ('refused')"), /stranded/);
+	assert.deepEqual(ids(db), ['seed', 'kept']);
+});
+
 test('#4908 an operator command clears a forgotten log before it runs', () => {
 	const src = readFileSync(new URL('../index/object-request.mjs', import.meta.url), 'utf8');
 	assert.match(src, /const operator = [\s\S]*?log\.clearForgotten\(sql, storage\)[\s\S]*?return work\(/);

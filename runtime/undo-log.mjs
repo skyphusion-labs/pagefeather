@@ -968,6 +968,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			// left a write that was answered 500 and that no recovery could undo. A failed close strands the frame (closeFailed).
 			let undone = null;
 			const wasOpen = frameOpen;
+			// #4935: with no transaction and no frame open, a forgotten log holds only rows that are kept.
+			const onlyKept = txnForgot && !wasOpen && !txnFrames;
 			const close = () => {
 				if (txnFrames) {
 					undone = undoTo(db, null, txnFrames[0].seq); // no storage: this is already inside the transaction
@@ -987,17 +989,25 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				r2ForgetOf(db, armedReq); // #1039: a finished request keeps its files
 			};
 			const writes = !!txnFrames || txnForgot || frameOpen || (armedReq && points > 0);
-			if (writes && storage && typeof storage.transactionSync === 'function') storage.transactionSync(close);
-			else close();
+			try {
+				if (writes && storage && typeof storage.transactionSync === 'function') storage.transactionSync(close);
+				else close();
+			} catch (e) {
+				if (onlyKept) clearOwed = true; // #4935: closeFailed() must not strand it: a recovery replays the log
+				throw e;
+			}
 			if (undone !== null) log({ m: 'txn', rolledBackAtEnd: true, undone });
 			if (wasOpen) counts.kept++;
 			flushDeferred(true); // after the commit only: a finished request publishes its held sets too
 			txnForgot = false;
 			armedReq = null;
 		},
-		/** #3990: end() threw, or a fault stood in for it. The next recover(), in this object or the next, rolls the frame back. */
+		/**
+		 * #3990: end() threw, or a fault stood in for it. The next recover(), in this object or the next, rolls the frame back.
+		 * #4935: not when only the clear of a forgotten log is owed. A restart before that clear still replays the log.
+		 */
 		closeFailed(e) {
-			if (!stranded) strand(e);
+			if (!stranded && !clearOwed) strand(e); // #4935: an owed clear blocks PHP and writes until arm() does it
 		},
 		/** #4908: before a run that calls no arm() (an operator command). Throws when the log cannot be cleared. */
 		clearForgotten,
@@ -1008,6 +1018,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				const kind = op.op;
 				if (kind === 'begin') {
 					if (stranded) return { ok: false, error: STRANDED_ERROR }; // #809: its close would wipe the stranded undo
+					// #4935: an end() that fails with this transaction open strands it, and the replay starts at the first stored row.
+					clearForgotten(db, storage);
 					try {
 						if (txnFrames && !frameOpen) phpClose(db, storage); // MySQL commits an open transaction first
 						setupAtOnce(db, storage); // the frame's own setup below is then a no-op
