@@ -24,17 +24,46 @@ function skyphusion_worker_call( $json ) {
 	if ( 'put' === $op['op'] ) {
 		if ( ( $GLOBALS['refuse'][ $key ] ?? 0 ) > 0 ) {
 			--$GLOBALS['refuse'][ $key ];
+			if ( $GLOBALS['put_lands'] ) { $GLOBALS['files'][ $key ] = base64_decode( $op['body'] ); } // only the answer is lost
 			return json_encode( array( 'ok' => false, 'error' => 'timed out' ) );
 		}
 		$GLOBALS['files'][ $key ] = base64_decode( $op['body'] );
 		return json_encode( array( 'ok' => true ) );
 	}
 	if ( 'head' === $op['op'] ) {
-		if ( $GLOBALS['head_fails'] ) { return json_encode( array( 'ok' => false, 'error' => 'timed out' ) ); }
+		if ( $GLOBALS['head_fails'] || ( $GLOBALS['fail_after_copy'] && preg_grep( '/^copy /', $GLOBALS['ops'] ) ) ) { return json_encode( array( 'ok' => false, 'error' => 'timed out' ) ); }
 		return json_encode( isset( $GLOBALS['files'][ $key ] ) ? array( 'ok' => true, 'found' => true, 'size' => strlen( $GLOBALS['files'][ $key ] ), 'mtime' => 1 ) : array( 'ok' => true, 'found' => false ) );
 	}
 	if ( 'get' === $op['op'] ) {
 		return json_encode( isset( $GLOBALS['files'][ $key ] ) ? array( 'ok' => true, 'found' => true, 'body' => base64_encode( $GLOBALS['files'][ $key ] ), 'size' => strlen( $GLOBALS['files'][ $key ] ), 'mtime' => 1 ) : array( 'ok' => true, 'found' => false ) );
+	}
+	if ( 'copy' === $op['op'] ) {
+		$how = $GLOBALS['copy'];
+		if ( 'notfound' === $how ) { return json_encode( array( 'ok' => true, 'found' => false ) ); }
+		if ( 'lost' !== $how ) { $GLOBALS['files'][ $op['to'] ] = str_repeat( 'p', 5000 ); }
+		return json_encode( 'ok' === $how ? array( 'ok' => true, 'found' => true ) : array( 'ok' => false, 'error' => 'timed out' ) );
+	}
+	if ( 'delete' === $op['op'] ) {
+		unset( $GLOBALS['files'][ $key ] );
+		return json_encode( array( 'ok' => true ) );
+	}
+	if ( 'info' === $op['op'] ) { return json_encode( array( 'ok' => true, 'found' => true, 'width' => 1000, 'height' => 800, 'format' => 'image/jpeg' ) ); }
+	// The reply of the images op in index/r2-ops.mjs: ok, one text per failed job, and the failed destinations.
+	if ( 'images' === $op['op'] ) {
+		if ( 'lost' === $GLOBALS['images'] ) { return json_encode( array( 'ok' => false, 'error' => 'timed out' ) ); }
+		$failed = array();
+		$keys   = array();
+		foreach ( $op['jobs'] as $j ) {
+			if ( ( $GLOBALS['refuse'][ $j['dest'] ] ?? 0 ) > 0 ) {
+				$failed[] = 'Error: put failed';
+				$keys[]   = $j['dest'];
+			} else {
+				$GLOBALS['files'][ $j['dest'] ] = 'size';
+			}
+		}
+		$out = array( 'ok' => true, 'failed' => $failed );
+		if ( 'old' !== $GLOBALS['images'] ) { $out['failedKeys'] = $keys; }
+		return json_encode( $out );
 	}
 	// 'release' answers only where the Worker keeps the reservation; approach A does not know it.
 	if ( 'release' === $op['op'] && $GLOBALS['worker_releases'] ) { return json_encode( array( 'ok' => true, 'released' => true ) ); }
@@ -52,11 +81,32 @@ class Fake_Db {
 }
 
 define( 'R2_UPLOADS', true );
-define( 'ABSPATH', '/wordpress/' );
+$abs = sys_get_temp_dir() . '/pf-refused-' . getmypid() . '/';
+mkdir( $abs . 'wp-includes', 0700, true );
+file_put_contents( $abs . 'wp-includes/class-wp-image-editor.php', '<?php
+class WP_Image_Editor {
+	protected $file; protected $size; protected $mime_type;
+	public function __construct( $file ) { $this->file = $file; }
+	protected function update_size( $w, $h ) { $this->size = array( "width" => (int) $w, "height" => (int) $h ); return true; }
+	protected function set_quality() { return true; }
+	protected function get_quality() { return 82; }
+	protected function get_output_format( $f = null, $m = null ) { return array( null, "jpg", "image/jpeg" ); }
+	public function generate_filename( $s = null, $d = null, $e = null ) { return dirname( $this->file ) . "/a-" . $this->size["width"] . "x" . $this->size["height"] . ".jpg"; }
+}' );
+define( 'ABSPATH', $abs );
+define( 'WPINC', 'wp-includes' );
+class WP_Error {}
+function is_wp_error( $v ) { return $v instanceof WP_Error; }
+function __( $s ) { return $s; }
+function wp_basename( $p ) { return basename( $p ); }
+function apply_filters( $hook, $value, ...$more ) { return apply_hook( $hook, $value, ...$more ); }
+function image_resize_dimensions( $w, $h, $max_w, $max_h ) { return array( 0, 0, 0, 0, $max_w, $max_h, $w, $h ); }
+function wp_get_attachment_metadata( $id ) { return $GLOBALS['stored']; }
+function wp_update_attachment_metadata( $id, $meta ) { $GLOBALS['stored'] = apply_hook( 'wp_update_attachment_metadata', $meta, $id ); return true; }
 define( 'WP_CONTENT_DIR', '/wordpress/wp-content' );
 $GLOBALS['hooks'] = array();
 function add_filter( $hook, $cb, $prio = 10, $args = 1 ) { $GLOBALS['hooks'][ $hook ][ $prio ][] = array( $cb, $args ); }
-function add_action( $hook, $cb, $prio = 10, $args = 1 ) {}
+function add_action( $hook, $cb, $prio = 10, $args = 1 ) { add_filter( $hook, $cb, $prio, $args ); }
 function apply_hook( $hook, $value, ...$more ) {
 	$by_prio = $GLOBALS['hooks'][ $hook ] ?? array();
 	ksort( $by_prio );
@@ -67,6 +117,7 @@ function apply_hook( $hook, $value, ...$more ) {
 }
 function get_attached_file( $id ) { return 'r2://uploads/2026/12/a.jpg'; }
 require __DIR__ . '/../php/r2-uploads.php';
+require __DIR__ . '/../php/cf-images-editor.php';
 
 function reset_world() {
 	global $wpdb;
@@ -75,7 +126,12 @@ function reset_world() {
 	$GLOBALS['refuse']          = array();
 	$GLOBALS['ops']             = array();
 	$GLOBALS['head_fails']      = false;
+	$GLOBALS['fail_after_copy'] = false;
 	$GLOBALS['worker_releases'] = false;
+	$GLOBALS['put_lands']       = false;
+	$GLOBALS['copy']            = 'ok';
+	$GLOBALS['images']          = 'new';
+	$GLOBALS['stored']          = null;
 	R2_Uploads_Stream::request_clear();
 	clearstatcache();
 }
@@ -165,6 +221,76 @@ foreach ( array( 'wp_generate_attachment_metadata', 'wp_update_attachment_metada
 	check( "$hook drops only the refused size", array_keys( apply_hook( $hook, $meta, 7 )['sizes'] ), array( 'medium' ) );
 }
 
+// 7. The image-service editor sends the sizes as one images op.
+$small = 'uploads/2026/12/a-150x150.jpg';
+$large = 'uploads/2026/12/a-300x300.jpg';
+function queued_sizes() {
+	$e = new CF_Images_Editor( 'r2://uploads/2026/12/a.jpg' );
+	$e->load();
+	return array( 'file' => '2026/12/a.jpg', 'sizes' => $e->multi_resize( array( 'thumbnail' => array( 'width' => 150, 'height' => 150 ), 'medium' => array( 'width' => 300, 'height' => 300 ) ) ) );
+}
+reset_world();
+$GLOBALS['refuse'][ $small ] = 99;
+check( 'images: a refused size is not listed', array_keys( apply_hook( 'wp_generate_attachment_metadata', queued_sizes(), 7 )['sizes'] ), array( 'medium' ) );
+reset_world();
+$GLOBALS['refuse'][ $small ] = 99;
+$GLOBALS['images']           = 'old';
+check( 'images: an engine that names no keys keeps the upload as it was', array_keys( apply_hook( 'wp_generate_attachment_metadata', queued_sizes(), 7 )['sizes'] ), array( 'thumbnail', 'medium' ) );
+reset_world();
+$GLOBALS['images']          = 'lost';
+$GLOBALS['files'][ $large ] = 'size';
+check( 'images: with no answer, only a size that is there stays', array_keys( apply_hook( 'wp_generate_attachment_metadata', queued_sizes(), 7 )['sizes'] ), array( 'medium' ) );
+// A resumed upload stores the sizes before the queue is sent, at shutdown.
+reset_world();
+$GLOBALS['refuse'][ $small ] = 99;
+wp_update_attachment_metadata( 7, queued_sizes() );
+apply_hook( 'shutdown', null );
+check( 'images: a size refused at shutdown leaves the stored list', array_keys( $GLOBALS['stored']['sizes'] ), array( 'medium' ) );
+
+// 8. The marker put lands and both answers are lost: the upload still finishes.
+$marker = "R2STAGED\n" . json_encode( array( 'key' => 'staging/x', 'size' => 5000, 'sniffed' => 'image/jpeg' ) );
+function staged_upload() {
+	global $tmp, $path, $marker;
+	file_put_contents( $tmp, $marker );
+	@copy( $tmp, $path );
+	file_put_contents( $tmp, 'jpeg bytes' );
+}
+reset_world();
+$GLOBALS['put_lands']      = true;
+$GLOBALS['refuse'][ $key ] = 99;
+staged_upload();
+check( 'large upload: a marker that landed is finished', array( isset( handled( $key )['error'] ), strlen( $GLOBALS['files'][ $key ] ) ), array( false, 5000 ) );
+
+// 9. The copy of a staged upload: delete only when a head shows the marker.
+foreach ( array(
+	'no answer, the marker is there' => array( 'lost', false, 1 ),
+	'no answer, the photo is there'  => array( 'landed', false, 0 ),
+	'no answer, the head fails'      => array( 'lost', true, 0 ),
+	'the staged object is not found' => array( 'notfound', false, 1 ),
+) as $label => list( $how, $no_head, $want ) ) {
+	reset_world();
+	staged_upload();
+	$GLOBALS['copy']            = $how;
+	$GLOBALS['fail_after_copy'] = $no_head;
+	$out = handled( $key );
+	check( "staged copy, $label: an error", isset( $out['error'] ), true );
+	check( "staged copy, $label: deletes", deletes(), $want );
+}
+
+// 10. Two size names can share one file.
+$shared = array( 'file' => '2026/12/a.jpg', 'sizes' => array( 'one' => array( 'file' => 'a-150x150.jpg' ), 'two' => array( 'file' => 'a-150x150.jpg' ) ) );
+foreach ( array( false, true ) as $no_head ) {
+	reset_world();
+	file_put_contents( "r2://$small", 'x' );
+	$GLOBALS['refuse'][ $small ] = 99;
+	@file_put_contents( "r2://$small", 'x' );
+	$GLOBALS['head_fails'] = $no_head;
+	check( $no_head ? 'shared file, the head fails: dropped' : 'shared file that is there: both sizes stay', array_keys( apply_hook( 'wp_generate_attachment_metadata', $shared, 7 )['sizes'] ), $no_head ? array() : array( 'one', 'two' ) );
+}
+
 unlink( $tmp );
+unlink( $abs . 'wp-includes/class-wp-image-editor.php' );
+rmdir( $abs . 'wp-includes' );
+rmdir( $abs );
 echo $fail ? "\n$fail CASE(S) FAILED\n" : "\nALL CASES PASS\n";
 exit( $fail ? 1 : 0 );

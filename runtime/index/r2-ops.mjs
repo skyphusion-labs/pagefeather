@@ -188,7 +188,9 @@ async function r2opInner(op, state, noteFailure) {
 			// Several Images jobs in parallel (sub-sizes of one upload).
 			const results = await Promise.allSettled((op.jobs || []).map((j) => imageJob(B, j, state)));
 			const failed = results.filter((x) => x.status === 'rejected').map((x) => String(x.reason));
-			return { ok: true, failed };
+			// #4919: PHP records these and does not list them as sizes. An older plugin reads only `failed`.
+			const failedKeys = (op.jobs || []).filter((j, i) => results[i].status === 'rejected').map((j) => j.dest);
+			return { ok: true, failed, failedKeys };
 		}
 		if (op.op === 'reserve' && dbState.sqlDb) {
 			// #946: one insert owns the name. releaseReservedKey drops that row when the file goes.

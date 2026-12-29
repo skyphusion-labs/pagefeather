@@ -190,6 +190,21 @@ test('release (#4919): D1 frees the row, and a site with no database says it has
 	assert.equal((await r2op({ op: 'release', key: KEY }, none)).ok, false);
 });
 
+test('images (#4919): the reply names the destinations that failed, and keeps the error texts', async () => {
+	const stream = () => new Response('x').body;
+	const image = { transform: () => image, output: async () => ({ response: () => new Response('out') }) };
+	const state = {
+		env: {
+			MEDIA: { get: async () => ({ body: stream() }), head: async () => null, put: async (k) => { if (k === OTHER) throw new Error('refused'); } },
+			IMAGES: { input: () => image },
+		},
+		dbState: {},
+		stats: { r2: {} },
+	};
+	const out = await r2op({ op: 'images', jobs: [{ src: 'a.jpg', dest: KEY, format: 'image/jpeg' }, { src: 'a.jpg', dest: OTHER, format: 'image/jpeg' }] }, state);
+	assert.deepEqual(out, { ok: true, failed: ['Error: refused'], failedKeys: [OTHER] });
+});
+
 // The same cases on node:sqlite when this Node has the builtin. The memory driver above is the gate.
 let DatabaseSync = null;
 try {

@@ -420,12 +420,12 @@ So whichever answers first wins. On stock WordPress on a local server, the tag c
 
 The engine runs PHP 8.3. On that version `copy()`, `file_put_contents()` and `move_uploaded_file()` return true when the write to R2 fails, and `fclose()` returns true on every version.
 
-WordPress media uploads, sideloads, `wp_upload_bits()` and large uploads report the failure as an upload error. A generated image size that R2 did not save is not listed. Two cases are not covered:
+WordPress media uploads, sideloads, `wp_upload_bits()` and large uploads report the failure as an upload error. A generated image size that R2 did not save is not listed, with the GD editor and with the Cloudflare Images editor. These cases are not covered:
 
 - A plugin that writes files under uploads itself, without these WordPress functions, gets success.
-- A `-scaled` or `-rotated` main image that R2 did not save stays the attached file ([#4954](https://github.com/skyphusion-labs/pagefeather/issues/4954)).
+- On a site with no image service, the GD editor writes images itself. A `-scaled` or `-rotated` main image that R2 did not save stays the attached file. An image edit (crop, rotate, scale) that R2 did not save shows "Image saved", and the attachment points to a file that is not in R2. The original stays, so a restore is possible ([#4954](https://github.com/skyphusion-labs/pagefeather/issues/4954)).
 
-When R2 does not answer, the upload is reported as an error, but the file can be in R2. Pagefeather does not delete it.
+When R2 does not answer, the upload can be reported as an error although the file is in R2. Pagefeather does not delete it. When R2 does not answer at all for a large upload, a small text file that points to the staged upload can stay at the public address of the file.
 
 ## Two upstream block-bindings image tests race the image load (#1400)
 

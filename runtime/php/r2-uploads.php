@@ -183,6 +183,14 @@ class R2_Uploads_Stream {
 	 */
 	private static $refused = array();
 
+	/** Attachment ids whose metadata went through the size filter in this request. */
+	public static $listed = array();
+
+	/** Did any put fail in this request? */
+	public static function any_refused() {
+		return (bool) self::$refused;
+	}
+
 	/** Did the last put of this key fail? */
 	public static function refused( $key ) {
 		return isset( self::$refused[ $key ] );
@@ -215,6 +223,7 @@ class R2_Uploads_Stream {
 		self::$prefix_key     = null;
 		self::$prefix_buf     = '';
 		self::$refused        = array();
+		self::$listed         = array();
 		self::$clear_armed    = false;
 	}
 
@@ -261,6 +270,16 @@ class R2_Uploads_Stream {
 			unset( self::$refused[ $op['key'] ] );
 		} elseif ( 'copy' === $op['op'] && $reply && ! empty( $reply['found'] ) ) {
 			unset( self::$refused[ $op['to'] ] );
+		} elseif ( 'images' === $op['op'] && ( ! $reply || isset( $reply['failedKeys'] ) ) ) {
+			// The image-service sizes. With no answer no destination is known. An older engine names no keys: it
+			// records nothing, as before.
+			foreach ( $op['jobs'] as $j ) {
+				if ( ! $reply || in_array( $j['dest'], $reply['failedKeys'], true ) ) {
+					self::$refused[ $j['dest'] ] = true;
+				} else {
+					unset( self::$refused[ $j['dest'] ] );
+				}
+			}
 		}
 		if ( 'head' === $op['op'] && $reply ) {
 			self::$heads[ $op['key'] ] = $reply;
@@ -955,17 +974,23 @@ add_filter(
 		}
 		// This covers media uploads, sideloads, wp_upload_bits() and the marker of a large upload (#4919).
 		$key = R2_Uploads_Stream::key( $upload['file'] );
-		if ( R2_Uploads_Stream::refused( $key ) ) {
-			R2_Uploads_Stream::release_name( $key );
-			return array( 'error' => 'The file could not be saved to R2. Upload it again.' );
-		}
+		// The marker comes first: its put can have landed with no answer, and then the upload finishes.
 		$m = skyphusion_r2_staged( $upload['file'] );
 		if ( ! $m ) {
+			if ( R2_Uploads_Stream::refused( $key ) ) {
+				R2_Uploads_Stream::release_name( $key );
+				return array( 'error' => 'The file could not be saved to R2. Upload it again.' );
+			}
 			return $upload;
 		}
 		$r = R2_Uploads_Stream::call( array( 'op' => 'copy', 'from' => $m['key'], 'to' => R2_Uploads_Stream::key( $upload['file'] ), 'type' => $upload['type'], 'move' => true ) );
 		if ( ! $r || ! $r['found'] ) {
-			@unlink( $upload['file'] );
+			// A copy with no answer can have landed. Delete only when a head shows the marker, not the photo: a
+			// marker is at most 4096 bytes (skyphusion_r2_staged) and a staged photo is larger (#4919).
+			$h = R2_Uploads_Stream::call( array( 'op' => 'head', 'key' => $key, 'bridge' => true ) );
+			if ( $h && ! empty( $h['found'] ) && (int) $h['size'] <= 4096 ) {
+				@unlink( $upload['file'] );
+			}
 			return array( 'error' => 'The staged upload was not found in R2.' );
 		}
 		return $upload;
@@ -978,12 +1003,20 @@ foreach ( array( 'wp_generate_attachment_metadata', 'wp_update_attachment_metada
 	add_filter(
 		$skyphusion_r2_hook,
 		function ( $metadata, $id ) {
+			R2_Uploads_Stream::$listed[ $id ] = true;
 			$file = empty( $metadata['sizes'] ) ? '' : (string) get_attached_file( $id );
 			if ( 0 !== strpos( $file, 'r2://' ) ) {
 				return $metadata;
 			}
 			foreach ( $metadata['sizes'] as $name => $size ) {
-				if ( isset( $size['file'] ) && R2_Uploads_Stream::refused( R2_Uploads_Stream::key( dirname( $file ) . '/' . $size['file'] ) ) ) {
+				$key = isset( $size['file'] ) ? R2_Uploads_Stream::key( dirname( $file ) . '/' . $size['file'] ) : '';
+				if ( '' === $key || ! R2_Uploads_Stream::refused( $key ) ) {
+					continue;
+				}
+				// Two sizes can share a file, and a put with no answer can have landed: the size stays when the
+				// object is there. A head with no answer drops it.
+				$h = R2_Uploads_Stream::call( array( 'op' => 'head', 'key' => $key, 'bridge' => true ) );
+				if ( ! $h || empty( $h['found'] ) ) {
 					unset( $metadata['sizes'][ $name ] );
 				}
 			}
@@ -993,6 +1026,24 @@ foreach ( array( 'wp_generate_attachment_metadata', 'wp_update_attachment_metada
 		2
 	);
 }
+
+// A resumed upload stores its sizes before the image-service queue is sent at shutdown (priority 0). Store them again
+// after it, so the filter above sees what failed.
+add_action(
+	'shutdown',
+	function () {
+		if ( ! R2_Uploads_Stream::any_refused() ) {
+			return;
+		}
+		foreach ( array_keys( R2_Uploads_Stream::$listed ) as $id ) {
+			$metadata = wp_get_attachment_metadata( $id, true );
+			if ( is_array( $metadata ) ) {
+				wp_update_attachment_metadata( $id, $metadata );
+			}
+		}
+	},
+	1
+);
 
 // WooCommerce's force download (WC_Download_Handler::parse_file_path) maps a file URL under the uploads baseurl to
 // the basedir, which is r2://uploads here, then keeps only the parsed PATH for a scheme that is not http, https or
