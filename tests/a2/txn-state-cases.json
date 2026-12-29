@@ -6,7 +6,11 @@
 		"/* a */ BEGIN",
 		"START -- x\nTRANSACTION",
 		"SET @@session.autocommit = OFF",
-		"SET autocommit=0"
+		"SET autocommit=0",
+		"SET autocommit=1-1",
+		"SET autocommit=0+0",
+		"SET autocommit=(SELECT 0)",
+		"SET @@autocommit=IF(1,0,1)"
 	],
 	"keeps": [
 		{
@@ -239,6 +243,36 @@
 			"sql": [
 				"SAVEPOINT s",
 				"ROLLBACK /* xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx */ TO s"
+			]
+		},
+		{
+			"name": "off, then autocommit=1-1",
+			"sql": [
+				"SET autocommit=0",
+				"SET autocommit=1-1"
+			]
+		},
+		{
+			"name": "off, then autocommit=@zero",
+			"sql": [
+				"SET @zero=0",
+				"SET autocommit=0",
+				"SET autocommit=@zero"
+			]
+		},
+		{
+			"name": "autocommit=@one then =1 commits nothing",
+			"sql": [
+				"SET @one=1",
+				"SET autocommit=@one",
+				"SET autocommit=1"
+			]
+		},
+		{
+			"name": "autocommit=@one, autocommit=1 in one SET",
+			"sql": [
+				"SET @one=1",
+				"SET autocommit=@one, autocommit=1"
 			]
 		}
 	],
@@ -651,6 +685,112 @@
 					"r",
 					"SET autocommit=1"
 				]
+			]
+		},
+		{
+			"name": "autocommit=1-1, then =1 clears it",
+			"steps": [
+				[
+					"r",
+					"SET autocommit=1-1"
+				],
+				[
+					"r",
+					"SET autocommit=1"
+				]
+			]
+		},
+		{
+			"name": "autocommit=1-1, =0, =1 commits",
+			"steps": [
+				[
+					"r",
+					"BEGIN"
+				],
+				[
+					"r",
+					"SET autocommit=1-1"
+				],
+				[
+					"r",
+					"SET autocommit=0"
+				],
+				[
+					"r",
+					"SET autocommit=1"
+				]
+			]
+		},
+		{
+			"name": "GLOBAL, not a literal, changes nothing",
+			"steps": [
+				[
+					"r",
+					"SET GLOBAL autocommit=0+1"
+				]
+			]
+		},
+		{
+			"name": "PERSIST, not a literal, changes nothing",
+			"steps": [
+				[
+					"r",
+					"SET PERSIST autocommit=0+1"
+				]
+			]
+		},
+		{
+			"name": "a user variable, not a literal, changes nothing",
+			"steps": [
+				[
+					"r",
+					"SET @autocommit=1-1"
+				]
+			]
+		}
+	],
+	"unsure": [
+		{
+			"name": "on, then DEFAULT",
+			"sql": [
+				"SET autocommit=DEFAULT"
+			]
+		},
+		{
+			"name": "on, then a variable that is 1",
+			"sql": [
+				"SET @one=1",
+				"SET autocommit=@one"
+			]
+		},
+		{
+			"name": "on, then an expression that is 1",
+			"sql": [
+				"SET autocommit=0+1"
+			]
+		},
+		{
+			"name": "off, then DEFAULT",
+			"sql": [
+				"SET autocommit=0",
+				"SET autocommit=DEFAULT"
+			]
+		},
+		{
+			"name": "off, then a variable that is 1",
+			"sql": [
+				"SET @one=1",
+				"SET autocommit=0",
+				"SET autocommit=@one"
+			]
+		},
+		{
+			"name": "off, then a variable that is 0, then =1",
+			"sql": [
+				"SET @zero=0",
+				"BEGIN",
+				"SET autocommit=@zero",
+				"SET autocommit=1"
 			]
 		}
 	]

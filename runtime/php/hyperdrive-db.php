@@ -75,7 +75,9 @@ function skyphusion_hd_txn_code( $sql ) {
 
 /**
  * The session's autocommit after `SET <list>`: each assignment in order. GLOBAL, PERSIST and PERSIST_ONLY do not change
- * the session, and the word holds for the names after it that have none (@@ does not). Only a complete literal counts.
+ * the session, and the word holds for the names after it that have none (@@ does not). A session value that is not a
+ * complete literal leaves `manual` as 'doubt': it counts as off, but a later 1 is not taken to commit (it may have been
+ * on all along).
  */
 function skyphusion_hd_txn_set( $list ) {
 	$state = &skyphusion_hd_txn();
@@ -88,16 +90,20 @@ function skyphusion_hd_txn_set( $list ) {
 			$word = strtolower( $w[1] );
 			$item = substr( $item, strlen( $w[0] ) );
 		}
-		if ( ! preg_match( '~^\s*(?:(@@)\s*(?:(global|persist_only|persist|session|local)\s*\.\s*)?)?autocommit\s*:?=\s*([\'"]?)(0|1|off|on|false|true)\3\s*$~i', $item, $v ) ) {
+		if ( ! preg_match( '~^\s*(?:(@@)\s*(?:(global|persist_only|persist|session|local)\s*\.\s*)?)?autocommit\s*:?=(.*)$~is', $item, $v ) ) {
 			continue;
 		}
 		$scope = '' !== $v[2] ? strtolower( $v[2] ) : ( '@@' === $v[1] ? 'session' : $word );
 		if ( 'session' !== $scope && 'local' !== $scope ) {
 			continue;
 		}
-		$manual = in_array( strtolower( $v[4] ), array( '0', 'off', 'false' ), true );
+		if ( ! preg_match( '~^\s*([\'"]?)(0|1|off|on|false|true)\1\s*$~i', $v[3], $literal ) ) {
+			$state['manual'] = 'doubt';
+			continue;
+		}
+		$manual = in_array( strtolower( $literal[2] ), array( '0', 'off', 'false' ), true );
 		// Turning autocommit back on commits; setting it to 1 when it is 1 does not.
-		if ( $state['manual'] && ! $manual ) {
+		if ( true === $state['manual'] && ! $manual ) {
 			$state['open'] = false;
 		}
 		$state['manual'] = $manual;

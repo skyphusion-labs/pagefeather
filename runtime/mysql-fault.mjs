@@ -69,7 +69,9 @@ const txnCode = (sql) => sql.replace(TXN_NOISE, (_, quoted) => {
 	return /^.(0|1|off|on|false|true).$/i.test(quoted) ? quoted : "''";
 });
 // The session's autocommit after `SET <list>`: each assignment in order. GLOBAL, PERSIST and PERSIST_ONLY do not change
-// the session, and the word holds for the names after it that have none (@@ does not). Only a complete literal counts.
+// the session, and the word holds for the names after it that have none (@@ does not). A session value that is not a
+// complete literal leaves `manual` as 'doubt': it counts as off, but a later 1 is not taken to commit (it may have
+// been on all along).
 function txnSet(list, { open, manual }) {
 	let s = list;
 	for (let before; before !== s;) { before = s; s = s.replace(/\([^()]*\)/g, '_'); }
@@ -77,18 +79,20 @@ function txnSet(list, { open, manual }) {
 	for (let item of s.replace(/;\s*$/, '').split(',')) {
 		const w = /^\s*(global|persist_only|persist|session|local)\s+/i.exec(item);
 		if (w) { word = w[1].toLowerCase(); item = item.slice(w[0].length); }
-		const v = /^\s*(?:@@\s*(?:(global|persist_only|persist|session|local)\s*\.\s*)?)?autocommit\s*:?=\s*(['"]?)(0|1|off|on|false|true)\2\s*$/i.exec(item);
+		const v = /^\s*(?:@@\s*(?:(global|persist_only|persist|session|local)\s*\.\s*)?)?autocommit\s*:?=([\s\S]*)$/i.exec(item);
 		if (!v) continue;
 		const scope = v[1]?.toLowerCase() ?? (item.trimStart().startsWith('@@') ? 'session' : word);
 		if (scope !== 'session' && scope !== 'local') continue;
-		const off = ['0', 'off', 'false'].includes(v[3].toLowerCase());
+		const literal = /^\s*(['"]?)(0|1|off|on|false|true)\1\s*$/i.exec(v[2]);
+		if (!literal) { manual = 'doubt'; continue; }
+		const off = ['0', 'off', 'false'].includes(literal[2].toLowerCase());
 		// Turning autocommit back on commits; setting it to 1 when it is 1 does not.
-		if (manual && !off) open = false;
+		if (manual === true && !off) open = false;
 		manual = off;
 	}
 	return { open, manual };
 }
-/** The state after `sql`: open (BEGIN) and manual (autocommit is off). */
+/** The state after `sql`: open (BEGIN) and manual (autocommit is off: false, true or 'doubt'). */
 export function txnAfter(sql, { open, manual }) {
 	const text = String(sql).replace(TXN_LEAD, '');
 	const m = /^(start|begin|commit|rollback|set|create|alter|drop|rename|truncate|lock)\b/i.exec(text);

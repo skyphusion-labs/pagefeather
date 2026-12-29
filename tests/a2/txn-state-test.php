@@ -199,6 +199,15 @@ foreach ( $KEEPS as $name => $statements ) {
 	check( "$name: ROLLBACK removes the row written after it", committed(), 0 );
 }
 
+// ---- In doubt: MySQL may have closed it, so only what is sent is checked -----
+foreach ( array_column( $CASES['unsure'], 'sql', 'name' ) as $name => $statements ) {
+	fresh();
+	foreach ( $statements as $s ) {
+		r( $s );
+	}
+	check( "$name: in doubt, no BEGIN is sent", paged(), AS_OPEN );
+}
+
 // ---- What closes it: the next paged query pins its own connection again -----
 foreach ( array_column( $CASES['closes'], 'steps', 'name' ) as $name => $steps ) {
 	fresh();

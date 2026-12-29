@@ -277,6 +277,7 @@ const TXN = JSON.parse(readFileSync(new URL('../../tests/a2/txn-state-cases.json
 for (const [name, statements, open] of [
 	...TXN.begins.map((sql) => [JSON.stringify(sql), [sql], true]),
 	...TXN.keeps.map((c) => [c.name, ['BEGIN', ...c.sql], true]),
+	...TXN.unsure.map((c) => [c.name, c.sql, true]),
 	...TXN.closes.map((c) => [c.name, c.steps.map(([, sql]) => sql), false]),
 ]) {
 	live(`#4899 ${name}: the bridge says the transaction is ${open ? 'open' : 'closed'}`, async () => {

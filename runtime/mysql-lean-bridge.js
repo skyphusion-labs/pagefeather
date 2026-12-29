@@ -166,7 +166,7 @@ export async function mysqlQuery(env, m) {
 	}
 	if (timedOut) {
 		dropDead(conn);
-		log({ '@event': 'query-timeout', m: 'query-timeout', ms, inTx: inTx || manualCommit, write: !retryableRead(sql, tempTables) });
+		log({ '@event': 'query-timeout', m: 'query-timeout', ms, inTx: Boolean(inTx || manualCommit), write: !retryableRead(sql, tempTables) });
 		if (inTx || manualCommit) {
 			lostInTx = true;
 			inTx = false;
