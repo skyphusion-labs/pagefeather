@@ -83,6 +83,13 @@ check( 'the name reservation stays', $wpdb->queries, 0 );
 $GLOBALS['files'] = array();
 check( 'rename of a missing file to its own name fails', @rename( $a, $a ), false );
 
+// The head asks the Worker: a found answer that PHP holds is not enough.
+$GLOBALS['files'] = array( 'uploads/2026/a.txt' => 'abc' );
+R2_Uploads_Stream::request_clear();
+check( 'the file is seen first', file_exists( $a ), true );
+$GLOBALS['files'] = array(); // removed behind PHP
+check( 'rename of a file that is gone to its own name fails', @rename( $a, $a ), false );
+
 // The dot segment is one key for every operation, not for rename alone.
 $GLOBALS['writes'] = array();
 file_put_contents( 'r2://uploads/./b.txt', 'xy' );
