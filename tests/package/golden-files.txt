@@ -32,6 +32,7 @@ deploy/provision/discovery.mjs
 deploy/provision/dns-wait.mjs
 deploy/provision/edge-adapter.mjs
 deploy/provision/effective.mjs
+deploy/provision/engine-tables.mjs
 deploy/provision/grammar.mjs
 deploy/provision/hyperdrive-gate.mjs
 deploy/provision/hyperdrive-sql-modes.json

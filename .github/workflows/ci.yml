@@ -644,7 +644,6 @@ jobs:
           node --test runtime/tests/ocv-missing.test.mjs
           node --test runtime/tests/remote-perf-boot.test.mjs
           node --test runtime/tests/boot-routes-end-packs.test.mjs
-          node --test runtime/tests/engine-tables.test.mjs
       - name: A failed code lock check prints its reason (#4962)
         run: node --test runtime/tests/code-lock-why.test.mjs
       - name: WP-CLI allowlist under the code lock (issue #1258)
@@ -731,6 +730,9 @@ jobs:
         # db-bridge.mjs is imported under node: sqlStatement, sqlRun, the txn closes, dumpTo and importInto run on node:sqlite behind
         # the Durable Object's sql shape, with a fake undo log, a fault object and a stats object. The test also pins the index.js call sites by count.
         run: node --test runtime/tests/db-bridge.test.mjs
+      - name: An engine-only database takes a restore, on node:sqlite (#3807)
+        # It imports db-bridge.mjs and object-request.mjs (pure.mjs, fflate), so it runs after the installs above.
+        run: node --test runtime/tests/engine-tables.test.mjs
       - name: The cron leg of the engine, run as code, and the CRON_TEST_FATAL hook (#1997)
         # cron.mjs is imported under node and each export is called with a fake context and a fake php. The test also pins the
         # CRON_TEST_FATAL hook (on renders the fatal, off renders the comment, a context with no env accessor throws). cron.mjs
