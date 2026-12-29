@@ -91,8 +91,13 @@ export async function r2op(op, state, noteFailure) {
 
 // #4888: a commit point that fails is a failed request: nothing is deleted or replaced, and the answer is not 2xx. A
 // text that is not a platform failure would take wpdb's path and answer 2xx, so it gets a fixed text. No key in it.
-function noteCommitFailure(noteFailure, sql, e) {
+function noteCommitFailure(noteFailure, sql, e, keys) {
 	const error = String((e && e.message) || e);
+	// The log keeps the cause, which the failure may not: the file keys and quoted values are taken out, then it is cut.
+	let cause = error;
+	for (const k of keys) if (k) cause = cause.split(String(k)).join('?');
+	cause = cause.replace(/'[^']*'|"[^"]*"/g, '?').slice(0, 200);
+	console.log(JSON.stringify({ '@event': 'r2-commit-point-failed', m: 'r2-commit-point-failed', op: sql, error: cause }));
 	noteFailure?.({ sql, error: isPlatformFailure({ error, src: 'storage' }) ? error : 'commit point failed', src: 'storage' });
 }
 
@@ -129,7 +134,7 @@ async function r2opInner(op, state, noteFailure) {
 			try {
 				if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-copy'); // #352: may replace bytes
 			} catch (e) {
-				noteCommitFailure(noteFailure, 'r2-copy', e);
+				noteCommitFailure(noteFailure, 'r2-copy', e, [op.to, op.from]);
 				throw e;
 			}
 			const o = await B.get(op.from);
@@ -147,7 +152,7 @@ async function r2opInner(op, state, noteFailure) {
 			try {
 				if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-delete'); // #352: the bytes are gone
 			} catch (e) {
-				noteCommitFailure(noteFailure, 'r2-delete', e);
+				noteCommitFailure(noteFailure, 'r2-delete', e, [op.key]);
 				throw e;
 			}
 			await releaseReservedKey(op.key, state);

@@ -136,3 +136,18 @@ for (const [name, [op, kind, after]] of Object.entries(OPS)) {
 		assert.equal(r.noted[0].error, 'commit point failed');
 	});
 }
+
+// The operator needs the cause, also when the failure holds the fixed text. No file key and no customer value in it.
+for (const [name, [op, kind]] of Object.entries(OPS)) {
+	test(`#4888 a failed commit point on an R2 ${name} logs one line with the cause, cut, with no file key and no value`, async (t) => {
+		const cause = `no such table: _wp_undo near 'jane@example.com' for ${KEY} ${'x'.repeat(500)}`;
+		const r = await request(t, op, cause);
+		const lines = r.lines.filter((l) => l.includes('r2-commit-point-failed'));
+		assert.equal(lines.length, 1);
+		const line = JSON.parse(lines[0]);
+		assert.deepEqual([line['@event'], line.op], ['r2-commit-point-failed', kind]);
+		assert.ok(line.error.startsWith('no such table: _wp_undo near '), line.error);
+		assert.ok(line.error.length <= 200, String(line.error.length));
+		assert.ok(!lines[0].includes('customer-name') && !lines[0].includes('jane@'), lines[0]);
+	});
+}
