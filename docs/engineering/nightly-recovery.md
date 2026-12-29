@@ -14,6 +14,10 @@ At 4ae2849e the three calls gave these results.
 The issue number is local to the test. Green leaves an open issue for review.
 The test cannot check API permissions or concurrent runs. See #2645.
 
+A second case makes the issue search fail (#4763). The step then opens the issue
+and exits 1. A second open issue with the same title is possible after a failed
+search. When the query for the runs fails, the job is red and opens no issue.
+
 ## Live history
 
 The bot opened [#2657](https://github.com/skyphusion-labs/pagefeather/issues/2657)

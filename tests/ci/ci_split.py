@@ -306,7 +306,7 @@ def triggers_ok(text):
 # ci-nightly-check.yml (#2632) holds a write token on a schedule: its whole file is pinned. A change to it is a reviewed
 # change to this constant in the same PR (the sha256 of the file bytes: shasum -a 256 .github/workflows/ci-nightly-check.yml).
 NIGHTLY_FILE = "ci-nightly-check.yml"
-NIGHTLY_SHA256 = "026cbfd59c73a29f425ea6be213c3458e7cf1a1f97bc83abfaacd8d37f99e7ea"
+NIGHTLY_SHA256 = "4ede74f4e6570d18b2122e0b083f7a2f1f8787dfa8950b6350a0a450dc94ba2f"
 LINE_SEPARATORS = re.compile("[\u2028\u2029\u0085\r]")
 
 
