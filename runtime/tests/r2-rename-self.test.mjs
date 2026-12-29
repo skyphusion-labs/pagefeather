@@ -61,6 +61,7 @@ for (const [name, op] of Object.entries({
 	'a delete': { op: 'delete', key: DOTDOT },
 	'a head': { op: 'head', key: DOTDOT },
 	'a listing': { op: 'list', prefix: 'uploads/2026/..' },
+	'a release of its name': { op: 'release', key: DOTDOT }, // #4919: the op of a failed upload
 })) {
 	test(`#4949 ${name} with a .. part is refused and changes nothing`, async () => {
 		const w = world();
