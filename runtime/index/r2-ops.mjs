@@ -208,6 +208,14 @@ async function r2opInner(op, state, noteFailure) {
 			const r = await state.env.DB.prepare(RESERVE_INSERT).bind(op.key, Date.now()).run();
 			return { ok: true, reserved: r.meta.changes === 1 };
 		}
+		if (op.op === 'release') {
+			// #4919: PHP reports a failed upload. The name is free only when a head answers and finds no object;
+			// a head that throws keeps it. No object is deleted. Approach A keeps the name in PHP, as for reserve.
+			if (!dbState.sqlDb && !state.env.DB) return { ok: false, error: 'unknown r2 op release' };
+			const released = !(await B.head(op.key));
+			if (released) await releaseReservedKey(op.key, state);
+			return { ok: true, released };
+		}
 		if (op.op === 'list') {
 			const l = await B.list({ prefix: op.prefix, delimiter: '/', limit: op.limit || 1000 });
 			const out = { ok: true, keys: l.objects.map((o) => o.key), prefixes: l.delimitedPrefixes };

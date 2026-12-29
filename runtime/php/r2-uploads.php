@@ -176,6 +176,35 @@ class R2_Uploads_Stream {
 		register_shutdown_function( array( __CLASS__, 'request_clear' ) );
 	}
 
+	/**
+	 * Keys whose put failed in this request: R2 refused it, or did not answer, so nobody knows that the object
+	 * is there. PHP 8.3 copy(), file_put_contents() and move_uploaded_file() still return true. A later put or
+	 * copy to the key that succeeds removes it. The WordPress upload hooks below report it (#4919).
+	 */
+	private static $refused = array();
+
+	/** Did the last put of this key fail? */
+	public static function refused( $key ) {
+		return isset( self::$refused[ $key ] );
+	}
+
+	/**
+	 * Free the reserved name of an upload that failed, only when a head answers and finds no object. No object is
+	 * deleted: a put with no answer can have written it, and a custom name callback can give the name of a file
+	 * that exists. A head with no answer keeps the name.
+	 */
+	public static function release_name( $key ) {
+		// The Worker heads and releases in one operation.
+		if ( self::call( array( 'op' => 'release', 'key' => $key ) ) ) {
+			return;
+		}
+		// Approach A has no reservation in the Worker: the name is an option row.
+		$h = self::call( array( 'op' => 'head', 'key' => $key, 'bridge' => true ) );
+		if ( $h && empty( $h['found'] ) ) {
+			self::release_fallback( $key );
+		}
+	}
+
 	/** Drop the stat map, head cache, directory marks, and prefix bytes. The next request must not see them. */
 	public static function request_clear() {
 		self::$heads          = array();
@@ -185,6 +214,7 @@ class R2_Uploads_Stream {
 		self::$list_complete  = array();
 		self::$prefix_key     = null;
 		self::$prefix_buf     = '';
+		self::$refused        = array();
 		self::$clear_armed    = false;
 	}
 
@@ -225,6 +255,13 @@ class R2_Uploads_Stream {
 			self::trace_record( $op, ( microtime( true ) - $t0 ) * 1000 );
 		}
 		$reply = ( is_array( $reply ) && ! empty( $reply['ok'] ) ) ? $reply : null;
+		if ( 'put' === $op['op'] && ! $reply ) {
+			self::$refused[ $op['key'] ] = true;
+		} elseif ( 'put' === $op['op'] ) {
+			unset( self::$refused[ $op['key'] ] );
+		} elseif ( 'copy' === $op['op'] && $reply && ! empty( $reply['found'] ) ) {
+			unset( self::$refused[ $op['to'] ] );
+		}
 		if ( 'head' === $op['op'] && $reply ) {
 			self::$heads[ $op['key'] ] = $reply;
 			if ( ! empty( $reply['found'] ) ) {
@@ -916,6 +953,12 @@ add_filter(
 		if ( empty( $upload['file'] ) || 0 !== strpos( $upload['file'], 'r2://' ) ) {
 			return $upload;
 		}
+		// This covers media uploads, sideloads, wp_upload_bits() and the marker of a large upload (#4919).
+		$key = R2_Uploads_Stream::key( $upload['file'] );
+		if ( R2_Uploads_Stream::refused( $key ) ) {
+			R2_Uploads_Stream::release_name( $key );
+			return array( 'error' => 'The file could not be saved to R2. Upload it again.' );
+		}
 		$m = skyphusion_r2_staged( $upload['file'] );
 		if ( ! $m ) {
 			return $upload;
@@ -928,6 +971,28 @@ add_filter(
 		return $upload;
 	}
 );
+
+// A generated size that R2 did not take is not listed (#4919). WordPress stores the metadata through one of these
+// two filters. Priority 5: after the image-service editor has made its queued sizes, before others read the list.
+foreach ( array( 'wp_generate_attachment_metadata', 'wp_update_attachment_metadata' ) as $skyphusion_r2_hook ) {
+	add_filter(
+		$skyphusion_r2_hook,
+		function ( $metadata, $id ) {
+			$file = empty( $metadata['sizes'] ) ? '' : (string) get_attached_file( $id );
+			if ( 0 !== strpos( $file, 'r2://' ) ) {
+				return $metadata;
+			}
+			foreach ( $metadata['sizes'] as $name => $size ) {
+				if ( isset( $size['file'] ) && R2_Uploads_Stream::refused( R2_Uploads_Stream::key( dirname( $file ) . '/' . $size['file'] ) ) ) {
+					unset( $metadata['sizes'][ $name ] );
+				}
+			}
+			return $metadata;
+		},
+		5,
+		2
+	);
+}
 
 // WooCommerce's force download (WC_Download_Handler::parse_file_path) maps a file URL under the uploads baseurl to
 // the basedir, which is r2://uploads here, then keeps only the parsed PATH for a scheme that is not http, https or

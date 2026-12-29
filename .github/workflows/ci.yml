@@ -751,6 +751,8 @@ jobs:
         # A list marks a missing name absent only when truncated is boolean false.
         # The prefix buffer and the stat map clear at request end.
         run: php runtime/tests/r2-stat-cache-test.php
+      - name: A put that R2 refuses is an upload error, and no object is deleted (#4919)
+        run: php runtime/tests/r2-refused-put-test.php
       - name: "A downloadable product file stored in R2 opens through WooCommerce's force download"
         run: php runtime/tests/wc-download-path-test.php
       - name: A deleted upload frees its reserved file name (#946)

@@ -74,6 +74,7 @@ test('r2opInner refuses put, copy and delete under _build/ and writes nothing', 
 			{ op: 'copy', from: k, to: 'uploads/b.jpg', move: true },
 			{ op: 'delete', key: k },
 			{ op: 'reserve', key: k },
+			{ op: 'release', key: k },
 			{ op: 'image', src: 'uploads/a.jpg', dest: k },
 			{ op: 'images', jobs: [{ src: 'uploads/a.jpg', dest: k }] },
 		];

@@ -416,6 +416,17 @@ So whichever answers first wins. On stock WordPress on a local server, the tag c
 
 **What to do:** after you add a new tag, wait until the editor has finished saving it (about a second) before you click Publish. Or check the Tags box after the first save, and save again if the tag is missing. Tags that already exist are not affected: their ids are known at once.
 
+## A plugin that writes its own files can report success when R2 did not save them (#4919)
+
+The engine runs PHP 8.3. On that version `copy()`, `file_put_contents()` and `move_uploaded_file()` return true when the write to R2 fails, and `fclose()` returns true on every version.
+
+WordPress media uploads, sideloads, `wp_upload_bits()` and large uploads report the failure as an upload error. A generated image size that R2 did not save is not listed. Two cases are not covered:
+
+- A plugin that writes files under uploads itself, without these WordPress functions, gets success.
+- A `-scaled` or `-rotated` main image that R2 did not save stays the attached file ([#4954](https://github.com/skyphusion-labs/pagefeather/issues/4954)).
+
+When R2 does not answer, the upload is reported as an error, but the file can be in R2. Pagefeather does not delete it.
+
 ## Two upstream block-bindings image tests race the image load (#1400)
 
 **What this is:** two Gutenberg end-to-end tests are excluded from our runs. They test the test, not the site: no editor behaviour you can see is wrong. They are "Registered sources > getValues > should show the returned values in image attributes" and "... setValues > should be possible to edit the value of the text custom field from the image alt", in `custom-sources.spec.js`. The block binding itself works on our sites: the bound values reach the image every time.

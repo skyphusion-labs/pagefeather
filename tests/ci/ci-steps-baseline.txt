@@ -53,6 +53,7 @@ No Durable Object migration deletes or renames PhpRuntime (#1812)
 A new month upload returns JSON with no chmod warning (issue #594)
 R2 bridge per-call trace is operator-only and keeps no file names (#1424)
 R2 stat cache keeps a real head and a short list (#1424)
+A put that R2 refuses is an upload error, and no object is deleted (#4919)
 A downloadable product file stored in R2 opens through WooCommerce's force download
 A deleted upload frees its reserved file name (#946)
 A file is not opened for writing while an earlier delete of it is out (#4913)

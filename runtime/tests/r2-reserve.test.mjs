@@ -3,6 +3,7 @@
 // delete and move branches are checked as shipped source. The reserve and
 // release functions run here against a SQL driver.
 //   node --test runtime/tests/r2-reserve.test.mjs
+import { r2op } from '../index/r2-ops.mjs';
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -159,6 +160,34 @@ test('the worker frees the name before it deletes the object, on delete and on m
 	const php = readFileSync(new URL('../php/r2-uploads.php', import.meta.url), 'utf8');
 	const hook = php.match(/add_filter\(\s*'wp_unique_filename',[\s\S]*?(\d+),\s*3\s*\);/);
 	assert.equal(hook && hook[1], '100', 'the reserve filter must run after the WordPress 7.1 sub-size filter');
+});
+
+test('release (#4919): the name is freed only when a head answers and finds no object, and nothing is deleted', async () => {
+	for (const [label, head, released] of [
+		['no object', async () => null, true],
+		['the object is there', async () => ({ size: 1 }), false],
+		['the head fails', async () => { throw new Error('timed out'); }, null],
+	]) {
+		const db = memorySql();
+		assert.equal(reserve(db, KEY, false), true);
+		const deleted = [];
+		const state = { env: { MEDIA: { head, delete: async (k) => deleted.push(k) } }, dbState: { sqlDb: db }, stats: { r2: {} } };
+		const out = await r2op({ op: 'release', key: KEY }, state);
+		assert.equal(out.ok, released !== null, label);
+		if (released !== null) assert.equal(out.released, released, label);
+		assert.equal(db.seen.includes(RESERVE_DELETE), released === true, label);
+		assert.deepEqual(deleted, [], label);
+	}
+});
+
+test('release (#4919): D1 frees the row, and a site with no database says it has no reservation', async () => {
+	const bound = [];
+	const DB = { prepare: (sql) => ({ bind: (k) => ({ run: async () => { bound.push([sql, k]); } }) }) };
+	const state = { env: { DB, MEDIA: { head: async () => null } }, dbState: {}, stats: { r2: {} } };
+	assert.deepEqual(await r2op({ op: 'release', key: KEY }, state), { ok: true, released: true });
+	assert.deepEqual(bound, [[RESERVE_DELETE, KEY]]);
+	const none = { env: { MEDIA: { head: async () => null } }, dbState: {}, stats: { r2: {} } };
+	assert.equal((await r2op({ op: 'release', key: KEY }, none)).ok, false);
 });
 
 // The same cases on node:sqlite when this Node has the builtin. The memory driver above is the gate.
