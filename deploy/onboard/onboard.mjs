@@ -125,12 +125,14 @@ function requireEnv(env, keys, provider) {
 export function makeRunner() {
   return (cmd, args, { cwd, input, env, timeout } = {}) => new Promise((resolve, reject) => {
     if (!env || typeof env !== 'object') { reject(new Error(`run ${cmd}: no env passed; a child gets an explicit allowlisted env, never the inherited one`)); return; }
-    const p = spawn(cmd, args, { cwd, env, timeout, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'pipe'] });
+    const p = spawn(cmd, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    // Our own timer, not the spawn option: Node 22 keeps the option's timer running when cmd is not installed (#4998).
+    const timer = timeout ? setTimeout(() => p.kill('SIGKILL'), timeout) : undefined;
     let stdout = '', stderr = '';
     p.stdout.on('data', (d) => { stdout += d; });
     p.stderr.on('data', (d) => { stderr += d; });
     p.on('error', reject);
-    p.on('close', (code) => resolve({ code, stdout, stderr }));
+    p.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
     p.stdin.on('error', (e) => { if (e.code !== 'EPIPE') reject(e); });
     p.stdin.end(input);
   });
