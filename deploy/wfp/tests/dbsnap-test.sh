@@ -9,6 +9,10 @@
 #   export-500         exit 1, stage export
 #   readback-truncate  exit 1, stage readback (stored bytes != sent: not trusted)
 #   put-500            exit 1, stage put (the PUT failure is named, not read as a bad readback)
+#   export-error       exit 1, stage check, nothing stored (#4861: the export failed part way)
+#   export-noend       exit 1, stage check, nothing stored (#4861: the export has no end line)
+#   a broken object    dbrestore exit 1, stage check, no /_dbimport call; the refusal is a fixed
+#                      text with a line NUMBER, never a line (dump lines hold hashes and addresses)
 #   import-error       dbrestore exit 1, stage import
 #   big restore        dbrestore exit 0 in parts under the 2 MiB cap: replace=1 first,
 #                      append=1 after, every line sent once (#287: one request was 413)
@@ -39,6 +43,51 @@ for c in ok:0:true big:0:'"rows": 40000' export-empty:1:export export-500:1:expo
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
   if [ "$got" = "$rc" ] && printf '%s' "$out" | grep -q "$want"; then echo "PASS dbsnapshot $mode"; else echo "FAIL dbsnapshot $mode: exit $got, $out (want exit $rc, \"$want\")"; fails=$((fails + 1)); fi
 done
+# #4861: a broken export is never stored. The answer is compared with a constant: no dump text in it.
+for c in 'export-error:line 4 is an error line' 'export-noend:no end line: the last line is line 3'; do
+  mode=${c%%:*}; why=${c#*:}
+  pid=$(start "$mode"); U="http://127.0.0.1:$(cat "$T/port")"
+  out=$(snap "$U" "k1.ndjson"); got=$?
+  stored=$(curl -q -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:auto:s3 -u k:s "$U/b/_snapshots/k1.ndjson")
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  exp="{\"ok\": false, \"stage\": \"check\", \"error\": \"$why\"}"
+  ok "#4861 dbsnapshot $mode: exit 1, stage check, nothing stored (exit $got, object $stored, $out)" "$([ "$got" = 1 ] && [ "$stored" = 404 ] && [ "$out" = "$exp" ] && echo 1 || echo 0)"
+done
+# #4861: a broken object that is already stored is refused before part 0, so nothing is dropped.
+NEXT='nothing was sent, so the site database was not changed. Restore an older _snapshots/auto/ key, or use Cloudflare point-in-time recovery. A site update rollback can still deploy the old code, on the data as it is now.'
+pid=$(start ok); U="http://127.0.0.1:$(cat "$T/port")"
+put() { printf '%b' "$2" | curl -q -s -o /dev/null --aws-sigv4 aws:amz:auto:s3 -u k:s -X PUT --data-binary @- "$U/b/_snapshots/$1"; }
+C='{"sql":"CREATE TABLE wp_users (h)"}\n'
+I='{"sql":"INSERT INTO wp_users VALUES (?)","params":["PLANTED-HASH"]}\n'
+refused() { # refused <key> <dump> <reason>
+  put "$1" "$2"; local r rr p
+  r=$(DBIMPORT_PART_BYTES=130 restore "$U" "$1"); rr=$?; p=$(curl -q -s "$U/_parts")
+  local exp="{\"ok\": false, \"stage\": \"check\", \"error\": \"$3\", \"next\": \"$NEXT\"}"
+  ok "#4861 dbrestore $1: exit 1, stage check, no /_dbimport call ($r; parts $p)" "$([ "$rr" = 1 ] && [ "$p" = "[]" ] && [ "$r" = "$exp" ] && echo 1 || echo 0)"
+}
+refused error-line "$C$I"'{"error":"PLANTED-HASH out of memory"}\n' 'line 3 is an error line'
+refused no-end "$C$I" 'no end line: the last line is line 2'
+refused cut-line "$C$I"'{"sql":"INSERT INTO wp_users PLANTED-HASH' 'line 3 is not a JSON object'
+refused not-object "$C"'["PLANTED-HASH"]\n{"end":true,"rows":0}\n' 'line 2 is not a JSON object'
+refused no-sql "$C"'{"params":["PLANTED-HASH"]}\n{"end":true,"rows":0}\n' 'line 2 has no SQL'
+refused end-early "$C"'{"end":true,"rows":0}\n'"$I"'{"end":true,"rows":1}\n' 'line 2 is an end line before the last line'
+refused rows-short "$C$I"'{"end":true,"rows":2}\n' 'the end line (line 3) says 2 rows, the dump has 1 INSERT lines'
+refused rows-text "$C$I"'{"end":true,"rows":"PLANTED-HASH"}\n' 'the end line (line 3) has no row count'
+refused end-false "$C"'{"end":false,"rows":0}\n' 'line 2 is an end line that does not say true'
+# Text that only looks like a marker is data: the parsed line decides, not a text search.
+put words "$C"'{"sql":"INSERT INTO wp_users VALUES (?)","params":["{\\"error\\":1} {\\"end\\":true}"]}\n\n{"end":true,"rows":1}\n\n'
+r=$(restore "$U" words); rr=$?; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+ok "#4861 a row whose value holds error and end text restores ($r)" "$([ "$rr" = 0 ] && echo 1 || echo 0)"
+# #4861: after the last part /_dbcounts is compared with the dump. A difference is a warning: a live site writes again.
+for c in 'ok:same' 'extra-row:differ'; do
+  mode=${c%%:*}; want=${c#*:}
+  pid=$(start "$mode"); U="http://127.0.0.1:$(cat "$T/port")"; snap "$U" "k1.ndjson" >/dev/null
+  r=$(restore "$U" "k1.ndjson" 2> "$T/counts.err"); rr=$?
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  warn=$(cat "$T/counts.err")
+  exp=""; [ "$want" = differ ] && exp='dbrestore: warning: 1 of 1 table(s) with rows differ from the dump after the restore (a live site writes again after the last part)'
+  ok "#4861 counts $want: exit 0, a warning only when they differ ($r $warn)" "$([ "$rr" = 0 ] && [ "$warn" = "$exp" ] && printf '%s' "$r" | grep -q "\"counts\": \"$want\"" && echo 1 || echo 0)"
+done
 # dbrestore: ok, then import-error.
 pid=$(start ok); U="http://127.0.0.1:$(cat "$T/port")"; snap "$U" "k1.ndjson" >/dev/null; r=$(restore "$U" "k1.ndjson"); rr=$?
 kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
@@ -51,7 +100,7 @@ pid=$(start big); U="http://127.0.0.1:$(cat "$T/port")"; snap "$U" "big.ndjson" 
 p=$(curl -q -s "$U/_parts"); kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 v=$(printf '%s' "$p" | python3 -I -c 'import json,sys; p=json.load(sys.stdin); print(len(p), p[0][0] if p else "", all(q=="append=1" for q,_,_ in p[1:]), sum(l for _,l,_ in p), max(b for _,_,b in p) if p else 0)')
 set -- $v
-ok "dbrestore big: exit 0 in $1 parts, first $2, the rest append ($3), 40000 lines, largest part $5 bytes ($r)" "$([ "$rr" = 0 ] && [ "$1" -ge 2 ] && [ "$2" = replace=1 ] && [ "$3" = True ] && [ "$4" = 40000 ] && [ "$5" -le 2097152 ] && echo 1 || echo 0)"
+ok "dbrestore big: exit 0 in $1 parts, first $2, the rest append ($3), 40001 lines, largest part $5 bytes ($r)" "$([ "$rr" = 0 ] && [ "$1" -ge 2 ] && [ "$2" = replace=1 ] && [ "$3" = True ] && [ "$4" = 40001 ] && [ "$5" -le 2097152 ] && echo 1 || echo 0)"
 # CONTROL: the same body in ONE request is refused by the fake, as by the site.
 pid=$(start big); U="http://127.0.0.1:$(cat "$T/port")"; c=$(curl -q -s -o /dev/null -w '%{http_code}' -X POST --data-binary @<(curl -q -s "$U/_dbexport") "$U/_dbimport?replace=1"); kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 ok "CONTROL: one request of the big snapshot is 413 (got $c)" "$([ "$c" = 413 ] && echo 1 || echo 0)"
@@ -109,11 +158,11 @@ curl -q -s -o /dev/null --aws-sigv4 aws:amz:auto:s3 -u k:s -X PUT --data-binary 
 r2=$(restore "$U" "auto/bad.ndjson.gz"); rr2=$?
 p2=$(curl -q -s "$U/_parts")
 kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-ok "dbrestore of a gzipped scheduled snapshot: exit 0, the 3 rows sent ($r; parts $p)" "$([ "$rr" = 0 ] && printf '%s' "$p" | python3 -I -c 'import json,sys; p=json.load(sys.stdin); print(int(len(p)==1 and p[0][1]==3))' | grep -qx 1 && echo 1 || echo 0)"
+ok "dbrestore of a gzipped scheduled snapshot: exit 0, the 3 rows and the end line sent ($r; parts $p)" "$([ "$rr" = 0 ] && printf '%s' "$p" | python3 -I -c 'import json,sys; p=json.load(sys.stdin); print(int(len(p)==1 and p[0][1]==4))' | grep -qx 1 && echo 1 || echo 0)"
 ok "dbrestore of a body that only starts like gzip: exit 1, stage gunzip, nothing more sent ($r2)" "$([ "$rr2" = 1 ] && printf '%s' "$r2" | grep -q '"stage": "gunzip"' && [ "$p2" = "$p" ] && echo 1 || echo 0)"
-# row_count (lib.sh) reads /_dbexport and counts the rows (the fake ok mode has 3).
+# row_count (lib.sh) reads /_dbexport and counts the rows (the fake ok mode has 3 rows and the end line).
 pid=$(start ok); U="http://127.0.0.1:$(cat "$T/port")"; rc_rows=$(row_count "$U" t)
 kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-ok "row_count reads /_dbexport (got $rc_rows, want 3)" "$([ "$rc_rows" = 3 ] && echo 1 || echo 0)"
+ok "row_count reads /_dbexport (got $rc_rows, want 4 lines)" "$([ "$rc_rows" = 4 ] && echo 1 || echo 0)"
 echo "$fails failing case(s)"
 exit $fails

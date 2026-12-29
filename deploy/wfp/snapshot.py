@@ -373,13 +373,55 @@ def _dbexport(origin, token):
     return st, b, rows
 
 
+def dump_check(body):
+    """(rows, None) when `body` is a whole dump, else (None, why). A whole dump (runtime/index/db-bridge.mjs
+    dumpTo): every line is a JSON object with SQL, there is no error line, and the last line is
+    {"end":true,"rows":N} with N the number of INSERT lines. `why` is a fixed text with line numbers and
+    counts only, never a line: dump lines hold password hashes and addresses (#4861)."""
+    rows, end, last = 0, None, 0
+    for n, line in enumerate(body.split(b"\n"), 1):
+        if not line.strip():
+            continue
+        if end is not None:
+            return None, "line %d is an end line before the last line" % last
+        last = n
+        try:
+            o = json.loads(line)
+        except (ValueError, RecursionError):
+            o = None
+        if not isinstance(o, dict):
+            return None, "line %d is not a JSON object" % n
+        if "error" in o:
+            return None, "line %d is an error line" % n
+        if "end" in o:
+            if o["end"] is not True:
+                return None, "line %d is an end line that does not say true" % n
+            end = o
+        elif not isinstance(o.get("sql"), str):
+            return None, "line %d has no SQL" % n
+        elif o["sql"].startswith("INSERT INTO "):
+            rows += 1
+    if end is None:
+        return None, "no end line: the last line is line %d" % last
+    said = end.get("rows")
+    if type(said) is not int:
+        return None, "the end line (line %d) has no row count" % last
+    if said != rows:
+        return None, "the end line (line %d) says %d rows, the dump has %d INSERT lines" % (last, said, rows)
+    return rows, None
+
+
 def dbsnapshot(origin, token, bucket, key):
-    """GET the object's SQLite export, verify it, PUT it to R2 under
+    """GET the object's SQLite export, check that it is whole (dump_check), PUT it to R2 under
     _snapshots/, and read it back (size and rows). Prints JSON; nonzero on any
     failure, so a rollback is never trusted to a snapshot that did not store."""
-    st, body, rows = _dbexport(origin, token)
-    if st != 200 or rows == 0:
-        print(json.dumps({"ok": False, "stage": "export", "status": st, "rows": rows})); return 1
+    st, body, lines = _dbexport(origin, token)
+    if st != 200 or lines == 0:
+        print(json.dumps({"ok": False, "stage": "export", "status": st, "rows": lines})); return 1
+    # The export reports a failure part way in its last line, not in the status (#4861).
+    rows, why = dump_check(body)
+    if why:
+        print(json.dumps({"ok": False, "stage": "check", "error": why})); return 1
     full = "_snapshots/" + key
     pst, _ = s3("PUT", "/%s/%s" % (bucket, full), body)
     if pst not in (200, 201):
@@ -387,8 +429,8 @@ def dbsnapshot(origin, token, bucket, key):
     # Read it back: the stored object must have the bytes we sent (condition c).
     gst, gb = s3("GET", "/%s/%s" % (bucket, full))
     grows = sum(1 for line in gb.splitlines() if line.strip())
-    if gst != 200 or len(gb) != len(body) or grows != rows:
-        print(json.dumps({"ok": False, "stage": "readback", "status": gst, "want_bytes": len(body), "got_bytes": len(gb), "want_rows": rows, "got_rows": grows})); return 1
+    if gst != 200 or len(gb) != len(body) or grows != lines:
+        print(json.dumps({"ok": False, "stage": "readback", "status": gst, "want_bytes": len(body), "got_bytes": len(gb), "want_rows": lines, "got_rows": grows})); return 1
     print(json.dumps({"ok": True, "key": full, "bytes": len(body), "rows": rows}))
     return 0
 
@@ -514,6 +556,24 @@ def _restore_once(origin, token, parts, before, after, log):
     return None
 
 
+RESTORE_REFUSED_NEXT = ("nothing was sent, so the site database was not changed. Restore an older _snapshots/auto/ key, or use Cloudflare "
+                        "point-in-time recovery. A site update rollback can still deploy the old code, on the data as it is now.")
+
+
+def counts_after(origin, token, want, log):
+    """Compares /_dbcounts with the dump after the last part: "same", "differ" or "not-checked". Only a
+    warning: a live site writes again as soon as the last part is in, and a new pass would drop those writes."""
+    c = _dbcounts(origin, token)
+    if c is None:
+        log("the row counts after the restore could not be read: not checked")
+        return "not-checked"
+    bad = sum(1 for t, n in want.items() if c.get(t, 0) != n)
+    if not bad:
+        return "same"
+    log("warning: %d of %d table(s) with rows differ from the dump after the restore (a live site writes again after the last part)" % (bad, len(want)))
+    return "differ"
+
+
 def dbrestore(origin, token, bucket, key):
     """GET the snapshot from R2 and POST it to /_dbimport in parts: replace=1 for the first,
     append=1 for the rest (#287), the way deploy/import/sqlimport.py sends a dump.
@@ -533,6 +593,10 @@ def dbrestore(origin, token, bucket, key):
             body = gzip.decompress(body)
         except (OSError, EOFError) as e:
             print(json.dumps({"ok": False, "stage": "gunzip", "error": str(e)[:200]})); return 1
+    # Before part 0, which drops every table: a dump that is not whole is never sent (#4861).
+    _, why = dump_check(body)
+    if why:
+        print(json.dumps({"ok": False, "stage": "check", "error": why, "next": RESTORE_REFUSED_NEXT})); return 1
     try:
         parts = parts_of(body)
     except ValueError as e:
@@ -550,7 +614,8 @@ def dbrestore(origin, token, bucket, key):
     for a in range(1, attempts + 1):
         fail = _restore_once(origin, token, parts, before, after, log)
         if fail is None:
-            print(json.dumps({"ok": True, "stage": "import", "parts": len(parts), "bytes": len(body), "attempts": a}))
+            counts = counts_after(origin, token, run, log)
+            print(json.dumps({"ok": True, "stage": "import", "parts": len(parts), "bytes": len(body), "attempts": a, "counts": counts}))
             return 0
         if fail["status"] not in TRANSIENT and "why" not in fail:
             attempts = a  # the dump or the site said no: a new pass would get the same answer

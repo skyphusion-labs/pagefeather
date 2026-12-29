@@ -337,13 +337,20 @@ Workers for Platforms has no gradual deployments for user Workers, and `b-dosql`
 
 1. reads the live build id and the config hash from the site map entry (the build id is the rollback target);
 2. reads the site's recorded build inputs (#379, below) and refuses a build the live site cannot run (#377, below);
-3. unless `NO_SNAPSHOT=1`, snapshots the object's SQLite to R2 under `_snapshots/` and reads it back to confirm it stored (a prefix the Worker never serves); it aborts if the snapshot cannot be verified, so a rollback always has a way back;
+3. unless `NO_SNAPSHOT=1`, snapshots the object's SQLite to R2 under `_snapshots/` and reads it back to confirm it stored (a prefix the Worker never serves); it aborts if the export is not whole or the snapshot cannot be verified, so a rollback always has a way back;
 4. rebuilds from the current tree. It uploads the script when the build id differs, when the config hash differs, when the entry has no config hash, or when `FORCE_UPLOAD=1`. It then records the new build id and the config hash in the entry. When the build id and the config hash are both the same, it says `nothing to do` and it does not upload;
 5. waits until `/_build` shows the new build (measured 2026-11-06: a re-upload flips it in about 1 s, with the object idle), then checks the site answers 200.
 
 If the verify fails, it rolls back: it restores the data from the snapshot and re-deploys the code that was live. **A rollback drops any write made between the snapshot and the rollback**, and the command and this doc both say so.
 
 A locally cached DNS failure can cause the same rollback when the update reattaches a custom domain (#1568). Before updating a site whose domain was detached, check that the machine running the update can resolve the site's host. If the update reports that the build never went live and the last build was `none`, check DNS from that machine before retrying. That output means polling did not see a build ID. Check the rollback result too, because it uses the same host.
+
+**A dump must be whole (#4861).** The site can fail part way through an export and still answer 200. So `snapshot.py` reads each dump before it uses it. Each line must be a JSON object with SQL. There must be no error line. The last line must be the end line, and its row count must be the number of `INSERT` lines.
+
+- `dbsnapshot` checks the export. If the export is not whole, it prints `"stage": "check"`, stores nothing and exits non-zero. A scheduled snapshot keeps the older objects.
+- `dbrestore` checks the stored object before it sends a part. If the object is not whole, it prints `"stage": "check"` and does not change the database. Restore an older `_snapshots/auto/` key, or use Cloudflare point-in-time recovery. This also applies to an object that an older `snapshot.py` stored.
+- A refusal names a line number and counts. It does not print a line of the dump, because the lines hold password hashes and addresses.
+- After the last part, `dbrestore` compares `/_dbcounts` with the dump. The answer has `"counts": "same"`, `"differ"` or `"not-checked"`. This is a warning only, because a live site writes again as soon as the last part is in.
 
 **When the data restore fails (#515).** The restore sends the snapshot to `/_dbimport` in parts: `replace=1` for part 0, which drops every table, and `append=1` for the rest. If a part fails, the database holds only the parts before it. Measured on pf394a, 2026-11-14: a 502 on part 6 of 17 left a site with no admin user, posts or pages. So `snapshot.py dbrestore` now:
 
