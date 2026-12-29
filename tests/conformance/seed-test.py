@@ -46,6 +46,9 @@ def check(name, ok, detail=""):
         fails.append(name)
 class H(BaseHTTPRequestHandler):
     marker = None; seen = None
+    login_answer = None  # what a login POST gets: None a 200 form, "drop" no answer at all, else (status, headers)
+    nonce_answer = None  # with it the login POST is a 302 and rest-nonce gets (status, headers)
+    doc = None           # seed.json of the last run(), or None
     def log_message(self, *a): pass
     def reply(self, code, body=b"", ctype="text/html"):
         self.send_response(code); self.send_header("content-type", ctype); self.send_header("content-length", str(len(body))); self.end_headers(); self.wfile.write(body)
@@ -53,10 +56,26 @@ class H(BaseHTTPRequestHandler):
         self.seen.append(("GET", self.path))
         if "pf-conformance/v1/throwaway" in self.path and self.marker is not None:
             return self.reply(200, json.dumps(self.marker).encode(), "application/json")
+        if "action=rest-nonce" in self.path and self.nonce_answer:
+            return self.planted(*self.nonce_answer)
         self.reply(404 if "rest_route" in self.path else 200, b"<html>login</html>")
+    def planted(self, code, headers):
+        body = b"private-body-4937 db.internal.example"
+        self.send_response(code)
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.send_header("set-cookie", "wordpress_logged_in=private-cookie-4937")
+        self.send_header("content-length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_POST(self):
         n = int(self.headers.get("content-length") or 0); self.rfile.read(n)
         self.seen.append(("POST", self.path))
+        if self.login_answer == "drop":
+            self.close_connection = True
+            return
+        if self.nonce_answer:
+            return self.planted(302, {"location": "/wp-admin/"})
+        if self.login_answer:
+            return self.planted(*self.login_answer)
         self.reply(200, b"<html>login error</html>")  # a failed login answers 200 with the form
     do_PUT = do_DELETE = do_POST
 def run(marker, extra_env=None):
@@ -69,6 +88,11 @@ def run(marker, extra_env=None):
     env.update(extra_env or {})
     p = subprocess.run([sys.executable, "-I", SEED, out], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
     srv.shutdown()
+    try:
+        with open(os.path.join(out, "seed.json")) as f:
+            H.doc = json.load(f)
+    except (OSError, ValueError):
+        H.doc = None
     for f in ("creds.env", "seed.json"):
         try: os.remove(os.path.join(out, f))
         except OSError: pass
@@ -89,6 +113,34 @@ check("the right marker, a failed login: exit 2, cannot log in", p.returncode ==
 check("  and the only write was the login form", w == [("POST", "/wp-login.php")], w)
 p, seen = run(None, {"SEED_ALLOW_LOCAL": "1"})
 check("127.0.0.1 with SEED_ALLOW_LOCAL=1 passes the gate (then stops at the login)", p.returncode == 2 and "cannot log in" in p.stderr, (p.returncode, p.stderr[-200:]))
+# #4937: a refusal leaves a small seed.json: closed words, the HTTP status and the engine headers. Never a secret or a body.
+MARK = {"throwaway": True, "host": "127.0.0.1"}
+def refused(login_answer=None, nonce_answer=None, marker=MARK):
+    H.login_answer, H.nonce_answer = login_answer, nonce_answer
+    p, _seen = run(marker, {"ADMIN_PASSWORD": "Pw-4937-planted"})  # gitleaks:allow (a fake value that the test plants)
+    H.login_answer = H.nonce_answer = None
+    return p, H.doc
+def clean(doc):
+    text = json.dumps(doc)
+    return set(doc or {}) == {"refused"} and not any(w in text for w in ("Pw-4937", "private-", "db.internal", "wordpress_logged_in", "?", "127.0.0.1"))
+for label, kw, want in (
+    ("a login POST with no answer", {"login_answer": "drop"},
+     {"reason": "no-answer", "step": "wp-login", "status": 0}),
+    ("a 500 with x-isolate-reset", {"login_answer": (500, {"x-isolate-reset": "memory", "x-pf-call": "call-4937"})},
+     {"reason": "not-a-redirect", "step": "wp-login", "status": 500, "headers": {"x-isolate-reset": "memory"}}),
+    ("a 503 with x-overloaded", {"login_answer": (503, {"x-overloaded": "1"})},
+     {"reason": "not-a-redirect", "step": "wp-login", "status": 503, "headers": {"x-overloaded": "1"}}),
+    ("a 500 with x-platform-error on rest-nonce", {"nonce_answer": (500, {"x-platform-error": "internal"})},
+     {"reason": "no-nonce", "step": "rest-nonce", "status": 500, "headers": {"x-platform-error": "internal"}}),
+    ("an engine header with a host name in it", {"login_answer": (500, {"x-sql-failure": "db.internal.example", "x-write-loss": "none"})},
+     {"reason": "not-a-redirect", "step": "wp-login", "status": 500, "headers": {"x-sql-failure": "other", "x-write-loss": "none"}}),
+    ("no throwaway marker", {"marker": None},
+     {"reason": "no-throwaway-marker", "step": "marker", "status": 404}),
+):
+    p, doc = refused(**kw)
+    check("#4937 %s: exit 2, and seed.json says why" % label, p.returncode == 2 and (doc or {}).get("refused") == want, (p.returncode, doc, p.stderr[-200:]))
+    check("#4937 %s: seed.json holds no password, cookie, body, host or query" % label, clean(doc), doc)
+
 # 6. --theme: the activation link, in every escaping themes.php can carry it (joan's review of #819)
 import importlib.util
 _spec = importlib.util.spec_from_file_location("seed_under_test", SEED); _seed = importlib.util.module_from_spec(_spec)
