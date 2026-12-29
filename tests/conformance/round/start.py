@@ -309,9 +309,12 @@ def teardown_stem(arm, sub, e, pending_rules):
             if r.get("delete") is None and e["state"] not in ("planned", "minted"):
                 # The broker read 404 and sent no DELETE. For a stem that reached its box that read proves nothing: an accepted PUT may finish later (ernst r2780-1 finding 3).
                 pending_rules[stem] = host
+    iid = e.get("instance_id") or instance_id_of(stem)
+    if iid:
+        b.note_instance(stem)    # #4895: its firewall group goes now; a stem with no known instance keeps a young group for COLLECT
     sw = b.vultr_sweep(stem, True)
     ok = ok and not sw["left"]
-    dz = b.destroy_box(stem, e.get("instance_id") or instance_id_of(stem))
+    dz = b.destroy_box(stem, iid)
     ok = bool(dz.get("gone")) and ok
     c, _ = b.s3("GET", R.assert_box_key("box/%s/creds.env" % stem, stem), stem=stem)
     return ok and c == 404

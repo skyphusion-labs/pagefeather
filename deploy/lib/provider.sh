@@ -83,6 +83,37 @@ sql_mode_new_site() {
   echo "  new site: HYPERDRIVE_SQL_MODE=$HYPERDRIVE_SQL_MODE (the default; set it empty for none)"
 }
 
+# #4909: deploy.sh VARIANT=a when the run set no HYPERDRIVE_SQL_MODE, before any change: no Worker and no recorded
+# inputs is a new site (the default), a live Worker keeps the value or the none of its serving version (/settings can
+# be stale, #1063), and every other case is refused, because the database can hold data. $1 = the Terraform dir,
+# $2 = NAME, $3 = the answer of mysql_hyperdrive_version (absent, or the version id at 100%, which the deploy checks
+# again before the upload). Needs CF_API, mysql_transport_read and recorded_deploy_inputs.
+sql_mode_refuse() {
+  echo "HYPERDRIVE_SQL_MODE: $1. The run gave no mode and the database can hold data, so deploy.sh does not choose one. Set HYPERDRIVE_SQL_MODE to the value the site had, or set HYPERDRIVE_SQL_MODE= (empty) for none. Nothing was changed. (#4909)" >&2
+  return 2
+}
+sql_mode_live() {
+  local answer kept mode
+  [ -z "${HYPERDRIVE_SQL_MODE+x}" ] || return 0
+  if [ "$3" = absent ]; then
+    kept=$(recorded_deploy_inputs "$1" "$2") || { sql_mode_refuse "there is no Worker $2 and the recorded inputs of the site cannot be read"; return 2; }
+    [ -z "$kept" ] || { sql_mode_refuse "the site $2 has recorded inputs but there is no Worker $2"; return 2; }
+    sql_mode_new_site ""
+    return
+  fi
+  answer=$(mysql_transport_read sql-mode "$CF_API/accounts/$ACCOUNT_ID/workers/scripts/$2/versions/$3") ||
+    { sql_mode_refuse "the mode of the serving version of Worker $2 could not be read"; return 2; }
+  case "$answer" in
+    none | mode:) echo "  live Worker $2: no HYPERDRIVE_SQL_MODE, so none" ;;
+    mode:*)
+      mode=${answer#mode:}
+      caps_check_mode "$mode" || { sql_mode_refuse "the value on the live Worker $2 is not allowed"; return 2; }
+      HYPERDRIVE_SQL_MODE=$mode; export HYPERDRIVE_SQL_MODE
+      echo "  live Worker $2: HYPERDRIVE_SQL_MODE=$mode (kept)" ;;
+    *) sql_mode_refuse "the mode of the serving version of Worker $2 could not be read"; return 2 ;;
+  esac
+}
+
 # provider_apply <variant>: check HYPERDRIVE_SQL_MODE, and when HYPERDRIVE_PROVIDER is set derive what the provider
 # needs from the table, for any value the run did not set itself:
 #   HYPERDRIVE_SQL_MODE     the provider's mode (PlanetScale: WP_SQL_MODE); a value the run sets is kept, and must be

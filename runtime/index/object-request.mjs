@@ -233,7 +233,13 @@ export async function fetchRuntimeObject(workerState, raw) {
 		if (guarded) {
 			await txnRecover(sql, storage, undo, deleteFrameR2);
 			const log = undo(env);
-			if (epoch !== workerState.runEpoch || log.stranded() || log.frameOpen() || log.phpTxnOpen()) {
+			let cleared = true;
+			try {
+				log.clearForgotten(sql, storage); // #4908: a command calls no end(), so the next one must not use its log
+			} catch {
+				cleared = false;
+			}
+			if (!cleared || epoch !== workerState.runEpoch || log.blocked() || log.frameOpen() || log.phpTxnOpen()) {
 				return Response.json({ ok: false, error: 'recovery-pending' }, {
 					status: 503, headers: { 'retry-after': '1', 'cache-control': 'private, no-store' },
 				});
@@ -247,7 +253,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 			if (epoch !== workerState.runEpoch) return false;
 			if (guarded) {
 				const log = undo(env);
-				if (log.stranded() || log.frameOpen() || log.phpTxnOpen()) return false;
+				if (log.blocked() || log.frameOpen() || log.phpTxnOpen()) return false;
 			}
 			phpLock.progress();
 			return true;
@@ -479,7 +485,8 @@ export async function fetchRuntimeObject(workerState, raw) {
 			return new Response('The request did not start. Nothing was saved. Please try again in a few seconds.\n', { status: 503, headers });
 		}
 		// #352: arm the request frame (REQUEST_FRAMES=on); it opens at the first write. The Worker sends the id.
-		// #4900: arm() throws when a left transaction cannot be rolled back. The log is stranded then, so the check below answers 503.
+		// #4900, #4908: arm() throws when a left transaction cannot be rolled back (stranded) or a forgotten log cannot be
+		// cleared (the next arm() tries again). blocked() is true then, so the check below answers 503.
 		if (realTxn) {
 			try {
 				undo(env).arm(sql, req.headers.get('x-pf-req') || 'obj-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), this.ctx.storage);
@@ -508,7 +515,8 @@ export async function fetchRuntimeObject(workerState, raw) {
 			// #809: a stranded frame (its rollback and the recovery above both failed) is still stored open. Nothing
 			// may write under it, so no PHP runs: the answer is the retryable platform failure, until a recovery
 			// succeeds (txnRecover above, on the next request). undo-log.mjs refuses its writes as well.
-			if (realTxn && undo(env).stranded()) {
+			// #4908: the same while a clear is owed, so PHP cannot send mail or call out and then save nothing.
+			if (realTxn && undo(env).blocked()) {
 				const sf = statementFailureResponse(1, wantsJson(url.pathname, url.search, req.headers.get('accept')), false);
 				console.log(JSON.stringify({ '@event': 'frame-stranded-refused', m: 'frame-stranded-refused', method: req.method, path: url.pathname, answered: sf.status }));
 				return new Response(sf.body, { status: sf.status, headers: sf.headers });

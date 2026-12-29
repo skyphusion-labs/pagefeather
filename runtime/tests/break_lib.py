@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Shared HTTP helpers for tests/break.py and tests/woo.py.
-import http.cookiejar, urllib.request, urllib.parse, json, os, re, time, concurrent.futures as cf
+import http.cookiejar, urllib.request, urllib.parse, json, os, re, sys, time, concurrent.futures as cf
 B = os.environ.get("B", "https://wp-on-d1-paid.skyphusion.workers.dev")
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k): return None
@@ -51,7 +51,13 @@ def with_turnstile(form):
     return out
 def login():
     o = opener(); pw = os.environ["ADMIN_PASSWORD"]
-    req(o, "/wp-login.php")
+    # The GET sets the WordPress test cookie: without it WordPress answers the POST with 200 (#4980).
+    # Only a GET with no HTTP answer (EXC) is sent again, one time. The POST is never sent again.
+    g = req(o, "/wp-login.php")
+    if g["code"] == "EXC":
+        print("login: GET /wp-login.php got no answer, sent again:", short(g), file=sys.stderr, flush=True)
+        g = req(o, "/wp-login.php")
+    assert g["code"] == 200, "GET /wp-login.php: %s" % short(g)
     # The login gate reads $_POST['cf-turnstile-response'] (measure394.py). Unset, the form is unchanged.
     form = with_turnstile({"log": "admin", "pwd": pw, "wp-submit": "Log In", "redirect_to": "/wp-admin/", "testcookie": "1"})
     r = req(o, "/wp-login.php", form)

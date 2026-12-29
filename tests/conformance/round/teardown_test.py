@@ -21,6 +21,7 @@ def mk(stems=STEMS, **kw):
     o.azure = {HOST_P: set(), HOST_W: set()}
     o.sleeps = []
     kw.setdefault("sleep", o.sleeps.append)   # no test sleeps for real
+    kw.setdefault("group_seen", {s: 0 for s in stems})   # a group a test does not time has waited long enough (#4895)
     return o, T.Teardown(o, stems, **kw)
 
 
@@ -278,6 +279,42 @@ class Box(unittest.TestCase):
         self.assertEqual(r["instance"], "kept:VULTR_LABEL_REFUSED")
         self.assertIn(UUID(3), o.vultr["instance"])
         self.assertNotIn(("vultr_delete", "instance", UUID(3)), o.calls)
+
+
+class YoungGroup(unittest.TestCase):   # #4895: the instance of an unclear create can still appear, so its group stays
+    NOW = 1_800_000_000
+
+    def case(self, ago=None, **kw):
+        o, td = mk(now=lambda: self.NOW, group_seen={} if ago is None else {STEM_P: self.NOW - ago}, **kw)
+        o.vultr["firewall"][UUID(2)] = "pfbox-%s sentinel" % STEM_P
+        return o, td
+
+    def sent(self, o):
+        return [c[0] for c in o.calls if c[0] == "vultr_delete"]
+
+    def test_the_first_sight_is_kept_and_noted_by_box_and_by_leftovers(self):
+        o, td = self.case()
+        self.assertEqual(td.box(STEM_P, {})["firewall"], "kept:VULTR_GROUP_YOUNG")
+        self.assertEqual(td.leftovers(only=STEMS)["firewall:" + STEM_P], "kept:VULTR_GROUP_YOUNG")
+        self.assertEqual((self.sent(o), td.group_seen), ([], {STEM_P: self.NOW}))
+
+    def test_the_wait_ends_at_its_length(self):
+        o, td = self.case(ago=T.GROUP_WAIT_SECS - 1)
+        self.assertEqual(td.box(STEM_P, {})["firewall"], "kept:VULTR_GROUP_YOUNG")
+        o, td = self.case(ago=T.GROUP_WAIT_SECS)
+        self.assertEqual(td.box(STEM_P, {})["firewall"], "gone")
+
+    def test_a_recorded_instance_frees_the_group(self):
+        o, td = self.case()
+        self.assertEqual(td.box(STEM_P, {"instance": UUID(1)})["firewall"], "gone")
+        o, td = self.case(had_instance=[STEM_P])
+        self.assertEqual(td.leftovers(only=STEMS)["firewall:" + STEM_P], "gone")
+
+    def test_an_instance_that_appears_is_deleted_and_then_its_group(self):
+        o, td = self.case()
+        o.vultr["instance"][UUID(1)] = "pfbox-" + STEM_P
+        r = td.box(STEM_P, {})
+        self.assertEqual((r["instance"], r["firewall"]), ("gone", "gone"))
 
 
 class Leftovers(unittest.TestCase):

@@ -237,21 +237,33 @@ class RepeatErrors(unittest.TestCase):
 
 
 def pinned_checkout(case, source=ROOT):
-    """A tree for name_baseline.list_state that owes no round, whatever the tree `source` holds (#4943): the committed baseline, pins.env and
-    the run files of the pinned rounds, of `source`. VD.REPO_ROOT points at it until `case` ends. The pins of a round still come from the
-    git history of this checkout."""
+    """A tree for name_baseline.list_state that owes no round and has the suite pins of a pinned round, whatever the tree `source` holds
+    (#4943, #4979): the committed baseline, pins.env and the run files of the pinned rounds, of `source`. VD.REPO_ROOT points at it until
+    `case` ends. The pins of a round still come from the git history of this checkout."""
     d = tempfile.mkdtemp()
     case.addCleanup(shutil.rmtree, d, ignore_errors=True)
     baseline_file = os.path.join("tests", "ci", NB.BASELINE_NAME)
-    pinned = [os.path.join(*FR.FAILURES_DIR.split("/"), r["tag"] + ".md") for r in NB.load(os.path.join(source, baseline_file))["pinned_rounds"]]
+    rounds = NB.load(os.path.join(source, baseline_file))["pinned_rounds"]
+    pinned = [os.path.join(*FR.FAILURES_DIR.split("/"), r["tag"] + ".md") for r in rounds]
     for rel in [baseline_file, os.path.join(*NB.PINS_PATH.split("/"))] + pinned:
         os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
         shutil.copy(os.path.join(source, rel), os.path.join(d, rel))
     real = NB._pins_at
+    ran = real(ROOT, rounds[0]["main"])   # after a pin move `source` has pins that no round ran
+    with open(os.path.join(d, *NB.PINS_PATH.split("/")), "a", encoding="utf-8") as f:
+        f.write("".join("\n%s=%s" % (k, ran[k]) for k in NB.SUITE_PINS) + "\n")   # the last line of a key counts
     for patcher in (mock.patch.object(VD, "REPO_ROOT", d), mock.patch.object(NB, "_pins_at", lambda root, sha: real(ROOT, sha))):
         patcher.start()
         case.addCleanup(patcher.stop)
     return d
+
+
+def owe_a_round(checkout, tag):
+    """Put into `checkout` (pinned_checkout) a full round at its pins that no pin records, so that its list owes `tag`."""
+    secs = {(kind, arm): {"state": FR.READ, "names": [], "unreadable": 0, "recording": "unknown"} for kind in NB.FULL_KINDS for arm in FR.ARMS}
+    sha = VD.own_baseline()[0]["pinned_rounds"][0]["main"]
+    with open(os.path.join(checkout, *FR.FAILURES_DIR.split("/"), tag + ".md"), "wb") as f:
+        f.write(FR.render_file({"tag": tag, "date": "2026-12-27", "sha": sha, "mode": "round", "sections": secs}))
 
 
 class OwnCheckout(unittest.TestCase):
@@ -404,14 +416,20 @@ class OwnCheckout(unittest.TestCase):
         return [ln for ln in buf.getvalue().split("\n") if ln.startswith("verdict=")][0]
 
     def test_a_lost_answer_to_the_closing_save_is_red_on_the_next_pass(self):
-        st, r2, ops = self.lost_answer()
-        rc, log, out = self.cloud(st, ops)
-        self.assertEqual((rc, out["status"], out["closed"], self.output(out)), (0, "closed", True, "verdict=new_failures"))   # #4760: the results are given again with the word
-        self.assertIn("COLLECT verdict new failures\nCOLLECT verdict source baseline=%s " % VD.own_baseline()[1], log)
-        self.assertNotIn(REC.LOCK_KEY, r2.o)
-        st.drop_outbox(F.RUN)   # delivered (#4760)
-        _, _, out = self.cloud(st, ops)
-        self.assertEqual((out["status"], self.output(out)), ("no_round", "verdict=none"))
+        # #4979: the test makes the state of the list; the tree it runs in can owe a round or not. An owed round has its own line.
+        for state, lines in (("current", ""), ("owed", "COLLECT verdict baseline owes cqwwww\n")):
+            with self.subTest(state):
+                checkout = pinned_checkout(self)
+                if state == "owed":
+                    owe_a_round(checkout, "cqwwww")
+                st, r2, ops = self.lost_answer()
+                rc, log, out = self.cloud(st, ops)
+                self.assertEqual((rc, out["status"], out["closed"], self.output(out)), (0, "closed", True, "verdict=new_failures"))   # #4760: the results are given again with the word
+                self.assertIn("COLLECT verdict new failures\n%sCOLLECT verdict source baseline=%s " % (lines, VD.own_baseline()[1]), log)
+                self.assertNotIn(REC.LOCK_KEY, r2.o)
+                st.drop_outbox(F.RUN)   # delivered (#4760)
+                _, _, out = self.cloud(st, ops)
+                self.assertEqual((out["status"], self.output(out)), ("no_round", "verdict=none"))
 
     def test_a_closed_state_without_a_verdict_is_none_and_a_bad_one_is_unreadable(self):
         key = CS.REC._key_bytes(F.KEY)
@@ -480,13 +498,19 @@ class OwedNotice(unittest.TestCase):
     def test_an_owed_round_of_the_source_tree_does_not_reach_the_checkout_of_these_tests(self):
         # A results PR holds such a round: the pin is a PR of its own (#4827), so the committed tree can owe one (#4943).
         source, base = self.checkout, VD.own_baseline()[0]
-        secs = {(kind, arm): {"state": FR.READ, "names": [], "unreadable": 0, "recording": "unknown"} for kind in NB.FULL_KINDS for arm in FR.ARMS}
-        run = {"tag": "cqwwww", "date": "2026-12-27", "sha": base["pinned_rounds"][0]["main"], "mode": "round", "sections": secs}
-        with open(os.path.join(source, *FR.FAILURES_DIR.split("/"), "cqwwww.md"), "wb") as f:
-            f.write(FR.render_file(run))
+        owe_a_round(source, "cqwwww")
         self.assertEqual(NB.list_state(source, base), (["cqwwww"], False))
         self.assertNotEqual(pinned_checkout(self, source), source)
         self.assertNotIn("baseline_owed", make(box(), base))
+
+    def test_moved_pins_of_the_source_tree_do_not_reach_the_checkout_of_these_tests(self):
+        # After a pin move and before the next full round, the committed tree has pins that no pinned round ran (#4979).
+        source, base = self.checkout, VD.own_baseline()[0]
+        with open(os.path.join(source, *NB.PINS_PATH.split("/")), "a", encoding="utf-8") as f:
+            f.write("\nWP_VERSION=99.0\n")
+        self.assertEqual(NB.list_state(source, base), ([], True))
+        self.assertNotEqual(pinned_checkout(self, source), source)
+        self.assertNotIn("baseline_old_pins", make(box(), base))
 
     def tmp(self):
         d = tempfile.mkdtemp()

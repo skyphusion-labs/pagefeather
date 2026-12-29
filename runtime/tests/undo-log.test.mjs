@@ -11,6 +11,7 @@ import { progressWhileInFlight } from '../php-lock.mjs';
 import { readFailed } from '../index/pure.mjs';
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createUndoLog, mayWrite, isDdl, pluginStatusWrite, displacesRows } from '../undo-log.mjs';
@@ -2272,4 +2273,111 @@ test('#4913: arm() forgets the R2 record that an earlier run of the same request
 	a.u.arm(db, 'get-1'); // the retry keeps its id; another request wrote b.css since
 	run(a.u, db, "INSERT INTO t (v) VALUES ('b')");
 	assert.deepEqual(a.u.rollbackFrame(db, db.storage).r2, []);
+});
+
+// #4908: a storage failure while a transaction or a frame closes. `failAt` throws at one statement, once.
+function failAt(db, match) {
+	const exec = db.exec;
+	db.exec = (sql, ...p) => {
+		if (!match(sql)) return exec(sql, ...p);
+		db.exec = exec;
+		throw new Error('database or disk is full: SQLITE_FULL');
+	};
+	return () => { db.exec = exec; };
+}
+
+test('#4908 a rollback whose close fails at any statement applies nothing, and no later write is lost to the log', () => {
+	let failed = 0;
+	for (let fail = -1, ran = 0; fail < ran; fail++) {
+		const { db, storage, raw } = site();
+		const a = isolate();
+		a.u.arm(db, 'r1', storage);
+		run(a.u, db, "INSERT INTO t (v) VALUES ('a')");
+		let n = 0;
+		const restore = failAt(db, () => n++ === fail);
+		let threw = false;
+		try { a.u.rollbackFrame(db, storage); } catch { threw = true; }
+		restore();
+		if (fail === -1) ran = n;
+		if (threw) {
+			failed++;
+			assert.equal(a.u.stranded(), true, `statement ${fail}: stranded`);
+			a.u.recover(db, storage);
+		}
+		assert.deepEqual(ids(db), ['seed'], `statement ${fail}`);
+		a.u.arm(db, 'r2', storage);
+		run(a.u, db, "INSERT INTO t (v) VALUES ('b')");
+		a.u.rollbackFrame(db, storage);
+		assert.deepEqual(ids(db), ['seed'], `statement ${fail}: the next request is logged and rolled back`);
+		raw.close();
+	}
+	assert.ok(failed > 3, String(failed));
+});
+
+// A COMMIT that fails with frames off, or after a request with a commit point (its count stays), forgets the
+// transaction: the stored log stays active with its rows. `point`: the request before had a commit point.
+function forgottenCommit(frames, point) {
+	const { db, storage, raw } = site();
+	const a = isolate(frames);
+	if (point) {
+		a.u.arm(db, 'sent', storage);
+		run(a.u, db, "INSERT INTO t (v) VALUES ('sent')");
+		a.u.commitPoint(db, 'http');
+		a.u.end(db, storage);
+	}
+	a.u.txnOp(db, storage, { op: 'begin' }); // a command: no arm()
+	run(a.u, db, "INSERT INTO t (v) VALUES ('kept')");
+	const restore = failAt(db, (sql) => sql === 'DELETE FROM _wp_undo');
+	assert.equal(a.u.txnOp(db, storage, { op: 'commit' }).ok, false);
+	restore();
+	return { db, storage, raw, a };
+}
+const NEXT_RUN = {
+	'the next arm()': (a, db, storage) => a.u.arm(db, 'cmd2', storage),
+	'an operator command': (a, db, storage) => a.u.clearForgotten(db, storage),
+};
+for (const [frames, point] of [[false, false], [true, true]]) {
+	for (const [name, start] of Object.entries(NEXT_RUN)) {
+		test(`#4908 frames ${frames}: after a failed COMMIT, ${name} does not write into the old log`, (t) => {
+			const { db, storage, raw, a } = forgottenCommit(frames, point);
+			t.after(() => raw.close());
+			start(a, db, storage);
+			run(a.u, db, "INSERT INTO t (v) VALUES ('second command')");
+			isolate(frames).u.recover(db, storage); // the isolate restarts before a request ends
+			assert.equal(ids(db).includes('kept'), true, 'the first command keeps its row');
+			// With frames on, a request that did not end is rightly rolled back: its frame holds its own rows only.
+			assert.equal(ids(db).includes('second command'), !(frames && name === 'the next arm()'));
+		});
+	}
+}
+test('#4908 control: with no failure the second command and the first both stay', (t) => {
+	const { db, storage, raw } = site();
+	t.after(() => raw.close());
+	const a = isolate(false);
+	for (const v of ['first', 'second']) {
+		a.u.arm(db, v, storage);
+		a.u.txnOp(db, storage, { op: 'begin' });
+		run(a.u, db, `INSERT INTO t (v) VALUES ('${v}')`);
+		assert.equal(a.u.txnOp(db, storage, { op: 'commit' }).ok, true);
+	}
+	isolate(false).u.recover(db, storage);
+	assert.deepEqual(ids(db), ['seed', 'first', 'second']);
+});
+
+test('#4908 the log cannot be cleared: writes are refused until it is, and none is lost', (t) => {
+	const { db, storage, raw, a } = forgottenCommit(false, false);
+	t.after(() => raw.close());
+	failAt(db, (sql) => sql === 'DELETE FROM _wp_undo');
+	assert.throws(() => a.u.arm(db, 'cmd2', storage), /SQLITE_FULL/);
+	assert.throws(() => run(a.u, db, "INSERT INTO t (v) VALUES ('refused')"), /stranded/);
+	assert.deepEqual(ids(db), ['seed', 'kept']);
+	a.u.arm(db, 'cmd3', storage);
+	run(a.u, db, "INSERT INTO t (v) VALUES ('third')");
+	isolate(false).u.recover(db, storage);
+	assert.deepEqual(ids(db), ['seed', 'kept', 'third']);
+});
+
+test('#4908 an operator command clears a forgotten log before it runs', () => {
+	const src = readFileSync(new URL('../index/object-request.mjs', import.meta.url), 'utf8');
+	assert.match(src, /const operator = [\s\S]*?log\.clearForgotten\(sql, storage\)[\s\S]*?return work\(/);
 });
