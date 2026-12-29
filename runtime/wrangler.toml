@@ -176,6 +176,11 @@ deleted_classes = ["WooCheckout"]
 send_email = [{ name = "EMAIL" }]
 # opcache.sh with DEV_ENV=a-local. The connection string comes from
 # WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE (a local MariaDB).
+# With a local MySQL 8.4 and a caching_sha2_password user, /_install can fail with
+# "Database error 1045: Access denied" (#4916). The local connection has no TLS, and
+# MySQL refuses the clear password until that user is in its auth cache. Log in once
+# with TLS, then try again: mysql --ssl-mode=REQUIRED -h 127.0.0.1 -u <user> -p
+# A restart of MySQL or FLUSH PRIVILEGES empties the cache.
 main = "index-a.js"
 rules = [{ type = "Data", globs = ["**/*.zip"], fallthrough = false }]
 [env.a-local.vars]

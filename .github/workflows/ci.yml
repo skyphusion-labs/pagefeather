@@ -634,6 +634,7 @@ jobs:
         run: |
           php runtime/tests/comment-rest-headroom-test.php
           php runtime/tests/wp-mail-queue-test.php
+          php runtime/tests/wp-config-schema-error-test.php
           node --test runtime/tests/slash-path.test.mjs
           node --test runtime/tests/php-source-guard.test.mjs
           node --test runtime/tests/access-gate.test.mjs
