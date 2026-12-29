@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { r2op, deleteFrameR2 } from '../index/r2-ops.mjs';
 import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight, OUTBOUND_PROGRESS_CAP_MS, keepRunAlive, CLAIM_EXPIRY_MS } from '../php-lock.mjs';
+import { routePhpMessage } from '../index/php-message.mjs';
 
 // A fake clock: timers run in time order when advanced, with the microtasks between them drained.
 function fakeClock() {
@@ -1106,3 +1107,152 @@ for (const [name, op] of Object.entries({
 		assert.deepEqual([(await first).ok, (await write).ok, bucket.files.get('a')], [true, true, 'new']);
 	});
 }
+
+// #4902, #4897: an R2 call can answer after the lock ended its run. The next run owns the files then, so the ended
+// run records, writes and deletes nothing more. A bucket whose calls can be held, and the shipped message router.
+function endedRun({ keys = ['a'] } = {}) {
+	const files = new Map(keys.map((k) => [k, 'old ' + k]));
+	const held = new Map();
+	const changes = [];
+	const gate = async (name) => { const g = held.get(name); if (g) { held.delete(name); g.reached(); await g.open; } };
+	const MEDIA = {
+		head: async (k) => { const found = files.has(k); await gate('head ' + k); return found ? {} : null; },
+		get: async (k) => { const body = files.get(k); await gate('get ' + k); return body === undefined ? null : { body, httpMetadata: {} }; },
+		put: async (k, v) => { files.set(k, typeof v === 'string' ? v : new TextDecoder().decode(v)); await gate('put ' + k); },
+		delete: async (k) => { await gate('delete ' + k); files.delete(k); },
+	};
+	const noted = [];
+	const undoLog = {
+		commitPoint: () => changes.push('commit-point'), frameOpen: () => false, r2Tracking: () => true,
+		r2Created: (db, k) => changes.push('record ' + k), r2Forget: () => changes.push('forget'),
+	};
+	const dbState = { undoLog, sqlDb: { exec: () => ({ rowsWritten: 0, toArray: () => [] }) } };
+	const env = { MEDIA };
+	const r2State = { dbState, env, stats: { r2: {} }, uploadRun: null, reserveTableReady: true };
+	// Without Durable Object SQL the name is released in D1, which can hang.
+	const useD1 = () => {
+		dbState.sqlDb = null;
+		env.DB = { prepare: () => ({ bind: () => ({ run: async () => { await gate('release'); return { meta: { changes: 1 } }; } }) }) };
+	};
+	const workerState = { runEpoch: 0, phpLock: { progress() {} }, r2State, noteFailure: (f) => noted.push(f) };
+	return {
+		files, changes, noted, r2State, useD1,
+		hold(name) {
+			let reached, open, fail;
+			const at = new Promise((r) => { reached = r; });
+			const wait = new Promise((r, no) => { open = r; fail = no; });
+			held.set(name, { reached, open: wait });
+			return { at, open, fail };
+		},
+		send: async (op, epoch = 0) => JSON.parse(await routePhpMessage(workerState, JSON.stringify({ r2: op }), epoch)),
+		end() { workerState.runEpoch++; changes.length = 0; },
+		current: (epoch = workerState.runEpoch) => () => epoch === workerState.runEpoch,
+	};
+}
+
+// The run is ended while `at` waits, the next run saves `saved`, then the call answers.
+async function late(w, op, at, saved, answer = (g) => g.open()) {
+	const g = w.hold(at);
+	const reply = w.send(op);
+	await g.at;
+	w.end();
+	for (const [k, v] of Object.entries(saved)) w.files.set(k, v);
+	answer(g);
+	return reply;
+}
+
+const b64 = (s) => Buffer.from(s).toString('base64');
+const PUT = { op: 'put', key: 'a', body: b64('late') };
+const MOVE = { op: 'copy', from: 'a', to: 'b', move: true };
+const DEL = { op: 'delete', key: 'a' };
+
+for (const [name, op, at, saved, d1] of [
+	['a put that waits on its HEAD', PUT, 'head a', { a: 'new' }],
+	['a move that waits on its source', MOVE, 'get a', { a: 'new a', b: 'new b' }],
+	['a copy that waits on its source', { ...MOVE, move: false }, 'get a', { a: 'new a', b: 'new b' }],
+	['a move that waits on the HEAD of its target', MOVE, 'head b', { a: 'new a', b: 'new b' }],
+	['a move that waits on its put', MOVE, 'put b', { a: 'new a' }],
+	['a move that waits on the name release', MOVE, 'release', { a: 'new a' }, true],
+	['a delete that waits on the name release', DEL, 'release', { a: 'new a' }, true],
+]) {
+	test(`#4902 ${name} changes nothing after its run was ended`, async () => {
+		const w = endedRun();
+		if (d1) w.useD1();
+		const reply = await late(w, op, at, saved);
+		for (const [k, v] of Object.entries(saved)) assert.equal(w.files.get(k), v, k);
+		assert.deepEqual([reply.ok, w.changes, w.noted], [false, [], []]);
+	});
+}
+
+test('#4902 control: the same calls of a run that was not ended do their work', async () => {
+	const w = endedRun();
+	assert.equal((await w.send(PUT)).ok, true);
+	assert.equal((await w.send(MOVE)).ok, true);
+	assert.deepEqual([...w.files], [['b', 'late']]);
+	assert.equal((await w.send({ op: 'delete', key: 'b' })).ok, true);
+	assert.equal(w.files.size, 0);
+});
+
+test('#4902 a name release that fails after the run was ended is not a failure of the next run', async () => {
+	const w = endedRun();
+	w.useD1();
+	const reply = await late(w, DEL, 'release', {}, (g) => g.fail(new Error('D1 down')));
+	assert.deepEqual([reply.ok, w.files.get('a'), w.noted], [false, 'old a', []]);
+});
+
+test('#4902 a message of an ended run starts no R2 call', async () => {
+	const w = endedRun();
+	w.end();
+	assert.deepEqual([(await w.send(DEL, 0)).ok, w.files.get('a'), w.changes], [false, 'old a', []]);
+});
+
+test('#4902 a late upload of an ended run is not put on the next run\'s list', async () => {
+	const w = endedRun({ keys: [] });
+	const first = [];
+	w.r2State.uploadRun = first;
+	const g = w.hold('head uploads/x.jpg');
+	const reply = w.send({ ...PUT, key: 'uploads/x.jpg' });
+	await g.at;
+	w.end();
+	const next = [];
+	w.r2State.uploadRun = next;
+	g.open();
+	assert.equal((await reply).ok, false);
+	assert.deepEqual([next, w.files.has('uploads/x.jpg')], [[], false]);
+});
+
+test('#4902 an Images job that answers after its run was ended writes nothing', async () => {
+	const w = endedRun({ keys: ['a', 'b'] });
+	let reached, open;
+	const at = new Promise((r) => { reached = r; });
+	const out = new Promise((r) => { open = r; });
+	const t = { transform: () => t, output: async () => { reached(); await out; return { response: () => new Response('small') }; } };
+	w.r2State.env.IMAGES = { input: () => t };
+	const reply = w.send({ op: 'image', src: 'a', dest: 'b', format: 'image/png' });
+	await at;
+	w.end();
+	w.files.set('b', 'new b');
+	open();
+	assert.deepEqual([(await reply).ok, w.files.get('b')], [false, 'new b']);
+});
+
+for (const [name, at, d1] of [['delete', 'delete a'], ['name release', 'release', true]]) {
+	test(`#4902 rollback cleanup whose ${name} answers after its run was ended stops there`, async () => {
+		const w = endedRun({ keys: ['a', 'b'] });
+		if (d1) w.useD1();
+		const g = w.hold(at);
+		const done = deleteFrameR2('r1', ['a', 'b'], w.r2State, undefined, w.current());
+		await g.at;
+		w.end();
+		w.files.set('b', 'new b');
+		g.open();
+		assert.equal(await done, false, 'not all files went');
+		assert.deepEqual([w.files.get('b'), w.changes], ['new b', []]);
+	});
+}
+
+test('#4902 index.js gives the rollback cleanup the run it started in', () => {
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const body = src.slice(src.indexOf('function deleteFrameR2(req, keys, progress) {')).split('\n}')[0];
+	assert.match(body, /const epoch = runEpoch;[\s\S]*deleteFrameR2WithState\(req, keys, r2State, progress, \(\) => epoch === runEpoch\)/);
+});

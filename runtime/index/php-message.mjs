@@ -99,7 +99,10 @@ export async function routePhpMessage(workerState, raw, epoch) {
 	if (m.optionPrime) { const o = m.optionPrime; const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : null); console.log(JSON.stringify({ m: 'option-prime', iso: ISOLATE_ID, n: n(o.n), bytes: n(o.bytes), listed: n(o.listed) })); return '1'; }
 	if (m.qtraceOn) return workerState.qtrace ? '1' : '0'; // #296 step 3: PHP asks once per request whether to send callers
 	if (m.memMark) { console.log(JSON.stringify({ m: 'mem-mark', ...(typeof m.id === 'string' && MEM_ID_RE.test(m.id) ? { id: m.id } : {}), k: m.memMark })); return '1'; }
-	if (m.r2) return JSON.stringify(await r2op(m.r2, r2State, noteFailure));
+	if (m.r2) {
+		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
+		return JSON.stringify(await r2op(m.r2, r2State, noteFailure, () => epoch === workerState.runEpoch)); // #4902: asked again after each wait
+	}
 	if (m.email) return JSON.stringify(await emailOp(m.email, workerState.ENV, mailState, stats));
 	if (m.emailDue) { mailState.emailDueRequest = true; return '1'; }
 	if (m.aiAlt) return JSON.stringify(await aiAltOp(m.aiAlt, workerState.ENV, stats));

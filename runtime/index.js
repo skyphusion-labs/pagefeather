@@ -482,7 +482,8 @@ const ORIGIN_KEY = 'skyphusion-origin';
 
 // Keep the two-argument rollback callback used by txnRecover.
 function deleteFrameR2(req, keys, progress) {
-	return deleteFrameR2WithState(req, keys, r2State, progress);
+	const epoch = runEpoch; // #4902: the loop stops when the lock ends the run that called it
+	return deleteFrameR2WithState(req, keys, r2State, progress, () => epoch === runEpoch);
 }
 
 // Read the live Worker state when each HTTP hop uses it.

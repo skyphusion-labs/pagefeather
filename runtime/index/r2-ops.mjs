@@ -61,7 +61,7 @@ export async function stageUpload(req, env) {
 }
 
 // Source from R2, transforms by the Images binding, result to R2 (if dest).
-async function imageJob(B, job, state) {
+async function imageJob(B, job, state, live) {
 	const o = await B.get(job.src);
 	if (!o) throw new Error('source not found: ' + job.src);
 	let h = state.env.IMAGES.input(o.body);
@@ -70,7 +70,9 @@ async function imageJob(B, job, state) {
 	const bytes = new Uint8Array(await out.response().arrayBuffer());
 	if (job.dest) {
 		await afterPendingDelete(job.dest, state);
+		live();
 		await uploadIntentMark(B, job.dest, state); // #1039: a sub-size written by the Images binding is a created key too
+		live();
 		await B.put(job.dest, bytes, { httpMetadata: { contentType: job.format } });
 	}
 	return bytes;
@@ -78,11 +80,12 @@ async function imageJob(B, job, state) {
 
 // One R2 operation for the R2 Uploads mu-plugin (php/r2-uploads.php).
 // Bodies cross the PHP to JS bridge as base64.
-export async function r2op(op, state, noteFailure) {
+// current() is false once the lock ended the run that asked (#4902, #4897).
+export async function r2op(op, state, noteFailure, current = () => true) {
 	const { stats } = state;
 	const t0 = Date.now();
 	try {
-		return await r2opInner(op, state, noteFailure);
+		return await r2opInner(op, state, noteFailure, current);
 	} finally {
 		// Wall time advances during I/O, so these numbers are real.
 		const ms = Date.now() - t0;
@@ -105,8 +108,11 @@ export function noteStorageFailure(noteFailure, sql, e, keys, event = 'r2-commit
 	noteFailure?.({ sql, error: isPlatformFailure({ error, src: 'storage' }) ? error : fixed, src: 'storage' });
 }
 
-async function r2opInner(op, state, noteFailure) {
+async function r2opInner(op, state, noteFailure, current) {
 	const { dbState } = state;
+	// #4902 #4897: an R2 call can answer after the lock ended its run, and the next run owns the files by then. Call
+	// this after each wait, before a record, a write or a delete. A call that is already sent is not taken back.
+	const live = () => { if (!current()) throw new Error('the run was ended, so the file was not changed'); };
 	try {
 		// #1729: _build/ is written by the deploy tool only; a write, copy target, move source or delete there is refused.
 		// #1651: _snapshots/ is the site backups; every op on it, read or write, is refused, and a list never names it.
@@ -138,14 +144,17 @@ async function r2opInner(op, state, noteFailure) {
 			// #1039: a key this request CREATES is recorded before the put, so a proven rollback deletes it. An overwrite is
 			// never recorded: the old bytes are gone either way, and a kept row may point at the key.
 			await afterPendingDelete(op.key, state); // #4913: before the record below, which heads the key
+			live();
 			await uploadIntentMark(B, op.key, state); // #1039, approach A: an upload's created file is marked first
-			await r2RecordIfNew(B, op.key, state);
+			await r2RecordIfNew(B, op.key, state, current);
+			live();
 			await B.put(op.key, b64decode(op.body), { httpMetadata: { contentType: op.type || 'application/octet-stream' } });
 			return { ok: true };
 		}
 		if (op.op === 'copy') {
 			// Copy inside R2 (rename, staged uploads). The bytes never go to PHP.
 			await afterPendingDelete(op.to, state); // #4913
+			live();
 			try {
 				if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-copy'); // #352: may replace bytes
 			} catch (e) {
@@ -154,11 +163,15 @@ async function r2opInner(op, state, noteFailure) {
 			}
 			const o = await B.get(op.from);
 			if (!o) return { ok: true, found: false };
+			live();
 			await uploadIntentMark(B, op.to, state); // #1039: as a put
-			await r2RecordIfNew(B, op.to, state); // #1039: as a put
+			await r2RecordIfNew(B, op.to, state, current); // #1039: as a put
+			live();
 			await B.put(op.to, o.body, { httpMetadata: { contentType: op.type || o.httpMetadata?.contentType || 'application/octet-stream' } });
 			if (op.move) {
-				await releaseReservedKey(op.from, state).catch(releaseFailed(op.from, noteFailure));
+				live(); // the copy is in place and the source stays
+				await releaseReservedKey(op.from, state).catch(releaseFailed(op.from, noteFailure, current));
+				live();
 				await sendDelete(op.from, state);
 			}
 			return { ok: true, found: true };
@@ -170,7 +183,8 @@ async function r2opInner(op, state, noteFailure) {
 				noteStorageFailure(noteFailure, 'r2-delete', e, [op.key]);
 				throw e;
 			}
-			await releaseReservedKey(op.key, state).catch(releaseFailed(op.key, noteFailure));
+			await releaseReservedKey(op.key, state).catch(releaseFailed(op.key, noteFailure, current));
+			live();
 			await sendDelete(op.key, state);
 			return { ok: true };
 		}
@@ -181,19 +195,21 @@ async function r2opInner(op, state, noteFailure) {
 			return { ok: true, found: true, format: i.format, width: i.width, height: i.height, size: i.fileSize };
 		}
 		if (op.op === 'image') {
-			const bytes = await imageJob(B, op, state);
+			const bytes = await imageJob(B, op, state, live);
 			return { ok: true, size: bytes.length, ...(op.body ? { body: b64encode(bytes) } : {}) };
 		}
 		if (op.op === 'images') {
 			// Several Images jobs in parallel (sub-sizes of one upload).
-			const results = await Promise.allSettled((op.jobs || []).map((j) => imageJob(B, j, state)));
+			const results = await Promise.allSettled((op.jobs || []).map((j) => imageJob(B, j, state, live)));
 			const failed = results.filter((x) => x.status === 'rejected').map((x) => String(x.reason));
 			return { ok: true, failed };
 		}
 		if (op.op === 'reserve' && dbState.sqlDb) {
 			// #946: one insert owns the name. releaseReservedKey drops that row when the file goes.
 			// #952: a row whose object is already gone is taken again. One PHP request runs at a time.
-			return { ok: true, reserved: tryReserveName(dbState.sqlDb, op.key, !!(await B.head(op.key)), Date.now(), sqlChanges) };
+			const taken = !!(await B.head(op.key));
+			live(); // the row would be written for the next run
+			return { ok: true, reserved: tryReserveName(dbState.sqlDb, op.key, taken, Date.now(), sqlChanges) };
 		}
 		if (op.op === 'reserve') {
 			// Approach A has no D1: r2-uploads.php falls back to core's unique names.
@@ -204,6 +220,7 @@ async function r2opInner(op, state, noteFailure) {
 				state.reserveTableReady = true;
 			}
 			if (await B.head(op.key)) return { ok: true, reserved: false };
+			live();
 			// Do not drop a leftover row here. Two isolates can reserve one name at once.
 			const r = await state.env.DB.prepare(RESERVE_INSERT).bind(op.key, Date.now()).run();
 			return { ok: true, reserved: r.meta.changes === 1 };
@@ -222,11 +239,11 @@ async function r2opInner(op, state, noteFailure) {
 }
 
 // #1039: record an R2 key the armed request is about to CREATE (undo-log.mjs r2Created). head() only when recording is on.
-async function r2RecordIfNew(B, key, state) {
+async function r2RecordIfNew(B, key, state, current) {
 	const { dbState } = state;
 	if (!dbState.undoLog || !dbState.sqlDb || !dbState.undoLog.r2Tracking()) return;
 	try {
-		if (!(await B.head(key))) dbState.undoLog.r2Created(dbState.sqlDb, key);
+		if (!(await B.head(key)) && current()) dbState.undoLog.r2Created(dbState.sqlDb, key);
 	} catch (e) {
 		console.log(JSON.stringify({ m: 'frame-r2-record-failed', error: String((e && e.message) || e).slice(0, 160) }));
 	}
@@ -235,14 +252,16 @@ async function r2RecordIfNew(B, key, state) {
 // (then the record is forgotten); false keeps the record, and the caller must not claim that nothing was saved.
 // #4913: progress is from a caller that gives up after a bound: once progress.stop is true no further delete is
 // sent, and progress.deleted counts the files known to be gone. The caller then logs the line, not this function.
-export async function deleteFrameR2(req, keys, state, progress) {
+// #4902: current() is false once the lock ended the run that called. Then it stops, as after progress.stop.
+export async function deleteFrameR2(req, keys, state, progress, current = () => true) {
 	const { dbState } = state;
 	if (!keys || !keys.length) return true;
+	const over = () => progress?.stop || !current();
 	let deleted = 0;
 	let failed = 0;
 	let skipped = 0;
 	for (const k of keys) {
-		if (progress?.stop) break;
+		if (over()) break;
 		// The list comes from _wp_frame_r2, a table in the SQLite site statements run on: never delete a deploy-owned key.
 		if (isDeployOwned(k)) {
 			skipped++;
@@ -250,7 +269,7 @@ export async function deleteFrameR2(req, keys, state, progress) {
 		}
 		try {
 			await releaseReservedKey(k, state);
-			if (progress?.stop) break; // the release answered after the bound: the file stays
+			if (over()) break; // the release answered after the bound, or after the run was ended: the file stays
 			await sendDelete(k, state);
 			deleted++;
 			if (progress) progress.deleted++;
@@ -259,9 +278,9 @@ export async function deleteFrameR2(req, keys, state, progress) {
 		}
 	}
 	const left = keys.length - deleted - failed - skipped;
-	if (!progress?.stop) console.log(JSON.stringify({ m: 'frame-r2-deleted', req, n: deleted, failed, skipped }));
+	if (!progress?.stop) console.log(JSON.stringify({ m: 'frame-r2-deleted', req, n: deleted, failed, skipped, ...(current() ? {} : { ended: true, left }) }));
 	// After a stop the record is left: a retry with the same id may have written its own by now (arm() clears an old one).
-	if (!progress?.stop && !failed && dbState.undoLog && dbState.sqlDb) dbState.undoLog.r2Forget(dbState.sqlDb, req);
+	if (!over() && !failed && dbState.undoLog && dbState.sqlDb) dbState.undoLog.r2Forget(dbState.sqlDb, req);
 	return failed === 0 && !left;
 }
 // #4913: a delete that was sent and has not answered can still land. It is kept by key, so that a write of the
@@ -284,9 +303,10 @@ async function afterPendingDelete(key, state) {
 // #1039, approach A (upload-intent.mjs): the R2 keys the PHP request now running created, or null when this
 // is not approach A. One PHP run at a time (withPhp), so one slot. Each new key is marked before its put.
 async function uploadIntentMark(B, key, state) {
-	if (!state.uploadRun) return;
+	const run = state.uploadRun; // of the run that asked: by the time the mark is in, the field can hold the next run's list
+	if (!run) return;
 	const mark = await markNewKey(B, key, { reqId: state.runCallId || '', log: (e) => console.log(JSON.stringify(e)) });
-	if (mark.marked) state.uploadRun.push(String(key));
+	if (mark.marked) run.push(String(key));
 }
 // The sweep at the start of a media upload, at most once per 10 minutes per site.
 // Throttle: OC_KV key pf:upload-sweep with expirationTtl 600. That is the KV approach A already binds
@@ -328,9 +348,10 @@ export async function runMediaSweep(env, state) {
 }
 
 // #4901: after a good commit point. The rows are kept and the file stays, so the request has failed.
-function releaseFailed(key, noteFailure) {
+function releaseFailed(key, noteFailure, current) {
 	return (e) => {
-		noteStorageFailure(noteFailure, 'r2-release', e, [key], 'r2-release-failed', 'name release failed');
+		// The line is logged for an ended run too. The failure list is the next run's by then.
+		noteStorageFailure(current() ? noteFailure : null, 'r2-release', e, [key], 'r2-release-failed', 'name release failed');
 		throw e;
 	};
 }
