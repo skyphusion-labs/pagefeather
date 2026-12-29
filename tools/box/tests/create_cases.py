@@ -68,6 +68,8 @@ def drive(box, api, **kw):
     err, seen = io.StringIO(), []
     kw.setdefault("on_refusal", lambda *a: seen.append(a))
     with contextlib.redirect_stderr(err):
+        if hasattr(box, "CREATE_REREAD_PAUSE_S"):
+            kw.setdefault("reread_pause_s", 0)
         try:
             return box.create(api, "pfbox-t", "#!/bin/bash\n", "lax", "vhf-3c-8gb", v6_wait_s=1, v6_poll_s=0, retry_pause_s=0, settle_s=0, **kw), "", err.getvalue(), seen
         except SystemExit as e:
@@ -105,11 +107,38 @@ def cases(box, check):
     r, msg, err, _ = drive(box, api)
     check("429 is retried like 400", ((r or {}).get("instance"), api.shape()), ("i9", (2, 1, 0, [])))
 
-    for label, post, status, word in (("503", (503, None), "503", "other"), ("a network error", "raise", "000", "no-answer"), ("403", (403, None), "403", "other")):
+    lists = lambda a: sum(1 for m, p in a.calls if p.startswith("/instances?label="))
+    api = Api([(403, None), "made"])
+    r, msg, err, _ = drive(box, api)
+    check("403 is a definite refusal: not retried, one list read, the firewall deleted", (head(msg), api.shape(), lists(api)),
+          ("instance create: HTTP 403, reason other, outcome clean", (1, 1, 1, []), 1))
+    for label, post, status, word in (("503", (503, None), "503", "other"), ("a network error", "raise", "000", "no-answer"), ("408", (408, None), "408", "other")):
         api = Api([post, "made"])
         r, msg, err, _ = drive(box, api)
-        check("%s is not retried; the list is still read and the firewall deleted" % label, (head(msg), api.shape()),
-              ("instance create: HTTP %s, reason %s, outcome clean" % (status, word), (1, 1, 1, [])))
+        check("%s: the list is read two times; still empty is unknown, not clean, and the firewall is KEPT" % label, (head(msg), api.shape(), lists(api), "pfbox-t" in msg, "firewall fw9 is KEPT" in msg),
+              ("instance create: HTTP %s, reason %s, outcome unknown" % (status, word), (1, 1, 0, []), 2, True, True))
+    api = Api([(503, None)], lists=[[], ["ours"], []])
+    r, msg, err, _ = drive(box, api)
+    check("503 and the box shows on the second read: it and the firewall are deleted", (head(msg), api.shape()),
+          ("instance create: HTTP 503, reason other, outcome instance-destroyed", (1, 1, 1, ["/instances/i1"])))
+    api = Api([(503, None)], lists=[[], None])
+    r, msg, err, _ = drive(box, api)
+    check("503 and the second read fails: unreadable, the firewall is KEPT", (head(msg), api.shape()), ("instance create: HTTP 503, reason other, outcome list-unreadable", (1, 1, 0, [])))
+    api = Api([(503, None)], lists=[None])
+    r, msg, err, _ = drive(box, api)
+    check("503 and an unreadable list: the firewall is KEPT", (head(msg), api.shape(), "firewall fw9 KEPT" in msg), ("instance create: HTTP 503, reason other, outcome list-unreadable", (1, 1, 0, []), True))
+    api = Api(["raise"], lists=[[{"id": "i7", "label": "pfbox-t", "firewall_group_id": "fw-other"}]])
+    r, msg, err, _ = drive(box, api)
+    check("no answer and only another instance: ours may still come, the firewall is KEPT", (head(msg), api.shape()), ("instance create: HTTP 000, reason no-answer, outcome instance-kept", (1, 1, 0, [])))
+
+    slept, real = [], box.time.sleep
+    box.time.sleep = slept.append
+    try:
+        api = Api(["made"])
+        box.create(api, "pfbox-t", "#!/bin/bash\n", "lax", "vhf-3c-8gb", v6_wait_s=1, v6_poll_s=0)
+    finally:
+        box.time.sleep = real
+    check("a normal create reads no list and waits for nothing", (lists(api), [s for s in slept if s]), (0, []))
 
     api = Api([(400, known), "made"], lists=[None])
     r, msg, err, _ = drive(box, api)
@@ -160,6 +189,9 @@ def cases(box, check):
     check("the cleaned text keeps its words", clean.startswith("fixture key [redacted] r2 [redacted]"), True)
     check("the cleaned text is bounded and printable", (len(box.clean_vultr_text("é\n" + "word " * 500)), box.clean_vultr_text("a\n::b\x00é")), (200, "a ::b"))
     check("a secret across the cut leaves no half", PLANTED_TOKEN[:8] in box.clean_vultr_text("x " * 95 + PLANTED_TOKEN), False)
+    for text in ("at %s." % PLANTED_IP, "at %s.." % PLANTED_IP, "at %s_x" % PLANTED_IP, "ip_%s" % PLANTED_IP, "at.%s" % PLANTED_IP):
+        check("an address with punctuation beside it is removed: %r" % text.replace(PLANTED_IP, "<ip>"), PLANTED_IP in box.clean_vultr_text(json.dumps({"error": text})), False)
+    check("a longer dotted number is not read as an address", box.clean_vultr_text(json.dumps({"error": "v 1.2.3.4.5"})), "v 1.2.3.4.5")
 
 
 def http_read(box, check):
@@ -185,11 +217,14 @@ def command(box, check):
     """`box.py create` as a command: what is printed, and what goes to the results bucket."""
     class S3:
         def __init__(self):
-            self.put_keys = {}
+            self.put_keys, self.timeouts = {}, []
 
-        def put(self, key, data):
+        def put(self, key, data, timeout=120):
             self.put_keys[key] = data.decode()
+            self.timeouts.append(timeout)
             return 200
+
+    timeouts = []
 
     def run(posts):
         with tempfile.TemporaryDirectory() as d:
@@ -225,6 +260,7 @@ def command(box, check):
             box.time.sleep, box.roundgate.check = sleep, gate
             for k, v in old_env.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        timeouts.extend(s3.timeouts)
         return rc, out.getvalue() + err.getvalue() + msg, s3.put_keys
 
     text = "fixture refusal with %s and %s and %s" % (PLANTED_KEY, PLANTED_R2, PLANTED_IP)
@@ -232,6 +268,7 @@ def command(box, check):
     check("command: the raw text and its secrets are never printed", [v for v in ("fixture refusal", PLANTED_KEY, PLANTED_R2, PLANTED_IP) if v in printed], [])
     line = "HTTP 400, reason other: fixture refusal with [redacted] and [redacted] and [ip]"
     check("command: a cleaned copy of both `other` texts is in the results bucket, outside box/", puts, {"create-refusal/t4058.txt": "attempt 1: %s\nattempt 2: %s\n" % (line, line)})
+    check("command: the copy has a short time limit, inside the create limit of the broker", timeouts, [10, 10])
     check("command: the log names the object", "at create-refusal/t4058.txt" in printed, True)
     rc, printed, puts = run([(400, "Invalid plan chosen."), "made"])
     check("command: a known text needs no copy, and the retried box is made", (rc, puts), (0, {}))

@@ -1,6 +1,8 @@
 """Offline checks for the public create refusal codes."""
 import ast
+import contextlib
 import hashlib
+import io
 from pathlib import Path
 import sys
 import tempfile
@@ -77,6 +79,36 @@ class CreateWhy(unittest.TestCase):
                 line = box.refused_create(api, "pfbox-t", "fw9", 400, word, found, 0)
                 self.assertEqual(b.create_why(1, "a line before\n" + line), "instance-http-400-" + word + tail, line)
 
+    def test_unknown_outcome_line(self):
+        """A status that is not a definite refusal and an empty list: the word the broker shows is `unknown`."""
+        line = box.refused_create(Mock(), "pfbox-t", "fw9", 503, "other", [], 0)
+        self.assertEqual(b.create_why(1, line), "instance-http-503-other-unknown", line)
+
+    def test_the_sweep_finds_the_firewall_group_of_a_create(self):
+        """A group that box.py keeps wears the description that the Vultr sweep of this lane reads (box.create posts it; the fake keeps it)."""
+        posted = {}
+
+        class Api:
+            def call(self, method, path, body=None):
+                if method == "POST" and path == "/firewalls":
+                    posted["description"] = body["description"]
+                    return 201, {"firewall_group": {"id": "fw9"}}
+                if path.startswith("/plans"):
+                    return 200, {"plans": [{"id": "p", "locations": ["lax"]}]}
+                if path.endswith("/rules"):
+                    return 200, {"firewall_rules": [{}]}
+                if method == "POST":
+                    return 503, {}
+                return 200, {"instances": []}
+
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):
+            box.create(Api(), "pfbox-cq7k2mp-b02", "", "lax", "p", retry_pause_s=0, reread_pause_s=0)
+        self.assertIn("outcome unknown", str(stop.exception))
+        rows = {"/instances": [], "/firewalls": [{"id": "fw9", "description": posted["description"]}]}
+        with patch.object(b, "PREFIX", "cq7k2m"), patch.object(b, "vultr_list", side_effect=lambda path, key: rows[path]):
+            seen = b.vultr_sweep("cq7k2mp-b02", delete=False)
+        self.assertEqual(seen["left"], ["firewall pfbox-cq7k2mp-b02 sentinel"])
+
     def test_create_box_logs_the_first_refusal_of_a_retried_create(self):
         stem, body = "cq7k2mp-b02", b"echo fixture\n"
         out = "instance create refused: HTTP 400, reason invalid-plan; no instance has the label, one retry\ncreated fixture"
@@ -85,7 +117,7 @@ class CreateWhy(unittest.TestCase):
             with patch.object(b, "S", root), patch.object(b, "_stem_of_lane"), patch.object(b, "refuse_if_halted"), \
                  patch.object(b, "verify_job", return_value=body), patch.object(b, "box", return_value=(0, out)), patch.object(b, "log") as log:
                 result = b.create_box(stem, body)
-        self.assertEqual(result["why"], None)
+        self.assertEqual((result["why"], result.get("retried")), (None, "instance-http-400-invalid-plan"))
         self.assertEqual(log.call_args_list[-1], ((stem, "create refused once and retried:", "instance-http-400-invalid-plan"), {}))
 
     def test_usage(self):

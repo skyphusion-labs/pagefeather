@@ -770,6 +770,23 @@ def check_create_refusal(parallel, first_box):
           and output_lines == ["refusal_code=BOX_CREATE_FAILED", "refusal_step=create", "refusal_detail=" + detail]
           and (not parallel or returns == ["p-b04", "p-b02"]))
 
+# #4058: a create that was refused once and worked on the retry is in the public log of START, as its fixed code (START path: the real create_box and start_one_box).
+def check_create_retried():
+    w = World()
+    original_box = w.box
+
+    def box(run, *args, timeout=900):
+        rc, out = original_box(run, *args, timeout=timeout)
+        if args[0] == "create":
+            out = "instance create refused: HTTP 400, reason invalid-plan; no instance has the label, one retry\n" + out
+        return rc, out
+
+    w.box = box
+    res, log, _ = run(w, env_for("p-paid-dosql"))
+    check("a retried create is in the public START log",
+          [line for line in log.splitlines() if "CREATE_RETRIED" in line] == ["CREATE_RETRIED box=p-b02 first=instance-http-400-invalid-plan"])
+
+check_create_retried()
 check_create_refusal(False, "p-b02")
 check_create_refusal(True, "p-b04")
 

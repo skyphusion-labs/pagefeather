@@ -1544,7 +1544,7 @@ MUTANTS = (
     ('CR-not-ours', 'an instance this call did not make is deleted',
         'if x.get("firewall_group_id") == fwid and x.get("id")]', 'if x.get("id")]'),
     ('CR-keep-fw', 'a box that stays loses its firewall',
-        'fw_gone = not left and delete_quietly(api, "/firewalls/" + fwid)', 'fw_gone = delete_quietly(api, "/firewalls/" + fwid)'),
+        'fw_gone = not left and (definite or bool(ours)) and delete_quietly(api, "/firewalls/" + fwid)', 'fw_gone = delete_quietly(api, "/firewalls/" + fwid)'),
     ('CR-list-code', 'a list read that did not answer 200 reads as no instance',
         'items = body.get("instances") if code == 200 else None', 'items = body.get("instances", [])'),
     ('CR-pages', 'the next page of the list is ignored',
@@ -1555,6 +1555,20 @@ MUTANTS = (
         'text = text.replace(form, "[redacted]")', 'text = text'),
     ('CR-long-run', 'a long token stays in the cleaned text',
         '(r"[A-Za-z0-9+/=_-]{16,}", "[redacted]")', '(r"[A-Za-z0-9+/=_-]{64,}", "[redacted]")'),
+    ('CR-unknown-clean', 'an unclear answer and an empty list read as clean',
+     '        if not definite:\n            return head + "unknown:', '        if False:\n            return head + "unknown:'),
+    ('CR-one-read', 'the list is read one time after an unclear answer',
+     '        if found == [] and not definite_refusal(st):', '        if False:'),
+    ('CR-408', 'a 408 counts as a definite refusal',
+     'and status != 408', ''),
+    ('CR-unread-fw', 'an unreadable list after an unclear answer loses the firewall',
+     '        gone = definite and delete_quietly(', '        gone = delete_quietly('),
+    ('CR-absent-fw', 'the firewall goes while the box of this call can still appear',
+     '(definite or bool(ours)) and ', ''),
+    ('CR-ip-before', 'an address after a dot word stays in the cleaned text',
+     '(?<![A-Za-z0-9])(?<!\\d\\.)(?:', '(?<![\\w.])(?:'),
+    ('CR-ip-after', 'an address before a full stop stays in the cleaned text',
+     '(?![A-Za-z0-9]|\\.\\d)', '(?![\\w.])'),
     ('CR-read-cap', 'the whole error body is read',
         'text = e.read(ERR_READ_BYTES)', 'text = e.read()'),
     ('CR-keep-words', 'a copy is kept for a word that says enough',
@@ -1574,7 +1588,7 @@ ROUTES = {
         "P-wait-notdone", "P-wait-notfailed", "P-wait-order", "P-wait-failed-rc", "P-wait-timeout-rc", "P-wait-overrun", "P-wait-interval",
     ),
     "core": (
-        "CR-retry-blind", "CR-retry-5xx", "CR-not-ours", "CR-keep-fw", "CR-list-code", "CR-pages", "CR-exact", "CR-known-values", "CR-long-run", "CR-read-cap", "CR-keep-words",
+        "CR-retry-blind", "CR-retry-5xx", "CR-not-ours", "CR-keep-fw", "CR-list-code", "CR-pages", "CR-exact", "CR-known-values", "CR-long-run", "CR-read-cap", "CR-keep-words", "CR-unknown-clean", "CR-one-read", "CR-408", "CR-unread-fw", "CR-absent-fw", "CR-ip-before", "CR-ip-after",
         "M-r2-retry", "M-r2-start-gate", "M-r2-probe", "M-gate", "M-late-flag", "M-kill", "M-meta", "M-userdata-read", "M-root-read", "M-release-gate",
         "M-finally", "M-destroy-creds", "M-required", "M-jrc", "M-optional", "M-opt-names", "M-opt-fetch", "M-opt-refuse", "M-names", "M-dot", "M-need-out",
         "M-fetch-names", "M-create-names", "M-ids", "M-expiry", "M-partfile", "M7-readback", "M7-cron", "M7-at", "M7-unit", "M7-linger", "M7-ruid", "M7-euid",
@@ -1592,9 +1606,9 @@ ROUTES = {
 # The pin (ernst TM-CT1216-6): how many mutants run and the sha256 of their sorted names, one line per name. A change to the table (a mutant added,
 # dropped or renamed) must change this line in the SAME PR, so a dropped mutant is a red check and the edit is the reviewed act (same pattern as
 # NIGHTLY_SHA256 in tests/ci/ci_split.py). The expected count is also derived from the table itself (len of todo), never typed twice.
-MUTANT_PIN = (150, "886da406767f9097c3f26a85916c116538e37e1d064765a3b0f78571141124af")
+MUTANT_PIN = (157, "5af6bf1679be4d201c498f9988b492f04fe8e7e789b28a5304211cf86736de2e")
 # The shards (#2691): which mutants each ci-box part runs. EXPLICIT lists, so a part is a plain read of this table and never a computed split. Part 1 (it carries the s2
-# suites, np1209 shard A and prebox) runs 4 core-routed mutants, part 2 (np1209 shard B and cf1209) runs the 37 prebox-routed mutants, part 3 (mr1214) runs the other 109
+# suites, np1209 shard A and prebox) runs 4 core-routed mutants, part 2 (np1209 shard B and cf1209) runs the 37 prebox-routed mutants, part 3 (mr1214) runs the other 116
 # core-routed ones. The core-routed mutants are 2678 of the 2774 mutant seconds (median of 5 runs, 2026-12-16); the 4 of part 1 are about 120 of them. The gate below proves the lists are
 # a partition of the table: a mutant in no shard, in two, or a name that is not in the table is a red check in every part, and a part run asserts it ran exactly its list.
 SHARDS = {
@@ -1608,7 +1622,7 @@ SHARDS = {
         "P-wait-notdone", "P-wait-notfailed", "P-wait-order", "P-wait-failed-rc", "P-wait-timeout-rc", "P-wait-overrun", "P-wait-interval"
     ),
     "3": (
-        "CR-retry-blind", "CR-retry-5xx", "CR-not-ours", "CR-keep-fw", "CR-list-code", "CR-pages", "CR-exact", "CR-known-values", "CR-long-run", "CR-read-cap", "CR-keep-words",
+        "CR-retry-blind", "CR-retry-5xx", "CR-not-ours", "CR-keep-fw", "CR-list-code", "CR-pages", "CR-exact", "CR-known-values", "CR-long-run", "CR-read-cap", "CR-keep-words", "CR-unknown-clean", "CR-one-read", "CR-408", "CR-unread-fw", "CR-absent-fw", "CR-ip-before", "CR-ip-after",
         "M8-sweep-ctl", "M8-sweep", "M-r2-probe",
         "M-r2-retry", "M-r2-start-gate", "M-gate", "M-late-flag", "M-kill", "M-meta", "M-userdata-read", "M-root-read", "M-release-gate", "M-finally",
         "M-destroy-creds", "M-required", "M-jrc", "M-optional", "M-opt-names", "M-opt-fetch", "M-opt-refuse", "M-names", "M-dot", "M-need-out",
