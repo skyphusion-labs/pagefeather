@@ -95,7 +95,13 @@ An open round is a record in R2 that is not closed. GitHub can delay or drop a s
 - START proves the conditional write of this bucket on the key `run/probe/<run id>` and deletes it. If that delete fails, the object stays outside `run/open/`, which is all the monitor lists. Delete `run/probe/<run id>` by hand.
 - After a hand sweep, delete `run/LOCK` first, read it gone, then delete the marker. Never delete the marker while the lock of its run is held.
 
-Limit: the alert itself is a change of `skyphusion-monitor` that is not deployed yet (#4764). Until it is, the steps above are the only watch on an open round.
+**The alert.** The check `ROUND.open` of `skyphusion-monitor` reads the bucket every 10 minutes and sends a Telegram alert. It only reads. It is red when a marker is one hour past its deadline or older than `MAX_OPEN_S`, and when it cannot measure.
+
+- An alert for a run that is past its deadline: do the open-round duty above for that run.
+- `could not measure` is not "no open round". Until it is green again, the duty above is the only watch. Read the code in the alert. A read code with `403` can be the read token at its end date: rotate it (section 11.2). `CANARY_MISSING`: put the object `run/canary` again. `MARKER_BODY_BAD` or `MARKER_KEY_BAD`: the round did not write that object; find out who did, then delete it.
+- `/health` of the monitor shows `watch`: the verdict and the number of markers. It shows `1` while a round is open and `0` after COLLECT closed the round.
+
+Limits: the alert sees only the markers. It does not read the lock or the record. If START stops writing markers, the check stays green. A holder of the write key can hide a round by a delete.
 
 ### Book and free the window
 
@@ -350,6 +356,15 @@ The columns `Used by` come from the `secrets.*` references of `conformance-start
 | `RUN_RECORD_HMAC_KEY` | `conformance` | START, COLLECT | signs the run record; COLLECT verifies it | none (no cloud use) | no | per sprint | `gh secret list --env conformance` shows the name and date; the value is never read | a record with one changed byte fails verification (tested in the broker PR) |
 | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | `conformance` | START, COLLECT | OIDC login. Not secrets: set as secrets only so the public log masks them. No client secret exists. | firewall rules on the sprint servers (11.3) | no | none (no secret to end) | `terraform output` of `deploy/conformance-azure` equals them | an exchange from a job outside the environment fails (AADSTS70021; shown by the START PR) |
 | `GH_APP_PRIVATE_KEY` | `conformance-pr` only | COLLECT job `results-pr` | open the results PR | the GitHub App on this repo only: contents, pull requests, issues write; NO `workflows`; in no bypass list; never a reviewer | mints 1 h installation tokens | rotate the key at the sprint end | the App id is a constant in code, not a secret; the App page and `gh api /repos/skyphusion-labs/pagefeather/installation` as the App: one repo, the three permissions | the App cannot push a path under `.github/workflows` (GitHub refuses without `workflows`) |
+| `CONFORMANCE_OPEN_R2_ACCESS_KEY_ID`, `CONFORMANCE_OPEN_R2_SECRET_ACCESS_KEY` | none: repository `skyphusion-monitor` | the `ROUND.open` check of the monitor | reads the open-round markers and `run/canary` (#4764) | object read on `pf-conformance-open` on `b7fc7545`; nothing else | no | an end date is set on the token and written in the ledger; rotate before it (steps below) | `GET /user/tokens/<id>` (the S3 key id is the token id): one policy, read only, one bucket resource, `expires_on` set | a put of an object with the pair, and a list of the results bucket, are both refused (status only) |
+
+**Rotating the read token of the monitor.** It is a token of the results account, so it is not one of the resident tokens that a round pins.
+
+1. With the user mint token (section 4), make a new token: object read on `pf-conformance-open` only, with an end date.
+2. `gh secret set` `CONFORMANCE_OPEN_R2_ACCESS_KEY_ID` (the token id) and `CONFORMANCE_OPEN_R2_SECRET_ACCESS_KEY` (the SHA-256 of the value) in `skyphusion-monitor`.
+3. Publish a release tag of the monitor. Only a tag deploy puts the secrets on the Worker.
+4. Wait 10 minutes. Read `/health`: `watch.ok` is `true` and `watch.failedReads` is `0`.
+5. Delete the old token and read 404.
 
 No Cloudflare token on `fabcb25d` is in any secret. No secret in any environment holds a `pf-mysql-test` login.
 
