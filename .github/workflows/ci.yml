@@ -764,6 +764,10 @@ jobs:
           php runtime/tests/r2-reserve-release-test.php
       - name: A file is not opened for writing while an earlier delete of it is out (#4913)
         run: php runtime/tests/r2-pending-delete-test.php
+      - name: A rename of an R2 file to its own name keeps the file (#4925)
+        run: |
+          node --test runtime/tests/r2-rename-self.test.mjs
+          php runtime/tests/r2-rename-self-test.php
       - name: Approach A SQL mode tests (issue #50)
         run: |
           for mode in off on bad const unsafe; do
