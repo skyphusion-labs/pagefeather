@@ -55,9 +55,9 @@ ok('the old [A-Za-z_,]* class passed NO_BACKSLASH_ESCAPES, the list does not', /
 let v = varsOf({ provider: 'planetscale' });
 ok('aVars planetscale: the mode is derived, versions off', v.HYPERDRIVE_SQL_MODE === WP_SQL_MODE && !('OBJECT_CACHE_VERSIONS' in v));
 v = varsOf({});
-ok('aVars with no provider: versions on (the #296 default), no mode', v.OBJECT_CACHE_VERSIONS === 'on' && !('HYPERDRIVE_SQL_MODE' in v));
+ok('aVars with no provider: versions on (the #296 default), the WordPress mode (#4514)', v.OBJECT_CACHE_VERSIONS === 'on' && v.HYPERDRIVE_SQL_MODE === WP_SQL_MODE);
 v = varsOf({ provider: 'azure' });
-ok('aVars azure: versions on, no mode', v.OBJECT_CACHE_VERSIONS === 'on' && !('HYPERDRIVE_SQL_MODE' in v));
+ok('aVars azure: versions on, the WordPress mode (#4514)', v.OBJECT_CACHE_VERSIONS === 'on' && v.HYPERDRIVE_SQL_MODE === WP_SQL_MODE);
 v = varsOf({ provider: 'planetscale', hyperdriveSqlMode: 'STRICT_TRANS_TABLES' });
 ok('aVars: a mode the caller sets wins over the provider\'s', v.HYPERDRIVE_SQL_MODE === 'STRICT_TRANS_TABLES');
 ok('aVars planetscale + objectCacheVersions true is refused', throws(() => varsOf({ provider: 'planetscale', objectCacheVersions: true })));
@@ -68,6 +68,14 @@ ok('aVars: an explicit false still turns versions off with no provider', !('OBJE
 for (const p of ['__proto__', 'constructor', 'PlanetScale', 'nope', ['planetscale'], {}]) ok(`aVars refuses provider ${JSON.stringify(p)}`, throws(() => varsOf({ provider: p })));
 for (const m of ['NO_BACKSLASH_ESCAPES', 'ANSI_QUOTES', 'PIPES_AS_CONCAT', "x'y", 'A\nB', 'DROP TABLE x; --']) ok(`aVars refuses mode ${JSON.stringify(m)}`, throws(() => varsOf({ hyperdriveSqlMode: m })));
 ok('aVars refuses a bad mode even with a provider', throws(() => varsOf({ provider: 'planetscale', hyperdriveSqlMode: 'ANSI_QUOTES' })));
+// #4514: a NEW approach A site gets the WordPress mode for every provider and for none; an explicit mode wins, an empty one too
+const modeOf = (o) => aBindings({ mediaBucket: 'b', hyperdriveId: 'HD', siteOrigin: 'https://x.example', ...o }).find((x) => x.name === 'HYPERDRIVE_SQL_MODE')?.text;
+for (const p of [undefined, null, ...PROVIDER_CAPS.keys()]) ok(`#4514 aBindings provider ${p}: the WordPress mode`, modeOf({ provider: p }) === WP_SQL_MODE);
+for (const p of [undefined, ...PROVIDER_CAPS.keys()]) {
+  ok(`#4514 aBindings provider ${p}: an explicit mode wins`, modeOf({ provider: p, hyperdriveSqlMode: 'NO_ENGINE_SUBSTITUTION' }) === 'NO_ENGINE_SUBSTITUTION');
+  ok(`#4514 aBindings provider ${p}: an explicit empty mode gives no binding`, modeOf({ provider: p, hyperdriveSqlMode: '' }) === undefined);
+}
+ok('#4514 aBindings: undefined and null are "not given"', modeOf({ hyperdriveSqlMode: undefined }) === WP_SQL_MODE && modeOf({ hyperdriveSqlMode: null }) === WP_SQL_MODE);
 // aBindings carries the provider
 const b = aBindings({ mediaBucket: 'b', hyperdriveId: 'HD', siteOrigin: 'https://x.example', provider: 'planetscale' });
 ok('aBindings planetscale: the mode binding, no versions binding', b.some((x) => x.name === 'HYPERDRIVE_SQL_MODE' && x.text === WP_SQL_MODE) && !b.some((x) => x.name === 'OBJECT_CACHE_VERSIONS'));
@@ -91,6 +99,8 @@ const HDID = '0123456789abcdef0123456789abcdef';
 const pathA = (m) => parseOperatorApproachA({ database: HDID, placement: 'none', hyperdriveSqlMode: m }, 'x');
 ok('Path A: the PlanetScale mode passes', pathA(WP_SQL_MODE).hyperdriveSqlMode === WP_SQL_MODE);
 for (const m of ['NO_BACKSLASH_ESCAPES', 'ANSI_QUOTES', 'PIPES_AS_CONCAT', 'A\nB', "A'B", 'NO_ZERO_DATE ANSI']) ok(`Path A: hyperdriveSqlMode ${JSON.stringify(m)} is refused`, throws(() => pathA(m)));
+ok('#4514 Path A: an explicit empty mode stays empty', pathA('').hyperdriveSqlMode === '');
+ok('#4514 cli: --hyperdrive-sql-mode with an empty value stays empty', add('--hyperdrive-sql-mode', '').hyperdriveSqlMode === '');
 ok('Path A: a non-string mode is refused', throws(() => pathA(['NO_ZERO_DATE'])) && throws(() => pathA({})) && throws(() => pathA(5)));
 const sc = readFileSync(new URL('../server-config.mjs', import.meta.url), 'utf8');
 ok('server-config.mjs (Path A) no longer carries the character class', !/\[A-Za-z_,\]\*/.test(sc) && /sqlModeOk\(body\.hyperdriveSqlMode\)/.test(sc));

@@ -601,6 +601,11 @@ const go = async (argv, env = {}, subcommands) => {
     lines.includes('  database host: database.example.com') && report.includes('local build'));
   ok('effective settings name bundle and plugin overrides without their values',
     report.includes('A_BUNDLE_DIR') && report.includes('IMPORT_PLUGINS') && !report.includes(secretOverride));
+  const empty = await printEffective({ acct: 'a'.repeat(32), token: TOKEN }, { cmd: 'add', kind: 'a' },
+    { HYPERDRIVE_SQL_MODE: '', A_BUNDLE_DIR: '' },
+    { err: () => {}, fetchImpl: async () => Response.json({ success: true, result: { name: 'Fixture Account' } }) });
+  ok('#4514 effective settings name an empty HYPERDRIVE_SQL_MODE, which turns the default off, and no other empty one',
+    empty.includes('  overrides set (names only): HYPERDRIVE_SQL_MODE'), empty.join('\n'));
 }
 
 // The Node version check is first, in the bin

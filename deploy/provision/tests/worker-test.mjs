@@ -339,13 +339,16 @@ const metaOf = async (call) => JSON.parse(await call.body.get('metadata').text()
   // an explicit matching provider
   const ps2 = await run(makeEnv(), req({ ...base, provider: 'planetscale' }), { hyperdriveHost: PS_HOST });
   ok('1722: body provider planetscale on a PlanetScale host: same mode', ps2.res.status === 200 && (await varsOfRun(ps2)).HYPERDRIVE_SQL_MODE === 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION');
-  // a non-PlanetScale site is unchanged
+  // a non-PlanetScale site keeps the versions flag, and like every new site gets the WordPress sql_mode (#4514)
   const az = await run(makeEnv(), req({ ...base, provider: 'azure' }), { hyperdriveHost: 'x.mysql.database.azure.com' });
   const av = await varsOfRun(az);
-  ok('1722: azure on an azure host: no sql_mode, versions on', az.res.status === 200 && av && !('HYPERDRIVE_SQL_MODE' in av) && av.OBJECT_CACHE_VERSIONS === 'on');
+  ok('1722: azure on an azure host: the default sql_mode (#4514), versions on', az.res.status === 200 && av && av.HYPERDRIVE_SQL_MODE === 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION' && av.OBJECT_CACHE_VERSIONS === 'on');
   const none = await run(makeEnv(), req(base));
   const nv = await varsOfRun(none);
-  ok('1722: no provider and an unknown host: as before (no mode, versions on)', none.res.status === 200 && nv && !('HYPERDRIVE_SQL_MODE' in nv) && nv.OBJECT_CACHE_VERSIONS === 'on');
+  ok('1722: no provider and an unknown host: the default sql_mode (#4514), versions on', none.res.status === 200 && nv && nv.HYPERDRIVE_SQL_MODE === 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION' && nv.OBJECT_CACHE_VERSIONS === 'on');
+  const empty = await run(makeEnv(), req({ ...base, hyperdriveSqlMode: '' }));
+  const ev = await varsOfRun(empty);
+  ok('4514: an explicit empty hyperdriveSqlMode in the body gives no mode', empty.res.status === 200 && ev && !('HYPERDRIVE_SQL_MODE' in ev));
 
   // disagreement is refused, before any write, and the reply names no host
   const dis = await run(makeEnv(), req({ ...base, provider: 'azure' }), { hyperdriveHost: PS_HOST });
@@ -357,7 +360,7 @@ const metaOf = async (call) => JSON.parse(await call.body.get('metadata').text()
   for (const h of ['evil-psdb.cloud', 'x.connect.psdb.cloud.example.com', 'connect.psdb.cloud', 'xconnect.psdb.cloud', 'a-connect.psdb.cloud']) {
     const r = await run(makeEnv(), req(base), { hyperdriveHost: h });
     const v = await varsOfRun(r);
-    ok(`1722: host ${JSON.stringify(h)} is not PlanetScale (no derived mode)`, r.res.status === 200 && v && !('HYPERDRIVE_SQL_MODE' in v));
+    ok(`1722: host ${JSON.stringify(h)} is not PlanetScale (not derived: versions stay on)`, r.res.status === 200 && v && v.OBJECT_CACHE_VERSIONS === 'on');
     const r2 = await run(makeEnv(), req({ ...base, provider: 'planetscale' }), { hyperdriveHost: h });
     ok(`1722: body planetscale on host ${JSON.stringify(h)} is refused`, r2.res.status === 400 && !wrote(r2));
   }
@@ -366,7 +369,7 @@ const metaOf = async (call) => JSON.parse(await call.body.get('metadata').text()
   for (const h of ['x.CONNECT.PSDB.CLOUD', 'A.connect.psdb.cloud', 'x.connect.psdb.cloud.', ' x.connect.psdb.cloud ']) {
     const r = await run(makeEnv(), req(base), { hyperdriveHost: h });
     const v = await varsOfRun(r);
-    ok(`1753: host ${JSON.stringify(h)} is PlanetScale (derived mode)`, r.res.status === 200 && v && 'HYPERDRIVE_SQL_MODE' in v);
+    ok(`1753: host ${JSON.stringify(h)} is PlanetScale (derived: mode, and no versions flag)`, r.res.status === 200 && v && 'HYPERDRIVE_SQL_MODE' in v && !('OBJECT_CACHE_VERSIONS' in v));
     const r2 = await run(makeEnv(), req({ ...base, provider: 'azure' }), { hyperdriveHost: h });
     ok(`1753: body azure on host ${JSON.stringify(h)} is refused`, r2.res.status === 400 && /disagrees/.test(r2.json.error) && !wrote(r2));
   }

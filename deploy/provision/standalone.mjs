@@ -48,7 +48,7 @@ import { loadLocalPacks, packsDirFor, emptyZipModules, emptyZipEffect } from './
 import { loadLocalStatic, withStaticFiles } from './static-files.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
 import { askUntilReady, checkSite, checkStaticFiles, formatCheck } from './site-check.mjs';
-import { providerFromHost } from './provider-caps.mjs';
+import { providerFromHost, sqlModeOk, sqlModeRefusal } from './provider-caps.mjs';
 import { mysqlTransport } from './mysql-transport.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { COMPAT } from './setup.mjs';
@@ -503,6 +503,12 @@ async function defaultOnboard({ name, env, acct, token, fetchImpl, log, run, onM
 }
 const printable = (s) => String(s).replace(/[^\x20-\x7e]/g, '');
 const dbLeft = (org, db) => `PlanetScale database ${printable(db)}${org ? ` in organization ${printable(org)}` : ''}: it may exist and it BILLS until you delete it (look with: pscale database list${org ? ` --org ${printable(org)}` : ''})`;
+// #4514: a set sql_mode goes into the site, so it is checked before anything is made. Empty is allowed (no mode).
+function refuseBadSqlMode(a, env) {
+  const mode = env.HYPERDRIVE_SQL_MODE;
+  if (a.kind === 'a' && mode !== undefined && !sqlModeOk(mode)) refuse(`worker add: ${sqlModeRefusal(mode)}. Nothing was made.`);
+}
+
 async function onboardFor(ctx, a, env, io, err, made) {
   err(`worker add: --planetscale was given, so the database is made first (pagefeather onboard planetscale --name ${a.name}): a PlanetScale database billed through Cloudflare.`);
   let named = false; // O1: recorded the moment the create succeeds, not when onboard returns
@@ -1023,6 +1029,7 @@ async function addRun(ctx, a, env, io, admin, retry, onInstallStart) {
   if (claimed) mayExist(io, 'reservation');
   else if (retry?.reserve) isGone(io, 'reservation'); // the complete list has no reservation, and no saved Worker ID says there was one
   if (!claimed) requireAbsent(own, a);
+  refuseBadSqlMode(a, env); // #4514: here, before the first create (a billed database with --planetscale)
   let provider = env.HYPERDRIVE_PROVIDER || undefined;
   if (a.kind === 'a' && a.hyperdrive) {
     // An attached PlanetScale config needs the same Vitess defaults as a new one.
@@ -1066,12 +1073,13 @@ async function addRun(ctx, a, env, io, admin, retry, onInstallStart) {
   }
   const made = [];
   let uploadStarted = false;
-  let hyperdriveId = a.hyperdrive; let sqlMode = env.HYPERDRIVE_SQL_MODE || undefined; let placementText = a.placement;
+  let hyperdriveId = a.hyperdrive; let sqlMode = env.HYPERDRIVE_SQL_MODE; let placementText = a.placement;
   try {
     if (a.kind === 'a' && a.planetscale) { // O2: after the plan probe above, before the first create
       mayExist(io, 'database');
       onboarded = await onboardFor(ctx, a, env, io, err, made);
       hyperdriveId = onboarded.hyperdrive_id; provider = 'planetscale'; sqlMode = onboarded.sql_mode || undefined;
+      sqlMode = env.HYPERDRIVE_SQL_MODE ?? sqlMode; // #4514: an explicit mode wins over the onboard one, an empty one too
       if (!placementText) placementText = PLACEMENT_REGION_RE.test(String(onboarded.placement || '')) ? onboarded.placement : 'none';
       made.push(`Hyperdrive config ${hyperdriveId}`);
     }
@@ -2267,6 +2275,7 @@ async function previewRetry(ctx, a) {
 }
 
 async function previewAdd(ctx, a, env, io) {
+  refuseBadSqlMode(a, env);
   if (a.resume) {
     refuse('worker preview: --resume is not previewed. Run the same worker add command with --resume: it verifies the saved Worker, files and records before it changes anything.');
   }

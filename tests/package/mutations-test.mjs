@@ -123,6 +123,8 @@ const siteAddDeploy = '  const { exitCode } = await addCommand(ctx, parsed, env,
 mutant('site add prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', siteAddReport, '']]);
 mutant('site add prints them only AFTER the first write', 'shell-test.mjs', [['deploy/provision/cli.mjs', siteAddReport, ''],
   ['deploy/provision/cli.mjs', siteAddDeploy, siteAddDeploy + siteAddReport]]);
+mutant('#4514: a bad sql_mode is not refused before the first create', 'standalone-test.mjs', [['deploy/provision/standalone.mjs', "if (a.kind === 'a' && mode !== undefined && !sqlModeOk(mode))", 'if (false)']]);
+mutant('#4514: an empty sql_mode is not listed as set', 'shell-test.mjs', [['deploy/provision/effective.mjs', " || k === 'HYPERDRIVE_SQL_MODE'", '']]);
 mutant('the block prints an override VALUE', 'shell-test.mjs', [['deploy/provision/effective.mjs', "overridesSet(env).join(' ')", "overridesSet(env).map((k) => `${k}=${env[k]}`).join(' ')"]]);
 
 // pagefeather#4489: the rule of which static files may be public
@@ -242,6 +244,9 @@ mutant('worker add --kind a: the plan check is skipped when onboard makes the da
 mutant('worker add --kind a: onboard runs before the bundle is had (O2)', SA, [[SF, "  const bundle = await (io.loadBundle || defaultLoadBundle)(a.kind, env, io); // before onboard", "  if (a.kind === 'a' && !a.hyperdrive) await onboardFor(ctx, a, env, io, err);\n  const bundle = await (io.loadBundle || defaultLoadBundle)(a.kind, env, io); // before onboard"]]);
 mutant('worker add --kind a: onboard is never run (O1)', SA, [[SF, "    if (a.kind === 'a' && a.planetscale) { // O2", "    if (false) { // O2"]]);
 mutant('worker add --kind a: the Worker binds a config that is not the one onboard made (O1)', SA, [[SF, "      hyperdriveId = onboarded.hyperdrive_id; provider = 'planetscale';", "      provider = 'planetscale';"]]);
+mutant('#4514: a new approach A site with no mode gets no mode', 'standalone-test.mjs', [['deploy/provision/wp-site-config.mjs', 'hyperdriveSqlMode ?? WP_SQL_MODE;', "hyperdriveSqlMode ?? (caps ? caps.sqlMode : '');"]]);
+mutant('#4514: an explicit mode does not win over the onboard mode', 'standalone-test.mjs', [[SF, 'sqlMode = env.HYPERDRIVE_SQL_MODE ?? sqlMode;', '']]);
+mutant('#4514: an explicit empty mode is read as not given', 'standalone-test.mjs', [[SF, 'let sqlMode = env.HYPERDRIVE_SQL_MODE;', 'let sqlMode = env.HYPERDRIVE_SQL_MODE || undefined;']]);
 mutant('worker add --kind a: the PlanetScale provider and sql_mode are not passed on (O1)', SA, [[SF, "provider = 'planetscale'; sqlMode = onboarded.sql_mode || undefined;", "provider = undefined; sqlMode = undefined;"]]);
 mutant('worker add --kind a: the placement onboard derived is not used (O1)', SA, [[SF, "      if (!placementText) placementText = PLACEMENT_REGION_RE.test(String(onboarded.placement || '')) ? onboarded.placement : 'none';", "      if (!placementText) placementText = 'none';"]]);
 mutant('worker add --kind a: a stop after onboard does not name the Hyperdrive config left behind (O1)', SA, [[SF, "      made.push(`Hyperdrive config ${hyperdriveId}`);", "      void (`Hyperdrive config ${hyperdriveId}`);"]]);

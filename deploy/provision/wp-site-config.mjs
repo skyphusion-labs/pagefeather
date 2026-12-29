@@ -17,7 +17,7 @@
 // concern tracked for the box-gate; see HARDENING.md.
 
 import { genSecret } from './shared.mjs';
-import { providerCaps, sqlModeOk, sqlModeRefusal } from './provider-caps.mjs';
+import { WP_SQL_MODE, providerCaps, sqlModeOk, sqlModeRefusal } from './provider-caps.mjs';
 import { freshKVNamespace, createQueue, createVectorizeIndex } from './ops.mjs';
 
 // PAGE_CACHE_PRODUCT_TTL (#706). The same rule as deploy/wfp lib.sh page_cache_product_var.
@@ -694,13 +694,14 @@ export function aVars({
   // ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION). index.js emits it into
   // wp-config only when it matches /^[A-Za-z_,]*$/, so reject anything else here
   // rather than ship a value the site will silently drop.
-  // #1721: a comma list of mode NAMES from the one allowlist (provider-caps.mjs), not a character class; unset is the
-  // provider's own mode, when it has one.
-  if (hyperdriveSqlMode !== undefined && hyperdriveSqlMode !== null && hyperdriveSqlMode !== '') {
-    if (!sqlModeOk(hyperdriveSqlMode)) throw new Error(`aVars: ${sqlModeRefusal(hyperdriveSqlMode)}`);
-    vars.HYPERDRIVE_SQL_MODE = hyperdriveSqlMode;
-  } else if (caps && caps.sqlMode) {
-    vars.HYPERDRIVE_SQL_MODE = caps.sqlMode;
+  // #1721: a comma list of mode NAMES from the one allowlist (provider-caps.mjs), not a character class.
+  // #4514: unset (undefined or null) is WP_SQL_MODE, for every provider and for none: the MySQL 8 default sql_mode
+  // refuses the WordPress tables. An explicit mode wins, and an explicit empty one gives no binding. This is the set of
+  // a NEW site; an update keeps the bindings that the live site has.
+  const sqlMode = hyperdriveSqlMode ?? WP_SQL_MODE;
+  if (sqlMode !== '') {
+    if (!sqlModeOk(sqlMode)) throw new Error(`aVars: ${sqlModeRefusal(sqlMode)}`);
+    vars.HYPERDRIVE_SQL_MODE = sqlMode;
   }
   // MAIL_FROM: same rule as b-dosql (#186); a SaaS site sends from the onboarded
   // base domain, not its own subdomain. Optional.

@@ -71,6 +71,18 @@ placement_from_host() {
   esac
 }
 
+# #4514: a NEW approach A site gets the WordPress-safe sql_mode when the run set none (the MySQL 8 default refuses the
+# WordPress tables). $1 is non-empty when the run set HYPERDRIVE_SQL_MODE, an empty value too: that is kept. For site
+# add only, after provider_apply; an update keeps what the site recorded.
+sql_mode_new_site() {
+  local o
+  [ -z "${1:-}" ] && [ -z "${HYPERDRIVE_SQL_MODE:-}" ] || return 0
+  o=$(caps_ask default-mode "") || return 2
+  case "$o" in mode:?*) ;; *) echo "provider table: default-mode gave no positive answer: refused" >&2; return 2 ;; esac
+  HYPERDRIVE_SQL_MODE=${o#mode:}; export HYPERDRIVE_SQL_MODE
+  echo "  new site: HYPERDRIVE_SQL_MODE=$HYPERDRIVE_SQL_MODE (the default; set it empty for none)"
+}
+
 # provider_apply <variant>: check HYPERDRIVE_SQL_MODE, and when HYPERDRIVE_PROVIDER is set derive what the provider
 # needs from the table, for any value the run did not set itself:
 #   HYPERDRIVE_SQL_MODE     the provider's mode (PlanetScale: WP_SQL_MODE); a value the run sets is kept, and must be

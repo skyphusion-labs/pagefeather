@@ -367,22 +367,21 @@ const mutating = (calls) => calls.filter((c) => c.method !== 'GET');
   ok('#1063 a: placement: null uploads with no placement (on purpose)', up && (await metaOf(up)).placement === undefined);
 }
 
-// #241: approach A OMITS HYPERDRIVE_SQL_MODE for a non-strict backend (the common
-// case, e.g. Azure MySQL): the var is absent unless the caller sets it.
+// #241, #4514: approach A omits HYPERDRIVE_SQL_MODE only for an explicit empty value.
 {
   const rec = recorder();
   await provisionSite({ acct: ACCT, token: 'T', fetchImpl: rec.fetchImpl }, {
     kind: 'a', name: 'anostrict', placement: null, namespace: 'wp-wfp', kvId: 'KV', hostname: 'anostrict.skyphusionwp.dev',
     compatibilityDate: '2026-07-01', mainModule: 'index-a-lean.js',
     modules: [{ name: 'index-a-lean.js', content: 'export default {}' }],
-    resourceBindings: aBindings({ mediaBucket: mediaBucketName('anostrict'), hyperdriveId: 'HDID', siteOrigin: 'https://anostrict.skyphusionwp.dev' }),
+    resourceBindings: aBindings({ mediaBucket: mediaBucketName('anostrict'), hyperdriveId: 'HDID', siteOrigin: 'https://anostrict.skyphusionwp.dev', hyperdriveSqlMode: '' }),
     sqliteClasses: [],
     kvNamespaces: [{ title: ocKvNamespaceName('anostrict'), binding: 'OC_KV' }],
     secrets: { WP_SALT: 's1', SPIKE_TOKEN: 'spk' }, buckets: { media: mediaBucketName('anostrict') },
   });
   const deploy = rec.calls.find((c) => c.method === 'PUT' && /\/scripts\/site-anostrict$/.test(c.url));
   const meta = await metaOf(deploy);
-  ok('a: HYPERDRIVE_SQL_MODE is absent when the backend is not strict',
+  ok('a: HYPERDRIVE_SQL_MODE is absent for an explicit empty mode',
     !meta.bindings.some((b) => b.type === 'plain_text' && b.name === 'HYPERDRIVE_SQL_MODE'));
 }
 

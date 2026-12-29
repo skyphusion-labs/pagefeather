@@ -138,7 +138,7 @@ ok('selectToken: an unknown kind THROWS, never falls through to the elevated tok
   ok('buildServerCfg a: the OC_KV namespace is created by the core', JSON.stringify(cfg.kvNamespaces) === JSON.stringify([{ title: 'wp-wfp-mystore-oc', binding: 'OC_KV' }]) && b.OC_KV && b.OC_KV.type === 'kv_namespace');
   ok('buildServerCfg a: the workers.dev hostname and script, as a wp site', cfg.hostname === 'wp-mystore.acme.workers.dev' && b.SITE_ORIGIN.text === 'https://wp-mystore.acme.workers.dev');
   ok('buildServerCfg a: secrets WP_SALT and SPIKE_TOKEN, generated', typeof cfg.secrets.WP_SALT === 'string' && cfg.secrets.WP_SALT.length > 20 && typeof cfg.secrets.SPIKE_TOKEN === 'string');
-  ok('buildServerCfg a: no HYPERDRIVE_SQL_MODE unless asked', !b.HYPERDRIVE_SQL_MODE);
+  ok('buildServerCfg a: the default sql_mode (#4514)', b.HYPERDRIVE_SQL_MODE?.text === 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION');
   ok('buildServerCfg a: refuses a bad Hyperdrive id', await throwsWith(() => buildServerCfg(env, { kind: 'a', name: 'mystore', domain: 'workers.dev', hyperdriveId: 'not-an-id', tablePrefix: 'wp_mystore_' }), /Hyperdrive config id/));
   ok('buildServerCfg a: refuses a missing Hyperdrive id', await throwsWith(() => buildServerCfg(env, { kind: 'a', name: 'mystore', domain: 'workers.dev', tablePrefix: 'wp_mystore_' }), /Hyperdrive config id/));
   ok('buildServerCfg a: refuses a table prefix that does not end in _', await throwsWith(() => buildServerCfg(env, { kind: 'a', name: 'mystore', domain: 'workers.dev', hyperdriveId: HD, tablePrefix: 'wp_mystore' }), /table prefix/));

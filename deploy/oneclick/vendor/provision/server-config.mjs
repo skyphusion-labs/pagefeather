@@ -391,7 +391,7 @@ export function parseOperatorApproachA(body, name) {
   if (!TABLE_PREFIX_RE.test(tablePrefix)) throw new BadRequest('tablePrefix must be letters, digits and underscores, ending in _, at most 40 characters');
 
   let hyperdriveSqlMode;
-  if (body.hyperdriveSqlMode !== undefined && body.hyperdriveSqlMode !== null && body.hyperdriveSqlMode !== '') {
+  if (body.hyperdriveSqlMode !== undefined && body.hyperdriveSqlMode !== null) { // #4514: '' is explicit (no mode)
     if (!sqlModeOk(body.hyperdriveSqlMode)) {
       throw new BadRequest('hyperdriveSqlMode must be a comma list of allowed sql_mode names');
     }
