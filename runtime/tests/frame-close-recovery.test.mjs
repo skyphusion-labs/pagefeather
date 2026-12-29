@@ -264,4 +264,40 @@ test('#4900 a request whose arm throws gets the retryable 503, not an error, and
 	assert.equal(state.phpPending, 0);
 	assert.ok(lines.some((l) => l.includes('"arm-failed"')));
 });
+// #4950: the lock can end a request while its own recovery waits on R2. It must not arm a frame or start PHP then: arm()
+// rolls a left transaction back, and by now that is the next run's transaction.
+test('#4950 a request the lock ends during its own recovery leaves the next run alone and starts no PHP', async (t) => {
+	const s = site();
+	let release;
+	const held = new Promise((r) => { release = r; });
+	let deleting;
+	const reached = new Promise((r) => { deleting = r; });
+	const recover = s.u.recover;
+	let once = true;
+	s.u.recover = (...a) => { if (!once) return recover.apply(s.u, a); once = false; return { req: 'A', r2: ['k1'] }; };
+	let ran = 0;
+	Object.assign(s.storage, { sql: s.db, getAlarm: async () => Date.now() + 10000, get: async () => null, put: async () => {}, delete: async () => {}, setAlarm: async () => {} });
+	const object = { env: { DB_IN_DO: 'on', SITE_ORIGIN: 'https://site.example' }, ctx: { storage: s.storage, waitUntil: (p) => p.catch(() => {}) } };
+	const state = { ORIGIN_HEADER: 'x-wp-public-origin', mailState: {}, dbState: {}, packs: { storage: null }, phpLock: { configure() {} }, undo: () => s.u,
+		siteOrigin: () => 'https://site.example', rt: {}, phpPending: 0, runEpoch: 1, evictDrain: { draining: false }, async withPhp(fn) { return fn(); }, fault: { stallResumes: [] }, turnstileSlot: { set() {}, clear() {} },
+		phpShedMs: () => 0, memIdOf: async () => ({}), handle: async () => { ran++; return new Response('php'); }, runEndedResponse: () => new Response('ended', { status: 500 }), dropRuntime() {}, stats: {}, oc: {},
+		deleteFrameR2: async () => { deleting(); await held; return true; } };
+	t.mock.method(console, 'log', () => {});
+	const pending = fetchRuntimeObject.call(object, state, new Request('https://site.example/', { headers: { 'x-wp-public-origin': 'https://site.example' } }));
+	await reached;
+	state.runEpoch++; // the lock ends the run; the next one starts, opens a transaction and writes
+	s.u.arm(s.db, 'C', s.storage);
+	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'begin' }).ok, true);
+	s.write("INSERT INTO t (id, v) VALUES (2, 'next')");
+	release();
+	const response = await pending;
+	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'commit' }).ok, true);
+	assert.deepEqual([...s.db.exec('SELECT v FROM t WHERE id = 2').raw()], [['next']], 'the next run keeps its row');
+	assert.equal(ran, 0, 'no PHP for the ended run');
+	assert.equal(response.status, 503);
+	assert.equal(response.headers.get('x-write-loss'), 'none');
+	assert.equal(response.headers.get('retry-after'), '5');
+	assert.match(response.headers.get('cache-control'), /no-store/);
+	assert.equal(state.phpPending, 0);
+});
 async function quietErr(fn) { const e = console.error; console.error = () => {}; try { return await fn(); } finally { console.error = e; } }
