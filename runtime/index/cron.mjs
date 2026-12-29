@@ -75,7 +75,7 @@ export async function cronFrame(frame, fn, x) {
 	const pending = x.pendingMail?.();
 	const first = pending?.length;
 	let out;
-	x.undo(frame.env).arm(frame.sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
+	x.undo(frame.env).arm(frame.sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), frame.storage);
 	try {
 		out = await fn();
 		if (myEpoch !== x.runEpoch()) return { ended: true, cleaned: false };

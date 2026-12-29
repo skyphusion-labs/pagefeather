@@ -469,7 +469,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 		if (uf !== null) { dbState.undoFailOn = uf; console.log(JSON.stringify({ m: 'fault-undo', on: uf })); }
 		if (realTxn) await txnRecover(sql, this.ctx.storage, undo, deleteFrameR2);
 		// #352: arm the request frame (REQUEST_FRAMES=on); it opens at the first write. The Worker sends the id.
-		if (realTxn) undo(env).arm(sql, req.headers.get('x-pf-req') || 'obj-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
+		if (realTxn) undo(env).arm(sql, req.headers.get('x-pf-req') || 'obj-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), this.ctx.storage);
 		// #730: the post-INSERT fault, a measurement for throwaway sites only (fault-inject.mjs).
 		fault.faultPending = faultArmed(env, spikeOk, req.headers);
 		fault.faultReq = fault.faultPending ? req.headers.get('x-pf-req') : null;

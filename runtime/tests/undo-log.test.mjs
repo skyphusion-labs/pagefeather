@@ -174,6 +174,36 @@ test('a PHP transaction still open at the end is rolled back (MySQL on close); t
 	assert.equal(a.u.status(db, 'r5').state, 'kept');
 });
 
+// #4900, #4475: the run that began the transaction never calls end().
+for (const frames of [true, false]) {
+	for (const [name, leave] of [
+		['ended by the PHP lock after a send', (a, db, storage) => { a.u.commitPoint(db, 'http'); a.u.rollbackFrame(db, storage); assert.equal(a.u.phpTxnOpen(), false); }],
+		['left open by a command', () => {}],
+	]) {
+		for (const send of [false, true]) {
+			test(`#4900 frames ${frames}: a transaction ${name} never takes the next request's writes (send between them: ${send})`, (t) => {
+				const { db, storage, raw } = site();
+				t.after(() => raw.close());
+				const a = isolate(frames);
+				a.u.arm(db, 'first', storage);
+				run(a.u, db, "INSERT INTO t (v) VALUES ('before')");
+				a.u.txnOp(db, storage, { op: 'begin' });
+				run(a.u, db, "INSERT INTO t (v) VALUES ('in txn')");
+				leave(a, db, storage);
+				a.u.arm(db, 'second', storage);
+				run(a.u, db, "INSERT INTO t (v) VALUES ('next')");
+				if (send) a.u.commitPoint(db, 'http');
+				run(a.u, db, "INSERT INTO t (v) VALUES ('last')");
+				a.u.end(db, storage);
+				const got = ids(db);
+				assert.deepEqual(got.slice(-2), ['next', 'last']);
+				assert.equal(got.includes('before'), true);
+				assert.equal(a.u.phpTxnOpen(), false);
+			});
+		}
+	}
+}
+
 for (const method of ['GET', 'POST']) {
 	test(`#3852 checkout reset after outbound ${method}: compare the client answer, order and remote effect`, async (t) => {
 		const { db, storage, raw } = site();
