@@ -141,7 +141,8 @@ async function siteRequest(site, path, token, io, body) {
   try {
     return await (io.siteFetchImpl || globalThis.fetch)(site.origin + path, {
       method, body, redirect: 'manual', signal: AbortSignal.timeout(120_000),
-      headers: { 'x-spike-token': token, ...(body === undefined ? {} : { 'content-type': 'application/x-ndjson' }) },
+      // #3807: the edge names its refusal only for accept: application/json.
+      headers: { 'x-spike-token': token, accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/x-ndjson' }) },
     });
   } catch { throw new Error(`Site ${method} ${path.split('?')[0]} did not answer.`); }
 }
@@ -367,18 +368,16 @@ export async function restoreWorkerData(ctx, backup, site, token, io, mysql) {
     // Wait for the new Worker to be reachable without posting to an uncertain
     // route. Import writes are never retried on an ambiguous response. The edge
     // refusal is not ambiguous: the Worker did not get the request (#3807).
-    let initial;
-    for (let i = 0; i < 12; i++) {
-      try { initial = await sqliteCounts(site, token, io); break; }
-      catch (e) {
-        if (i === 11) throw e;
-        await (io.sleep || ((ms) => new Promise((done) => setTimeout(done, ms))))(2000);
-      }
-    }
+    // A read: it is asked again after any bad answer, for the same time limit as a refused write.
+    const edge = edgeWait({ sleep: io.sleep, now: io.now });
+    const first = await edge.repeat(async () => {
+      try { return { rows: await sqliteCounts(site, token, io) }; } catch (error) { return { error }; }
+    }, (answer) => answer.error);
+    if (first.error) throw first.error;
+    const initial = first.rows;
     if (Object.keys(initial).length) throw new Error('The SQLite target database is not empty.');
     // The runtime's first non-append request checks emptiness atomically. No
     // restore ever asks it to drop tables, even if the target changed.
-    const edge = edgeWait(io.sleep);
     for (const [i, part] of backup.sqlite.parts.entries()) {
       const { res, text } = await sendThroughEdge(() => siteRequest(site, i ? '/_dbimport?append=1' : '/_dbimport', token, io, part), edge);
       const body = text ?? await res.text().catch(() => '');

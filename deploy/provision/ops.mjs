@@ -674,33 +674,53 @@ function cleanInstallError(v, secrets = []) {
   return Array.from(t.replace(/[\p{C}\p{Z}]/gu, ' ').trim()).slice(0, 300).join('');
 }
 
-// #3807: a new workers.dev address answers and then refuses for more than 30 s (measured 2026-12-29: the last refusal came
-// 32 to 38 s after the route went on). The refusal is Cloudflare's: 404 with exactly this body, and the Worker did not get
-// the request. So that answer, and no other, lets the caller send a single write again.
+// #3807: a new workers.dev address answers and then refuses for a while after the route goes on (measured 2026-12-29: the
+// last refusal came 48 s after). The refusal is Cloudflare's and the Worker did not get the request: 404 with error_code
+// 1042, or 500 with error_code 1104 ("the Worker script could not be found"), in a JSON body with cloudflare_error true.
+// That body comes only for accept: application/json; without it the edge sends a page with no code. The plain text
+// "error code: 1042" with 404 is the same refusal. Only these answers let the caller send a single write again.
 const EDGE_WAIT_MS = 90_000;
 const EDGE_PAUSE_MS = 2_000;
-export const isEdgeRefusal = (status, text) => status === 404 && text.replace(/\r?\n$/, '') === 'error code: 1042';
-export const EDGE_UNSTABLE = `The new address did not become stable: Cloudflare still refused the request after ${EDGE_WAIT_MS / 1000} s of retries.`;
-// One limit for one run: { pause() } is false when the time is used up.
-export function edgeWait(sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
-  let left = EDGE_WAIT_MS;
-  return { async pause() { if (left < EDGE_PAUSE_MS) return false; left -= EDGE_PAUSE_MS; await sleep(EDGE_PAUSE_MS); return true; } };
+export function isEdgeRefusal(status, text) {
+  if (status === 404 && text.replace(/\r?\n$/, '') === 'error code: 1042') return true;
+  let body;
+  try { body = JSON.parse(text); } catch { return false; }
+  return body?.cloudflare_error === true && ((status === 404 && body.error_code === 1042) || (status === 500 && body.error_code === 1104));
 }
-// Sends until the answer is not the edge refusal, or until the limit. text is read for a 404 only; for another status it is
-// null and the body is left to the caller.
-export async function sendThroughEdge(send, wait) {
-  for (;;) {
+export const EDGE_UNSTABLE = `The new address did not become stable: Cloudflare still refused the request after ${EDGE_WAIT_MS / 1000} s of retries.`;
+// One limit for one run, in real time: the answers count as the pauses do. Only a request that was asked again uses it up,
+// so a long import does not take the time of the read after it.
+export function edgeWait({ sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now } = {}) {
+  let spent = 0;
+  return {
+    // Asks, and asks again while again(answer) is true and there is time. The last answer is returned.
+    async repeat(ask, again) {
+      const start = now();
+      let answer = await ask(), repeated = false;
+      while (again(answer) && spent + (now() - start) + EDGE_PAUSE_MS <= EDGE_WAIT_MS) {
+        await sleep(EDGE_PAUSE_MS);
+        repeated = true;
+        answer = await ask();
+      }
+      if (repeated) spent += now() - start;
+      return answer;
+    },
+  };
+}
+// Sends until the answer is not the edge refusal, or until the limit. text is read for a 404 or a 500; for another status
+// it is null and the body is left to the caller.
+export function sendThroughEdge(send, wait) {
+  return wait.repeat(async () => {
     const res = await send();
-    if (res.status !== 404) return { res, text: null };
-    const text = await res.text().catch(() => '');
-    if (!isEdgeRefusal(res.status, text) || !await wait.pause()) return { res, text };
-  }
+    return { res, text: res.status === 404 || res.status === 500 ? await res.text().catch(() => '') : null };
+  }, ({ res, text }) => text !== null && isEdgeRefusal(res.status, text));
 }
 // What a stopped run shows of an answer: the short, cleaned body and the cf-ray value. Never a request header.
 export async function answerDetail(res, text, secrets = []) {
-  const body = cleanInstallError(text ?? await res.text?.().catch(() => ''), secrets);
+  const read = text ?? await res.text?.().catch(() => '') ?? '';
+  const body = cleanInstallError(read, secrets);
   const ray = cleanInstallError(res.headers?.get?.('cf-ray'), secrets);
-  return `${isEdgeRefusal(res.status, text ?? '') ? ` ${EDGE_UNSTABLE}` : ''}${body ? ` Answer: ${body}` : ''}${ray ? ` (cf-ray ${ray})` : ''}`;
+  return `${isEdgeRefusal(res.status, read) ? ` ${EDGE_UNSTABLE}` : ''}${body ? ` Answer: ${body}` : ''}${ray ? ` (cf-ray ${ray})` : ''}`;
 }
 
 // #1815 (TM-FR1208-ERNST 20): the dispatcher's OWN no-site answer: 404, x-wfp-error no-site and its exact body
@@ -849,18 +869,22 @@ export async function installWordPress({
 // Returns { complete, installed, versioned?, reason? }. Throws on a transport or HTTP failure.
 export async function ensureCacheVersions({
   dispatcher, scriptName, hostname, spikeToken, fetchImpl = fetch,
-  statusRetries = 0, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  statusRetries = 0, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now,
 }) {
   if (!spikeToken) throw new Error('ensureCacheVersions: no SPIKE_TOKEN');
   const viaDispatch = Boolean(dispatcher && scriptName && typeof dispatcher.get === 'function');
-  const headers = { 'x-spike-token': spikeToken };
+  // #3807: the edge names its refusal only for accept: application/json.
+  const headers = { 'x-spike-token': spikeToken, accept: 'application/json' };
   const request = (method, op) => viaDispatch
     ? dispatcher.get(scriptName).fetch(new Request(`https://internal/_ocversions?op=${op}`, { method, headers }))
     : fetchImpl(`https://${hostname}/_ocversions?op=${op}`, { method, headers, redirect: 'manual' });
-  const edge = edgeWait(sleep);
+  const edge = edgeWait({ sleep, now });
   const call = async (method, op) => {
-    // #3807: the edge refusal did not reach the Worker, so it is the one answer after which the install is sent again.
-    const send = () => sendThroughEdge(() => request(method, op), edge);
+    // #3807: the edge refusal did not reach the Worker, so it is the one answer after which the install is sent again. The
+    // dispatch binding has no public address and no edge in front: it asks once. A Worker that calls a workers.dev address
+    // of its own account gets 1042 every time, so no caller inside a Worker may use the address.
+    const send = viaDispatch ? async () => ({ res: await request(method, op), text: null })
+      : () => sendThroughEdge(() => request(method, op), edge);
     let { res, text } = await send();
     // The workers.dev route and the new Worker can take time to answer.
     // Read readiness again without repeating the installation write.
