@@ -60,5 +60,22 @@ $GLOBALS['reply'] = '{"ok":false,"why":"no durable mail store","noSender":true}'
 $r = call_user_func( $run );
 ok( '#4870 no sender and no store: critical, not "could not be read"', 'critical' === $r['status'] && 'This site cannot send email' === $r['label'] );
 
+// #4870: a site with its own pre_wp_mail code can send without the queue, so "cannot send" may be false there.
+if ( ! function_exists( 'has_filter' ) ) {
+	function has_filter( $hook ) {
+		return 'pre_wp_mail' === $hook && ! empty( $GLOBALS['pre_wp_mail'] );
+	}
+}
+$GLOBALS['pre_wp_mail'] = true;
+$GLOBALS['reply']       = '{"ok":true,"dead":0,"noSender":true}';
+$r = call_user_func( $run );
+ok( '#4870 pre_wp_mail filter: recommended, not hidden', 'recommended' === $r['status'] && 'Pagefeather has no mail sender' === $r['label'] );
+ok( '#4870 pre_wp_mail filter: another plugin may send', false !== strpos( $r['description'], 'Another plugin may send the mail' ) && false === strpos( $r['description'], 'are not sent' ) );
+ok( '#4870 pre_wp_mail filter: the steps stay', false !== strpos( $r['description'], 'MAIL_FROM' ) && false !== strpos( $r['actions'] ?? '', '#turn-on-email' ) );
+$GLOBALS['pre_wp_mail'] = false;
+$r = call_user_func( $run );
+ok( '#4870 no pre_wp_mail filter: critical', 'critical' === $r['status'] );
+ok( '#4870 the steps end with Deploy, and a source deploy needs REPLACE_INPUTS=1', false !== strpos( $r['description'], 'Then select Deploy.' ) && false !== strpos( $r['description'], 'REPLACE_INPUTS=1' ) );
+
 echo $fails . " failing\n";
 exit( $fails ? 1 : 0 );

@@ -22,19 +22,23 @@ if ( ! function_exists( 'skyphusion_mail_dead_test' ) ) {
 		);
 		if ( is_array( $reply ) && ! empty( $reply['noSender'] ) ) {
 			$dead = isset( $reply['dead'] ) ? (int) $reply['dead'] : 0;
-			$text = '<p>' . __( 'This site has no mail sender. Password reset emails, order emails and other emails are not sent, and WordPress is told that the send failed.' ) . '</p>'
-				. '<p>' . __( 'To fix this:' ) . '</p><ol>'
+			// A pre_wp_mail filter can send without the queue (wp-mail-queue.php): then the mail may well go out.
+			$other = function_exists( 'has_filter' ) && false !== has_filter( 'pre_wp_mail' );
+			$text  = '<p>' . ( $other
+				? __( 'Pagefeather has no mail sender for this site. Another plugin may send the mail itself. Send a test email, for example a password reset, to check.' )
+				: __( 'This site has no mail sender. Password reset emails, order emails and other emails are not sent, and WordPress is told that the send failed.' ) ) . '</p>'
+				. '<p>' . __( 'To give Pagefeather a mail sender:' ) . '</p><ol>'
 				. '<li>' . __( 'Use a domain that has Cloudflare DNS in the same Cloudflare account. In the Cloudflare dashboard, set up that domain in Email Sending.' ) . '</li>'
-				. '<li>' . __( 'In the Cloudflare dashboard, open Workers &amp; Pages, then the Worker of this site, then Settings, then Variables and Secrets. Add MAIL_FROM with an email address on that domain.' ) . '</li>'
+				. '<li>' . __( 'In the Cloudflare dashboard, open Workers &amp; Pages, then the Worker of this site, then Settings, then Variables and Secrets. Add MAIL_FROM with an email address on that domain. Then select Deploy.' ) . '</li>'
 				. '<li>' . __( 'On the Workers Free plan, mail goes only to addresses that you have verified in that account. To send to any address, you need the Workers Paid plan.' ) . '</li>'
-				. '</ol><p>' . __( 'If you deployed this site from a copy of the source code, set MAIL_FROM for your deploy and deploy again. If another person hosts this site for you, ask that person.' ) . '</p>';
+				. '</ol><p>' . __( 'If you deployed this site from a copy of the source code, add MAIL_FROM and REPLACE_INPUTS=1 to your deploy command and deploy again. If another person hosts this site for you, ask that person.' ) . '</p>';
 			if ( $dead > 0 ) {
 				/* translators: %d: the number of emails */
 				$text .= '<p>' . sprintf( _n( '%d email was never delivered.', '%d emails were never delivered.', $dead ), $dead ) . '</p>';
 			}
 			return $base + array(
-				'status'      => 'critical',
-				'label'       => __( 'This site cannot send email' ),
+				'status'      => $other ? 'recommended' : 'critical',
+				'label'       => $other ? __( 'Pagefeather has no mail sender' ) : __( 'This site cannot send email' ),
 				'description' => $text,
 				'actions'     => '<p><a href="https://github.com/skyphusion-labs/pagefeather/blob/main/docs/guide/start-here.md#turn-on-email" target="_blank" rel="noopener">' . esc_html( __( 'How to turn on email' ) ) . '</a></p>',
 			);

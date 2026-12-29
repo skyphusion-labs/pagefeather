@@ -96,12 +96,12 @@ For a WooCommerce store, choose [MySQL on Workers Paid](start-paid.md).
 
 ## Turn on email
 
-A new site sends no email. It has no mail sender, because a `workers.dev` address cannot send. Until you set one:
+A new site sends no email. It has no mail sender: Pagefeather does not send from a `workers.dev` address. Until you set one:
 
 - `wp_mail()` returns false, so WordPress and your plugins know that the send failed.
 - The WordPress password reset form shows an error, and no email arrives.
 - A WooCommerce account page can still say that it sent a password reset link. No email arrives. We read this in WooCommerce's code.
-- Site Health shows the critical item "This site cannot send email".
+- Site Health shows the critical item "This site cannot send email". If a plugin uses `pre_wp_mail`, which lets it send mail itself, Site Health shows the recommendation "Pagefeather has no mail sender" instead.
 
 This applies to releases after 0.8.0. In 0.8.0 and older, `wp_mail()` still returns true, the email is dropped, and Site Health does not say it.
 
@@ -109,13 +109,13 @@ To set a mail sender on a site that you made with `site add`:
 
 1. Use a domain that has Cloudflare DNS in the same Cloudflare account. In the Cloudflare dashboard, set up that domain in Email Sending.
 2. In the dashboard, open **Workers & Pages**, then the Worker of your site, then **Settings**, then **Variables and Secrets**.
-3. Add `MAIL_FROM` with an email address on that domain.
+3. Add `MAIL_FROM` with an email address on that domain. Then select **Deploy**.
 
 On the Workers Free plan, mail goes only to addresses that you have verified in your account. To send to any address, you need Workers Paid ([Cloudflare's limits](https://developers.cloudflare.com/email-service/platform/limits/), read 2026-12-29).
 
 `site update` keeps the variables of the Worker, so `MAIL_FROM` stays. We read this in the code. We have not tested these steps on a live `site add` site yet.
 
-If you deployed from a copy of the source code, set `MAIL_FROM` for your deploy and deploy again ([mail](../../deploy/README.md#mail-for-b-dosql)). A variable that you add only in the dashboard is not part of that deploy.
+If you deployed from a copy of the source code, add `MAIL_FROM` and `REPLACE_INPUTS=1` to the command you used to make the site, and deploy again. Without `REPLACE_INPUTS=1` the deploy is refused, because the site remembers its settings ([mail](../../deploy/README.md#mail-for-b-dosql)). A variable that you add only in the dashboard is not part of that deploy.
 
 ## At a glance
 
