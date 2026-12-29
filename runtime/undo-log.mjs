@@ -367,6 +367,17 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		}
 		setupDone = true;
 	}
+	// #4891: the first setup on the BEGIN path, in one storage transaction. No storage inside it: migrateUndo must not nest.
+	function setupAtOnce(db, storage) {
+		if (setupDone) return;
+		try {
+			atOnce(storage, () => undoSetup(db, null));
+		} catch (e) {
+			setupDone = false;
+			undoSchemaSig = null;
+			throw e;
+		}
+	}
 	function undoTriggers(db) {
 		if (schemaSig(db) === undoSchemaSig) return;
 		ensureReqCols(db);
@@ -946,11 +957,11 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 					if (stranded) return { ok: false, error: STRANDED_ERROR }; // #809: its close would wipe the stranded undo
 					try {
 						if (txnFrames && !frameOpen) phpClose(db, storage); // MySQL commits an open transaction first
+						setupAtOnce(db, storage); // the frame's own setup below is then a no-op
 						if (armedReq && !frameOpen) {
 							frameOpenNow(db, undefined, storage);
 							log({ m: 'frame-open', req: armedReq, by: openedBy, tx: false });
 						}
-						undoSetup(db, storage);
 						undoTriggers(db);
 						txnFrames = [{ name: null, seq: undoSeq(db) }];
 						txnTouched.clear();
