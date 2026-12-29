@@ -766,3 +766,85 @@ test('#4568 a restart after a DDL in a cron run restores the plugin status, as #
 	assert.equal(s.value(), 'v7200');
 	assert.equal(next.pluginStatusHeld(), false);
 });
+
+// #4997: the files of a rolled-back cron run go with its rows, and a file that a kept row can name stays.
+const quietLeg = async (s, fn, over) => {
+	const l = console.log;
+	const lines = [];
+	console.log = (line) => lines.push(String(line));
+	try { return { out: await cronFrame({ realTxn: true, sql: s.db, storage: s.storage, env: {} }, fn, cronCtx(s, over)), lines }; } finally { console.log = l; }
+};
+const failingRun = (s, x = {}) => {
+	const stats = { failures: [] };
+	const deleted = [];
+	const over = { stats, deleteFrameR2: async (req, keys) => { deleted.push(keys); return true; }, ...x };
+	const fail = () => stats.failures.push({ seq: 1, sql: 'UPDATE t', error: 'database or disk is full: SQLITE_FULL', src: 'storage' });
+	return { over, fail, deleted };
+};
+const makeFile = (s, key) => { s.u.r2Created(s.db, key); s.write("UPDATE t SET v = 'has a file' WHERE id = 1"); };
+
+test('#4997 a rolled-back cron run deletes the files it made', async () => {
+	const s = site();
+	const r = failingRun(s);
+	const { out } = await quietLeg(s, async () => { makeFile(s, 'uploads/a.jpg'); r.fail(); return {}; }, r.over);
+	assert.deepEqual(r.deleted, [['uploads/a.jpg']]);
+	assert.equal(out.rolledBack, true);
+});
+
+test('#4997 a file that cannot be deleted: the run does not claim that it was rolled back', async () => {
+	const s = site();
+	const r = failingRun(s, { deleteFrameR2: async () => false });
+	const { out, lines } = await quietLeg(s, async () => { makeFile(s, 'uploads/a.jpg'); r.fail(); return {}; }, r.over);
+	assert.equal(out.rolledBack, false);
+	assert.equal(JSON.parse(lines.find((line) => line.includes('"kind":"cron"'))).rolledBack, false);
+});
+
+test('#4997 a run that the lock ended during the delete does not drop the runtime of the next run', async () => {
+	const s = site();
+	let epoch = 1;
+	let drops = 0;
+	const r = failingRun(s, { runEpoch: () => epoch, deleteFrameR2: async () => { epoch = 2; return true; }, dropRuntime: () => { drops++; } });
+	const { out } = await quietLeg(s, async () => { makeFile(s, 'uploads/a.jpg'); r.fail(); return {}; }, r.over);
+	assert.equal(out.ended, true);
+	assert.equal(drops, 0);
+});
+
+test('#4997 a send whose file records cannot be dropped is not made, so no later job deletes a kept file', async () => {
+	const s = site();
+	await s.start('cron-1');
+	s.u.cronLeg(s.storage);
+	makeFile(s, 'uploads/kept.jpg');
+	s.ctl.failOn = /DELETE FROM _wp_frame_r2/;
+	assert.throws(() => s.u.commitPoint(s.db, 'http'));
+	s.ctl.failOn = null;
+	assert.equal(s.u.sentOutside(), false);
+});
+
+// A run with one send, then a job that changes the plugin list and makes a file, then an isolate restart whose first
+// recovery fails at the restore of the plugin list.
+const restartTwice = async () => {
+	const s = pluginSite();
+	await s.start('cron-1');
+	s.u.cronLeg(s.storage);
+	s.u.commitPoint(s.db, 'http');
+	s.u.cronBoundary();
+	setPlugins(s, 'job 2');
+	makeFile(s, 'uploads/job2.jpg');
+	const next = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true });
+	s.ctl.failOn = /SET option_value = \?, autoload = \?/;
+	assert.throws(() => next.recover(s.db, s.storage));
+	s.ctl.failOn = null;
+	return { s, next, second: next.recover(s.db, s.storage) };
+};
+
+test('#4997 a recovery that runs again after a failed restore still names the row kept', async () => {
+	const { s, next } = await restartTwice();
+	assert.equal(plugins(s), 'before');
+	assert.equal(s.value(), 'v7200');
+	assert.equal(next.status(s.db, 'cron-1').state, 'kept');
+});
+
+test('#4997 a recovery that runs again after a failed restore still hands over the files to delete', async () => {
+	const { second } = await restartTwice();
+	assert.deepEqual(second?.r2, ['uploads/job2.jpg']);
+});

@@ -609,13 +609,19 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		}
 		deferred = again.concat(deferred);
 	}
-	function frameKeep(db, state, storage, logOn = false, dropHolds = false) {
+	// inRun (#4568): a send of a cron run. What a later rollback would restore or delete is dropped with the rows kept here.
+	function frameKeep(db, state, storage, logOn = false, inRun = false) {
 		atOnce(storage, () => {
 			// The row holds the point count, which a proof of rollback reads.
 			frameRow(db, armedReq, state);
 			setIdle(db);
 			own(db.exec('DELETE FROM _wp_undo'));
-			if (dropHolds) own(db.exec('DELETE FROM _wp_plugin_hold WHERE req = ?', armedReq)); // #4568: not caught
+			if (inRun) {
+				// Not caught: a record that stayed would let a later job's rollback delete a file that a kept row names (#4997).
+				own(db.exec('DELETE FROM _wp_plugin_hold WHERE req = ?', armedReq));
+				own(db.exec(R2_DDL));
+				own(db.exec('DELETE FROM _wp_frame_r2 WHERE req = ?', armedReq));
+			}
 			if (logOn) setActive(db, true);
 		});
 		// #4862: memory follows the commit. A failed close leaves the frame as it was: open, and logging.
@@ -1142,23 +1148,28 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				return null;
 			}
 			ensureReqCols(db);
-			const n = undoTo(db, storage, 0, true, true);
-			own(db.exec('DELETE FROM _wp_undo'));
-			txnFrames = null;
-			// #4568: before the rows are relabelled. A hold that is left is of the job after the last send, so it is restored,
-			// also when the row is then named 'kept' for what an earlier point kept (a DDL, #938).
-			restoreAllPluginHolds(db);
+			let n = 0;
 			let req = null;
-			try {
-				const r = [...db.exec("SELECT req FROM _wp_frame WHERE state = 'open' ORDER BY t DESC, rowid DESC LIMIT 1").raw()];
-				if (r.length) {
-					req = r[0][0];
-					// #4568: a cron run (req cron-...) with points kept rows before this frame, so it is not named rolled back.
-					own(db.exec("UPDATE _wp_frame SET state = CASE WHEN req LIKE 'cron-%' AND points > 0 THEN 'kept' ELSE 'rolled-back' END, undone = ? WHERE req = ?", n, req));
+			// #4997: one transaction. In parts, a failed restore left the undo done, so the next recovery took the dead run
+			// for one that ended at a point: it named the row 'ended-at-reset' and handed over no files to delete.
+			atOnce(storage, () => {
+				n = undoTo(db, null, 0, true, true);
+				own(db.exec('DELETE FROM _wp_undo'));
+				txnFrames = null;
+				// #4568: before the rows are relabelled. A hold that is left is of the job after the last send, so it is restored,
+				// also when the row is then named 'kept' for what an earlier point kept (a DDL, #938).
+				restoreAllPluginHolds(db);
+				try {
+					const r = [...db.exec("SELECT req FROM _wp_frame WHERE state = 'open' ORDER BY t DESC, rowid DESC LIMIT 1").raw()];
+					if (r.length) {
+						req = r[0][0];
+						// #4568: a cron run (req cron-...) with points kept rows before this frame, so it is not named rolled back.
+						own(db.exec("UPDATE _wp_frame SET state = CASE WHEN req LIKE 'cron-%' AND points > 0 THEN 'kept' ELSE 'rolled-back' END, undone = ? WHERE req = ?", n, req));
+					}
+				} catch {
+					// frames were never on here
 				}
-			} catch {
-				// frames were never on here
-			}
+			});
 			const relabeled = relabelEnded(db);
 			const rebuilt = migrateUndo(db, storage);
 			log({ m: 'txn', recovered: true, undone: n, req });

@@ -710,6 +710,7 @@ On b-dosql, one timed cron run does a few jobs: Action Scheduler actions and WP-
 - After the send, each write of the same job is saved at once, as in stock WordPress. A later failure or an isolate reset does not undo it.
 - The next job starts a new rollback point. A failure in it rolls back that job only, also when an earlier job sent something.
 - A run that kept writes after a send does not answer that it rolled back.
+- A rollback also deletes the media files that the rolled-back jobs made. If a delete fails, the run does not answer that it rolled back, and the file can stay in the bucket.
 - A PHP transaction still works after a send: `ROLLBACK` undoes its own writes.
 
 What is not covered:
