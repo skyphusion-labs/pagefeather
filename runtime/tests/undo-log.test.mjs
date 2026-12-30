@@ -2311,9 +2311,9 @@ test('#4862 the statement count of a request is as before: the active flag is se
 		u.end(db, db.storage);
 		counted[name] = n;
 	}
-	// Measured on main before the fix (89e0ed91): the same numbers.
+	// Measured on main before the fix (89e0ed91): the same numbers. 'ddl' is one more: its mark reads the undo sequence (#4863).
 	assert.deepEqual(counted, {
-		'begin': 50, 'begin that opens the frame': 44, 'commit': 46, 'commit of the first transaction': 40, 'ddl': 58,
+		'begin': 50, 'begin that opens the frame': 44, 'commit': 46, 'commit of the first transaction': 40, 'ddl': 59,
 		'rollback': 50, 'rollback with no write before': 44, 'savepoint and rollback_to': 55, 'release': 51,
 		'commit point': 49, 'commit point in a transaction': 56, 'commit after a commit point': 52,
 		'rollback after a commit point': 60,

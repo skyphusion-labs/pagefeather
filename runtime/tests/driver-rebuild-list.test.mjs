@@ -24,7 +24,7 @@ const plugin = here('../build/cache/sqlite-database-integration/packages/plugin-
 const skip = existsSync(plugin) ? false : 'no driver checkout (run build.sh)';
 if (skip && process.env.REQUIRE_REAL_DRIVER === '1') throw new Error('not there: ' + plugin);
 const engineFile = 'wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php';
-const patch = (file) => spawnSync('python3', ['-I', here('../php/patch-rebuild-list.py'), file], { encoding: 'utf8' }).status;
+const patch = (file, name = 'patch-rebuild-list') => spawnSync('python3', ['-I', here(`../php/${name}.py`), file], { encoding: 'utf8' }).status;
 
 let work;
 const drivers = {};
@@ -37,6 +37,8 @@ before(() => {
 		// cp -RL as build.sh does: wp-includes/database is a link.
 		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', drivers[name]]).status, 0, 'cp -RL');
 	}
+	// As build.sh: the refusal of a temporary table (#5180) goes on before the list.
+	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-temp-table'), 0, 'the temporary table patch applies');
 	assert.equal(patch(join(drivers.patched, engineFile)), 0, 'the patch applies to the pinned driver');
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
@@ -75,17 +77,19 @@ function openObject(file) {
 function workerState(o, undoLog = null) {
 	const dbState = createDbState();
 	Object.assign(dbState, { sqlDb: o.db, sqlStorage: o.storage, undoLog });
-	return { runEpoch: 0, dbState, fault: createFaultState(), stats: { calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0, dbTables: {} }, ENV: {}, phpLock: { progress() {} }, mailState: {}, noteFailure() {} };
+	return { runEpoch: 0, dbState, undo: () => dbState.undoLog, fault: createFaultState(), stats: { calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0, dbTables: {} }, ENV: {}, phpLock: { progress() {} }, mailState: {}, noteFailure() {} };
 }
 
 // One PHP run. stopAt: PHP dies before message number stopAt (counted from the first statement) reaches the object.
-async function run(o, statements, { mode = 'list', driver = 'patched', stopAt = 0, state = workerState(o), epoch = 0 } = {}) {
-	const php = spawn('php', [here('./driver-rebuild-list.php'), drivers[driver], mode, JSON.stringify(statements)], { stdio: ['pipe', 'pipe', 'pipe'] });
+async function run(o, statements, { mode = 'list', driver = 'patched', stopAt = 0, state = workerState(o), epoch = 0, wpdb = false, fatalAt = () => false, stopWith = '@fatal', nest = null, hooks = {} } = {}) {
+	const php = spawn('php', [here('./driver-rebuild-list.php'), drivers[driver], mode, JSON.stringify(statements), wpdb ? 'wpdb' : ''], { stdio: ['pipe', 'pipe', 'pipe'] });
 	let err = '';
+	const complaints = []; // a warning inside a statement leaves its reply ok
 	php.stderr.on('data', (c) => { err += c; });
 	php.stdin.on('error', () => {});
 	const closed = new Promise((resolve) => php.on('close', resolve));
 	const results = [];
+	const nested = [];
 	const messages = [];
 	let ready = false;
 	let count = 0;
@@ -93,17 +97,26 @@ async function run(o, statements, { mode = 'list', driver = 'patched', stopAt = 
 	for await (const line of createInterface({ input: php.stdout })) {
 		if (line === '@ready') ready = true;
 		else if (line.startsWith('@result ')) results.push(JSON.parse(line.slice(8)));
+		else if (line.startsWith('@nested ')) nested.push(JSON.parse(line.slice(8)));
 		else if (line.startsWith('@call ')) {
 			if (ready && ++count === stopAt) { stopped = true; php.kill('SIGKILL'); break; }
 			const raw = line.slice(6);
-			if (ready) messages.push(JSON.parse(raw));
+			const sent = JSON.parse(raw);
+			if (sent.test_do) { count--; hooks[sent.test_do](); php.stdin.write('{}\n'); continue; }
+			if (ready) messages.push(sent);
+			if (ready && fatalAt(JSON.parse(raw))) { fatalAt = () => false; php.stdin.write(stopWith + '\n'); continue; }
 			const reply = await routePhpMessage(state, raw, epoch);
+			if (nest && ready && count === nest.at) php.stdin.write('@nest ' + JSON.stringify(nest.statements) + '\n');
 			php.stdin.write(reply.replace(/\n/g, ' ') + '\n');
-		} else err += line + '\n';
+		} else {
+			err += line + '\n';
+			if (/(Warning|Notice|Deprecated): /.test(line)) complaints.push(line);
+		}
 	}
 	const status = await closed;
-	if (!stopped) assert.equal(status, 0, err);
-	return { results, messages, count };
+	assert.deepEqual(complaints, [], 'PHP said nothing');
+	if (!stopped) assert.equal(status, statements.includes('@fatal') || statements.includes('@throw') ? 255 : 0, err);
+	return { results, messages, count, nested };
 }
 
 const q = (name) => '"' + String(name).replace(/"/g, '""') + '"';
@@ -171,7 +184,6 @@ const CHANGES = {
 	'drop two tables': [['DROP TABLE p, q']],
 	'optimize two tables': [['OPTIMIZE TABLE p, q']],
 	'repair': [['REPAIR TABLE p']],
-	'temporary table': [['CREATE TEMPORARY TABLE tt (id int, v text, KEY v (v))', "INSERT INTO tt VALUES (1, 'x')", 'ALTER TABLE tt ADD COLUMN w int', 'CREATE INDEX w ON tt (w)', 'DROP INDEX w ON tt', 'SELECT * FROM tt', 'DROP TEMPORARY TABLE tt']],
 };
 const READ_BACK = ['SHOW TABLES', 'SHOW CREATE TABLE p', 'SHOW CREATE TABLE q'];
 const answers = (r) => stable(JSON.stringify(r.results.map((x) => (x.ok ? x.rows : x.error))));
@@ -179,6 +191,17 @@ const answers = (r) => stable(JSON.stringify(r.results.map((x) => (x.ok ? x.rows
 test('build.sh runs the patch on the driver it ships', () => {
 	assert.match(readFileSync(here('../build.sh'), 'utf8'), /^python3 php\/patch-rebuild-list\.py "\$wp\/wp-content\/plugins\/sqlite-database-integration\/wp-includes\/database\/sqlite\/class-wp-mysql-on-sqlite\.php"$/m);
 	assert.match(readFileSync(here('../index/boot.mjs'), 'utf8'), /PHP_IN_DO === 'on' && ctx\.env\.DB_IN_DO === 'on'\) lines\.push\(`define\('JS_SQL_LIST', true\);`\)/);
+});
+
+// On the site, PHP prints a notice into the response: login and every header after it fail. run() below masks
+// deprecations and reads only its own lines, so no other test sees one.
+test('the patched driver and the PHP beside it load with no message at E_ALL', { skip }, () => {
+	for (const driver of ['unpatched', 'patched']) {
+		const files = [join(drivers[driver], 'wp-includes/database/load.php'), here('../php/d1-dialect.php'), here('../php/d1-pdo.php')];
+		const code = files.map((f) => `require ${JSON.stringify(f)};`).join('') + 'new ReflectionClass("WP_MySQL_On_SQLite");';
+		const r = spawnSync('php', ['-d', 'error_reporting=-1', '-d', 'display_errors=1', '-r', code], { encoding: 'utf8' });
+		assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', ''], driver);
+	}
 });
 
 test('the patch stops when its text is not there', { skip }, () => {
@@ -644,3 +667,429 @@ test('a second list is refused while a rebuild has foreign keys off', async () =
 	assert.equal((await first).ok, true);
 	o.close();
 });
+
+// ---- #4863, the second part: the frame commits inside the list, and the catalog stays in step ----
+const NEW_ROW = "INSERT INTO q VALUES (9, 'nine')";
+// A request with an armed undo log, as b-dosql runs it: $wpdb announces each DDL with txn 'ddl'.
+function armed(o, log = () => {}) {
+	const undo = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log, frames: true, forgetRequestCache: () => {} });
+	undo.arm(o.db, 'req-1', o.storage);
+	const state = workerState(o, undo);
+	state.noted = [];
+	state.noteFailure = (f) => state.noted.push(f.error);
+	return { undo, state };
+}
+const nines = (o) => o.d.prepare('SELECT COUNT(*) AS n FROM q WHERE id = 9').get().n;
+const logged = (o) => o.d.prepare('SELECT COUNT(*) AS n FROM _wp_undo').get().n;
+const isPutBack = (m) => !!m.list && /^DELETE FROM .*check_constraints/.test(m.list[0].sql);
+const ADD = 'ALTER TABLE p ADD COLUMN extra int';
+const DUP = 'ALTER TABLE p ADD UNIQUE KEY uv (v)';
+async function states(statement) {
+	const o = await seeded(SETUP);
+	const before = { catalog: catalog(o), tables: tables(o) };
+	await run(o, [statement]);
+	const after = { catalog: catalog(o), tables: tables(o) };
+	o.close();
+	return { before, after };
+}
+const listMessage = async (statements, options) => {
+	const o = await seeded(SETUP);
+	const r = await run(o, statements, { ...options, state: armed(o).state, wpdb: true });
+	o.close();
+	return r.messages.findIndex((m) => m.list) + 1;
+};
+
+test('the frame commits with the list, and a DDL still is one commit point', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const { undo, state } = armed(o);
+	let open = null;
+	const transactionSync = o.storage.transactionSync;
+	o.storage.transactionSync = (fn) => transactionSync(() => { fn(); if (logged(o) === 0 && open === null) open = false; });
+	const r = await run(o, [NEW_ROW, ADD], { state, wpdb: true });
+	assert.deepEqual(okOf(r), ['ok', 'ok']);
+	assert.equal(undo.ddlPending(), false);
+	assert.equal(logged(o), 0);
+	assert.equal(Number(undo.status(o.db, 'req-1').points), 2); // txn 'ddl' closed the frame of the row, then the DDL
+	o.close();
+});
+
+test('a refused list is undone in the object, and PHP writes no catalog again', { skip }, async () => {
+	const { before } = await states(DUP);
+	const o = await seeded(SETUP);
+	const { undo, state } = armed(o);
+	const r = await run(o, [NEW_ROW, DUP], { state, wpdb: true });
+	assert.deepEqual(okOf(r), ['ok', 'no']);
+	assert.equal(r.messages.filter(isPutBack).length, 0);
+	assert.deepEqual(catalog(o), before.catalog);
+	undo.rollbackFrame(o.db, o.storage); // the row before the DDL is kept, as MySQL's implicit commit keeps it
+	assert.equal(nines(o), 1);
+	o.close();
+});
+
+test('a commit of the frame that fails takes the whole DDL back', { skip }, async () => {
+	const { before } = await states(ADD);
+	const o = await seeded(SETUP);
+	const { undo, state } = armed(o);
+	let inList = false;
+	const transactionSync = o.storage.transactionSync;
+	o.storage.transactionSync = (fn) => { try { return transactionSync(fn); } finally { inList = false; } };
+	state.dbState.sqlDb = { exec(sql, ...params) {
+		if (/^\s*ALTER TABLE `_wp_sqlite_tmp_/.test(sql)) inList = true;
+		if (inList && /^\s*INSERT INTO _wp_frame /.test(sql)) throw new Error('boom at the commit');
+		return o.db.exec(sql, ...params);
+	} };
+	const r = await run(o, [ADD], { state, wpdb: true });
+	assert.deepEqual(okOf(r), ['no']);
+	assert.match(state.noted.join(), /boom at the commit/);
+	assert.deepEqual({ catalog: catalog(o), tables: tables(o) }, before);
+	assert.equal(Number(undo.status(o.db, 'req-1').points), 0);
+	o.close();
+});
+
+test('a PHP stop between the catalog writes and the list: the end of the request undoes them', { skip }, async () => {
+	const { before } = await states(ADD);
+	const at = await listMessage([NEW_ROW, ADD]);
+	const o = await seeded(SETUP);
+	const { undo, state } = armed(o);
+	await run(o, [NEW_ROW, ADD], { state, wpdb: true, stopAt: at });
+	assert.notDeepEqual(catalog(o), before.catalog, 'the catalog was written');
+	undo.end(o.db, o.storage);
+	assert.deepEqual(catalog(o), before.catalog);
+	assert.equal(nines(o), 1);
+	o.close();
+});
+
+// The driver renumbers the index of a dropped column with WITH ... UPDATE, which keeps the mark too.
+test('a PHP stop before the list of a dropped indexed column: the end of the request undoes its catalog writes', { skip }, async () => {
+	const statement = 'ALTER TABLE p DROP COLUMN v';
+	const { before } = await states(statement);
+	const at = await listMessage([statement]);
+	const o = await seeded(SETUP);
+	const { undo, state } = armed(o);
+	const r = await run(o, [statement], { state, wpdb: true, stopAt: at });
+	assert.ok(r.messages.some((m) => /^\s*WITH\b/.test(String(m.sql))), 'the index is renumbered');
+	undo.end(o.db, o.storage);
+	assert.deepEqual(catalog(o), before.catalog);
+	o.close();
+});
+
+test('shutdown code after a fatal inside a DDL: the catalog is undone first, its rows stay', { skip }, async () => {
+	const { before } = await states(ADD);
+	const o = await seeded(SETUP);
+	const { undo, state } = armed(o);
+	await run(o, [ADD, NEW_ROW, '@fatal'], { state, wpdb: true, fatalAt: (m) => !!m.list });
+	assert.deepEqual(catalog(o), before.catalog);
+	undo.end(o.db, o.storage);
+	assert.equal(nines(o), 1);
+	assert.deepEqual(catalog(o), before.catalog);
+	o.close();
+});
+
+// The statements that are announced as DDL and send no list: the mark is dropped or has nothing to undo.
+for (const sql of ['TRUNCATE TABLE p', 'ALTER TABLE p AUTO_INCREMENT=90', "ALTER TABLE p COMMENT = 'x'", 'ALTER TABLE p ENGINE=InnoDB', 'CREATE TABLE IF NOT EXISTS p (id int)', 'DROP VIEW nothing', 'RENAME TABLE q TO q2']) {
+	test('a DDL with no list is kept by the end of the request: ' + sql, { skip }, async () => {
+		const plain = await seeded(SETUP);
+		await run(plain, [sql]);
+		const want = { catalog: catalog(plain), tables: tables(plain) };
+		plain.close();
+		const o = await seeded(SETUP);
+		const { undo, state } = armed(o);
+		const r = await run(o, [sql, NEW_ROW], { state, wpdb: true });
+		assert.equal(r.messages.filter((m) => m.list).length, 0);
+		undo.end(o.db, o.storage);
+		assert.equal(nines(o), 1);
+		o.d.exec('DELETE FROM q WHERE id = 9');
+		assert.deepEqual({ catalog: catalog(o), tables: tables(o) }, want);
+		o.close();
+	});
+}
+
+test('a restart between the first sync() and the transaction goes back to the txn ddl, and no further', { skip }, async () => {
+	const { before } = await states(ADD);
+	const file = join(work, 'restart-' + ++files);
+	const o = await seeded(SETUP);
+	const main = o.d.prepare('PRAGMA database_list').get().file;
+	const { state } = armed(o);
+	o.onSync = () => { o.d.exec('COMMIT'); copyFileSync(main, file); state.runEpoch++; o.d.exec('BEGIN'); };
+	await run(o, [NEW_ROW, ADD], { state, wpdb: true });
+	o.close();
+	const next = openObject(file);
+	assert.notDeepEqual(catalog(next), before.catalog, 'the catalog writes are on disk');
+	createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true, forgetRequestCache: () => {} }).recover(next.db, next.storage);
+	assert.deepEqual(catalog(next), before.catalog);
+	assert.deepEqual(tables(next).p, before.tables.p);
+	assert.equal(nines(next), 1);
+	next.close();
+});
+
+test('a run that the lock ended while it waited for sync() changes nothing and leaves no mark', { skip }, async () => {
+	const { before } = await states(ADD);
+	const o = await seeded(SETUP);
+	const { undo, state } = armed(o);
+	o.onSync = () => { undo.rollbackFrame(o.db, o.storage, { ended: true }); state.runEpoch++; o.onSync = null; };
+	const r = await run(o, [NEW_ROW, ADD], { state, wpdb: true });
+	assert.equal(r.results.at(-1).ok, false);
+	assert.equal(undo.ddlPending(), false);
+	assert.deepEqual(catalog(o), before.catalog);
+	assert.deepEqual(tables(o).p, before.tables.p);
+	assert.equal(nines(o), 1);
+	o.close();
+});
+
+test('an undo to the mark that fails does not strand: end() tries again, then keeps the frame', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const lines = [];
+	const { undo, state } = armed(o, (l) => lines.push(l.m));
+	o.onWrite = (sql) => { if (/^\s*DELETE FROM _wp_undo WHERE seq >/.test(sql)) throw new Error('database or disk is full'); };
+	const r = await run(o, [DUP], { state, wpdb: true });
+	assert.deepEqual(okOf(r), ['no']);
+	undo.end(o.db, o.storage);
+	o.onWrite = null;
+	assert.ok(lines.includes('ddl-undo-failed'));
+	assert.equal(undo.blocked(), false);
+	assert.deepEqual(okOf(await run(o, ['SELECT * FROM p', NEW_ROW])), ['ok', 'ok']);
+	o.close();
+});
+
+// A PHP stop at each message, then a restart from the same file: the catalog must say what the table is.
+test('a stop at each message of each change, then a restart: the catalog is that of the table', { skip, timeout: 600000 }, async () => {
+	// The catalog keeps the time a table was made, which differs from one run to the next.
+	const same = (a, b) => [a, b].map((v) => JSON.stringify(v).replace(/(CREATE_TIME\\?":\\?")[^"\\]*/g, '$1')).reduce((x, y) => x === y);
+	const wrong = [];
+	let stops = 0;
+	for (const [name, [statements]] of Object.entries(CHANGES)) {
+		if (name === 'temporary table') continue;
+		const whole = await seeded(SETUP);
+		const all = await run(whole, [NEW_ROW, ...statements], { state: armed(whole).state, wpdb: true });
+		whole.close();
+		const { before, after } = await states(statements[0]);
+		for (let at = 2; at <= all.count; at++) {
+			const o = await seeded(SETUP);
+			await run(o, [NEW_ROW, ...statements], { state: armed(o).state, wpdb: true, stopAt: at });
+			createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true, forgetRequestCache: () => {} }).recover(o.db, o.storage);
+			stops++;
+			const now = tables(o);
+			delete now.q;
+			const old = { ...before.tables };
+			const done = { ...after.tables };
+			delete old.q;
+			delete done.q;
+			const cat = catalog(o);
+			// A change that leaves the catalog as it was (OPTIMIZE) can show either table.
+			const sides = [[before.catalog, old], [after.catalog, done]].filter(([c]) => same(cat, c)).map(([, t]) => t);
+			const sqlOf = (t) => Object.keys(t).filter((k) => k !== '#sequence').map((k) => [k, t[k].sql]);
+			const side = sides.find((t) => same(sqlOf(now), sqlOf(t))) || null;
+			// A change of several tables is one list, so the tables are all old or all new.
+			if (!side) wrong.push(name + ' @' + at);
+			o.close();
+		}
+	}
+	assert.ok(stops > 40, 'stops: ' + stops);
+	assert.deepEqual(wrong, []);
+});
+
+// ---- #4863: statements and sends from inside a running table change ----
+// The catalog keeps the time a table was made, which differs from one run to the next.
+const timeless = (v) => JSON.stringify(v).replace(/\d{4}-\d\d-\d\d \d\d:\d\d:\d\d/g, 'T');
+const shapes = (o) => Object.entries(tables(o)).filter(([name]) => name !== 'q' && name !== '#sequence').map(([name, t]) => [name, t.sql, t.indexes]);
+const picture = (o) => timeless([catalog(o), shapes(o)]);
+const INSIDE = {
+	'ADD COLUMN': ADD,
+	'DROP COLUMN': 'ALTER TABLE p DROP COLUMN n',
+	'CREATE INDEX': 'CREATE INDEX nn ON p (n)',
+	'DROP TABLE': 'DROP TABLE p',
+	'CREATE TABLE': 'CREATE TABLE made (id int PRIMARY KEY, a varchar(10), KEY a (a))',
+};
+// Run `statement` once for each of its messages, with `inner` run from inside it at that message.
+async function atEachMessage(statement, inner, check) {
+	const clean = await seeded(SETUP);
+	const before = picture(clean);
+	const want = await run(clean, [statement], { state: armed(clean).state, wpdb: true });
+	const after = picture(clean);
+	clean.close();
+	assert.notEqual(after, before);
+	for (let at = 1; at <= want.count; at++) {
+		const o = await seeded(SETUP);
+		const { undo, state } = armed(o);
+		const hooks = { http: () => undo.commitPoint(o.db, 'http') };
+		const r = await run(o, [statement], { state, wpdb: true, nest: { at, statements: inner }, hooks });
+		undo.end(o.db, o.storage);
+		check({ at, o, r, before, after });
+		o.close();
+	}
+}
+for (const [name, statement] of Object.entries(INSIDE)) {
+	for (const [kind, inner] of [['SELECT', 'SELECT COUNT(*) FROM q'], ['INSERT', NEW_ROW]]) {
+		test(`a ${kind} from inside ${name}, at each message`, { skip, timeout: 600000 }, async () => {
+			const wrong = [];
+			await atEachMessage(statement, [inner], ({ at, o, r, after }) => {
+				const ok = r.results[0].ok && r.nested[0]?.ok && picture(o) === after && !r.messages.some((m) => m.list_abort) && (kind === 'SELECT' || nines(o) === 1);
+				if (!ok) wrong.push(at);
+			});
+			assert.deepEqual(wrong, []);
+		});
+	}
+}
+for (const [kind, statement] of [['accepted', ADD], ['refused', DUP]]) {
+	test(`an HTTP send from inside a change that is then ${kind}: the catalog is that of the table`, { skip, timeout: 600000 }, async () => {
+		const clean = await seeded(SETUP);
+		const before = picture(clean);
+		const want = await run(clean, [statement], { state: armed(clean).state, wpdb: true });
+		const after = picture(clean);
+		clean.close();
+		const wrong = [];
+		for (let at = 1; at <= want.count; at++) {
+			const o = await seeded(SETUP);
+			const { undo, state } = armed(o);
+			const hooks = { http: () => undo.commitPoint(o.db, 'http') };
+			const r = await run(o, [statement], { state, wpdb: true, nest: { at, statements: ['@do:http'] }, hooks });
+			undo.end(o.db, o.storage);
+			if (r.results[0].ok !== (kind === 'accepted') || picture(o) !== (kind === 'accepted' ? after : before)) wrong.push(at);
+			o.close();
+		}
+		assert.deepEqual(wrong, []);
+	});
+}
+test('a CREATE TABLE from inside a change does not undo that change', { skip, timeout: 600000 }, async () => {
+	const wrong = [];
+	await atEachMessage(ADD, ['CREATE TABLE inner_t (id int)'], ({ at, o, r }) => {
+		const columns = o.d.prepare("SELECT name FROM pragma_table_info('p')").all().map((c) => c.name);
+		const listed = o.d.prepare("SELECT COLUMN_NAME AS name FROM _wp_sqlite_mysql_information_schema_columns WHERE TABLE_NAME = 'p' ORDER BY ORDINAL_POSITION").all().map((c) => c.name);
+		const inner = o.d.prepare("SELECT COUNT(*) AS n FROM _wp_sqlite_mysql_information_schema_tables WHERE TABLE_NAME = 'inner_t'").get().n;
+		if (!r.results[0].ok || !r.nested[0]?.ok || !columns.includes('extra') || listed.join() !== columns.join() || Number(inner) !== 1) wrong.push(at);
+	});
+	assert.deepEqual(wrong, []);
+});
+
+// A list that runs inside an unfinished table change, and is refused, must not undo what that change wrote.
+for (const [name, statement] of [['ADD COLUMN', ADD], ['CREATE TABLE', 'CREATE TABLE made (id int PRIMARY KEY, a varchar(9), KEY a (a))']]) {
+	for (const verb of ['OPTIMIZE', 'REPAIR']) {
+		test(`a refused ${verb} from inside ${name}, at each message, leaves the catalog of that change`, { skip, timeout: 600000 }, async () => {
+			const setup = [...SETUP, 'CREATE TABLE q3 (id int PRIMARY KEY, v text)', "INSERT INTO q3 VALUES (1, 'x')"];
+			const clean = await seeded(setup);
+			const want = await run(clean, [statement], { state: armed(clean).state, wpdb: true });
+			const after = picture(clean);
+			clean.close();
+			const wrong = [];
+			let refusals = 0;
+			for (let at = 1; at <= want.count; at++) {
+				const o = await seeded(setup);
+				const { undo, state } = armed(o);
+				o.onWrite = (sql) => {
+					if (!/^INSERT INTO .*_wp_sqlite_tmp_.*FROM .q3./s.test(sql)) return;
+					o.onWrite = null;
+					refusals++;
+					throw new Error('database or disk is full');
+				};
+				const r = await run(o, [statement], { state, wpdb: true, nest: { at, statements: [`${verb} TABLE q3`] } });
+				undo.end(o.db, o.storage);
+				if (!r.results[0].ok || picture(o) !== after) wrong.push(at);
+				o.close();
+			}
+			assert.ok(refusals > 0, 'the nested list was refused');
+			assert.deepEqual(wrong, []);
+		});
+	}
+}
+
+// #5180: the object has no temporary table. CREATE is refused before the driver writes anything, and DROP TEMPORARY
+// sends nothing: a list would count as DDL, a commit point of the request.
+const TEMPORARY = ['DROP TEMPORARY TABLE IF EXISTS tt', 'DROP TEMPORARY TABLE p', 'CREATE TEMPORARY TABLE tt (id int)'];
+const sendsNoChange = (r) => r.messages.filter((m) => m.list || m.txn?.op === 'ddl' || /^\s*DROP TABLE/.test(m.sql || ''));
+test('a temporary table statement sends no list and no DDL, and p stays', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const before = { catalog: catalog(o), tables: tables(o) };
+	const { undo, state } = armed(o);
+	const r = await run(o, TEMPORARY, { state, wpdb: true });
+	assert.deepEqual(okOf(r), ['ok', 'no', 'no'], JSON.stringify(r.results));
+	assert.deepEqual(sendsNoChange(r), []);
+	assert.equal(Number(undo.status(o.db, 'req-1')?.points || 0), 0);
+	assert.deepEqual({ catalog: catalog(o), tables: tables(o) }, before);
+	o.close();
+});
+test('a temporary table statement from inside a table change, at each message, leaves that change whole', { skip, timeout: 600000 }, async () => {
+	const wrong = [];
+	await atEachMessage(ADD, TEMPORARY, ({ at, o, r, after }) => {
+		const ok = r.results[0].ok && r.nested.map((x) => x.ok).join() === 'true,false,false' && picture(o) === after && !r.messages.some((m) => m.list_abort);
+		if (!ok) wrong.push(at);
+	});
+	assert.deepEqual(wrong, []);
+});
+test('a temporary table statement in shutdown code after a fatal inside a DDL', { skip }, async () => {
+	const { before } = await states(ADD);
+	const o = await seeded(SETUP);
+	const { undo, state } = armed(o);
+	const r = await run(o, [ADD, ...TEMPORARY, NEW_ROW, '@fatal'], { state, wpdb: true, fatalAt: (m) => !!m.list });
+	assert.equal(r.messages.filter((m) => m.list && /temp/i.test(m.list[0].sql)).length, 0);
+	undo.end(o.db, o.storage);
+	assert.equal(nines(o), 1);
+	assert.deepEqual(catalog(o), before.catalog);
+	o.close();
+});
+
+test('a normal request sends no list_abort, with a shutdown function registered', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const r = await run(o, [ADD, DUP, NEW_ROW], { state: armed(o).state, wpdb: true });
+	assert.equal(r.messages.filter((m) => m.list_abort).length, 0);
+	o.close();
+});
+
+// PHP ends inside the change; then shutdown code sends before any statement.
+for (const [how, stopWith] of [['an out of memory fatal', '@fatal'], ['exit() in an error handler', '@exit'], ['an uncaught exception from a handler', '@throw']]) {
+	for (const kind of ['http', 'r2-delete']) {
+		test(`${how}, then a ${kind} commit point with no statement first`, { skip }, async () => {
+			const o = await seeded(SETUP);
+			const before = picture(o);
+			const { undo, state } = armed(o);
+			const hooks = { send: () => undo.commitPoint(o.db, kind) };
+			await run(o, [ADD, '@do:send', 'SELECT 1', stopWith], { state, wpdb: true, hooks, stopWith, fatalAt: (m) => !!m.list });
+			undo.end(o.db, o.storage);
+			assert.equal(picture(o), before);
+			const file = o.d.prepare('PRAGMA database_list').get().file;
+			o.close();
+			const next = openObject(file);
+			const again = armed(next);
+			again.undo.recover(next.db, next.storage);
+			assert.equal(picture(next), before);
+			assert.deepEqual(okOf(await run(next, [NEW_ROW], { state: again.state, wpdb: true })), ['ok']);
+			again.undo.end(next.db, next.storage);
+			assert.equal(picture(next), before);
+			assert.equal(nines(next), 1);
+			next.close();
+		});
+	}
+}
+
+test('a log that a failed clear left does not go back with a refused change', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const { undo, state } = armed(o);
+	undo.cronLeg(o.storage);
+	const hooks = {
+		send: () => undo.commitPoint(o.db, 'http'),
+		fail: () => { o.onWrite = (sql) => { if (/^\s*DELETE FROM _wp_undo\s*$/.test(sql)) throw new Error('database or disk is full'); }; },
+		boundary: () => { o.onWrite = null; undo.cronBoundary(); },
+	};
+	const r = await run(o, ['BEGIN', "INSERT INTO q VALUES (5, 'five')", '@do:send', "INSERT INTO q VALUES (6, 'six')", '@do:fail', 'COMMIT', '@do:boundary', DUP], { state, wpdb: true, hooks });
+	assert.equal(r.results.at(-1).ok, false);
+	undo.end(o.db, o.storage);
+	assert.equal(Number(o.d.prepare('SELECT COUNT(*) AS n FROM q WHERE id IN (5, 6)').get().n), 2);
+	o.close();
+});
+
+const LITERAL = "WITH c AS (SELECT 'DELETE FROM _wp_sqlite_mysql_information_schema_tables' AS x) ";
+for (const [name, ddl, sql, count] of [
+	['an UPDATE after a change that left the mark', null, "UPDATE q SET v = 'changed' WHERE id = 1", "SELECT COUNT(*) AS n FROM q WHERE v = 'changed'"],
+	['a DELETE after an accepted ALTER COMMENT', "ALTER TABLE p COMMENT = 'x'", 'DELETE FROM q WHERE id = 1', 'SELECT COUNT(*) = 0 AS n FROM q WHERE id = 1'],
+]) {
+	test(`a WITH statement with a write word in a string: ${name}`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		const { undo, state } = armed(o);
+		if (ddl) await run(o, [ddl], { state, wpdb: true });
+		else undo.txnOp(o.db, o.storage, { op: 'ddl' });
+		assert.equal(undo.ddlPending(), true);
+		undo.statement(o.db, o.storage, LITERAL + sql, () => o.db.exec(LITERAL + sql));
+		undo.end(o.db, o.storage);
+		assert.equal(Number(o.d.prepare(count).get().n), 1);
+		o.close();
+	});
+}

@@ -43,6 +43,7 @@
 import { replayLegacyUndo } from './undo-legacy.mjs';
 import { isDeployOwned } from './r2-owned-prefix.mjs'; // #1729
 import { lastingRefusal } from './write-loss.mjs'; // #5043
+import { CATALOG_PREFIX } from '../deploy/provision/engine-tables.mjs'; // #4863
 
 const UNDO_TABLES = new Set(['_wp_undo', '_wp_undo_state', '_wp_frame', '_wp_plugin_hold', '_wp_frame_r2', '_wp_frame_mark', '_wp_undo_import']);
 // #1039: the R2 keys an armed request CREATED (a put of a key that did not exist), so a proven rollback of its frame can
@@ -120,6 +121,16 @@ export function shapeOf(sql) {
 /** DDL: MySQL's implicit commit, a commit point of the frame. */
 export function isDdl(sql) {
 	return /^\s*(CREATE|ALTER|DROP|RENAME|TRUNCATE)\b/i.test(String(sql || ''));
+}
+
+// #4863: the table that one statement of the driver writes.
+const WRITE_TARGET = /^\s*(?:(?:INSERT|REPLACE)(?:\s+OR\s+\w+)?\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|CREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE(?:\s+IF\s+NOT\s+EXISTS)?|DROP\s+TABLE(?:\s+IF\s+EXISTS)?)\s+(?:[`"]?(?:main|temp)[`"]?\s*\.\s*)?[`"[]?(\w+)/i;
+// The driver renumbers an index with WITH ... UPDATE: there the write is the first write word after WITH.
+// Only the driver's own WITH: in any other one a write word can stand in a string, and its target is not read.
+function writeTarget(sql) {
+	let s = String(sql || '');
+	if (/^\s*WITH\b/i.test(s)) s = /^\s*WITH renumbered AS \(/i.test(s) ? s.slice(Math.max(0, s.search(/\bUPDATE\b/i))) : '';
+	return ((WRITE_TARGET.exec(s) || [])[1] || '').toLowerCase();
 }
 
 const PLUGIN_STATUS_KEYS = new Set(['active_plugins', 'active_sitewide_plugins']);
@@ -315,6 +326,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	let armBlocked = false; // #4887: an old row of the armed id could not be deleted, so no PHP runs under that id
 	let frameOpen = false;
 	let frameStorage = null;
+	// #4863: the mark of a DDL that PHP announced (txn 'ddl'): seq is the last undo row from before that statement.
+	// Its list commits the frame. A refused or abandoned statement is undone to the mark. A write to a table that is not
+	// of the catalog drops the mark, and that write is never undone by it.
+	let ddl = null; // null, or { temp } : temp: a temporary catalog table was written, which the undo does not restore
 	let points = 0;
 	let boundaryPoints = 0; // #4997: the points at the last job boundary of a cron run, whose job runs again from there
 	let sentOutside = false; // #4543
@@ -639,6 +654,23 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		txnForgot = false;
 		clearOwed = false;
 	}
+	// #4863: null when a log that a failed clear left cannot go first: the DDL then runs without a mark, and an owed
+	// clear stays owed as it was, so that its writes are not refused.
+	function ddlMark(db, storage) {
+		const owed = clearOwed;
+		try {
+			clearForgotten(db, storage);
+		} catch {
+			clearOwed = owed; // clearForgotten() logged it, and the next BEGIN or arm() tries again
+			return null;
+		}
+		try {
+			return { temp: false, seq: undoSeq(db) };
+		} catch (e) {
+			if (noTable(e)) return { temp: false, seq: 0 };
+			throw e;
+		}
+	}
 	// #5086: the row outlives the file record, so that a later read of the id is not told that nothing ran.
 	function keptForFiles(db, req) {
 		if (!r2MarkedOf(db, req) && !r2KeysOf(db, req).length) return; // a mark: a file was overwritten or deleted
@@ -656,6 +688,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	// #5070: the state of one run, gone before the next one, with arm() or without (an operator command).
 	function resetRun() {
 		armedReq = null;
+		ddl = null;
 		points = 0;
 		boundaryPoints = 0;
 		kinds = [];
@@ -701,8 +734,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		}
 		dropTxn();
 	}
-	function frameRow(db, req, state) {
-		own(db.exec('INSERT INTO _wp_frame (req, state, points, kinds, undone, t) VALUES (?, ?, ?, ?, 0, ?) ON CONFLICT (req) DO UPDATE SET state = excluded.state, points = excluded.points, kinds = excluded.kinds, t = excluded.t', req, state, pointsNow(), (ddlEarly ? ['ddl', ...kinds] : kinds).join(','), Date.now()));
+	function frameRow(db, req, state, count = pointsNow(), list = ddlEarly ? ['ddl', ...kinds] : kinds) {
+		own(db.exec('INSERT INTO _wp_frame (req, state, points, kinds, undone, t) VALUES (?, ?, ?, ?, 0, ?) ON CONFLICT (req) DO UPDATE SET state = excluded.state, points = excluded.points, kinds = excluded.kinds, t = excluded.t', req, state, count, list.join(','), Date.now()));
 	}
 	function frameOpenNow(db, sql, storage) {
 		// #4997: a mark that is only in memory is stored with the open. When it cannot be, the frame does not open.
@@ -797,7 +830,11 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			if (logOn) setActive(db, true);
 		});
 		// #4862: memory follows the commit. A failed close leaves the frame as it was: open, and logging.
+		frameClosed();
+	}
+	function frameClosed() {
 		frameOpen = false;
+		ddl = null;
 		if (txnFrames) txnFrames = txnFrames.map((f) => ({ ...f, seq: 0 })); // a PHP txn spanning a commit point keeps what came before it
 	}
 	// A rollback or a close failed: the frame must never be KEPT. Forget it in memory only (storage is failing; no write
@@ -815,6 +852,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		stateReq = null;
 		recovered = false;
 		stranded = true;
+		ddl = null;
 		counts.stranded = (counts.stranded || 0) + 1;
 		try { forgetRequestCache(); } catch (err) { log({ m: 'request-cache-forget-failed', error: String((err && err.message) || err).slice(0, 160) }); }
 		log({ m: 'frame-stranded', error: String((e && e.message) || e).slice(0, 160) });
@@ -1010,9 +1048,60 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		touch(k) {
 			if (txnFrames) txnTouched.add(k);
 		},
+		/** #4863: true while a DDL that PHP announced has not ended. */
+		ddlPending: () => !!ddl,
+		/** #4863: the refusals of statement(), for a list that does not go through it. */
+		listCheck() {
+			if (stranded || clearOwed || armBlocked) throw new Error(STRANDED_ERROR);
+			if (inCommand && lostClose && txnFrames) throw new Error(COMMAND_TXN_ERROR);
+		},
+		/** #4863: the DDL commit point, inside the transaction of the list. Run the result only after it committed. */
+		ddlCommit(db) {
+			if (!ddl || !armedReq) return () => { ddl = null; };
+			const list = [...(ddlEarly ? ['ddl', ...kinds] : kinds), 'ddl'];
+			if (!frameOpen) {
+				if (held || pointsNow()) return () => { ddl = null; };
+				db.exec(FRAME_DDL);
+				frameRow(db, armedReq, 'kept', 1, ['ddl']);
+				return () => { ddl = null; ddlEarly = true; absent.delete('_wp_frame'); };
+			}
+			frameRow(db, armedReq, 'open', pointsNow() + 1, list);
+			setIdle(db);
+			own(db.exec('DELETE FROM _wp_undo'));
+			try {
+				own(db.exec('DELETE FROM _wp_frame_r2 WHERE req = ?', armedReq));
+			} catch (e) {
+				if (!noTable(e)) throw e;
+			}
+			return () => {
+				points++;
+				kinds.push('ddl');
+				counts.points++;
+				frameClosed();
+				forgetLostTxn();
+				flushDeferred(false);
+			};
+		},
+		/**
+		 * #4863: undo what the pending DDL logged, and keep the frame open. True when its catalog rows are as before it.
+		 * A failure leaves the mark and the frame: end() tries once more. It never strands: a refused DDL on a full
+		 * database must not close a site that served it before.
+		 */
+		ddlUndo(db, storage) {
+			if (!ddl || !frameOpen) return false;
+			try {
+				undoTo(db, storage, ddl.seq, false, false, true);
+			} catch (e) {
+				log({ m: 'ddl-undo-failed', req: armedReq, error: String((e && e.message) || e).slice(0, 160) });
+				return false;
+			}
+			return !ddl.temp;
+		},
 		/** Before every PHP statement: open the frame just before the first one that may write; a DDL is a commit point. */
 		beforeStatement(db, sql, storage) {
 			if (!armedReq) return;
+			// #4863: a temporary catalog table is made inside the marked part. It is no commit point.
+			if (frameOpen && ddl && isDdl(sql) && writeTarget(sql).startsWith(CATALOG_PREFIX)) return;
 			if (!frameOpen && isDdl(sql)) {
 				// #5086: the DDL stays, and no frame opens for it. The row says so to a later read of this id.
 				// After a commit point the row of the id already stands, and 'kept' there would discard a plugin hold (#938).
@@ -1044,6 +1133,11 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			if ((stranded || clearOwed || armBlocked) && mayWrite(sql)) throw new Error(STRANDED_ERROR);
 			// #5109: no end() follows a command, and the next one undoes what its held transaction logged.
 			if (inCommand && lostClose && txnFrames && mayWrite(sql)) throw new Error(COMMAND_TXN_ERROR);
+			if (ddl && (mayWrite(sql) || isDdl(sql))) {
+				const target = writeTarget(sql);
+				if (!target.startsWith(CATALOG_PREFIX)) ddl = null; // #4863: TRUNCATE and the like, or code after a fatal
+				else if (target.startsWith(CATALOG_PREFIX + 'tmp_')) ddl.temp = true;
+			}
 			if (displacesRows(sql)) {
 				// #4162: on for this statement only. Left on, a site's own trigger that updates its own table would call itself.
 				const bare = fn;
@@ -1276,6 +1370,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		// closed here as 'kept', and its file records go: the rows of those files stay.
 		rollbackFrame(db, storage, { keepOnFailure = false, ended = false } = {}) {
 			armBlocked = false; // #4887: it ends with its request, and end() is not called for one the lock ended
+			ddl = null; // #4863: the whole frame goes back
 			// No open segment: a commit point already kept the earlier rows. Plugin status is still put back (#938).
 			if (!frameOpen) {
 				deferred = []; // a held options-cache set must not run from a later end()
@@ -1382,6 +1477,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			// #4908: no PHP ran since a clear became owed, so there is nothing to close, and the next arm() clears. A close
 			// that tried here and failed would strand, and the recovery would take the kept rows back.
 			if (clearOwed) return oweEnd();
+			// #4863: PHP died between the catalog writes of a DDL and its list. When this fails too, the frame is kept as
+			// before, with the catalog ahead of the table.
+			this.ddlUndo(db, storage);
+			ddl = null;
 			// #3990: the close is ONE storage transaction. In parts, a failure after the active flag or the undo rows went
 			// left a write that was answered 500 and that no recovery could undo. A failed close strands the frame (closeFailed).
 			let undone = null;
@@ -1461,6 +1560,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			stats.txnOps++;
 			try {
 				const kind = op.op;
+				if (!op.nested) this.ddlUndo(db, storage); // #4863: the DDL before this one did not end
+				ddl = null;
 				if (kind === 'begin') {
 					if (stranded) return { ok: false, error: STRANDED_ERROR }; // #809: its close would wipe the stranded undo
 					// #4935: an end() that fails with this transaction open strands it, and the replay starts at the first stored row.
@@ -1493,6 +1594,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 						}
 					}
 					if (txnFrames) phpClose(db, storage); // DDL: MySQL's implicit commit
+					if (kind === 'ddl' && armedReq && !op.nested) ddl = ddlMark(db, storage); // #4863
 					return { ok: true };
 				}
 				if (kind === 'rollback') {

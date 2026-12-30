@@ -368,8 +368,13 @@ export async function sqlList(db, m, dbState, fault, stats, noteFailure, ended, 
 	};
 	// It would read foreign_keys = 0 as the setting of the site, and skip the check.
 	if (keysOff.has(storage)) return failed(first, 'another table rebuild has foreign keys off, so this list did not run');
+	// #4863: with the mark of txn 'ddl', the frame commits inside the transaction of the list. Without it (WP-CLI, an
+	// operator run), the commit point is before the list, and PHP puts the catalog back.
+	const frame = dbState.undoLog;
+	const marked = !!(frame && frame.ddlPending());
 	try {
-		if (dbState.undoLog) dbState.undoLog.statement(db, storage, first.sql, () => null);
+		if (marked) frame.listCheck();
+		else if (frame) frame.statement(db, storage, first.sql, () => null);
 	} catch (e) {
 		return failed(first, e);
 	}
@@ -377,6 +382,7 @@ export async function sqlList(db, m, dbState, fault, stats, noteFailure, ended, 
 	const plain = { ...dbState, undoLog: null };
 	const run = (check) => {
 		let refused = null;
+		let committed = null;
 		try {
 			storage.transactionSync(() => {
 				const before = check ? violations(db, table) : null;
@@ -390,30 +396,39 @@ export async function sqlList(db, m, dbState, fault, stats, noteFailure, ended, 
 					refused = failed(first, 'FOREIGN KEY constraint failed');
 					throw new Error(refused.error);
 				}
+				if (marked) committed = frame.ddlCommit(db); // last: only a list that ran commits the frame
 			});
 		} catch (e) {
 			return refused || failed(first, e);
 		}
+		if (committed) committed();
 		return { ok: true };
 	};
-	try {
-		// A plain DROP TABLE of a parent keeps foreign keys on, as MySQL refuses it.
-		if (!m.rebuild || foreignKeys(db) !== 1) return run(false);
-		await storage.sync(); // ends the implicit transaction of this turn's earlier writes (#5149)
-	} catch (e) {
-		return failed(first, e);
-	}
-	if (ended()) return null;
-	let reply;
-	keysOff.add(storage);
-	try {
-		db.exec('PRAGMA foreign_keys = OFF');
-		reply = foreignKeys(db) !== 0 ? failed(first, 'foreign keys could not be turned off, so the table was not rebuilt') : run(true);
-	} catch (e) {
-		reply = failed(first, e);
-	}
-	progress(); // the list ran without one message from PHP: the second sync() must not count as a stall
-	return (await foreignKeysOn(db, storage)) ? reply : failed(first, FOREIGN_KEYS_RESET_TEXT);
+	const send = async () => {
+		try {
+			// A plain DROP TABLE of a parent keeps foreign keys on, as MySQL refuses it.
+			if (!m.rebuild || foreignKeys(db) !== 1) return run(false);
+			await storage.sync(); // ends the implicit transaction of this turn's earlier writes (#5149)
+		} catch (e) {
+			return failed(first, e);
+		}
+		if (ended()) return null;
+		let reply;
+		keysOff.add(storage);
+		try {
+			db.exec('PRAGMA foreign_keys = OFF');
+			reply = foreignKeys(db) !== 0 ? failed(first, 'foreign keys could not be turned off, so the table was not rebuilt') : run(true);
+		} catch (e) {
+			reply = failed(first, e);
+		}
+		progress(); // the list ran without one message from PHP: the second sync() must not count as a stall
+		return (await foreignKeysOn(db, storage)) ? reply : failed(first, FOREIGN_KEYS_RESET_TEXT);
+	};
+	const reply = await send();
+	// A list that ran has ended the mark. PHP must not write the catalog again when the undo restored it.
+	// The mark of a nested list is that of the unfinished change around it: PHP puts the nested catalog rows back itself.
+	if (marked && !m.nested && reply && !reply.ok && frame.ddlUndo(db, storage)) reply.catalogUndone = true;
+	return reply;
 }
 // One statement and its reply; rowsWritten is what the storage counted, for the undo log's no-op check.
 export function sqlRun(db, m, params, dbState, stats) {

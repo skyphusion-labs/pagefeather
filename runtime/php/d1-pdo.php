@@ -165,6 +165,58 @@ class D1_PDO extends PDO {
 		return defined( 'JS_SQL_LIST' ) && function_exists( 'post_message_to_js' );
 	}
 
+	/** @var bool The object refused the last list and undid its catalog rows itself (pagefeather#4863). */
+	public $catalog_undone = false;
+
+	/** @var D1_PDO|null The connection whose driver statement is writing the catalog and has not ended. */
+	private static $open = null;
+
+	public function statement_open( $open ) {
+		self::$open = $open ? $this : null;
+	}
+
+	/** The open statement still runs below the caller: this call comes from inside it (a handler, a destructor). */
+	public static function statement_running() {
+		if ( ! self::$open ) {
+			return false;
+		}
+		foreach ( debug_backtrace( DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS ) as $frame ) {
+			if ( 'query' === $frame['function'] && isset( $frame['object'] ) && $frame['object'] instanceof WP_MySQL_On_SQLite ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** The call comes from a statement that runs below another one (a handler, a destructor). */
+	private static function inside_a_statement() {
+		$calls = 0;
+		foreach ( debug_backtrace( DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS ) as $frame ) {
+			if ( 'query' === $frame['function'] && isset( $frame['object'] ) && $frame['object'] instanceof WP_MySQL_On_SQLite ) {
+				++$calls;
+			}
+		}
+		return $calls > 1;
+	}
+
+	/**
+	 * PHP is ending. Registered when this file loads (from db.php, before mu-plugins and plugins), so it runs before
+	 * their shutdown code, which can send with no statement first. No statement is running here: an open one died (a
+	 * fatal, exit). Not covered: a send with no statement first from a shutdown function that advanced-cache.php or
+	 * wp-config.php registered, which runs before this one.
+	 */
+	public static function end_open_statement() {
+		if ( self::$open ) {
+			self::$open->abort_list();
+			self::$open = null;
+		}
+	}
+
+	/** A statement did not end: the object undoes what it logged (pagefeather#4863). */
+	public function abort_list() {
+		skyphusion_worker_call( json_encode( array( 'list_abort' => true ) ) );
+	}
+
 	/**
 	 * Send the writes of one table change as ONE message. All run, or none.
 	 *
@@ -173,6 +225,7 @@ class D1_PDO extends PDO {
 	 * @param string $table   The rebuilt table, for the foreign key check.
 	 */
 	public function run_list( array $list, $rebuild, $table ) {
+		$this->catalog_undone = false;
 		$send = array();
 		$pdo  = $this;
 		$read = function ( $q, $p ) use ( $pdo ) {
@@ -210,12 +263,15 @@ class D1_PDO extends PDO {
 						'list'    => $send,
 						'rebuild' => (bool) $rebuild,
 						'table'   => $table,
+						// From inside an unfinished table change: a refusal must not undo what that change wrote.
+						'nested'  => self::inside_a_statement(),
 					)
 				)
 			),
 			true
 		);
 		if ( ! is_array( $reply ) || empty( $reply['ok'] ) ) {
+			$this->catalog_undone = ! empty( $reply['catalogUndone'] );
 			$error            = is_array( $reply ) && isset( $reply['error'] ) ? $reply['error'] : 'no reply from the Worker';
 			$at               = is_array( $reply ) && isset( $reply['at'], $send[ $reply['at'] ] ) ? $reply['at'] : 0;
 			self::$failures[] = array(
@@ -638,3 +694,5 @@ class D1_PDOStatement extends PDOStatement {
 		return array( '00000', null, null );
 	}
 }
+
+register_shutdown_function( array( 'D1_PDO', 'end_open_statement' ) );

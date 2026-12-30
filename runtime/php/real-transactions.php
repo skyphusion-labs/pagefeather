@@ -64,7 +64,12 @@ add_filter(
 			$op = 'ddl';
 		}
 		if ( null !== $op ) {
-			$reply = json_decode( post_message_to_js( json_encode( array( 'txn' => array( 'op' => $op, 'name' => $name ) ) ) ), true );
+			$txn = array( 'op' => $op, 'name' => $name );
+			// pagefeather#4863: from inside a table change, this op must not undo what that change has written.
+			if ( class_exists( 'D1_PDO', false ) && D1_PDO::statement_running() ) {
+				$txn['nested'] = true;
+			}
+			$reply = json_decode( post_message_to_js( json_encode( array( 'txn' => $txn ) ) ), true );
 			if ( is_array( $reply ) && empty( $reply['ok'] ) && ! empty( $reply['error'] ) ) {
 				error_log( 'real-transactions: ' . $op . ' ' . $name . ': ' . $reply['error'] );
 			}
