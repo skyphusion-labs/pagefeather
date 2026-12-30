@@ -2,7 +2,9 @@
 // from the spare must not go without a log line.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { PHP } from '@php-wasm/universal';
 import { boot } from '../index/boot.mjs';
+import { RUN_ENDED_REPLY } from '../index/pure.mjs';
 import { createSpare } from '../memory-reuse.mjs';
 import { createRetirer } from '../runtime-drop.mjs';
 import { engineSrc } from './engine-src.mjs';
@@ -80,6 +82,27 @@ test('#5013 a boot that fails after the runtime exists queues that runtime for r
 	assert.deepEqual(released, [failed]);
 	assert.equal(rt.instantiating, null);
 	assert.deepEqual(read(), [{ m: 'mem-reuse', taken: 1 }, { m: 'mem-reuse', bootFailed: 1, runtime: 'queued' }]);
+});
+
+test('#5030 a message sent after the end of its run is refused by the handler that the boot installs', async (t) => {
+	t.mock.method(console, 'log', () => {});
+	// The boot runs up to the install of the handler; every other method of the PHP object is a stub.
+	for (const name of Object.getOwnPropertyNames(PHP.prototype)) {
+		if (['constructor', 'onMessage', 'initializeRuntime'].includes(name)) continue;
+		if (typeof Object.getOwnPropertyDescriptor(PHP.prototype, name).value === 'function') t.mock.method(PHP.prototype, name, () => '');
+	}
+	let handler;
+	t.mock.method(PHP.prototype, 'onMessage', (fn) => { handler = fn; throw new Error('handler installed'); });
+	const { rt } = reuseRt();
+	const routed = [];
+	const ctx = context(rt, stubLoader, { reuseActive: () => false, packs: {}, lfs: {}, runEpoch: 0, handleMessage: (raw) => { routed.push(raw); return 'routed'; } });
+
+	await assert.rejects(boot(origin, ctx), /handler installed/);
+
+	assert.equal(handler('a'), 'routed');
+	ctx.runEpoch = 1;
+	assert.equal(handler('b'), RUN_ENDED_REPLY);
+	assert.deepEqual(routed, ['a']);
 });
 
 test('#5013 the message handler takes the run number from the start of the boot', () => {

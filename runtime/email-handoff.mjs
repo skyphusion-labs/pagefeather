@@ -116,6 +116,9 @@ export function createTickMail({ handoff, lostWrites, log = () => {}, seen = nul
 					return { ok: true, queued: false, deduped: true };
 				}
 			}
+			// #5030: no run check here, although the lock may have ended the run during a wait above. An Action Scheduler action
+			// is already saved as in-progress and is not claimed again, so a mail held here can be lost. The dedupe mark stops a
+			// repeat.
 			try {
 				const r = await handoff(email);
 				if (r === 'bounded') counts.bounded++;

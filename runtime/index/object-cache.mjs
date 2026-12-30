@@ -264,6 +264,7 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 	const l2all = ocL2On(env0);
 	if (op.op === 'get') {
 		const out = [];
+		const req = oc.ocReq; // #5033: this call's request; the end of its run poisons it
 		for (const k of op.k) {
 			ocCount(k, "get", stats);
 			const e = oc.objectCache.get(k);
@@ -280,12 +281,15 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 				try { if (l2key !== null) kv = await l2Get(oc, getEnv(), l2key); } catch { kv = undefined; }
 				stats.l2N++;
 				stats.l2Ms += Date.now() - tl2;
+				const late = !!(req && req.poisoned); // #5033: a value read this late can be older than a newer write: keep nothing of it
 				if (kv != null) {
-					ocStore(k, kv, l1ExpFor(k, now, ocTtlMs(getEnv())), oc); // warm in this isolate; a versioned key has no time bound (#1078)
-					ocL2Writer(oc, getEnv).noteRead(l2key, kv); // #500: a set of the same value needs no PUT
+					if (!late) {
+						ocStore(k, kv, l1ExpFor(k, now, ocTtlMs(getEnv())), oc); // warm in this isolate; a versioned key has no time bound (#1078)
+						ocL2Writer(oc, getEnv).noteRead(l2key, kv); // #500: a set of the same value needs no PUT
+					}
 					stats.ocHits++; stats.l2Hits++; ocCount(k, "l2hit", stats); out.push(kv); continue;
 				}
-				if (kv === null && l2key !== null) ocL2Writer(oc, getEnv).noteMiss(l2key); // #4048
+				if (!late && kv === null && l2key !== null) ocL2Writer(oc, getEnv).noteMiss(l2key); // #4048
 				ocCount(k, "l2miss", stats);
 			}
 			out.push(null);
