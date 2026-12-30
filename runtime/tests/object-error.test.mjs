@@ -250,7 +250,7 @@ test('index.js toPhpObject: the storage kind reaches the log line and the write-
 	const i = src.indexOf('async function toPhpObjectCall(') /* #708: the body behind the toPhpObject wrapper */;
 	const body = src.slice(i, src.indexOf('\n}\n', i));
 	assert.match(body, /const reset = isResetKind\(kind\);/);
-	assert.match(body, /const tag = reset \? 'isolate-reset' : kind === 'internal' \? 'platform-internal' : 'overloaded';/);
+	assert.match(body, /const tag = reset \? 'isolate-reset' : kind === 'internal' \? 'platform-internal' : kind === 'storage-full' \? kind : 'overloaded';/);
 	assert.match(body, /m: tag, kind,/, 'logged with its kind, so it is counted');
 	assert.match(body, /if \(objectErrorOutcome\(kind, req, res\.unsafe === true\) === 'write-loss'\) \{/);
 	assert.match(body, /writeLossResponse\('unknown', wantsJson\(url\.pathname, url\.search, req\.headers\.get\('accept'\)\), kind\);/, 'the 500 names the reset kind');

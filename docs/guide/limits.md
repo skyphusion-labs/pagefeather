@@ -455,6 +455,35 @@ Before #1345, WordPress on this engine believed that URL rewriting was not avail
 
 ## The built-in database option
 
+### When the site storage is full
+
+The built-in database is in one Durable Object. Cloudflare sets a storage limit for each object. On Workers Free it sets a second limit for the whole account.
+
+We measured both on 2026-12-30, on a Workers Free account, with small test Workers and not with a WordPress site ([method and results](https://github.com/skyphusion-labs/pagefeather/pull/4929#issuecomment-8205667393)):
+
+- One object held 10 GiB (2,621,440 pages of 4,096 bytes).
+- The account limit took effect some minutes after the account went over it.
+- No SQL statement failed. The statement ran, and then Cloudflare refused the commit and restarted the object. So WordPress cannot catch this fault.
+
+What you see:
+
+- Reads continue. A write that does not make the database larger also continues.
+- A request that makes the database larger fails. The writes that it did not commit yet are lost. The writes that it committed before can stay.
+- A request that can write gets HTTP 500 with `x-platform-error: storage-full`. `x-write-loss` is `rolled-back` when the site can prove that nothing was saved, and `unknown` when it cannot. Check the result before you try again.
+- Another request that fails for this reason gets HTTP 503 with `x-platform-error: storage-full` and no `Retry-After`. The text says that the storage of the site is full.
+- The Worker log has a line with `"m":"storage-full"`.
+
+These answers and the log line are tested locally with the two error texts of Cloudflare, not on a hosted site.
+
+**The site can stay closed.** This can occur when a request that mainly deleted rows dies on a full site. Before each request, the site first undoes the request that died. To do this, it writes the deleted rows again while it still holds its copy of them. That needs more space than the request left. Cloudflare refuses the commit and restarts the object, and the next request does the same. Each uncached request fails until there is more space. Most answers are then HTTP 500 with `x-write-loss: unknown`, because the site cannot read what the request saved.
+
+**The way out.**
+
+- **The account limit of Workers Free:** move the account to Workers Paid. Cloudflare documents no account limit there ([limits](https://developers.cloudflare.com/durable-objects/platform/limits/)). We have not tested this move on a closed site.
+- **The 10 GiB limit of one object:** you cannot raise it. If the site is closed at this limit, there is no way to repair it now ([#5021](https://github.com/skyphusion-labs/pagefeather/issues/5021)). Every command runs the undo first, so no command can delete rows before it. `pagefeather site backup` takes a database export of up to 256 MiB, so it cannot hold a copy of a database of this size. Keep the site well below 10 GiB.
+
+If the site is at a limit but not closed, we have not tested if a delete in wp-admin works there.
+
 ### Deactivating WooCommerce can return 500 on a site that has been running (#219)
 
 Deactivating WooCommerce in wp-admin, on a `b-dosql` isolate that WooCommerce already warmed, can return 500. The cause is the 128 MB isolate cap, and here it is not the WebAssembly heap: on that isolate the heap was at 99 MiB, and the overflow is the JavaScript heap, which `x-wasm-mib` does not show (#219, 2026-11-09). #219 is closed as not planned; this section is its record. A skip of WooCommerce, as the media-upload path uses, cannot apply, because the request is about WooCommerce itself. The lever is memory headroom, mainly lazy MEMFS nodes (`LAZY_NODES=on`, #218). The store Container (approach C) was retired (#214), so it is not the fix here. That is separate from the open question of where wp-admin runs (Workers or a Container), which is decided after the new engine is fully tested.
@@ -632,11 +661,13 @@ On b-dosql, a failed statement on the platform, a write too, rolls back the data
 
 - After a sent outbound call with a method other than GET, HEAD or OPTIONS, an R2 copy or delete, or a message sent through the SMTP bridge, a failed write does not roll anything back. The other writes of the request stay, so the request can be kept in half. A failed read still rolls back the changes after the last commit point.
 - After a DDL statement, the DDL and the changes before it stay, and the answer is HTTP 500 with `x-write-loss: unknown` (#4569).
-- If the rollback after a failed write fails too (a full database can do this), the writes are kept, the answer is HTTP 500 with `x-write-loss: unknown`, and the site continues.
+- If the rollback after a failed write fails too, the writes are kept, the answer is HTTP 500 with `x-write-loss: unknown`, and the site continues.
 - If the rollback after a failed read fails, the site answers HTTP 503 until a recovery works.
 - A cron run always rolls back, also after it sent something. With request frames off, nothing is rolled back.
 
 We tested this with an injected failure in a local test, not on a hosted site.
+
+A full storage on a hosted site does not fail a statement. These rules do not apply to it. See [When the site storage is full](#when-the-site-storage-is-full).
 
 If the site database kept no write, the engine returns HTTP 503 with `x-sql-failure` and `x-write-loss: none`. Before PHP starts, a request refused because recovery is still pending gets `Retry-After: 5`. After PHP starts, only GET, HEAD and OPTIONS get that header and a request to try again in a few seconds.
 

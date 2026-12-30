@@ -454,7 +454,7 @@ Mutation check, local (`~/scratch` script). The object was given `http://<host>:
 
 **Transactions.** Real since issue #60: an undo log in the object rolls back `ROLLBACK`, `ROLLBACK TO SAVEPOINT` and a request that stops midway. `ctx.storage.transaction()` around the PHP request cannot do it (probes T10 and T11). See 8l. Before #60, as on D1, `ROLLBACK` undid nothing.
 
-**Size.** Per object: 10 GB on Paid. On Free, the limits table gives 5 GB per account and the FAQ gives 1 GB per object. Past the limit, writes fail with `SQLITE_FULL`; reads and deletes still work. The local test site is 409,600 bytes (`databaseSize`).
+**Size.** Per object: 10 GB on Paid. On Free, the limits table gives 5 GB per account and the FAQ gives 1 GB per object. Past the limit, writes fail with `SQLITE_FULL`; reads and deletes still work ([limits](https://developers.cloudflare.com/durable-objects/platform/limits/)). That is what Cloudflare documents. Measured on 2026-12-30, on Workers Free, with test Workers ([method and results](https://github.com/skyphusion-labs/pagefeather/pull/4929#issuecomment-8205667393)): one object held 10 GiB, and the account limit took effect some minutes after the account went over it. There was no `SQLITE_FULL`: the commit was refused and the object was reset. The local test site is 409,600 bytes (`databaseSize`).
 
 **Cost.** Source: [pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) (last updated 2026-10-18), read 2026-11-05.
 

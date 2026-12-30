@@ -7,7 +7,8 @@ import { classifyObjectError, isResetKind } from './object-error.mjs';
 /**
  * Ask for the purge. Returns { header, resetKind, retry }:
  *   header     the x-cache-purge value when the ask worked (scheduled, coalesced, front), else null;
- *   resetKind  'memory' or 'storage' when the ask threw on a platform reset (the caller drops the runtime);
+ *   resetKind  'memory', 'storage' or 'storage-full' (#5018: a refused commit resets the object) when the ask threw
+ *              on a platform reset (the caller drops the runtime);
  *   retry      when the ask threw: a function the caller calls AFTER its cleanup. It hands one more ask to
  *              ctx.waitUntil and returns that promise (it never throws). Null when the ask worked.
  */
@@ -25,6 +26,6 @@ export async function askPurgeAfterAnswer(ctx, path, log = (o) => console.log(JS
 			if (ctx.waitUntil) ctx.waitUntil(p);
 			return p;
 		};
-		return { header: null, resetKind: isResetKind(kind) ? kind : null, retry };
+		return { header: null, resetKind: isResetKind(kind) || kind === 'storage-full' ? kind : null, retry };
 	}
 }

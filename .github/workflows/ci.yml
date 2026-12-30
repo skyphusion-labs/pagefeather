@@ -1226,6 +1226,9 @@ jobs:
         run: |
           node --test runtime/tests/object-error.test.mjs
           node --test runtime/tests/opcache-size.test.mjs
+      - name: b-dosql a full storage answers in words, with no retry (pagefeather#5018)
+        # object-error.mjs storage-full: the platform's two texts for a refused commit at a storage limit.
+        run: node --test runtime/tests/storage-full.test.mjs
       - name: a read with a method override is not sent twice and gets no retry advice (pagefeather#4037)
         # object-error.mjs mayWrite: `_method` (as PHP reads the name) or X-HTTP-Method-Override. Compares with the host PHP.
         # Then 17 mutants, each must make its NAMED test not ok.
