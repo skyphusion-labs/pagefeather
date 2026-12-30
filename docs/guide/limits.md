@@ -736,6 +736,10 @@ What this does not cover:
 
 The driver refuses `CREATE TABLE` with a column such as `pid int PRIMARY KEY REFERENCES p (id)`, or the same with `UNIQUE`, with a syntax error. MySQL 8.4 (measured on 8.4.13) accepts it and makes no foreign key; MySQL 9 can differ. Remove `REFERENCES`, or write the key as `FOREIGN KEY (pid) REFERENCES p (id)`.
 
+## Column position after `ALTER TABLE` (#5192)
+
+`ALTER TABLE ... FIRST` and `AFTER` move the column. A table that was altered before this repair keeps the order it has; nothing reorders it. To move such a column, run the `ALTER TABLE ... MODIFY ... AFTER` again. Read `SHOW COLUMNS FROM` the table before you use an `INSERT` with no column list.
+
 ## A lost write on the built-in database is a whole request (#3177)
 
 On b-dosql PHP runs one unit of work at a time per site, so two requests never interleave their writes. When the isolate is reset in the middle of a request, the next isolate undoes that request's open frame. The client gets an HTTP 500 with `x-write-loss` when the gateway detects a lost write.
