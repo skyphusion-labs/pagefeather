@@ -12,7 +12,8 @@ then the other indexes, triggers and views, then {"end": true,
 {"$b": "<base64>"}. As in dumpTo, an integer, an infinite REAL (9e999 or -9e999)
 and a whole-number REAL are SQL terms in VALUES. Any other REAL, and a REAL above
 1e30, is a parameter. The end line has ints "exact". Objects named sqlite_* and
-_cf_*, and the tables of the request frame, are not in a dump.
+_cf_*, the tables of the request frame and the table of `wrangler dev` are not
+in a dump.
 
 from-sqlite stops with an error, and writes no file, when a TEXT value is not
 UTF-8, or when one line is over the part limit of dbmove.py (the import cannot
@@ -77,7 +78,8 @@ def from_sqlite(src, out):
     con = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
     con.text_factory = Text
     objects = [tuple(bytes(x).decode() for x in o) for o in con.execute(OBJECTS)]
-    objects = [o[:3] for o in objects if not engine_tables.skipped(o[3])]
+    objects = [o[:3] for o in objects
+               if not engine_tables.skipped(o[3]) and o[3].lower() not in engine_tables.PLATFORM_TABLES]
     tables = [o for o in objects if o[0] == "table"]
     # A foreign key can point at a UNIQUE index: that index goes before the first child row (pagefeather#5135).
     early = [o for o in objects if o[0] == "index" and re.match(r"CREATE\s+UNIQUE\s+INDEX\b", o[2], re.I)]

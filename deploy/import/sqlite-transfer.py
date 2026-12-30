@@ -87,7 +87,12 @@ def read_ndjson(source, connection):
                 rounded.add(table[1])
                 print(f"sqlite-transfer: warning: table {table[1]} holds a whole number beyond 2^53 - 1, and the export "
                       "is from an older Worker: it may be rounded. Update the site and export it again.", file=sys.stderr)
-            connection.execute(sql, args)
+            try:
+                connection.execute(sql, args)
+            except OverflowError:
+                # pagefeather#5155: an older Worker wrote a large number as a rounded integer parameter.
+                raise ValueError(f"table {table[1] if table else '(unknown)'}: a whole number is too large for SQLite. "
+                                 "The export is from an older Worker: update the site and export it again.") from None
             rows += sql.upper().startswith("INSERT INTO ")
         else:
             raise ValueError("invalid SQLite export row count or record")
@@ -165,12 +170,14 @@ def statements(con, schema):
         cols = [quoted(col[1]) for col in con.execute(f"PRAGMA table_xinfo({quoted(name)})") if not col[6]]
         expressions = [
             f"CASE WHEN typeof({col}) = 'text' AND instr({col}, char(0)) > 0 "
-            f"THEN 'CAST(X''' || hex({col}) || ''' AS TEXT)' ELSE quote({col}) END"
+            f"THEN 'CAST(X''' || hex({col}) || ''' AS TEXT)' "
+            # pagefeather#5155: quote() drops the sign of -0.0, so a REAL zero comes as a number.
+            f"WHEN typeof({col}) = 'real' AND {col} = 0 THEN {col} ELSE quote({col}) END"
             for col in cols
         ]
         insert = f"INSERT INTO {quoted(name)} ({','.join(cols)}) VALUES"
         for row in con.execute(f"SELECT {','.join(expressions)} FROM {quoted(name)}"):
-            yield insert + "(" + ",".join(row) + ")"
+            yield insert + "(" + ",".join(v if isinstance(v, str) else repr(v) for v in row) + ")"
     if con.execute("SELECT 1 FROM sqlite_schema WHERE name='sqlite_sequence'").fetchone():
         for name, _ in tables:
             for (seq,) in con.execute("SELECT seq FROM sqlite_sequence WHERE name=?", (name,)):

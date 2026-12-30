@@ -90,6 +90,26 @@ class TransferTest(unittest.TestCase):
                 self.assertEqual(con.execute("SELECT v FROM t").fetchone(), (value,))
             self.assertEqual('table "t" holds a whole number' in said.getvalue(), warned, said.getvalue())
 
+    def test_an_older_export_with_a_number_too_large_for_sqlite_names_the_table(self):
+        # pagefeather#5155: 9223372036854775807 as an older Worker wrote it.
+        lines = [json.dumps(item) for item in (
+            {"sql": "CREATE TABLE t (v)"}, {"sql": 'INSERT INTO "t" ("v") VALUES (?)', "params": [9223372036854776000]},
+            {"end": True, "rows": 1})]
+        with closing(sqlite3.connect(":memory:")) as con, patch("sys.stderr", io.StringIO()):
+            with self.assertRaisesRegex(ValueError, 'table "t": a whole number is too large for SQLite'):
+                transfer.read_ndjson(lines, con)
+
+    def test_the_statements_keep_the_sign_of_a_negative_zero(self):
+        # pagefeather#5155.
+        with closing(sqlite3.connect(":memory:")) as con:
+            con.execute("CREATE TABLE t (a, b REAL, c TEXT)")
+            con.execute("INSERT INTO t VALUES (-0.0, -0.0, '-0.0'), (0.0, 0.0, NULL), (0, 1.5, x'00')")
+            insert = [s for s in transfer.statements(con, transfer.inventory(con)) if s.startswith("INSERT")]
+            # An older SQLite keeps -0.0 in a REAL column as 0 (pagefeather#5084), so the column with no type is the test of the sign.
+            real = con.execute("SELECT b FROM t ORDER BY rowid LIMIT 1").fetchone()[0]
+        self.assertEqual([s.split("VALUES", 1)[1] for s in insert],
+                         ["(-0.0,%r,'-0.0')" % real, "(0.0,0.0,NULL)", "(0,1.5,X'00')"])
+
     def test_d1_export_with_a_literal_nul_preserves_text(self):
         source = self.root / "d1.sql"
         source.write_text(FIXTURE + "INSERT INTO wp_posts VALUES (2, 'a;'');\0b', X'01');")
