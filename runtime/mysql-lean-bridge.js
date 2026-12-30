@@ -109,7 +109,8 @@ async function runOnce(env, sql) {
 		const commits = Boolean(c && c.querySent !== false && (inTx || manualCommit) && opensTransaction(sql));
 		// #4879: never handed to the writer, or the COMMIT of a transaction with nothing to save.
 		const emptyCommit = clean && isCommit(sql);
-		const nothing = c === null || c?.querySent === false || emptyCommit ? { savedNothing: true } : {};
+		// #5064: no connection is said by a flag, not by the connect text: a text no list knows still fails the request.
+		const nothing = { ...(c === null || c?.querySent === false || emptyCommit ? { savedNothing: true } : {}), ...(c === null ? { noConnection: true } : {}) };
 		if (env.MYSQL_TRANSPORT === 'direct') {
 			const statement = c && statementError(e);
 			if (statement) {

@@ -122,7 +122,7 @@ export function platformFailures(failures) {
 export const DETERMINISTIC_FAILURE = /SQLITE_(?:ERROR|CONSTRAINT\w*|MISMATCH|RANGE|TOOBIG|MISUSE|AUTH|NOTFOUND|FORMAT|SCHEMA|NOTADB)|no such (?:table|column|function|index|collation|savepoint)|syntax error|incomplete input|ambiguous column|has no column|datatype mismatch|(?:UNIQUE|NOT NULL|FOREIGN KEY|CHECK|PRIMARY KEY) constraint|already exists|duplicate column|too many (?:terms|columns|SQL variables)|pattern too complex|Expression tree is too large|parser stack overflow|string or blob too big|reserved recovery table|injected statement failure|SAVEPOINT .{0,80} does not exist|no such savepoint|no transaction is active|cannot (?:start|commit|rollback) a transaction|Wrong number of parameter bindings|SQL code did not contain a statement|only the last statement can have parameters/i;
 export function isPlatformFailure(f) {
 	const e = String((f && f.error) || '');
-	if (PLATFORM_FAILURE.test(e)) return true;
+	if ((f && f.noConnection) || PLATFORM_FAILURE.test(e)) return true; // #5064: the bridge had no connection, under any text
 	return Boolean(f && f.src === 'storage') && !DETERMINISTIC_FAILURE.test(e);
 }
 /**
