@@ -180,6 +180,17 @@ update_hold_same() {
   [ -z "${map:-$state}" ] || print_restore_help "$s" "$ORIGIN" "$bucket" "${map:-$state}"
   return 1
 }
+# #5089: from the upload on, the live code can change before the entry records it (a failed verify or rollback, a stop, a kill).
+# The entry keeps the OLD build and gets an EMPTY config hash first, so the next update uploads from any tree. The record applies
+# write the hash again. An entry with no hash needs no apply. Run it after update_hold_same; it reads the hold again after its
+# apply. 0 go on, 1 the apply failed, 2 stopped on the hold (both said here). It reads the locals of update_one_inner.
+update_mark_before_upload() {
+  [ -n "$live_hash" ] || return 0
+  HOLD_APPLIED=1
+  tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=${rollback:-unknown}" -var "config_hash=" >/dev/null \
+    || { echo "site $s: the site map entry could not be marked before the upload (an apply with an empty config hash); nothing was uploaded" >&2; return 1; }
+  update_hold_same "before the upload; nothing was uploaded" || return 2
+}
 update_one_inner() {
   local s=$1
   valid_site "$s" || { echo "bad site name: $s" >&2; return 2; }
@@ -209,7 +220,7 @@ update_one_inner() {
     echo "site $s: update REFUSED: could not read the site map entry. Nothing was changed." >&2
     return 2
   fi
-  echo "site $s: the live build is ${rollback:-unknown}"
+  echo "site $s: the recorded build is ${rollback:-unknown}"
   if [ -n "$live_hash" ]; then echo "site $s: the recorded config hash is $live_hash"; else echo "site $s: no config hash is recorded"; fi
   # #515: a held site (its last rollback could not restore the data) is not updated.
   if [ -n "$hold" ]; then
@@ -370,6 +381,7 @@ update_one_inner() {
   remote_assets_check "$CONF" "$APP" || { echo "site $s: update refused; nothing was uploaded" >&2; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 2; }
   bundle_size_check || { rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
   update_hold_same "before the upload; nothing was uploaded" || { rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 2; }
+  update_mark_before_upload || { rc=$?; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return "$rc"; }
   # A failed upload changed nothing live; the log is read BEFORE the work dir goes.
   (cd "$APP" && "$WR" deploy --config "$CONF" --dispatch-namespace "$NAMESPACE" --secrets-file "$W/sec.json") > "$W/up.log" 2>&1 || { echo "site $s: upload failed:" >&2; tail -20 "$W/up.log" >&2; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
   rm -rf "$W"
@@ -377,8 +389,9 @@ update_one_inner() {
   # and logins. wrangler cannot set the redaction, so it is set here and read back, or the logs are
   # turned OFF and the update fails (lib.sh obs_redact_site, fail closed, #639).
   obs_redact_site "$NAMESPACE" "site-$s" "$CONF" || { echo "site $s: UPLOADED, but the query-string redaction did NOT read back, so its logs are now OFF (or could not be turned off: read the line above); the update fails" >&2; ok=0; }
-  # What runs the upload again after a stop below. The entry then still names the old build, and FORCE_UPLOAD=1 covers the rest.
-  local again="FORCE_UPLOAD=1 deploy/wfp/site update $s"
+  # What runs the upload again after a stop below. The entry then names the old build with no config hash. verdict is what
+  # the stops say about the new build.
+  local again="FORCE_UPLOAD=1 deploy/wfp/site update $s" verdict="NOT verified"
   echo "site $s: verify the new build is live"
   # #1502: kind a PHP runs in the user Worker. wait_build polls the b-dosql object.
   local verify_rc=0 home_code home_rc=0
@@ -413,7 +426,7 @@ update_one_inner() {
       return 1
     fi
     HOLD_APPLIED=1
-    tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$new" -var "config_hash=$new_hash" >/dev/null || { echo "site $s: the site map entry did not record build $new" >&2; ok=0; }
+    tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$new" -var "config_hash=$new_hash" >/dev/null || { echo "site $s: the site map entry did not record build $new" >&2; ok=0; verdict="verified but not recorded"; }
   fi
   if [ "$ok" = 1 ] && [ "$verify_rc" = 4 ]; then
     echo "site $s: build $new was uploaded, but its verification is incomplete. Restore access to $ORIGIN and rerun with FORCE_UPLOAD=1 and the same inputs and settings." >&2
@@ -451,7 +464,7 @@ update_one_inner() {
   else
   echo "site $s: ROLLING BACK to $rollback. NOTE: a rollback drops any write made between the snapshot and now." >&2
   fi
-  if ! update_hold_same "before the rollback: build $new is live and NOT verified, no data was restored and no code was re-deployed"; then
+  if ! update_hold_same "before the rollback: build $new is live and $verdict, no data was restored and no code was re-deployed"; then
     echo "site $s: after the hold is settled, upload and verify again with the same inputs: $again" >&2
     [ -z "$SAVED" ] || rm -rf "$SAVED"
     return 1
@@ -493,17 +506,20 @@ update_one_inner() {
     python3 -I "$WFP/site_settings.py" rollback-conf "$CONF" "$WDIR/settings.json" "$SAVED/wrangler.rollback.toml" || rb_left=1
     local W2; W2=$(mktemp -d)
     # #569: the rollback tree is a build too: a remote one needs its assets in this config.
-    if ! update_hold_same "before the rollback upload: build $new is live and NOT verified, the old code was not re-deployed"; then
+    if ! update_hold_same "before the rollback upload: build $new is live and $verdict, the old code was not re-deployed"; then
+      echo "site $s: $data_note" >&2
+      [ -z "$snap_key" ] || [ "$restore_rc" != 0 ] || echo "site $s: the new code now runs on the data from before the update" >&2
       echo "site $s: after the hold is settled, upload and verify again with the same inputs: $again" >&2
     elif ! remote_assets_check "$SAVED/wrangler.rollback.toml" "$SAVED"; then
       echo "site $s: the rollback was REFUSED: its build and this config do not fit (remote_assets_check above); deploy the old build by hand" >&2
+      echo "  From the tree of build ${live_build:-unknown}, run: $again" >&2
     elif tfr site output -json | site_secrets_json "$W2/sec.json" && (cd "$SAVED" && "$RBWR" deploy --config "$SAVED/wrangler.rollback.toml" --dispatch-namespace "$NAMESPACE" --secrets-file "$W2/sec.json") > "$W2/rb.log" 2>&1; then
       echo "site $s: re-deployed ${live_build:-unknown}"
       # #639: a re-upload needs the redaction set again, by the config it uploaded.
       obs_redact_site "$NAMESPACE" "site-$s" "$SAVED/wrangler.rollback.toml" || echo "site $s: the rollback is live, but its query-string redaction did NOT read back, so its logs are now OFF (or could not be turned off: read the line above)" >&2
-      if update_hold_same "before the rollback record apply: the site map entry does not record build $live_build"; then
+      if update_hold_same "before the rollback record apply: the old code is re-deployed, and the site map entry keeps no config hash, so the next update uploads again"; then
         HOLD_APPLIED=1
-        tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$live_build" -var "config_hash=$live_hash" >/dev/null || echo "site $s: the site map entry did not record the rollback build $live_build" >&2
+        tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$live_build" -var "config_hash=$live_hash" >/dev/null || echo "site $s: the rollback record apply failed: the site map entry may keep no config hash, and then the next update uploads again" >&2
       fi
       if [ "$SITE_KIND" = a ]; then
         kind_a_wait_build "$ORIGIN" "$TOK" "$live_build" || echo "site $s: the worker build did not return to $live_build after the rollback re-deploy" >&2
@@ -512,6 +528,7 @@ update_one_inner() {
       fi
     else
       echo "site $s: the rollback re-deploy FAILED; the old code is NOT live. Deploy $live_build by hand. Reason:" >&2
+      echo "  From the tree of build $live_build, run: $again" >&2
       tail -20 "$W2/rb.log" 2>/dev/null >&2
     fi
     rm -rf "$W2"
@@ -522,6 +539,7 @@ update_one_inner() {
     else
     echo "site $s: no saved build artifact of this site's live build; the old code is NOT re-deployed. Deploy ${rollback:-the old build} by hand. $data_note" >&2
     fi
+    echo "  From the tree of build ${rollback:-unknown}, run: $again" >&2
   fi
   [ -n "$SAVED" ] && rm -rf "$SAVED"
   [ "$rb_left" = 1 ] && echo "site $s: the rollback is live, but a setting named above is NOT the recorded one (#1385). The next update compares against the record, so it will not see it: set it back by hand, or update with FORCE_UPLOAD=1 and the recorded values." >&2

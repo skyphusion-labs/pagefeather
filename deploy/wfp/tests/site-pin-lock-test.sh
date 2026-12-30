@@ -232,7 +232,7 @@ run site.sh down one
 ok "site.sh down reads and destroys in the site's workspace (rc $RC)" "$([ "$(says 'no workspace named')" = 0 ] && grep -qE '^site one destroy' "$T/tf.log" && ! grep -qE '^site (two|default) (output|state|apply|destroy)' "$T/tf.log" && echo 1 || echo 0)"
 reset
 run site.sh up three
-ok "site.sh up applies in the new site's workspace (rc $RC)" "$([ "$(says 'no workspace named')" = 0 ] && grep -qE '^site three apply' "$T/tf.log" && echo 1 || echo 0)"
+ok "site.sh up applies in the new site's workspace (covers up only as far as its first apply) (rc $RC)" "$([ "$(says 'no workspace named')" = 0 ] && grep -qE '^site three apply' "$T/tf.log" && echo 1 || echo 0)"
 
 # A build starts a local server in its own session (runtime/run.sh). It must not keep the site lock: after a kill of the
 # command while the server starts, the server can still run, and the site must not stay locked.

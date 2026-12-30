@@ -320,7 +320,8 @@ run_update
 u1=$(lines "$UPLOAD_LOG"); a1=$(lines "$APPLY_LOG")
 ok "PHP_INI change: exit 0" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
 ok "PHP_INI change: reason config changed" "$(printf '%s' "$OUT" | grep -Fqx 'site shop: upload build bld-same (was bld-same); reason: config changed' && echo 1 || echo 0)"
-ok "PHP_INI change: uploaded" "$([ "$u1" = $((u0 + 1)) ] && [ "$a1" = $((a0 + 1)) ] && echo 1 || echo 0)"
+ok "PHP_INI change: uploaded" "$([ "$u1" = $((u0 + 1)) ] && [ "$a1" = $((a0 + 2)) ] && echo 1 || echo 0)"
+ok "PHP_INI change: the apply before the upload keeps the build and empties the hash (#5089)" "$(sed -n "$((a0 + 1))p" "$APPLY_LOG" | grep -Eq 'build=bld-same .*config_hash=( |$)' && echo 1 || echo 0)"
 ok "PHP_INI change: no secret in the output" "$(no_secret)"
 H1=$(last_hash)
 ok "PHP_INI change: the recorded hash differs from the previous one" "$([ -n "$H1" ] && [ "$H1" != "$H0" ] && echo 1 || echo 0)"
@@ -384,7 +385,7 @@ run_update
 u1=$(lines "$UPLOAD_LOG"); a1=$(lines "$APPLY_LOG")
 ok "no snapshot token yet: it says so, and applies the workspace first" "$(printf '%s' "$OUT" | grep -Fq 'site shop: the workspace has no snapshot token yet (#533)' && echo 1 || echo 0)"
 ok "  that first apply carries the recorded build and hash, unchanged" "$(sed -n "$((a0 + 1))p" "$APPLY_LOG" | grep -Fq "build=bld-same" && sed -n "$((a0 + 1))p" "$APPLY_LOG" | grep -Fq "config_hash=$HOLD" && echo 1 || echo 0)"
-ok "  then it uploads once (a new secret key: config changed), and records the new hash" "$([ "$RC" = 0 ] && [ "$u1" = $((u0 + 1)) ] && [ "$a1" = $((a0 + 2)) ] && printf '%s' "$OUT" | grep -Fqx 'site shop: upload build bld-same (was bld-same); reason: config changed' && [ "$(last_hash)" != "$HOLD" ] && echo 1 || echo 0)"
+ok "  then it uploads once (a new secret key: config changed), and records the new hash" "$([ "$RC" = 0 ] && [ "$u1" = $((u0 + 1)) ] && [ "$a1" = $((a0 + 3)) ] && printf '%s' "$OUT" | grep -Fqx 'site shop: upload build bld-same (was bld-same); reason: config changed' && [ "$(last_hash)" != "$HOLD" ] && echo 1 || echo 0)"
 ok "  no secret in the output (the snapshot token value included)" "$([ "$(no_secret)" = 1 ] && printf '%s' "$OUT" | grep -c snap-value-ddd | grep -qx 0 && echo 1 || echo 0)"
 H3=$(last_hash)
 [ "$RC" = 0 ] || { echo "$OUT" | sed 's/^/   /'; }
