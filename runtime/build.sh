@@ -164,6 +164,8 @@ python3 php/patch-last-insert-id.py "$wp/wp-content/plugins/sqlite-database-inte
 python3 php/patch-rebuild-list.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # #5169: DROP TABLE takes the CHECK rows of the catalog with it, and DROP CHECK stays in its table.
 python3 php/patch-check-rows.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# pagefeather#5192: ALTER TABLE ... FIRST and AFTER move the column.
+python3 php/patch-column-order.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 fi
 cp php/wp-config.php "$wp/"
 

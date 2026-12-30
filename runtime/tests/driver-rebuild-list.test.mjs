@@ -43,6 +43,7 @@ before(() => {
 	assert.equal(patch(join(drivers.patched, engineFile)), 0, 'the patch applies to the pinned driver');
 	// Both drivers get the CHECK patch (pagefeather#5169): 'unpatched' is the driver without the list.
 	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-check-rows'), 0, 'the CHECK patch applies too');
+	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-column-order'), 0, 'the column order patch applies too');
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
@@ -1371,4 +1372,132 @@ test('a stop at each message of DROP TABLE and CREATE TABLE with foreign keys, t
 		}
 	}
 	assert.deepEqual(wrong, []);
+});
+
+// ---- #5192: ALTER TABLE ... FIRST and AFTER. Each order, and each 1054, is what MySQL 8.4.13 answered. ----
+const PLACES = [
+	["ADD COLUMN w int FIRST", "w,a,b,c"],
+	["ADD COLUMN w int AFTER a", "a,w,b,c"],
+	["ADD w int AFTER b", "a,b,w,c"],
+	["ADD w int AFTER c", "a,b,c,w"],
+	["MODIFY c int FIRST", "c,a,b"],
+	["MODIFY a int NOT NULL AFTER b", "b,a,c"],
+	["CHANGE c d int AFTER a", "a,d,b"],
+	["MODIFY b bigint", "a,b,c"],
+	["MODIFY b bigint, ADD w int FIRST", "w,a,b,c"],
+	["ADD w int FIRST, ADD x int AFTER b", "w,a,b,x,c"],
+	["MODIFY c int FIRST, MODIFY a int NOT NULL AFTER b", "c,b,a"],
+	["ADD w int AFTER a, ADD x int AFTER w", "a,w,x,b,c"],
+	["ADD x int AFTER w, ADD w int", 1054],
+	["CHANGE b bb int, ADD w int AFTER bb", "a,bb,w,c"],
+	["ADD w int AFTER bb, CHANGE b bb int", "a,bb,w,c"],
+	["CHANGE b bb int, ADD w int AFTER b", 1054],
+	["MODIFY c int FIRST, ADD w int AFTER c", "c,w,a,b"],
+	["ADD w int AFTER c, MODIFY c int FIRST", "c,a,b,w"],
+	["MODIFY b int AFTER b", 1054],
+	["DROP b, ADD w int AFTER b", 1054],
+	["DROP a, ADD w int AFTER b", "b,w,c"],
+	["ADD w int AFTER nope", 1054],
+	["ADD y int, MODIFY c int FIRST, ADD w int AFTER nope", 1054],
+	["ADD w int AFTER B", "a,b,w,c"],
+	["ADD y int, ADD w int FIRST, ADD z int", "w,a,b,c,y,z"],
+	["ADD (y int, z int), ADD w int AFTER a", "a,w,b,c,y,z"],
+	["ADD w int FIRST, MODIFY c int FIRST", "c,w,a,b"],
+	["MODIFY c int FIRST, ADD w int FIRST", "w,c,a,b"],
+	["ADD w int AFTER b, MODIFY c int AFTER b", "a,b,c,w"],
+	["MODIFY a int AFTER w, ADD w int", 1054],
+	["ADD w int, MODIFY a int AFTER w", "b,c,w,a"],
+	["ADD w int FIRST, MODIFY a int AFTER w", "w,a,b,c"],
+	["MODIFY a int AFTER b, MODIFY b int AFTER c", "a,c,b"],
+	["MODIFY b int AFTER c, MODIFY a int AFTER b", "c,b,a"],
+	["MODIFY c int AFTER b, MODIFY b int AFTER a", "a,b,c"],
+	["MODIFY a int AFTER c, ADD w int AFTER a, MODIFY c int AFTER b", "b,c,a,w"],
+	["ADD x int AFTER c, ADD w int AFTER x, MODIFY c int FIRST", "c,a,b,x,w"],
+	["ADD x int, MODIFY c int AFTER x", "a,b,x,c"],
+	["ADD x int AFTER a, MODIFY c int AFTER x, ADD y int AFTER c", "a,x,c,y,b"],
+	["ADD (y int), MODIFY c int FIRST", "c,a,b,y"],
+	["ADD x int AFTER c, DROP b, CHANGE c cc int FIRST", 1054],
+	["ADD x int AFTER cc, CHANGE c cc int FIRST", "cc,a,b,x"],
+	["CHANGE c cc int FIRST, CHANGE a aa int AFTER cc", "cc,aa,b"],
+];
+const PLACE_SETUP = ['CREATE TABLE t (a int NOT NULL, b int, c int)', 'INSERT INTO t VALUES (1, 2, 3)'];
+const names = (result) => result.rows.map((r) => r[0]).join(',');
+
+test('ALTER TABLE puts each column where MySQL does, and keeps its values', { skip, timeout: 600000 }, async () => {
+	const wrong = [];
+	for (const [actions, want] of PLACES) {
+		const o = await seeded(SETUP);
+		const r = await run(o, [...PLACE_SETUP, 'ALTER TABLE t ' + actions, 'SHOW COLUMNS FROM t', 'SELECT * FROM t'], { mode: 'native' });
+		const [, , alter, columns, selected] = r.results;
+		o.close();
+		if (want === 1054) {
+			if (alter.ok || !/1054 Unknown column/.test(alter.error) || names(columns) !== 'a,b,c') wrong.push([actions, alter.error, columns]);
+			continue;
+		}
+		// The values of a, b and c stay with their columns, by the old or the new name.
+		const held = { a: '1', aa: '1', b: '2', bb: '2', c: '3', cc: '3', d: '3' };
+		const row = names(columns).split(',').map((name) => held[name] ?? null);
+		if (!alter.ok || names(columns) !== want || JSON.stringify(selected.rows) !== JSON.stringify([row])) wrong.push([actions, alter.error, names(columns), selected.rows]);
+	}
+	assert.deepEqual(wrong, []);
+});
+
+for (const mode of ['list', 'plain']) {
+	test(`a moved column: INSERT with no column list, SELECT * and a restore from SHOW CREATE TABLE follow the new order (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		const r = await fkRun(o, [...PLACE_SETUP, 'ALTER TABLE t ADD w int AFTER a, MODIFY c int FIRST', 'INSERT INTO t VALUES (13, 11, 14, 12)', 'SELECT * FROM t ORDER BY a', 'SELECT a, b, c, w FROM t ORDER BY a', 'SHOW CREATE TABLE t'], { mode });
+		assert.deepEqual(r.ok, r.ok.map(() => 'ok'), JSON.stringify(r.results));
+		const [, , , , all, named, show] = r.results;
+		assert.deepEqual(all.rows, [['3', '1', null, '2'], ['13', '11', '14', '12']]);
+		assert.deepEqual(named.rows, [['1', '2', '3', null], ['11', '12', '13', '14']]);
+		const restored = await seeded(SETUP);
+		const values = all.rows.map((row) => `INSERT INTO t VALUES (${row.map((v) => v ?? 'NULL').join(', ')})`);
+		const again = await fkRun(restored, [show.rows[0][1], ...values, 'SELECT a, b, c, w FROM t ORDER BY a'], { mode });
+		assert.deepEqual(again.results.at(-1).rows, named.rows, JSON.stringify(again.results));
+		o.close();
+		restored.close();
+	});
+}
+
+test('an AFTER of a column that is not there changes nothing, without a transaction too', { skip }, async () => {
+	for (const mode of ['list', 'plain']) {
+		const o = await seeded(SETUP);
+		await fkRun(o, PLACE_SETUP, { mode });
+		const before = [catalog(o), tables(o)];
+		const r = await fkRun(o, ['ALTER TABLE t ADD y int, MODIFY c int FIRST, ADD w int AFTER nope'], { mode });
+		assert.match(r.results[0].error, /1054 Unknown column 'nope' in 't'/);
+		assert.deepEqual([catalog(o), tables(o)], before, mode);
+		o.close();
+	}
+});
+
+// MySQL 8.4.13 answers the same: the order v,id,w,pid, and 1062, 1452 and 1451 from the keys.
+test('a moved column in a table with indexes, foreign keys and data', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const r = await fkRun(o, [
+		'CREATE TABLE fp (id int PRIMARY KEY)',
+		'INSERT INTO fp VALUES (1), (2)',
+		"CREATE TABLE t (id int PRIMARY KEY AUTO_INCREMENT, pid int, v varchar(10) NOT NULL DEFAULT 'x', KEY k (pid, v), UNIQUE KEY u (v), CONSTRAINT f FOREIGN KEY (pid) REFERENCES fp (id))",
+		'CREATE TABLE ch (tid int, FOREIGN KEY (tid) REFERENCES t (id))',
+		"INSERT INTO t (pid, v) VALUES (1, 'a'), (2, 'b')",
+		'INSERT INTO ch VALUES (2)',
+		"ALTER TABLE t ADD COLUMN w int DEFAULT 7 AFTER id, MODIFY v varchar(20) NOT NULL DEFAULT 'x' FIRST",
+		"INSERT INTO t VALUES ('c', 3, 9, 1)",
+		"INSERT INTO t VALUES ('a', 4, 9, 1)",
+		"INSERT INTO t VALUES ('d', 5, 9, 77)",
+		'DELETE FROM t WHERE id = 2',
+		'SELECT * FROM t ORDER BY id',
+		'SHOW INDEX FROM t',
+	], { mode: 'list' });
+	assert.deepEqual(r.ok.slice(0, 11), [...Array(8).fill('ok'), 'no', 'no', 'no'], JSON.stringify(r.results));
+	assert.deepEqual(r.results[11].rows, [['a', '1', '7', '1'], ['b', '2', '7', '2'], ['c', '3', '9', '1']]);
+	assert.deepEqual([...new Set(r.results[12].rows.map((row) => row[2]))].sort(), ['PRIMARY', 'k', 'u']);
+	o.close();
+});
+
+test('a temporary table moves a column too', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const r = await run(o, ['CREATE TEMPORARY TABLE tt (a int, b int)', 'ALTER TABLE tt ADD w int FIRST', 'INSERT INTO tt VALUES (1, 2, 3)', 'SELECT w, a, b FROM tt'], { mode: 'native' });
+	assert.deepEqual(r.results[3].rows, [['1', '2', '3']], JSON.stringify(r.results));
+	o.close();
 });
