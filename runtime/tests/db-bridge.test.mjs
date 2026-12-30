@@ -935,3 +935,126 @@ test('#5090: on the D1 binding, a write with the word runs as a write and answer
 	await send("INSERT INTO t (a) VALUES ('x') RETURNING a");
 	assert.deepEqual(ran, ['run', 'raw']);
 });
+
+// #5156: TEXT that is not valid UTF-8. The bytes: a bad byte, a cut multi-byte character, a bad byte beside a NUL,
+// a surrogate, a byte order mark before a bad byte; and a U+FFFD that is stored as such.
+const BAD_TEXT = ['C328', '41ED', 'E282', 'C300', '00C3', 'FF', 'EDA080', 'EFBBBFC328', 'EFBFBD', 'EFBFBD41C3', '41'];
+const stored = (d, sql) => d.raw.prepare(sql).all().map((r) => Object.values(r).join(' '));
+function load(text) {
+	const dst = fakeSql();
+	importInto(dst.db, dst.storage, text, false, false);
+	return dst;
+}
+
+test('#5156 a TEXT value that is not UTF-8 keeps its bytes and its type, from both stores', async () => {
+	for (const from of [null, 'd1']) {
+		const src = fakeSql();
+		src.raw.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT, n NUMERIC, b BLOB, u TEXT COLLATE NOCASE UNIQUE)');
+		BAD_TEXT.forEach((h, i) => src.raw.exec(`INSERT INTO t VALUES (${i + 1}, CAST(x'${h}' AS TEXT), CAST(x'${h}' AS TEXT), CAST(x'${h}' AS TEXT), CAST(x'${h}' AS TEXT))`));
+		src.raw.exec("INSERT INTO t VALUES (100, x'C328', 7, x'00FF', NULL)"); // a BLOB and a number in the same columns
+		const text = await dumpText(src, from);
+		const q = 'SELECT id, typeof(a), hex(a), typeof(n), hex(n), typeof(b), hex(b), typeof(u), hex(u) FROM t ORDER BY id';
+		assert.deepEqual(stored(load(text), q), stored(src, q), `from ${from}`);
+		const sent = text.split('\n').filter((l) => l.startsWith('{"sql":"INSERT'));
+		assert.ok(sent[0].includes('CAST(? AS TEXT)'));
+		for (const h of ['EFBFBD', '41']) assert.ok(!sent[BAD_TEXT.indexOf(h)].includes('CAST('), `${h} is UTF-8 and stays a string`);
+	}
+});
+
+test('#5156 rows with the same lossy string and other bytes, in a table with no key, also on a later page', async () => {
+	const src = fakeSql();
+	src.raw.exec('CREATE TABLE t (other INTEGER, a TEXT)');
+	const ins = src.raw.prepare('INSERT INTO t VALUES (?, CAST(? AS TEXT))');
+	const bytes = [[0x41, 0xc3], [0x41, 0xc2], [0x41, 0xe2], [0x41, 0xef, 0xbf, 0xbd]];
+	for (let i = 0; i < 1100; i++) ins.run(i < 600 ? 1 : i, i % 3 ? new Uint8Array(bytes[i % 4]) : new Uint8Array([0x41]));
+	const q = 'SELECT other, typeof(a), hex(a) FROM t ORDER BY 1, 2, 3';
+	assert.deepEqual(stored(load(await dumpText(src)), q), stored(src, q));
+});
+
+test('#5156 the second read is checked: a passing difference is read again, a lasting one stops the export', async () => {
+	const make = () => {
+		const src = fakeSql();
+		src.raw.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT)');
+		src.raw.exec("INSERT INTO t VALUES (1, CAST(x'41C3' AS TEXT)), (2, CAST(x'42C3' AS TEXT))");
+		return src;
+	};
+	// Changes the rows of the reads that ask for bytes, the first `times` of them.
+	const lying = (change, times) => {
+		const src = make();
+		const exec = src.db.exec;
+		let reads = 0;
+		src.db.exec = (sql, ...p) => {
+			const c = exec(sql, ...p);
+			if (!sql.includes('AS BLOB)') || reads++ >= times) return c;
+			const rows = change([...c.raw()]);
+			return { ...c, raw: () => rows[Symbol.iterator]() };
+		};
+		return src;
+	};
+	const cases = {
+		'another order': (rows) => rows.reverse(),
+		'other bytes': (rows) => [[rows[0][0], new Uint8Array([0x41, 0x41])], rows[1]],
+		'a row less': (rows) => rows.slice(1),
+		'no longer a text': (rows) => [[rows[0][0], null], rows[1]],
+	};
+	const q = 'SELECT id, hex(a) FROM t';
+	for (const [name, change] of Object.entries(cases)) {
+		const once = lying(change, 1);
+		assert.deepEqual(stored(load(await dumpText(once)), q), stored(once, q), `${name}, once`);
+		const text = await dumpText(lying(change, 9));
+		const last = JSON.parse(text.trimEnd().split('\n').at(-1));
+		assert.match(last.error, /^table t, column (id|a): /, name);
+		assert.ok(!text.includes('INSERT INTO'), `${name}: no row goes out`);
+	}
+});
+
+test('#5156 the second read takes groups of rows with a byte limit, not the whole page', async () => {
+	const src = fakeSql();
+	src.raw.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT)');
+	const ins = src.raw.prepare("INSERT INTO t VALUES (?, CAST(? AS TEXT))");
+	const long = 'x'.repeat(300000);
+	// Rows 1 to 10 are long and bad, row 400 is short and bad; the others are good.
+	for (let i = 1; i <= 500; i++) ins.run(i, new TextEncoder().encode(i <= 10 ? long : 'good'));
+	src.raw.exec("UPDATE t SET a = CAST(CAST(a AS BLOB) || x'C3' AS TEXT) WHERE id <= 10 OR id = 400");
+	const exec = src.db.exec;
+	const again = [];
+	src.db.exec = (sql, ...p) => {
+		if (sql.includes('AS BLOB)')) again.push(p);
+		return exec(sql, ...p);
+	};
+	const q = 'SELECT id, hex(a) FROM t ORDER BY id';
+	assert.deepEqual(stored(load(await dumpText(src)), q), stored(src, q));
+	// [rows, offset]: three long rows are under the limit of 1 MiB, four are not. The short rows from row 11 go with row 10
+	// to row 400 in one read; no row after the last such row is read again.
+	assert.deepEqual(again, [[3, 0], [3, 3], [3, 6], [391, 9]]);
+});
+
+test('#5156 rows that change between the reads: the message says to run the export again', async () => {
+	const src = fakeSql();
+	src.raw.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT)');
+	src.raw.exec("INSERT INTO t VALUES (1, CAST(x'41C3' AS TEXT))");
+	const exec = src.db.exec;
+	let n = 0;
+	src.db.exec = (sql, ...p) => {
+		if (sql.includes('AS BLOB)')) src.raw.exec(`UPDATE t SET a = CAST(x'4${++n + 1}C3' AS TEXT)`);
+		return exec(sql, ...p);
+	};
+	const last = JSON.parse((await dumpText(src)).trimEnd().split('\n').at(-1));
+	assert.equal(last.error, 'table t, column a: its rows changed while the export read them; run the export again');
+});
+
+test('#5156 a definition with bytes that are not UTF-8 stops the export, and a stored U+FFFD does not', async () => {
+	const src = fakeSql();
+	src.raw.exec("CREATE TABLE t (a TEXT DEFAULT '�')");
+	assert.ok(!(await dumpText(src)).includes('"error"'));
+	const exec = src.db.exec;
+	// node:sqlite does not let a test write such bytes into sqlite_master, so the read of the bytes answers them.
+	src.db.exec = (sql, ...p) => {
+		const c = exec(sql, ...p);
+		if (!sql.startsWith('SELECT CAST(type AS BLOB)')) return c;
+		const rows = [...c.raw()].map((r) => [r[0], r[1], new Uint8Array([...r[2], 0xc3]), r[3]]);
+		return { ...c, raw: () => rows[Symbol.iterator]() };
+	};
+	const last = JSON.parse((await dumpText(src)).trimEnd().split('\n').at(-1));
+	assert.match(last.error, /^table t: its name or its definition holds bytes that are not valid UTF-8/);
+});

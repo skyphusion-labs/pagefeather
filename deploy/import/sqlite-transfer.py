@@ -156,6 +156,39 @@ def rows_per_table(con, tables):
     return {name: con.execute(f"SELECT COUNT(*) FROM {quoted(name)}").fetchone()[0] for name in tables}
 
 
+def stored_rows(con, query):
+    """The rows of `query`, with each TEXT as its bytes, so a value that is not UTF-8 can be read."""
+    old = con.text_factory
+    con.text_factory = bytes
+    try:
+        cursor = con.execute(query)
+    finally:
+        con.text_factory = old
+    while True:
+        con.text_factory = bytes
+        try:
+            row = cursor.fetchone()
+        finally:
+            con.text_factory = old
+        if row is None:
+            return
+        yield row
+
+
+def sql_term(v):
+    """One result of the expressions of `statements` as an SQL term. A number is as Python writes it. A text is the
+    literal that quote() made. If that is not UTF-8, its bytes go as a BLOB that SQL reads as TEXT (pagefeather#5156)."""
+    if not isinstance(v, bytes):
+        return repr(v)
+    try:
+        return v.decode("utf-8")
+    except UnicodeDecodeError:
+        if not (v.startswith(b"'") and v.endswith(b"'")):
+            raise ValueError("a TEXT value of the SQLite file cannot be written as SQL") from None
+        stored = v[1:-1].replace(b"''", b"'")
+        return f"CAST(X'{stored.hex()}' AS TEXT)"
+
+
 def statements(con, schema):
     tables = [(name, ddl) for kind, name, _, ddl in schema if kind == "table"]
     for _, ddl in tables:
@@ -176,8 +209,9 @@ def statements(con, schema):
             for col in cols
         ]
         insert = f"INSERT INTO {quoted(name)} ({','.join(cols)}) VALUES"
-        for row in con.execute(f"SELECT {','.join(expressions)} FROM {quoted(name)}"):
-            yield insert + "(" + ",".join(v if isinstance(v, str) else repr(v) for v in row) + ")"
+        query = f"SELECT {','.join(expressions)} FROM {quoted(name)}"
+        for row in stored_rows(con, query):
+            yield insert + "(" + ",".join(sql_term(v) for v in row) + ")"
     if con.execute("SELECT 1 FROM sqlite_schema WHERE name='sqlite_sequence'").fetchone():
         for name, _ in tables:
             for (seq,) in con.execute("SELECT seq FROM sqlite_sequence WHERE name=?", (name,)):

@@ -110,6 +110,22 @@ class TransferTest(unittest.TestCase):
         self.assertEqual([s.split("VALUES", 1)[1] for s in insert],
                          ["(-0.0,%r,'-0.0')" % real, "(0.0,0.0,NULL)", "(0,1.5,X'00')"])
 
+    def test_a_text_that_is_not_utf8_keeps_its_bytes(self):
+        # pagefeather#5156: from a dump with CAST(? AS TEXT), through the file, to the statements for D1 and Bunny.
+        stored = ["C328", "41ED", "C300", "27C327", "EFBFBD", "41"]
+        lines = [json.dumps({"sql": "CREATE TABLE t (id INTEGER, v TEXT)"})]
+        for i, h in enumerate(stored):
+            value = {"$b": base64.b64encode(bytes.fromhex(h)).decode()}
+            lines.append(json.dumps({"sql": f'INSERT INTO "t" ("id", "v") VALUES ({i}, CAST(? AS TEXT))', "params": [value]}))
+        lines.append(json.dumps({"end": True, "rows": len(stored), "ints": "exact"}))
+        query = "SELECT id, typeof(v), hex(v) FROM t ORDER BY id"
+        with closing(sqlite3.connect(":memory:")) as con, closing(sqlite3.connect(":memory:")) as loaded:
+            transfer.read_ndjson(lines, con)
+            for sql in transfer.statements(con, transfer.inventory(con)):
+                loaded.execute(sql)
+            self.assertEqual(loaded.execute(query).fetchall(), [(i, "text", h) for i, h in enumerate(stored)])
+            self.assertIs(con.text_factory, str)
+
     def test_d1_export_with_a_literal_nul_preserves_text(self):
         source = self.root / "d1.sql"
         source.write_text(FIXTURE + "INSERT INTO wp_posts VALUES (2, 'a;'');\0b', X'01');")

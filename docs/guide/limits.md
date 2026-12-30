@@ -893,7 +893,19 @@ On approach A (external MySQL) there is no token. `wp cache flush`, WP-CLI, the 
 
 ## Database move checks row counts (#2374)
 
-The move from the built-in database to MySQL compares row counts. It has no per-table content digest. Equal counts do not catch a changed value, such as a rounded large integer or a change to invalid UTF-8 during export. The JSON export uses JavaScript numbers, which cannot represent every integer above 2^53 - 1 exactly.
+The move from the built-in database to MySQL compares row counts. It has no per-table content digest. Equal counts do not catch a changed value, such as a rounded large integer or a TEXT value that is not valid UTF-8. The copy to MySQL changes such a value. The JSON export uses JavaScript numbers, which cannot represent every integer above 2^53 - 1 exactly.
+
+## A database export and TEXT that is not UTF-8 (#5156)
+
+The export of the built-in database (`/_dbexport`) and of D1 keeps the bytes of a TEXT value that is not valid UTF-8. Its line holds `CAST(? AS TEXT)` with the bytes. These tools still do not keep such a value:
+
+- The copy of the built-in database to MySQL (`/_mysqlexport`) puts another character in place of each bad byte, and gives no message.
+- `dbmove-file.py from-sqlite` stops with an error.
+- An older `options-diff.py` can report no change when two such values have the same length.
+
+The export stops when a table name, a column name or a default text holds such bytes.
+
+The export reads a row with such a value, or with a stored U+FFFD, a second time, so a table with many of them takes longer. When rows of the D1 database change between the two reads, the export can stop; run it again.
 
 ## A path with `..` under uploads is refused (#4949)
 
