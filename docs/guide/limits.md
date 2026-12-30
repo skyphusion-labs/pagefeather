@@ -686,7 +686,7 @@ Use a read-only operation for GET. If an integration changes remote state, use a
 
 One transaction for a whole request cannot be built on this path: `BEGIN` is refused and `transactionSync` cannot span the awaits of a request. This was measured on a local workerd (wrangler 4.107.0, 2026-12-19), with the write path read at main `f0a90fff937e`. See the [#3177 comment](https://github.com/skyphusion-labs/pagefeather/issues/3177#issuecomment-7865716262) and the [results run](../results/runs/3177-commit-model.md).
 
-Mail is a remote action too. On b-dosql, when a cron run that sent mail from a WP-Cron event is rolled back, the event runs again and can send the same mail again (#4264).
+Mail is a remote action too. On b-dosql, the timed cron run keeps its earlier writes before it sends a mail, so a later failure does not run the event and its mail again (see below). A page request does not do this for mail.
 
 ### When a database statement fails on the platform (#3969)
 
@@ -698,9 +698,29 @@ On b-dosql, a failed statement on the platform, a write too, rolls back the data
 - After a DDL statement, the DDL and the changes before it stay, and the answer is HTTP 500 with `x-write-loss: unknown` (#4569).
 - If the rollback after a failed write fails too, the writes are kept, the answer is HTTP 500 with `x-write-loss: unknown`, and the site continues.
 - If the rollback after a failed read fails, the site answers HTTP 503 until a recovery works.
-- A cron run always rolls back, also after it sent something. With request frames off, nothing is rolled back.
+- The timed cron run has its own rule, below. With request frames off, nothing is rolled back.
 
 We tested this with an injected failure in a local test, not on a hosted site.
+
+### What a timed cron run keeps after a send (#4568)
+
+On b-dosql, one timed cron run does a few jobs: Action Scheduler actions and WP-Cron events. A failed database statement on the platform rolls the run back, so its jobs run again. A send changes this. A send is an outbound call with a method other than GET, HEAD or OPTIONS, an R2 copy or delete, or a mail.
+
+- Before the send, the engine keeps all that the run wrote so far. This includes the records of earlier jobs.
+- After the send, each write of the same job is saved at once, as in stock WordPress. A later failure or an isolate reset does not undo it.
+- The next job starts a new rollback point. A failure in it rolls back that job only, also when an earlier job sent something.
+- A run that kept writes after a send does not answer that it rolled back.
+- A PHP transaction still works after a send: `ROLLBACK` undoes its own writes.
+
+What is not covered:
+
+- A failure or an isolate reset between the send and the write that records it repeats the send.
+- The same is true when the record is inside a PHP transaction that does not reach `COMMIT`.
+- A job that fails after its send stays half done. A WP-Cron event is already removed from the schedule, so it does not run again. An Action Scheduler action can stay `in-progress` and later be marked `failed`.
+- A GET call that changes data at another service is not a send.
+- The `/_runcron` operator command is a request, so it follows the page rules above.
+
+We tested this with a fake site and an injected failure, not on a hosted site. It is not yet measured with the real Action Scheduler.
 
 A full storage on a hosted site does not fail a statement. These rules do not apply to it. See [When the site storage is full](#when-the-site-storage-is-full).
 

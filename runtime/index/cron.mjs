@@ -12,6 +12,7 @@
 //   silently OFF if the name is out of scope. Here it reads x.getEnv(): a missing accessor throws, it cannot read as off.
 import { importMarked } from '../import-hold.mjs';
 import { phpRunFailed } from '../db-lifecycle.mjs';
+import { noteStorageFailure } from './r2-ops.mjs';
 import { cronBounds, cronAsBudgetMs, cronMore } from '../cron-bound.mjs';
 import { approachACronEnabled } from '../a-cron.mjs';
 import { heldRequestMail, platformFailures, frameProvesRollback } from '../write-loss.mjs';
@@ -63,7 +64,7 @@ export function cronLostWrites(leg, mail) {
 // bd1201 (#1581, ernst R1582B finding 1): the cron leg's request frame is armed, judged and CLOSED inside the PHP lock, as one unit with
 // the leg's PHP run. Outside the lock (the alarm's own code) a request queued behind a leg armed its frame before the leg's finally
 // closed whatever was armed, so the request ended with no frame (and a killed GET that wrote was retried onto a kept part).
-export async function cronFrame(frame, fn, x) {
+export async function cronFrame(frame, fn, x, mail = null) {
 	if (!frame || !frame.realTxn) return fn();
 	const myEpoch = x.runEpoch(); // bd1201 (#1571, R1584-ERNST finding 4): a leg the lock ENDED touches nothing of the next run
 	// #3990: recover here, inside the lock. The alarm's own recovery runs before the wait for the lock, and the request that held the lock can
@@ -79,7 +80,19 @@ export async function cronFrame(frame, fn, x) {
 	const first = pending?.length;
 	let out;
 	try {
-		x.undo(frame.env).arm(frame.sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), frame.storage);
+		const undo = x.undo(frame.env);
+		undo.arm(frame.sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), frame.storage);
+		undo.cronLeg(frame.storage); // #4568: a send of this run keeps what it wrote (undo-log.mjs)
+		// #4568: a mail of the run is a send too (email-handoff.mjs calls it just before the handoff).
+		if (mail) mail.sending = () => {
+			if (myEpoch !== x.runEpoch()) return; // #4960: a leg the lock ended keeps nothing of the next run's frame
+			try {
+				x.undo().commitPoint(frame.sql, 'mail');
+			} catch (e) {
+				noteStorageFailure(x.noteFailure, 'mail', e, [], 'mail-commit-point-failed'); // a plugin can ignore wp_mail's false
+				throw e;
+			}
+		};
 	} catch (e) {
 		// #4900: a left transaction could not be rolled back and the log is stranded. Nothing ran: a deferral, not a death.
 		console.log(JSON.stringify({ m: 'arm-failed', at: 'cron', error: String((e && e.message) || e).slice(0, 160) }));
@@ -101,6 +114,7 @@ export async function cronFrame(frame, fn, x) {
 			x.dropRuntime(); // the runtime saw the failure; the next leg boots a new one
 		}
 	} finally {
+		if (mail) mail.sending = null; // #4568: after the run, a mail must not close a frame that another request armed
 		// Close inside the lock. An ended leg no longer owns the frame or mail.
 		if (myEpoch === x.runEpoch() && txnEndStrict(frame.sql, frame.storage, x.undo, x.fault) !== null) {
 			// #4157: recovery is still pending. Count one failed close, not a known number of statements.
@@ -158,6 +172,10 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 			} );
 			$skyphusion_cron_mark = function ( $k, $hook, $id = 0 ) {
 				if ( function_exists( 'post_message_to_js' ) ) { post_message_to_js( json_encode( array( 'cronMark' => array( 'k' => $k, 'hook' => substr( (string) $hook, 0, 120 ), 'id' => (int) $id ) ) ) ); }
+			};
+			// #4568: sent BEFORE each job, its bookkeeping included: a job that sent something ends here (undo-log.mjs).
+			$skyphusion_cron_boundary = function () {
+				if ( function_exists( 'post_message_to_js' ) ) { post_message_to_js( json_encode( array( 'cronBoundary' => 1 ) ) ); }
 			};
 			require '/wordpress/wp-load.php';
 			$ran = array(); $released = 0; $as_n = 0; $as_hooks = array(); $as_dates = array(); $cleaned = 0; $as_stop = null;
@@ -240,6 +258,7 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 					$as_hooks[ $as_h ] = ( isset( $as_hooks[ $as_h ] ) ? $as_hooks[ $as_h ] : 0 ) + 1;
 					// The claimed action's scheduled date (#357), so a tick shows WHICH email it sent: a new one or the backlog.
 					$as_sd = ( $as_a && method_exists( $as_a, 'get_schedule' ) && $as_a->get_schedule() && method_exists( $as_a->get_schedule(), 'get_date' ) ) ? $as_a->get_schedule()->get_date() : null; $as_dates[] = $as_sd ? $as_sd->format( 'Y-m-d H:i:s' ) : '?';
+					$skyphusion_cron_boundary();
 					$skyphusion_cron_mark( 'as', $as_h, $as_id );
 					$as_runner->process_action( $as_id, 'Skyphusion DO alarm' ); $as_n++;
 					// Drop what the action loaded (orders, meta) from the in-request cache, as the queue
@@ -274,6 +293,7 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 					// Whether this event's unschedule (and reschedule) was SAVED (#362): a mail the event sends
 					// is then its only send, so the Worker hands it off even after a reset (wp_cron 1); when it
 					// was not saved the event runs again and the Worker holds the mail (wp_cron -1).
+					$skyphusion_cron_boundary(); // #4568: before the unschedule, or it is saved with no frame and a failed event is lost
 					$wp_ok = true;
 					if ( ! empty( $ev['schedule'] ) ) { $wp_r = wp_reschedule_event( $ts, $ev['schedule'], $hook, $ev['args'], isset($ev['interval']) ? $ev['interval'] : 0 ); if ( false === $wp_r || ( function_exists( 'is_wp_error' ) && is_wp_error( $wp_r ) ) ) { $wp_ok = false; } }
 					$wp_r = wp_unschedule_event( $ts, $hook, $ev['args'] ); if ( false === $wp_r || ( function_exists( 'is_wp_error' ) && is_wp_error( $wp_r ) ) ) { $wp_ok = false; }
@@ -317,7 +337,7 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 		}
 		try { out.wasmMib = Math.round(php[x.PRIVATE].HEAPU8.length / 1048576); } catch { /* no heap to read */ }
 		return out;
-		}, x);
+		}, x, mail);
 		// #4960, #4966: a leg the lock ended answers { ended }, however it came out. A throw would reach the alarm, which drops the
 		// current runtime (the next run's) and records a cron error. The leg's own error goes to the log.
 		try {

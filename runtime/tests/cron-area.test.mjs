@@ -29,7 +29,7 @@ function ctx(over = {}) {
 		getEnv: () => state.env, runEpoch: () => state.epoch, failureSeq: () => state.seq,
 		withPhp: async (fn, o) => { calls.push(['withPhp', o]); return fn(); }, dropRuntime: () => calls.push('dropRuntime'),
 		deleteFrameR2: async () => {},
-		undo: () => ({ recover: () => { calls.push('recover'); return null; }, stranded: () => false, arm: (sql, id) => calls.push(['arm', sql, /^cron-\d+-[a-z0-9]+$/.test(id)]), end: () => calls.push('end'), rollbackFrame: () => ({ undone: 1, req: 'r' }), status: () => ({ state: 'rolled-back', points: 0 }) }),
+		undo: () => ({ recover: () => { calls.push('recover'); return null; }, stranded: () => false, arm: (sql, id) => calls.push(['arm', sql, /^cron-\d+-[a-z0-9]+$/.test(id)]), cronLeg: () => {}, end: () => calls.push('end'), rollbackFrame: () => ({ undone: 1, req: 'r' }), status: () => ({ state: 'rolled-back', points: 0 }) }),
 		setTickMail: (m) => { state.tickMail = m; calls.push(['tickMail', m === null ? 'null' : 'set']); },
 		...over,
 	};
@@ -306,4 +306,24 @@ test('#5027 runCron: a failed last COMMIT is reported as a lost write, not as a 
 	const r = await settledLeg(async () => ({ text: '{"ran":[],"cleaned":true}', exitCode: 0 }), { failed: true, unknown: true, error: 'injected', errno: 2013 });
 	assert.deepEqual([r.out.cleaned, r.out.lostWrites], [false, 1]);
 	assert.ok(r.lines.some((l) => l.includes('write-loss') && l.includes('commit')));
+});
+
+test('#4568 #4960 cronFrame: a mail that leaves after the lock ended the leg makes no commit point on the next run', async () => {
+	const { x, state } = ctx();
+	const commits = [];
+	const base = x.undo();
+	x.undo = () => ({ ...base, cronLeg() {}, commitPoint: (sql, kind) => commits.push(kind) });
+	const mail = {};
+	await cronFrame({ realTxn: true, env: {}, sql: 'SQL', storage: 'ST' }, async () => { mail.sending(); state.epoch++; mail.sending(); return {}; }, x, mail);
+	assert.deepEqual(commits, ['mail'], 'the send of the live leg only');
+});
+
+// No test builds the Worker's own cronCtx, and a merge can lose a key of it: cron.mjs calls each one only when something went wrong.
+test('#4568 #5027 index.js gives the cron context noteFailure and takeSettle', () => {
+	const literals = [...engineSrc().matchAll(/\nconst cronCtx = \{\n([\s\S]*?)\n\};\n/g)];
+	assert.equal(literals.length, 1, 'one cronCtx literal in the engine source');
+	const literal = literals[0][1];
+	const code = literal.replace(/\/\/[^\n]*/g, '');
+	assert.match(code, /\bnoteFailure:\s*\(f\) => noteFailure\(f\)/);
+	assert.match(code, /(^|[\s{,])takeSettle\s*,/);
 });
