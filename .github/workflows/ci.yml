@@ -1148,7 +1148,7 @@ jobs:
           node-version: '^24.18.0'
       - name: SQLite driver, an upsert that changes nothing answers 0 rows and no insert id (pagefeather#5066)
         # $wpdb, the patched driver, D1_PDO and db-bridge.mjs, on the pinned class-wpdb.php fetched above.
-        run: WPDB="$RUNNER_TEMP/wp-includes/class-wpdb.php" REQUIRE_REAL_WPDB=1 node --test runtime/tests/driver-upsert-noop.test.mjs
+        run: WPDB="$RUNNER_TEMP/wp-includes/class-wpdb.php" REQUIRE_REAL_WPDB=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-upsert-noop.test.mjs
   ci-rest-a4:
     # Steps 93 to 217: the b-dosql, load-test and cron steps (#2635). About 5.5 min (step medians, as above).
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
