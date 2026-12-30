@@ -44,9 +44,10 @@ function run( $case, $sql ) {
 	global $wpdb;
 	$ok = false !== $wpdb->query( $sql );
 	$id = $wpdb->insert_id;
+	$rows = $wpdb->rows_affected;
 	$error = $wpdb->last_error;
 	$last = $wpdb->get_var( 'SELECT LAST_INSERT_ID()' );
-	say( $case, $ok, $id, $last, $ok ? $wpdb->last_error : $error );
+	say( $case, $ok, $id, $last, $ok ? $wpdb->last_error : $error, $rows );
 }
 
 // WooCommerce 11.2.3 and 11.4.2, QRLoginRateLimits: the table and the statement.
@@ -102,6 +103,9 @@ say( 'id of new z', $wpdb->get_var( "SELECT id FROM p WHERE k = 'z'" ) );
 run( 'own id', "INSERT INTO p (id, k, n) VALUES (100, 'y', 1)" );
 run( 'plain again', "INSERT INTO p (k, n) VALUES ('x', 1)" );
 run( 'plain upsert', "INSERT INTO p (k, n) VALUES ('a', 1) ON DUPLICATE KEY UPDATE n = 9" );
+// An upsert that changes nothing (#5066): 0 rows, and LAST_INSERT_ID() keeps its value.
+run( 'before noop', "INSERT INTO p (k, n) VALUES ('w', 1)" );
+run( 'noop upsert', "INSERT INTO p (k, n) VALUES ('a', 9) ON DUPLICATE KEY UPDATE n = VALUES(n)" );
 
 // Forms that the driver cannot answer: an error, and no change.
 foreach ( array(

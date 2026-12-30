@@ -153,6 +153,9 @@ class Pagefeather_Driver_Last_Insert_Id {
 			return;
 		}
 		$count = $this->last_result_statement->rowCount();
+		if ( 0 === $count ) {
+			return; // No row is stored or changed: MySQL keeps the value.
+		}
 		if ( null !== $upsert || $listed ) {
 			$this->session_insert_id = null;
 		} elseif ( 1 === $count ) {

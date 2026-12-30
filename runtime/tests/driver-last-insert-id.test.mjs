@@ -142,6 +142,12 @@ test('$wpdb on b-dosql: LAST_INSERT_ID() and LAST_INSERT_ID(expr) as MySQL', { s
 	unknown('own id');
 	is('plain again', 101);
 	unknown('plain upsert');
+	// [.., rows_affected]. An upsert that changes nothing: MySQL 8.4 answers 0 rows and keeps LAST_INSERT_ID().
+	const noop = r.get('noop upsert');
+	assert.deepEqual([noop[0], noop[1], noop[4]], [true, 0, 0]);
+	is('noop upsert', Number(r.get('before noop')[2]));
+	// The id = LAST_INSERT_ID(id) form gets no WHERE from #5066: 1 row (MySQL: 0), and the id of the row.
+	assert.deepEqual([r.get('keep unchanged')[1], r.get('keep unchanged')[4]], [2, 1]);
 	unknown('two counters');
 
 	for (const name of ['select expr', 'other column', 'inside a sum', 'text column', 'set twice', 'later read', 'later upsert', 'id twice', 'two rows']) {

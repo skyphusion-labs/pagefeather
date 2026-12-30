@@ -25,9 +25,15 @@ for name in ("insert_or_replace", "update"):
         "private function execute_%s_statement( WP_Parser_Node $node ): void {" % name,
         "private function execute_%s_statement_mysql( WP_Parser_Node $node ): void {" % name,
     )
+# The suffix has a WHERE and a RETURNING of its own, and it needs the row also when no value changes: then
+# the WHERE that patch-upsert-noop.py (pagefeather#5066, run before this) adds to DO UPDATE stays out.
 swap(
-    "$query = implode( ' ', $parts );\n\n\t\t/*\n\t\t * Handle ON CONFLICT",
-    "$query = implode( ' ', $parts ) . $this->statement_suffix;\n\n\t\t/*\n\t\t * Handle ON CONFLICT",
+    "if ( strlen( $query ) + strlen( (string) $on_conflict_update_list )",
+    "if ( '' === $this->statement_suffix && strlen( $query ) + strlen( (string) $on_conflict_update_list )",
+)
+swap(
+    "$on_conflict_update_list .= $this->pf_only_if_changed;\n\t\t\t}\n\t\t}\n",
+    "$on_conflict_update_list .= $this->pf_only_if_changed;\n\t\t\t}\n\t\t}\n\t\t$query .= $this->statement_suffix;\n",
 )
 swap(
     "$query = implode( ' ', array_filter( $parts ) );\n\n\t\t$this->last_result_statement",
