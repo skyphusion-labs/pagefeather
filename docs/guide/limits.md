@@ -473,16 +473,16 @@ What you see:
 - Another request that fails for this reason gets HTTP 503 with `x-platform-error: storage-full` and no `Retry-After`. The text says that the storage of the site is full.
 - The Worker log has a line with `"m":"storage-full"`.
 
-These answers and the log line are tested locally with the two error texts of Cloudflare, not on a hosted site.
+We tested these answers and the log line on 2026-12-30 at the real 10 GiB limit ([method and results](https://github.com/skyphusion-labs/pagefeather/pull/5022#issuecomment-8206548986)). The test used the real front code and undo log, and a small stand-in for WordPress, not a whole site. Over the account limit of Workers Free, these answers are tested locally only.
 
-**The site can stay closed.** This can occur when a request that mainly deleted rows dies on a full site. Before each request, the site first undoes the request that died. To do this, it writes the deleted rows again while it still holds its copy of them. That needs more space than the request left. Cloudflare refuses the commit and restarts the object, and the next request does the same. Each uncached request fails until there is more space. Most answers are then HTTP 500 with `x-write-loss: unknown`, because the site cannot read what the request saved.
+**The site can stay closed.** This can occur when a request that mainly deleted rows dies on a full site. Before each request, the site first undoes the request that died. The undo can leave the database a little larger than the dead request did. In our test, where the request deleted 150 rows, it was up to 5 pages (20 KB) larger. If there is less free space than that, Cloudflare refuses the commit and restarts the object, and the next request does the same. Each uncached request then fails, and the site stays closed. This does not always occur: in two test runs the undo added no page. It can also occur when other writes use the space that the dead request freed. Most answers are then HTTP 500 with `x-write-loss: unknown`, because the site cannot read what the request saved.
 
 **The way out.**
 
 - **The account limit of Workers Free:** move the account to Workers Paid. Cloudflare documents no account limit there ([limits](https://developers.cloudflare.com/durable-objects/platform/limits/)). We have not tested this move on a closed site.
-- **The 10 GiB limit of one object:** you cannot raise it. If the site is closed at this limit, there is no way to repair it now ([#5021](https://github.com/skyphusion-labs/pagefeather/issues/5021)). Every command runs the undo first, so no command can delete rows before it. `pagefeather site backup` takes a database export of up to 256 MiB, so it cannot hold a copy of a database of this size. Keep the site well below 10 GiB.
+- **The 10 GiB limit of one object:** you cannot raise it. If the site is closed at this limit, an owner has no way to repair it today ([#5021](https://github.com/skyphusion-labs/pagefeather/issues/5021)). Every command runs the undo first, so no command can delete rows before it. `pagefeather site backup` takes a database export of up to 256 MiB, so it cannot hold a copy of a database of this size. Keep the site well below 10 GiB.
 
-If the site is at a limit but not closed, we have not tested if a delete in wp-admin works there.
+If the site is at a limit but not closed: in the test Worker, deletes of 5 and of 60 rows worked at the 10 GiB limit. We have not tested a delete in wp-admin on a real site.
 
 ### Deactivating WooCommerce can return 500 on a site that has been running (#219)
 
