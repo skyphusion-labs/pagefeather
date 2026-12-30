@@ -125,10 +125,10 @@ try:
         rc = scan.main(["gather", "--out", of, "--env-file", ef])
     ok("gather STOPs on a secret-named value shorter than 6 characters", rc == 2)
     # #5200: the early check (vet) and the last one (gather) take only A-Za-z0-9_.- ; the name is shown, the value is not. Made values.
-    plain = {"MADE_TOKEN": "Ab9_-.token_value", "MYSQL_PASSWORD_WP": "Zz9Made.pw-value_1"}
-    open(ef, "w").write("export MYSQL_PASSWORD_WP=%s\n" % plain["MYSQL_PASSWORD_WP"])
+    plain = ["Ab9_-.token_value", "Zz9Made.pw-value_1"]   # the value for the environment, then the value for the env file
+    open(ef, "w").write("export MYSQL_PASSWORD_WP=%s\n" % plain[1])
     lf = os.path.join(d, "vals.extra"); open(lf, "w").write("0123456789abcdef" * 4 + "\n")
-    os.environ["MADE_TOKEN"] = plain["MADE_TOKEN"]
+    os.environ["MADE_TOKEN"] = plain[0]
     with redirect_stdout(io.StringIO()):
         both = (scan.main(["vet", "--env", "MADE_TOKEN", "--env-file", ef, "--lines-file", lf]), scan.main(["gather", "--out", of, "--env", "MADE_TOKEN", "--env-file", ef, "--lines-file", lf]))
     ok("#5200: a plain token, password and hex line pass vet and gather", both == (0, 0))
