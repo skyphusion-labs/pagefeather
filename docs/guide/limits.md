@@ -732,6 +732,10 @@ What this does not cover:
 
 **A statement inside an unfinished table change.** Code of an error handler or a destructor can run a statement while a table change has not ended. That statement can see the table half changed, and a second table change or a send from there can leave the table and its description different. This is rare: see [#5201](https://github.com/skyphusion-labs/pagefeather/issues/5201).
 
+## `REFERENCES` on a column with PRIMARY KEY or UNIQUE (#5181)
+
+The driver refuses `CREATE TABLE` with a column such as `pid int PRIMARY KEY REFERENCES p (id)`, or the same with `UNIQUE`, with a syntax error. MySQL 8.4 (measured on 8.4.13) accepts it and makes no foreign key; MySQL 9 can differ. Remove `REFERENCES`, or write the key as `FOREIGN KEY (pid) REFERENCES p (id)`.
+
 ## A lost write on the built-in database is a whole request (#3177)
 
 On b-dosql PHP runs one unit of work at a time per site, so two requests never interleave their writes. When the isolate is reset in the middle of a request, the next isolate undoes that request's open frame. The client gets an HTTP 500 with `x-write-loss` when the gateway detects a lost write.
