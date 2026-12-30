@@ -337,6 +337,7 @@ php-wasm calls no export that cannot suspend; our code reads no site .php direct
 The undo log and the request frame on node:sqlite, #60's first CI coverage (issue #352)
 A failed frame close is rolled back by the next request in the same object (#3990)
 A failed commit point before an R2 delete or move is a failed request (#4888)
+No rollback or recovery deletes the only copy of a file, and the frame label is true (#4887, #4997)
 The post-INSERT fault injector, armed, fired and wired (#730, #589 B)
 /_activate names the database failures of its own run (#744)
 pagefeather npm package, exact file list, bin, main guard, each check shown red (pagefeather#2003)
