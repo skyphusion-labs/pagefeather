@@ -2,7 +2,10 @@
 // the next run. A tick mail is the exception: it is still sent, once (email-handoff.mjs). A message sent after the end never gets here: boot.mjs refuses it (boot-failure.test.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { engineSrc } from './engine-src.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
+import { r2op } from '../index/r2-ops.mjs';
+import { httpOp } from '../index/http-op.mjs';
 import { tickMailFor } from '../index/email.mjs';
 import { RUN_ENDED_REPLY, newStats } from '../index/pure.mjs';
 import { createVersionsGuard } from '../versions-guard.mjs';
@@ -117,3 +120,113 @@ for (const [name, stored] of [['an old value', 'OLD'], ['nothing', null]]) {
 		assert.deepEqual([oc.objectCache.get(KEY)?.v, noted], ['NEW', []]);
 	});
 }
+
+// #5048: more waits that outlive their run. Each ends run 0 in the wait, then lets the wait finish.
+function cacheRun(get) {
+	const oc = {
+		objectCache: new Map(), objectCacheBytes: 0, objectCacheCap: OBJECT_CACHE_BYTES, ocReq: null, ocCtx: null, ocvMissLogged: false,
+		ocL2W: { noteRead() {}, noteMiss() {}, set: () => null, del: async () => {} },
+	};
+	const ENV = { SITE_NAME: 'alpha', SITE_ORIGIN: 'https://alpha.example.com', OBJECT_CACHE_L2: 'on', OC_KV: { get } };
+	const { state } = dbRun({ ENV, oc, stats: { ocCalls: 0, ocHits: 0, ocGroups: {}, l2N: 0, l2Ms: 0, l2Hits: 0 } });
+	return { state, oc, ENV };
+}
+for (const [name, ended, reads] of [['after its run ended reads no more keys', true, 1], ['of a live run reads every key', false, 3]]) {
+	test(`#5048: a cache read with many keys ${name}`, async () => {
+		const w = waiting();
+		let n = 0;
+		const { state, oc, ENV } = cacheRun(() => (n++ === 0 ? w.wait() : Promise.resolve('V')));
+		ocReqBegin(oc);
+		const reply = send(state, { oc: { op: 'get', k: ['posts\0a', 'posts\0b', 'posts\0c'] } }, 0);
+		await w.sent;
+		if (ended) { state.runEpoch = 1; ocReqForget(oc, () => ENV); ocReqBegin(oc); }
+		w.resolve('V');
+		assert.equal(JSON.parse(await reply).v.length, 3);
+		assert.equal(n, reads);
+	});
+}
+for (const [name, ended, kept] of [['after its run ended keeps the newer value', true, 'NEW'], ['of a live run keeps what it read', false, 'OLD']]) {
+	test(`#5048: with no request object yet, a late cache read ${name}`, async () => {
+		const w = waiting();
+		const { state, oc, ENV } = cacheRun(() => w.wait());
+		const reply = send(state, { oc: { op: 'get', k: [KEY] } }, 0);
+		await w.sent;
+		if (ended) {
+			state.runEpoch = 1;
+			ocReqForget(oc, () => ENV); // no request object: nothing to poison
+			ocReqBegin(oc);
+			await send(state, { oc: { op: 'set', k: KEY, v: 'NEW', ttl: 120 } }, 1);
+		}
+		w.resolve('OLD');
+		await reply;
+		assert.equal(oc.objectCache.get(KEY)?.v, kept);
+	});
+}
+
+for (const [name, ended, deletes] of [['after its run ended leaves the reservation', true, 0], ['of a live run frees the reservation', false, 1]]) {
+	test(`#5048: an R2 release ${name}`, async () => {
+		const w = waiting();
+		const writes = [];
+		const state = { env: { MEDIA: { head: () => w.wait() } }, dbState: { sqlDb: { exec: (sql) => writes.push(sql) } }, stats: { r2: {} }, uploadRun: null };
+		let live = true;
+		const reply = r2op({ op: 'release', key: 'uploads/a.jpg' }, state, () => {}, () => live);
+		await w.sent;
+		live = !ended;
+		w.resolve(null); // the object is not in R2
+		assert.equal((await reply).ok, !ended);
+		assert.equal(writes.length, deletes);
+	});
+}
+
+// reject_unsafe_urls: the Worker looks the host up before it sends, and the lock can end the run in that lookup.
+for (const [name, ended, sent] of [['after its run ended closes no frame and is not sent', true, 0], ['of a live run makes its commit point and is sent', false, 1]]) {
+	test(`#5048: an outside POST ${name}`, async () => {
+		const realFetch = globalThis.fetch;
+		const points = [];
+		let posts = 0;
+		const ctx = { bootOrigin: 'https://site.example', env: { HTTP_ALLOW_HOSTS: '*' }, oc: { ocCtx: null }, dbState: { sqlDb: {}, undoLog: { commitPoint: (db, kind) => points.push(kind) } }, stats: { httpCalls: 0, httpMs: 0 }, ovHeld: 0, runEpoch: 0 };
+		globalThis.fetch = async (input) => {
+			const u = new URL(input);
+			if (u.hostname !== 'cloudflare-dns.com') { posts++; return new Response('ok'); }
+			if (ended) ctx.runEpoch = 1;
+			const a = u.searchParams.get('type') === 'A' ? [{ type: 1, data: '104.21.1.1', TTL: 60 }] : [];
+			return new Response(JSON.stringify({ Status: 0, Answer: a }), { headers: { 'content-type': 'application/dns-json' } });
+		};
+		try {
+			const r = await quiet(() => httpOp({ url: `https://wait-${sent}.example/x`, method: 'POST', safe: true }, ctx));
+			assert.deepEqual([posts, points.length, !!r.error], [sent, sent, ended]);
+		} finally {
+			globalThis.fetch = realFetch;
+		}
+	});
+}
+// A non-blocking request. Outside an object it is queued and outlives its run; inside one it is awaited, as a blocking one.
+for (const [name, inObject, sent] of [['a queued POST whose run number changed in the lookup is still sent', false, 1], ['inside an object the same POST is not sent', true, 0]]) {
+	test(`#5048: ${name}`, async () => {
+		const realFetch = globalThis.fetch;
+		const points = [];
+		const held = [];
+		let posts = 0;
+		const ctx = { bootOrigin: 'https://site.example', env: { HTTP_ALLOW_HOSTS: '*' }, oc: { ocCtx: { inObject, waitUntil: (p) => held.push(p) } }, dbState: inObject ? { sqlDb: {}, undoLog: { commitPoint: (db, kind) => points.push(kind) } } : {}, stats: { httpCalls: 0, httpMs: 0 }, ovHeld: 0, runEpoch: 0 };
+		globalThis.fetch = async (input) => {
+			const u = new URL(input);
+			if (u.hostname !== 'cloudflare-dns.com') { posts++; return new Response('ok'); }
+			ctx.runEpoch = 1;
+			const a = u.searchParams.get('type') === 'A' ? [{ type: 1, data: '104.21.1.1', TTL: 60 }] : [];
+			return new Response(JSON.stringify({ Status: 0, Answer: a }), { headers: { 'content-type': 'application/dns-json' } });
+		};
+		try {
+			await quiet(async () => {
+				const r = await httpOp({ url: `https://queued-${sent}.example/x`, method: 'POST', safe: true, blocking: false }, ctx);
+				assert.equal(!!r.queued, !inObject);
+				await Promise.all(held);
+			});
+			assert.deepEqual([posts, points.length, ctx.runEpoch], [sent, 0, 1]);
+		} finally {
+			globalThis.fetch = realFetch;
+		}
+	});
+}
+test('#5048: the engine gives the HTTP bridge the run number', () => {
+	assert.match(engineSrc(), /const httpContext = \{[\s\S]{0,400}?get runEpoch\(\) \{ return runEpoch; \},/);
+});

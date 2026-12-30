@@ -496,6 +496,7 @@ const httpContext = {
 	get dbHandler() { return dbHandler; },
 	get bootOrigin() { return rt.bootOrigin; },
 	get runCallId() { return runCallId; },
+	get runEpoch() { return runEpoch; },
 	get ovHeld() { return ovHeld; },
 	set ovHeld(value) { ovHeld = value; },
 };
