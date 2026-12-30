@@ -1,5 +1,5 @@
-// #5030, #5033: a message can be waiting when the PHP lock ends its run. When the wait ends, it must send no mail and
-// change nothing of the next run. A message sent after the end never gets here: boot.mjs refuses it (boot-failure.test.mjs).
+// #5030, #5033: a message can be waiting when the PHP lock ends its run. When the wait ends, it must change nothing of
+// the next run. A tick mail is the exception: it is still sent, once (email-handoff.mjs). A message sent after the end never gets here: boot.mjs refuses it (boot-failure.test.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { routePhpMessage } from '../index/php-message.mjs';
@@ -33,12 +33,13 @@ function tick(state, during) {
 	return store;
 }
 
-test('a run that ends during the wait before the send sends nothing', async () => {
+test('a run that ends during the wait before the send still hands the mail off once and writes the mark', async () => {
 	const { state, seen } = nextRun();
 	state.runEpoch = 0;
 	const store = tick(state, () => { state.runEpoch = 1; });
-	assert.equal(await send(state, msg(), 0), RUN_ENDED_REPLY);
-	assert.deepEqual([seen.sent, store.size], [[], 0]);
+	assert.equal(JSON.parse(await send(state, msg(), 0)).queued, true);
+	assert.equal(state.runEpoch, 1, 'the run ended during the wait');
+	assert.deepEqual([seen.sent.length, store.size], [1, 1]);
 });
 
 test('the live run sends through the tick', async () => {

@@ -103,7 +103,7 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
 		return JSON.stringify(await r2op(m.r2, r2State, noteFailure, () => epoch === workerState.runEpoch)); // #4902: asked again after each wait
 	}
-	if (m.email) return JSON.stringify(await emailOp(m.email, workerState.ENV, mailState, stats, () => epoch === workerState.runEpoch)); // #5030: asked again after each wait
+	if (m.email) return JSON.stringify(await emailOp(m.email, workerState.ENV, mailState, stats));
 	if (m.emailDue) { mailState.emailDueRequest = true; return '1'; }
 	if (m.aiAlt) return JSON.stringify(await aiAltOp(m.aiAlt, workerState.ENV, stats));
 	if (m.aiEmbed) return JSON.stringify(await aiEmbedOp(workerState.ENV && workerState.ENV.AI, m.aiEmbed));

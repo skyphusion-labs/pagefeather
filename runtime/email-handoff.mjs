@@ -42,8 +42,6 @@
 //
 // These helpers are the pure, unit-tested core; the env and PHP glue lives in index.js.
 
-import { RUN_ENDED_REPLY } from './index/pure.mjs';
-
 export const HANDOFF = 'handoff';
 export const HOLD = 'hold';
 
@@ -96,7 +94,7 @@ export function createTickMail({ handoff, lostWrites, log = () => {}, seen = nul
 	return {
 		counts,
 		lostWritesSeen: () => Number(lostWrites()) || 0,
-		async op(email, current = () => true) {
+		async op(email) {
 			const lost = Number(lostWrites()) || 0;
 			const as_action = emailActionId(email) || null;
 			if (tickEmailDecision(email, lost) === HOLD) {
@@ -118,7 +116,9 @@ export function createTickMail({ handoff, lostWrites, log = () => {}, seen = nul
 					return { ok: true, queued: false, deduped: true };
 				}
 			}
-			if (!current()) return JSON.parse(RUN_ENDED_REPLY); // #5030: the run ended during a wait above, nothing is sent
+			// #5030: no run check here, although the lock may have ended the run during a wait above. An Action Scheduler action
+			// is already saved as in-progress and is not claimed again, so a mail held here can be lost. The dedupe mark stops a
+			// repeat.
 			try {
 				const r = await handoff(email);
 				if (r === 'bounded') counts.bounded++;
