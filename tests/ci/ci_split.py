@@ -640,12 +640,29 @@ def coverage_errs(jobs):
     return errs
 
 
+# Tests whose mutant part runs only with --mutants (#5046), so that a local run is not a mutation suite. CI must pass the flag: without
+# it the test passes and no mutant runs.
+MUTANT_TESTS = ("tests/ci/cibox_run_test.py", "tests/ci/rehearsal_gate_test.py", "tests/plugins/pc_test.py", "tests/plugins/pc_deploy_row_test.py")
+
+
+def mutant_flag_errs(ci_text):
+    """Each MUTANT_TESTS file is run by exactly one line of ci.yml, and that line passes --mutants. Comment lines do not count."""
+    errs = []
+    for path in MUTANT_TESTS:
+        runs = [l.strip() for l in code_lines(ci_text) if path in l and "python3" in l]
+        want = "python3 -I %s --mutants" % path
+        if runs not in ([want], ["run: " + want]):
+            errs.append("ci.yml must run %s on exactly one line, `%s`, or no mutant of it runs: %r" % (path, want, runs))
+    return errs
+
+
 def check(ci_text, others, baseline, nightly=None, plan=None):
     """others: {file name: text} of the other workflow files. plan: the part numbers of the box suite (default: read from the tree). Returns a list of failures."""
     errs = []
     if LINE_SEPARATORS.search(ci_text):
         errs.append("ci.yml has a line separator other than LF (U+2028, U+2029, U+0085 or a bare CR); the gate and YAML would read it differently")
     errs.extend(ascii_errs(ci_text))
+    errs.extend(mutant_flag_errs(ci_text))
     if nightly is not None:
         errs.extend(nightly_errs(nightly))
     # Coverage inherits both blocks (#2843). Its job pin alone cannot see a

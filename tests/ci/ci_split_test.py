@@ -381,5 +381,13 @@ cov_red("c09 a step that rewrites the gate script", "      - name: Coverage floo
 cov_red("c10 a working-directory on the gate step", COV_RUN, COV_RUN + "        working-directory: runtime\n", PIN)
 check("the exact pin: a comment line added to the coverage job stays green", cs.check(ci[:cov_at] + ci[cov_at:].replace("      - name: Coverage floors", "      # a comment\n      - name: Coverage floors", 1), others, base, nightly) == [])
 check("coverage is not in a path filter and not in ci.needs", "coverage" not in cs.parse(ci)["ci"]["needs"] and not re.search(r"^\s+(paths|paths-ignore):", ci.split("\njobs:", 1)[0], re.M))
+# #5046: a mutant part runs only with --mutants, so the step line is pinned.
+for path in cs.MUTANT_TESTS:
+    line = "python3 -I %s --mutants\n" % path
+    check("%s: ci.yml passes --mutants once" % path, ci.count(line) == 1)
+    red("%s without --mutants" % path, ci.replace(line, "python3 -I %s\n" % path), want="or no mutant of it runs")
+    red("%s not run, the line kept in a comment" % path, ci.replace(line, "true\n          # " + line), want="or no mutant of it runs")
+    red("%s with a second line that has no flag" % path, ci.replace(line, line + "          python3 -I %s\n" % path), want="or no mutant of it runs")
+
 print("ci_split_test: %d failure(s)" % fails)
 sys.exit(1 if fails else 0)

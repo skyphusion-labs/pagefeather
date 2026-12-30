@@ -192,7 +192,7 @@ MUTANTS = [
 
 def run_mutants():
     src = open(SRC, encoding="utf-8").read()
-    bad = 0
+    bad = ran = 0
     with tempfile.TemporaryDirectory() as d:
         for i, (name, old, new) in enumerate(MUTANTS):
             # The edit must LOAD: the search string occurs exactly once, and the mutant differs from the source.
@@ -205,12 +205,14 @@ def run_mutants():
                 f.write(src.replace(old, new))
             r = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "--cases", "--module", path],
                                capture_output=True, text=True)
+            ran += 1
             if r.returncode == 0:
                 print("FAIL mutant %r STAYED GREEN" % name)
                 bad += 1
             else:
                 print("PASS mutant %r killed" % name)
-    return bad
+    print("mutants: ran %d of %d in the list" % (ran, len(MUTANTS)))
+    return bad + (ran != len(MUTANTS))
 
 
 def main(argv):
@@ -222,6 +224,10 @@ def main(argv):
         print("%d case(s) failed" % len(FAILS))
         return 1
     if "--cases" in argv or "--module" in argv:
+        return 0
+    # A mutation suite runs in GitHub CI only (#5046): the step passes --mutants, and tests/ci/ci_split.py pins that.
+    if "--mutants" not in argv:
+        print("all cases pass; mutants: left out %d (CI passes --mutants)" % len(MUTANTS))
         return 0
     if run_mutants():
         return 1

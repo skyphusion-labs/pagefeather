@@ -638,12 +638,18 @@ def main():
             if ("mut%d-" % i) in d:
                 shutil.rmtree(os.path.join(SCRATCH, d), ignore_errors=True)
         return name, res
-    workers = max(1, min(os.cpu_count() or 1, 8))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        for name, res in pool.map(run_mutant, jobs):
-            red = [l for l, ok in res if not ok]
-            say(bool(red), "mutant %r goes RED (%d case(s) fail, first: %s)" % (name, len(red), red[0] if red else "none"))
-    print("mutants run on %d worker(s)" % workers)
+    # A mutation suite runs in GitHub CI only (#5046): the step passes --mutants, and tests/ci/ci_split.py pins that.
+    if "--mutants" in sys.argv[1:]:
+        workers = max(1, min(os.cpu_count() or 1, 8))
+        ran = 0
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            for name, res in pool.map(run_mutant, jobs):
+                ran += 1
+                red = [l for l, ok in res if not ok]
+                say(bool(red), "mutant %r goes RED (%d case(s) fail, first: %s)" % (name, len(red), red[0] if red else "none"))
+        say(ran == len(mutants), "mutants: ran %d of %d in the list, on %d worker(s)" % (ran, len(mutants), workers))
+    else:
+        print("mutants: left out %d (CI passes --mutants)" % len(mutants))
 
     # S1: the floor of the list, and the type of each entry on the real tree
     real = [l.strip() for l in LIST.splitlines() if l.strip() and not l.startswith("#")]
