@@ -92,7 +92,7 @@ function site(seed = { a: 'original' }) {
 	return {
 		db, storage, files, fault, isolate, first,
 		row: () => db.exec('SELECT v FROM t').one().v,
-		label: (req = 'r1') => first.u.status(db, req)?.state,
+		label: (req = 'r1') => isolate().u.status(db, req)?.state, // as a probe after a reset reads it
 	};
 }
 
@@ -397,4 +397,29 @@ test('#4887 a DELETE that fails with no old row blocks nothing', async () => {
 	s.fault.sql = /^DELETE FROM _wp_frame/;
 	await quiet(() => next.u.arm(s.db, 'r2', s.storage));
 	assert.equal(next.u.blocked(), false);
+});
+
+// #4887: the probe reads the mark, so a request with no frame row, or a row that says rolled back, is not sent again.
+test('#4887 the probe answers files-left for a mark with no frame row', async () => {
+	const s = site();
+	await s.first.del('a');
+	assert.equal(s.label(), 'files-left');
+	assert.equal(s.label('never-ran'), undefined);
+});
+
+test('#4887 the probe answers files-left for a mark beside a rolled-back row, and keeps another label', async () => {
+	const s = site({});
+	s.first.write('n');
+	await s.first.rollback();
+	s.db.exec('CREATE TABLE IF NOT EXISTS _wp_frame_mark (req TEXT PRIMARY KEY)');
+	s.db.exec("INSERT INTO _wp_frame_mark (req) VALUES ('r1')");
+	assert.equal(s.label(), 'files-left');
+	s.db.exec("UPDATE _wp_frame SET state = 'ended-at-reset' WHERE req = 'r1'");
+	assert.equal(s.label(), 'ended-at-reset');
+});
+
+test('#4887 the probe gives no plain null when the mark table cannot be read', async () => {
+	const s = site();
+	s.fault.sql = /FROM _wp_frame_mark/;
+	assert.equal(await quiet(() => s.label()), 'files-left');
 });

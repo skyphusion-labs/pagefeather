@@ -1440,13 +1440,22 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		},
 		/** The outcome of a request, for the Worker's /_frame probe: null when unknown. */
 		status(db, req) {
+			// #4887: a mark says that files of this request may be gone, whatever a missing or 'rolled-back' row says.
+			let marked = true; // a mark table that cannot be read counts
+			try {
+				marked = r2MarkedOf(db, String(req));
+			} catch (e) {
+				log({ m: 'frame-mark-unread', error: String((e && e.message) || e).slice(0, 160) });
+			}
+			const filesLeft = (row) => ({ req: String(req), points: 0, kinds: '', undone: 0, t: 0, ...row, state: 'files-left' });
 			try {
 				const r = [...db.exec('SELECT req, state, points, kinds, undone, t FROM _wp_frame WHERE req = ?', String(req)).raw()];
-				if (!r.length) return null;
+				if (!r.length) return marked ? filesLeft() : null;
 				const [q, state, p, k, undone, t] = r[0];
-				return { req: q, state, points: p, kinds: k, undone, t };
-			} catch {
-				return null;
+				const row = { req: q, state, points: p, kinds: k, undone, t };
+				return marked && state === 'rolled-back' ? filesLeft(row) : row;
+			} catch (e) {
+				return marked && noTable(e) ? filesLeft() : null;
 			}
 		},
 	};
