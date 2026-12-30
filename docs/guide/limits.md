@@ -697,10 +697,12 @@ On b-dosql, a failed statement on the platform, a write too, rolls back the data
 - After a sent outbound call with a method other than GET, HEAD or OPTIONS, an R2 copy or delete, or a message sent through the SMTP bridge, a failed write does not roll anything back. The other writes of the request stay, so the request can be kept in half. A failed read still rolls back the changes after the last commit point.
 - After a DDL statement, the DDL and the changes before it stay, and the answer is HTTP 500 with `x-write-loss: unknown` (#4569).
 - If the rollback after a failed write fails too, the writes are kept, the answer is HTTP 500 with `x-write-loss: unknown`, and the site continues.
-- If the rollback after a failed read fails, the site answers HTTP 503 until a recovery works.
+- If the rollback after a failed read fails, that request gets HTTP 500 with `x-write-loss: unknown`, and the site answers HTTP 503 until a recovery works (#4887).
+- A request that is sent again can find the records of its first try. When the engine cannot read or delete them, it does not run PHP for that request: the answer is HTTP 503, and you can send it again (#4887).
 - A rollback also deletes the media files that the rolled-back writes made, image sizes and edited images too. It deletes no file when the request deleted, renamed or wrote over a file that it did not make itself, because a file of the request can then be the only copy (#4887). The database rows are still rolled back. So after a rename and a rollback, the file has its new name and the row has the old one.
 - A file also stays when the request made it after a commit point that kept database changes, for example the image sizes of an upload that was moved into place after a database write. A kept row can name that file (#4997). The rollback then deletes no file of the request.
 - When the engine cannot record a new file, or cannot store the mark of a changed file, it refuses the upload or the image size if a rollback point is open or the request already recorded a file. Else the change goes on. The mark is then stored with the next rollback point, and if it cannot be stored, the database write is refused.
+- An invoice PDF that the engine cannot record is not saved. The order does not fail for this: PHP gets no download link (#4887).
 - A file can also stay when the engine cannot record a new file or cannot delete one. A file that stays in the bucket is not removed later. When a file of a request can have stayed, the answer to that request does not say that nothing was saved.
 - The timed cron run has its own rule, below. With request frames off, nothing is rolled back.
 
