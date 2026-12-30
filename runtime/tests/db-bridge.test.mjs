@@ -394,9 +394,28 @@ test('#5196: keys that do not come back on reset the object, and the part is not
 	assert.equal(reasons.length, 1);
 });
 
+test('#5196: an import whose run the lock ended while it waited loads nothing and keeps foreign keys on', async () => {
+	const t = fkTarget();
+	let ended = false;
+	t.storage.sync = async () => { ended = true; };
+	const load = () => importInto(t.db, t.storage, fkPart(FK_PAR), false, false);
+	await assert.rejects(importKeysOff(t.db, t.storage, load, () => ended), /the run of this import ended, so nothing was imported/);
+	assert.deepEqual(t.all("SELECT name FROM sqlite_master WHERE type = 'table'"), []);
+	assert.equal(t.keys(), 1);
+});
+
+test('#5196: the import tells the PHP lock it is at work between its load and its last sync()', async () => {
+	const t = fkTarget();
+	const seen = [];
+	t.storage.sync = async () => { seen.push('sync'); };
+	await importKeysOff(t.db, t.storage, () => seen.push('load'), () => false, () => seen.push('progress'));
+	assert.deepEqual(seen, ['sync', 'load', 'progress', 'sync']);
+});
+
 test('#5196: the import route of the object loads through importKeysOff', () => {
 	const src = readFileSync(fileURLToPath(new URL('../index/object-request.mjs', import.meta.url)), 'utf8');
 	assert.match(src, /await importKeysOff\(sql, this\.ctx\.storage, \(\) => importInto\(sql,/);
+	assert.match(src, /\(\) => epoch !== workerState\.runEpoch, progress\);/);
 });
 
 test('dumpTo then importInto round trip over an in-memory fake; replace and append refusals', async () => {

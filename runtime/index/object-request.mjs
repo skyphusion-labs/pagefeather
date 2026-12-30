@@ -415,13 +415,14 @@ export async function fetchRuntimeObject(workerState, raw) {
 	if (url.pathname === '/_dbimport' && req.method === 'POST') {
 		if (!sql) return new Response('DB_IN_DO is off', { status: 409 });
 		const text = await req.text();
-		return operator(async () => {
+		return operator(async (_guarded, progress) => {
+			const epoch = workerState.runEpoch;
 			// Even replace=1 must preserve an unresolved rollback.
 			await this.ctx.storage.put(IMPORT_HOLD_KEY, Date.now() + IMPORT_HOLD_MS);
 			try {
 				// the database changes outside WordPress's cache (#3851)
 				if (!(await objectCacheBulkChange(oc))) throw new Error('the object cache token could not be changed, so nothing was imported');
-				const done = await importKeysOff(sql, this.ctx.storage, () => importInto(sql, this.ctx.storage, text, url.searchParams.get('replace') === '1', url.searchParams.get('append') === '1'));
+				const done = await importKeysOff(sql, this.ctx.storage, () => importInto(sql, this.ctx.storage, text, url.searchParams.get('replace') === '1', url.searchParams.get('append') === '1'), () => epoch !== workerState.runEpoch, progress);
 				forgetImportOpen(this); // #4984: a first part opens the import, and the end line closes it
 				// Replacement, and the drop of the engine tables (#3807), remove the old undo schema and triggers.
 				if (url.searchParams.get('replace') === '1' || done.engineDropped) dbState.undoLog = null;

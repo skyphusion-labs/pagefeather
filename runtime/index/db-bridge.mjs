@@ -755,10 +755,13 @@ export function importInto(db, storage, text, replace, append) {
 // pagefeather#5196: an export holds the tables in sqlite_master order, so a child table can load before its parent (a
 // rebuild moves the parent to the end), in another part, or with rows that have no parent at all. With foreign keys on,
 // SQLite refuses that load, and a DROP of replace=1 cascades. An import copies the database as it is: keys off for one
-// part, as for a table rebuild. The PRAGMA is ignored after a write of this turn, so sync() first.
-export async function importKeysOff(db, storage, load) {
+// part, as for a table rebuild. The PRAGMA is ignored after a write of this turn, so sync() first. ended(): the lock ended
+// this run while it waited, so a later run can be at work; then load nothing. progress() keeps the last sync() from
+// counting as a stall.
+export async function importKeysOff(db, storage, load, ended = () => false, progress = () => {}) {
 	if (keysOff.has(storage)) throw new Error('a table rebuild has foreign keys off, so nothing was imported');
 	await storage.sync();
+	if (ended()) throw new Error('the run of this import ended, so nothing was imported');
 	let done;
 	let failed = null;
 	keysOff.add(storage);
@@ -769,6 +772,7 @@ export async function importKeysOff(db, storage, load) {
 	} catch (e) {
 		failed = e;
 	}
+	progress();
 	if (!(await foreignKeysOn(db, storage))) throw new Error(FOREIGN_KEYS_RESET_TEXT);
 	if (failed) throw failed;
 	return done;
