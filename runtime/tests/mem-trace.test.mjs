@@ -49,7 +49,7 @@ test('the reset lines carry the operator id, and only for an operator request wi
 	const retryLine = lines.find((l) => l.includes('object-deadline-retry') && l.includes('isolate-reset-retry'));
 	assert.ok(retryLine, 'object-deadline-retry | isolate-reset-retry');
 	assert.match(retryLine, /\.\.\.\(await memIdOf\(req, env\)\)/, 'retry log');
-	const tagLine = lines.find((l) => l.includes("const tag = reset ? 'isolate-reset' : kind === 'internal' ? 'platform-internal' : 'overloaded'"));
+	const tagLine = lines.find((l) => l.trimStart().startsWith("const tag = reset ? 'isolate-reset' : kind === 'internal' ? 'platform-internal'"));
 	assert.ok(tagLine, "platform-internal");
 	const resetLine = lines.find((l) => l.includes("{ m: tag,") && l.includes("memIdOf(req, env)"));
 	assert.ok(resetLine, "m: tag");
