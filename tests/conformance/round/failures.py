@@ -54,14 +54,19 @@ def _spec_name(file, chain, title):
     return " > ".join(FR.encode_name(p) for p in parts)
 
 
+def group_text(name):
+    """The file and suite that an escaped name reads as. `>` is a safe character, so a title with ` > ` in it can make two suites read alike."""
+    return name.rsplit(" > ", 1)[0]
+
+
 def _declared(test):
     """A test that says itself that it is skipped. A shape that cannot be read counts as declared: no failure explains it."""
     notes = test.get("annotations", [])
     return not isinstance(notes, list) or any(not isinstance(n, dict) or n.get("type") in DECLARED for n in notes)
 
 
-def _skips(found, failed, room):
-    """found: (name or None, group, the skipped tests) of each spec that has one. failed: the groups with a failed test. room: the names the section can still hold."""
+def _skips(found, failed, readers, room):
+    """found: (name or None, group, the skipped tests) of each spec that has one. failed: the groups with a failed test. readers: the groups whose failed names read as each group text. room: the names the section can still hold."""
     seen, got, unreadable = set(), {"explained": [], "alone": []}, 0
     for n, group, tests in found:
         if n is None or not FR.valid_name(n) or n in seen:
@@ -69,7 +74,8 @@ def _skips(found, failed, room):
             continue
         seen.add(n)
         unreadable += len(tests) - 1
-        alone = group not in failed or any(_declared(t) for t in tests)   # verdict.py compares groups by name text; a title with ` > ` in it can make two suites read alike, and only `group` here keeps them apart
+        # verdict.py compares groups by name text, and only `group` here keeps two suites that read alike apart (#5004): when a failed name of another group reads as this one, a blocking name there cannot be told from one here
+        alone = group not in failed or bool(readers.get(group_text(n), set()) - {group}) or any(_declared(t) for t in tests)
         got["alone" if alone else "explained"].append(n)
     for k in ("alone", "explained"):   # over the cap: counted, not written; the unexplained names are kept first
         names = sorted(got[k])
@@ -91,7 +97,7 @@ def read_report(data):
     if not isinstance(rep, dict) or not isinstance(rep.get("suites"), list) or not isinstance(rep.get("stats"), dict):
         return bad   # not the Playwright report shape: an empty or foreign JSON must never read as "no test failed"
     names, unreadable, nodes = set(), 0, 0
-    failed, skipped = set(), []
+    failed, readers, skipped = set(), {}, []
     stack = [(s, (), 1) for s in reversed(rep["suites"])]
     while stack:
         s, chain, depth = stack.pop()
@@ -117,6 +123,8 @@ def read_report(data):
                 continue   # passed, skipped or flaky: not a failure
             failed.add(group)
             n = _spec_name(f, here, st)
+            if n is not None and FR.valid_name(n):
+                readers.setdefault(group_text(n), set()).add(group)
             if n is not None and FR.valid_name(n) and n not in names:
                 names.add(n)
                 unreadable += k - 1   # `unreadable` counts the failing TESTS whose name is not written, so names plus unreadable is the unexpected count of the report
@@ -130,7 +138,7 @@ def read_report(data):
         out = out[:FR.MAX_NAMES]
     sec = {"state": FR.READ, "names": out, "unreadable": min(unreadable, 9999)}
     if skipped:
-        sec["skipped"] = _skips(skipped, failed, FR.MAX_NAMES - len(out))
+        sec["skipped"] = _skips(skipped, failed, readers, FR.MAX_NAMES - len(out))
     return sec
 
 
