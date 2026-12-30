@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createUndoLog } from '../undo-log.mjs';
+import { IMPORT_OPEN_TABLE, importMarked } from '../import-hold.mjs';
 import { r2op, deleteFrameR2 } from '../index/r2-ops.mjs';
 
 const quiet = async (fn) => { const log = console.log; console.log = () => {}; try { return await fn(); } finally { console.log = log; } };
@@ -230,4 +231,20 @@ test('#4997 a failed COMMIT at the end of the request keeps the mark of a file w
 	s.first.u.closeFailed(new Error('COMMIT failed'));
 	await s.first.recover();
 	assert.deepEqual([[...s.files.keys()].sort(), s.label()], [['lost', 'n'], LEFT]);
+});
+
+// #4984, #4887: a recovery can find an import open and a file mark, when the recovery before the first part failed. The
+// rows come back, no file is deleted, and the import stays open with its count.
+test('#4887 a recovery with an open import and a file mark keeps both the file and the import mark', async () => {
+	const s = site();
+	s.db.exec(`CREATE TABLE ${IMPORT_OPEN_TABLE} (loaded INTEGER NOT NULL)`);
+	s.db.exec(`INSERT INTO ${IMPORT_OPEN_TABLE} VALUES (5)`);
+	await s.first.del('a');
+	await s.first.put('n');
+	s.first.write('n');
+	await s.isolate().recover();
+	assert.deepEqual([[...s.files.keys()], s.label(), s.row()], [['n'], LEFT, 'old']);
+	assert.equal(importMarked(s.db), true);
+	assert.equal(s.db.exec(`SELECT loaded FROM ${IMPORT_OPEN_TABLE}`).one().loaded, 5);
+	assert.equal(s.db.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?", IMPORT_OPEN_TABLE).one().n, 0, 'the undo log does not record the import mark');
 });
