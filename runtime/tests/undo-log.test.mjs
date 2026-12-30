@@ -2563,7 +2563,7 @@ test('#4887 a frame table that cannot be read gives a state that proves nothing,
 
 // pagefeather#5194: a rollback must not delete or change a row that the request did not touch. With foreign keys on, a
 // replayed statement also runs their actions; the replay puts back what they did.
-function fkSite(schema, orphans = []) {
+function orphanSite(schema, orphans = []) {
 	const s = objectSql();
 	for (const q of schema) s.db.exec(q);
 	s.db.exec('PRAGMA foreign_keys = OFF'); // an orphan of an earlier request, as FOREIGN_KEY_CHECKS = 0 or an import leaves it
@@ -2640,7 +2640,7 @@ const FK_PATHS = {
 for (const [action, write] of FK_CASES) {
 	test(`#5194 ${action}: no path of a rollback changes a row that the request did not touch`, async () => {
 		for (const [path, act] of Object.entries(FK_PATHS)) {
-			const s = fkSite(orphanSchema(action), ORPHANS);
+			const s = orphanSite(orphanSchema(action), ORPHANS);
 			const before = dump(s.db, FK_TABLES);
 			await act(s, isolate().u, write);
 			assert.deepEqual(dump(s.db, FK_TABLES), before, path);
@@ -2656,7 +2656,7 @@ test('#5194 a row that points to itself, in a table that points to itself', () =
 		'INSERT INTO s VALUES (1, 1)',
 	];
 	for (const write of ['DELETE FROM s WHERE id = 1', 'UPDATE s SET id = 5 WHERE id = 1', 'UPDATE s SET id = 9 WHERE id = 1', 'INSERT INTO s VALUES (9, NULL)', 'INSERT INTO s VALUES (9, 9)']) {
-		const s = fkSite(schema, ['INSERT INTO s VALUES (2, 9)', 'INSERT INTO s VALUES (3, 2)']);
+		const s = orphanSite(schema, ['INSERT INTO s VALUES (2, 9)', 'INSERT INTO s VALUES (3, 2)']);
 		const before = table(s.db, 's');
 		const { u, logs } = isolate();
 		u.arm(s.db, 'r1');
@@ -2673,7 +2673,7 @@ test('#5194 a row that the request changed itself and that an action of the repl
 	const parent = 'INSERT INTO par VALUES (9)';
 	for (const action of ['ON DELETE CASCADE', 'ON DELETE SET NULL']) {
 		for (const writes of [[change, parent], [parent, change]]) {
-			const s = fkSite(orphanSchema(action), ORPHANS);
+			const s = orphanSite(orphanSchema(action), ORPHANS);
 			const before = dump(s.db, FK_TABLES);
 			const { u } = isolate();
 			u.arm(s.db, 'r1');
@@ -2685,7 +2685,7 @@ test('#5194 a row that the request changed itself and that an action of the repl
 });
 
 test('#5194 ROLLBACK TO takes back only what came after the savepoint, and the log rows before it stay', () => {
-	const s = fkSite(orphanSchema('ON DELETE CASCADE'), ORPHANS);
+	const s = orphanSite(orphanSchema('ON DELETE CASCADE'), ORPHANS);
 	const before = dump(s.db, FK_TABLES);
 	const { u } = isolate();
 	u.arm(s.db, 'r1');
@@ -2705,7 +2705,7 @@ test('#5194 ROLLBACK TO takes back only what came after the savepoint, and the l
 test('#5194 a cascade of three levels', () => {
 	const schema = ['CREATE TABLE a (id INTEGER PRIMARY KEY)'];
 	for (const [name, on] of [['b', 'a'], ['c', 'b'], ['d', 'c']]) schema.push(`CREATE TABLE ${name} (id INTEGER PRIMARY KEY, up INTEGER REFERENCES ${on} (id) ON DELETE CASCADE)`);
-	const s = fkSite(schema, ['INSERT INTO b VALUES (1, 9)', 'INSERT INTO c VALUES (1, 1)', 'INSERT INTO d VALUES (1, 1)']);
+	const s = orphanSite(schema, ['INSERT INTO b VALUES (1, 9)', 'INSERT INTO c VALUES (1, 1)', 'INSERT INTO d VALUES (1, 1)']);
 	const before = dump(s.db, ['a', 'b', 'c', 'd']);
 	const { u, logs } = isolate();
 	u.arm(s.db, 'r1');
@@ -2720,7 +2720,7 @@ function chain(levels) {
 	const names = Array.from({ length: levels + 1 }, (_, i) => 't' + i);
 	const schema = ['CREATE TABLE t0 (id INTEGER PRIMARY KEY)', 'INSERT INTO t0 VALUES (1)'];
 	for (let i = 1; i <= levels; i++) schema.push(`CREATE TABLE t${i} (id INTEGER PRIMARY KEY REFERENCES t${i - 1} (id) ON UPDATE CASCADE)`, `INSERT INTO t${i} VALUES (1)`);
-	return { names, s: fkSite(schema) };
+	return { names, s: orphanSite(schema) };
 }
 
 test('#5194 actions too deep to be put back: the answer is not "rolled back", and the next recovery does it', async () => {
@@ -2781,7 +2781,7 @@ test('#5194 a child without a rowid: a live rollback refuses, the recovery does 
 		'CREATE TABLE bare (k INTEGER PRIMARY KEY, par_id INTEGER REFERENCES par (id) ON DELETE CASCADE) WITHOUT ROWID',
 		'CREATE TABLE other (id INTEGER PRIMARY KEY)',
 	];
-	const s = fkSite(schema, ['INSERT INTO bare VALUES (1, 9)']);
+	const s = orphanSite(schema, ['INSERT INTO bare VALUES (1, 9)']);
 	const a = isolate();
 	a.u.arm(s.db, 'r1');
 	run(a.u, s.db, 'INSERT INTO other VALUES (1)');
@@ -2804,7 +2804,7 @@ test('#5194 a trigger of the site does not run over the values that the replay p
 		'ALTER TABLE chi ADD COLUMN t TEXT',
 		"CREATE TRIGGER touched AFTER UPDATE ON chi BEGIN UPDATE chi SET t = 'now' WHERE rowid = NEW.rowid; END",
 	];
-	const s = fkSite(schema, ORPHANS);
+	const s = orphanSite(schema, ORPHANS);
 	const before = dump(s.db, FK_TABLES);
 	const { u } = isolate();
 	u.arm(s.db, 'r1');
@@ -2816,7 +2816,7 @@ test('#5194 a trigger of the site does not run over the values that the replay p
 });
 
 test('#5194 the triggers keep their order, so the next rollback gives back every value too', () => {
-	const s = fkSite([
+	const s = orphanSite([
 		...orphanSchema('ON DELETE CASCADE'),
 		'ALTER TABLE chi ADD COLUMN t TEXT',
 		"CREATE TRIGGER touched AFTER UPDATE ON chi BEGIN UPDATE chi SET t = 'now' WHERE rowid = NEW.rowid; END",
@@ -2841,7 +2841,7 @@ test('#5194 the triggers keep their order, so the next rollback gives back every
 });
 
 test('#5194 a nearly full database: the rollback or the next recovery puts the request back', async () => {
-	const s = fkSite(orphanSchema('ON DELETE CASCADE'), ["INSERT INTO chi VALUES (2, 9, printf('%.*c', 200000, 'x'))"]);
+	const s = orphanSite(orphanSchema('ON DELETE CASCADE'), ["INSERT INTO chi VALUES (2, 9, printf('%.*c', 200000, 'x'))"]);
 	const before = dump(s.db, FK_TABLES);
 	const { u } = isolate();
 	u.arm(s.db, 'r1');
@@ -2860,7 +2860,7 @@ test('#5194 a nearly full database: the rollback or the next recovery puts the r
 test('#5194 a stop at any statement of the replay, then a second recovery', async () => {
 	let stops = 0;
 	for (let fail = 0; ; fail++) {
-		const s = fkSite(orphanSchema('ON DELETE CASCADE'), ORPHANS);
+		const s = orphanSite(orphanSchema('ON DELETE CASCADE'), ORPHANS);
 		const before = dump(s.db, FK_TABLES);
 		const { u } = isolate();
 		u.arm(s.db, 'r1');
@@ -2890,8 +2890,23 @@ test('#5194 a stop at any statement of the replay, then a second recovery', asyn
 	assert.ok(stops > 20, `${stops} statements`);
 });
 
+test('#5194 nothing to replay: the replay does not read the actions', () => {
+	const s = orphanSite(orphanSchema('ON DELETE CASCADE'));
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	assert.equal(u.txnOp(s.db, s.storage, { op: 'begin' }).ok, true);
+	const exec = s.db.exec;
+	const seen = [];
+	s.db.exec = (q, ...p) => {
+		seen.push(q);
+		return exec(q, ...p);
+	};
+	assert.equal(u.txnOp(s.db, s.storage, { op: 'rollback' }).ok, true);
+	assert.deepEqual(seen.filter((q) => q.includes("LIKE '%REFERENCES%'")), []);
+});
+
 test('#5194 no action in the schema: the replay makes one read more, and nothing else', () => {
-	const s = fkSite(['CREATE TABLE par (id INTEGER PRIMARY KEY)', 'CREATE TABLE chi (id INTEGER PRIMARY KEY, par_id INTEGER REFERENCES par (id))']);
+	const s = orphanSite(['CREATE TABLE par (id INTEGER PRIMARY KEY)', 'CREATE TABLE chi (id INTEGER PRIMARY KEY, par_id INTEGER REFERENCES par (id))']);
 	const { u } = isolate();
 	u.arm(s.db, 'r1');
 	run(u, s.db, 'INSERT INTO par VALUES (9)');
