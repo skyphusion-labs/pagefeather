@@ -337,7 +337,7 @@ The build drops from the PHP tree (`site.zip`) the files PHP never reads, every 
 
 All of these now stay in the PHP tree. The build FAILS if one is in the static copy but missing from the PHP tree (`block-css-keep.py --check`).
 
-- **The limit:** a plugin that reads or probes a pruned file by a path the build can't work out (a variable, a computed name, or a bare file name after a variable) isn't covered. The build prints a `block-css-keep: note:` line naming the file and line. WooCommerce 11.2.1 has none. Keeping every unminified `.css` would cover it, at 2.25 MB more `site.zip` (+10%), which the Free and b-do tiers hold in isolate memory, so it's not the default.
+- **The limit:** a plugin that reads or probes a pruned file by a path the build can't work out (a variable, a computed name, or a bare file name after a variable) isn't covered. The build prints a `block-css-keep: note:` line naming the file and line. WooCommerce 11.4.2 has one: a check for an `llms.txt` file at the site root (`LlmsTxt.php`). Neither WordPress nor WooCommerce ships that file, so the prune removes nothing that it looks for. Keeping every unminified `.css` would cover it, at 2.25 MB more `site.zip` (+10%), which the Free and b-do tiers hold in isolate memory, so it's not the default.
 
 ### The icon library had no icons (#777, fixed)
 
