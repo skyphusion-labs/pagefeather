@@ -33,7 +33,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class Skyphusion_WC_Route_Defer {
-	const MAPPED_WOO = '11.2.1';
+	const MAPPED_WOO = '11.2.3';
 	/** The route-only rest_api_init callbacks of WooCommerce MAPPED_WOO (and its bundled Jetpack packages). */
 	const DEFER = array(
 		'Automattic\\WooCommerce\\RestApi\\Server::register_rest_routes',
