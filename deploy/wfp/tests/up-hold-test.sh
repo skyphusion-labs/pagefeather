@@ -1,0 +1,151 @@
+#!/bin/bash
+# #5088: site.sh up over a held site (#515). An up applies the site map entry and the data_hold output with no hold, so it removed
+# the hold and put a build over a database that may be partial. The real site.sh and up.sh run against a stand-in terraform and a
+# stand-in API (every call logged). A run that is let through ends at the first apply, which the stand-in fails.
+#   deploy/wfp/tests/up-hold-test.sh
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+T=$(mktemp -d "${TMPDIR:-/tmp}/up-hold.XXXXXX")
+fails=0
+ok() { if [ "$2" = 1 ]; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+mkdir -p "$T/bin" "$T/home" "$T/root"
+cp -R "$HERE/../.." "$T/root/deploy"
+
+# The API: the workers.dev subdomain, and the KV values. $T/entry is the site map entry of $T/entry.key (no file: every value read
+# is 404); $T/entry.code forces the HTTP status of a value read.
+cat > "$T/api.py" <<'PY'
+import http.server, os, sys
+T = sys.argv[1]
+def read(name):
+    try:
+        with open(os.path.join(T, name)) as f:
+            return f.read()
+    except OSError:
+        return None
+class H(http.server.BaseHTTPRequestHandler):
+    def reply(self, code, body):
+        self.send_response(code)
+        self.send_header("content-type", "application/json")
+        self.end_headers()
+        self.wfile.write(body.encode())
+    def any(self):
+        n = int(self.headers.get("content-length") or 0)
+        if n:
+            self.rfile.read(n)
+        with open(os.path.join(T, "api.log"), "a") as f:
+            f.write("%s %s\n" % (self.command, self.path))
+        if self.path.endswith("/workers/subdomain"):
+            return self.reply(200, '{"success":true,"result":{"subdomain":"sub"}}')
+        if self.command == "GET" and "/values/" in self.path:
+            forced, entry = read("entry.code"), read("entry")
+            if forced:
+                return self.reply(int(forced), '{"success":false}')
+            if entry is None or not self.path.endswith("/values/" + read("entry.key").strip()):
+                return self.reply(404, '{"success":false}')
+            return self.reply(200, entry)
+        self.reply(200, '{"success":true,"result":{}}')
+    do_GET = do_PUT = do_POST = do_DELETE = any
+    def log_message(self, *a):
+        pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+with open(os.path.join(T, "port.tmp"), "w") as f:
+    f.write(str(s.server_address[1]))
+os.rename(os.path.join(T, "port.tmp"), os.path.join(T, "port"))
+s.serve_forever()
+PY
+python3 -I "$T/api.py" "$T" & pid=$!
+trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null; rm -rf "$T"' EXIT
+for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
+
+# The terraform stand-in. TF_WS=yes: the workspace of site one exists. TF_HOLD: a value of the data_hold output, "" for an empty
+# one, or "old" (a state from before data_hold: terraform says the output is not found) or "fail" (the state read fails).
+cat > "$T/bin/terraform" <<'SH'
+#!/bin/sh
+echo "$*" >> "$TF_LOG"
+case "$1" in
+  init) ;;
+  output)
+    case "$*" in
+      "output -raw kv_namespace_id") printf kv1 ;;
+      "output -raw hostname") [ -z "${TF_HOSTNAME:-}" ] || printf '%s' "$TF_HOSTNAME" ;;
+      "output -raw data_hold")
+        case "${TF_HOLD:-}" in
+          old) echo 'Error: Output "data_hold" not found' >&2; exit 1 ;;
+          fail) echo 'Error: the state backend did not answer' >&2; exit 1 ;;
+          *) printf '%s' "${TF_HOLD:-}" ;;
+        esac ;;
+    esac ;;
+  workspace)
+    case "$2" in
+      list) [ "${TF_LIST:-}" != fail ] || { echo "Error: workspace list failed" >&2; exit 1; }
+            echo '* default'; [ "${TF_WS:-}" != yes ] || echo '  one' ;;
+      select) [ "${TF_SELECT:-}" != fail ] || { echo "Error: select failed" >&2; exit 1; } ;;
+    esac ;;
+  apply) echo "Error: the stand-in ends the run at the apply" >&2; exit 1 ;;
+esac
+exit 0
+SH
+chmod +x "$T/bin/terraform"
+
+# run <script> <args>, with TF_* from the caller. OUT is stdout+stderr, RC the exit status.
+run() {
+  local script=$1; shift
+  : > "$T/tf.log"; : > "$T/api.log"
+  OUT=$(env -i PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="${TMPDIR:-/tmp}" WFP_API="http://127.0.0.1:$(cat "$T/port")" \
+    CLOUDFLARE_API_TOKEN=tok ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa NAMESPACE=wp-wfp CF_RETRY_BASE_S=0 PF_TF_INIT_DELAY_S=0 PF_TF_INIT_TRIES=1 \
+    TF_LOG="$T/tf.log" TF_WS="${TF_WS:-}" TF_HOLD="${TF_HOLD:-}" TF_HOSTNAME="${TF_HOSTNAME:-}" TF_LIST="${TF_LIST:-}" TF_SELECT="${TF_SELECT:-}" \
+    bash "$T/root/deploy/wfp/$script" "$@" 2>&1)
+  RC=$?
+  [ -z "${DBG-}" ] || { echo "--- $script $* rc $RC"; printf '%s\n' "$OUT" | sed 's/^/    /' | tail -15; }
+}
+entry() { # entry <hostname> <json> | entry
+  rm -f "$T/entry" "$T/entry.code" "$T/entry.key"
+  [ $# = 0 ] || { printf '%s' "$1" > "$T/entry.key"; printf '%s' "$2" > "$T/entry"; }
+}
+# 1 when nothing was changed: no workspace made, no apply, no API write (the writable probe is a write too).
+untouched() { ! grep -qE '^apply|workspace select -or-create|^workspace new' "$T/tf.log" && ! grep -qE '^(PUT|POST|DELETE) ' "$T/api.log" && echo 1 || echo 0; }
+says() { printf '%s' "$OUT" | grep -qF -- "$1" && echo 1 || echo 0; }
+refused() { [ "$RC" = 2 ] && [ "$(untouched)" = 1 ] && [ "$(says "$1")" = 1 ] && echo 1 || echo 0; }
+went_on() { grep -q '^apply' "$T/tf.log" && [ "$(says REFUSED)" = 0 ] && [ "$(says 'could not be read')" = 0 ] && echo 1 || echo 0; }
+
+H=wp-one.sub.workers.dev
+held='{"script":"site-one","data_hold":"20260101T000000Z.sql"}'
+entry "$H" "$held"; TF_WS=yes TF_HOLD=20260101T000000Z.sql run site.sh up one
+ok "held in the map and the state: up refuses, exit 2, nothing changed (rc $RC)" "$(refused 'REFUSED')"
+ok "held: ...with the recovery steps of site update (restore, and the dbrestore line for this hostname)" "$([ "$(says 'restore it:  deploy/wfp/site restore one')" = 1 ] && [ "$(says "snapshot.py dbrestore https://$H wp-wfp-one-media 20260101T000000Z.sql")" = 1 ] && echo 1 || echo 0)"
+entry "$H" "$held"; run site.sh up one
+ok "held in the map only, no workspace: up refuses before it makes one (rc $RC)" "$(refused 'site map 20260101T000000Z.sql, Terraform state none')"
+entry "$H" '{"script":"site-one"}'; TF_WS=yes TF_HOLD=k2 run site.sh up one
+ok "held in the Terraform state only: up refuses (rc $RC)" "$(refused 'site map none, Terraform state k2')"
+entry; TF_WS=yes TF_HOLD=k2 run site.sh up one
+ok "no map entry (404) and a hold in the state: up refuses (rc $RC)" "$(refused 'Terraform state k2')"
+entry one.example.com "$held"; TF_WS=yes TF_HOSTNAME=one.example.com run site.sh up one
+ok "a site on its own hostname: the recorded map entry is the one read (rc $RC)" "$(refused 'site map 20260101T000000Z.sql')"
+entry; printf 500 > "$T/entry.code"; TF_WS=yes run site.sh up one
+ok "the map entry cannot be read (HTTP 500): up refuses (rc $RC)" "$(refused 'could not be read (the site map entry')"
+entry "$H" 'not json'; run site.sh up one
+ok "the map entry is not JSON: up refuses (rc $RC)" "$(refused 'could not be read (the site map entry')"
+entry; TF_WS=yes TF_HOLD=fail run site.sh up one
+ok "the state cannot be read: up refuses (rc $RC)" "$(refused "could not be read (the site's Terraform state)")"
+entry; TF_LIST=fail run site.sh up one
+ok "the workspace list cannot be read: up refuses (rc $RC)" "$(refused 'could not be read (the workspace list)')"
+entry; TF_WS=yes TF_SELECT=fail run site.sh up one
+ok "the workspace cannot be selected: up refuses (rc $RC)" "$(refused 'could not be selected')"
+# The ups that must still work.
+entry; run site.sh up one
+ok "control: the first up of a new site (no workspace, no entry) goes on to the apply" "$(went_on)"
+entry; TF_WS=yes run site.sh up one
+ok "control: a re-run after a failed first apply (a workspace, no state, no entry) goes on" "$(went_on)"
+entry "$H" '{"script":"site-one"}'; TF_WS=yes TF_HOLD=old run site.sh up one
+ok "control: a state from before data_hold holds nothing" "$(went_on)"
+entry "$H" '{"script":"site-one","data_hold":""}'; TF_WS=yes run site.sh up one
+ok "control: an empty hold in both records holds nothing" "$(went_on)"
+
+# up.sh stops at the held site and says which. Its site loop, as written, with site.sh refusing.
+awk '/^# #5088: site.sh up refuses a held site/{f=1} f{print} f&&/^done/{exit}' "$T/root/deploy/wfp/up.sh" > "$T/loop.sh"
+[ -s "$T/loop.sh" ] || grep '^for s in $SITES; do "$WFP/site.sh" up' "$T/root/deploy/wfp/up.sh" > "$T/loop.sh"
+printf '#!/bin/sh\necho "site $1 $2"\n[ "$2" != one ] || exit 2\n' > "$T/bin/site.sh"; chmod +x "$T/bin/site.sh"
+OUT=$(SITES="one two" WFP="$T/bin" bash -c 'set -euo pipefail; . "$1"; echo "after the loop"' _ "$T/loop.sh" 2>&1); RC=$?
+ok "up.sh stops at the held site with its exit status, and names it (rc $RC)" "$([ "$RC" = 2 ] && [ "$(says 'up.sh: STOPPED at site one (site.sh up exit 2')" = 1 ] && [ "$(says 'site up two')" = 0 ] && [ "$(says 'after the loop')" = 0 ] && echo 1 || echo 0)"
+echo "$fails failing check(s)"
+exit "$fails"
