@@ -1713,7 +1713,19 @@ live('#4879 mysql2: a statement refused because the connection is closed was nev
 	const closed = "Can't add new command when connection is in closed state";
 	globalThis.__mysql2 = () => ({ query: async () => { throw Object.assign(new Error(closed), { fatal: true }); }, end: async () => {}, destroy: () => {} });
 	const r = await requestOf(t, [W], '../mysql-bridge.js?fake');
-	assert.deepEqual([r.status, r.loss, r.replies[0].error], [200, null, closed]);
+	assert.deepEqual([r.status, r.loss, r.replies[0].error], [503, 'none', closed]);
+});
+live('#5127 mysql2: a closed connection after a saved write of the same request: 500 unknown', async (t) => {
+	let calls = 0;
+	globalThis.__mysql2 = () => ({
+		query: async () => {
+			if (calls++) throw Object.assign(new Error("Can't add new command when connection is in closed state"), { fatal: true });
+			return [{ affectedRows: 1, insertId: 0 }, undefined];
+		},
+		end: async () => {}, destroy: () => {},
+	});
+	const r = await requestOf(t, [W, W], '../mysql-bridge.js?fake');
+	assert.deepEqual([r.status, r.loss, r.replies.map((x) => x.ok)], [500, 'unknown', [true, false]]);
 });
 
 // A row of 16 MiB or more: the client cannot read it, and the read fails each time.
