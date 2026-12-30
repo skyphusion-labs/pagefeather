@@ -44,6 +44,7 @@ before(() => {
 	// Both drivers get the CHECK patch (pagefeather#5169): 'unpatched' is the driver without the list.
 	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-check-rows'), 0, 'the CHECK patch applies too');
 	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-column-order'), 0, 'the column order patch applies too');
+	assert.equal(patch(join(drivers.patched, engineFile), 'patch-drop-self-ref'), 0, 'the drop patch applies too');
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
@@ -1499,5 +1500,55 @@ test('a temporary table moves a column too', { skip }, async () => {
 	const o = await seeded(SETUP);
 	const r = await run(o, ['CREATE TEMPORARY TABLE tt (a int, b int)', 'ALTER TABLE tt ADD w int FIRST', 'INSERT INTO tt VALUES (1, 2, 3)', 'SELECT w, a, b FROM tt'], { mode: 'native' });
 	assert.deepEqual(r.results[3].rows, [['1', '2', '3']], JSON.stringify(r.results));
+	o.close();
+});
+
+// ---- #5189: DROP TABLE of a table with a key on itself. ----
+const SELF = 'CREATE TABLE s (id int PRIMARY KEY, up int, FOREIGN KEY (up) REFERENCES s (id))';
+const SELF_ROWS = 'INSERT INTO s VALUES (1, NULL), (2, 1)';
+
+for (const mode of ['list', 'plain']) {
+	test(`DROP TABLE works for a table whose rows its own key points at (${mode})`, { skip }, async () => {
+		const wrong = [];
+		for (const setup of [
+			[SELF, SELF_ROWS],
+			['CREATE TABLE s (id int PRIMARY KEY, up int NOT NULL, FOREIGN KEY (up) REFERENCES s (id))', 'INSERT INTO s VALUES (1, 1), (2, 1)'],
+			['CREATE TABLE s (a int, b int, pa int, pb int, PRIMARY KEY (a, b), FOREIGN KEY (pa, pb) REFERENCES s (a, b))', 'INSERT INTO s VALUES (1, 1, NULL, NULL), (2, 2, 1, 1)'],
+		]) {
+			const o = await seeded(SETUP);
+			const r = await fkRun(o, [...setup, 'DROP TABLE s', SELF, SELF_ROWS], { mode });
+			if (!r.ok.every((ok) => ok === 'ok')) wrong.push([setup[0], r.results]);
+			o.close();
+		}
+		assert.deepEqual(wrong, []);
+	});
+
+	test(`DROP TABLE takes the parent before the child, and a chain in any order (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		const r = await fkRun(o, [
+			'CREATE TABLE s (id int PRIMARY KEY)',
+			'CREATE TABLE m (id int PRIMARY KEY, sid int NOT NULL, FOREIGN KEY (sid) REFERENCES s (id))',
+			'CREATE TABLE l (mid int NOT NULL, FOREIGN KEY (mid) REFERENCES m (id))',
+			'INSERT INTO s VALUES (1)', 'INSERT INTO m VALUES (1, 1)', 'INSERT INTO l VALUES (1)',
+			'DROP TABLE s, m, l',
+			'CREATE TABLE s (id int PRIMARY KEY)',
+		], { mode });
+		assert.deepEqual(r.ok, r.ok.map(() => 'ok'), JSON.stringify(r.results));
+		o.close();
+	});
+
+	test(`a DROP TABLE that another table refuses leaves the rows as they were (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		await fkRun(o, [SELF, SELF_ROWS, 'CREATE TABLE c (sid int, FOREIGN KEY (sid) REFERENCES s (id))', 'INSERT INTO c VALUES (1)'], { mode });
+		const r = await fkRun(o, ['DROP TABLE s', 'SELECT id, up FROM s ORDER BY id'], { mode });
+		assert.deepEqual([r.ok[0], r.results[1].rows], ['no', [['1', null], ['2', '1']]], JSON.stringify(r.results));
+		o.close();
+	});
+}
+
+test('DROP TABLE of a temporary table leaves the rows of a table of the same name', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const r = await run(o, [SELF, SELF_ROWS, 'CREATE TEMPORARY TABLE s (x int)', 'DROP TABLE s', 'SELECT id, up FROM s ORDER BY id'], { mode: 'native' });
+	assert.deepEqual(r.results[4].rows, [['1', null], ['2', '1']], JSON.stringify(r.results));
 	o.close();
 });
