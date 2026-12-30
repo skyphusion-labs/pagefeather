@@ -145,12 +145,12 @@ jobs:
           # fetch.sh (#457): THEMES, the unpinned-slug refusal, the SHA, link and parent-theme refusals.
           bash tests/plugins/fetch-test.sh
           # pc1202 harness (#1649): classifier and cause order, the operator token on /_ paths only, masking and the canary scan, the known-bad fixture's gate, and the runner against a fake WordPress.
-          python3 -I tests/plugins/pc_test.py
+          python3 -I tests/plugins/pc_test.py --mutants
           # pc1202 live event reader (fixture replies, no live call) and the early-cut feature executors (canned pages).
           python3 -I tests/plugins/pc_events_test.py
           python3 -I tests/plugins/pc_features_test.py
           # pc1202 S2-ONE: the row of a plugin whose deploy failed and rolled back (cause from the site's own Worker log; fake API, no live call).
-          python3 -I tests/plugins/pc_deploy_row_test.py
+          python3 -I tests/plugins/pc_deploy_row_test.py --mutants
   ci-box:
     # tools/box throwaway box tool (#1327), in 3 parts that run in parallel (#2691): ci-box, ci-box2 and ci-box3, each 15 min or less. One part was 29.4 to
     # 29.8 min (runs 49761051607 and 49772180608; measured before #2633: p50 46.9 min over 15 successful runs, jobs API, 2026-12-15). The plan is
@@ -686,8 +686,8 @@ jobs:
       - name: The rehearsal gate judges a PR body from the event payload (#3474)
         # tests/ci/rehearsal_gate.py is the check behind .github/workflows/rehearsal-gate.yml: a PR that changes tests/conformance,
         # tools/box or deploy/azure-mysql needs a `## Rehearsal` section (a run against the real dependency) or `rehearsal: none -- <reason>`.
-        # Its test runs the cases and then its mutants in about a second; each mutant must turn a case red. The mutant loop is CI only (AGENTS.md).
-        run: python3 -I tests/ci/rehearsal_gate_test.py
+        # Its test runs the cases and then its mutants in about a second; each mutant must turn a case red. The step passes --mutants; a run without it leaves them out (#5046).
+        run: python3 -I tests/ci/rehearsal_gate_test.py --mutants
       - name: The DCO check reads every commit of a pull request (#5024)
         # tests/ci/dco_check.py is the check behind .github/workflows/dco.yml. Offline: a fake API and one local server.
         run: python3 -I tests/ci/dco_check_test.py
@@ -1844,7 +1844,7 @@ jobs:
       - name: The cibox-run mutants, every box path decision proven by a planted defect (#2692, #2812)
         # tests/ci/cibox_run_test.py plants a defect in each cibox-run path decision and demands a failure. It sets its own git env
         # (no auto maintenance, no auto gc: #2744), so the step carries none. Moved out of the ci split gate step of ci-rest-a, unchanged.
-        run: python3 -I tests/ci/cibox_run_test.py
+        run: python3 -I tests/ci/cibox_run_test.py --mutants
   ci-rest-b:
     # Steps 1 to 20 of the old ci-rest-b: the loaders, rulesets and the WfP reference tests (386 s median), with the Terraform provider cache (#2635).
     # About 8.0 min (step medians, as above). The old ci-rest-b took 13 to 14 min.

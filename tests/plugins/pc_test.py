@@ -1357,7 +1357,11 @@ MUTANTS = (
     ("marker-any-path", "PC-CLOCK T1: find_marker takes the newest row with ANY path, not the marker's", "tests/plugins/pc_events.py", 'if x.get("path") == "/" + token + "/"]', 'if isinstance(x.get("path"), str)]'),
     ("base-stray", "an active base plugin is still stray", "tests/plugins/pc_run.py", "if s not in CONTROLS and s not in keep_on]", "if s not in CONTROLS]"),
 )
-if not os.environ.get("PC_NO_MUTANTS"):
+# A mutation suite runs in GitHub CI only (#5046): the step passes --mutants, and tests/ci/ci_split.py pins that. A mutant copy gets no flag.
+if "--mutants" not in sys.argv[1:]:
+    if not os.environ.get("PC_NO_MUTANTS"):
+        print("mutants: left out %d (CI passes --mutants)" % len(MUTANTS))
+else:
     import concurrent.futures
     def run_copy(name, edit):
         root = tempfile.mkdtemp(prefix="pcmut-")
@@ -1394,6 +1398,8 @@ if not os.environ.get("PC_NO_MUTANTS"):
     for (n, d_, *_), (_, verdict, info) in zip(MUTANTS, res):
         print("  MUTANT %-20s %-58s %s %s" % (n, d_, "RED" if verdict == "RED" else "STAYED GREEN" if verdict == "GREEN" else verdict, info))
         check("mutation: %s (%s) goes RED" % (n, d_), verdict, "RED")
+    print("mutants: ran %d of %d in the list" % (len(res), len(MUTANTS)))
+    check("mutation: every mutant of the list ran", len(res), len(MUTANTS))
 
 print("%d failing case(s)" % fails)
 sys.exit(1 if fails else 0)
