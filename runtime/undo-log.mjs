@@ -299,6 +299,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			return [];
 		}
 	};
+	const noTable = (e) => /no such table/i.test(String((e && e.message) || e));
 	const r2ForgetOf = (db, req) => {
 		if (!req) return;
 		try {
@@ -609,18 +610,19 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		}
 		deferred = again.concat(deferred);
 	}
-	// inRun (#4568): a send of a cron run. What a later rollback would restore or delete is dropped with the rows kept here.
+	// The file records go with the rows kept here, at every point (#4997): a record that stayed would let a later rollback
+	// delete a file that a kept row names. inRun (#4568): a send of a cron run, which drops its plugin holds too.
 	function frameKeep(db, state, storage, logOn = false, inRun = false) {
 		atOnce(storage, () => {
 			// The row holds the point count, which a proof of rollback reads.
 			frameRow(db, armedReq, state);
 			setIdle(db);
 			own(db.exec('DELETE FROM _wp_undo'));
-			if (inRun) {
-				// Not caught: a record that stayed would let a later job's rollback delete a file that a kept row names (#4997).
-				own(db.exec('DELETE FROM _wp_plugin_hold WHERE req = ?', armedReq));
-				own(db.exec(R2_DDL));
+			if (inRun) own(db.exec('DELETE FROM _wp_plugin_hold WHERE req = ?', armedReq));
+			try {
 				own(db.exec('DELETE FROM _wp_frame_r2 WHERE req = ?', armedReq));
+			} catch (e) {
+				if (!noTable(e)) throw e; // no table yet: nothing was recorded
 			}
 			if (logOn) setActive(db, true);
 		});
@@ -898,7 +900,6 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			counts.points++;
 			forgetLostTxn();
 			flushDeferred(inLeg); // in a cron run no hold is left, so a held options-cache set is true now
-			r2ForgetOf(db, armedReq); // #1039: what is kept at a point keeps its files (a kept row may point at them)
 		},
 		/**
 		 * #1039: an armed request created this R2 key (index.js asks only for a key that did not exist, BEFORE the put).
@@ -1011,6 +1012,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 					phpClose(db, null);
 					if (frameOpen) setActive(db, true);
 				}
+				const keptHere = frameOpen; // frameKeep drops the file records itself
 				if (frameOpen) frameKeep(db, 'kept', null); // already inside the transaction
 				else if (armedReq && points > 0) frameRow(db, armedReq, 'kept');
 				// #4862: a forgotten transaction can leave the log active (a ROLLBACK TO after a commit point). Off now, or a
@@ -1021,7 +1023,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				}
 				// The frame is kept, or this request never opened one. Drop the snapshot so recovery does not undo a finish.
 				discardPluginHolds(db, armedReq);
-				r2ForgetOf(db, armedReq); // #1039: a finished request keeps its files
+				if (!keptHere) r2ForgetOf(db, armedReq); // #1039: a finished request keeps its files
 			};
 			const writes = !!txnFrames || txnForgot || frameOpen || (armedReq && points > 0);
 			try {
@@ -1166,7 +1168,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 						// #4568: a cron run (req cron-...) with points kept rows before this frame, so it is not named rolled back.
 						own(db.exec("UPDATE _wp_frame SET state = CASE WHEN req LIKE 'cron-%' AND points > 0 THEN 'kept' ELSE 'rolled-back' END, undone = ? WHERE req = ?", n, req));
 					}
-				} catch {
+				} catch (e) {
+					if (!noTable(e)) throw e; // #4997: the transaction rolls back, and the next recovery runs whole
 					// frames were never on here
 				}
 			});

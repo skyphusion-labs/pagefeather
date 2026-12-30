@@ -112,9 +112,11 @@ export async function cronFrame(frame, fn, x, mail = null) {
 			// #4997: the files the run made go with its rows, or "rolled back" is not claimed (as in php-request.mjs, #1039).
 			let filesGone = true;
 			try { if (rb?.r2?.length) filesGone = await x.deleteFrameR2(rb.req, rb.r2); } catch (e) { filesGone = false; console.log(JSON.stringify({ m: 'frame-r2-delete-failed', error: String((e && e.message) || e).slice(0, 160) })); }
-			if (myEpoch !== x.runEpoch()) return { ended: true, cleaned: false }; // the lock ended this run during the delete
+			const ended = myEpoch !== x.runEpoch(); // the lock ended this run during the delete
 			const rolledBack = !!filesGone && frameProvesRollback(fr);
-			console.log(JSON.stringify({ '@event': x.WRITE_LOSS_EVENT, m: x.WRITE_LOSS_EVENT, kind: 'cron', failed: legLost, rolledBack, undone: rb ? rb.undone : null, path: '(cron leg)' }));
+			// An ended run is counted here too: nothing else writes its loss.
+			console.log(JSON.stringify({ '@event': x.WRITE_LOSS_EVENT, m: x.WRITE_LOSS_EVENT, kind: 'cron', failed: legLost, rolledBack, undone: rb ? rb.undone : null, path: '(cron leg)', ...(ended ? { why: 'run-ended' } : {}) }));
+			if (ended) return { ended: true, cleaned: false };
 			out = { ...(out || {}), cleaned: false, lostWrites: legLost, rolledBack };
 			x.dropRuntime(); // the runtime saw the failure; the next leg boots a new one
 		}

@@ -848,3 +848,47 @@ test('#4997 a recovery that runs again after a failed restore still hands over t
 	const { second } = await restartTwice();
 	assert.deepEqual(second?.r2, ['uploads/job2.jpg']);
 });
+
+// Finding 1 of the #4997 review: a DDL point keeps rows too, so it drops the file records with them, or stops.
+for (const [name, cron] of [['a cron run', true], ['a page request', false]]) {
+	test(`#4997 a DDL point that cannot drop the file records does not keep a row and hand its file to the delete (${name})`, async () => {
+		const s = site();
+		await s.start('cron-1');
+		if (cron) s.u.cronLeg(s.storage);
+		makeFile(s, 'uploads/kept.jpg');
+		s.ctl.failOn = /DELETE FROM _wp_frame_r2/;
+		assert.throws(() => s.u.commitPoint(s.db, 'ddl'));
+		s.ctl.failOn = null;
+		s.write("UPDATE t SET v = 'later' WHERE id = 1");
+		const rb = s.u.rollbackFrame(s.db, s.storage);
+		assert.deepEqual([s.value(), rb.r2], ['v7200', ['uploads/kept.jpg']], 'the row and its file go together');
+	});
+}
+
+// Finding 2: the delete itself stops in index.js (#4902, php-lock.test.mjs). The cron leg must still count its loss.
+test('#4997 a cron run that the lock ends during the delete counts its loss once', async () => {
+	const s = site();
+	let epoch = 1;
+	const r = failingRun(s, { runEpoch: () => epoch, deleteFrameR2: async () => { epoch = 2; return false; } });
+	const { out, lines } = await quietLeg(s, async () => { makeFile(s, 'uploads/a.jpg'); r.fail(); return {}; }, r.over);
+	assert.equal(out.ended, true);
+	const loss = lines.filter((line) => line.includes('"kind":"cron"')).map((line) => JSON.parse(line));
+	assert.deepEqual(loss.map((l) => [l.why, l.failed, l.rolledBack]), [['run-ended', 1, false]]);
+});
+
+// Finding 3: only a missing frame table is passed over; another failure rolls the whole recovery back.
+for (const [name, statement] of [['SELECT', /SELECT req FROM _wp_frame WHERE state = 'open'/], ['UPDATE', /UPDATE _wp_frame SET state = CASE/]]) {
+	test(`#4997 a failing ${name} of the frame row in a recovery leaves the recovery to run whole`, async () => {
+		const s = site();
+		await s.start('r1');
+		s.write("UPDATE t SET v = 'new' WHERE id = 1");
+		const next = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true });
+		s.ctl.failOn = statement;
+		assert.throws(() => next.recover(s.db, s.storage));
+		s.ctl.failOn = null;
+		assert.equal(s.value(), 'new', 'nothing was undone');
+		assert.equal(next.recover(s.db, s.storage).req, 'r1');
+		assert.equal(s.value(), 'v7200');
+		assert.equal(next.status(s.db, 'r1').state, 'rolled-back');
+	});
+}

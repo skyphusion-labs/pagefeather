@@ -711,6 +711,8 @@ On b-dosql, one timed cron run does a few jobs: Action Scheduler actions and WP-
 - The next job starts a new rollback point. A failure in it rolls back that job only, also when an earlier job sent something.
 - A run that kept writes after a send does not answer that it rolled back.
 - A rollback also deletes the media files that the rolled-back jobs made. If a delete fails, the run does not answer that it rolled back, and the file can stay in the bucket.
+- A file that is made after a boundary, with no database write after it, stays in the bucket after a failure. No database row names it.
+- If the lock ends a run while it deletes these files, it deletes no more of them. They stay in the bucket.
 - A PHP transaction still works after a send: `ROLLBACK` undoes its own writes.
 
 What is not covered:
