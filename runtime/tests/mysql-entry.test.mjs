@@ -18,9 +18,14 @@ const engine = moduleUrl(`
 `);
 const mysql2 = moduleUrl(`
 	export let attempts = 0;
+	export const sent = [];
+	export const hang = { sql: null };
 	export async function createConnection() {
 		attempts++;
-		return { query: async () => [{ affectedRows: 1 }], async end() {} };
+		return {
+			query: ({ sql }) => { sent.push(sql); return sql === hang.sql ? new Promise(() => {}) : Promise.resolve([{ affectedRows: 1 }]); },
+			async end() {}, destroy() {},
+		};
 	}
 `);
 const hook = registerHooks({
@@ -76,6 +81,36 @@ test('#4320 full bridge refuses before opening mysql2', async () => {
 		assert.equal((await fullBridge.mysqlQuery(pooled, { mysql: 'SELECT 1' })).ok, true);
 		assert.equal(driver.attempts, 1);
 	} finally { await fullBridge.mysqlEnd(); }
+});
+
+test('#5027 mysql2: a query timeout in our transaction fails the rest of the run', async (t) => {
+	t.mock.method(console, 'log', () => {});
+	const env = { ...pooled, DB_QUERY_TIMEOUT_MS: '30' };
+	const send = (mysql, more) => fullBridge.mysqlQuery(env, { mysql, ...more });
+	for (const clear of [fullBridge.mysqlReset, fullBridge.mysqlAbandon, fullBridge.mysqlEnd]) {
+		for (const fatal of [false, true]) {
+			driver.sent.length = 0;
+			assert.equal((await send('START TRANSACTION', { ours: true })).ok, true);
+			driver.hang.sql = 'INSERT INTO t VALUES (2)';
+			assert.equal((await send(driver.hang.sql)).ok, false);
+			driver.hang.sql = null;
+			const later = await send('INSERT INTO t VALUES (3)');
+			assert.deepEqual([later.ok, later.errno], [false, 2013]);
+			const settled = await fullBridge.mysqlSettle(fatal);
+			if (fatal) assert.deepEqual(settled, { rolledBack: true });
+			else assert.deepEqual([settled.failed, settled.unknown], [true, true]);
+			assert.deepEqual(driver.sent, ['START TRANSACTION', 'INSERT INTO t VALUES (2)'], 'nothing more is sent');
+			await clear();
+			assert.equal((await send('SELECT 1')).ok, true, clear.name);
+		}
+	}
+	// With no transaction of ours, the run goes on, as before.
+	await fullBridge.mysqlEnd();
+	driver.hang.sql = 'SELECT 2';
+	assert.equal((await send('SELECT 2')).ok, false);
+	driver.hang.sql = null;
+	assert.equal((await send('SELECT 3')).ok, true);
+	await fullBridge.mysqlEnd();
 });
 
 test('#4320 entry fetch guards', async () => {

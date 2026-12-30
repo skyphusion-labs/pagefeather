@@ -49,12 +49,15 @@ export function runSettle(dbHandler, onDiscard) {
 	const mine = generationOf(dbHandler);
 	return async (failed = false) => {
 		if (!dbHandler || typeof dbHandler.settle !== 'function') return null;
-		if (mine !== generationOf(dbHandler)) {
+		const stopEnded = () => {
+			if (mine === generationOf(dbHandler)) return;
 			console.log(JSON.stringify({ m: 'db-settle-ended-run', failed }));
 			// The shape of pure.mjs RunEnded. This file imports nothing: tests load it on its own.
 			throw Object.assign(new Error('this PHP run was ended: nothing is committed or rolled back for it'), { runEnded: true });
-		}
+		};
+		stopEnded();
 		const out = await dbHandler.settle(failed);
+		stopEnded(); // the run can end during the wait: onDiscard would touch the next run's state
 		return out && (out.rolledBack || out.failed) ? { ...out, dropped: onDiscard?.() } : out;
 	};
 }

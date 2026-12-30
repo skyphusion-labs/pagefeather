@@ -2,7 +2,7 @@
 import { phpRunFailed } from '../db-lifecycle.mjs';
 import { __private__dont__use } from '@php-wasm/universal';
 import { offerWhenDrained, reuseOn } from '../memory-reuse.mjs';
-import { objectCacheBulkChange } from './object-cache.mjs';
+import { objectCacheBulkChange, ocReqBegin } from './object-cache.mjs';
 import { stopEndedRun } from './pure.mjs';
 
 // #3819: PHP can hold 4,096 files open (the loader's FS.MAX_OPEN_FDS). The rest is room for the files one run opens itself.
@@ -109,6 +109,7 @@ export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRunti
 	return withPhp(async () => {
 		const epochAtStart = runEpoch?.();
 		const settle = takeSettle?.(); // #5027
+		ocReqBegin(oc); // #5027: so that a rollback drops what this run cached
 		// #3851, #3965: the command can change the database past WordPress's cache calls, so the cache starts again on both sides.
 		if (!(await objectCacheBulkChange(oc))) return { exit: 1, stdout: '', stderr: 'The object cache token could not be changed, so the command did not run.' };
 		stopEndedRun(epochAtStart, runEpoch?.()); // #4960: before the next run's runtime is dropped and a boot starts
@@ -123,7 +124,7 @@ export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRunti
 				// #5027: a crash, the wall timeout (124), a fatal error and out of memory roll back.
 				const { crashed, ...answer } = result;
 				result = answer;
-				const settled = await settle?.(crashed || result.exit === 124 || phpRunFailed({ exitCode: result.exit, errors: result.stderr }));
+				const settled = await settle?.(crashed || result.exit === 124 || phpRunFailed({ exitCode: result.exit, errors: result.stderr }, booted.php[__private__dont__use]?.pfGrowRefused));
 				if (settled?.failed) result = { ...result, exit: result.exit || 1, stderr: `${result.stderr || ''}The last database COMMIT failed, so changes may be lost.\n` };
 			} catch (e) {
 				thrown = String((e && e.message) || e).slice(0, 200);

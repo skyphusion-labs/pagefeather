@@ -56,6 +56,9 @@ function skyphusion_worker_call( $json ) {
 			if ( $rolled ) {
 				$CONN->exec( 'ROLLBACK' );
 			}
+			if ( $reply instanceof Throwable ) {
+				throw $reply;
+			}
 			return json_encode( $reply );
 		}
 		$st = $CONN->query( $sql );
@@ -450,6 +453,66 @@ function at_shutdown() {
 }
 at_shutdown();
 
+// ---- The owner of autocommit off ------------------------------------------------
+fresh();
+$a = new $class();
+$b = new $class();
+$a->autocommit( false );
+$b->autocommit( true );
+$b->autocommit( false );
+$b->query( INSERT );
+$SENT = array();
+unset( $a );
+check( 'another object turned autocommit off again: the first one ends nothing', $SENT, array() );
+r( 'ROLLBACK' );
+check( 'and the other object can still roll back', committed(), 0 );
+unset( $b );
+
+fresh();
+$a = new $class();
+$a->autocommit( false );
+w( 'SET autocommit = 1' );
+w( OFF );
+r( INSERT );
+$SENT = array();
+unset( $a );
+check( '$wpdb turned autocommit off again: the old object ends nothing', $SENT, array() );
+
+// The destructor calls no method that a subclass can replace, and nothing escapes it.
+eval( 'class Queries_Loudly extends ' . $class . ' {
+	public static $queried = array();
+	public function real_query( $sql ) {
+		self::$queried[] = $sql;
+		return parent::real_query( $sql );
+	}
+}' );
+fresh();
+$m = new Queries_Loudly();
+$m->autocommit( false );
+$m->query( INSERT );
+Queries_Loudly::$queried = array();
+unset( $m );
+check( 'destructor: an overridden real_query() is not called, and the row is kept', array( Queries_Loudly::$queried, committed() ), array( array(), 1 ) );
+fresh();
+$m = new $class();
+$m->autocommit( false );
+$m->query( INSERT );
+$FAIL    = array( 'COMMIT', new Error( 'thrown by the bridge' ) );
+$escaped = null;
+try {
+	unset( $m );
+} catch ( Throwable $e ) {
+	$escaped = $e->getMessage();
+}
+check( 'destructor: a thrown Error does not escape', $escaped, null );
+
+// ---- XA ------------------------------------------------------------------------
+fresh();
+r( OFF );
+$SENT = array();
+check( 'XA START with autocommit off is accepted', w( "XA START 'x1'" ) === false, false );
+check( 'and no transaction is opened before it', $SENT, array( "XA START 'x1'" ) );
+
 // ---- A SET that is not a literal, or that fails ------------------------------
 foreach ( array( 'SET autocommit = @gone', 'SET autocommit = 1, no_such_variable = 1' ) as $set ) {
 	fresh();
@@ -501,7 +564,8 @@ foreach ( array( '/*!40101 SET autocommit=1 */', '/*!50503 CREATE TABLE other (a
 }
 
 // ---- Every implicit commit of the MySQL 8.4 manual --------------------------------
-// The statement is not run (the bridge answers an error): a failed one ends the transaction too.
+// The statement is not run: the bridge answers for MySQL. A refused one can have failed before the commit, so only our own
+// transaction, which was committed first, counts as over then.
 $ends = array(
 	'CREATE SPATIAL REFERENCE SYSTEM 4000 NAME \'a\' DEFINITION \'b\'',
 	'DROP SPATIAL REFERENCE SYSTEM 4000',
@@ -529,21 +593,37 @@ $ends = array(
 	'CREATE INDEX i ON kept (a)',
 );
 foreach ( $ends as $sql ) {
-	foreach ( array( 'autocommit off' => array( START ), 'after BEGIN' => array( 'BEGIN' ) ) as $case => $open ) {
-		fresh();
-		r( OFF );
-		if ( 'BEGIN' === $open[0] ) {
-			w( 'BEGIN' );
+	foreach ( array( 'ran' => array( 'ok' => true, 'affected' => 0 ), 'refused' => array( 'ok' => false, 'error' => 'injected', 'errno' => 1064 ) ) as $how => $reply ) {
+		foreach ( array( 'autocommit off' => array( START ), 'after BEGIN' => array( 'BEGIN' ) ) as $case => $open ) {
+			fresh();
+			r( OFF );
+			if ( 'BEGIN' === $open[0] ) {
+				w( 'BEGIN' );
+			}
+			r( INSERT );
+			$FAIL = array( $sql, $reply );
+			$SENT = array();
+			w( $sql );
+			r( INSERT );
+			r( 'ROLLBACK' );
+			$still = 'refused' === $how && 'BEGIN' === $open[0];
+			$first = START === $open[0] ? array( 'COMMIT', $sql ) : array( $sql );
+			$next  = $still ? array( INSERT, 'ROLLBACK' ) : array( START, INSERT, 'ROLLBACK' );
+			check( "$case, $sql $how: " . ( $still ? 'the transaction stays open' : 'the transaction is over' ), $SENT, array_merge( $first, $next ) );
 		}
-		r( INSERT );
-		$FAIL = array( $sql, array( 'ok' => false, 'error' => 'injected', 'errno' => 1064 ) );
-		$SENT = array();
-		w( $sql );
-		r( INSERT );
-		r( 'ROLLBACK' );
-		$first = START === $open[0] ? array( 'COMMIT', $sql ) : array( $sql );
-		check( "$case, $sql: the transaction is over, and the next write rolls back", $SENT, array_merge( $first, array( START, INSERT, 'ROLLBACK' ) ) );
 	}
+}
+// Real refusals that MySQL does not commit for: nothing of the plugin's transaction is kept.
+foreach ( array( 1064 => 'CREATE TABLE other (a in)', 1273 => 'CREATE TABLE other (a text) COLLATE no_such', 1286 => 'CREATE TABLE other (a int) ENGINE=no_such' ) as $errno => $sql ) {
+	fresh();
+	r( OFF );
+	w( 'BEGIN' );
+	r( INSERT );
+	check( "$errno: refused", w( $sql ), false );
+	check( "$errno: the MySQL error", $CONN ? (int) $CONN->errorInfo()[1] : null, $errno );
+	r( INSERT );
+	r( 'ROLLBACK' );
+	check( "$errno: a refused DDL in the plugin's transaction keeps nothing", committed(), 0 );
 }
 foreach ( array( 'RESET PERSIST', 'CREATE TEMPORARY TABLE t (a int)', 'LOAD DATA INFILE \'f\' INTO TABLE kept', 'CHECKSUM TABLE kept' ) as $sql ) {
 	check( "$sql: no implicit commit", skyphusion_hd_ends_tx( $sql ), false );

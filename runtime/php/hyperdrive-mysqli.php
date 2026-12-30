@@ -240,7 +240,6 @@ class mysqli {
 	public $connect_errno = 0;
 	public $connect_error = null;
 	public static $hd_shutting_down = false; // #5027: see register_shutdown_function above.
-	private $autocommit_off = false; // #5027: this object turned autocommit off.
 	private $pending      = null;
 	private $server       = null;
 	private $charset      = 'utf8mb4';
@@ -281,9 +280,9 @@ class mysqli {
 		$reply         = skyphusion_hd_run( (string) $sql );
 		$after         = skyphusion_hd_txn()['manual'];
 		if ( false === $before && false !== $after ) {
-			$this->autocommit_off = true;
-		} elseif ( false === $after ) {
-			$this->autocommit_off = false;
+			$state          = &skyphusion_hd_txn();
+			$state['owner'] = spl_object_id( $this ); // #5027: this object turned autocommit off.
+			unset( $state );
 		}
 		if ( empty( $reply['ok'] ) ) {
 			return $this->fail( isset( $reply['error'] ) ? $reply['error'] : 'no reply from the Worker', isset( $reply['errno'] ) ? $reply['errno'] : 2006 );
@@ -425,16 +424,20 @@ class mysqli {
 
 	/** Not close(): a subclass can override that one. */
 	public function __destruct() {
-		if ( ! $this->autocommit_off ) {
+		if ( ! $this->owns_autocommit_off() ) {
 			return;
 		}
 		try {
 			if ( ! $this->end_autocommit_off() ) {
 				error_log( 'mysqli: the COMMIT of a destroyed object was refused: ' . $this->error );
 			}
-		} catch ( mysqli_sql_exception $e ) {
+		} catch ( Throwable $e ) {
 			error_log( 'mysqli: the COMMIT of a destroyed object was refused: ' . $e->getMessage() );
 		}
+	}
+
+	private function owns_autocommit_off() {
+		return spl_object_id( $this ) === skyphusion_hd_txn()['owner'];
 	}
 
 	/**
@@ -444,15 +447,15 @@ class mysqli {
 	 * - inside a transaction that the plugin opened. It stays open.
 	 */
 	private function end_autocommit_off() {
-		if ( ! $this->autocommit_off || self::$hd_shutting_down ) {
+		if ( ! $this->owns_autocommit_off() || self::$hd_shutting_down ) {
 			return true;
 		}
-		$this->autocommit_off = false;
-		$state                = skyphusion_hd_txn();
+		$state          = &skyphusion_hd_txn();
+		$state['owner'] = 0;
 		if ( false === $state['manual'] || $state['held'] || ( $state['open'] && ! $state['ours'] ) ) {
 			return true;
 		}
-		return $this->real_query( 'SET autocommit = 1' );
+		return self::real_query( 'SET autocommit = 1' ); // self: a subclass can replace real_query().
 	}
 }
 

@@ -433,6 +433,43 @@ for (const path of Object.keys(ROUTES)) {
 	}
 }
 
+for (const path of ['/_activate?plugin=a/a.php', '/_install']) {
+	test(`#5027 ${path} in a new isolate: a rollback drops what the run cached`, async (t) => {
+		let state_;
+		const r = await operated(t, path, (state) => {
+			state_ = state;
+			state.oc.objectCache.set('options:alloptions', { v: 'x', n: 1 });
+			state.oc.ocReq?.writes.add('options:alloptions'); // what an object cache set does
+			return { exitCode: 255 };
+		}, { rolledBack: true });
+		await r.answer.catch(() => {});
+		assert.equal(state_.oc.objectCache.has('options:alloptions'), false);
+	});
+}
+
+// The lock can end a run while its settle waits: the runtime is then the next run's.
+for (const [name, path] of [['/_activate', '/_activate?plugin=a/a.php'], ['a page request', null]]) {
+	test(`#5027 ${name}: a run that ends during the settle does not drop the next run's runtime`, async (t) => {
+		let drops = 0;
+		const fail = (state) => {
+			state.dropRuntime = () => { drops++; };
+			throw new Error('PHP crashed');
+		};
+		const answer = request(t, {}, null, undefined, async (state) => {
+			state.dbHandler = { ...bridge([]), settle: async () => { state.runEpoch++; return null; } };
+			const booted = await state.rt.bootPromise;
+			if (!path) {
+				booted.handler.request = async () => fail(state);
+				return null;
+			}
+			booted.php.run = async () => fail(state);
+			return { env: { SPIKE_TOKEN: 's' }, req: new Request(ORIGIN + path, { method: 'POST' }) };
+		});
+		await assert.rejects(answer, { runEnded: true });
+		assert.equal(drops, 0);
+	});
+}
+
 // The page path: handler.request resolves also after a fatal error; a throw is a crash.
 for (const [name, [end, failed]] of Object.entries(OUTCOMES)) {
 	test(`#5027 a page request: ${name} tells the bridge failed=${failed}`, async (t) => {
@@ -481,7 +518,7 @@ for (const [name, settled, kept] of [['committed', null, false], ['rolled back',
 // WP-CLI: the handle is taken inside the run.
 const piece = (text) => new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(text)); c.close(); } });
 const command = (exit, stderr = '') => async () => ({ stdout: piece(''), stderr: piece(stderr), exitCode: exit });
-async function wpCli(t, cli, { settled = null, during } = {}) {
+async function wpCli(t, cli, { settled = null, during, refused } = {}) {
 	t.mock.method(console, 'log', () => {});
 	const calls = [];
 	const dbHandler = bridge(calls, settled);
@@ -489,7 +526,7 @@ async function wpCli(t, cli, { settled = null, during } = {}) {
 	const run = runSiteWpCli(['option', 'get', 'x'], {}, ORIGIN, {
 		oc: { objectCache: new Map(), objectCacheBytes: 0 }, withPhp: (fn) => fn(), runEpoch: () => epoch, dropRuntime() {}, dropRuntimeIdle() {},
 		takeSettle: () => runSettle(dbHandler),
-		boot: async () => ({ php: { mkdir() {}, writeFile() {}, cli: async (...a) => { if (during) { endDbRun(dbHandler); epoch++; } return cli(...a); } } }),
+		boot: async () => ({ php: { [__private__dont__use]: { pfGrowRefused: refused }, mkdir() {}, writeFile() {}, cli: async (...a) => { if (during) { endDbRun(dbHandler); epoch++; } return cli(...a); } } }),
 	});
 	return { run, calls };
 }
@@ -507,6 +544,11 @@ for (const [name, cli, failed] of [
 		assert.deepEqual(r.calls, [failed]);
 	});
 }
+test('#5027 WP-CLI: a refused memory growth is out of memory, also with the message past the kept output', async (t) => {
+	const r = await wpCli(t, command(1, 'x'.repeat(70 * 1024)), { refused: 1 << 20 });
+	await r.run;
+	assert.deepEqual(r.calls, [true]);
+});
 test('#5027 WP-CLI: a failed last COMMIT is exit 1 and says so', async (t) => {
 	const out = await (await wpCli(t, command(0), { settled: COMMIT_LOST })).run;
 	assert.equal(out.exit, 1);

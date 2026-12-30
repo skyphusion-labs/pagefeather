@@ -47,6 +47,7 @@ function &skyphusion_hd_txn() {
 		'ours'   => false,
 		'locked' => false, // LOCK TABLES: its UNLOCK TABLES commits.
 		'held'   => false, // The bridge's connection keeps the session (direct MySQL): autocommit off needs no help.
+		'owner'  => 0, // The mysqli object that turned autocommit off (its object id). Its close() may turn it on again.
 	);
 	return $state;
 }
@@ -135,6 +136,9 @@ function skyphusion_hd_txn_set( $list ) {
 			$state['open'] = false;
 		}
 		$state['manual'] = $manual;
+	}
+	if ( false === $state['manual'] ) {
+		$state['owner'] = 0; // Autocommit is on again, by whoever: no object has anything left to end.
 	}
 }
 
@@ -256,7 +260,7 @@ function skyphusion_hd_call( $sql ) {
 			return $reply;
 		}
 	}
-	if ( $emulate && ! $state['open'] && ! $ends && ! skyphusion_hd_is( 'begin|start|commit|rollback|set|use|show|lock|unlock', $head ) ) {
+	if ( $emulate && ! $state['open'] && ! $ends && ! skyphusion_hd_is( 'begin|start|commit|rollback|set|use|show|lock|unlock|xa', $head ) ) {
 		$begin = skyphusion_hd_send( 'START TRANSACTION', true );
 		if ( empty( $begin['ok'] ) ) {
 			return $begin; // The statement is not sent: on its own it would be committed at once.
@@ -272,8 +276,9 @@ function skyphusion_hd_call( $sql ) {
 			$state['open'] = false;
 		}
 	}
-	// An implicit commit comes before the statement runs, so a failed one has ended the transaction too.
-	if ( $ends ) {
+	// A refused statement can fail before the implicit commit (a parse error): the plugin's transaction is then still open.
+	// MySQL does not say which, so ours counts as ended (it was committed above) and the plugin's as open.
+	if ( $ends && ( ! empty( $reply['ok'] ) || $state['ours'] ) ) {
 		$state['open'] = false;
 	}
 	if ( skyphusion_hd_is( 'lock' . SKYPHUSION_HD_GAP . 'tables?', $head ) ) {

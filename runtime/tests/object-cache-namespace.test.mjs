@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { ocSettle, OBJECT_CACHE_BYTES, OC_TOKEN_STORAGE_KEY, attachOcToken, objectCacheBulkChange, ocL2LogReset, ocRedisLogReset, objectCacheOp, ocReqBegin, ocReqForget } from '../index/object-cache.mjs';
 import { dropOptionsGroup } from '../index/db-bridge.mjs';
 import { runSiteWpCli } from '../index/runtime-life.mjs';
+import { runSettle } from '../db-lifecycle.mjs';
+import { engineSrc } from './engine-src.mjs';
 import { OC_L2_TTL_CEILING_S, ocL2Key, ocNamespace } from '../index/pure.mjs';
 import { REDIS_MAX_BODY_BYTES, REDIS_MAX_REPLY_CHARS, REDIS_READ_BUDGET_MS, REDIS_READ_WORST_CASE_MS, REDIS_READS_PER_REQUEST, REDIS_TIMEOUT_MS } from '../index/redis-object-cache.mjs';
 
@@ -611,6 +613,39 @@ for (const backend of ['kv', 'redis']) {
 		assert.equal(out.exit, 1);
 	});
 }
+
+// #5027: approach A has no token in its L2 keys, so only the rollback itself takes back what a WP-CLI run cached.
+test('#5027 wp-cli: a rolled back command keeps nothing in the persistent store', async (t) => {
+	t.mock.method(console, 'log', () => {});
+	const kv = kvStore();
+	const env = envOn(KV, { kv }, siteVars('alpha'));
+	let cached = null;
+	const oc = { objectCache: new Map(), objectCacheBytes: 0 };
+	const G = 'options:alloptions';
+	const op = (o) => objectCacheOp(o, () => env, oc, { ocCalls: 0, ocHits: 0, l2N: 0, l2Ms: 0, l2Hits: 0, ocGroups: {} }, () => null, 'i');
+	const piece = () => new ReadableStream({ start(c) { c.close(); } });
+	const cli = async () => {
+		await op({ op: 'set', k: G, v: 'cm9sbGVkIGJhY2s=', ttl: 300 });
+		await ocSettle(oc);
+		cached = kv.m.size;
+		return { stdout: piece(), stderr: piece(), exitCode: 0 };
+	};
+	await runSiteWpCli(['option', 'get', 'x'], {}, 'https://alpha.example.com', {
+		oc, withPhp: (fn) => fn(), dropRuntime() {}, dropRuntimeIdle() {},
+		takeSettle: () => runSettle({ settle: async () => ({ rolledBack: true }) }, () => ocReqForget(oc, () => env)),
+		boot: async () => ({ php: { mkdir() {}, writeFile() {}, cli } }),
+	});
+	await ocSettle(oc);
+	assert.equal(cached, 1, 'the run cached it');
+	assert.equal(kv.m.size, 0);
+});
+
+test('#5027 wp-cli and cron take the same settle, which drops what a rolled back run cached', () => {
+	const entry = engineSrc();
+	assert.match(entry, /const takeSettle = \(\) => runSettle\(dbHandler, \(\) => ocReqForget\(oc, \(\) => ENV\)\);/);
+	assert.match(entry, /const cronCtx = \{[\s\S]*?\n\ttakeSettle,[\s\S]*?\n\};/);
+	assert.match(entry, /const wpCliRuntime = \{.*\btakeSettle \};/);
+});
 
 // pagefeather#4015: a start where the persistent cache is not in use drops the token, whatever the reason.
 for (const backend of ['kv', 'redis']) {

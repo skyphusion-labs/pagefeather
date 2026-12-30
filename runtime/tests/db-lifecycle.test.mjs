@@ -136,6 +136,14 @@ test('withDbRun: a run that did not settle itself commits; a failed COMMIT there
 	assert.deepEqual(ok.calls, [false]);
 	await assert.rejects(withDbRun(settling({ failed: true, error: 'server has gone away' }), async () => 7), /last database COMMIT failed: server has gone away/);
 });
+test('#5027 runSettle: a run that ends during the wait is not the one to drop anything for', async (t) => {
+	t.mock.method(console, 'log', () => {});
+	const b = settling();
+	let n = 0;
+	b.settle = async () => { endDbRun(b); return { rolledBack: true }; };
+	await assert.rejects(runSettle(b, () => ++n)(), { runEnded: true });
+	assert.equal(n, 0);
+});
 test('phpRunFailed: a fatal error, out of memory and a crash; not exit() of a plugin', () => {
 	assert.equal(phpRunFailed({ exitCode: 0, errors: 'PHP Fatal error: in a shutdown function' }), false); // limits.md states this class
 	assert.equal(phpRunFailed({ exitCode: 1, errors: '' }), false);

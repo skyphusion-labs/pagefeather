@@ -114,23 +114,24 @@ On approach A, Hyperdrive resets the database session after each query that is n
 **What holds:**
 - With autocommit off, Pagefeather sends `START TRANSACTION` before the next query. `ROLLBACK` then removes the writes, and `COMMIT` keeps them. The next query opens a new transaction.
 - `SET autocommit = 1` commits the open transaction. After autocommit was off, it also commits a transaction that the plugin opened with `BEGIN`.
-- A statement that MySQL commits for (for example `CREATE TABLE`) commits first. When that `COMMIT` fails, the statement is not sent.
+- A statement that MySQL commits for (for example `CREATE TABLE`) commits first. When that `COMMIT` fails, the statement is not sent. When the statement itself fails, what Pagefeather opened is committed all the same.
 
 **This is not as in MySQL:** when a request ends normally (also after `exit` or `wp_die()`), Pagefeather commits the transaction that it opened. So a request with no `COMMIT` keeps its writes. When this `COMMIT` fails, the request answers an error, not 200. The same applies to activation, install, the admin password route, WP-CLI and `/_runcron`.
 - After a PHP fatal error, a PHP crash or a request that runs out of memory, nothing is committed, and the writes are rolled back.
 - A transaction that a plugin opened with `BEGIN` or `START TRANSACTION` is not committed. With no `COMMIT`, it is rolled back.
-- When a `mysqli` object that turned autocommit off is closed or destroyed while PHP runs, Pagefeather commits and turns autocommit on again. The object shares one database connection with `$wpdb`, so this also keeps the writes of `$wpdb`. There are two exceptions. In a shutdown function and later, nothing is sent, and the end of the request decides. In a transaction that the plugin opened, nothing is sent, and the transaction stays open.
+- When a `mysqli` object that turned autocommit off is closed or destroyed while PHP runs, Pagefeather commits and turns autocommit on again. The object shares one database connection with `$wpdb`, so this also keeps the writes of `$wpdb`. There are two exceptions. In a shutdown function and later, nothing is sent, and the end of the request decides. In a transaction that the plugin opened, nothing is sent, and the transaction stays open. After such a `close()`, autocommit stays off until the plugin sets it or the request ends.
 
 **Limits:**
 - `SELECT @@autocommit` still reads 1. Do not use it to test the setting.
 - The value must be a literal (`0`, `1`, `ON`, `OFF`, `TRUE`, `FALSE`). With any other value, for example a variable, Pagefeather does not know the setting. It opens no transaction, so each write is kept at once. A transaction that Pagefeather opened before is committed. Use `BEGIN` if you need a rollback.
-- When a `SET autocommit` with a literal value fails, a transaction that is open stays open. Later writes go into it, and a normal end commits it.
+- When a `SET autocommit = 0` with a literal value fails, a transaction that is open stays open. Later writes go into it. A normal end commits it only if Pagefeather opened it. When a `SET autocommit = 1` fails, the open transaction is already committed.
+- In a transaction that the plugin opened, Pagefeather does not know whether a failed statement such as `CREATE TABLE` committed. It keeps the transaction as open. This is right for some errors, for example a syntax error. For others, for example a table that already exists, MySQL has committed. The later writes of that request are then kept at once, and `ROLLBACK` does not remove them.
 - Pagefeather does not see a `COMMIT` or a `CREATE TABLE` inside a stored procedure or a prepared statement. The writes after it are kept at once.
 - A fatal error that leaves PHP with exit status 0 is not seen, and the writes are committed. An example is a fatal error inside a shutdown function that runs after the script ended.
 - A `mysqli` object that only a function holds is destroyed when an exception leaves the function. That commits, also when the exception then ends the request.
 - A timed cron run hands mail to its queue while PHP runs. A failed `COMMIT` does not take that mail back.
 - A transaction holds one database connection until it ends.
-- If the connection is lost in a transaction, each later query in that request fails. This is for the default MySQL client. With `A_CLIENT=mysql2`, a later query can run on a new connection, outside the transaction, and is kept at once.
+- If the connection is lost in a transaction, each later query in that request fails. This is for the default MySQL client. With `A_CLIENT=mysql2`, this holds after a query timeout in a transaction that Pagefeather opened. After other connection losses, a later query can run on a new connection, outside the transaction, and is kept at once.
 - A `START TRANSACTION` that gets no answer can give `x-write-loss: unknown`, although no write was open.
 
 **Direct MySQL** (no Hyperdrive) keeps the session, so autocommit off behaves as in MySQL: Pagefeather adds no transaction, and a request with no `COMMIT` keeps nothing. Closing or destroying the `mysqli` object sends nothing.

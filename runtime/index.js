@@ -424,12 +424,14 @@ const { heapSnap, ledgerSnapshot, headroomLedger, ledgerLog, opcacheMark } = cre
 	get ledgerInfl0() { return ledgerInfl0; },
 });
 
+// #5027: cron and WP-CLI: a rolled-back run drops what it cached.
+const takeSettle = () => runSettle(dbHandler, () => ocReqForget(oc, () => ENV));
 const cronCtx = {
 	cron, oc, fault, stats, lfs, packs, WRITE_LOSS_EVENT, ENGINE_RECYCLE_MIB, OPCACHE_BOOT, PRIVATE: __private__dont__use,
 	getEnv: () => ENV, runEpoch: () => runEpoch, failureSeq: () => failureSeq,
 	withPhp: (fn, o) => withPhp(fn, o), dropRuntime: () => dropRuntime(), undo: (env) => undo(env), deleteFrameR2: (req, keys) => deleteFrameR2(req, keys),
 	setTickMail: (m) => { mailState.tickMail = m; }, pendingMail: () => mailState.pendingEmails,
-	takeSettle: () => runSettle(dbHandler, () => ocReqForget(oc, () => ENV)), // #5027
+	takeSettle, // #5027
 };
 const remoteOn = () => Boolean(OPCACHE_REMOTE && ENV && ENV.OPCACHE_REMOTE !== 'off');
 
@@ -456,7 +458,7 @@ const bootContext = {
 	get runEpoch() { return runEpoch; },
 };
 const boot = (origin) => bootRuntime(origin, bootContext);
-const wpCliRuntime = { withPhp, boot, dropRuntime, dropRuntimeIdle, oc, runEpoch: () => runEpoch, takeSettle: () => runSettle(dbHandler) };
+const wpCliRuntime = { withPhp, boot, dropRuntime, dropRuntimeIdle, oc, runEpoch: () => runEpoch, takeSettle };
 
 // Upload state belongs to the Worker. Read the live bindings when an R2 operation uses them.
 const r2State = {

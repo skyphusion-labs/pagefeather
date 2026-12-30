@@ -38,6 +38,8 @@ function connection(env) {
 
 let generation = 0; // #1359: moves at every reset (mysql-lean-bridge.js)
 let owned = false; // #5027: the open transaction is the drop-in's own (autocommit off)
+let lostInTx = false; // #5027: that transaction went with its connection: nothing more runs in this run
+const LOST_IN_TX = 'mysql: connection lost earlier in this run (in a transaction): not reconnected';
 
 export async function mysqlQuery(env, m) {
 	if (mysqlTransport(env) !== 'hyperdrive') return { ok: false, error: 'MYSQL_TRANSPORT_INVALID' };
@@ -46,6 +48,7 @@ export async function mysqlQuery(env, m) {
 	// and stored every byte above 0x7F as two (issue #79): refused, not decoded.
 	if (m.mysql_b64 !== undefined) return { ok: false, error: 'mysql_b64 is not supported: send binary string literals as hex literals', errno: 2000 };
 	const sql = m.mysql;
+	if (lostInTx) return { ok: false, error: LOST_IN_TX, errno: 2013 };
 	try {
 		const gen = generation; // #1359
 		const c = await connection(env);
@@ -60,7 +63,10 @@ export async function mysqlQuery(env, m) {
 			if (e && e.timedOut) {
 				// Destroyed and never reused; the statement is not retried.
 				console.log(JSON.stringify({ '@event': 'query-timeout', m: 'query-timeout', ms: e.ms }));
-				if (gen === generation) connector.reset();
+				if (gen === generation) {
+					lostInTx = owned;
+					connector.reset();
+				}
 				try { if (typeof c.destroy === 'function') c.destroy(); } catch { /* already closed */ }
 			}
 			throw e;
@@ -93,6 +99,7 @@ export async function mysqlSettle(fatal) {
 export function mysqlReset() {
 	generation++;
 	owned = false;
+	lostInTx = false;
 	connector.reset();
 }
 
@@ -100,6 +107,7 @@ export function mysqlReset() {
 export function mysqlAbandon() {
 	generation++;
 	owned = false;
+	lostInTx = false;
 	connector.abandon();
 }
 
@@ -107,5 +115,6 @@ export function mysqlAbandon() {
 // one closes.
 export async function mysqlEnd() {
 	owned = false;
+	lostInTx = false;
 	await connector.end();
 }

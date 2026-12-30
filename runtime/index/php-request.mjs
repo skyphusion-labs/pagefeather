@@ -135,6 +135,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				const start = stats.calls;
 				const failSeq0 = workerState.failureSeq; // #744: this run's database failures are the ones numbered after this
 				let r;
+				ocReqBegin(oc); // #5027: so that a rollback drops what this run cached, also in a new isolate
 				try {
 					r = await php.run({ code: `<?php
 						define( 'WP_ADMIN', true );
@@ -213,6 +214,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					if (runEpochAtStart !== workerState.runEpoch) console.log(JSON.stringify({ m: 'activate-ended-run', error: String((e && e.message) || e).slice(0, 200) }));
 					stopEndedRun(runEpochAtStart, workerState.runEpoch);
 					await settle(runFailed(e)); // #5027
+					stopEndedRun(runEpochAtStart, workerState.runEpoch); // the run can end during that wait
 					dropRuntime();
 					return new Response('activate failed: ' + String((e && e.message) || e), { status: 500 });
 				}
@@ -869,6 +871,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			const failed = rt.lastBootedPhp ? rt.lastBootedPhp[__private__dont__use] : null;
 			// #5027: caught here, so withDbRun would commit it. A crash and a fatal error roll back; a plugin's exit(1) commits.
 			try { await settle(runFailed(e)); } catch (err) { console.log(JSON.stringify({ m: 'db-settle-failed', error: String((err && err.message) || err).slice(0, 160) })); }
+			if (runEpochAtStart !== workerState.runEpoch) throw new RunEnded(); // #5027: the run can end during that wait
 			console.error(JSON.stringify({ m: 'php-run-threw', wasmMiB: failed ? Math.round(failed.HEAPU8.length / 1048576) : null, refusedMiB: Math.round(((failed && failed.pfGrowRefused) || 0) / 1048576), rtServed: rt.runtimeServed, ...callTag(ctx) }));
 			if (rt.bootPromise) workerState.runtimeDrops++;
 			dropRuntime(); // a failed runtime is not reused
