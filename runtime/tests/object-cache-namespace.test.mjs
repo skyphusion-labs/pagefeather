@@ -618,6 +618,8 @@ for (const backend of ['kv', 'redis']) {
 test('#5027 wp-cli: a rolled back command keeps nothing in the persistent store', async (t) => {
 	t.mock.method(console, 'log', () => {});
 	const kv = kvStore();
+	const del = kv.delete.bind(kv);
+	kv.delete = async (k) => { await new Promise((done) => setTimeout(done, 20)); return del(k); }; // slow: the answer must wait for it
 	const env = envOn(KV, { kv }, siteVars('alpha'));
 	let cached = null;
 	const oc = { objectCache: new Map(), objectCacheBytes: 0 };
@@ -635,7 +637,6 @@ test('#5027 wp-cli: a rolled back command keeps nothing in the persistent store'
 		takeSettle: () => runSettle({ settle: async () => ({ rolledBack: true }) }, () => ocReqForget(oc, () => env)),
 		boot: async () => ({ php: { mkdir() {}, writeFile() {}, cli } }),
 	});
-	await ocSettle(oc);
 	assert.equal(cached, 1, 'the run cached it');
 	assert.equal(kv.m.size, 0);
 });

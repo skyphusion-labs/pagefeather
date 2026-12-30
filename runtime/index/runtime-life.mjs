@@ -2,7 +2,8 @@
 import { phpRunFailed } from '../db-lifecycle.mjs';
 import { __private__dont__use } from '@php-wasm/universal';
 import { offerWhenDrained, reuseOn } from '../memory-reuse.mjs';
-import { objectCacheBulkChange, ocReqBegin } from './object-cache.mjs';
+import { boundedWait } from '../promise-bound.mjs';
+import { objectCacheBulkChange, ocReqBegin, ocSettle } from './object-cache.mjs';
 import { stopEndedRun } from './pure.mjs';
 
 // #3819: PHP can hold 4,096 files open (the loader's FS.MAX_OPEN_FDS). The rest is room for the files one run opens itself.
@@ -104,6 +105,10 @@ export function createRuntimeLife(rt, ctx) {
 // page runtime is dropped, a fresh boot runs the command, and that runtime is dropped too.
 // The import runs only when a caller on the WP_CLI_ENDPOINT=on path reaches here.
 // #4960: a run the lock ended during the boot runs nothing and drops nothing: the runtime is the next run's by then.
+// #5027: a rollback deletes what a WP-CLI run cached in the persistent store. Nothing else holds those deletes, so the
+// answer waits for them, at most this long.
+const OC_SETTLE_MS = 5000;
+
 export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRuntime, dropRuntimeIdle, oc, runEpoch, takeSettle }) {
 	const { runWpCli } = await import('../wp-cli-run.mjs');
 	return withPhp(async () => {
@@ -140,5 +145,5 @@ export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRunti
 		if (moved) return result;
 		// #4016: the command ran, so its output stays, and the answer says what did not happen.
 		return { ...result, exit: result.exit || 1, stderr: `${result.stderr || ''}The command ran, but the object cache token could not be changed afterwards, so old cached values can be read. Run wp cache flush.\n` };
-	});
+	}).finally(() => boundedWait(ocSettle(oc), OC_SETTLE_MS));
 }

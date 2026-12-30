@@ -47,7 +47,7 @@ function &skyphusion_hd_txn() {
 		'ours'   => false,
 		'locked' => false, // LOCK TABLES: its UNLOCK TABLES commits.
 		'held'   => false, // The bridge's connection keeps the session (direct MySQL): autocommit off needs no help.
-		'owner'  => 0, // The mysqli object that turned autocommit off (its object id). Its close() may turn it on again.
+		'owner'  => null, // A WeakReference to the mysqli object that turned autocommit off. Its close() may turn it on again.
 	);
 	return $state;
 }
@@ -138,20 +138,26 @@ function skyphusion_hd_txn_set( $list ) {
 		$state['manual'] = $manual;
 	}
 	if ( false === $state['manual'] ) {
-		$state['owner'] = 0; // Autocommit is on again, by whoever: no object has anything left to end.
+		$state['owner'] = null; // Autocommit is on again, by whoever: no object has anything left to end.
 	}
 }
 
 /** What a statement that answered ok did to the transaction. SAVEPOINT, ROLLBACK TO and the rest change nothing. */
 function skyphusion_hd_txn_note( $sql ) {
 	$sql = skyphusion_hd_head( $sql );
-	if ( ! preg_match( '~^' . SKYPHUSION_HD_LEAD . '+(start|begin|commit|rollback|set|create|alter|drop|rename|truncate|lock)\b~is', $sql, $m ) ) {
+	if ( ! preg_match( '~^' . SKYPHUSION_HD_LEAD . '+(start|begin|commit|rollback|set|create|alter|drop|rename|truncate|lock|xa)\b~is', $sql, $m ) ) {
 		return;
 	}
 	$state = &skyphusion_hd_txn();
 	$word  = strtolower( $m[1] );
 	if ( 'begin' === $word ) {
 		$state['open'] = true;
+	} elseif ( 'xa' === $word ) {
+		// XA START and XA BEGIN open a transaction. PREPARE takes it off the session, COMMIT and ROLLBACK end it. XA END and
+		// XA RECOVER change nothing.
+		if ( preg_match( '~^' . SKYPHUSION_HD_GAP . '(start|begin|prepare|commit|rollback)\b~i', substr( $sql, strlen( $m[0] ) ), $xa ) ) {
+			$state['open'] = in_array( strtolower( $xa[1] ), array( 'start', 'begin' ), true );
+		}
 	} elseif ( 'start' === $word || 'commit' === $word || 'rollback' === $word || 'set' === $word ) {
 		$bare = skyphusion_hd_txn_code( substr( $sql, strlen( $m[0] ) ) );
 		if ( null === $bare ) {

@@ -281,7 +281,8 @@ class mysqli {
 		$after         = skyphusion_hd_txn()['manual'];
 		if ( false === $before && false !== $after ) {
 			$state          = &skyphusion_hd_txn();
-			$state['owner'] = spl_object_id( $this ); // #5027: this object turned autocommit off.
+			// #5027: this object turned autocommit off. Not its object id: PHP gives the id of a dead object to a new one.
+			$state['owner'] = WeakReference::create( $this );
 			unset( $state );
 		}
 		if ( empty( $reply['ok'] ) ) {
@@ -437,7 +438,8 @@ class mysqli {
 	}
 
 	private function owns_autocommit_off() {
-		return spl_object_id( $this ) === skyphusion_hd_txn()['owner'];
+		$owner = skyphusion_hd_txn()['owner'];
+		return $owner instanceof WeakReference && $owner->get() === $this;
 	}
 
 	/**
@@ -451,7 +453,7 @@ class mysqli {
 			return true;
 		}
 		$state          = &skyphusion_hd_txn();
-		$state['owner'] = 0;
+		$state['owner'] = null;
 		if ( false === $state['manual'] || $state['held'] || ( $state['open'] && ! $state['ours'] ) ) {
 			return true;
 		}

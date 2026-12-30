@@ -512,6 +512,79 @@ r( OFF );
 $SENT = array();
 check( 'XA START with autocommit off is accepted', w( "XA START 'x1'" ) === false, false );
 check( 'and no transaction is opened before it', $SENT, array( "XA START 'x1'" ) );
+w( "XA END 'x1'" );
+w( "XA ROLLBACK 'x1'" );
+
+// A write in an XA transaction is sent in it: no START TRANSACTION of ours, which MySQL refuses there.
+$ends = array(
+	'two phases' => array( "XA PREPARE 'x2'", "XA COMMIT 'x2'", 1 ),
+	'one phase'  => array( "XA COMMIT 'x2' ONE PHASE", null, 1 ),
+	'rollback'   => array( "XA /* c */ ROLLBACK 'x2'", null, 0 ),
+);
+foreach ( $ends as $name => list( $first, $second, $kept ) ) {
+	foreach ( array( 'XA START', 'XA BEGIN' ) as $open ) {
+		fresh();
+		r( OFF );
+		$SENT  = array();
+		$steps = array_values( array_filter( array( "$open 'x2'", INSERT, "XA END 'x2'", $first, $second ) ) );
+		$ok    = array();
+		foreach ( $steps as $sql ) {
+			$ok[] = w( $sql ) !== false;
+		}
+		check( "$open, $name: every statement is accepted", $ok, array_fill( 0, count( $steps ), true ) );
+		check( "$open, $name: nothing else is sent", $SENT, $steps );
+		check( "$open, $name: the rows", committed(), $kept );
+		// The XA transaction is over: the next write is in a transaction of ours again.
+		$SENT = array();
+		r( INSERT );
+		check( "$open, $name: the next write", $SENT, array( START, INSERT ) );
+	}
+}
+
+// XA START with autocommit on, then off inside it.
+fresh();
+w( "XA START 'x3'" );
+r( OFF );
+check( 'autocommit off inside an XA transaction: the write is sent', w( INSERT ) !== false, true );
+w( "XA END 'x3'" );
+w( "XA COMMIT 'x3' ONE PHASE" );
+check( 'and the row is kept', committed(), 1 );
+
+// A refused XA statement changes nothing, and XA RECOVER opens nothing.
+fresh();
+r( OFF );
+w( "XA START 'x4'" );
+check( 'a COMMIT of an active XA transaction is refused', w( "XA COMMIT 'x4'" ), false );
+$SENT = array();
+w( INSERT );
+check( 'and the transaction is still open', $SENT, array( INSERT ) );
+w( "XA END 'x4'" );
+w( "XA ROLLBACK 'x4'" );
+fresh();
+r( OFF );
+w( 'XA RECOVER' );
+$SENT = array();
+w( INSERT );
+check( 'XA RECOVER opens nothing', $SENT, array( START, INSERT ) );
+
+// PHP gives the id of a dead object to a new one: the new one did not turn autocommit off.
+eval( 'class Own_Destructor extends ' . $class . ' {
+	public function __destruct() {}
+}' );
+fresh();
+$a  = new Own_Destructor();
+$id = spl_object_id( $a );
+$a->autocommit( false );
+unset( $a );
+$b = new $class();
+check( 'the new object has the id of the dead one', spl_object_id( $b ), $id );
+w( INSERT );
+$SENT = array();
+$b->close();
+unset( $b );
+check( 'it ends nothing at close() and at its end', $SENT, array() );
+r( 'ROLLBACK' );
+check( 'and the row can be rolled back', committed(), 0 );
 
 // ---- A SET that is not a literal, or that fails ------------------------------
 foreach ( array( 'SET autocommit = @gone', 'SET autocommit = 1, no_such_variable = 1' ) as $set ) {
