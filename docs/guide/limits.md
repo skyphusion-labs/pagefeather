@@ -536,6 +536,16 @@ A direct `/_dbexport` download holds the site's PHP until the reader takes the l
 
 The built-in database has no MySQL `CONVERT_TZ` function, so a query that uses it fails, and the admin page can still answer 200 with that data missing. It was seen once, on a WooCommerce orders query; which screen sends it is not known.
 
+### A database trigger can stop the restore of the plugin list (pagefeather#5043)
+
+Pagefeather holds the old `active_plugins` value until a request is kept. It puts it back when the request is rolled back.
+
+- **The database refuses the write after a commit point** (a send, for example), by a trigger with `RAISE(ABORT)` or a column that was renamed: that list keeps the newer value, and the site runs on. The log has a line with `"m":"plugin-hold-refused"`. The request is not reported as rolled back.
+- **The database refuses the write while the frame is still open** (no commit point since): the replay of the undo log fails on the same refusal, and every request answers HTTP 500 until the cause is gone.
+- **A trigger with `RAISE(IGNORE)`, or an AFTER trigger that writes the value again,** is not noticed. The list is then not the old one, and nothing says so.
+- **An SQL error that Pagefeather does not know** (measured: malformed JSON, integer overflow, a wrong number of values) also keeps the site closed.
+- **A trigger with `RAISE(ROLLBACK)`** ends the whole restore. The held values stay, and every request answers HTTP 500 until the trigger is gone. Pagefeather has no command that removes the trigger while the site is closed: each operator command runs the same recovery first. Do not add such a trigger to the options table. (Measured in local workerd. The SQL tools of the Cloudflare dashboard were not tested.)
+
 ## Turnstile does not check the UCP checkout route (#5061)
 
 Turnstile, when it is on, checks two WooCommerce checkouts: the classic checkout form and the Store API checkout. WooCommerce 11.4.2 also has UCP (Universal Commerce Protocol), a checkout for AI agents, under `wc/ucp/v1`. Turnstile does not check that route.
