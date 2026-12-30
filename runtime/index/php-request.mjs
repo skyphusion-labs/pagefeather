@@ -14,7 +14,7 @@ import { staticReadAnswer } from '../static-read.mjs';
 import { adminPathRefusal, handoffUrl } from '../access-gate.mjs';
 import { perfHeadersAllowed } from '../perf-headers.mjs';
 import { createTrace as createQueryTrace } from '../qtrace.mjs';
-import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape as defaultShape, failedStatements as defaultFailures, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown, phpCanSetLossHeader } from '../write-loss.mjs';
+import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape as defaultShape, failedStatements as defaultFailures, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown, phpCanSetLossHeader, wroteAcknowledged } from '../write-loss.mjs';
 import { failedAnswerCount } from '../mail-gate.mjs';
 import { ledgerOn } from '../mem-ledger.mjs';
 import { recycleLine, recycleDecision } from '../recycle-line.mjs';
@@ -624,7 +624,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			}
 			// #5027: the last COMMIT failed or had no answer: never PHP's own answer.
 			if (commitFailed) {
-				const wrote = d.log.some((l) => /^ok\s+\(?\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(l));
+				const wrote = wroteAcknowledged(d.log);
 				const saved = settled.unknown || wrote;
 				const sf = statementFailureResponse(d.failures.length + 1, wantsJson(url.pathname, url.search, req.headers.get('accept')), saved, req);
 				console.log(JSON.stringify({ '@event': 'statement-failure', m: 'statement-failure', class: 'commit', method: req.method, path: url.pathname, errno: settled.errno, wrote, answered: sf.status, phpStatus: r.httpStatusCode, ocDropped: settled.dropped?.n ?? 0, ...(await memIdOf(req, env)), ...callTag(ctx) }));
@@ -665,7 +665,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				const errShape = String(d.failures[0].error || '').replace(/'[^']*'|"[^"]*"|[0-9]+/g, '?').slice(0, 100);
 				if (platform) {
 					const f = ocReqForget(oc, () => workerState.ENV);
-					const wrote = d.log.some((l) => /^ok\s+\(?\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(l));
+					const wrote = wroteAcknowledged(d.log);
 					let rb = null;
 					let tried = false; // #4887: a rollback was asked for
 					let undoFailed = false; // #4543, #4887: a rollback that threw did not finish, so the answer is unknown
@@ -693,7 +693,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				const refusal = readRefusal(d.failures);
 				if (refusal) {
 					const f = ocReqForget(oc, () => workerState.ENV);
-					const wrote = d.log.some((l) => /^ok\s+\(?\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(l));
+					const wrote = wroteAcknowledged(d.log);
 					// #4997: a write the SQL text does not show, a file or a kept DDL is a change too. No file is deleted here.
 					const u = dbState.undoLog;
 					const changed = wrote || Boolean(u && (u.stranded() || u.keptByPoint() || u.frameOpen() || u.ddlStayed() || (dbState.sqlDb && u.r2Touched(dbState.sqlDb))));
@@ -708,7 +708,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				const wrefusal = writeRefusal(d.failures);
 				if (wrefusal) {
 					const f = ocReqForget(oc, () => workerState.ENV);
-					const wrote = d.log.some((l) => /^ok\s+\(?\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(l));
+					const wrote = wroteAcknowledged(d.log);
 					let rb = null;
 					let undoFailed = false; // #4887: a rollback that threw did not finish
 					try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { undoFailed = true; console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }

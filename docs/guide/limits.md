@@ -744,7 +744,13 @@ For such a request, the gateway does not send it to the site again after an isol
 
 A POST or other write request that reached PHP gets no retry delay. The response asks the client to check external services before trying again. A remote action may have succeeded even if the database kept nothing. If a database write might have survived, the engine returns HTTP 500 with `x-write-loss: unknown` and no retry delay.
 
-On the MySQL option with Hyperdrive, a write can get no answer: the engine gave the statement to the socket, and no answer came from the server. The answer to that request is HTTP 500 with `x-write-loss: unknown`, for any error text from the socket (#4879). PHP gets error 2013, "mysql: connection lost after the statement was sent", and the engine does not send the write again. An error that the server itself sends is an ordinary statement error. We tested this with a fake socket, not on a live Hyperdrive.
+On the MySQL option with Hyperdrive, a write can get no answer: the engine gave the statement to the socket, and no answer came from the server. The answer to that request is HTTP 500 with `x-write-loss: unknown`, for any error text from the socket (#4879). The engine does not send the write again. What PHP gets depends on the text. A text that the engine knows as a lost connection, such as "Network connection lost.", reaches PHP as it is. For any other text, PHP gets error 2013, "mysql: connection lost after the statement was sent". An error that the server itself sends is an ordinary statement error. The exception is an error that says the session is gone (errno 1053, 1158 to 1161, 1927, 2006, 2013, 2055 or 4031): the engine treats it as no answer.
+
+When a later statement of the request fails, the answer also says `x-write-loss: unknown` if the database accepted an earlier statement that can have saved something. This includes a write, `CREATE`, `ALTER`, `TRUNCATE` and `CALL`. `BEGIN`, `START TRANSACTION`, `SAVEPOINT`, a session `SET` and a read save nothing by themselves.
+
+The default MySQL client cannot read a row of 16 MiB or more. A read of such a row, outside a transaction, is an ordinary statement error with that text, and it fails each time. For a statement that can write, such as `CALL`, the result is unknown.
+
+We tested these rules with a fake socket, not on a live Hyperdrive.
 
 ### Do not leave a site on an older release after a rollback from 0.8.0 (#4356)
 

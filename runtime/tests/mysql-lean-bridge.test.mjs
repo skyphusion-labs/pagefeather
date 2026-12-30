@@ -1434,7 +1434,8 @@ const GREETING = packet(Buffer.concat([
 const OKAY = [0, 1, 0, 2, 0, 0, 0];
 const serverError = (errno, text) => packet([0xff, errno & 0xff, errno >> 8, ...Buffer.from('#23000' + text)], 1);
 // One step per statement, in send order over all connections: {ok}, {err: errno}, {lost: text} (the read after the send
-// fails), {cut: text} (a result set breaks after its first packet) or {write: text} (writer.write() rejects).
+// fails; {errno} puts an errno on that socket exception), {cut: text} (a result set breaks after its first packet),
+// {write: text} (writer.write() rejects) or {big} (the header of a packet of 16 MiB or more).
 function fakeMysql(steps, connectError) {
 	const seen = { connects: 0, sent: [] };
 	globalThis.__leanSocket = () => {
@@ -1451,7 +1452,8 @@ function fakeMysql(steps, connectError) {
 				const step = steps.shift() ?? { ok: true };
 				if (step.ok) out.enqueue(packet(OKAY, 1));
 				else if (step.err) out.enqueue(serverError(step.err, "Duplicate entry 'x'"));
-				else if (step.lost) out.error(new Error(step.lost));
+				else if (step.lost) out.error(Object.assign(new Error(step.lost), step.errno ? { errno: step.errno } : {}));
+				else if (step.big) out.enqueue(Buffer.from([0xff, 0xff, 0xff, 1]));
 				else if (step.cut) { out.enqueue(packet([1], 1)); setTimeout(() => out.error(new Error(step.cut)), 1); }
 				else if (step.write) throw new Error(step.write);
 			} }),
@@ -1462,7 +1464,8 @@ function fakeMysql(steps, connectError) {
 }
 
 // One POST in which PHP runs `statements` one after another and then answers 200, whatever each of them returned.
-async function requestOf(t, statements, bridgePath = '../mysql-lean-bridge.js') {
+// A statement is SQL text for MySQL, or the whole message PHP sends ({mysql, ours}, or {sql} for the object's SQLite).
+async function requestOf(t, statements, bridgePath = '../mysql-lean-bridge.js', sqlDb) {
 	const real = await import(bridgePath);
 	const { handleInner } = await import('../index/php-request.mjs');
 	const { routePhpMessage } = await import('../index/php-message.mjs');
@@ -1470,13 +1473,14 @@ async function requestOf(t, statements, bridgePath = '../mysql-lean-bridge.js') 
 	const { __private__dont__use } = await import('@php-wasm/universal');
 	const { createDbClock } = await import('../db-clock.mjs');
 	const origin = 'https://shop.example';
-	t.mock.method(console, 'log', () => {});
+	const logs = [];
+	t.mock.method(console, 'log', (line) => logs.push(String(line)));
 	const stats = { calls: 0, ms: 0, failures: [], log: [], dbTables: {}, ocGroups: {}, inflates: 0, inflateBytes: 0, reinflates: 0, r2: {}, rowsRead: 0, rowsWritten: 0, txnOps: 0, undoRows: 0 };
 	const env = { ...ENV };
-	const dbState = {};
+	const dbState = sqlDb ? { sqlDb } : {};
 	let seq = 0;
 	const state = {
-		dbState, stats, rt: {}, runEpoch: 0, runtimeDrops: 0, ENV: env,
+		dbState, stats, fault: {}, rt: {}, runEpoch: 0, runtimeDrops: 0, ENV: env,
 		dbHandler: { query: real.mysqlQuery, end: real.mysqlEnd, reset: real.mysqlReset, abandon: real.mysqlAbandon, settle: real.mysqlSettle },
 		oc: { objectCache: new Map(), objectCacheBytes: 0 },
 		httpContext: { stats, dbState, env, oc: {}, isolateId: 'i', runCallId: 'c', ovHeld: 0 },
@@ -1494,8 +1498,8 @@ async function requestOf(t, statements, bridgePath = '../mysql-lean-bridge.js') 
 	const replies = [];
 	const handler = {
 		request: async () => {
-			for (const mysql of statements) replies.push(JSON.parse(await routePhpMessage(state, JSON.stringify({ mysql }), 0)));
-			return { httpStatusCode: 200, headers: {}, bytes: new TextEncoder().encode('done') };
+			for (const m of statements) replies.push(JSON.parse(await routePhpMessage(state, JSON.stringify(typeof m === 'string' ? { mysql: m } : m), 0)));
+			return { httpStatusCode: 200, exitCode: 0, headers: {}, bytes: new TextEncoder().encode('done') };
 		},
 	};
 	state.rt = { bootOrigin: origin, bootPromise: Promise.resolve({ php: { [__private__dont__use]: { HEAPU8: { length: 0 } } }, handler, bootMs: 0 }) };
@@ -1505,7 +1509,7 @@ async function requestOf(t, statements, bridgePath = '../mysql-lean-bridge.js') 
 	const body = await res.text();
 	await real.mysqlEnd();
 	delete globalThis.__leanSocket;
-	return { status: res.status, loss: res.headers.get('x-write-loss'), body, replies };
+	return { status: res.status, loss: res.headers.get('x-write-loss'), body, replies, logs };
 }
 
 const UNLISTED = ['internal error; reference = abc', 'ETIMEDOUT'];
@@ -1589,10 +1593,125 @@ for (const text of UNLISTED) {
 	}
 }
 live('#4879 mysql2: a server error keeps its text and errno; a failed connect is not a sent statement', async (t) => {
-	globalThis.__mysql2 = () => ({ query: async () => { throw Object.assign(new Error('Duplicate entry'), { errno: 1062 }); }, end: async () => {}, destroy: () => {} });
+	globalThis.__mysql2 = () => ({ query: async () => { throw Object.assign(new Error('Duplicate entry'), { errno: 1062, sqlMessage: 'Duplicate entry' }); }, end: async () => {}, destroy: () => {} });
 	const refused = await requestOf(t, [W], '../mysql-bridge.js?fake');
 	assert.deepEqual([refused.status, refused.loss, refused.replies[0].errno, refused.replies[0].error], [200, null, 1062, 'Duplicate entry']);
 	globalThis.__mysql2 = () => { throw new Error('ETIMEDOUT'); };
 	const r = await requestOf(t, [W], '../mysql-bridge.js?fake');
 	assert.deepEqual([r.loss, r.replies[0].error], [null, 'ETIMEDOUT']);
+});
+
+// The review of #4879. An acknowledged statement that can have saved something counts, whatever its first word, and it
+// is read from the whole statement: the failure answer then says "unknown", never "nothing was saved".
+const LONG = '/* ' + 'x'.repeat(600) + ' */ ';
+const SAVES = [
+	'CREATE TABLE wp_x (a int)', 'ALTER TABLE wp_x ADD b int', 'TRUNCATE TABLE wp_x', 'DROP TABLE wp_x', 'CALL wp_p()',
+	'/* c */ ' + W, '-- c\n' + W, 'WITH c AS (SELECT 1) UPDATE wp_options SET option_value = 2', LONG + W,
+	"WITH c AS (SELECT '" + 'y'.repeat(600) + "') DELETE FROM wp_options", '/*!40000 ALTER TABLE wp_x DISABLE KEYS */',
+	'SET GLOBAL max_connections = 10',
+];
+const SAVES_NOTHING = [
+	R, '/* c */ ' + R, 'SHOW TABLES', 'BEGIN', 'START TRANSACTION', 'SAVEPOINT s1', 'SET SESSION sql_mode = \'\'',
+	'SET NAMES utf8mb4', 'SET autocommit = 0', 'SET foreign_key_checks = 0', 'COMMIT', 'ROLLBACK',
+	'WITH c AS (SELECT 1) SELECT * FROM c FOR UPDATE',
+];
+for (const [list, loss, status] of [[SAVES, 'unknown', 500], [SAVES_NOTHING, 'none', 503]]) {
+	for (const sql of list) {
+		live(`#4879 an acknowledged ${JSON.stringify(sql.slice(0, 60))} (${sql.length}), then a lost read: x-write-loss ${loss}`, async (t) => {
+			fakeMysql([{ ok: true }, { lost: 'ETIMEDOUT' }]);
+			const r = await requestOf(t, [sql, R]);
+			assert.deepEqual([r.status, r.loss], [status, loss]);
+		});
+	}
+}
+live('#4879 a refused COMMIT after an acknowledged CALL does not say that nothing was saved', async (t) => {
+	fakeMysql([{ ok: true }, { ok: true }, { err: 1213 }]);
+	const r = await requestOf(t, [{ mysql: 'START TRANSACTION', ours: true }, 'CALL wp_p()']);
+	assert.deepEqual([r.status, r.loss], [500, 'unknown']);
+});
+// The object's SQLite (b-dosql, paid-dosql) goes through the same four answers.
+const fakeSqlDb = (fails) => ({
+	exec(sql) {
+		if (fails.test(sql)) throw new Error('Network connection lost.');
+		return { rowsRead: 0, rowsWritten: 0, columnNames: [], toArray: () => [], one: () => ({ n: 0, c: 0 }), raw: () => [[0]][Symbol.iterator]() };
+	},
+});
+for (const [sql, loss, status] of [['CREATE TABLE wp_x (a)', 'unknown', 500], ['/* c */ UPDATE wp_options SET option_value = 2', 'unknown', 500], ['PRAGMA table_info(wp_x)', 'none', 503], ['SELECT 1', 'none', 503]]) {
+	live(`#4879 the object's SQLite, no frame: an acknowledged "${sql}", then a failed read: x-write-loss ${loss}`, async (t) => {
+		const r = await requestOf(t, [{ sql }, { sql: 'SELECT * FROM wp_lost' }], '../mysql-lean-bridge.js', fakeSqlDb(/wp_lost/));
+		assert.deepEqual([r.status, r.loss], [status, loss], r.logs.join('\n'));
+	});
+}
+
+// An ERR packet with a lost-session code is no answer, on Hyperdrive as on the direct path.
+for (const errno of [1053, 2013, 4031]) {
+	for (const [name, statements, loss, status] of [['a write', [W], 'unknown', 500], ['a read', [R], 'none', 503]]) {
+		live(`#4879 ERR ${errno} on ${name} is no answer: x-write-loss ${loss}, sent once`, async (t) => {
+			const seen = fakeMysql([{ err: errno }]);
+			const r = await requestOf(t, statements);
+			assert.deepEqual([r.status, r.loss, seen.sent.length, r.replies[0].errno], [status, loss, 1, 2013]);
+		});
+	}
+}
+// An errno on a socket exception is not a server answer.
+live('#4879 a socket exception with an errno above 0 on a write: x-write-loss unknown', async (t) => {
+	const seen = fakeMysql([{ lost: 'write EPROTO', errno: 71 }]);
+	const r = await requestOf(t, [W]);
+	assert.deepEqual([r.status, r.loss, seen.sent.length, r.replies[0]], [500, 'unknown', 1, LOST]);
+});
+live('#4879 mysql2: an exception with an errno above 0 and no ERR packet on a write: x-write-loss unknown', async (t) => {
+	globalThis.__mysql2 = () => ({ query: async () => { throw Object.assign(new Error('write EPROTO'), { errno: 71 }); }, end: async () => {}, destroy: () => {} });
+	const r = await requestOf(t, [W], '../mysql-bridge.js?fake');
+	assert.deepEqual([r.status, r.loss, r.replies[0]], [500, 'unknown', LOST]);
+});
+
+// mysql2: the server answered a CALL, then the bridge could not map the result. That is not a lost connection.
+const CALL_REPLY = [[[[Buffer.from('1')], { affectedRows: 0 }]], [[{ name: 'a', characterSet: 45 }], undefined]];
+live('#4879 mysql2: an error after the server answered a CALL is not a lost connection', async (t) => {
+	globalThis.__mysql2 = () => ({ query: async () => [[CALL_REPLY[0][0][0], { affectedRows: 0 }], CALL_REPLY[1]], end: async () => {}, destroy: () => {} });
+	const r = await requestOf(t, ['CALL wp_p()'], '../mysql-bridge.js?fake');
+	assert.deepEqual([r.status, r.loss, r.replies[0].ok], [200, null, false]);
+	assert.doesNotMatch(r.replies[0].error, /connection lost/);
+});
+live('#4879 mysql2: a CALL that the server answered counts as saved when a later read is lost', async (t) => {
+	globalThis.__mysql2 = () => ({
+		query: async ({ sql }) => {
+			if (sql === R) throw new Error('ETIMEDOUT');
+			return [[CALL_REPLY[0][0][0], { affectedRows: 0 }], CALL_REPLY[1]];
+		},
+		end: async () => {}, destroy: () => {},
+	});
+	const r = await requestOf(t, ['CALL wp_p()', R], '../mysql-bridge.js?fake');
+	assert.deepEqual([r.status, r.loss], [500, 'unknown']);
+});
+live('#4879 mysql2: a statement refused because the connection is closed was never sent', async (t) => {
+	const closed = "Can't add new command when connection is in closed state";
+	globalThis.__mysql2 = () => ({ query: async () => { throw Object.assign(new Error(closed), { fatal: true }); }, end: async () => {}, destroy: () => {} });
+	const r = await requestOf(t, [W], '../mysql-bridge.js?fake');
+	assert.deepEqual([r.status, r.loss, r.replies[0].error], [200, null, closed]);
+});
+
+// A row of 16 MiB or more: the client cannot read it, and the read fails each time.
+const TOO_BIG = 'mysql-lean: packets >= 16 MiB (0xffffff continuation) are not supported';
+live('#4879 a read with a row of 16 MiB or more keeps its text, gives no "try again", and drops the connection', async (t) => {
+	const seen = fakeMysql([{ big: true }]);
+	const r = await requestOf(t, [R, R]);
+	assert.deepEqual([r.status, r.loss, r.replies[0].error, r.replies[1].ok, seen.sent.length, seen.connects], [200, null, TOO_BIG, true, 2, 2]);
+});
+live('#4879 a CALL with a row of 16 MiB or more stays unknown', async (t) => {
+	fakeMysql([{ big: true }]);
+	const r = await requestOf(t, ['CALL wp_p()']);
+	assert.deepEqual([r.status, r.loss, r.replies[0]], [500, 'unknown', LOST]);
+});
+live('#4879 a read with a row of 16 MiB or more in a transaction fails the request', async (t) => {
+	const seen = fakeMysql([{ ok: true }, { big: true }]);
+	const r = await requestOf(t, ['BEGIN', R]);
+	assert.deepEqual([r.status, r.loss, seen.sent.length], [503, 'none', 2]);
+});
+
+live('#4879 the log of a retried read has the text of the second failure', async (t) => {
+	fakeMysql([{ lost: 'Network connection lost.' }, { lost: 'second text ETIMEDOUT' }]);
+	const r = await requestOf(t, [R]);
+	const line = r.logs.filter((l) => l.startsWith('{')).map((l) => JSON.parse(l)).find((o) => o.action === 'retried');
+	assert.deepEqual([line.error, line.retryError], ['Network connection lost.', 'second text ETIMEDOUT']);
 });

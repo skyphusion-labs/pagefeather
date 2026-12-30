@@ -12,6 +12,7 @@
 //   stats    the isolate counters object (mutated, never rebound).
 import { runBound } from '../db-lifecycle.mjs';
 import { createUndoLog, statementKind } from '../undo-log.mjs';
+import { acknowledgedLine } from '../write-loss.mjs';
 import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } from '../fault-inject.mjs';
 import { objectCacheDrop, ocReqForget } from './object-cache.mjs';
 import { ocGroupOf, dbTableOf, sqlParams, sqlRow, sqlChanges, quoteId } from './pure.mjs';
@@ -271,7 +272,7 @@ export function sqlStatement(db, m, dbState, fault, stats, noteFailure) {
 			console.log(JSON.stringify({ m: 'fault-not-killed', ...r }));
 		}
 		stats.ms += Date.now() - t;
-		stats.log.push('ok  ' + m.sql.slice(0, 160).replace(/\s+/g, ' '));
+		stats.log.push(acknowledgedLine(m.sql));
 		return reply;
 	} catch (e) {
 		stats.ms += Date.now() - t;

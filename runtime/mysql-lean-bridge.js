@@ -13,7 +13,7 @@ import { LeanMysql } from './mysql-lean.js';
 import { Buffer } from 'node:buffer';
 
 import { createConnector, boundedQuery, queryTimeoutMs, CAP_ERRNOS } from './connector.mjs';
-import { isConnectionFault, mayHaveSaved, opensTransaction, retryableRead, retryVerdict, tempTableName, isCreateTemporaryTable, txnAfter, ownedAfter, commitFailure, serverAnswered, UNANSWERED_ERROR, UNANSWERED_ERRNO } from './mysql-fault.mjs';
+import { isConnectionFault, mayHaveSaved, opensTransaction, retryableRead, retryVerdict, tempTableName, isCreateTemporaryTable, txnAfter, ownedAfter, commitFailure, serverAnswered, lostSession, UNANSWERED_ERROR, UNANSWERED_ERRNO } from './mysql-fault.mjs';
 
 // #1101: approach A's DEFAULT bridge (index-a-lean.js). One connection per PHP run (#1087), opened on first use. A rejected
 // connect is retried once and never cached; the connect is bounded (3 s) and end() too (2 s, then destroy()), so a dead
@@ -69,7 +69,6 @@ function replyOf(res) {
 
 // #4323. WordPress handles missing tables and duplicate keys itself.
 // Server shutdown, network, lost-session and capacity errors end the run.
-const lostSession = new Set([1053, 1158, 1159, 1160, 1161, 1927, 2006, 2013, 2055, 4031]);
 function statementError(e) {
 	if (!LeanMysql.isStatementError(e) || CAP_ERRNOS.has(e.errno) || lostSession.has(e.errno)) return null;
 	return { ok: false, errno: e.errno, error: 'MYSQL_STATEMENT_ERROR (errno ' + e.errno + ')' };
@@ -119,6 +118,10 @@ async function runOnce(env, sql) {
 		// #1810: unsent is true only on proof the query packet never reached writer.write(): no connection was made, or the
 		// client says so (querySent === false). A client that does not report the flag is never taken as proof.
 		const unsent = c === null || (c !== undefined && c.querySent === false);
+		// #4879: a row of 16 MiB or more. The client cannot read on, so the connection goes. A read outside a transaction
+		// fails the same way each time: it keeps its text. Anything else is a statement with no answer (below).
+		const tooBig = Boolean(e && e.tooBig);
+		if (tooBig && !inTx && !manualCommit && !mayHaveSaved(sql)) return { ok: false, error, conn: c, tooBig };
 		// #4879: sent, and no answer, under a text no list knows. A partial send counts as sent.
 		if (c && !unsent && !(e && e.timedOut) && !serverAnswered(e) && !isConnectionFault(error)) {
 			return { ok: false, error: UNANSWERED_ERROR, errno: UNANSWERED_ERRNO, conn: c, unsent, unlisted: error, ...(commits ? { commits } : {}) };
@@ -163,7 +166,7 @@ export async function mysqlQuery(env, m) {
 		if (env.MYSQL_TRANSPORT === 'direct' && /autocommit/i.test(sql)) first.held = true;
 		return first;
 	}
-	const { conn, timedOut, ms, unsent, statement, unlisted, ...reply } = first;
+	const { conn, timedOut, ms, unsent, statement, unlisted, tooBig, ...reply } = first;
 	if (statement) return reply;
 	if (gen !== generation) return reply; // #1359: an ended run's COMMIT stays of unknown result
 	// #1359 (a): a query past the bound. Its connection is destroyed and never reused; the statement is never retried (it
@@ -182,6 +185,7 @@ export async function mysqlQuery(env, m) {
 		}
 		return reply;
 	}
+	if (tooBig) dropDead(conn);
 	if (!isConnectionFault(reply.error)) return reply;
 	dropDead(conn);
 	if (inTx || manualCommit) {
@@ -207,9 +211,9 @@ export async function mysqlQuery(env, m) {
 	}
 	const second = await runOnce(env, sql);
 	if (second.ok && gen === generation) recordSessionState(m);
-	const { conn: conn2, unsent: _unsent2, unlisted: _unlisted2, ...reply2 } = second;
-	if (gen === generation && !reply2.ok && isConnectionFault(reply2.error)) dropDead(conn2);
-	log({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'retried', reason: verdict.reason, ok: reply2.ok, error: reply.error.slice(0, 120) });
+	const { conn: conn2, unsent: _unsent2, unlisted: unlisted2, tooBig: tooBig2, ...reply2 } = second;
+	if (gen === generation && !reply2.ok && (tooBig2 || isConnectionFault(reply2.error))) dropDead(conn2);
+	log({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'retried', reason: verdict.reason, ok: reply2.ok, error: reply.error.slice(0, 120), ...(reply2.ok ? {} : { retryError: String(unlisted2 ?? reply2.error).slice(0, 120) }) });
 	return reply2;
 }
 

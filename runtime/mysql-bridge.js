@@ -50,6 +50,7 @@ export async function mysqlQuery(env, m) {
 	const sql = m.mysql;
 	if (lostInTx) return { ok: false, error: LOST_IN_TX, errno: 2013 };
 	let sent = false; // #4879: the statement was handed to mysql2, which does not say how much of it went out
+	let answered = false; // the server's answer came: a later error is not a lost connection
 	try {
 		const gen = generation; // #1359
 		const c = await connection(env);
@@ -61,6 +62,7 @@ export async function mysqlQuery(env, m) {
 		try {
 			sent = true;
 			[result, fields] = await boundedQuery(c.query({ sql, rowsAsArray: true, typeCast: false }), queryTimeoutMs(env)); // #1359 (a)
+			answered = true;
 		} catch (e) {
 			if (e && e.timedOut) {
 				// Destroyed and never reused; the statement is not retried.
@@ -80,8 +82,9 @@ export async function mysqlQuery(env, m) {
 		return { ok: true, columns: (fields || []).map((f) => f.name), rows };
 	} catch (e) {
 		const error = String((e && e.message) || e);
-		// #4879: as mysql-lean-bridge.js.
-		if (sent && !(e && e.timedOut) && !serverAnswered(e) && !isConnectionFault(error)) {
+		if (answered) return { ok: false, error, errno: e && e.errno, answered };
+		// #4879: as mysql-lean-bridge.js. mysql2 refuses a statement on a closed connection and does not send it.
+		if (sent && !(e && e.timedOut) && !serverAnswered(e) && !isConnectionFault(error) && !/connection is in closed state/i.test(error)) {
 			console.log(JSON.stringify({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'not-retried', reason: 'unlisted-error', error: error.slice(0, 120) }));
 			return { ok: false, error: UNANSWERED_ERROR, errno: UNANSWERED_ERRNO };
 		}

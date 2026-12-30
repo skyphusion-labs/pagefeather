@@ -5,7 +5,7 @@
 // module keeps in memory is gone, as after an isolate reset; what SQLite stored stays.
 import { httpOp } from '../index/http-op.mjs';
 import { toPhpObject } from '../index/object-transport.mjs';
-import { ROLLED_BACK_MESSAGE, WRITE_LOSS_MESSAGE, frameProvesRollback, statementFailureResponse, wantsJson, writeOutcomeUnknown, writeRefusal, refusedReadResponse, readRefusal } from '../write-loss.mjs';
+import { acknowledgedLine, wroteAcknowledged, ROLLED_BACK_MESSAGE, WRITE_LOSS_MESSAGE, frameProvesRollback, statementFailureResponse, wantsJson, writeOutcomeUnknown, writeRefusal, refusedReadResponse, readRefusal } from '../write-loss.mjs';
 import { pluginSmtp } from '../plugin-smtp.mjs';
 import { progressWhileInFlight } from '../php-lock.mjs';
 import { readFailed } from '../index/pure.mjs';
@@ -378,7 +378,7 @@ const shippedBranch = (first, last, extra = []) => {
 	const at = src.indexOf(first);
 	const body = src.slice(at, src.indexOf(last, at) + last.length);
 	assert.ok(at > 0 && body.length > last.length, 'the branch is found');
-	const names = ['platform', 'd', 'oc', 'ocReqForget', 'workerState', 'readFailed', 'dbState', 'deleteFrameR2', 'frameProvesRollback', 'writeOutcomeUnknown',
+	const names = ['platform', 'd', 'oc', 'ocReqForget', 'workerState', 'readFailed', 'dbState', 'deleteFrameR2', 'frameProvesRollback', 'writeOutcomeUnknown', 'wroteAcknowledged',
 		'statementFailureResponse', 'wantsJson', 'url', 'req', 'r', 'memIdOf', 'env', 'callTag', 'ctx', 'purgeRetry', 'shapes', 'errShape', 'console', ...extra];
 	const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 	// #4997: the branch calls the module's own unframedFilesGone, so it is cut from the same source.
@@ -396,7 +396,7 @@ async function phpRequest(t, php, storageFor = (db) => db.storage, branch = plat
 	const d = { failures: [], log: [] };
 	const api = {
 		u, db,
-		write(v) { run(u, db, 'INSERT INTO t (v) VALUES (?)', v); d.log.push('ok INSERT INTO t'); },
+		write(v) { run(u, db, 'INSERT INTO t (v) VALUES (?)', v); d.log.push(acknowledgedLine('INSERT INTO t')); },
 		fail(sql, error = 'database or disk is full: SQLITE_FULL') {
 			assert.throws(() => u.statement(db, db.storage, sql, () => { throw new Error(error); }, []));
 			d.failures.push({ sql, error, src: 'storage' });
@@ -415,7 +415,7 @@ async function phpRequest(t, php, storageFor = (db) => db.storage, branch = plat
 	const response = await branch({
 		writeRefusal, readRefusal, refusedReadResponse,
 		platform: true, d, oc: {}, ocReqForget: () => ({ n: 0 }), workerState: {}, readFailed,
-		dbState: { undoLog: u, sqlDb: db, sqlStorage: storageFor(db) }, deleteFrameR2: async (req, keys) => { deleted.push(...keys); return true; }, frameProvesRollback, writeOutcomeUnknown,
+		dbState: { undoLog: u, sqlDb: db, sqlStorage: storageFor(db) }, deleteFrameR2: async (req, keys) => { deleted.push(...keys); return true; }, frameProvesRollback, writeOutcomeUnknown, wroteAcknowledged,
 		statementFailureResponse, wantsJson, url: new URL('https://shop.example/checkout'), req: new Request('https://shop.example/checkout', { method: 'POST' }),
 		r: { httpStatusCode: 200 }, memIdOf: async () => ({}), env: {}, callTag: () => ({}), ctx: null, purgeRetry: null, shapes: [], errShape: '',
 		console: { log: (l) => lines.push(JSON.parse(l)) },
@@ -618,8 +618,8 @@ for (const [what, big] of [
 		assert.throws(() => u.statement(db, db.storage, sql, () => db.exec(sql, 'c'.repeat(600000)), []), (e) => { error = e.message; return /full/.test(e.message); });
 		const lines = [];
 		const response = await platformBranch({
-			platform: true, d: { failures: [{ sql, error, src: 'storage' }], log: ['ok UPDATE t'] }, oc: {}, ocReqForget: () => ({ n: 0 }), workerState: {}, readFailed,
-			dbState: { undoLog: u, sqlDb: db, sqlStorage: db.storage }, deleteFrameR2: async () => true, frameProvesRollback, writeOutcomeUnknown,
+			platform: true, d: { failures: [{ sql, error, src: 'storage' }], log: [acknowledgedLine('UPDATE t')] }, oc: {}, ocReqForget: () => ({ n: 0 }), workerState: {}, readFailed,
+			dbState: { undoLog: u, sqlDb: db, sqlStorage: db.storage }, deleteFrameR2: async () => true, frameProvesRollback, writeOutcomeUnknown, wroteAcknowledged,
 			statementFailureResponse, wantsJson, url: new URL('https://shop.example/'), req: new Request('https://shop.example/', { method: 'POST' }),
 			r: { httpStatusCode: 200 }, memIdOf: async () => ({}), env: {}, callTag: () => ({}), ctx: null, purgeRetry: null, shapes: [], errShape: '',
 			console: { log: (l) => lines.push(JSON.parse(l)) },

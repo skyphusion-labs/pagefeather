@@ -1,4 +1,4 @@
-import { isConnectionFault, isWriteSql, mayHaveSaved } from './mysql-fault.mjs'; // #1178
+import { isConnectionFault, isWriteSql, mayHaveSaved, savesWhenAcknowledged } from './mysql-fault.mjs'; // #1178
 // A request whose writes were lost to an isolate memory reset must never answer success (#350).
 //
 // When the PHP object's isolate exceeds its memory and the platform resets it in the middle of a
@@ -13,6 +13,14 @@ import { isConnectionFault, isWriteSql, mayHaveSaved } from './mysql-fault.mjs';
 // blind retry can repeat what was saved (a second order). The answer is therefore a 500 that says
 // so, with no Retry-After and no Set-Cookie: never a 503 "try again", never PHP's own answer.
 import { MEMORY_RESET, classifyObjectError, mayWrite } from './object-error.mjs';
+
+// #4879: a line of the statement log. The line is cut, so whether an acknowledged statement can have saved something is
+// decided here, from the whole statement, and marked at its end.
+const SAVED = ' [saved]';
+export const statementLine = (head, sql) => head + sql.slice(0, 160).replace(/\s+/g, ' ') + (savesWhenAcknowledged(sql) ? SAVED : '');
+export const acknowledgedLine = (sql) => statementLine('ok  ', sql);
+/** Whether the database acknowledged a statement in this log that can have saved something. */
+export const wroteAcknowledged = (log) => log.some((l) => l.endsWith(SAVED));
 
 /** How many of a run's statement failures are the isolate memory reset. */
 export function resetFailures(failures) {

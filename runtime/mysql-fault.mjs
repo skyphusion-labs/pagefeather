@@ -53,6 +53,24 @@ export function mayHaveSaved(sql) {
 	}
 }
 
+// #4879: whether a statement that the database ACKNOWLEDGED can have saved something. mayHaveSaved() above is for a
+// statement with NO answer and counts BEGIN, START, SET and SAVEPOINT; these save nothing by themselves (a commit that
+// one of them makes is of writes that were counted when they were acknowledged). It reads the whole statement, in linear
+// time, and a word that it does not know answers true.
+const SAVE_LEAD = /^(?:\s+|\(|\/\*M?!\d*|\*\/|\/\*(?!M?!)[\s\S]*?\*\/|--(?=\s)[^\n]*|#[^\n]*)*/;
+export function savesWhenAcknowledged(sql) {
+	const text = String(sql).replace(SAVE_LEAD, '');
+	switch (/^[A-Za-z]+/.exec(text)?.[0].toLowerCase()) {
+		case 'select': return /\binto\s+(?:outfile|dumpfile)\b/i.test(text);
+		case 'show': case 'use': case 'values': case 'begin': case 'start': case 'commit': case 'rollback': case 'savepoint': case 'release': case 'lock': case 'unlock': case 'prepare': case 'deallocate': return false;
+		case 'explain': case 'describe': case 'desc': return /\banalyze\b/i.test(text);
+		case 'pragma': return text.includes('='); // the object's SQLite
+		case 'set': return /\b(?:global|persist|persist_only|password)\b/i.test(text);
+		case 'with': return /\b(?:insert|update|delete|replace)\b/i.test(txnCode(text).replace(/\bfor\s+update\b/gi, ''));
+		default: return true;
+	}
+}
+
 // #4899: what a statement that answered ok did to the transaction. The same rules as skyphusion_hd_txn_note() and
 // skyphusion_hd_commits() (php/hyperdrive-db.php); tests/a2/txn-state-cases.json is run by both. In doubt it stays open.
 const TXN_LEAD = /^(?:\s|\/\*(?!\+)[\s\S]*?\*\/|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))*/;
@@ -141,9 +159,14 @@ export function ownedAfter(owned, m) {
 // PHP gets one fixed text and errno (CR_SERVER_LOST) in place of the socket's own.
 export const UNANSWERED_ERROR = 'mysql: connection lost after the statement was sent';
 export const UNANSWERED_ERRNO = 2013;
-/** An ERR packet carries an errno above 0. An exception of a socket, or of the client itself, does not. */
+// Errnos of an ERR packet that says the session is gone, not what became of the statement. Both paths use this set.
+export const lostSession = new Set([1053, 1158, 1159, 1160, 1161, 1927, 2006, 2013, 2055, 4031]);
+/**
+ * An ERR packet: the lean client marks it (errPacket), mysql2 gives it sqlMessage. An errno alone is no proof: an
+ * exception of a socket can carry one.
+ */
 export function serverAnswered(e) {
-	return Number(e && e.errno) > 0;
+	return Boolean(e && (e.errPacket || e.sqlMessage !== undefined)) && Number(e.errno) > 0 && !lostSession.has(Number(e.errno));
 }
 
 /** #5027: the answer for a COMMIT that failed. unknown: the server did not say that it refused it, so it may have committed. */
