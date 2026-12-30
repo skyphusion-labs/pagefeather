@@ -15,7 +15,8 @@ and a whole-number REAL are SQL terms in VALUES. Any other REAL, and a REAL abov
 _cf_*, and the tables of the request frame, are not in a dump.
 
 from-sqlite stops with an error, and writes no file, when a TEXT value is not
-UTF-8. counts prints JSON: the rows of
+UTF-8, or when one line is over the part limit of dbmove.py (the import cannot
+send it). counts prints JSON: the rows of
 each table, and the total of the end line.
 """
 import base64
@@ -27,6 +28,8 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 import engine_tables  # noqa: E402  (#4984)
+sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "runtime"))
+from dbmove import PART_BYTES  # noqa: E402  (#5148)
 OBJECTS = (
     "SELECT type, name, sql, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' "
     "AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND sql IS NOT NULL ORDER BY rowid"
@@ -81,21 +84,27 @@ def from_sqlite(src, out):
     tmp = out + ".part"
     total = 0
     with open(tmp, "w", encoding="utf-8") as f:
-        def line(o):
-            f.write(json.dumps(o, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n")
+        def line(o, where="the end line"):
+            text = json.dumps(o, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n"
+            # One character is at most 4 bytes: a short line needs no second encoding.
+            if len(text) * 4 > PART_BYTES and (size := len(text.encode("utf-8"))) > PART_BYTES:
+                os.unlink(tmp)
+                sys.exit(f"{where}: the line is {size} bytes, over the {PART_BYTES}-byte part limit of the import")
+            f.write(text)
 
-        for _, _, sql in tables + early:
-            line({"sql": sql})
+        for kind, name, sql in tables + early:
+            line({"sql": sql}, f"{kind} {name}")
         for _, name, _ in tables:
             cur = con.execute(f"SELECT * FROM {quote_id(name)}")
             cols = [d[0] for d in cur.description]
             insert = f"INSERT INTO {quote_id(name)} ({', '.join(map(quote_id, cols))}) VALUES "
             for i, row in enumerate(cur):
                 terms = [value(v, f"{name} row {i + 1}") for v in row]
-                line({"sql": insert + f"({', '.join(t for t, _ in terms)})", "params": [p for _, ps in terms for p in ps]})
+                line({"sql": insert + f"({', '.join(t for t, _ in terms)})", "params": [p for _, ps in terms for p in ps]},
+                     f"table {name} row {i + 1}")
                 total += 1
-        for _, _, sql in (o for o in objects if o[0] != "table" and o not in early):
-            line({"sql": sql})
+        for kind, name, sql in (o for o in objects if o[0] != "table" and o not in early):
+            line({"sql": sql}, f"{kind} {name}")
         line({"end": True, "rows": total, "ints": "exact"})
     os.replace(tmp, out)
     print(json.dumps({"tables": len(tables), "rows": total, "file": out}))
