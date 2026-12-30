@@ -381,6 +381,11 @@ put(os.path.join("tries", "name-2.json"), report([spec("second", tests=[test(), 
 got = [(n, [run for run, _ in tries]) for n, _file, tries in R.failed_tries(os.path.join(d, "plan.json"), d)]
 check("repeat lines: the reports belong to the selected names, past the entries that were not selected", got == [(name("first"), [1]), (name("second"), [1, 3])])
 
+# #4835: only the first try of a repeat counts. A retry that fails after a pass is no failed try; a pass after a failed try does not take it away.
+put(os.path.join("tries", "name-1.json"), report([spec("first", tests=[test("flaky", "passed", retries=("failed",)), test("flaky", "failed", retries=("passed",))])]))
+got = [(n, [run for run, _ in tries]) for n, _file, tries in R.failed_tries(os.path.join(d, "plan.json"), d)]
+check("repeat lines: the first try of a repeat decides, not a later retry", got[0] == (name("first"), [2]))
+
 if FAILS:
     print("FAIL repeats_test: %d" % FAILS)
     sys.exit(1)

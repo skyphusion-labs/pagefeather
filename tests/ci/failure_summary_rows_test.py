@@ -19,7 +19,7 @@ SHA = "a" * 40
 NAME = "media.test.js > uploads a JPEG"
 GOOD = (
     "# Failure summaries of round cqab12: date 2026-12-26, main " + SHA + ", mode round\n"
-    "## p-approach-a wp: READ, 1 written, 0 over, 2 masked\n"
+    "## p-approach-a wp: READ, 1 written, 0 over, 2 masked (lines left out for size are counted)\n"
     "- `" + NAME + "`: timeout, line 12, column 3, 10000 ms, run 0, 1 other\n"
     "  - error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`\n"
     "  - request: GET `/wp-admin/upload.php` 200 35 ms\n"
@@ -74,7 +74,12 @@ class Form(unittest.TestCase):
         data = SR.render_file({"tag": "cqab12", "date": "2026-12-26", "sha": SHA, "mode": "round", "sections": secs})
         self.assertLessEqual(len(data), SR.MAX_BYTES)
         self.assertEqual(set(s["state"] for s in SR.parse_text(data)["sections"].values()), {"READ"})
-        self.assertNotIn(b"- repeat ", data)
+        counts = [sum(len(f["repeats"]) for f in s["failures"]) for s in SR.parse_text(data)["sections"].values()]
+        self.assertEqual(sorted(set(counts)), [0, 300])   # a section keeps all its lines or none
+
+    def test_an_older_header_without_the_words_about_the_masked_figure_is_read(self):   # #4821: the committed files
+        old = GOOD.replace(" (lines left out for size are counted)", "")
+        self.assertEqual(SR.parse_text(old.encode())["sections"][("p-approach-a", "wp")]["masked"], 2)
 
     def test_unknown_figures_and_an_empty_text(self):
         data = GOOD.replace("line 12, column 3, 10000 ms", "line -, column -, - ms").replace("TimeoutError: page.goto: Timeout 10000 ms exceeded.", "(none)")
@@ -158,6 +163,27 @@ class Form(unittest.TestCase):
         got = render(secs)
         self.assertEqual([got[k]["state"] for k in small], ["READ"] * len(small))
         self.assertIn("OVER_CAP", [got[k]["state"] for k in large])
+
+    def test_the_lines_of_one_section_do_not_take_the_lines_of_another(self):   # #4835 point 2, and the figure of #4821
+        def section(n, text, masked):
+            rep = [{"run": i + 1, "class": "other", "line": 1, "text": text} for i in range(5)]
+            return {"state": "READ", "over": 0, "masked": masked, "failures": [{"name": "n%02d%s" % (i, "x" * 60), "class": "other", "line": 1, "column": 1, "ms": 1, "run": 0, "text": "x",
+                                                                               "other": 0, "requests": [], "repeats": rep} for i in range(n)]}
+
+        small = (FR.TIERS[0], FR.ARMS[0])
+        large = [(t, a) for t in FR.TIERS for a in FR.ARMS if (t, a) != small]
+        secs = {k: section(60, ("word " * 20).strip(), 7) for k in large}
+        secs[small] = section(1, "word", 0)
+        data = SR.render_file({"tag": "cqab12", "date": "2026-12-26", "sha": SHA, "mode": "round", "sections": secs})
+        self.assertLessEqual(len(data), SR.MAX_BYTES)
+        got = SR.parse_text(data)["sections"]
+        self.assertEqual([s["state"] for s in got.values()], ["READ"] * len(secs))
+        self.assertEqual(len(got[small]["failures"][0]["repeats"]), 5)
+        counts = [sum(len(f["repeats"]) for f in got[k]["failures"]) for k in large]
+        self.assertIn(0, counts)   # the file is over its cap with every line
+        self.assertEqual([got[k]["masked"] for k in large], [7] * len(large))
+        self.assertIn(b", 7 masked (lines left out for size are counted)\n", data)
+        self.assertIn(b", 0 masked\n", data)
 
     def test_the_file_keeps_its_cap(self):
         req = {"method": "GET", "path": "/abcd" * 12, "status": 200, "ms": 1}

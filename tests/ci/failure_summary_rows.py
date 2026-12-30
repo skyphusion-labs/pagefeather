@@ -18,10 +18,11 @@ A failure can have, between its error line and its requests, one line for each f
 
       - repeat 2: timeout, line 12, error: `TimeoutError: page.goto: Timeout 10000 ms exceeded.`
 
-A file that would pass MAX_BYTES with these lines is written without all of them, before a section is left out.
+A file that would pass MAX_BYTES with these lines keeps them in each section that has room, smallest first; no section is left out for them.
+A masked figure over 0 ends with ` (lines left out for size are counted)` (#4821). A header without these words (an older file) is read too.
 
 A failure (after its error line) and a repeat line (indented below it) can have the record of the WHOLE message (#4808): its SHA-256 and length, or why
-there is none, and the element lines of a strict mode violation. Nothing judges with it yet. A file over its cap drops these records before the repeat lines.
+there is none, and the element lines of a strict mode violation. Nothing judges with it yet. A section gets its repeat lines back before these records.
 
       - message: sha256 <64 hex>, 412 characters
       - element: `1) div role=alert Added to cart /div`
@@ -68,7 +69,8 @@ _ORDER = [(t, a) for t in FR.TIERS for a in FR.ARMS]
 _N = r"(0|[1-9][0-9]{0,6})"
 _OPT = r"(0|[1-9][0-9]{0,6}|-)"
 _HEADER = re.compile(r"# Failure summaries of round (cq[a-z0-9]{4}): date ([0-9]{4}-[0-9]{2}-[0-9]{2}), main ([0-9a-f]{40}), mode (round|canary)", re.ASCII)
-_SECTION = re.compile(r"## (p-approach-a|p-paid-dosql|w-kind-a|w-b-dosql) (wp|wc|wc-api): ([A-Z_]{1,16}), %s written, %s over, %s masked" % (_N, _N, _N), re.ASCII)
+_CUT = " (lines left out for size are counted)"   # #4821: said beside a figure over 0; an older file does not have it
+_SECTION = re.compile(r"## (p-approach-a|p-paid-dosql|w-kind-a|w-b-dosql) (wp|wc|wc-api): ([A-Z_]{1,16}), %s written, %s over, %s masked(?:%s)?" % (_N, _N, _N, re.escape(_CUT)), re.ASCII)
 _FAILURE = re.compile(r"- `([^`]{1,600})`: ([a-z-]{1,20}), line %s, column %s, %s ms, run %s, %s other" % (_OPT, _OPT, _OPT, _N, _N), re.ASCII)
 # The text and path cells have a grammar of their own (N14, N15), apart from the masks: one defect in a mask cannot remove both controls.
 _TEXT = r"(?:(?!::)[A-Za-z0-9 ._,:()=/-]){1,%d}" % FT.TEXT_MAX
@@ -198,7 +200,7 @@ def _read_full(lines, i, indent, row):
 
 
 def _section_lines(key, sec):
-    out = ["## %s %s: %s, %d written, %d over, %d masked" % (key[0], key[1], sec["state"], len(sec["failures"]), sec["over"], sec["masked"])]
+    out = ["## %s %s: %s, %d written, %d over, %d masked%s" % (key[0], key[1], sec["state"], len(sec["failures"]), sec["over"], sec["masked"], _CUT if sec["masked"] else "")]
     for f in sec["failures"]:
         out.append("- `%s`: %s, line %s, column %s, %s ms, run %d, %d other" % (f["name"], f["class"], _fig(f["line"]), _fig(f["column"]), _fig(f["ms"]), f["run"], f["other"]))
         out.append("  - error: `%s`" % (f["text"] or "(none)"))
@@ -239,19 +241,19 @@ def render_file(run):
         raise RowError("BAD_RUN", 0)
     keys = [k for k in _ORDER if k in secs]
     out = ["# Failure summaries of round %s: date %s, main %s, mode %s" % (tag, date, sha, mode)]
-    for drop in (lambda s: s, without_full, lambda s: without_repeats(without_full(s))):   # the records of #4808 go first, so the file says the same to a verdict;
-        full = {k: _section_lines(k, drop(secs[k])) for k in keys}   # then the repeat lines: neither ever pushes out a section of the first run
-        if _size(out) + sum(_size(x) for x in full.values()) <= MAX_BYTES:
-            break
+    # Each section starts with no repeat line and no record of #4808, and takes them back while the file has room (#4835): the lines of one large
+    # section never take the lines of another one, and they never push out a section of the first run. The repeat lines come back before the records.
     short = {k: _section_lines(k, no_read("OVER_CAP")) for k in keys}
-    used, kept = _size(out) + sum(_size(x) for x in short.values()), set()
-    for key in sorted(keys, key=lambda k: _size(full[k][1:])):   # the smallest first (equal ones in canonical order): one large box cannot push out the others
-        extra = _size(full[key]) - _size(short[key])
-        if used + extra <= MAX_BYTES:
-            kept.add(key)
-            used += extra
+    lean = {k: _section_lines(k, without_repeats(without_full(secs[k]))) for k in keys}
+    used, chosen = _size(out) + sum(_size(x) for x in short.values()), dict(short)
+    for level in (lean, {k: _section_lines(k, without_full(secs[k])) for k in keys}, {k: _section_lines(k, secs[k]) for k in keys}):
+        for key in sorted(keys, key=lambda k: _size(level[k][1:])):   # the smallest first (equal ones in canonical order): one large box cannot push out the others
+            extra = _size(level[key]) - _size(chosen[key])
+            if (level is lean or chosen[key] is not short[key]) and used + extra <= MAX_BYTES:
+                chosen[key] = level[key]
+                used += extra
     for key in keys:
-        out += full[key] if key in kept else short[key]
+        out += chosen[key]
     data = ("\n".join(out) + "\n").encode("ascii")
     parse_text(data)
     return data
