@@ -18,7 +18,8 @@
  *   COMMIT [WORK]                             kept
  *   ROLLBACK [WORK]                           undone
  *   SAVEPOINT x, ROLLBACK [WORK] TO [SAVEPOINT] x, RELEASE SAVEPOINT x
- *   CREATE, ALTER, DROP, RENAME, TRUNCATE     an open transaction is committed first (MySQL's implicit commit)
+ *   CREATE, ALTER, DROP, RENAME, TRUNCATE     an open transaction is committed first (MySQL's implicit commit),
+ *                                             but not for CREATE TEMPORARY or DROP TEMPORARY, as in MySQL
  * The SQLite driver's own wrapper transactions (around each statement it
  * translates) do not pass the query filter, so they cost nothing here.
  * A transaction still open at the end of the request is rolled back, as MySQL
@@ -57,7 +58,9 @@ add_filter(
 		} elseif ( preg_match( '/^RELEASE\s+SAVEPOINT\s+`?(\w+)`?\s*;?\s*$/i', $q, $m ) ) {
 			$op   = 'release';
 			$name = $m[1];
-		} elseif ( preg_match( '/^(CREATE|ALTER|DROP|RENAME|TRUNCATE)\b/i', $q ) ) {
+		} elseif ( preg_match( '/^(CREATE|ALTER|DROP|RENAME|TRUNCATE)\b/i', $q )
+			// White space and comments may stand between the words, also /*!32312 TEMPORARY*/ (pagefeather#5165).
+			&& ! preg_match( '~^(?:CREATE|DROP)(?>\s|--[^\n]*\n|#[^\n]*\n|/\*!\d*|/\*(?!!).*?\*/)++TEMPORARY\b~is', $q ) ) {
 			$op = 'ddl';
 		}
 		if ( null !== $op ) {

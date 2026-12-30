@@ -1,7 +1,8 @@
 // node --test runtime/tests/driver-temp-table.test.mjs  (pagefeather#5165; needs the driver checkout build.sh fetches
 // and class-wpdb.php: WPDB=/path, else runtime/build/wordpress).
 // A copy of the pinned driver is patched with php/patch-temp-table.py, as build.sh does. driver-temp-table.php runs
-// $wpdb on it through D1_PDO; this process runs each statement with index/db-bridge.mjs on node:sqlite. node:sqlite
+// $wpdb and php/real-transactions.php on it through D1_PDO; this process answers each message with
+// index/php-message.mjs on node:sqlite. node:sqlite
 // accepts temporary tables, which the object's SQLite does not: so a CREATE that gets through shows here.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,7 +13,9 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { createDbState, createFaultState, sqlStatement } from '../index/db-bridge.mjs';
+import { createDbState, createFaultState } from '../index/db-bridge.mjs';
+import { routePhpMessage } from '../index/php-message.mjs';
+import { createUndoLog } from '../undo-log.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const plugin = here('../build/cache/sqlite-database-integration/packages/plugin-sqlite-database-integration');
@@ -22,13 +25,11 @@ if (missing.length && process.env.REQUIRE_REAL_WPDB === '1') throw new Error('no
 const skip = missing.length ? 'no driver checkout or class-wpdb.php (run build.sh, or set WPDB)' : false;
 const driverFile = 'plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php';
 
-// The Durable Object's ctx.storage.sql shape, as tests/db-bridge.test.mjs has it.
-// The Durable Object's limits, so a statement it refuses is refused here too.
-const LIMITS = { sqlLength: 100000, variableNumber: 100, exprDepth: 100 };
-function objectSql() {
-	const d = new DatabaseSync(':memory:', { limits: LIMITS });
-	assert.throws(() => d.prepare('SELECT ' + '1'.repeat(LIMITS.sqlLength)), /too big/, 'the limits are set');
+// A database with the object's sql.exec and storage shapes: a transaction opens at the first write and ends at sync().
+function openObject() {
+	const d = new DatabaseSync(':memory:', { limits: { sqlLength: 100000 } }); // the object refuses a longer statement
 	const exec = (sql, ...params) => {
+		if (!/^\s*(SELECT|PRAGMA)\b/i.test(sql) && !d.isTransaction) d.exec('BEGIN');
 		const st = d.prepare(sql);
 		const cols = st.columns().map((c) => c.name);
 		let rows = [];
@@ -36,12 +37,27 @@ function objectSql() {
 		if (cols.length) { st.setReturnArrays(true); rows = st.all(...params); } else changes = Number(st.run(...params).changes);
 		return { columnNames: cols, rowsRead: rows.length, rowsWritten: changes, raw: () => rows[Symbol.iterator](), toArray: () => rows.map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i]]))), one: () => Object.fromEntries(cols.map((c, i) => [c, rows[0][i]])) };
 	};
-	return { d, exec, databaseSize: 4096 };
+	const storage = {
+		async sync() { if (d.isTransaction) d.exec('COMMIT'); },
+		transactionSync(fn) {
+			if (!d.isTransaction) d.exec('BEGIN');
+			d.exec('SAVEPOINT ts');
+			try { const r = fn(); d.exec('RELEASE ts'); return r; } catch (e) { d.exec('ROLLBACK TO ts'); d.exec('RELEASE ts'); throw e; }
+		},
+	};
+	return { d, db: { exec, databaseSize: 4096 }, storage };
 }
 
-function patch(file) {
-	return spawnSync('python3', ['-I', here('../php/patch-temp-table.py'), file], { encoding: 'utf8' }).status;
+// index/php-message.mjs with the real undo log, which holds the transaction of real-transactions.php.
+function workerState(o) {
+	const stats = { calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0, dbTables: {} };
+	const dbState = createDbState();
+	const undoLog = createUndoLog({ stats });
+	Object.assign(dbState, { sqlDb: o.db, sqlStorage: o.storage, undoLog });
+	return { runEpoch: 0, dbState, undo: () => undoLog, fault: createFaultState(), stats, ENV: {}, phpLock: { progress() {} }, mailState: {}, noteFailure() {} };
 }
+
+const patch = (file) => spawnSync('python3', ['-I', here('../php/patch-temp-table.py'), file], { encoding: 'utf8' }).status;
 
 // Each table of the database, temporary ones too, with its schema text and its rows: the catalog is among them.
 function snapshot(d) {
@@ -63,10 +79,8 @@ async function run(statements, direct) {
 		assert.equal(patch(join(content, driverFile)), 0, 'the patch applies to the pinned driver');
 		assert.notEqual(patch(join(content, driverFile)), 0, 'and stops when its text is not there (a second run)');
 
-		const db = objectSql();
-		const dbState = createDbState();
-		const fault = createFaultState();
-		const stats = { calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0, dbTables: {} };
+		const db = openObject();
+		const state = workerState(db);
 		const php = spawn('php', [here('./driver-temp-table.php'), content, wpdb, JSON.stringify(statements), JSON.stringify(direct)], { stdio: ['pipe', 'pipe', 'pipe'] });
 		let err = '';
 		php.stderr.on('data', (c) => { err += c; });
@@ -75,10 +89,9 @@ async function run(statements, direct) {
 		let messages = [];
 		for await (const line of createInterface({ input: php.stdout })) {
 			if (line.startsWith('@call ')) {
-				const m = JSON.parse(line.slice(6));
-				messages.push(m);
-				const reply = m.sql !== undefined && !m.report ? sqlStatement(db, m, dbState, fault, stats, () => {}) : {};
-				php.stdin.write(JSON.stringify(reply) + '\n');
+				const raw = line.slice(6);
+				messages.push(JSON.parse(raw));
+				php.stdin.write((await routePhpMessage(state, raw, 0)).replace(/\n/g, ' ') + '\n');
 			} else if (line.startsWith('@result ')) {
 				results.push({ ...JSON.parse(line.slice(8)), messages, db: snapshot(db.d) });
 				messages = [];
@@ -109,6 +122,8 @@ const REFUSED = [
 	'/* a comment */ CREATE TEMPORARY TABLE u (id int)',
 	'CREATE /* a comment */ TEMPORARY TABLE u (id int)',
 	'-- a comment\nCREATE TEMPORARY TABLE u (id int)',
+	'CREATE /*!32312 TEMPORARY*/ TABLE u (id int)',
+	'CREATE # a comment\nTEMPORARY TABLE u (id int)',
 	'CREATE TEMPORARY TABLE x (id int)', // the name of a permanent table
 ];
 
@@ -136,11 +151,34 @@ test('$wpdb on b-dosql: DROP TEMPORARY TABLE never drops a permanent table of th
 	const r = await run([...SETUP, 'DROP TEMPORARY TABLE IF EXISTS x', 'DROP TEMPORARY TABLE IF EXISTS never', 'DROP TEMPORARY TABLE x', 'SELECT * FROM x'], []);
 	const before = r[SETUP.length - 1];
 	const [ifExists, never, plain, read] = r.slice(SETUP.length);
-	for (const [name, got] of [['IF EXISTS x', ifExists], ['IF EXISTS never', never], ['x', plain]]) assert.equal(got.db, before.db, name);
+	for (const [name, got] of [['IF EXISTS x', ifExists], ['IF EXISTS never', never], ['x', plain]]) {
+		assert.equal(got.db, before.db, name);
+		// Nothing reaches the object: a statement that did would be DDL there, a commit point of the request.
+		nothingSent(got, name);
+	}
 	assert.deepEqual([ifExists.return, ifExists.error], [true, '']);
 	assert.deepEqual([never.return, never.error], [true, '']);
 	assert.equal(plain.return, false);
+	assert.match(plain.error, /no such table: temp\.x/);
 	assert.deepEqual(read.rows, [{ id: '1', v: '7' }]);
+});
+
+test('$wpdb in a transaction: CREATE and DROP TEMPORARY TABLE commit nothing', { skip, timeout: 120000 }, async () => {
+	const forms = [...REFUSED, 'DROP TEMPORARY TABLE IF EXISTS x', 'DROP TEMPORARY TABLE IF EXISTS never', 'drop /* c */ temporary table if exists never', 'DROP TEMPORARY TABLE never'];
+	const count = 'SELECT COUNT(*) AS n FROM x WHERE id = 2';
+	const statements = [...SETUP];
+	const counts = []; // [the index of the count, the form, how the transaction ended, the rows that must be there]
+	for (const form of forms) {
+		for (const [end, n] of [['ROLLBACK', '0'], ['COMMIT', '1']]) {
+			statements.push('DELETE FROM x WHERE id = 2', 'START TRANSACTION', 'INSERT INTO x VALUES (2, 8)', form, end, count);
+			counts.push([statements.length - 1, form, end, n]);
+		}
+	}
+	// The control: a DDL that MySQL commits for. It shows that the filter is on this chain.
+	statements.push('DELETE FROM x WHERE id = 2', 'START TRANSACTION', 'INSERT INTO x VALUES (2, 8)', 'CREATE TABLE made (id int)', 'ROLLBACK', count);
+	const r = await run(statements, []);
+	for (const [at, form, end, n] of counts) assert.deepEqual(r[at].rows, [{ n }], form + ' then ' + end);
+	assert.deepEqual(r[r.length - 1].rows, [{ n: '1' }], 'CREATE TABLE commits the transaction');
 });
 
 test('D1_PDO refuses a temporary table that did not pass the driver, and sends nothing', { skip, timeout: 120000 }, async () => {

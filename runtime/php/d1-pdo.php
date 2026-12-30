@@ -387,6 +387,18 @@ class D1_PDOStatement extends PDOStatement {
 		if ( preg_match( '~^(?>\s|--[^\n]*\n|/\*.*?\*/)*+CREATE(?>\s|--[^\n]*\n|/\*.*?\*/)++TEMP(?:ORARY)?(?>\s|--[^\n]*\n|/\*.*?\*/)++TABLE\b~is', $this->sql ) ) {
 			throw new PDOException( D1_PDO::NO_TEMPORARY_TABLES );
 		}
+		// DROP TEMPORARY TABLE, as the driver sends it. No temporary table can be there, so nothing is sent: in
+		// the object it would count as DDL, a commit point of the request (pagefeather#5165).
+		if ( preg_match( '/^DROP TABLE (IF EXISTS )?`temp`\.`(.*)`$/s', $this->sql, $drop ) ) {
+			if ( '' === $drop[1] ) {
+				throw new PDOException( 'D1: no such table: temp.' . $drop[2] );
+			}
+			$this->columns = array();
+			$this->rows    = array();
+			$this->changes = 0;
+			$this->cursor  = 0;
+			return true;
+		}
 		$local = $this->pdo->local_reply( $this->sql );
 		if ( null === $local ) {
 			list( $sql, $list ) = $this->positional( null !== $params ? $params : $this->bound );
