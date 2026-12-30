@@ -536,6 +536,13 @@ A direct `/_dbexport` download holds the site's PHP until the reader takes the l
 
 The built-in database has no MySQL `CONVERT_TZ` function, so a query that uses it fails, and the admin page can still answer 200 with that data missing. It was seen once, on a WooCommerce orders query; which screen sends it is not known.
 
+### A database trigger can stop the restore of the plugin list (pagefeather#5043)
+
+Pagefeather holds the old `active_plugins` value until a request is kept. It puts it back when the request is rolled back.
+
+- **The database refuses the write** (for example a trigger with `RAISE(ABORT)`, or a column that was renamed): that list keeps the newer value, and the site runs on. The log has a line with `"m":"plugin-hold-refused"`. The request is not reported as rolled back.
+- **A trigger with `RAISE(ROLLBACK)`** ends the whole restore. The held values stay, and every request answers HTTP 500 until the trigger is gone. Pagefeather has no command that removes the trigger while the site is closed: each operator command runs the same recovery first. Do not add such a trigger to the options table. (Measured in local workerd. The SQL tools of the Cloudflare dashboard were not tested.)
+
 ## Turnstile does not check the UCP checkout route (#5061)
 
 Turnstile, when it is on, checks two WooCommerce checkouts: the classic checkout form and the Store API checkout. WooCommerce 11.4.2 also has UCP (Universal Commerce Protocol), a checkout for AI agents, under `wc/ucp/v1`. Turnstile does not check that route.
