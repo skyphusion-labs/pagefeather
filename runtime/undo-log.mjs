@@ -277,6 +277,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	// the recovery, and a later frame kept, a commit point or a PHP transaction would wipe its undo and keep the
 	// write it exists to undo. Writes are refused until recover() succeeds; index.js answers a retryable 503 first.
 	let stranded = false;
+	let armBlocked = false; // #4887: an old row of the armed id could not be deleted, so no PHP runs under that id
 	let frameOpen = false;
 	let frameStorage = null;
 	let points = 0;
@@ -354,8 +355,14 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		try {
 			own(db.exec(`DELETE FROM ${table} WHERE req = ?`, req));
 		} catch (e) {
-			if (noTable(e)) absent.add(table);
-			else log({ m: 'frame-row-forget-failed', table, error: String((e && e.message) || e).slice(0, 160) });
+			if (noTable(e)) return void absent.add(table);
+			log({ m: 'frame-row-forget-failed', table, error: String((e && e.message) || e).slice(0, 160) });
+			// A full database refuses the DELETE of no rows too, and an id with no old row runs as usual.
+			try {
+				if ([...db.exec(`SELECT 1 FROM ${table} WHERE req = ?`, req).raw()].length > 0) armBlocked = true;
+			} catch (err) {
+				if (!noTable(err)) armBlocked = true; // not known, so it counts
+			}
 		}
 	};
 
@@ -854,6 +861,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			endLeftTxn(db, storage); // #4900: with frames off too
 			clearForgotten(db, storage); // #4908
 			pluginHeld = false;
+			armBlocked = false;
 			if (!framesOn() || stranded) return; // #809: no frame opens over a stranded one
 			armedReq = String(req || 'req-' + Date.now());
 			// #4913: a retry keeps its id; an old record could name a file written since. #4997: an earlier attempt's row must
@@ -869,6 +877,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			legStorage = null; // #4568: cronLeg() sets it, after arm()
 			held = false;
 			ddlEarly = false;
+			if (armBlocked) armedReq = null; // nothing is recorded, and no frame opens, under the old id
 		},
 		frameOpen: () => frameOpen,
 		/**
@@ -898,8 +907,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		ddlStayed: () => ddlEarly,
 		/** #809: true while a stranded frame waits for a recovery that succeeds; writes are refused meanwhile. */
 		stranded: () => stranded,
-		/** #4908: no PHP may run: stranded, or a log that must be cleared first. Recovery follows stranded() only. */
-		blocked: () => stranded || clearOwed,
+		/** #4908, #4887: no PHP may run: stranded, a log that must be cleared first, or old rows of the armed id (until the next arm()). */
+		blocked: () => stranded || clearOwed || armBlocked,
 		phpTxnOpen: () => !!txnFrames,
 		counts: () => ({ ...counts }),
 		openedBy: () => openedBy,
@@ -921,7 +930,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		 * is (changes 0). An undo row decides, not the reported count alone (a counter may under-report).
 		 */
 		statement(db, storage, sql, fn, params) {
-			if ((stranded || clearOwed) && mayWrite(sql)) throw new Error(STRANDED_ERROR);
+			if ((stranded || clearOwed || armBlocked) && mayWrite(sql)) throw new Error(STRANDED_ERROR);
 			if (displacesRows(sql)) {
 				// #4162: on for this statement only. Left on, a site's own trigger that updates its own table would call itself.
 				const bare = fn;

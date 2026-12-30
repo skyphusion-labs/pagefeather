@@ -82,6 +82,11 @@ export async function cronFrame(frame, fn, x, mail = null) {
 	try {
 		const undo = x.undo(frame.env);
 		undo.arm(frame.sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), frame.storage);
+		// #4887: old rows of this id could not be read or deleted, so no PHP runs under it.
+		if (undo.blocked?.()) {
+			console.log(JSON.stringify({ m: 'cron', deferred: 'frame-stranded' }));
+			return { deferred: 'frame-stranded' };
+		}
 		undo.cronLeg(frame.storage); // #4568: a send of this run keeps what it wrote (undo-log.mjs)
 		// #4568: a mail of the run is a send too (email-handoff.mjs calls it just before the handoff).
 		if (mail) mail.sending = () => {

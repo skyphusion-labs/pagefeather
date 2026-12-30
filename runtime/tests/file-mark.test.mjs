@@ -366,3 +366,35 @@ test('#4997 the invoice PDF is recorded before its put, so a rollback deletes it
 	assert.match(src('../index/service-ops.mjs'), /await record\(key\);[^\n]*\n\t+await env\.MEDIA\.put\(key/);
 	assert.match(src('../index/php-message.mjs'), /browserRenderOp\(m\.browserRender, workerState\.ENV, stats, \(key\) => recordNewFile\(key, r2State, noteFailure, \(\) => epoch === workerState\.runEpoch\)\)/);
 });
+
+// #4887: an old row that arm() cannot delete must not speak for the retry of its request.
+for (const [what, faults] of [
+	['the DELETE fails and the row is there', /^DELETE FROM _wp_frame WHERE/],
+	['the DELETE fails and the row cannot be read', /^(DELETE|SELECT 1) FROM _wp_frame WHERE/],
+]) {
+	test(`#4887 an old row blocks its id until the next arm(): ${what}`, async () => {
+		const s = site({});
+		s.first.write('n');
+		await s.first.rollback();
+		const again = s.isolate();
+		s.fault.sql = faults;
+		await quiet(() => again.u.arm(s.db, 'r1', s.storage));
+		assert.deepEqual([again.u.blocked(), again.u.stranded()], [true, false]);
+		assert.throws(() => again.write('x'));
+		s.fault.sql = null;
+		again.u.arm(s.db, 'r1', s.storage);
+		assert.equal(again.u.blocked(), false);
+		again.write('x');
+		assert.equal(s.label(), 'open');
+	});
+}
+
+test('#4887 a DELETE that fails with no old row blocks nothing', async () => {
+	const s = site({});
+	s.first.write('n');
+	await s.first.rollback();
+	const next = s.isolate();
+	s.fault.sql = /^DELETE FROM _wp_frame/;
+	await quiet(() => next.u.arm(s.db, 'r2', s.storage));
+	assert.equal(next.u.blocked(), false);
+});

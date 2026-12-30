@@ -346,3 +346,12 @@ test('#4568 #5027 index.js gives the cron context noteFailure and takeSettle', (
 	assert.match(code, /\bnoteFailure:\s*\(f\) => noteFailure\(f\)/);
 	assert.match(code, /(^|[\s{,])takeSettle\s*,/);
 });
+
+test('#4887 cronFrame: a blocked log runs no PHP', async () => {
+	const { x } = ctx();
+	const base = x.undo();
+	x.undo = () => ({ ...base, blocked: () => true });
+	let ran = false;
+	const [out] = await quiet(() => cronFrame({ realTxn: true, env: {}, sql: 'SQL', storage: 'ST' }, async () => { ran = true; }, x));
+	assert.deepEqual([out, ran], [{ deferred: 'frame-stranded' }, false]);
+});
