@@ -16,7 +16,8 @@ import { isPlatformFailure } from '../write-loss.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import {
 	createDbState, createFaultState, dbConnStats, shapeTableNames, countTable, d1ping, undoFor, txnOp, txnRecover,
-	txnEndStrict, txnEnd, sqlStatement, sqlRun, dumpTo, importInto, dbping, tableCounts } from '../index/db-bridge.mjs';
+	txnEndStrict, txnEnd, sqlStatement, sqlRun, dumpTo, importInto, importKeysOff, resettable, dbping, tableCounts,
+} from '../index/db-bridge.mjs';
 import { END_FAIL_MESSAGE, UNDO_FAIL_MESSAGE } from '../fault-inject.mjs';
 import { createUndoLog, mayWrite, statementKind } from '../undo-log.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
@@ -313,6 +314,89 @@ test('dbConnStats reads the handler it is given; d1ping routes through withPhp o
 	const d1 = { prepare: () => ({ bind: () => ({ first: async () => 1 }) }) };
 	const res2 = await d1ping({ cf: {} }, { DB: d1 }, url, {}, null, withPhp);
 	assert.equal(wrapped, 1, 'no handler: not under withPhp'); assert.equal(res2.status, 200);
+});
+
+// pagefeather#5196: the object's import runs with foreign keys off, so an export loads as it is.
+const FK_PAR = 'CREATE TABLE par (id INTEGER PRIMARY KEY)';
+const FK_CHI = 'CREATE TABLE chi (id INTEGER PRIMARY KEY, pid INT REFERENCES par (id) ON DELETE CASCADE)';
+const fkPart = (...statements) => statements.map((sql) => JSON.stringify({ sql }) + '\n').join('');
+function fkTarget() {
+	const t = fakeSql();
+	t.db.exec('PRAGMA foreign_keys = ON');
+	t.storage.sync = async () => {};
+	t.load = (text, replace = false, append = false) => importKeysOff(t.db, t.storage, () => importInto(t.db, t.storage, text, replace, append));
+	t.all = (sql) => [...t.db.exec(sql).raw()];
+	t.keys = () => t.all('PRAGMA foreign_keys')[0][0];
+	return t;
+}
+
+test('#5196: an export whose parent was rebuilt after the child loads', async () => {
+	const src = fakeSql();
+	for (const sql of [FK_PAR, FK_CHI, 'INSERT INTO par VALUES (7)', 'INSERT INTO chi VALUES (1, 7)', 'PRAGMA foreign_keys = OFF',
+		'CREATE TABLE tmp (id INTEGER PRIMARY KEY, z INT)', 'INSERT INTO tmp (id) SELECT id FROM par', 'DROP TABLE par',
+		'ALTER TABLE tmp RENAME TO par', 'PRAGMA foreign_keys = ON']) src.db.exec(sql);
+	const dbState = createDbState(); dbState.sqlDb = src.db;
+	const chunks = [];
+	await dumpTo({ write: (b) => (chunks.push(Buffer.from(b).toString()), Promise.resolve()), close: () => Promise.resolve() }, {}, 'object', dbState);
+	const t = fkTarget();
+	await t.load(chunks.join(''));
+	assert.deepEqual(t.all('SELECT id, pid FROM chi'), [[1, 7]]);
+	assert.equal(t.keys(), 1);
+});
+
+test('#5196: a child in one part and its parent in a later one; keys pointing both ways; an orphan row', async () => {
+	const t = fkTarget();
+	await t.load(fkPart(FK_CHI, 'INSERT INTO chi VALUES (1, 7)', 'INSERT INTO chi VALUES (2, 99)',
+		'CREATE TABLE a (id INTEGER PRIMARY KEY, b INT REFERENCES b (id))', 'INSERT INTO a VALUES (1, 1)',
+		'CREATE TABLE s (id INTEGER PRIMARY KEY, up INT REFERENCES s (id))', 'INSERT INTO s VALUES (1, 2)', 'INSERT INTO s VALUES (2, 1)'));
+	assert.equal(t.keys(), 1);
+	await t.load(fkPart(FK_PAR, 'INSERT INTO par VALUES (7)', 'CREATE TABLE b (id INTEGER PRIMARY KEY, a INT REFERENCES a (id))',
+		'INSERT INTO b VALUES (1, 1)'), false, true);
+	assert.deepEqual(t.all('SELECT id, pid FROM chi ORDER BY id'), [[1, 7], [2, 99]], 'the orphan is in the export, so it loads');
+	assert.deepEqual(t.all('SELECT COUNT(*) FROM b'), [[1]]);
+	assert.equal(t.keys(), 1);
+});
+
+test('#5196: replace=1 drops a parent before its child, both with rows, and runs no cascade', async () => {
+	const t = fkTarget();
+	for (const sql of [FK_PAR, FK_CHI, 'INSERT INTO par VALUES (1)', 'INSERT INTO chi VALUES (1, 1)']) t.db.exec(sql);
+	let onDrop = null;
+	const exec = t.db.exec;
+	t.db.exec = (sql, ...params) => {
+		if (/^DROP TABLE IF EXISTS .chi/.test(sql)) onDrop = [...exec('SELECT COUNT(*) FROM chi').raw()][0][0];
+		return exec(sql, ...params);
+	};
+	await t.load(fkPart(FK_PAR, FK_CHI, 'INSERT INTO par VALUES (2)', 'INSERT INTO chi VALUES (2, 2)'), true);
+	t.db.exec = exec;
+	assert.equal(onDrop, 1, 'the child still has its row when it is dropped');
+	assert.deepEqual(t.all('SELECT id, pid FROM chi'), [[2, 2]]);
+	assert.equal(t.keys(), 1);
+});
+
+test('#5196: a part that fails changes nothing and leaves keys on; keys that do not go off refuse the part', async () => {
+	const t = fkTarget();
+	await assert.rejects(t.load(fkPart(FK_CHI, 'INSERT INTO chi VALUES (1, 7)', 'INSERT INTO nope VALUES (1)')), /no such table/);
+	assert.deepEqual(t.all("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'"), [[0]]);
+	assert.equal(t.keys(), 1);
+	const exec = t.db.exec;
+	t.db.exec = (sql, ...params) => exec(sql === 'PRAGMA foreign_keys = OFF' ? 'SELECT 1' : sql, ...params);
+	await assert.rejects(t.load(fkPart(FK_PAR)), /could not be turned off, so nothing was imported/);
+	assert.deepEqual(t.all("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'"), [[0]]);
+});
+
+test('#5196: keys that do not come back on reset the object, and the part is not answered ok', async () => {
+	const t = fkTarget();
+	const reasons = [];
+	resettable(t.storage, (why) => reasons.push(why));
+	const exec = t.db.exec;
+	t.db.exec = (sql, ...params) => exec(sql === 'PRAGMA foreign_keys = ON' ? 'SELECT 1' : sql, ...params);
+	await assert.rejects(t.load(fkPart(FK_PAR)), /foreign keys stayed off/);
+	assert.equal(reasons.length, 1);
+});
+
+test('#5196: the import route of the object loads through importKeysOff', () => {
+	const src = readFileSync(fileURLToPath(new URL('../index/object-request.mjs', import.meta.url)), 'utf8');
+	assert.match(src, /await importKeysOff\(sql, this\.ctx\.storage, \(\) => importInto\(sql,/);
 });
 
 test('dumpTo then importInto round trip over an in-memory fake; replace and append refusals', async () => {

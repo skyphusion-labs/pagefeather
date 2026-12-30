@@ -21,7 +21,7 @@ import { createMailGate } from '../mail-gate.mjs';
 import { recycleLine } from '../recycle-line.mjs';
 import { CRON_SKIP_KEY, CRON_VERSION_PENDING_KEY, CRON_ALARM_BUILD_KEY } from './cron.mjs';
 import { objectCacheBulkChange } from './object-cache.mjs';
-import { d1ping, txnRecover, txnEndStrict, txnEnd, dbping, dumpTo, importInto, tableCounts } from './db-bridge.mjs';
+import { d1ping, txnRecover, txnEndStrict, txnEnd, dbping, dumpTo, importInto, importKeysOff, tableCounts } from './db-bridge.mjs';
 import { MAIL_RETRY_PATH, MAIL_RETRY_HEADER, sendPending, mailDeadCount, mailRetryStore } from './email.mjs';
 import { DEAD_PREFIX, RETRY_PREFIX } from '../email-retry.mjs';
 import { lockBoundsFromEnv, phpShedResponse, isMediaUpload } from './pure.mjs';
@@ -421,7 +421,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 			try {
 				// the database changes outside WordPress's cache (#3851)
 				if (!(await objectCacheBulkChange(oc))) throw new Error('the object cache token could not be changed, so nothing was imported');
-				const done = importInto(sql, this.ctx.storage, text, url.searchParams.get('replace') === '1', url.searchParams.get('append') === '1');
+				const done = await importKeysOff(sql, this.ctx.storage, () => importInto(sql, this.ctx.storage, text, url.searchParams.get('replace') === '1', url.searchParams.get('append') === '1'));
 				forgetImportOpen(this); // #4984: a first part opens the import, and the end line closes it
 				// Replacement, and the drop of the engine tables (#3807), remove the old undo schema and triggers.
 				if (url.searchParams.get('replace') === '1' || done.engineDropped) dbState.undoLog = null;

@@ -20,6 +20,7 @@ function site() {
 		return { raw: () => rows[Symbol.iterator](), toArray: () => rows };
 	};
 	const storage = {
+		sync: async () => {},
 		transactionSync(fn) {
 			d.exec('BEGIN');
 			try { const r = fn(); d.exec('COMMIT'); return r; } catch (e) { d.exec('ROLLBACK'); throw e; }
