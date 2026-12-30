@@ -442,15 +442,14 @@ def _parse_exclude_body(line):
 def read_excludes(suite, tier=None):
     """The exclude rows that apply to a run on `tier`: every untiered row, and the rows scoped to that tier. With no
     tier, only the untiered rows (a tier-scoped skip never applies to a run that does not name its tier)."""
-    out = []
+    return [row for row in all_excludes(suite) if row.tier is None or row.tier == tier]
+
+
+def all_excludes(suite):
+    """Every row of the list, of every tier."""
     with open(os.path.join(HERE, "exclude", EXCLUDE_AS.get(suite, suite) + ".txt")) as f:
-        for line in f:
-            line = line.strip()
-            if line and not line.startswith("#"):
-                row = parse_exclude_line(line)
-                if row.tier is None or row.tier == tier:
-                    out.append(row)
-    return out
+        lines = [line.strip() for line in f]
+    return [parse_exclude_line(line) for line in lines if line and not line.startswith("#")]
 
 
 def title_grep_source(path, title):
@@ -636,6 +635,88 @@ def cmd_config(a):
         f.write(config_text(a.suite, a.run_dir, a.suite_dir, stock=getattr(a, "stock", False), tier=getattr(a, "tier", None),
                             recording=getattr(a, "recording", "on")))
     print(p)
+
+
+def list_config_text(suite):
+    """Upstream's config with every filter off (#5140): all tests that the pinned suite holds, one project."""
+    return "\n".join([
+        "// Written by tests/conformance/runner.py list-config (#5140). Do not edit; re-run it.",
+        "import base from './%s';" % UPSTREAM_CONFIG[suite],
+        "const upstream = base.default || base;",
+        "export default { ...upstream, webServer: undefined, globalSetup: undefined, globalTeardown: undefined, projects: undefined,",
+        "  grep: undefined, grepInvert: undefined, testIgnore: undefined, testMatch: undefined };",
+    ]) + "\n"
+
+
+def cmd_list_config(a):
+    up = os.path.join(a.suite_dir, UPSTREAM_CONFIG[a.suite])
+    if not os.path.isfile(up):
+        raise Stop("no upstream config %s" % up)
+    p = os.path.join(a.suite_dir, "pf-list.config.mjs")
+    with open(p, "w") as f:
+        f.write(list_config_text(a.suite))
+    print(p)
+
+
+def listed_tests(report):
+    """(absolute file, the text that a grep sees) for each spec of a `playwright test --list` JSON report."""
+    if report.get("errors"):
+        raise Stop("the test list has %d load error(s): a file that did not load would read as a dead row" % len(report["errors"]))
+    root = (report.get("config") or {}).get("rootDir") or ""
+    out = []
+
+    def add(s, titles):
+        for sp in s.get("specs") or []:
+            rel = sp.get("file") or s.get("file") or ""
+            words = [rel] + titles + [sp.get("title") or ""]
+            words += ["@" + t.lstrip("@") for t in sp.get("tags") or []]
+            out.append((os.path.join(root, rel), " ".join(words)))
+        for c in s.get("suites") or []:
+            add(c, titles + [c.get("title") or ""])
+
+    for s in report.get("suites") or []:
+        add(s, [])   # the top suite is the file
+    if not out:
+        raise Stop("the test list holds no test")
+    return out
+
+
+def file_glob_re(glob):
+    """A Playwright testIgnore glob as a regex on the absolute path. Only *, ** and ? are read."""
+    if re.search(r"[\[\]{}()!]", glob):
+        raise Stop("an exclude row's file pattern %r holds a glob form that this check does not read" % glob)
+    body = "".join({"**": ".*", "*": "[^/]*", "?": "[^/]"}.get(p, re.escape(p)) for p in re.split(r"(\*\*|\*|\?)", glob))
+    return "(?:^|/)" + body + "$"
+
+
+def dead_rows(suite, report):
+    """The rows of exclude/<suite>.txt, of every tier, that match no test of the list (#5140)."""
+    tests = listed_tests(report)
+    dead = []
+    for r in all_excludes(suite):
+        if r.kind == "file":
+            src = file_glob_re(r.path)
+            hit = any(re.search(src, path) for path, _ in tests)
+        else:
+            src = title_grep_source(r.path, r.title)
+            hit = any(re.search(src, text) for _, text in tests)
+        if not hit:
+            dead.append(("%s :: %s" % (r.path, r.title) if r.kind == "title" else r.path) + (" [%s]" % r.tier if r.tier else ""))
+    return dead
+
+
+def cmd_check_excludes(a):
+    try:
+        with open(a.list) as f:
+            report = json.load(f)
+    except (OSError, ValueError) as e:
+        raise Stop("no readable test list %s (%s)" % (a.list, type(e).__name__))
+    dead = dead_rows(a.suite, report)
+    for row in dead:
+        print("dead exclude row: %s" % row, file=sys.stderr)
+    if dead:
+        raise Stop("%d exclude row(s) of %s match no test of the pinned suite: correct or remove them (#5140)" % (len(dead), EXCLUDE_AS.get(a.suite, a.suite) + ".txt"))
+    print("check-excludes: every row of %s.txt matches a test" % EXCLUDE_AS.get(a.suite, a.suite))
 
 
 def walk(suite, path=()):
@@ -869,6 +950,12 @@ def main(argv=None):
     p.add_argument("--stock", action="store_true", help="a stock baseline: upstream's own config (baseURL, storageState, globalSetup; for wc its projects too) plus our exclusions (wp, gb, wc, wc-api)")
     p.add_argument("--tier", choices=TIERS, help="the tier this run is on: applies its tier-scoped exclude rows")
     p.add_argument("--recording", choices=RECORDING, default="on", help="off: no trace, screenshot or video (#4715); on: upstream's own settings")
+    p = sub.add_parser("list-config", help="write the config that lists every test of the pinned suite (#5140)")
+    p.add_argument("--suite", choices=("wp", "wc", "wc-api", "wc-cpt", "gb"), required=True)
+    p.add_argument("--suite-dir", required=True)
+    p = sub.add_parser("check-excludes", help="stop when an exclude row matches no listed test (#5140)")
+    p.add_argument("--suite", choices=("wp", "wc", "wc-api", "wc-cpt", "gb"), required=True)
+    p.add_argument("--list", required=True, help="the JSON report of `playwright test --list` with the list-config")
     p = sub.add_parser("wp-env-without-gutenberg-plugin", help="write the gb wp-env config with the Gutenberg plugin not mounted (the core-only stock arm)")
     p.add_argument("--suite-dir", required=True, help="the Gutenberg checkout (it holds .wp-env.test.json)")
     p = sub.add_parser("check-state")
@@ -882,7 +969,7 @@ def main(argv=None):
     p.add_argument("--ours", required=True)
     a = ap.parse_args(argv)
     try:
-        return {"prepare": cmd_prepare, "config": cmd_config, "check-state": cmd_check_state, "summarize": cmd_summarize, "compare": cmd_compare,
+        return {"prepare": cmd_prepare, "config": cmd_config, "list-config": cmd_list_config, "check-excludes": cmd_check_excludes, "check-state": cmd_check_state, "summarize": cmd_summarize, "compare": cmd_compare,
                 "wp-env-without-gutenberg-plugin": cmd_wp_env_without_gutenberg_plugin}[a.cmd](a) or 0
     except Stop as e:
         print("STOP: %s" % e, file=sys.stderr, flush=True)

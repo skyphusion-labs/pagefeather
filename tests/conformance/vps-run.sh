@@ -155,6 +155,20 @@ each_name() {
   [ "$i" = "$n" ] || echo "vps-run: $((n - i)) names did not start"
   return "$all"
 }
+# #5140: a row of the exclude list that matches no test of the pinned suite is a STOP. Playwright lists every test with
+# every filter off, then runner.py reads each row against that list. No test runs and no site is needed.
+check_exclude_rows() {
+  x python3 -I "$here/runner.py" list-config --suite "$suite" --suite-dir "$src/$e2e"
+  local list=$run/list.json
+  case $list in /*) ;; *) list=$PWD/$list ;; esac   # Playwright reads a relative name against the config folder
+  x rm -f "$list"
+  case "$suite" in
+    wc|wc-api|wc-cpt) in_dir "$src/plugins/woocommerce" env PLAYWRIGHT_JSON_OUTPUT_NAME="$list" pnpm exec playwright test --config=tests/e2e/pf-list.config.mjs --list --reporter=json >/dev/null ;;
+    gb) in_dir "$src/$e2e" env PLAYWRIGHT_JSON_OUTPUT_NAME="$list" npx playwright test --config=pf-list.config.mjs --list --reporter=json >/dev/null ;;
+    *) in_dir "$src" env PLAYWRIGHT_JSON_OUTPUT_NAME="$list" npx playwright test --config="$e2e/pf-list.config.mjs" --list --reporter=json >/dev/null ;;
+  esac || echo "vps-run: the test list command failed" >&2
+  x python3 -I "$here/runner.py" check-excludes --suite "$suite" --list "$list" || exit 3
+}
 playwright() { # dir config: run Playwright with OUR wrapper config (exclusions, one worker, JSON report)
   local d=$1
   local -a specs=() names=() greps=()
@@ -201,6 +215,7 @@ playwright() { # dir config: run Playwright with OUR wrapper config (exclusions,
     echo "vps-run: BROWSER RUN (Cloudflare, hosted Chromium over CDP), workers ${PF_WORKERS:-1}"
   fi
   x python3 -I "$here/runner.py" config --suite "$suite" --suite-dir "$src/$e2e" --run-dir "$run" ${pf_stock:+--stock} ${PF_TIER:+--tier "$PF_TIER"} ${PF_RECORDING:+--recording "$PF_RECORDING"}
+  check_exclude_rows
   case "$suite" in
     wc|wc-api|wc-cpt) # Two phases, so the login is asserted BEFORE any test (lead ruling): the setup projects
         # (global authentication, site setup; install wc is dropped in pf-conformance.config.mjs),
