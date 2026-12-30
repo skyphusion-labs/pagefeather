@@ -1074,7 +1074,7 @@ test('#4913: a delete that was rejected counts as left at the bound', async (t) 
 
 test('#4913: the rollback record is forgotten only when every file went', async () => {
 	const forgotten = [];
-	const state = (bucket) => ({ dbState: { undoLog: { r2Forget: (db, req) => forgotten.push(req) }, sqlDb: { exec: () => ({ rowsWritten: 0 }) } }, env: { MEDIA: bucket } });
+	const state = (bucket) => ({ dbState: { undoLog: { r2Deleted: (db, req) => forgotten.push(req) }, sqlDb: { exec: () => ({ rowsWritten: 0 }) } }, env: { MEDIA: bucket } });
 	const all = slowBucket([]);
 	all.delete = async () => {};
 	assert.equal(await deleteFrameR2('all', ['a', 'b'], state(all), { stop: false, deleted: 0 }), true);
@@ -1131,8 +1131,8 @@ function endedRun({ keys = ['a'] } = {}) {
 	};
 	const noted = [];
 	const undoLog = {
-		commitPoint: () => changes.push('commit-point'), frameOpen: () => false, r2Tracking: () => true,
-		r2Created: (db, k) => changes.push('record ' + k), r2Forget: () => changes.push('forget'),
+		commitPoint: () => changes.push('commit-point'), frameOpen: () => false, r2Tracking: () => true, r2Own: () => false, r2Mark: () => {},
+		r2Created: (db, k) => changes.push('record ' + k), r2Deleted: () => changes.push('forget'),
 	};
 	const dbState = { undoLog, sqlDb: { exec: () => ({ rowsWritten: 0, toArray: () => [] }) } };
 	const env = { MEDIA };

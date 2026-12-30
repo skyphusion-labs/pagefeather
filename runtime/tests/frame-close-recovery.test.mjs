@@ -658,7 +658,7 @@ test('#4568 a file made after a send is not recorded, so no later rollback delet
 	await sendLeg(s, async (h) => {
 		await h.post();
 		assert.equal(s.u.r2Created(s.db, 'wp-content/uploads/a.pdf'), false);
-		assert.equal(s.u.r2Tracking(), false);
+		assert.equal(s.u.r2Tracking(), true, 'still followed: a delete or an overwrite is marked (#4887)');
 	});
 });
 
@@ -778,7 +778,7 @@ const quietLeg = async (s, fn, over) => {
 const failingRun = (s, x = {}) => {
 	const stats = { failures: [] };
 	const deleted = [];
-	const over = { stats, deleteFrameR2: async (req, keys) => { deleted.push(keys); return true; }, ...x };
+	const over = { stats, deleteFrameR2: async (req, keys) => { deleted.push(keys); s.u.r2Deleted(s.db, req); return true; }, ...x };
 	const fail = () => stats.failures.push({ seq: 1, sql: 'UPDATE t', error: 'database or disk is full: SQLITE_FULL', src: 'storage' });
 	return { over, fail, deleted };
 };

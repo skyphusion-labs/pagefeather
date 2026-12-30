@@ -43,10 +43,13 @@
 import { replayLegacyUndo } from './undo-legacy.mjs';
 import { isDeployOwned } from './r2-owned-prefix.mjs'; // #1729
 
-const UNDO_TABLES = new Set(['_wp_undo', '_wp_undo_state', '_wp_frame', '_wp_plugin_hold', '_wp_frame_r2', '_wp_undo_import']);
+const UNDO_TABLES = new Set(['_wp_undo', '_wp_undo_state', '_wp_frame', '_wp_plugin_hold', '_wp_frame_r2', '_wp_frame_mark', '_wp_undo_import']);
 // #1039: the R2 keys an armed request CREATED (a put of a key that did not exist), so a proven rollback of its frame can
 // delete them. Outside the undo triggers (UNDO_TABLES): a rollback must not erase its own record.
 const R2_DDL = 'CREATE TABLE IF NOT EXISTS _wp_frame_r2 (req TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (req, key))';
+// #4887: the mark of a request that deleted, moved away or overwrote a file that it did not create itself, or that made a
+// file with no record. With the mark, a rollback or a recovery deletes no file of the request, and the frame is no proof.
+const MARK_DDL = 'CREATE TABLE IF NOT EXISTS _wp_frame_mark (req TEXT PRIMARY KEY)';
 const FRAME_HISTORY = 32;
 
 /**
@@ -310,9 +313,34 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			// no table yet: nothing was recorded
 		}
 	};
+	const markForgetOf = (db, req) => {
+		if (!req) return;
+		try {
+			own(db.exec('DELETE FROM _wp_frame_mark WHERE req = ?', req));
+		} catch {
+			// no table yet: nothing was marked
+		}
+	};
+	// Another failure than a missing table is thrown, as for r2KeysOf.
+	const r2MarkedOf = (db, req) => {
+		if (!req) return false;
+		if (markedReq === req) return true;
+		try {
+			return [...db.exec('SELECT 1 FROM _wp_frame_mark WHERE req = ?', req).raw()].length > 0;
+		} catch (e) {
+			if (!noTable(e)) throw e;
+			return false;
+		}
+	};
+	// Memory first: r2Unrecorded() keeps it when the store fails, and the put goes on.
+	const storeMark = (db) => {
+		markedReq = armedReq;
+		own(db.exec(MARK_DDL));
+		own(db.exec('INSERT OR IGNORE INTO _wp_frame_mark (req) VALUES (?)', armedReq));
+	};
 	let openedBy = null; // the shape (verb and table, never values) of the statement that opened the last frame
 	let owedFiles = null; // #4997: the files of a recovery that committed and then failed: the next one hands them over
-	let unrecordedReq = null; // #4997: the request that made a file with no record since its last commit point
+	let markedReq = null; // #4887: the mark in memory, also when it could not be stored
 
 	// One-time rebuild of a _wp_undo left by a build that used AUTOINCREMENT (#577). Only when the log
 	// is empty and no frame is active: a non-empty log is mid-frame, or leftover rows this call must
@@ -632,7 +660,6 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		});
 		// #4862: memory follows the commit. A failed close leaves the frame as it was: open, and logging.
 		frameOpen = false;
-		unrecordedReq = null; // a file made before this point is kept with its rows
 		if (txnFrames) txnFrames = txnFrames.map((f) => ({ ...f, seq: 0 })); // a PHP txn spanning a commit point keeps what came before it
 	}
 	// A rollback or a close failed: the frame must never be KEPT. Forget it in memory only (storage is failing; no write
@@ -776,7 +803,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			if (!framesOn() || stranded) return; // #809: no frame opens over a stranded one
 			armedReq = String(req || 'req-' + Date.now());
 			r2ForgetOf(db, armedReq); // #4913: a retry keeps its id; an old record could name a file written since
-			if (unrecordedReq === armedReq) unrecordedReq = null;
+			markForgetOf(db, armedReq);
+			if (markedReq === armedReq) markedReq = null;
 			points = 0;
 			kinds = [];
 			deferred = [];
@@ -934,21 +962,71 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			own(db.exec('INSERT OR IGNORE INTO _wp_frame_r2 (req, key) VALUES (?, ?)', armedReq, String(key)));
 			return true;
 		},
-		/** #4997: a file of the armed request could not be recorded. A rollback of it is then no proof. */
-		r2Unrecorded() {
-			unrecordedReq = armedReq;
+		/** #4997: a file of the armed request could not be recorded. A rollback of it is then no proof (#4887, the mark). */
+		r2Unrecorded(db) {
+			if (!armedReq) return;
+			try {
+				storeMark(db);
+			} catch (e) {
+				log({ m: 'frame-r2-mark-failed', error: String((e && e.message) || e).slice(0, 160) });
+			}
 		},
-		/** #1039: whether an R2 key created now would be recorded (so index.js pays its head() only then). */
+		/**
+		 * #4887: did the armed request create this file itself: it is in its record now, or it is a staged upload. Asked BEFORE
+		 * the commit point of a delete or a copy, because that point drops the record.
+		 */
+		r2Own(db, key) {
+			if (String(key).startsWith('staging/')) return true;
+			try {
+				return [...db.exec('SELECT 1 FROM _wp_frame_r2 WHERE req = ? AND key = ?', armedReq, String(key)).raw()].length > 0;
+			} catch {
+				return false; // not known, so the mark
+			}
+		},
+		/**
+		 * #4887: the armed request deletes, moves away or overwrites a file that it did not create. Store the mark before the
+		 * change in R2. It stays through commit points and cron boundaries, until the request finishes. Throws when it cannot
+		 * be stored (the mark is then in memory only).
+		 */
+		r2Mark(db) {
+			if (!framesOn() || !armedReq) return;
+			const before = markedReq;
+			try {
+				storeMark(db);
+			} catch (e) {
+				markedReq = before; // the change is refused, so nothing is to be marked
+				throw e;
+			}
+		},
+		/** #1039: whether files of an armed request are followed (so index.js pays its head() only then). */
 		r2Tracking() {
-			return framesOn() && !!armedReq && !held && !stranded;
+			return framesOn() && !!armedReq;
 		},
 		/** #1039: the R2 keys recorded for a request. */
 		r2Keys(db, req) {
 			return r2KeysOf(db, req);
 		},
-		/** #1039: forget a request's R2 keys (after index.js deleted them). */
-		r2Forget(db, req) {
-			r2ForgetOf(db, req);
+		/** #1039: every file of a request's record was deleted. Forget them, and name a rolled-back frame so (#4887). */
+		r2Deleted(db, req) {
+			try {
+				if (r2MarkedOf(db, req)) return;
+				atOnce(null, () => {
+					r2ForgetOf(db, req);
+					own(db.exec("UPDATE _wp_frame SET state = 'rolled-back' WHERE req = ? AND state = 'files-left'", req));
+				});
+			} catch (e) {
+				if (!noTable(e)) log({ m: 'frame-r2-relabel-failed', error: String((e && e.message) || e).slice(0, 160) });
+			}
+		},
+		/**
+		 * #4887: the files of the armed request when no frame is open (none opened yet, or a commit point closed it), for a
+		 * failure that saved nothing. null when there is nothing to say.
+		 */
+		r2Unframed(db) {
+			if (!framesOn() || !armedReq || frameOpen || stranded) return null;
+			const marked = r2MarkedOf(db, armedReq);
+			const r2 = marked ? [] : r2KeysOf(db, armedReq);
+			return marked || r2.length ? { req: armedReq, r2, marked } : null;
 		},
 		/** Run fn when the frame is kept; returns false (fn not taken) when no frame is open. */
 		defer(fn, hold = false, key) {
@@ -991,6 +1069,11 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 						} catch (e) {
 							if (!noTable(e)) throw e; // no table yet: nothing was recorded
 						}
+						try {
+							own(db.exec('DELETE FROM _wp_frame_mark WHERE req = ?', armedReq));
+						} catch (e) {
+							if (!noTable(e)) throw e;
+						}
 					});
 					if (ended) armedReq = null;
 				}
@@ -1002,11 +1085,14 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				setIdle(db);
 				own(db.exec('DELETE FROM _wp_undo'));
 				restorePluginHolds(db, armedReq); // active is 0, so the undo triggers do not log this write
+				const marked = r2MarkedOf(db, armedReq);
+				r2 = marked ? [] : r2KeysOf(db, armedReq); // #4997: with the close, so that a list that cannot be read closes nothing
 				// #4568: a cron run that sent keeps the rows up to its last send and after it, so it is never named rolled back.
-				// #4997: 'files-left' is no proof of rollback: the rows went, and a file with no record stays.
-				frameRow(db, armedReq, legStorage && sentOutside ? 'kept' : unrecordedReq === armedReq ? 'files-left' : 'rolled-back');
+				// #4887: 'files-left' is no proof of rollback: the rows went, and the files are not known to be gone. r2Deleted()
+				// names the frame rolled back after the deletes.
+				frameRow(db, armedReq, legStorage && sentOutside ? 'kept' : marked || r2.length ? 'files-left' : 'rolled-back');
 				own(db.exec('UPDATE _wp_frame SET undone = ? WHERE req = ?', n, armedReq));
-				r2 = r2KeysOf(db, armedReq); // #4997: with the close, so that a list that cannot be read closes nothing
+				if (marked) { r2ForgetOf(db, armedReq); markForgetOf(db, armedReq); } // the row says it: no file of this request is deleted
 			};
 			try {
 				// #4908: the undo and the close commit together. A close that failed after the undo left a frame open in
@@ -1071,6 +1157,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 					log({ m: 'plugin-hold-discard-failed', error: String((e && e.message) || e).slice(0, 160) });
 				}
 				if (!keptHere) r2ForgetOf(db, armedReq); // #1039: a finished request keeps its files
+				if (markedReq && markedReq === armedReq) markForgetOf(db, armedReq); // #4887: a finished request clears its mark
 			};
 			try {
 				if (writes && storage && typeof storage.transactionSync === 'function') storage.transactionSync(close);
@@ -1080,6 +1167,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				throw e;
 			}
 			if (undone !== null) log({ m: 'txn', rolledBackAtEnd: true, undone });
+			if (markedReq === armedReq) markedReq = null; // #4887: after the commit, so that a failed close keeps the mark
 			if (wasOpen) counts.kept++;
 			flushDeferred(true); // after the commit only: a finished request publishes its held sets too
 			txnForgot = false;
@@ -1219,13 +1307,17 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 						req = r[0][0];
 						// #4568: a cron run (req cron-...) with points kept rows before this frame, so it is not named rolled back.
 						own(db.exec("UPDATE _wp_frame SET state = CASE WHEN req LIKE 'cron-%' AND points > 0 THEN 'kept' ELSE 'rolled-back' END, undone = ? WHERE req = ?", n, req));
-						if (unrecordedReq === req) own(db.exec("UPDATE _wp_frame SET state = 'files-left' WHERE req = ? AND state = 'rolled-back'", req));
 					}
 				} catch (e) {
 					if (!noTable(e)) throw e; // #4997: the transaction rolls back, and the next recovery runs whole
 					// frames were never on here
 				}
-				r2 = r2KeysOf(db, req); // #4997: with the recovery, so that a list that cannot be read recovers nothing
+				const marked = r2MarkedOf(db, req);
+				r2 = marked ? [] : r2KeysOf(db, req); // #4997: with the recovery, so that a list that cannot be read recovers nothing
+				if (marked || r2.length) {
+					own(db.exec("UPDATE _wp_frame SET state = 'files-left' WHERE req = ? AND state = 'rolled-back'", req));
+					if (marked) { r2ForgetOf(db, req); markForgetOf(db, req); }
+				}
 			});
 			if (r2.length) owedFiles = { undone: n, req, r2 }; // the log is off now: a retry would not find the list again
 			const relabeled = relabelEnded(db);

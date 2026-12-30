@@ -158,8 +158,12 @@ async function r2opInner(op, state, noteFailure, current) {
 			if (sameName(op.from, op.to)) return { ok: true, found: !!(await B.head(op.from)) };
 			await afterPendingDelete(op.to, state); // #4913
 			live();
+			// #4887: asked before the commit point, which drops the file records. The mark is stored after it, before the change.
+			const marks = (await overwrites(B, op.to, state)) || (op.move && foreign(op.from, state));
+			live();
 			try {
 				if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-copy'); // #352: may replace bytes
+				if (marks) dbState.undoLog.r2Mark(dbState.sqlDb);
 			} catch (e) {
 				noteStorageFailure(noteFailure, 'r2-copy', e, [op.to, op.from]);
 				throw e;
@@ -168,7 +172,7 @@ async function r2opInner(op, state, noteFailure, current) {
 			if (!o) return { ok: true, found: false };
 			live();
 			await uploadIntentMark(B, op.to, state, current); // #1039: as a put
-			await r2RecordIfNew(B, op.to, state, current); // #1039: as a put
+			await r2RecordIfNew(B, op.to, state, current, { mark: false }); // #1039: as a put; its overwrite was asked above
 			live();
 			await B.put(op.to, o.body, { httpMetadata: { contentType: op.type || o.httpMetadata?.contentType || 'application/octet-stream' } });
 			if (op.move) {
@@ -181,7 +185,9 @@ async function r2opInner(op, state, noteFailure, current) {
 		}
 		if (op.op === 'delete') {
 			try {
+				const marks = foreign(op.key, state); // #4887: before the commit point, which drops the file records
 				if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-delete'); // #352: the bytes are gone
+				if (marks) dbState.undoLog.r2Mark(dbState.sqlDb);
 			} catch (e) {
 				noteStorageFailure(noteFailure, 'r2-delete', e, [op.key]);
 				throw e;
@@ -257,15 +263,34 @@ function sameName(a, b) {
 	return name(a) === name(b);
 }
 
-// #1039: record an R2 key the armed request is about to CREATE (undo-log.mjs r2Created). head() only when recording is on.
-async function r2RecordIfNew(B, key, state, current) {
+// #4887: a delete or a move of this key changes a file that the request did not create.
+function foreign(key, state) {
+	const { dbState } = state;
+	return !!(dbState.undoLog && dbState.sqlDb && dbState.undoLog.r2Tracking() && !dbState.undoLog.r2Own(dbState.sqlDb, key));
+}
+// #4887: whether a copy to this key replaces a file that the request did not create. A head() that fails says yes.
+async function overwrites(B, key, state) {
+	if (!foreign(key, state)) return false;
+	try {
+		return !!(await B.head(key));
+	} catch {
+		return true;
+	}
+}
+
+// #1039: record an R2 key the armed request is about to CREATE (undo-log.mjs r2Created). head() only when a frame is followed.
+// A key that exists and is not the request's own is overwritten: the mark (#4887).
+async function r2RecordIfNew(B, key, state, current, { mark = true } = {}) {
 	const { dbState } = state;
 	if (!dbState.undoLog || !dbState.sqlDb || !dbState.undoLog.r2Tracking()) return;
 	try {
-		if (!(await B.head(key)) && current()) dbState.undoLog.r2Created(dbState.sqlDb, key);
+		const there = await B.head(key);
+		if (!current()) return;
+		if (!there) dbState.undoLog.r2Created(dbState.sqlDb, key);
+		else if (mark && !dbState.undoLog.r2Own(dbState.sqlDb, key)) dbState.undoLog.r2Mark(dbState.sqlDb);
 	} catch (e) {
 		console.log(JSON.stringify({ m: 'frame-r2-record-failed', error: String((e && e.message) || e).slice(0, 160) }));
-		if (current()) dbState.undoLog.r2Unrecorded(); // #4997: the file is written, and no rollback can name it
+		if (current()) dbState.undoLog.r2Unrecorded(dbState.sqlDb); // #4997: the file is written, and no rollback can name it
 	}
 }
 // #1039: delete the R2 keys a rolled-back request created, and their name reservations (#946). True when every key went
@@ -300,7 +325,7 @@ export async function deleteFrameR2(req, keys, state, progress, current = () => 
 	const left = keys.length - deleted - failed - skipped;
 	if (!progress?.stop) console.log(JSON.stringify({ m: 'frame-r2-deleted', req, n: deleted, failed, skipped, ...(current() ? {} : { ended: true, left }) }));
 	// After a stop the record is left: a retry with the same id may have written its own by now (arm() clears an old one).
-	if (!over() && !failed && dbState.undoLog && dbState.sqlDb) dbState.undoLog.r2Forget(dbState.sqlDb, req);
+	if (!over() && !failed && dbState.undoLog && dbState.sqlDb) dbState.undoLog.r2Deleted(dbState.sqlDb, req);
 	return failed === 0 && !left;
 }
 // #4913: a delete that was sent and has not answered can still land. It is kept by key, so that a write of the

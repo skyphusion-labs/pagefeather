@@ -1547,7 +1547,7 @@ test('#1039 rollbackFrame returns the R2 keys its request created; r2Forget clea
 	const rb = a.u.rollbackFrame(db, storage);
 	assert.deepEqual(ids(db), ['seed'], 'the row is undone');
 	assert.deepEqual([...rb.r2].sort(), ['uploads/2026/11/x-150x150.png', 'uploads/2026/11/x.png'], 'and the files it made are named for deletion');
-	a.u.r2Forget(db, 'u1');
+	a.u.r2Deleted(db, 'u1');
 	assert.deepEqual(a.u.r2Keys(db, 'u1'), []);
 });
 

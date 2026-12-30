@@ -23,6 +23,7 @@ export const ENGINE_TABLES = Object.freeze([
 	'_wp_undo_state',
 	'_wp_frame',
 	'_wp_frame_r2',
+	'_wp_frame_mark',
 	'_wp_plugin_hold',
 	// The mark of an open database import (runtime/import-hold.mjs, #4984).
 	'_wp_undo_import',

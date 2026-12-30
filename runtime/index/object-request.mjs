@@ -244,6 +244,8 @@ export async function fetchRuntimeObject(workerState, raw) {
 		const sql = env.DB_IN_DO === 'on' ? storage.sql : null;
 		const guarded = sql && env.REAL_TRANSACTIONS !== 'off';
 		if (guarded) {
+			dbState.sqlDb = sql; // #4887: the file deletes of a recovery name the frame rolled back
+			dbState.sqlStorage = storage;
 			await txnRecover(sql, storage, undo, deleteFrameR2);
 			const log = undo(env);
 			let cleared = true;
