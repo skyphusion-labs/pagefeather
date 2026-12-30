@@ -744,6 +744,10 @@ The driver refuses `CREATE TABLE` with a column such as `pid int PRIMARY KEY REF
 
 `DROP TABLE` works for a table whose own foreign key points at its rows, and for a parent named before its child in one statement. Two tables that point at each other, both with rows, are still refused. So is a table with a key on itself in a `NOT NULL` column that also has a key on another table. A refused `DROP TABLE` of one table changes no row. Drop one of the two keys first.
 
+## Renaming a table or an index (#5188)
+
+`RENAME TABLE`, `ALTER TABLE ... RENAME TO` and `RENAME INDEX` work. A foreign key or `CHECK` name that was generated, such as `t_ibfk_1`, follows the table, as in MySQL. These are refused and change nothing: `ALTER TABLE ... RENAME TO` with another change in the same statement (use two statements), a rename into another database, and `RENAME INDEX` of the primary key. On the D1 and Bunny Database options, and on Deno, a rename runs one statement at a time: a stop between two of them can leave it half done.
+
 ## A lost write on the built-in database is a whole request (#3177)
 
 On b-dosql PHP runs one unit of work at a time per site, so two requests never interleave their writes. When the isolate is reset in the middle of a request, the next isolate undoes that request's open frame. The client gets an HTTP 500 with `x-write-loss` when the gateway detects a lost write.

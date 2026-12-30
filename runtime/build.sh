@@ -168,6 +168,8 @@ python3 php/patch-check-rows.py "$wp/wp-content/plugins/sqlite-database-integrat
 python3 php/patch-column-order.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5189: DROP TABLE of a table with a key on itself.
 python3 php/patch-drop-self-ref.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# pagefeather#5188: ALTER TABLE ... RENAME, RENAME TABLE and RENAME INDEX.
+python3 php/patch-rename.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 fi
 cp php/wp-config.php "$wp/"
 
