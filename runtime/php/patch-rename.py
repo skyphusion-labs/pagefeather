@@ -57,12 +57,22 @@ IN_ALTER = """\t\t// pagefeather#5188: a new name for the table. It must be the 
 """
 
 ERRORS = """\t\t\tcase 'pf-duplicate-constraint': // pagefeather#5188
-\t\t\t\t$driver_message = sprintf( "Duplicate constraint name '%s'", $e->get_data()['name'] );
+\t\t\t\t$pf_check       = 'CHECK' === $e->get_data()['type'];
+\t\t\t\t$pf_code        = $pf_check ? 3822 : 1826;
+\t\t\t\t$driver_message = sprintf( $pf_check ? "Duplicate check constraint name '%s'." : "Duplicate foreign key constraint name '%s'", $e->get_data()['name'] );
 \t\t\t\treturn $this->new_driver_exception(
-\t\t\t\t\t'SQLSTATE[HY000]: General error: 1826 ' . $driver_message,
+\t\t\t\t\t"SQLSTATE[HY000]: General error: $pf_code " . $driver_message,
 \t\t\t\t\t'HY000',
 \t\t\t\t\tnull,
-\t\t\t\t\tarray( 'HY000', 1826, $driver_message )
+\t\t\t\t\tarray( 'HY000', $pf_code, $driver_message )
+\t\t\t\t);
+\t\t\tcase 'pf-cant-drop': // pagefeather#5188
+\t\t\t\t$driver_message = sprintf( "Can't DROP '%s'; check that column/key exists", $e->get_data()['name'] );
+\t\t\t\treturn $this->new_driver_exception(
+\t\t\t\t\t'SQLSTATE[42000]: Syntax error or access violation: 1091 ' . $driver_message,
+\t\t\t\t\t'42000',
+\t\t\t\t\tnull,
+\t\t\t\t\tarray( '42000', 1091, $driver_message )
 \t\t\t\t);
 \t\t\tcase 'pf-key-does-not-exist': // pagefeather#5188
 \t\t\t\t$driver_message = sprintf( "Key '%s' doesn't exist in table '%s'", $e->get_data()['name'], $e->get_data()['table_name'] );
@@ -87,7 +97,7 @@ METHODS = """\t/** pagefeather#5188: the table of a RENAME, which must be in the
 \t\tif ( 0 !== strcasecmp( $database, $this->main_db_name ) ) {
 \t\t\tthrow $this->new_not_supported_exception( 'RENAME in another database' );
 \t\t}
-\t\tif ( 0 === strncasecmp( $name, self::RESERVED_PREFIX, strlen( self::RESERVED_PREFIX ) ) ) {
+\t\t// SQLite refuses its own prefix, and only at the ALTER, after the catalog writes.\n\t\tif ( 0 === strncasecmp( $name, 'sqlite_', 7 ) || 0 === strncasecmp( $name, self::RESERVED_PREFIX, strlen( self::RESERVED_PREFIX ) ) ) {
 \t\t\tthrow $this->new_not_supported_exception( 'a table name with the reserved prefix' );
 \t\t}
 \t\treturn $name;
@@ -130,9 +140,10 @@ METHODS = """\t/** pagefeather#5188: the table of a RENAME, which must be in the
 \t\tforeach ( $this->execute_sqlite_query( 'SELECT table_name FROM ' . $catalog( 'tables' ) . ' WHERE table_schema = ?', array( $schema ) )->fetchAll( PDO::FETCH_COLUMN ) as $name ) {
 \t\t\t$tables[ strtolower( $name ) ] = $name;
 \t\t}
-\t\t$constraints = array(); // table => its FOREIGN KEY and CHECK names, which are unique in the database
-\t\tforeach ( $this->execute_sqlite_query( 'SELECT table_name, constraint_name FROM ' . $catalog( 'table_constraints' ) . " WHERE table_schema = ? AND constraint_type IN ('FOREIGN KEY', 'CHECK')", array( $schema ) )->fetchAll( PDO::FETCH_NUM ) as list( $table, $name ) ) {
-\t\t\t$constraints[ strtolower( $table ) ][ strtolower( $name ) ] = $name;
+\t\t// FOREIGN KEY names and CHECK names are two sets, each unique in the database.
+\t\t$constraints = array(); // table => type => lower case name => name
+\t\tforeach ( $this->execute_sqlite_query( 'SELECT table_name, constraint_type, constraint_name FROM ' . $catalog( 'table_constraints' ) . " WHERE table_schema = ? AND constraint_type IN ('FOREIGN KEY', 'CHECK')", array( $schema ) )->fetchAll( PDO::FETCH_NUM ) as list( $table, $type, $name ) ) {
+\t\t\t$constraints[ strtolower( $table ) ][ $type ][ strtolower( $name ) ] = $name;
 \t\t}
 \t\t$steps = array();
 \t\t$names = array();
@@ -152,18 +163,30 @@ METHODS = """\t/** pagefeather#5188: the table of a RENAME, which must be in the
 \t\t\t// A generated name (t_ibfk_1, t_chk_1) follows the table, as in MySQL. A name that was given stays.
 \t\t\t$renamed = array();
 \t\t\t$after   = array();
-\t\t\tforeach ( $constraints[ $old ] ?? array() as $key => $name ) {
-\t\t\t\tif ( preg_match( '/^' . preg_quote( $from, '/' ) . '(_(?:ibfk|chk)_[0-9]+)$/i', $name, $match ) ) {
-\t\t\t\t\t$next = $to . $match[1];
-\t\t\t\t\tforeach ( $constraints as $table => $taken ) {
-\t\t\t\t\t\tif ( $table !== $old && isset( $taken[ strtolower( $next ) ] ) ) {
-\t\t\t\t\t\t\tthrow new WP_SQLite_Information_Schema_Exception( 'pf-duplicate-constraint', "Duplicate constraint name '$next'", array( 'name' => $next ) );
-\t\t\t\t\t\t}
+\t\t\tforeach ( array( 'FOREIGN KEY' => '_ibfk_.+', 'CHECK' => '_chk_[0-9]+' ) as $type => $form ) {
+\t\t\t\t$own     = $constraints[ $old ][ $type ] ?? array();
+\t\t\t\t$pattern = '/^' . preg_quote( $from, '/' ) . '(' . $form . ')$/is';
+\t\t\t\t$stay    = array_filter(
+\t\t\t\t\t$own,
+\t\t\t\t\tfunction ( $name ) use ( $pattern ) {
+\t\t\t\t\t\treturn ! preg_match( $pattern, $name );
 \t\t\t\t\t}
-\t\t\t\t\t$renamed[ $name ]             = $next;
-\t\t\t\t\t$after[ strtolower( $next ) ] = $next;
-\t\t\t\t} else {
-\t\t\t\t\t$after[ $key ] = $name;
+\t\t\t\t);
+\t\t\t\t$after[ $type ] = $stay;
+\t\t\t\tforeach ( $own as $name ) {
+\t\t\t\t\tif ( ! preg_match( $pattern, $name, $match ) ) {
+\t\t\t\t\t\tcontinue;
+\t\t\t\t\t}
+\t\t\t\t\t$next  = $to . $match[1];
+\t\t\t\t\t$taken = isset( $stay[ strtolower( $next ) ] );
+\t\t\t\t\tforeach ( $constraints as $table => $other ) {
+\t\t\t\t\t\t$taken = $taken || ( (string) $table !== $old && isset( $other[ $type ][ strtolower( $next ) ] ) );
+\t\t\t\t\t}
+\t\t\t\t\tif ( $taken ) {
+\t\t\t\t\t\tthrow new WP_SQLite_Information_Schema_Exception( 'pf-duplicate-constraint', "Duplicate constraint name '$next'", array( 'name' => $next, 'type' => $type ) );
+\t\t\t\t\t}
+\t\t\t\t\t$renamed[]                              = array( $type, $name, $next );
+\t\t\t\t\t$after[ $type ][ strtolower( $next ) ] = $next;
 \t\t\t\t}
 \t\t\t}
 \t\t\tunset( $constraints[ $old ], $tables[ $old ] );
@@ -198,10 +221,16 @@ METHODS = """\t/** pagefeather#5188: the table of a RENAME, which must be in the
 \t\t\tforeach ( array( 'referential_constraints' => 'constraint_schema', 'key_column_usage' => 'table_schema' ) as $part => $column ) {
 \t\t\t\t$this->execute_sqlite_query( 'UPDATE ' . $catalog( $part ) . " SET referenced_table_name = ? WHERE $column = ? AND referenced_table_name = ?", array( $to, $schema, $from ) );
 \t\t\t}
-\t\t\tforeach ( $renamed as $name => $next ) {
-\t\t\t\tforeach ( array( 'table_constraints', 'referential_constraints', 'key_column_usage', 'check_constraints' ) as $part ) {
-\t\t\t\t\t$this->execute_sqlite_query( 'UPDATE ' . $catalog( $part ) . ' SET constraint_name = ? WHERE constraint_schema = ? AND constraint_name = ?', array( $next, $schema, $name ) );
+\t\t\tforeach ( $renamed as list( $type, $name, $next ) ) {
+\t\t\t\t// Only the rows of this table: another one can hold the name as a key of another kind.
+\t\t\t\t$mine = ' SET constraint_name = ? WHERE constraint_schema = ? AND table_name = ? AND constraint_name = ?';
+\t\t\t\t$this->execute_sqlite_query( 'UPDATE ' . $catalog( 'table_constraints' ) . $mine . ' AND constraint_type = ?', array( $next, $schema, $to, $name, $type ) );
+\t\t\t\tif ( 'CHECK' === $type ) { // this catalog names no table, and the CHECK names are unique
+\t\t\t\t\t$this->execute_sqlite_query( 'UPDATE ' . $catalog( 'check_constraints' ) . ' SET constraint_name = ? WHERE constraint_schema = ? AND constraint_name = ?', array( $next, $schema, $name ) );
+\t\t\t\t\tcontinue;
 \t\t\t\t}
+\t\t\t\t$this->execute_sqlite_query( 'UPDATE ' . $catalog( 'referential_constraints' ) . $mine, array( $next, $schema, $to, $name ) );
+\t\t\t\t$this->execute_sqlite_query( 'UPDATE ' . $catalog( 'key_column_usage' ) . $mine . ' AND referenced_table_name IS NOT NULL', array( $next, $schema, $to, $name ) );
 \t\t\t}
 
 \t\t\t// A temporary table of the same name hides the other one from a statement that names no schema.
@@ -229,44 +258,103 @@ METHODS = """\t/** pagefeather#5188: the table of a RENAME, which must be in the
 
 """
 
-IN_BUILDER = """\t\t\t// RENAME {INDEX | KEY} (pagefeather#5188)
+IN_BUILDER = """\t\t\t// RENAME {INDEX | KEY} (pagefeather#5188): pf_rename_index_begin() and _end() do it.
 \t\t\tif ( WP_MySQL_Lexer::RENAME_SYMBOL === $first_token->id && $action->has_child_node( 'keyOrIndex' ) ) {
-\t\t\t\t$this->pf_rename_index(
-\t\t\t\t\t$table_is_temporary,
-\t\t\t\t\t$table_name,
-\t\t\t\t\t$this->get_value( $action->get_first_child_node( 'indexRef' ) ),
-\t\t\t\t\t$this->get_value( $action->get_first_child_node( 'indexName' ) )
-\t\t\t\t);
 \t\t\t\tcontinue;
 \t\t\t}
 
 """
 
-BUILDER_METHOD = """\t/** pagefeather#5188: the new name of an index, and of the UNIQUE constraint that it is. */
-\tprivate function pf_rename_index( bool $table_is_temporary, string $table_name, string $from, string $to ): void {
-\t\tif ( 0 === strcasecmp( $from, 'PRIMARY' ) || 0 === strcasecmp( $to, 'PRIMARY' ) ) {
-\t\t\tthrow new WP_SQLite_Information_Schema_Exception( 'pf-primary-rename', 'RENAME INDEX of the PRIMARY KEY', array() );
-\t\t}
-\t\t$catalog = function ( $part ) use ( $table_is_temporary ) {
-\t\t\treturn $this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, $part ) );
-\t\t};
-\t\t$where   = array( self::SAVED_DATABASE_NAME, $table_name );
-\t\t$find    = 'SELECT non_unique FROM ' . $catalog( 'statistics' ) . ' WHERE table_schema = ? AND table_name = ? AND index_name = ? LIMIT 1';
-\t\t$found   = $this->connection->query( $find, array_merge( $where, array( $from ) ) )->fetchColumn();
-\t\tif ( false === $found ) {
-\t\t\tthrow new WP_SQLite_Information_Schema_Exception( 'pf-key-does-not-exist', "Key '$from' doesn't exist", array( 'name' => $from, 'table_name' => $table_name ) );
-\t\t}
-\t\tif ( 0 !== strcasecmp( $from, $to ) && false !== $this->connection->query( $find, array_merge( $where, array( $to ) ) )->fetchColumn() ) {
-\t\t\tthrow WP_SQLite_Information_Schema_Exception::duplicate_key_name( $to );
-\t\t}
-\t\t$set = array_merge( array( $to ), $where, array( $from ) );
-\t\t$this->connection->query( 'UPDATE ' . $catalog( 'statistics' ) . ' SET index_name = ? WHERE table_schema = ? AND table_name = ? AND index_name = ?', $set );
-\t\tif ( 0 === (int) $found ) {
-\t\t\t$this->connection->query( 'UPDATE ' . $catalog( 'table_constraints' ) . " SET constraint_name = ? WHERE table_schema = ? AND table_name = ? AND constraint_name = ? AND constraint_type = 'UNIQUE'", $set );
-\t\t\t$this->connection->query( 'UPDATE ' . $catalog( 'key_column_usage' ) . ' SET constraint_name = ? WHERE table_schema = ? AND table_name = ? AND constraint_name = ? AND referenced_table_name IS NULL', $set );
-\t\t\t$this->connection->query( 'UPDATE ' . $catalog( 'referential_constraints' ) . ' SET unique_constraint_name = ? WHERE constraint_schema = ? AND referenced_table_name = ? AND unique_constraint_name = ?', $set );
-\t\t}
-\t}
+LOOP = "\t\tforeach ( $actions as $action ) {\n\t\t\t$first_token = $action->get_first_child_token();\n\n\t\t\t// ADD\n"
+LOOP_WITH = "\t\t$pf_renames = $this->pf_rename_index_begin( $table_is_temporary, $table_name, $actions ); // pagefeather#5188\n\n" + LOOP
+END = "\t\t\t\t\t$this->record_alter_column_default( $table_is_temporary, $table_name, $name, $action );\n\t\t\t\t}\n\t\t\t}\n\t\t}\n"
+END_CALL = "\t\t$this->pf_rename_index_end( $table_is_temporary, $table_name, $pf_renames ); // pagefeather#5188\n"
+
+BUILDER_METHOD = r"""	/**
+	 * pagefeather#5188: the RENAME INDEX clauses of one ALTER TABLE. As in MySQL, they name the indexes as they were before
+	 * the statement, and every one is checked before the first write. The old names are moved aside here, so that the
+	 * other clauses and a swap work; pf_rename_index_end() gives the new names.
+	 *
+	 * @return array (temporary name, new name, non_unique) of each.
+	 */
+	private function pf_rename_index_begin( bool $table_is_temporary, string $table_name, array $actions ): array {
+		$renames = array();
+		$drops   = array();
+		$adds    = array();
+		foreach ( $actions as $action ) {
+			$first = $action->get_first_child_token()->id;
+			if ( WP_MySQL_Lexer::ADD_SYMBOL === $first ) {
+				foreach ( $action->get_descendant_nodes( 'indexName' ) as $name ) {
+					$adds[] = $this->get_value( $name );
+				}
+			} elseif ( ! $action->has_child_node( 'keyOrIndex' ) ) {
+				continue;
+			} elseif ( WP_MySQL_Lexer::RENAME_SYMBOL === $first ) {
+				$renames[] = array( $this->get_value( $action->get_first_child_node( 'indexRef' ) ), $this->get_value( $action->get_first_child_node( 'indexName' ) ) );
+			} elseif ( WP_MySQL_Lexer::DROP_SYMBOL === $first ) {
+				$drops[] = $this->get_value( $action->get_first_child_node( 'indexRef' ) );
+			}
+		}
+		if ( ! $renames ) {
+			return array();
+		}
+		$statistics = $this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, 'statistics' ) );
+		$left       = array(); // lower case name => non_unique
+		foreach ( $this->connection->query( 'SELECT index_name, non_unique FROM ' . $statistics . ' WHERE table_schema = ? AND table_name = ?', array( self::SAVED_DATABASE_NAME, $table_name ) )->fetchAll( PDO::FETCH_NUM ) as list( $name, $non_unique ) ) {
+			$left[ strtolower( $name ) ] = (int) $non_unique;
+		}
+		foreach ( $drops as $name ) {
+			if ( ! isset( $left[ strtolower( $name ) ] ) ) {
+				throw new WP_SQLite_Information_Schema_Exception( 'pf-cant-drop', "Can't DROP '$name'", array( 'name' => $name ) );
+			}
+			unset( $left[ strtolower( $name ) ] );
+		}
+		$moves = array();
+		foreach ( $renames as $i => list( $from, $to ) ) {
+			if ( 0 === strcasecmp( $from, 'PRIMARY' ) || 0 === strcasecmp( $to, 'PRIMARY' ) ) {
+				throw new WP_SQLite_Information_Schema_Exception( 'pf-primary-rename', 'RENAME INDEX of the PRIMARY KEY', array() );
+			}
+			if ( ! isset( $left[ strtolower( $from ) ] ) ) {
+				throw new WP_SQLite_Information_Schema_Exception( 'pf-key-does-not-exist', "Key '$from' doesn't exist", array( 'name' => $from, 'table_name' => $table_name ) );
+			}
+			$moves[] = array( $from, '_wp_tmp_index_' . $i, $to, $left[ strtolower( $from ) ] );
+			unset( $left[ strtolower( $from ) ] );
+		}
+		$taken = $left + array_fill_keys( array_map( 'strtolower', $adds ), 0 );
+		foreach ( $renames as list( , $to ) ) {
+			if ( isset( $taken[ strtolower( $to ) ] ) ) {
+				throw WP_SQLite_Information_Schema_Exception::duplicate_key_name( $to );
+			}
+			$taken[ strtolower( $to ) ] = 0;
+		}
+		$ends = array();
+		foreach ( $moves as list( $from, $via, $to, $non_unique ) ) {
+			$this->pf_move_index( $table_is_temporary, $table_name, $from, $via, $non_unique );
+			$ends[] = array( $via, $to, $non_unique );
+		}
+		return $ends;
+	}
+
+	/** pagefeather#5188: the second half of pf_rename_index_begin(). */
+	private function pf_rename_index_end( bool $table_is_temporary, string $table_name, array $ends ): void {
+		foreach ( $ends as list( $via, $to, $non_unique ) ) {
+			$this->pf_move_index( $table_is_temporary, $table_name, $via, $to, $non_unique );
+		}
+	}
+
+	/** pagefeather#5188: the new name of an index, and of the UNIQUE constraint that it is. */
+	private function pf_move_index( bool $table_is_temporary, string $table_name, string $from, string $to, int $non_unique ): void {
+		$catalog = function ( $part ) use ( $table_is_temporary ) {
+			return $this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, $part ) );
+		};
+		$set     = array( $to, self::SAVED_DATABASE_NAME, $table_name, $from );
+		$this->connection->query( 'UPDATE ' . $catalog( 'statistics' ) . ' SET index_name = ? WHERE table_schema = ? AND table_name = ? AND index_name = ?', $set );
+		if ( 0 === $non_unique ) {
+			$this->connection->query( 'UPDATE ' . $catalog( 'table_constraints' ) . " SET constraint_name = ? WHERE table_schema = ? AND table_name = ? AND constraint_name = ? AND constraint_type = 'UNIQUE'", $set );
+			$this->connection->query( 'UPDATE ' . $catalog( 'key_column_usage' ) . ' SET constraint_name = ? WHERE table_schema = ? AND table_name = ? AND constraint_name = ? AND referenced_table_name IS NULL', $set );
+			$this->connection->query( 'UPDATE ' . $catalog( 'referential_constraints' ) . ' SET unique_constraint_name = ? WHERE constraint_schema = ? AND referenced_table_name = ? AND unique_constraint_name = ?', $set );
+		}
+	}
 
 """
 
@@ -283,6 +371,8 @@ def patch(engine, builder):
     engine = once(engine, CONVERT, ERRORS + CONVERT)
     engine = once(engine, BEFORE, METHODS + BEFORE)
     builder = once(builder, ALTER_COLUMN, IN_BUILDER + ALTER_COLUMN)
+    builder = once(builder, LOOP, LOOP_WITH)
+    builder = once(builder, END, END + END_CALL)
     builder = once(builder, BUILDER_BEFORE, BUILDER_METHOD + BUILDER_BEFORE)
     return engine, builder
 

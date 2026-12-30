@@ -183,6 +183,7 @@ const CHANGES = {
 	'add unique, duplicates': [['ALTER TABLE p ADD UNIQUE KEY uv (v)']],
 	'drop primary key': [['ALTER TABLE q DROP PRIMARY KEY']],
 	'rename table': [['RENAME TABLE q TO q2']],
+	'rename to a name of the same length': [['RENAME TABLE p TO r']],
 	'rename two tables': [['RENAME TABLE p TO p_old, q TO p']],
 	'alter rename': [['ALTER TABLE p RENAME TO p2'], [...SETUP, ...CHILDREN]],
 	'rename index': [['ALTER TABLE p RENAME INDEX k TO k2']],
@@ -873,7 +874,8 @@ test('a stop at each message of each change, then a restart: the catalog is that
 		const all = await run(whole, [NEW_ROW, ...statements], { state: armed(whole).state, wpdb: true });
 		whole.close();
 		const { before, after } = await states(statements[0]);
-		for (let at = 2; at <= all.count; at++) {
+		// One past the last message: the whole change runs, and the request dies after it.
+		for (let at = 2; at <= all.count + 1; at++) {
 			const o = await seeded(SETUP);
 			await run(o, [NEW_ROW, ...statements], { state: armed(o).state, wpdb: true, stopAt: at });
 			createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true, forgetRequestCache: () => {} }).recover(o.db, o.storage);
@@ -891,6 +893,8 @@ test('a stop at each message of each change, then a restart: the catalog is that
 			const side = sides.find((t) => same(sqlOf(now), sqlOf(t))) || null;
 			// A change of several tables is one list, so the tables are all old or all new.
 			if (!side) wrong.push(name + ' @' + at);
+			triggersAtNextWrite(o);
+			wrong.push(...wrongTriggers(o).map((w) => name + ' @' + at + ': ' + w));
 			o.close();
 		}
 	}
@@ -1735,6 +1739,154 @@ for (const mode of ['list', 'plain', 'native']) {
 		if (after.length) assert.deepEqual(r.results.at(-2).rows.flat(), ['7']);
 		assert.deepEqual(catalog(o), before);
 		assert.deepEqual(tables(o), wasTables);
+		o.close();
+	});
+}
+
+// ---- #5188: the undo triggers after a rename, the put-back, and what is refused before the first write ----
+const newLog = () => createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true, forgetRequestCache: () => {} });
+// What the first write of a later request does before it is logged.
+function triggersAtNextWrite(o) {
+	const undo = newLog();
+	undo.arm(o.db, 'req-check', o.storage);
+	undo.txnOp(o.db, o.storage, { op: 'begin' });
+	undo.txnOp(o.db, o.storage, { op: 'commit' });
+	undo.end(o.db, o.storage);
+}
+const userTables = (o) => o.d.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'").all().map((r) => r.name);
+// Each user table has its three undo triggers, and each of them writes its undo row for that table.
+function wrongTriggers(o) {
+	const wrong = [];
+	for (const table of userTables(o)) {
+		const triggers = o.d.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? AND name LIKE '\\_wp\\_undo\\_%' ESCAPE '\\'").all(table);
+		if (triggers.length !== 3) wrong.push(`${table} has ${triggers.length} triggers`);
+		for (const { sql } of triggers) {
+			for (const [, named] of sql.matchAll(/'(?:DELETE FROM|UPDATE|INSERT INTO) "([^"]+)"/g)) {
+				if (named !== table) wrong.push(`a trigger on ${table} undoes into ${named}`);
+			}
+		}
+	}
+	return wrong;
+}
+const dataOf = (o) => Object.fromEntries(userTables(o).sort().map((t) => [t, o.d.prepare(`SELECT id, v FROM ${q(t)} ORDER BY id`).all().map((r) => r.id + ':' + r.v)]));
+// name -> [the tables before, the rename]
+const RENAMES = {
+	'the same length': [['pp'], 'RENAME TABLE pp TO px'],
+	'another length': [['pp'], 'ALTER TABLE pp RENAME TO longer'],
+	'a swap': [['t1', 't2'], 'RENAME TABLE t1 TO tx, t2 TO t1, tx TO t2'],
+	'a three-way swap': [['t1', 't2', 't3'], 'RENAME TABLE t1 TO tx, t2 TO t1, t3 TO t2, tx TO t3'],
+	'a_old and a_new': [['aa', 'aa_new'], 'RENAME TABLE aa TO aa_old, aa_new TO aa'],
+};
+for (const [name, [names, rename]] of Object.entries(RENAMES)) {
+	for (const how of ['ROLLBACK', 'a failed request', 'recover() in a new isolate', 'a later request in the same isolate']) {
+		test(`pagefeather#5188: ${how} after a rename to ${name} undoes into the right tables`, { skip, timeout: 60000 }, async () => {
+			const o = await seeded(names.flatMap((t, i) => [`CREATE TABLE ${t} (id int PRIMARY KEY, v int)`, `INSERT INTO ${t} VALUES (1, ${10 * (i + 1)}), (2, ${10 * (i + 1) + 1})`]));
+			const undo = newLog();
+			undo.arm(o.db, 'req-1', o.storage);
+			const state = workerState(o, undo);
+			// Each table has its triggers before the rename, as on a site that has run.
+			const first = await run(o, [...names.map((t) => `UPDATE ${t} SET v = v + 100`), rename], { state, wpdb: true });
+			assert.deepEqual(okOf(first), okOf(first).map(() => 'ok'), JSON.stringify(first.results));
+			if (how === 'a later request in the same isolate') {
+				undo.end(o.db, o.storage);
+				undo.arm(o.db, 'req-2', o.storage);
+			}
+			const was = dataOf(o);
+			const writes = userTables(o).flatMap((t) => [`UPDATE ${t} SET v = v + 1`, `DELETE FROM ${t} WHERE id = 1`, `INSERT INTO ${t} VALUES (7, 7)`]);
+			const statements = how === 'ROLLBACK' ? ['START TRANSACTION', ...writes, 'ROLLBACK'] : writes;
+			const second = await run(o, statements, { state, wpdb: true });
+			assert.deepEqual(okOf(second), statements.map(() => 'ok'), JSON.stringify(second.results));
+			assert.deepEqual(wrongTriggers(o), []);
+			if (how === 'recover() in a new isolate') newLog().recover(o.db, o.storage);
+			else if (how !== 'ROLLBACK') undo.rollbackFrame(o.db, o.storage);
+			assert.deepEqual(dataOf(o), was);
+			o.close();
+		});
+	}
+}
+
+// pf_put_back runs only where the list does. With no armed frame, nothing else puts the catalog back.
+for (const [name, statement] of [['ALTER TABLE ... RENAME', 'ALTER TABLE p RENAME TO p2'], ['RENAME TABLE', 'RENAME TABLE q TO q2'], ['RENAME TABLE of two', 'RENAME TABLE p TO p_old, q TO p']]) {
+	test(`pagefeather#5188: a storage error at each write of ${name} leaves the catalog that of the tables`, { skip, timeout: 120000 }, async () => {
+		const setup = [...SETUP, ...CHILDREN];
+		const sides = [await seeded(setup)];
+		sides.push(await seeded(setup));
+		await run(sides[1], [statement]);
+		const side = (o) => timeless([catalog(o), userTables(o).sort()]);
+		const whole = sides.map(side);
+		sides.forEach((o) => o.close());
+		for (let k = 1; ; k++) {
+			const o = await seeded(setup);
+			let writes = 0;
+			o.onWrite = () => { if (++writes === k) throw new Error('database or disk is full'); };
+			await run(o, [statement]);
+			o.onWrite = null;
+			assert.ok(whole.includes(side(o)), `write ${k}: ${side(o)}`);
+			o.close();
+			if (writes < k) break;
+		}
+	});
+}
+
+const OWN_NAMES = [
+	'CREATE TABLE o1 (id int, v int, CONSTRAINT o1_chk_1 CHECK (v > 0), CONSTRAINT o2_chk_1 CHECK (id > 0))',
+	'CREATE TABLE o3 (id int PRIMARY KEY, a int, b int, CONSTRAINT o3_ibfk_1 FOREIGN KEY (a) REFERENCES t (id), CONSTRAINT o4_ibfk_1 FOREIGN KEY (b) REFERENCES t (id))',
+];
+const REFUSED_BEFORE_A_WRITE = [
+	['ALTER TABLE t RENAME TO sqlite_foo', /not supported/i],
+	['RENAME TABLE c TO z, t TO SQLite_a', /not supported/i],
+	['RENAME TABLE o1 TO o2', /3822 Duplicate check constraint name 'o2_chk_1'/],
+	['ALTER TABLE o3 RENAME TO o4', /1826 Duplicate foreign key constraint name 'o4_ibfk_1'/],
+	['ALTER TABLE t RENAME INDEX k TO k9, RENAME INDEX nope TO k3', /1176/],
+	['ALTER TABLE t RENAME INDEX k TO k9, RENAME INDEX k9 TO k8', /1176/],
+	['ALTER TABLE t RENAME INDEX k TO k9, DROP INDEX k9', /1091/],
+	['ALTER TABLE t RENAME INDEX u TO x, DROP INDEX x', /1091/],
+	['ALTER TABLE t RENAME INDEX k TO a1, RENAME INDEX u TO a1', /1061/],
+	['ALTER TABLE t RENAME INDEX k TO a1, ADD INDEX a1 (v)', /1061/],
+];
+for (const mode of ['list', 'plain']) {
+	test(`pagefeather#5188: a RENAME that is refused is refused before the first write (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		await fkRun(o, [...FAMILY, ...OWN_NAMES], { mode });
+		const [before, wasTables] = [catalog(o), tables(o)];
+		const writes = [];
+		o.onWrite = (sql) => { if (!/^\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(sql)) writes.push(sql); };
+		const r = await fkRun(o, REFUSED_BEFORE_A_WRITE.map(([sql]) => sql), { mode });
+		o.onWrite = null;
+		REFUSED_BEFORE_A_WRITE.forEach(([sql, error], i) => assert.match(errorOf(r, i), error, sql));
+		if (mode === 'plain') assert.deepEqual(writes.filter((sql) => /^\s*(UPDATE|INSERT|ALTER|DROP)\b[^;]*?(_wp_sqlite_mysql_information_schema_|TABLE |INDEX )/i.test(sql)), []);
+		assert.deepEqual(catalog(o), before);
+		assert.deepEqual(tables(o), wasTables);
+		o.close();
+	});
+
+	test(`pagefeather#5188: RENAME INDEX reads the names from before the statement (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		// No table points at t: a rebuild of a parent has its own limits without the list.
+		await fkRun(o, ['CREATE TABLE t (id int PRIMARY KEY, up int, v int, UNIQUE KEY u (v), KEY k (up))'], { mode });
+		const r = await fkRun(o, ['ALTER TABLE t RENAME INDEX k TO u, RENAME INDEX u TO k', 'SHOW CREATE TABLE t', 'ALTER TABLE t RENAME INDEX k TO u, DROP INDEX u', 'SHOW CREATE TABLE t'], { mode });
+		assert.deepEqual(r.ok, Array(4).fill('ok'), JSON.stringify(r.results.filter((x) => !x.ok)));
+		assert.match(show(r, 1), /UNIQUE KEY `k` \(`v`\)[\s\S]*KEY `u` \(`up`\)/);
+		assert.match(show(r, 3), /PRIMARY KEY \(`id`\),\n  UNIQUE KEY `u` \(`v`\)\n\)/);
+		// The primary key and the unique key on v. The key on up is dropped.
+		assert.deepEqual(tables(o).t.indexes.filter((sql) => sql !== 'null'), ['CREATE UNIQUE INDEX `t__u` ON `t` (`v`)']);
+		o.close();
+	});
+
+	test(`pagefeather#5188: a RENAME changes only the generated names of its own table (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		await fkRun(o, [...FAMILY,
+			'CREATE TABLE other (id int, v int, w int, UNIQUE KEY t_ibfk_1 (v))',
+			// A FOREIGN KEY of this name does not block a CHECK of it.
+			'CREATE TABLE f (id int, CONSTRAINT u_chk_1 FOREIGN KEY (id) REFERENCES t (id))',
+			'CREATE TABLE g (id int, v int, CONSTRAINT g_ibfk_01 CHECK (v > 0), CONSTRAINT g_ibfk_text FOREIGN KEY (id) REFERENCES t (id))',
+		], { mode });
+		const r = await fkRun(o, ['ALTER TABLE t RENAME TO u', 'SHOW CREATE TABLE other', 'ALTER TABLE other ADD UNIQUE KEY u_ibfk_1 (w)', 'SHOW CREATE TABLE u', 'RENAME TABLE g TO h', 'SHOW CREATE TABLE h'], { mode });
+		assert.deepEqual(r.ok, Array(6).fill('ok'), JSON.stringify(r.results.filter((x) => !x.ok)));
+		assert.match(show(r, 1), /UNIQUE KEY `t_ibfk_1`/);
+		assert.match(show(r, 3), /`u_chk_1` CHECK/);
+		assert.match(show(r, 5), /`h_ibfk_text` FOREIGN KEY/);
+		assert.match(show(r, 5), /`g_ibfk_01` CHECK/);
 		o.close();
 	});
 }
