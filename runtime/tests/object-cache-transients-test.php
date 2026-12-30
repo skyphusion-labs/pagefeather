@@ -249,7 +249,7 @@ check( '#1210v   the request reads the newest at once', '1795.33' === $r->get( '
 $r->transient_flush();
 check( '#1210v   at its end ONE write, the newest value, and no timeout row', array( '_transient_orders-transient-version' ) === $GLOBALS['puts'] && '1795.33' === $GLOBALS['db']['_transient_orders-transient-version'] && ! isset( $GLOBALS['db']['_transient_timeout_orders-transient-version'] ) );
 check( '#1210v   the flush is idempotent', 0 === $r->transient_flush() && 1 === count( $GLOBALS['puts'] ) );
-foreach ( array( 'product', 'product_query', 'shipping', 'woocommerce_reports', 'filter_data' ) as $g ) {
+foreach ( array( 'product', 'product_query', 'shipping', 'woocommerce_reports', 'filter_data', 'woocommerce_reports_stock_notifications', 'logs-db' ) as $g ) {
 	$GLOBALS['puts'] = array(); $r = new JS_Object_Cache();
 	$r->set( $g . '-transient-version', 'v1', 'transient' ); $r->set( $g . '-transient-version', 'v2', 'transient' );
 	$deferred = array() === $GLOBALS['puts'];

@@ -1,7 +1,7 @@
 // A cron tick killed by an isolate reset must not lose an order email, or send one twice (#362).
 //
 // The tick here is a model of the real one, step for step: runCron's stale-claim release and claim,
-// then Action Scheduler's process_action as WooCommerce 11.2.1 ships it (get_status, begin_execute,
+// then Action Scheduler's process_action as WooCommerce 11.4.2 ships it (get_status, begin_execute,
 // log_execution, which THROWS when its UPDATE fails, execute, after_execute, mark_complete, and
 // mark_failure on any throw), then the WP-Cron leg (reschedule, unschedule, run). Every statement
 // goes through one counter, and the isolate memory reset is injected at EVERY statement position:
@@ -74,7 +74,7 @@ async function runTick(site, { resetAt = Infinity, mode = 'soft', legacy = false
 	const claimed = [];
 	stmt(() => { for (const [id, a] of site.actions) if (a.status === 'pending' && !a.claim) { a.claim = 1; claimed.push(id); } });
 	for (const id of claimed) {
-		// ActionScheduler_Abstract_QueueRunner::process_action, WooCommerce 11.2.1.
+		// ActionScheduler_Abstract_QueueRunner::process_action, WooCommerce 11.4.2.
 		try {
 			let status = null;
 			stmt(() => { status = site.actions.get(id).status; });

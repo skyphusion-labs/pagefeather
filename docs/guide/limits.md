@@ -535,6 +535,16 @@ A direct `/_dbexport` download holds the site's PHP until the reader takes the l
 
 The built-in database has no MySQL `CONVERT_TZ` function, so a query that uses it fails, and the admin page can still answer 200 with that data missing. It was seen once, on a WooCommerce orders query; which screen sends it is not known.
 
+## Turnstile does not check the UCP checkout route (#5061)
+
+Turnstile, when it is on, checks two WooCommerce checkouts: the classic checkout form and the Store API checkout. WooCommerce 11.4.2 also has UCP (Universal Commerce Protocol), a checkout for AI agents, under `wc/ucp/v1`. Turnstile does not check that route.
+
+A new store starts with UCP off. A store that updates keeps the setting it has, and with no setting UCP is off.
+
+An owner can turn it on with the switch "Allow AI assistants to shop your store", under WooCommerce > Settings > AI tools > AI shopping. The switch is not on the Features screen. The option is `woocommerce_feature_ucp_enabled`, and the value `yes` is on.
+
+This switch opens the public `wc/ucp/v1` routes, and Turnstile does not check them. A robot can make pending orders that hold stock. The buyer still pays in the browser. If you turn it on, put your own protection in front of those routes, for example a rate limit. This comes from the WooCommerce 11.4.2 source; we did not load the settings page in a browser.
+
 ## The guest page cache
 
 ### A page that depends on a request header must say so

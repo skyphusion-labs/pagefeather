@@ -3,20 +3,21 @@
  * Plugin Name: WooCommerce cart page, found on SQLite
  * Description: WooCommerce finds the store's existing cart page instead of making a second one (#744).
  *
- * WooCommerce's wc_create_page (Status > Tools > "Create default WooCommerce pages", a first install, one database
- * update routine) looks for an existing cart page with post_content LIKE '%<the whole cart page>%'. The pattern is
- * about 5 KB, and SQLite refuses it ("LIKE or GLOB pattern too complex"; this SQLite passes the 4.2 KB checkout
- * pattern and fails the 5.1 KB cart one, measured locally 2026-11-16). The probe then finds nothing, so WooCommerce
- * made a second Cart page whenever the cart option was stale (a restore, an import), and left a trashed cart page
- * in the trash while it made a new one.
+ * wc_create_page (Status > Tools > "Create default WooCommerce pages", a first install, one database update routine)
+ * looks for an existing page before it makes one. Read in the pinned WooCommerce 11.4.2 (WOO_VERSION in build.sh):
+ *   - a live page: by the block's opening marker, escaped (cart 27 bytes, checkout 31 bytes). This is under the
+ *     50-byte LIKE limit of the Durable Object's SQLite, so WooCommerce finds the page itself. Before 11.4.2 it
+ *     asked with the whole page (about 5 KB), found nothing, and made a second Cart page.
+ *   - a trashed page: still by the whole page (cart 4768 bytes, checkout 4081 bytes). php/d1-dialect.php rewrites
+ *     that LIKE to an exact search (#836), so it matches only a page whose content is not changed.
  *
- * This answers WooCommerce's own filter, woocommerce_create_page_id, which it applies after that probe, for the cart
- * only (the content decides: the cart block's opening marker, so a translated slug still counts):
+ * This answers WooCommerce's own filter, woocommerce_create_page_id, which it applies between the two probes, for the
+ * cart only (the content decides: the cart block's opening marker, so a translated slug still counts):
  *   - WooCommerce found a page: kept as is;
- *   - else the oldest live page with the cart block's opening marker (a short LIKE, about 25 characters);
- *   - else the oldest trashed one, restored as WooCommerce restores a trashed page (wp_update_post, publish);
- *   - else nothing, and WooCommerce makes the page as before.
- * Checkout, My account and Shop are not touched: their probes work (measured).
+ *   - else the oldest live page with the cart block's opening marker (WooCommerce 11.4.2 does this too);
+ *   - else the oldest trashed one with the marker, also when the merchant changed it, restored as WooCommerce
+ *     restores a trashed page (wp_update_post, publish);
+ *   - else nothing, and WooCommerce goes on as before.
  * Test: tests/woo-cart-page-test.php.
  */
 
@@ -48,7 +49,7 @@ add_filter(
  * A stored shop, cart, checkout, or my-account id can point at a deleted post (#936).
  * WooCommerce then sends /checkout/ and /cart/ to the home page.
  * This asks WooCommerce to create the missing page.
- * Missing uses the rule of WooCommerce 11.2.1 wc_create_page (#1006): an id above 0 whose post is gone, is not a
+ * Missing uses the rule of WooCommerce 11.4.2 wc_create_page (#1006): an id above 0 whose post is gone, is not a
  * page, or is pending, trash, future or auto-draft. 0 or unset is the merchant's "none" and is left alone.
  * A private or draft page is valid, as WooCommerce keeps it.
  * A healthy store compares an autoloaded stamp and does not read the posts.

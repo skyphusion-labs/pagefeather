@@ -13,7 +13,7 @@
 //
 // - Inside an Action Scheduler action (WooCommerce's deferred order emails). Action Scheduler runs
 //   the action only after log_execution has set it in-progress, and log_execution throws when its
-//   UPDATE fails (ActionScheduler_DBStore::log_execution, WooCommerce 11.2.1; a failed statement
+//   UPDATE fails (ActionScheduler_DBStore::log_execution, WooCommerce 11.4.2; a failed statement
 //   is a PDOException in d1-pdo.php and a false from wpdb). So a mail from inside an action means
 //   the in-progress write LANDED. Such an action is never picked again: the tick's stale-claim
 //   release touches only pending actions, and the cleaner later marks an in-progress one failed.

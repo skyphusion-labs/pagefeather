@@ -123,10 +123,16 @@ print(1 if ($want) and site_ok else 0)" "$line" "$SITE" "$HAVE_PLAN")"
 # Read the hold budget from the boot. Allow one open pack over the budget.
 # Only builds without a boot plan also allow space for two read-ahead packs.
 COLD=${REMOTE_E2E_COLD:-0}
-# The boot request's fetch ceiling for the cold default (#2136): measured 272, 265, 265 on opcache-build run 48961037854 attempts 1 to 3 (68 to 69
-# distinct packs, the rest refetches at the 8 MiB hold). 320 is the worst of the three plus about 18 percent. Thrash that gets worse (a smaller
-# hold, a worse eviction order, a bigger boot) passes it, goes red, and says so before the 512 cap is near.
-BOOT_RFN_MAX=${REMOTE_E2E_BOOT_RFN_MAX:-320}
+# The boot request's fetch ceiling for the cold default (#2136). History of bootRfN (the boot request) on opcache-build:
+#   272, 265, 265  run 48961037854, attempts 1 to 3, 68 to 69 distinct packs; the ceiling was 320 (worst plus about 18 percent)
+#   307            PR #5074 (WooCommerce 11.2.3), 85 packs
+#   321, 324, 321  runs 52704713447, 52708938332 and 52711668638 (WooCommerce 11.4.2), 91 packs
+# 357 is the worst (324) plus about 10 percent. A local FILE_TRACE of the boot request (2026-12-30) shows that the
+# growth with 11.4.2 is WooCommerce's own: the boot reads fewer files
+# (1496, was 1541) but more compiled bytes (60.5 MB, was 56.9 MB, uncompressed). The rest of the fetches are packs
+# fetched again at the 8 MiB hold (#5093). Thrash that gets worse (a smaller hold, a worse eviction order, a bigger
+# boot) passes the ceiling, goes red, and says so before the 512 cap is near.
+BOOT_RFN_MAX=${REMOTE_E2E_BOOT_RFN_MAX:-357}
 if [ "$COLD" != 1 ]; then
 run_case remote "" "n('pages') == 4 and n('rfN') > 0 and n('rfFail') == 0 and n('rfCapped') == 0 and 0 < n('heldKiB') <= held_bound() and d['remote'].startswith('packs_')"
 else

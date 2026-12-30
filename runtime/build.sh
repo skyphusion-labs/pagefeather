@@ -11,9 +11,9 @@ WP_VERSION=7.2
 WP_SHA1=9f3496c6e1d8f6a7d7fe14fffaf9d67af2cb8e17
 SQLITE_DI_REF=f05c1f9
 # WooCommerce. wordpress.org publishes no checksum for plugin zips, so the
-# SHA-256 of the 2026-12-29 download is pinned here.
-WOO_VERSION=11.2.3
-WOO_SHA256=a09be039f2cc1d756610ce8ef6d7cff7e83825024e10a61d495ff0bee72d4985
+# SHA-256 of the 2026-12-30 download is pinned here.
+WOO_VERSION=11.4.2
+WOO_SHA256=33b13884501c8365cbb413b7071604e2f0fa7e0bf9de7054b567f4e440498a79
 # shellcheck source=fetch-retry.sh
 . ./fetch-retry.sh # #3072: fetch_retry, a bounded retry that names the URL it could not fetch
 cache=build/cache

@@ -825,6 +825,7 @@ jobs:
         run: |
           php runtime/tests/hyperdrive-qtrace-test.php
           php runtime/tests/reserved-stock-batch-test.php
+          php runtime/tests/woo-ucp-preset-test.php # #5061: a new store starts with UCP off
           node --test $NODE_TEST_LIMIT runtime/tests/qtrace.test.mjs
       - name: WooCommerce HPOS Data Caching for approach A, default off (#697)
         run: |

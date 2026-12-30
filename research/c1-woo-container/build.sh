@@ -7,8 +7,8 @@ cd "$(dirname "$0")"
 WP_VERSION=7.1.5
 WP_SHA1=d7d004a092a4e8f2b28dc8f4089a11fea9a38807   # as runtime/build.sh
 SQLITE_DI_REF=f05c1f9
-WOO_VERSION=11.2.3
-WOO_SHA256=a09be039f2cc1d756610ce8ef6d7cff7e83825024e10a61d495ff0bee72d4985
+WOO_VERSION=11.4.2
+WOO_SHA256=33b13884501c8365cbb413b7071604e2f0fa7e0bf9de7054b567f4e440498a79
 # APCu object cache drop-in by Scott Cariss (GPL-2.0-or-later), release 2.0.1
 # (docs/engineering/prior-art.md).
 OC_REF=f611f5bff7c02c3808320250631591012df3912a

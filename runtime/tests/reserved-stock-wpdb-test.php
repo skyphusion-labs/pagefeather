@@ -46,7 +46,7 @@ require __DIR__ . '/../php/reserved-stock-batch.php';
 $wpdb->show_errors( true ); // as WP_DEBUG_DISPLAY does: print_error() echoes and logs
 
 function posts_form( $pid, $ex ) {
-	return "\n\t\t\tSELECT COALESCE( SUM( stock_table.`stock_quantity` ), 0 ) FROM wp_wc_reserved_stock stock_table\n\t\t\tLEFT JOIN wp_posts posts ON stock_table.`order_id` = posts.ID\n\t\t\tWHERE posts.post_status IN ( 'wc-checkout-draft', 'wc-pending' )\n\t\t\tAND stock_table.`expires` > NOW()\n\t\t\tAND stock_table.`product_id` = $pid\n\t\t\tAND stock_table.`order_id` != $ex\n\t\t\t";
+	return "\n\t\t\tSELECT COALESCE( SUM( stock_table.`stock_quantity` ), 0 ) FROM wp_wc_reserved_stock stock_table\n\t\t\tLEFT JOIN wp_posts posts ON stock_table.`order_id` = posts.ID\n\t\t\tWHERE ( posts.post_status IN ( 'wc-checkout-draft', 'wc-pending' ) OR posts.post_status IN ( 'wc-failed', 'wc-processing', 'wc-on-hold', 'wc-completed' ) )\n\t\t\tAND stock_table.`expires` > NOW()\n\t\t\tAND stock_table.`product_id` = $pid\n\t\t\tAND stock_table.`order_id` != $ex\n\t\t\t";
 }
 $fail = 0;
 function ok( $label, $cond, $got = '' ) { global $fail; echo ( $cond ? 'PASS ' : 'FAIL ' ) . $label . ( $cond ? '' : "   got: $got" ) . "\n"; if ( ! $cond ) { $fail++; } }

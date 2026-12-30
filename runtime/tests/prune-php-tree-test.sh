@@ -37,7 +37,7 @@ cat > "$W/wp-content/themes/tt5/blocks/hero/block.json" <<'JSON'
 JSON
 printf 'not json {' > "$W/wp-content/plugins/bad/block.json"
 mk wp-content/themes/tt1/assets/css/style-editor.css
-# #1208 (the lead's ruling, the uncovered case): a plugin that reads its OWN stylesheet from disk. WooCommerce 11.2.1's
+# #1208 (the lead's ruling, the uncovered case): a plugin that reads its OWN stylesheet from disk. WooCommerce 11.4.2's
 # email editor does: file_get_contents( __DIR__ . '/content-shared.css' ), and __DIR__ . '/' . self::CONTENT_STYLES_FILE
 # ('content.css') when it RENDERS an email. A read the build can resolve statically keeps its file.
 mkdir -p "$W/wp-content/plugins/wc/eng/r"

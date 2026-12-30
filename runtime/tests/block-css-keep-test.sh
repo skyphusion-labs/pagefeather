@@ -42,7 +42,7 @@ mk wp/wp-content/plugins/rd/inline.css
 python3 -I "$HERE/block-css-keep.py" --check "$T/wp" "$T/public" > "$T/out" 2>&1; rc=$?
 ok "#1208: present in the PHP tree, it passes (rc $rc)" "$([ $rc = 0 ] && echo 1 || echo 0)"
 # #1221: a stylesheet plugin PHP PROBES (file_exists, is_readable and the like) by a path whose base the build cannot
-# follow. WooCommerce 11.2.1 (class-woocommerce.php:1392) checks file_exists( WC()->plugin_path() . '/assets/css/admin.css' )
+# follow. WooCommerce 11.4.2 (class-woocommerce.php:1462) checks file_exists( WC()->plugin_path() . '/assets/css/admin.css' )
 # and, when it is false, shows "development version, files must be built" on every admin page.
 mkdir -p "$T/wp/wp-content/plugins/wc/includes" "$T/public/wp-content/plugins/wc/assets/css"
 printf '%s\n' '<?php' "if ( ! file_exists( WC()->plugin_path() . '/assets/css/admin.css' ) ) { echo 'dev'; }" > "$T/wp/wp-content/plugins/wc/includes/class-wc.php"

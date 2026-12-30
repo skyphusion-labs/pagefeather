@@ -16,7 +16,8 @@
  *   product list, product edit and product new screens are NOT preloaded: their document request already runs near the
  *   memory limit, and the preload makes wc-route-defer register the WooCommerce route namespaces inside it (+15 to
  *   +19 MiB of wasm in the document, #1078 measurement).
- *   A path that fails or throws is skipped, never an error of the page. The list is tied to WooCommerce 11.2.3's app, the
+ *   A path that fails or throws is skipped, never an error of the page. The list was traced with WooCommerce 11.2.3's app
+ *   (in 11.4.2 the build still finds the routes; the app's requests were not traced again). It is tied to the app the
  *   way wc-route-defer's map is: a path the app no longer asks costs a little CPU and no more; a new call goes to the
  *   network. The filter pf_wc_admin_preload_paths changes the list.
  *   tests/wc-admin-preload-test.php.

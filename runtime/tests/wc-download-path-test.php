@@ -7,7 +7,7 @@
 // nothing, and the buyer gets "File not found". php/r2-uploads.php hooks woocommerce_download_parse_file_path (applied
 // at the end of parse_file_path, AFTER WooCommerce's own permission checks in download()) to give the r2:// path back.
 //
-// parse_file_path below is WooCommerce 11.2.1's (includes/class-wc-download-handler.php), cut to the branches this
+// parse_file_path below is WooCommerce 11.4.2's (includes/class-wc-download-handler.php), cut to the branches this
 // engine reaches; the filter call at its end is WooCommerce's own.
 
 ini_set( 'display_errors', '1' );
@@ -61,7 +61,7 @@ function wp_upload_dir() {
 }
 function wp_parse_url( $u ) { return parse_url( $u ); }
 
-// WooCommerce 11.2.1 WC_Download_Handler::parse_file_path, the replacements and branches this engine reaches.
+// WooCommerce 11.4.2 WC_Download_Handler::parse_file_path, the replacements and branches this engine reaches.
 function wc_parse_file_path( $file_path ) {
 	$wp_uploads   = wp_upload_dir();
 	$replacements = array(
@@ -72,6 +72,7 @@ function wc_parse_file_path( $file_path ) {
 	$file_path        = str_replace( array_keys( $replacements ), array_values( $replacements ), $file_path, $count );
 	$parsed_file_path = wp_parse_url( $file_path );
 	$remote_file      = null === $count || 0 === $count;
+	$decoded          = str_replace( '%20', ' ', $file_path );
 	$wp_content_dirname = 'wp-content';
 	if ( file_exists( ABSPATH . $file_path ) ) {
 		$remote_file = false;
@@ -79,6 +80,8 @@ function wc_parse_file_path( $file_path ) {
 	} elseif ( 0 === strpos( $file_path, $wp_content_dirname ) ) {
 		$remote_file = false;
 		$file_path   = realpath( WP_CONTENT_DIR . substr( $file_path, strlen( $wp_content_dirname ) ) );
+	} elseif ( ! $remote_file && $decoded !== $file_path && ! file_exists( $file_path ) && file_exists( $decoded ) ) {
+		$file_path = $decoded;
 	} elseif ( ( ! isset( $parsed_file_path['scheme'] ) || ! in_array( $parsed_file_path['scheme'], array( 'http', 'https', 'ftp' ), true ) ) && isset( $parsed_file_path['path'] ) ) {
 		$remote_file = false;
 		$file_path   = $parsed_file_path['path'];
@@ -96,6 +99,11 @@ $h = @fopen( $p['file_path'], 'rb' );
 check( 'buyer: the resolved path opens', false !== $h, true );
 check( 'buyer: the bytes are the file', $h ? stream_get_contents( $h ) : null, 'PAID-BYTES-0123456789' );
 check( 'buyer: filesize works for the range header', @filesize( $p['file_path'] ), 21 );
+
+// 1b. 11.4.2 tries the "%20" name with a space. That answer is already an r2:// path, and it must stay one.
+$GLOBALS['pf_store']['uploads/woocommerce_uploads/2026/11/two words.zip'] = 'SPACED';
+$p = wc_parse_file_path( $SITE . '/wp-content/uploads/woocommerce_uploads/2026/11/two%20words.zip' );
+check( 'buyer: a %20 URL resolves to the file with a space, as an r2 path', $p, array( 'remote_file' => false, 'file_path' => 'r2://uploads/woocommerce_uploads/2026/11/two words.zip' ) );
 
 // 2. A file that is not in R2 is left as WooCommerce resolved it (it then answers "File not found").
 $p = wc_parse_file_path( $SITE . '/wp-content/uploads/woocommerce_uploads/2026/11/missing.zip' );
