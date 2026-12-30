@@ -141,6 +141,12 @@ def real(path, term):
 
 rc, out_n, err = run(real(os.path.join(e, "f1.ndjson.gz"), "1e+21"), real(os.path.join(e, "f2.ndjson.gz"), "2.5"))
 check("#5084 a REAL option value in VALUES is read as a number", rc == 0 and "was: 1e+21" in out_n and "now: 2.5" in out_n, out_n + err)
+for sign, term, shown in (("positive", "(7812500000000000.0*128.0)", "1e+18"), ("negative", "(-7812500000000000.0*128.0)", "-1e+18")):
+    rc, out_n, err = run(real(os.path.join(e, "p1.ndjson.gz"), term), real(os.path.join(e, "p2.ndjson.gz"), "2.5"))
+    check("#5084 a %s product of factors is read as a number" % sign, rc == 0 and "was: %s\n" % shown in out_n and "now: 2.5" in out_n, out_n + err)
+for term in ("(abs(1.0*2.0))", "abs(1.0)", "(option_id)", "(1.0+2.0)", "(1.0-2.0)", "(1.0*-2.0)", "(1*2)", "(1.0)", "((1.0*2.0))", "1.0*2.0"):
+    rc, _, err = run(real(os.path.join(e, "p3.ndjson.gz"), term), n2)
+    check("#5084 another form in VALUES is refused: " + term, rc == 2 and "options-diff:" in err, "%s %s" % (rc, err))
 rc, _, err = run(exact(os.path.join(e, "bad.ndjson.gz"), "x", "7, ?, ?"), n2)
 check("#5084 a row whose columns and parameters do not agree is refused", rc == 2 and "options-diff:" in err, err)
 rc, _, _ = run(a)

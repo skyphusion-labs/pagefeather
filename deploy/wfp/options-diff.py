@@ -36,6 +36,7 @@ Test: deploy/wfp/tests/options-diff-test.py.
 """
 import gzip
 import json
+import math
 import os
 import re
 import sys
@@ -52,6 +53,8 @@ WITHHOLD_BY_VALUE = re.compile(
 # (multisite: wp_options and wp_2_options) needs --table.
 INSERT_ANY = re.compile(r'^INSERT INTO ["`]?([A-Za-z0-9_]+)["`]? \(([^)]*)\) VALUES\s*(.*)$', re.I)
 SQL_NUMBER = re.compile(r'-?[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?\Z')
+# A whole REAL above 2^53 is a product of exact factors, as the two writers of a dump make it (pagefeather#5084). Only this form.
+REAL_PRODUCT = re.compile(r'\((-?[0-9]+\.0(?:\*[0-9]+\.0)+)\)\Z')
 
 
 class SnapshotError(Exception):
@@ -61,7 +64,7 @@ class SnapshotError(Exception):
 def insert_row(cols, values_sql, params):
     """{column: value} of one INSERT of a dump. A new dump writes numbers in VALUES and keeps text, BLOB and NULL
     as parameters (pagefeather#5084); an old one has a parameter for each column."""
-    values = re.fullmatch(r'\(([^()]*)\)\s*;?', values_sql)
+    values = re.fullmatch(r'\(((?:[^()]|\([0-9.*-]*\))*)\)\s*;?', values_sql)
     if not values or not isinstance(params, list):
         raise SnapshotError("unsupported options INSERT shape")
     terms = [term.strip() for term in values.group(1).split(",")]
@@ -73,6 +76,8 @@ def insert_row(cols, values_sql, params):
             row[col] = next(rest)
         elif SQL_NUMBER.fullmatch(term):
             row[col] = float(term) if any(c in term for c in ".eE") else int(term)
+        elif REAL_PRODUCT.fullmatch(term):
+            row[col] = math.prod(float(factor) for factor in term[1:-1].split("*"))
         else:
             raise SnapshotError("unsupported options INSERT value")
     return row
