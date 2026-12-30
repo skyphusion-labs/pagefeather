@@ -1198,7 +1198,7 @@ async function addRun(ctx, a, env, io, admin, retry, onInstallStart) {
       if (a.kind === 'a') await enableWorkersDevSubdomain(ctx, a.name);
       if (a.kind === 'a' && versionsOn) {
         const versionTable = await (io.ensureVersions || ensureCacheVersions)({ scriptName: a.name, hostname: new URL(origin).hostname,
-          spikeToken: spike, fetchImpl: io.siteFetchImpl || globalThis.fetch, statusRetries: VERSIONS_STATUS_RETRIES, sleep: sleepOf(io) });
+          spikeToken: spike, fetchImpl: io.siteFetchImpl || globalThis.fetch, statusRetries: VERSIONS_STATUS_RETRIES, sleep: sleepOf(io), now: io.now });
         if (!versionTable.complete) throw new Error('The cache versions table did not verify.');
       }
       out(JSON.stringify({ name: a.name, url: origin, tokenFile: resolve(a.tokenFile), ...result }, null, 2));
@@ -1297,7 +1297,7 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, adminM
   if (a.kind === 'a' && versionsOn) {
     try {
       const ocv = await (io.ensureVersions || ensureCacheVersions)({ scriptName: a.name, hostname: `${a.name}.${sub}.workers.dev`,
-        spikeToken: spike, fetchImpl: io.siteFetchImpl || globalThis.fetch, statusRetries: VERSIONS_STATUS_RETRIES, sleep: sleepOf(io) });
+        spikeToken: spike, fetchImpl: io.siteFetchImpl || globalThis.fetch, statusRetries: VERSIONS_STATUS_RETRIES, sleep: sleepOf(io), now: io.now });
       err(ocv.complete ? `worker add: the object cache versions table is complete${ocv.installed ? ' (installed)' : ''}.` : `worker add: the object cache versions table is NOT complete (${ocv.reason || 'the read-back is not complete'}).`);
     } catch (e) { err(`worker add: the object cache versions table could not be made (${e && e.message}).`); }
   }

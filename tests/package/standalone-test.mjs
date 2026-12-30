@@ -3264,6 +3264,24 @@ function recoveryMedia(cf, sourceBucket) {
     restored.code === 0 && restored.installs.length === 0 && requests.some(([url, method]) => url.endsWith('/_dbimport') && method === 'POST')
       && getBucket('pf-sa-target-media').get('uploads/dog.txt')?.equals(binary) && getBucket('pf-sa-blog-media').get('uploads/dog.txt').equals(binary),
     restored.thrown?.message || restored.err);
+  // #3807: a visit can make the engine's own tables before the empty check. They do not stop the restore.
+  // Any other name does, before a write.
+  for (const [what, name, extra, imports] of [['only the engine tables', 'engine-only', {}, true],
+    ['one more table named _wp_sqlite_mine', 'engine-and-mine', { _wp_sqlite_mine: 0 }, false]]) {
+    const visited = { _wp_sqlite_global_variables: 1, _wp_sqlite_mysql_information_schema_tables: 0, _wp_frame: 1, _wp_plugin_hold: 0, ...extra };
+    const sent = [];
+    const result = await go(['restore', name, '--from', archive, '--token-file', join(work, `${name}.token`), '--keep-source'], cf, { extra: {
+      siteFetchImpl: async (url, init) => {
+        sent.push([init.method, new URL(url).pathname]);
+        if (url.endsWith('/_dbcounts')) return Response.json({ rows: sent.some(([method]) => method === 'POST') ? { wp_posts: 1, wp_options: 0, wp_users: 0 } : visited });
+        return Response.json({ ok: init.body === metadata });
+      },
+    } });
+    const said = result.thrown?.message || result.err;
+    ok(`#3807 a target with ${what} ${imports ? 'takes the import' : 'is refused before a write'}`,
+      imports ? result.code === 0 && sent.some(([method]) => method === 'POST')
+        : result.code !== 0 && /target database is not empty/.test(said) && !sent.some(([method]) => method === 'POST'), said);
+  }
   // #3807: a fresh route returned a 404 on the first import after an empty
   // counts response. The client cannot tell whether the write took effect.
   const attempts = [];
@@ -3288,6 +3306,99 @@ function recoveryMedia(cf, sourceBucket) {
       && routes.length === 2 && routes[0] === true && routes[1] === false
       && getBucket('pf-sa-partial-sqlite-media').size === 0 && getBucket('pf-sa-blog-media').get('uploads/dog.txt').equals(binary),
     stopped);
+  // #3807: a new workers.dev address can refuse a request at the edge after it has answered. The Worker did not get it.
+  // With accept: application/json the refusal is a JSON body of Cloudflare (measured 2026-12-29). Only that, or the plain
+  // text 1042, is sent again, for 90 s of real time.
+  const cfError = (status, code, more = { cloudflare_error: true }) => Response.json(
+    { title: `Error ${code}: Script not found`, status, error_code: code, error_name: 'worker_script_not_found', retryable: false, ...more },
+    { status, headers: { 'cf-ray': '9f0ec4b1a2b3c4d5-DTW' } });
+  const html = (status) => new Response('<!DOCTYPE html><title>Page not found</title>', { status, headers: { 'content-type': 'text/html' } });
+  const refusals = [['JSON 1042', () => cfError(404, 1042)], ['JSON 1104', () => cfError(500, 1104)],
+    ['plain 1042', () => new Response('error code: 1042\n', { status: 404 })]];
+  const others = [['an HTML 404', () => html(404)], ['an HTML 500', () => html(500)], ['a JSON 500 with another code', () => cfError(500, 1101)],
+    ['a JSON 1104 without cloudflare_error', () => cfError(500, 1104, {})], ['a JSON 1104 with status 404', () => cfError(404, 1104)],
+    ['the plain 1042 text with status 500', () => new Response('error code: 1042\n', { status: 500 })]];
+  const counted = { wp_posts: 1, wp_options: 0, wp_users: 0 };
+  let edgeSite = 0;
+  const edgeRestore = async ({ first = () => null, post = () => null, last = () => null }) => {
+    const name = `edge-${++edgeSite}`;
+    const seen = { GET: 0, POST: 0 }; const enabled = []; const accepts = new Set(); let start = null;
+    const result = await go(['restore', name, '--from', archive, '--token-file', join(work, `${name}.token`), '--keep-source'], cf, { extra: {
+      fetchImpl: async (url, init) => {
+        if (url.endsWith(`/${name}/subdomain`) && init.method === 'POST') enabled.push(JSON.parse(init.body).enabled);
+        return cf.fetchImpl(url, init);
+      },
+      siteFetchImpl: async (url, init) => {
+        const n = ++seen[init.method];
+        accepts.add(init.headers.accept);
+        if (init.method === 'POST') return post(n) || Response.json({ ok: init.body === metadata });
+        start ??= clock.t; // the add before it waits too, on the same clock
+        return (seen.POST ? last(n) : first(clock.t - start)) || Response.json({ rows: seen.POST ? counted : {} });
+      },
+    } });
+    return { ...result, name, seen, enabled, accepts: [...accepts].join(), message: result.thrown?.message || result.err };
+  };
+  for (const [what, refusal] of refusals) {
+    const r = await edgeRestore({ post: (n) => (n === 1 ? refusal() : null), last: (n) => (n === 2 ? refusal() : null) });
+    ok(`#3807 ${what}: the import and the last read are asked again, and the restore completes`,
+      r.code === 0 && r.seen.POST === 2 && r.seen.GET === 3 && r.enabled.join() === 'true'
+        && getBucket(`pf-sa-${r.name}-media`).get('uploads/dog.txt')?.equals(binary), r.message);
+  }
+  for (const [what, answer] of others) {
+    const r = await edgeRestore({ post: () => answer() });
+    ok(`#3807 ${what} stops the import after one write`,
+      r.code !== 0 && r.seen.POST === 1 && /SQLite restore part 1 did not verify/.test(r.message) && !/did not become stable/.test(r.message), r.message);
+  }
+  const slowStart = await edgeRestore({ first: (ms) => (ms < 48_000 ? cfError(500, 1104) : null) });
+  ok('#3807 the first read waits through 48 s of refusals', slowStart.code === 0 && slowStart.seen.POST === 1, slowStart.message);
+  const slowPage = await edgeRestore({ first: (ms) => (ms < 48_000 ? html(404) : null) });
+  ok('#3807 the first read is asked again after any bad answer', slowPage.code === 0 && slowPage.seen.POST === 1, slowPage.message);
+  ok('#3807 the site requests ask for JSON', slowStart.accepts === 'application/json', slowStart.accepts);
+  const never = await edgeRestore({ post: () => cfError(500, 1104) });
+  ok('#3807 an edge refusal without end stops at the time limit, with the answer and the cleanup steps',
+    never.code !== 0 && never.seen.POST === 46 && never.enabled.join() === 'true,false'
+      && /SQLite restore part 1 did not verify \(HTTP 500\)/.test(never.message) && /did not become stable.*90 s/.test(never.message)
+      && never.message.includes('"error_code":1104') && never.message.includes('9f0ec4b1a2b3c4d5-DTW')
+      && never.message.includes(`worker remove ${never.name} --delete-data --confirm ${never.name}`)
+      && !never.message.includes(readFileSync(join(work, `${never.name}.token`), 'utf8').trim()), never.message);
+  const slowAnswers = await edgeRestore({ post: () => { clock.t += 30_000; return cfError(404, 1042); } });
+  ok('#3807 the limit counts the time of the answers, not only the pauses', slowAnswers.code !== 0 && slowAnswers.seen.POST === 3, `${slowAnswers.seen.POST} ${slowAnswers.message}`);
+  {
+    const { ensureCacheVersions } = await imp('deploy/provision/ops.mjs');
+    const run = async (answers, more = {}) => {
+      const calls = []; const accepts = new Set(); let t = 0;
+      const result = await ensureCacheVersions({
+        hostname: 'fresh.example.test', spikeToken: 'fixture-token', sleep: async (ms) => { t += ms; }, now: () => t, ...more,
+        fetchImpl: async (url, init) => {
+          calls.push(init.method);
+          accepts.add(init.headers.accept);
+          return answers(init.method, calls.filter((m) => m === init.method).length);
+        },
+      }).catch((e) => e);
+      return { calls: calls.join(), accepts: [...accepts].join(), result };
+    };
+    for (const [what, refusal] of refusals) {
+      const made = await run((method, n) => (method === 'POST' ? (n === 1 ? refusal() : Response.json({ versioned: true }))
+        : n === 2 ? refusal() : Response.json({ complete: n > 1 })));
+      ok(`#3807 ${what}: the cache table install and its last status read are asked again`,
+        made.result.complete === true && made.calls === 'GET,POST,POST,GET,GET' && made.accepts === 'application/json', `${made.calls} ${made.result.message || ''}`);
+    }
+    for (const [what, answer] of others) {
+      const failed = await run((method) => (method === 'POST' ? answer() : Response.json({ complete: false })));
+      ok(`#3807 ${what} stops the cache table install after one write`, failed.calls === 'GET,POST' && /op=install: HTTP (404|500)/.test(failed.result.message || ''), failed.result.message);
+    }
+    const refused = await run((method) => (method === 'POST' ? cfError(404, 1042) : Response.json({ complete: false })));
+    ok('#3807 a cache table install that the edge refuses without end stops at the time limit',
+      refused.calls.split(',').filter((m) => m === 'POST').length === 46 && /op=install: HTTP 404.*did not become stable/.test(refused.result.message || ''),
+      refused.result.message);
+    // The one-click copy and the provision Worker install through the dispatch binding: no public address, so no wait.
+    let sent = 0;
+    const bound = await ensureCacheVersions({
+      scriptName: 'site-x', spikeToken: 'fixture-token', sleep: async () => {},
+      dispatcher: { get: () => ({ fetch: async () => { sent++; return cfError(404, 1042); } }) },
+    }).catch((e) => e);
+    ok('#3807 the dispatch binding path asks once, as before', sent === 1 && /op=status: HTTP 404/.test(bound.message || ''), `${sent} ${bound.message || ''}`);
+  }
   const retired = await go(['backup', 'blog', '--out', join(work, 'bad-backup'), '--token-file', tokenFile, '--writes-paused'],
     cf, { extra: { siteFetchImpl: async (url) => url.endsWith('/_dbcounts') ? pub(url, {}) : new Response(metadata.split('{"end"')[0]) } });
   ok('backup refuses a truncated SQLite export',

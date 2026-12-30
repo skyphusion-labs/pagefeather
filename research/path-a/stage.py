@@ -51,7 +51,7 @@ def instrument_queue(source):
 
 
 # The files under deploy/provision that the runtime imports.
-DEPLOY_FILES = ("mysql-endpoint.mjs", "provider-caps.mjs", "hyperdrive-sql-modes.json")
+DEPLOY_FILES = ("engine-tables.mjs", "mysql-endpoint.mjs", "provider-caps.mjs", "hyperdrive-sql-modes.json")
 
 
 def check_throwaway(name):

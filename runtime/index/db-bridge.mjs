@@ -15,6 +15,7 @@ import { createUndoLog } from '../undo-log.mjs';
 import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } from '../fault-inject.mjs';
 import { objectCacheDrop, ocReqForget } from './object-cache.mjs';
 import { ocGroupOf, dbTableOf, sqlParams, sqlRow, sqlChanges, quoteId } from './pure.mjs';
+import { isEngineTable } from '../../deploy/provision/engine-tables.mjs';
 
 // DB_IN_DO=on (issue #2, docs/research/approach-b.md 8j): the PHP object's own SQLite
 // (ctx.storage.sql). The object sets it for each PHP run, under the PHP lock.
@@ -385,19 +386,36 @@ export async function dumpTo(writer, env, from, dbState, progress = () => true, 
 // request in one transaction. A failing line rolls the request back.
 // The object must hold no tables, unless replace is set: then every table,
 // index, trigger and view (not sqlite_* or _cf_*) is dropped first, in the same
-// transaction. Any PHP request to an empty object makes the SQLite driver
-// create its own _wp_sqlite_* tables, so "empty" rarely stays true.
+// transaction. Any PHP request to an empty object makes the engine create its own
+// tables. So a first part without replace also takes a database that holds only
+// those (engine-tables.mjs, #3807), and drops them in its transaction.
 // append is for the second and later parts of one dump (dbmove.py): the tables
 // of the first part exist, so the check and the drop are skipped. replace and
 // append together are refused.
-const USER_OBJECTS = "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND sql IS NOT NULL";
+const USER_OBJECTS = "SELECT type, name, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name <> '__miniflare_do_name' AND sql IS NOT NULL";
+// #3807: a table of the engine, or an index or trigger ON one. __miniflare_do_name is the platform table of
+// wrangler dev (never counted, never dropped); the undo log puts its own triggers on it.
+const engineOwn = ([type, name, table]) => {
+	if (type === 'table') return isEngineTable(name);
+	if (type === 'view') return false;
+	if (isEngineTable(table)) return true;
+	return type === 'trigger' && table === '__miniflare_do_name' && name.startsWith('_wp_undo_');
+};
 export function importInto(db, storage, text, replace, append) {
 	if (replace && append) throw new Error('replace=1 and append=1 together: replace is for the first part, append for the others');
 	let n = 0;
 	let end = null;
+	let engineDropped = false;
 	storage.transactionSync(() => {
 		const existing = append ? [] : [...db.exec(USER_OBJECTS).raw()];
-		if (existing.length && !replace) throw new Error(existing.length + ' tables or indexes exist; import with replace=1 to drop them first');
+		// #3807: only the engine's own objects (a visit made them) is an empty database for a first part.
+		// They are dropped here, in the transaction of the part, so a part that fails leaves them.
+		if (existing.length && !replace) {
+			if (!existing.every(engineOwn)) throw new Error(existing.length + ' tables or indexes exist; import with replace=1 to drop them first');
+			for (const [type, name] of existing) if (type === 'trigger') db.exec(`DROP TRIGGER IF EXISTS ${quoteId(name)}`);
+			for (const [type, name] of existing) if (type === 'table') db.exec(`DROP TABLE IF EXISTS ${quoteId(name)}`);
+			engineDropped = true;
+		}
 		if (replace) for (const [type, name] of existing) if (type === 'table' || type === 'view') db.exec(`DROP ${type.toUpperCase()} IF EXISTS ${quoteId(name)}`);
 		for (const raw of text.split('\n')) {
 			if (!raw.trim()) continue;
@@ -411,5 +429,5 @@ export function importInto(db, storage, text, replace, append) {
 			n++;
 		}
 	});
-	return { ok: true, statements: n, end };
+	return { ok: true, statements: n, end, ...(engineDropped && { engineDropped }) };
 }
