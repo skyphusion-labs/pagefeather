@@ -1,6 +1,6 @@
 <?php
-// Run by driver-rebuild-list.test.mjs (pagefeather#4863): php driver-rebuild-list.php <plugin dir> <list|plain> <SQL as JSON>
-// The pinned driver on D1_PDO. Each message goes to the parent as an "@call " line; the reply is one line on stdin.
+// Run by driver-rebuild-list.test.mjs (pagefeather#4863): php driver-rebuild-list.php <plugin dir> <list|plain|native> <SQL as JSON>
+// The pinned driver on D1_PDO, or for 'native' on PDO SQLite, as deploy/import runs it. Each message goes to the parent as an "@call " line; the reply is one line on stdin.
 // The test fails on any message of PHP: they go to the parent with the replies.
 error_reporting( -1 );
 ini_set( 'display_errors', 'stdout' );
@@ -72,7 +72,7 @@ require $argv[1] . '/wp-includes/database/load.php';
 require dirname( __DIR__ ) . '/php/d1-dialect.php';
 require dirname( __DIR__ ) . '/php/d1-pdo.php';
 
-$dbh = new WP_MySQL_On_SQLite( 'mysql-on-sqlite:path=:memory:;dbname=wp', null, null, array( 'sqlite_pdo' => new D1_PDO() ) );
+$dbh = new WP_MySQL_On_SQLite( 'mysql-on-sqlite:path=:memory:;dbname=wp', null, null, 'native' === $argv[2] ? array() : array( 'sqlite_pdo' => new D1_PDO() ) );
 $dbh->setAttribute( PDO::ATTR_STRINGIFY_FETCHES, true );
 fwrite( STDOUT, "@ready\n" );
 $todo     = json_decode( $argv[3], true );

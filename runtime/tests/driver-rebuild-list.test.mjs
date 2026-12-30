@@ -40,6 +40,8 @@ before(() => {
 	// As build.sh: the refusal of a temporary table (#5180) goes on before the list.
 	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-temp-table'), 0, 'the temporary table patch applies');
 	assert.equal(patch(join(drivers.patched, engineFile)), 0, 'the patch applies to the pinned driver');
+	// Both drivers get the CHECK patch (pagefeather#5169): 'unpatched' is the driver without the list.
+	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-check-rows'), 0, 'the CHECK patch applies too');
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
@@ -1093,3 +1095,102 @@ for (const [name, ddl, sql, count] of [
 		o.close();
 	});
 }
+
+// ---- #5169: the CHECK rows of the catalog go with their table ----
+const checkRows = (o) => o.d.prepare('SELECT CONSTRAINT_NAME AS n FROM _wp_sqlite_mysql_information_schema_check_constraints ORDER BY n').all().map((r) => r.n);
+const withCheck = async (statements) => {
+	const o = await seeded(SETUP);
+	const r = await run(o, statements, { state: armed(o).state, wpdb: true });
+	return { o, ok: okOf(r), results: r.results };
+};
+
+test('b-dosql: the build applies the CHECK patch', () => {
+	assert.match(readFileSync(here('../build.sh'), 'utf8'), /^python3 php\/patch-check-rows\.py "\$wp\/wp-content\/plugins\/sqlite-database-integration\/wp-includes\/database\/sqlite\/class-wp-mysql-on-sqlite\.php"$/m);
+});
+
+for (const [kind, table] of [['named', 'CREATE TABLE a (id int, v int, CONSTRAINT ca CHECK (v > 0))'], ['unnamed', 'CREATE TABLE a (id int, v int CHECK (v > 0))']]) {
+	test(`a table with a ${kind} CHECK is dropped and made again`, { skip }, async () => {
+		const { o, ok } = await withCheck([table, 'DROP TABLE a', table, 'INSERT INTO a VALUES (1, -1)']);
+		assert.deepEqual(ok, ['ok', 'ok', 'ok', 'no']);
+		assert.equal(checkRows(o).length, 1);
+		o.close();
+	});
+}
+
+test('a CHECK row that an earlier DROP left does not stop CREATE TABLE or ADD CONSTRAINT', { skip }, async () => {
+	for (const statements of [['CREATE TABLE a (id int, v int, CONSTRAINT ca CHECK (v > 0))'], ['CREATE TABLE a (id int, v int)', 'ALTER TABLE a ADD CONSTRAINT ca CHECK (v > 0)']]) {
+		const o = await seeded(SETUP);
+		o.d.exec("INSERT INTO _wp_sqlite_mysql_information_schema_check_constraints (CONSTRAINT_SCHEMA, CONSTRAINT_NAME, CHECK_CLAUSE) SELECT TABLE_SCHEMA, 'ca', '( 1 )' FROM _wp_sqlite_mysql_information_schema_tables LIMIT 1");
+		const r = await run(o, [...statements, 'INSERT INTO a VALUES (1, -1)'], { state: armed(o).state, wpdb: true });
+		assert.deepEqual(okOf(r), [...statements.map(() => 'ok'), 'no']);
+		assert.deepEqual(checkRows(o), ['ca']);
+		o.close();
+	}
+});
+
+const TWO = ['CREATE TABLE a (id int, v int, CONSTRAINT k CHECK (v > 0))', 'CREATE TABLE b (c int)'];
+for (const statement of ['ALTER TABLE b DROP CHECK k', 'ALTER TABLE b CHANGE missing c bigint, DROP CHECK k']) {
+	test('a CHECK of another table is not dropped: ' + statement, { skip }, async () => {
+		const { o, ok } = await withCheck([...TWO, statement, 'ALTER TABLE a ADD COLUMN w int', 'INSERT INTO a (id, v) VALUES (1, -1)']);
+		assert.deepEqual(ok, ['ok', 'ok', 'no', 'ok', 'no']);
+		assert.deepEqual(checkRows(o), ['k']);
+		o.close();
+	});
+}
+
+test('a key with the name of a CHECK of another table does not take that CHECK', { skip }, async () => {
+	const { o, ok } = await withCheck([TWO[0], 'CREATE TABLE b (v int)', 'ALTER TABLE b ADD UNIQUE KEY k (v)', 'INSERT INTO b VALUES (-1)']);
+	assert.deepEqual(ok, ['ok', 'ok', 'ok', 'ok']);
+	o.close();
+});
+
+// A refused CREATE TABLE b keeps b's table_constraints row in plain mode, under the name of the CHECK of a.
+const LEFT = ['CREATE TABLE a (id int, v int, CONSTRAINT k CHECK (v > 0))', 'CREATE TABLE b (id int, CONSTRAINT k CHECK (id > 5))'];
+const KEEPS_CHECK = ['ALTER TABLE a ADD COLUMN w int', 'INSERT INTO a (id, v) VALUES (1, -1)'];
+const withLeftRow = async () => {
+	const o = await seeded(SETUP);
+	const r = await run(o, LEFT, { mode: 'plain' });
+	assert.deepEqual(okOf(r), ['ok', 'no'], JSON.stringify(r.results));
+	assert.equal(o.d.prepare("SELECT COUNT(*) AS n FROM _wp_sqlite_mysql_information_schema_table_constraints WHERE TABLE_NAME = 'b'").get().n, 1, 'the row is left');
+	return o;
+};
+
+for (const mode of ['plain', 'list']) {
+	for (const drop of ['DROP TABLE b', 'DROP TABLE IF EXISTS b']) {
+		test(`${drop} keeps a CHECK of the same name on another table (${mode})`, { skip }, async () => {
+			const o = await withLeftRow();
+			// DROP TABLE without IF EXISTS needs a table b in the database.
+			if (drop === 'DROP TABLE b') o.d.exec('CREATE TABLE b (id int)');
+			const r = await run(o, [drop, ...KEEPS_CHECK], { mode });
+			assert.deepEqual(okOf(r), ['ok', 'ok', 'no'], JSON.stringify(r.results));
+			assert.deepEqual(checkRows(o), ['k']);
+			o.close();
+		});
+	}
+}
+
+test('the start after a version change keeps a CHECK of the same name as a left-over row', { skip }, async () => {
+	const o = await withLeftRow();
+	assert.equal(Number(o.d.prepare("UPDATE _wp_sqlite_global_variables SET value = '0.0.1' WHERE name = '_wp_sqlite_driver_version'").run().changes), 1);
+	const r = await run(o, KEEPS_CHECK, { mode: 'plain' });
+	assert.deepEqual(okOf(r), ['ok', 'no'], JSON.stringify(r.results));
+	assert.deepEqual(checkRows(o), ['k']);
+	assert.equal(o.d.prepare("SELECT COUNT(*) AS n FROM _wp_sqlite_mysql_information_schema_table_constraints WHERE TABLE_NAME = 'b'").get().n, 0, 'the start dropped the row');
+	o.close();
+});
+
+test('DROP CHECK of a left-over row keeps the CHECK of another table', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const r = await run(o, [LEFT[0], 'CREATE TABLE b (id int)', 'ALTER TABLE b ADD CONSTRAINT k CHECK (id > 5)', 'ALTER TABLE b DROP CHECK k', ...KEEPS_CHECK], { mode: 'plain' });
+	assert.deepEqual(okOf(r), ['ok', 'ok', 'no', 'ok', 'ok', 'no'], JSON.stringify(r.results));
+	assert.deepEqual(checkRows(o), ['k']);
+	o.close();
+});
+
+test('a temporary table after the rollback of the first one, on PDO SQLite', { skip }, async () => {
+	const o = openObject(':memory:');
+	const statements = ['START TRANSACTION', 'CREATE TEMPORARY TABLE t1 (id int)', 'ROLLBACK', 'CREATE TEMPORARY TABLE t2 (id int, CONSTRAINT k CHECK (id > 0))', 'INSERT INTO t2 VALUES (1)'];
+	const r = await run(o, statements, { mode: 'native' });
+	assert.deepEqual(okOf(r), statements.map(() => 'ok'), JSON.stringify(r.results));
+	o.close();
+});
