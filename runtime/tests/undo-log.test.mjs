@@ -2531,3 +2531,13 @@ test('#4908 an operator command clears a forgotten log before it runs', () => {
 	const src = readFileSync(new URL('../index/object-request.mjs', import.meta.url), 'utf8');
 	assert.match(src, /const operator = [\s\S]*?log\.clearForgotten\(sql, storage\)[\s\S]*?return work\(/);
 });
+
+// #4997: a commit point kept rows of this request. A write that the SQL text does not show leaves no other sign of it.
+test('#4997 a failed read after a kept commit point does not say that nothing was saved', async (t) => {
+	const r = await phpRequest(t, async (p) => {
+		run(p.u, p.db, 'WITH one AS (SELECT 1) UPDATE t SET v = v');
+		await p.post();
+		p.fail("SELECT v FROM t WHERE v LIKE 'x'");
+	});
+	assert.equal(r.loss, 'unknown');
+});
