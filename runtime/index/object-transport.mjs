@@ -1,6 +1,8 @@
 import { classifyObjectError, objectErrorHeaders, fetchWithMemoryRetry, isResetKind, objectErrorOutcome } from '../object-error.mjs';
 import { readRetryBody, attemptRequest } from '../retry-body.mjs';
 import { callPhpObject, isObjectCallDeadline, objectCallDeadlineMs, objectCallExempt } from '../object-deadline.mjs';
+import { OBJECT_DEADLINE_HEADER, OBJECT_DEADLINE_VALUE } from '../object-deadline.mjs';
+import { SELF_SAME_ISOLATE_HEADER } from '../self-fetch.mjs';
 import { startByMs, startByExempt, tagCallId, disconnectAnswer, START_BY_HEADER, CALL_HEADER } from '../start-by.mjs';
 import { turnstileEnabled, verifyToken, siteHost, TURNSTILE_ACTION, setResultHeader, turnstileRoute, readRouteFields, readGatedToken, encodeResult, turnstileTimeoutMs, retryAfterFor } from '../turnstile.mjs';
 import { serverTimingPhp } from '../perf-headers.mjs';
@@ -91,7 +93,8 @@ async function frameProbeRaw(env, name, id) {
 // object lines. One id per client request (a retry keeps it). /_frame is the operator's own probe and is left as is.
 export async function toPhpObject(transport, req, env, url, ctx, target = null) {
 	const callId = (target && target.callId) || crypto.randomUUID();
-	const sends = { count: 0, provenNothingSaved: false };
+	const carry = (target && target.carry) || {};
+	const sends = { count: 0, provenNothingSaved: false, carry };
 	const sent = await toPhpObjectCall(transport, req, env, url, ctx, target, callId, sends);
 	const r = await secondSendAnswer(sent, sends, req, url, callId, transport.memIdOf, env);
 	return url.pathname === '/_frame' ? r : tagCallId(r, callId); // only an answer no cache keeps (review2 1)
@@ -99,14 +102,23 @@ export async function toPhpObject(transport, req, env, url, ctx, target = null) 
 // #5086: a second send follows a send that got no answer, and that one can have saved data, or can still save it. Unless
 // the record of the request id proved otherwise before the second send, no answer of the second one says that nothing
 // was saved or asks for another try: not a queue refusal, not a failed read, not a rollback of its own frame.
-async function secondSendAnswer(r, sends, req, url, callId, memIdOf, env) {
-	if (sends.count < 2 || sends.provenNothingSaved) return r;
+// carry.unproven takes that state to the next overflow choice and the local run of the same request.
+const secondSendUnproven = (sends, missed) => !!sends.carry.unproven || (sends.count > 1 && (!sends.provenNothingSaved || missed));
+export async function secondSendAnswer(r, sends, req, url, callId, memIdOf, env) {
+	const missed = r.headers.get(OBJECT_DEADLINE_HEADER) === OBJECT_DEADLINE_VALUE;
+	if (r.status === 499 || !secondSendUnproven(sends, missed)) return r;
+	// Signals to this Worker, not answers to the client: the loop or the self-fetch acts on them.
+	if (r.headers.get('x-php-busy') === '1' || r.headers.get(SELF_SAME_ISOLATE_HEADER) === '1') {
+		sends.carry.unproven = true;
+		return r;
+	}
 	const wl = r.headers.get('x-write-loss');
 	if (r.status !== 503 && wl !== 'none' && wl !== 'rolled-back' && !r.headers.has('retry-after')) return r;
 	const lost = writeLossResponse('unknown', wantsJson(url.pathname, url.search, req.headers.get('accept')), 'internal');
-	for (const h of ['x-php-object', 'x-pf-req', 'x-isolate-retry']) if (r.headers.has(h)) lost.headers[h] = r.headers.get(h);
+	for (const h of ['x-php-object', 'x-pf-req', 'x-isolate-retry', 'x-cache-purge', OBJECT_DEADLINE_HEADER]) if (r.headers.has(h)) lost.headers[h] = r.headers.get(h);
+	if (r.body) r.body.cancel().catch(() => {});
 	console.log(JSON.stringify({ '@event': 'write-loss', m: 'write-loss', kind: 'internal', phase: 'second-send', ...(await memIdOf(req, env)), method: req.method, path: url.pathname, failed: 'unknown', call: callId, answered: lost.status, secondStatus: r.status }));
-	return new Response(lost.body, { status: lost.status, headers: lost.headers });
+	return new Response(req.method === 'HEAD' ? null : lost.body, { status: lost.status, headers: lost.headers });
 }
 async function toPhpObjectCall(transport, req, env, url, ctx, target, callId, sends) {
 	const { ISOLATE_ID, memIdOf, siteOrigin } = transport;
@@ -188,11 +200,14 @@ async function toPhpObjectCall(transport, req, env, url, ctx, target, callId, se
 		throw e;
 	});
 	if (res.gone) {
-		console.log(JSON.stringify({ m: 'disconnect', path: url.pathname, method: req.method, call: callId, writeLoss: disconnectAnswer(req).headers.get('x-write-loss') }));
-		return disconnectAnswer(req);
+		const gone = disconnectAnswer(req);
+		// #5086: the client left during a second send, and nothing here proves what was saved.
+		if (sends.count > 1 || sends.carry.unproven) gone.headers.set('x-write-loss', 'unknown');
+		console.log(JSON.stringify({ m: 'disconnect', path: url.pathname, method: req.method, call: callId, writeLoss: gone.headers.get('x-write-loss') }));
+		return gone;
 	}
 	if (res.deadline) {
-		console.log(JSON.stringify({ m: 'object-deadline', path: url.pathname, method: req.method, deadlineMs: res.deadlineMs, attempts: res.attempts, call: callId, ...(await memIdOf(req, env)), answered: res.deadline.status }));
+		console.log(JSON.stringify({ m: 'object-deadline', path: url.pathname, method: req.method, deadlineMs: res.deadlineMs, attempts: res.attempts, call: callId, ...(await memIdOf(req, env)), answered: secondSendUnproven(sends, true) ? 500 : res.deadline.status })); // the status the client gets (#5086)
 		return res.deadline;
 	}
 	const retried = res.attempts > 1;

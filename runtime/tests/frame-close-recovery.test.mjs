@@ -9,7 +9,7 @@ import { txnRecover, txnEndStrict, txnEnd, undoFor, createDbState } from '../ind
 import { ocReqBegin } from '../index/object-cache.mjs';
 import { cronFrame } from '../index/cron.mjs';
 import { fetchRuntimeObject } from '../index/object-request.mjs';
-import { toPhpObject } from '../index/object-transport.mjs';
+import { toPhpObject, secondSendAnswer } from '../index/object-transport.mjs';
 import { runRuntimeAlarm } from '../index/alarm-driver.mjs';
 import { deleteFrameR2 } from '../index/r2-ops.mjs';
 import { createPhpLock } from '../php-lock.mjs';
@@ -1477,4 +1477,102 @@ test('#5086 a request that ran DDL or made a file, with no row write, leaves a r
 	assert.equal(s.u.r2Created(s.db, 'uploads/new.jpg'), true);
 	assert.equal(frameProvesRollback(s.u.status(s.db, 'file')), false);
 	assert.notEqual(s.u.status(s.db, 'file'), null);
+});
+
+test('#5086 a DDL after a commit point writes no kept row, so a plugin hold is still put back', async () => {
+	const ends = {
+		'a reset': async (s) => createUndoLog({ log: () => {}, recover: txnRecover }).recover(s.db, s.storage),
+		'a rollback': async (s) => s.u.rollbackFrame(s.db, s.storage),
+	};
+	const commits = {
+		'a CREATE TABLE': (s) => s.write('CREATE TABLE a (id INTEGER PRIMARY KEY)'),
+		'the txn ddl op': (s) => assert.equal(s.u.txnOp(s.db, s.storage, { op: 'ddl' }).ok, true),
+	};
+	for (const [commit, run] of Object.entries(commits)) {
+		for (const [name, end] of Object.entries(ends)) {
+			const s = pluginSite();
+			await s.start('activate');
+			setPlugins(s, 'after');
+			run(s);
+			s.write('CREATE TABLE b (id INTEGER PRIMARY KEY)');
+			await end(s);
+			assert.equal(plugins(s), 'before', `${commit}, ${name}`);
+		}
+	}
+});
+
+test('#5086 a request that only made a file keeps a row of its id, after a reset and after its end', async () => {
+	const s = site();
+	await s.start('file');
+	assert.equal(s.u.r2Created(s.db, 'uploads/new.jpg'), true);
+	const next = createUndoLog({ log: () => {}, recover: txnRecover });
+	await next.recover(s.db, s.storage);
+	assert.equal(next.status(s.db, 'file').state, 'files-left');
+	const t = site();
+	await t.start('file');
+	assert.equal(t.u.r2Created(t.db, 'uploads/new.jpg'), true);
+	assert.equal(await t.close(), null);
+	assert.equal(t.u.status(t.db, 'file').state, 'kept');
+});
+
+test('#5086 an early DDL row that cannot be written is written by the next DDL', async () => {
+	const s = site();
+	await s.start('ddl');
+	s.ctl.failOn = /INSERT INTO _wp_frame \(/;
+	assert.throws(() => s.write('CREATE TABLE a (id INTEGER PRIMARY KEY)'), /storage/);
+	s.ctl.failOn = null;
+	s.write('CREATE TABLE b (id INTEGER PRIMARY KEY)');
+	assert.equal(s.u.status(s.db, 'ddl').state, 'kept');
+});
+
+test('#5086 status() says unknown, and does not throw, when the file record cannot be read', async () => {
+	const s = site(); // no frame table yet, so the file record is what status() reads next
+	s.ctl.failOn = /FROM _wp_frame_r2 WHERE/;
+	assert.equal(s.u.status(s.db, 'other').state, 'unknown');
+});
+
+test('#5086 after a proof the second send that misses its deadline still says unknown, and keeps its headers', async () => {
+	const { res, attempts } = await sends(reset, noAnswer, { OBJECT_CALL_DEADLINE_S: '0.05' });
+	assert.equal(attempts, 2);
+	assertUnknown(res, 'proven');
+	assert.equal(res.headers.get('x-object-deadline'), 'no-answer');
+	const purged = await sends(reset, () => new Response('x', { status: 503, headers: { 'x-cache-purge': 'front' } }), { REQUEST_FRAMES: 'off' });
+	assert.equal(purged.res.headers.get('x-cache-purge'), 'front');
+	const head = await secondSendAnswer(startByResponse(), { count: 2, provenNothingSaved: false, carry: {} }, new Request('https://site.example/', { method: 'HEAD' }), new URL('https://site.example/'), 'c', async () => ({}), {});
+	assert.equal(head.body, null);
+});
+
+test('#5086 a routing signal passes unchanged, and the next exit of the same request says unknown', async () => {
+	const carry = {};
+	const url = new URL('https://site.example/');
+	const answer = (r, count) => secondSendAnswer(r, { count, provenNothingSaved: false, carry }, new Request(url), url, 'c', async () => ({}), {});
+	for (const header of ['x-php-busy', 'x-pf-self-same-isolate']) {
+		const signal = new Response('x', { status: 503, headers: { [header]: '1' } });
+		assert.equal(await answer(signal, 2), signal, header);
+	}
+	assert.equal(carry.unproven, true);
+	const src = engineSrc();
+	assert.ok(src.includes('busyOk, callId, carry });'), 'the loop hands the state to the next choice');
+	assert.ok(src.includes('if (carry.unproven) return tagCallId(await secondSendAnswer('), 'and to the local run');
+	assertUnknown(await answer(phpShedResponse(), 0), 'the local run');
+});
+
+test('#5086 a client that leaves during the second send gets x-write-loss unknown and no write-loss line', async () => {
+	const gone = new AbortController();
+	const lines = [];
+	const log = console.log;
+	console.log = (line) => lines.push(String(line));
+	let res;
+	try {
+		let attempts = 0;
+		const stub = { async fetch() { if (++attempts === 1) return reset(); gone.abort(); throw new Error('the request was aborted'); } };
+		const env = { DB_IN_DO: 'on', REQUEST_FRAMES: 'off', PHP_RUNTIME: { idFromName: (n) => n, get: () => stub } };
+		const url = new URL('https://site.example/');
+		res = await toPhpObject({ siteOrigin: () => url.origin, memIdOf: async () => ({}) }, new Request(url, { signal: gone.signal }), env, url);
+	} finally {
+		console.log = log;
+	}
+	assert.equal(res.status, 499);
+	assert.equal(res.headers.get('x-write-loss'), 'unknown');
+	assert.equal(lines.filter((l) => l.includes('write-loss","kind')).length, 0);
 });

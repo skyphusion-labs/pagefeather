@@ -374,7 +374,8 @@ What the client sees:
 |---|---|---|
 | 503 | `x-object-deadline: queued`, `x-write-loss: none`, `x-overloaded: 1`, `Retry-After: 5` | The request waited past its start-by and **never ran**. Nothing was written. It is safe to retry. |
 | 500 | `x-object-deadline: no-answer`, `x-write-loss: unknown` | A request that can write (not GET, HEAD or OPTIONS) STARTED, and the object did not answer within the deadline. It **may have saved** (an order, for example). The client should check before retrying. |
-| 503 | `x-object-deadline: no-answer`, `Retry-After` | The same for a GET, HEAD or OPTIONS, after the gateway sent it a second time. It usually has nothing to save, but a GET that writes may have saved, even twice (#1009). Check before you try again. |
+| 503 | `x-object-deadline: no-answer`, `Retry-After` | The same for a GET, HEAD or OPTIONS that the gateway sent once only. It usually has nothing to save, but a GET that writes may have saved, even twice (#1009). Check before you try again. |
+| 500 | `x-object-deadline: no-answer`, `x-write-loss: unknown` | A GET, HEAD or OPTIONS that the gateway sent a second time and that the object did not answer in time (#5086). Nothing proves what the second send saved. Check before you try again. |
 
 Every answer of the object path that the edge never keeps carries `x-pf-call`: an answer whose `cloudflare-cdn-cache-control` (the Worker's own edge directive) says `no-store`, such as the cart and checkout, and every failure answer above (no edge directive, `cache-control: no-store`), the request's correlation id (a random id, no request data). A cacheable page does not carry it: the edge would give one request's id to every later visitor. It is the same id that the Worker's `overflow`, `overflow-local` and `object-deadline` lines and the object's `php-lock` and `perf` lines carry, so a client-seen answer can be found in the logs. `deploy/doctor` counts the `object-deadline` lines, split by the answer (500 or 503).
 
@@ -387,7 +388,7 @@ Every answer of the object path that the edge never keeps carries `x-pf-call`: a
   - The client disconnected: shed, `why: disconnect`.
   - Only a clock that did NOT advance across the tick is unknown: shed, `why: tick-failed` (fail safe).
 - **Every recheck logs a `php-lock` line with event `recheck`:** late, clockMs, the tick's outcome, and its error text.
-- **Every shed answers the retry-safe 503** (`x-object-deadline: queued`, `x-write-loss: none`): nothing ran.
+- **Every shed answers the retry-safe 503** (`x-object-deadline: queued`, `x-write-loss: none`): nothing ran. One exception (#5086): when the shed answers a second send, and nothing proves that the first send saved nothing, the client gets `500` with `x-write-loss: unknown`.
 - **Cost:** one subrequest per contended request with under 30 s left, inside that request's own invocation. Workers Free allows 50 subrequests per invocation. An uncontended request, or one with 30 s or more left, never ticks.
 
 **The escape hatch for a live site:** `OBJECT_START_BY_S=off` on that site's next `deploy/wfp/site` update or `deploy.sh` run restores the behavior before #708: no start-by, with #703's deadline unchanged. `deploy/wfp` records it, so a later update keeps it; `DROP_SETTINGS=OBJECT_START_BY_S` returns to the default. Do not set it in the dashboard: the next deploy writes `[vars]` again and erases it.
@@ -411,7 +412,7 @@ Every answer of the object path that the edge never keeps carries `x-pf-call`: a
 - **What still relies on the start-by:** a caller that waits without disconnecting, such as a client whose timeout is longer than the start-by. The start-by is unchanged, and `OBJECT_START_BY_S=off` turns off only the start-by.
 - **Its own off switch:** `OBJECT_DISCONNECT_SHED=off` (`on` or `off`; unset is on), a recorded setting like the two above (`deploy.sh`, `deploy/wfp/site`, the one-click `objectTimeInputs`). With it off, a queued waiter ignores its caller's disconnect and only the start-by applies. The compatibility flag stays on either way, because the 499 answer and the detached container forward below are right with or without the shed.
 - **A started run always finishes.** The signal never stops PHP once it runs (the object's handler is not cancelled; measured on the edge). An order that started is saved or not as before. No write path uses the caller's signal: PHP's outbound HTTP has its own timeout, and the checkout container forward detaches it (`signal: null`).
-- **A disconnect while the call is in flight:** the Worker answers `499` with `x-write-loss: unknown` for a method that may write (`none` for GET, HEAD and OPTIONS), and logs `m: disconnect`. No client reads that answer. It exists so a disconnect is a counted line, not an exception. A POST that started may have saved, because the object run goes on.
+- **A disconnect while the call is in flight:** the Worker answers `499` with `x-write-loss: unknown` for a method that may write (`none` for GET, HEAD and OPTIONS), and logs `m: disconnect`. No client reads that answer. It exists so a disconnect is a counted line, not an exception. A POST that started may have saved, because the object run goes on. A disconnect during a second send logs `x-write-loss: unknown` for every method (#5086).
 
 ## Remove a site safely
 

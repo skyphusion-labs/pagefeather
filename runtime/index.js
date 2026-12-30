@@ -1,5 +1,5 @@
 // Spike B2: WordPress in a Worker, database on D1.
-import { toPhpObject as forwardPhpRequest, SENT_HEADER, ORIGIN_HEADER, OVERFLOW_HEADER, OVERFLOW_BUSY_OK_HEADER } from './index/object-transport.mjs';
+import { toPhpObject as forwardPhpRequest, secondSendAnswer, SENT_HEADER, ORIGIN_HEADER, OVERFLOW_HEADER, OVERFLOW_BUSY_OK_HEADER } from './index/object-transport.mjs';
 import { requestPurge as requestObjectPurge, sendDuePurge as sendObjectPurge, PURGE_STATE_KEY, PURGE_ONLY_KEY } from './index/object-purge.mjs';
 import { createMemoryDiagnostics, HEAP_PHP_PROBE, MEM_ID_RE, heapOf, memIdOf, opcacheStats } from './index/memory-diagnostics.mjs';
 import { handleInner } from './index/php-request.mjs';
@@ -711,6 +711,7 @@ const site = {
 		if ((objProbe === 'object' || objProbe === 'object-new') && env.PHP_RUNTIME && env.PHP_IN_DO !== 'on' && env.DB_IN_DO !== 'on') {
 			return toPhpObject(req, env, url, ctx, { name: objProbe === 'object' ? overflowName(0) : probeObjectName(env), hint: ovs.hint, overflow: true, callId: crypto.randomUUID() });
 		}
+		const carry = {}; // #5086: a second send to the pool that proved nothing, for the next choice and the local run
 		let ovCall = null; // #1101: the overflow call id, when this request was offered to the pool first
 		// Uploads never move: media uploads, and any request whose declared body is over 1 MiB (the Font Library, #591).
 		// #4437: also every request that starts the upload sweep, so a pool object never runs one.
@@ -741,7 +742,7 @@ const site = {
 				let r;
 				try {
 					// A copy per attempt: a busy answer leaves the original request (and its body) unread for the next one.
-					r = await toPhpObject(busyOk ? req.clone() : req, env, url, ctx, { name: overflowName(i), hint: ovs.hint, overflow: true, busyOk, callId });
+					r = await toPhpObject(busyOk ? req.clone() : req, env, url, ctx, { name: overflowName(i), hint: ovs.hint, overflow: true, busyOk, callId, carry });
 				} finally {
 					picker.end(i);
 				}
@@ -761,7 +762,7 @@ const site = {
 			// isolate still holds other overflowed requests (#714: a booted runtime beside held waiters exceeded memory).
 			if (overflowHeldBlocksLocal(ovs, ovHeld, runtimeLive())) {
 				console.log(JSON.stringify({ m: 'php-lock', iso: ISOLATE_ID, event: 'overflow-held-block', held: ovHeld, call: callId }));
-				return overflowHeldBlockResponse();
+				return secondSendAnswer(overflowHeldBlockResponse(), { count: 0, carry }, req, url, callId, memIdOf, env);
 			}
 			console.log(JSON.stringify({ m: 'php-lock', iso: ISOLATE_ID, event: 'overflow-local', running: phpLock.running, waiting: phpLock.waiting, call: callId })); // review2 8 (callId is always set here)
 		}
@@ -776,6 +777,7 @@ const site = {
 		const callId = ovCall || crypto.randomUUID(); // #1101
 		const lockT0 = Date.now();
 		const workerRun = await withPhp(() => withRunCall(callId, () => handle(req, env, url, spikeOk, maxBody, ctx), Date.now() - lockT0), { shedMs: phpShedMs(env, false), priority: templateQueuePriority(req.method, url), staleAction: 'shed', tag: { call: callId } }); // #1060
+		if (carry.unproven) return tagCallId(await secondSendAnswer(workerRun === PHP_SHED ? phpShedResponse() : workerRun, { count: 0, carry }, req, url, callId, memIdOf, env), callId);
 		return tagCallId(workerRun === PHP_SHED ? phpShedResponse() : workerRun, callId);
 	},
 };
