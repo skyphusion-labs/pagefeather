@@ -17,6 +17,7 @@ from urllib import parse, request
 WRANGLER = Path(__file__).resolve().parents[1] / "wr"
 D1_STATEMENT_BYTES = 100_000
 D1_COMPOUND_TERMS = 5
+PLACES_NAMED = 20
 
 
 def quoted(identifier):
@@ -202,25 +203,35 @@ def rowid_name(con, table, columns):
     return next((key for key in ("rowid", "_rowid_", "oid") if key not in used), None)
 
 
+def stop_at_places(what, places, total):
+    """Stops when a check found a bad place. `places` holds the first ones; `total` counts all of them."""
+    if total:
+        more = f"\nOnly the first {len(places)} are named." if total > len(places) else ""
+        raise ValueError(f"{what}: {total}. Repair them, then run the command again.\n  " + "\n  ".join(places) + more)
+
+
 def check_parents(con, counts):
     """D1 and Bunny Database keep foreign keys on, so they refuse a row with no parent. Say so before the load
     (pagefeather#5197). A table with no row is not checked: a key that SQLite cannot check does not stop its load."""
+    places, total = [], 0
     for name, rows in counts.items():
         if not rows:
             continue
         try:
-            broken = con.execute(f"PRAGMA foreign_key_check({quoted(name)})").fetchone()
+            for _table, rowid, parent, _key in con.execute(f"PRAGMA foreign_key_check({quoted(name)})"):
+                total += 1
+                if len(places) < PLACES_NAMED:
+                    where = f"table {name}" if rowid is None else f"table {name}, rowid {rowid}"
+                    places.append(f"{where}: no such row in table {parent}")
         except sqlite3.OperationalError as error:
             raise ValueError(f"table {name}: SQLite cannot check its foreign keys: {error}") from None
-        if broken:
-            where = f"table {name}" if broken[1] is None else f"table {name}, rowid {broken[1]}"
-            raise ValueError(f"{where}: the row points to a row of table {broken[2]} that does not exist. "
-                             "Repair or delete such rows, then run the command again.")
+    stop_at_places("references to a row that does not exist", places, total)
 
 
 def check_utf8(con, counts):
-    """A Bunny Database fails a request that returns a TEXT value that is not UTF-8 (pagefeather#5222). The value
-    is never printed."""
+    """A Bunny Database fails a request that returns a TEXT value that is not UTF-8 (pagefeather#5222). The values
+    are never printed."""
+    places, total = [], 0
     for name in counts:
         columns = [col for col in con.execute(f"PRAGMA table_xinfo({quoted(name)})") if col[6] != 1]
         key = rowid_name(con, name, columns)
@@ -231,9 +242,10 @@ def check_utf8(con, counts):
                 try:
                     (value or b"").decode("utf-8")
                 except UnicodeDecodeError:
-                    where = f"table {name}, column {col[1]}" + (f", rowid {row[0]}" if key else "")
-                    raise ValueError(f"{where}: a TEXT value is not valid UTF-8, and a Bunny Database cannot "
-                                     "return it. Repair the value, then run the command again.") from None
+                    total += 1
+                    if len(places) < PLACES_NAMED:
+                        places.append(f"table {name}, column {col[1]}" + (f", rowid {row[0]}" if key else ""))
+    stop_at_places("TEXT values that are not valid UTF-8, which a Bunny Database cannot return", places, total)
 
 
 def statements(con, schema):

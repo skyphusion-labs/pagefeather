@@ -253,10 +253,10 @@ class TransferTest(unittest.TestCase):
     def test_a_row_with_no_parent_stops_the_load_before_any_request(self):
         # pagefeather#5197.
         keys = "CREATE TABLE par (id INTEGER PRIMARY KEY); CREATE TABLE chi (id INTEGER PRIMARY KEY, par REFERENCES par);"
-        cases = [(keys + "INSERT INTO chi VALUES (7, 9);", "table chi, rowid 7: .* table par "),
+        cases = [(keys + "INSERT INTO chi VALUES (7, 9);", "table chi, rowid 7: no such row in table par"),
                  ("CREATE TABLE par (id INTEGER PRIMARY KEY);"
                   "CREATE TABLE chi (k TEXT PRIMARY KEY, par REFERENCES par) WITHOUT ROWID;"
-                  "INSERT INTO chi VALUES ('a', 9);", "table chi: .* table par "),
+                  "INSERT INTO chi VALUES ('a', 9);", "table chi: no such row in table par"),
                  ("CREATE TABLE par (code); CREATE TABLE chi (code REFERENCES par (code));"
                   "INSERT INTO chi VALUES ('a');", "table chi: SQLite cannot check its foreign keys")]
 
@@ -279,11 +279,11 @@ class TransferTest(unittest.TestCase):
     def test_a_text_that_is_not_utf8_stops_the_bunny_load(self):
         # pagefeather#5222.
         cases = [("CREATE TABLE t (a, b TEXT); INSERT INTO t VALUES (X'ff', 'ok'), ('n' || char(0), CAST(X'736563E9' AS TEXT));",
-                  "table t, column b, rowid 2: a TEXT value is not valid UTF-8"),
+                  "table t, column b, rowid 2"),
                  ("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID; INSERT INTO t VALUES ('k', CAST(X'736563E9' AS TEXT));",
-                  "table t, column v: a TEXT value is not valid UTF-8"),
+                  "table t, column v$"),
                  ("CREATE TABLE t (rowid, a BLOB, g TEXT AS (CAST(a AS TEXT))); INSERT INTO t VALUES (5, X'736563E9');",
-                  "table t, column g, rowid 1: a TEXT value is not valid UTF-8")]
+                  "table t, column g, rowid 1")]
 
         def no_request(*_args, **_kwargs):
             raise AssertionError("a request was sent")
@@ -296,6 +296,43 @@ class TransferTest(unittest.TestCase):
                         transfer.load_bunny(*source, "endpoint", "token", check_only)
                 self.assertNotIn("sec", str(raised.exception))
                 self.assertIs(source[0].text_factory, str)
+
+    def refusal(self, sql):
+        """The message with which the Bunny load of a made database stops before any request."""
+        source = self.make(sql)
+
+        def no_request(*_args, **_kwargs):
+            raise AssertionError("a request was sent")
+
+        with patch.object(transfer, "BunnyPipeline", lambda *_args: no_request):
+            with self.assertRaises(ValueError) as raised:
+                transfer.load_bunny(*source, "endpoint", "token", True)
+        return str(raised.exception)
+
+    def test_bad_places_in_two_tables_are_all_named(self):
+        # pagefeather#5222 and pagefeather#5197.
+        said = self.refusal("CREATE TABLE a (v TEXT); CREATE TABLE b (v TEXT);"
+                            "INSERT INTO a VALUES (CAST(X'ff' AS TEXT)); INSERT INTO b VALUES (CAST(X'ff' AS TEXT));")
+        for expected in ("not valid UTF-8, which a Bunny Database cannot return: 2.",
+                         "table a, column v, rowid 1", "table b, column v, rowid 1"):
+            self.assertIn(expected, said)
+        said = self.refusal("CREATE TABLE par (id INTEGER PRIMARY KEY); CREATE TABLE a (p REFERENCES par);"
+                            "CREATE TABLE b (p REFERENCES par); INSERT INTO a VALUES (8); INSERT INTO b VALUES (9);")
+        for expected in ("does not exist: 2.", "table a, rowid 1", "table b, rowid 1"):
+            self.assertIn(expected, said)
+
+    def test_many_bad_places_name_twenty_and_count_all(self):
+        # pagefeather#5222 and pagefeather#5197.
+        numbers = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 23) "
+        cases = ["CREATE TABLE a (v TEXT);" + numbers + "INSERT INTO a SELECT CAST(X'ff' AS TEXT) FROM n;",
+                 "CREATE TABLE par (id INTEGER PRIMARY KEY); CREATE TABLE a (p REFERENCES par);"
+                 + numbers + "INSERT INTO a SELECT i FROM n;"]
+        for sql in cases:
+            said = self.refusal(sql)
+            self.assertIn(": 23. Repair them", said)
+            self.assertIn("Only the first 20 are named.", said)
+            self.assertEqual(said.count("table a, "), 20)
+            self.assertNotIn("rowid 21", said)
 
     def test_a_rejected_statement_shows_the_reason_without_the_token_or_the_sql(self):
         # pagefeather#5197.

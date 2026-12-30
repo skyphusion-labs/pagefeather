@@ -912,7 +912,7 @@ The export of the built-in database (`/_dbexport`) and of D1 keeps the bytes of 
 
 - The copy of the built-in database to MySQL (`/_mysqlexport`, and the snapshot mode of `dosql-to-mysqldump.py`) stops and names the table and the column. A MySQL `utf8mb4` column cannot hold such bytes.
 - `dbmove-file.py from-sqlite` stops with an error.
-- A Bunny Database cannot return such a value: the request that reads it fails, and so do the later statements of the same request. The import to Bunny Database stops before the load and names the table, the column and the rowid.
+- A Bunny Database cannot return such a value: the request that reads it fails, and so do the later statements of the same request. The import to Bunny Database stops before the load, counts such values and names the table, the column and the rowid of the first 20.
 - An older `options-diff.py` can report no change when two such values have the same length.
 
 The export stops when a table name, a column name or a default text holds such bytes.
@@ -923,7 +923,7 @@ The export reads a row with such a value, or with a stored U+FFFD, a second time
 
 ## The import to D1 or Bunny Database and foreign keys (#5197)
 
-Both databases keep foreign keys on. The import of an SQLite file stops before the load when a row points to a row that does not exist, and names the table and the rowid.
+Both databases keep foreign keys on. The import of an SQLite file stops before the load when a row points to a row that does not exist. It counts such references and names the table and the rowid of the first 20.
 
 The import to D1 can still fail when a table that has a foreign key is older in the file than the table that it points to. The import to Bunny Database does not have this limit.
 
