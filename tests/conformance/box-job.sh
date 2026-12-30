@@ -369,7 +369,7 @@ az_drop_all() {  # finalize: site_db.py drop (DROP USER, DROP DATABASE, read bac
   done < "$ROOT/az-made.txt"
   [ $bad = 0 ]
 }
-BOX_STEM_RE='^([a-z]{2}[0-9]{4}[a-z]|cq[a-z0-9]{4}[pw])-b[0-9]{2}$'   # the shape of a broker box stem (parallel.STEM_RE; the automated form cq7k2mp-b01, #2761): the NAMESPACE of a broker-named box
+BOX_STEM_RE='^cq[a-z0-9]{4}[pw]-b[0-9]{2}$'   # the shape of a broker box stem, the grammar of parallel.OWNED_STEM_RE and round/kinds.STEM_RE (cq7k2mp-b01): the NAMESPACE of a broker-named box
 cfx() {  # cfx <METHOD> <path under the account> [json body]: ONE Cloudflare API call (mr1214 #2548); prints the body, then the HTTP status alone on the last line (000 = no answer). The token goes to curl by a config pipe, never argv
   local m=$1 p=$2 d=${3:-}
   if [ -n "$d" ]; then curl -q -sS -m 60 -X "$m" -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") -H 'content-type: application/json' -d "$d" -w '\n%{http_code}' "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$p"
