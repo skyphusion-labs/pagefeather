@@ -4,7 +4,8 @@
 # it did not make. BUILD unset or 1 still rebuilds and records.
 # Offline. The test runs the REAL update_one_inner text of deploy/wfp/site (extracted by awk) with every helper
 # stubbed (each call is logged), and the REAL staged_build_check and
-# a_build_check of lib.sh over a made $APP with the real runtime/engine.sh. build_a and build_dosql
+# a_build_check of lib.sh over a made $APP with the real runtime/engine.sh and runtime/opcache-check.py (the real
+# staged_cache_check, #5225). build_a and build_dosql
 # only record their call. The deploy (wrangler) is a stub that records its call. Nothing is uploaded.
 #   update-build0-test.sh            run the cases, then the mutants (each must go RED)
 #   SITE=<file> LIB=<file> update-build0-test.sh --cases    cases only, on another site and lib.sh text
@@ -25,6 +26,8 @@ sbc=$(awk '/^staged_build_check\(\)/,/^}/' "$LIB")
 abc=$(awk '/^a_build_check\(\)/,/^}/' "$LIB")
 [ "$(printf '%s\n' "$body" | wc -l)" -gt 100 ] || { echo "FAIL: update_one_inner was not extracted from $SITE"; exit 1; }
 printf '%s\n' "$body" | grep -q 'ROLLING BACK' || { echo "FAIL: the extracted update_one_inner has no rollback: wrong extract"; exit 1; }
+scc=$(awk '/^staged_build_id\(\)/; /^staged_cache_counts\(\)/; /^staged_cache_check\(\)/,/^}/' "$LIB")
+printf '%s\n' "$scc" | grep -q 'under the floor' || { echo "FAIL: staged_cache_check was not extracted from $LIB"; exit 1; }
 [ -n "$abc" ] || { echo "FAIL: a_build_check was not extracted from $LIB"; exit 1; }
 
 # the harness: the real function text, then a stub for everything else
@@ -72,20 +75,23 @@ curl() { echo 200; }
 H
 # every function the real files define is a stub (bash 3.2 on the laptop has no command_not_found_handle)
 for n in $(grep -hoE '^[a-z_0-9]+\(\)' "$LIB" "$WFP/kind-a.sh" "$WFP/../lib/remote-packs.sh" "$WFP/../lib/provider.sh" "$SITE" | tr -d '()' | sort -u); do
-  case "$n" in update_one_inner|update_one|staged_build_check|a_build_check|carry_package_manifest) continue ;; esac
+  case "$n" in update_one_inner|update_one|staged_build_check|staged_build_id|staged_cache_counts|staged_cache_check|a_build_check|carry_package_manifest) continue ;; esac
   printf '%s() { __stub %s "$@"; }\n' "$n" "$n"
 done
-printf '%s\n' "$abc" "$sbc" "$body"
+printf '%s\n' "$abc" "$scc" "$sbc" "$body"
 awk '/^carry_package_manifest\(\)/,/^}/' "$LIB"
 } > "$T/h-common.sh"
 
-# mk_app <dir> <kind a|b> <variant>: a staged build. variants: good none notA noopc engine
+# mk_app <dir> <kind a|b> <variant>: a staged build. variants: good none notA noopc engine emptyoc
 mk_app() {
   local d=$1 kind=$2 v=$3
   mkdir -p "$d/build" "$d/vendor"
   cp "$ROOT/runtime/engine.sh" "$d/engine.sh"
   echo "export const ENGINE_TAG = 'e0000000a';" > "$d/vendor/engine.mjs"
   printf 'e0000000a\n' > "$d/build/engine-tag"
+  cp "$ROOT/runtime/opcache-check.py" "$d/opcache-check.py"
+  local files=600; [ "$v" != emptyoc ] || files=0
+  python3 -I -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); [z.writestr("w/%d.bin" % i, "x") for i in range(int(sys.argv[2]))]; z.close()' "$d/build/opcache.zip" "$files"
   case "$kind" in a) echo 'export default "pf-a-staged1";' > "$d/build/build-id.js" ;; *) echo 'export default "pf-b-staged1";' > "$d/build/build-id.js"; : > "$d/build/opcache.log" ;; esac
   case "$v" in
     none) rm -f "$d/build/build-id.js" ;;
@@ -125,10 +131,11 @@ run_cases() {
     ok "kind $kind BUILD=0: the log says nothing is rebuilt" "$(printf '%s\n' "$OUT" | grep -q 'nothing is rebuilt' && echo 1 || echo 0)"
     echo "kind $kind, BUILD=0, refusals (exit 2, nothing changed)"
     local v
-    for v in none engine; do
+    for v in none engine emptyoc; do
       run_case $kind $v 0
       ok "kind $kind BUILD=0, staged build '$v': exit 2 (rc ${rc:-none}), no deploy, no build, no snapshot, no record" "$(
-        [ "${rc:-}" = 2 ] && [ "$DEPLOYED" = 0 ] && ! has "^$bn\$" && ! has '^dbsnapshot' && ! has '^record_build_inputs' && echo 1 || echo 0)"
+        [ "${rc:-}" = 2 ] && [ "$DEPLOYED" = 0 ] && ! has "^$bn\$" && ! has '^dbsnapshot' && ! has '^record_build_inputs' && ! has '^tfr site apply' && echo 1 || echo 0)"
+      [ "$v" != emptyoc ] || ok "kind $kind BUILD=0, an empty OPcache: it says the count and the floor" "$(printf '%s\n' "$OUT" | grep -q 'holds 0 files, under the floor of 400' && echo 1 || echo 0)"
     done
     if [ "$kind" = a ]; then v=notA; else v=noopc; fi
     run_case $kind $v 0
@@ -296,6 +303,8 @@ mutant N-build-id-any-value lib '[ "${BUILD_ID-}" = "$id" ] || { echo "BUILD=0: 
 mutant N-no-staged-id-check lib '[ -n "$id" ] || { echo "BUILD=0: no build is staged' 'true || { echo "BUILD=0: no build is staged'
 mutant N-approach-a-unchecked lib 'if [ "$kind" = a ]; then a_build_check || return 2' 'if [ "$kind" = a ]; then :'
 mutant N-b-opcache-unchecked lib '[ -f "$APP/build/opcache.log" ] || { echo "BUILD=0: the staged' 'true || { echo "BUILD=0: the staged'
+mutant N-cache-unchecked lib '  staged_cache_check || return 2
+' ''
 mutant N-engine-unchecked lib '( . "$APP/engine.sh" && engine_build_check "$APP" ) || return 2
   echo "  staged build' ':
   echo "  staged build'

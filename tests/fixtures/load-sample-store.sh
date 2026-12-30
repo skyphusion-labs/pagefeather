@@ -31,7 +31,7 @@
 #             before it, and it is run only after every other refusal.
 #
 # THE BUILD GATE (#1824, sample-store-build.sh). The sample store is a WooCommerce store, so the site must run a build
-# primed with WooCommerce (its build id ends in -wooprimed: WOO_ACTIVE=1 at site add or deploy). Otherwise nearly every
+# primed with WooCommerce (this gate reads the -wooprimed suffix of the live build id: WOO_ACTIVE=1 at site add or deploy). Otherwise nearly every
 # request compiles WooCommerce and boots a new PHP runtime (33 to 36 boots in 36 admin loads, measured on #1824). The
 # loader reads the live build (kind a /_cron-build, b-dosql /_build, with the operator token) before the import and
 # refuses anything else, exit 2, nothing loaded. For a registry site this runs after the token step.

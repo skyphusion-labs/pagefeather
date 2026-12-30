@@ -9,7 +9,8 @@ Prints one line with the counts either way.
 
 opcache-check.py --staged <build dir> <build id>: the counts of a STAGED build (#5225), for deploy/wfp. Its OPcache is
 opcache.zip plus the OPcache packs of this build id under public/_pf/<id>/ (oc-, ocold-: opcache-remote.py; boot-:
-opcache-split.py; not the site packs). The body ranges of one script (<name>#h, <name>#c) are not counted again.
+opcache-split.py; not the site packs). The body ranges of one script (<name>#h, <name>#c) and its hot profile
+(<name>.hot) are not counted again.
 Prints "<files> <floor> <WooCommerce files> <WooCommerce floor>"; exit 3 when the cache is missing or cannot be read.
 """
 import os, re, sys, zipfile
@@ -37,7 +38,7 @@ def staged_names(build, build_id):
     names = set()
     for z in zips:
         names.update(zipfile.ZipFile(z).namelist())
-    return {n for n in names if not n.endswith(("#h", "#c"))}
+    return {n for n in names if not n.endswith(("#h", "#c", ".hot"))}
 
 def staged(build, build_id):
     try:

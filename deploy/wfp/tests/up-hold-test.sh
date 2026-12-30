@@ -254,8 +254,8 @@ ent build-A h1; staged build-P 0; pack build-P oc-0.zip "$W" 600; EXTRA=(STORE=2
 ok "#5225: the primed cache in packs only goes on (rc $RC)" "$(went_on)"
 ent build-A h1; staged build-P 600; pack build-Q oc-0.zip "$W" 600; EXTRA=(STORE=200); up1
 ok "#5225: the packs of another build id do not count: refused (rc $RC)" "$(refused 'holds 0 WooCommerce files')"
-# 450 WooCommerce scripts, their body ranges again, and a site pack of 600 WooCommerce files: 450, under the floor.
-ent build-A h1; staged build-P 0; pack build-P oc-0.zip "$W" 450; pack build-P oc-0.zip "$W" 450 '#h'; pack build-P ocold-1.zip "$W" 450 '#c'; pack build-P st-2.zip site/plugins/woocommerce/ 600; EXTRA=(STORE=200); up1
+# 450 WooCommerce scripts, their body ranges and hot profiles again, and a site pack of 600 WooCommerce files: 450, under the floor.
+ent build-A h1; staged build-P 0; pack build-P oc-0.zip "$W" 450; pack build-P oc-0.zip "$W" 450 '#h'; pack build-P ocold-1.zip "$W" 450 '#c'; pack build-P oc-0.zip "$W" 450 '.hot'; pack build-P st-2.zip site/plugins/woocommerce/ 600; EXTRA=(STORE=200); up1
 ok "#5225: a script is counted once, and the site packs not at all: refused (rc $RC)" "$(refused 'holds 450 WooCommerce files')"
 ent build-A h1; staged build-P; printf junk > "$T/root/runtime/build/opcache.zip"; EXTRA=(); up1
 ok "#5225: an unreadable cache: refused, with its own message (rc $RC)" "$(refused 'is missing or cannot be read')"
