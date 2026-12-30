@@ -513,6 +513,47 @@ ok("a server that admits no login from this box: dry-run is red, the reason is t
 rc, out, _ = run(base(), "az-firewall-control", "p-approach-a")
 ok("the control: the same plan with the rule in place (the fake answers) is green", rc == 0, out[-500:])
 
+# pf#5126: a setting that reaches the product and needs a permission the kind does not have. Two full runs; the rules are tested on check_grants directly.
+line = "approach-a) ( mysql_env \"$t\"; export NAME=$s "
+planted = "WP_VECTORIZE_SEARCH=1 AI=1 MYSQL_CA_CERTIFICATE_ID=01234567-89ab-cdef-0123-456789abcdef "
+sh = tree_copy("grant-all", {"tests/conformance/box-job.sh": (line, line + planted)})
+rc, out, rcpt_g = run(base(), "grant-all-run", "p-approach-a", sh=sh)
+ok("a box that gets all three settings: token-grants is the one red check, it names each setting and each missing grant, no receipt",
+   rc == 1 and failed_names(out) == ["token-grants p-approach-a"] and not os.path.exists(rcpt_g)
+   and all(t in out for t in ("gets WP_VECTORIZE_SEARCH and", "has no Vectorize Write, no Workers AI Read (", "gets AI and", "has no Workers AI Read (",
+                              "gets MYSQL_CA_CERTIFICATE_ID and", "has no SSL and Certificates Read or SSL and Certificates Write (")), out[-1500:])
+plan = base(); plan["jobs"][0]["inputs"]["AI"] = "1"
+rc, out, _ = run(plan, "grant-unexported", "p-approach-a")
+ok("a header input that box-job.sh does not export never reaches the product and token-grants is not red",
+   "ok   token-grants p-approach-a" in out and not any(n.startswith("token-grants") for n in failed_names(out)), out[-900:])
+
+# pf#5126 direct
+def grants(calls, job="p-approach-a", site_kind="approach-a"):
+    """check_grants on a made settings.log. calls: one list of NAME=value per product call."""
+    d = tempfile.mkdtemp(dir=T)
+    with open(os.path.join(d, "settings.log"), "w") as f:
+        f.write("".join("".join(x + "\n" for x in ["call deploy/deploy.sh"] + c) for c in calls))
+    return pf.check_grants({"name": job}, {"SITE_KIND": site_kind}, {"root": d})
+
+for label, setting, grant in (("WP_VECTORIZE_SEARCH", "WP_VECTORIZE_SEARCH=1", "Vectorize Write, no Workers AI Read ("),
+                              ("AI", "AI=1", "Workers AI Read ("),
+                              ("MYSQL_CA_CERTIFICATE_ID", "MYSQL_CA_CERTIFICATE_ID=x", "SSL and Certificates Read or SSL and Certificates Write (")):
+    got = grants([[setting]])
+    ok("%s alone is one problem and it names the grant" % label, len(got) == 1 and "gets %s and" % label in got[0] and grant in got[0], got)
+ok("off and 0 are no problem", grants([["WP_VECTORIZE_SEARCH=off", "AI=0"]]) == [])
+for first, later in (("AI=1", "AI=0"), ("WP_VECTORIZE_SEARCH=1", "WP_VECTORIZE_SEARCH=off")):
+    for calls in ([[first], [later]], [[later], [first]], [[first], []]):
+        got = grants(calls)
+        ok("two calls %r: the value that is on is reported" % calls, len(got) == 1 and "gets %s and" % first.split("=")[0] in got[0], got)
+ok("a kind that holds the grants is no problem", grants([["WP_VECTORIZE_SEARCH=1", "AI=1"]], "w-b-dosql", "b-dosql") == [])
+ok("the CA id does not count on a b-dosql site", grants([["MYSQL_CA_CERTIFICATE_ID=x"]], "w-b-dosql", "b-dosql") == [])
+ok("no product call is could not measure, not a pass", grants([]) == ["could not measure: the dry run recorded no product call"])
+ok("no dry run (no result) is could not measure", pf.check_grants({"name": "p-approach-a"}, {}, None) == ["could not measure: the dry run recorded no product call"])
+got = grants([["AI=1"]], "no-such-job")
+ok("a setting that is on for an unknown job is a problem", len(got) == 1 and "no permission list is known for job no-such-job" in got[0], got)
+ok("an unknown job with no setting is no problem", grants([[]], "no-such-job") == [])
+# pf#5126 direct end
+
 import shutil
 shutil.rmtree(T, ignore_errors=True)
 print("\n%d failing case(s)" % fails)
