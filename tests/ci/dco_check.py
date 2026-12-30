@@ -6,8 +6,9 @@ a pull request with more is red. An answer that is missing or does not fit is re
 
 A commit passes when a Signed-off-by line has the email of its author (compare without case). A commit with two or
 more parents (a merge) is skipped only when GitHub made it (committer account web-flow) and verified its signature,
-as the "update branch" button does. In a pull request from a fork it is not skipped when its author is a bot account
-(any bot, listed or not). A merge made by hand needs the line of its author. On merge_group there is nothing to read: the pull request was checked at its head.
+as the "update branch" button does. In a pull request from a fork it is skipped only when its author account is a
+person (type User): not for a bot, and not with no account. A merge made by hand needs the line of its author. On
+merge_group there is nothing to read: the pull request was checked at its head.
 
 Bots: GitHub maps a commit to an account by the EMAIL in it, and anyone can type an email. So an unsigned commit with
 a bot's noreply email shows that bot as its author (measured, pagefeather#5024): the account alone proves nothing. A
@@ -20,7 +21,9 @@ cannot show who chose the content that the bot committed.
 The exemption, and the committer line for a bot author, apply only when the head repository of the pull request is the
 repository of the run. Accounts such as github-actions[bot] are the same in every repository, so a workflow in a fork
 may be able to write a commit that GitHub signs for that bot (not measured; the rule does not depend on it). In a pull
-request from a fork, or from a deleted fork, a bot commit is judged as any commit: it needs the line of its author.
+request from a fork, or from a deleted fork, a commit with a bot author (any bot, listed or not) is always red: a
+workflow can write a Signed-off-by line with the bot's email, and no person made that statement. A person commits the
+change under their own name.
 
 Commit subjects are untrusted: clean() makes each one a single harmless line before it is printed.
 
@@ -42,8 +45,10 @@ SIGNED = re.compile(r"^signed-off-by:[ \t]*[^<>\n]*[^<>\s][ \t]*<([^<>\s]+)>[ \t
 NO_LINE = "no `Signed-off-by` line"
 NO_MATCH = "the line does not match the commit author"
 BOT_REWRITTEN = "this bot commit was rewritten by a person; that person signs it: git rebase --signoff <base>"
-FORK_BOT = "a bot commit in a pull request from a fork has no bot exemption; it needs the `Signed-off-by` line of its author"
-HAND_MERGE = "a merge commit not made by GitHub needs the line of its author: git merge --signoff"
+FORK_BOT = ("a commit with a bot author cannot pass in a pull request from a fork; commit the change under your own name "
+            "(for the newest commit: `git commit --amend --reset-author -s`)")
+HAND_MERGE = ("a merge commit not made by GitHub needs the line of its author. If it is your newest commit: `git commit --amend -s`. "
+              "If not: `git rebase --signoff <base>` removes the merge and applies your commits again, so you may have to solve conflicts again")
 
 HELP = """With this line you state that you have the right to send this change (Developer Certificate of Origin, https://developercertificate.org/).
 
@@ -74,18 +79,17 @@ def judge(commit, own_repo):
         data = commit["commit"]
         github_made = (commit.get("committer") or {}).get("login") == "web-flow" and (data.get("verification") or {}).get("verified") is True
         author = commit.get("author") or {}
-        if merge and github_made and (own_repo or author.get("type") != "Bot"):
+        if merge and github_made and (own_repo or author.get("type") == "User"):
             return None
+        if not own_repo and author.get("type") == "Bot":
+            return FORK_BOT
         lines = [e.casefold() for e in SIGNED.findall(data["message"].replace("\r\n", "\n"))]
-        bot = author.get("type") == "Bot" and author.get("login") in BOTS
-        if bot and own_repo:
+        if own_repo and author.get("type") == "Bot" and author.get("login") in BOTS:
             if github_made:
                 return None
             return None if data["committer"]["email"].casefold() in lines else BOT_REWRITTEN
         if data["author"]["email"].casefold() in lines:
             return None
-        if bot:
-            return FORK_BOT
         if merge:
             return HAND_MERGE
         return NO_MATCH if lines else NO_LINE
