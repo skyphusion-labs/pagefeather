@@ -286,12 +286,16 @@ def check_grants(job, inp, res):
         lines = []
     if not any(x.startswith("call ") for x in lines):
         return ["could not measure: the dry run recorded no product call"]
-    got = dict(x.split("=", 1) for x in lines if not x.startswith("call ") and "=" in x)
+    got = {}   # every value of every call: one call that has the setting on is enough
+    for x in lines:
+        if not x.startswith("call ") and "=" in x:
+            name, value = x.split("=", 1)
+            got.setdefault(name, []).append(value)
     site_kind = inp.get("SITE_KIND", "b-dosql")
     kind = round_kinds.BY_NAME.get(job["name"])
     probs = []
     for name, on, site_kinds, needs in SETTING_GRANTS:
-        if name not in got or not on(got[name]) or (site_kinds and site_kind not in site_kinds):
+        if not any(on(v) for v in got.get(name, ())) or (site_kinds and site_kind not in site_kinds):
             continue
         if kind is None:
             probs.append("the box gets %s and no permission list is known for job %s (kinds.py)" % (name, job["name"]))
