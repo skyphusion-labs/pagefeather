@@ -241,6 +241,7 @@ async function r2opInner(op, state, noteFailure, current) {
 			// a head that throws keeps it. No object is deleted. Approach A keeps the name in PHP, as for reserve.
 			if (!dbState.sqlDb && !state.env.DB) return { ok: false, error: 'unknown r2 op release' };
 			const released = !(await B.head(op.key));
+			live(); // #5048: the reservation of the name can be the next run's now
 			if (released) await releaseReservedKey(op.key, state);
 			return { ok: true, released };
 		}

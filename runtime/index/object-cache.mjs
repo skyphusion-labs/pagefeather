@@ -250,7 +250,7 @@ function cancelHeldCacheWrites(undo, matches) {
 	undo?.cancelDeferred(matches);
 }
 // #734: a missing versions table is logged once per isolate (m: ocv), so deploy/doctor can warn.
-export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId) {
+export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId, current = () => true) {
 	stats.ocCalls++;
 	if (op.op === 'vmiss') {
 		if (!oc.ocvMissLogged) {
@@ -266,6 +266,8 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 		const out = [];
 		const req = oc.ocReq; // #5033: this call's request; the end of its run poisons it
 		for (const k of op.k) {
+			// #5048: the run was ended. The read budget is the next run's now: the keys that are left are not read.
+			if (!current()) { out.push(null); continue; }
 			ocCount(k, "get", stats);
 			const e = oc.objectCache.get(k);
 			if (e && !(e.exp && e.exp <= now)) {
@@ -277,11 +279,12 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 			if (l2all && ocL2Allowed(k)) { // #2646: identity groups never read KV
 				let kv = null;
 				const l2key = await ocL2KeyNow(oc, env0, k);
+				if (!current()) { out.push(null); continue; } // #5048: ended while it read the token
 				const tl2 = Date.now();
 				try { if (l2key !== null) kv = await l2Get(oc, getEnv(), l2key); } catch { kv = undefined; }
 				stats.l2N++;
 				stats.l2Ms += Date.now() - tl2;
-				const late = !!(req && req.poisoned); // #5033: a value read this late can be older than a newer write: keep nothing of it
+				const late = !current() || !!(req && req.poisoned); // #5033, #5048 (with no request object yet, only current() knows): a value read this late can be older than a newer write: keep nothing of it
 				if (kv != null) {
 					if (!late) {
 						ocStore(k, kv, l1ExpFor(k, now, ocTtlMs(getEnv())), oc); // warm in this isolate; a versioned key has no time bound (#1078)

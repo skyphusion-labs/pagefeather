@@ -191,6 +191,7 @@ export async function httpOp(op, ctx) {
 }
 async function httpOpRun(op, ctx) {
 	const { stats, dbState } = ctx;
+	const epoch = ctx.runEpoch; // #5048: the run that sends, asked again after the waits before the send
 	stats.httpCalls++;
 	// #352: an outbound call that is not a read is seen by others: a commit point (keep what came before).
 	// #4549: made once, just before the first hop that is really sent. A request refused or failed before that sends nothing,
@@ -199,6 +200,8 @@ async function httpOpRun(op, ctx) {
 	let pointFailed = false;
 	const beforeSend = () => {
 		if (!pointOwed) return;
+		// #5048: the run was ended in a wait. The open frame is the next run's now: close nothing and send nothing.
+		if (ctx.runEpoch !== epoch) throw new Error('the run was ended, so the request was not sent');
 		pointOwed = false;
 		if (!dbState.undoLog || !dbState.sqlDb) return;
 		try {

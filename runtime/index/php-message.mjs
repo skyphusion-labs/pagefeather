@@ -74,7 +74,7 @@ export async function routePhpMessage(workerState, raw, epoch) {
 	// #780: the whole database's size for SHOW TABLE STATUS (php/table-status-size.php). A Durable Object's SQLite
 	// reports only that (no dbstat, no PRAGMA page_count). Without the object's database: no size.
 	if (m.dbSize) return JSON.stringify(dbState.sqlDb ? { ok: true, bytes: dbState.sqlDb.databaseSize } : { ok: false, error: 'no database in the object' });
-	if (m.oc) return JSON.stringify(await objectCacheOp(m.oc, () => workerState.ENV, oc, stats, () => dbState.undoLog, ISOLATE_ID));
+	if (m.oc) return JSON.stringify(await objectCacheOp(m.oc, () => workerState.ENV, oc, stats, () => dbState.undoLog, ISOLATE_ID, () => epoch === workerState.runEpoch));
 	if (m.mailDead) return JSON.stringify(await mailDeadForHealth(workerState.ENV, mailState)); // #1057: Site Health
 	if (m.probeMem) return JSON.stringify({ wasm: rt.lastBootedPhp ? rt.lastBootedPhp[__private__dont__use].HEAPU8.length : null });
 	if (m.heapRead) return JSON.stringify(workerState.heapOk ? heapSnap() : { off: true }); // hb1202 (#1591): the live heap, operator requests only
