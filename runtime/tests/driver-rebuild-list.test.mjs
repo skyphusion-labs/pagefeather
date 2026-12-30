@@ -1843,6 +1843,11 @@ const REFUSED_BEFORE_A_WRITE = [
 	['ALTER TABLE t RENAME INDEX u TO x, DROP INDEX x', /1091/],
 	['ALTER TABLE t RENAME INDEX k TO a1, RENAME INDEX u TO a1', /1061/],
 	['ALTER TABLE t RENAME INDEX k TO a1, ADD INDEX a1 (v)', /1061/],
+	// Names that an added constraint or column takes, given or made up.
+	['ALTER TABLE t RENAME INDEX k TO u1, ADD CONSTRAINT u1 UNIQUE (up)', /1061/],
+	['ALTER TABLE t RENAME INDEX k TO v, ADD KEY (v)', /1061/],
+	['ALTER TABLE t RENAME INDEX k TO v, ADD UNIQUE (v)', /1061/],
+	['ALTER TABLE t RENAME INDEX k TO c, ADD COLUMN c int UNIQUE', /1061/],
 ];
 for (const mode of ['list', 'plain']) {
 	test(`pagefeather#5188: a RENAME that is refused is refused before the first write (${mode})`, { skip }, async () => {
@@ -1857,6 +1862,21 @@ for (const mode of ['list', 'plain']) {
 		if (mode === 'plain') assert.deepEqual(writes.filter((sql) => /^\s*(UPDATE|INSERT|ALTER|DROP)\b[^;]*?(_wp_sqlite_mysql_information_schema_|TABLE |INDEX )/i.test(sql)), []);
 		assert.deepEqual(catalog(o), before);
 		assert.deepEqual(tables(o), wasTables);
+		o.close();
+	});
+
+	test(`pagefeather#5188: a refused clause beside RENAME INDEX leaves no temporary name (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		await fkRun(o, ['CREATE TABLE t (id int PRIMARY KEY, up int, v int, UNIQUE KEY u (v), KEY k (up))'], { mode });
+		const names = () => o.d.prepare("SELECT DISTINCT index_name AS n FROM _wp_sqlite_mysql_information_schema_statistics WHERE table_name = 't' ORDER BY n").all().map((r) => r.n);
+		const before = names();
+		const r = await fkRun(o, ['ALTER TABLE t RENAME INDEX k TO k9, ADD COLUMN v int'], { mode });
+		assert.match(errorOf(r, 0), /1060/);
+		assert.deepEqual(names(), before);
+		// Another clause took the old name: the new one stays, or in list mode all of it is put back.
+		const taken = await fkRun(o, ['ALTER TABLE t RENAME INDEX k TO k9, ADD KEY k (v), ADD COLUMN v int'], { mode });
+		assert.match(errorOf(taken, 0), /1060/);
+		assert.deepEqual(names(), mode === 'list' ? before : ['PRIMARY', 'k', 'k9', 'u']);
 		o.close();
 	});
 
