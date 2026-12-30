@@ -1,0 +1,32 @@
+name: dco
+
+# #5024, ERNST-DCO-5024: every commit of a pull request carries a Signed-off-by line. The rule, the bot exemption and
+# its limits are in tests/ci/dco_check.py and in CONTRIBUTING.md ("Sign your work").
+#
+# THE CHECK CONTEXT is `dco` (the job name below). On merge_group there is nothing to read and the script passes; the
+# job still runs there, so the context is never skipped and can be required.
+#
+# Commit subjects are untrusted input: the script reads them from the API and cleans them; no expression puts one in a
+# shell line. Read-only token, no secret, never pull_request_target.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  dco:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Every commit of the pull request is signed off
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tests/ci/dco_check.py
