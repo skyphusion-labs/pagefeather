@@ -1163,6 +1163,9 @@ jobs:
       - name: SQLite driver, a table rebuild runs as one list (pagefeather#4863, pagefeather#5149)
         # The patched driver, D1_PDO, php-message.mjs and db-bridge.mjs on node:sqlite. A skip is a failure here.
         run: REQUIRE_REAL_DRIVER=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-rebuild-list.test.mjs
+      - name: SQLite driver, a query in a destructor does not change the statement being parsed (pagefeather#5202)
+        # The pinned driver with and without the patch, on PDO SQLite. A skip is a failure here.
+        run: REQUIRE_REAL_DRIVER=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-parser-per-parse.test.mjs
   ci-rest-a4:
     # Steps 93 to 217: the b-dosql, load-test and cron steps (#2635). About 5.5 min (step medians, as above).
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}

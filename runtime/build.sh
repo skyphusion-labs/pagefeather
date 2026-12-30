@@ -150,6 +150,8 @@ PY
 # read-only after parse, so it is reused without cloning. x-ast-cache header
 # via php/ast-cache-stats.php; off per request with x-ast-cache-off (wp-config).
 python3 php/patch-ast-cache.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# pagefeather#5202: a new parser for each parse; a query() in a destructor changed the statement being parsed.
+python3 php/patch-parser-per-parse.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5165: a temporary table is refused with a clear error before the driver writes anything.
 python3 php/patch-temp-table.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#4881: DELETE x FROM t AS x JOIN ... fails in the pinned driver.
