@@ -15,7 +15,7 @@ if [ "$when" = before ] && [ "${PF_OBJECT_CACHE:-none}" = persistent ]; then
   pnpm wp-env:e2e run cli cp wp-content/plugins/redis-cache/includes/object-cache.php wp-content/object-cache.php
   pnpm wp-env:e2e run cli wp cache flush
 fi
-first=$(curl -fsS --max-time 120 http://localhost:8086/pf-arm.php)
-second=$(curl -fsS --max-time 120 http://localhost:8086/pf-arm.php)
+first=$(curl -q -fsS --max-time 120 http://localhost:8086/pf-arm.php)
+second=$(curl -q -fsS --max-time 120 http://localhost:8086/pf-arm.php)
 printf '{"first": %s, "second": %s}\n' "$first" "$second" > "$out/arm-$when.json"
 echo "@event stock-arm $when $(cat "$out/arm-$when.json")"
