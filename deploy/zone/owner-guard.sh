@@ -33,8 +33,7 @@ import json, sys, os
 d = os.environ["GUARD_DIR"]
 ours = set()
 for f in ("cache-ruleset.json", "cache-ruleset.multitenant.json"):
-    # Templates use bare __EDGE_TTL__ (not valid JSON until apply.sh substitutes).
-    raw = open(os.path.join(d, f)).read().replace("__EDGE_TTL__", "1")
+    raw = open(os.path.join(d, f)).read()
     for r in json.loads(raw).get("rules", []):
         ours.add(r.get("description", ""))
 try:

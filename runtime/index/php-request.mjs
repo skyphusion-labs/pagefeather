@@ -736,6 +736,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					}
 				}
 				out.set('cloudflare-cdn-cache-control', 'no-store');
+				out.delete('cdn-cache-control'); // #5069: PHP's own would rank above cache-control at a zone cache
 				if (!out.has('cache-control')) out.set('cache-control', 'private, no-store');
 				return new Response(r.bytes, { status: r.httpStatusCode, headers: out });
 			}

@@ -1,10 +1,10 @@
 # Zone cache purge on publish (issue #205, completes CR #18)
 
 The zone cache lever (`deploy/zone/`) caches anonymous HTML at the Cloudflare
-edge in front of the WordPress Worker with `edge_ttl` 3600. That is a cost and
-capacity win (the Durable Object is not invoked on a cached read), but a
-published change is stale at the edge for up to one hour, because nothing purges
-the edge on publish. This mu-plugin purges the affected URLs when content
+edge in front of the WordPress Worker, for the life that the Worker variable
+`PAGE_CACHE_ZONE_TTL` gives (#5069). That is a cost and capacity win (the Durable
+Object is not invoked on a cached read), but without a purge a published change
+is stale at the edge for up to that many seconds. This mu-plugin purges the affected URLs when content
 changes, which is what #18 was waiting on.
 
 ## Two caches, two purges (do not conflate them)
@@ -33,7 +33,7 @@ one site without overlap.
 
 For a post it purges the permalink, the home page, the main feed and the post's
 comments feed. Archive pages (category, tag, date, author) also list the post;
-purging every archive on each edit is heavy, so they are left to the `edge_ttl`
+purging every archive on each edit is heavy, so they are left to `PAGE_CACHE_ZONE_TTL`
 (the trade-off the issue names). Purge by URL is available on Free; cache-tag
 purge is Enterprise only, so the URL list is the portable path.
 

@@ -1,6 +1,6 @@
 import { createGatewayPurger, aPurgeRoute, PURGE_OBJECT_NAME } from '../a-purge.mjs'; // #837
 import { storeRequestSide } from '../page-copy.mjs';
-import { PRODUCT_PAGE_HEADER, productTtl, isProductPage, edgeCacheControl } from '../page-cache-ttl.mjs';
+import { PRODUCT_PAGE_HEADER, productTtl, isProductPage, edgeCacheControl, zoneTtl, zoneCacheControl } from '../page-cache-ttl.mjs';
 import * as pageVersions from '../page-versions.mjs';
 import { disposeRpc, tablePrefix } from './pure.mjs';
 
@@ -38,7 +38,11 @@ export function pageCacheHeaders(req, url, r, out, env, failed = 0) {
 	// #628 C2: edge-cache.php marks product, shop and category pages for the Worker only. The mark
 	// never leaves, cached or not (page-cache-ttl.mjs).
 	out.delete(PRODUCT_PAGE_HEADER);
+	// #5069: it ranks above cache-control at a zone cache, so only the Worker sets it (a plugin's own is removed).
+	out.delete('cdn-cache-control');
 	if (cacheable) {
+		const zone = zoneTtl(env);
+		if (zone) out.set('cdn-cache-control', zoneCacheControl(zone, productTtl(env), isProductPage(r.headers)));
 		// The edge keeps it (cloudflare-cdn-cache-control, consumed by Cloudflare and
 		// not sent on). The browser must ask again (no-cache): there is no Vary: Cookie
 		// now, so a browser that kept the page would show the logged-out copy after a login.

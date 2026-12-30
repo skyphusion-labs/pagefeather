@@ -661,6 +661,14 @@ page_cache_ttl_var() {
   page_cache_ttl_check || return 1
   page_cache_ttl_line
 }
+# PAGE_CACHE_ZONE_TTL (#5069; deploy/page-cache-ttl.sh): the life of a page at a zone cache. Rendered only when set; a
+# RECORDED setting. Refused (the render fails) outside 1 to 31536000.
+page_cache_zone_ttl_var() {
+  # shellcheck source=../page-cache-ttl.sh
+  . "$WFP/../page-cache-ttl.sh"
+  page_cache_zone_ttl_check || return 1
+  page_cache_zone_ttl_line
+}
 # OPCACHE_MC (#610, runtime/opcache-size.mjs): a STORE renders "64", the runtime's OPcache shared memory;
 # every other site renders nothing and keeps 48. The store rule is woo_active_for_build, as page_cache_product_var. Not a
 # recorded setting: it follows the build. An explicit PHP_INI opcache.memory_consumption still wins in the runtime.
@@ -836,6 +844,8 @@ render_user_parts() {
   [ -z "$page_cache_product" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$page_cache_product
   local page_cache_ttl; page_cache_ttl=$(page_cache_ttl_var) || return 1
   [ -z "$page_cache_ttl" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$page_cache_ttl
+  local page_cache_zone; page_cache_zone=$(page_cache_zone_ttl_var) || return 1
+  [ -z "$page_cache_zone" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$page_cache_zone
   local access_vars; access_vars=$(access_gate_vars) || return 1 # #1700: nothing when ACCESS_AUD and ACCESS_TEAM are unset
   [ -z "$access_vars" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$access_vars
   local opcache_mc; opcache_mc=$(opcache_mc_var) || return 1
@@ -1325,7 +1335,7 @@ use_recorded_inputs() {
 # unset is the default list, and set, including empty, is that exact list. site update
 # remembers which one this run is, in http_allow_mode, before local -x collapses unset
 # into empty. Empty denies every host, so a drop sets the mode to unset.
-SITE_SETTINGS="PHP_INI LAZY_CACHE_MB LAZY_ARENA LAZY_ARENA_MB PHP_RECYCLE RECYCLE_WASM_MIB PHP_MEMORY_REUSE BOOT_GATE CRON_INTERVAL_MS TURNSTILE_SITEKEY TURNSTILE_WOO TURNSTILE_LOGIN TURNSTILE_COMMENTS TURNSTILE_REGISTER TURNSTILE_WOO_REGISTER TURNSTILE_LOSTPASSWORD MAIL_FROM MAIL_FROM_NAME MAIL_ALLOWED_TO SMTP_PLUGIN_RELAY PHP_LOCATION WP_VECTORIZE_SEARCH OPCACHE_SPLIT OPCACHE_REMOTE SITE_REMOTE REMOTE_FETCH_CAP REMOTE_HOLD_KIB SITE_FETCH_CAP SITE_HOLD_KIB SITE_RETRY_MS REQUEST_FRAMES WOO_EXTRAS PACK_STORE PAGE_CACHE_PRODUCT_TTL HTTP_ALLOW_HOSTS OBJECT_CALL_DEADLINE_S OBJECT_START_BY_S OBJECT_DISCONNECT_SHED PDF_INVOICE PAGE_CACHE_TTL OBSERVABILITY SITE_TITLE DB_QUERY_TIMEOUT_MS DEMO_LOCK HYPERDRIVE_SQL_MODE OBJECT_CACHE_VERSIONS HYPERDRIVE_PROVIDER"
+SITE_SETTINGS="PHP_INI LAZY_CACHE_MB LAZY_ARENA LAZY_ARENA_MB PHP_RECYCLE RECYCLE_WASM_MIB PHP_MEMORY_REUSE BOOT_GATE CRON_INTERVAL_MS TURNSTILE_SITEKEY TURNSTILE_WOO TURNSTILE_LOGIN TURNSTILE_COMMENTS TURNSTILE_REGISTER TURNSTILE_WOO_REGISTER TURNSTILE_LOSTPASSWORD MAIL_FROM MAIL_FROM_NAME MAIL_ALLOWED_TO SMTP_PLUGIN_RELAY PHP_LOCATION WP_VECTORIZE_SEARCH OPCACHE_SPLIT OPCACHE_REMOTE SITE_REMOTE REMOTE_FETCH_CAP REMOTE_HOLD_KIB SITE_FETCH_CAP SITE_HOLD_KIB SITE_RETRY_MS REQUEST_FRAMES WOO_EXTRAS PACK_STORE PAGE_CACHE_PRODUCT_TTL HTTP_ALLOW_HOSTS OBJECT_CALL_DEADLINE_S OBJECT_START_BY_S OBJECT_DISCONNECT_SHED PDF_INVOICE PAGE_CACHE_TTL PAGE_CACHE_ZONE_TTL OBSERVABILITY SITE_TITLE DB_QUERY_TIMEOUT_MS DEMO_LOCK HYPERDRIVE_SQL_MODE OBJECT_CACHE_VERSIONS HYPERDRIVE_PROVIDER"
 # The measurement flags (HEADROOM_PROBE MEM_LEDGER WFP_PHP_ENV, site_settings.py MEASUREMENT) are
 # never recorded: ON only for the run that exports them; the next update without one turns it off.
 # A setting render_user reads that is not in this list is DROPPED by an update that does not export

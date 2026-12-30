@@ -266,6 +266,7 @@ boot_sql_prefetch_check "$VARIANT" "${NAME:-}" || exit 2
 # shellcheck source=SCRIPTDIR/page-cache-ttl.sh
 . "$ROOT/deploy/page-cache-ttl.sh"
 page_cache_ttl_check "$VARIANT" || exit 2
+page_cache_zone_ttl_check "$VARIANT" || exit 2
 # #764: the conformance content (#759: it wipes the store) is for a throwaway only. One rule with deploy/wfp.
 # shellcheck source=SCRIPTDIR/conformance.sh
 . "$ROOT/deploy/conformance.sh"
