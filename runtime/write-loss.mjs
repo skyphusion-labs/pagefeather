@@ -122,11 +122,14 @@ export function platformFailures(failures) {
 export const DETERMINISTIC_FAILURE = /SQLITE_(?:ERROR|CONSTRAINT\w*|MISMATCH|RANGE|TOOBIG|MISUSE|AUTH|NOTFOUND|FORMAT|SCHEMA|NOTADB)|no such (?:table|column|function|index|collation|savepoint)|syntax error|incomplete input|ambiguous column|has no column|datatype mismatch|(?:UNIQUE|NOT NULL|FOREIGN KEY|CHECK|PRIMARY KEY) constraint|already exists|duplicate column|too many (?:terms|columns|SQL variables)|pattern too complex|Expression tree is too large|parser stack overflow|string or blob too big|reserved recovery table|injected statement failure|SAVEPOINT .{0,80} does not exist|no such savepoint|no transaction is active|cannot (?:start|commit|rollback) a transaction|Wrong number of parameter bindings|SQL code did not contain a statement|only the last statement can have parameters/i;
 // #5043: a refusal that SQL gives again on every try, for a held option that is put back. An allow list: an unknown
 // text is not lasting. workerd ends a constraint failure with its code, and a trigger's words stand before it, so that
-// code is read first and the platform's texts next.
+// code is read first. SQLite's own words for a missing name come next, since the name can hold a platform word
+// ("wp_login_timeout"); then the platform's texts. So an SQL error that no list here names (malformed JSON, integer
+// overflow, a wrong number of values) keeps the site closed.
 const CONSTRAINT_CODE = /: SQLITE_CONSTRAINT(?: \(extended: SQLITE_CONSTRAINT\w*\))?$/;
+const MISSING_NAME = /^(?:no such (?:table|column): |table \S+ has no column named ).*: SQLITE_ERROR$/;
 const LASTING_REFUSAL = /constraint failed|SQLITE_CONSTRAINT|SQLITE_MISMATCH|datatype mismatch|SQLITE_TOOBIG|string or blob too big|no such (?:table|column|function|collation|index)|has no column|because it is a view|cannot (?:UPDATE|INSERT into) generated column/i;
 export function lastingRefusal(error) {
-	if (CONSTRAINT_CODE.test(error)) return true;
+	if (CONSTRAINT_CODE.test(error) || MISSING_NAME.test(error)) return true;
 	return !PLATFORM_FAILURE.test(error) && LASTING_REFUSAL.test(error);
 }
 export function isPlatformFailure(f) {

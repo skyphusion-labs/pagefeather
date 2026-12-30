@@ -13,7 +13,7 @@ import { toPhpObject, secondSendAnswer } from '../index/object-transport.mjs';
 import { runRuntimeAlarm } from '../index/alarm-driver.mjs';
 import { deleteFrameR2 } from '../index/r2-ops.mjs';
 import { createPhpLock } from '../php-lock.mjs';
-import { frameProvesRollback } from '../write-loss.mjs';
+import { frameProvesRollback, lastingRefusal } from '../write-loss.mjs';
 import { engineSrc } from './engine-src.mjs';
 import { httpOp } from '../index/http-op.mjs';
 import { startByResponse } from '../start-by.mjs';
@@ -1701,6 +1701,7 @@ function heldSite() {
 			return bare(...a);
 		} catch (e) {
 			if ((e.errcode & 0xff) === 19) throw new Error(`${e.message}: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_TRIGGER)`);
+			if (e.errcode === 1) throw new Error(`${e.message}: SQLITE_ERROR`);
 			throw e;
 		}
 	};
@@ -1795,6 +1796,86 @@ test('#5043 RAISE(ROLLBACK) keeps the site closed with every hold, and a recover
 	s.db.exec('DROP TRIGGER refuse');
 	newLog().recover(s.db, s.storage);
 	assert.deepEqual([plugins(s), option(s, 'active_sitewide_plugins'), holds(s)], ['before', 'site before', []]);
+});
+
+test('#5043 a full database: the mark keeps the size of the held row, so a list of the same length goes back', async () => {
+	const s = heldSite();
+	const names = Array.from({ length: 90 }, (_, i) => `a-plugin-with-a-long-name-${String(i).padStart(3, "0")}/a-plugin-with-a-long-name-main.php`);
+	const [before, after] = [names.join(';'), [...names].reverse().join(';')];
+	assert.ok(before.length > 4096 && before.length === after.length, 'over one page, same length');
+	s.db.exec("UPDATE wp_options SET option_value = ? WHERE option_name = 'active_plugins'", before);
+	await s.start('A');
+	setPlugins(s, after);
+	s.u.commitPoint(s.db, 'http', s.storage);
+	s.db.exec('CREATE TABLE filler (v BLOB)');
+	s.db.exec(`PRAGMA max_page_count = ${s.db.exec('PRAGMA page_count').one().page_count}`).raw();
+	for (const size of [4000, 400, 40, 1]) assert.throws(() => { for (;;) s.db.exec('INSERT INTO filler VALUES (zeroblob(?))', size); }, /full/);
+	const next = newLog();
+	next.recover(s.db, s.storage);
+	assert.equal(next.stranded(), false);
+	assert.equal(plugins(s), before);
+});
+
+test('#5043 an option that did not exist is removed by the second recovery after a storage failure', async () => {
+	const s = pluginSite();
+	await s.start('A');
+	s.write("INSERT INTO wp_options (option_name, option_value, autoload) VALUES ('active_sitewide_plugins', 'site new', 'yes')");
+	s.u.commitPoint(s.db, 'http', s.storage);
+	s.ctl.failOn = /^DELETE FROM \W*wp_options/;
+	const next = newLog();
+	assert.throws(() => next.recover(s.db, s.storage), /storage caused object to be reset/);
+	assert.deepEqual(holds(s), ['A,active_sitewide_plugins,0,']);
+	s.ctl.failOn = null;
+	next.recover(s.db, s.storage);
+	assert.deepEqual([[...s.db.exec("SELECT 1 FROM wp_options WHERE option_name = 'active_sitewide_plugins'").raw()], holds(s)], [[], []]);
+});
+
+test('#5043 no transactionSync: no mark is written in the held rows, since nothing would take it back', async () => {
+	const s = await bothHeld();
+	const exec = s.db.exec;
+	const seen = [];
+	s.db.exec = (sql, ...a) => { seen.push(sql); return exec(sql, ...a); };
+	newLog().recover(s.db, {});
+	assert.deepEqual(seen.filter((q) => /UPDATE _wp_plugin_hold/.test(q)), []);
+	assert.deepEqual([plugins(s), option(s, 'active_sitewide_plugins')], ['before', 'site before']);
+});
+
+// The words of SQLite for a missing name, when the name holds a word of the platform's list ("timeout", "epipe").
+const named = {
+	'a table named ..._timeout is gone': 'wp_login_timeout',
+	'a table named ...salepipeline is gone': 'wp_salepipeline',
+};
+for (const [name, table] of Object.entries(named)) {
+	test(`#5043 a recovery drops the plugin list when ${name}, and the site opens`, async () => {
+		const s = await bothHeld();
+		s.db.exec(`CREATE TABLE ${table} (x)`);
+		trigger(s, `INSERT INTO ${table} VALUES (1)`);
+		s.db.exec(`DROP TABLE ${table}`);
+		const lines = [];
+		const next = newLog(lines);
+		next.recover(s.db, s.storage);
+		assert.equal(next.stranded(), false);
+		assert.ok(lines.includes('plugin-hold-refused'));
+	});
+}
+test('#5043 SQLite\'s own words for a missing name decide before the platform words', () => {
+	for (const text of ['no such table: main.wp_login_timeout: SQLITE_ERROR', 'no such table: main.wp_salepipeline: SQLITE_ERROR', 'no such column: wp_login_timeout: SQLITE_ERROR', 'table wp_options has no column named lock_timeout: SQLITE_ERROR']) {
+		assert.equal(lastingRefusal(text), true, text);
+	}
+	for (const text of ['database or disk is full: SQLITE_FULL', 'database is locked: SQLITE_BUSY', 'Network connection lost.', 'no such table: x: SQLITE_ERROR; storage operation timeout']) {
+		assert.equal(lastingRefusal(text), false, text);
+	}
+});
+
+test('#5043 a RAISE(ROLLBACK) on the frame table keeps every hold: the restore does not run after its transaction is gone', async () => {
+	const s = await bothHeld();
+	s.db.exec("CREATE TRIGGER refuse_frame BEFORE UPDATE ON _wp_frame BEGIN SELECT RAISE(ROLLBACK,'no'); END");
+	const state = () => [holds(s), [...s.db.exec('SELECT * FROM _wp_frame').raw()].map(String), plugins(s), option(s, 'active_sitewide_plugins')];
+	const before = state();
+	const next = newLog();
+	assert.throws(() => next.recover(s.db, s.storage));
+	assert.equal(next.stranded(), true);
+	assert.deepEqual(state(), before);
 });
 
 test('#5043 a request that ends well writes no mark in the held rows', async () => {

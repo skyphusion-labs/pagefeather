@@ -759,7 +759,9 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	function relabelEnded(db) {
 		try {
 			return own(db.exec("UPDATE _wp_frame SET state = 'ended-at-reset' WHERE state = 'open'")).rowsWritten || 0;
-		} catch {
+		} catch (e) {
+			// #5043: another failure can have ended the caller's transaction, so nothing may run after it.
+			if (!noTable(e)) throw e;
 			return 0; // frames were never on here
 		}
 	}
@@ -872,7 +874,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	}
 	// #5043: true when an option could not be put back and was dropped: the request is then not fully rolled back, and the
 	// caller ends its transaction with keptForDropped().
-	function restorePluginHolds(db, req) {
+	function restorePluginHolds(db, req, storage) {
 		if (!req) return false;
 		let rows;
 		try {
@@ -890,7 +892,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		let dropped = false;
 		// #5043: a trigger with RAISE(ROLLBACK) ends the whole transaction, reads as RAISE(ABORT) does, and a later
 		// statement is kept on its own (measured in workerd). This mark in the held rows is undone with the transaction.
-		own(db.exec('UPDATE _wp_plugin_hold SET existed = existed + 2 WHERE req = ?', req));
+		// It flips 0 and 1, so the row keeps its size and a full database can still write it. Without transactionSync
+		// nothing would take a mark back, so none is written.
+		const marked = !!(storage && typeof storage.transactionSync === 'function');
+		if (marked) own(db.exec('UPDATE _wp_plugin_hold SET existed = 1 - existed WHERE req = ?', req));
 		for (const [key, tbl, existed, value, autoload] of rows) {
 			if (!isOptionsTable(tbl)) continue;
 			const t = sqlId(tbl);
@@ -905,8 +910,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				restored++;
 			} catch (e) {
 				// #5043: FIRST, and a read. With the transaction gone, any write here would be kept outside of it.
-				const mark = [...db.exec('SELECT existed FROM _wp_plugin_hold WHERE req = ? LIMIT 1', req).raw()];
-				if (!mark.length || mark[0][0] < 2) throw e;
+				if (marked) {
+					const now = [...db.exec('SELECT existed FROM _wp_plugin_hold WHERE req = ? AND option_key = ?', req, key).raw()];
+					if (!now.length || now[0][0] === existed) throw e;
+				}
 				// #5036: the table that held the value was dropped or renamed since. There is nothing to put it back in.
 				const error = String((e && e.message) || e);
 				if (new RegExp(`no such table: (main\\.)?${tbl}(:|$)`, 'i').test(error)) log({ m: 'plugin-hold-table-gone', req, table: tbl });
@@ -929,7 +936,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		own(db.exec("INSERT INTO _wp_frame (req, state, points, kinds, undone, t) VALUES (?, 'kept', 0, '', 0, ?) ON CONFLICT (req) DO UPDATE SET state = 'kept'", req, Date.now()));
 		trimFrames(db);
 	}
-	function restoreAllPluginHolds(db) {
+	function restoreAllPluginHolds(db, storage) {
 		let reqs;
 		try {
 			reqs = [...db.exec('SELECT DISTINCT req FROM _wp_plugin_hold').raw()];
@@ -937,7 +944,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			if (!noTable(e)) throw e;
 			return [];
 		}
-		return reqs.map(([req]) => req).filter((req) => restorePluginHolds(db, req));
+		return reqs.map(([req]) => req).filter((req) => restorePluginHolds(db, req, storage));
 	}
 	function discardPluginHolds(db, req) {
 		if (!req) return;
@@ -1275,7 +1282,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 					endLeftTxn(db, storage); // #4900: a send closed the frame, the PHP transaction is still held
 					try {
 						atOnce(storage, () => {
-							if (restorePluginHolds(db, armedReq)) keptForDropped(db, armedReq); // every row written below is 'kept' too
+							if (restorePluginHolds(db, armedReq, storage)) keptForDropped(db, armedReq); // every row written below is 'kept' too
 							if (!ended || !armedReq) return;
 							if (points > 0) frameRow(db, armedReq, 'kept');
 							else {
@@ -1325,7 +1332,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			const close = () => {
 				setIdle(db);
 				own(db.exec('DELETE FROM _wp_undo'));
-				const dropped = restorePluginHolds(db, armedReq); // active is 0, so the undo triggers do not log this write
+				const dropped = restorePluginHolds(db, armedReq, storage); // active is 0, so the undo triggers do not log this write
 				const marked = r2MarkedOf(db, armedReq);
 				r2 = marked ? [] : r2KeysOf(db, armedReq); // #4997: with the close, so that a list that cannot be read closes nothing
 				// #4568: a cron run that sent keeps the rows up to its last send and after it, so it is never named rolled back.
@@ -1547,7 +1554,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				// #5043: one transaction, so that a restore that cannot be made leaves the rows of the frames as they were.
 				atOnce(storage, () => {
 					relabeled = relabelEnded(db);
-					restoreAllPluginHolds(db).forEach((r) => keptForDropped(db, r)); // a commit point then a dead isolate: active is 0, the plugin status hold remains
+					restoreAllPluginHolds(db, storage).forEach((r) => keptForDropped(db, r)); // a commit point then a dead isolate: active is 0, the plugin status hold remains
 				});
 				log({ m: 'frame-recover', active: 0, tables: true, frames: framesOn(), relabeled, rebuilt });
 				settleDeadFiles(db, storage);
@@ -1572,7 +1579,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				txnFrames = null;
 				// #4568: before the rows are relabelled. A hold that is left is of the job after the last send, so it is restored,
 				// also when the row is then named 'kept' for what an earlier point kept (a DDL, #938).
-				const dropped = restoreAllPluginHolds(db);
+				const dropped = restoreAllPluginHolds(db, storage);
 				try {
 					const r = writer == null ? [] : [...db.exec("SELECT req FROM _wp_frame WHERE req = ? AND state = 'open'", writer).raw()];
 					if (r.length) {
