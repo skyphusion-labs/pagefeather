@@ -32,27 +32,33 @@ allowed() {
 }
 n=0 bad=0
 list=$(find runtime/tests tests deploy -type f \( -name '*.mjs' -o -name '*.js' -o -name '*.sh' -o -name '*.py' -o -name '*.php' \) 2>/dev/null | LC_ALL=C sort)
+files=()
 for f in $list; do
   case $f in
     */node_modules/* | */vendor/* | runtime/tests/engine-src.* | tests/ci/engine-src-guard*) continue ;;
   esac
   allowed "$f" && continue
   n=$((n + 1))
-  rt=0
-  case $f in runtime/tests/*) rt=1 ;; esac
-  hits=$(awk -v rt="$rt" '
+  # "./" keeps awk from reading a name with "=" in it as a variable assignment.
+  files+=("./$f")
+done
+# One awk for all the files (#5058): a process for each file was most of the time of this check.
+if [ "$n" -gt 0 ]; then
+  hits=$(awk '
+    FNR == 1 { f = substr(FILENAME, 3); rt = (f ~ /^runtime\/tests\//) }
+    function hit() { print "  DIRECT READ " f ":" FNR ": " substr($0, 1, 140) }
     /^[ \t]*(\/\/|#|\*|\/\*)/ { next }
     $0 !~ /index\.js/ { next }
-    rt == 1 && $0 ~ /(\.\.\/index\.js|["'"'"']\.\.["'"'"'], *["'"'"']index\.js["'"'"'])/ { print FNR ": " substr($0, 1, 140); next }
+    rt && $0 ~ /(\.\.\/index\.js|["'"'"']\.\.["'"'"'], *["'"'"']index\.js["'"'"'])/ { hit(); next }
     $0 !~ /(readFile|file_get_contents|grep|sed |cat |awk |open\(|URL\(|resolve\(|join\(|\$IDX|\$\{IDX\})/ { next }
-    $0 ~ /runtime\/index\.js([^A-Za-z0-9_.:-]|$)|["'"'"']runtime["'"'"'], *["'"'"']index\.js["'"'"']/ { print FNR ": " substr($0, 1, 140); next }
-    $0 ~ /(ROOT|B2|HERE|here|root|__DIR__)/ && $0 ~ /([\/"'"'"']index\.js([^A-Za-z0-9_.:-]|["'"'"']|$))/ { print FNR ": " substr($0, 1, 140) }
-  ' "$f")
+    $0 ~ /runtime\/index\.js([^A-Za-z0-9_.:-]|$)|["'"'"']runtime["'"'"'], *["'"'"']index\.js["'"'"']/ { hit(); next }
+    $0 ~ /(ROOT|B2|HERE|here|root|__DIR__)/ && $0 ~ /([\/"'"'"']index\.js([^A-Za-z0-9_.:-]|["'"'"']|$))/ { hit() }
+  ' "${files[@]}") || { echo "  awk could not read a test file: the check measured nothing" >&2; exit 1; }
   if [ -n "$hits" ]; then
-    echo "$hits" | sed "s|^|  DIRECT READ $f:|"
-    bad=$((bad + $(echo "$hits" | wc -l)))
+    echo "$hits"
+    bad=$(($(echo "$hits" | wc -l)))
   fi
-done
+fi
 echo "test files scanned: $n, direct reads of the engine source: $bad"
 [ "$n" -gt 0 ] || { echo "  no test file scanned: the check measured nothing" >&2; exit 1; }
 if [ "$bad" -gt 0 ]; then echo "  read the engine through engineSrc() (runtime/tests/engine-src.mjs), engine_src() (engine-src.php) or engine-src.sh (#1994)" >&2; exit 1; fi

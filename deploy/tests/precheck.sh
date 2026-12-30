@@ -4,6 +4,8 @@
 # It runs only cheap checks that catch a mistake that must not be pushed: secret scan, dashes, shell and JS syntax,
 # the curl -q and argv tests, doc links, result files, the ci split gate (a ci step missing from the baseline), and its own wiring test.
 # Suites, mutation runs, box and render tests are slow. They run in CI only, never here.
+# The check for an undefined name in the engine (ci-rest-a2, #1995) needs npm ci, and this script is offline, so it
+# runs in CI only too.
 # Each `check "<ci step name>" <command>` line runs the SAME script the ci step of that name runs; the command is not
 # copied. tests/ci/precheck_wired.py (a ci step) fails when a name here is not a ci step or the step stops calling the
 # script, so this list cannot drift from CI. It runs every check, then exits 1 if any failed, naming each one.
@@ -105,6 +107,15 @@ check "Controller state transfer guards, named mutants (#3592)" node tests/manag
 check "Management write routes, named mutants (#3234)" node tests/management/route-mutations.mjs --check
 check "Management passkeys, named mutants (#3865)" node tests/management/passkey-mutations.mjs --check
 check "Management passkeys, named mutants (#3865)" node tests/management/page-mutations.mjs --check
+fi
+
+# Two guards on test files (#5058): a test that reads the engine source directly, and an engine test that no
+# workflow names. Same rule: they run unless git says that these paths are as on main.
+if command_inputs_unchanged runtime tests deploy .github/workflows/ci.yml; then
+  echo "skip test file guards: runtime, tests, deploy and ci.yml are as on main"
+else
+check "Every engine test is named in a workflow (#1010)" bash tests/ci/engine-tests-wired-test.sh
+check "Engine tests read the engine source through one helper (#1994)" bash tests/ci/engine-src-guard.sh
 fi
 
 echo
