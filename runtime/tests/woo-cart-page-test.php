@@ -53,7 +53,7 @@ $reset( array() );
 check( 'a translated slug still counts as the cart (the content decides)', null === $f( null, 'panier', '' ) && 0 === count( $w->queries ) );
 $reset( array( '6' ) );
 check( '  and a cart page with a translated slug is found by its content', 6 === $f( null, 'panier', $CART ) );
-// #1006: a store page counts as missing only as WooCommerce 11.2.1 wc_create_page counts it: an id above 0
+// #1006: a store page counts as missing only as WooCommerce 11.4.2 wc_create_page counts it: an id above 0
 // whose post is gone, not a page, or pending, trash, future or auto-draft. 0 and -1 are the merchant's "none".
 $GLOBALS['posts'] = array();
 function get_post( $id ) { return isset( $GLOBALS['posts'][ (int) $id ] ) ? $GLOBALS['posts'][ (int) $id ] : null; }

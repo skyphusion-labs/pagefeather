@@ -1,6 +1,6 @@
 <?php
 // #704: deleting a WooCommerce order must ask no page-cache purge, and nothing else may change.
-// The call path, read in WooCommerce 11.2.1 (OrdersTableDataStore::delete -> handle_order_deletion_with_sync_disabled)
+// The call path, read in WooCommerce 11.4.2 (OrdersTableDataStore::delete -> handle_order_deletion_with_sync_disabled)
 // and WordPress 7.1.4: each order comment goes through wp_delete_comment(), which fires delete_comment($id, $comment)
 // BEFORE the row is deleted and clean_comment_cache($id) AFTER, when get_comment() finds nothing. Then the
 // shop_order_placehold row is DELETEd and clean_post_cache($order_id) runs: core's get_post() still finds the post

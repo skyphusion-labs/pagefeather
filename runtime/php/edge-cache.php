@@ -114,7 +114,7 @@ add_action(
 		// Core calls do_action( 'clean_post_cache', $post->ID, $post ), after it has deleted the post's cache. When
 		// the row is gone too, get_post_type( $post_id ) is false, so the type comes from the object. A WooCommerce
 		// order deleted under HPOS: its shop_order_placehold row is DELETEd, then clean_post_cache( $order_id ) runs
-		// on the object still in the cache (WooCommerce 11.2.1, OrdersTableDataStore::handle_order_deletion_with_sync_disabled).
+		// on the object still in the cache (WooCommerce 11.4.2, OrdersTableDataStore::handle_order_deletion_with_sync_disabled).
 		// Read by id, that read no type and purged, once per deleted order (pf704, 2026-11-16, #704); read from the
 		// object it is shop_order_placehold, which the list below skips. A force-deleted published page keeps its type.
 		$type = is_object( $post ) && ! empty( $post->post_type ) ? $post->post_type : get_post_type( $post_id );

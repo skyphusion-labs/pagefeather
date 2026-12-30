@@ -17,7 +17,7 @@
  * wp_schedule_event() only reads the interval. On init, after after_setup_theme,
  * WooCommerce's own callback is put back so the names can be translated.
  *
- * Intervals match WC_Install::cron_schedules in WooCommerce 11.2.1.
+ * Intervals match WC_Install::cron_schedules in WooCommerce 11.4.2.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {

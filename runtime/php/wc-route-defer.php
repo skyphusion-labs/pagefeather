@@ -18,7 +18,10 @@
  *   /wc and /jetpack defer, then register only the namespace the call needs.
  *   The REST index stays eager.
  *   The front end, cron, and every admin screen that is not admin.php stay eager.
- *   The map is of WooCommerce MAPPED_WOO.
+ *   The map is of WooCommerce MAPPED_WOO. Checked for 11.4.2 in its source: all 13 callbacks are still hooked.
+ *   Two rest_api_init callbacks that 11.4.2 added are not in the map, so they stay eager: Internal\Admin\SiteHealth
+ *   (register_async_test_routes) and Internal\MCP\McpEndpointRemoval (handle_rest_api_init). The count of 366 routes
+ *   above is the 11.2.1 measurement; it was not measured again.
  *   On any other version nothing is deferred.
  *   tests/wc-route-defer-test.sh fails until the map is checked again.
  *   Operator only (index.js passes it to PHP only with the spike token): x-pf-wc-defer: off turns it off on an editor
@@ -33,7 +36,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class Skyphusion_WC_Route_Defer {
-	const MAPPED_WOO = '11.2.3';
+	const MAPPED_WOO = '11.4.2';
 	/** The route-only rest_api_init callbacks of WooCommerce MAPPED_WOO (and its bundled Jetpack packages). */
 	const DEFER = array(
 		'Automattic\\WooCommerce\\RestApi\\Server::register_rest_routes',

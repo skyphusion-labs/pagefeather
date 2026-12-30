@@ -1,6 +1,6 @@
 // Action Scheduler runs only in the alarm (#358, php/action-scheduler-alarm-only.php): the REAL mu-plugin,
 // run by the php CLI against a WordPress hook stub that honours priorities, and a stand-in for the pinned
-// Action Scheduler (WooCommerce 11.2.1) that registers as it does: ActionScheduler_QueueRunner::init at
+// Action Scheduler (WooCommerce 11.4.2) that registers as it does: ActionScheduler_QueueRunner::init at
 // `init` priority 1 adds `action_scheduler_run_queue` -> run() (the unbounded runner) and the `shutdown`
 // dispatch; the async handler's handle() calls do_action('action_scheduler_run_queue') WITHOUT allow();
 // allow() is has_action(run_queue) and the action_scheduler_allow_async_request_runner filter.

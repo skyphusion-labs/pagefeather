@@ -45,8 +45,8 @@ import re
 import sys
 
 # #1208: the calls that read a file from disk. #1221: and the calls that PROBE one (file_exists and the like): WooCommerce
-# 11.2.1 shows "development version, files must be built" on every admin page when file_exists( WC()->plugin_path() .
-# '/assets/css/admin.css' ) is false (class-woocommerce.php:1392). copy and getimagesize read too (the placeholder image).
+# 11.4.2 shows "development version, files must be built" on every admin page when file_exists( WC()->plugin_path() .
+# '/assets/css/admin.css' ) is false (class-woocommerce.php:1462). copy and getimagesize read too (the placeholder image).
 READ = re.compile(r'\b(file_get_contents|readfile|fopen|file|file_exists|is_file|is_readable|filesize|filemtime|realpath|md5_file|sha1_file|stat|copy|getimagesize)\s*\(')
 BASE = re.compile(r'^\s*(?:\(string\)\s*)?(__DIR__|dirname\s*\(\s*__FILE__\s*\))')
 PART = re.compile(r'^\s*\.\s*(?:\'([^\'\\]*)\'|"([^"\\$]*)"|(?:self|static)::([A-Za-z_][A-Za-z0-9_]*))')

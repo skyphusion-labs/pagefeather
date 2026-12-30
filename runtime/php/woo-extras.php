@@ -15,7 +15,7 @@
  * (index.js). Each pre_option_* filter returns "no" before the database is
  * read, so a stored "yes" cannot turn the option back on.
  *
- * WOO_EXTRAS option names, from the pinned WooCommerce 11.2.3 (WOO_VERSION in build.sh):
+ * WOO_EXTRAS option names, from the pinned WooCommerce 11.4.2 (WOO_VERSION in build.sh):
  *   - woocommerce_feature_order_attribution_enabled
  *       FeaturesController::feature_enable_option_name( 'order_attribution' ).
  *       OrderAttributionController::on_init returns when that feature is off,

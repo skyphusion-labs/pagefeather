@@ -8,7 +8,7 @@
 #                             no _wc_order_attribution_* order meta.
 # Analytics (woocommerce_analytics_enabled) stays "yes" in both modes.
 #
-# Option names are the ones WooCommerce 11.2.3 reads (WOO_VERSION in build.sh):
+# Option names are the ones WooCommerce 11.4.2 reads (WOO_VERSION in build.sh):
 #   woocommerce_feature_order_attribution_enabled
 #   woocommerce_allow_tracking
 #   woocommerce_show_marketplace_suggestions
@@ -29,7 +29,7 @@ FOUR = (
     "woocommerce_feature_remote_logging_enabled",
 )
 ANALYTICS = "woocommerce_analytics_enabled"
-# Unset is WooCommerce 11.2.1's own default for each option (settings REST,
+# Unset is WooCommerce 11.4.2's own default for each option (settings REST,
 # which applies the setting default when the row was never saved).
 UNSET = {
     "woocommerce_allow_tracking": "no",

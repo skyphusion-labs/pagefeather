@@ -21,7 +21,7 @@
  *   - wcskip: do not load WooCommerce on this one request (its working set is not needed to
  *     store an attachment), but still register the three woocommerce_* image sizes through a
  *     shim so wp_generate_attachment_metadata makes them and serveUpload does not 404 them.
- *     The sizes are a faithful port of wc_get_image_size() in WooCommerce 11.2.1
+ *     The sizes are a faithful port of wc_get_image_size() in WooCommerce 11.4.2
  *     (includes/wc-core-functions.php and WooCommerce::add_image_sizes), reading the same
  *     options and theme support, so a trimmed upload makes the same sub-sizes a normal
  *     upload would. Limitation: a third-party woocommerce_get_image_size_* filter is not
@@ -120,7 +120,7 @@ if ( ! empty( $skyphusion_mwt_modes['wcskip'] ) ) {
 	// woocommerce_gallery_thumbnail on 'init' (WooCommerce::add_image_sizes). With
 	// WooCommerce not loaded, register the same three sizes so wp_generate_attachment_metadata
 	// still makes them. The maths is a faithful port of wc_get_image_size() (WooCommerce
-	// 11.2.1), from the same options and theme support. php/cf-images-editor.php (a mu-plugin,
+	// 11.4.2), from the same options and theme support. php/cf-images-editor.php (a mu-plugin,
 	// always loaded) does the actual resize through the Images binding, so skipping WooCommerce
 	// does not change how the sub-sizes are made, only that they stay registered.
 	add_action(

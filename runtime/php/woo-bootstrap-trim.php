@@ -5,7 +5,7 @@
  *   every request (front-end and admin) but only do remote woocommerce.com work this
  *   deployment never uses. Gated to b-dosql via SKYPHUSION_BOOTSTRAP_TRIM.
  *
- * Grounded in WooCommerce 11.2.1 source:
+ * Grounded in WooCommerce 11.4.2 source:
  *   - FeaturePlugin hooks plugins_loaded:9 and Features hooks init:4, so wc-admin
  *     initialises on EVERY request including the front end, not only in wp-admin.
  *   - The active feature set is filterable via woocommerce_admin_features
