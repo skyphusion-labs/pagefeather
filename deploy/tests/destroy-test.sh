@@ -41,7 +41,7 @@ echo "ok   #1196 copy_tf leaves out *_override.tf"
 [ ! -e "$T/deploy/terraform/backend_override.tf" ] || { echo "FAIL #1196: backend_override.tf reached the test's terraform dir"; exit 1; }
 # The pinned Wrangler (WR): logs, and exits NPX_RC (default 0), like a wrangler delete that fails.
 # shellcheck disable=SC2016 # the stub script, not shell to expand here
-printf '#!/bin/bash\necho "$*" >> %q\nexit "${NPX_RC:-0}"\n' "$T/npx.log" > "$T/bin/wr"; chmod +x "$T/bin/wr"
+printf '#!/bin/bash\necho "$*" >> %q\n[ -z "${NPX_OUT:-}" ] || printf "%%s\\n" "$NPX_OUT" >&2\nexit "${NPX_RC:-0}"\n' "$T/npx.log" > "$T/bin/wr"; chmod +x "$T/bin/wr"
 # A stand-in for the Cloudflare API: GET .../workers/scripts/<name> answers the
 # code in $T/api/<name> (default 404, gone). A comma list is a SEQUENCE (#789): each GET takes the
 # next code, and the last one repeats, as a just-deleted Worker that reads 200 for a while, then 404.
@@ -149,6 +149,23 @@ NPX_RC=1 run site-g2
 check "delete fails, Worker still there: stopped" "$rc:$(grep -c 'STILL EXISTS (API: 200)' "$T/out")" "1:1"
 [ "$(grep -c 'STILL EXISTS (API: 200)' "$T/out")" = 1 ] || { echo "--- out of case 7:"; cat "$T/out"; }
 check "delete fails, Worker still there: data plane kept" "$(ws site-g2)" "1"
+
+# 7b. (#5199) wrangler's KV listing after the delete is refused (a token with no KV grant). The text below is what the
+#     pinned wrangler 4.107.0 printed against a local fake API. The explaining line needs all of: that error, exit not 0, a 404.
+KV_ERR='[ERROR] A request to the Cloudflare API (/accounts/0123/storage/kv/namespaces) failed.
+
+  Authentication error [code: 10000]'
+NOTE='is expected with a token that has no Workers KV Storage grant'
+push site-k1 site-k1 b-do
+NPX_OUT=$KV_ERR NPX_RC=1 run site-k1
+check "KV listing refused, Worker gone: error shown, one line explains it, destroyed" "$rc:$(grep -cF 'kv/namespaces) failed' "$T/out"):$(grep -c "$NOTE" "$T/out"):$(ws site-k1)" "0:1:1:0"
+push site-k2 site-k2 b-do
+NPX_OUT=${KV_ERR//storage\/kv\/namespaces/workers\/services\/site-k2} NPX_RC=1 run site-k2
+check "the same code on another call: not explained away" "$rc:$(grep -c "$NOTE" "$T/out")" "0:0"
+push site-k3 site-k3 b-do
+echo 200 > "$T/api/site-k3"
+NPX_OUT=$KV_ERR NPX_RC=1 run site-k3
+check "KV listing refused but the Worker is still there: stopped, not explained away" "$rc:$(grep -c "$NOTE" "$T/out"):$(ws site-k3)" "1:0:1"
 
 # 8. The API gives no clear answer: stop.
 echo 500 > "$T/api/site-g3"
