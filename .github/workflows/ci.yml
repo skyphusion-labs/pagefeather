@@ -1224,6 +1224,8 @@ jobs:
       - name: b-dosql a shorter edge TTL for product pages, off by default, and the mark never leaves (#628 C2)
         run: |
           node --test $NODE_TEST_LIMIT runtime/tests/page-cache-ttl.test.mjs
+          # #5069: cdn-cache-control for a zone cache
+          node --test $NODE_TEST_LIMIT runtime/tests/page-cache-zone.test.mjs
           php runtime/tests/edge-cache-product-test.php
           # #704: edge-cache.php names why it asks a purge, and the Worker logs it as m: purge-why
           php runtime/tests/edge-cache-why-test.php
