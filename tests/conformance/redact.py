@@ -673,8 +673,8 @@ def encodings(v):
 def load_values(path):
     """One value per line. A value shorter than MIN_VALUE is refused (ValueError): it would mask by accident or not at all."""
     vals = []
-    with open(path, encoding="utf-8", errors="surrogateescape") as source:
-        lines = source.read().splitlines()
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as source:
+        lines = source.read().split("\n")   # one value per line, cut at \n only: the other break characters belong to the value
     for line in lines:
         if not line:
             continue

@@ -143,6 +143,29 @@ try:
                rc == 2 and "MYSQL_PASSWORD_WP" in said and "only A-Za-z0-9_-." in said and bad not in said and len(said.splitlines()) == 1 and len(said.strip()) <= 120)
         forms = redact.all_forms(redact.load_values(of))
         ok("#5200: %s: the values file of the refused gather still masks the value" % label, redact.mask_values("x %s y" % bad, forms) == ("x *** y", 1))
+    # #5200: an env file and a lines file are read as bash reads them, so another break character is a part of the value
+    name = "MYSQL_PASSWORD_WP"
+    breaks = (("form feed", "Made-first\fMade-second"), ("carriage return", "Made-first\rMade-second"), ("line separator", "Made-first\u2028Made-second"),
+              ("trailing no-break space", "Made-first-value\u00a0"), ("a part that looks like a key", "Made-first\rmade_key=Made-second"))
+    for label, bad in breaks:
+        for kind, path, text, who, opt in (("env file", ef, "export %s=%s\n" % (name, bad), name, "--env-file"), ("lines file", lf, bad + "\n", "line 1 of vals.extra", "--lines-file")):
+            open(path, "w", encoding="utf-8", newline="").write(text)
+            for cmd in (["vet"], ["gather", "--out", of]):
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    rc = scan.main(cmd + [opt, path])
+                said = out.getvalue() + err.getvalue()
+                ok("#5200: %s in the %s stops %s with the name, no part of the value" % (label, kind, cmd[0]),
+                   rc == 2 and who + " has another character" in said and len(said.split("\n")) == 2 and not any(p in said for p in ("Made-", "made_key")))
+            held = redact.load_values(of)
+            ok("#5200: %s in the %s: the values file holds the value whole and masks it" % (label, kind),
+               held == [bad] and redact.mask_values("x %s y" % bad, redact.all_forms(held)) == ("x *** y", 1))
+    real_plain = scan.PLAIN
+    scan.PLAIN = re.compile(r"(?s).*")                                  # mutant: the line of the check takes every character
+    open(ef, "w").write("export %s=Made@pw-value_1\n" % name)
+    rc_open = scan.main(["vet", "--env-file", ef])
+    scan.PLAIN = real_plain
+    ok("#5200: the check goes RED when its line takes every character", rc_open == 0)
     open(ef, "w").write("export WP_USERNAME=admin@example.test\n")
     open(lf, "w").write("plain-value_1\nMade@line-value\n")
     os.environ["MADE_TOKEN"] = "Made@token-value"

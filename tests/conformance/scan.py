@@ -247,6 +247,12 @@ def control():
     return fails
 
 
+def file_lines(path):
+    """#5200: the lines of a file as bash cuts them: at \n only. A byte that is not UTF-8 stays as it is."""
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
+        return fh.read().split("\n")
+
+
 def collect(env_names, env_files, lines_files):
     """[(name, value)] of every known secret value, or None after a STOP line."""
     named = []
@@ -257,14 +263,14 @@ def collect(env_names, env_files, lines_files):
     for f in env_files:
         if not os.path.exists(f):
             continue
-        for line in open(f, errors="replace").read().splitlines():
-            line = line.strip()
+        for line in file_lines(f):
+            line = line.strip(" \t")
             if line.startswith("export "):
                 line = line[7:]
             if "=" not in line:
                 continue
             k, v = line.split("=", 1)
-            v = v.strip().strip("'\"")
+            v = v.strip(" \t").strip("'\"")
             if v and SECRET_NAME.search(k) and not SKIP_NAME.search(k):
                 if len(v) < redact.MIN_VALUE:
                     print("scan: STOP: a secret-named value (%s) is shorter than %d characters" % (k, redact.MIN_VALUE), file=sys.stderr)
@@ -272,7 +278,7 @@ def collect(env_names, env_files, lines_files):
                 named.append((k, v))
     for f in lines_files:
         if os.path.exists(f):
-            for number, line in enumerate(open(f, errors="replace").read().splitlines(), 1):
+            for number, line in enumerate(file_lines(f), 1):
                 if line:
                     if len(line) < redact.MIN_VALUE:
                         print("scan: STOP: a value in %s is shorter than %d characters" % (os.path.basename(f), redact.MIN_VALUE), file=sys.stderr)
@@ -305,7 +311,7 @@ def gather(out, env_names, env_files, lines_files, need=()):
         print("scan: STOP: the job must hold %s and does not: the scan would run with nothing to find" % ",".join(missing), file=sys.stderr)
         return 2
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
+    with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as fh:
         for v in sorted(set(vals)):
             fh.write(v + "\n")
     if unplain(named):  # after the write: a caller that goes on still masks the value
