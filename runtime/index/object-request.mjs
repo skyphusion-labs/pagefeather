@@ -16,7 +16,7 @@ import { takeResultHeader } from '../turnstile.mjs';
 import { handoffUrl } from '../access-gate.mjs';
 import { exportRequest } from '../mysql-export.mjs';
 import { noStoreAnywhere } from '../perf-headers.mjs';
-import { writeLossResponse, statementFailureResponse, wantsJson } from '../write-loss.mjs';
+import { writeLossResponse, statementFailureResponse, wantsJson, frameProvesRollback } from '../write-loss.mjs';
 import { createMailGate } from '../mail-gate.mjs';
 import { recycleLine } from '../recycle-line.mjs';
 import { CRON_SKIP_KEY, CRON_VERSION_PENDING_KEY, CRON_ALARM_BUILD_KEY } from './cron.mjs';
@@ -539,7 +539,13 @@ export async function fetchRuntimeObject(workerState, raw) {
 			// succeeds (txnRecover above, on the next request). undo-log.mjs refuses its writes as well.
 			// #4908: the same while a clear is owed, so PHP cannot send mail or call out and then save nothing.
 			if (realTxn && undo(env).blocked()) {
-				const sf = statementFailureResponse(1, wantsJson(url.pathname, url.search, req.headers.get('accept')), false);
+				// #4887: the Worker can send an id again, and an earlier attempt of it can have saved rows. "Nothing was saved" only
+				// with no row for the id, or with a row that proves a rollback. arm() records nothing while blocked, so the row is the
+				// earlier attempt's.
+				const id = req.headers.get('x-pf-req');
+				const row = id ? undo(env).status(sql, id) : null;
+				const json = wantsJson(url.pathname, url.search, req.headers.get('accept'));
+				const sf = row === null || frameProvesRollback(row) ? statementFailureResponse(1, json, false) : writeLossResponse('unknown', json, 'internal');
 				console.log(JSON.stringify({ '@event': 'frame-stranded-refused', m: 'frame-stranded-refused', method: req.method, path: url.pathname, answered: sf.status }));
 				return new Response(sf.body, { status: sf.status, headers: sf.headers });
 			}

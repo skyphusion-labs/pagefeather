@@ -866,9 +866,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			armedReq = String(req || 'req-' + Date.now());
 			// #4913: a retry keeps its id; an old record could name a file written since. #4997: an earlier attempt's row must
 			// not speak for this one.
-			for (const table of ['_wp_frame_r2', '_wp_frame_mark', '_wp_frame']) armForget(db, table, armedReq);
+			// #4887: the first row that stays stops the deletes. _wp_frame is last, so the refused answer can still read it.
+			for (const table of ['_wp_frame_r2', '_wp_frame_mark', '_wp_frame']) if (!armBlocked) armForget(db, table, armedReq);
 			markStored = null;
-			if (markedReq === armedReq) markedReq = null;
+			if (markedReq === armedReq && !armBlocked) markedReq = null;
 			points = 0;
 			boundaryPoints = 0;
 			kinds = [];

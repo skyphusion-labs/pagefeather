@@ -9,6 +9,7 @@ import { txnRecover, txnEndStrict, txnEnd, undoFor, createDbState } from '../ind
 import { ocReqBegin } from '../index/object-cache.mjs';
 import { cronFrame } from '../index/cron.mjs';
 import { fetchRuntimeObject } from '../index/object-request.mjs';
+import { toPhpObject } from '../index/object-transport.mjs';
 import { runRuntimeAlarm } from '../index/alarm-driver.mjs';
 import { deleteFrameR2 } from '../index/r2-ops.mjs';
 import { createPhpLock } from '../php-lock.mjs';
@@ -1094,3 +1095,94 @@ test('#4997 the next request with the same id starts with no unrecorded file', a
 	s.u.rollbackFrame(s.db, s.storage);
 	assert.equal(proves(s.u.status(s.db, 'A')), true);
 });
+
+// #4887: the refused answer of a blocked object. The Worker can send an id again, after an attempt that saved rows.
+function blockedRig(t) {
+	const s = site();
+	t.mock.method(console, 'log', () => {});
+	const storage = Object.assign(s.storage, { sql: s.db, getAlarm: async () => Date.now() + 10000, get: async () => null, put: async () => {}, delete: async () => {}, setAlarm: async () => {} });
+	const object = { env: { DB_IN_DO: 'on', SITE_ORIGIN: 'https://site.example', REQUEST_FRAMES: 'on' }, ctx: { storage, waitUntil: (p) => p.catch(() => {}) } };
+	const rig = { s, ran: 0 };
+	const unexpected = () => { throw new Error('unexpected work'); };
+	const state = { ORIGIN_HEADER: 'x-wp-public-origin', mailState: {}, dbState: {}, packs: { storage: null }, phpLock: { configure() {} }, undo: () => s.u,
+		siteOrigin: () => 'https://site.example', rt: {}, phpPending: 0, runEpoch: 1, evictDrain: { draining: false }, async withPhp(fn) { return fn(); }, fault: { stallResumes: [] }, turnstileSlot: { set() {}, clear() {} },
+		phpShedMs: () => 0, memIdOf: async () => ({}), handle: async () => { rig.ran++; return new Response('ran'); }, runEndedResponse: unexpected, dropRuntime() {}, stats: {}, oc: {} };
+	rig.fetch = (req) => s.quiet(() => fetchRuntimeObject.call(object, state, req));
+	rig.send = (id) => rig.fetch(new Request('https://site.example/', { headers: { 'x-wp-public-origin': 'https://site.example', ...(id ? { 'x-pf-req': id } : {}) } }));
+	return rig;
+}
+const unknownAnswer = (res) => {
+	assert.equal(res.status, 500);
+	assert.equal(res.headers.get('x-write-loss'), 'unknown');
+	assert.equal(res.headers.get('retry-after'), null);
+};
+const savedRow = (s) => s.db.exec('SELECT COUNT(*) AS n FROM t WHERE id = 2').one().n;
+
+test('#4887 the Worker\'s deadline retry of an id that saved a row is not told that nothing was saved', async (t) => {
+	const rig = blockedRig(t);
+	const { s } = rig;
+	let attempts = 0;
+	const stub = {
+		async fetch(req) {
+			if (new URL(req.url).pathname === '/_frame') return rig.fetch(req);
+			attempts++;
+			if (attempts === 1) {
+				s.u.arm(s.db, req.headers.get('x-pf-req'), s.storage); // the object starts it, and does not answer before the deadline
+				return new Promise(() => {});
+			}
+			s.write("INSERT INTO t (id, v) VALUES (2, 'first attempt')"); // it writes and ends, before the retry gets the lock
+			assert.equal(await s.close(), null);
+			s.ctl.failOn = /DELETE FROM _wp_frame WHERE/;
+			return rig.fetch(req);
+		},
+	};
+	const env = { DB_IN_DO: 'on', REQUEST_FRAMES: 'on', OBJECT_CALL_DEADLINE_S: '0.05', PHP_RUNTIME: { idFromName: (n) => n, get: () => stub } };
+	const url = new URL('https://site.example/');
+	const res = await toPhpObject({ siteOrigin: () => url.origin, memIdOf: async () => ({}) }, new Request(url), env, url);
+	assert.equal(attempts, 2);
+	assert.equal(rig.ran, 0, 'no PHP on the refused retry');
+	assert.equal(savedRow(s), 1);
+	unknownAnswer(res);
+});
+
+test('#4887 an owed clear: the id that saved rows gets unknown, another id gets "none"', async (t) => {
+	const rig = blockedRig(t);
+	const { s } = rig;
+	await s.start('A');
+	s.write("INSERT INTO t (id, v) VALUES (2, 'sent')");
+	s.u.commitPoint(s.db, 'http');
+	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'begin' }).ok, true);
+	s.write("INSERT INTO t (id, v) VALUES (3, 'kept')");
+	s.ctl.failOn = /DELETE FROM _wp_undo$/;
+	assert.ok(await s.close()); // the clear is owed
+	unknownAnswer(await rig.send('A'));
+	const other = await rig.send('B');
+	assert.equal(other.status, 503);
+	assert.equal(other.headers.get('x-write-loss'), 'none');
+	assert.equal(other.headers.get('retry-after'), '5');
+	assert.equal(rig.ran, 0);
+});
+
+test('#4887 a file record that cannot be deleted leaves the row of the id, so the answer is not "none"', async (t) => {
+	const rig = blockedRig(t);
+	const { s } = rig;
+	s.db.exec('CREATE TABLE _wp_frame_r2 (req TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (req, key))');
+	await s.start('A');
+	s.write("INSERT INTO t (id, v) VALUES (2, 'saved')");
+	assert.equal(await s.close(), null);
+	s.db.exec("INSERT INTO _wp_frame_r2 (req, key) VALUES ('A', 'uploads/a.jpg')");
+	s.ctl.failOn = /DELETE FROM _wp_frame_r2/;
+	unknownAnswer(await rig.send('A'));
+	assert.equal(rig.ran, 0);
+});
+
+test('#4887 a blocked object whose row of the id cannot be read answers unknown', async (t) => {
+	const rig = blockedRig(t);
+	const { s } = rig;
+	await s.start('A');
+	s.write("INSERT INTO t (id, v) VALUES (2, 'saved')");
+	assert.equal(await s.close(), null);
+	s.ctl.failOn = /(DELETE|SELECT).*FROM _wp_frame WHERE/;
+	unknownAnswer(await rig.send('A'));
+});
+
