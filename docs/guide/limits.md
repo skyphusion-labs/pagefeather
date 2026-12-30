@@ -698,7 +698,8 @@ On b-dosql, a failed statement on the platform, a write too, rolls back the data
 - After a DDL statement, the DDL and the changes before it stay, and the answer is HTTP 500 with `x-write-loss: unknown` (#4569).
 - If the rollback after a failed write fails too, the writes are kept, the answer is HTTP 500 with `x-write-loss: unknown`, and the site continues.
 - If the rollback after a failed read fails, the site answers HTTP 503 until a recovery works.
-- A rollback also deletes the media files that the rolled-back writes made, image sizes and edited images too. If the engine cannot record a new file or cannot delete it, the file can stay in the bucket, and the answer does not say that nothing was saved.
+- A rollback also deletes the media files that the rolled-back writes made, image sizes and edited images too. It deletes no file when the request deleted, renamed or wrote over a file that it did not make itself, because a file of the request can then be the only copy (#4887). The database rows are still rolled back. So after a rename and a rollback, the file has its new name and the row has the old one.
+- A file can also stay when the engine cannot record a new file or cannot delete one. A file that stays in the bucket is not removed later. When a file of a request can have stayed, the answer to that request does not say that nothing was saved.
 - The timed cron run has its own rule, below. With request frames off, nothing is rolled back.
 
 We tested this with an injected failure in a local test, not on a hosted site.

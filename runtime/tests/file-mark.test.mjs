@@ -1,0 +1,233 @@
+// #4887, #4997: a rollback or a recovery must never delete the only copy of a file. A request that deletes, moves away or
+// overwrites a file that it did not create gets a mark, and with the mark no file of the request is deleted. The frame is
+// named 'rolled-back' only after the file deletes worked. The real undo log, R2 ops and delete on node:sqlite; the bucket
+// is in memory. A recovery is made by a NEW undo log on the same database, as after an isolate reset.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { createUndoLog } from '../undo-log.mjs';
+import { r2op, deleteFrameR2 } from '../index/r2-ops.mjs';
+
+const quiet = async (fn) => { const log = console.log; console.log = () => {}; try { return await fn(); } finally { console.log = log; } };
+
+function site(seed = { a: 'original' }) {
+	const d = new DatabaseSync(':memory:');
+	const fault = { sql: null, commit: false, bucketDelete: false, head: false };
+	const cursor = (rows, cols, changes) => ({
+		columnNames: cols, rowsRead: rows.length, rowsWritten: changes,
+		raw: () => rows[Symbol.iterator](),
+		toArray: () => rows.map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i]]))),
+		one: () => Object.fromEntries(cols.map((c, i) => [c, rows[0][i]])),
+	});
+	const db = {
+		exec: (sql, ...params) => {
+			if (fault.sql && fault.sql.test(sql)) throw new Error('database or disk is full: SQLITE_FULL');
+			const st = d.prepare(sql);
+			const cols = st.columns().map((c) => c.name);
+			if (!cols.length) return cursor([], [], st.run(...params).changes);
+			st.setReturnArrays(true);
+			return cursor(st.all(...params), cols, 0);
+		},
+	};
+	let depth = 0;
+	const storage = {
+		transactionSync(fn) {
+			const name = 'ts' + depth++;
+			d.exec('SAVEPOINT ' + name);
+			try {
+				const r = fn();
+				if (fault.commit && depth === 1) throw new Error('COMMIT failed: database or disk is full');
+				d.exec('RELEASE ' + name);
+				return r;
+			} catch (e) {
+				d.exec('ROLLBACK TO ' + name);
+				d.exec('RELEASE ' + name);
+				throw e;
+			} finally {
+				depth--;
+			}
+		},
+	};
+	db.storage = storage;
+	db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)');
+	db.exec("INSERT INTO t (v) VALUES ('old')");
+
+	const files = new Map(Object.entries(seed));
+	const MEDIA = {
+		head: async (k) => { if (fault.head) { fault.head = false; throw new Error('R2 head failed'); } return files.has(k) ? {} : null; },
+		get: async (k) => (files.has(k) ? { body: files.get(k), httpMetadata: {} } : null),
+		put: async (k, body) => void files.set(k, typeof body === 'string' ? body : new TextDecoder().decode(body)),
+		delete: async (k) => { if (fault.bucketDelete) throw new Error('R2 delete failed'); files.delete(k); },
+	};
+	const IMAGES = { input: (body) => ({ transform() { return this; }, output: async () => ({ response: () => new Response('size of ' + body) }) }) };
+
+	// One isolate: its own undo log and R2 state.
+	function isolate() {
+		const stats = { r2: {}, failures: [] };
+		const u = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, objectCacheDrop: () => {}, dropOptionsCache: () => {}, log: () => {}, frames: true });
+		const state = { dbState: { undoLog: u, sqlDb: db, sqlStorage: storage }, stats, env: { MEDIA, IMAGES }, reserveTableReady: true, uploadRun: null };
+		const noted = [];
+		const op = (o) => quiet(() => r2op(o, state, (f) => noted.push(f)));
+		const write = (v) => {
+			const sql = `UPDATE t SET v = '${v}'`;
+			u.statement(db, storage, sql, () => { const cur = db.exec(sql); u.afterStatement(db, sql, cur.rowsWritten); return cur; }, []);
+		};
+		const clean = async (rb, progress) => (rb && rb.r2 && rb.r2.length ? quiet(() => deleteFrameR2(rb.req, rb.r2, state, progress)) : true);
+		return {
+			u, state, noted, op, write,
+			put: (key, body = 'new') => op({ op: 'put', key, body: btoa(body) }),
+			del: (key) => op({ op: 'delete', key }),
+			move: (from, to) => op({ op: 'copy', from, to, move: true }),
+			copy: (from, to) => op({ op: 'copy', from, to }),
+			images: (src, dest) => op({ op: 'images', jobs: [{ src, dest, format: 'image/jpeg' }] }),
+			rollback: async (progress) => clean(u.rollbackFrame(db, storage), progress),
+			recover: async (progress) => clean(u.recover(db, storage), progress),
+		};
+	}
+	const first = isolate();
+	first.u.arm(db, 'r1', storage);
+	return {
+		db, storage, files, fault, isolate, first,
+		row: () => db.exec('SELECT v FROM t').one().v,
+		label: (req = 'r1') => first.u.status(db, req)?.state,
+	};
+}
+
+// Each case runs twice: a rollback in the isolate of the request, and a recovery by the next isolate.
+// left: the bucket after it. row: the value that must be in the database again.
+function both(name, seed, run, left, label, row = 'old') {
+	for (const how of ['rollback', 'recovery']) {
+		test(`#4887 ${name}: ${how}`, async () => {
+			const s = site(seed);
+			await run(s.first);
+			assert.notEqual(s.row(), row, 'there is something to undo');
+			await (how === 'rollback' ? s.first.rollback() : s.isolate().recover());
+			assert.deepEqual([Object.fromEntries(s.files), s.label(), s.row()], [left, label, row]);
+		});
+	}
+}
+
+const LEFT = 'files-left';
+const BACK = 'rolled-back';
+
+// Controls: nothing of another request is touched, so the rollback deletes what the request made and says so.
+both('control, a new file', { a: 'original' }, async (r) => { await r.put('n'); r.write('n'); }, { a: 'original' }, BACK);
+both('control, a rename of a file the request made', {}, async (r) => { await r.put('tmp'); await r.move('tmp', 'final'); r.write('final'); }, {}, BACK);
+both('control, a staged upload moved to a new name', { 'staging/x': 'up' }, async (r) => { await r.move('staging/x', 'n'); r.write('n'); }, {}, BACK);
+both('control, a new image size', { src: 'pic' }, async (r) => { await r.images('src', 'n'); r.write('n'); }, { src: 'pic' }, BACK);
+
+both('a rename, then a row', { a: 'original' }, async (r) => { await r.move('a', 'b'); r.write('b'); }, { b: 'original' }, LEFT);
+both('a delete and a put of the same name', { a: 'original' }, async (r) => { await r.del('a'); await r.put('a'); r.write('a'); }, { a: 'new' }, LEFT);
+both('a row, a delete, a put of the same name, a row', { a: 'original' }, async (r) => { r.write('first'); await r.del('a'); await r.put('a'); r.write('a'); }, { a: 'new' }, LEFT, 'first');
+both('a delete and an image job of the same name', { a: 'original', src: 'pic' }, async (r) => { await r.del('a'); await r.images('src', 'a'); r.write('a'); }, { src: 'pic', a: 'size of pic' }, LEFT);
+both('a row, a delete, an image job of the same name, a row', { a: 'original', src: 'pic' }, async (r) => { r.write('first'); await r.del('a'); await r.images('src', 'a'); r.write('a'); }, { src: 'pic', a: 'size of pic' }, LEFT, 'first');
+both('rename away, a new file, rename back', { a: 'original' }, async (r) => { await r.move('a', 'bak'); await r.put('a'); await r.move('bak', 'a'); r.write('a'); }, { a: 'original' }, LEFT);
+both('a placeholder, then a rename over it', { a: 'original' }, async (r) => { await r.put('b'); await r.move('a', 'b'); r.write('b'); }, { b: 'original' }, LEFT);
+both('a copy, then a delete of the source', { a: 'original' }, async (r) => { await r.copy('a', 'b'); await r.del('a'); r.write('b'); }, { b: 'original' }, LEFT);
+both('a backup copy, then a put over the original', { a: 'original' }, async (r) => { await r.copy('a', 'a.bak'); await r.put('a'); r.write('a'); }, { a: 'new', 'a.bak': 'original' }, LEFT);
+both('a put over a file, and a new file', { a: 'original' }, async (r) => { await r.put('n'); await r.put('a'); r.write('a'); }, { a: 'new', n: 'new' }, LEFT);
+both('an image job over a file, and a new file', { a: 'original', src: 'pic' }, async (r) => { await r.put('n'); await r.images('src', 'a'); r.write('a'); }, { a: 'size of pic', src: 'pic', n: 'new' }, LEFT);
+both('a copy over a file, and a new file', { a: 'original', c: 'c' }, async (r) => { await r.copy('c', 'a'); await r.put('n'); r.write('a'); }, { a: 'c', c: 'c', n: 'new' }, LEFT);
+both('a delete before the first write', { a: 'original' }, async (r) => { await r.del('a'); await r.put('a'); r.write('a'); r.write('a2'); }, { a: 'new' }, LEFT);
+
+for (const how of ['rollback', 'recovery']) {
+	test(`#4997 an R2 delete that fails leaves the label files-left: ${how}`, async () => {
+		const s = site({});
+		await s.first.put('n');
+		s.first.write('n');
+		s.fault.bucketDelete = true;
+		const gone = await (how === 'rollback' ? s.first.rollback() : s.isolate().recover());
+		assert.deepEqual([gone, [...s.files.keys()], s.label()], [false, ['n'], LEFT]);
+	});
+}
+
+test('#4997 deletes stopped at the bound of an ended run leave the label files-left', async () => {
+	const s = site({});
+	await s.first.put('n');
+	s.first.write('n');
+	await s.first.rollback({ stop: true, deleted: 0 });
+	assert.deepEqual([[...s.files.keys()], s.label()], [['n'], LEFT]);
+});
+
+test('#4887 the mark stays through a commit point, and a new start of the same request id clears it', async () => {
+	const s = site();
+	await s.first.del('a');
+	s.first.u.commitPoint(s.db, 'http');
+	await s.first.put('n');
+	s.first.write('n');
+	await s.isolate().recover();
+	assert.deepEqual([[...s.files.keys()], s.label()], [['n'], LEFT]);
+
+	const again = s.isolate();
+	again.u.arm(s.db, 'r1', s.storage);
+	await again.put('m');
+	again.write('m');
+	await again.rollback();
+	assert.deepEqual([[...s.files.keys()], s.label()], [['n'], BACK]);
+});
+
+test('#4887 a finished request clears its mark', async () => {
+	const s = site();
+	await s.first.del('a');
+	s.first.write('x');
+	s.first.u.end(s.db, s.storage);
+	assert.equal(s.db.exec('SELECT COUNT(*) AS n FROM _wp_frame_mark').one().n, 0);
+});
+
+test('#4887 a later cron job of one run makes a deleted name again: its rollback keeps the file', async () => {
+	const s = site();
+	const run = s.isolate();
+	run.u.arm(s.db, 'cron-1', s.storage);
+	run.u.cronLeg(s.storage);
+	await run.del('a');
+	run.u.cronBoundary();
+	await run.put('a');
+	run.write('a');
+	await run.rollback();
+	assert.deepEqual(Object.fromEntries(s.files), { a: 'new' });
+});
+
+test('#4887 a delete whose mark cannot be stored is refused, and the file stays', async () => {
+	const s = site();
+	s.fault.sql = /_wp_frame_mark \(/;
+	for (const reply of [await s.first.del('a'), await s.first.move('a', 'b')]) assert.equal(reply.ok, false);
+	assert.deepEqual([Object.fromEntries(s.files), s.first.noted.length], [{ a: 'original' }, 2]);
+});
+
+test('#4887 a put over a file goes on when its mark cannot be stored, and this isolate keeps the mark', async () => {
+	const s = site();
+	await s.first.put('n');
+	s.fault.sql = /_wp_frame_mark \(/;
+	assert.equal((await s.first.put('a')).ok, true);
+	s.first.write('a');
+	await s.first.rollback();
+	assert.deepEqual([[...s.files.keys()].sort(), s.label()], [['a', 'n'], LEFT]);
+});
+
+test('#4887 a new file that cannot be recorded marks the request for the next isolate too', async () => {
+	const s = site({});
+	await s.first.put('n');
+	s.fault.head = true;
+	await s.first.put('lost');
+	s.first.write('n');
+	await s.isolate().recover();
+	assert.deepEqual([[...s.files.keys()].sort(), s.label()], [['lost', 'n'], LEFT]);
+});
+
+// The mark is in memory only here, and the close of the request fails at COMMIT: the recovery of the same isolate must
+// still have it.
+test('#4997 a failed COMMIT at the end of the request keeps the mark of a file with no record', async () => {
+	const s = site({});
+	await s.first.put('n');
+	s.fault.sql = /_wp_frame_mark \(/;
+	s.fault.head = true;
+	await s.first.put('lost');
+	s.fault.sql = null;
+	s.first.write('n');
+	s.fault.commit = true;
+	assert.throws(() => s.first.u.end(s.db, s.storage));
+	s.fault.commit = false;
+	s.first.u.closeFailed(new Error('COMMIT failed'));
+	await s.first.recover();
+	assert.deepEqual([[...s.files.keys()].sort(), s.label()], [['lost', 'n'], LEFT]);
+});
