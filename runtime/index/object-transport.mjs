@@ -91,21 +91,21 @@ async function frameProbeRaw(env, name, id) {
 // object lines. One id per client request (a retry keeps it). /_frame is the operator's own probe and is left as is.
 export async function toPhpObject(transport, req, env, url, ctx, target = null) {
 	const callId = (target && target.callId) || crypto.randomUUID();
-	const { memIdOf } = transport;
 	const sends = { count: 0, provenNothingSaved: false };
-	let r = await toPhpObjectCall(transport, req, env, url, ctx, target, callId, sends);
-	if (sends.count > 1 && !sends.provenNothingSaved) r = secondSendAnswer(r, req, url, callId, await memIdOf(req, env)); // #5086
+	const sent = await toPhpObjectCall(transport, req, env, url, ctx, target, callId, sends);
+	const r = await secondSendAnswer(sent, sends, req, url, callId, transport.memIdOf, env);
 	return url.pathname === '/_frame' ? r : tagCallId(r, callId); // only an answer no cache keeps (review2 1)
 }
 // #5086: a second send follows a send that got no answer, and that one can have saved data, or can still save it. Unless
 // the record of the request id proved otherwise before the second send, no answer of the second one says that nothing
 // was saved or asks for another try: not a queue refusal, not a failed read, not a rollback of its own frame.
-function secondSendAnswer(r, req, url, callId, ids) {
+async function secondSendAnswer(r, sends, req, url, callId, memIdOf, env) {
+	if (sends.count < 2 || sends.provenNothingSaved) return r;
 	const wl = r.headers.get('x-write-loss');
 	if (r.status !== 503 && wl !== 'none' && wl !== 'rolled-back' && !r.headers.has('retry-after')) return r;
 	const lost = writeLossResponse('unknown', wantsJson(url.pathname, url.search, req.headers.get('accept')), 'internal');
 	for (const h of ['x-php-object', 'x-pf-req', 'x-isolate-retry']) if (r.headers.has(h)) lost.headers[h] = r.headers.get(h);
-	console.log(JSON.stringify({ '@event': 'write-loss', m: 'write-loss', kind: 'internal', phase: 'second-send', ...ids, method: req.method, path: url.pathname, failed: 'unknown', call: callId, answered: lost.status, secondStatus: r.status }));
+	console.log(JSON.stringify({ '@event': 'write-loss', m: 'write-loss', kind: 'internal', phase: 'second-send', ...(await memIdOf(req, env)), method: req.method, path: url.pathname, failed: 'unknown', call: callId, answered: lost.status, secondStatus: r.status }));
 	return new Response(lost.body, { status: lost.status, headers: lost.headers });
 }
 async function toPhpObjectCall(transport, req, env, url, ctx, target, callId, sends) {
