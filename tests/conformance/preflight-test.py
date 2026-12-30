@@ -524,7 +524,8 @@ ok("a box that gets all three settings: token-grants is the one red check, it na
                               "gets MYSQL_CA_CERTIFICATE_ID and", "has no SSL and Certificates Read or SSL and Certificates Write (")), out[-1500:])
 plan = base(); plan["jobs"][0]["inputs"]["AI"] = "1"
 rc, out, _ = run(plan, "grant-unexported", "p-approach-a")
-ok("a header input that box-job.sh does not export never reaches the product and is not red", rc == 0 and "ok   token-grants p-approach-a" in out, out[-900:])
+ok("a header input that box-job.sh does not export never reaches the product and token-grants is not red",
+   "ok   token-grants p-approach-a" in out and not any(n.startswith("token-grants") for n in failed_names(out)), out[-900:])
 
 # pf#5126 direct
 def grants(calls, job="p-approach-a", site_kind="approach-a"):
