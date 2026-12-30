@@ -212,6 +212,8 @@ printf '#!/bin/bash\ncase "$*" in */wc-*) echo %s ;; *) echo %s ;; esac\n' "$WC_
 printf '#!/bin/bash\necho "python3 $*" | grep -o "runner.py [a-z-]*" >> "$CALLS"\nexit 0\n' > "$T/bin/python3"
 cat > "$T/bin/npx" <<'EOT'
 #!/bin/bash
+# The test list of the exclude row check (#5140) runs no test: it has its own line, so "pw" and "grep=" lines are only test commands.
+case " $* " in *' --list '*) echo "list $*" >> "$CALLS"; exit 0 ;; esac
 echo "pw $*" >> "$CALLS"
 echo "grep=${PF_NAME_GREP-unset}" >> "$CALLS"
 case "$*" in *'site setup'*) exit 0 ;; esac
@@ -248,6 +250,10 @@ names wc "$T/q" 20 50 'b.spec.js:2' 'a.spec.js:1'
 ok "S1: wc runs the setup project and the login check one time, then each name" "$([ "$(grep -c 'site setup' "$T/q/calls")" = 1 ] && [ "$(grep -c 'runner.py check-state' "$T/q/calls")" = 1 ] && [ "$(grep -c -- '--no-deps [ab]\.spec\.js:[12] --repeat-each=5' "$T/q/calls")" = 2 ] && echo 0 || echo 1)"
 ok "S1: the login check is before the first test of a name" "$([ "$(grep -n 'check-state' "$T/q/calls" | cut -d: -f1)" -lt "$(grep -n -- '--no-deps' "$T/q/calls" | head -1 | cut -d: -f1)" ] && echo 0 || echo 1)"
 ok "loop: each name command gets its own pattern, in the order of the filters" "$([ "$(grep '^grep=' "$T/p/calls")" = "$(sed 's/^/grep=/' "$T/p/greps")" ] && echo 0 || echo 1)"
+listed_once_first() {  # listed_once_first <calls>: one list line, and it is before the first test command
+  [ "$(grep -c '^list ' "$1")" = 1 ] && [ "$(grep -n '^list ' "$1" | cut -d: -f1)" -lt "$(grep -n '^pw ' "$1" | head -1 | cut -d: -f1)" ]
+}
+ok "#5140: a repeat run lists the tests exactly once, before the first name (wp and wc)" "$(listed_once_first "$T/p/calls" && listed_once_first "$T/q/calls" && echo 0 || echo 1)"
 ok "loop: the setup project of wc gets no pattern" "$([ "$(grep -A1 'site setup' "$T/q/calls" | tail -n 1)" = "grep=unset" ] && echo 0 || echo 1)"
 mkdir -p "$T/g"; printf '\\u0020a$\n' > "$T/g/greps"; NOGREPS=1 names wp "$T/g" 20 40 'a.spec.js:1' 'b.spec.js:2'; rc=$?
 ok "loop: a pattern file with another line count stops the run" "$([ $rc = 3 ] && ! grep -q '^pw ' "$T/g/calls" 2>/dev/null && echo 0 || echo 1)"
