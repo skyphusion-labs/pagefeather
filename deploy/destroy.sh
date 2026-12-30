@@ -55,12 +55,21 @@ worker_status() { # -> HTTP status of GET .../workers/scripts/NAME
   cf_curl -s -o /dev/null -w '%{http_code}' -m 30 "$CF_API/accounts/$ACCOUNT_ID/workers/scripts/$NAME" || echo 000
 }
 worker_gone_state() { gone_http_state "$(worker_status)"; }
+# #5199: after the delete, wrangler 4.107.0 always lists the account's KV namespaces (Workers Sites
+# clean-up, no switch for it). A token with no KV grant gets "Authentication error [code: 10000]" there
+# and wrangler exits 1. Its output is shown whole; one line explains that error, and only after a 404.
+kv_listing_refused() { # kv_listing_refused <wrangler output file>
+  grep -qF '/storage/kv/namespaces) failed.' "$1" && grep -qF 'Authentication error [code: 10000]' "$1"
+}
 delete_worker() { # delete_worker <command...>
   local rc=0
-  "$@" || rc=$?
+  "$@" 2>&1 | tee "$W/wr-delete.log" || rc=${PIPESTATUS[0]}
   echo "destroy: wrangler delete for $NAME exited $rc"
   if wait_gone worker_gone_state; then
     echo "destroy: Worker $NAME is gone (API: 404)$(gone_waited_note)"
+    if [ "$rc" != 0 ] && kv_listing_refused "$W/wr-delete.log"; then
+      echo "destroy: the authentication error above is expected with a token that has no Workers KV Storage grant: wrangler lists KV namespaces after it deletes the Worker (#5199)."
+    fi
     return 0
   fi
   case "$GONE_LAST" in
