@@ -455,7 +455,8 @@ class D1_PDOStatement extends PDOStatement {
 		}
 		// DROP TEMPORARY TABLE, as the driver sends it. No temporary table can be there, so nothing is sent: in
 		// the object it would count as DDL, a commit point of the request (pagefeather#5165).
-		if ( preg_match( '/^DROP TABLE (IF EXISTS )?`temp`\.`(.*)`$/s', $this->sql, $drop ) ) {
+		// The driver keeps the case that the plugin wrote (pagefeather#5219).
+		if ( preg_match( '/^DROP TABLE (IF EXISTS )?`temp`\.`(.*)`$/si', $this->sql, $drop ) ) {
 			if ( '' === $drop[1] ) {
 				throw new PDOException( 'D1: no such table: temp.' . $drop[2] );
 			}

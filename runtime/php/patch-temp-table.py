@@ -16,5 +16,20 @@ s = s.replace(old, old + """
 			throw $this->new_not_supported_exception( D1_PDO::NO_TEMPORARY_TABLES );
 		}
 """)
+# pagefeather#5219: the DROP TABLE that the driver sends to SQLite. SQLite takes no RESTRICT, CASCADE or TABLES.
+# MySQL ignores the first two. Without this, DROP TEMPORARY TABLE in such a form reaches the object.
+drop = "\t\t\t\t// Skip the TEMPORARY keyword.\n\t\t\t\tif ( $is_token && WP_MySQL_Lexer::TEMPORARY_SYMBOL === $child->id ) {\n\t\t\t\t\tcontinue;\n\t\t\t\t}\n"
+if s.count(drop) != 1:
+    sys.exit("patch-temp-table: the DROP TABLE text changed (%d, not 1)" % s.count(drop))
+s = s.replace(drop, drop + """
+				// pagefeather#5219.
+				if ( $is_token && in_array( $child->id, array( WP_MySQL_Lexer::RESTRICT_SYMBOL, WP_MySQL_Lexer::CASCADE_SYMBOL ), true ) ) {
+					continue;
+				}
+				if ( $is_token && WP_MySQL_Lexer::TABLES_SYMBOL === $child->id ) {
+					$parts[] = 'TABLE';
+					continue;
+				}
+""")
 io.open(eng, "w", encoding="utf-8").write(s)
 print("patch-temp-table: applied")

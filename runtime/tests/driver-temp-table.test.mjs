@@ -49,10 +49,10 @@ function openObject() {
 }
 
 // index/php-message.mjs with the real undo log, which holds the transaction of real-transactions.php.
-function workerState(o) {
+function workerState(o, frames) {
 	const stats = { calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0, dbTables: {} };
 	const dbState = createDbState();
-	const undoLog = createUndoLog({ stats });
+	const undoLog = createUndoLog({ stats, frames });
 	Object.assign(dbState, { sqlDb: o.db, sqlStorage: o.storage, undoLog });
 	return { runEpoch: 0, dbState, undo: () => undoLog, fault: createFaultState(), stats, ENV: {}, phpLock: { progress() {} }, mailState: {}, noteFailure() {} };
 }
@@ -70,7 +70,7 @@ function snapshot(d) {
 	return JSON.stringify(out);
 }
 
-async function run(statements, direct) {
+async function run(statements, direct, { frames = false } = {}) {
 	const content = mkdtempSync(join(tmpdir(), 'temp-table-'));
 	try {
 		// cp -RL as build.sh does: wp-includes/database is a link.
@@ -80,7 +80,7 @@ async function run(statements, direct) {
 		assert.notEqual(patch(join(content, driverFile)), 0, 'and stops when its text is not there (a second run)');
 
 		const db = openObject();
-		const state = workerState(db);
+		const state = workerState(db, frames);
 		const php = spawn('php', [here('./driver-temp-table.php'), content, wpdb, JSON.stringify(statements), JSON.stringify(direct)], { stdio: ['pipe', 'pipe', 'pipe'] });
 		let err = '';
 		php.stderr.on('data', (c) => { err += c; });
@@ -95,6 +95,8 @@ async function run(statements, direct) {
 			} else if (line.startsWith('@result ')) {
 				results.push({ ...JSON.parse(line.slice(8)), messages, db: snapshot(db.d) });
 				messages = [];
+				// #5219: as REQUEST_FRAMES=on, where a DDL is a commit point. The driver has made its own tables by now.
+				if (frames && results.length === 1) state.undo().arm(db.db, 'req-1', db.storage);
 			} else err += line + '\n';
 		}
 		assert.equal(await closed, 0, err);
@@ -163,8 +165,21 @@ test('$wpdb on b-dosql: DROP TEMPORARY TABLE never drops a permanent table of th
 	assert.deepEqual(read.rows, [{ id: '1', v: '7' }]);
 });
 
-test('$wpdb in a transaction: CREATE and DROP TEMPORARY TABLE commit nothing', { skip, timeout: 120000 }, async () => {
-	const forms = [...REFUSED, 'DROP TEMPORARY TABLE IF EXISTS x', 'DROP TEMPORARY TABLE IF EXISTS never', 'drop /* c */ temporary table if exists never', 'DROP TEMPORARY TABLE never'];
+// pagefeather#5219: the driver keeps the case that the plugin wrote, and MySQL takes TABLES, RESTRICT and CASCADE.
+const DROPS = [
+	'drop temporary table if exists x',
+	'DROP TEMPORARY TABLE If Exists x',
+	'drop temporary table x',
+	'Drop Temporary Table never',
+	'DROP TEMPORARY TABLE IF EXISTS x RESTRICT',
+	'drop temporary table if exists never cascade',
+	'DROP TEMPORARY TABLE x CASCADE',
+	'DROP TEMPORARY TABLES IF EXISTS x, never',
+	'drop temporary tables if exists x restrict',
+];
+
+for (const frames of [false, true]) test(`$wpdb in a transaction: CREATE and DROP TEMPORARY TABLE commit nothing (frames ${frames ? 'on' : 'off'})`, { skip, timeout: 120000 }, async () => {
+	const forms = [...REFUSED, 'DROP TEMPORARY TABLE IF EXISTS x', 'DROP TEMPORARY TABLE IF EXISTS never', 'drop /* c */ temporary table if exists never', 'DROP TEMPORARY TABLE never', ...DROPS];
 	const count = 'SELECT COUNT(*) AS n FROM x WHERE id = 2';
 	const statements = [...SETUP];
 	const counts = []; // [the index of the count, the form, how the transaction ended, the rows that must be there]
@@ -176,9 +191,29 @@ test('$wpdb in a transaction: CREATE and DROP TEMPORARY TABLE commit nothing', {
 	}
 	// The control: a DDL that MySQL commits for. It shows that the filter is on this chain.
 	statements.push('DELETE FROM x WHERE id = 2', 'START TRANSACTION', 'INSERT INTO x VALUES (2, 8)', 'CREATE TABLE made (id int)', 'ROLLBACK', count);
-	const r = await run(statements, []);
+	const r = await run(statements, [], { frames });
 	for (const [at, form, end, n] of counts) assert.deepEqual(r[at].rows, [{ n }], form + ' then ' + end);
 	assert.deepEqual(r[r.length - 1].rows, [{ n: '1' }], 'CREATE TABLE commits the transaction');
+});
+
+test('$wpdb on b-dosql: each form of DROP TEMPORARY TABLE is answered without the object, and reports no failure', { skip, timeout: 120000 }, async () => {
+	const r = await run([...SETUP, ...DROPS], []);
+	const before = r[SETUP.length - 1];
+	DROPS.forEach((sql, i) => {
+		const got = r[SETUP.length + i];
+		assert.equal(got.db, before.db, sql);
+		nothingSent(got, sql);
+		if (/if exists/i.test(sql)) assert.deepEqual([got.return, got.error], [true, ''], sql);
+		else assert.match(got.error, /no such table: temp\./, sql);
+	});
+});
+
+test('$wpdb on b-dosql: DROP TABLE with RESTRICT, CASCADE or TABLES drops the permanent table', { skip, timeout: 120000 }, async () => {
+	const forms = ['DROP TABLE IF EXISTS never RESTRICT', 'drop table a restrict', 'DROP TABLE b CASCADE', 'DROP TABLES c, d'];
+	const made = ['a', 'b', 'c', 'd'].map((t) => `CREATE TABLE ${t} (id int)`);
+	const r = await run([...SETUP, ...made, ...forms, 'SHOW TABLES'], []);
+	forms.forEach((sql, i) => assert.equal(r[SETUP.length + made.length + i].error, '', sql));
+	assert.deepEqual(r.at(-1).rows.flatMap((row) => Object.values(row)), ['x']);
 });
 
 test('D1_PDO refuses a temporary table that did not pass the driver, and sends nothing', { skip, timeout: 120000 }, async () => {
