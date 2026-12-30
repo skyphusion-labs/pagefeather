@@ -43,9 +43,9 @@ exec >> "$RAW" 2>&1
 utc() { date -u +%FT%TZ; }
 log() { echo "$(utc) $*"; }
 jobfail() { echo "$*" >> "$FAILS"; log "FAIL: $*"; }
-# The expected test totals of a stock row at the pins of tests/conformance/pins.env: wp 118 (the WordPress 7.2 suite; 22 at the 7.1.5 pin of the #1558 row), wc 230, wc-api 214 (Hyperdrive).
+# The expected test totals of a stock row at the pins of tests/conformance/pins.env: wp 118 (the WordPress 7.2 suite; 22 at the 7.1.5 pin of the #1558 row), wc 230, wc-api 210 (Hyperdrive).
 # They MUST equal expected_total of tests/conformance/box-job.sh for kind a (Hyperdrive/stock) and of round/classify.py: tools/box/tests/cf1209-test.py fails when they differ (#3133).
-expected_total() { case $1 in wp) echo 118 ;; wc) echo 230 ;; wc-api) echo 214 ;; *) echo 0 ;; esac; }
+expected_total() { case $1 in wp) echo 118 ;; wc) echo 230 ;; wc-api) echo 210 ;; *) echo 0 ;; esac; }
 report_total() { jq -r '.stats | (.expected + .unexpected + .skipped + .flaky)' "$1" 2>/dev/null || echo unreadable; }
 total_ok() { [ "$(report_total "$2")" = "$(expected_total "$1")" ]; }
 
@@ -220,7 +220,7 @@ run_arm() {
   fi
   [ -e "$RT/installed-$co" ] || { jobfail "arm $suite: its checkout has no good install"; return 1; }
   # PF_TIER and the Pagefeather switches are cleared, then set per arm as the #1558 stock arms ran (their run logs show runner.py config
-  # with no --tier for wp and wc, and --tier Hyperdrive for wc-api): without the tier the wc-api arm runs 244 tests, with it 214.
+  # with no --tier for wp and wc, and --tier Hyperdrive for wc-api): without the tier the wc-api arm runs 240 tests, with it 210.
   [ "$suite" != wc-api ] || armenv+=(PF_TIER=Hyperdrive)
   # wordpress-develop's docker-compose.yml runs the php and cli containers as ${PHP_FPM_UID-1000}:${PHP_FPM_GID-1000}: they must be pf's ids
   # or the cli cannot write the pf-owned tree (wp-config.php).

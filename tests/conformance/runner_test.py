@@ -525,6 +525,20 @@ def main():
         cfg_h = runner.config_text("wc-api", os.path.join(t, "th"), os.path.join(t, "sh"), tier="Hyperdrive")
         cfg_p = runner.config_text("wc-api", os.path.join(t, "tp"), os.path.join(t, "sp"), tier="Paid DO")
         ok("wc-api config: Hyperdrive ignores product-list, Paid DO runs it") if pl in cfg_h and pl not in cfg_p else bad("tier config")
+        # #5068: four wc-api titles fail on stock with WooCommerce 11.4.2, so every tier skips them. The fifth fails
+        # only with a persistent object cache, so only the DO SQL tiers skip it. The grep must match the whole line.
+        st = "api-tests/system-status/system-status-crud.test.ts"
+        titled = {t: [r for r in runner.read_excludes("wc-api", t) if r.kind == "title"] for t in (None,) + runner.TIERS}
+        ok("#5068: four wc-api title rows apply on every tier") if all(len([r for r in rows if r.path != st]) == 4 for rows in titled.values()) else bad("wc-api title rows: %s" % titled)
+        ok("#5068: the system status title is skipped on WfP and Paid DO only") if [t for t, rows in titled.items() if any(r.path == st for r in rows)] == ["Paid DO", "WfP"] else bad("system status rows: %s" % titled)
+        lines = ["api-tests/payment-gateways/payment-gateways-crud.test.ts Payment Gateways API tests can view all payment gateways",
+                 "api-tests/payment-gateways/payment-gateways-crud.test.ts Payment Gateways API tests can view a payment gateway",
+                 "api-tests/settings/settings-crud.test.ts Settings API tests: CRUD List all settings options can retrieve all general settings",
+                 "api-tests/settings/settings-crud.test.ts Settings API tests: CRUD List all Tax settings options can retrieve all tax settings",
+                 st + " System Status API tests can run a tool from system status"]
+        for r, line in zip(titled["WfP"], lines):
+            src = runner.title_grep_source(r.path, r.title)
+            ok("#5068 row matches its test and no other: %s" % r.title) if re.search(src, line) and sum(1 for x in lines if re.search(src, x)) == 1 else bad("#5068 row does not match exactly: %s" % r.title)
         kept = runner.parse_exclude_line("paypal/paypal.spec.ts  calls wpCLI")
         ok("a file row stays a file exclude") if kept.kind == "file" and kept.path == "paypal/paypal.spec.ts" else bad("file row parsed as %s" % (kept,))
         parsed = runner.parse_exclude_line("email/settings-email.spec.ts :: WooCommerce Email Settings > Send email preview  suite asserts a PHP mail() failure.")

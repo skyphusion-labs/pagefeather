@@ -17,7 +17,7 @@ import results as R  # noqa: E402
 import rfakes as F  # noqa: E402
 
 END_DONE = {"end": "done", "code": "DONE", "line": "", "rc": 0, "arms": {a: {"expected": e, "unexpected": u, "skipped": 0, "flaky": 0, "total": e + u, "want": e + u, "match": True}
-                                                                            for a, (e, u) in {"wp": (19, 3), "wc": (193, 36), "wc-api": (214, 0)}.items()}}
+                                                                            for a, (e, u) in {"wp": (19, 3), "wc": (193, 36), "wc-api": (210, 0)}.items()}}
 INFO = {"tag": "cq7k2m", "sha": "a" * 40, "mode": "round", "date": "2026-12-17",
         "boxes": {"cq7k2mp-b01": {"job": "p-approach-a", "site_kind": "approach-a", "arms": ["serial", "wp", "wc", "wc-api"], "arm_secs": 14400, "end": END_DONE, "rerun": False}}}
 

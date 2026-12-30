@@ -48,7 +48,7 @@ def baseline(**suites):
     return {"suites": {a: [{"name": n, "class": c, "kinds": [TIER]} for n, c in suites.get(a.replace("-", "_"), [])] for a in FR.ARMS}}
 
 
-WANT = {"wp": 118, "wc": 230, "wc-api": 214}
+WANT = {"wp": 118, "wc": 230, "wc-api": 210}
 
 
 def box(job=TIER, stem=STEM, failed=None, end="done", rc=0, states=None, unreadable=None, totals=None, unexpected=None, latency=None, wants=None, passed=None, site="approach-a"):
@@ -134,7 +134,7 @@ class Words(unittest.TestCase):
         for want in (1, 22):
             got = make(box(wants={"wp": want}))
             self.assertEqual((got["verdict"], got["arms"][0]["why"]), ("not measured", "TOTAL"), want)
-        got = make(box(site="b-dosql", wants={"wc-api": 214}))   # wc-api is 244 on b-dosql
+        got = make(box(site="b-dosql", wants={"wc-api": 210}))   # wc-api is 239 on b-dosql
         self.assertEqual([e["why"] for e in got["arms"]], ["", "", "TOTAL"])
 
     def test_an_arm_where_no_test_passed_is_never_proven(self):   # S3
@@ -1273,7 +1273,7 @@ class RealRound(unittest.TestCase):
         for i, job in enumerate(("p-approach-a", "w-kind-a", "w-b-dosql"), 1):
             arms = [a for a in FR.ARMS if (job, a) in self.TOTALS]
             planned[job] = arms
-            boxes.update(box(job=job, stem="cqjdbqw-b%02d" % i, wants={"wc": 229}, failed={a: run["sections"][(job, a)]["names"] for a in arms}, site={"p-approach-a": "approach-a", "w-kind-a": "a", "w-b-dosql": "b-dosql"}[job]))
+            boxes.update(box(job=job, stem="cqjdbqw-b%02d" % i, wants={"wc": 229, "wc-api": 214}, failed={a: run["sections"][(job, a)]["names"] for a in arms}, site={"p-approach-a": "approach-a", "w-kind-a": "a", "w-b-dosql": "b-dosql"}[job]))
         for i, job in enumerate(("w-upgrade-kind-a", "w-upgrade-b-dosql"), 4):
             planned[job] = ["upgrade"]
             boxes.update(box(job=job, stem="cqjdbqw-b%02d" % i, failed={}))
@@ -1281,9 +1281,9 @@ class RealRound(unittest.TestCase):
             rows = [ln for ln in f if "cqjdbq" in ln and ln.startswith("|")]
         for total in set(self.TOTALS.values()):
             self.assertTrue(any("of %d" % total in ln for ln in rows), total)
-        # That round ran 229 wc tests (before #4907). Its totals are judged by the count of its own time, as at its COLLECT.
+        # That round ran 229 wc tests (before #4907) and 214 wc-api tests (before #5068). Its totals are judged by the count of its own time, as at its COLLECT.
         now = VD.C.expected_total
-        with mock.patch.object(VD.C, "expected_total", lambda arm, kind: 229 if arm == "wc" else now(arm, kind)):
+        with mock.patch.object(VD.C, "expected_total", lambda arm, kind: {"wc": 229, "wc-api": 214}.get(arm, now(arm, kind))):
             return VD.check(VD.make({"boxes": with_repeats(boxes, repeats), "mode": "round"}, planned, VD.own_baseline()[0], DIGEST, F.COMMIT))
 
     def test_the_round_is_red_by_two_new_names_and_by_unstable_names_with_no_repeat(self):

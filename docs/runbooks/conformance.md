@@ -221,7 +221,7 @@ A **tier** is one way to run a site. An **arm** is one test suite on one tier.
 | WfP kind a | `deploy/wfp/site add --kind a`, MySQL through Hyperdrive | `tests/conformance/box-job.sh` | `a` | `Hyperdrive` |
 | approach A | `deploy/deploy.sh VARIANT=a MYSQL=external`, a standalone Worker | `tests/conformance/box-job.sh` | `approach-a` | `Hyperdrive` |
 
-The arms are `wp` (wordpress-develop e2e), `wc` (WooCommerce e2e) and `wc-api` (WooCommerce API tests). The pins are in `tests/conformance/pins.env`. The exclude lists are in `tests/conformance/exclude/`. Expected test totals: `wp` 22, `wc` 229, `wc-api` 214 on stock and the Hyperdrive tiers and 244 on b-dosql (BL1681-ANSWER).
+The arms are `wp` (wordpress-develop e2e), `wc` (WooCommerce e2e) and `wc-api` (WooCommerce API tests). The pins are in `tests/conformance/pins.env`. The exclude lists are in `tests/conformance/exclude/`. Expected test totals: `wp` 118, `wc` 230, `wc-api` 210 on stock and the Hyperdrive tiers and 239 on b-dosql (BL1681-ANSWER, #5068). Without exclude rows `wc-api` has 244 tests. Four rows apply on every tier (240 tests). The `[Hyperdrive]` row removes 30 more (210). The `[WfP]` and `[Paid DO]` rows remove one more (239).
 
 **b-dosql runs the `wp` arm only in the automated round (Conrad, 2026-12-18; pagefeather#2990).** The two b-dosql conf kinds, `p-paid-dosql` and `w-b-dosql` in `tests/conformance/round/kinds.py`, plan `ARMS=wp`, so the round makes no `wc` or `wc-api` row for them and their results PR rows are the `wp` row only (never a fail cell). b-dosql is WordPress only until the write-loss defects are fixed (#1572, #1022). The upgrade kinds are unchanged. `box-job.sh` still accepts `SITE_KIND=b-dosql` and `paid-dosql` with `ARMS="wc wc-api"`. The write-loss fix is measured by a dispatched box-job run of that form on b-dosql, per #1572, before the round adds the arms back.
 
@@ -271,7 +271,7 @@ Before the first write, read the account back with a short read token (section 4
 - No credentials. The box only PUTs results to presigned URLs.
 - Run the suites as the non-root user `pf`, never as root. As root, WP-CLI refuses to run ("YIKES! ... running this as root") and wp-env cannot write the checkout (run 1, below).
 - Give the user's uid to wordpress-develop's containers as `PHP_FPM_UID` and `PHP_FPM_GID`. If you do not, the containers cannot write `wp-config.php` in the checkout (run 2, below).
-- Run wc-api with `PF_TIER=Hyperdrive`, as #1558's `runner.py --tier Hyperdrive` did, so the `[Hyperdrive]` exclude row applies. If you do not, wc-api runs 244 tests, not 214 (run 2).
+- Run wc-api with `PF_TIER=Hyperdrive`, as #1558's `runner.py --tier Hyperdrive` did, so the `[Hyperdrive]` exclude row applies. If you do not, wc-api runs 240 tests, not 210 (run 2 showed this with the older totals, 244 and 214).
 - A stock wc-api baseline needs no box: run the `wp-stock-baseline` workflow with `suite` = `wc-api`. It sets `PF_TIER=Hyperdrive`. `woo_version` puts a release package of WooCommerce under the tests of `WC_SHA`, and `object_cache` = `persistent` adds a Redis drop-in. The run is red if the web server does not show the version and the cache that you asked for (#5068).
 - Use Node 24 for every arm, as `box-job.sh` does. Under Node 20 (the `.nvmrc`), the wp arm's Playwright config fails with an ESM import error (run 3).
 - On a wp-arm failure, the job saves the container logs in its outputs.

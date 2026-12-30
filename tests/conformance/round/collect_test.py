@@ -145,7 +145,7 @@ class Classes(unittest.TestCase):
 
     def test_arm_cut_is_classified_and_scored(self):
         st, ops, rec = F.build()
-        cut = {"wp": (10, 2, 0, 0, ARMCAP * 1000, 22), "wc": (230, 0, 0, 0, 100000, 230), "wc-api": (214, 0, 0, 0, 90000, 214)}
+        cut = {"wp": (10, 2, 0, 0, ARMCAP * 1000, 22), "wc": (230, 0, 0, 0, 100000, 230), "wc-api": (210, 0, 0, 0, 90000, 210)}
         ops.status[STEM] = "FAILED"
         ops.outputs[STEM] = {"decision": "release", "hits": 0, "patterns": {}, "files": {"conditions.txt": F.conditions(cut, CUT), "job.log": b"arm wp_run_exit:124 end\njob FAILED: " + CUT.encode() + b";\nfinalize start (job rc 22)\n"}}
         o = run(st, ops)
