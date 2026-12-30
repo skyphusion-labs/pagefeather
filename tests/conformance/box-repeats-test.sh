@@ -13,7 +13,7 @@ fn() {  # fn <name>: the source of one function of box-job.sh, up to the first l
   local l; l=$(grep -n "^$1() {" "$JOB" | head -1 | cut -d: -f1); [ -n "$l" ] || return 1
   if sed -n "${l}p" "$JOB" | grep -q '}[[:space:]]*\(#.*\)\{0,1\}$'; then sed -n "${l}p" "$JOB"; else sed -n "${l},\$p" "$JOB" | awk '{print} /^}/{exit}'; fi
 }
-{ fn runarm; fn repeat_tier; fn repeat_name_secs; fn repeat_run; fn repeat_note; fn repeat_count; fn repeat_step; } > "$T/fns.src"
+{ fn runarm; fn email_option; fn repeat_option; fn repeat_tier; fn repeat_name_secs; fn repeat_run; fn repeat_note; fn repeat_count; fn repeat_step; } > "$T/fns.src"
 consts=$(grep -m1 '^REPEAT_SECS=' "$JOB")
 
 mkdir -p "$T/c"
@@ -21,17 +21,21 @@ cat > "$T/c/vps-run.sh" <<'EOT'
 #!/bin/bash
 suite=$2 run=$4; which=$(basename "$run")
 mkdir -p "$run"
+# #4940: the site option of the stub. LEFT_ON=1: the suite run leaves it at yes. A repeat on a site at yes fails.
+case $which in run-*) [ -z "${LEFT_ON:-}" ] || echo yes > "$OPT" ;; esac
+export SITE_AT=$(cat "$OPT" 2>/dev/null)
 specs=$([ -z "${PF_SPECS_FILE:-}" ] || tr '\n' ',' < "$PF_SPECS_FILE")
 echo "$suite $which recording=${PF_RECORDING-unset} each=${PF_REPEAT_EACH-} specs=$specs name=${PF_NAME_SECS-} total=${PF_TOTAL_SECS-} kill=${PF_NAME_KILL-}" >> "$SEEN"
 [ -z "${PF_GREPS_FILE:-}" ] || echo "$which $(wc -l < "$PF_GREPS_FILE" | tr -d ' ')" >> "$SEEN.greps"
 [ "${HANG:-}" != "$which" ] || { [ "$which" != counted ] || : > "$run/name-1.started"; sleep 60; exit 0; }
 python3 -I - "$which" "$run" <<'PY'
-import json, sys
+import json, os, sys
 def spec(title, line, status, first, n=1):
     return {"title": title, "file": "a.spec.js", "line": line, "tests": [{"status": status, "results": [{"status": first}]}] * n}
 which, run = sys.argv[1:3]
 if which == "counted":
-    specs, rec, out = [spec("SECRET-TITLE $(touch marker)", 3, "expected", "passed", 5)], "off", run + "/name-1.json"
+    bad = os.environ.get("SITE_AT") == "yes"
+    specs, rec, out = [spec("SECRET-TITLE $(touch marker)", 3, "unexpected" if bad else "expected", "failed" if bad else "passed", 5)], "off", run + "/name-1.json"
     open(run + "/name-1.started", "w").close()
 else:
     specs, rec, out = [spec("SECRET-TITLE $(touch marker)", 3, "unexpected", "failed"), spec("fine", 9, "expected", "passed")], "on", run + "/report.json"
@@ -45,7 +49,8 @@ job() {  # job <dir> [total ok 1|0] [seconds of the counted run]: the real runar
   (
     cd "$1" || exit 1
     ROOT=$1; O=$1/O; PFD=$1/pf; C=$T/c; SITE_KIND=a; PF_TIER_VAL=Hyperdrive; ARM_SECS=30; RECORDING=on
-    export SEEN=$1/seen
+    export SEEN=$1/seen OPT=$1/option LEFT_ON=${LEFT_ON:-}
+    echo no > "$OPT"
     eval "$consts"
     [ -z "${3:-}" ] || { REPEAT_SECS=$3; REPEAT_EVIDENCE_SECS=20; }
     totalok=${2:-1}
@@ -55,6 +60,9 @@ job() {  # job <dir> [total ok 1|0] [seconds of the counted run]: the real runar
     total_ok() { [ "$totalok" = 1 ]; }; report_total() { echo 1; }
     python3() {
       case "$*" in
+        *--email-editor*)   # #4940: seed.py of the option; its own cases are in seed-test.py
+          echo "${!#} $(cat "$OPT")" >> "$ROOT/optcalls"
+          case ${!#} in save) cp "$OPT" "$ROOT/saved" ;; restore) [ -z "${STUCK_OPT:-}" ] || return 1; cp "$ROOT/saved" "$OPT" ;; esac ;;
         *seed.py*) printf 'x=1\n' > "$ROOT/seed-wc-sitex/creds.env" ;;
         *"runner.py summarize"*) return 0 ;;
         *"runner.py prepare"*"/repeat-"*)
@@ -133,6 +141,19 @@ HANG=counted job "$T/g" 1 2
 took=$(($(date +%s) - start))
 ok "N12: a counted run that hangs is ended by its time limit and the job goes on" "$([ -e "$T/g/next" ] && [ "$took" -lt 40 ] && grep -q 'counted run exit 124' "$T/g/log" && echo 0 || echo 1)"
 ok "N12: the name that was cut reads short" "$([ "$(jsq "$T/g/O/repeats-wc.json")" = "0/0/short" ] && echo 0 || echo 1)"
+
+# #4940: the suite leaves the block email editor option at yes
+ok "#4940: a normal arm saves the option before the suite and writes it back before each repeat run" "$([ "$(cat "$T/d/optcalls")" = "save no
+restore no
+restore no" ] && echo 0 || echo 1)"
+LEFT_ON=1 job "$T/le"
+ok "#4940: a leftover option is written back before the repeats: the failed test passes 5 of 5 and the site is at no" "$([ "$(jsq "$T/le/O/repeats-wc.json")" = "5/5/ok" ] && [ "$(cat "$T/le/option")" = no ] && ! grep -q 'NOT restored' "$T/le/log" && echo 0 || echo 1)"
+grep -v 'repeat_option "$label" ' "$JOB" > "$T/noopt.sh"
+( JOB=$T/noopt.sh; { fn runarm; fn email_option; fn repeat_option; fn repeat_tier; fn repeat_name_secs; fn repeat_run; fn repeat_note; fn repeat_count; fn repeat_step; } > "$T/fns.src"; LEFT_ON=1 job "$T/lm" )
+ok "MUTANT #4940 no restore: the leftover option fails the repeats (the test above can go red)" "$(! cmp -s "$JOB" "$T/noopt.sh" && [ "$(jsq "$T/lm/O/repeats-wc.json")" = "0/5/ok" ] && echo 0 || echo 1)"
+{ fn runarm; fn email_option; fn repeat_option; fn repeat_tier; fn repeat_name_secs; fn repeat_run; fn repeat_note; fn repeat_count; fn repeat_step; } > "$T/fns.src"
+LEFT_ON=1 STUCK_OPT=1 job "$T/ls"
+ok "#4940: a restore that fails is in the box record, the failure stays a failure and the job gets no new failure" "$(grep -qx 'arm wc repeats counted run: email editor option NOT restored (#4940)' "$T/ls/log" && grep -qx 'arm wc repeats recorded run: email editor option NOT restored (#4940)' "$T/ls/log" && [ "$(jsq "$T/ls/O/repeats-wc.json")" = "0/5/ok" ] && [ ! -e "$T/ls/jobfail" ] && echo 0 || echo 1)"
 
 for k in approach-a:p-approach-a paid-dosql:p-paid-dosql a:w-kind-a b-dosql:w-b-dosql; do
   got=$( . "$T/fns.src"; SITE_KIND=${k%:*}; repeat_tier )

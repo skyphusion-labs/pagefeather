@@ -16,6 +16,7 @@ half and the browser half. runner.py (the browser half) only checks. It writes, 
   3. woocommerce_allow_tracking = yes (/wc/v3/settings/advanced/woocommerce_allow_tracking; read back there and
      at /wc-admin/options). WOO_EXTRAS=off forces it off, so a throwaway must not set that;
   3b. woocommerce_feature_block_email_editor_enabled = no.
+      With --email-editor save|restore the script only reads or writes back that option (#4940).
      WooCommerce 11.2.1 defaults this feature to no.
      Install stores that default with add_option, so a stored yes stays.
      The email editor spec checks the box and saves.
@@ -102,6 +103,8 @@ B = os.environ.get("B", "").rstrip("/")
 OUT = sys.argv[1] if len(sys.argv) > 1 else ""
 THEME = sys.argv[sys.argv.index("--theme") + 1] if "--theme" in sys.argv[2:] and sys.argv.index("--theme") + 1 < len(sys.argv) else ""
 ADMIN_USER = os.environ.get("ADMIN_USER", "admin")
+# #4940: seed.py <dir> --email-editor save|restore does only that (box-job.sh, around the repeat runs of the wc arm).
+EMAIL_MODE = sys.argv[sys.argv.index("--email-editor") + 1] if "--email-editor" in sys.argv[2:-1] else ""
 BLOGNAME = "WooCommerce Core E2E Test Suite"
 SEED_TIMEZONE = "America/Detroit"
 # SEED_ADMIN_EMAIL (optional, #1065, #1285): the throwaway's admin addresses, the site's admin_email AND the admin
@@ -671,6 +674,37 @@ def email_editor_option_ok(wcv3, wcadmin_status, wcadmin_body):
     return isinstance(wcadmin_body, dict) and wcadmin_body.get(EMAIL_EDITOR_OPT) == "no"
 
 
+def email_editor_mode(o, nonce, mode):
+    """#4940: "save" reads the option through wc/v3 settings into <dir>/value. "restore" writes that value back and reads
+    it back. Returns 0 only when the read gave yes or no, and for restore the saved one. wc/v3 answers the default for an
+    absent option, so this cannot tell absent from no; the seed writes the option before every suite."""
+    route, path = "/wc/v3/settings/advanced/" + EMAIL_EDITOR_OPT, os.path.join(OUT, "value")
+    saved = ""
+    if mode == "restore":
+        try:
+            with open(path) as f:
+                saved = f.read().strip()
+        except OSError:
+            pass
+        if saved not in ("yes", "no"):
+            sys.stderr.write("seed: email editor option: no saved value\n")
+            return 1
+        rest(o, nonce, route, {"value": saved}, "PUT")
+    elif mode == "save":
+        if os.path.exists(path):
+            os.remove(path)
+    else:
+        return 1
+    c, t = rest(o, nonce, route)
+    value = t.get("value") if isinstance(t, dict) else None
+    ok = c == 200 and value in ("yes", "no") and (mode == "save" or value == saved)
+    if ok and mode == "save":
+        with open(path, "w") as f:
+            f.write(value + "\n")
+    event("email_editor_option", mode=mode, ok=ok, value=value if value in ("yes", "no") else "other", status=c)
+    return 0 if ok else 1
+
+
 def activation_nonce(page, slug):
     """The _wpnonce of themes.php's activation link for slug, or None. The theme list is rendered from JSON on the
     page, so the link may be plain (&), HTML-escaped (&amp;) or JSON-escaped (\\u0026): match the query string itself.
@@ -748,6 +782,8 @@ def main():
         c, step = seen.get("status"), seen.get("step", "wp-login")
         reason = "no-answer" if c == 0 else "not-a-redirect" if step == "wp-login" else "no-nonce"
         refuse("the admin cannot log in through the form: %s" % n, reason, step, c, seen.get("headers"))
+    if EMAIL_MODE:
+        sys.exit(email_editor_mode(a, n, EMAIL_MODE))
 
     # 0. SEED_RESET_STORE=1 (the wc and wc-api seeds): reset the store before any content step, as upstream's
     # "reset" project does before its setup (fixtures/reset.setup.ts: GET wc-cleanup/v1/reset). Without it the

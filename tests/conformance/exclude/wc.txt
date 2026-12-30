@@ -16,7 +16,6 @@ checkout/checkout-shortcode-custom-place-order-button.spec.ts   calls wpCLI
 order/order-edit.spec.ts                                calls wpCLI
 order/review-order-page.spec.ts                         calls wpCLI (and is skip-on-external)
 paypal/paypal.spec.ts                                   calls wpCLI / needs wp-env (not the deployed site)
-email/settings-email.spec.ts :: WooCommerce Email Settings > Send email preview  not run on a deployed site (#4907). The test expects a failed send, and wp_mail returns false for test@example.com (#198, #1135), so it should pass; it stays out until a run shows that.
 settings/product-permalinks.spec.ts                     calls wpCLI
 settings/settings-ui-feature-flag.spec.ts               calls wpCLI
 editor/command-palette.spec.ts                          calls local wp-env, not the deployed site

@@ -79,7 +79,7 @@ case $act in
     echo "installed $suite" ;;
   baseline)
     mkdir -p "$run"; [ -z "${FAKE_WAIT:-}" ] || sleep 1
-    case $suite in wp) e=118 ;; wc) e=224 ;; wc-api) e=211 ;; esac
+    case $suite in wp) e=118 ;; wc) e=225 ;; wc-api) e=211 ;; esac
     u=0; [ "$suite" = wc ] && u=5; [ "$suite" = wc-api ] && u=3
     eval "t=\${FAKE_TOTAL_$k:-}"; [ -z "$t" ] || { e=$t; u=0; }
     export E=$e U=$u
@@ -170,7 +170,7 @@ def suite(text, label):
     order = [l.split()[0] for l in tm.splitlines() if l.startswith(("arm-", "install-"))]
     check(label + "times.txt: arms in order wp, wc, wc-api, one install each for wp and wc", order, ["install-wp", "arm-wp", "install-wc", "arm-wc", "arm-wc-api"])
     check(label + "times.txt: every arm has a start and an end UTC", all(re.search(r"start \d{4}-\d\d-\d\dT[\d:]+Z end \d{4}-\d\d-\d\dT[\d:]+Z rc \d", l) for l in tm.splitlines() if l.startswith("arm-")), True)
-    check(label + "the summarize ran: wc has 229 rows", len(json.loads(rd(x, "results-wc.json"))), 229)
+    check(label + "the summarize ran: wc has 230 rows", len(json.loads(rd(x, "results-wc.json"))), 230)
     bl = {l.split()[2]: l for l in calls.splitlines() if l.startswith("vps-run baseline")}
     check(label + "PF_TIER per arm as #1558 ran it: unset for wp and wc, Hyperdrive for wc-api (the box env had PF_TIER=WfP); PF_BROWSER and PF_SPECS unset", ("PF_TIER=[unset]" in bl["wp"], "PF_TIER=[unset]" in bl["wc"], "PF_TIER=[Hyperdrive]" in bl["wc-api"], all("PF_BROWSER=[unset] PF_SPECS=[unset]" in v for v in bl.values())), (True, True, True, True))
     check(label + "the wp arm gets PHP_FPM_UID/GID of pf (1234/1235); the other arms do not", ("FPM=[1234/1235]" in bl["wp"], "FPM=[unset/unset]" in bl["wc"], "FPM=[unset/unset]" in bl["wc-api"]), (True, True, True))

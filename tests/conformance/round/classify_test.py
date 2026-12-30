@@ -25,7 +25,7 @@ def cond(arms, failures="none"):
     return "\n".join(out).encode()
 
 
-GOOD = {"wp": (19, 3, 0, 0, 640000, 22), "wc": (193, 36, 0, 0, 6000000, 229), "wc-api": (214, 0, 0, 0, 1000000, 214)}
+GOOD = {"wp": (19, 3, 0, 0, 640000, 22), "wc": (194, 36, 0, 0, 6000000, 230), "wc-api": (214, 0, 0, 0, 1000000, 214)}
 CTX = dict(scan="release", kind="approach-a", arm_secs=1800, arms=["wp", "wc", "wc-api"])
 
 
@@ -100,7 +100,7 @@ class ArmCut(unittest.TestCase):
     CUT = "arm wp: test total 12 is not the expected 22 for tier approach-a: not measured"
 
     LOG = "arm wp_run_exit:124 end\njob FAILED: arm wp: test total 12 is not the expected 22 for tier approach-a: not measured;\nfinalize start (job rc 22)\n"
-    C1 = {"wp": (10, 2, 0, 0, 1800 * 1000, 22), "wc": (229, 0, 0, 0, 100000, 229), "wc-api": (214, 0, 0, 0, 90000, 214)}
+    C1 = {"wp": (10, 2, 0, 0, 1800 * 1000, 22), "wc": (230, 0, 0, 0, 100000, 230), "wc-api": (214, 0, 0, 0, 90000, 214)}
 
     def cut(self, log=None, arms=None, fail=None):
         c = C.parse_conditions(cond(arms or self.C1, fail or self.CUT))
@@ -148,18 +148,18 @@ class ArmCut(unittest.TestCase):
         self.assertFalse(C.arm_cut_only(C.parse_conditions(b"job failures: none\n"), self.CAP, self.LOG))
 
     def test_a_job_failure_sentence_that_names_a_different_arm_is_not_a_cut(self):
-        self.assertFalse(self.cut(arms={"wp": (10, 2, 0, 0, 1800 * 1000, 22)}, fail="arm wc: test total 12 is not the expected 229 for tier approach-a: not measured"))
+        self.assertFalse(self.cut(arms={"wp": (10, 2, 0, 0, 1800 * 1000, 22)}, fail="arm wc: test total 12 is not the expected 230 for tier approach-a: not measured"))
 
 
 class End(unittest.TestCase):
     def test_a_clean_run_is_done_with_integer_scores(self):
-        g = {"wp": (22, 0, 0, 0, 640000, 22), "wc": (229, 0, 0, 0, 6000000, 229), "wc-api": (214, 0, 0, 0, 1000000, 214)}
+        g = {"wp": (22, 0, 0, 0, 640000, 22), "wc": (230, 0, 0, 0, 6000000, 230), "wc-api": (214, 0, 0, 0, 1000000, 214)}
         r = C.classify_end(ctx({"conditions.txt": cond(g), "job.log": "finalize start (job rc 0)\n"}, status="done"))
         self.assertEqual((r["end"], r["code"], r["rc"]), ("done", "DONE", 0))
         self.assertEqual(r["arms"]["wp"]["total"], 22)
 
     def test_an_arm_cut_is_classified_arm_cut(self):
-        cut = {"wp": (10, 2, 0, 0, 1800 * 1000, 22), "wc": (229, 0, 0, 0, 100000, 229), "wc-api": (214, 0, 0, 0, 90000, 214)}
+        cut = {"wp": (10, 2, 0, 0, 1800 * 1000, 22), "wc": (230, 0, 0, 0, 100000, 230), "wc-api": (214, 0, 0, 0, 90000, 214)}
         r = C.classify_end(ctx({"conditions.txt": cond(cut, ArmCut.CUT), "job.log": ArmCut.LOG}, status="FAILED"))
         self.assertEqual((r["end"], r["code"]), ("arm_cut", "ARM_CUT"))
 
@@ -203,7 +203,7 @@ class End(unittest.TestCase):
         self.assertEqual((r["end"], r["code"], r["line"], r["arms"]), ("deadline", "DEADLINE", "", {}))
 
     def test_done_needs_every_requested_suite_arm_to_match(self):
-        short = {"wp": (22, 0, 0, 0, 1, 22), "wc": (200, 0, 0, 0, 1, 229), "wc-api": (214, 0, 0, 0, 1, 214)}
+        short = {"wp": (22, 0, 0, 0, 1, 22), "wc": (200, 0, 0, 0, 1, 230), "wc-api": (214, 0, 0, 0, 1, 214)}
         r = C.classify_end(ctx({"conditions.txt": cond(short), "job.log": "finalize start (job rc 0)\n"}, status="done"))
         self.assertNotEqual(r["end"], "done")
 

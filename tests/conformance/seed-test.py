@@ -1118,5 +1118,31 @@ check("db_upgrade_pending: a 302 to upgrade.php on this host is, a 302 elsewhere
       and not _seed.db_upgrade_pending(200, {}, b'<input name="_wpnonce" value="01">', "h:1")
       and _seed.db_upgrade_pending(200, {}, b'<a href="upgrade.php?step=1&amp;x">', "h:1"))
 check("location_path: path only, 160 cap", _seed.location_path({"Location": "http://h/a/b?q=1"}) == "/a/b" and len(_seed.location_path({"Location": "/" + "x" * 300})) == 160)
+# #4940: --email-editor save|restore on the same stub: one server, the option changes between the two calls.
+def email_modes(steps, **flags):
+    state = {"options": {EMAIL_OPT: "no"}, "puts": [], "reads": [], "odd": []}
+    state.update(flags)
+    Site.state = state
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    out = tempfile.mkdtemp(prefix="seed-opt-")
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "B": "http://127.0.0.1:%d" % srv.server_address[1], "ADMIN_PASSWORD": "x"}
+    codes = []
+    for mode, set_to in steps:
+        if set_to:
+            state["options"][EMAIL_OPT] = set_to
+        codes.append(subprocess.run([sys.executable, "-I", SEED, out, "--email-editor", mode], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60).returncode)
+    srv.shutdown()
+    shutil.rmtree(out)
+    return codes, state
+
+codes, state = email_modes([("save", ""), ("restore", "yes")])
+check("--email-editor: restore writes the saved no over a leftover yes, and writes nothing else",
+      codes == [0, 0] and state["options"][EMAIL_OPT] == "no" and state["puts"] == [(EMAIL_OPT, "no")] and not state["odd"], (codes, state))
+codes, state = email_modes([("save", ""), ("restore", "yes")], freeze_email=True)
+check("--email-editor: a write that does not stick exits 1", codes == [0, 1] and state["options"][EMAIL_OPT] == "yes", (codes, state))
+codes, state = email_modes([("restore", "yes")])
+check("--email-editor: restore with no saved value exits 1 and writes nothing", codes == [1] and not state["puts"], (codes, state))
+
 print("%d failing" % len(fails))
 sys.exit(1 if fails else 0)

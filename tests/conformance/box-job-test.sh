@@ -684,14 +684,14 @@ EOT
 }
 vrun() { fn "${2:-$here/box-job.sh}" runarm > "$1/runarm.src"; run "$1" "${2:-$here/box-job.sh}" "${@:3}"; }   # runarm is defined after the finalize-only hook: the body brings the version under test
 v() { local R=$1; shift; mkroot "$R" "$here"; mysql_creds "$R"; vbody "$R" "$@"; }
-R=$T/v-good; v "$R" wc 229 1 0 0 1; vrun "$R" "" SITE_KIND=a
-ok "MUST 11 positive control: a clean wc arm (229 tests) on kind a ends rc 0 and ships" "$([ "$(cat "$R/rc")" = 0 ] && [ -s "$R/out/out.tgz" ] && echo 0 || echo 1)"
-ok "MUST 12: the arm was given PF_TIER=Hyperdrive (vps-run saw it) and conditions.txt records the arm, the tier and the total" "$([ "$(cat "$R/pftier.seen")" = Hyperdrive ] && grep -q 'arm wc PF_TIER=Hyperdrive' "$R/out/conditions.txt" && grep -q 'tier: kind=a PF_TIER=Hyperdrive' "$R/out/conditions.txt" && grep -q 'arm wc total: 229 of expected 229 for tier a (MATCH)' "$R/out/conditions.txt" && echo 0 || echo 1)"
-R=$T/v-fail1; v "$R" wc 229 1 1 0 1; vrun "$R" "" SITE_KIND=a
+R=$T/v-good; v "$R" wc 230 1 0 0 1; vrun "$R" "" SITE_KIND=a
+ok "MUST 11 positive control: a clean wc arm (230 tests) on kind a ends rc 0 and ships" "$([ "$(cat "$R/rc")" = 0 ] && [ -s "$R/out/out.tgz" ] && echo 0 || echo 1)"
+ok "MUST 12: the arm was given PF_TIER=Hyperdrive (vps-run saw it) and conditions.txt records the arm, the tier and the total" "$([ "$(cat "$R/pftier.seen")" = Hyperdrive ] && grep -q 'arm wc PF_TIER=Hyperdrive' "$R/out/conditions.txt" && grep -q 'tier: kind=a PF_TIER=Hyperdrive' "$R/out/conditions.txt" && grep -q 'arm wc total: 230 of expected 230 for tier a (MATCH)' "$R/out/conditions.txt" && echo 0 || echo 1)"
+R=$T/v-fail1; v "$R" wc 230 1 1 0 1; vrun "$R" "" SITE_KIND=a
 ok "MUST 11: Playwright exit 1 (some tests failed) is a RESULT, not a failed step: rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
-R=$T/v-b; v "$R" wc 229 1 0 0 1; vrun "$R"
+R=$T/v-b; v "$R" wc 230 1 0 0 1; vrun "$R"
 ok "MUST 12: b-dosql (the default) runs the arm with PF_TIER=WfP" "$([ "$(cat "$R/pftier.seen")" = WfP ] && echo 0 || echo 1)"
-R=$T/v-aa; v "$R" wc 229 1 0 0 1; vrun "$R" "" SITE_KIND=approach-a
+R=$T/v-aa; v "$R" wc 230 1 0 0 1; vrun "$R" "" SITE_KIND=approach-a
 ok "MUST 12: approach-a runs the arm with PF_TIER=Hyperdrive" "$([ "$(cat "$R/pftier.seen")" = Hyperdrive ] && echo 0 || echo 1)"
 echo "-- #4715: the recording setting (box-recording-test.sh holds the cases; here are its mutants)"
 rec() { BOX_JOB=$1 bash "$here/box-recording-test.sh" >/dev/null 2>&1; }
@@ -736,24 +736,24 @@ ok "MUTANT the scored prepare skips the welcome guide: the cases go red" "$(reps
 mutate "$here/box-job.sh" "$T/m/rep11.sh" '*) echo none;; esac; }' '*) echo w-b-dosql;; esac; }'
 ok "MUTANT an unknown SITE_KIND gets the hint of a kind: the cases go red" "$(reps "$T/m/rep11.sh" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/tier.sh" 'PF_TIER=$arm_tier timeout' 'PF_TIER=WfP timeout'
-R=$T/m-v-tier; v "$R" wc 229 1 0 0 1; vrun "$R" "$T/m/tier.sh" SITE_KIND=a
+R=$T/m-v-tier; v "$R" wc 230 1 0 0 1; vrun "$R" "$T/m/tier.sh" SITE_KIND=a
 ok "MUTANT PF_TIER hardcoded to WfP (the old line): kind a runs as WfP (the test can go red)" "$([ "$(cat "$R/pftier.seen")" = WfP ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/tier2.sh" '  a)          PF_TIER_VAL=Hyperdrive;' '  a)          PF_TIER_VAL=WfP;'
-R=$T/m-v-tier2; v "$R" wc 229 1 0 0 1; vrun "$R" "$T/m/tier2.sh" SITE_KIND=a
+R=$T/m-v-tier2; v "$R" wc 230 1 0 0 1; vrun "$R" "$T/m/tier2.sh" SITE_KIND=a
 ok "MUTANT the tier table maps kind a to WfP: the arm and conditions.txt say WfP (the test can go red)" "$([ "$(cat "$R/pftier.seen")" = WfP ] && grep -q 'tier: kind=a PF_TIER=WfP' "$R/out/conditions.txt" && echo 0 || echo 1)"
 vfail() { local name=$1 R; shift; R=$T/v-$name; v "$R" "$@"; vrun "$R" "" SITE_KIND=a
   ok "MUST 11: a failed step ($name) ends rc 22, the box would mark FAILED, and the redacted results still ship" "$([ "$(cat "$R/rc")" = 22 ] && [ -s "$R/out/out.tgz" ] && echo 0 || echo 1)"; }
-vfail seed wc 229 0 0 0 1
-vfail run3 wc 229 1 3 0 1
-vfail summarize wc 229 1 0 3 1
-vfail noreport wc 229 1 0 0 0
+vfail seed wc 230 0 0 0 1
+vfail run3 wc 230 1 3 0 1
+vfail summarize wc 230 1 0 3 1
+vfail noreport wc 230 1 0 0 0
 vfail total wc 214 1 0 0 1
-vfail missingarm wc 229 1 0 0 1 "wc wc-api"
-ok "MUST 11: the wrong total says MISMATCH, not measured, in conditions.txt" "$(grep -q 'arm wc total: 214 of expected 229 for tier a (MISMATCH, a README cell reads not measured)' "$T/v-total/out/conditions.txt" && echo 0 || echo 1)"
+vfail missingarm wc 230 1 0 0 1 "wc wc-api"
+ok "MUST 11: the wrong total says MISMATCH, not measured, in conditions.txt" "$(grep -q 'arm wc total: 214 of expected 230 for tier a (MISMATCH, a README cell reads not measured)' "$T/v-total/out/conditions.txt" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/v1.sh" '; exit 22; fi
   if [ -s "$ROOT/storefail.txt" ]' '; fi
   if [ -s "$ROOT/storefail.txt" ]'
-R=$T/m-v1; v "$R" wc 229 1 3 0 1; vrun "$R" "$T/m/v1.sh" SITE_KIND=a
+R=$T/m-v1; v "$R" wc 230 1 3 0 1; vrun "$R" "$T/m/v1.sh" SITE_KIND=a
 ok "MUTANT job_verdict never exits non-zero: a failed run exits 0 (the test can go red)" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
 # ---- #3376 canary fail-fast: in a canary (MODE=canary) the first defect ends the job at the next gate, the next arm does not run; a round runs every arm ----
 cbody() {  # cbody <root> <mode> <seed ok 1|0> <run rc> <summarize rc> <total>: a stand-in wc arm, the gate, then a marker for the next arm, then job_verdict
@@ -776,20 +776,20 @@ EOT
 }
 line_ok_of() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from boxlog.contract import line_ok; sys.exit(0 if line_ok(sys.stdin.read().rstrip("\n")) else 1)' "$here"; }
 c() { local R=$1; shift; mkroot "$R" "$here"; mysql_creds "$R"; cbody "$R" "$@"; vrun "$R" "${CSCRIPT:-}" SITE_KIND=a; }
-R=$T/c-seed; c "$R" canary 0 0 0 229
+R=$T/c-seed; c "$R" canary 0 0 0 230
 ok "#3376: a canary whose wc seed fails ends rc 22 at the gate, the next arm does not run, the log names the fail-fast" "$([ "$(cat "$R/rc")" = 22 ] && [ ! -e "$R/next.ran" ] && grep -rqF 'canary fail-fast (pagefeather 3376)' "$R" && echo 0 || echo 1)"
 ok "pagefeather#3554: the canary fail-fast job log line passes the stream contract (line_ok), so it reaches the live stream" "$(l=$(grep -aF 'canary fail-fast (pagefeather 3376)' "$R/out/job.log" | head -1); [ -n "$l" ] && printf %s "$l" | line_ok_of && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/cff.sh" 'canary fail-fast (pagefeather 3376)' 'canary fail-fast (#3376)'
-R=$T/m-c-ff; CSCRIPT=$T/m/cff.sh c "$R" canary 0 0 0 229
+R=$T/m-c-ff; CSCRIPT=$T/m/cff.sh c "$R" canary 0 0 0 230
 ok "MUTANT pagefeather#3554: the fail-fast line carries a # again: line_ok withholds it from the stream (the test can go red)" "$(l=$(grep -aF 'canary fail-fast (#3376)' "$R/out/job.log" | head -1); [ -n "$l" ] && ! printf %s "$l" | line_ok_of && echo 0 || echo 1)"
-R=$T/c-run3; c "$R" canary 1 3 0 229
+R=$T/c-run3; c "$R" canary 1 3 0 230
 ok "#3376: a canary whose wc run exits 3 does not run the next arm" "$([ "$(cat "$R/rc")" = 22 ] && [ ! -e "$R/next.ran" ] && echo 0 || echo 1)"
-R=$T/c-round; c "$R" round 0 0 0 229
+R=$T/c-round; c "$R" round 0 0 0 230
 ok "#3376: a round whose wc seed fails still runs the next arm and ends rc 22 at job_verdict" "$([ "$(cat "$R/rc")" = 22 ] && [ -e "$R/next.ran" ] && echo 0 || echo 1)"
-R=$T/c-good; c "$R" canary 1 0 0 229
+R=$T/c-good; c "$R" canary 1 0 0 230
 ok "#3376: a clean canary arm passes the gate: the step after the gate runs (next.ran) and job_verdict ends rc 0" "$([ "$(cat "$R/rc")" = 0 ] && [ -e "$R/next.ran" ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/cstop.sh" '  d=$(canary_defect) || return 0' '  d=$(canary_defect) || d=forced'
-R=$T/m-cstop; CSCRIPT=$T/m/cstop.sh c "$R" canary 1 0 0 229
+R=$T/m-cstop; CSCRIPT=$T/m/cstop.sh c "$R" canary 1 0 0 230
 ok "MUTANT the gate stops every canary: c-good goes red (rc 22, no next.ran)" "$([ "$(cat "$R/rc")" = 22 ] && [ ! -e "$R/next.ran" ] && echo 0 || echo 1)"
 R=$T/c-cut; c "$R" canary 1 124 1 100
 ok "#3376: a canary arm cut by the time cap (run exit 124, short total) is no defect: the next arm runs" "$([ -e "$R/next.ran" ] && echo 0 || echo 1)"
@@ -805,7 +805,7 @@ ok "#3391: the cut text inside step output is no cut: a short total stays a defe
 mutate "$here/box-job.sh" "$T/m/cgate.sh" '  canary_mode || return 0
   d=$(canary_defect) || return 0' '  return 0
   d=$(canary_defect) || return 0'
-R=$T/m-cgate; CSCRIPT=$T/m/cgate.sh c "$R" canary 0 0 0 229
+R=$T/m-cgate; CSCRIPT=$T/m/cgate.sh c "$R" canary 0 0 0 230
 ok "MUTANT canary_gate is a no-op: the canary runs the next arm after a failed seed (the test can go red)" "$([ -e "$R/next.ran" ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/ccut.sh" '    [ -n "$a" ] && grep -qxE "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z arm ${a}_run_exit:124 end" "$RAW" 2>/dev/null && continue' '    :'
 R=$T/m-ccut; CSCRIPT=$T/m/ccut.sh c "$R" canary 1 124 1 100
@@ -813,21 +813,21 @@ ok "MUTANT no cut exception: a capped canary arm stops the job (the test can go 
 for x in 'canary_install wp $rc wp' 'canary_install wc $rc "wc wc-api"'; do
   ok "#3376: the job calls $x after its install" "$(grep -qF "; canary_install ${x#canary_install }" "$here/box-job.sh" && echo 0 || echo 1)"
 done
-R=$T/c-arm; c "$R" round 0 0 0 229
+R=$T/c-arm; c "$R" round 0 0 0 230
 ok "#3376: MODE, not the arm cap, makes a canary: a round at any ARM_SECS still runs the next arm" "$([ -e "$R/next.ran" ] && echo 0 || echo 1)"
 ok "#3376: a canary gate follows the wp arm, the wc arm and the wc-api arm" "$([ "$(grep -c '^canary_gate$' "$here/box-job.sh")" = 3 ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/v2.sh" '|| jobfail "arm $label run exit $rx"' '|| :'
-R=$T/m-v2; v "$R" wc 229 1 3 0 1; vrun "$R" "$T/m/v2.sh" SITE_KIND=a
+R=$T/m-v2; v "$R" wc 230 1 3 0 1; vrun "$R" "$T/m/v2.sh" SITE_KIND=a
 ok "MUTANT a run exit of 3 is not a failure: rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/v3.sh" '|| jobfail "arm $label: test total' '|| : "arm $label: test total'
 R=$T/m-v3; v "$R" wc 214 1 0 0 1; vrun "$R" "$T/m/v3.sh" SITE_KIND=a
 ok "MUTANT the total check removed: 214 tests on wc passes as measured" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/v4.sh" '[ $sm = 0 ] || jobfail "arm $label summarize exit $sm"' '[ $sm = 0 ] || :'
-R=$T/m-v4; v "$R" wc 229 1 0 3 1; vrun "$R" "$T/m/v4.sh" SITE_KIND=a
+R=$T/m-v4; v "$R" wc 230 1 0 3 1; vrun "$R" "$T/m/v4.sh" SITE_KIND=a
 ok "MUTANT a failed summarize is not a failure: rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/v5.sh" '  for a in $ARMS; do case $a in serial|cache|import|upgrade|latency) ;; *) [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report";; esac; done   # latency is no verdict arm: its failure is its own state in latency.txt (TM-LT1218 MUST 22)
 ' ''
-R=$T/m-v5; v "$R" wc 229 1 0 0 1 "wc wc-api"; vrun "$R" "$T/m/v5.sh" SITE_KIND=a
+R=$T/m-v5; v "$R" wc 230 1 0 0 1 "wc wc-api"; vrun "$R" "$T/m/v5.sh" SITE_KIND=a
 ok "MUTANT the requested-arm report check removed: a requested arm with no report ends rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
 vtot() { local kind=$1 arm=$2 total=$3 want=$4 R; R=$T/v-t-$kind-$arm-$total; v "$R" $arm $total 1 0 0 1; vrun "$R" "" SITE_KIND=$kind
   ok "MUST 12: $arm with $total tests on tier $kind: rc $want ($([ $want = 0 ] && echo MATCH || echo MISMATCH), the total follows the tier)" "$([ "$(cat "$R/rc")" = $want ] && echo 0 || echo 1)"; }
