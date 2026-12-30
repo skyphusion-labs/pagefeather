@@ -104,7 +104,8 @@ s = s.replace(CATCH, CATCH.replace("{\n", "{\n\t\t\t$this->pf_put_back(); // Bui
 QUERY = "\tpublic function query( string $query, ?int $fetch_mode = null, ...$fetch_mode_args ) {\n"
 if s.count(QUERY) != 1:
     fail("query() is there %d times, expected 1" % s.count(QUERY))
-WRAP = """\t/** Build-time patch (pagefeather#4863). */
+WRAP = """\t/** Build-time patch (pagefeather#4863). The attribute: as on the method it wraps, or PHP 8.1 prints a notice. */
+\t#[ReturnTypeWillChange]
 \tpublic function query( string $query, ?int $fetch_mode = null, ...$fetch_mode_args ) {
 \t\t$args = func_get_args();
 \t\tif ( null === $this->pf_kept && null === $this->pf_list ) {

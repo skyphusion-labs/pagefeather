@@ -187,6 +187,17 @@ test('build.sh runs the patch on the driver it ships', () => {
 	assert.match(readFileSync(here('../index/boot.mjs'), 'utf8'), /PHP_IN_DO === 'on' && ctx\.env\.DB_IN_DO === 'on'\) lines\.push\(`define\('JS_SQL_LIST', true\);`\)/);
 });
 
+// On the site, PHP prints a notice into the response: login and every header after it fail. run() below masks
+// deprecations and reads only its own lines, so no other test sees one.
+test('the patched driver and the PHP beside it load with no message at E_ALL', { skip }, () => {
+	for (const driver of ['unpatched', 'patched']) {
+		const files = [join(drivers[driver], 'wp-includes/database/load.php'), here('../php/d1-dialect.php'), here('../php/d1-pdo.php')];
+		const code = files.map((f) => `require ${JSON.stringify(f)};`).join('') + 'new ReflectionClass("WP_MySQL_On_SQLite");';
+		const r = spawnSync('php', ['-d', 'error_reporting=-1', '-d', 'display_errors=1', '-r', code], { encoding: 'utf8' });
+		assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', ''], driver);
+	}
+});
+
 test('the patch stops when its text is not there', { skip }, () => {
 	const file = join(drivers.patched, engineFile);
 	const patched = readFileSync(file, 'utf8');
