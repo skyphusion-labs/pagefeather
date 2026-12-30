@@ -41,8 +41,10 @@ commits of more than one author; each author signs their own commits. A `Co-Auth
 an AI tool needs no sign-off: a tool cannot make the statement, and the author does.
 
 The `dco` check reads every commit of your pull request. It skips a merge commit only when GitHub
-made it (the "update branch" button), and in a pull request from a fork not when a bot is its
-author. A merge that you make by hand needs your line:
+made it (the "update branch" button), and in a pull request from a fork only when the author is a
+person with a GitHub account. A merge that you make by hand needs your line. If that merge is your
+newest commit, run `git commit --amend -s`. If it is not, `git rebase --signoff <base>` removes the
+merge and applies your commits again, so you may have to solve conflicts again. For a new merge, use
 `git merge --signoff`. If the check is red:
 
 * To fix one commit: `git commit --amend -s`, then `git push --force-with-lease`.
@@ -51,8 +53,9 @@ author. A merge that you make by hand needs your line:
 **Bots** do not sign. The list is `dependabot[bot]`, `github-actions[bot]` and
 `pf-conformance-results[bot]`, and it applies only to a commit that GitHub made and verified. If a
 person rewrites a bot commit (a rebase, for example), that person signs it:
-`git rebase --signoff <base>`. In a pull request from a fork there is no bot exemption: each commit
-needs the line of its author.
+`git rebase --signoff <base>`. In a pull request from a fork, a commit with a bot author is always
+red, with or without a line. Commit the change under your own name; for your newest commit, run
+`git commit --amend --reset-author -s`.
 
 Commits that were merged before the check became required stay as they are.
 

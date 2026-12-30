@@ -14,6 +14,8 @@ import {
 	txnEndStrict, txnEnd, sqlStatement, sqlRun, dumpTo, importInto, dbping,
 } from '../index/db-bridge.mjs';
 import { END_FAIL_MESSAGE, UNDO_FAIL_MESSAGE } from '../fault-inject.mjs';
+import { createUndoLog, mayWrite, statementKind } from '../undo-log.mjs';
+import { routePhpMessage } from '../index/php-message.mjs';
 
 function fakeSql() {
 	const d = new DatabaseSync(':memory:');
@@ -142,13 +144,14 @@ test('sqlStatement and sqlRun: dbState.undoLog is read live, at each statement, 
 
 test('txnOp, txnRecover, txnEndStrict, txnEnd: they call the undo accessor they are given', async () => {
 	const calls = [];
-	const u = { txnOp: (...a) => (calls.push(['txnOp', a.length]), { ok: true }), recover: () => ({ req: 'r9', r2: ['k1', 'k2'] }), end: () => calls.push(['end']) };
+	const u = { txnOp: (...a) => (calls.push(['txnOp', a.length]), { ok: true }), recover: () => ({ req: 'r9', r2: ['k1', 'k2'] }), r2Deleted: (db, req) => calls.push(['r2Deleted', db, req]), end: () => calls.push(['end']) };
 	const undo = () => u;
 	assert.deepEqual(txnOp('db', 'st', { op: 'begin' }, undo), { ok: true });
 	const deleted = [];
 	const r = await txnRecover('db', 'st', undo, async (req, keys) => { deleted.push([req, keys]); return true; });
 	assert.deepEqual(r, { req: 'r9', r2: ['k1', 'k2'] });
 	assert.deepEqual(deleted, [['r9', ['k1', 'k2']]], 'the frame files go through the callback (#1039)');
+	assert.deepEqual(calls.filter((c) => c[0] === 'r2Deleted'), [['r2Deleted', 'db', 'r9']], 'and the label is set on the database of the recovery (#4997)');
 	const fault = createFaultState();
 	assert.equal(txnEndStrict('db', 'st', undo, fault), null);
 	txnEnd('db', 'st', undo, fault);
@@ -588,4 +591,94 @@ test('#3875 PhpRuntime rebuild and a peer in the same module start with clean st
 			assert.equal(current.purge.gatewayPurger, null);
 		}
 	} finally { hook.deregister(); }
+});
+
+// #5090: the word "returning" in a value, a comment or a quoted name is not a RETURNING clause.
+function wordSite() {
+	const { db, storage, raw } = fakeSql();
+	raw.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT, "returning" TEXT)');
+	raw.exec("INSERT INTO t (id, a) VALUES (1, 'x'), (2, 'y'), (3, 'z')");
+	const dbState = createDbState(); dbState.sqlStorage = storage; dbState.undoLog = createUndoLog({ frames: true, stats: {}, objectCacheDrop() {}, dropOptionsCache() {}, log() {} });
+	const fault = createFaultState(); const stats = newStats();
+	const run = (sql) => sqlStatement(db, { sql }, dbState, fault, stats, () => {});
+	return { run, db, storage, raw, undo: dbState.undoLog };
+}
+const WORDS = {
+	'a value': (w) => `'I am ${w} this'`,
+	'a value with a doubled quote': (w) => `'it''s ${w}'`,
+	'a value after a blob': (w) => `x'00ff' || ' ${w}'`,
+	'a comment': (w) => `'v' /* ${w} */`,
+	'a line comment': (w) => `'v' -- ${w}\n`,
+};
+
+for (const [where, value] of Object.entries(WORDS)) {
+	test(`#5090: the word in ${where}: insert, update, replace and delete answer their rows and insert id`, () => {
+		const { run, undo, db, storage } = wordSite();
+		const v = value('returning');
+		const all = () => [...db.exec('SELECT id, a FROM t ORDER BY id').raw()];
+		const before = all();
+		undo.arm(db, 'req-5090', storage);
+		for (const [sql, changes, id] of [
+			[`INSERT INTO t (a) VALUES (${v})`, 1, 4],
+			[`UPDATE t SET a = ${v} WHERE id = 1`, 1, 0],
+			[`REPLACE INTO t (id, a) VALUES (9, ${v})`, 1, 9],
+			[`DELETE FROM t WHERE id = 2 AND ${v} IS NOT NULL`, 1, 0],
+		]) {
+			const r = run(sql);
+			assert.deepEqual([r.ok, r.changes, r.last_row_id, r.rows], [true, changes, id, []], sql);
+		}
+		// The four writes are in the request frame: its rollback gives the first rows back.
+		assert.notDeepEqual(all(), before);
+		undo.rollbackFrame(db, storage);
+		assert.deepEqual(all(), before);
+	});
+}
+
+test('#5090: the word in a quoted column name answers rows and the insert id', () => {
+	const { run } = wordSite();
+	for (const name of ['"returning"', '`returning`', '[returning]']) {
+		const r = run(`INSERT INTO t (${name}) VALUES ('1')`);
+		assert.deepEqual([r.changes, r.last_row_id > 3], [1, true], name);
+		assert.equal(run(`UPDATE t SET ${name} = '2' WHERE id = ${r.last_row_id}`).changes, 1, name);
+		assert.equal(run(`DELETE FROM t WHERE ${name} = '2'`).changes, 1, name);
+	}
+});
+
+test('#5090: a SELECT of the word opens no frame, and a real RETURNING clause answers its rows as before', () => {
+	const { run } = wordSite();
+	assert.equal(mayWrite("SELECT 'returning'"), false);
+	for (const sql of ["INSERT INTO t (a) VALUES ('n') RETURNING a", "UPDATE t SET a = 'n' WHERE id = 1 returning a", "DELETE FROM t WHERE id = 4 RETURNING a", "REPLACE INTO t (id, a) VALUES (8, 'n')RETURNING a"]) {
+		const r = run(sql);
+		assert.deepEqual([r.ok, r.columns, r.rows, r.changes, r.last_row_id], [true, ['a'], [['n']], 0, 0], sql);
+		assert.equal(mayWrite(sql), true);
+	}
+});
+
+test('#5090: the verb behind WITH and behind a comment decides', () => {
+	const { run } = wordSite();
+	const ins = run("WITH c(v) AS (SELECT 'w') INSERT INTO t (a) SELECT v FROM c");
+	assert.deepEqual([ins.changes, ins.last_row_id], [1, 4]);
+	assert.equal(run('WITH c AS (SELECT 4 AS i) DELETE FROM t WHERE id IN (SELECT i FROM c)').changes, 1);
+	assert.deepEqual(run('WITH c AS (SELECT 1 AS i) SELECT i FROM c').rows, [[1]]);
+	assert.deepEqual(run('/* note */ -- more\n (SELECT 1) ').ok, false);
+	assert.deepEqual(run('/* note */ SELECT 2').rows, [[2]]);
+});
+
+test('#5090: a 1 MB value costs one pass, and an open quote or comment ends the scan', () => {
+	const big = `INSERT INTO t (a) VALUES ('${"returning ''".repeat(90000)}')`;
+	const t = process.hrtime.bigint();
+	assert.deepEqual(statementKind(big), { rows: false, insert: true, returning: false });
+	assert.ok(Number(process.hrtime.bigint() - t) < 1e9);
+	for (const open of ["DELETE FROM t WHERE a = 'returning", 'DELETE FROM t /* returning', 'DELETE FROM t -- returning']) assert.equal(statementKind(open).rows, false, open);
+});
+
+test('#5090: on the D1 binding, a write with the word runs as a write and answers its insert id', async () => {
+	const ran = [];
+	const stmt = { bind: () => stmt, run: async () => { ran.push('run'); return { meta: { changes: 1, last_row_id: 7 } }; }, raw: async () => { ran.push('raw'); return [['a']]; } };
+	const state = { runEpoch: 0, stats: newStats(), ENV: { DB: { prepare: () => stmt } }, phpLock: { progress() {} }, mailState: {}, dbState: {}, noteFailure() {} };
+	const send = async (sql) => JSON.parse(await routePhpMessage(state, JSON.stringify({ sql }), 0));
+	const write = await send("INSERT INTO t (a) VALUES ('I am returning this')");
+	assert.deepEqual([write.changes, write.last_row_id, ran], [1, 7, ['run']]);
+	await send("INSERT INTO t (a) VALUES ('x') RETURNING a");
+	assert.deepEqual(ran, ['run', 'raw']);
 });

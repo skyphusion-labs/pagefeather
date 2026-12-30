@@ -69,10 +69,10 @@ jobs:
       - name: The publish tooling tests, with a mutation per check shown red
         run: |
           set -euo pipefail
-          bash deploy/release/tests/npm-pin-test.sh
+          bash deploy/release/tests/npm-pin-test.sh --mutants
           bash deploy/release/tests/npm-pack-check-test.sh
-          bash deploy/release/tests/npm-publish-workflow-test.sh
-          bash deploy/release/tests/upload-assets-test.sh
+          bash deploy/release/tests/npm-publish-workflow-test.sh --mutants
+          bash deploy/release/tests/upload-assets-test.sh --mutants
       - name: Pin with a made-up digest (never attested, never published)
         run: |
           set -euo pipefail

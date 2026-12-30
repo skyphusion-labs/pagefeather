@@ -67,6 +67,11 @@ FLOOR_LINES = [
     "      - name: " + FLOOR_KEY,
     "        run: node tests/ci/node_floor.mjs",
 ]
+# The time limit of one test on Node 24 (pagefeather#5009): one value in the workflow env, passed by every `node --test` line
+# that runs on Node 24. Node 24 does not end a test that awaits a promise nobody settles; Node 22 does.
+LIMIT_LINE = "  NODE_TEST_LIMIT: --test-timeout=300000"
+NODE_TEST_LINE = re.compile(r"\bnode\b.*(?<!\S)--test(?![\w-])")
+LIMIT_USE = re.compile(r"\$NODE_TEST_LIMIT(?!\w)")
 RUNNER_SWITCHES = (
     # The runner switches that ci-rest-b2 makes and the two management parts repeat (#4432).
     "uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=24]",
@@ -591,6 +596,12 @@ def node_errs(p, job):
             else:
                 floor = True
             continue
+        if node in (NODE_RT, RUNNER_SWITCHES[0]):
+            for line in step_code(text).split("\n"):
+                if NODE_TEST_LINE.search(line) and not LIMIT_USE.search(line):
+                    errs.append("part %s step %r runs node --test on Node 24 with no time limit: write `node --test "
+                                "$NODE_TEST_LIMIT ...` (pagefeather#5009)" % (p, key))
+                    break
         rt, cli = runs_runtime(text), runs_cli(text)
         if rt and cli:
             errs.append("part %s step %r runs both runtime/tests and deploy, bin or the packed CLI: split it, the two "
@@ -643,23 +654,101 @@ def coverage_errs(jobs):
     return errs
 
 
+# Tests whose mutant part runs only with --mutants (#5046, #5050), so that a local run is not a mutation suite. Every workflow line that
+# runs one must pass the flag: without it the test passes and no mutant runs. For each file: the workflows that run it, and how many lines.
+_CI = {"ci.yml": 1}
+_NPM = {"npm-publish.yml": 1}
+MUTANT_TESTS = {
+    "deploy/azure-mysql/tests/site-db-test.py": _CI,
+    "deploy/release/tests/npm-pin-test.sh": _NPM,
+    "deploy/release/tests/npm-publish-workflow-test.sh": _NPM,
+    "deploy/release/tests/upload-assets-test.sh": {"npm-publish.yml": 1, "release-bundle.yml": 1},
+    "deploy/wfp/tests/account-resolve-test.sh": _CI,
+    "deploy/wfp/tests/down-saas-teardown-test.py": _CI,
+    "deploy/wfp/tests/ocv-install-test.sh": _CI,
+    "deploy/wfp/tests/saas-dispatcher-order-test.sh": _CI,
+    "deploy/wfp/tests/shared-dispatcher-test.py": _CI,
+    "deploy/wfp/tests/update-build0-test.sh": _CI,
+    "tests/ci/cibox_run_test.py": _CI,
+    "tests/ci/rehearsal_gate_test.py": _CI,
+    "tests/conformance/box-job-test.sh": _CI,
+    "tests/conformance/broker/run_tests.py": _CI,
+    "tests/conformance/serial-flow-test.py": _CI,
+    "tests/plugins/pc_deploy_row_test.py": _CI,
+    "tests/plugins/pc_test.py": _CI,
+}
+# A test file that reads the flag but is not run by a workflow line of its own: the entry that stands for it, or None when
+# tests/ci/cibox-run.sh passes the flag on the box (tests/ci/cibox_run_test.py pins that).
+MUTANT_ELSEWHERE = {
+    "tests/ci/cibox-run.sh": None,   # the script that passes the flag to the box tests (#5050)
+    "tests/ci/ci_split.py": None,
+    "tests/ci/ci_split_test.py": None,
+    "tests/conformance/broker/tests/test_scan.py": "tests/conformance/broker/run_tests.py",
+    "tests/plugins/pc1202-s2/s2-behaviour-test.sh": None,
+    "tools/box/tests/box-test.py": None,
+    "tools/box/tests/cf1209-test.py": None,
+    "tools/box/tests/np1209-test.py": None,
+}
+
+
+def mutant_flag_errs(flows):
+    """flows is {workflow name: text}. Each line that runs a MUTANT_TESTS file passes --mutants, and each workflow has exactly the lines
+    the table says. Comment lines and `paths:` filter entries do not count."""
+    errs = []
+    for path, wfs in sorted(MUTANT_TESTS.items()):
+        runner = {".py": "python3 -I ", ".sh": "(?:bash )?"}[os.path.splitext(path)[1]]
+        form = re.compile(r"(?:run: )?%s%s --mutants\Z" % (runner, re.escape(path)))
+        for name in sorted(set(flows) | set(wfs)):
+            runs = [l.strip() for l in code_lines(flows.get(name, "")) if path in l and not l.strip().startswith("- '")]
+            if len(runs) != wfs.get(name, 0) or not all(form.match(l) for l in runs):
+                errs.append("%s must run %s with --mutants on exactly %d line(s), or no mutant of it runs: %r" % (name, path, wfs.get(name, 0), runs))
+    return errs
+
+
+def mutant_list_errs(files):
+    """files is {repo path: text} of the test files. A file that reads --mutants must be in one of the two tables."""
+    errs = []
+    for path, text in sorted(files.items()):
+        code = [l for l in code_lines(text) if not l.lstrip().startswith("//")]
+        if any("--mutants" in l for l in code) and path not in MUTANT_TESTS and path not in MUTANT_ELSEWHERE:
+            errs.append("%s reads --mutants and is not in MUTANT_TESTS (tests/ci/ci_split.py): no check says that a workflow passes the flag" % path)
+    return errs
+
+
+def load_test_files():
+    out = {}
+    for top in ("deploy", "runtime", "tests", "tools"):
+        for d, dirs, names in os.walk(os.path.join(ROOT, top)):
+            dirs[:] = [x for x in dirs if x not in ("node_modules", "__pycache__", ".terraform")]
+            if "tests" not in os.path.relpath(d, ROOT).split(os.sep):
+                continue
+            for n in names:
+                if n.endswith((".py", ".sh", ".mjs", ".js")):
+                    p = os.path.join(d, n)
+                    out[os.path.relpath(p, ROOT).replace(os.sep, "/")] = open(p, encoding="utf-8", errors="replace").read()
+    return out
+
+
 def check(ci_text, others, baseline, nightly=None, plan=None):
     """others: {file name: text} of the other workflow files. plan: the part numbers of the box suite (default: read from the tree). Returns a list of failures."""
     errs = []
     if LINE_SEPARATORS.search(ci_text):
         errs.append("ci.yml has a line separator other than LF (U+2028, U+2029, U+0085 or a bare CR); the gate and YAML would read it differently")
     errs.extend(ascii_errs(ci_text))
+    errs.extend(mutant_flag_errs(dict(others, **{"ci.yml": ci_text})))
     if nightly is not None:
         errs.extend(nightly_errs(nightly))
     # Coverage inherits both blocks (#2843). Its job pin alone cannot see a
     # runtime override here. Allow a driver revision bump without a gate edit.
     lines = ci_text.split("\n")
-    for key, pattern in (("env", r"env:\n  SQLITE_DI_REF: [0-9a-f]{7,40}"),
+    for key, pattern in (("env", r"env:\n  SQLITE_DI_REF: [0-9a-f]{7,40}\n" + re.escape(LIMIT_LINE)),
                          ("permissions", r"permissions:\n  contents: read")):
         blocks = ["\n".join(code_lines("\n".join([lines[n]] + block_span(lines, n))))
                   for k, n in top_level_keys(ci_text) if k == key]
         if len(blocks) != 1 or not re.fullmatch(pattern, blocks[0]):
             errs.append("workflow %s must match %s so coverage inherits only the reviewed settings" % (key, pattern))
+    if len(re.findall(r"NODE_TEST_LIMIT\s*[:=]", "\n".join(code_lines(ci_text)))) != 1:
+        errs.append("NODE_TEST_LIMIT must be set once, in the workflow env; a job, step or command must not change it (pagefeather#5009)")
     if not triggers_ok(ci_text):
         errs.append("ci.yml triggers are not exactly pull_request, merge_group, one nightly schedule and workflow_dispatch; "
                     "a pull_request_target, a push, a workflow_run or a filter is refused")
@@ -806,7 +895,7 @@ def main(argv):
     ci = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8", newline="").read()  # newline="": a bare CR stays visible
     base = open(os.path.join(ROOT, "tests", "ci", "ci-steps-baseline.txt"), encoding="utf-8").read().split("\n")
     nightly = open(os.path.join(ROOT, ".github", "workflows", NIGHTLY_FILE), encoding="utf-8", newline="").read()
-    errs = check(ci, load_others(), base, nightly)
+    errs = check(ci, load_others(), base, nightly) + mutant_list_errs(load_test_files())
     jobs = parse(ci)
     n_steps = sum(len(j["steps"]) for k, j in jobs.items() if k not in EXEMPT)
     for e in errs:

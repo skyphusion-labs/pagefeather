@@ -327,7 +327,7 @@ async function abandonRun(info = {}) {
 	if (runRelease) { const release = runRelease; runRelease = null; release(); } // #3294 F4: nor its request as pending
 	endDbRun(dbHandler); // #1359: its connection is destroyed; before any await
 	let rb = null;
-	try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+	try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage, { ended: true }) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 	ocReqForget(oc, () => ENV);
 	mailState.tickMail = null;
 	cron.cronMoreGate = null;
@@ -430,7 +430,7 @@ const cronCtx = {
 	cron, oc, fault, stats, lfs, packs, WRITE_LOSS_EVENT, ENGINE_RECYCLE_MIB, OPCACHE_BOOT, PRIVATE: __private__dont__use,
 	getEnv: () => ENV, runEpoch: () => runEpoch, failureSeq: () => failureSeq,
 	withPhp: (fn, o) => withPhp(fn, o), dropRuntime: () => dropRuntime(), undo: (env) => undo(env), deleteFrameR2: (req, keys) => deleteFrameR2(req, keys),
-	setTickMail: (m) => { mailState.tickMail = m; }, pendingMail: () => mailState.pendingEmails,
+	noteFailure: (f) => noteFailure(f), setTickMail: (m) => { mailState.tickMail = m; }, pendingMail: () => mailState.pendingEmails,
 	takeSettle, // #5027
 };
 const remoteOn = () => Boolean(OPCACHE_REMOTE && ENV && ENV.OPCACHE_REMOTE !== 'off');

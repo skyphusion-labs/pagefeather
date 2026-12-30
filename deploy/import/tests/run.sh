@@ -401,6 +401,11 @@ check "emails: statuses after" "$(asq "$T/as.sqlite" "SELECT group_concat(action
 check "emails: nothing deleted" "$(asq "$T/as.sqlite" "SELECT COUNT(*) FROM wp_actionscheduler_actions")" "5"
 check "emails: one log row per canceled action" "$(asq "$T/as.sqlite" "SELECT group_concat(action_id, ' ') FROM (SELECT action_id FROM wp_actionscheduler_logs WHERE message LIKE '%#364%' ORDER BY action_id)")" "1 2 5"
 check "emails: a second run finds none" "$(python3 "$IMP/cancel-emails.py" "$T/as.sqlite" | tail -1)" "pending emails: 0 canceled"
+# Action Scheduler 4.2.0 (pagefeather#5066): the unique_key column. A canceled action lets its key go; the others keep theirs.
+mkas "$T/as.sqlite"
+asq "$T/as.sqlite" "ALTER TABLE wp_actionscheduler_actions ADD COLUMN unique_key TEXT; UPDATE wp_actionscheduler_actions SET unique_key = 'k' || action_id WHERE status = 'pending';"
+check "emails: with unique_key, the default cancels the pending emails" "$(python3 "$IMP/cancel-emails.py" "$T/as.sqlite" | tail -1)" "pending emails: 3 canceled"
+check "emails: a canceled action has no unique_key, a pending one keeps it" "$(asq "$T/as.sqlite" "SELECT group_concat(action_id || ':' || ifnull(unique_key, '-'), ' ') FROM (SELECT * FROM wp_actionscheduler_actions ORDER BY action_id)")" "1:- 2:- 3:- 4:k4 5:-"
 mkas "$T/as.sqlite"
 check "emails: --keep (IMPORT_KEEP_PENDING_EMAILS=1) keeps them" "$(python3 "$IMP/cancel-emails.py" "$T/as.sqlite" --keep | tail -1):$(asq "$T/as.sqlite" "SELECT COUNT(*) FROM wp_actionscheduler_actions WHERE status = 'pending'")" "pending emails: 3 kept (IMPORT_KEEP_PENDING_EMAILS=1):4"
 check "emails: --dry-run changes nothing" "$(python3 "$IMP/cancel-emails.py" "$T/as.sqlite" --dry-run | tail -1):$(asq "$T/as.sqlite" "SELECT COUNT(*) FROM wp_actionscheduler_actions WHERE status = 'pending'"):$(asq "$T/as.sqlite" "SELECT COUNT(*) FROM wp_actionscheduler_logs")" "pending emails: 3 would be canceled:4:0"
@@ -440,6 +445,23 @@ check "a emails: the log rows come after every CREATE TABLE" "$(python3 -c 'impo
 check "a emails: every statement passes the endpoint check" "$(node "$HERE/sqlimport-file.mjs" "$T/sql-import.mjs" "$T/em.jsonl" | tail -1)" "17 statements, 0 refused"
 emp emkeep --emails "$T/em.sqlite" --keep-emails
 check "a emails: --keep-emails (IMPORT_KEEP_PENDING_EMAILS=1) keeps them" "$(ems emkeep):$(emj emkeep emails pending):$(emj emkeep emails canceled):$(emj emkeep rows wp_actionscheduler_logs)" "1:pending 2:pending 3:complete 4:pending 5:failed 7:pending | :3:0:1"
+# Action Scheduler 4.2.0 (#5066): the unique_key column. A canceled action lets its key go; the others keep theirs.
+python3 - "$HERE/fixture-emails.sql" "$T/emuk.sql" <<'PY2'
+import re, sys
+s = open(sys.argv[1]).read()
+s = s.replace("`group_id` bigint unsigned NOT NULL DEFAULT '0',\n  PRIMARY KEY (`action_id`),", "`group_id` bigint unsigned NOT NULL DEFAULT '0',\n  `unique_key` varchar(191) DEFAULT NULL,\n  PRIMARY KEY (`action_id`),")
+head, sep, tail = s.partition("INSERT INTO `wpx_actionscheduler_actions` VALUES ")
+line, nl, rest = tail.partition("\n")
+line = re.sub(r"\((\d+),('.*?),(\d+)\)(?=[,;])", lambda m: "(%s,%s,%s,'k%s')" % (m[1], m[2], m[3], m[1]), line)
+open(sys.argv[2], "w").write(head + sep + line + nl + rest)
+PY2
+python3 "$IMP/mysql-prepare.py" "$T/emuk.sql" "$T/emuk.jsonl" --prefix wpx_ --to-prefix wp_ --flavour mysql --max-statement 1048576 --emails "$T/em.sqlite" > /dev/null
+check "a emails: a canceled action has no unique_key, the others keep theirs" "$(python3 - "$T/emuk.jsonl" <<'PY2'
+import json, re, sys
+L = [json.loads(l)["sql"] for l in open(sys.argv[1])]
+print(" ".join(a + ":" + k for s in L if "INTO `wp_actionscheduler_actions`" in s for a, k in re.findall(r"\((\d+),'woo[^)]*?,(NULL|'k\d+')\)", s)))
+PY2
+)" "1:NULL 2:NULL 3:'k3' 4:'k4' 5:'k5' 7:NULL"
 emp emoff
 check "a emails: without --emails nothing changes" "$(ems emoff):$(emj emoff emails)" "1:pending 2:pending 3:complete 4:pending 5:failed 7:pending | :null"
 python3 "$IMP/mysql-prepare.py" "$HERE/fixture.sql" "$T/emnone.jsonl" --prefix wpx_ --to-prefix wp_ --flavour mysql --max-statement 1048576 --emails "$T/fx.sqlite" > "$T/emnone.json"

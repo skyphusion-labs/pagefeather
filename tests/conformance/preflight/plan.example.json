@@ -1,5 +1,5 @@
 {
-  "round": "mr1214",
+  "round": "cqtest",
   "lanes": {
     "p": {
       "token_ttl_s": 76320,
@@ -31,16 +31,16 @@
     {
       "name": "p-approach-a",
       "lane": "p",
-      "box": "mr1214p-b01",
+      "box": "cqtestp-b01",
       "mysql_host": "mr1214p-mysql-1.mysql.database.azure.com",
       "token_life_reason": "three suite arms at 14400 s, one box for the whole row",
       "inputs": {
         "SITE_KIND": "approach-a",
-        "SITE_TAG": "mr1214p",
-        "SITE_WP": "mr1214pb01a",
-        "SITE_WC": "mr1214pb01b",
-        "SITE_WCAPI": "mr1214pb01c",
-        "SITE_STORE": "mr1214pb01d",
+        "SITE_TAG": "cqtestp",
+        "SITE_WP": "cqtestpb01a",
+        "SITE_WC": "cqtestpb01b",
+        "SITE_WCAPI": "cqtestpb01c",
+        "SITE_STORE": "cqtestpb01d",
         "MYSQL_PROVIDER": "azure",
         "WP_STORE": "preloaded",
         "ARMS": "wp wc wc-api",
@@ -50,15 +50,15 @@
     {
       "name": "w-b-dosql",
       "lane": "w",
-      "box": "mr1214w-b01",
+      "box": "cqtestw-b01",
       "token_life_reason": "three suite arms at 14400 s, one box for the whole row",
       "inputs": {
         "SITE_KIND": "b-dosql",
-        "SITE_TAG": "mr1214w",
-        "SITE_WP": "mr1214wb01a",
-        "SITE_WC": "mr1214wb01b",
-        "SITE_WCAPI": "mr1214wb01c",
-        "SITE_STORE": "mr1214wb01d",
+        "SITE_TAG": "cqtestw",
+        "SITE_WP": "cqtestwb01a",
+        "SITE_WC": "cqtestwb01b",
+        "SITE_WCAPI": "cqtestwb01c",
+        "SITE_STORE": "cqtestwb01d",
         "ARMS": "wp wc wc-api",
         "ARM_SECS": "14400"
       }

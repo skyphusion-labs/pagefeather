@@ -80,7 +80,7 @@ JOB_BODY = b"echo hi\n"
 
 def make_receipt_for(lanes, jobs=None, retries=0, mutate=None, files=None, hosts=None, shared=(), job_kinds=None):
     """A preflight receipt (the wrapper) in rollins's format for these lanes: jobs = {attempt: (box stem, body bytes)}. mutate(receipt_dict) may break it BEFORE the digest is made."""
-    jobs = jobs or {"a1": ("mr1214p-b01", JOB_BODY)}
+    jobs = jobs or {"a1": ("cqtestp-b01", JOB_BODY)}
     sha = par._sha
     rl = {n: {"account": l.account, "prefix": l.prefix, "retries": retries} for n, l in lanes._lanes.items()}
     caps = {"max_boxes": 12, "lanes": {n: {"max_boxes": l.max_boxes, "parallel": l.parallel} for n, l in lanes._lanes.items()}}
@@ -100,7 +100,7 @@ def make_receipt_for(lanes, jobs=None, retries=0, mutate=None, files=None, hosts
 
 
 class B4Case(unittest.TestCase):
-    TAG = "mr1214"
+    TAG = "cqtest"
     KEYS = ("S", "LOG", "INPUTS", "SPRINT", "JOB", "JOB_ACCT", "RESULTS_ACCT", "JOB_TOKEN_SHAPE", "ACCT_KEY", "OWN_IDS", "BASE_TOKEN_IDS", "BASE_PS_IDS", "SLEEP", "cf", "ps",
             "GROUPS", "ALLOW", "RESULTS_BUCKET", "LANES", "LANE", "PREFIX", "ZONE_ID", "RUN_ROOT", "MAX_BOXES", "PARALLEL")
 

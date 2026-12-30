@@ -11,7 +11,7 @@
 //   deleteFrameR2, withPhp, noteFailure   callbacks: they stay in index.js (R2 and run control are later steps).
 //   stats    the isolate counters object (mutated, never rebound).
 import { runBound } from '../db-lifecycle.mjs';
-import { createUndoLog } from '../undo-log.mjs';
+import { createUndoLog, statementKind } from '../undo-log.mjs';
 import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } from '../fault-inject.mjs';
 import { objectCacheDrop, ocReqForget } from './object-cache.mjs';
 import { ocGroupOf, dbTableOf, sqlParams, sqlRow, sqlChanges, quoteId } from './pure.mjs';
@@ -112,7 +112,8 @@ export function txnOp(db, storage, op, undo) {
 export async function txnRecover(db, storage, undo, deleteFrameR2) {
 	try {
 		const r = undo().recover(db, storage);
-		if (r && r.r2 && r.r2.length) await deleteFrameR2(r.req, r.r2); // #1039: the dead request's files go with its rows
+		// #4997: in the PhpRuntime constructor dbState has no database yet, so the label is set on this one.
+		if (r && r.r2 && r.r2.length && (await deleteFrameR2(r.req, r.r2))) undo().r2Deleted(db, r.req); // #1039: the dead request's files go with its rows
 		return r;
 	} catch (e) {
 		console.error(JSON.stringify({ m: 'txn', recoverFailed: String((e && e.message) || e).slice(0, 200) }));
@@ -282,10 +283,10 @@ export function sqlStatement(db, m, dbState, fault, stats, noteFailure) {
 }
 // One statement and its reply; rowsWritten is what the storage counted, for the undo log's no-op check.
 export function sqlRun(db, m, params, dbState, stats) {
-	const returnsRows = /^\s*(SELECT|PRAGMA|WITH|VALUES|EXPLAIN)\b/i.test(m.sql) || /\bRETURNING\b/i.test(m.sql);
+	const kind = statementKind(m.sql);
 	let reply;
 	let rowsWritten = 0;
-	if (returnsRows) {
+	if (kind.rows) {
 		const cur = db.exec(m.sql, ...params);
 		const rows = [...cur.raw()];
 		// Billed units (Durable Objects pricing): rows read and written.
@@ -306,7 +307,7 @@ export function sqlRun(db, m, params, dbState, stats) {
 			rowsWritten = cur.rowsWritten;
 			if (dbState.undoLog) dbState.undoLog.afterStatement(db, m.sql, cur.rowsWritten);
 		});
-		const insert = changes > 0 && /^\s*(INSERT|REPLACE)\b/i.test(m.sql);
+		const insert = changes > 0 && kind.insert;
 		reply = { ok: true, columns: [], rows: [], changes, last_row_id: insert ? db.exec('SELECT last_insert_rowid()').raw().next().value[0] : 0 };
 	}
 	return { reply, rowsWritten };

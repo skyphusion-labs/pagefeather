@@ -143,7 +143,7 @@ class Preflight(B4Case):
         for lane in ("p", "w"):
             self.lane(lane)
             self.arm()
-            self.arm_kinds(self.kinds, {"a1": ("mr1214%s-b01" % lane, JOB_BODY)})
+            self.arm_kinds(self.kinds, {"a1": ("cqtest%s-b01" % lane, JOB_BODY)})
             kinds = self.run_pf()
             self.assertEqual(sorted(kinds), ["k1"]); self.assertEqual(b.JOB, lane)
             self.assertEqual(b.JOB_ACCT, PAID); self.assertNotEqual(b.RESULTS_ACCT, b.JOB_ACCT)
@@ -168,22 +168,22 @@ class Preflight(B4Case):
 
     def test_an_azure_job_with_a_host_and_its_file_starts(self):
         """The control of the four tests below: the good world passes, so a refusal there is the defect under test and nothing else."""
-        self.arm_azure({"a1": ("mr1214p-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ})
+        self.arm_azure({"a1": ("cqtestp-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ})
         self.assertEqual(sorted(self.run_pf()), ["k1", "k2"])
 
     def test_retired_shared_input_refuses_even_with_a_valid_server_input(self):
-        self.arm_azure({"a1": ("mr1214p-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ})
+        self.arm_azure({"a1": ("cqtestp-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ})
         b.INPUTS["azure-admin.env"] = b.INPUTS["azure-admin-mr1214p-mysql-1.env"]
         self.assertIn("azure-admin.env", self.refuses("retired shared input"))
 
     def test_a_server_from_the_other_lane_refuses_at_start(self):
-        self.arm_azure({"a1": ("mr1214p-b01", JOB_BODY)}, {"a1": "mr1214w-mysql-1" + self.AZ},
+        self.arm_azure({"a1": ("cqtestp-b01", JOB_BODY)}, {"a1": "mr1214w-mysql-1" + self.AZ},
                        files=("mr1214w-mysql-1",))
         self.assertIn("lane", self.refuses("lane p with a lane w server"))
 
     def test_a_host_bound_in_the_receipt_with_no_server_file_refuses_the_start(self):
         """ernst #2665 SHOULD 3 (mutant M9, the loop that loads the server files replaced by pass): every host of the lane needs its own file, the second one too."""
-        jobs = {"a1": ("mr1214p-b01", JOB_BODY), "a2": ("mr1214p-b02", JOB_BODY)}
+        jobs = {"a1": ("cqtestp-b01", JOB_BODY), "a2": ("cqtestp-b02", JOB_BODY)}
         hosts = {"a1": "mr1214p-mysql-1" + self.AZ, "a2": "mr1214p-mysql-2" + self.AZ}
         self.arm_azure(jobs, hosts, files=("mr1214p-mysql-1",))
         self.assertIn("azure-admin-mr1214p-mysql-2.env", self.refuses("the second server has no file"))
@@ -194,9 +194,9 @@ class Preflight(B4Case):
 
     def test_an_azure_job_with_no_host_refuses_at_the_start_not_at_the_mint(self):
         """ernst #2665 SHOULD 4: a mint refusal halts every lane on the account, so the start refuses. A host on a job whose kind is not azure refuses too."""
-        jobs = {"a1": ("mr1214p-b01", JOB_BODY), "a2": ("mr1214p-b02", JOB_BODY)}
+        jobs = {"a1": ("cqtestp-b01", JOB_BODY), "a2": ("cqtestp-b02", JOB_BODY)}
         self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ})   # a2 is azure (k1) and has no host
-        self.assertIn("mr1214p-b02", self.refuses("an azure job with no host"))
+        self.assertIn("cqtestp-b02", self.refuses("an azure job with no host"))
         self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ, "a2": "mr1214p-mysql-2" + self.AZ}, files=("mr1214p-mysql-1", "mr1214p-mysql-2"), job_kinds={"a1": "k1", "a2": "k2"})
         self.assertIn("not azure", self.refuses("a host on a job of a plain kind"))
         self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ}, job_kinds={"a1": "k1", "a2": "k2"})
@@ -204,18 +204,18 @@ class Preflight(B4Case):
 
     def test_the_start_reads_a_jobs_kind_from_assign_json_not_from_the_receipt_site_kind(self):
         """mr1214 live (both lane brokers refused at start: job p-approach-a, kind 'approach-a' is not azure): the receipt holds the SITE_KIND per job, kinds.json is keyed by the lead's kind names, and several kinds share one SITE_KIND. The job's kind is assign.json's."""
-        jobs = {"a1": ("mr1214p-b01", JOB_BODY), "a2": ("mr1214p-b02", JOB_BODY)}
+        jobs = {"a1": ("cqtestp-b01", JOB_BODY), "a2": ("cqtestp-b02", JOB_BODY)}
         self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ}, assign={"a1": "k1", "a2": "k2"}, site_kinds={"a1": "approach-a", "a2": "approach-a"})
         self.assertEqual(sorted(self.run_pf()), ["k1", "k2"])   # one SITE_KIND, an azure kind with its host and a plain kind without: green
         self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ, "a2": "mr1214p-mysql-2" + self.AZ}, files=("mr1214p-mysql-1", "mr1214p-mysql-2"), assign={"a1": "k1", "a2": "k2"}, site_kinds={"a1": "approach-a", "a2": "approach-a"})
         self.assertIn("not azure", self.refuses("a host on a job whose ASSIGNED kind is plain"))
         self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ}, assign={"a1": "k1", "a2": "k1"}, site_kinds={"a1": "approach-a", "a2": "approach-a"})
-        self.assertIn("mr1214p-b02", self.refuses("an ASSIGNED azure kind with no host"))
+        self.assertIn("cqtestp-b02", self.refuses("an ASSIGNED azure kind with no host"))
 
     def test_azure_assignment_requires_a_mysql_site_kind(self):
         for tier in ("b-dosql", "paid-dosql", "unknown", "a", "approach-a"):
             with self.subTest(tier=tier):
-                self.arm_azure({"a1": ("mr1214p-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ},
+                self.arm_azure({"a1": ("cqtestp-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ},
                                site_kinds={"a1": tier})
                 if tier in ("a", "approach-a"):
                     self.assertEqual(sorted(self.run_pf()), ["k1", "k2"])
@@ -224,7 +224,7 @@ class Preflight(B4Case):
 
     def test_a_job_of_this_lane_with_no_usable_assign_entry_refuses_the_start(self):
         """Fail closed: no assign entry, or an assigned kind that kinds.json does not define, is refused at the start (never a skipped check)."""
-        jobs = {"a1": ("mr1214p-b01", JOB_BODY)}
+        jobs = {"a1": ("cqtestp-b01", JOB_BODY)}
         self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ}, assign={})
         self.assertIn("assign.json", self.refuses("no assign entry"))
         self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ}, assign={"a1": "nokind"})
@@ -233,7 +233,7 @@ class Preflight(B4Case):
         self.assertEqual(sorted(self.run_pf()), ["k1", "k2"])   # the control
 
     def test_an_azure_job_of_another_lane_does_not_need_a_host_in_this_lane(self):
-        self.arm_azure({"a1": ("mr1214p-b01", JOB_BODY), "a2": ("mr1214w-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ})   # a2 is lane w's: its host is lane w's check
+        self.arm_azure({"a1": ("cqtestp-b01", JOB_BODY), "a2": ("cqtestw-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ})   # a2 is lane w's: its host is lane w's check
         self.assertEqual(sorted(self.run_pf()), ["k1", "k2"])
 
     def test_no_receipt_no_start(self):
@@ -286,7 +286,7 @@ class Preflight(B4Case):
         self.assertIn("hyperdrive_guard", msg); self.assertIn(H("1")[:8], msg)
 
     def test_a_leftover_box_of_the_lane_refuses_the_start(self):
-        self.arm(); b.vultr_leftovers = lambda stem=None: {"instances": ["mr1214p-b09"], "firewall_groups": []}
+        self.arm(); b.vultr_leftovers = lambda stem=None: {"instances": ["cqtestp-b09"], "firewall_groups": []}
         self.assertIn("leftovers", self.refuses("a Vultr leftover"))
 
     def test_accepted_ca_certificate_does_not_stop_the_start_and_is_logged_loudly(self):

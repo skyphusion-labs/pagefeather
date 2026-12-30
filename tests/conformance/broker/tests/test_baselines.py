@@ -4,7 +4,7 @@ import unittest.mock
 from _h import b, par, mk, B4Case, FakeCF, ok, state, make_inv, routes_for, H, PAID, FREE, OUT
 
 SHAPE = os.path.join(OUT, "tests", "shape")
-STEM = "mr1214p-b01"
+STEM = "cqtestp-b01"
 BV = {"names": {"scripts": {"resident"}, "r2": {"resbucket"}}, "ids": {}}   # a non-empty baseline view: the delete gate refuses an empty one (ernst #2559 finding 4)
 
 
@@ -102,11 +102,11 @@ class MakeLeadBaselines(B4Case):
     def test_a_baseline_that_holds_an_mr1214_name_or_a_results_bucket_refuses(self):
         """MUST 5 and MUST 8: a lane name in the baseline would be a name the sweep could judge; a results bucket on a lane account breaks the split."""
         files = with_extras(shape_files())
-        for key, item in (("32ce_scripts", {"id": "mr1214p-b01-x", "modified_on": "t", "etag": "e"}), ("32ce_scripts", {"id": "wp-wfp-mr1214wb03-x", "modified_on": "t", "etag": "e"}),
-                          ("32ce_kv", {"id": H("5"), "title": "site-mr1214lb01"}), ("32ce_vectorize", {"name": "mr1214p-b02"})):
+        for key, item in (("32ce_scripts", {"id": "cqtestp-b01-x", "modified_on": "t", "etag": "e"}), ("32ce_scripts", {"id": "wp-wfp-cqtestwb03-x", "modified_on": "t", "etag": "e"}),
+                          ("32ce_kv", {"id": H("5"), "title": "site-cqtestlb01"}), ("32ce_vectorize", {"name": "cqtestp-b02"})):
             f = copy.deepcopy(files); f[key].append(item)
             with self.assertRaises(mk.Refused, msg=item): mk.build_baseline(PAID, f, pfx="32ce")
-        f = copy.deepcopy(files); f["32ce_r2"].append({"name": "mr1214p-results"}); f["32ce_r2_current_counts"].append({"bucket": "mr1214p-results", "objects": 0})
+        f = copy.deepcopy(files); f["32ce_r2"].append({"name": "cqtestp-results"}); f["32ce_r2_current_counts"].append({"bucket": "cqtestp-results", "objects": 0})
         with self.assertRaises(mk.Refused): mk.build_baseline(PAID, f, pfx="32ce")
 
     def test_the_hyperdrive_host_is_required(self):
@@ -161,8 +161,8 @@ class LoadBaselines(B4Case):
             "no subscriptions": lambda lb: lb.pop("subscriptions"),
             "an empty plan": lambda lb: lb["subscriptions"].__setitem__(H("f"), ""),
             "the results bucket in the baseline": lambda lb: lb["r2"].__setitem__(b.RESULTS_BUCKET, 0),
-            "a sprint name in the baseline": lambda lb: lb["scripts"].__setitem__("mr1214p-b01-x", {"modified_on": "t", "etag": "e"}),
-            "a sibling lane name in the baseline": lambda lb: lb["kv"].__setitem__(H("5"), "mr1214wb03"),
+            "a sprint name in the baseline": lambda lb: lb["scripts"].__setitem__("cqtestp-b01-x", {"modified_on": "t", "etag": "e"}),
+            "a sibling lane name in the baseline": lambda lb: lb["kv"].__setitem__(H("5"), "cqtestwb03"),
         }
         for label, mut in cases.items():
             with self.assertRaises(b.Refused, msg=label):
@@ -202,20 +202,20 @@ class Compare(DiffCase):
 
     def test_new_lane_objects_are_swept_others_left(self):
         def m(a, l):
-            a["scripts"] += [{"id": "mr1214p-b01-x", "modified_on": "t", "etag": "e"}, {"id": "other", "modified_on": "t", "etag": "e"}]
-            a["hyperdrive"].append({"id": H("1"), "name": "wp-wfp-mr1214p-b01-hd", "origin": {"host": "h"}})
-            a["kv"].append({"id": H("2"), "title": "mr1214pb01kv"})
-            a["r2"]["buckets"] += [{"name": "pf-sa-mr1214p-b01-media"}, {"name": "mr1214p-b01-media"}, {"name": "stray"}]
-            a["d1"].append({"uuid": "d1-new", "name": "mr1214p-b01db"})
-            a["tokens"] += [{"id": H("3"), "name": "mr1214p-b01-cf", "policies": []}, {"id": H("4"), "name": "mr1214p-lead-key", "policies": []}]
+            a["scripts"] += [{"id": "cqtestp-b01-x", "modified_on": "t", "etag": "e"}, {"id": "other", "modified_on": "t", "etag": "e"}]
+            a["hyperdrive"].append({"id": H("1"), "name": "wp-wfp-cqtestp-b01-hd", "origin": {"host": "h"}})
+            a["kv"].append({"id": H("2"), "title": "cqtestpb01kv"})
+            a["r2"]["buckets"] += [{"name": "pf-sa-cqtestp-b01-media"}, {"name": "cqtestp-b01-media"}, {"name": "stray"}]
+            a["d1"].append({"uuid": "d1-new", "name": "cqtestp-b01db"})
+            a["tokens"] += [{"id": H("3"), "name": "cqtestp-b01-cf", "policies": []}, {"id": H("4"), "name": "cqtestp-lead-key", "policies": []}]
         rep = self.diff(m)
-        self.assertEqual(rep["to_delete"]["scripts"], ["mr1214p-b01-x"]); self.assertEqual(rep["left"]["scripts"], ["other"])
-        self.assertEqual(rep["to_delete"]["hyperdrive"], ["wp-wfp-mr1214p-b01-hd"])
-        self.assertEqual(rep["to_delete"]["kv"], ["mr1214pb01kv"])
-        self.assertEqual(sorted(rep["to_delete"]["r2"]), ["mr1214p-b01-media", "pf-sa-mr1214p-b01-media"]); self.assertEqual(rep["left"]["r2"], ["stray"])
-        self.assertEqual(rep["to_delete"]["d1"], ["mr1214p-b01db"])
-        self.assertEqual(rep["to_delete"]["tokens"], ["mr1214p-b01-cf"])
-        self.assertEqual(rep["left"]["tokens"], ["mr1214p-lead-key"])   # a name of the lane that is not a box token: class (d), left and a halt, never swept (ernst #2559 finding 2)
+        self.assertEqual(rep["to_delete"]["scripts"], ["cqtestp-b01-x"]); self.assertEqual(rep["left"]["scripts"], ["other"])
+        self.assertEqual(rep["to_delete"]["hyperdrive"], ["wp-wfp-cqtestp-b01-hd"])
+        self.assertEqual(rep["to_delete"]["kv"], ["cqtestpb01kv"])
+        self.assertEqual(sorted(rep["to_delete"]["r2"]), ["cqtestp-b01-media", "pf-sa-cqtestp-b01-media"]); self.assertEqual(rep["left"]["r2"], ["stray"])
+        self.assertEqual(rep["to_delete"]["d1"], ["cqtestp-b01db"])
+        self.assertEqual(rep["to_delete"]["tokens"], ["cqtestp-b01-cf"])
+        self.assertEqual(rep["left"]["tokens"], ["cqtestp-lead-key"])   # a name of the lane that is not a box token: class (d), left and a halt, never swept (ernst #2559 finding 2)
         self.assertFalse(rep["declared"].get("tokens"))
 
     def test_tokens_are_compared_by_id(self):
@@ -283,8 +283,8 @@ class Compare(DiffCase):
             self.assertEqual(rep["left"]["ca_certs"], [b.ACCEPTED_CA_NAME], label); self.assertFalse(rep["accepted"], label)
         rep = self.diff(lambda a, l: a["ca_certs"].extend([dict(ca), dict(ca, id="ca-10")]))
         self.assertEqual(rep["accepted"], [b.ACCEPTED_CA_NAME]); self.assertEqual(len(rep["left"]["ca_certs"]), 1)   # a second one of the same name is not accepted
-        rep = self.diff(lambda a, l: a["ca_certs"].append(dict(ca, name="mr1214p-b01-ca")))
-        self.assertEqual(rep["left"]["ca_certs"], ["mr1214p-b01-ca"])   # a CA is never swept, even with a lane name
+        rep = self.diff(lambda a, l: a["ca_certs"].append(dict(ca, name="cqtestp-b01-ca")))
+        self.assertEqual(rep["left"]["ca_certs"], ["cqtestp-b01-ca"])   # a CA is never swept, even with a lane name
 
     def test_a_baseline_certificate_with_the_accepted_name_blocks_the_acceptance(self):
         ca = {"id": "ca-9", "name": b.ACCEPTED_CA_NAME, "issuer": "CN=DigiCert Global Root G2", "serial_number": self.G2}
@@ -313,8 +313,8 @@ class Compare(DiffCase):
 
     def test_durable_object_namespaces(self):
         def m(a, l):
-            a["do"] = [{"id": "do-res", "script": "resident"}, {"id": "do-new", "script": "mr1214p-b01-x"}, {"id": "do-odd", "script": "stranger"}, {"id": "do-sib", "script": "mr1214w-b01-x"}]
-        rep = self.diff(m, scope=par.Scope("mr1214p-", STEM, self.lanes.others("mr1214p-")))
+            a["do"] = [{"id": "do-res", "script": "resident"}, {"id": "do-new", "script": "cqtestp-b01-x"}, {"id": "do-odd", "script": "stranger"}, {"id": "do-sib", "script": "cqtestw-b01-x"}]
+        rep = self.diff(m, scope=par.Scope("cqtestp-", STEM, self.lanes.others("cqtestp-")))
         self.assertEqual(rep["dependent"]["do"], ["do-new"]); self.assertEqual(rep["left"]["do"], ["do-odd"]); self.assertEqual(rep["declared"]["do"], ["do-sib"])
 
     def test_a_baseline_do_namespace_is_resident_and_a_new_one_is_judged_by_its_owner(self):   # pagefeather#3075
@@ -359,9 +359,9 @@ class Compare(DiffCase):
 
 class SubscriptionsAndTokens(DiffCase):
     def test_a_changed_subscription_is_a_non_clean_diff_never_swept(self):
-        def new(a, l): a["subscriptions"].append({"id": H("7"), "rate_plan": "mr1214p-plan", "state": "Paid"})   # a lane-looking name: still never swept
+        def new(a, l): a["subscriptions"].append({"id": H("7"), "rate_plan": "cqtestp-plan", "state": "Paid"})   # a lane-looking name: still never swept
         rep = self.diff(new)
-        self.assertEqual(rep["left"]["subscriptions"], ["mr1214p-plan"]); self.assertFalse(rep["to_delete"])   # a lane-looking name with no box shape: class (d) (ernst #2559 finding 2)
+        self.assertEqual(rep["left"]["subscriptions"], ["cqtestp-plan"]); self.assertFalse(rep["to_delete"])   # a lane-looking name with no box shape: class (d) (ernst #2559 finding 2)
         rep = self.diff(lambda a, l: a["subscriptions"].append({"id": H("7"), "rate_plan": "other-plan", "state": "Paid"}))
         self.assertEqual(rep["left"]["subscriptions"], ["other-plan"]); self.assertFalse(rep["to_delete"])
         rep = self.diff(lambda a, l: a["subscriptions"].pop())

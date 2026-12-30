@@ -229,6 +229,15 @@ class RepeatErrors(unittest.TestCase):
             for sha, length in (("a" * 64, 3), ("secret", None), ("unread", None)):
                 self.assertEqual(repeated(lines, full=lambda i: {"sha": "b" * 64 if i else sha, "length": 3 if i else length, "elements": ["x"]}), plain)
 
+    def test_a_section_that_the_strict_check_refuses_gives_no_word_from_its_lines(self):   # #4835: SR.section_ok in _arm
+        self.assertEqual(self.word([FIRST] * 5), "same error")
+        self.assertEqual(self.word([FIRST] * 5, first=("not-a-class", 12, FIRST[2])), "no first error")
+
+    def test_the_report_states_the_limits_of_the_words(self):   # #4835
+        text = VD.report("cq7k2m", repeated([FIRST] * 5))
+        self.assertIn("A test timeout with no place in the spec file can read \"same error\" when the test hung at another step", text)
+        self.assertIn("A name with fewer than 5 runs gets no word", text)
+
     def test_a_name_with_5_of_5_passes_has_no_word(self):
         self.assertEqual(repeated([], passed=5)["arms"][0]["errors"], [])
 

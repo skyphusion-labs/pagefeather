@@ -290,7 +290,9 @@ def report(tag, v):
         if len(left) > NAME_CAP:
             lines += ["", "%d more skipped names are not listed here." % (len(left) - NAME_CAP)]
     if any(e["errors"] for e in arms):
-        lines += ["", ONE_SITE + " \"same error\" means the same error class, line and filtered first line of the error as in the first run."]
+        lines += ["", ONE_SITE + " \"same error\" means the same error class, line and filtered first line of the error as in the first run."
+                  " A test timeout with no place in the spec file can read \"same error\" when the test hung at another step, because its first line is a fixed text."
+                  " A name with fewer than 5 runs gets no word, also when the summary file has lines of its failed repeats."]
     if held:
         lines += ["", "%d more names are not listed here. The run file docs/results/failures/%s.md holds every failed name." % (held, tag)]
     return "\n".join(lines) + "\n"

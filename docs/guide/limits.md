@@ -10,7 +10,7 @@ This page lists what does not work yet, or works only with care, so you can plan
 
 PlanetScale speed: [results](../results.md), sections "#1706 load on PlanetScale, approach A" and "#1819 load on PlanetScale, WfP kind a", and the "#1738 admin speed" rows.
 
-**Conformance for 0.8.0 (rounds cqjdbq and cqaxnr, 2026-12-25, [results](../results.md), the `#2548` rows with the boxes named below).** Each arm ran once, from a checkout of main (`c7ee6ba5` in cqjdbq, `fad7a247` in cqaxnr), not from the published package. The failures are not classified; their names are in [cqjdbq](../results/failures/cqjdbq.md) and [cqaxnr](../results/failures/cqaxnr.md).
+**Conformance for 0.8.0 (rounds cqjdbq and cqaxnr, 2026-12-25, [results](../results.md), the `#2548` rows with the boxes named below).** Each arm ran once, from a checkout of main (`c7ee6ba5` in cqjdbq, `fad7a247` in cqaxnr), not from the published package. The cause of each failure is not classified here. The [pinned baseline](../../tests/ci/name_baseline.json) gives a class to each name that it lists (by design, known or unstable). The names are in [cqjdbq](../results/failures/cqjdbq.md) and [cqaxnr](../results/failures/cqaxnr.md).
 - **Approach A** (`cqjdbqp-b01`): WordPress 103 of 118, WooCommerce 217 of 229, REST API 214 of 214.
 - **WfP kind a** (`cqjdbqw-b01`): WordPress 103 of 118, WooCommerce 216 of 229, REST API 214 of 214.
 - **WfP b-dosql** (`cqjdbqw-b02`): WordPress 103 of 118. That is one fewer than 0.7.2 (104, box `cq9wyew-b02`). The extra failure is the JPEG upload test. That test is unstable, and it also failed on 0.7.2 on the other three setups. The cause of this failure is not confirmed. ([#3700](https://github.com/skyphusion-labs/pagefeather/issues/3700)). WooCommerce was not run.
@@ -686,7 +686,7 @@ Use a read-only operation for GET. If an integration changes remote state, use a
 
 One transaction for a whole request cannot be built on this path: `BEGIN` is refused and `transactionSync` cannot span the awaits of a request. This was measured on a local workerd (wrangler 4.107.0, 2026-12-19), with the write path read at main `f0a90fff937e`. See the [#3177 comment](https://github.com/skyphusion-labs/pagefeather/issues/3177#issuecomment-7865716262) and the [results run](../results/runs/3177-commit-model.md).
 
-Mail is a remote action too. On b-dosql, when a cron run that sent mail from a WP-Cron event is rolled back, the event runs again and can send the same mail again (#4264).
+Mail is a remote action too. On b-dosql, the timed cron run keeps its earlier writes before it sends a mail, so a later failure does not run the event and its mail again (see below). A page request does not do this for mail.
 
 ### When a database statement fails on the platform (#3969)
 
@@ -697,14 +697,46 @@ On b-dosql, a failed statement on the platform, a write too, rolls back the data
 - After a sent outbound call with a method other than GET, HEAD or OPTIONS, an R2 copy or delete, or a message sent through the SMTP bridge, a failed write does not roll anything back. The other writes of the request stay, so the request can be kept in half. A failed read still rolls back the changes after the last commit point.
 - After a DDL statement, the DDL and the changes before it stay, and the answer is HTTP 500 with `x-write-loss: unknown` (#4569).
 - If the rollback after a failed write fails too, the writes are kept, the answer is HTTP 500 with `x-write-loss: unknown`, and the site continues.
-- If the rollback after a failed read fails, the site answers HTTP 503 until a recovery works.
-- A cron run always rolls back, also after it sent something. With request frames off, nothing is rolled back.
+- If the rollback after a failed read fails, that request gets HTTP 500 with `x-write-loss: unknown`, and the site answers HTTP 503 until a recovery works (#4887).
+- A request that is sent again can find the records of its first try. When the engine cannot read or delete them, it does not run PHP for that request: the answer is HTTP 503, and you can send it again (#4887).
+- A rollback also deletes the media files that the rolled-back writes made, image sizes and edited images too. It deletes no file when the request deleted, renamed or wrote over a file that it did not make itself, because a file of the request can then be the only copy (#4887). The database rows are still rolled back. So after a rename and a rollback, the file has its new name and the row has the old one.
+- A file also stays when the request made it after a commit point that kept database changes, for example the image sizes of an upload that was moved into place after a database write. A kept row can name that file (#4997). The rollback then deletes no file of the request.
+- When the engine cannot record a new file, or cannot store the mark of a changed file, it refuses the upload or the image size if a rollback point is open or the request already recorded a file. Else the change goes on. The mark is then stored with the next rollback point, and if it cannot be stored, the database write is refused.
+- An invoice PDF that the engine cannot record is not saved. The order does not fail for this: PHP gets no download link (#4887).
+- A file can also stay when the engine cannot record a new file or cannot delete one. A file that stays in the bucket is not removed later. When a file of a request can have stayed, the answer to that request does not say that nothing was saved.
+- The timed cron run has its own rule, below. With request frames off, nothing is rolled back.
 
 We tested this with an injected failure in a local test, not on a hosted site.
+
+### What a timed cron run keeps after a send (#4568)
+
+On b-dosql, one timed cron run does a few jobs: Action Scheduler actions and WP-Cron events. A failed database statement on the platform rolls the run back, so its jobs run again. A send changes this. A send is an outbound call with a method other than GET, HEAD or OPTIONS, an R2 copy or delete, or a mail.
+
+- Before the send, the engine keeps all that the run wrote so far. This includes the records of earlier jobs.
+- After the send, each write of the same job is saved at once, as in stock WordPress. A later failure or an isolate reset does not undo it.
+- The next job starts a new rollback point. A failure in it rolls back that job only, also when an earlier job sent something.
+- A run that kept writes after a send does not answer that it rolled back.
+- A rollback also deletes the media files that the rolled-back jobs made, image sizes and edited images too. If the engine cannot record a new file or cannot delete it, the run does not answer that it rolled back, and the file can stay in the bucket.
+- A file that is made after a boundary, with no database write after it, stays in the bucket after a failure. No database row names it.
+- A file that a job makes after its own send, or after another change that kept rows in the same job, is not deleted by a later failure. After such a file, the run deletes no file of its later jobs either, and it does not answer that it rolled back.
+- If the lock ends a run while it deletes these files, it deletes no more of them. They stay in the bucket. The run counts as failed, so the next run can come later.
+- A PHP transaction still works after a send: `ROLLBACK` undoes its own writes.
+
+What is not covered:
+
+- A failure or an isolate reset between the send and the write that records it repeats the send.
+- The same is true when the record is inside a PHP transaction that does not reach `COMMIT`.
+- A job that fails after its send stays half done. A WP-Cron event is already removed from the schedule, so it does not run again. An Action Scheduler action can stay `in-progress` and later be marked `failed`.
+- A GET call that changes data at another service is not a send.
+- The `/_runcron` operator command is a request, so it follows the page rules above.
+
+We tested this with a fake site and an injected failure, not on a hosted site. It is not yet measured with the real Action Scheduler.
 
 A full storage on a hosted site does not fail a statement. These rules do not apply to it. See [When the site storage is full](#when-the-site-storage-is-full).
 
 If the site database kept no write, the engine returns HTTP 503 with `x-sql-failure` and `x-write-loss: none`. Before PHP starts, a request refused because recovery is still pending gets `Retry-After: 5`. After PHP starts, only GET, HEAD and OPTIONS get that header and a request to try again in a few seconds.
+
+The engine keeps one row for each request in the table `_wp_frame`. A second attempt of a request has the same id, and the engine must delete the old row before PHP starts. When that delete fails and the row is there, or cannot be read, the request is refused. A stranded rollback or an unfinished clear of the undo log refuses requests too. In each of these cases the answer is HTTP 503 with `x-write-loss: none` when there is no row or the row proves a rollback; in each other case, and when the row cannot be read, it is HTTP 500 with `x-write-loss: unknown` and no `Retry-After` (#4887). So a request whose id has a kept row gets 500, also while recovery is pending. One case is known that these rules do not cover: the second send of a slow GET can answer that nothing was saved when the first send saved data (#5086). When the table cannot be read for good, pages and cron are refused. The log line is `frame-row-forget-failed`. We read this from the code and tested it with an injected failure. It is not measured on a hosted site.
 
 A REST request with `_method` or `X-HTTP-Method-Override` can run a write route even on GET. The engine treats a request with either override as one that can write (#4037). This covers every query name that PHP reads as `_method`, such as `.method` or `_method[]`, and every header spelling that PHP reads as `HTTP_X_HTTP_METHOD_OVERRIDE`. An override that names GET counts too.
 
@@ -721,6 +753,10 @@ This matters only when a frame is stranded with such a row and the site then run
 **What to do:** deploy the new release again (roll forward). Recovery then works. Do not edit or delete `_wp_undo`.
 
 The same can happen while one site's Durable Object moves between the two versions during a rollout. A frame that holds only INSERT rows also recovers on the older release. Measured in local workerd 1.20261208.1, not on a hosted site.
+
+### After a rollback to an older release, the file mark table counts as a site table (#4997)
+
+The engine keeps the file marks in the table `_wp_frame_mark`. A release without this table takes it for a table of the site. For example, its database export holds the table. **What to do:** deploy the new release again (roll forward), or restore the export to a site of the new build. We read this from the code. It is not measured on a hosted site.
 
 ### A very large row cannot be updated or deleted inside a request (#4356)
 

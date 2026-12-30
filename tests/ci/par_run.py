@@ -255,6 +255,14 @@ def main(argv=None, stdin=None):
     def finish(res):
         results[res[0]] = res
         print("%-7s %7.1fs rc=%-4s %s" % (res[4], res[3], res[2], res[1]))
+        if res[4] == "ok":   # #5050: a passing log is not printed, so its mutant count is printed here (a failed log is printed whole)
+            try:
+                with open(os.path.join(logdir, "%03d.log" % res[0]), encoding="utf-8", errors="replace") as fh:
+                    for line in fh:
+                        if line.startswith("mutants: "):
+                            print("        " + line.rstrip("\n"))
+            except OSError as e:
+                print("        (log unreadable: %s)" % e)
         sys.stdout.flush()
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.j) as ex:

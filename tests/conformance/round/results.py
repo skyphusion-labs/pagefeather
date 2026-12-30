@@ -522,7 +522,7 @@ def _old_list_ok(data, tag):
 
 def apply_readme(readme_text, results_text, rule_script=None, runs_dir=None, failures_tag=None, failures_dir=None, failures_text=None):
     """Runs tests/ci/readme_conformance.py (the one generator; the block is never typed by hand) on copies and returns the new README text. The run tag is added to the marker only when it is
-    not there AND the new results text has a row the generator reads for it (a canary changes nothing in the README, #4731). Exit 2 from the script (a row it cannot read) raises ValueError("README_GENERATOR").
+    not there AND the new results text has a row the generator reads for it (a canary changes no cell of the README, #4731; the generator can add a line for its new names, #4793). Exit 2 from the script (a row it cannot read) raises ValueError("README_GENERATOR").
     An older list that the strict reader refuses is not copied: its cell says that there is no name list, a fixed code goes to stderr, and the README check of the results PR stays red on the file (#4731).
     The generator also reads the run files of docs/results/runs/ (#2993), so it is told the real folder with --runs (pagefeather#3146): `runs_dir`, or by default docs/results/runs of the checkout this
     script sits in. The folder is read, never copied or written: COLLECT still writes only README.md and docs/results.md (MUST 24)."""

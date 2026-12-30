@@ -29,7 +29,7 @@ function ctx(over = {}) {
 		getEnv: () => state.env, runEpoch: () => state.epoch, failureSeq: () => state.seq,
 		withPhp: async (fn, o) => { calls.push(['withPhp', o]); return fn(); }, dropRuntime: () => calls.push('dropRuntime'),
 		deleteFrameR2: async () => {},
-		undo: () => ({ recover: () => { calls.push('recover'); return null; }, stranded: () => false, arm: (sql, id) => calls.push(['arm', sql, /^cron-\d+-[a-z0-9]+$/.test(id)]), end: () => calls.push('end'), rollbackFrame: () => ({ undone: 1, req: 'r' }), status: () => ({ state: 'rolled-back', points: 0 }) }),
+		undo: () => ({ recover: () => { calls.push('recover'); return null; }, stranded: () => false, arm: (sql, id) => calls.push(['arm', sql, /^cron-\d+-[a-z0-9]+$/.test(id)]), cronLeg: () => {}, end: () => calls.push('end'), rollbackFrame: () => ({ undone: 1, req: 'r' }), status: () => ({ state: 'rolled-back', points: 0 }) }),
 		setTickMail: (m) => { state.tickMail = m; calls.push(['tickMail', m === null ? 'null' : 'set']); },
 		...over,
 	};
@@ -238,8 +238,18 @@ async function endedAlarm(t, { at, frame, importing = false }) {
 	};
 	const php = {
 		[PRIVATE]: { HEAPU8: { length: 1048576 }, FS: { unlink() {} } },
-		run: async () => { runs++; end(); if (at === 'php.run throws') throw new Error('php died late'); return { text: '{"ran":[]}' }; },
+		run: async () => {
+			runs++;
+			// #4997: the run loses a write, and the lock ends it later, while its files are deleted.
+			if (at === 'the file delete') { x.stats.failures.push({ seq: 1, sql: 'UPDATE t', error: 'database or disk is full: SQLITE_FULL', src: 'storage' }); return { text: '{"ran":[]}' }; }
+			end(); if (at === 'php.run throws') throw new Error('php died late'); return { text: '{"ran":[]}' };
+		},
 	};
+	if (at === 'the file delete') {
+		const base = x.undo();
+		x.undo = () => ({ ...base, rollbackFrame: () => ({ undone: 1, req: 'r', r2: ['uploads/a.jpg'] }) });
+		x.deleteFrameR2 = async () => { end(); return true; };
+	}
 	const env = { SITE_ORIGIN: 'https://site.example', A_CRON: 'on', DB_IN_DO: frame ? 'on' : 'off', EMAIL: { send: async () => { sent++; } } };
 	const storage = {
 		sql, get: async (k) => values.get(k), put: async (k, v) => values.set(k, v), delete: async (k) => values.delete(k),
@@ -306,4 +316,42 @@ test('#5027 runCron: a failed last COMMIT is reported as a lost write, not as a 
 	const r = await settledLeg(async () => ({ text: '{"ran":[],"cleaned":true}', exitCode: 0 }), { failed: true, unknown: true, error: 'injected', errno: 2013 });
 	assert.deepEqual([r.out.cleaned, r.out.lostWrites], [false, 1]);
 	assert.ok(r.lines.some((l) => l.includes('write-loss') && l.includes('commit')));
+});
+
+test('#4997 the alarm: a leg that lost a write and is ended during the file delete is left unfinished', async (t) => {
+	const r = await endedAlarm(t, { at: 'the file delete', frame: true });
+	assert.deepEqual([r.values.get('purges').cron.deferred, r.values.get('purges').cron.lostWrites], ['ended', 1]);
+	assert.equal(r.values.get(CRON_RUN_KEY).done, false, 'the next run counts it as a death');
+	assert.equal(r.drops + r.calls.filter((c) => c === 'dropRuntime').length, 0, 'no runtime is dropped');
+	assert.equal(r.rt.bootPromise, 'next run');
+	assert.deepEqual([r.mailState.pendingEmails, r.sent], [[nextMail], 0]);
+});
+
+test('#4568 #4960 cronFrame: a mail that leaves after the lock ended the leg makes no commit point on the next run', async () => {
+	const { x, state } = ctx();
+	const commits = [];
+	const base = x.undo();
+	x.undo = () => ({ ...base, cronLeg() {}, commitPoint: (sql, kind) => commits.push(kind) });
+	const mail = {};
+	await cronFrame({ realTxn: true, env: {}, sql: 'SQL', storage: 'ST' }, async () => { mail.sending(); state.epoch++; mail.sending(); return {}; }, x, mail);
+	assert.deepEqual(commits, ['mail'], 'the send of the live leg only');
+});
+
+// No test builds the Worker's own cronCtx, and a merge can lose a key of it: cron.mjs calls each one only when something went wrong.
+test('#4568 #5027 index.js gives the cron context noteFailure and takeSettle', () => {
+	const literals = [...engineSrc().matchAll(/\nconst cronCtx = \{\n([\s\S]*?)\n\};\n/g)];
+	assert.equal(literals.length, 1, 'one cronCtx literal in the engine source');
+	const literal = literals[0][1];
+	const code = literal.replace(/\/\/[^\n]*/g, '');
+	assert.match(code, /\bnoteFailure:\s*\(f\) => noteFailure\(f\)/);
+	assert.match(code, /(^|[\s{,])takeSettle\s*,/);
+});
+
+test('#4887 cronFrame: a blocked log runs no PHP', async () => {
+	const { x } = ctx();
+	const base = x.undo();
+	x.undo = () => ({ ...base, blocked: () => true });
+	let ran = false;
+	const [out] = await quiet(() => cronFrame({ realTxn: true, env: {}, sql: 'SQL', storage: 'ST' }, async () => { ran = true; }, x));
+	assert.deepEqual([out, ran], [{ deferred: 'frame-stranded' }, false]);
 });

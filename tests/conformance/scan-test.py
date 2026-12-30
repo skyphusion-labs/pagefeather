@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """tests/conformance/scan.py (#1630, TM-WC1202 T14): the control fires, a broken scanner is caught by it, gather refuses a
 short secret, and the scan reports a file and a class but never a value."""
-import io, os, re, shutil, sys, tempfile
+import io, json, os, re, shutil, sys, tempfile
 from contextlib import redirect_stderr, redirect_stdout
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import redact, scan
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ci"))
+import failure_rows as FR
 fails = 0
 def ok(name, cond):
     global fails
@@ -53,6 +55,15 @@ redact.b64_alignments = lambda v: set()               # mutant: the 3-alignment 
 f4 = scan.control()
 redact.b64_alignments = real_al2
 ok("the control goes RED when the base64 alignment layer is removed (a 7-byte and a 6-byte user:value are named)", any("value-basic-b64-user7" in x for x in f4) and any("value-basic-b64-user6" in x for x in f4))
+# #4770: the control has its own canaries for the decoded names of a repeats file, so a dead decode or a dead refusal cannot pass it.
+real_dn = scan.decoded_names
+scan.decoded_names = lambda text: []                  # mutant: no name is read
+f8, rc8 = scan.control(), scan.main(["control"])
+scan.decoded_names = lambda text: real_dn(text) or []   # mutant: a name that cannot be decoded is no finding
+f9, rc9 = scan.control(), scan.main(["control"])
+scan.decoded_names = real_dn
+ok("the control goes RED when no name of a repeats file is decoded", rc8 == 3 and any("repeats-value.json" in x for x in f8) and any("repeats-shape.json" in x for x in f8))
+ok("the control goes RED when a name that cannot be decoded is no finding", rc9 == 3 and any("repeats-bad.json" in x for x in f9))
 d = tempfile.mkdtemp(prefix="scan-test-")
 try:
     open(os.path.join(d, "a.log"), "w").write("leak SECRETvalue_123456 here\n")
@@ -88,6 +99,37 @@ try:
     os.symlink(d, os.path.join(t2, "lndir")); os.mkfifo(os.path.join(t2, "p.log"))
     f2 = scan.scan_tree([t2], ())
     ok("scan_tree reports a directory symlink and a FIFO", f2.get("lndir") == ["symlink"] and f2.get("p.log") == ["not-a-regular-file"])
+    # #4770: a repeats file holds ESCAPED names; the scan searches each decoded name too. Every value here is made up.
+    made = "Made!Value@2026"
+    forms = redact.all_forms([made])
+
+    def repeats_file(text, name="repeats-wp.json"):
+        p = os.path.join(d, name)
+        open(p, "w").write(text)
+        return scan.scan_file(p, forms)
+
+    def doc(*names):
+        return json.dumps({"schema": 1, "names": [{"name": n, "runs": 0, "passed": 0, "reason": "short"} for n in names]}, indent=1) + "\n"
+
+    escaped = FR.encode_name("a.spec.js > D > rejects " + made)
+    ok("the fixture holds the value only in the escaped form", made not in doc(escaped) and not redact.mask_values(doc(escaped), forms)[1] and not redact.redact_text(doc(escaped))[1])
+    ok("a made value in the escaped form of a repeats name is a finding", repeats_file(doc(escaped)) == ["known-value"])
+    shape = FR.encode_name("a.spec.js > D > sends password: \x1b[31mMadePw99 here")
+    ok("a credential shape that only the decoded name has is a finding", not redact.redact_text(doc(shape))[1] and repeats_file(doc(shape)) == ["credential-shape"])
+    for label, text in (("a name that is not the escaped form", doc("a \\q")), ("an escape past U+10FFFF", doc("a \\U7fffffff")),
+                        ("a name that is not a string", doc(7)), ("a name over the cap", doc("a" * 601)), ("no name list", '{"schema": 1}\n'),
+                        ("an entry with no name", '{"names": [{}]}\n'), ("a file that is not JSON", "{\n"), ("one bad name after a good one", doc("ok", "a \\q"))):
+        ok("repeats: %s is a finding" % label, repeats_file(text) == ["name-not-decoded"])
+    ok("the value layer still reads the decoded names with the patterns off",
+       scan.scan_file(os.path.join(d, "repeats-wp.json"), forms, patterns=False) == ["name-not-decoded"]
+       and repeats_file(doc(escaped)) and scan.scan_file(os.path.join(d, "repeats-wp.json"), forms, patterns=False) == ["known-value"])
+    ok("a pattern does not run from one part of a name into the next",
+       repeats_file(doc(FR.encode_name("a.spec.js > sets cookie: x > a=b1234 here"))) == [])
+    ok("another JSON file is not read as a repeats file", repeats_file('{"a": 1}\n', "summary-wp.json") == [])
+    # no repeats file is committed yet, so the clean file is made from the real test names of the committed baseline
+    base = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ci", "name_baseline.json")))
+    names = sorted({e["name"] for suite in base["suites"].values() for e in suite})
+    ok("a clean repeats file with the %d names of the committed baseline passes" % len(names), len(names) > 20 and repeats_file(doc(*names)) == [])
 finally:
     shutil.rmtree(d, ignore_errors=True)
 print("%d failing case(s)" % fails); sys.exit(1 if fails else 0)

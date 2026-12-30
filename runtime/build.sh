@@ -151,6 +151,10 @@ PY
 # read-only after parse, so it is reused without cloning. x-ast-cache header
 # via php/ast-cache-stats.php; off per request with x-ast-cache-off (wp-config).
 python3 php/patch-ast-cache.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# pagefeather#4881: DELETE x FROM t AS x JOIN ... fails in the pinned driver.
+python3 php/patch-delete-alias.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# #5066: an upsert that changes nothing answers 0 rows and no insert id, as MySQL does.
+python3 php/patch-upsert-noop.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 fi
 cp php/wp-config.php "$wp/"
 

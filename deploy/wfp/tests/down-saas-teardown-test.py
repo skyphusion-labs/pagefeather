@@ -36,6 +36,8 @@ WFP = os.path.normpath(os.path.join(HERE, ".."))
 LIB = os.path.join(WFP, "lib.sh")
 NS = "wp-test"
 fails = 0
+MU = "--mutants" in sys.argv[1:]   # #5050: the mutants run only with --mutants, which CI passes
+seen_mutants = []   # every mutant of the list, run or left out
 routes = {}
 
 
@@ -307,6 +309,9 @@ src = open(LIB).read()
 
 
 def mutant(name, a, b):
+    seen_mutants.append(name)
+    if not MU:
+        return None
     assert src.count(a) == 1, name
     p = os.path.join(WFP, "lib.mutant-%s-%d.sh" % (name, os.getpid()))
     open(p, "w").write(src.replace(a, b, 1))
@@ -339,6 +344,9 @@ psrc = open(os.path.join(WFP, "shared_plan.py")).read()
 
 
 def pymutant(name, a, b):
+    seen_mutants.append(name)
+    if not MU:
+        return None
     assert psrc.count(a) == 1, name
     tag = "%s-%d" % (name, os.getpid())
     pp = os.path.join(WFP, "shared_plan.mutant-%s.py" % tag)
@@ -364,5 +372,6 @@ pymutant("matched-line-by-line", "for words in _diagnostics(stream.read()):", 'f
 pymutant("border-blocks-ignored", 'if "\\u2577" in text or "\\u2575" in text:', "if False:")
 pymutant("unbordered-errors-not-split", 'if re.match(r"\\s*(Error|Warning):", line):', "if not blocks:")
 
+print(("mutants: ran %d of %d in the list" % (len(seen_mutants), len(seen_mutants))) if MU else "mutants: left out %d (run with --mutants)" % len(seen_mutants))
 print("all passed" if fails == 0 else "%d failed" % fails)
 sys.exit(1 if fails else 0)

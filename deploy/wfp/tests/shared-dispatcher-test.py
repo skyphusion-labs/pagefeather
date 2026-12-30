@@ -23,6 +23,8 @@ WFP = os.path.normpath(os.path.join(HERE, ".."))
 PB = os.path.normpath(os.path.join(WFP, "..", "purge-budget"))
 NS, KV = "wp-wfp", "kv-mine"
 fails = 0
+MU = "--mutants" in sys.argv[1:]   # #5050: the mutants run only with --mutants, which CI passes
+seen_mutants = []   # every mutant of the list, run or left out
 state = {"deployments": (200, None), "version": (200, None)}
 
 
@@ -89,6 +91,9 @@ ok("another deployment's: the line names its namespace and site map and no token
 
 # mutants on a copy of the two files (the module finds binders.py at ../purge-budget)
 def mutant(name, a, b):
+    seen_mutants.append(name)
+    if not MU:
+        return None
     d = os.path.join(T, "m-" + name)
     os.makedirs(os.path.join(d, "wfp"))
     shutil.copytree(PB, os.path.join(d, "purge-budget"), ignore=shutil.ignore_patterns("__pycache__"))
@@ -109,5 +114,6 @@ def mutant(name, a, b):
 mutant("other-as-ours", '        return 1\n    print("none of', '        return 0\n    print("none of')
 mutant("unreadable-as-ours", '        return 2\n    ns = ', '        return 0\n    ns = ')
 mutant("empty-bindings-as-ours", 'cannot be told")\n    return 2', 'cannot be told")\n    return 0')
+print(("mutants: ran %d of %d in the list" % (len(seen_mutants), len(seen_mutants))) if MU else "mutants: left out %d (run with --mutants)" % len(seen_mutants))
 print("all passed" if fails == 0 else "%d failed" % fails)
 sys.exit(1 if fails else 0)

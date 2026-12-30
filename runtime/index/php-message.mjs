@@ -1,5 +1,5 @@
 // Routes messages from the current PHP run through the Worker’s handlers.
-import { r2op, noteStorageFailure } from './r2-ops.mjs';
+import { r2op, noteStorageFailure, recordNewFile } from './r2-ops.mjs';
 import { httpOp } from './http-op.mjs';
 import { cronMarkOf, cronFatalOf } from '../cron-health.mjs';
 import { aiAltOp, purgeZoneOp, browserRenderOp, turnstileOp, analyticsOp } from './service-ops.mjs';
@@ -9,6 +9,7 @@ import { sqlShape } from '../write-loss.mjs';
 import { MEMORY_RESET } from '../object-error.mjs';
 import { objectCacheOp } from './object-cache.mjs';
 import { countTable, txnOp, sqlStatement } from './db-bridge.mjs';
+import { statementKind } from '../undo-log.mjs';
 import { emailOp, mailDeadForHealth } from './email.mjs';
 import { pluginSmtp } from '../plugin-smtp.mjs';
 import { parseMessage } from '../runtime-guards.mjs';
@@ -34,7 +35,14 @@ export async function routePhpMessage(workerState, raw, epoch) {
 	if (m.pluginSmtp) {
 		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
 		const stopKeep = progressWhileInFlight(() => { if (epoch === workerState.runEpoch) phpLock.progress(); });
-		try { return JSON.stringify(await pluginSmtp(m.pluginSmtp, workerState.ENV, workerState.smtpDial, () => dbState.undoLog && dbState.undoLog.markSentOutside())); } finally { stopKeep(); }
+		try { return JSON.stringify(await pluginSmtp(m.pluginSmtp, workerState.ENV, workerState.smtpDial, () => {
+			try {
+				if (dbState.undoLog) dbState.undoLog.markSentOutside(dbState.sqlDb);
+			} catch (e) {
+				noteStorageFailure(noteFailure, 'smtp', e, [], 'smtp-commit-point-failed'); // #4568: nothing is sent; a plugin can ignore that
+				throw e;
+			}
+		})); } finally { stopKeep(); }
 	}
 	if (m.http) {
 		// bd1201 (#1571, ruling on R1584-ERNST finding 3): an outbound call in flight is PROGRESS until its own timeout (httpOp's AbortSignal.timeout),
@@ -80,6 +88,12 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		if (mailState.cronRunSink) await mailState.cronRunSink({ lastMark: { t: Date.now(), ...mk } });
 		return '1';
 	}
+	// #4568: a cron run starts its next job. Only for the run that sent it; outside a cron run the undo log does nothing.
+	if (m.cronBoundary) {
+		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
+		if (dbState.undoLog) dbState.undoLog.cronBoundary();
+		return '1';
+	}
 	if (m.cronFatal) {
 		const f = cronFatalOf(m.cronFatal);
 		console.log(JSON.stringify({ m: 'cron', fatal: 'php', ...f }));
@@ -111,7 +125,7 @@ export async function routePhpMessage(workerState, raw, epoch) {
 	if (m.turnstile) return JSON.stringify(await turnstileOp(m.turnstile, workerState.ENV, stats, turnstileSlot));
 	if (m.analytics) return JSON.stringify(analyticsOp(m.analytics, workerState.ENV, stats));
 	if (m.purgeZone) return JSON.stringify(await purgeZoneOp(m.purgeZone, workerState.ENV, stats));
-	if (m.browserRender) return JSON.stringify(await browserRenderOp(m.browserRender, workerState.ENV, stats));
+	if (m.browserRender) return JSON.stringify(await browserRenderOp(m.browserRender, workerState.ENV, stats, (key) => recordNewFile(key, r2State, undefined, () => epoch === workerState.runEpoch))); // #4997; #4887: a refused record degrades the invoice, never the order
 	if (m.cache === 'purge') {
 		purge.purgeRequested = true;
 		// #704: why edge-cache.php asked (a hook and a name only), once per distinct reason in a request.
@@ -185,7 +199,7 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		// read them back as a PHP array, a fatal error on activation.)
 		const params = (m.params || []).map((v) => (v && typeof v === 'object' && typeof v.$b === 'string' ? b64decode(v.$b).buffer : v));
 		const stmt = workerState.ENV.DB.prepare(m.sql).bind(...params);
-		const returnsRows = /^\s*(SELECT|PRAGMA|WITH|VALUES|EXPLAIN)\b/i.test(m.sql) || /\bRETURNING\b/i.test(m.sql);
+		const returnsRows = statementKind(m.sql).rows;
 		let reply;
 		if (returnsRows) {
 			const [columns, ...rows] = await stmt.raw({ columnNames: true });

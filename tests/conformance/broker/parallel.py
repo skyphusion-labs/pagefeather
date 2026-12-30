@@ -27,9 +27,10 @@ The stable API (a change to a name or a signature here is a change to the prefli
 """
 import base64, datetime, hashlib, json, os, re, urllib.parse
 
-SPRINT = "mr1214"
-# Inventory and baseline checks recognize the retired sprint tag. Delete gates require OWNED_STEM_RE.
-TAG_PAT = r"(?:mr1214|cq[a-z0-9]{4})"
+TAG_PAT = r"cq[a-z0-9]{4}"                                     # the tag of a round; there is no other tag and no default one
+# Only the shape check of names (round_shaped, for check_baseline_clean) knows the tag of the closed sprint mr1214: a leftover of it on an account is not a
+# resident, so START still refuses it. No delete gate, box stem or lane prefix accepts it (#4779).
+SHAPE_TAG_PAT = r"(?:mr1214|cq[a-z0-9]{4})"
 TAG_RE = re.compile(r"^cq[a-z0-9]{4}$")                       # the per-run tag of an automated round
 PREFIX_RE = re.compile(r"^" + TAG_PAT + r"[a-z]-$")          # a lane prefix: the tag, the letter that is the lane, the dash ends it (MUST 2)
 STEM_RE = re.compile(r"^(" + TAG_PAT + r"[a-z]-)b([0-9]{2})$")   # a box stem: lane prefix + run id (MUST 3)
@@ -39,7 +40,7 @@ ACCOUNT_RE = re.compile(r"^[0-9a-f]{32}$")
 LIVE_SERVER = "pf-mysql-test"
 AZURE_DOMAIN = ".mysql.database.azure.com"
 SPRINT_SERVERS = ("mr1214p-mysql-1", "mr1214p-mysql-2", "mr1214w-mysql-1", "mr1214w-mysql-2", "mr1214w-mysql-3")
-SPRINT_HOST_LANE = {server + AZURE_DOMAIN: server[len(SPRINT)] for server in SPRINT_SERVERS}
+SPRINT_HOST_LANE = {server + AZURE_DOMAIN: server.partition("-")[0][-1] for server in SPRINT_SERVERS}
 SPRINT_AZURE_HOSTS = frozenset(SPRINT_HOST_LANE)
 LEGACY_LATENCY_HOST = "rc1212-mysql" + AZURE_DOMAIN
 PARALLEL_BOX_CAP = 3
@@ -95,7 +96,7 @@ LEADS = ("", "site-", "wp-", "wp-wfp-", "wp-wfp-probe-", "pf-sa-")   # the six l
 
 
 def _compact(s):
-    """mr1214p-b07 -> mr1214pb07: box-job.sh builds SITE_WP/SITE_WC/SITE_WCAPI/SITE_STORE inputs like mr1214pb01a (its SITE_TAG pattern has no hyphen), so a name carries the stem either way."""
+    """cq7k2mp-b07 -> cq7k2mpb07: box-job.sh builds SITE_WP/SITE_WC/SITE_WCAPI/SITE_STORE inputs like cq7k2mpb01a (its SITE_TAG pattern has no hyphen), so a name carries the stem either way."""
     return s.replace("-", "")
 
 
@@ -105,7 +106,7 @@ def _form_prefixes(stem):
 
 
 def _starts(name, pfx):
-    """name starts with pfx, and (when pfx ends in a run-id digit) is not a longer run id: mr1214p-b07 owns mr1214p-b07-x and mr1214pb07a but NOT mr1214p-b070."""
+    """name starts with pfx, and (when pfx ends in a run-id digit) is not a longer run id: cq7k2mp-b07 owns cq7k2mp-b07-x and cq7k2mpb07a but NOT cq7k2mp-b070."""
     if not name.startswith(pfx):
         return False
     if pfx and pfx[-1].isdigit() and len(name) > len(pfx) and name[len(pfx)].isdigit():
@@ -137,12 +138,12 @@ def prefix_shaped(prefix, name):
     return any(name.startswith(lead + prefix) or name.startswith(lead + prefix[:-1] + "b") for lead in LEADS)
 
 
-def mr1214_shaped(name):
+def round_shaped(name):
     """A name of any round-tag shape (mr1214 or cq<4>): a lane prefix (hyphen or not) after one of the six leads."""
     if not isinstance(name, str):
         return False
     # This refusal also catches lookalike names. It never grants ownership.
-    return any(re.match(r"^" + re.escape(lead) + TAG_PAT + r"[a-z](?:-|b\d\d)", name) for lead in LEADS)
+    return any(re.match(r"^" + re.escape(lead) + SHAPE_TAG_PAT + r"[a-z](?:-|b\d\d)", name) for lead in LEADS)
 
 
 
@@ -207,7 +208,7 @@ class Scope:
 
     def is_declared_other(self, name):
         """Class (b): a declared prefix of another lane or user, or (in a box scope only) a name in the exact shape of ANOTHER box of this lane: not judged, never deleted.
-        A name of this lane's own prefix that has no box shape (mr1214p-zzz, mr1214pbanana, wp-mr1214p-x, mr1214p-b1) is NOT class (b): no box owns it, so it is class (d),
+        A name of this lane's own prefix that has no box shape (cq7k2mp-zzz, cq7k2mpbanana, wp-cq7k2mp-x, cq7k2mp-b1) is NOT class (b): no box owns it, so it is class (d),
         left and a halt (MUST 6). In the lane-wide scope every box shape of the lane is owned, so no name of the own prefix is class (b) there (ernst #2559 finding 2)."""
         if self.owns(name):
             return False
@@ -235,7 +236,7 @@ def classify(scope, baseline, kind, name, oid=None):
 
 def check_baseline_clean(baseline_names, prefixes):
     """MUST 5: a baseline that already holds a name of any mr1214 shape refuses the start (a resident named like a box would be judged as the box's). baseline_names: iterable of names."""
-    bad = sorted(n for n in baseline_names if mr1214_shaped(n) or any(prefix_shaped(p, n) for p in prefixes))
+    bad = sorted(n for n in baseline_names if round_shaped(n) or any(prefix_shaped(p, n) for p in prefixes))
     if bad:
         raise Refused("the baseline holds %d name(s) of an mr1214 shape (first: %s): refusing to start" % (len(bad), bad[0]))
 
@@ -455,18 +456,18 @@ def _int(v, what, lo=1, hi=99):
 
 def parse_lanes(obj):
     """The strict lanes schema 2 (config.lanes_obj builds it in process; nothing is read from outside the repo and the environment). Every refusal of MUST 2, 8 and 10 is here:
-    {"schema": 2, "tag": "cqXXXX" | "mr1214",
+    {"schema": 2, "tag": "cqXXXX",
      "accounts": {"<32hex>": {"token_shape": "account", "zone_id": "<32hex>"|null}},
      "results": {"account": "<32hex>", "buckets": {"<lane letter>": "<bucket name>"}},
      "lanes": {"<letter>": {"account", "prefix": "<tag><letter>-", "max_boxes", "parallel", "zone": bool}},
      "declared": {"<name>": {"account", "prefix": "<tag><letter>-", "parallel", "owner": "#2549"}}}
-    A tag of the cq form (a live round) allows the lane letters of LANE_LETTERS only."""
+    The lanes are those of LANE_LETTERS only."""
     if not isinstance(obj, dict) or set(obj) != _TOP:
         raise Refused("lanes keys must be exactly %s" % sorted(_TOP))
     if obj["schema"] != 2 or isinstance(obj["schema"], bool):
         raise Refused("lanes schema must be 2")
     tag = obj["tag"]
-    if not isinstance(tag, str) or not (tag == SPRINT or TAG_RE.fullmatch(tag)):
+    if not isinstance(tag, str) or not TAG_RE.fullmatch(tag):
         raise Refused("the round tag %r is not cq + 4 of [a-z0-9]" % (tag,))
     accts = obj["accounts"]
     if not isinstance(accts, dict) or not accts:
@@ -495,7 +496,7 @@ def parse_lanes(obj):
     for name, spec in lanes_raw.items():
         if not isinstance(name, str) or not re.fullmatch(r"[a-z]", name):
             raise Refused("lane name %r is not one letter" % (name,))
-        if tag != SPRINT and name not in LANE_LETTERS:
+        if name not in LANE_LETTERS:
             raise Refused("lane %s: a live round has the lanes %s only" % (name, ", ".join(LANE_LETTERS)))
         if not isinstance(spec, dict) or set(spec) != {"account", "prefix", "max_boxes", "parallel", "zone"}:
             raise Refused("lane %s keys must be account, prefix, max_boxes, parallel, zone" % name)

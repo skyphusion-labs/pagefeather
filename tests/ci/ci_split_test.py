@@ -358,6 +358,16 @@ floor = os.path.join(cs.ROOT, "tests", "ci", "node_floor.mjs")
 for version, ok in (("22.24.0", False), ("24.16.0", False), ("24.17.9", False), ("24.18.0", True), ("24.22.3", True), ("26.0.0", True)):
     code = subprocess.run(["node", floor, version], capture_output=True, timeout=60).returncode
     check("the Node floor %s %s" % ("passes" if ok else "stops", version), (code == 0) == ok)
+# pagefeather#5009: each `node --test` on Node 24 has the time limit, and the limit is set once
+LIMIT = " $NODE_TEST_LIMIT"
+for part in ("ci-rest-a2", "ci-rest-a4", "ci-rest-b2", "ci-mgmt", "ci-mgmt2"):
+    red("%s with a node --test that has no time limit" % part, in_part(part, "--test" + LIMIT, "--test"), want="with no time limit")
+red("the time limit removed from the workflow env", ci.replace(cs.LIMIT_LINE + "\n", "", 1), want="workflow env")
+red("a longer time limit", ci.replace(cs.LIMIT_LINE, cs.LIMIT_LINE + "0", 1), want="workflow env")
+red("a step that empties the time limit", ci.replace(
+    "        run: node tests/ci/node_floor.mjs\n", "        run: node tests/ci/node_floor.mjs\n        env:\n          NODE_TEST_LIMIT: ''\n", 1),
+    want="must be set once")
+red("a command that empties the time limit", ci.replace("node --test $NODE_TEST_LIMIT", "NODE_TEST_LIMIT= node --test $NODE_TEST_LIMIT", 1), want="must be set once")
 cov_red("a floor literal passed on the gate step", COV_RUN, COV_RUN.replace("coverage_gate.py", "coverage_gate.py 0"), "is not exactly")
 cov_red("the gate run with --report", COV_RUN, COV_RUN.replace("coverage_gate.py", "coverage_gate.py --report"), "is not exactly")
 cov_red("the gate step without PR_HEAD_SHA", "          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}\n", "          PR_HEAD_SHA: ''\n", "has no `PR_HEAD_SHA")
@@ -382,5 +392,37 @@ cov_red("c09 a step that rewrites the gate script", "      - name: Coverage floo
 cov_red("c10 a working-directory on the gate step", COV_RUN, COV_RUN + "        working-directory: runtime\n", PIN)
 check("the exact pin: a comment line added to the coverage job stays green", cs.check(ci[:cov_at] + ci[cov_at:].replace("      - name: Coverage floors", "      # a comment\n      - name: Coverage floors", 1), others, base, nightly) == [])
 check("coverage is not in a path filter and not in ci.needs", "coverage" not in cs.parse(ci)["ci"]["needs"] and not re.search(r"^\s+(paths|paths-ignore):", ci.split("\njobs:", 1)[0], re.M))
+# #5046, #5050: a mutant part runs only with --mutants, so each line that runs a listed file is pinned, in each workflow.
+FLAG_WANT = "or no mutant of it runs"
+
+
+def plant(wf, label, old, new):
+    if wf == "ci.yml":
+        red(label, ci.replace(old, new, 1), want=FLAG_WANT)
+    else:
+        red(label, oth=dict(others, **{wf: others[wf].replace(old, new, 1)}), want=FLAG_WANT)
+
+
+for path, wfs in sorted(cs.MUTANT_TESTS.items()):
+    for wf, count in sorted(wfs.items()):
+        found = [l for l in cs.code_lines(ci if wf == "ci.yml" else others[wf]) if path + " --mutants" in l]
+        check("%s: %s passes --mutants %d time(s)" % (path, wf, count), len(found) == count)
+        line = found[0] + "\n"
+        bare = line.replace(" --mutants", "")
+        indent = line[:len(line) - len(line.lstrip())]
+        key = "run: " if line.lstrip().startswith("run: ") else ""
+        plant(wf, "%s: %s without --mutants" % (path, wf), line, bare)
+        plant(wf, "%s: %s does not run it, the line kept in a comment" % (path, wf), line, indent + key + "true\n" + indent + "# " + line.lstrip())
+        plant(wf, "%s: %s has a second line with no flag" % (path, wf), line, line + bare)
+
+files = cs.load_test_files()
+check("every test file that reads --mutants is in a table", cs.mutant_list_errs(files) == [])
+check("a new file that reads --mutants and is in no table -> red",
+      cs.mutant_list_errs(dict(files, **{"tests/x/tests/new-test.sh": '[ "$1" != --mutants ] || MU=1\n'})) != [])
+check("a comment that names --mutants is not a reader", cs.mutant_list_errs({"tests/x-test.sh": "# run with --mutants\n"}) == [])
+for path in cs.MUTANT_TESTS:
+    check("%s: the file is there and reads the flag" % path,
+          any("--mutants" in files.get(p, "") for p, stands in list(cs.MUTANT_ELSEWHERE.items()) + [(path, path)] if stands == path))
+
 print("ci_split_test: %d failure(s)" % fails)
 sys.exit(1 if fails else 0)

@@ -5,7 +5,7 @@ The REAL job.sh text runs under bash on stubs (apt-get, docker, systemctl, node,
 mapped to a temp dir. The REAL redact.py, scan.py and runner.py of tests/conformance run on the fake reports. The stubs prove the order,
 the guards and the shell logic; they do not prove apt, Docker, wp-env, Playwright or cloud-init: the first real run is the proof.
 A mutation phase edits job.sh once per guard (each edit proved loaded) and each must turn this suite RED.
-Set BOX_NO_MUTANTS to skip the mutation phase (box-test.py's own mutation copies do)."""
+The mutation phase runs only with --mutants (CI passes it through box-test.py); BOX_NO_MUTANTS (box-test.py's own mutation copies) turns it off."""
 import json, os, re, shutil, subprocess, sys, tarfile, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
@@ -239,7 +239,7 @@ check("every step call names a positive limit (a number, or a variable the arm t
 check("every run_arm call gives two positive limits", re.findall(r"(?m)\|\| run_arm (\S+) (\S+) (\S+)$", code), [("wp", "5400", "5400"), ("wc", "7200", "10800"), ("wc-api", "7200", "5400")])
 suite(text, "")
 
-MUT = os.environ.get("BOX_NO_MUTANTS") is None
+MUT = "--mutants" in sys.argv[1:] and os.environ.get("BOX_NO_MUTANTS") is None
 MUTANTS = (
     ("M-sha", "the 40-hex pin check", 'if ! [[ $PF_SHA =~ ^[0-9a-f]{40}$ ]]; then', 'if false; then'),
     ("M-drift", "the wp total equals the round's", 'wp) echo 118 ;;', 'wp) echo 22 ;;'),
@@ -269,6 +269,9 @@ if MUT:
         red = suite(m, name + ": ")
         fails, QUIET = saved, False   # a mutant is MEANT to fail; only whether it did counts
         check("%s (%s) turns the suite red" % (name, what), red > 0, True)
+    print("mutants: ran %d of %d in the list" % (len(MUTANTS), len(MUTANTS)))
+else:
+    print("mutants: left out %d (--mutants runs them)" % len(MUTANTS))
 
 for t in TEMPS: shutil.rmtree(t, ignore_errors=True)
 print("\ncf1209-test: %s" % ("FAILED (%d)" % fails if fails else "ok"))

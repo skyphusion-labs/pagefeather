@@ -21,6 +21,7 @@ FAKE = os.path.join(HERE, "fake-mysql.py")
 HOST = "pf-mysql-test.mysql.database.azure.com"
 ADMIN, APW = "pfadmin", "AdminSecretPw0123456789abcdefghijkl"
 fails = 0
+MU = "--mutants" in sys.argv[1:]   # #5050: the mutants run only with --mutants, which CI passes
 
 
 def ok(name, cond):
@@ -177,7 +178,7 @@ def run_mutant(label, extra_edit=None, db="pfsite4", user="umut1"):
 
 
 try:
-    for label in MUT:
+    for label in (MUT if MU else ()):
         db = "pf_a1" if label.startswith("M3") else "pfsite4"
         r, st, o = run_mutant(label, db=db)
         if r is None:
@@ -188,7 +189,8 @@ try:
         ok("mutant %s: nothing left behind (database and user dropped, no credential file)" % label, srv(st)["dbs"].count(db) == 0 and "umut1" not in srv(st)["users"] and not os.path.exists(o))
     # the guard is what refuses: switch it off in the mutant door and the over-granting door is ACCEPTED (the test would go red)
     GUARD_OFF = ("    bad = grants_check.check(database, {\"grants\": lines, \"database\": database}, azure=True)", "    bad = []")
-    for label in ("M1 grants on *.*", "M2 WITH GRANT OPTION", "M3 unescaped pattern (name rule off, grant on pf_a1)", "M6 a wildcard grant on pfsite%"):
+    GUARD_MUTANTS = ("M1 grants on *.*", "M2 WITH GRANT OPTION", "M3 unescaped pattern (name rule off, grant on pf_a1)", "M6 a wildcard grant on pfsite%")
+    for label in (GUARD_MUTANTS if MU else ()):
         db = "pf_a1" if label.startswith("M3") else "pfsite4"
         if label.startswith("M3"):
             # the M3 door also needs the guard's own name rule off: the guard is the one under test, so only the door's name check is relaxed
@@ -529,12 +531,13 @@ for label, tag in (("empty", ""), ("a capital", "cqM5vm"), ("5 characters", "cqm
     ok("#3457 sweep: keep-tag %s is refused before any statement" % label, r.returncode in (1, 2) and not os.path.exists(os.path.join(st, "sql.log")))
 # mutants
 _sw = _txt3 = open(SRC).read()
-for label, old, new in (
+SWEEP_MUTANTS = (
         ("shape check off", "        if rx.fullmatch(n) and n[:6] != keep_tag:\n", "        if n[:6] != keep_tag:\n"),
         ("own tag dropped", "        if rx.fullmatch(n) and n[:6] != keep_tag:\n", "        if rx.fullmatch(n):\n"),
         ("no read back", "    left = sum(1 for u in users if count_user(run, u) != 0) + sum(1 for d in dbs if count_schema(run, d) != 0)\n", "    left = 0\n"),
         ("store letter d out of the database shape", 'SWEEP_DB_RE = re.compile(r"cq[a-z0-9]{4}[pw]b[0-9]{2}[abcd]")', 'SWEEP_DB_RE = re.compile(r"cq[a-z0-9]{4}[pw]b[0-9]{2}[abc]")'),
-        ("store letter d out of the user shape", 'SWEEP_USER_RE = re.compile(r"cq[a-z0-9]{4}[pw]b[0-9]{2}[abcd]u[0-9a-f]{6}")', 'SWEEP_USER_RE = re.compile(r"cq[a-z0-9]{4}[pw]b[0-9]{2}[abc]u[0-9a-f]{6}")')):
+        ("store letter d out of the user shape", 'SWEEP_USER_RE = re.compile(r"cq[a-z0-9]{4}[pw]b[0-9]{2}[abcd]u[0-9a-f]{6}")', 'SWEEP_USER_RE = re.compile(r"cq[a-z0-9]{4}[pw]b[0-9]{2}[abc]u[0-9a-f]{6}")'))
+for label, old, new in (SWEEP_MUTANTS if MU else ()):
     src = _sw.replace(old, new) if _sw.count(old) == 1 else _sw
     ok("#3457 sweep mutant %s: its target is in the source once" % label, src != _sw)
     try:
@@ -633,6 +636,8 @@ json.dump(srv0, open(os.path.join(st, "server.json"), "w"))
 r, _ = limits()
 ok("#4438 limits refuses a site user with no limit", r.returncode == 1 and not r.stdout and "the site user has no connection limit" in r.stderr)
 
+n_mut = len(MUT) + len(GUARD_MUTANTS) + len(SWEEP_MUTANTS)
+print(("mutants: ran %d of %d in the list" % (n_mut, n_mut)) if MU else "mutants: left out %d (run with --mutants)" % n_mut)
 shutil.rmtree(T)
 print("site-db-test: " + ("all ok" if not fails else "%d failed" % fails))
 sys.exit(1 if fails else 0)

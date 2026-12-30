@@ -4,7 +4,7 @@
 The REAL job.sh, prep.sh and untrusted.sh text runs under bash on stubs (npx, npm, pscale, curl) with /root and /home/pfjob mapped to a temp dir, as
 box-test.py does for the user-data. The stubs prove the order, the guards and the shell logic; they do not prove npm, npx, the Cloudflare API, PlanetScale or
 cloud-init: the first real run is the proof. A mutation phase edits job.sh once per guard (each edit proved loaded) and each must turn this suite RED.
-Set BOX_NO_MUTANTS to skip the mutation phase (box-test.py's own mutation copies do)."""
+The mutation phase runs only with --mutants (CI passes it through box-test.py); BOX_NO_MUTANTS (box-test.py's own mutation copies) turns it off."""
 import hashlib, http.server, json, os, re, shutil, subprocess, sys, tarfile, tempfile, threading
 HERE = os.path.dirname(os.path.abspath(__file__))
 JD = os.path.join(HERE, "..", "jobs", "np1209-npx")
@@ -552,7 +552,7 @@ if not CHILD:
     check("np shards: PLANTED a mutant in no shard is red", np_partition_errs(_mn, {k: tuple(n for n in v if n != _mn[0]) for k, v in NP_SHARDS.items()}) != [], True)
     check("np shards: PLANTED a mutant in two shards is red", np_partition_errs(_mn, dict(NP_SHARDS, X=(_mn[0],))) != [], True)
     check("np shards: PLANTED a name that is not in MUT is red", np_partition_errs(_mn, dict(NP_SHARDS, X=("N-ghost",))) != [], True)
-if not os.environ.get("BOX_NO_MUTANTS"):
+if CHILD or ("--mutants" in sys.argv[1:] and not os.environ.get("BOX_NO_MUTANTS")):
     import concurrent.futures
     def run_mut(m):
         name, desc, edits = m; t = JOB
@@ -584,6 +584,8 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     for name, desc, verdict, info in results:
         print(fmt(name, desc, verdict, info))
         check("mutation: %s (%s) goes RED" % (name, desc), verdict, "RED")
+else:
+    print("NP DENOMINATOR: left out %d (--mutants runs them)" % len(MUT), flush=True)
 for d in TEMPS: shutil.rmtree(d, ignore_errors=True)
 check("cleanup: every temp dir this test made is gone", [d for d in TEMPS if os.path.exists(d)], [])
 print("%d failing check(s)" % fails)

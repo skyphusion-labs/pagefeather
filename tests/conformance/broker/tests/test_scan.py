@@ -586,10 +586,14 @@ class SelfTest(B4Case):
             ("r2 floor: the r2count block of compare removed", "        v, line = r2_floor(b, cnt, (inv.get(\"r2count\") or {}).get(b))", "        v, line = None, None"),
             ("r2 floor: a rise is not reported", "    if got > cnt:\n        return \"accepted\"", "    if got > cnt + 10**12:\n        return \"accepted\""),
         ]
+        if "--mutants" not in sys.argv[1:]:   # #5050: the mutants run only with --mutants, which CI passes
+            print("mutants: left out %d (run with --mutants)" % len(muts), flush=True)
+            return
         for label, old, new, *which in muts:
             r = self.mutant(old, new, *which)
             self.assertNotEqual(r.returncode, 0, "STAYED GREEN: " + label + "\n" + r.stdout[-400:])
             self.assertIn("SELFTEST FAILED", r.stdout, label)
+        print("mutants: ran %d of %d in the list" % (len(muts), len(muts)), flush=True)
 
 
 if __name__ == "__main__":

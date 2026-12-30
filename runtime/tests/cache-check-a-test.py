@@ -14,9 +14,12 @@ posts and post_meta, a shared "database", the operator headers x-perf-worker and
   stale500   the bump is off AND every product save answers 500 (a real stale read, with write errors in A3)
   refuse     reads are correct, but every authenticated read answers 401 even with a valid nonce (bq1211, #2190: A3, A5 and A6 must go RED)
 Like WordPress, a COOKIE request with no valid X-WP-Nonce runs as user 0 for every method, GET included: a check that sends no nonce reads nothing.
+The stand-in gives requests to the isolates in turn (Site.pick), never at random: any K requests in a row reach all K isolates, so
+a check that asks for N isolates cannot fail by the luck of the pick (#3419). A save and its version bump are one step for a reader
+(one hold of the lock); only the mode back puts time between them.
 Site options: k isolates, pin (all requests go to one isolate after the first save), hide_feed, pool (x-perf names the pool isolate, x-perf-worker a front one), noiso (no isolate id sent).
 Run: python3 -I runtime/tests/cache-check-a-test.py"""
-import base64, http.server, json, os, random, re, socketserver, subprocess, sys, threading, time, urllib.parse
+import base64, http.server, itertools, json, os, random, re, socketserver, subprocess, sys, threading, time, urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOKEN = "tok-" + str(time.time_ns())
@@ -33,6 +36,7 @@ class Site:
         self.release_editor_login = None
         self.secrets = set()  # S1: every secret this site made (session ids, passwords, application passwords), for the output scan
         self.version_writes = []
+        self.turn = itertools.count()   # pick(): the isolate that gets the next request
         self.nonce_in_path = 0  # S1: requests that carried the nonce in the URL
 
         self.opt = {"description": "orig-desc"}   # the options of the site: only the one the A12 case writes (#2200)
@@ -47,6 +51,10 @@ class Site:
         self.sessions = {}
         on = mode in ("correct", "lost", "lag1", "back", "nometa", "deadwrite", "refuse", "nooptbump")   # stale500 has no bump; nooptbump: every bump but the options one (the #2200 mutant)
         self.sig = {"posts": on or mode == "stalemeta", "post_meta": on, "options": (on or mode == "stalemeta") and mode != "nooptbump"}
+
+    def pick(self):
+        # in turn, not at random (#3419): the checker asks for reads from at least N isolates, and a random pick can give fewer
+        return 0 if self.pinned else next(self.turn) % self.k
 
     def read(self, iso, group, key, stats, off):
         with self.lock:
@@ -154,7 +162,7 @@ def make_handler(site):
             return u is not None and site.users[u]["role"] in ("administrator", "editor", "author")
 
         def handle_any(self, method):
-            site_iso = 0 if site.pinned else random.randrange(site.k)
+            site_iso = site.pick()
             off = bool(self.headers.get("x-oc-off")) and self.headers.get("x-spike-token") == TOKEN
             u = urlparse = urllib.parse.urlparse(self.path)
             qs = {k: v[-1] for k, v in urllib.parse.parse_qs(urlparse.query).items()}
@@ -227,7 +235,7 @@ def make_handler(site):
                     return self.send(500, {"code": "internal_error"}, **kw)
                 with site.lock:
                     site.opt["description"] = body.get("description")   # None deletes the option
-                site.wrote(iso, "options", "description")
+                    site.wrote(iso, "options", "description")   # in the same hold: see the PUT of a post
                 return self.send(200, {"description": body.get("description")}, **kw)
             m = re.fullmatch(r"/(wp/v2/posts|wc/v3/products)(?:/(\d+))?", route)
             if not m:
@@ -276,9 +284,16 @@ def make_handler(site):
                                     mm["value"] = str(x["value"])
                         bump_meta = True
                     site.rows[pid].update(row)
-                if bump_meta:
-                    site.wrote(iso, "post_meta", pid, delay)
-                site.wrote(iso, "posts", pid, delay)
+                    # The save and its bump are one step (#3419). With the lock free between them, a reader on one isolate got the
+                    # new row and then, on another, the old entry at the old version: A3 counted it as backwards on a correct site.
+                    if not delay:
+                        if bump_meta:
+                            site.wrote(iso, "post_meta", pid)
+                        site.wrote(iso, "posts", pid)
+                if delay:   # mode back: that gap, on purpose
+                    if bump_meta:
+                        site.wrote(iso, "post_meta", pid, delay)
+                    site.wrote(iso, "posts", pid, delay)
                 return self.send(200, {"id": pid}, **kw)
             if method == "DELETE":
                 if site.mode == "deadwrite":
@@ -417,6 +432,11 @@ fails = 0
 
 def expect(name, ok, detail=""):
     global fails
+    if detail and not ok:
+        # the lines that name the check come first: the tail of a long output does not hold them (#3419)
+        whole = next((out for out, _ in reversed(RUNS) if out.endswith(detail)), detail)   # the run this detail is the tail of
+        bad = [l for l in whole.splitlines() if l.startswith(("FAIL ", "RED-EXPECTED-BUT-GREEN "))]
+        detail = "".join("\n  " + l for l in bad) + "\n" + detail
     print(("PASS " if ok else "FAIL ") + name + ((": " + detail) if (detail and not ok) else ""))
     fails += 0 if ok else 1
 
@@ -451,9 +471,11 @@ expect("stale (bump off): exit 1", rc == 1, out[-1500:])
 expect("stale: A3 is FAIL from a stale read", has(out, r"^FAIL A3 .*stale [1-9]"), out[-1500:])
 expect("stale: A4 is FAIL", has(out, r"^FAIL A4 "), out[-1500:])
 expect("stale: A6 is FAIL", has(out, r"^FAIL A6 "), out[-1500:])
+expect("stale: A10 (the same answers) is FAIL from a stale read", has(out, r"^FAIL A10 x-oc-off gives the same answers .*stale [1-9]"), out[-1500:])
 expect("stale: A12 is FAIL from a stale read of the option", has(out, r"^FAIL A12 no stale read .*stale [1-9]"), out[-1500:])
 rc, out, _ = run_check("stale", {"A11_EXPECT_RED": "1"})
 expect("stale with A11_EXPECT_RED=1: A3, A4 and A12 RED-EXPECTED, A11 PASS, exit 0", rc == 0 and has(out, r"^RED-EXPECTED A3 ") and has(out, r"^RED-EXPECTED A4 ") and has(out, r"^RED-EXPECTED A12 ") and has(out, r"^PASS A11 "), out[-1500:])
+expect("stale with A11_EXPECT_RED=1: A10 (the same answers) is RED-EXPECTED from a stale read (#5056)", has(out, r"^RED-EXPECTED A10 x-oc-off gives the same answers .*stale [1-9]") and not has(out, r"^RED-EXPECTED-BUT-GREEN "), out[-1500:])
 # #2200 O10: the mutant with the OPTIONS bump skipped (every other bump on): only the options case sees it
 rc, out, osite = run_check("nooptbump")
 expect("nooptbump (the options bump skipped, posts and post_meta bumped): A12 is FAIL from a stale read, exit 1", rc == 1 and has(out, r"^FAIL A12 no stale read .*stale [1-9]"), out[-1800:])

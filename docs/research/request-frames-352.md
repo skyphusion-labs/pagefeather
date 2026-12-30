@@ -48,7 +48,10 @@ lost). The fix-build admin round had 46 of 47 deaths with `x-write-loss` 1 or 3:
   kept). At recovery no request of the new isolate runs yet, so every row still `open` belongs to a dead
   isolate and is relabeled `ended-at-reset` (the lead's ruling, from the pf352f point case). It costs a
   write only after a reset, never on the normal path. The states: `open` (running, or a segment kept at
-  a point), `kept`, `rolled-back`, `ended-at-reset`.
+  a point), `kept`, `rolled-back`, `ended-at-reset`, `files-left`.
+- **Files left.** The rows are rolled back and the files of the request are not known to be gone (#4887,
+  #4997). It is not a proof of rollback. A delete of every recorded file changes it to `rolled-back`. It is
+  also the state of a request whose file mark a recovery finds with no frame open.
 - **PHP's own transactions** inside a frame are savepoints of it. A PHP `ROLLBACK` undoes only its part,
   and the frame stays open with `active` still 1 (a mutant that missed this survived, so it has its
   own test).
@@ -107,7 +110,7 @@ AUTOINCREMENT, so a ROLLED-BACK insert's id IS reused by the next insert.
   Since #3852 the message is "The request did not complete. Nothing was saved in the site database.
   Check external services before you try again." REST and Store API clients get JSON.
   A remote service can still have acted on a GET. See the [rollback limit](../guide/limits.md#a-rollback-cannot-undo-a-remote-action-3852).
-- Anything else (unknown, open, kept, ended-at-reset, or rolled back after a commit point) gets today's
+- Anything else (unknown, open, kept, ended-at-reset, files-left, or rolled back after a commit point) gets today's
   "some changes may have been saved; check before you try again".
 - **Double posts in the original tests** (these results do not cover remote effects):
   - WordPress nonces are not stored, so a retry is valid and applies once;
@@ -117,8 +120,10 @@ AUTOINCREMENT, so a ROLLED-BACK insert's id IS reused by the next insert.
 ## The instrument
 
 `x-perf` `frame`, with frames on: `opened` (a write armed it), `kept`, `points` and `miss`, per request.
-`/_frame?id=` answers `{ req, state: open | kept | rolled-back, points, kinds, undone, t }` for the last
-32 requests.
+`/_frame?id=` answers `{ req, state: open | kept | rolled-back | ended-at-reset | files-left, points, kinds, undone, t }` for the last
+32 requests. A request with a file mark and no row, or a `rolled-back` row, answers `files-left` (#4887), and so does
+one when the mark table cannot be read. When the row itself cannot be read and no mark is known, the state is `unknown`:
+it proves nothing, and the gateway does not retry on it. From the object's own `status()`, `null` says only that there is no row, or no table (#4887). The operator's `/_frame` also answers `{"frame":null}` with 200 when the object did not answer.
 
 ## Cost
 

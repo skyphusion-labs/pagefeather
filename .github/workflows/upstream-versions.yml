@@ -1,0 +1,36 @@
+# Opens an issue when WordPress or WooCommerce has a newer release than the pin in runtime/build.sh (#5047). The logic is
+# tests/ci/upstream_versions.py. It opens issues only: the job token cannot write content, and there is no other secret
+# (threat model TM-CF1229, SM-17 and N18). A red run means that the watcher could not look; it is not "nothing newer".
+# A red run opens one issue with a fixed title, if none of the bot's is open. When the issue lookup or create itself fails,
+# the red run is all there is, and nothing else tells a person.
+# LIMIT: it runs on the Actions scheduler, which delivers a cron hours late. An Actions outage stops it with no issue.
+name: upstream-versions
+
+on:
+  schedule:
+    - cron: "17 11 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: upstream-versions
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    if: github.repository == 'skyphusion-labs/pagefeather'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Look for a newer WordPress or WooCommerce release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: python3 -I tests/ci/upstream_versions.py --repo "$REPO"

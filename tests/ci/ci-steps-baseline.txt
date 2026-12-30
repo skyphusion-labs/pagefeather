@@ -36,6 +36,7 @@ The account purge budget rules, the deploy side (#699)
 Cloudflare API calls go through one retrying helper (#2078)
 Live bindings diff helper (#3003)
 Dialect tests
+SQLite driver, DELETE with an alias and a JOIN (pagefeather#4881)
 The browser installer is refused, and the operator's install is not
 Engine tests that ran in no workflow (#1010)
 A failed code lock check prints its reason (#4962)
@@ -115,6 +116,7 @@ Fetch the pinned WordPress files, sha256-checked (#4693)
 Save the pinned WordPress files to the cache (#4693)
 Pinned WordPress files, the cache, hash and host-down cases (#4693)
 Memory trace hooks mode against WordPress's own hook code (#504)
+SQLite driver, an upsert that changes nothing answers 0 rows and no insert id (pagefeather#5066)
 b-dosql rows-only export for a store move, against a real SQLite (#479)
 b-dosql performance headers need the spike token
 spike and snapshot tokens compare in constant time (#1431)
@@ -306,6 +308,7 @@ Licence tarballs are read from a local directory, and a missing one names the ro
 No em or en dashes
 Public guides omit internal ruling notes (#1886)
 Docs links resolve (#1305, #1377)
+The watcher for new WordPress and WooCommerce releases (#5047)
 README conformance table matches docs/results.md (#1541)
 Latency run files are strict (#2995)
 Failing-test run files are strict and carried over (#3215)
@@ -336,6 +339,7 @@ php-wasm calls no export that cannot suspend; our code reads no site .php direct
 The undo log and the request frame on node:sqlite, #60's first CI coverage (issue #352)
 A failed frame close is rolled back by the next request in the same object (#3990)
 A failed commit point before an R2 delete or move is a failed request (#4888)
+No rollback or recovery deletes the only copy of a file, and the frame label is true (#4887, #4997)
 The post-INSERT fault injector, armed, fired and wired (#730, #589 B)
 /_activate names the database failures of its own run (#744)
 pagefeather npm package, exact file list, bin, main guard, each check shown red (pagefeather#2003)

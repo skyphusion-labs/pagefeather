@@ -842,7 +842,7 @@ function abandonHarness({ deleteFrameR2, deadline = (fn, ms) => setTimeout(fn, m
 	const made = new Function('phpLock', 'deleteFrameR2', 'setTimeout', 'clearTimeout', 'ENDED_R2_DELETE_MS', 'state', 'log', `
 		let runEpoch = 0, liveRuns = 1, runRelease = null, runtimeDrops = 0, ENV = {};
 		const holdEndedRunMail = () => { state.mailState.pendingEmails = []; }, endDbRun = () => {}, dbHandler = null;
-		const dbState = { sqlDb: {}, sqlStorage: {}, undoLog: { rollbackFrame: () => (runEpoch === 1 ? { req: 'r1', r2: ${JSON.stringify(keys)}, undone: 1 } : null) } };
+		const dbState = { sqlDb: {}, sqlStorage: {}, undoLog: { rollbackFrame: (db, storage, opts) => (state.ended = opts?.ended, runEpoch === 1 ? { req: 'r1', r2: ${JSON.stringify(keys)}, undone: 1 } : null) } };
 		const ocReqForget = () => { state.oc.push('forgot'); }, oc = {}, mailState = state.mailState, cron = state.cron, rt = { bootPromise: null };
 		const dropRuntime = () => { state.drops++; }, ISOLATE_ID = 'i', console = { log };
 		${text}
@@ -863,6 +863,13 @@ const stuckWithQueue = async (h) => {
 	await turns(h.c);
 	return { sheds, settle: () => settle() };
 };
+test('#5037 the end of a stuck run tells the rollback that the run is ended', async () => {
+	const h = abandonHarness({ deleteFrameR2: async () => true });
+	const { settle } = await stuckWithQueue(h);
+	assert.equal(h.state.ended, true);
+	settle();
+});
+
 const assertNextRunKeepsIts = async (h) => {
 	h.state.mailState.tickMail = 'next';
 	h.state.cron.cronMoreGate = 'next';
@@ -1067,7 +1074,7 @@ test('#4913: a delete that was rejected counts as left at the bound', async (t) 
 
 test('#4913: the rollback record is forgotten only when every file went', async () => {
 	const forgotten = [];
-	const state = (bucket) => ({ dbState: { undoLog: { r2Forget: (db, req) => forgotten.push(req) }, sqlDb: { exec: () => ({ rowsWritten: 0 }) } }, env: { MEDIA: bucket } });
+	const state = (bucket) => ({ dbState: { undoLog: { r2Deleted: (db, req) => forgotten.push(req) }, sqlDb: { exec: () => ({ rowsWritten: 0 }) } }, env: { MEDIA: bucket } });
 	const all = slowBucket([]);
 	all.delete = async () => {};
 	assert.equal(await deleteFrameR2('all', ['a', 'b'], state(all), { stop: false, deleted: 0 }), true);
@@ -1124,8 +1131,8 @@ function endedRun({ keys = ['a'] } = {}) {
 	};
 	const noted = [];
 	const undoLog = {
-		commitPoint: () => changes.push('commit-point'), frameOpen: () => false, r2Tracking: () => true,
-		r2Created: (db, k) => changes.push('record ' + k), r2Forget: () => changes.push('forget'),
+		commitPoint: () => changes.push('commit-point'), frameOpen: () => false, r2Tracking: () => true, r2Own: () => false, r2Mark: () => {},
+		r2Created: (db, k) => changes.push('record ' + k), r2Deleted: () => changes.push('forget'),
 	};
 	const dbState = { undoLog, sqlDb: { exec: () => ({ rowsWritten: 0, toArray: () => [] }) } };
 	const env = { MEDIA };

@@ -104,7 +104,7 @@ def load_plan(path):
         return None, ["plan file unreadable or not JSON: %s" % e]
     rnd = plan.get("round")
     if not isinstance(rnd, str) or not rnd:
-        problems.append("round is missing (the sprint tag, for example mr1214)")
+        problems.append("round is missing (the round tag, for example cq7k2m)")
     # TM-MR1214 MUST 2 and 21: the lanes, accounts, prefixes and caps come from the lead's lanes.json, read by the broker's own parser (#2562).
     # The plan adds only what the broker does not hold: per lane retries and token_ttl_s; per JOB the mysql_host (one MySQL server per box that runs at once, CR #2659); shared_hosts.
     plan_dir = os.path.dirname(os.path.abspath(path))
@@ -162,7 +162,7 @@ def load_plan(path):
         lp = (lanes.get(j.get("lane"), {}) or {}).get("prefix", "")
         box = j.get("box")
         if not isinstance(box, str) or not par.STEM_RE.fullmatch(box) or not box.startswith(lp):
-            problems.append("job %s: box must be the lane prefix and bNN (for example mr1214p-b01)" % n)
+            problems.append("job %s: box must be the lane prefix and bNN (for example cq7k2mp-b01)" % n)
     if not plan.get("jobs"):
         problems.append("jobs is empty: nothing is planned")
     problems += host_problems(plan)

@@ -36,6 +36,12 @@ MUTANTS = [   # (name, file, search, replacement, start of a case that must go r
     ("the text of this PR is not used", RES, 'if failures_text is not None and n == "%s.md" % failures_tag:', "if False:", "4731: the results PR counts the list this results PR creates"),
     ("the checkout lists are not copied", RES, "                        out_f.write(data)\n", "                        pass\n", "4731: the results PR counts a list already in the checkout"),
     ("collect_main hands over no text", COL, 'failures_text=', 'failures_text=None and ', "4731: the README of the results PR shows the new names"),
+    ("seen failures of a STOP row not read", GEN, "m = RAN_UN.match(result) or STOP_SEEN.match(result)", "m = RAN_UN.match(result)", "4768: a STOP row"),
+    ("no line for a small round", GEN, "for line in lines] + out)", "for line in []] + out)", "4793: a newer small round with a new name"),
+    ("a small round with no new name has a line", GEN, 'if names and names[1]["new"] and', "if names and", "4793: a newer small round with no new name"),
+    ("an old small round has a line", GEN, 'if kind is None or (dates and row["date"] <= max(dates)):', "if kind is None:", "4793: a small round older than"),
+    ("a full round has a line", GEN, ' and "mode canary" in line else None', " else None", "4793: a full round that the table does not list"),
+    ("the oldest small round is named", GEN, 'row["date"] >= found[(kind, suite)][0]', 'row["date"] < found[(kind, suite)][0]', "4793: the newest small round"),
 ]
 
 
