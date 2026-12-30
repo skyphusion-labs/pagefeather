@@ -426,7 +426,8 @@ export async function sqlList(db, m, dbState, fault, stats, noteFailure, ended, 
 	};
 	const reply = await send();
 	// A list that ran has ended the mark. PHP must not write the catalog again when the undo restored it.
-	if (marked && reply && !reply.ok && frame.ddlUndo(db, storage)) reply.catalogUndone = true;
+	// The mark of a nested list is that of the unfinished change around it: PHP puts the nested catalog rows back itself.
+	if (marked && !m.nested && reply && !reply.ok && frame.ddlUndo(db, storage)) reply.catalogUndone = true;
 	return reply;
 }
 // One statement and its reply; rowsWritten is what the storage counted, for the undo log's no-op check.

@@ -82,6 +82,7 @@ function workerState(o, undoLog = null) {
 async function run(o, statements, { mode = 'list', driver = 'patched', stopAt = 0, state = workerState(o), epoch = 0, wpdb = false, fatalAt = () => false, stopWith = '@fatal', nest = null, hooks = {} } = {}) {
 	const php = spawn('php', [here('./driver-rebuild-list.php'), drivers[driver], mode, JSON.stringify(statements), wpdb ? 'wpdb' : ''], { stdio: ['pipe', 'pipe', 'pipe'] });
 	let err = '';
+	const complaints = []; // a warning inside a statement leaves its reply ok
 	php.stderr.on('data', (c) => { err += c; });
 	php.stdin.on('error', () => {});
 	const closed = new Promise((resolve) => php.on('close', resolve));
@@ -105,9 +106,13 @@ async function run(o, statements, { mode = 'list', driver = 'patched', stopAt = 
 			const reply = await routePhpMessage(state, raw, epoch);
 			if (nest && ready && count === nest.at) php.stdin.write('@nest ' + JSON.stringify(nest.statements) + '\n');
 			php.stdin.write(reply.replace(/\n/g, ' ') + '\n');
-		} else err += line + '\n';
+		} else {
+			err += line + '\n';
+			if (/(Warning|Notice|Deprecated): /.test(line)) complaints.push(line);
+		}
 	}
 	const status = await closed;
+	assert.deepEqual(complaints, [], 'PHP said nothing');
 	if (!stopped) assert.equal(status, statements.includes('@fatal') || statements.includes('@throw') ? 255 : 0, err);
 	return { results, messages, count, nested };
 }
@@ -968,6 +973,37 @@ test('a CREATE TABLE from inside a change does not undo that change', { skip, ti
 	});
 	assert.deepEqual(wrong, []);
 });
+
+// A list that runs inside an unfinished table change, and is refused, must not undo what that change wrote.
+for (const [name, statement] of [['ADD COLUMN', ADD], ['CREATE TABLE', 'CREATE TABLE made (id int PRIMARY KEY, a varchar(9), KEY a (a))']]) {
+	for (const verb of ['OPTIMIZE', 'REPAIR']) {
+		test(`a refused ${verb} from inside ${name}, at each message, leaves the catalog of that change`, { skip, timeout: 600000 }, async () => {
+			const setup = [...SETUP, 'CREATE TABLE q3 (id int PRIMARY KEY, v text)', "INSERT INTO q3 VALUES (1, 'x')"];
+			const clean = await seeded(setup);
+			const want = await run(clean, [statement], { state: armed(clean).state, wpdb: true });
+			const after = picture(clean);
+			clean.close();
+			const wrong = [];
+			let refusals = 0;
+			for (let at = 1; at <= want.count; at++) {
+				const o = await seeded(setup);
+				const { undo, state } = armed(o);
+				o.onWrite = (sql) => {
+					if (!/^INSERT INTO .*_wp_sqlite_tmp_.*FROM .q3./s.test(sql)) return;
+					o.onWrite = null;
+					refusals++;
+					throw new Error('database or disk is full');
+				};
+				const r = await run(o, [statement], { state, wpdb: true, nest: { at, statements: [`${verb} TABLE q3`] } });
+				undo.end(o.db, o.storage);
+				if (!r.results[0].ok || picture(o) !== after) wrong.push(at);
+				o.close();
+			}
+			assert.ok(refusals > 0, 'the nested list was refused');
+			assert.deepEqual(wrong, []);
+		});
+	}
+}
 
 test('a normal request sends no list_abort, with a shutdown function registered', { skip }, async () => {
 	const o = await seeded(SETUP);

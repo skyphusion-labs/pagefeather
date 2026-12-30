@@ -188,6 +188,17 @@ class D1_PDO extends PDO {
 		return false;
 	}
 
+	/** The call comes from a statement that runs below another one (a handler, a destructor). */
+	private static function inside_a_statement() {
+		$calls = 0;
+		foreach ( debug_backtrace( DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS ) as $frame ) {
+			if ( 'query' === $frame['function'] && isset( $frame['object'] ) && $frame['object'] instanceof WP_MySQL_On_SQLite ) {
+				++$calls;
+			}
+		}
+		return $calls > 1;
+	}
+
 	/**
 	 * PHP is ending. Registered when this file loads (from db.php, before mu-plugins and plugins), so it runs before
 	 * their shutdown code, which can send with no statement first. No statement is running here: an open one died (a
@@ -252,6 +263,8 @@ class D1_PDO extends PDO {
 						'list'    => $send,
 						'rebuild' => (bool) $rebuild,
 						'table'   => $table,
+						// From inside an unfinished table change: a refusal must not undo what that change wrote.
+						'nested'  => self::inside_a_statement(),
 					)
 				)
 			),

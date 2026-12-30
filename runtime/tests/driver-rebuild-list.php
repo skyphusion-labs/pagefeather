@@ -1,7 +1,9 @@
 <?php
 // Run by driver-rebuild-list.test.mjs (pagefeather#4863): php driver-rebuild-list.php <plugin dir> <list|plain> <SQL as JSON>
 // The pinned driver on D1_PDO. Each message goes to the parent as an "@call " line; the reply is one line on stdin.
-error_reporting( E_ALL & ~E_DEPRECATED );
+// The test fails on any message of PHP: they go to the parent with the replies.
+error_reporting( -1 );
+ini_set( 'display_errors', 'stdout' );
 function post_message_to_js( $json ) {
 	fwrite( STDOUT, '@call ' . $json . "\n" );
 	fflush( STDOUT );

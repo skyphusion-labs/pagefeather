@@ -730,6 +730,8 @@ What this does not cover:
 - A new `AUTO_INCREMENT` value in the same statement. It is set after the list, so a stop directly after the list leaves it not set.
 - A statement over 100 KB, for example a very long default value. The object refuses it, and then nothing of the table changes.
 
+**A statement inside an unfinished table change.** Code of an error handler or a destructor can run a statement while a table change has not ended. That statement can see the table half changed, and a second table change or a send from there can leave the table and its description different. This is rare: see [#5201](https://github.com/skyphusion-labs/pagefeather/issues/5201).
+
 ## A lost write on the built-in database is a whole request (#3177)
 
 On b-dosql PHP runs one unit of work at a time per site, so two requests never interleave their writes. When the isolate is reset in the middle of a request, the next isolate undoes that request's open frame. The client gets an HTTP 500 with `x-write-loss` when the gateway detects a lost write.
