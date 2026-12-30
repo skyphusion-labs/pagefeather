@@ -75,9 +75,11 @@ patch("execute_drop_table_statement", [
      "\t\tforeach ( $node->get_first_child_node()->get_first_child_node( 'tableRefList' )->get_child_nodes() as $pf_ref ) {\n"
      "\t\t\t$pf_names[] = $this->unquote_sqlite_identifier( $this->translate( $pf_ref ) );\n"
      "\t\t}\n"
-     "\t\t$this->pf_keep( $pf_names );\n\t\t" + R + "drop_table( $node );\n", 1),
+     "\t\t// DROP TEMPORARY TABLE: D1_PDO answers it (pagefeather#5165), so no list and no row to keep.\n"
+     "\t\t$pf_temporary = $node->get_first_child_node()->has_child_token( WP_MySQL_Lexer::TEMPORARY_SYMBOL );\n"
+     "\t\tif ( ! $pf_temporary ) {\n\t\t\t$this->pf_keep( $pf_names );\n\t\t}\n\t\t" + R + "drop_table( $node );\n", 1),
     ("\t\tforeach ( $queries as $query ) {\n\t\t\t" + W + " $query );\n\t\t}\n",
-     "\t\t$this->pf_list_begin();\n\t\tforeach ( $queries as $query ) {\n\t\t\t$this->pf_write( $query );\n\t\t}\n\t\t$this->pf_list_send( false );\n", 1),
+     "\t\tif ( ! $pf_temporary ) {\n\t\t\t$this->pf_list_begin();\n\t\t}\n\t\tforeach ( $queries as $query ) {\n\t\t\t$this->pf_write( $query );\n\t\t}\n\t\t$this->pf_list_send( false );\n", 1),
 ])
 patch("execute_create_index_statement", [
     ("\t\t" + R + "create_index( $node );\n",

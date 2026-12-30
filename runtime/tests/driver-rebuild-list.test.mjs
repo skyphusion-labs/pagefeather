@@ -24,7 +24,7 @@ const plugin = here('../build/cache/sqlite-database-integration/packages/plugin-
 const skip = existsSync(plugin) ? false : 'no driver checkout (run build.sh)';
 if (skip && process.env.REQUIRE_REAL_DRIVER === '1') throw new Error('not there: ' + plugin);
 const engineFile = 'wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php';
-const patch = (file) => spawnSync('python3', ['-I', here('../php/patch-rebuild-list.py'), file], { encoding: 'utf8' }).status;
+const patch = (file, name = 'patch-rebuild-list') => spawnSync('python3', ['-I', here(`../php/${name}.py`), file], { encoding: 'utf8' }).status;
 
 let work;
 const drivers = {};
@@ -37,6 +37,8 @@ before(() => {
 		// cp -RL as build.sh does: wp-includes/database is a link.
 		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', drivers[name]]).status, 0, 'cp -RL');
 	}
+	// As build.sh: the refusal of a temporary table (#5180) goes on before the list.
+	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-temp-table'), 0, 'the temporary table patch applies');
 	assert.equal(patch(join(drivers.patched, engineFile)), 0, 'the patch applies to the pinned driver');
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
@@ -182,7 +184,6 @@ const CHANGES = {
 	'drop two tables': [['DROP TABLE p, q']],
 	'optimize two tables': [['OPTIMIZE TABLE p, q']],
 	'repair': [['REPAIR TABLE p']],
-	'temporary table': [['CREATE TEMPORARY TABLE tt (id int, v text, KEY v (v))', "INSERT INTO tt VALUES (1, 'x')", 'ALTER TABLE tt ADD COLUMN w int', 'CREATE INDEX w ON tt (w)', 'DROP INDEX w ON tt', 'SELECT * FROM tt', 'DROP TEMPORARY TABLE tt']],
 };
 const READ_BACK = ['SHOW TABLES', 'SHOW CREATE TABLE p', 'SHOW CREATE TABLE q'];
 const answers = (r) => stable(JSON.stringify(r.results.map((x) => (x.ok ? x.rows : x.error))));
@@ -803,20 +804,6 @@ for (const sql of ['TRUNCATE TABLE p', 'ALTER TABLE p AUTO_INCREMENT=90', "ALTER
 	});
 }
 
-test('the first temporary table keeps the mark, and a refused one is not reported as undone', { skip }, async () => {
-	const o = await seeded(SETUP);
-	const { undo, state } = armed(o);
-	const marks = [];
-	o.onWrite = (sql) => { if (/^\s*CREATE (TEMPORARY )?TABLE\b/i.test(sql)) marks.push(undo.ddlPending()); };
-	const r = await run(o, ['CREATE TEMPORARY TABLE tt (id int PRIMARY KEY)'], { state, wpdb: true });
-	o.onWrite = null;
-	assert.deepEqual(okOf(r), ['ok']);
-	assert.ok(marks.length > 3, 'the temporary catalog tables were made');
-	assert.deepEqual([...new Set(marks.slice(0, -1))], [true], 'the mark stays while they are made');
-	assert.equal(undo.ddlPending(), false);
-	o.close();
-});
-
 test('a restart between the first sync() and the transaction goes back to the txn ddl, and no further', { skip }, async () => {
 	const { before } = await states(ADD);
 	const file = join(work, 'restart-' + ++files);
@@ -1004,6 +991,41 @@ for (const [name, statement] of [['ADD COLUMN', ADD], ['CREATE TABLE', 'CREATE T
 		});
 	}
 }
+
+// #5180: the object has no temporary table. CREATE is refused before the driver writes anything, and DROP TEMPORARY
+// sends nothing: a list would count as DDL, a commit point of the request.
+const TEMPORARY = ['DROP TEMPORARY TABLE IF EXISTS tt', 'DROP TEMPORARY TABLE p', 'CREATE TEMPORARY TABLE tt (id int)'];
+const sendsNoChange = (r) => r.messages.filter((m) => m.list || m.txn?.op === 'ddl' || /^\s*DROP TABLE/.test(m.sql || ''));
+test('a temporary table statement sends no list and no DDL, and p stays', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const before = { catalog: catalog(o), tables: tables(o) };
+	const { undo, state } = armed(o);
+	const r = await run(o, TEMPORARY, { state, wpdb: true });
+	assert.deepEqual(okOf(r), ['ok', 'no', 'no'], JSON.stringify(r.results));
+	assert.deepEqual(sendsNoChange(r), []);
+	assert.equal(Number(undo.status(o.db, 'req-1')?.points || 0), 0);
+	assert.deepEqual({ catalog: catalog(o), tables: tables(o) }, before);
+	o.close();
+});
+test('a temporary table statement from inside a table change, at each message, leaves that change whole', { skip, timeout: 600000 }, async () => {
+	const wrong = [];
+	await atEachMessage(ADD, TEMPORARY, ({ at, o, r, after }) => {
+		const ok = r.results[0].ok && r.nested.map((x) => x.ok).join() === 'true,false,false' && picture(o) === after && !r.messages.some((m) => m.list_abort);
+		if (!ok) wrong.push(at);
+	});
+	assert.deepEqual(wrong, []);
+});
+test('a temporary table statement in shutdown code after a fatal inside a DDL', { skip }, async () => {
+	const { before } = await states(ADD);
+	const o = await seeded(SETUP);
+	const { undo, state } = armed(o);
+	const r = await run(o, [ADD, ...TEMPORARY, NEW_ROW, '@fatal'], { state, wpdb: true, fatalAt: (m) => !!m.list });
+	assert.equal(r.messages.filter((m) => m.list && /temp/i.test(m.list[0].sql)).length, 0);
+	undo.end(o.db, o.storage);
+	assert.equal(nines(o), 1);
+	assert.deepEqual(catalog(o), before.catalog);
+	o.close();
+});
 
 test('a normal request sends no list_abort, with a shutdown function registered', { skip }, async () => {
 	const o = await seeded(SETUP);
