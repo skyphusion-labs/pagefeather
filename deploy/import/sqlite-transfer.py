@@ -81,7 +81,7 @@ def read_ndjson(source, connection):
             args = [base64.b64decode(value["$b"], validate=True) if isinstance(value, dict) else value
                     for value in item.get("params", ())]
             # pagefeather#5084: an export of an older Worker carries numbers as parameters, and JavaScript may have
-            # rounded a large one. A new export has them in the statement, so it has no such parameter.
+            # rounded a large one. A new export has them in the statement, so it has no integer parameter.
             table = re.match(r'INSERT INTO\s+("(?:[^"]|"")+"|`[^`]+`|\w+)', sql)
             if table and table[1] not in rounded and any(type(a) is int and abs(a) > 2**53 - 1 for a in args):
                 rounded.add(table[1])

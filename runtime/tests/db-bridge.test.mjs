@@ -4,7 +4,7 @@
 // The moved functions take their state as parameters (dbState, fault, stats, callbacks), so each test builds
 // its own state and reads it back; nothing reaches index.js. The call sites in index.js are pinned by the
 // count tests at the bottom (the undef check cannot see a dropped argument).
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -429,8 +429,13 @@ test('#5084 columns named "true" and "False" keep their names and values, in a f
 		const src = fakeSql();
 		for (const table of ['full', 'empty']) src.db.exec(`CREATE TABLE ${table} ("true", "False" TEXT, "c0")`);
 		src.db.exec("INSERT INTO full VALUES (7, 'no', 9223372036854775807), ('yes', NULL, x'00ff')");
+		const run = src.db.exec;
+		const names = [];
+		src.db.exec = (sql, ...params) => { if (sql.startsWith('SELECT x.*')) names.push(sql); return run(sql, ...params); };
 		const text = await dumpText(src, from);
 		assert.ok(!text.includes('column2') && !text.includes('"error"'), `${from}: ${text}`);
+		// Without LIMIT 1, or with ON 0, the query for the column names reads the whole table.
+		assert.deepEqual(names.map((n) => n.endsWith(' ON 1 LIMIT 1')), [true, true], names.join('; '));
 		const dst = fakeSql();
 		importInto(dst.db, dst.storage, text, false, false);
 		for (const table of ['full', 'empty']) {
@@ -443,20 +448,60 @@ test('#5084 columns named "true" and "False" keep their names and values, in a f
 	}
 });
 
-test('#5084 a REAL with an exponent stays a REAL; a very large or small one goes as a parameter', async () => {
+// An older SQLite reads some decimal literals wrong, and CI has a new one: so the form of each cell is asserted.
+const REAL_FORMS = [
+	['475.94415000000004', '?'], ['0.1', '?'], ['-2.5', '?'], ['1e-30', '?'], ['1e-31', '?'], ['5e-324', '?'],
+	['1e31', '?'], ['-1e40', '?'], ['1.7976931348623157e308', '?'], ['0.0', '0.0'], ['-7.0', '-7.0'],
+	['9007199254740992.0', '9007199254740992.0'], ['1e18', '(7812500000000000.0*128.0)'],
+	['-1e18', '(-7812500000000000.0*128.0)'], ['1e30', null], ['-1e30', null], ['1e21', null],
+];
+const checkForms = (text) => {
+	const rows = text.split('\n').filter((l) => l.includes('INSERT INTO')).map((l) => JSON.parse(l));
+	assert.equal(rows.length, REAL_FORMS.length);
+	for (const [i, [v, form]] of REAL_FORMS.entries()) {
+		const cell = rows[i].sql.slice(rows[i].sql.indexOf('VALUES (') + 8, -1).split(', ')[0];
+		if (form) assert.equal(cell, form, v);
+		else assert.match(cell, /^\(-?\d+\.0(\*\d+\.0)+\)$/, v);
+		assert.equal(rows[i].params.length, cell === '?' ? 2 : 0, v);
+	}
+};
+const fillReals = (db) => {
+	db.exec('CREATE TABLE r (a, b REAL)');
+	for (const [v] of REAL_FORMS) db.exec(`INSERT INTO r VALUES (${v}, ${v})`);
+};
+const readReals = (d) => d.prepare('SELECT typeof(a), a, typeof(b), b FROM r').all();
+
+test('#5084 only a whole REAL is a literal, and each reads back with its value and type', async () => {
 	for (const from of [null, 'd1']) {
 		const src = fakeSql();
-		src.db.exec('CREATE TABLE r (a, b REAL)');
-		const values = ['1e21', '1e30', '-1e30', '1e-30', '1e31', '-1e40', '1e-31', '5e-324', '1.7976931348623157e308', '0.0'];
-		for (const v of values) src.db.exec(`INSERT INTO r VALUES (${v}, ${v})`);
+		fillReals(src.db);
 		const text = await dumpText(src, from);
-		const rows = text.split('\n').filter((l) => l.includes('INSERT INTO')).map((l) => JSON.parse(l));
-		assert.ok(rows[0].sql.endsWith('VALUES (1e+21, 1e+21)'), rows[0].sql);
-		assert.deepEqual(rows.map((r) => r.params.length), [0, 0, 0, 0, 2, 2, 2, 2, 2, 0]);
+		checkForms(text);
 		const dst = fakeSql();
 		importInto(dst.db, dst.storage, text, false, false);
-		const read = (d) => d.raw.prepare('SELECT typeof(a), a, typeof(b), b FROM r').all();
-		assert.deepEqual(read(dst), read(src), String(from));
+		assert.deepEqual(readReals(dst.raw), readReals(src.raw), String(from));
+	}
+});
+
+test('#5084 dbmove-file.py writes the same forms, also when it is started through a symbolic link', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'pf-5084-'));
+	try {
+		const path = join(dir, 'in.sqlite');
+		const src = new DatabaseSync(path);
+		fillReals(src);
+		const want = readReals(src);
+		src.close();
+		const out = join(dir, 'out.jsonl');
+		const link = join(dir, 'link.py');
+		symlinkSync(fileURLToPath(new URL('../../deploy/import/dbmove-file.py', import.meta.url)), link);
+		execFileSync('python3', ['-I', link, 'from-sqlite', path, out]);
+		const text = readFileSync(out, 'utf8');
+		checkForms(text);
+		const dst = fakeSql();
+		importInto(dst.db, dst.storage, text, false, false);
+		assert.deepEqual(readReals(dst.raw), want);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });
 

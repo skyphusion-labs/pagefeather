@@ -9,10 +9,10 @@ object on each line. First {"sql": "CREATE TABLE ..."} for each table, then
 the UNIQUE indexes, then {"sql": "INSERT ...", "params": [...]} for each row,
 then the other indexes, triggers and views, then {"end": true,
 "rows": <total>}. A blob is
-{"$b": "<base64>"}. As in dumpTo, a number is an SQL literal in VALUES (an infinite
-REAL is 9e999 or -9e999), except a REAL of a magnitude outside 1e-30 to 1e30,
-which is a parameter, and the end line has ints "exact". Objects named sqlite_*
-and _cf_*, and the tables of the request frame, are not in a dump.
+{"$b": "<base64>"}. As in dumpTo, an integer, an infinite REAL (9e999 or -9e999)
+and a whole-number REAL are SQL terms in VALUES. Any other REAL, and a REAL above
+1e30, is a parameter. The end line has ints "exact". Objects named sqlite_* and
+_cf_*, and the tables of the request frame, are not in a dump.
 
 from-sqlite stops with an error, and writes no file, when a TEXT value is not
 UTF-8. counts prints JSON: the rows of
@@ -25,7 +25,7 @@ import re
 import sqlite3
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 import engine_tables  # noqa: E402  (#4984)
 OBJECTS = (
     "SELECT type, name, sql, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' "
@@ -55,9 +55,16 @@ def value(v, where):
     if isinstance(v, float):
         if v in (float("inf"), float("-inf")):
             return ("9e999" if v > 0 else "-9e999"), []
-        if v and not 1e-30 <= abs(v) <= 1e30:
+        # An older SQLite reads some decimal literals one last place off: only a whole REAL is a literal (see dumpTo).
+        if not v.is_integer() or abs(v) > 1e30:
             return "?", [v]
-        return repr(v), []
+        if abs(v) <= 2**53:
+            return repr(v), []
+        m, power = int(v), 0
+        while abs(m) > 2**53 - 1:
+            m, power = m // 2, power + 1
+        factors = [f"{m}.0"] + [f"{2 ** min(p, 52)}.0" for p in range(power, 0, -52)]
+        return f"({'*'.join(factors)})", []
     return "?", [v]
 
 

@@ -321,14 +321,22 @@ export function sqlRun(db, m, params, dbState, stats) {
 // from D1). It runs under the PHP lock, so no PHP request writes meanwhile.
 const DUMP_PAGE = 500;
 // #5084: JSON cannot carry a 64-bit integer (JavaScript rounds it) or an infinite REAL (it becomes null), so the
-// numbers of a row are SQL literals in its INSERT, and the end line says so (ints: "exact"). A REAL keeps a point
+// integers, infinities and whole REALs of a row are SQL terms in its INSERT, and the end line says so (ints: "exact"). A REAL keeps a point
 // or an exponent, so that it stays a REAL. 9e999 is too large for a double, and SQLite reads it as infinity.
-// Older SQLite reads a REAL literal of a very large or very small magnitude 1 to 3 last places off, so such a
-// value goes as a parameter. Infinity has no JSON form and stays a literal.
-const asParam = (v) => v !== 0 && Number.isFinite(v) && (Math.abs(v) < 1e-30 || Math.abs(v) > 1e30);
+// Older SQLite (3.42) reads some decimal literals one last place off. So a REAL that is not a whole number goes as a
+// parameter. A whole REAL is a literal, or it would load as an integer. Above 2^53 an older SQLite reads some of those
+// wrong too, so the literal there is a product of factors that are each exact. Above 1e30 it goes as a parameter, as
+// before. Infinity has no JSON form and comes as text (see taggedColumn).
+const asParam = (v) => !Number.isInteger(v) || Math.abs(v) > 1e30;
 function realLiteral(v) {
-	const text = Object.is(v, -0) ? '-0.0' : String(v); // String(-0) is "0"
-	return /[.e]/.test(text) ? text : `${text}.0`;
+	if (Object.is(v, -0)) return '-0.0'; // String(-0) is "0"
+	if (Math.abs(v) <= 2 ** 53) return `${v}.0`;
+	let m = v;
+	let power = 0;
+	for (; !Number.isSafeInteger(m); power++) m /= 2;
+	const factors = [`${m}.0`];
+	for (; power > 0; power -= 52) factors.push(`${2 ** Math.min(power, 52)}.0`);
+	return `(${factors.join('*')})`;
 }
 // One result column for one table column: SQLite in a Durable Object allows 100 columns in a result. A text value
 // comes with the tag t. An integer comes as text with the tag n, and so does an infinite REAL, which D1 gives as
