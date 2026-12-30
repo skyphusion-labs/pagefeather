@@ -1552,3 +1552,30 @@ test('DROP TABLE of a temporary table leaves the rows of a table of the same nam
 	assert.deepEqual(r.results[4].rows, [['1', null], ['2', '1']], JSON.stringify(r.results));
 	o.close();
 });
+
+// Without a transaction an UPDATE is kept when a later statement is refused: no row may change unless its table goes.
+for (const mode of ['list', 'plain']) {
+	test(`a refused DROP TABLE of a circle changes no row (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		await fkRun(o, [
+			'CREATE TABLE a (id int PRIMARY KEY, b int)',
+			'CREATE TABLE b (id int PRIMARY KEY, a int, up int, FOREIGN KEY (a) REFERENCES a (id), FOREIGN KEY (up) REFERENCES b (id))',
+			'ALTER TABLE a ADD FOREIGN KEY (b) REFERENCES b (id)',
+			'INSERT INTO a VALUES (1, NULL)', 'INSERT INTO b VALUES (1, 1, NULL), (2, 1, 1)', 'UPDATE a SET b = 1',
+		], { mode });
+		const r = await fkRun(o, ['DROP TABLE a, b', 'SELECT id, a, up FROM b ORDER BY id'], { mode });
+		assert.deepEqual([r.ok[0], r.results[1].rows], ['no', [['1', '1', null], ['2', '1', '1']]], JSON.stringify(r.results));
+		o.close();
+	});
+
+	test(`a DROP TABLE that a CHECK refuses changes no row of a table with two keys on itself (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		await fkRun(o, [
+			'CREATE TABLE s (id int PRIMARY KEY, up int, u2 int NOT NULL, CHECK (u2 <> id OR id = 1), FOREIGN KEY (up) REFERENCES s (id), FOREIGN KEY (u2) REFERENCES s (id))',
+			'INSERT INTO s VALUES (1, NULL, 1)', 'INSERT INTO s VALUES (2, 1, 1)',
+		], { mode });
+		const r = await fkRun(o, ['DROP TABLE s', 'SELECT id, up, u2 FROM s ORDER BY id'], { mode });
+		assert.deepEqual([r.ok[0], r.results[1].rows], ['no', [['1', null, '1'], ['2', '1', '1']]], JSON.stringify(r.results));
+		o.close();
+	});
+}

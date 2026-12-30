@@ -742,7 +742,7 @@ The driver refuses `CREATE TABLE` with a column such as `pid int PRIMARY KEY REF
 
 ## `DROP TABLE` with a foreign key on the table itself (#5189)
 
-`DROP TABLE` works for a table whose own foreign key points at its rows, and for a parent named before its child in one statement. Two tables that point at each other, both with rows, are still refused. Drop one of the two keys first.
+`DROP TABLE` works for a table whose own foreign key points at its rows, and for a parent named before its child in one statement. Two tables that point at each other, both with rows, are still refused. So is a table with a key on itself in a `NOT NULL` column that also has a key on another table. A refused `DROP TABLE` of one table changes no row. Drop one of the two keys first.
 
 ## A lost write on the built-in database is a whole request (#3177)
 
