@@ -143,12 +143,14 @@ def reserved_stock_problems(woo):
     joins = re.findall(r'\$join\s*=\s*"([^"]*)"\s*;', body)
     columns = re.findall(r"\$status_column\s*=\s*'([^']*)'\s*;", body)
     own = method(src, "get_stale_own_holds_exclusion_clause")
+    assigned = re.findall(r"\$query\s*([.+*/?-]*=)(?![=>])\s*([^;]*);", body)
     if not (
         sql
         and len(joins) == 2
         and len(columns) == 2
         and "$this->get_status_clause( $status_column, $this->get_counted_order_statuses() )" in body
-        and re.findall(r"\$query\s*\.=\s*([^;]*);", body) == ["$this->get_stale_own_holds_exclusion_clause( $product_id, $exclude_order_id, $status_column )"]
+        and [a[0] for a in assigned] == ["=", ".="]
+        and assigned[1][1] == "$this->get_stale_own_holds_exclusion_clause( $product_id, $exclude_order_id, $status_column )"
         and re.search(r"apply_filters\(\s*'woocommerce_own_stock_hold_exclusion_threshold_minutes'\s*,\s*false\b", own)
     ):
         return [shape]
@@ -178,11 +180,13 @@ def reserved_stock_problems(woo):
     return [f"reserved stock statement: ReserveStock now builds text that we do not match: {missed[0]} {fix}"] if missed else []
 
 
-# #5061: every file of the package that builds a WC_Order or starts the checkout, with the door that reaches it. A file
-# that is not here stops the build: a person must see if a shopper can reach it, and if Turnstile and the other rules for
+# #5061: every file of the package that ORDER_PATTERN finds (it builds a WC_Order, starts the checkout or names an order
+# class), with the door that reaches it. A file that is not here stops the build: a person must see if a shopper can reach it, and if Turnstile and the other rules for
 # order requests cover it. A route that only extends a class of these files must be here too.
 ORDER_PATTERN = re.compile(
     r"new\s+\\?WC_Order\b|(?<!function )\b(?:wc_create_order|create_order_from_cart|process_checkout)\s*\(|->create_order\s*\("
+    r"|new\s+\$\w*(?i:order)\w*|\b(?i:\w*order)\b\s*=\s*new\s+\$|Overrides\\Order\b|^use\s+\\?WC_Order\s+as\b",
+    re.M,
 )
 ORDER_SITES = {
     # Shopper doors.
@@ -205,7 +209,15 @@ ORDER_SITES = {
     "src/Admin/API/Orders.php": "REST wc-analytics/orders; extends the order controller",
     "src/Internal/RestApi/Routes/V4/Orders/Controller.php": "REST wc/v4/orders",
     "src/Internal/Abilities/Domain/OrderCreate.php": "the order-create ability of the WordPress Abilities API",
+    "src/Internal/Admin/Orders/PageController.php": "the new order screen of wp-admin; admin only",
     # Not a way to make a new order.
+    "includes/class-wc-order-factory.php": "loads an order by its id",
+    "src/Internal/DataStores/Orders/LegacyDataHandler.php": "copy between the two order stores",
+    "src/Admin/Overrides/Order.php": "the order class of the reports",
+    "src/Admin/API/Reports/Customers/DataStore.php": "reports; names the order class",
+    "src/Admin/API/Reports/Orders/Stats/DataStore.php": "reports; names the order class",
+    "src/Internal/Admin/Orders/MetaBoxes/CustomerHistory.php": "a box on the admin order screen",
+    "src/Internal/Admin/Schedulers/OrdersScheduler.php": "the report import of existing orders",
     "includes/wc-core-functions.php": "the wc_create_order() and wc_update_order() functions",
     "src/Internal/DataStores/Orders/DataSynchronizer.php": "copy between the two order stores",
     "src/Internal/DataStores/Orders/OrdersTableDataStore.php": "loads orders",

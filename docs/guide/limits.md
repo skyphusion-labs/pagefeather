@@ -539,7 +539,11 @@ The built-in database has no MySQL `CONVERT_TZ` function, so a query that uses i
 
 Turnstile, when it is on, checks two WooCommerce checkouts: the classic checkout form and the Store API checkout. WooCommerce 11.4.2 also has UCP (Universal Commerce Protocol), a checkout for AI agents, under `wc/ucp/v1`. Turnstile does not check that route.
 
-A new store starts with UCP off. A store that updates keeps the setting it has, and with no setting UCP is off. WooCommerce gives UCP no switch in wp-admin. The option is `woocommerce_feature_ucp_enabled`: the value `yes` turns UCP on. If you turn it on, put your own protection in front of that route, for example a rate limit.
+A new store starts with UCP off. A store that updates keeps the setting it has, and with no setting UCP is off.
+
+An owner can turn it on with the switch "Allow AI assistants to shop your store", under WooCommerce > Settings > AI tools > AI shopping. The switch is not on the Features screen. The option is `woocommerce_feature_ucp_enabled`, and the value `yes` is on.
+
+This switch opens the public `wc/ucp/v1` routes, and Turnstile does not check them. A robot can make pending orders that hold stock. The buyer still pays in the browser. If you turn it on, put your own protection in front of those routes, for example a rate limit. This comes from the WooCommerce 11.4.2 source; we did not load the settings page in a browser.
 
 ## The guest page cache
 

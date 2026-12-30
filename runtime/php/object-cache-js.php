@@ -218,7 +218,7 @@ class JS_Object_Cache {
 	// deletes). Other requests see the previous version until this one ends, as before #1206. These are the exact names
 	// WooCommerce 11.4.2 builds (the groups passed to get_transient_version, and Reports\Cache::VERSION_OPTION and
 	// ProductFilters\CacheController::CACHE_GROUP); every other set, doing_cron included, is written at once.
-	const VERSION_COUNTERS = array( 'orders-transient-version', 'product-transient-version', 'product_query-transient-version', 'shipping-transient-version', 'woocommerce_reports-transient-version', 'filter_data-transient-version' );
+	const VERSION_COUNTERS = array( 'orders-transient-version', 'product-transient-version', 'product_query-transient-version', 'shipping-transient-version', 'woocommerce_reports-transient-version', 'filter_data-transient-version', 'woocommerce_reports_stock_notifications-transient-version', 'logs-db-transient-version' );
 	private $tdefer = array(); // value-row name => the newest value, written at the end of the request
 
 	private static function hot_get() {

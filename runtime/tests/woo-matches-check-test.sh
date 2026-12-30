@@ -54,6 +54,20 @@ plant "$rs" "'woocommerce_own_stock_hold_exclusion_threshold_minutes', false" "'
 check "the own-holds exclusion on by default: red" 1 "reserved stock statement"
 cp "$T/saved" "$W/$rs"
 
+# #5081: any second assignment to $query, not only ".=".
+plant "$rs" '$query .= $this->get_stale_own_holds_exclusion_clause(' '$query = $query . "";
+		$query .= $this->get_stale_own_holds_exclusion_clause('
+check "a second assignment to the reserved stock query: red" 1 "reserved stock statement"
+cp "$T/saved" "$W/$rs"
+
+# #5081: the other ways to build an order.
+planted=src/PlantedOrder.php
+for body in '$o = new $order_class_name();' '$order = new $classname();' 'use Automattic\WooCommerce\Admin\Overrides\Order;' 'use WC_Order as PlantedAlias;'; do
+  printf '%s\n' '<?php' "$body" > "$W/$planted"
+  check "a new file with: $body red" 1 "$planted"
+done
+rm "${W:?}/${planted:?}"
+
 # #5061: a new route that builds an order, and a new route that extends one that does.
 routes=src/StoreApi/Routes/V1
 printf '%s\n' '<?php' 'class PlantedRoute { public function get_response() { $order = new \WC_Order(); } }' > "$W/$routes/PlantedRoute.php"
