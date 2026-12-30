@@ -396,9 +396,9 @@ BUILDER_METHOD = r"""	/**
 				$made[] = $this->get_value( $column->get_first_child_node( 'fieldIdentifier' ) );
 			}
 		}
-		$field = $action->get_first_child_node( 'fieldDefinition' );
-		if ( null !== $field && $unique( $field ) ) {
-			$column = $action->get_first_child_node( 'identifier' ) ?? $action->get_first_child_node( 'fieldIdentifier' ); // CHANGE and ADD, or MODIFY
+		$column = $action->get_first_child_node( 'identifier' ) ?? $action->get_first_child_node( 'fieldIdentifier' ); // CHANGE and ADD, or MODIFY
+		$field  = $action->get_first_descendant_node( 'fieldDefinition' );
+		if ( null !== $column && null !== $field && $unique( $field ) ) { // a list in parentheses has no name here
 			$made[] = $this->get_value( $column );
 		}
 		return array( $given, $made );

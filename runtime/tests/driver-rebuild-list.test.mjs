@@ -1868,7 +1868,7 @@ for (const mode of ['list', 'plain']) {
 	test(`pagefeather#5188: a refused clause beside RENAME INDEX leaves no temporary name (${mode})`, { skip }, async () => {
 		const o = await seeded(SETUP);
 		await fkRun(o, ['CREATE TABLE t (id int PRIMARY KEY, up int, v int, UNIQUE KEY u (v), KEY k (up))'], { mode });
-		const names = () => o.d.prepare("SELECT DISTINCT index_name AS n FROM _wp_sqlite_mysql_information_schema_statistics WHERE table_name = 't' ORDER BY n").all().map((r) => r.n);
+		const names = () => o.d.prepare("SELECT DISTINCT index_name AS n FROM _wp_sqlite_mysql_information_schema_statistics WHERE table_name = 't'").all().map((r) => r.n).sort();
 		const before = names();
 		const r = await fkRun(o, ['ALTER TABLE t RENAME INDEX k TO k9, ADD COLUMN v int'], { mode });
 		assert.match(errorOf(r, 0), /1060/);
