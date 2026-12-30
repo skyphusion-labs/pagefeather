@@ -579,15 +579,94 @@ class Owed(unittest.TestCase):
         NB.check_rounds(self.d, self.data, base_sha, said.append)
         return said
 
-    def test_a_round_that_is_merged_before_its_pin_move_is_named_as_missing_in_the_pin_move(self):
+    def merged_before_its_pin_move(self):
+        """cqbbbb ran a pin move and is on main before it. Returns (the pins text, the commit of the round, the head of main)."""
         pins, moved = self.move_on_a_side_branch()
         self.round("cqbbbb", moved)
-        head = self.commit()
+        return pins, moved, self.commit()
+
+    def test_a_round_that_is_merged_before_its_pin_move_is_owed_in_the_pin_move_and_red_on_main_until_the_pin(self):
+        pins, moved, head = self.merged_before_its_pin_move()
         self.write("tests/conformance/pins.env", pins)
+        self.write("tests/ci/name_baseline.json", "{}")   # the pin move edits suite_shas
+        self.commit()
+        said = []
+        self.assertEqual(NB.check_rounds(self.d, self.data, head, said.append), ["cqbbbb"])
+        self.assertEqual(said, ["rounds: 1 pinned, 1 owed: the list is not every full round at the pins of the tree"])
+        self.assertEqual(self.got(""), "ROUND_MISSING")
+        head = self.commit_of_head()
+        self.data = {"pinned_rounds": [{"tag": "cqbbbb", "main": moved}]}
+        self.write("tests/ci/name_baseline.json", "[]")
+        self.commit()
+        self.assertEqual((self.got(head), self.got("")), ([], []))   # the pin PR
+
+    def test_the_revert_of_a_pin_move_owes_the_older_round_and_is_red_on_main_until_the_pin(self):
+        pins = "".join("%s=2\n" % k for k in NB.SUITE_PINS)
+        self.write("tests/conformance/pins.env", pins)
+        moved = self.commit()
+        self.round("cqbbbb", moved)
+        self.data = {"pinned_rounds": [{"tag": "cqbbbb", "main": moved}]}   # the new round is pinned
+        head = self.commit()
+        self.assertEqual(self.got(""), [])
+        self.write("tests/conformance/pins.env", "".join("%s=1\n" % k for k in NB.SUITE_PINS))
+        self.write("tests/ci/name_baseline.json", "{}")
+        self.commit()
+        self.assertEqual(self.got(head), ["cqaaaa"])
+        self.assertEqual(self.got(""), "ROUND_MISSING")
+        head = self.commit_of_head()
+        self.data = {"pinned_rounds": [self.first]}
+        self.write("tests/ci/name_baseline.json", "[]")
+        self.commit()
+        self.assertEqual((self.got(head), self.got("")), ([], []))
+
+    def test_a_round_that_the_base_pins_already_counted_is_red_in_a_pin_move(self):
+        head = self.owe()   # cqbbbb ran the pins of the base and is not pinned
+        self.write("tests/conformance/pins.env", "".join("%s=2\n" % k for k in NB.SUITE_PINS))
         self.commit()
         with self.assertRaises(NB.BaselineError) as got:
             NB.check_rounds(self.d, self.data, head)
         self.assertEqual((got.exception.code, got.exception.where), ("ROUND_MISSING", "cqbbbb"))
+
+    def test_after_the_pin_move_is_merged_a_change_of_the_baseline_that_does_not_pin_is_red(self):
+        pins, _, _ = self.merged_before_its_pin_move()
+        self.write("tests/conformance/pins.env", pins)
+        head = self.commit()
+        self.write("tests/ci/name_baseline.json", "{}")
+        self.commit()
+        self.assertEqual(self.got(head), "ROUND_MISSING")
+
+    def test_a_pin_move_that_changes_or_removes_a_run_file_is_red(self):
+        old = os.path.join(self.d, FR.FAILURES_DIR, "cqaaaa.md")
+        for name, change in (("edit", lambda: self.round("cqaaaa", date="2026-12-26")), ("remove", lambda: os.remove(old))):
+            with self.subTest(change=name):
+                pins, _, head = self.merged_before_its_pin_move()
+                self.write("tests/conformance/pins.env", pins)
+                change()
+                self.commit()
+                self.assertEqual(self.got(head), "ROUND_CHANGED")
+                self.git("reset", "-q", "--hard", self.base)
+
+    def test_a_pin_move_still_does_not_bring_its_own_entries(self):
+        data = base()
+        self.write("tests/ci/name_baseline.json", NB.render(data).decode("ascii"))
+        self.commit()
+        pins, _, head = self.merged_before_its_pin_move()
+        data["suites"]["wc"][0]["issue"] += 1
+        self.write("tests/conformance/pins.env", pins)
+        self.write("tests/ci/name_baseline.json", NB.render(data).decode("ascii"))
+        self.commit()
+        with self.assertRaises(NB.BaselineError) as got:
+            NB.check_alone(self.d, head)
+        self.assertEqual(got.exception.code, "NOT_ALONE")
+
+    def test_a_base_with_no_readable_pins_excuses_no_round(self):
+        pins, moved = self.move_on_a_side_branch()
+        os.remove(os.path.join(self.d, "tests", "conformance", "pins.env"))
+        self.round("cqbbbb", moved)
+        head = self.commit()
+        self.write("tests/conformance/pins.env", pins)
+        self.commit()
+        self.assertEqual(self.got(head), "ROUND_MISSING")
 
     def test_the_runbook_order_after_a_pin_move_is_green_at_each_step(self):
         pins, moved = self.move_on_a_side_branch()
@@ -821,6 +900,38 @@ class Write(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertNotIn(PLANTED, out)
         self.assertNotIn(PLANTED, self.bytes().decode("ascii"))
+
+    def listed_before(self, issue, cls="known"):
+        """Commit a baseline that lists PLANTED with `issue`, then the baseline of now, which does not."""
+        now = self.bytes().decode("ascii")
+        data = json.loads(now)
+        entry = {"name": PLANTED, "class": cls, "kinds": ["p-approach-a", "w-kind-a"], "issue": issue}
+        if cls == "by-design":
+            entry["doc"] = DOC
+        data["suites"]["wc"].append(entry)
+        self.write("tests/ci/" + NB.BASELINE_NAME, NB.render(data).decode("ascii"))
+        self.commit()
+        self.write("tests/ci/" + NB.BASELINE_NAME, now)
+        self.commit()
+
+    def issue_of_planted(self):
+        return next(e for e in json.loads(self.bytes())["suites"]["wc"] if e["name"] == PLANTED)
+
+    def test_a_name_that_was_listed_before_gets_its_issue_from_the_last_commit_that_listed_it(self):
+        self.listed_before(4001)
+        self.listed_before(4002, "by-design")
+        self.plant(self.PLANTED_ROUNDS, [PLANTED])
+        code, out, err = self.run_write()
+        self.assertEqual(code, 0, err)
+        self.assertEqual((self.issue_of_planted()["class"], self.issue_of_planted()["issue"]), ("unstable", 4002))
+        self.assertRegex(out, r"name_baseline: write: wc: issue #4002 from commit [0-9a-f]{12}, where it was by-design: %s\n" % re.escape(PLANTED))
+
+    def test_an_issue_on_the_command_line_wins_over_the_history(self):
+        self.listed_before(4001)
+        self.plant(self.PLANTED_ROUNDS, [PLANTED])
+        code, out, err = self.run_write("--issue", "4810", PLANTED)
+        self.assertEqual((code, self.issue_of_planted()["issue"]), (0, 4810), err)
+        self.assertNotIn("from commit", out)
 
     def test_an_issue_for_a_name_that_needs_none_is_refused(self):
         before = self.bytes()
