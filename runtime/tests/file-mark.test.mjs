@@ -355,6 +355,8 @@ test('#4997 the mark is stored once, and arm() asks a missing table once', () =>
 	assert.deepEqual(seen.filter((q) => /^DELETE FROM _wp_frame_r2/.test(q)), []);
 });
 
+// #4887: the record of an invoice gets no noteFailure. It is refused by a throw, which the op answers as degraded, so no
+// failed statement fails the order. The call site is checked in the source: the render needs a Browser Rendering binding.
 test('#4997 the invoice PDF is recorded before its put, so a rollback deletes it', async () => {
 	const s = site({});
 	s.first.write('a');
@@ -362,9 +364,14 @@ test('#4997 the invoice PDF is recorded before its put, so a rollback deletes it
 	s.files.set('invoices/1.pdf', 'pdf');
 	await s.first.rollback();
 	assert.deepEqual([[...s.files.keys()], s.label()], [[], BACK]);
+	const full = site({});
+	full.first.write('a');
+	full.fault.sql = /_wp_frame_(r2|mark) \(/;
+	await assert.rejects(() => quiet(() => recordNewFile('invoices/2.pdf', full.first.state, undefined)), /SQLITE_FULL/);
+	assert.deepEqual(full.first.noted, []);
 	const src = (f) => readFileSync(new URL(f, import.meta.url), 'utf8');
 	assert.match(src('../index/service-ops.mjs'), /await record\(key\);[^\n]*\n\t+await env\.MEDIA\.put\(key/);
-	assert.match(src('../index/php-message.mjs'), /browserRenderOp\(m\.browserRender, workerState\.ENV, stats, \(key\) => recordNewFile\(key, r2State, noteFailure, \(\) => epoch === workerState\.runEpoch\)\)/);
+	assert.match(src('../index/php-message.mjs'), /browserRenderOp\(m\.browserRender, workerState\.ENV, stats, \(key\) => recordNewFile\(key, r2State, undefined, \(\) => epoch === workerState\.runEpoch\)\)/);
 });
 
 // #4887: an old row that arm() cannot delete must not speak for the retry of its request.

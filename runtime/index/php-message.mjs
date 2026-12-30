@@ -124,7 +124,7 @@ export async function routePhpMessage(workerState, raw, epoch) {
 	if (m.turnstile) return JSON.stringify(await turnstileOp(m.turnstile, workerState.ENV, stats, turnstileSlot));
 	if (m.analytics) return JSON.stringify(analyticsOp(m.analytics, workerState.ENV, stats));
 	if (m.purgeZone) return JSON.stringify(await purgeZoneOp(m.purgeZone, workerState.ENV, stats));
-	if (m.browserRender) return JSON.stringify(await browserRenderOp(m.browserRender, workerState.ENV, stats, (key) => recordNewFile(key, r2State, noteFailure, () => epoch === workerState.runEpoch))); // #4997
+	if (m.browserRender) return JSON.stringify(await browserRenderOp(m.browserRender, workerState.ENV, stats, (key) => recordNewFile(key, r2State, undefined, () => epoch === workerState.runEpoch))); // #4997; #4887: a refused record degrades the invoice, never the order
 	if (m.cache === 'purge') {
 		purge.purgeRequested = true;
 		// #704: why edge-cache.php asked (a hook and a name only), once per distinct reason in a request.
