@@ -2692,7 +2692,7 @@ for k, v in sorted(parallel.box_env(sys.argv[2]).items()):
 PY
 }
 bsroot() {  # bsroot <root> <budget answer> [stem]: a box root with the broker's creds, a fake curl for the Cloudflare API, and stand-ins with the REAL call shape of state-bucket.sh, up.sh, down.sh, r2_temp.py, r2-empty.sh; every call lands in <root>/order.log
-  local r=$1 ans=$2 stem=${3:-mr1214w-b02}
+  local r=$1 ans=$2 stem=${3:-cq7k2mw-b02}
   mkroot "$r" "$here"; mkdir -p "$r/bin" "$r/api" "$r/pf/deploy/variants"
   bsnames "$stem" >> "$r/creds.env"; printf '%s\n' "$ans" > "$r/budget.answer"; : > "$r/order.log"
   printf '#!/bin/bash\nshift\nexec "$@"\n' > "$r/bin/timeout"; chmod +x "$r/bin/timeout"
@@ -2801,14 +2801,14 @@ ordered() {  # ordered <file> <pattern>...: each pattern matches a line AFTER th
   for p in "$@"; do n=$(tail -n +$((prev + 1)) "$f" 2>/dev/null | grep -nF -m1 -- "$p" | cut -d: -f1); [ -n "$n" ] || return 1; prev=$((prev + n)); done
 }
 nlog() { grep -cF -- "$2" "$1/order.log" 2>/dev/null || true; }
-BSN=mr1214w-b02; BSB=$BSN-state
+BSN=cq7k2mw-b02; BSB=$BSN-state
 # --- (a) and (c): the WfP tier b-dosql, one site: bucket, then shared, then the guard; and finalize the other way round after the site
-R=$T/bs-a; bsroot "$R" yes; BS_SITES=mr1214wb02a bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql BS_SITES=mr1214wb02a
+R=$T/bs-a; bsroot "$R" yes; BS_SITES=cq7k2mwb02a bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql BS_SITES=cq7k2mwb02a
 ok "BS1: the broker's key set is the REAL one (parallel.box_env gives NAMESPACE, WFP_OUTBOUND, WFP_SITEMAP_TITLE, WFP_PROBE, WFP_STATE_BUCKET) and creds.env carries all five" "$([ "$(grep -cE '^(NAMESPACE|WFP_OUTBOUND|WFP_SITEMAP_TITLE|WFP_PROBE|WFP_STATE_BUCKET)=' "$R/creds.env")" = 5 ] && grep -qx "WFP_STATE_BUCKET=$BSB" "$R/creds.env" && echo 0 || echo 1)"
 ok "BS2 (a): the bucket is read (404), created, hardened and checked, THEN the shared pieces are made by up.sh, and the site map guard then read the new id (guard exit 0)" "$(ordered "$R/order.log" "api GET r2/buckets/$BSB" "api POST r2/buckets" "state-bucket harden" "state-bucket check" "up SITES=none" && [ "$(cat "$R/make.rc")" = 0 ] && [ "$(cat "$R/guard.rc")" = 0 ] && grep -q 'site map id 9d3c41aa\.\.\. is not the production one' "$R/job.raw" "$R/out/job.log" 2>/dev/null && echo 0 || echo 1)"
 ok "BS3: up.sh runs with the product's call shape: SITES=none BUILD=0 CHECK=0 CACHE_PROBE=0 WFP_STATE=r2, the broker's five names, the AWS key pair, no SaaS zone, the resident flag, in the clone" "$(grep -qF "up SITES=none BUILD=0 CHECK=0 CACHE_PROBE=0 WFP_STATE=r2 RESIDENT=1 NAMESPACE=$BSN WFP_OUTBOUND=wp-wfp-$BSN WFP_SITEMAP_TITLE=$BSN WFP_PROBE=wp-wfp-probe-$BSN WFP_STATE_BUCKET=$BSB AWS=SETSET ZONE=none cwd=pf" "$R/order.log" && echo 0 || echo 1)"
 ok "BS4: state-bucket.sh named THIS box's bucket and had the token (positive control); the API token reached curl only by the config pipe: the canary is in no argv, and the fake saw it in the config (auth=ok)" "$(grep -qF "state-bucket harden bucket=$BSB token=SET" "$R/order.log" && ! grep -q "$CF" "$R/argv.log" && grep -q 'auth=ok' "$R/order.log" && ! grep -q 'auth=BAD' "$R/order.log" && echo 0 || echo 1)"
-ok "BS5 (c): finalize removes the site FIRST, then the shared pieces (down.sh scoped to the box: no site, no cache probe, the purge budget kept), then empties the bucket (temporary credential, then r2-empty) and deletes it" "$(ordered "$R/order.log" "site remove mr1214wb02a" "down SITES=[] CACHE_PROBE=0 RESIDENT=1 NAMESPACE=$BSN" "r2_temp mint $BSB" "empty https://32ce15b8c0ffee001122334455667788.r2.cloudflarestorage.com $BSB cred=yes" "api DELETE r2/buckets/$BSB" && echo 0 || echo 1)"
+ok "BS5 (c): finalize removes the site FIRST, then the shared pieces (down.sh scoped to the box: no site, no cache probe, the purge budget kept), then empties the bucket (temporary credential, then r2-empty) and deletes it" "$(ordered "$R/order.log" "site remove cq7k2mwb02a" "down SITES=[] CACHE_PROBE=0 RESIDENT=1 NAMESPACE=$BSN" "r2_temp mint $BSB" "empty https://32ce15b8c0ffee001122334455667788.r2.cloudflarestorage.com $BSB cred=yes" "api DELETE r2/buckets/$BSB" && echo 0 || echo 1)"
 ok "BS6 (c): every removal read back gone (namespace, outbound, probe, site map: HTTP 404; the bucket: 404), the resident purge budget still reads present, nothing is left, finalize exit 0, and no call names pf-purge-budget" "$([ "$(cat "$R/rc")" = 0 ] && [ ! -e "$R/api/shared" ] && [ ! -e "$R/api/bucket.$BSB" ] && grep -q "read-back: state bucket $BSB is gone" "$R/out/job.log" && grep -q "read-back: namespace $BSN is gone" "$R/out/job.log" && ! grep -q 'pf-purge-budget' "$R/order.log" && echo 0 || echo 1)"
 ok "BS7: resources.txt names the bucket and the shared pieces before any create (names only)" "$(mkdir -p "$R/x" && tar -xzf "$R/out/out.tgz" -C "$R/x" && grep -qF "r2-bucket $BSB" "$R/x/resources.txt" && grep -qF "dispatch-namespace $BSN" "$R/x/resources.txt" && echo 0 || echo 1)"
 # --- (b): the resident is absent or unreadable: refused before ANY create
@@ -2831,16 +2831,16 @@ bsd() {  # bsd <label> <sed edit of creds.env> [pre-existing bucket]: one refuse
 bsd_ok() { [ "$(cat "$BSD_R/make.rc")" = 1 ] && [ "$(nlog "$BSD_R" 'api POST')" = 0 ] && [ "$(nlog "$BSD_R" 'state-bucket')" = 0 ] && [ "$(nlog "$BSD_R" 'up SITES')" = 0 ] && [ "$(nlog "$BSD_R" 'api DELETE')" = 0 ] && [ ! -e "$BSD_R/box-stack.txt" ]; }
 bsd prod 's/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=wp-on-cf-tfstate/'
 ok "BS11 (d): the PRODUCTION bucket name wp-on-cf-tfstate is refused: no create, no harden, no up, no delete" "$(bsd_ok && grep -q 'production one (wp-on-cf-tfstate)' "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
-bsd other 's/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=mr1214w-b03-state/'
-ok "BS12 (d): another box's bucket (mr1214w-b03-state under NAMESPACE $BSN) is refused" "$(bsd_ok && grep -q "is not $BSN-state" "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+bsd other 's/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=cq7k2mw-b03-state/'
+ok "BS12 (d): another box's bucket (cq7k2mw-b03-state under NAMESPACE $BSN) is refused" "$(bsd_ok && grep -q "is not $BSN-state" "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
 bsd nostem 's/^NAMESPACE=.*/NAMESPACE=cf1209-wfp/; s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=cf1209-wfp-state/'
 ok "BS13 (d): a name that is not stem-shaped (cf1209-wfp-state under NAMESPACE cf1209-wfp) is refused" "$(bsd_ok && grep -q 'is not a box stem' "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
 for st in cq7k2mx-b02 cq7k2mpp-b02 CQ7K2MW-b02 cq7k2m-b02 cq7k-mw-b02; do   # stems of the automated form that are not (#2761): wrong lane, one char too long, upper case, no lane, a dash
   bsd "badcq-$st" "s/^NAMESPACE=.*/NAMESPACE=$st/; s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=$st-state/"
   ok "BS13b: the stem $st is refused (not a box stem)" "$(bsd_ok && grep -q 'is not a box stem' "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
 done
-R=$T/bs-okcq; bsroot "$R" yes; sed -i.bak -E "s/mr1214w-b02/cq7k2mw-b02/g" "$R/creds.env"; bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql
-ok "BS13c: the automated stem cq7k2mw-b02 is accepted: the box makes its own state bucket, exactly as for mr1214w-b02" "$([ "$(cat "$R/make.rc")" = 0 ] && grep -Fxq "state-bucket harden bucket=cq7k2mw-b02-state token=SET" "$R/order.log" && echo 0 || echo 1)"
+R=$T/bs-old; bsroot "$R" yes; sed -i.bak -E "s/cq7k2mw-b02/mr1214w-b02/g" "$R/creds.env"; bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql
+ok "BS13c: the stem of the closed sprint, mr1214w-b02, is refused (not a box stem): no create, no harden, no up, no delete" "$([ "$(cat "$R/make.rc")" = 1 ] && [ "$(nlog "$R" 'api POST')" = 0 ] && [ "$(nlog "$R" 'state-bucket')" = 0 ] && [ "$(nlog "$R" 'up SITES')" = 0 ] && [ "$(nlog "$R" 'api DELETE')" = 0 ] && [ ! -e "$R/box-stack.txt" ] && grep -q 'is not a box stem' "$R/box.log" "$R/job.raw" 2>/dev/null && echo 0 || echo 1)"
 bsd exists 's/^X=Y//' "$BSB"
 ok "BS14 (d): a bucket that is THERE already is refused (404 expected), never touched, and finalize leaves it alone" "$([ "$(cat "$BSD_R/make.rc")" = 1 ] && [ "$(nlog "$BSD_R" 'api POST')" = 0 ] && [ "$(nlog "$BSD_R" 'api DELETE')" = 0 ] && [ -e "$BSD_R/api/bucket.$BSB" ] && echo 0 || echo 1)"
 # --- failures the finalize must name, not hide
@@ -2883,7 +2883,7 @@ mutate "$here/box-job.sh" "$BM/bs8.sh" $'remove them by hand with deploy/wfp/dow
 R=$T/m-bs8; bsroot "$R" yes; : > "$R/down.fail"; bsrun "$R" "$BM/bs8.sh" SITE_KIND=b-dosql
 ok "MUTANT the shared read-back does not decide: BS15 goes red (a failed down.sh with the namespace still there passes: rc 0)" "$([ "$(cat "$R/rc")" = 0 ] && [ -e "$R/api/shared" ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$BM/bs9.sh" 'box_owned_ok() {  # prints the refusal' 'box_owned_ok() { return 0; }; box_owned_ok_unused() {  # prints the refusal'
-for c in "prod|s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=wp-on-cf-tfstate/" "other|s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=mr1214w-b03-state/" "nostem|s/^NAMESPACE=.*/NAMESPACE=cf1209-wfp/; s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=cf1209-wfp-state/"; do
+for c in "prod|s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=wp-on-cf-tfstate/" "other|s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=cq7k2mw-b03-state/" "nostem|s/^NAMESPACE=.*/NAMESPACE=cf1209-wfp/; s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=cf1209-wfp-state/"; do
   BS_SC=$BM/bs9.sh bsd "m-${c%%|*}" "${c#*|}"
   ok "MUTANT the owned-name rule removed: BS11 to BS13 go red for the ${c%%|*} case (a bucket is created under a name this box does not own)" "$([ "$(nlog "$BSD_R" 'api POST')" = 1 ] && echo 0 || echo 1)"
 done
@@ -2899,29 +2899,29 @@ ok "fails closed: exit >= 20 and only STOP.txt" "$([ "$(cat "$R3/rc")" -ge 20 ] 
 echo "== D1 (canary c8): a site remove that exits non-zero is live only when a read-back shows the site"
 d1() {  # d1 <root> <script> [file made under api/ before the run]: one site added, its remove exits 2
   local r=$1; bsroot "$r" yes; echo 2 > "$r/site.rc"; [ -z "${3:-}" ] || : > "$r/api/$3"; [ "${4:-yes}" = no ] || : > "$r/site.nosite"
-  bsrun "$r" "$2" SITE_KIND=b-dosql BS_SITES=mr1214wb02a
+  bsrun "$r" "$2" SITE_KIND=b-dosql BS_SITES=cq7k2mwb02a
 }
 R=$T/d1-gone; d1 "$R" "$here/box-job.sh"
 ok "D1: remove exit 2 and both reads 404: the site is not live, the stack IS removed (rc 0, shared pieces and bucket gone, down.sh ran)" "$([ "$(cat "$R/rc")" = 0 ] && [ ! -e "$R/api/shared" ] && [ ! -e "$R/api/bucket.$BSB" ] && [ "$(nlog "$R" 'down SITES')" = 1 ] && ! grep -q 'STILL UP\|BOX STACK KEPT' "$R/out/job.log" && grep -q 'reads gone: not live' "$R/out/job.log" && echo 0 || echo 1)"
-R=$T/d1-disp; d1 "$R" "$here/box-job.sh" up.wp-mr1214wb02a
-ok "D1: remove exit 2 and the dispatcher still reads 200: STILL UP, the stack is KEPT, rc 21 (positive control)" "$([ "$(cat "$R/rc")" = 21 ] && [ -e "$R/api/shared" ] && grep -q 'SITE mr1214wb02a STILL UP' "$R/out/job.log" && grep -q 'BOX STACK KEPT' "$R/out/job.log" && echo 0 || echo 1)"
-R=$T/d1-user; d1 "$R" "$here/box-job.sh" up.site-mr1214wb02a
+R=$T/d1-disp; d1 "$R" "$here/box-job.sh" up.wp-cq7k2mwb02a
+ok "D1: remove exit 2 and the dispatcher still reads 200: STILL UP, the stack is KEPT, rc 21 (positive control)" "$([ "$(cat "$R/rc")" = 21 ] && [ -e "$R/api/shared" ] && grep -q 'SITE cq7k2mwb02a STILL UP' "$R/out/job.log" && grep -q 'BOX STACK KEPT' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/d1-user; d1 "$R" "$here/box-job.sh" up.site-cq7k2mwb02a
 ok "D1: remove exit 2 and the user Worker still reads 200: STILL UP, KEPT, rc 21" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'BOX STACK KEPT' "$R/out/job.log" && echo 0 || echo 1)"
 R=$T/d1-fail; d1 "$R" "$here/box-job.sh" read.fail
-ok "D1: remove exit 2 and the reads FAIL (HTTP 500): counted live (STILL UP, KEPT, rc 21)" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'SITE mr1214wb02a STILL UP' "$R/out/job.log" && grep -q 'BOX STACK KEPT' "$R/out/job.log" && echo 0 || echo 1)"
+ok "D1: remove exit 2 and the reads FAIL (HTTP 500): counted live (STILL UP, KEPT, rc 21)" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'SITE cq7k2mwb02a STILL UP' "$R/out/job.log" && grep -q 'BOX STACK KEPT' "$R/out/job.log" && echo 0 || echo 1)"
 R=$T/d1-ghost; d1 "$R" "$here/box-job.sh" ghost
 ok "D4 (canary c11): the dispatcher reads 404 and the user Worker GET answers 200 with an EMPTY record (not in the list): gone, not live; the stack IS removed (rc 0, no STILL UP, no KEPT)" "$([ "$(cat "$R/rc")" = 0 ] && [ ! -e "$R/api/shared" ] && ! grep -q 'STILL UP\|BOX STACK KEPT' "$R/out/job.log" && grep -q 'reads gone: not live' "$R/out/job.log" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$BM/d4.sh" 'elif oc == "200" and isinstance(o, dict) and isinstance(o.get("result"), dict): print("present" if name in ids(o["result"]) else "gone")' 'elif oc == "200": print("present")'
 R=$T/d4-mut; d1 "$R" "$BM/d4.sh" ghost
 ok "MUTANT a 200 single GET counts as present: the D4 case goes red (STILL UP, KEPT, rc 21)" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'BOX STACK KEPT' "$R/out/job.log" && echo 0 || echo 1)"
-ok "D5 (canary c11): a b-dosql box tells site remove its tier (KIND=b-dosql), so a no-workspace remove does not need Hyperdrive Read" "$(grep -qF 'site remove mr1214wb02a KIND=b-dosql' "$T/d1-gone/order.log" && echo 0 || echo 1)"
+ok "D5 (canary c11): a b-dosql box tells site remove its tier (KIND=b-dosql), so a no-workspace remove does not need Hyperdrive Read" "$(grep -qF 'site remove cq7k2mwb02a KIND=b-dosql' "$T/d1-gone/order.log" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$BM/d5.sh" '{ [ "$SITE_KIND" != b-dosql ] || export KIND=b-dosql; } && ' ''
 R=$T/d5-mut; d1 "$R" "$BM/d5.sh"
-ok "MUTANT the tier is not passed: the D5 case goes red (KIND=unset)" "$(grep -qF 'site remove mr1214wb02a KIND=unset' "$R/order.log" && ! grep -qF 'KIND=b-dosql' "$R/order.log" && echo 0 || echo 1)"
+ok "MUTANT the tier is not passed: the D5 case goes red (KIND=unset)" "$(grep -qF 'site remove cq7k2mwb02a KIND=unset' "$R/order.log" && ! grep -qF 'KIND=b-dosql' "$R/order.log" && echo 0 || echo 1)"
 echo "== ernst on #2715 (B1, B2, S1) and D7"
 R=$T/b2-part; d1 "$R" "$here/box-job.sh" "" no
-ok "B2: a remove that fails, with the dispatcher and user Worker gone but NO 'no site <s>: nothing to remove' line (a part such as the media bucket may be left): STILL UP, the stack KEPT, rc 21" "$([ "$(cat "$R/rc")" = 21 ] && [ -e "$R/api/bucket.$BSB" ] && grep -q 'SITE mr1214wb02a STILL UP' "$R/out/job.log" && grep -q 'BOX STACK KEPT' "$R/out/job.log" && [ "$(nlog "$R" 'api DELETE')" = 0 ] && echo 0 || echo 1)"
-ok "B2 (positive control): the same failure WITH the exact line is clean (D1: rc 0, bucket removed)" "$([ "$(cat "$T/d1-gone/rc")" = 0 ] && [ ! -e "$T/d1-gone/api/bucket.$BSB" ] && grep -qx 'no site mr1214wb02a: nothing to remove' "$T/d1-gone/out/remove-mr1214wb02a.log" 2>/dev/null; echo $?)"
+ok "B2: a remove that fails, with the dispatcher and user Worker gone but NO 'no site <s>: nothing to remove' line (a part such as the media bucket may be left): STILL UP, the stack KEPT, rc 21" "$([ "$(cat "$R/rc")" = 21 ] && [ -e "$R/api/bucket.$BSB" ] && grep -q 'SITE cq7k2mwb02a STILL UP' "$R/out/job.log" && grep -q 'BOX STACK KEPT' "$R/out/job.log" && [ "$(nlog "$R" 'api DELETE')" = 0 ] && echo 0 || echo 1)"
+ok "B2 (positive control): the same failure WITH the exact line is clean (D1: rc 0, bucket removed)" "$([ "$(cat "$T/d1-gone/rc")" = 0 ] && [ ! -e "$T/d1-gone/api/bucket.$BSB" ] && grep -qx 'no site cq7k2mwb02a: nothing to remove' "$T/d1-gone/out/remove-cq7k2mwb02a.log" 2>/dev/null; echo $?)"
 mutate "$here/box-job.sh" "$BM/b2.sh" ' || ! grep -qxF "no site $s: nothing to remove" "$O/remove-$s.log" 2>/dev/null' ''
 R=$T/b2-mut; d1 "$R" "$BM/b2.sh" "" no
 ok "MUTANT the 'nothing to remove' line is not required: the B2 case goes red (the stack is removed, rc 0)" "$([ "$(cat "$R/rc")" = 0 ] && [ ! -e "$R/api/bucket.$BSB" ] && echo 0 || echo 1)"
