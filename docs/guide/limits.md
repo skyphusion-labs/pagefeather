@@ -698,6 +698,7 @@ On b-dosql, a failed statement on the platform, a write too, rolls back the data
 - After a DDL statement, the DDL and the changes before it stay, and the answer is HTTP 500 with `x-write-loss: unknown` (#4569).
 - If the rollback after a failed write fails too, the writes are kept, the answer is HTTP 500 with `x-write-loss: unknown`, and the site continues.
 - If the rollback after a failed read fails, the site answers HTTP 503 until a recovery works.
+- A rollback also deletes the media files that the rolled-back writes made, image sizes and edited images too. If the engine cannot record a new file or cannot delete it, the file can stay in the bucket, and the answer does not say that nothing was saved.
 - The timed cron run has its own rule, below. With request frames off, nothing is rolled back.
 
 We tested this with an injected failure in a local test, not on a hosted site.
@@ -710,9 +711,9 @@ On b-dosql, one timed cron run does a few jobs: Action Scheduler actions and WP-
 - After the send, each write of the same job is saved at once, as in stock WordPress. A later failure or an isolate reset does not undo it.
 - The next job starts a new rollback point. A failure in it rolls back that job only, also when an earlier job sent something.
 - A run that kept writes after a send does not answer that it rolled back.
-- A rollback also deletes the media files that the rolled-back jobs made. If a delete fails, the run does not answer that it rolled back, and the file can stay in the bucket.
+- A rollback also deletes the media files that the rolled-back jobs made, image sizes and edited images too. If the engine cannot record a new file or cannot delete it, the run does not answer that it rolled back, and the file can stay in the bucket.
 - A file that is made after a boundary, with no database write after it, stays in the bucket after a failure. No database row names it.
-- If the lock ends a run while it deletes these files, it deletes no more of them. They stay in the bucket.
+- If the lock ends a run while it deletes these files, it deletes no more of them. They stay in the bucket. The run counts as failed, so the next run can come later.
 - A PHP transaction still works after a send: `ROLLBACK` undoes its own writes.
 
 What is not covered:
