@@ -480,7 +480,7 @@ with tempfile.TemporaryDirectory() as d:
                       "| #9 T1 wc-api | " + head + "**STOP, box failed: JOB_FAILED; 103 expected, 15 unexpected of 118 seen.** |\n")
     ok("4731: a suite that is not measured keeps the class and the bug its STOP row names",
        rc == 0 and "<br>WooCommerce: not measured; ours (data loss); [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)<br>"
-       "WooCommerce REST API: not measured |" in got)
+       "WooCommerce REST API: not measured; 15 unclassified |" in got)
     rc, got = cell_of("| #9 T1 wc and wc-api | " + head + "**8 expected, 7 unexpected of 15**, skipped 0. 5 SUITE (#1078). |\n")
     ok("4731: one row for two suites prints its classes once",
        rc == 0 and got.count("5 suite") == 1 and "<br>WooCommerce and WooCommerce REST API: no name list; 5 suite; 2 unclassified; [#1078](" in got)
@@ -733,6 +733,72 @@ with tempfile.TemporaryDirectory() as d:
     except ValueError as e:
         got = str(e)
     ok("4731: a refused list of the round in hand still stops the README step", got == "README_GENERATOR")
+
+# #4768: a STOP or NOT RUN row that states failures it saw does not read "none". #4793: a small round newer than the table with a new name gets a generated line.
+def small(tag, date, result, kind="approach-a", letter="p", suite="wp", mode="canary"):
+    return ("| ca1216-%s T1 %s | Paid (t1) | %s | n/a | Main `1234567`, box `%s%s-b01`, mode %s, SITE_KIND %s, ARMS wp | %s |\n"
+            % (tag, suite, date, tag, letter, mode, kind, result))
+
+
+def names_of(tag, names, kind="p-approach-a", suite="wp"):
+    return ("# Failing tests of round %s: date 2026-03-01, main %s, mode canary, form 2\n## %s %s: READ, %d named, 0 unreadable, recording unknown\n" % (tag, "d" * 40, kind, suite, len(names))
+            + "".join("- `%s`\n" % n for n in names))
+
+
+TWO, ONE = "**8 expected, 2 unexpected of 10**, skipped 0.", "**9 expected, 1 unexpected of 10**, skipped 0."
+with tempfile.TemporaryDirectory() as d:
+    rp, sp, bp = os.path.join(d, "R.md"), os.path.join(d, "res.md"), os.path.join(d, "base.json")
+    fd = os.path.join(d, "results", "failures")
+    os.makedirs(fd)
+    with open(bp, "w") as f:
+        json.dump(NB_DATA, f)
+
+    def made(rows, lists):
+        for n in os.listdir(fd):
+            os.remove(os.path.join(fd, n))
+        for tag, text in dict(lists, cqbbbb=LIST).items():
+            with open(os.path.join(fd, tag + ".md"), "w") as f:
+                f.write(text)
+        with open(rp, "w") as f:
+            f.write("<!-- conformance:begin run=#9 -->\nx\n<!-- conformance:end -->\n")
+        with open(sp, "w") as f:
+            f.write(NAMED + rows)
+        rc, out = run(d, "--baseline", bp)
+        with open(rp) as f:
+            got = f.read()
+        return rc, got, [line for line in got.splitlines() if "the small round" in line]
+
+    new = {"cqdddd": names_of("cqdddd", ["fresh.js > fresh", "old.js > old"])}
+    newer = small("cqdddd", "2026-03-01", TWO)
+    line = ("On 2026-03-01 the small round `cqdddd` measured T1 at 8 of 10 on WordPress, with 1 failed test that the [pinned baseline](tests/ci/name_baseline.json) does not list "
+            "([names](docs/results/" + "failures/cqdddd.md)).")
+    rc, got, lines = made(newer, new)
+    ok("4793: a newer small round with a new name has one generated line, above the table", rc == 0 and lines == [line] and got.index(line) < got.index("| Tier |"))
+    ok("4793: --check is green on the generated line", run(d, "--check", "--baseline", bp)[0] == 0)
+    for what, text in (("edited", got.replace("8 of 10 on WordPress", "10 of 10 on WordPress")), ("taken out", got.replace(line + "\n\n", ""))):
+        with open(rp, "w") as f:
+            f.write(text)
+        ok("4793: --check is RED when the line is %s by hand" % what, text != got and run(d, "--check", "--baseline", bp)[0] == 1)
+    rc, got, lines = made(small("cqdddd", "2026-03-01", ONE), {"cqdddd": names_of("cqdddd", ["old.js > old"])})
+    ok("4793: a newer small round with no new name has no line", rc == 0 and lines == [])
+    for what, day in (("older than", "2026-01-15"), ("of the same day as", "2026-02-01")):
+        rc, got, lines = made(small("cqdddd", day, TWO), new)
+        ok("4793: a small round %s the table result has no line" % what, rc == 0 and lines == [])
+    rc, got, lines = made(newer.replace("mode canary", "mode round"), new)
+    ok("4793: a full round that the table does not list has no line", rc == 0 and lines == [])
+    rc, got, lines = made(newer, {"cqdddd": names_of("cqdddd", ["fresh.js > fresh"])})
+    ok("4793: a small round whose list does not add up to its row has no line", rc == 0 and lines == [])
+    two = dict(new, cqeeee=names_of("cqeeee", ["a.js > a", "b.js > b"]), cqffff=names_of("cqffff", ["old.js > old"]))
+    rc, got, lines = made(newer + small("cqeeee", "2026-03-02", TWO) + small("cqffff", "2026-03-03", ONE), two)
+    ok("4793: the newest small round with a new name is named, and only that one", rc == 0 and len(lines) == 1 and "`cqeeee`" in lines[0] and "2 failed tests" in lines[0])
+    rc, got, lines = made(small("cqdddd", "2026-03-01", TWO, kind="a", letter="w"), {"cqdddd": names_of("cqdddd", ["fresh.js > fresh", "other.js > other"], kind="w-kind-a")})
+    ok("4793: a setup that the table has no list for is compared by the date of the suite", rc == 0 and len(lines) == 1)
+
+    stop = "**STOP, box failed: JOB_FAILED; 103 expected, 15 unexpected of 118 seen.**"
+    for what, result in (("STOP", stop), ("NOT RUN", "**NOT RUN, arm cut by the 9000 s time cap; 103 expected, 15 unexpected of 118 seen.**")):
+        rc, got, lines = made(small("cqgggg", "2026-03-01", result, kind="a", letter="w", mode="round").replace("ca1216-cqgggg T1", "#9 T2").replace("Paid (t1)", "Paid (t2)"), {})
+        row = next((x for x in got.splitlines() if x.startswith("| T2 ")), "")
+        ok("4768: a %s row that states failures it saw reads them as unclassified, not none" % what, rc == 0 and "15 unclassified" in row and "| none" not in row)
 
 import kinds as KN  # noqa: E402
 import readme_conformance as RK  # noqa: E402

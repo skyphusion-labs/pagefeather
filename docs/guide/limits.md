@@ -10,7 +10,7 @@ This page lists what does not work yet, or works only with care, so you can plan
 
 PlanetScale speed: [results](../results.md), sections "#1706 load on PlanetScale, approach A" and "#1819 load on PlanetScale, WfP kind a", and the "#1738 admin speed" rows.
 
-**Conformance for 0.8.0 (rounds cqjdbq and cqaxnr, 2026-12-25, [results](../results.md), the `#2548` rows with the boxes named below).** Each arm ran once, from a checkout of main (`c7ee6ba5` in cqjdbq, `fad7a247` in cqaxnr), not from the published package. The failures are not classified; their names are in [cqjdbq](../results/failures/cqjdbq.md) and [cqaxnr](../results/failures/cqaxnr.md).
+**Conformance for 0.8.0 (rounds cqjdbq and cqaxnr, 2026-12-25, [results](../results.md), the `#2548` rows with the boxes named below).** Each arm ran once, from a checkout of main (`c7ee6ba5` in cqjdbq, `fad7a247` in cqaxnr), not from the published package. The cause of each failure is not classified here. The [pinned baseline](../../tests/ci/name_baseline.json) gives a class to each name that it lists (by design, known or unstable). The names are in [cqjdbq](../results/failures/cqjdbq.md) and [cqaxnr](../results/failures/cqaxnr.md).
 - **Approach A** (`cqjdbqp-b01`): WordPress 103 of 118, WooCommerce 217 of 229, REST API 214 of 214.
 - **WfP kind a** (`cqjdbqw-b01`): WordPress 103 of 118, WooCommerce 216 of 229, REST API 214 of 214.
 - **WfP b-dosql** (`cqjdbqw-b02`): WordPress 103 of 118. That is one fewer than 0.7.2 (104, box `cq9wyew-b02`). The extra failure is the JPEG upload test. That test is unstable, and it also failed on 0.7.2 on the other three setups. The cause of this failure is not confirmed. ([#3700](https://github.com/skyphusion-labs/pagefeather/issues/3700)). WooCommerce was not run.
