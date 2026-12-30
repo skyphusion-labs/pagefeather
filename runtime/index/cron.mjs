@@ -85,6 +85,7 @@ export async function cronFrame(frame, fn, x, mail = null) {
 		undo.cronLeg(frame.storage); // #4568: a send of this run keeps what it wrote (undo-log.mjs)
 		// #4568: a mail of the run is a send too (email-handoff.mjs calls it just before the handoff).
 		if (mail) mail.sending = () => {
+			if (myEpoch !== x.runEpoch()) return; // #4960: a leg the lock ended keeps nothing of the next run's frame
 			try {
 				x.undo().commitPoint(frame.sql, 'mail');
 			} catch (e) {
