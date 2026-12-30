@@ -112,7 +112,8 @@ export function txnOp(db, storage, op, undo) {
 export async function txnRecover(db, storage, undo, deleteFrameR2) {
 	try {
 		const r = undo().recover(db, storage);
-		if (r && r.r2 && r.r2.length) await deleteFrameR2(r.req, r.r2); // #1039: the dead request's files go with its rows
+		// #4997: in the PhpRuntime constructor dbState has no database yet, so the label is set on this one.
+		if (r && r.r2 && r.r2.length && (await deleteFrameR2(r.req, r.r2))) undo().r2Deleted(db, r.req); // #1039: the dead request's files go with its rows
 		return r;
 	} catch (e) {
 		console.error(JSON.stringify({ m: 'txn', recoverFailed: String((e && e.message) || e).slice(0, 200) }));

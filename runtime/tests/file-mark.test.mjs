@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createUndoLog } from '../undo-log.mjs';
 import { IMPORT_OPEN_TABLE, importMarked } from '../import-hold.mjs';
 import { r2op, deleteFrameR2 } from '../index/r2-ops.mjs';
+import { txnRecover } from '../index/db-bridge.mjs';
 
 const quiet = async (fn) => { const log = console.log; console.log = () => {}; try { return await fn(); } finally { console.log = log; } };
 
@@ -197,12 +198,12 @@ test('#4887 a delete whose mark cannot be stored is refused, and the file stays'
 
 test('#4887 a put over a file goes on when its mark cannot be stored, and this isolate keeps the mark', async () => {
 	const s = site();
-	await s.first.put('n');
 	s.fault.sql = /_wp_frame_mark \(/;
 	assert.equal((await s.first.put('a')).ok, true);
+	s.fault.sql = null;
 	s.first.write('a');
 	await s.first.rollback();
-	assert.deepEqual([[...s.files.keys()].sort(), s.label()], [['a', 'n'], LEFT]);
+	assert.deepEqual([[...s.files.keys()], s.label()], [['a'], LEFT]);
 });
 
 test('#4887 a new file that cannot be recorded marks the request for the next isolate too', async () => {
@@ -215,22 +216,21 @@ test('#4887 a new file that cannot be recorded marks the request for the next is
 	assert.deepEqual([[...s.files.keys()].sort(), s.label()], [['lost', 'n'], LEFT]);
 });
 
-// The mark is in memory only here, and the close of the request fails at COMMIT: the recovery of the same isolate must
-// still have it.
+// The mark of a file with no record is made before the frame, and the close of the request fails at COMMIT: the recovery
+// of the same isolate must still have it.
 test('#4997 a failed COMMIT at the end of the request keeps the mark of a file with no record', async () => {
 	const s = site({});
-	await s.first.put('n');
 	s.fault.sql = /_wp_frame_mark \(/;
 	s.fault.head = true;
 	await s.first.put('lost');
 	s.fault.sql = null;
-	s.first.write('n');
+	s.first.write('lost');
 	s.fault.commit = true;
 	assert.throws(() => s.first.u.end(s.db, s.storage));
 	s.fault.commit = false;
 	s.first.u.closeFailed(new Error('COMMIT failed'));
 	await s.first.recover();
-	assert.deepEqual([[...s.files.keys()].sort(), s.label()], [['lost', 'n'], LEFT]);
+	assert.deepEqual([[...s.files.keys()], s.label()], [['lost'], LEFT]);
 });
 
 // #4984, #4887: a recovery can find an import open and a file mark, when the recovery before the first part failed. The
@@ -247,4 +247,51 @@ test('#4887 a recovery with an open import and a file mark keeps both the file a
 	assert.equal(importMarked(s.db), true);
 	assert.equal(s.db.exec(`SELECT loaded FROM ${IMPORT_OPEN_TABLE}`).one().loaded, 5);
 	assert.equal(s.db.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?", IMPORT_OPEN_TABLE).one().n, 0, 'the undo log does not record the import mark');
+});
+
+// #4997: the PhpRuntime constructor recovers before dbState has a database.
+test('#4997 the recovery of the constructor names a request rolled back after its files are deleted', async () => {
+	const s = site({});
+	await s.first.put('n');
+	s.first.write('n');
+	const next = s.isolate();
+	next.state.dbState.sqlDb = null;
+	await quiet(() => txnRecover(s.db, s.storage, () => next.u, (req, keys) => deleteFrameR2(req, keys, next.state)));
+	assert.deepEqual([[...s.files.keys()], s.label()], [[], BACK]);
+});
+
+test('#4997 a put or an image job whose record cannot be stored is refused when a frame is open', async () => {
+	const s = site({ src: 'pic' });
+	s.first.write('a');
+	s.fault.sql = /_wp_frame_(r2|mark) \(/;
+	assert.equal((await s.first.put('n')).ok, false);
+	assert.deepEqual((await s.first.images('src', 'm')).failedKeys, ['m']);
+	assert.deepEqual([[...s.files.keys()], s.first.noted.length], [['src'], 2]);
+});
+
+test('#4997 and it is refused when the request has a file record', async () => {
+	const s = site({});
+	await s.first.put('n');
+	s.fault.sql = /_wp_frame_(r2|mark) \(/;
+	assert.equal((await s.first.put('m')).ok, false);
+	assert.deepEqual([...s.files.keys()], ['n']);
+});
+
+test('#4997 a mark that is only in memory is stored by the next frame open, or the frame does not open', async () => {
+	const s = site({});
+	s.fault.sql = /_wp_frame_(r2|mark) \(/;
+	assert.equal((await s.first.put('n')).ok, true);
+	assert.throws(() => s.first.write('n'), /SQLITE_FULL/);
+	assert.deepEqual([s.first.u.frameOpen(), s.row()], [false, 'old']);
+	s.fault.sql = null;
+	s.first.write('n');
+	await s.isolate().recover();
+	assert.deepEqual([[...s.files.keys()], s.label()], [['n'], LEFT]);
+});
+
+test('#4997 no new file of a marked request is recorded', async () => {
+	const s = site();
+	await s.first.del('a');
+	await s.first.put('n');
+	assert.deepEqual(s.first.u.r2Keys(s.db, 'r1'), []);
 });

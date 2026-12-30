@@ -454,7 +454,7 @@ test('#4952 a row for a file of the same name in another month does not keep the
 test('index.js: mark before the put and the copy, clear on any PHP answer, sweep on upload and on the A_CRON tick', () => {
 	const src = engineSrc();
 	assert.match(src, /await r2op\(m\.r2, r2State, noteFailure, \(\) => epoch === workerState\.runEpoch\)/);
-	assert.match(src, /await uploadIntentMark\(B, op\.key, state, current\);[^\n]*\n\t+await r2RecordIfNew\(B, op\.key, state, current\);\n\t+live\(\);\n\t+await B\.put\(op\.key/);
+	assert.match(src, /await uploadIntentMark\(B, op\.key, state, current\);[^\n]*\n\t+await r2RecordIfNew\(B, op\.key, state, current, \{ noteFailure \}\);\n\t+live\(\);\n\t+await B\.put\(op\.key/);
 	assert.match(src, /await uploadIntentMark\(B, op\.to, state, current\);/);
 	assert.match(src, /await uploadIntentMark\(B, job\.dest, state, current\);/);
 	assert.match(src, /markNewKey\(B, key, \{ reqId: state\.runCallId \|\| ''/);

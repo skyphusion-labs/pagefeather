@@ -332,7 +332,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			return false;
 		}
 	};
-	// Memory first: r2Unrecorded() keeps it when the store fails, and the put goes on.
+	// Memory first: r2Unrecorded() keeps it when the store fails and the put goes on.
 	const storeMark = (db) => {
 		markedReq = armedReq;
 		own(db.exec(MARK_DDL));
@@ -608,6 +608,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		own(db.exec('INSERT INTO _wp_frame (req, state, points, kinds, undone, t) VALUES (?, ?, ?, ?, 0, ?) ON CONFLICT (req) DO UPDATE SET state = excluded.state, points = excluded.points, kinds = excluded.kinds, t = excluded.t', req, state, pointsNow(), (ddlEarly ? ['ddl', ...kinds] : kinds).join(','), Date.now()));
 	}
 	function frameOpenNow(db, sql, storage) {
+		// #4997: a mark that is only in memory is stored with the open. When it cannot be, the frame does not open.
+		if (markedReq && markedReq === armedReq) storeMark(db);
 		openedBy = sql ? shapeOf(sql) : 'php-begin';
 		frameStorage = storage; // #4862: a commit point closes this frame in one transaction of it
 		undoSetup(db, storage);
@@ -958,17 +960,31 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		r2Created(db, key) {
 			if (!framesOn() || !armedReq || held || stranded) return false;
 			if (isDeployOwned(key)) return false; // never recorded, so never named for deletion
+			if (r2MarkedOf(db, armedReq)) return false; // #4997: no file of a marked request is deleted, so none is recorded
 			own(db.exec(R2_DDL));
 			own(db.exec('INSERT OR IGNORE INTO _wp_frame_r2 (req, key) VALUES (?, ?)', armedReq, String(key)));
 			return true;
 		},
-		/** #4997: a file of the armed request could not be recorded. A rollback of it is then no proof (#4887, the mark). */
+		/**
+		 * #4997: a file of the armed request could not be recorded. A rollback of it is then no proof (#4887, the mark). Throws
+		 * when the mark cannot be stored either and a reset could lose it with something to roll back: a frame is open, or a
+		 * file of the request is recorded. The caller then refuses the change. Without both, the mark stays in memory.
+		 */
 		r2Unrecorded(db) {
 			if (!armedReq) return;
+			const before = markedReq;
 			try {
 				storeMark(db);
 			} catch (e) {
 				log({ m: 'frame-r2-mark-failed', error: String((e && e.message) || e).slice(0, 160) });
+				let records = true; // a record that cannot be read counts
+				try {
+					records = r2KeysOf(db, armedReq).length > 0;
+				} catch {}
+				if (frameOpen || records) {
+					markedReq = before;
+					throw e;
+				}
 			}
 		},
 		/**

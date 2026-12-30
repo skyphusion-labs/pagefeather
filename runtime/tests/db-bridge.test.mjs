@@ -142,13 +142,14 @@ test('sqlStatement and sqlRun: dbState.undoLog is read live, at each statement, 
 
 test('txnOp, txnRecover, txnEndStrict, txnEnd: they call the undo accessor they are given', async () => {
 	const calls = [];
-	const u = { txnOp: (...a) => (calls.push(['txnOp', a.length]), { ok: true }), recover: () => ({ req: 'r9', r2: ['k1', 'k2'] }), end: () => calls.push(['end']) };
+	const u = { txnOp: (...a) => (calls.push(['txnOp', a.length]), { ok: true }), recover: () => ({ req: 'r9', r2: ['k1', 'k2'] }), r2Deleted: (db, req) => calls.push(['r2Deleted', db, req]), end: () => calls.push(['end']) };
 	const undo = () => u;
 	assert.deepEqual(txnOp('db', 'st', { op: 'begin' }, undo), { ok: true });
 	const deleted = [];
 	const r = await txnRecover('db', 'st', undo, async (req, keys) => { deleted.push([req, keys]); return true; });
 	assert.deepEqual(r, { req: 'r9', r2: ['k1', 'k2'] });
 	assert.deepEqual(deleted, [['r9', ['k1', 'k2']]], 'the frame files go through the callback (#1039)');
+	assert.deepEqual(calls.filter((c) => c[0] === 'r2Deleted'), [['r2Deleted', 'db', 'r9']], 'and the label is set on the database of the recovery (#4997)');
 	const fault = createFaultState();
 	assert.equal(txnEndStrict('db', 'st', undo, fault), null);
 	txnEnd('db', 'st', undo, fault);

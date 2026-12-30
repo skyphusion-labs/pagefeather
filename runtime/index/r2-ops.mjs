@@ -61,7 +61,7 @@ export async function stageUpload(req, env) {
 }
 
 // Source from R2, transforms by the Images binding, result to R2 (if dest).
-async function imageJob(B, job, state, live, current) {
+async function imageJob(B, job, state, live, current, noteFailure) {
 	const o = await B.get(job.src);
 	if (!o) throw new Error('source not found: ' + job.src);
 	let h = state.env.IMAGES.input(o.body);
@@ -72,7 +72,7 @@ async function imageJob(B, job, state, live, current) {
 		await afterPendingDelete(job.dest, state);
 		live();
 		await uploadIntentMark(B, job.dest, state, current); // #1039: a sub-size written by the Images binding is a created key too
-		await r2RecordIfNew(B, job.dest, state, current); // #4997: so a rollback deletes it, as a put
+		await r2RecordIfNew(B, job.dest, state, current, { noteFailure }); // #4997: so a rollback deletes it, as a put
 		live();
 		await B.put(job.dest, bytes, { httpMetadata: { contentType: job.format } });
 	}
@@ -147,7 +147,7 @@ async function r2opInner(op, state, noteFailure, current) {
 			await afterPendingDelete(op.key, state); // #4913: before the record below, which heads the key
 			live();
 			await uploadIntentMark(B, op.key, state, current); // #1039, approach A: an upload's created file is marked first
-			await r2RecordIfNew(B, op.key, state, current);
+			await r2RecordIfNew(B, op.key, state, current, { noteFailure });
 			live();
 			await B.put(op.key, b64decode(op.body), { httpMetadata: { contentType: op.type || 'application/octet-stream' } });
 			return { ok: true };
@@ -172,7 +172,7 @@ async function r2opInner(op, state, noteFailure, current) {
 			if (!o) return { ok: true, found: false };
 			live();
 			await uploadIntentMark(B, op.to, state, current); // #1039: as a put
-			await r2RecordIfNew(B, op.to, state, current, { mark: false }); // #1039: as a put; its overwrite was asked above
+			await r2RecordIfNew(B, op.to, state, current, { mark: false, noteFailure, op: 'r2-copy' }); // #1039: as a put; its overwrite was asked above
 			live();
 			await B.put(op.to, o.body, { httpMetadata: { contentType: op.type || o.httpMetadata?.contentType || 'application/octet-stream' } });
 			if (op.move) {
@@ -204,12 +204,12 @@ async function r2opInner(op, state, noteFailure, current) {
 			return { ok: true, found: true, format: i.format, width: i.width, height: i.height, size: i.fileSize };
 		}
 		if (op.op === 'image') {
-			const bytes = await imageJob(B, op, state, live, current);
+			const bytes = await imageJob(B, op, state, live, current, noteFailure);
 			return { ok: true, size: bytes.length, ...(op.body ? { body: b64encode(bytes) } : {}) };
 		}
 		if (op.op === 'images') {
 			// Several Images jobs in parallel (sub-sizes of one upload).
-			const results = await Promise.allSettled((op.jobs || []).map((j) => imageJob(B, j, state, live, current)));
+			const results = await Promise.allSettled((op.jobs || []).map((j) => imageJob(B, j, state, live, current, noteFailure)));
 			const failed = results.filter((x) => x.status === 'rejected').map((x) => String(x.reason));
 			// #4919: PHP records these and does not list them as sizes. An older plugin reads only `failed`.
 			const failedKeys = (op.jobs || []).filter((j, i) => results[i].status === 'rejected').map((j) => j.dest);
@@ -280,7 +280,7 @@ async function overwrites(B, key, state) {
 
 // #1039: record an R2 key the armed request is about to CREATE (undo-log.mjs r2Created). head() only when a frame is followed.
 // A key that exists and is not the request's own is overwritten: the mark (#4887).
-async function r2RecordIfNew(B, key, state, current, { mark = true } = {}) {
+async function r2RecordIfNew(B, key, state, current, { mark = true, noteFailure, op = 'r2-put' } = {}) {
 	const { dbState } = state;
 	if (!dbState.undoLog || !dbState.sqlDb || !dbState.undoLog.r2Tracking()) return;
 	try {
@@ -290,7 +290,13 @@ async function r2RecordIfNew(B, key, state, current, { mark = true } = {}) {
 		else if (mark && !dbState.undoLog.r2Own(dbState.sqlDb, key)) dbState.undoLog.r2Mark(dbState.sqlDb);
 	} catch (e) {
 		console.log(JSON.stringify({ m: 'frame-r2-record-failed', error: String((e && e.message) || e).slice(0, 160) }));
-		if (current()) dbState.undoLog.r2Unrecorded(dbState.sqlDb); // #4997: the file is written, and no rollback can name it
+		if (!current()) return;
+		try {
+			dbState.undoLog.r2Unrecorded(dbState.sqlDb);
+		} catch (refused) {
+			noteStorageFailure(noteFailure, op, refused, [key], 'frame-r2-refused'); // #4997: as a delete or a copy
+			throw refused;
+		} // #4997: the file is written, and no rollback can name it
 	}
 }
 // #1039: delete the R2 keys a rolled-back request created, and their name reservations (#946). True when every key went
