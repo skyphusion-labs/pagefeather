@@ -714,6 +714,9 @@ def cmd_check_excludes(a):
     dead = dead_rows(a.suite, report)
     for row in dead:
         print("dead exclude row: %s" % row, file=sys.stderr)
+    if a.dead_out and dead:   # box-job.sh ships these lines: the run log itself never leaves the box
+        with open(a.dead_out, "w") as f:
+            f.write("".join(re.sub(r"[^ -~]", "?", row)[:300] + "\n" for row in dead))
     if dead:
         raise Stop("%d exclude row(s) of %s match no test of the pinned suite: correct or remove them (#5140)" % (len(dead), EXCLUDE_AS.get(a.suite, a.suite) + ".txt"))
     print("check-excludes: every row of %s.txt matches a test" % EXCLUDE_AS.get(a.suite, a.suite))
@@ -956,6 +959,7 @@ def main(argv=None):
     p = sub.add_parser("check-excludes", help="stop when an exclude row matches no listed test (#5140)")
     p.add_argument("--suite", choices=("wp", "wc", "wc-api", "wc-cpt", "gb"), required=True)
     p.add_argument("--list", required=True, help="the JSON report of `playwright test --list` with the list-config")
+    p.add_argument("--dead-out", help="write the dead rows to this file, one on each line")
     p = sub.add_parser("wp-env-without-gutenberg-plugin", help="write the gb wp-env config with the Gutenberg plugin not mounted (the core-only stock arm)")
     p.add_argument("--suite-dir", required=True, help="the Gutenberg checkout (it holds .wp-env.test.json)")
     p = sub.add_parser("check-state")

@@ -156,18 +156,20 @@ each_name() {
   return "$all"
 }
 # #5140: a row of the exclude list that matches no test of the pinned suite is a STOP. Playwright lists every test with
-# every filter off, then runner.py reads each row against that list. No test runs and no site is needed.
+# every filter off (also the tier's own), then runner.py reads each row against that list. No test runs and no site is needed.
+# A dead row or an unreadable list is exit 3: the arm is "not measured". No count and no result changes.
 check_exclude_rows() {
   x python3 -I "$here/runner.py" list-config --suite "$suite" --suite-dir "$src/$e2e"
   local list=$run/list.json
   case $list in /*) ;; *) list=$PWD/$list ;; esac   # Playwright reads a relative name against the config folder
-  x rm -f "$list"
+  x rm -f "$list" "$run/dead-rows.txt"
+  local -x PLAYWRIGHT_JSON_OUTPUT_NAME=$list   # the JSON reporter writes here, so stdout stays for errors only
   case "$suite" in
-    wc|wc-api|wc-cpt) in_dir "$src/plugins/woocommerce" env PLAYWRIGHT_JSON_OUTPUT_NAME="$list" pnpm exec playwright test --config=tests/e2e/pf-list.config.mjs --list --reporter=json >/dev/null ;;
-    gb) in_dir "$src/$e2e" env PLAYWRIGHT_JSON_OUTPUT_NAME="$list" npx playwright test --config=pf-list.config.mjs --list --reporter=json >/dev/null ;;
-    *) in_dir "$src" env PLAYWRIGHT_JSON_OUTPUT_NAME="$list" npx playwright test --config="$e2e/pf-list.config.mjs" --list --reporter=json >/dev/null ;;
-  esac || echo "vps-run: the test list command failed" >&2
-  x python3 -I "$here/runner.py" check-excludes --suite "$suite" --list "$list" || exit 3
+    wc|wc-api|wc-cpt) in_dir "$src/plugins/woocommerce" pw pnpm exec playwright test --config=tests/e2e/pf-list.config.mjs --list --reporter=json ;;
+    gb) in_dir "$src/$e2e" pw npx playwright test --config=pf-list.config.mjs --list --reporter=json ;;
+    *) in_dir "$src" pw npx playwright test --config="$e2e/pf-list.config.mjs" --list --reporter=json ;;
+  esac || { echo "vps-run: STOP: the test list command failed, so the exclude rows were not checked (#5140)" >&2; exit 3; }
+  x python3 -I "$here/runner.py" check-excludes --suite "$suite" --list "$list" --dead-out "$run/dead-rows.txt" || exit 3
 }
 playwright() { # dir config: run Playwright with OUR wrapper config (exclusions, one worker, JSON report)
   local d=$1

@@ -710,6 +710,12 @@ boxlog_stop_lines() {  # boxlog_stop_lines <arm>: the first 3 'STOP: ' lines of 
   grep -a '^STOP: ' "$O/summarize-$1.log" 2>/dev/null | head -3 | while IFS= read -r l; do log "arm $1 summarize: $l"; done
   return 0
 }
+boxlog_dead_rows() {  # boxlog_dead_rows <arm> <run dir>: the exclude rows that match no test (#5140) become log lines; they are text of our own lists
+  local l
+  [ -s "$2/dead-rows.txt" ] || return 0
+  head -50 "$2/dead-rows.txt" | while IFS= read -r l; do log "arm $1 dead exclude row: $l"; done
+  return 0
+}
 creds_keys_check() {  # RV-1685 m5: every creds.env line is KEY=value with a KEY NAME on the allowlist of the tier; any other key refuses the job. Prints names only, never a value
   local f=$ROOT/creds.env ln=0 line k bad=0 seen=""
   [ -s "$f" ] || { echo "creds.env is missing or empty"; return 1; }
@@ -1419,6 +1425,7 @@ runarm() {  # runarm <label> <site> <suite> <seed-extra-env> [theme]
   echo "arm $label PF_TIER=$arm_tier recording=$RECORDING" >> "$ROOT/arm-tier.txt"   # what this arm was given (BL1681-ANSWER); conditions.txt lists it
   PF_RECORDING=$RECORDING PF_KILL_AFTER=$((ARM_SECS + 600)) PF_TIER=$arm_tier timeout --signal=INT "$ARM_SECS" bash $C/vps-run.sh run $suite "$W" "$R" > $O/run-$label.log 2>&1
   local rx=$?; log "arm ${label}_run_exit:$rx end"
+  [ $rx != 3 ] || boxlog_dead_rows "$label" "$R"
   # The time cap sends INT, not timeout's default TERM: Playwright writes report.json on INT (a partial report, the tests that ran) and dies with no report on TERM (measured, ca1216 #3024). No --kill-after: uutils timeout (the Ubuntu 26.04 runner has it) sends KILL at once when -k is given, so the INT never lands (rc 137, no report; measured in CI). INT reaches the whole group on GNU and on uutils. Without the report a cut arm has no stats, so the arm cut was read as a defect.
   # A Playwright that does not end on the INT is killed 600 s later from inside the group (kill_after in vps-run.sh, #4435).
   # Playwright exits 1 when tests fail (that is a result); anything else (a STOP 2 or 3, a timeout 124, a kill) is a failed run

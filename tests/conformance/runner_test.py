@@ -18,6 +18,21 @@ runner.REQUIRE_HTTPS = False
 FAILS = []
 
 
+def list_report(rows):
+    """A `playwright test --list` JSON report that holds one test for each row, and nothing else."""
+    files = {}
+    for r in rows:
+        path = r.path.replace("**", "x.spec.ts")
+        spec = files.setdefault(path, {"title": path, "file": path, "specs": [], "suites": []})
+        parts = r.title.split(" > ") if r.kind == "title" else ["a test"]
+        node = spec
+        for p in parts[:-1]:
+            node["suites"].append({"title": p, "specs": [], "suites": []})
+            node = node["suites"][-1]
+        node["specs"].append({"title": parts[-1], "file": path, "tags": []})
+    return {"config": {"rootDir": "/suite/tests"}, "errors": [], "suites": list(files.values())}
+
+
 def ok(m):
     print("ok   " + m)
 
@@ -539,6 +554,60 @@ def main():
         for r, line in zip(titled["WfP"], lines):
             src = runner.title_grep_source(r.path, r.title)
             ok("#5068 row matches its test and no other: %s" % r.title) if re.search(src, line) and sum(1 for x in lines if re.search(src, x)) == 1 else bad("#5068 row does not match exactly: %s" % r.title)
+        # #5140: every row of every list, of every tier, must match a test. Green with all of them, red without one.
+        for sn in ("wp", "wc", "wc-api", "gb"):
+            rows = runner.all_excludes(sn)
+            ok("#5140: %s.txt: a list that holds every row has no dead row" % sn) if runner.dead_rows(sn, list_report(rows)) == [] else bad("dead: %s" % runner.dead_rows(sn, list_report(rows)))
+            for i, r in enumerate(rows):
+                gone = runner.dead_rows(sn, list_report([x for x in rows if (x.path, x.title) != (r.path, r.title)]))
+                if not any(d.startswith(r.path) and r.title in d for d in gone):
+                    bad("#5140: %s row %d %s %s: not reported dead when its test is gone: %s" % (sn, i, r.path, r.title, gone))
+                    break
+            else:
+                ok("#5140: %s.txt: each of %d rows is reported when its test is gone" % (sn, len(rows)))
+        # Planted: one dead title row and one dead file row in a copy of each list, beside a clean control; and a list that failed.
+        real_here = runner.HERE
+        os.makedirs(os.path.join(t, "plant", "exclude"), exist_ok=True)
+        try:
+            for sn in ("wp", "wc", "wc-api", "gb"):
+                clean = list_report(runner.all_excludes(sn))
+                src = open(os.path.join(real_here, "exclude", sn + ".txt")).read()
+                open(os.path.join(t, "plant", "exclude", sn + ".txt"), "w").write(
+                    src.rstrip("\n") + "\nplanted/gone.spec.ts  planted\n[WfP] planted/title.spec.ts :: no such test  planted\n")
+                before = runner.dead_rows(sn, clean)
+                runner.HERE = os.path.join(t, "plant")
+                got = runner.dead_rows(sn, clean)
+                runner.HERE = real_here
+                if before == [] and got == ["planted/gone.spec.ts", "planted/title.spec.ts :: no such test [WfP]"]:
+                    ok("#5140: %s: the clean list is clean, the planted file row and tier title row are dead" % sn)
+                else:
+                    bad("#5140 plant %s: before %s after %s" % (sn, before, got))
+                lp, dp = os.path.join(t, "failed-%s.json" % sn), os.path.join(t, "dead-%s.txt" % sn)
+                open(lp, "w").write(json.dumps({"errors": [{"message": "x"}], "suites": []}))
+                p = subprocess.run([sys.executable, "-I", os.path.join(real_here, "runner.py"), "check-excludes", "--suite", sn, "--list", lp, "--dead-out", dp], capture_output=True, text=True)
+                if p.returncode == 3 and "load error" in p.stderr and "dead exclude row" not in p.stderr and not os.path.exists(dp):
+                    ok("#5140: %s: a failed list is its own error, no row is called dead" % sn)
+                else:
+                    bad("#5140 failed list %s: rc %d %s" % (sn, p.returncode, p.stderr[-200:]))
+        finally:
+            runner.HERE = real_here
+        lp, dp = os.path.join(t, "dead-gb.json"), os.path.join(t, "dead-gb.txt")
+        open(lp, "w").write(json.dumps(list_report(runner.all_excludes("gb")[1:])))
+        subprocess.run([sys.executable, "-I", os.path.join(HERE, "runner.py"), "check-excludes", "--suite", "gb", "--list", lp, "--dead-out", dp], capture_output=True, text=True)
+        ok("#5140: --dead-out holds the dead row") if open(dp).read() == runner.all_excludes("gb")[0].path + "\n" else bad("dead-out: %r" % open(dp).read())
+        tagged = list_report(runner.all_excludes("wc-api"))
+        for label, rep in (("a load error", dict(tagged, errors=[{"message": "x"}])), ("no test", dict(tagged, suites=[]))):
+            try:
+                runner.dead_rows("wc-api", rep); bad("#5140: a list with %s was accepted" % label)
+            except runner.Stop:
+                ok("#5140: a list with %s stops" % label)
+        lp = os.path.join(t, "list.json")
+        for label, rows, want in (("every row", runner.all_excludes("gb"), 0), ("one file row missing", runner.all_excludes("gb")[1:], 3)):
+            open(lp, "w").write(json.dumps(list_report(rows)))
+            rc = subprocess.run([sys.executable, "-I", os.path.join(HERE, "runner.py"), "check-excludes", "--suite", "gb", "--list", lp], capture_output=True, text=True).returncode
+            ok("#5140: check-excludes gb with %s exits %d" % (label, want)) if rc == want else bad("check-excludes %s: rc %d" % (label, rc))
+        txt = runner.list_config_text("wc")
+        ok("#5140: the list config turns every filter off") if all("%s: undefined" % f in txt for f in ("projects", "grep", "grepInvert", "testIgnore", "testMatch", "globalSetup", "webServer")) else bad("list config: %s" % txt)
         kept = runner.parse_exclude_line("paypal/paypal.spec.ts  calls wpCLI")
         ok("a file row stays a file exclude") if kept.kind == "file" and kept.path == "paypal/paypal.spec.ts" else bad("file row parsed as %s" % (kept,))
         parsed = runner.parse_exclude_line("email/settings-email.spec.ts :: WooCommerce Email Settings > Send email preview  suite asserts a PHP mail() failure.")
@@ -880,7 +949,10 @@ def main():
         open(os.path.join(sd, "playwright.config.ts"), "w").write("export default {};\n")
         bindir = os.path.join(t, "bin")
         os.makedirs(bindir)
+        wc_list = os.path.join(t, "wc-list.json")
+        open(wc_list, "w").write(json.dumps(list_report(runner.all_excludes("wc"))))
         open(os.path.join(bindir, "pnpm"), "w").write("#!/bin/bash\n# stub: writes the report, as Playwright does, then exits PNPM_RC\n"
+            "case \" $* \" in *\" --list \"*) cp \"$LIST_FILE\" \"$PLAYWRIGHT_JSON_OUTPUT_NAME\"; exit 0 ;; esac\n"
             "for a in \"$@\"; do case \"$a\" in --project=*) ;; esac; done\n"
             "echo '{\"suites\":[]}' > \"$RUN_DIR/report.json\"\nexit ${PNPM_RC:-0}\n")
         os.chmod(os.path.join(bindir, "pnpm"), 0o755)
@@ -895,13 +967,25 @@ def main():
             os.makedirs(rd, exist_ok=True)
             open(os.path.join(rd, "env"), "w").write("export BASE_URL=http://127.0.0.1:9\nexport PF_CONFORMANCE_SUITE=wc\n")
             vr = subprocess.run(["bash", os.path.join(HERE, "vps-run.sh"), "run", "wc", vw, rd],
-                                env={"PATH": bindir + ":" + os.environ.get("PATH", ""), "RUN_DIR": rd, "PNPM_RC": pnpm_rc},
+                                env={"PATH": bindir + ":" + os.environ.get("PATH", ""), "RUN_DIR": rd, "PNPM_RC": pnpm_rc, "LIST_FILE": wc_list},
                                 capture_output=True, text=True)
             left = os.path.exists(os.path.join(rd, "report.json"))
             if vr.returncode == 3 and want in vr.stderr and not left:
                 ok("vps-run run wc: %s: exit 3, no report.json left" % label)
             else:
                 bad("vps-run run wc: %s: rc %d, report left %s: %s" % (label, vr.returncode, left, vr.stderr.strip()[-200:]))
+        # #5140: a dead row stops the run before the setup phase, with the row named.
+        dead_list = os.path.join(t, "wc-dead-list.json")
+        open(dead_list, "w").write(json.dumps(list_report([r for r in runner.all_excludes("wc") if r.path != "paypal/paypal.spec.ts"])))
+        rd = os.path.join(t, "vr-dead")
+        os.makedirs(rd)
+        open(os.path.join(rd, "env"), "w").write("export BASE_URL=http://127.0.0.1:9\nexport PF_CONFORMANCE_SUITE=wc\n")
+        vr = subprocess.run(["bash", os.path.join(HERE, "vps-run.sh"), "run", "wc", vw, rd],
+                            env={"PATH": bindir + ":" + os.environ.get("PATH", ""), "RUN_DIR": rd, "LIST_FILE": dead_list}, capture_output=True, text=True)
+        if vr.returncode == 3 and "dead exclude row: paypal/paypal.spec.ts" in vr.stderr and "--project=site setup" not in vr.stdout:
+            ok("vps-run run wc: a dead exclude row: exit 3 before the setup phase")
+        else:
+            bad("vps-run dead row: rc %d: %s" % (vr.returncode, vr.stderr.strip()[-300:]))
         # The baseline never sees our throwaway: exported BASE_URL and ADMIN_PASSWORD are unset, and the env stops on exit.
         vb = subprocess.run(["bash", os.path.join(HERE, "vps-run.sh"), "baseline", "wc", vw, os.path.join(t, "vb")],
                             env={"PATH": os.environ.get("PATH", ""), "DRY": "1", "BASE_URL": "https://cf759a.example", "ADMIN_PASSWORD": "x"},
@@ -1100,8 +1184,8 @@ def main():
             base_env = {"PATH": os.environ.get("PATH", ""), "DRY": "1"}
             v0 = subprocess.run([sh, os.path.join(HERE, "vps-run.sh"), "run", "gb", os.path.join(t, "w"), rgb], env=base_env, capture_output=True, text=True)
             v1 = subprocess.run([sh, os.path.join(HERE, "vps-run.sh"), "run", "gb", os.path.join(t, "w"), rgb], env=dict(base_env, PF_SPECS="specs/editor/blocks/navigation specs/x.spec.js"), capture_output=True, text=True)
-            line0 = [l for l in v0.stdout.splitlines() if "playwright test" in l]
-            line1 = [l for l in v1.stdout.splitlines() if "playwright test" in l]
+            line0 = [l for l in v0.stdout.splitlines() if "playwright test" in l and "--list" not in l]
+            line1 = [l for l in v1.stdout.splitlines() if "playwright test" in l and "--list" not in l]
             ok("vps-run PF_SPECS (%s): no filter runs the whole suite" % sh) if v0.returncode == 0 and line0 and line0[0].rstrip().endswith("--config=pf-conformance.config.mjs)") and "SUBSET" not in v0.stdout else bad("PF_SPECS none %s: rc %d %s %s" % (sh, v0.returncode, line0, v0.stderr[-200:]))
             ok("vps-run PF_SPECS (%s): the filters reach the test phase and the run says SUBSET" % sh) if v1.returncode == 0 and line1 and line1[0].rstrip().endswith("specs/editor/blocks/navigation specs/x.spec.js)") and "SUBSET run" in v1.stdout else bad("PF_SPECS %s: rc %d %s %s" % (sh, v1.returncode, line1, v1.stderr[-200:]))
         # PF_BROWSER=browser-run: workers 4 by default there, PF_WORKERS sets it, a bad value stops; locally always 1.
@@ -1144,7 +1228,7 @@ def main():
         ok("pw returns the command's exit status (7)") if "rc=7" in out else bad("pw rc: %r %r" % (out, pr.stderr[-200:]))
         # each_name (#4732) gets the command as its arguments and runs it through pw, one time for each name
         rest = re.sub(r'( pw|each_name "[^"]*") (npx|pnpm exec) playwright test', "", vtxt)
-        ok("every Playwright command in vps-run.sh runs through pw") if vtxt.count(" pw npx playwright test") == 2 and vtxt.count(" pw pnpm exec playwright test") == 2 and not re.search(r"(npx|pnpm exec) playwright test", rest) and vtxt.count('pw bounded "$lim" "$PF_NAME_KILL" "$@"') == 1 else bad("an unwrapped playwright command")
+        ok("every Playwright command in vps-run.sh runs through pw") if vtxt.count(" pw npx playwright test") == 4 and vtxt.count(" pw pnpm exec playwright test") == 3 and not re.search(r"(npx|pnpm exec) playwright test", rest) and vtxt.count('pw bounded "$lim" "$PF_NAME_KILL" "$@"') == 1 else bad("an unwrapped playwright command")
         vps_txt = open(os.path.join(HERE, "vps-run.sh")).read()
         ok("vps-run.sh gb: three build attempts on failure") if "for gb_try in 1 2 3" in vps_txt and "gb build failed after 3 attempts" in vps_txt else bad("vps-run.sh gb retry count")
         ok("vps-run.sh gb: clears node_modules/.cache before attempt 3") if "node_modules/.cache" in vps_txt and '[ "$gb_try" = 2 ]' in vps_txt else bad("vps-run.sh gb cache clear")
