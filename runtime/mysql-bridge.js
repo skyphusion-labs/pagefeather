@@ -9,7 +9,7 @@
 // BLOB, BINARY, VARBINARY) is sent as {"$b": base64}, text as a string. (B
 // lost BLOBs in JSON; found 2026-11-05 with Wordfence.)
 import { mysqlTransport } from './mysql-transport.mjs';
-import { ownedAfter, commitFailure } from './mysql-fault.mjs';
+import { ownedAfter, commitFailure, isConnectionFault, serverAnswered, UNANSWERED_ERROR, UNANSWERED_ERRNO } from './mysql-fault.mjs';
 import { createConnection } from 'mysql2/promise';
 import { Buffer } from 'node:buffer';
 
@@ -49,6 +49,7 @@ export async function mysqlQuery(env, m) {
 	if (m.mysql_b64 !== undefined) return { ok: false, error: 'mysql_b64 is not supported: send binary string literals as hex literals', errno: 2000 };
 	const sql = m.mysql;
 	if (lostInTx) return { ok: false, error: LOST_IN_TX, errno: 2013 };
+	let sent = false; // #4879: the statement was handed to mysql2, which does not say how much of it went out
 	try {
 		const gen = generation; // #1359
 		const c = await connection(env);
@@ -58,6 +59,7 @@ export async function mysqlQuery(env, m) {
 		}
 		let result, fields;
 		try {
+			sent = true;
 			[result, fields] = await boundedQuery(c.query({ sql, rowsAsArray: true, typeCast: false }), queryTimeoutMs(env)); // #1359 (a)
 		} catch (e) {
 			if (e && e.timedOut) {
@@ -78,6 +80,11 @@ export async function mysqlQuery(env, m) {
 		return { ok: true, columns: (fields || []).map((f) => f.name), rows };
 	} catch (e) {
 		const error = String((e && e.message) || e);
+		// #4879: as mysql-lean-bridge.js.
+		if (sent && !(e && e.timedOut) && !serverAnswered(e) && !isConnectionFault(error)) {
+			console.log(JSON.stringify({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'not-retried', reason: 'unlisted-error', error: error.slice(0, 120) }));
+			return { ok: false, error: UNANSWERED_ERROR, errno: UNANSWERED_ERRNO };
+		}
 		return { ok: false, error, errno: e && e.errno };
 	}
 }

@@ -744,6 +744,8 @@ For such a request, the gateway does not send it to the site again after an isol
 
 A POST or other write request that reached PHP gets no retry delay. The response asks the client to check external services before trying again. A remote action may have succeeded even if the database kept nothing. If a database write might have survived, the engine returns HTTP 500 with `x-write-loss: unknown` and no retry delay.
 
+On the MySQL option with Hyperdrive, a write can get no answer: the engine gave the statement to the socket, and no answer came from the server. The answer to that request is HTTP 500 with `x-write-loss: unknown`, for any error text from the socket (#4879). PHP gets error 2013, "mysql: connection lost after the statement was sent", and the engine does not send the write again. An error that the server itself sends is an ordinary statement error. We tested this with a fake socket, not on a live Hyperdrive.
+
 ### Do not leave a site on an older release after a rollback from 0.8.0 (#4356)
 
 From 0.8.0, the undo log rows of an UPDATE or a DELETE use a new format (#4342). An older release (v0.7.2, or a build from `main` before #4342) cannot replay them.

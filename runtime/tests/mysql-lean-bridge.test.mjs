@@ -1419,3 +1419,180 @@ test('#4899 the definer forms still read as a form that commits', async () => {
 		assert.equal(txnAfter(`CREATE DEFINER=${definer} VIEW v AS SELECT 1`, { open: true, manual: false }).open, false, definer);
 	}
 });
+
+// #4879: a statement that was sent and got no MySQL answer is of unknown result, whatever the text of the socket error.
+// The real client on a fake socket, the real bridge, and the request's own answer (php-message.mjs, php-request.mjs).
+const packet = (payload, seq) => {
+	const p = Buffer.from(payload);
+	return Buffer.concat([Buffer.from([p.length & 0xff, (p.length >> 8) & 0xff, 0, seq]), p]);
+};
+const GREETING = packet(Buffer.concat([
+	Buffer.from('\x0a8.0.0\x00'), Buffer.from([1, 0, 0, 0]), Buffer.from('abcdefgh\x00'),
+	Buffer.from([0x09, 0x82, 45, 2, 0, 8, 0, 21]), Buffer.alloc(10),
+	Buffer.from('123456789012\x00mysql_native_password\x00'),
+]), 0);
+const OKAY = [0, 1, 0, 2, 0, 0, 0];
+const serverError = (errno, text) => packet([0xff, errno & 0xff, errno >> 8, ...Buffer.from('#23000' + text)], 1);
+// One step per statement, in send order over all connections: {ok}, {err: errno}, {lost: text} (the read after the send
+// fails), {cut: text} (a result set breaks after its first packet) or {write: text} (writer.write() rejects).
+function fakeMysql(steps, connectError) {
+	const seen = { connects: 0, sent: [] };
+	globalThis.__leanSocket = () => {
+		seen.connects++;
+		if (connectError) throw new Error(connectError);
+		let out;
+		let login = true;
+		return {
+			readable: new ReadableStream({ start(c) { out = c; c.enqueue(GREETING); } }),
+			writable: new WritableStream({ write(sent) {
+				if (login) { login = false; out.enqueue(packet(OKAY, 2)); return; }
+				if (sent[4] !== 0x03) return; // COM_QUIT
+				seen.sent.push(Buffer.from(sent.subarray(5)).toString());
+				const step = steps.shift() ?? { ok: true };
+				if (step.ok) out.enqueue(packet(OKAY, 1));
+				else if (step.err) out.enqueue(serverError(step.err, "Duplicate entry 'x'"));
+				else if (step.lost) out.error(new Error(step.lost));
+				else if (step.cut) { out.enqueue(packet([1], 1)); setTimeout(() => out.error(new Error(step.cut)), 1); }
+				else if (step.write) throw new Error(step.write);
+			} }),
+			close: () => {},
+		};
+	};
+	return seen;
+}
+
+// One POST in which PHP runs `statements` one after another and then answers 200, whatever each of them returned.
+async function requestOf(t, statements, bridgePath = '../mysql-lean-bridge.js') {
+	const real = await import(bridgePath);
+	const { handleInner } = await import('../index/php-request.mjs');
+	const { routePhpMessage } = await import('../index/php-message.mjs');
+	const { createLfs } = await import('../index/lazy-fs.mjs');
+	const { __private__dont__use } = await import('@php-wasm/universal');
+	const { createDbClock } = await import('../db-clock.mjs');
+	const origin = 'https://shop.example';
+	t.mock.method(console, 'log', () => {});
+	const stats = { calls: 0, ms: 0, failures: [], log: [], dbTables: {}, ocGroups: {}, inflates: 0, inflateBytes: 0, reinflates: 0, r2: {}, rowsRead: 0, rowsWritten: 0, txnOps: 0, undoRows: 0 };
+	const env = { ...ENV };
+	const dbState = {};
+	let seq = 0;
+	const state = {
+		dbState, stats, rt: {}, runEpoch: 0, runtimeDrops: 0, ENV: env,
+		dbHandler: { query: real.mysqlQuery, end: real.mysqlEnd, reset: real.mysqlReset, abandon: real.mysqlAbandon, settle: real.mysqlSettle },
+		oc: { objectCache: new Map(), objectCacheBytes: 0 },
+		httpContext: { stats, dbState, env, oc: {}, isolateId: 'i', runCallId: 'c', ovHeld: 0 },
+		dbClockOff: createDbClock(),
+		versionsGuard: { absent: () => false, run: async (sql, prefix, query) => ({ reply: await query() }) },
+		sqlMeter: { reset() {} }, packs: { storage: null, segFiles: new Map() }, lfs: createLfs(() => env), purge: {},
+		mailState: { pendingEmails: [] },
+		phpLock: { progress() {}, configure() {} },
+		r2State: { dbState, stats, env, reserveTableReady: true, uploadRun: null },
+		noteFailure: (f) => { f.seq = ++seq; stats.failures.push(f); },
+		siteOrigin: () => origin, trimStats() {}, dropRuntime() {}, dropRuntimeIdle() {},
+		reuseActive: () => false, ledgerLog() {}, ledgerSnapshot: () => ({}), opcacheMark() {}, opcacheStats: () => null, heapSnap: () => null,
+		memIdOf: async () => ({}), callTag: () => ({}), deleteFrameR2: async () => true,
+	};
+	const replies = [];
+	const handler = {
+		request: async () => {
+			for (const mysql of statements) replies.push(JSON.parse(await routePhpMessage(state, JSON.stringify({ mysql }), 0)));
+			return { httpStatusCode: 200, headers: {}, bytes: new TextEncoder().encode('done') };
+		},
+	};
+	state.rt = { bootOrigin: origin, bootPromise: Promise.resolve({ php: { [__private__dont__use]: { HEAPU8: { length: 0 } } }, handler, bootMs: 0 }) };
+	real.mysqlReset();
+	const req = new Request(origin + '/wp-admin/post.php', { method: 'POST' });
+	const res = await handleInner(state, req, env, new URL(req.url), false, 1e6, { inObject: true, waitUntil() {} });
+	const body = await res.text();
+	await real.mysqlEnd();
+	delete globalThis.__leanSocket;
+	return { status: res.status, loss: res.headers.get('x-write-loss'), body, replies };
+}
+
+const UNLISTED = ['internal error; reference = abc', 'ETIMEDOUT'];
+const W = "UPDATE wp_options SET option_value = 'x' WHERE option_id = 1";
+const R = 'SELECT option_value FROM wp_options WHERE option_id = 1';
+const LOST = { ok: false, error: 'mysql: connection lost after the statement was sent', errno: 2013 };
+// [name, statements, steps for an error text, x-write-loss, statements that reach the server]
+const SENT_CASES = [
+	['a plain write', [W], (e) => [{ lost: e }], 'unknown', 1],
+	['a write whose write() rejects (part of it may have gone)', [W], (e) => [{ write: e }], 'unknown', 1],
+	['a write in a transaction', ['BEGIN', W, W], (e) => [{ ok: true }, { lost: e }], 'unknown', 2],
+	['the COMMIT itself', ['BEGIN', W, 'COMMIT'], (e) => [{ ok: true }, { ok: true }, { lost: e }], 'unknown', 3],
+	['a write after an acknowledged write', [W, W], (e) => [{ ok: true }, { lost: e }], 'unknown', 2],
+	['a read alone', [R], (e) => [{ lost: e }], 'none', 1],
+	['a result set cut in the middle', [R], (e) => [{ cut: e }], 'none', 1],
+	['a result set cut after an acknowledged write', [W, R], (e) => [{ ok: true }, { cut: e }], 'unknown', 2],
+	['a lost write, then a lost read', [W, R], (e) => [{ lost: e }, { lost: e }], 'unknown', 2],
+];
+for (const text of UNLISTED) {
+	for (const [name, statements, steps, loss, sends] of SENT_CASES) {
+		live(`#4879 ${name}, "${text}": x-write-loss ${loss}, sent once`, async (t) => {
+			const seen = fakeMysql(steps(text));
+			const r = await requestOf(t, statements);
+			assert.equal(r.loss, loss);
+			assert.equal(r.status, loss === 'unknown' ? 500 : 503);
+			assert.equal(seen.sent.length, sends, JSON.stringify(seen.sent));
+			assert.ok(!r.body.includes(text), r.body);
+			assert.deepEqual(r.replies.find((x) => !x.ok), LOST);
+		});
+	}
+}
+
+live('#4879 after an unlisted error the dead connection is dropped: the next statement uses a new one', async (t) => {
+	const seen = fakeMysql([{ lost: 'ETIMEDOUT' }]);
+	const r = await requestOf(t, [W, R]);
+	assert.deepEqual([r.replies[1].ok, seen.connects, seen.sent.length], [true, 2, 2]);
+});
+live('#4879 an unlisted error does not add a retry of a read', async (t) => {
+	const seen = fakeMysql([{ lost: 'ETIMEDOUT' }]);
+	await requestOf(t, [R]);
+	assert.equal(seen.sent.length, 1);
+});
+live('#4879 a listed error keeps its one retry of a read', async (t) => {
+	const seen = fakeMysql([{ lost: 'Network connection lost.' }]);
+	const r = await requestOf(t, [R]);
+	assert.deepEqual([r.status, r.loss, seen.sent.length, seen.connects], [200, null, 2, 2]);
+});
+live('#4879 an ERR packet with an errno is a statement error: PHP gets the server text, and the connection stays', async (t) => {
+	const seen = fakeMysql([{ err: 1062 }]);
+	const r = await requestOf(t, [W, R]);
+	assert.deepEqual([r.status, r.loss, r.replies[0].errno, r.replies[0].error, seen.connects], [200, null, 1062, "Duplicate entry 'x'", 1]);
+});
+live('#4879 a failure before the statement went out is not an unknown write', async (t) => {
+	for (const text of UNLISTED) {
+		const seen = fakeMysql([], text);
+		const r = await requestOf(t, [W]);
+		assert.notEqual(r.loss, 'unknown', text);
+		assert.equal(seen.sent.length, 0);
+	}
+});
+
+// The mysql2 bridge (A_CLIENT=mysql2). mysql2 is faked: it does not say how much of a statement went out, so every
+// statement it was handed counts as sent.
+for (const text of UNLISTED) {
+	for (const [name, statements, lost, loss] of [['a write', [W], 1, 'unknown'], ['the COMMIT', ['BEGIN', W, 'COMMIT'], 3, 'unknown'], ['a read', [R], 1, 'none']]) {
+		live(`#4879 mysql2: ${name}, "${text}": x-write-loss ${loss}, sent once`, async (t) => {
+			const sent = [];
+			globalThis.__mysql2 = () => ({
+				query: async ({ sql }) => {
+					sent.push(sql);
+					if (sent.length === lost) throw Object.assign(new Error(text), { errno: -110 });
+					return [{ affectedRows: 1, insertId: 0 }, undefined];
+				},
+				end: async () => {}, destroy: () => {},
+			});
+			const r = await requestOf(t, statements, '../mysql-bridge.js?fake');
+			assert.deepEqual([r.loss, r.status, sent.length], [loss, loss === 'unknown' ? 500 : 503, lost]);
+			assert.ok(!r.body.includes(text), r.body);
+			assert.deepEqual(r.replies.find((x) => !x.ok), LOST);
+		});
+	}
+}
+live('#4879 mysql2: a server error keeps its text and errno; a failed connect is not a sent statement', async (t) => {
+	globalThis.__mysql2 = () => ({ query: async () => { throw Object.assign(new Error('Duplicate entry'), { errno: 1062 }); }, end: async () => {}, destroy: () => {} });
+	const refused = await requestOf(t, [W], '../mysql-bridge.js?fake');
+	assert.deepEqual([refused.status, refused.loss, refused.replies[0].errno, refused.replies[0].error], [200, null, 1062, 'Duplicate entry']);
+	globalThis.__mysql2 = () => { throw new Error('ETIMEDOUT'); };
+	const r = await requestOf(t, [W], '../mysql-bridge.js?fake');
+	assert.deepEqual([r.loss, r.replies[0].error], [null, 'ETIMEDOUT']);
+});

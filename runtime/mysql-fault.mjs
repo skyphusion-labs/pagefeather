@@ -134,6 +134,18 @@ export function ownedAfter(owned, m) {
 	return owned && !opensTransaction(m.mysql) && txnAfter(m.mysql, { open: true, manual: true }).open;
 }
 
+// #4879: a statement that was sent and got no MySQL answer is of unknown result, whatever the socket said. The client knows
+// what it did: it handed the statement to the socket, and no OK, result or ERR packet came. No list of texts is needed for
+// that. CONNECTION_FAULT still covers what this cannot: an ERR packet whose text says the connection went, the storage and
+// D1 failures, a failed connect, and which lost reads are sent once more (mysql-lean-bridge.js).
+// PHP gets one fixed text and errno (CR_SERVER_LOST) in place of the socket's own.
+export const UNANSWERED_ERROR = 'mysql: connection lost after the statement was sent';
+export const UNANSWERED_ERRNO = 2013;
+/** An ERR packet carries an errno above 0. An exception of a socket, or of the client itself, does not. */
+export function serverAnswered(e) {
+	return Number(e && e.errno) > 0;
+}
+
 /** #5027: the answer for a COMMIT that failed. unknown: the server did not say that it refused it, so it may have committed. */
 export function commitFailure(reply) {
 	const n = Number(reply.errno) || 0;
