@@ -89,6 +89,32 @@ down_ws_stop() { # down_ws_stop <where>
   echo "site $s: NOT fully removed: run deploy/wfp/site remove $s again when the state answers" >&2
   exit 1
 }
+# #5088: an up applies the site map entry and the data_hold output from THIS run's variables, which carry no hold, so an up over
+# a held site (#515) removed the hold. Both records are read before this run makes a workspace, applies or uploads, and a hold
+# or an unread record refuses (exit 2). The map: the hostname the workspace records, else the computed one; only a confirmed 404
+# is "no entry". The state: only a workspace that exists; a state never applied, or from before data_hold, holds nothing.
+up_unread() { echo "site.sh up $s: the recovery hold could not be read ($1); nothing was changed" >&2; exit 2; }
+up_hold_check() {
+  local l rec code key="$HOST" map="" state=""
+  l=$(list_sites) || up_unread "the workspace list"
+  if grep -qx "$s" <<<"$l"; then
+    tfr site workspace select "$s" >/dev/null || up_unread "the site's workspace could not be selected"
+    rec=$(site_recorded) || up_unread "the site's Terraform state"
+    [ -z "$rec" ] || key=${rec%% *}
+    state=$(site_read output -raw data_hold) || { [ $? = 3 ] || up_unread "the site's Terraform state"; state=""; }
+  fi
+  if ! map=$(entry_field "$key" data_hold 2>/dev/null); then
+    code=$(api_code GET "/storage/kv/namespaces/$KV_ID/values/$key") || code=000
+    [ "$code" = 404 ] || up_unread "the site map entry $key, HTTP $code"
+    map=""
+  fi
+  [ -n "$map$state" ] || return 0
+  echo "site.sh up $s: REFUSED: a rollback's data restore failed, so the database may be PARTIAL (#515). The hold: site map ${map:-none}, Terraform state ${state:-none}. Nothing was changed." >&2
+  print_restore_help "$s" "https://$key" "$(media_bucket "$s")" "${map:-$state}"
+  exit 2
+}
+[ "$cmd" != up ] || up_hold_check
+
 # down: an existing site's workspace records its hostname, Custom Domain and
 # zone (lib.sh site_vars); those win, so a remove of a site on its own apex
 # detaches and deletes exactly what it has.

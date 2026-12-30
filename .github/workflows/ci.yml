@@ -2056,6 +2056,7 @@ jobs:
           deploy/wfp/tests/wait-site-test.sh
           deploy/wfp/tests/wait-site-edge-test.sh
           deploy/wfp/tests/recorded-host-test.sh
+          deploy/wfp/tests/up-hold-test.sh
           deploy/wfp/tests/bundle-size-test.sh
           deploy/wfp/tests/search-index-test.sh
           deploy/wfp/tests/search-403-test.sh

@@ -127,7 +127,10 @@ if [ "${WFP_CUSTOM_DOMAIN:-0}" = 1 ] && [ "$DISPATCHER_DONE" != 1 ]; then
   deploy_shared_dispatcher
 fi
 
-for s in $SITES; do "$WFP/site.sh" up "$s"; done
+# #5088: site.sh up refuses a held site. Say which site stopped the run; the sites after it are not deployed.
+for s in $SITES; do
+  "$WFP/site.sh" up "$s" || { rc=$?; echo "up.sh: STOPPED at site $s (site.sh up exit $rc; read its message above). The sites after it were not deployed." >&2; exit "$rc"; }
+done
 
 # The stale-entry probe (#35 condition b): a dispatcher copy whose entry names
 # a script that is not in the namespace must answer 404 not-deployed. The entry
