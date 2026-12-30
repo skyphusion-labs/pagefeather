@@ -84,7 +84,7 @@ function workerState(o, undoLog = null) {
 }
 
 // One PHP run. stopAt: PHP dies before message number stopAt (counted from the first statement) reaches the object.
-async function run(o, statements, { mode = 'list', driver = 'patched', stopAt = 0, state = workerState(o), epoch = 0, wpdb = false, fatalAt = () => false, stopWith = '@fatal', nest = null, hooks = {} } = {}) {
+async function run(o, statements, { mode = 'list', driver = 'patched', stopAt = 0, state = workerState(o), epoch = 0, wpdb = false, fatalAt = () => false, stopWith = '@fatal', nest = null, hooks = {}, known = null } = {}) {
 	const php = spawn('php', [here('./driver-rebuild-list.php'), drivers[driver], mode, JSON.stringify(statements), wpdb ? 'wpdb' : ''], { stdio: ['pipe', 'pipe', 'pipe'] });
 	let err = '';
 	const complaints = []; // a warning inside a statement leaves its reply ok
@@ -113,7 +113,7 @@ async function run(o, statements, { mode = 'list', driver = 'patched', stopAt = 
 			php.stdin.write(reply.replace(/\n/g, ' ') + '\n');
 		} else {
 			err += line + '\n';
-			if (/(Warning|Notice|Deprecated): /.test(line)) complaints.push(line);
+			if (/(Warning|Notice|Deprecated): /.test(line) && !known?.test(line)) complaints.push(line);
 		}
 	}
 	const status = await closed;
@@ -1300,12 +1300,14 @@ test('every form that makes a key keeps it through ALTER TABLE', { skip }, async
 });
 
 // The pinned driver refuses these forms, so no table holds such a key. On b-dosql nothing of the refused statement stays.
+// The refusal: the driver writes a key with no column into its statement, with two warnings, and SQLite refuses it.
+const NO_KEY_COLUMN = /Undefined array key "fa_ibfk_1"|foreach\(\) argument must be of type array\|object, null given/;
 test('a CREATE TABLE with REFERENCES on a PRIMARY KEY or UNIQUE column is refused and leaves nothing', { skip }, async () => {
 	for (const column of ['pid int PRIMARY KEY REFERENCES fp (id)', 'pid int UNIQUE REFERENCES fp (id)']) {
 		const o = await seeded(SETUP);
 		await fkRun(o, [PARENT], { mode: 'list' });
 		const before = catalog(o);
-		const r = await fkRun(o, [`CREATE TABLE fa (v int, ${column})`], { mode: 'list' });
+		const r = await fkRun(o, [`CREATE TABLE fa (v int, ${column})`], { mode: 'list', known: NO_KEY_COLUMN });
 		assert.deepEqual(r.ok, ['no'], column);
 		assert.deepEqual(catalog(o), before, column);
 		o.close();
