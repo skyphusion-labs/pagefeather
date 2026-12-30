@@ -263,6 +263,90 @@ class TransferTest(unittest.TestCase):
         self.assertEqual(target.execute("SELECT id, par FROM chi").fetchall(), [(7, 1)])
         self.assertEqual(target.execute("PRAGMA foreign_keys").fetchone(), (1,))
 
+    def d1_file(self, sql):
+        """The SQL file that the D1 load of a made database sends."""
+        source = self.make(sql)
+        sent = []
+
+        def d1(_config, _database, _command, *flags):
+            if "--file" in flags:
+                sent.append(flags[-1].read_text())
+                return ""
+            counted = flags[-1] != transfer.EMPTY_QUERY
+            rows = [{"name": n, "n": c} for n, c in source[2].items()] if counted else [{"n": 0}]
+            return json.dumps([{"success": True, "results": rows}])
+
+        with patch.object(transfer, "d1", d1):
+            transfer.load_d1(*source, "wrangler.toml", "test-d1")
+        return sent[0]
+
+    def filled(self, script):
+        """The tables of the D1 file in the order of their rows."""
+        order = []
+        for line in script.splitlines():
+            if line.startswith("INSERT INTO ") and (name := line.split('"')[1]) not in order:
+                order.append(name)
+        return order
+
+    def assert_loads_alone(self, script):
+        """Each statement commits on its own with the keys on, so no row comes before its parent."""
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as target:
+            target.execute("PRAGMA foreign_keys=ON")
+            statement = ""
+            for line in script.splitlines(True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    target.execute(statement)
+                    statement = ""
+            self.assertEqual(statement, "")
+            self.assertEqual(target.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_the_d1_file_has_the_rows_of_a_parent_table_first(self):
+        # pagefeather#5197: a child made first, three levels, another letter case, and a table with no key.
+        script = self.d1_file("CREATE TABLE chi (id INTEGER PRIMARY KEY, p REFERENCES MID);"
+                              "CREATE TABLE other (v); CREATE TABLE mid (id INTEGER PRIMARY KEY, p REFERENCES Top (id));"
+                              "CREATE TABLE top (id INTEGER PRIMARY KEY);"
+                              "INSERT INTO top VALUES (1); INSERT INTO mid VALUES (2, 1); INSERT INTO chi VALUES (3, 2);"
+                              "INSERT INTO other VALUES ('x');")
+        self.assertEqual(script.splitlines()[0], "PRAGMA defer_foreign_keys=on;")
+        self.assertEqual(self.filled(script), ["other", "top", "mid", "chi"])
+        self.assert_loads_alone(script)
+
+    def test_the_d1_file_has_no_deferred_check_when_a_key_cannot_be_checked(self):
+        # pagefeather#5197: D1 runs a small file as one transaction, and a deferred check then refuses a row of par.
+        script = self.d1_file("CREATE TABLE chi (code REFERENCES par (code)); CREATE TABLE par (code);"
+                              "CREATE INDEX par_code ON par (code); INSERT INTO par VALUES ('a');")
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as target:
+            target.execute("PRAGMA foreign_keys=ON")
+            target.executescript("BEGIN;\n" + script + "COMMIT;")
+            self.assertEqual(target.execute("SELECT code FROM par").fetchall(), [("a",)])
+
+    def test_bunny_loads_parent_rows_first_when_a_key_cannot_be_checked(self):
+        # pagefeather#5197: with no deferred check, the order alone lets the child table of a good key load.
+        source = self.make("CREATE TABLE chi (p REFERENCES top); CREATE TABLE top (id INTEGER PRIMARY KEY);"
+                           "CREATE TABLE par (code); CREATE INDEX par_code ON par (code);"
+                           "CREATE TABLE odd (code REFERENCES par (code));"
+                           "INSERT INTO top VALUES (1); INSERT INTO chi VALUES (1);")
+        target = self.bunny_load(source)
+        self.assertFalse(target.in_transaction)
+        self.assertEqual(target.execute("SELECT p FROM chi").fetchall(), [(1,)])
+
+    def test_the_d1_file_keeps_the_table_order_in_a_cycle(self):
+        # pagefeather#5197: two tables that point to each other, a table below them, and a table that points to itself.
+        script = self.d1_file("CREATE TABLE low (p REFERENCES a); CREATE TABLE a (id INTEGER PRIMARY KEY, p REFERENCES b);"
+                              "CREATE TABLE b (id INTEGER PRIMARY KEY, p REFERENCES a);"
+                              "CREATE TABLE self (id INTEGER PRIMARY KEY, p REFERENCES self);"
+                              "INSERT INTO a VALUES (1, NULL); INSERT INTO b VALUES (1, 1); UPDATE a SET p = 1;"
+                              "INSERT INTO low VALUES (1); INSERT INTO self VALUES (1, 2), (2, NULL);")
+        self.assertEqual(script.splitlines()[0], "PRAGMA defer_foreign_keys=on;")
+        # a and b keep their order; low is free after a.
+        self.assertEqual(self.filled(script), ["a", "low", "b", "self"])
+
+    def test_a_self_reference_in_the_right_order_loads_statement_by_statement(self):
+        # pagefeather#5197.
+        self.assert_loads_alone(self.d1_file("CREATE TABLE self (id INTEGER PRIMARY KEY, p REFERENCES self);"
+                                             "INSERT INTO self VALUES (1, NULL), (2, 1);"))
+
     def test_a_row_with_no_parent_stops_the_load_before_any_request(self):
         # pagefeather#5197.
         keys = "CREATE TABLE par (id INTEGER PRIMARY KEY); CREATE TABLE chi (id INTEGER PRIMARY KEY, par REFERENCES par);"

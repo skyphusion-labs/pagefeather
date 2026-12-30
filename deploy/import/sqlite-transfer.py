@@ -263,7 +263,41 @@ def check_utf8(con, counts):
     stop_at_places("TEXT values that are not valid UTF-8, which a Bunny Database cannot return", places, total)
 
 
-def statements(con, schema):
+def parents_first(con, names):
+    """`names` with each table after the tables that its foreign keys point to. Else the order stays as it was, also for
+    a table that points to itself and for tables that point to each other (pagefeather#5197)."""
+    # SQLite matches a table name without the case of ASCII letters.
+    known = {name.encode().lower(): name for name in names}
+    parents = {}
+    for name in names:
+        keys = (row[2].encode().lower() for row in con.execute(f"PRAGMA foreign_key_list({quoted(name)})"))
+        parents[name] = {known[key] for key in keys if key in known}
+    above = {}
+    for name in names:
+        seen, todo = set(), list(parents[name])
+        while todo:
+            parent = todo.pop()
+            if parent not in seen:
+                seen.add(parent)
+                todo.extend(parents[parent])
+        above[name] = seen
+    order, left = [], list(names)
+    while left:
+        # Ready: each parent is written, or is in a cycle with this table.
+        name = next(n for n in left if all(p not in left or n in above[p] for p in parents[n]))
+        order.append(name)
+        left.remove(name)
+    return order
+
+
+def row_order(con, schema):
+    """The order of the tables for the rows of a load into D1 or Bunny Database. A parent table has its rows first: D1
+    does not hold a deferred check over a large file, and some files get no deferred check (pagefeather#5197)."""
+    return parents_first(con, [row[1] for row in schema if row[0] == "table"])
+
+
+def statements(con, schema, order=None):
+    """The statements that make the file again. `order` changes the order of the tables for the rows alone."""
     tables = [(name, ddl) for kind, name, _, ddl in schema if kind == "table"]
     for _, ddl in tables:
         if re.match(r"CREATE\s+VIRTUAL\s+TABLE", ddl, re.I):
@@ -273,7 +307,7 @@ def statements(con, schema):
     early = [row for row in schema if row[0] == "index" and re.match(r"CREATE\s+UNIQUE\s+INDEX\b", row[3], re.I)]
     for row in early:
         yield row[3]
-    for name, _ in tables:
+    for name in order or [name for name, _ in tables]:
         cols = [quoted(col[1]) for col in stored_columns(con, name)]
         expressions = [
             f"CASE WHEN typeof({col}) = 'text' AND instr({col}, char(0)) > 0 "
@@ -315,7 +349,7 @@ def d1(config, database, command, *flags):
 
 
 def d1_statements(con, schema):
-    for number, statement in enumerate(statements(con, schema), 1):
+    for number, statement in enumerate(statements(con, schema, row_order(con, schema)), 1):
         if len(statement.encode("utf-8")) + 1 > D1_STATEMENT_BYTES:
             raise ValueError(f"D1 import statement {number} exceeds the 100,000-byte SQL limit. "
                              "The target was left unchanged by this attempt.")
@@ -339,6 +373,10 @@ def load_d1(con, schema, counts, config, database, check_only=False):
     with tempfile.TemporaryDirectory() as directory:
         script = Path(directory, "load.sql")
         with script.open("w", encoding="utf-8") as out:
+            # For a table that points to itself and for tables that point to each other. D1 holds it over a small
+            # file only.
+            if can_defer(con, counts):
+                out.write("PRAGMA defer_foreign_keys=on;\n")
             for stmt in d1_statements(con, schema):
                 out.write(stmt + ";\n")
         d1(config, database, "execute", "--yes", "--file", script)
@@ -426,14 +464,14 @@ def load_bunny(con, schema, counts, endpoint, credential, check_only=False):
             raise ValueError("Bunny import needs an empty destination database")
         return
     try:
-        # The rows go in table by table, so a child table can come before its parent. The keys are checked at the
-        # commit and stay on (pagefeather#5197).
+        # For a table that points to itself and for tables that point to each other: the keys are checked at the commit
+        # and stay on (pagefeather#5197).
         defer = ["PRAGMA defer_foreign_keys=ON"] if can_defer(con, counts) else []
         results = pipeline(("BEGIN IMMEDIATE", *defer, EMPTY_QUERY))
         if not pipeline.baton or results[-1][0][0]["value"] != "0":
             raise ValueError("Bunny import needs an empty destination database")
         group, size = [], 0
-        for statement in statements(con, schema):
+        for statement in statements(con, schema, row_order(con, schema)):
             length = len(statement.encode())
             if group and (size + length > 500_000 or len(group) == 24):
                 pipeline(group)
