@@ -46,7 +46,7 @@ import { createSpare, moduleImportsMemory } from './memory-reuse.mjs'; // #598 /
 import { createPhpLock, PHP_SHED, shedMsFor } from './php-lock.mjs';
 import { createEvictDrain } from './evict.mjs'; // #3294
 import { withDbRun } from './db-lifecycle.mjs';
-import { endDbRun, runBound } from './db-lifecycle.mjs'; // #1359: the end of an ended run's database handle
+import { endDbRun, runBound, runSettle } from './db-lifecycle.mjs'; // #1359: the end of an ended run's database handle
 import { createDbClock } from './db-clock.mjs'; // pq1210 (#2099): the DB wait timing mode, off by default
 import { serveUpload } from './upload-scope.mjs';
 import { isMediaUploadRequest } from './upload-intent.mjs';
@@ -429,6 +429,7 @@ const cronCtx = {
 	getEnv: () => ENV, runEpoch: () => runEpoch, failureSeq: () => failureSeq,
 	withPhp: (fn, o) => withPhp(fn, o), dropRuntime: () => dropRuntime(), undo: (env) => undo(env), deleteFrameR2: (req, keys) => deleteFrameR2(req, keys),
 	setTickMail: (m) => { mailState.tickMail = m; }, pendingMail: () => mailState.pendingEmails,
+	takeSettle: () => runSettle(dbHandler, () => ocReqForget(oc, () => ENV)), // #5027
 };
 const remoteOn = () => Boolean(OPCACHE_REMOTE && ENV && ENV.OPCACHE_REMOTE !== 'off');
 
@@ -455,7 +456,7 @@ const bootContext = {
 	get runEpoch() { return runEpoch; },
 };
 const boot = (origin) => bootRuntime(origin, bootContext);
-const wpCliRuntime = { withPhp, boot, dropRuntime, dropRuntimeIdle, oc, runEpoch: () => runEpoch, settle: (fatal) => settleDbRun(dbHandler, fatal) };
+const wpCliRuntime = { withPhp, boot, dropRuntime, dropRuntimeIdle, oc, runEpoch: () => runEpoch, takeSettle: () => runSettle(dbHandler) };
 
 // Upload state belongs to the Worker. Read the live bindings when an R2 operation uses them.
 const r2State = {

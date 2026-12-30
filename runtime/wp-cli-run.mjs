@@ -135,7 +135,7 @@ function exitBy(exitCode, wallMs) {
 		const timer = setTimeout(() => finish({ code: 124, timedOut: true }), wallMs);
 		Promise.resolve(exitCode).then(
 			(code) => finish({ code: Number(code), timedOut: false }),
-			() => finish({ code: 1, timedOut: false }),
+			() => finish({ code: 1, timedOut: false, crashed: true }),
 		);
 	});
 }
@@ -162,6 +162,7 @@ export async function runWpCli(php, argv, ctl = {}) {
 			stderr: String((e && e.message) || 'wp-cli failed').slice(0, 500),
 			truncated: false,
 			ms: Math.max(0, now() - started),
+			crashed: true,
 		};
 	}
 	const [out, err, exit] = await Promise.all([
@@ -182,5 +183,6 @@ export async function runWpCli(php, argv, ctl = {}) {
 		stderr: err.text,
 		truncated: Boolean(timedOut || out.truncated || err.truncated),
 		ms: Math.max(0, now() - started),
+		...(exit.crashed ? { crashed: true } : {}),
 	};
 }

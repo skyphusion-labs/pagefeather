@@ -1,5 +1,5 @@
 // Runs the PHP request once the entry point has applied its boot refusal wrapper.
-import { settleDbRun } from '../db-lifecycle.mjs';
+import { runSettle, phpRunFailed } from '../db-lifecycle.mjs';
 import { OPCACHE_DIR } from './boot.mjs';
 import { STAGE_MIN_BYTES, stageUpload, uploadSweepThrottled } from './r2-ops.mjs';
 import { boundedWait, TIMED_OUT } from '../promise-bound.mjs';
@@ -50,6 +50,9 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 		opcacheStats,
 	} = workerState;
 	const runEpochAtStart = workerState.runEpoch; // bd1201 (#1571)
+	// #5027: this run's commit handle, and how one of its PHP calls ended.
+	const settle = runSettle(workerState.dbHandler, () => ocReqForget(oc, () => workerState.ENV));
+	const runFailed = (run) => phpRunFailed(run, rt.lastBootedPhp?.[__private__dont__use]?.pfGrowRefused);
 	probeTrace(req, 'php', { iso: ISOLATE_ID });
 	oc.ocCtx = ctx; // for L2 (KV) object-cache write-through this request (#218)
 	if (oc.ocL2W) oc.ocL2W.beginRequest(); // #500: the per-request PUT cap starts again
@@ -203,13 +206,13 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 						// db_error (the last database error of this run) and queue_runs (did Action Scheduler run
 						// its queue in this request) are printed by the shutdown function above (#289).
 						$GLOBALS['skyphusion_act']['done'] = true;` });
-					const settled = await settleDbRun(workerState.dbHandler);
+					const settled = await settle(runFailed(r));
 					if (settled && settled.failed) throw new Error('the last database COMMIT failed: ' + settled.error.slice(0, 200));
 				} catch (e) {
 					// #4966: an ended run drops nothing, the runtime is the next run's by then. Its error goes to the log, not the answer.
 					if (runEpochAtStart !== workerState.runEpoch) console.log(JSON.stringify({ m: 'activate-ended-run', error: String((e && e.message) || e).slice(0, 200) }));
 					stopEndedRun(runEpochAtStart, workerState.runEpoch);
-					await settleDbRun(workerState.dbHandler, true); // #5027
+					await settle(runFailed(e)); // #5027
 					dropRuntime();
 					return new Response('activate failed: ' + String((e && e.message) || e), { status: 500 });
 				}
@@ -424,7 +427,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				// #1375: one user's password on an installed site. The password is a header
 				// the PHP reads from a file. It is not in this script, a log line, or the
 				// answer. The runtime stays, as /_install does (#756).
-				return adminPasswordRoute({ req, spikeOk, php });
+				return adminPasswordRoute({ req, spikeOk, php, settle, failed: runFailed });
 			}
 			if (url.pathname === '/_install') {
 				php.writeFile('/tmp/admin-password', req.headers.get('x-admin-password') || (env.SPIKE_TOKEN ? '' : 'local-spike-password'));
@@ -437,7 +440,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					siteName: req.headers.get('x-site-name') || env.SITE_NAME || '',
 					host: hostFromOrigin(env.SITE_ORIGIN) || hostFromOrigin(url.origin),
 				}));
-				let out, errors;
+				let out, errors, commitLost = false;
 				// #3851: the installer must not read an older database's values. #4016: it does not run when the token stays.
 				if (!(await objectCacheBulkChange(oc))) return Response.json({ errors: 'The object cache token could not be changed, so the install did not run.', out: '', bootMs, ms: Date.now() - t0, d1: delta() }, { status: 503 });
 				stopEndedRun(runEpochAtStart, workerState.runEpoch); // #4960
@@ -445,13 +448,17 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					const r = await php.run({ code: INSTALL });
 					out = r.text;
 					errors = r.errors;
-					const settled = await settleDbRun(workerState.dbHandler);
-					if (settled && settled.failed) errors = 'the last database COMMIT failed: ' + settled.error.slice(0, 200);
+					const settled = await settle(runFailed(r));
+					if (settled && settled.failed) { commitLost = true; errors = 'the last database COMMIT failed: ' + settled.error.slice(0, 200); }
 				} catch (e) {
-					await settleDbRun(workerState.dbHandler, true); // #5027: a fatal error commits nothing
+					if (e && e.runEnded) throw e;
+					stopEndedRun(runEpochAtStart, workerState.runEpoch);
+					const settled = await settle(runFailed(e)); // #5027: a fatal error commits nothing, a plugin's exit(1) does
+					commitLost = Boolean(settled && settled.failed);
 					out = String((e && e.message) || e);
 					errors = 'PHP exited non-zero';
 				}
+				if (commitLost) out = ''; // #5027: not "installed": the caller asks again
 				// #756: the runtime is KEPT, so the first page reuses it. Dropping it here (a claim from the first D1
 				// spike, never measured) made the first page boot a second runtime beside this one's WebAssembly
 				// memory, which V8 had not yet collected, and the isolate died of exceededMemory: 6 of 6
@@ -463,7 +470,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				const tail = out.length > 6000 ? out.slice(-6000) : out;
 				// #4016: a 503 makes the caller ask again, and that request changes the token before it answers "already".
 				const notMoved = moved ? '' : 'The install ran, but the object cache token could not be changed afterwards. Run it again.\n';
-				return Response.json({ bootMs, ms: Date.now() - t0, out: tail, errors: (notMoved + String(errors)).slice(0, 4000), d1: delta() }, { status: moved ? 200 : 503 });
+				return Response.json({ bootMs, ms: Date.now() - t0, out: tail, errors: (notMoved + String(errors)).slice(0, 4000), d1: delta() }, commitLost ? { status: 503 } : { status: moved ? 200 : 503 });
 			}
 			// A path that names a PHP file but does not end in .php (a slash, %2F, a backslash or a NUL after the name) is
 			// refused here: the request handler below would send the file's SOURCE as a static file (php-source-guard.mjs).
@@ -512,16 +519,16 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			// #5027: autocommit off. handler.request resolves after PHP's request shutdown (shutdown functions, the `shutdown`
 			// hook, session handlers, destructors, output), so no statement of this request can follow: the COMMIT goes here.
 			// Exit code 255 is a fatal error; exit, die and wp_die are a normal end.
-			const settled = await settleDbRun(workerState.dbHandler, r.exitCode === 255);
+			const settled = await settle(runFailed(r));
 			if (runEpochAtStart !== workerState.runEpoch) throw new RunEnded();
-			if (settled && settled.rolledBack) ocReqForget(oc, () => workerState.ENV);
 			const commitFailed = Boolean(settled && settled.failed);
 			// #716: NOT CPU. Date.now() moves only at I/O on Cloudflare, so this is PHP's wall time at I/O points; a CPU-bound
 			// render reads near 0. Cite the invocation's $workers.cpuTimeMs for CPU (docs/research/perf-dosql.md, "Citing CPU").
 			const phpOnlyMs = Date.now() - tPhp;
 			// #1039: PHP answered, any status. This request's files stay; its markers go in waitUntil.
-			// A kill before this line leaves the markers, and the sweep decides.
-			if (r2State.uploadRun && r2State.uploadRun.length) {
+			// A kill before this line leaves the markers, and the sweep decides. #5027: so does a rollback or a failed COMMIT,
+			// which can leave a file that no row names.
+			if (!(settled && (settled.rolledBack || settled.failed)) && r2State.uploadRun && r2State.uploadRun.length) {
 				const keys = r2State.uploadRun.slice();
 				const p = clearMarkers(workerState.ENV.MEDIA, keys);
 				if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(p);
@@ -600,11 +607,10 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			}
 			// #5027: the last COMMIT failed or had no answer: never PHP's own answer.
 			if (commitFailed) {
-				const f = ocReqForget(oc, () => workerState.ENV);
 				const wrote = d.log.some((l) => /^ok\s+\(?\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(l));
 				const saved = settled.unknown || wrote;
 				const sf = statementFailureResponse(d.failures.length + 1, wantsJson(url.pathname, url.search, req.headers.get('accept')), saved, req);
-				console.log(JSON.stringify({ '@event': 'statement-failure', m: 'statement-failure', class: 'commit', method: req.method, path: url.pathname, errno: settled.errno, wrote, answered: sf.status, phpStatus: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)), ...callTag(ctx) }));
+				console.log(JSON.stringify({ '@event': 'statement-failure', m: 'statement-failure', class: 'commit', method: req.method, path: url.pathname, errno: settled.errno, wrote, answered: sf.status, phpStatus: r.httpStatusCode, ocDropped: settled.dropped?.n ?? 0, ...(await memIdOf(req, env)), ...callTag(ctx) }));
 				if (purgeRetry && saved) purgeRetry();
 				return new Response(sf.body, { status: sf.status, headers: sf.headers });
 			}
@@ -861,6 +867,8 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			try { if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage); } catch (err) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((err && err.message) || err).slice(0, 160) })); }
 			// #3819: say with fixed values that a PHP run threw, and whether its memory had been refused a growth.
 			const failed = rt.lastBootedPhp ? rt.lastBootedPhp[__private__dont__use] : null;
+			// #5027: caught here, so withDbRun would commit it. A crash and a fatal error roll back; a plugin's exit(1) commits.
+			try { await settle(runFailed(e)); } catch (err) { console.log(JSON.stringify({ m: 'db-settle-failed', error: String((err && err.message) || err).slice(0, 160) })); }
 			console.error(JSON.stringify({ m: 'php-run-threw', wasmMiB: failed ? Math.round(failed.HEAPU8.length / 1048576) : null, refusedMiB: Math.round(((failed && failed.pfGrowRefused) || 0) / 1048576), rtServed: rt.runtimeServed, ...callTag(ctx) }));
 			if (rt.bootPromise) workerState.runtimeDrops++;
 			dropRuntime(); // a failed runtime is not reused

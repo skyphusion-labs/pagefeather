@@ -94,7 +94,7 @@ function json(body, status) {
 }
 
 // spikeOk false is the same refusal the /_ gate already returned: 403 forbidden.
-export async function adminPasswordRoute({ req, spikeOk, php }) {
+export async function adminPasswordRoute({ req, spikeOk, php, settle, failed }) {
 	if (!spikeOk) return new Response('forbidden', { status: 403 });
 	if (req.method !== 'POST') return new Response('method', { status: 405 });
 	const header = req.headers.get(PASSWORD_HEADER);
@@ -103,14 +103,21 @@ export async function adminPasswordRoute({ req, spikeOk, php }) {
 	php.writeFile(ADMIN_PASSWORD_FILE, pw);
 	php.writeFile(ADMIN_USER_FILE, login);
 	let text = '';
+	let r;
 	try {
-		const r = await php.run({ code: adminPasswordPhp() });
+		r = await php.run({ code: adminPasswordPhp() });
 		text = r && r.text != null ? String(r.text) : '';
-	} catch {
+	} catch (e) {
+		await settle?.(failed(e)); // #5027
 		console.log(JSON.stringify({ m: 'admin-password', ok: false }));
 		return json({ ok: false, user: login, error: 'php' }, 500);
 	} finally {
 		wipe(php);
+	}
+	const settled = await settle?.(failed?.(r)); // #5027
+	if (settled?.failed) {
+		console.log(JSON.stringify({ m: 'admin-password', ok: false, error: 'commit' }));
+		return json({ ok: false, user: login, error: 'commit' }, 500);
 	}
 	const parsed = parseOut(text, login);
 	if (!parsed) {

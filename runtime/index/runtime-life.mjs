@@ -1,4 +1,5 @@
 // Retire and reuse the Worker runtime using its caller-owned state.
+import { phpRunFailed } from '../db-lifecycle.mjs';
 import { __private__dont__use } from '@php-wasm/universal';
 import { offerWhenDrained, reuseOn } from '../memory-reuse.mjs';
 import { objectCacheBulkChange } from './object-cache.mjs';
@@ -103,10 +104,11 @@ export function createRuntimeLife(rt, ctx) {
 // page runtime is dropped, a fresh boot runs the command, and that runtime is dropped too.
 // The import runs only when a caller on the WP_CLI_ENDPOINT=on path reaches here.
 // #4960: a run the lock ended during the boot runs nothing and drops nothing: the runtime is the next run's by then.
-export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRuntime, dropRuntimeIdle, oc, runEpoch, settle }) {
+export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRuntime, dropRuntimeIdle, oc, runEpoch, takeSettle }) {
 	const { runWpCli } = await import('../wp-cli-run.mjs');
 	return withPhp(async () => {
 		const epochAtStart = runEpoch?.();
+		const settle = takeSettle?.(); // #5027
 		// #3851, #3965: the command can change the database past WordPress's cache calls, so the cache starts again on both sides.
 		if (!(await objectCacheBulkChange(oc))) return { exit: 1, stdout: '', stderr: 'The object cache token could not be changed, so the command did not run.' };
 		stopEndedRun(epochAtStart, runEpoch?.()); // #4960: before the next run's runtime is dropped and a boot starts
@@ -118,8 +120,10 @@ export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRunti
 			let thrown;
 			try {
 				result = await runWpCli(booted.php, argv, ctl || {});
-				// #5027: 255 is a fatal error, 124 the wall timeout.
-				const settled = await settle?.(result.exit === 255 || result.exit === 124);
+				// #5027: a crash, the wall timeout (124), a fatal error and out of memory roll back.
+				const { crashed, ...answer } = result;
+				result = answer;
+				const settled = await settle?.(crashed || result.exit === 124 || phpRunFailed({ exitCode: result.exit, errors: result.stderr }));
 				if (settled?.failed) result = { ...result, exit: result.exit || 1, stderr: `${result.stderr || ''}The last database COMMIT failed, so changes may be lost.\n` };
 			} catch (e) {
 				thrown = String((e && e.message) || e).slice(0, 200);

@@ -420,24 +420,39 @@ class mysqli {
 	 * connection here and cannot be told apart, so they are committed, and autocommit is on again.
 	 */
 	public function close() {
-		if ( $this->autocommit_off ) {
-			$this->autocommit_off = false;
-			if ( false !== skyphusion_hd_txn()['manual'] ) {
-				return $this->real_query( 'SET autocommit = 1' );
-			}
-		}
-		return true;
+		return $this->end_autocommit_off();
 	}
 
+	/** Not close(): a subclass can override that one. */
 	public function __destruct() {
-		if ( self::$hd_shutting_down ) {
+		if ( ! $this->autocommit_off ) {
 			return;
 		}
 		try {
-			$this->close();
+			if ( ! $this->end_autocommit_off() ) {
+				error_log( 'mysqli: the COMMIT of a destroyed object was refused: ' . $this->error );
+			}
 		} catch ( mysqli_sql_exception $e ) {
-			error_log( 'mysqli: autocommit could not be turned on again: ' . $e->getMessage() );
+			error_log( 'mysqli: the COMMIT of a destroyed object was refused: ' . $e->getMessage() );
 		}
+	}
+
+	/**
+	 * Nothing is sent:
+	 * - at PHP shutdown, which also runs after a fatal error. The Worker knows how the request ended, and decides.
+	 * - on direct MySQL (`held`), where the server has the setting. Closing this object commits nothing.
+	 * - inside a transaction that the plugin opened. It stays open.
+	 */
+	private function end_autocommit_off() {
+		if ( ! $this->autocommit_off || self::$hd_shutting_down ) {
+			return true;
+		}
+		$this->autocommit_off = false;
+		$state                = skyphusion_hd_txn();
+		if ( false === $state['manual'] || $state['held'] || ( $state['open'] && ! $state['ours'] ) ) {
+			return true;
+		}
+		return $this->real_query( 'SET autocommit = 1' );
 	}
 }
 

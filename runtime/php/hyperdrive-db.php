@@ -243,7 +243,10 @@ function skyphusion_hd_call( $sql ) {
 	// sent: if the connection is lost there, nothing after it is sent (mysql-lean-bridge.js). SET autocommit = 1 commits, as
 	// in MySQL: the session of our transaction never had autocommit off, so the SET itself would commit nothing. A value that
 	// is not a literal may turn it on too.
-	if ( $state['open'] && $state['ours'] && ( $ends || $begins || false === $set || 'doubt' === $set || ( $unlock && $state['locked'] ) ) ) {
+	$ours_ends = $state['ours'] && ( $ends || $begins || false === $set || 'doubt' === $set || ( $unlock && $state['locked'] ) );
+	// Autocommit on again, after it was off, also commits a transaction that the plugin opened itself.
+	$set_commits = false === $set && true === $state['manual'] && ! $state['held'];
+	if ( $state['open'] && ( $ours_ends || $set_commits ) ) {
 		$reply = skyphusion_hd_send( 'COMMIT' );
 		if ( empty( $reply['ok'] ) ) {
 			if ( skyphusion_hd_rolled_back( $reply ) ) {

@@ -37,12 +37,40 @@ export function runBound(dbHandler) {
 }
 
 /**
- * #5027: after a PHP call resolved, commit (fatal: roll back) the transaction the drop-in opened because autocommit was
- * off. php-wasm resolves only after PHP's request shutdown, so no statement of that call can follow. A call that threw is
- * not settled: the connection closes and the database rolls back. null, {rolledBack} or {failed, unknown, error, errno}.
+ * #5027: the settle handle of the run that is running now. Take it inside the PHP lock, at the start of the run.
+ * handle(failed) commits (failed: rolls back) the transaction the drop-in opened because autocommit was off. php-wasm
+ * resolves only after PHP's request shutdown, so no statement of that call can follow. A call that threw and is not
+ * settled rolls back: the connection closes. A call after the run was ended, or after another run started, sends
+ * nothing and throws as an ended run does (runEnded): the open transaction is the next run's.
+ * Returns null, {rolledBack} or {failed, unknown, error, errno}. After a rollback or a failed COMMIT onDiscard runs, and
+ * its result is `dropped`.
  */
-export async function settleDbRun(dbHandler, fatal = false) {
-	return dbHandler && typeof dbHandler.settle === 'function' ? dbHandler.settle(fatal) : null;
+export function runSettle(dbHandler, onDiscard) {
+	const mine = generationOf(dbHandler);
+	return async (failed = false) => {
+		if (!dbHandler || typeof dbHandler.settle !== 'function') return null;
+		if (mine !== generationOf(dbHandler)) {
+			console.log(JSON.stringify({ m: 'db-settle-ended-run', failed }));
+			// The shape of pure.mjs RunEnded. This file imports nothing: tests load it on its own.
+			throw Object.assign(new Error('this PHP run was ended: nothing is committed or rolled back for it'), { runEnded: true });
+		}
+		const out = await dbHandler.settle(failed);
+		return out && (out.rolledBack || out.failed) ? { ...out, dropped: onDiscard?.() } : out;
+	};
+}
+
+/**
+ * Whether a PHP call failed, so its transaction is rolled back. run: the answer of handler.request or php.run, or what
+ * was thrown. A plugin's own exit(n) is a normal end. 255 is a fatal error. The engine ends an allocation it was refused
+ * with exit status 1 and "Out of memory" on stderr (refused: the growth the loader noted). A throw with no exit status is
+ * a crash.
+ */
+export function phpRunFailed(run, refused = 0) {
+	const r = run?.response ?? run;
+	const exit = r?.exitCode;
+	if (typeof exit !== 'number') return true;
+	if (exit === 0) return false;
+	return exit === 255 || refused > 0 || /(^|\n)Out of memory\n/.test(String(r.errors ?? ''));
 }
 
 export async function withDbRun(dbHandler, fn) {
@@ -52,8 +80,11 @@ export async function withDbRun(dbHandler, fn) {
 	dbHandler.reset();
 	try {
 		const out = await fn();
-		// #5027: for the runs that did not settle themselves. An ended run commits nothing.
-		if (generationOf(dbHandler) === mine) await settleDbRun(dbHandler);
+		// #5027: for the runs that did not settle themselves. An ended run commits nothing. A failed COMMIT is not a success.
+		if (generationOf(dbHandler) === mine) {
+			const settled = await runSettle(dbHandler)();
+			if (settled && settled.failed) throw new Error('the last database COMMIT failed: ' + String(settled.error).slice(0, 200));
+		}
 		return out;
 	} finally {
 		try {

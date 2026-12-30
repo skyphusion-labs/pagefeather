@@ -1,7 +1,7 @@
 // #5027: what is left in the database when a request with autocommit off ends.
 //
 // Real: the drop-in and the userland mysqli (PHP CLI, tests/a2/autocommit-end.php), the lean bridge with its MySQL
-// client, settleDbRun, and MySQL. Stand-ins: a node:net socket for cloudflare:sockets, and the exit status of PHP CLI
+// client, runSettle, and MySQL. Stand-ins: a node:net socket for cloudflare:sockets, and the exit status of PHP CLI
 // (255 after a fatal error) for the exit code of php-wasm. The Worker's request code is in
 // runtime/tests/r2-commit-point.test.mjs. Each list is the statements as MySQL gets them.
 //
@@ -14,7 +14,7 @@ import { createInterface } from 'node:readline';
 import { dirname, join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { settleDbRun } from '../../runtime/db-lifecycle.mjs';
+import { runSettle } from '../../runtime/db-lifecycle.mjs';
 import { LeanMysql } from '../../runtime/mysql-lean.js';
 import * as bridge from '../../runtime/mysql-lean-bridge.js';
 
@@ -60,7 +60,7 @@ async function request(name, before) {
   }
   const code = await done;
   if (before) await before();
-  const settled = await settleDbRun(dbHandler, code === 255);
+  const settled = await runSettle(dbHandler)(code === 255);
   await bridge.mysqlEnd();
   return { code, settled, sent: [...sent], rows: Number(php('count')) };
 }

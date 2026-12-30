@@ -377,6 +377,79 @@ $m->close();
 unset( $m );
 check( 'an object that did not turn autocommit off changes nothing', $SENT, array() );
 
+// A transaction that the plugin opened stays open: close() and the destructor send nothing.
+foreach ( array( 'close', 'destructor' ) as $how ) {
+	fresh();
+	$m = new $class();
+	$m->autocommit( false );
+	$m->query( 'BEGIN' );
+	$m->query( INSERT );
+	$SENT = array();
+	if ( 'close' === $how ) {
+		$m->close();
+	}
+	unset( $m );
+	check( "$how inside the plugin's transaction: nothing is sent", $SENT, array() );
+	r( 'ROLLBACK' );
+	check( "$how inside the plugin's transaction: ROLLBACK still removes the row", committed(), 0 );
+}
+
+// autocommit(true) commits, as MySQL does, also the transaction that the plugin opened.
+fresh();
+$raw->autocommit( false );
+w( 'BEGIN' );
+r( INSERT );
+$SENT = array();
+$raw->autocommit( true );
+check( 'autocommit(true) in the plugin transaction: COMMIT goes first', $SENT, array( 'COMMIT', 'SET autocommit = 1' ) );
+check( 'autocommit(true) in the plugin transaction: the row is kept', committed(), 1 );
+fresh();
+w( 'BEGIN' );
+r( INSERT );
+$SENT = array();
+w( 'SET autocommit = 1' );
+check( 'SET autocommit = 1 when it was never off: no COMMIT is added', $SENT, array( 'SET autocommit = 1' ) );
+
+// Direct MySQL keeps the session (`held`): closing commits nothing, as before this change.
+fresh();
+$raw->autocommit( false );
+r( INSERT );
+$state         = &skyphusion_hd_txn();
+$state['held'] = true;
+unset( $state );
+$SENT = array();
+$raw->close();
+check( 'direct MySQL: close() sends nothing', $SENT, array() );
+
+// The destructor does not call close(): a subclass can override it.
+eval( 'class Closes_Loudly extends ' . $class . ' {
+	public static $closed = 0;
+	public function close() {
+		++self::$closed;
+		return parent::close();
+	}
+}' );
+fresh();
+$m = new Closes_Loudly();
+$m->autocommit( false );
+$m->query( INSERT );
+unset( $m );
+check( 'destructor: an overridden close() is not called, and the row is kept', array( Closes_Loudly::$closed, committed() ), array( 0, 1 ) );
+
+// PHP shutdown also runs after a fatal error: nothing is sent, the Worker decides. Last: the flag stays.
+function at_shutdown() {
+	$class = get_class( $GLOBALS['raw'] );
+	fresh();
+	$GLOBALS['raw']->autocommit( false );
+	r( INSERT );
+	$GLOBALS['SENT']           = array();
+	$class::$hd_shutting_down = true;
+	$GLOBALS['raw']->close();
+	check( 'close() at shutdown sends nothing', $GLOBALS['SENT'], array() );
+	$class::$hd_shutting_down = false;
+}
+at_shutdown();
+
 // ---- A SET that is not a literal, or that fails ------------------------------
 foreach ( array( 'SET autocommit = @gone', 'SET autocommit = 1, no_such_variable = 1' ) as $set ) {
 	fresh();
@@ -387,6 +460,14 @@ foreach ( array( 'SET autocommit = @gone', 'SET autocommit = 1, no_such_variable
 	check( "$set: the statements", $SENT, array( OFF, START, INSERT, 'COMMIT', $set, INSERT ) );
 	check( "$set: both rows are kept", committed(), 2 );
 }
+
+fresh();
+r( OFF );
+r( INSERT );
+w( 'SET autocommit = 0, no_such_variable = 1' );
+r( INSERT );
+r( 'ROLLBACK' );
+check( 'a SET autocommit = 0 that fails: the open transaction stays open', committed(), 0 );
 
 // ---- LOCK TABLES --------------------------------------------------------------
 fresh();
