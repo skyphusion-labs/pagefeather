@@ -307,7 +307,7 @@ const foreignKeys = (db) => [...db.exec('PRAGMA foreign_keys').raw()][0][0];
 // `unchecked`. A database with no foreign key pays one read of sqlite_master.
 function violations(db, table) {
 	const rows = (sql) => [...db.exec(sql).raw()];
-	const keys = new Map(); // child, its columns, parent -> { child, n broken rows }
+	const keys = new Map(); // child, its columns with the parent's, parent -> { child, n broken rows }
 	const unchecked = new Set();
 	for (const [name] of rows("SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%REFERENCES%'")) {
 		const child = String(name).toLowerCase();
@@ -321,8 +321,8 @@ function violations(db, table) {
 			continue;
 		}
 		for (const [, , parent, id] of broken) {
-			const from = list.filter((r) => r[0] === id).map((r) => String(r[3]).toLowerCase());
-			const key = JSON.stringify([child, from, String(parent).toLowerCase()]);
+			const columns = list.filter((r) => r[0] === id).map((r) => [String(r[3]).toLowerCase(), String(r[4]).toLowerCase()]); // from, to
+			const key = JSON.stringify([child, columns, String(parent).toLowerCase()]);
 			if (!keys.has(key)) keys.set(key, { child, n: 0 });
 			keys.get(key).n++;
 		}
@@ -366,6 +366,8 @@ export async function sqlList(db, m, dbState, fault, stats, noteFailure, ended, 
 		stats.log.push('ERR ' + s.sql.slice(0, 160).replace(/\s+/g, ' ') + ' => ' + error.slice(0, 120));
 		return { ok: false, error, at: list.indexOf(s) };
 	};
+	// It would read foreign_keys = 0 as the setting of the site, and skip the check.
+	if (keysOff.has(storage)) return failed(first, 'another table rebuild has foreign keys off, so this list did not run');
 	try {
 		if (dbState.undoLog) dbState.undoLog.statement(db, storage, first.sql, () => null);
 	} catch (e) {

@@ -548,3 +548,99 @@ test('the reset text is a reset kind: a POST is told the change may be saved, a 
 	const loss = writeLossResponse('unknown', true, kind);
 	assert.equal(lossKindOf(new Headers(loss.headers)), kind);
 });
+
+// ---- #4863: the recheck of the catalog put-back ----
+const CHECKED = ['CREATE TABLE a (id int PRIMARY KEY, v int, CONSTRAINT ca CHECK (v > 0))', 'INSERT INTO a VALUES (1, 1)', 'CREATE TABLE b (id int)'];
+const CHECK_REFUSED = {
+	'DROP TABLE with a named CHECK': [CHECKED, 'DROP TABLE a, nope'],
+	'DROP TABLE with an unnamed CHECK': [['CREATE TABLE a (id int PRIMARY KEY, v int CHECK (v > 0))', 'INSERT INTO a VALUES (1, 1)'], 'DROP TABLE a, nope'],
+	'DROP of a parent with a CHECK and child rows': [['CREATE TABLE a (id int PRIMARY KEY, v int, CONSTRAINT ca CHECK (v > 0))', 'INSERT INTO a VALUES (1, 1)', 'CREATE TABLE c (id int PRIMARY KEY, a int, FOREIGN KEY (a) REFERENCES a (id))', 'INSERT INTO c VALUES (1, 1)'], 'DROP TABLE a'],
+	'CREATE TABLE with the CHECK name of another table': [CHECKED, 'CREATE TABLE d (id int, v int, CONSTRAINT ca CHECK (v > 1))'],
+	'ADD CONSTRAINT with the CHECK name of another table': [CHECKED, 'ALTER TABLE b ADD CONSTRAINT ca CHECK (id > 1)'],
+};
+for (const [name, [setup, refused]] of Object.entries(CHECK_REFUSED)) {
+	test(`a refused statement keeps every CHECK row: ${name}`, { skip }, async () => {
+		const o = await seeded(setup);
+		const [before, wasTables] = [catalog(o), tables(o)];
+		const r = await run(o, [refused]);
+		assert.deepEqual(okOf(r), ['no'], JSON.stringify(r.results));
+		assert.deepEqual(catalog(o), before);
+		assert.deepEqual(tables(o), wasTables);
+		const next = await run(o, ['ALTER TABLE a ADD COLUMN z int', 'INSERT INTO a (id, v) VALUES (5, -5)']);
+		assert.deepEqual(okOf(next), ['ok', 'no'], JSON.stringify(next.results));
+		assert.match(next.results[1].error, /CHECK/i);
+		o.close();
+	});
+}
+
+test('some hundreds of CHECK rows are put back', { skip, timeout: 60000 }, async () => {
+	const checks = (t) => Array.from({ length: 30 }, (_, i) => `CONSTRAINT c${t}_${i} CHECK (v > -${i + 1})`).join(', ');
+	const o = await seeded(Array.from({ length: 12 }, (_, t) => `CREATE TABLE t${t} (id int PRIMARY KEY, v int, ${checks(t)})`));
+	const before = catalog(o);
+	assert.equal(before.check_constraints.length, 360);
+	const r = await run(o, ['DROP TABLE t0, t1, t2, nope']);
+	assert.deepEqual(okOf(r), ['no']);
+	assert.deepEqual(catalog(o), before);
+	// One DELETE of the CHECK rows, and each row once, however many tables the statement names.
+	const put = r.messages.filter((m) => m.list).at(-1).list;
+	assert.equal(put.filter((s) => /^DELETE FROM .*check_constraints/.test(s.sql)).length, 1);
+	assert.equal(put.filter((s) => /^INSERT INTO .*check_constraints/.test(s.sql)).length, 360);
+	o.close();
+});
+
+// The write of the new AUTO_INCREMENT value comes after the list, on its own. Fail that one.
+function failSequence(o) {
+	let inList = false;
+	const state = workerState(o);
+	const transactionSync = o.storage.transactionSync;
+	o.storage.transactionSync = (fn) => { inList = true; try { return transactionSync(fn); } finally { inList = false; } };
+	state.dbState.sqlDb = { exec(sql, ...params) {
+		if (!inList && /^\s*(INSERT|UPDATE)\b[^]*sqlite_sequence/i.test(sql)) throw new Error('boom at the sequence');
+		return o.db.exec(sql, ...params);
+	} };
+	return state;
+}
+test('a failure after the list was saved keeps the new catalog: CREATE TABLE', { skip }, async () => {
+	const o = await seeded([]);
+	const r = await run(o, ['CREATE TABLE s (id int NOT NULL AUTO_INCREMENT PRIMARY KEY, v int) AUTO_INCREMENT=50'], { state: failSequence(o) });
+	assert.deepEqual(okOf(r), ['no']);
+	assert.match(r.results[0].error, /boom at the sequence/);
+	const next = await run(o, ['SHOW TABLES', 'INSERT INTO s (v) VALUES (1)']);
+	assert.deepEqual(okOf(next), ['ok', 'ok'], JSON.stringify(next.results));
+	assert.deepEqual(next.results[0].rows.flat(), ['s']);
+	o.close();
+});
+test('a failure after the list was saved keeps the new catalog: ADD COLUMN', { skip }, async () => {
+	const o = await seeded(['CREATE TABLE s (id int NOT NULL AUTO_INCREMENT PRIMARY KEY, v int)', 'INSERT INTO s (v) VALUES (1)']);
+	const r = await run(o, ['ALTER TABLE s ADD COLUMN z int, AUTO_INCREMENT=50'], { state: failSequence(o) });
+	assert.match(r.results[0].error || '', /boom at the sequence/);
+	const next = await run(o, ['UPDATE s SET z = 7', 'ALTER TABLE s ADD COLUMN w int', 'SELECT z FROM s']);
+	assert.deepEqual(okOf(next), ['ok', 'ok', 'ok'], JSON.stringify(next.results));
+	assert.deepEqual(next.results[2].rows.flat().map(Number), [7]);
+	o.close();
+});
+
+test('a broken row for another parent column does not pass for the old one', { skip }, async () => {
+	const o = await orphaned(['CREATE TABLE fa (id int PRIMARY KEY, u int, UNIQUE KEY u (u))', 'INSERT INTO fa VALUES (1, 2)',
+		'CREATE TABLE c (id int PRIMARY KEY, a int, CONSTRAINT k FOREIGN KEY (a) REFERENCES fa (id))'], ['INSERT INTO c (id, a) VALUES (10, 9)']);
+	const before = tables(o);
+	const r = await run(o, ['ALTER TABLE c DROP FOREIGN KEY k, ADD CONSTRAINT k2 FOREIGN KEY (a) REFERENCES fa (u)']);
+	assert.deepEqual(okOf(r), ['no'], JSON.stringify(r.results));
+	assert.deepEqual(tables(o), before);
+	o.close();
+});
+
+test('a second list is refused while a rebuild has foreign keys off', async () => {
+	const { o, send, noted } = rebuilt();
+	let letGo;
+	o.onSync = (n) => (n === 2 ? new Promise((r) => { letGo = r; }) : undefined);
+	const first = send();
+	while (!letGo) await new Promise((r) => setImmediate(r));
+	const second = await send();
+	assert.equal(second.ok, false);
+	assert.match(second.error, /another table rebuild/);
+	assert.equal(noted.length, 1);
+	letGo();
+	assert.equal((await first).ok, true);
+	o.close();
+});

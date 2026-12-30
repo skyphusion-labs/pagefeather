@@ -128,15 +128,8 @@ helpers = """
 \t\t$quoted  = function ( $catalog ) use ( $temporary ) {
 \t\t\treturn $this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( $temporary, $catalog ) );
 \t\t};
-\t\t// A CHECK has no table name of its own. First, because it reads table_constraints.
-\t\t$catalog = array(
-\t\t\tarray(
-\t\t\t\t$quoted( 'check_constraints' ),
-\t\t\t\t'constraint_schema = ? AND constraint_name IN (SELECT constraint_name FROM ' . $quoted( 'table_constraints' )
-\t\t\t\t\t. \" WHERE table_schema = ? AND table_name = ? AND constraint_type = 'CHECK')\",
-\t\t\t\tarray( $db, $db, $name ),
-\t\t\t),
-\t\t);
+\t\t// A CHECK row names no table, and a table that is dropped leaves its CHECK rows. So all of them, not this table's.
+\t\t$catalog = array( array( $quoted( 'check_constraints' ), 'constraint_schema = ?', array( $db ) ) );
 \t\tforeach ( array( 'tables', 'columns', 'statistics', 'table_constraints', 'referential_constraints', 'key_column_usage' ) as $part ) {
 \t\t\t$catalog[] = array( $quoted( $part ), 'table_schema = ? AND table_name = ?', array( $db, $name ) );
 \t\t}
@@ -176,12 +169,16 @@ helpers = """
 \t\t}
 \t\ttry {
 \t\t\t$list = array();
+\t\t\t$done = array(); // the CHECK rows are the same for every table of the statement
 \t\t\tforeach ( $kept as list( $temporary, $name, $rows ) ) {
 \t\t\t\tforeach ( $this->pf_catalog( $temporary, $name ) as list( $table, $where, $params ) ) {
-\t\t\t\t\t$list[] = array( \"DELETE FROM $table WHERE $where\", $params );
-\t\t\t\t}
-\t\t\t\tforeach ( $rows as $table => $found ) {
-\t\t\t\t\tforeach ( $found as $row ) {
+\t\t\t\t\t$key = $table . implode( \"\\0\", $params );
+\t\t\t\t\tif ( isset( $done[ $key ] ) ) {
+\t\t\t\t\t\tcontinue;
+\t\t\t\t\t}
+\t\t\t\t\t$done[ $key ] = true;
+\t\t\t\t\t$list[]       = array( \"DELETE FROM $table WHERE $where\", $params );
+\t\t\t\t\tforeach ( $rows[ $table ] ?? array() as $row ) {
 \t\t\t\t\t\t$columns = array( 'rowid' );
 \t\t\t\t\t\tforeach ( array_slice( array_keys( $row ), 1 ) as $column ) {
 \t\t\t\t\t\t\t$columns[] = $this->quote_sqlite_identifier( $column );
@@ -211,6 +208,7 @@ helpers = """
 \t\tif ( $list ) {
 \t\t\t$this->connection->get_pdo()->run_list( $list, $rebuild, $table ); // throws: query() puts the catalog back
 \t\t}
+\t\t$this->pf_kept = null; // the list is saved: a later failure must not put the old catalog over the new table
 \t}
 """
 i = function("recreate_table_from_information_schema").start()
