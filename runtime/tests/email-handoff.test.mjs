@@ -251,7 +251,7 @@ test('index.js: runCron sets the tick mail inside its withPhp turn and always cl
 	const w = rc.indexOf('return x.withPhp(async () => {');
 	assert.ok(w >= 0);
 	assert.ok(rc.indexOf('x.setTickMail(mail);') > w);
-	assert.ok(/\} finally \{\s*x\.setTickMail\(null\);/.test(rc));
+	assert.ok(/\} finally \{[^{}]*if \(runEpochAtStart === x\.runEpoch\(\)\) \{\s*x\.setTickMail\(null\);/.test(rc)); // #4966: not for an ended run
 	// #603 (B): both pass a function, so the runtime is resolved inside runCron's PHP lock; #720: /_runcron holds it
 	assert.ok(src.includes('cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn, ctx: this.ctx } }, cronCtx);'), 'the alarm');
 	assert.ok(src.includes('const r = await runCron(() => (rt.bootPromise ??= boot(origin)), false, mail, { held: true }, cronCtx);'), '/_runcron');

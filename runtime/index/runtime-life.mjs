@@ -109,6 +109,7 @@ export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRunti
 		const epochAtStart = runEpoch?.();
 		// #3851, #3965: the command can change the database past WordPress's cache calls, so the cache starts again on both sides.
 		if (!(await objectCacheBulkChange(oc))) return { exit: 1, stdout: '', stderr: 'The object cache token could not be changed, so the command did not run.' };
+		stopEndedRun(epochAtStart, runEpoch?.()); // #4960: before the next run's runtime is dropped and a boot starts
 		let result, moved;
 		try {
 			dropRuntimeIdle();

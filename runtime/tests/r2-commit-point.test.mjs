@@ -298,3 +298,48 @@ for (const [name, fake] of Object.entries(CLI)) {
 		else assert.match(line, /"exit":1/);
 	});
 }
+
+test('#4966 /_runcron: a leg the lock ended ends as RunEnded before it sends the next run its mail', async (t) => {
+	const next = [{ subject: 'of the next run' }];
+	let state_, sent = 0;
+	const answer = request(t, { r2: {} }, null, undefined, (state) => {
+		state_ = state;
+		const php = { run: async () => { state.runEpoch++; state.mailState.pendingEmails = next; return { text: '{"ran":[]}' }; }, [__private__dont__use]: { HEAPU8: { length: 0 }, FS: { unlink() {} } } };
+		state.rt = { bootOrigin: ORIGIN, bootPromise: Promise.resolve({ php }) };
+		state.cronCtx = {
+			cron: {}, oc: state.oc, stats: state.stats, lfs: state.lfs, packs: state.packs, PRIVATE: __private__dont__use, ENGINE_RECYCLE_MIB: 100,
+			getEnv: () => ({}), runEpoch: () => state.runEpoch, failureSeq: () => 0, withPhp: (fn) => fn(), setTickMail() {},
+		};
+		const env = { SPIKE_TOKEN: 's', EMAIL: { send: async () => { sent++; } } };
+		return { env, req: new Request(ORIGIN + '/_runcron', { method: 'POST' }) };
+	});
+	await assert.rejects(answer, { runEnded: true });
+	assert.equal(state_.mailState.pendingEmails, next);
+	assert.equal(sent, 0);
+});
+
+test('#4960 WP-CLI: a run the lock ends while the object-cache token changes drops and boots nothing', async () => {
+	let epoch = 0, idle = 0, boots = 0;
+	const deps = {
+		oc: { objectCache: new Map(), objectCacheBytes: 0, token: { change: async () => { epoch = 1; return true; } } },
+		dropRuntime() {}, dropRuntimeIdle() { idle++; }, withPhp: (fn) => fn(), runEpoch: () => epoch,
+		boot: async () => { boots++; return { php: {} }; },
+	};
+	await assert.rejects(runSiteWpCli(['option', 'get', 'x'], {}, ORIGIN, deps), { runEnded: true });
+	assert.deepEqual([idle, boots], [0, 0]);
+});
+
+// #4966: the page path waits for the R2 deletes of a rolled-back frame. The lock can end the run in that wait, and the
+// current runtime is then the next run's.
+test('#4966 a run the lock ends while the files of a lost write are deleted does not drop the next runtime', async (t) => {
+	let drops = 0;
+	let deletes = 0;
+	await request(t, {}, null, undefined, async (st) => {
+		const booted = await st.rt.bootPromise;
+		const run = booted.handler.request;
+		booted.handler.request = async (...a) => { const r = await run(...a); st.stats.failures.push({ sql: 'DELETE FROM t', error: 'Durable Object exceeded its memory limit and was reset.' }); return r; };
+		st.deleteFrameR2 = async () => { deletes++; st.runEpoch++; return true; };
+		st.dropRuntime = () => { drops++; };
+	});
+	assert.deepEqual([deletes, drops], [1, 0]);
+});

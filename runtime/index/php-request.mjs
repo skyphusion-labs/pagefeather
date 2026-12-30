@@ -99,6 +99,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			// runCron, under that lock.
 			const mail = tickMailFor(env, dbState.sqlStorage, () => workerState.resetFailTotal, stats, mailState);
 			const r = await runCron(() => (rt.bootPromise ??= boot(origin)), false, mail, { held: true }, cronCtx);
+			stopEndedRun(runEpochAtStart, workerState.runEpoch); // #4966: the mail below is the next run's by then
 			// Drain + SEND here too (a manual run), awaiting delivery so the response reports actual
 			// sends, not enqueues (#185). The alarm uses waitUntil; a manual trigger awaits the signal.
 			const drained = mailState.pendingEmails.length;
@@ -579,7 +580,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				const answer = rolled || wl;
 				// phpStatus is PHP's status before this replacement. answered is the status returned below (#596).
 				console.log(JSON.stringify({ '@event': 'write-loss', m: 'write-loss', method: req.method, path: url.pathname, failed: lost, rolledBack: !!rolled, ocDropped: ocForgot.n, ocDroppedGroups: ocForgot.groups, phpStatus: r.httpStatusCode, firstSql: sqlShape(d.failures[0].sql), failedStmts: failedStatements(d.failures), failedTotal: d.failures.length, ...(await memIdOf(req, env)), ...callTag(ctx), answered: wl.status }));
-				dropRuntime(); // the runtime saw the reset; the next request boots a new one
+				if (runEpochAtStart === workerState.runEpoch) dropRuntime(); // the runtime saw the reset; the next request boots a new one. #4966: the lock may have ended this run during the file deletes
 				if (purgeRetry) purgeRetry(); // #1007: the statements before the reset may be saved, so their pages too
 				return new Response(answer.body, { status: answer.status, headers: answer.headers });
 			}
@@ -666,8 +667,10 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				console.log(JSON.stringify({ '@event': 'statement-failure', m: 'statement-failure', class: 'deterministic', method: req.method, path: url.pathname, failed: d.failures.length, shapes, error: errShape, answered: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)), ...callTag(ctx) }));
 			}
 			if (purgeReset) {
-				if (rt.bootPromise) workerState.runtimeDrops++;
-				dropRuntime();
+				if (runEpochAtStart === workerState.runEpoch) { // #4966: an ended run's runtime is already dropped
+					if (rt.bootPromise) workerState.runtimeDrops++;
+					dropRuntime();
+				}
 				if (purgeRetry) purgeRetry();
 				for (const [k, v] of Object.entries(r.headers || {})) {
 					if (!phpCanSetLossHeader(k)) continue;
@@ -736,7 +739,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				console.log(JSON.stringify({ m: 'recycle-line-refused', refused: line.refused }));
 			}
 			const recycleWhy = recycleDecision({ crashed, forced: forceRecycle, wasmBytes, ocBytes: oc.objectCacheBytes, lineBytes: line.bytes, bootBytes: reuseActive() ? rt.runtimeBootBytes : 0, recycleOff: env.PHP_RECYCLE === 'off' });
-			if (recycleWhy) {
+			if (recycleWhy && runEpochAtStart === workerState.runEpoch) { // #4966: an ended run's runtime is already dropped
 				workerState.runtimeDrops++;
 				dropRuntime(); // #566: queued (this run is executing); released when the run ends, after the response below is built
 				recycled = php;
