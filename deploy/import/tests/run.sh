@@ -401,6 +401,11 @@ check "emails: statuses after" "$(asq "$T/as.sqlite" "SELECT group_concat(action
 check "emails: nothing deleted" "$(asq "$T/as.sqlite" "SELECT COUNT(*) FROM wp_actionscheduler_actions")" "5"
 check "emails: one log row per canceled action" "$(asq "$T/as.sqlite" "SELECT group_concat(action_id, ' ') FROM (SELECT action_id FROM wp_actionscheduler_logs WHERE message LIKE '%#364%' ORDER BY action_id)")" "1 2 5"
 check "emails: a second run finds none" "$(python3 "$IMP/cancel-emails.py" "$T/as.sqlite" | tail -1)" "pending emails: 0 canceled"
+# Action Scheduler 4.2.0 (pagefeather#5066): the unique_key column. A canceled action lets its key go; the others keep theirs.
+mkas "$T/as.sqlite"
+asq "$T/as.sqlite" "ALTER TABLE wp_actionscheduler_actions ADD COLUMN unique_key TEXT; UPDATE wp_actionscheduler_actions SET unique_key = 'k' || action_id WHERE status = 'pending';"
+check "emails: with unique_key, the default cancels the pending emails" "$(python3 "$IMP/cancel-emails.py" "$T/as.sqlite" | tail -1)" "pending emails: 3 canceled"
+check "emails: a canceled action has no unique_key, a pending one keeps it" "$(asq "$T/as.sqlite" "SELECT group_concat(action_id || ':' || ifnull(unique_key, '-'), ' ') FROM (SELECT * FROM wp_actionscheduler_actions ORDER BY action_id)")" "1:- 2:- 3:- 4:k4 5:-"
 mkas "$T/as.sqlite"
 check "emails: --keep (IMPORT_KEEP_PENDING_EMAILS=1) keeps them" "$(python3 "$IMP/cancel-emails.py" "$T/as.sqlite" --keep | tail -1):$(asq "$T/as.sqlite" "SELECT COUNT(*) FROM wp_actionscheduler_actions WHERE status = 'pending'")" "pending emails: 3 kept (IMPORT_KEEP_PENDING_EMAILS=1):4"
 check "emails: --dry-run changes nothing" "$(python3 "$IMP/cancel-emails.py" "$T/as.sqlite" --dry-run | tail -1):$(asq "$T/as.sqlite" "SELECT COUNT(*) FROM wp_actionscheduler_actions WHERE status = 'pending'"):$(asq "$T/as.sqlite" "SELECT COUNT(*) FROM wp_actionscheduler_logs")" "pending emails: 3 would be canceled:4:0"

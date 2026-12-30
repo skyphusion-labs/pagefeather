@@ -1142,6 +1142,13 @@ jobs:
           php runtime/tests/mem-trace-hooks-test.php "$d"
           # The reserved stock batch on the real class-wpdb.php and hyperdrive-db.php (#2590): no SKIP allowed here.
           WPDB="$d/class-wpdb.php" REQUIRE_REAL_WPDB=1 php runtime/tests/reserved-stock-wpdb-test.php
+      # runtime/tests run on Node 24.18.0 or later (pagefeather#4989).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '^24.18.0'
+      - name: SQLite driver, an upsert that changes nothing answers 0 rows and no insert id (pagefeather#5066)
+        # $wpdb, the patched driver, D1_PDO and db-bridge.mjs, on the pinned class-wpdb.php fetched above.
+        run: WPDB="$RUNNER_TEMP/wp-includes/class-wpdb.php" REQUIRE_REAL_WPDB=1 node --test runtime/tests/driver-upsert-noop.test.mjs
   ci-rest-a4:
     # Steps 93 to 217: the b-dosql, load-test and cron steps (#2635). About 5.5 min (step medians, as above).
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}

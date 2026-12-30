@@ -116,6 +116,7 @@ Fetch the pinned WordPress files, sha256-checked (#4693)
 Save the pinned WordPress files to the cache (#4693)
 Pinned WordPress files, the cache, hash and host-down cases (#4693)
 Memory trace hooks mode against WordPress's own hook code (#504)
+SQLite driver, an upsert that changes nothing answers 0 rows and no insert id (pagefeather#5066)
 b-dosql rows-only export for a store move, against a real SQLite (#479)
 b-dosql performance headers need the spike token
 spike and snapshot tokens compare in constant time (#1431)
