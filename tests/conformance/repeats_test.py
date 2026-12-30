@@ -17,6 +17,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "round"))
 import failures as F  # noqa: E402
 import repeats as R  # noqa: E402
+import scan  # noqa: E402
 
 FAILS = 0
 
@@ -364,6 +365,14 @@ for what, titles, describe in (("a quoted curl pair", ["runs curl -u 'admin:pw w
     got = [e["name"] for e in doc["names"]]
     check("mask, %s: the name of the count file is the name of the report, and holds no password" % what,
           rc == 0 and len(got) == 1 and got == seen["names"] and not leaks(doc, ["word99"]) and not any("word99" in n for n in seen["names"]))
+
+# #4770: the scan reads each name in its plain form, where a mask over the JSON text of the title can stop at a JSON escape. `mask` masks that form too,
+# so the count file that the box makes does not stop its own scan.
+rc, seen, doc = masked(["rejects a password: \x1b[31mMadePw99 here"], ["Dummy!Value@2026"])
+plain = os.path.join(tempfile.mkdtemp(dir=T), "repeats-wp.json")
+R._write(plain, json.dumps(doc, sort_keys=True, indent=1) + "\n")
+check("mask: a shape that only the plain name has is masked, and the scan of the count file is clean",
+      rc == 0 and len(doc["names"]) == 1 and not leaks(doc, ["MadePw99"]) and scan.scan_file(plain, R.RD.all_forms(["Dummy!Value@2026"])) == [])
 
 bad = put("bad-counts.json", "{")
 good = put("good-counts.json", {"schema": 1, "arm": "wp", "recording": "off", "evidence": "ran", "unreadable": 0, "names": []})

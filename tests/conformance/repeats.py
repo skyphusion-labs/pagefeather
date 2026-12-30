@@ -3,7 +3,7 @@
 
   select  reads the first report, writes the plan (one entry for each failed name) and the filter file for Playwright
   count   reads the reports of the counted run, one for each selected name, and writes repeats-<arm>.json
-  mask    in finalize, before redact.py: writes each name of repeats-<arm>.json as it reads in the first report after the masks
+  mask    in finalize, before redact.py: writes each name of repeats-<arm>.json as it reads in the first report after the masks, then masks its plain form
 
 The report is untrusted text. A test title never leaves this program as a command, an option or a filter: a filter is the file path and the
 line NUMBER of the test, each checked by rule. Names are the escaped form of round/failures.py. The output of this program holds counts and
@@ -17,8 +17,8 @@ never started reads "not-started". COLLECT decides which names need a count: thi
 
 A name is escaped, so redact.py over the text of the file does not find a value that has an escaped character. `mask` runs the two masks of redact.py (the known values,
 then the patterns) over the whole first report in memory and takes each name from that masked report. When the report cannot be read before or after the masks, it masks
-each title as one text. So a name here is also the name COLLECT reads from the redacted report, except where the later pass of redact.py over this file masks more
-(the limits in docs/engineering/conformance.md).
+each title as one text. So a name here is also the name COLLECT reads from the redacted report, except where the mask of the plain name or the later pass of redact.py over
+this file masks more (the limits in docs/engineering/conformance.md).
 
 repeats-<arm>.json:
   {"schema": 1, "arm": "wp", "recording": "off", "evidence": "ran"|"not-run", "unreadable": <failed tests with no writable name>,
@@ -268,12 +268,21 @@ def _masked_names(report_path, forms, text=None):
     return {x[0]: y[0] for x, y in zip(a, b) if x[0] is not None} if len(a) == len(b) else {}
 
 
+def _mask_plain(name, forms):
+    """One escaped name, masked again in its plain form. scan.py reads each name of the count file in this form (#4770), and a mask over JSON text can stop
+    at a JSON escape that the plain text does not have."""
+    text, _ = RD.mask_values(F.FR.decode_name(name), forms)
+    return F.FR.encode_name(" > ".join(RD.redact_text(part)[0] for part in text.split(" > ")))
+
+
 def mask(doc, masked, forms):
     """The count file with each name masked before the escape. As in the report: a name over the cap after its mask is not written and counts as unreadable, and so does
     a name that is written already. The one entry of such a name gets no count, because its count is of one of two tests."""
     names, written, unreadable = [], {}, doc["unreadable"]
     for e in doc["names"]:
         name = masked[e["name"]] if e["name"] in masked else F.FR.encode_name(mask_title(F.FR.decode_name(e["name"]), forms))
+        if name is not None and F.FR.valid_name(name):
+            name = _mask_plain(name, forms)
         if name is None or not F.FR.valid_name(name):
             unreadable += 1
         elif name in written:
