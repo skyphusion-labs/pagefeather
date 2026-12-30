@@ -1529,13 +1529,18 @@ build_a() {
   a_remote_pack_defaults
   [ "${OPCACHE_A:-0}" = 1 ] || { echo "KIND=a builds primed only (OPCACHE_A=1, the default); OPCACHE_A=0 is deploy.sh's Docker path" >&2; return 2; }
   ( . "$WFP/../a-settings.sh" && a_settings_check a ) || return 2
+  # #5226: the same derivation as build_dosql, so the build primes what the inputs check saw. A store also bundles WooCommerce
+  # (opcache-a.sh refuses WOO_ACTIVE=1 with WOO=0); a plain site keeps build.sh's default bundle.
+  local woo; woo=$(woo_active_for_build) || return 2
+  echo "OPcache priming: WOO_ACTIVE=$woo (explicit, or woocommerce in IMPORT_PLUGINS/PLUGINS)"
   ( cd "$APP"
     [ -d node_modules ] || npm ci --silent
     engine_ensure || { echo "the PHP engine cannot be resolved"; exit 1; }
     ./prepare.sh || { echo "prepare.sh failed: the loader was not rebuilt"; exit 1; }
     # shellcheck source=../a-settings.sh
     . "$WFP/../a-settings.sh"
-    WOO_ACTIVE=${WOO_ACTIVE:-0} a_build_primed || exit 1 ) || return 1
+    [ "$woo" != 1 ] || export WOO=1
+    WOO_ACTIVE=$woo a_build_primed || exit 1 ) || return 1
   bundle_size_check
 }
 # a_build_check: the build in $APP is an approach A build (its id carries -a), before a kind a add uploads it.
