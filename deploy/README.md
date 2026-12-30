@@ -298,6 +298,7 @@ Limits of this statement:
 
 - It was measured on 2026-12-30 on an experimental build ([#3793](https://github.com/skyphusion-labs/pagefeather/issues/3793)), not on `main`. The check on `main` is open ([#5175](https://github.com/skyphusion-labs/pagefeather/issues/5175)).
 - Cloudflare documents the start, not the stop. [Durable Objects known issues](https://developers.cloudflare.com/durable-objects/platform/known-issues/) says that a software update can replace an object, and that "Enabling `wrangler tail` or Cloudflare dashboard logs requires a software update."
+- It was not measured on a Workers for Platforms site.
 - It was not measured if a read of stored Workers Logs has an effect on the object.
 
 ## Why `LOCATION` matters
