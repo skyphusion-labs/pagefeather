@@ -1352,3 +1352,60 @@ test('#5070 an ended run whose close fails strands the log, so no later write go
 	assert.throws(() => s.u.rollbackFrame(s.db, s.storage, { ended: true }), /storage/);
 	assert.equal(s.u.stranded(), true);
 });
+
+// #5070: the lock ends a cron run whose COMMIT failed. The log is forgotten, so it is never replayed: the row written
+// after the send (the record of the send) stays.
+async function endedAfterSend() {
+	const s = owedSite();
+	await s.start('cron-1');
+	s.u.cronLeg(s.storage);
+	s.write("INSERT INTO t (id, v) VALUES (2, 'job')");
+	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'begin' }).ok, true);
+	s.u.commitPoint(s.db, 'mail');
+	s.write("INSERT INTO t (id, v) VALUES (3, 'sent')");
+	s.rows = () => [...s.db.exec('SELECT v FROM t WHERE id > 1 ORDER BY id').raw()].map((r) => r[0]);
+	s.commit = () => assert.equal(s.u.txnOp(s.db, s.storage, { op: 'commit' }).ok, false);
+	s.end = () => s.u.rollbackFrame(s.db, s.storage, { ended: true });
+	return s;
+}
+const nextRuns = {
+	'a request': (s) => s.start('B'),
+	'an operator command': (s) => s.u.clearForgotten(s.db, s.storage),
+};
+const outages = {
+	'two failures': (s) => {
+		s.ctl.failOn = LOG_CLEAR;
+		s.commit();
+		s.ctl.failOn = /INSERT INTO _wp_frame \(|_wp_plugin_hold/;
+		assert.throws(s.end, /storage/);
+	},
+	'one outage': (s) => {
+		s.ctl.failOn = /./;
+		s.commit();
+		assert.throws(s.end, /storage/);
+	},
+};
+
+test('#5070 an ended run with a forgotten transaction whose close fails keeps the rows of the send', async () => {
+	for (const [outage, fail] of Object.entries(outages)) {
+		for (const [name, next] of Object.entries(nextRuns)) {
+			const s = await endedAfterSend();
+			await s.quiet(() => fail(s));
+			s.ctl.failOn = null;
+			await next(s);
+			assert.equal(s.u.blocked(), false, `${outage}, ${name}`);
+			await s.reset();
+			assert.deepEqual(s.rows(), ['job', 'sent'], `${outage}, ${name}`);
+		}
+	}
+});
+
+test('#5070 an ended run with a forgotten transaction and a good close is not replayed after a reset', async () => {
+	const s = await endedAfterSend();
+	s.ctl.failOn = LOG_CLEAR;
+	await s.quiet(s.commit);
+	s.ctl.failOn = null;
+	s.end();
+	await s.reset();
+	assert.deepEqual(s.rows(), ['job', 'sent']);
+});

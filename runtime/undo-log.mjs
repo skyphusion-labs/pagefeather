@@ -1205,12 +1205,26 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 							} catch (e) {
 								if (!noTable(e)) throw e;
 							}
+							if (txnForgot) {
+								// #5070: a forgotten transaction can leave the log active. Off now, as end() does.
+								setIdle(db);
+								own(db.exec('DELETE FROM _wp_undo'));
+							}
 						});
 					} catch (e) {
-						if (ended) strand(e); // #5070: no end() follows, so the recovery finishes it
+						// #5070, #4908: a forgotten log is never replayed, so its clear is owed. No end() follows any other
+						// run, so the recovery finishes it.
+						if (ended && txnForgot) {
+							clearOwed = true;
+							oweEnd();
+						} else if (ended) strand(e);
 						throw e;
 					}
-					if (ended) armedReq = null;
+					if (ended && armedReq) {
+						txnForgot = false;
+						clearOwed = false;
+						armedReq = null;
+					}
 				}
 				return null;
 			}
