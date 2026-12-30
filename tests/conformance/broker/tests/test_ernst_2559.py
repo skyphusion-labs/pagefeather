@@ -4,33 +4,33 @@ import json, os, signal, threading, time, unittest
 from unittest.mock import patch
 from _h import b, par, B4Case, FakeCF, ok, state, routes_for, make_receipt_for, H, PAID, RECEIPT_FILES
 
-STEM = "mr1214p-b01"
+STEM = "cqtestp-b01"
 BV = {"names": {"scripts": {"resident"}}, "ids": {}}   # a non-empty baseline view
 
 
 class F2NoBoxShapeIsClassD(B4Case):
     """Finding 2 (MUST 6): a name of the lane's own prefix with no box shape is judged by nobody at bf5de808 (class b). It must be class (d): left, a halt, never deleted."""
-    ODD_P = ("mr1214p-zzz", "mr1214pbanana", "wp-mr1214p-leftover", "mr1214p-b1")
+    ODD_P = ("cqtestp-zzz", "mr1214pbanana", "wp-cqtestp-leftover", "cqtestp-b1")
 
     def scopes(self, prefix, stem):
         others = self.lanes.others(prefix)
         return {"box": par.Scope(prefix, stem, others), "lane": par.Scope(prefix, None, others)}
 
     def test_a_name_of_the_own_prefix_with_no_box_shape_is_unknown_in_both_scopes(self):
-        for where, sc in self.scopes("mr1214p-", STEM).items():
+        for where, sc in self.scopes("cqtestp-", STEM).items():
             for n in self.ODD_P:
                 self.assertEqual(par.classify(sc, BV, "scripts", n), "unknown", (where, n))
                 self.assertFalse(sc.is_declared_other(n), (where, n))
-        for where, sc in self.scopes("mr1214w-", "mr1214w-b01").items():
-            self.assertEqual(par.classify(sc, BV, "scripts", "mr1214w-zzz"), "unknown", where)
+        for where, sc in self.scopes("cqtestw-", "cqtestw-b01").items():
+            self.assertEqual(par.classify(sc, BV, "scripts", "cqtestw-zzz"), "unknown", where)
 
     def test_the_controls_a_sibling_box_and_another_lane_stay_declared(self):
-        sc = self.scopes("mr1214p-", STEM)
-        self.assertEqual(par.classify(sc["box"], BV, "scripts", "mr1214p-b02-x"), "declared")   # a sibling box of the lane: class (b) in a box scope
-        self.assertEqual(par.classify(sc["lane"], BV, "scripts", "mr1214p-b02-x"), "owned")     # the lane-wide scope owns every box shape
-        self.assertEqual(par.classify(sc["box"], BV, "scripts", "mr1214w-zzz"), "declared")     # a declared prefix of another lane stays class (b)
-        self.assertEqual(par.classify(sc["box"], BV, "scripts", "mr1214l-anything"), "declared")   # and of the declared user (#2549)
-        self.assertEqual(par.classify(sc["box"], BV, "scripts", "mr1214p-b01-x"), "owned")
+        sc = self.scopes("cqtestp-", STEM)
+        self.assertEqual(par.classify(sc["box"], BV, "scripts", "cqtestp-b02-x"), "declared")   # a sibling box of the lane: class (b) in a box scope
+        self.assertEqual(par.classify(sc["lane"], BV, "scripts", "cqtestp-b02-x"), "owned")     # the lane-wide scope owns every box shape
+        self.assertEqual(par.classify(sc["box"], BV, "scripts", "cqtestw-zzz"), "declared")     # a declared prefix of another lane stays class (b)
+        self.assertEqual(par.classify(sc["box"], BV, "scripts", "cqtestl-anything"), "declared")   # and of the declared user (#2549)
+        self.assertEqual(par.classify(sc["box"], BV, "scripts", "cqtestp-b01-x"), "owned")
 
     def sweep(self, stem, extra):
         api, lb = self.lead_set()
@@ -50,8 +50,8 @@ class F2NoBoxShapeIsClassD(B4Case):
 
     def test_the_lane_w_sweep_leaves_a_lane_w_name_with_no_box_shape(self):
         self.lane("w")
-        rep, fc = self.sweep(None, ("mr1214w-zzz",))
-        self.assertEqual(rep["left"].get("scripts"), ["mr1214w-zzz"])
+        rep, fc = self.sweep(None, ("cqtestw-zzz",))
+        self.assertEqual(rep["left"].get("scripts"), ["cqtestw-zzz"])
         self.assertFalse(rep["clean"])
         self.assertFalse([c for c in fc.calls if c[1] == "DELETE"])
 
@@ -181,7 +181,7 @@ class TokWorld:
 
 
 class MintCase(B4Case):
-    """A box (mr1214p-b02) bound to this thread, the lead's mint cred, and the fake token API."""
+    """A box (cqtestp-b02) bound to this thread, the lead's mint cred, and the fake token API."""
     TAG = "cq7k2m"
     STEM_B = "cq7k2mp-b02"
 
@@ -238,7 +238,7 @@ class F1HaltStopsAMintInFlight(MintCase):
 
     def test_a_halt_between_the_halt_read_and_the_post_refuses_with_no_post(self):
         b.new_live_tokens(self.STEM_B)
-        self.w.on_groups = lambda: par.write_halt(b.RUN_ROOT, PAID, "lane w halted the account", "mr1214w-")   # arrives during the network read before the POST
+        self.w.on_groups = lambda: par.write_halt(b.RUN_ROOT, PAID, "lane w halted the account", "cqtestw-")   # arrives during the network read before the POST
         with self.assertRaises(b.Refused):
             b.mint_cf(self.STEM_B, self.cfg)
         self.assertEqual(self.w.posts(), [])
@@ -347,21 +347,21 @@ class F1RunJobReadsTheHalt(RunJobCase):
     """Finding 1, the box thread: a halt stops the mint, the create and the release (the release hands the creds to the box)."""
 
     def test_a_halt_during_the_mint_post_means_no_create_and_the_token_is_deleted(self):
-        self.w.on_post = lambda: par.write_halt(b.RUN_ROOT, PAID, "box A saw a leak", "mr1214p-")
+        self.w.on_post = lambda: par.write_halt(b.RUN_ROOT, PAID, "box A saw a leak", "cqtestp-")
         self.run_box()
         self.assertNotIn("create", self.calls)
         self.assertEqual(self.w.alive, {})
         self.assertEqual(self.record(self.STEM_B)["deleted"], True)
 
     def test_a_halt_after_the_mint_means_no_create(self):
-        self.w.on_item = lambda: par.write_halt(b.RUN_ROOT, PAID, "lane w halted", "mr1214w-")   # the last read of the mint: the mint itself completes
+        self.w.on_item = lambda: par.write_halt(b.RUN_ROOT, PAID, "lane w halted", "cqtestw-")   # the last read of the mint: the mint itself completes
         self.run_box()
         self.assertEqual(len(self.w.posts()), 1)
         self.assertNotIn("create", self.calls)
         self.assertEqual(self.w.alive, {})
 
     def test_a_halt_after_the_create_means_no_release(self):
-        self.on_create = lambda: par.write_halt(b.RUN_ROOT, PAID, "lane w halted", "mr1214w-")
+        self.on_create = lambda: par.write_halt(b.RUN_ROOT, PAID, "lane w halted", "cqtestw-")
         self.run_box()
         self.assertIn("create", self.calls)
         self.assertNotIn("release", self.calls)
@@ -428,7 +428,7 @@ class F5BoxThread(RunJobCase):
     """Finding 5, the box thread (mutants H7, S3, H13 were green): the status loop stops on a halt; the sweep is this box's only; a box error halts the account."""
 
     def test_the_status_loop_stops_on_a_halt(self):
-        self.on_status = lambda i: par.write_halt(b.RUN_ROOT, PAID, "lane w halted", "mr1214w-") if i == 2 else None
+        self.on_status = lambda i: par.write_halt(b.RUN_ROOT, PAID, "lane w halted", "cqtestw-") if i == 2 else None
         self.run_box()
         self.assertLessEqual(self.status_n, 3)
         self.assertEqual(self.w.alive, {})
@@ -458,17 +458,17 @@ class F9ExclusiveOrder(B4Case):
         self.root = os.path.join(self.tmp, "run"); os.makedirs(self.root, exist_ok=True)
 
     def test_a_refusal_leaves_no_marker_of_its_own(self):
-        par.exclusive_begin(self.root, PAID, "mr1214w-")   # lane w holds the account alone
-        with self.assertRaises(b.Refused): par.exclusive_begin(self.root, PAID, "mr1214p-")
-        self.assertEqual(os.listdir(par.exclusive_dir(self.root, PAID)), ["mr1214w-"])   # p left no marker of its own
-        par.exclusive_end(self.root, PAID, "mr1214w-")
-        par.exclusive_begin(self.root, PAID, "mr1214p-")   # the control: alone, it is taken
-        par.exclusive_end(self.root, PAID, "mr1214p-")
+        par.exclusive_begin(self.root, PAID, "cqtestw-")   # lane w holds the account alone
+        with self.assertRaises(b.Refused): par.exclusive_begin(self.root, PAID, "cqtestp-")
+        self.assertEqual(os.listdir(par.exclusive_dir(self.root, PAID)), ["cqtestw-"])   # p left no marker of its own
+        par.exclusive_end(self.root, PAID, "cqtestw-")
+        par.exclusive_begin(self.root, PAID, "cqtestp-")   # the control: alone, it is taken
+        par.exclusive_end(self.root, PAID, "cqtestp-")
 
     def test_a_second_begin_by_the_same_lane_is_refused(self):
-        par.exclusive_begin(self.root, PAID, "mr1214p-")
-        with self.assertRaises(b.Refused): par.exclusive_begin(self.root, PAID, "mr1214p-")
-        par.exclusive_end(self.root, PAID, "mr1214p-")
+        par.exclusive_begin(self.root, PAID, "cqtestp-")
+        with self.assertRaises(b.Refused): par.exclusive_begin(self.root, PAID, "cqtestp-")
+        par.exclusive_end(self.root, PAID, "cqtestp-")
 
 
 class F9DeclaredIdleRecord(B4Case):

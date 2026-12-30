@@ -32,7 +32,9 @@ class NoLaptopInTheLibrary(unittest.TestCase):
 class DeleteGrammar(B4Case):
     def test_retired_stems_cannot_be_deleted_with_box_or_lane_scope(self):
         baseline = {"names": {"scripts": {"resident"}}, "ids": {}}
-        for prefix in ("mr1214p-", "cq7k2ml-"):
+        with self.assertRaisesRegex(b.Refused, "lane prefix"):   # #4779: the retired tag makes no scope at all
+            par.Scope("mr1214p-")
+        for prefix in ("cq7k2ml-",):
             stem = prefix + "b01"
             for scope in (par.Scope(prefix, stem), par.Scope(prefix)):
                 with self.assertRaisesRegex(b.Refused, "owned grammar"):

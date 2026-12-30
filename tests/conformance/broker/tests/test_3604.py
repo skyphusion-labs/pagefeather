@@ -47,7 +47,7 @@ class Rotation(B4Case):
     def cmp(self, api, lb, rot=None, now=1766000000):
         lbl = self.loaded(lb)
         inv = make_inv(api, lb=lb)
-        return b.compare(inv, lbl, scope=b.scope_for("mr1214p-b01"), now=now, rotation=rot)
+        return b.compare(inv, lbl, scope=b.scope_for("cqtestp-b01"), now=now, rotation=rot)
 
     def held(self, rep):
         return {k: rep[k] for k in DECISIVE if rep[k]}
@@ -183,7 +183,7 @@ class Rotation(B4Case):
             b.INPUTS.pop("rotation.json", None)
         r = routes_for(api, PAID, None)
         b.cf = FakeCF(r)
-        return b.diff_and_sweep(need_ps=False, sweep=True, stem="mr1214p-b01")
+        return b.diff_and_sweep(need_ps=False, sweep=True, stem="cqtestp-b01")
 
     def test_the_real_sweep_is_clean_only_with_the_input(self):
         api, lb = world()

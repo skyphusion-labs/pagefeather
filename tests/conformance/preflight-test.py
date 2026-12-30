@@ -31,12 +31,12 @@ ACCT, RES, ZONE = "32ce15b8" + "0" * 24, "2" * 32, "3" * 32   # fake ids; the ac
 
 def lanes_obj():
     """A lanes.json in the broker's own schema (parallel.parse_lanes reads it): fake ids, lanes p and w on one account, the declared user l, a results account that is no lane."""
-    return {"schema": 2, "tag": "mr1214",
+    return {"schema": 2, "tag": "cqtest",
             "accounts": {ACCT: {"token_shape": "account", "zone_id": ZONE}},
-            "results": {"account": RES, "buckets": {"p": "mr1214p-results", "w": "mr1214w-results"}},
-            "lanes": {"p": {"account": ACCT, "prefix": "mr1214p-", "max_boxes": 6, "parallel": 2, "zone": True},
-                      "w": {"account": ACCT, "prefix": "mr1214w-", "max_boxes": 6, "parallel": 2, "zone": False}},
-            "declared": {"l": {"account": ACCT, "prefix": "mr1214l-", "parallel": 1, "owner": "#2549"}}}
+            "results": {"account": RES, "buckets": {"p": "cqtestp-results", "w": "cqtestw-results"}},
+            "lanes": {"p": {"account": ACCT, "prefix": "cqtestp-", "max_boxes": 6, "parallel": 2, "zone": True},
+                      "w": {"account": ACCT, "prefix": "cqtestw-", "max_boxes": 6, "parallel": 2, "zone": False}},
+            "declared": {"l": {"account": ACCT, "prefix": "cqtestl-", "parallel": 1, "owner": "#2549"}}}
 
 
 def lanes_text(mut=None):
@@ -200,16 +200,16 @@ pl = base(); pl["jobs"][0]["creds"] = {"BROWSER_RUN_TOKEN": "pfpreflight-browser
 red_on("a fake key the broker never hands out", pl, "creds-contract", "extrakey")
 red_on("broker.py without the box names in PUBLIC_KEYS", base(), "creds-contract", "nopub",
        sh=tree_copy("nopub", {"tests/conformance/broker/broker.py": (' + AZ_PUBLIC_KEYS + BOX_NAME_KEYS   #', ' + AZ_PUBLIC_KEYS   #')}))
-pl = base(); pl["jobs"][0]["inputs"]["STATE_BUCKET_NAME"] = "mr1214p-b01-tfstate"
+pl = base(); pl["jobs"][0]["inputs"]["STATE_BUCKET_NAME"] = "cqtestp-b01-tfstate"
 red_on("a job input that names another state bucket than the broker's", pl, "dry-run", "twonames")
-pl = base(); pl["jobs"][0]["inputs"]["STATE_BUCKET_NAME"] = "mr1214p-b01-state"
+pl = base(); pl["jobs"][0]["inputs"]["STATE_BUCKET_NAME"] = "cqtestp-b01-state"
 rc, out, _ = run(pl, "samename", "p-approach-a")
 ok("the control: a job input equal to the broker's name is green", rc == 0, out[-800:])
 
 print("mr1214 upgrade rows (#2547): ARMS=upgrade is a job the preflight runs, and refuses a bad input")
 def upgrade_plan(**extra):
     pl = base(); jb = pl["jobs"][0]
-    jb["inputs"] = {"SITE_KIND": "approach-a", "SITE_TAG": "mr1214p", "SITE_WP": "mr1214pb01a", "SITE_WC": "mr1214pb01b", "SITE_WCAPI": "mr1214pb01c", "SITE_STORE": "mr1214pb01d",
+    jb["inputs"] = {"SITE_KIND": "approach-a", "SITE_TAG": "cqtestp", "SITE_WP": "cqtestpb01a", "SITE_WC": "cqtestpb01b", "SITE_WCAPI": "cqtestpb01c", "SITE_STORE": "cqtestpb01d",
                     "MYSQL_PROVIDER": "azure", "ARMS": "upgrade"}   # no stack names: the broker's creds name the stack (box-job.sh broker_names)
     jb["inputs"].update(extra); jb["token_ttl_s"] = 14400; jb["token_life_reason"] = "upgrade row: one arm bound 3600 s plus 7200 s, one box"
     return pl
@@ -236,7 +236,7 @@ red_on("b10", plan, "fixtures", "b10")
 red_on("b10 (the dry run fetch 404s too)", plan, "dry-run", "b10b")
 
 print("rc1212 MAX_BOXES: the cap counts the highest reserved number")
-plan = base(); plan["jobs"][0]["box"] = "mr1214p-b14"
+plan = base(); plan["jobs"][0]["box"] = "cqtestp-b14"
 red_on("cap below the highest number", plan, "broker-caps", "cap", only=None)
 def lanes_mut(f):
     return {"lanes.json": lanes_text(f)}
@@ -277,9 +277,9 @@ plan = base(); plan["jobs"][1]["inputs"]["NAMESPACE"] = "wp-wfp"
 red_on("a default NAMESPACE (the live stack's name)", plan, "owned-names", "own1", only="w-b-dosql")
 plan = base(); plan["jobs"][0]["inputs"]["STATE_BUCKET_NAME"] = "wp-on-cf-tfstate"
 red_on("the live state bucket", plan, "owned-names", "own2")
-plan = base(); plan["jobs"][0]["inputs"]["SITE_WP"] = "mr1214pb99a"
+plan = base(); plan["jobs"][0]["inputs"]["SITE_WP"] = "cqtestpb99a"
 red_on("a site name of another box", plan, "owned-names", "own3")
-plan = base(); plan["jobs"][0]["inputs"]["SITE_STORE"] = "mr1214pb99d"
+plan = base(); plan["jobs"][0]["inputs"]["SITE_STORE"] = "cqtestpb99d"
 red_on("a STORE site name of another box (pagefeather#3512)", plan, "owned-names", "own3s")
 plan = base(); plan["jobs"][0]["creds"] = {"MYSQL_HOST": "pf-mysql-test.mysql.database.azure.com"}
 red_on("pf-mysql-test as the database host", plan, "no-pf-mysql-test", "pm1")
@@ -291,7 +291,7 @@ plan = base(); plan["jobs"][0]["inputs"]["WFP_ZONE_ID"] = "0123456789abcdef01234
 red_on("a zone variable on a kind that is not a zone kind", plan, "zone-vars", "zone")
 rc, out, _ = run(base(), "prod", files=lanes_mut(lambda o: (o["accounts"].update({"fabcb25d" + "0" * 24: o["accounts"].pop(ACCT)}), [l.update(account="fabcb25d" + "0" * 24) for l in o["lanes"].values()], o["declared"]["l"].update(account="fabcb25d" + "0" * 24))))
 ok("a lane on production is refused (MUST 10)", rc == 1 and "plan" in failed_names(out), out[-600:])
-rc, out, _ = run(base(), "pref", files=lanes_mut(lambda o: o["lanes"]["w"].update(prefix="mr1214p-x-")))
+rc, out, _ = run(base(), "pref", files=lanes_mut(lambda o: o["lanes"]["w"].update(prefix="cqtestp-x-")))
 ok("a prefix that does not match the grammar is refused (MUST 2)", rc == 1 and "plan" in failed_names(out), out[-600:])
 
 print("no network, no credentials")
@@ -359,7 +359,7 @@ ok("the receipt keys are exactly the broker's RECEIPT_KEYS", set(good["receipt"]
 for l in ("p", "w"):
     r = refused(good, l, broker_files(lb, kb[l]))
     ok("the broker's verify_receipt accepts the preflight's receipt for lane %s" % l, r is None, str(r))
-ok("the receipt lanes are the lanes.json letters with the full account and prefix", good["receipt"]["lanes"] == {l: {"account": ACCT, "prefix": "mr1214%s-" % l, "retries": 1} for l in ("p", "w")}, str(good["receipt"]["lanes"]))
+ok("the receipt lanes are the lanes.json letters with the full account and prefix", good["receipt"]["lanes"] == {l: {"account": ACCT, "prefix": "cqtest%s-" % l, "retries": 1} for l in ("p", "w")}, str(good["receipt"]["lanes"]))
 ok("caps.lanes.<letter> are the lanes.json caps", good["receipt"]["caps"] == {"lanes": {l: {"max_boxes": 6, "parallel": 2} for l in ("p", "w")}}, str(good["receipt"]["caps"]))
 ok("the lanes file hash is the hash of the bytes the broker parsed", good["receipt"]["lanes_file_sha256"] == par._sha(lanes_bytes))
 
@@ -372,12 +372,12 @@ old1 = json.loads(json.dumps(good["receipt"]))   # the format the merged preflig
 for k in ("broker_sha256", "lanes_file_sha256", "kinds_sha256"):
     del old1[k]
 old1["receipt_format"] = 1
-old1["lanes"] = {"P": {"account": "32ce15b8", "prefix": "mr1214p-", "token_ttl_s": 72000, "retries": 1}, "W": {"account": "32ce15b8", "prefix": "mr1214w-", "token_ttl_s": 72000, "retries": 1}}
+old1["lanes"] = {"P": {"account": "32ce15b8", "prefix": "cqtestp-", "token_ttl_s": 72000, "retries": 1}, "W": {"account": "32ce15b8", "prefix": "cqtestw-", "token_ttl_s": 72000, "retries": 1}}
 old1["caps"] = {"max_boxes": 8, "counter": "lane", "lanes": {"P": {"max_boxes": 6, "parallel": 2}, "W": {"max_boxes": 6, "parallel": 2}}}
 r = refused(reseal(old1), "p", broker_files(lb, kb["p"]))
 ok("an old format 1 receipt (the interim lane and caps model) is refused by the broker", r is not None and "format" in r, str(r))
 old2 = json.loads(json.dumps(good["receipt"]))   # format 2 keys but the interim lane model: plan lanes P and W, 8 hex accounts
-old2["lanes"] = {"P": {"account": "32ce15b8", "prefix": "mr1214p-", "retries": 1}}
+old2["lanes"] = {"P": {"account": "32ce15b8", "prefix": "cqtestp-", "retries": 1}}
 old2["lanes_sha256"] = par._sha(par.canonical(old2["lanes"]).encode())
 r = refused(reseal(old2), "p", broker_files(lb, kb["p"]))
 ok("format 2 keys with the interim plan lane model are refused", r is not None, str(r))
@@ -392,7 +392,7 @@ ok("a changed broker file after the receipt is refused", r is not None and "para
 print("the preflight's own self-check goes red when the broker would refuse")
 sys.path.insert(0, HERE)
 import preflight as pf
-for i, box in enumerate(("mr1214p-b1", "mr1214p-b001", "mr1214p-b01\n")):
+for i, box in enumerate(("cqtestp-b1", "cqtestp-b001", "cqtestp-b01\n")):
     invalid = base()
     invalid["jobs"][0]["box"] = box
     red_on("malformed box %r" % box, invalid, "plan", "stem%d" % i)
@@ -427,7 +427,7 @@ def host_probs(pl):
     json.dump(pl, open(os.path.join(hostdir, "plan.json"), "w"))
     return pf.load_plan(os.path.join(hostdir, "plan.json"))[1]
 def az_job(i, host, lane="p"):
-    j = copy.deepcopy(base()["jobs"][0]); j.update(name="j%d" % i, lane=lane, box="mr1214%s-b%02d" % (lane, i)); j["inputs"]["MYSQL_PROVIDER"] = "azure"
+    j = copy.deepcopy(base()["jobs"][0]); j.update(name="j%d" % i, lane=lane, box="cqtest%s-b%02d" % (lane, i)); j["inputs"]["MYSQL_PROVIDER"] = "azure"
     if host is not None:
         j["mysql_host"] = host
     return j
@@ -481,7 +481,7 @@ for fn, body in dict(LEAD_FILES, **{"lanes.json": lanes_text(HD)}).items():
     open(os.path.join(hd, fn), "w").write(body)
 hplan = base(); json.dump(hplan, open(os.path.join(hd, "plan.json"), "w"))
 hp, hprobs = pf.load_plan(os.path.join(hd, "plan.json"))
-LB = {"p": [("p-approach-a", "mr1214p-b01")], "w": [("w-b-dosql", "mr1214w-b01")]}
+LB = {"p": [("p-approach-a", "cqtestp-b01")], "w": [("w-b-dosql", "cqtestw-b01")]}
 red = pf.check_caps(hp, LB)[0]
 hp["broker"]["other_users_hyperdrive"] = 0
 green = pf.check_caps(hp, LB)[0]

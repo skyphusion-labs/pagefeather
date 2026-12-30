@@ -9,7 +9,7 @@ visibly not one made on the broker's.
 
 Interface (what preflight.py calls):
   SOURCE                                   str: "interim" or the broker module path and version
-  box_stem(box) -> str                     MUST 3: the stem of a box ("mr1214p-b07"); the lane prefix plus the run id
+  box_stem(box) -> str                     MUST 3: the stem of a box ("cq7k2mp-b07"); the lane prefix plus the run id
   owned(stem, name) -> bool                MUST 4: the ONE function that decides "owned"
   live_server_refs(blob, forbidden) -> [str]   MUST 20c: names of the live server found in a text (also URL-encoded)
   token_life_problem(budget_s, ttl_s, reason) -> str or None    MUST 14 (3 h normal; up to 24 h only with a stated reason)
