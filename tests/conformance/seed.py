@@ -47,7 +47,7 @@ half and the browser half. runner.py (the browser half) only checks. It writes, 
 
   8. the block editor welcome guide is dismissed (wp_persisted_preferences / REST meta persisted_preferences), so post-new.php opens an interactable canvas (#759, #605).
 
-  0. SEED_RESET_STORE=1 (the wc and wc-api seeds): before item 1, restore Basic with a new
+  0. SEED_RESET_STORE=1 (the wc seed): before item 1, restore Basic with a new
      application password, then reset the store with GET wc-cleanup/v1/reset. A wp run's
      revoke-all spec deletes every application password. The form login still works. Basic
      with the creds password is 401 (#1151). The reset uses the new password, on a marked
@@ -408,6 +408,12 @@ WASM_UNREADABLE = "x-wasm-mib: not readable without the token"
 RESET_ANSWER_HEADERS = ("x-write-loss", "x-sql-failure", "x-pf-call")
 
 
+# pagefeather#5038: the reset is step 0, and step 7 activates the plugin that registers the route. On a fresh site a
+# seed with no reset must run first (box-job.sh preseed does).
+RESET_NO_ROUTE = ("the route is not registered: woocommerce-cleanup is not active (or not in the build). "
+                  "Run seed.py once without SEED_RESET_STORE first; its step 7 activates the plugin")
+
+
 def reset_answer(status, body, headers):
     """What the store-reset route answered, kept so a 500 can be classified (#1658): the status, the engine headers that
     name a write loss, a SQL failure and the request (x-pf-call finds it in the logs), and a bounded body excerpt.
@@ -419,6 +425,8 @@ def reset_answer(status, body, headers):
             out[k] = v
     text = (body or b"").decode("utf-8", "replace") if isinstance(body, (bytes, bytearray)) else str(body or "")
     out["body"] = re.sub(r"\s+", " ", text).strip()[:300]
+    if status == 404 and re.search(r'"code"\s*:\s*"rest_no_route"', text):
+        out["cause"] = RESET_NO_ROUTE
     return out
 
 
@@ -749,7 +757,7 @@ def main():
         reason = "no-answer" if c == 0 else "not-a-redirect" if step == "wp-login" else "no-nonce"
         refuse("the admin cannot log in through the form: %s" % n, reason, step, c, seen.get("headers"))
 
-    # 0. SEED_RESET_STORE=1 (the wc and wc-api seeds): reset the store before any content step, as upstream's
+    # 0. SEED_RESET_STORE=1 (the wc seed): reset the store before any content step, as upstream's
     # "reset" project does before its setup (fixtures/reset.setup.ts: GET wc-cleanup/v1/reset). Without it the
     # store grows run after run (cf759hl, 2026-11-20: 26 leftover products made WooCommerce's result count a
     # second role=alert, 6 strict-mode failures). Only on a marked throwaway: the reset deletes every order,
