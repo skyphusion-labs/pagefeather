@@ -77,13 +77,13 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
                                         "body": "COLLECT stopped with code %s%s%s. A round may be open; the again job dispatches the next pass in about 13 minutes, and the chain goes on until a pass closes the round.\n" % (code, (" at box " + sub) if sub else "", "" if status is None else ", HTTP status %d" % status)}]})
         print("COLLECT STOPPED %s%s%s" % (code, (" box " + sub) if sub else "", "" if status is None else " http_status=%d" % status))
         return 1
-    try:
-        write_out(out_dir, out)
-    except ValueError as e:
-        if str(e) != "OUT_SUMMARY":
-            raise
-        R.drop_summary(out)
-        write_out(out_dir, out)
+    while True:   # each turn drops one optional part that the check refuses
+        try:
+            write_out(out_dir, out)
+            break
+        except ValueError as e:
+            if not R.drop_refused(out, str(e)):
+                raise
     print("COLLECT %s tag %s codes %s rows %d issues %d" % (out["status"], out["tag"], ",".join(out["codes"]) or "-", len(out["rows"]), len(out["issues"])))
     for line in kept_lines:
         print(line)
@@ -192,6 +192,7 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
         print("pr exists", made)
     elif wants_pr:
         files, newer, was = {}, [], {}   # was: the blob id of each file of the checkout that this job rewrites (#4893)
+        checkout = os.path.dirname(os.path.dirname(os.path.abspath(results)))
         if out["rows"]:
             out["rows"] = R.release_label(api, out["rows"])   # #4218: from the tag list, never from the artifact; open_pr validates the rows again
             old_results = open(results).read()
@@ -208,13 +209,16 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
         if out.get("summary"):   # #4176: the one new file of the masked evidence, built here from the validated rows
             path, text = R.summary_file(out)
             files[path] = text
+        if out.get("where"):   # pagefeather#4939: beside the values of the last pinned round of this checkout
+            path, text = R.where_file(out, checkout)
+            files[path] = text
         if out.get("latency"):   # TM-LT1218 MUST 13 to 17: the one new file, built here from the validated cells
             path, text = R.latency_file(out)
             files[path] = text
         if out.get("failures"):   # #3215: the one failing-test file, built here from the validated names; open_pr refuses an incomplete one before any API call
             path, text = R.failures_file(out)
             files[path] = text
-        print("pr", R.open_pr(api, out, files, redo="outbox" in out, newer=newer, was=was))   # redo: existing_pr above read that this round has no PR
+        print("pr", R.open_pr(api, out, files, redo="outbox" in out, newer=newer, was=was, root=checkout))   # redo: existing_pr above read that this round has no PR
     return 0
 
 

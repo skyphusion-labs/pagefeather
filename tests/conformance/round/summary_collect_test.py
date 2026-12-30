@@ -582,6 +582,19 @@ class Entry(unittest.TestCase):
         self.assertNotIn("evil", json.dumps(out) + log)
         R.summary_file(out)
 
+    def test_a_where_the_artifact_check_refuses_never_costs_the_artifact_of_a_closed_round(self):   # pagefeather#4939
+        _rc, good, _log = self.cloud(output())
+        shutil.rmtree(os.path.join(self.d, "out"))
+        bad = lambda info: {"date": "2026-12-29", "sha": "a" * 40, "tiers": {"w-kind-a": {"region": "https://evil.example"}}}
+        with mock.patch.object(R, "build_where", bad):
+            rc, out, log = self.cloud(output())
+        self.assertEqual((rc, out["closed"], out["codes"]), (0, True, ["WHERE_OUT"]))
+        self.assertNotIn("where", out)
+        self.assertEqual((out["rows"], out["verdict"], out["failures"], out.get("outbox")), (good["rows"], good["verdict"], good["failures"], good.get("outbox")))
+        self.assertIn("COLLECT where dropped", log)
+        self.assertNotIn("evil", json.dumps(out) + log)
+        M.write_out(os.path.join(self.d, "again"), R.validate_out(out))
+
     def test_the_summary_path_is_the_one_of_this_round_and_the_file_must_be_the_rendered_one(self):
         _rc, out, _log = self.cloud(output())
         names_path, names = R.failures_file(out)

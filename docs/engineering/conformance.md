@@ -263,6 +263,19 @@ The lanes, accounts, prefixes and caps are the broker's own (#2562, MUST 21): th
 
 **What a green preflight does not show.** The fakes answer what `box-job.sh` asked for when they were written, not what Cloudflare, R2, Azure or the box's Ubuntu answer. The fixture inventory is a list (`FIXTURE_OBJECTS` in `tests/conformance/round/kinds.py` for a round), so the preflight proves the job names an object on that list, not that the bucket still holds it. The caps are the numbers in `lanes.json`, which the broker library installs from the same file; they are not a read of the live account. The broker self-check (`broker-accepts-receipt`) gives `parallel.verify_receipt` the same lane object and the same bytes that made the receipt, so it proves the format, keys, digest, box stems, single-use boxes and cap arithmetic, not that the broker reads the same `lanes.json` and `kinds.json`: the START run decides that. Receipt format 2 does not record `token_ttl_s`, a lane `mysql_host` or `other_users_hyperdrive` (the broker owns `RECEIPT_KEYS`); the preflight judged them, the receipt does not hold them. A defect that only the real network, a package mirror or a real Playwright run shows is found in the window, as before. Tests: `python3 -I tests/conformance/preflight-test.py` (one red case per seeded rc1212 defect and per MUST 21 line, a green case, the receipt).
 
+## Where a round ran (#4939)
+
+A results PR can create `docs/results/where/<tag>.md`. It shows for each tier, beside the values of the last pinned round: the region of the test box, the location part of `cf-ray` and the `cf-placement` header before and after the browser suite, and the milliseconds for each query (p50 and p90).
+
+- p50 and p90 come from probe requests before and after the browser suite, not from the requests of the suite. The probe (`tests/conformance/where_probe.py`) sends 10 uncached requests of the home page of the wp site each time, after one warm-up request.
+- Only a probe request with 10 or more queries counts. The file states how many there were, and how many of them p50 and p90 are made from. It says so when a number is fewer than 10.
+- A probe that reads 0 ms gives no millisecond value. With SQLite in the object (b-dosql) the clock of the object does not move during a query, so 64 queries read 0 ms. That is not a measurement. Such a site reads `not measured` for p50 and p90. Its probe count still shows.
+- A value that cannot be read shows `not measured`. These values do not change a verdict, the end of a box or an exit code.
+- The probe gets the operator token of the wp site on stdin, not in argv or the environment. It sends it to that site only, follows no redirect, and runs no suite code. Code that runs as root on the box can still read the memory of a process.
+- The first probe sends 11 home page requests before the suite starts. Thus the first suite request meets a warm runtime.
+- Suite code can write on the box. Only lines of the exact probe shape go into the record, so a forged line can change a number here, and nothing else. A value that the artifact check refuses is dropped, and the round keeps its rows, its verdict and its results PR.
+- A round that writes no results PR writes no file. The values stay in the round state.
+
 ## Latency run files (#2995)
 
 The load-test numbers of a round live in `docs/results/latency/<tag>.md`, one file per run, in one strict form. The form, the ranges and the refusals are in [latency-rows.md](latency-rows.md).

@@ -163,13 +163,14 @@ def _keep_outbox(store, run_id, out, close):
     deliver keeps nothing. A failed write never holds the round: this pass still delivers, and it is red."""
     if not R.deliverable(out):
         return
-    try:
-        R.validate_out(out)
-    except ValueError as e:
-        if str(e) != "OUT_SUMMARY":
-            out["codes"].append("OUTBOX_WRITE")
-            return
-        R.drop_summary(out)
+    while True:   # each turn drops one optional part that the check refuses
+        try:
+            R.validate_out(out)
+            break
+        except ValueError as e:
+            if not R.drop_refused(out, str(e)):
+                out["codes"].append("OUTBOX_WRITE")
+                return
     out["outbox"] = run_id
     try:
         store.put_outbox(run_id, out, 0, close)
@@ -766,6 +767,9 @@ def _finish(rec, cs, V, ent, td, out, tag, firsts, now, store):
         if short:   # no partial file reaches a PR: open_pr refuses with the same code. The issue names the arms and the numbers, never a name
             out["codes"].append("FAILURES_INCOMPLETE")
             _issue(out, tag, "conformance round %s: failing test names incomplete" % tag, "FAILURES_INCOMPLETE", "\n".join(short))
+    where = R.build_where(info)   # pagefeather#4939: reported only, never part of the verdict
+    if where is not None:
+        out["where"] = where
     lat = R.build_latency(info)   # TM-LT1218 MUST 29: one cell for every box that carried the arm, also when every cell is not measured
     if lat is not None:
         out["latency"] = lat

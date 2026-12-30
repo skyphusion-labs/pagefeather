@@ -80,7 +80,7 @@
 #   runs its approach A part alone (CACHE_CHECK_ONLY_A=1, assertions A1 to A11 of cache_check_a.py, #2157) with STRICT_SKIPS=1 and CACHE_ARM_L2=on or off as OBJECT_CACHE_L2 says
 #   (the label is the deployed setting, never a separate claim). Its log ships as cache-check.log.txt. tests/conformance/oc-evidence.py then keeps ONE x-oc-stats header of a
 #   draft save and the GET /_ocversions answer in oc-evidence.json. The A11 red run (the bump off) needs a deploy switch that does not exist yet: this job does not make one.
-#   SPIKE_TOKEN reaches only those two commands (a subshell each): the browser suite gets no token and PERF_HEADERS is not set (R22). Isolate ids for Workers Logs come from the perf lines.
+#   SPIKE_TOKEN reaches only those two commands and the location probe (where_probe_run, pagefeather#4939; on its stdin): the browser suite gets no token and PERF_HEADERS is not set (R22). Isolate ids for Workers Logs come from the perf lines.
 # The creds.env KEY NAMES are an allowlist per tier (the preflight refuses any other key, RV-1685 m5): b-dosql has only
 # CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, BROWSER_RUN_TOKEN, the broker's box names and WFP_SAAS_ZONE_ID; the MySQL tiers add the MySQL keys above and HYPERDRIVE_SQL_MODE.
 # A refused preflight ships its reason in /root/out/STOP.txt (names only, no value) and exits 19, with no clone and no API call.
@@ -175,10 +175,15 @@ SAMPLE_STATUS="not run (the wp site was not added)"; ADDED=""; ADDOK=""; PRESEED
 SPOOL=$ROOT/stream.spool; ( umask 077; : >> "$SPOOL"; : >> "$ROOT/stream.err" ) 2>/dev/null; BOXLOG_PID=""   # pf#3324: the log stream; the spool and its error file are mode 600 from the first line
 log() { local l; l="$(date -u +%FT%TZ) $*"; echo "$l"; printf '%s\n' "$l" >> "$SPOOL" 2>/dev/null; return 0; }   # the spool holds log lines only; raw step output NEVER goes to it (boxlog_ship.py filters it before any POST)
 addval() { printf '%s\n' "$1" >> "$ROOT/vals.extra"; }   # a secret value learned mid-run, masked by value at the end
+where_lines() {  # pagefeather#4939: the probe lines of where.txt for conditions.txt. Suite code can write the file or make it a link: only a plain file, and only lines of the probe's exact shape
+  [ ! -L "$ROOT/where.txt" ] && [ -f "$ROOT/where.txt" ] || return 0
+  LC_ALL=C grep -m 100 -E '^where probe (before|after) (-|[A-Z]{3}) (-|(local|remote)-[A-Z]{3}) (-|[1-9][0-9]{0,4}) (-|0|[1-9][0-9]{0,5})$' "$ROOT/where.txt" | sed 's/^/  /'
+  return 0
+}
 regname() { grep -qx "$2" "$ROOT/reg.$1" 2>/dev/null || echo "$2" >> "$ROOT/reg.$1"; }   # regname <site> <output name>: a name only, never a value
 regcount() { sort -u "$ROOT/reg.$1" 2>/dev/null | grep -c . || true; }   # distinct outputs of <site> registered so far
 # RV-1629c start: a stale stage or out from an earlier run on this root is emptied before anything is written (a value the new run does not know would ship)
-start_clean() { find "$O" "$OUT" -mindepth 1 -delete 2>/dev/null; rm -f "$ROOT"/reg.* "$ROOT/vals.extra" "$ROOT/jobfail.txt" "$ROOT/storefail.txt" "$ROOT/arm-tier.txt" "$ROOT/resources.txt" "$ROOT/tier.stop" "$ROOT/stream.stop" "$ROOT/stream.stats"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"; : > "$SPOOL"; : > "$ROOT/stream.err"; }
+start_clean() { find "$O" "$OUT" -mindepth 1 -delete 2>/dev/null; rm -f "$ROOT"/reg.* "$ROOT/vals.extra" "$ROOT/jobfail.txt" "$ROOT/storefail.txt" "$ROOT/arm-tier.txt" "$ROOT/where.txt" "$ROOT/resources.txt" "$ROOT/tier.stop" "$ROOT/stream.stop" "$ROOT/stream.stats"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"; : > "$SPOOL"; : > "$ROOT/stream.err"; }
 
 acct_check() {  # acct_check <id>: the ONE account check (RV-2072 B1), used by the preflight on the creds.env value AND by stack_env on the value it exports. Prints the refusal, never more than 8 characters of the id
   local a=$1 n ok=""
@@ -887,6 +892,9 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
     if want_arm upgrade; then echo "arm upgrade: old release ${UPGRADE_FROM_TAG:-named} $UPGRADE_FROM_SHA (head read back $(git -C "$PFD_OLD" rev-parse HEAD 2>/dev/null || echo unreadable)) upgraded to $PF_SHA, expected db_version $UPGRADE_DB_VERSION, window ${UPG_WIN_START:-not started} .. ${UPG_WIN_END:-not ended} (UTC; upgrade-before.json, upgrade-after.json)"; else echo "arm upgrade: not requested"; fi
     echo "arm wp window: ${WP_WIN_START:-not started} .. ${WP_WIN_END:-not ended} (UTC, from the first seed request to the end of the run)"
     [ ! -s "$ROOT/arm-tier.txt" ] || sed 's/^/  /' "$ROOT/arm-tier.txt"
+    # pagefeather#4939, read by round/where.py only; p50 and p90 come from these probe requests before and after the suite, not from the requests of the suite
+    [[ ! ${BOX_REGION:-} =~ ^[a-z]{3}$ ]] || echo "  where region $BOX_REGION"
+    where_lines
     echo "job failures: $( [ -s "$ROOT/jobfail.txt" ] && tr '\n' ';' < "$ROOT/jobfail.txt" || echo none)"
     echo "store failures: $( [ -s "$ROOT/storefail.txt" ] && tr '\n' ';' < "$ROOT/storefail.txt" || echo none) (the store site arms only; they never change the wp suite verdict, pagefeather#3512)"
     echo "files changed since v0.3.0 (15a39f0) at this sha: $(git -C "$PFD" diff --name-only 15a39f0 HEAD 2>/dev/null | tr '\n' ' ' | grep . || echo 'none, or the diff could not be read')"
@@ -1710,9 +1718,20 @@ store_arm_run() {  # pagefeather#3512: the store site, ONE place for every arm t
   fi
   STORE_CTX=""
 }
+where_probe_run() {  # where_probe_run <before|after>, pagefeather#4939: where the job ran. Its own process with the wp site's operator token on stdin (never argv, never the environment: a process that suite code left can read that), and in no variable outside this function. It runs no suite code, goes to that site only, and never fails the job
+  [ -n "${WHERE_ON:-}" ] || return 0
+  local APW STOK; site_secrets "$SITE_WP"
+  [ -n "$STOK" ] || return 0
+  printf '%s\n' "$STOK" | tmo 90 python3 -I "$C/where_probe.py" --kind "$SITE_KIND" --site "$SITE_WP" --sub "$SUB" --phase "$1" --out "$ROOT/where.txt" || log "where probe $1: not measured"
+  return 0
+}
+where_probe_first() {  # before the wp suite; it also arms the probe after the last arm
+  WHERE_ON=1; where_probe_run before
+}
 wp_arm_run() {  # pagefeather#3512: the wp suite on a CLEAN WordPress: a database the build installed itself, no dump, no WooCommerce, no store step, no other arm. Its verdict is its own: nothing on the store site can reach it
   want_arm wp || return 0
   if ADD_WOO=0 addsite "$SITE_WP" wp; then
+    where_probe_first
     WP_WIN_START=$(date -u +%FT%TZ); log "arm wp window start $WP_WIN_START"
     runarm wp "$SITE_WP" wp "SEED_NO_WOO=1"
     WP_WIN_END=$(date -u +%FT%TZ); log "arm wp window end $WP_WIN_END"
@@ -1784,5 +1803,6 @@ canary_gate
 store_arm_run
 fi
 want_arm latency && latency_arm_run   # lt1218: after the last suite arm, before the verdict; its own state, never a job failure
+where_probe_run after   # pagefeather#4939: after the last arm; the sites are still up
 job_verdict
 # the EXIT trap removes the sites, then redacts, scans and tars (finalize above)
