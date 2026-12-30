@@ -12,7 +12,7 @@ On b-dosql, a command that ends inside an open SQL transaction (a hook that dies
 
 ### Cold-start write can return 1101 under a test seam (#213)
 
-Under the `CRON_SIMULATE_COLD=1` test seam (a forced cold wake on every alarm), two runs right after a fresh redeploy hit a 1101 on an admin write (`create a product`). It was not seen in any warm run, and it does not happen with the seam off, which is production. The exact exception was never captured, and we treat it as low priority. If you see it in production, redeploy, then run `wrangler tail` while you repeat an admin write, to capture the error. Please add what you find to the issue.
+Under the `CRON_SIMULATE_COLD=1` test seam (a forced cold wake on every alarm), two runs right after a fresh redeploy hit a 1101 on an admin write (`create a product`). It was not seen in any warm run, and it does not happen with the seam off, which is production. The exact exception was never captured, and we treat it as low priority. If you see it in production, redeploy, then run `wrangler tail` while you repeat an admin write, to capture the error. On a live site, first read [the warning about `wrangler tail`](../../deploy/README.md#before-you-start-wrangler-tail-on-a-live-site): start the tail, wait, and only then repeat the write. Please add what you find to the issue.
 
 ## Provisioning
 

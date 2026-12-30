@@ -10,6 +10,9 @@ request, so the times grow), OUT (JSON lines file, default perf-<time>.jsonl).
 Each render is fresh: a unique ?nocache= and Cache-Control: no-cache. Each
 request carries x-perf-id, so a line here can be joined with `wrangler tail`
 (the object logs {"m":"perf","id":...}), which gives CPU time per request.
+Start the tail well before the run that you measure, and leave it on until the run
+ends: a start or a stop of a tail can replace the PHP object, and the next request
+can then be a cold start (deploy/README.md, "Before you start wrangler tail").
 
 Per request it keeps the client time, the Worker's wall time for the object
 (x-object-ms), and the object's x-perf and x-perf-queue (docs/research/perf-dosql.md).
