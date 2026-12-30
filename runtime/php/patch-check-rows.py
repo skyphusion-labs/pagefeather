@@ -2,9 +2,11 @@
 #
 # A CHECK has one row in table_constraints, which names its table, and one in check_constraints, which does not. DROP
 # TABLE removed the first and left the second, so the same name could not be used again. DROP CHECK removed the second by
-# name only, also when the CHECK belonged to another table. With this patch DROP TABLE removes both, CREATE TABLE and
-# ALTER TABLE first remove the rows that an earlier DROP left, and DROP CHECK refuses a CHECK that the table does not
-# have. A table also no longer takes the CHECK of another table through a key of the same name.
+# name only, also when the CHECK belonged to another table. With this patch DROP TABLE and DROP CHECK remove the
+# table_constraints rows first and then only the check_constraints rows that no CHECK has: a second table can hold a row
+# of the same name (a refused statement leaves one). CREATE TABLE and ALTER TABLE first remove the rows that an earlier
+# DROP left, and DROP CHECK refuses a CHECK that the table does not have. A table also no longer takes the CHECK of
+# another table through a key of the same name.
 #
 # It stops the build when a text it expects is not there. A new driver ref then needs a look here.
 import io
@@ -36,7 +38,7 @@ ALTER = (
     "\t\t// Check if a temporary table with the given name exists.\n"
     "\t\t$table_is_temporary = $this->temporary_table_exists( $table_name );\n"
 )
-CREATE = "\t\t// 1. Table.\n"
+CREATE = "\t\t// 2. Columns.\n"
 DROP_CHECK = (
     "\t\tstring $name\n"
     "\t): void {\n"
@@ -46,6 +48,15 @@ DROP_CHECK = (
     "\t\t\t\t'CONSTRAINT_SCHEMA' => self::SAVED_DATABASE_NAME,\n"
     "\t\t\t\t'TABLE_NAME'        => $table_name,\n"
     "\t\t\t\t'CONSTRAINT_TYPE'   => 'CHECK',\n"
+)
+DROP_CHECK_BY_NAME = (
+    "\t\t$this->delete_values(\n"
+    "\t\t\t$this->get_table_name( $table_is_temporary, 'check_constraints' ),\n"
+    "\t\t\tarray(\n"
+    "\t\t\t\t'CONSTRAINT_SCHEMA' => self::SAVED_DATABASE_NAME,\n"
+    "\t\t\t\t'CONSTRAINT_NAME'   => $name,\n"
+    "\t\t\t)\n"
+    "\t\t);\n"
 )
 HELPERS = """
 	/** The check_constraints rows that no CHECK in table_constraints has. %(mark)s */
@@ -63,16 +74,10 @@ HELPERS = """
 """ % {"mark": MARK}
 
 b = edit(builder, [
-    (DROP_CONSTRAINTS,
-     "\t\t\t$this->connection->query( " + MARK + "\n"
-     "\t\t\t\tsprintf(\n"
-     "\t\t\t\t\t\"DELETE FROM %s WHERE constraint_schema = ? AND constraint_name IN (SELECT constraint_name FROM %s WHERE table_schema = ? AND table_name = ? AND constraint_type = 'CHECK')\",\n"
-     "\t\t\t\t\t$this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, 'check_constraints' ) ),\n"
-     "\t\t\t\t\t$this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, 'table_constraints' ) )\n"
-     "\t\t\t\t),\n"
-     "\t\t\t\tarray( self::SAVED_DATABASE_NAME, self::SAVED_DATABASE_NAME, $table_name )\n"
-     "\t\t\t);\n" + DROP_CONSTRAINTS, 1),
+    (DROP_CONSTRAINTS + "\t\t\t\t)\n\t\t\t);\n",
+     DROP_CONSTRAINTS + "\t\t\t\t)\n\t\t\t);\n\t\t\t$this->pf_delete_orphan_checks( $table_is_temporary ); " + MARK + "\n", 1),
     (ALTER, ALTER + "\t\t$this->pf_delete_orphan_checks( $table_is_temporary ); " + MARK + "\n", 1),
+    # After the insert of the table: its retry makes the temporary catalog again after a rollback.
     (CREATE, "\t\t$this->pf_delete_orphan_checks( $table_is_temporary ); " + MARK + "\n\n" + CREATE, 1),
     (DROP_CHECK,
      "\t\tstring $name\n"
@@ -89,6 +94,7 @@ b = edit(builder, [
      "\t\t\tthrow WP_SQLite_Information_Schema_Exception::constraint_does_not_exist( $name );\n"
      "\t\t}\n\n"
      + DROP_CHECK[len("\t\tstring $name\n\t): void {\n"):], 1),
+    (DROP_CHECK_BY_NAME, "\t\t$this->pf_delete_orphan_checks( $table_is_temporary ); " + MARK + "\n", 1),
 ])
 end = b.rstrip()
 if not end.endswith("}"):
