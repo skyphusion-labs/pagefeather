@@ -1031,7 +1031,13 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			if (isDeployOwned(key)) return false; // never recorded, so never named for deletion
 			if (r2MarkedOf(db, armedReq)) return false; // #4997: no file of a marked request is deleted, so none is recorded
 			if (points > boundaryPoints) {
-				storeMark(db); // #4997: a row that a point kept may come to name this file, so no rollback deletes it
+				const before = markedReq;
+				try {
+					storeMark(db); // #4997: a row that a point kept may come to name this file, so no rollback deletes it
+				} catch (e) {
+					markedReq = before; // #4887: not stored, so the next file does not read it as marked; r2Unrecorded() decides
+					throw e;
+				}
 				return false;
 			}
 			own(db.exec(R2_DDL));

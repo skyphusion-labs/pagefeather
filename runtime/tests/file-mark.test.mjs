@@ -423,3 +423,15 @@ test('#4887 the probe gives no plain null when the mark table cannot be read', a
 	s.fault.sql = /FROM _wp_frame_mark/;
 	assert.equal(await quiet(() => s.label()), 'files-left');
 });
+
+test('#4887 after a commit point a mark that was not stored is not read as stored', async () => {
+	const s = site({});
+	s.first.write('a');
+	s.first.u.commitPoint(s.db, 'http');
+	s.first.write('b');
+	s.fault.sql = /_wp_frame_mark \(/;
+	assert.deepEqual([(await s.first.put('x')).ok, (await s.first.put('y')).ok], [false, false]);
+	s.fault.sql = null;
+	assert.equal((await s.first.put('z')).ok, true);
+	assert.deepEqual([[...s.files.keys()], s.db.exec('SELECT COUNT(*) AS n FROM _wp_frame_mark').one().n], [['z'], 1]);
+});
