@@ -119,5 +119,26 @@ for label, lines, same_order in (("no table line", [row, index, end], True),
     ok("#5135 %s: the lines sent are the lines of the file (%d in, %d out)" % (label, len(lines), len(out)),
        sorted(out) == sorted(lines) and (out == lines) == same_order)
 
+# 7. pagefeather#5084: load() warns before part 0 about a backup that may hold rounded integers.
+import contextlib, io
+def warned(value, mark):
+    p = os.path.join(W, "big.jsonl")
+    end = dict({"end": True, "rows": 1}, **({"ints": "exact"} if mark else {}))
+    open(p, "w").write("".join(json.dumps(r) + "\n" for r in [{"sql": "CREATE TABLE t (a)"},
+                       {"sql": 'INSERT INTO "t" ("a") VALUES (?)', "params": [value]}, end]))
+    err, seen = io.StringIO(), []
+    class Reply(io.BytesIO):
+        def __enter__(self): return self
+    def call(method, url, body):
+        seen.append(err.getvalue())
+        return Reply(b'{"ok":true,"statements":1,"databaseBytes":1}')
+    dbmove.call = call
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        dbmove.load("http://x", p, False)
+    return seen[0]
+ok("#5084 an old export with a large integer warns before part 0 and names the table", 'table "t"' in warned(9223372036854776000, False))
+ok("#5084 an old export without one says nothing", warned(9007199254740991, False) == "")
+ok("#5084 a new export with an exact large integer says nothing", warned(9223372036854775807, True) == "")
+
 print("%d failing check(s)" % fails)
 sys.exit(fails)

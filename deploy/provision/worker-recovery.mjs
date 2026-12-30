@@ -198,6 +198,8 @@ function sqliteDump(data) {
   const lines = uniqueFirst(sql.trimEnd().split('\n'));
   let end;
   const counts = Object.create(null);
+  // #5084: tables whose rows hold a whole number that JavaScript may have rounded, in a backup without the mark.
+  const large = new Set();
   const parts = [];
   let part = [], size = 0, rows = 0;
   for (const line of lines) {
@@ -219,6 +221,7 @@ function sqliteDump(data) {
         if (!(name in counts) || !Array.isArray(entry.params)) throw new Error('A SQLite row names an unknown table.');
         counts[name]++;
         rows++;
+        if (!isDumpSkipped(name) && entry.params.some((v) => Number.isInteger(v) && Math.abs(v) > Number.MAX_SAFE_INTEGER && Math.abs(v) < 1e21)) large.add(name);
       } else if (!/^CREATE (?:(?:UNIQUE )?INDEX|VIEW|TRIGGER)\b/i.test(entry.sql)) {
         throw new Error('A SQLite backup contains an unsupported statement.');
       }
@@ -238,7 +241,7 @@ function sqliteDump(data) {
   const sameCopy = Object.hasOwn(end, 'counts');
   if (sameCopy && !(countsAreValid(end.counts) && sameCounts(counts, end.counts))) throw new Error('SQLite export rows do not match the counts of the same copy. The export is short or damaged. Take the backup again. If it fails again, the site database needs a look before you rely on a backup of it.');
   parts.push(part.join('\n') + '\n');
-  return { parts, counts, sameCopy };
+  return { rounded: end.ints === 'exact' ? [] : [...large].sort(), parts, counts, sameCopy };
 }
 
 function checkFile(info, max) {

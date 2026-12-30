@@ -315,11 +315,23 @@ export function sqlRun(db, m, params, dbState, stats) {
 }
 // Move a site in or out (DB_IN_DO). The dump is JSON lines: {"sql"} for each
 // table, then {"sql"} for each UNIQUE index, then {"sql","params"} for each row,
-// then {"sql"} for each other index, trigger and view, then {"end":true,"rows":N}. A dump without the end line is
+// then {"sql"} for each other index, trigger and view, then {"end":true,"rows":N,"ints":"exact"}. A dump without the end line is
 // incomplete. Tables of SQLite and of Cloudflare (sqlite_*, _cf_*) are left out.
 // Source: the object's SQLite, or ?from=d1 for the DB binding (moving a B site
 // from D1). It runs under the PHP lock, so no PHP request writes meanwhile.
 const DUMP_PAGE = 500;
+// #5084: JSON cannot carry a 64-bit integer (JavaScript rounds it) or an infinite REAL (it becomes null), so the
+// numbers of a row are SQL literals in its INSERT, and the end line says so (ints: "exact"). A REAL keeps a point
+// or an exponent, so that it stays a REAL. 9e999 is too large for a double, and SQLite reads it as infinity.
+function realLiteral(v) {
+	const text = String(v);
+	return /[.e]/.test(text) ? text : `${text}.0`;
+}
+// One result column for one table column: SQLite in a Durable Object allows 100 columns in a result. A text value
+// comes with the tag t. An integer comes as text with the tag n, and so does an infinite REAL, which D1 gives as
+// null. So a number in the result is always a finite REAL.
+const taggedColumn = (id) => `CASE typeof(${id}) WHEN 'integer' THEN 'n'||${id} WHEN 'text' THEN 't'||${id} `
+	+ `WHEN 'real' THEN CASE ${id} WHEN 9e999 THEN 'n9e999' WHEN -9e999 THEN 'n-9e999' ELSE ${id} END ELSE ${id} END`;
 export function dumpSource(env, from, dbState) {
 	if (from === 'd1') {
 		if (!env.DB) throw new Error('no DB binding');
@@ -365,12 +377,23 @@ export async function dumpTo(writer, env, from, dbState, progress = () => true, 
 		for (const [, , sql] of early) await line({ sql });
 		let total = 0;
 		for (const [, name] of tables) {
+			// The column names, from one row of NULLs: no value of the table is read, and D1 has a row to name them from.
+			const { columns } = await q(`SELECT x.* FROM (SELECT 1) LEFT JOIN (SELECT * FROM ${quoteId(name)} LIMIT 0) AS x ON 1`);
+			const quoted = columns.map(quoteId);
+			const select = `SELECT ${quoted.map(taggedColumn).join(', ')} FROM ${quoteId(name)} LIMIT ? OFFSET ?`;
 			for (let off = 0; ; off += DUMP_PAGE) {
-				const page = await q(`SELECT * FROM ${quoteId(name)} LIMIT ? OFFSET ?`, [DUMP_PAGE, off]);
-				const insert = `INSERT INTO ${quoteId(name)} (${page.columns.map(quoteId).join(', ')}) VALUES (${page.columns.map(() => '?').join(', ')})`;
+				const page = await q(select, [DUMP_PAGE, off]);
 				for (const row of page.rows) {
-					sqlRow(row);
-					await line({ sql: insert, params: row });
+					const params = [];
+					const values = Array.from(row, (cell) => {
+						if (typeof cell === 'number') return realLiteral(cell);
+						if (typeof cell !== 'string') { params.push(cell); return '?'; } // NULL or BLOB
+						if (cell[0] === 'n') return cell.slice(1);
+						params.push(cell.slice(1));
+						return '?';
+					});
+					sqlRow(params);
+					await line({ sql: `INSERT INTO ${quoteId(name)} (${quoted.join(', ')}) VALUES (${values.join(', ')})`, params });
 				}
 				total += page.rows.length;
 				if (page.rows.length < DUMP_PAGE) break;
@@ -384,7 +407,7 @@ export async function dumpTo(writer, env, from, dbState, progress = () => true, 
 			counts = Object.create(null);
 			for (const [, name] of tables) counts[name] = Number((await q(`SELECT COUNT(*) FROM ${quoteId(name)}`)).rows[0][0]);
 		}
-		await line({ end: true, rows: total, counts });
+		await line({ end: true, rows: total, counts, ints: 'exact' });
 	} catch (e) {
 		if (!progress()) return writer.abort(new Error('dump interrupted')).catch(() => {});
 		await line({ error: String((e && e.message) || e) }).catch(() => {});

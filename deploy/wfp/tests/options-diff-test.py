@@ -115,6 +115,24 @@ rc, _, err = run(nj, b)
 check("refused, exit 2: not a snapshot", rc == 2, str(rc))
 rc, out_t, _ = run(bad["two options tables without --table"], snap(os.path.join(e, "m2.ndjson.gz"), NEW, extra=[{"sql": "INSERT INTO `wp_2_options` (`option_id`, `option_name`, `option_value`, `autoload`) VALUES (?, ?, ?, ?)", "params": [1, "a", "c", "no"]}]), "--table", "wp_2_options")
 check("--table picks one options table", rc == 0 and "changed 1, added 0, removed 0" in out_t, out_t.split("\n")[1] if "\n" in out_t else out_t)
+# pagefeather#5084: a new dump writes numbers in VALUES; the parameters are only for the other columns.
+def exact(path, value, terms="7, ?, ?, ?"):
+    with gzip.open(path, "wt") as f:
+        for o in ({"sql": "INSERT INTO `wp_options` (`option_id`, `option_name`, `option_value`, `autoload`) VALUES (%s)" % terms,
+                   "params": ["plugin_setting", value, "no"]}, {"end": True, "rows": 1, "ints": "exact"}):
+            f.write(json.dumps(o) + "\n")
+    return path
+
+
+n1 = exact(os.path.join(e, "n1.ndjson.gz"), "before")
+n2 = exact(os.path.join(e, "n2.ndjson.gz"), "after")
+rc, out_n, err = run(n1, n2)
+check("#5084 a number in VALUES does not shift the parameters", rc == 0 and "plugin_setting" in out_n and "was: before" in out_n and "now: after" in out_n and "id changed" not in out_n, out_n + err)
+old_form = snap(os.path.join(e, "o1.ndjson.gz"), [(7, "plugin_setting", "before", "no")])
+rc, out_n, err = run(old_form, n2)
+check("#5084 an old and a new dump compare", rc == 0 and "was: before" in out_n and "id changed" not in out_n, out_n + err)
+rc, _, err = run(exact(os.path.join(e, "bad.ndjson.gz"), "x", "7, ?, ?"), n2)
+check("#5084 a row whose columns and parameters do not agree is refused", rc == 2 and "options-diff:" in err, err)
 rc, _, _ = run(a)
 check("one file and no directory is a usage error, exit 2", rc == 2, str(rc))
 

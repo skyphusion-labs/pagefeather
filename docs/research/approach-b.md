@@ -473,10 +473,10 @@ Measured per request in `e2e.sh` (`x-db-rows`, local): a public page reads 157 t
 **Install, and moving a site in or out.**
 
 - Install: `/_install` runs inside the object and writes to its own database. No other step.
-- `dbmove.py export <url> <file> [--from-d1]` saves the database as JSON lines (`/_dbexport`): first the tables, then the UNIQUE indexes, then one INSERT with parameters for each row, then the other indexes, triggers and views, then an end line. `--from-d1` reads the `DB` binding instead, which moves a B site from D1. A dump without the end line is incomplete, and import refuses it.
+- `dbmove.py export <url> <file> [--from-d1]` saves the database as JSON lines (`/_dbexport`): first the tables, then the UNIQUE indexes, then one INSERT for each row (numbers in its text, other values as parameters), then the other indexes, triggers and views, then an end line. `--from-d1` reads the `DB` binding instead, which moves a B site from D1. A dump without the end line is incomplete, and import refuses it.
 - `dbmove.py import <url> <file> [--replace]` loads a dump (`/_dbimport`) in parts of up to 1.5 MB (the Worker refuses a body over 2 MB). Each part is one transaction. Import refuses when tables exist. `--replace` drops all tables first, in the transaction of the first part. Any page view of an empty object makes the SQLite driver create its own tables, so a new site usually needs `--replace`.
 - Both run under the PHP lock and need the spike token.
-- Limit: one row larger than 1.5 MB as JSON cannot be imported this way. Integers above 2^53 lose precision in JavaScript (SQLite storage API page).
+- Limit: one row larger than 1.5 MB as JSON cannot be imported this way. A dump keeps a 64-bit integer and an infinite REAL exactly. A dump made before pagefeather#5084 may hold a rounded integer, and a restore warns about it. A PHP query may still round an integer above 2^53 (not tested).
 
 **Measured locally** (wrangler 4.107.0, `wrangler dev`, 2026-11-05; the laptop had a load average of about 20, so the wall times are not comparable):
 

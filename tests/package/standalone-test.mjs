@@ -3365,6 +3365,33 @@ function recoveryMedia(cf, sourceBucket) {
   ok('#5135 an old backup with a foreign key on a UNIQUE index sends the index before the rows, and keeps the file',
     fkRestore.code === 0 && fkSent && !fkError && fkDb.prepare('SELECT COUNT(*) AS n FROM wp_chi').get().n === 1
       && readFileSync(join(fkArchive, 'database')).equals(fkData), fkError || fkRestore.thrown?.message || fkRestore.err);
+  // #5084: a backup without the mark whose rows hold a whole number beyond 2^53 - 1 restores, with a warning.
+  const bigRestore = async (name, value, mark) => {
+    const big = join(work, `${name}-archive`);
+    cpSync(archive, big, { recursive: true });
+    const manifest = JSON.parse(readFileSync(join(big, 'manifest.json'), 'utf8'));
+    const lines = readFileSync(join(big, 'database'), 'utf8').trimEnd().split('\n');
+    const end = JSON.parse(lines.pop());
+    delete end.ints;
+    if (mark) end.ints = 'exact';
+    lines.push(JSON.stringify({ sql: 'CREATE TABLE wp_big (v)' }), JSON.stringify({ sql: 'INSERT INTO "wp_big" ("v") VALUES (?)', params: [value] }));
+    end.rows += 1;
+    manifest.database.counts.wp_big = 1;
+    if (end.counts) end.counts.wp_big = 1;
+    const data = Buffer.from([...lines, JSON.stringify(end)].join('\n') + '\n');
+    writeFileSync(join(big, 'database'), data);
+    Object.assign(manifest.database, { bytes: data.length, sha256: createHash('sha256').update(data).digest('hex') });
+    writeFileSync(join(big, 'manifest.json'), JSON.stringify(manifest));
+    return go(['restore', name, '--from', big, '--token-file', join(work, `${name}.token`), '--keep-source'], cf, { extra: {
+      siteFetchImpl: async (url) => Response.json(url.endsWith('/_dbcounts') ? { rows: {} } : { ok: true, rows: { wp_posts: 1, wp_options: 0, wp_users: 0, wp_big: 1 } }),
+    } });
+  };
+  const bigOld = await bigRestore('big-old', 2 ** 63, false);
+  ok('#5084 an old backup with a whole number above 2^53 restores with a warning that names the table',
+    bigOld.code === 0 && /warning: table "wp_big"/.test(bigOld.err), bigOld.thrown?.message || bigOld.err);
+  const bigQuiet = [await bigRestore('big-none', Number.MAX_SAFE_INTEGER, false), await bigRestore('big-new', 2 ** 63, true)];
+  ok('#5084 no warning for an old backup without such a number, or for a marked one',
+    bigQuiet.every((r) => r.code === 0 && !/above 2\^53/.test(r.err)), bigQuiet.map((r) => r.thrown?.message || r.err).join(' '));
   // #3807: a fresh route returned a 404 on the first import after an empty
   // counts response. The client cannot tell whether the write took effect.
   const attempts = [];

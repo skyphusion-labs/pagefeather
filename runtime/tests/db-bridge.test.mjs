@@ -28,7 +28,7 @@ function fakeSql() {
 		const cols = st.columns().map((c) => c.name);
 		let rows = [];
 		let changes = 0;
-		if (cols.length) { st.setReturnArrays(true); rows = st.all(...params); } else changes = st.run(...params).changes;
+		if (cols.length) { st.setReturnArrays(true); rows = st.all(...params); } else { st.setReadBigInts(true); changes = Number(st.run(...params).changes); } // #5084: a rowid above 2^53
 		return { columnNames: cols, rowsRead: rows.length, rowsWritten: changes, raw: () => rows[Symbol.iterator](), toArray: () => rows.map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i]]))), one: () => Object.fromEntries(cols.map((c, i) => [c, rows[0][i]])) };
 	};
 	const storage = { transactionSync(fn) { d.exec('SAVEPOINT ts'); try { const r = fn(); d.exec('RELEASE ts'); return r; } catch (e) { d.exec('ROLLBACK TO ts'); d.exec('RELEASE ts'); throw e; } } };
@@ -315,16 +315,61 @@ test('dumpTo then importInto round trip over an in-memory fake; replace and appe
 	await dumpTo(writer, {}, 'object', dbState);
 	const text = chunks.join('');
 	const lines = text.trim().split('\n').map((l) => JSON.parse(l));
-	assert.deepEqual(lines[lines.length - 1], { end: true, rows: 2 });
+	assert.deepEqual(lines[lines.length - 1], { end: true, rows: 2, ints: 'exact' });
 	assert.ok(!text.includes('_wp_undo'), 'the undo log tables are not data');
 	const dst = fakeSql();
-	assert.deepEqual(importInto(dst.db, dst.storage, text, false, false).end, { end: true, rows: 2 });
+	assert.deepEqual(importInto(dst.db, dst.storage, text, false, false).end, { end: true, rows: 2, ints: 'exact' });
 	assert.deepEqual([...dst.db.exec('SELECT name FROM a ORDER BY id').raw()], [['one'], ['two']]);
 	assert.throws(() => importInto(dst.db, dst.storage, text, false, false), /exist; import with replace=1/);
 	assert.equal(importInto(dst.db, dst.storage, text, true, false).statements, lines.length - 1);
 	assert.throws(() => importInto(dst.db, dst.storage, text, true, true), /replace=1 and append=1 together/);
 	assert.equal(importInto(dst.db, dst.storage, JSON.stringify({ sql: 'INSERT INTO a (name) VALUES (?)', params: ['three'] }), false, true).statements, 1);
 	assert.throws(() => importInto(dst.db, dst.storage, '{"error":"x"}', false, true), /the dump has an error line: x/);
+});
+
+test('#5084 64-bit integers and infinite REALs come back exactly, one result column per table column', async () => {
+	const src = fakeSql();
+	src.db.exec('CREATE TABLE ids (id INTEGER PRIMARY KEY, v)');
+	src.db.exec('CREATE TABLE strict_ids (id INTEGER PRIMARY KEY, n INTEGER) STRICT');
+	const values = ['1234567890123456789', '1234567890123456790', '9223372036854775807', '-9223372036854775808', '9007199254740993',
+		'1e18', '9e999', '-9e999', '0.1', '5.0', '-2.5e-300', "'i12'", "'t'", "''", "'12'", 'NULL', "x'00ff'"];
+	values.forEach((v, i) => src.db.exec(`INSERT INTO ids VALUES (${i}, ${v})`));
+	src.db.exec('INSERT INTO ids VALUES (1234567890123456789, 1), (1234567890123456790, 2)'); // two ids that round to one
+	src.db.exec('INSERT INTO strict_ids VALUES (1, 9223372036854775807)');
+	const wide = Array.from({ length: 100 }, (_, i) => `c${i}`);
+	src.db.exec(`CREATE TABLE wide (${wide.join(', ')})`);
+	src.db.exec(`INSERT INTO wide VALUES (${wide.map((_, i) => 9007199254740993n + BigInt(i)).join(', ')})`);
+	src.db.exec('CREATE TABLE empty (a)');
+	const widths = [];
+	const exec = src.db.exec;
+	src.db.exec = (...args) => { const cur = exec(...args); widths.push(cur.columnNames.length); return cur; };
+	const dbState = createDbState(); dbState.sqlDb = src.db;
+	const ts = new TransformStream();
+	const reading = new Response(ts.readable).text();
+	await dumpTo(ts.writable.getWriter(), {}, null, dbState);
+	const text = await reading;
+	assert.equal(Math.max(...widths), 100, 'a Durable Object allows 100 columns in a result');
+	assert.equal(JSON.parse(text.trimEnd().split('\n').at(-1)).ints, 'exact');
+	const dst = fakeSql();
+	importInto(dst.db, dst.storage, text, false, false);
+	const read = (d, table, cols) => d.raw.prepare(`SELECT ${cols.map((c) => `typeof(${c}), quote(${c})`).join(', ')} FROM ${table} ORDER BY 1, rowid`).all();
+	for (const [table, cols] of [['ids', ['id', 'v']], ['strict_ids', ['id', 'n']], ['wide', wide]]) assert.deepEqual(read(dst, table, cols), read(src, table, cols), table);
+	assert.equal(dst.raw.prepare('SELECT CAST(v AS TEXT) AS v FROM ids WHERE id = 2').get().v, '9223372036854775807');
+	assert.deepEqual(dst.raw.prepare('SELECT v > 1.7976931348623157e308 AS hi FROM ids WHERE id = 6').get().hi, 1, 'infinity, not NULL');
+	// From D1, which gives its rows through JSON: an infinite REAL is null there.
+	src.db.exec = exec;
+	const DB = { prepare: (sql) => ({ bind: (...p) => ({ raw: async () => {
+		const cur = exec(sql, ...p);
+		return JSON.parse(JSON.stringify([cur.columnNames, ...cur.raw()]));
+	} }) }) };
+	src.db.exec('DROP TABLE wide');
+	src.db.exec("DELETE FROM ids WHERE typeof(v) = 'blob'"); // D1 gives a BLOB as an array, not JSON of this fake
+	const viaD1 = new TransformStream();
+	const read1 = new Response(viaD1.readable).text();
+	await dumpTo(viaD1.writable.getWriter(), { DB }, 'd1', createDbState());
+	const two = fakeSql();
+	importInto(two.db, two.storage, await read1, false, false);
+	for (const [table, cols] of [['ids', ['id', 'v']], ['strict_ids', ['id', 'n']]]) assert.deepEqual(read(two, table, cols), read(src, table, cols), `${table} from D1`);
 });
 
 test('#5135 a foreign key on a separate UNIQUE index: the dump puts the index before the rows, and it imports in one part and in several', async () => {
@@ -382,7 +427,7 @@ test('#4869 dumpTo with counts: the end line holds a COUNT of each table, not a 
 	// A page that loses a row, as a short export does.
 	const exec = (sql, ...p) => {
 		const cur = src.db.exec(sql, ...p);
-		if (!sql.startsWith('SELECT * FROM "a"')) return cur;
+		if (!sql.endsWith('FROM "a" LIMIT ? OFFSET ?')) return cur;
 		const rows = [...cur.raw()].slice(0, -1);
 		return { columnNames: cur.columnNames, raw: () => rows[Symbol.iterator]() };
 	};
