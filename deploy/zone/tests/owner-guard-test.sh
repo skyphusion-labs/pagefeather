@@ -38,7 +38,7 @@ ok() { if [ "$2" = 1 ]; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails
 rules() { # rules <description>...: an entrypoint body with those rule descriptions
   python3 -I -c 'import json,sys; print(json.dumps({"success":True,"result":{"id":"x","rules":[{"id":"r%d"%i,"description":d} for i,d in enumerate(sys.argv[1:])]}}))' "$@"
 }
-ours() { python3 -I -c 'import json,sys; print(json.loads(open(sys.argv[1]).read().replace("__EDGE_TTL__","1"))["rules"][int(sys.argv[2])]["description"])' "$ZONE/$1" "$2"; }
+ours() { python3 -I -c 'import json,sys; print(json.loads(open(sys.argv[1]).read())["rules"][int(sys.argv[2])]["description"])' "$ZONE/$1" "$2"; }
 
 run() { # run <script> <entry code> <entry body> [env...]: exit code in $rc, calls in $W/log
   local script=$1 code=$2 body=$3; shift 3
@@ -87,6 +87,11 @@ ok "destroy: another root's rule -> exit 3, nothing changed (no domain delete, n
 
 run destroy.sh 200 "$(rules "$(ours cache-ruleset.json 0)" "$(ours cache-ruleset.json 1)")"
 ok "destroy: only this package's rules -> the phase is cleared" "$([ "$rc" = 0 ] && [ "$(puts)" = 1 ] && echo 1)"
+
+run apply.sh 404 '{"success":false}' EDGE_TTL=31536000
+ok "apply: EDGE_TTL set -> a warning names PAGE_CACHE_ZONE_TTL, and the apply goes on" "$([ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -q 'WARNING: EDGE_TTL has no effect.*PAGE_CACHE_ZONE_TTL' "$W/out" && echo 1)"
+run apply.sh 404 '{"success":false}'
+ok "apply: EDGE_TTL unset -> no warning" "$([ "$rc" = 0 ] && ! grep -q 'WARNING: EDGE_TTL' "$W/out" && echo 1)"
 
 # CONTROL: the log sees a PUT when there is one, so "0 changes" above is a real zero.
 ok "CONTROL: the fake logs the apply PUT it answered" "$(run apply.sh 404 '{}'; grep -q '^PUT /zones/z/rulesets' "$W/log" && echo 1)"

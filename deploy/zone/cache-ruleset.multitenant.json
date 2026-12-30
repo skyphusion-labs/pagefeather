@@ -9,8 +9,7 @@
       "action_parameters": {
         "cache": true,
         "edge_ttl": {
-          "mode": "override_origin",
-          "default": __EDGE_TTL__
+          "mode": "bypass_by_default"
         },
         "browser_ttl": {
           "mode": "override_origin",

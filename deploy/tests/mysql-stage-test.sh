@@ -150,7 +150,7 @@ done
 : > "$D/deploy/wfp/remote_assets_check.py"
 for fn in site_name_check child_env_init custom_domain_prepare wp_cli_endpoint_check provider_from_host \
     managed_mysql_prepare a_settings_check a_remote_pack_defaults pack_store_check fault_check db_clock_tick_check \
-    boot_sql_prefetch_check page_cache_ttl_check conformance_check pdf_invoice_check object_time_vars obs_check \
+    boot_sql_prefetch_check page_cache_ttl_check page_cache_zone_ttl_check conformance_check pdf_invoice_check object_time_vars obs_check \
     placement_from_host placement_check engine_resolve plan_check_a backend tf_init new_site_worker_guard \
     recorded_deploy_inputs sql_mode_live deploy_inputs_value inputs_check media_guard terraform nosecrets engine_recycle_mib \
     purge_budget_decide render_conf engine_build_check; do

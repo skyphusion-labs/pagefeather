@@ -24,16 +24,18 @@ CODE_ONLY=1 IMPORT_CONTENT="$MARKETING/wp-content" IMPORT_THEMES=pagefeather-sit
   NAME=pagefeather ./deploy/deploy.sh
 ```
 
-Run it with `DRY_RUN=1` first and compare the vars and bindings in `runtime/wrangler.deploy.pagefeather.toml` with the live Worker's active version. Then deploy, and purge the host `www.pagefeather.dev` on the zone: guest HTML is cached for one year, and purge on publish is unbuilt here (below). The theme is already active; a code-only deploy does not change it. The full steps are in the pagefeather-dev README. Measured 2026-12-14 (the 0.5.0 site update): the dry run matched the live bindings, and the deploy exited 0.
+Run it with `DRY_RUN=1` first and compare the vars and bindings in `runtime/wrangler.deploy.pagefeather.toml` with the live Worker's active version. Then deploy, and purge the host `www.pagefeather.dev` on the zone: guest HTML is cached at the zone for `PAGE_CACHE_ZONE_TTL` seconds, and purge on publish is unbuilt here (below). The theme is already active; a code-only deploy does not change it. The full steps are in the pagefeather-dev README. Measured 2026-12-14 (the 0.5.0 site update): the dry run matched the live bindings, and the deploy exited 0.
 
 ## Zone edge cache (CR #1461)
 
 Guest HTML on `www.pagefeather.dev` uses the zone Cache Rules in
-[deploy/zone](../deploy/zone/). Apply with maximum edge TTL:
+[deploy/zone](../deploy/zone/). The life of a page at the zone comes from the
+Worker: add `PAGE_CACHE_ZONE_TTL=31536000` to the deploy command above. Without
+it the zone gives no useful hit. For the first change from `EDGE_TTL`: deploy the
+Worker, run the command below, then purge the host once.
 
 ```sh
-EDGE_TTL=31536000 \
-  CLOUDFLARE_API_TOKEN=... \
+CLOUDFLARE_API_TOKEN=... \
   ACCOUNT_ID=fabcb25d9c7eb087110ec474a03e50d2 \
   ZONE_ID=ed4aedb29f0a0f498ff756de2b5a72c4 \
   HOSTNAME=www.pagefeather.dev \
@@ -47,7 +49,7 @@ anonymous guests.
 ### Purge on update: UNBUILT
 
 Purge-on-publish is **UNBUILT** for this product site. A content change can stay
-stale at the edge until `EDGE_TTL` ends, or until someone purges by hand. Do not
+stale at the edge until `PAGE_CACHE_ZONE_TTL` ends, or until someone purges by hand. Do not
 claim automatic purge for www.pagefeather.dev yet. Customer auto-apply of cache
 rules is later. This apply is the marketing site only.
 

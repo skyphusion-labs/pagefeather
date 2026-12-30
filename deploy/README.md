@@ -82,6 +82,7 @@ The query count per page comes from the mu-plugin `php/query-count.php`: it send
 | `QUEUE_RUNNER` | `local` | `local`: WP-Cron and Action Scheduler run from inside the container every `CRON_SECONDS` (10), and the Action Scheduler async loopback is off (issue #45). `loopback`: the loopback, as before. |
 | `AS_TIME_LIMIT` | `5` | Seconds one queue run may take (Action Scheduler's default is 30). A long run holds one PHP server process, and a shopper whose connection lands there waits for it. |
 | `PAGE_CACHE_TTL` | `120` | Seconds a storefront page stays fresh at the edge (visitors with no cart, session or login; docs/research/approach-c1.md, Storefront edge cache). A change purges it sooner. |
+| `PAGE_CACHE_ZONE_TTL` | unset (off) | Seconds (1 to 31536000) a stored page may stay at a zone cache (`deploy/zone`). Sent as `cdn-cache-control` only on answers that the Worker stores. A Worker purge does not reach the zone copy. See [deploy/zone](zone/README.md). |
 | `PAGE_CACHE_SWR` | `600` | Seconds after that during which the edge serves the old copy while it renders a new one |
 | `QUEUE_LIMIT` | `16` | Requests the container may have in hand before a page, cart or add to cart gets 503 with Retry-After (0 = no limit). Checkout, payment callbacks and admin are always let in (docs/research/approach-c1.md, Bounded queue). |
 | `RETRY_AFTER` | `5` | The Retry-After seconds of that 503 |

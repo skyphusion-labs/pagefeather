@@ -144,9 +144,9 @@ still matches only the cache rule.)
    the Worker is the origin behind the proxied hostname.
 2. Two rules in the zone `http_request_cache_settings` phase (from
    `cache-ruleset.json`), in this order:
-   - Rule 1 caches anonymous HTML for the host at the edge. Default
-     `edge_ttl` is 3600. Set `EDGE_TTL` (1 to 31536000) to change it.
-     `browser_ttl` is 0.
+   - Rule 1 makes the host eligible for the edge cache, with `edge_ttl` mode
+     `bypass_by_default`: the zone stores an answer only when the answer's own
+     cache headers allow it. `browser_ttl` is 0. See "What the zone stores".
    - Rule 2 (LAST) bypasses the cache for the paths, cookies and methods listed
      above, overriding rule 1 for any dynamic/session request.
 
@@ -171,13 +171,61 @@ only once this package is meant to own the zone's cache phase. This came from gg
 Terraform owns that phase (its storefront HTML is never cached): a run here on 2026-11-09 replaced
 those rules. Test: `tests/owner-guard-test.sh`.
 
-### `edge_ttl` override beats the origin's `no-store`
+## What the zone stores
 
-Rule 1 sets `edge_ttl` with `mode: override_origin`. Cloudflare then ignores the origin's
-`Cache-Control` for the edge, including `private` and `no-store` (Cloudflare cache docs, "Cache
-Responses", BYPASS). So a page cannot opt out of the edge cache from PHP while this rule matches it;
-only the bypass rule (rule 2) does that. A store whose catalog or prices must never be served stale
-(the reason ggc.sh caches no storefront HTML) should not use this package.
+The Worker decides (#5069). The cache rule does not override its cache headers: an answer with
+`no-store` or `private`, an answer that sets a cookie, and an answer with no cache header are not
+stored (Cloudflare cache docs, "Cache Rules settings" and "Default cache behavior"). The bypass rule
+is a second layer.
+
+**Set `PAGE_CACHE_ZONE_TTL` on the Worker. Without it this zone rule gives no useful hit.** The
+Workers Cache in front of the Worker still works. The Worker's edge directive
+(`cloudflare-cdn-cache-control`) is used by that cache and does not go further, so the zone sees only
+`cache-control: no-cache` on a page.
+
+- The value is whole seconds, 1 to 31536000. Any other value is off, with one log line.
+- The Worker sends `cdn-cache-control: max-age=N` only on an answer that it stores itself. This
+  includes a stored 301 or 404. It removes a `cdn-cache-control` that WordPress or a plugin set.
+- When `PAGE_CACHE_PRODUCT_TTL` is set, a product, shop or category page gets the smaller of the two.
+- With `PAGE_CACHE_TTL=0` the Worker stores no page, so the zone stores no page.
+- **A Worker purge does not reach the zone copy.** A page can be old for up to N seconds. To remove
+  it sooner, use "Purge on publish" below, or purge the host on the zone (dashboard Caching, or
+  `POST /zones/{zone_id}/purge_cache`).
+
+`deploy/deploy.sh` and `deploy/wfp` render the variable from the environment:
+`PAGE_CACHE_ZONE_TTL=3600 ./deploy/deploy.sh` (variant `b-dosql`).
+
+**Files that are not pages** follow their own headers in the same way. Built files under
+`/wp-includes/` and `/wp-content/` send one year (`runtime/assets/_headers`). Uploads that the Worker
+reads from R2 send `private`, so the zone does not store them.
+Uploads that are built into the Worker's files send `max-age=0, must-revalidate`.
+
+**Change from earlier versions.** Rule 1 used to set `edge_ttl` to `EDGE_TTL` with
+`override_origin`, which ignored the Worker's headers. `EDGE_TTL` now has no effect and `apply.sh`
+warns when it is set. For each site that had the old rule, in this order:
+
+1. Deploy the Worker. Set `PAGE_CACHE_ZONE_TTL` if the zone must keep pages. The old rule ignores
+   the new header.
+2. Run `apply.sh`.
+3. Copies stored under the old rule stay until their old life ends. Purge the host once after this
+   change.
+
+**Limits of a long zone life.**
+
+- A stored 404 or 301 stays after the page is published or the redirect changes.
+- A page that the owner deletes or unpublishes stays, unless purge on publish is on.
+- A page that holds a guest nonce stops working after about 12 to 24 hours.
+
+For a shop, use a life under 12 hours (43200 seconds).
+
+**Not measured.** The measurement above (CR #18) was made with the old rule and before the Workers
+Cache. No zone hit has been measured with the new rule. A live zone must show: that the zone still
+stores in front of the Custom Domain, that `cdn-cache-control` arrives there, and what the zone does
+with a `no-cache` answer.
+
+If `cloudflare-cdn-cache-control` does reach the zone, it ranks above `cdn-cache-control`. The zone
+life is then the Worker's, and with `PAGE_CACHE_ZONE_TTL` off the zone still stores pages for
+`PAGE_CACHE_TTL`. It is the same set of pages. The live run must measure this.
 
 ## Use
 
@@ -270,18 +318,19 @@ request bypasses, and a publish purges then re-caches.
 
 ## Product site (www.pagefeather.dev, CR #1461)
 
-The marketing host uses this package with `EDGE_TTL=31536000` (one year, the
-Cloudflare Cache Rules maximum). Command: see [site/README.md](../../site/README.md).
+The marketing host used this package with `EDGE_TTL=31536000` (one year). To keep that
+life, its Worker needs `PAGE_CACHE_ZONE_TTL=31536000`; follow the three steps in "What the zone
+stores". Command: see [site/README.md](../../site/README.md).
 
-**Purge on update is UNBUILT for that site.** Max TTL is set on purpose. A
-publish can stay stale until TTL ends or a manual purge. Do not document
+**Purge on update is UNBUILT for that site.** The long life is set on purpose. A
+publish can stay stale until the life ends or a manual purge. Do not document
 purge-on-publish as live for pagefeather.dev until the purge path is wired and
 measured there.
 
 ## Purge on publish (issue #205, the other half of #18)
 
-`edge_ttl` defaults to 3600, so without a purge a published change is stale at
-the edge for up to one hour (or longer when `EDGE_TTL` is higher). The
+With `PAGE_CACHE_ZONE_TTL=N`, without a purge a published change is stale at
+the zone for up to N seconds. The
 purge-on-publish path (proven, in `runtime/`)
 closes that:
 
@@ -290,7 +339,7 @@ closes that:
   `transition_comment_status` (approved comments), and `switch_theme` /
   `customize_save_after` / `wp_update_nav_menu` (site-wide -> purge the site's own host).
 - For a post it queues the permalink, the home page, the main feed and the
-  post's comments feed. Archive pages are left to `edge_ttl` (the issue's
+  post's comments feed. Archive pages are left to `PAGE_CACHE_ZONE_TTL` (the issue's
   trade-off).
 - It batches every URL a request produces into ONE call at `shutdown`, deduped.
   Over 30 URLs, or a site-wide change, falls back to a purge of the site's own

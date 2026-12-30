@@ -2,8 +2,8 @@
 /**
  * Plugin Name: Zone cache purge on publish (b-dosql)
  * Description: Purge the Cloudflare ZONE edge cache (deploy/zone/) by URL when
- *   content changes, so an editor never sees up to edge_ttl (3600 s) of stale
- *   HTML. The zone lever caches anonymous HTML at the Cloudflare edge in front of
+ *   content changes, so an editor does not see stale HTML for up to
+ *   PAGE_CACHE_ZONE_TTL seconds (#5069). The zone lever caches anonymous HTML at the Cloudflare edge in front of
  *   the Worker; nothing else purges it on publish. This completes CR #18 (#205).
  *
  *   This is the ZONE cache, not the Worker page cache. edge-cache.php purges the
@@ -20,7 +20,7 @@
  *   Gated: SKYPHUSION_CACHE_PURGE, written by index.js only when PHP_IN_DO and
  *   DB_IN_DO are on and the PURGE_TOKEN and PURGE_ZONE bindings are both present
  *   (CACHE_PURGE=off turns it off). Fail safe: with the gate off there is no
- *   purge, and a purge that errors never affects the request. The zone edge_ttl
+ *   purge, and a purge that errors never affects the request. PAGE_CACHE_ZONE_TTL
  *   bounds staleness if a purge is ever missed.
  *
  *   Purge by URL is on Free (cache-tag purge is Enterprise only), so this sends a
@@ -70,7 +70,7 @@ final class Skyphusion_Zone_Purge {
 	 * a post. These are the anonymous pages the zone cache can hold that a change
 	 * to this post affects. Archive pages (category, tag, date, author) also list
 	 * the post; purging every archive on each edit is heavy, so they are left to
-	 * the edge_ttl (the same trade-off the issue describes).
+	 * PAGE_CACHE_ZONE_TTL (the same trade-off the issue describes).
 	 *
 	 * @param int $post_id The post ID.
 	 */

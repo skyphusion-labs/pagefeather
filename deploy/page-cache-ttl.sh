@@ -27,3 +27,21 @@ page_cache_ttl_line() {
   page_cache_ttl_check || return 2  # #1721: the value is checked at the line that writes it
   [ -z "${PAGE_CACHE_TTL:-}" ] || echo "PAGE_CACHE_TTL = \"${PAGE_CACHE_TTL}\""
 }
+
+# PAGE_CACHE_ZONE_TTL (#5069, runtime/page-cache-ttl.mjs): the life of a page at a ZONE cache (deploy/zone). Rendered
+# only when set: whole seconds from 1 to 31536000. b-dosql only, as PAGE_CACHE_TTL. A bad value is refused here (the
+# Worker would only switch it off).
+page_cache_zone_ttl_check() {
+  local v=${PAGE_CACHE_ZONE_TTL:-} variant=${1:-}
+  [ -n "$v" ] || return 0
+  if [ -n "$variant" ] && [ "$variant" != b-dosql ]; then
+    echo "PAGE_CACHE_ZONE_TTL is for variant b-dosql, not ${variant}" >&2; return 2
+  fi
+  if ! [[ "$v" =~ ^[1-9][0-9]{0,7}$ ]] || [ "$v" -gt 31536000 ]; then
+    echo "PAGE_CACHE_ZONE_TTL must be an integer from 1 to 31536000, not ${v}" >&2; return 2
+  fi
+}
+page_cache_zone_ttl_line() {
+  page_cache_zone_ttl_check || return 2
+  [ -z "${PAGE_CACHE_ZONE_TTL:-}" ] || echo "PAGE_CACHE_ZONE_TTL = \"${PAGE_CACHE_ZONE_TTL}\""
+}

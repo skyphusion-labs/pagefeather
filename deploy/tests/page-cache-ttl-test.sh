@@ -42,6 +42,13 @@ o=$(ru PAGE_CACHE_TTL=); ok "empty (site update's local -x of an unset setting):
 ok "0 (off): the line, once" "$([ "$(ru PAGE_CACHE_TTL=0 | grep -cxF 'PAGE_CACHE_TTL = "0"')" = 1 ] && echo 1 || echo 0)"
 ok "300: the line" "$([ "$(ru PAGE_CACHE_TTL=300 | grep -cxF 'PAGE_CACHE_TTL = "300"')" = 1 ] && echo 1 || echo 0)"
 for bad in -1 86401 abc 007; do ru PAGE_CACHE_TTL=$bad > /dev/null; ok "PAGE_CACHE_TTL=$bad: the render fails, named" "$([ $? != 0 ] && grep -q 'PAGE_CACHE_TTL must be an integer from 0 to 86400' "$T/ru.err" && echo 1 || echo 0)"; done
+# #5069: PAGE_CACHE_ZONE_TTL.
+rz() { env -i PATH="$PATH" "$@" bash -c ". '$ROOT/deploy/page-cache-ttl.sh' && page_cache_zone_ttl_check b-dosql && page_cache_zone_ttl_line" 2>/dev/null; }
+ok "zone: unset renders nothing" "$([ -z "$(rz)" ] && echo 1 || echo 0)"
+ok "zone: 31536000 (the top) renders the line" "$([ "$(rz PAGE_CACHE_ZONE_TTL=31536000)" = 'PAGE_CACHE_ZONE_TTL = "31536000"' ] && echo 1 || echo 0)"
+for bad in 0 31536001 -1 007 1.5 abc '60" #'; do ok "zone: $bad is refused" "$(rz PAGE_CACHE_ZONE_TTL="$bad" >/dev/null && echo 0 || echo 1)"; done
+ok "zone: refused on another variant" "$(env -i PATH="$PATH" PAGE_CACHE_ZONE_TTL=60 bash -c ". '$ROOT/deploy/page-cache-ttl.sh' && page_cache_zone_ttl_check c1" 2>/dev/null && echo 0 || echo 1)"
+ok "zone: a recorded, droppable setting" "$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import site_settings as s; print(int("PAGE_CACHE_ZONE_TTL" in s.SETTINGS and "PAGE_CACHE_ZONE_TTL" in s.DROPPABLE_VARS))' "$ROOT/deploy/wfp" 2>/dev/null)"
 ok "a recorded setting (lib.sh SITE_SETTINGS)" "$(grep -q ' PAGE_CACHE_TTL ' <<<"$(env -i PATH="$PATH" HOME="$T" bash -c ". '$ROOT/deploy/wfp/lib.sh' >/dev/null 2>&1; echo \" \$SITE_SETTINGS \"")" && echo 1 || echo 0)"
 ok "  site_settings.py SETTINGS and DROPPABLE_VARS" "$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import site_settings as s; print(int("PAGE_CACHE_TTL" in s.SETTINGS and "PAGE_CACHE_TTL" in s.DROPPABLE_VARS))' "$ROOT/deploy/wfp" 2>/dev/null)"
 echo "$fails failing case(s)"

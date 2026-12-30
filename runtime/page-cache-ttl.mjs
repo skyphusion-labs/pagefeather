@@ -35,3 +35,25 @@ export function edgeCacheControl(ttl, prodTtl, isProduct) {
 	}
 	return `max-age=${ttl}, stale-while-revalidate=${STALE_S}`;
 }
+
+// #5069: PAGE_CACHE_ZONE_TTL, the life of a stored page at a ZONE cache (deploy/zone). Off by default. The Workers
+// Cache consumes cloudflare-cdn-cache-control, so the zone gets its own header, cdn-cache-control, on stored answers only.
+const ZONE_MAX_S = 31536000;
+let zoneTtlRefused = false;
+
+/** PAGE_CACHE_ZONE_TTL as seconds. null (off) when unset, or not whole seconds from 1 to 31536000 (one log line). */
+export function zoneTtl(env) {
+	const raw = env && env.PAGE_CACHE_ZONE_TTL;
+	if (raw === undefined || raw === '') return null;
+	if (typeof raw === 'string' && /^[1-9][0-9]{0,7}$/.test(raw) && Number(raw) <= ZONE_MAX_S) return Number(raw);
+	if (!zoneTtlRefused) {
+		zoneTtlRefused = true;
+		console.log(JSON.stringify({ m: 'page-cache-zone-ttl', off: 'PAGE_CACHE_ZONE_TTL is not whole seconds from 1 to 31536000' }));
+	}
+	return null;
+}
+
+/** The cdn-cache-control value for a cacheable page. A product page never lives longer than PAGE_CACHE_PRODUCT_TTL. */
+export function zoneCacheControl(zone, prodTtl, isProduct) {
+	return `max-age=${prodTtl && isProduct ? Math.min(prodTtl, zone) : zone}`;
+}

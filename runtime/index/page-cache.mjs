@@ -1,6 +1,6 @@
 import { createGatewayPurger, aPurgeRoute, PURGE_OBJECT_NAME } from '../a-purge.mjs'; // #837
 import { storeRequestSide } from '../page-copy.mjs';
-import { PRODUCT_PAGE_HEADER, productTtl, isProductPage, edgeCacheControl } from '../page-cache-ttl.mjs';
+import { PRODUCT_PAGE_HEADER, productTtl, isProductPage, edgeCacheControl, zoneTtl, zoneCacheControl } from '../page-cache-ttl.mjs';
 import * as pageVersions from '../page-versions.mjs';
 import { disposeRpc, tablePrefix } from './pure.mjs';
 
@@ -24,6 +24,18 @@ export function kickPurge(ctx, ENV, purge) {
 	if (purge.gatewayPurger && ctx && ctx.exports && purge.gatewayPurger.state().pending) purge.gatewayPurger.kick(purgeCtx(ctx, ENV));
 }
 
+// #5069: an answer that no cache may store, at the Workers Cache or at a zone cache. One place for every return.
+// `wpCc` is WordPress's own cache-control, for an answer that does not hold it yet.
+export function notStored(out, wpCc = '') {
+	out.delete(PRODUCT_PAGE_HEADER);
+	out.delete('cdn-cache-control'); // it ranks above cache-control at a zone cache
+	out.delete('surrogate-control');
+	out.set('cloudflare-cdn-cache-control', 'no-store');
+	const cc = String(out.get('cache-control') || wpCc || '');
+	if (!cc) out.set('cache-control', 'private, no-store');
+	else if (!/no-store/i.test(cc)) out.set('cache-control', cc + ', no-store');
+}
+
 // Page cache (Workers Cache, issue #63): the request conditions (what can be stored, what goes to the cached Pages
 // entrypoint, the store decision's request side) live in page-copy.mjs, the one copy of them (#1328).
 export function pageCacheHeaders(req, url, r, out, env, failed = 0) {
@@ -38,7 +50,12 @@ export function pageCacheHeaders(req, url, r, out, env, failed = 0) {
 	// #628 C2: edge-cache.php marks product, shop and category pages for the Worker only. The mark
 	// never leaves, cached or not (page-cache-ttl.mjs).
 	out.delete(PRODUCT_PAGE_HEADER);
+	// #5069: it ranks above cache-control at a zone cache, so only the Worker sets it (a plugin's own is removed).
+	out.delete('cdn-cache-control');
+	out.delete('surrogate-control');
 	if (cacheable) {
+		const zone = zoneTtl(env);
+		if (zone) out.set('cdn-cache-control', zoneCacheControl(zone, productTtl(env), isProductPage(r.headers)));
 		// The edge keeps it (cloudflare-cdn-cache-control, consumed by Cloudflare and
 		// not sent on). The browser must ask again (no-cache): there is no Vary: Cookie
 		// now, so a browser that kept the page would show the logged-out copy after a login.
@@ -49,12 +66,9 @@ export function pageCacheHeaders(req, url, r, out, env, failed = 0) {
 	} else {
 		// Not stored at the edge, also when WordPress sent its own no-cache (which the
 		// cache would store as stale).
-		out.set('cloudflare-cdn-cache-control', 'no-store');
 		// #759: WordPress sends no-cache, private on logged-in and 404 pages. The browser
 		// must not keep them without no-store (wordpress-develop cache-control-headers-directives).
-		const cc = String(out.get('cache-control') || wpCc || '');
-		if (!cc) out.set('cache-control', 'private, no-store');
-		else if (!/no-store/i.test(cc)) out.set('cache-control', cc + ', no-store');
+		notStored(out, wpCc);
 	}
 }
 
