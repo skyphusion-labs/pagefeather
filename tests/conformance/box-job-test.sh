@@ -1724,11 +1724,11 @@ for v in soak Canary "canary;x" modeFixture3376; do
   R=$T/p-mode-bad-x$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded MODE="$v"
   ok "MODE=$v is refused before any API call and STOP.txt names the variable only" "$(refused "$R" && grep -Fq 'MODE must be canary or round' "$R/out/STOP.txt" && ! grep -Fq 'modeFixture3376' "$R/out/STOP.txt" && echo 0 || echo 1)"
 done
-budget_of() { ( ARMS=$1; ARM_SECS=$2; eval "$(grep -E '^REPEAT_SECS=|^NSUITE=0; XTRA=0; for a in|^BUDGET=\$\(\(NSUITE' "$here/box-job.sh")"; echo "$BUDGET" ); }
-ok "budget: serial wp wc wc-api at ARM_SECS=14400 is 71820 s (with the margin it fits a 24 h token)" "$([ "$(budget_of 'serial wp wc wc-api' 14400)" = 71820 ] && echo 0 || echo 1)"
-ok "budget: the default three arms at 36000 is 134820 s" "$([ "$(budget_of 'wp wc wc-api' 36000)" = 134820 ] && echo 0 || echo 1)"
-ok "budget: wp alone at 36000 is 49740 s" "$([ "$(budget_of 'wp' 36000)" = 49740 ] && echo 0 || echo 1)"
-ok "budget: serial cache wp at ARM_SECS=1800 is 20040 s" "$([ "$(budget_of 'serial cache wp' 1800)" = 20040 ] && echo 0 || echo 1)"
+budget_of() { ( ARMS=$1; ARM_SECS=$2; eval "$(grep -E '^FINAL_SECS=|^REPEAT_SECS=|^NSUITE=0; XTRA=0; for a in|^BUDGET=\$\(\(NSUITE' "$here/box-job.sh")"; echo "$BUDGET" ); }
+ok "budget: serial wp wc wc-api at ARM_SECS=14400 is 73620 s (with the margin it fits a 24 h token)" "$([ "$(budget_of 'serial wp wc wc-api' 14400)" = 73620 ] && echo 0 || echo 1)"
+ok "budget: the default three arms at 36000 is 136620 s" "$([ "$(budget_of 'wp wc wc-api' 36000)" = 136620 ] && echo 0 || echo 1)"
+ok "budget: wp alone at 36000 is 51540 s" "$([ "$(budget_of 'wp' 36000)" = 51540 ] && echo 0 || echo 1)"
+ok "budget: serial cache wp at ARM_SECS=1800 is 21840 s" "$([ "$(budget_of 'serial cache wp' 1800)" = 21840 ] && echo 0 || echo 1)"
 ok "the job hands \$BUDGET itself to token-expiry.py (structural, ernst #2450 MUST 1)" "$(grep -Fq 'token-expiry.py" --budget "$BUDGET"' "$here/box-job.sh" && echo 0 || echo 1)"
 ok "the suite arm timeout is ARM_SECS (structural)" "$(grep -Fq '"$ARM_SECS" bash $C/vps-run.sh run' "$here/box-job.sh" && echo 0 || echo 1)"
 # ca1216 #3024: the cap must let Playwright write its report. Run the REAL runarm time-cap line against a stand-in run script that

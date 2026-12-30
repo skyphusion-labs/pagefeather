@@ -79,7 +79,7 @@ START_GRACE_S = 900         # a START dispatched at 05:00 is created a little la
 NIGHT_CLOSE_S = 3600        # a night is judged from 06:00 UTC
 NIGHTS_LOOK = 3             # a missed watch is seen by the next one
 # The longest planned lock, with the repeat runs of #4732: a younger round can still be running (a test compares it with the plan).
-RESULT_DUE_S = 67320
+RESULT_DUE_S = 69120
 LAST_STARTS = 10            # how far back the last measured start is looked for; past it, a round is started
 PAGES = 10
 ASSIGNEE = "skyphusion-mackaye"

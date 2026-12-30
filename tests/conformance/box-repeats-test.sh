@@ -14,7 +14,7 @@ fn() {  # fn <name>: the source of one function of box-job.sh, up to the first l
   if sed -n "${l}p" "$JOB" | grep -q '}[[:space:]]*\(#.*\)\{0,1\}$'; then sed -n "${l}p" "$JOB"; else sed -n "${l},\$p" "$JOB" | awk '{print} /^}/{exit}'; fi
 }
 { fn runarm; fn email_option; fn repeat_option; fn repeat_tier; fn repeat_name_secs; fn repeat_run; fn repeat_note; fn repeat_count; fn repeat_step; } > "$T/fns.src"
-consts=$(grep -m1 '^REPEAT_SECS=' "$JOB")
+consts=$(grep -E '^(FINAL_SECS|REPEAT_SECS)=' "$JOB")
 
 mkdir -p "$T/c"
 cat > "$T/c/vps-run.sh" <<'EOT'
@@ -184,7 +184,7 @@ $(awk '$1 == "run" { r += $3; k = k (k == "" || k == $4 ? "" : " ") ; k = $4; if
 EOF
 parse=$(eval "$consts"; echo "$REPEAT_PARSE_SECS")
 ok "M1: the KILL of one name in vps-run.sh is the KILL of the whole run ($name_kill s)" "$([ "$name_kill" = 600 ] && echo 0 || echo 1)"
-ok "M1: the box budget of wp is ARM_SECS plus the two KILL times plus the two prepares and the two reads plus 7200 (box $(box_budget wp 14400))" "$([ "$(box_budget wp 14400)" = $((14400 + runs + others + 3 * parse + 7200)) ] && echo 0 || echo 1)"
+ok "M1: the box budget of wp is ARM_SECS plus the two KILL times plus the two prepares and the two reads plus 7200 and the three limits of the last step (box $(box_budget wp 14400))" "$([ "$(box_budget wp 14400)" = $((14400 + runs + others + 3 * parse + 7200 + 3 * 600)) ] && echo 0 || echo 1)"
 ok "SM-22: the repeat count of box-job.sh is the one repeats.py demands" "$(eval "$consts"; [ "$REPEAT_RUNS" = "$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import repeats; print(repeats.RUNS)' "$here")" ] && echo 0 || echo 1)"
 
 # vps-run.sh: the filters come from a file, one for each line, and never from a split variable (N7)

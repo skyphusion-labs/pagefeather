@@ -10,7 +10,8 @@
 A finding is one of: a file that is not an allowlisted text file (.log .json .txt); a known secret value in any of
 its encodings (redact.encodings); a credential shape that redact.py would still change; or an escape that is left after
 redact.DEPTH passes of the decode (`escape-too-deep`). The value and shape findings are also searched in a decoded
-copy of each file, with the same function as the masks of redact.py (#5097). A repeats-<arm>.json or
+copy of each file, with the same function as the masks of redact.py (#5097). Limit: a key in one string and its value,
+starting with a quote, in the next string is not seen. A repeats-<arm>.json or
 summary-<arm>.json file holds test names in the escaped form of failure_rows.encode_name, so each of its names is also
 decoded and searched in the same two ways (#4770, #5097); a file whose names cannot all be decoded is a finding too.
 A report-<arm>.json with a JSON string that cannot be decoded is a finding too (#5097). The report names the file
@@ -163,10 +164,15 @@ def control():
         # #5097: the decoded readings of a file, whatever its name (one level and two). redact.py --enforce masks the value and the shape, so
         # those stay for that step.
         escaped = "".join("\\u%04x" % ord(c) for c in v)
+        written = "Cn\\Qa\\xq#" + secrets.token_hex(4)
+        forms = redact.all_forms([v, written])
+        open(vf, "a").write(written + "\n")
         for n, t in (("results-value.json", '[{"title": "%s"}]' % escaped),
                      ("results-shape.json", '[{"title": "sends password: \\u001b[31mPlantedPw1"}]'),   # gitleaks:allow (a planted fake)
                      ("nested-value.log", json.dumps({"stdout": '{"title": "%s"}' % escaped})),
                      ("nested-shape.log", json.dumps({"stdout": json.dumps({"title": "sends password: \x1b[31mPlantedPw1"})})),   # gitleaks:allow (a planted fake)
+                     ("deep-escape.log", "\\" + "u005c" * 5 + "u0041"),
+                     ("written-value.log", json.dumps({"stdout": json.dumps({"title": written})})),
                      ("report-bad.json", '{"title": "a \\q"}'), ("report-clean.json", '{"title": "saves a \\"post\\""}')):
             open(os.path.join(d, n), "w").write(t)
         # #4770: the decoded names of a repeats or summary file. Without failure_rows there is nothing to prove: every repeats file is then a finding.
@@ -181,6 +187,9 @@ def control():
                 open(os.path.join(d, n), "w").write(json.dumps({"names" if n.startswith("repeats-") else "failures": [{"name": name}]}))
         planted = [n for n in names if not n.endswith("-clean.json")]
         found = scan_tree([d], forms)
+        if "escape-too-deep" not in found.pop("deep-escape.log", []):
+            fails.append("control: deep-escape.log was not refused as escape-too-deep")
+        os.remove(os.path.join(d, "deep-escape.log"))   # redact.py cannot make it clean
         for n in [k for k in planted if k.endswith("-bad.json")] + ["report-bad.json"]:
             if "name-not-decoded" not in found.get(n, []):
                 fails.append("control: %s was not refused as name-not-decoded" % n)
@@ -201,7 +210,7 @@ def control():
         for n in [k for k in plant if k.startswith("value-")]:
             if "known-value" not in vonly.get(n, []):
                 fails.append("control: the value layer alone missed %s" % n)
-        for n in [k for k in planted if k.endswith("-value.json")] + ["results-value.json", "nested-value.log"]:
+        for n in [k for k in planted if k.endswith("-value.json")] + ["results-value.json", "nested-value.log", "written-value.log"]:
             if "known-value" not in vonly.get(n, []):
                 fails.append("control: the value layer alone missed %s" % n)
         # the shape layer must find the shape canaries with no values loaded

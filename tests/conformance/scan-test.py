@@ -72,10 +72,20 @@ f10, rc10 = scan.control(), scan.main(["control"])
 redact.decoded_spans = real_ds
 ok("the control goes RED when no file is read decoded", rc10 == 3 and all(any(n in x for x in f10) for n in ("results-value.json", "results-shape.json", "nested-value.log", "nested-shape.log")))
 real_fl = redact._flatten
-redact._flatten = lambda s: real_fl(s) if '"stdout"' not in s else None       # mutant: the second level of a JSON string is not reached
+redact._flatten = lambda s, *a: real_fl(s, *a) if '"stdout"' not in s else None       # mutant: the second level of a JSON string is not reached
 f14 = scan.control()
 redact._flatten = real_fl
 ok("the control goes RED when a file with JSON text in a string is not read decoded", any("nested-value.log" in x for x in f14) and not any("results-value.json" in x for x in f14))
+real_ds = redact.decoded_spans
+redact.decoded_spans = lambda text, forms, patterns=True: real_ds(text, forms, patterns)[:2] + (False,)   # mutant: an escape left at the limit is no finding
+f15 = scan.control()
+redact.decoded_spans = real_ds
+ok("the control goes RED when an escape that is left at the limit is no finding", any("deep-escape.log" in x for x in f15))
+real_aw = redact._AS_WRITTEN
+redact._AS_WRITTEN = re.compile(r"(?!)()()()()")                      # mutant: no second reading
+f16 = scan.control()
+redact._AS_WRITTEN = real_aw
+ok("the control goes RED when the second reading is dead", any("written-value.log" in x for x in f16))
 real_dl = redact.decoded_literals
 redact.decoded_literals = lambda text: [s for s in real_dl(text) if s is not None]   # mutant: a string that cannot be decoded is no finding
 f11 = scan.control()
@@ -215,6 +225,23 @@ try:
         redact.redact_file(p, forms)
         ok("S2: %d level(s) of JSON text in a string: found, then masked, and the file stays JSON" % level,
            found == ["credential-shape"] and "MadePw99" not in open(p).read() and scan.scan_file(p, forms) == [] and bool(json.loads(open(p).read())))
+    # one more written form of a known value, and a key word behind a backslash, at 1, 2 and 3 levels
+    made = "Made\\Va\\xlue#2026"
+    for level in (1, 2, 3):
+        deep = {"title": made}
+        for _again in range(level - 1):
+            deep = {"stdout": json.dumps(deep)}
+        p = planted("run-wp.json", json.dumps(deep))
+        vf = redact.all_forms([made])
+        found = scan.scan_file(p, vf, patterns=False)
+        redact.redact_file(p, vf)
+        ok("a known value with a backslash, %d level(s): found, then masked, and the file stays JSON" % level,
+           found == ["known-value"] and "xlue" not in open(p).read() and scan.scan_file(p, vf) == [] and bool(json.loads(open(p).read())))
+    for n, t in (("token", '{"t": "C:\\\\dir\\\\token=\\u001b[31mMadePw99x"}'), ("nonce", '{"t": "x \\\\nonce=\\u001b[31mMadePw99x1"}')):
+        p = planted("run-wp.json", t)
+        found = scan.scan_file(p, ())
+        redact.redact_file(p, ())
+        ok("the key word %s behind a backslash keeps its first letter" % n, found == ["credential-shape"] and "MadePw99" not in open(p).read() and bool(json.loads(open(p).read())))
     chain = "\\" + "u005c" * redact.DEPTH + "u0041"   # each pass makes one new escape
     ok("S2: an escape that is left after %d passes is a finding" % redact.DEPTH, scan.scan_file(planted("run-wp.log", chain), ()) == ["escape-too-deep"])
     ok("S2: one level less is no finding", scan.scan_file(planted("run-wp.log", "\\" + "u005c" * (redact.DEPTH - 1) + "u0041"), ()) == [])

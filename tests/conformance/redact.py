@@ -394,6 +394,10 @@ _ESCAPE = re.compile(r'(?<!\\)\\+(?:u([dD][89abAB][0-9a-fA-F]{2})\\+u([dD][c-fC-
 _CONTROL = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 _KEEP = re.compile(r'((?<!\\)(?:\\\\)*"|[\r\n])')   # a quote that ends or starts a string, and a line end: a mask never takes them
 DEPTH = 4
+# The second reading (#5097): the letter escapes stay as written, and each run of backslashes is one. A literal backslash before a letter is then
+# not taken for an escape. The shapes read it only when the text has a key word that the first reading would cut at its first letter.
+_AS_WRITTEN = re.compile(r'(?<!\\)\\+(?:u([dD][89abAB][0-9a-fA-F]{2})\\+u([dD][c-fC-F][0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|(["/]))|(?<!\\)\\{2,}')
+_EATEN_KEY = re.compile(r"\\(?:t(?i:oken)|n(?i:once))")
 # A report must also hold only strings that can be decoded (scan.py). The strings are found by their quotes, so a cut report is read too.
 REPORT_NAME = re.compile(r"report-.*\.json\Z", re.DOTALL)
 _LITERAL = re.compile(r'"([^"\\]*(?:\\.[^"\\]*)*)("|\\?\Z)', re.DOTALL)
@@ -414,15 +418,15 @@ def decoded_literals(text):
     return out
 
 
-def _flatten(s):
+def _flatten(s, escape=_ESCAPE):
     """(s with its escapes decoded, a function from a span of it to the span of s), or None when s has no escape."""
     out, at, froms, tos, end, size = [], [], [], [], 0, 0
-    for m in _ESCAPE.finditer(s):
+    for m in escape.finditer(s):
         high, low, code, char = m.groups()
         if high:
             c = chr(0x10000 + ((int(high, 16) - 0xD800) << 10) + (int(low, 16) - 0xDC00))
         else:
-            c = chr(int(code, 16)) if code else _CONTROL.get(char, char)
+            c = chr(int(code, 16)) if code else _CONTROL.get(char, char) if char else "\\"
         out += [s[end:m.start()], c]
         size += m.start() - end
         at.append(size)
@@ -454,10 +458,25 @@ def decoded_spans(text, forms, patterns=True):
     """(known values, credential shapes, too deep): the spans of text that the two masks find only in the decoded readings of it. too deep:
     an escape is left after DEPTH passes, so the text is not known to be clean."""
     values, shapes, places = [], [], []
-    plain = []
+    plain, written = [], []
     for f in forms:
         flat = _flatten(f)
         plain.append(flat[0] if flat else f)
+        flat = _flatten(f, _AS_WRITTEN)
+        written.append(flat[0] if flat else f)
+
+    def find(read, fs, place):
+        for f in fs:
+            a = read.find(f) if len(f) >= MIN_VALUE else -1
+            while a >= 0:
+                values.append(place(a, a + len(f)))
+                a = read.find(f, a + len(f))
+
+    flat = _flatten(text, _AS_WRITTEN)
+    if flat:
+        find(flat[0], written, flat[1])
+        if patterns and _EATEN_KEY.search(text):
+            shapes += [flat[1](a, b) for a, b in secret_spans(flat[0]) if _still_shown(flat[0][a:b])]
     for _pass in range(DEPTH):
         flat = _flatten(text)
         if flat is None:
@@ -470,11 +489,7 @@ def decoded_spans(text, forms, patterns=True):
                 a, b = step(a, b)
             return a, b
 
-        for f in plain:
-            a = text.find(f) if len(f) >= MIN_VALUE else -1
-            while a >= 0:
-                values.append(source(a, a + len(f)))
-                a = text.find(f, a + len(f))
+        find(text, plain, source)
         if patterns:
             shapes += [source(a, b) for a, b in secret_spans(text) if _still_shown(text[a:b])]
     return values, shapes, _ESCAPE.search(text) is not None

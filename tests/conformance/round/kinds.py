@@ -36,7 +36,8 @@ LATENCY_ARM = "latency"
 LATENCY_ROUND_REQ_MAX = 4 * 3 * 2 * 30000
 # The only keys a job input may hold (MUST 1): the planner writes these and nothing else, so no dispatcher value, B, SITES, LEVELS, SECONDS or LOAD_MODE can reach a box job.
 INPUT_KEYS = frozenset({"SITE_KIND", "SITE_TAG", "SITE_WP", "SITE_WC", "SITE_WCAPI", "SITE_STORE", "ARMS", "ARM_SECS", "MYSQL_PROVIDER", "WP_STORE", "PF_SHA", "MODE"})   # MODE: canary or round (#3376)
-INSTALL_S = 7200            # installs, adds and the finalize (box-job.sh BUDGET)
+FINAL_SECS = 600            # box-job.sh FINAL_SECS: the limit of redact.py and of each of the two scans of the last step
+INSTALL_S = 3 * FINAL_SECS + 7200   # the three limits of the last step, plus installs, adds and the rest of the finalize (box-job.sh BUDGET)
 # #4732: the repeat runs of the failed tests of one suite arm, in seconds (box-job.sh REPEAT_SECS, REPEAT_EVIDENCE_SECS, REPEAT_PREPARE_SECS; box-repeats-test.sh compares them):
 # the longest the two repeat runs can take: the counted run and the recorded run, and for each its prepare, its KILL time (REPEAT_KILL_S) and one read (REPEAT_PARSE_SECS);
 # one more read for the counts that are written before the recorded run.

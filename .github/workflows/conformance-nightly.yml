@@ -3,9 +3,9 @@
 # THE SCHEDULE IS OFF: nightly.ARMED is False, so a scheduled run skips with NOT_ARMED. A hand dispatch works. The runbook says what must be true before it is turned on.
 #
 # The round: mode canary, kinds p-approach-a and w-b-dosql.
-# Worst case of one night: 4 boxes and 108000 box seconds (2 boxes, each with 1 re-run at most; the box seconds are kinds.budget).
-# With the repeat runs of #4732: 4 boxes and 160320 box seconds.
-# Longest planned lock: 47700 s (13 h 15 min); with the repeat runs 67320 s (18 h 42 min): the longest token life plus DEADLINE_SLACK_S of start.py. It counts from
+# Worst case of one night: 4 boxes and 115200 box seconds (2 boxes, each with 1 re-run at most; the box seconds are kinds.budget).
+# With the repeat runs of #4732: 4 boxes and 167520 box seconds.
+# Longest planned lock: 49500 s (13 h 45 min); with the repeat runs 69120 s (19 h 12 min): the longest token life plus DEADLINE_SLACK_S of start.py. It counts from
 # when START takes the lock. Only a COLLECT pass after the deadline frees it (the COLLECT cron is hours late at times), and a KEPT box or item holds it with no bound.
 # Normal end (#4765): 28058 s after a start (a measured canary plus the time limits of the repeat runs, nightly.NORMAL_S), so a start at 05:00 UTC ends before 12:48 UTC.
 # Hours (the lead's decision on #4765): the cron runs each hour and a scheduled run starts a round only from 22:00 to 05:00 UTC, one start for each night. A night is
