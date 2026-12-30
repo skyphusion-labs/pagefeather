@@ -123,6 +123,32 @@ export function isDdl(sql) {
 	return /^\s*(CREATE|ALTER|DROP|RENAME|TRUNCATE)\b/i.test(String(sql || ''));
 }
 
+// #5194: the tables with a foreign key action, from their stored SQL, as [name, sql]. One read.
+const FK_ACTION = /\bON\s+(?:DELETE|UPDATE)\s+(?:CASCADE|SET\s+(?:NULL|DEFAULT))/i;
+export function actionTables(db) {
+	return [...db.exec("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql LIKE '%REFERENCES%'").raw()].filter(([, sql]) => FK_ACTION.test(sql));
+}
+const REPLAY_DEPTH_MAX = 16;
+// #5194: a child without a rowid has no undo triggers, so what an action does to it cannot be put back. That matters only
+// when the replay can reach it: a replayed table, or a table that actions from one change, is a parent of it.
+function unreachableByLog(actions, rows) {
+	const reach = new Set();
+	let unknown = false;
+	for (const [stmt] of rows) {
+		const t = undoShape(stmt).t;
+		if (t === null) unknown = true; // an oversized legacy row: its table is not read
+		else reach.add(t.toLowerCase());
+	}
+	const parents = (sql) => [...sql.matchAll(/\bREFERENCES\s+["`[]?([^"`\]\s(]+)/gi)].map((m) => m[1].toLowerCase());
+	const hit = (sql) => unknown || parents(sql).some((p) => reach.has(p));
+	for (let size = -1; size !== reach.size;) {
+		size = reach.size;
+		for (const [name, sql] of actions) if (hit(sql)) reach.add(String(name).toLowerCase());
+	}
+	const blind = actions.find(([, sql]) => /WITHOUT\s+ROWID/i.test(sql) && hit(sql));
+	return blind ? String(blind[0]) : null;
+}
+
 // #4863: the table that one statement of the driver writes.
 const WRITE_TARGET = /^\s*(?:(?:INSERT|REPLACE)(?:\s+OR\s+\w+)?\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|CREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE(?:\s+IF\s+NOT\s+EXISTS)?|DROP\s+TABLE(?:\s+IF\s+EXISTS)?)\s+(?:[`"]?(?:main|temp)[`"]?\s*\.\s*)?[`"[]?(\w+)/i;
 // The driver renumbers an index with WITH ... UPDATE: there the write is the first write word after WITH.
@@ -342,6 +368,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	let recovered = false;
 	let stateReq = null; // the request _wp_undo_state.req names now (#684); null after a frame or txn closes
 	let lastUndone = null; // the shapes of the rows undoTo replayed, when asked (recover)
+	let asMain = false; // #5194: recover() only: replay without the repair of foreign key actions
+	let repaired = null; // #5194: the action tables of the last replay that used the repair
 	const counts = { opened: 0, kept: 0, points: 0, miss: 0, noop: 0, own: 0 };
 	// The rows the undo log and the frame write THEMSELVES (state, frame rows, the log cleared or replayed),
 	// which x-db-rows never sees: it counts PHP's statements, their undo-trigger rows included.
@@ -546,24 +574,61 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	// immediate check refuses that, in every later recovery too. So the checks wait until the replay is done. The setting
 	// lasts until the OUTER transaction commits, and in a Durable Object that one also holds the statements after this:
 	// it goes off here, or a site's own bad write would pass its check and fail the commit. One already on is not ours.
+	// #5194: with foreign keys on, a replayed statement also runs their actions, which changes rows that the request never
+	// touched (an earlier orphan of a parent that goes again is deleted). So each replayed statement may have only its own
+	// effect: the triggers go on logging, and everything an action did is put back at once, by the same rule. With foreign
+	// keys off (the recovery at a start, index/db-bridge.mjs) no action runs, and the replay is the plain one.
 	function replay(db, rows) {
+		const actions = actionTables(db);
+		const repair = actions.length > 0 && !asMain && db.exec('PRAGMA foreign_keys').one().foreign_keys === 1;
 		const defer = !db.exec('PRAGMA defer_foreign_keys').one().defer_foreign_keys;
 		if (defer) db.exec('PRAGMA defer_foreign_keys = 1');
 		try {
-			for (const [stmt, id, , move] of rows) {
-				if (typeof stmt !== 'string') own(replayLegacyUndo(db, stmt));
-				else if (stmt.endsWith(DATA_ROW) || stmt.endsWith(WIDE_ROW)) own(db.exec(stmt, id));
-				else own(db.exec(stmt)); // old plain SQL, or an inverse that needs only rowids
+			if (repair) replayOwn(db, actions, rows);
+			else for (const [stmt, id, , move] of rows) {
+				runRow(db, stmt, id);
 				if (move) own(db.exec(move));
 			}
 		} finally {
 			if (defer) db.exec('PRAGMA defer_foreign_keys = 0');
 		}
 	}
-	// Undo every change after seq, newest first, in one storage transaction.
-	// faultable: the frame rollback and the recovery only (#809's seam, fault-inject.mjs); a PHP ROLLBACK never.
-	// stay (#4862): logging goes on after the undo (a PHP ROLLBACK inside a frame).
-	function undoTo(db, storage, seq, detail = false, faultable = false, stay = false) {
+	function runRow(db, stmt, id) {
+		if (typeof stmt !== 'string') own(replayLegacyUndo(db, stmt));
+		else if (stmt.endsWith(DATA_ROW) || stmt.endsWith(WIDE_ROW)) own(db.exec(stmt, id));
+		else own(db.exec(stmt)); // old plain SQL, or an inverse that needs only rowids
+	}
+	// A failure here is taken back by the caller's transaction: the triggers, the active flag and the rows.
+	function replayOwn(db, actions, rows) {
+		repaired = actions.map(([name]) => name);
+		const blind = unreachableByLog(actions, rows);
+		if (blind !== null) throw new Error(`table ${blind} has a foreign key action and no rowid: the rows it changes cannot be put back`);
+		// A trigger of the site (ON UPDATE CURRENT_TIMESTAMP) must not run over the values that the log puts back: what it
+		// wrote in the request is in the log itself. It also keeps the log of one statement to that statement and its actions.
+		const triggers = [...db.exec("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name NOT LIKE '\\_wp\\_undo\\_%' ESCAPE '\\'").raw()];
+		for (const [name] of triggers) db.exec(`DROP TRIGGER ${sqlId(name)}`);
+		setActive(db, true);
+		for (const row of rows) replayRow(db, row, 0);
+		setActive(db, false);
+		for (const [, sql] of triggers) db.exec(sql);
+	}
+	function replayRow(db, [stmt, id, , move], depth) {
+		ownEffect(db, () => runRow(db, stmt, id), depth);
+		if (move) ownEffect(db, () => own(db.exec(move)), depth);
+	}
+	function ownEffect(db, run, depth) {
+		const mark = undoSeq(db);
+		run();
+		const made = readRows(db, mark);
+		if (!made.length) return;
+		// Newest first. SQLite runs the actions before the AFTER triggers of the row that started them, so the first row is
+		// the statement's own, also when an action changed that same row. The others are what the actions did.
+		if (made.length > 1 && depth >= REPLAY_DEPTH_MAX) throw new Error('foreign key actions go too deep to be put back');
+		for (const row of made.slice(1)) replayRow(db, row, depth + 1);
+		own(db.exec('DELETE FROM _wp_undo WHERE seq > ?', mark));
+	}
+	// The log rows after seq as [stmt, seq, req, move], newest first.
+	function readRows(db, seq, detail = false) {
 		// Pass oversized legacy inverses to the parser as bytes. New rows
 		// contain only a short statement, never the values it restores.
 		const raw = db.exec(`SELECT CASE WHEN octet_length(sql) >= 100000 THEN CAST(sql AS BLOB) ELSE sql END, seq${detail ? ', req' : ''} FROM _wp_undo WHERE seq > ? ORDER BY seq DESC`, seq).raw();
@@ -583,6 +648,13 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			if (text && stmt.endsWith(WIDE_ROW)) pending = row;
 		}
 		if (pending) throw new Error('Missing undo overflow');
+		return rows;
+	}
+	// Undo every change after seq, newest first, in one storage transaction.
+	// faultable: the frame rollback and the recovery only (#809's seam, fault-inject.mjs); a PHP ROLLBACK never.
+	// stay (#4862): logging goes on after the undo (a PHP ROLLBACK inside a frame).
+	function undoTo(db, storage, seq, detail = false, faultable = false, stay = false) {
+		const rows = readRows(db, seq, detail);
 		if (detail) lastUndone = rows.map(([stmt, , req]) => ({ ...undoShape(stmt), req: req ?? null }));
 		// #794 review: the stored active flag goes off INSIDE the transaction (the triggers must not log the undo
 		// itself). An undo that fails takes it back with everything else, so a recovery still sees the open frame.
@@ -1631,6 +1703,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				return { ok: false, error: String((e && e.message) || e) };
 			}
 		},
+		/** #5194: true until recover() succeeded in this object. */
+		recoveryPending: () => !recovered,
 		/** Once per isolate, before anything reads the database: undo what an isolate that died left open. */
 		recover(db, storage) {
 			if (recovered) return null;
@@ -1673,7 +1747,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			let r2 = [];
 			// #4997: one transaction. In parts, a failed restore left the undo done, so the next recovery took the dead run
 			// for one that ended at a point: it named the row 'ended-at-reset' and handed over no files to delete.
-			atOnce(storage, () => {
+			const back = () => atOnce(storage, () => {
 				// #5037: the request that wrote the rows of this log. Another row that is still 'open' is an older request's.
 				writer = db.exec('SELECT req FROM _wp_undo_state WHERE id = 1').one().req;
 				n = undoTo(db, null, 0, true, true);
@@ -1701,6 +1775,24 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				}
 				for (const r of dropped) keptForDropped(db, r);
 			});
+			repaired = null;
+			try {
+				back();
+			} catch (e) {
+				// #5194: the repair could not be made (keys that stayed on, and a child without a rowid, a chain too deep, or a
+				// full database). A closed site is worse than the replay of the earlier releases: run that, and say which tables.
+				// Only where the transaction took the first try back.
+				if (!repaired || !(storage && typeof storage.transactionSync === 'function')) throw e;
+				log({ m: 'replay-actions-not-repaired', tables: repaired.slice(0, 8), error: String((e && e.message) || e).slice(0, 160) });
+				req = null;
+				r2 = [];
+				asMain = true;
+				try {
+					back();
+				} finally {
+					asMain = false;
+				}
+			}
 			if (r2.length) owedFiles = { undone: n, req, r2 }; // the log is off now: a retry would not find the list again
 			const relabeled = relabelEnded(db);
 			const rebuilt = migrateUndo(db, storage);

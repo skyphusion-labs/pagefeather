@@ -2311,12 +2311,13 @@ test('#4862 the statement count of a request is as before: the active flag is se
 		u.end(db, db.storage);
 		counted[name] = n;
 	}
-	// Measured on main before the fix (89e0ed91): the same numbers. 'ddl' is one more: its mark reads the undo sequence (#4863).
+	// Measured on main before the fix (89e0ed91): the same numbers. 'ddl' is one more: its mark reads the undo sequence (#4863). A replay is one
+	// more: it reads which tables have a foreign key action (#5194).
 	assert.deepEqual(counted, {
-		'begin': 50, 'begin that opens the frame': 44, 'commit': 46, 'commit of the first transaction': 40, 'ddl': 59,
-		'rollback': 50, 'rollback with no write before': 44, 'savepoint and rollback_to': 55, 'release': 51,
+		'begin': 51, 'begin that opens the frame': 45, 'commit': 46, 'commit of the first transaction': 40, 'ddl': 59,
+		'rollback': 51, 'rollback with no write before': 45, 'savepoint and rollback_to': 56, 'release': 52,
 		'commit point': 49, 'commit point in a transaction': 56, 'commit after a commit point': 52,
-		'rollback after a commit point': 60,
+		'rollback after a commit point': 61,
 	});
 });
 
@@ -2558,4 +2559,324 @@ test('#4887 a frame table that cannot be read gives a state that proves nothing,
 	raw.exec('CREATE TABLE IF NOT EXISTS _wp_frame_mark (req TEXT PRIMARY KEY)');
 	raw.exec("INSERT OR IGNORE INTO _wp_frame_mark (req) VALUES ('r1')");
 	assert.equal(u.status(unread('_wp_frame'), 'r1')?.state, 'files-left', 'a known mark');
+});
+
+// pagefeather#5194: a rollback must not delete or change a row that the request did not touch. With foreign keys on, a
+// replayed statement also runs their actions; the replay puts back what they did.
+function fkSite(schema, orphans = []) {
+	const s = objectSql();
+	for (const q of schema) s.db.exec(q);
+	s.db.exec('PRAGMA foreign_keys = OFF'); // an orphan of an earlier request, as FOREIGN_KEY_CHECKS = 0 or an import leaves it
+	for (const q of orphans) s.db.exec(q);
+	s.db.exec('PRAGMA foreign_keys = ON');
+	s.storage.sync = async () => {};
+	return s;
+}
+const table = (db, name) => [...db.exec(`SELECT * FROM ${name} ORDER BY 1`).raw()].map((r) => [...r]);
+const dump = (db, names) => Object.fromEntries(names.map((n) => [n, table(db, n)]));
+const fkCount = (db, q) => db.exec(q).one().n;
+const logRows = (db) => fkCount(db, 'SELECT COUNT(*) AS n FROM _wp_undo');
+const keys = (db) => db.exec('PRAGMA foreign_keys').one().foreign_keys;
+const nextIsolate = async (s) => {
+	const n = isolate();
+	await txnRecover(s.db, s.storage, () => n.u, async () => true);
+	return n;
+};
+const notRepaired = (logs) => logs.filter((l) => l.m === 'replay-actions-not-repaired');
+
+const orphanSchema = (action) => [
+	'CREATE TABLE par (id INTEGER PRIMARY KEY)',
+	`CREATE TABLE chi (id INTEGER PRIMARY KEY, par_id INTEGER REFERENCES par (id) ${action}, v TEXT)`,
+	'CREATE TABLE gra (id INTEGER PRIMARY KEY, chi_id INTEGER REFERENCES chi (id) ON DELETE CASCADE)',
+	'INSERT INTO par VALUES (1)',
+	"INSERT INTO chi VALUES (1, 1, 'kept')",
+];
+const ORPHANS = ["INSERT INTO chi (id, par_id, v) VALUES (2, 9, 'orphan')", "INSERT INTO chi (id, par_id, v) VALUES (4, 8, 'orphan')", 'INSERT INTO gra VALUES (1, 2)'];
+const FK_TABLES = ['par', 'chi', 'gra'];
+const FK_CASES = [
+	['ON DELETE CASCADE', 'INSERT INTO par VALUES (9)'],
+	['ON DELETE SET NULL', 'INSERT INTO par VALUES (9)'],
+	['ON UPDATE CASCADE', 'UPDATE par SET id = 9 WHERE id = 1'],
+];
+const FK_PATHS = {
+	'failed request': (s, u, write) => {
+		u.arm(s.db, 'r1');
+		run(u, s.db, write);
+		u.rollbackFrame(s.db, s.storage);
+	},
+	'PHP ROLLBACK': (s, u, write) => {
+		u.arm(s.db, 'r1');
+		assert.equal(u.txnOp(s.db, s.storage, { op: 'begin' }).ok, true);
+		run(u, s.db, write);
+		assert.equal(u.txnOp(s.db, s.storage, { op: 'rollback' }).ok, true);
+		u.end(s.db, s.storage);
+	},
+	'cron run': (s, u, write) => {
+		u.arm(s.db, 'cron-1');
+		u.cronLeg(s.storage);
+		run(u, s.db, write);
+		u.rollbackFrame(s.db, s.storage);
+	},
+	'ended run': (s, u, write) => {
+		u.arm(s.db, 'r1');
+		run(u, s.db, write);
+		u.rollbackFrame(s.db, s.storage, { ended: true });
+	},
+	'dead isolate, foreign keys off': async (s, u, write) => {
+		u.arm(s.db, 'r1');
+		run(u, s.db, write);
+		const n = await nextIsolate(s);
+		assert.deepEqual(notRepaired(n.logs), []);
+	},
+	'dead isolate, foreign keys on': (s, u, write) => {
+		u.arm(s.db, 'r1');
+		run(u, s.db, write);
+		const n = isolate();
+		n.u.recover(s.db, s.storage);
+		assert.deepEqual(notRepaired(n.logs), []);
+	},
+};
+
+for (const [action, write] of FK_CASES) {
+	test(`#5194 ${action}: no path of a rollback changes a row that the request did not touch`, async () => {
+		for (const [path, act] of Object.entries(FK_PATHS)) {
+			const s = fkSite(orphanSchema(action), ORPHANS);
+			const before = dump(s.db, FK_TABLES);
+			await act(s, isolate().u, write);
+			assert.deepEqual(dump(s.db, FK_TABLES), before, path);
+			assert.equal(logRows(s.db), 0, path);
+			assert.equal(keys(s.db), 1, path);
+		}
+	});
+}
+
+test('#5194 a row that points to itself, in a table that points to itself', () => {
+	const schema = [
+		'CREATE TABLE s (id INTEGER PRIMARY KEY, p INTEGER REFERENCES s (id) ON DELETE CASCADE ON UPDATE CASCADE)',
+		'INSERT INTO s VALUES (1, 1)',
+	];
+	for (const write of ['DELETE FROM s WHERE id = 1', 'UPDATE s SET id = 5 WHERE id = 1', 'UPDATE s SET id = 9 WHERE id = 1', 'INSERT INTO s VALUES (9, NULL)', 'INSERT INTO s VALUES (9, 9)']) {
+		const s = fkSite(schema, ['INSERT INTO s VALUES (2, 9)', 'INSERT INTO s VALUES (3, 2)']);
+		const before = table(s.db, 's');
+		const { u, logs } = isolate();
+		u.arm(s.db, 'r1');
+		run(u, s.db, write);
+		u.rollbackFrame(s.db, s.storage);
+		assert.deepEqual(table(s.db, 's'), before, write);
+		assert.equal(logRows(s.db), 0, write);
+		assert.deepEqual(notRepaired(logs), [], write);
+	}
+});
+
+test('#5194 a row that the request changed itself and that an action of the replay changes again', () => {
+	const change = "UPDATE chi SET v = 'mine' WHERE id = 2";
+	const parent = 'INSERT INTO par VALUES (9)';
+	for (const action of ['ON DELETE CASCADE', 'ON DELETE SET NULL']) {
+		for (const writes of [[change, parent], [parent, change]]) {
+			const s = fkSite(orphanSchema(action), ORPHANS);
+			const before = dump(s.db, FK_TABLES);
+			const { u } = isolate();
+			u.arm(s.db, 'r1');
+			for (const w of writes) run(u, s.db, w);
+			u.rollbackFrame(s.db, s.storage);
+			assert.deepEqual(dump(s.db, FK_TABLES), before, `${action}: ${writes[0]}`);
+		}
+	}
+});
+
+test('#5194 ROLLBACK TO takes back only what came after the savepoint, and the log rows before it stay', () => {
+	const s = fkSite(orphanSchema('ON DELETE CASCADE'), ORPHANS);
+	const before = dump(s.db, FK_TABLES);
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	assert.equal(u.txnOp(s.db, s.storage, { op: 'begin' }).ok, true);
+	run(u, s.db, 'INSERT INTO par VALUES (8)');
+	const atSavepoint = dump(s.db, FK_TABLES);
+	const logged = logRows(s.db);
+	assert.equal(u.txnOp(s.db, s.storage, { op: 'savepoint', name: 'p' }).ok, true);
+	run(u, s.db, 'INSERT INTO par VALUES (9)');
+	assert.equal(u.txnOp(s.db, s.storage, { op: 'rollback_to', name: 'p' }).ok, true);
+	assert.deepEqual(dump(s.db, FK_TABLES), atSavepoint);
+	assert.equal(logRows(s.db), logged);
+	assert.equal(u.txnOp(s.db, s.storage, { op: 'rollback' }).ok, true);
+	assert.deepEqual(dump(s.db, FK_TABLES), before);
+});
+
+test('#5194 a cascade of three levels', () => {
+	const schema = ['CREATE TABLE a (id INTEGER PRIMARY KEY)'];
+	for (const [name, on] of [['b', 'a'], ['c', 'b'], ['d', 'c']]) schema.push(`CREATE TABLE ${name} (id INTEGER PRIMARY KEY, up INTEGER REFERENCES ${on} (id) ON DELETE CASCADE)`);
+	const s = fkSite(schema, ['INSERT INTO b VALUES (1, 9)', 'INSERT INTO c VALUES (1, 1)', 'INSERT INTO d VALUES (1, 1)']);
+	const before = dump(s.db, ['a', 'b', 'c', 'd']);
+	const { u, logs } = isolate();
+	u.arm(s.db, 'r1');
+	run(u, s.db, 'INSERT INTO a VALUES (9)');
+	u.rollbackFrame(s.db, s.storage);
+	assert.deepEqual(dump(s.db, ['a', 'b', 'c', 'd']), before);
+	assert.deepEqual(notRepaired(logs), []);
+});
+
+// t0 <- t1 <- ... : the key of each table is a foreign key to the one before, so one UPDATE runs every level.
+function chain(levels) {
+	const names = Array.from({ length: levels + 1 }, (_, i) => 't' + i);
+	const schema = ['CREATE TABLE t0 (id INTEGER PRIMARY KEY)', 'INSERT INTO t0 VALUES (1)'];
+	for (let i = 1; i <= levels; i++) schema.push(`CREATE TABLE t${i} (id INTEGER PRIMARY KEY REFERENCES t${i - 1} (id) ON UPDATE CASCADE)`, `INSERT INTO t${i} VALUES (1)`);
+	return { names, s: fkSite(schema) };
+}
+
+test('#5194 actions too deep to be put back: the answer is not "rolled back", and the next recovery does it', async () => {
+	for (const [levels, fits] of [[8, true], [19, false]]) {
+		const { names, s } = chain(levels);
+		const before = dump(s.db, names);
+		const { u } = isolate();
+		u.arm(s.db, 'r1');
+		run(u, s.db, 'UPDATE t0 SET id = 2');
+		const written = dump(s.db, names);
+		if (fits) {
+			u.rollbackFrame(s.db, s.storage);
+			assert.deepEqual(dump(s.db, names), before);
+			continue;
+		}
+		assert.throws(() => u.rollbackFrame(s.db, s.storage), /too deep/);
+		assert.deepEqual(dump(s.db, names), written, 'nothing of the failed rollback applied');
+		assert.equal(u.stranded(), true);
+		assert.equal(u.status(s.db, 'r1').state, 'open');
+		await txnRecover(s.db, s.storage, () => u, async () => true);
+		assert.equal(u.stranded(), false);
+		assert.deepEqual(dump(s.db, names), before);
+		assert.equal(u.status(s.db, 'r1').state, 'rolled-back');
+		assert.equal(keys(s.db), 1);
+	}
+});
+
+test('#5194 a PHP ROLLBACK that cannot be repaired answers an error', () => {
+	const { names, s } = chain(19);
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	assert.equal(u.txnOp(s.db, s.storage, { op: 'begin' }).ok, true);
+	run(u, s.db, 'UPDATE t0 SET id = 2');
+	const written = dump(s.db, names);
+	const reply = u.txnOp(s.db, s.storage, { op: 'rollback' });
+	assert.equal(reply.ok, false);
+	assert.match(reply.error, /too deep/);
+	assert.deepEqual(dump(s.db, names), written);
+});
+
+test('#5194 a recovery that keeps the keys on and cannot repair replays as before and names the tables', () => {
+	const { s } = chain(19);
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	run(u, s.db, 'UPDATE t0 SET id = 2');
+	const n = isolate();
+	n.u.recover(s.db, s.storage);
+	assert.equal(n.u.stranded(), false);
+	assert.equal(logRows(s.db), 0);
+	assert.equal(n.u.status(s.db, 'r1').state, 'rolled-back');
+	assert.equal(notRepaired(n.logs).length, 1);
+	assert.ok(notRepaired(n.logs)[0].tables.includes('t1'));
+});
+
+test('#5194 a child without a rowid: a live rollback refuses, the recovery does not', () => {
+	const schema = [
+		'CREATE TABLE par (id INTEGER PRIMARY KEY)',
+		'CREATE TABLE bare (k INTEGER PRIMARY KEY, par_id INTEGER REFERENCES par (id) ON DELETE CASCADE) WITHOUT ROWID',
+		'CREATE TABLE other (id INTEGER PRIMARY KEY)',
+	];
+	const s = fkSite(schema, ['INSERT INTO bare VALUES (1, 9)']);
+	const a = isolate();
+	a.u.arm(s.db, 'r1');
+	run(a.u, s.db, 'INSERT INTO other VALUES (1)');
+	a.u.rollbackFrame(s.db, s.storage); // the log cannot reach the child
+	assert.deepEqual(table(s.db, 'other'), []);
+	a.u.arm(s.db, 'r2');
+	run(a.u, s.db, 'INSERT INTO par VALUES (9)');
+	assert.throws(() => a.u.rollbackFrame(s.db, s.storage), /bare.*no rowid/);
+	assert.deepEqual(table(s.db, 'bare'), [[1, 9]]);
+	const n = isolate();
+	n.u.recover(s.db, s.storage);
+	assert.equal(n.u.stranded(), false);
+	assert.deepEqual(table(s.db, 'par'), []);
+	assert.ok(notRepaired(n.logs)[0].tables.includes('bare'));
+});
+
+test('#5194 a trigger of the site does not run over the values that the replay puts back, and it stays', () => {
+	const schema = [
+		...orphanSchema('ON DELETE CASCADE'),
+		'ALTER TABLE chi ADD COLUMN t TEXT',
+		"CREATE TRIGGER touched AFTER UPDATE ON chi BEGIN UPDATE chi SET t = 'now' WHERE rowid = NEW.rowid; END",
+	];
+	const s = fkSite(schema, ORPHANS);
+	const before = dump(s.db, FK_TABLES);
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	run(u, s.db, "UPDATE chi SET v = 'mine' WHERE id = 2");
+	run(u, s.db, 'INSERT INTO par VALUES (9)');
+	u.rollbackFrame(s.db, s.storage);
+	assert.deepEqual(dump(s.db, FK_TABLES), before);
+	assert.equal(fkCount(s.db, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name = 'touched'"), 1);
+});
+
+test('#5194 a nearly full database: the rollback or the next recovery puts the request back', async () => {
+	const s = fkSite(orphanSchema('ON DELETE CASCADE'), ["INSERT INTO chi VALUES (2, 9, printf('%.*c', 200000, 'x'))"]);
+	const before = dump(s.db, FK_TABLES);
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	run(u, s.db, 'INSERT INTO par VALUES (9)');
+	s.raw.exec(`PRAGMA max_page_count = ${s.raw.prepare('PRAGMA page_count').get().page_count}`);
+	try {
+		u.rollbackFrame(s.db, s.storage);
+	} catch {
+		await txnRecover(s.db, s.storage, () => u, async () => true);
+	}
+	assert.deepEqual(dump(s.db, FK_TABLES), before);
+	assert.equal(logRows(s.db), 0);
+	assert.equal(u.stranded(), false);
+});
+
+test('#5194 a stop at any statement of the replay, then a second recovery', async () => {
+	let stops = 0;
+	for (let fail = 0; ; fail++) {
+		const s = fkSite(orphanSchema('ON DELETE CASCADE'), ORPHANS);
+		const before = dump(s.db, FK_TABLES);
+		const { u } = isolate();
+		u.arm(s.db, 'r1');
+		run(u, s.db, 'INSERT INTO par VALUES (9)');
+		const exec = s.db.exec;
+		let n = 0;
+		let stopped = false;
+		s.db.exec = (...q) => {
+			if (n++ === fail) {
+				stopped = true;
+				throw new Error('database or disk is full: SQLITE_FULL');
+			}
+			return exec(...q);
+		};
+		try {
+			u.rollbackFrame(s.db, s.storage);
+		} catch (e) {
+			assert.match(e.message, /SQLITE_FULL/);
+		}
+		s.db.exec = exec;
+		await nextIsolate(s);
+		assert.deepEqual(dump(s.db, FK_TABLES), before, `stopped at statement ${fail}`);
+		assert.equal(logRows(s.db), 0, `stopped at statement ${fail}`);
+		if (!stopped) break;
+		stops++;
+	}
+	assert.ok(stops > 20, `${stops} statements`);
+});
+
+test('#5194 no action in the schema: the replay makes one read more, and nothing else', () => {
+	const s = fkSite(['CREATE TABLE par (id INTEGER PRIMARY KEY)', 'CREATE TABLE chi (id INTEGER PRIMARY KEY, par_id INTEGER REFERENCES par (id))']);
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	run(u, s.db, 'INSERT INTO par VALUES (9)');
+	const exec = s.db.exec;
+	const seen = [];
+	s.db.exec = (q, ...p) => {
+		seen.push(q);
+		return exec(q, ...p);
+	};
+	u.rollbackFrame(s.db, s.storage);
+	assert.equal(seen.filter((q) => q.includes("LIKE '%REFERENCES%'")).length, 1);
+	assert.deepEqual(seen.filter((q) => /^PRAGMA foreign_keys\b|^DROP TRIGGER/.test(q)), []);
 });

@@ -11,7 +11,7 @@
 //   deleteFrameR2, withPhp, noteFailure   callbacks: they stay in index.js (R2 and run control are later steps).
 //   stats    the isolate counters object (mutated, never rebound).
 import { runBound } from '../db-lifecycle.mjs';
-import { createUndoLog, isDdl, statementKind } from '../undo-log.mjs';
+import { createUndoLog, isDdl, statementKind, actionTables } from '../undo-log.mjs';
 import { acknowledgedLine } from '../write-loss.mjs';
 import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } from '../fault-inject.mjs';
 import { objectCacheDrop, ocReqForget } from './object-cache.mjs';
@@ -113,7 +113,15 @@ export function txnOp(db, storage, op, undo) {
 }
 export async function txnRecover(db, storage, undo, deleteFrameR2) {
 	try {
-		const r = undo().recover(db, storage);
+		const log = undo();
+		// #5194: the recovery replays with foreign keys off where it can, so that no action runs at all.
+		const off = replayMeetsActions(db, storage, log) && (await keysOffForRecovery(db, storage, log));
+		let r;
+		try {
+			r = log.recover(db, storage);
+		} finally {
+			if (off) await foreignKeysOn(db, storage);
+		}
 		// #4997: in the PhpRuntime constructor dbState has no database yet, so the label is set on this one.
 		if (r && r.r2 && r.r2.length && (await deleteFrameR2(r.req, r.r2))) undo().r2Deleted(db, r.req); // #1039: the dead request's files go with its rows
 		return r;
@@ -349,6 +357,30 @@ async function foreignKeysOn(db, storage) {
 		console.error(JSON.stringify({ m: 'sql-list', onFailed: String((e && e.message) || e).slice(0, 200) }));
 	}
 	resetObject(storage);
+	return false;
+}
+// #5194: a recovery is due, its log is open, and the database has a foreign key action. No log table: no.
+function replayMeetsActions(db, storage, log) {
+	if (typeof storage?.sync !== 'function' || !log.recoveryPending?.()) return false;
+	try {
+		if ([...db.exec('SELECT active FROM _wp_undo_state WHERE id = 1').raw()][0]?.[0] !== 1) return false;
+		return actionTables(db).length > 0;
+	} catch {
+		return false; // recover() reads it again, and reports what is wrong
+	}
+}
+// True when foreign keys are off now, and were on before. Otherwise they stay on, and the replay repairs the actions.
+async function keysOffForRecovery(db, storage, log) {
+	try {
+		await storage.sync(); // SQLite ignores the PRAGMA while a write is not yet committed
+		if (!log.recoveryPending() || keysOff.has(storage) || foreignKeys(db) !== 1) return false;
+		keysOff.add(storage);
+		db.exec('PRAGMA foreign_keys = OFF');
+		if (foreignKeys(db) === 0) return true;
+	} catch (e) {
+		console.error(JSON.stringify({ m: 'txn', keysNotOff: String((e && e.message) || e).slice(0, 200) }));
+	}
+	if (keysOff.has(storage)) await foreignKeysOn(db, storage);
 	return false;
 }
 /**
