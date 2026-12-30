@@ -126,7 +126,7 @@ COLD=${REMOTE_E2E_COLD:-0}
 # The boot request's fetch ceiling for the cold default (#2136). History of bootRfN (the boot request) on opcache-build:
 #   272, 265, 265  run 48961037854, attempts 1 to 3, 68 to 69 distinct packs; the ceiling was 320 (worst plus about 18 percent)
 #   307            PR #5074 (WooCommerce 11.2.3), 85 packs
-#   321, 324       runs 52704713447 and 52708938332 (WooCommerce 11.4.2), 91 packs
+#   321, 324, 321  runs 52704713447, 52708938332 and 52711668638 (WooCommerce 11.4.2), 91 packs
 # 357 is the worst (324) plus about 10 percent. A local FILE_TRACE of the boot request (2026-12-30) shows that the
 # growth with 11.4.2 is WooCommerce's own: the boot reads fewer files
 # (1496, was 1541) but more compiled bytes (60.5 MB, was 56.9 MB, uncompressed). The rest of the fetches are packs
