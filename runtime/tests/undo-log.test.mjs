@@ -1623,7 +1623,8 @@ test('#1039 a commit point forgets the keys before it (a kept row may point at t
 	run(a.u, db, "INSERT INTO t (v) VALUES ('B')");
 	const rb = a.u.rollbackFrame(db, storage);
 	assert.deepEqual(ids(db), ['seed', 'A'], 'only the segment after the point is undone');
-	assert.deepEqual(rb.r2, ['uploads/after.png'], 'and only the file made after the point is named');
+	assert.deepEqual(rb.r2, [], 'a file made after the point is not named either: a kept row can come to name it (#4997)');
+	assert.equal(a.u.status(db, 'u4').state, 'files-left');
 });
 
 test('#1039 nothing is recorded unarmed or with frames off; the record table has no undo trigger', () => {

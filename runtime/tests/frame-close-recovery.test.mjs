@@ -931,6 +931,7 @@ test('#5037 a recovery does not take the row of another request, its files or gi
 	await endedAfterPoint(s, {}); // A's row stays 'open' with its record, as before this fix
 	s.u.end(s.db, null); // memory only: no frame row changes for a later run
 	s.db.exec("UPDATE _wp_frame SET state = 'open' WHERE req = 'A'");
+	s.db.exec('CREATE TABLE IF NOT EXISTS _wp_frame_r2 (req TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (req, key))'); // #4997: a file made after a point is not recorded
 	s.db.exec("INSERT OR IGNORE INTO _wp_frame_r2 (req, key) VALUES ('A', 'uploads/a.jpg')");
 	const { next, out } = await otherRunRecovers(s);
 	assert.equal(out.req, null);

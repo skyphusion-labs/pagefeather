@@ -323,3 +323,16 @@ test('#4997 cron runs that only delete files keep the frame history at its limit
 	}
 	assert.ok(s.db.exec('SELECT COUNT(*) AS n FROM _wp_frame').one().n <= 32);
 });
+
+// The rows that a commit point kept can name a file made later: a rename of the request's own file, then a row.
+test('#4997 a new file after a commit point that kept rows marks the request and is not recorded', async () => {
+	const s = site({});
+	await s.first.put('tmp');
+	s.first.write('row');
+	await s.first.move('tmp', 'final');
+	await s.first.put('later');
+	s.first.write('later');
+	assert.deepEqual(s.first.u.r2Keys(s.db, 'r1'), []);
+	await s.first.rollback();
+	assert.deepEqual([...s.files.keys()].sort(), ['final', 'later']);
+});

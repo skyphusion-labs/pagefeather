@@ -280,6 +280,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	let frameOpen = false;
 	let frameStorage = null;
 	let points = 0;
+	let boundaryPoints = 0; // #4997: the points at the last job boundary of a cron run, whose job runs again from there
 	let sentOutside = false; // #4543
 	let legStorage = null; // #4568: the storage of a cron run's frame, or null
 	let held = false; // #4568: the run sent something, so no frame opens until its next job
@@ -848,6 +849,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				if (!noTable(e)) log({ m: 'frame-row-forget-failed', error: String((e && e.message) || e).slice(0, 160) });
 			}
 			points = 0;
+			boundaryPoints = 0;
 			kinds = [];
 			deferred = [];
 			sentOutside = false;
@@ -865,7 +867,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		},
 		/** #4568: the run starts its next job, so its next write opens a frame again. A PHP transaction open now keeps the hold. */
 		cronBoundary() {
-			if (!txnFrames) held = false; // held is set only in a cron run, so a page request is not affected
+			if (!txnFrames) {
+				held = false; // held is set only in a cron run, so a page request is not affected
+				boundaryPoints = points;
+			}
 		},
 		/** #4543: true after this request sent something that a rollback cannot undo (an outbound write, an R2 copy or delete). */
 		sentOutside: () => sentOutside,
@@ -1001,6 +1006,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			if (!framesOn() || !armedReq || held || stranded) return false;
 			if (isDeployOwned(key)) return false; // never recorded, so never named for deletion
 			if (r2MarkedOf(db, armedReq)) return false; // #4997: no file of a marked request is deleted, so none is recorded
+			if (points > boundaryPoints) {
+				storeMark(db); // #4997: a row that a point kept may come to name this file, so no rollback deletes it
+				return false;
+			}
 			own(db.exec(R2_DDL));
 			own(db.exec('INSERT OR IGNORE INTO _wp_frame_r2 (req, key) VALUES (?, ?)', armedReq, String(key)));
 			return true;
