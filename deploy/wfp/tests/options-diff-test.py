@@ -2,6 +2,7 @@
 """deploy/wfp/options-diff.py (#794): offline, on synthetic snapshots in the format db-snapshot.mjs writes (dumpTo's
 NDJSON, gzipped). Checked once by hand on two real /_dbexport dumps of a local site (the PR body).
 Run: python3 -I deploy/wfp/tests/options-diff-test.py"""
+import base64
 import gzip
 import json
 import os
@@ -153,6 +154,23 @@ rc, _, _ = run(a)
 check("one file and no directory is a usage error, exit 2", rc == 2, str(rc))
 
 shutil.rmtree(d, ignore_errors=True)
+# pagefeather#5156: a TEXT value that is not UTF-8 comes as CAST(? AS TEXT) with its bytes.
+cast = "INSERT INTO `wp_options` (`option_id`, `option_name`, `option_value`, `autoload`) VALUES (1, ?, CAST(? AS TEXT), ?)"
+made = [snap(os.path.join(e, "%s.ndjson.gz" % h), [], extra=({"sql": cast, "params": ["bytes_row", {"$b": base64.b64encode(bytes.fromhex(h)).decode()}, "no"]},))
+        for h in ("41C3", "41ED")]
+rc, out, err = run(*made)
+check("two values with other bad bytes are a change, each byte shown", rc == 0 and "\\xc3" in out and "\\xed" in out, out + err)
+
+# A bad byte is not equal to the text that show() writes for it.
+plain = snap(os.path.join(e, "plain.ndjson.gz"), [(1, "bytes_row", "A\\xc3", "no")])
+rc, out, err = run(plain, made[0])
+check("a bad byte and the same four characters as text are a change", rc == 0 and "changed 1," in out, out + err)
+# A name with a bad byte is written, and does not stop the tool.
+named = [snap(os.path.join(e, "n%s.ndjson.gz" % v), [], extra=({"sql": cast.replace("?, CAST(? AS TEXT)", "CAST(? AS TEXT), ?"),
+                                                                "params": [{"$b": base64.b64encode(b"row\xc3").decode()}, v, "no"]},)) for v in ("1", "2")]
+rc, out, err = run(*named)
+check("a name with a bad byte is written", rc == 0 and "row\\xc3" in out, out + err)
+
 shutil.rmtree(e, ignore_errors=True)
 print("options-diff-test: %d failing" % len(fails))
 sys.exit(1 if fails else 0)

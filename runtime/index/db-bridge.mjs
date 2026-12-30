@@ -479,10 +479,101 @@ const taggedColumn = (id) => `CASE typeof(${id}) WHEN 'integer' THEN 'n'||${id} 
 	+ `WHEN 'real' THEN CASE ${id} WHEN 9e999 THEN 'n9e999' WHEN -9e999 THEN 'n-9e999' ELSE ${id} END ELSE ${id} END`;
 // The rows of one page. The CTE has one reference, so SQLite reads the table through it and does not copy it. Its
 // name must not be the name of the table, which would make it refer to itself.
-function pageSelect(table, width) {
+// With bytes, a TEXT value of those columns comes as a BLOB of its stored bytes (see readPage).
+function pageSelect(table, width, bytes) {
 	const cte = table.toLowerCase() === '_pf_page' ? '_pf_rows' : '_pf_page';
 	const alias = Array.from({ length: width }, (_, i) => `c${i}`);
-	return `WITH ${cte}(${alias.join(',')}) AS (SELECT * FROM ${quoteId(table)}) SELECT ${alias.map(taggedColumn).join(', ')} FROM ${cte} LIMIT ? OFFSET ?`;
+	const column = (id, i) => (bytes?.has(i) ? `CASE typeof(${id}) WHEN 'text' THEN CAST(${id} AS BLOB) ELSE ${taggedColumn(id)} END` : taggedColumn(id));
+	return `WITH ${cte}(${alias.join(',')}) AS (SELECT * FROM ${quoteId(table)}) SELECT ${alias.map(column).join(', ')} FROM ${cte} LIMIT ? OFFSET ?`;
+}
+// #5156: D1 and the Durable Object give a TEXT value that is not valid UTF-8 as a string with U+FFFD in place of the
+// bad bytes, and CAST(x AS BLOB) gives the bytes as they are stored. A row with such a string is read a second time,
+// with those columns as bytes, in groups of READ_AGAIN bytes at most: an object has 128 MB, so the page is not read
+// twice. The second read is used only if each row of it agrees with the first: every other value is the same, and the
+// bytes read as the same string. A value that has other bytes than its string is then sent as CAST(? AS TEXT). A
+// U+FFFD that is stored as such stays a string.
+const LOSSY = '\uFFFD';
+export const READ_AGAIN = 1 << 20;
+const UTF8 = new TextDecoder('utf-8', { ignoreBOM: true });
+const UTF8_BYTES = new TextEncoder();
+const bytesOf = (v) => (v instanceof ArrayBuffer ? new Uint8Array(v) : new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+const isBytes = (v) => v !== null && typeof v === 'object';
+const sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const sameCell = (a, b) => Object.is(a, b) || (isBytes(a) && isBytes(b) && sameBytes(bytesOf(a), bytesOf(b)));
+const isLossy = (v) => typeof v === 'string' && v[0] === 't' && v.includes(LOSSY);
+const sizeOf = (row) => row.reduce((n, v) => n + (typeof v === 'string' ? v.length : isBytes(v) ? v.byteLength : 8), 0);
+// Puts { text: bytes } in place of each string of rows[from..] that does not say its bytes, if every row of `again`
+// agrees. Returns null, or the column where the two reads do not agree; then no row is changed.
+function takeStoredText(rows, from, again, columns) {
+	const found = [];
+	for (let r = 0; r < again.length; r++) {
+		const row = rows[from + r];
+		for (let i = 0; i < row.length; i++) {
+			const first = row[i];
+			const second = again[r][i];
+			if (!columns.has(i) || typeof first !== 'string' || first[0] !== 't') {
+				if (!sameCell(first, second)) return i;
+				continue;
+			}
+			const text = first.slice(1);
+			if (!isBytes(second) || UTF8.decode(bytesOf(second)) !== text) return i;
+			if (!sameBytes(bytesOf(second), UTF8_BYTES.encode(text))) found.push([row, i, bytesOf(second)]);
+		}
+	}
+	for (const [row, i, text] of found) row[i] = { text };
+	return null;
+}
+// The next rows to read again, from a row with such a string: [from, end, columns]. It ends at such a row, too.
+function nextGroup(rows, start, budget) {
+	let from = start;
+	while (from < rows.length && !rows[from].some(isLossy)) from++;
+	if (from === rows.length) return null;
+	const columns = new Set();
+	let end = from;
+	for (let r = from, size = 0; r < rows.length; r++) {
+		size += sizeOf(rows[r]);
+		if (r > from && size > budget) break;
+		let lossy = false;
+		rows[r].forEach((v, i) => { if (isLossy(v)) { columns.add(i); lossy = true; } });
+		if (lossy) end = r + 1;
+	}
+	return [from, end, columns];
+}
+// Returns null, or { column, changed } for the first group that does not agree.
+async function readStoredText(q, name, width, off, rows, budget) {
+	for (let group = nextGroup(rows, 0, budget); group; group = nextGroup(rows, group[1], budget)) {
+		const [from, end, columns] = group;
+		const window = [end - from, off + from];
+		const again = (await q(pageSelect(name, width, columns), window)).rows;
+		const column = again.length === end - from ? takeStoredText(rows, from, again, columns) : columns.values().next().value;
+		if (column === null) continue;
+		// A write on D1 between the two reads does this too. Read once more as the first time, to tell which it was.
+		const now = (await q(pageSelect(name, width), window)).rows;
+		const changed = now.length !== end - from || now.some((row, r) => row.some((v, i) => !sameCell(v, rows[from + r][i])));
+		return { column, changed };
+	}
+	return null;
+}
+export async function readPage(q, name, columns, off, budget = READ_AGAIN) {
+	for (let attempt = 0; ; attempt++) {
+		const { rows } = await q(pageSelect(name, columns.length), [DUMP_PAGE, off]);
+		const bad = await readStoredText(q, name, columns.length, off, rows, budget);
+		if (!bad) return rows;
+		// One more try, then stop: no value goes out changed.
+		if (attempt) {
+			throw new Error(`table ${name}, column ${columns[bad.column]}: ` + (bad.changed
+				? 'its rows changed while the export read them; run the export again'
+				: 'it holds a TEXT value that is not valid UTF-8, and its bytes could not be read'));
+		}
+	}
+}
+// A name or a definition with such bytes cannot go into an SQL statement as it is. The export stops.
+async function checkSchemaText(q, sql, rows) {
+	if (!rows.some((row) => row.some((v) => v.includes(LOSSY)))) return;
+	const stored = await q(`SELECT CAST(type AS BLOB), CAST(name AS BLOB), CAST(sql AS BLOB), CAST(tbl_name AS BLOB) ${sql}`);
+	const exact = (row, r) => row.every((v, i) => sameBytes(bytesOf(stored.rows[r][i]), UTF8_BYTES.encode(v)));
+	const bad = stored.rows.length === rows.length ? rows.find((row, r) => !exact(row, r)) : rows[0];
+	if (bad) throw new Error(`${bad[0]} ${bad[1]}: its name or its definition holds bytes that are not valid UTF-8; the export cannot keep them`);
 }
 export function dumpSource(env, from, dbState) {
 	if (from === 'd1') {
@@ -518,7 +609,9 @@ export async function dumpTo(writer, env, from, dbState, progress = () => true, 
 		};
 		// The undo log of real transactions (_wp_undo*: its tables and triggers) is not data:
 		// the target makes its own on the first BEGIN (8l), so it is not in the dump.
-		const master = await q("SELECT type, name, sql, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE '\\_wp\\_undo%' ESCAPE '\\' AND sql IS NOT NULL ORDER BY rowid");
+		const schema = "FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE '\\_wp\\_undo%' ESCAPE '\\' AND sql IS NOT NULL ORDER BY rowid";
+		const master = await q(`SELECT type, name, sql, tbl_name ${schema}`);
+		await checkSchemaText(q, schema, master.rows);
 		// #4984, #5152: the request-frame tables and the table of `wrangler dev` (and anything on one) are not data either.
 		const kept = master.rows.filter((r) => !isDumpSkipped(r[3]) && !isPlatformTable(r[3]));
 		const tables = kept.filter((r) => r[0] === 'table');
@@ -534,13 +627,13 @@ export async function dumpTo(writer, env, from, dbState, progress = () => true, 
 			// column "true" or "false" to column2. Do not use ON 0, it reads every row.
 			const { columns } = await q(`SELECT x.* FROM (SELECT 1) LEFT JOIN ${quoteId(name)} AS x ON 1 LIMIT 1`);
 			const quoted = columns.map(quoteId);
-			const select = pageSelect(name, columns.length);
 			for (let off = 0; ; off += DUMP_PAGE) {
-				const page = await q(select, [DUMP_PAGE, off]);
-				for (const row of page.rows) {
+				const rows = await readPage(q, name, columns, off);
+				for (const row of rows) {
 					const params = [];
 					const values = Array.from(row, (cell) => {
 						if (typeof cell === 'number' && !asParam(cell)) return realLiteral(cell);
+						if (cell && cell.text) { params.push(cell.text); return 'CAST(? AS TEXT)'; } // #5156
 						if (typeof cell !== 'string') { params.push(cell); return '?'; } // NULL, BLOB or such a REAL
 						if (cell[0] === 'n') return cell.slice(1);
 						params.push(cell.slice(1));
@@ -549,8 +642,8 @@ export async function dumpTo(writer, env, from, dbState, progress = () => true, 
 					sqlRow(params);
 					await line({ sql: `INSERT INTO ${quoteId(name)} (${quoted.join(', ')}) VALUES (${values.join(', ')})`, params });
 				}
-				total += page.rows.length;
-				if (page.rows.length < DUMP_PAGE) break;
+				total += rows.length;
+				if (rows.length < DUMP_PAGE) break;
 			}
 		}
 		for (const [, , sql] of kept.filter((r) => r[0] !== 'table' && !early.has(r))) await line({ sql });

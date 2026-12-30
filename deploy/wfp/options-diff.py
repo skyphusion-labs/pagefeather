@@ -34,6 +34,7 @@ value as a name.
 
 Test: deploy/wfp/tests/options-diff-test.py.
 """
+import base64
 import gzip
 import json
 import math
@@ -63,17 +64,25 @@ class SnapshotError(Exception):
 
 def insert_row(cols, values_sql, params):
     """{column: value} of one INSERT of a dump. A new dump writes numbers in VALUES and keeps text, BLOB and NULL
-    as parameters (pagefeather#5084); an old one has a parameter for each column."""
+    as parameters (pagefeather#5084); an old one has a parameter for each column. A TEXT value that is not UTF-8 is
+    CAST(? AS TEXT) with its bytes as a BLOB parameter (pagefeather#5156). Each bad byte is kept as a surrogate, so that the
+    value is equal to no real string; show() writes it as \\xNN."""
+    values_sql = values_sql.replace("CAST(? AS TEXT)", "?text")
     values = re.fullmatch(r'\(((?:[^()]|\([0-9.*-]*\))*)\)\s*;?', values_sql)
     if not values or not isinstance(params, list):
         raise SnapshotError("unsupported options INSERT shape")
     terms = [term.strip() for term in values.group(1).split(",")]
-    if len(terms) != len(cols) or terms.count("?") != len(params):
+    if len(terms) != len(cols) or terms.count("?") + terms.count("?text") != len(params):
         raise SnapshotError("options INSERT column and parameter counts differ")
     row, rest = {}, iter(params)
     for col, term in zip(cols, terms):
         if term == "?":
             row[col] = next(rest)
+        elif term == "?text":
+            value = next(rest)
+            if not (isinstance(value, dict) and isinstance(value.get("$b"), str)):
+                raise SnapshotError("unsupported options INSERT value")
+            row[col] = base64.b64decode(value["$b"]).decode("utf-8", "surrogateescape")
         elif SQL_NUMBER.fullmatch(term):
             row[col] = float(term) if any(c in term for c in ".eE") else int(term)
         elif REAL_PRODUCT.fullmatch(term):
@@ -139,17 +148,27 @@ def must_withhold(name, *values):
 
 def withheld_row(name, id_changed, autoload):
     """A row for an option whose value is withheld: built from its name and metadata ONLY (no value is passed in)."""
-    return {"name": name, "withheld": True, "idChanged": id_changed, "autoload": autoload}
+    return {"name": legible(name), "withheld": True, "idChanged": id_changed, "autoload": autoload}
 
 
 def shown_row(name, id_changed, autoload, old_value, new_value, width):
     """A row for an option judged NOT secret-like (must_withhold false): its values, truncated and escaped."""
-    return {"name": name, "withheld": False, "idChanged": id_changed, "autoload": autoload,
+    return {"name": legible(name), "withheld": False, "idChanged": id_changed, "autoload": autoload,
             "old": None if old_value is None else show(old_value, width),
             "new": None if new_value is None else show(new_value, width)}
 
 
+def legible(s):
+    """s for output: a byte that is not UTF-8 (insert_row) as \\xNN."""
+    try:
+        raw = s.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:   # a lone surrogate from the JSON of the dump
+        raw = s.encode("utf-8", "backslashreplace")
+    return raw.decode("utf-8", "backslashreplace")
+
+
 def show(v, width):
+    v = legible(v)
     s = json.dumps(v, ensure_ascii=True)[1:-1]  # escapes control characters and quotes
     return s if len(s) <= width else s[:width] + "...(%d chars)" % len(v)
 
@@ -227,7 +246,7 @@ def main(argv):
         "changed": [rec(*x) for x in d["changed"]],
         "added": [rec(*x) for x in d["added"]],
         "removed": [rec(*x) for x in d["removed"]],
-        "autoloadOnlyChanged": [{"name": n, "autoload": [x, y]} for n, x, y in d["autoloadChanged"]],
+        "autoloadOnlyChanged": [{"name": legible(n), "autoload": [x, y]} for n, x, y in d["autoloadChanged"]],
         "transientsChanged": d["transients"],
     }
     if as_json:
