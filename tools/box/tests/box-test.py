@@ -26,6 +26,10 @@ LAST = ["(start)", time.time()]
 PHASES = ("s2", "np1209:A", "np1209:B", "cf1209", "mr1214", "prebox")
 PART_PLAN = {"1": ("s2", "np1209:A", "prebox"), "2": ("np1209:B", "cf1209"), "3": ("mr1214",)}
 PART = None if os.environ.get("BOX_NO_MUTANTS") else os.environ.get("BOX_PART")
+# A mutation suite runs in GitHub CI only (#5050): tests/ci/cibox-run.sh passes --mutants. Without it the real checks run and every mutant is left out,
+# here and in the np1209, cf1209 and s2 behaviour suites, which get the flag from this file.
+MUT_ON = "--mutants" in sys.argv[1:] and not os.environ.get("BOX_NO_MUTANTS")
+MUT_ARGS = ["--mutants"] if MUT_ON else []
 if PART is not None and PART not in PART_PLAN:
     print("FAIL BOX_PART %r is not one of %s" % (PART, sorted(PART_PLAN))); sys.exit(1)
 def runs(phase): return PART is None or phase in PART_PLAN[PART]
@@ -948,7 +952,7 @@ if not os.environ.get("BOX_NO_MUTANTS") and runs("s2"):
     # The default is 3600 s. Measured in CI: on main aa6beb05 (run 47685065880) the suite took 2100 s (19:23:29 to 19:58:29); with the #1827 mutants it
     # ran 2345 s and the old 2400 s limit killed it (run 47700412372, printed "got [(1, False)]", no FAIL or STAYED line). Each mutant runs the whole suite
     # on a copy, so every new mutant added about 80 s; since #1847 each mutant targets the group of checks that covers its guard (s2-behaviour-test.sh, about 300 s for 185 mutants on 6 cores). The step has timeout-minutes 100 and the box-test watchdog is 5400 s, so 3600 s still fits.
-    _rc, _so, _se = run_bounded(["bash", s2b], limit=int(os.environ.get("BOX_S2B_LIMIT_S", "3600")))
+    _rc, _so, _se = run_bounded(["bash", s2b] + MUT_ARGS, limit=int(os.environ.get("BOX_S2B_LIMIT_S", "3600")))
     class pr: returncode = 1 if _rc == "timeout" else _rc; stdout = _so; stderr = _se
     check("s2 behaviour test: every check passes and every mutant of the job scripts goes RED", (pr.returncode, "0 failing check(s)" in pr.stdout), (0, True))
     if pr.returncode != 0 or "0 failing check(s)" not in pr.stdout:  # pc1202s2c: CI showed only the summary; s2_reason prints why (#1880)
@@ -1366,7 +1370,7 @@ else:
     for _sh in NP_SHARDS_HERE:  # a full run: one run of all its mutants; a part: its own share of them (NP_SHARDS in np1209-test.py, proved a partition there)
         _env = {k: v for k, v in os.environ.items() if k != "NP_SHARD"}
         if _sh: _env["NP_SHARD"] = _sh
-        _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "np1209-test.py")], env=_env, limit=3000)
+        _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "np1209-test.py")] + MUT_ARGS, env=_env, limit=3000)
         if _rc != 0: sub_fail(_o, _e)
         print("".join(l + "\n" for l in _o.splitlines() if l.startswith("NP DENOMINATOR")), end="", flush=True)  # the log says how many np1209 mutants this run killed-or-checked
         check("np1209 npx job%s: tools/box/tests/np1209-test.py passes (exit 0)" % (" (mutant shard %s)" % _sh if _sh else ""), _rc, 0)
@@ -1379,7 +1383,7 @@ elif not runs("cf1209"):
     print("SKIP cf1209 stock job: part %s of the suite does not run it (PART_PLAN)" % PART)
 else:
     RAN.append("cf1209")
-    _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "cf1209-test.py")], env=dict(os.environ), limit=3000)
+    _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "cf1209-test.py")] + MUT_ARGS, env=dict(os.environ), limit=3000)
     if _rc != 0: sub_fail(_o, _e)
     check("cf1209 stock job: tools/box/tests/cf1209-test.py passes (exit 0)", _rc, 0)
 
@@ -1792,24 +1796,27 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     if PART is not None: todo = [t for t in todo if t[0] in SHARDS[PART]]  # this part's shard; the gate above proved the shards are a partition of the table
     _full = [n for n in _names if sub_of(n) == "full" and n not in ROUTES["full"]]
     print("MUTANT ROUTES: %s; %d with no route (run FULL as the fallback)%s" % (", ".join("%s %d" % (k, len([n for n in _names if sub_of(n) == k])) for k in ROUTES), len(_full), ": " + ", ".join(_full) if _full else ""), flush=True)
-    _subs = sorted({sub_of(n) for n, _e in todo} | ({"core"} if todo else set()))  # the controls this part's mutants need (a full run: every sub-suite and core)
-    with concurrent.futures.ThreadPoolExecutor(max(4, os.cpu_count() or 4)) as ex:
-        ctls = {sub_: ex.submit(run_copy, "control-" + sub_, None, sub_) for sub_ in _subs}
-        res = list(ex.map(lambda t: run_copy(*t), todo)); ctl = {k: v.result() for k, v in ctls.items()}
-    for sub_, (cname, cres, cinfo) in sorted(ctl.items()):
-        check("mutation: the control of the %s sub-suite (an unmutated copy) is GREEN" % sub_, cres, "GREEN")
-        check("mutation: the %s sub-suite selects at least one check (%d PASS lines in the control)" % (sub_, cinfo[3]), cinfo[3] > 0, True)
-    for n, verdict, info in res:
-        d_ = next(x for x in MUTANTS if x[0] == n)[1]
-        print("MUTANT %-16s %-52s %s %s" % (n, d_, "RED" if verdict == "RED" else "STAYED GREEN" if verdict == "GREEN" else verdict, "" if info is None or info[0] is None else "[%s] loaded %s->%s; first red: %s (%d s)" % (info[4], info[0][0], info[0][1], info[1][:1], info[2])))
-        check("mutation: %s (%s) goes RED" % (n, d_), verdict, "RED")
-    # TM-CT1216-6: the denominator. Every listed mutant ran and has a verdict; the log says how many were killed; a run with fewer than expected FAILS.
-    n_killed = len([1 for _n, v, _i in res if v == "RED"])
-    print("MUTANT DENOMINATOR: %d of %d mutants run, %d killed (the table has %d, the pin says %d, %d distinct verdicts; part %s)" % (len(res), len(todo), n_killed, len(_names), MUTANT_PIN[0], len({n_ for n_, _v, _i in res}), PART or "all"), flush=True)
-    check("mutation: every mutant of the table ran, has one verdict and was killed", denominator_errs(len(todo), len(res), len({n_ for n_, _v, _i in res}), n_killed), [])
-    # #2691: a part runs exactly its shard (a full run, all of the table), by name: not fewer, not a different one.
-    check("mutation: this part ran exactly its shard of the table (%d mutants)" % len(todo), sorted(n_ for n_, _v, _i in res), sorted(SHARDS[PART]) if PART is not None else sorted(_names))
-    tick("mutants")
+    if MUT_ON:
+        _subs = sorted({sub_of(n) for n, _e in todo} | ({"core"} if todo else set()))  # the controls this part's mutants need (a full run: every sub-suite and core)
+        with concurrent.futures.ThreadPoolExecutor(max(4, os.cpu_count() or 4)) as ex:
+            ctls = {sub_: ex.submit(run_copy, "control-" + sub_, None, sub_) for sub_ in _subs}
+            res = list(ex.map(lambda t: run_copy(*t), todo)); ctl = {k: v.result() for k, v in ctls.items()}
+        for sub_, (cname, cres, cinfo) in sorted(ctl.items()):
+            check("mutation: the control of the %s sub-suite (an unmutated copy) is GREEN" % sub_, cres, "GREEN")
+            check("mutation: the %s sub-suite selects at least one check (%d PASS lines in the control)" % (sub_, cinfo[3]), cinfo[3] > 0, True)
+        for n, verdict, info in res:
+            d_ = next(x for x in MUTANTS if x[0] == n)[1]
+            print("MUTANT %-16s %-52s %s %s" % (n, d_, "RED" if verdict == "RED" else "STAYED GREEN" if verdict == "GREEN" else verdict, "" if info is None or info[0] is None else "[%s] loaded %s->%s; first red: %s (%d s)" % (info[4], info[0][0], info[0][1], info[1][:1], info[2])))
+            check("mutation: %s (%s) goes RED" % (n, d_), verdict, "RED")
+        # TM-CT1216-6: the denominator. Every listed mutant ran and has a verdict; the log says how many were killed; a run with fewer than expected FAILS.
+        n_killed = len([1 for _n, v, _i in res if v == "RED"])
+        print("MUTANT DENOMINATOR: %d of %d mutants run, %d killed (the table has %d, the pin says %d, %d distinct verdicts; part %s)" % (len(res), len(todo), n_killed, len(_names), MUTANT_PIN[0], len({n_ for n_, _v, _i in res}), PART or "all"), flush=True)
+        check("mutation: every mutant of the table ran, has one verdict and was killed", denominator_errs(len(todo), len(res), len({n_ for n_, _v, _i in res}), n_killed), [])
+        # #2691: a part runs exactly its shard (a full run, all of the table), by name: not fewer, not a different one.
+        check("mutation: this part ran exactly its shard of the table (%d mutants)" % len(todo), sorted(n_ for n_, _v, _i in res), sorted(SHARDS[PART]) if PART is not None else sorted(_names))
+        tick("mutants")
+    else:
+        print("MUTANT DENOMINATOR: left out %d (CI passes --mutants)" % len(todo), flush=True)
 
 for _d in TEMPS: shutil.rmtree(_d, ignore_errors=True)
 if not os.environ.get("BOX_NO_MUTANTS"):
