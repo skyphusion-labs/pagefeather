@@ -176,7 +176,7 @@ helpers = """
 \t\t$quoted  = function ( $catalog ) use ( $temporary ) {
 \t\t\treturn $this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( $temporary, $catalog ) );
 \t\t};
-\t\t// A CHECK row names no table, and a table that is dropped leaves its CHECK rows. So all of them, not this table's.
+\t\t// A CHECK row names no table, and rows that an earlier DROP left can still be there. So all of them, not this table's.
 \t\t$catalog = array( array( $quoted( 'check_constraints' ), 'constraint_schema = ?', array( $db ) ) );
 \t\tforeach ( array( 'tables', 'columns', 'statistics', 'table_constraints', 'referential_constraints', 'key_column_usage' ) as $part ) {
 \t\t\t$catalog[] = array( $quoted( $part ), 'table_schema = ? AND table_name = ?', array( $db, $name ) );
