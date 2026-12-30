@@ -23,10 +23,6 @@ PLANTED = "planted.spec.ts > a planted new failure"
 KINDS = ("p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql")
 
 
-def base():
-    return NB.load(os.path.join(HERE, NB.BASELINE_NAME))
-
-
 def listed(b, suite, cls, kind):
     return sorted(e["name"] for e in b["suites"][suite] if e["class"] == cls and kind in e["kinds"])
 
@@ -111,18 +107,12 @@ class Compare(unittest.TestCase):
 
 
 class Guard(unittest.TestCase):
-    """Each case plants one defect in a copy of the real tree and expects its refusal code."""
+    """Each case plants one defect in a copy of the fixed tree and expects its refusal code."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="name-baseline-")
         self.addCleanup(shutil.rmtree, self.tmp)
-        for rel in ("docs", "tests/ci/" + NB.BASELINE_NAME, "tests/conformance/pins.env"):
-            src, dst = os.path.join(ROOT, rel), os.path.join(self.tmp, rel)
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            if os.path.isdir(src):
-                shutil.copytree(src, dst, ignore=shutil.ignore_patterns("results-raw"))
-            else:
-                shutil.copy(src, dst)
+        fixed_tree(self.tmp)
         self.path = os.path.join(self.tmp, "tests", "ci", NB.BASELINE_NAME)
         with open(self.path, encoding="ascii") as f:
             self.data = json.load(f)
@@ -177,7 +167,7 @@ class Guard(unittest.TestCase):
 
     def test_a_duplicate_json_key_is_refused(self):
         # json.loads keeps the last of two equal keys, so a second "suites" or "class" would change the verdict unseen.
-        with open(os.path.join(ROOT, "tests", "ci", NB.BASELINE_NAME), encoding="ascii") as f:
+        with open(self.path, encoding="ascii") as f:
             text = f.read()
         for old, new in (('{\n "rule"', '{\n "suites": {},\n "rule"'), ('"class": "known"', '"class": "by-design", "class": "known"')):
             self.assertIn(old, text)
@@ -188,8 +178,7 @@ class Guard(unittest.TestCase):
             self.assertEqual(got.exception.code, "DUPLICATE_KEY")
 
     def test_a_one_off_failure_cannot_be_listed_as_unstable(self):
-        # The wc sort test failed in one pinned round only.
-        name = "shop/shop-search-browse-sort.spec.ts > Search, browse by categories and sort items in the shop > should let user sort the products in the shop"
+        name = WC_ONE_ROUND
         def plant(d):
             d["suites"]["wc"].append({"name": name, "class": "unstable", "kinds": ["p-approach-a"], "failed": 1, "arms": self.entry(d, "unstable", "wc")["arms"], "issue": 3669})
         self.assertEqual(self.refused(plant), "ONE_ROUND")
@@ -199,7 +188,7 @@ class Guard(unittest.TestCase):
         with open(pins, encoding="utf-8") as f:
             text = f.read()
         with open(pins, "w", encoding="utf-8") as f:
-            f.write(text.replace("WC_SHA=67e0", "WC_SHA=0000"))
+            f.write(text.replace("WC_SHA=cccc", "WC_SHA=0000"))
         self.assertEqual(self.refused(lambda d: None), "SUITE_MOVED")
 
     def test_a_wordpress_move_alone_or_a_pin_that_is_gone_is_red(self):
@@ -213,8 +202,73 @@ class Guard(unittest.TestCase):
                 self.assertEqual(self.refused(lambda d: None), "SUITE_MOVED", (key, new))
 
 
+# The data of these tests is fixed here. A pin of a new round changes the committed baseline and must not change a verdict
+# below. CommittedTree, Guard.test_the_real_tree_passes and the two ci.yml tests are the ones that read the committed tree.
+FIXED_PINS = {"WP_VERSION": "1.0", "WP_DEVELOP_SHA": "a" * 40, "WC_SHA": "c" * 40}
+FIXED_MAIN = "d" * 40
+FIXED_ROUNDS = ("cqaaaa", "cqbbbb")
+DOC = {"file": "/".join(("docs", "fixed-limit.md")),   # a path of the fixed tree, not of this one
+       "text": "The fixed feature is off on every Pagefeather site."}
+WP_KNOWN = "wp.spec.ts > Posts > fails everywhere"
+WP_BY_DESIGN = "wp.spec.ts > Uploads > is turned off"
+WP_UNSTABLE = "wp.spec.ts > Posts > fails sometimes"
+WC_KNOWN = "cart.spec.ts > Cart > fails everywhere"
+WC_UNSTABLE = "cart.spec.ts > Cart > applies a coupon"
+WC_ONE_ROUND = "shop.spec.ts > Shop > fails in one round"
+API_KNOWN = "orders.test.js > Orders > fails everywhere"
+README = "# T\n\n<!-- conformance:begin run=#9 -->\nold\n<!-- conformance:end -->\n"   # what readme_conformance.py writes into
+RESULTS = "| #9 stock wp | stock | 2026-01-02 | - | x | **5 of 5 expected, 0 unexpected** |\n"
+
+_ALL = list(KINDS)
+_FULL = ["p-approach-a", "w-kind-a"]
+FIXED = {
+    "rule": {"repeats": NB.REPEATS, "text": ["The rule text of the fixed data."]},
+    "pinned_rounds": [{"tag": tag, "main": FIXED_MAIN} for tag in FIXED_ROUNDS],
+    "wordpress_version": FIXED_PINS["WP_VERSION"],
+    "suite_shas": {"wordpress": FIXED_PINS["WP_DEVELOP_SHA"], "woocommerce": FIXED_PINS["WC_SHA"]},
+    "suites": {
+        "wp": [
+            {"name": WP_KNOWN, "class": "known", "kinds": _ALL, "issue": 1},
+            {"name": WP_BY_DESIGN, "class": "by-design", "kinds": _ALL, "issue": 2, "doc": DOC},
+            {"name": WP_UNSTABLE, "class": "unstable", "kinds": ["w-b-dosql"], "failed": 2, "arms": 8, "issue": 3},
+        ],
+        "wc": [
+            {"name": WC_KNOWN, "class": "known", "kinds": _FULL, "issue": 4},
+            {"name": WC_UNSTABLE, "class": "unstable", "kinds": ["p-approach-a"], "failed": 2, "arms": 4, "issue": 5},
+        ],
+        "wc-api": [{"name": API_KNOWN, "class": "known", "kinds": _FULL, "issue": 6}],
+    },
+}
+
+
+def base():
+    return copy.deepcopy(FIXED)
+
+
 def sections(*kinds, state=FR.READ):
     return {(k, a): {"state": state, "names": [], "unreadable": 0, "recording": "unknown"} for k in kinds for a in (FR.ARMS if k.endswith(("approach-a", "kind-a")) else ("wp",))}
+
+
+def put(root, rel, data):
+    path = os.path.join(root, *rel.split("/"))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def fixed_tree(root):
+    """The files that check() reads, made from FIXED: the pins, the doc line, the run files of the pinned rounds and the baseline."""
+    put(root, "tests/conformance/pins.env", "".join("%s=%s\n" % kv for kv in FIXED_PINS.items()).encode("ascii"))
+    put(root, DOC["file"], (DOC["text"] + "\n").encode("ascii"))
+    for i, tag in enumerate(FIXED_ROUNDS):
+        secs = sections(*KINDS)
+        for (kind, suite), sec in secs.items():
+            sec["names"] = sorted(e["name"] for e in FIXED["suites"][suite] if kind in e["kinds"])
+        if i == 0:
+            secs[("p-approach-a", "wc")]["names"] = sorted(secs[("p-approach-a", "wc")]["names"] + [WC_ONE_ROUND])
+        run = {"tag": tag, "date": "2026-01-0%d" % (i + 1), "sha": FIXED_MAIN, "mode": "round", "sections": secs}
+        put(root, "%s/%s.md" % (FR.FAILURES_DIR, tag), FR.render_file(run))
+    put(root, "tests/ci/" + NB.BASELINE_NAME, NB.render(FIXED))
 
 
 class FullRound(unittest.TestCase):
@@ -246,11 +300,7 @@ class Rounds(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="name-rounds-")
         self.addCleanup(shutil.rmtree, self.tmp)
         self.data = base()
-        os.makedirs(os.path.join(self.tmp, *FR.FAILURES_DIR.split("/")))
-        for r in self.data["pinned_rounds"]:   # only the pinned files: a results PR brings a full round that is not pinned yet
-            shutil.copy(os.path.join(ROOT, *FR.FAILURES_DIR.split("/"), r["tag"] + ".md"), os.path.join(self.tmp, *FR.FAILURES_DIR.split("/")))
-        os.makedirs(os.path.join(self.tmp, "tests", "conformance"))
-        shutil.copy(os.path.join(ROOT, "tests", "conformance", "pins.env"), os.path.join(self.tmp, "tests", "conformance", "pins.env"))
+        fixed_tree(self.tmp)
         self.old = {}   # {round main sha: pins that differ}
         patcher = mock.patch.object(NB, "_pins_at", lambda root, sha: dict(NB._pins(self.tmp), **self.old.get(sha, {})))
         patcher.start()
@@ -581,16 +631,13 @@ class Owed(unittest.TestCase):
 
 
 class Command(unittest.TestCase):
-    """`--check` as CI runs it, on a copy of the tree in a throwaway git repo. The round commits are not in that repo, so their pins are given."""
+    """`--check` as CI runs it, on the fixed tree in a throwaway git repo. The round commits are not in that repo, so their pins are given."""
 
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="name-command-")
         self.addCleanup(shutil.rmtree, self.d)
         self.data = base()
-        for rel in ["tests/ci/" + NB.BASELINE_NAME, "tests/conformance/pins.env"] + sorted({e["doc"]["file"] for s in self.data["suites"].values() for e in s if "doc" in e}) + [
-                "%s/%s.md" % (FR.FAILURES_DIR, r["tag"]) for r in self.data["pinned_rounds"]]:
-            os.makedirs(os.path.dirname(os.path.join(self.d, rel)), exist_ok=True)
-            shutil.copy(os.path.join(ROOT, rel), os.path.join(self.d, rel))
+        fixed_tree(self.d)
         self.git("init", "-q")
         self.base = self.commit()
         patcher = mock.patch.object(NB, "_pins_at", lambda root, sha: NB._pins(self.d))
@@ -654,23 +701,17 @@ class Command(unittest.TestCase):
 
 
 class Write(unittest.TestCase):
-    """`--write` on a copy of the tree with its docs and README, in a throwaway git repo (#4810). Of the run files the copy
-    holds the pinned rounds only, so no round is owed when a test starts, whatever the committed tree holds (#4936)."""
+    """`--write` on the fixed tree with a fixed README and results page, in a throwaway git repo (#4810)."""
 
     PLANTED_ROUNDS = ("cqyyyy", "cqzzzz")
 
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="name-write-")
         self.addCleanup(shutil.rmtree, self.d)
-        shutil.copytree(os.path.join(ROOT, "docs"), os.path.join(self.d, "docs"))
-        for rel in ("README.md", "tests/ci/" + NB.BASELINE_NAME, "tests/conformance/pins.env"):
-            os.makedirs(os.path.dirname(os.path.join(self.d, rel)), exist_ok=True)
-            shutil.copy(os.path.join(ROOT, rel), os.path.join(self.d, rel))
+        fixed_tree(self.d)
+        self.write("README.md", README)
+        self.write("docs/results.md", RESULTS)
         self.path = os.path.join(self.d, "tests", "ci", NB.BASELINE_NAME)
-        pinned = {r["tag"] + ".md" for r in NB.load(self.path)["pinned_rounds"]}
-        folder = os.path.join(self.d, *FR.FAILURES_DIR.split("/"))
-        for name in set(os.listdir(folder)) - pinned:
-            os.remove(os.path.join(folder, name))
         self.git("init", "-q")
         self.commit()
         patcher = mock.patch.object(NB, "_pins_at", lambda root, sha: NB._pins(self.d))
@@ -697,26 +738,6 @@ class Write(unittest.TestCase):
             run = {"tag": tag, "date": "2026-12-27", "sha": self.data["pinned_rounds"][0]["main"], "mode": "round", "sections": secs}
             self.write("%s/%s.md" % (FR.FAILURES_DIR, tag), FR.render_file(run).decode("ascii"))
 
-    def test_a_round_that_is_not_pinned_in_the_source_tree_does_not_reach_the_copy(self):
-        # A results PR holds such a round: the pin is a PR of its own (#4827), so the source tree of these tests can owe one (#4936).
-        source = self.d   # this copy is the source tree of a second setUp
-        owed = ("cqwwww", "cqxxxx")
-        self.plant(owed, [PLANTED])
-        self.assertEqual(NB.list_state(source, self.data)[0], sorted(owed))
-        with mock.patch.dict(globals(), {"ROOT": source}):
-            self.setUp()
-        self.assertNotEqual(self.d, source)
-        before = self.bytes()
-        code, out, err = self.run_write()
-        self.assertEqual((code, self.bytes()), (0, before), err)
-        self.assertIn("name_baseline: write: no change", out)
-
-    def test_on_the_committed_tree_it_changes_no_byte(self):
-        before = self.bytes()
-        code, out, err = self.run_write()
-        self.assertEqual((code, self.bytes()), (0, before), err)
-        self.assertIn("name_baseline: write: no change", out)
-
     def test_it_puts_back_a_round_that_the_list_lost(self):
         before = self.bytes()
         lost = self.data["pinned_rounds"][0]["tag"]
@@ -738,7 +759,7 @@ class Write(unittest.TestCase):
         code, out, err = self.run_write("--issue", "4810", PLANTED)
         self.assertEqual(code, 0, err)
         self.assertIn("name_baseline: write: wc: new -> unstable: %s" % PLANTED, out)
-        self.assertIn("name_baseline: write: wc: known -> unstable: email-editor/email-editor-loads.spec.ts > WooCommerce Email Editor Core > Can edit and save content", out)
+        self.assertIn("name_baseline: write: wc: known -> unstable: %s" % WC_KNOWN, out)
         entry = next(e for e in json.loads(self.bytes())["suites"]["wc"] if e["name"] == PLANTED)
         self.assertEqual((entry["class"], entry["issue"], entry["failed"], entry["kinds"]), ("unstable", 4810, 4, ["p-approach-a", "w-kind-a"]))
         self.commit()
@@ -749,7 +770,7 @@ class Write(unittest.TestCase):
         self.assertEqual(got.returncode, 0, got.stdout[:2000])
 
     def test_a_kind_that_a_listed_name_gains_is_printed(self):
-        name = "coupons/cart-checkout-coupons.spec.ts > Cart applying coupons > applies a coupon via the classic cart form"
+        name = WC_UNSTABLE
         before = next(e for e in self.data["suites"]["wc"] if e["name"] == name)
         self.assertEqual((before["class"], before["kinds"]), ("unstable", ["p-approach-a"]))
         secs = sections("p-approach-a", "w-kind-a")
@@ -799,6 +820,52 @@ class Write(unittest.TestCase):
         for args in (("--issue", "4810", PLANTED), ("--issue", "0", PLANTED), ("--issue", "x", PLANTED), ("--issue", "4810")):
             code, _, err = self.run_write(*args)
             self.assertEqual((code, self.bytes()), (2, before), args)
+
+
+class CommittedTree(unittest.TestCase):
+    """`--write` on a copy of the committed tree. Of the run files the copy holds the pinned rounds only, so no round is owed
+    when a test starts, whatever the committed tree holds (#4936). These tests must hold after each pin."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="name-committed-")
+        self.addCleanup(shutil.rmtree, self.d)
+        shutil.copytree(os.path.join(ROOT, "docs"), os.path.join(self.d, "docs"))
+        for rel in ("README.md", "tests/ci/" + NB.BASELINE_NAME, "tests/conformance/pins.env"):
+            os.makedirs(os.path.dirname(os.path.join(self.d, rel)), exist_ok=True)
+            shutil.copy(os.path.join(ROOT, rel), os.path.join(self.d, rel))
+        self.path = os.path.join(self.d, "tests", "ci", NB.BASELINE_NAME)
+        pinned = {r["tag"] + ".md" for r in NB.load(self.path)["pinned_rounds"]}
+        folder = os.path.join(self.d, *FR.FAILURES_DIR.split("/"))
+        for name in set(os.listdir(folder)) - pinned:
+            os.remove(os.path.join(folder, name))
+        self.git("init", "-q")
+        self.commit()
+        patcher = mock.patch.object(NB, "_pins_at", lambda root, sha: NB._pins(self.d))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.data = NB.load(self.path)
+
+    def test_a_round_that_is_not_pinned_in_the_source_tree_does_not_reach_the_copy(self):
+        # A results PR holds such a round: the pin is a PR of its own (#4827), so the source tree of these tests can owe one (#4936).
+        source = self.d   # this copy is the source tree of a second setUp
+        owed = ("cqwwww", "cqxxxx")
+        Write.plant(self, owed, [PLANTED])
+        self.assertEqual(NB.list_state(source, self.data)[0], sorted(owed))
+        with mock.patch.dict(globals(), {"ROOT": source}):
+            self.setUp()
+        self.assertNotEqual(self.d, source)
+        before = self.bytes()
+        code, out, err = self.run_write()
+        self.assertEqual((code, self.bytes()), (0, before), err)
+        self.assertIn("name_baseline: write: no change", out)
+
+    def test_on_the_committed_tree_it_changes_no_byte(self):
+        before = self.bytes()
+        code, out, err = self.run_write()
+        self.assertEqual((code, self.bytes()), (0, before), err)
+        self.assertIn("name_baseline: write: no change", out)
+
+    bytes, run_write = Write.bytes, Write.run_write
 
 
 class NotRun(unittest.TestCase):
@@ -938,6 +1005,7 @@ class Alone(unittest.TestCase):
 Owed.git, Owed.write, Owed.commit = Alone.git, Alone.write, Alone.commit
 Command.git, Command.write, Command.commit = Alone.git, Alone.write, Alone.commit
 Write.git, Write.write, Write.commit = Alone.git, Alone.write, Alone.commit
+CommittedTree.git, CommittedTree.write, CommittedTree.commit = Alone.git, Alone.write, Alone.commit
 
 
 if __name__ == "__main__":
