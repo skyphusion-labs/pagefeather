@@ -45,6 +45,7 @@ before(() => {
 	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-check-rows'), 0, 'the CHECK patch applies too');
 	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-column-order'), 0, 'the column order patch applies too');
 	assert.equal(patch(join(drivers.patched, engineFile), 'patch-drop-self-ref'), 0, 'the drop patch applies too');
+	assert.equal(patch(join(drivers.patched, engineFile), 'patch-rename'), 0, 'the rename patch applies too');
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
@@ -182,6 +183,9 @@ const CHANGES = {
 	'add unique, duplicates': [['ALTER TABLE p ADD UNIQUE KEY uv (v)']],
 	'drop primary key': [['ALTER TABLE q DROP PRIMARY KEY']],
 	'rename table': [['RENAME TABLE q TO q2']],
+	'rename two tables': [['RENAME TABLE p TO p_old, q TO p']],
+	'alter rename': [['ALTER TABLE p RENAME TO p2'], [...SETUP, ...CHILDREN]],
+	'rename index': [['ALTER TABLE p RENAME INDEX k TO k2']],
 	'truncate': [['TRUNCATE TABLE p']],
 	'create table': [['CREATE TABLE made (id int NOT NULL AUTO_INCREMENT, a varchar(10), PRIMARY KEY (id), KEY a (a), UNIQUE KEY u (a)) AUTO_INCREMENT=50']],
 	'create index': [['CREATE INDEX nn ON p (n)']],
@@ -217,8 +221,8 @@ test('the patch stops when its text is not there', { skip }, () => {
 });
 
 test('a connection without the list sends the same statements as the unpatched driver (D1, Bunny, Deno)', { skip, timeout: 60000 }, async () => {
-	// The last three: a temporary drop reads no key of the permanent table of that name.
-	const statements = [...SETUP, ...Object.values(CHANGES).flatMap(([s]) => (s[0].startsWith('DROP TABLE') ? [] : s)), SELF, SELF_ROWS, 'DROP TEMPORARY TABLE IF EXISTS s', 'DROP TEMPORARY TABLE s'];
+	// The last three: a temporary drop reads no key of the permanent table of that name. RENAME is refused unpatched (#5188).
+	const statements = [...SETUP, ...Object.values(CHANGES).flatMap(([s]) => (s[0].startsWith('DROP TABLE') || /\bRENAME\b/.test(s[0]) ? [] : s)), SELF, SELF_ROWS, 'DROP TEMPORARY TABLE IF EXISTS s', 'DROP TEMPORARY TABLE s'];
 	const sent = [];
 	for (const driver of ['unpatched', 'patched']) {
 		const o = openObject(':memory:');
@@ -244,8 +248,8 @@ test('each table change gives the same answers, tables and rows as one statement
 		}
 		const [plain, list] = got;
 		assert.equal(plain.lists, 0, name);
-		// TRUNCATE is one DELETE, and RENAME TABLE is one statement: nothing to join.
-		assert.equal(list.lists > 0, name !== 'truncate' && name !== 'rename table', name + ' sends a list');
+		// TRUNCATE is one DELETE: nothing to join.
+		assert.equal(list.lists > 0, name !== 'truncate', name + ' sends a list');
 		if (name === 'add unique, duplicates') {
 			// One at a time, the refused index leaves the rebuilt table with no index, and the catalog with the refused
 			// key. The list leaves both as they were.
@@ -792,7 +796,7 @@ test('shutdown code after a fatal inside a DDL: the catalog is undone first, its
 });
 
 // The statements that are announced as DDL and send no list: the mark is dropped or has nothing to undo.
-for (const sql of ['TRUNCATE TABLE p', 'ALTER TABLE p AUTO_INCREMENT=90', "ALTER TABLE p COMMENT = 'x'", 'ALTER TABLE p ENGINE=InnoDB', 'CREATE TABLE IF NOT EXISTS p (id int)', 'DROP VIEW nothing', 'RENAME TABLE q TO q2']) {
+for (const sql of ['TRUNCATE TABLE p', 'ALTER TABLE p AUTO_INCREMENT=90', "ALTER TABLE p COMMENT = 'x'", 'ALTER TABLE p ENGINE=InnoDB', 'CREATE TABLE IF NOT EXISTS p (id int)', 'DROP VIEW nothing']) {
 	test('a DDL with no list is kept by the end of the request: ' + sql, { skip }, async () => {
 		const plain = await seeded(SETUP);
 		await run(plain, [sql]);
@@ -1604,6 +1608,93 @@ for (const mode of ['list', 'plain']) {
 		o.close();
 	});
 }
+
+// ---- #5188: RENAME ----
+const FAMILY = [
+	'CREATE TABLE t (id int PRIMARY KEY AUTO_INCREMENT, up int, v int, UNIQUE KEY u (v), KEY k (up), FOREIGN KEY (up) REFERENCES t (id), CHECK (v > 0))',
+	'INSERT INTO t (up, v) VALUES (NULL, 1), (1, 2)',
+	'CREATE TABLE c (id int PRIMARY KEY, tid int, FOREIGN KEY (tid) REFERENCES t (id) ON DELETE CASCADE)',
+	'INSERT INTO c VALUES (1, 2)',
+];
+const show = (r, i) => r.results[i].rows[0][1];
+const errorOf = (r, i) => r.results[i].error || '';
+
+for (const mode of ['list', 'plain']) {
+	test(`pagefeather#5188: ALTER TABLE ... RENAME moves the rows, the keys and the generated names (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		await fkRun(o, FAMILY, { mode });
+		const r = await fkRun(o, ['ALTER TABLE t RENAME TO u', 'SHOW CREATE TABLE u', 'SHOW CREATE TABLE c', 'SELECT id, up, v FROM u ORDER BY id',
+			// The old name is free, with the same key names.
+			FAMILY[0], 'INSERT INTO u (up, v) VALUES (9, 3)', 'INSERT INTO u (up, v) VALUES (1, 2)', 'UPDATE u SET v = v', 'DELETE FROM u WHERE id = 2', 'SELECT COUNT(*) FROM c'], { mode });
+		assert.deepEqual(okOf(r), ['ok', 'ok', 'ok', 'ok', 'ok', 'no', 'no', 'ok', 'ok', 'ok'], JSON.stringify(r.results.filter((x) => !x.ok)));
+		assert.match(show(r, 1), /`u_ibfk_1` FOREIGN KEY \(`up`\) REFERENCES `u`[\s\S]*`u_chk_1`/);
+		assert.match(show(r, 2), /`c_ibfk_1` FOREIGN KEY \(`tid`\) REFERENCES `u`/);
+		assert.deepEqual(r.results[3].rows, [['1', null, '1'], ['2', '1', '2']]);
+		assert.deepEqual(r.results[9].rows, [['0']], 'the cascade follows the new name');
+		o.close();
+	});
+
+	test(`pagefeather#5188: RENAME TABLE takes the pairs in order (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		await fkRun(o, FAMILY, { mode });
+		const r = await fkRun(o, ['CREATE TABLE n (id int PRIMARY KEY)', 'RENAME TABLE t TO old, n TO t', 'SHOW CREATE TABLE c', 'SHOW CREATE TABLE old', 'SELECT COUNT(*) FROM old', 'SELECT COUNT(*) FROM t', 'RENAME TABLE old TO OLD', 'SHOW TABLES'], { mode });
+		assert.deepEqual(r.ok, Array(8).fill('ok'), JSON.stringify(r.results.filter((x) => !x.ok)));
+		assert.match(show(r, 2), /REFERENCES `old`/);
+		assert.match(show(r, 3), /`old_ibfk_1`/);
+		assert.deepEqual([r.results[4].rows, r.results[5].rows], [[['2']], [['0']]]);
+		assert.ok(r.results[7].rows.flat().includes('OLD'));
+		o.close();
+	});
+
+	test(`pagefeather#5188: a RENAME that MySQL refuses changes nothing (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		await fkRun(o, [...FAMILY, 'CREATE TABLE d (id int, CONSTRAINT x_ibfk_1 FOREIGN KEY (id) REFERENCES t (id))'], { mode });
+		const [before, wasTables] = [catalog(o), tables(o)];
+		const refused = [
+			['RENAME TABLE t TO u, c TO d', /1050/],
+			['RENAME TABLE t TO t', /1050/],
+			['RENAME TABLE t TO u, nope TO z', /1146|not found|doesn't exist/i],
+			['ALTER TABLE t RENAME TO c', /1050/],
+			['ALTER TABLE t RENAME TO x', /1826/],
+			['ALTER TABLE t ADD COLUMN z int, RENAME TO u', /RENAME of a table with another change/],
+			['ALTER TABLE t RENAME TO other.u', /another database/],
+			['ALTER TABLE t RENAME INDEX nope TO z', /1176/],
+			['ALTER TABLE t RENAME INDEX k TO u', /1061/],
+		];
+		const r = await fkRun(o, refused.map(([sql]) => sql), { mode });
+		refused.forEach(([sql, error], i) => assert.match(errorOf(r, i), error, sql));
+		assert.deepEqual(catalog(o), before);
+		assert.deepEqual(tables(o), wasTables);
+		o.close();
+	});
+
+	test(`pagefeather#5188: RENAME INDEX renames a key and a unique key (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		await fkRun(o, FAMILY, { mode });
+		const r = await fkRun(o, ['ALTER TABLE t RENAME INDEX k TO k2, RENAME KEY u TO u2', 'SHOW CREATE TABLE t', 'ALTER TABLE t RENAME INDEX u2 TO U2', 'ALTER TABLE t RENAME INDEX k2 TO x, RENAME INDEX U2 TO k2', 'SHOW CREATE TABLE t'], { mode });
+		assert.deepEqual(r.ok, Array(5).fill('ok'), JSON.stringify(r.results.filter((x) => !x.ok)));
+		assert.match(show(r, 1), /UNIQUE KEY `u2` \(`v`\)[\s\S]*KEY `k2` \(`up`\)/);
+		assert.match(show(r, 4), /UNIQUE KEY `k2` \(`v`\)[\s\S]*KEY `x` \(`up`\)/);
+		const indexes = tables(o).t.indexes.join('\n');
+		assert.match(indexes, /UNIQUE INDEX .t__k2. ON .t. \(.v.\)/);
+		assert.match(indexes, /INDEX .t__x. ON .t. \(.up.\)/);
+		assert.equal(tables(o).t.indexes.length, 2);
+		o.close();
+	});
+}
+
+// Temporary tables are refused on the object and D1 (#5180); PDO SQLite has them. 'native' starts with an empty database.
+test('pagefeather#5188: a temporary table takes a new name, and the table it hides keeps its own, on PDO SQLite', { skip }, async () => {
+	const o = openObject(':memory:');
+	const statements = ['CREATE TABLE q (id int)', 'INSERT INTO q VALUES (1), (2)',
+		'CREATE TEMPORARY TABLE q (id int, v text, KEY v (v))', "INSERT INTO q VALUES (9, 'temp')", 'ALTER TABLE q RENAME TO tq', 'SELECT v FROM tq', 'SELECT COUNT(*) FROM q',
+		'ALTER TABLE tq RENAME INDEX v TO w', 'SHOW CREATE TABLE tq', 'RENAME TABLE q TO q9', 'SELECT COUNT(*) FROM q9', 'DROP TEMPORARY TABLE tq', 'SHOW COLUMNS FROM q9'];
+	const r = await run(o, statements, { mode: 'native' });
+	assert.deepEqual(okOf(r), statements.map(() => 'ok'), JSON.stringify(r.results));
+	assert.deepEqual([5, 6, 10].map((i) => String(r.results[i].rows)), ['temp', '2', '2']);
+	assert.match(r.results[8].rows[0][1], /KEY `w`/);
+	o.close();
+});
 
 // pagefeather#5189: MySQL refuses a name that a DROP TABLE holds twice (1066) and drops nothing.
 // 'native' (PDO SQLite) is a new database in memory, so its setup is part of each run.
