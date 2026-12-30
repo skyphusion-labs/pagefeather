@@ -1145,7 +1145,7 @@ test('#4887 the Worker\'s deadline retry of an id that saved a row is not told t
 	unknownAnswer(res);
 });
 
-test('#4887 an owed clear: the id that saved rows gets unknown, another id gets "none"', async (t) => {
+test('#4887 a stranded frame: the id that saved rows gets unknown, another id gets "none"', async (t) => {
 	const rig = blockedRig(t);
 	const { s } = rig;
 	await s.start('A');
@@ -1154,13 +1154,33 @@ test('#4887 an owed clear: the id that saved rows gets unknown, another id gets 
 	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'begin' }).ok, true);
 	s.write("INSERT INTO t (id, v) VALUES (3, 'kept')");
 	s.ctl.failOn = /DELETE FROM _wp_undo$/;
-	assert.ok(await s.close()); // the clear is owed
+	assert.ok(await s.close()); // the close fails and strands the frame
+	assert.equal(s.u.stranded(), true);
 	unknownAnswer(await rig.send('A'));
 	const other = await rig.send('B');
 	assert.equal(other.status, 503);
 	assert.equal(other.headers.get('x-write-loss'), 'none');
 	assert.equal(other.headers.get('retry-after'), '5');
 	assert.equal(rig.ran, 0);
+});
+
+test('#4887 an owed clear: the id that saved rows gets unknown, another id gets "none"', async (t) => {
+	const rig = blockedRig(t);
+	const { s } = rig;
+	await s.start('A');
+	s.write("INSERT INTO t (id, v) VALUES (2, 'sent')");
+	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'begin' }).ok, true);
+	s.u.commitPoint(s.db, 'http');
+	s.ctl.failOn = /DELETE FROM _wp_undo$|UPDATE _wp_undo_state/;
+	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'commit' }).ok, false); // the log of the sent transaction stays
+	assert.ok(await s.close()); // and the end of the request cannot clear it: the clear is owed, nothing is stranded
+	assert.equal(s.u.stranded(), false);
+	assert.equal(s.u.blocked(), true);
+	unknownAnswer(await rig.send('A'));
+	const other = await rig.send('B');
+	assert.equal(other.status, 503);
+	assert.equal(other.headers.get('x-write-loss'), 'none');
+	assert.equal(rig.ran, 0, 'no PHP');
 });
 
 test('#4887 a file record that cannot be deleted leaves the row of the id, so the answer is not "none"', async (t) => {

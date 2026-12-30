@@ -367,6 +367,7 @@ test('#809 index.js: a stranded frame answers the retryable 503 before PHP runs,
 	const gate = src.indexOf('if (realTxn && undo(env).blocked()) {');
 	const php = src.indexOf('res = await handle(req, env, url, spikeOk, maxBody, ctx);');
 	assert.ok(rec > 0 && gate > rec && php > gate, 'the fetch path: recover, then the gate, then PHP');
+	assert.match(src.slice(gate, php), /const json = wantsJson\(url\.pathname, url\.search, req\.headers\.get\('accept'\)\);/, 'the answer is JSON for a REST request');
 	assert.match(src.slice(gate, php), /row === null \|\| frameProvesRollback\(row\) \? statementFailureResponse\(1, json, false\) : writeLossResponse\('unknown'/, 'nothing saved: the 503 with Retry-After; else unknown');
 	const cgate = src.indexOf('if (realTxn && undo().stranded()) {');
 	const cron = src.indexOf('cr = await runCron(', cgate);
