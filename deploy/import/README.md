@@ -425,6 +425,7 @@ So the hint keeps id 0 on both servers, and without it both renumber.
 - **Not supported:** a multisite network (a `<prefix>blogs` table), and a dump that is not one site.
 - **The work files hold the site's data** (user e-mail addresses and password hashes). The directory is mode 700. If you set `WORK`, remove it when you are done.
 - **Numbers.** A dump file from `dbmove-file.py` and an export of the Worker both write a whole REAL value as `1.0`. An export of an older Worker writes it as `1`. The columns are REAL, so SQLite stores both as REAL. That is why step 6 compares row counts, not the text of the rows.
+- **The dump file is checked before the first part (#5148).** `dbmove.py import` reads the whole file first. It sends nothing when a line is not a JSON object with SQL, when a line is over 1,500,000 bytes, when there is no end line, when a line comes after the end line, or when the row count of the end line is not correct. The message gives the line number. `dbmove-file.py from-sqlite` stops at a row over the limit and writes no file. The check does not run the SQL. An error that only the database finds, for example a constraint, still stops the import at its part, and the parts before it stay.
 
 ## Terraform state
 

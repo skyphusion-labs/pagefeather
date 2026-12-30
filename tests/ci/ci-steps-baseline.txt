@@ -54,6 +54,7 @@ The object cache of the engine, run as code, and the ocCtx lines that stay in in
 The database bridge of the engine, run as code on an in-memory fake (#1999)
 An engine-only database takes a restore, on node:sqlite (#3807)
 No visit runs PHP on a half-imported database (#4984)
+An import file is checked whole before the first request (#5148)
 The cron leg of the engine, run as code, and the CRON_TEST_FATAL hook (#1997)
 No Durable Object migration deletes or renames PhpRuntime (#1812)
 A new month upload returns JSON with no chmod warning (issue #594)
