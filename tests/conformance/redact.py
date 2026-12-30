@@ -26,7 +26,7 @@ Escapes (#5097): a shape or a known value can be visible only after the escapes 
 log). So both masks also read a decoded copy of the WHOLE text of each file, and mask the matching places of the text as it stands. A run of
 backslashes before an escape code is one escape, so JSON text inside a string is decoded in the same pass, and no quote pairs are used (a file that
 was cut at either end reads the same). A decoded copy that has new escapes is decoded again, at most DEPTH times; scan.py takes a file with an escape
-left after that as not clean (`escape-too-deep`). Limit: a file cut in the middle of a known value keeps the first part of the value.
+left after that as not clean (`escape-too-deep`). Text near a few key names is also read as a JSON parser reads it (#5136). Limit: a file cut in the middle of a known value keeps the first part of the value.
 The order of masking (#3375): each round reads a text two ways and joins the places of both.
   alone    every pattern, in its widest form, on the SAME text, so the value that one takes can never hide the key that another one needs.
   in turn  the narrow forms, each on the text that the ones before it masked, as before #3375: a mask can take away what stopped a value. A wider form
@@ -41,6 +41,7 @@ An escaped test name (failure_rows.encode_name, then JSON, as the count file of 
 password therefore ends before a \\xNN, \\uNNNN or \\UNNNNNNNN escape (two backslashes in the text): the name in the report and the name in the
 count file stay the same.
 Known limits. Not masked:
+  - The part of an unquoted secret-key value from a backslash before a quote, a slash, white space or one of b f n r t u on.
   - httpie: --auth user:pw and -a user:pw.
   - A scheme URL whose password holds a slash, a space or a quote.
   - A login with no scheme whose password holds : / or @ (user:pw@host). A host with no dot, port, tcp( or unix( (user:pw@name/db) is not seen as a host.
@@ -59,6 +60,8 @@ Exit 0, or 2 when a path is missing or a value file is unreadable (a collect ste
 import base64
 import bisect
 import functools
+import html
+import itertools
 import json
 import os
 import re
@@ -119,8 +122,14 @@ _ARROW = r"(?:(?::protected|:[^\]\s]{0,300}:private)?\])?\s*=>\s*" + _TYPE
 # A shape is group 1, the key and the separator, and then a look ahead for a value of 3 characters or more. The value itself is read by _spans,
 # to the next character that cannot be part of it.
 _END = r"\"'\s,;&}\])\\"
-_SECRET_END = re.compile("[" + _END + "]")
-_VALUE = r"(?=[^" + _END + r"]{3})"
+# #5136: a backslash is part of a secret value when no escape of JSON or PHP can start with what follows it (`\qx`, `C:\Keys\x`). Before a
+# quote, a slash, one of bfnrtu, white space or the end it still ends the value, and so does the `\\xNN` of an escaped test name. The nonce
+# shapes keep the old rule.
+_AFTER_END = r"[\"'/bfnrtu\s]|$"
+_NOT_AFTER = _AFTER_END + r"|(?<=\\\\)(?:x[0-9a-f]{2}|U[0-9a-f]{8})"
+_SECRET_CHAR = r"(?:[^" + _END + r"]|(?<!\\)\\+(?!\\|" + _NOT_AFTER + r"))"
+_SECRET_END = re.compile(r"[\"'\s,;&}\])]|(?<!\\)\\+(?=" + _NOT_AFTER + r")(?!\\)")
+_VALUE = r"(?=" + _SECRET_CHAR + r"{3})"
 # `=>***` that is already masked, and nothing more: `>***` with more text behind it is a value.
 _DONE = r"(?!\*\*\*|>\*\*\*(?![^" + _END + r"]))"
 # The name is one whole run of name characters that holds a key word: the lookbehind gives one start per run and the lookahead reads the run once.
@@ -356,7 +365,7 @@ def _read(s):
     for stage in _ALONE:
         spans += stage(s)
     for stage in _IN_TURN:
-        found = [(a, b) for a, b in stage(text) if text[a:b] != "***"]
+        found = [(a, b) for a, b in stage(text) if not _is_mask(text, a, b)]
         if found:
             chain = _join(chain + _places_in(chain, found))
             text = _cut_out(s, chain, _stars)
@@ -364,20 +373,25 @@ def _read(s):
 
 
 def secret_spans(s):
+    return list(_secret_spans(s))
+
+
+@functools.lru_cache(maxsize=1)   # mask_text asks again for the text that redact_text just read
+def _secret_spans(s):
     """(start, end) of each part of s that redact_text hides, as places in s itself. For a caller that joins these with the spans of another mask,
     so that neither mask reads a text the other one has cut (tests/ci/failure_text.py)."""
     spans, text = [], s
     for _ in range(PASSES):
-        found = [(a, b) for a, b in _read(text) if text[a:b] != "***"]
+        found = [(a, b) for a, b in _read(text) if not _is_mask(text, a, b)]
         if not found:
             break
         spans = _join(spans + _places_in(spans, found))
         text = _cut_out(s, spans, _stars)
     else:   # the rounds are used up: with something still to find, nothing from there on is kept
-        found = [a for a, b in _read(text) if text[a:b] != "***"]
+        found = [a for a, b in _read(text) if not _is_mask(text, a, b)]
         if found:
             spans = _join(spans + _places_in(spans, [(min(found), len(text))]))
-    return spans
+    return tuple(spans)
 
 
 def redact_text(s, mask=_stars):
@@ -394,10 +408,24 @@ _ESCAPE = re.compile(r'(?<!\\)\\+(?:u([dD][89abAB][0-9a-fA-F]{2})\\+u([dD][c-fC-
 _CONTROL = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 _KEEP = re.compile(r'((?<!\\)(?:\\\\)*"|[\r\n])')   # a quote that ends or starts a string, and a line end: a mask never takes them
 DEPTH = 4
-# The second reading (#5097): the letter escapes stay as written, and each run of backslashes is one. A literal backslash before a letter is then
-# not taken for an escape. The shapes read it only when the text has a key word that the first reading would cut at its first letter.
+# The reading as written (#5097): the letter escapes stay, and each run of backslashes is one. The known values are searched in it, so a
+# literal backslash before a letter is not taken for an escape.
 _AS_WRITTEN = re.compile(r'(?<!\\)\\+(?:u([dD][89abAB][0-9a-fA-F]{2})\\+u([dD][c-fC-F][0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|(["/]))|(?<!\\)\\{2,}')
-_EATEN_KEY = re.compile(r"\\(?:t(?i:oken)|n(?i:once))")
+# The second reading of the shapes (#5136): as a JSON parser reads, two backslashes are one backslash, at most DEPTH times. So a real tab or
+# line end behind a key is read, and the key is not cut. It runs only when the text as written holds a key that the first reading would cut at
+# its first letter (a backslash, the word, a separator), and the shapes read only the text around each such key: its time goes with their number.
+# A long run of backslashes is taken in even blocks, each in one match: a repeat of a pair would keep a state for each pair.
+_PARSED = re.compile(r'\\{4096}|\\{64}|\\{4}|\\(?:u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|(["/bfnrt])|\\)')
+# The earlier reading is kept beside the new one: the shapes over the text as written, when it has one of these two keys after a backslash.
+_CUT_KEY = re.compile(r"\\(?:t(?i:oken)|n(?i:once))")
+_EATEN_KEY = re.compile(r"\\(?:t(?i:oken)|n(?i:once)|name)[\w.-]{0,64}(?:\\[bfnrt]|[\"'\]\s]){0,16}[:=]")
+# The text around such a key that the shapes read: at least these many characters, then on to white space. So an edge never cuts a word, a mask
+# or a value, and a match reads the same characters around it as in the whole text.
+_BEFORE, _AFTER = 200, 2000
+_SPACE = re.compile(r"\s")
+# What makes a place a secret that is still shown. A part of stars, quotes and white space only is not one.
+_SHOWN = re.compile(r"[^*\"' \\\r\n\t]")
+_MASKED_VALUE = re.compile(r"(?:[\"'\s=:]|\\[bfnrt]|\x1b\[[0-9;]*m){0,16}\*\*\*(?=[\"'\s,;&}\])]|$)")
 # A report must also hold only strings that can be decoded (scan.py). The strings are found by their quotes, so a cut report is read too.
 REPORT_NAME = re.compile(r"report-.*\.json\Z", re.DOTALL)
 _LITERAL = re.compile(r'"([^"\\]*(?:\\.[^"\\]*)*)("|\\?\Z)', re.DOTALL)
@@ -420,10 +448,14 @@ def decoded_literals(text):
 
 def _flatten(s, escape=_ESCAPE):
     """(s with its escapes decoded, a function from a span of it to the span of s), or None when s has no escape."""
-    out, at, froms, tos, end, size = [], [], [], [], 0, 0
+    out, at, froms, tos, wide, end, size = [], [], [], [], [], 0, 0
     for m in escape.finditer(s):
         high, low, code, char = m.groups()
-        if high:
+        n = 1   # the characters that this match stands for
+        if escape is _PARSED and m.end() - m.start() > 2 and s.startswith("\\\\", m.end() - 2):   # a run of pairs: each is one backslash
+            n = (m.end() - m.start()) // 2
+            c = "\\" * n
+        elif high:
             c = chr(0x10000 + ((int(high, 16) - 0xD800) << 10) + (int(low, 16) - 0xDC00))
         else:
             c = chr(int(code, 16)) if code else _CONTROL.get(char, char) if char else "\\"
@@ -433,7 +465,8 @@ def _flatten(s, escape=_ESCAPE):
         froms.append(m.start())
         end = m.end()
         tos.append(end)
-        size += 1
+        wide.append(n)
+        size += n
     if not at:
         return None
     out.append(s[end:])
@@ -442,22 +475,78 @@ def _flatten(s, escape=_ESCAPE):
         i = bisect.bisect_right(at, p) - 1
         if i < 0:
             return p, p + 1
-        if at[i] == p:
-            return froms[i], tos[i]
-        q = tos[i] + p - at[i] - 1
+        if p < at[i] + wide[i]:
+            if wide[i] == 1:
+                return froms[i], tos[i]
+            q = froms[i] + 2 * (p - at[i])
+            return q, q + 2
+        q = tos[i] + p - at[i] - wide[i]
         return q, q + 1
 
     return "".join(out), lambda a, b: (place(a)[0], place(b - 1)[1])
 
 
-def _still_shown(part):
-    return part.replace("***", "").strip("\"' \\\r\n\t") != ""
+def _levels(text, escape):
+    """The decoded texts of text, one for each pass and at most DEPTH, each with a function from a span of it to the span of text."""
+    places = []
+    for _pass in range(DEPTH):
+        flat = _flatten(text, escape)
+        if flat is None:
+            return
+        text, back = flat
+        places.append(back)
+
+        def source(a, b, steps=tuple(places)):
+            for step in reversed(steps):
+                a, b = step(a, b)
+            return a, b
+
+        yield text, source
+
+
+def _shown_spans(read, source):
+    """The places of the source that the shapes find in the reading `read`, without what is masked already."""
+    return [source(a, b) for a, b in secret_spans(read) if _still_shown(read, a, b)]
+
+
+def _windows(read, places):
+    """The parts of read around the places (start, end), which are in order: _BEFORE and _AFTER characters, and on to white space."""
+    windows = []
+    for start, end in places:
+        done = windows[-1][1] if windows else 0   # the edges are searched past it only, so each character is read one time
+        a, b = max(0, start - _BEFORE), end + _AFTER
+        while a > done and not read[a - 1].isspace():
+            a -= 1
+        if b > done:
+            space = _SPACE.search(read, b)
+            b = space.start() if space else len(read)
+        if windows and a <= done:
+            windows[-1][1] = max(done, b)
+        else:
+            windows.append([a, b])
+    return windows
+
+
+def _eaten_spans(read, source):
+    """The places of the source that the shapes find around the eaten keys of the reading `read`."""
+    # A second round reads the masked text: at a key with a mask, no value is left.
+    keys = (m.span() for m in _EATEN_KEY.finditer(read) if not _MASKED_VALUE.match(read, m.end()))
+    return [span for a, b in _windows(read, keys) for span in _shown_spans(read[a:b], lambda c, d, a=a: source(a + c, a + d))]
+
+
+def _still_shown(s, a, b):
+    return _SHOWN.search(s, a, b) is not None
+
+
+def _is_mask(s, a, b):
+    """s[a:b] == "***" with no copy of the part: a value can be most of a long line, and one is found at each of its keys."""
+    return b - a == 3 and s.startswith("***", a)
 
 
 def decoded_spans(text, forms, patterns=True):
     """(known values, credential shapes, too deep): the spans of text that the two masks find only in the decoded readings of it. too deep:
     an escape is left after DEPTH passes, so the text is not known to be clean."""
-    values, shapes, places = [], [], []
+    values, shapes = [], []
     plain, written = [], []
     for f in forms:
         flat = _flatten(f)
@@ -475,24 +564,17 @@ def decoded_spans(text, forms, patterns=True):
     flat = _flatten(text, _AS_WRITTEN)
     if flat:
         find(flat[0], written, flat[1])
-        if patterns and _EATEN_KEY.search(text):
-            shapes += [flat[1](a, b) for a, b in secret_spans(flat[0]) if _still_shown(flat[0][a:b])]
-    for _pass in range(DEPTH):
-        flat = _flatten(text)
-        if flat is None:
-            return values, shapes, False
-        text, back = flat
-        places.append(back)
-
-        def source(a, b):
-            for step in reversed(places):
-                a, b = step(a, b)
-            return a, b
-
-        find(text, plain, source)
+        if patterns and _CUT_KEY.search(text):
+            shapes += _shown_spans(*flat)
+        if patterns and _EATEN_KEY.search(flat[0]):
+            for read, source in _levels(text, _PARSED):
+                shapes += _eaten_spans(read, source)
+    last, passes = text, 0
+    for passes, (last, source) in enumerate(_levels(text, _ESCAPE), 1):
+        find(last, plain, source)
         if patterns:
-            shapes += [source(a, b) for a, b in secret_spans(text) if _still_shown(text[a:b])]
-    return values, shapes, _ESCAPE.search(text) is not None
+            shapes += _shown_spans(last, source)
+    return values, shapes, passes == DEPTH and _ESCAPE.search(last) is not None
 
 
 def _cut_keeping(s, spans):
@@ -506,6 +588,34 @@ def _cut_keeping(s, spans):
     return "".join(out)
 
 
+def _ahead(text, spans, forms):
+    """What the decoded readings find in text outside `spans`, as places of text with those spans cut out. The first mask of a value can run on
+    through a backslash and take a key with it; after the cut, no reading finds the value of that key. So they read the text before the cut too,
+    around each mask that takes a backslash and nowhere else."""
+    found = []
+    for a, b in _windows(text, [(a, b) for a, b in spans if text.find("\\", a, b) >= 0]):
+        values, shapes, _deep = decoded_spans(text[a:b], forms)
+        found += [(a + c, a + d) for c, d in values + shapes]
+    if not found:
+        return []
+    starts = [a for a, _b in spans]
+    cut = list(itertools.accumulate((b - a - 3 for a, b in spans), initial=0))   # how much shorter the text is behind each span
+    out = []
+    for a, b in _join(found):
+        i = bisect.bisect_right(starts, a) - 1
+        if i >= 0:
+            a = max(a, spans[i][1])
+        i += 1
+        while a < b:
+            end = min(b, starts[i]) if i < len(spans) else b
+            if end > a and _still_shown(text, a, end):
+                out.append((a - cut[i], end - cut[i]))
+            if end == b:
+                break
+            a, i = spans[i][1], i + 1
+    return out
+
+
 def mask_text(text, forms):
     """(text, count): the two masks over the text as it stands, then over its decoded readings, until nothing changes. The names of the failure
     summary and of the repeat counts are made with this function, so they are the names of the redacted report. A second round runs only when a
@@ -513,10 +623,12 @@ def mask_text(text, forms):
     total = 0
     for _round in range(PASSES):
         text, n = mask_values(text, forms)   # by value first: a known secret inside a pattern match is gone before the shapes run
+        before = text
         text, k = redact_text(text)
+        ahead = _ahead(before, secret_spans(before), forms) if k else []   # the same places that were just cut
         total += n + k
         values, shapes, _deep = decoded_spans(text, forms)
-        spans = _join(values + shapes)
+        spans = _join(values + shapes + ahead)
         if not spans:
             break
         text = _cut_keeping(text, spans)
@@ -541,9 +653,18 @@ def b64_alignments(v):
 
 
 def encodings(v):
-    """Every form of one secret value the job may print: raw, URL-encoded, JSON-escaped, base64 (T14)."""
+    """Every form of one secret value the job may print: raw, URL-encoded, JSON-escaped, base64 (T14), and what the box's
+    writers make of a value with a quote, a backslash or a markup character (#5136): a Python or PHP literal, HTML
+    text, and a URL of a URL or of JSON text."""
     forms = {v, urllib.parse.quote(v, safe=""), urllib.parse.quote_plus(v), json.dumps(v)[1:-1],
              json.dumps(v, ensure_ascii=False)[1:-1], json.dumps(v)[1:-1].replace("/", "\\/")}
+    # A value of letters, digits, - and _ is the same in all of these, so this costs nothing for the job's own values.
+    escaped = html.escape(v)
+    url = urllib.parse.quote(v, safe="")
+    forms |= {repr(v)[1:-1], repr(v.encode("utf-8", "surrogateescape"))[2:-1], v.replace("\\", "\\\\").replace("'", "\\'"),
+              html.escape(v, quote=False), escaped, escaped.replace("&#x27;", "&#039;"),
+              urllib.parse.quote(v, safe="!'()*"), urllib.parse.quote(url, safe=""),
+              urllib.parse.quote(json.dumps(v)[1:-1], safe="")}
     forms |= b64_alignments(v)
     return sorted((f for f in forms if len(f) >= MIN_VALUE), key=len, reverse=True)
 

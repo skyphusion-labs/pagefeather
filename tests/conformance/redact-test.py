@@ -264,4 +264,84 @@ for blob in ("authorization:" + " " * 100000, "authorization" + " " * 100000, 'a
     ok("a long run of white space after authorization ends fast %r" % blob[:16], time.process_time() - t0 < 3)
 for text in ("authorization:  Basic  dXNlcg", "authorization :'Basic dXNlcg", 'authorization": "Bearer dXNlcg', "Authorization = \n \" Basic dXNlcg".replace("\\n", "\n")):
     ok("the authorization shape still masks %r" % text, "dXNlcg" not in redact.redact_text(text)[0])
+# #5136: the second reading of JSON text, as a JSON parser reads it. A path before a key hides the key in the reading
+# that keeps the letter escapes. Made values only.
+import html, json, urllib.parse
+V = "MadePw99x"
+for text in ("C:\\dir\\token\t=\t" + V, "C:\\dir\\token=\t" + V, "C:\\dir\\token:\t" + V, "App\\nonce\n= " + V,
+             'x\\name="nonce" value="' + V + '"', "C:\\dir\\t\\u006fken=\x1b[31m" + V):
+    line = json.dumps({"t": text})
+    if "\\u006f" in text:
+        line = '{"t": "C:\\\\dir\\\\t\\u006fken=\\u001b[31m%s"}' % V
+    for levels, blob in enumerate((line, json.dumps({"stdout": line}), json.dumps({"out": json.dumps({"stdout": line})}))):
+        ok("#5136 a key after a path is masked at %d more JSON levels: %r" % (levels, text), V not in redact.mask_text(blob, ())[0])
+# #5136: the earlier reading is kept. A real backslash before the key, and a \uXXXX escape at the start of the value or close to it.
+for text, levels, part in (("C:\\ci\\token=\\u001b[31m" + V, 0, V), ('App\\nonce: "\\u00e9' + V + '"', 0, V),
+                           ("C:\\ci\\token=ab\\u0041" + V, 0, V), ('C:\\ci\\token: "pas\\u00e9wordXYZ99"', 2, "wordXYZ99")):
+    for _level in range(levels):
+        text = json.dumps(text)
+    ok("#5136 a value with an escape after a path is masked: %r" % text, part not in redact.mask_text(text, ())[0])
+for text in ("password=\\q" + V, "password=C:\\" + V + "\\q", "password=\\" + V, "token: \\\\" + V):
+    for blob in (text, json.dumps({"stdout": text})):
+        ok("#5136 a value that starts with a backslash is masked: %r" % blob, V not in redact.mask_text(blob, ())[0])
+for text in ("C:\\dir\\token\\notes.txt", "C:\\Users\\name\\nonce\\x", "the title says a \\password reset", "D:\\a\\token\tfile"):
+    for blob in (text, json.dumps({"t": text})):
+        ok("#5136 an ordinary path is unchanged: %r" % blob, redact.mask_text(blob, ()) == (blob, 0))
+# #5136 point 4: what the writers of a box make of a value with a quote, a backslash or a markup character.
+W = "Mk'd\"e&v<\\x>\u00e9/1"
+escaped = html.escape(W)
+once = urllib.parse.quote(W, safe="")
+for label, form in (("Python repr", repr(W)[1:-1]), ("Python bytes repr", repr(W.encode())[2:-1]),
+                    ("PHP var_export", W.replace("\\", "\\\\").replace("'", "\\'")), ("HTML text", html.escape(W, quote=False)),
+                    ("HTML attribute", escaped), ("PHP htmlspecialchars", escaped.replace("&#x27;", "&#039;")),
+                    ("encodeURIComponent", urllib.parse.quote(W, safe="!'()*")), ("a URL in a URL", urllib.parse.quote(once, safe="")),
+                    ("a URL of JSON text", urllib.parse.quote(json.dumps(W)[1:-1], safe=""))):
+    out, n = redact.mask_text("noise %s noise" % form, redact.all_forms([W]))
+    ok("#5136 a known value is masked as %s" % label, out == "noise *** noise" and n >= 1)
+# #5136: the second reading reads a part of the text around a key. An edge of that part must not cut a mask or a word: a second
+# run finds nothing, and scan.py finds nothing. Every distance that carries the text across the far edge. Made values only.
+def settled(text):
+    out = redact.mask_text(text, ())[0]
+    return redact.mask_text(out, ()) == (out, 0) and not redact.redact_text(out)[1] and not redact.decoded_spans(out, ())[1]
+
+
+KEY = "acme\\name::boot()\n"
+for label, item in (("a cookie header", "cookie: aaaa=%s; bbbb=%s" % (V, V)), ("a curl pair", "curl -u bob:%s https://h.example/" % V),
+                    ("a password", "password=%s end" % V), ("a URL", "https://bob:%s@h.example/x" % V),
+                    ("an Authorization line", "Authorization: Basic %s" % V), ("a once line", 'once: "secret": "%s"' % V)):
+    for levels in (1, 2):
+        def blob(d):
+            text = KEY + ("word " * 500)[:d] + "\n" + item
+            for _ in range(levels):
+                text = json.dumps({"stdout": text})
+            return text
+        bad = [d for d in range(1900, 2011) if not settled(blob(d))]
+        ok("#5136 %s at the far edge of the reading settles: %s" % (label, bad[:5]), not bad)
+# The near edge: a word before the key is not read from its middle.
+clean = "/npm:lodash@4.17.21"
+for between in (" ", ""):
+    bad = []
+    for d in range(0, 120):
+        text = json.dumps({"stdout": (clean + between) * 20 + "z" * d + " " + KEY})
+        if redact.mask_text(text, ())[0] != text:
+            bad.append(d)
+    ok("#5136 the near edge of the reading changes no clean word %r: %s" % (between, bad[:5]), not bad)
+# #5136: a long run of backslashes is read in blocks. The text and the places equal those of one pair at a time.
+import re
+pairs_only = re.compile(redact._PARSED.pattern.replace(r"\\{4096}|\\{64}|\\{4}|", ""))
+for text in ("a" + "\\" * 4173 + "u0041b", "\\" * 71 + '"x' + "\\" * 4 + "n", "\\" * 5 + " \\t" + "\\" * 130):
+    old, new = redact._flatten(text, pairs_only), redact._flatten(text, redact._PARSED)
+    at = range(0, len(old[0]), 7)
+    ok("#5136 a run of %d backslashes reads as its pairs" % text.count("\\"), pairs_only.pattern != redact._PARSED.pattern and old[0] == new[0]
+       and all(old[1](a, b) == new[1](a, b) for a in at for b in (a + 1, a + 2, len(old[0])) if b <= len(old[0])))
+# #5136: a first value that runs into a second key, with no separator. The value of the second key is masked too.
+for text, at in (("passwd=Abc123C:\\ci\\pwd=\\u0041%s end" % V, (0, 1)),
+                 ("passwd=Abc123App\\closed_nonce\t=\t'%s'" % V, (1,)),
+                 ("TOKEN=Abc123vendor\\pkg\\_wpnonce=\r\n%s" % V, (1,)),
+                 # longer than the part that is read around the first mask: the part goes on to white space
+                 ("passwd=Abc123C:\\ci\\pwd=\\u0041%s%s end" % ("z" * 2500, V), (0, 1))):
+    for levels in at:
+        blob = json.dumps({"stdout": text}) if levels else text
+        out = redact.mask_text(blob, ())[0]
+        ok("#5136 the value of a second key that the first mask reaches is masked: %r" % blob, "MadePw" not in out and settled(blob))
 print("%d failing case(s)" % fails); sys.exit(1 if fails else 0)
