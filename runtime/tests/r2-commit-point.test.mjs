@@ -12,6 +12,7 @@ import { engineSrc } from './engine-src.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
 import { createUndoLog } from '../undo-log.mjs';
 import { createLfs } from '../index/lazy-fs.mjs';
+import { deleteFrameR2 } from '../index/r2-ops.mjs';
 
 const ORIGIN = 'https://shop.example';
 const KEY = 'wp-content/uploads/2026/12/customer-name-invoice.pdf';
@@ -45,7 +46,7 @@ function storage() {
 }
 
 // One POST: PHP deletes the attachment row, then asks for the R2 op, then answers 200.
-async function request(t, msg, fail, at, tweak) {
+async function request(t, msg, fail, at, tweak, noFrame) {
 	const s = storage();
 	if (at) s.fault.at = at;
 	t.after(() => s.raw.close());
@@ -61,7 +62,7 @@ async function request(t, msg, fail, at, tweak) {
 		head: async (k) => (files.has(k) ? {} : null),
 		get: async (k) => (files.has(k) ? { body: files.get(k), httpMetadata: {} } : null),
 		put: async (k, body) => void files.set(k, body),
-		delete: async (k) => void files.delete(k),
+		delete: async (k) => { if (noFrame && noFrame.stays) throw new Error('R2 delete failed'); files.delete(k); },
 	};
 	const dbState = { undoLog: u, sqlDb: s.db, sqlStorage: s.ctx };
 	const env = { MEDIA, HTTP_ALLOW_HOSTS: 'pay.example' };
@@ -80,11 +81,17 @@ async function request(t, msg, fail, at, tweak) {
 		noteFailure: (f) => { f.seq = ++seq; noted.push({ ...f }); stats.failures.push(f); },
 		siteOrigin: () => ORIGIN, trimStats() {}, dropRuntime() {}, dropRuntimeIdle() {},
 		reuseActive: () => false, ledgerLog() {}, ledgerSnapshot: () => ({}), opcacheMark() {}, opcacheStats: () => null, heapSnap: () => null,
-		memIdOf: async () => ({}), callTag: () => ({}), deleteFrameR2: async () => true,
+		memIdOf: async () => ({}), callTag: () => ({}), deleteFrameR2: noFrame ? (req, keys) => deleteFrameR2(req, keys, state.r2State) : async () => true,
 	};
 	let reply;
 	const handler = {
 		request: async () => {
+			// #4997: PHP writes a file and then the storage fails, with no row written, so no frame is open.
+			if (noFrame) {
+				reply = JSON.parse(await routePhpMessage(state, JSON.stringify(msg), 0));
+				state.noteFailure({ sql: 'INSERT', error: FULL, src: 'storage' });
+				return { httpStatusCode: 200, headers: {}, bytes: new TextEncoder().encode('done') };
+			}
 			const sql = 'DELETE FROM t';
 			u.statement(s.db, s.ctx, sql, () => { const cur = s.db.exec(sql); u.afterStatement(s.db, sql, cur.rowsWritten); return cur; }, []);
 			stats.log.push('ok ' + sql);
@@ -104,6 +111,18 @@ async function request(t, msg, fail, at, tweak) {
 		status: res.status, loss: res.headers.get('x-write-loss'), reply, noted, lines,
 		rows: s.db.exec('SELECT COUNT(*) AS n FROM t').one().n, files: [...files.keys()], sent,
 	};
+}
+
+// #4997: no frame is open, so the files the request made are deleted before the answer says that nothing was saved.
+for (const [name, msg, stays, want] of [
+	['a new file is deleted and the answer is none', { r2: { op: 'put', key: 'n', body: 'eA==' } }, false, [503, 'none', [KEY]]],
+	['a new file that cannot be deleted gives unknown', { r2: { op: 'put', key: 'n', body: 'eA==' } }, true, [500, 'unknown', [KEY, 'n']]],
+	['a changed file gives unknown and is not deleted', { r2: { op: 'put', key: KEY, body: 'eA==' } }, false, [500, 'unknown', [KEY]]],
+]) {
+	test(`#4997 a platform failure before a frame opens: ${name}`, async (t) => {
+		const r = await request(t, msg, null, undefined, undefined, { stays });
+		assert.deepEqual([r.status, r.loss, r.files], want);
+	});
 }
 
 const OPS = {

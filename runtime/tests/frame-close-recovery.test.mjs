@@ -9,6 +9,7 @@ import { txnRecover, txnEndStrict, txnEnd, undoFor, createDbState } from '../ind
 import { ocReqBegin } from '../index/object-cache.mjs';
 import { cronFrame } from '../index/cron.mjs';
 import { fetchRuntimeObject } from '../index/object-request.mjs';
+import { toPhpObject } from '../index/object-transport.mjs';
 import { runRuntimeAlarm } from '../index/alarm-driver.mjs';
 import { deleteFrameR2 } from '../index/r2-ops.mjs';
 import { createPhpLock } from '../php-lock.mjs';
@@ -17,6 +18,7 @@ import { engineSrc } from './engine-src.mjs';
 import { httpOp } from '../index/http-op.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
 import { tickMailFor } from '../index/email.mjs';
+import { r2op } from '../index/r2-ops.mjs';
 
 function site() {
 	const d = new DatabaseSync(':memory:');
@@ -657,7 +659,7 @@ test('#4568 a file made after a send is not recorded, so no later rollback delet
 	await sendLeg(s, async (h) => {
 		await h.post();
 		assert.equal(s.u.r2Created(s.db, 'wp-content/uploads/a.pdf'), false);
-		assert.equal(s.u.r2Tracking(), false);
+		assert.equal(s.u.r2Tracking(), true, 'still followed: a delete or an overwrite is marked (#4887)');
 	});
 });
 
@@ -765,4 +767,489 @@ test('#4568 a restart after a DDL in a cron run restores the plugin status, as #
 	assert.equal(plugins(s), 'before'); // kept by the DDL point, restored by the hold, as after a restart of a request
 	assert.equal(s.value(), 'v7200');
 	assert.equal(next.pluginStatusHeld(), false);
+});
+
+// #4997: the files of a rolled-back cron run go with its rows, and a file that a kept row can name stays.
+const quietLeg = async (s, fn, over) => {
+	const l = console.log;
+	const lines = [];
+	console.log = (line) => lines.push(String(line));
+	try { return { out: await cronFrame({ realTxn: true, sql: s.db, storage: s.storage, env: {} }, fn, cronCtx(s, over)), lines }; } finally { console.log = l; }
+};
+const failingRun = (s, x = {}) => {
+	const stats = { failures: [] };
+	const deleted = [];
+	const over = { stats, deleteFrameR2: async (req, keys) => { deleted.push(keys); s.u.r2Deleted(s.db, req); return true; }, ...x };
+	const fail = () => stats.failures.push({ seq: 1, sql: 'UPDATE t', error: 'database or disk is full: SQLITE_FULL', src: 'storage' });
+	return { over, fail, deleted };
+};
+const makeFile = (s, key) => { s.u.r2Created(s.db, key); s.write("UPDATE t SET v = 'has a file' WHERE id = 1"); };
+
+test('#4997 a rolled-back cron run deletes the files it made', async () => {
+	const s = site();
+	const r = failingRun(s);
+	const { out } = await quietLeg(s, async () => { makeFile(s, 'uploads/a.jpg'); r.fail(); return {}; }, r.over);
+	assert.deepEqual(r.deleted, [['uploads/a.jpg']]);
+	assert.equal(out.rolledBack, true);
+});
+
+test('#4997 a file that cannot be deleted: the run does not claim that it was rolled back', async () => {
+	const s = site();
+	const r = failingRun(s, { deleteFrameR2: async () => false });
+	const { out, lines } = await quietLeg(s, async () => { makeFile(s, 'uploads/a.jpg'); r.fail(); return {}; }, r.over);
+	assert.equal(out.rolledBack, false);
+	assert.equal(JSON.parse(lines.find((line) => line.includes('"kind":"cron"'))).rolledBack, false);
+});
+
+test('#4997 a file delete that throws: the run does not claim that it was rolled back', async () => {
+	const s = site();
+	const r = failingRun(s, { deleteFrameR2: async () => { throw new Error('R2 refused'); } });
+	const { out, lines } = await quietLeg(s, async () => { makeFile(s, 'uploads/a.jpg'); r.fail(); return {}; }, r.over);
+	assert.equal(out.rolledBack, false);
+	assert.equal(JSON.parse(lines.find((line) => line.includes('"kind":"cron"'))).rolledBack, false);
+});
+
+test('#4997 a run that the lock ended during the delete does not drop the runtime of the next run', async () => {
+	const s = site();
+	let epoch = 1;
+	let drops = 0;
+	const r = failingRun(s, { runEpoch: () => epoch, deleteFrameR2: async () => { epoch = 2; return true; }, dropRuntime: () => { drops++; } });
+	const { out } = await quietLeg(s, async () => { makeFile(s, 'uploads/a.jpg'); r.fail(); return {}; }, r.over);
+	assert.equal(out.ended, true);
+	assert.equal(drops, 0);
+});
+
+test('#4997 a send whose file records cannot be dropped is not made, so no later job deletes a kept file', async () => {
+	const s = site();
+	await s.start('cron-1');
+	s.u.cronLeg(s.storage);
+	makeFile(s, 'uploads/kept.jpg');
+	s.ctl.failOn = /DELETE FROM _wp_frame_r2/;
+	assert.throws(() => s.u.commitPoint(s.db, 'http'));
+	s.ctl.failOn = null;
+	assert.equal(s.u.sentOutside(), false);
+});
+
+// A run with one send, then a job that changes the plugin list and makes a file, then an isolate restart whose first
+// recovery fails at the restore of the plugin list.
+const restartTwice = async () => {
+	const s = pluginSite();
+	await s.start('cron-1');
+	s.u.cronLeg(s.storage);
+	s.u.commitPoint(s.db, 'http');
+	s.u.cronBoundary();
+	setPlugins(s, 'job 2');
+	makeFile(s, 'uploads/job2.jpg');
+	const next = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true });
+	s.ctl.failOn = /SET option_value = \?, autoload = \?/;
+	assert.throws(() => next.recover(s.db, s.storage));
+	s.ctl.failOn = null;
+	return { s, next, second: next.recover(s.db, s.storage) };
+};
+
+test('#4997 a recovery that runs again after a failed restore still names the row kept', async () => {
+	const { s, next } = await restartTwice();
+	assert.equal(plugins(s), 'before');
+	assert.equal(s.value(), 'v7200');
+	assert.equal(next.status(s.db, 'cron-1').state, 'kept');
+});
+
+test('#4997 a recovery that runs again after a failed restore still hands over the files to delete', async () => {
+	const { second } = await restartTwice();
+	assert.deepEqual(second?.r2, ['uploads/job2.jpg']);
+});
+
+// Finding 1 of the #4997 review: a DDL point keeps rows too, so it drops the file records with them, or stops.
+for (const [name, cron] of [['a cron run', true], ['a page request', false]]) {
+	test(`#4997 a DDL point that cannot drop the file records does not keep a row and hand its file to the delete (${name})`, async () => {
+		const s = site();
+		await s.start('cron-1');
+		if (cron) s.u.cronLeg(s.storage);
+		makeFile(s, 'uploads/kept.jpg');
+		s.ctl.failOn = /DELETE FROM _wp_frame_r2/;
+		assert.throws(() => s.u.commitPoint(s.db, 'ddl'));
+		s.ctl.failOn = null;
+		s.write("UPDATE t SET v = 'later' WHERE id = 1");
+		const rb = s.u.rollbackFrame(s.db, s.storage);
+		assert.deepEqual([s.value(), rb.r2], ['v7200', ['uploads/kept.jpg']], 'the row and its file go together');
+	});
+}
+
+// Finding 2: the delete itself stops in index.js (#4902, php-lock.test.mjs). The cron leg must still count its loss.
+test('#4997 a cron run that the lock ends during the delete counts its loss once', async () => {
+	const s = site();
+	let epoch = 1;
+	const r = failingRun(s, { runEpoch: () => epoch, deleteFrameR2: async () => { epoch = 2; return false; } });
+	const { out, lines } = await quietLeg(s, async () => { makeFile(s, 'uploads/a.jpg'); r.fail(); return {}; }, r.over);
+	assert.equal(out.ended, true);
+	const loss = lines.filter((line) => line.includes('"kind":"cron"')).map((line) => JSON.parse(line));
+	assert.deepEqual(loss.map((l) => [l.why, l.failed, l.rolledBack]), [['run-ended', 1, false]]);
+});
+
+// Finding 3: only a missing frame table is passed over; another failure rolls the whole recovery back.
+for (const [name, statement] of [['SELECT', /SELECT req FROM _wp_frame WHERE req = \? AND state = 'open'/], ['UPDATE', /UPDATE _wp_frame SET state = CASE/]]) {
+	test(`#4997 a failing ${name} of the frame row in a recovery leaves the recovery to run whole`, async () => {
+		const s = site();
+		await s.start('r1');
+		s.write("UPDATE t SET v = 'new' WHERE id = 1");
+		const next = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true });
+		s.ctl.failOn = statement;
+		assert.throws(() => next.recover(s.db, s.storage));
+		s.ctl.failOn = null;
+		assert.equal(s.value(), 'new', 'nothing was undone');
+		assert.equal(next.recover(s.db, s.storage).req, 'r1');
+		assert.equal(s.value(), 'v7200');
+		assert.equal(next.status(s.db, 'r1').state, 'rolled-back');
+	});
+}
+
+// #5037: a row that an old request left 'open' is not the run that a recovery undoes, so its files are not handed over.
+const otherRunRecovers = async (s) => {
+	s.db.exec('CREATE TABLE IF NOT EXISTS u (v TEXT)');
+	s.u.txnOp(s.db, s.storage, { op: 'begin' }); // a run with no frame of its own: an operator command
+	s.write("UPDATE t SET v = 'command' WHERE id = 1");
+	const next = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true });
+	return { next, out: next.recover(s.db, s.storage) };
+};
+// Request A: a write, a commit point, then a new file and no database write after it. The lock ends A.
+const endedAfterPoint = async (s, opts) => {
+	await s.start('A');
+	s.write("UPDATE t SET v = 'a' WHERE id = 1");
+	s.u.commitPoint(s.db, 'http');
+	s.u.r2Created(s.db, 'uploads/a.jpg');
+	assert.equal(s.u.rollbackFrame(s.db, s.storage, opts), null);
+};
+
+test('#5037 a run that the lock ends with no open frame closes its row and drops its file records', async () => {
+	const s = site();
+	await endedAfterPoint(s, { ended: true });
+	assert.equal(s.u.status(s.db, 'A').state, 'kept');
+	assert.deepEqual(s.u.r2Keys(s.db, 'A'), []);
+});
+
+test('#5037 a recovery does not take the row of another request, its files or give it a count', async () => {
+	const s = site();
+	await endedAfterPoint(s, {}); // A's row stays 'open' with its record, as before this fix
+	s.u.end(s.db, null); // memory only: no frame row changes for a later run
+	s.db.exec("UPDATE _wp_frame SET state = 'open' WHERE req = 'A'");
+	s.db.exec('CREATE TABLE IF NOT EXISTS _wp_frame_r2 (req TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (req, key))'); // #4997: a file made after a point is not recorded
+	s.db.exec("INSERT OR IGNORE INTO _wp_frame_r2 (req, key) VALUES ('A', 'uploads/a.jpg')");
+	const { next, out } = await otherRunRecovers(s);
+	assert.equal(out.req, null);
+	assert.deepEqual(out.r2, []);
+	assert.equal(s.value(), 'a', 'the rows of the command are rolled back');
+	assert.deepEqual([next.status(s.db, 'A').state, next.status(s.db, 'A').undone], ['ended-at-reset', 0]);
+});
+
+// #5036: the table that held a plugin list was dropped or renamed before the recovery or the rollback.
+const goneForms = {
+	'the table is renamed over wp_options': (s) => {
+		s.db.exec("CREATE TABLE tmp_options (option_name TEXT PRIMARY KEY, option_value TEXT, autoload TEXT)");
+		s.db.exec("INSERT INTO tmp_options VALUES ('active_plugins', 'old', 'yes')");
+		return { table: 'tmp_options', drop: () => { s.db.exec('DROP TABLE wp_options'); s.db.exec('ALTER TABLE tmp_options RENAME TO wp_options'); } };
+	},
+	'the table of another blog is dropped': (s) => {
+		s.db.exec("CREATE TABLE wp_2_options (option_name TEXT PRIMARY KEY, option_value TEXT, autoload TEXT)");
+		s.db.exec("INSERT INTO wp_2_options VALUES ('active_plugins', 'old', 'yes')");
+		return { table: 'wp_2_options', drop: () => s.db.exec('DROP TABLE wp_2_options') };
+	},
+};
+for (const [name, form] of Object.entries(goneForms)) {
+	const heldAndGone = async () => {
+		const s = pluginSite();
+		const f = form(s);
+		await s.start('A');
+		s.write(`UPDATE ${f.table} SET option_value = 'new' WHERE option_name = 'active_plugins'`);
+		s.u.commitPoint(s.db, 'ddl'); // the DDL below, as PHP runs it: a commit point first
+		f.drop();
+		s.write("UPDATE t SET v = 'after' WHERE id = 1");
+		return s;
+	};
+	test(`#5036 a recovery passes over a held plugin list when ${name}, and the site takes writes`, async () => {
+		const s = await heldAndGone();
+		const lines = [];
+		const next = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: (l) => lines.push(l.m), frames: true });
+		next.recover(s.db, s.storage);
+		assert.equal(next.stranded(), false);
+		assert.ok(lines.includes('plugin-hold-table-gone'));
+		assert.equal(s.value(), 'v7200');
+		assert.equal(s.db.exec('SELECT COUNT(*) AS n FROM _wp_plugin_hold').one().n, 0);
+		next.arm(s.db, 'B', s.storage);
+		next.statement(s.db, s.storage, "UPDATE t SET v = 'b' WHERE id = 1", () => s.db.exec("UPDATE t SET v = 'b' WHERE id = 1"));
+		assert.equal(s.value(), 'b');
+	});
+	test(`#5036 a rollback passes over a held plugin list when ${name}`, async () => {
+		const s = await heldAndGone();
+		s.u.rollbackFrame(s.db, s.storage);
+		assert.equal(s.u.stranded(), false);
+		assert.equal(s.value(), 'v7200');
+		assert.equal(s.db.exec('SELECT COUNT(*) AS n FROM _wp_plugin_hold').one().n, 0);
+	});
+}
+
+// #4997: a statement of the plugin hold that fails is not a restore that succeeded.
+for (const [name, statement] of [['list of requests', /SELECT DISTINCT req FROM _wp_plugin_hold/], ['held values', /SELECT option_key, tbl, existed/], ['frame state', /SELECT state FROM _wp_frame/], ['delete', /DELETE FROM _wp_plugin_hold/]]) {
+	test(`#4997 a failing ${name} of a plugin hold in a recovery leaves the recovery to run whole`, async () => {
+		const s = pluginSite();
+		await s.start('A');
+		setPlugins(s, 'job 1');
+		const next = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true });
+		s.ctl.failOn = statement;
+		assert.throws(() => next.recover(s.db, s.storage));
+		assert.equal(plugins(s), 'job 1', 'nothing of the failed recovery applied');
+		s.ctl.failOn = null;
+		next.recover(s.db, s.storage);
+		assert.equal(plugins(s), 'before');
+	});
+}
+
+test('#4997 a failing delete of a hold does not fail a request that wrote nothing', async () => {
+	const s = site();
+	await s.start('A');
+	s.ctl.failOn = /DELETE FROM _wp_plugin_hold/;
+	assert.doesNotThrow(() => s.u.end(s.db, s.storage));
+});
+
+test('#4997 a rollback whose file list cannot be read closes nothing', async () => {
+	const s = site();
+	await s.start('A');
+	makeFile(s, 'uploads/a.jpg');
+	s.ctl.failOn = /SELECT key FROM _wp_frame_r2/;
+	assert.throws(() => s.u.rollbackFrame(s.db, s.storage, { keepOnFailure: true }));
+	s.ctl.failOn = null;
+	assert.deepEqual(s.u.rollbackFrame(s.db, s.storage).r2, ['uploads/a.jpg']);
+});
+
+const interrupted = async ({ statement = null, log = () => {} }) => {
+	const s = site();
+	await s.start('A');
+	makeFile(s, 'uploads/a.jpg');
+	const next = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log, frames: true });
+	s.ctl.failOn = statement;
+	assert.throws(() => next.recover(s.db, s.storage));
+	s.ctl.failOn = null;
+	return next.recover(s.db, s.storage);
+};
+
+test('#4997 a recovery whose file list cannot be read recovers nothing, and the next one hands the files over', async () => {
+	assert.deepEqual((await interrupted({ statement: /SELECT key FROM _wp_frame_r2/ }))?.r2, ['uploads/a.jpg']);
+});
+
+test('#4997 a recovery that fails after its commit still hands the files over at the next one', async () => {
+	// Nothing after the commit reads the store in a way that can throw here, so the first line logged after it does.
+	let fail = true;
+	const log = (line) => { if (fail && line.m === 'txn') { fail = false; throw new Error('after the commit'); } };
+	assert.deepEqual((await interrupted({ log }))?.r2, ['uploads/a.jpg']);
+});
+
+// #4997: the Images binding writes files too, and a file with no record is no rollback.
+const r2Site = async ({ head = async () => null } = {}) => {
+	const s = site();
+	const put = [];
+	const MEDIA = { get: async () => ({ body: new Response('x').body }), head, put: async (k) => { put.push(k); } };
+	const image = { transform: () => image, output: async () => ({ response: () => new Response('out') }) };
+	const state = { env: { MEDIA, IMAGES: { input: () => image } }, dbState: { undoLog: s.u, sqlDb: s.db }, stats: { r2: {} } };
+	await s.start('A');
+	return { s, put, op: (op) => s.quiet(() => r2op(op, state)) };
+};
+for (const [name, op] of [['image', { op: 'image', src: 'a.jpg', dest: 'uploads/s.jpg' }], ['images', { op: 'images', jobs: [{ src: 'a.jpg', dest: 'uploads/s.jpg' }] }]]) {
+	test(`#4997 the ${name} op records the file it makes, so a rollback names it`, async () => {
+		const r = await r2Site();
+		await r.op(op);
+		r.s.write("UPDATE t SET v = 'has a file' WHERE id = 1");
+		assert.deepEqual(r.s.u.rollbackFrame(r.s.db, r.s.storage).r2, ['uploads/s.jpg']);
+	});
+}
+
+const unrecorded = async () => {
+	const r = await r2Site({ head: async () => { throw new Error('R2 refused'); } });
+	const l = console.log;
+	console.log = () => {};
+	try { await r.op({ op: 'put', key: 'uploads/u.jpg', body: btoa('x') }); } finally { console.log = l; }
+	assert.deepEqual(r.put, ['uploads/u.jpg'], 'the file is written');
+	r.s.write("UPDATE t SET v = 'has a file' WHERE id = 1");
+	return r;
+};
+const proves = (status) => frameProvesRollback(status);
+
+test('#4997 a rollback after a file that could not be recorded is no proof of rollback', async () => {
+	const { s } = await unrecorded();
+	const rb = s.u.rollbackFrame(s.db, s.storage);
+	assert.equal(s.value(), 'v7200');
+	assert.equal(proves(s.u.status(s.db, rb.req)), false);
+});
+
+test('#4997 a recovery after a file that could not be recorded is no proof of rollback', async () => {
+	const { s } = await unrecorded();
+	s.u.closeFailed(new Error('the close failed'));
+	await s.recover();
+	assert.equal(s.value(), 'v7200');
+	assert.equal(proves(s.u.status(s.db, 'A')), false);
+});
+
+test('#4997 the next request with the same id starts with no unrecorded file', async () => {
+	const { s } = await unrecorded();
+	s.u.rollbackFrame(s.db, s.storage);
+	await s.start('A');
+	s.write("UPDATE t SET v = 'again' WHERE id = 1");
+	s.u.rollbackFrame(s.db, s.storage);
+	assert.equal(proves(s.u.status(s.db, 'A')), true);
+});
+
+// #4887: the refused answer of a blocked object. The Worker can send an id again, after an attempt that saved rows.
+function blockedRig(t) {
+	const s = site();
+	t.mock.method(console, 'log', () => {});
+	const storage = Object.assign(s.storage, { sql: s.db, getAlarm: async () => Date.now() + 10000, get: async () => null, put: async () => {}, delete: async () => {}, setAlarm: async () => {} });
+	const object = { env: { DB_IN_DO: 'on', SITE_ORIGIN: 'https://site.example', REQUEST_FRAMES: 'on' }, ctx: { storage, waitUntil: (p) => p.catch(() => {}) } };
+	const rig = { s, ran: 0 };
+	const unexpected = () => { throw new Error('unexpected work'); };
+	const state = { ORIGIN_HEADER: 'x-wp-public-origin', mailState: {}, dbState: {}, packs: { storage: null }, phpLock: { configure() {} }, undo: () => s.u,
+		siteOrigin: () => 'https://site.example', rt: {}, phpPending: 0, runEpoch: 1, evictDrain: { draining: false }, async withPhp(fn) { return fn(); }, fault: { stallResumes: [] }, turnstileSlot: { set() {}, clear() {} },
+		phpShedMs: () => 0, memIdOf: async () => ({}), handle: async () => { rig.ran++; return new Response('ran'); }, runEndedResponse: unexpected, dropRuntime() {}, stats: {}, oc: {} };
+	rig.fetch = (req) => s.quiet(() => fetchRuntimeObject.call(object, state, req));
+	rig.send = (id) => rig.fetch(new Request('https://site.example/', { headers: { 'x-wp-public-origin': 'https://site.example', ...(id ? { 'x-pf-req': id } : {}) } }));
+	return rig;
+}
+const unknownAnswer = (res) => {
+	assert.equal(res.status, 500);
+	assert.equal(res.headers.get('x-write-loss'), 'unknown');
+	assert.equal(res.headers.get('retry-after'), null);
+};
+const savedRow = (s) => s.db.exec('SELECT COUNT(*) AS n FROM t WHERE id = 2').one().n;
+
+test('#4887 the Worker\'s deadline retry of an id that saved a row is not told that nothing was saved', async (t) => {
+	const rig = blockedRig(t);
+	const { s } = rig;
+	let attempts = 0;
+	const stub = {
+		async fetch(req) {
+			if (new URL(req.url).pathname === '/_frame') return rig.fetch(req);
+			attempts++;
+			if (attempts === 1) {
+				s.u.arm(s.db, req.headers.get('x-pf-req'), s.storage); // the object starts it, and does not answer before the deadline
+				return new Promise(() => {});
+			}
+			s.write("INSERT INTO t (id, v) VALUES (2, 'first attempt')"); // it writes and ends, before the retry gets the lock
+			assert.equal(await s.close(), null);
+			s.ctl.failOn = /DELETE FROM _wp_frame WHERE/;
+			return rig.fetch(req);
+		},
+	};
+	const env = { DB_IN_DO: 'on', REQUEST_FRAMES: 'on', OBJECT_CALL_DEADLINE_S: '0.05', PHP_RUNTIME: { idFromName: (n) => n, get: () => stub } };
+	const url = new URL('https://site.example/');
+	const res = await toPhpObject({ siteOrigin: () => url.origin, memIdOf: async () => ({}) }, new Request(url), env, url);
+	assert.equal(attempts, 2);
+	assert.equal(rig.ran, 0, 'no PHP on the refused retry');
+	assert.equal(savedRow(s), 1);
+	unknownAnswer(res);
+});
+
+test('#4887 a stranded frame: the id that saved rows gets unknown, another id gets "none"', async (t) => {
+	const rig = blockedRig(t);
+	const { s } = rig;
+	await s.start('A');
+	s.write("INSERT INTO t (id, v) VALUES (2, 'sent')");
+	s.u.commitPoint(s.db, 'http');
+	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'begin' }).ok, true);
+	s.write("INSERT INTO t (id, v) VALUES (3, 'kept')");
+	s.ctl.failOn = /DELETE FROM _wp_undo$/;
+	assert.ok(await s.close()); // the close fails and strands the frame
+	assert.equal(s.u.stranded(), true);
+	unknownAnswer(await rig.send('A'));
+	const other = await rig.send('B');
+	assert.equal(other.status, 503);
+	assert.equal(other.headers.get('x-write-loss'), 'none');
+	assert.equal(other.headers.get('retry-after'), '5');
+	assert.equal(rig.ran, 0);
+});
+
+test('#4887 an owed clear: the id that saved rows gets unknown, another id gets "none"', async (t) => {
+	const rig = blockedRig(t);
+	const { s } = rig;
+	await s.start('A');
+	s.write("INSERT INTO t (id, v) VALUES (2, 'sent')");
+	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'begin' }).ok, true);
+	s.u.commitPoint(s.db, 'http');
+	s.ctl.failOn = /DELETE FROM _wp_undo$|UPDATE _wp_undo_state/;
+	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'commit' }).ok, false); // the log of the sent transaction stays
+	assert.ok(await s.close()); // and the end of the request cannot clear it: the clear is owed, nothing is stranded
+	assert.equal(s.u.stranded(), false);
+	assert.equal(s.u.blocked(), true);
+	unknownAnswer(await rig.send('A'));
+	const other = await rig.send('B');
+	assert.equal(other.status, 503);
+	assert.equal(other.headers.get('x-write-loss'), 'none');
+	assert.equal(rig.ran, 0, 'no PHP');
+});
+
+test('#4887 a file record that cannot be deleted leaves the row of the id, so the answer is not "none"', async (t) => {
+	const rig = blockedRig(t);
+	const { s } = rig;
+	s.db.exec('CREATE TABLE _wp_frame_r2 (req TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (req, key))');
+	await s.start('A');
+	s.write("INSERT INTO t (id, v) VALUES (2, 'saved')");
+	assert.equal(await s.close(), null);
+	s.db.exec("INSERT INTO _wp_frame_r2 (req, key) VALUES ('A', 'uploads/a.jpg')");
+	s.ctl.failOn = /DELETE FROM _wp_frame_r2/;
+	unknownAnswer(await rig.send('A'));
+	assert.equal(rig.ran, 0);
+});
+
+test('#4887 a blocked object whose row of the id cannot be read answers unknown', async (t) => {
+	const rig = blockedRig(t);
+	const { s } = rig;
+	await s.start('A');
+	s.write("INSERT INTO t (id, v) VALUES (2, 'saved')");
+	assert.equal(await s.close(), null);
+	s.ctl.failOn = /(DELETE|SELECT).*FROM _wp_frame WHERE/;
+	unknownAnswer(await rig.send('A'));
+});
+
+
+// #4887: the block of arm() ends with its request. It must not refuse the operator commands after it.
+const blockOn = (s) => { s.ctl.failOn = /(DELETE|SELECT 1) FROM _wp_frame WHERE/; }; // arm() only, not the recovery
+
+test('#4887 the block ends with the refused request, which runs no PHP', async (t) => {
+	const rig = blockedRig(t);
+	const { s } = rig;
+	await s.start('A');
+	s.write("INSERT INTO t (id, v) VALUES (2, 'saved')");
+	assert.equal(await s.close(), null);
+	blockOn(s);
+	unknownAnswer(await rig.send('A'));
+	assert.equal(s.u.blocked(), false);
+	assert.equal(rig.ran, 0);
+});
+
+for (const [name, finish] of [
+	['end()', (s) => s.u.end(s.db, s.storage)],
+	['a rollback of a run the lock ended', (s) => s.u.rollbackFrame(s.db, s.storage, { ended: true })],
+]) {
+	test(`#4887 the block of arm() ends at ${name}`, async () => {
+		const s = site();
+		await s.start('A');
+		s.write("INSERT INTO t (id, v) VALUES (2, 'saved')");
+		assert.equal(await s.close(), null);
+		blockOn(s);
+		s.u.arm(s.db, 'A', s.storage);
+		assert.equal(s.u.blocked(), true);
+		s.ctl.failOn = null;
+		finish(s);
+		assert.equal(s.u.blocked(), false);
+	});
+}
+
+test('#4887 a cron run that arm() blocks starts no PHP, and the block ends with it', async (t) => {
+	t.mock.method(console, 'log', () => {});
+	const s = site();
+	await s.start('A');
+	s.write("INSERT INTO t (id, v) VALUES (2, 'saved')");
+	assert.equal(await s.close(), null);
+	blockOn(s);
+	let ran = 0;
+	assert.deepEqual(await s.quiet(() => cronLeg(s, async () => { ran++; })), { deferred: 'frame-stranded' });
+	assert.equal(ran, 0);
+	assert.equal(s.u.stranded(), false, 'arm() blocked it, not a stranded frame');
+	assert.equal(s.u.blocked(), false);
 });

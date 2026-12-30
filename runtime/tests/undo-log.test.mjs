@@ -5,7 +5,7 @@
 // module keeps in memory is gone, as after an isolate reset; what SQLite stored stays.
 import { httpOp } from '../index/http-op.mjs';
 import { toPhpObject } from '../index/object-transport.mjs';
-import { ROLLED_BACK_MESSAGE, WRITE_LOSS_MESSAGE, frameProvesRollback, statementFailureResponse, wantsJson, writeOutcomeUnknown, writeRefusal, refusedReadResponse } from '../write-loss.mjs';
+import { ROLLED_BACK_MESSAGE, WRITE_LOSS_MESSAGE, frameProvesRollback, statementFailureResponse, wantsJson, writeOutcomeUnknown, writeRefusal, refusedReadResponse, readRefusal } from '../write-loss.mjs';
 import { pluginSmtp } from '../plugin-smtp.mjs';
 import { progressWhileInFlight } from '../php-lock.mjs';
 import { readFailed } from '../index/pure.mjs';
@@ -381,12 +381,14 @@ const shippedBranch = (first, last, extra = []) => {
 	const names = ['platform', 'd', 'oc', 'ocReqForget', 'workerState', 'readFailed', 'dbState', 'deleteFrameR2', 'frameProvesRollback', 'writeOutcomeUnknown',
 		'statementFailureResponse', 'wantsJson', 'url', 'req', 'r', 'memIdOf', 'env', 'callTag', 'ctx', 'purgeRetry', 'shapes', 'errShape', 'console', ...extra];
 	const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
-	return (scope) => new AsyncFunction(...names, body)(...names.map((n) => scope[n]));
+	// #4997: the branch calls the module's own unframedFilesGone, so it is cut from the same source.
+	const helper = src.slice(src.indexOf('async function unframedFilesGone('), src.indexOf('export async function handleInner('));
+	return (scope) => new AsyncFunction(...names, helper + body)(...names.map((n) => scope[n]));
 };
 const platformBranch = shippedBranch('\t\t\t\tif (platform) {\n', 'return new Response(sf.body, { status: sf.status, headers: sf.headers });\n\t\t\t\t}');
 const refusedWriteBranch = shippedBranch('\t\t\t\tconst wrefusal = writeRefusal(d.failures);\n', 'return new Response(sr.body, { status: sr.status, headers: sr.headers });\n\t\t\t\t}', ['writeRefusal', 'refusedReadResponse']);
 
-async function phpRequest(t, php, storageFor = (db) => db.storage, branch = platformBranch) {
+async function phpRequest(t, php, storageFor = (db) => db.storage, branch = platformBranch, deleted = []) {
 	const { db, raw } = site();
 	t.after(() => raw.close());
 	const { u } = isolate();
@@ -411,9 +413,9 @@ async function phpRequest(t, php, storageFor = (db) => db.storage, branch = plat
 	await php(api);
 	const lines = [];
 	const response = await branch({
-		writeRefusal, refusedReadResponse,
+		writeRefusal, readRefusal, refusedReadResponse,
 		platform: true, d, oc: {}, ocReqForget: () => ({ n: 0 }), workerState: {}, readFailed,
-		dbState: { undoLog: u, sqlDb: db, sqlStorage: storageFor(db) }, deleteFrameR2: async () => true, frameProvesRollback, writeOutcomeUnknown,
+		dbState: { undoLog: u, sqlDb: db, sqlStorage: storageFor(db) }, deleteFrameR2: async (req, keys) => { deleted.push(...keys); return true; }, frameProvesRollback, writeOutcomeUnknown,
 		statementFailureResponse, wantsJson, url: new URL('https://shop.example/checkout'), req: new Request('https://shop.example/checkout', { method: 'POST' }),
 		r: { httpStatusCode: 200 }, memIdOf: async () => ({}), env: {}, callTag: () => ({}), ctx: null, purgeRetry: null, shapes: [], errShape: '',
 		console: { log: (l) => lines.push(JSON.parse(l)) },
@@ -422,6 +424,83 @@ async function phpRequest(t, php, storageFor = (db) => db.storage, branch = plat
 		kept: ids(db), status: response.status, loss: response.headers.get('x-write-loss'),
 		rolledBack: lines.find((l) => l.m === 'statement-failure' || l.m === 'sql-refused').rolledBack,
 	};
+}
+
+const refusedReadBranch = shippedBranch('\t\t\t\tconst refusal = readRefusal(d.failures);\n', 'return new Response(sr.body, { status: sr.status, headers: sr.headers });\n\t\t\t\t}', ['readRefusal', 'refusedReadResponse']);
+
+test('#4997 a refused read after a delete does not say that nothing was changed', async (t) => {
+	const r = await phpRequest(t, (p) => {
+		p.u.commitPoint(p.db, 'r2-delete');
+		p.u.r2Mark(p.db);
+		p.fail("SELECT v FROM t WHERE v LIKE 'x'", 'LIKE or GLOB pattern too complex: SQLITE_ERROR');
+	}, (db) => db.storage, refusedReadBranch);
+	assert.equal(r.loss, 'unknown');
+});
+
+// #4887: a rollback that did not finish proves nothing, whatever failed before it.
+const noRollback = () => ({ transactionSync: () => { throw new Error('database or disk is full: SQLITE_FULL'); } });
+const read = "SELECT v FROM t WHERE v LIKE 'x'";
+const deleteOfAFile = (p) => { p.u.commitPoint(p.db, 'r2-delete'); p.u.r2Mark(p.db); };
+
+test('#4887 a failed read whose rollback throws does not say that nothing was saved', async (t) => {
+	const r = await phpRequest(t, (p) => {
+		deleteOfAFile(p);
+		assert.deepEqual(p.u.txnOp(p.db, p.db.storage, { op: 'begin' }), { ok: true });
+		p.fail(read);
+	}, noRollback);
+	assert.equal(r.loss, 'unknown');
+});
+
+test('#4887 a refused write whose rollback throws does not say that nothing was saved', async (t) => {
+	const r = await phpRequest(t, (p) => {
+		p.u.r2Mark(p.db);
+		run(p.u, p.db, 'WITH one AS (SELECT 1) UPDATE t SET v = v');
+		p.fail("UPDATE t SET v = 'x'", 'string or blob too big: SQLITE_TOOBIG');
+	}, noRollback, refusedWriteBranch);
+	assert.equal(r.loss, 'unknown');
+});
+
+for (const [what, branch] of [['a platform failure', platformBranch], ['a refused read', refusedReadBranch]]) {
+	test(`#4887 with a stranded log ${what} does not say that nothing was saved`, async (t) => {
+		const r = await phpRequest(t, (p) => {
+			p.u.r2Mark(p.db);
+			p.u.closeFailed(new Error('close failed'));
+			p.fail(read, branch === platformBranch ? undefined : 'LIKE or GLOB pattern too complex: SQLITE_ERROR');
+		}, (db) => db.storage, branch);
+		assert.equal(r.loss, 'unknown');
+	});
+}
+
+// With no frame and no file, a rollback can throw and leave the log not stranded.
+for (const [what, branch, sql, error] of [
+	['a failed read', platformBranch, read, undefined],
+	['a refused write', refusedWriteBranch, "UPDATE t SET v = 'x'", 'string or blob too big: SQLITE_TOOBIG'],
+]) {
+	test(`#4887 ${what} whose rollback throws with no frame open does not say that nothing was saved`, async (t) => {
+		let log;
+		const r = await phpRequest(t, (p) => { log = p.u; p.fail(sql, error); }, noRollback, branch);
+		assert.deepEqual([r.loss, log.stranded()], ['unknown', false]);
+	});
+}
+
+test('#4887 control: a failed read with no write and no file says that nothing was saved', async (t) => {
+	const r = await phpRequest(t, (p) => p.fail(read));
+	assert.deepEqual([r.status, r.loss], [503, 'none']);
+});
+
+// A failed close of a PHP transaction holds or forgets it. It does not strand the log.
+for (const op of ['commit', 'rollback']) {
+	test(`#4862 a ${op} whose close fails does not strand the log`, async (t) => {
+		const { db, raw } = site();
+		t.after(() => raw.close());
+		const { u } = isolate();
+		u.arm(db, 'r1');
+		run(u, db, 'INSERT INTO t (v) VALUES (?)', 'a');
+		u.txnOp(db, db.storage, { op: 'begin' });
+		u.commitPoint(db, 'http');
+		assert.equal(u.txnOp(db, noRollback(), { op }).ok, false);
+		assert.equal(u.stranded(), false);
+	});
 }
 
 for (const [what, sql, error] of [
@@ -453,6 +532,28 @@ for (const [what, php, kept] of [
 		assert.deepEqual(await phpRequest(t, php), { kept, status: 500, loss: 'unknown', rolledBack: false });
 	});
 }
+
+// #4997: the driver sends some updates as `WITH ... UPDATE`, which the SQL text does not show as a write. The undo log
+// says that the POST kept the row, so no file made after it is deleted.
+test('#4997 a new file after a commit point that kept a row is not deleted as a file of a request that saved nothing', async (t) => {
+	const deleted = [];
+	const r = await phpRequest(t, async (p) => {
+		run(p.u, p.db, "WITH x AS (SELECT 1) UPDATE t SET v = 'changed'");
+		await p.post();
+		p.u.r2Created(p.db, 'n');
+		p.fail('SELECT v FROM t', 'disk I/O error: SQLITE_IOERR');
+	}, (db) => db.storage, platformBranch, deleted);
+	assert.deepEqual([deleted, r.loss], [[], 'unknown']);
+});
+
+test('#4997 a failed first write after a file delete does not answer that nothing was saved', async (t) => {
+	const r = await phpRequest(t, (p) => {
+		p.u.commitPoint(p.db, 'r2-delete');
+		p.u.r2Mark(p.db);
+		p.fail("UPDATE t SET v = 'x'");
+	});
+	assert.equal(r.loss, 'unknown');
+});
 
 test('#4543 an R2 copy or delete is noted with no frame open: r2-ops.mjs does not test for a frame first', () => {
 	const src = engineSrc();
@@ -1165,9 +1266,10 @@ test('#684: recovery logs the table, op, rowid and writer request of each undone
 		{ t: 't', op: 'delete', rowid: 2, req: 'rA' },
 	], 'newest first, as replayed');
 	assert.equal(l.undone, 4);
-	assert.equal(l.frameReq, 'rA', 'the frame row recovery labels rolled-back: the request that OPENED it');
+	assert.equal(l.frameReq, 'rB', 'the request that the log names: the last writer (#5037)');
 	assert.deepEqual(l.byReq, { rA: 2, rB: 2 });
-	assert.equal(l.cross, 2, 'rows written under another request than the rolled-back frame');
+	assert.equal(l.cross, 2, 'rows written under another request than that one');
+	assert.equal(b.u.status(db, 'rA').state, 'ended-at-reset', '#5037: a row that the log does not name is not called rolled back');
 	assert.ok(!/secret|seed/.test(JSON.stringify(b.logs)), 'no row value in any log line');
 });
 test('#684: a recovery of one request reports cross 0; a recovery with nothing active logs no rows line', () => {
@@ -1546,7 +1648,7 @@ test('#1039 rollbackFrame returns the R2 keys its request created; r2Forget clea
 	const rb = a.u.rollbackFrame(db, storage);
 	assert.deepEqual(ids(db), ['seed'], 'the row is undone');
 	assert.deepEqual([...rb.r2].sort(), ['uploads/2026/11/x-150x150.png', 'uploads/2026/11/x.png'], 'and the files it made are named for deletion');
-	a.u.r2Forget(db, 'u1');
+	a.u.r2Deleted(db, 'u1');
 	assert.deepEqual(a.u.r2Keys(db, 'u1'), []);
 });
 
@@ -1587,7 +1689,8 @@ test('#1039 a commit point forgets the keys before it (a kept row may point at t
 	run(a.u, db, "INSERT INTO t (v) VALUES ('B')");
 	const rb = a.u.rollbackFrame(db, storage);
 	assert.deepEqual(ids(db), ['seed', 'A'], 'only the segment after the point is undone');
-	assert.deepEqual(rb.r2, ['uploads/after.png'], 'and only the file made after the point is named');
+	assert.deepEqual(rb.r2, [], 'a file made after the point is not named either: a kept row can come to name it (#4997)');
+	assert.equal(a.u.status(db, 'u4').state, 'files-left');
 });
 
 test('#1039 nothing is recorded unarmed or with frames off; the record table has no undo trigger', () => {
@@ -2427,4 +2530,32 @@ test('#4935 the clear at BEGIN fails: the transaction does not start and writes 
 test('#4908 an operator command clears a forgotten log before it runs', () => {
 	const src = readFileSync(new URL('../index/object-request.mjs', import.meta.url), 'utf8');
 	assert.match(src, /const operator = [\s\S]*?log\.clearForgotten\(sql, storage\)[\s\S]*?return work\(/);
+});
+
+// #4997: a commit point kept rows of this request. A write that the SQL text does not show leaves no other sign of it.
+test('#4997 a failed read after a kept commit point does not say that nothing was saved', async (t) => {
+	const r = await phpRequest(t, async (p) => {
+		run(p.u, p.db, 'WITH one AS (SELECT 1) UPDATE t SET v = v');
+		await p.post();
+		p.fail("SELECT v FROM t WHERE v LIKE 'x'");
+	});
+	assert.equal(r.loss, 'unknown');
+});
+
+// #4887: null from status() lets the Worker run the request again, so only a read that worked may give it.
+test('#4887 a frame table that cannot be read gives a state that proves nothing, not null', (t) => {
+	const { db, raw } = site();
+	t.after(() => raw.close());
+	const { u } = isolate();
+	assert.equal(u.status(db, 'never'), null, 'no table: never wrote');
+	u.arm(db, 'r1');
+	run(u, db, "INSERT INTO t (v) VALUES ('one')");
+	assert.equal(u.status(db, 'never'), null, 'no row: never wrote');
+	const unread = (table) => ({ exec: (sql, ...p) => { if (sql.startsWith('SELECT') && sql.includes(`FROM ${table} `)) throw new Error('storage read failed'); return db.exec(sql, ...p); } });
+	const got = u.status(unread('_wp_frame'), 'r1');
+	assert.equal(got?.state, 'unknown');
+	assert.equal(frameProvesRollback(got), false);
+	raw.exec('CREATE TABLE IF NOT EXISTS _wp_frame_mark (req TEXT PRIMARY KEY)');
+	raw.exec("INSERT OR IGNORE INTO _wp_frame_mark (req) VALUES ('r1')");
+	assert.equal(u.status(unread('_wp_frame'), 'r1')?.state, 'files-left', 'a known mark');
 });

@@ -2603,6 +2603,9 @@ jobs:
       - name: A failed commit point before an R2 delete or move is a failed request (#4888)
         # The shipped request handler, message router, R2 op and undo log on node:sqlite. Reuses the npm ci above.
         run: node --test $NODE_TEST_LIMIT runtime/tests/r2-commit-point.test.mjs
+      - name: No rollback or recovery deletes the only copy of a file, and the frame label is true (#4887, #4997)
+        # The undo log, R2 ops and file delete on node:sqlite; a recovery runs in a new undo log. Reuses the npm ci above.
+        run: node --test $NODE_TEST_LIMIT runtime/tests/file-mark.test.mjs
       - name: The post-INSERT fault injector, armed, fired and wired (#730, #589 B)
         working-directory: runtime
         run: node --test $NODE_TEST_LIMIT tests/fault-inject.test.mjs

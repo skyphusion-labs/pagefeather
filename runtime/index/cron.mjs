@@ -82,6 +82,12 @@ export async function cronFrame(frame, fn, x, mail = null) {
 	try {
 		const undo = x.undo(frame.env);
 		undo.arm(frame.sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), frame.storage);
+		// #4887: old rows of this id could not be read or deleted, so no PHP runs under it.
+		if (undo.blocked?.()) {
+			undo.refused?.(); // #4887: the run is deferred and runs no PHP, so the block ends here
+			console.log(JSON.stringify({ m: 'cron', deferred: 'frame-stranded' }));
+			return { deferred: 'frame-stranded' };
+		}
 		undo.cronLeg(frame.storage); // #4568: a send of this run keeps what it wrote (undo-log.mjs)
 		// #4568: a mail of the run is a send too (email-handoff.mjs calls it just before the handoff).
 		if (mail) mail.sending = () => {
@@ -108,9 +114,16 @@ export async function cronFrame(frame, fn, x, mail = null) {
 			let rb = null;
 			try { rb = x.undo().rollbackFrame(frame.sql, frame.storage); } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 			ocReqForget(x.oc, x.getEnv); // #766: what the leg cached after its failed statements is not kept (the unscheduled cron event would read as gone)
-			const fr = rb ? x.undo().status(frame.sql, rb.req) : null;
-			console.log(JSON.stringify({ '@event': x.WRITE_LOSS_EVENT, m: x.WRITE_LOSS_EVENT, kind: 'cron', failed: legLost, rolledBack: frameProvesRollback(fr), undone: rb ? rb.undone : null, path: '(cron leg)' }));
-			out = { ...(out || {}), cleaned: false, lostWrites: legLost, rolledBack: frameProvesRollback(fr) };
+			// #4997: the files the run made go with its rows, or "rolled back" is not claimed (as in php-request.mjs, #1039).
+			let filesGone = true;
+			try { if (rb?.r2?.length) filesGone = await x.deleteFrameR2(rb.req, rb.r2); } catch (e) { filesGone = false; console.log(JSON.stringify({ m: 'frame-r2-delete-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+			const ended = myEpoch !== x.runEpoch(); // the lock ended this run during the delete
+			const fr = rb ? x.undo().status(frame.sql, rb.req) : null; // #4887: after the deletes, which name the row rolled back
+			const rolledBack = !!filesGone && frameProvesRollback(fr);
+			// An ended run is counted here too: nothing else writes its loss.
+			console.log(JSON.stringify({ '@event': x.WRITE_LOSS_EVENT, m: x.WRITE_LOSS_EVENT, kind: 'cron', failed: legLost, rolledBack, undone: rb ? rb.undone : null, path: '(cron leg)', ...(ended ? { why: 'run-ended' } : {}) }));
+			if (ended) return { ended: true, cleaned: false, lostWrites: legLost, rolledBack }; // #4997: counted as a death
+			out = { ...(out || {}), cleaned: false, lostWrites: legLost, rolledBack };
 			x.dropRuntime(); // the runtime saw the failure; the next leg boots a new one
 		}
 	} finally {
@@ -340,13 +353,15 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 		}, x, mail);
 		// #4960, #4966: a leg the lock ended answers { ended }, however it came out. A throw would reach the alarm, which drops the
 		// current runtime (the next run's) and records a cron error. The leg's own error goes to the log.
+		let lost = 0; // #4997: the writes a leg lost before the lock ended it
 		try {
 			const out = await leg();
 			if (runEpochAtStart === x.runEpoch()) return out;
+			lost = out?.lostWrites || 0;
 		} catch (e) {
 			if (runEpochAtStart === x.runEpoch()) throw e;
 			console.log(JSON.stringify({ m: 'cron-ended-run', error: String((e && e.message) || e).slice(0, 200) }));
 		}
-		return { ended: true, cleaned: false };
+		return { ended: true, cleaned: false, ...(lost ? { lostWrites: lost } : {}) };
 		}, { held });
 	}

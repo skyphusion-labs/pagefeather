@@ -129,7 +129,7 @@ export async function purgeZoneOp(op, env, stats) {
 // secret (INVOICE_TOKEN) stays in the Worker; PHP relays the URL and never sees it, as
 // with the AI binding and the purge token. Fail safe: any failure returns
 // { ok: true, degraded } and the order is untouched.
-export async function browserRenderOp(op, env, stats) {
+export async function browserRenderOp(op, env, stats, record = async () => {}) {
 	const t0 = Date.now();
 	stats.browserRender = stats.browserRender || { n: 0, ms: 0, ok: 0, fail: 0 };
 	stats.browserRender.n++;
@@ -168,6 +168,7 @@ export async function browserRenderOp(op, env, stats) {
 		} catch (e) {
 			return done({ ok: true, degraded: 'render: ' + String(e && e.message ? e.message : e).slice(0, 160) });
 		}
+		await record(key); // #4997: recorded before the write, so a rollback deletes it
 		await env.MEDIA.put(key, bytes, { httpMetadata: { contentType: plan.contentType } });
 		// Signed, expiring download URL. Without INVOICE_TOKEN the PDF is stored but no link
 		// is minted, so PHP surfaces nothing (fail safe).

@@ -38,7 +38,7 @@ def inventory(connection):
 
 def internal(name):
     return (name.startswith(("sqlite_", "_cf_", "__miniflare_", "_pagefeather_", "_wp_undo"))
-            or name in ("_wp_frame", "_wp_frame_r2", "_wp_plugin_hold"))
+            or name in ("_wp_frame", "_wp_frame_r2", "_wp_frame_mark", "_wp_plugin_hold"))
 
 
 def check(connection):

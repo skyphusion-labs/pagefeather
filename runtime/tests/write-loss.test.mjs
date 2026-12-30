@@ -355,8 +355,8 @@ test('#795 index.js: a PLATFORM failure is answered as a failure (after the rese
 	assert.ok(lost > 0 && any > lost && copy > any, 'after the reset branch, before PHP headers are copied');
 	const blk = src.slice(any, copy);
 	assert.ok(!/SETUP_PATHS/.test(src), 'no path exclusion: the class decides');
-	assert.match(blk, /if \(platform\) \{[\s\S]*if \(readFailed\(d\.failures\) \|\| !\(dbState\.undoLog && dbState\.undoLog\.sentOutside\(\)\)\) \{\s*try \{ rb = dbState\.undoLog && dbState\.sqlDb \? dbState\.undoLog\.rollbackFrame/, 'a platform failure rolls the frame back: a failed read always, a failed write when nothing left the request');
-	assert.match(blk, /const filesGone = rb \? await deleteFrameR2\(rb\.req, rb\.r2\) : true;[\s\S]*const saved = \(rb \? !\(filesGone && frameProvesRollback\(fr\)\) : wrote \|\| undoFailed \|\| Boolean\(dbState\.undoLog && dbState\.undoLog\.ddlStayed\(\)\)\) \|\| writeOutcomeUnknown\(d\.failures\);/, '"nothing saved" only on the proof AND with its files gone (#1039), or when nothing was written');
+	assert.match(blk, /if \(platform\) \{[\s\S]*if \(readFailed\(d\.failures\) \|\| !\(dbState\.undoLog && dbState\.undoLog\.sentOutside\(\)\)\) \{\s*tried = true;\s*try \{ rb = dbState\.undoLog && dbState\.sqlDb \? dbState\.undoLog\.rollbackFrame/, 'a platform failure rolls the frame back: a failed read always, a failed write when nothing left the request');
+	assert.match(blk, /const filesGone = rb \? await deleteFrameR2\(rb\.req, rb\.r2\) : true;[\s\S]*let saved = \(rb \? !\(filesGone && frameProvesRollback\(fr\)\) : wrote \|\| undoFailed \|\| kept \|\| Boolean\(dbState\.undoLog && dbState\.undoLog\.ddlStayed\(\)\)\) \|\| writeOutcomeUnknown\(d\.failures\);/, '"nothing saved" only on the proof AND with its files gone (#1039), or when nothing was written');
 	assert.match(blk, /class: 'deterministic'/, 'a deterministic failure is logged and falls through to PHP own answer');
 	assert.match(src, /pageCacheHeaders\(req, url, r, out, env, d\.failures\.length\);/, 'and is still never edge-cached (#766)');
 });
@@ -367,7 +367,8 @@ test('#809 index.js: a stranded frame answers the retryable 503 before PHP runs,
 	const gate = src.indexOf('if (realTxn && undo(env).blocked()) {');
 	const php = src.indexOf('res = await handle(req, env, url, spikeOk, maxBody, ctx);');
 	assert.ok(rec > 0 && gate > rec && php > gate, 'the fetch path: recover, then the gate, then PHP');
-	assert.match(src.slice(gate, php), /statementFailureResponse\(1, wantsJson\(url\.pathname, url\.search, req\.headers\.get\('accept'\)\), false\)/, 'nothing saved: the 503 with Retry-After');
+	assert.match(src.slice(gate, php), /const json = wantsJson\(url\.pathname, url\.search, req\.headers\.get\('accept'\)\);/, 'the answer is JSON for a REST request');
+	assert.match(src.slice(gate, php), /row === null \|\| frameProvesRollback\(row\) \? statementFailureResponse\(1, json, false\) : writeLossResponse\('unknown'/, 'nothing saved: the 503 with Retry-After; else unknown');
 	const cgate = src.indexOf('if (realTxn && undo().stranded()) {');
 	const cron = src.indexOf('cr = await runCron(', cgate);
 	assert.ok(cgate > 0 && cron > cgate && src.slice(cgate, cron).includes("cr = { deferred: 'frame-stranded' };"), 'the alarm: the cron leg deferred, not run');
@@ -432,14 +433,14 @@ test('#836 index.js: a deterministic READ refusal answers refusedReadResponse wi
 	const refused = blk.indexOf('const refusal = readRefusal(d.failures);');
 	const det = blk.indexOf("class: 'deterministic'");
 	assert.ok(refused > blk.indexOf('if (platform) {') && refused < det, 'after the platform branch, before the deterministic fall-through');
-	assert.match(blk, /if \(refusal\) \{[\s\S]*refusedReadResponse\(refusal, wantsJson\(url\.pathname, url\.search, req\.headers\.get\('accept'\)\), wrote\)[\s\S]*'@event': 'sql-refused'[\s\S]*return new Response\(sr\.body, \{ status: sr\.status, headers: sr\.headers \}\);/);
+	assert.match(blk, /if \(refusal\) \{[\s\S]*refusedReadResponse\(refusal, wantsJson\(url\.pathname, url\.search, req\.headers\.get\('accept'\)\), changed\)[\s\S]*'@event': 'sql-refused'[\s\S]*return new Response\(sr\.body, \{ status: sr\.status, headers: sr\.headers \}\);/);
 });
 
 test('#1039 index.js: the write-loss answer says "rolled back" only when the frame proof holds AND its files were deleted', () => {
 	const src = engineSrc();
-	assert.match(src, /const deleting = rb \? deleteFrameR2\(rb\.req, rb\.r2\) : null;[\s\S]*?const filesGone = deleting \? await deleting : true;\s*const rolled = filesGone && frameProvesRollback\(fr\) \? rolledBackResponse\(/);
-	assert.match(src, /if \(r && r\.r2 && r\.r2\.length\) await deleteFrameR2\(r\.req, r\.r2\);/, 'the next isolate recovery deletes the dead request files too');
-	assert.match(src, /await r2RecordIfNew\(B, op\.key, state, current\);\s*live\(\);\s*await B\.put\(op\.key/, 'a created key is recorded BEFORE its put');
+	assert.match(src, /const deleting = rb \? deleteFrameR2\(rb\.req, rb\.r2\) : null;[\s\S]*?const filesGone = deleting \? await deleting : true;[\s\S]*?const fr = [\s\S]*?const rolled = filesGone && frameProvesRollback\(fr\) \? rolledBackResponse\(/);
+	assert.match(src, /if \(r && r\.r2 && r\.r2\.length && \(await deleteFrameR2\(r\.req, r\.r2\)\)\) undo\(\)\.r2Deleted\(db, r\.req\);/, 'the next isolate recovery deletes the dead request files too');
+	assert.match(src, /await r2RecordIfNew\(B, op\.key, state, current, \{ noteFailure \}\);\s*live\(\);\s*await B\.put\(op\.key/, 'a created key is recorded BEFORE its put');
 });
 
 test('#1101: both write-loss lines carry the call id when the request has one', async () => {
@@ -468,7 +469,7 @@ test('#1178 PLATFORM_FAILURE knows the lean bridge connection faults', async () 
 });
 test('#1178 index.js: a platform failure counts a connection-fault write as maybe saved (500, check before retry)', () => {
 	const src = engineSrc();
-	assert.match(src, /const saved = \(rb \? !\(filesGone && frameProvesRollback\(fr\)\) : wrote \|\| undoFailed \|\| Boolean\(dbState\.undoLog && dbState\.undoLog\.ddlStayed\(\)\)\) \|\| writeOutcomeUnknown\(d\.failures\);/);
+	assert.match(src, /let saved = \(rb \? !\(filesGone && frameProvesRollback\(fr\)\) : wrote \|\| undoFailed \|\| kept \|\| Boolean\(dbState\.undoLog && dbState\.undoLog\.ddlStayed\(\)\)\) \|\| writeOutcomeUnknown\(d\.failures\);/);
 });
 
 // #4877: a write that timed out was sent, and MySQL can still apply it. The table of the issue.
