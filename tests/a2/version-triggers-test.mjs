@@ -158,6 +158,22 @@ const hold = async (kind) => {
 	for (const s of HOLDS[kind][0]) await conn.query(s);
 	return async () => { await conn.query(HOLDS[kind][1]); await conn.end(); await pause(500); }; // the waiting statements run now
 };
+// A CREATE TRIGGER of the test's own, on a connection that stays open (#5171). The check of `remove` below must not depend
+// on how far `install` got in its 700 ms. That the statement waits is the server's word, from the process list.
+const waitingTriggers = async () => {
+	const [rows] = await admin.query("SELECT ID AS id FROM information_schema.processlist WHERE DB = ? AND STATE = 'Waiting for table metadata lock' AND INFO LIKE 'CREATE TRIGGER%'", [DB]);
+	return rows.map((r) => r.id);
+};
+const until = async (condition) => { // bounded: 10 s
+	for (let i = 0; i < 200; i++) { if (await condition()) return true; await pause(50); }
+	return false;
+};
+const waitingTrigger = async (sql) => {
+	const conn = await connect();
+	const done = conn.query(sql).then(() => null, (e) => e);
+	const waits = await until(async () => (await waitingTriggers()).includes(conn.threadId));
+	return { conn, done, waits };
+};
 const MODS = [
 	['cache', cacheVersions, 'options', 'wp_skyph_cache_versions'],
 	['page', pageVersions, 'pages', 'wp_skyph_page_version'],
@@ -179,21 +195,43 @@ for (const [label, mod, grp, table] of MODS) {
 		if (writer && label === 'cache' && kind.endsWith('wp_posts')) continue; // the options set has no trigger there
 		for (const [what, prepare] of [['an old set', () => oldSet(mod)], ['a site with no set', () => mod.remove(q, 'wp_')]]) {
 			if (writer && what === 'an old set') continue; // an old trigger makes the writer hold the version row: the case below
-			const name = `${label}, ${what}, ${kind}`;
-			await prepare();
-			const release = await hold(kind);
-			const short = bounded(700);
-			const made = await mod.install(short, 'wp_');
-			ok(`${name}: install says the table is busy and is not versioned`, made.ok === true && made.versioned === false && made.busy === true, JSON.stringify(made));
-			const gone = await mod.remove(short, 'wp_'); // the import path, run while the lock is still held
-			ok(`${name}: remove then keeps the table and says why`, gone.ok === false && gone.after.table === true && Boolean(gone.reason), JSON.stringify(gone));
-			await release();
-			await short.end();
-			const w = await optionWrite(`held_${label}`);
-			ok(`${name}: after the release an option write works`, w.ok, `${w.errno} ${w.error}`);
-			ok(`${name}: and the table holds no version row`, await rowOf(table, grp) === null);
-			const next = await mod.install(q, 'wp_');
-			ok(`${name}: the next install ends it`, next.versioned === true && (await mod.status(q, 'wp_')).complete === true, JSON.stringify(next));
+			// Two halves. The statement still waits: `remove` must keep the table. The server has ended it: `remove` may drop
+			// the table, and then no trigger may come later. The second half needs a site with no old trigger.
+			for (const ended of what === 'a site with no set' ? [false, true] : [false]) {
+				const name = `${label}, ${what}, ${kind}${ended ? ', the waiting statements killed' : ''}`;
+				await prepare();
+				const release = await hold(kind);
+				const short = bounded(700);
+				const made = await mod.install(short, 'wp_');
+				ok(`${name}: install says the table is busy and is not versioned`, made.ok === true && made.versioned === false && made.busy === true, JSON.stringify(made));
+				console.log(`     install said: ${made.reason}`);
+				await must(mod.createTableSql('wp_')); // the table is there, at whatever statement `install` stopped
+				const held = writer && kind.endsWith('wp_posts') ? 'wp_posts' : 'wp_options';
+				const own = await waitingTrigger(mod.triggerSql('wp_').find((t) => t.sql.includes(` ON ${held} `)).sql);
+				ok(`${name}: a CREATE TRIGGER waits for the table`, own.waits, `not in the process list: ${(await Promise.race([own.done, pause(100)]))?.message}`);
+				if (ended) {
+					for (const id of await waitingTriggers()) await admin.query(`KILL ${Number(id)}`);
+					ok(`${name}: and no CREATE TRIGGER waits after the KILL`, await until(async () => (await waitingTriggers()).length === 0));
+				}
+				const gone = await mod.remove(short, 'wp_'); // the import path, run while the lock is still held
+				if (!ended) ok(`${name}: remove then keeps the table and says why`, gone.ok === false && gone.after.table === true && Boolean(gone.reason), JSON.stringify(gone));
+				if (!ended) ok(`${name}: and the CREATE TRIGGER still waited when remove was done`, (await waitingTriggers()).includes(own.conn.threadId));
+				await release();
+				await short.end();
+				await own.done; // it ran, or the server refused it: the name was there, or a deadlock with a DROP TRIGGER of that name
+				if (ended) {
+					const left = await mod.status(q, 'wp_');
+					ok(`${name}: after the release no trigger is there`, left.ok === true && left.triggers.length === 0, JSON.stringify(left));
+					own.conn.destroy();
+				} else {
+					await own.conn.end();
+				}
+				const w = await optionWrite(`held_${label}`);
+				ok(`${name}: after the release an option write works`, w.ok, `${w.errno} ${w.error}`);
+				ok(`${name}: and the table holds no version row`, await rowOf(table, grp) === null);
+				const next = await mod.install(q, 'wp_');
+				ok(`${name}: the next install ends it`, next.versioned === true && (await mod.status(q, 'wp_')).complete === true, JSON.stringify(next));
+			}
 		}
 	}
 
