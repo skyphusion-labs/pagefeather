@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { DUMP_SKIPPED_TABLES, ENGINE_TABLES } from '../../deploy/provision/engine-tables.mjs';
 import { importInto } from '../index/db-bridge.mjs';
 import { fetchRuntimeObject } from '../index/object-request.mjs';
+import { importOpen, IMPORT_OPEN_TABLE } from '../import-hold.mjs';
 
 function site() {
 	const d = new DatabaseSync(':memory:');
@@ -115,14 +116,14 @@ test('#3807: every table that undo-log.mjs creates is on the list', async () => 
 
 // The route itself. A left transaction that is not resolved stops the import (the gate of every operator
 // route), and a drop of the engine tables resets the undo log as replace=1 does.
-async function route(s, log) {
+async function route(s, log, part = DUMP) {
 	const dbState = { undoLog: log };
 	const storage = { ...s.storage, sql: s.db, get: async () => null, put: async () => {}, delete: async () => {}, getAlarm: async () => null, setAlarm: async () => {} };
 	const object = { env: { DB_IN_DO: 'on', SITE_ORIGIN: 'https://site.example', SPIKE_TOKEN: 't' }, ctx: { storage, waitUntil: (p) => p.catch(() => {}) }, requestPurge: async () => 'none' };
 	const state = { ORIGIN_HEADER: 'x-wp-public-origin', mailState: {}, dbState, packs: { storage: null }, phpLock: { configure() {}, progress() {} }, undo: () => log,
 		siteOrigin: () => 'https://site.example', rt: {}, phpPending: 0, runEpoch: 1, evictDrain: { draining: false }, async withPhp(fn) { return fn(); }, fault: { stallResumes: [] },
 		turnstileSlot: { set() {}, clear() {} }, phpShedMs: () => 0, memIdOf: async () => ({}), dropRuntime() {}, stats: {}, oc: { env: {}, objectCache: new Map() } };
-	const response = await fetchRuntimeObject.call(object, state, new Request('https://site.example/_dbimport', { method: 'POST', body: DUMP, headers: { 'x-wp-public-origin': 'https://site.example', 'x-spike-token': 't' } }));
+	const response = await fetchRuntimeObject.call(object, state, new Request('https://site.example/_dbimport', { method: 'POST', body: part, headers: { 'x-wp-public-origin': 'https://site.example', 'x-spike-token': 't' } }));
 	return { response, body: await response.json(), dbState };
 }
 // What the operator gate reads. blocked() follows stranded here: recover() does not clear the stub (#4908).
@@ -145,6 +146,33 @@ test('#3807 /_dbimport: the drop of the engine tables resets the undo log state;
 	const plain = await route(site(), undoStub(false));
 	assert.equal(plain.response.status, 200, JSON.stringify(plain.body));
 	assert.notEqual(plain.dbState.undoLog, null);
+});
+
+// The two rules together (#3807 and #4984). A visit makes the engine tables, never the mark of an open import.
+function visitedOnly() {
+	const s = engineOnly();
+	s.d.exec(`DROP TABLE ${IMPORT_OPEN_TABLE}`);
+	return s;
+}
+const PART = DUMP.split('\n').slice(0, -1).join('\n'); // no end line
+const open = (s) => importOpen({}, s.db); // a new key: read from the database, not from the cache
+
+test('#4984 /_dbimport: a first part on a database with only the engine tables opens the import', async () => {
+	const s = visitedOnly();
+	const { response, body } = await route(s, undoStub(false), PART);
+	assert.equal(response.status, 200, JSON.stringify(body));
+	assert.equal(body.engineDropped, true);
+	assert.equal(open(s), true);
+});
+
+test('#4984 /_dbimport: a refused first part opens no import', async () => {
+	const stranded = visitedOnly();
+	assert.equal((await route(stranded, undoStub(true), PART)).response.status, 503);
+	assert.equal(open(stranded), false);
+	const real = visitedOnly();
+	real.d.exec('CREATE TABLE wp_posts (v TEXT)');
+	assert.equal((await route(real, undoStub(false), PART)).response.status, 400);
+	assert.equal(open(real), false);
 });
 
 test('#4984: the Python lists of the tables a dump leaves out are the list of engine-tables.mjs', async () => {
