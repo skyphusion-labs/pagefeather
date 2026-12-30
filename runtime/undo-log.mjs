@@ -291,6 +291,7 @@ const RECOVER_ROWS_MAX = 64;
 // PhpRuntime constructor's recovery before any fetch has set ENV, so a value fixed at creation was wrong).
 // #809: the refusal's message. It names a storage failure, so #795 classes it a PLATFORM failure (a retryable answer).
 export const STRANDED_ERROR = 'storage reset pending: a request frame is stranded until its recovery succeeds (#809)';
+const COMMAND_TXN_ERROR = 'the transaction of this command did not close: the write is refused (ROLLBACK, or run the command again)';
 
 export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCache = () => {}, forgetRequestCache = () => {}, log = () => {}, frames = false, undoFault = () => null } = {}) {
 	const framesOn = () => !!(typeof frames === 'function' ? frames() : frames);
@@ -298,6 +299,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	let setupDone = false;
 	let txnFrames = null; // PHP's transaction and its savepoints: [{ name, seq }]
 	const txnTouched = new Set();
+	let inCommand = false; // #5109: since clearForgotten(), until the next arm(): an operator command runs
 	let lostClose = false; // #4862: a close of the PHP transaction failed, and the transaction is still held
 	let txnForgot = false; // #4862: it was forgotten: end() puts the stored active flag off
 	let clearOwed = false; // #4908: the log of a forgotten transaction could not be cleared: writes wait for it
@@ -932,6 +934,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		arm(db, req, storage) {
 			endLeftTxn(db, storage); // #4900: with frames off too
 			clearForgotten(db, storage); // #4908
+			inCommand = false;
 			armBlocked = false;
 			resetRun();
 			if (!framesOn() || stranded) return; // #809: no frame opens over a stranded one
@@ -1011,6 +1014,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		 */
 		statement(db, storage, sql, fn, params) {
 			if ((stranded || clearOwed || armBlocked) && mayWrite(sql)) throw new Error(STRANDED_ERROR);
+			// #5109: no end() follows a command, and the next one undoes what its held transaction logged.
+			if (inCommand && lostClose && txnFrames && mayWrite(sql)) throw new Error(COMMAND_TXN_ERROR);
 			if (displacesRows(sql)) {
 				// #4162: on for this statement only. Left on, a site's own trigger that updates its own table would call itself.
 				const bare = fn;
@@ -1415,9 +1420,11 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		closeFailed(e) {
 			if (!stranded && !clearOwed) strand(e); // #4935: an owed clear blocks PHP and writes until arm() does it
 		},
-		/** #4908, #5070: before a run that calls no arm() (an operator command). Throws when the log cannot be cleared. */
+		/** #4908, #5070, #5109: before a run that calls no arm() (an operator command). Throws when it cannot. */
 		clearForgotten(db, storage) {
+			endLeftTxn(db, storage); // a transaction that an earlier command left open
 			clearForgotten(db, storage);
+			inCommand = true;
 			if (!frameOpen && !txnFrames) resetRun(); // nothing is recorded under an earlier request's id
 		},
 		/** PHP's transaction ops (php/real-transactions.php). */

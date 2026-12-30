@@ -1645,3 +1645,44 @@ test('#5086 the owed clear writes the row of an overwrite before it drops the ma
 	s.u.clearForgotten(s.db, s.storage);
 	assert.notEqual((await statusAfterRestart(s, 'cron-1')), null);
 });
+
+// #5109: an operator command calls no arm() and no end(). clearForgotten() starts it, as the gate does.
+const commandSite = async () => {
+	const s = owedSite();
+	await s.start('page');
+	await s.close();
+	s.u.clearForgotten(s.db, s.storage);
+	s.begin = () => s.u.txnOp(s.db, s.storage, { op: 'begin' });
+	s.rows = () => [...s.db.exec('SELECT v FROM t WHERE id > 1 ORDER BY id').raw()].map((r) => r[0]);
+	return s;
+};
+const insert = (s, id, v) => s.write(`INSERT INTO t (id, v) VALUES (${id}, '${v}')`);
+
+test('#5109 the next command rolls back a transaction that a command left open, also after a failed BEGIN', async () => {
+	const left = await commandSite();
+	assert.equal(left.begin().ok, true);
+	insert(left, 2, 'open');
+	left.u.clearForgotten(left.db, left.storage);
+	assert.equal(left.u.phpTxnOpen(), false);
+	assert.deepEqual(left.rows(), []);
+	const failed = await commandSite();
+	failed.ctl.failOn = /UPDATE _wp_undo_state SET active/;
+	await failed.quiet(() => assert.equal(failed.begin().ok, false));
+	failed.ctl.failOn = null;
+	failed.u.clearForgotten(failed.db, failed.storage);
+	assert.equal(failed.u.phpTxnOpen(), false);
+});
+
+test('#5109 after a failed COMMIT a command takes no later write, and a page request does', async () => {
+	const s = await commandSite();
+	assert.equal(s.begin().ok, true);
+	insert(s, 2, 'in the transaction');
+	s.ctl.failOn = LOG_CLEAR;
+	await s.quiet(() => assert.equal(s.u.txnOp(s.db, s.storage, { op: 'commit' }).ok, false));
+	s.ctl.failOn = null;
+	assert.equal(s.u.phpTxnOpen(), true);
+	assert.throws(() => insert(s, 3, 'late'), /did not close/);
+	await s.start('next');
+	insert(s, 4, 'page');
+	assert.deepEqual(s.rows(), ['page']);
+});
