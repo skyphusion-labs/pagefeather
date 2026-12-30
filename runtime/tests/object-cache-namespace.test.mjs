@@ -932,6 +932,6 @@ test('the object attaches its storage, and import and install move the token (#3
 	const read = (f) => readFileSync(join(HERE, '..', f), 'utf8');
 	assert.match(read('index.js'), /if \(env\.DB_IN_DO === 'on'\) this\.#engine\.attachStorage\(ctx\.storage, env\);/);
 	assert.match(read('index.js'), /const wpCliRuntime = \{[^}]*\boc\b[^}]*\};/);
-	assert.match(read('index/object-request.mjs'), /if \(!\(await objectCacheBulkChange\(oc\)\)\) throw [^\n]*\n\s*const done = importInto\(/);
+	assert.match(read('index/object-request.mjs'), /if \(!\(await objectCacheBulkChange\(oc\)\)\) throw [^\n]*\n\s*const done = await importKeysOff\(sql, this\.ctx\.storage, \(\) => importInto\(/); // #5196: the load is inside importKeysOff
 	assert.equal(read('index/php-request.mjs').split('await objectCacheBulkChange(oc)').length - 1, 2, 'before and after INSTALL');
 });
