@@ -686,6 +686,8 @@ The built-in database option has no `LAST_INSERT_ID()` of its own. Pagefeather a
 - `INSERT ... VALUES (one row) ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)`: `id` is the `AUTO_INCREMENT` column, as the first assignment.
 - The same upsert with `id = IF(condition, LAST_INSERT_ID(id), LAST_INSERT_ID(0) + id)`. WooCommerce uses this form for the QR code login of its mobile app.
 
+These upsert forms always answer 1 affected row, also when no value changes. In the counter form, `expr` must be a whole number that fits the column. In a later assignment of a statement with `LAST_INSERT_ID(expr)`, `LAST_INSERT_ID()` is an error.
+
 The last form runs up to two statements for one call. If other requests change the row between them, the driver tries three times and then fails. On a failure the other assignments of the statement can be saved, so a rate limit counter can count an attempt that the caller refuses.
 
 ## A lost write on the built-in database is a whole request (#3177)

@@ -18,12 +18,18 @@ class Pagefeather_Driver_Last_Insert_Id {
 	/** The LAST_INSERT_ID(expr) calls that the current statement may use. */
 	private $allowed_insert_id_calls = array();
 
+	/** The LAST_INSERT_ID() calls that would read the value from before this statement. */
+	private $refused_insert_id_calls = array();
+
 	private function translate_last_insert_id( WP_Parser_Node $node, array $args ): string {
 		if ( in_array( $node, $this->allowed_insert_id_calls, true ) && 1 === count( $args ) ) {
 			return $args[0];
 		}
 		if ( 0 !== count( $args ) ) {
 			throw $this->new_not_supported_exception( 'LAST_INSERT_ID(expr) in this place' );
+		}
+		if ( in_array( $node, $this->refused_insert_id_calls, true ) ) {
+			throw $this->new_not_supported_exception( 'LAST_INSERT_ID() after LAST_INSERT_ID(expr) in one statement' );
 		}
 		if ( null === $this->session_insert_id ) {
 			throw $this->new_not_supported_exception( 'LAST_INSERT_ID() after a statement whose insert id is not certain' );
@@ -49,6 +55,32 @@ class Pagefeather_Driver_Last_Insert_Id {
 		}
 		$words = $this->node_words( $element->get_first_child_node( 'columnRef' ) );
 		return array( end( $words ), $expr );
+	}
+
+	/** The number of assignments of a list that set the column. */
+	private function count_assignments( WP_Parser_Node $update_list, string $column ): int {
+		$count = 0;
+		foreach ( $update_list->get_child_nodes( 'updateElement' ) as $element ) {
+			$words  = $this->node_words( $element->get_first_child_node( 'columnRef' ) );
+			$count += end( $words ) === $column ? 1 : 0;
+		}
+		return $count;
+	}
+
+	/**
+	 * MySQL gives a later assignment the value that the first one set. This driver puts
+	 * the value in before the statement runs, so it refuses LAST_INSERT_ID() there.
+	 */
+	private function later_insert_id_calls( WP_Parser_Node $update_list ): array {
+		$calls = array();
+		foreach ( array_slice( $update_list->get_child_nodes( 'updateElement' ), 1 ) as $element ) {
+			foreach ( $element->get_descendant_nodes( 'functionCall' ) as $call ) {
+				if ( array( 'last_insert_id', '(', ')' ) === $this->node_words( $call ) ) {
+					$calls[] = $call;
+				}
+			}
+		}
+		return $calls;
 	}
 
 	/** Column metadata of a table that is not temporary, by lower-case name. */
@@ -172,7 +204,8 @@ class Pagefeather_Driver_Last_Insert_Id {
 	 */
 	private function upsert_insert_id_shape( WP_Parser_Node $upsert, string $auto ): ?array {
 		$first = $this->first_assignment( $upsert->get_first_child_node( 'updateList' ) );
-		if ( null === $first || $first[0] !== $auto ) {
+		$list  = $upsert->get_first_child_node( 'updateList' );
+		if ( null === $first || $first[0] !== $auto || 1 !== $this->count_assignments( $list, $auto ) ) {
 			return null;
 		}
 		$expr  = $first[1];
@@ -206,6 +239,7 @@ class Pagefeather_Driver_Last_Insert_Id {
 		$returning                     = ' RETURNING ' . $this->quote_sqlite_identifier( $auto );
 		$condition                     = null === $shape['condition'] ? null : $this->translate( $shape['condition'] );
 		$this->allowed_insert_id_calls = $shape['calls'];
+		$this->refused_insert_id_calls = $this->later_insert_id_calls( $node->get_first_child_node( 'insertUpdateList' )->get_first_child_node( 'updateList' ) );
 		try {
 			for ( $attempt = 0; $attempt < 3; $attempt++ ) {
 				// The new row, or the old row when the condition is true: the id is the answer.
@@ -241,6 +275,7 @@ class Pagefeather_Driver_Last_Insert_Id {
 		} finally {
 			$this->statement_suffix        = '';
 			$this->allowed_insert_id_calls = array();
+			$this->refused_insert_id_calls = array();
 		}
 	}
 
@@ -265,11 +300,8 @@ class Pagefeather_Driver_Last_Insert_Id {
 		}
 		$table   = $tables->get_descendant_nodes( 'singleTable' )[0]->get_first_child_node( 'tableRef' );
 		$columns = $this->insert_id_columns( $this->unquote_sqlite_identifier( $this->translate( $table ) ) );
-		$count   = 0;
-		foreach ( $node->get_first_child_node( 'updateList' )->get_child_nodes( 'updateElement' ) as $element ) {
-			$words  = $this->node_words( $element->get_first_child_node( 'columnRef' ) );
-			$count += end( $words ) === $first[0] ? 1 : 0;
-		}
+		$list    = $node->get_first_child_node( 'updateList' );
+		$count   = $this->count_assignments( $list, $first[0] );
 		// Only an integer column that the statement sets once holds the value of expr.
 		if ( 1 !== $count || ! str_ends_with( strtolower( $columns[ $first[0] ]['DATA_TYPE'] ?? '' ), 'int' ) ) {
 			$this->execute_update_statement_mysql( $node );
@@ -277,12 +309,14 @@ class Pagefeather_Driver_Last_Insert_Id {
 		}
 
 		$this->allowed_insert_id_calls = array( $calls[0] );
+		$this->refused_insert_id_calls = $this->later_insert_id_calls( $list );
 		$this->statement_suffix        = ' RETURNING ' . $this->quote_sqlite_identifier( $first[0] );
 		try {
 			$this->execute_update_statement_mysql( $node );
 		} finally {
 			$this->statement_suffix        = '';
 			$this->allowed_insert_id_calls = array();
+			$this->refused_insert_id_calls = array();
 		}
 		$rows = $this->last_result_statement->fetchAll( PDO::FETCH_NUM );
 		if ( 1 === count( $rows ) ) {

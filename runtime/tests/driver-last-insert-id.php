@@ -110,6 +110,9 @@ foreach ( array(
 	'inside a sum'  => "UPDATE p SET n = 1 + LAST_INSERT_ID(n) WHERE k = 'a'",
 	'text column'   => "UPDATE seq SET note = LAST_INSERT_ID(v) WHERE k = 'a'",
 	'set twice'     => "UPDATE seq SET v = LAST_INSERT_ID(v + 1), v = 0 WHERE k = 'a'",
+	'later read'    => "UPDATE seq SET v = LAST_INSERT_ID(7), note = LAST_INSERT_ID() WHERE k = 'a'",
+	'later upsert'  => "INSERT INTO p (k, n) VALUES ('a', 1) ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id), n = LAST_INSERT_ID()",
+	'id twice'      => "INSERT INTO p (k, n) VALUES ('a', 1) ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id), id = 77",
 	'two rows'      => "INSERT INTO p (k, n) VALUES ('a', 1), ('q', 1) ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)",
 ) as $case => $sql ) {
 	$ok = false !== $wpdb->query( $sql );
@@ -119,4 +122,7 @@ say( 'unchanged', $wpdb->get_var( "SELECT n FROM p WHERE k = 'a'" ), $wpdb->get_
 
 must( "INSERT INTO seq (k, v) VALUES ('b', 10)" );
 run( 'two counters', 'UPDATE seq SET v = LAST_INSERT_ID(v + 1)' );
+// LAST_INSERT_ID() inside the first expression, and in the WHERE, is the value from before.
+run( 'before nested', "INSERT INTO p (k, n) VALUES ('m', 1)" );
+run( 'nested', "UPDATE seq SET v = LAST_INSERT_ID(LAST_INSERT_ID() + 1) WHERE k = 'a' AND LAST_INSERT_ID() > 0" );
 say( 'done' );

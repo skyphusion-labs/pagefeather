@@ -144,10 +144,11 @@ test('$wpdb on b-dosql: LAST_INSERT_ID() and LAST_INSERT_ID(expr) as MySQL', { s
 	unknown('plain upsert');
 	unknown('two counters');
 
-	for (const name of ['select expr', 'other column', 'inside a sum', 'text column', 'set twice', 'two rows']) {
+	for (const name of ['select expr', 'other column', 'inside a sum', 'text column', 'set twice', 'later read', 'later upsert', 'id twice', 'two rows']) {
 		const [ok, error] = r.get(name);
 		assert.equal(ok, false, name);
-		assert.match(error, /LAST_INSERT_ID\(expr\) in this place/, name);
+		assert.match(error, name.startsWith('later') ? /LAST_INSERT_ID\(\) after LAST_INSERT_ID\(expr\)/ : /LAST_INSERT_ID\(expr\) in this place/, name);
 	}
 	assert.deepEqual(r.get('unchanged').map(Number), [9, 11]);
+	is('nested', Number(r.get('before nested')[2]) + 1);
 });
