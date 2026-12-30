@@ -266,27 +266,30 @@ IN_BUILDER = """\t\t\t// RENAME {INDEX | KEY} (pagefeather#5188): pf_rename_inde
 """
 
 LOOP = "\t\tforeach ( $actions as $action ) {\n\t\t\t$first_token = $action->get_first_child_token();\n\n\t\t\t// ADD\n"
-LOOP_WITH = "\t\t$pf_renames = $this->pf_rename_index_begin( $table_is_temporary, $table_name, $actions ); // pagefeather#5188\n\n" + LOOP
+LOOP_WITH = "\t\t$pf_renames = $this->pf_rename_index_begin( $table_is_temporary, $table_name, $actions ); // pagefeather#5188\n\n\t\ttry {\n" + LOOP
 END = "\t\t\t\t\t$this->record_alter_column_default( $table_is_temporary, $table_name, $name, $action );\n\t\t\t\t}\n\t\t\t}\n\t\t}\n"
-END_CALL = "\t\t$this->pf_rename_index_end( $table_is_temporary, $table_name, $pf_renames ); // pagefeather#5188\n"
+END_CALL = ("\t\t} catch ( Throwable $e ) { // pagefeather#5188: without the list nothing puts the catalog back\n"
+            "\t\t\t$this->pf_rename_index_undo( $table_is_temporary, $table_name, $pf_renames );\n\t\t\tthrow $e;\n\t\t}\n"
+            "\t\t$this->pf_rename_index_end( $table_is_temporary, $table_name, $pf_renames ); // pagefeather#5188\n")
 
 BUILDER_METHOD = r"""	/**
 	 * pagefeather#5188: the RENAME INDEX clauses of one ALTER TABLE. As in MySQL, they name the indexes as they were before
 	 * the statement, and every one is checked before the first write. The old names are moved aside here, so that the
 	 * other clauses and a swap work; pf_rename_index_end() gives the new names.
 	 *
-	 * @return array (temporary name, new name, non_unique) of each.
+	 * @return array (temporary name, new name, non_unique, old name) of each.
 	 */
 	private function pf_rename_index_begin( bool $table_is_temporary, string $table_name, array $actions ): array {
 		$renames = array();
 		$drops   = array();
-		$adds    = array();
+		$adds    = array(); // names that an ADD, CHANGE or MODIFY clause gives
+		$bases   = array(); // the names that it makes up: the name itself, or with _2, _3 and so on
 		foreach ( $actions as $action ) {
 			$first = $action->get_first_child_token()->id;
-			if ( WP_MySQL_Lexer::ADD_SYMBOL === $first ) {
-				foreach ( $action->get_descendant_nodes( 'indexName' ) as $name ) {
-					$adds[] = $this->get_value( $name );
-				}
+			if ( WP_MySQL_Lexer::ADD_SYMBOL === $first || WP_MySQL_Lexer::CHANGE_SYMBOL === $first || WP_MySQL_Lexer::MODIFY_SYMBOL === $first ) {
+				list( $given, $made ) = $this->pf_added_index_names( $action );
+				$adds                 = array_merge( $adds, $given );
+				$bases                = array_merge( $bases, $made );
 			} elseif ( ! $action->has_child_node( 'keyOrIndex' ) ) {
 				continue;
 			} elseif ( WP_MySQL_Lexer::RENAME_SYMBOL === $first ) {
@@ -322,7 +325,8 @@ BUILDER_METHOD = r"""	/**
 		}
 		$taken = $left + array_fill_keys( array_map( 'strtolower', $adds ), 0 );
 		foreach ( $renames as list( , $to ) ) {
-			if ( isset( $taken[ strtolower( $to ) ] ) ) {
+			$made = array_filter( $bases, fn( $base ) => 1 === preg_match( '/^' . preg_quote( $base, '/' ) . '(_[0-9]+)?$/i', $to ) );
+			if ( isset( $taken[ strtolower( $to ) ] ) || $made ) {
 				throw WP_SQLite_Information_Schema_Exception::duplicate_key_name( $to );
 			}
 			$taken[ strtolower( $to ) ] = 0;
@@ -330,7 +334,7 @@ BUILDER_METHOD = r"""	/**
 		$ends = array();
 		foreach ( $moves as list( $from, $via, $to, $non_unique ) ) {
 			$this->pf_move_index( $table_is_temporary, $table_name, $from, $via, $non_unique );
-			$ends[] = array( $via, $to, $non_unique );
+			$ends[] = array( $via, $to, $non_unique, $from );
 		}
 		return $ends;
 	}
@@ -340,6 +344,64 @@ BUILDER_METHOD = r"""	/**
 		foreach ( $ends as list( $via, $to, $non_unique ) ) {
 			$this->pf_move_index( $table_is_temporary, $table_name, $via, $to, $non_unique );
 		}
+	}
+
+	/** pagefeather#5188: another clause was refused. The old name goes back, or the new one if a clause took the old one. */
+	private function pf_rename_index_undo( bool $table_is_temporary, string $table_name, array $ends ): void {
+		foreach ( $ends as list( $via, $to, $non_unique, $from ) ) {
+			try {
+				try {
+					$this->pf_move_index( $table_is_temporary, $table_name, $via, $from, $non_unique );
+				} catch ( PDOException $e ) {
+					$this->pf_move_index( $table_is_temporary, $table_name, $via, $to, $non_unique );
+				}
+			} catch ( Throwable $e ) {
+				error_log( 'pf-rename: the name of an index was not put back: ' . $e->getMessage() );
+			}
+		}
+	}
+
+	/**
+	 * pagefeather#5188: the index names that an ADD, CHANGE or MODIFY clause gives, and those that it makes up from a
+	 * column name.
+	 *
+	 * @return array (given names, base names of made up ones).
+	 */
+	private function pf_added_index_names( WP_Parser_Node $action ): array {
+		$given = array();
+		$made  = array();
+		foreach ( $action->get_descendant_nodes( 'tableConstraintDef' ) as $constraint ) {
+			$parts = $constraint->get_children();
+			$word  = $parts[0] instanceof WP_Parser_Node && 'constraintName' === $parts[0]->rule_name ? $parts[1] : $parts[0];
+			$word  = $word instanceof WP_Parser_Node ? $word->get_first_child_token() : $word;
+			$keys  = array( WP_MySQL_Lexer::KEY_SYMBOL, WP_MySQL_Lexer::INDEX_SYMBOL, WP_MySQL_Lexer::FULLTEXT_SYMBOL, WP_MySQL_Lexer::SPATIAL_SYMBOL, WP_MySQL_Lexer::UNIQUE_SYMBOL );
+			if ( ! in_array( $word->id, $keys, true ) ) {
+				continue; // a CHECK or a foreign key makes no index here
+			}
+			$name = $constraint->get_first_descendant_node( 'indexName' );
+			if ( null === $name && $constraint->has_child_node( 'constraintName' ) ) {
+				$name = $constraint->get_first_child_node( 'constraintName' )->get_first_child_node( 'identifier' );
+			}
+			if ( null !== $name ) {
+				$given[] = $this->get_value( $name );
+				continue;
+			}
+			$part   = $constraint->get_first_child_node( 'keyListVariants' )->get_first_child_node();
+			$made[] = null !== $part->get_first_descendant_node( 'exprWithParentheses' ) ? 'functional_index' : $this->get_value( $part->get_first_descendant_node( 'identifier' ) );
+		}
+		// A column that is UNIQUE makes a key with its own name.
+		$unique = fn( $node ) => null !== $node->get_first_descendant_token( WP_MySQL_Lexer::UNIQUE_SYMBOL ) || null !== $node->get_first_descendant_token( WP_MySQL_Lexer::SERIAL_SYMBOL );
+		foreach ( $action->get_descendant_nodes( 'columnDefinition' ) as $column ) {
+			if ( $unique( $column ) ) {
+				$made[] = $this->get_value( $column->get_first_child_node( 'fieldIdentifier' ) );
+			}
+		}
+		$column = $action->get_first_child_node( 'identifier' ) ?? $action->get_first_child_node( 'fieldIdentifier' ); // CHANGE and ADD, or MODIFY
+		$field  = $action->get_first_descendant_node( 'fieldDefinition' );
+		if ( null !== $column && null !== $field && $unique( $field ) ) { // a list in parentheses has no name here
+			$made[] = $this->get_value( $column );
+		}
+		return array( $given, $made );
 	}
 
 	/** pagefeather#5188: the new name of an index, and of the UNIQUE constraint that it is. */
