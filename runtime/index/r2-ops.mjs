@@ -298,11 +298,11 @@ async function r2RecordIfNew(B, key, state, current, { mark = true, noteFailure,
 		console.log(JSON.stringify({ m: 'frame-r2-record-failed', error: String((e && e.message) || e).slice(0, 160) }));
 		if (!current()) return;
 		try {
-			dbState.undoLog.r2Unrecorded(dbState.sqlDb);
+			dbState.undoLog.r2Unrecorded(dbState.sqlDb); // #4997: the file goes on only if no rollback needs its name
 		} catch (refused) {
 			noteStorageFailure(noteFailure, op, refused, [key], 'frame-r2-refused'); // #4997: as a delete or a copy
 			throw refused;
-		} // #4997: the file is written, and no rollback can name it
+		}
 	}
 }
 // #1039: delete the R2 keys a rolled-back request created, and their name reservations (#946). True when every key went
