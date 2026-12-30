@@ -177,7 +177,7 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		let reply;
 		if (m.list === undefined) reply = sqlStatement(dbState.sqlDb, m, dbState, fault, stats, noteFailure);
 		else {
-			reply = await sqlList(dbState.sqlDb, m, dbState, fault, stats, noteFailure, () => epoch !== workerState.runEpoch); // #4863
+			reply = await sqlList(dbState.sqlDb, m, dbState, fault, stats, noteFailure, () => epoch !== workerState.runEpoch, () => phpLock.progress()); // #4863
 			if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
 		}
 		const out = JSON.stringify(reply);

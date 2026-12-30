@@ -717,7 +717,8 @@ On b-dosql the driver changes a table as a copy, a drop and a rename. These writ
 
 What this does not cover:
 - The D1 and Bunny Database options, and Deno. They run each statement alone, as before. A stop between two statements can leave a site without the table, and on a parent of a foreign key a rebuild can delete or refuse as before.
-- The driver's own record of the columns and indexes. It is written before the table. After a failed change it can name a column or an index that the table does not have, and the same change then fails. The table and its rows are whole.
+- A stop of PHP during a table change, for the driver's own record of the columns and indexes. The record is written before the table. A refused statement puts it back. A stop, or a failure to put it back, can leave it with a column or an index that the table does not have, and later changes of that table can then fail. The table and its rows are whole.
+- The foreign key check of a child table whose key no longer matches its parent table. SQLite cannot check such a table, so a change does not compare it.
 - A new `AUTO_INCREMENT` value in the same statement. It is set after the list, so a stop directly after the list leaves it not set.
 - A statement over 100 KB, for example a very long default value. The object refuses it, and then nothing of the table changes.
 

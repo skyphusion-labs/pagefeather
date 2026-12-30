@@ -176,7 +176,17 @@ class D1_PDO extends PDO {
 			return $pdo->d1( $q, $p );
 		};
 		foreach ( $list as $statement ) {
-			list( $sql, $params ) = D1_Dialect::rewrite( $statement[0], array_values( $statement[1] ), $read );
+			try {
+				list( $sql, $params ) = D1_Dialect::rewrite( $statement[0], array_values( $statement[1] ), $read );
+			} catch ( D1_Dialect_Unsupported $e ) {
+				// As D1_PDOStatement::execute does, so that the driver can answer it (OPTIMIZE TABLE gives an error row).
+				self::$failures[] = array(
+					'sql'   => $statement[0],
+					'error' => 'dialect: ' . $e->getMessage(),
+				);
+				$this->report_failure( $statement[0], 'dialect: ' . $e->getMessage() );
+				throw new PDOException( 'D1 dialect: ' . $e->getMessage() );
+			}
 			foreach ( $params as $i => $v ) {
 				if ( is_string( $v ) && ! preg_match( '//u', $v ) ) {
 					$params[ $i ] = array( '$b' => base64_encode( $v ) );

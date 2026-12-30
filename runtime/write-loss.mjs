@@ -44,7 +44,7 @@ export const ROLLED_BACK_MESSAGE = 'The request did not complete. Nothing was sa
 // A false x-isolate-reset: memory would be counted with the real memory resets.
 function lossKindHeaders(kind) {
 	if (kind === 'internal' || kind === 'storage-full') return { 'x-platform-error': kind };
-	return { 'x-isolate-reset': kind === 'storage' ? 'storage' : 'memory' };
+	return { 'x-isolate-reset': kind === 'storage' || kind === 'table-change' ? kind : 'memory' };
 }
 /**
  * #1617: the kind of a write-loss the OBJECT answered, read from the markers the object put on it (lossKindHeaders): a memory
@@ -54,7 +54,7 @@ function lossKindHeaders(kind) {
  */
 export function lossKindOf(headers) {
 	const reset = headers.get('x-isolate-reset');
-	if (reset === 'storage') return 'storage';
+	if (reset === 'storage' || reset === 'table-change') return reset;
 	if (reset === 'memory') return 'memory';
 	if (headers.get('x-platform-error') === 'storage-full') return 'storage-full';
 	return 'internal';

@@ -30,7 +30,7 @@ import { holdPending } from './mail-gate.mjs'; // #1633: a request's mail is dec
 import { createLedger, createSqlMeter } from './mem-ledger.mjs';
 import { createCronState, CRON_VERSION_PENDING_KEY, CRON_VERSION_ABORT_KEY, CRON_ALARM_BUILD_KEY } from './index/cron.mjs';
 import { OBJECT_CACHE_BYTES, attachOcToken, ocReqForget } from './index/object-cache.mjs';
-import { createDbState, createFaultState, shapeTableNames, d1ping, undoFor, txnRecover, resettable } from './index/db-bridge.mjs'; // #1999: the database bridge
+import { createDbState, createFaultState, shapeTableNames, d1ping, undoFor, txnRecover, resettable, resetIfForeignKeysOff } from './index/db-bridge.mjs'; // #1999: the database bridge
 import { PHP_ENGINE, ENGINE_RECYCLE_MIB } from './vendor/engine.mjs'; // #771: written by prepare.sh
 import { MAIL_RETRY_PATH, SEND_TIMEOUT_MS, mailRetryDrain, consumeEmailQueue } from './index/email.mjs';
 import wasmModule from './vendor/php_8_3.wasm';
@@ -328,6 +328,9 @@ async function abandonRun(info = {}) {
 	endDbRun(dbHandler); // #1359: its connection is destroyed; before any await
 	let rb = null;
 	try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage, { ended: true }) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+	// #4863: the ended run waits in a table rebuild with foreign keys off. The next run would skip its cascades: reset the
+	// object, and keep the lock so that no run starts before the reset.
+	if (dbState.sqlStorage && resetIfForeignKeysOff(dbState.sqlStorage)) return;
 	ocReqForget(oc, () => ENV);
 	mailState.tickMail = null;
 	cron.cronMoreGate = null;

@@ -12,7 +12,9 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { createDbState, createFaultState, resettable } from '../index/db-bridge.mjs';
+import { createDbState, createFaultState, resettable, resetIfForeignKeysOff } from '../index/db-bridge.mjs';
+import { classifyObjectError, isResetKind, objectErrorOutcome, shouldRetryObjectError, FOREIGN_KEYS_RESET_TEXT } from '../object-error.mjs';
+import { lossKindOf, writeLossResponse } from '../write-loss.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
 import { RUN_ENDED_REPLY } from '../index/pure.mjs';
 import { createUndoLog } from '../undo-log.mjs';
@@ -57,7 +59,7 @@ function openObject(file) {
 		return { columnNames: cols, rowsRead: rows.length, rowsWritten: changes, raw: () => rows[Symbol.iterator](), toArray: () => rows.map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i]]))), one: () => Object.fromEntries(cols.map((c, i) => [c, rows[0][i]])) };
 	};
 	o.storage = {
-		async sync() { o.syncs++; if (o.onSync) o.onSync(o.syncs); commit(); },
+		async sync() { o.syncs++; if (o.onSync) await o.onSync(o.syncs); commit(); },
 		transactionSync(fn) {
 			if (!d.isTransaction) d.exec('BEGIN'); // the object's implicit transaction holds it until the next sync()
 			d.exec('SAVEPOINT ts');
@@ -215,12 +217,17 @@ test('each table change gives the same answers, tables and rows as one statement
 		assert.equal(plain.lists, 0, name);
 		// TRUNCATE is one DELETE, and RENAME TABLE is one statement: nothing to join.
 		assert.equal(list.lists > 0, name !== 'truncate' && name !== 'rename table', name + ' sends a list');
-		assert.deepEqual(list.answers, plain.answers, name);
 		if (name === 'add unique, duplicates') {
-			// One at a time, the refused index leaves the rebuilt table with no index. The list leaves the table as it was.
+			// One at a time, the refused index leaves the rebuilt table with no index, and the catalog with the refused
+			// key. The list leaves both as they were.
 			assert.notDeepEqual(plain.after.p, plain.before.p);
 			assert.deepEqual(list.after, list.before, name);
-		} else assert.deepEqual(list.after, plain.after, name);
+			assert.match(plain.answers, /UNIQUE KEY `uv`/);
+			assert.doesNotMatch(list.answers, /UNIQUE KEY `uv`/);
+		} else {
+			assert.deepEqual(list.answers, plain.answers, name);
+			assert.deepEqual(list.after, plain.after, name);
+		}
 	}
 });
 
@@ -350,22 +357,16 @@ test('a long list runs, and a statement over 100 KB refuses the whole list', { s
 	o.close();
 });
 
-test('a sync() that fails still turns foreign keys on, and a PRAGMA that stays off resets the object', { skip, timeout: 60000 }, async () => {
-	const o = await seeded([...SETUP, ...CHILDREN]);
-	o.onSync = (n) => { if (n === 2) throw new Error('sync failed'); };
-	const r = await run(o, ['ALTER TABLE p ADD COLUMN extra int']);
-	// The fake keeps the transaction open when sync() throws, so the PRAGMA is ignored: the object must reset.
-	assert.equal(o.resets.length, 1);
-	assert.equal(r.results[0].ok, false);
-	o.close();
-
-	const committed = await seeded([...SETUP, ...CHILDREN]);
-	committed.onSync = (n) => { if (n === 2) { committed.d.exec('COMMIT'); throw new Error('sync failed'); } };
-	const ok = await run(committed, ['ALTER TABLE p ADD COLUMN extra int']);
-	assert.equal(ok.results[0].ok, true);
-	assert.equal(foreignKeys(committed), 1);
-	assert.equal(committed.resets.length, 0);
-	committed.close();
+test('a second sync() that fails is never ok, and a database with foreign keys off stays off', { skip, timeout: 60000 }, async () => {
+	for (const committedFirst of [false, true]) {
+		const o = await seeded([...SETUP, ...CHILDREN]);
+		o.onSync = (n) => { if (n === 2) { if (committedFirst) o.d.exec('COMMIT'); throw new Error('sync failed'); } };
+		const r = await run(o, ['ALTER TABLE p ADD COLUMN extra int']);
+		// The outcome on disk is unknown, so the object resets and the reply is not ok.
+		assert.equal(o.resets.length, 1);
+		assert.equal(r.results[0].ok, false);
+		o.close();
+	}
 
 	// The driver turns foreign keys on when it starts, so this list goes to the handler with no driver.
 	const off = openObject(':memory:');
@@ -407,4 +408,143 @@ test('the undo log sees a list as it sees its first DDL statement', { skip, time
 		o.close();
 	}
 	assert.deepEqual(got[1], got[0]);
+});
+
+// ---- #4863: the repairs of the review of pagefeather#5162 ----
+const CATALOG = ['tables', 'columns', 'statistics', 'table_constraints', 'referential_constraints', 'key_column_usage', 'check_constraints'];
+const catalog = (o) => Object.fromEntries(CATALOG.map((t) => [t, o.d.prepare(`SELECT rowid AS "#rowid", * FROM _wp_sqlite_mysql_information_schema_${t} ORDER BY rowid`).all().map((r) => JSON.stringify(r))]));
+const okOf = (r) => r.results.map((x) => (x.ok ? 'ok' : 'no'));
+
+const REFUSED = {
+	'ADD UNIQUE with duplicates': [['CREATE TABLE u (id int PRIMARY KEY, v int)', 'INSERT INTO u VALUES (1, 7), (2, 7)'], 'ALTER TABLE u ADD UNIQUE KEY uu (v)'],
+	'ADD FOREIGN KEY with an orphan': [['CREATE TABLE fa (id int PRIMARY KEY)', 'CREATE TABLE u (id int PRIMARY KEY, v int)', 'INSERT INTO u VALUES (1, 7), (2, 7)'], 'ALTER TABLE u ADD CONSTRAINT uf FOREIGN KEY (v) REFERENCES fa (id)'],
+	'CREATE UNIQUE INDEX with duplicates': [['CREATE TABLE u (id int PRIMARY KEY, v int)', 'INSERT INTO u VALUES (1, 7), (2, 7)'], 'CREATE UNIQUE INDEX uu ON u (v)'],
+	'a CHECK added with the refused key': [['CREATE TABLE u (id int PRIMARY KEY, v int, CONSTRAINT kept CHECK (v > 0))', 'INSERT INTO u VALUES (1, 7), (2, 7)'], 'ALTER TABLE u ADD CONSTRAINT more CHECK (v > 1), ADD UNIQUE KEY uu (v)'],
+};
+for (const [name, [setup, refused]] of Object.entries(REFUSED)) {
+	test(`a refused statement leaves the catalog as it was: ${name}`, { skip }, async () => {
+		const o = await seeded(setup);
+		const [before, wasTables] = [catalog(o), tables(o)];
+		const r = await run(o, [refused]);
+		assert.deepEqual(okOf(r), ['no']);
+		assert.deepEqual(catalog(o), before);
+		assert.deepEqual(tables(o), wasTables);
+		const next = await run(o, ['ALTER TABLE u ADD COLUMN y int', 'INSERT INTO u (id, v, y) VALUES (3, 7, 1)', 'ALTER TABLE u ADD COLUMN w int', 'ALTER TABLE u DROP COLUMN y', 'OPTIMIZE TABLE u']);
+		assert.deepEqual(next.results.filter((x) => !x.ok), []);
+		assert.deepEqual(next.results.at(-1).rows.map((row) => row[2]), ['status']);
+		o.close();
+	});
+}
+
+test('a refused DROP TABLE of two tables keeps both in the catalog', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const before = catalog(o);
+	const r = await run(o, ['DROP TABLE p, nope, q', 'SHOW TABLES', 'SELECT COUNT(*) FROM p', 'CREATE TABLE IF NOT EXISTS p (id int)', 'SHOW COLUMNS FROM p']);
+	assert.deepEqual(okOf(r), ['no', 'ok', 'ok', 'ok', 'ok']);
+	assert.deepEqual(r.results[1].rows.flat(), ['p', 'q']);
+	assert.deepEqual(r.results[4].rows.map((row) => row[0]), ['id', 'v', 'n']);
+	assert.deepEqual(catalog(o), before);
+	o.close();
+});
+
+const ORPHANS = ['CREATE TABLE fa (id int PRIMARY KEY)', 'CREATE TABLE fb (id int PRIMARY KEY)', 'INSERT INTO fa VALUES (1)', 'INSERT INTO fb VALUES (2)',
+	'CREATE TABLE c (id int NOT NULL, a int, b int, PRIMARY KEY (id), CONSTRAINT k FOREIGN KEY (a) REFERENCES fa (id))'];
+// An orphan from before: written with foreign keys off, as an import leaves it.
+async function orphaned(setup, rows) {
+	const o = await seeded(setup);
+	o.d.exec('PRAGMA foreign_keys = OFF');
+	for (const row of rows) o.d.exec(row);
+	o.d.exec('PRAGMA foreign_keys = ON');
+	return o;
+}
+test('an old orphan does not stop a change of rowid or of letter case', { skip }, async () => {
+	for (const change of ['ALTER TABLE c MODIFY id int NOT NULL AUTO_INCREMENT', 'ALTER TABLE C ADD COLUMN z int']) {
+		const o = await orphaned(ORPHANS, ['INSERT INTO c (id, a, b) VALUES (10, 9, 2)', 'INSERT INTO c (id, a, b) VALUES (20, 1, 2)']);
+		const r = await run(o, [change]);
+		assert.deepEqual(r.results.filter((x) => !x.ok), [], change);
+		o.close();
+	}
+});
+test('a swap of one broken key for another is refused', { skip }, async () => {
+	const o = await orphaned(ORPHANS, ['INSERT INTO c (id, a, b) VALUES (10, 9, 9)']);
+	const before = tables(o);
+	const r = await run(o, ['ALTER TABLE c DROP FOREIGN KEY k, ADD CONSTRAINT k2 FOREIGN KEY (b) REFERENCES fb (id)']);
+	assert.deepEqual(okOf(r), ['no']);
+	assert.deepEqual(tables(o), before);
+	o.close();
+});
+test('a child with a mismatched key does not stop the statement that repairs it', { skip }, async () => {
+	const o = await seeded(['CREATE TABLE fa (id int)', 'CREATE TABLE c (id int PRIMARY KEY, a int)']);
+	o.d.exec('DROP TABLE c');
+	o.d.exec('CREATE TABLE c (id INTEGER PRIMARY KEY, a INTEGER REFERENCES fa (id))'); // no unique key on fa.id
+	const r = await run(o, ['ALTER TABLE fa ADD PRIMARY KEY (id)']);
+	assert.deepEqual(r.results.filter((x) => !x.ok), []);
+	o.close();
+});
+
+test('OPTIMIZE TABLE of a table the dialect cannot rewrite gives an error row', { skip }, async () => {
+	const o = await seeded(['CREATE TABLE u (id int PRIMARY KEY, v text)']);
+	o.d.exec("UPDATE _wp_sqlite_mysql_information_schema_columns SET COLUMN_DEFAULT = 'lower(x) REGEXP 1', EXTRA = 'DEFAULT_GENERATED' WHERE TABLE_NAME = 'u' AND COLUMN_NAME = 'v'");
+	const r = await run(o, ['OPTIMIZE TABLE u']);
+	assert.deepEqual(r.results.map((x) => x.ok), [true], JSON.stringify(r.results));
+	assert.match(JSON.stringify(r.results[0].rows), /"Error","D1 dialect: /);
+	o.close();
+});
+
+const REBUILD = JSON.stringify({ list: [{ sql: 'CREATE TABLE t2 (id int)', params: [] }, { sql: 'DROP TABLE t', params: [] }, { sql: 'ALTER TABLE t2 RENAME TO t', params: [] }], rebuild: true, table: 't' });
+function rebuilt() {
+	const o = openObject(':memory:');
+	o.d.exec('CREATE TABLE t (id int)');
+	const state = workerState(o);
+	const noted = [];
+	state.noteFailure = (f) => noted.push(f.error);
+	return { o, state, noted, send: () => routePhpMessage(state, REBUILD, 0).then(JSON.parse) };
+}
+test('a throw at the foreign key pragmas is answered, noted, and leaves them on', async () => {
+	for (const at of ['PRAGMA foreign_keys', 'PRAGMA foreign_keys = OFF', 'read after OFF']) {
+		const { o, state, noted, send } = rebuilt();
+		const exec = o.db.exec;
+		let off = false;
+		let thrown = false;
+		state.dbState.sqlDb = { exec(sql, ...params) {
+			const hit = at === 'read after OFF' ? off && sql === 'PRAGMA foreign_keys' : sql === at;
+			if (sql === 'PRAGMA foreign_keys = OFF') off = true;
+			if (hit && !thrown) { thrown = true; throw new Error('boom at ' + at); }
+			return exec(sql, ...params);
+		} };
+		const reply = await send();
+		assert.equal(reply.ok, false, at);
+		assert.match(reply.error, /^boom/, at);
+		assert.deepEqual(noted, ['boom at ' + at]);
+		assert.equal(foreignKeys(o), 1, at);
+		assert.equal(resetIfForeignKeysOff(o.storage), false, at);
+		o.close();
+	}
+});
+test('a second sync() that fails resets the object and is never ok', async () => {
+	const { o, send } = rebuilt();
+	o.onSync = (n) => { if (n === 2) throw new Error('sync failed'); };
+	const reply = await send();
+	assert.deepEqual([reply.ok, reply.error], [false, FOREIGN_KEYS_RESET_TEXT]);
+	assert.deepEqual(o.resets, [FOREIGN_KEYS_RESET_TEXT]);
+	o.close();
+});
+test('the PHP lock hears of progress after the list, before the second sync()', async () => {
+	const { o, state, send } = rebuilt();
+	const seen = [];
+	state.phpLock = { progress: () => seen.push('progress') };
+	o.onSync = (n) => seen.push('sync ' + n);
+	assert.equal((await send()).ok, true);
+	assert.deepEqual(seen, ['progress', 'sync 1', 'progress', 'sync 2']);
+	o.close();
+});
+test('the reset text is a reset kind: a POST is told the change may be saved, a GET is sent once more', () => {
+	const kind = classifyObjectError(new Error(FOREIGN_KEYS_RESET_TEXT));
+	assert.equal(kind, 'table-change');
+	assert.equal(isResetKind(kind), true);
+	const request = (method) => new Request('https://x.test/', { method });
+	assert.equal(objectErrorOutcome(kind, request('POST')), 'write-loss');
+	assert.equal(shouldRetryObjectError(kind, request('GET'), 0), true);
+	const loss = writeLossResponse('unknown', true, kind);
+	assert.equal(lossKindOf(new Headers(loss.headers)), kind);
 });

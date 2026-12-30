@@ -18,6 +18,7 @@ import { objectCacheDrop, ocReqForget } from './object-cache.mjs';
 import { ocGroupOf, dbTableOf, sqlParams, sqlRow, sqlChanges, quoteId } from './pure.mjs';
 import { DUMP_SKIPPED_TABLES, isDumpSkipped, isEngineTable } from '../../deploy/provision/engine-tables.mjs';
 import { IMPORT_OPEN_TABLE } from '../import-hold.mjs';
+import { FOREIGN_KEYS_RESET_TEXT } from '../object-error.mjs';
 
 // DB_IN_DO=on (issue #2, docs/research/approach-b.md 8j): the PHP object's own SQLite
 // (ctx.storage.sql). The object sets it for each PHP run, under the PHP lock.
@@ -287,46 +288,74 @@ export function sqlStatement(db, m, dbState, fault, stats, noteFailure) {
 // the site without the table. The undo log sees the list as it sees its first DDL statement: a commit point, or 'kept'.
 const resets = new WeakMap(); // ctx.storage -> the reset of its object
 export function resettable(storage, reset) { resets.set(storage, reset); }
+// Set from before PRAGMA foreign_keys = OFF until ON is read back. By storage, so a new object is never marked.
+const keysOff = new WeakSet();
+function resetObject(storage) {
+	console.error(JSON.stringify({ m: 'sql-list', reset: FOREIGN_KEYS_RESET_TEXT }));
+	const reset = resets.get(storage);
+	if (reset) reset(FOREIGN_KEYS_RESET_TEXT);
+}
+/** True when a table rebuild has foreign keys off now: the object is reset, and the caller must not let another run start. */
+export function resetIfForeignKeysOff(storage) {
+	if (!keysOff.has(storage)) return false;
+	resetObject(storage);
+	return true;
+}
 const foreignKeys = (db) => [...db.exec('PRAGMA foreign_keys').raw()][0][0];
-// The broken foreign keys of the table and of the tables that point to it, counted per row. A database with no foreign
-// key pays one read of sqlite_master.
+// The broken foreign keys of the table and of the tables that point to it, counted per key, not per row: a rebuild can
+// change rowids and the case of a name. A child that SQLite cannot check (its key no longer matches the parent) is in
+// `unchecked`. A database with no foreign key pays one read of sqlite_master.
 function violations(db, table) {
-	const found = new Map();
-	const add = (key) => found.set(key, (found.get(key) || 0) + 1);
-	const keyed = [...db.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%REFERENCES%'").raw()];
-	for (const [name] of keyed) {
-		const parents = [...db.exec(`PRAGMA foreign_key_list(${quoteId(name)})`).raw()].map((r) => String(r[2]).toLowerCase());
-		if (String(name).toLowerCase() !== table && !parents.includes(table)) continue;
+	const rows = (sql) => [...db.exec(sql).raw()];
+	const keys = new Map(); // child, its columns, parent -> { child, n broken rows }
+	const unchecked = new Set();
+	for (const [name] of rows("SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%REFERENCES%'")) {
+		const child = String(name).toLowerCase();
+		const list = rows(`PRAGMA foreign_key_list(${quoteId(name)})`); // id, seq, parent, from
+		if (child !== table && !list.some((r) => String(r[2]).toLowerCase() === table)) continue;
+		let broken;
 		try {
-			for (const [child, rowid, parent] of db.exec(`PRAGMA foreign_key_check(${quoteId(name)})`).raw()) add(JSON.stringify([child, rowid, parent]));
+			broken = rows(`PRAGMA foreign_key_check(${quoteId(name)})`); // table, rowid, parent, key id
 		} catch {
-			add(JSON.stringify([name])); // the key no longer matches its parent: SQLite cannot check it
+			unchecked.add(child);
+			continue;
+		}
+		for (const [, , parent, id] of broken) {
+			const from = list.filter((r) => r[0] === id).map((r) => String(r[3]).toLowerCase());
+			const key = JSON.stringify([child, from, String(parent).toLowerCase()]);
+			if (!keys.has(key)) keys.set(key, { child, n: 0 });
+			keys.get(key).n++;
 		}
 	}
-	return found;
+	return { keys, unchecked };
+}
+// More broken rows than before the list, or a child that could be checked and no longer can.
+function broke(before, after) {
+	if ([...after.unchecked].some((child) => !before.unchecked.has(child))) return true;
+	return [...after.keys].some(([key, k]) => !before.unchecked.has(k.child) && k.n > (before.keys.get(key)?.n || 0));
 }
 // The rebuild turned foreign keys off. SQLite ignores the PRAGMA inside an open transaction, so wait first. With them
-// still off, later writes would skip their cascades: reset the object.
+// still off, later writes would skip their cascades: reset the object. A sync() that fails leaves the outcome of the
+// rebuild unknown, so that resets the object too: the reply must never say ok.
 async function foreignKeysOn(db, storage) {
 	try {
 		await storage.sync();
-	} catch (e) {
-		console.error(JSON.stringify({ m: 'sql-list', syncFailed: String((e && e.message) || e).slice(0, 200) }));
-	}
-	try {
 		db.exec('PRAGMA foreign_keys = ON');
-		if (foreignKeys(db) === 1) return true;
+		if (foreignKeys(db) === 1) {
+			keysOff.delete(storage);
+			return true;
+		}
 	} catch (e) {
 		console.error(JSON.stringify({ m: 'sql-list', onFailed: String((e && e.message) || e).slice(0, 200) }));
 	}
-	const why = 'foreign keys stayed off after a table rebuild';
-	console.error(JSON.stringify({ m: 'sql-list', reset: why }));
-	const reset = resets.get(storage);
-	if (reset) reset(why);
+	resetObject(storage);
 	return false;
 }
-/** The reply, or null when the run ended before the list: then nothing of the table changed. */
-export async function sqlList(db, m, dbState, fault, stats, noteFailure, ended) {
+/**
+ * The reply, or null when the run ended before the list: then nothing of the table changed. progress() tells the PHP lock
+ * that the run is at work.
+ */
+export async function sqlList(db, m, dbState, fault, stats, noteFailure, ended, progress = () => {}) {
 	const list = Array.isArray(m.list) ? m.list : [];
 	if (!list.length || list.some((s) => !s || typeof s.sql !== 'string')) return { ok: false, error: 'a statement list is not valid' };
 	const storage = dbState.sqlStorage;
@@ -355,7 +384,7 @@ export async function sqlList(db, m, dbState, fault, stats, noteFailure, ended) 
 					refused = { ok: false, error: r.error, at };
 					throw new Error(r.error);
 				}
-				if (check && [...violations(db, table)].some(([key, n]) => n > (before.get(key) || 0))) {
+				if (check && broke(before, violations(db, table))) {
 					refused = failed(first, 'FOREIGN KEY constraint failed');
 					throw new Error(refused.error);
 				}
@@ -365,18 +394,24 @@ export async function sqlList(db, m, dbState, fault, stats, noteFailure, ended) 
 		}
 		return { ok: true };
 	};
-	// A plain DROP TABLE of a parent keeps foreign keys on, as MySQL refuses it.
-	if (!m.rebuild || foreignKeys(db) !== 1) return run(false);
 	try {
+		// A plain DROP TABLE of a parent keeps foreign keys on, as MySQL refuses it.
+		if (!m.rebuild || foreignKeys(db) !== 1) return run(false);
 		await storage.sync(); // ends the implicit transaction of this turn's earlier writes (#5149)
 	} catch (e) {
 		return failed(first, e);
 	}
 	if (ended()) return null;
-	db.exec('PRAGMA foreign_keys = OFF');
-	if (foreignKeys(db) !== 0) return failed(first, 'foreign keys could not be turned off, so the table was not rebuilt');
-	const reply = run(true); // never throws
-	return (await foreignKeysOn(db, storage)) ? reply : failed(first, 'foreign keys stayed off after a table rebuild');
+	let reply;
+	keysOff.add(storage);
+	try {
+		db.exec('PRAGMA foreign_keys = OFF');
+		reply = foreignKeys(db) !== 0 ? failed(first, 'foreign keys could not be turned off, so the table was not rebuilt') : run(true);
+	} catch (e) {
+		reply = failed(first, e);
+	}
+	progress(); // the list ran without one message from PHP: the second sync() must not count as a stall
+	return (await foreignKeysOn(db, storage)) ? reply : failed(first, FOREIGN_KEYS_RESET_TEXT);
 }
 // One statement and its reply; rowsWritten is what the storage counted, for the undo log's no-op check.
 export function sqlRun(db, m, params, dbState, stats) {

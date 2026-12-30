@@ -58,32 +58,143 @@ patch("recreate_table_from_information_schema", [
     (W + " $query );", "$this->pf_write( $query );", 1),
     ("\t\t// 7. If foreign key", "\t\t$this->pf_list_send( true, $table_name );\n\n\t\t// 7. If foreign key", 1),
 ])
+R = "$this->information_schema_builder->record_"
+patch("execute_alter_table_statement", [
+    ("\t\t\t" + R + "alter_table( $node );\n",
+     "\t\t\t$this->pf_keep( array( $table_name ) );\n\t\t\t" + R + "alter_table( $node );\n", 1),
+])
 patch("execute_create_table_statement", [
+    ("\t\t" + R + "create_table( $node );\n",
+     "\t\t$this->pf_keep( array( $table_name ), $table_is_temporary );\n\t\t" + R + "create_table( $node );\n", 1),
     ("\t\t" + W + " $create_table_query );", "\t\t$this->pf_list_begin();\n\t\t$this->pf_write( $create_table_query );", 1),
     (W + " $query );\n\t\t}\n", "$this->pf_write( $query );\n\t\t}\n\t\t$this->pf_list_send( false );\n", 1),
 ])
 patch("execute_drop_table_statement", [
+    ("\t\t" + R + "drop_table( $node );\n",
+     "\t\t$pf_names = array();\n"
+     "\t\tforeach ( $node->get_first_child_node()->get_first_child_node( 'tableRefList' )->get_child_nodes() as $pf_ref ) {\n"
+     "\t\t\t$pf_names[] = $this->unquote_sqlite_identifier( $this->translate( $pf_ref ) );\n"
+     "\t\t}\n"
+     "\t\t$this->pf_keep( $pf_names );\n\t\t" + R + "drop_table( $node );\n", 1),
     ("\t\tforeach ( $queries as $query ) {\n\t\t\t" + W + " $query );\n\t\t}\n",
      "\t\t$this->pf_list_begin();\n\t\tforeach ( $queries as $query ) {\n\t\t\t$this->pf_write( $query );\n\t\t}\n\t\t$this->pf_list_send( false );\n", 1),
 ])
 patch("execute_create_index_statement", [
+    ("\t\t" + R + "create_index( $node );\n",
+     "\t\t$this->pf_keep( array( $table_name ) );\n\t\t" + R + "create_index( $node );\n", 1),
     ("\t\t" + W + "\n\t\t\tsprintf(\n\t\t\t\t'CREATE %sINDEX", "\t\t$this->pf_list_begin();\n\t\t$this->pf_write(\n\t\t\tsprintf(\n\t\t\t\t'CREATE %sINDEX", 1),
     ("implode( ', ', $key_parts )\n\t\t\t)\n\t\t);\n", "implode( ', ', $key_parts )\n\t\t\t)\n\t\t);\n\t\t$this->pf_list_send( false );\n", 1),
 ])
 patch("execute_drop_index_statement", [
+    ("\t\t" + R + "drop_index( $node );\n",
+     "\t\t$this->pf_keep( array( $this->unquote_sqlite_identifier( $this->translate( $table_ref ) ) ) );\n\t\t" + R + "drop_index( $node );\n", 1),
     ("\t\t" + W + "\n\t\t\tsprintf(\n\t\t\t\t'DROP INDEX", "\t\t$this->pf_list_begin();\n\t\t$this->pf_write(\n\t\t\tsprintf(\n\t\t\t\t'DROP INDEX", 1),
     ("$this->quote_sqlite_identifier( $sqlite_index_name )\n\t\t\t)\n\t\t);\n",
      "$this->quote_sqlite_identifier( $sqlite_index_name )\n\t\t\t)\n\t\t);\n\t\t$this->pf_list_send( false );\n", 1),
 ])
 
+# query() is public: the one place where every failed statement ends.
+CATCH = "\t\t} catch ( Throwable $e ) {\n\t\t\t/*\n\t\t\t * Undo the failed statement."
+if s.count(CATCH) != 1:
+    fail("the catch of query() is there %d times, expected 1" % s.count(CATCH))
+s = s.replace(CATCH, CATCH.replace("{\n", "{\n\t\t\t$this->pf_put_back(); // Build-time patch (pagefeather#4863).\n", 1))
+
+# Rows that a statement kept and did not put back must not reach the next statement.
+START = "\t\t$this->flush();\n\t\t$this->last_mysql_query = $query;\n"
+if s.count(START) != 1:
+    fail("the start of query() is there %d times, expected 1" % s.count(START))
+s = s.replace(START, START + "\t\t$this->pf_kept = null; // Build-time patch (pagefeather#4863).\n", 1)
+
 helpers = """
 \t/** @var array|null The writes of the list being built (pagefeather#4863), or null: each runs at once. */
 \tprivate $pf_list = null;
 
+\tprivate function pf_takes_list(): bool {
+\t\t$pdo = $this->connection->get_pdo();
+\t\treturn method_exists( $pdo, 'takes_list' ) && $pdo->takes_list();
+\t}
+
 \tprivate function pf_list_begin(): bool {
-\t\t$pdo           = $this->connection->get_pdo();
-\t\t$this->pf_list = method_exists( $pdo, 'takes_list' ) && $pdo->takes_list() ? array() : null;
+\t\t$this->pf_list = $this->pf_takes_list() ? array() : null;
 \t\treturn null !== $this->pf_list;
+\t}
+
+\t/** @var array|null The catalog rows of the tables of this statement, from before it wrote them. */
+\tprivate $pf_kept = null;
+
+\t/** The rows of the catalog that belong to one table: (catalog, condition, parameters). */
+\tprivate function pf_catalog( bool $temporary, string $name ): array {
+\t\t$db      = $this->get_saved_db_name();
+\t\t$quoted  = function ( $catalog ) use ( $temporary ) {
+\t\t\treturn $this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( $temporary, $catalog ) );
+\t\t};
+\t\t// A CHECK has no table name of its own. First, because it reads table_constraints.
+\t\t$catalog = array(
+\t\t\tarray(
+\t\t\t\t$quoted( 'check_constraints' ),
+\t\t\t\t'constraint_schema = ? AND constraint_name IN (SELECT constraint_name FROM ' . $quoted( 'table_constraints' )
+\t\t\t\t\t. \" WHERE table_schema = ? AND table_name = ? AND constraint_type = 'CHECK')\",
+\t\t\t\tarray( $db, $db, $name ),
+\t\t\t),
+\t\t);
+\t\tforeach ( array( 'tables', 'columns', 'statistics', 'table_constraints', 'referential_constraints', 'key_column_usage' ) as $part ) {
+\t\t\t$catalog[] = array( $quoted( $part ), 'table_schema = ? AND table_name = ?', array( $db, $name ) );
+\t\t}
+\t\t// referential_constraints names its schema as the constraint's.
+\t\t$catalog[5][1] = 'constraint_schema = ? AND table_name = ?';
+\t\treturn $catalog;
+\t}
+
+\tprivate function pf_keep( array $names, bool $temporary_statement = false ): void {
+\t\t$this->pf_kept = null;
+\t\tif ( ! $this->pf_takes_list() ) {
+\t\t\treturn;
+\t\t}
+\t\t$kept = array();
+\t\tforeach ( $names as $name ) {
+\t\t\t$exists    = $this->information_schema_builder->temporary_table_exists( $name );
+\t\t\t$temporary = $temporary_statement || $exists;
+\t\t\t$rows      = array();
+\t\t\t// The temporary catalog tables come with the first temporary table: before it, there is no row to keep.
+\t\t\tif ( ! $temporary || $exists ) {
+\t\t\t\tforeach ( $this->pf_catalog( $temporary, $name ) as list( $table, $where, $params ) ) {
+\t\t\t\t\t$rows[ $table ] = $this->execute_sqlite_query( \"SELECT rowid AS pf_rowid, * FROM $table WHERE $where\", $params )->fetchAll( PDO::FETCH_ASSOC );
+\t\t\t\t}
+\t\t\t}
+\t\t\t$kept[] = array( $temporary, $name, $rows );
+\t\t}
+\t\t$this->pf_kept = $kept;
+\t}
+
+\t/** After a failed statement, the catalog must again say what the table is. */
+\tprivate function pf_put_back(): void {
+\t\t$kept          = $this->pf_kept;
+\t\t$this->pf_kept = null;
+\t\t$this->pf_list = null;
+\t\tif ( null === $kept ) {
+\t\t\treturn;
+\t\t}
+\t\ttry {
+\t\t\t$list = array();
+\t\t\tforeach ( $kept as list( $temporary, $name, $rows ) ) {
+\t\t\t\tforeach ( $this->pf_catalog( $temporary, $name ) as list( $table, $where, $params ) ) {
+\t\t\t\t\t$list[] = array( \"DELETE FROM $table WHERE $where\", $params );
+\t\t\t\t}
+\t\t\t\tforeach ( $rows as $table => $found ) {
+\t\t\t\t\tforeach ( $found as $row ) {
+\t\t\t\t\t\t$columns = array( 'rowid' );
+\t\t\t\t\t\tforeach ( array_slice( array_keys( $row ), 1 ) as $column ) {
+\t\t\t\t\t\t\t$columns[] = $this->quote_sqlite_identifier( $column );
+\t\t\t\t\t\t}
+\t\t\t\t\t\t$marks  = implode( ', ', array_fill( 0, count( $columns ), '?' ) );
+\t\t\t\t\t\t$list[] = array( \"INSERT INTO $table (\" . implode( ', ', $columns ) . \") VALUES ($marks)\", array_values( $row ) );
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t}
+\t\t\t$this->connection->get_pdo()->run_list( $list, false, '' );
+\t\t} catch ( Throwable $e ) {
+\t\t\terror_log( 'pf-rebuild-list: the catalog was not put back: ' . $e->getMessage() );
+\t\t}
 \t}
 
 \tprivate function pf_write( string $sql, array $params = array() ): void {
@@ -98,7 +209,7 @@ helpers = """
 \t\t$list          = $this->pf_list;
 \t\t$this->pf_list = null;
 \t\tif ( $list ) {
-\t\t\t$this->connection->get_pdo()->run_list( $list, $rebuild, $table );
+\t\t\t$this->connection->get_pdo()->run_list( $list, $rebuild, $table ); // throws: query() puts the catalog back
 \t\t}
 \t}
 """
