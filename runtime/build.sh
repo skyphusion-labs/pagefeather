@@ -156,6 +156,8 @@ python3 php/patch-delete-alias.py "$wp/wp-content/plugins/sqlite-database-integr
 python3 php/patch-upsert-noop.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5091: LAST_INSERT_ID() and the upsert and counter forms of LAST_INSERT_ID(expr).
 python3 php/patch-last-insert-id.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# pagefeather#4863: a table rebuild goes to the object as one list.
+python3 php/patch-rebuild-list.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 fi
 cp php/wp-config.php "$wp/"
 

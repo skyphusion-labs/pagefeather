@@ -113,11 +113,15 @@ test('sqlMeter and ledgerOn', () => {
 test('index.js: off by default, per request, and snapshots at the memory-limit SQL write, write-loss and end', () => {
 	assert.match(src, /ledgerActive = ledgerOn\(env, req\.headers\.get\('x-mem-ledger'\), await perfHeadersAllowed\(req, env\)\);/);
 	assert.match(src, /ledger\.register\(php, serial, instMemory\);/);
-	const sql = src.indexOf('const reply = sqlStatement(dbState.sqlDb, m, dbState, fault, stats, noteFailure);');
+	const sql = src.indexOf('if (m.list === undefined) reply = sqlStatement(dbState.sqlDb, m, dbState, fault, stats, noteFailure);');
+	assert.notEqual(sql, -1, 'the anchor, the call that runs a statement, is in the source');
 	const blk = src.slice(sql, src.indexOf('return out;', sql));
 	assert.match(blk, /if \(workerState\.ledgerActive\) \{/);
 	assert.match(blk, /MEMORY_RESET\.test\(String\(reply\.error \|\| ''\)\) && !workerState\.ledgerFailLogged/);
 	assert.match(blk, /ledgerLog\('sql-memory-fail'/);
+	// pagefeather#4863: a statement list runs in the same block, and the line names the statement of the list that failed.
+	assert.match(blk, /reply = await sqlList\(/);
+	assert.match(blk, /ledgerLog\('sql-memory-fail', \{ sql1: sqlShape\(String\(\(m\.list \? \(m\.list\[reply\.at \|\| 0\] \|\| \{\}\)\.sql : m\.sql\)/);
 	assert.match(src, /if \(lost\) \{\s*if \(workerState\.ledgerActive\) ledgerLog\('write-loss'/);
 	assert.match(src, /\.\.\.\(workerState\.ledgerActive \? \{ mem: ledgerSnapshot\('end'\) \} : \{\}\)/);
 	assert.match(src, /ledgerActive = this\.env\.MEM_LEDGER === 'on';/);

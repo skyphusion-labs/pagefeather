@@ -711,6 +711,18 @@ These upsert forms always answer 1 affected row, also when no value changes. A d
 
 The last form runs up to two statements for one call. If other requests change the row between them, the driver tries three times and then fails. On a failure the other assignments of the statement can be saved, so a rate limit counter can count an attempt that the caller refuses.
 
+## A table change on the built-in database (#4863, #5149)
+
+On b-dosql the driver changes a table as a copy, a drop and a rename. These writes, and the writes of `CREATE TABLE`, `DROP TABLE` and index changes, run in one transaction. A PHP error or a refused statement leaves the table and its rows as they were. A rebuild also keeps the rows of tables that point to the table with a foreign key.
+
+What this does not cover:
+- The D1 and Bunny Database options, and Deno. They run each statement alone, as before. A stop between two statements can leave a site without the table, and on a parent of a foreign key a rebuild can delete or refuse as before.
+- A stop of PHP during a table change, for the driver's own record of the columns and indexes. The record is written before the table. A refused statement puts it back. A stop, or a failure to put it back, can leave it with a column or an index that the table does not have, and later changes of that table can then fail. The table and its rows are whole.
+- The foreign key check of a child table whose key no longer matches its parent table. SQLite cannot check such a table, so a change does not compare it.
+- A change that repairs one broken foreign key row and breaks another row of the same key. The check compares the number of broken rows of each key, not the rows.
+- A new `AUTO_INCREMENT` value in the same statement. It is set after the list, so a stop directly after the list leaves it not set.
+- A statement over 100 KB, for example a very long default value. The object refuses it, and then nothing of the table changes.
+
 ## A lost write on the built-in database is a whole request (#3177)
 
 On b-dosql PHP runs one unit of work at a time per site, so two requests never interleave their writes. When the isolate is reset in the middle of a request, the next isolate undoes that request's open frame. The client gets an HTTP 500 with `x-write-loss` when the gateway detects a lost write.

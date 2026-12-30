@@ -1,0 +1,646 @@
+// node --test runtime/tests/driver-rebuild-list.test.mjs  (pagefeather#4863, pagefeather#5149; needs the driver checkout
+// build.sh fetches).
+// A copy of the pinned driver is patched with php/patch-rebuild-list.py, as build.sh does. driver-rebuild-list.php runs
+// it on D1_PDO; this process answers each message with index/php-message.mjs on node:sqlite. The fake storage opens a
+// transaction at the first write and ends it at sync(), as a Durable Object does: SQLite then ignores PRAGMA foreign_keys.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+import { createDbState, createFaultState, resettable, resetIfForeignKeysOff } from '../index/db-bridge.mjs';
+import { classifyObjectError, isResetKind, objectErrorOutcome, shouldRetryObjectError, FOREIGN_KEYS_RESET_TEXT } from '../object-error.mjs';
+import { lossKindOf, writeLossResponse } from '../write-loss.mjs';
+import { routePhpMessage } from '../index/php-message.mjs';
+import { RUN_ENDED_REPLY } from '../index/pure.mjs';
+import { createUndoLog } from '../undo-log.mjs';
+
+const here = (p) => fileURLToPath(new URL(p, import.meta.url));
+const plugin = here('../build/cache/sqlite-database-integration/packages/plugin-sqlite-database-integration');
+const skip = existsSync(plugin) ? false : 'no driver checkout (run build.sh)';
+if (skip && process.env.REQUIRE_REAL_DRIVER === '1') throw new Error('not there: ' + plugin);
+const engineFile = 'wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php';
+const patch = (file) => spawnSync('python3', ['-I', here('../php/patch-rebuild-list.py'), file], { encoding: 'utf8' }).status;
+
+let work;
+const drivers = {};
+before(() => {
+	if (skip) return;
+	work = mkdtempSync(join(tmpdir(), 'rebuild-list-'));
+	for (const name of ['unpatched', 'patched']) {
+		drivers[name] = join(work, name);
+		mkdirSync(drivers[name]);
+		// cp -RL as build.sh does: wp-includes/database is a link.
+		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', drivers[name]]).status, 0, 'cp -RL');
+	}
+	assert.equal(patch(join(drivers.patched, engineFile)), 0, 'the patch applies to the pinned driver');
+});
+after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
+
+// A database file with the object's sql.exec and storage shapes. onWrite sees each statement that is not a read and may throw.
+function openObject(file) {
+	const d = new DatabaseSync(file, { limits: { sqlLength: 100000 } }); // the object refuses a longer statement
+	const o = { d, onWrite: null, onSync: null, syncs: 0, resets: [] };
+	const commit = () => { if (d.isTransaction) d.exec('COMMIT'); };
+	const exec = (sql, ...params) => {
+		if (!/^\s*(SELECT|PRAGMA)\b/i.test(sql)) {
+			if (!d.isTransaction) d.exec('BEGIN');
+			if (o.onWrite) o.onWrite(sql);
+		}
+		const st = d.prepare(sql);
+		const cols = st.columns().map((c) => c.name);
+		let rows = [];
+		let changes = 0;
+		if (cols.length) { st.setReturnArrays(true); rows = st.all(...params); } else changes = Number(st.run(...params).changes);
+		return { columnNames: cols, rowsRead: rows.length, rowsWritten: changes, raw: () => rows[Symbol.iterator](), toArray: () => rows.map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i]]))), one: () => Object.fromEntries(cols.map((c, i) => [c, rows[0][i]])) };
+	};
+	o.storage = {
+		async sync() { o.syncs++; if (o.onSync) await o.onSync(o.syncs); commit(); },
+		transactionSync(fn) {
+			if (!d.isTransaction) d.exec('BEGIN'); // the object's implicit transaction holds it until the next sync()
+			d.exec('SAVEPOINT ts');
+			try { const r = fn(); d.exec('RELEASE ts'); return r; } catch (e) { d.exec('ROLLBACK TO ts'); d.exec('RELEASE ts'); throw e; }
+		},
+	};
+	o.db = { exec, databaseSize: 4096 };
+	o.close = () => { commit(); d.close(); };
+	resettable(o.storage, (why) => o.resets.push(why));
+	return o;
+}
+
+function workerState(o, undoLog = null) {
+	const dbState = createDbState();
+	Object.assign(dbState, { sqlDb: o.db, sqlStorage: o.storage, undoLog });
+	return { runEpoch: 0, dbState, fault: createFaultState(), stats: { calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0, dbTables: {} }, ENV: {}, phpLock: { progress() {} }, mailState: {}, noteFailure() {} };
+}
+
+// One PHP run. stopAt: PHP dies before message number stopAt (counted from the first statement) reaches the object.
+async function run(o, statements, { mode = 'list', driver = 'patched', stopAt = 0, state = workerState(o), epoch = 0 } = {}) {
+	const php = spawn('php', [here('./driver-rebuild-list.php'), drivers[driver], mode, JSON.stringify(statements)], { stdio: ['pipe', 'pipe', 'pipe'] });
+	let err = '';
+	php.stderr.on('data', (c) => { err += c; });
+	php.stdin.on('error', () => {});
+	const closed = new Promise((resolve) => php.on('close', resolve));
+	const results = [];
+	const messages = [];
+	let ready = false;
+	let count = 0;
+	let stopped = false;
+	for await (const line of createInterface({ input: php.stdout })) {
+		if (line === '@ready') ready = true;
+		else if (line.startsWith('@result ')) results.push(JSON.parse(line.slice(8)));
+		else if (line.startsWith('@call ')) {
+			if (ready && ++count === stopAt) { stopped = true; php.kill('SIGKILL'); break; }
+			const raw = line.slice(6);
+			if (ready) messages.push(JSON.parse(raw));
+			const reply = await routePhpMessage(state, raw, epoch);
+			php.stdin.write(reply.replace(/\n/g, ' ') + '\n');
+		} else err += line + '\n';
+	}
+	const status = await closed;
+	if (!stopped) assert.equal(status, 0, err);
+	return { results, messages, count };
+}
+
+const q = (name) => '"' + String(name).replace(/"/g, '""') + '"';
+const stable = (s) => String(s).replace(/(_wp_sqlite_tmp_|\btmp_)[0-9a-z_]*?[0-9a-f]{8,}/g, '$1X');
+// The user's tables as the database holds them: schema text, columns, indexes, and every row with its rowid.
+function tables(o) {
+	const out = {};
+	for (const t of o.d.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name").all()) {
+		out[t.name] = {
+			sql: stable(t.sql),
+			indexes: o.d.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? ORDER BY name").all(t.name).map((r) => stable(r.sql)),
+			rows: o.d.prepare(`SELECT rowid AS "#rowid", * FROM ${q(t.name)} ORDER BY rowid`).all().map((r) => JSON.stringify(r)),
+		};
+	}
+	out['#sequence'] = o.d.prepare("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_sequence'").get()
+		? o.d.prepare("SELECT name, seq FROM sqlite_sequence WHERE name NOT LIKE '\\_%' ESCAPE '\\' ORDER BY name").all().map((r) => r.name + ':' + r.seq) : [];
+	return out;
+}
+const foreignKeys = (o) => o.d.prepare('PRAGMA foreign_keys').get().foreign_keys;
+
+const SETUP = [
+	"CREATE TABLE p (id bigint unsigned NOT NULL AUTO_INCREMENT, v varchar(40) DEFAULT '_wp_sqlite_mysql_information_schema_' COMMENT '_wp_sqlite_mysql_information_schema_', n int, PRIMARY KEY (id), KEY k (v))",
+	"INSERT INTO p (v, n) VALUES ('a', 1), ('a', 2), ('b', 3), ('gone', 4)",
+	"DELETE FROM p WHERE v = 'gone'",
+	'CREATE TABLE q (id int PRIMARY KEY, v text)',
+	"INSERT INTO q VALUES (1, 'one'), (2, 'two')",
+];
+const CHILDREN = [
+	'CREATE TABLE cascade_child (id int PRIMARY KEY, pid bigint unsigned, FOREIGN KEY (pid) REFERENCES p (id) ON DELETE CASCADE)',
+	'INSERT INTO cascade_child VALUES (1, 1), (2, 2)',
+	'CREATE TABLE plain_child (id int PRIMARY KEY, pid bigint unsigned, FOREIGN KEY (pid) REFERENCES p (id))',
+	'INSERT INTO plain_child VALUES (1, 3)',
+];
+const seeds = new Map();
+let files = 0;
+// A fresh copy of a database after the setup statements. The driver builds it once for each setup.
+async function seeded(statements) {
+	const key = JSON.stringify(statements);
+	if (!seeds.has(key)) {
+		const file = join(work, 'seed-' + seeds.size);
+		const o = openObject(file);
+		const r = await run(o, statements);
+		assert.deepEqual(r.results.filter((x) => !x.ok), [], 'the setup runs');
+		o.close();
+		seeds.set(key, file);
+	}
+	const file = join(work, 'case-' + ++files);
+	copyFileSync(seeds.get(key), file);
+	return openObject(file);
+}
+
+// name -> [statements, setup]
+const CHANGES = {
+	'add column': [['ALTER TABLE p ADD COLUMN extra int']],
+	'modify column': [['ALTER TABLE p MODIFY n bigint']],
+	'rename column': [['ALTER TABLE p CHANGE n amount int']],
+	'drop column': [['ALTER TABLE p DROP COLUMN n']],
+	'add unique, duplicates': [['ALTER TABLE p ADD UNIQUE KEY uv (v)']],
+	'drop primary key': [['ALTER TABLE q DROP PRIMARY KEY']],
+	'rename table': [['RENAME TABLE q TO q2']],
+	'truncate': [['TRUNCATE TABLE p']],
+	'create table': [['CREATE TABLE made (id int NOT NULL AUTO_INCREMENT, a varchar(10), PRIMARY KEY (id), KEY a (a), UNIQUE KEY u (a)) AUTO_INCREMENT=50']],
+	'create index': [['CREATE INDEX nn ON p (n)']],
+	'drop index': [['DROP INDEX k ON p']],
+	'drop two tables': [['DROP TABLE p, q']],
+	'optimize two tables': [['OPTIMIZE TABLE p, q']],
+	'repair': [['REPAIR TABLE p']],
+	'temporary table': [['CREATE TEMPORARY TABLE tt (id int, v text, KEY v (v))', "INSERT INTO tt VALUES (1, 'x')", 'ALTER TABLE tt ADD COLUMN w int', 'CREATE INDEX w ON tt (w)', 'DROP INDEX w ON tt', 'SELECT * FROM tt', 'DROP TEMPORARY TABLE tt']],
+};
+const READ_BACK = ['SHOW TABLES', 'SHOW CREATE TABLE p', 'SHOW CREATE TABLE q'];
+const answers = (r) => stable(JSON.stringify(r.results.map((x) => (x.ok ? x.rows : x.error))));
+
+test('build.sh runs the patch on the driver it ships', () => {
+	assert.match(readFileSync(here('../build.sh'), 'utf8'), /^python3 php\/patch-rebuild-list\.py "\$wp\/wp-content\/plugins\/sqlite-database-integration\/wp-includes\/database\/sqlite\/class-wp-mysql-on-sqlite\.php"$/m);
+	assert.match(readFileSync(here('../index/boot.mjs'), 'utf8'), /PHP_IN_DO === 'on' && ctx\.env\.DB_IN_DO === 'on'\) lines\.push\(`define\('JS_SQL_LIST', true\);`\)/);
+});
+
+test('the patch stops when its text is not there', { skip }, () => {
+	const file = join(drivers.patched, engineFile);
+	const patched = readFileSync(file, 'utf8');
+	assert.notEqual(patch(file), 0);
+	assert.equal(readFileSync(file, 'utf8'), patched);
+});
+
+test('a connection without the list sends the same statements as the unpatched driver (D1, Bunny, Deno)', { skip, timeout: 60000 }, async () => {
+	const statements = [...SETUP, ...Object.values(CHANGES).flatMap(([s]) => (s[0].startsWith('DROP TABLE') ? [] : s))];
+	const sent = [];
+	for (const driver of ['unpatched', 'patched']) {
+		const o = openObject(':memory:');
+		const r = await run(o, statements, { mode: 'plain', driver });
+		sent.push(r.messages.map((m) => stable(JSON.stringify(m))));
+		o.close();
+	}
+	assert.ok(sent[0].length > 200);
+	assert.deepEqual(sent[1], sent[0]);
+});
+
+test('each table change gives the same answers, tables and rows as one statement at a time', { skip, timeout: 60000 }, async () => {
+	for (const [name, [statements]] of Object.entries(CHANGES)) {
+		const got = [];
+		for (const mode of ['plain', 'list']) {
+			const o = await seeded(SETUP);
+			const before = tables(o);
+			const r = await run(o, [...statements, ...READ_BACK], { mode });
+			// One statement at a time, the driver's PRAGMA ON after a write is ignored and foreign keys stay off.
+			if (mode === 'list') assert.equal(foreignKeys(o), 1, name);
+			got.push({ before, answers: answers(r), after: tables(o), lists: r.messages.filter((m) => m.list).length });
+			o.close();
+		}
+		const [plain, list] = got;
+		assert.equal(plain.lists, 0, name);
+		// TRUNCATE is one DELETE, and RENAME TABLE is one statement: nothing to join.
+		assert.equal(list.lists > 0, name !== 'truncate' && name !== 'rename table', name + ' sends a list');
+		if (name === 'add unique, duplicates') {
+			// One at a time, the refused index leaves the rebuilt table with no index, and the catalog with the refused
+			// key. The list leaves both as they were.
+			assert.notDeepEqual(plain.after.p, plain.before.p);
+			assert.deepEqual(list.after, list.before, name);
+			assert.match(plain.answers, /UNIQUE KEY `uv`/);
+			assert.doesNotMatch(list.answers, /UNIQUE KEY `uv`/);
+		} else {
+			assert.deepEqual(list.answers, plain.answers, name);
+			assert.deepEqual(list.after, plain.after, name);
+		}
+	}
+});
+
+test('a fault at each write, and a PHP stop at each message, leave each table whole', { skip, timeout: 120000 }, async () => {
+	for (const name of ['add column', 'add unique, duplicates', 'create table', 'optimize two tables', 'drop two tables']) {
+		const [statements] = CHANGES[name];
+		const clean = await seeded(SETUP);
+		const before = tables(clean);
+		const messages = (await run(clean, statements)).count;
+		const done = tables(clean);
+		clean.close();
+		// A statement of the list can change more than one table only for DROP of two tables, which the driver sends as one list.
+		const whole = (o, at) => {
+			const now = tables(o);
+			for (const table of new Set([...Object.keys(before), ...Object.keys(done)])) {
+				if (table === '#sequence') continue;
+				const is = JSON.stringify(now[table]);
+				assert.ok(is === JSON.stringify(before[table]) || is === JSON.stringify(done[table]), `${name}, ${at}: ${table} is ${is}`);
+			}
+			assert.equal(foreignKeys(o), 1, `${name}, ${at}`);
+		};
+		for (let k = 1; k <= messages; k++) {
+			const o = await seeded(SETUP);
+			await run(o, statements, { stopAt: k });
+			whole(o, 'PHP stop at message ' + k);
+			o.close();
+		}
+		for (let k = 1; ; k++) {
+			const o = await seeded(SETUP);
+			let writes = 0;
+			o.onWrite = () => { if (++writes === k) throw new Error('injected fault'); };
+			await run(o, statements);
+			o.onWrite = null;
+			const hit = writes >= k;
+			whole(o, 'fault at write ' + k);
+			o.close();
+			if (!hit) break;
+		}
+	}
+});
+
+test('pagefeather#5149: a rebuild of a parent keeps the child rows, and foreign keys are on again', { skip, timeout: 60000 }, async () => {
+	const changes = ['ALTER TABLE p ADD COLUMN extra int', 'ALTER TABLE p MODIFY n bigint', 'OPTIMIZE TABLE p', 'REPAIR TABLE p'];
+	for (const change of changes) {
+		for (const children of [CHILDREN.slice(0, 2), CHILDREN.slice(2)]) {
+			for (const first of [[], ["INSERT INTO q VALUES (3, 'three')"]]) {
+				const o = await seeded([...SETUP, ...children]);
+				const before = tables(o);
+				const r = await run(o, [...first, change]);
+				const last = r.results.at(-1);
+				assert.ok(last.ok && !JSON.stringify(last.rows).includes('"Error"'), change + ' ' + JSON.stringify(last));
+				const table = children[0].includes('cascade_child') ? 'cascade_child' : 'plain_child';
+				assert.deepEqual(tables(o)[table], before[table], change);
+				assert.equal(foreignKeys(o), 1, change);
+				o.close();
+			}
+		}
+	}
+});
+
+test('a plain DROP TABLE of a parent is refused or cascades as before', { skip, timeout: 60000 }, async () => {
+	const got = [];
+	for (const mode of ['plain', 'list']) {
+		const o = await seeded([...SETUP, ...CHILDREN]);
+		const r = await run(o, ['DROP TABLE p'], { mode });
+		got.push([answers(r), tables(o), foreignKeys(o)]);
+		o.close();
+	}
+	assert.equal(got[0][2], 1);
+	assert.deepEqual(got[1], got[0]);
+});
+
+test('the foreign key check refuses a rebuild that breaks a key, and only that', { skip, timeout: 60000 }, async () => {
+	const orphans = ['CREATE TABLE loose (id int PRIMARY KEY, pid bigint unsigned)', 'INSERT INTO loose VALUES (1, 1), (2, 99)'];
+	const o = await seeded([...SETUP, ...orphans]);
+	const before = tables(o);
+	const refused = await run(o, ['ALTER TABLE loose ADD FOREIGN KEY (pid) REFERENCES p (id)']);
+	assert.equal(refused.results[0].ok, false);
+	assert.match(refused.results[0].error, /FOREIGN KEY constraint failed/);
+	assert.deepEqual(tables(o), before);
+	assert.equal(foreignKeys(o), 1);
+	o.close();
+
+	// Old orphans: written with foreign keys off, as an import does.
+	const old = await seeded([...SETUP, ...CHILDREN]);
+	old.d.exec('PRAGMA foreign_keys = OFF; INSERT INTO cascade_child VALUES (9, 99); PRAGMA foreign_keys = ON');
+	for (const change of ['ALTER TABLE cascade_child ADD COLUMN extra int', 'ALTER TABLE p ADD COLUMN extra int']) {
+		const r = await run(old, [change]);
+		assert.equal(r.results[0].ok, true, change + ' ' + r.results[0].error);
+	}
+	assert.equal(old.d.prepare('SELECT COUNT(*) AS n FROM cascade_child').get().n, 3);
+	old.close();
+
+	// A child that points at the rebuilt parent: the parent column it needs goes away.
+	const gone = await seeded([...SETUP, ...CHILDREN]);
+	const kept = tables(gone);
+	const r = await run(gone, ['ALTER TABLE p CHANGE id other bigint unsigned NOT NULL AUTO_INCREMENT']);
+	assert.equal(foreignKeys(gone), 1);
+	if (!r.results[0].ok) assert.deepEqual(tables(gone), kept);
+	else assert.equal(gone.d.prepare('PRAGMA foreign_key_check').all().length, 0);
+	gone.close();
+});
+
+test('the stall seam reads no item of a list unchecked, and the list is refused with its own text', async () => {
+	for (const list of [[], [null], [null, { sql: 'CREATE TABLE stall_here (a)' }], 5]) {
+		const o = openObject(':memory:');
+		const state = workerState(o);
+		Object.assign(state.fault, { stallAt: 'stall_here', stallAtMs: 1 });
+		const reply = JSON.parse(await routePhpMessage(state, JSON.stringify({ list }), 0));
+		assert.deepEqual(reply, { ok: false, error: 'a statement list is not valid' }, JSON.stringify(list));
+		o.close();
+	}
+});
+
+test('a long list runs, and a statement over 100 KB refuses the whole list', { skip, timeout: 60000 }, async () => {
+	const o = await seeded(SETUP);
+	const keys = Array.from({ length: 150 }, (_, i) => `KEY k${i} (a)`).join(', ');
+	const many = await run(o, [`CREATE TABLE many (a int, ${keys})`]);
+	assert.equal(many.results[0].ok, true, many.results[0].error);
+	assert.equal(many.messages.find((m) => m.list).list.length, 151);
+	const before = tables(o);
+	const long = await run(o, [`ALTER TABLE p ADD COLUMN big varchar(100) DEFAULT '${'x'.repeat(100001)}'`]);
+	assert.equal(long.results[0].ok, false);
+	// D1_Dialect moves a long literal into a parameter, which CREATE TABLE cannot take: a syntax error, as before.
+	assert.deepEqual(tables(o), before);
+	assert.equal(foreignKeys(o), 1);
+	o.close();
+});
+
+test('a second sync() that fails is never ok, and a database with foreign keys off stays off', { skip, timeout: 60000 }, async () => {
+	for (const committedFirst of [false, true]) {
+		const o = await seeded([...SETUP, ...CHILDREN]);
+		o.onSync = (n) => { if (n === 2) { if (committedFirst) o.d.exec('COMMIT'); throw new Error('sync failed'); } };
+		const r = await run(o, ['ALTER TABLE p ADD COLUMN extra int']);
+		// The outcome on disk is unknown, so the object resets and the reply is not ok.
+		assert.equal(o.resets.length, 1);
+		assert.equal(r.results[0].ok, false);
+		o.close();
+	}
+
+	// The driver turns foreign keys on when it starts, so this list goes to the handler with no driver.
+	const off = openObject(':memory:');
+	off.d.exec('PRAGMA foreign_keys = OFF');
+	const list = [{ sql: 'CREATE TABLE z (a)', params: [] }];
+	assert.equal(JSON.parse(await routePhpMessage(workerState(off), JSON.stringify({ list, rebuild: true, table: 'z' }), 0)).ok, true);
+	assert.equal(foreignKeys(off), 0, 'a database with foreign keys off stays off');
+	assert.equal(off.syncs, 0);
+	off.close();
+});
+
+test('a run that ended changes nothing before the list, and after it says nothing of a rollback', { skip, timeout: 60000 }, async () => {
+	for (const at of [1, 2]) {
+		const o = await seeded([...SETUP, ...CHILDREN]);
+		const before = tables(o);
+		const state = workerState(o);
+		o.onSync = (n) => { if (n === at) state.runEpoch++; };
+		const r = await run(o, ['ALTER TABLE p ADD COLUMN extra int'], { state });
+		assert.equal(r.results[0].ok, false);
+		assert.ok(r.results[0].error.includes(JSON.parse(RUN_ENDED_REPLY).error), r.results[0].error);
+		assert.equal(foreignKeys(o), 1);
+		if (at === 1) assert.deepEqual(tables(o), before);
+		else assert.ok(tables(o).p.sql.includes('extra'), 'the list was committed');
+		assert.doesNotMatch(r.results[0].error, /rolled back/i);
+		o.close();
+	}
+});
+
+test('the undo log sees a list as it sees its first DDL statement', { skip, timeout: 60000 }, async () => {
+	const got = [];
+	for (const mode of ['plain', 'list']) {
+		const o = await seeded(SETUP);
+		const undo = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true, forgetRequestCache: () => {} });
+		undo.arm(o.db, 'req-1', o.storage);
+		await run(o, ["INSERT INTO q VALUES (3, 'three')", 'ALTER TABLE p ADD COLUMN extra int', "INSERT INTO q VALUES (4, 'four')"], { mode, state: workerState(o, undo) });
+		const status = undo.status(o.db, 'req-1');
+		// One list is one commit point where three DDL statements were three; the readers ask only whether there is one.
+		got.push([status && status.state, status && Number(status.points) > 0]);
+		o.close();
+	}
+	assert.deepEqual(got[1], got[0]);
+});
+
+// ---- #4863: the repairs of the review of pagefeather#5162 ----
+const CATALOG = ['tables', 'columns', 'statistics', 'table_constraints', 'referential_constraints', 'key_column_usage', 'check_constraints'];
+const catalog = (o) => Object.fromEntries(CATALOG.map((t) => [t, o.d.prepare(`SELECT rowid AS "#rowid", * FROM _wp_sqlite_mysql_information_schema_${t} ORDER BY rowid`).all().map((r) => JSON.stringify(r))]));
+const okOf = (r) => r.results.map((x) => (x.ok ? 'ok' : 'no'));
+
+const REFUSED = {
+	'ADD UNIQUE with duplicates': [['CREATE TABLE u (id int PRIMARY KEY, v int)', 'INSERT INTO u VALUES (1, 7), (2, 7)'], 'ALTER TABLE u ADD UNIQUE KEY uu (v)'],
+	'ADD FOREIGN KEY with an orphan': [['CREATE TABLE fa (id int PRIMARY KEY)', 'CREATE TABLE u (id int PRIMARY KEY, v int)', 'INSERT INTO u VALUES (1, 7), (2, 7)'], 'ALTER TABLE u ADD CONSTRAINT uf FOREIGN KEY (v) REFERENCES fa (id)'],
+	'CREATE UNIQUE INDEX with duplicates': [['CREATE TABLE u (id int PRIMARY KEY, v int)', 'INSERT INTO u VALUES (1, 7), (2, 7)'], 'CREATE UNIQUE INDEX uu ON u (v)'],
+	'a CHECK added with the refused key': [['CREATE TABLE u (id int PRIMARY KEY, v int, CONSTRAINT kept CHECK (v > 0))', 'INSERT INTO u VALUES (1, 7), (2, 7)'], 'ALTER TABLE u ADD CONSTRAINT more CHECK (v > 1), ADD UNIQUE KEY uu (v)'],
+};
+for (const [name, [setup, refused]] of Object.entries(REFUSED)) {
+	test(`a refused statement leaves the catalog as it was: ${name}`, { skip }, async () => {
+		const o = await seeded(setup);
+		const [before, wasTables] = [catalog(o), tables(o)];
+		const r = await run(o, [refused]);
+		assert.deepEqual(okOf(r), ['no']);
+		assert.deepEqual(catalog(o), before);
+		assert.deepEqual(tables(o), wasTables);
+		const next = await run(o, ['ALTER TABLE u ADD COLUMN y int', 'INSERT INTO u (id, v, y) VALUES (3, 7, 1)', 'ALTER TABLE u ADD COLUMN w int', 'ALTER TABLE u DROP COLUMN y', 'OPTIMIZE TABLE u']);
+		assert.deepEqual(next.results.filter((x) => !x.ok), []);
+		assert.deepEqual(next.results.at(-1).rows.map((row) => row[2]), ['status']);
+		o.close();
+	});
+}
+
+test('a refused DROP TABLE of two tables keeps both in the catalog', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const before = catalog(o);
+	const r = await run(o, ['DROP TABLE p, nope, q', 'SHOW TABLES', 'SELECT COUNT(*) FROM p', 'CREATE TABLE IF NOT EXISTS p (id int)', 'SHOW COLUMNS FROM p']);
+	assert.deepEqual(okOf(r), ['no', 'ok', 'ok', 'ok', 'ok']);
+	assert.deepEqual(r.results[1].rows.flat(), ['p', 'q']);
+	assert.deepEqual(r.results[4].rows.map((row) => row[0]), ['id', 'v', 'n']);
+	assert.deepEqual(catalog(o), before);
+	o.close();
+});
+
+const ORPHANS = ['CREATE TABLE fa (id int PRIMARY KEY)', 'CREATE TABLE fb (id int PRIMARY KEY)', 'INSERT INTO fa VALUES (1)', 'INSERT INTO fb VALUES (2)',
+	'CREATE TABLE c (id int NOT NULL, a int, b int, PRIMARY KEY (id), CONSTRAINT k FOREIGN KEY (a) REFERENCES fa (id))'];
+// An orphan from before: written with foreign keys off, as an import leaves it.
+async function orphaned(setup, rows) {
+	const o = await seeded(setup);
+	o.d.exec('PRAGMA foreign_keys = OFF');
+	for (const row of rows) o.d.exec(row);
+	o.d.exec('PRAGMA foreign_keys = ON');
+	return o;
+}
+test('an old orphan does not stop a change of rowid or of letter case', { skip }, async () => {
+	for (const change of ['ALTER TABLE c MODIFY id int NOT NULL AUTO_INCREMENT', 'ALTER TABLE C ADD COLUMN z int']) {
+		const o = await orphaned(ORPHANS, ['INSERT INTO c (id, a, b) VALUES (10, 9, 2)', 'INSERT INTO c (id, a, b) VALUES (20, 1, 2)']);
+		const r = await run(o, [change]);
+		assert.deepEqual(r.results.filter((x) => !x.ok), [], change);
+		o.close();
+	}
+});
+test('a swap of one broken key for another is refused', { skip }, async () => {
+	const o = await orphaned(ORPHANS, ['INSERT INTO c (id, a, b) VALUES (10, 9, 9)']);
+	const before = tables(o);
+	const r = await run(o, ['ALTER TABLE c DROP FOREIGN KEY k, ADD CONSTRAINT k2 FOREIGN KEY (b) REFERENCES fb (id)']);
+	assert.deepEqual(okOf(r), ['no']);
+	assert.deepEqual(tables(o), before);
+	o.close();
+});
+test('a child with a mismatched key does not stop the statement that repairs it', { skip }, async () => {
+	const o = await seeded(['CREATE TABLE fa (id int)', 'CREATE TABLE c (id int PRIMARY KEY, a int)']);
+	o.d.exec('DROP TABLE c');
+	o.d.exec('CREATE TABLE c (id INTEGER PRIMARY KEY, a INTEGER REFERENCES fa (id))'); // no unique key on fa.id
+	const r = await run(o, ['ALTER TABLE fa ADD PRIMARY KEY (id)']);
+	assert.deepEqual(r.results.filter((x) => !x.ok), []);
+	o.close();
+});
+
+test('OPTIMIZE TABLE of a table the dialect cannot rewrite gives an error row', { skip }, async () => {
+	const o = await seeded(['CREATE TABLE u (id int PRIMARY KEY, v text)']);
+	o.d.exec("UPDATE _wp_sqlite_mysql_information_schema_columns SET COLUMN_DEFAULT = 'lower(x) REGEXP 1', EXTRA = 'DEFAULT_GENERATED' WHERE TABLE_NAME = 'u' AND COLUMN_NAME = 'v'");
+	const r = await run(o, ['OPTIMIZE TABLE u']);
+	assert.deepEqual(r.results.map((x) => x.ok), [true], JSON.stringify(r.results));
+	assert.match(JSON.stringify(r.results[0].rows), /"Error","D1 dialect: /);
+	o.close();
+});
+
+const REBUILD = JSON.stringify({ list: [{ sql: 'CREATE TABLE t2 (id int)', params: [] }, { sql: 'DROP TABLE t', params: [] }, { sql: 'ALTER TABLE t2 RENAME TO t', params: [] }], rebuild: true, table: 't' });
+function rebuilt() {
+	const o = openObject(':memory:');
+	o.d.exec('CREATE TABLE t (id int)');
+	const state = workerState(o);
+	const noted = [];
+	state.noteFailure = (f) => noted.push(f.error);
+	return { o, state, noted, send: () => routePhpMessage(state, REBUILD, 0).then(JSON.parse) };
+}
+test('a throw at the foreign key pragmas is answered, noted, and leaves them on', async () => {
+	for (const at of ['PRAGMA foreign_keys', 'PRAGMA foreign_keys = OFF', 'read after OFF']) {
+		const { o, state, noted, send } = rebuilt();
+		const exec = o.db.exec;
+		let off = false;
+		let thrown = false;
+		state.dbState.sqlDb = { exec(sql, ...params) {
+			const hit = at === 'read after OFF' ? off && sql === 'PRAGMA foreign_keys' : sql === at;
+			if (sql === 'PRAGMA foreign_keys = OFF') off = true;
+			if (hit && !thrown) { thrown = true; throw new Error('boom at ' + at); }
+			return exec(sql, ...params);
+		} };
+		const reply = await send();
+		assert.equal(reply.ok, false, at);
+		assert.match(reply.error, /^boom/, at);
+		assert.deepEqual(noted, ['boom at ' + at]);
+		assert.equal(foreignKeys(o), 1, at);
+		assert.equal(resetIfForeignKeysOff(o.storage), false, at);
+		o.close();
+	}
+});
+test('a second sync() that fails resets the object and is never ok', async () => {
+	const { o, send } = rebuilt();
+	o.onSync = (n) => { if (n === 2) throw new Error('sync failed'); };
+	const reply = await send();
+	assert.deepEqual([reply.ok, reply.error], [false, FOREIGN_KEYS_RESET_TEXT]);
+	assert.deepEqual(o.resets, [FOREIGN_KEYS_RESET_TEXT]);
+	o.close();
+});
+test('the PHP lock hears of progress after the list, before the second sync()', async () => {
+	const { o, state, send } = rebuilt();
+	const seen = [];
+	state.phpLock = { progress: () => seen.push('progress') };
+	o.onSync = (n) => seen.push('sync ' + n);
+	assert.equal((await send()).ok, true);
+	assert.deepEqual(seen, ['progress', 'sync 1', 'progress', 'sync 2']);
+	o.close();
+});
+test('the reset text is a reset kind: a POST is told the change may be saved, a GET is sent once more', () => {
+	const kind = classifyObjectError(new Error(FOREIGN_KEYS_RESET_TEXT));
+	assert.equal(kind, 'table-change');
+	assert.equal(isResetKind(kind), true);
+	const request = (method) => new Request('https://x.test/', { method });
+	assert.equal(objectErrorOutcome(kind, request('POST')), 'write-loss');
+	assert.equal(shouldRetryObjectError(kind, request('GET'), 0), true);
+	const loss = writeLossResponse('unknown', true, kind);
+	assert.equal(lossKindOf(new Headers(loss.headers)), kind);
+});
+
+// ---- #4863: the recheck of the catalog put-back ----
+const CHECKED = ['CREATE TABLE a (id int PRIMARY KEY, v int, CONSTRAINT ca CHECK (v > 0))', 'INSERT INTO a VALUES (1, 1)', 'CREATE TABLE b (id int)'];
+const CHECK_REFUSED = {
+	'DROP TABLE with a named CHECK': [CHECKED, 'DROP TABLE a, nope'],
+	'DROP TABLE with an unnamed CHECK': [['CREATE TABLE a (id int PRIMARY KEY, v int CHECK (v > 0))', 'INSERT INTO a VALUES (1, 1)'], 'DROP TABLE a, nope'],
+	'DROP of a parent with a CHECK and child rows': [['CREATE TABLE a (id int PRIMARY KEY, v int, CONSTRAINT ca CHECK (v > 0))', 'INSERT INTO a VALUES (1, 1)', 'CREATE TABLE c (id int PRIMARY KEY, a int, FOREIGN KEY (a) REFERENCES a (id))', 'INSERT INTO c VALUES (1, 1)'], 'DROP TABLE a'],
+	'CREATE TABLE with the CHECK name of another table': [CHECKED, 'CREATE TABLE d (id int, v int, CONSTRAINT ca CHECK (v > 1))'],
+	'ADD CONSTRAINT with the CHECK name of another table': [CHECKED, 'ALTER TABLE b ADD CONSTRAINT ca CHECK (id > 1)'],
+};
+for (const [name, [setup, refused]] of Object.entries(CHECK_REFUSED)) {
+	test(`a refused statement keeps every CHECK row: ${name}`, { skip }, async () => {
+		const o = await seeded(setup);
+		const [before, wasTables] = [catalog(o), tables(o)];
+		const r = await run(o, [refused]);
+		assert.deepEqual(okOf(r), ['no'], JSON.stringify(r.results));
+		assert.deepEqual(catalog(o), before);
+		assert.deepEqual(tables(o), wasTables);
+		const next = await run(o, ['ALTER TABLE a ADD COLUMN z int', 'INSERT INTO a (id, v) VALUES (5, -5)']);
+		assert.deepEqual(okOf(next), ['ok', 'no'], JSON.stringify(next.results));
+		assert.match(next.results[1].error, /CHECK/i);
+		o.close();
+	});
+}
+
+test('some hundreds of CHECK rows are put back', { skip, timeout: 60000 }, async () => {
+	const checks = (t) => Array.from({ length: 30 }, (_, i) => `CONSTRAINT c${t}_${i} CHECK (v > -${i + 1})`).join(', ');
+	const o = await seeded(Array.from({ length: 12 }, (_, t) => `CREATE TABLE t${t} (id int PRIMARY KEY, v int, ${checks(t)})`));
+	const before = catalog(o);
+	assert.equal(before.check_constraints.length, 360);
+	const r = await run(o, ['DROP TABLE t0, t1, t2, nope']);
+	assert.deepEqual(okOf(r), ['no']);
+	assert.deepEqual(catalog(o), before);
+	// One DELETE of the CHECK rows, and each row once, however many tables the statement names.
+	const put = r.messages.filter((m) => m.list).at(-1).list;
+	assert.equal(put.filter((s) => /^DELETE FROM .*check_constraints/.test(s.sql)).length, 1);
+	assert.equal(put.filter((s) => /^INSERT INTO .*check_constraints/.test(s.sql)).length, 360);
+	o.close();
+});
+
+// The write of the new AUTO_INCREMENT value comes after the list, on its own. Fail that one.
+function failSequence(o) {
+	let inList = false;
+	const state = workerState(o);
+	const transactionSync = o.storage.transactionSync;
+	o.storage.transactionSync = (fn) => { inList = true; try { return transactionSync(fn); } finally { inList = false; } };
+	state.dbState.sqlDb = { exec(sql, ...params) {
+		if (!inList && /^\s*(INSERT|UPDATE)\b[^]*sqlite_sequence/i.test(sql)) throw new Error('boom at the sequence');
+		return o.db.exec(sql, ...params);
+	} };
+	return state;
+}
+test('a failure after the list was saved keeps the new catalog: CREATE TABLE', { skip }, async () => {
+	const o = await seeded([]);
+	const r = await run(o, ['CREATE TABLE s (id int NOT NULL AUTO_INCREMENT PRIMARY KEY, v int) AUTO_INCREMENT=50'], { state: failSequence(o) });
+	assert.deepEqual(okOf(r), ['no']);
+	assert.match(r.results[0].error, /boom at the sequence/);
+	const next = await run(o, ['SHOW TABLES', 'INSERT INTO s (v) VALUES (1)']);
+	assert.deepEqual(okOf(next), ['ok', 'ok'], JSON.stringify(next.results));
+	assert.deepEqual(next.results[0].rows.flat(), ['s']);
+	o.close();
+});
+test('a failure after the list was saved keeps the new catalog: ADD COLUMN', { skip }, async () => {
+	const o = await seeded(['CREATE TABLE s (id int NOT NULL AUTO_INCREMENT PRIMARY KEY, v int)', 'INSERT INTO s (v) VALUES (1)']);
+	const r = await run(o, ['ALTER TABLE s ADD COLUMN z int, AUTO_INCREMENT=50'], { state: failSequence(o) });
+	assert.match(r.results[0].error || '', /boom at the sequence/);
+	const next = await run(o, ['UPDATE s SET z = 7', 'ALTER TABLE s ADD COLUMN w int', 'SELECT z FROM s']);
+	assert.deepEqual(okOf(next), ['ok', 'ok', 'ok'], JSON.stringify(next.results));
+	assert.deepEqual(next.results[2].rows.flat().map(Number), [7]);
+	o.close();
+});
+
+test('a broken row for another parent column does not pass for the old one', { skip }, async () => {
+	const o = await orphaned(['CREATE TABLE fa (id int PRIMARY KEY, u int, UNIQUE KEY u (u))', 'INSERT INTO fa VALUES (1, 2)',
+		'CREATE TABLE c (id int PRIMARY KEY, a int, CONSTRAINT k FOREIGN KEY (a) REFERENCES fa (id))'], ['INSERT INTO c (id, a) VALUES (10, 9)']);
+	const before = tables(o);
+	const r = await run(o, ['ALTER TABLE c DROP FOREIGN KEY k, ADD CONSTRAINT k2 FOREIGN KEY (a) REFERENCES fa (u)']);
+	assert.deepEqual(okOf(r), ['no'], JSON.stringify(r.results));
+	assert.deepEqual(tables(o), before);
+	o.close();
+});
+
+test('a second list is refused while a rebuild has foreign keys off', async () => {
+	const { o, send, noted } = rebuilt();
+	let letGo;
+	o.onSync = (n) => (n === 2 ? new Promise((r) => { letGo = r; }) : undefined);
+	const first = send();
+	while (!letGo) await new Promise((r) => setImmediate(r));
+	const second = await send();
+	assert.equal(second.ok, false);
+	assert.match(second.error, /another table rebuild/);
+	assert.equal(noted.length, 1);
+	letGo();
+	assert.equal((await first).ok, true);
+	o.close();
+});

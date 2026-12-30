@@ -34,13 +34,18 @@ export const PLATFORM_INTERNAL = /^internal error; reference = [a-z0-9]+$/i;
 // throws one of these two texts. The same request fails again until storage is free, so this is not a reset to retry.
 export const STORAGE_FULL = /Exceeded the maximum database size\.|Exceeded allowed bytes stored in Durable Objects free tier\./i;
 
+// #4863: the object resets itself when foreign keys may still be off after a table rebuild (index/db-bridge.mjs).
+// ctx.abort() gives this text to the caller. The change can be saved, so a POST gets the "may have been saved" answer.
+export const FOREIGN_KEYS_RESET_TEXT = 'foreign keys stayed off after a table rebuild';
+
 /**
- * 'memory' for an isolate memory reset, 'storage' for a storage reset, 'internal' for the
+ * 'table-change' for the reset of #4863, 'memory' for an isolate memory reset, 'storage' for a storage reset, 'internal' for the
  * #976 platform error, 'storage-full' for a storage limit (#5018), 'overloaded' for a full queue, null for anything else. A reset is
  * checked before the overloaded flag: the platform sets e.overloaded on a memory reset too.
  */
 export function classifyObjectError(e) {
 	const msg = String((e && e.message) || e || '');
+	if (msg.includes(FOREIGN_KEYS_RESET_TEXT)) return 'table-change';
 	if (MEMORY_RESET.test(msg)) return 'memory';
 	if (STORAGE_RESET.test(msg)) return 'storage';
 	if (PLATFORM_INTERNAL.test(msg)) return 'internal';
@@ -49,9 +54,9 @@ export function classifyObjectError(e) {
 	return null;
 }
 
-/** A kind where the platform reset the object (memory or storage), not a full queue. */
+/** A kind where the object was reset (memory, storage or table-change), not a full queue. */
 export function isResetKind(kind) {
-	return kind === 'memory' || kind === 'storage';
+	return kind === 'memory' || kind === 'storage' || kind === 'table-change';
 }
 
 // Retry once (#335, the lead's ruling 2026-11-12). A memory reset kills every request in the

@@ -10,6 +10,7 @@ import { r2op, deleteFrameR2 } from '../index/r2-ops.mjs';
 import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight, OUTBOUND_PROGRESS_CAP_MS, keepRunAlive, CLAIM_EXPIRY_MS } from '../php-lock.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
 import { txnRecover } from '../index/db-bridge.mjs';
+import { sqlList, resettable, resetIfForeignKeysOff, createFaultState } from '../index/db-bridge.mjs';
 
 // A fake clock: timers run in time order when advanced, with the microtasks between them drained.
 function fakeClock() {
@@ -835,19 +836,19 @@ test('#1359: the timer of a cancelled run that no longer holds the lock ends not
 });
 
 // #4913: two shed-path waiters end the same stuck run. abandonRun is the text of index.js, on the real lock.
-function abandonHarness({ deleteFrameR2, deadline = (fn, ms) => setTimeout(fn, ms), keys = ['k'], log = () => {} }) {
+function abandonHarness({ deleteFrameR2, deadline = (fn, ms) => setTimeout(fn, ms), keys = ['k'], log = () => {}, sqlStorage = {} }) {
 	const h = cancelHarness({ stallMs: 30000 });
 	const state = { drops: 0, mailState: { tickMail: null, pendingEmails: [] }, cron: { cronMoreGate: null }, oc: [] };
 	const text = engineSrc().match(/^async function abandonRun\(info = \{\}\) \{\n[\s\S]*?\n\}/m)[0];
-	const made = new Function('phpLock', 'deleteFrameR2', 'setTimeout', 'clearTimeout', 'ENDED_R2_DELETE_MS', 'state', 'log', `
+	const made = new Function('phpLock', 'deleteFrameR2', 'setTimeout', 'clearTimeout', 'ENDED_R2_DELETE_MS', 'state', 'log', 'sqlStorage', 'resetIfForeignKeysOff', `
 		let runEpoch = 0, liveRuns = 1, runRelease = null, runtimeDrops = 0, ENV = {};
 		const holdEndedRunMail = () => { state.mailState.pendingEmails = []; }, endDbRun = () => {}, dbHandler = null;
-		const dbState = { sqlDb: {}, sqlStorage: {}, undoLog: { rollbackFrame: (db, storage, opts) => (state.ended = opts?.ended, runEpoch === 1 ? { req: 'r1', r2: ${JSON.stringify(keys)}, undone: 1 } : null) } };
+		const dbState = { sqlDb: {}, sqlStorage, undoLog: { rollbackFrame: (db, storage, opts) => (state.ended = opts?.ended, runEpoch === 1 ? { req: 'r1', r2: ${JSON.stringify(keys)}, undone: 1 } : null) } };
 		const ocReqForget = () => { state.oc.push('forgot'); }, oc = {}, mailState = state.mailState, cron = state.cron, rt = { bootPromise: null };
 		const dropRuntime = () => { state.drops++; }, ISOLATE_ID = 'i', console = { log };
 		${text}
 		return abandonRun;`);
-	const abandonRun = made(h.lock, deleteFrameR2, deadline, clearTimeout, 20, state, log);
+	const abandonRun = made(h.lock, deleteFrameR2, deadline, clearTimeout, 20, state, log, sqlStorage, resetIfForeignKeysOff);
 	const seen = { executing: 0, most: 0, started: 0 };
 	const body = () => { seen.started++; seen.most = Math.max(seen.most, ++seen.executing); return never(); };
 	return { ...h, state, seen, abandonRun, body };
@@ -1317,4 +1318,33 @@ test('#4902 the cleanup that txnRecover starts stops when its run is ended', asy
 	g.open();
 	await done;
 	assert.deepEqual([w.files.get('b'), w.changes], ['new b', []]);
+});
+
+// pagefeather#4863: a run that the lock ends while a table rebuild waits in its second sync() has foreign keys off.
+test('#4863 the end of a run in a table rebuild resets the object and starts no run beside it', async () => {
+	let keys = 1;
+	let syncs = 0;
+	let letSync;
+	const storage = {
+		sync: () => (++syncs === 2 ? new Promise((r) => { letSync = r; }) : Promise.resolve()),
+		transactionSync: (fn) => fn(),
+	};
+	const db = { exec: (sql) => {
+		if (/^PRAGMA foreign_keys = /.test(sql)) keys = sql.endsWith('OFF') ? 0 : 1;
+		const rows = sql === 'PRAGMA foreign_keys' ? [[keys]] : [];
+		return { columnNames: [], rowsRead: 0, rowsWritten: 0, raw: () => rows[Symbol.iterator](), toArray: () => [], next: () => ({ value: [0] }) };
+	} };
+	const resets = [];
+	resettable(storage, (why) => resets.push(why));
+	const list = sqlList(db, { list: [{ sql: 'DROP TABLE t', params: [] }], rebuild: true, table: 't' }, { sqlStorage: storage, undoLog: null }, createFaultState(), { calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0, dbTables: {} }, () => {}, () => false);
+	while (!letSync) await new Promise((r) => setImmediate(r));
+	assert.equal(keys, 0, 'the second sync() waits with foreign keys off');
+	const h = abandonHarness({ deleteFrameR2: async () => true, sqlStorage: storage });
+	const { settle } = await stuckWithQueue(h);
+	assert.equal(resets.length, 1);
+	assert.equal(h.seen.started, 0, 'no run starts while foreign keys are off');
+	settle();
+	letSync();
+	await list;
+	assert.equal(keys, 1);
 });

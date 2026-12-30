@@ -157,6 +157,72 @@ class D1_PDO extends PDO {
 		return $reply;
 	}
 
+	/** #4863: true when the Worker runs a statement list in one transaction (the database in the object). */
+	public function takes_list() {
+		return defined( 'JS_SQL_LIST' ) && function_exists( 'post_message_to_js' );
+	}
+
+	/**
+	 * Send the writes of one table change as ONE message. All run, or none.
+	 *
+	 * @param array  $list    Pairs of SQL and positional parameters.
+	 * @param bool   $rebuild The list rebuilds a table: no foreign key action may run.
+	 * @param string $table   The rebuilt table, for the foreign key check.
+	 */
+	public function run_list( array $list, $rebuild, $table ) {
+		$send = array();
+		$pdo  = $this;
+		$read = function ( $q, $p ) use ( $pdo ) {
+			return $pdo->d1( $q, $p );
+		};
+		foreach ( $list as $statement ) {
+			try {
+				list( $sql, $params ) = D1_Dialect::rewrite( $statement[0], array_values( $statement[1] ), $read );
+			} catch ( D1_Dialect_Unsupported $e ) {
+				// As D1_PDOStatement::execute does, so that the driver can answer it (OPTIMIZE TABLE gives an error row).
+				self::$failures[] = array(
+					'sql'   => $statement[0],
+					'error' => 'dialect: ' . $e->getMessage(),
+				);
+				$this->report_failure( $statement[0], 'dialect: ' . $e->getMessage() );
+				throw new PDOException( 'D1 dialect: ' . $e->getMessage() );
+			}
+			foreach ( $params as $i => $v ) {
+				if ( is_string( $v ) && ! preg_match( '//u', $v ) ) {
+					$params[ $i ] = array( '$b' => base64_encode( $v ) );
+				}
+			}
+			$send[] = array(
+				'sql'    => $sql,
+				'params' => $params,
+			);
+		}
+		// After the rewrite: no read of it can leave an entry from before the list.
+		self::$schema_cache = array();
+		++self::$calls;
+		$reply = json_decode(
+			skyphusion_worker_call(
+				json_encode(
+					array(
+						'list'    => $send,
+						'rebuild' => (bool) $rebuild,
+						'table'   => $table,
+					)
+				)
+			),
+			true
+		);
+		if ( ! is_array( $reply ) || empty( $reply['ok'] ) ) {
+			$error            = is_array( $reply ) && isset( $reply['error'] ) ? $reply['error'] : 'no reply from the Worker';
+			$at               = is_array( $reply ) && isset( $reply['at'], $send[ $reply['at'] ] ) ? $reply['at'] : 0;
+			self::$failures[] = array(
+				'sql'   => $send[ $at ]['sql'],
+				'error' => $error,
+			);
+			throw new PDOException( 'D1: ' . $error );
+		}
+	}
+
 	/**
 	 * Answer a statement locally when D1 must not or cannot see it.
 	 *

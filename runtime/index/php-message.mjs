@@ -9,7 +9,7 @@ import { sqlShape, acknowledgedLine, statementLine, failedLine } from '../write-
 import { savesWhenFailed } from '../mysql-fault.mjs';
 import { MEMORY_RESET } from '../object-error.mjs';
 import { objectCacheOp } from './object-cache.mjs';
-import { countTable, txnOp, sqlStatement } from './db-bridge.mjs';
+import { countTable, txnOp, sqlStatement, sqlList } from './db-bridge.mjs';
 import { statementKind } from '../undo-log.mjs';
 import { emailOp, mailDeadForHealth } from './email.mjs';
 import { pluginSmtp } from '../plugin-smtp.mjs';
@@ -163,23 +163,30 @@ export async function routePhpMessage(workerState, raw, epoch) {
 	}
 	if (dbState.sqlDb) {
 		// bd1201 (#1571): the stall seam, and the fence AFTER it: a run ended while this statement waited never executes it.
-		if (fault.stallAt && String(m.sql || '').includes(fault.stallAt)) {
+		// A list that sqlList() refuses can hold anything, so no item is read unchecked.
+		const sqlText = () => (Array.isArray(m.list) ? m.list.map((s) => (s && s.sql) || '').filter(Boolean).join('\n') : String(m.sql || ''));
+		if (fault.stallAt && sqlText().includes(fault.stallAt)) {
 			const stallAtNeedle = fault.stallAt;
 			const stallForMs = fault.stallAtMs;
 			fault.stallAt = null;
-			console.log(JSON.stringify({ m: 'fault-inject', at: 'stall', sql: String(m.sql).slice(0, 80) }));
+			console.log(JSON.stringify({ m: 'fault-inject', at: 'stall', sql: sqlText().slice(0, 80) }));
 			const needle = stallAtNeedle;
 			await new Promise((res) => { fault.stallResumes.set(needle, res); if (stallForMs > 0) setTimeout(res, stallForMs); });
 		}
 		if (epoch !== workerState.runEpoch) { console.log(JSON.stringify({ m: 'php-lock', event: 'late-statement-refused', epoch: workerState.runEpoch })); return RUN_ENDED_REPLY; }
-		const reply = sqlStatement(dbState.sqlDb, m, dbState, fault, stats, noteFailure);
+		let reply;
+		if (m.list === undefined) reply = sqlStatement(dbState.sqlDb, m, dbState, fault, stats, noteFailure);
+		else {
+			reply = await sqlList(dbState.sqlDb, m, dbState, fault, stats, noteFailure, () => epoch !== workerState.runEpoch, () => phpLock.progress()); // #4863
+			if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
+		}
 		const out = JSON.stringify(reply);
 		if (workerState.ledgerActive) {
 			sqlMeter.add(out.length);
 			// #394: the write that hits the isolate limit. One snapshot per request, before PHP goes on.
 			if (reply && reply.ok === false && MEMORY_RESET.test(String(reply.error || '')) && !workerState.ledgerFailLogged) {
 				workerState.ledgerFailLogged = true;
-				ledgerLog('sql-memory-fail', { sql1: sqlShape(String(m.sql || ''), workerState.tableNames) });
+				ledgerLog('sql-memory-fail', { sql1: sqlShape(String((m.list ? (m.list[reply.at || 0] || {}).sql : m.sql) || ''), workerState.tableNames) });
 			}
 		}
 		return out;
@@ -190,7 +197,7 @@ export async function routePhpMessage(workerState, raw, epoch) {
 	// driver and surfaces to the client as "Cannot escape data without an active database
 	// connection" (issue #208). Fail loud and specific instead, so a future unbound path is
 	// visible at once rather than masquerading as a connection fault.
-	if ((m.sql !== undefined || m.mysql !== undefined || m.mysql_b64 !== undefined) && workerState.ENV && workerState.ENV.DB_IN_DO === 'on')
+	if ((m.sql !== undefined || m.list !== undefined || m.mysql !== undefined || m.mysql_b64 !== undefined) && workerState.ENV && workerState.ENV.DB_IN_DO === 'on')
 		return JSON.stringify({ ok: false, error: 'DB_IN_DO: object SQLite not bound (dbState.sqlDb is null) for this PHP execution' });
 	const t = Date.now();
 	stats.calls++;
