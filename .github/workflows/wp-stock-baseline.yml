@@ -86,9 +86,11 @@ jobs:
             export PF_TIER=Hyperdrive PF_STOCK_HOOK="$PWD/tests/conformance/stock-arm-hook.sh"
             export PF_ARM_OUT="$RUNNER_TEMP/run" PF_OBJECT_CACHE="$OBJECT_CACHE"
           fi
-          rc=0
+          # The step shell is "bash -e": without set +e a failing test ends the step here and no result is kept.
+          set +e
           bash tests/conformance/vps-run.sh baseline "$SUITE" "$RUNNER_TEMP/work" "$RUNNER_TEMP/run" 2>&1 | tee "$RUNNER_TEMP/run/baseline.log"
           rc=${PIPESTATUS[0]}
+          set -e
           echo "vps-run baseline exit code: $rc"
           [ -s "$RUNNER_TEMP/run/report.json" ] || { echo "no report.json: the run did not reach its tests" >&2; exit 3; }
       - name: The run shows the arm that was asked for
