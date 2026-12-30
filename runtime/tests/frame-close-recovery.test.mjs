@@ -877,7 +877,7 @@ test('#4997 a cron run that the lock ends during the delete counts its loss once
 });
 
 // Finding 3: only a missing frame table is passed over; another failure rolls the whole recovery back.
-for (const [name, statement] of [['SELECT', /SELECT req FROM _wp_frame WHERE state = 'open'/], ['UPDATE', /UPDATE _wp_frame SET state = CASE/]]) {
+for (const [name, statement] of [['SELECT', /SELECT req FROM _wp_frame WHERE req = \? AND state = 'open'/], ['UPDATE', /UPDATE _wp_frame SET state = CASE/]]) {
 	test(`#4997 a failing ${name} of the frame row in a recovery leaves the recovery to run whole`, async () => {
 		const s = site();
 		await s.start('r1');
@@ -892,3 +892,141 @@ for (const [name, statement] of [['SELECT', /SELECT req FROM _wp_frame WHERE sta
 		assert.equal(next.status(s.db, 'r1').state, 'rolled-back');
 	});
 }
+
+// #5037: a row that an old request left 'open' is not the run that a recovery undoes, so its files are not handed over.
+const otherRunRecovers = async (s) => {
+	s.db.exec('CREATE TABLE IF NOT EXISTS u (v TEXT)');
+	s.u.txnOp(s.db, s.storage, { op: 'begin' }); // a run with no frame of its own: an operator command
+	s.write("UPDATE t SET v = 'command' WHERE id = 1");
+	const next = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true });
+	return { next, out: next.recover(s.db, s.storage) };
+};
+// Request A: a write, a commit point, then a new file and no database write after it. The lock ends A.
+const endedAfterPoint = async (s, opts) => {
+	await s.start('A');
+	s.write("UPDATE t SET v = 'a' WHERE id = 1");
+	s.u.commitPoint(s.db, 'http');
+	s.u.r2Created(s.db, 'uploads/a.jpg');
+	assert.equal(s.u.rollbackFrame(s.db, s.storage, opts), null);
+};
+
+test('#5037 a run that the lock ends with no open frame closes its row and drops its file records', async () => {
+	const s = site();
+	await endedAfterPoint(s, { ended: true });
+	assert.equal(s.u.status(s.db, 'A').state, 'kept');
+	assert.deepEqual(s.u.r2Keys(s.db, 'A'), []);
+});
+
+test('#5037 a recovery does not take the row of another request, its files or give it a count', async () => {
+	const s = site();
+	await endedAfterPoint(s, {}); // A's row stays 'open' with its record, as before this fix
+	s.u.end(s.db, null); // memory only: no frame row changes for a later run
+	s.db.exec("UPDATE _wp_frame SET state = 'open' WHERE req = 'A'");
+	s.db.exec("INSERT OR IGNORE INTO _wp_frame_r2 (req, key) VALUES ('A', 'uploads/a.jpg')");
+	const { next, out } = await otherRunRecovers(s);
+	assert.equal(out.req, null);
+	assert.deepEqual(out.r2, []);
+	assert.equal(s.value(), 'a', 'the rows of the command are rolled back');
+	assert.deepEqual([next.status(s.db, 'A').state, next.status(s.db, 'A').undone], ['ended-at-reset', 0]);
+});
+
+// #5036: the table that held a plugin list was dropped or renamed before the recovery or the rollback.
+const goneForms = {
+	'the table is renamed over wp_options': (s) => {
+		s.db.exec("CREATE TABLE tmp_options (option_name TEXT PRIMARY KEY, option_value TEXT, autoload TEXT)");
+		s.db.exec("INSERT INTO tmp_options VALUES ('active_plugins', 'old', 'yes')");
+		return { table: 'tmp_options', drop: () => { s.db.exec('DROP TABLE wp_options'); s.db.exec('ALTER TABLE tmp_options RENAME TO wp_options'); } };
+	},
+	'the table of another blog is dropped': (s) => {
+		s.db.exec("CREATE TABLE wp_2_options (option_name TEXT PRIMARY KEY, option_value TEXT, autoload TEXT)");
+		s.db.exec("INSERT INTO wp_2_options VALUES ('active_plugins', 'old', 'yes')");
+		return { table: 'wp_2_options', drop: () => s.db.exec('DROP TABLE wp_2_options') };
+	},
+};
+for (const [name, form] of Object.entries(goneForms)) {
+	const heldAndGone = async () => {
+		const s = pluginSite();
+		const f = form(s);
+		await s.start('A');
+		s.write(`UPDATE ${f.table} SET option_value = 'new' WHERE option_name = 'active_plugins'`);
+		s.u.commitPoint(s.db, 'ddl'); // the DDL below, as PHP runs it: a commit point first
+		f.drop();
+		s.write("UPDATE t SET v = 'after' WHERE id = 1");
+		return s;
+	};
+	test(`#5036 a recovery passes over a held plugin list when ${name}, and the site takes writes`, async () => {
+		const s = await heldAndGone();
+		const lines = [];
+		const next = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: (l) => lines.push(l.m), frames: true });
+		next.recover(s.db, s.storage);
+		assert.equal(next.stranded(), false);
+		assert.ok(lines.includes('plugin-hold-table-gone'));
+		assert.equal(s.value(), 'v7200');
+		assert.equal(s.db.exec('SELECT COUNT(*) AS n FROM _wp_plugin_hold').one().n, 0);
+		next.arm(s.db, 'B', s.storage);
+		next.statement(s.db, s.storage, "UPDATE t SET v = 'b' WHERE id = 1", () => s.db.exec("UPDATE t SET v = 'b' WHERE id = 1"));
+		assert.equal(s.value(), 'b');
+	});
+	test(`#5036 a rollback passes over a held plugin list when ${name}`, async () => {
+		const s = await heldAndGone();
+		s.u.rollbackFrame(s.db, s.storage);
+		assert.equal(s.u.stranded(), false);
+		assert.equal(s.value(), 'v7200');
+		assert.equal(s.db.exec('SELECT COUNT(*) AS n FROM _wp_plugin_hold').one().n, 0);
+	});
+}
+
+// #4997: a statement of the plugin hold that fails is not a restore that succeeded.
+for (const [name, statement] of [['list of requests', /SELECT DISTINCT req FROM _wp_plugin_hold/], ['held values', /SELECT option_key, tbl, existed/], ['frame state', /SELECT state FROM _wp_frame/], ['delete', /DELETE FROM _wp_plugin_hold/]]) {
+	test(`#4997 a failing ${name} of a plugin hold in a recovery leaves the recovery to run whole`, async () => {
+		const s = pluginSite();
+		await s.start('A');
+		setPlugins(s, 'job 1');
+		const next = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true });
+		s.ctl.failOn = statement;
+		assert.throws(() => next.recover(s.db, s.storage));
+		assert.equal(plugins(s), 'job 1', 'nothing of the failed recovery applied');
+		s.ctl.failOn = null;
+		next.recover(s.db, s.storage);
+		assert.equal(plugins(s), 'before');
+	});
+}
+
+test('#4997 a failing delete of a hold does not fail a request that wrote nothing', async () => {
+	const s = site();
+	await s.start('A');
+	s.ctl.failOn = /DELETE FROM _wp_plugin_hold/;
+	assert.doesNotThrow(() => s.u.end(s.db, s.storage));
+});
+
+test('#4997 a rollback whose file list cannot be read closes nothing', async () => {
+	const s = site();
+	await s.start('A');
+	makeFile(s, 'uploads/a.jpg');
+	s.ctl.failOn = /SELECT key FROM _wp_frame_r2/;
+	assert.throws(() => s.u.rollbackFrame(s.db, s.storage, { keepOnFailure: true }));
+	s.ctl.failOn = null;
+	assert.deepEqual(s.u.rollbackFrame(s.db, s.storage).r2, ['uploads/a.jpg']);
+});
+
+const interrupted = async ({ statement = null, log = () => {} }) => {
+	const s = site();
+	await s.start('A');
+	makeFile(s, 'uploads/a.jpg');
+	const next = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log, frames: true });
+	s.ctl.failOn = statement;
+	assert.throws(() => next.recover(s.db, s.storage));
+	s.ctl.failOn = null;
+	return next.recover(s.db, s.storage);
+};
+
+test('#4997 a recovery whose file list cannot be read recovers nothing, and the next one hands the files over', async () => {
+	assert.deepEqual((await interrupted({ statement: /SELECT key FROM _wp_frame_r2/ }))?.r2, ['uploads/a.jpg']);
+});
+
+test('#4997 a recovery that fails after its commit still hands the files over at the next one', async () => {
+	// Nothing after the commit reads the store in a way that can throw here, so the first line logged after it does.
+	let fail = true;
+	const log = (line) => { if (fail && line.m === 'txn') { fail = false; throw new Error('after the commit'); } };
+	assert.deepEqual((await interrupted({ log }))?.r2, ['uploads/a.jpg']);
+});

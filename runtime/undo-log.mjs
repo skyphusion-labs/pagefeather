@@ -290,16 +290,18 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	// The rows the undo log and the frame write THEMSELVES (state, frame rows, the log cleared or replayed),
 	// which x-db-rows never sees: it counts PHP's statements, their undo-trigger rows included.
 	const own = (cur) => { counts.own += (cur && cur.rowsWritten) || 0; return cur; };
+	const noTable = (e) => /no such table/i.test(String((e && e.message) || e));
 	// #1039: the R2 keys a request created, read and forgotten by request id. A missing table is an empty list.
+	// #4997: another failure is thrown, so that the close or the recovery that reads the list does not commit without it.
 	const r2KeysOf = (db, req) => {
 		if (!req) return [];
 		try {
 			return [...db.exec('SELECT key FROM _wp_frame_r2 WHERE req = ? ORDER BY key', req).raw()].map((r) => r[0]);
-		} catch {
+		} catch (e) {
+			if (!noTable(e)) throw e;
 			return [];
 		}
 	};
-	const noTable = (e) => /no such table/i.test(String((e && e.message) || e));
 	const r2ForgetOf = (db, req) => {
 		if (!req) return;
 		try {
@@ -309,6 +311,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		}
 	};
 	let openedBy = null; // the shape (verb and table, never values) of the statement that opened the last frame
+	let owedFiles = null; // #4997: the files of a recovery that committed and then failed: the next one hands them over
 
 	// One-time rebuild of a _wp_undo left by a build that used AUTOINCREMENT (#577). Only when the log
 	// is empty and no frame is active: a non-empty log is mid-frame, or leftover rows this call must
@@ -697,7 +700,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		try {
 			const r = [...db.exec('SELECT state FROM _wp_frame WHERE req = ?', req).raw()];
 			return r.length > 0 && r[0][0] === 'kept';
-		} catch {
+		} catch (e) {
+			if (!noTable(e)) throw e;
 			return false;
 		}
 	}
@@ -706,7 +710,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		let rows;
 		try {
 			rows = [...db.exec('SELECT option_key, tbl, existed, option_value, autoload FROM _wp_plugin_hold WHERE req = ?', req).raw()];
-		} catch {
+		} catch (e) {
+			if (!noTable(e)) throw e;
 			return 0;
 		}
 		if (!rows.length) return 0;
@@ -714,27 +719,36 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			discardPluginHolds(db, req);
 			return 0;
 		}
+		let restored = 0;
 		for (const [key, tbl, existed, value, autoload] of rows) {
 			if (!isOptionsTable(tbl)) continue;
 			const t = sqlId(tbl);
-			const have = [...db.exec(`SELECT 1 AS n FROM ${t} WHERE option_name = ?`, key).raw()];
-			if (existed) {
-				if (have.length) own(db.exec(`UPDATE ${t} SET option_value = ?, autoload = ? WHERE option_name = ?`, value, autoload, key));
-				else own(db.exec(`INSERT INTO ${t} (option_name, option_value, autoload) VALUES (?, ?, ?)`, key, value, autoload));
-			} else if (have.length) {
-				own(db.exec(`DELETE FROM ${t} WHERE option_name = ?`, key));
+			try {
+				const have = [...db.exec(`SELECT 1 AS n FROM ${t} WHERE option_name = ?`, key).raw()];
+				if (existed) {
+					if (have.length) own(db.exec(`UPDATE ${t} SET option_value = ?, autoload = ? WHERE option_name = ?`, value, autoload, key));
+					else own(db.exec(`INSERT INTO ${t} (option_name, option_value, autoload) VALUES (?, ?, ?)`, key, value, autoload));
+				} else if (have.length) {
+					own(db.exec(`DELETE FROM ${t} WHERE option_name = ?`, key));
+				}
+				restored++;
+			} catch (e) {
+				// #5036: the table that held the value was dropped or renamed since. There is nothing to put it back in.
+				if (!noTable(e)) throw e;
+				log({ m: 'plugin-hold-table-gone', req, table: tbl });
 			}
 		}
 		discardPluginHolds(db, req);
 		noteOptionsDrop();
-		log({ m: 'plugin-status-restored', req, n: rows.length });
-		return rows.length;
+		if (restored) log({ m: 'plugin-status-restored', req, n: restored });
+		return restored;
 	}
 	function restoreAllPluginHolds(db) {
 		let reqs;
 		try {
 			reqs = [...db.exec('SELECT DISTINCT req FROM _wp_plugin_hold').raw()];
-		} catch {
+		} catch (e) {
+			if (!noTable(e)) throw e;
 			return 0;
 		}
 		let n = 0;
@@ -743,7 +757,11 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	}
 	function discardPluginHolds(db, req) {
 		if (!req) return;
-		try { own(db.exec('DELETE FROM _wp_plugin_hold WHERE req = ?', req)); } catch { /* no hold table yet */ }
+		try {
+			own(db.exec('DELETE FROM _wp_plugin_hold WHERE req = ?', req));
+		} catch (e) {
+			if (!noTable(e)) throw e; // no hold table yet
+		}
 		pluginHeld = false;
 	}
 
@@ -949,17 +967,30 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		// keepOnFailure (#4543, a failed write): the whole rollback is one storage transaction. When it throws (a full
 		// database: the restored rows and their undo copies are there together), nothing of it applied and the frame is
 		// NOT stranded: it stays open, and end() keeps it.
-		rollbackFrame(db, storage, { keepOnFailure = false } = {}) {
+		// ended (#5037, the lock ended the run): end() is not called for it, so a row that a commit point left 'open' is
+		// closed here as 'kept', and its file records go: the rows of those files stay.
+		rollbackFrame(db, storage, { keepOnFailure = false, ended = false } = {}) {
 			// No open segment: a commit point already kept the earlier rows. Plugin status is still put back (#938).
 			if (!frameOpen) {
 				deferred = []; // a held options-cache set must not run from a later end()
 				if (!stranded) {
 					endLeftTxn(db, storage); // #4900: a send closed the frame, the PHP transaction is still held
-					restorePluginHolds(db, armedReq);
+					atOnce(storage, () => {
+						restorePluginHolds(db, armedReq);
+						if (!ended || !armedReq) return;
+						if (points > 0) frameRow(db, armedReq, 'kept');
+						try {
+							own(db.exec('DELETE FROM _wp_frame_r2 WHERE req = ?', armedReq));
+						} catch (e) {
+							if (!noTable(e)) throw e; // no table yet: nothing was recorded
+						}
+					});
+					if (ended) armedReq = null;
 				}
 				return null;
 			}
 			let n;
+			let r2;
 			const close = () => {
 				setIdle(db);
 				own(db.exec('DELETE FROM _wp_undo'));
@@ -967,6 +998,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				// #4568: a cron run that sent keeps the rows up to its last send and after it, so it is never named rolled back.
 				frameRow(db, armedReq, legStorage && sentOutside ? 'kept' : 'rolled-back');
 				own(db.exec('UPDATE _wp_frame SET undone = ? WHERE req = ?', n, armedReq));
+				r2 = r2KeysOf(db, armedReq); // #4997: with the close, so that a list that cannot be read closes nothing
 			};
 			try {
 				// #4908: the undo and the close commit together. A close that failed after the undo left a frame open in
@@ -992,7 +1024,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			frameOpen = false;
 			counts.rolledBack = (counts.rolledBack || 0) + 1;
 			deferred = [];
-			const out = { undone: n, points: pointsNow(), req: armedReq, r2: r2KeysOf(db, armedReq) };
+			const out = { undone: n, points: pointsNow(), req: armedReq, r2 };
 			armedReq = null; // end() must not mark it again
 			return out;
 		},
@@ -1006,6 +1038,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			const wasOpen = frameOpen;
 			// #4935: with no transaction and no frame open, a forgotten log holds only rows that are kept.
 			const onlyKept = txnForgot && !wasOpen && !txnFrames;
+			const writes = !!txnFrames || txnForgot || frameOpen || (armedReq && points > 0);
 			const close = () => {
 				if (txnFrames) {
 					undone = undoTo(db, null, txnFrames[0].seq); // no storage: this is already inside the transaction
@@ -1022,10 +1055,15 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 					own(db.exec('DELETE FROM _wp_undo'));
 				}
 				// The frame is kept, or this request never opened one. Drop the snapshot so recovery does not undo a finish.
-				discardPluginHolds(db, armedReq);
+				try {
+					discardPluginHolds(db, armedReq);
+				} catch (e) {
+					// #4997: a request that wrote nothing holds nothing, so a failure here must not fail it.
+					if (writes) throw e;
+					log({ m: 'plugin-hold-discard-failed', error: String((e && e.message) || e).slice(0, 160) });
+				}
 				if (!keptHere) r2ForgetOf(db, armedReq); // #1039: a finished request keeps its files
 			};
-			const writes = !!txnFrames || txnForgot || frameOpen || (armedReq && points > 0);
 			try {
 				if (writes && storage && typeof storage.transactionSync === 'function') storage.transactionSync(close);
 				else close();
@@ -1144,17 +1182,23 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				const relabeled = relabelEnded(db);
 				const rebuilt = migrateUndo(db, storage);
 				log({ m: 'frame-recover', active: 0, tables: true, frames: framesOn(), relabeled, rebuilt });
-				restoreAllPluginHolds(db); // a commit point then a dead isolate: active is 0, the plugin status hold remains
+				atOnce(storage, () => restoreAllPluginHolds(db)); // a commit point then a dead isolate: active is 0, the plugin status hold remains
+				const owed = owedFiles;
+				owedFiles = null;
 				recovered = true;
 				stranded = false;
-				return null;
+				return owed;
 			}
 			ensureReqCols(db);
 			let n = 0;
 			let req = null;
+			let writer = null;
+			let r2 = [];
 			// #4997: one transaction. In parts, a failed restore left the undo done, so the next recovery took the dead run
 			// for one that ended at a point: it named the row 'ended-at-reset' and handed over no files to delete.
 			atOnce(storage, () => {
+				// #5037: the request that wrote the rows of this log. Another row that is still 'open' is an older request's.
+				writer = db.exec('SELECT req FROM _wp_undo_state WHERE id = 1').one().req;
 				n = undoTo(db, null, 0, true, true);
 				own(db.exec('DELETE FROM _wp_undo'));
 				txnFrames = null;
@@ -1162,7 +1206,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				// also when the row is then named 'kept' for what an earlier point kept (a DDL, #938).
 				restoreAllPluginHolds(db);
 				try {
-					const r = [...db.exec("SELECT req FROM _wp_frame WHERE state = 'open' ORDER BY t DESC, rowid DESC LIMIT 1").raw()];
+					const r = writer == null ? [] : [...db.exec("SELECT req FROM _wp_frame WHERE req = ? AND state = 'open'", writer).raw()];
 					if (r.length) {
 						req = r[0][0];
 						// #4568: a cron run (req cron-...) with points kept rows before this frame, so it is not named rolled back.
@@ -1172,7 +1216,9 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 					if (!noTable(e)) throw e; // #4997: the transaction rolls back, and the next recovery runs whole
 					// frames were never on here
 				}
+				r2 = r2KeysOf(db, req); // #4997: with the recovery, so that a list that cannot be read recovers nothing
 			});
+			if (r2.length) owedFiles = { undone: n, req, r2 }; // the log is off now: a retry would not find the list again
 			const relabeled = relabelEnded(db);
 			const rebuilt = migrateUndo(db, storage);
 			log({ m: 'txn', recovered: true, undone: n, req });
@@ -1181,9 +1227,9 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			lastUndone = null;
 			const byReq = {};
 			for (const r of shapes) byReq[r.req ?? 'null'] = (byReq[r.req ?? 'null'] || 0) + 1;
-			log({ m: 'frame-recover-rows', frameReq: req, undone: n, rows: shapes.slice(0, RECOVER_ROWS_MAX), truncated: shapes.length > RECOVER_ROWS_MAX, byReq, cross: shapes.filter((r) => r.req !== req).length });
+			log({ m: 'frame-recover-rows', frameReq: writer, undone: n, rows: shapes.slice(0, RECOVER_ROWS_MAX), truncated: shapes.length > RECOVER_ROWS_MAX, byReq, cross: shapes.filter((r) => r.req !== writer).length });
 			log({ m: 'frame-recover', active: 1, tables: true, frames: framesOn(), undone: n, req, relabeled, rebuilt });
-			const r2 = r2KeysOf(db, req);
+			owedFiles = null;
 			recovered = true;
 			stranded = false;
 			return { undone: n, req, r2 };

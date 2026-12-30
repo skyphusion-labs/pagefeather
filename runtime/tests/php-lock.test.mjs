@@ -842,7 +842,7 @@ function abandonHarness({ deleteFrameR2, deadline = (fn, ms) => setTimeout(fn, m
 	const made = new Function('phpLock', 'deleteFrameR2', 'setTimeout', 'clearTimeout', 'ENDED_R2_DELETE_MS', 'state', 'log', `
 		let runEpoch = 0, liveRuns = 1, runRelease = null, runtimeDrops = 0, ENV = {};
 		const holdEndedRunMail = () => { state.mailState.pendingEmails = []; }, endDbRun = () => {}, dbHandler = null;
-		const dbState = { sqlDb: {}, sqlStorage: {}, undoLog: { rollbackFrame: () => (runEpoch === 1 ? { req: 'r1', r2: ${JSON.stringify(keys)}, undone: 1 } : null) } };
+		const dbState = { sqlDb: {}, sqlStorage: {}, undoLog: { rollbackFrame: (db, storage, opts) => (state.ended = opts?.ended, runEpoch === 1 ? { req: 'r1', r2: ${JSON.stringify(keys)}, undone: 1 } : null) } };
 		const ocReqForget = () => { state.oc.push('forgot'); }, oc = {}, mailState = state.mailState, cron = state.cron, rt = { bootPromise: null };
 		const dropRuntime = () => { state.drops++; }, ISOLATE_ID = 'i', console = { log };
 		${text}
@@ -863,6 +863,13 @@ const stuckWithQueue = async (h) => {
 	await turns(h.c);
 	return { sheds, settle: () => settle() };
 };
+test('#5037 the end of a stuck run tells the rollback that the run is ended', async () => {
+	const h = abandonHarness({ deleteFrameR2: async () => true });
+	const { settle } = await stuckWithQueue(h);
+	assert.equal(h.state.ended, true);
+	settle();
+});
+
 const assertNextRunKeepsIts = async (h) => {
 	h.state.mailState.tickMail = 'next';
 	h.state.cron.cronMoreGate = 'next';

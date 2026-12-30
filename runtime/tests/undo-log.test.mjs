@@ -1165,9 +1165,10 @@ test('#684: recovery logs the table, op, rowid and writer request of each undone
 		{ t: 't', op: 'delete', rowid: 2, req: 'rA' },
 	], 'newest first, as replayed');
 	assert.equal(l.undone, 4);
-	assert.equal(l.frameReq, 'rA', 'the frame row recovery labels rolled-back: the request that OPENED it');
+	assert.equal(l.frameReq, 'rB', 'the request that the log names: the last writer (#5037)');
 	assert.deepEqual(l.byReq, { rA: 2, rB: 2 });
-	assert.equal(l.cross, 2, 'rows written under another request than the rolled-back frame');
+	assert.equal(l.cross, 2, 'rows written under another request than that one');
+	assert.equal(b.u.status(db, 'rA').state, 'ended-at-reset', '#5037: a row that the log does not name is not called rolled back');
 	assert.ok(!/secret|seed/.test(JSON.stringify(b.logs)), 'no row value in any log line');
 });
 test('#684: a recovery of one request reports cross 0; a recovery with nothing active logs no rows line', () => {
