@@ -14,9 +14,9 @@
 # It stops the build when an anchor does not match.
 import sys
 
-START = "\t\t$this->pf_keep( $pf_names );\n"
+START = "\t\tif ( ! $pf_temporary ) {\n\t\t\t$this->pf_keep( $pf_names );\n\t\t}\n"
 ORDER = "\t\t\t$queries[] = 'DROP ' . implode( ' ', $parts );\n"
-SEND = "\t\t$this->pf_list_begin();\n\t\tforeach ( $queries as $query ) {\n\t\t\t$this->pf_write( $query );\n\t\t}\n"
+SEND = "\t\tif ( ! $pf_temporary ) {\n\t\t\t$this->pf_list_begin();\n\t\t}\n\t\tforeach ( $queries as $query ) {\n\t\t\t$this->pf_write( $query );\n\t\t}\n"
 END = "\tprivate function execute_drop_table_statement( WP_Parser_Node $node ): void {\n"
 
 METHOD = """\t/**
@@ -135,7 +135,7 @@ METHOD = """\t/**
 
 def patch(source):
     edits = [
-        (START, START + "\t\tlist( $pf_before, $pf_order ) = $this->pf_before_drop( $pf_names ); // pagefeather#5189\n\t\t$pf_updates                   = array();\n"),
+        (START, START + "\t\tlist( $pf_before, $pf_order ) = $pf_temporary ? array( array(), array() ) : $this->pf_before_drop( $pf_names ); // pagefeather#5189\n\t\t$pf_updates                   = array();\n"),
         (ORDER, "\t\t\t$pf_name = strtolower( $this->unquote_sqlite_identifier( $this->translate( $table_ref ) ) );\n\t\t\t$pf_at   = $pf_order[ $pf_name ] ?? count( $pf_order ) + count( $queries );\n\t\t\tif ( isset( $pf_before[ $pf_name ] ) ) {\n\t\t\t\t$pf_updates[ $pf_at ] = $pf_before[ $pf_name ];\n\t\t\t}\n\t\t\t$queries[ $pf_at ] = 'DROP ' . implode( ' ', $parts );\n"),
         (SEND, "\t\tksort( $queries );\n" + SEND.replace("$query ) {\n", "$pf_at => $query ) {\n\t\t\tif ( isset( $pf_updates[ $pf_at ] ) ) {\n\t\t\t\t$this->pf_write( $pf_updates[ $pf_at ] );\n\t\t\t}\n")),
         (END, END),
