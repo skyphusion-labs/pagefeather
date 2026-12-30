@@ -2,6 +2,7 @@
 // runtime/index/cron.mjs, which node can import. This calls every export with a fake context (the x that index.js builds as cronCtx)
 // and a fake php, and pins the CRON_TEST_FATAL hook (ernst's note): the old `typeof ENV !== 'undefined'` guard read the hook as OFF when
 // the name was out of scope, silently. In the module the hook reads x.getEnv(); these tests go red if it turns off, or if it cannot read.
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { engineSrc } from './engine-src.mjs';
@@ -316,4 +317,13 @@ test('#4568 #4960 cronFrame: a mail that leaves after the lock ended the leg mak
 	const mail = {};
 	await cronFrame({ realTxn: true, env: {}, sql: 'SQL', storage: 'ST' }, async () => { mail.sending(); state.epoch++; mail.sending(); return {}; }, x, mail);
 	assert.deepEqual(commits, ['mail'], 'the send of the live leg only');
+});
+
+// No test builds the Worker's own cronCtx, and a merge can lose a key of it: cron.mjs calls each one only when something went wrong.
+test('#4568 #5027 index.js gives the cron context noteFailure and takeSettle', () => {
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const literal = src.match(/\nconst cronCtx = \{\n([\s\S]*?)\n\};\n/)?.[1] ?? '';
+	const code = literal.replace(/\/\/[^\n]*/g, '');
+	assert.match(code, /\bnoteFailure:\s*\(f\) => noteFailure\(f\)/);
+	assert.match(code, /(^|[\s{,])takeSettle\s*,/);
 });
