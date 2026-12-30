@@ -516,13 +516,15 @@ COVERAGE_LINES = [
     '        run: python3 -I tests/ci/coverage_gate_test.py',
     '      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)',
     '        env:',
-    '          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}',
+    '          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}',
+    '          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}',
     '        run: python3 -I tests/ci/coverage_gate.py',
 ]
 
 COV_GATE_RUN = "run: python3 -I tests/ci/coverage_gate.py"
 COV_NODE = NODE_RT
-COV_BASE_ENV = "BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}"
+# coverage_gate.py takes its base commit from tests/ci/merge_base_sha.py (#5041), which reads these two.
+COV_BASE_ENVS = ("PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}", "MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}")
 
 
 RUNTIME_JS = re.compile(r"(?<![\w./-])(?:\./)?runtime/tests/[\w./*-]+\.[mc]?js\b")
@@ -631,8 +633,9 @@ def coverage_errs(jobs):
         runs = [l.strip() for l in txt.split("\n") if l.strip().startswith("run:")]
         if runs != [COV_GATE_RUN]:
             errs.append("the coverage gate step is not exactly `%s` (no argument, no floor in the job text): %r" % (COV_GATE_RUN, runs))
-        if COV_BASE_ENV not in txt:
-            errs.append("the coverage gate step has no `%s`" % COV_BASE_ENV)
+        for need in COV_BASE_ENVS:
+            if need not in txt:
+                errs.append("the coverage gate step has no `%s`" % need)
     if re.search(r"coverage\.php\s+[\"']?[0-9$]", body) or re.search(r"coverage_gate\.py[^\n]*--report", body):
         errs.append("the coverage job passes a floor to coverage.php or runs the gate with --report: the floor is only in tests/ci/coverage-floor.txt")
     if "run: python3 -I tests/ci/coverage_gate_test.py" not in body:

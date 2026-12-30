@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import failure_rows as FR  # noqa: E402
+import merge_base_sha as MB  # noqa: E402
 import name_baseline as NB  # noqa: E402
 
 PLANTED = "planted.spec.ts > a planted new failure"
@@ -688,7 +689,13 @@ class Command(unittest.TestCase):
         with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
             text = f.read()
         self.assertIn("\n  schedule:\n", text)
-        self.assertIn("BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}\n        run: |\n          python3 -I tests/ci/name_baseline_test.py\n", text)
+        self.assertIn("          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}\n"
+                      "          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}\n"
+                      "        run: |\n"
+                      "          python3 -I tests/ci/name_baseline_test.py\n"
+                      "          BASE_SHA=\"$(python3 -I tests/ci/merge_base_sha.py)\"\n"
+                      "          python3 -I tests/ci/name_baseline.py --check . \"$BASE_SHA\"\n", text)
+        self.assertEqual(MB.base_sha(ROOT, {"GITHUB_EVENT_NAME": "schedule"}), ("", None))
 
     def test_a_suite_sha_that_is_not_a_commit_is_refused_also_when_the_pin_is_gone(self):
         for value in (None, "", "main", "a" * 39, "A" * 40):
@@ -1006,6 +1013,140 @@ Owed.git, Owed.write, Owed.commit = Alone.git, Alone.write, Alone.commit
 Command.git, Command.write, Command.commit = Alone.git, Alone.write, Alone.commit
 Write.git, Write.write, Write.commit = Alone.git, Alone.write, Alone.commit
 CommittedTree.git, CommittedTree.write, CommittedTree.commit = Alone.git, Alone.write, Alone.commit
+
+
+class MergeBase(unittest.TestCase):
+    """The base of a pull request is the first parent of the merge checkout (#5041). Real throwaway git repos and real merges."""
+
+    PATH = Alone.PATH
+    git, write, put, commit, forgiving = Alone.git, Alone.write, Alone.put, Alone.commit, Alone.forgiving
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.git("init", "-q")
+        self.data = base()
+        self.put(self.data)
+        self.write("product.txt", "one")
+        self.opened_at = self.commit()   # the tip of main when the pull request was opened: what base.sha keeps
+
+    def branch(self, start, change):
+        self.git("checkout", "-q", "--detach", start)
+        change()
+        return self.commit()
+
+    def merge(self, main, *heads):
+        self.git("checkout", "-q", "--detach", main)
+        self.git("merge", "-q", "--no-ff", "-m", "m", *heads)
+
+    def env(self, head, event="pull_request"):
+        return {"GITHUB_EVENT_NAME": event, "PR_HEAD_SHA": head}
+
+    def pin(self):
+        self.put(self.forgiving())
+
+    def product(self):
+        self.write("product.txt", "two")
+
+    def verdict(self, sha):
+        try:
+            return NB.check_alone(self.d, sha)
+        except NB.BaselineError as e:
+            return e.code
+
+    def refused(self, env):
+        sha, why = MB.base_sha(self.d, env)
+        self.assertEqual(sha, "")
+        return why.split(":", 1)[0]
+
+    def test_a_pull_request_opened_before_a_pin_passes_after_the_merge_with_the_pin(self):
+        head = self.branch(self.opened_at, self.product)
+        main = self.branch(self.opened_at, self.pin)
+        self.merge(main, head)
+        sha, why = MB.base_sha(self.d, self.env(head))
+        self.assertEqual((sha, why), (main, None))
+        self.assertEqual(self.verdict(sha), "the baseline did not change")
+        self.assertEqual(self.verdict(self.opened_at), "NOT_ALONE")   # the fault: what base.sha gave
+
+    def test_a_pull_request_that_changes_the_pin_and_another_file_is_still_refused(self):
+        def both():
+            self.pin()
+            self.product()
+        head = self.branch(self.opened_at, both)
+        main = self.branch(self.opened_at, lambda: self.write("other.txt", "from main"))
+        self.merge(main, head)
+        self.assertEqual(self.verdict(MB.base_sha(self.d, self.env(head))[0]), "NOT_ALONE")
+
+    def test_a_pin_alone_passes(self):
+        head = self.branch(self.opened_at, self.pin)
+        main = self.branch(self.opened_at, self.product)
+        self.merge(main, head)
+        self.assertEqual(self.verdict(MB.base_sha(self.d, self.env(head))[0]), "the entries change in a PR of their own")
+
+    def test_a_head_that_is_not_a_merge_of_two_is_refused(self):
+        head = self.branch(self.opened_at, self.product)
+        self.assertEqual(self.refused(self.env(head)), "NOT_A_MERGE")
+        second = self.branch(self.opened_at, lambda: self.write("b.txt", "b"))
+        main = self.branch(self.opened_at, lambda: self.write("c.txt", "c"))
+        self.merge(main, head, second)
+        self.assertEqual(self.refused(self.env(head)), "NOT_A_MERGE")
+
+    def test_a_merge_of_another_head_and_a_head_that_is_no_sha_are_refused(self):
+        head = self.branch(self.opened_at, self.product)
+        main = self.branch(self.opened_at, lambda: self.write("c.txt", "c"))
+        self.merge(main, head)
+        for other in (main, self.opened_at, "a" * 40):
+            self.assertEqual(self.refused(self.env(other)), "OTHER_HEAD", other)
+        for bad in ("", "main", "a" * 39, "A" * 40):
+            self.assertEqual(self.refused(self.env(bad)), "PR_HEAD", bad)
+
+    def test_a_folder_with_no_commit_is_refused(self):
+        empty = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, empty)
+        sha, why = MB.base_sha(empty, self.env("a" * 40))
+        self.assertEqual((sha, why.split(":", 1)[0]), ("", "HEAD"))
+
+    def test_a_shallow_checkout_fetches_the_base_and_refuses_when_it_cannot(self):
+        head = self.branch(self.opened_at, self.product)
+        main = self.branch(self.opened_at, self.pin)
+        self.merge(main, head)
+        self.git("branch", "merged")
+        self.git("config", "uploadpack.allowAnySHA1InWant", "true")
+        clone = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, clone)
+        subprocess.run(["git", "clone", "-q", "--depth=1", "--branch", "merged", "file://" + self.d, clone], check=True, capture_output=True)
+        self.assertNotEqual(subprocess.run(["git", "-C", clone, "cat-file", "-e", main], capture_output=True).returncode, 0)
+        self.assertEqual(MB.base_sha(clone, self.env(head)), (main, None))
+        again = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, again)
+        subprocess.run(["git", "clone", "-q", "--depth=1", "--branch", "merged", "file://" + self.d, again], check=True, capture_output=True)
+        subprocess.run(["git", "-C", again, "remote", "set-url", "origin", os.path.join(again, "gone")], check=True, capture_output=True)
+        sha, why = MB.base_sha(again, self.env(head))
+        self.assertEqual((sha, why.split(":", 1)[0]), ("", "ABSENT"))
+
+    def test_the_other_events(self):
+        for event in ("schedule", "workflow_dispatch"):
+            self.assertEqual(MB.base_sha(self.d, {"GITHUB_EVENT_NAME": event}), ("", None))
+        self.assertEqual(MB.base_sha(self.d, {"GITHUB_EVENT_NAME": "merge_group", "MG_BASE_SHA": "a" * 40}), ("a" * 40, None))
+        for bad in ("", "main", "a" * 39):
+            self.assertEqual(self.refused({"GITHUB_EVENT_NAME": "merge_group", "MG_BASE_SHA": bad}), "MG_BASE")
+        for event in ("", "push", "pull_request_target"):
+            self.assertEqual(self.refused({"GITHUB_EVENT_NAME": event}), "EVENT")
+
+    def test_the_command_prints_the_base_or_exits_2(self):
+        head = self.branch(self.opened_at, self.product)
+        main = self.branch(self.opened_at, self.pin)
+        self.merge(main, head)
+
+        def command(env):
+            full = dict(os.environ, **env)
+            return subprocess.run([sys.executable, "-I", os.path.join(HERE, "merge_base_sha.py")], cwd=self.d, env=full, capture_output=True, text=True, timeout=60)
+
+        got = command(self.env(head))
+        self.assertEqual((got.returncode, got.stdout), (0, main + "\n"))
+        got = command(self.env(self.opened_at))
+        self.assertEqual((got.returncode, got.stdout), (2, ""))
+        self.assertIn("merge_base_sha: refused: OTHER_HEAD", got.stderr)
 
 
 if __name__ == "__main__":

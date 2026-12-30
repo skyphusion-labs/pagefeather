@@ -11,7 +11,7 @@ cannot be parsed.
 
 Rules (each has a planted proof in tests/ci/coverage_gate_test.py):
   * The percent comes from this run. The floor file holds only the floor, never a result.
-  * Floor ratchet (TM-CT1216-14): the floor file at head is compared with the floor file at BASE_SHA (the PR base or the merge
+  * Floor ratchet (TM-CT1216-14): the floor file at head is compared with the floor file at the base commit (BASE_SHA here; tests/ci/merge_base_sha.py, #5041: the PR base or the merge
     group base). A lower value fails unless the head file carries a line `lowered DATE KEY FROM TO ISSUE` for exactly that
     drop that the base file did not have. That line is the reviewed act. No base sha on a pull_request or merge_group event
     fails; a base without the floor file passes only when it also has no coverage_gate.py (the first introduction); a schedule or workflow_dispatch run has no base, so only the measured-versus-floor check runs there.
@@ -30,6 +30,9 @@ import subprocess
 import sys
 import tempfile
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import merge_base_sha  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FLOOR_FILE = "tests/ci/coverage-floor.txt"
@@ -253,6 +256,14 @@ def base_floor_text(base_sha, event, runner=None, sleep=None):
     return s.stdout, None
 
 
+def floor_at_base(root, env, runner=None, sleep=None):
+    """base_floor_text() of the base commit that merge_base_sha names for this checkout (#5041). A base it refuses is an error."""
+    base_sha, why = merge_base_sha.base_sha(root, env)
+    if why:
+        return None, "no base commit: " + why
+    return base_floor_text(base_sha, env.get("GITHUB_EVENT_NAME", ""), runner, sleep)
+
+
 def measure_php(floor):
     r = run(["php", "-d", "pcov.enabled=1", "runtime/tests/coverage.php", repr(floor)])
     sys.stdout.write(r.stdout)
@@ -311,7 +322,7 @@ def main(argv):
     floors, _, ferrs = parse_floors(head)
     errs = list(ferrs)
     if not report_only:
-        base, berr = base_floor_text(os.environ.get("BASE_SHA", ""), os.environ.get("GITHUB_EVENT_NAME", ""))
+        base, berr = floor_at_base(ROOT, os.environ)
         if berr:
             errs.append(berr)
         else:
