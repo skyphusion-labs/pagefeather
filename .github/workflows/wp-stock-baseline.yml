@@ -82,7 +82,7 @@ jobs:
           PHP_FPM_GID=$(id -g)
           export PHP_FPM_UID PHP_FPM_GID
           if [ "$SUITE" = wc-api ]; then
-            # The tier with 214 tests (docs/runbooks/conformance.md); without it the run holds 244.
+            # The tier with 210 tests (docs/runbooks/conformance.md); without it the run holds 240.
             export PF_TIER=Hyperdrive PF_STOCK_HOOK="$PWD/tests/conformance/stock-arm-hook.sh"
             export PF_ARM_OUT="$RUNNER_TEMP/run" PF_OBJECT_CACHE="$OBJECT_CACHE"
           fi

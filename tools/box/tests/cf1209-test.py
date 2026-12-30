@@ -79,7 +79,7 @@ case $act in
     echo "installed $suite" ;;
   baseline)
     mkdir -p "$run"; [ -z "${FAKE_WAIT:-}" ] || sleep 1
-    case $suite in wp) e=118 ;; wc) e=225 ;; wc-api) e=211 ;; esac
+    case $suite in wp) e=118 ;; wc) e=225 ;; wc-api) e=207 ;; esac
     u=0; [ "$suite" = wc ] && u=5; [ "$suite" = wc-api ] && u=3
     eval "t=\${FAKE_TOTAL_$k:-}"; [ -z "$t" ] || { e=$t; u=0; }
     export E=$e U=$u

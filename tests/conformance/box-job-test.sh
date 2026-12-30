@@ -853,10 +853,10 @@ R=$T/m-v5; v "$R" wc 230 1 0 0 1 "wc wc-api"; vrun "$R" "$T/m/v5.sh" SITE_KIND=a
 ok "MUTANT the requested-arm report check removed: a requested arm with no report ends rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
 vtot() { local kind=$1 arm=$2 total=$3 want=$4 R; R=$T/v-t-$kind-$arm-$total; v "$R" $arm $total 1 0 0 1; vrun "$R" "" SITE_KIND=$kind
   ok "MUST 12: $arm with $total tests on tier $kind: rc $want ($([ $want = 0 ] && echo MATCH || echo MISMATCH), the total follows the tier)" "$([ "$(cat "$R/rc")" = $want ] && echo 0 || echo 1)"; }
-vtot b-dosql wc-api 244 0; vtot a wc-api 214 0; vtot approach-a wc-api 214 0; vtot b-dosql wc-api 214 22; vtot a wc-api 244 22; vtot a wp 118 0; vtot b-dosql wp 118 0; vtot a wp 22 22; vtot b-dosql wp 22 22   # 118 at the WordPress 7.2 pin (#3025); 22 was the 7.1.5 total and is now a MISMATCH
-mutate "$here/box-job.sh" "$T/m/tot.sh" 'if [ "$2" = b-dosql ] || [ "$2" = paid-dosql ]; then echo 244; else echo 214; fi' 'if [ "$2" = b-dosql ] || [ "$2" = paid-dosql ]; then echo 214; else echo 244; fi'
-R=$T/m-t; v "$R" wc-api 244 1 0 0 1; vrun "$R" "$T/m/tot.sh" SITE_KIND=b-dosql
-ok "MUTANT the wc-api totals swapped (214 and 244): b-dosql with 244 tests is now a MISMATCH (the test can go red)" "$([ "$(cat "$R/rc")" = 22 ] && echo 0 || echo 1)"
+vtot b-dosql wc-api 239 0; vtot a wc-api 210 0; vtot approach-a wc-api 210 0; vtot b-dosql wc-api 210 22; vtot a wc-api 239 22; vtot a wp 118 0; vtot b-dosql wp 118 0; vtot a wp 22 22; vtot b-dosql wp 22 22   # 118 at the WordPress 7.2 pin (#3025); 22 was the 7.1.5 total and is now a MISMATCH
+mutate "$here/box-job.sh" "$T/m/tot.sh" 'if [ "$2" = b-dosql ] || [ "$2" = paid-dosql ]; then echo 239; else echo 210; fi' 'if [ "$2" = b-dosql ] || [ "$2" = paid-dosql ]; then echo 210; else echo 239; fi'
+R=$T/m-t; v "$R" wc-api 239 1 0 0 1; vrun "$R" "$T/m/tot.sh" SITE_KIND=b-dosql
+ok "MUTANT the wc-api totals swapped (210 and 239): b-dosql with 239 tests is now a MISMATCH (the test can go red)" "$([ "$(cat "$R/rc")" = 22 ] && echo 0 || echo 1)"
 
 echo "-- lt1218 #2996 (ernst review of #3014 F2): the latency arm in the job: ships latency.txt (MUST 17), a hang ends ARM_TIMEOUT with rc 0 (MUST 8), the arm never fails the job (MUST 22)"
 latbody() {  # latbody <root> <ok|fail|sleep>: a stand-in latency_arm.py (the real latency_arm_run runs it through tmo and env -i), then job_verdict

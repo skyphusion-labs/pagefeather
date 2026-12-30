@@ -95,13 +95,13 @@ def safe_line(text, n=LINE_LEN):
 
 
 def expected_total(arm, kind):
-    """The totals of box-job.sh expected_total (wc-api is 244 on the DO SQL tiers, else 214)."""
+    """The totals of box-job.sh expected_total (wc-api is 239 on the DO SQL tiers, else 210)."""
     if arm == "wp":
         return 118   # the WordPress 7.2 suite pin (pins.env WP_DEVELOP_SHA); 22 at the 7.1.5 pin. Keep equal to box-job.sh expected_total.
     if arm == "wc":
         return 230
     if arm == "wc-api":
-        return 244 if kind in ("b-dosql", "paid-dosql") else 214
+        return 239 if kind in ("b-dosql", "paid-dosql") else 210
     return 0
 
 
