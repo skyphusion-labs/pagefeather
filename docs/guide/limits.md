@@ -902,6 +902,10 @@ On approach A (external MySQL) there is no token. `wp cache flush`, WP-CLI, the 
 
 The move from the built-in database to MySQL compares row counts. It has no per-table content digest. Equal counts do not catch a changed value, such as a rounded large integer or a TEXT value that is not valid UTF-8. The copy to MySQL changes such a value. The JSON export uses JavaScript numbers, which cannot represent every integer above 2^53 - 1 exactly.
 
+## A database import does not check foreign keys (#5196)
+
+`/_dbimport` loads each part into the built-in database with foreign keys off, and does not check them afterwards. A row whose parent row is not in the export is loaded as it is, with no message.
+
 ## A database export and TEXT that is not UTF-8 (#5156)
 
 The export of the built-in database (`/_dbexport`) and of D1 keeps the bytes of a TEXT value that is not valid UTF-8. Its line holds `CAST(? AS TEXT)` with the bytes. These tools still do not keep such a value:

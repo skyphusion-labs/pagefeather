@@ -21,7 +21,7 @@ import { createMailGate } from '../mail-gate.mjs';
 import { recycleLine } from '../recycle-line.mjs';
 import { CRON_SKIP_KEY, CRON_VERSION_PENDING_KEY, CRON_ALARM_BUILD_KEY } from './cron.mjs';
 import { objectCacheBulkChange } from './object-cache.mjs';
-import { d1ping, txnRecover, txnEndStrict, txnEnd, dbping, dumpTo, importInto, tableCounts } from './db-bridge.mjs';
+import { d1ping, txnRecover, txnEndStrict, txnEnd, dbping, dumpTo, importInto, importKeysOff, IMPORT_RUN_ENDED, tableCounts } from './db-bridge.mjs';
 import { MAIL_RETRY_PATH, MAIL_RETRY_HEADER, sendPending, mailDeadCount, mailRetryStore } from './email.mjs';
 import { DEAD_PREFIX, RETRY_PREFIX } from '../email-retry.mjs';
 import { lockBoundsFromEnv, phpShedResponse, isMediaUpload } from './pure.mjs';
@@ -415,20 +415,24 @@ export async function fetchRuntimeObject(workerState, raw) {
 	if (url.pathname === '/_dbimport' && req.method === 'POST') {
 		if (!sql) return new Response('DB_IN_DO is off', { status: 409 });
 		const text = await req.text();
-		return operator(async () => {
+		return operator(async (_guarded, progress) => {
+			const epoch = workerState.runEpoch;
 			// Even replace=1 must preserve an unresolved rollback.
 			await this.ctx.storage.put(IMPORT_HOLD_KEY, Date.now() + IMPORT_HOLD_MS);
 			try {
 				// the database changes outside WordPress's cache (#3851)
 				if (!(await objectCacheBulkChange(oc))) throw new Error('the object cache token could not be changed, so nothing was imported');
-				const done = importInto(sql, this.ctx.storage, text, url.searchParams.get('replace') === '1', url.searchParams.get('append') === '1');
+				const done = await importKeysOff(sql, this.ctx.storage, () => importInto(sql, this.ctx.storage, text, url.searchParams.get('replace') === '1', url.searchParams.get('append') === '1'), () => epoch !== workerState.runEpoch, progress);
 				forgetImportOpen(this); // #4984: a first part opens the import, and the end line closes it
 				// Replacement, and the drop of the engine tables (#3807), remove the old undo schema and triggers.
 				if (url.searchParams.get('replace') === '1' || done.engineDropped) dbState.undoLog = null;
 				// The pages in the page cache show the old database: the object purges them (issue #78).
 				return Response.json({ ...done, databaseBytes: sql.databaseSize }, { headers: { 'x-cache-purge': await this.requestPurge() } });
 			} catch (e) {
-				return Response.json({ ok: false, error: String((e && e.message) || e) }, { status: 400 });
+				const body = { ok: false, error: String((e && e.message) || e) };
+				// #5196: an ended run is the one refusal that the same part can pass: a restore sends a 503 again, not a 400.
+				if (e && e.code === IMPORT_RUN_ENDED) return Response.json(body, { status: 503, headers: { 'retry-after': '1', 'cache-control': 'private, no-store' } });
+				return Response.json(body, { status: 400 });
 			}
 		});
 	}
