@@ -954,6 +954,7 @@ jobs:
         run: |
           bash tests/conformance/prepare-content-test.sh
           bash tests/conformance/vps-collect-test.sh
+          python3 -I tests/conformance/stock-arm-test.py
           python3 -I tests/conformance/redact-test.py
           python3 -I tests/conformance/redact_bounds_test.py
           python3 -I tests/conformance/scan-test.py
