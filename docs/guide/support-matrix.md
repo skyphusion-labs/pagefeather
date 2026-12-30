@@ -333,7 +333,7 @@ The build drops from the PHP tree (`site.zip`) the files PHP never reads, every 
 - **Block styles** named in a plugin or theme `block.json` (`"file:./x.css"`): core registered them with an empty `src`, so no WooCommerce block style printed (#1205).
 - **Theme stylesheets:** `add_editor_style` files are read and inlined into the editor, so every theme's editor styles were missing, the default twentytwentyfive's included (#1208).
 - **Stylesheets a plugin reads itself,** such as WooCommerce's email editor: `content.css` and `content-shared.css` when it renders an email (#1208).
-- **Files a plugin or theme probes,** with `file_exists`, `is_file`, `is_readable`, `filesize` and the like, of any type the prune removes (#1221). WooCommerce 11.2.1 checks `file_exists( WC()->plugin_path() . '/assets/css/admin.css' )`, and when it is false shows "development version, files must be built" on every admin page. A probe whose base the build can't follow is matched by its literal path (`/assets/css/admin.css`) against the plugin's own files.
+- **Files a plugin or theme probes,** with `file_exists`, `is_file`, `is_readable`, `filesize` and the like, of any type the prune removes (#1221). WooCommerce 11.4.2 checks `file_exists( WC()->plugin_path() . '/assets/css/admin.css' )`, and when it is false shows "development version, files must be built" on every admin page. A probe whose base the build can't follow is matched by its literal path (`/assets/css/admin.css`) against the plugin's own files.
 
 All of these now stay in the PHP tree. The build FAILS if one is in the static copy but missing from the PHP tree (`block-css-keep.py --check`).
 
