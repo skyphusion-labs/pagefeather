@@ -302,6 +302,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	let txnForgot = false; // #4862: it was forgotten: end() puts the stored active flag off
 	let clearOwed = false; // #4908: the log of a forgotten transaction could not be cleared: writes wait for it
 	let armedReq = null; // the request id a frame may open for
+	let owedReq = null; // #5070: the request that ended while a clear was owed: clearForgotten() finishes its end()
 	let pluginHeld = false; // #954: a plugin-status hold is open, so options-cache sets wait for the request end
 	// #809: a frame is STRANDED when its rollback failed and no recovery has succeeded since. It is still stored open
 	// (active 1, its undo rows), and no write may land under it: an unarmed write would be logged into it and erased at
@@ -617,14 +618,42 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			atOnce(storage, () => {
 				setIdle(db);
 				own(db.exec('DELETE FROM _wp_undo'));
+				if (!owedReq) return;
+				// #5070: the rest of end() for that request, in the same transaction.
+				if (points > 0) frameRow(db, owedReq, 'kept');
+				discardPluginHolds(db, owedReq);
+				r2ForgetOf(db, owedReq);
+				markForgetOf(db, owedReq);
 			});
 		} catch (e) {
 			clearOwed = true;
 			log({ m: 'txn', clearFailed: String((e && e.message) || e).slice(0, 160) });
 			throw e;
 		}
+		if (markedReq === owedReq) markedReq = null;
+		owedReq = null;
 		txnForgot = false;
 		clearOwed = false;
+	}
+	// #5070: a request that ended with a clear owed takes no later write. Its counters stay for the owed clear.
+	function oweEnd() {
+		if (!armedReq) return;
+		owedReq = armedReq;
+		armedReq = null;
+	}
+	// #5070: the state of one run, gone before the next one, with arm() or without (an operator command).
+	function resetRun() {
+		armedReq = null;
+		points = 0;
+		boundaryPoints = 0;
+		kinds = [];
+		deferred = [];
+		sentOutside = false;
+		legStorage = null; // #4568: cronLeg() sets it, after arm()
+		held = false;
+		ddlEarly = false;
+		markStored = null;
+		pluginHeld = false;
 	}
 	// #4900, #4475: a transaction that an earlier run left open (the PHP lock ended it, or a WP-CLI command finished
 	// inside it) is ended as a lost MySQL connection ends it. Left in memory, the next end() rolls back to its BEGIN and
@@ -765,6 +794,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		deferred = [];
 		pluginHeld = false;
 		armedReq = null;
+		owedReq = null;
 		stateReq = null;
 		recovered = false;
 		stranded = true;
@@ -891,24 +921,15 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		arm(db, req, storage) {
 			endLeftTxn(db, storage); // #4900: with frames off too
 			clearForgotten(db, storage); // #4908
-			pluginHeld = false;
 			armBlocked = false;
+			resetRun();
 			if (!framesOn() || stranded) return; // #809: no frame opens over a stranded one
 			armedReq = String(req || 'req-' + Date.now());
 			// #4913: a retry keeps its id; an old record could name a file written since. #4997: an earlier attempt's row must
 			// not speak for this one.
 			// #4887: the first row that stays stops the deletes. _wp_frame is last, so the refused answer can still read it.
 			for (const table of ['_wp_frame_r2', '_wp_frame_mark', '_wp_frame']) if (!armBlocked) armForget(db, table, armedReq);
-			markStored = null;
 			if (markedReq === armedReq && !armBlocked) markedReq = null;
-			points = 0;
-			boundaryPoints = 0;
-			kinds = [];
-			deferred = [];
-			sentOutside = false;
-			legStorage = null; // #4568: cronLeg() sets it, after arm()
-			held = false;
-			ddlEarly = false;
 			if (armBlocked) armedReq = null; // nothing is recorded, and no frame opens, under the old id
 		},
 		frameOpen: () => frameOpen,
@@ -1200,22 +1221,41 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				deferred = []; // a held options-cache set must not run from a later end()
 				if (!stranded) {
 					endLeftTxn(db, storage); // #4900: a send closed the frame, the PHP transaction is still held
-					atOnce(storage, () => {
-						restorePluginHolds(db, armedReq);
-						if (!ended || !armedReq) return;
-						if (points > 0) frameRow(db, armedReq, 'kept');
-						try {
-							own(db.exec('DELETE FROM _wp_frame_r2 WHERE req = ?', armedReq));
-						} catch (e) {
-							if (!noTable(e)) throw e; // no table yet: nothing was recorded
-						}
-						try {
-							own(db.exec('DELETE FROM _wp_frame_mark WHERE req = ?', armedReq));
-						} catch (e) {
-							if (!noTable(e)) throw e;
-						}
-					});
-					if (ended) armedReq = null;
+					try {
+						atOnce(storage, () => {
+							restorePluginHolds(db, armedReq);
+							if (!ended || !armedReq) return;
+							if (points > 0) frameRow(db, armedReq, 'kept');
+							try {
+								own(db.exec('DELETE FROM _wp_frame_r2 WHERE req = ?', armedReq));
+							} catch (e) {
+								if (!noTable(e)) throw e; // no table yet: nothing was recorded
+							}
+							try {
+								own(db.exec('DELETE FROM _wp_frame_mark WHERE req = ?', armedReq));
+							} catch (e) {
+								if (!noTable(e)) throw e;
+							}
+							if (txnForgot) {
+								// #5070: a forgotten transaction can leave the log active. Off now, as end() does.
+								setIdle(db);
+								own(db.exec('DELETE FROM _wp_undo'));
+							}
+						});
+					} catch (e) {
+						// #5070, #4908: a forgotten log is never replayed, so its clear is owed. No end() follows any other
+						// run, so the recovery finishes it.
+						if (ended && txnForgot) {
+							clearOwed = true;
+							oweEnd();
+						} else if (ended) strand(e);
+						throw e;
+					}
+					if (ended && armedReq) {
+						txnForgot = false;
+						clearOwed = false;
+						armedReq = null;
+					}
 				}
 				return null;
 			}
@@ -1255,6 +1295,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			dropTxn();
 			txnForgot = false;
 			clearOwed = false;
+			owedReq = null;
 			frameOpen = false;
 			counts.rolledBack = (counts.rolledBack || 0) + 1;
 			deferred = [];
@@ -1270,7 +1311,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			armBlocked = false; // #4887: it ends with its request; an operator command after it is not refused
 			// #4908: no PHP ran since a clear became owed, so there is nothing to close, and the next arm() clears. A close
 			// that tried here and failed would strand, and the recovery would take the kept rows back.
-			if (clearOwed) return;
+			if (clearOwed) return oweEnd();
 			// #3990: the close is ONE storage transaction. In parts, a failure after the active flag or the undo rows went
 			// left a write that was answered 500 and that no recovery could undo. A failed close strands the frame (closeFailed).
 			let undone = null;
@@ -1308,7 +1349,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				if (writes && storage && typeof storage.transactionSync === 'function') storage.transactionSync(close);
 				else close();
 			} catch (e) {
-				if (onlyKept) clearOwed = true; // #4935: closeFailed() must not strand it: a recovery replays the log
+				if (onlyKept) {
+					clearOwed = true; // #4935: closeFailed() must not strand it: a recovery replays the log
+					oweEnd();
+				}
 				throw e;
 			}
 			if (undone !== null) log({ m: 'txn', rolledBackAtEnd: true, undone });
@@ -1325,8 +1369,11 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		closeFailed(e) {
 			if (!stranded && !clearOwed) strand(e); // #4935: an owed clear blocks PHP and writes until arm() does it
 		},
-		/** #4908: before a run that calls no arm() (an operator command). Throws when the log cannot be cleared. */
-		clearForgotten,
+		/** #4908, #5070: before a run that calls no arm() (an operator command). Throws when the log cannot be cleared. */
+		clearForgotten(db, storage) {
+			clearForgotten(db, storage);
+			if (!frameOpen && !txnFrames) resetRun(); // nothing is recorded under an earlier request's id
+		},
 		/** PHP's transaction ops (php/real-transactions.php). */
 		txnOp(db, storage, op) {
 			stats.txnOps++;
