@@ -124,6 +124,34 @@ try:
     with redirect_stderr(io.StringIO()):
         rc = scan.main(["gather", "--out", of, "--env-file", ef])
     ok("gather STOPs on a secret-named value shorter than 6 characters", rc == 2)
+    # #5200: the early check (vet) and the last one (gather) take only A-Za-z0-9_.- ; the name is shown, the value is not. Made values.
+    plain = {"MADE_TOKEN": "Ab9_-.token_value", "MYSQL_PASSWORD_WP": "Zz9Made.pw-value_1"}
+    open(ef, "w").write("export MYSQL_PASSWORD_WP=%s\n" % plain["MYSQL_PASSWORD_WP"])
+    lf = os.path.join(d, "vals.extra"); open(lf, "w").write("0123456789abcdef" * 4 + "\n")
+    os.environ["MADE_TOKEN"] = plain["MADE_TOKEN"]
+    with redirect_stdout(io.StringIO()):
+        both = (scan.main(["vet", "--env", "MADE_TOKEN", "--env-file", ef, "--lines-file", lf]), scan.main(["gather", "--out", of, "--env", "MADE_TOKEN", "--env-file", ef, "--lines-file", lf]))
+    ok("#5200: a plain token, password and hex line pass vet and gather", both == (0, 0))
+    for label, bad in (("at sign", "Made@pw-value_1"), ("plus and slash", "Made+pw/value="), ("quote", 'Made"pw-value'), ("space", "Made pw-value_1"), ("not ASCII", "Made-pw-v\u00e9lue_1")):
+        open(ef, "w").write("export MYSQL_PASSWORD_WP=%s\n" % bad)
+        for cmd in (["vet"], ["gather", "--out", of]):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = scan.main(cmd + ["--env-file", ef])
+            said = out.getvalue() + err.getvalue()
+            ok("#5200: %s stops %s with the name and the remedy, not the value" % (label, cmd[0]),
+               rc == 2 and "MYSQL_PASSWORD_WP" in said and "only A-Za-z0-9_-." in said and bad not in said and len(said.splitlines()) == 1 and len(said.strip()) <= 120)
+        forms = redact.all_forms(redact.load_values(of))
+        ok("#5200: %s: the values file of the refused gather still masks the value" % label, redact.mask_values("x %s y" % bad, forms) == ("x *** y", 1))
+    open(ef, "w").write("export WP_USERNAME=admin@example.test\n")
+    open(lf, "w").write("plain-value_1\nMade@line-value\n")
+    os.environ["MADE_TOKEN"] = "Made@token-value"
+    err = io.StringIO()
+    with redirect_stderr(err):
+        rc = scan.main(["vet", "--env", "MADE_TOKEN", "--env-file", ef, "--lines-file", lf])
+    ok("#5200: an environment value and a line are named, a user name is not checked",
+       rc == 2 and "MADE_TOKEN" in err.getvalue() and "line 2 of vals.extra" in err.getvalue() and "Made@" not in err.getvalue() and "WP_USERNAME" not in err.getvalue())
+    del os.environ["MADE_TOKEN"]
     # N1: an empty values file must not ship; N2: a directory symlink and a FIFO are findings
     open(ef, "w").write("export WP_USERNAME=admin\n")
     with redirect_stderr(io.StringIO()):

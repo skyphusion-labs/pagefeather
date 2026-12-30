@@ -269,6 +269,8 @@ finalize() {
 # before this move the finalize ran first, its `scan.py gather --need CLOUDFLARE_API_TOKEN` found no token in the environment (creds.env was never sourced), wiped the stage and
 # wrote only "could not gather the secret values". Now the line goes straight to $OUT/STOP.txt (the box ships it), the progress line says stopped, and the job exits 19.
 ckmsg=$(creds_keys_ok "$RT/creds.env" "$WANT") || { log "CHECK: $ckmsg: STOP"; printf 'STOPPED: creds.env: %s\n' "$ckmsg" > "$OUT/STOP.txt"; progress_state - job stopped "creds.env: $ckmsg"; exit 19; }
+# #5200: the finalize gather refuses a secret with a character outside A-Za-z0-9_-. ; the same check here, before any step
+vmsg=$(python3 -I "$PFD/tests/conformance/scan.py" vet --env-file "$RT/creds.env" 2>&1) || { vmsg=${vmsg##*$'\n'}; log "CHECK: $vmsg: STOP"; printf 'STOPPED: %s\n' "$vmsg" > "$OUT/STOP.txt"; progress_state - job stopped "$vmsg"; exit 19; }
 trap finalize EXIT
 progress_state - job starting
 progress_loop &

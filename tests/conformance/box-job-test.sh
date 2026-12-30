@@ -15,10 +15,19 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/box-job-test.XXXXXX"); trap 'rm -rf "$T"; pkill -
 CF=CFcanaryTOKEN_aaaa1111bbbb; BR=BRcanaryTOKEN_cccc2222dddd; SEED=SEEDcanaryPW_eeee3333ffff
 APW=ADMINpwCANARY_k3Jv9QxLm2; SPK=SPIKEtokCANARY_p8Rz4TnWq7; SNP=SNAPtokCANARY_h5Yb1VcXd6; INV=INVtokCANARY_m2Wg7LsKa9; SLT=SALTCANARY_u4Ne8DfPr3
 
+# #5200: the gather refuses a secret with a character outside A-Za-z0-9_.- . The form proofs here need such a value (vals.extra of mkroot), so the copy of
+# the tooling has that ONE line opened and every other file is the job's own. VET=1 keeps the line: the check itself is tested with it.
+confdir() {  # confdir <conformance dir> <new dir>: links to every file, scan.py a copy
+  local f; mkdir "$2" || return 1
+  for f in "$1"/*; do [ ! -e "$f" ] || ln -s "$f" "$2/"; done
+  [ -f "$1/scan.py" ] && [ -z "${VET:-}" ] || return 0
+  rm "$2/scan.py"; sed 's/^PLAIN = .*/PLAIN = re.compile(r"(?s).*")/' "$1/scan.py" > "$2/scan.py"
+  grep -qxF 'PLAIN = re.compile(r"(?s).*")' "$2/scan.py" || { echo "  FAIL the value check line of scan.py was not opened"; fails=$((fails+1)); }
+}
 mkroot() {  # mkroot <dir> <conformance dir>
   local r=$1; [ ! -e "$r/pf/tests/conformance" ] || { echo "  FAIL mkroot ran twice on one root (its symlink would land inside the real tests/conformance): $r"; fails=$((fails+1)); return 1; }
   mkdir -p "$r/pf/tests/fixtures" "$r/pf/deploy/wfp" "$r/pf/runtime" "$r/seed-wc-x" "$r/out" "$r/stage" "$r/tfvals"
-  ln -s "$2" "$r/pf/tests/conformance"
+  confdir "$2" "$r/pf/tests/conformance"; ln -s "$here/../ci" "$r/pf/tests/ci"   # scan.py reads ../ci
   ln -s "$here/../prod-guard.sh" "$r/pf/tests/prod-guard.sh"   # #2067: the shared harness guard, as the job sources it from its clone
   printf 'CLOUDFLARE_API_TOKEN=%s\nCLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788\nBROWSER_RUN_TOKEN=%s\n' "$CF" "$BR" > "$r/creds.env"
   printf 'export WP_USERNAME=admin\nexport WP_PASSWORD=%s\n' "$SEED" > "$r/seed-wc-x/creds.env"
@@ -3387,6 +3396,33 @@ mutate "$here/box-job.sh" "$T/bl-nobound.sh" ' && [ "$i" -lt 50 ]; do sleep 0.2'
 BLT=$(bl_timed bl-hung2 "$T/bl-nobound.sh")
 ok "MUTANT boxlog_stop without the loop bound: BL14 goes red (the job waits for the shipper, took ${BLT} s)" "$([ "$BLT" -lt 15 ] && echo 1 || echo 0)"
 for p in $BLPIDS; do kill "$p" 2>/dev/null; done
+
+echo "== #5200: a secret with a character the mask does not cover stops the job, early and again at the release"
+R=$T/vet-plain; VET=1 mkroot "$R" "$here"; : > "$R/vals.extra"; run "$R"
+ok "#5200: plain values pass the gather: exit 0 and out.tgz" "$([ "$(cat "$R/rc")" = 0 ] && [ -s "$R/out/out.tgz" ] && echo 0 || echo 1)"
+R=$T/vet-gather; VET=1 mkroot "$R" "$here"; run "$R"
+ok "#5200: the release: only STOP.txt, it names the line of vals.extra, 0 canaries in out and in the log" "$([ "$(cat "$R/rc")" -ge 20 ] && [ "$(ls "$R/out")" = STOP.txt ] && grep -q 'line 1 of vals.extra has another character: make a new password with only A-Za-z0-9_-\.' "$R/out/STOP.txt" && ! leak "$R/out" "$R/box.log" && echo 0 || echo 1)"
+startline=$(grep -n '^vet_stop --env CLOUDFLARE_API_TOKEN' "$here/box-job.sh")
+ok "#5200: the start check stands after load_creds and before the first use of the account" "$([ "$(grep -n '^load_creds$' "$here/box-job.sh" | cut -d: -f1)" -lt "${startline%%:*}" ] && [ "${startline%%:*}" -lt "$(grep -n '^stack_env || ' "$here/box-job.sh" | cut -d: -f1)" ] && echo 0 || echo 1)"
+vetrun() {  # vetrun <root> <creds.env line>: the job's own start check line, in the job
+  VET=1 mkroot "$1" "$here"; : > "$1/vals.extra"; printf '%s\n' "$2" >> "$1/creds.env"
+  printf '%s\n' 'ADDED=""' 'load_creds' "${startline#*:}" 'echo "went on" > "$BOX_ROOT/wenton"' > "$1/body.sh"; run "$1" "${3:-$here/box-job.sh}"
+}
+R=$T/vet-start; vetrun "$R" 'MYSQL_PASSWORD_WP=zz@FIXTUREvalue'  # gitleaks:allow (a planted fake)
+ok "#5200: the start: exit 27 before the next step, STOP.txt names the variable, the value is in no log" "$([ "$(cat "$R/rc")" = 27 ] && [ ! -e "$R/wenton" ] && grep -q 'MYSQL_PASSWORD_WP has another character' "$R/out/STOP.txt" && grep -q 'the value check stopped the job' "$R/job.raw" && ! grep -rq 'zz@FIXTURE' "$R/out" "$R/job.raw" "$R/box.log" "$R/stream.spool" && echo 0 || echo 1)"
+R=$T/vet-start-ok; vetrun "$R" 'MYSQL_PASSWORD_WP=zz.FIXTURE_value-1'  # gitleaks:allow (a planted fake)
+ok "#5200: the start: a plain password goes on" "$([ -e "$R/wenton" ] && [ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+R=$T/vet-made; VET=1 mkroot "$R" "$here"; : > "$R/vals.extra"; printf %s 'zz@FIXTUREmade' > "$R/tfvals/admin_password"  # gitleaks:allow (a planted fake)
+printf '%s\n' 'ADDED=""' 'register_site_values hbsite > "$BOX_ROOT/rsv.out" 2>&1 || vet_fail' 'echo "went on" > "$BOX_ROOT/wenton"' > "$R/body.sh"; run "$R"
+ok "#5200: a made site value: exit 27, STOP.txt names the output, not the value" "$([ "$(cat "$R/rc")" = 27 ] && [ ! -e "$R/wenton" ] && grep -q 'admin_password has another character' "$R/out/STOP.txt" && ! grep -rq 'zz@FIXTURE' "$R/out" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/vet1.sh" '2>&1 || vet_fail; }' '2>&1 || true; }'
+R=$T/m-vet-start; vetrun "$R" 'MYSQL_PASSWORD_WP=zz@FIXTUREvalue' "$T/m/vet1.sh"  # gitleaks:allow (a planted fake)
+ok "MUTANT the early check does not stop the job: the next step runs (the test can go red)" "$([ -e "$R/wenton" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/vet2.sh" 'if [ -s "$ROOT/vet.stop" ]; then' 'if false; then'
+R=$T/m-vet-made; VET=1 mkroot "$R" "$here"; : > "$R/vals.extra"; printf %s 'zz@FIXTUREmade' > "$R/tfvals/admin_password"  # gitleaks:allow (a planted fake)
+cp "$T/vet-made/body.sh" "$R/body.sh"; run "$R" "$T/m/vet2.sh"
+ok "MUTANT the reason of the early check is not kept: STOP.txt names no output (the test can go red)" "$([ -s "$R/out/STOP.txt" ] && ! grep -q admin_password "$R/out/STOP.txt" && echo 0 || echo 1)"
+ok "#5200: the add path ends the job on that answer" "$(grep -qF 'register_site_values "$s" >> "$O/finalize-values.txt" 2>&1 || vet_fail; fi' "$here/box-job.sh" && echo 0 || echo 1)"
 
 if [ "$MU" = 1 ]; then echo "mutants: ran $ran of $ran in the list"; else echo "mutants: left out $left (run with --mutants)"; fi
 echo "$fails failing case(s)"; [ "$fails" = 0 ]

@@ -136,7 +136,8 @@ _DONE = r"(?!\*\*\*|>\*\*\*(?![^" + _END + r"]))"
 # So the cost is linear in the line. A pattern with an open prefix and suffix around the key word costs the cube of a long run of key words (#4176).
 # What stands before the run is kept either way, so no value is masked less.
 _KEY = r"(?<![\w.-])(?=[\w.-]*(?:" + SECRET_KEYS + r"))[\w.-]+" + _Q
-SECRET_KV = re.compile(r"(?i)(" + _KEY + r"\s*[:=]\s*" + _Q + r")" + _DONE + _VALUE)
+# #5200: a bare JSON true, false or null after a key is not a secret, and `***` in its place breaks the file.
+SECRET_KV = re.compile(r"(?i)(" + _KEY + r"\s*[:=]\s*" + _Q + r")" + _DONE + r"(?!(?<![\"'])(?-i:true|false|null)(?![^\s,}\]]))" + _VALUE)
 SECRET_ARROW = re.compile(r"(?i)(" + _KEY + _ARROW + _Q + r")(?!\*\*\*)" + _VALUE)
 _NONCE_START = r"(?i)(?:(?<![\w.-])|(?<=%26)|(?<=%3F))("
 _NONCE_NAME = _Q + r"(?:_wpnonce(?:_[\w-]+)?|_ajax_nonce(?:-[\w-]+)?|[\w-]*_nonce|ajax_nonce|closedpostboxesnonce|x-wp-nonce|" + NONCE_KEYS + r")" + _Q

@@ -55,6 +55,10 @@ ok("the key names stay", "password: '***'" in eo and "consumer_key=***" in eo)
 ok("a second pass changes nothing (the shape is idempotent)", redact.redact_text(eo) == (eo, 0))
 ok("URL userinfo redaction is idempotent", redact.redact_text("https://admin:***@h/x") == ("https://admin:***@h/x", 0))
 ok("a clean line with the word password in a sentence is unchanged", redact.redact_text("the password field is empty") == ("the password field is empty", 0))
+for literal in ('{"secret_removed": true}', '{"secret_removed": false, "a": 1}', '{\n  "token": null\n}', '[{"has_password":true}]'):
+    ok("#5200: a bare JSON word after a key is not a secret: %r" % literal, redact.redact_text(literal) == (literal, 0))
+for held in ('{"password": "true"}', "password=trueblood9", '{"token": nullable1}', "secret: false-pretense", "password: TRUE"):
+    ok("#5200: a value that only starts as a JSON word is masked: %r" % held, redact.redact_text(held)[1] == 1)
 V = 'Pw"s/p+q=x9_Z'
 forms = redact.all_forms([V])
 for label, enc in (("raw", V), ("url-encoded", urllib.parse.quote(V, safe="")), ("url-plus", urllib.parse.quote_plus(V)),

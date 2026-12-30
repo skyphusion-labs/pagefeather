@@ -15,6 +15,12 @@ fn() {  # fn <name>: the source of one function of box-job.sh, up to the first l
 }
 { fn runarm; fn email_option; fn repeat_option; fn repeat_tier; fn repeat_name_secs; fn repeat_run; fn repeat_note; fn repeat_count; fn repeat_step; } > "$T/fns.src"
 consts=$(grep -E '^(FINAL_SECS|REPEAT_SECS)=' "$JOB")
+# #5200: the gather refuses a secret with a character outside A-Za-z0-9_.- . The mask proofs below need such values, so finalize and the arm note
+# run from links to the tooling with that ONE line of scan.py opened. The check itself is tested in scan-test.py and box-job-test.sh.
+B=$T/b/conformance; mkdir -p "$B"; ln -s "$here/../ci" "$T/b/ci"
+for f in "$here"/*; do ln -s "$f" "$B/"; done
+rm "$B/scan.py"; sed 's/^PLAIN = .*/PLAIN = re.compile(r"(?s).*")/' "$here/scan.py" > "$B/scan.py"
+ok "the copy of scan.py has its value check line opened" "$(grep -qxF 'PLAIN = re.compile(r"(?s).*")' "$B/scan.py" && echo 0 || echo 1)"
 
 mkdir -p "$T/c"
 cat > "$T/c/vps-run.sh" <<'EOT'
@@ -56,6 +62,7 @@ job() {  # job <dir> [total ok 1|0] [seconds of the counted run]: the real runar
     totalok=${2:-1}
     site_url() { echo https://x.example; }
     site_secrets() { APW=x; STOK=x; }
+    vet_stop() { :; }   # #5200: its cases are in box-job-test.sh
     log() { echo "$*" >> "$ROOT/log"; }; jobfail() { echo "$*" >> "$ROOT/jobfail"; }; boxlog_stop_lines() { :; }; arm_result_note() { :; }; expected_total() { echo 1; }
     total_ok() { [ "$totalok" = 1 ]; }; report_total() { echo 1; }
     python3() {
@@ -288,7 +295,7 @@ for arm in ("wp", "wc-api"):
   (
     export CLOUDFLARE_API_TOKEN=dummy-api-token-0001 BROWSER_RUN_TOKEN=dummy-browser-token-01
     eval "$consts"; REPEAT_PARSE_SECS=2; timeout() { "$REAL_TIMEOUT" "$@"; }
-    ROOT=$1; O=$1/stage; OUT=$1/out; RAW=$1/raw; S=${SDIR:-$here}; ADDED=""; ADDOK=""; CREDS_LOADED=1; NSENS=0
+    ROOT=$1; O=$1/stage; OUT=$1/out; RAW=$1/raw; S=${SDIR:-$B}; ADDED=""; ADDOK=""; CREDS_LOADED=1; NSENS=0
     log() { echo "$*" >> "$ROOT/log"; }; conditions() { :; }; az_drop_all() { :; }; box_stack_drop() { :; }; az_box() { return 1; }; mysql_need_names() { :; }; mysql_need_tags() { :; }; boxlog_stop() { :; }
     eval "$(JOB=$2 fn finalize)"
     finalize
@@ -307,14 +314,14 @@ ok "finalize: no shipped count file holds a known value in its escaped form" "$(
 grep -v 'repeats\.py" mask' "$JOB" > "$T/nomask.sh"
 ship "$T/fm" "$T/nomask.sh"
 ok "#4770: finalize with no mask step stops on the scan of the decoded names and ships only STOP.txt" "$(! cmp -s "$JOB" "$T/nomask.sh" && [ "$(cat "$T/fm/rc")" != 0 ] && [ "$(ls "$T/fm/out")" = STOP.txt ] && grep -q 'FINDING repeats-wp.json: known-value' "$T/fm/out/STOP.txt" && grep -q 'FINDING repeats-wc-api.json: known-value' "$T/fm/out/STOP.txt" && echo 0 || echo 1)"
-mkdir -p "$T/nodecode"; cp "$here/redact.py" "$T/nodecode/"; sed 's/elif REPEATS_FILE\.match(base) or SUMMARY_FILE\.match(base):/elif False:/' "$here/scan.py" > "$T/nodecode/scan.py"
+mkdir -p "$T/nodecode"; cp "$here/redact.py" "$T/nodecode/"; sed 's/elif REPEATS_FILE\.match(base) or SUMMARY_FILE\.match(base):/elif False:/' "$B/scan.py" > "$T/nodecode/scan.py"
 SDIR=$T/nodecode ship "$T/fn" "$T/nomask.sh"
-ok "MUTANT finalize with no mask step and a scan that reads no decoded name ships the value in each count file (the tests above can go red)" "$(! cmp -s "$here/scan.py" "$T/nodecode/scan.py" && [ "$(held "$T/fn")" = "wp wc-api" ] && echo 0 || echo 1)"
+ok "MUTANT finalize with no mask step and a scan that reads no decoded name ships the value in each count file (the tests above can go red)" "$(! cmp -s "$B/scan.py" "$T/nodecode/scan.py" && [ "$(held "$T/fn")" = "wp wc-api" ] && echo 0 || echo 1)"
 mkdir -p "$T/fb"; sed 's/repeats\.py" mask /repeats.py" no-such-command /' "$JOB" > "$T/badmask.sh"
 ship "$T/fb/d" "$T/badmask.sh"
 ok "finalize: a mask step that fails ships nothing but STOP.txt" "$([ "$(cat "$T/fb/d/rc")" != 0 ] && [ "$(ls "$T/fb/d/out")" = STOP.txt ] && grep -q 'mask of the repeats' "$T/fb/d/out/STOP.txt" && echo 0 || echo 1)"
 
-mkdir -p "$T/hang"; cp "$here/redact.py" "$here/scan.py" "$T/hang/"; printf 'import time\ntime.sleep(20)\n' > "$T/hang/repeats.py"
+mkdir -p "$T/hang"; cp "$here/redact.py" "$B/scan.py" "$T/hang/"; printf 'import time\ntime.sleep(20)\n' > "$T/hang/repeats.py"
 t0=$(date +%s); SDIR=$T/hang ship "$T/fh" "$JOB"
 ok "finalize: a mask step that hangs is ended at its time limit and ships only STOP.txt" "$([ $(($(date +%s) - t0)) -lt 15 ] && [ "$(cat "$T/fh/rc")" != 0 ] && [ "$(ls "$T/fh/out")" = STOP.txt ] && grep -q 'mask of the repeats' "$T/fh/out/STOP.txt" && echo 0 || echo 1)"
 
@@ -328,7 +335,7 @@ note() {  # note <dir> <box-job.sh> [a creds.env line]: the real arm_result_note
 json.dump([{"title": "logs in with %s" % v, "status": "unexpected"} for v in ("Dummy!Lines@2026", "DummySeedAbcdefghij0123456789KLMNOPqrstu", "Dummy?Creds#77", "Dummy!Env@2026x")], open(sys.argv[1], "w"))' "$1/out/results-wp.json"
   (
     export AWS_SECRET_ACCESS_KEY='Dummy!Env@2026x'
-    ROOT=$1; O=$1/out; S=$here
+    ROOT=$1; O=$1/out; S=$B
     log() { echo "$*" >> "$ROOT/log"; }
     eval "$(JOB=$2 fn arm_result_note)"
     arm_result_note wp 118
