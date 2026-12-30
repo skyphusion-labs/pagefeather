@@ -605,12 +605,19 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		if (blind !== null) throw new Error(`table ${blind} has a foreign key action and no rowid: the rows it changes cannot be put back`);
 		// A trigger of the site (ON UPDATE CURRENT_TIMESTAMP) must not run over the values that the log puts back: what it
 		// wrote in the request is in the log itself. It also keeps the log of one statement to that statement and its actions.
-		const triggers = [...db.exec("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name NOT LIKE '\\_wp\\_undo\\_%' ESCAPE '\\'").raw()];
-		for (const [name] of triggers) db.exec(`DROP TRIGGER ${sqlId(name)}`);
+		const triggers = [...db.exec("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY rowid").raw()];
+		const isSite = ([name]) => !/^_wp_undo_/i.test(name);
+		const tables = new Set(triggers.filter(isSite).map(([, table]) => String(table).toLowerCase()));
+		for (const [name] of triggers.filter(isSite)) db.exec(`DROP TRIGGER ${sqlId(name)}`);
 		setActive(db, true);
 		for (const row of rows) replayRow(db, row, 0);
 		setActive(db, false);
-		for (const [, sql] of triggers) db.exec(sql);
+		// SQLite runs the newest trigger of a table first, and the log is right only in the order that it had: a site trigger
+		// that moves in front of the undo trigger makes the next rollback keep the write. So every trigger of such a table is
+		// made again, the undo triggers too, in the order before.
+		const again = triggers.filter(([, table]) => tables.has(String(table).toLowerCase()));
+		for (const [name] of again.filter((t) => !isSite(t))) db.exec(`DROP TRIGGER ${sqlId(name)}`);
+		for (const [, , sql] of again) db.exec(sql);
 	}
 	function replayRow(db, [stmt, id, , move], depth) {
 		ownEffect(db, () => runRow(db, stmt, id), depth);

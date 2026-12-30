@@ -2815,6 +2815,31 @@ test('#5194 a trigger of the site does not run over the values that the replay p
 	assert.equal(fkCount(s.db, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name = 'touched'"), 1);
 });
 
+test('#5194 the triggers keep their order, so the next rollback gives back every value too', () => {
+	const s = fkSite([
+		...orphanSchema('ON DELETE CASCADE'),
+		'ALTER TABLE chi ADD COLUMN t TEXT',
+		"CREATE TRIGGER touched AFTER UPDATE ON chi BEGIN UPDATE chi SET t = 'now' WHERE rowid = NEW.rowid; END",
+	], ORPHANS);
+	const before = dump(s.db, FK_TABLES);
+	const order = () => {
+		const byTable = {};
+		for (const [name, t] of s.db.exec("SELECT name, tbl_name FROM sqlite_master WHERE type = 'trigger' ORDER BY rowid").raw()) (byTable[t] ||= []).push(name);
+		return byTable;
+	};
+	const { u, logs } = isolate();
+	for (const req of ['r1', 'r2']) {
+		u.arm(s.db, req);
+		run(u, s.db, "UPDATE chi SET v = 'mine' WHERE id = 1");
+		const made = order();
+		assert.equal(made.chi[0], 'touched', 'the undo triggers are newer than the trigger of the site');
+		u.rollbackFrame(s.db, s.storage);
+		assert.deepEqual(order(), made, req);
+		assert.deepEqual(dump(s.db, FK_TABLES), before, req);
+	}
+	assert.deepEqual(notRepaired(logs), []);
+});
+
 test('#5194 a nearly full database: the rollback or the next recovery puts the request back', async () => {
 	const s = fkSite(orphanSchema('ON DELETE CASCADE'), ["INSERT INTO chi VALUES (2, 9, printf('%.*c', 200000, 'x'))"]);
 	const before = dump(s.db, FK_TABLES);
