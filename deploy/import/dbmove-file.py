@@ -97,7 +97,10 @@ def from_sqlite(src, out):
         for kind, name, sql in tables + early:
             line({"sql": sql}, f"{kind} {name}")
         for _, name, _ in tables:
-            cur = con.execute(f"SELECT * FROM {quote_id(name)}")
+            # A generated column takes no value: SQLite refuses it in an INSERT (pagefeather#5147).
+            info = con.execute(f"PRAGMA table_xinfo({quote_id(name)})").fetchall()
+            stored = [quote_id(bytes(c[1]).decode()) for c in info if not c[6]]
+            cur = con.execute(f"SELECT {'*' if len(stored) == len(info) else ', '.join(stored)} FROM {quote_id(name)}")
             cols = [d[0] for d in cur.description]
             insert = f"INSERT INTO {quote_id(name)} ({', '.join(map(quote_id, cols))}) VALUES "
             for i, row in enumerate(cur):

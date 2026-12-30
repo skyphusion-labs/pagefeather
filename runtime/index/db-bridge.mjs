@@ -495,11 +495,12 @@ const taggedColumn = (id) => `CASE typeof(${id}) WHEN 'integer' THEN 'n'||${id} 
 // The rows of one page. The CTE has one reference, so SQLite reads the table through it and does not copy it. Its
 // name must not be the name of the table, which would make it refer to itself.
 // With bytes, a TEXT value of those columns comes as a BLOB of its stored bytes (see readPage).
-function pageSelect(table, width, bytes) {
+// stored is the columns that are read: '*', or a list without the generated columns (#5147).
+function pageSelect(table, width, bytes, stored = '*') {
 	const cte = table.toLowerCase() === '_pf_page' ? '_pf_rows' : '_pf_page';
 	const alias = Array.from({ length: width }, (_, i) => `c${i}`);
 	const column = (id, i) => (bytes?.has(i) ? `CASE typeof(${id}) WHEN 'text' THEN CAST(${id} AS BLOB) ELSE ${taggedColumn(id)} END` : taggedColumn(id));
-	return `WITH ${cte}(${alias.join(',')}) AS (SELECT * FROM ${quoteId(table)}) SELECT ${alias.map(column).join(', ')} FROM ${cte} LIMIT ? OFFSET ?`;
+	return `WITH ${cte}(${alias.join(',')}) AS (SELECT ${stored} FROM ${quoteId(table)}) SELECT ${alias.map(column).join(', ')} FROM ${cte} LIMIT ? OFFSET ?`;
 }
 // #5156: D1 and the Durable Object give a TEXT value that is not valid UTF-8 as a string with U+FFFD in place of the
 // bad bytes, and CAST(x AS BLOB) gives the bytes as they are stored. A row with such a string is read a second time,
@@ -555,24 +556,24 @@ function nextGroup(rows, start, budget) {
 	return [from, end, columns];
 }
 // Returns null, or { column, changed } for the first group that does not agree.
-async function readStoredText(q, name, width, off, rows, budget) {
+async function readStoredText(q, name, width, off, rows, budget, stored) {
 	for (let group = nextGroup(rows, 0, budget); group; group = nextGroup(rows, group[1], budget)) {
 		const [from, end, columns] = group;
 		const window = [end - from, off + from];
-		const again = (await q(pageSelect(name, width, columns), window)).rows;
+		const again = (await q(pageSelect(name, width, columns, stored), window)).rows;
 		const column = again.length === end - from ? takeStoredText(rows, from, again, columns) : columns.values().next().value;
 		if (column === null) continue;
 		// A write on D1 between the two reads does this too. Read once more as the first time, to tell which it was.
-		const now = (await q(pageSelect(name, width), window)).rows;
+		const now = (await q(pageSelect(name, width, null, stored), window)).rows;
 		const changed = now.length !== end - from || now.some((row, r) => row.some((v, i) => !sameCell(v, rows[from + r][i])));
 		return { column, changed };
 	}
 	return null;
 }
-export async function readPage(q, name, columns, off, budget = READ_AGAIN) {
+export async function readPage(q, name, columns, off, budget = READ_AGAIN, stored = '*') {
 	for (let attempt = 0; ; attempt++) {
-		const { rows } = await q(pageSelect(name, columns.length), [DUMP_PAGE, off]);
-		const bad = await readStoredText(q, name, columns.length, off, rows, budget);
+		const { rows } = await q(pageSelect(name, columns.length, null, stored), [DUMP_PAGE, off]);
+		const bad = await readStoredText(q, name, columns.length, off, rows, budget, stored);
 		if (!bad) return rows;
 		// One more try, then stop: no value goes out changed.
 		if (attempt) {
@@ -637,13 +638,15 @@ export async function dumpTo(writer, env, from, dbState, progress = () => true, 
 		for (const [, , sql] of early) await line({ sql });
 		let total = 0;
 		for (const [, name] of tables) {
-			// The column names. One row comes back for an empty table too (a row of NULLs), so D1 has a row to name them
-			// from; it can read the values of one row. The table is named directly: through a subquery, SQLite renames a
-			// column "true" or "false" to column2. Do not use ON 0, it reads every row.
-			const { columns } = await q(`SELECT x.* FROM (SELECT 1) LEFT JOIN ${quoteId(name)} AS x ON 1 LIMIT 1`);
+			// The columns, also of an empty table. A generated column takes no value: the target computes it again, and
+			// SQLite refuses it in an INSERT (#5147). hidden is the 7th field of table_xinfo.
+			const info = (await q(`PRAGMA table_xinfo(${quoteId(name)})`)).rows;
+			const columns = info.filter((c) => !Number(c[6])).map((c) => c[1]);
 			const quoted = columns.map(quoteId);
+			// '*' when no column is left out, so that SQLite reads such a table as before.
+			const stored = columns.length === info.length ? '*' : quoted.join(', ');
 			for (let off = 0; ; off += DUMP_PAGE) {
-				const rows = await readPage(q, name, columns, off);
+				const rows = await readPage(q, name, columns, off, READ_AGAIN, stored);
 				for (const row of rows) {
 					const params = [];
 					const values = Array.from(row, (cell) => {

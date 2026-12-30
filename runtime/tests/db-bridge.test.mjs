@@ -430,11 +430,11 @@ test('#5084 columns named "true" and "False" keep their names and values, in a f
 		src.db.exec("INSERT INTO full VALUES (7, 'no', 9223372036854775807), ('yes', NULL, x'00ff')");
 		const run = src.db.exec;
 		const names = [];
-		src.db.exec = (sql, ...params) => { if (sql.startsWith('SELECT x.*')) names.push(sql); return run(sql, ...params); };
+		src.db.exec = (sql, ...params) => { if (sql.startsWith('PRAGMA table_xinfo')) names.push(sql); return run(sql, ...params); };
 		const text = await dumpText(src, from);
 		assert.ok(!text.includes('column2') && !text.includes('"error"'), `${from}: ${text}`);
-		// Without LIMIT 1, or with ON 0, the query for the column names reads the whole table.
-		assert.deepEqual(names.map((n) => n.endsWith(' ON 1 LIMIT 1')), [true, true], names.join('; '));
+		// The column names come from the schema, not from a read of the table.
+		assert.equal(names.length, 2, names.join('; '));
 		const dst = fakeSql();
 		importInto(dst.db, dst.storage, text, false, false);
 		for (const table of ['full', 'empty']) {
@@ -1041,6 +1041,27 @@ test('#5156 rows that change between the reads: the message says to run the expo
 	};
 	const last = JSON.parse((await dumpText(src)).trimEnd().split('\n').at(-1));
 	assert.equal(last.error, 'table t, column a: its rows changed while the export read them; run the export again');
+});
+
+test('#5147 a table with a generated column dumps and restores, from both stores', async () => {
+	for (const from of ['do', 'd1']) {
+		const src = fakeSql();
+		src.raw.exec(`CREATE TABLE g (a INTEGER, "true" TEXT, s INTEGER GENERATED ALWAYS AS (a * 2) STORED, v TEXT AS ("true" || '!') VIRTUAL, z);
+			CREATE UNIQUE INDEX g_s ON g (s);
+			INSERT INTO g (a, "true", z) VALUES (1, 'one', x'00ff'), (2, CAST(x'41C3' AS TEXT), NULL),
+				(3, CAST(x'410042' AS TEXT), NULL), (4, CAST(x'C3280041' AS TEXT), x'00');`);
+		src.raw.exec('CREATE TABLE e (a INTEGER, s INTEGER AS (a) STORED)');
+		const text = await dumpText(src, from);
+		const inserts = text.split('\n').filter((l) => l.includes('INSERT INTO'));
+		assert.equal(inserts.length, 4);
+		// Rows 2 and 4 hold bytes that are not UTF-8: the second read takes them without the generated columns (#5156).
+		assert.deepEqual(inserts.map((l) => l.includes('CAST(? AS TEXT)')), [false, true, false, true], from);
+		assert.ok(inserts.every((l) => JSON.parse(l).sql.startsWith('INSERT INTO "g" ("a", "true", "z") VALUES')), from);
+		const q = 'SELECT a, hex("true"), typeof("true"), s, hex(v), hex(z) FROM g ORDER BY a';
+		const got = load(text);
+		assert.deepEqual(stored(got, q), stored(src, q), from);
+		assert.deepEqual(stored(got, 'SELECT COUNT(*) FROM e'), ['0'], from);
+	}
 });
 
 test('#5156 a definition with bytes that are not UTF-8 stops the export, and a stored U+FFFD does not', async () => {
