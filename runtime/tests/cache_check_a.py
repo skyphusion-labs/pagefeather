@@ -172,21 +172,27 @@ def _run(o, made, chk, skip, N, W, READERS, BURST, T, arm, expect_red, mutant, c
     prod_path = f"/?rest_route=/wc/v3/products/{qid}"
     body_re = re.compile(rf"CC{T}mainbody-(\d+)")
 
-    def read_post(opn):
-        r = get(opn, post_path)
+    def post_value(r):
         m = body_re.search(body(r))
-        return r, (int(m.group(1)) if m else None)
+        return int(m.group(1)) if m else None
 
-    def read_meta(opn):
-        r = get(opn, prod_path)
+    def meta_value(r):
         dd = _json(body(r)) or {}
         for m in dd.get("meta_data") or []:
             if m.get("key") == "cc_counter":
                 try:
-                    return r, int(m.get("value"))
+                    return int(m.get("value"))
                 except Exception:
-                    return r, None
-        return r, None
+                    return None
+        return None
+
+    def read_post(opn):
+        r = get(opn, post_path)
+        return r, post_value(r)
+
+    def read_meta(opn):
+        r = get(opn, prod_path)
+        return r, meta_value(r)
 
     # --- warm: many concurrent reads so that several isolates hold the post and the meta
     w1 = burst(anon, post_path, BURST * 2) + burst(o, prod_path, BURST * 2)
@@ -367,15 +373,12 @@ def _run(o, made, chk, skip, N, W, READERS, BURST, T, arm, expect_red, mutant, c
     check("A9 no persistent cache hit for users, comments, sessions or WooCommerce cart, order, stock and price groups", not bad, f"groups seen {len(SEEN)}; offending {bad or 'none'}")
     skip("A9 cart and stock never from the SQL cache", "the SQL cache (#296 step 2) is not built; the check reads per-table hit counts when x-oc-stats has a sql section", fixed=True)
 
-    # --- A10 arms
+    # --- A10 arms (TM-AB1210-ERNST: x-oc-off gives the same answers, with zero cache hits)
     off = {"x-oc-off": "1"}
     p_off = burst(anon, post_path, BURST, off) + burst(o, prod_path, BURST, off)
     total_hits = sum(int(n) for r in p_off for k, n in (stats_of(r).get("groups") or {}).items() if k.endswith(".hit"))
-    cur_p = [read_post(anon)[1] for _ in range(4)]
-    off_p = [body_re.search(body(r)) and int(body_re.search(body(r)).group(1)) for r in burst(anon, post_path, 4, off)]
     check("A10 x-oc-off reads bypass the cache: zero cache hits", total_hits == 0, f"hits {total_hits}")
-    # the same-answers half is a stale-read test (a cached read that differs from the uncached one): in an A11 run it is the experiment
-    chk("A10 x-oc-off gives the same answers as cached reads", len(set(cur_p + off_p)) == 1, f"values {sorted(set(map(str, cur_p + off_p)))}", sensitive=True)
+    _a10_same(o, anon, chk, check, N, BURST, pid, qid, mid, T, post_path, prod_path, post_value, meta_value)
     if arm in ("on", "off"):
         check(f"A10 arm L2={arm} ran (run again with the other value)", True)
     else:
@@ -394,6 +397,51 @@ def _run(o, made, chk, skip, N, W, READERS, BURST, T, arm, expect_red, mutant, c
               f"A3 {a3} red-from-stale {red3}; A4 {a4} red-from-leak {red4}" + ("" if a12 is None else f"; A12 {a12} red-from-stale {red12}"))
     else:
         skip("A11", "run against a site with the bump off and A11_EXPECT_RED=1 (the switch lands with the #2153 cache change); the stand-in mutant runs in runtime/tests/cache-check-a-test.py", fixed=True)
+
+
+def _a10_same(o, anon, chk, check, N, BURST, pid, qid, mid, T, post_path, prod_path, post_value, meta_value):
+    # The same answers with the cache on and off, for posts and post_meta. (Options: A12 compares each cached read with the cache-off
+    # read.) A3 does not hold this: it takes no cache-off read, and it does not ask which isolates read after the LAST write.
+    # So: read the old value, write a new one, and read it again from at least N of the SAME isolates. The isolate that wrote drops its
+    # own entry, so of N at least N-1 still hold the old one: on a site that serves old data the result does not depend on which
+    # isolate a read reaches (skyphusion-labs/pagefeather#5056). Fewer than N is a FAIL, never a pass.
+    name = "A10 x-oc-off gives the same answers as cached reads"
+    new = 901   # above the counters of A3 and the value of A8
+    off = {"x-oc-off": "1"}
+    surfaces = (("post", anon, post_path, post_value), ("post_meta", o, prod_path, meta_value))
+    before = {}
+    for kind, opn, path, value in surfaces:
+        rs = burst(opn, path, BURST * 2) + burst(opn, path, BURST * 2)
+        before[kind] = {iso_of(r) for r in rs if iso_of(r) and value(r) not in (None, new)}
+    writes = [rest(o, f"/wp/v2/posts/{pid}", {"content": f"CC{T}mainbody-{new}"}, method="PUT"),
+              rest(o, f"/wc/v3/products/{qid}", {"meta_data": [{"id": mid, "key": "cc_counter", "value": str(new)}]}, method="PUT")]
+    werr = sum(1 for w in writes if w["code"] != 200)
+    broken, stale, seen = werr, 0, []
+    if werr:
+        seen.append(f"writes that failed {werr}")
+    for kind, opn, path, value in surfaces:
+        wrong = sum(1 for r in burst(opn, path, 4, off) if value(r) != new)   # the database's answer must be what was written
+        same, unread, reads = set(), 0, 0
+        for _ in range(5):   # more reads until N of the isolates that held the old value have answered; every read is judged
+            for r in burst(opn, path, BURST * 2):
+                v = value(r)
+                reads += 1
+                if v is None:
+                    unread += 1
+                    continue
+                stale += v != new
+                if iso_of(r) in before[kind]:
+                    same.add(iso_of(r))
+            if len(same) >= N:
+                break
+        broken += wrong + unread + (len(same) < N)
+        seen.append(f"{kind}: {reads} cached reads, unreadable {unread}, cache-off reads without the new value {wrong} of 4, "
+                    f"isolates that read the old value and then read again {len(same)} (need {N})")
+    detail = f"stale {stale}; " + "; ".join(seen)
+    if broken:
+        check(name, False, detail)   # the experiment did not run: never an expected red
+    else:
+        chk(name, stale == 0, detail, sensitive=True)
 
 
 def _a12(o, chk, check, skip, N, W, BURST, T, cache_on, info):
