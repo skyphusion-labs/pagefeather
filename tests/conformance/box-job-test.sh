@@ -3352,7 +3352,7 @@ printf 'import time\ntime.sleep(25)\n' > "$T/bl-stubconf/boxlog_ship.py"   # ign
 bl_timed() {  # bl_timed <name> <script>: run the stub-shipper job; prints elapsed seconds
   local R=$T/$1 t0; bl_serve "$1"; mkroot "$R" "$T/bl-stubconf"; printf 'NAMESPACE=%s\n' "$BLSTEM" >> "$R/creds.env"
   printf 'BOXLOG_TOKEN=%s\nBOXLOG_URL=http://127.0.0.1:%s\n' "$BLTOK" "$BLPORT" >> "$R/creds.env"; bl_body "$R"
-  t0=$(date +%s); run "$R" "$2" "BOXLOG_TEST_BASE=http://127.0.0.1:$BLPORT"; echo $(( $(date +%s) - t0 ))
+  t0=$(date +%s); run "$R" "$2" "BOXLOG_TEST_BASE=http://127.0.0.1:$BLPORT"; echo $(( $(date +%s) - t0 )); kill "${BLPIDS##* }" 2>/dev/null   # this runs in $( ), so the loop below never sees the pid
 }
 BLT=$(bl_timed bl-hung "$here/box-job.sh")
 ok "BL14: a shipper that ignores stream.stop: the job still exits with its real rc in under 15 s (took ${BLT} s)" "$([ "$BLT" -lt 15 ] && [ "$(cat "$T/bl-hung/rc")" = "$BLRC_LIVE" ] && echo 0 || echo 1)"
