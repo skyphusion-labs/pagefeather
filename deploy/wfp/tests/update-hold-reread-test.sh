@@ -74,7 +74,7 @@ curl_cfg() {
 }
 H
 for n in $(grep -hoE '^[a-z_0-9]+\(\)' "$WFP/lib.sh" "$WFP/kind-a.sh" "$WFP/../lib/remote-packs.sh" "$WFP/../lib/provider.sh" "$SITE" | tr -d '()' | sort -u); do
-  case "$n" in update_one_inner|update_hold_same|update_mark_before_upload|update_mark_again|update_mark_value|restore_one|update_upload_reasons|update_inputs_check|content_inputs_set|live_build_once|build_field|curl_cfg|print_restore_help) continue ;; esac
+  case "$n" in update_one_inner|update_hold_same|update_mark_before_upload|update_mark_again|update_mark_value|restore_one|update_upload_reasons|update_inputs_check|content_inputs_set|live_build_once|build_field|curl_cfg|print_restore_help|content_id|staged_build_id|upload_has_content) continue ;; esac
   printf '%s() { __stub %s "$@"; }\n' "$n" "$n"
 done
 awk '/^update_hold_same\(\)/,/^}/' "$SITE"
@@ -85,7 +85,7 @@ awk '/^update_mark_before_upload\(\)/,/^}/' "$SITE"
 awk '/^update_mark_again\(\)/,/^}/;/^update_mark_value\(\)/,/^}/' "$SITE"
 grep '^CONTENT_MARK=' "$WFP/lib.sh"
 awk '/^restore_one\(\)/,/^}/' "$SITE"
-awk '/^update_upload_reasons\(\)/,/^}/;/^update_inputs_check\(\)/,/^}/;/^content_inputs_set\(\)/;/^live_build_once\(\)/,/^}/;/^build_field\(\)/,/^}/' "$WFP/lib.sh"
+awk '/^update_upload_reasons\(\)/,/^}/;/^update_inputs_check\(\)/,/^}/;/^content_inputs_set\(\)/;/^content_id\(\)/;/^staged_build_id\(\)/;/^upload_has_content\(\)/;/^live_build_once\(\)/,/^}/;/^build_field\(\)/,/^}/' "$WFP/lib.sh"
 printf '%s\n' "$body"
 } > "$T/h.sh"
 cat > "$T/snapshot.py" <<'PY'
@@ -106,9 +106,11 @@ run() {
   if [ -z "${NEXT:-}" ]; then
     d=$(mktemp -d "$T/r.XXXXXX"); mkdir -p "$d/app/build" "$d/w"
     printf '%s' "${START_MAP:-}" > "$d/map"; printf '%s' "${START_STATE:-}" > "$d/state"
-    printf build-A > "$d/live"; printf build-A > "$d/ebuild"; printf '%s' "${START_HASH-hash-A}" > "$d/ehash"
+    printf '%s' "${START_LIVE:-${START_BUILD:-build-A}}" > "$d/live"; printf '%s' "${START_BUILD:-build-A}" > "$d/ebuild"; printf '%s' "${START_HASH-hash-A}" > "$d/ehash"
   fi
   : > "$d/calls"; rm -f "$d/unread"
+  # STAGED: the build that is in $APP/build before the run (BUILD=0 uploads it).
+  [ -z "${STAGED:-}" ] || printf 'export default "%s";\n' "$STAGED" > "$d/app/build/build-id.js"
   # The Worker upload: the first deploy of a run is the new build, the second the rollback.
   cat > "$d/wr" <<'WR'
 #!/bin/bash
@@ -329,6 +331,24 @@ run KIND_T=a VERIFY_RC=1 HOLD_ON=rbupload
 ok "kind a: a hold before the rollback record apply stops it (rc $RC)" "$([ "$(n '^upload$')" = 2 ] && [ "$(n '^tfr site apply')" = 1 ] && [ "$(says 'update STOPPED before the rollback record apply')" = 1 ] && [ "$RC" != 0 ] && echo 1 || echo 0)"
 help=$(bash -c "$(awk '/^print_restore_help\(\)/,/^}/' "$WFP/lib.sh"); SITE_KIND=a print_restore_help shop https://h bkt k" 2>&1)
 ok "kind a: the printed help names only the apply that clears the hold" "$(printf '%s' "$help" | grep -qF -- '-var data_hold=' && ! printf '%s' "$help" | grep -qE 'site restore|dbrestore' && echo 1 || echo 0)"
+
+# #5215: with BUILD=0 the staged build id says whether the run has content, not the content inputs of the run.
+S=build-S-c1a2b3c4d
+for k in b-dosql a; do
+  STAGED=$S run KIND_T=$k BUILD=0 VERIFY_RC=4
+  ok "kind $k #5215 A: a staged content build with no content input is marked before its upload (rc $RC)" "$([ "$RC" = 4 ] && [ "$(cat "$d/live")" = "$S" ] && [ "$(ent)" = "build-A/$Z" ] && echo 1 || echo 0)"
+  NEXT=1 run KIND_T=$k TREE=build-A HASH=hash-A
+  ok "kind $k #5215 A: ...the next plain update is refused (rc $RC)" "$([ "$RC" = 2 ] && [ "$(n '^upload$')" = 0 ] && [ "$(says 'was STARTED by an earlier update and not verified')" = 1 ] && echo 1 || echo 0)"
+  STAGED=$S NEXT=1 run KIND_T=$k BUILD=0
+  ok "kind $k #5215 A: ...and the same BUILD=0 command goes on (rc $RC)" "$([ "$RC" = 0 ] && [ "$(n '^upload$')" = 1 ] && [ "$(cat "$d/live")" = "$S" ] && echo 1 || echo 0)"
+  START_BUILD=$S STAGED=build-P run KIND_T=$k BUILD=0 PLUGINS=x
+  ok "kind $k #5215 B: recorded content inputs and a staged plain build over a content build: refused (rc $RC)" "$([ "$RC" = 2 ] && [ "$(n '^upload$')" = 0 ] && [ "$(n '^tfr site apply')" = 0 ] && [ "$(says "the recorded build $S was made with content inputs")" = 1 ] && [ "$(says 'BUILD=0: the staged build id decides')" = 1 ] && echo 1 || echo 0)"
+  START_BUILD=$S STAGED=build-P run KIND_T=$k BUILD=0 PLUGINS=x ALLOW_PLAIN_BUILD=1
+  ok "kind $k #5215 B: ...ALLOW_PLAIN_BUILD=1 keeps its meaning (rc $RC)" "$([ "$RC" = 0 ] && [ "$(n '^upload$')" = 1 ] && echo 1 || echo 0)"
+  # The entry has no hash and a plain recorded id, and the site reports a content build: only the live id can tell.
+  START_HASH= START_LIVE=$S run KIND_T=$k
+  ok "kind $k: the live build id alone refuses a plain update (rc $RC)" "$([ "$RC" = 2 ] && [ "$(n '^upload$')" = 0 ] && [ "$(says "the live build $S was made with content inputs")" = 1 ] && echo 1 || echo 0)"
+done
 
 # The build that the live site reports (#5089): an update that stopped after its upload leaves a newer build live than the
 # entry records. A plain update must not put stock WordPress over it.

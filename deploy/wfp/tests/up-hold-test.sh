@@ -68,6 +68,7 @@ case "$1" in
     case "$*" in
       "output -raw kv_namespace_id") printf kv1 ;;
       "output -raw hostname") [ -z "${TF_HOSTNAME:-}" ] || printf '%s' "$TF_HOSTNAME" ;;
+      "output -raw spike_token") printf tok ;;
       "output -raw hyperdrive_id") if [ "${TF_KIND:-}" = a ] || [ -n "${TF_HD:-}" ]; then printf 0123456789abcdef0123456789abcdef; fi ;;
       "output -raw data_hold")
         case "${TF_HOLD:-}" in
@@ -94,6 +95,21 @@ esac
 exit 0
 SH
 chmod +x "$T/bin/terraform"
+# curl: the site itself is https, and no run may reach a real host. $LIVE is the build id that /_build reports (unset: no
+# answer), $STORE the Store API code. Every other URL (the stand-in API) goes to the real curl.
+cat > "$T/bin/curl" <<SH
+#!/bin/sh
+for a in "\$@"; do case "\$a" in
+  https://*/_build|https://*/_cron-build) [ -n "\${LIVE:-}" ] || exit 7; printf '{"build":"%s","worker":"%s"}' "\$LIVE" "\$LIVE"; exit 0 ;;
+  https://*wc/store/v1*) printf '%s' "\${STORE:-404}"; exit 0 ;;
+  https://*) exit 7 ;;
+esac; done
+exec $(command -v curl) "\$@"
+SH
+chmod +x "$T/bin/curl"
+mkdir -p "$T/root/runtime/build"
+staged() { printf 'export default "%s";\n' "$1" > "$T/root/runtime/build/build-id.js"; }
+staged build-P
 
 # run <script> <args>, with TF_* from the caller. OUT is stdout+stderr, RC the exit status.
 EXTRA=()
@@ -192,6 +208,36 @@ ok "half-made kind a: the run with SITE_KIND=a goes on as kind a (rc $RC)" "$([ 
 EXTRA=("${B[@]}" SITE_KIND=a SITE_HD_ID=0123456789abcdef0123456789abcdef)
 entry; TF_WS=yes TF_HOSTNAME=$P TF_HD=1 TF_CD=1 run site.sh up one
 ok "half-made kind a with its Custom Domain made: the apply keeps kind a (rc $RC)" "$([ "$(went_on)" = 1 ] && [ "$(applied '-var kind=a ')" = 1 ] && echo 1 || echo 0)"
+EXTRA=()
+
+# #5208: up uploads the staged build over the site. Over a verified build it runs the inputs check of site update.
+C=build-S-c1a2b3c4d
+Z=0000000000000000000000000000000000000000000000000000000000000000
+ent() { entry "$H" "{\"script\":\"site-one\",\"build\":\"$1\",\"config_hash\":\"$2\"}"; }
+up1() { TF_WS=yes run site.sh up one; }
+ent "$C" h1; staged build-P; up1
+ok "#5208: a plain staged build over a verified content build: refused, nothing changed (rc $RC)" "$([ "$(refused 'made with content inputs')" = 1 ] && [ "$(says 'deploy/wfp/site update one')" = 1 ] && echo 1 || echo 0)"
+ent "$C" h1; staged "$C"; up1
+ok "#5208: a staged content build over it goes on (rc $RC)" "$(went_on)"
+ent build-A h1; staged build-P; EXTRA=(LIVE="$C"); up1
+ok "#5208: the live build has content, the recorded one does not: refused (rc $RC)" "$(refused "the live build $C was made with content inputs")"
+ent "$C" h1; EXTRA=(ALLOW_PLAIN_BUILD=1); up1
+ok "#5208: ALLOW_PLAIN_BUILD=1 lets the plain build over it (rc $RC)" "$(went_on)"
+ent build-A "$Z"; EXTRA=(); up1
+ok "#5208: the content mark refuses a plain up (rc $RC)" "$(refused 'was STARTED by an earlier update and not verified')"
+ent build-A h1; EXTRA=(STORE=200); up1
+ok "#5208: WooCommerce is live and the run does not prime it: refused (rc $RC)" "$(refused 'WooCommerce is active on the live site')"
+ent build-A h1; EXTRA=(STORE=200 WOO_ACTIVE=1); up1
+ok "#5208: ...with WOO_ACTIVE=1 it goes on (rc $RC)" "$(went_on)"
+ent build-A h1; EXTRA=(LIVE=build-A); up1
+ok "#5208: a plain staged build over a verified plain one goes on (rc $RC)" "$(went_on)"
+# A first apply that did not finish: the entry has a build and no hash. The README recovery is to run up again.
+ent build-P ""; EXTRA=(STORE=000); up1
+ok "#5208: an unfinished site with no answer from the site: up goes on (rc $RC)" "$(went_on)"
+ent "$C" ""; EXTRA=(); staged "$C"; up1
+ok "#5208: an unfinished content site with the same staged build goes on (rc $RC)" "$(went_on)"
+ent "$C" ""; staged build-P; up1
+ok "#5208: an unfinished content site with a plain staged build: refused (rc $RC)" "$(refused 'made with content inputs')"
 EXTRA=()
 
 # up.sh stops at the held site and says which. Its site loop, as written, with site.sh refusing.

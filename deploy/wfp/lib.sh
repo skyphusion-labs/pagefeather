@@ -1281,7 +1281,7 @@ update_inputs_check() {
   fi
   for which in recorded live; do
     id=$recorded; [ "$which" = recorded ] || id=$live
-    if [[ "$id" =~ -c[0-9a-f]{8}(-wooprimed)?$ ]]; then
+    if content_id "$id"; then
       echo "the $which build $id was made with content inputs (PLUGINS, THEMES or IMPORT_CONTENT), and this run has none: it would ship stock WordPress without the site's theme, plugins and mu-plugins. Pass the same content inputs, or ALLOW_PLAIN_BUILD=1 to drop them on purpose." >&2
       return 2
     fi
@@ -1302,6 +1302,13 @@ tree_clean_check() {
 }
 # 1 when this run has a content input (the rule content-id.py uses), else 0.
 content_inputs_set() { if [ -n "${PLUGINS:-}${THEMES:-}${IMPORT_CONTENT:-}" ]; then echo 1; else echo 0; fi; }
+# True when a build id ends in a content id (build.sh), so the build was made with content inputs.
+content_id() { [[ "${1-}" =~ -c[0-9a-f]{8}(-wooprimed)?$ ]]; }
+# The id of the build staged in $APP/build, "" when none is staged.
+staged_build_id() { sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js" 2>/dev/null || true; }
+# 1 when the build that this run uploads has content. BUILD=0 uploads the staged build, so its id decides (#5215): the run's
+# inputs can be unset, or be the recorded ones, over a staged build that is not made from them. Else the run's inputs.
+upload_has_content() { if [ "${BUILD-}" != 0 ]; then content_inputs_set; elif content_id "$(staged_build_id)"; then echo 1; else echo 0; fi; }
 # The HTTP code of the site's Store API index (200: WooCommerce active, 404: not), 000 on no answer.
 store_api_code() { curl -q -s -o /dev/null -m 60 -w '%{http_code}' "$1/?rest_route=/wc/store/v1" 2>/dev/null || true; }
 # The recorded build inputs of a site (#379, build_inputs.py): _build/inputs.json and the content
