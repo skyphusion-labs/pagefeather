@@ -173,6 +173,7 @@ def control():
                      ("nested-shape.log", json.dumps({"stdout": json.dumps({"title": "sends password: \x1b[31mPlantedPw1"})})),   # gitleaks:allow (a planted fake)
                      ("deep-escape.log", "\\" + "u005c" * 5 + "u0041"),
                      ("written-value.log", json.dumps({"stdout": json.dumps({"title": written})})),
+                     ("path-shape.log", json.dumps({"stdout": json.dumps({"title": "C:\\dir\\token=\tPlantedPw1"})})),   # gitleaks:allow (a planted fake)
                      ("report-bad.json", '{"title": "a \\q"}'), ("report-clean.json", '{"title": "saves a \\"post\\""}')):
             open(os.path.join(d, n), "w").write(t)
         # #4770: the decoded names of a repeats or summary file. Without failure_rows there is nothing to prove: every repeats file is then a finding.
@@ -218,7 +219,7 @@ def control():
         for n in [k for k in plant if k.startswith("shape-")]:
             if "credential-shape" not in sonly.get(n, []):
                 fails.append("control: the shape layer alone missed %s" % n)
-        for n in [k for k in planted if k.endswith("-shape.json")] + ["results-shape.json", "nested-shape.log"]:
+        for n in [k for k in planted if k.endswith("-shape.json")] + ["results-shape.json", "nested-shape.log", "path-shape.log"]:
             if "credential-shape" not in sonly.get(n, []):
                 fails.append("control: the shape layer alone missed %s" % n)
         for n in planted + ["report-bad.json"]:   # redact.py does not mask an escaped name (repeats.py and summary_box.py do that before this scan)

@@ -264,4 +264,32 @@ for blob in ("authorization:" + " " * 100000, "authorization" + " " * 100000, 'a
     ok("a long run of white space after authorization ends fast %r" % blob[:16], time.process_time() - t0 < 3)
 for text in ("authorization:  Basic  dXNlcg", "authorization :'Basic dXNlcg", 'authorization": "Bearer dXNlcg', "Authorization = \n \" Basic dXNlcg".replace("\\n", "\n")):
     ok("the authorization shape still masks %r" % text, "dXNlcg" not in redact.redact_text(text)[0])
+# #5136: the second reading of JSON text, as a JSON parser reads it. A path before a key hides the key in the reading
+# that keeps the letter escapes. Made values only.
+import html, json, urllib.parse
+V = "MadePw99x"
+for text in ("C:\\dir\\token\t=\t" + V, "C:\\dir\\token=\t" + V, "C:\\dir\\token:\t" + V, "App\\nonce\n= " + V,
+             'x\\name="nonce" value="' + V + '"', "C:\\dir\\t\\u006fken=\x1b[31m" + V):
+    line = json.dumps({"t": text})
+    if "\\u006f" in text:
+        line = '{"t": "C:\\\\dir\\\\t\\u006fken=\\u001b[31m%s"}' % V
+    for levels, blob in enumerate((line, json.dumps({"stdout": line}), json.dumps({"out": json.dumps({"stdout": line})}))):
+        ok("#5136 a key after a path is masked at %d more JSON levels: %r" % (levels, text), V not in redact.mask_text(blob, ())[0])
+for text in ("password=\\q" + V, "password=C:\\" + V + "\\q", "password=\\" + V, "token: \\\\" + V):
+    for blob in (text, json.dumps({"stdout": text})):
+        ok("#5136 a value that starts with a backslash is masked: %r" % blob, V not in redact.mask_text(blob, ())[0])
+for text in ("C:\\dir\\token\\notes.txt", "C:\\Users\\name\\nonce\\x", "the title says a \\password reset", "D:\\a\\token\tfile"):
+    for blob in (text, json.dumps({"t": text})):
+        ok("#5136 an ordinary path is unchanged: %r" % blob, redact.mask_text(blob, ()) == (blob, 0))
+# #5136 point 4: what the writers of a box make of a value with a quote, a backslash or a markup character.
+W = "Mk'd\"e&v<\\x>\u00e9/1"
+escaped = html.escape(W)
+once = urllib.parse.quote(W, safe="")
+for label, form in (("Python repr", repr(W)[1:-1]), ("Python bytes repr", repr(W.encode())[2:-1]),
+                    ("PHP var_export", W.replace("\\", "\\\\").replace("'", "\\'")), ("HTML text", html.escape(W, quote=False)),
+                    ("HTML attribute", escaped), ("PHP htmlspecialchars", escaped.replace("&#x27;", "&#039;")),
+                    ("encodeURIComponent", urllib.parse.quote(W, safe="!'()*")), ("a URL in a URL", urllib.parse.quote(once, safe="")),
+                    ("a URL of JSON text", urllib.parse.quote(json.dumps(W)[1:-1], safe=""))):
+    out, n = redact.mask_text("noise %s noise" % form, redact.all_forms([W]))
+    ok("#5136 a known value is masked as %s" % label, out == "noise *** noise" and n >= 1)
 print("%d failing case(s)" % fails); sys.exit(1 if fails else 0)
