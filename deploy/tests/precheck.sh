@@ -111,8 +111,8 @@ fi
 
 # Two guards on test files (#5058): a test that reads the engine source directly, and an engine test that no
 # workflow names. Same rule: they run unless git says that these paths are as on main.
-if command_inputs_unchanged runtime tests deploy .github/workflows/ci.yml; then
-  echo "skip test file guards: runtime, tests, deploy and ci.yml are as on main"
+if command_inputs_unchanged runtime tests deploy .github/workflows; then
+  echo "skip test file guards: runtime, tests, deploy and the workflows are as on main"
 else
 check "Every engine test is named in a workflow (#1010)" bash tests/ci/engine-tests-wired-test.sh
 check "Engine tests read the engine source through one helper (#1994)" bash tests/ci/engine-src-guard.sh
