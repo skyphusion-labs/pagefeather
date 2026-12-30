@@ -26,7 +26,7 @@ class ScanSources(B4Case):
         for k in ("vultr.key", "box.env", "mint.tok", "sweep.tok"):
             b.INPUTS[k] = "v\n"
         AZ = ".mysql.database.azure.com"
-        self.arm_kinds({"k": {"cf": {}, "azure": azure}}, jobs={"a1": ("mr1214p-b01", JOB_BODY), "a2": ("mr1214p-b02", JOB_BODY)},
+        self.arm_kinds({"k": {"cf": {}, "azure": azure}}, jobs={"a1": ("cqtestp-b01", JOB_BODY), "a2": ("cqtestp-b02", JOB_BODY)},
                        hosts={"a1": "mr1214p-mysql-1" + AZ, "a2": "mr1214p-mysql-2" + AZ} if azure else None)   # two servers bound to boxes of lane p
         if azure:
             for n in ("mr1214p-mysql-1", "mr1214p-mysql-2"):
@@ -224,9 +224,9 @@ class Decision(B4Case):
         if azure:
             p("load_azure_admin", lambda host: {b.AZ_SECRET_KEY: AZPW})
             saved_inner = b.RECEIPT["inner"]
-            b.RECEIPT["inner"] = {"boxes": {"a1": "mr1214p-b01"}, "hosts": {"a1": "rc1212-mysql.mysql.database.azure.com"}}
+            b.RECEIPT["inner"] = {"boxes": {"a1": "cqtestp-b01"}, "hosts": {"a1": "rc1212-mysql.mysql.database.azure.com"}}
         try:
-            res = b.run_job("a1", "mr1214p-b01", "k", {"k": {"cf": {}, "azure": azure}}, b"echo hi\n")
+            res = b.run_job("a1", "cqtestp-b01", "k", {"k": {"cf": {}, "azure": azure}}, b"echo hi\n")
             handed.append(("a1", list(res["files"]) if res["verdict"] == "release" else []))
         finally:
             for k, v in patched.items():
@@ -242,7 +242,7 @@ class Decision(B4Case):
         self.assertEqual(handed, [("a1", files)]); self.assertIsNone(b.HALT["why"])   # the control: clean releases
         for label, res in (("a value hit", (files, 1, {})), ("a pattern family", (files, 0, {"password-assign": 1})), ("a forbidden member", (files, 0, {"forbidden-member": 1})),
                            ("an unsafe member", (files, 0, {"unsafe-member-name": 1})), ("an unreadable archive", (files, 0, {"unreadable-archive": 1})), ("unscannable", (files, 0, {"unscannable": 1}))):
-            os.rmdir(os.path.join(b.S, "results", "mr1214p-b01")) if os.path.isdir(os.path.join(b.S, "results", "mr1214p-b01")) else None
+            os.rmdir(os.path.join(b.S, "results", "cqtestp-b01")) if os.path.isdir(os.path.join(b.S, "results", "cqtestp-b01")) else None
             b.HALT["why"] = None
             handed, _ = self.run_job_with(res)
             self.assertEqual(handed, [("a1", [])], label)   # nothing handed over, box.log included
@@ -306,8 +306,8 @@ class TokenGone(B4Case):
                 if path == self.base + "/verify": return verify, {}
                 return 404, {}
             b.cf = cf
-            b.new_live_tokens("mr1214p-b01")
-            with self.assertRaises(b.Refused, msg=verify) as cm: b.mint_cf("mr1214p-b01", cfg)
+            b.new_live_tokens("cqtestp-b01")
+            with self.assertRaises(b.Refused, msg=verify) as cm: b.mint_cf("cqtestp-b01", cfg)
             self.assertIn("does not verify", str(cm.exception))
             self.assertEqual(b.LIVE["tokens"]["cf"]["id"], self.tid)   # recorded, so the caller's end_box_tokens deletes it
             self.assertIn("box-token-value-xyz", b.LIVE["tokvals"])
@@ -353,7 +353,7 @@ class JobText(B4Case):
             b.RECEIPT["inner"] = {"jobs": {}}
             par.verify_job = lambda *a: True   # the receipt hash is tested elsewhere: this test is about the live server text
             b.mint_box_token = lambda *a, **k: self.fail("a token was minted for a job that names the live server")
-            res = b.run_job("a1", "mr1214p-b01", "k", {"k": {"cf": {}}}, b"mysql -h pf-mysql-test.mysql.database.azure.com\n")
+            res = b.run_job("a1", "cqtestp-b01", "k", {"k": {"cf": {}}}, b"mysql -h pf-mysql-test.mysql.database.azure.com\n")
         finally:
             b.mint_box_token, par.verify_job, b.RECEIPT["inner"] = saved
         self.assertEqual(res["verdict"], "refused"); self.assertIn("live database server", res["rec"]["why"]); self.assertIsNone(b.LIVE["run"])

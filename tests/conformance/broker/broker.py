@@ -28,7 +28,7 @@ from parallel import Refused   # noqa: E402,F401
 
 # ---------- nothing about a lane or an account is a constant here (MUST 1): configure_round() sets these from config.py and the environment ----------
 BOX = os.path.normpath(os.path.join(HERE, "..", "..", "..", "tools", "box", "box.py"))   # the product's own box driver, unchanged from main
-SPRINT = par.SPRINT                                # mr1214
+SPRINT = None                                      # the round tag, set by configure_lane; there is no default sprint (#4779)
 LANES = None                                       # the parsed lanes of the round (config.lanes)
 INPUTS = {}                                        # the secrets and plan data passed in (configure_round); never a file
 RUN_ROOT = S = LANE = PREFIX = None
@@ -356,10 +356,7 @@ def lane_azure_hosts():
 
 def azure_admin_names():
     """The azure-admin-<server>.env inputs that are present: exactly the names of the host set, never a glob."""
-    hosts = par.SPRINT_AZURE_HOSTS
-    if SPRINT == par.SPRINT:
-        hosts = hosts | {par.LEGACY_LATENCY_HOST}
-    return [n for n in (azure_admin_name(h) for h in sorted(hosts)) if inp_has(n)]
+    return [n for n in (azure_admin_name(h) for h in sorted(par.SPRINT_AZURE_HOSTS)) if inp_has(n)]
 
 
 # ---------- HTTP ----------
@@ -2773,10 +2770,12 @@ REVOKED = set()   # stems whose exact token name was absent on a fresh list in T
 
 
 def _stem_of_lane(stem):
-    """The stem is a box stem of THIS configured lane, in the fixed grammar of a live round (cq<4><lane>-bNN) or the legacy test tag. Raises Refused."""
-    if not isinstance(stem, str) or not par.STEM_RE.fullmatch(stem) or PREFIX is None or not stem.startswith(PREFIX):
+    """The stem is a box stem of THIS configured lane, in the fixed grammar of a live round (cq<4><lane>-bNN). Raises Refused, also when no round is configured."""
+    if PREFIX is None:
+        raise Refused("no round is configured (configure_round): no box can be created, released or read")
+    if not isinstance(stem, str) or not par.STEM_RE.fullmatch(stem) or not stem.startswith(PREFIX):
         raise Refused("%r is not a box stem of lane %s" % (str(stem)[:24], PREFIX))
-    if SPRINT != par.SPRINT and not par.OWNED_STEM_RE.fullmatch(stem):
+    if not par.OWNED_STEM_RE.fullmatch(stem):
         raise Refused("stem %r is outside the owned grammar" % (stem[:24],))
     return stem
 
@@ -3339,7 +3338,7 @@ def scan_main(path):
 SYN_LEAD = {"p": "1" * 32, "res": "2" * 32, "zone": "3" * 32}
 
 
-def synthetic_lanes_obj(root=None, tag="mr1214"):
+def synthetic_lanes_obj(root=None, tag="cqtest"):
     """A lanes object (schema 2) with fake ids: lanes p and w and the declared user l on ONE account, a results account that is no lane, a zone on lane p only (the shape of config.lanes_obj;
     no real id, path or name). The selftest and the unit tests parse it with par.parse_lanes. `root` is ignored (the run root is an argument of the round, never a lanes field)."""
     a, r, z = SYN_LEAD["p"], SYN_LEAD["res"], SYN_LEAD["zone"]
@@ -3598,35 +3597,34 @@ def selftest(quiet=False):
         configure_lane(_lanes, "p")
         _o2 = synthetic_lanes_obj(os.path.join(tmp, "run2"))   # a second lane account: the results account may not be ANY lane's account, not only this lane's
         _o2["accounts"]["4" * 32] = {"token_shape": "account", "zone_id": None}
-        _o2["lanes"]["x"] = {"account": "4" * 32, "prefix": "mr1214x-", "max_boxes": 4, "parallel": 1, "zone": False}
-        _o2["results"]["buckets"]["x"] = "mr1214x-results"
+        _o2["lanes"]["w"]["account"] = "4" * 32
         _l2 = par.parse_lanes(_o2)
         try:
             globals()["LANES"] = _l2; globals()["RESULTS_ACCT"] = "4" * 32
             raises("results: the results account is the account of ANOTHER lane", assert_split)
         finally:
             configure_lane(_lanes, "p")
-        for _bad in ("mr1214w-results", "mr1214p-results2", "rc1212-box-results"):
+        for _bad in ("cqtestw-results", "cqtestp-results2", "rc1212-box-results"):
             try:
                 globals()["RESULTS_BUCKET"] = _bad
                 raises("results: the bucket %s is not this lane's own" % _bad, assert_split)
             finally:
                 configure_lane(_lanes, "p")
         red("results: the lane's own bucket passes (the control for the three above)", assert_split() is True)
-        raises("results: _sign with the accounts equal", lambda: (globals().__setitem__("RESULTS_ACCT", JOB_ACCT), _sign("GET", "/" + RESULTS_BUCKET, {"prefix": "box/mr1214p-b01/"}, "https://x.r2.cloudflarestorage.com", "k", "s", stem="mr1214p-b01"))[1])
+        raises("results: _sign with the accounts equal", lambda: (globals().__setitem__("RESULTS_ACCT", JOB_ACCT), _sign("GET", "/" + RESULTS_BUCKET, {"prefix": "box/cqtestp-b01/"}, "https://x.r2.cloudflarestorage.com", "k", "s", stem="cqtestp-b01"))[1])
         configure_lane(_lanes, "p")
-        raises("results: a declared user on the results account is refused at parse", lambda: par.parse_lanes(dict(synthetic_lanes_obj(os.path.join(tmp, "run")), declared={"l": {"account": SYN_LEAD["res"], "prefix": "mr1214l-", "parallel": 1, "owner": "#2549"}})))
+        raises("results: a declared user on the results account is refused at parse", lambda: par.parse_lanes(dict(synthetic_lanes_obj(os.path.join(tmp, "run")), declared={"l": {"account": SYN_LEAD["res"], "prefix": "cqtestl-", "parallel": 1, "owner": "#2549"}})))
         configure_lane(_lanes, "p")
         ep = "https://%s.r2.cloudflarestorage.com" % RESULTS_ACCT
         red("results: the right endpoint and bucket pass", check_results_target(ep, RESULTS_BUCKET) is True)
         raises("results: the endpoint is the job account", lambda: check_results_target("https://%s.r2.cloudflarestorage.com" % JOB_ACCT, RESULTS_BUCKET))
-        raises("results: the wrong bucket", lambda: check_results_target(ep, "mr1214w-results"))
+        raises("results: the wrong bucket", lambda: check_results_target(ep, "cqtestw-results"))
         raises("results: the old bucket name", lambda: check_results_target(ep, "rc1212-box-results"))
         raises("results: http", lambda: check_results_target(ep.replace("https", "http"), RESULTS_BUCKET))
-        raises("results: _sign outside the bucket", lambda: _sign("GET", "/other-bucket/x", {}, ep, "k", "s", stem="mr1214p-b01"))
-        raises("results: _sign of a list outside box/<lane prefix>", lambda: _sign("GET", "/" + RESULTS_BUCKET, {"prefix": "box/mr1214w-"}, ep, "k", "s", stem="mr1214p-b01"))
-        raises("results: _sign of a key outside box/<lane prefix>", lambda: _sign("GET", "/" + RESULTS_BUCKET + "/box/mr1214w-b01/x", {}, ep, "k", "s", stem="mr1214p-b01"))
-        red("results: _sign of this lane's own key passes", _sign("GET", "/" + RESULTS_BUCKET + "/box/mr1214p-b01/x", {}, ep, "k", "s", stem="mr1214p-b01").startswith(ep))
+        raises("results: _sign outside the bucket", lambda: _sign("GET", "/other-bucket/x", {}, ep, "k", "s", stem="cqtestp-b01"))
+        raises("results: _sign of a list outside box/<lane prefix>", lambda: _sign("GET", "/" + RESULTS_BUCKET, {"prefix": "box/cqtestw-"}, ep, "k", "s", stem="cqtestp-b01"))
+        raises("results: _sign of a key outside box/<lane prefix>", lambda: _sign("GET", "/" + RESULTS_BUCKET + "/box/cqtestw-b01/x", {}, ep, "k", "s", stem="cqtestp-b01"))
+        red("results: _sign of this lane's own key passes", _sign("GET", "/" + RESULTS_BUCKET + "/box/cqtestp-b01/x", {}, ep, "k", "s", stem="cqtestp-b01").startswith(ep))
         pol_r = {"policies": [{"effect": "allow", "resources": {"com.cloudflare.api.account.%s" % RESULTS_ACCT: "*"}, "permission_groups": [{"id": "g2"}]}]}
         raises("results: a policy names the results account", lambda: check_scopes(pol_r, gg, al, False))
         now = 1.8e9
@@ -3737,7 +3735,7 @@ def selftest(quiet=False):
         _vstem = "cq7k2mp-b01"
         red("owned vultr: the box's own instance label", par.vultr_owned(_vstem, "pfbox-cq7k2mp-b01", "instance"))
         red("owned vultr: the box's own firewall description", par.vultr_owned(_vstem, "pfbox-cq7k2mp-b01 sentinel", "firewall"))
-        for _lab in ("postern-mail", "my-temp", "pfbox-cq7k2mp-b02", "pfbox-cq7k2mp-b01x", "pfbox-cq7k2mp-b011", "pfbox-cq7k2mw-b01", "pfbox-mr1214p-b01 ", "cq7k2mp-b01", ""):
+        for _lab in ("postern-mail", "my-temp", "pfbox-cq7k2mp-b02", "pfbox-cq7k2mp-b01x", "pfbox-cq7k2mp-b011", "pfbox-cq7k2mw-b01", "pfbox-cqtestp-b01 ", "cq7k2mp-b01", ""):
             red("owned vultr: %r is refused" % _lab, not par.vultr_owned(_vstem, _lab, "instance"))
         red("owned vultr: an instance label is not a firewall description", not par.vultr_owned(_vstem, "pfbox-cq7k2mp-b01", "firewall"))
         _vcalls = []
@@ -3768,8 +3766,8 @@ def selftest(quiet=False):
         red("log: a Vultr uuid is cut to 8 characters", clip_ids("instance 0a1b2c3d-1111-2222-3333-444455556666 x") == "instance 0a1b2c3d x")
         red("log: a short id is left alone", clip_ids("id ab12cd34 x") == "id ab12cd34 x")
         # MUST 3, 5, 6: the names, and what a delete may reach
-        red("owned: the stem's six shapes", all(par.owned("mr1214p-b07", n) for n in ("mr1214p-b07", "mr1214p-b07-x", "site-mr1214p-b07-a", "wp-mr1214p-b07", "wp-wfp-mr1214p-b07", "wp-wfp-probe-mr1214p-b07", "pf-sa-mr1214p-b07-m")))
-        red("owned: a sibling box, another lane, a longer run id and a resident are not", not any(par.owned("mr1214p-b07", n) for n in ("mr1214p-b08", "mr1214w-b07", "mr1214p-b070", "postern", "wp-dispatch", "pf-purge-budget")))
+        red("owned: the stem's six shapes", all(par.owned("cqtestp-b07", n) for n in ("cqtestp-b07", "cqtestp-b07-x", "site-cqtestp-b07-a", "wp-cqtestp-b07", "wp-wfp-cqtestp-b07", "wp-wfp-probe-cqtestp-b07", "pf-sa-cqtestp-b07-m")))
+        red("owned: a sibling box, another lane, a longer run id and a resident are not", not any(par.owned("cqtestp-b07", n) for n in ("cqtestp-b08", "cqtestw-b07", "cqtestp-b070", "postern", "wp-dispatch", "pf-purge-budget")))
         base_ = {"names": {"scripts": {"resident"}}, "ids": {"kv": {"a" * 32}}}
         sc_ = par.Scope("cq7k2mp-", "cq7k2mp-b07")
         raises("delete: a resident Worker", lambda: par.check_delete(sc_, base_, "scripts", "resident"))

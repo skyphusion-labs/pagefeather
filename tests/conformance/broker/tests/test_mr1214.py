@@ -18,17 +18,17 @@ class Must2LaneFile(B4Case):
         with self.assertRaises(b.Refused): self.lanes.lane("z")
 
     def test_a_prefix_must_match_the_grammar_and_the_letter(self):
-        for bad in ("mr1214-", "mr1214p", "mr1214pp-", "rc1212-", "mr1214P-", "mr1214p-b", "xmr1214p-", "mr1214p--", ""):
+        for bad in ("mr1214-", "mr1214p", "mr1214pp-", "rc1212-", "mr1214P-", "cqtestp-b", "xcqtestp-", "cqtestp--", ""):
             o = self.obj(); o["lanes"]["p"]["prefix"] = bad
             with self.assertRaises(b.Refused, msg=bad): par.parse_lanes(o)
-        o = self.obj(); o["lanes"]["p"]["prefix"] = "mr1214w-"   # the letter of the lane is its prefix letter
+        o = self.obj(); o["lanes"]["p"]["prefix"] = "cqtestw-"   # the letter of the lane is its prefix letter
         with self.assertRaises(b.Refused): par.parse_lanes(o)
         self.assertTrue(par.parse_lanes(self.obj()))   # the control: the good file parses
 
     def test_a_prefix_of_another_prefix_and_a_duplicate_are_refused(self):
-        o = self.obj(); o["lanes"]["w"]["prefix"] = "mr1214p-"
+        o = self.obj(); o["lanes"]["w"]["prefix"] = "cqtestp-"
         with self.assertRaises(b.Refused): par.parse_lanes(o)
-        o = self.obj(); o["declared"]["l"]["prefix"] = "mr1214p-"
+        o = self.obj(); o["declared"]["l"]["prefix"] = "cqtestp-"
         with self.assertRaises(b.Refused): par.parse_lanes(o)
 
     def test_the_schema_is_strict(self):
@@ -50,60 +50,60 @@ class Must3Stem(B4Case):
 
     def test_two_boxes_on_one_stem_are_refused(self):
         sd = os.path.join(self.tmp, "state")
-        self.assertEqual(par.claim_stem(sd, "mr1214p-", "mr1214p-b01"), "mr1214p-b01")
-        with self.assertRaises(b.Refused): par.claim_stem(sd, "mr1214p-", "mr1214p-b01")   # the same stem again
-        with self.assertRaises(b.Refused): par.claim_run(sd, "mr1214p-", 1)   # by number too
-        self.assertEqual(par.claim_run(sd, "mr1214p-", 2), "mr1214p-b02")   # the control: a new id is taken
-        for bad in ("mr1214w-b03", "mr1214p-b100", "mr1214p-b3", "rc1212-b03", "../mr1214p-b03", "mr1214p-b03/x"):
-            with self.assertRaises(b.Refused, msg=bad): par.claim_stem(sd, "mr1214p-", bad)
+        self.assertEqual(par.claim_stem(sd, "cqtestp-", "cqtestp-b01"), "cqtestp-b01")
+        with self.assertRaises(b.Refused): par.claim_stem(sd, "cqtestp-", "cqtestp-b01")   # the same stem again
+        with self.assertRaises(b.Refused): par.claim_run(sd, "cqtestp-", 1)   # by number too
+        self.assertEqual(par.claim_run(sd, "cqtestp-", 2), "cqtestp-b02")   # the control: a new id is taken
+        for bad in ("cqtestw-b03", "cqtestp-b100", "cqtestp-b3", "rc1212-b03", "../cqtestp-b03", "cqtestp-b03/x"):
+            with self.assertRaises(b.Refused, msg=bad): par.claim_stem(sd, "cqtestp-", bad)
 
     def test_two_threads_racing_for_one_stem_one_wins(self):
         sd = os.path.join(self.tmp, "state"); won, lost = [], []
         def go():
-            try: par.claim_stem(sd, "mr1214p-", "mr1214p-b05"); won.append(1)
+            try: par.claim_stem(sd, "cqtestp-", "cqtestp-b05"); won.append(1)
             except b.Refused: lost.append(1)
         ts = [threading.Thread(target=go) for _ in range(8)]
         [t.start() for t in ts]; [t.join() for t in ts]
         self.assertEqual((len(won), len(lost)), (1, 7))
 
     def test_a_stem_owns_its_six_shapes_and_nothing_longer(self):
-        for n in ("mr1214p-b07", "mr1214p-b07-x", "site-mr1214p-b07-a", "wp-mr1214p-b07", "wp-wfp-mr1214p-b07", "wp-wfp-probe-mr1214p-b07-x", "pf-sa-mr1214p-b07-media", "mr1214pb07a", "wp-mr1214pb07a-x"):
-            self.assertTrue(par.owned("mr1214p-b07", n), n)
-        for n in ("mr1214p-b08", "mr1214p-b070", "mr1214p-b0", "mr1214pb070", "wp-mr1214pb070", "wp-wfp-mr1214p-b070", "mr1214w-b07", "mr1214wb07", "xmr1214p-b07", "postern", "resident", "", "pf-purge-budget", "mr1214p-b07#dup2"):
-            self.assertFalse(par.owned("mr1214p-b07", n), n)
-        for not_str in (None, 7, b"mr1214p-b07", ["mr1214p-b07"]):
-            self.assertFalse(par.owned("mr1214p-b07", not_str))
-        for bad_stem in (None, "", "mr1214p-", "mr1214p-b07x", "rc1212-b07"):
-            self.assertFalse(par.owned(bad_stem, "mr1214p-b07"))
+        for n in ("cqtestp-b07", "cqtestp-b07-x", "site-cqtestp-b07-a", "wp-cqtestp-b07", "wp-wfp-cqtestp-b07", "wp-wfp-probe-cqtestp-b07-x", "pf-sa-cqtestp-b07-media", "cqtestpb07a", "wp-cqtestpb07a-x"):
+            self.assertTrue(par.owned("cqtestp-b07", n), n)
+        for n in ("cqtestp-b08", "cqtestp-b070", "cqtestp-b0", "cqtestpb070", "wp-cqtestpb070", "wp-wfp-cqtestp-b070", "cqtestw-b07", "cqtestwb07", "xcqtestp-b07", "postern", "resident", "", "pf-purge-budget", "cqtestp-b07#dup2"):
+            self.assertFalse(par.owned("cqtestp-b07", n), n)
+        for not_str in (None, 7, b"cqtestp-b07", ["cqtestp-b07"]):
+            self.assertFalse(par.owned("cqtestp-b07", not_str))
+        for bad_stem in (None, "", "cqtestp-", "cqtestp-b07x", "rc1212-b07"):
+            self.assertFalse(par.owned(bad_stem, "cqtestp-b07"))
 
     def test_b01_does_not_own_a_b010_name_with_or_without_hyphens(self):
         """The coordinator's point: a plain prefix test lets box b01 own b010 names."""
-        for stem in ("mr1214p-b01", "mr1214w-b01"):
+        for stem in ("cqtestp-b01", "cqtestw-b01"):
             pfx = stem[:8]
             for n in (stem + "0", stem + "09-x", "wp-" + stem + "0", pfx + "b010", "wp-wfp-" + pfx + "b010", "site-" + pfx + "b019x", "pf-sa-" + stem + "1"):
                 self.assertFalse(par.owned(stem, n), n)
             for n in (stem, stem + "-x", pfx + "b01", pfx + "b01a", "wp-" + pfx + "b01a-x"):
                 self.assertTrue(par.owned(stem, n), n)
-        self.assertTrue(par.lane_owned("mr1214p-", "mr1214pb12x") and par.lane_owned("mr1214p-", "mr1214p-b99-x"))
-        self.assertFalse(par.lane_owned("mr1214p-", "mr1214p-b100")); self.assertFalse(par.lane_owned("mr1214p-", "mr1214w-b01"))
+        self.assertTrue(par.lane_owned("cqtestp-", "cqtestpb12x") and par.lane_owned("cqtestp-", "cqtestp-b99-x"))
+        self.assertFalse(par.lane_owned("cqtestp-", "cqtestp-b100")); self.assertFalse(par.lane_owned("cqtestp-", "cqtestw-b01"))
 
     def test_the_sweep_of_one_box_leaves_a_sibling_alone(self):
-        scope = par.Scope("mr1214p-", "mr1214p-b01", ("mr1214l-",))
-        self.assertEqual(par.classify(scope, BASE, "scripts", "mr1214p-b01-x"), "owned")
-        self.assertEqual(par.classify(scope, BASE, "scripts", "mr1214p-b02-x"), "declared")   # a sibling box of the lane
-        self.assertEqual(par.classify(scope, BASE, "scripts", "mr1214l-b01"), "declared")   # another lane or user on the account
+        scope = par.Scope("cqtestp-", "cqtestp-b01", ("cqtestl-",))
+        self.assertEqual(par.classify(scope, BASE, "scripts", "cqtestp-b01-x"), "owned")
+        self.assertEqual(par.classify(scope, BASE, "scripts", "cqtestp-b02-x"), "declared")   # a sibling box of the lane
+        self.assertEqual(par.classify(scope, BASE, "scripts", "cqtestl-b01"), "declared")   # another lane or user on the account
         self.assertEqual(par.classify(scope, BASE, "scripts", "stranger"), "unknown")
-        for sib in ("mr1214p-b02-x", "wp-wfp-mr1214p-b02", "mr1214pb02a"):
+        for sib in ("cqtestp-b02-x", "wp-wfp-cqtestp-b02", "cqtestpb02a"):
             with self.assertRaises(b.Refused): par.check_delete(scope, BASE, "scripts", sib)
 
     def test_a_lane_wide_sweep_is_refused_while_a_box_is_live(self):
         api, lb = self.lead_set(); b.OWN_IDS = {"x"}
         b.cf = FakeCF(routes_for(api, PAID, None))
-        b.LIVE.bind("mr1214p-b01")
+        b.LIVE.bind("cqtestp-b01")
         try:
             with self.assertRaises(b.Refused): b.diff_and_sweep(sweep=True)   # stem None and a live box
             self.assertEqual(b.cf.calls, [])   # refused before any API call
-            self.assertTrue(b.diff_and_sweep(sweep=True, stem="mr1214p-b01")["clean"])   # the control: the box's own sweep runs
+            self.assertTrue(b.diff_and_sweep(sweep=True, stem="cqtestp-b01")["clean"])   # the control: the box's own sweep runs
         finally:
             b.LIVE.unbind()
         self.assertTrue(b.diff_and_sweep(sweep=True)["clean"])   # no box live: the lane-wide sweep runs
@@ -119,14 +119,14 @@ class Must3Stem(B4Case):
             calls.append(req.full_url)
             if "instances" in req.full_url:
                 # the labels box.py really writes (pfbox-<run>), plus one bare stem (still counted) and other lanes and names (never counted)
-                return R({"instances": [{"label": "pfbox-mr1214p-b01"}, {"label": "pfbox-mr1214p-b010"}, {"label": "mr1214p-b02"}, {"label": "pfbox-mr1214w-b01"}, {"label": "other"}, {"label": "pfbox-other"}]})
-            return R({"firewall_groups": [{"description": "pfbox-mr1214p-b01 sentinel"}, {"description": "pfbox-mr1214p-b010 sentinel"}, {"description": "mr1214p-b02 sentinel"}]})
+                return R({"instances": [{"label": "pfbox-cqtestp-b01"}, {"label": "pfbox-cqtestp-b010"}, {"label": "cqtestp-b02"}, {"label": "pfbox-cqtestw-b01"}, {"label": "other"}, {"label": "pfbox-other"}]})
+            return R({"firewall_groups": [{"description": "pfbox-cqtestp-b01 sentinel"}, {"description": "pfbox-cqtestp-b010 sentinel"}, {"description": "cqtestp-b02 sentinel"}]})
         b.INPUTS["vultr.key"] = ("vultr-key-0123456789abcdef\n")
         saved = b.urllib.request.urlopen; b.urllib.request.urlopen = fake
         try:
-            self.assertEqual(b.vultr_leftovers("mr1214p-b01"), {"instances": ["pfbox-mr1214p-b01"], "firewall_groups": ["pfbox-mr1214p-b01 sentinel"]})
-            self.assertEqual(b.vultr_leftovers("mr1214p-b02"), {"instances": ["mr1214p-b02"], "firewall_groups": ["mr1214p-b02 sentinel"]})   # a bare stem is still a leftover
-            self.assertEqual(sorted(b.vultr_leftovers()["instances"]), ["mr1214p-b02", "pfbox-mr1214p-b01", "pfbox-mr1214p-b010"])   # no stem: the lane
+            self.assertEqual(b.vultr_leftovers("cqtestp-b01"), {"instances": ["pfbox-cqtestp-b01"], "firewall_groups": ["pfbox-cqtestp-b01 sentinel"]})
+            self.assertEqual(b.vultr_leftovers("cqtestp-b02"), {"instances": ["cqtestp-b02"], "firewall_groups": ["cqtestp-b02 sentinel"]})   # a bare stem is still a leftover
+            self.assertEqual(sorted(b.vultr_leftovers()["instances"]), ["cqtestp-b02", "pfbox-cqtestp-b01", "pfbox-cqtestp-b010"])   # no stem: the lane
         finally:
             b.urllib.request.urlopen = saved
 
@@ -140,34 +140,34 @@ class Must3Stem(B4Case):
         results = {}
         def box(st):
             b.LIVE.bind(st); b.LIVE["tokvals"].append("val-" + st); results[st] = list(b.LIVE["tokvals"]); b.LIVE.unbind()
-        ts = [threading.Thread(target=box, args=(s,)) for s in ("mr1214p-b01", "mr1214p-b02")]
+        ts = [threading.Thread(target=box, args=(s,)) for s in ("cqtestp-b01", "cqtestp-b02")]
         [t.start() for t in ts]; [t.join() for t in ts]
-        self.assertEqual(results, {"mr1214p-b01": ["val-mr1214p-b01"], "mr1214p-b02": ["val-mr1214p-b02"]})
+        self.assertEqual(results, {"cqtestp-b01": ["val-cqtestp-b01"], "cqtestp-b02": ["val-cqtestp-b02"]})
 
 
 class Must4Names(B4Case):
     """MUST 4: the box names are the broker's, not the job's."""
 
     def test_the_env_is_owned_by_the_stem(self):
-        env = par.box_env("mr1214p-b07")
-        self.assertEqual(env, {"NAMESPACE": "mr1214p-b07", "WFP_OUTBOUND": "wp-wfp-mr1214p-b07", "WFP_SITEMAP_TITLE": "mr1214p-b07", "WFP_PROBE": "wp-wfp-probe-mr1214p-b07", "WFP_STATE_BUCKET": "mr1214p-b07-state"})
-        self.assertTrue(all(par.owned("mr1214p-b07", v) for v in env.values()))
-        for bad in (None, "", "mr1214p-b7", "rc1212-b01", "mr1214p-b07x"):
+        env = par.box_env("cqtestp-b07")
+        self.assertEqual(env, {"NAMESPACE": "cqtestp-b07", "WFP_OUTBOUND": "wp-wfp-cqtestp-b07", "WFP_SITEMAP_TITLE": "cqtestp-b07", "WFP_PROBE": "wp-wfp-probe-cqtestp-b07", "WFP_STATE_BUCKET": "cqtestp-b07-state"})
+        self.assertTrue(all(par.owned("cqtestp-b07", v) for v in env.values()))
+        for bad in (None, "", "cqtestp-b7", "rc1212-b01", "cqtestp-b07x"):
             with self.assertRaises(b.Refused, msg=bad): par.box_env(bad)
 
     def test_a_job_that_sets_a_name_differently_or_keeps_a_live_default_is_refused(self):
-        par.check_box_env("mr1214p-b07", par.box_env("mr1214p-b07"))   # the control
-        par.check_box_env("mr1214p-b07", {})
-        for env in ({"NAMESPACE": "wp-wfp"}, {"WFP_OUTBOUND": "wp-dispatch"}, {"WFP_PROBE": "wp-wfp-probe-other"}, {"WFP_STATE_BUCKET": "wp-on-cf-tfstate"}, {"NAMESPACE": "mr1214p-b08"},
+        par.check_box_env("cqtestp-b07", par.box_env("cqtestp-b07"))   # the control
+        par.check_box_env("cqtestp-b07", {})
+        for env in ({"NAMESPACE": "wp-wfp"}, {"WFP_OUTBOUND": "wp-dispatch"}, {"WFP_PROBE": "wp-wfp-probe-other"}, {"WFP_STATE_BUCKET": "wp-on-cf-tfstate"}, {"NAMESPACE": "cqtestp-b08"},
                     {"SHARED_DISPATCHER": "wp-dispatch"}, {"WFP_ZONE_ID": "z" * 32}, {"WFP_CUSTOM_DOMAIN": "x.example"}, {"SITE_WP": "pf-purge-budget"}, {"X": "wp-on-cf-tfstate"}):
-            with self.assertRaises(b.Refused, msg=env): par.check_box_env("mr1214p-b07", env)
+            with self.assertRaises(b.Refused, msg=env): par.check_box_env("cqtestp-b07", env)
 
     def test_the_creds_carry_the_brokers_names_only(self):
         kv = {"CLOUDFLARE_API_TOKEN": "t" * 40, "CLOUDFLARE_ACCOUNT_ID": PAID}
-        kv.update(par.box_env("mr1214p-b01"))
-        self.assertTrue(b.validate_creds(kv, (), False, stem="mr1214p-b01"))
-        with self.assertRaises(b.Refused): b.validate_creds(dict(kv, NAMESPACE="wp-wfp"), (), False, stem="mr1214p-b01")
-        with self.assertRaises(b.Refused): b.validate_creds(dict(kv, SHARED_DISPATCHER="wp-dispatch"), (), False, stem="mr1214p-b01")
+        kv.update(par.box_env("cqtestp-b01"))
+        self.assertTrue(b.validate_creds(kv, (), False, stem="cqtestp-b01"))
+        with self.assertRaises(b.Refused): b.validate_creds(dict(kv, NAMESPACE="wp-wfp"), (), False, stem="cqtestp-b01")
+        with self.assertRaises(b.Refused): b.validate_creds(dict(kv, SHARED_DISPATCHER="wp-dispatch"), (), False, stem="cqtestp-b01")
 
 
 class Must5Resident(B4Case):
@@ -181,9 +181,9 @@ class Must5Resident(B4Case):
                 par.check_delete(self.SC, BASE, kind, name, oid, read_name=lambda k, i, n=name: n, own_ids={"own"})
 
     def test_a_resident_named_like_the_box_is_refused_at_the_baseline(self):
-        for name in ("mr1214p-b01-x", "wp-wfp-mr1214pb01", "mr1214w-b09", "site-mr1214lb01"):
-            with self.assertRaises(b.Refused, msg=name): par.check_baseline_clean([name], ["mr1214p-", "mr1214w-", "mr1214l-"])
-        par.check_baseline_clean(["resident", "postern", "pf-purge-budget"], ["mr1214p-"])   # the control
+        for name in ("cqtestp-b01-x", "wp-wfp-cqtestpb01", "cqtestw-b09", "site-cqtestlb01"):
+            with self.assertRaises(b.Refused, msg=name): par.check_baseline_clean([name], ["cqtestp-", "cqtestw-", "cqtestl-"])
+        par.check_baseline_clean(["resident", "postern", "pf-purge-budget"], ["cqtestp-"])   # the control
 
     def test_a_resident_passes_the_diff_untouched(self):
         rep = DiffHelper.diff(self, lambda a, l: None)
@@ -228,21 +228,21 @@ class DiffHelper:
 
 class Must6Classes(B4Case):
     """MUST 6: the diff has four classes: a owned, b declared-other, c baseline, d unknown."""
-    SC = par.Scope("mr1214p-", "mr1214p-b01", ("mr1214l-",))
+    SC = par.Scope("cqtestp-", "cqtestp-b01", ("cqtestl-",))
 
     def test_class_a_owned(self):
-        for kind, n in (("scripts", "wp-wfp-mr1214p-b01"), ("kv", "site-mr1214p-b01"), ("r2", "pf-sa-mr1214p-b01-m")):
+        for kind, n in (("scripts", "wp-wfp-cqtestp-b01"), ("kv", "site-cqtestp-b01"), ("r2", "pf-sa-cqtestp-b01-m")):
             self.assertEqual(par.classify(self.SC, BASE, kind, n), "owned")
 
     def test_class_b_declared_other(self):
-        for n in ("mr1214l-b01-x", "mr1214p-b02", "wp-wfp-mr1214pb02a", "mr1214lb03"):
+        for n in ("cqtestl-b01-x", "cqtestp-b02", "wp-wfp-cqtestpb02a", "cqtestlb03"):
             self.assertEqual(par.classify(self.SC, BASE, "scripts", n), "declared", n)
 
     def test_class_c_baseline_by_name_or_id_even_when_the_name_looks_owned(self):
         self.assertEqual(par.classify(self.SC, BASE, "scripts", "resident"), "baseline")
         self.assertEqual(par.classify(self.SC, BASE, "kv", "renamed", H("c")), "baseline")   # by id
-        b2 = {"names": {"scripts": {"mr1214p-b01-x"}}, "ids": {}}
-        self.assertEqual(par.classify(self.SC, b2, "scripts", "mr1214p-b01-x"), "baseline")   # in the baseline: not owned (and the loader refuses such a baseline)
+        b2 = {"names": {"scripts": {"cqtestp-b01-x"}}, "ids": {}}
+        self.assertEqual(par.classify(self.SC, b2, "scripts", "cqtestp-b01-x"), "baseline")   # in the baseline: not owned (and the loader refuses such a baseline)
 
     def test_class_d_unknown_is_left_and_not_clean(self):
         self.assertEqual(par.classify(self.SC, BASE, "scripts", "stranger"), "unknown")
@@ -250,20 +250,20 @@ class Must6Classes(B4Case):
         self.assertEqual(rep["left"]["scripts"], ["stranger"]); self.assertFalse(rep["to_delete"])
 
     def test_declared_names_are_reported_not_judged(self):
-        rep = DiffHelper.diff(self, lambda a, l: a["scripts"].append({"id": "mr1214p-b02-x", "modified_on": "t", "etag": "e"}), scope=self.SC)
-        self.assertEqual(rep["declared"]["scripts"], ["mr1214p-b02-x"]); self.assertFalse(rep["to_delete"]); self.assertFalse(rep["left"])
+        rep = DiffHelper.diff(self, lambda a, l: a["scripts"].append({"id": "cqtestp-b02-x", "modified_on": "t", "etag": "e"}), scope=self.SC)
+        self.assertEqual(rep["declared"]["scripts"], ["cqtestp-b02-x"]); self.assertFalse(rep["to_delete"]); self.assertFalse(rep["left"])
 
 
 class Must7Halt(B4Case):
     """MUST 7: a halt is per account; the tokens go first, then the boxes."""
 
     def test_a_halt_file_of_the_account_stops_the_other_lane(self):
-        par.write_halt(b.RUN_ROOT, PAID, "lane p saw a leak", "mr1214p-")
+        par.write_halt(b.RUN_ROOT, PAID, "lane p saw a leak", "cqtestp-")
         self.lane("w")
         self.assertIn("leak", b.HALT["why"])   # lane w reads lane p's halt
         with self.assertRaises(b.Refused): par.check_not_halted(b.RUN_ROOT, PAID)
         self.lead("mint.tok", "mint-cred-value-0123456789abcdef\n")
-        with self.assertRaises(b.Refused) as cm: b.mint_cf("mr1214w-b01", {"policies": []})
+        with self.assertRaises(b.Refused) as cm: b.mint_cf("cqtestw-b01", {"policies": []})
         self.assertIn("halted", str(cm.exception))
 
     def test_without_a_halt_file_the_mint_is_not_refused_for_it(self):
@@ -286,13 +286,13 @@ class Must7Halt(B4Case):
         b.end_box_tokens = lambda why: order.append(("tokens", b.LIVE["run"]))
         b.destroy_live = lambda why: order.append(("destroy", b.LIVE["run"]))
         try:
-            for st in ("mr1214p-b01", "mr1214p-b02"):   # two live boxes, as two box threads would have registered them
+            for st in ("cqtestp-b01", "cqtestp-b02"):   # two live boxes, as two box threads would have registered them
                 b.LIVE._by[st] = {"run": st, "tokens": None, "tokvals": [], "tokids": [], "creds": None}
             b.halt_all("a leak")
         finally:
             b.end_box_tokens, b.destroy_live = saved
         kinds = [o[0] for o in order]
-        self.assertEqual(sorted(o[1] for o in order if o[0] == "tokens"), ["mr1214p-b01", "mr1214p-b02"])
+        self.assertEqual(sorted(o[1] for o in order if o[0] == "tokens"), ["cqtestp-b01", "cqtestp-b02"])
         self.assertEqual(kinds, ["tokens", "tokens", "destroy", "destroy"])   # every box's tokens before any box is destroyed
         self.assertIn("leak", par.read_halt(b.RUN_ROOT, PAID))   # the account file is written first
 
@@ -311,12 +311,12 @@ class Must8Split(B4Case):
 
     def test_a_presign_is_limited_to_the_lane_prefix(self):
         ep = "https://%s.r2.cloudflarestorage.com" % FREE
-        self.assertTrue(b._sign("GET", "/mr1214p-results/box/mr1214p-b03/k", {}, ep, "kid", "secret", stem="mr1214p-b03"))
-        for path in ("/mr1214p-results/box/mr1214w-b03/k", "/mr1214p-results/box/k", "/mr1214p-results/other/mr1214p-b03/k", "/mr1214w-results/box/mr1214p-b03/k"):
-            with self.assertRaises(b.Refused, msg=path): b._sign("GET", path, {}, ep, "kid", "secret", stem="mr1214p-b03")
+        self.assertTrue(b._sign("GET", "/cqtestp-results/box/cqtestp-b03/k", {}, ep, "kid", "secret", stem="cqtestp-b03"))
+        for path in ("/cqtestp-results/box/cqtestw-b03/k", "/cqtestp-results/box/k", "/cqtestp-results/other/cqtestp-b03/k", "/cqtestw-results/box/cqtestp-b03/k"):
+            with self.assertRaises(b.Refused, msg=path): b._sign("GET", path, {}, ep, "kid", "secret", stem="cqtestp-b03")
 
     def test_a_baseline_with_a_results_bucket_is_refused(self):
-        api, lb = state(); lb["r2"]["mr1214p-results"] = 0
+        api, lb = state(); lb["r2"]["cqtestp-results"] = 0
         with self.assertRaises(b.Refused): self.loaded(lb)
 
     def test_no_minted_policy_may_name_the_results_account(self):
@@ -346,17 +346,17 @@ class Must9Caps(B4Case):
 
     def test_other_lanes_refuse_to_mint_while_the_marker_exists(self):
         root = os.path.join(self.tmp, "run"); os.makedirs(root, exist_ok=True)
-        par.exclusive_begin(root, PAID, "mr1214p-")
-        with self.assertRaises(b.Refused): par.check_no_exclusive(root, PAID, "mr1214w-")
-        par.check_no_exclusive(root, PAID, "mr1214p-")   # the holder itself is not refused
-        with self.assertRaises(b.Refused): par.exclusive_begin(root, PAID, "mr1214w-")
-        par.exclusive_end(root, PAID, "mr1214p-")
-        par.check_no_exclusive(root, PAID, "mr1214w-")   # released: the other lane mints again
+        par.exclusive_begin(root, PAID, "cqtestp-")
+        with self.assertRaises(b.Refused): par.check_no_exclusive(root, PAID, "cqtestw-")
+        par.check_no_exclusive(root, PAID, "cqtestp-")   # the holder itself is not refused
+        with self.assertRaises(b.Refused): par.exclusive_begin(root, PAID, "cqtestw-")
+        par.exclusive_end(root, PAID, "cqtestp-")
+        par.check_no_exclusive(root, PAID, "cqtestw-")   # released: the other lane mints again
 
     def test_the_broker_mint_reads_the_marker(self):
-        par.exclusive_begin(b.RUN_ROOT, PAID, "mr1214w-")
+        par.exclusive_begin(b.RUN_ROOT, PAID, "cqtestw-")
         self.lead("mint.tok", "mint-cred-value-0123456789abcdef\n")
-        with self.assertRaises(b.Refused) as cm: b.mint_cf("mr1214p-b01", {"policies": []})
+        with self.assertRaises(b.Refused) as cm: b.mint_cf("cqtestp-b01", {"policies": []})
         self.assertIn("exclusively", str(cm.exception))
 
     def test_a_zone_kind_runs_on_the_zone_lane_only_and_serial(self):
@@ -396,7 +396,7 @@ class Must10Accounts(B4Case):
 
 class Must12Singleton(B4Case):
     """MUST 12: pf-purge-budget is accepted present or absent, never judged, never deleted."""
-    SC = par.Scope("mr1214p-", "mr1214p-b01", ())
+    SC = par.Scope("cqtestp-", "cqtestp-b01", ())
 
     def test_present_or_absent_is_clean(self):
         for present in (True, False):
@@ -430,12 +430,12 @@ class Must13to16Tokens(B4Case):
 
     def test_the_token_name_is_the_stem_and_cf(self):
         now = 1.8e9
-        b.check_token_body({"name": "mr1214p-b01-cf", "expires_on": b.iso(now + 3600)}, now)
+        b.check_token_body({"name": "cqtestp-b01-cf", "expires_on": b.iso(now + 3600)}, now)
         self.lane("w")
-        b.check_token_body({"name": "mr1214w-b12-cf", "expires_on": b.iso(now + 3600)}, now)
-        with self.assertRaises(b.Refused): b.check_token_body({"name": "mr1214p-b01-cf", "expires_on": b.iso(now + 3600)}, now)   # a token of another lane's box
+        b.check_token_body({"name": "cqtestw-b12-cf", "expires_on": b.iso(now + 3600)}, now)
+        with self.assertRaises(b.Refused): b.check_token_body({"name": "cqtestp-b01-cf", "expires_on": b.iso(now + 3600)}, now)   # a token of another lane's box
         self.lane("p")
-        for name in ("mr1214p-cf", "mr1214p-b01", "mr1214p-b01-cf-x", "mr1214pb01-cf", "wp-mr1214p-b01-cf", "mr1214p-b001-cf", "mr1214p-b01-CF", "mr1214p-b01-ps"):
+        for name in ("cqtestp-cf", "cqtestp-b01", "cqtestp-b01-cf-x", "cqtestpb01-cf", "wp-cqtestp-b01-cf", "cqtestp-b001-cf", "cqtestp-b01-CF", "cqtestp-b01-ps"):
             with self.assertRaises(b.Refused, msg=name): b.check_token_body({"name": name, "expires_on": b.iso(now + 3600)}, now)
 
     def test_the_life_cap_and_the_reason(self):
@@ -446,9 +446,9 @@ class Must13to16Tokens(B4Case):
 
     def test_the_expiry_of_the_body_is_the_life(self):
         now = 1.8e9
-        with self.assertRaises(b.Refused): b.check_token_body({"name": "mr1214p-b01-cf", "expires_on": b.iso(now + 3 * 86400)}, now)   # past the 24 h hard cap
-        with self.assertRaises(b.Refused): b.check_token_body({"name": "mr1214p-b01-cf", "expires_on": b.iso(now - 60)}, now)   # in the past
-        with self.assertRaises(b.Refused): b.check_token_body({"name": "mr1214p-b01-cf"}, now)   # no expiry at all
+        with self.assertRaises(b.Refused): b.check_token_body({"name": "cqtestp-b01-cf", "expires_on": b.iso(now + 3 * 86400)}, now)   # past the 24 h hard cap
+        with self.assertRaises(b.Refused): b.check_token_body({"name": "cqtestp-b01-cf", "expires_on": b.iso(now - 60)}, now)   # in the past
+        with self.assertRaises(b.Refused): b.check_token_body({"name": "cqtestp-b01-cf"}, now)   # no expiry at all
 
     def test_a_token_is_gone_only_when_its_own_verify_reads_401(self):
         tid = H("9"); base = "/accounts/%s/tokens" % PAID
@@ -482,8 +482,8 @@ class Must17and20cHost(B4Case):
         self.assertEqual(sorted(par.SPRINT_AZURE_HOSTS | {par.LEGACY_LATENCY_HOST}), sorted(n + self.AZ for n in self.SIX))   # the exact set, no more
         for n in self.SIX:
             self.assertTrue(par.host_ok(n + self.AZ), n); self.assertEqual(par.host_server(n + self.AZ), n)
-        self.assertTrue(par.check_hosts({"mr1214p-b01": "mr1214p-mysql-1" + self.AZ, "mr1214p-b03": "mr1214p-mysql-2" + self.AZ, "mr1214w-b01": "mr1214w-mysql-1" + self.AZ,
-                                          "mr1214w-b03": "mr1214w-mysql-2" + self.AZ, "mr1214w-b04": "mr1214w-mysql-3" + self.AZ, "mr1214l-b01": "rc1212-mysql" + self.AZ}))   # six boxes, six servers
+        self.assertTrue(par.check_hosts({"cqtestp-b01": "mr1214p-mysql-1" + self.AZ, "cqtestp-b03": "mr1214p-mysql-2" + self.AZ, "cqtestw-b01": "mr1214w-mysql-1" + self.AZ,
+                                          "cqtestw-b03": "mr1214w-mysql-2" + self.AZ, "cqtestw-b04": "mr1214w-mysql-3" + self.AZ, "cqtestl-b01": "rc1212-mysql" + self.AZ}))   # six boxes, six servers
 
     def test_a_lookalike_host_is_red(self):
         for h in ("mr1214p-mysql-1.mysql.database.azure.com.evil.com", "pf-mysql-test.mysql.database.azure.com", "PF-MYSQL-TEST.mysql.database.azure.com", "pf-mysql-2.mysql.database.azure.com",
@@ -492,7 +492,7 @@ class Must17and20cHost(B4Case):
                   "mr1214p-mysql-1.mysql.database.azure.com:3306", "xmr1214p-mysql-1.mysql.database.azure.com", "mr1214p-mysql-3.mysql.database.azure.com", "mr1214w-mysql-4.mysql.database.azure.com",
                   "mr1214p-mysql-1.mysql.database.azure.comx", "mr1214p-mysql-1.mysql.database.windows.net", "mr1214p-mysql-.mysql.database.azure.com", "mr1214-mysql-1.mysql.database.azure.com", "", None, 5):
             self.assertFalse(par.host_ok(h), repr(h))
-            with self.assertRaises(b.Refused, msg=repr(h)): par.check_hosts({"mr1214p-b01": h})
+            with self.assertRaises(b.Refused, msg=repr(h)): par.check_hosts({"cqtestp-b01": h})
 
     def test_the_deny_of_pf_mysql_wins_over_the_set(self):
         live, other = "pf-mysql-test" + self.AZ, "pf-mysql-2" + self.AZ
@@ -501,7 +501,7 @@ class Must17and20cHost(B4Case):
         try:
             for h in (live, other, "PF-MYSQL-TEST" + self.AZ):
                 self.assertIn(h, par.SPRINT_AZURE_HOSTS); self.assertTrue(par.host_denied(h)); self.assertFalse(par.host_ok(h), h)
-                with self.assertRaises(b.Refused): par.check_hosts({"mr1214p-b01": h})
+                with self.assertRaises(b.Refused): par.check_hosts({"cqtestp-b01": h})
                 with self.assertRaises(b.Refused): par.host_server(h)
             self.assertTrue(par.host_ok("mr1214p-mysql-1" + self.AZ))
         finally:
@@ -509,36 +509,36 @@ class Must17and20cHost(B4Case):
 
     def test_two_boxes_on_one_host_are_red_unless_the_plan_marks_it_shareable(self):
         h, h2 = "mr1214w-mysql-1" + self.AZ, "mr1214w-mysql-2" + self.AZ
-        with self.assertRaises(b.Refused): par.check_hosts({"mr1214w-b01": h, "mr1214w-b02": h})
-        with self.assertRaises(b.Refused): par.check_hosts({"mr1214w-b01": h, "mr1214w-b02": h}, [h2])   # sharing another host does not share this one
-        self.assertTrue(par.check_hosts({"mr1214w-b01": h, "mr1214w-b02": h}, [h]))
-        self.assertTrue(par.check_hosts({"mr1214w-b01": h, "mr1214w-b02": h2}))
+        with self.assertRaises(b.Refused): par.check_hosts({"cqtestw-b01": h, "cqtestw-b02": h})
+        with self.assertRaises(b.Refused): par.check_hosts({"cqtestw-b01": h, "cqtestw-b02": h}, [h2])   # sharing another host does not share this one
+        self.assertTrue(par.check_hosts({"cqtestw-b01": h, "cqtestw-b02": h}, [h]))
+        self.assertTrue(par.check_hosts({"cqtestw-b01": h, "cqtestw-b02": h2}))
         for bad in (["pf-mysql-test" + self.AZ], ["other" + self.AZ], "mr1214w-mysql-1", [None]):
-            with self.assertRaises(b.Refused, msg=repr(bad)): par.check_hosts({"mr1214w-b01": h}, bad)
+            with self.assertRaises(b.Refused, msg=repr(bad)): par.check_hosts({"cqtestw-b01": h}, bad)
 
     def test_a_lane_may_use_only_its_own_servers(self):
-        """ernst #2665 SHOULD 5: lane p only mr1214p-*, lane w only mr1214w-*, rc1212-mysql the latency lane l only. An explicit map, no pattern."""
+        """ernst #2665 SHOULD 5: lane p only cqtestp-*, lane w only cqtestw-*, rc1212-mysql the latency lane l only. An explicit map, no pattern."""
         want = {"rc1212-mysql": "l", "mr1214p-mysql-1": "p", "mr1214p-mysql-2": "p", "mr1214w-mysql-1": "w", "mr1214w-mysql-2": "w", "mr1214w-mysql-3": "w"}
         for n, lane in want.items():
-            self.assertTrue(par.check_hosts({"mr1214%s-b01" % lane: n + self.AZ}), n)   # the control: its own lane is green
+            self.assertTrue(par.check_hosts({"cqtest%s-b01" % lane: n + self.AZ}), n)   # the control: its own lane is green
             for other in "plw":
                 if other != lane:
-                    with self.assertRaises(b.Refused, msg="%s on lane %s" % (n, other)): par.check_hosts({"mr1214%s-b01" % other: n + self.AZ})
+                    with self.assertRaises(b.Refused, msg="%s on lane %s" % (n, other)): par.check_hosts({"cqtest%s-b01" % other: n + self.AZ})
         # the same through the receipt the broker verifies: a lane p box bound to a lane w server
-        jobs = {"a1": ("mr1214p-b01", JOB_BODY)}
+        jobs = {"a1": ("cqtestp-b01", JOB_BODY)}
         with self.assertRaises(b.Refused): par.verify_receipt(make_receipt_for(self.lanes, jobs=jobs, hosts={"a1": "mr1214w-mysql-1" + self.AZ}), self.lanes, "p", RECEIPT_FILES)
         self.assertTrue(par.verify_receipt(make_receipt_for(self.lanes, jobs=jobs, hosts={"a1": "mr1214p-mysql-1" + self.AZ}), self.lanes, "p", RECEIPT_FILES))
 
     def test_a_box_with_no_host_is_red(self):
         for none in (None, ""):
-            with self.assertRaises(b.Refused): par.check_hosts({"mr1214w-b01": none})
-        with self.assertRaises(b.Refused): par.host_for_box({"boxes": {"a1": "mr1214p-b01"}, "hosts": {}}, "mr1214p-b01")
-        with self.assertRaises(b.Refused): par.host_for_box({"boxes": {"a1": "mr1214p-b01"}, "hosts": {"a1": "other" + self.AZ}}, "mr1214p-b01")
-        with self.assertRaises(b.Refused): par.host_for_box({"boxes": {"a1": "mr1214p-b01"}, "hosts": {"a1": "mr1214p-mysql-1" + self.AZ}}, "mr1214p-b02")   # a box the receipt does not name
-        self.assertEqual(par.host_for_box({"boxes": {"a1": "mr1214p-b01"}, "hosts": {"a1": "mr1214p-mysql-1" + self.AZ}}, "mr1214p-b01"), "mr1214p-mysql-1" + self.AZ)
+            with self.assertRaises(b.Refused): par.check_hosts({"cqtestw-b01": none})
+        with self.assertRaises(b.Refused): par.host_for_box({"boxes": {"a1": "cqtestp-b01"}, "hosts": {}}, "cqtestp-b01")
+        with self.assertRaises(b.Refused): par.host_for_box({"boxes": {"a1": "cqtestp-b01"}, "hosts": {"a1": "other" + self.AZ}}, "cqtestp-b01")
+        with self.assertRaises(b.Refused): par.host_for_box({"boxes": {"a1": "cqtestp-b01"}, "hosts": {"a1": "mr1214p-mysql-1" + self.AZ}}, "cqtestp-b02")   # a box the receipt does not name
+        self.assertEqual(par.host_for_box({"boxes": {"a1": "cqtestp-b01"}, "hosts": {"a1": "mr1214p-mysql-1" + self.AZ}}, "cqtestp-b01"), "mr1214p-mysql-1" + self.AZ)
 
     def test_the_receipt_carries_the_host_per_job_and_the_broker_checks_it(self):
-        jobs = {"a1": ("mr1214p-b01", JOB_BODY), "a2": ("mr1214p-b02", JOB_BODY)}
+        jobs = {"a1": ("cqtestp-b01", JOB_BODY), "a2": ("cqtestp-b02", JOB_BODY)}
         h1, h2 = "mr1214p-mysql-1" + self.AZ, "mr1214p-mysql-2" + self.AZ
         def verify(**kw):
             return par.verify_receipt(make_receipt_for(self.lanes, jobs=jobs, **kw), self.lanes, "p", RECEIPT_FILES)
@@ -571,7 +571,7 @@ class Must21Receipt(B4Case):
 
     def test_a_good_receipt_passes_and_gives_the_stem(self):
         r = self.check()
-        self.assertEqual(par.stem_for(r, "a1", "mr1214p-"), "mr1214p-b01"); self.assertIsNone(par.stem_for(r, "a1", "mr1214w-"))
+        self.assertEqual(par.stem_for(r, "a1", "cqtestp-"), "cqtestp-b01"); self.assertIsNone(par.stem_for(r, "a1", "cqtestw-"))
         self.assertTrue(par.verify_job(r, "a1", JOB_BODY))
 
     def test_no_receipt_or_a_malformed_one_refuses(self):
@@ -602,30 +602,30 @@ class Must21Receipt(B4Case):
         with self.assertRaises(b.Refused): b.verify_job("a1", b"")
         with self.assertRaises(b.Refused): b.verify_job("a1", b"x" * (b.MAX_JOB_BYTES + 1))
         for name, body in (("live", b"mysql -h pf-mysql-test.mysql.database.azure.com"),):
-            r = self.check(jobs={"a1": ("mr1214p-b01", body)}); b.RECEIPT["inner"] = r
+            r = self.check(jobs={"a1": ("cqtestp-b01", body)}); b.RECEIPT["inner"] = r
             with self.assertRaises(b.Refused): b.verify_job("a1", body)   # the receipt matches, the text names the live server
 
     def test_the_lanes_and_caps_must_match_lanes_json(self):
-        for label, mut in (("a lane of another account", lambda r: r["lanes"]["p"].__setitem__("account", "5" * 32)), ("a lane of another prefix", lambda r: r["lanes"]["p"].__setitem__("prefix", "mr1214w-")),
-                           ("a lane not in lanes.json", lambda r: r["lanes"].__setitem__("z", {"account": PAID, "prefix": "mr1214z-"})), ("this lane missing", lambda r: r["lanes"].pop("p")),
+        for label, mut in (("a lane of another account", lambda r: r["lanes"]["p"].__setitem__("account", "5" * 32)), ("a lane of another prefix", lambda r: r["lanes"]["p"].__setitem__("prefix", "cqtestw-")),
+                           ("a lane not in lanes.json", lambda r: r["lanes"].__setitem__("z", {"account": PAID, "prefix": "cqtestz-"})), ("this lane missing", lambda r: r["lanes"].pop("p")),
                            ("a cap above the installed one", lambda r: r["caps"]["lanes"]["p"].__setitem__("max_boxes", 99)), ("a parallel above the installed one", lambda r: r["caps"]["lanes"]["p"].__setitem__("parallel", 9)),
                            ("no caps for the lane", lambda r: r["caps"]["lanes"].pop("p")), ("lanes hash wrong", lambda r: r.__setitem__("lanes_sha256", "0" * 64)),
                            ("caps hash wrong", lambda r: r.__setitem__("caps_sha256", "0" * 64)), ("retries below zero", lambda r: r["lanes"]["p"].__setitem__("retries", -1)),
                            ("a job with no hash", lambda r: r["jobs"].__setitem__("a1", "x")), ("a box of no lane", lambda r: r["boxes"].__setitem__("a1", "rc1212-b01")),
-                           ("a box that is a prefix", lambda r: r["boxes"].__setitem__("a1", "mr1214p-b1")), ("boxes of other jobs", lambda r: r["boxes"].__setitem__("zz", "mr1214p-b02"))):
+                           ("a box that is a prefix", lambda r: r["boxes"].__setitem__("a1", "cqtestp-b1")), ("boxes of other jobs", lambda r: r["boxes"].__setitem__("zz", "cqtestp-b02"))):
             w = make_receipt_for(self.lanes, mutate=mut)
             with self.assertRaises(b.Refused, msg=label): par.verify_receipt(w, self.lanes, "p", RECEIPT_FILES)
 
     def test_two_jobs_on_one_box_are_refused(self):
-        with self.assertRaises(b.Refused): self.check(jobs={"a1": ("mr1214p-b01", JOB_BODY), "a2": ("mr1214p-b01", JOB_BODY + b"x")})
-        self.check(jobs={"a1": ("mr1214p-b01", JOB_BODY), "a2": ("mr1214p-b02", JOB_BODY + b"x")})   # the control: two boxes
+        with self.assertRaises(b.Refused): self.check(jobs={"a1": ("cqtestp-b01", JOB_BODY), "a2": ("cqtestp-b01", JOB_BODY + b"x")})
+        self.check(jobs={"a1": ("cqtestp-b01", JOB_BODY), "a2": ("cqtestp-b02", JOB_BODY + b"x")})   # the control: two boxes
 
     def test_the_cap_counts_the_highest_box_number(self):
         """The rc1212 b14 defect: boxes b09 to b13 were taken by tools, so b14 was refused although few boxes had run."""
-        self.check(jobs={"a1": ("mr1214p-b12", JOB_BODY)})
-        with self.assertRaises(b.Refused): self.check(jobs={"a1": ("mr1214p-b13", JOB_BODY)})
-        with self.assertRaises(b.Refused): self.check(jobs={"a1": ("mr1214p-b12", JOB_BODY)}, retries=1)
-        with self.assertRaises(b.Refused): self.check(jobs={"a%d" % i: ("mr1214p-b%02d" % i, JOB_BODY) for i in range(1, 12)}, retries=2)
+        self.check(jobs={"a1": ("cqtestp-b12", JOB_BODY)})
+        with self.assertRaises(b.Refused): self.check(jobs={"a1": ("cqtestp-b13", JOB_BODY)})
+        with self.assertRaises(b.Refused): self.check(jobs={"a1": ("cqtestp-b12", JOB_BODY)}, retries=1)
+        with self.assertRaises(b.Refused): self.check(jobs={"a%d" % i: ("cqtestp-b%02d" % i, JOB_BODY) for i in range(1, 12)}, retries=2)
 
     def test_the_files_the_receipt_hashes_are_checked(self):
         w = make_receipt_for(self.lanes)
@@ -652,9 +652,9 @@ class Must21Receipt(B4Case):
         self.assertEqual(set(par.RECEIPT_KEYS) & set(par.FILE_HASHES), set(par.FILE_HASHES))
 
     def test_the_job_to_stem_map_is_the_plans(self):
-        r = self.check(jobs={"a1": ("mr1214p-b03", JOB_BODY), "w1": ("mr1214w-b01", JOB_BODY)})
-        self.assertEqual(par.stem_for(r, "a1", "mr1214p-"), "mr1214p-b03"); self.assertIsNone(par.stem_for(r, "w1", "mr1214p-"))
-        with self.assertRaises(b.Refused): par.stem_for(r, "unknown", "mr1214p-")
+        r = self.check(jobs={"a1": ("cqtestp-b03", JOB_BODY), "w1": ("cqtestw-b01", JOB_BODY)})
+        self.assertEqual(par.stem_for(r, "a1", "cqtestp-"), "cqtestp-b03"); self.assertIsNone(par.stem_for(r, "w1", "cqtestp-"))
+        with self.assertRaises(b.Refused): par.stem_for(r, "unknown", "cqtestp-")
 
 
 class BoxPlan(unittest.TestCase):

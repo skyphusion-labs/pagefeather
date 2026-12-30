@@ -88,7 +88,7 @@ Historical, before #2760. Lead files (`lead_dir`): `baseline_<account8>.json` pe
 
 * One process per lane (flock on `run_root/locks`, MUST 2). Boxes run on threads, up to the lane's `parallel`; a lane makes at most `max_boxes` boxes.
 * The box stem is the plan's: `<lane prefix>bNN`, taken by an exclusive create, single-use (MUST 3). Every name a box makes starts with its stem (`parallel.owned`): `S*`, `site-S*`,
-  `wp-S*`, `wp-wfp-S*`, `wp-wfp-probe-S*`, `pf-sa-S*`, with the hyphens kept or removed (`mr1214pb07a` is box `mr1214p-b07`'s). A longer run id is not the box's: `b07` does not own `b070`.
+  `wp-S*`, `wp-wfp-S*`, `wp-wfp-probe-S*`, `pf-sa-S*`, with the hyphens kept or removed (`cq7k2mpb07a` is box `cq7k2mp-b07`'s). A longer run id is not the box's: `b07` does not own `b070`.
 * The box environment names (`NAMESPACE`, `WFP_OUTBOUND`, `WFP_SITEMAP_TITLE`, `WFP_PROBE`, `WFP_STATE_BUCKET`) are the broker's and a job cannot change them (MUST 4). The product already reads
   them (`deploy/wfp/lib.sh`); no product change is needed.
 * The sweep after a box judges four classes (MUST 6): a owned (swept), b declared-other (a sibling box, another lane, #2549: reported, never judged), c baseline (never deleted; a change or a
@@ -160,7 +160,7 @@ The preflight (#2552) writes this format since #2562: it reads the lead's `lanes
 ```
 parallel.parse_lanes(obj) / load_lanes(path)               the strict lane file; raises Refused
 parallel.owned(stem, name) -> bool                          THE owned-name function (hyphens kept or removed)
-parallel.lane_owned(prefix, name) / prefix_shaped(...) / mr1214_shaped(name)
+parallel.lane_owned(prefix, name) / prefix_shaped(...) / round_shaped(name)
 parallel.box_env(stem) -> dict; check_box_env(stem, env)    the names the broker sets; a job's env is checked against them
 parallel.live_server_ref(text) -> bool; host_ok(host)       the live server in any form; the exact sprint host
 parallel.check_life(life_s, reason=None)                    3 h, or up to 24 h with a reason
@@ -179,7 +179,7 @@ TM-RC1212 and TM-v3 numbers.
 * Added: `parallel.py`; per-box state (`_PerBox`, thread-local), a threaded `main`, `--lanes --lane --receipt`; the owned-name function and the delete gate; the four classes; the halt file;
   the exclusive row; the receipt; per-box Vultr filters; the results bucket per lane; the 3 h token life.
 * Removed: the hard-coded account ids and laptop paths; the Free-account user token mint and its two token lists; the tfstate guard; `instance.json`; PlanetScale (the calls; some helpers
-  remain); the single run lock; `is_sprint_name` (the grammar is `mr1214[a-z]-bNN`).
+  remain); the single run lock; `is_sprint_name` (the grammar of a box stem is `cq<4>[a-z]-bNN`, and a delete gate takes only the lanes `p` and `w`; the tag of the closed sprint `mr1214` is no stem, and only the shape check of a baseline still knows it).
 * Changed: the Azure host rule from a pattern to the one exact host; the sweep from the whole account to one box; token names to `<stem>-cf`; the selftest (607 controls) and the mutation list.
 
 ## Run the baseline tests alone (#3104)

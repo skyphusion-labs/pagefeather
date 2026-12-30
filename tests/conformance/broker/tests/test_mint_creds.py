@@ -33,26 +33,26 @@ class Names(B4Case):
                 self.assertNotIn(needle, text, "%s holds %s" % (fn, needle))
 
     def test_sprint_names(self):
-        self.assertEqual(b.SPRINT, "mr1214"); self.assertEqual(b.UA, "conformance-broker/6")
-        self.assertTrue(par.STEM_RE.fullmatch("mr1214p-b07")); self.assertFalse(par.STEM_RE.fullmatch("rc1212-b07")); self.assertFalse(par.STEM_RE.fullmatch("mr1214-b07"))
-        self.assertTrue(b.LOG.endswith("/log")); self.assertEqual(b.PREFIX, "mr1214p-"); self.assertEqual(b.RESULTS_BUCKET, "mr1214p-results")
-        body = {"name": "mr1214p-b01-cf", "expires_on": b.iso(1.8e9 + 3600)}
+        self.assertEqual(b.SPRINT, "cqtest"); self.assertEqual(b.UA, "conformance-broker/6")
+        self.assertTrue(par.STEM_RE.fullmatch("cqtestp-b07")); self.assertFalse(par.STEM_RE.fullmatch("rc1212-b07")); self.assertFalse(par.STEM_RE.fullmatch("cqtest-b07"))
+        self.assertTrue(b.LOG.endswith("/log")); self.assertEqual(b.PREFIX, "cqtestp-"); self.assertEqual(b.RESULTS_BUCKET, "cqtestp-results")
+        body = {"name": "cqtestp-b01-cf", "expires_on": b.iso(1.8e9 + 3600)}
         b.check_token_body(body, 1.8e9)
         # Box names use the two ASCII digits emitted by the launcher.
         for digits in ("０１", "١٢", "0１"):
-            stem = "mr1214p-b" + digits
+            stem = "cqtestp-b" + digits
             self.assertIsNone(par.STEM_RE.fullmatch(stem))
             self.assertIsNone(b.RUN_TOKEN_NAME.fullmatch(stem + "-cf"))
             with self.assertRaises(b.Refused):
                 b._stem_of_lane(stem)
             with self.assertRaises(b.Refused):
                 b.check_token_body(dict(body, name=stem + "-cf"), 1.8e9)
-        for bad in ("pi" + "1211-b01-cf", "rc1212-b01-cf", "mr1214w-b01-cf", "mr1214p-b01", "mr1214p-b01-cf-x", "mr1214p-cf"):
+        for bad in ("pi" + "1211-b01-cf", "rc1212-b01-cf", "cqtestw-b01-cf", "cqtestp-b01", "cqtestp-b01-cf-x", "cqtestp-cf"):
             with self.assertRaises(b.Refused, msg=bad): b.check_token_body(dict(body, name=bad), 1.8e9)
 
     def test_configure_lane_reads_everything_from_lanes_json(self):
         self.assertEqual((b.JOB, b.JOB_ACCT, b.RESULTS_ACCT), ("p", PAID, FREE)); self.assertEqual(b.ZONE_ID, self.lanes.accounts[PAID]["zone_id"])
-        self.lane("w"); self.assertEqual((b.JOB, b.PREFIX, b.RESULTS_BUCKET, b.ZONE_ID), ("w", "mr1214w-", "mr1214w-results", None))
+        self.lane("w"); self.assertEqual((b.JOB, b.PREFIX, b.RESULTS_BUCKET, b.ZONE_ID), ("w", "cqtestw-", "cqtestw-results", None))
         with self.assertRaises(b.Refused): b.configure_lane(self.lanes, "x")   # a lane that is not in the file
 
 
@@ -61,12 +61,12 @@ class ResultsAccount(B4Case):
         self.assertEqual((b.JOB_ACCT, b.RESULTS_ACCT), (PAID, FREE)); self.assertNotIn(b.RESULTS_ACCT, self.lanes.lane_accounts())
         self.lane("w"); self.assertEqual((b.JOB_ACCT, b.RESULTS_ACCT), (PAID, FREE))
         for name in ("p", "w"):   # one bucket per lane, each on the results account
-            self.assertEqual(self.lanes.lane(name).results_bucket, "mr1214%s-results" % name)
+            self.assertEqual(self.lanes.lane(name).results_bucket, "cqtest%s-results" % name)
 
     def test_assert_split_goes_red(self):
         b.RESULTS_ACCT = b.JOB_ACCT
         with self.assertRaises(b.Refused): b.assert_split()
-        self.lane("p"); b.RESULTS_BUCKET = "mr1214w-results"   # another lane's bucket
+        self.lane("p"); b.RESULTS_BUCKET = "cqtestw-results"   # another lane's bucket
         with self.assertRaises(b.Refused): b.assert_split()
         self.lane("p"); b.RESULTS_BUCKET = "rc1212-box-results"
         with self.assertRaises(b.Refused): b.assert_split()
@@ -91,24 +91,24 @@ class ResultsAccount(B4Case):
 
     def test_every_presign_asserts_the_split_and_the_lane_prefix(self):
         ep = "https://%s.r2.cloudflarestorage.com" % b.RESULTS_ACCT
-        key = "/" + b.RESULTS_BUCKET + "/box/mr1214p-b01/k"
-        self.assertIn("X-Amz-Signature", b._sign("GET", key, {}, ep, "kid", "secret", stem="mr1214p-b01"))
-        self.assertIn("X-Amz-Signature", b._sign("GET", "/" + b.RESULTS_BUCKET, {"prefix": "box/mr1214p-b01/"}, ep, "kid", "secret", stem="mr1214p-b01"))
+        key = "/" + b.RESULTS_BUCKET + "/box/cqtestp-b01/k"
+        self.assertIn("X-Amz-Signature", b._sign("GET", key, {}, ep, "kid", "secret", stem="cqtestp-b01"))
+        self.assertIn("X-Amz-Signature", b._sign("GET", "/" + b.RESULTS_BUCKET, {"prefix": "box/cqtestp-b01/"}, ep, "kid", "secret", stem="cqtestp-b01"))
         b.RESULTS_ACCT = b.JOB_ACCT
-        with self.assertRaises(b.Refused): b._sign("GET", key, {}, ep, "kid", "secret", stem="mr1214p-b01")
+        with self.assertRaises(b.Refused): b._sign("GET", key, {}, ep, "kid", "secret", stem="cqtestp-b01")
         self.lane("p")
-        for path, q in (("/another-bucket/k", {}), ("/" + b.RESULTS_BUCKET + "-2/k", {}), ("/" + b.RESULTS_BUCKET + "/k", {}), ("/" + b.RESULTS_BUCKET + "/box/mr1214w-b01/k", {}),
-                        ("/" + b.RESULTS_BUCKET, {}), ("/" + b.RESULTS_BUCKET, {"prefix": "box/mr1214w-"}), ("/" + b.RESULTS_BUCKET, {"prefix": "box/"})):
-            with self.assertRaises(b.Refused, msg=(path, q)): b._sign("GET", path, q, ep, "kid", "secret", stem="mr1214p-b01")
+        for path, q in (("/another-bucket/k", {}), ("/" + b.RESULTS_BUCKET + "-2/k", {}), ("/" + b.RESULTS_BUCKET + "/k", {}), ("/" + b.RESULTS_BUCKET + "/box/cqtestw-b01/k", {}),
+                        ("/" + b.RESULTS_BUCKET, {}), ("/" + b.RESULTS_BUCKET, {"prefix": "box/cqtestw-"}), ("/" + b.RESULTS_BUCKET, {"prefix": "box/"})):
+            with self.assertRaises(b.Refused, msg=(path, q)): b._sign("GET", path, q, ep, "kid", "secret", stem="cqtestp-b01")
 
     def test_presign_refuses_a_sibling_even_in_the_same_lane(self):
         ep = "https://%s.r2.cloudflarestorage.com" % b.RESULTS_ACCT
         root = "/" + b.RESULTS_BUCKET
-        stem = "mr1214p-b01"
-        for path, query in ((root, {"prefix": "box/mr1214p-b02/"}),
-                            (root + "/box/mr1214p-b02/x", {}),
-                            (root + "/box/mr1214p-b010/x", {}),
-                            (root + "/box/mr1214p-b01/../mr1214p-b02/x", {})):
+        stem = "cqtestp-b01"
+        for path, query in ((root, {"prefix": "box/cqtestp-b02/"}),
+                            (root + "/box/cqtestp-b02/x", {}),
+                            (root + "/box/cqtestp-b010/x", {}),
+                            (root + "/box/cqtestp-b01/../cqtestp-b02/x", {})):
             with self.subTest(path=path), self.assertRaises(b.Refused):
                 b._sign("GET", path, query, ep, "kid", "secret", stem=stem)
 
@@ -118,7 +118,7 @@ class ResultsAccount(B4Case):
             self.assertTrue(b.check_results_target("https://%s.r2.cloudflarestorage.com" % b.RESULTS_ACCT, b.RESULTS_BUCKET))
             with self.assertRaises(b.Refused): b.check_results_target("https://%s.r2.cloudflarestorage.com" % b.JOB_ACCT, b.RESULTS_BUCKET)
             with self.assertRaises(b.Refused): b.check_results_target("https://%s.r2.cloudflarestorage.com" % b.RESULTS_ACCT, "other")
-            with self.assertRaises(b.Refused): b.check_results_target("https://%s.r2.cloudflarestorage.com" % b.RESULTS_ACCT, "mr1214%s-results" % ("w" if name == "p" else "p"))
+            with self.assertRaises(b.Refused): b.check_results_target("https://%s.r2.cloudflarestorage.com" % b.RESULTS_ACCT, "cqtest%s-results" % ("w" if name == "p" else "p"))
             with self.assertRaises(b.Refused): b.check_results_target("http://%s.r2.cloudflarestorage.com" % b.RESULTS_ACCT, b.RESULTS_BUCKET)
 
     def test_no_minted_policy_names_the_results_account(self):
@@ -133,8 +133,8 @@ class ResultsAccount(B4Case):
         with self.assertRaises(b.Refused): b.check_minted(bad, GROUPS, now, bad["policies"])
 
     def test_results_bucket_is_the_lanes_own(self):
-        self.assertEqual(b.load_results_bucket(), {"bucket": "mr1214p-results", "account": FREE})
-        self.lane("w"); self.assertEqual(b.load_results_bucket(), {"bucket": "mr1214w-results", "account": FREE})
+        self.assertEqual(b.load_results_bucket(), {"bucket": "cqtestp-results", "account": FREE})
+        self.lane("w"); self.assertEqual(b.load_results_bucket(), {"bucket": "cqtestw-results", "account": FREE})
         b.RESULTS_BUCKET = "rc1212-box-results"
         with self.assertRaises(b.Refused): b.load_results_bucket()
 
@@ -177,12 +177,12 @@ class AccountMint(B4Case):
         calls = []
         body_exp = lambda: made["expires_on"]
         b.cf = cf
-        b.LIVE["tokens"] = None; b.new_live_tokens("mr1214p-b01")
-        cid, val, exp = b.mint_cf("mr1214p-b01", cfg)
+        b.LIVE["tokens"] = None; b.new_live_tokens("cqtestp-b01")
+        cid, val, exp = b.mint_cf("cqtestp-b01", cfg)
         self.assertEqual((cid, val), (tid, "box-token-value-xyz"))
         self.assertIn(("mint-cre", "POST", base), calls); self.assertIn(("mint-cre", "GET", base + "/" + tid), calls)
         self.assertIn(("box-toke", "GET", base + "/verify"), calls)   # the new value itself read 200 right after the mint
-        self.assertEqual(made["name"], "mr1214p-b01-cf"); self.assertNotIn(b.RESULTS_ACCT, json.dumps(made))
+        self.assertEqual(made["name"], "cqtestp-b01-cf"); self.assertNotIn(b.RESULTS_ACCT, json.dumps(made))
         self.assertTrue(all("/user/" not in c[2] for c in calls))
         # delete, then the token's own verify must read 401
         b.BASE_TOKEN_IDS, b.OWN_IDS = {H("1")}, {H("2")}
@@ -232,16 +232,16 @@ class CredsRefusals(B4Case):
         self.assertTrue(b.validate_creds(self.good(), (), True))
         kv = {"CLOUDFLARE_API_TOKEN": TOK, "CLOUDFLARE_ACCOUNT_ID": PAID, "WFP_SAAS_ZONE_ID": b.ZONE_ID}
         self.assertTrue(b.validate_creds(kv, (), False))
-        kv.update(par.box_env("mr1214p-b01"))
-        self.assertTrue(b.validate_creds(kv, (), False, stem="mr1214p-b01"))   # the names are the broker's, exactly
+        kv.update(par.box_env("cqtestp-b01"))
+        self.assertTrue(b.validate_creds(kv, (), False, stem="cqtestp-b01"))   # the names are the broker's, exactly
 
     def test_the_box_names_are_the_brokers_exactly(self):
         kv = {"CLOUDFLARE_API_TOKEN": TOK, "CLOUDFLARE_ACCOUNT_ID": PAID}
-        kv.update(par.box_env("mr1214p-b01"))
+        kv.update(par.box_env("cqtestp-b01"))
         for k in b.BOX_NAME_KEYS:   # one name changed, one name missing, or the names of another box
-            with self.assertRaises(b.Refused, msg=k): b.validate_creds(dict(kv, **{k: "wp-dispatch"}), (), False, stem="mr1214p-b01")
-            with self.assertRaises(b.Refused, msg=k): b.validate_creds({x: y for x, y in kv.items() if x != k}, (), False, stem="mr1214p-b01")
-        with self.assertRaises(b.Refused): b.validate_creds(kv, (), False, stem="mr1214p-b02")
+            with self.assertRaises(b.Refused, msg=k): b.validate_creds(dict(kv, **{k: "wp-dispatch"}), (), False, stem="cqtestp-b01")
+            with self.assertRaises(b.Refused, msg=k): b.validate_creds({x: y for x, y in kv.items() if x != k}, (), False, stem="cqtestp-b01")
+        with self.assertRaises(b.Refused): b.validate_creds(kv, (), False, stem="cqtestp-b02")
         with self.assertRaises(b.Refused): b.validate_creds(kv, (), False)   # names with no box
 
     def refuse(self, extra, azure=True, known=()):
@@ -284,9 +284,9 @@ class CredsRefusals(B4Case):
             self.assertTrue(b.validate_creds(kv, (), True), pw)
         # the lead file: a quoted value loads as a refusal, not as a needle that is not the value
         for pw in ('"' + AZPW + '"', "'" + AZPW + "'"):
-            self.lead(AZF, "AZ_MYSQL_HOST=rc1212-mysql.mysql.database.azure.com\nAZ_MYSQL_ADMIN_USER=rc1212admin\nAZ_MYSQL_ADMIN_PASSWORD=%s\n" % pw)
+            self.lead(AZF, "AZ_MYSQL_HOST=%s\nAZ_MYSQL_ADMIN_USER=rc1212admin\nAZ_MYSQL_ADMIN_PASSWORD=%s\n" % (RCH, pw))
             with self.assertRaises(b.Refused, msg=pw): b.load_azure_admin(RCH)
-        self.lead(AZF, "AZ_MYSQL_HOST=rc1212-mysql.mysql.database.azure.com\nAZ_MYSQL_ADMIN_USER=rc1212admin\nAZ_MYSQL_ADMIN_PASSWORD=%s\n" % AZPW)
+        self.lead(AZF, "AZ_MYSQL_HOST=%s\nAZ_MYSQL_ADMIN_USER=rc1212admin\nAZ_MYSQL_ADMIN_PASSWORD=%s\n" % (RCH, AZPW))
         self.assertEqual(b.load_azure_admin(RCH)["AZ_MYSQL_ADMIN_PASSWORD"], AZPW)
 
     def test_host_must_be_the_exact_sprint_host(self):
@@ -328,17 +328,17 @@ class CredsRefusals(B4Case):
             with self.assertRaises(b.Refused, msg=label): b.validate_kinds_static({"k": k})
 
 
-AZF, RCH = "azure-admin-rc1212-mysql.env", "rc1212-mysql.mysql.database.azure.com"
+AZF, RCH = "azure-admin-mr1214p-mysql-1.env", "mr1214p-mysql-1.mysql.database.azure.com"
 
 
 class AzureMint(B4Case):
     def setUp(self):
         super().setUp()
         self._inner = b.RECEIPT["inner"]
-        b.RECEIPT["inner"] = {"boxes": {"a1": "mr1214p-b01", "a2": "mr1214p-b03"}, "hosts": {"a1": RCH}}   # the plan bound a host to box b01 only: b03 has none
+        b.RECEIPT["inner"] = {"boxes": {"a1": "cqtestp-b01", "a2": "cqtestp-b03"}, "hosts": {"a1": RCH}}   # the plan bound a host to box b01 only: b03 has none
         self.addCleanup(lambda: b.RECEIPT.__setitem__("inner", self._inner))
     def setup_azure(self, **over):
-        kv = {"AZ_MYSQL_HOST": "rc1212-mysql.mysql.database.azure.com", "AZ_MYSQL_ADMIN_USER": "rc1212admin", "AZ_MYSQL_ADMIN_PASSWORD": AZPW}
+        kv = {"AZ_MYSQL_HOST": RCH, "AZ_MYSQL_ADMIN_USER": "rc1212admin", "AZ_MYSQL_ADMIN_PASSWORD": AZPW}
         kv.update(over)
         self.lead(AZF, "".join("%s=%s\n" % kv_ for kv_ in kv.items()))
 
@@ -348,18 +348,18 @@ class AzureMint(B4Case):
         b.mint_cf = lambda *a, **k: minted.append(1) or ("id", "val", "exp")
         try:
             for over in ({"AZ_MYSQL_HOST": LIVE}, {"AZ_MYSQL_ADMIN_PASSWORD": "short"}, {"AZ_MYSQL_HOST": "other.mysql.database.azure.com"}, {"AZ_MYSQL_ADMIN_USER": "rg-pf-mysql-test"},
-                         {"AZ_MYSQL_HOST": "mr1214p-mysql-1.mysql.database.azure.com"}):   # the last: a sprint host, but not the host the plan bound to this box
+                         {"AZ_MYSQL_HOST": "mr1214p-mysql-2.mysql.database.azure.com"}):   # the last: a sprint host, but not the host the plan bound to this box
                 self.setup_azure(**over)
-                b.new_live_tokens("mr1214p-b01")
-                with self.assertRaises(b.Refused, msg=over): b.mint_set("mr1214p-b01", {"cf": pol("g1"), "azure": True})
+                b.new_live_tokens("cqtestp-b01")
+                with self.assertRaises(b.Refused, msg=over): b.mint_set("cqtestp-b01", {"cf": pol("g1"), "azure": True})
             self.assertEqual(minted, [])   # no token is made for an azure kind with a bad azure-admin.env
             self.setup_azure(ARM_CLIENT_SECRET="x")
             with self.assertRaises(b.Refused): b.load_azure_admin(RCH)
             b.INPUTS.pop(AZF, None)
             with self.assertRaises(b.Refused): b.load_azure_admin(RCH)
             self.setup_azure()
-            b.new_live_tokens("mr1214p-b03")
-            with self.assertRaises(b.Refused): b.mint_set("mr1214p-b03", {"cf": pol("g1"), "azure": True})   # a box with no host in the receipt gets no Azure key and no token
+            b.new_live_tokens("cqtestp-b03")
+            with self.assertRaises(b.Refused): b.mint_set("cqtestp-b03", {"cf": pol("g1"), "azure": True})   # a box with no host in the receipt gets no Azure key and no token
             self.assertEqual(minted, [])
         finally:
             b.mint_cf = saved
@@ -369,14 +369,14 @@ class AzureMint(B4Case):
         saved = b.mint_cf
         b.mint_cf = lambda run, cfg, now=None, azure=False: (H("9"), TOK, "2026-12-14T00:00:00Z")
         try:
-            path, meta = b.mint_set("mr1214p-b01", {"cf": pol("g1"), "azure": True}, known_secrets=("some-other-broker-secret-0123456789", AZPW))
+            path, meta = b.mint_set("cqtestp-b01", {"cf": pol("g1"), "azure": True}, known_secrets=("some-other-broker-secret-0123456789", AZPW))
             kv = b.envtext(open(path).read())
             self.assertEqual(set(kv), {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"} | set(b.AZ_KEYS) | set(b.BOX_NAME_KEYS)); self.assertEqual(kv["AZ_MYSQL_ADMIN_PASSWORD"], AZPW)
-            self.assertEqual({k: kv[k] for k in b.BOX_NAME_KEYS}, par.box_env("mr1214p-b01"))   # MUST 4: the names are the broker's
+            self.assertEqual({k: kv[k] for k in b.BOX_NAME_KEYS}, par.box_env("cqtestp-b01"))   # MUST 4: the names are the broker's
             self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")
-            path2, _ = b.mint_set("mr1214p-b02", {"cf": pol("g1")}, known_secrets=("some-other-broker-secret-0123456789", AZPW))
+            path2, _ = b.mint_set("cqtestp-b02", {"cf": pol("g1")}, known_secrets=("some-other-broker-secret-0123456789", AZPW))
             self.assertEqual(set(b.envtext(open(path2).read())), {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"} | set(b.BOX_NAME_KEYS))   # a kind that is not azure never gets the Azure keys
-            with self.assertRaises(b.Refused): b.mint_set("mr1214p-b03", {"cf": pol("g1"), "azure": True, "ps": {"access": ["create_databases"]}})
+            with self.assertRaises(b.Refused): b.mint_set("cqtestp-b03", {"cf": pol("g1"), "azure": True, "ps": {"access": ["create_databases"]}})
         finally:
             b.mint_cf = saved
 
@@ -384,7 +384,7 @@ class AzureMint(B4Case):
         with patch.object(sys, "path", [os.path.join(os.path.dirname(OUT), "round")] + sys.path):
             from collect_io import BrokerOps
 
-        stem = "mr1214p-b01"
+        stem = "cqtestp-b01"
         self.setup_azure()
         self.lead("vultr.key", "vultr-key-0123456789abcdef-xxxxxxxx\n")
         b.RECEIPT["inner"] = None
@@ -407,11 +407,11 @@ class AzureMint(B4Case):
         self.setup_azure()
         self.lead("vultr.key", "vultr-key-0123456789abcdef-xxxxxxxx\n")
         value = "sibling-" + "Y" * 32
-        b.LIVE.state("mr1214p-b02")["tokvals"] = [value]
+        b.LIVE.state("cqtestp-b02")["tokvals"] = [value]
         with open(os.path.join(self.tmp, "box.log"), "w") as f:
             f.write(value)
         with patch.object(b, "log") as log, patch.object(b, "halt_all"), patch.object(b, "end_box_tokens"):
-            result = b.scan_outputs(self.tmp, "mr1214p-b01")
+            result = b.scan_outputs(self.tmp, "cqtestp-b01")
         self.assertTrue(result["control_ok"])
         self.assertGreater(result["hits"], 0)
         self.assertEqual(result["decision"], "hold")
