@@ -165,6 +165,14 @@ class D1_PDO extends PDO {
 		return defined( 'JS_SQL_LIST' ) && function_exists( 'post_message_to_js' );
 	}
 
+	/** @var bool The object refused the last list and undid its catalog rows itself (pagefeather#4863). */
+	public $catalog_undone = false;
+
+	/** A statement did not end: the object undoes what it logged (pagefeather#4863). */
+	public function abort_list() {
+		skyphusion_worker_call( json_encode( array( 'list_abort' => true ) ) );
+	}
+
 	/**
 	 * Send the writes of one table change as ONE message. All run, or none.
 	 *
@@ -173,6 +181,7 @@ class D1_PDO extends PDO {
 	 * @param string $table   The rebuilt table, for the foreign key check.
 	 */
 	public function run_list( array $list, $rebuild, $table ) {
+		$this->catalog_undone = false;
 		$send = array();
 		$pdo  = $this;
 		$read = function ( $q, $p ) use ( $pdo ) {
@@ -216,6 +225,7 @@ class D1_PDO extends PDO {
 			true
 		);
 		if ( ! is_array( $reply ) || empty( $reply['ok'] ) ) {
+			$this->catalog_undone = ! empty( $reply['catalogUndone'] );
 			$error            = is_array( $reply ) && isset( $reply['error'] ) ? $reply['error'] : 'no reply from the Worker';
 			$at               = is_array( $reply ) && isset( $reply['at'], $send[ $reply['at'] ] ) ? $reply['at'] : 0;
 			self::$failures[] = array(

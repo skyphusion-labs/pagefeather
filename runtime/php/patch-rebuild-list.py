@@ -103,7 +103,11 @@ s = s.replace(CATCH, CATCH.replace("{\n", "{\n\t\t\t$this->pf_put_back(); // Bui
 START = "\t\t$this->flush();\n\t\t$this->last_mysql_query = $query;\n"
 if s.count(START) != 1:
     fail("the start of query() is there %d times, expected 1" % s.count(START))
-s = s.replace(START, START + "\t\t$this->pf_kept = null; // Build-time patch (pagefeather#4863).\n", 1)
+s = s.replace(START, START
+    + "\t\tif ( null !== $this->pf_kept ) { // Build-time patch (pagefeather#4863): the statement before did not end.\n"
+    + "\t\t\t$this->connection->get_pdo()->abort_list();\n"
+    + "\t\t}\n"
+    + "\t\t$this->pf_kept = null;\n", 1)
 
 helpers = """
 \t/** @var array|null The writes of the list being built (pagefeather#4863), or null: each runs at once. */
@@ -143,6 +147,7 @@ helpers = """
 \t\tif ( ! $this->pf_takes_list() ) {
 \t\t\treturn;
 \t\t}
+\t\t$this->connection->get_pdo()->catalog_undone = false;
 \t\t$kept = array();
 \t\tforeach ( $names as $name ) {
 \t\t\t$exists    = $this->information_schema_builder->temporary_table_exists( $name );
@@ -164,7 +169,7 @@ helpers = """
 \t\t$kept          = $this->pf_kept;
 \t\t$this->pf_kept = null;
 \t\t$this->pf_list = null;
-\t\tif ( null === $kept ) {
+\t\tif ( null === $kept || $this->connection->get_pdo()->catalog_undone ) {
 \t\t\treturn;
 \t\t}
 \t\ttry {

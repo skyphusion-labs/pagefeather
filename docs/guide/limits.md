@@ -719,7 +719,11 @@ On b-dosql the driver changes a table as a copy, a drop and a rename. These writ
 
 What this does not cover:
 - The D1 and Bunny Database options, and Deno. They run each statement alone, as before. A stop between two statements can leave a site without the table, and on a parent of a foreign key a rebuild can delete or refuse as before.
-- A stop of PHP during a table change, for the driver's own record of the columns and indexes. The record is written before the table. A refused statement puts it back. A stop, or a failure to put it back, can leave it with a column or an index that the table does not have, and later changes of that table can then fail. The table and its rows are whole.
+- The driver's own record of the columns and indexes, without the request frame. The record is written before the table. In a web request on b-dosql with `REQUEST_FRAMES` on, a change that starts through `$wpdb` commits together with that record, and a refused or stopped change undoes it. It can still be left with a column or an index that the table does not have, and later changes of that table can then fail:
+  - in a WP-CLI command, with `REQUEST_FRAMES` off, or for a statement that does not pass the `$wpdb` query filter, when PHP stops during the change;
+  - when the undo itself fails (the Workers Log line `ddl-undo-failed`).
+
+  The table and its rows are whole in each case.
 - The foreign key check of a child table whose key no longer matches its parent table. SQLite cannot check such a table, so a change does not compare it.
 - A change that repairs one broken foreign key row and breaks another row of the same key. The check compares the number of broken rows of each key, not the rows.
 - A new `AUTO_INCREMENT` value in the same statement. It is set after the list, so a stop directly after the list leaves it not set.

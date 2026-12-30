@@ -6,11 +6,25 @@ function post_message_to_js( $json ) {
 	fwrite( STDOUT, '@call ' . $json . "\n" );
 	fflush( STDOUT );
 	$line = fgets( STDIN );
+	if ( false !== $line && '@fatal' === trim( $line ) ) {
+		str_repeat( 'x', 500000000 ); // out of memory: a fatal that no catch takes
+	}
 	return false === $line ? '' : $line;
 }
 if ( 'list' === $argv[2] ) {
 	define( 'JS_SQL_LIST', true );
 }
+// 'wpdb': each statement passes the query filter of php/real-transactions.php first, as through $wpdb.
+$filter = null;
+if ( 'wpdb' === ( $argv[4] ?? '' ) ) {
+	define( 'JS_REAL_TRANSACTIONS', true );
+	function add_filter( $hook, $callback ) {
+		$GLOBALS['filter'] = $callback;
+	}
+	require dirname( __DIR__ ) . '/php/real-transactions.php';
+	$filter = $GLOBALS['filter'];
+}
+
 require $argv[1] . '/wp-includes/database/load.php';
 require dirname( __DIR__ ) . '/php/d1-dialect.php';
 require dirname( __DIR__ ) . '/php/d1-pdo.php';
@@ -18,11 +32,27 @@ require dirname( __DIR__ ) . '/php/d1-pdo.php';
 $dbh = new WP_MySQL_On_SQLite( 'mysql-on-sqlite:path=:memory:;dbname=wp', null, null, array( 'sqlite_pdo' => new D1_PDO() ) );
 $dbh->setAttribute( PDO::ATTR_STRINGIFY_FETCHES, true );
 fwrite( STDOUT, "@ready\n" );
-foreach ( json_decode( $argv[3], true ) as $sql ) {
-	try {
-		$rows = $dbh->query( $sql )->fetchAll( PDO::FETCH_NUM );
-		fwrite( STDOUT, '@result ' . json_encode( array( 'ok' => true, 'rows' => $rows ) ) . "\n" );
-	} catch ( Throwable $e ) {
-		fwrite( STDOUT, '@result ' . json_encode( array( 'ok' => false, 'error' => $e->getMessage() ) ) . "\n" );
+$todo = json_decode( $argv[3], true );
+$run  = function () use ( &$todo, &$dbh, &$filter ) {
+	while ( $todo ) {
+		$sql = array_shift( $todo );
+		if ( '@fatal' === $sql ) {
+			continue;
+		}
+		if ( $filter ) {
+			$filter( $sql );
+		}
+		try {
+			$rows = $dbh->query( $sql )->fetchAll( PDO::FETCH_NUM );
+			fwrite( STDOUT, '@result ' . json_encode( array( 'ok' => true, 'rows' => $rows ) ) . "\n" );
+		} catch ( Throwable $e ) {
+			fwrite( STDOUT, '@result ' . json_encode( array( 'ok' => false, 'error' => $e->getMessage() ) ) . "\n" );
+		}
 	}
+};
+// A reply '@fatal' ends PHP inside the statement: the statements after it run as shutdown code does.
+if ( in_array( '@fatal', $todo, true ) ) {
+	ini_set( 'memory_limit', '128M' );
+	register_shutdown_function( $run );
 }
+$run();

@@ -58,6 +58,12 @@ export async function routePhpMessage(workerState, raw, epoch) {
 			throw e;
 		}
 	}
+	// #4863: PHP starts a statement and the one before it did not end (a fatal inside a DDL): undo what it logged.
+	if (m.list_abort) {
+		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
+		if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.ddlUndo(dbState.sqlDb, dbState.sqlStorage);
+		return '{"ok":true}';
+	}
 	if (m.txn) {
 		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY; // bd1201 (#1571)
 		// bd1201 (#1577): a failed BEGIN, COMMIT or ROLLBACK is a statement failure like any other: counted, classed, answered.

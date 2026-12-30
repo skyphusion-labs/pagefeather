@@ -29,6 +29,9 @@ export const ENGINE_TABLES = Object.freeze([
 	'_wp_undo_import',
 ]);
 
+// pagefeather#4863: the driver's catalog tables, the temporary ones (..._tmp_...) included.
+export const CATALOG_PREFIX = '_wp_sqlite_mysql_information_schema_';
+
 const NAMES = new Set(ENGINE_TABLES);
 export const isEngineTable = (name) => NAMES.has(name);
 

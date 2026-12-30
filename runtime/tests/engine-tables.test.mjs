@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { DUMP_SKIPPED_TABLES, ENGINE_TABLES, PLATFORM_TABLES } from '../../deploy/provision/engine-tables.mjs';
+import { CATALOG_PREFIX, DUMP_SKIPPED_TABLES, ENGINE_TABLES, PLATFORM_TABLES } from '../../deploy/provision/engine-tables.mjs';
 import { importInto } from '../index/db-bridge.mjs';
 import { fetchRuntimeObject } from '../index/object-request.mjs';
 import { importOpen, IMPORT_OPEN_TABLE } from '../import-hold.mjs';
@@ -185,4 +185,12 @@ test('#4984: the Python lists of the tables a dump leaves out are the list of en
 		const names = find.exec(await readFile(new URL(file, import.meta.url), 'utf8'))?.[1].match(/_wp_\w+/g);
 		assert.deepEqual(names, [...DUMP_SKIPPED_TABLES], file);
 	}
+});
+
+// #4863: the undo log tells a catalog write from a write to a site table by this prefix.
+test('the catalog prefix names exactly the catalog tables of the list', () => {
+	const catalog = ENGINE_TABLES.filter((n) => n.startsWith(CATALOG_PREFIX));
+	assert.equal(catalog.length, 8);
+	assert.ok(catalog.includes(CATALOG_PREFIX + 'columns'));
+	assert.ok(!ENGINE_TABLES.some((n) => n.includes('information_schema') && !n.startsWith(CATALOG_PREFIX)));
 });
