@@ -69,7 +69,7 @@ APP_LOGIN = "pf-conformance-results[bot]"
 # What a results PR writes. A main that differs only here did not move.
 RESULT_FILES = ("docs/results.md", "README.md")
 RESULT_DIRS = ("docs/results/latency/", "docs/results/failures/")   # the two files of a full result (_has_result)
-WRITTEN_DIRS = RESULT_DIRS + ("docs/results/failure-summaries/",)
+WRITTEN_DIRS = RESULT_DIRS + ("docs/results/failure-summaries/", "docs/results/where/")
 FILE_CAP = 300                            # the compare API lists 300 files at most
 # The longest normal length: the suite arms of p-approach-a run one after the other on one box; the boxes run at the same time (a test reads the plan).
 NORMAL_S = CANARY_MEASURED_S + 3 * REPEAT_LIMIT_S

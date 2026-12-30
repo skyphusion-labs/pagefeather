@@ -23,6 +23,7 @@ import classify as C  # noqa: E402
 import failures as FL  # noqa: E402
 import kinds as K  # noqa: E402
 import latency as LAT  # noqa: E402
+import where as WH  # noqa: E402
 import summary as S  # noqa: E402
 import verdict as VD  # noqa: E402
 SR = S.SR     # tests/ci/failure_summary_rows.py: the one reader and writer of the failure-summary run file (#4176)
@@ -34,6 +35,8 @@ ROUND_EPIC = "#2548"        # the run tag of a full round in docs/results.md (th
 ALLOWED_PATHS = ("docs/results.md", "README.md")   # the PR may change only these (MUST 24) ...
 LATENCY_PATH_RE = re.compile(r"docs/results/latency/cq[a-z0-9]{4}\.md", re.ASCII)   # ... and CREATE one latency run file, a second check, never a prefix test (TM-LT1218 MUST 13, 14)
 LATENCY_REFS = ("docs", "results", "latency")
+WHERE_PATH_RE = re.compile(r"docs/results/where/cq[a-z0-9]{4}\.md", re.ASCII)   # pagefeather#4939: and one where run file, checked the same way
+WHERE_REFS = ("docs", "results", "where")
 FAILURES_PATH_RE = re.compile(r"docs/results/failures/cq[a-z0-9]{4}\.md", re.ASCII)   # ... and CREATE one failing-test file, checked the same way (#3215; MUST 24 extended by name)
 FAILURES_REFS = ("docs", "results", "failures")
 SUMMARY_REFS = ("docs", "results", "failure-summaries")   # ... and one failure-summary file, by SR.SUMMARY_PATH_RE and the tag (#4176)
@@ -247,6 +250,43 @@ def latency_file(out):
     return "%s/%s.md" % (LR.LATENCY_DIR, out["tag"]), data.decode("ascii")
 
 
+def build_where(info):
+    """pagefeather#4939: where the latest box of each job ran, or None when no box said. A job whose box said nothing reads `not measured`."""
+    latest = {}
+    for stem, b in sorted(info["boxes"].items()):
+        if b["job"] not in latest or int(stem[-2:]) > int(latest[b["job"]][0][-2:]):
+            latest[b["job"]] = (stem, b)
+    ends = {job: (b["end"] or {}) for job, (_, b) in latest.items() if job in WH.TIERS}
+    if not any("where" in e for e in ends.values()):
+        return None
+    return {"date": _date(info, {}), "sha": info["sha"], "tiers": {j: dict(e.get("where") or WH.not_measured()) for j, e in ends.items()}}
+
+
+def where_file(out, root):
+    """(path, text) of the where run file: the values of this round (validated) beside those of the last pinned round, read from the checkout at `root`. Raises ValueError("OUT_WHERE")."""
+    try:
+        try:
+            with open(VD.BASELINE_PATH if root is None else os.path.join(root, "tests", "ci", "name_baseline.json"), "rb") as f:
+                baseline = f.read()
+        except OSError:
+            baseline = b""   # no baseline: the other column reads `not measured`
+        pinned, before = WH.last_pinned(root or VD.REPO_ROOT, baseline)
+        text = WH.render_file(dict(out["where"], tag=out["tag"]), pinned, before)
+    except (KeyError, TypeError):
+        raise ValueError("OUT_WHERE") from None
+    return "%s/%s.md" % (WH.DIR, out["tag"]), text
+
+
+def _where_ok(out):
+    w = out["where"]
+    if not (isinstance(w, dict) and set(w) == {"date", "sha", "tiers"} and isinstance(w["tiers"], dict)):
+        raise ValueError("OUT_WHERE")
+    try:
+        WH.render_file(dict(w, tag=out["tag"]), None, {})
+    except (ValueError, KeyError, TypeError):
+        raise ValueError("OUT_WHERE") from None
+
+
 def _suite_boxes(info):
     """(job, box, suite arms) of the latest box of each job that carried a suite arm, in the order of the run files."""
     latest = {}
@@ -345,7 +385,7 @@ def drop_summary(out):
 
 def validate_out(obj):
     """The artifact is data. Every field is re-checked by a fixed schema; any odd byte refuses the whole artifact (fixed code, no echo)."""
-    if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed", "latency", "failures", "summary", "verdict", "saved_verdict", "outbox", "kept_issues", "newer"}:
+    if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed", "latency", "where", "failures", "summary", "verdict", "saved_verdict", "outbox", "kept_issues", "newer"}:
         raise ValueError("OUT_SHAPE")
     if obj["status"] not in ("no_round", "open", "closed", "record_bad", "pin_refused", "stopped") or not isinstance(obj.get("closed"), bool):
         raise ValueError("OUT_STATUS")
@@ -372,6 +412,10 @@ def validate_out(obj):
         if not obj["closed"] or obj["tag"] == "?":
             raise ValueError("OUT_LATENCY")
         latency_file(obj)
+    if "where" in obj:
+        if not obj["closed"] or obj["tag"] == "?":
+            raise ValueError("OUT_WHERE")
+        _where_ok(obj)
     if "failures" in obj:   # #3215: checked by building the file the row form writes. Completeness (names plus unreadable against the unexpected count) is open_pr's check, which refuses with its own code
         if not obj["closed"] or obj["tag"] == "?":
             raise ValueError("OUT_FAILURES")
@@ -508,7 +552,7 @@ def blob_id(path):
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def open_pr(api, out, files, base="main", now_tag="0", redo=False, newer=(), was=None):
+def open_pr(api, out, files, base="main", now_tag="0", redo=False, newer=(), was=None, root=None):
     """files: {path: new text}. Refuses any path outside ALLOWED_PATHS (MUST 24) BEFORE any API call, except at most one latency run file, one failing-test file and one failure-summary file, each by regex AND the tag of this run.
     `was`: {path: blob id of the file the new text was built from}. A file that differs at the head of `base` is refused (BASE_MOVED, #4893): an old checkout would delete newer rows.
     Refuses a failing-test list that does not carry every failure (FAILURES_INCOMPLETE) before any API call (#3215). Creates a branch from the head of `base`, commits each file through the
@@ -516,7 +560,7 @@ def open_pr(api, out, files, base="main", now_tag="0", redo=False, newer=(), was
     import base64
     tag = out.get("tag") if isinstance(out, dict) else None
     extra = [p for p in files if p not in ALLOWED_PATHS]
-    lat_paths, fail_paths, sum_paths = [], [], []
+    lat_paths, fail_paths, sum_paths, where_paths = [], [], [], []
     for p in extra:   # MUST 14: the second check, by regex AND the tag of this run; at most one file of each kind, before any API call
         if not isinstance(p, str) or not isinstance(tag, str):
             raise ValueError("PATH_NOT_ALLOWED")
@@ -526,15 +570,20 @@ def open_pr(api, out, files, base="main", now_tag="0", redo=False, newer=(), was
             fail_paths.append(p)
         elif SR.SUMMARY_PATH_RE.fullmatch(p) is not None and p == "%s/%s.md" % (SR.SUMMARY_DIR, tag):
             sum_paths.append(p)
+        elif WHERE_PATH_RE.fullmatch(p) is not None and p == "%s/%s.md" % (WH.DIR, tag):
+            where_paths.append(p)
         else:
             raise ValueError("PATH_NOT_ALLOWED")
-    if len(lat_paths) > 1 or len(fail_paths) > 1 or len(sum_paths) > 1:
+    if len(lat_paths) > 1 or len(fail_paths) > 1 or len(sum_paths) > 1 or len(where_paths) > 1:
         raise ValueError("PATH_NOT_ALLOWED")
     validate_out(out)
     if lat_paths:   # the file must be exactly the one the validated cells render to (MUST 17)
         want_path, want_text = latency_file(out)
         if lat_paths[0] != want_path or files[want_path] != want_text:
             raise ValueError("LATENCY_BAD")
+    if where_paths:   # the file must be exactly the one the validated values and the checkout render to
+        if "where" not in out or files[where_paths[0]] != where_file(out, root)[1]:
+            raise ValueError("WHERE_BAD")
     if "failures" in out and failures_incomplete(out["failures"]):
         raise ValueError("FAILURES_INCOMPLETE")   # no PR is opened with a partial file (#3215)
     if "failures" in out and not fail_paths:
@@ -561,6 +610,8 @@ def open_pr(api, out, files, base="main", now_tag="0", redo=False, newer=(), was
         _latency_preflight(api, sha, fail_paths[0], base, FAILURES_REFS, "FAILURES")
     if sum_paths:
         _latency_preflight(api, sha, sum_paths[0], base, SUMMARY_REFS, "SUMMARY")
+    if where_paths:
+        _latency_preflight(api, sha, where_paths[0], base, WHERE_REFS, "WHERE")
     for p, old in sorted((was or {}).items()):
         c, cur = api("GET", "/repos/%s/contents/%s?ref=%s" % (REPO, p, sha), None)
         if c != 200 or not isinstance(cur, dict):
@@ -575,8 +626,8 @@ def open_pr(api, out, files, base="main", now_tag="0", redo=False, newer=(), was
     if c not in (200, 201):
         raise ValueError("API_BRANCH")
     for p, text in sorted(files.items()):
-        if p in lat_paths or p in fail_paths or p in sum_paths:   # create only (MUST 15): the PUT has no `sha`, so GitHub itself refuses when the file exists
-            what = "latency" if p in lat_paths else "failing tests" if p in fail_paths else "failure summaries"
+        if p in lat_paths or p in fail_paths or p in sum_paths or p in where_paths:   # create only (MUST 15): the PUT has no `sha`, so GitHub itself refuses when the file exists
+            what = "latency" if p in lat_paths else "failing tests" if p in fail_paths else "where it ran" if p in where_paths else "failure summaries"
             c, _ = api("PUT", "/repos/%s/contents/%s" % (REPO, p), {"message": "docs(conformance): %s of round %s" % (what, out["tag"]), "branch": branch,
                                                                   "content": base64.b64encode(text.encode()).decode()})
             if c not in (200, 201):
@@ -590,10 +641,11 @@ def open_pr(api, out, files, base="main", now_tag="0", redo=False, newer=(), was
         if c not in (200, 201):
             raise ValueError("API_COMMIT")
     body = ("Results of conformance round %s, written by the COLLECT workflow from a verified run record.\n\nPart of #2548 and Part of #2762.\n\n"
-            "Rows: %d. Only docs/results.md and the README block change%s%s%s. Nothing here was read by a person before it was written.\n"
+            "Rows: %d. Only docs/results.md and the README block change%s%s%s%s. Nothing here was read by a person before it was written.\n"
             % (out["tag"], len(out["rows"]), ", and one new latency run file is created" if lat_paths else "",
                ", and one new failing-test file is created (names that matched the strict rule, and a count of those that did not)" if fail_paths else "",
-               ", and one new failure-summary file is created (masked evidence of each failed test, or why an arm has none)" if sum_paths else ""))
+               ", and one new failure-summary file is created (masked evidence of each failed test, or why an arm has none)" if sum_paths else "",
+               ", and one new file says where each job ran (box region, Cloudflare location, ms per query) beside the last pinned round" if where_paths else ""))
     if "verdict" in out:
         body += "\n" + VD.report(out["tag"], out["verdict"])
     if newer:

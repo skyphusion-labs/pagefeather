@@ -249,6 +249,20 @@ class Pr(unittest.TestCase):
             self.go(api=api)
         self.assertEqual([c for c in api.calls if c[0] == "PUT" or c[1].endswith(("/refs", "/pulls"))], [])
 
+    def test_the_pr_job_creates_the_where_run_file(self):   # pagefeather#4939
+        from results_test import FakeApi
+        import where as WH
+        p = os.path.join(self.d, "in", "out.json")
+        now = dict(WH.not_measured(), region="lax", ms_p50="12.5")
+        with open(p, "w") as f:
+            json.dump(dict(self.out, where={"date": "2026-12-29", "sha": "a" * 40, "tiers": {"w-kind-a": now}}), f)
+        api = FakeApi()
+        self.assertEqual(self.go(api=api)[0], 0)
+        put = next(c[2] for c in api.calls if c[0] == "PUT" and c[1].endswith("/docs/results/where/cq7k2m.md"))
+        text = __import__("base64").b64decode(put["content"]).decode()
+        self.assertIn("| Tier | Value | cq7k2m | no pinned round |", text)
+        self.assertIn("| w-kind-a | ms per query p50 | 12.5 | not measured |", text)
+
     def test_lock_recovery_does_not_publish_the_rows_twice(self):
         from results_test import FakeApi
         st, r, ops = Store().seeded(mode="round")

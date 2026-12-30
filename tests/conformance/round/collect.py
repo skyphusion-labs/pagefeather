@@ -766,6 +766,9 @@ def _finish(rec, cs, V, ent, td, out, tag, firsts, now, store):
         if short:   # no partial file reaches a PR: open_pr refuses with the same code. The issue names the arms and the numbers, never a name
             out["codes"].append("FAILURES_INCOMPLETE")
             _issue(out, tag, "conformance round %s: failing test names incomplete" % tag, "FAILURES_INCOMPLETE", "\n".join(short))
+    where = R.build_where(info)   # pagefeather#4939: reported only, never part of the verdict
+    if where is not None:
+        out["where"] = where
     lat = R.build_latency(info)   # TM-LT1218 MUST 29: one cell for every box that carried the arm, also when every cell is not measured
     if lat is not None:
         out["latency"] = lat

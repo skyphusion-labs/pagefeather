@@ -21,6 +21,7 @@ sys.path.insert(0, HERE)
 import classify as C  # noqa: E402
 import failures as FL  # noqa: E402
 import kinds as K  # noqa: E402
+import where as WH  # noqa: E402
 import latency as LAT  # noqa: E402
 from kinds import ABORT_LINE_RE, Refused, STEM_RE  # noqa: E402
 import record as REC  # noqa: E402
@@ -66,8 +67,10 @@ def _end_bad(e):
     """None when the end is well formed, else a FIXED word naming the first check that failed (#3256): never a value of the end."""
     if e is None:
         return None
-    if not isinstance(e, dict) or set(e) - {"latency", "failures", "repeats", "recording", "line_src", "stream"} != {"end", "code", "line", "arms", "rc"}:   # the six others are optional: a state written before them has none
+    if not isinstance(e, dict) or set(e) - {"latency", "failures", "repeats", "recording", "where", "line_src", "stream"} != {"end", "code", "line", "arms", "rc"}:   # the seven others are optional: a state written before them has none
         return "END_KEYS"
+    if "where" in e and not WH.values_ok(e["where"]):
+        return True
     if "latency" in e and not LAT.verdict_ok(e["latency"]):
         return "END_LATENCY"
     if "failures" in e and not FL.counts_ok(e["failures"]):

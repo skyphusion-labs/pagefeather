@@ -192,6 +192,7 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
         print("pr exists", made)
     elif wants_pr:
         files, newer, was = {}, [], {}   # was: the blob id of each file of the checkout that this job rewrites (#4893)
+        checkout = os.path.dirname(os.path.dirname(os.path.abspath(results)))
         if out["rows"]:
             out["rows"] = R.release_label(api, out["rows"])   # #4218: from the tag list, never from the artifact; open_pr validates the rows again
             old_results = open(results).read()
@@ -208,13 +209,16 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
         if out.get("summary"):   # #4176: the one new file of the masked evidence, built here from the validated rows
             path, text = R.summary_file(out)
             files[path] = text
+        if out.get("where"):   # pagefeather#4939: beside the values of the last pinned round of this checkout
+            path, text = R.where_file(out, checkout)
+            files[path] = text
         if out.get("latency"):   # TM-LT1218 MUST 13 to 17: the one new file, built here from the validated cells
             path, text = R.latency_file(out)
             files[path] = text
         if out.get("failures"):   # #3215: the one failing-test file, built here from the validated names; open_pr refuses an incomplete one before any API call
             path, text = R.failures_file(out)
             files[path] = text
-        print("pr", R.open_pr(api, out, files, redo="outbox" in out, newer=newer, was=was))   # redo: existing_pr above read that this round has no PR
+        print("pr", R.open_pr(api, out, files, redo="outbox" in out, newer=newer, was=was, root=checkout))   # redo: existing_pr above read that this round has no PR
     return 0
 
 

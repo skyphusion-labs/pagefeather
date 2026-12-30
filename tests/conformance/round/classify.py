@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import failures as FL  # noqa: E402
 import repeat_read as RR  # noqa: E402  (imports cstate, which imports this module: use RR inside functions only)
 import latency as LAT  # noqa: E402
+import where as WH  # noqa: E402
 
 LINE_LEN = 120
 SUITE_ARMS = ("wp", "wc", "wc-api")
@@ -228,6 +229,10 @@ def classify_end(ctx):
     out = _classify_suite(ctx)
     if LAT.ARM in (ctx.get("arms") or []):
         out["latency"] = LAT.box_verdict(deadline=bool(ctx.get("deadline")), scan=ctx.get("scan"), files=ctx.get("files"))
+    if not ctx.get("deadline") and ctx.get("scan") == "release":   # pagefeather#4939: where the box and the site ran; it never changes `end`, `code` or a verdict
+        where = WH.values((ctx.get("files") or {}).get("conditions.txt"))
+        if where is not None:
+            out["where"] = where
     suite = [a for a in FL.SUITE_ARMS if a in (ctx.get("arms") or [])]
     if suite:   # the failing test names (#3215): their own channel too, read only from a released box; it never changes `end` or `code`
         out["failures"] = FL.box_verdict(suite, deadline=bool(ctx.get("deadline")), scan=ctx.get("scan"), files=ctx.get("files"))
