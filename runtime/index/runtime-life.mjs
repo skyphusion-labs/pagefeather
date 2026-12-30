@@ -2,6 +2,7 @@
 import { __private__dont__use } from '@php-wasm/universal';
 import { offerWhenDrained, reuseOn } from '../memory-reuse.mjs';
 import { objectCacheBulkChange } from './object-cache.mjs';
+import { stopEndedRun } from './pure.mjs';
 
 // #3819: PHP can hold 4,096 files open (the loader's FS.MAX_OPEN_FDS). The rest is room for the files one run opens itself.
 export const OPEN_FILES_LINE = 3072;
@@ -101,19 +102,29 @@ export function createRuntimeLife(rt, ctx) {
 // One WP-CLI command in this isolate (issue #1258). php.cli exits the runtime, so the
 // page runtime is dropped, a fresh boot runs the command, and that runtime is dropped too.
 // The import runs only when a caller on the WP_CLI_ENDPOINT=on path reaches here.
-export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRuntime, dropRuntimeIdle, oc }) {
+// #4960: a run the lock ended during the boot runs nothing and drops nothing: the runtime is the next run's by then.
+export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRuntime, dropRuntimeIdle, oc, runEpoch }) {
 	const { runWpCli } = await import('../wp-cli-run.mjs');
 	return withPhp(async () => {
+		const epochAtStart = runEpoch?.();
 		// #3851, #3965: the command can change the database past WordPress's cache calls, so the cache starts again on both sides.
 		if (!(await objectCacheBulkChange(oc))) return { exit: 1, stdout: '', stderr: 'The object cache token could not be changed, so the command did not run.' };
+		stopEndedRun(epochAtStart, runEpoch?.()); // #4960: before the next run's runtime is dropped and a boot starts
 		let result, moved;
 		try {
 			dropRuntimeIdle();
 			const booted = await boot(origin);
+			stopEndedRun(epochAtStart, runEpoch?.());
+			let thrown;
 			try {
 				result = await runWpCli(booted.php, argv, ctl || {});
+			} catch (e) {
+				thrown = String((e && e.message) || e).slice(0, 200);
+				throw e;
 			} finally {
-				dropRuntime();
+				// #4966: no throw here, it would hide the command's own error. An ended run drops nothing and says what it saw.
+				if (epochAtStart === runEpoch?.()) dropRuntime();
+				else console.log(JSON.stringify({ m: 'wp-cli-ended-run', exit: result?.exit, error: thrown }));
 			}
 		} finally {
 			moved = await objectCacheBulkChange(oc);

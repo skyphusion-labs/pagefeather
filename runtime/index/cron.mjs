@@ -18,6 +18,7 @@ import { DEDUPE_PREFIX } from '../email-handoff.mjs';
 import { ocReqBegin, ocReqForget } from './object-cache.mjs';
 import { txnEndStrict, txnRecover } from './db-bridge.mjs';
 import { evictLazy } from './lazy-fs.mjs';
+import { stopEndedRun } from './pure.mjs';
 import { bindPackStorage, dropBootPack, endPackRequest } from './packs.mjs';
 
 // #1120: the running cron leg's gate (cronMore with its clock, budget and heap), or null outside a leg.
@@ -122,14 +123,15 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 		const asBudgetMs = cronAsBudgetMs(x.getEnv());
 		return x.withPhp(async () => {
 		if (frame && frame.ctx) bindPackStorage(x.packs, frame.ctx); // pagefeather#3221: the alarm's object, inside the lock (REVIEW-3255-ERNST F2)
-		return cronFrame(frame, async () => { // bd1201 (#1581): the leg's frame, inside this lock
 		const runEpochAtStart = x.runEpoch();
+		const leg = () => cronFrame(frame, async () => { // bd1201 (#1581): the leg's frame, inside this lock
 		// #4026: the leg is its own object-cache request. Without this it kept the last request's state: a poisoned one stopped
 		// every store write of the leg, and its PUT count could be used up.
 		ocReqBegin(x.oc);
 		x.oc.ocL2W?.beginRequest();
 		const legT0 = Date.now(); // #1120: the leg's wall time and its PHP heap, on the cron line
 		const { php } = await getBooted();
+		stopEndedRun(runEpochAtStart, x.runEpoch()); // #4960
 		// The tick's mail handoff (#362) is live only for this PHP run.
 		x.setTickMail(mail);
 		let asN = 0;
@@ -282,11 +284,14 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 			}
 			echo json_encode( array( 'ran' => $ran, 'wp_cron_events' => $events, 'wp_cron_hooks' => implode( ',', $wp_hooks ), 'wp_cron_skipped' => implode( ',', array_keys( $skipped ) ), 'wp_cron_due' => implode( ',', array_keys( $wp_due ) ), 'released' => $released, 'as_actions' => $as_n, 'as_stop' => $as_stop, 'as_pass' => isset( $as_pass ) ? $as_pass : null, 'as_dates' => implode( ',', $as_dates ), 'as_hooks' => implode( ',', $as_list ), 'as_pending' => $as_pending, 'as_due' => $as_due, 'cleaned' => $cleaned ) );` });
 		} finally {
-			x.setTickMail(null);
-			cron.cronMoreGate = null;
-			evictLazy(x.lfs, x.packs);
-			endPackRequest(x.packs, runEpochAtStart, x.runEpoch()); // #563, #569: held packs live for one request; the subrequest budget starts again
-			dropBootPack(php[x.PRIVATE].FS, x.packs, x.OPCACHE_BOOT); // #394 L1: a cron run that booted drops the boot files too
+			// #4966: the lock cleared the tick mail and the gate of an ended run; all of this is the next run's by then.
+			if (runEpochAtStart === x.runEpoch()) {
+				x.setTickMail(null);
+				cron.cronMoreGate = null;
+				evictLazy(x.lfs, x.packs);
+				endPackRequest(x.packs, runEpochAtStart, x.runEpoch()); // #563, #569: held packs live for one request; the subrequest budget starts again
+				dropBootPack(php[x.PRIVATE].FS, x.packs, x.OPCACHE_BOOT); // #394 L1: a cron run that booted drops the boot files too
+			}
 		}
 		let out = {};
 		try { out = JSON.parse(String(r.text).slice(String(r.text).lastIndexOf('{'))); } catch (e) { out = { parse: String(r.text).slice(-200) }; }
@@ -294,5 +299,15 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 		try { out.wasmMib = Math.round(php[x.PRIVATE].HEAPU8.length / 1048576); } catch { /* no heap to read */ }
 		return out;
 		}, x);
+		// #4960, #4966: a leg the lock ended answers { ended }, however it came out. A throw would reach the alarm, which drops the
+		// current runtime (the next run's) and records a cron error. The leg's own error goes to the log.
+		try {
+			const out = await leg();
+			if (runEpochAtStart === x.runEpoch()) return out;
+		} catch (e) {
+			if (runEpochAtStart === x.runEpoch()) throw e;
+			console.log(JSON.stringify({ m: 'cron-ended-run', error: String((e && e.message) || e).slice(0, 200) }));
+		}
+		return { ended: true, cleaned: false };
 		}, { held });
 	}

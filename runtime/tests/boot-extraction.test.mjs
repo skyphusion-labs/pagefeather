@@ -49,6 +49,27 @@ test('a boot superseded during instantiation wait returns the replacement for it
 	assert.equal(await superseded, existing);
 });
 
+// #4960: a drop during the waits can be the lock ending the run that boots. The boot slot and the runtime are the next run's by then.
+test('#4960 a superseded boot of an ended run hands off nothing', async () => {
+	let epoch = 0, drops = 0;
+	const { promise, resolve } = Promise.withResolvers();
+	const rt = { bootGen: 0, instantiating: promise, spare: createSpare() };
+	const ctx = bootContext(rt, { reuseActive: () => true, dropRuntimeIdle() { drops++; } });
+	Object.defineProperty(ctx, 'runEpoch', { get: () => epoch });
+	const superseded = boot(origin, ctx);
+	await Promise.resolve();
+	epoch++;
+	rt.bootGen++;
+	const next = Promise.resolve({ handler: {} });
+	rt.bootPromise = next;
+	rt.bootOrigin = 'https://next.example';
+	rt.instantiating = null;
+	resolve();
+	await assert.rejects(superseded, { runEnded: true });
+	assert.equal(drops, 0);
+	assert.equal(rt.bootPromise, next);
+});
+
 test('Worker boot writes only allowed SQL modes to wp-runtime.php', async (t) => {
 	const dir = mkdtempSync(join(tmpdir(), 'boot-sql-mode-'));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));

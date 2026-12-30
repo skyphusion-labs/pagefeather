@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import { engineSrc } from './engine-src.mjs';
 import { createLfs } from '../index/lazy-fs.mjs';
 import { createPacks } from '../index/packs.mjs';
+import { runRuntimeAlarm } from '../index/alarm-driver.mjs';
+import { CRON_RUN_KEY } from '../cron-health.mjs';
 import { createCronState, runCron, cronFrame, pruneDedupe, CRON_SKIP_KEY, CRON_CLEAN_KEY, CRON_LAST_KEY, CRON_VERSION_PENDING_KEY, CRON_VERSION_ABORT_KEY, CRON_ALARM_BUILD_KEY, CRON_BACKLOG_KEY, CRON_BACKLOG_STREAK_KEY } from '../index/cron.mjs';
 
 const quiet = async (fn) => { const l = console.log, e = console.error; const lines = []; console.log = console.error = (...a) => lines.push(a.join(' ')); try { return [await fn(), lines]; } finally { console.log = l; console.error = e; } };
@@ -206,3 +208,62 @@ test('cron reports keep the larger frame or mail loss without counting a reset t
 	assert.equal(cronLostWrites({ lostWrites: 1 }, mail(2)), 2);
 	assert.equal(cronLostWrites({}, mail(0)), 0);
 });
+
+test('#4960 runCron: a run the lock ends during the boot starts no PHP and answers ended', async () => {
+	const { x, state } = ctx();
+	let runs = 0;
+	const php = fakePhp({ during: () => { runs++; } });
+	const end = async () => { state.epoch++; return { php }; };
+	const [out] = await quiet(() => runCron(end, false, null, { held: true }, x));
+	assert.deepEqual(out, { ended: true, cleaned: false });
+	assert.equal(runs, 0);
+});
+
+// The lock ends the leg's run at `at`, and the next run owns the runtime, the tick mail, the gate and the pending mail from then on.
+const nextMail = { subject: 'of the next run' };
+async function endedAlarm(t, { at, frame }) {
+	const { x, calls, state } = ctx();
+	const values = new Map(), logs = [], mailState = { pendingEmails: [] }, rt = {};
+	let drops = 0, sent = 0;
+	const end = () => {
+		state.epoch++;
+		rt.bootPromise = 'next run';
+		state.tickMail = 'next run';
+		x.cron.cronMoreGate = 'next run';
+		mailState.pendingEmails = [nextMail];
+	};
+	const php = {
+		[PRIVATE]: { HEAPU8: { length: 1048576 }, FS: { unlink() {} } },
+		run: async () => { end(); if (at === 'php.run throws') throw new Error('php died late'); return { text: '{"ran":[]}' }; },
+	};
+	const env = { SITE_ORIGIN: 'https://site.example', A_CRON: 'on', DB_IN_DO: frame ? 'on' : 'off', EMAIL: { send: async () => { sent++; } } };
+	const storage = {
+		sql: {}, get: async (k) => values.get(k), put: async (k, v) => values.set(k, v), delete: async (k) => values.delete(k),
+		list: async () => new Map(), getAlarm: async () => Date.now() + 30_000, setAlarm: async () => {},
+	};
+	const workerState = {
+		phpPending: 0, lastSpikeEndAt: 0, SPIKE_CRON_GRACE_MS: 0, dbState: {}, stats: {}, lfs: x.lfs, packs: x.packs, rt, oc: x.oc,
+		PURGE_STATE_KEY: 'purges', sqlMeter: { reset() {} }, mailState, cronCtx: x, undo: x.undo, deleteFrameR2: x.deleteFrameR2,
+		withPhp: (fn) => fn(), dropRuntime: () => { drops++; rt.bootPromise = null; },
+		boot: async () => { await null; if (at === 'boot') end(); return { php }; },
+	};
+	t.mock.method(console, 'log', (line) => logs.push(String(line)));
+	await runRuntimeAlarm.call({ env, ctx: { storage }, cronIdle: async () => ({ idle: false }), async sendDuePurge() {} }, workerState);
+	return { values, logs, rt, state, x, calls, mailState, drops, sent };
+}
+for (const at of ['boot', 'php.run returns', 'php.run throws']) {
+	for (const frame of [true, false]) {
+		test(`#4966 the alarm: a leg the lock ended (${at}, ${frame ? 'with' : 'without'} a frame) is a deferral that touches nothing of the next run`, async (t) => {
+			const r = await endedAlarm(t, { at, frame });
+			assert.equal(r.values.get('purges').cron.deferred, 'ended');
+			assert.equal(r.values.get('purges').cron.error, undefined);
+			const rec = r.values.get(CRON_RUN_KEY);
+			assert.deepEqual([rec.done, rec.deferred, rec.deaths], [true, 'ended', 0]);
+			assert.equal(r.drops + r.calls.filter((c) => c === 'dropRuntime').length, 0, 'no runtime is dropped');
+			assert.equal(r.rt.bootPromise, 'next run');
+			assert.deepEqual([r.state.tickMail, r.x.cron.cronMoreGate], ['next run', 'next run']);
+			assert.deepEqual([r.mailState.pendingEmails, r.sent], [[nextMail], 0], 'the next run drains its own mail');
+			assert.equal(r.logs.filter((l) => l.includes('php died late')).length, at === 'php.run throws' ? 1 : 0);
+		});
+	}
+}

@@ -17,7 +17,7 @@ import { hposCacheDefine } from '../woo-hpos-cache.mjs';
 import { LEDGER_MIB } from '../mem-ledger.mjs';
 import { refuseSocketsDecorator } from '../runtime-guards.mjs';
 import { loadPHPRuntime, PHP, PHPRequestHandler, setPhpIniEntries, __private__dont__use } from '@php-wasm/universal';
-import { RUN_ENDED_REPLY, zipEntries, siteRefusal, ocDropInOn } from './pure.mjs';
+import { RUN_ENDED_REPLY, stopEndedRun, zipEntries, siteRefusal, ocDropInOn } from './pure.mjs';
 import { lazyFile, mountLazyZip } from './lazy-fs.mjs';
 import { remoteOpenHook, remoteCounters, remoteReadHook, fetchRemotePack, mountRemoteSite, mountRemoteOpcache, loadBootPacks } from './packs.mjs';
 import { gateSettings, decide, BootRefused } from '../boot-gate.mjs';
@@ -62,7 +62,9 @@ function bootGate(ctx) {
 }
 // #724 review, finding 4: a superseded boot's callers get the current boot of THEIR origin: never a runtime booted for
 // another origin (a request for another origin drops and boots, as handle() does).
-function handOff(origin, ctx) {
+// #4960: not for a run the lock ended (runAt: its number at the boot's start): the boot slot is the next run's by then.
+function handOff(origin, ctx, runAt) {
+	stopEndedRun(runAt, ctx.runEpoch);
 	const { rt, dropRuntimeIdle } = ctx;
 	if (rt.bootPromise && rt.bootOrigin !== origin) dropRuntimeIdle();
 	return (rt.bootPromise ??= boot(origin, ctx));
@@ -75,6 +77,7 @@ export async function boot(origin, ctx) {
 	// is seen by the check after them.
 	const tB0 = Date.now(); // #1022 E2: the boot's start, for bootPh (boot-phases.mjs)
 	const rc0 = remoteCounters(stats); // #1022 E2: the remote pack counters at the start, for bootPh.packs
+	const runAt = ctx.runEpoch;
 	const gen = rt.bootGen; // #566: a drop during this boot makes it superseded (before instantiation) or an orphan (after)
 	rt.bootOrigin = origin;
 	// #724 review, finding 3: the waits below exist only for reuse and the gate; with both off, boot() runs as main
@@ -94,7 +97,7 @@ export async function boot(origin, ctx) {
 		// current boot of ITS origin, so a superseded boot never runs beside a newer runtime.
 		if (gen !== rt.bootGen) {
 			console.log(JSON.stringify({ m: 'boot-superseded', at: 'wait' }));
-			return handOff(origin, ctx);
+			return handOff(origin, ctx, runAt);
 		}
 	}
 	const tWaitDone = Date.now(); // #1022 E2: after the reuse and gate waits
@@ -537,7 +540,7 @@ export async function boot(origin, ctx) {
 			if (!rt.droppedAtSerial.has(php)) rt.droppedAtSerial.set(php, serial);
 			rt.retirer.retire(php, true);
 			rt.retirer.releaseNow(php);
-			return handOff(origin, ctx);
+			return handOff(origin, ctx, runAt);
 		}
 		// #566: dropped while booting: nothing will reuse this runtime, but whoever awaited this boot may still use
 		// it now, so it is only queued, and the end of the next PHP run releases it.

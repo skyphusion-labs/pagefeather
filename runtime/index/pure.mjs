@@ -68,6 +68,8 @@ export function ocL2FieldOf(l2key) { return l2key.slice(l2key.indexOf(':', 3) + 
 // True when k is a key of THIS site's namespace: every L2 get, set and delete checks it (SM-18).
 export function ocOwnKey(env, k) { const ns = ocNamespace(env); return ns !== null && typeof k === 'string' && k.startsWith('oc:' + ns + ':'); }
 export class RunEnded extends Error { constructor() { super('this PHP run was ended by the lock after it made no progress (php-lock stuck, #1571)'); this.runEnded = true; } }
+// #4957, #4960: after an await and before a PHP start, stop a run that the lock ended: PHP must not start beside the next run.
+export function stopEndedRun(atStart, now) { if (atStart !== now) throw new RunEnded(); }
 export const RUN_ENDED_REPLY = JSON.stringify({ ok: false, error: 'this PHP run was ended by the lock (php-lock stuck, #1571)' });
 // The lock's bounds from the site settings (a deployed site keeps the defaults; the e2e shortens them).
 // PHP_LOCK_STALE_MS and PHP_LOCK_STALL_MS are read from the env on every fetch; they are NOT deploy settings (a site keeps the defaults) and exist so the

@@ -164,8 +164,10 @@ export async function runRuntimeAlarm(workerState) {
 			// alarm until the DO wall-clock kills it, which drops the whole cron record (#194); a send
 			// still in flight at the bound finishes during the rest of the alarm, or the DO alarm retry
 			// is the backstop.
-			const drained = mailState.pendingEmails.length;
-			const sp = sendPending(this.env, stats, mailState);
+			// #4966: not after an ended leg. The list is the next run's by then (abandonRun held the ended run's own mail).
+			const ended = cr && cr.deferred === 'ended';
+			const drained = ended ? 0 : mailState.pendingEmails.length;
+			const sp = ended ? null : sendPending(this.env, stats, mailState);
 			if (sp) await boundedWait(sp, SEND_TIMEOUT_MS);
 			const cst = (await this.ctx.storage.get(PURGE_STATE_KEY)) || {};
 			// queued = cumulative wp_mail messages enqueued; sent = cumulative actually delivered (now

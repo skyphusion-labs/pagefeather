@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { __private__dont__use } from '@php-wasm/universal';
 import { handleInner } from '../index/php-request.mjs';
+import { runSiteWpCli } from '../index/runtime-life.mjs';
+import { engineSrc } from './engine-src.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
 import { createUndoLog } from '../undo-log.mjs';
 import { createLfs } from '../index/lazy-fs.mjs';
@@ -92,7 +94,8 @@ async function request(t, msg, fail, at, tweak) {
 		},
 	};
 	state.rt = { bootOrigin: ORIGIN, bootPromise: Promise.resolve({ php: { [__private__dont__use]: { HEAPU8: { length: 0 } } }, handler, bootMs: 0 }) };
-	if (tweak) await tweak(state);
+	const route = tweak ? await tweak(state) : null;
+	if (route) return handleInner(state, route.req, route.env, new URL(route.req.url), true, 1e6, { inObject: true, waitUntil() {} });
 	const req = new Request(ORIGIN + '/wp-admin/post.php', { method: 'POST' });
 	const res = await handleInner(state, req, env, new URL(req.url), false, 1e6, { inObject: true, waitUntil() {} });
 	assert.equal(s.fault.error, null, 'the fault was reached');
@@ -203,4 +206,140 @@ test('#4957 a run the lock ends while the OPcache counters are read starts no PH
 	}), (e) => e.runEnded === true);
 	assert.equal(started, 0, 'no PHP request for the ended run');
 	assert.deepEqual(state.r2State.uploadRun, ['the-next-run'], "the next run's upload marks stay");
+});
+
+// #4960: the operator routes start PHP after an await that can take long (the boot, the object-cache token). The lock can end
+// the run there; PHP must not start for that run, beside the next one. Each case ends the run during one await.
+const AT_BOOT = [
+	['/_peak'], ['/_activate?plugin=a/a.php'], ['/_mem'], ['/_heap', { HEAP_PROBE: 'on' }], ['/_memprobe'],
+	['/_install'], ['/_admin-password'], ['/_frame-probe?mode=check', { HEADROOM_PROBE: 'on' }], ['/_frame-probe', { HEADROOM_PROBE: 'on' }],
+];
+function operator(t, path, extra, endsAt) {
+	const runs = [];
+	const php = { writeFile() {}, async unlink() {}, run: async () => { runs.push(path); return { text: '{}', errors: '' }; }, [__private__dont__use]: { HEAPU8: { length: 0 } } };
+	const answer = request(t, { r2: {} }, null, undefined, (state) => {
+		const end = () => { state.runEpoch++; };
+		const booted = { php, handler: {}, bootMs: {} };
+		state.rt = { bootOrigin: ORIGIN, runtimeSerial: 1, bootPromise: endsAt === 'boot' ? { then(res) { end(); res(booted); } } : Promise.resolve(booted) };
+		if (endsAt === 'token') state.oc.token = { change: async () => { end(); return true; } };
+		const env = { SPIKE_TOKEN: 's', ...extra };
+		return { env, req: new Request(ORIGIN + path, { method: 'POST', headers: { 'x-admin-password': 'p'.repeat(20) } }) };
+	});
+	return { runs, answer };
+}
+for (const [path, extra] of AT_BOOT) {
+	test(`#4960 ${path}: a run the lock ends during the boot starts no PHP`, async (t) => {
+		const r = operator(t, path, extra, 'boot');
+		await assert.rejects(r.answer, { runEnded: true });
+		assert.deepEqual(r.runs, []);
+	});
+}
+test('#4960 /_install: a run the lock ends while the object-cache token changes does not run the installer', async (t) => {
+	const r = operator(t, '/_install', {}, 'token');
+	await assert.rejects(r.answer, { runEnded: true });
+	assert.deepEqual(r.runs, []);
+});
+
+test('#4960 WP-CLI: a run the lock ends during its boot runs no command and drops no runtime', async () => {
+	let epoch = 0, drops = 0, commands = 0;
+	const deps = {
+		oc: { objectCache: new Map(), objectCacheBytes: 0 }, dropRuntime() { drops++; }, dropRuntimeIdle() {}, withPhp: (fn) => fn(), runEpoch: () => epoch,
+		boot: async () => { epoch++; return { php: { cli: async () => { commands++; throw new Error('ran'); } } }; },
+	};
+	await assert.rejects(runSiteWpCli(['option', 'get', 'x'], {}, ORIGIN, deps), { runEnded: true });
+	assert.deepEqual([commands, drops], [0, 0]);
+	assert.match(engineSrc(), /const wpCliRuntime = \{[^}]*runEpoch: \(\) => runEpoch[^}]*\};/, 'index.js gives WP-CLI the live epoch');
+});
+
+// #4966: dropRuntime drops the current runtime, whoever owns it. An operator run the lock ended while its PHP ran must not drop
+// the runtime of the next run, and its own error stays in the log.
+for (const ended of [true, false]) {
+	test(`#4966 /_activate: a failed activation ${ended ? 'of an ended run keeps the runtime of the next run' : 'still drops its runtime'}`, async (t) => {
+		const next = Promise.resolve('next run');
+		let state_;
+		const answer = request(t, { r2: {} }, null, undefined, (state) => {
+			state_ = state;
+			const php = { run: async () => { if (ended) { state.runEpoch++; state.rt.bootPromise = next; } throw new Error('php died first'); } };
+			state.rt = { bootOrigin: ORIGIN, bootPromise: Promise.resolve({ php }) };
+			state.dropRuntime = () => { state.rt.bootPromise = null; };
+			return { env: {}, req: new Request(ORIGIN + '/_activate?plugin=a/a.php', { method: 'POST' }) };
+		});
+		if (ended) {
+			await assert.rejects(answer, { runEnded: true });
+			assert.equal(state_.rt.bootPromise, next);
+			assert.ok(console.log.mock.calls.some((c) => String(c.arguments[0]).includes('php died first')), 'the first error is in the log');
+		} else {
+			assert.equal((await answer).status, 500);
+			assert.equal(state_.rt.bootPromise, null);
+		}
+	});
+}
+
+const CLI = {
+	'returns after': { cli: async () => { throw new Error('cli failed'); }, writeFile() {} },
+	'throws after': { cli: async () => {}, writeFile() { throw new Error('write died first'); } },
+};
+for (const [name, fake] of Object.entries(CLI)) {
+	test(`#4966 WP-CLI: a command that ${name} the lock ended its run keeps the runtime of the next run`, async (t) => {
+		t.mock.method(console, 'log', () => {});
+		let epoch = 0, runtime = 'page';
+		const end = (fn) => (...a) => { epoch = 1; runtime = 'next'; return fn(...a); };
+		const php = { mkdir() {}, writeFile: end(fake.writeFile), cli: fake.cli };
+		const run = runSiteWpCli(['option', 'get', 'x'], {}, ORIGIN, {
+			oc: { objectCache: new Map(), objectCacheBytes: 0 }, withPhp: (fn) => fn(), runEpoch: () => epoch, boot: async () => ({ php }),
+			dropRuntimeIdle() {}, dropRuntime() { runtime = null; },
+		});
+		if (name === 'throws after') await assert.rejects(run, /write died first/);
+		else assert.equal((await run).exit, 1);
+		assert.equal(runtime, 'next');
+		const line = console.log.mock.calls.map((c) => String(c.arguments[0])).find((l) => l.includes('"wp-cli-ended-run"'));
+		assert.ok(line, 'the ended run is logged');
+		if (name === 'throws after') assert.match(line, /write died first/);
+		else assert.match(line, /"exit":1/);
+	});
+}
+
+test('#4966 /_runcron: a leg the lock ended ends as RunEnded before it sends the next run its mail', async (t) => {
+	const next = [{ subject: 'of the next run' }];
+	let state_, sent = 0;
+	const answer = request(t, { r2: {} }, null, undefined, (state) => {
+		state_ = state;
+		const php = { run: async () => { state.runEpoch++; state.mailState.pendingEmails = next; return { text: '{"ran":[]}' }; }, [__private__dont__use]: { HEAPU8: { length: 0 }, FS: { unlink() {} } } };
+		state.rt = { bootOrigin: ORIGIN, bootPromise: Promise.resolve({ php }) };
+		state.cronCtx = {
+			cron: {}, oc: state.oc, stats: state.stats, lfs: state.lfs, packs: state.packs, PRIVATE: __private__dont__use, ENGINE_RECYCLE_MIB: 100,
+			getEnv: () => ({}), runEpoch: () => state.runEpoch, failureSeq: () => 0, withPhp: (fn) => fn(), setTickMail() {},
+		};
+		const env = { SPIKE_TOKEN: 's', EMAIL: { send: async () => { sent++; } } };
+		return { env, req: new Request(ORIGIN + '/_runcron', { method: 'POST' }) };
+	});
+	await assert.rejects(answer, { runEnded: true });
+	assert.equal(state_.mailState.pendingEmails, next);
+	assert.equal(sent, 0);
+});
+
+test('#4960 WP-CLI: a run the lock ends while the object-cache token changes drops and boots nothing', async () => {
+	let epoch = 0, idle = 0, boots = 0;
+	const deps = {
+		oc: { objectCache: new Map(), objectCacheBytes: 0, token: { change: async () => { epoch = 1; return true; } } },
+		dropRuntime() {}, dropRuntimeIdle() { idle++; }, withPhp: (fn) => fn(), runEpoch: () => epoch,
+		boot: async () => { boots++; return { php: {} }; },
+	};
+	await assert.rejects(runSiteWpCli(['option', 'get', 'x'], {}, ORIGIN, deps), { runEnded: true });
+	assert.deepEqual([idle, boots], [0, 0]);
+});
+
+// #4966: the page path waits for the R2 deletes of a rolled-back frame. The lock can end the run in that wait, and the
+// current runtime is then the next run's.
+test('#4966 a run the lock ends while the files of a lost write are deleted does not drop the next runtime', async (t) => {
+	let drops = 0;
+	let deletes = 0;
+	await request(t, {}, null, undefined, async (st) => {
+		const booted = await st.rt.bootPromise;
+		const run = booted.handler.request;
+		booted.handler.request = async (...a) => { const r = await run(...a); st.stats.failures.push({ sql: 'DELETE FROM t', error: 'Durable Object exceeded its memory limit and was reset.' }); return r; };
+		st.deleteFrameR2 = async () => { deletes++; st.runEpoch++; return true; };
+		st.dropRuntime = () => { drops++; };
+	});
+	assert.deepEqual([deletes, drops], [1, 0]);
 });

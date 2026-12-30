@@ -85,9 +85,9 @@ test('index.js does not load WP-CLI code unless the flag is on, and /_pf/ stays 
 	assert.equal(parts[0].includes('wp-cli-allow'), false);
 	assert.match(parts[1], /await import\('\.\/wp-cli-endpoint\.mjs'\)/);
 	assert.match(parts[2], /await import\('\.\.\/wp-cli-endpoint\.mjs'\)/);
-	const runFn = src.slice(src.indexOf('async function runSiteWpCli'), src.indexOf('async function runSiteWpCli') + 700);
+	const runFn = src.slice(src.indexOf('async function runSiteWpCli'), src.indexOf('\n}\n', src.indexOf('async function runSiteWpCli'))); // the whole function, not a fixed length
 	assert.match(runFn, /dropRuntimeIdle\(\)/);
-	assert.match(runFn, /finally \{\s*dropRuntime\(\);/);
+	assert.match(runFn, /finally \{[^}]*if \(epochAtStart === runEpoch\?\.\(\)\) dropRuntime\(\);/);
 	const found = src.match(/pathname\.startsWith\('\/_pf\/'\)\) return new Response\('Not Found', \{ status: 404 \}\)/g) || [];
 	assert.equal(found.length, 2);
 	assert.equal(src.includes('PHP_IN_DO'), true);
