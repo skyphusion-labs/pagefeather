@@ -57,13 +57,32 @@ redact.b64_alignments = real_al2
 ok("the control goes RED when the base64 alignment layer is removed (a 7-byte and a 6-byte user:value are named)", any("value-basic-b64-user7" in x for x in f4) and any("value-basic-b64-user6" in x for x in f4))
 # #4770: the control has its own canaries for the decoded names of a repeats file, so a dead decode or a dead refusal cannot pass it.
 real_dn = scan.decoded_names
-scan.decoded_names = lambda text: []                  # mutant: no name is read
+scan.decoded_names = lambda text, key="names": []      # mutant: no name is read
 f8, rc8 = scan.control(), scan.main(["control"])
-scan.decoded_names = lambda text: real_dn(text) or []   # mutant: a name that cannot be decoded is no finding
+scan.decoded_names = lambda text, key="names": real_dn(text, key) or []   # mutant: a name that cannot be decoded is no finding
 f9, rc9 = scan.control(), scan.main(["control"])
 scan.decoded_names = real_dn
 ok("the control goes RED when no name of a repeats file is decoded", rc8 == 3 and any("repeats-value.json" in x for x in f8) and any("repeats-shape.json" in x for x in f8))
 ok("the control goes RED when a name that cannot be decoded is no finding", rc9 == 3 and any("repeats-bad.json" in x for x in f9))
+# #5097: the control has canaries for the decoded strings of a report file and the decoded names of a summary file.
+real_dl = redact.decoded_literals
+redact.decoded_literals = lambda text: []                             # mutant: no string of a report is read
+f10, rc10 = scan.control(), scan.main(["control"])
+redact.decoded_literals = lambda text: [s for s in real_dl(text) if s is not None]   # mutant: a string that cannot be decoded is no finding
+f11 = scan.control()
+redact.decoded_literals = real_dl
+ok("the control goes RED when no string of a report file is decoded", rc10 == 3 and any("report-value.json" in x for x in f10) and any("report-shape.json" in x for x in f10))
+ok("the control goes RED when a report string that cannot be decoded is no finding", any("report-bad.json" in x for x in f11))
+real_sn = scan.SUMMARY_FILE
+scan.SUMMARY_FILE = re.compile(r"(?!)")                               # mutant: a summary file is not read as one
+f12 = scan.control()
+scan.SUMMARY_FILE = real_sn
+ok("the control goes RED when the names of a summary file are not decoded", all(any(n in x for x in f12) for n in ("summary-value.json", "summary-shape.json", "summary-bad.json")))
+real_ml = redact.mask_literals
+redact.mask_literals = lambda text, forms: (text, 0)                  # mutant: redact.py masks the JSON text of a report only
+f13 = scan.control()
+redact.mask_literals = real_ml
+ok("the control goes RED when redact.py does not mask the decoded strings of a report", any("after redact --enforce" in x for x in f13))
 d = tempfile.mkdtemp(prefix="scan-test-")
 try:
     open(os.path.join(d, "a.log"), "w").write("leak SECRETvalue_123456 here\n")
@@ -125,11 +144,51 @@ try:
        and repeats_file(doc(escaped)) and scan.scan_file(os.path.join(d, "repeats-wp.json"), forms, patterns=False) == ["known-value"])
     ok("a pattern does not run from one part of a name into the next",
        repeats_file(doc(FR.encode_name("a.spec.js > sets cookie: x > a=b1234 here"))) == [])
-    ok("another JSON file is not read as a repeats file", repeats_file('{"a": 1}\n', "summary-wp.json") == [])
+    ok("another JSON file is not read as a repeats file", repeats_file('{"a": 1}\n', "results-wp.json") == [])
     # no repeats file is committed yet, so the clean file is made from the real test names of the committed baseline
     base = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ci", "name_baseline.json")))
     names = sorted({e["name"] for suite in base["suites"].values() for e in suite})
     ok("a clean repeats file with the %d names of the committed baseline passes" % len(names), len(names) > 20 and repeats_file(doc(*names)) == [])
+    # #5097: the same title in the report and the summary file of a box. Every value is made up.
+    def planted(name, text):
+        p = os.path.join(d, name)
+        open(p, "w").write(text)
+        return p
+
+    def summary(*names):
+        return json.dumps({"v": 1, "failures": [{"name": n} for n in names], "over": 0, "masked": 0}, indent=1) + "\n"
+
+    def report(title):
+        return json.dumps({"stats": {}, "suites": [{"title": "a.spec.js", "specs": [{"title": title, "file": "a.spec.js", "line": 3, "tests": [{"status": "unexpected"}]}]}]}, indent=2) + "\n"
+
+    esc_value = "".join("\\u%04x" % ord(c) for c in made)
+    title = "sends password: \x1b[31mMadePw99 here"
+    for label, name, text, want in (
+            ("a value in a report string that only the decoded form has", "report-wp.json", '{"title": "%s"}\n' % esc_value, ["known-value"]),
+            ("a shape in a report string that only the decoded form has", "report-wp.json", report(title), ["credential-shape"]),
+            ("a report string that cannot be decoded", "report-wp.json", '{"title": "a \\q"}\n', ["name-not-decoded"]),
+            ("a value in a summary name", "summary-wp.json", summary(FR.encode_name("D > rejects " + made)), ["known-value"]),
+            ("a shape in a summary name", "summary-wp.json", summary(FR.encode_name("D > " + title)), ["credential-shape"]),
+            ("a summary name that cannot be decoded", "summary-wp.json", summary("a \\q"), ["name-not-decoded"]),
+            ("a report cut inside a string", "report-wp.json", report(title)[:report(title).index("MadePw99") + 8], ["credential-shape"]),
+    ):
+        ok("%s is a finding" % label, scan.scan_file(planted(name, text), forms) == want)
+    cut = report("opens a page\nsecond line")
+    ok("a clean report cut inside a string is no finding", scan.scan_file(planted("report-wp.json", cut[:cut.index("second") + 3]), forms) == [])
+    # redact.py masks what the scan reads, so a box ships the file after the mask
+    p = planted("report-wp.json", report(title))
+    redact.redact_file(p, forms)
+    out = open(p).read()
+    ok("redact.py masks a shape that only the decoded string of a report has", "MadePw99" not in out and scan.scan_file(p, forms) == [] and json.loads(out)["suites"][0]["specs"][0]["line"] == 3)
+    p = planted("report-wp.json", report(title)[:report(title).index("MadePw99") + 8])
+    redact.redact_file(p, forms)
+    ok("redact.py masks it in a cut report too", "MadePw99" not in open(p).read() and scan.scan_file(p, forms) == [])
+    normal = report("\x1b[31mexpect\x1b[39m(locator).toBeVisible() failed\n\n  at \"a.spec.js\":3 \u00e9 > uploads a JPEG")
+    p = planted("report-wp.json", normal)
+    redact.redact_file(p, forms)
+    ok("a normal report with colour codes and escapes passes and keeps its bytes", open(p).read() == normal and scan.scan_file(p, forms) == [])
+    ok("a normal summary and a normal report with the %d names of the committed baseline pass" % len(names),
+       scan.scan_file(planted("summary-wp.json", summary(*names)), forms) == [] and scan.scan_file(planted("report-wc.json", report("x") + json.dumps([FR.decode_name(n) for n in names])), forms) == [])
 finally:
     shutil.rmtree(d, ignore_errors=True)
 print("%d failing case(s)" % fails); sys.exit(1 if fails else 0)

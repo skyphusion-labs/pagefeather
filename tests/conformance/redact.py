@@ -372,6 +372,59 @@ def redact_text(s, mask=_stars):
     return _cut_out(s, spans, mask), len(spans)
 
 
+# #5097: a report is JSON, and a pattern over its text can stop at an escape that the decoded string does not have. So each string of a
+# report-<arm>.json is also masked in its decoded form. Read by string literal, not by parse: a report that was cut is read too.
+REPORT_NAME = re.compile(r"report-.*\.json\Z", re.DOTALL)
+_LITERAL = re.compile(r'"([^"\\]*(?:\\.[^"\\]*)*)("|\\?\Z)', re.DOTALL)
+_CUT_ESCAPE = re.compile(r"(?<!\\)((?:\\\\)*)\\(?:u[0-9a-fA-F]{0,3})?\Z")
+
+
+def _decoded(m):
+    """The decoded string of one literal match, or None when it cannot be decoded."""
+    body = m.group(1) if m.group(2) == '"' else _CUT_ESCAPE.sub(r"\1", m.group(1))
+    try:
+        return json.loads('"%s"' % body, strict=False)
+    except ValueError:
+        return None
+
+
+def decoded_literals(text):
+    """The decoded form of each string literal of text that has an escape (the others read the same in the text). None for one that cannot be decoded."""
+    return [_decoded(m) for m in _LITERAL.finditer(text) if "\\" in m.group(0)]
+
+
+def mask_literals(text, forms):
+    """(text, count): each string literal with an escape whose decoded form the two masks change is written again from the masked form."""
+    count = [0]
+
+    def one(m):
+        s = _decoded(m) if "\\" in m.group(0) else None
+        if s is None:   # no escape, or a literal the scan reports
+            return m.group(0)
+        t = redact_text(mask_values(s, forms)[0])[0]
+        if t == s:
+            return m.group(0)
+        count[0] += 1
+        return '"%s%s' % (json.dumps(t)[1:-1], '"' if m.group(2) == '"' else "")
+
+    return _LITERAL.sub(one, text), count[0]
+
+
+def mask_report(text, forms):
+    """(text, count): the two masks over the whole text of a report, then over each decoded string. The names of the failure summary and of the
+    repeat counts are made with this function, so they are the names of the redacted report. A second round runs only when a decoded string was
+    masked: the time of the failure summary step is short, and redact_text already runs until it finds nothing more."""
+    total = 0
+    for _round in range(PASSES):
+        text, n = mask_values(text, forms)
+        text, k = redact_text(text)
+        text, j = mask_literals(text, forms)
+        total += n + k + j
+        if not j:
+            break
+    return text, total
+
+
 def b64_alignments(v):
     """The base64 text that every encoding of v INSIDE a longer string contains, at the 3 alignments of v mod 3 (RV-1629b
     B3b). Encoding k filler bytes + v, the first 0/2/3 characters depend on the filler and the last characters depend on
@@ -440,9 +493,12 @@ def redact_file(path, forms=()):
     with open(path, "rb") as source:
         raw = source.read()
     text = raw.decode("utf-8", "surrogateescape")
-    out, n = mask_values(text, forms)   # by value first: a known secret inside a pattern match is gone before the shapes run
-    out, k = redact_text(out)
-    n += k
+    if REPORT_NAME.match(os.path.basename(path)):
+        out, n = mask_report(text, forms)
+    else:
+        out, n = mask_values(text, forms)   # by value first: a known secret inside a pattern match is gone before the shapes run
+        out, k = redact_text(out)
+        n += k
     if n:
         tmp = path + ".redact-tmp"
         with open(tmp, "wb") as f:

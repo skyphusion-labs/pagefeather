@@ -8,12 +8,13 @@
                  a --need variable that is unset or empty is a STOP (exit 2): a run with no creds would ship with the scan "clean"
 
 A finding is one of: a file that is not an allowlisted text file (.log .json .txt); a known secret value in any of
-its encodings (redact.encodings); or a credential shape that redact.py would still change. A repeats-<arm>.json file
-holds test names in the escaped form of failure_rows.encode_name, so each of its names is also decoded and searched in
-the same two ways (#4770); a file whose names cannot all be decoded is a finding too. The report names the file
-and the class, never a value. Limits of that decode: only names[].name of a file named repeats-*.json is decoded, and a
-key in one part of a name (the parts are joined by " > ") with its value in the next part is not seen by the shape
-rules. A scan that found nothing proves nothing until its control has FOUND a planted canary
+its encodings (redact.encodings); or a credential shape that redact.py would still change. A repeats-<arm>.json or
+summary-<arm>.json file holds test names in the escaped form of failure_rows.encode_name, so each of its names is also
+decoded and searched in the same two ways (#4770, #5097); a file whose names cannot all be decoded is a finding too.
+In a report-<arm>.json each JSON string with an escape is decoded and searched the same way (#5097). The report names the file
+and the class, never a value. Limits of that decode: of a repeats or summary file only the names are decoded, and a key in one part of a name (the
+parts are joined by " > ") with its value in the next part is not seen by the shape rules; in a report, a key in one
+string with its value in another string is not seen. A scan that found nothing proves nothing until its control has FOUND a planted canary
 of every class in the same run: `check` runs that control first and exits 3 if any canary is missed, or if the clean
 file is flagged. gather masks the values of secret-named keys (PASS, SECRET, TOKEN, KEY, PW) of env files, plus every
 line of a lines file, plus named env vars; a secret-named value shorter than 6 characters stops it (exit 2).
@@ -33,6 +34,7 @@ import redact
 SECRET_NAME = re.compile(r"(?i)pass|secret|token|key|pw")
 SKIP_NAME = re.compile(r"(?i)account_id")
 REPEATS_FILE = re.compile(r"repeats-.*\.json\Z", re.DOTALL)
+SUMMARY_FILE = re.compile(r"summary-.*\.json\Z", re.DOTALL)
 
 
 def _failure_rows():
@@ -47,13 +49,13 @@ def _failure_rows():
         sys.path.pop(0)
 
 
-def decoded_names(text):
-    """The plain test names of a repeats file, or None when the file or one of its names cannot be read. Never a partial list."""
+def decoded_names(text, key="names"):
+    """The plain test names of a repeats file (key "names") or a summary file (key "failures"), or None when the file or one of its names cannot be read. Never a partial list."""
     rows = _failure_rows()
     if rows is None:
         return None
     try:
-        names = [e["name"] for e in json.loads(text)["names"]]
+        names = [e["name"] for e in json.loads(text)[key]]
         if not all(rows.valid_name(n) for n in names):
             return None
         return [rows.decode_name(n) for n in names]
@@ -68,8 +70,16 @@ def scan_file(path, forms, patterns=True):
         return ["not-allowlisted"]
     text = open(path, "rb").read().decode("utf-8", "surrogateescape")
     texts, parts = [text], [text]
-    if REPEATS_FILE.match(os.path.basename(path)):
-        names = decoded_names(text)
+    base = os.path.basename(path)
+    if redact.REPORT_NAME.match(base):
+        strings = redact.decoded_literals(text)
+        if None in strings:
+            out.append("name-not-decoded")
+        strings = [s for s in strings if s is not None]
+        texts += strings
+        parts += strings
+    elif REPEATS_FILE.match(base) or SUMMARY_FILE.match(base):
+        names = decoded_names(text, "names" if REPEATS_FILE.match(base) else "failures")
         if names is None:
             out.append("name-not-decoded")
         else:
@@ -150,21 +160,29 @@ def control():
         open(os.path.join(d, "trace.zip"), "wb").write(b"PK\x03\x04" + b"\0" * 16)
         open(os.path.join(d, "binary.json"), "wb").write(b"\0\0{}")
         open(os.path.join(d, "clean.log"), "w").write("GET /wp-json/ 200 in 123 ms; Cookie check passes\n")
-        # #4770: the decoded names of a repeats file. Without failure_rows there is nothing to prove: every repeats file is then a finding.
+        # #5097: the decoded strings of a report file. redact.py --enforce masks the value and the shape, so those two stay for that step.
+        for n, t in (("report-value.json", '{"title": "%s"}' % "".join("\\u%04x" % ord(c) for c in v)),
+                     ("report-shape.json", '{"title": "sends password: \\u001b[31mPlantedPw1"}'),   # gitleaks:allow (a planted fake)
+                     ("report-bad.json", '{"title": "a \\q"}'), ("report-clean.json", '{"title": "saves a \\"post\\""}')):
+            open(os.path.join(d, n), "w").write(t)
+        # #4770: the decoded names of a repeats or summary file. Without failure_rows there is nothing to prove: every repeats file is then a finding.
         rows, names = _failure_rows(), {}
         if rows is not None:
             for n, raw in (("repeats-value.json", "a > rejects " + v), ("repeats-shape.json", "a > sends password: \x1b[31mPlantedPw1"),   # gitleaks:allow (a planted fake)
                            ("repeats-clean.json", "a > saves a post")):
                 names[n] = rows.encode_name(raw)
             names["repeats-bad.json"] = "a \\q"
+            names.update({n.replace("repeats-", "summary-"): name for n, name in names.items()})
             for n, name in names.items():
-                open(os.path.join(d, n), "w").write(json.dumps({"names": [{"name": name}]}))
-        planted = [n for n in names if n != "repeats-clean.json"]
+                open(os.path.join(d, n), "w").write(json.dumps({"names" if n.startswith("repeats-") else "failures": [{"name": name}]}))
+        planted = [n for n in names if not n.endswith("-clean.json")]
         found = scan_tree([d], forms)
-        if planted and "name-not-decoded" not in found.get("repeats-bad.json", []):
-            fails.append("control: repeats-bad.json was not refused as name-not-decoded")
-        if "repeats-clean.json" in found:
-            fails.append("control: the clean repeats-clean.json was flagged")
+        for n in [k for k in planted if k.endswith("-bad.json")] + ["report-bad.json"]:
+            if "name-not-decoded" not in found.get(n, []):
+                fails.append("control: %s was not refused as name-not-decoded" % n)
+        for n in ("repeats-clean.json", "summary-clean.json", "report-clean.json"):
+            if n in found:
+                fails.append("control: the clean %s was flagged" % n)
         for n in list(plant) + ["trace.zip", "binary.json", "rows-canary.jsonl", "other.jsonl"]:
             if n not in found:
                 fails.append("control: planted %s was NOT found" % n)
@@ -179,16 +197,18 @@ def control():
         for n in [k for k in plant if k.startswith("value-")]:
             if "known-value" not in vonly.get(n, []):
                 fails.append("control: the value layer alone missed %s" % n)
-        if planted and "known-value" not in vonly.get("repeats-value.json", []):
-            fails.append("control: the value layer alone missed repeats-value.json")
+        for n in [k for k in planted if k.endswith("-value.json")] + ["report-value.json"]:
+            if "known-value" not in vonly.get(n, []):
+                fails.append("control: the value layer alone missed %s" % n)
         # the shape layer must find the shape canaries with no values loaded
         sonly = scan_tree([d], (), patterns=True)
         for n in [k for k in plant if k.startswith("shape-")]:
             if "credential-shape" not in sonly.get(n, []):
                 fails.append("control: the shape layer alone missed %s" % n)
-        if planted and "credential-shape" not in sonly.get("repeats-shape.json", []):
-            fails.append("control: the shape layer alone missed repeats-shape.json")
-        for n in planted:   # redact.py does not mask an escaped name (repeats.py does that before this scan)
+        for n in [k for k in planted if k.endswith("-shape.json")] + ["report-shape.json"]:
+            if "credential-shape" not in sonly.get(n, []):
+                fails.append("control: the shape layer alone missed %s" % n)
+        for n in planted + ["report-bad.json"]:   # redact.py does not mask an escaped name (repeats.py and summary_box.py do that before this scan)
             os.remove(os.path.join(d, n))
         # enforce + redact, then the scan must be clean and the allowlist must have removed the binaries
         rc = redact.main(["--values-file", vf, "--enforce", d])
