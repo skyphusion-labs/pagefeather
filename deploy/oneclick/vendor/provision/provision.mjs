@@ -305,7 +305,8 @@ async function provisionNamespaceSiteRun(ctx, cfg, made, steps = []) {
       ocv = await ensureCacheVersions({ dispatcher: ctx.dispatcher, scriptName: script, hostname: cfg.hostname, spikeToken: cfg.secrets && cfg.secrets.SPIKE_TOKEN, fetchImpl: ctx.fetchImpl });
     } catch (e) { ocv = { complete: false, installed: false, error: (e && e.message) || String(e) }; }
     steps.push({ ocVersions: ocv });
-    if (!ocv.complete) ocVersionsNote = `OBJECT_CACHE_VERSIONS is on but INERT on this site (${ocv.reason || ocv.error || 'the read-back is not complete'}): options stay per request. Finish with POST /_ocversions?op=install`;
+    if (ocv.versioned === false) ocVersionsNote = `OBJECT_CACHE_VERSIONS is on but INERT on this site (${ocv.reason}): options stay per request. Finish with POST /_ocversions?op=install`;
+    else if (!ocv.complete) ocVersionsNote = `The state of the OBJECT_CACHE_VERSIONS triggers on this site is not known (${ocv.error || 'the read-back is not complete'}). Send POST /_ocversions?op=install, then read GET /_ocversions?op=status`;
   }
   // Record install state + the admin URL/user (NEVER the password) so a re-provision
   // returns the site without re-installing.

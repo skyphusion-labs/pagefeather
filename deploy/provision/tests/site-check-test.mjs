@@ -40,6 +40,7 @@ function world(scn, perma = '', plain = false) {
     if (u.pathname === '/_ocversions') {
       if (scn === 'notable' || scn === 'notable_hdr') return j({ ok: true, table: false, triggers: [], versions: null, complete: false });
       if (scn === 'inert') return j({ ok: true, table: true, inert: true, triggers: [], versions: {}, complete: false });
+      if (scn === 'oldset') return j({ ok: true, table: true, triggers: ['ad', 'ai', 'au'].map((k) => `wp_skyph_v_options_${k}`), versions: { options: 7 }, stale: ['wp_skyph_v_options_ai'], complete: false });
       if (scn === 'orphan') return j({ ok: true, table: false, triggers: ['a'], versions: null, complete: false });
       if (scn === 'tableincomplete') return j({ ok: true, table: true, triggers: ['a'], versions: { posts: 1 }, complete: false });
       if (scn === 'badjson') return j('<html>not json');
@@ -146,6 +147,10 @@ for (const versionsOn of [true, false]) {
   x = await run('orphan', { versionsOn });
   ok(`5067 orphan triggers, flag ${versionsOn}: red`, !x.r.ok && x.text.includes('every option write fails'));
 }
+x = await run('oldset', { versionsOn: false });
+ok('5067 old triggers with the flag off: ok, a WARN', x.r.ok && x.text.includes('old triggers, not used while the flag is off'));
+x = await run('oldset');
+ok('5067 old triggers with the flag on: red', !x.r.ok);
 x = await run('inert', { versionsOn: false });
 ok('5067 table alone with the flag off: ok', x.r.ok && !x.text.includes('FAIL  /_ocversions'));
 x = await run('inert');

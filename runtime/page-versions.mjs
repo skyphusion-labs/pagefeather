@@ -138,7 +138,13 @@ export async function remove(q, prefix) {
 		if (!r.ok) { errors.push(`${what}: ${err(r)}`); held = held || busy(r); }
 		return r;
 	};
-	if (before.table) await run(`DELETE FROM ${vt}`, vt); // the row first
+	if (before.table) { // the row first. If it stays, the triggers stay too: a row with a trigger missing gives stale entries.
+		const r = await q(`DELETE FROM ${vt}`);
+		if (!r.ok && r.errno !== 1146) {
+			const reason = `${vt}: ${err(r)}`;
+			return { ok: false, errors: [reason], reason, ...(busy(r) ? { busy: true } : {}), after: await status(q, prefix) };
+		}
+	}
 	for (const n of triggerNames(prefix)) {
 		const r = await q(`DROP TRIGGER IF EXISTS ${n}`);
 		if (r.ok || (noSuchStatement(r) && !before.triggers.includes(n))) continue;
@@ -148,7 +154,8 @@ export async function remove(q, prefix) {
 	}
 	if (before.table && !errors.length) {
 		for (const t of TABLES) {
-			const r = await q(`SELECT 1 FROM ${prefix}${t} LIMIT 0`);
+			// FOR UPDATE: a waiting CREATE TRIGGER also stands behind a writer, and a plain SELECT passes beside a writer.
+			const r = await q(`SELECT 1 FROM ${prefix}${t} LIMIT 0 FOR UPDATE`);
 			if (r.ok || r.errno === 1146) continue;
 			errors.push(`${prefix}${t} is held: ${err(r)}`);
 			held = held || busy(r);
@@ -167,7 +174,10 @@ export async function remove(q, prefix) {
 		await run(createTableSql(prefix), vt);
 		after = await status(q, prefix);
 	}
-	if (errors.length && after.ok && after.table) await run(`DELETE FROM ${vt}`, vt); // last: an install beside this one may have added it
+	if (after.ok && after.table) { // last: an install beside this one may have added the row, or made the table again
+		if (!errors.length) errors.push(`${vt} is there after the remove: an install ran beside it; run remove again`);
+		await run(`DELETE FROM ${vt}`, vt);
+	}
 	const ok = errors.length === 0 && after.ok && !after.table && after.triggers.length === 0;
 	return { ok, errors, ...(errors.length ? { reason: errors.join('; ') } : {}), ...(held ? { busy: true } : {}), after };
 }

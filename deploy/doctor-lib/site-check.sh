@@ -272,12 +272,19 @@ try:
 except Exception:
     raise SystemExit(3)
 f = d.get("objectCacheVersions")
-t = "X" if not d["table"] and d.get("triggers") else "I" if d.get("inert") else "T" if d["table"] else "F"
+names = [n for n in d.get("triggers") or [] if isinstance(n, str)]
+whole = all(any(n.endswith("_v_options_" + k) for n in names) for k in ("ai", "au", "ad"))
+old = d["table"] and not d["complete"] and d.get("stale") and whole
+t = "X" if not d["table"] and d.get("triggers") else "I" if d.get("inert") else "S" if old else "T" if d["table"] else "F"
 print(t + ("T" if d["complete"] else "F") + ("o" if f == "on" else "f" if f == "off" else "u"))' < "$W/b") || st=bad
     case "$st" in
       TT?) pass "/_ocversions: the versions table and its triggers are complete" ;;
       X??) fail "/_ocversions: triggers are there and the versions table is not, so every option write fails (MySQL 1146). Fix now: POST /_ocversions?op=install" ;;
       bad) fail "could not check the versions table: /_ocversions answer did not parse as {ok:true, table, complete} (fail closed)" ;;
+      S??) # every trigger is there, some with an old body (#5067): with the flag off nothing reads them
+         if [ "$VERS" = 0 ] || { [ -z "$VERS" ] && [ "${st:2:1}" = f ]; }; then warn "/_ocversions: old triggers, not used while the flag is off (POST /_ocversions?op=install makes them again)"
+         else fail "/_ocversions: table true, complete false (an old trigger): the object cache empties more often than it must. Fix: POST /_ocversions?op=install"
+         fi ;;
       TF?) fail "/_ocversions: table true, complete false (a missing or old trigger, or no version row): the object cache can keep stale options or do nothing. Fix: POST /_ocversions?op=install" ;;
       *) # no table, or the table alone with no row and no trigger (I, #5067): is the flag on? The caller's value wins; else the site's own setting (the third character); no default.
          v=$VERS; vsrc="OBJECT_CACHE_VERSIONS=$VERS (the caller's value)"

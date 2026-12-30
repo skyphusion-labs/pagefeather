@@ -12,7 +12,7 @@ function fakeDb({ refuseTrigger = null, binary = false, vitess = false, failDrop
 		let m;
 		if ((m = sql.match(/^CREATE TABLE IF NOT EXISTS (\w+)/))) { db.tables.add(m[1]); return { ok: true, affected: 0 }; }
 		if ((m = sql.match(/^INSERT INTO (\w+) \(grp, v\) VALUES \('(\w+)', GREATEST\(FLOOR\(UNIX_TIMESTAMP\(NOW\(6\)\) \* 1000000\), (\d+)\)\) ON DUPLICATE KEY UPDATE v = GREATEST\(v \+ 1, FLOOR\(UNIX_TIMESTAMP\(NOW\(6\)\) \* 1000000\)\)$/))) { const now = db.clock(); db.rows.set(m[2], db.rows.has(m[2]) ? Math.max(db.rows.get(m[2]) + 1, now) : Math.max(now, Number(m[3]))); return { ok: true }; }
-		if (/^SELECT 1 FROM \w+ LIMIT 0$/.test(sql)) return { ok: true, rows: [] };
+		if (/^SELECT 1 FROM \w+ LIMIT 0 FOR UPDATE$/.test(sql)) return { ok: true, rows: [] };
 		if (/^DELETE FROM \w+$/.test(sql)) { db.rows.clear(); return { ok: true }; }
 		if (vitess && /^DROP TRIGGER/.test(sql)) return { ok: false, errno: 1105, error: "syntax error at position 13 near 'TRIGGER'" };
 		if ((m = sql.match(/^DROP TRIGGER IF EXISTS (\w+)$/))) { if (failDrop && failDrop(m[1])) return { ok: false, errno: 1217, error: 'cannot drop' }; db.triggers.delete(m[1]); return { ok: true }; }

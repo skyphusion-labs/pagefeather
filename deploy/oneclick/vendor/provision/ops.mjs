@@ -904,7 +904,7 @@ export async function ensureCacheVersions({
     await sleep(2_000);
     before = await call('GET', 'status');
   }
-  if (newBuild && !Array.isArray(before?.stale)) throw new Error('/_ocversions: the build from before the upload still answers');
+  if (newBuild && !Array.isArray(before?.stale)) throw new Error('/_ocversions: the site answers with a build that does not report trigger bodies (the previous build, or an older bundle)');
   if (before && before.complete === true) return { complete: true, installed: false };
   const inst = await call('POST', 'install');
   if (inst && inst.versioned === false) {
@@ -1118,6 +1118,11 @@ export async function versionsAtUpdate({ command, hostname, spikeToken, err, ens
   if (!spikeToken) {
     err(`${command}: the version triggers of this site were not checked, because SPIKE_TOKEN is not set here. If the site is from an older release, ${step}.`);
     return true;
+  }
+  // A header error of fetch prints the value it refused, so the characters are checked first and the value is never printed.
+  if (!/^[A-Za-z0-9._~+/=-]+$/.test(spikeToken)) {
+    err(`${command}: UPDATED, but SPIKE_TOKEN holds a character outside A-Za-z0-9._~+/=- , so the version triggers were not checked. Set it again, or ${step}.`);
+    return false;
   }
   try {
     const r = await ensure({ hostname, spikeToken, newBuild: true, statusRetries: 30, ...rest });

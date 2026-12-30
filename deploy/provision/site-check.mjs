@@ -282,7 +282,9 @@ export async function checkSite({
       if (!d || d.ok !== true || typeof d.table !== 'boolean' || typeof d.complete !== 'boolean') fail('/_ocversions: the answer did not parse as {ok:true, table, complete} (fail closed)');
       else if (!d.table && d.triggers?.length) fail('/_ocversions: triggers are there and the versions table is not, so every option write fails (MySQL 1146). Fix now: POST /_ocversions?op=install');
       else if (d.table && d.complete) add('PASS', '/_ocversions: the versions table and its triggers are complete');
-      else if (d.table && !d.inert) fail('/_ocversions: table true, complete false (a missing or old trigger, or no version row): the object cache can keep stale options or do nothing. Fix: POST /_ocversions?op=install');
+      else if (d.table && !versionsOn && d.stale?.length && ['ai', 'au', 'ad'].every((k) => d.triggers?.some((n) => String(n).endsWith(`_v_options_${k}`)))) {
+        add('WARN', '/_ocversions: old triggers, not used while the flag is off (POST /_ocversions?op=install makes them again)');
+      } else if (d.table && !d.inert) fail('/_ocversions: table true, complete false (a missing or old trigger, or no version row): the object cache can keep stale options or do nothing. Fix: POST /_ocversions?op=install');
       else if (!versionsOn) add('PASS', '/_ocversions: no versions table, OBJECT_CACHE_VERSIONS is off (options stay per request)');
       else if (d.inert && versionsRequired) fail('/_ocversions: OBJECT_CACHE_VERSIONS is on and the versions table has no row and no trigger, so it does nothing; this door installs them itself, so the install failed. Run the update again (after a long transaction on wp_options), or finish with POST /_ocversions?op=install');
       else if (d.inert) add('WARN', '/_ocversions: OBJECT_CACHE_VERSIONS is on and the versions table has no row and no trigger, so options stay per request (safe)');

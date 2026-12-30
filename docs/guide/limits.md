@@ -843,6 +843,8 @@ While the triggers are made, the site reads options per request. The page versio
 
 **A long transaction can hold the table.** A transaction that has read `wp_options` and stays open, or `LOCK TABLES ... READ` from a backup tool, stops the trigger statements. The install then says so. The versions table stays with no row: writes work and the site reads options per request. Run the deploy or the install again after the transaction ends.
 
+Run one install or remove at a time. After a `busy` answer, run the install again.
+
 Also:
 
 - The order of the install leaves no write uncounted under `REPEATABLE READ`, the MySQL default. Under `READ COMMITTED`, a write that stays open while the install finishes can leave one stale copy until the next option write.

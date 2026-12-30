@@ -150,6 +150,9 @@ const HOLDS = {
 	'an open transaction that read wp_options': [['START TRANSACTION', 'SELECT COUNT(*) FROM wp_options'], 'COMMIT'],
 	'LOCK TABLES wp_options READ': [['LOCK TABLES wp_options READ'], 'UNLOCK TABLES'],
 };
+// A writer holds the table too: a CREATE TRIGGER waits behind it, and a plain SELECT passes beside it.
+const WRITERS = { options: "UPDATE wp_options SET option_value = option_value WHERE option_name = 'siteurl'", posts: 'UPDATE wp_posts SET ID = ID WHERE ID = 0' };
+for (const [t, sql] of Object.entries(WRITERS)) HOLDS[`a writer with an open transaction on wp_${t}`] = [['START TRANSACTION', sql], 'COMMIT'];
 const hold = async (kind) => {
 	const conn = await connect();
 	for (const s of HOLDS[kind][0]) await conn.query(s);
@@ -172,7 +175,10 @@ const rowOf = async (table, grp) => { const r = await q(`SELECT v FROM ${table} 
 
 for (const [label, mod, grp, table] of MODS) {
 	for (const kind of Object.keys(HOLDS)) {
+		const writer = kind.startsWith('a writer');
+		if (writer && label === 'cache' && kind.endsWith('wp_posts')) continue; // the options set has no trigger there
 		for (const [what, prepare] of [['an old set', () => oldSet(mod)], ['a site with no set', () => mod.remove(q, 'wp_')]]) {
+			if (writer && what === 'an old set') continue; // an old trigger makes the writer hold the version row: the case below
 			const name = `${label}, ${what}, ${kind}`;
 			await prepare();
 			const release = await hold(kind);
@@ -189,6 +195,29 @@ for (const [label, mod, grp, table] of MODS) {
 			const next = await mod.install(q, 'wp_');
 			ok(`${name}: the next install ends it`, next.versioned === true && (await mod.status(q, 'wp_')).complete === true, JSON.stringify(next));
 		}
+	}
+
+	// The version row is held: by a lock on the versions table alone, or by an open transaction that changed an option
+	// (its trigger holds the row). The row cannot go, so no trigger may go, now or after the release (a DROP TRIGGER
+	// that a client gave up on still runs): a row with a trigger missing serves stale entries.
+	for (const [how, sql] of [
+		['a lock on the version row alone', `SELECT v FROM ${table} WHERE grp = '${grp}' FOR UPDATE`],
+		['an open transaction that added an option', "INSERT INTO wp_options (option_name, option_value) VALUES ('held_row', '1')"],
+	]) {
+		await mod.install(q, 'wp_');
+		const holding = await connect();
+		await holding.query('START TRANSACTION');
+		await holding.query(sql);
+		const quick = bounded(700);
+		const refused = await mod.remove(quick, 'wp_');
+		ok(`${label}, ${how}: remove stops and says busy`, refused.ok === false && refused.busy === true, JSON.stringify(refused));
+		await holding.query('ROLLBACK');
+		await holding.end();
+		await pause(500);
+		await quick.end();
+		const left = await mod.status(q, 'wp_');
+		// The row may be gone: the DELETE the client gave up on still runs. No row is safe (per request); no trigger is not.
+		ok(`${label}, ${how}: after the release every trigger is there`, mod.triggerNames('wp_').every((n) => left.triggers.includes(n)), JSON.stringify(left));
 	}
 
 	// Two runs at once, one of them held at the bad point.

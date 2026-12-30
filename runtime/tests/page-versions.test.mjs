@@ -16,7 +16,7 @@ function fakeDb({ refuseTrigger = null, binary = false } = {}) {
 		let m;
 		if ((m = sql.match(/^CREATE TABLE IF NOT EXISTS (\w+)/))) { db.tables.add(m[1]); return { ok: true, affected: 0 }; }
 		if ((m = sql.match(/^INSERT INTO (\w+) \(grp, v\) VALUES \('pages', GREATEST\(FLOOR\(UNIX_TIMESTAMP\(NOW\(6\)\) \* 1000000\), (\d+)\)\) ON DUPLICATE KEY UPDATE v = GREATEST\(v \+ 1, FLOOR\(UNIX_TIMESTAMP\(NOW\(6\)\) \* 1000000\)\)$/))) { const now = db.clock(); db.v = db.v === null ? Math.max(now, Number(m[2])) : Math.max(db.v + 1, now); return { ok: true }; }
-		if (/^SELECT 1 FROM \w+ LIMIT 0$/.test(sql)) return { ok: true, rows: [] };
+		if (/^SELECT 1 FROM \w+ LIMIT 0 FOR UPDATE$/.test(sql)) return { ok: true, rows: [] };
 		if (/^DELETE FROM \w+$/.test(sql)) { if (!db.tables.size) return { ok: false, errno: 1146, error: 'no table' }; db.v = null; return { ok: true }; }
 		if ((m = sql.match(/^DROP TRIGGER IF EXISTS (\w+)$/))) { db.triggers.delete(m[1]); return { ok: true }; }
 		if ((m = sql.match(/^CREATE TRIGGER (\w+) AFTER (INSERT|UPDATE|DELETE) ON (\w+) FOR EACH ROW /))) {

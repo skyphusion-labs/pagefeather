@@ -688,6 +688,9 @@ for (const bound of [{ type: 'assets', name: 'ASSETS' }, { type: 'plain_text', n
   x = await run5067([done], { spikeToken: undefined });
   ok('5067: with no token nothing is asked and the one step is printed', x.good === true && x.seen.length === 0 && /https:\/\/acme\.test\/_ocversions\?op=install/.test(x.text));
 
+  x = await run5067([done], { spikeToken: 'se\ncret', fetchImpl: async (url, init) => { new Headers(init.headers); return Response.json(done); } });
+  ok('5067: a token with a line break is refused and its value is not printed', x.good === false && !x.text.includes('cret') && !x.text.includes('se\n') && /character outside/.test(x.text));
+
   const dir = bundleDir();
   writeFileSync(join(dir, 'index-a-lean.js'), 'export default { fetch() { return new Response("a"); } }\n');
   for (const [flag, want] of [['on', 1], ['off', 0]]) {
