@@ -35,6 +35,8 @@ PlanetScale speed: [results](../results.md), sections "#1706 load on PlanetScale
 - [#1714](https://github.com/skyphusion-labs/pagefeather/issues/1714): wordpress-seo activation fails.
 - [#1790](https://github.com/skyphusion-labs/pagefeather/issues/1790): complianz-gdpr, duplicator and google-listings-and-ads break a site.
 
+**No temporary tables on the SQLite databases.** On the built-in database (b-dosql), D1 and Bunny Database, `CREATE TEMPORARY TABLE` is refused in all its forms: `$wpdb->query()` returns `false` and `$wpdb->last_error` says "Temporary tables are not supported on this database". Nothing is created, and the request goes on. The MySQL options are not affected ([#5165](https://github.com/skyphusion-labs/pagefeather/issues/5165)).
+
 ## What the rc1212 runs did not cover
 
 Dated 2026-12-14 (sprint rc1212, [#2232](https://github.com/skyphusion-labs/pagefeather/issues/2232)). A path with no row is not shown to work, and not shown to fail.

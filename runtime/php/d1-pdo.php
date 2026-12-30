@@ -75,6 +75,9 @@ class D1_PDO extends PDO {
 	/** @var int */
 	public static $rollbacks = 0;
 
+	/** The refusal of CREATE TEMPORARY TABLE (pagefeather#5165); patch-temp-table.py puts it into the driver. */
+	const NO_TEMPORARY_TABLES = 'Temporary tables are not supported on this database';
+
 	/**
 	 * D1 refuses sqlite_version() ("not authorized to use function"), so the
 	 * driver's version check gets this fixed answer. D1 supports STRICT tables,
@@ -445,6 +448,23 @@ class D1_PDOStatement extends PDOStatement {
 	}
 
 	public function execute( ?array $params = null ): bool {
+		// The second line behind the refusal in the driver (pagefeather#5165): for SQL that did not pass it.
+		// SQL white space and comments may stand between the words.
+		if ( preg_match( '~^(?>\s|--[^\n]*\n|/\*.*?\*/)*+CREATE(?>\s|--[^\n]*\n|/\*.*?\*/)++TEMP(?:ORARY)?(?>\s|--[^\n]*\n|/\*.*?\*/)++TABLE\b~is', $this->sql ) ) {
+			throw new PDOException( D1_PDO::NO_TEMPORARY_TABLES );
+		}
+		// DROP TEMPORARY TABLE, as the driver sends it. No temporary table can be there, so nothing is sent: in
+		// the object it would count as DDL, a commit point of the request (pagefeather#5165).
+		if ( preg_match( '/^DROP TABLE (IF EXISTS )?`temp`\.`(.*)`$/s', $this->sql, $drop ) ) {
+			if ( '' === $drop[1] ) {
+				throw new PDOException( 'D1: no such table: temp.' . $drop[2] );
+			}
+			$this->columns = array();
+			$this->rows    = array();
+			$this->changes = 0;
+			$this->cursor  = 0;
+			return true;
+		}
 		$local = $this->pdo->local_reply( $this->sql );
 		if ( null === $local ) {
 			list( $sql, $list ) = $this->positional( null !== $params ? $params : $this->bound );
