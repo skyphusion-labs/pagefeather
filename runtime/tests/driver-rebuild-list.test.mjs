@@ -1604,3 +1604,46 @@ for (const mode of ['list', 'plain']) {
 		o.close();
 	});
 }
+
+// pagefeather#5189: MySQL refuses a name that a DROP TABLE holds twice (1066) and drops nothing.
+// 'native' (PDO SQLite) is a new database in memory, so its setup is part of each run.
+const TWICE = ['DROP TABLE q, q', 'DROP TABLE q, `Q`', 'DROP TABLE wp.q, q', 'DROP TABLE q, r, q', 'DROP TABLE IF EXISTS q, q'];
+const WITH_R = [...SETUP, 'CREATE TABLE r (id int)', 'INSERT INTO r VALUES (1)'];
+const KEPT = ['SHOW TABLES', 'SHOW CREATE TABLE q', 'SHOW INDEX FROM q', 'SELECT id, v FROM q ORDER BY id', 'SELECT id FROM r'];
+for (const mode of ['list', 'plain', 'native']) {
+	const setup = mode === 'native' ? WITH_R : [];
+	const open = () => seeded(mode === 'native' ? SETUP : WITH_R);
+	test(`a DROP TABLE with a name twice is refused and drops nothing (${mode})`, { skip, timeout: 60000 }, async () => {
+		const o = await open();
+		const [before, wasTables] = [catalog(o), tables(o)];
+		const r = await run(o, [...setup, ...KEPT, ...TWICE, ...KEPT, 'DROP TABLE q, r', 'SHOW TABLES'], { mode });
+		const got = r.results.slice(setup.length);
+		const [was, refused, is, after] = [got.slice(0, KEPT.length), got.slice(KEPT.length, -KEPT.length - 2), got.slice(-KEPT.length - 2, -2), got.slice(-2)];
+		assert.deepEqual(okOf({ results: was }), KEPT.map(() => 'ok'), JSON.stringify(was));
+		assert.deepEqual(okOf({ results: refused }), TWICE.map(() => 'no'), JSON.stringify(refused));
+		for (const x of refused) assert.match(x.error, /1066 Not unique table\/alias: 'q'/i);
+		assert.deepEqual(is.map((x) => x.rows), was.map((x) => x.rows));
+		assert.deepEqual(okOf({ results: after }), ['ok', 'ok'], JSON.stringify(after));
+		assert.deepEqual(after[1].rows.flat(), ['p']);
+		if (mode !== 'native') {
+			assert.deepEqual(Object.keys(tables(o)).sort(), ['#sequence', 'p']);
+			assert.deepEqual(tables(o).p, wasTables.p);
+			assert.notDeepEqual(catalog(o), before); // the last statement ran on this file
+		}
+		o.close();
+	});
+
+	test(`a refused DROP TABLE with a name twice writes nothing (${mode === 'native' ? 'native, temporary' : mode})`, { skip }, async () => {
+		const o = await open();
+		const [before, wasTables] = [catalog(o), tables(o)];
+		const made = mode === 'native' ? [...setup, 'CREATE TEMPORARY TABLE tt (x int)', 'INSERT INTO tt VALUES (7)'] : [];
+		const refused = mode === 'native' ? ['DROP TEMPORARY TABLE tt, TT', 'DROP TEMPORARY TABLE IF EXISTS tt, tt'] : [...TWICE, 'DROP TEMPORARY TABLE q, Q', 'DROP TEMPORARY TABLE IF EXISTS q, q'];
+		const after = mode === 'native' ? ['SELECT x FROM tt', 'DROP TEMPORARY TABLE tt'] : [];
+		const r = await run(o, [...made, ...refused, ...after], { mode });
+		assert.deepEqual(okOf(r), [...made.map(() => 'ok'), ...refused.map(() => 'no'), ...after.map(() => 'ok')], JSON.stringify(r.results));
+		if (after.length) assert.deepEqual(r.results.at(-2).rows.flat(), ['7']);
+		assert.deepEqual(catalog(o), before);
+		assert.deepEqual(tables(o), wasTables);
+		o.close();
+	});
+}
