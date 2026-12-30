@@ -699,6 +699,8 @@ On b-dosql, a failed statement on the platform, a write too, rolls back the data
 - If the rollback after a failed write fails too, the writes are kept, the answer is HTTP 500 with `x-write-loss: unknown`, and the site continues.
 - If the rollback after a failed read fails, the site answers HTTP 503 until a recovery works.
 - A rollback also deletes the media files that the rolled-back writes made, image sizes and edited images too. It deletes no file when the request deleted, renamed or wrote over a file that it did not make itself, because a file of the request can then be the only copy (#4887). The database rows are still rolled back. So after a rename and a rollback, the file has its new name and the row has the old one.
+- A file also stays when the request made it after a commit point that kept database changes, for example the image sizes of an upload that was moved into place after a database write. A kept row can name that file (#4997). The rollback then deletes no file of the request.
+- When the engine cannot record a new file, or cannot store the mark of a changed file, it refuses the upload or the image size if a rollback point is open or the request already recorded a file. Else the change goes on. The mark is then stored with the next rollback point, and if it cannot be stored, the database write is refused.
 - A file can also stay when the engine cannot record a new file or cannot delete one. A file that stays in the bucket is not removed later. When a file of a request can have stayed, the answer to that request does not say that nothing was saved.
 - The timed cron run has its own rule, below. With request frames off, nothing is rolled back.
 
@@ -714,6 +716,7 @@ On b-dosql, one timed cron run does a few jobs: Action Scheduler actions and WP-
 - A run that kept writes after a send does not answer that it rolled back.
 - A rollback also deletes the media files that the rolled-back jobs made, image sizes and edited images too. If the engine cannot record a new file or cannot delete it, the run does not answer that it rolled back, and the file can stay in the bucket.
 - A file that is made after a boundary, with no database write after it, stays in the bucket after a failure. No database row names it.
+- A file that a job makes after its own send, or after another change that kept rows in the same job, is not deleted by a later failure.
 - If the lock ends a run while it deletes these files, it deletes no more of them. They stay in the bucket. The run counts as failed, so the next run can come later.
 - A PHP transaction still works after a send: `ROLLBACK` undoes its own writes.
 
@@ -746,6 +749,10 @@ This matters only when a frame is stranded with such a row and the site then run
 **What to do:** deploy the new release again (roll forward). Recovery then works. Do not edit or delete `_wp_undo`.
 
 The same can happen while one site's Durable Object moves between the two versions during a rollout. A frame that holds only INSERT rows also recovers on the older release. Measured in local workerd 1.20261208.1, not on a hosted site.
+
+### After a rollback to an older release, the file mark table counts as a site table (#4997)
+
+The engine keeps the file marks in the table `_wp_frame_mark`. A release without this table takes it for a table of the site. For example, its database export holds the table. **What to do:** deploy the new release again (roll forward), or restore the export to a site of the new build. We read this from the code. It is not measured on a hosted site.
 
 ### A very large row cannot be updated or deleted inside a request (#4356)
 
