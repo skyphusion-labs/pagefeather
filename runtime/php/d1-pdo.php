@@ -170,10 +170,9 @@ class D1_PDO extends PDO {
 	 * @param string $table   The rebuilt table, for the foreign key check.
 	 */
 	public function run_list( array $list, $rebuild, $table ) {
-		self::$schema_cache = array();
-		$send               = array();
-		$pdo                = $this;
-		$read               = function ( $q, $p ) use ( $pdo ) {
+		$send = array();
+		$pdo  = $this;
+		$read = function ( $q, $p ) use ( $pdo ) {
 			return $pdo->d1( $q, $p );
 		};
 		foreach ( $list as $statement ) {
@@ -188,6 +187,8 @@ class D1_PDO extends PDO {
 				'params' => $params,
 			);
 		}
+		// After the rewrite: no read of it can leave an entry from before the list.
+		self::$schema_cache = array();
 		++self::$calls;
 		$reply = json_decode(
 			skyphusion_worker_call(

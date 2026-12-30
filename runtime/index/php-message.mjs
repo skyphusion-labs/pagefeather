@@ -163,11 +163,13 @@ export async function routePhpMessage(workerState, raw, epoch) {
 	}
 	if (dbState.sqlDb) {
 		// bd1201 (#1571): the stall seam, and the fence AFTER it: a run ended while this statement waited never executes it.
-		if (fault.stallAt && (Array.isArray(m.list) ? m.list.map((s) => s && s.sql).join('\n') : String(m.sql || '')).includes(fault.stallAt)) {
+		// A list that sqlList() refuses can hold anything, so no item is read unchecked.
+		const sqlText = () => (Array.isArray(m.list) ? m.list.map((s) => (s && s.sql) || '').filter(Boolean).join('\n') : String(m.sql || ''));
+		if (fault.stallAt && sqlText().includes(fault.stallAt)) {
 			const stallAtNeedle = fault.stallAt;
 			const stallForMs = fault.stallAtMs;
 			fault.stallAt = null;
-			console.log(JSON.stringify({ m: 'fault-inject', at: 'stall', sql: String(m.list ? m.list[0].sql : m.sql).slice(0, 80) }));
+			console.log(JSON.stringify({ m: 'fault-inject', at: 'stall', sql: sqlText().slice(0, 80) }));
 			const needle = stallAtNeedle;
 			await new Promise((res) => { fault.stallResumes.set(needle, res); if (stallForMs > 0) setTimeout(res, stallForMs); });
 		}

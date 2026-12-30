@@ -324,6 +324,17 @@ test('the foreign key check refuses a rebuild that breaks a key, and only that',
 	gone.close();
 });
 
+test('the stall seam reads no item of a list unchecked, and the list is refused with its own text', async () => {
+	for (const list of [[], [null], [null, { sql: 'CREATE TABLE stall_here (a)' }], 5]) {
+		const o = openObject(':memory:');
+		const state = workerState(o);
+		Object.assign(state.fault, { stallAt: 'stall_here', stallAtMs: 1 });
+		const reply = JSON.parse(await routePhpMessage(state, JSON.stringify({ list }), 0));
+		assert.deepEqual(reply, { ok: false, error: 'a statement list is not valid' }, JSON.stringify(list));
+		o.close();
+	}
+});
+
 test('a long list runs, and a statement over 100 KB refuses the whole list', { skip, timeout: 60000 }, async () => {
 	const o = await seeded(SETUP);
 	const keys = Array.from({ length: 150 }, (_, i) => `KEY k${i} (a)`).join(', ');
