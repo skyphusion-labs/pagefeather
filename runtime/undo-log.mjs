@@ -638,7 +638,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	}
 	// #5086: the row outlives the file record, so that a later read of the id is not told that nothing ran.
 	function keptForFiles(db, req) {
-		if (!r2KeysOf(db, req).length) return;
+		if (!r2MarkedOf(db, req) && !r2KeysOf(db, req).length) return; // a mark: a file was overwritten or deleted
 		db.exec(FRAME_DDL);
 		absent.delete('_wp_frame');
 		frameRow(db, req, 'kept');
@@ -1253,7 +1253,15 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 							restorePluginHolds(db, armedReq);
 							if (!ended || !armedReq) return;
 							if (points > 0) frameRow(db, armedReq, 'kept');
-							else keptForFiles(db, armedReq);
+							else {
+								try {
+									keptForFiles(db, armedReq);
+								} catch (e) {
+									// It wrote nothing in the database: the mark and the records stay, and a recovery makes the row.
+									log({ m: 'frame-file-row-failed', error: String((e && e.message) || e).slice(0, 160) });
+									return;
+								}
+							}
 							try {
 								own(db.exec('DELETE FROM _wp_frame_r2 WHERE req = ?', armedReq));
 							} catch (e) {
@@ -1347,6 +1355,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			// #4935: with no transaction and no frame open, a forgotten log holds only rows that are kept.
 			const onlyKept = txnForgot && !wasOpen && !txnFrames;
 			const writes = !!txnFrames || txnForgot || frameOpen || (armedReq && points > 0);
+			let noFileRow = false;
 			const close = () => {
 				if (txnFrames) {
 					undone = undoTo(db, null, txnFrames[0].seq); // no storage: this is already inside the transaction
@@ -1375,11 +1384,12 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 						if (!points) keptForFiles(db, armedReq);
 						r2ForgetOf(db, armedReq); // #1039: a finished request keeps its files
 					} catch (e) {
-						if (writes) throw e; // else the records stay, and a recovery makes the row
+						if (writes) throw e; // else the mark and the records stay, and a recovery makes the row
+						noFileRow = true;
 						log({ m: 'frame-file-row-failed', error: String((e && e.message) || e).slice(0, 160) });
 					}
 				}
-				if (markedReq && markedReq === armedReq) markForgetOf(db, armedReq); // #4887: a finished request clears its mark
+				if (!noFileRow && markedReq && markedReq === armedReq) markForgetOf(db, armedReq); // #4887: a finished request clears its mark
 			};
 			try {
 				if (writes && storage && typeof storage.transactionSync === 'function') storage.transactionSync(close);
@@ -1392,7 +1402,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				throw e;
 			}
 			if (undone !== null) log({ m: 'txn', rolledBackAtEnd: true, undone });
-			if (markedReq === armedReq) markedReq = null; // #4887: after the commit, so that a failed close keeps the mark
+			if (!noFileRow && markedReq === armedReq) markedReq = null; // #4887: after the commit, so that a failed close keeps the mark
 			if (wasOpen) counts.kept++;
 			flushDeferred(true); // after the commit only: a finished request publishes its held sets too
 			txnForgot = false;

@@ -1576,3 +1576,72 @@ test('#5086 a client that leaves during the second send gets x-write-loss unknow
 	assert.equal(res.headers.get('x-write-loss'), 'unknown');
 	assert.equal(lines.filter((l) => l.includes('write-loss","kind')).length, 0);
 });
+
+// #5086: an overwrite leaves a mark and no file key. The row is written before the mark goes.
+const overwrites = {
+	'r2Mark': (s) => s.u.r2Mark(s.db),
+	'r2Unrecorded with a failed store': (s) => {
+		s.ctl.failOn = /_wp_frame_mark/;
+		s.u.r2Unrecorded(s.db);
+		s.ctl.failOn = null;
+	},
+};
+const statusAfterRestart = async (s, id) => {
+	const next = createUndoLog({ log: () => {}, recover: txnRecover });
+	await next.recover(s.db, s.storage);
+	return next.status(s.db, id);
+};
+
+test('#5086 a request that only overwrote a file keeps a row of its id after its end', async () => {
+	for (const [name, overwrite] of Object.entries(overwrites)) {
+		const s = site();
+		await s.start('R');
+		await s.quiet(() => overwrite(s));
+		assert.equal(await s.close(), null);
+		assert.equal((await statusAfterRestart(s, 'R'))?.state, 'kept', name);
+	}
+});
+
+test('#5086 a lock-ended run that only overwrote a file keeps a row, and a row it cannot write does not fail it', async () => {
+	const s = site();
+	await s.start('R');
+	s.u.r2Mark(s.db);
+	s.u.rollbackFrame(s.db, s.storage, { ended: true });
+	assert.equal((await statusAfterRestart(s, 'R'))?.state, 'kept');
+	const t = site();
+	await t.start('R');
+	t.u.r2Mark(t.db);
+	t.ctl.failOn = /INSERT INTO _wp_frame \(/;
+	await t.quiet(() => t.u.rollbackFrame(t.db, t.storage, { ended: true }));
+	t.ctl.failOn = null;
+	assert.equal(t.u.stranded(), false);
+	assert.equal((await statusAfterRestart(t, 'R'))?.state, 'files-left');
+});
+
+test('#5086 an end that cannot write the row of an overwrite keeps the mark', async () => {
+	const s = site();
+	await s.start('R');
+	s.u.r2Mark(s.db);
+	s.ctl.failOn = /INSERT INTO _wp_frame \(/;
+	assert.equal(await s.quiet(() => s.close()), null);
+	s.ctl.failOn = null;
+	assert.equal((await statusAfterRestart(s, 'R'))?.state, 'files-left');
+});
+
+test('#5086 the owed clear writes the row of an overwrite before it drops the mark', async () => {
+	const s = owedSite();
+	await s.start('cron-1');
+	s.u.cronLeg(s.storage);
+	s.u.r2Mark(s.db);
+	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'begin' }).ok, true);
+	s.u.commitPoint(s.db, 'mail');
+	s.write("INSERT INTO t (id, v) VALUES (3, 'sent')");
+	s.ctl.failOn = LOG_CLEAR;
+	await s.quiet(() => {
+		assert.equal(s.u.txnOp(s.db, s.storage, { op: 'commit' }).ok, false);
+		assert.throws(() => s.u.end(s.db, s.storage), /storage/); // the clear is owed
+	});
+	s.ctl.failOn = null;
+	s.u.clearForgotten(s.db, s.storage);
+	assert.notEqual((await statusAfterRestart(s, 'cron-1')), null);
+});
