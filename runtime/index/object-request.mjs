@@ -546,6 +546,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 				const row = id ? undo(env).status(sql, id) : null;
 				const json = wantsJson(url.pathname, url.search, req.headers.get('accept'));
 				const sf = row === null || frameProvesRollback(row) ? statementFailureResponse(1, json, false) : writeLossResponse('unknown', json, 'internal');
+				undo(env).refused?.(); // #4887: no PHP runs for this request, and the block ends here
 				console.log(JSON.stringify({ '@event': 'frame-stranded-refused', m: 'frame-stranded-refused', method: req.method, path: url.pathname, answered: sf.status }));
 				return new Response(sf.body, { status: sf.status, headers: sf.headers });
 			}

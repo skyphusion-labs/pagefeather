@@ -84,6 +84,7 @@ export async function cronFrame(frame, fn, x, mail = null) {
 		undo.arm(frame.sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), frame.storage);
 		// #4887: old rows of this id could not be read or deleted, so no PHP runs under it.
 		if (undo.blocked?.()) {
+			undo.refused?.(); // #4887: the run is deferred and runs no PHP, so the block ends here
 			console.log(JSON.stringify({ m: 'cron', deferred: 'frame-stranded' }));
 			return { deferred: 'frame-stranded' };
 		}

@@ -1186,3 +1186,50 @@ test('#4887 a blocked object whose row of the id cannot be read answers unknown'
 	unknownAnswer(await rig.send('A'));
 });
 
+
+// #4887: the block of arm() ends with its request. It must not refuse the operator commands after it.
+const blockOn = (s) => { s.ctl.failOn = /(DELETE|SELECT 1) FROM _wp_frame WHERE/; }; // arm() only, not the recovery
+
+test('#4887 the block ends with the refused request, which runs no PHP', async (t) => {
+	const rig = blockedRig(t);
+	const { s } = rig;
+	await s.start('A');
+	s.write("INSERT INTO t (id, v) VALUES (2, 'saved')");
+	assert.equal(await s.close(), null);
+	blockOn(s);
+	unknownAnswer(await rig.send('A'));
+	assert.equal(s.u.blocked(), false);
+	assert.equal(rig.ran, 0);
+});
+
+for (const [name, finish] of [
+	['end()', (s) => s.u.end(s.db, s.storage)],
+	['a rollback of a run the lock ended', (s) => s.u.rollbackFrame(s.db, s.storage, { ended: true })],
+]) {
+	test(`#4887 the block of arm() ends at ${name}`, async () => {
+		const s = site();
+		await s.start('A');
+		s.write("INSERT INTO t (id, v) VALUES (2, 'saved')");
+		assert.equal(await s.close(), null);
+		blockOn(s);
+		s.u.arm(s.db, 'A', s.storage);
+		assert.equal(s.u.blocked(), true);
+		s.ctl.failOn = null;
+		finish(s);
+		assert.equal(s.u.blocked(), false);
+	});
+}
+
+test('#4887 a cron run that arm() blocks starts no PHP, and the block ends with it', async (t) => {
+	t.mock.method(console, 'log', () => {});
+	const s = site();
+	await s.start('A');
+	s.write("INSERT INTO t (id, v) VALUES (2, 'saved')");
+	assert.equal(await s.close(), null);
+	blockOn(s);
+	let ran = 0;
+	assert.deepEqual(await s.quiet(() => cronLeg(s, async () => { ran++; })), { deferred: 'frame-stranded' });
+	assert.equal(ran, 0);
+	assert.equal(s.u.stranded(), false, 'arm() blocked it, not a stranded frame');
+	assert.equal(s.u.blocked(), false);
+});

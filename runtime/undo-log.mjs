@@ -1163,6 +1163,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		// ended (#5037, the lock ended the run): end() is not called for it, so a row that a commit point left 'open' is
 		// closed here as 'kept', and its file records go: the rows of those files stay.
 		rollbackFrame(db, storage, { keepOnFailure = false, ended = false } = {}) {
+			armBlocked = false; // #4887: it ends with its request, and end() is not called for one the lock ended
 			// No open segment: a commit point already kept the earlier rows. Plugin status is still put back (#938).
 			if (!frameOpen) {
 				deferred = []; // a held options-cache set must not run from a later end()
@@ -1230,7 +1231,12 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			armedReq = null; // end() must not mark it again
 			return out;
 		},
+		/** #4887: the request that arm() blocked is refused and runs no PHP, so the block ends with it. */
+		refused() {
+			armBlocked = false;
+		},
 		end(db, storage) {
+			armBlocked = false; // #4887: it ends with its request; an operator command after it is not refused
 			// #4908: no PHP ran since a clear became owed, so there is nothing to close, and the next arm() clears. A close
 			// that tried here and failed would strand, and the recovery would take the kept rows back.
 			if (clearOwed) return;
