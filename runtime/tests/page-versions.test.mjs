@@ -10,12 +10,13 @@ import {
 
 const b64 = (s) => ({ $b: Buffer.from(String(s)).toString('base64') });
 function fakeDb({ refuseTrigger = null, binary = false } = {}) {
-	const db = { tables: new Set(), v: null, triggers: new Set(), bodies: new Map(), log: [] };
+	const db = { tables: new Set(), v: null, triggers: new Set(), bodies: new Map(), log: [], clock: () => Date.now() * 1000 };
 	db.q = async (sql) => {
 		db.log.push(sql);
 		let m;
 		if ((m = sql.match(/^CREATE TABLE IF NOT EXISTS (\w+)/))) { db.tables.add(m[1]); return { ok: true, affected: 0 }; }
-		if ((m = sql.match(/^INSERT INTO (\w+) \(grp, v\) VALUES \('pages', (\d+)\) ON DUPLICATE KEY UPDATE v = GREATEST\(v \+ 1, \2\)$/))) { db.v = db.v === null ? Number(m[2]) : Math.max(db.v + 1, Number(m[2])); return { ok: true }; }
+		if ((m = sql.match(/^INSERT INTO (\w+) \(grp, v\) VALUES \('pages', GREATEST\(FLOOR\(UNIX_TIMESTAMP\(NOW\(6\)\) \* 1000000\), (\d+)\)\) ON DUPLICATE KEY UPDATE v = GREATEST\(v \+ 1, FLOOR\(UNIX_TIMESTAMP\(NOW\(6\)\) \* 1000000\)\)$/))) { const now = db.clock(); db.v = db.v === null ? Math.max(now, Number(m[2])) : Math.max(db.v + 1, now); return { ok: true }; }
+		if (/^SELECT 1 FROM \w+ LIMIT 0$/.test(sql)) return { ok: true, rows: [] };
 		if (/^DELETE FROM \w+$/.test(sql)) { if (!db.tables.size) return { ok: false, errno: 1146, error: 'no table' }; db.v = null; return { ok: true }; }
 		if ((m = sql.match(/^DROP TRIGGER IF EXISTS (\w+)$/))) { db.triggers.delete(m[1]); return { ok: true }; }
 		if ((m = sql.match(/^CREATE TRIGGER (\w+) AFTER (INSERT|UPDATE|DELETE) ON (\w+) FOR EACH ROW /))) {
@@ -66,7 +67,8 @@ test('the skips: transients and cron, orders and revisions, edit locks and order
 
 test('install is all or nothing; status and remove read state; a bad prefix is refused', async () => {
 	const db = fakeDb();
-	const r = await install(db.q, 'wp_', 1700000000000);
+	db.clock = () => 1700000000000;
+	const r = await install(db.q, 'wp_');
 	assert.equal(r.versioned, true);
 	assert.equal(db.triggers.size, 21);
 	assert.equal(db.v, 1700000000000);
@@ -81,25 +83,29 @@ test('install is all or nothing; status and remove read state; a bad prefix is r
 	const h = await install(half.q, 'wp_');
 	assert.equal(h.versioned, false);
 	assert.match(h.reason, /comments_ai/);
-	assert.equal(half.triggers.size, 0, 'a refused trigger removes every trigger');
-	assert.equal(half.tables.size, 0, 'and the table');
+	assert.equal(half.tables.size, 1, 'a failed install never drops the table');
+	assert.equal(half.v, null, 'and leaves it with no row');
+	assert.equal((await readPageVersion(half.q, 'wp_')).ok, false);
 	assert.equal((await install(db.q, 'wp_; DROP')).ok, false);
 });
 
 test('install after a database load does not reuse the old page cache key', async () => {
 	const db = fakeDb();
-	await install(db.q, 'wp_', 0);
+	db.clock = () => 1;
+	await install(db.q, 'wp_');
 	db.v++;
 	const site = 'https://s.example/shop/';
 	const old = versionedUrl(site, (await readPageVersion(db.q, 'wp_')).v);
 	const edge = new Map([[old, 'page before import']]);
 	assert.equal((await remove(db.q, 'wp_')).ok, true);
-	assert.equal((await install(db.q, 'wp_', 1700000000000.75)).versioned, true);
+	db.clock = () => 1700000000000;
+	assert.equal((await install(db.q, 'wp_')).versioned, true);
 	db.v++;
 	const current = versionedUrl(site, (await readPageVersion(db.q, 'wp_')).v);
 	assert.equal(edge.has(current), false, 'the first write after import does not reopen the old cache entry');
 	assert.equal((await status(db.q, 'wp_')).version, 1700000000001);
-	assert.equal((await install(db.q, 'wp_', 1700000009000)).status.version, 1700000000001, 'install keeps an existing counter');
+	db.clock = () => 1700000009000;
+	assert.equal((await install(db.q, 'wp_')).status.version, 1700000000001, 'install keeps an existing counter');
 });
 
 test('readPageVersion: a string or a binary cell; no table or no row is a failure, not version 0', async () => {
@@ -194,7 +200,8 @@ test('likeEscape escapes every LIKE metacharacter, the backslash first (CodeQL j
 test('#5067: a page set with the old options body is re-made, row away first and row last', async () => {
 	const make = async () => {
 		const db = fakeDb();
-		await install(db.q, 'wp_', 1000);
+		db.clock = () => 1000;
+		await install(db.q, 'wp_');
 		for (const [n, b] of db.bodies) db.bodies.set(n, b.replace(/ AND (NEW|OLD)\.option_name NOT LIKE 'wc[^']*'/, ''));
 		db.v = 5000;
 		return db;
@@ -204,7 +211,8 @@ test('#5067: a page set with the old options body is re-made, row away first and
 	assert.equal(s.complete, false);
 	assert.equal(s.stale.length, 3);
 	count.log.length = 0;
-	assert.equal((await install(count.q, 'wp_', 2000)).versioned, true);
+	count.clock = () => 2000;
+	assert.equal((await install(count.q, 'wp_')).versioned, true);
 	assert.equal(count.v, 5001);
 	const writes = count.log.filter((x) => !/^SELECT /.test(x));
 	assert.match(writes[1], /^DELETE FROM/);
@@ -216,10 +224,12 @@ test('#5067: a page set with the old options body is re-made, row away first and
 			if (!/^SELECT /.test(sql) && done++ === stop) throw new Error('the Worker stopped');
 			return db.q(sql);
 		};
-		await install(q, 'wp_', 2000).catch((e) => assert.match(e.message, /stopped/));
+		db.clock = () => 2000;
+		await install(q, 'wp_').catch((e) => assert.match(e.message, /stopped/));
 		if (db.v !== null) assert.equal(db.triggers.size, 21, `stop ${stop}: a version with a trigger missing`);
-		// The next run has lost the old number with the row: the clock is what puts it above (it is ms; the old one is an older ms).
-		assert.equal((await install(db.q, 'wp_', 9000)).versioned, true, `stop ${stop}`);
+		// The next run has lost the old number with the row: the server clock is what puts it above.
+		db.clock = () => 9000;
+		assert.equal((await install(db.q, 'wp_')).versioned, true, `stop ${stop}`);
 		assert.ok(db.v > 5000, `stop ${stop}`);
 	}
 });

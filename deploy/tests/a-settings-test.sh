@@ -81,7 +81,7 @@ echo "1b. #734: a_ocv_install, against a local stub of /_ocversions (status, the
 STUB="$T/ocv-stub.py"
 cat > "$STUB" <<'PYSTUB'
 # A stand-in for /_ocversions. MODE: fresh (no table; install completes), done (complete), notrig (install says
-# versioned false), down (500), redirect (302), html (200, not JSON), slow (the install finishes after 3 s),
+# versioned false), busy (versioned false, a held table), left (the same, and a trigger with no table), down (500), redirect (302), html (200, not JSON), slow (the install finishes after 3 s),
 # edge (#4070: a new Worker spreading: each call's first two answers are the edge's 404 "error code: 1042" and an empty 500), gone (always that 404),
 # notours (404 "approach A only"), drop (the install's connection drops with no answer; it finishes 3 s later). It records each call in LOG, and needs the right x-spike-token.
 import http.server, json, sys, threading, time
@@ -110,13 +110,14 @@ class H(http.server.BaseHTTPRequestHandler):
         if mode == 'down': return self.answer(500, {'ok': False, 'error': 'db down'})
         if self.path.endswith('op=install') and method == 'POST':
             if mode == 'notrig': return self.answer(200, {'ok': True, 'versioned': False, 'reason': 'the trigger x: no triggers'})
+            if mode in ('busy', 'left'): return self.answer(200, {'ok': True, 'versioned': False, 'busy': True, 'reason': 'timeout'})
             if mode == 'slow': time.sleep(3)
             if mode == 'drop': # the connection drops at once and the install goes on for 3 s
                 threading.Timer(3, state.update, [{'complete': True}]).start(); self.close_connection = True; return
             state['complete'] = True
             return self.answer(200, {'ok': True, 'versioned': True, 'status': {'complete': True}})
         if self.path.endswith('op=status'):
-            return self.answer(200, {'ok': True, 'table': state['complete'], 'triggers': [], 'complete': state['complete']})
+            return self.answer(200, {'ok': True, 'table': state['complete'], 'triggers': ['t'] if mode == 'left' else [], 'complete': state['complete']})
         self.answer(404, {})
     def do_GET(self): self.handle_one('GET')
     def do_POST(self): self.handle_one('POST')
@@ -129,7 +130,9 @@ ocv_case() { # ocv_case <mode> <port>: runs a_ocv_install; the calls (the readin
   env -i PATH="$PATH" A_OCV_WAIT_S=2 A_OCV_INTERVAL_S=1 bash -c ". '$ROOT/deploy/a-settings.sh' && a_ocv_install http://127.0.0.1:$port tok" > "$T/ocv-$mode.out" 2>&1; echo $? > "$T/ocv-$mode.rc"
   kill $p 2>/dev/null; wait $p 2>/dev/null
 }
-ocv_case fresh 18731; ocv_case done 18732; ocv_case notrig 18733; ocv_case down 18734
+ocv_case fresh 18731; ocv_case done 18732; ocv_case notrig 18733; ocv_case down 18734; ocv_case busy 18735; ocv_case left 18736
+ok "#5067 busy: rc 0, says to run the deploy again, and never to turn the flag off" "$([ "$(cat "$T/ocv-busy.rc")" = 0 ] && grep -q 'long transaction held the table' "$T/ocv-busy.out" && grep -q 'Run the deploy again' "$T/ocv-busy.out" && ! grep -q 'OBJECT_CACHE_VERSIONS=0' "$T/ocv-busy.out" && echo 1 || echo 0)"
+ok "#5067 a trigger with no table: rc 1" "$([ "$(cat "$T/ocv-left.rc")" = 1 ] && grep -q 'option writes fail' "$T/ocv-left.out" && echo 1 || echo 0)"
 ok "fresh: status, install, status; rc 0; the read-back says complete" "$([ "$(cat "$T/ocv-fresh.rc")" = 0 ] && [ "$(grep _ocversions "$T/ocv-fresh.log" | tr '\n' ' ')" = "GET /_ocversions?op=status POST /_ocversions?op=install GET /_ocversions?op=status " ] && grep -q 'versions table: installed, complete' "$T/ocv-fresh.out" && echo 1 || echo 0)"
 ok "done: ONE status read and NO install (a re-deploy never drops and re-makes the triggers)" "$([ "$(cat "$T/ocv-done.rc")" = 0 ] && [ "$(grep _ocversions "$T/ocv-done.log" | tr '\n' ' ')" = "GET /_ocversions?op=status " ] && grep -q 'versions table: already complete' "$T/ocv-done.out" && echo 1 || echo 0)"
 ok "notrig: rc 0, and a loud WARNING that the var is inert" "$([ "$(cat "$T/ocv-notrig.rc")" = 0 ] && grep -q 'WARNING: OBJECT_CACHE_VERSIONS is on but INERT' "$T/ocv-notrig.out" && echo 1 || echo 0)"

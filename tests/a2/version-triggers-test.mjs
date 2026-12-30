@@ -69,7 +69,7 @@ for (const [label, mod, grp, table] of [
 	// The older release: the same names, the options triggers without the order-lock condition.
 	const makeOld = async () => {
 		await mod.remove(q, 'wp_');
-		const made = await mod.install(q, 'wp_', 1000);
+		const made = await mod.install(q, 'wp_');
 		if (!made.versioned) cannot(`${label}: install: ${made.reason || made.error}`);
 		for (const t of mod.triggerSql('wp_').filter((x) => x.sql.includes(' ON wp_options '))) {
 			await must(`DROP TRIGGER ${t.name}`);
@@ -118,6 +118,165 @@ for (const [label, mod, grp, table] of [
 	ok(`${label}: the older release's remove() leaves no trigger`, left.length === 0, left.join());
 	ok(`${label}: and an option write works`, (await q(`INSERT INTO wp_options (option_name, option_value) VALUES ('after_remove_${label}', '1')`)).ok);
 }
+
+// #5067: another session holds a metadata lock on wp_options (an open transaction that read it, or LOCK TABLES ... READ as
+// a backup uses). A failed install and a remove must never leave a trigger whose table is gone: every write fails there
+// (1146). A CREATE TRIGGER that the client gave up on still runs when the lock is free, so this is read after the release.
+const connect = (user = USER, password = PASSWORD) => mysql.createConnection({ ...at, user, password, database: DB });
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// The Worker's handler: a query past its bound is left on the server, the connection is dropped, the next query opens one.
+function bounded(ms, user, password) {
+	let conn = null;
+	const fn = async (sql) => {
+		conn ||= await connect(user, password);
+		try {
+			const [rows] = await conn.query({ sql, rowsAsArray: true, timeout: ms });
+			return { ok: true, rows: Array.isArray(rows) ? rows.map((r) => r.map((c) => (c === null ? null : String(c)))) : [] };
+		} catch (e) {
+			if (e.code !== 'PROTOCOL_SEQUENCE_TIMEOUT') return { ok: false, errno: e.errno, error: e.message };
+			conn.destroy(); conn = null;
+			return { ok: false, errno: 2013, error: `mysql: query timed out after ${ms} ms (DB_QUERY_TIMEOUT_MS): connection dropped` };
+		}
+	};
+	fn.end = async () => { if (conn) await conn.end(); conn = null; };
+	return fn;
+}
+const optionWrite = async (name) => {
+	const r = await q(`INSERT INTO wp_options (option_name, option_value) VALUES ('${name}', '1')`);
+	if (r.ok) await q(`DELETE FROM wp_options WHERE option_name = '${name}'`);
+	return r;
+};
+const HOLDS = {
+	'an open transaction that read wp_options': [['START TRANSACTION', 'SELECT COUNT(*) FROM wp_options'], 'COMMIT'],
+	'LOCK TABLES wp_options READ': [['LOCK TABLES wp_options READ'], 'UNLOCK TABLES'],
+};
+const hold = async (kind) => {
+	const conn = await connect();
+	for (const s of HOLDS[kind][0]) await conn.query(s);
+	return async () => { await conn.query(HOLDS[kind][1]); await conn.end(); await pause(500); }; // the waiting statements run now
+};
+const MODS = [
+	['cache', cacheVersions, 'options', 'wp_skyph_cache_versions'],
+	['page', pageVersions, 'pages', 'wp_skyph_page_version'],
+];
+const oldSet = async (mod) => {
+	await mod.remove(q, 'wp_');
+	const made = await mod.install(q, 'wp_');
+	if (!made.versioned) cannot(`install: ${made.reason || made.error}`);
+	for (const t of mod.triggerSql('wp_').filter((x) => x.sql.includes(' ON wp_options '))) {
+		await must(`DROP TRIGGER ${t.name}`);
+		await must(t.sql.replace(/ AND (NEW|OLD)\.option_name NOT LIKE 'wc[^']*'/, ''));
+	}
+};
+const rowOf = async (table, grp) => { const r = await q(`SELECT v FROM ${table} WHERE grp = '${grp}'`); return r.ok && r.rows[0] ? Number(r.rows[0][0]) : null; };
+
+for (const [label, mod, grp, table] of MODS) {
+	for (const kind of Object.keys(HOLDS)) {
+		for (const [what, prepare] of [['an old set', () => oldSet(mod)], ['a site with no set', () => mod.remove(q, 'wp_')]]) {
+			const name = `${label}, ${what}, ${kind}`;
+			await prepare();
+			const release = await hold(kind);
+			const short = bounded(700);
+			const made = await mod.install(short, 'wp_');
+			ok(`${name}: install says the table is busy and is not versioned`, made.ok === true && made.versioned === false && made.busy === true, JSON.stringify(made));
+			const gone = await mod.remove(short, 'wp_'); // the import path, run while the lock is still held
+			ok(`${name}: remove then keeps the table and says why`, gone.ok === false && gone.after.table === true && Boolean(gone.reason), JSON.stringify(gone));
+			await release();
+			await short.end();
+			const w = await optionWrite(`held_${label}`);
+			ok(`${name}: after the release an option write works`, w.ok, `${w.errno} ${w.error}`);
+			ok(`${name}: and the table holds no version row`, await rowOf(table, grp) === null);
+			const next = await mod.install(q, 'wp_');
+			ok(`${name}: the next install ends it`, next.versioned === true && (await mod.status(q, 'wp_')).complete === true, JSON.stringify(next));
+		}
+	}
+
+	// Two runs at once, one of them held at the bad point.
+	const gated = async (inner, at_, outer) => {
+		const conn = bounded(20000);
+		let reached, open;
+		const arrived = new Promise((resolve) => { reached = resolve; });
+		const gate = new Promise((resolve) => { open = resolve; });
+		let held_ = false;
+		const run = inner(async (sql) => {
+			if (!held_ && at_.test(sql)) { held_ = true; reached(); await gate; }
+			return conn(sql);
+		});
+		let there = false;
+		await Promise.race([arrived.then(() => { there = true; }), run.then((r) => { if (!there) cannot(`${label}: the run never reached ${at_}: ${JSON.stringify(r)}`); })]);
+		await outer();
+		open();
+		const result = await run;
+		await conn.end();
+		return result;
+	};
+	await mod.remove(q, 'wp_');
+	await mod.install(q, 'wp_');
+	await gated((h) => mod.remove(h, 'wp_'), /^DROP TABLE/, async () => { await mod.install(q, 'wp_'); });
+	let w = await optionWrite(`pair_a_${label}`);
+	ok(`${label}: an install between remove's trigger drops and its table drop leaves writes working`, w.ok, `${w.errno} ${w.error}`);
+
+	for (const [point, re] of [['the second CREATE TRIGGER', /^CREATE TRIGGER \w+_au /], ['the version row', /^INSERT INTO/]]) {
+		await mod.remove(q, 'wp_');
+		await gated((h) => mod.install(h, 'wp_'), re, async () => { await mod.remove(q, 'wp_'); });
+		w = await optionWrite(`pair_b_${label}`);
+		ok(`${label}: a remove while an install waits at ${point} leaves writes working`, w.ok, `${w.errno} ${w.error}`);
+	}
+
+	// The number is taken by the INSERT: a run held before it never gives a number at or below one that was in use.
+	await mod.remove(q, 'wp_');
+	let seen = 0;
+	await gated((h) => mod.install(h, 'wp_'), /^INSERT INTO/, async () => {
+		await mod.install(q, 'wp_');
+		await optionWrite(`pair_c_${label}`);
+		seen = await rowOf(table, grp);
+		await must(`DELETE FROM ${table}`); // as a third run does before its triggers
+	});
+	ok(`${label}: a run held before its INSERT gives a higher number than any in use before`, await rowOf(table, grp) > seen, `${await rowOf(table, grp)} <= ${seen}`);
+
+	// And pairs started a few ms apart. At the end: no trigger without its table, and no version row with a trigger missing.
+	const bad = [];
+	const a = bounded(20000);
+	const b = bounded(20000);
+	let runs = 0;
+	for (const [first, second] of [['install', 'install'], ['install', 'remove'], ['remove', 'install']]) {
+		for (const offset of [0, 1, 2, 3, 5, 8, 13, 21, 34]) {
+			if (first === 'install') await mod.remove(q, 'wp_'); else await mod.install(q, 'wp_');
+			const one = mod[first](a, 'wp_');
+			await pause(offset);
+			await Promise.all([one, mod[second](b, 'wp_')]);
+			runs++;
+			const s = await mod.status(q, 'wp_');
+			const write_ = await optionWrite(`offset_${label}`);
+			const rowNow = s.table ? await rowOf(table, grp) : null;
+			if ((s.triggers.length && !s.table) || !write_.ok || (rowNow !== null && !mod.triggerNames('wp_').every((n) => s.triggers.includes(n)))) {
+				bad.push(`${first}+${second} at ${offset} ms: table ${s.table}, ${s.triggers.length} triggers, row ${rowNow}, write ${write_.ok}`);
+			}
+		}
+	}
+	await a.end(); await b.end();
+	ok(`${label}: ${runs} pairs a few ms apart leave no trigger without its table and no row with a trigger missing`, bad.length === 0, bad.join(' | '));
+}
+
+// A user with no TRIGGER right sees no trigger. The table stays with no row; it is not said to be removed.
+const NOTRIGGER = 'pf_vt_notrigger';
+for (const s of [`DROP USER IF EXISTS ${NOTRIGGER}`, `CREATE USER ${NOTRIGGER} IDENTIFIED BY '${PASSWORD}'`, `GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP ON ${DB}.* TO ${NOTRIGGER}`]) await admin.query(s);
+for (const [label, mod, , table] of MODS) {
+	await mod.remove(q, 'wp_');
+	const poor = bounded(20000, NOTRIGGER, PASSWORD);
+	const made = await mod.install(poor, 'wp_');
+	let s = await mod.status(q, 'wp_');
+	ok(`${label}: no TRIGGER right: not versioned, the table stays alone`, made.ok === true && made.versioned === false && /1142/.test(made.reason) && s.inert === true, JSON.stringify([made, s]));
+	const gone = await mod.remove(poor, 'wp_');
+	ok(`${label}: no TRIGGER right: remove takes the lone table (the import path)`, gone.ok === true && gone.after.table === false, JSON.stringify(gone));
+	// A set made by another user: this one cannot see it, and must not take its table.
+	await mod.install(q, 'wp_');
+	const kept = await mod.remove(poor, 'wp_');
+	s = await mod.status(q, 'wp_');
+	ok(`${label}: no TRIGGER right and triggers it cannot see: the table stays`, kept.ok === false && s.table === true && (await optionWrite(`poor_${label}`)).ok, JSON.stringify(kept));
+	await poor.end();
+}
+await admin.query(`DROP USER ${NOTRIGGER}`);
 
 await site.end();
 await admin.query(`DROP DATABASE ${DB}`);

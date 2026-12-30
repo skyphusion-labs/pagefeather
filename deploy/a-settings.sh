@@ -284,6 +284,15 @@ a_ocv_install() {
     sleep "$iv"
   done
   if python3 -I -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1]).get("versioned") is False else 1)' "$out" 2>/dev/null; then
+    # #5067: a trigger with no table makes every option write fail: that is a failure, not an inert state.
+    st=$(_ocv_status "$url" "$tok" "$wait" "$iv") || st='{}'
+    if python3 -I -c 'import json, sys; d = json.loads(sys.argv[1]); sys.exit(0 if d.get("table") is False and d.get("triggers") else 1)' "$st" 2>/dev/null; then
+      echo "versions table: triggers are there and the table is not, so option writes fail; run the deploy again (#5067)" >&2; return 1
+    fi
+    if python3 -I -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1]).get("busy") is True else 1)' "$out" 2>/dev/null; then
+      echo "  WARNING: OBJECT_CACHE_VERSIONS is on but INERT on this site: a long transaction held the table, so the triggers were not made. Options stay per request (safe). Run the deploy again."
+      return 0
+    fi
     echo "  WARNING: OBJECT_CACHE_VERSIONS is on but INERT on this site: $(python3 -I -c 'import json, sys; print(str(json.loads(sys.argv[1]).get("reason", ""))[:200])' "$out"). Options stay per request (safe). Deploy with OBJECT_CACHE_VERSIONS=0 to make that explicit."
     return 0
   fi

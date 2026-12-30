@@ -35,6 +35,9 @@ export function validPrefix(prefix) {
 	return typeof prefix === 'string' && /^[A-Za-z0-9_]{1,20}$/.test(prefix);
 }
 export function versionTable(prefix) { return `${prefix}skyph_page_version`; }
+export function createTableSql(prefix) {
+	return `CREATE TABLE IF NOT EXISTS ${versionTable(prefix)} (grp VARCHAR(32) NOT NULL PRIMARY KEY, v BIGINT UNSIGNED NOT NULL DEFAULT 0) ENGINE=InnoDB`;
+}
 // A value inside a LIKE pattern: the backslash (the default escape) first, then % and _.
 export function likeEscape(s) { return String(s).replace(/[\\%_]/g, (c) => '\\' + c); }
 export function triggerNames(prefix) {
@@ -76,6 +79,12 @@ export function cell(v) {
 	return v;
 }
 const err = (r) => `${(r && r.errno) || ''} ${(r && r.error) || 'no reply'}`.trim();
+// The statement gave up on a lock: the client's query timeout, or the server's lock wait (1205).
+const busy = (r) => !!r && (r.errno === 1205 || /query timed out|lock wait timeout/i.test(String(r.error)));
+// A server with no triggers cannot parse DROP TRIGGER (PlanetScale / Vitess answers 1105, pagefeather#1788).
+const noSuchStatement = (r) => r.errno === 1105 || r.errno === 1064;
+// The server's clock in microseconds, read by the INSERT itself (under 2^53). Two installs never give one number.
+const SERVER_NOW = 'FLOOR(UNIX_TIMESTAMP(NOW(6)) * 1000000)';
 
 // The counter, as a string of digits. No table, no row or anything else is a failure: a missing
 // counter must never read as version 0, or two states of the site would share one key.
@@ -108,49 +117,95 @@ export async function status(q, prefix) {
 		else if (!body.replaceAll('\\', '').includes(ORDER_LOCK_SKIP)) stale.push(name);
 	}
 	const complete = table && r.ok && stale.length === 0 && expected.every((n) => triggers.includes(n));
-	return { ok: true, table, triggers, version: r.ok ? Number(r.v) : null, stale: stale.sort(), bodyUnknown: bodyUnknown.sort(), complete };
+	const inert = table && r.error === 'no pages row' && triggers.length === 0; // the table alone: the same as no table, and safe
+	return { ok: true, table, inert, triggers, version: r.ok ? Number(r.v) : null, stale: stale.sort(), bodyUnknown: bodyUnknown.sort(), complete };
 }
 
+// Drops the triggers, then the table (#5067). The table goes ONLY when every drop passed, a new read shows no trigger,
+// and no statement waits for one of the watched tables: a CREATE TRIGGER that its client gave up on still runs when the
+// lock is free, and a trigger with no table makes every write fail (1146). Else the table stays with no row, which is
+// safe: writes work and readers stay per request. A server or a user that cannot see triggers runs the drops and is told.
 export async function remove(q, prefix) {
 	if (!validPrefix(prefix)) return { ok: false, error: 'bad table prefix' };
+	const before = await status(q, prefix);
+	if (!before.ok) return { ok: false, errors: [`read before remove: ${before.error}`], after: before };
+	if (!before.table && !before.triggers.length) return { ok: true, errors: [], after: before };
+	const vt = versionTable(prefix);
 	const errors = [];
-	await q(`DELETE FROM ${versionTable(prefix)}`); // #5067: the row first; with no table this fails, which is fine
-	for (const n of triggerNames(prefix)) { const r = await q(`DROP TRIGGER IF EXISTS ${n}`); if (!r.ok) errors.push(`${n}: ${err(r)}`); }
-	const r = await q(`DROP TABLE IF EXISTS ${versionTable(prefix)}`);
-	if (!r.ok) errors.push(`${versionTable(prefix)}: ${err(r)}`);
-	const s = await status(q, prefix);
-	return { ok: errors.length === 0 && s.ok && !s.table && s.triggers.length === 0, errors, after: s };
+	let held = false;
+	const run = async (sql, what) => {
+		const r = await q(sql);
+		if (!r.ok) { errors.push(`${what}: ${err(r)}`); held = held || busy(r); }
+		return r;
+	};
+	if (before.table) await run(`DELETE FROM ${vt}`, vt); // the row first
+	for (const n of triggerNames(prefix)) {
+		const r = await q(`DROP TRIGGER IF EXISTS ${n}`);
+		if (r.ok || (noSuchStatement(r) && !before.triggers.includes(n))) continue;
+		errors.push(`${n}: ${err(r)}`);
+		held = held || busy(r);
+		break;
+	}
+	if (before.table && !errors.length) {
+		for (const t of TABLES) {
+			const r = await q(`SELECT 1 FROM ${prefix}${t} LIMIT 0`);
+			if (r.ok || r.errno === 1146) continue;
+			errors.push(`${prefix}${t} is held: ${err(r)}`);
+			held = held || busy(r);
+			break;
+		}
+	}
+	if (!errors.length) {
+		const s = await status(q, prefix);
+		if (!s.ok) errors.push(`read before the table drop: ${s.error}`);
+		else if (s.triggers.length) errors.push(`triggers are still there: ${s.triggers.join(', ')}`);
+		else if (before.table) await run(`DROP TABLE IF EXISTS ${vt}`, vt);
+	}
+	let after = await status(q, prefix);
+	if (after.ok && !after.table && after.triggers.length) { // made between the read and the drop, or left by an older release
+		if (!errors.length) errors.push(`triggers were made while ${vt} was removed: ${after.triggers.join(', ')}`);
+		await run(createTableSql(prefix), vt);
+		after = await status(q, prefix);
+	}
+	if (errors.length && after.ok && after.table) await run(`DELETE FROM ${vt}`, vt); // last: an install beside this one may have added it
+	const ok = errors.length === 0 && after.ok && !after.table && after.triggers.length === 0;
+	return { ok, errors, ...(errors.length ? { reason: errors.join('; ') } : {}), ...(held ? { busy: true } : {}), after };
 }
 
-// All or nothing, and a complete set is left as it is: the table, then every trigger, then the row (#5067: row away
-// first, row LAST). If ANY step fails, everything is removed again (versioned: false, reason).
-// Start at the install time, and above the old value, to avoid reusing low versions after a database load.
-export async function install(q, prefix, now = Date.now()) {
+// Install: the table, then every trigger, then the row (#5067: row away first, row LAST). A complete set is left as it
+// is. If a step fails, the site stays unversioned (versioned: false, reason). The row starts at the server's time in
+// microseconds, taken by the INSERT, and above the old value, to avoid reusing a low version after a database load.
+export async function install(q, prefix) {
 	if (!validPrefix(prefix)) return { ok: false, error: 'bad table prefix' };
 	const before = await status(q, prefix);
 	if (!before.ok) return before;
 	if (before.complete) return { ok: true, versioned: true, status: before };
 	const vt = versionTable(prefix);
+	// A failed install NEVER drops the table (#5067): a trigger may be left, or be made later by a statement that the
+	// client gave up on, and a trigger with no table makes every write fail. With no row the table is safe. So: the table
+	// is there (a remove beside this run may have dropped it), and the row is taken away, last.
 	const refused = async (what, r) => {
-		const back = await remove(q, prefix);
-		return { ok: true, versioned: false, reason: `${what}: ${err(r)}`, removed: back.ok };
+		await q(createTableSql(prefix));
+		const gone = await q(`DELETE FROM ${vt}`);
+		const safe = gone.ok || gone.errno === 1146;
+		return { ok: safe, versioned: false, reason: `${what}: ${err(r)}${safe ? '' : `; the version row could not be removed: ${err(gone)}`}`, ...(busy(r) ? { busy: true } : {}) };
 	};
-	for (const s of [
-		`CREATE TABLE IF NOT EXISTS ${vt} (grp VARCHAR(32) NOT NULL PRIMARY KEY, v BIGINT UNSIGNED NOT NULL DEFAULT 0) ENGINE=InnoDB`,
-		`DELETE FROM ${vt}`,
-	]) {
+	for (const s of [createTableSql(prefix), `DELETE FROM ${vt}`]) {
 		const r = await q(s);
 		if (!r.ok) return refused('the version table', r);
 	}
 	for (const t of triggerSql(prefix)) {
-		await q(`DROP TRIGGER IF EXISTS ${t.name}`);
+		const d = await q(`DROP TRIGGER IF EXISTS ${t.name}`);
+		if (!d.ok) return refused(`the old trigger ${t.name}`, d); // the first failure ends it: each one waits for the same lock
 		const r = await q(t.sql);
 		if (!r.ok) return refused(`the trigger ${t.name}`, r);
 	}
-	const n = Math.max(Math.trunc(now), (before.version ?? 0) + 1);
-	const row = await q(`INSERT INTO ${vt} (grp, v) VALUES ('pages', ${n}) ON DUPLICATE KEY UPDATE v = GREATEST(v + 1, ${n})`);
+	const above = (before.version ?? 0) + 1;
+	const row = await q(`INSERT INTO ${vt} (grp, v) VALUES ('pages', GREATEST(${SERVER_NOW}, ${above})) ON DUPLICATE KEY UPDATE v = GREATEST(v + 1, ${SERVER_NOW})`);
 	if (!row.ok) return refused('the version row', row);
 	const s = await status(q, prefix);
+	// A run beside this one took a trigger or the table away: take the row away again.
+	if (s.ok && !s.complete) return refused('the set is not complete after the install', { error: s.table ? 'a trigger or the row is missing' : 'the table is gone' });
 	return { ok: s.ok && s.complete, versioned: s.ok && s.complete, status: s };
 }
 

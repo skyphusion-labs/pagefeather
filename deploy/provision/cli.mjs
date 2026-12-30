@@ -23,7 +23,7 @@ import { join, resolve } from 'node:path';
 import { provisionSite, removeNamespaceSite, searchIndexCleanupMessage, splitLiveBindings, updateNamespaceSite } from './provision.mjs';
 import { SITE_NAME_RE, isCallerReservedName, genSecret } from './shared.mjs';
 import { bDosqlBindings, bDosqlSecrets, bDosqlResourceCreateOps, aBindings, mediaBucketName, ocKvNamespaceName, objectCacheAtUpdate, OC_L2_RECORD, analyticsDatasetName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
-import { freshKVNamespace, addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScriptBindings, namespaceScriptCompat, uploadDispatchAssets } from './ops.mjs';
+import { freshKVNamespace, addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScriptBindings, namespaceScriptCompat, uploadDispatchAssets, versionsAtUpdate } from './ops.mjs';
 import { updateSite, readSite, listSites } from './registry.mjs';
 import { sqlModeOk, sqlModeRefusal, providerCaps, resolveProvider, PROVIDER_NAMES } from './provider-caps.mjs';
 import { PLACEMENT_REGION_RE, assertApproachAHyperdrive } from './server-config.mjs';
@@ -768,7 +768,7 @@ export async function removeCommand(ctx, parsed, env, { out = console.log, psFet
 // the bundle directory. --compat-date and --compat-flags change them on purpose.
 // One flag is added to the live ones: enable_request_signal (#4408), which every new site has. It is not added to a
 // --compat-flags list, nor beside disable_request_signal; the command warns then.
-export async function updateCommand(ctx, parsed, env, { out = console.log, err = console.error, fetched, bundleOpts = {}, checkFetch, checkClock } = {}) {
+export async function updateCommand(ctx, parsed, env, { out = console.log, err = console.error, fetched, bundleOpts = {}, checkFetch, checkClock, ensureVersions, sleep } = {}) {
   if (!env.WFP_KV_ID || !env.WFP_NAMESPACE) throw refused('site update: set WFP_KV_ID and WFP_NAMESPACE. Nothing was uploaded.');
   env = await withBoundHost(ctx, parsed.name, env, (m) => console.error(m)); // #1781
   const hostname = siteHostname(parsed.name, env);
@@ -913,6 +913,10 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
   out(compatLine('compatibility_flags', liveFlags.join(' '), compatibilityFlags.join(' '), flagSource));
   if (noSignal && !addSignal) out('  warning: without enable_request_signal this site never learns that a client left (#721).');
   if (placementNote) out(placementNote);
+  const versionsOk = !versionsFlagOn(live) || await versionsAtUpdate({ // pagefeather#5067
+    command: `site update ${parsed.name}`, hostname, spikeToken: env.SPIKE_TOKEN, err,
+    ...(ensureVersions ? { ensure: ensureVersions } : {}), ...(sleep ? { sleep } : {}),
+  });
   // pagefeather#4489: the upload replaced the static files, so ask the site for one of each.
   if (statics && env.POST_CHECK !== '0') {
     const check = await checkStaticFiles({
@@ -921,9 +925,9 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
     });
     err(formatCheck(check));
     if (!check.ok) err(`site update ${parsed.name}: UPDATED, but the static file check FAILED (read it above). Run the update again; if it fails again, the site has no working stylesheets, scripts or images.`);
-    return { ...r, check };
+    return { ...r, check, versionsOk };
   }
-  return r;
+  return { ...r, versionsOk };
 }
 
 // #1722: the provider of a kind a site: --provider or HYPERDRIVE_PROVIDER, cross-checked with the Hyperdrive config's
@@ -1192,7 +1196,7 @@ export async function main(argv = process.argv.slice(2), processEnv = process.en
   const effective = (e) => printEffective(ctx, parsed, e, { hostname: parsed.name && e.WP_HOSTNAME ? siteHostname(parsed.name, e) : null });
   if (parsed.cmd === 'hostname') { if (parsed.sub === 'add') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); } await hostnameCommand(ctx, parsed, env); return; }
   if (parsed.cmd === 'remove') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); await removeCommand(ctx, parsed, env); return; }
-  if (parsed.cmd === 'update') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); const u = await updateCommand(ctx, parsed, env); if (u.check && !u.check.ok) process.exitCode = 1; return; }
+  if (parsed.cmd === 'update') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); const u = await updateCommand(ctx, parsed, env); if ((u.check && !u.check.ok) || u.versionsOk === false) process.exitCode = 1; return; }
   if (parsed.cmd === 'list') {
     const map = await resolveSiteMap(ctx, env);
     if (map.stop) throw stopped(map);

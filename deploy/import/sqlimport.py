@@ -185,8 +185,8 @@ def main(a):
     if len(a) >= 3 and a[1] == "versions":
         # A whole-database load drops the versions tables and their triggers (#1659, skyphusion-labs/pagefeather#1736): put
         # them back and read them back. Both routes are approach A only and POST for install (cache-versions.mjs,
-        # page-versions.mjs). versioned false is an honest answer (the provider cannot make triggers) ONLY when the status
-        # then reads table false and no triggers: a row left with no trigger is a salt that never moves. ok false is a failure.
+        # page-versions.mjs). versioned false is an honest answer (no triggers can be made) ONLY when the status
+        # then reads no row and no triggers: a row left with no trigger is a salt that never moves. ok false is a failure.
         for route, what in VERSION_ROUTES:
             base = a[2].rstrip("/") + route
             code, o = call("POST", base + "?op=install", b"")
@@ -203,10 +203,13 @@ def main(a):
                     sys.exit(1)
                 print(f"versions: {what} table and triggers installed and read back")
             else:
-                if st.get("table") is not False or st.get("triggers") != []:
+                # The table alone, with no row and no trigger, is what a failed install leaves (skyphusion-labs/pagefeather#5067).
+                if st.get("inert") is not True and (st.get("table") is not False or st.get("triggers") != []):
                     print(f"VERSIONS NOT INSTALLED BUT A PART IS LEFT ({route}; want table false, no triggers): {json.dumps(st)[:300]}", file=sys.stderr)
                     sys.exit(1)
-                print(f"versions: {what} not installed, stays unversioned ({o.get('reason')}); status reads table false, no triggers")
+                left = "the table alone, no row and no triggers" if st.get("inert") is True else "table false, no triggers"
+                again = "; a long transaction held the table: run the import's versions step again" if o.get("busy") else ""
+                print(f"versions: {what} not installed, stays unversioned ({o.get('reason')}); status reads {left}{again}")
         return
     if len(a) >= 3 and a[1] in ("hold", "unhold"):
         # #2594: stop the site's cron (Action Scheduler, WP-Cron) while a client load replaces the database, else its writes
