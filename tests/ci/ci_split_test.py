@@ -358,6 +358,16 @@ floor = os.path.join(cs.ROOT, "tests", "ci", "node_floor.mjs")
 for version, ok in (("22.24.0", False), ("24.16.0", False), ("24.17.9", False), ("24.18.0", True), ("24.22.3", True), ("26.0.0", True)):
     code = subprocess.run(["node", floor, version], capture_output=True, timeout=60).returncode
     check("the Node floor %s %s" % ("passes" if ok else "stops", version), (code == 0) == ok)
+# pagefeather#5009: each `node --test` on Node 24 has the time limit, and the limit is set once
+LIMIT = " $NODE_TEST_LIMIT"
+for part in ("ci-rest-a2", "ci-rest-a4", "ci-rest-b2", "ci-mgmt", "ci-mgmt2"):
+    red("%s with a node --test that has no time limit" % part, in_part(part, "--test" + LIMIT, "--test"), want="with no time limit")
+red("the time limit removed from the workflow env", ci.replace(cs.LIMIT_LINE + "\n", "", 1), want="workflow env")
+red("a longer time limit", ci.replace(cs.LIMIT_LINE, cs.LIMIT_LINE + "0", 1), want="workflow env")
+red("a step that empties the time limit", ci.replace(
+    "        run: node tests/ci/node_floor.mjs\n", "        run: node tests/ci/node_floor.mjs\n        env:\n          NODE_TEST_LIMIT: ''\n", 1),
+    want="must be set once")
+red("a command that empties the time limit", ci.replace("node --test $NODE_TEST_LIMIT", "NODE_TEST_LIMIT= node --test $NODE_TEST_LIMIT", 1), want="must be set once")
 cov_red("a floor literal passed on the gate step", COV_RUN, COV_RUN.replace("coverage_gate.py", "coverage_gate.py 0"), "is not exactly")
 cov_red("the gate run with --report", COV_RUN, COV_RUN.replace("coverage_gate.py", "coverage_gate.py --report"), "is not exactly")
 cov_red("the gate step without PR_HEAD_SHA", "          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}\n", "          PR_HEAD_SHA: ''\n", "has no `PR_HEAD_SHA")

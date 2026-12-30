@@ -67,6 +67,11 @@ FLOOR_LINES = [
     "      - name: " + FLOOR_KEY,
     "        run: node tests/ci/node_floor.mjs",
 ]
+# The time limit of one test on Node 24 (pagefeather#5009): one value in the workflow env, passed by every `node --test` line
+# that runs on Node 24. Node 24 does not end a test that awaits a promise nobody settles; Node 22 does.
+LIMIT_LINE = "  NODE_TEST_LIMIT: --test-timeout=300000"
+NODE_TEST_LINE = re.compile(r"\bnode\b.*(?<!\S)--test(?![\w-])")
+LIMIT_USE = re.compile(r"\$NODE_TEST_LIMIT(?!\w)")
 RUNNER_SWITCHES = (
     # The runner switches that ci-rest-b2 makes and the two management parts repeat (#4432).
     "uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=24]",
@@ -591,6 +596,12 @@ def node_errs(p, job):
             else:
                 floor = True
             continue
+        if node in (NODE_RT, RUNNER_SWITCHES[0]):
+            for line in step_code(text).split("\n"):
+                if NODE_TEST_LINE.search(line) and not LIMIT_USE.search(line):
+                    errs.append("part %s step %r runs node --test on Node 24 with no time limit: write `node --test "
+                                "$NODE_TEST_LIMIT ...` (pagefeather#5009)" % (p, key))
+                    break
         rt, cli = runs_runtime(text), runs_cli(text)
         if rt and cli:
             errs.append("part %s step %r runs both runtime/tests and deploy, bin or the packed CLI: split it, the two "
@@ -671,12 +682,14 @@ def check(ci_text, others, baseline, nightly=None, plan=None):
     # Coverage inherits both blocks (#2843). Its job pin alone cannot see a
     # runtime override here. Allow a driver revision bump without a gate edit.
     lines = ci_text.split("\n")
-    for key, pattern in (("env", r"env:\n  SQLITE_DI_REF: [0-9a-f]{7,40}"),
+    for key, pattern in (("env", r"env:\n  SQLITE_DI_REF: [0-9a-f]{7,40}\n" + re.escape(LIMIT_LINE)),
                          ("permissions", r"permissions:\n  contents: read")):
         blocks = ["\n".join(code_lines("\n".join([lines[n]] + block_span(lines, n))))
                   for k, n in top_level_keys(ci_text) if k == key]
         if len(blocks) != 1 or not re.fullmatch(pattern, blocks[0]):
             errs.append("workflow %s must match %s so coverage inherits only the reviewed settings" % (key, pattern))
+    if len(re.findall(r"NODE_TEST_LIMIT\s*[:=]", "\n".join(code_lines(ci_text)))) != 1:
+        errs.append("NODE_TEST_LIMIT must be set once, in the workflow env; a job, step or command must not change it (pagefeather#5009)")
     if not triggers_ok(ci_text):
         errs.append("ci.yml triggers are not exactly pull_request, merge_group, one nightly schedule and workflow_dispatch; "
                     "a pull_request_target, a push, a workflow_run or a filter is refused")

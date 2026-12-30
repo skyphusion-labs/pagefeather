@@ -296,7 +296,7 @@ def measure_js(modules):
     with tempfile.TemporaryDirectory() as d:
         dest = os.path.join(d, "js.lcov")
         # A test that fails is the other jobs' to report; here it only lowers the percent, and a crash that leaves no report is a failure.
-        r = run(["node", "--test", "--experimental-test-coverage", "--test-reporter=lcov", "--test-reporter-destination=" + dest,
+        r = run(["node", "--test", *os.environ.get("NODE_TEST_LIMIT", "").split(), "--experimental-test-coverage", "--test-reporter=lcov", "--test-reporter-destination=" + dest,
                  "--test-reporter=spec", "--test-reporter-destination=stdout"] + tests)
         sys.stdout.write(r.stdout[-3000:])
         if not os.path.exists(dest):
