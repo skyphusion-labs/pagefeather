@@ -123,6 +123,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 	const distinct = new Set(); // packs fetched in this request: N minus this is the refetch (thrash) count
 	let lastDistinct = 0;
 	const pending = new Map(); // packNo -> promise of the fetch in flight, THIS request only
+	const fetched = new Set(); // #5093: packNo that arrived whole in this request (distinct also has the failed ones)
 	// #569 audit (the #568 class): every fetch is started by an open() of a live request and awaited
 	// by it, through the loader's Suspending import; nothing here runs in the background, so nothing
 	// needs waitUntil. But a request can END with a fetch in flight (an exception, a dropped isolate
@@ -271,6 +272,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 			const m = new Map();
 			for (const e of parse(bytes)) m.set(e.name, e);
 			hold(packNo, m, bytes.length);
+			fetched.add(packNo);
 			stats[K('Bytes')] += bytes.length;
 		})().then(
 			() => {
@@ -316,8 +318,9 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 		}
 	}
 	// One read-ahead fetch. false: stop the window (the budget has no slack left). A pack held, in flight or failed is skipped.
+	// #5093: so is one this request already fetched and has evicted. It is fetched again only when an open asks for it.
 	function startAhead(n) {
-		if (held.has(n) || pending.has(n) || failed.has(n)) return true;
+		if (held.has(n) || pending.has(n) || failed.has(n) || fetched.has(n)) return true;
 		if (bud.n >= (lim === 'hard' ? bud.hard : bud.soft) - 1) return false;
 		const p = load(n, true);
 		if (p) p.catch(() => {});
@@ -407,6 +410,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 			heldMax = 0;
 			lastDistinct = distinct.size;
 			distinct.clear();
+			fetched.clear();
 			failed.clear();
 			if (own) bud.reset();
 			cappedLogged = false;

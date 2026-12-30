@@ -326,7 +326,7 @@ function gated(extra = {}) {
 	const stats = {};
 	const mutate = extra.mutate || {};
 	const r = createRemotePacks({
-		index: index6, stats, cap: extra.cap, holdBytes: 3000, ahead: extra.ahead, budget: extra.budget, limit: extra.limit,
+		index: extra.index || index6, stats, cap: extra.cap, holdBytes: extra.holdBytes || 3000, ahead: extra.ahead, budget: extra.budget, limit: extra.limit,
 		parse: (b) => {
 			const n = b[0] - 1;
 			parsed.get(n)?.();
@@ -459,6 +459,52 @@ test('the length check holds for a read-ahead pack: a short pack is never held',
 	await release(1);
 	assert.equal(r.data('f1'), null, 'a pack of the wrong length is NOT held');
 	assert.equal(stats.rfFail, 1);
+});
+
+// pagefeather#5093: with a boot plan the held budget is exact, so a pack can be evicted and a later read-ahead reach it again.
+const planned = { ahead: 1, holdBytes: 2000, index: { ...index6, boot: [0, 1, 2, 3, 4, 5] } };
+const times = (started, n) => started.filter((x) => x === 'oc-' + n + '.zip').length;
+async function fetchPair(r, release, n) {
+	const p = r.open('f' + n);
+	await release(n);
+	await release(n + 1);
+	await p;
+}
+
+test('#5093 read-ahead skips a pack this request already fetched; an open still fetches it, and the next request reads ahead again', async () => {
+	const { r, started, release } = gated(planned);
+	await fetchPair(r, release, 1);
+	await fetchPair(r, release, 3); // packs 1 and 2 are evicted
+	const p = r.open('f0');
+	assert.equal(times(started, 1), 1, 'the read-ahead does not fetch pack 1 again');
+	await release(0);
+	await p;
+	const again = r.open('f1');
+	assert.equal(times(started, 1), 2, 'an open fetches it');
+	await release(1);
+	await release(2);
+	await again;
+	assert.ok(r.data('f1'));
+	r.endRequest();
+	r.open('f0');
+	assert.equal(times(started, 1), 3, 'a new request has no record of the old one');
+});
+
+test('#5093 a read-ahead fetch that was cut short does not count as fetched: it is read ahead again', async () => {
+	let once = true;
+	const short = (b) => { if (!once) return b; once = false; return b.slice(0, 500); };
+	const { r, started, release } = gated({ ...planned, mutate: { 1: short } });
+	await fetchPair(r, release, 0); // pack 1 arrives short
+	r.open('f0'); // held: with a plan the window moves on every open
+	assert.equal(times(started, 1), 2);
+});
+
+test('#5093 two requests at the same time: what one fetched is not skipped by the other', async () => {
+	const a = gated(planned);
+	const b = gated(planned);
+	await fetchPair(a.r, a.release, 1);
+	b.r.open('f0');
+	assert.equal(times(b.started, 1), 1);
 });
 
 // pagefeather#1560: a COLD pack (a lazy file's bodies) has no compile fallback, so a capped fetch is a PHP fatal. It takes the
