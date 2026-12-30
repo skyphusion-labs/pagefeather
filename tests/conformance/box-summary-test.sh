@@ -118,10 +118,13 @@ for a, sec in S.read_box(files, arms, names).items():
     assert sec["state"] == SR.READ, (a, sec["state"])
     box = json.loads(files[S.member(a)])
     assert set(box) == {"v", "failures", "over", "masked"}
-    assert all(set(f) == SR.FAILURE_KEYS and f["requests"] == [] and f["repeats"] == [] and f["run"] == 0 for f in box["failures"])
+    assert all(set(f) == SR.FAILURE_KEYS | {"full"} and f["requests"] == [] and f["repeats"] == [] and f["run"] == 0 for f in box["failures"])
     # 4 failed tests; two titles differ only in a secret, so the redacted report has one name for both
     assert len(box["failures"]) == 3 and box["over"] == 1, (len(box["failures"]), box["over"])
     assert sorted(f["name"] for f in box["failures"]) == names[a]["names"]
+    # #4808: a message that holds a known value has a word and no fingerprint; the others keep their 64 hex characters through redact.py
+    prints = sorted((f["full"]["sha"] == "secret", len(f["full"]["sha"])) for f in box["failures"])
+    assert any(s for s, _ in prints) and any(n == 64 for _, n in prints), prints
 PY
 
 mkroot() {  # mkroot <root> <body line>...

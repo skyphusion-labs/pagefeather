@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "..", "ci"))
 import failure_rows as FR  # noqa: E402
 import failure_summary_rows as SR  # noqa: E402
 import failure_text as FT  # noqa: E402
+import redact as RD  # noqa: E402
 import failures as FL  # noqa: E402
 import record as REC  # noqa: E402
 from kinds import Refused, STEM_RE  # noqa: E402
@@ -34,6 +35,24 @@ DOMAIN = b"pf-conformance-summary-v1"
 MAX_BYTES = SR.MAX_BYTES          # the box file and the signed object of one box
 _RAW_TEXT = 100000                # a box form text or path longer than this is not a box form
 ARM_BUDGET_S = 30                 # the masks of one box form take no longer: the collect job goes on to the teardown (N17)
+RECORD_BUDGET_S = 5       # all records of one box file, the repeats included (#4808): a slow mask costs records, never the summary (the job kills the step after 30 s)
+
+
+class Records:
+    """The records of #4808 of one box file, and the time that is left for them."""
+
+    def __init__(self, left=RECORD_BUDGET_S):
+        self.left = left
+
+    def of(self, message, forms):
+        """(record, masks in its element lines). After the time: no fingerprint and no line."""
+        if self.left <= 0:
+            return {"sha": "unread", "length": None, "elements": []}, 0
+        start = time.perf_counter()
+        sha, length = FT.fingerprint(message, forms)
+        elements, masked = FT.element_lines(message, forms)
+        self.left -= time.perf_counter() - start
+        return {"sha": sha, "length": length, "elements": elements}, masked
 
 
 def member(arm):
@@ -87,20 +106,23 @@ def _place(result, spec_file):
     return None, None
 
 
-def _failure(name, spec_file, test, run, forms):
+def _failure(name, spec_file, test, run, forms, records):
     res = test.get("results")
     res = res[-1] if isinstance(res, list) and res and isinstance(res[-1], dict) else {}
     err = res.get("error") if isinstance(res.get("error"), dict) else {}
     message = next((err[k] for k in ("message", "value", "stack") if isinstance(err.get(k), str) and err[k].strip()), "")
     text, masked = FT.clean_text(message, forms)
+    full, hidden = records.of(message, forms)
+    masked += hidden
     line, column = _place(res, spec_file)
     dur = res.get("duration")
     ms = _ranged(int(dur), 0, SR.MAX_MS) if type(dur) in (int, float) and 0 <= dur <= SR.MAX_MS else None
     return {"name": name, "class": FT.classify(res.get("status"), message), "line": line, "column": column, "ms": ms, "run": run,
-            "text": "" if text == "(none)" else text, "other": 0, "requests": [], "repeats": []}, masked
+            "text": "" if text == "(none)" else text, "other": 0, "requests": [], "repeats": [],
+            "full": full}, masked
 
 
-def extract(data, run=0, forms=()):
+def extract(data, run=0, forms=(), records=None):
     """One Playwright JSON report to the box form, or None when the report is not one (failures.read_report is the one judge of its shape)."""
     if FL.read_report(data)["state"] != FR.READ or not (type(run) is int and 0 <= run <= SR.MAX_RUN):
         return None
@@ -120,9 +142,9 @@ def extract(data, run=0, forms=()):
                 found[name] = (spec["file"], bad[0])
                 over += len(bad) - 1
         stack.extend((s, here) for s in reversed(suite.get("suites", [])))
-    failures, masked = [], 0
+    failures, masked, records = [], 0, records or Records()
     for name in sorted(found)[:SR.MAX_FAILURES]:
-        f, n = _failure(name, found[name][0], found[name][1], run, forms)
+        f, n = _failure(name, found[name][0], found[name][1], run, forms, records)
         failures.append(f)
         masked += n
     over += max(0, len(found) - SR.MAX_FAILURES)
@@ -132,6 +154,27 @@ def extract(data, run=0, forms=()):
 def _in_time(stop):
     if time.monotonic() > stop:
         raise ValueError("time")
+
+
+def _box_full(row, forms, stop):
+    """The record of a box row (#4808), with each element line masked again and a fingerprint that is a value of the job replaced by the word `secret`.
+    Returns (row, masked); a row without one stays as it is."""
+    if "full" not in row:   # a box of an older commit
+        return row, 0
+    full = row["full"]
+    if not isinstance(full, dict) or set(full) != SR.FULL_KEYS or not isinstance(full["elements"], list) or len(full["elements"]) > FT.ELEMENTS \
+            or not all(isinstance(t, str) and len(t) <= _RAW_TEXT for t in full["elements"]):
+        raise ValueError("full")
+    elements, masked = [], 0
+    for t in full["elements"]:
+        _in_time(stop)
+        text, n = FT.clean_text(t, forms)
+        elements.append(text)
+        masked += n
+    full = dict(full, elements=elements)
+    if isinstance(full["sha"], str) and RD.mask_values(full["sha"], forms)[1]:
+        full, masked = dict(full, sha="secret", length=None), masked + 1
+    return dict(row, full=full), masked
 
 
 def _box_section(data, forms):
@@ -146,7 +189,7 @@ def _box_section(data, forms):
     for f in obj["failures"]:
         if isinstance(f, dict) and "repeats" not in f:   # a box of an older commit
             f = dict(f, repeats=[])
-        if not isinstance(f, dict) or set(f) != SR.FAILURE_KEYS or not isinstance(f["repeats"], list) or len(f["repeats"]) > SR.MAX_RUN or not isinstance(f["text"], str) or len(f["text"]) > _RAW_TEXT \
+        if not isinstance(f, dict) or set(f) - {"full"} != SR.FAILURE_KEYS or not isinstance(f["repeats"], list) or len(f["repeats"]) > SR.MAX_RUN or not isinstance(f["text"], str) or len(f["text"]) > _RAW_TEXT \
                 or not isinstance(f["requests"], list) or len(f["requests"]) > SR.MAX_REQUESTS:
             raise ValueError("failure")
         _in_time(stop)
@@ -160,12 +203,16 @@ def _box_section(data, forms):
             path, n = FT.clean_path(r["path"], forms)
             masked += n
             reqs.append(dict(r, path=path))
+        f, n = _box_full(f, forms, stop)
+        masked += n
         again = []
         for r in f["repeats"]:
-            if not isinstance(r, dict) or set(r) != set(SR.REPEAT_KEYS) or not isinstance(r["text"], str) or len(r["text"]) > _RAW_TEXT:
+            if not isinstance(r, dict) or set(r) - {"full"} != set(SR.REPEAT_KEYS) or not isinstance(r["text"], str) or len(r["text"]) > _RAW_TEXT:
                 raise ValueError("repeat")
             _in_time(stop)
             line, n = FT.clean_text(r["text"], forms)
+            masked += n
+            r, n = _box_full(r, forms, stop)
             masked += n
             again.append(dict(r, text="" if line == "(none)" else line))
         out.append(dict(f, text="" if text == "(none)" else text, requests=reqs, repeats=again))
@@ -217,7 +264,7 @@ def _mac(key, body):
 
 
 def seal_summary(run_id, stem, arms, key):
-    """The signed object of one box. Over MAX_BYTES the repeat lines go first, then the largest sections become OVER_CAP until it fits."""
+    """The signed object of one box. Over MAX_BYTES the records of #4808 go first, then the repeat lines, then the largest sections become OVER_CAP until it fits."""
     summary_key(run_id, stem)
     if not _arms_ok(arms):
         raise Refused("SUMMARY_SECTIONS", "the summary sections are not well formed")
@@ -227,6 +274,9 @@ def seal_summary(run_id, stem, arms, key):
         out = _canon({"state": body, "mac": _mac(k, body)})
         if len(out) <= MAX_BYTES:
             return out
+        if any("full" in r for s in arms.values() for f in s["failures"] for r in [f] + f["repeats"]):
+            arms = {a: SR.without_full(s) for a, s in arms.items()}
+            continue
         if any(f["repeats"] for s in arms.values() for f in s["failures"]):
             arms = {a: SR.without_repeats(s) for a, s in arms.items()}
             continue

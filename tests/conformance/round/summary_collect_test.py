@@ -5,6 +5,7 @@ entry points the workflow runs (collect_main.cloud and collect_main.pr). Offline
 Run: python3 -I tests/conformance/round/summary_collect_test.py"""
 import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -25,6 +26,7 @@ import collect_io as IO  # noqa: E402
 import collect_main as M  # noqa: E402
 import failure_rows as FR  # noqa: E402
 import failure_summary_rows as SR  # noqa: E402
+import failure_text as FT  # noqa: E402
 from kinds import Refused  # noqa: E402
 import pins  # noqa: E402
 import results as R  # noqa: E402
@@ -164,6 +166,40 @@ class Pass(unittest.TestCase):
         self.assertIn("Expected: 3", r["failures"][0]["text"])
         self.assertEqual([x["state"] for x in o["summary"]], ["READ", "NO_SUMMARY", "NO_SUMMARY"])
         R.validate_out(o)
+
+    def test_the_record_of_each_message_reaches_the_artifact_and_a_value_of_the_job_is_masked_in_it(self):
+        """#4808: the box writer to COLLECT. The element lines are masked again with the values the job holds."""
+        msg = "strict mode violation: getByRole('alert') resolved to 2 elements:\n    1) <p>one %s</p>\n    2) <input value=\"hunter\"> abcd EFGH ijkl MNOP qrst UVWX\n" % HELD_WORD
+        st, ops = F.build(mode="canary")[:2]
+        ops.mask_forms = lambda stem, host: (HELD_WORD,)
+        out = collect(output((("adds a product", msg),)), (st, ops))[0]
+        full = row(out)["failures"][0]["full"]
+        self.assertEqual((full["sha"], full["length"], len(full["elements"])), (hashlib.sha256(msg.encode()).hexdigest(), len(msg), 2))
+        for hidden in (HELD_WORD, "hunter", "EFGH"):
+            self.assertNotIn(hidden, json.dumps(row(out)))
+        boxed = collect(repeated_output())[0]
+        self.assertEqual([r["full"]["length"] for r in row(boxed)["failures"][0]["repeats"]], [len("boom")] * 5)
+
+    def test_a_fingerprint_that_is_a_value_of_the_job_and_a_long_message_give_a_word(self):
+        value = "ab12" * 16
+        data = json.dumps({"v": 1, "over": 0, "masked": 0, "failures": [{"name": "n", "class": "other", "line": 1, "column": 1, "ms": 1, "run": 0, "text": "x", "other": 0, "requests": [], "repeats": [],
+                                                                        "full": {"sha": value, "length": 3, "elements": []}}]}).encode()
+        sec = S.read_box({"summary-wp.json": data}, ["wp"], {"wp": {"state": "READ", "names": ["n"], "unreadable": 0}}, forms=(value,))["wp"]
+        self.assertEqual((sec["state"], sec["failures"][0]["full"]["sha"]), ("READ", "secret"))
+        long = S.extract(report([("t", "Error: x\n" + "y " * 4000)]), 0)["failures"][0]["full"]
+        self.assertEqual(long["sha"], "unread")
+
+    def test_the_records_of_a_box_file_have_one_time_budget(self):
+        clock, real = [0.0], FT.fingerprint
+
+        def slow(message, forms=()):
+            clock[0] += 3.0
+            return real(message, forms)
+
+        with mock.patch.object(FT, "fingerprint", slow), mock.patch.object(S.time, "perf_counter", lambda: clock[0]):
+            rows = row(collect(repeated_output())[0])["failures"]
+        records = [r["full"] for f in rows for r in [f] + f["repeats"]]
+        self.assertEqual((len(records), sum(r["sha"] != "unread" for r in records)), (12, 2))
 
     def test_the_object_is_written_before_teardown_and_the_state_keeps_no_text(self):
         st, ops, _ = F.build(mode="canary")
