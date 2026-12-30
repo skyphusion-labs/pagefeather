@@ -364,7 +364,7 @@ def _read(s):
     for stage in _ALONE:
         spans += stage(s)
     for stage in _IN_TURN:
-        found = [(a, b) for a, b in stage(text) if text[a:b] != "***"]
+        found = [(a, b) for a, b in stage(text) if not _is_mask(text, a, b)]
         if found:
             chain = _join(chain + _places_in(chain, found))
             text = _cut_out(s, chain, _stars)
@@ -376,13 +376,13 @@ def secret_spans(s):
     so that neither mask reads a text the other one has cut (tests/ci/failure_text.py)."""
     spans, text = [], s
     for _ in range(PASSES):
-        found = [(a, b) for a, b in _read(text) if text[a:b] != "***"]
+        found = [(a, b) for a, b in _read(text) if not _is_mask(text, a, b)]
         if not found:
             break
         spans = _join(spans + _places_in(spans, found))
         text = _cut_out(s, spans, _stars)
     else:   # the rounds are used up: with something still to find, nothing from there on is kept
-        found = [a for a, b in _read(text) if text[a:b] != "***"]
+        found = [a for a, b in _read(text) if not _is_mask(text, a, b)]
         if found:
             spans = _join(spans + _places_in(spans, [(min(found), len(text))]))
     return spans
@@ -408,11 +408,17 @@ _AS_WRITTEN = re.compile(r'(?<!\\)\\+(?:u([dD][89abAB][0-9a-fA-F]{2})\\+u([dD][c
 # The second reading of the shapes (#5136): as a JSON parser reads, two backslashes are one backslash, at most DEPTH times. So a real tab or
 # line end behind a key is read, and the key is not cut. It runs only when the text as written holds a key that the first reading would cut at
 # its first letter (a backslash, the word, a separator), and the shapes read only the text around each such key: its time goes with their number.
-_PARSED = re.compile(r'\\(?:u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|(["/bfnrt])|\\)')
+# A long run of backslashes is taken in even blocks, each in one match: a repeat of a pair would keep a state for each pair.
+_PARSED = re.compile(r'\\{4096}|\\{64}|\\{4}|\\(?:u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|(["/bfnrt])|\\)')
 # The earlier reading is kept beside the new one: the shapes over the text as written, when it has one of these two keys after a backslash.
 _CUT_KEY = re.compile(r"\\(?:t(?i:oken)|n(?i:once))")
 _EATEN_KEY = re.compile(r"\\(?:t(?i:oken)|n(?i:once)|name)[\w.-]{0,64}(?:\\[bfnrt]|[\"'\]\s]){0,16}[:=]")
-_BEFORE, _AFTER = 200, 2000   # the text around such a key that the shapes read
+# The text around such a key that the shapes read: at least these many characters, then on to white space. So an edge never cuts a word, a mask
+# or a value, and a match reads the same characters around it as in the whole text.
+_BEFORE, _AFTER = 200, 2000
+_SPACE = re.compile(r"\s")
+# What makes a place a secret that is still shown. A part of stars, quotes and white space only is not one.
+_SHOWN = re.compile(r"[^*\"' \\\r\n\t]")
 _MASKED_VALUE = re.compile(r"(?:[\"'\s=:]|\\[bfnrt]|\x1b\[[0-9;]*m){0,16}\*\*\*(?=[\"'\s,;&}\])]|$)")
 # A report must also hold only strings that can be decoded (scan.py). The strings are found by their quotes, so a cut report is read too.
 REPORT_NAME = re.compile(r"report-.*\.json\Z", re.DOTALL)
@@ -436,10 +442,14 @@ def decoded_literals(text):
 
 def _flatten(s, escape=_ESCAPE):
     """(s with its escapes decoded, a function from a span of it to the span of s), or None when s has no escape."""
-    out, at, froms, tos, end, size = [], [], [], [], 0, 0
+    out, at, froms, tos, wide, end, size = [], [], [], [], [], 0, 0
     for m in escape.finditer(s):
         high, low, code, char = m.groups()
-        if high:
+        n = 1   # the characters that this match stands for
+        if escape is _PARSED and m.end() - m.start() > 2 and s.startswith("\\\\", m.end() - 2):   # a run of pairs: each is one backslash
+            n = (m.end() - m.start()) // 2
+            c = "\\" * n
+        elif high:
             c = chr(0x10000 + ((int(high, 16) - 0xD800) << 10) + (int(low, 16) - 0xDC00))
         else:
             c = chr(int(code, 16)) if code else _CONTROL.get(char, char) if char else "\\"
@@ -449,7 +459,8 @@ def _flatten(s, escape=_ESCAPE):
         froms.append(m.start())
         end = m.end()
         tos.append(end)
-        size += 1
+        wide.append(n)
+        size += n
     if not at:
         return None
     out.append(s[end:])
@@ -458,9 +469,12 @@ def _flatten(s, escape=_ESCAPE):
         i = bisect.bisect_right(at, p) - 1
         if i < 0:
             return p, p + 1
-        if at[i] == p:
-            return froms[i], tos[i]
-        q = tos[i] + p - at[i] - 1
+        if p < at[i] + wide[i]:
+            if wide[i] == 1:
+                return froms[i], tos[i]
+            q = froms[i] + 2 * (p - at[i])
+            return q, q + 2
+        q = tos[i] + p - at[i] - wide[i]
         return q, q + 1
 
     return "".join(out), lambda a, b: (place(a)[0], place(b - 1)[1])
@@ -486,7 +500,7 @@ def _levels(text, escape):
 
 def _shown_spans(read, source):
     """The places of the source that the shapes find in the reading `read`, without what is masked already."""
-    return [source(a, b) for a, b in secret_spans(read) if _still_shown(read[a:b])]
+    return [source(a, b) for a, b in secret_spans(read) if _still_shown(read, a, b)]
 
 
 def _eaten_spans(read, source):
@@ -495,16 +509,27 @@ def _eaten_spans(read, source):
     for m in _EATEN_KEY.finditer(read):
         if _MASKED_VALUE.match(read, m.end()):
             continue   # a second round reads the masked text: no value is left at this key
-        a, b = max(0, m.start() - _BEFORE), min(len(read), m.end() + _AFTER)
-        if windows and a <= windows[-1][1]:
-            windows[-1][1] = b
+        done = windows[-1][1] if windows else 0   # the edges are searched past it only, so each character is read one time
+        a, b = max(0, m.start() - _BEFORE), m.end() + _AFTER
+        while a > done and not read[a - 1].isspace():
+            a -= 1
+        if b > done:
+            space = _SPACE.search(read, b)
+            b = space.start() if space else len(read)
+        if windows and a <= done:
+            windows[-1][1] = max(done, b)
         else:
             windows.append([a, b])
     return [span for a, b in windows for span in _shown_spans(read[a:b], lambda c, d, a=a: source(a + c, a + d))]
 
 
-def _still_shown(part):
-    return part.replace("***", "").strip("\"' \\\r\n\t") != ""
+def _still_shown(s, a, b):
+    return _SHOWN.search(s, a, b) is not None
+
+
+def _is_mask(s, a, b):
+    """s[a:b] == "***" with no copy of the part: a value can be most of a long line, and one is found at each of its keys."""
+    return b - a == 3 and s.startswith("***", a)
 
 
 def decoded_spans(text, forms, patterns=True):

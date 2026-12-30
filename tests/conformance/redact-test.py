@@ -298,4 +298,40 @@ for label, form in (("Python repr", repr(W)[1:-1]), ("Python bytes repr", repr(W
                     ("a URL of JSON text", urllib.parse.quote(json.dumps(W)[1:-1], safe=""))):
     out, n = redact.mask_text("noise %s noise" % form, redact.all_forms([W]))
     ok("#5136 a known value is masked as %s" % label, out == "noise *** noise" and n >= 1)
+# #5136: the second reading reads a part of the text around a key. An edge of that part must not cut a mask or a word: a second
+# run finds nothing, and scan.py finds nothing. Every distance that carries the text across the far edge. Made values only.
+def settled(text):
+    out = redact.mask_text(text, ())[0]
+    return redact.mask_text(out, ()) == (out, 0) and not redact.redact_text(out)[1] and not redact.decoded_spans(out, ())[1]
+
+
+KEY = "acme\\name::boot()\n"
+for label, item in (("a cookie header", "cookie: aaaa=%s; bbbb=%s" % (V, V)), ("a curl pair", "curl -u bob:%s https://h.example/" % V),
+                    ("a password", "password=%s end" % V), ("a URL", "https://bob:%s@h.example/x" % V),
+                    ("an Authorization line", "Authorization: Basic %s" % V), ("a once line", 'once: "secret": "%s"' % V)):
+    for levels in (1, 2):
+        def blob(d):
+            text = KEY + ("word " * 500)[:d] + "\n" + item
+            for _ in range(levels):
+                text = json.dumps({"stdout": text})
+            return text
+        bad = [d for d in range(1900, 2011) if not settled(blob(d))]
+        ok("#5136 %s at the far edge of the reading settles: %s" % (label, bad[:5]), not bad)
+# The near edge: a word before the key is not read from its middle.
+clean = "/npm:lodash@4.17.21"
+for between in (" ", ""):
+    bad = []
+    for d in range(0, 120):
+        text = json.dumps({"stdout": (clean + between) * 20 + "z" * d + " " + KEY})
+        if redact.mask_text(text, ())[0] != text:
+            bad.append(d)
+    ok("#5136 the near edge of the reading changes no clean word %r: %s" % (between, bad[:5]), not bad)
+# #5136: a long run of backslashes is read in blocks. The text and the places equal those of one pair at a time.
+import re
+pairs_only = re.compile(redact._PARSED.pattern.replace(r"\\{4096}|\\{64}|\\{4}|", ""))
+for text in ("a" + "\\" * 4173 + "u0041b", "\\" * 71 + '"x' + "\\" * 4 + "n", "\\" * 5 + " \\t" + "\\" * 130):
+    old, new = redact._flatten(text, pairs_only), redact._flatten(text, redact._PARSED)
+    at = range(0, len(old[0]), 7)
+    ok("#5136 a run of %d backslashes reads as its pairs" % text.count("\\"), pairs_only.pattern != redact._PARSED.pattern and old[0] == new[0]
+       and all(old[1](a, b) == new[1](a, b) for a in at for b in (a + 1, a + 2, len(old[0])) if b <= len(old[0])))
 print("%d failing case(s)" % fails); sys.exit(1 if fails else 0)
