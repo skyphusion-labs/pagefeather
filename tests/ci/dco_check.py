@@ -6,7 +6,8 @@ a pull request with more is red. An answer that is missing or does not fit is re
 
 A commit passes when a Signed-off-by line has the email of its author (compare without case). A commit with two or
 more parents (a merge) is skipped only when GitHub made it (committer account web-flow) and verified its signature,
-as the "update branch" button does. A merge made by hand needs the line of its author. On merge_group there is nothing to read: the pull request was checked at its head.
+as the "update branch" button does. In a pull request from a fork it is not skipped when its author is a bot account
+(any bot, listed or not). A merge made by hand needs the line of its author. On merge_group there is nothing to read: the pull request was checked at its head.
 
 Bots: GitHub maps a commit to an account by the EMAIL in it, and anyone can type an email. So an unsigned commit with
 a bot's noreply email shows that bot as its author (measured, pagefeather#5024): the account alone proves nothing. A
@@ -72,10 +73,10 @@ def judge(commit, own_repo):
         merge = len(commit["parents"]) >= 2
         data = commit["commit"]
         github_made = (commit.get("committer") or {}).get("login") == "web-flow" and (data.get("verification") or {}).get("verified") is True
-        if merge and github_made:
+        author = commit.get("author") or {}
+        if merge and github_made and (own_repo or author.get("type") != "Bot"):
             return None
         lines = [e.casefold() for e in SIGNED.findall(data["message"].replace("\r\n", "\n"))]
-        author = commit.get("author") or {}
         bot = author.get("type") == "Bot" and author.get("login") in BOTS
         if bot and own_repo:
             if github_made:
