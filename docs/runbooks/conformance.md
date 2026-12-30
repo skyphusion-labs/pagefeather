@@ -579,6 +579,7 @@ The results PR of a full round brings the run file, so it does not also pin it. 
 | --- | --- |
 | The scheduled run of `ci` on `main`, a hand dispatch of `ci`, and `--check` with no base commit | red |
 | A diff that changes `tests/ci/name_baseline.json` or `tests/conformance/pins.env`, also when it adds a run file | red |
+| A diff that moves the pins, for a round that counts only because of this move | not red; the check prints `name_baseline: owed: <tags>` |
 | A diff that only adds new files under `docs/results/failures/` (the results PR of any round, also a nightly round), with the other result files of the round | not red; the check prints `name_baseline: owed: <tags>` |
 | Each other diff | not red; the check prints `name_baseline: owed: <tags>` |
 
@@ -590,7 +591,7 @@ To pin, run one command on a branch of `main`, then read the diff and open the P
 
     python3 -I tests/ci/name_baseline.py --write .
 
-It writes `pinned_rounds` and the entries from the run files, and it writes the conformance block of `README.md` again when an entry changed. It prints each name whose class changes; `new` means that the list does not hold the name. It prints a `kinds` line for each listed name that gains or loses a site kind: a kind more makes the name weaker there. It never makes up an issue number. For a name that is new to the list it stops with `NEEDS_ISSUE`, names each one and writes nothing. Open or find the issue, then run it again with `--issue <number> '<name>'`, one time for each name. It does not change `suite_shas`, `wordpress_version` or a doc line of a by-design entry, and it cannot make a by-design entry: those are edits by hand.
+It writes `pinned_rounds` and the entries from the run files, and it writes the conformance block of `README.md` again when an entry changed. It prints each name whose class changes; `new` means that the list does not hold the name. It prints a `kinds` line for each listed name that gains or loses a site kind: a kind more makes the name weaker there. It never makes up an issue number. For a name that an older committed `name_baseline.json` listed, it takes the issue number from the newest commit that lists the name, and prints the number, the commit and the old class. Read that issue: when it is closed or wrong, give the right one with `--issue`. A shallow checkout has less history. For a name that is new to the list it stops with `NEEDS_ISSUE`, names each one and writes nothing. Open or find the issue, then run it again with `--issue <number> '<name>'`, one time for each name. It does not change `suite_shas`, `wordpress_version` or a doc line of a by-design entry, and it cannot make a by-design entry: those are edits by hand.
 
 **Before a candidate round, no round is owed.** Do the two steps in this order.
 
@@ -603,7 +604,11 @@ It writes `pinned_rounds` and the entries from the run files, and it writes the 
 2. Then merge the results PR of the round.
 3. Then pin, with `--write`, in a PR of its own.
 
-The other order stops at step 1. When the results PR is on `main` first, the pin move is red (`ROUND_MISSING`, with the tag of that round), and it cannot pin the round: `pins.env` and the entries then change in one diff (`NOT_ALONE`). A revert of the results PR is `ROUND_CHANGED`. Only a reviewed change of the guard, or a merge by an admin, gets out. So a diff that adds a full round at other pins than the tree prints a `::warning::` line with the tag. The check stays green: the results of a round can always be recorded. A revert of a pin move after its new rounds were pinned stops in the same way: the older rounds are on `main` and count again.
+In the other order the results PR is on `main` first. Then the pin move is not red for that round: it prints `name_baseline: owed: <tags>`. It cannot pin the round, because `pins.env` and the entries then change in one diff (`NOT_ALONE`). Merge the pin move, then pin at once, in a PR of its own. The run on `main` is red (`ROUND_MISSING`) until the pin. The order of the three steps keeps that time short, so a diff that adds a full round at other pins than the tree prints a `::warning::` line with the tag. The check stays green: the results of a round can always be recorded.
+
+A revert of a pin move has the same rule. The older rounds count again, and they are owed in the revert. Merge the revert, then pin.
+
+A base commit with no readable `pins.env` gives no exception: each missing round is refused.
 
 A pin move turns the check red (`SUITE_MOVED`) until the same PR updates `suite_shas` or `wordpress_version` in the baseline. Just after it, no full round exists at the new pins. Then the list is judged at the pins of the newest full round (the date of its header): it must still be each of those rounds, and no other. The first full round at the new pins replaces the whole list.
 
@@ -611,7 +616,7 @@ Limits. A diff is read from the base commit to the checkout. A checkout that doe
 
 | Code | Meaning |
 | --- | --- |
-| `ROUND_MISSING` | a full round at the pinned commits is not in `pinned_rounds`. In a pin move PR, see the order above |
+| `ROUND_MISSING` | a full round at the pinned commits is not in `pinned_rounds`. After a pin move or its revert, see the order above |
 | `ROUND_NOT_FULL` | a listed round is not full, or ran other pins than the ones that count |
 | `SUITE_MOVED` | `suite_shas` or `wordpress_version` of the baseline is not what `pins.env` says |
 | `ROUND_PINS` | `pins.env` at the commit of a round cannot be read |

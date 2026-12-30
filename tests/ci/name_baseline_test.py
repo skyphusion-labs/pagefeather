@@ -647,10 +647,10 @@ class Owed(unittest.TestCase):
                 self.git("reset", "-q", "--hard", self.base)
 
     def test_a_pin_move_still_does_not_bring_its_own_entries(self):
+        pins, _, _ = self.merged_before_its_pin_move()
         data = base()
         self.write("tests/ci/name_baseline.json", NB.render(data).decode("ascii"))
-        self.commit()
-        pins, _, head = self.merged_before_its_pin_move()
+        head = self.commit()
         data["suites"]["wc"][0]["issue"] += 1
         self.write("tests/conformance/pins.env", pins)
         self.write("tests/ci/name_baseline.json", NB.render(data).decode("ascii"))
