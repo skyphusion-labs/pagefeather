@@ -63,7 +63,8 @@ export function statementKind(sql) {
 	let verb = '';
 	let depth = 0;
 	let returning = false;
-	for (let m; !returning && (m = marks.exec(s));) {
+	const named = /returning/i.test(s); // without the word there is no clause: stop at the verb (WITH reads on)
+	for (let m; !returning && (named || !verb || verb === 'WITH') && (m = marks.exec(s));) {
 		const t = m[0];
 		if (t === '(') depth++;
 		else if (t === ')') depth--;
