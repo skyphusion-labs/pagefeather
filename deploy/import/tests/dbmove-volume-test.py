@@ -64,5 +64,60 @@ except SystemExit as e:
     ok("parts: an oversized row aborts with the byte count", "bytes" in msg and "part limit" in msg)
     ok("parts: the abort names the row's table (wp_bigtable)", "wp_bigtable" in msg)
 
+# 5. pagefeather#5135: an old export has its UNIQUE indexes after the rows. parts() sends them before the rows;
+# the file is not changed. SQLite with foreign keys on, one transaction a part.
+import sqlite3
+
+records = [{"sql": "CREATE TABLE wp_par (id INTEGER PRIMARY KEY, code TEXT NOT NULL)"},
+           {"sql": "CREATE TABLE wp_chi (id INTEGER PRIMARY KEY, code TEXT NOT NULL REFERENCES wp_par (code))"}]
+records += [{"sql": 'INSERT INTO "wp_par" ("id","code") VALUES (?,?)', "params": [i, "c%d" % i]} for i in range(5)]
+records += [{"sql": 'INSERT INTO "wp_chi" ("id","code") VALUES (?,?)', "params": [i, "c%d" % i]} for i in range(5)]
+records += [{"sql": "CREATE UNIQUE INDEX wp_par__code ON wp_par (code)"}, {"end": True, "rows": 10}]
+old = "".join(json.dumps(r) + "\n" for r in records).encode()
+fk = os.path.join(W, "fk.jsonl"); open(fk, "wb").write(old)
+for size in (1 << 20, 250):
+    dbmove.PART_BYTES = size
+    sent = list(dbmove.parts(fk))
+    db = sqlite3.connect(":memory:", isolation_level=None)
+    db.execute("PRAGMA foreign_keys=ON")
+    error = ""
+    try:
+        for part in sent:
+            db.execute("BEGIN")
+            for l in part.splitlines():
+                r = json.loads(l)
+                if "sql" in r:
+                    db.execute(r["sql"], r.get("params", []))
+            db.execute("COMMIT")
+        good = (db.execute("SELECT COUNT(*) FROM wp_chi").fetchone() == (5,)
+                and db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND sql IS NOT NULL").fetchone() == (1,)
+                and not db.execute("PRAGMA foreign_key_check").fetchall())
+    except sqlite3.Error as e:
+        good, error = False, str(e)
+    ok("#5135 an old export loads with the UNIQUE index before the rows, %d part(s) %s" % (len(sent), error), good)
+ok("#5135 the file is not changed", open(fk, "rb").read() == old)
+open(fk, "wb").write(old + b'{"sql":"CREATE UNIQUE INDEX late ON wp_par (id)"}\n')
+try:
+    next(dbmove.parts(fk))
+    ok("#5135 a line after the end record is refused before the first part", False)
+except SystemExit as e:
+    ok("#5135 a line after the end record is refused before the first part", "after the end line" in str(e))
+
+# 6. #5135: parts() neither drops nor repeats a line. With no CREATE TABLE line there is no place for the index,
+# so the file is sent as it is.
+dbmove.PART_BYTES = 1 << 20
+table = b'{"sql":"CREATE TABLE t (a)"}\n'
+row = b'{"sql":"INSERT INTO t VALUES (?)","params":[1]}\n'
+index = b'{"sql":"CREATE UNIQUE INDEX u ON t (a)"}\n'
+end = b'{"end":true,"rows":1}\n'
+for label, lines, same_order in (("no table line", [row, index, end], True),
+                                 ("old order", [table, row, index, end], False),
+                                 ("new order", [table, index, row, end], True),
+                                 ("blank lines, no last newline", [table, b"\n", row, b"\n", index, end.rstrip(b"\n")], False)):
+    p = os.path.join(W, "lines.jsonl"); open(p, "wb").write(b"".join(lines))
+    out = b"".join(dbmove.parts(p)).splitlines(keepends=True)
+    ok("#5135 %s: the lines sent are the lines of the file (%d in, %d out)" % (label, len(lines), len(out)),
+       sorted(out) == sorted(lines) and (out == lines) == same_order)
+
 print("%d failing check(s)" % fails)
 sys.exit(fails)

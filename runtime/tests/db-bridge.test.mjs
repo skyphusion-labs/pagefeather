@@ -327,6 +327,36 @@ test('dumpTo then importInto round trip over an in-memory fake; replace and appe
 	assert.throws(() => importInto(dst.db, dst.storage, '{"error":"x"}', false, true), /the dump has an error line: x/);
 });
 
+test('#5135 a foreign key on a separate UNIQUE index: the dump puts the index before the rows, and it imports in one part and in several', async () => {
+	const src = fakeSql();
+	src.db.exec('CREATE TABLE wp_par (id INTEGER PRIMARY KEY, code TEXT NOT NULL)');
+	src.db.exec('CREATE TABLE wp_chi (id INTEGER PRIMARY KEY, code TEXT NOT NULL REFERENCES wp_par (code))');
+	src.db.exec('CREATE UNIQUE INDEX wp_par__code ON wp_par (code)');
+	src.db.exec('CREATE INDEX wp_chi__code ON wp_chi (code)');
+	src.db.exec("INSERT INTO wp_par VALUES (1, 'a'), (2, 'b')");
+	src.db.exec("INSERT INTO wp_chi VALUES (1, 'a'), (2, 'a'), (3, 'b')");
+	const dbState = createDbState(); dbState.sqlDb = src.db;
+	const ts = new TransformStream();
+	const reading = new Response(ts.readable).text();
+	await dumpTo(ts.writable.getWriter(), {}, null, dbState);
+	const lines = (await reading).trimEnd().split('\n');
+	const at = (re) => lines.findIndex((l) => re.test(JSON.parse(l).sql || ''));
+	assert.ok(at(/^CREATE UNIQUE INDEX/) > at(/^CREATE TABLE wp_chi/), 'after every table');
+	assert.ok(at(/^CREATE UNIQUE INDEX/) < at(/^INSERT INTO/), 'before every row');
+	assert.ok(at(/^CREATE INDEX/) > at(/^INSERT INTO "wp_chi"/), 'an index that is not UNIQUE stays after the rows');
+	for (const size of [lines.length, 2]) {
+		const to = fakeSql();
+		for (let i = 0; i < lines.length; i += size) {
+			importInto(to.db, to.storage, lines.slice(i, i + size).join('\n') + '\n', i === 0, i > 0);
+		}
+		assert.equal(to.raw.prepare('SELECT COUNT(*) AS n FROM wp_par').get().n, 2);
+		assert.equal(to.raw.prepare('SELECT COUNT(*) AS n FROM wp_chi').get().n, 3);
+		assert.equal(to.raw.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL").get().n, 2);
+		assert.deepEqual(to.raw.prepare('PRAGMA foreign_key_check').all(), []);
+		assert.equal(to.raw.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = '_wp_undo_import'").get().n, 0, 'the end line closed the import');
+	}
+});
+
 test('dumpTo with no database in dbState answers an error line and closes (the live read of dbState.sqlDb)', async () => {
 	const chunks = []; let closed = 0;
 	const writer = { write: (b) => (chunks.push(Buffer.from(b).toString()), Promise.resolve()), close: () => (closed++, Promise.resolve()) };

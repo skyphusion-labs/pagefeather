@@ -118,6 +118,40 @@ class TransferTest(unittest.TestCase):
                     transfer.load_d1(source, schema, counts, "wrangler.toml", "test-d1")
                 self.assertEqual(len(calls), 4)
 
+    def test_a_foreign_key_on_a_unique_index_loads_from_every_writer(self):
+        # pagefeather#5135: the statements for D1 and Bunny, and dbmove-file.py from-sqlite.
+        source = self.root / "fk.sqlite"
+        with closing(sqlite3.connect(source)) as con, con:
+            con.executescript(
+                "CREATE TABLE wp_par (id INTEGER PRIMARY KEY, code TEXT NOT NULL);"
+                "CREATE TABLE wp_chi (id INTEGER PRIMARY KEY, code TEXT NOT NULL REFERENCES wp_par (code));"
+                "CREATE UNIQUE INDEX wp_par__code ON wp_par (code);"
+                "CREATE INDEX wp_chi__code ON wp_chi (code);"
+                "INSERT INTO wp_par VALUES (1,'a'),(2,'b');INSERT INTO wp_chi VALUES (1,'a'),(2,'a'),(3,'b');")
+
+        def check(database):
+            self.assertEqual(database.execute("SELECT COUNT(*) FROM wp_par").fetchone(), (2,))
+            self.assertEqual(database.execute("SELECT COUNT(*) FROM wp_chi").fetchone(), (3,))
+            self.assertEqual(database.execute(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL").fetchone(), (2,))
+            self.assertEqual(database.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+        with closing(transfer.readonly(source)) as con, closing(sqlite3.connect(":memory:")) as loaded:
+            loaded.execute("PRAGMA foreign_keys=ON")
+            for sql in transfer.statements(con, transfer.inventory(con)):
+                loaded.execute(sql)
+            check(loaded)
+        dump = self.root / "fk.jsonl"
+        subprocess.run([sys.executable, "-I", SCRIPT.with_name("dbmove-file.py"), "from-sqlite", source, dump],
+                       check=True, capture_output=True)
+        with closing(sqlite3.connect(":memory:")) as loaded:
+            loaded.execute("PRAGMA foreign_keys=ON")
+            for line in dump.read_text().splitlines():
+                item = json.loads(line)
+                if "sql" in item:
+                    loaded.execute(item["sql"], item.get("params", []))
+            check(loaded)
+
     def test_d1_statement_limit_applies_before_any_write(self):
         with closing(sqlite3.connect(self.source)) as db, db:
             db.execute("UPDATE wp_posts SET title = ?", ("a'b" * 20_000,))

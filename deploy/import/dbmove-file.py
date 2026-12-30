@@ -6,8 +6,9 @@
 
 The format is the format of dumpTo in runtime/index.js: one JSON
 object on each line. First {"sql": "CREATE TABLE ..."} for each table, then
-{"sql": "INSERT ...", "params": [...]} for each row, then the indexes,
-triggers and views, then {"end": true, "rows": <total>}. A blob is
+the UNIQUE indexes, then {"sql": "INSERT ...", "params": [...]} for each row,
+then the other indexes, triggers and views, then {"end": true,
+"rows": <total>}. A blob is
 {"$b": "<base64>"}. Objects named sqlite_* and _cf_* are not in a dump.
 
 from-sqlite stops with an error, and writes no file, when a TEXT value is not
@@ -18,6 +19,7 @@ each table, and the total of the end line.
 import base64
 import json
 import os
+import re
 import sqlite3
 import sys
 
@@ -56,13 +58,15 @@ def from_sqlite(src, out):
     con.text_factory = Text
     objects = [tuple(bytes(x).decode() for x in o) for o in con.execute(OBJECTS)]
     tables = [o for o in objects if o[0] == "table"]
+    # A foreign key can point at a UNIQUE index: that index goes before the first child row (pagefeather#5135).
+    early = [o for o in objects if o[0] == "index" and re.match(r"CREATE\s+UNIQUE\s+INDEX\b", o[2], re.I)]
     tmp = out + ".part"
     total = 0
     with open(tmp, "w", encoding="utf-8") as f:
         def line(o):
             f.write(json.dumps(o, ensure_ascii=False, separators=(",", ":")) + "\n")
 
-        for _, _, sql in tables:
+        for _, _, sql in tables + early:
             line({"sql": sql})
         for _, name, _ in tables:
             cur = con.execute(f"SELECT * FROM {quote_id(name)}")
@@ -71,7 +75,7 @@ def from_sqlite(src, out):
             for i, row in enumerate(cur):
                 line({"sql": insert, "params": [value(v, f"{name} row {i + 1}") for v in row]})
                 total += 1
-        for _, _, sql in (o for o in objects if o[0] != "table"):
+        for _, _, sql in (o for o in objects if o[0] != "table" and o not in early):
             line({"sql": sql})
         line({"end": True, "rows": total})
     os.replace(tmp, out)

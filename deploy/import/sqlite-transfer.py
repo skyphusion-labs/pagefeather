@@ -149,6 +149,10 @@ def statements(con, schema):
         if re.match(r"CREATE\s+VIRTUAL\s+TABLE", ddl, re.I):
             raise ValueError("virtual tables are unsupported in SQLite transfers")
         yield ddl
+    # A foreign key can point at a UNIQUE index: that index goes before the first child row (pagefeather#5135).
+    early = [row for row in schema if row[0] == "index" and re.match(r"CREATE\s+UNIQUE\s+INDEX\b", row[3], re.I)]
+    for row in early:
+        yield row[3]
     for name, _ in tables:
         cols = [quoted(col[1]) for col in con.execute(f"PRAGMA table_xinfo({quoted(name)})") if not col[6]]
         expressions = [
@@ -164,9 +168,9 @@ def statements(con, schema):
             for (seq,) in con.execute("SELECT seq FROM sqlite_sequence WHERE name=?", (name,)):
                 yield f"DELETE FROM sqlite_sequence WHERE name=CAST(X'{name.encode().hex()}' AS TEXT)"
                 yield f"INSERT INTO sqlite_sequence VALUES(CAST(X'{name.encode().hex()}' AS TEXT),{int(seq)})"
-    for kind, _, _, ddl in schema:
-        if kind != "table":
-            yield ddl
+    for row in schema:
+        if row[0] != "table" and row not in early:
+            yield row[3]
 
 
 def db_query(tables):

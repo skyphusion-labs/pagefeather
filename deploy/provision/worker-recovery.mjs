@@ -171,12 +171,31 @@ function dataCounts(counts) {
 }
 const sameData = (a, b) => sameCounts(dataCounts(a), dataCounts(b));
 
+// #5135: a backup made before the dump put UNIQUE indexes first has them after the rows, and a child row whose
+// foreign key points at one is then refused. Move them in the restore copy only; the backup bytes stay.
+function uniqueFirst(lines) {
+  let firstRow = -1, lastTable = -1;
+  const late = new Set();
+  for (let i = 0; i < lines.length; i++) {
+    let entry;
+    try { entry = JSON.parse(lines[i]); } catch { break; } // sqliteDump refuses the line
+    if (entry?.end === true) break; // a record after the end record stays there, and is refused
+    const sql = typeof entry?.sql === 'string' ? entry.sql : '';
+    if (/^CREATE\s+TABLE\b/i.test(sql)) lastTable = i;
+    else if (firstRow < 0 && /^INSERT\s+INTO\b/i.test(sql)) firstRow = i;
+    else if (firstRow >= 0 && /^CREATE\s+UNIQUE\s+INDEX\b/i.test(sql)) late.add(i);
+  }
+  if (!late.size || lastTable < 0 || lastTable >= firstRow) return lines;
+  return [...lines.slice(0, lastTable + 1), ...[...late].map((i) => lines[i]),
+    ...lines.filter((_, i) => i > lastTable && !late.has(i))];
+}
+
 function sqliteDump(data) {
   // Keep original lines and parameters. Parsing them to count rows must not
   // round large values again or rebuild the runtime's blob representation.
   const sql = new TextDecoder('utf-8', { fatal: true }).decode(data);
   if (!sql.endsWith('\n')) throw new Error('SQLite backup did not end on a record boundary.');
-  const lines = sql.trimEnd().split('\n');
+  const lines = uniqueFirst(sql.trimEnd().split('\n'));
   let end;
   const counts = Object.create(null);
   const parts = [];
