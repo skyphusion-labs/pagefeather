@@ -195,7 +195,7 @@ check("build_kinds maps every permission name to its group id", all(g["id"] for 
 check("the built policy is scoped to the one test account", all(list(k["cf"]["policies"][0]["resources"]) == ["com.cloudflare.api.account.%s" % K.TEST_ACCOUNT] for ln in built for k in built[ln].values()))
 check("permission_names are gone from the built kinds", all("permission_names" not in k["cf"] for ln in built for k in built[ln].values()))
 check("the allow list holds the names, sorted", BK.build(res["kinds"]["p"], K.TEST_ACCOUNT, groups)[1]["names"] == sorted(set(n for k in res["kinds"]["p"].values() for n in k["cf"]["permission_names"])))
-missing = [g for g in groups if g["name"] != "Vectorize Write"]
+missing = [g for g in groups if g["name"] != "Hyperdrive Write"]
 refuses("a permission name the listing lacks", "PERMISSION_NOT_ONCE", BK.build, res["kinds"]["p"], K.TEST_ACCOUNT, missing)
 refuses("a permission name the listing holds twice", "PERMISSION_NOT_ONCE", BK.build, res["kinds"]["p"], K.TEST_ACCOUNT, groups + [dict(groups[0], id="f" * 32)])
 refuses("an account that is not the test account", "ACCOUNT_NOT_TEST", BK.build, res["kinds"]["p"], "b" * 32, groups)

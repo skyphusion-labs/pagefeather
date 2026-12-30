@@ -115,11 +115,18 @@ FIXED = (
 KIND_NAMES = tuple(k.name for k in FIXED)
 BY_NAME = {k.name: k for k in FIXED}
 
-_AZ = ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Hyperdrive Write", "Account: SSL and Certificates Write",
-       "Account Settings Read", "Vectorize Write"]
+# Approach A (deploy/deploy.sh VARIANT=a, a standalone Worker) and WfP kind a (deploy/wfp/site --kind a). Each grant names the call that needs it (#4758).
+_AZ = ["Workers Scripts Write",       # the Worker: wrangler deploy and delete, /workers/scripts reads, /workers/subdomain
+       "Workers KV Storage Write",    # the object cache namespace <site>-oc (deploy/terraform)
+       "Workers R2 Storage Write",    # the media bucket, and the Terraform state bucket with S3 keys made from this token
+       "Hyperdrive Write"]            # the Hyperdrive config of the site's MySQL (deploy/terraform)
 _WFP = ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Vectorize Write", "Workers AI Read", "Account Settings Read"]
 _PAID = ["Workers Scripts Write", "Workers R2 Storage Write", "Account Settings Read"]
-_KA = _WFP + ["Hyperdrive Write", "Account: SSL and Certificates Write"]
+_KA = ["Workers Scripts Write",       # the user Worker, the dispatch namespace and the dispatcher, the script settings, /workers/subdomain
+       "Workers KV Storage Write",    # the site map entry
+       "Workers R2 Storage Write",    # the media bucket, the recorded settings and the snapshots (S3 keys made from this token)
+       "Workers AI Read",             # the AI binding of a site with search on (deploy/wfp/README.md; no kind turns search on)
+       "Hyperdrive Write"]            # the Hyperdrive config of the site's MySQL
 # The permission NAMES of each kind. A kind whose job runs a suite arm carries Browser Run Write (box-job.sh drives Browser Run with the box token).
 PERMISSIONS = {
     "approach-a-az": _AZ + [BROWSER_RUN_WRITE], "approach-a-az-upg": list(_AZ),
