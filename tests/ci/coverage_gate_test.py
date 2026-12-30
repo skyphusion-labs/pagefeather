@@ -2,6 +2,7 @@
 """Plants each defect the coverage gate exists for and demands a failure (#2636, ernst TM-CT1216-14, -15). A gate that
 cannot go red is not a gate. Each case reads the real functions of tests/ci/coverage_gate.py; none needs pcov or node."""
 import os
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -186,6 +187,43 @@ r = cg.base_floor_text(SHA, "pull_request", flaky(99, calls), waits.append)
 check("a fetch that fails on every try -> red after exactly 4 fetches, the failure text kept",
       r[0] is None and r[1] is not None and "git fetch of the base" in r[1] and "Connection timed out" in r[1] and len(calls) == 4 and len(waits) == 3)
 check("a failed ls-tree is an error, not an absent file", cg.base_floor_text(SHA, "pull_request", lambda c: R(1, "", "boom") if c[1] == "ls-tree" else R(0))[1] is not None)
+
+# #5041: a pull request opened before main raised the floor. base.sha is the older main; the merge checkout has the newer one.
+def floor_after_a_raise(repo):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+
+    def git(cmd):
+        return subprocess.run(cmd, cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+
+    def do(*args):
+        got = git(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"] + list(args))
+        assert got.returncode == 0, got.stderr
+        return got.stdout.strip()
+
+    def commit(path, text):
+        os.makedirs(os.path.dirname(os.path.join(repo, path)), exist_ok=True)
+        with open(os.path.join(repo, path), "w", encoding="utf-8") as fh:
+            fh.write(text)
+        do("add", "-A")
+        do("commit", "-q", "-m", "c")
+        return do("rev-parse", "HEAD")
+
+    do("init", "-q")
+    do("remote", "add", "origin", repo)
+    opened_at = commit(cg.FLOOR_FILE, "php 1\njs 1\n")
+    head = commit("product.txt", "pr")
+    do("checkout", "-q", "--detach", opened_at)
+    commit(cg.FLOOR_FILE, "php 2\njs 2\n")
+    do("merge", "-q", "--no-ff", "-m", "m", head)
+    pr = {"GITHUB_EVENT_NAME": "pull_request", "PR_HEAD_SHA": head}
+    return cg.floor_at_base(repo, pr, git), cg.floor_at_base(repo, dict(pr, PR_HEAD_SHA=opened_at), git)
+
+
+with tempfile.TemporaryDirectory() as repo:
+    newest, refused = floor_after_a_raise(repo)
+check("the base floor is that of the first parent of the merge checkout, not of the older base: %r" % (newest,), newest == ("php 2\njs 2\n", None))
+check("a merge of another head -> red, with its own text", refused[0] is None and "no base commit: OTHER_HEAD" in refused[1])
 
 print("coverage_gate_test: %d failure(s)" % fails)
 sys.exit(1 if fails else 0)

@@ -360,7 +360,8 @@ for version, ok in (("22.24.0", False), ("24.16.0", False), ("24.17.9", False), 
     check("the Node floor %s %s" % ("passes" if ok else "stops", version), (code == 0) == ok)
 cov_red("a floor literal passed on the gate step", COV_RUN, COV_RUN.replace("coverage_gate.py", "coverage_gate.py 0"), "is not exactly")
 cov_red("the gate run with --report", COV_RUN, COV_RUN.replace("coverage_gate.py", "coverage_gate.py --report"), "is not exactly")
-cov_red("the gate step without BASE_SHA", "          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}\n", "          BASE_SHA: ''\n", "has no `BASE_SHA")
+cov_red("the gate step without PR_HEAD_SHA", "          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}\n", "          PR_HEAD_SHA: ''\n", "has no `PR_HEAD_SHA")
+cov_red("the gate step without MG_BASE_SHA", "          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}\n", "          MG_BASE_SHA: ''\n", "has no `MG_BASE_SHA")
 cov_red("the old literal floor back on coverage.php", COV_RUN, COV_RUN + "      - name: old\n        run: php -d pcov.enabled=1 runtime/tests/coverage.php 0\n", "passes a floor")
 cov_red("the gate step removed", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n", "      - name: Coverage floors, renamed\n", "gate steps, not 1")
 cov_red("the self-test step removed", "run: python3 -I tests/ci/coverage_gate_test.py", "run: true", "does not run tests/ci/coverage_gate_test.py")
@@ -375,8 +376,8 @@ cov_red("c04 a shell on the gate step that exits 0", COV_RUN, COV_RUN + "       
 cov_red("c05 a job-level default shell", "    timeout-minutes: 30\n", "    timeout-minutes: 30\n    defaults:\n      run:\n        shell: echo {0}\n", PIN)
 cov_red("c06 a quoted job-level if", "    timeout-minutes: 30\n", "    timeout-minutes: 30\n    \"if\": false\n", PIN)
 cov_red("c07 a quoted job-level continue-on-error", "    timeout-minutes: 30\n", "    timeout-minutes: 30\n    \"continue-on-error\": true\n", PIN)
-cov_red("c08 BASE_SHA is the head sha, the pinned text kept in a comment", "          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}\n",
-        "          # BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}\n          BASE_SHA: ${{ github.event.pull_request.head.sha }}\n", PIN)
+cov_red("c08 MG_BASE_SHA is the head sha, the pinned text kept in a comment", "          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}\n",
+        "          # MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}\n          MG_BASE_SHA: ${{ github.event.merge_group.head_sha }}\n", PIN)
 cov_red("c09 a step that rewrites the gate script", "      - name: Coverage floors", "      - name: Rewrite the gate\n        run: echo 'sys.exit(0)' > tests/ci/coverage_gate.py\n      - name: Coverage floors", PIN)
 cov_red("c10 a working-directory on the gate step", COV_RUN, COV_RUN + "        working-directory: runtime\n", PIN)
 check("the exact pin: a comment line added to the coverage job stays green", cs.check(ci[:cov_at] + ci[cov_at:].replace("      - name: Coverage floors", "      # a comment\n      - name: Coverage floors", 1), others, base, nightly) == [])
