@@ -36,7 +36,7 @@ import { tokensEqual } from '../token-equal.mjs';
 import { probeTrace } from '../probe-trace.mjs';
 import { phpRequestBody } from '../request-body.mjs';
 import { INSTALL } from '../install-wordpress.mjs';
-import { schedulePurge, pageCacheHeaders } from './page-cache.mjs';
+import { schedulePurge, pageCacheHeaders, notStored } from './page-cache.mjs';
 import { bootPhases } from '../boot-phases.mjs';
 import { memfsHeld, fsSampleWhy } from '../memfs-held.mjs';
 
@@ -735,9 +735,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 						try { out.append(String(k), String(one)); } catch { /* a header value the Headers API refuses stays off the answer */ }
 					}
 				}
-				out.set('cloudflare-cdn-cache-control', 'no-store');
-				out.delete('cdn-cache-control'); // #5069: PHP's own would rank above cache-control at a zone cache
-				if (!out.has('cache-control')) out.set('cache-control', 'private, no-store');
+				notStored(out); // #5069: PHP's own cache headers must not let any cache store it
 				return new Response(r.bytes, { status: r.httpStatusCode, headers: out });
 			}
 			// #1007: a purge that failed without a reset is asked once more, off the response path.

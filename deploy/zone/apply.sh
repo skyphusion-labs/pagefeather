@@ -159,6 +159,7 @@ else
   echo "Reverse the whole zone with: ZONE_ID=$ZONE_ID MODE=multitenant ./deploy/zone/destroy.sh"
 fi
 echo "NOTE: without the Worker variable PAGE_CACHE_ZONE_TTL the zone gives no useful hit. With it, a page can be old for that many seconds: a Worker purge does not reach the zone. See README.md."
+echo "Copies stored under the old rule stay until their old life ends. Purge the host once after this change."
 
 # ---------------------------------------------------------------------------
 # Optional levers, NOT applied by this script. They are paid, manual, or opt-in.

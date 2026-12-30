@@ -202,16 +202,30 @@ Uploads that are built into the Worker's files send `max-age=0, must-revalidate`
 
 **Change from earlier versions.** Rule 1 used to set `edge_ttl` to `EDGE_TTL` with
 `override_origin`, which ignored the Worker's headers. `EDGE_TTL` now has no effect and `apply.sh`
-warns when it is set. To keep a long life at the zone:
+warns when it is set. For each site that had the old rule, in this order:
 
-1. Deploy the Worker with `PAGE_CACHE_ZONE_TTL` (the old rule ignores the new header).
+1. Deploy the Worker. Set `PAGE_CACHE_ZONE_TTL` if the zone must keep pages. The old rule ignores
+   the new header.
 2. Run `apply.sh`.
-3. Purge the host on the zone once.
+3. Copies stored under the old rule stay until their old life ends. Purge the host once after this
+   change.
+
+**Limits of a long zone life.**
+
+- A stored 404 or 301 stays after the page is published or the redirect changes.
+- A page that the owner deletes or unpublishes stays, unless purge on publish is on.
+- A page that holds a guest nonce stops working after about 12 to 24 hours.
+
+For a shop, use a life under 12 hours (43200 seconds).
 
 **Not measured.** The measurement above (CR #18) was made with the old rule and before the Workers
 Cache. No zone hit has been measured with the new rule. A live zone must show: that the zone still
 stores in front of the Custom Domain, that `cdn-cache-control` arrives there, and what the zone does
 with a `no-cache` answer.
+
+If `cloudflare-cdn-cache-control` does reach the zone, it ranks above `cdn-cache-control`. The zone
+life is then the Worker's, and with `PAGE_CACHE_ZONE_TTL` off the zone still stores pages for
+`PAGE_CACHE_TTL`. It is the same set of pages. The live run must measure this.
 
 ## Use
 

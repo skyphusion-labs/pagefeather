@@ -16,7 +16,7 @@ const run = (req, r, env = {}, failed) => {
 const ok200 = { httpStatusCode: 200, headers: {} };
 
 test('the module exports exactly the moved functions', () => {
-	assert.deepEqual(Object.keys(mod).sort(), ['kickPurge', 'pageCacheHeaders', 'purgeCtx', 'schedulePurge', 'versionedPagesRequest']);
+	assert.deepEqual(Object.keys(mod).sort(), ['kickPurge', 'notStored', 'pageCacheHeaders', 'purgeCtx', 'schedulePurge', 'versionedPagesRequest']);
 });
 
 test('pageCacheHeaders: a guest 200 is stored at the edge (gate ON)', () => {

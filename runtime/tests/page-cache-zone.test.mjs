@@ -2,7 +2,9 @@
 // PAGE_CACHE_ZONE_TTL is set, and a plugin's own header never goes out.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pageCacheHeaders } from '../index/page-cache.mjs';
+import { readFileSync } from 'node:fs';
+import { pageCacheHeaders, notStored } from '../index/page-cache.mjs';
+import { phpCanSetLossHeader } from '../write-loss.mjs';
 import { zoneTtl } from '../page-cache-ttl.mjs';
 
 function run({ env = {}, status = 200, php = {}, cookie, failed = 0 } = {}) {
@@ -58,4 +60,45 @@ test('PAGE_CACHE_ZONE_TTL: whole seconds from 1 to 31536000, anything else is of
 		console.log = log;
 	}
 	assert.equal(lines.length, 1, 'one log line for all the bad values');
+});
+
+// The answer after a purge reset (php-request.mjs, `if (purgeReset)`). This runs the block from the engine source,
+// so it judges the real return.
+const src = readFileSync(new URL('../index/php-request.mjs', import.meta.url), 'utf8');
+const start = src.indexOf('if (purgeReset) {');
+const end = src.indexOf('// #1007: a purge that failed without a reset', start);
+assert.ok(start > 0 && end > start, 'the purgeReset block is found');
+const block = new Function('purgeReset', 'runEpochAtStart', 'workerState', 'rt', 'dropRuntime', 'purgeRetry', 'r', 'phpCanSetLossHeader', 'notStored', 'out', src.slice(start, end));
+
+function answer(headers) {
+	const r = { headers, bytes: 'x', httpStatusCode: 200 };
+	return block('memory', 1, { runEpoch: 2 }, {}, () => {}, null, r, phpCanSetLossHeader, notStored, new Headers()).headers;
+}
+
+test('a public cache-control from PHP gets no-store, and no header ranks above it', () => {
+	const h = answer({
+		'cache-control': ['public, max-age=3600'],
+		'cdn-cache-control': ['max-age=3600'],
+		'cloudflare-cdn-cache-control': ['max-age=3600'],
+		'surrogate-control': ['max-age=3600'],
+		'x-pf-page': ['product'],
+	});
+	assert.equal(h.get('cache-control'), 'public, max-age=3600, no-store');
+	assert.equal(h.get('cloudflare-cdn-cache-control'), 'no-store');
+	assert.equal(h.get('cdn-cache-control'), null);
+	assert.equal(h.get('surrogate-control'), null);
+	assert.equal(h.get('x-pf-page'), null);
+});
+
+test('no cache-control from PHP: private, no-store; a no-store one is kept as it is', () => {
+	assert.equal(answer({}).get('cache-control'), 'private, no-store');
+	assert.equal(answer({ 'cache-control': ['no-store, max-age=0'] }).get('cache-control'), 'no-store, max-age=0');
+});
+
+test('surrogate-control is removed from a stored answer too', () => {
+	const out = new Headers({ 'surrogate-control': 'max-age=3600' });
+	const req = new Request('https://shop.example/hello-world/');
+	pageCacheHeaders(req, new URL(req.url), { httpStatusCode: 200, headers: {} }, out, {}, 0);
+	assert.equal(out.get('cache-control'), 'no-cache', 'control: stored');
+	assert.equal(out.get('surrogate-control'), null);
 });
