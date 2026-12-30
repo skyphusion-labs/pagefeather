@@ -1444,16 +1444,22 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			stranded = false;
 			return { undone: n, req, r2 };
 		},
-		/** The outcome of a request, for the Worker's /_frame probe: null when unknown. */
+		/**
+		 * The outcome of a request, for the Worker's /_frame probe. null says that the request never wrote: the read worked
+		 * and there is no row, or there is no table. The retry gate runs the request again on it, so a table that cannot be
+		 * read answers 'unknown' instead, which proves nothing.
+		 */
 		status(db, req) {
 			// #4887: a mark says that files of this request may be gone, whatever a missing or 'rolled-back' row says.
 			let marked = true; // a mark table that cannot be read counts
+			let known = false;
 			try {
-				marked = r2MarkedOf(db, String(req));
+				marked = known = r2MarkedOf(db, String(req));
 			} catch (e) {
 				log({ m: 'frame-mark-unread', error: String((e && e.message) || e).slice(0, 160) });
 			}
-			const filesLeft = (row) => ({ req: String(req), points: 0, kinds: '', undone: 0, t: 0, ...row, state: 'files-left' });
+			const noRow = (state) => ({ req: String(req), points: 0, kinds: '', undone: 0, t: 0, state });
+			const filesLeft = (row) => ({ ...noRow(), ...row, state: 'files-left' });
 			try {
 				const r = [...db.exec('SELECT req, state, points, kinds, undone, t FROM _wp_frame WHERE req = ?', String(req)).raw()];
 				if (!r.length) return marked ? filesLeft() : null;
@@ -1461,7 +1467,9 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				const row = { req: q, state, points: p, kinds: k, undone, t };
 				return marked && state === 'rolled-back' ? filesLeft(row) : row;
 			} catch (e) {
-				return marked && noTable(e) ? filesLeft() : null;
+				if (noTable(e)) return marked ? filesLeft() : null;
+				log({ m: 'frame-status-unread', error: String((e && e.message) || e).slice(0, 160) });
+				return known ? filesLeft() : noRow('unknown');
 			}
 		},
 	};

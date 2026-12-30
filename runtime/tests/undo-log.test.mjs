@@ -2541,3 +2541,21 @@ test('#4997 a failed read after a kept commit point does not say that nothing wa
 	});
 	assert.equal(r.loss, 'unknown');
 });
+
+// #4887: null from status() lets the Worker run the request again, so only a read that worked may give it.
+test('#4887 a frame table that cannot be read gives a state that proves nothing, not null', (t) => {
+	const { db, raw } = site();
+	t.after(() => raw.close());
+	const { u } = isolate();
+	assert.equal(u.status(db, 'never'), null, 'no table: never wrote');
+	u.arm(db, 'r1');
+	run(u, db, "INSERT INTO t (v) VALUES ('one')");
+	assert.equal(u.status(db, 'never'), null, 'no row: never wrote');
+	const unread = (table) => ({ exec: (sql, ...p) => { if (sql.startsWith('SELECT') && sql.includes(`FROM ${table} `)) throw new Error('storage read failed'); return db.exec(sql, ...p); } });
+	const got = u.status(unread('_wp_frame'), 'r1');
+	assert.equal(got?.state, 'unknown');
+	assert.equal(frameProvesRollback(got), false);
+	raw.exec('CREATE TABLE IF NOT EXISTS _wp_frame_mark (req TEXT PRIMARY KEY)');
+	raw.exec("INSERT OR IGNORE INTO _wp_frame_mark (req) VALUES ('r1')");
+	assert.equal(u.status(unread('_wp_frame'), 'r1')?.state, 'files-left', 'a known mark');
+});

@@ -122,7 +122,8 @@ AUTOINCREMENT, so a ROLLED-BACK insert's id IS reused by the next insert.
 `x-perf` `frame`, with frames on: `opened` (a write armed it), `kept`, `points` and `miss`, per request.
 `/_frame?id=` answers `{ req, state: open | kept | rolled-back | ended-at-reset | files-left, points, kinds, undone, t }` for the last
 32 requests. A request with a file mark and no row, or a `rolled-back` row, answers `files-left` (#4887), and so does
-one when the mark table cannot be read.
+one when the mark table cannot be read. When the row itself cannot be read and no mark is known, the state is `unknown`:
+it proves nothing, and the gateway does not retry on it. `null` says only that there is no row, or no table (#4887).
 
 ## Cost
 
