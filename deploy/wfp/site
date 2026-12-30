@@ -184,17 +184,23 @@ update_hold_same() {
 # The entry keeps the OLD build and gets an EMPTY config hash first, so the next update uploads from any tree. The record applies
 # write the hash again. An entry with no hash needs no apply. Run it after update_hold_same; it reads the hold again after its
 # apply. 0 go on, 1 the apply failed, 2 stopped on the hold (both said here). It reads the locals of update_one_inner.
+# A run with content inputs writes CONTENT_MARK (lib.sh) in place of the empty hash, over an empty one too. A standing mark is
+# never replaced by the empty hash.
+update_mark_value() {
+  if [ "$(content_inputs_set)" = 1 ] || [ "$live_hash" = "$CONTENT_MARK" ]; then echo "$CONTENT_MARK"; fi
+}
 update_mark_before_upload() {
-  [ -n "$live_hash" ] || return 0
+  local mark; mark=$(update_mark_value)
+  [ "$live_hash" != "$mark" ] || return 0
   HOLD_APPLIED=1
-  tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=${rollback:-unknown}" -var "config_hash=" >/dev/null \
-    || { echo "site $s: the site map entry could not be marked before the upload (an apply with an empty config hash); nothing was uploaded" >&2; return 1; }
+  tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=${rollback:-unknown}" -var "config_hash=$mark" >/dev/null \
+    || { echo "site $s: the site map entry could not be marked before the upload (an apply that changes the config hash); nothing was uploaded" >&2; return 1; }
   update_hold_same "before the upload; nothing was uploaded" || return 2
 }
 # #5089: a record apply that exits non-zero can still have written the entry (new build and hash). Before the rollback
 # upload the entry is marked again. A failure does not stop the rollback: the data may be restored already.
 update_mark_again() {
-  tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=${rollback:-unknown}" -var "config_hash=" >/dev/null && { marked=1; return 0; }
+  tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=${rollback:-unknown}" -var "config_hash=$(update_mark_value)" >/dev/null && { marked=1; return 0; }
   echo "site $s: the site map entry could NOT be marked again before the rollback upload, so it can name build $new while the old code runs. If this run does not record the rollback, a plain update can then say nothing to do. From the tree that you want live, run: $again" >&2
 }
 update_one_inner() {
@@ -227,7 +233,8 @@ update_one_inner() {
     return 2
   fi
   echo "site $s: the recorded build is ${rollback:-unknown}"
-  if [ -n "$live_hash" ]; then echo "site $s: the recorded config hash is $live_hash"; else echo "site $s: no config hash is recorded"; fi
+  if [ "$live_hash" = "$CONTENT_MARK" ]; then echo "site $s: no config hash is recorded: a content upload was started and not verified";
+  elif [ -n "$live_hash" ]; then echo "site $s: the recorded config hash is $live_hash"; else echo "site $s: no config hash is recorded"; fi
   # #515: a held site (its last rollback could not restore the data) is not updated.
   if [ -n "$hold" ]; then
     echo "site $s: update REFUSED: a rollback's data restore failed, so the database may be PARTIAL (#515). The hold names the snapshot $bucket/_snapshots/$hold. Nothing was changed." >&2
@@ -524,11 +531,12 @@ update_one_inner() {
       echo "site $s: re-deployed ${live_build:-unknown}"
       # #639: a re-upload needs the redaction set again, by the config it uploaded.
       obs_redact_site "$NAMESPACE" "site-$s" "$SAVED/wrangler.rollback.toml" || echo "site $s: the rollback is live, but its query-string redaction did NOT read back, so its logs are now OFF (or could not be turned off: read the line above)" >&2
-      local entry_says="keeps no config hash, so the next update uploads again"
+      local m; m=$(update_mark_value)  # with a mark, only a run with the content inputs uploads again
+      local entry_says="keeps no config hash, so the next update${m:+ with the same inputs} uploads again"
       [ "$marked" = 1 ] || entry_says="can name build $new. From the tree that you want live, run: $again"
       if update_hold_same "before the rollback record apply: the old code is re-deployed, and the site map entry $entry_says"; then
         HOLD_APPLIED=1
-        tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$live_build" -var "config_hash=$live_hash" >/dev/null || if [ "$marked" = 1 ]; then echo "site $s: the rollback record apply failed: the site map entry did not record build $live_build, and it may keep no config hash; then the next update uploads again" >&2
+        tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$live_build" -var "config_hash=$live_hash" >/dev/null || if [ "$marked" = 1 ]; then echo "site $s: the rollback record apply failed: the site map entry did not record build $live_build, and it may keep no config hash; then the next update${m:+ with the same inputs} uploads again" >&2
           else echo "site $s: the rollback record apply failed: the site map entry did not record build $live_build, and it can name build $new while the old code runs. From the tree that you want live, run: $again" >&2; fi
       fi
       if [ "$SITE_KIND" = a ]; then

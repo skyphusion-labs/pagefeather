@@ -1256,6 +1256,9 @@ woo_active_for_build() {
 #     refusal still holds there.
 # The recorded build can be older than the live one (#5089: an update that stopped after its upload), so the id that the live
 # site reports is checked too. When that id cannot be read and the entry has no config hash, a plain build is refused.
+# CONTENT_MARK is not the hash of any config. It stands in config_hash from the mark before an upload WITH content inputs until a
+# verified record replaces it, so a plain update is refused while the live site still answers with the old build (#5089).
+CONTENT_MARK=0000000000000000000000000000000000000000000000000000000000000000
 # update_inputs_check <recorded build id> <Store API code> <woo 0|1> <content inputs 0|1> [<live build id> <recorded config hash>]
 update_inputs_check() {
   local recorded=$1 code=$2 woo=$3 content=$4 live=${5-} hash=${6-recorded} which id
@@ -1265,6 +1268,10 @@ update_inputs_check() {
     *) [ -n "${WOO_ACTIVE:-}" ] || { echo "the Store API check answered $code, neither 200 nor 404, so it cannot tell whether WooCommerce is active: set WOO_ACTIVE=0 or 1" >&2; return 2; } ;;
   esac
   [ "$content" = 0 ] && [ "${ALLOW_PLAIN_BUILD:-0}" != 1 ] || return 0
+  if [ "$hash" = "$CONTENT_MARK" ]; then
+    echo "a content upload (PLUGINS, THEMES or IMPORT_CONTENT) was STARTED by an earlier update and not verified. It may not have arrived; if it did or does, a plain build would ship stock WordPress over it. Run the update again with the same content inputs, or with ALLOW_PLAIN_BUILD=1 to drop them on purpose." >&2
+    return 2
+  fi
   for which in recorded live; do
     id=$recorded; [ "$which" = recorded ] || id=$live
     if [[ "$id" =~ -c[0-9a-f]{8}(-wooprimed)?$ ]]; then

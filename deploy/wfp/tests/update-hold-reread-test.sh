@@ -51,25 +51,31 @@ __stub() {
     media_bucket) echo bkt ;;
     save_rollback_tree) [ -z "${NO_SAVE:-}" ] || return 1; cat "$D/ebuild" ;;
     rollback_deploy_dir|search_on) return 1 ;;
+    rollback_build_ok) [ -z "${MISMATCH:-}" ]; return ;;
     wait_build|kind_a_wait_build) [ -z "${KILL:-}" ] || kill -9 $$; ev verify; return "${VERIFY_RC:-0}" ;;
     build_dosql|build_a) ev build; mkdir -p "$APP/build"; printf 'export default "%s";\n' "${TREE:-build-B}" > "$APP/build/build-id.js"; return 0 ;;
     *) return 0 ;;
   esac
 }
 curl() { echo "${HOME_CODE:-200}"; }
-# The live site reports the build of the last upload ($D/live), on the route and in the field of its kind.
+# The live site reports the build of the last upload ($D/live), only on the route of its kind and only with the site's token.
 curl_cfg() {
-  [ -z "${LIVE_UNREAD:-}" ] || return 7
-  case "$*" in */_build) printf '{"build":"%s"}' "$(cat "$D/live")" ;; */_cron-build) printf '{"worker":"%s"}' "$(cat "$D/live")" ;; esac
+  [ -z "${LIVE_UNREAD:-}" ] && [ "$1" = 'header = "x-spike-token: tok"' ] || return 7
+  case "${KIND_T:-b-dosql} $*" in
+    "b-dosql "*/_build) printf '{"build":"%s"}' "$(cat "$D/live")" ;;
+    "a "*/_cron-build) printf '{"worker":"%s"}' "$(cat "$D/live")" ;;
+    *) return 22 ;;
+  esac
 }
 H
 for n in $(grep -hoE '^[a-z_0-9]+\(\)' "$WFP/lib.sh" "$WFP/kind-a.sh" "$WFP/../lib/remote-packs.sh" "$WFP/../lib/provider.sh" "$SITE" | tr -d '()' | sort -u); do
-  case "$n" in update_one_inner|update_hold_same|update_mark_before_upload|update_mark_again|restore_one|update_upload_reasons|update_inputs_check|content_inputs_set|live_build_once|build_field|curl_cfg) continue ;; esac
+  case "$n" in update_one_inner|update_hold_same|update_mark_before_upload|update_mark_again|update_mark_value|restore_one|update_upload_reasons|update_inputs_check|content_inputs_set|live_build_once|build_field|curl_cfg) continue ;; esac
   printf '%s() { __stub %s "$@"; }\n' "$n" "$n"
 done
 awk '/^update_hold_same\(\)/,/^}/' "$SITE"
 awk '/^update_mark_before_upload\(\)/,/^}/' "$SITE"
-awk '/^update_mark_again\(\)/,/^}/' "$SITE"
+awk '/^update_mark_again\(\)/,/^}/;/^update_mark_value\(\)/,/^}/' "$SITE"
+grep '^CONTENT_MARK=' "$WFP/lib.sh"
 awk '/^restore_one\(\)/,/^}/' "$SITE"
 awk '/^update_upload_reasons\(\)/,/^}/;/^update_inputs_check\(\)/,/^}/;/^content_inputs_set\(\)/;/^live_build_once\(\)/,/^}/;/^build_field\(\)/,/^}/' "$WFP/lib.sh"
 printf '%s\n' "$body"
@@ -101,7 +107,8 @@ echo "upload" >> "$CALLS"
 n=$(grep -c '^upload$' "$CALLS")
 point=upload; [ "$n" = 1 ] || point=rbupload
 [ "$n" = 1 ] || [ -z "${RBFAIL:-}" ] || exit 1
-if [ "$n" = 1 ]; then sed 's/.*default "\(.*\)";/\1/' "$APP/build/build-id.js" > "$D/live"; else printf build-A > "$D/live"; fi
+# STALE: the upload ran, and the site still answers with the old build.
+if [ -n "${STALE:-}" ]; then :; elif [ "$n" = 1 ]; then sed 's/.*default "\(.*\)";/\1/' "$APP/build/build-id.js" > "$D/live"; else printf build-A > "$D/live"; fi
 if [ "${HOLD_ON:-}" = "$point" ]; then
   case "${HOLD_IN:-map}" in map) echo other-snap > "$D/map" ;; state) echo other-snap > "$D/state" ;; unread) : > "$D/unread" ;; esac
 fi
@@ -167,6 +174,7 @@ ok "a kind a update also stops on a hold set before the upload (rc $RC)" "$(stop
 
 # The apply with the OLD build and an EMPTY config hash, before the upload (#5089 review).
 ent() { echo "$(cat "$d/ebuild")/$(cat "$d/ehash")"; }
+Z=0000000000000000000000000000000000000000000000000000000000000000
 run HOLD_ON=upload
 ok "before the upload the entry names the old build with no config hash (rc $RC)" "$([ "$(ent)" = build-A/ ] && echo 1 || echo 0)"
 START_HASH= run
@@ -257,22 +265,72 @@ refused() { [ "$RC" = 2 ] && [ "$(n '^upload$')" = 0 ] && [ "$(n '^tfr site appl
 passed() { [ "$RC" = 0 ] && [ "$(n '^upload$')" = 1 ] && echo 1 || echo 0; }
 for k in b-dosql a; do
   run KIND_T=$k PLUGINS=x TREE=$C VERIFY_RC=4
-  ok "kind $k: a content update stops with exit 4 (rc $RC)" "$([ "$RC" = 4 ] && [ "$(cat "$d/live")" = "$C" ] && [ "$(ent)" = build-A/ ] && echo 1 || echo 0)"
+  ok "kind $k: a content update stops with exit 4 (rc $RC)" "$([ "$RC" = 4 ] && [ "$(cat "$d/live")" = "$C" ] && [ "$(ent)" = "build-A/$Z" ] && echo 1 || echo 0)"
   NEXT=1 run KIND_T=$k TREE=build-A HASH=hash-A
-  ok "kind $k: ...the next plain update is refused for the live build (rc $RC)" "$(refused "the live build $C was made with content inputs")"
+  ok "kind $k: ...the next plain update is refused (rc $RC)" "$(refused 'was STARTED by an earlier update and not verified. It may not have arrived')"
   NEXT=1 run KIND_T=$k PLUGINS=x TREE=$C
   ok "kind $k: ...and the same content inputs pass (rc $RC)" "$(passed)"
   run KIND_T=$k PLUGINS=x TREE=$C VERIFY_RC=4; NEXT=1 run KIND_T=$k TREE=build-A HASH=hash-A ALLOW_PLAIN_BUILD=1
   ok "kind $k: ALLOW_PLAIN_BUILD=1 lets a plain build over it (rc $RC)" "$(passed)"
   run KIND_T=$k PLUGINS=x TREE=$C VERIFY_RC=4; NEXT=1 run KIND_T=$k TREE=build-A HASH=hash-A LIVE_UNREAD=1
-  ok "kind $k: live id not readable, no recorded hash: a plain build is refused (rc $RC)" "$(refused 'could not be read, and the site map entry has no config hash')"
+  ok "kind $k: live id not readable, no recorded hash: a plain build is refused (rc $RC)" "$(refused 'was STARTED by an earlier update and not verified. It may not have arrived')"
   NEXT=1 run KIND_T=$k PLUGINS=x TREE=$C LIVE_UNREAD=1
   ok "kind $k: ...a run with content inputs is not refused by this (rc $RC)" "$(passed)"
+  START_HASH= run KIND_T=$k LIVE_UNREAD=1
+  ok "kind $k: live id not readable and no recorded hash, no mark: a plain build is refused (rc $RC)" "$(refused 'could not be read, and the site map entry has no config hash')"
   run KIND_T=$k LIVE_UNREAD=1
   ok "kind $k: live id not readable with a recorded hash: as before (rc $RC)" "$(passed)"
   run KIND_T=$k
   ok "kind $k: an update of a normal site is unchanged: the live id is read and plain (rc $RC)" "$([ "$(passed)" = 1 ] && [ "$(says 'the live site reports build build-A;')" = 1 ] && echo 1 || echo 0)"
 done
+
+# The mark (#5089): a content update stopped in the verify wait, while the site still answers with the old build. The live id
+# and the recorded id are both plain, so only the mark can refuse the next plain update.
+# stale: the upload ran, and the site still reports build-A.
+for k in b-dosql a; do
+  run KIND_T=$k PLUGINS=x TREE=$C KILL=1 STALE=1
+  ok "kind $k: a content update stopped in the verify wait leaves the mark" "$([ "$(ent)" = "build-A/$Z" ] && [ "$(n '^upload$')" = 1 ] && echo 1 || echo 0)"
+  NEXT=1 run KIND_T=$k TREE=build-A HASH=hash-A
+  ok "kind $k: ...a plain update is refused while the site still reports the old build (rc $RC)" "$([ "$(refused 'was STARTED by an earlier update and not verified. It may not have arrived')" = 1 ] && [ "$(says 'ALLOW_PLAIN_BUILD=1')" = 1 ] && echo 1 || echo 0)"
+  ok "kind $k: ...and the mark stays" "$([ "$(ent)" = "build-A/$Z" ] && echo 1 || echo 0)"
+  NEXT=1 run KIND_T=$k PLUGINS=x TREE=$C VERIFY_RC=4
+  ok "kind $k: ...the same inputs pass, and a run that does not verify keeps the mark (rc $RC)" "$([ "$RC" = 4 ] && [ "$(n '^upload$')" = 1 ] && [ "$(ent)" = "build-A/$Z" ] && echo 1 || echo 0)"
+  NEXT=1 run KIND_T=$k TREE=build-A HASH=hash-A ALLOW_PLAIN_BUILD=1 VERIFY_RC=4
+  ok "kind $k: ...ALLOW_PLAIN_BUILD=1 passes, and it does not drop the mark before a verified record (rc $RC)" "$([ "$RC" = 4 ] && [ "$(n '^upload$')" = 1 ] && [ "$(ent)" = "build-A/$Z" ] && echo 1 || echo 0)"
+  NEXT=1 run KIND_T=$k PLUGINS=x TREE=$C
+  ok "kind $k: ...a verified record takes the mark away (rc $RC)" "$([ "$RC" = 0 ] && [ "$(ent)" = "$C/hash-B" ] && echo 1 || echo 0)"
+  run KIND_T=$k TREE=build-B KILL=1 STALE=1
+  NEXT=1 run KIND_T=$k
+  ok "kind $k: a stopped plain update does not lock out the next plain update (rc $RC)" "$([ "$(passed)" = 1 ] && [ "$(ent)" = build-B/hash-B ] && echo 1 || echo 0)"
+  START_HASH= run KIND_T=$k
+  ok "kind $k: an old entry that never had a hash, with a plain live id, passes (rc $RC)" "$(passed)"
+  START_HASH= run KIND_T=$k PLUGINS=x TREE=$C KILL=1
+  ok "kind $k: a content update marks an entry with no hash too" "$([ "$(ent)" = "build-A/$Z" ] && echo 1 || echo 0)"
+  run KIND_T=$k PLUGINS=x TREE=$C HOME_CODE=500
+  ok "kind $k: a verified rollback record takes the mark away (rc $RC)" "$([ "$(n '^upload$')" = 2 ] && [ "$(ent)" = build-A/hash-A ] && echo 1 || echo 0)"
+  START_HASH=$Z run KIND_T=$k PLUGINS=x TREE=$C HOME_CODE=500
+  ok "kind $k: the rollback of a run that started marked keeps the mark (rc $RC)" "$([ "$(n '^upload$')" = 2 ] && [ "$(ent)" = "build-A/$Z" ] && echo 1 || echo 0)"
+  run KIND_T=$k PLUGINS=x TREE=$C APPLY_FAIL=2 RBFAIL=1
+  ok "kind $k: the second mark is the mark again (record apply fails, rollback upload fails)" "$([ "$(ent)" = "build-A/$Z" ] && echo 1 || echo 0)"
+done
+
+START_HASH=$Z run PLUGINS=x TREE=$C VERIFY_RC=1 DBRESTORE_RC=1
+ok "the hold record of a failed data restore keeps the mark (rc $RC)" "$([ "$(says 'the hold is recorded')" = 1 ] && [ "$(ent)" = "build-A/$Z" ] && echo 1 || echo 0)"
+NEXT=1 run CMD=restore_one
+ok "...and site restore, which clears the hold, keeps it (rc $RC)" "$([ "$RC" = 0 ] && [ "$(says 'the hold is cleared')" = 1 ] && [ "$(ent)" = "build-A/$Z" ] && echo 1 || echo 0)"
+
+# No config hashes to the mark (config_hash.py, run here), so a marked entry never gives "nothing to do", for the recorded build too.
+printf 'name = "site-shop"\n' > "$T/c.toml"; printf '{"SPIKE_TOKEN":"x"}' > "$T/s.json"
+real=$(python3 -I "$WFP/config_hash.py" "$T/c.toml" "$T/s.json")
+ok "config_hash.py gives a hash that is not the mark" "$([[ "$real" =~ ^[0-9a-f]{64}$ ]] && [ "$real" != "$Z" ] && echo 1 || echo 0)"
+for k in b-dosql a; do
+  for how in PLUGINS=x ALLOW_PLAIN_BUILD=1; do
+    START_HASH=$Z run KIND_T=$k "$how" TREE=build-A HASH="$real"
+    ok "kind $k, $how: a marked entry with the recorded build uploads, never nothing to do (rc $RC)" "$([ "$(n '^upload$')" = 1 ] && [ "$(says 'nothing to do')" = 0 ] && [ "$(says 'a content upload was started and not verified')" = 1 ] && [ "$(says "$Z")" = 0 ] && echo 1 || echo 0)"
+  done
+done
+START_HASH=$real run TREE=build-A HASH="$real"
+ok "control: the same run with that hash recorded is nothing to do (rc $RC)" "$([ "$(n '^upload$')" = 0 ] && [ "$(says 'nothing to do')" = 1 ] && echo 1 || echo 0)"
 
 # The log readers of the plugin job (tests/plugins/pc1202-s2) on lines that THIS site printed: a failed rollback record and a
 # stop on the hold are faults of the run, never a plugin result.
@@ -299,6 +357,11 @@ $line")" = 1 ] && echo 1 || echo 0)"
 reader_stops "rollback record apply failed" 'the rollback record apply failed' HOME_CODE=500 RBREC_LOST=1
 reader_stops "rollback record apply failed after a failed record" 'the rollback record apply failed' APPLY_FAIL=2 MARK2_LOST=1 RBREC_LOST=1
 reader_stops "a hold before the rollback record apply" 'update STOPPED before the rollback record apply' HOME_CODE=500 HOLD_ON=rbupload
+for k in b-dosql a; do
+  reader_stops "kind $k: the old build does not come back" 'did not return to' KIND_T=$k VERIFY_RC=1
+  reader_stops "kind $k: no saved build" 'no saved build artifact' KIND_T=$k VERIFY_RC=1 NO_SAVE=1
+done
+reader_stops "the saved build is another build" 'is not this site' VERIFY_RC=1 MISMATCH=1
 run HOME_CODE=500 HOLD_ON=rbupload
 ok "...and the whole log of that run is not a plugin result" "$([ "$(dfo "$OUT")" = 1 ] && echo 1 || echo 0)"
 echo "$fails failing check(s)"
