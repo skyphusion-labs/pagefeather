@@ -15,6 +15,7 @@ Run: python3 -I deploy/doctor-lib/tests/doctor-test.py   (python3 3.12+, macOS /
 import http.server
 import json
 import os
+import pathlib
 import re
 import subprocess
 import sys
@@ -417,6 +418,32 @@ check("ocv missing does not make the verdict problems", j.get("verdict") != "pro
 rows = [console("site-shop", {"m": "req", "path": "/"}) for _ in range(5)]
 reset(rows, {wfp("site-shop"): ON})
 check("no ocv line, no warning", "versions table is MISSING" not in run("shop")[1])
+
+# 4e. #5042: a full storage (#5018). The log line comes from the real writer, the front Worker code in runtime/, run
+#     under node against an object that throws the platform text. Every request record says ok, so only this line can
+#     keep the verdict from healthy.
+WRITER = """
+import { toPhpObject } from %s;
+const text = 'Exceeded the maximum database size.';
+const stub = { async fetch() { throw new Error(text); } };
+const env = { DB_IN_DO: 'on', OBJECT_CALL_DEADLINE_S: 'off', PHP_RUNTIME: { idFromName: (n) => n, get: () => stub } };
+const req = new Request('https://site.example/');
+const lines = [];
+const log = console.log;
+console.log = (line) => lines.push(line);
+await toPhpObject({ siteOrigin: () => 'https://site.example', memIdOf: async () => ({}) }, req, env, new URL(req.url));
+log('[' + lines.join(',') + ']');
+""" % json.dumps(pathlib.Path(HERE, "..", "..", "..", "runtime", "index", "object-transport.mjs").resolve().as_uri())
+p = subprocess.run(["node", "--input-type=module", "-e", WRITER], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=120)
+written = json.loads(p.stdout) if p.returncode == 0 else []
+check("storage-full real writer ran", any(x.get("m") == "storage-full" for x in written), (p.returncode, p.stderr[-300:]))
+ok_rows = [event("wp-shop", "ok", 2, 40, "/") for _ in range(10)] + [console("wp-shop", {"m": "req", "path": "/"})]
+reset(ok_rows, {plain("wp-shop"): ON_FULL})
+check("storage-full control: healthy without the line", json.loads(run("shop", "--json")[1]).get("verdict") == "healthy")
+reset(ok_rows + [console("wp-shop", x) for x in written], {plain("wp-shop"): ON_FULL})
+out = common("storage-full", run("shop"), 1)
+check("storage-full counted", re.search(r"storage-full\s+1\. .*refuses writes", out) is not None, out)
+check("storage-full is not healthy", "Summary: PROBLEMS FOUND" in out, out)
 
 # 5. structured lines unreadable (no "m" field): every signal is could-not-measure, never 0.
 reset([console("site-shop", "plain text line") for _ in range(4)], {wfp("site-shop"): ON})
