@@ -669,6 +669,7 @@ MUTANT_TESTS = {
 # A test file that reads the flag but is not run by a workflow line of its own: the entry that stands for it, or None when
 # tests/ci/cibox-run.sh passes the flag on the box (tests/ci/cibox_run_test.py pins that).
 MUTANT_ELSEWHERE = {
+    "tests/ci/cibox-run.sh": None,   # the script that passes the flag to the box tests (#5050)
     "tests/ci/ci_split.py": None,
     "tests/ci/ci_split_test.py": None,
     "tests/conformance/broker/tests/test_scan.py": "tests/conformance/broker/run_tests.py",
