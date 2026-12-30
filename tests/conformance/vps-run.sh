@@ -21,6 +21,8 @@
 # BASELINE_WITHOUT_GUTENBERG_PLUGIN=1 (gb baseline only): the stock arm is core $WP_VERSION (pins.env) alone, with the Gutenberg plugin NOT
 # mounted (upstream's .wp-env.test.json mounts it; our sites do not ship it). Its failures that are also ours are
 # "needs the Gutenberg plugin", not ours.
+# PF_STOCK_HOOK (wc baselines only) is a script: "<script> before" once wp-env is up (a failure ends the run) and "<script> after"
+# before wp-env stops (its failure is not the exit code; stock-arm.py verify refuses the missing record).
 # PF_TIER (run and baseline) names the tier ("Free DO", "Paid DO", "WfP", "Hyperdrive"): an exclude row that starts with
 # "[<tier>]" skips its spec on that tier only. Without PF_TIER no tier-scoped row applies, so the spec runs.
 #
@@ -106,6 +108,8 @@ kill_after() {
   [ "$(ps -o pgid= -p $$ | tr -d ' ')" = "$PPID" ] || { echo "vps-run: no second time bound: the parent does not lead this process group" >&2; return 0; }
   perl -e '($after, $shell) = @ARGV; $end = time + $after; while (time < $end) { sleep 1; exit 0 unless getppid == $shell } print STDERR "vps-run: the arm still runs $after s after its start: KILL\n"; kill "KILL", 0' "$PF_KILL_AFTER" $$ </dev/null >/dev/null &
 }
+# #5068: a stock wc arm may name a script (PF_STOCK_HOOK), run in plugins/woocommerce once wp-env is up and before it stops.
+stock_hook() { [ -z "${PF_STOCK_HOOK:-}" ] || in_dir "$src/plugins/woocommerce" bash "$PF_STOCK_HOOK" "$1"; }
 need_run_dir() { run=${1:?run-dir}; x mkdir -p "$run"; }
 # run and baseline refuse a checkout whose HEAD is not the pin. install checks it once; this closes the drift after
 # install (a checkout moved by hand, or a stale clone): every arm must run the one pinned suite (#1158, #1201).
@@ -305,7 +309,7 @@ case "$act" in
     # Stop this suite's env on exit: the wordpress-develop and Gutenberg envs both use port 8889.
     case "$suite" in
       wp) trap 'in_dir "$src" npm run env:stop || true' EXIT ;;
-      wc|wc-api|wc-cpt) trap 'in_dir "$src/plugins/woocommerce" pnpm env:e2e:stop || true' EXIT ;;
+      wc|wc-api|wc-cpt) trap 'stock_hook after || true; in_dir "$src/plugins/woocommerce" pnpm env:e2e:stop || true' EXIT ;;
       gb) if [ "${BASELINE_WITHOUT_GUTENBERG_PLUGIN:-0}" = 1 ]; then
             trap 'in_dir "$src" npx wp-env --config .wp-env.test-without-gutenberg-plugin.json stop || true' EXIT
           else
@@ -320,7 +324,8 @@ case "$act" in
       wc|wc-api|wc-cpt) in_dir "$src" env NODE_OPTIONS=--max-old-space-size=6144 pnpm --filter=@woocommerce/plugin-woocommerce build
           [ "${DRY:-0}" = 1 ] || [ -f "$src/plugins/woocommerce/includes/react-admin/feature-config.php" ] \
             || { echo "vps-run: STOP: the WooCommerce build left no includes/react-admin/feature-config.php" >&2; exit 3; }
-          in_dir "$src/plugins/woocommerce" env WP_ENV_CORE=WordPress/WordPress#$WP_VERSION pnpm env:e2e ;;
+          in_dir "$src/plugins/woocommerce" env WP_ENV_CORE=WordPress/WordPress#$WP_VERSION pnpm env:e2e
+          stock_hook before ;;
       # BASELINE_WITHOUT_GUTENBERG_PLUGIN=1: the stock arm is core $WP_VERSION (pins.env) ALONE, as our sites are (none ships the
       # Gutenberg plugin; upstream's env mounts it). runner.py writes the env file without the two plugin mounts.
       gb) if [ "${BASELINE_WITHOUT_GUTENBERG_PLUGIN:-0}" = 1 ]; then

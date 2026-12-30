@@ -1,5 +1,7 @@
 # A per-test baseline of the upstream wp suite on STOCK WordPress (pins.env), for #3512's split of a
 # 7.2 failure into WordPress's own and Pagefeather's. Slow suites run in GitHub CI only, never on the laptop.
+# suite wc-api (#5068) runs the old wc-api tests of WC_SHA. woo_version puts a pinned release package under them, and
+# object_cache persistent adds a Redis drop-in; stock-arm.py verify ends the run red unless the web server shows both.
 # It runs the existing stock mode: tests/conformance/vps-run.sh install, then baseline (wp-env plus Docker at the
 # pins in tests/conformance/pins.env), then runner.py summarize. No secret, no cloud account, no site of ours.
 name: wp-stock-baseline
@@ -8,11 +10,23 @@ on:
   workflow_dispatch:
     inputs:
       suite:
-        description: "Suite to baseline (wp only for now)"
+        description: "Suite to baseline"
         type: choice
         options:
           - wp
+          - wc-api
         default: wp
+      woo_version:
+        description: "wc-api only: WooCommerce release under test, x.y.z with a pin in stock-arm.py (empty: the source at WC_SHA)"
+        type: string
+        default: ""
+      object_cache:
+        description: "wc-api only: object cache of the site"
+        type: choice
+        options:
+          - none
+          - persistent
+        default: none
 
 permissions:
   contents: read
@@ -33,14 +47,31 @@ jobs:
       - name: Install the suite at its pin
         env:
           SUITE: ${{ inputs.suite || 'wp' }}
+          WOO_VERSION: ${{ inputs.woo_version }}
+          OBJECT_CACHE: ${{ inputs.object_cache || 'none' }}
         run: |
           set -euo pipefail
-          [ "$SUITE" = wp ] || { echo "only the wp suite is supported" >&2; exit 2; }
+          case "$SUITE" in
+            wp) [ -z "$WOO_VERSION" ] && [ "$OBJECT_CACHE" = none ] || { echo "woo_version and object_cache are for wc-api only" >&2; exit 2; } ;;
+            wc-api) ;;
+            *) echo "only wp and wc-api are supported" >&2; exit 2 ;;
+          esac
           mkdir -p "$RUNNER_TEMP/work" "$RUNNER_TEMP/run"
           bash tests/conformance/vps-run.sh install "$SUITE" "$RUNNER_TEMP/work"
+      - name: Prepare the wc-api arm
+        if: ${{ inputs.suite == 'wc-api' }}
+        env:
+          WOO_VERSION: ${{ inputs.woo_version }}
+          OBJECT_CACHE: ${{ inputs.object_cache }}
+        run: |
+          set -euo pipefail
+          . tests/conformance/pins.env
+          python3 -I tests/conformance/stock-arm.py prepare --suite-dir "$RUNNER_TEMP/work/wc-$WC_SHA/plugins/woocommerce" \
+            --work "$RUNNER_TEMP/arm" --woo-version "$WOO_VERSION" --object-cache "$OBJECT_CACHE"
       - name: Run the stock baseline
         env:
           SUITE: ${{ inputs.suite || 'wp' }}
+          OBJECT_CACHE: ${{ inputs.object_cache || 'none' }}
         run: |
           set -uo pipefail
           # Failing tests make Playwright exit non-zero. That is the result, not a fault: the next step
@@ -50,11 +81,25 @@ jobs:
           PHP_FPM_UID=$(id -u)
           PHP_FPM_GID=$(id -g)
           export PHP_FPM_UID PHP_FPM_GID
-          rc=0
+          if [ "$SUITE" = wc-api ]; then
+            # The tier with 214 tests (docs/runbooks/conformance.md); without it the run holds 244.
+            export PF_TIER=Hyperdrive PF_STOCK_HOOK="$PWD/tests/conformance/stock-arm-hook.sh"
+            export PF_ARM_OUT="$RUNNER_TEMP/run" PF_OBJECT_CACHE="$OBJECT_CACHE"
+          fi
+          # The step shell is "bash -e": without set +e a failing test ends the step here and no result is kept.
+          set +e
           bash tests/conformance/vps-run.sh baseline "$SUITE" "$RUNNER_TEMP/work" "$RUNNER_TEMP/run" 2>&1 | tee "$RUNNER_TEMP/run/baseline.log"
           rc=${PIPESTATUS[0]}
+          set -e
           echo "vps-run baseline exit code: $rc"
           [ -s "$RUNNER_TEMP/run/report.json" ] || { echo "no report.json: the run did not reach its tests" >&2; exit 3; }
+      - name: The run shows the arm that was asked for
+        if: ${{ inputs.suite == 'wc-api' }}
+        run: |
+          set -euo pipefail
+          python3 -I tests/conformance/stock-arm.py verify --work "$RUNNER_TEMP/arm" --run-dir "$RUNNER_TEMP/run" | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p out
+          cp "$RUNNER_TEMP/run/arm-before.json" "$RUNNER_TEMP/run/arm-after.json" "$RUNNER_TEMP/arm/arm.json" out/
       - name: Summarize
         env:
           SUITE: ${{ inputs.suite || 'wp' }}
@@ -66,22 +111,27 @@ jobs:
           import json, sys
           rows = json.load(open(sys.argv[1]))
           word = {"expected": "pass", "unexpected": "fail", "skipped": "skip", "flaky": "flaky"}
-          lines = ["%s\t%s" % (r["title"], word.get(r["status"], r["status"])) for r in rows]
+          suite = sys.argv[3]
+          name = lambda r: r["title"] if suite == "wp" else "%s :: %s" % (r["file"], r["title"])
+          lines = ["%s\t%s" % (name(r), word.get(r["status"], r["status"])) for r in rows]
           open(sys.argv[2], "w").write("\n".join(lines) + "\n")
           c = {}
           for l in lines:
               k = l.rsplit("\t", 1)[1]
               c[k] = c.get(k, 0) + 1
-          print("## wp stock baseline (%s): %d tests" % (sys.argv[3], len(rows)))
+          print("## %s stock baseline: %d tests" % (suite, len(rows)))
           print("")
           print(", ".join("%s %d" % kv for kv in sorted(c.items())))
+          if suite != "wp":
+              print("")
+              for l in lines:
+                  if l.rsplit("\t", 1)[1] in ("fail", "flaky"):
+                      print("- " + l.replace("\t", ": "))
           PY
       - name: Upload results
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: wp-stock-baseline
-          path: |
-            out/results.json
-            out/tests.txt
+          name: ${{ inputs.suite == 'wc-api' && format('wc-api-stock-baseline-{0}-{1}', inputs.woo_version || 'source', inputs.object_cache) || 'wp-stock-baseline' }}
+          path: out/
           if-no-files-found: error
           retention-days: 30

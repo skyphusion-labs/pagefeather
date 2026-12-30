@@ -272,6 +272,7 @@ Before the first write, read the account back with a short read token (section 4
 - Run the suites as the non-root user `pf`, never as root. As root, WP-CLI refuses to run ("YIKES! ... running this as root") and wp-env cannot write the checkout (run 1, below).
 - Give the user's uid to wordpress-develop's containers as `PHP_FPM_UID` and `PHP_FPM_GID`. If you do not, the containers cannot write `wp-config.php` in the checkout (run 2, below).
 - Run wc-api with `PF_TIER=Hyperdrive`, as #1558's `runner.py --tier Hyperdrive` did, so the `[Hyperdrive]` exclude row applies. If you do not, wc-api runs 244 tests, not 214 (run 2).
+- A stock wc-api baseline needs no box: run the `wp-stock-baseline` workflow with `suite` = `wc-api`. It sets `PF_TIER=Hyperdrive`. `woo_version` puts a release package of WooCommerce under the tests of `WC_SHA`, and `object_cache` = `persistent` adds a Redis drop-in. The run is red if the web server does not show the version and the cache that you asked for (#5068).
 - Use Node 24 for every arm, as `box-job.sh` does. Under Node 20 (the `.nvmrc`), the wp arm's Playwright config fails with an ESM import error (run 3).
 - On a wp-arm failure, the job saves the container logs in its outputs.
 - A valid stock result for one arm can come from a different run than another arm. cf1209 took wc and wc-api from run 3 and wp from run 4.
