@@ -42,7 +42,7 @@ export function siteHasNoSender(env) {
 // In a cron tick (tickMail set, #362, email-handoff.mjs) the op hands the message to the durable path
 // and waits for that before PHP goes on, so an isolate reset later in the tick cannot lose it. A
 // request still collects the messages and sends them after the response.
-export function emailOp(email, env, mail, stats) {
+export function emailOp(email, env, mail, stats, current = () => true) {
 	stats.email = (stats.email || 0) + 1;
 	// #1135 (the lead's ruling (a)), #198 folded in: the recipients the platform can never deliver to are refused here, in
 	// 0 ms, before anything is queued, so #368's HOLD still decides the rest at the request end. Never sent, never retried.
@@ -66,7 +66,7 @@ export function emailOp(email, env, mail, stats) {
 	}
 	const toSend = refusal ? { ...email, to: pc.send } : email;
 	if (mail.tickMail) {
-		return Promise.resolve(mail.tickMail.op(toSend)).then((r) => {
+		return Promise.resolve(mail.tickMail.op(toSend, current)).then((r) => {
 			if (!refusal || !r || r.ok === false) return r;
 			const rr = Number(r.refused) || 0;
 			return { ...r, refused: rr + refusal.refused, of: total, reason: r.reason || refusal.reason, retry: Boolean(r.retry) };

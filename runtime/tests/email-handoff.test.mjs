@@ -242,9 +242,9 @@ const fnBody = (name) => {
 test('index.js: in a tick the email op hands off before it would collect; a request still collects', () => {
 	const op = fnBody('emailOp');
 	// #1135: the recipients are pre-checked first; then a tick hands off (tickMail.op) before a request would collect.
-	assert.ok(op.indexOf('tickMail.op(toSend)') >= 0);
-	assert.ok(op.indexOf('tickMail.op(toSend)') < op.indexOf('pendingEmails.push(toSend)'));
-	assert.ok(src.includes('if (m.email) return JSON.stringify(await emailOp(m.email, workerState.ENV, mailState, stats));'), 'PHP waits for the handoff');
+	assert.ok(op.indexOf('tickMail.op(toSend, current)') >= 0);
+	assert.ok(op.indexOf('tickMail.op(toSend, current)') < op.indexOf('pendingEmails.push(toSend)'));
+	assert.ok(src.includes('if (m.email) return JSON.stringify(await emailOp(m.email, workerState.ENV, mailState, stats, () => epoch === workerState.runEpoch));'), 'PHP waits for the handoff');
 });
 test('index.js: runCron sets the tick mail inside its withPhp turn and always clears it; the alarm and /_runcron pass one', () => {
 	const rc = src.slice(src.indexOf('async function runCron('), src.indexOf('}, { held });', src.indexOf('async function runCron(')) + '}, { held });'.length);
@@ -484,7 +484,7 @@ test('#1135 the tick op: a binding refusal says retry true; the counters for the
 test('#1135 index.js: emailOp pre-checks the recipients before the tick op or the request queue, one path for both classes', async () => {
 	const { readFileSync } = await import('node:fs');
 	const src = engineSrc();
-	const at = src.indexOf('function emailOp(email, env, mail, stats) {');
+	const at = src.indexOf('function emailOp(email, env, mail, stats, current = () => true) {');
 	const body = src.slice(at, src.indexOf('\n}\n', at));
 	assert.match(body, /const pc = precheckRecipients\(env, email && email\.to\);/);
 	assert.ok(body.indexOf('precheckRecipients') < body.indexOf('tickMail.op') && body.indexOf('precheckRecipients') < body.indexOf('pendingEmails.push'), 'before both');

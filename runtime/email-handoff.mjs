@@ -42,6 +42,8 @@
 //
 // These helpers are the pure, unit-tested core; the env and PHP glue lives in index.js.
 
+import { RUN_ENDED_REPLY } from './index/pure.mjs';
+
 export const HANDOFF = 'handoff';
 export const HOLD = 'hold';
 
@@ -94,7 +96,7 @@ export function createTickMail({ handoff, lostWrites, log = () => {}, seen = nul
 	return {
 		counts,
 		lostWritesSeen: () => Number(lostWrites()) || 0,
-		async op(email) {
+		async op(email, current = () => true) {
 			const lost = Number(lostWrites()) || 0;
 			const as_action = emailActionId(email) || null;
 			if (tickEmailDecision(email, lost) === HOLD) {
@@ -116,6 +118,7 @@ export function createTickMail({ handoff, lostWrites, log = () => {}, seen = nul
 					return { ok: true, queued: false, deduped: true };
 				}
 			}
+			if (!current()) return JSON.parse(RUN_ENDED_REPLY); // #5030: the run ended during a wait above, nothing is sent
 			try {
 				const r = await handoff(email);
 				if (r === 'bounded') counts.bounded++;

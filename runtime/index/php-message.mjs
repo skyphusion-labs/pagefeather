@@ -103,7 +103,7 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
 		return JSON.stringify(await r2op(m.r2, r2State, noteFailure, () => epoch === workerState.runEpoch)); // #4902: asked again after each wait
 	}
-	if (m.email) return JSON.stringify(await emailOp(m.email, workerState.ENV, mailState, stats));
+	if (m.email) return JSON.stringify(await emailOp(m.email, workerState.ENV, mailState, stats, () => epoch === workerState.runEpoch)); // #5030: asked again after each wait
 	if (m.emailDue) { mailState.emailDueRequest = true; return '1'; }
 	if (m.aiAlt) return JSON.stringify(await aiAltOp(m.aiAlt, workerState.ENV, stats));
 	if (m.aiEmbed) return JSON.stringify(await aiEmbedOp(workerState.ENV && workerState.ENV.AI, m.aiEmbed));
@@ -126,6 +126,7 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		// pq1210 (#2099): the clock times the statement. Off (dbClockCur null) it is the old path, one stamp before and one after.
 		// On, the wait, its histogram and the in-flight counts are recorded too (no timer: #2112); dbMs stays done - before in both modes.
 		const timed = await (workerState.dbClockCur || dbClockOff).time(() => versionsGuard.run(sql, tablePrefix(workerState.ENV), () => workerState.dbHandler.query(workerState.ENV, m)), (v) => v.skipped);
+		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY; // #5033: the run ended while it waited; the counts are the next run's
 		const verdict = timed.value;
 		const reply = verdict.reply;
 		stats.ms += timed.dbMs;
@@ -202,10 +203,12 @@ export async function routePhpMessage(workerState, raw, epoch) {
 			const r = await stmt.run();
 			reply = { ok: true, columns: [], rows: [], changes: r.meta.changes || 0, last_row_id: r.meta.last_row_id || 0 };
 		}
+		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY; // #5033: as above
 		stats.ms += Date.now() - t;
 		stats.log.push('ok  ' + m.sql.slice(0, 160).replace(/\s+/g, ' '));
 		return JSON.stringify(reply);
 	} catch (e) {
+		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY; // #5033: a late failure is not the next request's
 		stats.ms += Date.now() - t;
 		const error = String((e && e.message) || e);
 		noteFailure({ sql: m.sql.slice(0, 400), error, src: 'd1' });
