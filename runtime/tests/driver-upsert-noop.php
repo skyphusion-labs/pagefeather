@@ -102,6 +102,39 @@ $long = str_repeat( 'long value ', 12000 );
 run( 'long literal', "INSERT INTO opts (name) VALUES ('a') ON DUPLICATE KEY UPDATE val = '$long'" );
 run( 'long literal again', "INSERT INTO opts (name) VALUES ('a') ON DUPLICATE KEY UPDATE val = '$long'" );
 run( 'ignored insert', "INSERT IGNORE INTO opts (name) VALUES ('a')" );
+// The same row, the same value, drawn: FLOOR(RAND()*1) is 0. A volatile value is not written twice.
+must( "UPDATE opts SET hits = 0" );
+run( 'volatile same', "INSERT INTO opts (name) VALUES ('a') ON DUPLICATE KEY UPDATE hits = FLOOR(RAND()*1)" );
+
+// A binary value goes into the SQL as x'..', never as a parameter (as Wordfence's wfConfig::set writes it).
+$bin  = str_repeat( "a\0", 10000 );
+$give = $wpdb->prepare( "INSERT INTO opts (name, val) VALUES ('bin', %s) ON DUPLICATE KEY UPDATE val = %s", $bin, $bin );
+run( 'big binary new', $give );
+run( 'big binary again', $give );
+say( 'big binary stored', $wpdb->get_var( "SELECT val FROM opts WHERE name = 'bin'" ) === $bin );
+
+// Many assigned values in the UPDATE part only.
+function wide( $table, $count, $type ) {
+	$columns = array();
+	for ( $i = 1; $i <= $count; $i++ ) { $columns[] = "c$i $type"; }
+	must( "CREATE TABLE $table (id int NOT NULL, " . implode( ', ', $columns ) . ', PRIMARY KEY (id))' );
+}
+function set_texts( $table, $count, $bytes ) {
+	$set = array();
+	for ( $i = 1; $i <= $count; $i++ ) { $set[] = "c$i = '" . str_repeat( 'x', $bytes ) . "'"; }
+	return "INSERT INTO $table (id) VALUES (1) ON DUPLICATE KEY UPDATE " . implode( ', ', $set );
+}
+wide( 'w49', 49, 'text' );
+run( '49 texts', set_texts( 'w49', 49, 1000 ) );
+wide( 'w51', 51, 'text' );
+run( '51 texts', set_texts( 'w51', 51, 1100 ) );
+wide( 'w97', 97, 'int' );
+$names = array();
+for ( $i = 1; $i <= 97; $i++ ) { $names[] = "c$i"; }
+$all = 'INSERT INTO w97 (id, ' . implode( ', ', $names ) . ') VALUES (1' . str_repeat( ', 7', 97 ) . ') ON DUPLICATE KEY UPDATE '
+	. implode( ', ', array_map( function ( $c ) { return "$c = VALUES($c)"; }, $names ) );
+run( '97 columns', $all );
+run( '97 columns same', $all );
 
 must( "CREATE TABLE stamped (id int NOT NULL, val varchar(20), updated datetime NOT NULL default '2000-01-01 00:00:00' ON UPDATE CURRENT_TIMESTAMP, PRIMARY KEY (id))" );
 must( "INSERT INTO stamped (id, val) VALUES (1, 'a')" );

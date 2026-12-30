@@ -22,8 +22,11 @@ const skip = missing.length ? 'no driver checkout or class-wpdb.php (run build.s
 const driverFile = 'plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php';
 
 // The Durable Object's ctx.storage.sql shape, as tests/db-bridge.test.mjs has it.
+// The Durable Object's limits, so a statement it refuses is refused here too.
+const LIMITS = { sqlLength: 100000, variableNumber: 100, exprDepth: 100 };
 function objectSql() {
-	const d = new DatabaseSync(':memory:');
+	const d = new DatabaseSync(':memory:', { limits: LIMITS });
+	assert.throws(() => d.prepare('SELECT ' + '1'.repeat(LIMITS.sqlLength)), /too big/, 'the limits are set');
 	const exec = (sql, ...params) => {
 		const st = d.prepare(sql);
 		const cols = st.columns().map((c) => c.name);
@@ -98,8 +101,14 @@ test('$wpdb on b-dosql: an upsert that changes nothing answers 0 rows and no ins
 	assert.equal(rows('option new'), 1);
 	assert.deepEqual(r.get('option same'), [0, 0, '']);
 	for (const name of ['option case only', 'option new value', 'option to NULL', 'counter', 'long literal', 'stamped change']) assert.equal(rows(name), 1, name);
-	for (const name of ['option NULL again', 'long literal again', 'stamped same']) assert.equal(rows(name), 0, name);
+	for (const name of ['option NULL again', 'stamped same']) assert.equal(rows(name), 0, name);
 	assert.equal(rows('same literal'), 0, 'counter left hits at 1');
+	// Too large for the WHERE, or a volatile value: the statement of before, which answers 1 row.
+	assert.equal(rows('long literal again'), 1);
+	assert.equal(rows('volatile same'), 1);
+	for (const name of ['big binary new', 'big binary again', '49 texts', '51 texts', '97 columns']) assert.equal(rows(name), 1, name);
+	assert.equal(rows('97 columns same'), 0);
+	assert.deepEqual(r.get('big binary stored'), [true]);
 	assert.deepEqual(r.get('ignored insert'), [0, 0, '']);
 	assert.deepEqual(r.get('stamp after same'), ['2000-01-01 00:00:00']);
 	assert.deepEqual(r.get('stamp after change'), [true]);
