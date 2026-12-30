@@ -625,7 +625,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			// #5027: the last COMMIT failed or had no answer: never PHP's own answer.
 			if (commitFailed) {
 				const wrote = wroteAcknowledged(d.log);
-				const saved = settled.unknown || wrote;
+				const saved = settled.unknown || wrote || writeOutcomeUnknown(d.failures);
 				const sf = statementFailureResponse(d.failures.length + 1, wantsJson(url.pathname, url.search, req.headers.get('accept')), saved, req);
 				console.log(JSON.stringify({ '@event': 'statement-failure', m: 'statement-failure', class: 'commit', method: req.method, path: url.pathname, errno: settled.errno, wrote, answered: sf.status, phpStatus: r.httpStatusCode, ocDropped: settled.dropped?.n ?? 0, ...(await memIdOf(req, env)), ...callTag(ctx) }));
 				if (purgeRetry && saved) purgeRetry();

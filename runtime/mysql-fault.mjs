@@ -60,14 +60,23 @@ export function mayHaveSaved(sql) {
 // An executable comment (/*! */, /*M! */) is not in the lead: a server runs it, skips it or reads it with the rest.
 const SAVE_LEAD = /^(?:\s+|\(|\/\*(?!M?!)[\s\S]*?\*\/|--(?=\s)[^\n]*|#[^\n]*)*/;
 const EXECUTABLE = /^\/\*M?!\d*/;
+// In one of these statements, an executable comment that is not in a string can hold the part that saves.
+const CODE_CARRIERS = new Set(['begin', 'start', 'set', 'with', 'select', 'values', 'explain', 'describe', 'desc']);
+const hasExecutable = (sql) => {
+	for (const m of sql.matchAll(TXN_NOISE)) if (!m[1] && EXECUTABLE.test(m[0])) return true;
+	return false;
+};
+const OUTFILE = /\binto\s+(?:outfile|dumpfile)\b/i;
+// insert( and replace( are functions.
+const WITH_WRITE = /\b(?:update|delete)\b|\b(?:insert|replace)\b(?!\s*\()/i;
 // The only forms of these words that save nothing. They are matched with the comments away (txnCode).
 const PLAIN_BEGIN = /^begin(?:\s+work)?\s*;?$/i;
 const PLAIN_START = /^start\s+transaction(?:(?:\s*,)?\s+(?:read\s+(?:only|write)|with\s+consistent\s+snapshot))*\s*;?$/i;
-const PLAIN_SET = /^set\s+(?:names\s|character\s+set\s|(?:(?:session|local)\s+)?transaction\s|(?:(?:session|local)\s+|@@(?:(?:session|local)\.)?|@)?(?!(?:statement|global|persist|persist_only|password|role|default|resource)\b)[\w$.]+\s*:?=)/i;
+const PLAIN_SET = /^set\s+(?:(?:names|charset|character\s+set)(?=[\s'"])|(?:(?:session|local)\s+)?transaction\s|@'[^']*'\s*:?=|(?:(?:session|local)\s+|@@(?:(?:session|local)\.)?|@)?(?!(?:statement|global|persist|persist_only|password|role|default|resource)\b)[\w$.]+\s*:?=)/i;
 // The object's SQLite. These pragmas set the connection, and the SQLite driver sends some in each request. These others
 // read with an argument. Any other pragma with a value can write the file (user_version, application_id).
-const CONNECTION_PRAGMA = /^pragma\s+(?:\w+\s*\.\s*)?(?:foreign_keys|defer_foreign_keys|busy_timeout|synchronous|cache_size|cache_spill|temp_store|mmap_size|case_sensitive_like|ignore_check_constraints|recursive_triggers|reverse_unordered_selects|query_only|read_uncommitted|locking_mode|automatic_index|analysis_limit|trusted_schema|writable_schema|legacy_alter_table)\b\s*(?:=\s*[\w'"-]+|\(\s*[\w'"-]*\s*\))?\s*;?\s*$/i;
-const READ_PRAGMA = /^pragma\s+(?:\w+\s*\.\s*)?(?:table_info|table_xinfo|table_list|index_list|index_info|index_xinfo|foreign_key_list|foreign_key_check|integrity_check|quick_check)\s*\([^();]*\)\s*;?\s*$/i;
+const CONNECTION_PRAGMA = /^pragma\s+(?:\w+\s*\.\s*)?(?:foreign_keys|defer_foreign_keys|busy_timeout|synchronous|cache_size|cache_spill|temp_store|mmap_size|case_sensitive_like|ignore_check_constraints|recursive_triggers|reverse_unordered_selects|query_only|read_uncommitted|locking_mode|automatic_index|analysis_limit|trusted_schema|writable_schema|legacy_alter_table)\b(?:\s*(?:=\s*[\w'"-]+|\((?:\s*[\w'"-]+)?\s*\)))?(?:\s*;)?\s*$/i;
+const READ_PRAGMA = /^pragma\s+(?:\w+\s*\.\s*)?(?:table_info|table_xinfo|table_list|index_list|index_info|index_xinfo|foreign_key_list|foreign_key_check|integrity_check|quick_check)\s*\([^();]*\)(?:\s*;)?\s*$/i;
 
 function saves(sql) {
 	const text = sql.replace(SAVE_LEAD, '');
@@ -77,15 +86,20 @@ function saves(sql) {
 		const end = text.indexOf('*/', open.length);
 		return end < 0 || [text.slice(open.length, end), text.slice(end + 2)].some((part) => /[^\s;)]/.test(part) && saves(part));
 	}
-	switch (/^[A-Za-z]+/.exec(text)?.[0].toLowerCase()) {
-		case 'select': return /\binto\s+(?:outfile|dumpfile)\b/i.test(text);
-		case 'show': case 'use': case 'values': case 'commit': case 'rollback': case 'savepoint': case 'release': case 'lock': case 'unlock': case 'prepare': case 'deallocate': return false;
+	const word = /^[A-Za-z]+/.exec(text)?.[0].toLowerCase();
+	if (CODE_CARRIERS.has(word) && hasExecutable(text)) return true;
+	switch (word) {
+		case 'select': case 'values': return OUTFILE.test(txnCode(text));
+		case 'show': case 'use': case 'commit': case 'rollback': case 'savepoint': case 'release': case 'lock': case 'unlock': case 'prepare': case 'deallocate': return false;
 		case 'begin': return !PLAIN_BEGIN.test(txnCode(text).trim());
 		case 'start': return !PLAIN_START.test(txnCode(text).trim());
 		case 'set': return /\b(?:global|persist|persist_only|password)\b/i.test(text) || !PLAIN_SET.test(txnCode(text).trim());
 		case 'explain': case 'describe': case 'desc': return /\banalyze\b/i.test(text);
 		case 'pragma': return /[=(]/.test(text) && !CONNECTION_PRAGMA.test(text) && !READ_PRAGMA.test(text);
-		case 'with': return /\b(?:insert|update|delete|replace)\b/i.test(txnCode(text).replace(/\bfor\s+update\b/gi, ''));
+		case 'with': {
+			const code = txnCode(text);
+			return OUTFILE.test(code) || WITH_WRITE.test(code.replace(/\bfor\s+update\b/gi, ''));
+		}
 		default: return true;
 	}
 }
@@ -97,12 +111,20 @@ export function savesWhenAcknowledged(sql) {
 	}
 }
 
-// A statement of these kinds that the server refused left nothing: MySQL undoes it. A CALL, a compound statement, SET
-// STATEMENT or a kind that is not here can have kept a part.
-const ALL_OR_NOTHING = /^(?:select|insert|update|delete|replace|with|create|alter|drop|truncate|rename|pragma|set(?!\s*(?:statement\b|\/)))\b/i;
-/** Whether a statement that FAILED can have saved something. */
+// A statement of these kinds that the server refused left nothing, and so did a SET of the PLAIN_SET forms. DDL is not
+// here: MariaDB keeps the finished part of a failed DROP of a list, and CREATE OR REPLACE can drop the old table first.
+// A CALL, a compound statement, SET STATEMENT or a kind that is not here can have kept a part.
+const ALL_OR_NOTHING = /^(?:select|insert|update|delete|replace|with|pragma)\b/i;
+/** Whether a statement that FAILED can have saved something. In doubt, and on an error in here: true. */
 export function savesWhenFailed(sql) {
-	return savesWhenAcknowledged(sql) && !ALL_OR_NOTHING.test(String(sql).replace(SAVE_LEAD, ''));
+	try {
+		if (!savesWhenAcknowledged(sql)) return false;
+		const text = String(sql).replace(SAVE_LEAD, '');
+		if (ALL_OR_NOTHING.test(text)) return false;
+		return !/^set\b/i.test(text) || hasExecutable(text) || !PLAIN_SET.test(txnCode(text).trim());
+	} catch {
+		return true;
+	}
 }
 
 /**
@@ -110,9 +132,13 @@ export function savesWhenFailed(sql) {
  * out (ok false) and after the server acknowledged it (ok true). It starts false and only a BEGIN makes it true.
  */
 export function stillClean(clean, sql, ok) {
-	if (!ok) return clean && !savesWhenAcknowledged(sql);
-	if (opensTransaction(sql)) return true;
-	return clean && txnAfter(sql, { open: true, manual: true }).open;
+	try {
+		if (!ok) return clean && !savesWhenAcknowledged(sql);
+		if (opensTransaction(sql)) return true;
+		return clean && txnAfter(sql, { open: true, manual: true }).open;
+	} catch {
+		return false;
+	}
 }
 export const isCommit = (sql) => /^\s*commit\b/i.test(sql);
 
@@ -128,9 +154,14 @@ const TXN_COMMITS = /^(?:(?:create|alter|drop) (?:(?:or replace|unique|fulltext|
 // later quote, in quadratic time.
 const TXN_NOISE = /('[^'\\]*(?:\\[\s\S][^'\\]*)*(?:'|\\?$)|"[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|\\?$)|`[^`]*(?:`|$))|\/\*!\d*|\*\/|\/\*[\s\S]*?(?:\*\/|$)|--(?=\s|$)[^\n]*|#[^\n]*/g;
 // The code of a statement: a comment is a space; a string is emptied unless it is a value of autocommit.
-const txnCode = (sql) => sql.replace(TXN_NOISE, (_, quoted) => {
+const WORD = /[\w$]/;
+const txnCode = (sql) => sql.replace(TXN_NOISE, (all, quoted, at) => {
 	if (!quoted) return ' ';
-	if (quoted[0] === '`') return quoted.slice(1, -1).toLowerCase() === 'autocommit' ? 'autocommit' : 'x';
+	// A quoted name is a word of its own: UPDATE`t` must not read as one word.
+	if (quoted[0] === '`') {
+		const name = quoted.slice(1, -1).toLowerCase() === 'autocommit' ? 'autocommit' : 'x';
+		return (WORD.test(sql[at - 1] ?? '') ? ' ' : '') + name + (WORD.test(sql[at + all.length] ?? '') ? ' ' : '');
+	}
 	return /^.(0|1|off|on|false|true).$/i.test(quoted) ? quoted : "''";
 });
 // Each parenthesised group becomes `_`, in one pass: a comma inside one does not end an assignment.
@@ -172,6 +203,13 @@ function txnSet(list, { open, manual }) {
 }
 /** The state after `sql`: open (BEGIN) and manual (autocommit is off: false, true or 'doubt'). */
 export function txnAfter(sql, { open, manual }) {
+	try {
+		return txnStep(sql, { open, manual });
+	} catch {
+		return { open, manual }; // an open transaction stays open
+	}
+}
+function txnStep(sql, { open, manual }) {
 	const text = String(sql).replace(TXN_LEAD, '');
 	const m = /^(start|begin|commit|rollback|set|create|alter|drop|rename|truncate|lock)\b/i.exec(text);
 	if (!m) return { open, manual };

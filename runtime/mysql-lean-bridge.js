@@ -13,7 +13,7 @@ import { LeanMysql } from './mysql-lean.js';
 import { Buffer } from 'node:buffer';
 
 import { createConnector, boundedQuery, queryTimeoutMs, CAP_ERRNOS } from './connector.mjs';
-import { isConnectionFault, mayHaveSaved, opensTransaction, retryableRead, retryVerdict, tempTableName, isCreateTemporaryTable, txnAfter, ownedAfter, commitFailure, serverAnswered, lostSession, UNANSWERED_ERROR, UNANSWERED_ERRNO, stillClean, isCommit } from './mysql-fault.mjs';
+import { isConnectionFault, mayHaveSaved, opensTransaction, retryableRead, retryVerdict, tempTableName, isCreateTemporaryTable, txnAfter, ownedAfter, commitFailure, serverAnswered, lostSession, UNANSWERED_ERROR, UNANSWERED_ERRNO, stillClean, isCommit, savesWhenAcknowledged, savesWhenFailed } from './mysql-fault.mjs';
 
 // #1101: approach A's DEFAULT bridge (index-a-lean.js). One connection per PHP run (#1087), opened on first use. A rejected
 // connect is retried once and never cached; the connect is bounded (3 s) and end() too (2 s, then destroy()), so a dead
@@ -112,7 +112,10 @@ async function runOnce(env, sql) {
 		const nothing = c === null || c?.querySent === false || emptyCommit ? { savedNothing: true } : {};
 		if (env.MYSQL_TRANSPORT === 'direct') {
 			const statement = c && statementError(e);
-			if (statement) return { ...statement, statement: true };
+			if (statement) {
+				if (savesWhenFailed(sql)) noteUnknownWrite();
+				return { ...statement, statement: true };
+			}
 			// #4877: a capacity errno is the server's own refusal, so nothing was saved.
 			if (c && c.querySent !== false && !emptyCommit && !CAP_ERRNOS.has(e && e.errno) && (commits || mayHaveSaved(sql))) noteUnknownWrite();
 			const err = reportFailure(e);
@@ -169,6 +172,8 @@ export async function mysqlQuery(env, m) {
 	const first = await runOnce(env, sql);
 	if (first.ok) {
 		if (gen === generation) recordSessionState(m);
+		// The guard of the direct transport answers a lost connection itself. It reads this to say "unknown".
+		if (env.MYSQL_TRANSPORT === 'direct' && savesWhenAcknowledged(sql)) noteUnknownWrite();
 		// #5027: a direct connection keeps the session, so the drop-in does not open a transaction for autocommit off.
 		if (env.MYSQL_TRANSPORT === 'direct' && /autocommit/i.test(sql)) first.held = true;
 		return first;

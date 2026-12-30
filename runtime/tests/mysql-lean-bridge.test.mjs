@@ -1611,11 +1611,17 @@ const SAVES = [
 	'/* c */ ' + W, '-- c\n' + W, 'WITH c AS (SELECT 1) UPDATE wp_options SET option_value = 2', LONG + W,
 	"WITH c AS (SELECT '" + 'y'.repeat(600) + "') DELETE FROM wp_options", '/*!40000 ALTER TABLE wp_x DISABLE KEYS */',
 	'SET GLOBAL max_connections = 10',
+	// A quoted name right after a word, an executable comment that is not in front, INTO OUTFILE after WITH or VALUES.
+	'WITH c AS (SELECT 1) UPDATE`t` SET a = 1', 'SELECT 1 /*!, f() */', 'SET @a = 1 /*M! , GLOBAL x = 1 */',
+	"WITH c AS (SELECT 1) SELECT * INTO OUTFILE '/tmp/f' FROM c", "VALUES ROW(1) INTO/**/OUTFILE '/tmp/f'",
 ];
 const SAVES_NOTHING = [
 	R, '/* c */ ' + R, 'SHOW TABLES', 'BEGIN', 'START TRANSACTION', 'SAVEPOINT s1', 'SET SESSION sql_mode = \'\'',
 	'SET NAMES utf8mb4', 'SET autocommit = 0', 'SET foreign_key_checks = 0', 'COMMIT', 'ROLLBACK',
 	'WITH c AS (SELECT 1) SELECT * FROM c FOR UPDATE',
+	"WITH c AS (SELECT INSERT('ab', 1, 1, 'b'), REPLACE ('a', 'a', 'b')) SELECT * FROM c", 'SET CHARSET utf8mb4',
+	"SET NAMES'utf8mb4'", "SET @'r'=0", "SELECT 'into outfile'", "SELECT '/*! UPDATE */'", 'SET `autocommit` = 0',
+	"SET @@SESSION.`sql_mode` = ''",
 ];
 for (const [list, loss, status] of [[SAVES, 'unknown', 500], [SAVES_NOTHING, 'none', 503]]) {
 	for (const sql of list) {
@@ -1838,4 +1844,102 @@ live('#4879 an acknowledged statement that the text reader cannot hold counts as
 	fakeMysql([{ ok: true }, { lost: 'ETIMEDOUT' }]);
 	const r = await requestOf(t, [sql, R], undefined, undefined, { method: 'GET' });
 	assert.deepEqual([r.status, r.loss, r.replies[0].ok], [500, 'unknown', true]);
+});
+
+// #4879 recheck: the last COMMIT of an autocommit-off request fails after a write that got no answer. That write is saved.
+const OURS = { mysql: 'START TRANSACTION', ours: true };
+const COMMIT_FAILURES = [['lost', { lost: 'ETIMEDOUT' }, () => { throw new Error('ETIMEDOUT'); }], ['refused with 1213', { err: 1213 }, () => { throw Object.assign(new Error('deadlock'), { errno: 1213, sqlMessage: 'deadlock' }); }]];
+for (const [how, step, raise] of COMMIT_FAILURES) {
+	for (const [name, statements, lean, loss, status, retry] of [
+		['after a write with no answer', [W, 'SET autocommit=0', OURS, R], [{ lost: 'ETIMEDOUT' }, { ok: true }, { ok: true }, { ok: true }], 'unknown', 500, null],
+		['of a run that only read', ['SET autocommit=0', OURS, R], [{ ok: true }, { ok: true }, { ok: true }], 'none', 503, '5'],
+	]) {
+		// A refused COMMIT of the read-only run: nothing was saved either way.
+		live(`#4879 the last COMMIT ${how} ${name}: x-write-loss ${loss}`, async (t) => {
+			fakeMysql([...lean, step]);
+			const r = await requestOf(t, statements, '../mysql-lean-bridge.js', undefined, { method: 'GET' });
+			assert.deepEqual([r.status, r.loss, r.retry], [status, loss, retry], r.logs.join('\n'));
+		});
+		live(`#4879 mysql2: the last COMMIT ${how} ${name}: x-write-loss ${loss}`, async (t) => {
+			globalThis.__mysql2 = () => ({
+				query: async ({ sql }) => {
+					if (sql === W) throw new Error('ETIMEDOUT');
+					if (sql === 'COMMIT') raise();
+					return [{ affectedRows: 0, insertId: 0 }, undefined];
+				},
+				end: async () => {}, destroy: () => {},
+			});
+			const r = await requestOf(t, statements, '../mysql-bridge.js?fake', undefined, { method: 'GET' });
+			assert.deepEqual([r.status, r.loss, r.retry], [status, loss, retry], r.logs.join('\n'));
+		});
+	}
+}
+// One fault is enough on mysql2: the connection is gone at the end of the run, so the COMMIT cannot go out.
+live('#4879 mysql2: a write with no answer in a run with autocommit off, and no COMMIT can go out: unknown', async (t) => {
+	let dead = false;
+	globalThis.__mysql2 = () => ({
+		query: async ({ sql }) => {
+			if (dead) throw Object.assign(new Error("Can't add new command when connection is in closed state"), { fatal: true });
+			if (sql === W) { dead = true; throw new Error('ETIMEDOUT'); }
+			return [{ affectedRows: 0, insertId: 0 }, undefined];
+		},
+		end: async () => {}, destroy: () => {},
+	});
+	const r = await requestOf(t, ['SET autocommit=0', OURS, W], '../mysql-bridge.js?fake');
+	assert.deepEqual([r.status, r.loss], [500, 'unknown'], r.logs.join('\n'));
+});
+
+// #4879 recheck: a refused statement of a list or of DDL can have saved a part. A refused row write cannot.
+const FAILED_SAVES = ['CREATE OR REPLACE TABLE wp_x (a int)', 'ALTER TABLE wp_x ADD b int', 'DROP TABLE wp_a, wp_b', 'TRUNCATE wp_x', 'RENAME TABLE a TO b, c TO d', 'SET #c\nSTATEMENT max_statement_time=1 FOR CALL wp_p()', 'SET /*M! STATEMENT x=1 FOR */ @a = 1', 'CALL wp_p()'];
+const FAILED_SAVES_NOTHING = [W, 'INSERT INTO wp_x VALUES (1)', 'DELETE FROM wp_x', 'REPLACE INTO wp_x VALUES (1)', 'SET @a = 1', 'SET #c\n@a = 1', 'SET SESSION sql_mode = \'\'', R];
+live('#4879 which failed statements can have saved something', async () => {
+	const { savesWhenFailed } = await import('../mysql-fault.mjs');
+	for (const sql of FAILED_SAVES) assert.equal(savesWhenFailed(sql), true, sql);
+	for (const sql of FAILED_SAVES_NOTHING) assert.equal(savesWhenFailed(sql), false, sql);
+});
+for (const [sql, loss, status] of [['DROP TABLE wp_a, wp_b', 'unknown', 500], [W, 'none', 503]]) {
+	live(`#4879 a refused "${sql}", then a lost read: x-write-loss ${loss}`, async (t) => {
+		fakeMysql([{ err: 1051 }, { lost: 'ETIMEDOUT' }]);
+		const r = await requestOf(t, [sql, R]);
+		assert.deepEqual([r.status, r.loss], [status, loss]);
+	});
+}
+
+live('#4879 the SQLite pragma patterns read a long run of spaces in linear time', async () => {
+	const { savesWhenAcknowledged } = await import('../mysql-fault.mjs');
+	const gap = ' '.repeat(4000);
+	for (const sql of [`PRAGMA cache_size${gap}!=1`, `PRAGMA cache_size(${gap}!`, `PRAGMA table_info(x)${gap}!`]) {
+		const at = performance.now();
+		assert.equal(savesWhenAcknowledged(sql), true);
+		assert.ok(performance.now() - at < 500, `${sql.slice(0, 24)}: ${Math.round(performance.now() - at)} ms`);
+	}
+});
+live('#4879 an error inside the classifiers gives the cautious answer', async () => {
+	const { savesWhenFailed, stillClean, txnAfter } = await import('../mysql-fault.mjs');
+	const broken = { toString() { throw new RangeError('Maximum call stack size exceeded'); } };
+	assert.equal(savesWhenFailed(broken), true);
+	assert.equal(stillClean(true, broken, true), false);
+	assert.deepEqual(txnAfter(broken, { open: true, manual: false }), { open: true, manual: false });
+});
+
+// #4879 recheck: on the direct path the guard answers a lost connection itself, so it must know of the earlier saves.
+live('#4877 direct: an earlier statement that the server ran or partly kept makes a later lost connection unknown', async () => {
+	const real = await import('../mysql-lean-bridge.js');
+	const { guardMysql } = await import('../mysql-transport.mjs');
+	const ok = wire([0,1,0,2,0,0,0],1);
+	for (const [statements, replies, status, loss] of [
+		[['UPDATE t SET a = 1', 'BEGIN', 'SELECT 1', 'COMMIT'], [ok, ok, ok], 500, 'unknown'],
+		[['DROP TABLE a, b', 'SELECT 1'], [directErr(1051, '42S02')], 500, 'unknown'],
+		[['UPDATE t SET a = 1', 'SELECT 1'], [directErr(1062, '23000')], 503, null],
+		[['SELECT 2', 'BEGIN', 'SELECT 1', 'COMMIT'], [ok, ok, ok], 503, null],
+	]) {
+		fakeDirect(hello(), [wire([0,1,0,2,0,0,0],3), ...replies]);
+		try {
+			const res = await guardMysql(directSite, async () => {
+				for (const mysql of statements) await real.mysqlQuery(directSite, { mysql });
+				return new Response('unexpected');
+			});
+			assert.deepEqual([res.status, res.headers.get('x-write-loss')], [status, loss], statements.join('; '));
+		} finally { await real.mysqlEnd(); real.mysqlReset(); delete globalThis.__leanSocket; }
+	}
 });

@@ -748,9 +748,11 @@ On the MySQL option with Hyperdrive, a write can get no answer: the engine gave 
 
 When a later statement of the request fails, the answer also says `x-write-loss: unknown` if the database accepted an earlier statement that can have saved something. This includes a write, `CREATE`, `ALTER`, `TRUNCATE` and `CALL`. These save nothing by themselves: a read, `BEGIN`, `BEGIN WORK`, `START TRANSACTION`, `SAVEPOINT`, `COMMIT`, `ROLLBACK`, and a `SET` of names, of the isolation level, of a session variable or of a user variable. On the SQLite option, the pragmas that only set the connection also save nothing. The engine counts each other statement and each other form as able to save.
 
-A failed `INSERT`, `UPDATE`, `DELETE` or `REPLACE` does not count, because the database undoes the whole statement. A failed `CALL`, a failed compound statement, and a failed statement of a kind that the engine does not know count, because a part can stay. A table that is not InnoDB, such as MyISAM, can keep a part of a failed write of many rows. The engine does not detect this.
+A failed `INSERT`, `UPDATE`, `DELETE` or `REPLACE` does not count, because the database undoes the whole statement. A failed `CREATE`, `ALTER`, `DROP`, `TRUNCATE` or `RENAME` counts: a database such as MariaDB can keep a part. A failed `CALL`, a failed compound statement, and a failed statement of a kind that the engine does not know count, because a part can stay. A table that is not InnoDB, such as MyISAM, can keep a part of a failed write of many rows. The engine does not detect this.
 
 A statement that the engine did not send does not count. A lost `COMMIT` does not count when the transaction holds only statements that save nothing.
+
+An executable comment (`/*!` or `/*M!`) in a `SELECT`, `VALUES`, `WITH`, `SET`, `BEGIN`, `START` or `EXPLAIN` statement counts as able to save.
 
 The engine reads the text of a statement. It cannot see a write that a stored function in a `SELECT` or in a `SET` makes.
 
