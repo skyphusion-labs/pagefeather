@@ -512,6 +512,25 @@ trait Pf582T {
 			assert.equal(phpRunFailed(got), failed, how + ': ' + String(got.errors).slice(0, 200));
 		}
 	},
+	// pagefeather#4863: php/patch-rebuild-list.py tells a statement sent from inside a running one by the call stack, and
+	// PHP's shutdown code must not look like that: after a fatal or exit() the stack holds no frame of the dead call.
+	async 'shutdown functions after a fatal, out of memory, exit() and a throw see no frame of the dead call'(e) {
+		for (const [how, die] of [
+			['out of memory', 'ini_set("memory_limit", "64M"); str_repeat("x", 500000000);'],
+			['a fatal error', 'pf_no_such_function();'],
+			['exit() in an error handler', 'set_error_handler(function () { exit(0); }); trigger_error("x");'],
+			['an uncaught exception', 'throw new RuntimeException("x");'],
+		]) {
+			const { php } = await boot(e); // a failed runtime is not reused
+			const code = `<?php
+function pf_frames() { $n = 0; foreach (debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS) as $f) { if ("query" === $f["function"]) { $n++; } } return $n; }
+class Pf4863 { function query() { file_put_contents("/tmp/pf4863-live", pf_frames()); ${die} } }
+register_shutdown_function(function () { file_put_contents("/tmp/pf4863-after", pf_frames()); });
+(new Pf4863())->query();`;
+			try { await php.run({ code }); } catch { /* the request fails; its files are what is read */ }
+			assert.deepEqual([php.readFileAsText('/tmp/pf4863-live'), php.readFileAsText('/tmp/pf4863-after')], ['1', '0'], how);
+		}
+	},
 };
 
 // The engine under test: ENGINE_JS and ENGINE_WASM, or the prepared vendor/ engine; ENGINE_EXPECT
