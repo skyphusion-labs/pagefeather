@@ -685,3 +685,13 @@ Check these live dependencies against the round record: the R2 conditional PUT a
 | cf1209-d1-r3, -dbn1, -dbc1 | 2026-12-09 | b-dosql seeds and setup answered 500 | The lazy engine's hot-profile default (#1564) | #2089 |
 | cf1209-a1-r3 | 2026-12-09 | approach A wc: the global setup login timed out (10 s) | Cold isolate boots on PlanetScale (#2083) | Open |
 | v0.3.0 baseline (#1682) | 2026-12-04 | not a failure: the WfP rows ran on the production account | `box-job.sh` sourced `deploy/wfp/reference.env` | #2069 (#2072) |
+
+## A dead exclude row (#5140)
+
+Before each suite run, `vps-run.sh` lists every test of the pinned suite with all filters off and reads every row of the
+exclude list against it, also the rows of the other tiers. A row that matches no test stops the arm (exit 3). The arm is
+"not measured", and the job log names the row (`arm <arm> dead exclude row: ...`). A list that does not load, or that
+holds no test, is a different error. No test count and no result changes.
+
+After a suite pin moves, correct each row that the check names: find the new file or title of the test, and keep the row
+only if the test still fails on stock for a reason that is not ours.

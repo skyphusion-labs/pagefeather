@@ -3340,6 +3340,10 @@ R=$T/bl-dead; bl_root "$R" 9; bl_body "$R"; run "$R" "$here/box-job.sh" "BOXLOG_
 ok "BL10: a dead endpoint: the job rc and the shipped file names are those of the live run (the stream never changes a verdict)" "$([ "$(cat "$R/rc")" = "$BLRC_LIVE" ] && [ "$(ls "$R/out" | sort | tr '\n' ' ')" = "$(ls "$T/bl-live/out" | sort | tr '\n' ' ')" ] && echo 0 || echo 1)"
 R=$T/bl-off; bl_serve off; bl_root "$R" "$BLPORT" no; bl_body "$R"; run "$R" "$here/box-job.sh" "BOXLOG_TEST_BASE=http://127.0.0.1:$BLPORT"
 ok "BL11: no BOXLOG_TOKEN: no shipper, one log line saying so, nothing on the wire, the same rc" "$([ ! -s "$BLWIRE" ] && grep -q 'boxlog: BOXLOG_TOKEN and BOXLOG_URL are not both in creds.env: the log stream is off' "$R/stream.spool" && [ "$(cat "$R/rc")" = "$BLRC_LIVE" ] && echo 0 || echo 1)"
+mkdir -p "$T/dr"; printf 'specs/a.spec.js\nspecs/b.spec.js :: D > t\n' > "$T/dr/dead-rows.txt"
+drout() { ( eval "$(fn "$here/box-job.sh" boxlog_dead_rows)"; log() { echo "$*"; }; boxlog_dead_rows gb "$1" ); }
+ok "#5140: each dead exclude row is one log line with its arm and name; no file is no line" "$([ "$(drout "$T/dr")" = "$(printf 'arm gb dead exclude row: specs/a.spec.js\narm gb dead exclude row: specs/b.spec.js :: D > t')" ] && [ -z "$(drout "$T/nodr")" ] && echo 0 || echo 1)"
+ok "#5140: the arm runner logs the dead rows after a run that stopped with 3" "$(grep -qF '[ $rx != 3 ] || boxlog_dead_rows "$label" "$R"' "$here/box-job.sh" && echo 0 || echo 1)"
 mkdir -p "$T/bl-key"; printf 'BOXLOG_TOKEN=%s\nBOXLOG_URL=https://x.example\n' "$BLTOK" > "$T/bl-key/creds.env"
 ok "BL12: creds_keys_check allows BOXLOG_TOKEN and BOXLOG_URL, and still refuses another key" "$( ( ROOT=$T/bl-key; eval "$(fn "$here/box-job.sh" creds_keys_check)"; creds_keys_check >/dev/null 2>&1 || exit 1; echo 'EVIL_KEY=1' >> "$ROOT/creds.env"; creds_keys_check >/dev/null 2>&1 && exit 1; exit 0 ) && echo 0 || echo 1)"
 ok "BL13: load_creds never sources BOXLOG_*: the bearer is not in any child process environment" "$(grep -qF 'MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD|BOXLOG_)' "$here/box-job.sh" && echo 0 || echo 1)"

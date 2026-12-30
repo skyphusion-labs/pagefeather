@@ -155,6 +155,22 @@ each_name() {
   [ "$i" = "$n" ] || echo "vps-run: $((n - i)) names did not start"
   return "$all"
 }
+# #5140: a row of the exclude list that matches no test of the pinned suite is a STOP. Playwright lists every test with
+# every filter off (also the tier's own), then runner.py reads each row against that list. No test runs and no site is needed.
+# A dead row or an unreadable list is exit 3: the arm is "not measured". No count and no result changes.
+check_exclude_rows() {
+  x python3 -I "$here/runner.py" list-config --suite "$suite" --suite-dir "$src/$e2e"
+  local list=$run/list.json
+  case $list in /*) ;; *) list=$PWD/$list ;; esac   # Playwright reads a relative name against the config folder
+  x rm -f "$list" "$run/dead-rows.txt"
+  local -x PLAYWRIGHT_JSON_OUTPUT_NAME=$list   # the JSON reporter writes here, so stdout stays for errors only
+  case "$suite" in
+    wc|wc-api|wc-cpt) in_dir "$src/plugins/woocommerce" pw pnpm exec playwright test --config=tests/e2e/pf-list.config.mjs --list --reporter=json ;;
+    gb) in_dir "$src/$e2e" pw npx playwright test --config=pf-list.config.mjs --list --reporter=json ;;
+    *) in_dir "$src" pw npx playwright test --config="$e2e/pf-list.config.mjs" --list --reporter=json ;;
+  esac || { echo "vps-run: STOP: the test list command failed, so the exclude rows were not checked (#5140)" >&2; exit 3; }
+  x python3 -I "$here/runner.py" check-excludes --suite "$suite" --list "$list" --dead-out "$run/dead-rows.txt" || exit 3
+}
 playwright() { # dir config: run Playwright with OUR wrapper config (exclusions, one worker, JSON report)
   local d=$1
   local -a specs=() names=() greps=()
@@ -201,6 +217,7 @@ playwright() { # dir config: run Playwright with OUR wrapper config (exclusions,
     echo "vps-run: BROWSER RUN (Cloudflare, hosted Chromium over CDP), workers ${PF_WORKERS:-1}"
   fi
   x python3 -I "$here/runner.py" config --suite "$suite" --suite-dir "$src/$e2e" --run-dir "$run" ${pf_stock:+--stock} ${PF_TIER:+--tier "$PF_TIER"} ${PF_RECORDING:+--recording "$PF_RECORDING"}
+  check_exclude_rows
   case "$suite" in
     wc|wc-api|wc-cpt) # Two phases, so the login is asserted BEFORE any test (lead ruling): the setup projects
         # (global authentication, site setup; install wc is dropped in pf-conformance.config.mjs),
