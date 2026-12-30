@@ -2,8 +2,9 @@
 // and "remove" (#4692).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +17,12 @@ import { runManage } from '../install/command.mjs';
 import { SCHEMA_VERSION } from '../schema.mjs';
 import { sqliteDriver } from '../sqlite.mjs';
 import { managementStore, newClaimId } from '../store.mjs';
+
+// The tests run thousands of commands, and each command flushes its record and its copies to the disk (#5153).
+// No test reads what is on the disk after a power loss, so a flush here does not wait for the disk. A file
+// descriptor that is not open still gives an error. This has an effect in Node only: Deno does not see it.
+fs.fsyncSync = fd => { fs.fstatSync(fd); };
+syncBuiltinESMExports();
 
 export const oldSchema = version => readFileSync(new URL(`./schema-v${version}.sql`, import.meta.url), 'utf8');
 export const environments = { cloudflare: { CLOUDFLARE_API_TOKEN: 'fixture-account-key', CLOUDFLARE_ACCOUNT_ID: 'fixture-account' },
@@ -32,8 +39,15 @@ async function freePort() {
   return port;
 }
 
-// The name of a copy has the second in it, and a copy is never replaced.
-export const nextSecond = () => new Promise(done => setTimeout(done, 1100));
+// The name of a copy has the second in it, and a copy is never replaced. The clock of the tests goes ahead, so
+// that no test waits for the next second (#5153).
+const RealDate = Date;
+let ahead = 0;
+globalThis.Date = class extends RealDate {
+  constructor(...args) { if (args.length) super(...args); else super(RealDate.now() + ahead); }
+  static now() { return RealDate.now() + ahead; }
+};
+export const nextSecond = async () => { ahead += 1100; };
 
 // A complete install of this package, whose store is then replaced by one of an older version.
 export async function fixture(host, version, body, { seed = '', writer, older = {} } = {}) {
