@@ -900,7 +900,7 @@ On approach A (external MySQL) there is no token. `wp cache flush`, WP-CLI, the 
 
 ## Database move checks row counts (#2374)
 
-The move from the built-in database to MySQL compares row counts. It has no per-table content digest. Equal counts do not catch a changed value, such as a rounded large integer or a TEXT value that is not valid UTF-8. The copy to MySQL changes such a value. The JSON export uses JavaScript numbers, which cannot represent every integer above 2^53 - 1 exactly.
+The move from the built-in database to MySQL compares row counts. It has no per-table content digest. Equal counts do not catch a changed value, such as a rounded large integer or a TEXT value that is not valid UTF-8. The copy to MySQL stops at such a TEXT value and names it. The JSON export uses JavaScript numbers, which cannot represent every integer above 2^53 - 1 exactly.
 
 ## A database import does not check foreign keys (#5196)
 
@@ -912,13 +912,20 @@ The export of the built-in database (`/_dbexport`) and of D1 keeps the bytes of 
 
 - The copy of the built-in database to MySQL (`/_mysqlexport`, and the snapshot mode of `dosql-to-mysqldump.py`) stops and names the table and the column. A MySQL `utf8mb4` column cannot hold such bytes.
 - `dbmove-file.py from-sqlite` stops with an error.
+- A Bunny Database cannot return such a value: the request that reads it fails, and so do the later statements of the same request. The import to Bunny Database stops before the load and names the table, the column and the rowid.
 - An older `options-diff.py` can report no change when two such values have the same length.
 
 The export stops when a table name, a column name or a default text holds such bytes.
 
-The copy out of a Bunny Database keeps the bytes of a TEXT value. This was tested with a stand-in, not with a Bunny Database.
+The copy out of a Bunny Database keeps the bytes of a TEXT value. This was tested with a real Bunny Database on 2026-12-30 (#5166).
 
 The export reads a row with such a value, or with a stored U+FFFD, a second time, so a table with many of them takes longer. When rows of the D1 database change between the two reads, the export can stop; run it again.
+
+## The import to D1 or Bunny Database and foreign keys (#5197)
+
+Both databases keep foreign keys on. The import of an SQLite file stops before the load when a row points to a row that does not exist, and names the table and the rowid.
+
+The import to D1 can still fail when a table that has a foreign key is older in the file than the table that it points to. The import to Bunny Database does not have this limit.
 
 ## A path with `..` under uploads is refused (#4949)
 

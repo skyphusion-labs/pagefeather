@@ -189,6 +189,53 @@ def sql_term(v):
         return f"CAST(X'{stored.hex()}' AS TEXT)"
 
 
+def stored_columns(con, table):
+    """The columns that hold a value of their own: not a generated column."""
+    return [col for col in con.execute(f"PRAGMA table_xinfo({quoted(table)})") if not col[6]]
+
+
+def rowid_name(con, table, columns):
+    """The name that reads the rowid of `table`, or None."""
+    if con.execute("SELECT wr FROM pragma_table_list WHERE schema='main' AND name=?", (table,)).fetchone()[0]:
+        return None
+    used = {col[1].lower() for col in columns}
+    return next((key for key in ("rowid", "_rowid_", "oid") if key not in used), None)
+
+
+def check_parents(con, counts):
+    """D1 and Bunny Database keep foreign keys on, so they refuse a row with no parent. Say so before the load
+    (pagefeather#5197). A table with no row is not checked: a key that SQLite cannot check does not stop its load."""
+    for name, rows in counts.items():
+        if not rows:
+            continue
+        try:
+            broken = con.execute(f"PRAGMA foreign_key_check({quoted(name)})").fetchone()
+        except sqlite3.OperationalError as error:
+            raise ValueError(f"table {name}: SQLite cannot check its foreign keys: {error}") from None
+        if broken:
+            where = f"table {name}" if broken[1] is None else f"table {name}, rowid {broken[1]}"
+            raise ValueError(f"{where}: the row points to a row of table {broken[2]} that does not exist. "
+                             "Repair or delete such rows, then run the command again.")
+
+
+def check_utf8(con, counts):
+    """A Bunny Database fails a request that returns a TEXT value that is not UTF-8 (pagefeather#5222). The value
+    is never printed."""
+    for name in counts:
+        columns = [col for col in con.execute(f"PRAGMA table_xinfo({quoted(name)})") if col[6] != 1]
+        key = rowid_name(con, name, columns)
+        selected = ",".join([quoted(key) if key else "NULL"] + [
+            f"CASE WHEN typeof({quoted(col[1])}) = 'text' THEN {quoted(col[1])} END" for col in columns])
+        for row in stored_rows(con, f"SELECT {selected} FROM {quoted(name)}"):
+            for col, value in zip(columns, row[1:]):
+                try:
+                    (value or b"").decode("utf-8")
+                except UnicodeDecodeError:
+                    where = f"table {name}, column {col[1]}" + (f", rowid {row[0]}" if key else "")
+                    raise ValueError(f"{where}: a TEXT value is not valid UTF-8, and a Bunny Database cannot "
+                                     "return it. Repair the value, then run the command again.") from None
+
+
 def statements(con, schema):
     tables = [(name, ddl) for kind, name, _, ddl in schema if kind == "table"]
     for _, ddl in tables:
@@ -200,7 +247,7 @@ def statements(con, schema):
     for row in early:
         yield row[3]
     for name, _ in tables:
-        cols = [quoted(col[1]) for col in con.execute(f"PRAGMA table_xinfo({quoted(name)})") if not col[6]]
+        cols = [quoted(col[1]) for col in stored_columns(con, name)]
         expressions = [
             f"CASE WHEN typeof({col}) = 'text' AND instr({col}, char(0)) > 0 "
             f"THEN 'CAST(X''' || hex({col}) || ''' AS TEXT)' "
@@ -255,6 +302,7 @@ def load_d1(con, schema, counts, config, database, check_only=False):
             raise ValueError("D1 query did not succeed")
         return [row for group in result for row in group["results"]]
 
+    check_parents(con, counts)
     if select(EMPTY_QUERY) != [{"n": 0}]:
         raise ValueError("D1 import needs an empty destination database")
     if check_only:
@@ -319,9 +367,20 @@ class BunnyPipeline:
             result = json.load(response)
         self.baton = result.get("baton")
         replies = result["results"]
-        if len(replies) != len(calls) or any(reply["type"] != "ok" for reply in replies):
-            raise ValueError("Bunny rejected a SQLite transfer statement")
+        failed = next((reply for reply in replies if reply["type"] != "ok"), None)
+        if failed is not None or len(replies) != len(calls):
+            raise ValueError("Bunny rejected a SQLite transfer statement" + self.reason(failed))
         return [reply["response"]["result"]["rows"] for reply in replies if reply["response"]["type"] == "execute"]
+
+    def reason(self, reply):
+        """The error text of a failed reply, without the token and without any part of a statement."""
+        text = ((reply or {}).get("error") or {}).get("message")
+        if not isinstance(text, str) or not text:
+            return ""
+        text = text.replace(self.token, "(token)")
+        # SQLite quotes a part of the statement in these two messages, and that part can be a value.
+        text = re.sub(r"(near|unrecognized token:) .*", r"\1 (part of the statement left out)", text, flags=re.S)
+        return ": " + " ".join(text.split())[:300]
 
     def rollback(self):
         if self.baton:
@@ -333,13 +392,17 @@ class BunnyPipeline:
 
 def load_bunny(con, schema, counts, endpoint, credential, check_only=False):
     pipeline = BunnyPipeline(endpoint, credential)
+    check_utf8(con, counts)
+    check_parents(con, counts)
     if check_only:
         if pipeline((EMPTY_QUERY,), close=True)[0][0][0]["value"] != "0":
             raise ValueError("Bunny import needs an empty destination database")
         return
     try:
-        results = pipeline(("BEGIN IMMEDIATE", EMPTY_QUERY))
-        if not pipeline.baton or results[1][0][0]["value"] != "0":
+        # The rows go in table by table, so a child table can come before its parent. The keys are checked at the
+        # commit and stay on (pagefeather#5197).
+        results = pipeline(("BEGIN IMMEDIATE", "PRAGMA defer_foreign_keys=ON", EMPTY_QUERY))
+        if not pipeline.baton or results[2][0][0]["value"] != "0":
             raise ValueError("Bunny import needs an empty destination database")
         group, size = [], 0
         for statement in statements(con, schema):
@@ -382,14 +445,12 @@ def bunny_value(item):
 
 def copy_bunny_table(pipeline, con, table):
     name = quoted(table)
-    columns = [col for col in con.execute(f"PRAGMA table_xinfo({name})") if not col[6]]
+    columns = stored_columns(con, table)
     column_sql = ",".join(quoted(col[1]) for col in columns)
     primary = [col[1] for col in sorted(columns, key=lambda col: col[5]) if col[5]]
-    without_rowid = con.execute("SELECT wr FROM pragma_table_list WHERE type='table' AND name=?",
-                                (table,)).fetchone()[0]
-    if not without_rowid:
-        used = {col[1].lower() for col in columns}
-        primary = [key for key in ("rowid", "_rowid_", "oid") if key not in used][:1]
+    if not con.execute("SELECT wr FROM pragma_table_list WHERE type='table' AND name=?", (table,)).fetchone()[0]:
+        key = rowid_name(con, table, columns)
+        primary = [key] if key else []
     if not primary:
         raise ValueError(f"{table}: could not find a stable key for exporting Bunny rows")
     keys = ",".join(map(quoted, primary))

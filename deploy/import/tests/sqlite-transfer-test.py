@@ -209,6 +209,115 @@ class TransferTest(unittest.TestCase):
                     loaded.execute(item["sql"], item.get("params", []))
             check(loaded)
 
+    def make(self, sql):
+        path = self.root / "made.sqlite"
+        path.unlink(missing_ok=True)
+        with closing(sqlite3.connect(path)) as con:
+            con.executescript(sql)
+        con = transfer.readonly(path)
+        self.addCleanup(con.close)
+        schema = transfer.inventory(con)
+        return con, schema, transfer.rows_per_table(con, [row[1] for row in schema if row[0] == "table"])
+
+    def test_bunny_loads_a_child_table_that_comes_before_its_parent(self):
+        # pagefeather#5197.
+        source = self.make("CREATE TABLE chi (id INTEGER PRIMARY KEY, par INTEGER REFERENCES par (id));"
+                           "CREATE TABLE par (id INTEGER PRIMARY KEY);"
+                           "INSERT INTO par VALUES (1); INSERT INTO chi VALUES (7, 1);")
+        target = sqlite3.connect(":memory:", isolation_level=None)
+        self.addCleanup(target.close)
+        target.execute("PRAGMA foreign_keys=ON")
+
+        class Pipeline:
+            baton = "active"
+
+            def __init__(self, *_args):
+                pass
+
+            def __call__(self, sql=(), close=False):
+                results = []
+                for statement in sql:
+                    cursor = target.execute(statement)
+                    results.append([[{"type": "text", "value": str(v)} for v in row] for row in cursor])
+                return results
+
+            def rollback(self):
+                target.execute("ROLLBACK")
+
+        with patch.object(transfer, "BunnyPipeline", Pipeline):
+            transfer.load_bunny(*source, "endpoint", "token")
+        self.assertFalse(target.in_transaction)
+        self.assertEqual(target.execute("SELECT id, par FROM chi").fetchall(), [(7, 1)])
+        self.assertEqual(target.execute("PRAGMA foreign_keys").fetchone(), (1,))
+
+    def test_a_row_with_no_parent_stops_the_load_before_any_request(self):
+        # pagefeather#5197.
+        keys = "CREATE TABLE par (id INTEGER PRIMARY KEY); CREATE TABLE chi (id INTEGER PRIMARY KEY, par REFERENCES par);"
+        cases = [(keys + "INSERT INTO chi VALUES (7, 9);", "table chi, rowid 7: .* table par "),
+                 ("CREATE TABLE par (id INTEGER PRIMARY KEY);"
+                  "CREATE TABLE chi (k TEXT PRIMARY KEY, par REFERENCES par) WITHOUT ROWID;"
+                  "INSERT INTO chi VALUES ('a', 9);", "table chi: .* table par "),
+                 ("CREATE TABLE par (code); CREATE TABLE chi (code REFERENCES par (code));"
+                  "INSERT INTO chi VALUES ('a');", "table chi: SQLite cannot check its foreign keys")]
+
+        def no_request(*_args, **_kwargs):
+            raise AssertionError("a request was sent")
+
+        for sql, message in cases:
+            source = self.make(sql)
+            for check_only in (True, False):
+                with patch.object(transfer, "d1", no_request):
+                    with self.assertRaisesRegex(ValueError, message):
+                        transfer.load_d1(*source, "wrangler.toml", "test-d1", check_only)
+                with patch.object(transfer, "BunnyPipeline", lambda *_args: no_request):
+                    with self.assertRaisesRegex(ValueError, message):
+                        transfer.load_bunny(*source, "endpoint", "token", check_only)
+        # A key that SQLite cannot check, on a table with no row, does not stop the load.
+        con, _schema, counts = self.make("CREATE TABLE par (code); CREATE TABLE chi (code REFERENCES par (code));")
+        transfer.check_parents(con, counts)
+
+    def test_a_text_that_is_not_utf8_stops_the_bunny_load(self):
+        # pagefeather#5222.
+        cases = [("CREATE TABLE t (a, b TEXT); INSERT INTO t VALUES (X'ff', 'ok'), ('n' || char(0), CAST(X'736563E9' AS TEXT));",
+                  "table t, column b, rowid 2: a TEXT value is not valid UTF-8"),
+                 ("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID; INSERT INTO t VALUES ('k', CAST(X'736563E9' AS TEXT));",
+                  "table t, column v: a TEXT value is not valid UTF-8"),
+                 ("CREATE TABLE t (rowid, a BLOB, g TEXT AS (CAST(a AS TEXT))); INSERT INTO t VALUES (5, X'736563E9');",
+                  "table t, column g, rowid 1: a TEXT value is not valid UTF-8")]
+
+        def no_request(*_args, **_kwargs):
+            raise AssertionError("a request was sent")
+
+        for sql, message in cases:
+            source = self.make(sql)
+            for check_only in (True, False):
+                with patch.object(transfer, "BunnyPipeline", lambda *_args: no_request):
+                    with self.assertRaisesRegex(ValueError, message) as raised:
+                        transfer.load_bunny(*source, "endpoint", "token", check_only)
+                self.assertNotIn("sec", str(raised.exception))
+                self.assertIs(source[0].text_factory, str)
+
+    def test_a_rejected_statement_shows_the_reason_without_the_token_or_the_sql(self):
+        # pagefeather#5197.
+        token = self.root / "bunny.token"
+        token.write_text("made-token")
+        token.chmod(0o600)
+        pipeline = transfer.BunnyPipeline("https://made.lite.bunnydb.net", token)
+        cases = [("UNIQUE constraint failed: t.a", "statement: UNIQUE constraint failed: t.a$"),
+                 ("bad made-token\nhere", r"statement: bad \(token\) here$"),
+                 ('near "madevalue": syntax error', r"statement: near \(part of the statement left out\)$"),
+                 ('unrecognized token: "\'madevalue"', r"token: \(part of the statement left out\)$"),
+                 (None, "statement$")]
+        for text, expected in cases:
+            replies = [{"type": "ok", "response": {"type": "execute", "result": {"rows": []}}},
+                       {"type": "error", "error": {"message": text}}, {"type": "error", "error": {"message": "later"}}]
+            body = json.dumps({"baton": "b", "results": replies}).encode()
+            with patch.object(pipeline.client, "open", lambda *_args, **_kwargs: io.BytesIO(body)):
+                with self.assertRaisesRegex(ValueError, expected) as raised:
+                    pipeline(("SELECT 1", "SELECT 2", "SELECT 3"))
+            self.assertNotIn("made-token", str(raised.exception))
+            self.assertNotIn("madevalue", str(raised.exception))
+
     def test_d1_statement_limit_applies_before_any_write(self):
         with closing(sqlite3.connect(self.source)) as db, db:
             db.execute("UPDATE wp_posts SET title = ?", ("a'b" * 20_000,))
@@ -239,7 +348,7 @@ class TransferTest(unittest.TestCase):
         with closing(transfer.readonly(self.source)) as fixture:
             schema = transfer.inventory(fixture)
             tables = [row[1] for row in schema if row[0] == "table"]
-            expected = ["BEGIN", "BEGIN IMMEDIATE", "COMMIT", "ROLLBACK", transfer.EMPTY_QUERY, transfer.db_query(tables),
+            expected = ["BEGIN", "BEGIN IMMEDIATE", "PRAGMA defer_foreign_keys=ON", "COMMIT", "ROLLBACK", transfer.EMPTY_QUERY, transfer.db_query(tables),
                         "SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY rowid",
                         "SELECT name, seq FROM sqlite_sequence"]
             expected.extend(transfer.statements(fixture, schema))
