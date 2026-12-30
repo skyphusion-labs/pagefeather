@@ -70,6 +70,34 @@ python3 "$IMP/dbmove-file.py" counts "$T/fx.jsonl" > "$T/counts.json"
 check "dump rows match the SQLite rows" "$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1]))["rows"]; r=json.load(open(sys.argv[2]))["rows"]; print(all(c.get(k)==v for k,v in r.items()))' "$T/counts.json" "$T/report.json")" "True"
 check "blob in the dump" "$(grep -cF -e "\"\$b\":\"AFwnIho=\"" "$T/fx.jsonl" || true)" "1"
 
+# A generated column is in no INSERT, and the rows load into an empty database (pagefeather#5147).
+python3 -I - "$T/gen.sqlite" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.executescript("CREATE TABLE g (a INTEGER, s INTEGER AS (a * 2) STORED, v TEXT AS (a || '!') VIRTUAL, z, t TEXT); INSERT INTO g (a, z, t) VALUES (1, 'x', CAST(x'410042' AS TEXT));")
+con.close()
+PY
+python3 "$IMP/dbmove-file.py" from-sqlite "$T/gen.sqlite" "$T/gen.jsonl" > /dev/null
+check "a generated column: the dump loads and the values are computed again" "$(python3 -I - "$T/gen.jsonl" <<'PY'
+import json, sqlite3, sys
+con = sqlite3.connect(":memory:")
+for line in open(sys.argv[1]):
+    o = json.loads(line)
+    if "sql" in o:
+        con.execute(o["sql"], o.get("params", []))
+print(con.execute("SELECT a, s, v, z, hex(t) FROM g").fetchall())
+PY
+)" "[(1, 2, '1!', 'x', '410042')]"
+# The same table with TEXT that is not UTF-8: the command stops and names the row (pagefeather#5156).
+python3 -I - "$T/gen.sqlite" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("INSERT INTO g (a, t) VALUES (2, CAST(x'41C3' AS TEXT))")
+con.commit()
+con.close()
+PY
+check "a generated column: TEXT that is not UTF-8 stops with the row" "$(python3 "$IMP/dbmove-file.py" from-sqlite "$T/gen.sqlite" "$T/gen-bad.jsonl" 2>&1 >/dev/null || true)" "g row 2: a TEXT value is not UTF-8"
+
 # 5. A wp-content archive: extracted only when it is safe.
 python3 -I - "$T" <<'PY'
 import io, os, sys, tarfile

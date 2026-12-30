@@ -950,3 +950,7 @@ The next media upload, or the cron tick when cron is on, removes a file only whe
 ## Engineering and operator-only limits
 
 Limits that only an engineer or an operator meets (the WP-CLI operator route, a test-seam write, and the provisioning options) are on [Engineering and operator-only limits](../engineering/limits-engineering.md). Each one keeps its issue number and its figures there.
+
+## A backup of a table with a generated column (#5147)
+
+A database export leaves a generated column out of its rows, and the database computes it again at the restore. An export that an earlier release made of such a table does not restore: it stops with `cannot INSERT into generated column`. Export again with this release. Only a database made outside WordPress has such a column.
