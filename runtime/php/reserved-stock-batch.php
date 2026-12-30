@@ -8,8 +8,12 @@
  *   statement has no core hook that can skip it (woocommerce_query_for_reserved_stock only rewrites the text), so
  *   Hyperdrive_WPDB calls skyphusion_reserved_stock_reply() for a SELECT, and this file answers WooCommerce's exact
  *   per-product statement from ONE grouped statement for every product, run on the first one.
- * Exactness: only WooCommerce's own text (the posts form or the HPOS form, with its exact join and where) is answered; any
- *   other text goes to the database as before. The grouped statement has the same join, status, expiry and order exclusion as
+ * Exactness: only WooCommerce's own text (the posts form or the HPOS form, with its join and status condition) is answered;
+ *   any other text goes to the database as before. That includes the text with the own-holds exclusion that
+ *   woocommerce_own_stock_hold_exclusion_threshold_minutes turns on (off by default): it is for one shopper and one product.
+ *   The status condition is not fixed here. WooCommerce 11.4.2 counts six order statuses and a filter,
+ *   woocommerce_reserved_stock_order_statuses, can change them, so the condition goes into the grouped statement as
+ *   WooCommerce wrote it. The grouped statement has the same join, status, expiry and order exclusion as
  *   the per-product one, so a product's answer is the same sum (0 when it has no live hold). The grouped statement goes
  *   straight to the bridge: it leaves no wpdb state (last_result, last_query) and prints no database error. A failed one
  *   sends the rest of the request back to one statement per product.
@@ -43,18 +47,17 @@ function skyphusion_reserved_stock_note( $sql ) {
 /** The parts of WooCommerce's per-product statement, or null when the text is not exactly that. */
 function skyphusion_reserved_stock_parts( $sql ) {
 	$q  = trim( preg_replace( '/\s+/', ' ', (string) $sql ) );
-	$re = '/^SELECT COALESCE\( SUM\( stock_table\.`stock_quantity` \), 0 \) FROM ([A-Za-z0-9_]+) stock_table LEFT JOIN ([A-Za-z0-9_]+) (posts|orders) ON stock_table\.`order_id` = (?:posts\.ID|orders\.id) WHERE (?:posts\.post_status|orders\.status) IN \( \'wc-checkout-draft\', \'(wc-pending|pending)\' \) AND stock_table\.`expires` > NOW\(\) AND stock_table\.`product_id` = (\d{1,18}) AND stock_table\.`order_id` != (\d{1,18})$/';
+	$re = '/^SELECT COALESCE\( SUM\( stock_table\.`stock_quantity` \), 0 \) FROM ([A-Za-z0-9_]+) stock_table LEFT JOIN ([A-Za-z0-9_]+) (posts|orders) ON stock_table\.`order_id` = (?:posts\.ID|orders\.id) WHERE (\( (?:posts\.post_status|orders\.status) IN \( \'[\w-]+\'(?:, \'[\w-]+\')* \) OR (?:posts\.post_status|orders\.status) IN \( \'[\w-]+\'(?:, \'[\w-]+\')* \) \)|(?:posts\.post_status|orders\.status) IN \( \'[\w-]+\'(?:, \'[\w-]+\')* \)) AND stock_table\.`expires` > NOW\(\) AND stock_table\.`product_id` = (\d{1,18}) AND stock_table\.`order_id` != (\d{1,18})$/';
 	if ( ! preg_match( $re, $q, $m ) ) {
 		return null;
 	}
-	$posts = 'posts' === $m[3];
-	if ( $posts !== ( false !== strpos( $q, 'posts.ID' ) ) ) {
+	if ( ( 'posts' === $m[3] ) !== ( false !== strpos( $q, 'posts.ID' ) ) ) {
 		return null; // the join alias and its condition must agree.
 	}
 	return array(
 		'table'   => $m[1],
-		'join'    => $m[2] . ' ' . $m[3] . ' ON stock_table.`order_id` = ' . ( $posts ? 'posts.ID' : 'orders.id' ),
-		'where'   => ( $posts ? 'posts.post_status' : 'orders.status' ) . " IN ( 'wc-checkout-draft', '" . $m[4] . "' )",
+		'join'    => $m[2] . ' ' . $m[3] . ' ON stock_table.`order_id` = ' . ( 'posts' === $m[3] ? 'posts.ID' : 'orders.id' ),
+		'where'   => $m[4],
 		'product' => (int) $m[5],
 		'exclude' => (int) $m[6],
 	);
