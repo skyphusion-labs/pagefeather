@@ -200,6 +200,33 @@ for (const [name, ended, sent] of [['after its run ended closes no frame and is 
 		}
 	});
 }
+// A non-blocking request. Outside an object it is queued and outlives its run; inside one it is awaited, as a blocking one.
+for (const [name, inObject, sent] of [['a queued POST whose run number changed in the lookup is still sent', false, 1], ['inside an object the same POST is not sent', true, 0]]) {
+	test(`#5048: ${name}`, async () => {
+		const realFetch = globalThis.fetch;
+		const points = [];
+		const held = [];
+		let posts = 0;
+		const ctx = { bootOrigin: 'https://site.example', env: { HTTP_ALLOW_HOSTS: '*' }, oc: { ocCtx: { inObject, waitUntil: (p) => held.push(p) } }, dbState: inObject ? { sqlDb: {}, undoLog: { commitPoint: (db, kind) => points.push(kind) } } : {}, stats: { httpCalls: 0, httpMs: 0 }, ovHeld: 0, runEpoch: 0 };
+		globalThis.fetch = async (input) => {
+			const u = new URL(input);
+			if (u.hostname !== 'cloudflare-dns.com') { posts++; return new Response('ok'); }
+			ctx.runEpoch = 1;
+			const a = u.searchParams.get('type') === 'A' ? [{ type: 1, data: '104.21.1.1', TTL: 60 }] : [];
+			return new Response(JSON.stringify({ Status: 0, Answer: a }), { headers: { 'content-type': 'application/dns-json' } });
+		};
+		try {
+			await quiet(async () => {
+				const r = await httpOp({ url: `https://queued-${sent}.example/x`, method: 'POST', safe: true, blocking: false }, ctx);
+				assert.equal(!!r.queued, !inObject);
+				await Promise.all(held);
+			});
+			assert.deepEqual([posts, points.length, ctx.runEpoch], [sent, 0, 1]);
+		} finally {
+			globalThis.fetch = realFetch;
+		}
+	});
+}
 test('#5048: the engine gives the HTTP bridge the run number', () => {
 	assert.match(engineSrc(), /const httpContext = \{[\s\S]{0,400}?get runEpoch\(\) \{ return runEpoch; \},/);
 });

@@ -201,7 +201,8 @@ async function httpOpRun(op, ctx) {
 	const beforeSend = () => {
 		if (!pointOwed) return;
 		// #5048: the run was ended in a wait. The open frame is the next run's now: close nothing and send nothing.
-		if (ctx.runEpoch !== epoch) throw new Error('the run was ended, so the request was not sent');
+		// Not for a queued request (discard): PHP was told it is queued, it outlives its run by design, and it has no frame.
+		if (!op.discard && ctx.runEpoch !== epoch) throw new Error('the run was ended, so the request was not sent');
 		pointOwed = false;
 		if (!dbState.undoLog || !dbState.sqlDb) return;
 		try {
