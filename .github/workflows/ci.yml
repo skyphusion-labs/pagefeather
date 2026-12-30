@@ -1154,6 +1154,9 @@ jobs:
       - name: SQLite driver, LAST_INSERT_ID() and LAST_INSERT_ID(expr) as MySQL (pagefeather#5091)
         # $wpdb, the patched driver, D1_PDO and db-bridge.mjs, on the pinned class-wpdb.php fetched above.
         run: WPDB="$RUNNER_TEMP/wp-includes/class-wpdb.php" REQUIRE_REAL_WPDB=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-last-insert-id.test.mjs
+      - name: SQLite driver, CREATE TEMPORARY TABLE is refused before anything is written (pagefeather#5165)
+        # $wpdb, the patched driver, D1_PDO and db-bridge.mjs, on the pinned class-wpdb.php fetched above.
+        run: WPDB="$RUNNER_TEMP/wp-includes/class-wpdb.php" REQUIRE_REAL_WPDB=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-temp-table.test.mjs
   ci-rest-a4:
     # Steps 93 to 217: the b-dosql, load-test and cron steps (#2635). About 5.5 min (step medians, as above).
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}

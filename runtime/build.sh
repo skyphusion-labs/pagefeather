@@ -156,6 +156,8 @@ python3 php/patch-delete-alias.py "$wp/wp-content/plugins/sqlite-database-integr
 python3 php/patch-upsert-noop.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5091: LAST_INSERT_ID() and the upsert and counter forms of LAST_INSERT_ID(expr).
 python3 php/patch-last-insert-id.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# pagefeather#5165: a temporary table is refused with a clear error before the driver writes anything.
+python3 php/patch-temp-table.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 fi
 cp php/wp-config.php "$wp/"
 
