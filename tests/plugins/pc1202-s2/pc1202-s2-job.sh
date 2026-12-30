@@ -295,6 +295,7 @@ deploy_failed_ok() {
   grep -Eq "${p}the site did not answer 200 after the update|^the new (worker )?build [^ ]+ did not go live in " "$l" || return 1
   if grep -q 'did NOT read back' "$l"; then return 1; fi
   if grep -q 'did not record' "$l"; then return 1; fi
+  if grep -q 'update STOPPED' "$l"; then return 1; fi
   if grep -q 'did not return to' "$l"; then return 1; fi
   if grep -q 'REFUSED' "$l"; then return 1; fi
   if grep -q 'FAILED' "$l"; then return 1; fi
@@ -320,7 +321,7 @@ deploy_edge_unmeasured_ok() {
   [ "$h" = "$n" ] || return 1
   [ "$(grep -c '^FAIL' "$l")" = "$n" ] || return 1
   grep -Eq '^PASS  operator GET /: ' "$l" || return 1
-  if grep -Eq 'ROLLING BACK|REFUSED|did NOT read back|did not record|did not return to|NOT re-deployed|ROLLBACK LEFT' "$l"; then return 1; fi
+  if grep -Eq 'ROLLING BACK|REFUSED|did NOT read back|did not record|did not return to|NOT re-deployed|ROLLBACK LEFT|update STOPPED' "$l"; then return 1; fi
   return 0
 }
 # END edgeunmeasured

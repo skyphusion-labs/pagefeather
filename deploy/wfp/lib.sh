@@ -1254,16 +1254,26 @@ woo_active_for_build() {
 #     IMPORT_CONTENT) and this run has no content input. ALLOW_PLAIN_BUILD=1 replaces them on
 #     purpose. A build id set by hand (BUILD_ID_OVERRIDE) carries no content id; the Store API
 #     refusal still holds there.
-# update_inputs_check <live build id> <Store API code> <woo 0|1> <content inputs 0|1>
+# The recorded build can be older than the live one (#5089: an update that stopped after its upload), so the id that the live
+# site reports is checked too. When that id cannot be read and the entry has no config hash, a plain build is refused.
+# update_inputs_check <recorded build id> <Store API code> <woo 0|1> <content inputs 0|1> [<live build id> <recorded config hash>]
 update_inputs_check() {
-  local live=$1 code=$2 woo=$3 content=$4
+  local recorded=$1 code=$2 woo=$3 content=$4 live=${5-} hash=${6-recorded} which id
   case "$code" in
     200) [ "$woo" = 1 ] || { echo "WooCommerce is active on the live site (Store API 200), but this build would not prime it (WOO_ACTIVE=$woo): the OPcache would ship without WooCommerce and the store would run out of memory on every request (#313). Pass the site's content inputs (IMPORT_PLUGINS with woocommerce) or WOO_ACTIVE=1." >&2; return 2; } ;;
     404) ;;
     *) [ -n "${WOO_ACTIVE:-}" ] || { echo "the Store API check answered $code, neither 200 nor 404, so it cannot tell whether WooCommerce is active: set WOO_ACTIVE=0 or 1" >&2; return 2; } ;;
   esac
-  if [[ "$live" =~ -c[0-9a-f]{8}(-wooprimed)?$ ]] && [ "$content" = 0 ] && [ "${ALLOW_PLAIN_BUILD:-0}" != 1 ]; then
-    echo "the live build $live was made with content inputs (PLUGINS, THEMES or IMPORT_CONTENT), and this run has none: it would ship stock WordPress without the site's theme, plugins and mu-plugins. Pass the same content inputs, or ALLOW_PLAIN_BUILD=1 to drop them on purpose." >&2
+  [ "$content" = 0 ] && [ "${ALLOW_PLAIN_BUILD:-0}" != 1 ] || return 0
+  for which in recorded live; do
+    id=$recorded; [ "$which" = recorded ] || id=$live
+    if [[ "$id" =~ -c[0-9a-f]{8}(-wooprimed)?$ ]]; then
+      echo "the $which build $id was made with content inputs (PLUGINS, THEMES or IMPORT_CONTENT), and this run has none: it would ship stock WordPress without the site's theme, plugins and mu-plugins. Pass the same content inputs, or ALLOW_PLAIN_BUILD=1 to drop them on purpose." >&2
+      return 2
+    fi
+  done
+  if [ -z "$live" ] && [ -z "$hash" ]; then
+    echo "the build id that the live site reports could not be read, and the site map entry has no config hash (an update can have stopped after its upload), so the live build can be one with content inputs. Pass the site's content inputs, or ALLOW_PLAIN_BUILD=1 when the site has none." >&2
     return 2
   fi
 }
@@ -2141,6 +2151,29 @@ site_title_ok() { # site_title_ok <url> <want>
 }
 # Poll the deployed build. Exit 4 if the final probe could not resolve or connect
 # to the host. Other verification failures keep exit 1.
+# build_field <name>: the string value of one field of the JSON object on stdin, or nothing.
+build_field() {
+  python3 -I -c 'import json, sys
+try:
+    value = json.load(sys.stdin).get(sys.argv[1])
+except (ValueError, AttributeError):
+    value = None
+if isinstance(value, str):
+    print(value)' "$1"
+}
+# live_build_once <origin> <token> <kind>: the build id that the live site reports now, one read on the route of the kind.
+# No wait and no /_evict. Nothing (or a failed status) means it could not be read.
+live_build_once() {
+  local text response
+  text=$(printf 'header = "x-spike-token: %s"\n' "$2")
+  if [ "$3" = a ]; then
+    response=$(curl_cfg "$text" -s -m 30 "$1/_cron-build" 2>/dev/null) || return 1
+    printf '%s' "$response" | build_field worker
+  else
+    response=$(curl_cfg "$text" -s -m 30 "$1/_build" 2>/dev/null) || return 1
+    printf '%s' "$response" | build_field build
+  fi
+}
 wait_build_probe() { # <origin> <token> <want> <path> <field> <label>
   local t0=$SECONDS b next_evict=${BUILD_EVICT_AFTER:-20} evicted=0 text response curl_rc
   text=$(printf 'header = "x-spike-token: %s"\n' "$2")
@@ -2152,13 +2185,7 @@ wait_build_probe() { # <origin> <token> <want> <path> <field> <label>
     esac
     b=""
     if [ "$curl_rc" = 0 ]; then
-      b=$(printf '%s' "$response" | python3 -I -c 'import json, sys
-try:
-    value = json.load(sys.stdin).get(sys.argv[1])
-except (ValueError, AttributeError):
-    value = None
-if isinstance(value, str):
-    print(value)' "$5")
+      b=$(printf '%s' "$response" | build_field "$5")
     fi
     [ "$b" = "$3" ] && { echo "  $6 $b live after $((SECONDS - t0)) s"; return 0; }
     case "$curl_rc" in

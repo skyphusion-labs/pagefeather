@@ -87,7 +87,7 @@ case "$1" in
         "-raw data_hold") cat "$S/$ws.hold" 2>/dev/null ;;
         "-raw spike_token") printf 'tok-%s' "$ws" ;;
         "-raw r2_endpoint"|"-raw snapshot_token") printf x ;;
-        -json*) echo '{}' ;;
+        -json*) echo '{"admin_password":{"value":"p"},"spike_token":{"value":"s"}}' ;;
         *) echo 'Error: Output not found' >&2; exit 1 ;;
       esac
     fi ;;
@@ -234,11 +234,35 @@ reset
 run site.sh up three
 ok "site.sh up applies in the new site's workspace (covers up only as far as its first apply) (rc $RC)" "$([ "$(says 'no workspace named')" = 0 ] && grep -qE '^site three apply' "$T/tf.log" && echo 1 || echo 0)"
 
+# tfr_init unsets TF_WORKSPACE: init would make the workspace that it names.
+reset
+got=$(env -i "${ENVV[@]}" TF_WORKSPACE=typo bash -c '. "$1"; tfr_init site -input=false >/dev/null' _ "$T/root/deploy/wfp/lib.sh" 2>&1); rc=$?
+ok "tfr_init does not make the workspace of an inherited TF_WORKSPACE (rc $rc)" "$([ "$rc" = 0 ] && grep -qE '^site [a-z]+ init' "$T/tf.log" && ! grep -qx typo "$T/tf/site.ws" && echo 1 || echo 0)"
+
+# site_lock: each way that the lock cannot be made is rc 1 with its reason, and nothing runs.
+lock_err() { # lock_err <home> <words> [PATH entry]
+  got=$(env -i "${ENVV[@]}" HOME="$1" PATH="${3:+$3:}$T/bin:$PATH" bash -c '. "$1"; site_lock one; echo "rc=$?"' _ "$T/root/deploy/wfp/lib.sh" 2>&1)
+  [ "$(printf '%s\n' "$got" | grep -c '^rc=1$')" = 1 ] && printf '%s' "$got" | grep -qF -- "$2"
+}
+: > "$T/home-file"; mkdir -p "$T/home2/.pagefeather/wfp-site-locks/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-one.lock" "$T/nopy"
+printf '#!/bin/sh\nexit 1\n' > "$T/nopy/python3"; chmod +x "$T/nopy/python3"
+ok "site_lock with no HOME says so (rc 1)" "$(lock_err / 'HOME is needed' && echo 1 || echo 0)"
+ok "site_lock that cannot make its folder says so (rc 1)" "$(lock_err "$T/home-file" 'could not be made' && echo 1 || echo 0)"
+ok "site_lock that cannot open its file says so (rc 1)" "$(lock_err "$T/home2" 'could not be opened' && echo 1 || echo 0)"
+ok "site_lock that cannot take the lock says so (rc 1)" "$(lock_err "$T/home" 'could not be taken' "$T/nopy" && echo 1 || echo 0)"
+
+# The check.py step of up.sh reads each site's outputs in that site's workspace.
+reset; mkdir -p "$T/w"
+loop=$(awk '/^  # The site secrets go to check.py/,/done > "\$W\/sites.jsonl"/' "$T/root/deploy/wfp/up.sh")
+got=$(env -i "${ENVV[@]}" bash -c '. "$1"; W=$2; SITES="one two"; eval "$3"' _ "$T/root/deploy/wfp/lib.sh" "$T/w" "$loop" 2>&1)
+ok "up.sh reads the outputs for check.py in each site's workspace" "$([ -n "$loop" ] && [ "$(grep -cE '^site (one one|two two) output -json|^site one output -json|^site two output -json' "$T/tf.log")" = 2 ] && [ "$(grep -c '"admin_password": "p"' "$T/w/sites.jsonl")" = 2 ] && echo 1 || echo 0)"
+
 # A build starts a local server in its own session (runtime/run.sh). It must not keep the site lock: after a kill of the
 # command while the server starts, the server can still run, and the site must not stay locked.
 mkdir -p "$T/root/runtime"; cp "$HERE/../../../runtime/run.sh" "$HERE/../../../runtime/port.sh" "$T/root/runtime/"
 printf '#!/bin/sh\n[ "$1" = dev ] || exit 0\necho $$ > "%s/server.pid"\nexec sleep 120\n' "$T" > "$T/fake-wr"; chmod +x "$T/fake-wr"
 reset; rm -f "$T/server.pid"
+: > "$T/release" # the restore below is not one to hold in its data restore
 env -i "${ENVV[@]}" WR="$T/fake-wr" bash -c '. "$1"; site_lock one || exit 1; bash "$2"; :' _ "$T/root/deploy/wfp/lib.sh" "$T/root/runtime/run.sh" > "$T/bg.out" 2>&1 & bg=$!
 for _ in $(seq 1 200); do [ -s "$T/server.pid" ] && break; sleep 0.1; done
 server=$(cat "$T/server.pid" 2>/dev/null || true)

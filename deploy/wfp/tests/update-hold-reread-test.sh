@@ -47,7 +47,7 @@ __stub() {
     need_ws|ws_enter|valid_site) return 0 ;;
     row_count) echo 1 ;;
     woo_active_for_build) echo 0 ;;
-    store_api_code) echo 200 ;;
+    store_api_code) echo 404 ;;
     media_bucket) echo bkt ;;
     save_rollback_tree) [ -z "${NO_SAVE:-}" ] || return 1; cat "$D/ebuild" ;;
     rollback_deploy_dir|search_on) return 1 ;;
@@ -56,17 +56,22 @@ __stub() {
     *) return 0 ;;
   esac
 }
-curl() { echo 200; }
+curl() { echo "${HOME_CODE:-200}"; }
+# The live site reports the build of the last upload ($D/live), on the route and in the field of its kind.
+curl_cfg() {
+  [ -z "${LIVE_UNREAD:-}" ] || return 7
+  case "$*" in */_build) printf '{"build":"%s"}' "$(cat "$D/live")" ;; */_cron-build) printf '{"worker":"%s"}' "$(cat "$D/live")" ;; esac
+}
 H
 for n in $(grep -hoE '^[a-z_0-9]+\(\)' "$WFP/lib.sh" "$WFP/kind-a.sh" "$WFP/../lib/remote-packs.sh" "$WFP/../lib/provider.sh" "$SITE" | tr -d '()' | sort -u); do
-  case "$n" in update_one_inner|update_hold_same|update_mark_before_upload|update_mark_again|restore_one|update_upload_reasons) continue ;; esac
+  case "$n" in update_one_inner|update_hold_same|update_mark_before_upload|update_mark_again|restore_one|update_upload_reasons|update_inputs_check|content_inputs_set|live_build_once|build_field|curl_cfg) continue ;; esac
   printf '%s() { __stub %s "$@"; }\n' "$n" "$n"
 done
 awk '/^update_hold_same\(\)/,/^}/' "$SITE"
 awk '/^update_mark_before_upload\(\)/,/^}/' "$SITE"
 awk '/^update_mark_again\(\)/,/^}/' "$SITE"
 awk '/^restore_one\(\)/,/^}/' "$SITE"
-awk '/^update_upload_reasons\(\)/,/^}/' "$WFP/lib.sh"
+awk '/^update_upload_reasons\(\)/,/^}/;/^update_inputs_check\(\)/,/^}/;/^content_inputs_set\(\)/;/^live_build_once\(\)/,/^}/;/^build_field\(\)/,/^}/' "$WFP/lib.sh"
 printf '%s\n' "$body"
 } > "$T/h.sh"
 cat > "$T/snapshot.py" <<'PY'
@@ -86,7 +91,7 @@ run() {
   if [ -z "${NEXT:-}" ]; then
     d=$(mktemp -d "$T/r.XXXXXX"); mkdir -p "$d/app/build" "$d/w"
     : > "$d/map"; printf '%s' "${START_STATE:-}" > "$d/state"
-    printf build-A > "$d/ebuild"; printf '%s' "${START_HASH-hash-A}" > "$d/ehash"
+    printf build-A > "$d/live"; printf build-A > "$d/ebuild"; printf '%s' "${START_HASH-hash-A}" > "$d/ehash"
   fi
   : > "$d/calls"; rm -f "$d/unread"
   # The Worker upload: the first deploy of a run is the new build, the second the rollback.
@@ -96,6 +101,7 @@ echo "upload" >> "$CALLS"
 n=$(grep -c '^upload$' "$CALLS")
 point=upload; [ "$n" = 1 ] || point=rbupload
 [ "$n" = 1 ] || [ -z "${RBFAIL:-}" ] || exit 1
+if [ "$n" = 1 ]; then sed 's/.*default "\(.*\)";/\1/' "$APP/build/build-id.js" > "$D/live"; else printf build-A > "$D/live"; fi
 if [ "${HOLD_ON:-}" = "$point" ]; then
   case "${HOLD_IN:-map}" in map) echo other-snap > "$D/map" ;; state) echo other-snap > "$D/state" ;; unread) : > "$D/unread" ;; esac
 fi
@@ -139,7 +145,7 @@ run VERIFY_RC=1
 ok "control: a rollback with no hold restores, re-deploys and applies (rc $RC)" "$([ "$(n '^snapshot dbrestore')" = 1 ] && [ "$(n '^upload$')" = 2 ] && [ "$(n '^tfr site apply')" = 2 ] && [ "$(says STOPPED)" = 0 ] && echo 1 || echo 0)"
 run VERIFY_RC=1 DBRESTORE_RC=1
 ok "control: a failed data restore with no other hold records its own: the hold record apply (rc $RC)" "$([ "$RC" = 3 ] && [ "$(n '^tfr site apply')" = 3 ] && [ "$(says STOPPED)" = 0 ] && echo 1 || echo 0)"
-held() { [ "$RC" = 3 ] && [ "$(n '^tfr site apply')" = 1 ] && [ "$(says 'update STOPPED before the hold record apply')" = 1 ] && [ "$(says 'is NOT recorded')" = 1 ] && [ "$(says 'the hold is recorded')" = 0 ] && echo 1 || echo 0; }
+held() { [ "$RC" = 3 ] && [ "$(n '^tfr site apply')" = 1 ] && [ "$(says 'update STOPPED before the hold record apply')" = 1 ] && [ "$(says 'is NOT in the record of the site')" = 1 ] && [ "$(says 'the hold is recorded')" = 0 ] && echo 1 || echo 0; }
 run VERIFY_RC=1 DBRESTORE_RC=1 HOLD_ON=dbrestore
 ok "a hold set during a failed data restore is not replaced: no hold record apply, exit 3 (rc $RC)" "$(held)"
 ok "...both keys are named as two" "$(says 'TWO recovery keys: other-snap')"
@@ -208,7 +214,7 @@ for k in b-dosql a; do
   ok "kind $k: the second mark fails: the rollback still runs and the command is named (rc $RC)" "$([ "$(n '^upload$')" = 2 ] && [ "$(says 'could NOT be marked again')" = 1 ] && [ "$(says 'FORCE_UPLOAD=1 deploy/wfp/site update shop')" = 1 ] && echo 1 || echo 0)"
   new_uploads "kind $k: record apply and second mark fail" KIND_T=$k
   run KIND_T=$k APPLY_FAIL=2 MARK2_LOST=1 RBREC_LOST=1
-  ok "kind $k: second mark and rollback record apply fail: no claim that the next update uploads (rc $RC)" "$([ "$(says 'the site map entry can name build build-B while the old code runs. From the tree that you want live, run: FORCE_UPLOAD=1')" = 1 ] && [ "$(says 'keeps no config hash')$(says 'may keep no config hash')" = 00 ] && echo 1 || echo 0)"
+  ok "kind $k: second mark and rollback record apply fail: no claim that the next update uploads (rc $RC)" "$([ "$(says 'it can name build build-B while the old code runs. From the tree that you want live, run: FORCE_UPLOAD=1')" = 1 ] && [ "$(says 'keeps no config hash')$(says 'may keep no config hash')" = 00 ] && echo 1 || echo 0)"
   run KIND_T=$k APPLY_FAIL=2 MARK2_LOST=1 HOLD_ON=rbupload
   ok "kind $k: second mark fails, then a hold: the stop names the new build and the command (rc $RC)" "$([ "$(says 'the site map entry can name build build-B. From the tree that you want live, run: FORCE_UPLOAD=1')" = 1 ] && [ "$(says 'keeps no config hash')" = 0 ] && echo 1 || echo 0)"
 done
@@ -233,5 +239,67 @@ run KIND_T=a VERIFY_RC=1 HOLD_ON=rbupload
 ok "kind a: a hold before the rollback record apply stops it (rc $RC)" "$([ "$(n '^upload$')" = 2 ] && [ "$(n '^tfr site apply')" = 1 ] && [ "$(says 'update STOPPED before the rollback record apply')" = 1 ] && [ "$RC" != 0 ] && echo 1 || echo 0)"
 help=$(bash -c "$(awk '/^print_restore_help\(\)/,/^}/' "$WFP/lib.sh"); SITE_KIND=a print_restore_help shop https://h bkt k" 2>&1)
 ok "kind a: the printed help names only the apply that clears the hold" "$(printf '%s' "$help" | grep -qF -- '-var data_hold=' && ! printf '%s' "$help" | grep -qE 'site restore|dbrestore' && echo 1 || echo 0)"
+
+# HOLD_APPLIED=1: a hold that is only in the state is written to the map by each apply of this run, so every later check must
+# know that an apply ran. One case for each apply that no other case covers.
+went_on() { [ "$RC" = "$1" ] && [ "$(says STOPPED)" = 0 ] && [ "$(n '^upload$')" = "$2" ] && echo 1 || echo 0; }
+START_STATE=kept run NO_TOKEN=1
+ok "a state hold written by the snapshot token apply does not stop the update (rc $RC)" "$(went_on 0 1)"
+START_STATE=kept START_HASH= run APPLY_FAIL=1
+ok "...nor one written by the record apply, before the rollback (rc $RC)" "$(went_on 1 2)"
+START_STATE=kept START_HASH= run VERIFY_RC=1 DBRESTORE_RC=1
+ok "...nor one written by the rollback record apply, before the hold record (rc $RC)" "$([ "$(went_on 3 2)" = 1 ] && [ "$(says 'the hold is recorded')" = 1 ] && echo 1 || echo 0)"
+
+# The build that the live site reports (#5089): an update that stopped after its upload leaves a newer build live than the
+# entry records. A plain update must not put stock WordPress over it.
+C=build-B-c1a2b3c4d
+refused() { [ "$RC" = 2 ] && [ "$(n '^upload$')" = 0 ] && [ "$(n '^tfr site apply')" = 0 ] && [ "$(says "$1")" = 1 ] && [ "$(says 'nothing was changed')" = 1 ] && echo 1 || echo 0; }
+passed() { [ "$RC" = 0 ] && [ "$(n '^upload$')" = 1 ] && echo 1 || echo 0; }
+for k in b-dosql a; do
+  run KIND_T=$k PLUGINS=x TREE=$C VERIFY_RC=4
+  ok "kind $k: a content update stops with exit 4 (rc $RC)" "$([ "$RC" = 4 ] && [ "$(cat "$d/live")" = "$C" ] && [ "$(ent)" = build-A/ ] && echo 1 || echo 0)"
+  NEXT=1 run KIND_T=$k TREE=build-A HASH=hash-A
+  ok "kind $k: ...the next plain update is refused for the live build (rc $RC)" "$(refused "the live build $C was made with content inputs")"
+  NEXT=1 run KIND_T=$k PLUGINS=x TREE=$C
+  ok "kind $k: ...and the same content inputs pass (rc $RC)" "$(passed)"
+  run KIND_T=$k PLUGINS=x TREE=$C VERIFY_RC=4; NEXT=1 run KIND_T=$k TREE=build-A HASH=hash-A ALLOW_PLAIN_BUILD=1
+  ok "kind $k: ALLOW_PLAIN_BUILD=1 lets a plain build over it (rc $RC)" "$(passed)"
+  run KIND_T=$k PLUGINS=x TREE=$C VERIFY_RC=4; NEXT=1 run KIND_T=$k TREE=build-A HASH=hash-A LIVE_UNREAD=1
+  ok "kind $k: live id not readable, no recorded hash: a plain build is refused (rc $RC)" "$(refused 'could not be read, and the site map entry has no config hash')"
+  NEXT=1 run KIND_T=$k PLUGINS=x TREE=$C LIVE_UNREAD=1
+  ok "kind $k: ...a run with content inputs is not refused by this (rc $RC)" "$(passed)"
+  run KIND_T=$k LIVE_UNREAD=1
+  ok "kind $k: live id not readable with a recorded hash: as before (rc $RC)" "$(passed)"
+  run KIND_T=$k
+  ok "kind $k: an update of a normal site is unchanged: the live id is read and plain (rc $RC)" "$([ "$(passed)" = 1 ] && [ "$(says 'the live site reports build build-A;')" = 1 ] && echo 1 || echo 0)"
+done
+
+# The log readers of the plugin job (tests/plugins/pc1202-s2) on lines that THIS site printed: a failed rollback record and a
+# stop on the hold are faults of the run, never a plugin result.
+JOB=$WFP/../../tests/plugins/pc1202-s2/pc1202-s2-job.sh
+eval "$(awk '/^# BEGIN deployfail/,/^# END deployfail/;/^# BEGIN edgeunmeasured/,/^# END edgeunmeasured/' "$JOB")"
+dfo() { printf '%s\n' "$1" > "$T/log"; deploy_failed_ok "$T/log" && echo 0 || echo 1; }
+dg() { printf '%s\n' "$1" > "$T/log"; deploy_edge_unmeasured_ok "$T/log" && echo 0 || echo 1; }
+run HOME_CODE=500; clean=$OUT
+ok "control: the log of a clean rollback is a plugin result" "$([ "$(dfo "$clean")" = 0 ] && echo 1 || echo 0)"
+edge='site shop: upload build X (was Y); reason: build changed
+site shop: updated Y -> X
+  worker build X live after 1 s
+PASS  operator GET /: 200
+FAIL  guest GET /: second answer is not a HIT
+site check: FAILED (1)'
+ok "control: the edge-cache log passes" "$([ "$(dg "$edge")" = 0 ] && echo 1 || echo 0)"
+reader_stops() { # reader_stops <label> <words> [VAR=value ...]: the line of that run that holds <words> stops both readers
+  local label=$1 words=$2 line; shift 2
+  run "$@"; line=$(printf '%s\n' "$OUT" | grep -F -- "$words" | head -1)
+  ok "$label: both log readers stop on the real line" "$([ -n "$line" ] && [ "$(dfo "$clean
+$line")" = 1 ] && [ "$(dg "$edge
+$line")" = 1 ] && echo 1 || echo 0)"
+}
+reader_stops "rollback record apply failed" 'the rollback record apply failed' HOME_CODE=500 RBREC_LOST=1
+reader_stops "rollback record apply failed after a failed record" 'the rollback record apply failed' APPLY_FAIL=2 MARK2_LOST=1 RBREC_LOST=1
+reader_stops "a hold before the rollback record apply" 'update STOPPED before the rollback record apply' HOME_CODE=500 HOLD_ON=rbupload
+run HOME_CODE=500 HOLD_ON=rbupload
+ok "...and the whole log of that run is not a plugin result" "$([ "$(dfo "$OUT")" = 1 ] && echo 1 || echo 0)"
 echo "$fails failing check(s)"
 exit "$fails"

@@ -288,10 +288,11 @@ update_one_inner() {
   echo "site $s: remote packs OPCACHE_REMOTE=$OPCACHE_REMOTE SITE_REMOTE=$SITE_REMOTE"
   fi
   # Refuse before any change a build the live site cannot run (#377, lib.sh update_inputs_check).
-  local woo code; woo=$(woo_active_for_build) || return 2
+  local woo code live_id; woo=$(woo_active_for_build) || return 2
   code=$(store_api_code "$ORIGIN")
-  echo "site $s: the live Store API answers $code; this build primes WooCommerce: $woo; content inputs: $(content_inputs_set)"
-  update_inputs_check "${rollback:-}" "$code" "$woo" "$(content_inputs_set)" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
+  live_id=$(live_build_once "$ORIGIN" "$TOK" "$SITE_KIND") || live_id=""  # #5089: the live build can be newer than the recorded one
+  echo "site $s: the live Store API answers $code; the live site reports build ${live_id:-(not readable)}; this build primes WooCommerce: $woo; content inputs: $(content_inputs_set)"
+  update_inputs_check "${rollback:-}" "$code" "$woo" "$(content_inputs_set)" "$live_id" "$live_hash" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
   tree_clean_check || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
   # #1669: BUILD=0 deploys the build staged in $APP/build, as site add does; unset or 1 rebuilds. Refused before any change.
   if [ "${BUILD-}" = 0 ]; then staged_build_check "$SITE_KIND" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }; fi
@@ -527,8 +528,8 @@ update_one_inner() {
       [ "$marked" = 1 ] || entry_says="can name build $new. From the tree that you want live, run: $again"
       if update_hold_same "before the rollback record apply: the old code is re-deployed, and the site map entry $entry_says"; then
         HOLD_APPLIED=1
-        tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$live_build" -var "config_hash=$live_hash" >/dev/null || if [ "$marked" = 1 ]; then echo "site $s: the rollback record apply failed: the site map entry may keep no config hash, and then the next update uploads again" >&2
-          else echo "site $s: the rollback record apply failed: the site map entry can name build $new while the old code runs. From the tree that you want live, run: $again" >&2; fi
+        tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$live_build" -var "config_hash=$live_hash" >/dev/null || if [ "$marked" = 1 ]; then echo "site $s: the rollback record apply failed: the site map entry did not record build $live_build, and it may keep no config hash; then the next update uploads again" >&2
+          else echo "site $s: the rollback record apply failed: the site map entry did not record build $live_build, and it can name build $new while the old code runs. From the tree that you want live, run: $again" >&2; fi
       fi
       if [ "$SITE_KIND" = a ]; then
         kind_a_wait_build "$ORIGIN" "$TOK" "$live_build" || echo "site $s: the worker build did not return to $live_build after the rollback re-deploy" >&2
@@ -559,7 +560,7 @@ update_one_inner() {
     local hold_build hold_hash hold_readback
     # #5089: a hold that another host set during this restore is not replaced by this one.
     if ! update_hold_same "before the hold record apply: that apply did not run"; then
-      echo "site $s: data_hold=$snap_key is NOT recorded. Do NOT run site update on $s before a restore. Read the hold before you choose a key." >&2
+      echo "site $s: data_hold=$snap_key is NOT in the record of the site. Do NOT run site update on $s before a restore. Read the hold before you choose a key." >&2
       [ -z "$HOLD_SEEN" ] || echo "  TWO recovery keys: $HOLD_SEEN (named above, set by another command) and this run's snapshot. Choose by what each one holds; a restore with no key takes the recorded one." >&2
       echo "  this run's snapshot, from before the update: $bucket/_snapshots/$snap_key (deploy/wfp/site restore $s $snap_key)" >&2
       return 3
