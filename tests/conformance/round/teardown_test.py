@@ -281,6 +281,75 @@ class Box(unittest.TestCase):
         self.assertNotIn(("vultr_delete", "instance", UUID(3)), o.calls)
 
 
+class GroupOfALiveBox(unittest.TestCase):   # #4982: an instance with no firewall group takes all inbound
+    def world(self):
+        o, td = mk()
+        o.vultr["instance"][UUID(1)] = "pfbox-" + STEM_P
+        o.vultr["firewall"][UUID(2)] = "pfbox-%s sentinel" % STEM_P
+        return o, td
+
+    def group_deletes(self, o):
+        return [c for c in o.deletes() if c[0] == "vultr_delete" and c[1] == "firewall"]
+
+    def test_an_instance_that_stays_keeps_its_group_in_box_and_in_leftovers(self):
+        o, td = self.world()
+        o.stuck.add(UUID(1))
+        r = td.box(STEM_P, {"instance": UUID(1), "firewall": UUID(2)})
+        self.assertEqual((r["instance"], r["firewall"]), ("kept:VULTR_NOT_GONE", "kept:VULTR_INSTANCE_UNPROVEN"))
+        self.assertEqual(td.leftovers(only=STEMS)["firewall:" + STEM_P], "kept:VULTR_INSTANCE_UNPROVEN")
+        self.assertEqual(self.group_deletes(o), [])
+
+    def test_leftovers_alone_keeps_the_group_of_an_instance_that_stays(self):
+        o, td = self.world()
+        o.stuck.add(UUID(1))
+        o.vultr["instance"][UUID(3)] = "pfbox-" + STEM_P   # a second instance of the stem that does go: it frees nothing
+        self.assertEqual(td.leftovers(only=STEMS)["firewall:" + STEM_P], "kept:VULTR_INSTANCE_UNPROVEN")
+        self.assertEqual(self.group_deletes(o), [])
+
+    def test_every_instance_with_the_label_is_tried_and_one_that_stays_keeps_the_group(self):
+        for ids in ({}, {"instance": UUID(1)}):
+            for stays, goes in ((1, 3), (3, 1)):
+                o, td = self.world()
+                o.vultr["instance"][UUID(3)] = "pfbox-" + STEM_P
+                o.stuck.add(UUID(stays))
+                r = td.box(STEM_P, ids)
+                self.assertEqual((r["instance"], r["firewall"]), ("kept:VULTR_NOT_GONE", "kept:VULTR_INSTANCE_UNPROVEN"), (ids, stays))
+                self.assertNotIn(UUID(goes), o.vultr["instance"], (ids, stays))
+                self.assertEqual(self.group_deletes(o), [], (ids, stays))
+
+    def test_a_listed_instance_with_no_readable_id_keeps_the_group(self):
+        for run in ("box", "leftovers"):
+            o, td = self.world()
+            del o.vultr["instance"][UUID(1)]
+            o.vultr["instance"][None] = "pfbox-" + STEM_P
+            if run == "box":
+                r = td.box(STEM_P, {})
+                got = (r["instance"], r["firewall"])
+            else:
+                r = td.leftovers(only=STEMS)
+                got = (r["instance:" + STEM_P], r["firewall:" + STEM_P])
+            self.assertEqual(got, ("kept:VULTR_ID_BAD", "kept:VULTR_INSTANCE_UNPROVEN"), run)
+            self.assertEqual(self.group_deletes(o), [], run)
+
+    def test_an_instance_that_cannot_be_read_keeps_the_group(self):
+        o, td = self.world()
+        o.unreadable.add(UUID(1))
+        self.assertEqual(td.box(STEM_P, {"instance": UUID(1), "firewall": UUID(2)})["firewall"], "kept:VULTR_INSTANCE_UNPROVEN")
+        self.assertEqual(self.group_deletes(o), [])
+
+    def test_an_instance_list_that_cannot_be_read_keeps_the_recorded_group(self):
+        o, td = self.world()
+        o.broken.add("vultr_list")
+        self.assertEqual(td.box(STEM_P, {"firewall": UUID(2)})["firewall"], "kept:VULTR_INSTANCE_UNPROVEN")
+        self.assertEqual(self.group_deletes(o), [])
+
+    def test_a_group_that_is_already_gone_still_reads_gone(self):
+        o, td = self.world()
+        o.stuck.add(UUID(1))
+        del o.vultr["firewall"][UUID(2)]
+        self.assertEqual(td.box(STEM_P, {"instance": UUID(1), "firewall": UUID(2)})["firewall"], "gone")
+
+
 class YoungGroup(unittest.TestCase):   # #4895: the instance of an unclear create can still appear, so its group stays
     NOW = 1_800_000_000
 

@@ -3016,7 +3016,12 @@ def destroy_box(stem, instance_id=None):
             rc = 0
             if instance_id is not None:
                 rc = 0 if owned_vultr_delete(stem, instance_id).get("gone") else 1
-            for g in vultr_list("/firewalls", "firewall_groups"):
+            if rc == 0:   # #4982: the group stays while the list shows an instance with the label, or cannot be read
+                try:
+                    rc = 1 if any(i.get("label") == BOX_LABEL_PREFIX + stem for i in vultr_list("/instances", "instances")) else 0
+                except Refused:
+                    rc = 1
+            for g in vultr_list("/firewalls", "firewall_groups") if rc == 0 else []:
                 if g.get("description") == "%s%s sentinel" % (BOX_LABEL_PREFIX, stem):
                     r = owned_vultr_delete(stem, g["id"], what="firewall")
                     if r.get("waiting"):
@@ -3124,6 +3129,7 @@ def vultr_sweep(stem=None, delete=True):
     """Find this lane's boxes by LISTING Vultr (instances and firewall groups) and judge each label with the grammar, not by the ids of a record. A label that is not pfbox-<a stem of this lane> is never touched
     (the residents). With delete, each owned one goes through owned_vultr_delete. Returns {"found", "deleted", "left", "ignored"} (counts and labels of ours only)."""
     found, deleted, left, ignored = [], [], [], 0
+    unproven = set()   # #4982: a stem with an instance that did not read gone keeps its group; the instances come first
     for what, path, key, lab in (("instance", "/instances", "instances", "label"), ("firewall", "/firewalls", "firewall_groups", "description")):
         for row in vultr_list(path, key):
             name = row.get(lab) or ""
@@ -3132,9 +3138,11 @@ def vultr_sweep(stem=None, delete=True):
                 ignored += 1
                 continue
             found.append("%s %s" % (what, name))
-            if delete:
+            if delete and not (what == "firewall" and m in unproven):
                 r = owned_vultr_delete(m, row.get("id"), what)
                 (deleted if r["gone"] else left).append("%s %s" % (what, name))
+                if what == "instance" and not r["gone"]:
+                    unproven.add(m)
             else:
                 left.append("%s %s" % (what, name))
     return {"found": found, "deleted": deleted, "left": left, "ignored": ignored}

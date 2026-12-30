@@ -790,21 +790,26 @@ def create(api, label, user_data, region, plan, os_id=2284, v6_wait_s=60, v6_pol
             break
         time.sleep(v6_poll_s)
     if v6 is None or (v6 and v6 != "::"):
-        d = destroy(api, iid, fwid, settle_s=v6_poll_s)
+        d = destroy(api, iid, fwid, settle_s=v6_poll_s, label=label)
         raise SystemExit("the box %s an IPv6 address (%s); it is destroyed (ok=%s) and the run stops"
                          % ("has" if v6 else "did not report", "v6_main_ip set" if v6 else "no read-back", d["ok"]))
     return {"instance": iid, "firewall": fwid, "hourly_usd": p.get("hourly_cost"), "v6_main_ip": v6 or ""}
 
 
-def destroy(api, instance_id, firewall_id, settle_s=20, st=None, creds_key=None, creds2_key=None):
-    """Delete the instance, then the firewall; read both back gone. With st and creds_key it also reads the creds object: unless
+def destroy(api, instance_id, firewall_id, settle_s=20, st=None, creds_key=None, creds2_key=None, label=None):
+    """Delete the instance, then the firewall; read both back gone. The firewall is deleted only when the instance list reads
+    whole and holds neither the instance nor an instance with `label`: an instance with no firewall group takes all inbound (#4982). With st and creds_key it also reads the creds object: unless
     it reads 404 it is deleted. The destroy fails on an unreadable HEAD or if the final HEAD does not read 404."""
     out = {"instance_delete": api.call("DELETE", "/instances/" + instance_id)[0] if instance_id else None}
     time.sleep(settle_s)  # Vultr detaches the firewall from a deleted instance a few seconds later
-    out["firewall_delete"] = api.call("DELETE", "/firewalls/" + firewall_id)[0] if firewall_id else None
-    _, i = api.call("GET", "/instances?per_page=500")
+    listed, i = api.call("GET", "/instances?per_page=500")
+    rows = i.get("instances") if listed == 200 else None
+    if not isinstance(rows, list) or ((i.get("meta") or {}).get("links") or {}).get("next"):
+        rows = None   # not read: a short list is never read as a whole one
+    out["instance_left"] = bool(instance_id or label) and (rows is None or any(
+        (instance_id and x.get("id") == instance_id) or (label and x.get("label") == label) for x in rows))
+    out["firewall_delete"] = api.call("DELETE", "/firewalls/" + firewall_id)[0] if firewall_id and not out["instance_left"] else None
     _, f = api.call("GET", "/firewalls?per_page=500")
-    out["instance_left"] = any(x.get("id") == instance_id for x in i.get("instances") or [])
     out["firewall_left"] = any(x.get("id") == firewall_id for x in f.get("firewall_groups") or [])
     out["ok"] = not out["instance_left"] and not out["firewall_left"]
     if st is not None:
@@ -829,7 +834,7 @@ def destroy_run(api, st, ids, directory, key):
     # Block credential release before teardown starts.
     with open(os.path.join(directory, "destroyed"), "w") as marker:
         marker.write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")
-    return destroy(api, ids["instance"], ids["firewall"], st=st,
+    return destroy(api, ids["instance"], ids["firewall"], st=st, label="pfbox-" + key[len(PREFIX):],
                    creds_key="%s/%s" % (key, ids.get("creds_name", "creds.env")),
                    creds2_key=("%s/%s" % (key, ids["creds2_name"])) if ids.get("creds2_name") else None)
 

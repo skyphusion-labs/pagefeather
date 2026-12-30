@@ -233,6 +233,36 @@ check("destroy: instance and firewall read back gone", (d["instance_left"], d["f
 state["instances"]["i2"] = "pfbox-y"; state["firewalls"].add("f2"); state["keep_fw"] = True
 d2 = box.destroy(api, "i2", "f2", settle_s=0)
 check("destroy: a firewall still listed FAILS", (d2["firewall_left"], d2["ok"]), (True, False))
+class KeptInstance:   # #4982: an instance with no firewall group takes all inbound
+    def __init__(self, status): self.status, self.sent = status, []
+    def call(self, method, path):
+        self.sent.append((method, path))
+        if method == "DELETE": return 500, {}
+        if path.startswith("/instances"): return self.status, ({"instances": [{"id": "i3"}]} if self.status == 200 else {})
+        return 200, {"firewall_groups": [{"id": "f3"}]}
+for status, word in ((200, "still listed"), (503, "that cannot be read")):
+    k = KeptInstance(status)
+    d3 = box.destroy(k, "i3", "f3", settle_s=0)
+    check("#4982: an instance %s keeps its firewall group" % word,
+          (("DELETE", "/firewalls/f3") in k.sent, d3["instance_left"], d3["firewall_delete"], d3["ok"]), (False, True, None, False))
+class ListAnswer:   # #4982: what the instance list says after the DELETE of i3
+    def __init__(self, body): self.body, self.sent = body, []
+    def call(self, method, path):
+        self.sent.append((method, path))
+        if method == "DELETE": return 204, {}
+        return 200, (self.body if path.startswith("/instances") else {"firewall_groups": []})
+class NoCreds:
+    def head(self, key): return 404
+RD = tempfile.mkdtemp(); TEMPS.append(RD)
+k = ListAnswer({"instances": [{"id": "i2", "label": "pfbox-two"}]})
+d4 = box.destroy_run(k, NoCreds(), {"instance": "i1", "firewall": "f1"}, RD, "box/two")
+check("#4982: another instance with the label of the run keeps the firewall group",
+      (("DELETE", "/firewalls/f1") in k.sent, d4["instance_left"], d4["ok"]), (False, True, False))
+for body, word in (({"instances": None}, "with no instances list"), ({"instances": [], "meta": {"links": {"next": "n"}}}, "with a next page")):
+    k = ListAnswer(body)
+    d5 = box.destroy(k, "i3", "f3", settle_s=0)
+    check("#4982: a 200 list %s is not read, so the group stays" % word,
+          (("DELETE", "/firewalls/f3") in k.sent, d5["instance_left"], d5["ok"]), (False, True, False))
 srv.shutdown()
 
 # 5. create: no inbound must hold on IPv6 too. It asks for no v6 address and reads back v6_main_ip; a box that has one is
