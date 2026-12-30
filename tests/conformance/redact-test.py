@@ -275,6 +275,12 @@ for text in ("C:\\dir\\token\t=\t" + V, "C:\\dir\\token=\t" + V, "C:\\dir\\token
         line = '{"t": "C:\\\\dir\\\\t\\u006fken=\\u001b[31m%s"}' % V
     for levels, blob in enumerate((line, json.dumps({"stdout": line}), json.dumps({"out": json.dumps({"stdout": line})}))):
         ok("#5136 a key after a path is masked at %d more JSON levels: %r" % (levels, text), V not in redact.mask_text(blob, ())[0])
+# #5136: the earlier reading is kept. A real backslash before the key, and a \uXXXX escape at the start of the value or close to it.
+for text, levels, part in (("C:\\ci\\token=\\u001b[31m" + V, 0, V), ('App\\nonce: "\\u00e9' + V + '"', 0, V),
+                           ("C:\\ci\\token=ab\\u0041" + V, 0, V), ('C:\\ci\\token: "pas\\u00e9wordXYZ99"', 2, "wordXYZ99")):
+    for _level in range(levels):
+        text = json.dumps(text)
+    ok("#5136 a value with an escape after a path is masked: %r" % text, part not in redact.mask_text(text, ())[0])
 for text in ("password=\\q" + V, "password=C:\\" + V + "\\q", "password=\\" + V, "token: \\\\" + V):
     for blob in (text, json.dumps({"stdout": text})):
         ok("#5136 a value that starts with a backslash is masked: %r" % blob, V not in redact.mask_text(blob, ())[0])

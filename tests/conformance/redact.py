@@ -409,6 +409,8 @@ _AS_WRITTEN = re.compile(r'(?<!\\)\\+(?:u([dD][89abAB][0-9a-fA-F]{2})\\+u([dD][c
 # line end behind a key is read, and the key is not cut. It runs only when the text as written holds a key that the first reading would cut at
 # its first letter (a backslash, the word, a separator), and the shapes read only the text around each such key: its time goes with their number.
 _PARSED = re.compile(r'\\(?:u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|(["/bfnrt])|\\)')
+# The earlier reading is kept beside the new one: the shapes over the text as written, when it has one of these two keys after a backslash.
+_CUT_KEY = re.compile(r"\\(?:t(?i:oken)|n(?i:once))")
 _EATEN_KEY = re.compile(r"\\(?:t(?i:oken)|n(?i:once)|name)[\w.-]{0,64}(?:\\[bfnrt]|[\"'\]\s]){0,16}[:=]")
 _BEFORE, _AFTER = 200, 2000   # the text around such a key that the shapes read
 _MASKED_VALUE = re.compile(r"(?:[\"'\s=:]|\\[bfnrt]|\x1b\[[0-9;]*m){0,16}\*\*\*(?=[\"'\s,;&}\])]|$)")
@@ -526,6 +528,8 @@ def decoded_spans(text, forms, patterns=True):
     flat = _flatten(text, _AS_WRITTEN)
     if flat:
         find(flat[0], written, flat[1])
+        if patterns and _CUT_KEY.search(text):
+            shapes += _shown_spans(*flat)
         if patterns and _EATEN_KEY.search(flat[0]):
             for read, source in _levels(text, _PARSED):
                 shapes += _eaten_spans(read, source)

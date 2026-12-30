@@ -165,8 +165,9 @@ def control():
         # those stay for that step.
         escaped = "".join("\\u%04x" % ord(c) for c in v)
         written = "Cn\\Qa\\xq#" + secrets.token_hex(4)
-        forms = redact.all_forms([v, written])
-        open(vf, "a").write(written + "\n")
+        quotes = "Cn'Q\"l#" + secrets.token_hex(4)
+        forms = redact.all_forms([v, written, quotes])
+        open(vf, "a").write(written + "\n" + quotes + "\n")
         for n, t in (("results-value.json", '[{"title": "%s"}]' % escaped),
                      ("results-shape.json", '[{"title": "sends password: \\u001b[31mPlantedPw1"}]'),   # gitleaks:allow (a planted fake)
                      ("nested-value.log", json.dumps({"stdout": '{"title": "%s"}' % escaped})),
@@ -174,6 +175,9 @@ def control():
                      ("deep-escape.log", "\\" + "u005c" * 5 + "u0041"),
                      ("written-value.log", json.dumps({"stdout": json.dumps({"title": written})})),
                      ("path-shape.log", json.dumps({"stdout": json.dumps({"title": "C:\\dir\\token=\tPlantedPw1"})})),   # gitleaks:allow (a planted fake)
+                     ("nonce-shape.log", json.dumps({"t": "App\\nonce\n= PlantedPw1"})),   # gitleaks:allow (a planted fake)
+                     ("name-shape.log", json.dumps({"t": 'x\\name="nonce" value="PlantedPw1"'})),   # gitleaks:allow (a planted fake)
+                     ("literal-value.log", "value = '%s'\n" % repr(quotes)[1:-1]),
                      ("report-bad.json", '{"title": "a \\q"}'), ("report-clean.json", '{"title": "saves a \\"post\\""}')):
             open(os.path.join(d, n), "w").write(t)
         # #4770: the decoded names of a repeats or summary file. Without failure_rows there is nothing to prove: every repeats file is then a finding.
@@ -211,7 +215,7 @@ def control():
         for n in [k for k in plant if k.startswith("value-")]:
             if "known-value" not in vonly.get(n, []):
                 fails.append("control: the value layer alone missed %s" % n)
-        for n in [k for k in planted if k.endswith("-value.json")] + ["results-value.json", "nested-value.log", "written-value.log"]:
+        for n in [k for k in planted if k.endswith("-value.json")] + ["results-value.json", "nested-value.log", "written-value.log", "literal-value.log"]:
             if "known-value" not in vonly.get(n, []):
                 fails.append("control: the value layer alone missed %s" % n)
         # the shape layer must find the shape canaries with no values loaded
@@ -219,7 +223,7 @@ def control():
         for n in [k for k in plant if k.startswith("shape-")]:
             if "credential-shape" not in sonly.get(n, []):
                 fails.append("control: the shape layer alone missed %s" % n)
-        for n in [k for k in planted if k.endswith("-shape.json")] + ["results-shape.json", "nested-shape.log", "path-shape.log"]:
+        for n in [k for k in planted if k.endswith("-shape.json")] + ["results-shape.json", "nested-shape.log", "path-shape.log", "nonce-shape.log", "name-shape.log"]:
             if "credential-shape" not in sonly.get(n, []):
                 fails.append("control: the shape layer alone missed %s" % n)
         for n in planted + ["report-bad.json"]:   # redact.py does not mask an escaped name (repeats.py and summary_box.py do that before this scan)
