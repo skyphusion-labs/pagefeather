@@ -26,17 +26,20 @@ list is still judged and is not a choice; the check prints which case it is. A f
 ROUND_MISSING; a listed round that is not one of them is ROUND_NOT_FULL. A list that is only behind (it was right before the missing
 rounds) does not stop a diff that only adds run files, or does not touch them: there each missing round is owed, named and not refused,
 so the results of any round can be recorded. It is refused without a base (the scheduled run on main), and in a diff that changes the
-baseline or the pins (pins.env).
+baseline or the pins (pins.env). One exception (#4827): in a diff that moves the pins, a round that counts only because of this move is
+owed. The pin move cannot pin it (check_alone), so it is pinned in the next PR. The run on main stays red until then.
 
-A full round that ran an unmerged pin move must be merged after that pin move. Merged first, it refuses the pin move (ROUND_MISSING), and
-the pin move cannot pin it (check_alone). So a diff that adds a full round at other pins than the tree prints a warning. The runbook has the order.
+A full round that ran an unmerged pin move is merged after that pin move. Merged first, it is owed in the pin move and main is red from the
+merge of the pin move to the pin. So a diff that adds a full round at other pins than the tree prints a warning. The runbook has the order.
+A revert of a pin move owes the older rounds in the same way.
 
 A committed run file is the whole evidence of its names, so each diff with a base that changes, removes or renames a file of
 docs/results/failures/ is ROUND_CHANGED, owed or not. A change of the run file format is a change of this guard in the same, reviewed PR.
 The rule does not prove who wrote a run file that a diff adds. The only network use is a fetch of the `main` commit of a full round that a shallow checkout does
 not hold.
 
-write() makes the pinned rounds and the entries from the run files. It never makes up an issue number.
+write() makes the pinned rounds and the entries from the run files. It never makes up an issue number: for a name that an older committed
+baseline listed, it takes the number from there and prints it.
 
 The guard does not read the upstream suites. So a name is "in the suite" when a pinned round reported it, and `suite_shas` and
 `wordpress_version` must equal tests/conformance/pins.env: a pin move turns the guard red until the baseline is reviewed for the new suite.
@@ -342,6 +345,14 @@ def _need_run_files_kept(root, base_sha):
     _need(not gone, "ROUND_CHANGED", "%d committed files under %s are changed or removed" % (len(gone), FR.FAILURES_DIR))
 
 
+def _was_counted(root, base_sha, rounds):
+    """The full rounds that the list had to hold with the pins of the base commit, or None when those pins cannot be read."""
+    got = _git(root, "show", base_sha + ":" + PINS_PATH)
+    if got.returncode != 0:
+        return None
+    return _must_pin(rounds, set(rounds), _suite_pins(_parse_pins(got.stdout.decode("utf-8", "replace"))))
+
+
 def _early_rounds(root, base_sha, rounds, want):
     """The full rounds that this diff adds and that ran other suite pins than the tree has, sorted. The module text says why that matters."""
     added = [p for p, status in _changed(root, base_sha).items() if status == "A" and p.startswith(FR.FAILURES_DIR + "/")]
@@ -380,7 +391,12 @@ def check_rounds(root, baseline, base_sha="", say=lambda line: None):
     if missing or extra:
         # A list that was right before the missing rounds is only behind: then the missing rounds are the thing to name.
         _need(not extra or listed == _must_pin(rounds, set(rounds) - missing, want), "ROUND_NOT_FULL", " ".join(extra))
-        _need(not _refused_here(root, base_sha), "ROUND_MISSING", " ".join(sorted(missing)))
+        refused = missing if _refused_here(root, base_sha) else set()
+        if refused and base_sha:
+            was = _was_counted(root, base_sha, rounds)
+            if was is not None:
+                refused = missing & was   # a round that only the pin move of this diff makes count is owed (#4827)
+        _need(not refused, "ROUND_MISSING", " ".join(sorted(refused)))
     early = _early_rounds(root, base_sha, rounds, want) if base_sha else []
     if early:
         say("::warning::%s ran suite pins that are not the pins of this tree. If a pin move that is not merged has those pins, merge the pin move first, "
@@ -419,9 +435,31 @@ def _wanted_entry(suite, name, hits, arms, old, issue):
     return entry
 
 
-def _new_suites(baseline, arms, issues):
-    """(suites, the class changes as lines, the lines of the new names with no issue, the names of `issues` that were used)."""
+def _past_issues(root):
+    """{(suite, name): (issue, commit, class)} from the committed baselines, the newest one that lists the name first. A commit that cannot
+    be read gives nothing, so a name is then asked for with --issue."""
+    path = "tests/ci/" + BASELINE_NAME
+    out = {}
+    log = _git(root, "log", "--format=%H", "--", path)
+    for sha in log.stdout.decode("ascii", "replace").split() if log.returncode == 0 else []:
+        got = _git(root, "show", sha + ":" + path)
+        if got.returncode != 0:
+            continue
+        try:
+            past = loads(got.stdout)
+        except BaselineError:
+            continue
+        for suite, entries in past["suites"].items():
+            for e in entries:
+                out.setdefault((suite, e["name"]), (e["issue"], sha, e["class"]))
+    return out
+
+
+def _new_suites(baseline, arms, issues, past=lambda: {}):
+    """(suites, the class changes as lines, the lines of the new names with no issue, the names of `issues` that were used).
+    `past` gives _past_issues(); it is asked only for a new name with no number in `issues`."""
     suites, changes, need, used = {}, [], [], set()
+    history = None
     for suite in FR.ARMS:
         old = {e["name"]: e for e in baseline["suites"][suite]}
         found = set().union(set(), *[names for _, _, names in arms[suite]])
@@ -429,6 +467,10 @@ def _new_suites(baseline, arms, issues):
         for name in list(old) + sorted(found - set(old)):
             hits = [(tag, kind) for tag, kind, names in arms[suite] if name in names]
             entry = _wanted_entry(suite, name, hits, arms[suite], old.get(name), issues.get(name)) if hits else None
+            found_in = None
+            if entry and name not in old and name not in issues:
+                history = past() if history is None else history
+                found_in = history.get((suite, name))
             was, now = old[name]["class"] if name in old else "new", entry["class"] if entry else "new"
             if was != now:
                 changes.append("%s: %s -> %s: %s" % (suite, was, now, name))
@@ -442,6 +484,9 @@ def _new_suites(baseline, arms, issues):
             if name not in old:
                 if name in issues:
                     used.add(name)
+                elif found_in:
+                    entry["issue"] = found_in[0]
+                    changes.append("%s: issue #%d from commit %s, where it was %s: %s" % (suite, found_in[0], found_in[1][:12], found_in[2], name))
                 else:
                     need.append("%s: new -> %s: %s" % (suite, now, name))
             out.append(entry)
@@ -469,7 +514,7 @@ def write(root, issues, say):
     b = load(path)
     rounds, _, after, listed = _rounds(root, b)
     new = dict(b, pinned_rounds=[{"tag": tag, "main": rounds[tag][1]} for tag in sorted(after)])
-    new["suites"], changes, need, used = _new_suites(b, _pinned_arms(root, new["pinned_rounds"]), issues)
+    new["suites"], changes, need, used = _new_suites(b, _pinned_arms(root, new["pinned_rounds"]), issues, lambda: _past_issues(root))
     for line in need:
         say("needs an issue: " + line)
     _need(not need, "NEEDS_ISSUE", "%d names, give each with --issue <number> <name>" % len(need))
@@ -672,7 +717,8 @@ def main(argv):
     for line in said:
         print(line if line.startswith("::") else "name_baseline: " + line)   # a workflow command starts its line
     if owed:
-        print("name_baseline: owed: %s. Not refused in this diff. Refused in the scheduled run on main and in a diff that changes the baseline or the pins. "
+        print("name_baseline: owed: %s. Not refused in this diff. Refused in the scheduled run on main and in a diff that changes the baseline or the pins, "
+              "unless only its own pin move makes the round count. "
               "Pin in a PR of its own: python3 -I tests/ci/name_baseline.py --write ." % " ".join(owed))
     return 0
 
