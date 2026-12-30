@@ -51,6 +51,10 @@ A Worker configured with `tail_consumers` can send unredacted events to another 
 6. makes the stale-entry probe with the name in `WFP_PROBE`;
 7. runs `check.py`, which prints its record and writes it to a private temp file outside the clone (the last line names it), so a plain `up.sh` leaves the clone clean (#1933). To keep the record as `day1-<time>.json` in a directory, set `RESULTS_DIR=<dir>` (for a research record, `deploy/wfp/results`).
 
+Over a site that was applied before, `site.sh up <name>` (and so `up.sh`) keeps the hostname, Custom Domain, zone and kind that its Terraform workspace records (#5141). It does not move a site. It refuses with exit 2 and changes nothing when the run asks for `WFP_CUSTOM_DOMAIN=1` and the site has no Custom Domain, or when the run asks for the other kind. A kind a site needs `deploy/wfp/site update`.
+
+A first apply that failed can record the hostname and the Hyperdrive id of a site that is not complete. To finish it, run the command again with the same settings. `site.sh up` refuses with exit 2 when a Custom Domain site is run again without `WFP_CUSTOM_DOMAIN=1`, and when a kind a site is run again without `SITE_KIND=a`.
+
 `site.sh up <name>` keeps the order that the site map's caching needs (KV can take 60 s or more, and it caches "absent"):
 1. the site's Terraform workspace (its bucket, its secrets, its map entry);
 2. the user Worker;

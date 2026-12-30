@@ -68,12 +68,20 @@ case "$1" in
     case "$*" in
       "output -raw kv_namespace_id") printf kv1 ;;
       "output -raw hostname") [ -z "${TF_HOSTNAME:-}" ] || printf '%s' "$TF_HOSTNAME" ;;
+      "output -raw hyperdrive_id") if [ "${TF_KIND:-}" = a ] || [ -n "${TF_HD:-}" ]; then printf 0123456789abcdef0123456789abcdef; fi ;;
       "output -raw data_hold")
         case "${TF_HOLD:-}" in
           old) echo 'Error: Output "data_hold" not found' >&2; exit 1 ;;
           fail) echo 'Error: the state backend did not answer' >&2; exit 1 ;;
           *) printf '%s' "${TF_HOLD:-}" ;;
         esac ;;
+    esac ;;
+  state)
+    case "$2" in
+      list) echo cloudflare_workers_kv.entry
+            [ -z "${TF_CD:-}" ] || echo 'cloudflare_workers_custom_domain.site[0]'
+            [ "${TF_KIND:-}" != a ] || echo 'cloudflare_workers_kv_namespace.oc[0]' ;;
+      show) printf '    zone_id = "8a3456a9f80165678f7fca9f7c913e0b"\n' ;;
     esac ;;
   workspace)
     case "$2" in
@@ -88,12 +96,14 @@ SH
 chmod +x "$T/bin/terraform"
 
 # run <script> <args>, with TF_* from the caller. OUT is stdout+stderr, RC the exit status.
+EXTRA=()
 run() {
   local script=$1; shift
   : > "$T/tf.log"; : > "$T/api.log"
   OUT=$(env -i PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="${TMPDIR:-/tmp}" WFP_API="http://127.0.0.1:$(cat "$T/port")" \
     CLOUDFLARE_API_TOKEN=tok ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa NAMESPACE=wp-wfp CF_RETRY_BASE_S=0 PF_TF_INIT_DELAY_S=0 PF_TF_INIT_TRIES=1 \
-    TF_LOG="$T/tf.log" TF_WS="${TF_WS:-}" TF_HOLD="${TF_HOLD:-}" TF_HOSTNAME="${TF_HOSTNAME:-}" TF_LIST="${TF_LIST:-}" TF_SELECT="${TF_SELECT:-}" \
+    TF_LOG="$T/tf.log" TF_WS="${TF_WS:-}" TF_HOLD="${TF_HOLD:-}" TF_HOSTNAME="${TF_HOSTNAME:-}" TF_LIST="${TF_LIST:-}" TF_SELECT="${TF_SELECT:-}" TF_CD="${TF_CD:-}" TF_KIND="${TF_KIND:-}" TF_HD="${TF_HD:-}" \
+    ${EXTRA[@]+"${EXTRA[@]}"} \
     bash "$T/root/deploy/wfp/$script" "$@" 2>&1)
   RC=$?
   [ -z "${DBG-}" ] || { echo "--- $script $* rc $RC"; printf '%s\n' "$OUT" | sed 's/^/    /' | tail -15; }
@@ -140,6 +150,47 @@ entry "$H" '{"script":"site-one"}'; TF_WS=yes TF_HOLD=old run site.sh up one
 ok "control: a state from before data_hold holds nothing" "$(went_on)"
 entry "$H" '{"script":"site-one","data_hold":""}'; TF_WS=yes run site.sh up one
 ok "control: an empty hold in both records holds nothing" "$(went_on)"
+
+# #5141: up over a site that was applied before keeps the recorded hostname, Custom Domain and zone.
+applied() { grep -m1 '^apply' "$T/tf.log" | grep -qF -- "$1" && echo 1 || echo 0; }
+entry; TF_WS=yes TF_HOSTNAME=one.example.com TF_CD=1 run site.sh up one
+ok "recorded: the apply has the recorded hostname, Custom Domain and zone (rc $RC)" "$([ "$(went_on)" = 1 ] && [ "$(applied '-var hostname=one.example.com ')" = 1 ] && [ "$(applied '-var custom_domain=true -var zone_id=8a3456a9f80165678f7fca9f7c913e0b')" = 1 ] && echo 1 || echo 0)"
+# The map holds a hold only under the COMPUTED hostname: up writes the recorded key, so that entry is not overwritten.
+entry "$H" "$held"; TF_WS=yes TF_HOSTNAME=one.example.com TF_CD=1 run site.sh up one
+ok "recorded: a hold under the computed hostname only is not overwritten (rc $RC)" "$([ "$(went_on)" = 1 ] && [ "$(applied '-var hostname=one.example.com ')" = 1 ] && [ "$(applied "$H")" = 0 ] && echo 1 || echo 0)"
+entry; TF_WS=yes run site.sh up one
+ok "recorded: a workspace with no recorded hostname keeps the computed one (rc $RC)" "$(applied "-var hostname=$H ")"
+EXTRA=(WFP_CUSTOM_DOMAIN=1 WFP_SUBDOMAIN=sites.example.com WFP_ZONE_ID=8a3456a9f80165678f7fca9f7c913e0b)
+entry; TF_WS=yes TF_HOSTNAME=$H run site.sh up one
+ok "recorded: phase A, and the run asks for a Custom Domain: refused (rc $RC)" "$(refused 'up does not move a site')"
+EXTRA=()
+entry; TF_WS=yes TF_HOSTNAME=$H TF_KIND=a run site.sh up one
+ok "recorded: a kind a site, and the run is b-dosql: refused (rc $RC)" "$(refused 'recorded as kind a')"
+EXTRA=(SITE_KIND=a SITE_HD_ID=0123456789abcdef0123456789abcdef)
+entry; TF_WS=yes TF_HOSTNAME=$H run site.sh up one
+ok "recorded: a b-dosql site, and the run has SITE_KIND=a: refused (rc $RC)" "$(refused 'recorded as kind b-dosql')"
+EXTRA=()
+
+# A first apply that failed records its outputs too (hostname, Hyperdrive id), with no Custom Domain and no namespace.
+P=one.sites.example.com
+B=(WFP_CUSTOM_DOMAIN=1 WFP_SUBDOMAIN=sites.example.com WFP_ZONE_ID=8a3456a9f80165678f7fca9f7c913e0b)
+EXTRA=("${B[@]}")
+entry; TF_WS=yes TF_HOSTNAME=$P run site.sh up one
+ok "half-made Custom Domain: the same run again goes on with this run's values and the recorded hold (rc $RC)" "$([ "$(went_on)" = 1 ] && [ "$(applied "-var hostname=$P ")" = 1 ] && [ "$(applied '-var custom_domain=true')" = 1 ] && [ "$(applied '-var data_hold=')" = 1 ] && echo 1 || echo 0)"
+entry; TF_WS=yes TF_HOSTNAME=one.other.example.com run site.sh up one
+ok "half-made Custom Domain on another hostname: refused (rc $RC)" "$(refused 'its Custom Domain was not made')"
+EXTRA=()
+entry; TF_WS=yes TF_HOSTNAME=$P run site.sh up one
+ok "half-made Custom Domain, and the run has no WFP_CUSTOM_DOMAIN: refused (rc $RC)" "$(refused 'run it again with WFP_CUSTOM_DOMAIN=1')"
+entry; TF_WS=yes TF_HOSTNAME=$H TF_HD=1 run site.sh up one
+ok "half-made kind a, and the run is b-dosql: refused (rc $RC)" "$(refused 'run it again with SITE_KIND=a')"
+EXTRA=(SITE_KIND=a SITE_HD_ID=0123456789abcdef0123456789abcdef)
+entry; TF_WS=yes TF_HOSTNAME=$H TF_HD=1 run site.sh up one
+ok "half-made kind a: the run with SITE_KIND=a goes on as kind a (rc $RC)" "$([ "$(went_on)" = 1 ] && [ "$(applied '-var kind=a ')" = 1 ] && echo 1 || echo 0)"
+EXTRA=("${B[@]}" SITE_KIND=a SITE_HD_ID=0123456789abcdef0123456789abcdef)
+entry; TF_WS=yes TF_HOSTNAME=$P TF_HD=1 TF_CD=1 run site.sh up one
+ok "half-made kind a with its Custom Domain made: the apply keeps kind a (rc $RC)" "$([ "$(went_on)" = 1 ] && [ "$(applied '-var kind=a ')" = 1 ] && echo 1 || echo 0)"
+EXTRA=()
 
 # up.sh stops at the held site and says which. Its site loop, as written, with site.sh refusing.
 awk '/^# #5088: site.sh up refuses a held site/{f=1} f{print} f&&/^done/{exit}' "$T/root/deploy/wfp/up.sh" > "$T/loop.sh"
