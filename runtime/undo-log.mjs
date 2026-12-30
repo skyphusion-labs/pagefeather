@@ -756,13 +756,13 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	// At recovery, no request of THIS isolate runs yet, so a frame row still 'open' belongs to a request a dead
 	// isolate was running: one killed after a commit point with nothing active since (the lead's ruling,
 	// pf352f point case). It gets 'ended-at-reset': a write only after a reset, never on the normal path.
+	// Both callers run it after their transaction. The label is only a label, so no failure of it closes the site (#5043).
 	function relabelEnded(db) {
 		try {
 			return own(db.exec("UPDATE _wp_frame SET state = 'ended-at-reset' WHERE state = 'open'")).rowsWritten || 0;
 		} catch (e) {
-			// #5043: another failure can have ended the caller's transaction, so nothing may run after it.
-			if (!noTable(e)) throw e;
-			return 0; // frames were never on here
+			if (!noTable(e)) log({ m: 'frame-relabel-failed', error: String((e && e.message) || e).slice(0, 160) }); // no table: frames were never on here
+			return 0;
 		}
 	}
 	// Close the frame KEPT: its rows stay, the log goes, deferred work runs.
@@ -1550,12 +1550,11 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			}
 			if (!active) {
 				const rebuilt = migrateUndo(db, storage);
-				let relabeled = 0;
 				// #5043: one transaction, so that a restore that cannot be made leaves the rows of the frames as they were.
 				atOnce(storage, () => {
-					relabeled = relabelEnded(db);
 					restoreAllPluginHolds(db, storage).forEach((r) => keptForDropped(db, r)); // a commit point then a dead isolate: active is 0, the plugin status hold remains
 				});
+				const relabeled = relabelEnded(db);
 				log({ m: 'frame-recover', active: 0, tables: true, frames: framesOn(), relabeled, rebuilt });
 				settleDeadFiles(db, storage);
 				const owed = owedFiles;

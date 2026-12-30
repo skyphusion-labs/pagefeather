@@ -126,7 +126,7 @@ export const DETERMINISTIC_FAILURE = /SQLITE_(?:ERROR|CONSTRAINT\w*|MISMATCH|RAN
 // ("wp_login_timeout"); then the platform's texts. So an SQL error that no list here names (malformed JSON, integer
 // overflow, a wrong number of values) keeps the site closed.
 const CONSTRAINT_CODE = /: SQLITE_CONSTRAINT(?: \(extended: SQLITE_CONSTRAINT\w*\))?$/;
-const MISSING_NAME = /^(?:no such (?:table|column): |table \S+ has no column named ).*: SQLITE_ERROR$/;
+const MISSING_NAME = /^(?:no such (?:table|column): |table [^ ]+ has no column named ).*: SQLITE_ERROR$/s;
 const LASTING_REFUSAL = /constraint failed|SQLITE_CONSTRAINT|SQLITE_MISMATCH|datatype mismatch|SQLITE_TOOBIG|string or blob too big|no such (?:table|column|function|collation|index)|has no column|because it is a view|cannot (?:UPDATE|INSERT into) generated column/i;
 export function lastingRefusal(error) {
 	if (CONSTRAINT_CODE.test(error) || MISSING_NAME.test(error)) return true;

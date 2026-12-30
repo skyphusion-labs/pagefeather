@@ -1858,6 +1858,24 @@ for (const [name, table] of Object.entries(named)) {
 		assert.ok(lines.includes('plugin-hold-refused'));
 	});
 }
+for (const [path, leftActive] of [['with no open log', false], ['with an open log', true]]) {
+	test(`#5043 a frame label that cannot be written does not close the site, ${path}`, async () => {
+		const s = await bothHeld();
+		if (leftActive) { await s.start('B'); s.write("UPDATE t SET v = 'b' WHERE id = 1"); }
+		s.db.exec("INSERT INTO _wp_frame (req, state, points, kinds, undone, t) VALUES ('dead', 'open', 0, '', 0, 1)");
+		s.db.exec("CREATE TRIGGER refuse_label BEFORE UPDATE ON _wp_frame WHEN new.state = 'ended-at-reset' BEGIN SELECT RAISE(ROLLBACK,'no label'); END");
+		const lines = [];
+		const next = newLog(lines);
+		next.recover(s.db, s.storage);
+		assert.equal(next.stranded(), false);
+		assert.ok(lines.includes('frame-relabel-failed'));
+	});
+}
+test('#5043 a missing name with a line break is still a lasting refusal', () => {
+	for (const text of ['no such table: main.wp_a\nlogin timeout: SQLITE_ERROR', 'table wp_a\nb has no column named lock_timeout: SQLITE_ERROR']) {
+		assert.equal(lastingRefusal(text), true, text);
+	}
+});
 test('#5043 SQLite\'s own words for a missing name decide before the platform words', () => {
 	for (const text of ['no such table: main.wp_login_timeout: SQLITE_ERROR', 'no such table: main.wp_salepipeline: SQLITE_ERROR', 'no such column: wp_login_timeout: SQLITE_ERROR', 'table wp_options has no column named lock_timeout: SQLITE_ERROR']) {
 		assert.equal(lastingRefusal(text), true, text);
@@ -1869,6 +1887,8 @@ test('#5043 SQLite\'s own words for a missing name decide before the platform wo
 
 test('#5043 a RAISE(ROLLBACK) on the frame table keeps every hold: the restore does not run after its transaction is gone', async () => {
 	const s = await bothHeld();
+	// A refused list is dropped, so the frame row is written inside the recovery's transaction, and that write ends it.
+	trigger(s, "SELECT RAISE(ABORT,'no')");
 	s.db.exec("CREATE TRIGGER refuse_frame BEFORE UPDATE ON _wp_frame BEGIN SELECT RAISE(ROLLBACK,'no'); END");
 	const state = () => [holds(s), [...s.db.exec('SELECT * FROM _wp_frame').raw()].map(String), plugins(s), option(s, 'active_sitewide_plugins')];
 	const before = state();
