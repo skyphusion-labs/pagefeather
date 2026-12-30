@@ -192,7 +192,7 @@ export function dbQueryTimeoutInputs(env = {}) {
 //                (render_user renders the same); opts.requestFrames 'off' is the escape hatch
 // PHP_IN_DO=on + DB_IN_DO=on + the MEDIA binding are also the PRECONDITIONS that
 // turn on the default-on gates in index.js (object cache, route cache, theme.json
-// cache, async email, bootstrap trim, media-write trim): index.js enables each
+// cache, async email, media-write trim): index.js enables each
 // unless its var is "off", so the site gets them with no gate var set.
 // #1098: a site name or an explicit title stored as a plain var. Empty is absent.
 // A control character or a value over 200 characters is refused.

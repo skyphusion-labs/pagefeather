@@ -424,13 +424,6 @@ async function bootSteps(origin, ctx, failed) {
 	// Async email mu-plugin (issue #185, #856): wp_mail hands messages to the Worker.
 	if (smtpPluginRelay(ctx.env)) lines.push(`define('PAGEFEATHER_PLUGIN_SMTP', true);`);
 	{ const l = asyncEmailDefine(ctx.env, Boolean(ctx.dbHandler)); if (l) lines.push(l); }
-	// Bootstrap trim mu-plugin (perf): skip pure-background wc-admin features (remote-inbox,
-	// marketing) that re-init every request. The trim is pure-background wc-admin and touches
-	// no database engine specifics, so it is safe for approach A (external MySQL) too: with PHP
-	// in a Durable Object there (dbHandler set, DB_IN_DO off), it reclaims the WASM-heap that a
-	// Woo-warmed isolate otherwise spends re-initialising each request, headroom approach A needs
-	// because its DB client sits in the same isolate as PHP (#218). BOOTSTRAP_TRIM=off turns it off.
-	if (((ctx.env.PHP_IN_DO === 'on' && ctx.env.DB_IN_DO === 'on') || ctx.dbHandler) && ctx.env.BOOTSTRAP_TRIM !== 'off') lines.push(`define('SKYPHUSION_BOOTSTRAP_TRIM', true);`);
 	// Core application-password REST calls do not load WooCommerce (php/app-password-headroom.php).
 	// A warmed isolate is already near the 128 MiB cap. WooCommerce's route table on that write
 	// resets the isolate (cf759a, 2026-11-19, x-write-loss: 1). APP_PASSWORD_HEADROOM=off keeps WooCommerce.
