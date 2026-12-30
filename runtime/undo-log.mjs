@@ -621,6 +621,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				if (!owedReq) return;
 				// #5070: the rest of end() for that request, in the same transaction.
 				if (points > 0) frameRow(db, owedReq, 'kept');
+				else keptForFiles(db, owedReq);
 				discardPluginHolds(db, owedReq);
 				r2ForgetOf(db, owedReq);
 				markForgetOf(db, owedReq);
@@ -634,6 +635,14 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		owedReq = null;
 		txnForgot = false;
 		clearOwed = false;
+	}
+	// #5086: the row outlives the file record, so that a later read of the id is not told that nothing ran.
+	function keptForFiles(db, req) {
+		if (!r2MarkedOf(db, req) && !r2KeysOf(db, req).length) return; // a mark: a file was overwritten or deleted
+		db.exec(FRAME_DDL);
+		absent.delete('_wp_frame');
+		frameRow(db, req, 'kept');
+		trimFrames(db);
 	}
 	// #5070: a request that ended with a clear owed takes no later write. Its counters stay for the owed clear.
 	function oweEnd() {
@@ -709,22 +718,24 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	function trimFrames(db) {
 		own(db.exec('DELETE FROM _wp_frame WHERE req NOT IN (SELECT req FROM _wp_frame ORDER BY t DESC LIMIT ?)', FRAME_HISTORY));
 	}
-	// #4997: with no frame open at a recovery, every request with a mark or a file record is dead. A mark becomes a
-	// 'files-left' row, so that no probe reads its request as undone, and the rows of both tables go. A failure is logged and
+	// #4997: with no frame open at a recovery, every request with a mark or a file record is dead. Each gets a
+	// 'files-left' row where it has none (#5086), so that no probe reads its request as undone, and the rows of both tables go. A failure is logged and
 	// the rows stay for the next recovery: it must not keep a full database closed.
 	function settleDeadFiles(db, storage) {
 		try {
 			atOnce(storage, () => {
-				let marks = [];
-				try {
-					marks = [...db.exec('SELECT req FROM _wp_frame_mark').raw()];
-				} catch (e) {
-					if (!noTable(e)) throw e;
+				const dead = new Set();
+				for (const table of ['_wp_frame_mark', '_wp_frame_r2']) {
+					try {
+						for (const [req] of db.exec(`SELECT DISTINCT req FROM ${table}`).raw()) dead.add(req);
+					} catch (e) {
+						if (!noTable(e)) throw e;
+					}
 				}
-				if (marks.length) {
+				if (dead.size) {
 					db.exec(FRAME_DDL);
 					absent.delete('_wp_frame');
-					for (const [req] of marks) own(db.exec("INSERT INTO _wp_frame (req, state, points, kinds, undone, t) VALUES (?, 'files-left', 0, '', 0, ?) ON CONFLICT (req) DO UPDATE SET state = 'files-left' WHERE state = 'rolled-back'", req, Date.now()));
+					for (const req of dead) own(db.exec("INSERT INTO _wp_frame (req, state, points, kinds, undone, t) VALUES (?, 'files-left', 0, '', 0, ?) ON CONFLICT (req) DO UPDATE SET state = 'files-left' WHERE state = 'rolled-back'", req, Date.now()));
 					trimFrames(db);
 				}
 				for (const table of ['_wp_frame_mark', '_wp_frame_r2']) {
@@ -971,7 +982,23 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		/** Before every PHP statement: open the frame just before the first one that may write; a DDL is a commit point. */
 		beforeStatement(db, sql, storage) {
 			if (!armedReq) return;
-			if (!frameOpen && isDdl(sql)) ddlEarly = true;
+			if (!frameOpen && isDdl(sql)) {
+				// #5086: the DDL stays, and no frame opens for it. The row says so to a later read of this id.
+				// After a commit point the row of the id already stands, and 'kept' there would discard a plugin hold (#938).
+				if (!ddlEarly) {
+					ddlEarly = true;
+					if (!points) {
+						try {
+							db.exec(FRAME_DDL);
+							absent.delete('_wp_frame');
+							frameRow(db, armedReq, 'kept');
+						} catch (e) {
+							ddlEarly = false; // the next one writes the row
+							throw e;
+						}
+					}
+				}
+			}
 			if (frameOpen && isDdl(sql)) return this.commitPoint(db, 'ddl');
 			if (!frameOpen && !held && mayWrite(sql) && !isDdl(sql)) frameOpenNow(db, sql, storage);
 		},
@@ -1226,6 +1253,15 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 							restorePluginHolds(db, armedReq);
 							if (!ended || !armedReq) return;
 							if (points > 0) frameRow(db, armedReq, 'kept');
+							else {
+								try {
+									keptForFiles(db, armedReq);
+								} catch (e) {
+									// It wrote nothing in the database: the mark and the records stay, and a recovery makes the row.
+									log({ m: 'frame-file-row-failed', error: String((e && e.message) || e).slice(0, 160) });
+									return;
+								}
+							}
 							try {
 								own(db.exec('DELETE FROM _wp_frame_r2 WHERE req = ?', armedReq));
 							} catch (e) {
@@ -1319,6 +1355,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			// #4935: with no transaction and no frame open, a forgotten log holds only rows that are kept.
 			const onlyKept = txnForgot && !wasOpen && !txnFrames;
 			const writes = !!txnFrames || txnForgot || frameOpen || (armedReq && points > 0);
+			let noFileRow = false;
 			const close = () => {
 				if (txnFrames) {
 					undone = undoTo(db, null, txnFrames[0].seq); // no storage: this is already inside the transaction
@@ -1342,8 +1379,17 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 					if (writes) throw e;
 					log({ m: 'plugin-hold-discard-failed', error: String((e && e.message) || e).slice(0, 160) });
 				}
-				if (!keptHere) r2ForgetOf(db, armedReq); // #1039: a finished request keeps its files
-				if (markedReq && markedReq === armedReq) markForgetOf(db, armedReq); // #4887: a finished request clears its mark
+				if (!keptHere) {
+					try {
+						if (!points) keptForFiles(db, armedReq);
+						r2ForgetOf(db, armedReq); // #1039: a finished request keeps its files
+					} catch (e) {
+						if (writes) throw e; // else the mark and the records stay, and a recovery makes the row
+						noFileRow = true;
+						log({ m: 'frame-file-row-failed', error: String((e && e.message) || e).slice(0, 160) });
+					}
+				}
+				if (!noFileRow && markedReq && markedReq === armedReq) markForgetOf(db, armedReq); // #4887: a finished request clears its mark
 			};
 			try {
 				if (writes && storage && typeof storage.transactionSync === 'function') storage.transactionSync(close);
@@ -1356,7 +1402,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				throw e;
 			}
 			if (undone !== null) log({ m: 'txn', rolledBackAtEnd: true, undone });
-			if (markedReq === armedReq) markedReq = null; // #4887: after the commit, so that a failed close keeps the mark
+			if (!noFileRow && markedReq === armedReq) markedReq = null; // #4887: after the commit, so that a failed close keeps the mark
 			if (wasOpen) counts.kept++;
 			flushDeferred(true); // after the commit only: a finished request publishes its held sets too
 			txnForgot = false;
@@ -1547,13 +1593,21 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			const filesLeft = (row) => ({ ...noRow(), ...row, state: 'files-left' });
 			try {
 				const r = [...db.exec('SELECT req, state, points, kinds, undone, t FROM _wp_frame WHERE req = ?', String(req)).raw()];
-				if (!r.length) return marked ? filesLeft() : null;
+				// #5086: a new file of a request with no row is in the file record only.
+				if (!r.length) return marked || r2KeysOf(db, String(req)).length ? filesLeft() : null;
 				const [q, state, p, k, undone, t] = r[0];
 				const row = { req: q, state, points: p, kinds: k, undone, t };
 				return marked && state === 'rolled-back' ? filesLeft(row) : row;
 			} catch (e) {
-				if (noTable(e)) return marked ? filesLeft() : null;
-				log({ m: 'frame-status-unread', error: String((e && e.message) || e).slice(0, 160) });
+				let why = e;
+				if (noTable(e)) {
+					try {
+						return marked || r2KeysOf(db, String(req)).length ? filesLeft() : null;
+					} catch (unread) {
+						why = unread;
+					}
+				}
+				log({ m: 'frame-status-unread', error: String((why && why.message) || why).slice(0, 160) });
 				return known ? filesLeft() : noRow('unknown');
 			}
 		},
