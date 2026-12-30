@@ -111,8 +111,8 @@ def late_unique(path):
                 first_row = i
             elif first_row is not None and re.match(r"CREATE\s+UNIQUE\s+INDEX\b", sql, re.I):
                 late[i] = line if line.endswith(b"\n") else line + b"\n"
-    if not late or last_table >= first_row:
-        return -1, {}  # nothing to move, or not the order of an export: send the file as it is
+    if not late or last_table < 0 or last_table >= first_row:
+        return -1, {}  # nothing to move, no table to put it after, or not the order of an export: send it as it is
     return last_table, late
 
 

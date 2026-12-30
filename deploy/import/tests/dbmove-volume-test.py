@@ -103,5 +103,21 @@ try:
 except SystemExit as e:
     ok("#5135 a line after the end record is refused before the first part", "after the end line" in str(e))
 
+# 6. #5135: parts() neither drops nor repeats a line. With no CREATE TABLE line there is no place for the index,
+# so the file is sent as it is.
+dbmove.PART_BYTES = 1 << 20
+table = b'{"sql":"CREATE TABLE t (a)"}\n'
+row = b'{"sql":"INSERT INTO t VALUES (?)","params":[1]}\n'
+index = b'{"sql":"CREATE UNIQUE INDEX u ON t (a)"}\n'
+end = b'{"end":true,"rows":1}\n'
+for label, lines, same_order in (("no table line", [row, index, end], True),
+                                 ("old order", [table, row, index, end], False),
+                                 ("new order", [table, index, row, end], True),
+                                 ("blank lines, no last newline", [table, b"\n", row, b"\n", index, end.rstrip(b"\n")], False)):
+    p = os.path.join(W, "lines.jsonl"); open(p, "wb").write(b"".join(lines))
+    out = b"".join(dbmove.parts(p)).splitlines(keepends=True)
+    ok("#5135 %s: the lines sent are the lines of the file (%d in, %d out)" % (label, len(lines), len(out)),
+       sorted(out) == sorted(lines) and (out == lines) == same_order)
+
 print("%d failing check(s)" % fails)
 sys.exit(fails)

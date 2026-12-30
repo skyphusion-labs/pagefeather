@@ -235,6 +235,8 @@ for limit in (1 << 20, 1500):
     print("loaded", len(parts))
 new = "".join(json.dumps(r) + "\n" for r in [records[0], records[1], {"sql": late[0]}] + rows + [records[-1]]).encode()
 assert m.unique_first(new) == new, "a dump in the new order is sent as it is"
+bare = "".join(json.dumps(r) + "\n" for r in rows + [{"sql": late[0]}, records[-1]]).encode()
+assert m.unique_first(bare) == bare, "with no CREATE TABLE line the dump is sent as it is"
 after = old + (json.dumps({"sql": late[0]}) + "\n").encode()
 m.s3 = lambda *a, **k: (200, after)
 refused = m._restore_load("b", "k")

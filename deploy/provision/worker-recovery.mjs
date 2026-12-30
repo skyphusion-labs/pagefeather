@@ -185,7 +185,7 @@ function uniqueFirst(lines) {
     else if (firstRow < 0 && /^INSERT\s+INTO\b/i.test(sql)) firstRow = i;
     else if (firstRow >= 0 && /^CREATE\s+UNIQUE\s+INDEX\b/i.test(sql)) late.add(i);
   }
-  if (!late.size || lastTable >= firstRow) return lines;
+  if (!late.size || lastTable < 0 || lastTable >= firstRow) return lines;
   return [...lines.slice(0, lastTable + 1), ...[...late].map((i) => lines[i]),
     ...lines.filter((_, i) => i > lastTable && !late.has(i))];
 }

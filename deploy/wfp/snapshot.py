@@ -468,8 +468,8 @@ def unique_first(body):
             first_row = i
         elif first_row is not None and re.match(r"CREATE\s+UNIQUE\s+INDEX\b", sql, re.I):
             late.append(i)
-    if not late or last_table >= first_row:
-        return body  # nothing to move, or not the order of a dump
+    if not late or last_table < 0 or last_table >= first_row:
+        return body  # nothing to move, no table to put it after, or not the order of a dump
     moved = set(late)
     return b"".join(lines[:last_table + 1] + [lines[i] for i in late]
                     + [line for i, line in enumerate(lines) if i > last_table and i not in moved])
