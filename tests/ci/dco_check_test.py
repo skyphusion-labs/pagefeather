@@ -47,13 +47,13 @@ def bot(n, message="docs: results", committer="web-flow", verified=True, committ
     return commit(n, message, email=BOT, committer_email=committer_email, login=name, kind="Bot", committer=committer, verified=verified)
 
 
-def fake(commits, count=None, fail_on=None):
+def fake(commits, count=None, fail_on=None, source={"full_name": "o/r"}):
     def get(path):
         get.calls.append(path)
         if fail_on and fail_on in path:
             raise D.Unmeasured("an API call failed (HTTPError 502)")
         if "/commits?" not in path:
-            return {"commits": len(commits) if count is None else count, "head": {"sha": commits[-1]["sha"]}}
+            return {"commits": len(commits) if count is None else count, "head": {"sha": commits[-1]["sha"], "repo": source}}
         page = int(path.rsplit("page=", 1)[1])
         return commits[:250][(page - 1) * 100:page * 100]
     get.calls = []
@@ -86,7 +86,13 @@ case("a second author without their own line is red; the line of the first is no
      [commit(1, "one" + sob(ANN)), commit(2, "two" + sob(ANN), email=BEN, login="ben")], 1, "1 of 2", "two: the line does not match")
 case("Co-authored-by needs no sign-off", [commit(1, "x\n\nCo-Authored-By: Claude <noreply@anthropic.com>" + sob(ANN))], 0)
 case("an author with no GitHub account is judged by email", [commit(1, "x" + sob(ANN), login=None)], 0)
-case("a merge commit (two parents) is not read", [commit(1, "one" + sob(ANN)), commit(2, "Merge branch main", parents=2)], 0)
+signed = commit(1, "one" + sob(ANN))
+case("a merge that GitHub made and verified is skipped",
+     [signed, commit(2, "Merge branch main", parents=2, committer="web-flow", verified=True)], 0)
+case("a merge made by hand without a line is red", [signed, commit(2, "Merge branch main", parents=2)], 1, "1 of 2", D.HAND_MERGE)
+case("a merge made by hand, verified but not web-flow, is red", [signed, commit(2, "Merge", parents=2, verified=True)], 1, D.HAND_MERGE)
+case("a web-flow merge that is not verified is red", [signed, commit(2, "Merge", parents=2, committer="web-flow")], 1, D.HAND_MERGE)
+case("a merge made by hand with the line of its author passes", [signed, commit(2, "Merge branch main" + sob(ANN), parents=2)], 0)
 case("a commit with one parent and a merge subject is read", [commit(1, "Merge branch main")], 1)
 for name in D.BOTS:
     case("listed bot %s, web-flow and verified, is exempt" % name, [bot(1, name=name)], 0)
@@ -100,6 +106,14 @@ case("a rebased bot commit passes with the line of its committer",
      [bot(1, message="docs: results" + sob(BEN), committer="ben", verified=False, committer_email=BEN)], 0)
 case("a rebased bot commit with the line of a third person is red",
      [bot(1, message="docs: results" + sob(ANN), committer="ben", verified=False, committer_email=BEN)], 1, D.BOT_REWRITTEN)
+for what, source in (("a fork", {"full_name": "mallory/r"}), ("a deleted fork", None)):
+    case("from %s, a listed bot commit that GitHub made and verified is red" % what, [bot(1)], 1, D.FORK_BOT, get=fake([bot(1)], source=source))
+    typed = [bot(1, message="x" + sob(BEN), committer="ben", verified=False, committer_email=BEN)]
+    case("from %s, the line of the committer does not pass a bot commit" % what, typed, 1, D.FORK_BOT, get=fake(typed, source=source))
+    own_line = [bot(1, message="x" + sob(BOT))]
+    case("from %s, a bot commit passes with the line of its author" % what, own_line, 0, get=fake(own_line, source=source))
+case("from this repository (any case of the name), the bot commit is exempt", [bot(1)], 0, get=fake([bot(1)], source={"full_name": "O/R"}))
+case("a person's commit from a fork passes with its line", [signed], 0, get=fake([signed], source={"full_name": "mallory/r"}))
 case("a person's commit signed only by the committer is red",
      [commit(1, "x" + sob(BEN), committer_email=BEN, committer="ben")], 1, "does not match the commit author")
 
@@ -140,7 +154,7 @@ class Api(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        body = one if "/commits?" in self.path else {"commits": 1, "head": {"sha": one[0]["sha"]}}
+        body = one if "/commits?" in self.path else {"commits": 1, "head": {"sha": one[0]["sha"], "repo": {"full_name": "o/r"}}}
         raw = json.dumps(body).encode()
         self.send_response(Api.status)
         self.send_header("content-length", str(len(raw)))

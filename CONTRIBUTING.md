@@ -40,8 +40,9 @@ The name and the email must be real, and they must match the commit author. A pu
 commits of more than one author; each author signs their own commits. A `Co-Authored-By` line for
 an AI tool needs no sign-off: a tool cannot make the statement, and the author does.
 
-The `dco` check reads every commit of your pull request. It does not read merge commits (the
-"update branch" kind). If it is red:
+The `dco` check reads every commit of your pull request. It skips a merge commit only when GitHub
+made it (the "update branch" button). A merge that you make by hand needs your line:
+`git merge --signoff`. If the check is red:
 
 * To fix one commit: `git commit --amend -s`, then `git push --force-with-lease`.
 * To fix a series: `git rebase --signoff <base>`, then `git push --force-with-lease`.
@@ -49,9 +50,10 @@ The `dco` check reads every commit of your pull request. It does not read merge 
 **Bots** do not sign. The list is `dependabot[bot]`, `github-actions[bot]` and
 `pf-conformance-results[bot]`, and it applies only to a commit that GitHub made and verified. If a
 person rewrites a bot commit (a rebase, for example), that person signs it:
-`git rebase --signoff <base>`.
+`git rebase --signoff <base>`. In a pull request from a fork there is no bot exemption: each commit
+needs the line of its author.
 
-The check counts from 2026-12-30 (UTC). Commits that were merged before that date stay as they are.
+Commits that were merged before the check became required stay as they are.
 
 ## Rules for a result a reader can trust
 

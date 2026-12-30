@@ -5,7 +5,8 @@ It reads the commits of the pull request at its head through the REST API (all p
 a pull request with more is red. An answer that is missing or does not fit is red too: "could not measure".
 
 A commit passes when a Signed-off-by line has the email of its author (compare without case). A commit with two or
-more parents (a merge) is not read. On merge_group there is nothing to read: the pull request was checked at its head.
+more parents (a merge) is skipped only when GitHub made it (committer account web-flow) and verified its signature,
+as the "update branch" button does. A merge made by hand needs the line of its author. On merge_group there is nothing to read: the pull request was checked at its head.
 
 Bots: GitHub maps a commit to an account by the EMAIL in it, and anyone can type an email. So an unsigned commit with
 a bot's noreply email shows that bot as its author (measured, pagefeather#5024): the account alone proves nothing. A
@@ -14,6 +15,11 @@ A typed bot email therefore gets no exemption. Any other commit with a listed bo
 person rebased) passes only with a Signed-off-by line of the COMMITTER's email: the person who wrote the commit again
 makes the statement. A committer's line never counts for a person's commit. The exemption trusts the bot account; it
 cannot show who chose the content that the bot committed.
+
+The exemption, and the committer line for a bot author, apply only when the head repository of the pull request is the
+repository of the run. Accounts such as github-actions[bot] are the same in every repository, so a workflow in a fork
+may be able to write a commit that GitHub signs for that bot (not measured; the rule does not depend on it). In a pull
+request from a fork, or from a deleted fork, a bot commit is judged as any commit: it needs the line of its author.
 
 Commit subjects are untrusted: clean() makes each one a single harmless line before it is printed.
 
@@ -35,6 +41,8 @@ SIGNED = re.compile(r"^signed-off-by:[ \t]*[^<>\n]*[^<>\s][ \t]*<([^<>\s]+)>[ \t
 NO_LINE = "no `Signed-off-by` line"
 NO_MATCH = "the line does not match the commit author"
 BOT_REWRITTEN = "this bot commit was rewritten by a person; that person signs it: git rebase --signoff <base>"
+FORK_BOT = "a bot commit in a pull request from a fork has no bot exemption; it needs the `Signed-off-by` line of its author"
+HAND_MERGE = "a merge commit not made by GitHub needs the line of its author: git merge --signoff"
 
 HELP = """With this line you state that you have the right to send this change (Developer Certificate of Origin, https://developercertificate.org/).
 
@@ -56,37 +64,47 @@ def clean(text):
     return line.strip()[:100]
 
 
-def judge(commit):
-    """None when the commit passes, else the reason. A commit of another form raises Unmeasured."""
+def judge(commit, own_repo):
+    """None when the commit passes, else the reason. A commit of another form raises Unmeasured.
+
+    own_repo: the head repository of the pull request is the repository of the run."""
     try:
-        if len(commit["parents"]) >= 2:
-            return None
+        merge = len(commit["parents"]) >= 2
         data = commit["commit"]
+        github_made = (commit.get("committer") or {}).get("login") == "web-flow" and (data.get("verification") or {}).get("verified") is True
+        if merge and github_made:
+            return None
         lines = [e.casefold() for e in SIGNED.findall(data["message"].replace("\r\n", "\n"))]
         author = commit.get("author") or {}
-        if author.get("type") == "Bot" and author.get("login") in BOTS:
-            web = (commit.get("committer") or {}).get("login") == "web-flow"
-            if web and data["verification"]["verified"] is True:
+        bot = author.get("type") == "Bot" and author.get("login") in BOTS
+        if bot and own_repo:
+            if github_made:
                 return None
             return None if data["committer"]["email"].casefold() in lines else BOT_REWRITTEN
         if data["author"]["email"].casefold() in lines:
             return None
+        if bot:
+            return FORK_BOT
+        if merge:
+            return HAND_MERGE
         return NO_MATCH if lines else NO_LINE
     except (KeyError, TypeError, AttributeError):
         raise Unmeasured("a commit in the API answer is not of the known form")
 
 
 def commits_of(get, repo, number, head):
-    """(count, commits) of the pull request at head; commits is None past the API limit. get(path) returns parsed JSON."""
+    """(count, commits, own_repo) of the pull request at head; commits is None past the API limit. get(path) returns parsed JSON."""
     pull = get("/repos/%s/pulls/%d" % (repo, number))
     try:
         count, now = int(pull["commits"]), pull["head"]["sha"]
-    except (KeyError, TypeError, ValueError):
+        source = pull["head"].get("repo")  # null when the fork was deleted: counts as a fork
+        own = str((source or {}).get("full_name", "")).lower() == repo.lower()
+    except (KeyError, TypeError, ValueError, AttributeError):
         raise Unmeasured("the pull request answer is not of the known form")
     if now != head:
         raise Unmeasured("the head of the pull request moved; the run of the new head judges it")
     if count > API_MAX:
-        return count, None
+        return count, None, own
     out = []
     for page in range(1, API_MAX // PER_PAGE + 2):
         rows = get("/repos/%s/pulls/%d/commits?per_page=%d&page=%d" % (repo, number, PER_PAGE, page))
@@ -98,7 +116,7 @@ def commits_of(get, repo, number, head):
     shas = [c.get("sha") if isinstance(c, dict) else None for c in out]
     if not out or len(out) != count or len(set(shas)) != count or head not in shas:
         raise Unmeasured("the commit list does not match the pull request (%d listed, %d expected)" % (len(out), count))
-    return count, out
+    return count, out, own
 
 
 def run(event_name, event, repo, get, say=print):
@@ -114,7 +132,7 @@ def run(event_name, event, repo, get, say=print):
             raise Unmeasured("the event holds no pull request number and head")
         if not (isinstance(number, int) and re.fullmatch(r"[0-9a-f]{40}", str(head)) and re.fullmatch(r"[\w.-]+/[\w.-]+", repo)):
             raise Unmeasured("the repository, number or head of the event is not of the known form")
-        count, commits = commits_of(get, repo, number, head)
+        count, commits, own = commits_of(get, repo, number, head)
         if commits is None:
             say("DCO check: this pull request has %d commits. The API lists at most %d, so not every commit can be read."
                 % (count, API_MAX))
@@ -122,7 +140,7 @@ def run(event_name, event, repo, get, say=print):
             return 1
         bad = []
         for c in commits:
-            why = judge(c)
+            why = judge(c, own)
             if why:
                 bad.append((str(c["sha"])[:8], clean(c["commit"]["message"]), why))
     except Unmeasured as e:
