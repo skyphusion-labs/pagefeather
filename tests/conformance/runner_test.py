@@ -588,7 +588,7 @@ def main():
             ok("paypal is a file exclude for wpCLI") if len(paypal) == 1 and paypal[0].kind == "file" and paypal[0].reason == "calls wpCLI / needs wp-env (not the deployed site)" else bad("paypal row: %s" % (paypal,))
             title_rows = [r for r in wc_rows if r.kind == "title"]
             mk_title = "can load Marketing > Overview page"
-            ok("the title excludes are send email preview and Marketing Overview") if [(r.path, r.title) for r in title_rows] == [("email/settings-email.spec.ts", want_title), ("basic/page-loads.spec.ts", mk_title)] else bad("title rows: %s" % (title_rows,))
+            ok("the only title exclude is Marketing Overview") if [(r.path, r.title) for r in title_rows] == [("basic/page-loads.spec.ts", mk_title)] else bad("title rows: %s" % (title_rows,))
             try:
                 ign = json.loads(wct.split("const ignore = ", 1)[1].split(";", 1)[0])
             except (ValueError, IndexError) as e:
@@ -597,7 +597,7 @@ def main():
             if ign is not None:
                 ok("wc testIgnore lists paypal/paypal.spec.ts") if "paypal/paypal.spec.ts" in ign else bad("paypal missing from testIgnore: %s" % ign)
                 ok("wc testIgnore does not drop the email settings file") if not any("settings-email" in x for x in ign) else bad("email file was file-ignored: %s" % ign)
-            full = runner.grep_invert_source([("email/settings-email.spec.ts", want_title), ("basic/page-loads.spec.ts", mk_title)])
+            full = runner.grep_invert_source([("basic/page-loads.spec.ts", mk_title)])
             # A title that holds " > " itself matches as one part (the Marketing row), and the describe split still works.
             mk_rx = re.compile(runner.title_grep_source("basic/page-loads.spec.ts", mk_title))
             ok("a title holding ' > ' matches the Playwright title line") if mk_rx.search("e2e-pf basic/page-loads.spec.ts can load Marketing > Overview page") and not mk_rx.search("e2e-pf basic/page-loads.spec.ts can load Marketing > Coupons page") else bad("Marketing title regex")
@@ -637,7 +637,8 @@ def main():
             ok("every title-row exclude matches the line Playwright greps (%d rows, static check)" % n_rows) if n_rows and not dead else bad("dead title-row excludes (they match no Playwright title line): %s" % dead[:5])
             ok("wc grepInvert is the tag filter plus the title") if json.dumps(full) in wct else bad("title grep missing from wc config")
             ok("wc-cpt grepInvert carries the same title") if json.dumps(full) in wcc else bad("title grep missing from wc-cpt config")
-            ok("wc-api grepInvert does not carry the email title") if json.dumps(runner.title_grep_source("email/settings-email.spec.ts", want_title)) not in wat else bad("wc-api carries the email title")
+            email_grep = json.dumps(runner.title_grep_source("email/settings-email.spec.ts", want_title))[1:-1]
+            ok("no wc config excludes the email preview test (#4907)") if not any(email_grep in c for c in (wct, wcc, wat)) else bad("a wc config still excludes the email preview test")
             if node:
                 js = "\n".join([
                     "const re = new RegExp(process.argv[1]);",
@@ -648,7 +649,8 @@ def main():
                     "const reset = g(file, [\"WooCommerce Email Settings\", \"Reset color palette with a feature flag\"]);",
                     "const tagged = g(file, [\"WooCommerce Email Settings\", \"@suite\", \"Send email preview\"]);",
                     "const other = g(\"tests/paypal/paypal.spec.ts\", [\"PayPal\", \"Send email preview\"]);",
-                    "const checks = [[send, true], [see, false], [reset, false], [tagged, true], [other, false]];",
+                    "const market = \"e2e-pf basic/page-loads.spec.ts can load Marketing > Overview page\";",
+                    "const checks = [[market, true], [send, false], [see, false], [reset, false], [tagged, false], [other, false]];",
                     "if (!re.test(\"plain @skip-on-external-env\")) { console.error(\"tag filter missed\"); process.exit(1); }",
                     "for (const pair of checks) {",
                     "  if (re.test(pair[0]) !== pair[1]) {",
@@ -658,7 +660,7 @@ def main():
                     "}",
                 ])
                 nr = subprocess.run([node, "-e", js, full], capture_output=True, text=True)
-                ok("grepInvert skips Send email preview and keeps its siblings") if nr.returncode == 0 else bad("grepInvert match: %s" % (nr.stderr or nr.stdout).strip()[:200])
+                ok("grepInvert skips Marketing Overview and keeps every email test (#4907)") if nr.returncode == 0 else bad("grepInvert match: %s" % (nr.stderr or nr.stdout).strip()[:200])
             else:
                 bad("no node to prove the title grep (could not measure)")
         else:

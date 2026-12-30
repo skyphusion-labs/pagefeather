@@ -46,7 +46,7 @@ def conditions(arms, failures="none"):
     return "\n".join(out).encode()
 
 
-PASSING = {"wp": (118, 0, 0, 0, 640000, 118), "wc": (229, 0, 0, 0, 6000000, 229), "wc-api": (214, 0, 0, 0, 1000000, 214)}
+PASSING = {"wp": (118, 0, 0, 0, 640000, 118), "wc": (230, 0, 0, 0, 6000000, 230), "wc-api": (214, 0, 0, 0, 1000000, 214)}
 NO_FAILURES = json.dumps({"stats": {"expected": 1, "unexpected": 0, "skipped": 0, "flaky": 0}, "suites": [{"title": "a.spec.js", "file": "a.spec.js", "suites": [], "specs": [
     {"title": "a test that passes", "ok": True, "file": "a.spec.js", "tests": [{"status": "expected", "results": [{"status": "passed", "retry": 0}]}]}]}]}).encode()   # the shape of a Playwright report with no failed test
 

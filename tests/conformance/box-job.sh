@@ -524,7 +524,7 @@ canary_install() {  # canary_install <suite> <rc> <arms that need it>: an instal
 site_url() { case $SITE_KIND in approach-a|paid-dosql) echo "https://$1.$SUB.workers.dev";; *) echo "https://wp-$1.$SUB.workers.dev";; esac; }
 # wp is 118 since the suite moved to WordPress 7.2 (#2498; 22 at the 7.1.5 pin): playwright test --list on wordpress-develop WP_DEVELOP_SHA, run through the config runner.py writes. Count it again whenever that pin moves (pins.env), here AND in tests/conformance/round/classify.py.
 expected_total() {  # expected_total <arm> <kind>: the test total a README cell needs (MUST 11; BL1681-ANSWER: wc-api is 214 on the Hyperdrive tiers and stock, 244 on b-dosql)
-  case $1 in wp) echo 118;; wc) echo 229;; wc-api) if [ "$2" = b-dosql ] || [ "$2" = paid-dosql ]; then echo 244; else echo 214; fi;; *) echo 0;; esac
+  case $1 in wp) echo 118;; wc) echo 230;; wc-api) if [ "$2" = b-dosql ] || [ "$2" = paid-dosql ]; then echo 244; else echo 214; fi;; *) echo 0;; esac
 }
 report_total() { jq -r '.stats | (.expected + .unexpected + .skipped + .flaky)' "$1" 2>/dev/null || echo unreadable; }
 total_ok() { [ "$(report_total "$2")" = "$(expected_total "$1" "$SITE_KIND")" ]; }
@@ -1413,6 +1413,7 @@ runarm() {  # runarm <label> <site> <suite> <seed-extra-env> [theme]
   ( set -a; . "$D/creds.env"; set +a; python3 -I $C/runner.py prepare --suite $suite --base-url "$base" --cache on --run-dir "$R" ) > $O/prepare-$label.log 2>&1
   local px=$?; log "arm ${label}_prepare_exit:$px"; [ $px = 0 ] || { log "arm $label: prepare refused: STOP"; jobfail "arm $label prepare refused"; return 1; }
   log "arm $label BUILD CHECK: live site config for $site read at $(date -u +%FT%TZ)"
+  [ "$label" != wc ] || email_option save "$base" "$D/creds.env" || log "arm $label: email editor option NOT saved (#4940)"
   log "arm $label run start"
   echo "arm $label PF_TIER=$arm_tier recording=$RECORDING" >> "$ROOT/arm-tier.txt"   # what this arm was given (BL1681-ANSWER); conditions.txt lists it
   PF_RECORDING=$RECORDING PF_KILL_AFTER=$((ARM_SECS + 600)) PF_TIER=$arm_tier timeout --signal=INT "$ARM_SECS" bash $C/vps-run.sh run $suite "$W" "$R" > $O/run-$label.log 2>&1
@@ -1449,6 +1450,18 @@ repeat_count() {  # repeat_count <arm> <ran|not-run>: the count file is written 
   local X=$ROOT/repeat-$1
   timeout --signal=KILL "$REPEAT_PARSE_SECS" python3 -I $C/repeats.py count --plan "$X/plan.json" --reports "$X/counted" --arm "$1" --evidence "$2" --out "$X/counts.json" > "$X/count.log" 2>&1 && mv -f "$X/counts.json" "$O/repeats-$1.json"
 }
+# #4940: a suite run can leave the block email editor option at yes, and the repeats use the same site. The wc arm saves the value before its
+# suite (seed.py --email-editor, the wc/v3 settings route of the seed) and writes it back before each repeat run. A restore that fails is one line
+# of the box record; the repeats then keep the state the suite left, which adds no pass. One call is 60 s at most, inside the 7200 s of BUDGET.
+email_option() {  # email_option <save|restore> <base url> <seed creds.env>
+  local dir=${3%/*}/email-editor
+  # shellcheck disable=SC1090
+  ( set -a; . "$3"; set +a; B=$2 ADMIN_PASSWORD=${WP_PASSWORD-} timeout --signal=KILL 60 python3 -I $C/seed.py "$dir" --email-editor "$1" ) >> "$dir.log" 2>&1
+}
+repeat_option() {  # repeat_option <arm> <counted|recorded> <base url> <seed creds.env>
+  [ "$1" = wc ] || return 0
+  email_option restore "$3" "$4" || log "arm $1 repeats $2 run: email editor option NOT restored (#4940)"
+}
 repeat_step() {  # repeat_step <arm = suite> <work dir> <base url> <creds.env> <PF_TIER>; the output of the runs stays in $ROOT/repeat-<arm> (it holds test names)
   local label=$1 work=$2 base=$3 creds=$4 tier=$5 X=$ROOT/repeat-$1 ev=not-run rc
   # An earlier job on this root leaves reports here, and they must never count. The guard: the rm takes only ROOT/repeat-<arm>.
@@ -1461,8 +1474,10 @@ repeat_step() {  # repeat_step <arm = suite> <work dir> <base url> <creds.env> <
   log "arm $label repeats: $(tail -n 1 "$X/select.log")"
   if [ -s "$X/filters" ]; then
     log "arm $label repeats counted run start (recording off, $REPEAT_SECS s at most)"
+    repeat_option "$label" counted "$base" "$creds"
     repeat_run "$label" "$work" "$X/counted" "$base" "$creds" "$tier" "$REPEAT_SECS" off "$REPEAT_RUNS" "$(repeat_name_secs "$label")"; repeat_note "$label" counted $?
     repeat_count "$label" not-run   # a job that dies in the recorded run keeps the counts
+    repeat_option "$label" recorded "$base" "$creds"
     repeat_run "$label" "$work" "$X/recorded" "$base" "$creds" "$tier" "$REPEAT_EVIDENCE_SECS" on; rc=$?; repeat_note "$label" recorded "$rc"
     case $rc in 0|1) [ ! -s "$X/recorded/report.json" ] || ev=ran ;; esac   # a run that was cut leaves a partial report: that is not "ran"
   fi

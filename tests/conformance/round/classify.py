@@ -99,7 +99,7 @@ def expected_total(arm, kind):
     if arm == "wp":
         return 118   # the WordPress 7.2 suite pin (pins.env WP_DEVELOP_SHA); 22 at the 7.1.5 pin. Keep equal to box-job.sh expected_total.
     if arm == "wc":
-        return 229
+        return 230
     if arm == "wc-api":
         return 244 if kind in ("b-dosql", "paid-dosql") else 214
     return 0
