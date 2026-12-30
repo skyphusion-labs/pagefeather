@@ -66,7 +66,7 @@ jobs:
         run: |
           set -euo pipefail
           . tests/conformance/pins.env
-          python3 -I tests/conformance/stock-arm.py prepare --suite-dir "$RUNNER_TEMP/work/woocommerce-$WC_SHA/plugins/woocommerce" \
+          python3 -I tests/conformance/stock-arm.py prepare --suite-dir "$RUNNER_TEMP/work/wc-$WC_SHA/plugins/woocommerce" \
             --work "$RUNNER_TEMP/arm" --woo-version "$WOO_VERSION" --object-cache "$OBJECT_CACHE"
       - name: Run the stock baseline
         env:
