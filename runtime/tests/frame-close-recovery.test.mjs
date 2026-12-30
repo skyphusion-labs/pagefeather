@@ -1253,3 +1253,102 @@ test('#4887 a cron run that arm() blocks starts no PHP, and the block ends with 
 	assert.equal(s.u.stranded(), false, 'arm() blocked it, not a stranded frame');
 	assert.equal(s.u.blocked(), false);
 });
+
+// #5070: an end() that fails on storage leaves the clear of the log owed. Nothing written later is recorded under the
+// ended request: not by an operator command (clearForgotten(), no arm()), and not after the next request's arm().
+function owedSite() {
+	const s = site();
+	s.db.exec('CREATE TABLE wp_options (option_name TEXT PRIMARY KEY, option_value TEXT, autoload TEXT)');
+	s.db.exec("INSERT INTO wp_options VALUES ('active_plugins', 'before', 'yes')");
+	s.plugins = () => s.db.exec(PLUGINS).one().v;
+	// The isolate is reset: a new undo log over the same database recovers.
+	s.reset = () => {
+		const u = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true });
+		return s.quiet(() => txnRecover(s.db, s.storage, () => u, async () => true));
+	};
+	s.held = () => [...s.db.exec('SELECT req FROM _wp_plugin_hold').raw()].length;
+	return s;
+}
+const LOG_CLEAR = /DELETE FROM _wp_undo$|UPDATE _wp_undo_state/;
+// The request A sends inside a transaction, then its COMMIT and its end() fail: the clear of the log is owed.
+async function owedRequest(s) {
+	await s.start('A');
+	setPlugins(s, 'by A');
+	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'begin' }).ok, true);
+	s.u.commitPoint(s.db, 'http');
+	s.ctl.failOn = LOG_CLEAR;
+	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'commit' }).ok, false);
+	assert.ok(await s.close());
+	assert.equal(s.u.blocked(), true);
+	s.ctl.failOn = null;
+}
+function command(s) {
+	s.u.clearForgotten(s.db, s.storage); // the operator gate
+	assert.equal(s.u.blocked(), false);
+	s.write("UPDATE t SET v = 'command' WHERE id = 1");
+	setPlugins(s, 'command');
+	return s.u.frameOpen();
+}
+
+test('#5070 a command after an owed clear is not undone by a later reset', async () => {
+	const s = owedSite();
+	await owedRequest(s);
+	const underOld = command(s);
+	assert.equal(s.u.status(s.db, 'A').state, 'kept', 'the owed clear finishes the end of A');
+	assert.equal(s.held(), 0);
+	await s.reset();
+	assert.equal(s.value(), 'command');
+	assert.equal(s.plugins(), 'command');
+	assert.equal(underOld, false, 'no frame opens under the ended id, so a second command is not refused');
+});
+
+test('#5070 the owed clear drops the stored old plugin list, so a reset much later does not put it back', async () => {
+	const s = owedSite();
+	await owedRequest(s);
+	await s.start('B');
+	assert.equal(s.held(), 0);
+	assert.equal(s.u.status(s.db, 'A').state, 'kept');
+	setPlugins(s, 'by B');
+	assert.equal(await s.close(), null);
+	await s.reset();
+	assert.equal(s.plugins(), 'by B');
+});
+
+test('#5070 a command after the lock ended a run before its first write is not lost', async () => {
+	const s = owedSite();
+	await s.start('A');
+	assert.equal(s.u.rollbackFrame(s.db, s.storage, { ended: true }), null);
+	const underOld = command(s);
+	await s.reset();
+	assert.equal(s.value(), 'command');
+	assert.equal(underOld, false, 'no frame opens under the ended id, so a second command is not refused');
+});
+
+test('#5070 a command after a cron run with an owed clear and a job boundary is not lost', async () => {
+	const s = owedSite();
+	await s.start('cron-1');
+	s.u.cronLeg(s.storage);
+	s.write("UPDATE t SET v = 'job' WHERE id = 1");
+	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'begin' }).ok, true);
+	s.u.commitPoint(s.db, 'http');
+	s.ctl.failOn = LOG_CLEAR;
+	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'commit' }).ok, false);
+	assert.equal(s.u.txnOp(s.db, s.storage, { op: 'begin' }).ok, false); // the clear is owed from here
+	s.u.cronBoundary();
+	await s.close();
+	s.ctl.failOn = null;
+	const underOld = command(s);
+	await s.reset();
+	assert.equal(s.value(), 'command');
+	assert.equal(underOld, false, 'no frame opens under the ended id, so a second command is not refused');
+});
+
+test('#5070 an ended run whose close fails strands the log, so no later write goes under its id', async () => {
+	const s = owedSite();
+	await s.start('A');
+	s.write("UPDATE t SET v = 'sent' WHERE id = 1");
+	s.u.commitPoint(s.db, 'http'); // no frame is open from here
+	s.ctl.failOn = /INSERT INTO _wp_frame \(/;
+	assert.throws(() => s.u.rollbackFrame(s.db, s.storage, { ended: true }), /storage/);
+	assert.equal(s.u.stranded(), true);
+});
