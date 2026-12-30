@@ -33,7 +33,8 @@ In INSERT values (decoded from mysqldump's escapes, then encoded again):
 With --emails (issue #364): the source site's pending order emails. SITE.SQLITE is
 import.sh's copy of the same dump (step 2); cancel-emails.py's pending_email_ids()
 gives the pending actions of the woocommerce-emails group there. In
-<T>actionscheduler_actions their status 'pending' becomes 'canceled', and one
+<T>actionscheduler_actions their status 'pending' becomes 'canceled', their
+unique_key, where the table has it, becomes NULL, and one
 INSERT into <T>actionscheduler_logs (after every table, log_id NULL so the
 server numbers it) writes a log row for each, as cancel-emails.py does for the
 other variants. Nothing is deleted. Every listed action must be found pending
@@ -365,6 +366,7 @@ def main():
                 if "action_id" not in names or "status" not in names:
                     fail(f"{t} has no action_id or status column: cannot cancel the pending emails")
                 id_col, st_col = names.index("action_id"), names.index("status")
+                uk_col = names.index("unique_key") if "unique_key" in names else None
             site_options = None
             if a.verify_source_origin and t == NEW + "options":
                 if not {"option_name", "option_value"} <= set(names):
@@ -400,6 +402,8 @@ def main():
                     aid = int(row[id_col][1])
                     if aid in cancel:
                         row[st_col] = ("s", b"canceled")
+                        if uk_col is not None:
+                            row[uk_col] = ("n", b"NULL")  # Action Scheduler 4.2.0 holds the key until then (#5066)
                         canceled.append(aid)
                 enc_rows.append(b"(" + b",".join(encode(v) for v in row) + b")")
             rows[t] = rows.get(t, 0) + len(enc_rows)

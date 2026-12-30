@@ -8,7 +8,8 @@ or a second time if the source already sent them. The sample store carries 900.
 
   cancel-emails.py <site.sqlite> [--keep] [--dry-run]
 
-Sets status = 'canceled' on every pending action in the woocommerce-emails group, and writes one
+Sets status = 'canceled' on every pending action in the woocommerce-emails group (and clears the
+action's unique_key, as Action Scheduler 4.2.0 does, when the table has that column), and writes one
 Action Scheduler log row for each, so the admin's Scheduled Actions screen says why. Nothing is
 deleted, so the row counts that import.sh checks after the load do not change. --keep
 (IMPORT_KEEP_PENDING_EMAILS=1) and --dry-run change nothing. The last line of output is the
@@ -62,7 +63,10 @@ def main(argv):
             print("pending emails: %d would be canceled" % n)
             return 0
         with db:
-            db.execute("UPDATE wp_actionscheduler_actions SET status = 'canceled' WHERE " + where, (GROUP,))
+            # A canceled action that keeps its unique_key blocks the next unique action (pagefeather#5066).
+            columns = {r[1] for r in db.execute("PRAGMA table_info(wp_actionscheduler_actions)")}
+            clear = ", unique_key = NULL" if "unique_key" in columns else ""
+            db.execute("UPDATE wp_actionscheduler_actions SET status = 'canceled'" + clear + " WHERE " + where, (GROUP,))
             if "wp_actionscheduler_logs" in tables and ids:
                 now = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
                 db.executemany(
