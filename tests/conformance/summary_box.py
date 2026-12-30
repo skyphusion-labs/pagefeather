@@ -91,7 +91,7 @@ def _build(report_path, forms, lines, full, records):
     if not full:
         box["failures"] = SR.without_full(box)["failures"]
         lines = {n: ([{k: r[k] for k in SR.REPEAT_KEYS} for r in rows], m) for n, (rows, m) in lines.items()}
-    text = _masks(data.decode("utf-8", "surrogateescape"), forms)
+    text = RD.mask_text(data.decode("utf-8", "surrogateescape"), forms)[0]   # the report as redact.py will leave it
     listed = FL.read_report(text.encode("utf-8", "surrogateescape"))
     if listed["state"] != FR.READ:
         raise Refused("redacted report")
@@ -100,7 +100,8 @@ def _build(report_path, forms, lines, full, records):
     for f in box["failures"]:
         old = f["name"]
         name = renamed[old] if old in renamed else FR.encode_name(RP.mask_title(FR.decode_name(old), forms))
-        if name in listed["names"] and name not in kept:
+        # #5097: scan.py reads each name of this file decoded, so a name the plain mask changes is not written (it counts under `over`)
+        if name in listed["names"] and name not in kept and RP._mask_plain(name, forms) == name:
             again, hidden[name] = lines.get(old, ([], 0))
             kept[name] = dict(f, name=name, repeats=again)
             if name != old:

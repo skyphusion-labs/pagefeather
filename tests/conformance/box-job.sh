@@ -146,6 +146,7 @@ MODE=${MODE:-round}   # #3376: canary or round, a job input (round/plan.py); a c
 ARM_SECS=${ARM_SECS:-36000}   # rc1212 #2232: the time limit of each suite arm (wp, wc, wc-api), a job input; 1800 to 36000 s, so the token budget below can fit a 24 h token
 UPGRADE_FROM_SHA=${UPGRADE_FROM_SHA:-}; UPGRADE_DB_VERSION=${UPGRADE_DB_VERSION:-}; UPGRADE_FROM_TAG=""; UPGRADE_DB_MODE=""; PFD_OLD=$ROOT/pf-old; UPG_WIN_START=""; UPG_WIN_END=""   # mr1214 #2547
 RECORDING=${RECORDING:-on}; DB_CLOCK_TICK=${DB_CLOCK_TICK:-}; SERIAL_ROUNDS=${SERIAL_ROUNDS:-10}; SERIAL_WIN_START=""; SERIAL_WIN_END=""; WP_WIN_START=""; WP_WIN_END=""   # pq1210 #2101
+FINAL_SECS=600   # #5097: the limit of redact.py and of each of the two scans in the EXIT trap; a constant. A step that passes it stops the release
 REPEAT_SECS=3600; REPEAT_EVIDENCE_SECS=900; REPEAT_PREPARE_SECS=300; REPEAT_KILL_S=600; REPEAT_PARSE_SECS=80; REPEAT_RUNS=5; REPEAT_REFUSED_RC=90   # #4732: the time caps, the repeat count and the exit of a repeat run whose prepare refused (no Playwright exit) of repeat_step; constants, never a job input (round/kinds.py REPEAT_ARM_S)
 REPEATED=""   # #4807: the arms THIS job repeated (repeat_step adds each one), so a value the job inherited counts for nothing
 SUMMARY_SECS=30   # #4176: the limit of the summary of one arm, in the EXIT trap, after every suite; a constant, never a job input
@@ -991,12 +992,12 @@ finalize() {
   fi
   [ -n "$stop" ] || summary_step "$vf"   # before redact.py --enforce: the report it reads is still raw
   if [ -z "$stop" ]; then
-    msg=$(python3 -I "$S/redact.py" --values-file "$vf" --enforce "$O" 2>&1) || stop="redact failed"
+    msg=$(timeout --signal=KILL "$FINAL_SECS" python3 -I "$S/redact.py" --values-file "$vf" --enforce "$O" 2>&1) || stop="redact failed"
     echo "$msg" > "$O/finalize.log"
     [ ! -f "$ROOT/summary.words" ] || cat "$ROOT/summary.words" >> "$O/finalize.log"
   fi
   if [ -z "$stop" ]; then
-    python3 -I "$S/scan.py" check --values-file "$vf" "$O" >> "$O/finalize.log" 2>&1 || stop="the pre-ship scan failed (see below)"
+    timeout --signal=KILL "$FINAL_SECS" python3 -I "$S/scan.py" check --values-file "$vf" "$O" >> "$O/finalize.log" 2>&1 || stop="the pre-ship scan failed (see below)"
   fi
   [ -z "${BOX_TEST_AFTERSCAN:-}" ] || bash "$BOX_TEST_AFTERSCAN" "$O"   # test hook: a late writer between the directory scan and the tar
   if [ -z "$stop" ]; then
@@ -1004,7 +1005,7 @@ finalize() {
   fi
   if [ -z "$stop" ]; then   # the tar is the thing that is uploaded: scan its contents, and ship the EXTRACTED copy (RV-1629c B2)
     x=$(mktemp -d "$ROOT/tarcheck.XXXXXX")
-    tar -xzf "$ROOT/out.tgz.tmp" -C "$x" && python3 -I "$S/scan.py" scan --values-file "$vf" "$x" >> "$O/finalize.log" 2>&1 \
+    tar -xzf "$ROOT/out.tgz.tmp" -C "$x" && timeout --signal=KILL "$FINAL_SECS" python3 -I "$S/scan.py" scan --values-file "$vf" "$x" >> "$O/finalize.log" 2>&1 \
       || stop="the scan of the tar contents failed"
   fi
   if [ -n "$stop" ]; then
@@ -1252,7 +1253,7 @@ tid=$(printf %s "$ver" | jq -r .result.id)
 [ -n "$tid" ] && [ "$tid" != null ] || { log "token verify FAILED"; exit 14; }
 # RV-1629c: the token must outlive the run (the job's own time budget). Refuse to start if its expiry is earlier; say so if it cannot be read.
 NSUITE=0; XTRA=0; for a in $ARMS; do case $a in wp|wc|wc-api) NSUITE=$((NSUITE + 1));; serial) XTRA=$((XTRA + 1800));; import) XTRA=$((XTRA + 5400));; upgrade) XTRA=$((XTRA + 3600));; cache) XTRA=$((XTRA + 2700));; latency) XTRA=$((XTRA + 900));; esac; done   # rc1212 #2232: the serial and cache arm bounds (1800; 2400 plus the 300 evidence read); lt1218: the latency arm bound, 900 s (round/kinds.py ARM_BOUND_S, and the tmo of latency_arm_run)
-BUDGET=$((NSUITE * (ARM_SECS + REPEAT_SECS + REPEAT_EVIDENCE_SECS + 2 * (REPEAT_PREPARE_SECS + REPEAT_KILL_S) + 3 * REPEAT_PARSE_SECS) + XTRA + 7200))   # each named suite arm at its time limit (ARM_SECS) plus the longest its repeat runs can take (#4732: each run to its KILL, two prepares, two reads), the serial and cache bounds, plus installs, adds and the finalize
+BUDGET=$((NSUITE * (ARM_SECS + REPEAT_SECS + REPEAT_EVIDENCE_SECS + 2 * (REPEAT_PREPARE_SECS + REPEAT_KILL_S) + 3 * REPEAT_PARSE_SECS) + XTRA + 3 * FINAL_SECS + 7200))   # each named suite arm at its time limit (ARM_SECS) plus the longest its repeat runs can take (#4732: each run to its KILL, two prepares, two reads), the serial and cache bounds, plus installs, adds and the finalize
 log "token budget: $BUDGET s (ARM_SECS=$ARM_SECS per suite arm, $NSUITE suite arms)"
 printf %s "$ver" | python3 -I "$S/token-expiry.py" --budget "$BUDGET"; texp=$?
 [ $texp != 4 ] || { log "token expires before the run can end: refused (mint a token that outlives $BUDGET s)"; exit 18; }

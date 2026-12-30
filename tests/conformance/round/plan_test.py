@@ -100,14 +100,14 @@ for _j in _cj:
     _suite = [x for x in _arms if x in K.SUITE_ARMS]
     if not _suite:
         continue
-    _want = len(_suite) * (9000 + 6540) + sum(K.ARM_BOUND_S[x] for x in _arms if x in K.ARM_BOUND_S) + 7200 + 3600
-    check("canary %s: token life %d s is suite arms x (9000 + 6540 of repeat runs, #4732) + named arm bounds + 7200 installs + 3600 margin" % (_j["name"], _want), _j["token_ttl_s"] == _want and _want <= K.TOKEN_CAP_S)
+    _want = len(_suite) * (9000 + 6540) + sum(K.ARM_BOUND_S[x] for x in _arms if x in K.ARM_BOUND_S) + 9000 + 3600
+    check("canary %s: token life %d s is suite arms x (9000 + 6540 of repeat runs, #4732) + named arm bounds + 9000 of installs and the last step + 3600 margin" % (_j["name"], _want), _j["token_ttl_s"] == _want and _want <= K.TOKEN_CAP_S)
     for _a in _suite:
         _m = K.MEASURED_ARM_S.get(_j["name"], {}).get(_a)
         if _m is not None:
             check("canary %s arm %s: the cap 9000 s covers the measured %d s with the margin" % (_j["name"], _a, _m), 9000 >= K.CANARY_MARGIN * _m)
 _dl = max(j["token_ttl_s"] for j in _cj) + S.DEADLINE_SLACK_S
-_need = max(len([x for x in j["inputs"]["ARMS"].split() if x in K.SUITE_ARMS]) * (9000 + 6540) + sum(K.ARM_BOUND_S[x] for x in j["inputs"]["ARMS"].split() if x in K.ARM_BOUND_S) + 7200 for j in _cj if "ARMS" in j["inputs"])
+_need = max(len([x for x in j["inputs"]["ARMS"].split() if x in K.SUITE_ARMS]) * (9000 + 6540) + sum(K.ARM_BOUND_S[x] for x in j["inputs"]["ARMS"].split() if x in K.ARM_BOUND_S) + 9000 for j in _cj if "ARMS" in j["inputs"])
 check("the canary round deadline (longest life %d s plus START's slack) is past the longest job's full work (%d s: every arm at its cap, latency, installs)" % (max(j["token_ttl_s"] for j in _cj), _need), _dl > _need and _dl - _need >= K.MARGIN_S)
 check("control: the old 1800 s cap would sit below the measured wc arm of every kind that plans one", all(1800 < K.MEASURED_ARM_S[n]["wc"] for n in ("p-approach-a", "w-kind-a")))
 a = P.make_plan(TAG, SHA, "canary")["plan"]
@@ -156,8 +156,8 @@ refuses("no jobs", "PLAN_SHAPE", P.validate_plan, mutated(good, lambda p: p.upda
 
 # ---- the red cases: token life (MUST 22) -----------------------------------------------------------------------------
 refuses("life over 24 h", "LIFE_OVER_CAP", P.validate_plan, mutated(good, lambda p: job(p, "w-kind-a").update(token_ttl_s=K.TOKEN_CAP_S + 1)))
-refuses("life over 24 h by a long arm (ARM_SECS 36000 x 3 + repeat runs + 7200 + margin)", "LIFE_OVER_CAP", P.validate_plan,
-        mutated(good, lambda p: (job(p, "w-kind-a")["inputs"].update(ARM_SECS="36000"), job(p, "w-kind-a").update(token_ttl_s=3 * (36000 + 6540) + 7200 + K.MARGIN_S))))
+refuses("life over 24 h by a long arm (ARM_SECS 36000 x 3 + repeat runs + 9000 + margin)", "LIFE_OVER_CAP", P.validate_plan,
+        mutated(good, lambda p: (job(p, "w-kind-a")["inputs"].update(ARM_SECS="36000"), job(p, "w-kind-a").update(token_ttl_s=3 * (36000 + 6540) + 9000 + K.MARGIN_S))))
 refuses("life_for refuses a budget whose life is over 24 h", "LIFE_OVER_CAP", K.life_for, {"ARMS": "wp wc wc-api", "ARM_SECS": "36000"}, "round")
 refuses("life one second below the budget", "LIFE_BELOW_BUDGET", P.validate_plan,
         mutated(good, lambda p: job(p, "w-kind-a").update(token_ttl_s=K.budget(job(p, "w-kind-a")["inputs"]) - 1)))

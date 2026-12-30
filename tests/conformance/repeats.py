@@ -242,8 +242,7 @@ def count(plan, reports, arm, evidence):
 def mask_title(raw, forms):
     """One raw text, masked with the known values, then the patterns of redact.py, over its JSON form. A title the mask leaves unreadable is "***".
     box-job.sh uses it too, for the failed names of the arm result note."""
-    text, _ = RD.mask_values(json.dumps(raw, ensure_ascii=False), forms)
-    text, _ = RD.redact_text(text)
+    text, _ = RD.mask_text(json.dumps(raw, ensure_ascii=False), forms)
     try:
         out = json.loads(text)
     except ValueError:
@@ -257,8 +256,7 @@ def _masked_names(report_path, forms, text=None):
     try:
         data = _load(report_path, F.MAX_REPORT)
         if text is None:
-            text, _ = RD.mask_values(data.decode("utf-8", "surrogateescape"), forms)
-            text, _ = RD.redact_text(text)
+            text, _ = RD.mask_text(data.decode("utf-8", "surrogateescape"), forms)
         before, after = _report(data), _report(text.encode("utf-8", "surrogateescape"))
         if before is None or after is None:
             return {}

@@ -101,6 +101,21 @@ B.build(sys.argv[2], RD.all_forms([sys.argv[3]]))
 assert len(seen) == 1, len(seen)
 PY
 
+cat > "$T/plain.py" <<'PY'
+# plain.py <tests dir> <report>: a name that the plain mask of scan.py would change is not written; it counts under `over` (#5097).
+import json
+import sys
+sys.path[:0] = [sys.argv[1] + "/conformance", sys.argv[1] + "/conformance/round"]
+import redact as RD
+import summary_box as B
+forms = RD.all_forms(["KEYCANARYzzzz9999"])
+full = json.loads(B.build(sys.argv[2], forms))
+first = full["failures"][0]["name"]
+B.RP._mask_plain = lambda name, f: "x" if name == first else name
+cut = json.loads(B.build(sys.argv[2], forms))
+assert first not in [e["name"] for e in cut["failures"]] and len(cut["failures"]) == len(full["failures"]) - 1 and cut["over"] == full["over"] + 1
+PY
+
 cat > "$T/check.py" <<'PY'
 # check.py <tests dir> <shipped dir> <arm>...: COLLECT's own readers take each summary as READ against the names of the redacted report of the same box.
 import json, sys
@@ -154,6 +169,7 @@ ok "no secret value in a summary" "$([ -s "$R/x/summary-wp.json" ] && clean "$R/
 ok "no report body in a summary" "$([ -s "$R/x/summary-wp.json" ] && ! grep -qa -e "$MARK" -e trace.zip -e stdout -e attachments "$R/x"/summary-*.json && echo 0 || echo 1)"
 ok "no failure word in job.log or finalize.log" "$([ -s "$R/out/job.log" ] && ! grep -q summary-failed "$R/out/job.log" "$R/out/finalize.log" && echo 0 || echo 1)"
 ok "the whole report text is masked one time" "$(python3 -I "$T/once.py" "$R/pf/tests" "$R/rep.json" "$A" >/dev/null 2>&1; echo $?)"
+ok "a name that the plain mask would change is left out and counted" "$(python3 -I "$T/plain.py" "$R/pf/tests" "$R/rep.json" >/dev/null 2>&1; echo $?)"
 ok "the time limit is a literal constant" "$(literal "$JOB"; echo $?)"
 
 echo "== a name that redact.py changes only in its joined form: that one entry is left out and counted, the arm is still READ"
@@ -185,14 +201,28 @@ R=$T/hang; mkroot "$R" 'cp "$ROOT/rep.json" "$O/report-wp.json"'; printf 'import
 sed 's/SUMMARY_SECS=30/SUMMARY_SECS=1/' "$JOB" > "$T/short.sh"; SECONDS=0; run "$R" "$T/short.sh"
 ok "a program that hangs is ended at its limit: rc 0, ships, no file, the word" "$([ "$SECONDS" -lt 15 ] && [ "$(cat "$R/rc")" = 0 ] && [ -s "$R/out/out.tgz" ] && [ ! -e "$R/out/summary-wp.json" ] && said "$R" && echo 0 || echo 1)"
 
+echo "== #5097: redact.py and both scans have a time limit; one that passes it stops the release"
+sed 's/^FINAL_SECS=[0-9]*/FINAL_SECS=1/' "$JOB" > "$T/shortfinal.sh"
+# ends <name> <program> <python condition>: the program sleeps when the condition holds; only STOP.txt ships, and the stop is named
+ends() {
+  local r=$T/$1
+  mkroot "$r" 'cp "$ROOT/rep.json" "$O/report-wp.json"'
+  sed "s/^    sys.exit(main(sys.argv\[1:\]))\$/    if $3: __import__('time').sleep(20)\n    sys.exit(main(sys.argv[1:]))/" "$here/$2" > "$r/pf/tests/conformance/$2"
+  SECONDS=0; run "$r" "$T/shortfinal.sh"
+  [ "$SECONDS" -lt 18 ] && [ "$(cat "$r/rc")" != 0 ] && [ "$(ls "$r/out")" = STOP.txt ] && grep -q "$4" "$r/out/STOP.txt"
+}
+ok "a redact.py that hangs is ended: only STOP.txt ships" "$(ends hangred redact.py True 'STOPPED: redact failed'; echo $?)"
+ok "a first scan that hangs is ended: only STOP.txt ships" "$(ends hangscan scan.py 'sys.argv[1] == "check"' 'STOPPED: the pre-ship scan failed'; echo $?)"
+ok "a scan of the tar that hangs is ended: only STOP.txt ships" "$(ends hangtar scan.py 'sys.argv[1] == "scan"' 'STOPPED: the scan of the tar contents failed'; echo $?)"
+
 echo "== the summary file gets the final redaction: the call is before redact.py"
-late='import sys\nopen(sys.argv[sys.argv.index("--out") + 1], "w").write(\047{"x": "%s"}\\n\047)\n'
+late='import sys\nopen(sys.argv[sys.argv.index("--out") + 1], "w").write(\047{"x": "%s", "failures": []}\\n\047)\n'
 stubbed() { mkroot "$1" 'cp "$ROOT/rep.json" "$O/report-wp.json"'; printf "$late" "$A" > "$1/pf/tests/conformance/summary_box.py"; }
 R=$T/order; stubbed "$R"; run "$R"
 ok "a known value that the step wrote is masked in the shipped file" "$([ "$(cat "$R/rc")" = 0 ] && grep -qF '***' "$R/x/summary-wp.json" && clean "$R/x" "$R/out" && echo 0 || echo 1)"
 
 echo "== only a file that this step made ships under a summary name"
-stale() { mkroot "$1" 'head -c 300 "$ROOT/rep.json" > "$O/report-wp.json"' 'echo "{\"x\": \"STALEMARK\"}" > "$O/summary-wp.json"' 'echo "{\"x\": \"STALEMARK\"}" > "$O/summary-wc.json"'; }
+stale() { mkroot "$1" 'head -c 300 "$ROOT/rep.json" > "$O/report-wp.json"' 'echo "{\"x\": \"STALEMARK\", \"failures\": []}" > "$O/summary-wp.json"' 'echo "{\"x\": \"STALEMARK\", \"failures\": []}" > "$O/summary-wc.json"'; }
 R=$T/stale; stale "$R"; run "$R"
 ok "a planted summary of a failed step and of an arm with no report does not ship" "$([ -s "$R/out/out.tgz" ] && [ ! -e "$R/out/summary-wp.json" ] && [ ! -e "$R/out/summary-wc.json" ] && ! grep -rqa STALEMARK "$R/x" "$R/out" && echo 0 || echo 1)"
 

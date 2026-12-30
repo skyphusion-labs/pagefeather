@@ -83,6 +83,15 @@ killrun() {  # killrun <root> <script> <signal> <ready file name> [VAR=val ...]:
   kill -$sig $pid; [ -z "$kids" ] || kill -9 $kids 2>/dev/null
   wait $pid 2>/dev/null; return 0
 }
+fake_timeout() {  # fake_timeout <file>: a stand-in that drops every option of timeout and its limit, then runs the command
+  cat > "$1" <<'EOT'
+#!/bin/bash
+while case ${1-} in -k|-s) shift ;; -*) true ;; *) false ;; esac; do shift; done
+shift; exec "$@"
+EOT
+  chmod +x "$1"
+}
+job_consts() { grep -E '^(FINAL_SECS|REPEAT_SECS)=' "$1"; }   # the constants a cut-out piece of the job reads, from the job script itself
 mutate() {  # mutate <src> <dst> <old> <new>: a copy with ONE edit; the edit must apply (a mutant that did not load proves nothing)
   [ "$MU" = 1 ] || return 0
   python3 -I - "$1" "$2" "$3" "$4" <<'PY' || { echo "  FAIL the mutant edit did not apply: $3"; fails=$((fails+1)); }
@@ -320,7 +329,7 @@ ok "box-job.sh runs token-expiry.py before any site is added and exits 18 on its
 token_preflight() (
   local script=$1
   S=$here ARMS=wp ARM_SECS=3600
-  eval "$(grep '^REPEAT_SECS=' "$script")"   # the budget line reads the job constants (#4732)
+  eval "$(job_consts "$script")"   # the budget line reads the job constants (#4732)
   cfapi() { cat "$T/verify.json"; }
   log() { printf '%s\n' "$*"; }
   sed -n '/^ver=$(cfapi tokens\/verify)/,/exit 18; }$/p' "$script" > "$T/token-preflight.sh"
@@ -1724,11 +1733,11 @@ for v in soak Canary "canary;x" modeFixture3376; do
   R=$T/p-mode-bad-x$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded MODE="$v"
   ok "MODE=$v is refused before any API call and STOP.txt names the variable only" "$(refused "$R" && grep -Fq 'MODE must be canary or round' "$R/out/STOP.txt" && ! grep -Fq 'modeFixture3376' "$R/out/STOP.txt" && echo 0 || echo 1)"
 done
-budget_of() { ( ARMS=$1; ARM_SECS=$2; eval "$(grep -E '^REPEAT_SECS=|^NSUITE=0; XTRA=0; for a in|^BUDGET=\$\(\(NSUITE' "$here/box-job.sh")"; echo "$BUDGET" ); }
-ok "budget: serial wp wc wc-api at ARM_SECS=14400 is 71820 s (with the margin it fits a 24 h token)" "$([ "$(budget_of 'serial wp wc wc-api' 14400)" = 71820 ] && echo 0 || echo 1)"
-ok "budget: the default three arms at 36000 is 134820 s" "$([ "$(budget_of 'wp wc wc-api' 36000)" = 134820 ] && echo 0 || echo 1)"
-ok "budget: wp alone at 36000 is 49740 s" "$([ "$(budget_of 'wp' 36000)" = 49740 ] && echo 0 || echo 1)"
-ok "budget: serial cache wp at ARM_SECS=1800 is 20040 s" "$([ "$(budget_of 'serial cache wp' 1800)" = 20040 ] && echo 0 || echo 1)"
+budget_of() { ( ARMS=$1; ARM_SECS=$2; eval "$(grep -E '^FINAL_SECS=|^REPEAT_SECS=|^NSUITE=0; XTRA=0; for a in|^BUDGET=\$\(\(NSUITE' "$here/box-job.sh")"; echo "$BUDGET" ); }
+ok "budget: serial wp wc wc-api at ARM_SECS=14400 is 73620 s (with the margin it fits a 24 h token)" "$([ "$(budget_of 'serial wp wc wc-api' 14400)" = 73620 ] && echo 0 || echo 1)"
+ok "budget: the default three arms at 36000 is 136620 s" "$([ "$(budget_of 'wp wc wc-api' 36000)" = 136620 ] && echo 0 || echo 1)"
+ok "budget: wp alone at 36000 is 51540 s" "$([ "$(budget_of 'wp' 36000)" = 51540 ] && echo 0 || echo 1)"
+ok "budget: serial cache wp at ARM_SECS=1800 is 21840 s" "$([ "$(budget_of 'serial cache wp' 1800)" = 21840 ] && echo 0 || echo 1)"
 ok "the job hands \$BUDGET itself to token-expiry.py (structural, ernst #2450 MUST 1)" "$(grep -Fq 'token-expiry.py" --budget "$BUDGET"' "$here/box-job.sh" && echo 0 || echo 1)"
 ok "the suite arm timeout is ARM_SECS (structural)" "$(grep -Fq '"$ARM_SECS" bash $C/vps-run.sh run' "$here/box-job.sh" && echo 0 || echo 1)"
 # ca1216 #3024: the cap must let Playwright write its report. Run the REAL runarm time-cap line against a stand-in run script that
@@ -2638,7 +2647,7 @@ n=$(wc -l < "$BOX_ROOT/mysql.probes")
 [ "$n" -gt "$(cat "$BOX_ROOT/mysql.failfirst" 2>/dev/null || echo 0)" ] || { echo "ERROR 9000 (HY000): Client with IP address is not allowed" >&2; exit 1; }
 echo 171
 EOT
-  printf '#!/bin/bash\nshift\nexec "$@"\n' > "$1/bin/timeout"; chmod +x "$1/bin/mysql" "$1/bin/timeout"
+  fake_timeout "$1/bin/timeout"; chmod +x "$1/bin/mysql"
   cat > "$1/body.sh" <<'EOT'
 az_ca_file; az_wait_host; echo $? > "$BOX_ROOT/wait.rc"; echo "$AZ_WAIT_WHY" > "$BOX_ROOT/wait.why"
 EOT
@@ -2708,7 +2717,7 @@ bsroot() {  # bsroot <root> <budget answer> [stem]: a box root with the broker's
   local r=$1 ans=$2 stem=${3:-cq7k2mw-b02}
   mkroot "$r" "$here"; mkdir -p "$r/bin" "$r/api" "$r/pf/deploy/variants"
   bsnames "$stem" >> "$r/creds.env"; printf '%s\n' "$ans" > "$r/budget.answer"; : > "$r/order.log"
-  printf '#!/bin/bash\nshift\nexec "$@"\n' > "$r/bin/timeout"; chmod +x "$r/bin/timeout"
+  fake_timeout "$r/bin/timeout"
   cat > "$r/bin/curl" <<'EOT'
 #!/usr/bin/env python3
 import json, os, re, sys
@@ -3122,9 +3131,9 @@ ok "MUTANT a non-zero remove is live without a read-back: the D1 case goes red (
 echo "== D3 (canaries c9, c10): register_site_values reads a standalone kind from deploy/terraform, not the WfP branch"
 d3() {  # d3 <root> <script>: approach-a; the WfP tfvals are removed, a fake terraform answers ONLY in deploy/terraform
   local r=$1; mkroot "$r" "$here"; mkdir -p "$r/bin" "$r/pf/deploy/terraform"; rm -f "$r"/tfvals/*
-  printf '#!/bin/bash\nshift\nexec "$@"\n' > "$r/bin/timeout"
+  fake_timeout "$r/bin/timeout"
   printf '#!/bin/bash\ncase "$PWD" in */deploy/terraform) printf "STANDALONE-%%s-VALUE" "$3";; *) exit 1;; esac\n' > "$r/bin/terraform"
-  chmod +x "$r/bin/timeout" "$r/bin/terraform"
+  chmod +x "$r/bin/terraform"
   printf 'site_state() { :; }\n' > "$r/pf/deploy/tf-backend.sh"
   printf '%s\n' 'ADDED=""' 'load_creds' 'register_site_values hbsite > "$BOX_ROOT/rsv.out" 2>&1' > "$r/body.sh"
   run "$r" "$2" SITE_KIND=approach-a PATH="$r/bin:$PATH"

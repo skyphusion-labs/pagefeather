@@ -14,7 +14,7 @@ fn() {  # fn <name>: the source of one function of box-job.sh, up to the first l
   if sed -n "${l}p" "$JOB" | grep -q '}[[:space:]]*\(#.*\)\{0,1\}$'; then sed -n "${l}p" "$JOB"; else sed -n "${l},\$p" "$JOB" | awk '{print} /^}/{exit}'; fi
 }
 { fn runarm; fn email_option; fn repeat_option; fn repeat_tier; fn repeat_name_secs; fn repeat_run; fn repeat_note; fn repeat_count; fn repeat_step; } > "$T/fns.src"
-consts=$(grep -m1 '^REPEAT_SECS=' "$JOB")
+consts=$(grep -E '^(FINAL_SECS|REPEAT_SECS)=' "$JOB")
 
 mkdir -p "$T/c"
 cat > "$T/c/vps-run.sh" <<'EOT'
@@ -184,7 +184,7 @@ $(awk '$1 == "run" { r += $3; k = k (k == "" || k == $4 ? "" : " ") ; k = $4; if
 EOF
 parse=$(eval "$consts"; echo "$REPEAT_PARSE_SECS")
 ok "M1: the KILL of one name in vps-run.sh is the KILL of the whole run ($name_kill s)" "$([ "$name_kill" = 600 ] && echo 0 || echo 1)"
-ok "M1: the box budget of wp is ARM_SECS plus the two KILL times plus the two prepares and the two reads plus 7200 (box $(box_budget wp 14400))" "$([ "$(box_budget wp 14400)" = $((14400 + runs + others + 3 * parse + 7200)) ] && echo 0 || echo 1)"
+ok "M1: the box budget of wp is ARM_SECS plus the two KILL times plus the two prepares and the two reads plus 7200 and the three limits of the last step (box $(box_budget wp 14400))" "$([ "$(box_budget wp 14400)" = $((14400 + runs + others + 3 * parse + 7200 + 3 * 600)) ] && echo 0 || echo 1)"
 ok "SM-22: the repeat count of box-job.sh is the one repeats.py demands" "$(eval "$consts"; [ "$REPEAT_RUNS" = "$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import repeats; print(repeats.RUNS)' "$here")" ] && echo 0 || echo 1)"
 
 # vps-run.sh: the filters come from a file, one for each line, and never from a split variable (N7)
@@ -281,7 +281,7 @@ for arm in ("wp", "wc-api"):
     json.dump(R.count(plan, sys.argv[2] + "/none", arm, "not-run"), open("%s/repeats-%s.json" % (sys.argv[2], arm), "w"))' "$here" "$1/stage"
   (
     export CLOUDFLARE_API_TOKEN=dummy-api-token-0001 BROWSER_RUN_TOKEN=dummy-browser-token-01
-    REPEAT_PARSE_SECS=2; timeout() { "$REAL_TIMEOUT" "$@"; }
+    eval "$consts"; REPEAT_PARSE_SECS=2; timeout() { "$REAL_TIMEOUT" "$@"; }
     ROOT=$1; O=$1/stage; OUT=$1/out; RAW=$1/raw; S=${SDIR:-$here}; ADDED=""; ADDOK=""; CREDS_LOADED=1; NSENS=0
     log() { echo "$*" >> "$ROOT/log"; }; conditions() { :; }; az_drop_all() { :; }; box_stack_drop() { :; }; az_box() { return 1; }; mysql_need_names() { :; }; mysql_need_tags() { :; }; boxlog_stop() { :; }
     eval "$(JOB=$2 fn finalize)"
@@ -301,7 +301,7 @@ ok "finalize: no shipped count file holds a known value in its escaped form" "$(
 grep -v 'repeats\.py" mask' "$JOB" > "$T/nomask.sh"
 ship "$T/fm" "$T/nomask.sh"
 ok "#4770: finalize with no mask step stops on the scan of the decoded names and ships only STOP.txt" "$(! cmp -s "$JOB" "$T/nomask.sh" && [ "$(cat "$T/fm/rc")" != 0 ] && [ "$(ls "$T/fm/out")" = STOP.txt ] && grep -q 'FINDING repeats-wp.json: known-value' "$T/fm/out/STOP.txt" && grep -q 'FINDING repeats-wc-api.json: known-value' "$T/fm/out/STOP.txt" && echo 0 || echo 1)"
-mkdir -p "$T/nodecode"; cp "$here/redact.py" "$T/nodecode/"; sed 's/if REPEATS_FILE\.match(os\.path\.basename(path)):/if False:/' "$here/scan.py" > "$T/nodecode/scan.py"
+mkdir -p "$T/nodecode"; cp "$here/redact.py" "$T/nodecode/"; sed 's/elif REPEATS_FILE\.match(base) or SUMMARY_FILE\.match(base):/elif False:/' "$here/scan.py" > "$T/nodecode/scan.py"
 SDIR=$T/nodecode ship "$T/fn" "$T/nomask.sh"
 ok "MUTANT finalize with no mask step and a scan that reads no decoded name ships the value in each count file (the tests above can go red)" "$(! cmp -s "$here/scan.py" "$T/nodecode/scan.py" && [ "$(held "$T/fn")" = "wp wc-api" ] && echo 0 || echo 1)"
 mkdir -p "$T/fb"; sed 's/repeats\.py" mask /repeats.py" no-such-command /' "$JOB" > "$T/badmask.sh"

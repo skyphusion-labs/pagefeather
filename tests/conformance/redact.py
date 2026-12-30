@@ -22,6 +22,11 @@ A pattern is never the gate (TM-WC1202 T14). Two more layers, both opt-in so the
                     zip, a HAR, a storage state, a video, a screenshot, an unknown type) is DELETED from a walked
                     directory, because redact cannot scan it. Prints the count by extension, never a value.
 Usage: redact.py [--values-file F] [--enforce] <file or directory>...  Directories are walked.
+Escapes (#5097): a shape or a known value can be visible only after the escapes of a file are decoded (a title with a colour code in any JSON file or
+log). So both masks also read a decoded copy of the WHOLE text of each file, and mask the matching places of the text as it stands. A run of
+backslashes before an escape code is one escape, so JSON text inside a string is decoded in the same pass, and no quote pairs are used (a file that
+was cut at either end reads the same). A decoded copy that has new escapes is decoded again, at most DEPTH times; scan.py takes a file with an escape
+left after that as not clean (`escape-too-deep`). Limit: a file cut in the middle of a known value keeps the first part of the value.
 The order of masking (#3375): each round reads a text two ways and joins the places of both.
   alone    every pattern, in its widest form, on the SAME text, so the value that one takes can never hide the key that another one needs.
   in turn  the narrow forms, each on the text that the ones before it masked, as before #3375: a mask can take away what stopped a value. A wider form
@@ -53,6 +58,7 @@ Exit 0, or 2 when a path is missing or a value file is unreadable (a collect ste
 """
 import base64
 import bisect
+import functools
 import json
 import os
 import re
@@ -134,6 +140,8 @@ WP_NONCE = re.compile(
     + r"|\bname\s*=\s*[\"'](?:_wpnonce(?:_[\w-]+)?|_ajax_nonce|nonce|security|woocommerce-[\w-]+-nonce)[\"'][^<>]{0,512}?\svalue\s*=\s*[\"'])"
     + _NONCE_VALUE)
 NONCE_ARROW = re.compile(_NONCE_START + _NONCE_NAME + _ARROW + _Q + r")" + _NONCE_VALUE)
+_HAS_KEY = re.compile(r"(?i)(?:" + SECRET_KEYS + r")")
+_HAS_NONCE = re.compile(r"(?i)(?:nonce|" + NONCE_KEYS + r")")
 BINARY_EXT = (".zip", ".png", ".webm", ".jpg", ".jpeg", ".gz", ".tgz")
 ALLOW_EXT = (".log", ".json", ".txt")
 # RULING S2H3: the ONE .jsonl that may leave the box is the harness rows file, by its exact name (rows-<slug>.jsonl, rows-<site>.jsonl).
@@ -163,13 +171,19 @@ def _stars(_n):
     return "***"
 
 
+@functools.lru_cache(maxsize=4)   # #5097: one round reads the same text up to three times
 def _shape_spans(s):
     """The places of the values of the key, nonce and cookie-header shapes."""
-    spans = _spans(s, SECRET_KV, _SECRET_END) + _spans(s, SECRET_ARROW, _SECRET_END) + _spans(s, WP_NONCE, _NONCE_END) + _spans(s, NONCE_ARROW, _NONCE_END)
+    # #5097: each shape reads the whole text, so it runs only when the text holds what every match of it holds: a key word, and for an arrow `=>`
+    key, nonce, arrow = _HAS_KEY.search(s), _HAS_NONCE.search(s), "=>" in s
+    spans = []
+    for held, rx, stop in ((key, SECRET_KV, _SECRET_END), (key and arrow, SECRET_ARROW, _SECRET_END), (nonce, WP_NONCE, _NONCE_END), (nonce and arrow, NONCE_ARROW, _NONCE_END)):
+        if held:
+            spans += _spans(s, rx, stop)
     # every name=value pair of a Cookie or Set-Cookie header loses its value; the names stay, so the shape is readable
     for h in COOKIE_HDR.finditer(s):
         spans += [q.span(2) for q in COOKIE_PAIR.finditer(s, h.start(2), h.end(2))]
-    return spans
+    return tuple(spans)
 
 
 def _accepted(s, rx, counts):
@@ -372,6 +386,144 @@ def redact_text(s, mask=_stars):
     return _cut_out(s, spans, mask), len(spans)
 
 
+# #5097: a file can hold JSON text, also JSON text inside a string, and a pattern over it can stop at an escape that the plain text does not
+# have. So the masks also read the whole text with its escapes decoded, in every file. A run of backslashes before an escape code is read as ONE
+# escape, so one pass takes off any number of levels. No quote is paired and nothing is parsed: a file that was cut is read too. A further pass
+# runs only when a decoded escape made a new one (`\u005c` is a backslash); after DEPTH passes the scan reports what is left.
+_ESCAPE = re.compile(r'(?<!\\)\\+(?:u([dD][89abAB][0-9a-fA-F]{2})\\+u([dD][c-fC-F][0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|(["/bfnrt]))')
+_CONTROL = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_KEEP = re.compile(r'((?<!\\)(?:\\\\)*"|[\r\n])')   # a quote that ends or starts a string, and a line end: a mask never takes them
+DEPTH = 4
+# The second reading (#5097): the letter escapes stay as written, and each run of backslashes is one. A literal backslash before a letter is then
+# not taken for an escape. The shapes read it only when the text has a key word that the first reading would cut at its first letter.
+_AS_WRITTEN = re.compile(r'(?<!\\)\\+(?:u([dD][89abAB][0-9a-fA-F]{2})\\+u([dD][c-fC-F][0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|(["/]))|(?<!\\)\\{2,}')
+_EATEN_KEY = re.compile(r"\\(?:t(?i:oken)|n(?i:once))")
+# A report must also hold only strings that can be decoded (scan.py). The strings are found by their quotes, so a cut report is read too.
+REPORT_NAME = re.compile(r"report-.*\.json\Z", re.DOTALL)
+_LITERAL = re.compile(r'"([^"\\]*(?:\\.[^"\\]*)*)("|\\?\Z)', re.DOTALL)
+_CUT_ESCAPE = re.compile(r"(?<!\\)((?:\\\\)*)\\(?:u[0-9a-fA-F]{0,3})?\Z")
+
+
+def decoded_literals(text):
+    """The decoded form of each string literal of text that has an escape. None for one that cannot be decoded."""
+    out = []
+    for m in _LITERAL.finditer(text):
+        if "\\" not in m.group(0):
+            continue
+        body = m.group(1) if m.group(2) == '"' else _CUT_ESCAPE.sub(r"\1", m.group(1))
+        try:
+            out.append(json.loads('"%s"' % body, strict=False))
+        except ValueError:
+            out.append(None)
+    return out
+
+
+def _flatten(s, escape=_ESCAPE):
+    """(s with its escapes decoded, a function from a span of it to the span of s), or None when s has no escape."""
+    out, at, froms, tos, end, size = [], [], [], [], 0, 0
+    for m in escape.finditer(s):
+        high, low, code, char = m.groups()
+        if high:
+            c = chr(0x10000 + ((int(high, 16) - 0xD800) << 10) + (int(low, 16) - 0xDC00))
+        else:
+            c = chr(int(code, 16)) if code else _CONTROL.get(char, char) if char else "\\"
+        out += [s[end:m.start()], c]
+        size += m.start() - end
+        at.append(size)
+        froms.append(m.start())
+        end = m.end()
+        tos.append(end)
+        size += 1
+    if not at:
+        return None
+    out.append(s[end:])
+
+    def place(p):   # the span of s of the character p of the decoded text
+        i = bisect.bisect_right(at, p) - 1
+        if i < 0:
+            return p, p + 1
+        if at[i] == p:
+            return froms[i], tos[i]
+        q = tos[i] + p - at[i] - 1
+        return q, q + 1
+
+    return "".join(out), lambda a, b: (place(a)[0], place(b - 1)[1])
+
+
+def _still_shown(part):
+    return part.replace("***", "").strip("\"' \\\r\n\t") != ""
+
+
+def decoded_spans(text, forms, patterns=True):
+    """(known values, credential shapes, too deep): the spans of text that the two masks find only in the decoded readings of it. too deep:
+    an escape is left after DEPTH passes, so the text is not known to be clean."""
+    values, shapes, places = [], [], []
+    plain, written = [], []
+    for f in forms:
+        flat = _flatten(f)
+        plain.append(flat[0] if flat else f)
+        flat = _flatten(f, _AS_WRITTEN)
+        written.append(flat[0] if flat else f)
+
+    def find(read, fs, place):
+        for f in fs:
+            a = read.find(f) if len(f) >= MIN_VALUE else -1
+            while a >= 0:
+                values.append(place(a, a + len(f)))
+                a = read.find(f, a + len(f))
+
+    flat = _flatten(text, _AS_WRITTEN)
+    if flat:
+        find(flat[0], written, flat[1])
+        if patterns and _EATEN_KEY.search(text):
+            shapes += [flat[1](a, b) for a, b in secret_spans(flat[0]) if _still_shown(flat[0][a:b])]
+    for _pass in range(DEPTH):
+        flat = _flatten(text)
+        if flat is None:
+            return values, shapes, False
+        text, back = flat
+        places.append(back)
+
+        def source(a, b):
+            for step in reversed(places):
+                a, b = step(a, b)
+            return a, b
+
+        find(text, plain, source)
+        if patterns:
+            shapes += [source(a, b) for a, b in secret_spans(text) if _still_shown(text[a:b])]
+    return values, shapes, _ESCAPE.search(text) is not None
+
+
+def _cut_keeping(s, spans):
+    """s with *** for each part of each span. The quotes and line ends stay, so a JSON file stays one."""
+    out, end = [], 0
+    for a, b in spans:
+        out.append(s[end:a])
+        out += [p if i % 2 or not p.strip() else "***" for i, p in enumerate(_KEEP.split(s[a:b]))]
+        end = b
+    out.append(s[end:])
+    return "".join(out)
+
+
+def mask_text(text, forms):
+    """(text, count): the two masks over the text as it stands, then over its decoded readings, until nothing changes. The names of the failure
+    summary and of the repeat counts are made with this function, so they are the names of the redacted report. A second round runs only when a
+    decoded reading held something: the time of the failure summary step is short, and redact_text already runs until it finds nothing more."""
+    total = 0
+    for _round in range(PASSES):
+        text, n = mask_values(text, forms)   # by value first: a known secret inside a pattern match is gone before the shapes run
+        text, k = redact_text(text)
+        total += n + k
+        values, shapes, _deep = decoded_spans(text, forms)
+        spans = _join(values + shapes)
+        if not spans:
+            break
+        text = _cut_keeping(text, spans)
+        total += len(spans)
+    return text, total
+
+
 def b64_alignments(v):
     """The base64 text that every encoding of v INSIDE a longer string contains, at the 3 alignments of v mod 3 (RV-1629b
     B3b). Encoding k filler bytes + v, the first 0/2/3 characters depend on the filler and the last characters depend on
@@ -391,7 +543,7 @@ def b64_alignments(v):
 def encodings(v):
     """Every form of one secret value the job may print: raw, URL-encoded, JSON-escaped, base64 (T14)."""
     forms = {v, urllib.parse.quote(v, safe=""), urllib.parse.quote_plus(v), json.dumps(v)[1:-1],
-             json.dumps(v, ensure_ascii=False)[1:-1]}
+             json.dumps(v, ensure_ascii=False)[1:-1], json.dumps(v)[1:-1].replace("/", "\\/")}
     forms |= b64_alignments(v)
     return sorted((f for f in forms if len(f) >= MIN_VALUE), key=len, reverse=True)
 
@@ -440,9 +592,7 @@ def redact_file(path, forms=()):
     with open(path, "rb") as source:
         raw = source.read()
     text = raw.decode("utf-8", "surrogateescape")
-    out, n = mask_values(text, forms)   # by value first: a known secret inside a pattern match is gone before the shapes run
-    out, k = redact_text(out)
-    n += k
+    out, n = mask_text(text, forms)
     if n:
         tmp = path + ".redact-tmp"
         with open(tmp, "wb") as f:

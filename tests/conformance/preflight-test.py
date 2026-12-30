@@ -211,10 +211,10 @@ def upgrade_plan(**extra):
     pl = base(); jb = pl["jobs"][0]
     jb["inputs"] = {"SITE_KIND": "approach-a", "SITE_TAG": "cqtestp", "SITE_WP": "cqtestpb01a", "SITE_WC": "cqtestpb01b", "SITE_WCAPI": "cqtestpb01c", "SITE_STORE": "cqtestpb01d",
                     "MYSQL_PROVIDER": "azure", "ARMS": "upgrade"}   # no stack names: the broker's creds name the stack (box-job.sh broker_names)
-    jb["inputs"].update(extra); jb["token_ttl_s"] = 14400; jb["token_life_reason"] = "upgrade row: one arm bound 3600 s plus 7200 s, one box"
+    jb["inputs"].update(extra); jb["token_ttl_s"] = 14400; jb["token_life_reason"] = "upgrade row: one arm bound 3600 s plus 9000 s, one box"
     return pl
 rc, out, _ = run(upgrade_plan(), "upg-green", "p-approach-a")
-ok("an ARMS=upgrade job is green and its budget is 3600 + 7200 s", rc == 0 and "10800 s (3.0 h)" in out, out[-700:])
+ok("an ARMS=upgrade job is green and its budget is 3600 + 9000 s", rc == 0 and "12600 s (3.5 h)" in out, out[-700:])
 ok("the dry run shipped the upgrade evidence", "13 evidence file(s) shipped" in out or "evidence file(s) shipped" in out, out[-700:])
 red_on("upgrade from a short sha", upgrade_plan(UPGRADE_FROM_SHA="d0b44f8e"), "dry-run", "upg-sha")
 red_on("upgrade with a preloaded store", upgrade_plan(WP_STORE="preloaded"), "dry-run", "upg-store")
@@ -222,7 +222,7 @@ red_on("upgrade mixed with another arm", upgrade_plan(ARMS="upgrade wc"), "dry-r
 
 print("rc1212 b09: token budget over MUST 7's 24 h cap")
 plan = base()
-del plan["jobs"][0]["inputs"]["ARM_SECS"]            # the old default: three arms at 36000 s plus 7200 s = 32 h
+del plan["jobs"][0]["inputs"]["ARM_SECS"]            # the old default: three arms at 36000 s plus 9000 s = 32 h
 plan["lanes"]["p"]["token_ttl_s"] = 86400
 red_on("b09", plan, "token-budget", "b09")
 plan = base(); plan["lanes"]["p"]["token_ttl_s"] = 90000

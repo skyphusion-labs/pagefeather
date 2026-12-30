@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tests/conformance/scan.py (#1630, TM-WC1202 T14): the control fires, a broken scanner is caught by it, gather refuses a
 short secret, and the scan reports a file and a class but never a value."""
-import io, json, os, re, shutil, sys, tempfile
+import argparse, io, json, os, re, shutil, sys, tempfile
 from contextlib import redirect_stderr, redirect_stdout
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -57,13 +57,50 @@ redact.b64_alignments = real_al2
 ok("the control goes RED when the base64 alignment layer is removed (a 7-byte and a 6-byte user:value are named)", any("value-basic-b64-user7" in x for x in f4) and any("value-basic-b64-user6" in x for x in f4))
 # #4770: the control has its own canaries for the decoded names of a repeats file, so a dead decode or a dead refusal cannot pass it.
 real_dn = scan.decoded_names
-scan.decoded_names = lambda text: []                  # mutant: no name is read
+scan.decoded_names = lambda text, key="names": []      # mutant: no name is read
 f8, rc8 = scan.control(), scan.main(["control"])
-scan.decoded_names = lambda text: real_dn(text) or []   # mutant: a name that cannot be decoded is no finding
+scan.decoded_names = lambda text, key="names": real_dn(text, key) or []   # mutant: a name that cannot be decoded is no finding
 f9, rc9 = scan.control(), scan.main(["control"])
 scan.decoded_names = real_dn
 ok("the control goes RED when no name of a repeats file is decoded", rc8 == 3 and any("repeats-value.json" in x for x in f8) and any("repeats-shape.json" in x for x in f8))
 ok("the control goes RED when a name that cannot be decoded is no finding", rc9 == 3 and any("repeats-bad.json" in x for x in f9))
+# #5097: the control has canaries for a decoded value and shape in a file of any name (one level and two), for a report string that cannot be
+# decoded and for the decoded names of a summary file.
+real_ds = redact.decoded_spans
+redact.decoded_spans = lambda text, forms, patterns=True: ([], [], False)    # mutant: no file is read decoded
+f10, rc10 = scan.control(), scan.main(["control"])
+redact.decoded_spans = real_ds
+ok("the control goes RED when no file is read decoded", rc10 == 3 and all(any(n in x for x in f10) for n in ("results-value.json", "results-shape.json", "nested-value.log", "nested-shape.log")))
+real_fl = redact._flatten
+redact._flatten = lambda s, *a: real_fl(s, *a) if '"stdout"' not in s else None       # mutant: the second level of a JSON string is not reached
+f14 = scan.control()
+redact._flatten = real_fl
+ok("the control goes RED when a file with JSON text in a string is not read decoded", any("nested-value.log" in x for x in f14) and not any("results-value.json" in x for x in f14))
+real_ds = redact.decoded_spans
+redact.decoded_spans = lambda text, forms, patterns=True: real_ds(text, forms, patterns)[:2] + (False,)   # mutant: an escape left at the limit is no finding
+f15 = scan.control()
+redact.decoded_spans = real_ds
+ok("the control goes RED when an escape that is left at the limit is no finding", any("deep-escape.log" in x for x in f15))
+real_aw = redact._AS_WRITTEN
+redact._AS_WRITTEN = re.compile(r"(?!)()()()()")                      # mutant: no second reading
+f16 = scan.control()
+redact._AS_WRITTEN = real_aw
+ok("the control goes RED when the second reading is dead", any("written-value.log" in x for x in f16))
+real_dl = redact.decoded_literals
+redact.decoded_literals = lambda text: [s for s in real_dl(text) if s is not None]   # mutant: a string that cannot be decoded is no finding
+f11 = scan.control()
+redact.decoded_literals = real_dl
+ok("the control goes RED when a report string that cannot be decoded is no finding", any("report-bad.json" in x for x in f11))
+real_sn = scan.SUMMARY_FILE
+scan.SUMMARY_FILE = re.compile(r"(?!)")                               # mutant: a summary file is not read as one
+f12 = scan.control()
+scan.SUMMARY_FILE = real_sn
+ok("the control goes RED when the names of a summary file are not decoded", all(any(n in x for x in f12) for n in ("summary-value.json", "summary-shape.json", "summary-bad.json")))
+real_mt = redact.mask_text
+redact.mask_text = lambda text, forms: (redact.redact_text(redact.mask_values(text, forms)[0])[0], 1)   # mutant: redact.py masks the text as it stands only
+f13 = scan.control()
+redact.mask_text = real_mt
+ok("the control goes RED when redact.py does not mask the decoded readings", any("after redact --enforce" in x for x in f13))
 d = tempfile.mkdtemp(prefix="scan-test-")
 try:
     open(os.path.join(d, "a.log"), "w").write("leak SECRETvalue_123456 here\n")
@@ -125,11 +162,103 @@ try:
        and repeats_file(doc(escaped)) and scan.scan_file(os.path.join(d, "repeats-wp.json"), forms, patterns=False) == ["known-value"])
     ok("a pattern does not run from one part of a name into the next",
        repeats_file(doc(FR.encode_name("a.spec.js > sets cookie: x > a=b1234 here"))) == [])
-    ok("another JSON file is not read as a repeats file", repeats_file('{"a": 1}\n', "summary-wp.json") == [])
+    ok("another JSON file is not read as a repeats file", repeats_file('{"a": 1}\n', "results-wp.json") == [])
     # no repeats file is committed yet, so the clean file is made from the real test names of the committed baseline
     base = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ci", "name_baseline.json")))
     names = sorted({e["name"] for suite in base["suites"].values() for e in suite})
     ok("a clean repeats file with the %d names of the committed baseline passes" % len(names), len(names) > 20 and repeats_file(doc(*names)) == [])
+    # #5097: the same title in the report and the summary file of a box. Every value is made up.
+    def planted(name, text):
+        p = os.path.join(d, name)
+        open(p, "w").write(text)
+        return p
+
+    def summary(*names):
+        return json.dumps({"v": 1, "failures": [{"name": n} for n in names], "over": 0, "masked": 0}, indent=1) + "\n"
+
+    def report(title):
+        return json.dumps({"stats": {}, "suites": [{"title": "a.spec.js", "specs": [{"title": title, "file": "a.spec.js", "line": 3, "tests": [{"status": "unexpected"}]}]}]}, indent=2) + "\n"
+
+    esc_value = "".join("\\u%04x" % ord(c) for c in made)
+    title = "sends password: \x1b[31mMadePw99 here"
+    for label, name, text, want in (
+            ("a value in a report string that only the decoded form has", "report-wp.json", '{"title": "%s"}\n' % esc_value, ["known-value"]),
+            ("a shape in a report string that only the decoded form has", "report-wp.json", report(title), ["credential-shape"]),
+            ("a report string that cannot be decoded", "report-wp.json", '{"title": "a \\q"}\n', ["name-not-decoded"]),
+            ("a value in a summary name", "summary-wp.json", summary(FR.encode_name("D > rejects " + made)), ["known-value"]),
+            ("a shape in a summary name", "summary-wp.json", summary(FR.encode_name("D > " + title)), ["credential-shape"]),
+            ("a summary name that cannot be decoded", "summary-wp.json", summary("a \\q"), ["name-not-decoded"]),
+            ("a report cut inside a string", "report-wp.json", report(title)[:report(title).index("MadePw99") + 8], ["credential-shape"]),
+    ):
+        ok("%s is a finding" % label, scan.scan_file(planted(name, text), forms) == want)
+    cut = report("opens a page\nsecond line")
+    ok("a clean report cut inside a string is no finding", scan.scan_file(planted("report-wp.json", cut[:cut.index("second") + 3]), forms) == [])
+    # redact.py masks what the scan reads, so a box ships the file after the mask
+    p = planted("report-wp.json", report(title))
+    redact.redact_file(p, forms)
+    out = open(p).read()
+    ok("redact.py masks a shape that only the decoded string of a report has", "MadePw99" not in out and scan.scan_file(p, forms) == [] and json.loads(out)["suites"][0]["specs"][0]["line"] == 3)
+    p = planted("report-wp.json", report(title)[:report(title).index("MadePw99") + 8])
+    redact.redact_file(p, forms)
+    ok("redact.py masks it in a cut report too", "MadePw99" not in open(p).read() and scan.scan_file(p, forms) == [])
+    # S1: the title in every other file that a box can hold. runner.py writes results-<arm>.json from the report.
+    import runner
+    rep, res = planted("report-src.json", report(title)), os.path.join(d, "results-wp.json")
+    with redirect_stdout(io.StringIO()):
+        runner.cmd_summarize(argparse.Namespace(report=rep, out=res))
+    os.remove(rep)
+    for n in ("results-wp.json", "report.json", "Report-wp.json", "report-wp.json.txt", "run-wp.log"):
+        p = res if n == "results-wp.json" else planted(n, report(title))
+        found = scan.scan_file(p, forms)
+        redact.redact_file(p, forms)
+        out = open(p).read()
+        ok("S1: %s: a shape that only the decoded text has is found, then masked" % n, found == ["credential-shape"] and "MadePw99" not in out and scan.scan_file(p, forms) == [])
+        if n != "run-wp.log":
+            json.loads(out)
+    # S2: JSON text inside a string, to any depth
+    for level in (1, 2, 3, 6):
+        deep = json.dumps({"title": title})
+        for _again in range(level):
+            deep = json.dumps({"stdout": deep})
+        p = planted("run-wp.json", deep)
+        found = scan.scan_file(p, forms)
+        redact.redact_file(p, forms)
+        ok("S2: %d level(s) of JSON text in a string: found, then masked, and the file stays JSON" % level,
+           found == ["credential-shape"] and "MadePw99" not in open(p).read() and scan.scan_file(p, forms) == [] and bool(json.loads(open(p).read())))
+    # one more written form of a known value, and a key word behind a backslash, at 1, 2 and 3 levels
+    made = "Made\\Va\\xlue#2026"
+    for level in (1, 2, 3):
+        deep = {"title": made}
+        for _again in range(level - 1):
+            deep = {"stdout": json.dumps(deep)}
+        p = planted("run-wp.json", json.dumps(deep))
+        vf = redact.all_forms([made])
+        found = scan.scan_file(p, vf, patterns=False)
+        redact.redact_file(p, vf)
+        ok("a known value with a backslash, %d level(s): found, then masked, and the file stays JSON" % level,
+           found == ["known-value"] and "xlue" not in open(p).read() and scan.scan_file(p, vf) == [] and bool(json.loads(open(p).read())))
+    for n, t in (("token", '{"t": "C:\\\\dir\\\\token=\\u001b[31mMadePw99x"}'), ("nonce", '{"t": "x \\\\nonce=\\u001b[31mMadePw99x1"}')):
+        p = planted("run-wp.json", t)
+        found = scan.scan_file(p, ())
+        redact.redact_file(p, ())
+        ok("the key word %s behind a backslash keeps its first letter" % n, found == ["credential-shape"] and "MadePw99" not in open(p).read() and bool(json.loads(open(p).read())))
+    chain = "\\" + "u005c" * redact.DEPTH + "u0041"   # each pass makes one new escape
+    ok("S2: an escape that is left after %d passes is a finding" % redact.DEPTH, scan.scan_file(planted("run-wp.log", chain), ()) == ["escape-too-deep"])
+    ok("S2: one level less is no finding", scan.scan_file(planted("run-wp.log", "\\" + "u005c" * (redact.DEPTH - 1) + "u0041"), ()) == [])
+    # m1: a file that was cut at the front has one odd quote before its JSON
+    p = planted("report-wp.json", 'cut tail" ,\n' + report(title))
+    found = scan.scan_file(p, forms)
+    redact.redact_file(p, forms)
+    ok("m1: an odd quote before the JSON hides nothing", found == ["credential-shape"] and "MadePw99" not in open(p).read())
+    # m4: a slash written as \/
+    slash = "Made/Slash/Value99"
+    ok("m4: a value with \\/ for each slash is a form of the value", redact.mask_values("x %s y" % slash.replace("/", "\\/"), redact.all_forms([slash])) == ("x *** y", 1))
+    normal = report("\x1b[31mexpect\x1b[39m(locator).toBeVisible() failed\n\n  at \"a.spec.js\":3 \u00e9 > uploads a JPEG")
+    p = planted("report-wp.json", normal)
+    redact.redact_file(p, forms)
+    ok("a normal report with colour codes and escapes passes and keeps its bytes", open(p).read() == normal and scan.scan_file(p, forms) == [])
+    ok("a normal summary and a normal report with the %d names of the committed baseline pass" % len(names),
+       scan.scan_file(planted("summary-wp.json", summary(*names)), forms) == [] and scan.scan_file(planted("report-wc.json", report("x") + json.dumps([FR.decode_name(n) for n in names])), forms) == [])
 finally:
     shutil.rmtree(d, ignore_errors=True)
 print("%d failing case(s)" % fails); sys.exit(1 if fails else 0)
