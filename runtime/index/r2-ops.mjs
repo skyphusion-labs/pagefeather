@@ -278,6 +278,12 @@ async function overwrites(B, key, state) {
 	}
 }
 
+// #4997: a new file that a Worker binding writes for PHP (the invoice PDF) is recorded as a put is, before the write.
+export async function recordNewFile(key, state, noteFailure, current = () => true) {
+	await r2RecordIfNew(state.env.MEDIA, key, state, current, { noteFailure });
+	if (!current()) throw new Error('the run was ended, so the file was not changed');
+}
+
 // #1039: record an R2 key the armed request is about to CREATE (undo-log.mjs r2Created). head() only when a frame is followed.
 // A key that exists and is not the request's own is overwritten: the mark (#4887).
 async function r2RecordIfNew(B, key, state, current, { mark = true, noteFailure, op = 'r2-put' } = {}) {

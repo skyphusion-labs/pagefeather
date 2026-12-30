@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createUndoLog } from '../undo-log.mjs';
 import { IMPORT_OPEN_TABLE, importMarked } from '../import-hold.mjs';
-import { r2op, deleteFrameR2 } from '../index/r2-ops.mjs';
+import { r2op, deleteFrameR2, recordNewFile } from '../index/r2-ops.mjs';
+import { readFileSync } from 'node:fs';
 import { txnRecover } from '../index/db-bridge.mjs';
 
 const quiet = async (fn) => { const log = console.log; console.log = () => {}; try { return await fn(); } finally { console.log = log; } };
@@ -335,4 +336,16 @@ test('#4997 a new file after a commit point that kept rows marks the request and
 	assert.deepEqual(s.first.u.r2Keys(s.db, 'r1'), []);
 	await s.first.rollback();
 	assert.deepEqual([...s.files.keys()].sort(), ['final', 'later']);
+});
+
+test('#4997 the invoice PDF is recorded before its put, so a rollback deletes it', async () => {
+	const s = site({});
+	s.first.write('a');
+	await recordNewFile('invoices/1.pdf', s.first.state, () => {});
+	s.files.set('invoices/1.pdf', 'pdf');
+	await s.first.rollback();
+	assert.deepEqual([[...s.files.keys()], s.label()], [[], BACK]);
+	const src = (f) => readFileSync(new URL(f, import.meta.url), 'utf8');
+	assert.match(src('../index/service-ops.mjs'), /await record\(key\);[^\n]*\n\t+await env\.MEDIA\.put\(key/);
+	assert.match(src('../index/php-message.mjs'), /browserRenderOp\(m\.browserRender, workerState\.ENV, stats, \(key\) => recordNewFile\(key, r2State, noteFailure, \(\) => epoch === workerState\.runEpoch\)\)/);
 });
