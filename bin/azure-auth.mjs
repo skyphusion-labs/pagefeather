@@ -32,7 +32,10 @@ function azure(args, env) {
     : 'Azure CLI could not read the default subscription. ' + retry;
   return new Promise((resolve, reject) => {
     const child = spawn('az', args, { env, stdio: ['ignore', login ? 'ignore' : 'pipe', 'ignore'],
-      timeout: login ? 180000 : 15000, killSignal: 'SIGKILL', windowsHide: true });
+      windowsHide: true });
+    // Our own timer, not the spawn option: Node 22 keeps the option's timer
+    // running when az is not installed, and the command waits it out.
+    const timer = setTimeout(() => child.kill('SIGKILL'), login ? 180000 : 15000);
     let output = '';
     child.stdout?.setEncoding('utf8').on('data', chunk => {
       if (output.length > 8192) return;
@@ -42,6 +45,7 @@ function azure(args, env) {
     child.once('error', error => reject(error.code === 'ENOENT'
       ? Object.assign(new Error(missing), { exitCode: 2 }) : new Error(failure)));
     child.once('close', code => {
+      clearTimeout(timer);
       if (code !== 0 || output.length > 8192) reject(new Error(failure));
       else resolve(output);
     });

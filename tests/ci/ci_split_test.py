@@ -3,6 +3,7 @@
 (#1844). A check that cannot go red is not a gate: each planted defect must be named by one failure."""
 import os
 import re
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -35,9 +36,10 @@ def red(label, text=None, oth=None, bs=None, want=None, nt=None, plan=None):
 
 
 # Removing only one copy must fail even though the union still contains the step.
-for part in ("ci-rest-b2", "ci-mgmt", "ci-mgmt2"):
+for part, switches in (("ci-rest-b2", ("python-version: '3.12'",)), ("ci-mgmt", ("node-version: '24'", "python-version: '3.12'")),
+                       ("ci-mgmt2", ("node-version: '24'", "python-version: '3.12'"))):
     start = ci.index("  " + part + ":\n")
-    for switch in ("node-version: '24'", "python-version: '3.12'"):
+    for switch in switches:
         end = ci.index("\n", ci.index(switch, start)) + 1
         begin = ci.rindex("      - uses:", start, end)
         red(part + " without " + switch, ci[:begin] + ci[end:], want="runner switch")
@@ -305,8 +307,57 @@ cov_red("coverage without a timeout", "    timeout-minutes: 30\n", "", "the cove
 cov_red("a step-level if in coverage", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n        if: false\n", "a coverage step has")
 cov_red("a step-level continue-on-error in coverage", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n        continue-on-error: true\n", "a coverage step has")
 cov_red("a step-level if on the self-test step", "      - name: The coverage gate proves itself red (planted defects)\n", "      - name: The coverage gate proves itself red (planted defects)\n        if: false\n", "a coverage step has")
-cov_red("coverage without the pinned Node", "      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0\n        with:\n          node-version: '22'\n      - name: Install pcov", "      - name: Install pcov", "does not pin Node 22")
-cov_red("coverage with another Node", "          node-version: '22'\n      - name: Install pcov", "          node-version: '18'\n      - name: Install pcov", "does not pin Node 22")
+COV_PIN = "          node-version: '^24.18.0'\n"
+cov_red("coverage without the pinned Node", "      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0\n        with:\n" + COV_PIN, "", "does not pin Node 24.18.0")
+cov_red("coverage on Node 22", COV_PIN, "          node-version: '22'\n", "does not pin Node 24.18.0")
+cov_red("coverage on any Node 24", COV_PIN, "          node-version: '24'\n", "does not pin Node 24.18.0")
+cov_red("coverage without the Node floor step", "      - name: Node 24.18.0 or later, or stop (pagefeather#4989)\n        run: node tests/ci/node_floor.mjs\n", "", "is not the pinned text")
+
+# pagefeather#4989: every step is judged against the Node version it runs on
+RT_SWITCH = "      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0\n        with:\n          node-version: '^24.18.0'\n"
+LOW_SWITCH = RT_SWITCH.replace("'^24.18.0'", "'22'")
+FLOOR_STEP = "      - name: Node 24.18.0 or later, or stop (pagefeather#4989)\n        run: node tests/ci/node_floor.mjs\n"
+
+
+def in_part(part, old, new, nth=0):
+    """ci with one edit inside one part, at the nth place old is found there."""
+    start = ci.index("\n  " + part + ":\n") + 1
+    end = cs.re.search(r"^  [A-Za-z0-9_-]+:\s*$", ci[start + len(part) + 4:], cs.re.M)
+    end = len(ci) if end is None else start + len(part) + 4 + end.start()
+    body = ci[start:end]
+    assert old in body, (part, old)
+    at = body.index(old)
+    for _ in range(nth):
+        at = body.index(old, at + 1)
+    return ci[:start] + body[:at] + new + body[at + len(old):] + ci[end:]
+
+
+for part in ("ci-rest-a2", "ci-rest-a3", "ci-rest-a4", "ci-rest-a5", "ci-rest-b", "ci-rest-b2"):
+    red("%s with its runtime steps left on 22" % part, in_part(part, RT_SWITCH, ""), want="it must run on 24.18.0 or later")
+    red("%s with a Node 24 that may be older" % part, in_part(part, "          node-version: '^24.18.0'\n", "          node-version: '24'\n"), want="it must run on 24.18.0 or later")
+    red("%s without the Node floor step" % part, in_part(part, FLOOR_STEP, ""), want="before the Node floor step")
+    red("%s with a floor step that judges nothing" % part, in_part(part, "        run: node tests/ci/node_floor.mjs\n", "        run: 'true'\n"), want="floor step is not the pinned text")
+for part in ("ci-rest-a2", "ci-rest-a5", "ci-rest-b2"):
+    red("%s with the packed CLI or deploy steps left on 24" % part, in_part(part, LOW_SWITCH, "", nth=1), want="it must run on 22")
+both = "      - name: The account purge budget rules, the deploy side (#699)\n        run: node --test deploy/purge-budget/tests/budget-state.test.mjs\n"
+red("a step that runs both kinds", ci.replace(both, both.replace("run: node --test ", "run: node --test runtime/tests/mail-from.test.mjs "), 1), want="split it")
+for label, code, rt, cli in (
+    ("a runtime test", "run: node --test runtime/tests/a.test.mjs", True, False),
+    ("a runtime test from runtime/", "working-directory: runtime\n        run: node --test tests/a.test.mjs", True, False),
+    ("a continued line", "run: |\n          node --test \\\n            runtime/tests/a.test.mjs", True, False),
+    ("a mutation harness", "working-directory: runtime\n        run: bash tests/pack-store-mutations.sh", True, False),
+    ("a research test behind a runtime fixture", "run: node --import ./runtime/tests/fixtures/lean/register.mjs --test research/a.test.mjs", False, False),
+    ("a deploy test", "run: node deploy/provision/tests/cli-test.mjs", False, True),
+    ("a deploy script that runs node", "run: bash deploy/import/tests/run.sh", False, True),
+    ("a package test", "run: node tests/package/shell-test.mjs", False, True),
+    ("a shell test of runtime/ with no node", "run: bash runtime/tests/git-clone-retry-test.sh", False, False),
+):
+    text = "      - name: x\n        " + code
+    check("%s is runtime=%s cli=%s" % (label, rt, cli), (cs.runs_runtime(text), cs.runs_cli(text)) == (rt, cli))
+floor = os.path.join(cs.ROOT, "tests", "ci", "node_floor.mjs")
+for version, ok in (("22.24.0", False), ("24.16.0", False), ("24.17.9", False), ("24.18.0", True), ("24.22.3", True), ("26.0.0", True)):
+    code = subprocess.run(["node", floor, version], capture_output=True, timeout=60).returncode
+    check("the Node floor %s %s" % ("passes" if ok else "stops", version), (code == 0) == ok)
 cov_red("a floor literal passed on the gate step", COV_RUN, COV_RUN.replace("coverage_gate.py", "coverage_gate.py 0"), "is not exactly")
 cov_red("the gate run with --report", COV_RUN, COV_RUN.replace("coverage_gate.py", "coverage_gate.py --report"), "is not exactly")
 cov_red("the gate step without BASE_SHA", "          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}\n", "          BASE_SHA: ''\n", "has no `BASE_SHA")

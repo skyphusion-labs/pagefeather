@@ -1537,5 +1537,13 @@ await ok('a failed --check returns 1 from main and leaves process.exitCode alone
 // pagefeather#3250 D-4: the program door answers 0, 2 (a refusal) or 1, the codes it had before the shell ran it.
 await ok('doorExitCode maps 0 to 0, 2 to 2 and anything else to 1', () => [[0, 0], [undefined, 0], [2, 2], [1, 1], [3, 1], [130, 1], [255, 1]].every(([from, to]) => doorExitCode(from) === to));
 
+// pagefeather#4998: a program that is not installed must not hold the process until the runner's timeout (Node 22 did).
+await ok('a missing program ends the runner at once, not at its timeout', () => {
+  const code = `import { makeRunner } from ${JSON.stringify(new URL('../onboard.mjs', import.meta.url).href)};
+    await makeRunner()('pagefeather-no-such-program', [], { env: {}, timeout: 60000 }).catch(() => {});`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { timeout: 20000 });
+  return r.status === 0;
+});
+
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
