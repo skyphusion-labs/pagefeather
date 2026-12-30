@@ -669,6 +669,27 @@ Yoast SEO (67.94 MiB), All in One SEO (67.53 MiB) and Elementor (83.84 MiB) were
 
 #1022 remains open. It tracks the memory reset when `post-new.php` runs on a hot isolate. The separate cold boot file inventory issue, #1253, is closed.
 
+## LAST_INSERT_ID() on the built-in database (#5091)
+
+The built-in database option has no `LAST_INSERT_ID()` of its own. Pagefeather adds it to the SQLite driver. It does not answer all that MySQL answers. When it cannot answer, the statement fails with an error. It does not give a guess.
+
+`LAST_INSERT_ID()` gives the value of this PHP request. It works after an `INSERT` or `REPLACE` that does not give the `AUTO_INCREMENT` column a value. The column must be the whole primary key of a table that is not temporary. It fails after these statements, until a later statement sets a value:
+
+- a statement that gives the `AUTO_INCREMENT` column a value
+- an `ON DUPLICATE KEY UPDATE` without one of the forms below
+- an `INSERT IGNORE` of more than one row that adds more than one row
+- a counter `UPDATE` that changes more than one row
+
+`LAST_INSERT_ID(expr)` works in these forms only. In other places it is an error, also in a `SELECT`.
+
+- `UPDATE t SET counter = LAST_INSERT_ID(expr)`: one table, an integer column, as the first assignment.
+- `INSERT ... VALUES (one row) ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)`: `id` is the `AUTO_INCREMENT` column, as the first assignment.
+- The same upsert with `id = IF(condition, LAST_INSERT_ID(id), LAST_INSERT_ID(0) + id)`. WooCommerce uses this form for the QR code login of its mobile app.
+
+These upsert forms always answer 1 affected row, also when no value changes. A different upsert that changes no row keeps the value of `LAST_INSERT_ID()`, as MySQL does. In the counter form, `expr` must be a whole number that fits the column. In a later assignment of a statement with `LAST_INSERT_ID(expr)`, `LAST_INSERT_ID()` is an error.
+
+The last form runs up to two statements for one call. If other requests change the row between them, the driver tries three times and then fails. On a failure the other assignments of the statement can be saved, so a rate limit counter can count an attempt that the caller refuses.
+
 ## A lost write on the built-in database is a whole request (#3177)
 
 On b-dosql PHP runs one unit of work at a time per site, so two requests never interleave their writes. When the isolate is reset in the middle of a request, the next isolate undoes that request's open frame. The client gets an HTTP 500 with `x-write-loss` when the gateway detects a lost write.

@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -44,8 +44,13 @@ function patch(file) {
 
 async function run() {
 	const content = mkdtempSync(join(tmpdir(), 'upsert-noop-'));
+	// The driver file in the shared checkout. The patches must change only the copy.
+	const shared = join(plugin, 'wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php');
+	const before = readFileSync(shared);
 	try {
-		cpSync(plugin, join(content, 'plugins/sqlite-database-integration'), { recursive: true, dereference: true });
+		// cp -RL as build.sh does: wp-includes/database is a link, and cpSync keeps a nested link on Node 22 and 24.
+		mkdirSync(join(content, 'plugins'));
+		assert.equal(spawnSync('cp', ['-RL', plugin, join(content, 'plugins/sqlite-database-integration')]).status, 0, 'cp -RL');
 		const engine = join(content, driverFile);
 		assert.equal(patch(engine), 0, 'the patch applies to the pinned driver');
 		const patched = readFileSync(engine, 'utf8');
@@ -73,6 +78,7 @@ async function run() {
 		}
 		assert.equal(await closed, 0, err);
 		assert.ok(results.has('done'), err);
+		assert.ok(readFileSync(shared).equals(before), 'the driver in the shared checkout is not changed');
 		return results;
 	} finally {
 		rmSync(content, { recursive: true, force: true });
