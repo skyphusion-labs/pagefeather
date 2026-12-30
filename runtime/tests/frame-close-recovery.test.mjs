@@ -17,6 +17,7 @@ import { engineSrc } from './engine-src.mjs';
 import { httpOp } from '../index/http-op.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
 import { tickMailFor } from '../index/email.mjs';
+import { r2op } from '../index/r2-ops.mjs';
 
 function site() {
 	const d = new DatabaseSync(':memory:');
@@ -1029,4 +1030,58 @@ test('#4997 a recovery that fails after its commit still hands the files over at
 	let fail = true;
 	const log = (line) => { if (fail && line.m === 'txn') { fail = false; throw new Error('after the commit'); } };
 	assert.deepEqual((await interrupted({ log }))?.r2, ['uploads/a.jpg']);
+});
+
+// #4997: the Images binding writes files too, and a file with no record is no rollback.
+const r2Site = async ({ head = async () => null } = {}) => {
+	const s = site();
+	const put = [];
+	const MEDIA = { get: async () => ({ body: new Response('x').body }), head, put: async (k) => { put.push(k); } };
+	const image = { transform: () => image, output: async () => ({ response: () => new Response('out') }) };
+	const state = { env: { MEDIA, IMAGES: { input: () => image } }, dbState: { undoLog: s.u, sqlDb: s.db }, stats: { r2: {} } };
+	await s.start('A');
+	return { s, put, op: (op) => s.quiet(() => r2op(op, state)) };
+};
+for (const [name, op] of [['image', { op: 'image', src: 'a.jpg', dest: 'uploads/s.jpg' }], ['images', { op: 'images', jobs: [{ src: 'a.jpg', dest: 'uploads/s.jpg' }] }]]) {
+	test(`#4997 the ${name} op records the file it makes, so a rollback names it`, async () => {
+		const r = await r2Site();
+		await r.op(op);
+		r.s.write("UPDATE t SET v = 'has a file' WHERE id = 1");
+		assert.deepEqual(r.s.u.rollbackFrame(r.s.db, r.s.storage).r2, ['uploads/s.jpg']);
+	});
+}
+
+const unrecorded = async () => {
+	const r = await r2Site({ head: async () => { throw new Error('R2 refused'); } });
+	const l = console.log;
+	console.log = () => {};
+	try { await r.op({ op: 'put', key: 'uploads/u.jpg', body: btoa('x') }); } finally { console.log = l; }
+	assert.deepEqual(r.put, ['uploads/u.jpg'], 'the file is written');
+	r.s.write("UPDATE t SET v = 'has a file' WHERE id = 1");
+	return r;
+};
+const proves = (status) => frameProvesRollback(status);
+
+test('#4997 a rollback after a file that could not be recorded is no proof of rollback', async () => {
+	const { s } = await unrecorded();
+	const rb = s.u.rollbackFrame(s.db, s.storage);
+	assert.equal(s.value(), 'v7200');
+	assert.equal(proves(s.u.status(s.db, rb.req)), false);
+});
+
+test('#4997 a recovery after a file that could not be recorded is no proof of rollback', async () => {
+	const { s } = await unrecorded();
+	s.u.closeFailed(new Error('the close failed'));
+	await s.recover();
+	assert.equal(s.value(), 'v7200');
+	assert.equal(proves(s.u.status(s.db, 'A')), false);
+});
+
+test('#4997 the next request with the same id starts with no unrecorded file', async () => {
+	const { s } = await unrecorded();
+	s.u.rollbackFrame(s.db, s.storage);
+	await s.start('A');
+	s.write("UPDATE t SET v = 'again' WHERE id = 1");
+	s.u.rollbackFrame(s.db, s.storage);
+	assert.equal(proves(s.u.status(s.db, 'A')), true);
 });

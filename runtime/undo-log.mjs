@@ -312,6 +312,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	};
 	let openedBy = null; // the shape (verb and table, never values) of the statement that opened the last frame
 	let owedFiles = null; // #4997: the files of a recovery that committed and then failed: the next one hands them over
+	let unrecordedReq = null; // #4997: the request that made a file with no record since its last commit point
 
 	// One-time rebuild of a _wp_undo left by a build that used AUTOINCREMENT (#577). Only when the log
 	// is empty and no frame is active: a non-empty log is mid-frame, or leftover rows this call must
@@ -631,6 +632,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		});
 		// #4862: memory follows the commit. A failed close leaves the frame as it was: open, and logging.
 		frameOpen = false;
+		unrecordedReq = null; // a file made before this point is kept with its rows
 		if (txnFrames) txnFrames = txnFrames.map((f) => ({ ...f, seq: 0 })); // a PHP txn spanning a commit point keeps what came before it
 	}
 	// A rollback or a close failed: the frame must never be KEPT. Forget it in memory only (storage is failing; no write
@@ -774,6 +776,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			if (!framesOn() || stranded) return; // #809: no frame opens over a stranded one
 			armedReq = String(req || 'req-' + Date.now());
 			r2ForgetOf(db, armedReq); // #4913: a retry keeps its id; an old record could name a file written since
+			if (unrecordedReq === armedReq) unrecordedReq = null;
 			points = 0;
 			kinds = [];
 			deferred = [];
@@ -931,6 +934,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			own(db.exec('INSERT OR IGNORE INTO _wp_frame_r2 (req, key) VALUES (?, ?)', armedReq, String(key)));
 			return true;
 		},
+		/** #4997: a file of the armed request could not be recorded. A rollback of it is then no proof. */
+		r2Unrecorded() {
+			unrecordedReq = armedReq;
+		},
 		/** #1039: whether an R2 key created now would be recorded (so index.js pays its head() only then). */
 		r2Tracking() {
 			return framesOn() && !!armedReq && !held && !stranded;
@@ -996,7 +1003,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				own(db.exec('DELETE FROM _wp_undo'));
 				restorePluginHolds(db, armedReq); // active is 0, so the undo triggers do not log this write
 				// #4568: a cron run that sent keeps the rows up to its last send and after it, so it is never named rolled back.
-				frameRow(db, armedReq, legStorage && sentOutside ? 'kept' : 'rolled-back');
+				// #4997: 'files-left' is no proof of rollback: the rows went, and a file with no record stays.
+				frameRow(db, armedReq, legStorage && sentOutside ? 'kept' : unrecordedReq === armedReq ? 'files-left' : 'rolled-back');
 				own(db.exec('UPDATE _wp_frame SET undone = ? WHERE req = ?', n, armedReq));
 				r2 = r2KeysOf(db, armedReq); // #4997: with the close, so that a list that cannot be read closes nothing
 			};
@@ -1211,6 +1219,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 						req = r[0][0];
 						// #4568: a cron run (req cron-...) with points kept rows before this frame, so it is not named rolled back.
 						own(db.exec("UPDATE _wp_frame SET state = CASE WHEN req LIKE 'cron-%' AND points > 0 THEN 'kept' ELSE 'rolled-back' END, undone = ? WHERE req = ?", n, req));
+						if (unrecordedReq === req) own(db.exec("UPDATE _wp_frame SET state = 'files-left' WHERE req = ? AND state = 'rolled-back'", req));
 					}
 				} catch (e) {
 					if (!noTable(e)) throw e; // #4997: the transaction rolls back, and the next recovery runs whole

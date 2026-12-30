@@ -72,6 +72,7 @@ async function imageJob(B, job, state, live, current) {
 		await afterPendingDelete(job.dest, state);
 		live();
 		await uploadIntentMark(B, job.dest, state, current); // #1039: a sub-size written by the Images binding is a created key too
+		await r2RecordIfNew(B, job.dest, state, current); // #4997: so a rollback deletes it, as a put
 		live();
 		await B.put(job.dest, bytes, { httpMetadata: { contentType: job.format } });
 	}
@@ -264,6 +265,7 @@ async function r2RecordIfNew(B, key, state, current) {
 		if (!(await B.head(key)) && current()) dbState.undoLog.r2Created(dbState.sqlDb, key);
 	} catch (e) {
 		console.log(JSON.stringify({ m: 'frame-r2-record-failed', error: String((e && e.message) || e).slice(0, 160) }));
+		if (current()) dbState.undoLog.r2Unrecorded(); // #4997: the file is written, and no rollback can name it
 	}
 }
 // #1039: delete the R2 keys a rolled-back request created, and their name reservations (#946). True when every key went
