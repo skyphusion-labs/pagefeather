@@ -1028,6 +1028,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			const r2 = marked ? [] : r2KeysOf(db, armedReq);
 			return marked || r2.length ? { req: armedReq, r2, marked } : null;
 		},
+		/** #4997: a commit point of the armed request kept a frame, so rows of it are saved, whatever its SQL text says. */
+		keptByPoint: () => points > 0,
 		/** Run fn when the frame is kept; returns false (fn not taken) when no frame is open. */
 		defer(fn, hold = false, key) {
 			if (!frameOpen) return false;

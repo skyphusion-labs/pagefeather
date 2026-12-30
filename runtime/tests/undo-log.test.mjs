@@ -381,12 +381,14 @@ const shippedBranch = (first, last, extra = []) => {
 	const names = ['platform', 'd', 'oc', 'ocReqForget', 'workerState', 'readFailed', 'dbState', 'deleteFrameR2', 'frameProvesRollback', 'writeOutcomeUnknown',
 		'statementFailureResponse', 'wantsJson', 'url', 'req', 'r', 'memIdOf', 'env', 'callTag', 'ctx', 'purgeRetry', 'shapes', 'errShape', 'console', ...extra];
 	const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
-	return (scope) => new AsyncFunction(...names, body)(...names.map((n) => scope[n]));
+	// #4997: the branch calls the module's own unframedFilesGone, so it is cut from the same source.
+	const helper = src.slice(src.indexOf('async function unframedFilesGone('), src.indexOf('export async function handleInner('));
+	return (scope) => new AsyncFunction(...names, helper + body)(...names.map((n) => scope[n]));
 };
 const platformBranch = shippedBranch('\t\t\t\tif (platform) {\n', 'return new Response(sf.body, { status: sf.status, headers: sf.headers });\n\t\t\t\t}');
 const refusedWriteBranch = shippedBranch('\t\t\t\tconst wrefusal = writeRefusal(d.failures);\n', 'return new Response(sr.body, { status: sr.status, headers: sr.headers });\n\t\t\t\t}', ['writeRefusal', 'refusedReadResponse']);
 
-async function phpRequest(t, php, storageFor = (db) => db.storage, branch = platformBranch) {
+async function phpRequest(t, php, storageFor = (db) => db.storage, branch = platformBranch, deleted = []) {
 	const { db, raw } = site();
 	t.after(() => raw.close());
 	const { u } = isolate();
@@ -413,7 +415,7 @@ async function phpRequest(t, php, storageFor = (db) => db.storage, branch = plat
 	const response = await branch({
 		writeRefusal, refusedReadResponse,
 		platform: true, d, oc: {}, ocReqForget: () => ({ n: 0 }), workerState: {}, readFailed,
-		dbState: { undoLog: u, sqlDb: db, sqlStorage: storageFor(db) }, deleteFrameR2: async () => true, frameProvesRollback, writeOutcomeUnknown,
+		dbState: { undoLog: u, sqlDb: db, sqlStorage: storageFor(db) }, deleteFrameR2: async (req, keys) => { deleted.push(...keys); return true; }, frameProvesRollback, writeOutcomeUnknown,
 		statementFailureResponse, wantsJson, url: new URL('https://shop.example/checkout'), req: new Request('https://shop.example/checkout', { method: 'POST' }),
 		r: { httpStatusCode: 200 }, memIdOf: async () => ({}), env: {}, callTag: () => ({}), ctx: null, purgeRetry: null, shapes: [], errShape: '',
 		console: { log: (l) => lines.push(JSON.parse(l)) },
@@ -453,6 +455,28 @@ for (const [what, php, kept] of [
 		assert.deepEqual(await phpRequest(t, php), { kept, status: 500, loss: 'unknown', rolledBack: false });
 	});
 }
+
+// #4997: the driver sends some updates as `WITH ... UPDATE`, which the SQL text does not show as a write. The undo log
+// says that the POST kept the row, so no file made after it is deleted.
+test('#4997 a new file after a commit point that kept a row is not deleted as a file of a request that saved nothing', async (t) => {
+	const deleted = [];
+	const r = await phpRequest(t, async (p) => {
+		run(p.u, p.db, "WITH x AS (SELECT 1) UPDATE t SET v = 'changed'");
+		await p.post();
+		p.u.r2Created(p.db, 'n');
+		p.fail('SELECT v FROM t', 'disk I/O error: SQLITE_IOERR');
+	}, (db) => db.storage, platformBranch, deleted);
+	assert.deepEqual([deleted, r.loss], [[], 'unknown']);
+});
+
+test('#4997 a failed first write after a file delete does not answer that nothing was saved', async (t) => {
+	const r = await phpRequest(t, (p) => {
+		p.u.commitPoint(p.db, 'r2-delete');
+		p.u.r2Mark(p.db);
+		p.fail("UPDATE t SET v = 'x'");
+	});
+	assert.equal(r.loss, 'unknown');
+});
 
 test('#4543 an R2 copy or delete is noted with no frame open: r2-ops.mjs does not test for a frame first', () => {
 	const src = engineSrc();
