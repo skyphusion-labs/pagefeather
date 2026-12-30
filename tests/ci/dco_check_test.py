@@ -111,7 +111,9 @@ for what, source in (("a fork", {"full_name": "mallory/r"}), ("a deleted fork", 
     typed = [bot(1, message="x" + sob(BEN), committer="ben", verified=False, committer_email=BEN)]
     case("from %s, the line of the committer does not pass a bot commit" % what, typed, 1, D.FORK_BOT, get=fake(typed, source=source))
     own_line = [bot(1, message="x" + sob(BOT))]
-    case("from %s, a bot commit passes with the line of its author" % what, own_line, 0, get=fake(own_line, source=source))
+    case("from %s, a bot commit with the line of its author is red" % what, own_line, 1, D.FORK_BOT, "--reset-author", get=fake(own_line, source=source))
+    unlisted = [bot(1, message="x" + sob(BOT), name="other[bot]")]
+    case("from %s, an unlisted bot commit with the line of its author is red" % what, unlisted, 1, D.FORK_BOT, get=fake(unlisted, source=source))
 case("from this repository (any case of the name), the bot commit is exempt", [bot(1)], 0, get=fake([bot(1)], source={"full_name": "O/R"}))
 for name in ("github-actions[bot]", "other[bot]"):
     merged = [signed, commit(2, "Merge", email=BOT, login=name, kind="Bot", committer="web-flow", verified=True, parents=2)]
@@ -119,6 +121,13 @@ for name in ("github-actions[bot]", "other[bot]"):
     case("from this repository, a verified web-flow merge by %s is skipped" % name, merged, 0)
 by_person = [signed, commit(2, "Merge branch main", parents=2, committer="web-flow", verified=True)]
 case("from a fork, the update-branch merge of a person is skipped", by_person, 0, get=fake(by_person, source={"full_name": "mallory/r"}))
+no_account = [signed, commit(2, "Merge branch main", login=None, parents=2, committer="web-flow", verified=True)]
+case("from a fork, a verified web-flow merge with no author account is not skipped", no_account, 1, "1 of 2", D.HAND_MERGE,
+     get=fake(no_account, source={"full_name": "mallory/r"}))
+case("from this repository, a verified web-flow merge with no author account is skipped", no_account, 0)
+by_hand = case("the help for a merge made by hand", [signed, commit(2, "Merge branch main", parents=2)], 1,
+               "`git commit --amend -s`", "`git rebase --signoff <base>` removes the merge")
+check("the help does not name git merge --signoff, which is for a new merge", "git merge" not in by_hand, by_hand)
 case("a person's commit from a fork passes with its line", [signed], 0, get=fake([signed], source={"full_name": "mallory/r"}))
 case("a person's commit signed only by the committer is red",
      [commit(1, "x" + sob(BEN), committer_email=BEN, committer="ben")], 1, "does not match the commit author")
