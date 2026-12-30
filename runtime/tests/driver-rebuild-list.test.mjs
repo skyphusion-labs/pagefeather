@@ -31,7 +31,8 @@ const drivers = {};
 before(() => {
 	if (skip) return;
 	work = mkdtempSync(join(tmpdir(), 'rebuild-list-'));
-	for (const name of ['unpatched', 'patched']) {
+	// 'raw' has no patch: it leaves the key rows that a site can hold today (pagefeather#5181).
+	for (const name of ['unpatched', 'patched', 'raw']) {
 		drivers[name] = join(work, name);
 		mkdirSync(drivers[name]);
 		// cp -RL as build.sh does: wp-includes/database is a link.
@@ -1193,4 +1194,179 @@ test('a temporary table after the rollback of the first one, on PDO SQLite', { s
 	const r = await run(o, statements, { mode: 'native' });
 	assert.deepEqual(okOf(r), statements.map(() => 'ok'), JSON.stringify(r.results));
 	o.close();
+});
+
+// ---- #5181 and #5182: the rows of a foreign key go with their table, and a key delete takes its own type ----
+const rowsOf = (o, sql) => o.d.prepare(sql).all().map((r) => r.k);
+// The foreign keys the catalog holds, as table:name, from each of its three tables.
+const keyRows = (o) => ({
+	constraints: rowsOf(o, "SELECT TABLE_NAME || ':' || CONSTRAINT_NAME AS k FROM _wp_sqlite_mysql_information_schema_table_constraints WHERE CONSTRAINT_TYPE = 'FOREIGN KEY' ORDER BY k"),
+	referential: rowsOf(o, "SELECT TABLE_NAME || ':' || CONSTRAINT_NAME AS k FROM _wp_sqlite_mysql_information_schema_referential_constraints ORDER BY k"),
+	columns: rowsOf(o, "SELECT TABLE_NAME || ':' || CONSTRAINT_NAME AS k FROM _wp_sqlite_mysql_information_schema_key_column_usage WHERE REFERENCED_TABLE_SCHEMA IS NOT NULL ORDER BY k"),
+});
+const sameInAll = (...keys) => ({ constraints: keys, referential: keys, columns: keys });
+const PARENT = 'CREATE TABLE fp (id int PRIMARY KEY)';
+const fkRun = async (o, statements, options = {}) => {
+	const r = await run(o, statements, { state: armed(o).state, wpdb: true, ...options });
+	return { ok: okOf(r), results: r.results };
+};
+const orphan = (table, column = 'pid') => `INSERT INTO ${table} (${column}) VALUES (77)`;
+
+for (const mode of ['plain', 'list']) {
+	for (const [kind, key] of [['named', 'CONSTRAINT f FOREIGN KEY'], ['unnamed', 'FOREIGN KEY']]) {
+		test(`a table with a ${kind} foreign key is dropped and made again, and without the key has none (${mode})`, { skip }, async () => {
+			const o = await seeded(SETUP);
+			const made = `CREATE TABLE fa (pid int, ${key} (pid) REFERENCES fp (id))`;
+			const r = await fkRun(o, [PARENT, made, 'DROP TABLE fa', made, orphan('fa'), 'DROP TABLE fa', 'CREATE TABLE fa (pid int)', 'ALTER TABLE fa ADD COLUMN w int', orphan('fa')], { mode });
+			assert.deepEqual(r.ok, ['ok', 'ok', 'ok', 'ok', 'no', 'ok', 'ok', 'ok', 'ok'], JSON.stringify(r.results));
+			assert.deepEqual(keyRows(o), sameInAll());
+			o.close();
+		});
+	}
+}
+
+// 'native': on D1_PDO the pinned driver does not make a temporary table again, with a key or without one.
+test('a temporary table with a foreign key is dropped and made again', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const made = 'CREATE TEMPORARY TABLE ft (pid int, CONSTRAINT tf FOREIGN KEY (pid) REFERENCES fp (id))';
+	const r = await run(o, [PARENT, made, 'DROP TEMPORARY TABLE ft', made], { mode: 'native' });
+	assert.deepEqual(okOf(r), ['ok', 'ok', 'ok', 'ok'], JSON.stringify(r.results));
+	o.close();
+});
+
+test('two tables with one key name, one dropped: the other keeps its key', { skip }, async () => {
+	const o = await seeded(SETUP);
+	// In plain mode the refused CREATE TABLE fb leaves its table_constraints row, under the name of the key of fa.
+	const left = await fkRun(o, [PARENT, 'CREATE TABLE fa (pid int, CONSTRAINT f FOREIGN KEY (pid) REFERENCES fp (id))', 'CREATE TABLE fb (pid int, CONSTRAINT f FOREIGN KEY (pid) REFERENCES fp (id))'], { mode: 'plain' });
+	assert.deepEqual(left.ok, ['ok', 'ok', 'no'], JSON.stringify(left.results));
+	o.d.exec('CREATE TABLE fb (pid int)');
+	const r = await fkRun(o, ['DROP TABLE fb', 'ALTER TABLE fa ADD COLUMN w int', orphan('fa')], { mode: 'plain' });
+	assert.deepEqual(r.ok, ['ok', 'ok', 'no'], JSON.stringify(r.results));
+	assert.deepEqual(keyRows(o), sameInAll('fa:f'));
+	// The name is free again for another table once its owner is dropped.
+	const next = await fkRun(o, ['DROP TABLE fa', 'CREATE TABLE fc (pid int, CONSTRAINT f FOREIGN KEY (pid) REFERENCES fp (id))', orphan('fc')]);
+	assert.deepEqual(next.ok, ['ok', 'ok', 'no'], JSON.stringify(next.results));
+	assert.deepEqual(keyRows(o), sameInAll('fc:f'));
+	o.close();
+});
+
+test('the rows of a key are found with another letter case and with a quote in the names', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const made = "CREATE TABLE `Fa't` (pid int, CONSTRAINT `a'B` FOREIGN KEY (pid) REFERENCES fp (id))";
+	const r = await fkRun(o, [PARENT, made, "DROP TABLE `fa't`", made, "ALTER TABLE `FA'T` ADD COLUMN w int", orphan("`fa't`"), "ALTER TABLE `fa't` DROP FOREIGN KEY `A'b`", orphan("`fa't`")]);
+	assert.deepEqual(r.ok, ['ok', 'ok', 'ok', 'ok', 'ok', 'no', 'ok', 'ok'], JSON.stringify(r.results));
+	assert.deepEqual(keyRows(o), sameInAll());
+	o.close();
+});
+
+test('a table with a key to itself is dropped and made again, and IF NOT EXISTS does not touch its rows', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const made = 'CREATE TABLE fs (id int PRIMARY KEY, up int, FOREIGN KEY (up) REFERENCES fs (id))';
+	const r = await fkRun(o, [made, 'DROP TABLE fs', made, 'INSERT INTO fs VALUES (1, NULL), (2, 1)']);
+	assert.deepEqual(r.ok, ['ok', 'ok', 'ok', 'ok'], JSON.stringify(r.results));
+	const before = catalog(o);
+	const again = await fkRun(o, ['CREATE TABLE IF NOT EXISTS fs (id int PRIMARY KEY)']);
+	assert.deepEqual(again.ok, ['ok']);
+	assert.deepEqual(catalog(o), before);
+	assert.deepEqual(keyRows(o), sameInAll('fs:fs_ibfk_1'));
+	const still = await fkRun(o, ['ALTER TABLE fs ADD COLUMN w int', orphan('fs', 'up')]);
+	assert.deepEqual(still.ok, ['ok', 'no'], JSON.stringify(still.results));
+	o.close();
+});
+
+// The driver accepts this; MySQL refuses it (3730). The key of the child and its rows stay as they are.
+test('a child whose parent is dropped keeps its rows', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const r = await fkRun(o, [PARENT, 'CREATE TABLE fa (pid int, CONSTRAINT f FOREIGN KEY (pid) REFERENCES fp (id))', 'DROP TABLE fp']);
+	assert.deepEqual(r.ok, ['ok', 'ok', 'ok'], JSON.stringify(r.results));
+	assert.deepEqual(keyRows(o), sameInAll('fa:f'));
+	o.close();
+});
+
+test('every form that makes a key keeps it through ALTER TABLE', { skip }, async () => {
+	const forms = [
+		['CREATE TABLE fa (pid int, FOREIGN KEY (pid) REFERENCES fp (id))'],
+		['CREATE TABLE fa (pid int, CONSTRAINT f FOREIGN KEY ix (pid) REFERENCES fp (id))'],
+		['CREATE TABLE fa (pid int REFERENCES fp (id))'],
+		['CREATE TABLE fa (pid int)', 'ALTER TABLE fa ADD FOREIGN KEY (pid) REFERENCES fp (id)'],
+		['CREATE TABLE fa (pid int)', 'ALTER TABLE fa ADD CONSTRAINT f FOREIGN KEY (pid) REFERENCES fp (id)'],
+	];
+	for (const statements of forms) {
+		const o = await seeded(SETUP);
+		const r = await fkRun(o, [PARENT, ...statements, 'ALTER TABLE fa ADD COLUMN w int', 'ALTER TABLE fa ADD KEY w (w)', orphan('fa')]);
+		assert.deepEqual(r.ok, [...[PARENT, ...statements, 'w', 'k'].map(() => 'ok'), 'no'], statements.join('; ') + JSON.stringify(r.results));
+		o.close();
+	}
+});
+
+// The pinned driver refuses these forms, so no table holds such a key. On b-dosql nothing of the refused statement stays.
+test('a CREATE TABLE with REFERENCES on a PRIMARY KEY or UNIQUE column is refused and leaves nothing', { skip }, async () => {
+	for (const column of ['pid int PRIMARY KEY REFERENCES fp (id)', 'pid int UNIQUE REFERENCES fp (id)']) {
+		const o = await seeded(SETUP);
+		await fkRun(o, [PARENT], { mode: 'list' });
+		const before = catalog(o);
+		const r = await fkRun(o, [`CREATE TABLE fa (v int, ${column})`], { mode: 'list' });
+		assert.deepEqual(r.ok, ['no'], column);
+		assert.deepEqual(catalog(o), before, column);
+		o.close();
+	}
+});
+
+test('a table that was made again on the unpatched driver loses the old key at its next ALTER TABLE', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const old = await run(o, [PARENT, 'CREATE TABLE fa (pid int, FOREIGN KEY (pid) REFERENCES fp (id))', 'DROP TABLE fa', 'CREATE TABLE fa (pid int)', orphan('fa')], { mode: 'plain', driver: 'raw' });
+	assert.deepEqual(okOf(old), ['ok', 'ok', 'ok', 'ok', 'no'], 'the old key is enforced: ' + JSON.stringify(old.results));
+	const r = await fkRun(o, ['ALTER TABLE fa ADD COLUMN w int', orphan('fa')]);
+	assert.deepEqual(r.ok, ['ok', 'ok'], JSON.stringify(r.results));
+	assert.deepEqual(keyRows(o), sameInAll());
+	o.close();
+});
+
+// pagefeather#5182.
+for (const mode of ['plain', 'list']) {
+	test(`a key delete keeps a CHECK of the same name (${mode})`, { skip }, async () => {
+		for (const [table, statement] of [
+			['CREATE TABLE fa (v int, pid int, CONSTRAINT k CHECK (v > 0), CONSTRAINT k FOREIGN KEY (pid) REFERENCES fp (id))', 'ALTER TABLE fa DROP FOREIGN KEY k'],
+			['CREATE TABLE fa (id int PRIMARY KEY, v int, CONSTRAINT `PRIMARY` CHECK (v > 0))', 'ALTER TABLE fa DROP PRIMARY KEY'],
+		]) {
+			const o = await seeded(SETUP);
+			const r = await fkRun(o, [PARENT, table, statement, 'ALTER TABLE fa ADD COLUMN w int', 'INSERT INTO fa (v) VALUES (-1)'], { mode });
+			assert.deepEqual(r.ok, ['ok', 'ok', 'ok', 'ok', 'no'], statement + JSON.stringify(r.results));
+			assert.equal(checkRows(o).length, 1);
+			o.close();
+		}
+	});
+}
+
+test('DROP FOREIGN KEY of a name that is no foreign key is refused with 1091', { skip }, async () => {
+	for (const name of ['nope', 'c']) {
+		const o = await seeded(SETUP);
+		const r = await fkRun(o, ['CREATE TABLE fa (v int, CONSTRAINT c CHECK (v > 0))', 'ALTER TABLE fa DROP FOREIGN KEY ' + name, 'ALTER TABLE fa ADD COLUMN w int', 'INSERT INTO fa (v) VALUES (-1)']);
+		assert.deepEqual(r.ok, ['ok', 'no', 'ok', 'no'], JSON.stringify(r.results));
+		assert.match(r.results[1].error, new RegExp(`1091 Can't DROP '${name}'; check that column/key exists`));
+		o.close();
+	}
+});
+
+test('a stop at each message of DROP TABLE and CREATE TABLE with foreign keys, then a restart: all old or all new', { skip, timeout: 600000 }, async () => {
+	const setup = [...SETUP, ...CHILDREN, 'CREATE TABLE fs (id int PRIMARY KEY, up int, FOREIGN KEY (up) REFERENCES fs (id))'];
+	const picture = (o) => timeless([catalog(o), Object.entries(tables(o)).filter(([name]) => name !== 'q' && name !== '#sequence').map(([name, t]) => [name, t.sql, t.indexes])]);
+	const wrong = [];
+	for (const statement of ['DROP TABLE cascade_child', 'DROP TABLE fs, plain_child', 'CREATE TABLE made (id int PRIMARY KEY, pid bigint unsigned, up int, FOREIGN KEY (pid) REFERENCES p (id), FOREIGN KEY (up) REFERENCES made (id))']) {
+		const whole = await seeded(setup);
+		const before = picture(whole);
+		const all = await run(whole, [NEW_ROW, statement], { state: armed(whole).state, wpdb: true });
+		assert.deepEqual(okOf(all), ['ok', 'ok'], statement);
+		const after = picture(whole);
+		assert.notEqual(after, before);
+		whole.close();
+		for (let at = 2; at <= all.count; at++) {
+			const o = await seeded(setup);
+			await run(o, [NEW_ROW, statement], { state: armed(o).state, wpdb: true, stopAt: at });
+			createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true, forgetRequestCache: () => {} }).recover(o.db, o.storage);
+			if (![before, after].includes(picture(o))) wrong.push(statement + ' @' + at);
+			o.close();
+		}
+	}
+	assert.deepEqual(wrong, []);
 });
