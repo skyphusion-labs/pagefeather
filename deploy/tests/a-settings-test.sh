@@ -129,15 +129,16 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self): self.handle_one('POST')
 http.server.ThreadingHTTPServer(('127.0.0.1', port), H).serve_forever()
 PYSTUB
-ocv_case() { # ocv_case <mode> <port>: runs a_ocv_install; the calls (the readiness probe GET / is not one), rc, output
-  local mode=$1 port=$2; : > "$T/ocv-$mode.log"
+ocv_case() { # ocv_case <mode> <port> [wait s]: runs a_ocv_install; the calls (the readiness probe GET / is not one), rc, output
+  local mode=$1 port=$2 wait=${3:-2}; : > "$T/ocv-$mode.log"
   python3 -I "$STUB" "$port" "$mode" "$T/ocv-$mode.log" & local p=$!
   for _ in $(seq 1 50); do curl -q -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.1; done
-  env -i PATH="$PATH" A_OCV_WAIT_S=2 A_OCV_INTERVAL_S=1 bash -c ". '$ROOT/deploy/a-settings.sh' && a_ocv_install http://127.0.0.1:$port tok" > "$T/ocv-$mode.out" 2>&1; echo $? > "$T/ocv-$mode.rc"
+  env -i PATH="$PATH" A_OCV_WAIT_S="$wait" A_OCV_INTERVAL_S=1 bash -c ". '$ROOT/deploy/a-settings.sh' && a_ocv_install http://127.0.0.1:$port tok" > "$T/ocv-$mode.out" 2>&1; echo $? > "$T/ocv-$mode.rc"
   kill $p 2>/dev/null; wait $p 2>/dev/null
 }
 ocv_case fresh 18731; ocv_case done 18732; ocv_case notrig 18733; ocv_case down 18734; ocv_case busy 18735; ocv_case left 18736
-ocv_case old 18751; ocv_case oldthen 18752; ocv_case lost 18753
+# oldthen needs two sleeps to pass, and SECONDS moves in whole seconds: a 2 s wait fails when the case starts late in a second.
+ocv_case old 18751; ocv_case oldthen 18752 20; ocv_case lost 18753
 ok "#5067 an old build that stays: rc 1, says why, never 'already complete', no POST" "$([ "$(cat "$T/ocv-old.rc")" = 1 ] && grep -q 'does not report trigger bodies' "$T/ocv-old.out" && ! grep -q 'already complete' "$T/ocv-old.out" && ! grep -q POST "$T/ocv-old.log" && echo 1 || echo 0)"
 ok "#5067 an old build, then the new one: read again, then installed, rc 0" "$([ "$(cat "$T/ocv-oldthen.rc")" = 0 ] && grep -q '^POST' "$T/ocv-oldthen.log" && grep -q 'installed, complete' "$T/ocv-oldthen.out" && echo 1 || echo 0)"
 ok "#5067 versioned false, then no read-back: rc 1, state not known, never 'safe'" "$([ "$(cat "$T/ocv-lost.rc")" = 1 ] && grep -q 'state is not known' "$T/ocv-lost.out" && ! grep -q 'safe' "$T/ocv-lost.out" && echo 1 || echo 0)"

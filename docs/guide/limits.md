@@ -843,7 +843,9 @@ While the triggers are made, the site reads options per request. The page versio
 
 **A long transaction can hold the table.** A transaction that has read `wp_options` and stays open, or `LOCK TABLES ... READ` from a backup tool, stops the trigger statements. The install then says so. The versions table stays with no row: writes work and the site reads options per request. Run the deploy or the install again after the transaction ends.
 
-Run one install or remove at a time. After a `busy` answer, run the install again.
+Run one install or remove at a time. After a `busy` answer, run the same command again when the long transaction ends.
+
+Do not run a remove while a backup runs. A backup tool that holds the MySQL instance backup lock (`LOCK INSTANCE FOR BACKUP`) can start in the middle of an install. If a remove runs during that same backup, the two waiting statements can finish later and leave a trigger with no table. Option writes then fail with error 1146 until an install or a remove runs again.
 
 Also:
 
