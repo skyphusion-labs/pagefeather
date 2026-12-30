@@ -7,6 +7,7 @@
 		"START -- x\nTRANSACTION",
 		"SET @@session.autocommit = OFF",
 		"SET autocommit=0",
+		"SET SESSION`autocommit`=0",
 		"SET autocommit=1-1",
 		"SET autocommit=0+0",
 		"SET autocommit=(SELECT 0)",

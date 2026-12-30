@@ -744,6 +744,22 @@ For such a request, the gateway does not send it to the site again after an isol
 
 A POST or other write request that reached PHP gets no retry delay. The response asks the client to check external services before trying again. A remote action may have succeeded even if the database kept nothing. If a database write might have survived, the engine returns HTTP 500 with `x-write-loss: unknown` and no retry delay.
 
+On the MySQL option with Hyperdrive, a write can get no answer: the engine gave the statement to the socket, and no answer came from the server. The answer to that request is HTTP 500 with `x-write-loss: unknown`, for any error text from the socket (#4879). The engine does not send the write again. What PHP gets depends on the text. A text that the engine knows as a lost connection, such as "Network connection lost.", reaches PHP as it is. For any other text, PHP gets error 2013, "mysql: connection lost after the statement was sent". An error that the server itself sends is a statement error, and PHP gets it. An error whose text the engine reads as a platform failure makes the answer a 503, for example errno 1205, "Lock wait timeout exceeded". The exception to the statement error is an error that says the session is gone (errno 1053, 1158 to 1161, 1927, 2006, 2013, 2055 or 4031): the engine treats it as no answer.
+
+When a later statement of the request fails, the answer also says `x-write-loss: unknown` if the database accepted an earlier statement that can have saved something. This includes a write, `CREATE`, `ALTER`, `TRUNCATE` and `CALL`. These save nothing by themselves: a read, `BEGIN`, `BEGIN WORK`, `START TRANSACTION`, `SAVEPOINT`, `COMMIT`, `ROLLBACK`, and a `SET` of names, of the isolation level, of a session variable or of a user variable. On the SQLite option, the pragmas that only set the connection also save nothing. The engine counts each other statement and each other form as able to save.
+
+A failed `INSERT`, `UPDATE`, `DELETE` or `REPLACE` does not count, because the database undoes the whole statement. A failed `CREATE`, `ALTER`, `DROP`, `TRUNCATE` or `RENAME` counts: a database such as MariaDB can keep a part. A failed `CALL`, a failed compound statement, and a failed statement of a kind that the engine does not know count, because a part can stay. A table that is not InnoDB, such as MyISAM, can keep a part of a failed write of many rows. The engine does not detect this.
+
+A statement that the engine did not send does not count. A lost `COMMIT` does not count when the transaction holds only statements that save nothing.
+
+An executable comment (`/*!` or `/*M!`) in a `SELECT`, `VALUES`, `WITH`, `SET`, `BEGIN`, `START` or `EXPLAIN` statement counts as able to save.
+
+The engine reads the text of a statement. It cannot see a write that a stored function in a `SELECT` or in a `SET` makes. It also does not see the MariaDB sequence calls `NEXTVAL`, `NEXT VALUE FOR` and `SETVAL` in a `SELECT` as a write.
+
+The default MySQL client cannot read a row of 16 MiB or more. A read of such a row, outside a transaction, is a statement error with that text, and it fails each time. For a statement that can write, such as `CALL`, the result is unknown.
+
+We tested these rules with a fake socket, not on a live Hyperdrive.
+
 ### Do not leave a site on an older release after a rollback from 0.8.0 (#4356)
 
 From 0.8.0, the undo log rows of an UPDATE or a DELETE use a new format (#4342). An older release (v0.7.2, or a build from `main` before #4342) cannot replay them.

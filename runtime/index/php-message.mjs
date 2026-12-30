@@ -5,7 +5,8 @@ import { cronMarkOf, cronFatalOf } from '../cron-health.mjs';
 import { aiAltOp, purgeZoneOp, browserRenderOp, turnstileOp, analyticsOp } from './service-ops.mjs';
 import { aiEmbedOp, vectorizeOp } from '../cf-bridge.mjs';
 import { hostIsPublic } from '../dns-public.mjs';
-import { sqlShape } from '../write-loss.mjs';
+import { sqlShape, acknowledgedLine, statementLine, failedLine } from '../write-loss.mjs';
+import { savesWhenFailed } from '../mysql-fault.mjs';
 import { MEMORY_RESET } from '../object-error.mjs';
 import { objectCacheOp } from './object-cache.mjs';
 import { countTable, txnOp, sqlStatement } from './db-bridge.mjs';
@@ -146,10 +147,12 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		stats.ms += timed.dbMs;
 		if (workerState.qtrace && m.mysql !== undefined) workerState.qtrace.add(String(m.mysql), timed.dbMs, typeof m.c === 'string' ? m.c : undefined, { verdict, ...(timed.rec ? { waitMs: timed.rec.waitMs } : {}) });
 		if (verdict.noTable) stats.log.push('ocv no versions table (' + (verdict.skipped ? 'read skipped' : 'probe') + '): options stay per request');
-		else if (reply.ok) stats.log.push('ok  ' + sql.slice(0, 160).replace(/\s+/g, ' '));
+		else if (reply.ok) stats.log.push(acknowledgedLine(sql));
 		else {
-			noteFailure({ sql: sql.slice(0, 400), error: reply.error, ...(reply.commits ? { commits: true } : {}) });
-			stats.log.push('ERR ' + sql.slice(0, 160).replace(/\s+/g, ' ') + ' => ' + String(reply.error).slice(0, 120));
+			// savedNothing: the statement was never sent, or it is the COMMIT of a transaction with nothing to save.
+			noteFailure({ sql: sql.slice(0, 400), error: reply.error, ...(reply.commits ? { commits: true } : {}), ...(reply.savedNothing ? { savedNothing: true } : {}) });
+			// answered: the server ran it and only the reply could not be read (mysql-bridge.js), so it counts as acknowledged.
+			stats.log.push(reply.answered ? statementLine('ERR ', sql) : failedLine(sql, reply.error, !reply.savedNothing && savesWhenFailed(sql)));
 		}
 		return JSON.stringify(reply);
 	}
@@ -219,7 +222,7 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		}
 		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY; // #5033: as above
 		stats.ms += Date.now() - t;
-		stats.log.push('ok  ' + m.sql.slice(0, 160).replace(/\s+/g, ' '));
+		stats.log.push(acknowledgedLine(m.sql));
 		return JSON.stringify(reply);
 	} catch (e) {
 		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY; // #5033: a late failure is not the next request's

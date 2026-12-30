@@ -13,6 +13,7 @@ import { routePhpMessage } from '../index/php-message.mjs';
 import { createUndoLog } from '../undo-log.mjs';
 import { createLfs } from '../index/lazy-fs.mjs';
 import { deleteFrameR2 } from '../index/r2-ops.mjs';
+import { acknowledgedLine } from '../write-loss.mjs';
 
 const ORIGIN = 'https://shop.example';
 const KEY = 'wp-content/uploads/2026/12/customer-name-invoice.pdf';
@@ -94,7 +95,7 @@ async function request(t, msg, fail, at, tweak, noFrame) {
 			}
 			const sql = 'DELETE FROM t';
 			u.statement(s.db, s.ctx, sql, () => { const cur = s.db.exec(sql); u.afterStatement(s.db, sql, cur.rowsWritten); return cur; }, []);
-			stats.log.push('ok ' + sql);
+			stats.log.push(acknowledgedLine(sql));
 			if (fail) s.fault.error = fail;
 			// PHP gets a thrown bridge call as an error and goes on, as a plugin that ignores WP_Error does.
 			try { reply = JSON.parse(await routePhpMessage(state, JSON.stringify(msg), 0)); } catch (e) { reply = { thrown: String(e.message) }; }

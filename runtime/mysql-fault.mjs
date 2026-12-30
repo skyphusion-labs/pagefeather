@@ -53,6 +53,95 @@ export function mayHaveSaved(sql) {
 	}
 }
 
+// #4879: whether a statement that the database ACKNOWLEDGED can have saved something. mayHaveSaved() above is for a
+// statement with NO answer and counts BEGIN, START, SET and SAVEPOINT; these save nothing by themselves (a commit that
+// one of them makes is of writes that were counted when they were acknowledged). It reads the whole statement, in linear
+// time. It fails closed: a word or a form that it does not know answers true, and so does an error in here.
+// An executable comment (/*! */, /*M! */) is not in the lead: a server runs it, skips it or reads it with the rest.
+const SAVE_LEAD = /^(?:\s+|\(|\/\*(?!M?!)[\s\S]*?\*\/|--(?=\s)[^\n]*|#[^\n]*)*/;
+const EXECUTABLE = /^\/\*M?!\d*/;
+// In one of these statements, an executable comment that is not in a string can hold the part that saves.
+const CODE_CARRIERS = new Set(['begin', 'start', 'set', 'with', 'select', 'values', 'explain', 'describe', 'desc']);
+const hasExecutable = (sql) => {
+	for (const m of sql.matchAll(TXN_NOISE)) if (!m[1] && EXECUTABLE.test(m[0])) return true;
+	return false;
+};
+const OUTFILE = /\binto\s+(?:outfile|dumpfile)\b/i;
+// insert( and replace( are functions.
+const WITH_WRITE = /\b(?:update|delete)\b|\b(?:insert|replace)\b(?!\s*\()/i;
+// The only forms of these words that save nothing. They are matched with the comments away (txnCode).
+const PLAIN_BEGIN = /^begin(?:\s+work)?\s*;?$/i;
+const PLAIN_START = /^start\s+transaction(?:(?:\s*,)?\s+(?:read\s+(?:only|write)|with\s+consistent\s+snapshot))*\s*;?$/i;
+const PLAIN_SET = /^set\s+(?:(?:names|charset|character\s+set)(?=[\s'"])|(?:(?:session|local)\s+)?transaction\s|@'[^']*'\s*:?=|(?:(?:session|local)\s+|@@(?:(?:session|local)\.)?|@)?(?!(?:statement|global|persist|persist_only|password|role|default|resource)\b)[\w$.]+\s*:?=)/i;
+// The object's SQLite. These pragmas set the connection, and the SQLite driver sends some in each request. These others
+// read with an argument. Any other pragma with a value can write the file (user_version, application_id).
+const CONNECTION_PRAGMA = /^pragma\s+(?:\w+\s*\.\s*)?(?:foreign_keys|defer_foreign_keys|busy_timeout|synchronous|cache_size|cache_spill|temp_store|mmap_size|case_sensitive_like|ignore_check_constraints|recursive_triggers|reverse_unordered_selects|query_only|read_uncommitted|locking_mode|automatic_index|analysis_limit|trusted_schema|writable_schema|legacy_alter_table)\b(?:\s*(?:=\s*[\w'"-]+|\((?:\s*[\w'"-]+)?\s*\)))?(?:\s*;)?\s*$/i;
+const READ_PRAGMA = /^pragma\s+(?:\w+\s*\.\s*)?(?:table_info|table_xinfo|table_list|index_list|index_info|index_xinfo|foreign_key_list|foreign_key_check|integrity_check|quick_check)\s*\([^();]*\)(?:\s*;)?\s*$/i;
+
+function saves(sql) {
+	const text = sql.replace(SAVE_LEAD, '');
+	const open = EXECUTABLE.exec(text)?.[0];
+	if (open) {
+		// What is in the comment and what follows it: both must save nothing.
+		const end = text.indexOf('*/', open.length);
+		return end < 0 || [text.slice(open.length, end), text.slice(end + 2)].some((part) => /[^\s;)]/.test(part) && saves(part));
+	}
+	const word = /^[A-Za-z]+/.exec(text)?.[0].toLowerCase();
+	if (CODE_CARRIERS.has(word) && hasExecutable(text)) return true;
+	switch (word) {
+		case 'select': case 'values': return OUTFILE.test(txnCode(text));
+		case 'show': case 'use': case 'commit': case 'rollback': case 'savepoint': case 'release': case 'lock': case 'unlock': case 'prepare': case 'deallocate': return false;
+		case 'begin': return !PLAIN_BEGIN.test(txnCode(text).trim());
+		case 'start': return !PLAIN_START.test(txnCode(text).trim());
+		case 'set': return /\b(?:global|persist|persist_only|password)\b/i.test(text) || !PLAIN_SET.test(txnCode(text).trim());
+		case 'explain': case 'describe': case 'desc': return /\banalyze\b/i.test(text);
+		case 'pragma': return /[=(]/.test(text) && !CONNECTION_PRAGMA.test(text) && !READ_PRAGMA.test(text);
+		case 'with': {
+			const code = txnCode(text);
+			return OUTFILE.test(code) || WITH_WRITE.test(code.replace(/\bfor\s+update\b/gi, ''));
+		}
+		default: return true;
+	}
+}
+export function savesWhenAcknowledged(sql) {
+	try {
+		return saves(String(sql));
+	} catch {
+		return true; // a regex can overflow on megabytes of escapes, and the server ran the statement
+	}
+}
+
+// A statement of these kinds that the server refused left nothing, and so did a SET of the PLAIN_SET forms. DDL is not
+// here: MariaDB keeps the finished part of a failed DROP of a list, and CREATE OR REPLACE can drop the old table first.
+// A CALL, a compound statement, SET STATEMENT or a kind that is not here can have kept a part.
+const ALL_OR_NOTHING = /^(?:select|insert|update|delete|replace|with|pragma)\b/i;
+/** Whether a statement that FAILED can have saved something. In doubt, and on an error in here: true. */
+export function savesWhenFailed(sql) {
+	try {
+		if (!savesWhenAcknowledged(sql)) return false;
+		const text = String(sql).replace(SAVE_LEAD, '');
+		if (ALL_OR_NOTHING.test(text)) return false;
+		return !/^set\b/i.test(text) || hasExecutable(text) || !PLAIN_SET.test(txnCode(text).trim());
+	} catch {
+		return true;
+	}
+}
+
+/**
+ * #4879: whether the open transaction holds nothing that a COMMIT can save. The bridges call it before a statement goes
+ * out (ok false) and after the server acknowledged it (ok true). It starts false and only a BEGIN makes it true.
+ */
+export function stillClean(clean, sql, ok) {
+	try {
+		if (!ok) return clean && !savesWhenAcknowledged(sql);
+		if (opensTransaction(sql)) return true;
+		return clean && txnAfter(sql, { open: true, manual: true }).open;
+	} catch {
+		return false;
+	}
+}
+export const isCommit = (sql) => /^\s*commit\b/i.test(sql);
+
 // #4899: what a statement that answered ok did to the transaction. The same rules as skyphusion_hd_txn_note() and
 // skyphusion_hd_commits() (php/hyperdrive-db.php); tests/a2/txn-state-cases.json is run by both. In doubt it stays open.
 const TXN_LEAD = /^(?:\s|\/\*(?!\+)[\s\S]*?\*\/|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))*/;
@@ -65,9 +154,14 @@ const TXN_COMMITS = /^(?:(?:create|alter|drop) (?:(?:or replace|unique|fulltext|
 // later quote, in quadratic time.
 const TXN_NOISE = /('[^'\\]*(?:\\[\s\S][^'\\]*)*(?:'|\\?$)|"[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|\\?$)|`[^`]*(?:`|$))|\/\*!\d*|\*\/|\/\*[\s\S]*?(?:\*\/|$)|--(?=\s|$)[^\n]*|#[^\n]*/g;
 // The code of a statement: a comment is a space; a string is emptied unless it is a value of autocommit.
-const txnCode = (sql) => sql.replace(TXN_NOISE, (_, quoted) => {
+const WORD = /[\w$]/;
+const txnCode = (sql) => sql.replace(TXN_NOISE, (all, quoted, at) => {
 	if (!quoted) return ' ';
-	if (quoted[0] === '`') return quoted.slice(1, -1).toLowerCase() === 'autocommit' ? 'autocommit' : 'x';
+	// A quoted name is a word of its own: UPDATE`t` must not read as one word.
+	if (quoted[0] === '`') {
+		const name = quoted.slice(1, -1).toLowerCase() === 'autocommit' ? 'autocommit' : 'x';
+		return (WORD.test(sql[at - 1] ?? '') ? ' ' : '') + name + (WORD.test(sql[at + all.length] ?? '') ? ' ' : '');
+	}
 	return /^.(0|1|off|on|false|true).$/i.test(quoted) ? quoted : "''";
 });
 // Each parenthesised group becomes `_`, in one pass: a comma inside one does not end an assignment.
@@ -109,6 +203,13 @@ function txnSet(list, { open, manual }) {
 }
 /** The state after `sql`: open (BEGIN) and manual (autocommit is off: false, true or 'doubt'). */
 export function txnAfter(sql, { open, manual }) {
+	try {
+		return txnStep(sql, { open, manual });
+	} catch {
+		return { open, manual }; // an open transaction stays open
+	}
+}
+function txnStep(sql, { open, manual }) {
 	const text = String(sql).replace(TXN_LEAD, '');
 	const m = /^(start|begin|commit|rollback|set|create|alter|drop|rename|truncate|lock)\b/i.exec(text);
 	if (!m) return { open, manual };
@@ -134,11 +235,28 @@ export function ownedAfter(owned, m) {
 	return owned && !opensTransaction(m.mysql) && txnAfter(m.mysql, { open: true, manual: true }).open;
 }
 
+// #4879: a statement that was sent and got no MySQL answer is of unknown result, whatever the socket said. The client knows
+// what it did: it handed the statement to the socket, and no OK, result or ERR packet came. No list of texts is needed for
+// that. CONNECTION_FAULT still covers what this cannot: an ERR packet whose text says the connection went, the storage and
+// D1 failures, a failed connect, and which lost reads are sent once more (mysql-lean-bridge.js).
+// PHP gets one fixed text and errno (CR_SERVER_LOST) in place of the socket's own.
+export const UNANSWERED_ERROR = 'mysql: connection lost after the statement was sent';
+export const UNANSWERED_ERRNO = 2013;
+// Errnos of an ERR packet that says the session is gone, not what became of the statement. Both paths use this set.
+export const lostSession = new Set([1053, 1158, 1159, 1160, 1161, 1927, 2006, 2013, 2055, 4031]);
+/**
+ * An ERR packet: the lean client marks it (errPacket), mysql2 gives it sqlMessage. An errno alone is no proof: an
+ * exception of a socket can carry one.
+ */
+export function serverAnswered(e) {
+	return Boolean(e && (e.errPacket || e.sqlMessage !== undefined)) && Number(e.errno) > 0 && !lostSession.has(Number(e.errno));
+}
+
 /** #5027: the answer for a COMMIT that failed. unknown: the server did not say that it refused it, so it may have committed. */
 export function commitFailure(reply) {
 	const n = Number(reply.errno) || 0;
 	const refused = !reply.timedOut && ((n >= 1000 && n < 2000) || n >= 3000) && !isConnectionFault(reply.error);
-	return { failed: true, error: String(reply.error || 'COMMIT failed'), errno: reply.errno, unknown: !refused };
+	return { failed: true, error: String(reply.error || 'COMMIT failed'), errno: reply.errno, unknown: !refused && !reply.savedNothing };
 }
 
 /** #4877: BEGIN or START TRANSACTION. MySQL commits an open transaction first, so with one open it may save. */

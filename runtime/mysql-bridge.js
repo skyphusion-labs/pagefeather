@@ -9,7 +9,7 @@
 // BLOB, BINARY, VARBINARY) is sent as {"$b": base64}, text as a string. (B
 // lost BLOBs in JSON; found 2026-11-05 with Wordfence.)
 import { mysqlTransport } from './mysql-transport.mjs';
-import { ownedAfter, commitFailure } from './mysql-fault.mjs';
+import { ownedAfter, commitFailure, isConnectionFault, serverAnswered, UNANSWERED_ERROR, UNANSWERED_ERRNO, stillClean, isCommit } from './mysql-fault.mjs';
 import { createConnection } from 'mysql2/promise';
 import { Buffer } from 'node:buffer';
 
@@ -39,6 +39,7 @@ function connection(env) {
 let generation = 0; // #1359: moves at every reset (mysql-lean-bridge.js)
 let owned = false; // #5027: the open transaction is the drop-in's own (autocommit off)
 let lostInTx = false; // #5027: that transaction went with its connection: nothing more runs in this run
+let clean = false; // #4879: as mysql-lean-bridge.js
 const LOST_IN_TX = 'mysql: connection lost earlier in this run (in a transaction): not reconnected';
 
 export async function mysqlQuery(env, m) {
@@ -48,17 +49,23 @@ export async function mysqlQuery(env, m) {
 	// and stored every byte above 0x7F as two (issue #79): refused, not decoded.
 	if (m.mysql_b64 !== undefined) return { ok: false, error: 'mysql_b64 is not supported: send binary string literals as hex literals', errno: 2000 };
 	const sql = m.mysql;
-	if (lostInTx) return { ok: false, error: LOST_IN_TX, errno: 2013 };
+	// #4879: not sent, so it saved nothing. A refused COMMIT still stands for the writes of the transaction.
+	if (lostInTx) return { ok: false, error: LOST_IN_TX, errno: 2013, ...(clean || !isCommit(sql) ? { savedNothing: true } : {}) };
+	clean = stillClean(clean, sql, false);
+	let sent = false; // #4879: the statement was handed to mysql2, which does not say how much of it went out
+	let answered = false; // the server's answer came: a later error is not a lost connection
 	try {
 		const gen = generation; // #1359
 		const c = await connection(env);
 		if (gen !== generation) {
 			try { c.destroy?.(); } catch { /* already closed */ }
-			return { ok: false, error: 'mysql: this PHP run was ended', errno: 2013 };
+			return { ok: false, error: 'mysql: this PHP run was ended', errno: 2013, savedNothing: true };
 		}
 		let result, fields;
 		try {
+			sent = true;
 			[result, fields] = await boundedQuery(c.query({ sql, rowsAsArray: true, typeCast: false }), queryTimeoutMs(env)); // #1359 (a)
+			answered = true;
 		} catch (e) {
 			if (e && e.timedOut) {
 				// Destroyed and never reused; the statement is not retried.
@@ -71,14 +78,25 @@ export async function mysqlQuery(env, m) {
 			}
 			throw e;
 		}
-		if (gen === generation) owned = ownedAfter(owned, m);
+		if (gen === generation) {
+			owned = ownedAfter(owned, m);
+			clean = stillClean(clean, sql, true);
+		}
 		if (!Array.isArray(result)) return { ok: true, affected: result.affectedRows || 0, insert_id: result.insertId || 0 };
 		const binary = (fields || []).map((f) => f.characterSet === 63);
 		const rows = result.map((r) => r.map((v, i) => (v === null ? null : binary[i] ? { $b: Buffer.from(v).toString('base64') } : Buffer.from(v).toString('utf8'))));
 		return { ok: true, columns: (fields || []).map((f) => f.name), rows };
 	} catch (e) {
 		const error = String((e && e.message) || e);
-		return { ok: false, error, errno: e && e.errno };
+		if (answered) return { ok: false, error, errno: e && e.errno, answered };
+		// #4879: as mysql-lean-bridge.js. mysql2 refuses a statement on a closed connection and does not send it.
+		const closed = /connection is in closed state/i.test(error);
+		const nothing = !sent || closed || (clean && isCommit(sql)) ? { savedNothing: true } : {};
+		if (sent && !(e && e.timedOut) && !serverAnswered(e) && !isConnectionFault(error) && !closed) {
+			console.log(JSON.stringify({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'not-retried', reason: 'unlisted-error', error: error.slice(0, 120) }));
+			return { ok: false, error: UNANSWERED_ERROR, errno: UNANSWERED_ERRNO, ...nothing };
+		}
+		return { ok: false, error, errno: e && e.errno, ...nothing };
 	}
 }
 
@@ -98,6 +116,7 @@ export async function mysqlSettle(fatal) {
 // or awaited here: a Worker request cannot touch another request's I/O, and awaiting it hangs (measured 2026-11-05).
 export function mysqlReset() {
 	generation++;
+	clean = false;
 	owned = false;
 	lostInTx = false;
 	connector.reset();
@@ -106,6 +125,7 @@ export function mysqlReset() {
 // #1359: the run was ended: its connection is destroyed.
 export function mysqlAbandon() {
 	generation++;
+	clean = false;
 	owned = false;
 	lostInTx = false;
 	connector.abandon();
@@ -114,6 +134,7 @@ export function mysqlAbandon() {
 // At the end of each PHP run: the references are cleared first, so the next run opens its own connection even while this
 // one closes.
 export async function mysqlEnd() {
+	clean = false;
 	owned = false;
 	lostInTx = false;
 	await connector.end();

@@ -13,7 +13,7 @@ import { LeanMysql } from './mysql-lean.js';
 import { Buffer } from 'node:buffer';
 
 import { createConnector, boundedQuery, queryTimeoutMs, CAP_ERRNOS } from './connector.mjs';
-import { isConnectionFault, mayHaveSaved, opensTransaction, retryableRead, retryVerdict, tempTableName, isCreateTemporaryTable, txnAfter, ownedAfter, commitFailure } from './mysql-fault.mjs';
+import { isConnectionFault, mayHaveSaved, opensTransaction, retryableRead, retryVerdict, tempTableName, isCreateTemporaryTable, txnAfter, ownedAfter, commitFailure, serverAnswered, lostSession, UNANSWERED_ERROR, UNANSWERED_ERRNO, stillClean, isCommit, savesWhenAcknowledged, savesWhenFailed } from './mysql-fault.mjs';
 
 // #1101: approach A's DEFAULT bridge (index-a-lean.js). One connection per PHP run (#1087), opened on first use. A rejected
 // connect is retried once and never cached; the connect is bounded (3 s) and end() too (2 s, then destroy()), so a dead
@@ -49,6 +49,7 @@ function connection(env) {
 let inTx = false;
 let manualCommit = false;
 let lostInTx = false;
+let clean = false; // #4879: the open transaction holds nothing that a COMMIT can save (stillClean)
 let owned = false; // #5027: the open transaction is the drop-in's own (autocommit off)
 // The PHP lock serialises these runs. Cron may run without a fetch context.
 // Never open another direct socket in this run after a failed open or query.
@@ -69,7 +70,6 @@ function replyOf(res) {
 
 // #4323. WordPress handles missing tables and duplicate keys itself.
 // Server shutdown, network, lost-session and capacity errors end the run.
-const lostSession = new Set([1053, 1158, 1159, 1160, 1161, 1927, 2006, 2013, 2055, 4031]);
 function statementError(e) {
 	if (!LeanMysql.isStatementError(e) || CAP_ERRNOS.has(e.errno) || lostSession.has(e.errno)) return null;
 	return { ok: false, errno: e.errno, error: 'MYSQL_STATEMENT_ERROR (errno ' + e.errno + ')' };
@@ -99,7 +99,7 @@ async function runOnce(env, sql) {
 		c = await connection(env);
 		if (gen !== generation) {
 			try { c.destroy?.(); } catch { /* already closed */ }
-			return { ok: false, error: RUN_OVER, errno: 2013, statement: true };
+			return { ok: false, error: RUN_OVER, errno: 2013, statement: true, savedNothing: true };
 		}
 		const res = await boundedQuery(c.query(sql), queryTimeoutMs(env)); // #1359 (a)
 		return replyOf(res);
@@ -107,19 +107,33 @@ async function runOnce(env, sql) {
 		// #4877: with a transaction open, a BEGIN that was sent commits it first, so "nothing was saved" is not certain.
 		// The bridge knows one only from a BEGIN or SET autocommit that starts the statement (recordSessionState).
 		const commits = Boolean(c && c.querySent !== false && (inTx || manualCommit) && opensTransaction(sql));
+		// #4879: never handed to the writer, or the COMMIT of a transaction with nothing to save.
+		const emptyCommit = clean && isCommit(sql);
+		const nothing = c === null || c?.querySent === false || emptyCommit ? { savedNothing: true } : {};
 		if (env.MYSQL_TRANSPORT === 'direct') {
 			const statement = c && statementError(e);
-			if (statement) return { ...statement, statement: true };
+			if (statement) {
+				if (savesWhenFailed(sql)) noteUnknownWrite();
+				return { ...statement, statement: true };
+			}
 			// #4877: a capacity errno is the server's own refusal, so nothing was saved.
-			if (c && c.querySent !== false && !CAP_ERRNOS.has(e && e.errno) && (commits || mayHaveSaved(sql))) noteUnknownWrite();
+			if (c && c.querySent !== false && !emptyCommit && !CAP_ERRNOS.has(e && e.errno) && (commits || mayHaveSaved(sql))) noteUnknownWrite();
 			const err = reportFailure(e);
-			return { ok: false, error: err.message, errno: err.errno, conn: c };
+			return { ok: false, error: err.message, errno: err.errno, conn: c, ...nothing };
 		}
 		const error = String((e && e.message) || e);
 		// #1810: unsent is true only on proof the query packet never reached writer.write(): no connection was made, or the
 		// client says so (querySent === false). A client that does not report the flag is never taken as proof.
 		const unsent = c === null || (c !== undefined && c.querySent === false);
-		return { ok: false, error, errno: e && e.errno, conn: c, timedOut: !!(e && e.timedOut), ms: e && e.ms, unsent, ...(commits ? { commits } : {}) };
+		// #4879: a row of 16 MiB or more. The client cannot read on, so the connection goes. A read outside a transaction
+		// fails the same way each time: it keeps its text. Anything else is a statement with no answer (below).
+		const tooBig = Boolean(e && e.tooBig);
+		if (tooBig && !inTx && !manualCommit && !mayHaveSaved(sql)) return { ok: false, error, conn: c, tooBig };
+		// #4879: sent, and no answer, under a text no list knows. A partial send counts as sent.
+		if (c && !unsent && !(e && e.timedOut) && !serverAnswered(e) && !isConnectionFault(error)) {
+			return { ok: false, error: UNANSWERED_ERROR, errno: UNANSWERED_ERRNO, conn: c, unsent, unlisted: error, ...(commits ? { commits } : {}), ...nothing };
+		}
+		return { ok: false, error, errno: e && e.errno, conn: c, timedOut: !!(e && e.timedOut), ms: e && e.ms, unsent, ...(commits ? { commits } : {}), ...nothing };
 	}
 }
 
@@ -137,6 +151,7 @@ function dropDead(conn) {
 function recordSessionState(m) {
 	const sql = m.mysql;
 	owned = ownedAfter(owned, m);
+	clean = stillClean(clean, sql, true);
 	const next = txnAfter(sql, { open: inTx, manual: manualCommit });
 	inTx = next.open;
 	manualCommit = next.manual;
@@ -148,18 +163,22 @@ function recordSessionState(m) {
 export async function mysqlQuery(env, m) {
 	if (m.mysql_b64 !== undefined) return { ok: false, error: 'mysql_b64 is not supported: send binary string literals as hex literals', errno: 2000 };
 	const sql = m.mysql;
-	if (lostInTx) return { ok: false, error: LOST_IN_TX, errno: 2013 };
+	// #4879: not sent, so it saved nothing. A refused COMMIT still stands for the writes of the transaction.
+	if (lostInTx) return { ok: false, error: LOST_IN_TX, errno: 2013, ...(clean || !isCommit(sql) ? { savedNothing: true } : {}) };
 	if (!mysqlTransport(env)) return { ok: false, error: 'MYSQL_TRANSPORT_INVALID' };
 	if (directFailed) return { ok: false, error: 'MYSQL_DIRECT_UNAVAILABLE' };
 	const gen = generation;
+	clean = stillClean(clean, sql, false);
 	const first = await runOnce(env, sql);
 	if (first.ok) {
 		if (gen === generation) recordSessionState(m);
+		// The guard of the direct transport answers a lost connection itself. It reads this to say "unknown".
+		if (env.MYSQL_TRANSPORT === 'direct' && savesWhenAcknowledged(sql)) noteUnknownWrite();
 		// #5027: a direct connection keeps the session, so the drop-in does not open a transaction for autocommit off.
 		if (env.MYSQL_TRANSPORT === 'direct' && /autocommit/i.test(sql)) first.held = true;
 		return first;
 	}
-	const { conn, timedOut, ms, unsent, statement, ...reply } = first;
+	const { conn, timedOut, ms, unsent, statement, unlisted, tooBig, ...reply } = first;
 	if (statement) return reply;
 	if (gen !== generation) return reply; // #1359: an ended run's COMMIT stays of unknown result
 	// #1359 (a): a query past the bound. Its connection is destroyed and never reused; the statement is never retried (it
@@ -178,12 +197,18 @@ export async function mysqlQuery(env, m) {
 		}
 		return reply;
 	}
+	if (tooBig) dropDead(conn);
 	if (!isConnectionFault(reply.error)) return reply;
 	dropDead(conn);
 	if (inTx || manualCommit) {
 		lostInTx = true;
 		inTx = false;
-		log({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'lost-in-transaction', error: reply.error.slice(0, 120) });
+		log({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'lost-in-transaction', error: (unlisted ?? reply.error).slice(0, 120) });
+		return reply;
+	}
+	// #4879: the socket's text is in this log line only. No statement is sent again for it that was not before.
+	if (unlisted !== undefined) {
+		log({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'not-retried', reason: 'unlisted-error', error: unlisted.slice(0, 120) });
 		return reply;
 	}
 	// #1810: fail closed. Sent again only when the client proves the packet never reached the writer (any statement), or
@@ -198,9 +223,9 @@ export async function mysqlQuery(env, m) {
 	}
 	const second = await runOnce(env, sql);
 	if (second.ok && gen === generation) recordSessionState(m);
-	const { conn: conn2, unsent: _unsent2, ...reply2 } = second;
-	if (gen === generation && !reply2.ok && isConnectionFault(reply2.error)) dropDead(conn2);
-	log({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'retried', reason: verdict.reason, ok: reply2.ok, error: reply.error.slice(0, 120) });
+	const { conn: conn2, unsent: _unsent2, unlisted: unlisted2, tooBig: tooBig2, ...reply2 } = second;
+	if (gen === generation && !reply2.ok && (tooBig2 || isConnectionFault(reply2.error))) dropDead(conn2);
+	log({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'retried', reason: verdict.reason, ok: reply2.ok, error: reply.error.slice(0, 120), ...(reply2.ok ? {} : { retryError: String(unlisted2 ?? reply2.error).slice(0, 120) }) });
 	return reply2;
 }
 
@@ -293,6 +318,7 @@ export function mysqlReset() {
 	inTx = false;
 	manualCommit = false;
 	lostInTx = false;
+	clean = false;
 	owned = false;
 	directFailed = false;
 	tempTables.clear();
@@ -310,6 +336,7 @@ export async function mysqlEnd() {
 	inTx = false;
 	manualCommit = false;
 	lostInTx = false;
+	clean = false;
 	owned = false;
 	directFailed = false;
 	tempTables.clear();
