@@ -793,8 +793,6 @@ def main():
         gbt = open(os.path.join(t, "cfg-gb", "pf-conformance.config.mjs")).read()
         ok("gb testIgnore lists connectors.spec.js") if json.dumps("specs/admin/connectors.spec.js") in gbt else bad("gb config lacks connectors.spec.js")
         for path, why in (
-            ("specs/admin/user-post-types.spec.js", "Gutenberg plugin not shipped; /wp/v2/user-post-types stays 404"),
-            ("specs/admin/user-taxonomies.spec.js", "Gutenberg plugin not shipped; /wp/v2/user-taxonomies stays 404"),
             ("specs/admin/guidelines.spec.js", "Gutenberg plugin not shipped; /wp/v2/knowledge stays 404"),
             ("specs/admin/font-library.spec.js", "needs the Gutenberg plugin: delete-installed-fonts calls WP_Theme_JSON_Resolver_Gutenberg, core 7.1.4 lacks it (#998); stock core not measured"),
         ):
