@@ -1203,6 +1203,12 @@ if (process.argv.includes('--check')) {
   const ONE_TEST = 60, WHOLE_FILE = 300;
   // A name is literal text, but for \w+: it stands for the provider of a simulated test.
   const pattern = name => name.split('\\w+').map(literal).join('\\w+');
+  // What ended before a limit stopped a run: a slow run has many tests and new ones, a stuck run does not (#5153).
+  const endedTests = tap => {
+    const tests = [...(tap ?? '').matchAll(/^((?:not )?ok \d+ - .*)$(?:\n  ---\n  duration_ms: ([\d.]+))?/gm)]
+      .map(([, line, ms]) => ms ? `${line} (${Math.round(ms)} ms)` : line);
+    return [`Tests that ended before the limit: ${tests.length}${tests.length ? '. The last ones:' : ''}`, ...tests.slice(-5)].join('\n');
+  };
   function runStore(directory, name, file = 'store_test.mjs') {
     const seconds = name ? ONE_TEST : WHOLE_FILE;
     const args = ['--test', '--test-reporter=tap'];
@@ -1211,7 +1217,7 @@ if (process.argv.includes('--check')) {
     // A red test can print far more than the 1 MiB that spawnSync takes by default.
     const result = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: seconds * 1000, maxBuffer: 256 * 1024 * 1024 });
     // A run that did not end by itself is not a red test.
-    if (result.error?.code === 'ETIMEDOUT') throw new Error(`${file}, ${name ?? 'the unmodified file'}: stopped after the limit of ${seconds} s`);
+    if (result.error?.code === 'ETIMEDOUT') throw new Error(`${file}, ${name ?? 'the unmodified file'}: stopped after the limit of ${seconds} s\n${endedTests(result.stdout)}`);
     if (result.error || result.signal) throw new Error(`${file}, ${name ?? 'the unmodified file'}: did not end by itself: ${result.error?.code ?? result.signal}`);
     return result;
   }
