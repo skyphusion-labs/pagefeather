@@ -513,6 +513,23 @@ ok("a server that admits no login from this box: dry-run is red, the reason is t
 rc, out, _ = run(base(), "az-firewall-control", "p-approach-a")
 ok("the control: the same plan with the rule in place (the fake answers) is green", rc == 0, out[-500:])
 
+# pf#5126: a setting that reaches the product and needs a permission the kind does not have. Each is planted in a COPY of box-job.sh.
+line = "approach-a) ( mysql_env \"$t\"; export NAME=$s "
+for label, setting, grant in (("WP_VECTORIZE_SEARCH", "WP_VECTORIZE_SEARCH=1", "Vectorize Write, no Workers AI Read"),
+                              ("AI=1", "AI=1", "Workers AI Read"),
+                              ("MYSQL_CA_CERTIFICATE_ID", "MYSQL_CA_CERTIFICATE_ID=01234567-89ab-cdef-0123-456789abcdef", "SSL and Certificates Read or SSL and Certificates Write")):
+    name = "grant-" + label.split("=")[0].lower()
+    sh = tree_copy(name, {"tests/conformance/box-job.sh": (line, line + setting + " ")})
+    rc, out, rcpt_g = run(base(), name + "-run", "p-approach-a", sh=sh)
+    ok("a box that gets %s: token-grants is the one red check, it names %s, no receipt" % (label, grant),
+       rc == 1 and failed_names(out) == ["token-grants p-approach-a"] and "has no %s (" % grant in out and not os.path.exists(rcpt_g), out[-900:])
+sh = tree_copy("grant-off", {"tests/conformance/box-job.sh": (line, line + "WP_VECTORIZE_SEARCH=off AI=0 ")})
+rc, out, _ = run(base(), "grant-off-run", "p-approach-a", sh=sh)
+ok("WP_VECTORIZE_SEARCH=off and AI=0 are not red", rc == 0 and "ok   token-grants p-approach-a" in out, out[-900:])
+plan = base(); plan["jobs"][0]["inputs"]["AI"] = "1"
+rc, out, _ = run(plan, "grant-unexported", "p-approach-a")
+ok("a header input that box-job.sh does not export never reaches the product and is not red", rc == 0, out[-900:])
+
 import shutil
 shutil.rmtree(T, ignore_errors=True)
 print("\n%d failing case(s)" % fails)

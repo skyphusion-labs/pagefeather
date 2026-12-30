@@ -4,6 +4,8 @@ st=${PF_PREFLIGHT_ROOT:?}/fake-state; mkdir -p "$st"
 post_check() {
   if [ "${POST_CHECK:-1}" = 0 ]; then echo "site $1: the post-install check is SKIPPED (POST_CHECK=0)"; fi
 }
+# pf#5126: the settings this product call really got, for the preflight check token-grants.
+{ echo "call deploy/wfp/site"; for pf_k in WP_VECTORIZE_SEARCH AI MYSQL_CA_CERTIFICATE_ID; do [ -z "${!pf_k:-}" ] || echo "$pf_k=${!pf_k}"; done; } >> "${PF_PREFLIGHT_ROOT:?}/settings.log"
 case "${1:-}" in
   add) [ -n "${2:-}" ] || exit 2
     # The box makes the shared pieces and state bucket before any site.

@@ -21,6 +21,8 @@ only after it exits 0. Per job it runs these checks (the name of each is what th
   dry-run              the job runs to the end of finalize against fakes (Cloudflare API, R2, the sites, Azure MySQL and the
                        broker's credential hand-out); it must exit 0, and every evidence file the arms name must be in the
                        shipped output
+  token-grants         no setting that the box really gets (read at each product call of the dry run) needs a permission that the token of its
+                       kind does not have: WP_VECTORIZE_SEARCH, AI=1, MYSQL_CA_CERTIFICATE_ID (pf#5126)
   token-budget         the job's time budget fits the token the broker will mint AND MUST 7's 24 h cap (#2450; the b09 defect)
   fixtures             every fixture object the job names is in the fixture inventory (the b10 defect)
   lane-prefix          every resource name the job creates starts with its lane prefix
@@ -54,6 +56,8 @@ sys.path.insert(0, os.path.join(HERE, "broker"))
 sys.path.insert(0, os.path.join(HERE, "boxlog"))
 import contract as boxlog_contract   # the box log URL, one constant (pf#3323)
 import parallel as par   # the broker's OWN lane, caps and receipt functions: the preflight calls them and never copies them (MUST 21, #2562)
+sys.path.append(os.path.join(HERE, "round"))
+import kinds as round_kinds   # the permission list of each kind: what the box token is minted with (pf#5126)
 TOKEN_CAP_S = ba.TOKEN_CAP_S
 FORBIDDEN_DEFAULT = ["pf-mysql-test"]   # the live ggc.sh database server (epic #2548 item 1)
 SUITE_ARMS = ("wp", "wc", "wc-api")
@@ -260,6 +264,43 @@ def token_budget(inp):
     arms = inp.get("ARMS", "wp wc wc-api").split()
     secs = int(inp.get("ARM_SECS", "36000"))
     return sum(a in SUITE_ARMS for a in arms) * (secs + 6540) + (1800 if "serial" in arms else 0) + (2700 if "cache" in arms else 0) + (5400 if "import" in arms else 0) + (3600 if "upgrade" in arms else 0) + (900 if "latency" in arms else 0) + 3 * 600 + 7200
+
+
+# ---- token grants ----------------------------------------------------------------------------------------------------
+# pf#5126: a box token holds only the permissions of its kind (kinds.PERMISSIONS), so a setting that needs one more fails with a 403 in the middle of a round.
+# Each entry: (setting, is it on, site kinds or None for all, needs). One need is a tuple of names, and any one of them is enough.
+_SSL = ("SSL and Certificates Read", "SSL and Certificates Write")
+SETTING_GRANTS = (
+    ("WP_VECTORIZE_SEARCH", lambda v: v != "off", None, (("Vectorize Write",), ("Workers AI Read",))),   # by the code, not measured (deploy/wfp/README.md)
+    ("AI", lambda v: v == "1", None, (("Workers AI Read",),)),                                           # the [ai] binding of deploy/render-conf.sh; not measured
+    ("MYSQL_CA_CERTIFICATE_ID", lambda v: True, ("a", "approach-a"), (_SSL,)),                            # a Hyperdrive create with a CA id (pf#2549: HTTP 403 without it)
+)
+
+
+def check_grants(job, inp, res):
+    """A list of problems. The settings are the ones each product call of the dry run got (settings.log, written by the fake deploy/deploy.sh and
+    deploy/wfp/site), so an input, a creds key and a line of box-job.sh all count, and only when they reach the product."""
+    try:
+        lines = open(os.path.join(res["root"], "settings.log")).read().splitlines()
+    except (OSError, TypeError):
+        lines = []
+    if not any(x.startswith("call ") for x in lines):
+        return ["could not measure: the dry run recorded no product call"]
+    got = dict(x.split("=", 1) for x in lines if not x.startswith("call ") and "=" in x)
+    site_kind = inp.get("SITE_KIND", "b-dosql")
+    kind = round_kinds.BY_NAME.get(job["name"])
+    probs = []
+    for name, on, site_kinds, needs in SETTING_GRANTS:
+        if name not in got or not on(got[name]) or (site_kinds and site_kind not in site_kinds):
+            continue
+        if kind is None:
+            probs.append("the box gets %s and no permission list is known for job %s (kinds.py)" % (name, job["name"]))
+            continue
+        have = round_kinds.PERMISSIONS[kind.kindkey]
+        missing = [" or ".join(n) for n in needs if not set(n) & set(have)]
+        if missing:
+            probs.append("the box gets %s and the token of kind %s has no %s (tests/conformance/round/kinds.py)" % (name, kind.kindkey, ", no ".join(missing)))
+    return probs
 
 
 # ---- static checks ---------------------------------------------------------------------------------------------------
@@ -946,6 +987,7 @@ def main(argv=None):
                 res = run_dry(job, lane, plan, text, inp, scratch, tree, fixtures_file)
                 p = check_dry_run(res, inp)
                 rep.check("dry-run %s" % n, p, "ran to the end of finalize, %d evidence file(s) shipped" % len(res["out"]))
+            rep.check("token-grants %s" % n, check_grants(job, inp, res), "no setting of the box needs a permission its token does not have")
             bp, bd = check_budget(inp, lane, job, res)
             rep.check("token-budget %s" % n, bp, bd)
             names = fixture_names(job, text)
