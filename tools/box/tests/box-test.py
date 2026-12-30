@@ -954,6 +954,7 @@ if not os.environ.get("BOX_NO_MUTANTS") and runs("s2"):
     # on a copy, so every new mutant added about 80 s; since #1847 each mutant targets the group of checks that covers its guard (s2-behaviour-test.sh, about 300 s for 185 mutants on 6 cores). The step has timeout-minutes 100 and the box-test watchdog is 5400 s, so 3600 s still fits.
     _rc, _so, _se = run_bounded(["bash", s2b] + MUT_ARGS, limit=int(os.environ.get("BOX_S2B_LIMIT_S", "3600")))
     class pr: returncode = 1 if _rc == "timeout" else _rc; stdout = _so; stderr = _se
+    print("".join("S2 MUTANTS: %s\n" % l.strip() for l in _so.splitlines() if "(ran " in l or l.strip().startswith("mutants:")), end="", flush=True)  # the log says how many ran
     check("s2 behaviour test: every check passes and every mutant of the job scripts goes RED", (pr.returncode, "0 failing check(s)" in pr.stdout), (0, True))
     if pr.returncode != 0 or "0 failing check(s)" not in pr.stdout:  # pc1202s2c: CI showed only the summary; s2_reason prints why (#1880)
         print(s2_reason(_rc, pr.stdout, pr.stderr))
@@ -1385,6 +1386,7 @@ else:
     RAN.append("cf1209")
     _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "cf1209-test.py")] + MUT_ARGS, env=dict(os.environ), limit=3000)
     if _rc != 0: sub_fail(_o, _e)
+    print("".join("CF1209 %s\n" % l for l in _o.splitlines() if l.startswith("mutants:")), end="", flush=True)
     check("cf1209 stock job: tools/box/tests/cf1209-test.py passes (exit 0)", _rc, 0)
 
 # 12e. the mr1214 latency attribution job (tools/box/jobs/mr1214-latency, #2549): its own test file, the same way.
