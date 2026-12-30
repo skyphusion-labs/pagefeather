@@ -85,6 +85,11 @@ Options:
 
 **Measured 2026-12-30** (#4758, paid account, workers.dev only, search off): a kind a site ran `up.sh`, `site add` (v0.8.0 code), `update`, `export`, `import`, `remove` and `down.sh` to the end with a token that had only Workers Scripts Write, Workers KV Storage Write, Workers R2 Storage Write, Hyperdrive Write and Workers AI Read: no Account Settings Read, no Vectorize group and no SSL and Certificates group. `site add` and `site remove` printed `could not check search: HTTP 403 (the token has no Vectorize Read)` and went on. A `b-dosql` site, a site with search on and a zone were not in the run.
 
+**Measured 2026-12-30** (#5126, paid test account, workers.dev only, search off). Each token had only the groups named here:
+
+- `b-dosql` site, Workers Scripts Write, Workers KV Storage Write and Workers R2 Storage Write: `up.sh`, `site add` (v0.8.0 code), `update`, `export`, `import`, `list`, `remove` and `down.sh` ran to the end. `site restore` was not run (no snapshot key was passed), so it is not proven.
+- kind a site, the same three groups and Hyperdrive Write: the same commands except `restore`, and a second site with `add`, `update`, `import` from a dump, `update` and `remove`.
+
 **For the site commands** (`site add`, `update`, `remove`, `import`, `restore`, `list`), on the account. This table uses the API group names (`Write`). The dashboard calls the same groups **Edit**. The account's permission group list (`GET /accounts/{id}/tokens/permission_groups`) lists them as **Write**: Workers Scripts Edit is the group `Workers Scripts Write`. The other pages use the dashboard names. Other token lists: [Start here](../../docs/guide/start-here.md#step-1-set-up-cloudflare-in-your-browser) (b-dosql), [Start here: MySQL](../../docs/guide/start-here-mysql.md#step-1-set-up-cloudflare-in-your-browser) and the [npm package](../../docs/guide/onboarding.md#the-npm-package-no-clone).
 
 | Permission | Why (the code that needs it) | Status |
@@ -92,12 +97,12 @@ Options:
 | Workers Scripts Write | the user Worker in the dispatch namespace and the dispatcher (`wrangler deploy`, `/workers/dispatch/namespaces`, `/workers/scripts`), `/workers/subdomain`, and the script settings for the log redaction (`obs_settings.py`) | in the measured set |
 | Workers KV Storage Write | the site map entry (`terraform/site`, `cloudflare_workers_kv`; `lib.sh entry_build` reads it) | in the measured set |
 | Workers R2 Storage Write | the media bucket (`cloudflare_r2_bucket`), the snapshots, the recorded inputs and the rollback artifacts (S3 keys derived from this token, `snapshot.py`), and the parent of the temporary bucket credentials (`r2_temp.py`) | in the measured set |
-| Vectorize Read (optional with search off) | `site add` and `site remove` read the site's search index for its footprint (`lib.sh site_footprint`) | not needed with search off (#1785, measured 2026-12-30 on kind a): a 403 is printed, the command goes on, and `site remove` says that the search index was NOT checked. That it is needed with search on is by the code, not measured |
-| Vectorize Write | with `WP_VECTORIZE_SEARCH=1`, the per-site index is made and deleted (`ensure_search_index`, `remove_search_index`) | in the measured set; the search path itself was not run (search off), so this need is by the code, not measured |
-| Workers AI Read | with `WP_VECTORIZE_SEARCH=1`, the site's `AI` binding for the embeddings | was in both measured sets but not used (search off); that search on needs it is by the code, not measured |
+| Vectorize Read (optional with search off) | `site add` and `site remove` read the site's search index for its footprint (`lib.sh site_footprint`) | not needed with search off (#1785, measured 2026-12-30 on kind a and `b-dosql`): a 403 is printed, the command goes on, and `site remove` says that the search index was NOT checked. That it is needed with search on is by the code, not measured |
+| Vectorize Write | with `WP_VECTORIZE_SEARCH=1`, the per-site index is made and deleted (`ensure_search_index`, `remove_search_index`) | not needed with search off (2026-12-30, `b-dosql` and kind a); that search on needs it is by the code, not measured |
+| Workers AI Read | with `WP_VECTORIZE_SEARCH=1`, the site's `AI` binding for the embeddings | not needed with search off (2026-12-30, `b-dosql` and kind a); that search on needs it is by the code, not measured |
 | Hyperdrive Edit | kind a sites only (`site add`, `site remove`); a `b-dosql` site needs no Hyperdrive permission (below) | in the 2026-12-30 kind a set; that kind a needs it is by the code, not measured (no run without it) |
 | SSL and Certificates Read | kind a sites only, and only when you set `MYSQL_CA_CERTIFICATE_ID`: the create of the Hyperdrive config reads that certificate | without it the create is refused (HTTP 403, `SSL Read permission is required`), measured in 2026-12 by a box job (`tools/box/jobs/mr1214-latency`) |
-| Account Settings Read | no call in deploy/wfp was traced to it (`tokens/verify` needs no permission) | not needed for kind a (2026-12-30); not measured for `b-dosql` |
+| Account Settings Read | no call in deploy/wfp was traced to it (`tokens/verify` needs no permission) | not needed for kind a or `b-dosql` (2026-12-30) |
 
 A `b-dosql` site needs no Hyperdrive permission: it has no Hyperdrive config, so `site remove` does not require Hyperdrive Read for it (#1590). When the token is refused the Hyperdrive list (HTTP 403) and the site's workspace is known to be `b-dosql`, the step prints "not read" and goes on. For a kind a site, or a site with no workspace (a failed kind a add), the read still fails closed. Kind a sites need Hyperdrive Edit (by the code, not measured).
 

@@ -121,12 +121,13 @@ _AZ = ["Workers Scripts Write",       # the Worker: wrangler deploy and delete, 
        "Workers KV Storage Write",    # the object cache namespace <site>-oc (deploy/terraform)
        "Workers R2 Storage Write",    # the media bucket, and the Terraform state bucket with S3 keys made from this token
        "Hyperdrive Write"]            # the Hyperdrive config of the site's MySQL (deploy/terraform)
-_WFP = ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Vectorize Write", "Workers AI Read", "Account Settings Read"]
-_PAID = ["Workers Scripts Write", "Workers R2 Storage Write", "Account Settings Read"]
+# pf#5126: each set below ran its box commands on the paid test account with exactly these grants (2026-12-30, search off). Search on needs
+# Vectorize Write and Workers AI Read (deploy/wfp/README.md); no kind turns search on, and preflight token-grants is red if one does.
+_WFP = ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write"]
+_PAID = ["Workers Scripts Write", "Workers R2 Storage Write"]
 _KA = ["Workers Scripts Write",       # the user Worker, the dispatch namespace and the dispatcher, the script settings, /workers/subdomain
        "Workers KV Storage Write",    # the site map entry
        "Workers R2 Storage Write",    # the media bucket, the recorded settings and the snapshots (S3 keys made from this token)
-       "Workers AI Read",             # the AI binding of a site with search on (deploy/wfp/README.md; no kind turns search on)
        "Hyperdrive Write"]            # the Hyperdrive config of the site's MySQL
 # The permission NAMES of each kind. A kind whose job runs a suite arm carries Browser Run Write (box-job.sh drives Browser Run with the box token).
 PERMISSIONS = {

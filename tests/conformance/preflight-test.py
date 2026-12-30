@@ -545,7 +545,12 @@ for first, later in (("AI=1", "AI=0"), ("WP_VECTORIZE_SEARCH=1", "WP_VECTORIZE_S
     for calls in ([[first], [later]], [[later], [first]], [[first], []]):
         got = grants(calls)
         ok("two calls %r: the value that is on is reported" % calls, len(got) == 1 and "gets %s and" % first.split("=")[0] in got[0], got)
+# pf#5126: no kind holds a search grant, so the case that holds them adds the two to one kind for this call only
+held = pf.round_kinds.PERMISSIONS["b-dosql"]
+pf.round_kinds.PERMISSIONS["b-dosql"] = held + ["Vectorize Write", "Workers AI Read"]
 ok("a kind that holds the grants is no problem", grants([["WP_VECTORIZE_SEARCH=1", "AI=1"]], "w-b-dosql", "b-dosql") == [])
+pf.round_kinds.PERMISSIONS["b-dosql"] = held
+ok("the same settings on the kind as it is are a problem", len(grants([["WP_VECTORIZE_SEARCH=1", "AI=1"]], "w-b-dosql", "b-dosql")) == 2)
 ok("the CA id does not count on a b-dosql site", grants([["MYSQL_CA_CERTIFICATE_ID=x"]], "w-b-dosql", "b-dosql") == [])
 ok("no product call is could not measure, not a pass", grants([]) == ["could not measure: the dry run recorded no product call"])
 ok("no dry run (no result) is could not measure", pf.check_grants({"name": "p-approach-a"}, {}, None) == ["could not measure: the dry run recorded no product call"])

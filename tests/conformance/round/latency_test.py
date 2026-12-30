@@ -96,13 +96,13 @@ class PlanMusts(Refuses):
         snap_kinds = ["p-approach-a", "p-paid-dosql", "p-upgrade-a", "p-upgrade-paid-dosql", "w-kind-a", "w-b-dosql", "w-site-import", "w-upgrade-kind-a", "w-upgrade-b-dosql"]
         snap_perms = {"approach-a-az": ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Hyperdrive Write", "Browser Run Write"],
                       "approach-a-az-upg": ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Hyperdrive Write"],
-                      "b-dosql": ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Vectorize Write", "Workers AI Read", "Account Settings Read", "Browser Run Write"],
-                      "b-dosql-upg": ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Vectorize Write", "Workers AI Read", "Account Settings Read"],
-                      "kind-a-az": ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Workers AI Read", "Hyperdrive Write", "Browser Run Write"],
-                      "kind-a-az-imp": ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Workers AI Read", "Hyperdrive Write"],
-                      "kind-a-az-upg": ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Workers AI Read", "Hyperdrive Write"],
-                      "paid-dosql": ["Workers Scripts Write", "Workers R2 Storage Write", "Account Settings Read", "Browser Run Write"],
-                      "paid-dosql-upg": ["Workers Scripts Write", "Workers R2 Storage Write", "Account Settings Read"]}
+                      "b-dosql": ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Browser Run Write"],
+                      "b-dosql-upg": ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write"],
+                      "kind-a-az": ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Hyperdrive Write", "Browser Run Write"],
+                      "kind-a-az-imp": ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Hyperdrive Write"],
+                      "kind-a-az-upg": ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Hyperdrive Write"],
+                      "paid-dosql": ["Workers Scripts Write", "Workers R2 Storage Write", "Browser Run Write"],
+                      "paid-dosql-upg": ["Workers Scripts Write", "Workers R2 Storage Write"]}
         snap_hosts = {"mr1214p-mysql-1.mysql.database.azure.com", "mr1214p-mysql-2.mysql.database.azure.com", "mr1214w-mysql-1.mysql.database.azure.com",
                       "mr1214w-mysql-2.mysql.database.azure.com", "mr1214w-mysql-3.mysql.database.azure.com"}
         self.assertEqual(list(K.KIND_NAMES), snap_kinds)
