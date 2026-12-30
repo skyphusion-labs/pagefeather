@@ -36,6 +36,7 @@ The account purge budget rules, the deploy side (#699)
 Cloudflare API calls go through one retrying helper (#2078)
 Live bindings diff helper (#3003)
 Dialect tests
+SQLite driver, DELETE with an alias and a JOIN (pagefeather#4881)
 The browser installer is refused, and the operator's install is not
 Engine tests that ran in no workflow (#1010)
 A failed code lock check prints its reason (#4962)
