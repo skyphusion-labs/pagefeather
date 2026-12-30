@@ -217,7 +217,8 @@ test('the patch stops when its text is not there', { skip }, () => {
 });
 
 test('a connection without the list sends the same statements as the unpatched driver (D1, Bunny, Deno)', { skip, timeout: 60000 }, async () => {
-	const statements = [...SETUP, ...Object.values(CHANGES).flatMap(([s]) => (s[0].startsWith('DROP TABLE') ? [] : s))];
+	// The last three: a temporary drop reads no key of the permanent table of that name.
+	const statements = [...SETUP, ...Object.values(CHANGES).flatMap(([s]) => (s[0].startsWith('DROP TABLE') ? [] : s)), SELF, SELF_ROWS, 'DROP TEMPORARY TABLE IF EXISTS s', 'DROP TEMPORARY TABLE s'];
 	const sent = [];
 	for (const driver of ['unpatched', 'patched']) {
 		const o = openObject(':memory:');
@@ -1552,6 +1553,30 @@ test('DROP TABLE of a temporary table leaves the rows of a table of the same nam
 	assert.deepEqual(r.results[4].rows, [['1', null], ['2', '1']], JSON.stringify(r.results));
 	o.close();
 });
+
+test('DROP TEMPORARY TABLE leaves a table of the same name, its rows and its key on itself', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const r = await run(o, [
+		SELF, SELF_ROWS, 'CREATE TEMPORARY TABLE s (x int)', 'DROP TEMPORARY TABLE s', 'DROP TEMPORARY TABLE IF EXISTS s',
+		'SELECT id, up FROM s ORDER BY id', 'INSERT INTO s VALUES (3, 99)', 'DROP TABLE s', "SHOW TABLES LIKE 's'",
+	], { mode: 'native' });
+	assert.deepEqual(okOf(r), ['ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'no', 'ok', 'ok'], JSON.stringify(r.results));
+	assert.deepEqual([r.results[5].rows, r.results[8].rows], [[['1', null], ['2', '1']], []], JSON.stringify(r.results));
+	o.close();
+});
+
+// D1_PDO answers that no temporary table exists, so only the word TEMPORARY says which table is meant.
+for (const mode of ['list', 'plain']) {
+	test(`DROP TEMPORARY TABLE of the name of a permanent table sends nothing and changes no row (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		await fkRun(o, [SELF, SELF_ROWS], { mode });
+		const r = await run(o, ['DROP TEMPORARY TABLE IF EXISTS s', 'DROP TEMPORARY TABLE s'], { mode, wpdb: true, state: armed(o).state });
+		assert.deepEqual(okOf(r), ['ok', 'no'], JSON.stringify(r.results));
+		assert.deepEqual(r.messages.filter((m) => m.list || /^\s*(UPDATE|DELETE|INSERT|DROP)\b|key_column_usage/.test(m.sql || '')), []);
+		assert.deepEqual(o.d.prepare('SELECT id, up FROM s ORDER BY id').all().map((x) => [x.id, x.up]), [[1, null], [2, 1]]);
+		o.close();
+	});
+}
 
 // Without a transaction an UPDATE is kept when a later statement is refused: no row may change unless its table goes.
 for (const mode of ['list', 'plain']) {
