@@ -83,6 +83,15 @@ killrun() {  # killrun <root> <script> <signal> <ready file name> [VAR=val ...]:
   kill -$sig $pid; [ -z "$kids" ] || kill -9 $kids 2>/dev/null
   wait $pid 2>/dev/null; return 0
 }
+fake_timeout() {  # fake_timeout <file>: a stand-in that drops every option of timeout and its limit, then runs the command
+  cat > "$1" <<'EOT'
+#!/bin/bash
+while case ${1-} in -k|-s) shift ;; -*) true ;; *) false ;; esac; do shift; done
+shift; exec "$@"
+EOT
+  chmod +x "$1"
+}
+job_consts() { grep -E '^(FINAL_SECS|REPEAT_SECS)=' "$1"; }   # the constants a cut-out piece of the job reads, from the job script itself
 mutate() {  # mutate <src> <dst> <old> <new>: a copy with ONE edit; the edit must apply (a mutant that did not load proves nothing)
   [ "$MU" = 1 ] || return 0
   python3 -I - "$1" "$2" "$3" "$4" <<'PY' || { echo "  FAIL the mutant edit did not apply: $3"; fails=$((fails+1)); }
@@ -320,7 +329,7 @@ ok "box-job.sh runs token-expiry.py before any site is added and exits 18 on its
 token_preflight() (
   local script=$1
   S=$here ARMS=wp ARM_SECS=3600
-  eval "$(grep '^REPEAT_SECS=' "$script")"   # the budget line reads the job constants (#4732)
+  eval "$(job_consts "$script")"   # the budget line reads the job constants (#4732)
   cfapi() { cat "$T/verify.json"; }
   log() { printf '%s\n' "$*"; }
   sed -n '/^ver=$(cfapi tokens\/verify)/,/exit 18; }$/p' "$script" > "$T/token-preflight.sh"
@@ -2638,7 +2647,7 @@ n=$(wc -l < "$BOX_ROOT/mysql.probes")
 [ "$n" -gt "$(cat "$BOX_ROOT/mysql.failfirst" 2>/dev/null || echo 0)" ] || { echo "ERROR 9000 (HY000): Client with IP address is not allowed" >&2; exit 1; }
 echo 171
 EOT
-  printf '#!/bin/bash\nshift\nexec "$@"\n' > "$1/bin/timeout"; chmod +x "$1/bin/mysql" "$1/bin/timeout"
+  fake_timeout "$1/bin/timeout"; chmod +x "$1/bin/mysql"
   cat > "$1/body.sh" <<'EOT'
 az_ca_file; az_wait_host; echo $? > "$BOX_ROOT/wait.rc"; echo "$AZ_WAIT_WHY" > "$BOX_ROOT/wait.why"
 EOT
@@ -2708,7 +2717,7 @@ bsroot() {  # bsroot <root> <budget answer> [stem]: a box root with the broker's
   local r=$1 ans=$2 stem=${3:-cq7k2mw-b02}
   mkroot "$r" "$here"; mkdir -p "$r/bin" "$r/api" "$r/pf/deploy/variants"
   bsnames "$stem" >> "$r/creds.env"; printf '%s\n' "$ans" > "$r/budget.answer"; : > "$r/order.log"
-  printf '#!/bin/bash\nshift\nexec "$@"\n' > "$r/bin/timeout"; chmod +x "$r/bin/timeout"
+  fake_timeout "$r/bin/timeout"
   cat > "$r/bin/curl" <<'EOT'
 #!/usr/bin/env python3
 import json, os, re, sys
@@ -3122,9 +3131,9 @@ ok "MUTANT a non-zero remove is live without a read-back: the D1 case goes red (
 echo "== D3 (canaries c9, c10): register_site_values reads a standalone kind from deploy/terraform, not the WfP branch"
 d3() {  # d3 <root> <script>: approach-a; the WfP tfvals are removed, a fake terraform answers ONLY in deploy/terraform
   local r=$1; mkroot "$r" "$here"; mkdir -p "$r/bin" "$r/pf/deploy/terraform"; rm -f "$r"/tfvals/*
-  printf '#!/bin/bash\nshift\nexec "$@"\n' > "$r/bin/timeout"
+  fake_timeout "$r/bin/timeout"
   printf '#!/bin/bash\ncase "$PWD" in */deploy/terraform) printf "STANDALONE-%%s-VALUE" "$3";; *) exit 1;; esac\n' > "$r/bin/terraform"
-  chmod +x "$r/bin/timeout" "$r/bin/terraform"
+  chmod +x "$r/bin/terraform"
   printf 'site_state() { :; }\n' > "$r/pf/deploy/tf-backend.sh"
   printf '%s\n' 'ADDED=""' 'load_creds' 'register_site_values hbsite > "$BOX_ROOT/rsv.out" 2>&1' > "$r/body.sh"
   run "$r" "$2" SITE_KIND=approach-a PATH="$r/bin:$PATH"

@@ -202,7 +202,7 @@ sed 's/SUMMARY_SECS=30/SUMMARY_SECS=1/' "$JOB" > "$T/short.sh"; SECONDS=0; run "
 ok "a program that hangs is ended at its limit: rc 0, ships, no file, the word" "$([ "$SECONDS" -lt 15 ] && [ "$(cat "$R/rc")" = 0 ] && [ -s "$R/out/out.tgz" ] && [ ! -e "$R/out/summary-wp.json" ] && said "$R" && echo 0 || echo 1)"
 
 echo "== #5097: redact.py and both scans have a time limit; one that passes it stops the release"
-sed 's/^FINAL_SECS=600/FINAL_SECS=1/' "$JOB" > "$T/shortfinal.sh"
+sed 's/^FINAL_SECS=[0-9]*/FINAL_SECS=1/' "$JOB" > "$T/shortfinal.sh"
 # ends <name> <program> <python condition>: the program sleeps when the condition holds; only STOP.txt ships, and the stop is named
 ends() {
   local r=$T/$1

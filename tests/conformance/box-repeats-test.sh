@@ -281,7 +281,7 @@ for arm in ("wp", "wc-api"):
     json.dump(R.count(plan, sys.argv[2] + "/none", arm, "not-run"), open("%s/repeats-%s.json" % (sys.argv[2], arm), "w"))' "$here" "$1/stage"
   (
     export CLOUDFLARE_API_TOKEN=dummy-api-token-0001 BROWSER_RUN_TOKEN=dummy-browser-token-01
-    REPEAT_PARSE_SECS=2; FINAL_SECS=600; timeout() { "$REAL_TIMEOUT" "$@"; }
+    eval "$consts"; REPEAT_PARSE_SECS=2; timeout() { "$REAL_TIMEOUT" "$@"; }
     ROOT=$1; O=$1/stage; OUT=$1/out; RAW=$1/raw; S=${SDIR:-$here}; ADDED=""; ADDOK=""; CREDS_LOADED=1; NSENS=0
     log() { echo "$*" >> "$ROOT/log"; }; conditions() { :; }; az_drop_all() { :; }; box_stack_drop() { :; }; az_box() { return 1; }; mysql_need_names() { :; }; mysql_need_tags() { :; }; boxlog_stop() { :; }
     eval "$(JOB=$2 fn finalize)"
