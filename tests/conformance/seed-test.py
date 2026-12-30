@@ -832,6 +832,14 @@ check("the same check goes red when WC_SHA moves and the blob shas do not",
 _rspec = importlib.util.spec_from_file_location("seed_real", REAL_SEED); _real = importlib.util.module_from_spec(_rspec); _rspec.loader.exec_module(_real)
 check("seed.py reads the three pinned shas from the real pins.env",
       sorted(_real.image_blobs()) == sorted(_real.IMAGES) and all(v in PINS for v in _real.image_blobs().values()))
+# pagefeather#5038: a 404 rest_no_route from the store reset names its cause; no other answer does
+_gone = b'{"code":"rest_no_route","message":"No route was found","data":{"status":404}}'
+check("#5038: the reset answer 404 rest_no_route names the inactive plugin",
+      "woocommerce-cleanup is not active" in _real.reset_answer(404, _gone, None).get("cause", "")
+      and "without SEED_RESET_STORE" in _real.reset_answer(404, _gone, None).get("cause", ""))
+check("#5038: another 404, another status and a 200 name no cause",
+      not any("cause" in _real.reset_answer(*a) for a in ((404, b'{"code":"rest_post_invalid_id"}', None), (404, b"<html>Not Found</html>", None),
+                                                          (500, _gone, None), (200, b'{"success":true}', None))))
 # box-job.sh names the folder that holds the checkout vps-run.sh install wc makes (<work-dir>/wc-<sha>)
 BOX = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "box-job.sh")).read()
 check("box-job.sh hands the seed the wc work folder it installs into, before any seed",
