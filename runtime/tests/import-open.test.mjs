@@ -94,7 +94,7 @@ function objectOf(s, { beforeTurn } = {}) {
 		phpShedMs: () => 0, memIdOf: async () => ({}), handle: async () => { phpRuns.push(1); return new Response('page'); }, runEndedResponse() {}, dropRuntime() {}, stats: {} };
 	const ask = (path, init = {}) => fetchRuntimeObject.call(object, state, new Request('https://site.example' + path, {
 		...init, headers: { 'x-wp-public-origin': 'https://site.example', ...(path.startsWith('/_') ? { 'x-spike-token': 'test-token' } : {}) } }));
-	return { object, ask, writes, phpRuns };
+	return { object, ask, writes, phpRuns, state };
 }
 const post = (body) => ({ method: 'POST', body });
 
@@ -276,4 +276,36 @@ test('#4984: /_dbexport and /_mysqlexport answer 409 while an import is open', a
 	const w = site();
 	const late = objectOf(w, { beforeTurn: (object) => { importInto(w.db, w.storage, FIRST, false, false); forgetImportOpen(object); } });
 	assert.equal((await late.ask('/_dbexport')).status, 409);
+});
+
+// pagefeather#5196: the run of an import can end while it waits. Nothing is loaded, so the answer is one a restore sends again.
+test('#5196: a part whose run ended answers 503 with Retry-After, for a first part and for an append part', async () => {
+	const s = site();
+	const o = objectOf(s);
+	const endRun = () => { o.object.ctx.storage.sync = async () => { o.state.runEpoch++; }; };
+	const keepRun = () => { o.object.ctx.storage.sync = async () => {}; };
+	const refused = async (path, body) => {
+		const answer = await o.ask(path, post(body));
+		assert.equal(answer.status, 503, path);
+		assert.equal(answer.headers.get('retry-after'), '1', path);
+		assert.match((await answer.json()).error, /the run of this import ended/);
+	};
+	endRun();
+	await refused('/_dbimport?replace=1', FIRST);
+	assert.equal(s.open(), false);
+	keepRun();
+	assert.equal((await o.ask('/_dbimport?replace=1', post(FIRST))).status, 200);
+	endRun();
+	await refused('/_dbimport?append=1', MORE);
+	assert.equal(s.d.prepare('SELECT count(*) n FROM wp_options').get().n, 1);
+	keepRun();
+	assert.equal((await o.ask('/_dbimport?append=1', post(MORE))).status, 200);
+});
+
+test('#5196: a part that the database refuses still answers 400 with no Retry-After', async () => {
+	const s = site();
+	const o = objectOf(s);
+	const answer = await o.ask('/_dbimport?replace=1', post(`${FIRST}\n${line('INSERT INTO wp_none VALUES (1)')}`));
+	assert.equal(answer.status, 400);
+	assert.equal(answer.headers.get('retry-after'), null);
 });

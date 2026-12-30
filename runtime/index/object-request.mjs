@@ -21,7 +21,7 @@ import { createMailGate } from '../mail-gate.mjs';
 import { recycleLine } from '../recycle-line.mjs';
 import { CRON_SKIP_KEY, CRON_VERSION_PENDING_KEY, CRON_ALARM_BUILD_KEY } from './cron.mjs';
 import { objectCacheBulkChange } from './object-cache.mjs';
-import { d1ping, txnRecover, txnEndStrict, txnEnd, dbping, dumpTo, importInto, importKeysOff, tableCounts } from './db-bridge.mjs';
+import { d1ping, txnRecover, txnEndStrict, txnEnd, dbping, dumpTo, importInto, importKeysOff, IMPORT_RUN_ENDED, tableCounts } from './db-bridge.mjs';
 import { MAIL_RETRY_PATH, MAIL_RETRY_HEADER, sendPending, mailDeadCount, mailRetryStore } from './email.mjs';
 import { DEAD_PREFIX, RETRY_PREFIX } from '../email-retry.mjs';
 import { lockBoundsFromEnv, phpShedResponse, isMediaUpload } from './pure.mjs';
@@ -429,7 +429,10 @@ export async function fetchRuntimeObject(workerState, raw) {
 				// The pages in the page cache show the old database: the object purges them (issue #78).
 				return Response.json({ ...done, databaseBytes: sql.databaseSize }, { headers: { 'x-cache-purge': await this.requestPurge() } });
 			} catch (e) {
-				return Response.json({ ok: false, error: String((e && e.message) || e) }, { status: 400 });
+				const body = { ok: false, error: String((e && e.message) || e) };
+				// #5196: an ended run is the one refusal that the same part can pass: a restore sends a 503 again, not a 400.
+				if (e && e.code === IMPORT_RUN_ENDED) return Response.json(body, { status: 503, headers: { 'retry-after': '1', 'cache-control': 'private, no-store' } });
+				return Response.json(body, { status: 400 });
 			}
 		});
 	}

@@ -758,10 +758,11 @@ export function importInto(db, storage, text, replace, append) {
 // part, as for a table rebuild. The PRAGMA is ignored after a write of this turn, so sync() first. ended(): the lock ended
 // this run while it waited, so a later run can be at work; then load nothing. progress() keeps the last sync() from
 // counting as a stall.
+export const IMPORT_RUN_ENDED = 'PF_IMPORT_RUN_ENDED'; // nothing was loaded: the same part can be sent again
 export async function importKeysOff(db, storage, load, ended = () => false, progress = () => {}) {
 	if (keysOff.has(storage)) throw new Error('a table rebuild has foreign keys off, so nothing was imported');
 	await storage.sync();
-	if (ended()) throw new Error('the run of this import ended, so nothing was imported');
+	if (ended()) throw Object.assign(new Error('the run of this import ended, so nothing was imported'), { code: IMPORT_RUN_ENDED });
 	let done;
 	let failed = null;
 	keysOff.add(storage);

@@ -127,6 +127,11 @@ r515 big-502once-nocounts
 ok "#515 502 once and no /_dbcounts: exit 0 in TWO passes, the second from part 0 ($NP posts = 7 + $NPARTS) ($R)" "$([ "$RR" = 0 ] && [ "$NP" = $((NPARTS + 7)) ] && printf '%s' "$R" | grep -q '"attempts": 2' && echo 1 || echo 0)"
 r515 big-502always
 ok "#515 502 always at part 6: exit 1 after 3 passes, naming part 6 and 502 ($R)" "$([ "$RR" = 1 ] && printf '%s' "$R" | grep -q '"attempts": 3' && printf '%s' "$R" | grep -q '"part": 6' && printf '%s' "$R" | grep -q '"status": 502' && echo 1 || echo 0)"
+# pagefeather#5196: an ended run answers 503 on part 1. The part goes again, and a pass with no good try starts again.
+r515 big-503ended-once
+ok "#5196 503 once at part 1: exit 0 in one pass, the part sent again ($NP posts for $NPARTS parts), 40000 rows ($R)" "$([ "$RR" = 0 ] && [ "$NP" = $((NPARTS + 1)) ] && [ "$ROWS" = 40000 ] && printf '%s' "$R" | grep -q '"attempts": 1' && echo 1 || echo 0)"
+r515 big-503ended-pass
+ok "#5196 503 on every try of part 1: the second pass starts from part 0 and exit 0 ($NP posts = 5 + $NPARTS), 40000 rows ($R)" "$([ "$RR" = 0 ] && [ "$NP" = $((NPARTS + 5)) ] && [ "$ROWS" = 40000 ] && printf '%s' "$R" | grep -q '"attempts": 2' && grep -q 'starting again from part 0' "$T/r515.err" && echo 1 || echo 0)"
 # #517 follow-up (pf512 live run, 2026-11-14): the failed part holds the FIRST rows of a table, so
 # that table has no rows before it. The site counts it 0; the check must read that as "before".
 t517() { # t517 <mode>: restore the site-shaped two-table dump in 4 KB parts; sets R, RR, NP, ROWS, NPARTS

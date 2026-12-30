@@ -22,6 +22,8 @@ names first, then the rows of "wp_a", then of "wp_b"), sized so that the FIRST r
 in part 6 (DBIMPORT_PART_BYTES=4096). As on the site, a CREATE makes an empty table that
 /_dbcounts reports as 0. The pf512 live run, 2026-11-14, found that case. tables-502once-livewrite:
 502 once at part 6, and a visitor's write puts one row in "wp_b" as it answers (neither count).
+#5196: big-503ended-once (the 2nd part answers 503 once, not applied) and big-503ended-pass (503 on every try of
+the first pass, so the restore starts again from part 0).
 Cut answers (the header says the whole length, half is sent, the connection closes): counts-cut (/_dbcounts),
 export-cut (/_dbexport), get-cut (every GET of a stored object), import-cut-once (the answer to the first part 0).
 get-503: every GET of a stored object answers 503.
@@ -155,6 +157,11 @@ class H(http.server.BaseHTTPRequestHandler):
             if "replace=1" in urllib.parse.urlsplit(self.path).query:
                 db["rows"], db["applied"] = {}, 0
             at = db["applied"] == FAULT_PART
+            # pagefeather#5196: the site ended the run of part 1 and loaded nothing: 503, not 400.
+            ended = {"big-503ended-once": 1, "big-503ended-pass": 4}.get(mode, 0)
+            if db["applied"] == 1 and db.get("ended", 0) < ended:
+                db["ended"] = db.get("ended", 0) + 1
+                return self.send(503, b'{"ok": false, "error": "the run of this import ended, so nothing was imported"}', "application/json")
             if at and mode == "big-502always":
                 return self.send(502, b"error code: 502\n", "text/plain")
             if at and mode in ("big-502once", "big-502once-nocounts", "tables-502once", "tables-502once-livewrite") and not db["fired"]:
