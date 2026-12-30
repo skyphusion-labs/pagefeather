@@ -118,7 +118,7 @@ test('#1633 the success path: after the frame closed the deferred mail is releas
 const src = engineSrc();
 test('#1633 index.js: handle defers in an object and holds the answered-failure classes', () => {
 	assert.match(src, /const failedAnswer = lost \? 0 : failedAnswerCount\(d\.failures, \{ platformFailures, readRefusal, writeRefusal \}\);/);
-	assert.match(src, /heldRequestMail\(mailState\.pendingEmails, lost \|\| failedAnswer,/);
+	assert.match(src, /heldRequestMail\(mailState\.pendingEmails, lost \|\| failedAnswer \|\| \(commitFailed \? 1 : 0\),/);
 	assert.match(src, /else if \(ctx && ctx\.mailGate\) ctx\.mailGate\.defer\(\);/);
 });
 test('#1633 index.js: the object fetch creates a gate, holds on every failure return and releases after the frame close', () => {

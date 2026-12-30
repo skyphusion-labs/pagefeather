@@ -9,7 +9,7 @@
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { withDbRun, endDbRun, runBound } from '../db-lifecycle.mjs';
+import { withDbRun, endDbRun, runBound, runSettle, phpRunFailed } from '../db-lifecycle.mjs';
 
 // A fake mysql-bridge with workerd's rule: a socket belongs to the I/O context that opened it.
 function fakeBridge() {
@@ -105,4 +105,51 @@ test('#1359: a statement an ended run sends later is refused, not sent', async (
 	assert.equal((await bound.query({}, { mysql: 'late' })).ok, false);
 	assert.deepEqual(db.log.sent, ['one']);
 	assert.equal(runBound(null), null);
+});
+
+// #5027: the commit handle of a run.
+function settling(out = null) {
+	const calls = [];
+	return { calls, reset() {}, async end() {}, abandon() {}, async settle(failed) { calls.push(failed); return out; } };
+}
+test('runSettle: a handle of an ended run sends nothing and throws as an ended run; a new handle works', async (t) => {
+	t.mock.method(console, 'log', () => {});
+	const b = settling();
+	const old = runSettle(b);
+	endDbRun(b); // the lock ended the run; the next run has its own transaction
+	for (const failed of [false, true]) await assert.rejects(old(failed), { runEnded: true });
+	assert.deepEqual(b.calls, []);
+	await runSettle(b)(true);
+	assert.deepEqual(b.calls, [true]);
+});
+test('runSettle: onDiscard runs after a rollback and after a failed COMMIT, not after a commit', async () => {
+	for (const [out, ran] of [[null, false], [{ rolledBack: true }, true], [{ failed: true }, true]]) {
+		let n = 0;
+		const got = await runSettle(settling(out), () => ++n)();
+		assert.equal(n, ran ? 1 : 0);
+		assert.equal(got?.dropped, ran ? 1 : undefined);
+	}
+});
+test('withDbRun: a run that did not settle itself commits; a failed COMMIT there is an error', async () => {
+	const ok = settling();
+	assert.equal(await withDbRun(ok, async () => 7), 7);
+	assert.deepEqual(ok.calls, [false]);
+	await assert.rejects(withDbRun(settling({ failed: true, error: 'server has gone away' }), async () => 7), /last database COMMIT failed: server has gone away/);
+});
+test('#5027 runSettle: a run that ends during the wait is not the one to drop anything for', async (t) => {
+	t.mock.method(console, 'log', () => {});
+	const b = settling();
+	let n = 0;
+	b.settle = async () => { endDbRun(b); return { rolledBack: true }; };
+	await assert.rejects(runSettle(b, () => ++n)(), { runEnded: true });
+	assert.equal(n, 0);
+});
+test('phpRunFailed: a fatal error, out of memory and a crash; not exit() of a plugin', () => {
+	assert.equal(phpRunFailed({ exitCode: 0, errors: 'PHP Fatal error: in a shutdown function' }), false); // limits.md states this class
+	assert.equal(phpRunFailed({ exitCode: 1, errors: '' }), false);
+	assert.equal(phpRunFailed({ response: { exitCode: 3 } }), false);
+	assert.equal(phpRunFailed({ response: { exitCode: 255 } }), true);
+	assert.equal(phpRunFailed({ exitCode: 1, errors: 'PHP Warning: x\nOut of memory\n' }), true);
+	assert.equal(phpRunFailed({ exitCode: 1, errors: '' }, 4096), true, 'the loader noted a refused growth');
+	assert.equal(phpRunFailed(new Error('unreachable')), true);
 });

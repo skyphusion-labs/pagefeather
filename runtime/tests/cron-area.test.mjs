@@ -283,3 +283,27 @@ test('#4984 #4966 the alarm: a leg the lock ended while the next run opened an i
 	assert.deepEqual([r.mailState.pendingEmails, r.sent], [[nextMail], 0]);
 	assert.ok(r.queries.every((q) => /^SELECT /.test(q)), 'the import mark is read, never written');
 });
+
+// #5027: the leg commits its own transaction, and a failed COMMIT is a lost write.
+async function settledLeg(run, settled = null) {
+	const calls = [];
+	const { x } = ctx({ takeSettle: () => async (failed) => { calls.push(failed); return settled; } });
+	const php = { [PRIVATE]: { HEAPU8: { length: 1048576 }, FS: { unlink: () => {} } }, run };
+	const [out, lines] = await quiet(() => runCron(async () => ({ php }), false, null, {}, x).catch((e) => ({ threw: e })));
+	return { out, lines, calls };
+}
+test('#5027 runCron: a normal leg commits; a fatal error, a crash and out of memory roll back; exit(1) commits', async () => {
+	const threw = (response) => async () => { throw Object.assign(new Error('php'), { response }); };
+	for (const [run, failed] of [
+		[async () => ({ text: '{"ran":[]}', exitCode: 0 }), false],
+		[threw({ exitCode: 1, errors: '' }), false],
+		[threw({ exitCode: 255 }), true],
+		[threw({ exitCode: 1, errors: 'Out of memory\n' }), true],
+		[async () => { throw new Error('unreachable'); }, true],
+	]) assert.deepEqual((await settledLeg(run)).calls, [failed]);
+});
+test('#5027 runCron: a failed last COMMIT is reported as a lost write, not as a clean leg', async () => {
+	const r = await settledLeg(async () => ({ text: '{"ran":[],"cleaned":true}', exitCode: 0 }), { failed: true, unknown: true, error: 'injected', errno: 2013 });
+	assert.deepEqual([r.out.cleaned, r.out.lostWrites], [false, 1]);
+	assert.ok(r.lines.some((l) => l.includes('write-loss') && l.includes('commit')));
+});

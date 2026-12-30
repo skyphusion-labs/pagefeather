@@ -29,6 +29,12 @@ if ( ! class_exists( 'mysqli', false ) ) :
 
 define( 'SKYPHUSION_USERLAND_MYSQLI', true );
 
+// #5027: PHP destroys the objects of a request after its shutdown functions, also after a fatal error. From this point
+// mysqli::__destruct does nothing, and the Worker ends the transaction: COMMIT, or ROLLBACK after a fatal error.
+register_shutdown_function( static function () {
+	mysqli::$hd_shutting_down = true;
+} );
+
 foreach ( array(
 	'MYSQLI_ASSOC'                   => 1,
 	'MYSQLI_NUM'                     => 2,
@@ -233,6 +239,7 @@ class mysqli {
 	public $client_version = 80000;
 	public $connect_errno = 0;
 	public $connect_error = null;
+	public static $hd_shutting_down = false; // #5027: see register_shutdown_function above.
 	private $pending      = null;
 	private $server       = null;
 	private $charset      = 'utf8mb4';
@@ -269,7 +276,15 @@ class mysqli {
 
 	public function real_query( $sql ) {
 		$this->pending = null;
+		$before        = skyphusion_hd_txn()['manual'];
 		$reply         = skyphusion_hd_run( (string) $sql );
+		$after         = skyphusion_hd_txn()['manual'];
+		if ( false === $before && false !== $after ) {
+			$state          = &skyphusion_hd_txn();
+			// #5027: this object turned autocommit off. Not its object id: PHP gives the id of a dead object to a new one.
+			$state['owner'] = WeakReference::create( $this );
+			unset( $state );
+		}
 		if ( empty( $reply['ok'] ) ) {
 			return $this->fail( isset( $reply['error'] ) ? $reply['error'] : 'no reply from the Worker', isset( $reply['errno'] ) ? $reply['errno'] : 2006 );
 		}
@@ -400,8 +415,49 @@ class mysqli {
 		return 'Hyperdrive via the Worker';
 	}
 
+	/**
+	 * #5027: this object turned autocommit off and goes away. MySQL would roll back; its writes and those of $wpdb share one
+	 * connection here and cannot be told apart, so they are committed, and autocommit is on again.
+	 */
 	public function close() {
-		return true;
+		return $this->end_autocommit_off();
+	}
+
+	/** Not close(): a subclass can override that one. */
+	public function __destruct() {
+		if ( ! $this->owns_autocommit_off() ) {
+			return;
+		}
+		try {
+			if ( ! $this->end_autocommit_off() ) {
+				error_log( 'mysqli: the COMMIT of a destroyed object was refused: ' . $this->error );
+			}
+		} catch ( Throwable $e ) {
+			error_log( 'mysqli: the COMMIT of a destroyed object was refused: ' . $e->getMessage() );
+		}
+	}
+
+	private function owns_autocommit_off() {
+		$owner = skyphusion_hd_txn()['owner'];
+		return $owner instanceof WeakReference && $owner->get() === $this;
+	}
+
+	/**
+	 * Nothing is sent:
+	 * - at PHP shutdown, which also runs after a fatal error. The Worker knows how the request ended, and decides.
+	 * - on direct MySQL (`held`), where the server has the setting. Closing this object commits nothing.
+	 * - inside a transaction that the plugin opened. It stays open.
+	 */
+	private function end_autocommit_off() {
+		if ( ! $this->owns_autocommit_off() || self::$hd_shutting_down ) {
+			return true;
+		}
+		$state          = &skyphusion_hd_txn();
+		$state['owner'] = null;
+		if ( false === $state['manual'] || $state['held'] || ( $state['open'] && ! $state['ours'] ) ) {
+			return true;
+		}
+		return self::real_query( 'SET autocommit = 1' ); // self: a subclass can replace real_query().
 	}
 }
 

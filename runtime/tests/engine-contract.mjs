@@ -72,6 +72,7 @@ async function jrun(php, code) {
 export { memoryShape, linkShape } from '../../engine/tools/wasm-sections.mjs';
 import { memoryShape, linkShape } from '../../engine/tools/wasm-sections.mjs';
 import { createHeapReader } from '../heap-reading.mjs';
+import { phpRunFailed } from '../db-lifecycle.mjs';
 import { OPEN_FILES_LINE } from '../index/runtime-life.mjs';
 // The initial memory (pages) of the wasm, defined or imported.
 export function initialPages(bytes) {
@@ -493,6 +494,23 @@ trait Pf582T {
 			else assert.ok(kept < 512, how + ': a request left ' + kept + ' bytes behind');
 		}
 		assert.equal(await run(php, '<?php echo 6*7;'), '42', 'the next php.run() failed');
+	},
+	// #5027: the Worker rolls back a transaction from how PHP ended. A change in these statuses changes what is saved.
+	async 'exit status: a fatal error, out of memory and exit() are told apart'(e) {
+		for (const [how, code, exit, failed] of [
+			['a normal end', 'echo 1;', 0, false],
+			['exit(1)', 'exit(1);', 1, false],
+			['a fatal error', 'pf_no_such_function();', 255, true],
+			['out of memory', 'ini_set("memory_limit", "-1"); $a = array(); while (true) { $a[] = str_repeat("x", 1 << 20); }', 1, true],
+			// Not seen: docs/guide/limits.md states this class.
+			['a fatal error in a shutdown function', 'register_shutdown_function(function () { pf_no_such_function(); });', 0, false],
+		]) {
+			const { php } = await boot(e); // a failed runtime is not reused
+			let got;
+			try { got = await php.run({ code: '<?php ' + code }); } catch (err) { got = err.response ?? err; }
+			assert.equal(got.exitCode, exit, how + ': exit status (' + String(got.message ?? got.errors).slice(0, 200) + ')');
+			assert.equal(phpRunFailed(got), failed, how + ': ' + String(got.errors).slice(0, 200));
+		}
 	},
 };
 

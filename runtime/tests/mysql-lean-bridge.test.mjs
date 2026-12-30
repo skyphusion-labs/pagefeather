@@ -170,13 +170,13 @@ test('DEFAULT PATH: a_main renders index-a-lean.js unless A_CLIENT=mysql2', () =
 test('DEFAULT PATH: index-a-lean.js registers mysql-lean-bridge.js, which uses connector.mjs (the #1101 fix is on the loaded bridge)', () => {
 	const entry = readFileSync(new URL('../index-a-lean.js', import.meta.url), 'utf8');
 	assert.match(entry, /from '\.\/mysql-lean-bridge\.js';/);
-	assert.match(entry, /setDbHandler\(\{ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, abandon: mysqlAbandon, oneShot: mysqlOneShot(, connStats: mysqlConnStats)?(, openAux: mysqlOpenAux)? \}\);/); // #1169: plus the connect counts; #2201: and the boot prefetch's own connection
+	assert.match(entry, /setDbHandler\(\{ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, abandon: mysqlAbandon, oneShot: mysqlOneShot(, connStats: mysqlConnStats)?(, openAux: mysqlOpenAux)?(, settle: mysqlSettle)? \}\);/); // #1169: plus the connect counts; #2201: and the boot prefetch's own connection
 	assert.doesNotMatch(entry, /mysql-bridge\.js/, 'not the mysql2 bridge');
 	const bridge = readFileSync(new URL('../mysql-lean-bridge.js', import.meta.url), 'utf8');
 	assert.match(bridge, /import \{ createConnector(, [A-Za-z_, ]+)? \} from '\.\/connector\.mjs';/); // #1359: plus the query bound's names
 	assert.match(bridge, /const connector = createConnector\(/);
 	assert.match(bridge, /const one = createConnector\(openLean\(env\), \{ log \}\);/, 'oneShot is bounded too');
-	assert.match(bridge, /export async function mysqlEnd\(\) \{\n(\t((inTx|manualCommit|lostInTx|directFailed|unknownTempTable) = false|tempTables\.clear\(\));\n)*\tawait connector\.end\(\);\n\}/); // #1178: the run's transaction state is cleared first
+	assert.match(bridge, /export async function mysqlEnd\(\) \{\n(\t((inTx|manualCommit|lostInTx|directFailed|unknownTempTable|owned) = false|tempTables\.clear\(\));\n)*\tawait connector\.end\(\);\n\}/); // #1178: the run's transaction state is cleared first
 });
 
 // #1101 arm 4 instruments (strummer, the lead): the counts of connect-timeout and db-end-timeout mean something only if a
@@ -416,7 +416,7 @@ live('#1169 the lean bridge counts its connects (n and ms) for the perf line; in
 	assert.ok(s1.ms - s0.ms >= 0);
 	await bridge.mysqlEnd();
 	const entry = readFileSync(new URL('../index-a-lean.js', import.meta.url), 'utf8');
-	assert.match(entry, /setDbHandler\(\{ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, abandon: mysqlAbandon, oneShot: mysqlOneShot, connStats: mysqlConnStats, openAux: mysqlOpenAux \}\);/);
+	assert.match(entry, /setDbHandler\(\{ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, abandon: mysqlAbandon, oneShot: mysqlOneShot, connStats: mysqlConnStats, openAux: mysqlOpenAux, settle: mysqlSettle \}\);/);
 });
 
 // #1359 (a): a query is bounded. mysqlQuery awaited c.query() with no timeout (connect and end were bounded, #1101). A query

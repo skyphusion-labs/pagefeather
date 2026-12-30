@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { __private__dont__use } from '@php-wasm/universal';
 import { handleInner } from '../index/php-request.mjs';
 import { runSiteWpCli } from '../index/runtime-life.mjs';
+import { endDbRun, runSettle } from '../db-lifecycle.mjs';
 import { engineSrc } from './engine-src.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
 import { createUndoLog } from '../undo-log.mjs';
@@ -342,4 +343,219 @@ test('#4966 a run the lock ends while the files of a lost write are deleted does
 		st.dropRuntime = () => { drops++; };
 	});
 	assert.deepEqual([deletes, drops], [1, 0]);
+});
+
+// #5027: PHP ended. The handler tells the database bridge whether it was a fatal error, and a failed last COMMIT is a
+// failed request. What the bridge and MySQL do with it is tests/a2/autocommit-end-test.mjs.
+async function ended(t, exitCode, settled) {
+	const calls = [];
+	const r = await request(t, {}, null, undefined, async (state) => {
+		state.dbHandler = { end: async () => {}, settle: async (fatal) => { calls.push(fatal); return settled; } };
+		const booted = await state.rt.bootPromise;
+		const php = booted.handler.request;
+		booted.handler.request = async (...a) => ({ ...await php(...a), exitCode });
+	});
+	return { ...r, calls };
+}
+
+test('#5027 a normal end asks the bridge to commit, and answers 200', async (t) => {
+	const r = await ended(t, 0, null);
+	assert.deepEqual([r.calls, r.status, r.loss], [[false], 200, null]);
+});
+
+test('#5027 a fatal error asks the bridge not to commit', async (t) => {
+	const r = await ended(t, 255, { rolledBack: true });
+	assert.deepEqual(r.calls, [true]);
+});
+
+// The write was sent, so the answer does not say that nothing was saved, also when the COMMIT was refused.
+for (const unknown of [true, false]) {
+	test(`#5027 a failed last COMMIT (result ${unknown ? 'unknown' : 'refused'}) after a write is not a 200`, async (t) => {
+		const r = await ended(t, 0, { failed: true, unknown, error: 'injected', errno: 1180 });
+		assert.ok(r.status >= 500, String(r.status));
+		assert.equal(r.loss, 'unknown');
+		assert.ok(r.lines.some((l) => l.includes('"class":"commit"')));
+	});
+}
+
+// #5027: every caller of the commit handle. `failed` is what the bridge is told: false commits, true rolls back.
+const threw = (response) => () => { throw Object.assign(new Error('PHP.run() failed with exit code ' + response.exitCode), { response }); };
+const OUTCOMES = {
+	'a normal end': [() => ({ exitCode: 0, errors: '' }), false],
+	'exit(1) of a plugin': [threw({ exitCode: 1, errors: '' }), false],
+	'a fatal error': [threw({ exitCode: 255, errors: 'PHP Fatal error: x' }), true],
+	'out of memory': [threw({ exitCode: 1, errors: 'Out of memory\n' }), true],
+	'a crash': [() => { throw new Error('the engine stopped'); }, true],
+};
+const COMMIT_LOST = { failed: true, unknown: true, error: 'injected', errno: 2013 };
+// A bridge: each settle call is noted in `calls`.
+const bridge = (calls, settled = null) => ({ settle: async (failed) => { calls.push(failed); return settled; }, abandon() {}, end: async () => {} });
+
+const ROUTES = { '/_activate?plugin=a/a.php': {}, '/_install': {}, '/_admin-password': {} };
+async function operated(t, path, end, settled) {
+	const calls = [];
+	let state_;
+	const answer = request(t, { r2: {} }, null, undefined, (state) => {
+		state_ = state;
+		state.dbHandler = bridge(calls, settled);
+		const php = { writeFile() {}, async unlink() {}, run: async () => ({ text: '{"ok":true,"user":"admin"}', ...end(state) }), [__private__dont__use]: { HEAPU8: { length: 0 } } };
+		state.rt = { bootOrigin: ORIGIN, runtimeSerial: 1, bootPromise: Promise.resolve({ php, handler: {}, bootMs: {} }) };
+		state.dropRuntime = () => {};
+		const env = { SPIKE_TOKEN: 's' };
+		return { env, req: new Request(ORIGIN + path, { method: 'POST', headers: { 'x-admin-password': 'p'.repeat(20) } }) };
+	});
+	return { answer, calls, state: () => state_ };
+}
+// The lock ended this run while its PHP ran, and the next run has a transaction open.
+const lockEnded = (end) => (state) => { endDbRun(state.dbHandler); state.runEpoch++; return end(state); };
+
+for (const path of Object.keys(ROUTES)) {
+	for (const [name, [end, failed]] of Object.entries(OUTCOMES)) {
+		test(`#5027 ${path}: ${name} tells the bridge failed=${failed}`, async (t) => {
+			const r = await operated(t, path, end);
+			await r.answer.catch(() => {}); // /_admin-password and the others answer an error page or a status
+			assert.equal(r.calls[0], failed);
+		});
+	}
+	test(`#5027 ${path}: a failed last COMMIT is not a success`, async (t) => {
+		const r = await operated(t, path, OUTCOMES['a normal end'][0], COMMIT_LOST);
+		const res = await r.answer;
+		assert.ok(res.status >= 500, String(res.status));
+		if (path === '/_install') assert.equal((await res.json()).out, '', 'the answer does not say installed');
+		if (path === '/_admin-password') assert.equal((await res.json()).error, 'commit');
+	});
+	for (const [name, end] of [['ends', OUTCOMES['a normal end'][0]], ['fails', OUTCOMES['a fatal error'][0]]]) {
+		test(`#5027 ${path}: an ended run whose PHP ${name} sends nothing to the next run's transaction`, async (t) => {
+			const r = await operated(t, path, lockEnded(end));
+			await assert.rejects(r.answer, { runEnded: true });
+			assert.deepEqual(r.calls, []);
+		});
+	}
+}
+
+for (const path of ['/_activate?plugin=a/a.php', '/_install']) {
+	test(`#5027 ${path} in a new isolate: a rollback drops what the run cached`, async (t) => {
+		let state_;
+		const r = await operated(t, path, (state) => {
+			state_ = state;
+			state.oc.objectCache.set('options:alloptions', { v: 'x', n: 1 });
+			state.oc.ocReq?.writes.add('options:alloptions'); // what an object cache set does
+			return { exitCode: 255 };
+		}, { rolledBack: true });
+		await r.answer.catch(() => {});
+		assert.equal(state_.oc.objectCache.has('options:alloptions'), false);
+	});
+}
+
+// The lock can end a run while its settle waits: the runtime is then the next run's.
+for (const [name, path] of [['/_activate', '/_activate?plugin=a/a.php'], ['a page request', null]]) {
+	test(`#5027 ${name}: a run that ends during the settle does not drop the next run's runtime`, async (t) => {
+		let drops = 0;
+		const fail = (state) => {
+			state.dropRuntime = () => { drops++; };
+			throw new Error('PHP crashed');
+		};
+		const answer = request(t, {}, null, undefined, async (state) => {
+			state.dbHandler = { ...bridge([]), settle: async () => { state.runEpoch++; return null; } };
+			const booted = await state.rt.bootPromise;
+			if (!path) {
+				booted.handler.request = async () => fail(state);
+				return null;
+			}
+			booted.php.run = async () => fail(state);
+			return { env: { SPIKE_TOKEN: 's' }, req: new Request(ORIGIN + path, { method: 'POST' }) };
+		});
+		await assert.rejects(answer, { runEnded: true });
+		assert.equal(drops, 0);
+	});
+}
+
+// The page path: handler.request resolves also after a fatal error; a throw is a crash.
+for (const [name, [end, failed]] of Object.entries(OUTCOMES)) {
+	test(`#5027 a page request: ${name} tells the bridge failed=${failed}`, async (t) => {
+		const calls = [];
+		const answer = request(t, {}, null, undefined, async (state) => {
+			state.dbHandler = bridge(calls);
+			state.dropRuntime = () => {};
+			const booted = await state.rt.bootPromise;
+			booted.handler.request = async () => ({ httpStatusCode: 200, headers: {}, bytes: new TextEncoder().encode('done'), ...end(state) });
+		});
+		await answer.catch(() => {});
+		assert.deepEqual(calls, [failed]);
+	});
+}
+
+test('#5027 a page request: an ended run sends nothing to the next run', async (t) => {
+	const calls = [];
+	const answer = request(t, {}, null, undefined, async (state) => {
+		state.dbHandler = bridge(calls);
+		const booted = await state.rt.bootPromise;
+		booted.handler.request = async () => { lockEnded(() => null)(state); return { httpStatusCode: 200, headers: {}, bytes: new Uint8Array(), exitCode: 0 }; };
+	});
+	await assert.rejects(answer, { runEnded: true });
+	assert.deepEqual(calls, []);
+});
+
+// The upload markers of a request are kept when its rows can be gone: the sweep then decides about the files.
+for (const [name, settled, kept] of [['committed', null, false], ['rolled back', { rolledBack: true }, true], ['a failed COMMIT', COMMIT_LOST, true]]) {
+	test(`#5027 the upload markers of a request that was ${name} are ${kept ? 'kept' : 'cleared'}`, async (t) => {
+		let cleared = 0;
+		await request(t, {}, null, undefined, async (state) => {
+			state.dbHandler = bridge([], settled);
+			state.ENV.MEDIA.delete = async () => { cleared++; };
+			const booted = await state.rt.bootPromise;
+			const php = booted.handler.request;
+			booted.handler.request = async (...a) => {
+				const res = await php(...a);
+				state.r2State.uploadRun.push('wp-content/uploads/a.jpg'); // what stageUpload does
+				return { ...res, exitCode: 0 };
+			};
+		});
+		assert.equal(cleared > 0, !kept);
+	});
+}
+
+// WP-CLI: the handle is taken inside the run.
+const piece = (text) => new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(text)); c.close(); } });
+const command = (exit, stderr = '') => async () => ({ stdout: piece(''), stderr: piece(stderr), exitCode: exit });
+async function wpCli(t, cli, { settled = null, during, refused } = {}) {
+	t.mock.method(console, 'log', () => {});
+	const calls = [];
+	const dbHandler = bridge(calls, settled);
+	let epoch = 0;
+	const run = runSiteWpCli(['option', 'get', 'x'], {}, ORIGIN, {
+		oc: { objectCache: new Map(), objectCacheBytes: 0 }, withPhp: (fn) => fn(), runEpoch: () => epoch, dropRuntime() {}, dropRuntimeIdle() {},
+		takeSettle: () => runSettle(dbHandler),
+		boot: async () => ({ php: { [__private__dont__use]: { pfGrowRefused: refused }, mkdir() {}, writeFile() {}, cli: async (...a) => { if (during) { endDbRun(dbHandler); epoch++; } return cli(...a); } } }),
+	});
+	return { run, calls };
+}
+for (const [name, cli, failed] of [
+	['a normal end', command(0), false],
+	['exit 1', command(1), false],
+	['a fatal error', command(255), true],
+	['out of memory', command(1, 'Out of memory\n'), true],
+	['a command that does not start', async () => { throw new Error('cli failed'); }, true],
+	['an engine trap', command(Promise.reject(new Error('unreachable'))), true],
+]) {
+	test(`#5027 WP-CLI: ${name} tells the bridge failed=${failed}`, async (t) => {
+		const r = await wpCli(t, cli);
+		assert.equal('crashed' in await r.run, false);
+		assert.deepEqual(r.calls, [failed]);
+	});
+}
+test('#5027 WP-CLI: a refused memory growth is out of memory, also with the message past the kept output', async (t) => {
+	const r = await wpCli(t, command(1, 'x'.repeat(70 * 1024)), { refused: 1 << 20 });
+	await r.run;
+	assert.deepEqual(r.calls, [true]);
+});
+test('#5027 WP-CLI: a failed last COMMIT is exit 1 and says so', async (t) => {
+	const out = await (await wpCli(t, command(0), { settled: COMMIT_LOST })).run;
+	assert.equal(out.exit, 1);
+	assert.match(out.stderr, /last database COMMIT failed/);
+});
+test('#5027 WP-CLI: an ended run sends nothing to the next run', async (t) => {
+	const r = await wpCli(t, command(0), { during: true });
+	await assert.rejects(r.run, { runEnded: true });
+	assert.deepEqual(r.calls, []);
 });

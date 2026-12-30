@@ -11,6 +11,7 @@
 //   CRON_TEST_FATAL (#471): the old template read `typeof ENV !== 'undefined' && ENV && ENV.CRON_TEST_FATAL`, a guard that turns the hook
 //   silently OFF if the name is out of scope. Here it reads x.getEnv(): a missing accessor throws, it cannot read as off.
 import { importMarked } from '../import-hold.mjs';
+import { phpRunFailed } from '../db-lifecycle.mjs';
 import { cronBounds, cronAsBudgetMs, cronMore } from '../cron-bound.mjs';
 import { approachACronEnabled } from '../a-cron.mjs';
 import { heldRequestMail, platformFailures, frameProvesRollback } from '../write-loss.mjs';
@@ -132,6 +133,8 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 		ocReqBegin(x.oc);
 		x.oc.ocL2W?.beginRequest();
 		const legT0 = Date.now(); // #1120: the leg's wall time and its PHP heap, on the cron line
+		const settle = x.takeSettle?.(); // #5027
+		const legMail = x.pendingMail?.(), legMailFirst = legMail?.length;
 		const { php } = await getBooted();
 		stopEndedRun(runEpochAtStart, x.runEpoch()); // #4960
 		// The tick's mail handoff (#362) is live only for this PHP run.
@@ -141,7 +144,8 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 		const heapNow = () => { try { return php[x.PRIVATE].HEAPU8.length / 1048576; } catch { return undefined; } };
 		const startHeapMib = heapNow(); // #1120: the stop fires only on growth in THIS leg (the heap is a high-water mark)
 		cron.cronMoreGate = () => cronMore({ n: ++asN, startedAt: legT0, now: Date.now(), budgetMs: asBudgetMs, heapMib: heapNow(), startHeapMib, lineMib });
-		let r;
+		let r, commit;
+		const failedRun = (run) => phpRunFailed(run, php[x.PRIVATE]?.pfGrowRefused);
 		try {
 		r = await php.run({ code: `<?php
 			// #471: PHP's own fatal error, sent from a shutdown function (it runs after a fatal), and a
@@ -285,6 +289,11 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 				$as_due = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$as_t} WHERE status = 'pending' AND scheduled_date_gmt <= '" . gmdate( 'Y-m-d H:i:s' ) . "'" );
 			}
 			echo json_encode( array( 'ran' => $ran, 'wp_cron_events' => $events, 'wp_cron_hooks' => implode( ',', $wp_hooks ), 'wp_cron_skipped' => implode( ',', array_keys( $skipped ) ), 'wp_cron_due' => implode( ',', array_keys( $wp_due ) ), 'released' => $released, 'as_actions' => $as_n, 'as_stop' => $as_stop, 'as_pass' => isset( $as_pass ) ? $as_pass : null, 'as_dates' => implode( ',', $as_dates ), 'as_hooks' => implode( ',', $as_list ), 'as_pending' => $as_pending, 'as_due' => $as_due, 'cleaned' => $cleaned ) );` });
+		// #5027: before the leg reports, and before its queued mail is sent.
+		if (runEpochAtStart === x.runEpoch()) commit = await settle?.(failedRun(r));
+		} catch (e) {
+			if (runEpochAtStart === x.runEpoch()) await settle?.(failedRun(e)); // a plugin's exit(1) commits
+			throw e;
 		} finally {
 			// #4966: the lock cleared the tick mail and the gate of an ended run; all of this is the next run's by then.
 			if (runEpochAtStart === x.runEpoch()) {
@@ -298,6 +307,14 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 		let out = {};
 		try { out = JSON.parse(String(r.text).slice(String(r.text).lastIndexOf('{'))); } catch (e) { out = { parse: String(r.text).slice(-200) }; }
 		out.legMs = Date.now() - legT0;
+		if (commit && commit.failed) {
+			// #5027: counted as a lost write, so the leg is not recorded as done. Mail it queued is held.
+			console.log(JSON.stringify({ '@event': x.WRITE_LOSS_EVENT, m: x.WRITE_LOSS_EVENT, kind: 'cron', phase: 'commit', failed: 'unknown', rolledBack: false, path: '(cron leg)' }));
+			out = { ...out, cleaned: false, lostWrites: 1, rolledBack: false };
+			if (legMail && legMail === x.pendingMail()) {
+				for (const event of heldRequestMail(legMail.splice(legMailFirst), 1, { why: 'statement-failure', path: '(cron leg)' }).events) console.log(JSON.stringify({ ...event, where: 'cron' }));
+			}
+		}
 		try { out.wasmMib = Math.round(php[x.PRIVATE].HEAPU8.length / 1048576); } catch { /* no heap to read */ }
 		return out;
 		}, x);

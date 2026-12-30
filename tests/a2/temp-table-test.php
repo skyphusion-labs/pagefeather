@@ -182,7 +182,9 @@ foreach ( array_keys( $ENTRIES ) as $entry ) {
 
 	// ALTER does not say that its table is temporary, and MySQL itself commits on it.
 	list( $sent, , $kept ) = in_transaction( $entry, 'ALTER TABLE tmp ADD b int', null, array( 'CREATE TEMPORARY TABLE tmp (a int)' ) );
-	check( "$entry, ALTER of a temporary table: keeps the wrapper", array( $sent[0], end( $sent ) ), array( 'BEGIN', 'COMMIT' ) );
+	// #5027: with autocommit off, the open transaction of the drop-in is committed before the wrapper.
+	$head = false !== strpos( $entry, 'autocommit0' ) ? array( 'COMMIT', 'BEGIN' ) : array( 'BEGIN' );
+	check( "$entry, ALTER of a temporary table: keeps the wrapper", array_merge( array_slice( $sent, 0, count( $head ) ), array( end( $sent ) ) ), array_merge( $head, array( 'COMMIT' ) ) );
 	check( "$entry, ALTER of a temporary table: commits, so the row stays", $kept, 1 );
 }
 new_connection();
