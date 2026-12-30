@@ -25,19 +25,31 @@ CORE_SAME = core("7.2", "7.1.5")
 WOO_SAME = woo("11.2.3", "11.2.3", "11.2.2")
 
 
+BOT = {"is_bot": True, "login": "app/github-actions"}
+OUTSIDER = {"is_bot": False, "login": "someone"}
+
+
 class Gh:
+    """`there` is (title, author, state) or a title (the bot, open). It does not filter by author: the code must."""
+
     def __init__(self, there=(), lookup_rc=0, create_rc=0, lookup_out=None):
-        self.there, self.lookup_rc, self.create_rc, self.lookup_out = list(there), lookup_rc, create_rc, lookup_out
+        self.there = [(t, BOT, "open") if isinstance(t, str) else t for t in there]
+        self.lookup_rc, self.create_rc, self.lookup_out = lookup_rc, create_rc, lookup_out
         self.created, self.calls = [], []
 
     def __call__(self, args, stdin=None):
         self.calls.append(args)
         if args[1] == "list":
-            out = self.lookup_out if self.lookup_out is not None else json.dumps([{"title": t} for t in self.there])
+            state = args[args.index("--state") + 1]
+            hits = [{"title": t, "author": a} for t, a, s in self.there if state in ("all", s)]
+            out = self.lookup_out if self.lookup_out is not None else json.dumps(hits)
             return types.SimpleNamespace(returncode=self.lookup_rc, stdout=out)
         if self.create_rc == 0:
             self.created.append((args[args.index("--title") + 1], stdin))
         return types.SimpleNamespace(returncode=self.create_rc, stdout="")
+
+    def releases(self):
+        return [t for t, _ in self.created if t != U.RED_TITLE]
 
 
 def run(core_body=CORE_SAME, woo_body=WOO_SAME, gh=None, dry_run=False, build=BUILD):
@@ -70,7 +82,7 @@ class Watch(unittest.TestCase):
         self.assertIn(code, log)
         for product in re.findall(r"upstream_versions (\w+):", log):
             self.assertNotIn(product + ": pin", log)  # never "nothing newer" for the product that failed
-        self.assertEqual(gh.created, [])
+        self.assertEqual(gh.releases(), [])
         return log
 
     def test_patch_on_the_branch(self):
@@ -125,17 +137,60 @@ class Watch(unittest.TestCase):
 
     def test_one_failed_product_does_not_stop_the_other(self):
         rc, gh, _ = run(core_body=b"", woo_body=woo("11.2.4", "11.2.4"))
-        self.assertEqual((rc, [t for t, _ in gh.created]), (1, [PATCH]))
+        self.assertEqual((rc, gh.releases()), (1, [PATCH]))
 
     def test_issue_already_there_open_or_closed(self):
         for there in (PATCH, "upstream: WooCommerce 11.2.4 is a new stable release"):
-            gh = Gh(there=[there])
-            self.assertEqual(self.opened(woo_body=woo("11.2.4", "11.2.4"), gh=gh), [])
-            self.assertIn("all", gh.calls[0][gh.calls[0].index("--state") + 1])
+            for state in ("open", "closed"):
+                gh = Gh(there=[(there, BOT, state)])
+                self.assertEqual(self.opened(woo_body=woo("11.2.4", "11.2.4"), gh=gh), [])
+                self.assertIn("author:app/github-actions", gh.calls[0][gh.calls[0].index("--search") + 1])
+
+    def test_a_planted_issue_of_another_author_does_not_count(self):
+        for author in (OUTSIDER, {"is_bot": False, "login": "app/github-actions"}, {"is_bot": True, "login": "app/other"}):
+            for state in ("open", "closed"):
+                gh = Gh(there=[(PATCH, author, state)])
+                self.assertEqual(self.opened(woo_body=woo("11.2.4", "11.2.4"), gh=gh), [PATCH])
+
+    def test_an_answer_with_no_author_is_a_failed_lookup(self):
+        for out in (json.dumps([{"title": PATCH}]), json.dumps([{"title": PATCH, "author": None}])):
+            self.red("UPSTREAM_LOOKUP", woo_body=woo("11.2.4", "11.2.4"), gh=Gh(lookup_out=out))
 
     def test_a_near_title_is_not_the_title(self):
         gh = Gh(there=[PATCH + " (copy)"])
         self.assertEqual(self.opened(woo_body=woo("11.2.4", "11.2.4"), gh=gh), [PATCH])
+
+    def test_one_unknown_entry_does_not_hide_the_others(self):
+        for body in (woo("11.2.4", "11.2.4", "11.2.4-hotfix"), woo("11.2.4-hotfix", "11.2.3", "11.2.4")):
+            rc, gh, log = run(woo_body=body)
+            self.assertEqual((rc, gh.releases()), (1, [PATCH]), log)
+            self.assertIn("UPSTREAM_PARSE", log)
+        rc, gh, _ = run(core_body=core("7.2", "7.2.1", "7.3-beta1-61234"))
+        self.assertEqual((rc, len(gh.releases())), (1, 1))
+        self.red("UPSTREAM_NO_BRANCH", woo_body=woo("11.4.2", "11.4.2", "11.2.4-hotfix"))
+
+    def test_an_unexpected_error_is_red_with_a_fixed_code(self):
+        log = self.red("UPSTREAM_INTERNAL", woo_body=RuntimeError("<script>"))
+        self.assertNotIn("script", log)
+
+    def test_a_red_end_opens_one_issue(self):
+        rc, gh, _ = run(core_body=b"<html>", woo_body=b"secret-upstream-text")
+        self.assertEqual((rc, [t for t, _ in gh.created]), (1, [U.RED_TITLE]))
+        body = gh.created[0][1]
+        self.assertIn("- WordPress: `UPSTREAM_PARSE`", body)
+        self.assertIn("- WooCommerce: `UPSTREAM_PARSE`", body)
+        self.assertNotIn("secret-upstream-text", body)
+
+    def test_an_open_red_issue_is_left_alone_and_a_closed_one_is_not(self):
+        rc, gh, _ = run(core_body=b"", gh=Gh(there=[(U.RED_TITLE, BOT, "open")]))
+        self.assertEqual((rc, gh.created, [c[1] for c in gh.calls]), (1, [], ["list"]))
+        for there in ((U.RED_TITLE, BOT, "closed"), (U.RED_TITLE, OUTSIDER, "open")):
+            rc, gh, _ = run(core_body=b"", gh=Gh(there=[there]))
+            self.assertEqual((rc, [t for t, _ in gh.created]), (1, [U.RED_TITLE]))
+
+    def test_a_green_run_opens_no_red_issue(self):
+        rc, gh, _ = run()
+        self.assertEqual((rc, gh.calls), (0, []))
 
     def test_lookup_and_create_failures(self):
         body = woo("11.2.4", "11.2.4")
@@ -147,6 +202,9 @@ class Watch(unittest.TestCase):
         rc, gh, log = run(woo_body=woo("11.4.2", "11.2.3", "11.4.2"), dry_run=True)
         self.assertEqual((rc, gh.created), (0, []))
         self.assertIn("would open: " + STABLE, log)
+        rc, gh, log = run(core_body=b"", dry_run=True)
+        self.assertEqual((rc, gh.created), (1, []))
+        self.assertIn("would open: " + U.RED_TITLE, log)
 
     def test_body_names_no_hash_and_asks_for_two_downloads(self):
         _, gh, _ = run(core_body=core("7.2.1"))

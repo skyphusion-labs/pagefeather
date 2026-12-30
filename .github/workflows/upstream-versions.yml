@@ -1,6 +1,8 @@
 # Opens an issue when WordPress or WooCommerce has a newer release than the pin in runtime/build.sh (#5047). The logic is
 # tests/ci/upstream_versions.py. It opens issues only: the job token cannot write content, and there is no other secret
 # (threat model TM-CF1229, SM-17 and N18). A red run means that the watcher could not look; it is not "nothing newer".
+# A red run opens one issue with a fixed title, if none of the bot's is open. When the issue lookup or create itself fails,
+# the red run is all there is, and nothing else tells a person.
 # LIMIT: it runs on the Actions scheduler, which delivers a cron hours late. An Actions outage stops it with no issue.
 name: upstream-versions
 

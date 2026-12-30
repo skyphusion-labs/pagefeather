@@ -3,7 +3,8 @@
 
 It opens issues only. It never pushes, opens no pull request, downloads no release and names no hash (threat model TM-CF1229,
 SM-17 and N18). Upstream text is never printed and never copied into an issue: a version is parsed to integers, and every
-title and body is made from those integers. A failure is a red run with a fixed code, never "nothing to do".
+title and body is made from those integers. A failure is a red run with a fixed code, never "nothing to do". A red end also makes sure that one
+open issue says so (RED_TITLE). Only issues that the workflow's own bot opened count: anybody can open an issue with a fixed title.
 
   python3 -I tests/ci/upstream_versions.py --repo OWNER/NAME [--dry-run]
 
@@ -27,6 +28,8 @@ USER_AGENT = "upstream-version-check"
 MAX_BYTES = 4 * 1024 * 1024  # the plugin answer was 119 KiB on 2026-12-29
 READ_SECONDS = 60
 ASSIGNEE = "skyphusion-mackaye"
+BOT = "app/github-actions"  # the author.login that gh gives for an issue a workflow opened (measured on #4858)
+RED_TITLE = "upstream: the watcher run is red"
 
 RELEASE = re.compile(r"[0-9]{1,4}(\.[0-9]{1,4}){1,3}")
 PRERELEASE = re.compile(r"[0-9]{1,4}(\.[0-9]{1,4}){1,3}-(alpha|beta|rc|dev)([.-]?[0-9]{1,4})?", re.IGNORECASE)
@@ -46,11 +49,12 @@ def parse(text):
     raise Red("UPSTREAM_PARSE")
 
 
-def release(text):
-    v = parse(text)
-    if v is None:
-        raise Red("UPSTREAM_PARSE")
-    return v
+def readable(text):
+    """(release or None, this entry did not parse). One unknown entry does not hide the others."""
+    try:
+        return parse(text), False
+    except Red:
+        return None, True
 
 
 def key(v):
@@ -101,24 +105,24 @@ def load(body):
 
 
 def core_versions(body):
-    """(newest stable release, every release listed) from core/version-check."""
+    """(newest stable release, every release listed, an entry did not parse) from core/version-check."""
     offers = load(body).get("offers")
-    if not isinstance(offers, list) or not offers or not all(isinstance(o, dict) for o in offers):
+    if not isinstance(offers, list) or not offers:
         raise Red("UPSTREAM_PARSE")
-    found = [v for v in (parse(o.get("version")) for o in offers) if v is not None]
-    if not found:
-        raise Red("UPSTREAM_PARSE")
-    return max(found, key=key), found
+    read = [readable(o.get("version") if isinstance(o, dict) else None) for o in offers]
+    found = [v for v, _ in read if v is not None]
+    return (max(found, key=key) if found else None), found, any(bad for _, bad in read)
 
 
 def woo_versions(body):
-    """(newest stable release, every release listed) from the plugin information answer."""
+    """(newest stable release or None, every release listed, an entry did not parse) from the plugin information answer."""
     data = load(body)
     listed = data.get("versions")
     if not isinstance(listed, dict) or not listed:
         raise Red("UPSTREAM_PARSE")
-    found = [v for v in (parse(k) for k in listed if k != "trunk") if v is not None]
-    return release(data.get("version")), found
+    read = [readable(k) for k in listed if k != "trunk"]
+    stable, _ = readable(data.get("version"))
+    return stable, [v for v, _ in read if v is not None], stable is None or any(bad for _, bad in read)
 
 
 def newer(pin, stable, found):
@@ -127,12 +131,12 @@ def newer(pin, stable, found):
     if not on_branch:
         raise Red("UPSTREAM_NO_BRANCH")
     patch = max(on_branch, key=key)
-    if key(patch) < key(pin) or key(stable) < key(pin):
+    if key(patch) < key(pin) or (stable is not None and key(stable) < key(pin)):
         raise Red("UPSTREAM_LOWER")
     out = []
     if key(patch) > key(pin):
         out.append(("patch", patch))
-    if key(stable) > key(pin) and key(stable) != key(patch):
+    if stable is not None and key(stable) > key(pin) and key(stable) != key(patch):
         out.append(("stable", stable))
     return out
 
@@ -165,13 +169,14 @@ def gh(args, stdin=None):
     return subprocess.run(["gh"] + args, input=stdin, capture_output=True, text=True, timeout=60)
 
 
-def exists(run, repo, wanted):
-    """An issue with exactly this title, open or closed."""
+def exists(run, repo, wanted, state="all"):
+    """An issue with exactly this title that the workflow's bot opened. Another author's issue does not count."""
     try:
-        res = run(["issue", "list", "--repo", repo, "--state", "all", "--search", '"%s" in:title' % wanted, "--json", "title", "--limit", "100"])
+        res = run(["issue", "list", "--repo", repo, "--state", state, "--search", '"%s" in:title author:%s' % (wanted, BOT), "--json", "title,author", "--limit", "100"])
         if res.returncode != 0:
             raise Red("UPSTREAM_LOOKUP")
-        return any(i["title"] == wanted for i in json.loads(res.stdout))
+        found = [(i["title"], i["author"]["login"], i["author"]["is_bot"]) for i in json.loads(res.stdout)]
+        return any(t == wanted and login == BOT and is_bot is True for t, login, is_bot in found)
     except Red:
         raise
     except Exception:
@@ -193,14 +198,43 @@ PRODUCTS = (
 )
 
 
+def red_text(failures):
+    lines = ["The daily watcher (`.github/workflows/upstream-versions.yml`) ended red. It can miss a new release until this is fixed.", ""]
+    lines += ["- %s: `%s`" % f for f in failures]
+    lines += ["", "Read the log of the last run. Close this issue after the cause is fixed. If a later run is red, the watcher opens a new one."]
+    return "\n".join(lines) + "\n"
+
+
+def alert(repo, dry_run, failures, run, out):
+    """One open issue for a red watcher. No comment on a later day. If this fails, the red run is all there is."""
+    try:
+        if exists(run, repo, RED_TITLE, state="open"):
+            out("an open issue says already that the watcher is red")
+        elif dry_run:
+            out("would open: %s" % RED_TITLE)
+        else:
+            create(run, repo, RED_TITLE, red_text(failures))
+            out("opened: %s" % RED_TITLE)
+    except Red as e:
+        out("::error::upstream_versions alert: %s" % e.args[0])
+
+
 def watch(repo, dry_run, build_text, get=fetch, run=gh, out=print):
     """Exit status. One product that fails does not stop the other."""
-    failed = 0
+    failures = []
+
+    def fail(product, code):
+        failures.append((product, code))
+        out("::error::upstream_versions %s: %s" % (product, code))
+
     for product, url, versions, names in PRODUCTS:
         try:
             pin = read_pin(build_text, names[0])
-            found = newer(pin, *versions(get(url)))
-            if not found:
+            stable, listed, unread = versions(get(url))
+            if unread:
+                fail(product, "UPSTREAM_PARSE")  # what did parse is still reported below
+            found = newer(pin, stable, listed)
+            if not found and not unread:
                 out("%s: pin %s, nothing newer" % (product, show(pin)))
             for kind, v in found:
                 wanted = title(product, kind, v)
@@ -213,9 +247,12 @@ def watch(repo, dry_run, build_text, get=fetch, run=gh, out=print):
                     create(run, repo, wanted, body_text(product, kind, v, pin, names))
                     out("opened: %s" % wanted)
         except Red as e:
-            failed = 1
-            out("::error::upstream_versions %s: %s" % (product, e.args[0]))
-    return failed
+            fail(product, e.args[0])
+        except Exception:
+            fail(product, "UPSTREAM_INTERNAL")  # no traceback: it can hold upstream text
+    if failures:
+        alert(repo, dry_run, failures, run, out)
+    return 1 if failures else 0
 
 
 def main(argv):
@@ -227,8 +264,7 @@ def main(argv):
         with open(BUILD, encoding="utf-8") as f:
             text = f.read()
     except (OSError, UnicodeError):
-        print("::error::upstream_versions: UPSTREAM_PIN")
-        return 1
+        text = ""  # each product is then UPSTREAM_PIN, with the alert issue
     return watch(a.repo, a.dry_run, text)
 
 
