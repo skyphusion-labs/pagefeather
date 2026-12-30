@@ -210,9 +210,24 @@ def stop_at_places(what, places, total):
         raise ValueError(f"{what}: {total}. Repair them, then run the command again.\n  " + "\n  ".join(places) + more)
 
 
+def can_defer(con, names):
+    """False when the file has a foreign key that SQLite cannot check, also in a table with no row. With a deferred
+    check SQLite looks such a key up at each INSERT into the parent table and refuses the statement, so that load must
+    not defer (pagefeather#5197)."""
+    for name in names:
+        try:
+            con.execute(f"PRAGMA foreign_key_check({quoted(name)})").fetchone()
+        except sqlite3.OperationalError as error:
+            if "foreign key mismatch" not in str(error):
+                raise
+            return False
+    return True
+
+
 def check_parents(con, counts):
     """D1 and Bunny Database keep foreign keys on, so they refuse a row with no parent. Say so before the load
-    (pagefeather#5197). A table with no row is not checked: a key that SQLite cannot check does not stop its load."""
+    (pagefeather#5197). A table with no row is not checked: a key that SQLite cannot check does not stop the load of an empty table
+    (see can_defer)."""
     places, total = [], 0
     for name, rows in counts.items():
         if not rows:
@@ -413,8 +428,9 @@ def load_bunny(con, schema, counts, endpoint, credential, check_only=False):
     try:
         # The rows go in table by table, so a child table can come before its parent. The keys are checked at the
         # commit and stay on (pagefeather#5197).
-        results = pipeline(("BEGIN IMMEDIATE", "PRAGMA defer_foreign_keys=ON", EMPTY_QUERY))
-        if not pipeline.baton or results[2][0][0]["value"] != "0":
+        defer = ["PRAGMA defer_foreign_keys=ON"] if can_defer(con, counts) else []
+        results = pipeline(("BEGIN IMMEDIATE", *defer, EMPTY_QUERY))
+        if not pipeline.baton or results[-1][0][0]["value"] != "0":
             raise ValueError("Bunny import needs an empty destination database")
         group, size = [], 0
         for statement in statements(con, schema):

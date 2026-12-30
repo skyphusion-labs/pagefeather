@@ -219,11 +219,8 @@ class TransferTest(unittest.TestCase):
         schema = transfer.inventory(con)
         return con, schema, transfer.rows_per_table(con, [row[1] for row in schema if row[0] == "table"])
 
-    def test_bunny_loads_a_child_table_that_comes_before_its_parent(self):
-        # pagefeather#5197.
-        source = self.make("CREATE TABLE chi (id INTEGER PRIMARY KEY, par INTEGER REFERENCES par (id));"
-                           "CREATE TABLE par (id INTEGER PRIMARY KEY);"
-                           "INSERT INTO par VALUES (1); INSERT INTO chi VALUES (7, 1);")
+    def bunny_load(self, source):
+        """Runs the Bunny load into a new database with the keys on, and returns that database."""
         target = sqlite3.connect(":memory:", isolation_level=None)
         self.addCleanup(target.close)
         target.execute("PRAGMA foreign_keys=ON")
@@ -246,6 +243,22 @@ class TransferTest(unittest.TestCase):
 
         with patch.object(transfer, "BunnyPipeline", Pipeline):
             transfer.load_bunny(*source, "endpoint", "token")
+        return target
+
+    def test_bunny_loads_parent_rows_beside_an_empty_child_with_a_key_that_cannot_be_checked(self):
+        # pagefeather#5197: MySQL permits a key on a column with a plain index.
+        source = self.make("CREATE TABLE par (code); CREATE INDEX par_code ON par (code);"
+                           "CREATE TABLE chi (code REFERENCES par (code)); INSERT INTO par VALUES ('a');")
+        target = self.bunny_load(source)
+        self.assertFalse(target.in_transaction)
+        self.assertEqual(target.execute("SELECT code FROM par").fetchall(), [("a",)])
+
+    def test_bunny_loads_a_child_table_that_comes_before_its_parent(self):
+        # pagefeather#5197.
+        source = self.make("CREATE TABLE chi (id INTEGER PRIMARY KEY, par INTEGER REFERENCES par (id));"
+                           "CREATE TABLE par (id INTEGER PRIMARY KEY);"
+                           "INSERT INTO par VALUES (1); INSERT INTO chi VALUES (7, 1);")
+        target = self.bunny_load(source)
         self.assertFalse(target.in_transaction)
         self.assertEqual(target.execute("SELECT id, par FROM chi").fetchall(), [(7, 1)])
         self.assertEqual(target.execute("PRAGMA foreign_keys").fetchone(), (1,))

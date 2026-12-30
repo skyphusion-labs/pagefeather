@@ -925,7 +925,7 @@ The export reads a row with such a value, or with a stored U+FFFD, a second time
 
 Both databases keep foreign keys on. The import of an SQLite file stops before the load when a row points to a row that does not exist. It counts such references and names the table and the rowid of the first 20.
 
-The import to D1 can still fail when a table that has a foreign key is older in the file than the table that it points to. The import to Bunny Database does not have this limit.
+The import to D1 can still fail when a table that has a foreign key is older in the file than the table that it points to. The import to Bunny Database does not have this limit, unless the file has a foreign key that SQLite cannot check (for example a key on a column with no unique index).
 
 ## A path with `..` under uploads is refused (#4949)
 
