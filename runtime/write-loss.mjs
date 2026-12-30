@@ -19,7 +19,9 @@ import { MEMORY_RESET, classifyObjectError, mayWrite } from './object-error.mjs'
 const SAVED = ' [saved]';
 export const statementLine = (head, sql) => head + sql.slice(0, 160).replace(/\s+/g, ' ') + (savesWhenAcknowledged(sql) ? SAVED : '');
 export const acknowledgedLine = (sql) => statementLine('ok  ', sql);
-/** Whether the database acknowledged a statement in this log that can have saved something. */
+// A failed statement that can have kept a part (saved) is marked too.
+export const failedLine = (sql, error, saved) => 'ERR ' + sql.slice(0, 160).replace(/\s+/g, ' ') + ' => ' + String(error).slice(0, 120) + (saved ? SAVED : '');
+/** Whether a statement in this log can have saved something: acknowledged, or failed with a part kept. */
 export const wroteAcknowledged = (log) => log.some((l) => l.endsWith(SAVED));
 
 /** How many of a run's statement failures are the isolate memory reset. */
@@ -101,7 +103,7 @@ export const PLATFORM_FAILURE = /socket closed|mid-packet|connection (?:lost|res
  * dies), so the answer must say "check before you try again", never "nothing was saved". A write MySQL refused was not.
  */
 export function writeOutcomeUnknown(failures) {
-	for (const f of failures || []) if (f && (f.commits || (f.src ? isWriteSql(f.sql) : mayHaveSaved(f.sql))) && isConnectionFault(f.error)) return true; // #4877: a src is storage or d1
+	for (const f of failures || []) if (f && !f.savedNothing && (f.commits || (f.src ? isWriteSql(f.sql) : mayHaveSaved(f.sql))) && isConnectionFault(f.error)) return true; // #4877: a src is storage or d1
 	return false;
 }
 /** The statements of a run that failed by the platform's hand (the reset among them). */

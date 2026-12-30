@@ -56,20 +56,65 @@ export function mayHaveSaved(sql) {
 // #4879: whether a statement that the database ACKNOWLEDGED can have saved something. mayHaveSaved() above is for a
 // statement with NO answer and counts BEGIN, START, SET and SAVEPOINT; these save nothing by themselves (a commit that
 // one of them makes is of writes that were counted when they were acknowledged). It reads the whole statement, in linear
-// time, and a word that it does not know answers true.
-const SAVE_LEAD = /^(?:\s+|\(|\/\*M?!\d*|\*\/|\/\*(?!M?!)[\s\S]*?\*\/|--(?=\s)[^\n]*|#[^\n]*)*/;
-export function savesWhenAcknowledged(sql) {
-	const text = String(sql).replace(SAVE_LEAD, '');
+// time. It fails closed: a word or a form that it does not know answers true, and so does an error in here.
+// An executable comment (/*! */, /*M! */) is not in the lead: a server runs it, skips it or reads it with the rest.
+const SAVE_LEAD = /^(?:\s+|\(|\/\*(?!M?!)[\s\S]*?\*\/|--(?=\s)[^\n]*|#[^\n]*)*/;
+const EXECUTABLE = /^\/\*M?!\d*/;
+// The only forms of these words that save nothing. They are matched with the comments away (txnCode).
+const PLAIN_BEGIN = /^begin(?:\s+work)?\s*;?$/i;
+const PLAIN_START = /^start\s+transaction(?:(?:\s*,)?\s+(?:read\s+(?:only|write)|with\s+consistent\s+snapshot))*\s*;?$/i;
+const PLAIN_SET = /^set\s+(?:names\s|character\s+set\s|(?:(?:session|local)\s+)?transaction\s|(?:(?:session|local)\s+|@@(?:(?:session|local)\.)?|@)?(?!(?:statement|global|persist|persist_only|password|role|default|resource)\b)[\w$.]+\s*:?=)/i;
+// The object's SQLite. These pragmas set the connection, and the SQLite driver sends some in each request. These others
+// read with an argument. Any other pragma with a value can write the file (user_version, application_id).
+const CONNECTION_PRAGMA = /^pragma\s+(?:\w+\s*\.\s*)?(?:foreign_keys|defer_foreign_keys|busy_timeout|synchronous|cache_size|cache_spill|temp_store|mmap_size|case_sensitive_like|ignore_check_constraints|recursive_triggers|reverse_unordered_selects|query_only|read_uncommitted|locking_mode|automatic_index|analysis_limit|trusted_schema|writable_schema|legacy_alter_table)\b\s*(?:=\s*[\w'"-]+|\(\s*[\w'"-]*\s*\))?\s*;?\s*$/i;
+const READ_PRAGMA = /^pragma\s+(?:\w+\s*\.\s*)?(?:table_info|table_xinfo|table_list|index_list|index_info|index_xinfo|foreign_key_list|foreign_key_check|integrity_check|quick_check)\s*\([^();]*\)\s*;?\s*$/i;
+
+function saves(sql) {
+	const text = sql.replace(SAVE_LEAD, '');
+	const open = EXECUTABLE.exec(text)?.[0];
+	if (open) {
+		// What is in the comment and what follows it: both must save nothing.
+		const end = text.indexOf('*/', open.length);
+		return end < 0 || [text.slice(open.length, end), text.slice(end + 2)].some((part) => /[^\s;)]/.test(part) && saves(part));
+	}
 	switch (/^[A-Za-z]+/.exec(text)?.[0].toLowerCase()) {
 		case 'select': return /\binto\s+(?:outfile|dumpfile)\b/i.test(text);
-		case 'show': case 'use': case 'values': case 'begin': case 'start': case 'commit': case 'rollback': case 'savepoint': case 'release': case 'lock': case 'unlock': case 'prepare': case 'deallocate': return false;
+		case 'show': case 'use': case 'values': case 'commit': case 'rollback': case 'savepoint': case 'release': case 'lock': case 'unlock': case 'prepare': case 'deallocate': return false;
+		case 'begin': return !PLAIN_BEGIN.test(txnCode(text).trim());
+		case 'start': return !PLAIN_START.test(txnCode(text).trim());
+		case 'set': return /\b(?:global|persist|persist_only|password)\b/i.test(text) || !PLAIN_SET.test(txnCode(text).trim());
 		case 'explain': case 'describe': case 'desc': return /\banalyze\b/i.test(text);
-		case 'pragma': return text.includes('='); // the object's SQLite
-		case 'set': return /\b(?:global|persist|persist_only|password)\b/i.test(text);
+		case 'pragma': return /[=(]/.test(text) && !CONNECTION_PRAGMA.test(text) && !READ_PRAGMA.test(text);
 		case 'with': return /\b(?:insert|update|delete|replace)\b/i.test(txnCode(text).replace(/\bfor\s+update\b/gi, ''));
 		default: return true;
 	}
 }
+export function savesWhenAcknowledged(sql) {
+	try {
+		return saves(String(sql));
+	} catch {
+		return true; // a regex can overflow on megabytes of escapes, and the server ran the statement
+	}
+}
+
+// A statement of these kinds that the server refused left nothing: MySQL undoes it. A CALL, a compound statement, SET
+// STATEMENT or a kind that is not here can have kept a part.
+const ALL_OR_NOTHING = /^(?:select|insert|update|delete|replace|with|create|alter|drop|truncate|rename|pragma|set(?!\s*(?:statement\b|\/)))\b/i;
+/** Whether a statement that FAILED can have saved something. */
+export function savesWhenFailed(sql) {
+	return savesWhenAcknowledged(sql) && !ALL_OR_NOTHING.test(String(sql).replace(SAVE_LEAD, ''));
+}
+
+/**
+ * #4879: whether the open transaction holds nothing that a COMMIT can save. The bridges call it before a statement goes
+ * out (ok false) and after the server acknowledged it (ok true). It starts false and only a BEGIN makes it true.
+ */
+export function stillClean(clean, sql, ok) {
+	if (!ok) return clean && !savesWhenAcknowledged(sql);
+	if (opensTransaction(sql)) return true;
+	return clean && txnAfter(sql, { open: true, manual: true }).open;
+}
+export const isCommit = (sql) => /^\s*commit\b/i.test(sql);
 
 // #4899: what a statement that answered ok did to the transaction. The same rules as skyphusion_hd_txn_note() and
 // skyphusion_hd_commits() (php/hyperdrive-db.php); tests/a2/txn-state-cases.json is run by both. In doubt it stays open.
@@ -173,7 +218,7 @@ export function serverAnswered(e) {
 export function commitFailure(reply) {
 	const n = Number(reply.errno) || 0;
 	const refused = !reply.timedOut && ((n >= 1000 && n < 2000) || n >= 3000) && !isConnectionFault(reply.error);
-	return { failed: true, error: String(reply.error || 'COMMIT failed'), errno: reply.errno, unknown: !refused };
+	return { failed: true, error: String(reply.error || 'COMMIT failed'), errno: reply.errno, unknown: !refused && !reply.savedNothing };
 }
 
 /** #4877: BEGIN or START TRANSACTION. MySQL commits an open transaction first, so with one open it may save. */
