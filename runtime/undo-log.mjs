@@ -272,11 +272,12 @@ function shortHash(text) {
 	for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
 	return h.toString(16).padStart(8, '0');
 }
-// A signature of sqlite_master (entries and the length of their SQL): any DDL changes it. PRAGMA
+// A signature of sqlite_master (entries, the length of their SQL, and which table each one is on): any DDL changes it.
+// The names are in it because a rename to a name of the same length changes neither count (pagefeather#5188). PRAGMA
 // schema_version would be the direct way, but the object's SQLite refuses it (SQLITE_AUTH).
 function schemaSig(db) {
-	const r = db.exec('SELECT COUNT(*) AS n, TOTAL(LENGTH(sql)) AS l FROM sqlite_master').one();
-	return r.n + ':' + r.l;
+	const r = db.exec('SELECT COUNT(*) AS n, TOTAL(LENGTH(sql)) AS l, GROUP_CONCAT(name || char(1) || tbl_name, char(2)) AS o FROM sqlite_master').one();
+	return r.n + ':' + r.l + ':' + r.o;
 }
 // #684 (measure only): each undo row records the request it was WRITTEN under (_wp_undo.req, copied by the
 // triggers from _wp_undo_state.req, which holds the request now writing), so a recovery can name a row
@@ -493,7 +494,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		if (schemaSig(db) === undoSchemaSig) return;
 		ensureReqCols(db);
 		const tables = [...db.exec("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'").raw()].filter(([name, sql]) => !UNDO_TABLES.has(name) && !/WITHOUT\s+ROWID/i.test(sql || ''));
-		const existing = new Set([...db.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE '\\_wp\\_undo\\_%' ESCAPE '\\'").raw()].map((r) => r[0]));
+		const existing = new Map([...db.exec("SELECT name, tbl_name FROM sqlite_master WHERE type = 'trigger' AND name LIKE '\\_wp\\_undo\\_%' ESCAPE '\\'").raw()]);
 		const want = new Set();
 		const present = new Set([...db.exec('PRAGMA table_info(_wp_undo)').raw()].map(r => r[1]));
 		const when = 'WHEN (SELECT active FROM _wp_undo_state WHERE id = 1) = 1';
@@ -525,10 +526,14 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				}
 				const name = `_wp_undo_${shortHash(table + '\u0000' + body)}_${kind}`;
 				want.add(name);
-				if (!existing.has(name)) db.exec(`CREATE TRIGGER ${name} ${body}`);
+				// pagefeather#5188: SQLite moves a trigger with its table. After RENAME a TO a_old, a_new TO a, the
+				// trigger of this name is on a_old, so the table it is on counts too.
+				if (existing.get(name) === table) continue;
+				if (existing.has(name)) db.exec(`DROP TRIGGER ${name}`);
+				db.exec(`CREATE TRIGGER ${name} ${body}`);
 			}
 		}
-		for (const name of existing) if (!want.has(name)) db.exec(`DROP TRIGGER IF EXISTS ${sqlId(name)}`);
+		for (const name of existing.keys()) if (!want.has(name)) db.exec(`DROP TRIGGER IF EXISTS ${sqlId(name)}`);
 		undoSchemaSig = schemaSig(db);
 	}
 	const undoSeq = (db) => db.exec('SELECT COALESCE(MAX(seq), 0) AS s FROM _wp_undo').one().s;

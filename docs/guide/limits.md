@@ -746,7 +746,7 @@ The driver refuses `CREATE TABLE` with a column such as `pid int PRIMARY KEY REF
 
 ## Renaming a table or an index (#5188)
 
-`RENAME TABLE`, `ALTER TABLE ... RENAME TO` and `RENAME INDEX` work. A foreign key or `CHECK` name that was generated, such as `t_ibfk_1`, follows the table, as in MySQL. These are refused and change nothing: `ALTER TABLE ... RENAME TO` with another change in the same statement (use two statements), a rename into another database, and `RENAME INDEX` of the primary key. On the D1 and Bunny Database options, and on Deno, a rename runs one statement at a time: a stop between two of them can leave it half done.
+`RENAME TABLE`, `ALTER TABLE ... RENAME TO` and `RENAME INDEX` work. A foreign key or `CHECK` name that was generated, such as `t_ibfk_1`, follows the table, as in MySQL. These are refused and change nothing: `ALTER TABLE ... RENAME TO` with another change in the same statement (use two statements), a rename into another database, and `RENAME INDEX` of the primary key. On the D1 and Bunny Database options, and on Deno, a rename runs one statement at a time: a stop between two of them, or a refusal that cannot be seen before the first write (for example a view on a missing table), can leave it half done. After you change the table prefix with a rename, also set `WP_TABLE_PREFIX` in the deployment.
 
 ## A lost write on the built-in database is a whole request (#3177)
 
