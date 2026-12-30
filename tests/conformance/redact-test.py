@@ -334,4 +334,14 @@ for text in ("a" + "\\" * 4173 + "u0041b", "\\" * 71 + '"x' + "\\" * 4 + "n", "\
     at = range(0, len(old[0]), 7)
     ok("#5136 a run of %d backslashes reads as its pairs" % text.count("\\"), pairs_only.pattern != redact._PARSED.pattern and old[0] == new[0]
        and all(old[1](a, b) == new[1](a, b) for a in at for b in (a + 1, a + 2, len(old[0])) if b <= len(old[0])))
+# #5136: a first value that runs into a second key, with no separator. The value of the second key is masked too.
+for text, at in (("passwd=Abc123C:\\ci\\pwd=\\u0041%s end" % V, (0, 1)),
+                 ("passwd=Abc123App\\closed_nonce\t=\t'%s'" % V, (1,)),
+                 ("TOKEN=Abc123vendor\\pkg\\_wpnonce=\r\n%s" % V, (1,)),
+                 # longer than the part that is read around the first mask: the part goes on to white space
+                 ("passwd=Abc123C:\\ci\\pwd=\\u0041%s%s end" % ("z" * 2500, V), (0, 1))):
+    for levels in at:
+        blob = json.dumps({"stdout": text}) if levels else text
+        out = redact.mask_text(blob, ())[0]
+        ok("#5136 the value of a second key that the first mask reaches is masked: %r" % blob, "MadePw" not in out and settled(blob))
 print("%d failing case(s)" % fails); sys.exit(1 if fails else 0)

@@ -61,6 +61,7 @@ import base64
 import bisect
 import functools
 import html
+import itertools
 import json
 import os
 import re
@@ -372,6 +373,11 @@ def _read(s):
 
 
 def secret_spans(s):
+    return list(_secret_spans(s))
+
+
+@functools.lru_cache(maxsize=1)   # mask_text asks again for the text that redact_text just read
+def _secret_spans(s):
     """(start, end) of each part of s that redact_text hides, as places in s itself. For a caller that joins these with the spans of another mask,
     so that neither mask reads a text the other one has cut (tests/ci/failure_text.py)."""
     spans, text = [], s
@@ -385,7 +391,7 @@ def secret_spans(s):
         found = [a for a, b in _read(text) if not _is_mask(text, a, b)]
         if found:
             spans = _join(spans + _places_in(spans, [(min(found), len(text))]))
-    return spans
+    return tuple(spans)
 
 
 def redact_text(s, mask=_stars):
@@ -503,14 +509,12 @@ def _shown_spans(read, source):
     return [source(a, b) for a, b in secret_spans(read) if _still_shown(read, a, b)]
 
 
-def _eaten_spans(read, source):
-    """The places of the source that the shapes find around the eaten keys of the reading `read`."""
+def _windows(read, places):
+    """The parts of read around the places (start, end), which are in order: _BEFORE and _AFTER characters, and on to white space."""
     windows = []
-    for m in _EATEN_KEY.finditer(read):
-        if _MASKED_VALUE.match(read, m.end()):
-            continue   # a second round reads the masked text: no value is left at this key
+    for start, end in places:
         done = windows[-1][1] if windows else 0   # the edges are searched past it only, so each character is read one time
-        a, b = max(0, m.start() - _BEFORE), m.end() + _AFTER
+        a, b = max(0, start - _BEFORE), end + _AFTER
         while a > done and not read[a - 1].isspace():
             a -= 1
         if b > done:
@@ -520,7 +524,14 @@ def _eaten_spans(read, source):
             windows[-1][1] = max(done, b)
         else:
             windows.append([a, b])
-    return [span for a, b in windows for span in _shown_spans(read[a:b], lambda c, d, a=a: source(a + c, a + d))]
+    return windows
+
+
+def _eaten_spans(read, source):
+    """The places of the source that the shapes find around the eaten keys of the reading `read`."""
+    # A second round reads the masked text: at a key with a mask, no value is left.
+    keys = (m.span() for m in _EATEN_KEY.finditer(read) if not _MASKED_VALUE.match(read, m.end()))
+    return [span for a, b in _windows(read, keys) for span in _shown_spans(read[a:b], lambda c, d, a=a: source(a + c, a + d))]
 
 
 def _still_shown(s, a, b):
@@ -577,6 +588,34 @@ def _cut_keeping(s, spans):
     return "".join(out)
 
 
+def _ahead(text, spans, forms):
+    """What the decoded readings find in text outside `spans`, as places of text with those spans cut out. The first mask of a value can run on
+    through a backslash and take a key with it; after the cut, no reading finds the value of that key. So they read the text before the cut too,
+    around each mask that takes a backslash and nowhere else."""
+    found = []
+    for a, b in _windows(text, [(a, b) for a, b in spans if text.find("\\", a, b) >= 0]):
+        values, shapes, _deep = decoded_spans(text[a:b], forms)
+        found += [(a + c, a + d) for c, d in values + shapes]
+    if not found:
+        return []
+    starts = [a for a, _b in spans]
+    cut = list(itertools.accumulate((b - a - 3 for a, b in spans), initial=0))   # how much shorter the text is behind each span
+    out = []
+    for a, b in _join(found):
+        i = bisect.bisect_right(starts, a) - 1
+        if i >= 0:
+            a = max(a, spans[i][1])
+        i += 1
+        while a < b:
+            end = min(b, starts[i]) if i < len(spans) else b
+            if end > a and _still_shown(text, a, end):
+                out.append((a - cut[i], end - cut[i]))
+            if end == b:
+                break
+            a, i = spans[i][1], i + 1
+    return out
+
+
 def mask_text(text, forms):
     """(text, count): the two masks over the text as it stands, then over its decoded readings, until nothing changes. The names of the failure
     summary and of the repeat counts are made with this function, so they are the names of the redacted report. A second round runs only when a
@@ -584,10 +623,12 @@ def mask_text(text, forms):
     total = 0
     for _round in range(PASSES):
         text, n = mask_values(text, forms)   # by value first: a known secret inside a pattern match is gone before the shapes run
+        before = text
         text, k = redact_text(text)
+        ahead = _ahead(before, secret_spans(before), forms) if k else []   # the same places that were just cut
         total += n + k
         values, shapes, _deep = decoded_spans(text, forms)
-        spans = _join(values + shapes)
+        spans = _join(values + shapes + ahead)
         if not spans:
             break
         text = _cut_keeping(text, spans)
