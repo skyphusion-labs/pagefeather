@@ -161,7 +161,7 @@ The set, matching `render_user`:
 - secrets WP_SALT, SPIKE_TOKEN (added by `provisionSite` as secret_text)
 
 The `SKYPHUSION_*` feature gates (object cache, route cache, theme.json cache,
-async email, bootstrap trim, media-write trim) are NOT vars: `index.js` enables
+async email, media-write trim) are NOT vars: `index.js` enables
 each by default unless its var is `"off"`, gated on `PHP_IN_DO=on` + `DB_IN_DO=on`
 + the MEDIA binding being present. So setting those three preconditions turns the
 gates on with no gate var set; the drift test records this.

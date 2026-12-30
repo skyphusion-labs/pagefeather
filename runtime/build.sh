@@ -76,7 +76,6 @@ MU_PLUGINS=(
 	php/url-details-self.php
 	php/real-transactions.php
 	php/ast-cache-stats.php
-	php/woo-bootstrap-trim.php
 	php/media-write-trim.php
 	php/wp-mail-queue.php
 	php/plugin-smtp.php
