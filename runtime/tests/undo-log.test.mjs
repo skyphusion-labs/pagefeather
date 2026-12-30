@@ -437,6 +437,72 @@ test('#4997 a refused read after a delete does not say that nothing was changed'
 	assert.equal(r.loss, 'unknown');
 });
 
+// #4887: a rollback that did not finish proves nothing, whatever failed before it.
+const noRollback = () => ({ transactionSync: () => { throw new Error('database or disk is full: SQLITE_FULL'); } });
+const read = "SELECT v FROM t WHERE v LIKE 'x'";
+const deleteOfAFile = (p) => { p.u.commitPoint(p.db, 'r2-delete'); p.u.r2Mark(p.db); };
+
+test('#4887 a failed read whose rollback throws does not say that nothing was saved', async (t) => {
+	const r = await phpRequest(t, (p) => {
+		deleteOfAFile(p);
+		assert.deepEqual(p.u.txnOp(p.db, p.db.storage, { op: 'begin' }), { ok: true });
+		p.fail(read);
+	}, noRollback);
+	assert.equal(r.loss, 'unknown');
+});
+
+test('#4887 a refused write whose rollback throws does not say that nothing was saved', async (t) => {
+	const r = await phpRequest(t, (p) => {
+		p.u.r2Mark(p.db);
+		run(p.u, p.db, 'WITH one AS (SELECT 1) UPDATE t SET v = v');
+		p.fail("UPDATE t SET v = 'x'", 'string or blob too big: SQLITE_TOOBIG');
+	}, noRollback, refusedWriteBranch);
+	assert.equal(r.loss, 'unknown');
+});
+
+for (const [what, branch] of [['a platform failure', platformBranch], ['a refused read', refusedReadBranch]]) {
+	test(`#4887 with a stranded log ${what} does not say that nothing was saved`, async (t) => {
+		const r = await phpRequest(t, (p) => {
+			p.u.r2Mark(p.db);
+			p.u.closeFailed(new Error('close failed'));
+			p.fail(read, branch === platformBranch ? undefined : 'LIKE or GLOB pattern too complex: SQLITE_ERROR');
+		}, (db) => db.storage, branch);
+		assert.equal(r.loss, 'unknown');
+	});
+}
+
+// With no frame and no file, a rollback can throw and leave the log not stranded.
+for (const [what, branch, sql, error] of [
+	['a failed read', platformBranch, read, undefined],
+	['a refused write', refusedWriteBranch, "UPDATE t SET v = 'x'", 'string or blob too big: SQLITE_TOOBIG'],
+]) {
+	test(`#4887 ${what} whose rollback throws with no frame open does not say that nothing was saved`, async (t) => {
+		let log;
+		const r = await phpRequest(t, (p) => { log = p.u; p.fail(sql, error); }, noRollback, branch);
+		assert.deepEqual([r.loss, log.stranded()], ['unknown', false]);
+	});
+}
+
+test('#4887 control: a failed read with no write and no file says that nothing was saved', async (t) => {
+	const r = await phpRequest(t, (p) => p.fail(read));
+	assert.deepEqual([r.status, r.loss], [503, 'none']);
+});
+
+// A failed close of a PHP transaction holds or forgets it. It does not strand the log.
+for (const op of ['commit', 'rollback']) {
+	test(`#4862 a ${op} whose close fails does not strand the log`, async (t) => {
+		const { db, raw } = site();
+		t.after(() => raw.close());
+		const { u } = isolate();
+		u.arm(db, 'r1');
+		run(u, db, 'INSERT INTO t (v) VALUES (?)', 'a');
+		u.txnOp(db, db.storage, { op: 'begin' });
+		u.commitPoint(db, 'http');
+		assert.equal(u.txnOp(db, noRollback(), { op }).ok, false);
+		assert.equal(u.stranded(), false);
+	});
+}
+
 for (const [what, sql, error] of [
 	['disk full on an UPDATE', "UPDATE t SET v = 'x'", 'database or disk is full: SQLITE_FULL'],
 	['busy on an INSERT', "INSERT INTO t (v) VALUES ('x')", 'database is locked: SQLITE_BUSY'],
