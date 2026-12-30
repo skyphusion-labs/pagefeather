@@ -107,6 +107,25 @@ On a Hyperdrive store (approach A), WooCommerce admin screens and bulk product e
 
 On approach A, one MySQL query may take at most 30 s (`DB_QUERY_TIMEOUT_MS`, default 30,000). Set `DB_QUERY_TIMEOUT_MS` to override it (digits only, 1 to 600,000). `deploy.sh`, `deploy/wfp` (kind a) and one-click render it when it is set. Leave it unset and the 30 s default stands. Past the bound, the query fails as a lost connection, and WordPress shows a database error for that request. A statement that passed the bound and may have saved something (a write, `COMMIT`, or text the engine cannot class) can still have run, so the answer to that request is HTTP 500 with `x-write-loss: unknown`. A read and a session statement such as `SET NAMES` save nothing and do not. `BEGIN` and `START TRANSACTION` do not either, unless a transaction is already open, because MySQL then commits it (#4877). In three full WooCommerce suite runs, no query came near it: the longest requests are thousands of short queries. The bound exists because a query that never answers holds the isolate's PHP lock, and every later request on that isolate is refused with a 503. **What it covers:** a query that never answers in a request that is still running (for example a Hyperdrive hang). **When the client left (#1359, #4407):** a request whose client left no longer keeps the PHP lock without a limit, where the Worker gets the client's signal. A write that was in flight can then have an unknown result ([#4412](https://github.com/skyphusion-labs/pagefeather/issues/4412)). Tested with unit tests, one live check of the pull request build and four load windows on the merged commit ([#4380](https://github.com/skyphusion-labs/pagefeather/issues/4380)), all on a Workers for Platforms test site with Hyperdrive and MySQL 8.0. Not tested live: a standalone Worker, the end of a run by the next request, an end during `COMMIT`, a streamed answer, direct MySQL. The bound and its reasons are in [the deploy README](../../deploy/README.md#when-a-database-query-does-not-answer-1359).
 
+### Autocommit off on the MySQL option (#5027)
+
+On approach A, Hyperdrive resets the database session after each query that is not in a transaction. So `SET autocommit = 0` does not hold on the server. Pagefeather keeps the setting for the request, for `$wpdb` and `mysqli`, and works with transactions in its place.
+
+**What holds:**
+- With autocommit off, Pagefeather sends `START TRANSACTION` before the next query. `ROLLBACK` then removes the writes, and `COMMIT` keeps them. The next query opens a new transaction.
+- `SET autocommit = 1` commits the open transaction.
+- A statement that MySQL commits for (for example `CREATE TABLE`) commits first.
+- A request that ends with no `COMMIT` keeps nothing. The database rolls the transaction back when the connection closes.
+
+**Limits:**
+- `SELECT @@autocommit` still reads 1. Do not use it to test the setting.
+- The value must be a literal (`0`, `1`, `ON`, `OFF`, `TRUE`, `FALSE`). With any other value, for example a variable, Pagefeather does not know the setting. It opens no transaction, so each write is kept at once. A transaction that Pagefeather opened before is committed. Use `BEGIN` if you need a rollback.
+- Pagefeather does not see a `COMMIT` or a `CREATE TABLE` inside a stored procedure or a prepared statement. The writes after it are kept at once.
+- A transaction holds one database connection until it ends.
+- If the connection is lost in a transaction, each later query in that request fails.
+
+A site that never turns autocommit off sends the same queries as before. Tested against MySQL 8.4 with a test stand-in that resets the session as Hyperdrive does. Not tested through a live Hyperdrive.
+
 ### A request can wait behind a canceled MySQL run (#4407)
 
 On the MySQL option (approach A), if a client disconnects and the run

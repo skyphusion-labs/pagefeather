@@ -37,12 +37,14 @@ if ( ! function_exists( 'skyphusion_worker_call' ) ) {
  * The transaction state of this request, for every door to the database (wpdb, the mysqli object, the DDL path): it
  * follows the statements that answered ok (#4892). `open`: START TRANSACTION or BEGIN. `manual`: autocommit is off.
  * When in doubt it stays open: hd_calc_found_rows() then sends no BEGIN, and a BEGIN too many commits the open one.
- * A failed statement and a lost connection change nothing; the COMMIT or ROLLBACK that follows closes it.
+ * A failed statement and a lost connection change nothing; the COMMIT or ROLLBACK that follows closes it (but see
+ * skyphusion_hd_call() for autocommit off). `ours`: the open transaction is one the drop-in opened because autocommit is off (#5027).
  */
 function &skyphusion_hd_txn() {
 	static $state = array(
 		'open'   => false,
 		'manual' => false,
+		'ours'   => false,
 	);
 	return $state;
 }
@@ -178,8 +180,62 @@ function skyphusion_hd_commits( $sql ) {
 	return 1 === preg_match( '~^(?>' . SKYPHUSION_HD_LEAD . ')' . $forms . '~is', $sql );
 }
 
-/** One statement on the Worker bridge: {ok, columns, rows} or {ok, affected, insert_id} or {ok: false, error, errno}. */
+/** A statement MySQL ends the open transaction for. Wider than skyphusion_hd_commits(): used only with autocommit off (#5027). */
+function skyphusion_hd_ends_tx( $sql ) {
+	return skyphusion_hd_commits( $sql ) || 1 === preg_match( '~^(?>' . SKYPHUSION_HD_LEAD . ')(?:grant|revoke|flush|reset|(?:analyze|optimize|repair)' . SKYPHUSION_HD_GAP . '(?:(?:local|no_write_to_binlog)' . SKYPHUSION_HD_GAP . ')?tables?)\b~is', $sql );
+}
+
+/**
+ * #5027: autocommit off. Hyperdrive resets the session after each statement, so the SET does not hold, and a write is committed
+ * at once. A transaction does hold, so the drop-in opens one before the next statement, and sends the COMMIT that MySQL itself
+ * would do: before a statement that ends a transaction, and when autocommit is turned on again. A request that ends with no
+ * COMMIT leaves the transaction to the database, which rolls it back when the connection closes. A statement in it is never
+ * sent again on a new connection: the Worker sees START TRANSACTION (mysql-lean-bridge.js, #1178). Sites that keep
+ * autocommit on send what they sent before. `manual` = 'doubt' (a value that is not a literal) opens nothing: a later
+ * COMMIT might never come, and the writes would be lost with no error.
+ */
 function skyphusion_hd_call( $sql ) {
+	$state = &skyphusion_hd_txn();
+	if ( true === $state['manual'] ) {
+		// Does this statement end our transaction? A COMMIT goes first, so the Worker still sees the transaction while it is
+		// sent: if the connection is lost there, nothing after it is sent (mysql-lean-bridge.js).
+		$commit = $state['open'] && $state['ours'] && skyphusion_hd_ends_tx( $sql );
+		if ( $state['open'] && preg_match( '~^(?>' . SKYPHUSION_HD_LEAD . ')set\b~is', $sql ) ) {
+			$before = $state;
+			skyphusion_hd_txn_note( $sql ); // Parse only: what would autocommit be after this SET?
+			$after = $state['manual'];
+			$state = $before;
+			// SET autocommit = 1 commits, as in MySQL. The session of our transaction never had autocommit off, so the SET itself
+			// would commit nothing. A value that is not a literal may turn it on too: commit what we opened, so no write is lost.
+			$commit = false === $after || ( 'doubt' === $after && $state['ours'] );
+		}
+		if ( $commit ) {
+			$reply = skyphusion_hd_send( 'COMMIT' );
+			if ( empty( $reply['ok'] ) ) {
+				return $reply;
+			}
+		}
+		if ( ! $state['open'] && ! skyphusion_hd_ends_tx( $sql ) && ! preg_match( '~^(?>' . SKYPHUSION_HD_LEAD . ')(?:begin|start|commit|rollback|set|use|show|lock|unlock)\b~is', $sql ) ) {
+			$begin = skyphusion_hd_send( 'START TRANSACTION' );
+			if ( empty( $begin['ok'] ) ) {
+				return $begin; // The statement is not sent: on its own it would be committed at once.
+			}
+			$state['ours'] = true;
+		}
+	}
+	$reply = skyphusion_hd_send( $sql );
+	// A deadlock rolls the whole transaction back (1213): the next statement opens a new one.
+	if ( empty( $reply['ok'] ) && true === $state['manual'] && 1213 === (int) ( $reply['errno'] ?? 0 ) ) {
+		$state['open'] = false;
+	}
+	if ( ! $state['open'] || preg_match( '~^(?>' . SKYPHUSION_HD_LEAD . ')(?:begin|start)\b~is', $sql ) ) {
+		$state['ours'] = false;
+	}
+	return $reply;
+}
+
+/** One statement on the Worker bridge: {ok, columns, rows} or {ok, affected, insert_id} or {ok: false, error, errno}. */
+function skyphusion_hd_send( $sql ) {
 	// Every door to the database ends here (wpdb::query, the userland mysqli, the DDL path): a statement that is not a read
 	// drops what php/reserved-stock-batch.php read earlier in this request (#1825).
 	if ( function_exists( 'skyphusion_reserved_stock_note' ) ) {
