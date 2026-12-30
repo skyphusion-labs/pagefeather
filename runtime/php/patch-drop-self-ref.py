@@ -4,7 +4,7 @@
 # SQLite deletes the rows before it drops a table, and a RESTRICT key of the table on itself then refuses the drop.
 # MySQL drops the table. The driver writes NO ACTION as RESTRICT, so this is every such key without CASCADE. The patch
 # first empties the key columns (or points each row at itself where they are NOT NULL). It also drops the children
-# before the parents when one statement names both, as MySQL accepts any order.
+# before the parents when one statement names both, as MySQL accepts any order. A name twice is refused (1066).
 #
 # On a database with no transaction a written row stays, so an UPDATE must have a DROP after it that nothing refuses:
 #   - one UPDATE for all the keys of a table, directly before the DROP of that table;
@@ -18,6 +18,18 @@ START = "\t\tif ( ! $pf_temporary ) {\n\t\t\t$this->pf_keep( $pf_names );\n\t\t}
 ORDER = "\t\t\t$queries[] = 'DROP ' . implode( ' ', $parts );\n"
 SEND = "\t\tif ( ! $pf_temporary ) {\n\t\t\t$this->pf_list_begin();\n\t\t}\n\t\tforeach ( $queries as $query ) {\n\t\t\t$this->pf_write( $query );\n\t\t}\n"
 END = "\tprivate function execute_drop_table_statement( WP_Parser_Node $node ): void {\n"
+
+# A name twice is refused as MySQL does, before any write. Both would take one place in the drop order.
+UNIQUE = (
+    "\t\t$pf_seen = array(); // pagefeather#5189: MySQL error 1066. SQLite matches table names without case.\n"
+    "\t\tforeach ( $pf_names as $pf_name ) {\n"
+    "\t\t\tif ( isset( $pf_seen[ strtolower( $pf_name ) ] ) ) {\n"
+    "\t\t\t\t$pf_text = \"Not unique table/alias: '$pf_name'\";\n"
+    "\t\t\t\tthrow $this->new_driver_exception( 'SQLSTATE[42000]: Syntax error or access violation: 1066 ' . $pf_text, '42000', null, array( '42000', 1066, $pf_text ) );\n"
+    "\t\t\t}\n"
+    "\t\t\t$pf_seen[ strtolower( $pf_name ) ] = true;\n"
+    "\t\t}\n"
+)
 
 METHOD = """\t/**
 	 * pagefeather#5189: what a DROP TABLE needs first, read before the catalog rows go.
@@ -135,7 +147,7 @@ METHOD = """\t/**
 
 def patch(source):
     edits = [
-        (START, START + "\t\tlist( $pf_before, $pf_order ) = $pf_temporary ? array( array(), array() ) : $this->pf_before_drop( $pf_names ); // pagefeather#5189\n\t\t$pf_updates                   = array();\n"),
+        (START, UNIQUE + START + "\t\tlist( $pf_before, $pf_order ) = $pf_temporary ? array( array(), array() ) : $this->pf_before_drop( $pf_names ); // pagefeather#5189\n\t\t$pf_updates                   = array();\n"),
         (ORDER, "\t\t\t$pf_name = strtolower( $this->unquote_sqlite_identifier( $this->translate( $table_ref ) ) );\n\t\t\t$pf_at   = $pf_order[ $pf_name ] ?? count( $pf_order ) + count( $queries );\n\t\t\tif ( isset( $pf_before[ $pf_name ] ) ) {\n\t\t\t\t$pf_updates[ $pf_at ] = $pf_before[ $pf_name ];\n\t\t\t}\n\t\t\t$queries[ $pf_at ] = 'DROP ' . implode( ' ', $parts );\n"),
         (SEND, "\t\tksort( $queries );\n" + SEND.replace("$query ) {\n", "$pf_at => $query ) {\n\t\t\tif ( isset( $pf_updates[ $pf_at ] ) ) {\n\t\t\t\t$this->pf_write( $pf_updates[ $pf_at ] );\n\t\t\t}\n")),
         (END, END),
