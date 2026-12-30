@@ -3337,6 +3337,8 @@ function recoveryMedia(cf, sourceBucket) {
   fkLines.push(...[
     { sql: 'INSERT INTO "wp_par" ("code") VALUES (?)', params: ['a'] },
     { sql: 'INSERT INTO "wp_chi" ("code") VALUES (?)', params: ['a'] },
+    { sql: 'CREATE INDEX wp_chi__code ON wp_chi (code)' },
+    { sql: 'CREATE TRIGGER wp_chi__t AFTER INSERT ON wp_chi BEGIN SELECT 1; END' },
     { sql: 'CREATE UNIQUE INDEX wp_par__code ON wp_par (code)' },
   ].map((line) => JSON.stringify(line)));
   fkEnd.rows += 2;
@@ -3362,9 +3364,28 @@ function recoveryMedia(cf, sourceBucket) {
       if (r.sql) fkDb.prepare(r.sql).run(...(r.params || []));
     }
   } catch (e) { fkError = e.message; }
+  const fkMade = fkSent.trimEnd().split('\n').map((line) => (line ? JSON.parse(line).sql || '' : ''));
+  const fkLastRow = fkMade.findLastIndex((sql) => sql.startsWith('INSERT'));
+  ok('#5135 the plain index and the trigger stay after the rows',
+    ['CREATE INDEX', 'CREATE TRIGGER'].every((kind) => fkMade.findIndex((sql) => sql.startsWith(kind)) > fkLastRow));
   ok('#5135 an old backup with a foreign key on a UNIQUE index sends the index before the rows, and keeps the file',
     fkRestore.code === 0 && fkSent && !fkError && fkDb.prepare('SELECT COUNT(*) AS n FROM wp_chi').get().n === 1
       && readFileSync(join(fkArchive, 'database')).equals(fkData), fkError || fkRestore.thrown?.message || fkRestore.err);
+  // #5135: the reorder stops at the end record, so an index line behind it is still refused.
+  const afterEnd = Buffer.concat([fkData, Buffer.from(JSON.stringify({ sql: 'CREATE UNIQUE INDEX late ON wp_par (code)' }) + '\n')]);
+  writeFileSync(join(fkArchive, 'database'), afterEnd);
+  Object.assign(fkManifest.database, { bytes: afterEnd.length, sha256: createHash('sha256').update(afterEnd).digest('hex') });
+  writeFileSync(join(fkArchive, 'manifest.json'), JSON.stringify(fkManifest));
+  let lateSent = '';
+  const lateRestore = await go(['restore', 'late-line', '--from', fkArchive, '--token-file', join(work, 'late-line.token'), '--keep-source'], cf, { extra: {
+    siteFetchImpl: async (url, init) => {
+      if (url.endsWith('/_dbcounts')) return Response.json({ rows: {} });
+      lateSent += init.body;
+      return Response.json({ ok: true, rows: { wp_posts: 1, wp_options: 0, wp_users: 0, wp_par: 1, wp_chi: 1 } });
+    },
+  } });
+  ok('#5135 an index line after the end record is refused', lateRestore.code !== 0 && !lateSent
+    && /unexpected trailing records/.test(lateRestore.thrown?.message || lateRestore.err), lateRestore.thrown?.message || lateRestore.err);
   // #5084: a backup without the mark whose rows hold a whole number beyond 2^53 - 1 restores, with a warning.
   const bigRestore = async (name, value, mark) => {
     const big = join(work, `${name}-archive`);

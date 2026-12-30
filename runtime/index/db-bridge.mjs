@@ -324,7 +324,7 @@ const DUMP_PAGE = 500;
 // numbers of a row are SQL literals in its INSERT, and the end line says so (ints: "exact"). A REAL keeps a point
 // or an exponent, so that it stays a REAL. 9e999 is too large for a double, and SQLite reads it as infinity.
 function realLiteral(v) {
-	const text = String(v);
+	const text = Object.is(v, -0) ? '-0.0' : String(v); // String(-0) is "0"
 	return /[.e]/.test(text) ? text : `${text}.0`;
 }
 // One result column for one table column: SQLite in a Durable Object allows 100 columns in a result. A text value

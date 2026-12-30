@@ -637,8 +637,8 @@ test('#4869 /_dbexport sends the per-table counts only when ?counts=1 asks, so o
 		await Promise.all(waits);
 		return JSON.parse(text.trimEnd().split('\n').pop());
 	};
-	assert.deepEqual(await end(''), { end: true, rows: 0 });
-	assert.deepEqual(await end('?counts=1'), { end: true, rows: 0, counts: { a: 0 } });
+	assert.deepEqual(await end(''), { end: true, rows: 0, ints: 'exact' });
+	assert.deepEqual(await end('?counts=1'), { end: true, rows: 0, counts: { a: 0 }, ints: 'exact' });
 });
 
 test('#4869 /_dbcounts keeps a table named __proto__, so a restore can compare it with the backup', async () => {

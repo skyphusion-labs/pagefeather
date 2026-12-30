@@ -209,7 +209,9 @@ rows = [{"sql": 'INSERT INTO "wp_par" ("id","code") VALUES (?,?)', "params": [i,
 rows += [{"sql": 'INSERT INTO "wp_chi" ("id","code") VALUES (?,?)', "params": [i, "c%d" % (i % 20)]} for i in range(40)]
 # Many UNIQUE indexes: the parts still obey the limit.
 late = ["CREATE UNIQUE INDEX wp_par__code%d ON wp_par (code)" % i for i in range(200)]
-records = [{"sql": s} for s in tables] + rows + [{"sql": s} for s in late] + [{"end": True, "rows": len(rows)}]
+others = ["CREATE INDEX wp_chi__code ON wp_chi (code)",
+          "CREATE TRIGGER wp_chi__t AFTER INSERT ON wp_chi BEGIN SELECT 1; END"]
+records = [{"sql": s} for s in tables] + rows + [{"sql": s} for s in others + late] + [{"end": True, "rows": len(rows)}]
 old = "".join(json.dumps(r) + "\n" for r in records).encode()
 for limit in (1 << 20, 1500):
     m.s3 = lambda *a, **k: (200, old)
@@ -220,6 +222,9 @@ for limit in (1 << 20, 1500):
     body, parts = ready
     assert body == old, "the stored bytes are what the restore read"
     assert all(len(p) <= limit for p in parts)
+    made = [json.loads(l).get("sql", "") for p in parts for l in p.splitlines()]
+    last = max(i for i, s in enumerate(made) if s.startswith("INSERT"))
+    assert all(made.index(s) > last for s in others), "the plain index and the trigger stay after the rows"
     db = sqlite3.connect(":memory:", isolation_level=None)
     db.execute("PRAGMA foreign_keys=ON")
     for part in parts:
@@ -231,7 +236,7 @@ for limit in (1 << 20, 1500):
         db.execute("COMMIT")
     n = [db.execute(q).fetchone()[0] for q in ("SELECT COUNT(*) FROM wp_par", "SELECT COUNT(*) FROM wp_chi",
          "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND sql IS NOT NULL")]
-    assert n == [20, 40, 200] and not db.execute("PRAGMA foreign_key_check").fetchall(), n
+    assert n == [20, 40, 201] and not db.execute("PRAGMA foreign_key_check").fetchall(), n
     print("loaded", len(parts))
 new = "".join(json.dumps(r) + "\n" for r in [records[0], records[1], {"sql": late[0]}] + rows + [records[-1]]).encode()
 assert m.unique_first(new) == new, "a dump in the new order is sent as it is"

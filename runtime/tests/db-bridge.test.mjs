@@ -332,7 +332,7 @@ test('#5084 64-bit integers and infinite REALs come back exactly, one result col
 	src.db.exec('CREATE TABLE ids (id INTEGER PRIMARY KEY, v)');
 	src.db.exec('CREATE TABLE strict_ids (id INTEGER PRIMARY KEY, n INTEGER) STRICT');
 	const values = ['1234567890123456789', '1234567890123456790', '9223372036854775807', '-9223372036854775808', '9007199254740993',
-		'1e18', '9e999', '-9e999', '0.1', '5.0', '-2.5e-300', "'i12'", "'t'", "''", "'12'", 'NULL', "x'00ff'"];
+		'1e18', '9e999', '-9e999', '0.1', '5.0', '-2.5e-300', "'i12'", "'t'", "''", "'12'", 'NULL', "x'00ff'", '-0.0'];
 	values.forEach((v, i) => src.db.exec(`INSERT INTO ids VALUES (${i}, ${v})`));
 	src.db.exec('INSERT INTO ids VALUES (1234567890123456789, 1), (1234567890123456790, 2)'); // two ids that round to one
 	src.db.exec('INSERT INTO strict_ids VALUES (1, 9223372036854775807)');
@@ -356,6 +356,7 @@ test('#5084 64-bit integers and infinite REALs come back exactly, one result col
 	for (const [table, cols] of [['ids', ['id', 'v']], ['strict_ids', ['id', 'n']], ['wide', wide]]) assert.deepEqual(read(dst, table, cols), read(src, table, cols), table);
 	assert.equal(dst.raw.prepare('SELECT CAST(v AS TEXT) AS v FROM ids WHERE id = 2').get().v, '9223372036854775807');
 	assert.deepEqual(dst.raw.prepare('SELECT v > 1.7976931348623157e308 AS hi FROM ids WHERE id = 6').get().hi, 1, 'infinity, not NULL');
+	assert.ok(Object.is(dst.raw.prepare('SELECT v FROM ids WHERE id = ?').get(values.indexOf('-0.0')).v, -0), 'the sign of -0.0 stays');
 	// From D1, which gives its rows through JSON: an infinite REAL is null there.
 	src.db.exec = exec;
 	const DB = { prepare: (sql) => ({ bind: (...p) => ({ raw: async () => {
@@ -378,6 +379,7 @@ test('#5135 a foreign key on a separate UNIQUE index: the dump puts the index be
 	src.db.exec('CREATE TABLE wp_chi (id INTEGER PRIMARY KEY, code TEXT NOT NULL REFERENCES wp_par (code))');
 	src.db.exec('CREATE UNIQUE INDEX wp_par__code ON wp_par (code)');
 	src.db.exec('CREATE INDEX wp_chi__code ON wp_chi (code)');
+	src.db.exec('CREATE TRIGGER wp_chi__t AFTER INSERT ON wp_chi BEGIN SELECT 1; END');
 	src.db.exec("INSERT INTO wp_par VALUES (1, 'a'), (2, 'b')");
 	src.db.exec("INSERT INTO wp_chi VALUES (1, 'a'), (2, 'a'), (3, 'b')");
 	const dbState = createDbState(); dbState.sqlDb = src.db;
@@ -388,7 +390,8 @@ test('#5135 a foreign key on a separate UNIQUE index: the dump puts the index be
 	const at = (re) => lines.findIndex((l) => re.test(JSON.parse(l).sql || ''));
 	assert.ok(at(/^CREATE UNIQUE INDEX/) > at(/^CREATE TABLE wp_chi/), 'after every table');
 	assert.ok(at(/^CREATE UNIQUE INDEX/) < at(/^INSERT INTO/), 'before every row');
-	assert.ok(at(/^CREATE INDEX/) > at(/^INSERT INTO "wp_chi"/), 'an index that is not UNIQUE stays after the rows');
+	const lastRow = lines.findLastIndex((l) => /^INSERT INTO/.test(JSON.parse(l).sql || ''));
+	for (const re of [/^CREATE INDEX/, /^CREATE TRIGGER/]) assert.ok(at(re) > lastRow, `${re} stays after the rows`);
 	for (const size of [lines.length, 2]) {
 		const to = fakeSql();
 		for (let i = 0; i < lines.length; i += size) {
