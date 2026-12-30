@@ -69,7 +69,18 @@ function handOff(origin, ctx, runAt) {
 	if (rt.bootPromise && rt.bootOrigin !== origin) dropRuntimeIdle();
 	return (rt.bootPromise ??= boot(origin, ctx));
 }
+// #5013: a boot that throws ends what it holds for the next boot (bootSteps sets failed.run).
 export async function boot(origin, ctx) {
+	const failed = {};
+	try {
+		return await bootSteps(origin, ctx, failed);
+	} catch (e) {
+		failed.run?.();
+		throw e;
+	}
+}
+
+async function bootSteps(origin, ctx, failed) {
 	const { rt, lfs, packs, stats, ledger, reuseActive, dropRuntime, remoteOn, handleMessage } = ctx;
 	const { wasmModule, loader, siteZip, opcacheZip, OPCACHE_BOOT, OPCACHE_REMOTE, SITE_REMOTE } = ctx.assets;
 	// #603 (B): this boot's generation and origin are captured SYNCHRONOUSLY, before any await: a request that
@@ -124,6 +135,19 @@ export async function boot(origin, ctx) {
 	const inst0 = reuseActive() ? new Promise((ok) => { instDone = ok; }) : null;
 	if (inst0) rt.instantiating = inst0;
 	const instEnd = () => { if (inst0) { if (rt.instantiating === inst0) rt.instantiating = null; instDone(); } };
+	// #5013: every throw from here to instEnd() below comes here. The next boot must not wait for this one. The memory
+	// taken from the spare is not offered as it is: with no runtime yet, nothing holds it and it is collected. A runtime
+	// that exists goes the usual way of a dropped one, which drains its calls before the memory can be the spare.
+	let built = null;
+	failed.run = () => {
+		instEnd();
+		const queued = inst0 && built !== null;
+		if (queued) {
+			rt.droppedAtSerial.set(built, serial);
+			rt.retirer.retire(built, true);
+		}
+		if (reuse) console.log(JSON.stringify({ m: 'mem-reuse', bootFailed: LEDGER_MIB(reuse.buffer.byteLength), runtime: queued ? 'queued' : built ? 'held' : 'none' }));
+	};
 	// #724 review, finding 4, test seam: BOOT_TEST_DELAY_AT=instantiate waits here, after the spare was taken
 	if (bootTestDelayMs(ctx.env) && bootTestDelayAt(ctx.env) === 'instantiate') await new Promise((ok) => setTimeout(ok, bootTestDelayMs(ctx.env)));
 	const t0 = Date.now();
@@ -159,6 +183,7 @@ export async function boot(origin, ctx) {
 	// #1195: PHP_SELF as stock front controllers set it (SCRIPT_NAME . PATH_INFO), so an unknown path stays a 404.
 	installPhpSelf(php);
 	rt.lastBootedPhp = php;
+	built = php;
 	rt.runtimeBootBytes = php[__private__dont__use].HEAPU8.length; // #603 (A): what this runtime starts from
 	if (instMemory) rt.memOf.set(php, instMemory); // #598: the memory the spare keeps at release
 	ledger.register(php, serial, instMemory); // #394: retired runtimes stay countable while alive, with their real memory
@@ -514,8 +539,9 @@ export async function boot(origin, ctx) {
 	}
 
 	const tCheck1 = Date.now(); // #1022 E2: after the self-check
-	const bootEpoch = ctx.runEpoch;
-	php.onMessage((raw) => (bootEpoch === ctx.runEpoch ? handleMessage(raw, bootEpoch) : RUN_ENDED_REPLY)); // bd1201 (#1571): a run ended by the lock gets only refusals
+	// #5013: the run number from the start of the boot. The lock can end the run while the boot waits; a number read here
+	// would be the next run's.
+	php.onMessage((raw) => (runAt === ctx.runEpoch ? handleMessage(raw, runAt) : RUN_ENDED_REPLY)); // bd1201 (#1571): a run ended by the lock gets only refusals
 
 	// The handler sends any existing file whose spelled path does not end in .php as a static file. A path is a file
 	// for it only under the file's own name, so a spelling the file system forgives never yields PHP source
@@ -530,6 +556,7 @@ export async function boot(origin, ctx) {
 		getFileNotFoundAction: () => ({ type: 'internal-redirect', uri: '/index.php' }),
 	});
 	instEnd();
+	failed.run = null;
 	if (gen !== rt.bootGen) {
 		if (reuseActive()) {
 			// #724 review, finding 4: superseded after instantiation (it may hold the spare). It retires through the

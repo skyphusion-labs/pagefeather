@@ -15,7 +15,7 @@ test('a drop at the start of a request releases at once ONLY with reuse on (flag
 });
 
 test('boot() waits only with reuse or the gate on (flag off: no added await, as main)', () => {
-	const f = fn('async function boot(origin, ctx) {');
+	const f = fn('async function bootSteps(origin, ctx, failed) {');
 	assert.match(f, /if \(reuseActive\(\) \|\| gateSettings\(ctx\.env\)\.on\) \{\n(\t\t\/\/[^\n]*\n)*\t\tawait null;/, 'boot() awaits with both flags off');
 	// and nothing before that guard awaits
 	assert.ok(!/await /.test(f.slice(0, f.indexOf('if (reuseActive() || gateSettings(ctx.env).on) {'))), 'an await before the guard');

@@ -92,7 +92,7 @@ test('index.js: every drop retires synchronously, and every PHP run reaps in its
 	// A boot that finished after a drop: with reuse off it is queued, never released on the spot (a caller may still use
 	// it). With reuse on (#724 review, finding 4) its callers are handed the current runtime instead, so nothing runs
 	// on it, and it is released at once (its memory comes back as the offer).
-	const late = code.slice(code.indexOf('if (gen !== rt.bootGen) {', code.indexOf('async function boot(origin, ctx) {')), code.indexOf('return { php, handler,'));
+	const late = code.slice(code.indexOf('if (gen !== rt.bootGen) {', code.indexOf('async function bootSteps(origin, ctx, failed) {')), code.indexOf('return { php, handler,'));
 	assert.match(late, /if \(reuseActive\(\)\) \{[\s\S]*?rt\.retirer\.retire\(php, true\);\n\t+rt\.retirer\.releaseNow\(php\);\n\t+return handOff\(origin, ctx, runAt\);\n\t+\}\n(\t+\/\/[^\n]*\n)*\t+rt\.retirer\.retire\(php, true\);\n\t\}/, 'a boot that finished after a drop is queued (reuse off), or released and handed off (reuse on)');
 	assert.ok(!/dropAndRelease/.test(code), 'the continuation-based release is gone');
 	// #3294: /_evict KEEPS the runtime (abort resets the object, not the isolate; a drop there left its memory resident).
