@@ -55,6 +55,15 @@ redact.b64_alignments = lambda v: set()               # mutant: the 3-alignment 
 f4 = scan.control()
 redact.b64_alignments = real_al2
 ok("the control goes RED when the base64 alignment layer is removed (a 7-byte and a 6-byte user:value are named)", any("value-basic-b64-user7" in x for x in f4) and any("value-basic-b64-user6" in x for x in f4))
+# #4770: the control has its own canaries for the decoded names of a repeats file, so a dead decode or a dead refusal cannot pass it.
+real_dn = scan.decoded_names
+scan.decoded_names = lambda text: []                  # mutant: no name is read
+f8, rc8 = scan.control(), scan.main(["control"])
+scan.decoded_names = lambda text: real_dn(text) or []   # mutant: a name that cannot be decoded is no finding
+f9, rc9 = scan.control(), scan.main(["control"])
+scan.decoded_names = real_dn
+ok("the control goes RED when no name of a repeats file is decoded", rc8 == 3 and any("repeats-value.json" in x for x in f8) and any("repeats-shape.json" in x for x in f8))
+ok("the control goes RED when a name that cannot be decoded is no finding", rc9 == 3 and any("repeats-bad.json" in x for x in f9))
 d = tempfile.mkdtemp(prefix="scan-test-")
 try:
     open(os.path.join(d, "a.log"), "w").write("leak SECRETvalue_123456 here\n")
