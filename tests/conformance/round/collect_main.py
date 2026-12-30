@@ -77,13 +77,13 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
                                         "body": "COLLECT stopped with code %s%s%s. A round may be open; the again job dispatches the next pass in about 13 minutes, and the chain goes on until a pass closes the round.\n" % (code, (" at box " + sub) if sub else "", "" if status is None else ", HTTP status %d" % status)}]})
         print("COLLECT STOPPED %s%s%s" % (code, (" box " + sub) if sub else "", "" if status is None else " http_status=%d" % status))
         return 1
-    try:
-        write_out(out_dir, out)
-    except ValueError as e:
-        if str(e) != "OUT_SUMMARY":
-            raise
-        R.drop_summary(out)
-        write_out(out_dir, out)
+    while True:   # each turn drops one optional part that the check refuses
+        try:
+            write_out(out_dir, out)
+            break
+        except ValueError as e:
+            if not R.drop_refused(out, str(e)):
+                raise
     print("COLLECT %s tag %s codes %s rows %d issues %d" % (out["status"], out["tag"], ",".join(out["codes"]) or "-", len(out["rows"]), len(out["issues"])))
     for line in kept_lines:
         print(line)

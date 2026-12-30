@@ -163,13 +163,14 @@ def _keep_outbox(store, run_id, out, close):
     deliver keeps nothing. A failed write never holds the round: this pass still delivers, and it is red."""
     if not R.deliverable(out):
         return
-    try:
-        R.validate_out(out)
-    except ValueError as e:
-        if str(e) != "OUT_SUMMARY":
-            out["codes"].append("OUTBOX_WRITE")
-            return
-        R.drop_summary(out)
+    while True:   # each turn drops one optional part that the check refuses
+        try:
+            R.validate_out(out)
+            break
+        except ValueError as e:
+            if not R.drop_refused(out, str(e)):
+                out["codes"].append("OUTBOX_WRITE")
+                return
     out["outbox"] = run_id
     try:
         store.put_outbox(run_id, out, 0, close)

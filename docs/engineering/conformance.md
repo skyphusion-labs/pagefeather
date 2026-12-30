@@ -271,7 +271,9 @@ A results PR can create `docs/results/where/<tag>.md`. It shows for each tier, b
 - Only a probe request with 10 or more queries counts. The file states how many there were, and how many of them p50 and p90 are made from. It says so when a number is fewer than 10.
 - A probe that reads 0 ms gives no millisecond value. With SQLite in the object (b-dosql) the clock of the object does not move during a query, so 64 queries read 0 ms. That is not a measurement. Such a site reads `not measured` for p50 and p90. Its probe count still shows.
 - A value that cannot be read shows `not measured`. These values do not change a verdict, the end of a box or an exit code.
-- The probe has the operator token of the wp site, in its environment only. It sends it to that site only, follows no redirect, and runs no suite code.
+- The probe gets the operator token of the wp site on stdin, not in argv or the environment. It sends it to that site only, follows no redirect, and runs no suite code. Code that runs as root on the box can still read the memory of a process.
+- The first probe sends 11 home page requests before the suite starts. Thus the first suite request meets a warm runtime.
+- Suite code can write on the box. Only lines of the exact probe shape go into the record, so a forged line can change a number here, and nothing else. A value that the artifact check refuses is dropped, and the round keeps its rows, its verdict and its results PR.
 - A round that writes no results PR writes no file. The values stay in the round state.
 
 ## Latency run files (#2995)

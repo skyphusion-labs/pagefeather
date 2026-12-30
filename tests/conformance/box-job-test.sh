@@ -2099,7 +2099,7 @@ mutate "$here/box-job.sh" "$T/m/r22.sh" 'start_clean   # RV-1629c N2' 'export PE
 start_clean   # RV-1629c N2'
 ok "MUTANT a PERF_HEADERS export added: the R22 assertion goes red" "$(grep -v '^[[:space:]]*#' "$T/m/r22.sh" | grep -q PERF_HEADERS && echo 0 || echo 1)"
 
-echo "-- #4939: the location probe is the third process that gets the operator token"
+echo "-- #4939: the location probe is the third process that gets the operator token, on stdin"
 wherebody() {  # wherebody <root> <probe rc> [script]: the real where_probe_first and where_probe_run (extracted), python3 stubbed
   local r=$1
   { fn "${3:-$here/box-job.sh}" where_probe_run; fn "${3:-$here/box-job.sh}" where_probe_first; } > "$r/where.src"
@@ -2108,16 +2108,28 @@ wherebody() {  # wherebody <root> <probe rc> [script]: the real where_probe_firs
 SUB=s; SITE_WP=cq7k2mpw01d; SITE_KIND=a; C=tests/conformance
 site_secrets() { APW=PWplanted99xyz; STOK=TOKplanted88abc; addval "\$APW"; addval "\$STOK"; }
 tmo() { shift; "\$@"; }
-python3() { printf '%s\n' "\$*" >> "\$BOX_ROOT/where.argv"; echo "pwset=\${ADMIN_PASSWORD:+yes} tok=\${SPIKE_TOKEN:-none}" >> "\$BOX_ROOT/where.env"; return $2; }
+python3() { local got=; IFS= read -r got; printf '%s\n' "\$*" >> "\$BOX_ROOT/where.argv"; echo "pwset=\${ADMIN_PASSWORD:+yes} stdin=\$got env=\$(env | grep -c TOKplanted88abc)" >> "\$BOX_ROOT/where.env"; return $2; }
+exec < /dev/null
 where_probe_first; where_probe_run after
-echo "after=\${SPIKE_TOKEN:+LEAKED}" > "\$BOX_ROOT/after.env"
+{ for v in \$(compgen -v); do [ "\$v" = _ ] || case \${!v-} in *TOKplanted88abc*) echo "\$v";; esac; done; echo end; } > "\$BOX_ROOT/after.env"   # no variable of the job holds the token
 unset -f python3
 job_verdict
 EOT
 }
 R=$T/wh-ok; mkroot "$R" "$here"; mysql_creds "$R"; wherebody "$R" 0; run "$R" "$here/box-job.sh" SITE_KIND=a
 ok "where probe: both phases run python3 -I where_probe.py with the site of the job" "$([ "$(grep -c -- '-I tests/conformance/where_probe.py --kind a --site cq7k2mpw01d --sub s --phase' "$R/where.argv")" = 2 ] && echo 0 || echo 1)"
-ok "where probe: the token is in the environment, not in argv, with no admin password, and does not outlive the probe" "$([ "$(grep -c '^pwset= tok=TOKplanted88abc$' "$R/where.env")" = 2 ] && ! grep -q TOKplanted88abc "$R/where.argv" && [ "$(cat "$R/after.env")" = 'after=' ] && echo 0 || echo 1)"
+wheretok() { [ "$(grep -c '^pwset= stdin=TOKplanted88abc env=0$' "$1/where.env")" = 2 ] && ! grep -q TOKplanted88abc "$1/where.argv" && [ "$(cat "$1/after.env")" = end ]; }
+ok "where probe: the token is on stdin, not in argv or the environment, with no admin password, and in no variable after the probe" "$(wheretok "$R" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/wh1.sh" 'local APW STOK; site_secrets "$SITE_WP"
+  [ -n "$STOK" ]' 'local APW STOK; site_secrets "$SITE_WP"; export STOK
+  [ -n "$STOK" ]'
+R3=$T/wh-m1; mkroot "$R3" "$here"; mysql_creds "$R3"; wherebody "$R3" 0 "$T/m/wh1.sh"; run "$R3" "$T/m/wh1.sh" SITE_KIND=a
+ok "MUTANT the token exported: the token check goes red" "$(wheretok "$R3" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/wh2.sh" 'local APW STOK; site_secrets "$SITE_WP"
+  [ -n "$STOK" ]' 'local APW; site_secrets "$SITE_WP"
+  [ -n "$STOK" ]'
+R4=$T/wh-m2; mkroot "$R4" "$here"; mysql_creds "$R4"; wherebody "$R4" 0 "$T/m/wh2.sh"; run "$R4" "$T/m/wh2.sh" SITE_KIND=a
+ok "MUTANT the token in a global: the token check goes red" "$(wheretok "$R4" && echo 1 || echo 0)"
 R2=$T/wh-fail; mkroot "$R2" "$here"; mysql_creds "$R2"; wherebody "$R2" 124; run "$R2" "$here/box-job.sh" SITE_KIND=a
 ok "where probe: a probe that fails or times out does not change the job verdict" "$(cmp -s "$R2/rc" "$R/rc" && cmp -s "$R2/jobfail.txt" "$R/jobfail.txt" && ! grep -q where "$R2/jobfail.txt" && grep -q 'where probe after: not measured' "$R2/out/job.log" && echo 0 || echo 1)"
 

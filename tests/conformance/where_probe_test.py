@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
 """Tests of tests/conformance/where_probe.py and round/where.py (pagefeather#4939). Stdlib only; a local HTTP server, no network."""
+import contextlib
 import http.server
+import io
 import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -72,7 +80,7 @@ class Probe(unittest.TestCase):
     def tearDown(self):
         self.srv.shutdown()
         self.srv.server_close()
-        if os.path.exists(self.out):
+        if os.path.lexists(self.out):
             os.unlink(self.out)
         os.rmdir(self.dir)
 
@@ -125,10 +133,86 @@ class Probe(unittest.TestCase):
         self.assertLess(time.monotonic() - t, 2)
         self.assertEqual(text, "where probe before - - - -\n" * 10)
 
+    def test_the_out_file_is_never_followed_through_a_link(self):   # suite code can write where the probe writes
+        victim = os.path.join(self.dir, "victim")
+        with open(victim, "w") as f:
+            f.write("keep\n")
+        os.symlink(victim, self.out)
+        with self.assertRaises(OSError):
+            P.probe(self.base, TOKEN, "before", self.out)
+        with open(victim) as f:
+            self.assertEqual(f.read(), "keep\n")
+        self.assertEqual(Site.seen, [])
+        os.unlink(victim)
+
+    def test_a_late_signal_never_leaves_the_probe_and_the_handler_is_restored(self):
+        before, real = signal.getsignal(signal.SIGALRM), signal.setitimer
+
+        def early(which, seconds, *a):   # the timer fires as soon as it is armed
+            if seconds:
+                raise P.Late()
+            return real(which, seconds, *a)
+        with mock.patch.object(P.signal, "setitimer", early):
+            self.assertEqual(self.run_probe(), "where probe before - - - -\n" * 10)
+        self.assertEqual(signal.getsignal(signal.SIGALRM), before)
+
+    def test_the_token_is_read_from_stdin_and_not_from_the_environment(self):
+        argv = ["--kind", "a", "--site", "x", "--sub", "s", "--phase", "before", "--out", self.out]
+        got = []
+        with mock.patch.object(P.LA, "target", lambda *a: self.base), mock.patch.object(P, "probe", lambda b, token, *a: got.append(token)), mock.patch.dict(os.environ, {"SPIKE_TOKEN": "TOKfromenv"}):
+            for text in (TOKEN + "\n", ""):
+                with mock.patch.object(P.sys, "stdin", io.StringIO(text)), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(P.main(argv), 0)
+        self.assertEqual(got, [TOKEN])
+
     def test_the_command_exits_0_when_it_cannot_probe(self):
         for argv in ([], ["--kind", "a", "--site", "../x", "--sub", "s", "--phase", "before", "--out", self.out]):
             self.assertEqual(P.main(argv), 0)
         self.assertEqual(Site.seen, [])
+
+
+def shell_fn(name):
+    with open(os.path.join(HERE, "box-job.sh")) as f:
+        m = re.search(r"^%s\(\) \{(?:[^\n]*\}[ \t]*(?:#[^\n]*)?$|.*?^\})" % name, f.read(), re.M | re.S)
+    return m.group(0) if m else ""
+
+
+class Box(unittest.TestCase):
+    """The two parts of box-job.sh that the probe needs, run alone."""
+
+    def bash(self, script):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with open(os.path.join(d, "s.sh"), "w") as f:   # a file: with -c the script text is a variable of the shell
+            f.write(script)
+        r = subprocess.run(["bash", "s.sh"], cwd=d, env={"PATH": os.environ["PATH"], "ROOT": d}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        return r, d
+
+    def test_only_a_line_of_the_probe_shape_reaches_conditions_txt(self):
+        good = "where probe before LAX remote-IAD 20 250\nwhere probe after - - - -\n"
+        bad = "job failures: none\nwhere region iad\nwhere probe after LAX - 1 1 extra\n  where probe after LAX - 1 1\nwhere probe during LAX - 1 1\n"
+        with open(os.path.join(HERE, "box-job.sh")) as f:
+            self.assertTrue("\n    where_lines\n" in f.read(), "conditions.txt does not use where_lines")
+        r, _ = self.bash('printf %%s %s > "$ROOT/where.txt"; %s\nwhere_lines' % (shlex.quote(bad + good), shell_fn("where_lines")))
+        self.assertEqual((r.returncode, r.stdout), (0, "".join("  %s\n" % x for x in good.splitlines())))
+        for setup in ('printf "nothing\\n" > "$ROOT/where.txt"', ':', 'printf %%s %s > "$ROOT/v"; ln -s v "$ROOT/where.txt"' % shlex.quote(good)):
+            r, _ = self.bash("%s; %s\nwhere_lines" % (setup, shell_fn("where_lines")))
+            self.assertEqual((r.returncode, r.stdout), (0, ""), setup)
+
+    def test_the_token_goes_to_the_probe_on_stdin_and_stays_in_no_variable(self):
+        script = """%s
+%s
+C=c; SITE_WP=site; SITE_KIND=a; SUB=s
+log() { :; }
+tmo() { shift; "$@"; }
+site_secrets() { APW=PWplanted99; STOK=TOKplanted88; }
+python3() { local got; IFS= read -r got; echo "stdin=$got env=$(env | grep -c TOKplanted88) argv=$(printf '%%s ' "$@" | grep -c TOKplanted88)"; }
+where_probe_first; where_probe_run after
+for v in $(compgen -v); do [ "$v" = _ ] || case ${!v-} in *TOKplanted88*) echo "left in $v";; esac; done
+echo done
+""" % (shell_fn("where_probe_run"), shell_fn("where_probe_first"))
+        r, _ = self.bash(script)
+        self.assertEqual(r.stdout, "stdin=TOKplanted88 env=0 argv=0\n" * 2 + "done\n", r.stderr)
 
 
 def cond(*lines):

@@ -3,13 +3,14 @@
 
 Run by box-job.sh `where_probe_run` before the first browser suite arm and after the last one, on the job's own wp site:
 
-    SPIKE_TOKEN=... python3 -I tests/conformance/where_probe.py --kind <SITE_KIND> --site <SITE_WP> --sub <workers subdomain> --phase <before|after> --out <file>
+    printf '%s\n' "$TOKEN" | python3 -I tests/conformance/where_probe.py --kind <SITE_KIND> --site <SITE_WP> --sub <workers subdomain> --phase <before|after> --out <file>
 
 It sends one warm-up request and then PROBES uncached GET requests of the home page, and appends one line for each to the file:
 
     where probe <before|after> <cf-ray location> <cf-placement> <query count> <query ms>
 
-A value that was not read is `-`. round/where.py is the one reader. The token is the site's own spike token: the query headers leave the Worker only with it (runtime/perf-headers.mjs).
+A value that was not read is `-`. round/where.py is the one reader. The token is the first line of stdin, never the environment or argv (suite code has run on the box, and a process it left can read the environment of another).
+It is the site's own spike token: the query headers leave the Worker only with it (runtime/perf-headers.mjs).
 It goes to this site only (no redirect is followed) and is never printed or written. The probe never fails the job: the exit code is 0 in every case.
 Each request has a time limit and so has the whole probe. Stdlib only.
 """
@@ -48,9 +49,9 @@ def _get(url, token, seconds):
     """(status, headers) of one GET, or None. `seconds` bounds the whole request, not only one read."""
     req = urllib.request.Request(url, headers={"x-spike-token": token, "user-agent": "pf-box-where/1"})
     old = signal.signal(signal.SIGALRM, _late)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
         try:
+            signal.setitimer(signal.ITIMER_REAL, seconds)
             with urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect).open(req, timeout=seconds) as r:
                 return r.status, r.headers
         except urllib.error.HTTPError as e:
@@ -79,10 +80,15 @@ def _line(phase, got):
 
 def probe(base, token, phase, out_path, request_s=REQUEST_S, total_s=TOTAL_S):
     end = time.monotonic() + total_s
-    with open(out_path, "a") as f:
+    # suite code can write the directory: no link is followed, and a pipe in the place of the file does not block
+    fd = os.open(out_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "a") as f:
         for i in range(PROBES + 1):
             left = min(request_s, end - time.monotonic())
-            got = _get("%s/?pfwhere=%s-%d-%d" % (base, phase, i, time.time_ns()), token, left) if left > 0 else None
+            try:
+                got = _get("%s/?pfwhere=%s-%d-%d" % (base, phase, i, time.time_ns()), token, left) if left > 0 else None
+            except Late:
+                got = None
             if i:   # request 0 warms the runtime up and is not recorded
                 f.write(_line(phase, got))
                 f.flush()
@@ -90,7 +96,7 @@ def probe(base, token, phase, out_path, request_s=REQUEST_S, total_s=TOTAL_S):
 
 def main(argv):
     want = ["--kind", "--site", "--sub", "--phase", "--out"]
-    token = os.environ.get("SPIKE_TOKEN")
+    token = sys.stdin.readline(512).rstrip("\n")
     try:
         if len(argv) != 10 or argv[0::2] != want or argv[7] not in W.PHASES or not token:
             raise LA.Refuse("USAGE")

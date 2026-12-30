@@ -383,6 +383,24 @@ def drop_summary(out):
     out["codes"].append("SUMMARY_OUT")
 
 
+def drop_where(out):
+    """pagefeather#4939: the where values are reported only. One that the check refuses is dropped: it never costs the outbox or the results PR."""
+    del out["where"]
+    out["codes"].append("WHERE_OUT")
+    print("COLLECT where dropped: its values did not pass the check")
+
+
+def drop_refused(out, code):
+    """True when the refusal `code` of validate_out names a part that can be dropped, and it is dropped now."""
+    if code == "OUT_SUMMARY" and "SUMMARY_OUT" not in out["codes"]:
+        drop_summary(out)
+    elif code == "OUT_WHERE" and "where" in out:
+        drop_where(out)
+    else:
+        return False
+    return True
+
+
 def validate_out(obj):
     """The artifact is data. Every field is re-checked by a fixed schema; any odd byte refuses the whole artifact (fixed code, no echo)."""
     if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed", "latency", "where", "failures", "summary", "verdict", "saved_verdict", "outbox", "kept_issues", "newer"}:
