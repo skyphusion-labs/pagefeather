@@ -34,6 +34,8 @@ __stub() {
         "tfr site apply "*) # an apply writes the data_hold, build and config_hash it is given, as the entry resource does
           local a h="" k; k=$(grep -c '^tfr site apply' "$CALLS")
           [ "${APPLY_FAIL:-0}" != "$k" ] || [ "${APPLY_FAIL_KEEPS:-}" != 1 ] || return 1
+          # MARK2_LOST: the second mark fails. RBREC_LOST: the rollback record apply fails. Neither writes.
+          case "$k:$*" in 1:*) ;; *"config_hash= "*|*"config_hash=") [ -z "${MARK2_LOST:-}" ] || return 1 ;; *"build=build-A -var config_hash=hash-A"*) [ -z "${RBREC_LOST:-}" ] || return 1 ;; esac
           for a in "$@"; do case "$a" in data_hold=*) h=${a#data_hold=} ;; build=*) printf '%s' "${a#build=}" > "$D/ebuild" ;; config_hash=*) printf '%s' "${a#config_hash=}" > "$D/ehash" ;; esac; done
           printf '%s' "$h" > "$D/state"; printf '%s' "$h" > "$D/map"; ev "apply$k"; [ "${APPLY_FAIL:-0}" != "$k" ] || return 1 ;;
       esac; return ;;
@@ -57,11 +59,12 @@ __stub() {
 curl() { echo 200; }
 H
 for n in $(grep -hoE '^[a-z_0-9]+\(\)' "$WFP/lib.sh" "$WFP/kind-a.sh" "$WFP/../lib/remote-packs.sh" "$WFP/../lib/provider.sh" "$SITE" | tr -d '()' | sort -u); do
-  case "$n" in update_one_inner|update_hold_same|update_mark_before_upload|restore_one|update_upload_reasons) continue ;; esac
+  case "$n" in update_one_inner|update_hold_same|update_mark_before_upload|update_mark_again|restore_one|update_upload_reasons) continue ;; esac
   printf '%s() { __stub %s "$@"; }\n' "$n" "$n"
 done
 awk '/^update_hold_same\(\)/,/^}/' "$SITE"
 awk '/^update_mark_before_upload\(\)/,/^}/' "$SITE"
+awk '/^update_mark_again\(\)/,/^}/' "$SITE"
 awk '/^restore_one\(\)/,/^}/' "$SITE"
 awk '/^update_upload_reasons\(\)/,/^}/' "$WFP/lib.sh"
 printf '%s\n' "$body"
@@ -187,6 +190,28 @@ ok "a partial restore and a failed rollback upload: the hold record apply keeps 
 NEXT=1 run CMD=restore_one
 ok "...site restore clears the hold and writes the empty hash back (rc $RC)" "$([ "$RC" = 0 ] && [ ! -s "$d/map" ] && [ "$(ent)" = build-A/ ] && echo 1 || echo 0)"
 again_uploads "...after that restore"
+
+# The record apply writes the new build and hash, and exits non-zero (#5089 recheck). The run rolls back. The second run is
+# from the NEW tree: it must upload, or a message of the first run must name the command that does.
+new_uploads() { # new_uploads <label> [VAR=value ...]
+  local label=$1; shift
+  NEXT=1 run TREE=build-B HASH=hash-B "$@"
+  ok "$label: the next plain update from the new tree uploads (rc $RC)" "$([ "$RC" = 0 ] && [ "$(n '^upload$')" = 1 ] && [ "$(says 'upload build build-B')" = 1 ] && [ "$(ent)" = build-B/hash-B ] && echo 1 || echo 0)"
+}
+for k in b-dosql a; do
+  run KIND_T=$k APPLY_FAIL=2 RBREC_LOST=1
+  ok "kind $k: record apply fails, rollback record apply fails: the text is true (rc $RC)" "$([ "$(says 'may keep no config hash')" = 1 ] && [ "$(ent)" = build-A/ ] && echo 1 || echo 0)"
+  new_uploads "kind $k: record apply and rollback record apply fail" KIND_T=$k
+  run KIND_T=$k APPLY_FAIL=2 HOLD_ON=rbupload; : > "$d/map"
+  new_uploads "kind $k: record apply fails, hold before the rollback record apply" KIND_T=$k
+  run KIND_T=$k APPLY_FAIL=2 MARK2_LOST=1
+  ok "kind $k: the second mark fails: the rollback still runs and the command is named (rc $RC)" "$([ "$(n '^upload$')" = 2 ] && [ "$(says 'could NOT be marked again')" = 1 ] && [ "$(says 'FORCE_UPLOAD=1 deploy/wfp/site update shop')" = 1 ] && echo 1 || echo 0)"
+  new_uploads "kind $k: record apply and second mark fail" KIND_T=$k
+  run KIND_T=$k APPLY_FAIL=2 MARK2_LOST=1 RBREC_LOST=1
+  ok "kind $k: second mark and rollback record apply fail: no claim that the next update uploads (rc $RC)" "$([ "$(says 'the site map entry can name build build-B while the old code runs. From the tree that you want live, run: FORCE_UPLOAD=1')" = 1 ] && [ "$(says 'keeps no config hash')$(says 'may keep no config hash')" = 00 ] && echo 1 || echo 0)"
+  run KIND_T=$k APPLY_FAIL=2 MARK2_LOST=1 HOLD_ON=rbupload
+  ok "kind $k: second mark fails, then a hold: the stop names the new build and the command (rc $RC)" "$([ "$(says 'the site map entry can name build build-B. From the tree that you want live, run: FORCE_UPLOAD=1')" = 1 ] && [ "$(says 'keeps no config hash')" = 0 ] && echo 1 || echo 0)"
+done
 
 # What the stops say.
 run APPLY_FAIL=2 HOLD_ON=apply2

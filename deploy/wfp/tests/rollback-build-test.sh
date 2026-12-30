@@ -62,7 +62,7 @@ check "build_dosql fails when build.sh fails, with set -e off" "$r" 1
 check "  and opcache.sh did not run on the half-built tree" "$([ -e "$B/build/opcache-ran" ] && echo ran || echo no)" no
 
 # The update itself: update_one_inner, cut out of the site file, with stand-ins.
-eval "$(sed -n '/^update_hold_same() {/,/^}/p;/^update_mark_before_upload() {/,/^}/p;/^update_one_inner() {/,/^}/p;/^need_ws() {/,/^}/p;/^ws_enter() {/,/^}/p;/^ocv_install() {/,/^}/p' "$SITE")"
+eval "$(sed -n '/^update_hold_same() {/,/^}/p;/^update_mark_before_upload() {/,/^}/p;/^update_mark_again() {/,/^}/p;/^update_one_inner() {/,/^}/p;/^need_ws() {/,/^}/p;/^ws_enter() {/,/^}/p;/^ocv_install() {/,/^}/p' "$SITE")"
 type update_one_inner >/dev/null 2>&1 || { echo "FAIL update_one_inner was not found in $SITE"; exit 1; }
 cat > "$T/wrangler" <<'SH'
 #!/bin/bash
