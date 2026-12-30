@@ -34,14 +34,19 @@ Every docs/results.md row whose Id starts with `<tag> limit ` is read. Its bold 
 `**N of T ok, W write-loss, R resets**`. The block is a table of those rows, so the README holds no number that
 docs/results.md does not.
 
-The README holds one conformance table (#4731). A canary or nightly run has no block of its own: its rows stay in
-docs/results.md and the README does not change.
+The README holds one conformance table (#4731). A canary or nightly run has no block of its own and changes no cell: its
+rows stay in docs/results.md. One exception (#4793): the block starts with a dated line for each setup and suite where a
+canary that is newer than the table has a failed name that the baseline does not list. The newest such canary is named.
+The line goes when the table holds a result of that setup and suite that is as new. It is made from the canary row
+(`mode canary`, box and SITE_KIND) and its name list, with the list rules below. So there is no line for a canary of the
+same day as the table result, for one with no name list that adds up to the row, or for a name that could not be read.
 
 The failure column counts failed tests by name (#4731). The list of a cell is the section for its site kind and suite in docs/results/failures/<round tag>.md (the round
 and the job come from the box, its plan letter and SITE_KIND of the row's command; a list has one section per job, so it does not say which box of that job it came from), and
 tests/ci/name_baseline.py compares it with tests/ci/name_baseline.json: by design, known, unstable and new. A list counts only when the row states its own unexpected count (a
 median row does not) and the names plus unreadable equal it. A counted round that the baseline was pinned from is named under the table. A cell with failed tests and no such list reads "no name list" and keeps the
 classes of its row. A row for two suites has no list for either. A list or a baseline that the strict readers refuse exits 2.
+An EMPTY list file is not refused here: it reads as no list. `failure_rows.py --check-repo` refuses it.
 
 The classification link is the first raw-run directory (`docs/results-raw/<dir>/`) cited by a row the table
 used: the newest tag's rows first, then earlier tags, newest first. A stock row's folder is not used while another row of a listed run cites one (#4731). The failing test names are linked too (#3215): a round's rows name their box (`box cq7k2mw-b01`), and the newest round whose file
@@ -85,10 +90,12 @@ RAN_OF = re.compile(r"^\*\*(\d+) of (\d+) expected, (\d+) unexpected\*\*")
 RAN_UN = re.compile(r"^\*\*(\d+) expected, (\d+) unexpected(?:, (\d+) skipped)? of (\d+)\.?\*\*")
 RAN_MED = re.compile(r"^\*\*median (\d+(?:\.\d+)?) of (\d+) over (\d+) runs \((\d+) to (\d+)\)\.?\*\*")
 STOP = re.compile(r"^\*\*(STOP|NOT RUN)")
+STOP_SEEN = re.compile(r"^\*\*(?:STOP|NOT RUN)[^*]*?\b(\d+) unexpected of \d+ seen\b")
 ISSUE = re.compile(r"#(\d{3,5})\b")
 REPO = "https://github.com/skyphusion-labs/pagefeather/issues/"
 REGION = re.compile(r"(, Azure) ([a-z]+[0-9]*)(?=\))")   # "Azure eastus2)" at the end of a plan cell (#4731)
 ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+SMALL_ID = re.compile(r"^(?:[a-z0-9]+(?:-[a-z0-9]+)*) (.+) (wp|wc|wc-api)$")
 
 
 def setup_of(plan):
@@ -207,12 +214,14 @@ OURS_RE = re.compile(r"(?:(\d+) |All (\d+) are )?OURS\b(?!-new)")
 
 
 def unexpected_of(result):
-    """The unexpected count a result cell states, 0 when it states none (a STOP row)."""
+    """The unexpected count a result cell states, 0 when it states none. A STOP or NOT RUN row can state the failures it saw (#4768)."""
     m = RAN_OF.match(result)
     if m:
         return int(m.group(3))
-    m = RAN_UN.match(result)
-    return int(m.group(2)) if m else 0
+    m = RAN_UN.match(result) or STOP_SEEN.match(result)
+    if not m:
+        return 0
+    return int(m.group(1) if m.re is STOP_SEEN else m.group(2))
 
 
 def classified_of(txt):
@@ -260,8 +269,8 @@ def notes(rows, skip_issues=(), count_unclassified=True):
     return "; ".join(parts) if parts else "none"
 
 
-def name_counts(row, suite, failures_dir, baseline):
-    """(round tag, counts by class of the names that failed in the run of `row`), or None when the run has no committed list. `baseline` is a function that loads it once."""
+def listed_names(row, suite, failures_dir, baseline):
+    """(round tag, the names that failed in the run of `row` by class), or None when the run has no committed list. `baseline` is a function that loads it once."""
     box, site = ROW_BOX.search(row["command"]), ROW_KIND.search(row["command"])
     kind = FR._JOB.get((box.group(2), site.group(1))) if box and site else None
     if failures_dir is None or kind is None:
@@ -285,9 +294,50 @@ def name_counts(row, suite, failures_dir, baseline):
     # A list that does not add up to its row is not the list of that run (a second box of the same kind, for example).
     if sec is None or sec["state"] != FR.READ or len(sec["names"]) + sec["unreadable"] != unexpected_of(row["result"]):
         return None
-    got = NB.compare(baseline(), kind, suite, sec["state"], sec["names"], sec["unreadable"])
+    return box.group(1), NB.compare(baseline(), kind, suite, sec["state"], sec["names"], sec["unreadable"])
+
+
+def name_counts(row, suite, failures_dir, baseline):
+    """listed_names as the words of a failure cell."""
+    found = listed_names(row, suite, failures_dir, baseline)
+    if found is None:
+        return None
+    tag, got = found
     text = "%d by design, %d known, %d unstable, %d new" % tuple(len(got[k]) for k in ("by_design", "known", "unstable", "new"))
-    return box.group(1), text + (", %d with no readable name" % got["unreadable"] if got["unreadable"] else "")
+    return tag, text + (", %d with no readable name" % got["unreadable"] if got["unreadable"] else "")
+
+
+def kind_of(row):
+    """The job kind of the box of a row ("p-approach-a"), or None."""
+    box, site = ROW_BOX.search(row["command"]), ROW_KIND.search(row["command"])
+    return FR._JOB.get((box.group(2), site.group(1))) if box and site else None
+
+
+def small_rounds(results_text):
+    """The suite rows of every small round (mode canary), in file order. A row that does not have this shape is not one."""
+    for line in results_text.splitlines():
+        c = cells(line) if line.startswith("| ") and "mode canary" in line else None
+        m = SMALL_ID.match(c[0]) if c else None
+        days = ISO_DATE.findall(c[2]) if m else []
+        if days:
+            yield {"tier": m.group(1), "suite": m.group(2), "date": days[-1], "command": " | ".join(c[4:-1]), "result": c[-1]}
+
+
+def newer_names(results_text, shown, failures_dir, baseline):
+    """One line for each setup and suite where a small round that is newer than the table has a failed name that the baseline does not list (#4793).
+    `shown` holds (job kind, suite, date) of every counted cell of the table. The newest such round is named. It goes when the table holds a newer result."""
+    found = {}
+    for row in small_rounds(results_text):
+        kind, suite = kind_of(row), row["suite"]
+        dates = [d for k, s, d in shown if s == suite and k == kind] or [d for _k, s, d in shown if s == suite]
+        if kind is None or (dates and row["date"] <= max(dates)):
+            continue
+        names = listed_names(row, suite, failures_dir, baseline)
+        if names and names[1]["new"] and ((kind, suite) not in found or row["date"] >= found[(kind, suite)][0]):
+            found[(kind, suite)] = (row["date"], row["tier"], SUITES.index(suite), names[0], cell(row["result"]), len(names[1]["new"]))
+    return ["On %s the small round `%s` measured %s at %s on %s, with %s that the [pinned baseline](tests/ci/name_baseline.json) does not list ([names](docs/results/failures/%s.md))."
+            % (day, tag, tier, ran, SUITE_NAMES[SUITES[i]], "1 failed test" if n == 1 else "%d failed tests" % n, tag)
+            for day, tier, i, tag, ran, n in sorted(found.values())]
 
 
 def failure_cell(picks, by, chosen, tags, failures_dir, baseline):
@@ -339,6 +389,7 @@ def build(results_text, tags, failures_dir=None, baseline_path=BASELINE):
     dated = False                       # any cell carries its date
     counted = set()                     # the round tags of the lists behind the name counts
     loaded = []
+    shown = []                          # (job kind, suite, date) of every counted cell: what a small round is newer than (#4793)
 
     def baseline():
         if not loaded:
@@ -390,6 +441,7 @@ def build(results_text, tags, failures_dir=None, baseline_path=BASELINE):
         if where:
             regions.append("%s: %s" % (names[p], where))
         dates = {s: date_of(picks[s]) for s in picks if by[s] != "not measured"}
+        shown += [(kind_of(picks[s]), s, day) for s, day in dates.items()]
         newest = max(dates.values(), default="not measured")   # the Measured column, so a row with only old results does not look new
         for s, day in dates.items():   # after the totals are read: a date is a label, not part of the count
             if day < newest:
@@ -446,7 +498,8 @@ def build(results_text, tags, failures_dir=None, baseline_path=BASELINE):
                + (" Why each test failed: [classification](%s)." % raw if raw else "")
                + (" Which tests failed: %s." % ", ".join(["[failing tests](docs/results/failures/%s.md)" % fail_tag]
                                                          + ["[failing tests of %s](docs/results/failures/%s.md)" % (t, t) for t in sorted(counted - {fail_tag})]) if fail_tag else ""))
-    return "\n".join(out) + "\n"
+    lines = newer_names(results_text, shown, failures_dir, baseline)
+    return "\n".join([line + "\n" for line in lines] + out) + "\n"
 
 
 def build_limit(results_text, tag):
