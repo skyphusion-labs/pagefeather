@@ -375,7 +375,8 @@ def bunny_value(item):
         case "text":
             return item["value"]
         case "blob":
-            return base64.b64decode(item["base64"], validate=True)
+            # The pipeline protocol can send base64 without its padding.
+            return base64.b64decode(item["base64"] + "=" * (-len(item["base64"]) % 4), validate=True)
     raise ValueError("unknown value type in Bunny export")
 
 
@@ -392,17 +393,30 @@ def copy_bunny_table(pipeline, con, table):
     if not primary:
         raise ValueError(f"{table}: could not find a stable key for exporting Bunny rows")
     keys = ",".join(map(quoted, primary))
-    insert = f"INSERT INTO {name} ({column_sql}) VALUES ({','.join('?' for _ in columns)})"
-    cursor = []
+    # A JSON string cannot hold bytes that are not UTF-8, so TEXT comes as its bytes, with a flag (#5166).
+    selected = ",".join(f"typeof({c})='text',CASE WHEN typeof({c})='text' THEN CAST({c} AS BLOB) ELSE {c} END"
+                        for c in (quoted(key) for key in primary + [col[1] for col in columns]))
+    value = "CASE WHEN ? THEN CAST(? AS TEXT) ELSE ? END"
+    insert = f"INSERT INTO {name} ({column_sql}) VALUES ({','.join(value for _ in columns)})"
+    marks, cursor = [], []
     received = 0
     expected = bunny_value(pipeline((f"SELECT COUNT(*) FROM {name}",))[0][0][0])
     while True:
-        where = f"WHERE ({keys}) > ({','.join('?' for _ in cursor)})" if cursor else ""
-        page = pipeline(((f"SELECT {keys},{column_sql} FROM {name} {where} ORDER BY {keys} LIMIT 100", cursor),))[0]
+        where = f"WHERE ({keys}) > ({','.join(marks)})" if cursor else ""
+        page = pipeline(((f"SELECT {selected} FROM {name} {where} ORDER BY {keys} LIMIT 100", cursor),))[0]
         if not page:
             break
-        con.executemany(insert, ([bunny_value(field) for field in row[len(primary):]] for row in page))
-        last = page[-1][:len(primary)]
+        rows = []
+        for row in page:
+            params = []
+            for flag, field in zip(row[2 * len(primary)::2], row[2 * len(primary) + 1::2]):
+                data = bunny_value(field)
+                params += (bunny_value(flag), data, data)
+            rows.append(params)
+        con.executemany(insert, rows)
+        last = page[-1][1:2 * len(primary):2]
+        # The unary plus keeps CAST from giving the other side of the comparison a TEXT affinity.
+        marks = ["+CAST(? AS TEXT)" if bunny_value(flag) else "?" for flag in page[-1][0:2 * len(primary):2]]
         if last == cursor:
             raise ValueError(f"{table}: Bunny export cursor did not advance")
         cursor = last

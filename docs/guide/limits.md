@@ -899,11 +899,13 @@ The move from the built-in database to MySQL compares row counts. It has no per-
 
 The export of the built-in database (`/_dbexport`) and of D1 keeps the bytes of a TEXT value that is not valid UTF-8. Its line holds `CAST(? AS TEXT)` with the bytes. These tools still do not keep such a value:
 
-- The copy of the built-in database to MySQL (`/_mysqlexport`) puts another character in place of each bad byte, and gives no message.
+- The copy of the built-in database to MySQL (`/_mysqlexport`, and the snapshot mode of `dosql-to-mysqldump.py`) stops and names the table and the column. A MySQL `utf8mb4` column cannot hold such bytes.
 - `dbmove-file.py from-sqlite` stops with an error.
 - An older `options-diff.py` can report no change when two such values have the same length.
 
 The export stops when a table name, a column name or a default text holds such bytes.
+
+The copy out of a Bunny Database keeps the bytes of a TEXT value. This was tested with a stand-in, not with a Bunny Database.
 
 The export reads a row with such a value, or with a stored U+FFFD, a second time, so a table with many of them takes longer. When rows of the D1 database change between the two reads, the export can stop; run it again.
 

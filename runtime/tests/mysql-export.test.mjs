@@ -89,6 +89,16 @@ test('refusals: an unknown or internal table, and a bad after or limit, are a 40
 	assert.equal(ok.headers.get('cache-control'), 'private, no-store');
 });
 
+test('#5166 a TEXT value that is not UTF-8 stops the export and names table, column and rowid; a stored U+FFFD passes', async () => {
+	const d = new DatabaseSync(':memory:');
+	d.exec("CREATE TABLE wp_t (id INTEGER PRIMARY KEY, a TEXT, b TEXT) STRICT; INSERT INTO wp_t VALUES (1, 'x\uFFFD', 'y'), (7, 'ok', CAST(x'41C3' AS TEXT))");
+	const q = adapter(d);
+	assert.deepEqual(exportPage(q, { table: 'wp_t', limit: 1 }).rows, [[1, 'x\uFFFD', 'y']]);
+	const res = exportRequest(q, new URL('https://x/_mysqlexport?table=wp_t&after=1'));
+	assert.equal(res.status, 400);
+	assert.match((await res.json()).error, /^table wp_t, column b, rowid 7: a TEXT value is not valid UTF-8/);
+});
+
 test('index.js serves /_mysqlexport only in the object, behind the spike-token gate, from raw SQL', () => {
 	const src = engineSrc();
 	assert.ok(src.includes("import { exportRequest } from '../mysql-export.mjs';"));

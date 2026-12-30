@@ -98,6 +98,7 @@ INSERT INTO wp_skyph_cache_versions VALUES (7);
         self.token = TOKEN
         self.rename_col = False
         self.seen = []
+        self.refuse = None
         src = self
 
         class H(BaseHTTPRequestHandler):
@@ -112,6 +113,10 @@ INSERT INTO wp_skyph_cache_versions VALUES (7);
                 if self.headers.get("x-spike-token") != src.token or u.path != "/_mysqlexport":
                     self.send_response(403); self.end_headers(); return
                 db = src.db
+                if src.refuse and q.get("table"):
+                    b = json.dumps({"ok": False, "error": src.refuse}).encode()
+                    self.send_response(400); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
+                    return
                 names = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
                 if q.get("stats") == "1":
                     src.stats_calls += 1
@@ -354,6 +359,19 @@ defect("no-native-ddl", lacks_table, "wp_plugin_t")
 def big(s):
     s.db.execute("INSERT INTO wp_empty VALUES (9007199254740993)"); s.db.commit()
 defect("M4-integer-beyond-2^53", big, "integer")
+
+# pagefeather#5166: a TEXT value that is not UTF-8 stops with the table and the column.
+defect("refused-by-the-export", lambda s: setattr(s, "refuse", "table wp_posts, column post_title, rowid 3: a TEXT value is not valid UTF-8"), "table wp_posts, column post_title, rowid 3")
+snap = os.path.join(W, "snapshot.sqlite")
+db = sqlite3.connect(snap)
+db.executescript("CREATE TABLE wp_options (option_id INTEGER PRIMARY KEY, option_name TEXT, option_value TEXT);"
+                 "INSERT INTO wp_options VALUES (1, 'a', 'b'), (2, 'c', CAST(x'78c3' AS TEXT));")
+db.commit(); db.close()
+out = os.path.join(W, "snapshot.sql")
+r = subprocess.run([sys.executable, "-I", TOOL, "--sqlite", snap, "--ddl", os.path.join(W, "native.sql"), "--out", out, "--tables", "wp_options"],
+                   capture_output=True, text=True, env=dict(os.environ, TMPDIR=os.path.join(W, "tmp")))
+ok("snapshot: a bad TEXT value stops, names the table, column and row, leaves no dump",
+   r.returncode != 0 and "table wp_options, column option_value, row 2" in r.stderr and "Traceback" not in r.stderr and not os.path.exists(out))
 
 # 5. M6 and M5: refusals, a redirect, a kill
 s = Src()
