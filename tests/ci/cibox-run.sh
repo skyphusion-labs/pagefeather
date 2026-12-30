@@ -203,5 +203,5 @@ if [ "${#entries[@]}" -gt 0 ]; then
   done
   unset OLDPWD
 fi
-python3 -I tools/box/tests/box-test.py
+python3 -I tools/box/tests/box-test.py --mutants
 exit $?   # no exec here: the EXIT trap removes the copy and keeps this status

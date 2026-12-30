@@ -228,7 +228,7 @@ def _build_repo(repo, script, lst, suite_rc, read, readenv, stubs):
     put(repo, "tests/ci/cibox-run.sh", script)
     if lst is not None:
         put(repo, "tests/ci/cibox-paths.txt", lst)
-    put(repo, "tools/box/tests/box-test.py", "import os, sys\nprint('SUITE-RAN')\nprint('KNOBS=[%s][%s] LC=[%s]' % (os.environ.get('BOX_NO_MUTANTS', ''), os.environ.get('BOX_SUBSUITE', ''), os.environ.get('LC_ALL', 'unset')))\nprint('PART=[%s] NPSHARD=[%s]' % (os.environ.get('BOX_PART', ''), os.environ.get('NP_SHARD', '')))\nprint('SEES notes=%s lib=%s conf=%s' % (os.path.exists('notes/a.txt'), os.path.exists('deploy/wfp/lib.sh'), os.path.exists('tests/conformance/scan.py')))\nprint('GW=[%s]' % os.environ.get('GITHUB_WORKSPACE', ''))\nif READ: open(READ).read()\nif READENV: open(os.environ[READENV] + '/notes/a.txt').read()\nsys.exit(SUITE_RC)\n".replace("SUITE_RC", str(suite_rc)).replace("READENV", repr(readenv) if readenv else "None").replace("READ", repr(read) if read else "None"))
+    put(repo, "tools/box/tests/box-test.py", "import os, sys\nprint('SUITE-RAN')\nprint('KNOBS=[%s][%s] LC=[%s]' % (os.environ.get('BOX_NO_MUTANTS', ''), os.environ.get('BOX_SUBSUITE', ''), os.environ.get('LC_ALL', 'unset')))\nprint('PART=[%s] NPSHARD=[%s]' % (os.environ.get('BOX_PART', ''), os.environ.get('NP_SHARD', '')))\nprint('SEES notes=%s lib=%s conf=%s' % (os.path.exists('notes/a.txt'), os.path.exists('deploy/wfp/lib.sh'), os.path.exists('tests/conformance/scan.py')))\nprint('GW=[%s]' % os.environ.get('GITHUB_WORKSPACE', ''))\nprint('ARGS=%s' % sys.argv[1:])\nif READ: open(READ).read()\nif READENV: open(os.environ[READENV] + '/notes/a.txt').read()\nsys.exit(SUITE_RC)\n".replace("SUITE_RC", str(suite_rc)).replace("READENV", repr(readenv) if readenv else "None").replace("READ", repr(read) if read else "None"))
     put(repo, "deploy/wfp/lib.sh", "lib\n")
     put(repo, "tests/conformance/scan.py", "scan\n")
     put(repo, "tools/box/tests/old.py", "a rename needs content that is identical, so git sees the move\n" * 5)
@@ -400,6 +400,7 @@ def cases(script, lst, tag):
     r = repo()
     res = pr_case(r, lambda x: put(x, "tools/box/box.py"))
     out.append(("the suite sees no BOX_NO_MUTANTS, no BOX_SUBSUITE and no LC_ALL of the script", "KNOBS=[][] LC=[unset]" in res[2]))
+    out.append(("the suite gets --mutants, so CI runs the mutation phase (#5050)", "ARGS=['--mutants']" in res[2]))
     r = repo()
     base_, = [sha(r, "main")]
     git(r, "checkout", "-q", "-b", "knobs", base_)
@@ -586,7 +587,8 @@ def main():
         ("a directory entry matches nothing", [('if [[ $path == "$e"* ]]; then mhit="$path"; break; fi', "if false; then mhit=; fi")]),
         ("two dots, not three", [('"$base...$head"', '"$base..$head"')]),
         ("the merge_group variables are not read", [("merge_group) base=${CIBOX_MG_BASE:-}; head=${CIBOX_MG_HEAD:-} ;;", "merge_group) base=${CIBOX_PR_BASE:-}; head=${CIBOX_PR_HEAD:-} ;;")]),
-        ("the step hides a red suite (exit 0 after the suite)", [("python3 -I tools/box/tests/box-test.py\nexit $?", "python3 -I tools/box/tests/box-test.py; exit 0")]),
+        ("the step hides a red suite (exit 0 after the suite)", [("python3 -I tools/box/tests/box-test.py --mutants\nexit $?", "python3 -I tools/box/tests/box-test.py --mutants; exit 0")]),
+        ("the suite runs without --mutants, so CI would leave every mutant out", [("box-test.py --mutants\nexit", "box-test.py\nexit")]),
         ("the BOX_* knobs are not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART NP_SHARD\n", "")]),
         ("a BOX_PART of the caller is not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART NP_SHARD\n", "unset BOX_NO_MUTANTS BOX_SUBSUITE NP_SHARD\n")]),
         ("an NP_SHARD of the caller is not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART NP_SHARD\n", "unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART\n")]),

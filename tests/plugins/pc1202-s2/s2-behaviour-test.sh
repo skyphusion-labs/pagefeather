@@ -4,10 +4,12 @@
 # on a closed pipe like GNU tar and unzip do. A grep for message text is not a test; the stage lines of the scripts are the subject.
 # Every guard then gets a MUTANT (one real edit in a copy of the scripts) that must turn the suite RED, and the unmutated copy must stay
 # GREEN. Limit, stated: this proves the shell logic on this machine, not GNU tar or unzip on Ubuntu, a real MySQL, or the live sites.
-#   bash tests/plugins/pc1202-s2/s2-behaviour-test.sh [dir]
+#   bash tests/plugins/pc1202-s2/s2-behaviour-test.sh [--mutants] [dir]
+# The mutants run only with --mutants (#5050): a mutation suite runs in GitHub CI, where box-test.py passes it.
 # shellcheck disable=SC2034,SC1007
 # (SC2034: the variables a subshell sets are read by the function text eval'd from the script under test; SC1007: `VAR= cmd` sets an EMPTY value on purpose, as a case)
 set -u
+MUTANTS=0; if [ "${1:-}" = --mutants ]; then MUTANTS=1; shift; fi
 D=${1:-$(cd "$(dirname "$0")" && pwd)}
 SPK=$(cd "$(dirname "$0")/../../../runtime" && pwd)   # the real http-allow.mjs, also for the mutant copies
 fails=0
@@ -1030,12 +1032,14 @@ mutant_work() {  # mutant_work <name> <script> <old> <new> <idx>   (old = "--blo
 }
 mutant() {  # queue one mutant; at most NJ workers run at once (oldest first, so this works in bash 3.2 too)
   midx=$((midx + 1))
+  [ "$MUTANTS" = 1 ] || return 0
   mutant_work "$@" "$midx" > /dev/null 2>&1 &
   mpid[$midx]=$!
   if [ $((midx - mdone)) -ge "$NJ" ]; then mdone=$((mdone + 1)); wait "${mpid[$mdone]}" 2> /dev/null; fi
 }
 mutant_flush() {  # wait for every worker, then report each mutant in listed order
   local i kind msg
+  [ "$MUTANTS" = 1 ] || { echo "  mutants: left out $midx (--mutants runs them)"; return 0; }
   for i in $(seq 1 "$midx"); do wait "${mpid[$i]}" 2> /dev/null; done
   for i in $(seq 1 "$midx"); do
     if [ -s "$RES/$i" ]; then kind=$(sed -n 1p "$RES/$i"); msg=$(sed 1d "$RES/$i"); else kind=bad; msg="mutant #$i produced no verdict (its worker died)"; fi
