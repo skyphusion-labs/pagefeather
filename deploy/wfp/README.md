@@ -42,6 +42,8 @@ Known limit: `pf-purge-budget`, the `wp-` and `site-` prefixes and the media buc
 
 A Worker configured with `tail_consumers` can send unredacted events to another Worker. The query-string redaction for Workers Logs does not cover that stream. The deploy warns when the selected configuration names a tail consumer (#1951).
 
+On a `b-dosql` site (not kind a), a start or a stop of `wrangler tail` can replace the running PHP object. Read [the warning](../README.md#before-you-start-wrangler-tail-on-a-live-site) before you start one.
+
 `up.sh` (day one; afterwards `site add` and `site remove` change one site at a time):
 1. builds `b-dosql` once (`runtime`);
 2. applies `terraform/shared` (the namespace and the site map). **With a SaaS zone set (phase A too, #1976) this is in stages, because Cloudflare refuses a `*/*` route to a Worker that does not exist (HTTP 400, code 10019) and the dispatcher `wp-dispatch` needs the site map id and the outbound Worker:** stage 1 applies only the namespace and the site map (a `-target` pair, read by the same no-delete guard); then the outbound Worker and `wp-dispatch` are deployed, once (phase B does not deploy it again); then the full apply makes the fallback record, the rulesets and last the route (#1907). Stage 1 is skipped when the state already holds the namespace and the site map (a rerun, or a state made before #1889 whose five SaaS resources sit at un-indexed addresses: a `-target` call fails on those, and the full apply records the moves); a state that cannot be read stops `up.sh` with exit 2 before any write. With no SaaS zone it is one apply and the order below is unchanged;

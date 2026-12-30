@@ -209,6 +209,9 @@ async function run({ out, variant, case: kase }, env = process.env) {
 	await readSurface(cf, account);
 	// The new version and its secrets take a moment to serve everywhere. The case's own server name shows a stale one.
 	await sleep(30000);
+	// This tool starts a live tail itself, 10 s before its first request, and stops it after the last one. This test
+	// Worker is variant a: PHP runs in the Worker. On a site with PHP in a Durable Object, a start or a stop of a tail
+	// can replace the object (deploy/README.md, "Before you start wrangler tail"): do not copy this into a test of one.
 	const tail = spawn(wr, ['tail', NAME, '--format', 'json'], { env: forChild, stdio: ['ignore', 'pipe', 'inherit'] });
 	let text = '';
 	tail.stdout.on('data', (d) => (text += d));

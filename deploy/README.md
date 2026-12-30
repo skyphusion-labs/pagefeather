@@ -287,6 +287,20 @@ Pagefeather does not create Logpush jobs. `deploy/wfp/up.sh` checks the account 
 
 **A hand-run deploy resets the redaction (#1410).** Any `wrangler deploy` of a config with logs on (a `--var`, a hotfix, a re-upload) sets `redact_query_string` back to false, because the pinned wrangler has no config key for it. So run Wrangler only through `deploy/wr`: after every successful `deploy` of a TOML config that turns logs on, it runs `obs_settings.py redact-or-off` for that script (`--env`, `--name` and `--dispatch-namespace` are read) and reads it back. If the redaction does not stick, it turns the logs off and exits 3; with logs on and no `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` to check with, it also exits 3. A `--dry-run` skips the step. A copy of `deploy/wr` without `deploy/wfp/obs_settings.py` next to it exits 3 after a real deploy, so the rollback mirror (`rollback_deploy_dir`) carries that file. A deploy outside `deploy/wr` must re-run `python3 -I deploy/wfp/obs_settings.py redact-or-off - <script>` itself.
 
+### Before you start `wrangler tail` on a live site
+
+On a site with PHP in a Durable Object (variants `b-do` and `b-dosql`), a start or a stop of `wrangler tail` can replace the object that runs. The next request can then be a cold start.
+
+- **Look at the stored Workers Logs first**, if the site has them on. `deploy/doctor <site>` [reads them](#check-a-sites-health-deploydoctor-652). They are off by default: a site that was deployed without `OBSERVABILITY=1` has no stored logs to read ([Workers Logs](#workers-logs-observability-variants-b-do-b-dosql-and-a)). To turn them on, you must deploy again, and a deploy can also replace the object.
+- **If you must use a tail**, start it well before the time that you want to look at, and leave it on. Stop it when the site is quiet.
+
+Limits of this statement:
+
+- It was measured on 2026-12-30 on an experimental build ([#3793](https://github.com/skyphusion-labs/pagefeather/issues/3793)), not on `main`. The check on `main` is open ([#5175](https://github.com/skyphusion-labs/pagefeather/issues/5175)).
+- Cloudflare documents the start, not the stop. [Durable Objects known issues](https://developers.cloudflare.com/durable-objects/platform/known-issues/) says that a software update can replace an object, and that "Enabling `wrangler tail` or Cloudflare dashboard logs requires a software update."
+- It was not measured on a Workers for Platforms site.
+- It was not measured if a read of stored Workers Logs has an effect on the object.
+
 ## Why `LOCATION` matters
 
 `LOCATION` is the location hint for both the D1 primary and the PHP object. The same hint puts them in the same region. Measured on 2026-11-05 (`tests/do/probe`): 14 to 20 ms per D1 statement in the same region, 38 to 60 ms in different regions. A page makes 30 to 70 statements. Pick the region of your readers: `enam` (Eastern North America), `wnam`, `weur`, `eeur`, `apac`, `oc`.

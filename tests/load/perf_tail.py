@@ -9,6 +9,9 @@ Cloudflare's own cpuTime and wallTime for the invocation. Those are the real
 times: inside the object, Date.now() does not move during synchronous PHP.
 Prints one JSON line per joined sample, then a summary per page: CPU and wall
 at p50 and p95, and how many samples had no tail event (tail can drop events).
+Start the tail well before the measured run and leave it on: a start or a stop of
+a tail can replace the PHP object, and the next request can then be a cold start
+(deploy/README.md, "Before you start wrangler tail").
 """
 import json, sys
 
