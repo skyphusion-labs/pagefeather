@@ -2274,15 +2274,48 @@ HCL
 tfr_init() {
   local r=$1; shift
   tfr_backend "$r" || return $?
-  tf_init "$WFP/terraform/$r" "$@"
+  (unset TF_WORKSPACE; tf_init "$WFP/terraform/$r" "$@")  # #5089: init creates the workspace that TF_WORKSPACE names
 }
 tfr() {
   local r=$1; shift
   # A `tfr <root> init` that is not spelled tfr_init still goes through the helper (the callers outside deploy/ are not changed by #2085).
   if [ "${1:-}" = init ]; then shift; tfr_init "$r" "$@"; return; fi
+  # #5089: one clone has ONE selected-workspace file, so a second command moves it under the first. A data command of the site
+  # root names its workspace (SITE_TF_WORKSPACE) for that one call. TF_WORKSPACE is never exported: the shared root has no such
+  # workspace (its outputs read empty), and "workspace" and "init" must see the real selection.
   tfr_backend "$r" || return $?
-  (cd "$WFP/terraform/$r" && terraform "$@")
+  (cd "$WFP/terraform/$r" || exit 1
+   if [ "$r" = site ] && [ "${1:-}" != workspace ] && [ -n "${SITE_TF_WORKSPACE:-}" ]; then TF_WORKSPACE=$SITE_TF_WORKSPACE terraform "$@"
+   else unset TF_WORKSPACE; terraform "$@"; fi)
 }
+# The workspace of the site this process works on; "" is none. Only the site commands set it.
+unset SITE_TF_WORKSPACE
+# #5089: one changing command per site. The lock is flock on fd 9 of a file in the operator's home, so it holds across clones of
+# one operator on ONE host, not across hosts or users (#5083). It ends when the command and the processes it started end, kill
+# -9 included. A child site.sh inherits fd 9 and locks the same open file again, so it does not wait for its parent.
+# site_lock <site>: 0 held, 2 another command holds it, 1 the lock could not be made.
+site_lock() {
+  local dir path rc=0
+  [ -n "${HOME:-}" ] && [ "$HOME" != / ] || { echo "site $1: HOME is needed for the site lock; nothing was changed" >&2; return 1; }
+  dir="$HOME/.pagefeather/wfp-site-locks"
+  (umask 077; mkdir -p "$dir") || { echo "site $1: $dir could not be made; nothing was changed" >&2; return 1; }
+  path="$dir/${ACCOUNT_ID:-none}-$1.lock"
+  if ! python3 -I -c 'import os, sys
+try: a, b = os.fstat(9), os.stat(sys.argv[1])
+except OSError: sys.exit(1)
+sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 1)' "$path"; then
+    exec 9>>"$path" || { echo "site $1: $path could not be opened; nothing was changed" >&2; return 1; }
+  fi
+  python3 -I -c 'import fcntl, sys
+try: fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError: sys.exit(75)' || rc=$?
+  [ "$rc" != 0 ] || return 0
+  exec 9>&-
+  [ "$rc" = 75 ] || { echo "site $1: the site lock could not be taken; nothing was changed" >&2; return 1; }
+  echo "site $1: another command is changing this site (lock $path). Run this one again when it ends; nothing was changed" >&2
+  return 2
+}
+site_unlock() { exec 9>&-; }
 # The shared stack apply (#1889 B1): up.sh NEVER deletes on it. Plan to a file, read the plan as JSON, refuse (return 2)
 # when any resource change holds a delete (a replace holds one), and apply THAT plan file. The usual way in: the SaaS
 # inputs missing on a state that holds the route, the record and the WAF rulesets, which would remove them.

@@ -97,7 +97,9 @@ need_ws() {
 # ws_enter <site>: init the site root, then select the site's workspace. Either failing is a stop (status 1), said in one line.
 ws_enter() {
   tfr_init site -input=false >/dev/null || { echo "site $1: terraform init of the site root failed (read the error above); stopping before any change" >&2; return 1; }
+  SITE_TF_WORKSPACE=""
   tfr site workspace select "$1" >/dev/null || { echo "site $1: its workspace could not be selected; stopping before any change" >&2; return 1; }
+  SITE_TF_WORKSPACE=$1 # #5089: every later data command of the site root names it
 }
 # render-conf.sh reads Terraform outputs by this name (site.sh defines the same one).
 # A kind a update uses it for the recorded Hyperdrive id and the object cache id.
@@ -149,10 +151,28 @@ WFP_MYSQL_PORT_RUN=${MYSQL_PORT-}
 # re-uploads the user Worker. MySQL is not read or written. restore and schedule still refuse.
 # The work dir of one update (the recorded inputs, #379), removed however update_one ends.
 update_one() {
-  local WDIR rc=0; WDIR=$(mktemp -d); chmod 700 "$WDIR"
+  local WDIR rc=0; site_lock "$1" || return $?  # #5089
+  WDIR=$(mktemp -d); chmod 700 "$WDIR"
   update_one_inner "$@" || rc=$?
   rm -rf "$WDIR"
+  site_unlock
   return "$rc"
+}
+# #5089: the hold is read again right before each step of an update that changes the site: a restore from another host, or the
+# dashboard, can set it after the first read, and an apply with the values of the start would clear it. It stops when the site
+# map holds anything, when the state no longer holds what this run read at its start, or when a record does not read.
+# update_hold_same <kind> <where>: 0 go on, 1 stop (said here).
+update_hold_same() {
+  local map state start
+  [ "$1" = b-dosql ] || return 0
+  start=$(printf ' %s' "${REC_VARS[*]}" | sed -n 's/.* data_hold=\([^ ]*\).*/\1/p')  # the hold site_vars carried
+  if ! map=$(entry_data_hold "$s") || ! state=$(site_read output -raw data_hold || { [ $? = 3 ]; }); then
+    echo "site $s: update STOPPED $2: the recovery hold could not be read again" >&2; return 1
+  fi
+  [ -n "$map" ] || [ "$state" != "$start" ] || return 0
+  echo "site $s: update STOPPED $2: the recovery hold changed while this update ran (site map ${map:-none}, Terraform state ${state:-none})" >&2
+  [ -z "${map:-$state}" ] || print_restore_help "$s" "$ORIGIN" "$bucket" "${map:-$state}"
+  return 1
 }
 update_one_inner() {
   local s=$1
@@ -305,6 +325,7 @@ update_one_inner() {
   # changes nothing else.
   if ! tfr site output -raw snapshot_token >/dev/null 2>&1; then
     echo "site $s: the workspace has no snapshot token yet (#533): apply it with the recorded build and config hash"
+    update_hold_same "$SITE_KIND" "before the snapshot token apply; nothing was uploaded" || { [ -n "$SAVED" ] && rm -rf "$SAVED"; return 2; }
     tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=${rollback:-unknown}" -var "config_hash=$live_hash" >/dev/null \
       && tfr site output -raw snapshot_token >/dev/null 2>&1 \
       || { echo "site $s: the snapshot token could not be made; nothing was uploaded" >&2; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
@@ -340,6 +361,7 @@ update_one_inner() {
   # #569: a remote build is never uploaded without its ASSETS binding and /_pf/ first.
   remote_assets_check "$CONF" "$APP" || { echo "site $s: update refused; nothing was uploaded" >&2; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 2; }
   bundle_size_check || { rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
+  update_hold_same "$SITE_KIND" "before the upload; nothing was uploaded" || { rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 2; }
   # A failed upload changed nothing live; the log is read BEFORE the work dir goes.
   (cd "$APP" && "$WR" deploy --config "$CONF" --dispatch-namespace "$NAMESPACE" --secrets-file "$W/sec.json") > "$W/up.log" 2>&1 || { echo "site $s: upload failed:" >&2; tail -20 "$W/up.log" >&2; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
   rm -rf "$W"
@@ -347,6 +369,7 @@ update_one_inner() {
   # and logins. wrangler cannot set the redaction, so it is set here and read back, or the logs are
   # turned OFF and the update fails (lib.sh obs_redact_site, fail closed, #639).
   obs_redact_site "$NAMESPACE" "site-$s" "$CONF" || { echo "site $s: UPLOADED, but the query-string redaction did NOT read back, so its logs are now OFF (or could not be turned off: read the line above); the update fails" >&2; ok=0; }
+  update_hold_same "$SITE_KIND" "after the upload: build $new is live, the site map entry does not record it, and nothing was rolled back" || { [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
   tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$new" -var "config_hash=$new_hash" >/dev/null || { echo "site $s: the site map entry did not record build $new" >&2; ok=0; }
   echo "site $s: verify the new build is live"
   # #1502: kind a PHP runs in the user Worker. wait_build polls the b-dosql object.
@@ -409,6 +432,7 @@ update_one_inner() {
   else
   echo "site $s: ROLLING BACK to $rollback. NOTE: a rollback drops any write made between the snapshot and now." >&2
   fi
+  update_hold_same "$SITE_KIND" "before the rollback: no data was restored and no code was re-deployed" || { [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
   local restore_failed=0 restore_unsent=0 restore_rc=0 rb_left=0 data_note="The database was not changed."
   if [ -n "$snap_key" ]; then
     WFP_S3_ENDPOINT="$EP" SPIKE_TOKEN="$TOK" python3 -I "${WFP_SNAPSHOT:-$WFP/snapshot.py}" dbrestore "$ORIGIN" "$bucket" "$snap_key" \
@@ -446,13 +470,17 @@ update_one_inner() {
     python3 -I "$WFP/site_settings.py" rollback-conf "$CONF" "$WDIR/settings.json" "$SAVED/wrangler.rollback.toml" || rb_left=1
     local W2; W2=$(mktemp -d)
     # #569: the rollback tree is a build too: a remote one needs its assets in this config.
-    if ! remote_assets_check "$SAVED/wrangler.rollback.toml" "$SAVED"; then
+    if ! update_hold_same "$SITE_KIND" "before the rollback upload: the old code was not re-deployed"; then
+      :
+    elif ! remote_assets_check "$SAVED/wrangler.rollback.toml" "$SAVED"; then
       echo "site $s: the rollback was REFUSED: its build and this config do not fit (remote_assets_check above); deploy the old build by hand" >&2
     elif tfr site output -json | site_secrets_json "$W2/sec.json" && (cd "$SAVED" && "$RBWR" deploy --config "$SAVED/wrangler.rollback.toml" --dispatch-namespace "$NAMESPACE" --secrets-file "$W2/sec.json") > "$W2/rb.log" 2>&1; then
       echo "site $s: re-deployed ${live_build:-unknown}"
       # #639: a re-upload needs the redaction set again, by the config it uploaded.
       obs_redact_site "$NAMESPACE" "site-$s" "$SAVED/wrangler.rollback.toml" || echo "site $s: the rollback is live, but its query-string redaction did NOT read back, so its logs are now OFF (or could not be turned off: read the line above)" >&2
-      tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$live_build" -var "config_hash=$live_hash" >/dev/null || echo "site $s: the site map entry did not record the rollback build $live_build" >&2
+      if update_hold_same "$SITE_KIND" "before the rollback record apply: the site map entry does not record build $live_build"; then
+        tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$live_build" -var "config_hash=$live_hash" >/dev/null || echo "site $s: the site map entry did not record the rollback build $live_build" >&2
+      fi
       if [ "$SITE_KIND" = a ]; then
         kind_a_wait_build "$ORIGIN" "$TOK" "$live_build" || echo "site $s: the worker build did not return to $live_build after the rollback re-deploy" >&2
       else
@@ -774,10 +802,10 @@ az_record_put() { # az_record_put <site>
     || echo "site $1: the Azure database could not be recorded; a remove keeps it" >&2
 }
 
-if [ "$cmd" = import ]; then import_one "$s"; exit $?; fi
-if [ "$cmd" = export ]; then export_one "$s"; exit $?; fi
-if [ "$cmd" = restore ]; then restore_one "$s" "${3:-}"; exit $?; fi
-if [ "$cmd" = schedule ]; then schedule_one "$s"; exit $?; fi
+if [ "$cmd" = import ]; then site_lock "$s" || exit $?; import_one "$s"; exit $?; fi
+if [ "$cmd" = export ]; then site_lock "$s" || exit $?; export_one "$s"; exit $?; fi
+if [ "$cmd" = restore ]; then site_lock "$s" || exit $?; restore_one "$s" "${3:-}"; exit $?; fi
+if [ "$cmd" = schedule ]; then site_lock "$s" || exit $?; schedule_one "$s"; exit $?; fi
 
 if [ "$cmd" = update ]; then
   if [ "$s" = "--all" ]; then
@@ -790,6 +818,7 @@ if [ "$cmd" = update ]; then
 fi
 valid_site "$s" || { echo "bad site name '$s': lower case, digits, hyphens; 1 to 30; not a shared Worker name (probe, dispatch, cacheprobe, cacheprobe-direct, wfp-*), not auto" >&2; exit 2; }
 
+site_lock "$s" || exit $?  # #5089: add and remove; their site.sh child uses the same lock
 if [ "$cmd" = add ]; then
   # #1319: the kind, and for kind a its inputs and the account's Hyperdrive room, before any step.
   SITE_KIND=$(kind_check) || exit 2; export SITE_KIND
@@ -899,6 +928,7 @@ else
     site_vars "$s" "$SUB" "$KV_ID" || exit 1
     ! site_b_known || export SITE_B_KNOWN=1
     tfr site workspace select default >/dev/null
+    SITE_TF_WORKSPACE=""
   else
     # mr1214 #2548 (canary c11): a site whose add failed before its workspace has no record to say b-dosql. The CALLER knows its
     # tier and may say so with KIND=b-dosql (the box job does). That is a declaration, not a guess: hd_skip_b still skips the

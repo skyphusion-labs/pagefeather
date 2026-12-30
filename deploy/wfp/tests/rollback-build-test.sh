@@ -62,7 +62,7 @@ check "build_dosql fails when build.sh fails, with set -e off" "$r" 1
 check "  and opcache.sh did not run on the half-built tree" "$([ -e "$B/build/opcache-ran" ] && echo ran || echo no)" no
 
 # The update itself: update_one_inner, cut out of the site file, with stand-ins.
-eval "$(sed -n '/^update_one_inner() {/,/^}/p;/^need_ws() {/,/^}/p;/^ws_enter() {/,/^}/p;/^ocv_install() {/,/^}/p' "$SITE")"
+eval "$(sed -n '/^update_hold_same() {/,/^}/p;/^update_one_inner() {/,/^}/p;/^need_ws() {/,/^}/p;/^ws_enter() {/,/^}/p;/^ocv_install() {/,/^}/p' "$SITE")"
 type update_one_inner >/dev/null 2>&1 || { echo "FAIL update_one_inner was not found in $SITE"; exit 1; }
 cat > "$T/wrangler" <<'SH'
 #!/bin/bash
@@ -82,6 +82,7 @@ tfr_init() { return 0; }  # #2085: init goes through tfr_init (deploy/lib/tf-ini
 tfr() { case "$*" in
     "site output -json") printf '{"wp_salt":{"value":"s"},"spike_token":{"value":"t"}}' ;;
     "site output -raw spike_token") printf SECRET-SPIKE-TOKEN ;;
+    "site output -raw data_hold") cat "$T/hold" 2>/dev/null || true ;;  # the state: what the last apply recorded
     "site output -raw"*) printf x ;;
     "site apply"*) # the stand-in site map entry: an apply records its data_hold (#515)
       echo "$*" >> "$T/tfr.log"; local a; for a in "$@"; do case "$a" in data_hold=*) printf '%s' "${a#data_hold=}" > "$T/hold" ;; esac; done ;;
@@ -102,7 +103,7 @@ if sys.argv[1] == "dbrestore" and os.environ.get("STUB_RESTORE", "0") != "0":
 print(json.dumps({"ok": True}))
 PY2
 export WFP_SNAPSHOT=$T/snap.py SNAPLOG=$T/snap.log
-site_vars() { REC_HOST=127.0.0.1:9; REC_CD=none; REC_VARS=(-var host=x); }
+site_vars() { REC_HOST=127.0.0.1:9; REC_CD=none; REC_VARS=(-var host=x -var "data_hold=$(cat "$T/hold" 2>/dev/null)"); return 0; }  # #5089: the hold of the start
 media_bucket() { echo "${BKT:-wp-wfp}-$1-media"; }
 entry_build() { echo "$LIVE_B"; }
 entry_config_hash() { echo h-live; }

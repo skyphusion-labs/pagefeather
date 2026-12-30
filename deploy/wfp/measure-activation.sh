@@ -29,7 +29,7 @@ SUB=$(subdomain); export SUB
 LISTED=$(list_sites) || { echo "measure-activation.sh: the workspace list could not be read (terraform init or workspace list failed); nothing was changed" >&2; exit 1; }
 grep -qx one <<<"$LISTED" || { echo "run up.sh first (site one must exist)" >&2; exit 2; }
 HOST="wp-one.$SUB.workers.dev"; ORIGIN="https://$HOST"
-TOK=$(cd "$WFP/terraform/site" && terraform workspace select one >/dev/null && terraform output -raw spike_token)
+TOK=$(tfr site workspace select one >/dev/null && SITE_TF_WORKSPACE=one tfr site output -raw spike_token)
 build_now() {
   local text
   text=$(printf 'header = "x-spike-token: %s"\n' "$TOK")

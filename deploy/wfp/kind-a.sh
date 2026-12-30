@@ -365,7 +365,7 @@ if isinstance(h, str) and h and all(c.isalnum() or c in ".-" for c in h):
 }
 # a_adopt_taken_by <id> <self>: prints the site (not <self>) whose workspace records Hyperdrive config <id> and returns 0;
 # 1 when none does; 2 when the workspaces cannot be listed. A workspace whose state cannot be read is 2 too (fail closed).
-# TF_WORKSPACE picks each workspace for one command, so the selected workspace on disk is not changed.
+# SITE_TF_WORKSPACE names each workspace for one command (#5089), so the selected workspace on disk is not changed.
 a_adopt_taken_by() {
   local sites o hd js
   sites=$(list_sites) || return 2
@@ -373,7 +373,7 @@ a_adopt_taken_by() {
     [ -n "$o" ] && [ "$o" != "$2" ] || continue
     # `output -json` answers rc 0 for every honest "none" (an empty or kind b workspace, a state with no hyperdrive_id) and a
     # non-zero rc only when the state cannot be read: that is a refusal, never "records none" (-raw cannot tell them apart).
-    js=$(TF_WORKSPACE=$o tfr site output -json 2>/dev/null) || return 2
+    js=$(SITE_TF_WORKSPACE=$o tfr site output -json 2>/dev/null) || return 2
     hd=$(printf '%s' "$js" | python3 -I -c 'import json, sys
 v = (json.load(sys.stdin).get("hyperdrive_id") or {}).get("value")
 print(v if isinstance(v, str) else "")') || return 2
@@ -395,7 +395,7 @@ a_adopt_take() {
 bindings_args() {
   local s hd
   for s in "$@"; do
-    hd=$(cd "$WFP/terraform/site" && terraform workspace select "$s" >/dev/null 2>&1 && terraform output -raw hyperdrive_id 2>/dev/null) || hd=""
+    hd=$(tfr site workspace select "$s" >/dev/null 2>&1 && SITE_TF_WORKSPACE=$s tfr site output -raw hyperdrive_id 2>/dev/null) || hd=""
     if [[ "$hd" =~ ^[0-9a-f]{32}$ ]]; then printf '%s=%s\n' "$s" "$hd"; else printf '%s\n' "$s"; fi
   done
 }
