@@ -30,6 +30,13 @@ PART = None if os.environ.get("BOX_NO_MUTANTS") else os.environ.get("BOX_PART")
 # here and in the np1209, cf1209 and s2 behaviour suites, which get the flag from this file.
 MUT_ON = "--mutants" in sys.argv[1:] and not os.environ.get("BOX_NO_MUTANTS")
 MUT_ARGS = ["--mutants"] if MUT_ON else []
+# The second hop of the flag: with --mutants, each inner suite must say that it ran more than 0 mutants and left none out. A dropped MUT_ARGS exits 0.
+MUTANTS_RAN = {"s2": r"\(ran (\d+) mutants", "np1209": r"(?m)^NP DENOMINATOR: (\d+) of \d+ mutants run", "cf1209": r"(?m)^mutants: ran (\d+) of \d+ in the list"}
+def inner_mutant_errs(suite, out):
+    import re
+    errs = [l.strip() for l in out.splitlines() if l.strip().startswith(("mutants: left out", "NP DENOMINATOR: left out"))]
+    if not any(int(n) > 0 for n in re.findall(MUTANTS_RAN[suite], out)): errs.append("no line says that more than 0 mutants ran")
+    return errs
 if PART is not None and PART not in PART_PLAN:
     print("FAIL BOX_PART %r is not one of %s" % (PART, sorted(PART_PLAN))); sys.exit(1)
 def runs(phase): return PART is None or phase in PART_PLAN[PART]
@@ -955,6 +962,7 @@ if not os.environ.get("BOX_NO_MUTANTS") and runs("s2"):
     _rc, _so, _se = run_bounded(["bash", s2b] + MUT_ARGS, limit=int(os.environ.get("BOX_S2B_LIMIT_S", "3600")))
     class pr: returncode = 1 if _rc == "timeout" else _rc; stdout = _so; stderr = _se
     print("".join("S2 MUTANTS: %s\n" % l.strip() for l in _so.splitlines() if "(ran " in l or l.strip().startswith("mutants:")), end="", flush=True)  # the log says how many ran
+    if MUT_ON: check("s2 behaviour test: it ran its mutants", inner_mutant_errs("s2", _so), [])
     check("s2 behaviour test: every check passes and every mutant of the job scripts goes RED", (pr.returncode, "0 failing check(s)" in pr.stdout), (0, True))
     if pr.returncode != 0 or "0 failing check(s)" not in pr.stdout:  # pc1202s2c: CI showed only the summary; s2_reason prints why (#1880)
         print(s2_reason(_rc, pr.stdout, pr.stderr))
@@ -1374,6 +1382,7 @@ else:
         _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "np1209-test.py")] + MUT_ARGS, env=_env, limit=3000)
         if _rc != 0: sub_fail(_o, _e)
         print("".join(l + "\n" for l in _o.splitlines() if l.startswith("NP DENOMINATOR")), end="", flush=True)  # the log says how many np1209 mutants this run killed-or-checked
+        if MUT_ON: check("np1209 npx job%s: it ran its mutants" % (" (mutant shard %s)" % _sh if _sh else ""), inner_mutant_errs("np1209", _o), [])
         check("np1209 npx job%s: tools/box/tests/np1209-test.py passes (exit 0)" % (" (mutant shard %s)" % _sh if _sh else ""), _rc, 0)
 
 # 12d. the cf1209 stock-arms job (tools/box/jobs/cf1209-stock, #2070): its own test file, the same way.
@@ -1388,6 +1397,7 @@ else:
     if _rc != 0: sub_fail(_o, _e)
     print("".join("CF1209 %s\n" % l for l in _o.splitlines() if l.startswith("mutants:")), end="", flush=True)
     check("cf1209 stock job: tools/box/tests/cf1209-test.py passes (exit 0)", _rc, 0)
+    if MUT_ON: check("cf1209 stock job: it ran its mutants", inner_mutant_errs("cf1209", _o), [])
 
 # 12e. the mr1214 latency attribution job (tools/box/jobs/mr1214-latency, #2549): its own test file, the same way.
 # A mutation copy (BOX_NO_MUTANTS) holds tools/box and a few test inputs only: mr1214-test.py runs the REAL deploy/wfp/lib.sh, which the copy does not carry, and it tests no
@@ -1784,6 +1794,13 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     check("mutant denominator: PLANTED a run with a missing verdict is red", denominator_errs(10, 10, 9, 10) != [], True)
     check("mutant denominator: PLANTED a run with one mutant not killed is red", denominator_errs(10, 10, 10, 9) != [], True)
     check("mutant denominator: a complete run is green", denominator_errs(10, 10, 10, 10), [])
+    for _s, _ok, _lost in (("s2", "  (ran 3 mutants, at most 4 at a time)", "  mutants: left out 3 (--mutants runs them)"),
+                           ("np1209", "NP DENOMINATOR: 3 of 6 mutants run (shard A)", "NP DENOMINATOR: left out 6 (--mutants runs them)"),
+                           ("cf1209", "mutants: ran 3 of 3 in the list", "mutants: left out 3 (--mutants runs them)")):
+        check("inner mutants %s: a run line is green" % _s, inner_mutant_errs(_s, _ok + "\n"), [])
+        check("inner mutants %s: PLANTED a left-out line is red" % _s, inner_mutant_errs(_s, _lost + "\n") != [], True)
+        check("inner mutants %s: PLANTED no line at all is red" % _s, inner_mutant_errs(_s, "PASS a\n") != [], True)
+        check("inner mutants %s: PLANTED a run of 0 mutants is red" % _s, inner_mutant_errs(_s, _ok.replace("3", "0") + "\n") != [], True)
     # ernst S3, S4: the verdict rule and the routing fallback, each with a planted input that must be red
     check("verdict: PLANTED a timeout is TIMEOUT, not a kill", verdict_of("timeout", "FAIL x: got [1], want [2]\n", "")[0], "TIMEOUT")
     check("verdict: an exit 0 is GREEN (the mutant stayed green)", verdict_of(0, "PASS a\n", "")[0], "GREEN")
