@@ -29,10 +29,14 @@ export const OVERLOADED = /Durable Object is overloaded/i;
 // PHP. A checkout may already have written rows, so "try again" can duplicate it.
 // GET, HEAD and OPTIONS keep the 503.
 export const PLATFORM_INTERNAL = /^internal error; reference = [a-z0-9]+$/i;
+// #5018, measured 2026-12-30: a commit that goes over a storage limit (the object's size, or the account's on Workers Free)
+// is refused, and the platform resets the object. No SQL statement fails, so nothing in the object can catch it. stub.fetch
+// throws one of these two texts. The same request fails again until storage is free, so this is not a reset to retry.
+export const STORAGE_FULL = /Exceeded the maximum database size\.|Exceeded allowed bytes stored in Durable Objects free tier\./i;
 
 /**
  * 'memory' for an isolate memory reset, 'storage' for a storage reset, 'internal' for the
- * #976 platform error, 'overloaded' for a full queue, null for anything else. A reset is
+ * #976 platform error, 'storage-full' for a storage limit (#5018), 'overloaded' for a full queue, null for anything else. A reset is
  * checked before the overloaded flag: the platform sets e.overloaded on a memory reset too.
  */
 export function classifyObjectError(e) {
@@ -40,6 +44,7 @@ export function classifyObjectError(e) {
 	if (MEMORY_RESET.test(msg)) return 'memory';
 	if (STORAGE_RESET.test(msg)) return 'storage';
 	if (PLATFORM_INTERNAL.test(msg)) return 'internal';
+	if (STORAGE_FULL.test(msg)) return 'storage-full';
 	if ((e && e.overloaded === true) || OVERLOADED.test(msg)) return 'overloaded';
 	return null;
 }
@@ -103,13 +108,13 @@ export function mayWrite(request) {
 /**
  * What the front Worker answers for a classified failure that was not (or no longer) retried:
  * 'write-loss' (write-loss.mjs: frame probe, then rolled back only when the frame proves it,
- * otherwise the 500 "may have been saved") for a reset, or for a platform internal error
- * (#1004), on a request that may write (mayWrite). Otherwise '503' (objectErrorHeaders).
+ * otherwise the 500 "may have been saved") for a reset, for a platform internal error
+ * (#1004), or for a full storage (#5018), on a request that may write (mayWrite). Otherwise '503' (objectErrorHeaders).
  * An ordinary GET, HEAD or OPTIONS stays 503. A full queue stays 503: the request never ran.
  * An unclassified error never gets here: it is thrown.
  */
 export function objectErrorOutcome(kind, request, unsafe = false) {
-	return (isResetKind(kind) || kind === 'internal') && (mayWrite(request) || unsafe === true) ? 'write-loss' : '503';
+	return (isResetKind(kind) || kind === 'internal' || kind === 'storage-full') && (mayWrite(request) || unsafe === true) ? 'write-loss' : '503';
 }
 
 
@@ -167,7 +172,10 @@ export async function fetchWithMemoryRetry(send, request, onRetry, canRetry = nu
 /** The 503 headers for a classified error (never stored by a cache). */
 export function objectErrorHeaders(kind, objectName, retryAfterS) {
 	const h = { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'retry-after': retryAfterS, 'x-php-object': objectName };
-	if (isResetKind(kind)) h['x-isolate-reset'] = kind;
+	if (kind === 'storage-full') {
+		delete h['retry-after']; // #5018: a retry fails the same way until storage is free
+		h['x-platform-error'] = kind;
+	} else if (isResetKind(kind)) h['x-isolate-reset'] = kind;
 	else if (kind === 'internal') h['x-platform-error'] = 'internal';
 	else h['x-overloaded'] = '1';
 	return h;

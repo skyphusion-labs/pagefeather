@@ -23,6 +23,8 @@ export function resetFailures(failures) {
 
 export const WRITE_LOSS_MESSAGE = 'The request did not complete, and some changes may have been saved. Check before you try again.';
 export const WRITE_LOSS_BODY = WRITE_LOSS_MESSAGE + '\n';
+// #5018: a site that the storage limit keeps closed answers each request from the write-loss path, so these answers name the cause.
+const withCause = (message, kind) => (kind === 'storage-full' ? message + ' The storage of the site is full.' : message);
 export const WRITE_LOSS_CODE = 'skyphusion_write_loss';
 // #352: the request frame was rolled back, PROVEN by the object's /_frame probe (state rolled-back, no
 // commit point passed). This says nothing about an external effect of an outbound GET (#3852).
@@ -31,19 +33,20 @@ export const ROLLED_BACK_MESSAGE = 'The request did not complete. Nothing was sa
 // fault (#976, #1004): the same marker objectErrorHeaders uses, and no x-isolate-reset.
 // A false x-isolate-reset: memory would be counted with the real memory resets.
 function lossKindHeaders(kind) {
-	if (kind === 'internal') return { 'x-platform-error': 'internal' };
+	if (kind === 'internal' || kind === 'storage-full') return { 'x-platform-error': kind };
 	return { 'x-isolate-reset': kind === 'storage' ? 'storage' : 'memory' };
 }
 /**
  * #1617: the kind of a write-loss the OBJECT answered, read from the markers the object put on it (lossKindHeaders): a memory
  * or storage reset carries x-isolate-reset; an internal-kind loss (run ended, frame-close, request killed) carries
- * x-platform-error: internal and no x-isolate-reset. Anything unmarked is internal: the front Worker never invents a memory reset.
+ * x-platform-error: internal and no x-isolate-reset; a full storage (#5018) carries x-platform-error: storage-full. Anything unmarked is internal: the front Worker never invents a memory reset.
  * @param {{ get(name: string): string | null }} headers
  */
 export function lossKindOf(headers) {
 	const reset = headers.get('x-isolate-reset');
 	if (reset === 'storage') return 'storage';
 	if (reset === 'memory') return 'memory';
+	if (headers.get('x-platform-error') === 'storage-full') return 'storage-full';
 	return 'internal';
 }
 /**
@@ -69,7 +72,8 @@ export function rolledBackResponse(json = false, kind = 'memory', undone = 0) {
 		'x-write-loss': 'rolled-back',
 		'x-write-undone': String(Number(undone) || 0),
 	};
-	const body = json ? JSON.stringify({ code: WRITE_LOSS_CODE, message: ROLLED_BACK_MESSAGE, data: { status: 500, rolledBack: true } }) : ROLLED_BACK_MESSAGE + '\n';
+	const message = withCause(ROLLED_BACK_MESSAGE, kind);
+	const body = json ? JSON.stringify({ code: WRITE_LOSS_CODE, message, data: { status: 500, rolledBack: true } }) : message + '\n';
 	return { status: 500, headers, body };
 }
 /**
@@ -225,7 +229,7 @@ export function wantsJson(pathname, search, accept) {
  * number of statements that failed in the reset, or 'unknown' when the reset killed the whole
  * request (the object answered nothing). kind is the reset (object-error.mjs): 'memory', or
  * 'storage' for a storage reset (#398). 'internal' is a platform fault (#1004): x-platform-error,
- * and no x-isolate-reset. No Retry-After, no Set-Cookie, never cached.
+ * and no x-isolate-reset. 'storage-full' (#5018): x-platform-error: storage-full. No Retry-After, no Set-Cookie, never cached.
  *
  * phpStatus is PHP's own status on the write-loss log line (index.js), read before this
  * guard replaces the answer. It is not the status the client got: that is `answered`
@@ -238,7 +242,8 @@ export function writeLossResponse(n, json = false, kind = 'memory') {
 		...lossKindHeaders(kind),
 		'x-write-loss': String(n),
 	};
-	const body = json ? JSON.stringify({ code: WRITE_LOSS_CODE, message: WRITE_LOSS_MESSAGE, data: { status: 500 } }) : WRITE_LOSS_BODY;
+	const message = withCause(WRITE_LOSS_MESSAGE, kind);
+	const body = json ? JSON.stringify({ code: WRITE_LOSS_CODE, message, data: { status: 500 } }) : message + '\n';
 	return { status: 500, headers, body };
 }
 

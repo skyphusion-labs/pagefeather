@@ -195,9 +195,11 @@ async function toPhpObjectCall(transport, req, env, url, ctx, target, callId) {
 		// write-loss answer. A platform internal error (#976) is not a reset. On a method that may
 		// have written it still takes the write-loss path (#1004): rows may already be saved, so
 		// the client is not told to try again. GET, HEAD and OPTIONS keep the 503. Other errors
-		// are thrown as before (fetchWithMemoryRetry rethrows them).
+		// are thrown as before (fetchWithMemoryRetry rethrows them). A full storage (#5018) is not retried: a request that may
+		// have written takes the write-loss path, and any other gets a 503 with no retry advice. The frame probe can fail for
+		// the same reason; frameProbe answers null then, so the answer is "unknown".
 		const reset = isResetKind(kind);
-		const tag = reset ? 'isolate-reset' : kind === 'internal' ? 'platform-internal' : 'overloaded';
+		const tag = reset ? 'isolate-reset' : kind === 'internal' ? 'platform-internal' : kind === 'storage-full' ? kind : 'overloaded';
 		console.log(JSON.stringify({ m: tag, kind, path: url.pathname, retried, ...(await memIdOf(req, env)), call: callId, error: String(e.message).slice(0, 200) }));
 		// A request that may have written (object-error.mjs mayWrite) and died in a reset,
 		// or in a platform internal error (#1004): its earlier writes may be saved (#350; #398 saw
@@ -220,7 +222,9 @@ async function toPhpObjectCall(transport, req, env, url, ctx, target, callId) {
 			? 'The site restarted. Please try again in a few seconds.\n'
 			: kind === 'internal'
 				? 'The site had an internal error. Please try again in a few seconds.\n'
-				: 'The site is busy. Please try again in a few seconds.\n';
+				: kind === 'storage-full'
+					? 'The storage of the site is full. The site owner must free storage or get a higher limit.\n'
+					: 'The site is busy. Please try again in a few seconds.\n';
 		return new Response(bodyText, {
 			status: 503,
 			headers,
