@@ -40,7 +40,10 @@ __stub() {
           [ -n "${STATE_KEPT:-}" ] || printf '%s' "$h" > "$D/state"; printf '%s' "$h" > "$D/map"; ev "apply$k"; [ "${APPLY_FAIL:-0}" != "$k" ] || return 1 ;;
       esac; return ;;
     entry_data_hold) [ ! -e "$D/unread" ] || return 1; cat "$D/map" ;;
-    site_read) [ ! -e "$D/unread" ] && [ -z "${SREAD_FAIL:-}" ] || return 1; cat "$D/state" ;;
+    site_read) # SREAD_FAIL=1: every state read fails. SREAD_FAIL=after: the reads after an apply fail.
+      [ ! -e "$D/unread" ] && [ "${SREAD_FAIL:-}" != 1 ] || return 1
+      [ "${SREAD_FAIL:-}" != after ] || ! grep -q '^tfr site apply' "$CALLS" || return 1
+      cat "$D/state" ;;
     entry_build) cat "$D/ebuild" ;;
     entry_config_hash) cat "$D/ehash" ;;
     config_hash) echo "${HASH:-hash-B}" ;;
@@ -209,6 +212,8 @@ START_MAP=one START_STATE=two run CMD=restore_one KEY=two
 ok "...with a key, it restores that one and clears both (rc $RC)" "$([ "$(restored 0 1 1)" = 1 ] && [ "$(both)" = / ] && echo 1 || echo 0)"
 START_MAP=kept START_STATE=kept run CMD=restore_one STATE_KEPT=1
 ok "#5158: the state still holds after the clear apply: not done (rc $RC)" "$([ "$RC" = 1 ] && [ "$(says 'could not be verified as cleared')" = 1 ] && [ "$(says 'restore shop: done')" = 0 ] && echo 1 || echo 0)"
+START_STATE=kept run CMD=restore_one SREAD_FAIL=after
+ok "#5158: a state-only hold, and the state read fails after the clear: not done (rc $RC)" "$([ "$(restored 1 1 1)" = 1 ] && [ "$(says 'could not be verified as cleared')" = 1 ] && [ "$(says 'restore shop: done')" = 0 ] && echo 1 || echo 0)"
 run CMD=restore_one KEY=snap1 SREAD_FAIL=1
 ok "#5158: a state hold that cannot be read: refused, nothing sent (rc $RC)" "$([ "$(restored 2 0 0)" = 1 ] && [ "$(says 'could not read the recovery hold')" = 1 ] && echo 1 || echo 0)"
 run SREAD_FAIL=1
