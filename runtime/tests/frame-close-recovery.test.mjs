@@ -16,6 +16,8 @@ import { createPhpLock } from '../php-lock.mjs';
 import { frameProvesRollback } from '../write-loss.mjs';
 import { engineSrc } from './engine-src.mjs';
 import { httpOp } from '../index/http-op.mjs';
+import { startByResponse } from '../start-by.mjs';
+import { phpShedResponse } from '../index/pure.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
 import { tickMailFor } from '../index/email.mjs';
 import { r2op } from '../index/r2-ops.mjs';
@@ -1408,4 +1410,71 @@ test('#5070 an ended run with a forgotten transaction and a good close is not re
 	s.end();
 	await s.reset();
 	assert.deepEqual(s.rows(), ['job', 'sent']);
+});
+
+// #5086: a second send follows a send that got no answer. No answer to it says that nothing was saved, or asks for
+// another try, unless the record of the id proved that the first send saved nothing.
+async function sends(first, second, envExtra = {}) {
+	let attempts = 0;
+	const stub = {
+		async fetch(req) {
+			if (new URL(req.url).pathname === '/_frame') return Response.json({ frame: null });
+			return ++attempts === 1 ? first() : second();
+		},
+	};
+	const env = { DB_IN_DO: 'on', REQUEST_FRAMES: 'on', PHP_RUNTIME: { idFromName: (n) => n, get: () => stub }, ...envExtra };
+	const url = new URL('https://site.example/');
+	const res = await toPhpObject({ siteOrigin: () => url.origin, memIdOf: async () => ({}) }, new Request(url), env, url);
+	return { res, attempts };
+}
+const noAnswer = () => new Promise(() => {});
+const reset = () => { throw new Error('Durable Object\'s isolate exceeded its memory limit and was reset.'); };
+const refusals = {
+	'a start-by refusal': () => startByResponse(),
+	'a queue shed': () => phpShedResponse(),
+	'a rollback of its own frame': () => new Response('x', { status: 500, headers: { 'x-write-loss': 'rolled-back' } }),
+	'a refusal before PHP': () => new Response('x', { status: 503, headers: { 'retry-after': '5' } }),
+};
+const assertUnknown = (res, name) => {
+	assert.equal(res.status, 500, name);
+	assert.equal(res.headers.get('x-write-loss'), 'unknown', name);
+	assert.equal(res.headers.get('retry-after'), null, name);
+};
+
+test('#5086 after a missed deadline no answer of the second send says that nothing was saved', async () => {
+	for (const [name, answer] of Object.entries(refusals)) {
+		const { res, attempts } = await sends(noAnswer, answer, { OBJECT_CALL_DEADLINE_S: '0.05' });
+		assert.equal(attempts, 2, name);
+		assertUnknown(res, name);
+	}
+});
+
+test('#5086 after a reset with REQUEST_FRAMES=off there is no proof, so the second send says unknown', async () => {
+	for (const [name, answer] of Object.entries(refusals)) assertUnknown((await sends(reset, answer, { REQUEST_FRAMES: 'off' })).res, name);
+	assertUnknown((await sends(reset, reset, { REQUEST_FRAMES: 'off' })).res, 'two resets');
+});
+
+test('#5086 a proof from before the second send keeps its answer, and a first send is answered as before', async () => {
+	const proven = await sends(reset, () => startByResponse()); // no row for the id: the dead first send saved nothing
+	assert.equal(proven.res.status, 503);
+	assert.equal(proven.res.headers.get('x-write-loss'), 'none');
+	const only = await sends(() => startByResponse(), noAnswer);
+	assert.equal(only.attempts, 1);
+	assert.equal(only.res.status, 503);
+	assert.equal(only.res.headers.get('x-write-loss'), 'none');
+	assert.ok(only.res.headers.get('retry-after'));
+	assert.equal((await sends(reset, () => new Response('ok'), { REQUEST_FRAMES: 'off' })).res.status, 200);
+});
+
+test('#5086 a request that ran DDL or made a file, with no row write, leaves a record of its id', async () => {
+	const s = site();
+	await s.start('ddl');
+	s.write('CREATE TABLE plugin_table (id INTEGER PRIMARY KEY)');
+	assert.equal(s.u.status(s.db, 'ddl').state, 'kept');
+	assert.equal(await s.close(), null);
+	assert.equal(s.u.status(s.db, 'ddl').state, 'kept');
+	await s.start('file');
+	assert.equal(s.u.r2Created(s.db, 'uploads/new.jpg'), true);
+	assert.equal(frameProvesRollback(s.u.status(s.db, 'file')), false);
+	assert.notEqual(s.u.status(s.db, 'file'), null);
 });

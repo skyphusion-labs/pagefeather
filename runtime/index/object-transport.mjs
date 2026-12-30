@@ -91,10 +91,24 @@ async function frameProbeRaw(env, name, id) {
 // object lines. One id per client request (a retry keeps it). /_frame is the operator's own probe and is left as is.
 export async function toPhpObject(transport, req, env, url, ctx, target = null) {
 	const callId = (target && target.callId) || crypto.randomUUID();
-	const r = await toPhpObjectCall(transport, req, env, url, ctx, target, callId);
+	const { memIdOf } = transport;
+	const sends = { count: 0, provenNothingSaved: false };
+	let r = await toPhpObjectCall(transport, req, env, url, ctx, target, callId, sends);
+	if (sends.count > 1 && !sends.provenNothingSaved) r = secondSendAnswer(r, req, url, callId, await memIdOf(req, env)); // #5086
 	return url.pathname === '/_frame' ? r : tagCallId(r, callId); // only an answer no cache keeps (review2 1)
 }
-async function toPhpObjectCall(transport, req, env, url, ctx, target, callId) {
+// #5086: a second send follows a send that got no answer, and that one can have saved data, or can still save it. Unless
+// the record of the request id proved otherwise before the second send, no answer of the second one says that nothing
+// was saved or asks for another try: not a queue refusal, not a failed read, not a rollback of its own frame.
+function secondSendAnswer(r, req, url, callId, ids) {
+	const wl = r.headers.get('x-write-loss');
+	if (r.status !== 503 && wl !== 'none' && wl !== 'rolled-back' && !r.headers.has('retry-after')) return r;
+	const lost = writeLossResponse('unknown', wantsJson(url.pathname, url.search, req.headers.get('accept')), 'internal');
+	for (const h of ['x-php-object', 'x-pf-req', 'x-isolate-retry']) if (r.headers.has(h)) lost.headers[h] = r.headers.get(h);
+	console.log(JSON.stringify({ '@event': 'write-loss', m: 'write-loss', kind: 'internal', phase: 'second-send', ...ids, method: req.method, path: url.pathname, failed: 'unknown', call: callId, answered: lost.status, secondStatus: r.status }));
+	return new Response(lost.body, { status: lost.status, headers: lost.headers });
+}
+async function toPhpObjectCall(transport, req, env, url, ctx, target, callId, sends) {
 	const { ISOLATE_ID, memIdOf, siteOrigin } = transport;
 	const name = target ? target.name : phpObjectName(env, url);
 	const hint = target ? target.hint : env.PHP_LOCATION;
@@ -123,7 +137,8 @@ async function toPhpObjectCall(transport, req, env, url, ctx, target, callId) {
 	// fetch. attemptRequest sends the same bytes on every attempt.
 	const replay = await readRetryBody(req);
 	const res = await fetchWithMemoryRetry(
-		() => {
+		(attempt) => {
+			sends.count = attempt + 1;
 			const stub = env.PHP_RUNTIME.get(env.PHP_RUNTIME.idFromName(name), hint ? { locationHint: hint } : undefined);
 			const ac = objectDeadlineMs > 0 ? new AbortController() : null;
 			const fwd = attemptRequest(req, replay);
@@ -159,11 +174,12 @@ async function toPhpObjectCall(transport, req, env, url, ctx, target, callId) {
 		async (e, a) => console.log(JSON.stringify({ m: isObjectCallDeadline(e) ? 'object-deadline-retry' : 'isolate-reset-retry', attempt: a, kind: classifyObjectError(e) || (isObjectCallDeadline(e) ? 'no-answer' : null), path: url.pathname, deadlineMs: e.deadlineMs || null, ...(await memIdOf(req, env)), error: String(e.message).slice(0, 200) })),
 		// bd1201 (#1580): retry only a dead attempt that kept nothing: no frame (it never wrote), or a frame proven rolled back.
 		// A frame the probe cannot read while frames are on is unknown, so it is not retried either.
-		async () => {
+		async (_, attempt) => {
 			if (env.REQUEST_FRAMES !== 'on' || !pfReq) return true; // frames off: no proof is possible; today's retry
 			const pr = await frameProbeRaw(env, name, pfReq);
 			const fr = pr.frame;
 			const ok = pr.ok && (fr === null || frameProvesRollback(fr));
+			if (attempt === 0) sends.provenNothingSaved = ok; // #5086: the first send is dead, so this read is final
 			console.log(JSON.stringify({ m: 'retry-gate', answered: pr.ok, state: fr ? fr.state : null, points: fr ? fr.points : null, retry: ok, path: url.pathname }));
 			return ok;
 		},

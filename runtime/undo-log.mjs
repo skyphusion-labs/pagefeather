@@ -971,7 +971,15 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		/** Before every PHP statement: open the frame just before the first one that may write; a DDL is a commit point. */
 		beforeStatement(db, sql, storage) {
 			if (!armedReq) return;
-			if (!frameOpen && isDdl(sql)) ddlEarly = true;
+			if (!frameOpen && isDdl(sql)) {
+				// #5086: the DDL stays, and no frame opens for it. The row says so to a later read of this id.
+				if (!ddlEarly) {
+					db.exec(FRAME_DDL);
+					absent.delete('_wp_frame');
+					ddlEarly = true;
+					frameRow(db, armedReq, 'kept');
+				}
+			}
 			if (frameOpen && isDdl(sql)) return this.commitPoint(db, 'ddl');
 			if (!frameOpen && !held && mayWrite(sql) && !isDdl(sql)) frameOpenNow(db, sql, storage);
 		},
@@ -1547,12 +1555,13 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			const filesLeft = (row) => ({ ...noRow(), ...row, state: 'files-left' });
 			try {
 				const r = [...db.exec('SELECT req, state, points, kinds, undone, t FROM _wp_frame WHERE req = ?', String(req)).raw()];
-				if (!r.length) return marked ? filesLeft() : null;
+				// #5086: a new file of a request with no row is in the file record only.
+				if (!r.length) return marked || r2KeysOf(db, String(req)).length ? filesLeft() : null;
 				const [q, state, p, k, undone, t] = r[0];
 				const row = { req: q, state, points: p, kinds: k, undone, t };
 				return marked && state === 'rolled-back' ? filesLeft(row) : row;
 			} catch (e) {
-				if (noTable(e)) return marked ? filesLeft() : null;
+				if (noTable(e)) return marked || r2KeysOf(db, String(req)).length ? filesLeft() : null;
 				log({ m: 'frame-status-unread', error: String((e && e.message) || e).slice(0, 160) });
 				return known ? filesLeft() : noRow('unknown');
 			}

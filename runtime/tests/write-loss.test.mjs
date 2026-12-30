@@ -194,7 +194,8 @@ const post = (headers) => new Request('https://shop.example/wp-admin/post.php', 
 
 test('#596: the write-loss lines carry id for a valid x-perf-id, no id without one, and answered equal to the status returned', async () => {
 	const lines = indexSrc.split('\n').filter((l) => l.includes("m: 'write-loss'"));
-	assert.equal(lines.length, 2, 'the PHP-answered line and the request-killed line');
+	assert.equal(lines.length, 3, 'the PHP-answered, the request-killed and the second-send line');
+	assert.ok(lines.find((l) => l.includes("phase: 'second-send'")).includes('...ids'), '#5086: it carries the same ids');
 	const phpLine = lines.find((l) => l.includes('phpStatus'));
 	const killedLine = lines.find((l) => l.includes("phase: 'request-killed'"));
 	assert.ok(phpLine && killedLine);
