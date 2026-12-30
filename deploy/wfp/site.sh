@@ -118,10 +118,13 @@ up_hold_check() {
 # #5141: an up over a site that was applied before keeps what its workspace records (hostname, Custom Domain, zone, kind,
 # Hyperdrive id: lib.sh site_vars), as update, import, remove and down do. A computed hostname would re-key the site map
 # entry and move the Custom Domain. A run that asks for a different phase or kind is refused. A workspace with no recorded
-# hostname (a new site, or a first apply that failed) keeps this run's values.
+# hostname (a new site) keeps this run's values.
+# Terraform saves the root outputs of a first apply that FAILED too, so a half-made site has a recorded hostname. Its two signs:
+# a hostname outside workers.dev with no Custom Domain in the state (up makes such a hostname only with the Custom Domain), and a
+# recorded Hyperdrive id with no kind a object cache namespace.
 up_refuse() { echo "site.sh up $s: REFUSED: $1. Nothing was changed." >&2; exit 2; }
 up_recorded() {
-  local l rec
+  local l rec v hd half_a=""
   l=$(list_sites) || up_refuse "the workspace list could not be read"
   grep -qx "$s" <<<"$l" || return 0
   SITE_TF_WORKSPACE=$s
@@ -129,10 +132,30 @@ up_recorded() {
   rec=$(site_recorded) || exit 1
   [ -n "$rec" ] || return 0
   site_vars "$s" "$SUB" "$KV_ID" || exit 1
-  [ "$REC_CD" = true ] || [ "${WFP_CUSTOM_DOMAIN:-0}" != 1 ] || up_refuse "the site is recorded on $REC_HOST with no Custom Domain, and this run has WFP_CUSTOM_DOMAIN=1; up does not move a site (run it without WFP_CUSTOM_DOMAIN)"
-  [ "$REC_KIND" != a ] || [ "$SITE_KIND" = a ] || up_refuse "the site is recorded as kind a, and up deploys kind b-dosql over it (use deploy/wfp/site update $s)"
-  [ "$REC_KIND" = a ] || [ "$SITE_KIND" != a ] || up_refuse "the site is recorded as kind b-dosql, and this run has SITE_KIND=a"
+  if [ "$REC_KIND" != a ]; then
+    hd=$(site_read output -raw hyperdrive_id) || { [ $? = 3 ] || exit 1; hd=""; }
+    [[ "$hd" =~ ^[0-9a-f]{32}$ ]] && half_a=1
+  fi
+  if [ -n "$half_a" ]; then
+    [ "$SITE_KIND" = a ] || up_refuse "the first apply of this kind a site did not finish, and this run is kind b-dosql (run it again with SITE_KIND=a)"
+  elif [ "$REC_KIND" = a ]; then
+    [ "$SITE_KIND" = a ] || up_refuse "the site is recorded as kind a, and up deploys kind b-dosql over it (use deploy/wfp/site update $s)"
+  else
+    [ "$SITE_KIND" != a ] || up_refuse "the site is recorded as kind b-dosql, and this run has SITE_KIND=a"
+  fi
+  if [ "$REC_CD" != true ]; then
+    case "$REC_HOST" in
+      *.workers.dev)
+        [ "${WFP_CUSTOM_DOMAIN:-0}" != 1 ] || up_refuse "the site is recorded on $REC_HOST with no Custom Domain, and this run has WFP_CUSTOM_DOMAIN=1; up does not move a site (run it without WFP_CUSTOM_DOMAIN)" ;;
+      *)
+        [ "${WFP_CUSTOM_DOMAIN:-0}" = 1 ] && [ "$REC_HOST" = "$HOST" ] || up_refuse "the site is recorded on $REC_HOST and its Custom Domain was not made (a first apply that failed); run it again with WFP_CUSTOM_DOMAIN=1 and the WFP_SUBDOMAIN of that hostname"
+        # This run's own half-made site: this run's values, and the recorded hold.
+        for v in "${REC_VARS[@]}"; do case "$v" in data_hold=*) VARS+=(-var "$v") ;; esac; done
+        return 0 ;;
+    esac
+  fi
   HOST=$REC_HOST; ORIGIN="https://$HOST"; CD=$REC_CD; VARS=("${REC_VARS[@]}")
+  [ -z "$half_a" ] || VARS+=(-var "kind=a" -var "hyperdrive_id=$SITE_HD_ID")
   if [ "$CD" = true ]; then WFP_CUSTOM_DOMAIN=1; else WFP_CUSTOM_DOMAIN=0; fi
 }
 [ "$cmd" != up ] || up_recorded
