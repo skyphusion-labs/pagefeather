@@ -49,6 +49,7 @@ run_case() { # run_case <label> <fn> <site> <state json> <want rc> <want writes>
 		[ -z "$extra" ] || export "$extra"
 		# shellcheck disable=SC1090
 		. "$LIB"
+		SITE_TF_WORKSPACE=$s # the callers name the workspace before search_marker reads (#5089); set after the source, which unsets it
 		"$fn" "$s" 2>&1
 	); rc=$?
 	w=$(wc -l 2>/dev/null < "$T/state.json.writes" | tr -d ' '); w=${w:-0}
@@ -121,7 +122,7 @@ PY
 echo '{"indexes": ["wp-wfp-one-search"], "descs": {"wp-wfp-one-search": "pagefeather-site:one:0000"}}' > "$T/state.json"; rm -f "$T/state.json.writes"
 mout=$( WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; export WFP_API CLOUDFLARE_API_TOKEN ACCOUNT_ID
   # shellcheck disable=SC1091
-  . "$mut/wfp/lib.sh"; ensure_search_index one 2>&1 ); mrc=$?
+  . "$mut/wfp/lib.sh"; SITE_TF_WORKSPACE=one; ensure_search_index one 2>&1 ); mrc=$?
 if [ "$mrc" = 0 ]; then echo "PASS MUTANT the old 'present is kept': another site index is bound (exit 0), so case 27a goes red"; else echo "FAIL MUTANT did not load (exit $mrc)"; fails=$((fails + 1)); fi
 echo "$fails failing case(s)"
 exit $fails

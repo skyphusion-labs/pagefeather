@@ -174,7 +174,7 @@ elif [ "${CHECK:-1}" = 1 ]; then
   log "check.py"
   # The site secrets go to check.py in a file of this run (0600), not in argv.
   for s in $SITES; do
-    (cd "$WFP/terraform/site" && terraform workspace select "$s" >/dev/null && terraform output -json) \
+    { tfr site workspace select "$s" >/dev/null && SITE_TF_WORKSPACE=$s tfr site output -json; } \
       | python3 -c 'import json, sys; o = {k: v["value"] for k, v in json.load(sys.stdin).items()}; print(json.dumps({"site": sys.argv[1], "host": o.get("hostname", ""), "admin_password": o["admin_password"], "spike_token": o["spike_token"]}))' "$s"
   done > "$W/sites.jsonl"
   (cd "$WFP/terraform/site" && terraform workspace select default >/dev/null)

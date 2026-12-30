@@ -97,7 +97,9 @@ need_ws() {
 # ws_enter <site>: init the site root, then select the site's workspace. Either failing is a stop (status 1), said in one line.
 ws_enter() {
   tfr_init site -input=false >/dev/null || { echo "site $1: terraform init of the site root failed (read the error above); stopping before any change" >&2; return 1; }
+  SITE_TF_WORKSPACE=""
   tfr site workspace select "$1" >/dev/null || { echo "site $1: its workspace could not be selected; stopping before any change" >&2; return 1; }
+  SITE_TF_WORKSPACE=$1 # #5089: every later data command of the site root names it
 }
 # render-conf.sh reads Terraform outputs by this name (site.sh defines the same one).
 # A kind a update uses it for the recorded Hyperdrive id and the object cache id.
@@ -149,10 +151,57 @@ WFP_MYSQL_PORT_RUN=${MYSQL_PORT-}
 # re-uploads the user Worker. MySQL is not read or written. restore and schedule still refuse.
 # The work dir of one update (the recorded inputs, #379), removed however update_one ends.
 update_one() {
-  local WDIR rc=0; WDIR=$(mktemp -d); chmod 700 "$WDIR"
+  local WDIR rc=0; site_lock "$1" || return $?  # #5089
+  WDIR=$(mktemp -d); chmod 700 "$WDIR"
   update_one_inner "$@" || rc=$?
   rm -rf "$WDIR"
+  site_unlock
   return "$rc"
+}
+# #5089: the hold is read again right before each step of an update that changes the site: an update on another host whose
+# rollback could not restore the data can set it after the first read, and an apply with the values of the start would clear it. It stops when the site
+# map holds anything, when the state no longer holds what this run read at its start, or when a record does not read.
+# Both kinds of site record the hold in the same two places. update_hold_same <where>: 0 go on, 1 stop (said here).
+# HOLD_APPLIED=1 (update_one_inner): an apply of this run has run. It writes the hold of the start to the site map, so that value
+# in the map is this run's own write, not a change. HOLD_SEEN is the other hold on a stop, or empty.
+update_hold_same() {
+  local map state start
+  HOLD_SEEN=""
+  start=$(printf ' %s' "${REC_VARS[*]}" | sed -n 's/.* data_hold=\([^ ]*\).*/\1/p')  # the hold site_vars carried
+  if ! map=$(entry_data_hold "$s") || ! state=$(site_read output -raw data_hold || { [ $? = 3 ]; }); then
+    echo "site $s: update STOPPED $1: the recovery hold could not be read again" >&2; return 1
+  fi
+  if [ "$state" = "$start" ]; then
+    [ -n "$map" ] || return 0
+    [ "${HOLD_APPLIED:-0}" != 1 ] || [ "$map" != "$start" ] || return 0
+  fi
+  HOLD_SEEN=${map:-$state}
+  echo "site $s: update STOPPED $1: the recovery hold changed while this update ran (site map ${map:-none}, Terraform state ${state:-none})" >&2
+  [ -z "${map:-$state}" ] || print_restore_help "$s" "$ORIGIN" "$bucket" "${map:-$state}"
+  return 1
+}
+# #5089: from the upload on, the live code can change before the entry records it (a failed verify or rollback, a stop, a kill).
+# The entry keeps the OLD build and gets an EMPTY config hash first, so the next update uploads from any tree. The record applies
+# write the hash again. An entry with no hash needs no apply. Run it after update_hold_same; it reads the hold again after its
+# apply. 0 go on, 1 the apply failed, 2 stopped on the hold (both said here). It reads the locals of update_one_inner.
+# A run with content inputs writes CONTENT_MARK (lib.sh) in place of the empty hash, over an empty one too. A standing mark is
+# never replaced by the empty hash.
+update_mark_value() {
+  if [ "$(content_inputs_set)" = 1 ] || [ "$live_hash" = "$CONTENT_MARK" ]; then echo "$CONTENT_MARK"; fi
+}
+update_mark_before_upload() {
+  local mark; mark=$(update_mark_value)
+  [ "$live_hash" != "$mark" ] || return 0
+  HOLD_APPLIED=1
+  tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=${rollback:-unknown}" -var "config_hash=$mark" >/dev/null \
+    || { echo "site $s: the site map entry could not be marked before the upload (an apply that changes the config hash); nothing was uploaded" >&2; return 1; }
+  update_hold_same "before the upload; nothing was uploaded" || return 2
+}
+# #5089: a record apply that exits non-zero can still have written the entry (new build and hash). Before the rollback
+# upload the entry is marked again. A failure does not stop the rollback: the data may be restored already.
+update_mark_again() {
+  tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=${rollback:-unknown}" -var "config_hash=$(update_mark_value)" >/dev/null && { marked=1; return 0; }
+  echo "site $s: the site map entry could NOT be marked again before the rollback upload, so it can name build $new while the old code runs. If this run does not record the rollback, a plain update can then say nothing to do. From the tree that you want live, run: $again" >&2
 }
 update_one_inner() {
   local s=$1
@@ -163,6 +212,7 @@ update_one_inner() {
   fault_inject_var "$s" >/dev/null || return 2  # #736: before the snapshot, the build and the upload
   need_ws "$s" "no site $s (run site add first)" || return $?
   ws_enter "$s" || return 1
+  local HOLD_APPLIED=0 HOLD_SEEN=""
   # The hostname, Custom Domain and zone the workspace records win over the
   # computed ones (lib.sh site_vars): recomputing them would re-key the entry
   # or replace the Custom Domain, and take the site off its domain.
@@ -182,8 +232,9 @@ update_one_inner() {
     echo "site $s: update REFUSED: could not read the site map entry. Nothing was changed." >&2
     return 2
   fi
-  echo "site $s: the live build is ${rollback:-unknown}"
-  if [ -n "$live_hash" ]; then echo "site $s: the recorded config hash is $live_hash"; else echo "site $s: no config hash is recorded"; fi
+  echo "site $s: the recorded build is ${rollback:-unknown}"
+  if [ "$live_hash" = "$CONTENT_MARK" ]; then echo "site $s: no config hash is recorded: a content upload was started and not verified";
+  elif [ -n "$live_hash" ]; then echo "site $s: the recorded config hash is $live_hash"; else echo "site $s: no config hash is recorded"; fi
   # #515: a held site (its last rollback could not restore the data) is not updated.
   if [ -n "$hold" ]; then
     echo "site $s: update REFUSED: a rollback's data restore failed, so the database may be PARTIAL (#515). The hold names the snapshot $bucket/_snapshots/$hold. Nothing was changed." >&2
@@ -244,10 +295,11 @@ update_one_inner() {
   echo "site $s: remote packs OPCACHE_REMOTE=$OPCACHE_REMOTE SITE_REMOTE=$SITE_REMOTE"
   fi
   # Refuse before any change a build the live site cannot run (#377, lib.sh update_inputs_check).
-  local woo code; woo=$(woo_active_for_build) || return 2
+  local woo code live_id; woo=$(woo_active_for_build) || return 2
   code=$(store_api_code "$ORIGIN")
-  echo "site $s: the live Store API answers $code; this build primes WooCommerce: $woo; content inputs: $(content_inputs_set)"
-  update_inputs_check "${rollback:-}" "$code" "$woo" "$(content_inputs_set)" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
+  live_id=$(live_build_once "$ORIGIN" "$TOK" "$SITE_KIND") || live_id=""  # #5089: the live build can be newer than the recorded one
+  echo "site $s: the live Store API answers $code; the live site reports build ${live_id:-(not readable)}; this build primes WooCommerce: $woo; content inputs: $(content_inputs_set)"
+  update_inputs_check "${rollback:-}" "$code" "$woo" "$(content_inputs_set)" "$live_id" "$live_hash" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
   tree_clean_check || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
   # #1669: BUILD=0 deploys the build staged in $APP/build, as site add does; unset or 1 rebuilds. Refused before any change.
   if [ "${BUILD-}" = 0 ]; then staged_build_check "$SITE_KIND" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }; fi
@@ -273,7 +325,7 @@ update_one_inner() {
   SAVED=$(mktemp -d)
   if why=$(save_rollback_tree "$bucket" "${rollback:-}" "$SAVED"); then
     live_build=$why
-    echo "site $s: saved the live build $live_build for rollback"
+    echo "site $s: saved the recorded build $live_build for rollback"
   else
     rm -rf "$SAVED"; SAVED=""
     if [ "$SITE_KIND" = a ]; then
@@ -305,6 +357,8 @@ update_one_inner() {
   # changes nothing else.
   if ! tfr site output -raw snapshot_token >/dev/null 2>&1; then
     echo "site $s: the workspace has no snapshot token yet (#533): apply it with the recorded build and config hash"
+    update_hold_same "before the snapshot token apply; nothing was uploaded" || { [ -n "$SAVED" ] && rm -rf "$SAVED"; return 2; }
+    HOLD_APPLIED=1
     tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=${rollback:-unknown}" -var "config_hash=$live_hash" >/dev/null \
       && tfr site output -raw snapshot_token >/dev/null 2>&1 \
       || { echo "site $s: the snapshot token could not be made; nothing was uploaded" >&2; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
@@ -340,6 +394,8 @@ update_one_inner() {
   # #569: a remote build is never uploaded without its ASSETS binding and /_pf/ first.
   remote_assets_check "$CONF" "$APP" || { echo "site $s: update refused; nothing was uploaded" >&2; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 2; }
   bundle_size_check || { rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
+  update_hold_same "before the upload; nothing was uploaded" || { rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 2; }
+  update_mark_before_upload || { rc=$?; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return "$rc"; }
   # A failed upload changed nothing live; the log is read BEFORE the work dir goes.
   (cd "$APP" && "$WR" deploy --config "$CONF" --dispatch-namespace "$NAMESPACE" --secrets-file "$W/sec.json") > "$W/up.log" 2>&1 || { echo "site $s: upload failed:" >&2; tail -20 "$W/up.log" >&2; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
   rm -rf "$W"
@@ -347,7 +403,9 @@ update_one_inner() {
   # and logins. wrangler cannot set the redaction, so it is set here and read back, or the logs are
   # turned OFF and the update fails (lib.sh obs_redact_site, fail closed, #639).
   obs_redact_site "$NAMESPACE" "site-$s" "$CONF" || { echo "site $s: UPLOADED, but the query-string redaction did NOT read back, so its logs are now OFF (or could not be turned off: read the line above); the update fails" >&2; ok=0; }
-  tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$new" -var "config_hash=$new_hash" >/dev/null || { echo "site $s: the site map entry did not record build $new" >&2; ok=0; }
+  # What runs the upload again after a stop below. The entry then names the old build with no config hash. verdict is what
+  # the stops say about the new build.
+  local again="FORCE_UPLOAD=1 deploy/wfp/site update $s" verdict="NOT verified" marked=1  # marked=0: the entry may name the new build
   echo "site $s: verify the new build is live"
   # #1502: kind a PHP runs in the user Worker. wait_build polls the b-dosql object.
   local verify_rc=0 home_code home_rc=0
@@ -373,6 +431,17 @@ update_one_inner() {
   fi
   # A test hook (issue #35 slice 5): exercise rollback on an otherwise-good build.
   [ "${FORCE_FAIL:-}" = verify ] && { echo "site $s: FORCE_FAIL=verify, forcing a verify failure to exercise the rollback" >&2; ok=0; }
+  # The site map records a build only after it verified, so a stop or a failure above never leaves a record that makes the
+  # next update say "nothing to do" for a build that did not pass.
+  if [ "$ok" = 1 ] && [ "$verify_rc" = 0 ]; then
+    if ! update_hold_same "before the record apply: build $new is live and verified, the site map entry does not record it, and nothing was rolled back"; then
+      echo "site $s: after the hold is settled, run it again with the same inputs: $again" >&2
+      [ -z "$SAVED" ] || rm -rf "$SAVED"
+      return 1
+    fi
+    HOLD_APPLIED=1
+    tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$new" -var "config_hash=$new_hash" >/dev/null || { echo "site $s: the site map entry did not record build $new" >&2; ok=0; marked=0; verdict="verified but not recorded"; }
+  fi
   if [ "$ok" = 1 ] && [ "$verify_rc" = 4 ]; then
     echo "site $s: build $new was uploaded, but its verification is incomplete. Restore access to $ORIGIN and rerun with FORCE_UPLOAD=1 and the same inputs and settings." >&2
     [ -z "$SAVED" ] || rm -rf "$SAVED"
@@ -409,6 +478,11 @@ update_one_inner() {
   else
   echo "site $s: ROLLING BACK to $rollback. NOTE: a rollback drops any write made between the snapshot and now." >&2
   fi
+  if ! update_hold_same "before the rollback: build $new is live and $verdict, no data was restored and no code was re-deployed"; then
+    echo "site $s: after the hold is settled, upload and verify again with the same inputs: $again" >&2
+    [ -z "$SAVED" ] || rm -rf "$SAVED"
+    return 1
+  fi
   local restore_failed=0 restore_unsent=0 restore_rc=0 rb_left=0 data_note="The database was not changed."
   if [ -n "$snap_key" ]; then
     WFP_S3_ENDPOINT="$EP" SPIKE_TOKEN="$TOK" python3 -I "${WFP_SNAPSHOT:-$WFP/snapshot.py}" dbrestore "$ORIGIN" "$bucket" "$snap_key" \
@@ -424,7 +498,7 @@ update_one_inner() {
   fi
   # The saved build must still be this site's live one (#464): never re-deploy another build.
   if [ -n "$SAVED" ] && ! rollback_build_ok "$live_build" "${rollback:-}"; then
-    echo "site $s: the saved build ${live_build:-unknown} is not this site's live build ${rollback:-unknown}; it is NOT re-deployed." >&2
+    echo "site $s: the saved build ${live_build:-unknown} is not this site's recorded build ${rollback:-unknown}; it is NOT re-deployed." >&2
     rm -rf "$SAVED"; SAVED=""
   fi
   if [ -n "$SAVED" ]; then
@@ -446,13 +520,25 @@ update_one_inner() {
     python3 -I "$WFP/site_settings.py" rollback-conf "$CONF" "$WDIR/settings.json" "$SAVED/wrangler.rollback.toml" || rb_left=1
     local W2; W2=$(mktemp -d)
     # #569: the rollback tree is a build too: a remote one needs its assets in this config.
-    if ! remote_assets_check "$SAVED/wrangler.rollback.toml" "$SAVED"; then
+    if ! update_hold_same "before the rollback upload: build $new is live and $verdict, the old code was not re-deployed"; then
+      echo "site $s: $data_note" >&2
+      [ -z "$snap_key" ] || [ "$restore_rc" != 0 ] || echo "site $s: the new code now runs on the data from before the update" >&2
+      echo "site $s: after the hold is settled, upload and verify again with the same inputs: $again" >&2
+    elif ! remote_assets_check "$SAVED/wrangler.rollback.toml" "$SAVED"; then
       echo "site $s: the rollback was REFUSED: its build and this config do not fit (remote_assets_check above); deploy the old build by hand" >&2
-    elif tfr site output -json | site_secrets_json "$W2/sec.json" && (cd "$SAVED" && "$RBWR" deploy --config "$SAVED/wrangler.rollback.toml" --dispatch-namespace "$NAMESPACE" --secrets-file "$W2/sec.json") > "$W2/rb.log" 2>&1; then
+      echo "  From the tree of build ${live_build:-unknown}, run: $again" >&2
+    elif { [ "$marked" = 1 ] || update_mark_again; tfr site output -json | site_secrets_json "$W2/sec.json"; } && (cd "$SAVED" && "$RBWR" deploy --config "$SAVED/wrangler.rollback.toml" --dispatch-namespace "$NAMESPACE" --secrets-file "$W2/sec.json") > "$W2/rb.log" 2>&1; then
       echo "site $s: re-deployed ${live_build:-unknown}"
       # #639: a re-upload needs the redaction set again, by the config it uploaded.
       obs_redact_site "$NAMESPACE" "site-$s" "$SAVED/wrangler.rollback.toml" || echo "site $s: the rollback is live, but its query-string redaction did NOT read back, so its logs are now OFF (or could not be turned off: read the line above)" >&2
-      tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$live_build" -var "config_hash=$live_hash" >/dev/null || echo "site $s: the site map entry did not record the rollback build $live_build" >&2
+      local m; m=$(update_mark_value)  # with a mark, only a run with the content inputs uploads again
+      local entry_says="keeps no config hash, so the next update${m:+ with the same inputs} uploads again"
+      [ "$marked" = 1 ] || entry_says="can name build $new. From the tree that you want live, run: $again"
+      if update_hold_same "before the rollback record apply: the old code is re-deployed, and the site map entry $entry_says"; then
+        HOLD_APPLIED=1
+        tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$live_build" -var "config_hash=$live_hash" >/dev/null || if [ "$marked" = 1 ]; then echo "site $s: the rollback record apply failed: the site map entry did not record build $live_build, and it may keep no config hash; then the next update${m:+ with the same inputs} uploads again" >&2
+          else echo "site $s: the rollback record apply failed: the site map entry did not record build $live_build, and it can name build $new while the old code runs. From the tree that you want live, run: $again" >&2; fi
+      fi
       if [ "$SITE_KIND" = a ]; then
         kind_a_wait_build "$ORIGIN" "$TOK" "$live_build" || echo "site $s: the worker build did not return to $live_build after the rollback re-deploy" >&2
       else
@@ -460,16 +546,18 @@ update_one_inner() {
       fi
     else
       echo "site $s: the rollback re-deploy FAILED; the old code is NOT live. Deploy $live_build by hand. Reason:" >&2
+      echo "  From the tree of build $live_build, run: $again" >&2
       tail -20 "$W2/rb.log" 2>/dev/null >&2
     fi
     rm -rf "$W2"
     [ -n "$RBROOT" ] && rm -rf "$RBROOT"
   else
     if [ "$SITE_KIND" = a ]; then
-      echo "site $s: no saved build artifact of this site's live build; the old code is NOT re-deployed. Deploy ${rollback:-the old build} by hand. The database was not changed." >&2
+      echo "site $s: no saved build artifact of this site's recorded build; the old code is NOT re-deployed. Deploy ${rollback:-the old build} by hand. The database was not changed." >&2
     else
-    echo "site $s: no saved build artifact of this site's live build; the old code is NOT re-deployed. Deploy ${rollback:-the old build} by hand. $data_note" >&2
+    echo "site $s: no saved build artifact of this site's recorded build; the old code is NOT re-deployed. Deploy ${rollback:-the old build} by hand. $data_note" >&2
     fi
+    echo "  From the tree of build ${rollback:-unknown}, run: $again" >&2
   fi
   [ -n "$SAVED" ] && rm -rf "$SAVED"
   [ "$rb_left" = 1 ] && echo "site $s: the rollback is live, but a setting named above is NOT the recorded one (#1385). The next update compares against the record, so it will not see it: set it back by hand, or update with FORCE_UPLOAD=1 and the recorded values." >&2
@@ -478,12 +566,20 @@ update_one_inner() {
     # #515: the database holds only the parts before the failed one. Hold the site.
     echo "site $s: DATA RESTORE FAILED: the database is PARTIAL." >&2
     local hold_build hold_hash hold_readback
+    # #5089: a hold that another host set during this restore is not replaced by this one.
+    if ! update_hold_same "before the hold record apply: that apply did not run"; then
+      echo "site $s: data_hold=$snap_key is NOT in the record of the site. Do NOT run site update on $s before a restore. Read the hold before you choose a key." >&2
+      [ -z "$HOLD_SEEN" ] || echo "  TWO recovery keys: $HOLD_SEEN (named above, set by another command) and this run's snapshot. Choose by what each one holds; a restore with no key takes the recorded one." >&2
+      echo "  this run's snapshot, from before the update: $bucket/_snapshots/$snap_key (deploy/wfp/site restore $s $snap_key)" >&2
+      return 3
+    fi
     if hold_build=$(entry_build "$s") && hold_hash=$(entry_config_hash "$s") \
       && tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$hold_build" -var "config_hash=$hold_hash" -var "data_hold=$snap_key" >/dev/null \
       && hold_readback=$(entry_data_hold "$s") && [ "$hold_readback" = "$snap_key" ]; then
       echo "site $s: the hold is recorded (data_hold=$snap_key, read back)" >&2
     else
-      echo "site $s: the hold could NOT be recorded in the site map entry: do NOT run site update on $s before the restore" >&2
+      echo "site $s: the hold is NOT confirmed in the site map entry (the apply or the read back failed): do NOT run site update on $s before the restore" >&2
+      echo "  name the key in the restore: deploy/wfp/site restore $s $snap_key" >&2
     fi
     print_restore_help "$s" "$ORIGIN" "$bucket" "$snap_key"
     return 3
@@ -774,10 +870,10 @@ az_record_put() { # az_record_put <site>
     || echo "site $1: the Azure database could not be recorded; a remove keeps it" >&2
 }
 
-if [ "$cmd" = import ]; then import_one "$s"; exit $?; fi
-if [ "$cmd" = export ]; then export_one "$s"; exit $?; fi
-if [ "$cmd" = restore ]; then restore_one "$s" "${3:-}"; exit $?; fi
-if [ "$cmd" = schedule ]; then schedule_one "$s"; exit $?; fi
+if [ "$cmd" = import ]; then site_lock "$s" || exit $?; import_one "$s"; exit $?; fi
+if [ "$cmd" = export ]; then site_lock "$s" || exit $?; export_one "$s"; exit $?; fi
+if [ "$cmd" = restore ]; then site_lock "$s" || exit $?; restore_one "$s" "${3:-}"; exit $?; fi
+if [ "$cmd" = schedule ]; then site_lock "$s" || exit $?; schedule_one "$s"; exit $?; fi
 
 if [ "$cmd" = update ]; then
   if [ "$s" = "--all" ]; then
@@ -790,6 +886,7 @@ if [ "$cmd" = update ]; then
 fi
 valid_site "$s" || { echo "bad site name '$s': lower case, digits, hyphens; 1 to 30; not a shared Worker name (probe, dispatch, cacheprobe, cacheprobe-direct, wfp-*), not auto" >&2; exit 2; }
 
+site_lock "$s" || exit $?  # #5089: add and remove; their site.sh child uses the same lock
 if [ "$cmd" = add ]; then
   # #1319: the kind, and for kind a its inputs and the account's Hyperdrive room, before any step.
   SITE_KIND=$(kind_check) || exit 2; export SITE_KIND
@@ -899,6 +996,7 @@ else
     site_vars "$s" "$SUB" "$KV_ID" || exit 1
     ! site_b_known || export SITE_B_KNOWN=1
     tfr site workspace select default >/dev/null
+    SITE_TF_WORKSPACE=""
   else
     # mr1214 #2548 (canary c11): a site whose add failed before its workspace has no record to say b-dosql. The CALLER knows its
     # tier and may say so with KIND=b-dosql (the box job does). That is a declaration, not a guess: hd_skip_b still skips the

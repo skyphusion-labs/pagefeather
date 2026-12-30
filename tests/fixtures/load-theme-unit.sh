@@ -41,6 +41,7 @@ SQLITE="$WORK/theme-unit.sqlite" CONTENT="$THEME_UNIT_CONTENT" WORK="$WORK/impor
 # shellcheck disable=SC1091
 . "$ROOT/deploy/wfp/lib.sh"
 tfr site init -input=false >/dev/null; tfr site workspace select "$s" >/dev/null
+SITE_TF_WORKSPACE=$s  # #5089: every data read below names the workspace
 HOST=$(tfr site output -raw hostname); O="https://$HOST"
 tfr site output -raw spike_token > "$WORK/tok"; tfr site output -raw admin_password > "$WORK/pw"
 tfr site workspace select default >/dev/null

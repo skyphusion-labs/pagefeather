@@ -394,7 +394,8 @@ suite_s2e() {  # ernst RV7-ONE: B1 to B4, S1, S2 and the ALLOW_PLAIN_BUILD guard
   dfo 1 "B1: the data restore FAILED (kind b), with verify" "$up$nl$vf$nl$rbb$nl$rd${nl}site s: the data restore FAILED; the snapshot is b/_snapshots/k"
   # The line below is what deploy/wfp/site prints; deploy/wfp/tests/rollback-build-test.sh pins it (this suite runs without deploy/wfp/site).
   dfo 1 "#4861: a data restore that sent nothing (real text), with verify" "$up$nl$vf$nl$rbb$nl$rd${nl}site s: the data restore FAILED; nothing was sent, so the data was NOT restored and NOT changed. The snapshot is b/_snapshots/k"
-  dfo 1 "NOT re-deployed, with verify" "$up$nl$vf$nl$rba$nl$rd${nl}site s: no saved build artifact of this site's live build; the old code is NOT re-deployed."
+  dfo 1 "NOT re-deployed, with verify" "$up$nl$vf$nl$rba$nl$rd${nl}site s: no saved build artifact of this site's recorded build; the old code is NOT re-deployed."
+  dfo 1 "a stop on the recovery hold after the re-deploy, with verify" "$up$nl$vf$nl$rba$nl$rd${nl}site s: update STOPPED before the rollback record apply: the recovery hold could not be read again"
   dfo 1 "ROLLBACK LEFT, with verify" "$up$nl$vf$nl$rba$nl$rd${nl}site s: ROLLBACK LEFT key k"
   # s2e-b STOP: HTTP_ALLOW_HOSTS, absent or (tier b) exactly the default read from the deploy code
   local hd; hd=$(grep -o "DEFAULT_HTTP_ALLOW_HOSTS = '[^']*'" "$SPK/http-allow.mjs" | sed "s/.*= '//; s/'$//")
@@ -519,6 +520,7 @@ suite_dg() {  # pagefeather#1857: the REAL text of the a1t deploy log (2026-12-0
   dg 1 "a count that agrees with the guest failures while another check failed" "$base$nl$op$nl$g1${nl}FAIL  /_ocversions: table incomplete${nl}site check: FAILED (1)"
   dg 1 "FAILED (0): no failed guest check at all" "$base$nl$op${nl}site check: FAILED (0)"
   dg 1 "no operator pass line" "$base$nl$g1${nl}site check: FAILED (1)"
+  dg 1 "a stop on the recovery hold" "$base$nl$op$nl$g1$nl$oc${nl}site pc1202a: update STOPPED before the record apply: the recovery hold could not be read again${nl}site check: FAILED (1)"
   dg 1 "the check passed" "$base$nl$op${nl}site check: passed"
   dg 1 "no upload line" "$live$nl$upd$nl$op$nl$g1${nl}site check: FAILED (1)"
   dg 1 "the build was not shown live" "$up$nl$upd$nl$op$nl$g1${nl}site check: FAILED (1)"
@@ -1132,7 +1134,8 @@ mutant DG-no-live           $J "grep -Eq '^  worker build [^ ]+ live after ' \"\
 mutant DG-no-count-match    $J '[ "$h" = "$n" ] || return 1' ':'
 mutant DG-no-other-fail     $J "[ \"\$(grep -c '^FAIL' \"\$l\")\" = \"\$n\" ] || return 1" ':'
 mutant DG-no-operator-pass  $J "grep -Eq '^PASS  operator GET /: ' \"\$l\" || return 1" ':'
-mutant DG-no-rollback-ban   $J "if grep -Eq 'ROLLING BACK|REFUSED|did NOT read back|did not record|did not return to|NOT re-deployed|ROLLBACK LEFT' \"\$l\"; then return 1; fi" ':'
+mutant DG-no-rollback-ban   $J "if grep -Eq 'ROLLING BACK|REFUSED|did NOT read back|did not record|did not return to|NOT re-deployed|ROLLBACK LEFT|update STOPPED' \"\$l\"; then return 1; fi" ':'
+mutant DG-no-stopped-ban    $J '|ROLLBACK LEFT|update STOPPED' '|ROLLBACK LEFT'
 mutant DG-no-count-read     $J "[ -n \"\$n\" ] && [ \"\$n\" -ge 1 ] || return 1" ':'
 mutant B1-dfo-no-upload       $J 'grep -Eq "${p}upload build " "$l" || return 1
   grep -Eq "${p}ROLLING BACK' 'grep -Eq "${p}ROLLING BACK'
@@ -1142,6 +1145,7 @@ mutant B1-dfo-no-redeploy     $J 'grep -Eq "${p}re-deployed " "$l" || return 1' 
 mutant B1-dfo-no-verify-line  $J '|^the new (worker )?build [^ ]+ did not go live in " "$l" || return 1' '|^the new (worker )?build [^ ]+ did not go live in |" "$l" || true'
 mutant B1-dfo-readback        $J "if grep -q 'did NOT read back' \"\$l\"; then return 1; fi" ':'
 mutant B1-dfo-did-not-record  $J "if grep -q 'did not record' \"\$l\"; then return 1; fi" ':'
+mutant B1-dfo-stopped         $J "if grep -q 'update STOPPED' \"\$l\"; then return 1; fi" ':'
 mutant B1-dfo-did-not-return  $J "if grep -q 'did not return to' \"\$l\"; then return 1; fi" ':'
 mutant B1-dfo-refused         $J "if grep -q 'REFUSED' \"\$l\"; then return 1; fi" ':'
 mutant B1-dfo-failed          $J "if grep -q 'FAILED' \"\$l\"; then return 1; fi" ':'

@@ -75,7 +75,8 @@ down_init_stop() { # down_init_stop <where>
 # wrong site map entry and leaves the real one routing the hostname.
 ws_state() { # ws_state <site>
   local l
-  if tfr site workspace select "$1" >/dev/null 2>&1; then return 0; fi
+  SITE_TF_WORKSPACE=""
+  if tfr site workspace select "$1" >/dev/null 2>&1; then SITE_TF_WORKSPACE=$1; return 0; fi
   l=$(list_sites) || return 2
   if grep -qx "$1" <<<"$l"; then return 2; fi
   return 1
@@ -99,6 +100,7 @@ up_hold_check() {
   l=$(list_sites) || up_unread "the workspace list"
   if grep -qx "$s" <<<"$l"; then
     tfr site workspace select "$s" >/dev/null || up_unread "the site's workspace could not be selected"
+    SITE_TF_WORKSPACE=$s
     rec=$(site_recorded) || up_unread "the site's Terraform state"
     [ -z "$rec" ] || key=${rec%% *}
     state=$(site_read output -raw data_hold) || { [ $? = 3 ] || up_unread "the site's Terraform state"; state=""; }
@@ -113,6 +115,7 @@ up_hold_check() {
   print_restore_help "$s" "https://$key" "$(media_bucket "$s")" "${map:-$state}"
   exit 2
 }
+site_lock "$s" || exit $? # #5089: up and down change the site
 [ "$cmd" != up ] || up_hold_check
 
 # #5141: an up over a site that was applied before keeps what its workspace records (hostname, Custom Domain, zone, kind,
@@ -172,6 +175,7 @@ if [ "$cmd" = down ]; then
     HOST=$REC_HOST; ORIGIN="https://$HOST"; CD=$REC_CD; VARS=("${REC_VARS[@]}"); if [ "$REC_KIND" = a ]; then SITE_KIND=a; elif site_b_known; then export SITE_B_KNOWN=1; fi
     [ "$CD" = true ] && WFP_CUSTOM_DOMAIN=1
     tfr site workspace select default >/dev/null
+    SITE_TF_WORKSPACE=""
   fi
 fi
 # The id of the built bundle (build.sh writes build/build-id.js), recorded in
@@ -180,7 +184,7 @@ fi
 # secret key names exist (#421).
 BUILD_ID=$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js" 2>/dev/null || true); BUILD_ID=${BUILD_ID:-unknown}
 out() { tfr site output -raw "$1"; }
-ws() { tfr_init site -input=false >/dev/null && tfr site workspace select -or-create "$s" >/dev/null; }
+ws() { tfr_init site -input=false >/dev/null && tfr site workspace select -or-create "$s" >/dev/null && SITE_TF_WORKSPACE=$s; }
 
 if [ "$cmd" = up ]; then
   log "site $s: data plane and site map entry (workspace $s)"
@@ -327,6 +331,7 @@ elif [ "$cmd" = down ]; then
     down_empty_bucket "$s"
     tfr site destroy -input=false -auto-approve "${VARS[@]}" >/dev/null
     tfr site workspace select default >/dev/null && tfr site workspace delete "$s" >/dev/null
+    SITE_TF_WORKSPACE="" # a read of a deleted workspace by name makes it again
   else
     echo "  no workspace $s: no data plane to remove (checked below)"
   fi

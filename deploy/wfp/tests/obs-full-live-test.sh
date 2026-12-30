@@ -14,6 +14,7 @@ UPSH="$HERE/../up.sh"
 fails=0
 ok() { if [ "$2" = 1 ]; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails + 1)); fi; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/obs-full-live-test.XXXXXX")
+export HOME="$T/home"; mkdir -p "$HOME" # the site lock is written under HOME (#5089): two test runs must not share it
 SRV=
 trap '[ -n "$SRV" ] && kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; rm -rf "$T"' EXIT
 

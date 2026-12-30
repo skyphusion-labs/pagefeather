@@ -23,6 +23,7 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SITE=${1:-$HERE/../site}
 T=$(mktemp -d)
+export HOME="$T/home"; mkdir -p "$HOME" # the site lock is written under HOME (#5089): two test runs must not share it
 cat > "$T/state.json" <<'JSON'
 {"sites": {
  "one": {"dispatcher": {"etag": "d1", "modified_on": "t1"}, "script": {"etag": "u1", "modified_on": "m1"}, "entry": "{}", "bucket": [], "title": "one"},

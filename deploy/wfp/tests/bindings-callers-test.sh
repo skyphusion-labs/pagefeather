@@ -19,7 +19,7 @@ cat > "$T/bin/terraform" <<STUB
 #!/bin/bash
 case "\$1" in
   workspace) [ "\$2" = select ] && [ -e "$T/ws/\$3" ] && { echo "\$3" > "$T/cur"; exit 0; }; exit 1 ;;
-  output) cur=\$(cat "$T/cur" 2>/dev/null); [ -s "$T/id/\$cur" ] && { cat "$T/id/\$cur"; exit 0; }; exit 1 ;;
+  output) cur=\${TF_WORKSPACE:-\$(cat "$T/cur" 2>/dev/null)}; [ -s "$T/id/\$cur" ] && { cat "$T/id/\$cur"; exit 0; }; exit 1 ;;
 esac
 exit 0
 STUB
@@ -28,6 +28,8 @@ export PATH="$T/bin:$PATH"
 WFP_REAL=$WFP
 # kind-a.sh alone: bindings_args reads "$WFP/terraform/site", which must be a directory.
 export WFP; . "$WFP/kind-a.sh"
+# The real tfr of lib.sh, with no state backend.
+eval "$(sed -n '/^tfr() {/,/^}/p' "$WFP/lib.sh")"; tfr_backend() { :; }
 touch "$T/ws/one" "$T/ws/three"          # site "two" has NO workspace: its select fails
 printf '%s' "$A" > "$T/id/one"; printf '%s' "$B" > "$T/id/three"
 got=$(bindings_args one two three | paste -sd' ' -)

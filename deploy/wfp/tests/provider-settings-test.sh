@@ -489,16 +489,16 @@ r=$(add_mode h.psdb.cloud "$PS_MODE" planetscale HYPERDRIVE_SQL_MODE=NO_ENGINE_S
   BODY=$(nm onboard-x)
   list_sites() { printf 'blog\nmine\nshop\n'; }
   hdj() { printf '{"hyperdrive_id":{"value":"%s"}}' "$1"; }
-  tfr() { case "$TF_WORKSPACE" in blog) hdj "$ID2" ;; shop) hdj "$ID" ;; mine) hdj "$ID" ;; esac; }
+  tfr() { case "$SITE_TF_WORKSPACE" in blog) hdj "$ID2" ;; shop) hdj "$ID" ;; mine) hdj "$ID" ;; esac; }
   r=$(A7 mine); ok "#1786 an id another workspace (shop) records is refused, naming it ($r)" "$(grep -q '^rc=2 id=$' <<<"$r" && grep -q 'already recorded by site shop' "$T/a7.err" && echo 1 || echo 0)"
-  tfr() { case "$TF_WORKSPACE" in blog) hdj "$ID2" ;; shop) hdj "$ID2" ;; mine) hdj "$ID" ;; esac; }
+  tfr() { case "$SITE_TF_WORKSPACE" in blog) hdj "$ID2" ;; shop) hdj "$ID2" ;; mine) hdj "$ID" ;; esac; }
   r=$(A7 mine); ok "#1786 the site's OWN workspace recording the id is not a conflict (a re-add) ($r)" "$(grep -q "^rc=0 id=$ID" <<<"$r" && echo 1 || echo 0)"
   # G1 (ernst): output -json is rc 0 for every honest none; a non-zero rc is a state that cannot be read: refused.
-  tfr() { case "$TF_WORKSPACE" in shop) return 1 ;; *) hdj "$ID2" ;; esac; }
+  tfr() { case "$SITE_TF_WORKSPACE" in shop) return 1 ;; *) hdj "$ID2" ;; esac; }
   r=$(A7 mine); ok "#1786 a workspace whose state cannot be read (rc 1) is refused, fail closed ($r)" "$(grep -q '^rc=2 id=$' <<<"$r" && grep -q 'fail closed' "$T/a7.err" && echo 1 || echo 0)"
-  tfr() { case "$TF_WORKSPACE" in shop) printf 'not json' ;; *) hdj "$ID2" ;; esac; }
+  tfr() { case "$SITE_TF_WORKSPACE" in shop) printf 'not json' ;; *) hdj "$ID2" ;; esac; }
   r=$(A7 mine); ok "#1786 an answer that is not JSON is refused, fail closed ($r)" "$(grep -q '^rc=2 id=$' <<<"$r" && echo 1 || echo 0)"
-  tfr() { case "$TF_WORKSPACE" in shop) printf '{"kind":{"value":"b"},"snapshot_token":{"value":"x"}}' ;; blog) printf '{}' ;; *) hdj "" ;; esac; }
+  tfr() { case "$SITE_TF_WORKSPACE" in shop) printf '{"kind":{"value":"b"},"snapshot_token":{"value":"x"}}' ;; blog) printf '{}' ;; *) hdj "" ;; esac; }
   r=$(A7 mine); ok "#1786 the honest none (outputs with no hyperdrive_id, an empty state, a kind b empty value) still adopts ($r)" "$(grep -q "^rc=0 id=$ID" <<<"$r" && echo 1 || echo 0)"
   list_sites() { return 1; }
   r=$(A7 mine); ok "#1786 workspaces that cannot be listed: refused, fail closed ($r)" "$(grep -q '^rc=2 id=$' <<<"$r" && grep -q 'fail closed' "$T/a7.err" && echo 1 || echo 0)"

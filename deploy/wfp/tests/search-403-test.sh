@@ -10,6 +10,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d)
+export HOME="$T/home"; mkdir -p "$HOME" # the site lock is written under HOME (#5089): two test runs must not share it
 mkdir -p "$T/root"
 cp -R "$HERE/../.." "$T/root/deploy"
 W=$T/root/deploy/wfp

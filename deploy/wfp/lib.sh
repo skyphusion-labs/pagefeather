@@ -261,6 +261,10 @@ entry_data_hold() { # entry_data_hold <site>
 # The recovery for a held site (#515), printed by a failed restore and by a refused update. No
 # secret: the token is read from the workspace when the command runs.
 print_restore_help() { # print_restore_help <site> <origin> <bucket> <snapshot key>
+  if [ "${SITE_KIND:-}" = a ]; then
+    echo "  clear the hold: an apply of the site's Terraform workspace $1 with -var data_hold= (kind a: the restore commands refuse it)" >&2
+    return 0
+  fi
   echo "  restore it:  deploy/wfp/site restore $1            (restores $3/_snapshots/$4, then clears the hold)" >&2
   echo "  or by hand:  SPIKE_TOKEN=\"\$(cd deploy/wfp/terraform/site && terraform workspace select $1 >/dev/null && terraform output -raw spike_token)\" python3 -I deploy/wfp/snapshot.py dbrestore $2 $3 $4" >&2
   echo "               (then clear the hold: deploy/wfp/site restore $1, or an apply with -var data_hold=)" >&2
@@ -1250,16 +1254,33 @@ woo_active_for_build() {
 #     IMPORT_CONTENT) and this run has no content input. ALLOW_PLAIN_BUILD=1 replaces them on
 #     purpose. A build id set by hand (BUILD_ID_OVERRIDE) carries no content id; the Store API
 #     refusal still holds there.
-# update_inputs_check <live build id> <Store API code> <woo 0|1> <content inputs 0|1>
+# The recorded build can be older than the live one (#5089: an update that stopped after its upload), so the id that the live
+# site reports is checked too. When that id cannot be read and the entry has no config hash, a plain build is refused.
+# CONTENT_MARK is not the hash of any config. It stands in config_hash from the mark before an upload WITH content inputs until a
+# verified record replaces it, so a plain update is refused while the live site still answers with the old build (#5089).
+CONTENT_MARK=0000000000000000000000000000000000000000000000000000000000000000
+# update_inputs_check <recorded build id> <Store API code> <woo 0|1> <content inputs 0|1> [<live build id> <recorded config hash>]
 update_inputs_check() {
-  local live=$1 code=$2 woo=$3 content=$4
+  local recorded=$1 code=$2 woo=$3 content=$4 live=${5-} hash=${6-recorded} which id
   case "$code" in
     200) [ "$woo" = 1 ] || { echo "WooCommerce is active on the live site (Store API 200), but this build would not prime it (WOO_ACTIVE=$woo): the OPcache would ship without WooCommerce and the store would run out of memory on every request (#313). Pass the site's content inputs (IMPORT_PLUGINS with woocommerce) or WOO_ACTIVE=1." >&2; return 2; } ;;
     404) ;;
     *) [ -n "${WOO_ACTIVE:-}" ] || { echo "the Store API check answered $code, neither 200 nor 404, so it cannot tell whether WooCommerce is active: set WOO_ACTIVE=0 or 1" >&2; return 2; } ;;
   esac
-  if [[ "$live" =~ -c[0-9a-f]{8}(-wooprimed)?$ ]] && [ "$content" = 0 ] && [ "${ALLOW_PLAIN_BUILD:-0}" != 1 ]; then
-    echo "the live build $live was made with content inputs (PLUGINS, THEMES or IMPORT_CONTENT), and this run has none: it would ship stock WordPress without the site's theme, plugins and mu-plugins. Pass the same content inputs, or ALLOW_PLAIN_BUILD=1 to drop them on purpose." >&2
+  [ "$content" = 0 ] && [ "${ALLOW_PLAIN_BUILD:-0}" != 1 ] || return 0
+  if [ "$hash" = "$CONTENT_MARK" ]; then
+    echo "a content upload (PLUGINS, THEMES or IMPORT_CONTENT) was STARTED by an earlier update and not verified. It may not have arrived; if it did or does, a plain build would ship stock WordPress over it. Run the update again with the same content inputs, or with ALLOW_PLAIN_BUILD=1 to drop them on purpose." >&2
+    return 2
+  fi
+  for which in recorded live; do
+    id=$recorded; [ "$which" = recorded ] || id=$live
+    if [[ "$id" =~ -c[0-9a-f]{8}(-wooprimed)?$ ]]; then
+      echo "the $which build $id was made with content inputs (PLUGINS, THEMES or IMPORT_CONTENT), and this run has none: it would ship stock WordPress without the site's theme, plugins and mu-plugins. Pass the same content inputs, or ALLOW_PLAIN_BUILD=1 to drop them on purpose." >&2
+      return 2
+    fi
+  done
+  if [ -z "$live" ] && [ -z "$hash" ]; then
+    echo "the build id that the live site reports could not be read, and the site map entry has no config hash (an update can have stopped after its upload), so the live build can be one with content inputs. Pass the site's content inputs, or ALLOW_PLAIN_BUILD=1 when the site has none." >&2
     return 2
   fi
 }
@@ -2137,6 +2158,29 @@ site_title_ok() { # site_title_ok <url> <want>
 }
 # Poll the deployed build. Exit 4 if the final probe could not resolve or connect
 # to the host. Other verification failures keep exit 1.
+# build_field <name>: the string value of one field of the JSON object on stdin, or nothing.
+build_field() {
+  python3 -I -c 'import json, sys
+try:
+    value = json.load(sys.stdin).get(sys.argv[1])
+except (ValueError, AttributeError):
+    value = None
+if isinstance(value, str):
+    print(value)' "$1"
+}
+# live_build_once <origin> <token> <kind>: the build id that the live site reports now, one read on the route of the kind.
+# No wait and no /_evict. Nothing (or a failed status) means it could not be read.
+live_build_once() {
+  local text response
+  text=$(printf 'header = "x-spike-token: %s"\n' "$2")
+  if [ "$3" = a ]; then
+    response=$(curl_cfg "$text" -s -m 30 "$1/_cron-build" 2>/dev/null) || return 1
+    printf '%s' "$response" | build_field worker
+  else
+    response=$(curl_cfg "$text" -s -m 30 "$1/_build" 2>/dev/null) || return 1
+    printf '%s' "$response" | build_field build
+  fi
+}
 wait_build_probe() { # <origin> <token> <want> <path> <field> <label>
   local t0=$SECONDS b next_evict=${BUILD_EVICT_AFTER:-20} evicted=0 text response curl_rc
   text=$(printf 'header = "x-spike-token: %s"\n' "$2")
@@ -2148,13 +2192,7 @@ wait_build_probe() { # <origin> <token> <want> <path> <field> <label>
     esac
     b=""
     if [ "$curl_rc" = 0 ]; then
-      b=$(printf '%s' "$response" | python3 -I -c 'import json, sys
-try:
-    value = json.load(sys.stdin).get(sys.argv[1])
-except (ValueError, AttributeError):
-    value = None
-if isinstance(value, str):
-    print(value)' "$5")
+      b=$(printf '%s' "$response" | build_field "$5")
     fi
     [ "$b" = "$3" ] && { echo "  $6 $b live after $((SECONDS - t0)) s"; return 0; }
     case "$curl_rc" in
@@ -2274,15 +2312,55 @@ HCL
 tfr_init() {
   local r=$1; shift
   tfr_backend "$r" || return $?
-  tf_init "$WFP/terraform/$r" "$@"
+  (unset TF_WORKSPACE; tf_init "$WFP/terraform/$r" "$@")  # #5089: init creates the workspace that TF_WORKSPACE names
 }
 tfr() {
   local r=$1; shift
   # A `tfr <root> init` that is not spelled tfr_init still goes through the helper (the callers outside deploy/ are not changed by #2085).
   if [ "${1:-}" = init ]; then shift; tfr_init "$r" "$@"; return; fi
+  # #5089: one clone has ONE selected-workspace file, so a second command moves it under the first. A data command of the site
+  # root names its workspace (SITE_TF_WORKSPACE) for that one call. TF_WORKSPACE is never exported: the shared root has no such
+  # workspace (its outputs read empty), and "workspace" and "init" must see the real selection.
+  # A data command of the site root with no workspace named would take the selected one, which another command can move.
+  if [ "$r" = site ] && [ -z "${SITE_TF_WORKSPACE:-}" ] && [ "${1:-}" != workspace ]; then
+    echo "tfr site ${1:-}: no workspace named (SITE_TF_WORKSPACE is empty); terraform did not run" >&2
+    return 2
+  fi
   tfr_backend "$r" || return $?
-  (cd "$WFP/terraform/$r" && terraform "$@")
+  (cd "$WFP/terraform/$r" || exit 1
+   if [ "$r" = site ] && [ "${1:-}" != workspace ] && [ -n "${SITE_TF_WORKSPACE:-}" ]; then TF_WORKSPACE=$SITE_TF_WORKSPACE terraform "$@"
+   else unset TF_WORKSPACE; terraform "$@"; fi)
 }
+# The workspace of the site this process works on; "" is none. Only the site commands set it.
+unset SITE_TF_WORKSPACE
+# #5089: one changing command per site. The lock is flock on fd 9 of a file in the operator's home, so it holds across clones of
+# one operator on ONE host, not across hosts or users (#5083). It ends when the command and the processes it started end, kill
+# -9 included. A child site.sh inherits fd 9 and locks the same open file again, so it does not wait for its parent. A process
+# that can outlive the command must not keep it: runtime/run.sh closes fd 9 for the local server of a build.
+# site_lock <site>: 0 held, 2 another command holds it or the name is not a site name, 1 the lock could not be made.
+site_lock() {
+  local dir path rc=0
+  valid_site "$1" || { echo "bad site name: $1" >&2; return 2; }
+  [ -n "${HOME:-}" ] && [ "$HOME" != / ] || { echo "site $1: HOME is needed for the site lock; nothing was changed" >&2; return 1; }
+  dir="$HOME/.pagefeather/wfp-site-locks"
+  (umask 077; mkdir -p "$dir") || { echo "site $1: $dir could not be made; nothing was changed" >&2; return 1; }
+  path="$dir/${ACCOUNT_ID:-none}-$1.lock"
+  if ! python3 -I -c 'import os, sys
+try: a, b = os.fstat(9), os.stat(sys.argv[1])
+except OSError: sys.exit(1)
+sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 1)' "$path"; then
+    exec 9>>"$path" || { echo "site $1: $path could not be opened; nothing was changed" >&2; return 1; }
+  fi
+  python3 -I -c 'import fcntl, sys
+try: fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError: sys.exit(75)' || rc=$?
+  [ "$rc" != 0 ] || return 0
+  exec 9>&-
+  [ "$rc" = 75 ] || { echo "site $1: the site lock could not be taken; nothing was changed" >&2; return 1; }
+  echo "site $1: another command is changing this site (lock $path; lsof $path shows the process that holds it). Run this one again when it ends; nothing was changed" >&2
+  return 2
+}
+site_unlock() { exec 9>&-; }
 # The shared stack apply (#1889 B1): up.sh NEVER deletes on it. Plan to a file, read the plan as JSON, refuse (return 2)
 # when any resource change holds a delete (a replace holds one), and apply THAT plan file. The usual way in: the SaaS
 # inputs missing on a state that holds the route, the record and the WAF rulesets, which would remove them.

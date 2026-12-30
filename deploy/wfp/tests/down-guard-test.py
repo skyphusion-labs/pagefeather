@@ -9,10 +9,12 @@ terraform calls are init and show, and the API saw zero requests (so no site rem
 Each pass row asserts down.sh got past the guard (it reaches the probe step). The mutants (guard removed; confirm read from
 WFP_SAAS_ZONE_ID; an unreadable state that passes) go red here; see the PR for the run.
 """
+import atexit
 import http.server
 import importlib.util
 import json
 import os
+import shutil
 import select
 import signal
 import subprocess
@@ -21,6 +23,10 @@ import tempfile
 import threading
 import time
 import uuid
+
+# The site lock is written under HOME (#5089): two test runs must not share it. Set before any environment is built from it.
+os.environ["HOME"] = tempfile.mkdtemp(prefix="pf-test-home.")
+atexit.register(shutil.rmtree, os.environ["HOME"], True)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WFP = os.path.normpath(os.path.join(HERE, ".."))
@@ -274,7 +280,6 @@ passes("values with no root_module key", json.dumps({"format_version": "1.0", "v
 rc, out, tf, h = run(state(BASE), sites="one", kill_on="site one")
 ok("control: with a passing state and SITES=one the counters DO see work after the guard (terraform %s, API %d)" % (tf, len(h)),
    len([c for c in tf if not c.startswith("init") and c != "show -json"]) >= 1, (rc, tf, h, out))
-import shutil
 shutil.rmtree(T, ignore_errors=True)
 print("all passed" if fails == 0 else "%d failed" % fails)
 sys.exit(1 if fails else 0)
