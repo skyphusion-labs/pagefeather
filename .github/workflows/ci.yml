@@ -2383,6 +2383,9 @@ jobs:
           # #3303: a doc may not pin a pagefeather version with a verb or flag that version does not have.
           python3 -I tests/ci/doc_pins_test.py
           python3 -I tests/ci/doc_pins.py .
+      - name: The watcher for new WordPress and WooCommerce releases (#5047)
+        # tests/ci/upstream_versions.py, run each day by upstream-versions.yml; the test uses fixtures, no network and no gh.
+        run: python3 -I tests/ci/upstream_versions_test.py
       - name: README conformance table matches docs/results.md (#1541)
         # tests/ci/readme_conformance.py regenerates the block between the conformance markers
         # from the results rows (docs/results.md and docs/results/runs/*.md, #2993); --check fails on a
