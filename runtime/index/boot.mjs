@@ -415,6 +415,8 @@ async function bootSteps(origin, ctx, failed) {
 	// Real SQL transactions (php/real-transactions.php, #60): the database in the
 	// object only. REAL_TRANSACTIONS=off turns them off (to measure).
 	if (ctx.env.PHP_IN_DO === 'on' && ctx.env.DB_IN_DO === 'on' && ctx.env.REAL_TRANSACTIONS !== 'off') lines.push(`define('JS_REAL_TRANSACTIONS', true);`);
+	// #4863: the object runs a table rebuild as one list (php/d1-pdo.php). Deno and a D1 or Bunny database do not.
+	if (ctx.env.PHP_IN_DO === 'on' && ctx.env.DB_IN_DO === 'on') lines.push(`define('JS_SQL_LIST', true);`);
 	// The editor's theme REST routes kept across requests (php/rest-route-cache.php, #53).
 	// Needs the object cache. ROUTE_CACHE=off turns it off (to measure).
 	if (ctx.env.PHP_IN_DO === 'on' && ctx.env.DB_IN_DO === 'on' && ctx.env.OBJECT_CACHE !== 'off' && ctx.env.ROUTE_CACHE !== 'off') lines.push(`define('JS_ROUTE_CACHE', true);`);

@@ -30,7 +30,7 @@ import { holdPending } from './mail-gate.mjs'; // #1633: a request's mail is dec
 import { createLedger, createSqlMeter } from './mem-ledger.mjs';
 import { createCronState, CRON_VERSION_PENDING_KEY, CRON_VERSION_ABORT_KEY, CRON_ALARM_BUILD_KEY } from './index/cron.mjs';
 import { OBJECT_CACHE_BYTES, attachOcToken, ocReqForget } from './index/object-cache.mjs';
-import { createDbState, createFaultState, shapeTableNames, d1ping, undoFor, txnRecover } from './index/db-bridge.mjs'; // #1999: the database bridge
+import { createDbState, createFaultState, shapeTableNames, d1ping, undoFor, txnRecover, resettable } from './index/db-bridge.mjs'; // #1999: the database bridge
 import { PHP_ENGINE, ENGINE_RECYCLE_MIB } from './vendor/engine.mjs'; // #771: written by prepare.sh
 import { MAIL_RETRY_PATH, SEND_TIMEOUT_MS, mailRetryDrain, consumeEmailQueue } from './index/email.mjs';
 import wasmModule from './vendor/php_8_3.wasm';
@@ -924,6 +924,7 @@ export class PhpRuntime extends DurableObject {
 		this.#engine = env.DB_IN_DO === 'on' ? createEngine() : worker;
 		this.#engine.ENV = env;
 		if (env.DB_IN_DO === 'on') this.#engine.attachStorage(ctx.storage, env); // #3851: the object-cache site token
+		if (env.DB_IN_DO === 'on') resettable(ctx.storage, (why) => ctx.abort(why)); // #4863: foreign keys that stayed off
 		const { undo, deleteFrameR2 } = this.#engine;
 		// A new object can reuse the module after ctx.abort(). Its predecessor's
 		// recovered flag and in-memory frame belong to the previous instance.
