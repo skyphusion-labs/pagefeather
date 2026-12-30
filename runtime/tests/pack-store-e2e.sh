@@ -9,6 +9,17 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 export DEV_ENV=dosql-local
+# #5001: with no remote packs the runtime has no pack store, and the pack checks below fail with no reason given. A plain
+# ./build.sh and ./opcache.sh write `export default null;` here.
+packs() { [ -f "$1" ] && ! grep -q '^export default null;' "$1"; }
+if ! packs build/opcache-remote-index.js && ! packs build/site-remote-index.js; then
+	echo "FAIL: this is not a remote-pack build (no pack in build/opcache-remote-index.js or build/site-remote-index.js), so there is no pack store to test. From runtime/ run:"
+	echo "  DEV_ENV=dosql-local ./build.sh"
+	echo "  DEV_ENV=dosql-local WOO_ACTIVE=1 ./opcache.sh"
+	echo "  DEV_ENV=dosql-local WOO_ACTIVE=1 ./file-trace.sh"
+	echo "  python3 -I opcache-remote.py build/opcache.zip build/file-trace.json build/build-id.js"
+	exit 1
+fi
 # shellcheck source=../port.sh
 . ./port.sh
 STATE=$(mktemp -d "${TMPDIR:-/tmp}/pack-store-e2e.XXXXXX")
