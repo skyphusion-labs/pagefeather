@@ -1863,7 +1863,7 @@ for (const [path, leftActive] of [['with no open log', false], ['with an open lo
 		const s = await bothHeld();
 		if (leftActive) { await s.start('B'); s.write("UPDATE t SET v = 'b' WHERE id = 1"); }
 		s.db.exec("INSERT INTO _wp_frame (req, state, points, kinds, undone, t) VALUES ('dead', 'open', 0, '', 0, 1)");
-		s.db.exec("CREATE TRIGGER refuse_label BEFORE UPDATE ON _wp_frame WHEN new.state = 'ended-at-reset' BEGIN SELECT RAISE(ROLLBACK,'no label'); END");
+		s.db.exec("CREATE TRIGGER refuse_label BEFORE UPDATE ON _wp_frame WHEN new.state = 'ended-at-reset' BEGIN SELECT RAISE(ABORT,'no label'); END");
 		const lines = [];
 		const next = newLog(lines);
 		next.recover(s.db, s.storage);

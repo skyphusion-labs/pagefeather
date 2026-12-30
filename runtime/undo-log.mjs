@@ -756,7 +756,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	// At recovery, no request of THIS isolate runs yet, so a frame row still 'open' belongs to a request a dead
 	// isolate was running: one killed after a commit point with nothing active since (the lead's ruling,
 	// pf352f point case). It gets 'ended-at-reset': a write only after a reset, never on the normal path.
-	// Both callers run it after their transaction. The label is only a label, so no failure of it closes the site (#5043).
+	// Both callers run it after their transaction. The label is only a label, so a failure that leaves the transaction in
+	// place does not close the site (#5043). RAISE(ROLLBACK) is the exception: workerd takes back the whole recovery.
 	function relabelEnded(db) {
 		try {
 			return own(db.exec("UPDATE _wp_frame SET state = 'ended-at-reset' WHERE state = 'open'")).rowsWritten || 0;
