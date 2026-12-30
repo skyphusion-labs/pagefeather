@@ -754,7 +754,7 @@ A statement that the engine did not send does not count. A lost `COMMIT` does no
 
 An executable comment (`/*!` or `/*M!`) in a `SELECT`, `VALUES`, `WITH`, `SET`, `BEGIN`, `START` or `EXPLAIN` statement counts as able to save.
 
-The engine reads the text of a statement. It cannot see a write that a stored function in a `SELECT` or in a `SET` makes.
+The engine reads the text of a statement. It cannot see a write that a stored function in a `SELECT` or in a `SET` makes. It also does not see the MariaDB sequence calls `NEXTVAL`, `NEXT VALUE FOR` and `SETVAL` in a `SELECT` as a write.
 
 The default MySQL client cannot read a row of 16 MiB or more. A read of such a row, outside a transaction, is a statement error with that text, and it fails each time. For a statement that can write, such as `CALL`, the result is unknown.
 

@@ -65,17 +65,25 @@ function skyphusion_hd_in_tx() {
 function skyphusion_hd_txn_code( $sql ) {
 	return preg_replace_callback(
 		'~(\'[^\'\\\\]*+(?:\\\\.[^\'\\\\]*+)*+(?:\'|\\\\?\z)|"[^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+(?:"|\\\\?\z)|`[^`]*+(?:`|\z))|/\*!\d*|\*/|/\*.*?(?:\*/|\z)|--(?=\s|$)[^\n]*|#[^\n]*~s',
-		static function ( $m ) {
-			$quoted = $m[1] ?? '';
+		static function ( $m ) use ( $sql ) {
+			$quoted = $m[1][0] ?? '';
 			if ( '' === $quoted ) {
 				return ' ';
 			}
 			if ( '`' === $quoted[0] ) {
-				return 0 === strcasecmp( substr( $quoted, 1, -1 ), 'autocommit' ) ? 'autocommit' : 'x';
+				// A quoted name is a word of its own: UPDATE`t` must not read as one word.
+				$name  = 0 === strcasecmp( substr( $quoted, 1, -1 ), 'autocommit' ) ? 'autocommit' : 'x';
+				$at    = $m[0][1];
+				$left  = $at > 0 && preg_match( '~[\w$]~', $sql[ $at - 1 ] ) ? ' ' : '';
+				$right = preg_match( '~^[\w$]~', substr( $sql, $at + strlen( $m[0][0] ), 1 ) ) ? ' ' : '';
+				return $left . $name . $right;
 			}
 			return preg_match( '~^.(0|1|off|on|false|true).$~i', $quoted ) ? $quoted : "''";
 		},
-		$sql
+		$sql,
+		-1,
+		$count,
+		PREG_OFFSET_CAPTURE
 	);
 }
 
