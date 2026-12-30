@@ -70,7 +70,7 @@ def _end_bad(e):
     if not isinstance(e, dict) or set(e) - {"latency", "failures", "repeats", "recording", "where", "line_src", "stream"} != {"end", "code", "line", "arms", "rc"}:   # the seven others are optional: a state written before them has none
         return "END_KEYS"
     if "where" in e and not WH.values_ok(e["where"]):
-        return True
+        return "END_WHERE"
     if "latency" in e and not LAT.verdict_ok(e["latency"]):
         return "END_LATENCY"
     if "failures" in e and not FL.counts_ok(e["failures"]):

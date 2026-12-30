@@ -7,7 +7,8 @@ The box states, in conditions.txt:
     where probe <before|after> <cf-ray location> <cf-placement> <query count> <query ms>  one per uncached request (tests/conformance/where_probe.py)
 
 A value that was not read is `-`. A line of another shape is not read. A value with no line that gives it reads `not measured`, never a zero.
-The milliseconds per query are query ms divided by query count for each probe; p50 and p90 are the nearest rank over the probes of one job that ran MIN_QUERIES or more queries (the filter of #4932). They come from probe requests before and after the browser suite, not from the suite's requests.
+The milliseconds per query are query ms divided by query count for each probe; p50 and p90 are the nearest rank over the probes of one job that ran MIN_QUERIES or more queries (the filter of #4932) and read more than 0 ms.
+A clock that does not move during a query (SQLite in the object) reads 0 ms: that is no measurement. They come from probe requests before and after the browser suite, not from the suite's requests.
 Nothing here changes a verdict, the end of a box or an exit code. Stdlib only; runs under `python3 -I`.
 """
 import json
@@ -35,6 +36,7 @@ MS = re.compile(r"0|[1-9][0-9]{0,5}", re.ASCII)
 _REGION = re.compile(r"  where region ([a-z]{3})", re.ASCII)
 _PROBE = re.compile(r"  where probe (before|after) (-|%s) (-|%s) (-|%s) (-|%s)" % (RAY.pattern, PLACEMENT.pattern, CALLS.pattern, MS.pattern), re.ASCII)
 _LIST = r"%s(?:\+%s){0,4}"
+_COUNT = re.compile(r"[0-9] \(fewer than 10\)|[1-9][0-9]", re.ASCII)
 FIELDS = (   # key, the words of the run file, the shape of a value
     ("region", "box region", re.compile(r"[a-z]{3}", re.ASCII)),
     ("ray_before", "cf-ray location before", re.compile(_LIST % (RAY.pattern, RAY.pattern), re.ASCII)),
@@ -43,7 +45,8 @@ FIELDS = (   # key, the words of the run file, the shape of a value
     ("placement_after", "cf-placement after", re.compile(_LIST % (PLACEMENT.pattern, PLACEMENT.pattern), re.ASCII)),
     ("ms_p50", "ms per query p50", re.compile(r"[0-9]{1,6}\.[0-9]", re.ASCII)),
     ("ms_p90", "ms per query p90", re.compile(r"[0-9]{1,6}\.[0-9]", re.ASCII)),
-    ("probes", "probes with 10 or more queries", re.compile(r"[0-9] \(fewer than 10\)|[1-9][0-9]", re.ASCII)),
+    ("probes", "probes with 10 or more queries", _COUNT),
+    ("timed", "probes in p50 and p90", _COUNT),
 )
 
 
@@ -55,6 +58,10 @@ def _rank(sorted_values, p):
     return "%.1f" % sorted_values[math.ceil(p * len(sorted_values) / 100) - 1]
 
 
+def _count(n):
+    return str(n) if n >= ENOUGH else "%d (fewer than %d)" % (n, ENOUGH)
+
+
 def values(conditions):
     """The values of one box from the bytes of its conditions.txt, or None when it holds no `where` line."""
     lines = [x for x in (conditions or b"").decode("utf-8", "replace").split("\n") if x.startswith("  where ")]
@@ -62,7 +69,7 @@ def values(conditions):
         return None
     region = set()
     ray, placement = {p: set() for p in PHASES}, {p: set() for p in PHASES}
-    read, per_query, answered = {p: 0 for p in PHASES}, [], 0
+    read, per_query, answered, queried = {p: 0 for p in PHASES}, [], 0, 0
     for x in lines:
         m = _REGION.fullmatch(x)
         if m:
@@ -80,15 +87,15 @@ def values(conditions):
         if n != "-" and t != "-":
             answered += 1
             if int(n) >= MIN_QUERIES:
-                per_query.append(int(t) / int(n))
+                queried += 1
+                if int(t):   # 0 ms for 1 or more queries: the clock did not move, so nothing was measured
+                    per_query.append(int(t) / int(n))
     per_query.sort()
-    count = len(per_query)
-    probes = (str(count) if count >= ENOUGH else "%d (fewer than %d)" % (count, ENOUGH)) if answered else NOT_MEASURED
     return {"region": region.pop() if len(region) == 1 else NOT_MEASURED,
             "ray_before": _joined(ray["before"]), "ray_after": _joined(ray["after"]),
             "placement_before": _joined(placement["before"]), "placement_after": _joined(placement["after"]),
             "ms_p50": _rank(per_query, 50) if per_query else NOT_MEASURED, "ms_p90": _rank(per_query, 90) if per_query else NOT_MEASURED,
-            "probes": probes}
+            "probes": _count(queried) if answered else NOT_MEASURED, "timed": _count(len(per_query)) if answered else NOT_MEASURED}
 
 
 def not_measured():
@@ -106,7 +113,8 @@ def render_file(run, pinned, before):
         raise ValueError("WHERE_BAD")
     out = ["# Where round %s ran: date %s, main %s" % (run["tag"], run["date"], run["sha"]), "",
            "p50 and p90 come from probe requests before and after the browser suite, not from the requests of the suite. The probes are uncached requests of the home page of the wp site; "
-           "only a probe with 10 or more queries counts. These values do not change the verdict.", "",
+           "only a probe with 10 or more queries counts. A probe that reads 0 ms is not in p50 and p90: with SQLite in the object (b-dosql) the clock does not move during a query, and 0 ms is not a measurement, "
+           "so such a site reads `not measured`. These values do not change the verdict.", "",
            "| Tier | Value | %s | %s |" % (run["tag"], pinned or "no pinned round"), "| --- | --- | --- | --- |"]
     for tier in TIERS:
         if tier not in run["tiers"]:

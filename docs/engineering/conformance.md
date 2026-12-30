@@ -268,7 +268,8 @@ The lanes, accounts, prefixes and caps are the broker's own (#2562, MUST 21): th
 A results PR can create `docs/results/where/<tag>.md`. It shows for each tier, beside the values of the last pinned round: the region of the test box, the location part of `cf-ray` and the `cf-placement` header before and after the browser suite, and the milliseconds for each query (p50 and p90).
 
 - p50 and p90 come from probe requests before and after the browser suite, not from the requests of the suite. The probe (`tests/conformance/where_probe.py`) sends 10 uncached requests of the home page of the wp site each time, after one warm-up request.
-- Only a probe request with 10 or more queries counts. The file states how many counted, and says so when there are fewer than 10.
+- Only a probe request with 10 or more queries counts. The file states how many there were, and how many of them p50 and p90 are made from. It says so when a number is fewer than 10.
+- A probe that reads 0 ms gives no millisecond value. With SQLite in the object (b-dosql) the clock of the object does not move during a query, so 64 queries read 0 ms. That is not a measurement. Such a site reads `not measured` for p50 and p90. Its probe count still shows.
 - A value that cannot be read shows `not measured`. These values do not change a verdict, the end of a box or an exit code.
 - The probe has the operator token of the wp site, in its environment only. It sends it to that site only, follows no redirect, and runs no suite code.
 - A round that writes no results PR writes no file. The values stay in the round state.

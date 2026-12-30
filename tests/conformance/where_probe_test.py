@@ -140,13 +140,29 @@ class Reader(unittest.TestCase):
         lines = ["region lax"] + ["probe before LAX local-LAX 20 %d" % (200 + 20 * i) for i in range(5)] + ["probe after SJC remote-IAD 10 300"] * 5 + ["probe after SJC remote-IAD 9 9000"]
         v = W.values(cond(*lines))
         self.assertEqual(v, {"region": "lax", "ray_before": "LAX", "ray_after": "SJC", "placement_before": "local-LAX", "placement_after": "remote-IAD",
-                             "ms_p50": "14.0", "ms_p90": "30.0", "probes": "10"})
+                             "ms_p50": "14.0", "ms_p90": "30.0", "probes": "10", "timed": "10"})
         few = W.values(cond("probe before LAX - 20 250", "probe before LAX - 2 900"))
         self.assertEqual((few["probes"], few["ms_p50"]), ("1 (fewer than 10)", "12.5"))
         none = W.values(cond("probe before LAX - 2 900"))
         self.assertEqual((none["probes"], none["ms_p50"]), ("0 (fewer than 10)", NM))
         self.assertTrue(W.values_ok(few) and W.values_ok(none))
         self.assertTrue(W.values_ok(v))
+
+    def test_a_query_time_of_0_ms_is_not_a_measurement(self):   # a clock that stands still during a query, as in a Durable Object
+        v = W.values(cond(*["probe before DTW - 64 0"] * 10 + ["probe after DTW - 64 0"] * 10))
+        self.assertEqual((v["ms_p50"], v["ms_p90"], v["probes"], v["timed"]), (NM, NM, "20", "0 (fewer than 10)"))
+        self.assertTrue(W.values_ok(v))
+        mixed = W.values(cond(*["probe before DTW - 64 0"] * 10 + ["probe after DTW - 20 250"] * 3))
+        self.assertEqual((mixed["ms_p50"], mixed["probes"], mixed["timed"]), ("12.5", "13", "3 (fewer than 10)"))
+        text = W.render_file({"tag": "cqbbbb", "date": "2026-12-29", "sha": "b" * 40, "tiers": {"w-b-dosql": v}}, None, {})
+        self.assertIn("0 ms is not a measurement", text)
+
+    def test_a_bad_where_in_a_stored_end_gives_a_fixed_word(self):
+        import cstate as CS
+        r = C.classify_end({"arms": ["wp"], "scan": "release", "files": {"conditions.txt": cond("region lax")}})
+        end = {k: r[k] for k in ("end", "code", "line", "arms", "rc", "where")}
+        self.assertIsNone(CS._end_bad(end))
+        self.assertEqual(CS._end_bad(dict(end, where={"region": "planted"})), "END_WHERE")
 
     def test_nothing_read_is_not_measured_never_zero(self):
         v = W.values(cond("region -", "probe before - - - -", "probe after - - - -"))
