@@ -83,7 +83,7 @@ try {
 	for (const path of ['deploy','runtime/tests/fixtures']) symlinkSync(resolve(path),join(root,path),'dir');
 	for (const path of [test,entryTest,counts,versions,intent,tickFile,full,lean,bridge,driver,policy,'runtime/package.json','runtime/tests/require-env.mjs',
 		'runtime/connector.mjs','runtime/mysql-lean-bridge.js','runtime/mysql-fault.mjs','runtime/versions-guard.mjs',
-		'runtime/write-loss.mjs','runtime/object-error.mjs','runtime/php-header-key.mjs','runtime/php/hyperdrive-db.php',
+		'runtime/write-loss.mjs','runtime/object-error.mjs','runtime/undo-log.mjs','runtime/undo-legacy.mjs','runtime/r2-owned-prefix.mjs','runtime/php-header-key.mjs','runtime/php/hyperdrive-db.php',
 		'tests/a2/txn-state-cases.json']) {
 		copyFileSync(path,join(root,path));
 	}
