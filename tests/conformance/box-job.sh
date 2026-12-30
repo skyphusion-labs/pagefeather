@@ -149,6 +149,7 @@ RECORDING=${RECORDING:-on}; DB_CLOCK_TICK=${DB_CLOCK_TICK:-}; SERIAL_ROUNDS=${SE
 REPEAT_SECS=3600; REPEAT_EVIDENCE_SECS=900; REPEAT_PREPARE_SECS=300; REPEAT_KILL_S=600; REPEAT_PARSE_SECS=80; REPEAT_RUNS=5; REPEAT_REFUSED_RC=90   # #4732: the time caps, the repeat count and the exit of a repeat run whose prepare refused (no Playwright exit) of repeat_step; constants, never a job input (round/kinds.py REPEAT_ARM_S)
 REPEATED=""   # #4807: the arms THIS job repeated (repeat_step adds each one), so a value the job inherited counts for nothing
 SUMMARY_SECS=30   # #4176: the limit of the summary of one arm, in the EXIT trap, after every suite; a constant, never a job input
+FINAL_SECS=600   # #5097: the limit of redact.py and of each of the two scans in the EXIT trap; a constant. A step that passes it stops the release
 FORBID_TAG=pc1202; STATE_BUCKET_IN=${STATE_BUCKET_NAME:-}; STATE_BUCKET_NAME=${STATE_BUCKET_NAME:-wp-on-cf-tfstate}   # STATE_BUCKET_IN: the job input as given, before the default (broker_names compares it)   # TM-BL1203 MUST 3: names carry the sprint tag, never pc1202
 TAG_RE='^([a-z]{2}[0-9]{4}[a-z]?|cq[a-z0-9]{4}[pw])$'   # the mr1214 form, and the automated round form cq + 4 letters or digits + the lane p or w (#2761); nothing wider
 PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; PROD_SITEMAP_PREFIX=6b50a17e; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"   # pagefeather#2069
@@ -991,12 +992,12 @@ finalize() {
   fi
   [ -n "$stop" ] || summary_step "$vf"   # before redact.py --enforce: the report it reads is still raw
   if [ -z "$stop" ]; then
-    msg=$(python3 -I "$S/redact.py" --values-file "$vf" --enforce "$O" 2>&1) || stop="redact failed"
+    msg=$(timeout --signal=KILL "$FINAL_SECS" python3 -I "$S/redact.py" --values-file "$vf" --enforce "$O" 2>&1) || stop="redact failed"
     echo "$msg" > "$O/finalize.log"
     [ ! -f "$ROOT/summary.words" ] || cat "$ROOT/summary.words" >> "$O/finalize.log"
   fi
   if [ -z "$stop" ]; then
-    python3 -I "$S/scan.py" check --values-file "$vf" "$O" >> "$O/finalize.log" 2>&1 || stop="the pre-ship scan failed (see below)"
+    timeout --signal=KILL "$FINAL_SECS" python3 -I "$S/scan.py" check --values-file "$vf" "$O" >> "$O/finalize.log" 2>&1 || stop="the pre-ship scan failed (see below)"
   fi
   [ -z "${BOX_TEST_AFTERSCAN:-}" ] || bash "$BOX_TEST_AFTERSCAN" "$O"   # test hook: a late writer between the directory scan and the tar
   if [ -z "$stop" ]; then
@@ -1004,7 +1005,7 @@ finalize() {
   fi
   if [ -z "$stop" ]; then   # the tar is the thing that is uploaded: scan its contents, and ship the EXTRACTED copy (RV-1629c B2)
     x=$(mktemp -d "$ROOT/tarcheck.XXXXXX")
-    tar -xzf "$ROOT/out.tgz.tmp" -C "$x" && python3 -I "$S/scan.py" scan --values-file "$vf" "$x" >> "$O/finalize.log" 2>&1 \
+    tar -xzf "$ROOT/out.tgz.tmp" -C "$x" && timeout --signal=KILL "$FINAL_SECS" python3 -I "$S/scan.py" scan --values-file "$vf" "$x" >> "$O/finalize.log" 2>&1 \
       || stop="the scan of the tar contents failed"
   fi
   if [ -n "$stop" ]; then

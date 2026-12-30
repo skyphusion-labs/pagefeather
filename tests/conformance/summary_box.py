@@ -91,7 +91,7 @@ def _build(report_path, forms, lines, full, records):
     if not full:
         box["failures"] = SR.without_full(box)["failures"]
         lines = {n: ([{k: r[k] for k in SR.REPEAT_KEYS} for r in rows], m) for n, (rows, m) in lines.items()}
-    text = RD.mask_report(data.decode("utf-8", "surrogateescape"), forms)[0]   # the report as redact.py will leave it
+    text = RD.mask_text(data.decode("utf-8", "surrogateescape"), forms)[0]   # the report as redact.py will leave it
     listed = FL.read_report(text.encode("utf-8", "surrogateescape"))
     if listed["state"] != FR.READ:
         raise Refused("redacted report")

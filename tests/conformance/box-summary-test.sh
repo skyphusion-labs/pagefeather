@@ -201,6 +201,20 @@ R=$T/hang; mkroot "$R" 'cp "$ROOT/rep.json" "$O/report-wp.json"'; printf 'import
 sed 's/SUMMARY_SECS=30/SUMMARY_SECS=1/' "$JOB" > "$T/short.sh"; SECONDS=0; run "$R" "$T/short.sh"
 ok "a program that hangs is ended at its limit: rc 0, ships, no file, the word" "$([ "$SECONDS" -lt 15 ] && [ "$(cat "$R/rc")" = 0 ] && [ -s "$R/out/out.tgz" ] && [ ! -e "$R/out/summary-wp.json" ] && said "$R" && echo 0 || echo 1)"
 
+echo "== #5097: redact.py and both scans have a time limit; one that passes it stops the release"
+sed 's/^FINAL_SECS=600/FINAL_SECS=1/' "$JOB" > "$T/shortfinal.sh"
+# ends <name> <program> <python condition>: the program sleeps when the condition holds; only STOP.txt ships, and the stop is named
+ends() {
+  local r=$T/$1
+  mkroot "$r" 'cp "$ROOT/rep.json" "$O/report-wp.json"'
+  sed "s/^    sys.exit(main(sys.argv\[1:\]))\$/    if $3: __import__('time').sleep(20)\n    sys.exit(main(sys.argv[1:]))/" "$here/$2" > "$r/pf/tests/conformance/$2"
+  SECONDS=0; run "$r" "$T/shortfinal.sh"
+  [ "$SECONDS" -lt 18 ] && [ "$(cat "$r/rc")" != 0 ] && [ "$(ls "$r/out")" = STOP.txt ] && grep -q "$4" "$r/out/STOP.txt"
+}
+ok "a redact.py that hangs is ended: only STOP.txt ships" "$(ends hangred redact.py True 'STOPPED: redact failed'; echo $?)"
+ok "a first scan that hangs is ended: only STOP.txt ships" "$(ends hangscan scan.py 'sys.argv[1] == "check"' 'STOPPED: the pre-ship scan failed'; echo $?)"
+ok "a scan of the tar that hangs is ended: only STOP.txt ships" "$(ends hangtar scan.py 'sys.argv[1] == "scan"' 'STOPPED: the scan of the tar contents failed'; echo $?)"
+
 echo "== the summary file gets the final redaction: the call is before redact.py"
 late='import sys\nopen(sys.argv[sys.argv.index("--out") + 1], "w").write(\047{"x": "%s", "failures": []}\\n\047)\n'
 stubbed() { mkroot "$1" 'cp "$ROOT/rep.json" "$O/report-wp.json"'; printf "$late" "$A" > "$1/pf/tests/conformance/summary_box.py"; }
