@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { DUMP_SKIPPED_TABLES, ENGINE_TABLES } from '../../deploy/provision/engine-tables.mjs';
+import { DUMP_SKIPPED_TABLES, ENGINE_TABLES, PLATFORM_TABLES } from '../../deploy/provision/engine-tables.mjs';
 import { importInto } from '../index/db-bridge.mjs';
 import { fetchRuntimeObject } from '../index/object-request.mjs';
 import { importOpen, IMPORT_OPEN_TABLE } from '../import-hold.mjs';
@@ -173,6 +173,11 @@ test('#4984 /_dbimport: a refused first part opens no import', async () => {
 	real.d.exec('CREATE TABLE wp_posts (v TEXT)');
 	assert.equal((await route(real, undoStub(false), PART)).response.status, 400);
 	assert.equal(open(real), false);
+});
+
+test('#5152: the Python list of the platform tables is the list of engine-tables.mjs', async () => {
+	const src = await readFile(new URL('../../deploy/lib/engine_tables.py', import.meta.url), 'utf8');
+	assert.deepEqual(/PLATFORM_TABLES = \(([^)]*)\)/.exec(src)?.[1].match(/__\w+/g), [...PLATFORM_TABLES]);
 });
 
 test('#4984: the Python lists of the tables a dump leaves out are the list of engine-tables.mjs', async () => {

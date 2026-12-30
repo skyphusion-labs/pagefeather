@@ -16,7 +16,7 @@ import { acknowledgedLine } from '../write-loss.mjs';
 import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } from '../fault-inject.mjs';
 import { objectCacheDrop, ocReqForget } from './object-cache.mjs';
 import { ocGroupOf, dbTableOf, sqlParams, sqlRow, sqlChanges, quoteId } from './pure.mjs';
-import { DUMP_SKIPPED_TABLES, isDumpSkipped, isEngineTable } from '../../deploy/provision/engine-tables.mjs';
+import { DUMP_SKIPPED_TABLES, PLATFORM_TABLES, isDumpSkipped, isEngineTable, isPlatformTable } from '../../deploy/provision/engine-tables.mjs';
 import { IMPORT_OPEN_TABLE } from '../import-hold.mjs';
 
 // DB_IN_DO=on (issue #2, docs/research/approach-b.md 8j): the PHP object's own SQLite
@@ -386,8 +386,8 @@ export async function dumpTo(writer, env, from, dbState, progress = () => true, 
 		// The undo log of real transactions (_wp_undo*: its tables and triggers) is not data:
 		// the target makes its own on the first BEGIN (8l), so it is not in the dump.
 		const master = await q("SELECT type, name, sql, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE '\\_wp\\_undo%' ESCAPE '\\' AND sql IS NOT NULL ORDER BY rowid");
-		// #4984: the request-frame tables (and anything on one) are not data either.
-		const kept = master.rows.filter((r) => !isDumpSkipped(r[3]));
+		// #4984, #5152: the request-frame tables and the table of `wrangler dev` (and anything on one) are not data either.
+		const kept = master.rows.filter((r) => !isDumpSkipped(r[3]) && !isPlatformTable(r[3]));
 		const tables = kept.filter((r) => r[0] === 'table');
 		for (const [, , sql] of tables) await line({ sql });
 		// #5135: a foreign key can point at a UNIQUE index that is not the primary key. SQLite needs that index
@@ -445,20 +445,20 @@ export async function dumpTo(writer, env, from, dbState, progress = () => true, 
 // append is for the second and later parts of one dump (dbmove.py): the tables
 // of the first part exist, so the check and the drop are skipped. replace and
 // append together are refused.
-const USER_OBJECTS = "SELECT type, name, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name <> '__miniflare_do_name' AND sql IS NOT NULL";
-// #3807: a table of the engine, or an index or trigger ON one. __miniflare_do_name is the platform table of
-// wrangler dev (never counted, never dropped); the undo log puts its own triggers on it.
+const USER_OBJECTS = `SELECT type, name, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT IN (${PLATFORM_TABLES.map((n) => `'${n}'`).join(', ')}) AND sql IS NOT NULL`;
+// #3807: a table of the engine, or an index or trigger ON one. A platform table (PLATFORM_TABLES) is never
+// counted and never dropped; the undo log puts its own triggers on it.
 const engineOwn = ([type, name, table]) => {
 	if (type === 'table') return isEngineTable(name);
 	if (type === 'view') return false;
 	if (isEngineTable(table)) return true;
-	return type === 'trigger' && table === '__miniflare_do_name' && name.startsWith('_wp_undo_');
+	return type === 'trigger' && isPlatformTable(table) && name.startsWith('_wp_undo_');
 };
 // The rows of each data table (#165): the answer of /_dbcounts and of the last import part.
 export function tableCounts(db, names = [...db.exec("SELECT name FROM sqlite_master WHERE type = 'table'").raw()].map((r) => r[0])) {
 	const rows = Object.create(null); // #4869: a table may be named __proto__
 	for (const name of names) {
-		if (name.startsWith('sqlite_') || name.startsWith('_cf_') || name.startsWith('_wp_undo') || isDumpSkipped(name)) continue;
+		if (name.startsWith('sqlite_') || name.startsWith('_cf_') || name.startsWith('_wp_undo') || isDumpSkipped(name) || isPlatformTable(name)) continue;
 		rows[name] = Number(db.exec(`SELECT COUNT(*) FROM ${quoteId(name)}`).raw().next().value[0]);
 	}
 	return rows;

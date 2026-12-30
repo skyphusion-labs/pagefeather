@@ -39,3 +39,8 @@ export const DUMP_SKIPPED_TABLES = Object.freeze(['_wp_frame', '_wp_frame_r2', '
 const SKIPPED = new Set(DUMP_SKIPPED_TABLES);
 // SQLite names ignore case.
 export const isDumpSkipped = (name) => SKIPPED.has(String(name).toLowerCase());
+
+// pagefeather#5152: the table that `wrangler dev` keeps in a local object. It is the platform's: a dump does not
+// carry it, the import does not drop it and no count holds it. deploy/lib/engine_tables.py has the same list.
+export const PLATFORM_TABLES = Object.freeze(['__miniflare_do_name']);
+export const isPlatformTable = (name) => PLATFORM_TABLES.includes(String(name).toLowerCase());

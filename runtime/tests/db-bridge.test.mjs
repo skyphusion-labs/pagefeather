@@ -16,8 +16,7 @@ import { isPlatformFailure } from '../write-loss.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import {
 	createDbState, createFaultState, dbConnStats, shapeTableNames, countTable, d1ping, undoFor, txnOp, txnRecover,
-	txnEndStrict, txnEnd, sqlStatement, sqlRun, dumpTo, importInto, dbping,
-} from '../index/db-bridge.mjs';
+	txnEndStrict, txnEnd, sqlStatement, sqlRun, dumpTo, importInto, dbping, tableCounts } from '../index/db-bridge.mjs';
 import { END_FAIL_MESSAGE, UNDO_FAIL_MESSAGE } from '../fault-inject.mjs';
 import { createUndoLog, mayWrite, statementKind } from '../undo-log.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
@@ -523,6 +522,27 @@ test('#5084 dbmove-file.py from-sqlite: infinite REALs, -0.0 and 64-bit integers
 		importInto(dst.db, dst.storage, text, false, false);
 		assert.deepEqual(read(dst.raw), want);
 		assert.ok(Object.is(dst.raw.prepare('SELECT a FROM t WHERE b = \'\'').get().a, -0), 'the sign of -0.0');
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// workerd under wrangler dev keeps a table of its own in each object. The target has it already.
+test('#5152 the table of wrangler dev is not in a dump, from either writer, and the dump imports into another object', async () => {
+	const platform = ['CREATE TABLE __miniflare_do_name (id INTEGER PRIMARY KEY, name TEXT)', "INSERT INTO __miniflare_do_name VALUES (1, 'php')"];
+	const src = fakeSql();
+	for (const sql of ['CREATE TABLE wp_posts (v TEXT)', "INSERT INTO wp_posts VALUES ('a')", ...platform]) src.db.exec(sql);
+	assert.deepEqual({ ...tableCounts(src.db) }, { wp_posts: 1 });
+	const dir = mkdtempSync(join(tmpdir(), 'pf-5152-'));
+	try {
+		src.raw.exec(`VACUUM INTO '${join(dir, 'in.sqlite')}'`);
+		execFileSync('python3', ['-I', fileURLToPath(new URL('../../deploy/import/dbmove-file.py', import.meta.url)), 'from-sqlite', join(dir, 'in.sqlite'), join(dir, 'out.jsonl')]);
+		for (const [writer, text] of [['dumpTo', await dumpText(src, null)], ['dbmove-file', readFileSync(join(dir, 'out.jsonl'), 'utf8')]]) {
+			assert.ok(!text.includes('__miniflare_do_name'), writer);
+			const dst = fakeSql();
+			for (const sql of platform) dst.db.exec(sql);
+			assert.equal(importInto(dst.db, dst.storage, text, false, false).end.rows, 1, writer);
+		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
