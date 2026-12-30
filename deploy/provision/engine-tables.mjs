@@ -24,7 +24,17 @@ export const ENGINE_TABLES = Object.freeze([
 	'_wp_frame',
 	'_wp_frame_r2',
 	'_wp_plugin_hold',
+	// The mark of an open database import (runtime/import-hold.mjs, #4984).
+	'_wp_undo_import',
 ]);
 
 const NAMES = new Set(ENGINE_TABLES);
 export const isEngineTable = (name) => NAMES.has(name);
+
+// pagefeather#4984: the tables of the request frame. They hold the state of requests of one site, so a dump does not
+// carry them and no check compares their rows. An older build wrote them into its dumps: the import skips those lines.
+// deploy/lib/engine_tables.py and deploy/import/sqlite-transfer.py hold the same list; a test compares them.
+export const DUMP_SKIPPED_TABLES = Object.freeze(['_wp_frame', '_wp_frame_r2', '_wp_plugin_hold']);
+const SKIPPED = new Set(DUMP_SKIPPED_TABLES);
+// SQLite names ignore case.
+export const isDumpSkipped = (name) => SKIPPED.has(String(name).toLowerCase());

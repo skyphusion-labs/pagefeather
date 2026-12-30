@@ -255,7 +255,7 @@ mkdir -p "$PYC"
 cp "$HERE/../build_inputs.py" "$HERE/../snapshot.py" "$PYC/"
 # Keep snapshot.py's imports beside the fixture in the same layout as the repo.
 mkdir -p "$T/lib"
-cp "$HERE/../../lib/cf_retry.py" "$HERE/../../lib/http_no_redirect.py" "$T/lib/"
+cp "$HERE/../../lib/cf_retry.py" "$HERE/../../lib/engine_tables.py" "$HERE/../../lib/http_no_redirect.py" "$T/lib/"
 python3 -I -c 'import runpy, sys; sys.dont_write_bytecode = False; sys.pycache_prefix = None; sys.argv = ["build_inputs.py", "env-json", "c00000000", "", "b"]; runpy.run_path("'"$PYC"'/build_inputs.py", run_name="__main__")' > "$T/pyc.out" 2>&1
 check "the bytecode probe ran" "$?" 0
 check "build_inputs.py writes no __pycache__ next to snapshot.py" "$([ -e "$PYC/__pycache__" ] && echo present || echo none)" none

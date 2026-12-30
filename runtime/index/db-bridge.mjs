@@ -15,7 +15,8 @@ import { createUndoLog } from '../undo-log.mjs';
 import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } from '../fault-inject.mjs';
 import { objectCacheDrop, ocReqForget } from './object-cache.mjs';
 import { ocGroupOf, dbTableOf, sqlParams, sqlRow, sqlChanges, quoteId } from './pure.mjs';
-import { isEngineTable } from '../../deploy/provision/engine-tables.mjs';
+import { DUMP_SKIPPED_TABLES, isDumpSkipped, isEngineTable } from '../../deploy/provision/engine-tables.mjs';
+import { IMPORT_OPEN_TABLE } from '../import-hold.mjs';
 
 // DB_IN_DO=on (issue #2, docs/research/approach-b.md 8j): the PHP object's own SQLite
 // (ctx.storage.sql). The object sets it for each PHP run, under the PHP lock.
@@ -351,8 +352,10 @@ export async function dumpTo(writer, env, from, dbState, progress = () => true, 
 		};
 		// The undo log of real transactions (_wp_undo*: its tables and triggers) is not data:
 		// the target makes its own on the first BEGIN (8l), so it is not in the dump.
-		const master = await q("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE '\\_wp\\_undo%' ESCAPE '\\' AND sql IS NOT NULL ORDER BY rowid");
-		const tables = master.rows.filter((r) => r[0] === 'table');
+		const master = await q("SELECT type, name, sql, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE '\\_wp\\_undo%' ESCAPE '\\' AND sql IS NOT NULL ORDER BY rowid");
+		// #4984: the request-frame tables (and anything on one) are not data either.
+		const kept = master.rows.filter((r) => !isDumpSkipped(r[3]));
+		const tables = kept.filter((r) => r[0] === 'table');
 		for (const [, , sql] of tables) await line({ sql });
 		let total = 0;
 		for (const [, name] of tables) {
@@ -367,7 +370,7 @@ export async function dumpTo(writer, env, from, dbState, progress = () => true, 
 				if (page.rows.length < DUMP_PAGE) break;
 			}
 		}
-		for (const [, , sql] of master.rows.filter((r) => r[0] !== 'table')) await line({ sql });
+		for (const [, , sql] of kept.filter((r) => r[0] !== 'table')) await line({ sql });
 		// #4869: a COUNT of each table, asked for by the backup. It is made under the same lock as the rows above, so it
 		// is of the same copy, and it is not a tally of the lines sent, so a short export does not agree with it.
 		let counts;
@@ -401,12 +404,30 @@ const engineOwn = ([type, name, table]) => {
 	if (isEngineTable(table)) return true;
 	return type === 'trigger' && table === '__miniflare_do_name' && name.startsWith('_wp_undo_');
 };
+// The rows of each data table (#165): the answer of /_dbcounts and of the last import part.
+export function tableCounts(db, names = [...db.exec("SELECT name FROM sqlite_master WHERE type = 'table'").raw()].map((r) => r[0])) {
+	const rows = Object.create(null); // #4869: a table may be named __proto__
+	for (const name of names) {
+		if (name.startsWith('sqlite_') || name.startsWith('_cf_') || name.startsWith('_wp_undo') || isDumpSkipped(name)) continue;
+		rows[name] = Number(db.exec(`SELECT COUNT(*) FROM ${quoteId(name)}`).raw().next().value[0]);
+	}
+	return rows;
+}
+
+// The exact lines an older dumpTo wrote for a table it now leaves out. They are not run. Any other line that
+// names a reserved table is refused.
+const SKIPPED_NAME = `(?:${DUMP_SKIPPED_TABLES.join('|')})`;
+const SKIPPED_CREATE = new RegExp(`^CREATE TABLE "?${SKIPPED_NAME}"? \\((?:[\\w ,]|\\([\\w ,]*\\))*\\)$`, 'i');
+const SKIPPED_INSERT = new RegExp(`^INSERT INTO "${SKIPPED_NAME}" \\("\\w+"(?:, "\\w+")*\\) VALUES \\(\\?(?:, \\?)*\\)$`, 'i');
+
 export function importInto(db, storage, text, replace, append) {
 	if (replace && append) throw new Error('replace=1 and append=1 together: replace is for the first part, append for the others');
 	let n = 0;
 	let end = null;
 	let engineDropped = false;
+	let rows = null;
 	storage.transactionSync(() => {
+		let inserts = 0; // the INSERT lines of this part, the skipped ones too: the end line counts them
 		const existing = append ? [] : [...db.exec(USER_OBJECTS).raw()];
 		// #3807: only the engine's own objects (a visit made them) is an empty database for a first part.
 		// They are dropped here, in the transaction of the part, so a part that fails leaves them.
@@ -425,9 +446,32 @@ export function importInto(db, storage, text, replace, append) {
 				end = o;
 				continue;
 			}
+			const sql = String(o.sql);
+			if (SKIPPED_INSERT.test(sql)) { inserts++; continue; }
+			if (SKIPPED_CREATE.test(sql)) continue;
+			// The same token check as PHP's SQL (bound values are data).
+			if (namesRecoveryTable(sql)) throw new Error('the dump names a reserved table');
 			db.exec(o.sql, ...sqlParams(o.params)).toArray();
 			n++;
+			if (/^\s*(?:INSERT|REPLACE)\b/i.test(sql)) inserts++;
+		}
+		// #4984: a first part opens the import and counts its INSERT lines in the mark, in this transaction. The end
+		// line closes it only when its rows are that count, and the row counts are read before any request can write.
+		// An append with no first part opens nothing and is not checked.
+		const mark = quoteId(IMPORT_OPEN_TABLE);
+		const opened = append && db.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", IMPORT_OPEN_TABLE).toArray().length > 0;
+		const loaded = opened ? Number(db.exec(`SELECT loaded FROM ${mark}`).raw().next().value[0]) + inserts : inserts;
+		if (end) {
+			if ((opened || !append) && end.rows !== loaded) {
+				throw new Error(`the end line does not have the number of rows that were loaded (${loaded}): the import stays open`);
+			}
+			db.exec(`DROP TABLE IF EXISTS ${mark}`);
+			rows = tableCounts(db);
+		} else if (opened) db.exec(`UPDATE ${mark} SET loaded = ?`, loaded);
+		else if (!append) {
+			db.exec(`CREATE TABLE ${mark} (loaded INTEGER NOT NULL)`);
+			db.exec(`INSERT INTO ${mark} VALUES (?)`, loaded);
 		}
 	});
-	return { ok: true, statements: n, end, ...(engineDropped && { engineDropped }) };
+	return { ok: true, statements: n, end, ...(rows && { rows }), ...(engineDropped && { engineDropped }) };
 }

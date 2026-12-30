@@ -43,7 +43,7 @@
 import { replayLegacyUndo } from './undo-legacy.mjs';
 import { isDeployOwned } from './r2-owned-prefix.mjs'; // #1729
 
-const UNDO_TABLES = new Set(['_wp_undo', '_wp_undo_state', '_wp_frame', '_wp_plugin_hold', '_wp_frame_r2']);
+const UNDO_TABLES = new Set(['_wp_undo', '_wp_undo_state', '_wp_frame', '_wp_plugin_hold', '_wp_frame_r2', '_wp_undo_import']);
 // #1039: the R2 keys an armed request CREATED (a put of a key that did not exist), so a proven rollback of its frame can
 // delete them. Outside the undo triggers (UNDO_TABLES): a rollback must not erase its own record.
 const R2_DDL = 'CREATE TABLE IF NOT EXISTS _wp_frame_r2 (req TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (req, key))';
@@ -1094,7 +1094,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			try {
 				active = db.exec('SELECT active FROM _wp_undo_state WHERE id = 1').one().active;
 			} catch (error) {
-				// A dump keeps _wp_frame outcomes but omits both undo tables.
+				// A dump omits the undo tables and the frame tables (#4984), so a restored database has none of them.
 				// Either undo table still requires a readable marker.
 				const tables = db.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name COLLATE NOCASE IN ('_wp_undo_state', '_wp_undo')").one();
 				if (tables.n !== 0) throw error;

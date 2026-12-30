@@ -2,7 +2,7 @@
 import { boundedWait } from '../promise-bound.mjs';
 import { IDLE_KEY } from '../cron-idle.mjs';
 import { rearm, extendIfOurs, setAlarmRecorded, emailRushDue, EMAIL_DUE_KEY, EMAIL_RETRY_MS } from '../alarm-arm.mjs';
-import { IMPORT_HOLD_KEY, cronHeld } from '../import-hold.mjs';
+import { IMPORT_HOLD_KEY, cronHeld, importOpen } from '../import-hold.mjs';
 import { MOVE_HOLD_KEY } from '../move-hold.mjs';
 import { cronCleanDue, cronLegDue, cronBacklogNext, cronBacklogDue, cronBacklogGapMs, backlogStreak } from '../cron-bound.mjs';
 import { CRON_RUN_KEY, cronBackoff, cronRunStart, cronRunDone, cronRunDeferred } from '../cron-health.mjs';
@@ -37,7 +37,7 @@ export async function runRuntimeAlarm(workerState) {
 		// A database import in progress holds the cron off (import-hold.mjs): a cron run between two
 		// import parts boots WordPress on a half-loaded database, in the same isolate, and the next
 		// part ran out of memory (fdprobe1112a, 2026-11-12).
-		const importHeld = cronHeld(await this.ctx.storage.get(IMPORT_HOLD_KEY), Date.now());
+		const importHeld = cronHeld(await this.ctx.storage.get(IMPORT_HOLD_KEY), Date.now()) || importOpen(this, this.env.DB_IN_DO === 'on' ? this.ctx.storage.sql : null); // #4984: or an import is open
 		if (importHeld) console.log(JSON.stringify({ m: 'cron', held: 'import' }));
 		// A store move holds the cron for its copy (#479, move-hold.mjs).
 		let moveHeld = cronHeld(await this.ctx.storage.get(MOVE_HOLD_KEY), Date.now());

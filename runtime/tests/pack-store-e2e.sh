@@ -105,7 +105,7 @@ use "drop the user trigger" "DROP TRIGGER pf_n7_t1" allow
 use "drop the user trigger" "DROP TRIGGER pf_n7_t2" allow
 use "drop the user view" "DROP VIEW pf_n7_v" allow
 use "drop the user table" "DROP TABLE pf_n7" allow
-code=$(curl -q -s -m 60 -o /dev/null -w '%{http_code}' "${H[@]}" -X POST --data-binary '{"end":true}' "$B/_dbimport?replace=1")
+code=$(curl -q -s -m 60 -o /dev/null -w '%{http_code}' "${H[@]}" -X POST --data-binary '{"end":true,"rows":0}' "$B/_dbimport?replace=1")
 echo "replace=1 empty dump -> http $code"
 [ "$code" = 200 ] || bad "the replace import did not run (http $code), so it proved nothing"
 for route in "_dbexport" "_dbcounts" "_mysqlexport?table=_cf_KV&stats=1" "_mysqlexport?table=wp_options"; do

@@ -221,12 +221,16 @@ test('#4960 runCron: a run the lock ends during the boot starts no PHP and answe
 
 // The lock ends the leg's run at `at`, and the next run owns the runtime, the tick mail, the gate and the pending mail from then on.
 const nextMail = { subject: 'of the next run' };
-async function endedAlarm(t, { at, frame }) {
+async function endedAlarm(t, { at, frame, importing = false }) {
 	const { x, calls, state } = ctx();
 	const values = new Map(), logs = [], mailState = { pendingEmails: [] }, rt = {};
-	let drops = 0, sent = 0;
+	let drops = 0, sent = 0, runs = 0, marked = false;
+	const queries = [];
+	// A database with no import mark, as importMarked reads it; `importing` makes the next run an import part that sets the mark.
+	const sql = { exec: (query) => { queries.push(query); return { raw: () => (marked ? [['_wp_undo_import']] : []) }; } };
 	const end = () => {
 		state.epoch++;
+		marked = importing;
 		rt.bootPromise = 'next run';
 		state.tickMail = 'next run';
 		x.cron.cronMoreGate = 'next run';
@@ -234,11 +238,11 @@ async function endedAlarm(t, { at, frame }) {
 	};
 	const php = {
 		[PRIVATE]: { HEAPU8: { length: 1048576 }, FS: { unlink() {} } },
-		run: async () => { end(); if (at === 'php.run throws') throw new Error('php died late'); return { text: '{"ran":[]}' }; },
+		run: async () => { runs++; end(); if (at === 'php.run throws') throw new Error('php died late'); return { text: '{"ran":[]}' }; },
 	};
 	const env = { SITE_ORIGIN: 'https://site.example', A_CRON: 'on', DB_IN_DO: frame ? 'on' : 'off', EMAIL: { send: async () => { sent++; } } };
 	const storage = {
-		sql: {}, get: async (k) => values.get(k), put: async (k, v) => values.set(k, v), delete: async (k) => values.delete(k),
+		sql, get: async (k) => values.get(k), put: async (k, v) => values.set(k, v), delete: async (k) => values.delete(k),
 		list: async () => new Map(), getAlarm: async () => Date.now() + 30_000, setAlarm: async () => {},
 	};
 	const workerState = {
@@ -249,7 +253,7 @@ async function endedAlarm(t, { at, frame }) {
 	};
 	t.mock.method(console, 'log', (line) => logs.push(String(line)));
 	await runRuntimeAlarm.call({ env, ctx: { storage }, cronIdle: async () => ({ idle: false }), async sendDuePurge() {} }, workerState);
-	return { values, logs, rt, state, x, calls, mailState, drops, sent };
+	return { values, logs, rt, state, x, calls, mailState, drops, sent, runs, queries };
 }
 for (const at of ['boot', 'php.run returns', 'php.run throws']) {
 	for (const frame of [true, false]) {
@@ -267,3 +271,15 @@ for (const at of ['boot', 'php.run returns', 'php.run throws']) {
 		});
 	}
 }
+
+test('#4984 #4966 the alarm: a leg the lock ended while the next run opened an import runs no PHP and touches nothing of that run', async (t) => {
+	const r = await endedAlarm(t, { at: 'boot', frame: true, importing: true });
+	assert.equal(r.runs, 0, 'no PHP run on the half-imported database');
+	assert.equal(r.values.get('purges').cron.deferred, 'ended');
+	assert.equal(r.values.get('purges').cron.error, undefined);
+	assert.equal(r.drops + r.calls.filter((c) => c === 'dropRuntime').length, 0, 'no runtime is dropped');
+	assert.equal(r.rt.bootPromise, 'next run');
+	assert.deepEqual([r.state.tickMail, r.x.cron.cronMoreGate], ['next run', 'next run']);
+	assert.deepEqual([r.mailState.pendingEmails, r.sent], [[nextMail], 0]);
+	assert.ok(r.queries.every((q) => /^SELECT /.test(q)), 'the import mark is read, never written');
+});

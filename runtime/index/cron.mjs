@@ -10,6 +10,7 @@
 //            WRITE_LOSS_EVENT, ENGINE_RECYCLE_MIB, OPCACHE_BOOT, PRIVATE   the constants (PRIVATE is php-wasm's __private__dont__use key)
 //   CRON_TEST_FATAL (#471): the old template read `typeof ENV !== 'undefined' && ENV && ENV.CRON_TEST_FATAL`, a guard that turns the hook
 //   silently OFF if the name is out of scope. Here it reads x.getEnv(): a missing accessor throws, it cannot read as off.
+import { importMarked } from '../import-hold.mjs';
 import { cronBounds, cronAsBudgetMs, cronMore } from '../cron-bound.mjs';
 import { approachACronEnabled } from '../a-cron.mjs';
 import { heldRequestMail, platformFailures, frameProvesRollback } from '../write-loss.mjs';
@@ -122,6 +123,7 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 		const { actions, wpEvents } = cronBounds(x.getEnv(), { approachA: approachACronEnabled(x.getEnv()) });
 		const asBudgetMs = cronAsBudgetMs(x.getEnv());
 		return x.withPhp(async () => {
+		if (frame && frame.sql && importMarked(frame.sql)) return { deferred: 'import' }; // #4984: an import opened while the leg waited for the lock
 		if (frame && frame.ctx) bindPackStorage(x.packs, frame.ctx); // pagefeather#3221: the alarm's object, inside the lock (REVIEW-3255-ERNST F2)
 		const runEpochAtStart = x.runEpoch();
 		const leg = () => cronFrame(frame, async () => { // bd1201 (#1581): the leg's frame, inside this lock

@@ -332,7 +332,9 @@ test('#4900 a request whose arm throws gets the retryable 503, not an error, and
 	let armed = 0;
 	const log = { recover: () => null, arm: () => { armed++; throw new Error('storage reset'); }, stranded: () => armed > 0, blocked: () => armed > 0, end: () => {} };
 	const effect = () => { throw new Error('unexpected work'); };
-	const storage = { sql: { exec: effect }, getAlarm: async () => Date.now() + 10000, get: async () => null, put: async () => {}, delete: async () => {}, setAlarm: async () => {}, transactionSync: effect };
+	// #4984: one read of sqlite_master (is an import open?) comes before the PHP turn.
+	const exec = (q) => (String(q).includes('sqlite_master') ? { raw: () => [] } : effect());
+	const storage = { sql: { exec }, getAlarm: async () => Date.now() + 10000, get: async () => null, put: async () => {}, delete: async () => {}, setAlarm: async () => {}, transactionSync: effect };
 	const object = { env: { DB_IN_DO: 'on', SITE_ORIGIN: 'https://site.example' }, ctx: { storage, waitUntil: (p) => p.catch(() => {}) } };
 	const state = { ORIGIN_HEADER: 'x-wp-public-origin', mailState: {}, dbState: {}, packs: { storage: null }, phpLock: { configure() {} }, undo: () => log,
 		siteOrigin: () => 'https://site.example', rt: {}, phpPending: 0, runEpoch: 1, evictDrain: { draining: false }, async withPhp(fn) { return fn(); }, fault: { stallResumes: [] }, turnstileSlot: { set() {}, clear() {} },

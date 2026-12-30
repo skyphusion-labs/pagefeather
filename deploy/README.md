@@ -203,7 +203,7 @@ NAME=my-shop ./deploy/destroy.sh
 
 ## Variant `b-dosql`: the database in the PHP object
 
-The same Worker and PHP object as `b-do`, with `DB_IN_DO=on`: each statement runs on the object's own SQLite storage (`ctx.storage.sql`), so a query is not a network call. There is no D1. One object holds the site: one writer, data in the object, point-in-time recovery for 30 days ([Durable Objects](https://developers.cloudflare.com/durable-objects/)). Move a site in or out with `runtime/dbmove.py` (`/_dbexport`, `/_dbimport`). Details: [docs/research/approach-b.md](../docs/research/approach-b.md) section 8j.
+The same Worker and PHP object as `b-do`, with `DB_IN_DO=on`: each statement runs on the object's own SQLite storage (`ctx.storage.sql`), so a query is not a network call. There is no D1. One object holds the site: one writer, data in the object, point-in-time recovery for 30 days ([Durable Objects](https://developers.cloudflare.com/durable-objects/)). Move a site in or out with `runtime/dbmove.py` (`/_dbexport`, `/_dbimport`). An import has one request per part. From the first part until the part with the end line, the site answers each visit with 503 and `Retry-After`, runs no PHP and runs no cron (#4984). The routes that take the operator token still work. Nothing ends this by time: if an import stops in the middle, send the whole import again with `replace=1`. Details: [docs/research/approach-b.md](../docs/research/approach-b.md) section 8j.
 
 To import an existing WordPress site from a mysqldump, use `deploy/import.sh`: see [deploy/import/README.md](import/README.md).
 

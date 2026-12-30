@@ -36,6 +36,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare API)
+import engine_tables  # noqa: E402  (#4984)
 from http_no_redirect import urlopen_no_redirect
 
 ENV = os.environ
@@ -485,7 +486,8 @@ def _delays(name, default):
 
 
 def part_inserts(part):
-    """{table: rows} for the INSERT lines of one part (dumpTo writes one row per INSERT)."""
+    """{table: rows} for the INSERT lines of one part (dumpTo writes one row per INSERT). The request-frame
+    tables are left out: the site does not load them (#4984)."""
     out = {}
     for line in part.splitlines():
         try:
@@ -497,6 +499,8 @@ def part_inserts(part):
             t = m.group(1)
             if t[0] in '"`':
                 t = t[1:-1].replace('""', '"')
+            if engine_tables.skipped(t):
+                continue
             out[t] = out.get(t, 0) + 1
     return out
 
@@ -516,10 +520,27 @@ def _dbcounts(origin, token):
 def _post_part(origin, token, i, part):
     q = "replace=1" if i == 0 else "append=1"
     st, rb = http(origin + "/_dbimport?" + q, method="POST", data=part, headers={"x-spike-token": token, "content-type": "application/x-ndjson"})
-    return st, rb, (st == 200 and b'"ok": false' not in rb and b'"error"' not in rb)
+    return st, rb, st == 200 and _part_ok(rb)
 
 
-def _restore_once(origin, token, parts, before, after, log):
+def _answer(rb):
+    try:
+        j = json.loads(rb)
+    except ValueError:
+        return None
+    return j if isinstance(j, dict) else None
+
+
+def _part_ok(rb):
+    """The answer of one part. The last one carries row counts by table name (#4984), so a table
+    named "error" must not read as a failure: the answer is parsed."""
+    j = _answer(rb)
+    if j is None:
+        return b'"ok": false' not in rb and b'"error"' not in rb
+    return j.get("ok") is not False and "error" not in j
+
+
+def _restore_once(origin, token, parts, before, after, log, last=None):
     """One pass from part 0. Returns None when every part is in, else a dict naming the failure.
     A part that fails with a TRANSIENT status is tried again after each of DBIMPORT_RETRY_DELAYS
     (default 2,5,10 s). Before a part other than 0 is sent again, /_dbcounts says whether the
@@ -534,6 +555,10 @@ def _restore_once(origin, token, parts, before, after, log):
             st, rb, ok = _post_part(origin, token, i, part)
             tries += 1
             if ok:
+                if last is not None and i == len(parts) - 1:
+                    rows = (_answer(rb) or {}).get("rows")
+                    if isinstance(rows, dict):
+                        last.update(rows)
                 break
             fail = {"part": i, "parts": len(parts), "status": st, "tries": tries, "body": rb[:160].decode("utf-8", "replace")}
             if st not in TRANSIENT or tries > len(delays):
@@ -545,7 +570,7 @@ def _restore_once(origin, token, parts, before, after, log):
             tabs = part_inserts(part)
             c = _dbcounts(origin, token)
             if c is None or not tabs:
-                fail["why"] = "cannot tell whether the failed part was applied (/_dbcounts: %s)" % ("no answer" if c is None else "the part has no rows")
+                fail["why"] = "cannot tell whether the failed part was applied (/_dbcounts: %s)" % ("no answer" if c is None else "the part has no rows that are counted")
                 return fail
             # A table with no rows before this part has no key in before[i]: the site counts it 0
             # (part 0 made it, empty). Missing a 0 here read "neither" on pf512, 2026-11-14, for a
@@ -578,11 +603,11 @@ RESTORE_REFUSED_NEXT = ("nothing was sent, so the site database was not changed.
                         "point-in-time recovery. A site update rollback can still deploy the old code, on the data as it is now.")
 
 
-def counts_after(origin, token, want, log):
+def counts_after(origin, token, want, log, read=None):
     """Compares /_dbcounts with the dump after the last part: "same", "differ" or "not-checked". Only a
     warning: a live site writes again as soon as the last part is in, and a new pass would drop those writes."""
     try:
-        c = _dbcounts(origin, token)
+        c = read or _dbcounts(origin, token)  # #4984: the counts of the last part, when it gave them
         bad = None if c is None else sum(1 for t, n in want.items() if c.get(t, 0) != n)
     except Exception:  # every part is in: no error here may change the result (#4861)
         bad = None
@@ -652,9 +677,10 @@ def dbrestore(origin, token, bucket, key):
     attempts = max(1, int(ENV.get("DBRESTORE_ATTEMPTS") or 3))
     fail = None
     for a in range(1, attempts + 1):
-        fail = _restore_once(origin, token, parts, before, after, log)
+        last = {}
+        fail = _restore_once(origin, token, parts, before, after, log, last)
         if fail is None:
-            counts = counts_after(origin, token, run, log)
+            counts = counts_after(origin, token, run, log, last)
             print(json.dumps({"ok": True, "stage": "import", "parts": len(parts), "bytes": len(body), "attempts": a, "counts": counts}))
             return 0
         if fail["status"] not in TRANSIENT and "why" not in fail:

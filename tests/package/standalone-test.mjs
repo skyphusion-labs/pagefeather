@@ -2,7 +2,7 @@
 // Cloudflare API. No network, no account. Every gate has a mutation in mutations-test.mjs that turns the test of it RED.
 import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
-import fs, { mkdtempSync, mkdirSync, readFileSync, statSync, rmSync, existsSync, writeFileSync, symlinkSync, lstatSync, chmodSync } from 'node:fs';
+import fs, { mkdtempSync, mkdirSync, readFileSync, statSync, rmSync, existsSync, writeFileSync, symlinkSync, lstatSync, chmodSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -3256,7 +3256,7 @@ function recoveryMedia(cf, sourceBucket) {
     if (url.endsWith('/_dbcounts')) {
       return Response.json({ rows: requests.some((r) => r[1] === 'POST') ? { wp_posts: 1, wp_options: 0, wp_users: 0 } : {} });
     }
-    return Response.json({ ok: init.body === metadata });
+    return Response.json({ ok: init.body === metadata, rows: { wp_posts: 1, wp_options: 0, wp_users: 0 } });
   };
   const restored = await go(['restore', 'target', '--from', archive, '--token-file', join(work, 'restore-new.token'), '--keep-source'],
     cf, { extra: { siteFetchImpl: targetFetch } });
@@ -3273,8 +3273,8 @@ function recoveryMedia(cf, sourceBucket) {
     const result = await go(['restore', name, '--from', archive, '--token-file', join(work, `${name}.token`), '--keep-source'], cf, { extra: {
       siteFetchImpl: async (url, init) => {
         sent.push([init.method, new URL(url).pathname]);
-        if (url.endsWith('/_dbcounts')) return Response.json({ rows: sent.some(([method]) => method === 'POST') ? { wp_posts: 1, wp_options: 0, wp_users: 0 } : visited });
-        return Response.json({ ok: init.body === metadata });
+        if (url.endsWith('/_dbcounts')) return Response.json({ rows: visited });
+        return Response.json({ ok: init.body === metadata, rows: { wp_posts: 1, wp_options: 0, wp_users: 0 } });
       },
     } });
     const said = result.thrown?.message || result.err;
@@ -3282,6 +3282,45 @@ function recoveryMedia(cf, sourceBucket) {
       imports ? result.code === 0 && sent.some(([method]) => method === 'POST')
         : result.code !== 0 && /target database is not empty/.test(said) && !sent.some(([method]) => method === 'POST'), said);
   }
+  // #4984: the last part answers with the row counts of its own transaction. A visit after it changes what
+  // /_dbcounts would say, and the CLI does not ask. A wrong count in that answer still fails the restore.
+  for (const [what, name, rows, passes] of [['a write after the last part', 'write-after', { wp_posts: 1, wp_options: 0, wp_users: 0 }, true],
+    ['a wrong count in the last part', 'wrong-count', { wp_posts: 2, wp_options: 0, wp_users: 0 }, false],
+    ['no counts in the last part', 'no-counts', undefined, false]]) {
+    const sent = [];
+    const result = await go(['restore', name, '--from', archive, '--token-file', join(work, `${name}.token`), '--keep-source'], cf, { extra: {
+      siteFetchImpl: async (url, init) => {
+        sent.push(new URL(url).pathname);
+        if (url.endsWith('/_dbcounts')) return Response.json({ rows: sent.includes('/_dbimport') ? { wp_posts: 1, wp_options: 9, wp_users: 0 } : {} });
+        return Response.json({ ok: true, rows });
+      },
+    } });
+    const said = result.thrown?.message || result.err;
+    ok(`#4984 ${what} ${passes ? 'passes' : 'fails'} the restore, with no read after the import`,
+      (passes ? result.code === 0 : result.code !== 0 && /row counts do not match/.test(said)) && sent.join() === '/_dbcounts,/_dbimport', said || sent.join());
+  }
+  // #4984: an old site wrote its three request-frame tables into the dump and the manifest counts them. A site of
+  // this build does not load their rows, so its answer does not name them.
+  const oldArchive = join(work, 'old-frame-archive');
+  cpSync(archive, oldArchive, { recursive: true });
+  const oldManifest = JSON.parse(readFileSync(join(oldArchive, 'manifest.json'), 'utf8'));
+  const oldLines = readFileSync(join(oldArchive, 'database'), 'utf8').trimEnd().split('\n');
+  const oldEnd = JSON.parse(oldLines.pop());
+  for (const [name, n] of [['_wp_frame', 2], ['_wp_frame_r2', 1], ['_wp_plugin_hold', 1]]) {
+    oldLines.push(JSON.stringify({ sql: `CREATE TABLE ${name} (req TEXT)` }));
+    for (let i = 0; i < n; i++) oldLines.push(JSON.stringify({ sql: `INSERT INTO "${name}" ("req") VALUES (?)`, params: [String(i)] }));
+    oldEnd.rows += n;
+    oldManifest.database.counts[name] = n;
+    if (oldEnd.counts) oldEnd.counts[name] = n;
+  }
+  const oldData = Buffer.from([...oldLines, JSON.stringify(oldEnd)].join('\n') + '\n');
+  writeFileSync(join(oldArchive, 'database'), oldData);
+  Object.assign(oldManifest.database, { bytes: oldData.length, sha256: createHash('sha256').update(oldData).digest('hex') });
+  writeFileSync(join(oldArchive, 'manifest.json'), JSON.stringify(oldManifest));
+  const oldRestore = await go(['restore', 'old-frames', '--from', oldArchive, '--token-file', join(work, 'old-frames.token'), '--keep-source'], cf, { extra: {
+    siteFetchImpl: async (url) => Response.json(url.endsWith('/_dbcounts') ? { rows: {} } : { ok: true, rows: { wp_posts: 1, wp_options: 0, wp_users: 0 } }),
+  } });
+  ok('#4984 an old backup with rows in the three request-frame tables restores', oldRestore.code === 0, oldRestore.thrown?.message || oldRestore.err);
   // #3807: a fresh route returned a 404 on the first import after an empty
   // counts response. The client cannot tell whether the write took effect.
   const attempts = [];
@@ -3320,7 +3359,7 @@ function recoveryMedia(cf, sourceBucket) {
     ['the plain 1042 text with status 500', () => new Response('error code: 1042\n', { status: 500 })]];
   const counted = { wp_posts: 1, wp_options: 0, wp_users: 0 };
   let edgeSite = 0;
-  const edgeRestore = async ({ first = () => null, post = () => null, last = () => null }) => {
+  const edgeRestore = async ({ first = () => null, post = () => null }) => {
     const name = `edge-${++edgeSite}`;
     const seen = { GET: 0, POST: 0 }; const enabled = []; const accepts = new Set(); let start = null;
     const result = await go(['restore', name, '--from', archive, '--token-file', join(work, `${name}.token`), '--keep-source'], cf, { extra: {
@@ -3331,17 +3370,17 @@ function recoveryMedia(cf, sourceBucket) {
       siteFetchImpl: async (url, init) => {
         const n = ++seen[init.method];
         accepts.add(init.headers.accept);
-        if (init.method === 'POST') return post(n) || Response.json({ ok: init.body === metadata });
+        if (init.method === 'POST') return post(n) || Response.json({ ok: init.body === metadata, rows: counted });
         start ??= clock.t; // the add before it waits too, on the same clock
-        return (seen.POST ? last(n) : first(clock.t - start)) || Response.json({ rows: seen.POST ? counted : {} });
+        return first(clock.t - start) || Response.json({ rows: {} });
       },
     } });
     return { ...result, name, seen, enabled, accepts: [...accepts].join(), message: result.thrown?.message || result.err };
   };
   for (const [what, refusal] of refusals) {
-    const r = await edgeRestore({ post: (n) => (n === 1 ? refusal() : null), last: (n) => (n === 2 ? refusal() : null) });
-    ok(`#3807 ${what}: the import and the last read are asked again, and the restore completes`,
-      r.code === 0 && r.seen.POST === 2 && r.seen.GET === 3 && r.enabled.join() === 'true'
+    const r = await edgeRestore({ post: (n) => (n === 1 ? refusal() : null) });
+    ok(`#3807 ${what}: the import is asked again, and the restore completes`,
+      r.code === 0 && r.seen.POST === 2 && r.seen.GET === 1 && r.enabled.join() === 'true'
         && getBucket(`pf-sa-${r.name}-media`).get('uploads/dog.txt')?.equals(binary), r.message);
   }
   for (const [what, answer] of others) {
