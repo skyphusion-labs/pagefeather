@@ -44,9 +44,9 @@ def fn(name, text=None):
     raise AssertionError("no function %s" % name)
 
 
-def bash(script, *args):
+def bash(script, *args, want_rc=0):
     r = subprocess.run(["/bin/bash", "-c", script, "t"] + list(args), capture_output=True, text=True, timeout=120)
-    if r.returncode != 0 or "command not found" in r.stderr:
+    if r.returncode != want_rc or "command not found" in r.stderr:
         raise AssertionError("bash rc %d: %s" % (r.returncode, r.stderr))
     return r.stdout
 
@@ -228,27 +228,36 @@ def real_wait_log():
     return "== site s: wait for https://wp-s.example.workers.dev (the site itself, lib.sh wait_site), then install\n" + r.stdout + r.stderr
 
 
-def real_addsite(log_text, rc, site="cqol7xwb05a", class1="", before="", drop_log=False, after=""):
-    """The real addsite with a deploy that prints log_text and exits rc. Returns (the jobfail lines, the box log lines)."""
+def real_addsite(log_text, rc, site="cqol7xwb05a", class1="", before="", drop_log=False, after="", refused=None, got=None):
+    """The real addsite with a deploy that prints log_text and exits rc. Returns (the jobfail lines, the box log lines).
+    A good add goes through the real register_site_values: with no sensitive output by default, so no terraform read. refused is a made
+    site value that the #5200 check refuses (the job then ends with 27). got, a dict, gets the finalize-values.txt text."""
     d = tempfile.mkdtemp()
     with open(os.path.join(d, "deploy.out"), "w") as f:
         f.write(log_text)
-    funcs = "\n".join(fn(n) for n in ("jobfail", "add_log_class", "add_log_cause", "addsite"))
+    funcs = "\n".join(fn(n) for n in ("jobfail", "add_log_class", "add_log_cause", "addval", "regname", "vet_fail", "vet_stop", "register_site_values", "addsite"))
     script = funcs + r'''
-ROOT=$1; O=$1; PFD=$1; C=c; SITE_WP=$3; SITE_KIND=b-dosql; ARMS=wp; TS=""; ADDED=""; ADDOK=""; ADD_PLAIN=1; ADD_CLASS1=$4
+ROOT=$1; O=$1; PFD=$1; S=$5; SITE_SENSITIVE=""; C=c; SITE_WP=$3; SITE_KIND=b-dosql; ARMS=wp; TS=""; ADDED=""; ADDOK=""; ADD_PLAIN=1; ADD_CLASS1=$4
 want_arm() { return 0; }; store_needed() { return 0; }; resources_add() { :; }; mysql_tier() { return 1; }; standalone() { return 1; }
 log() { printf '2026-12-26T19:36:27Z %s\n' "$*" >> "$ROOT/box.log"; }
 deploy_site() { cat "$ROOT/deploy.out"; ''' + ('rm -f "$ROOT/add-$1.log"; ' if drop_log else "") + r'''return ''' + str(int(rc)) + r'''; }
-''' + before + r'''
+''' + ('SITE_SENSITIVE=admin_password; tmo() { shift; "$@"; }; tf_out() { echo \'' + refused + '\'; }\n' if refused else "") + before + r'''
 addsite "$3" wp
 ''' + after + r'''
 true
 '''
-    bash(script, d, BOXPATH, site, class1)
-
     def lines(n):
         p = os.path.join(d, n)
         return open(p).read().splitlines() if os.path.exists(p) else []
+
+    try:
+        bash(script, d, BOXPATH, site, class1, os.path.join(ROOT, "tests", "conformance"), want_rc=27 if refused else 0)
+    finally:
+        # that file takes the stderr of register_site_values: a function that the list above lacks can show only there
+        values = "\n".join(lines("finalize-values.txt"))
+        assert "command not found" not in values, values
+    if got is not None:
+        got["values"] = values
     return lines("jobfail.txt"), lines("box.log")
 
 
@@ -314,6 +323,13 @@ class Edges(unittest.TestCase):
         for before in ('ADD_FAIL_LINE="an earlier line"',):
             _jf, box = real_addsite("ok\n", 0, before=before, after='log "left=[${ADD_FAIL_LINE-unset}]"')
             self.assertTrue(box[-1].endswith("left=[]"), box[-1])
+
+    def test_a_refused_site_value_ends_the_add_and_is_not_shown(self):
+        value, got = "made@value-5200", {}
+        _jf, box = real_addsite("ok\n", 0, refused=value, got=got)
+        self.assertIn("job FAILED: the value check stopped the job (exit 27)", box[-1])
+        self.assertIn("admin_password", got["values"] + "\n".join(box))
+        self.assertNotIn(value, "\n".join(box) + got["values"])
 
     def test_a_streamed_line_picks_no_word_in_the_results_row(self):
         # collect.py: nothing a box log stream gives reaches the results PR gate
