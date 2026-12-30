@@ -48,7 +48,8 @@ log "rebuild site one with a fresh id and re-upload"
 NEW="measure-$(date -u +%s)"
 ( cd "$APP" && BUILD_ID_OVERRIDE="$NEW" ./build.sh >/dev/null && DEV_ENV=dosql-local ./opcache.sh >/dev/null 2>&1 )
 # Re-upload the SAME script with the new build (site.sh up, build already made).
-BUILD=0 "$WFP/site.sh" up one >/dev/null 2>&1 || true
+# A refused or failed up uploads nothing, so "no flip" after it would be a false result: stop.
+upout=$(BUILD=0 "$WFP/site.sh" up one 2>&1) || { rc=$?; printf '%s\n' "$upout" | tail -20 >&2; echo "measure-activation.sh: site.sh up one failed (exit $rc); the re-upload did not happen, so no activation was measured" >&2; exit 1; }
 reupload_at=$(date -u +%s)
 
 log "poll /_build (idle) until it flips to $NEW"

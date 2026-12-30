@@ -1256,7 +1256,8 @@ woo_active_for_build() {
 # WordPress and an OPcache without WooCommerce (615 files, not 2131): every request answered 503
 # "The site restarted". Two refusals, before any snapshot, build or upload:
 #   - the live Store API answers 200 (WooCommerce is active) and this build would not prime it;
-#     an answer that is neither 200 nor 404 needs an explicit WOO_ACTIVE (it cannot tell);
+#     an answer that is neither 200 nor 404 needs an explicit WOO_ACTIVE (it cannot tell), and
+#     WOO_ACTIVE=1 there needs a build that primes it (upload_primes_woo says which build does);
 #   - the live build id ends in a content id (-c<8 hex>, build.sh: made with PLUGINS, THEMES or
 #     IMPORT_CONTENT) and this run has no content input. ALLOW_PLAIN_BUILD=1 replaces them on
 #     purpose. A build id set by hand (BUILD_ID_OVERRIDE) carries no content id; the Store API
@@ -1270,9 +1271,10 @@ CONTENT_MARK=0000000000000000000000000000000000000000000000000000000000000000
 update_inputs_check() {
   local recorded=$1 code=$2 woo=$3 content=$4 live=${5-} hash=${6-recorded} which id
   case "$code" in
-    200) [ "$woo" = 1 ] || { echo "WooCommerce is active on the live site (Store API 200), but this build would not prime it (WOO_ACTIVE=$woo): the OPcache would ship without WooCommerce and the store would run out of memory on every request (#313). Pass the site's content inputs (IMPORT_PLUGINS with woocommerce) or WOO_ACTIVE=1." >&2; return 2; } ;;
+    200) [ "$woo" = 1 ] || { echo "WooCommerce is active on the live site (Store API 200), but this build would not prime it: the OPcache would ship without WooCommerce and the store would run out of memory on every request (#313). Pass the site's content inputs (IMPORT_PLUGINS with woocommerce) or WOO_ACTIVE=1." >&2; return 2; } ;;
     404) ;;
-    *) [ -n "${WOO_ACTIVE:-}" ] || { echo "the Store API check answered $code, neither 200 nor 404, so it cannot tell whether WooCommerce is active: set WOO_ACTIVE=0 or 1" >&2; return 2; } ;;
+    *) [ -n "${WOO_ACTIVE:-}" ] || { echo "the Store API check answered $code, neither 200 nor 404, so it cannot tell whether WooCommerce is active: set WOO_ACTIVE=0 or 1" >&2; return 2; }
+       [ "${WOO_ACTIVE:-}" != 1 ] || [ "$woo" = 1 ] || { echo "the Store API check answered $code and WOO_ACTIVE=1 says that the site is a store, but this build would not prime WooCommerce." >&2; return 2; } ;;
   esac
   [ "$content" = 0 ] && [ "${ALLOW_PLAIN_BUILD:-0}" != 1 ] || return 0
   if [ "$hash" = "$CONTENT_MARK" ]; then
@@ -1309,6 +1311,16 @@ staged_build_id() { sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-i
 # 1 when the build that this run uploads has content. BUILD=0 uploads the staged build, so its id decides (#5215): the run's
 # inputs can be unset, or be the recorded ones, over a staged build that is not made from them. Else the run's inputs.
 upload_has_content() { if [ "${BUILD-}" != 0 ]; then content_inputs_set; elif content_id "$(staged_build_id)"; then echo 1; else echo 0; fi; }
+# 1 when the build this run uploads has WooCommerce primed, else 0 (#5215). With BUILD=0 the staged build is uploaded, so the
+# variables of this run say nothing about it: only the -wooprimed suffix of its id counts. A hand-set BUILD_ID_OVERRIDE has none.
+upload_primes_woo() {
+  local woo
+  woo=$(woo_active_for_build) || return 2
+  if [ "${BUILD-}" = 0 ]; then
+    woo=0; [[ "$(staged_build_id)" != *-wooprimed ]] || woo=1
+  fi
+  echo "$woo"
+}
 # The HTTP code of the site's Store API index (200: WooCommerce active, 404: not), 000 on no answer.
 store_api_code() { curl -q -s -o /dev/null -m 60 -w '%{http_code}' "$1/?rest_route=/wc/store/v1" 2>/dev/null || true; }
 # The recorded build inputs of a site (#379, build_inputs.py): _build/inputs.json and the content

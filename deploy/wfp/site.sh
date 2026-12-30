@@ -199,12 +199,12 @@ up_inputs_check() {
   [ -z "$tok" ] || live=$(live_build_once "$ORIGIN" "$tok" "$SITE_KIND") || live=""
   ! content_id "$BUILD_ID" || content=1
   if [ -n "$hash" ]; then
-    code=$(store_api_code "$ORIGIN"); woo=$(woo_active_for_build) || exit 2
+    code=$(store_api_code "$ORIGIN"); woo=$(BUILD=0 upload_primes_woo) || exit 2 # up always uploads the staged build
   else
     hash=none # no Store API check and no refusal for an unreadable live id
   fi
   update_inputs_check "$build" "$code" "$woo" "$content" "$live" "$hash" \
-    || up_refuse "this run would upload the staged build $BUILD_ID. Build with the site's content inputs (up.sh), or use deploy/wfp/site update $s"
+    || up_refuse "this run would upload the staged build $BUILD_ID. Build with the site's content inputs (up.sh), or use deploy/wfp/site update $s. A store needs a staged id that ends in -wooprimed (WOO_ACTIVE=1 at the build; a hand-set BUILD_ID_OVERRIDE has no suffix)"
 }
 [ "$cmd" != up ] || up_inputs_check
 out() { tfr site output -raw "$1"; }

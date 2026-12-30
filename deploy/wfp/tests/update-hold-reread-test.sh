@@ -51,8 +51,7 @@ __stub() {
     config_hash) echo "${HASH:-hash-B}" ;;
     need_ws|ws_enter|valid_site) return 0 ;;
     row_count) echo 1 ;;
-    woo_active_for_build) echo 0 ;;
-    store_api_code) echo 404 ;;
+    store_api_code) echo "${STORE:-404}" ;;
     media_bucket) echo bkt ;;
     save_rollback_tree) [ -z "${NO_SAVE:-}" ] || return 1; cat "$D/ebuild" ;;
     rollback_deploy_dir|search_on) return 1 ;;
@@ -74,7 +73,7 @@ curl_cfg() {
 }
 H
 for n in $(grep -hoE '^[a-z_0-9]+\(\)' "$WFP/lib.sh" "$WFP/kind-a.sh" "$WFP/../lib/remote-packs.sh" "$WFP/../lib/provider.sh" "$SITE" | tr -d '()' | sort -u); do
-  case "$n" in update_one_inner|update_hold_same|update_mark_before_upload|update_mark_again|update_mark_value|restore_one|update_upload_reasons|update_inputs_check|content_inputs_set|live_build_once|build_field|curl_cfg|print_restore_help|content_id|staged_build_id|upload_has_content) continue ;; esac
+  case "$n" in update_one_inner|update_hold_same|update_mark_before_upload|update_mark_again|update_mark_value|restore_one|update_upload_reasons|update_inputs_check|content_inputs_set|live_build_once|build_field|curl_cfg|print_restore_help|content_id|staged_build_id|upload_has_content|upload_primes_woo|woo_active_for_build) continue ;; esac
   printf '%s() { __stub %s "$@"; }\n' "$n" "$n"
 done
 awk '/^update_hold_same\(\)/,/^}/' "$SITE"
@@ -85,7 +84,7 @@ awk '/^update_mark_before_upload\(\)/,/^}/' "$SITE"
 awk '/^update_mark_again\(\)/,/^}/;/^update_mark_value\(\)/,/^}/' "$SITE"
 grep '^CONTENT_MARK=' "$WFP/lib.sh"
 awk '/^restore_one\(\)/,/^}/' "$SITE"
-awk '/^update_upload_reasons\(\)/,/^}/;/^update_inputs_check\(\)/,/^}/;/^content_inputs_set\(\)/;/^content_id\(\)/;/^staged_build_id\(\)/;/^upload_has_content\(\)/;/^live_build_once\(\)/,/^}/;/^build_field\(\)/,/^}/' "$WFP/lib.sh"
+awk '/^update_upload_reasons\(\)/,/^}/;/^update_inputs_check\(\)/,/^}/;/^content_inputs_set\(\)/;/^content_id\(\)/;/^staged_build_id\(\)/;/^upload_has_content\(\)/;/^upload_primes_woo\(\)/,/^}/;/^woo_active_for_build\(\)/,/^}/;/^live_build_once\(\)/,/^}/;/^build_field\(\)/,/^}/' "$WFP/lib.sh"
 printf '%s\n' "$body"
 } > "$T/h.sh"
 cat > "$T/snapshot.py" <<'PY'
@@ -345,6 +344,13 @@ for k in b-dosql a; do
   ok "kind $k #5215 B: recorded content inputs and a staged plain build over a content build: refused (rc $RC)" "$([ "$RC" = 2 ] && [ "$(n '^upload$')" = 0 ] && [ "$(n '^tfr site apply')" = 0 ] && [ "$(says "the recorded build $S was made with content inputs")" = 1 ] && [ "$(says 'BUILD=0: the staged build id decides')" = 1 ] && echo 1 || echo 0)"
   START_BUILD=$S STAGED=build-P run KIND_T=$k BUILD=0 PLUGINS=x ALLOW_PLAIN_BUILD=1
   ok "kind $k #5215 B: ...ALLOW_PLAIN_BUILD=1 keeps its meaning (rc $RC)" "$([ "$RC" = 0 ] && [ "$(n '^upload$')" = 1 ] && echo 1 || echo 0)"
+  # The WooCommerce half: with BUILD=0 only a staged -wooprimed id proves priming, not WOO_ACTIVE.
+  STAGED=build-P run KIND_T=$k BUILD=0 STORE=200 WOO_ACTIVE=1
+  ok "kind $k #5215 C: a live store, WOO_ACTIVE=1 and a staged plain build: refused (rc $RC)" "$([ "$RC" = 2 ] && [ "$(n '^upload$')" = 0 ] && [ "$(n '^tfr site apply')" = 0 ] && [ "$(says 'WooCommerce is active on the live site')" = 1 ] && [ "$(says 'ends in -wooprimed')" = 1 ] && echo 1 || echo 0)"
+  STAGED=build-P-wooprimed run KIND_T=$k BUILD=0 STORE=200
+  ok "kind $k #5215 C: a live store and a staged -wooprimed build with WOO_ACTIVE unset goes on (rc $RC)" "$([ "$RC" = 0 ] && [ "$(n '^upload$')" = 1 ] && echo 1 || echo 0)"
+  STAGED=build-P run KIND_T=$k BUILD=0 STORE=000 WOO_ACTIVE=1
+  ok "kind $k #5215 C: no Store API answer, WOO_ACTIVE=1 and a staged plain build: refused (rc $RC)" "$([ "$RC" = 2 ] && [ "$(n '^upload$')" = 0 ] && [ "$(says 'WOO_ACTIVE=1 says that the site is a store')" = 1 ] && echo 1 || echo 0)"
   # The entry has no hash and a plain recorded id, and the site reports a content build: only the live id can tell.
   START_HASH= START_LIVE=$S run KIND_T=$k
   ok "kind $k: the live build id alone refuses a plain update (rc $RC)" "$([ "$RC" = 2 ] && [ "$(n '^upload$')" = 0 ] && [ "$(says "the live build $S was made with content inputs")" = 1 ] && echo 1 || echo 0)"

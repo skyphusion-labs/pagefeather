@@ -228,7 +228,14 @@ ok "#5208: the content mark refuses a plain up (rc $RC)" "$(refused 'was STARTED
 ent build-A h1; EXTRA=(STORE=200); up1
 ok "#5208: WooCommerce is live and the run does not prime it: refused (rc $RC)" "$(refused 'WooCommerce is active on the live site')"
 ent build-A h1; EXTRA=(STORE=200 WOO_ACTIVE=1); up1
-ok "#5208: ...with WOO_ACTIVE=1 it goes on (rc $RC)" "$(went_on)"
+ok "#5215: ...WOO_ACTIVE=1 does not prime a staged plain build: refused (rc $RC)" "$(refused 'WooCommerce is active on the live site')"
+ent build-A h1; EXTRA=(STORE=000 WOO_ACTIVE=1); up1
+ok "#5215: no Store API answer, WOO_ACTIVE=1 and a staged plain build: refused (rc $RC)" "$(refused 'WOO_ACTIVE=1 says that the site is a store')"
+ent build-A h1; EXTRA=(STORE=000 WOO_ACTIVE=0); up1
+ok "#5208: no Store API answer and WOO_ACTIVE=0 goes on (rc $RC)" "$(went_on)"
+ent build-A h1; staged build-P-wooprimed; EXTRA=(STORE=200); up1
+ok "#5215: a live store and a staged -wooprimed build with WOO_ACTIVE unset goes on (rc $RC)" "$(went_on)"
+staged build-P
 ent build-A h1; EXTRA=(LIVE=build-A); up1
 ok "#5208: a plain staged build over a verified plain one goes on (rc $RC)" "$(went_on)"
 # A first apply that did not finish: the entry has a build and no hash. The README recovery is to run up again.
@@ -246,5 +253,10 @@ awk '/^# #5088: site.sh up refuses a held site/{f=1} f{print} f&&/^done/{exit}' 
 printf '#!/bin/sh\necho "site $1 $2"\n[ "$2" != one ] || exit 2\n' > "$T/bin/site.sh"; chmod +x "$T/bin/site.sh"
 OUT=$(SITES="one two" WFP="$T/bin" bash -c 'set -euo pipefail; . "$1"; echo "after the loop"' _ "$T/loop.sh" 2>&1); RC=$?
 ok "up.sh stops at the held site with its exit status, and names it (rc $RC)" "$([ "$RC" = 2 ] && [ "$(says 'up.sh: STOPPED at site one (site.sh up exit 2')" = 1 ] && [ "$(says 'site up two')" = 0 ] && [ "$(says 'after the loop')" = 0 ] && echo 1 || echo 0)"
+# #5208: measure-activation.sh stops when its re-upload fails or is refused, so it cannot report "no flip" for a run that uploaded nothing.
+awk '/^# A refused or failed up uploads nothing/{f=1} f{print} f&&/^upout=/{exit}' "$T/root/deploy/wfp/measure-activation.sh" > "$T/ma.sh"
+[ -s "$T/ma.sh" ] || grep '^BUILD=0 "$WFP/site.sh" up one' "$T/root/deploy/wfp/measure-activation.sh" > "$T/ma.sh"
+OUT=$(WFP="$T/bin" bash -c 'set -euo pipefail; . "$1"; echo "after the up"' _ "$T/ma.sh" 2>&1); RC=$?
+ok "measure-activation.sh stops at a refused re-upload (rc $RC)" "$([ "$RC" = 1 ] && [ "$(says 'no activation was measured')" = 1 ] && [ "$(says 'after the up')" = 0 ] && echo 1 || echo 0)"
 echo "$fails failing check(s)"
 exit "$fails"

@@ -295,12 +295,12 @@ update_one_inner() {
   # #1669: BUILD=0 deploys the build staged in $APP/build, as site add does; unset or 1 rebuilds. Refused before any change.
   if [ "${BUILD-}" = 0 ]; then staged_build_check "$SITE_KIND" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }; fi
   # Refuse before any change a build the live site cannot run (#377, lib.sh update_inputs_check).
-  local woo code live_id; woo=$(woo_active_for_build) || return 2
+  local woo code live_id; woo=$(upload_primes_woo) || return 2
   code=$(store_api_code "$ORIGIN")
   live_id=$(live_build_once "$ORIGIN" "$TOK" "$SITE_KIND") || live_id=""  # #5089: the live build can be newer than the recorded one
   echo "site $s: the live Store API answers $code; the live site reports build ${live_id:-(not readable)}; this build primes WooCommerce: $woo; content inputs: $(upload_has_content)"
   update_inputs_check "${rollback:-}" "$code" "$woo" "$(upload_has_content)" "$live_id" "$live_hash" || {
-    [ "${BUILD-}" != 0 ] || echo "BUILD=0: the staged build id decides what this run uploads, not the content inputs of the run." >&2
+    [ "${BUILD-}" != 0 ] || echo "BUILD=0: the staged build id decides what this run uploads, not the content inputs of the run. WOO_ACTIVE and IMPORT_PLUGINS do not change a staged build: only an id that ends in -wooprimed proves that WooCommerce is primed, and a hand-set BUILD_ID_OVERRIDE does not." >&2
     echo "site $s: update refused; nothing was changed" >&2; return 2; }
   tree_clean_check || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
   [ "${COUNT_ROWS:-0}" = 1 ] && echo "site $s: rows before: $(row_count "$ORIGIN" "$TOK")"
