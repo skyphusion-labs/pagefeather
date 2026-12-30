@@ -103,7 +103,7 @@ export function createRuntimeLife(rt, ctx) {
 // page runtime is dropped, a fresh boot runs the command, and that runtime is dropped too.
 // The import runs only when a caller on the WP_CLI_ENDPOINT=on path reaches here.
 // #4960: a run the lock ended during the boot runs nothing and drops nothing: the runtime is the next run's by then.
-export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRuntime, dropRuntimeIdle, oc, runEpoch }) {
+export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRuntime, dropRuntimeIdle, oc, runEpoch, settle }) {
 	const { runWpCli } = await import('../wp-cli-run.mjs');
 	return withPhp(async () => {
 		const epochAtStart = runEpoch?.();
@@ -118,6 +118,9 @@ export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRunti
 			let thrown;
 			try {
 				result = await runWpCli(booted.php, argv, ctl || {});
+				// #5027: 255 is a fatal error, 124 the wall timeout.
+				const settled = await settle?.(result.exit === 255 || result.exit === 124);
+				if (settled?.failed) result = { ...result, exit: result.exit || 1, stderr: `${result.stderr || ''}The last database COMMIT failed, so changes may be lost.\n` };
 			} catch (e) {
 				thrown = String((e && e.message) || e).slice(0, 200);
 				throw e;

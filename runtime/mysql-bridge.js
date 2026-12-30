@@ -9,6 +9,7 @@
 // BLOB, BINARY, VARBINARY) is sent as {"$b": base64}, text as a string. (B
 // lost BLOBs in JSON; found 2026-11-05 with Wordfence.)
 import { mysqlTransport } from './mysql-transport.mjs';
+import { ownedAfter, commitFailure } from './mysql-fault.mjs';
 import { createConnection } from 'mysql2/promise';
 import { Buffer } from 'node:buffer';
 
@@ -36,6 +37,7 @@ function connection(env) {
 }
 
 let generation = 0; // #1359: moves at every reset (mysql-lean-bridge.js)
+let owned = false; // #5027: the open transaction is the drop-in's own (autocommit off)
 
 export async function mysqlQuery(env, m) {
 	if (mysqlTransport(env) !== 'hyperdrive') return { ok: false, error: 'MYSQL_TRANSPORT_INVALID' };
@@ -63,6 +65,7 @@ export async function mysqlQuery(env, m) {
 			}
 			throw e;
 		}
+		if (gen === generation) owned = ownedAfter(owned, m);
 		if (!Array.isArray(result)) return { ok: true, affected: result.affectedRows || 0, insert_id: result.insertId || 0 };
 		const binary = (fields || []).map((f) => f.characterSet === 63);
 		const rows = result.map((r) => r.map((v, i) => (v === null ? null : binary[i] ? { $b: Buffer.from(v).toString('base64') } : Buffer.from(v).toString('utf8'))));
@@ -73,21 +76,36 @@ export async function mysqlQuery(env, m) {
 	}
 }
 
+// #5027: as mysqlSettle() in mysql-lean-bridge.js.
+export async function mysqlSettle(fatal) {
+	if (!owned) return null;
+	owned = false;
+	const reply = await mysqlQuery(ENV_FOR_CONNECT, { mysql: fatal ? 'ROLLBACK' : 'COMMIT' });
+	if (fatal) return { rolledBack: true };
+	if (reply.ok) return null;
+	const failure = commitFailure(reply);
+	console.log(JSON.stringify({ '@event': 'db-commit-failed', m: 'db-commit-failed', errno: failure.errno, unknown: failure.unknown, error: failure.error.slice(0, 120) }));
+	return failure;
+}
+
 // At the start of a PHP run (db-lifecycle.mjs withDbRun): forget a connection another context opened. It is not closed
 // or awaited here: a Worker request cannot touch another request's I/O, and awaiting it hangs (measured 2026-11-05).
 export function mysqlReset() {
 	generation++;
+	owned = false;
 	connector.reset();
 }
 
 // #1359: the run was ended: its connection is destroyed.
 export function mysqlAbandon() {
 	generation++;
+	owned = false;
 	connector.abandon();
 }
 
 // At the end of each PHP run: the references are cleared first, so the next run opens its own connection even while this
 // one closes.
 export async function mysqlEnd() {
+	owned = false;
 	await connector.end();
 }

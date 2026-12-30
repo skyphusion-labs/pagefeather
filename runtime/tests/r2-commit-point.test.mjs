@@ -343,3 +343,36 @@ test('#4966 a run the lock ends while the files of a lost write are deleted does
 	});
 	assert.deepEqual([deletes, drops], [1, 0]);
 });
+
+// #5027: PHP ended. The handler tells the database bridge whether it was a fatal error, and a failed last COMMIT is a
+// failed request. What the bridge and MySQL do with it is tests/a2/autocommit-end-test.mjs.
+async function ended(t, exitCode, settled) {
+	const calls = [];
+	const r = await request(t, {}, null, undefined, async (state) => {
+		state.dbHandler = { end: async () => {}, settle: async (fatal) => { calls.push(fatal); return settled; } };
+		const booted = await state.rt.bootPromise;
+		const php = booted.handler.request;
+		booted.handler.request = async (...a) => ({ ...await php(...a), exitCode });
+	});
+	return { ...r, calls };
+}
+
+test('#5027 a normal end asks the bridge to commit, and answers 200', async (t) => {
+	const r = await ended(t, 0, null);
+	assert.deepEqual([r.calls, r.status, r.loss], [[false], 200, null]);
+});
+
+test('#5027 a fatal error asks the bridge not to commit', async (t) => {
+	const r = await ended(t, 255, { rolledBack: true });
+	assert.deepEqual(r.calls, [true]);
+});
+
+// The write was sent, so the answer does not say that nothing was saved, also when the COMMIT was refused.
+for (const unknown of [true, false]) {
+	test(`#5027 a failed last COMMIT (result ${unknown ? 'unknown' : 'refused'}) after a write is not a 200`, async (t) => {
+		const r = await ended(t, 0, { failed: true, unknown, error: 'injected', errno: 1180 });
+		assert.ok(r.status >= 500, String(r.status));
+		assert.equal(r.loss, 'unknown');
+		assert.ok(r.lines.some((l) => l.includes('"class":"commit"')));
+	});
+}

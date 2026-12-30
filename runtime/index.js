@@ -455,7 +455,7 @@ const bootContext = {
 	get runEpoch() { return runEpoch; },
 };
 const boot = (origin) => bootRuntime(origin, bootContext);
-const wpCliRuntime = { withPhp, boot, dropRuntime, dropRuntimeIdle, oc, runEpoch: () => runEpoch };
+const wpCliRuntime = { withPhp, boot, dropRuntime, dropRuntimeIdle, oc, runEpoch: () => runEpoch, settle: (fatal) => settleDbRun(dbHandler, fatal) };
 
 // Upload state belongs to the Worker. Read the live bindings when an R2 operation uses them.
 const r2State = {

@@ -45,6 +45,8 @@ function &skyphusion_hd_txn() {
 		'open'   => false,
 		'manual' => false,
 		'ours'   => false,
+		'locked' => false, // LOCK TABLES: its UNLOCK TABLES commits.
+		'held'   => false, // The bridge's connection keeps the session (direct MySQL): autocommit off needs no help.
 	);
 	return $state;
 }
@@ -138,6 +140,7 @@ function skyphusion_hd_txn_set( $list ) {
 
 /** What a statement that answered ok did to the transaction. SAVEPOINT, ROLLBACK TO and the rest change nothing. */
 function skyphusion_hd_txn_note( $sql ) {
+	$sql = skyphusion_hd_head( $sql );
 	if ( ! preg_match( '~^' . SKYPHUSION_HD_LEAD . '+(start|begin|commit|rollback|set|create|alter|drop|rename|truncate|lock)\b~is', $sql, $m ) ) {
 		return;
 	}
@@ -180,62 +183,114 @@ function skyphusion_hd_commits( $sql ) {
 	return 1 === preg_match( '~^(?>' . SKYPHUSION_HD_LEAD . ')' . $forms . '~is', $sql );
 }
 
-/** A statement MySQL ends the open transaction for. Wider than skyphusion_hd_commits(): used only with autocommit off (#5027). */
+/** The statement as MySQL runs it. With an executable comment in it, its code (skyphusion_hd_txn_code): the inner text stays. */
+function skyphusion_hd_head( $sql ) {
+	if ( false === strpos( $sql, '/*!' ) ) {
+		return $sql;
+	}
+	$code = skyphusion_hd_txn_code( $sql );
+	return null === $code ? $sql : $code;
+}
+
+/** Whether the statement starts with one of the words (a regex alternation), after comments. */
+function skyphusion_hd_is( $words, $sql ) {
+	return 1 === preg_match( '~^(?>' . SKYPHUSION_HD_LEAD . ')(?:' . $words . ')\b~is', $sql );
+}
+
+/**
+ * A statement MySQL ends the open transaction for, from the manual "Statements That Cause an Implicit Commit"
+ * (https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html). Wider than skyphusion_hd_commits(): used only with
+ * autocommit off (#5027). Not here: BEGIN, START TRANSACTION, SET autocommit and UNLOCK TABLES, which
+ * skyphusion_hd_call() handles, and LOAD DATA, which commits only for NDB.
+ */
 function skyphusion_hd_ends_tx( $sql ) {
-	return skyphusion_hd_commits( $sql ) || 1 === preg_match( '~^(?>' . SKYPHUSION_HD_LEAD . ')(?:grant|revoke|flush|reset|(?:analyze|optimize|repair)' . SKYPHUSION_HD_GAP . '(?:(?:local|no_write_to_binlog)' . SKYPHUSION_HD_GAP . ')?tables?)\b~is', $sql );
+	$gap   = SKYPHUSION_HD_GAP;
+	$forms = 'grant|revoke|flush|reset(?!' . $gap . 'persist\b)|check' . $gap . 'tables?|cache' . $gap . 'index'
+		. '|load' . $gap . 'index' . $gap . 'into' . $gap . 'cache|(?:analyze|optimize|repair)' . $gap . '(?:(?:local|no_write_to_binlog)' . $gap . ')?tables?'
+		. '|(?:un)?install' . $gap . 'plugin|set' . $gap . 'password|(?:start|stop)' . $gap . 'replica|change' . $gap . 'replication' . $gap . 'source'
+		. '|(?:create|alter|drop)' . $gap . '(?:or' . $gap . 'replace' . $gap . ')?spatial' . $gap . 'reference' . $gap . 'system';
+	return skyphusion_hd_commits( $sql ) || skyphusion_hd_is( $forms, $sql );
 }
 
 /**
  * #5027: autocommit off. Hyperdrive resets the session after each statement, so the SET does not hold, and a write is committed
  * at once. A transaction does hold, so the drop-in opens one before the next statement, and sends the COMMIT that MySQL itself
- * would do: before a statement that ends a transaction, and when autocommit is turned on again. A request that ends with no
- * COMMIT leaves the transaction to the database, which rolls it back when the connection closes. A statement in it is never
- * sent again on a new connection: the Worker sees START TRANSACTION (mysql-lean-bridge.js, #1178). Sites that keep
- * autocommit on send what they sent before. `manual` = 'doubt' (a value that is not a literal) opens nothing: a later
- * COMMIT might never come, and the writes would be lost with no error.
+ * would do: before a statement that ends a transaction, and when autocommit is turned on again. It marks the START TRANSACTION
+ * as its own (`ours`): when the PHP run ends normally with it still open, the Worker sends the COMMIT (mysqlSettle), so the
+ * writes are kept. After a fatal error the Worker rolls it back. A statement in it is never sent again on a new connection: the
+ * Worker sees START TRANSACTION (mysql-lean-bridge.js, #1178). Sites that keep autocommit on send what they sent before.
+ * In doubt the write is kept: `manual` = 'doubt' (a value that is not a literal) opens nothing.
  */
 function skyphusion_hd_call( $sql ) {
 	$state = &skyphusion_hd_txn();
-	if ( true === $state['manual'] ) {
-		// Does this statement end our transaction? A COMMIT goes first, so the Worker still sees the transaction while it is
-		// sent: if the connection is lost there, nothing after it is sent (mysql-lean-bridge.js).
-		$commit = $state['open'] && $state['ours'] && skyphusion_hd_ends_tx( $sql );
-		if ( $state['open'] && preg_match( '~^(?>' . SKYPHUSION_HD_LEAD . ')set\b~is', $sql ) ) {
-			$before = $state;
-			skyphusion_hd_txn_note( $sql ); // Parse only: what would autocommit be after this SET?
-			$after = $state['manual'];
-			$state = $before;
-			// SET autocommit = 1 commits, as in MySQL. The session of our transaction never had autocommit off, so the SET itself
-			// would commit nothing. A value that is not a literal may turn it on too: commit what we opened, so no write is lost.
-			$commit = false === $after || ( 'doubt' === $after && $state['ours'] );
-		}
-		if ( $commit ) {
-			$reply = skyphusion_hd_send( 'COMMIT' );
-			if ( empty( $reply['ok'] ) ) {
-				return $reply;
+	$head  = false === $state['manual'] ? '' : skyphusion_hd_head( $sql );
+	if ( false === $state['manual'] ) {
+		return skyphusion_hd_send( $sql );
+	}
+	$emulate = true === $state['manual'] && ! $state['held'];
+	$ends    = skyphusion_hd_ends_tx( $head );
+	$begins  = skyphusion_hd_is( 'begin|start' . SKYPHUSION_HD_GAP . 'transaction', $head );
+	$unlock  = skyphusion_hd_is( 'unlock' . SKYPHUSION_HD_GAP . 'tables?', $head );
+	$set     = null; // For a SET that changes autocommit: the mode it leads to.
+	if ( skyphusion_hd_is( 'set', $head ) ) {
+		$before = $state;
+		$state['manual'] = 'unchanged';
+		skyphusion_hd_txn_note( $sql ); // Parse only: what does this SET do to autocommit?
+		$set   = 'unchanged' === $state['manual'] ? null : $state['manual'];
+		$state = $before;
+	}
+	// Does this statement end our transaction? A COMMIT goes first, so the Worker still sees the transaction while it is
+	// sent: if the connection is lost there, nothing after it is sent (mysql-lean-bridge.js). SET autocommit = 1 commits, as
+	// in MySQL: the session of our transaction never had autocommit off, so the SET itself would commit nothing. A value that
+	// is not a literal may turn it on too.
+	if ( $state['open'] && $state['ours'] && ( $ends || $begins || false === $set || 'doubt' === $set || ( $unlock && $state['locked'] ) ) ) {
+		$reply = skyphusion_hd_send( 'COMMIT' );
+		if ( empty( $reply['ok'] ) ) {
+			if ( skyphusion_hd_rolled_back( $reply ) ) {
+				$state['open'] = false;
+				$state['ours'] = false;
 			}
+			return $reply;
 		}
-		if ( ! $state['open'] && ! skyphusion_hd_ends_tx( $sql ) && ! preg_match( '~^(?>' . SKYPHUSION_HD_LEAD . ')(?:begin|start|commit|rollback|set|use|show|lock|unlock)\b~is', $sql ) ) {
-			$begin = skyphusion_hd_send( 'START TRANSACTION' );
-			if ( empty( $begin['ok'] ) ) {
-				return $begin; // The statement is not sent: on its own it would be committed at once.
-			}
-			$state['ours'] = true;
+	}
+	if ( $emulate && ! $state['open'] && ! $ends && ! skyphusion_hd_is( 'begin|start|commit|rollback|set|use|show|lock|unlock', $head ) ) {
+		$begin = skyphusion_hd_send( 'START TRANSACTION', true );
+		if ( empty( $begin['ok'] ) ) {
+			return $begin; // The statement is not sent: on its own it would be committed at once.
 		}
+		$state['ours'] = true;
 	}
 	$reply = skyphusion_hd_send( $sql );
-	// A deadlock rolls the whole transaction back (1213): the next statement opens a new one.
-	if ( empty( $reply['ok'] ) && true === $state['manual'] && 1213 === (int) ( $reply['errno'] ?? 0 ) ) {
+	if ( empty( $reply['ok'] ) ) {
+		if ( null !== $set ) {
+			$state['manual'] = 'doubt'; // What the server applied of this SET is not known.
+		}
+		if ( skyphusion_hd_rolled_back( $reply ) ) {
+			$state['open'] = false;
+		}
+	}
+	// An implicit commit comes before the statement runs, so a failed one has ended the transaction too.
+	if ( $ends ) {
 		$state['open'] = false;
 	}
-	if ( ! $state['open'] || preg_match( '~^(?>' . SKYPHUSION_HD_LEAD . ')(?:begin|start)\b~is', $sql ) ) {
+	if ( skyphusion_hd_is( 'lock' . SKYPHUSION_HD_GAP . 'tables?', $head ) ) {
+		$state['locked'] = true;
+	} elseif ( $unlock || $begins ) {
+		$state['locked'] = false;
+	}
+	if ( ! $state['open'] || $begins ) {
 		$state['ours'] = false;
 	}
 	return $reply;
 }
 
+/** A deadlock (1213) and a full lock table (1206) roll the whole transaction back: the next statement opens a new one. */
+function skyphusion_hd_rolled_back( $reply ) {
+	return in_array( (int) ( $reply['errno'] ?? 0 ), array( 1206, 1213 ), true );
+}
+
 /** One statement on the Worker bridge: {ok, columns, rows} or {ok, affected, insert_id} or {ok: false, error, errno}. */
-function skyphusion_hd_send( $sql ) {
+function skyphusion_hd_send( $sql, $ours = false ) {
 	// Every door to the database ends here (wpdb::query, the userland mysqli, the DDL path): a statement that is not a read
 	// drops what php/reserved-stock-batch.php read earlier in this request (#1825).
 	if ( function_exists( 'skyphusion_reserved_stock_note' ) ) {
@@ -251,11 +306,18 @@ function skyphusion_hd_send( $sql ) {
 		);
 	}
 	$msg = array( 'mysql' => $text );
+	if ( $ours ) {
+		$msg['ours'] = true; // #5027: the Worker commits this transaction when the run ends.
+	}
 	if ( skyphusion_hd_qtrace_on() ) {
 		$msg['c'] = skyphusion_hd_caller();
 	}
 	$reply = json_decode( skyphusion_worker_call( json_encode( $msg ) ), true );
 	if ( ! empty( $reply['ok'] ) ) {
+		if ( ! empty( $reply['held'] ) ) {
+			$state         = &skyphusion_hd_txn();
+			$state['held'] = true;
+		}
 		skyphusion_hd_txn_note( $sql );
 	}
 	return is_array( $reply ) ? $reply : array(
@@ -272,6 +334,10 @@ function skyphusion_hd_send( $sql ) {
  */
 function skyphusion_hd_ddl( $query, $mode ) {
 	$begin = skyphusion_hd_call( 'BEGIN' );
+	// #5027: with autocommit off, BEGIN commits first. When that fails, the DDL is not sent.
+	if ( empty( $begin['ok'] ) && false !== skyphusion_hd_txn()['manual'] ) {
+		return $begin;
+	}
 	if ( ! empty( $begin['ok'] ) ) {
 		skyphusion_hd_call( "SET SESSION sql_mode = '" . $mode . "'" );
 	}

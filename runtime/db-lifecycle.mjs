@@ -36,13 +36,25 @@ export function runBound(dbHandler) {
 	};
 }
 
+/**
+ * #5027: after a PHP call resolved, commit (fatal: roll back) the transaction the drop-in opened because autocommit was
+ * off. php-wasm resolves only after PHP's request shutdown, so no statement of that call can follow. A call that threw is
+ * not settled: the connection closes and the database rolls back. null, {rolledBack} or {failed, unknown, error, errno}.
+ */
+export async function settleDbRun(dbHandler, fatal = false) {
+	return dbHandler && typeof dbHandler.settle === 'function' ? dbHandler.settle(fatal) : null;
+}
+
 export async function withDbRun(dbHandler, fn) {
 	if (!dbHandler) return fn();
 	const mine = generationOf(dbHandler) + 1;
 	generations.set(dbHandler, mine);
 	dbHandler.reset();
 	try {
-		return await fn();
+		const out = await fn();
+		// #5027: for the runs that did not settle themselves. An ended run commits nothing.
+		if (generationOf(dbHandler) === mine) await settleDbRun(dbHandler);
+		return out;
 	} finally {
 		try {
 			// #1359: the late end of an ended run must not close the connection of the run that followed it.

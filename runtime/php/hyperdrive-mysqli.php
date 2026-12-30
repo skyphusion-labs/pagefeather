@@ -29,6 +29,12 @@ if ( ! class_exists( 'mysqli', false ) ) :
 
 define( 'SKYPHUSION_USERLAND_MYSQLI', true );
 
+// #5027: PHP destroys the objects of a request after its shutdown functions, also after a fatal error. From this point
+// mysqli::__destruct does nothing, and the Worker ends the transaction: COMMIT, or ROLLBACK after a fatal error.
+register_shutdown_function( static function () {
+	mysqli::$hd_shutting_down = true;
+} );
+
 foreach ( array(
 	'MYSQLI_ASSOC'                   => 1,
 	'MYSQLI_NUM'                     => 2,
@@ -233,6 +239,8 @@ class mysqli {
 	public $client_version = 80000;
 	public $connect_errno = 0;
 	public $connect_error = null;
+	public static $hd_shutting_down = false; // #5027: see register_shutdown_function above.
+	private $autocommit_off = false; // #5027: this object turned autocommit off.
 	private $pending      = null;
 	private $server       = null;
 	private $charset      = 'utf8mb4';
@@ -269,7 +277,14 @@ class mysqli {
 
 	public function real_query( $sql ) {
 		$this->pending = null;
+		$before        = skyphusion_hd_txn()['manual'];
 		$reply         = skyphusion_hd_run( (string) $sql );
+		$after         = skyphusion_hd_txn()['manual'];
+		if ( false === $before && false !== $after ) {
+			$this->autocommit_off = true;
+		} elseif ( false === $after ) {
+			$this->autocommit_off = false;
+		}
 		if ( empty( $reply['ok'] ) ) {
 			return $this->fail( isset( $reply['error'] ) ? $reply['error'] : 'no reply from the Worker', isset( $reply['errno'] ) ? $reply['errno'] : 2006 );
 		}
@@ -400,8 +415,29 @@ class mysqli {
 		return 'Hyperdrive via the Worker';
 	}
 
+	/**
+	 * #5027: this object turned autocommit off and goes away. MySQL would roll back; its writes and those of $wpdb share one
+	 * connection here and cannot be told apart, so they are committed, and autocommit is on again.
+	 */
 	public function close() {
+		if ( $this->autocommit_off ) {
+			$this->autocommit_off = false;
+			if ( false !== skyphusion_hd_txn()['manual'] ) {
+				return $this->real_query( 'SET autocommit = 1' );
+			}
+		}
 		return true;
+	}
+
+	public function __destruct() {
+		if ( self::$hd_shutting_down ) {
+			return;
+		}
+		try {
+			$this->close();
+		} catch ( mysqli_sql_exception $e ) {
+			error_log( 'mysqli: autocommit could not be turned on again: ' . $e->getMessage() );
+		}
 	}
 }
 

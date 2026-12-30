@@ -9,6 +9,9 @@
  *   drops the database pf_autocommit_test.
  *   php tests/a2/autocommit-test.php [path/to/hyperdrive-db.php]
  *
+ * It runs itself once more with HYPERDRIVE_SQL_MODE set (PF_SQL_MODE, the child). What the Worker does when the request
+ * ends is in tests/a2/autocommit-end-test.mjs.
+ *
  * Exit 0 when every check passes, 2 when there is no MySQL to test against.
  */
 foreach ( array( 'HOST', 'PORT', 'ADMIN_USER', 'ADMIN_PASSWORD' ) as $k ) {
@@ -84,6 +87,10 @@ define( 'DB_USER', 'u' );
 define( 'DB_PASSWORD', 'p' );
 define( 'DB_NAME', $DB );
 define( 'DB_HOST', 'h' );
+$MODE = getenv( 'PF_SQL_MODE' );
+if ( $MODE ) {
+	define( 'HYPERDRIVE_SQL_MODE', $MODE );
+}
 function apply_filters( $hook, $v ) {
 	return $v;
 }
@@ -136,6 +143,10 @@ function committed() {
 function fresh() {
 	global $DB, $SENT, $FAIL;
 	end_request();
+	// A new object first: the destructor of the old one runs close(), and that must not count.
+	$class          = get_class( $GLOBALS['raw'] );
+	$GLOBALS['raw'] = new $class();
+	end_request();
 	$state = &skyphusion_hd_txn();
 	foreach ( $state as $k => $v ) {
 		$state[ $k ] = false;
@@ -149,6 +160,43 @@ function fresh() {
 const PAGED  = 'SELECT SQL_CALC_FOUND_ROWS * FROM kept LIMIT 1';
 const INSERT = 'INSERT INTO kept VALUES (1)';
 const START  = 'START TRANSACTION';
+const OFF    = 'SET autocommit = 0';
+
+// The child: DDL goes in its own transaction with the sql_mode (skyphusion_hd_ddl), and the rest carries the hint.
+if ( $MODE ) {
+	$set    = "SET SESSION sql_mode = '" . $MODE . "'";
+	$create = 'CREATE TABLE other (a int)';
+	fresh();
+	w( INSERT );
+	w( $create );
+	w( 'UPDATE kept SET a = 2' );
+	w( 'SELECT a FROM kept' );
+	$hinted = static function ( $sql ) {
+		return skyphusion_hd_hint( $sql, getenv( 'PF_SQL_MODE' ) );
+	};
+	check( 'mode, autocommit never off: the statements are unchanged', $SENT, array( $hinted( INSERT ), 'BEGIN', $set, $create, 'COMMIT', $hinted( 'UPDATE kept SET a = 2' ), $hinted( 'SELECT a FROM kept' ) ) );
+
+	fresh();
+	r( OFF );
+	r( INSERT );
+	$SENT = array();
+	w( $create );
+	check( 'mode, autocommit off: DDL commits first, once', $SENT, array( 'COMMIT', 'BEGIN', $set, $create, 'COMMIT' ) );
+	check( 'mode, autocommit off: the row before the DDL is kept', committed(), 1 );
+
+	fresh();
+	r( OFF );
+	r( INSERT );
+	$SENT = array();
+	$FAIL = array( 'COMMIT', array( 'ok' => false, 'error' => 'injected', 'errno' => 1180 ) );
+	check( 'mode: a DDL whose COMMIT fails is an error', w( $create ), false );
+	check( 'mode: and the DDL is not sent', $SENT, array( 'COMMIT' ) );
+	fresh();
+	end_request();
+	$admin->exec( "DROP DATABASE $DB" );
+	echo "$runs checks, $fails failed\n";
+	exit( $fails ? 1 : 0 );
+}
 
 // ---- Rollback and commit, through both entries -----------------------------
 $OFF = array(
@@ -255,12 +303,12 @@ $SENT = array();
 w( PAGED );
 check( 'a paged query first: it opens the transaction', $SENT, array( START, PAGED, 'SELECT FOUND_ROWS()' ) );
 
-// ---- The request ends, or the server ends the transaction -------------------
+// ---- The connection closes, or the server ends the transaction --------------
 fresh();
 r( 'SET autocommit = 0' );
 r( INSERT );
 end_request();
-check( 'a request that ends with no COMMIT saves nothing', committed(), 0 );
+check( 'a connection that closes with no COMMIT saves nothing', committed(), 0 );
 
 fresh();
 r( 'SET autocommit = 0' );
@@ -297,6 +345,163 @@ w( 'SET autocommit = 1' );
 r( 'ROLLBACK' );
 check( 'doubt inside a transaction the plugin opened: it is not committed', committed(), 0 );
 
+// ---- close() and the destructor of the object that turned autocommit off ----
+fresh();
+r( OFF );
+$raw->close();
+$SENT = array();
+fresh();
+$raw->autocommit( false );
+r( INSERT );
+$raw->close();
+check( 'close(): COMMIT, then autocommit on', $SENT, array( OFF, START, INSERT, 'COMMIT', 'SET autocommit = 1' ) );
+check( 'close(): the row is kept', committed(), 1 );
+$SENT = array();
+w( INSERT );
+check( 'close(): a later $wpdb write is committed at once', array( $SENT, committed() ), array( array( INSERT ), 2 ) );
+
+fresh();
+$m = new $class();
+$m->autocommit( false );
+$m->query( INSERT );
+unset( $m );
+check( 'destroyed object: COMMIT, then autocommit on', $SENT, array( OFF, START, INSERT, 'COMMIT', 'SET autocommit = 1' ) );
+check( 'destroyed object: the row is kept', committed(), 1 );
+
+fresh();
+w( OFF );
+$m = new $class();
+$m->query( INSERT );
+$SENT = array();
+$m->close();
+unset( $m );
+check( 'an object that did not turn autocommit off changes nothing', $SENT, array() );
+
+// ---- A SET that is not a literal, or that fails ------------------------------
+foreach ( array( 'SET autocommit = @gone', 'SET autocommit = 1, no_such_variable = 1' ) as $set ) {
+	fresh();
+	r( OFF );
+	r( INSERT );
+	check( "$set: fails", w( $set ), false );
+	r( INSERT );
+	check( "$set: the statements", $SENT, array( OFF, START, INSERT, 'COMMIT', $set, INSERT ) );
+	check( "$set: both rows are kept", committed(), 2 );
+}
+
+// ---- LOCK TABLES --------------------------------------------------------------
+fresh();
+r( OFF );
+w( 'LOCK TABLES kept WRITE' );
+r( INSERT );
+w( 'UNLOCK TABLES' );
+check( 'UNLOCK TABLES after LOCK TABLES: COMMIT goes first', $SENT, array( OFF, 'LOCK TABLES kept WRITE', START, INSERT, 'COMMIT', 'UNLOCK TABLES' ) );
+check( 'UNLOCK TABLES: the row is kept', committed(), 1 );
+
+fresh();
+r( OFF );
+r( INSERT );
+w( 'UNLOCK TABLES' );
+r( 'ROLLBACK' );
+check( 'UNLOCK TABLES with no LOCK TABLES does not commit', array( $SENT, committed() ), array( array( OFF, START, INSERT, 'UNLOCK TABLES', 'ROLLBACK' ), 0 ) );
+
+// ---- Executable comments --------------------------------------------------------
+fresh();
+w( '/*!40101 SET autocommit=0 */' );
+r( INSERT );
+r( 'ROLLBACK' );
+check( '/*! SET autocommit=0 */ is seen', array( $SENT, committed() ), array( array( '/*!40101 SET autocommit=0 */', START, INSERT, 'ROLLBACK' ), 0 ) );
+foreach ( array( '/*!40101 SET autocommit=1 */', '/*!50503 CREATE TABLE other (a int) */' ) as $sql ) {
+	fresh();
+	r( OFF );
+	r( INSERT );
+	w( $sql );
+	check( "$sql: COMMIT goes first", $SENT, array( OFF, START, INSERT, 'COMMIT', $sql ) );
+	check( "$sql: the row is kept", committed(), 1 );
+}
+
+// ---- Every implicit commit of the MySQL 8.4 manual --------------------------------
+// The statement is not run (the bridge answers an error): a failed one ends the transaction too.
+$ends = array(
+	'CREATE SPATIAL REFERENCE SYSTEM 4000 NAME \'a\' DEFINITION \'b\'',
+	'DROP SPATIAL REFERENCE SYSTEM 4000',
+	'INSTALL PLUGIN p SONAME \'p.so\'',
+	'UNINSTALL PLUGIN p',
+	'GRANT SELECT ON *.* TO u',
+	'REVOKE SELECT ON *.* FROM u',
+	'SET PASSWORD = \'x\'',
+	'ANALYZE TABLE kept',
+	'ANALYZE NO_WRITE_TO_BINLOG TABLE kept',
+	'OPTIMIZE TABLE kept',
+	'REPAIR LOCAL TABLE kept',
+	'CHECK TABLE kept',
+	'CACHE INDEX kept IN c',
+	'LOAD INDEX INTO CACHE kept',
+	'FLUSH TABLES',
+	'RESET BINARY LOGS AND GTIDS',
+	'START REPLICA',
+	'STOP REPLICA',
+	'CHANGE REPLICATION SOURCE TO SOURCE_HOST = \'h\'',
+	'TRUNCATE TABLE other',
+	'RENAME TABLE other TO o2',
+	'ALTER TABLE other ADD b int',
+	'DROP TABLE other',
+	'CREATE INDEX i ON kept (a)',
+);
+foreach ( $ends as $sql ) {
+	foreach ( array( 'autocommit off' => array( START ), 'after BEGIN' => array( 'BEGIN' ) ) as $case => $open ) {
+		fresh();
+		r( OFF );
+		if ( 'BEGIN' === $open[0] ) {
+			w( 'BEGIN' );
+		}
+		r( INSERT );
+		$FAIL = array( $sql, array( 'ok' => false, 'error' => 'injected', 'errno' => 1064 ) );
+		$SENT = array();
+		w( $sql );
+		r( INSERT );
+		r( 'ROLLBACK' );
+		$first = START === $open[0] ? array( 'COMMIT', $sql ) : array( $sql );
+		check( "$case, $sql: the transaction is over, and the next write rolls back", $SENT, array_merge( $first, array( START, INSERT, 'ROLLBACK' ) ) );
+	}
+}
+foreach ( array( 'RESET PERSIST', 'CREATE TEMPORARY TABLE t (a int)', 'LOAD DATA INFILE \'f\' INTO TABLE kept', 'CHECKSUM TABLE kept' ) as $sql ) {
+	check( "$sql: no implicit commit", skyphusion_hd_ends_tx( $sql ), false );
+}
+
+// ---- The server ends the transaction -------------------------------------------------
+fresh();
+r( OFF );
+r( INSERT );
+$FAIL = array( 'DELETE FROM kept', array( 'ok' => false, 'error' => 'lock table is full', 'errno' => 1206 ), true );
+w( 'DELETE FROM kept' );
+r( INSERT );
+r( 'ROLLBACK' );
+check( 'after error 1206 the next write is in a new transaction', array( $SENT, committed() ), array( array( OFF, START, INSERT, 'DELETE FROM kept', START, INSERT, 'ROLLBACK' ), 0 ) );
+foreach ( array( 1213, 1206 ) as $errno ) {
+	fresh();
+	r( OFF );
+	r( INSERT );
+	$FAIL = array( 'COMMIT', array( 'ok' => false, 'error' => 'injected', 'errno' => $errno ), true );
+	check( "COMMIT failed with $errno: an error", w( 'SET autocommit = 1' ), false );
+	r( INSERT );
+	r( 'ROLLBACK' );
+	check( "COMMIT failed with $errno: the next write opens a new transaction", array( $SENT, committed() ), array( array( OFF, START, INSERT, 'COMMIT', START, INSERT, 'ROLLBACK' ), 0 ) );
+}
+fresh();
+r( OFF );
+r( INSERT );
+$SENT = array();
+$FAIL = array( 'COMMIT', array( 'ok' => false, 'error' => 'injected', 'errno' => 1180 ) );
+check( 'a DDL whose COMMIT fails is an error', w( 'CREATE TABLE other (a int)' ), false );
+check( 'and the DDL is not sent', $SENT, array( 'COMMIT' ) );
+
+// ---- A connection that keeps the session (direct MySQL) -----------------------------
+fresh();
+$FAIL = array( OFF, array( 'ok' => true, 'affected' => 0, 'held' => true ) );
+r( OFF );
+r( INSERT );
+check( 'the bridge holds the session: no transaction is added', $SENT, array( OFF, INSERT ) );
+
 // ---- A site that never turns autocommit off sends what it sent before --------
 fresh();
 $plain = array( 'SELECT 1', INSERT, 'SET autocommit = 1', START, 'UPDATE kept SET a = 2', 'COMMIT', 'BEGIN', 'DELETE FROM kept', 'ROLLBACK', 'CREATE TABLE other (a int)', 'ANALYZE TABLE kept', 'SHOW TABLES', 'SET @x = 1' );
@@ -307,7 +512,10 @@ w( PAGED );
 r( INSERT );
 check( 'autocommit never off: the statements are unchanged', $SENT, array_merge( $plain, array( 'BEGIN', PAGED, 'SELECT FOUND_ROWS()', 'COMMIT', INSERT ) ) );
 
+fresh();
 end_request();
 $admin->exec( "DROP DATABASE $DB" );
 echo "$runs checks, $fails failed\n";
-exit( $fails ? 1 : 0 );
+putenv( 'PF_SQL_MODE=NO_ENGINE_SUBSTITUTION' );
+passthru( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __FILE__ ) . ' ' . escapeshellarg( $DROPIN ), $child );
+exit( $fails || $child ? 1 : 0 );

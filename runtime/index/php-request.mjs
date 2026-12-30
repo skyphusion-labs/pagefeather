@@ -1,4 +1,5 @@
 // Runs the PHP request once the entry point has applied its boot refusal wrapper.
+import { settleDbRun } from '../db-lifecycle.mjs';
 import { OPCACHE_DIR } from './boot.mjs';
 import { STAGE_MIN_BYTES, stageUpload, uploadSweepThrottled } from './r2-ops.mjs';
 import { boundedWait, TIMED_OUT } from '../promise-bound.mjs';
@@ -202,10 +203,13 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 						// db_error (the last database error of this run) and queue_runs (did Action Scheduler run
 						// its queue in this request) are printed by the shutdown function above (#289).
 						$GLOBALS['skyphusion_act']['done'] = true;` });
+					const settled = await settleDbRun(workerState.dbHandler);
+					if (settled && settled.failed) throw new Error('the last database COMMIT failed: ' + settled.error.slice(0, 200));
 				} catch (e) {
 					// #4966: an ended run drops nothing, the runtime is the next run's by then. Its error goes to the log, not the answer.
 					if (runEpochAtStart !== workerState.runEpoch) console.log(JSON.stringify({ m: 'activate-ended-run', error: String((e && e.message) || e).slice(0, 200) }));
 					stopEndedRun(runEpochAtStart, workerState.runEpoch);
+					await settleDbRun(workerState.dbHandler, true); // #5027
 					dropRuntime();
 					return new Response('activate failed: ' + String((e && e.message) || e), { status: 500 });
 				}
@@ -441,7 +445,10 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					const r = await php.run({ code: INSTALL });
 					out = r.text;
 					errors = r.errors;
+					const settled = await settleDbRun(workerState.dbHandler);
+					if (settled && settled.failed) errors = 'the last database COMMIT failed: ' + settled.error.slice(0, 200);
 				} catch (e) {
+					await settleDbRun(workerState.dbHandler, true); // #5027: a fatal error commits nothing
 					out = String((e && e.message) || e);
 					errors = 'PHP exited non-zero';
 				}
@@ -502,6 +509,13 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			workerState.lastMemTrace = null;
 			const r = await handler.request({ url: handoffUrl(url.origin, url.pathname, url.search), method: req.method, headers, body }).catch(staticReadAnswer); // #4489: a failed static read has its own answer
 			if (runEpochAtStart !== workerState.runEpoch) throw new RunEnded(); // bd1201 (#1571): this run was ended by the lock while it waited; nothing below may touch the new run
+			// #5027: autocommit off. handler.request resolves after PHP's request shutdown (shutdown functions, the `shutdown`
+			// hook, session handlers, destructors, output), so no statement of this request can follow: the COMMIT goes here.
+			// Exit code 255 is a fatal error; exit, die and wp_die are a normal end.
+			const settled = await settleDbRun(workerState.dbHandler, r.exitCode === 255);
+			if (runEpochAtStart !== workerState.runEpoch) throw new RunEnded();
+			if (settled && settled.rolledBack) ocReqForget(oc, () => workerState.ENV);
+			const commitFailed = Boolean(settled && settled.failed);
 			// #716: NOT CPU. Date.now() moves only at I/O on Cloudflare, so this is PHP's wall time at I/O points; a CPU-bound
 			// render reads near 0. Cite the invocation's $workers.cpuTimeMs for CPU (docs/research/perf-dosql.md, "Citing CPU").
 			const phpOnlyMs = Date.now() - tPhp;
@@ -549,7 +563,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				// #1633: a request that answers a failure from its own statements (a platform failure that is not the memory text, a
 				// refused read or write) holds its mail too; the numeric loss is the only one counted above.
 				const failedAnswer = lost ? 0 : failedAnswerCount(d.failures, { platformFailures, readRefusal, writeRefusal });
-				const plan = heldRequestMail(mailState.pendingEmails, lost || failedAnswer, { method: req.method, path: url.pathname, ...(lost ? {} : { why: 'statement-failure' }) });
+				const plan = heldRequestMail(mailState.pendingEmails, lost || failedAnswer || (commitFailed ? 1 : 0), { method: req.method, path: url.pathname, ...(lost ? {} : { why: 'statement-failure' }) });
 				for (const e of plan.events) console.log(JSON.stringify(e));
 				if (plan.events.length) mailState.pendingEmails = [];
 				else if (ctx && ctx.mailGate) ctx.mailGate.defer(); // #1633: in an object, sent only after the frame closed (the fetch releases it)
@@ -583,6 +597,16 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				if (runEpochAtStart === workerState.runEpoch) dropRuntime(); // the runtime saw the reset; the next request boots a new one. #4966: the lock may have ended this run during the file deletes
 				if (purgeRetry) purgeRetry(); // #1007: the statements before the reset may be saved, so their pages too
 				return new Response(answer.body, { status: answer.status, headers: answer.headers });
+			}
+			// #5027: the last COMMIT failed or had no answer: never PHP's own answer.
+			if (commitFailed) {
+				const f = ocReqForget(oc, () => workerState.ENV);
+				const wrote = d.log.some((l) => /^ok\s+\(?\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(l));
+				const saved = settled.unknown || wrote;
+				const sf = statementFailureResponse(d.failures.length + 1, wantsJson(url.pathname, url.search, req.headers.get('accept')), saved, req);
+				console.log(JSON.stringify({ '@event': 'statement-failure', m: 'statement-failure', class: 'commit', method: req.method, path: url.pathname, errno: settled.errno, wrote, answered: sf.status, phpStatus: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)), ...callTag(ctx) }));
+				if (purgeRetry && saved) purgeRetry();
+				return new Response(sf.body, { status: sf.status, headers: sf.headers });
 			}
 			// #969: the order request queued a deferred email. Wake the alarm soon. A lost write
 			// rolled the queue row back, so that path returns above and does not arm this.

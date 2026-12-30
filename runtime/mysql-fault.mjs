@@ -125,6 +125,22 @@ export function txnAfter(sql, { open, manual }) {
 	return { open: commits ? false : open, manual };
 }
 
+/**
+ * #5027: whether the open transaction is the drop-in's own after a statement that answered ok. m.ours marks its START
+ * TRANSACTION (php/hyperdrive-db.php). A BEGIN of a plugin takes over, and whatever ends the transaction ends the claim.
+ */
+export function ownedAfter(owned, m) {
+	if (m.ours) return true;
+	return owned && !opensTransaction(m.mysql) && txnAfter(m.mysql, { open: true, manual: true }).open;
+}
+
+/** #5027: the answer for a COMMIT that failed. unknown: the server did not say that it refused it, so it may have committed. */
+export function commitFailure(reply) {
+	const n = Number(reply.errno) || 0;
+	const refused = !reply.timedOut && ((n >= 1000 && n < 2000) || n >= 3000) && !isConnectionFault(reply.error);
+	return { failed: true, error: String(reply.error || 'COMMIT failed'), errno: reply.errno, unknown: !refused };
+}
+
 /** #4877: BEGIN or START TRANSACTION. MySQL commits an open transaction first, so with one open it may save. */
 export function opensTransaction(sql) {
 	const first = firstWord(bare(headOf(sql)));

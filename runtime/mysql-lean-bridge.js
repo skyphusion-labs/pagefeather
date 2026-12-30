@@ -13,7 +13,7 @@ import { LeanMysql } from './mysql-lean.js';
 import { Buffer } from 'node:buffer';
 
 import { createConnector, boundedQuery, queryTimeoutMs, CAP_ERRNOS } from './connector.mjs';
-import { isConnectionFault, mayHaveSaved, opensTransaction, retryableRead, retryVerdict, tempTableName, isCreateTemporaryTable, txnAfter } from './mysql-fault.mjs';
+import { isConnectionFault, mayHaveSaved, opensTransaction, retryableRead, retryVerdict, tempTableName, isCreateTemporaryTable, txnAfter, ownedAfter, commitFailure } from './mysql-fault.mjs';
 
 // #1101: approach A's DEFAULT bridge (index-a-lean.js). One connection per PHP run (#1087), opened on first use. A rejected
 // connect is retried once and never cached; the connect is bounded (3 s) and end() too (2 s, then destroy()), so a dead
@@ -49,6 +49,7 @@ function connection(env) {
 let inTx = false;
 let manualCommit = false;
 let lostInTx = false;
+let owned = false; // #5027: the open transaction is the drop-in's own (autocommit off)
 // The PHP lock serialises these runs. Cron may run without a fetch context.
 // Never open another direct socket in this run after a failed open or query.
 let directFailed = false;
@@ -133,7 +134,9 @@ function dropDead(conn) {
 	}
 }
 
-function recordSessionState(sql) {
+function recordSessionState(m) {
+	const sql = m.mysql;
+	owned = ownedAfter(owned, m);
 	const next = txnAfter(sql, { open: inTx, manual: manualCommit });
 	inTx = next.open;
 	manualCommit = next.manual;
@@ -151,7 +154,9 @@ export async function mysqlQuery(env, m) {
 	const gen = generation;
 	const first = await runOnce(env, sql);
 	if (first.ok) {
-		if (gen === generation) recordSessionState(sql);
+		if (gen === generation) recordSessionState(m);
+		// #5027: a direct connection keeps the session, so the drop-in does not open a transaction for autocommit off.
+		if (env.MYSQL_TRANSPORT === 'direct' && /autocommit/i.test(sql)) first.held = true;
 		return first;
 	}
 	const { conn, timedOut, ms, unsent, statement, ...reply } = first;
@@ -192,11 +197,27 @@ export async function mysqlQuery(env, m) {
 		return reply;
 	}
 	const second = await runOnce(env, sql);
-	if (second.ok && gen === generation) recordSessionState(sql);
+	if (second.ok && gen === generation) recordSessionState(m);
 	const { conn: conn2, unsent: _unsent2, ...reply2 } = second;
 	if (gen === generation && !reply2.ok && isConnectionFault(reply2.error)) dropDead(conn2);
 	log({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'retried', reason: verdict.reason, ok: reply2.ok, error: reply.error.slice(0, 120) });
 	return reply2;
+}
+
+/**
+ * #5027: the PHP run is over. COMMIT the drop-in's own transaction, or after a fatal error ROLLBACK it. null: there was
+ * none, or it committed; {rolledBack}; or commitFailure() for the request to answer.
+ */
+export async function mysqlSettle(fatal) {
+	if (!owned) return null;
+	owned = false;
+	const reply = await mysqlQuery(ENV_FOR_CONNECT, { mysql: fatal ? 'ROLLBACK' : 'COMMIT' });
+	manualCommit = false; // the run's autocommit setting ends with it
+	if (fatal) return { rolledBack: true };
+	if (reply.ok) return null;
+	const failure = commitFailure(reply);
+	log({ '@event': 'db-commit-failed', m: 'db-commit-failed', errno: failure.errno, unknown: failure.unknown, error: failure.error.slice(0, 120) });
+	return failure;
 }
 
 // One query on its OWN connection, opened and closed here (#296 step 1: the gateway reads the page
@@ -272,6 +293,7 @@ export function mysqlReset() {
 	inTx = false;
 	manualCommit = false;
 	lostInTx = false;
+	owned = false;
 	directFailed = false;
 	tempTables.clear();
 	unknownTempTable = false;
@@ -288,6 +310,7 @@ export async function mysqlEnd() {
 	inTx = false;
 	manualCommit = false;
 	lostInTx = false;
+	owned = false;
 	directFailed = false;
 	tempTables.clear();
 	unknownTempTable = false;
