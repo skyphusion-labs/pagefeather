@@ -2165,6 +2165,9 @@ async function recoverCmd(ctx, a, env, io) {
     return withRestoreBackup(a, async (backup) => {
       a.kind = backup.manifest.database.kind;
       a.recovery = backup;
+      for (const table of backup.sqlite?.rounded ?? []) {
+        (io.err || console.error)(`warning: table ${JSON.stringify(table)}: this backup is older than the exact integer format, and a whole number above 2^53 in it may be rounded. Check the table after the restore.`);
+      }
       if (a.kind === 'wp') {
         if (a.hyperdrive || a.placement) refuse('A SQLite backup restores to a new SQLite Worker. Omit --hyperdrive and --placement.');
         return addRun(ctx, a, env, io, null, null, null);

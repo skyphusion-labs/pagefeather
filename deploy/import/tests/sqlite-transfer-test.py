@@ -78,6 +78,18 @@ class TransferTest(unittest.TestCase):
             transfer.materialize(exported, self.root / "partial.sqlite", "ndjson")
         self.assertFalse((self.root / "partial.sqlite").exists())
 
+    def test_an_older_export_with_a_large_integer_warns_and_loads(self):
+        # pagefeather#5084.
+        for value, warned in ((9007199254740992, True), (9007199254740991, False)):
+            lines = [json.dumps(item) for item in (
+                {"sql": "CREATE TABLE t (v)"}, {"sql": 'INSERT INTO "t" ("v") VALUES (?)', "params": [value]},
+                {"end": True, "rows": 1})]
+            said = io.StringIO()
+            with closing(sqlite3.connect(":memory:")) as con, patch("sys.stderr", said):
+                transfer.read_ndjson(lines, con)
+                self.assertEqual(con.execute("SELECT v FROM t").fetchone(), (value,))
+            self.assertEqual('table "t" holds a whole number' in said.getvalue(), warned, said.getvalue())
+
     def test_d1_export_with_a_literal_nul_preserves_text(self):
         source = self.root / "d1.sql"
         source.write_text(FIXTURE + "INSERT INTO wp_posts VALUES (2, 'a;'');\0b', X'01');")
@@ -127,6 +139,7 @@ class TransferTest(unittest.TestCase):
                 "CREATE TABLE wp_chi (id INTEGER PRIMARY KEY, code TEXT NOT NULL REFERENCES wp_par (code));"
                 "CREATE UNIQUE INDEX wp_par__code ON wp_par (code);"
                 "CREATE INDEX wp_chi__code ON wp_chi (code);"
+                "CREATE TRIGGER wp_chi__t AFTER INSERT ON wp_chi BEGIN SELECT 1; END;"
                 "INSERT INTO wp_par VALUES (1,'a'),(2,'b');INSERT INTO wp_chi VALUES (1,'a'),(2,'a'),(3,'b');")
 
         def check(database):
@@ -136,14 +149,22 @@ class TransferTest(unittest.TestCase):
                 "SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL").fetchone(), (2,))
             self.assertEqual(database.execute("PRAGMA foreign_key_check").fetchall(), [])
 
+        def after_rows(statements):
+            last = max(i for i, s in enumerate(statements) if s.startswith("INSERT"))
+            for kind in ("CREATE INDEX", "CREATE TRIGGER"):
+                self.assertGreater(next(i for i, s in enumerate(statements) if s.startswith(kind)), last, kind)
+
         with closing(transfer.readonly(source)) as con, closing(sqlite3.connect(":memory:")) as loaded:
             loaded.execute("PRAGMA foreign_keys=ON")
-            for sql in transfer.statements(con, transfer.inventory(con)):
+            made = list(transfer.statements(con, transfer.inventory(con)))
+            after_rows(made)
+            for sql in made:
                 loaded.execute(sql)
             check(loaded)
         dump = self.root / "fk.jsonl"
         subprocess.run([sys.executable, "-I", SCRIPT.with_name("dbmove-file.py"), "from-sqlite", source, dump],
                        check=True, capture_output=True)
+        after_rows([json.loads(line).get("sql", "") for line in dump.read_text().splitlines()])
         with closing(sqlite3.connect(":memory:")) as loaded:
             loaded.execute("PRAGMA foreign_keys=ON")
             for line in dump.read_text().splitlines():

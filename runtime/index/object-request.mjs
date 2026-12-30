@@ -388,7 +388,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 				if (importOpen(this, sql)) return resolve(importOpenExport());
 				const { readable, writable } = new TransformStream();
 				resolve(new Response(readable, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'private, no-store' } }));
-				// #4869: the per-table counts only on request, so every other reader of this export gets the same lines as before.
+				// #4869: the per-table counts only on request, so the end line of every other reader has none.
 				return dumpTo(writable.getWriter(), env, from, dbState, progress, url.searchParams.get('counts') === '1');
 			});
 			this.ctx.waitUntil(job);

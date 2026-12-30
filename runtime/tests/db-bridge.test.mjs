@@ -4,6 +4,11 @@
 // The moved functions take their state as parameters (dbState, fault, stats, callbacks), so each test builds
 // its own state and reads it back; nothing reaches index.js. The call sites in index.js are pinned by the
 // count tests at the bottom (the undef check cannot see a dropped argument).
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { engineSrc, engineEntryUrl } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,7 +33,15 @@ function fakeSql() {
 		const cols = st.columns().map((c) => c.name);
 		let rows = [];
 		let changes = 0;
-		if (cols.length) { st.setReturnArrays(true); rows = st.all(...params); } else changes = st.run(...params).changes;
+		if (cols.length) {
+			st.setReturnArrays(true);
+			// A Durable Object and D1 round an integer above 2^53 to a number; node:sqlite throws unless it reads BigInts.
+			try { rows = st.all(...params); } catch (e) {
+				if (!/too large to be represented/.test(e.message)) throw e;
+				st.setReadBigInts(true);
+				rows = st.all(...params).map((r) => r.map((v) => (typeof v === 'bigint' ? Number(v) : v)));
+			}
+		} else { st.setReadBigInts(true); changes = Number(st.run(...params).changes); } // #5084: a rowid above 2^53
 		return { columnNames: cols, rowsRead: rows.length, rowsWritten: changes, raw: () => rows[Symbol.iterator](), toArray: () => rows.map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i]]))), one: () => Object.fromEntries(cols.map((c, i) => [c, rows[0][i]])) };
 	};
 	const storage = { transactionSync(fn) { d.exec('SAVEPOINT ts'); try { const r = fn(); d.exec('RELEASE ts'); return r; } catch (e) { d.exec('ROLLBACK TO ts'); d.exec('RELEASE ts'); throw e; } } };
@@ -315,10 +328,10 @@ test('dumpTo then importInto round trip over an in-memory fake; replace and appe
 	await dumpTo(writer, {}, 'object', dbState);
 	const text = chunks.join('');
 	const lines = text.trim().split('\n').map((l) => JSON.parse(l));
-	assert.deepEqual(lines[lines.length - 1], { end: true, rows: 2 });
+	assert.deepEqual(lines[lines.length - 1], { end: true, rows: 2, ints: 'exact' });
 	assert.ok(!text.includes('_wp_undo'), 'the undo log tables are not data');
 	const dst = fakeSql();
-	assert.deepEqual(importInto(dst.db, dst.storage, text, false, false).end, { end: true, rows: 2 });
+	assert.deepEqual(importInto(dst.db, dst.storage, text, false, false).end, { end: true, rows: 2, ints: 'exact' });
 	assert.deepEqual([...dst.db.exec('SELECT name FROM a ORDER BY id').raw()], [['one'], ['two']]);
 	assert.throws(() => importInto(dst.db, dst.storage, text, false, false), /exist; import with replace=1/);
 	assert.equal(importInto(dst.db, dst.storage, text, true, false).statements, lines.length - 1);
@@ -327,12 +340,201 @@ test('dumpTo then importInto round trip over an in-memory fake; replace and appe
 	assert.throws(() => importInto(dst.db, dst.storage, '{"error":"x"}', false, true), /the dump has an error line: x/);
 });
 
+test('#5084 64-bit integers and infinite REALs come back exactly, one result column per table column', async () => {
+	const src = fakeSql();
+	src.db.exec('CREATE TABLE ids (id INTEGER PRIMARY KEY, v)');
+	src.db.exec('CREATE TABLE strict_ids (id INTEGER PRIMARY KEY, n INTEGER) STRICT');
+	const values = ['1234567890123456789', '1234567890123456790', '9223372036854775807', '-9223372036854775808', '9007199254740993',
+		'1e18', '9e999', '-9e999', '0.1', '5.0', '-2.5e-300', "'i12'", "'t'", "''", "'12'", 'NULL', "x'00ff'", '-0.0'];
+	values.forEach((v, i) => src.db.exec(`INSERT INTO ids VALUES (${i}, ${v})`));
+	src.db.exec('INSERT INTO ids VALUES (1234567890123456789, 1), (1234567890123456790, 2)'); // two ids that round to one
+	src.db.exec('INSERT INTO strict_ids VALUES (1, 9223372036854775807)');
+	const wide = Array.from({ length: 100 }, (_, i) => `c${i}`);
+	src.db.exec(`CREATE TABLE wide (${wide.join(', ')})`);
+	src.db.exec(`INSERT INTO wide VALUES (${wide.map((_, i) => 9007199254740993n + BigInt(i)).join(', ')})`);
+	src.db.exec('CREATE TABLE empty (a)');
+	const widths = [];
+	const exec = src.db.exec;
+	src.db.exec = (...args) => { const cur = exec(...args); widths.push(cur.columnNames.length); return cur; };
+	const dbState = createDbState(); dbState.sqlDb = src.db;
+	const ts = new TransformStream();
+	const reading = new Response(ts.readable).text();
+	await dumpTo(ts.writable.getWriter(), {}, null, dbState);
+	const text = await reading;
+	assert.equal(Math.max(...widths), 100, 'a Durable Object allows 100 columns in a result');
+	assert.equal(JSON.parse(text.trimEnd().split('\n').at(-1)).ints, 'exact');
+	const dst = fakeSql();
+	importInto(dst.db, dst.storage, text, false, false);
+	const read = (d, table, cols) => d.raw.prepare(`SELECT ${cols.map((c) => `typeof(${c}), quote(${c})`).join(', ')} FROM ${table} ORDER BY 1, rowid`).all();
+	for (const [table, cols] of [['ids', ['id', 'v']], ['strict_ids', ['id', 'n']], ['wide', wide]]) assert.deepEqual(read(dst, table, cols), read(src, table, cols), table);
+	assert.equal(dst.raw.prepare('SELECT CAST(v AS TEXT) AS v FROM ids WHERE id = 2').get().v, '9223372036854775807');
+	assert.deepEqual(dst.raw.prepare('SELECT v > 1.7976931348623157e308 AS hi FROM ids WHERE id = 6').get().hi, 1, 'infinity, not NULL');
+	assert.ok(Object.is(dst.raw.prepare('SELECT v FROM ids WHERE id = ?').get(values.indexOf('-0.0')).v, -0), 'the sign of -0.0 stays');
+	// From D1, which gives its rows through JSON: an infinite REAL is null there.
+	src.db.exec = exec;
+	const DB = { prepare: (sql) => ({ bind: (...p) => ({ raw: async () => {
+		const cur = exec(sql, ...p);
+		return JSON.parse(JSON.stringify([cur.columnNames, ...cur.raw()]));
+	} }) }) };
+	src.db.exec('DROP TABLE wide');
+	src.db.exec("DELETE FROM ids WHERE typeof(v) = 'blob'"); // D1 gives a BLOB as an array, not JSON of this fake
+	const viaD1 = new TransformStream();
+	const read1 = new Response(viaD1.readable).text();
+	await dumpTo(viaD1.writable.getWriter(), { DB }, 'd1', createDbState());
+	const two = fakeSql();
+	importInto(two.db, two.storage, await read1, false, false);
+	for (const [table, cols] of [['ids', ['id', 'v']], ['strict_ids', ['id', 'n']]]) assert.deepEqual(read(two, table, cols), read(src, table, cols), `${table} from D1`);
+});
+
+test('#5084 100 columns with long names of 3-byte characters: no statement passes the 100 KB limit, and the rows come back', async () => {
+	const src = fakeSql();
+	const names = Array.from({ length: 100 }, (_, i) => `"${'\u6F22'.repeat(61)}${String(i).padStart(3, '0')}"`);
+	for (const table of ['wide', '_pf_page', '_pf_rows']) {
+		src.db.exec(`CREATE TABLE ${table} (${names.join(', ')})`);
+		src.db.exec(`INSERT INTO ${table} VALUES (${names.map((_, i) => 9007199254740993n + BigInt(i)).join(', ')})`);
+	}
+	const exec = src.db.exec;
+	let longest = 0;
+	src.db.exec = (sql, ...p) => { longest = Math.max(longest, Buffer.byteLength(sql)); return exec(sql, ...p); };
+	const dbState = createDbState(); dbState.sqlDb = src.db;
+	const ts = new TransformStream();
+	const reading = new Response(ts.readable).text();
+	await dumpTo(ts.writable.getWriter(), {}, null, dbState);
+	const text = await reading;
+	assert.equal(JSON.parse(text.trimEnd().split('\n').at(-1)).rows, 3);
+	assert.ok(longest < 100000, `the longest statement has ${longest} bytes`);
+	const dst = fakeSql();
+	importInto(dst.db, dst.storage, text, false, false);
+	for (const table of ['wide', '_pf_page', '_pf_rows']) {
+		const read = (d) => d.raw.prepare(`SELECT ${names.map((c) => `quote(${c})`).join(', ')} FROM ${table}`).all();
+		assert.deepEqual(read(dst), read(src), table);
+	}
+});
+
+async function dumpText(src, from) {
+	const dbState = createDbState(); dbState.sqlDb = src.db;
+	const ts = new TransformStream();
+	const reading = new Response(ts.readable).text();
+	// D1 answers in JSON: a BLOB comes as an array of bytes, and an empty result still names its columns.
+	const env = { DB: { prepare: (sql) => ({ bind: (...p) => ({ raw: async () => {
+		const c = src.db.exec(sql, ...p);
+		return JSON.parse(JSON.stringify([c.columnNames, ...c.raw()], (k, v) => (v instanceof Uint8Array ? [...v] : v)));
+	} }) }) } };
+	await dumpTo(ts.writable.getWriter(), from ? env : {}, from, dbState);
+	return reading;
+}
+
+test('#5084 columns named "true" and "False" keep their names and values, in a full and an empty table', async () => {
+	for (const from of [null, 'd1']) {
+		const src = fakeSql();
+		for (const table of ['full', 'empty']) src.db.exec(`CREATE TABLE ${table} ("true", "False" TEXT, "c0")`);
+		src.db.exec("INSERT INTO full VALUES (7, 'no', 9223372036854775807), ('yes', NULL, x'00ff')");
+		const run = src.db.exec;
+		const names = [];
+		src.db.exec = (sql, ...params) => { if (sql.startsWith('SELECT x.*')) names.push(sql); return run(sql, ...params); };
+		const text = await dumpText(src, from);
+		assert.ok(!text.includes('column2') && !text.includes('"error"'), `${from}: ${text}`);
+		// Without LIMIT 1, or with ON 0, the query for the column names reads the whole table.
+		assert.deepEqual(names.map((n) => n.endsWith(' ON 1 LIMIT 1')), [true, true], names.join('; '));
+		const dst = fakeSql();
+		importInto(dst.db, dst.storage, text, false, false);
+		for (const table of ['full', 'empty']) {
+			const read = (d) => {
+				const st = d.raw.prepare(`SELECT quote([true]), quote([False]), quote(c0) FROM ${table}`);
+				return st.all();
+			};
+			assert.deepEqual(read(dst), read(src), `${from} ${table}`);
+		}
+	}
+});
+
+// An older SQLite reads some decimal literals wrong, and CI has a new one: so the form of each cell is asserted.
+const REAL_FORMS = [
+	['475.94415000000004', '?'], ['0.1', '?'], ['-2.5', '?'], ['1e-30', '?'], ['1e-31', '?'], ['5e-324', '?'],
+	['1e31', '?'], ['-1e40', '?'], ['1.7976931348623157e308', '?'], ['0.0', '0.0'], ['-7.0', '-7.0'],
+	['9007199254740992.0', '9007199254740992.0'], ['1e18', '(7812500000000000.0*128.0)'],
+	['-1e18', '(-7812500000000000.0*128.0)'], ['1e30', null], ['-1e30', null], ['1e21', null],
+];
+const checkForms = (text) => {
+	const rows = text.split('\n').filter((l) => l.includes('INSERT INTO')).map((l) => JSON.parse(l));
+	assert.equal(rows.length, REAL_FORMS.length);
+	for (const [i, [v, form]] of REAL_FORMS.entries()) {
+		const cell = rows[i].sql.slice(rows[i].sql.indexOf('VALUES (') + 8, -1).split(', ')[0];
+		if (form) assert.equal(cell, form, v);
+		else assert.match(cell, /^\(-?\d+\.0(\*\d+\.0)+\)$/, v);
+		assert.equal(rows[i].params.length, cell === '?' ? 2 : 0, v);
+	}
+};
+const fillReals = (db) => {
+	db.exec('CREATE TABLE r (a, b REAL)');
+	for (const [v] of REAL_FORMS) db.exec(`INSERT INTO r VALUES (${v}, ${v})`);
+};
+const readReals = (d) => d.prepare('SELECT typeof(a), a, typeof(b), b FROM r').all();
+
+test('#5084 only a whole REAL is a literal, and each reads back with its value and type', async () => {
+	for (const from of [null, 'd1']) {
+		const src = fakeSql();
+		fillReals(src.db);
+		const text = await dumpText(src, from);
+		checkForms(text);
+		const dst = fakeSql();
+		importInto(dst.db, dst.storage, text, false, false);
+		assert.deepEqual(readReals(dst.raw), readReals(src.raw), String(from));
+	}
+});
+
+test('#5084 dbmove-file.py writes the same forms, also when it is started through a symbolic link', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'pf-5084-'));
+	try {
+		const path = join(dir, 'in.sqlite');
+		const src = new DatabaseSync(path);
+		fillReals(src);
+		const want = readReals(src);
+		src.close();
+		const out = join(dir, 'out.jsonl');
+		const link = join(dir, 'link.py');
+		symlinkSync(fileURLToPath(new URL('../../deploy/import/dbmove-file.py', import.meta.url)), link);
+		execFileSync('python3', ['-I', link, 'from-sqlite', path, out]);
+		const text = readFileSync(out, 'utf8');
+		checkForms(text);
+		const dst = fakeSql();
+		importInto(dst.db, dst.storage, text, false, false);
+		assert.deepEqual(readReals(dst.raw), want);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test('#5084 dbmove-file.py from-sqlite: infinite REALs, -0.0 and 64-bit integers pass the parser of the import', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'pf-5084-'));
+	try {
+		const path = join(dir, 'in.sqlite');
+		const src = new DatabaseSync(path);
+		src.exec('CREATE TABLE t (a, b TEXT); CREATE TABLE _wp_frame (a); INSERT INTO _wp_frame VALUES (1)');
+		src.exec("INSERT INTO t VALUES (9e999, 'x'), (-9e999, NULL), (-0.0, ''), (9223372036854775807, 'y'), (1e40, 'z'), (x'00ff', 'w')");
+		const read = (d) => d.prepare('SELECT typeof(a), quote(a), quote(b) FROM t').all();
+		const want = read(src);
+		src.close();
+		const out = join(dir, 'out.jsonl');
+		execFileSync('python3', ['-I', fileURLToPath(new URL('../../deploy/import/dbmove-file.py', import.meta.url)), 'from-sqlite', path, out]);
+		const text = readFileSync(out, 'utf8');
+		assert.ok(!text.includes('_wp_frame'));
+		const dst = fakeSql();
+		importInto(dst.db, dst.storage, text, false, false);
+		assert.deepEqual(read(dst.raw), want);
+		assert.ok(Object.is(dst.raw.prepare('SELECT a FROM t WHERE b = \'\'').get().a, -0), 'the sign of -0.0');
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test('#5135 a foreign key on a separate UNIQUE index: the dump puts the index before the rows, and it imports in one part and in several', async () => {
 	const src = fakeSql();
 	src.db.exec('CREATE TABLE wp_par (id INTEGER PRIMARY KEY, code TEXT NOT NULL)');
 	src.db.exec('CREATE TABLE wp_chi (id INTEGER PRIMARY KEY, code TEXT NOT NULL REFERENCES wp_par (code))');
 	src.db.exec('CREATE UNIQUE INDEX wp_par__code ON wp_par (code)');
 	src.db.exec('CREATE INDEX wp_chi__code ON wp_chi (code)');
+	src.db.exec('CREATE TRIGGER wp_chi__t AFTER INSERT ON wp_chi BEGIN SELECT 1; END');
 	src.db.exec("INSERT INTO wp_par VALUES (1, 'a'), (2, 'b')");
 	src.db.exec("INSERT INTO wp_chi VALUES (1, 'a'), (2, 'a'), (3, 'b')");
 	const dbState = createDbState(); dbState.sqlDb = src.db;
@@ -343,7 +545,8 @@ test('#5135 a foreign key on a separate UNIQUE index: the dump puts the index be
 	const at = (re) => lines.findIndex((l) => re.test(JSON.parse(l).sql || ''));
 	assert.ok(at(/^CREATE UNIQUE INDEX/) > at(/^CREATE TABLE wp_chi/), 'after every table');
 	assert.ok(at(/^CREATE UNIQUE INDEX/) < at(/^INSERT INTO/), 'before every row');
-	assert.ok(at(/^CREATE INDEX/) > at(/^INSERT INTO "wp_chi"/), 'an index that is not UNIQUE stays after the rows');
+	const lastRow = lines.findLastIndex((l) => /^INSERT INTO/.test(JSON.parse(l).sql || ''));
+	for (const re of [/^CREATE INDEX/, /^CREATE TRIGGER/]) assert.ok(at(re) > lastRow, `${re} stays after the rows`);
 	for (const size of [lines.length, 2]) {
 		const to = fakeSql();
 		for (let i = 0; i < lines.length; i += size) {
@@ -382,7 +585,7 @@ test('#4869 dumpTo with counts: the end line holds a COUNT of each table, not a 
 	// A page that loses a row, as a short export does.
 	const exec = (sql, ...p) => {
 		const cur = src.db.exec(sql, ...p);
-		if (!sql.startsWith('SELECT * FROM "a"')) return cur;
+		if (!sql.includes('FROM "a")') || !sql.endsWith('LIMIT ? OFFSET ?')) return cur;
 		const rows = [...cur.raw()].slice(0, -1);
 		return { columnNames: cur.columnNames, raw: () => rows[Symbol.iterator]() };
 	};

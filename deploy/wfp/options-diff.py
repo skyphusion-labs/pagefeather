@@ -29,10 +29,14 @@ The site's media bucket is its MEDIA binding (deploy/wfp: wp-wfp-<site>-media); 
 
 Exit status: 0 the diff was made (changes or not); 2 a usage or input error (a file that is not a snapshot, a dump
 that ended in an error, a truncated dump, one with no options rows, or more than one options table without --table). It never exits 0 on a dump it could not fully read.
+Do not run an older options-diff.py on a newer snapshot: it can shift the columns, exit 0 and print a secret option
+value as a name.
+
 Test: deploy/wfp/tests/options-diff-test.py.
 """
 import gzip
 import json
+import math
 import os
 import re
 import sys
@@ -47,11 +51,36 @@ WITHHOLD_BY_VALUE = re.compile(
     r"client[_-]?secret|private[_-]?key|bearer\s)", re.I)
 # The options table, whatever its prefix: an INSERT into a table named <prefix>options. A dump with more than one
 # (multisite: wp_options and wp_2_options) needs --table.
-INSERT_ANY = re.compile(r'^INSERT INTO ["`]?([A-Za-z0-9_]+)["`]? \(([^)]*)\) VALUES', re.I)
+INSERT_ANY = re.compile(r'^INSERT INTO ["`]?([A-Za-z0-9_]+)["`]? \(([^)]*)\) VALUES\s*(.*)$', re.I)
+SQL_NUMBER = re.compile(r'-?[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?\Z')
+# A whole REAL above 2^53 is a product of exact factors, as the two writers of a dump make it (pagefeather#5084). Only this form.
+REAL_PRODUCT = re.compile(r'\((-?[0-9]+\.0(?:\*[0-9]+\.0)+)\)\Z')
 
 
 class SnapshotError(Exception):
     pass
+
+
+def insert_row(cols, values_sql, params):
+    """{column: value} of one INSERT of a dump. A new dump writes numbers in VALUES and keeps text, BLOB and NULL
+    as parameters (pagefeather#5084); an old one has a parameter for each column."""
+    values = re.fullmatch(r'\(((?:[^()]|\([0-9.*-]*\))*)\)\s*;?', values_sql)
+    if not values or not isinstance(params, list):
+        raise SnapshotError("unsupported options INSERT shape")
+    terms = [term.strip() for term in values.group(1).split(",")]
+    if len(terms) != len(cols) or terms.count("?") != len(params):
+        raise SnapshotError("options INSERT column and parameter counts differ")
+    row, rest = {}, iter(params)
+    for col, term in zip(cols, terms):
+        if term == "?":
+            row[col] = next(rest)
+        elif SQL_NUMBER.fullmatch(term):
+            row[col] = float(term) if any(c in term for c in ".eE") else int(term)
+        elif REAL_PRODUCT.fullmatch(term):
+            row[col] = math.prod(float(factor) for factor in term[1:-1].split("*"))
+        else:
+            raise SnapshotError("unsupported options INSERT value")
+    return row
 
 
 def read_options(path, table=None):
@@ -84,8 +113,7 @@ def read_options(path, table=None):
                 if "option_name" not in cols:
                     continue
                 tables.add(t)
-                p = o.get("params") or []
-                r = dict(zip(cols, p))
+                r = insert_row(cols, m.group(3), o.get("params") or [])
                 name = r.get("option_name")
                 if name is None:
                     continue

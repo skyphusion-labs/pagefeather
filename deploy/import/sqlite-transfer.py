@@ -67,6 +67,7 @@ def authorize(action, first, second, _database, _trigger):
 def read_ndjson(source, connection):
     rows = 0
     done = False
+    rounded = set()
     for line in source:
         item = json.loads(line)
         if done or item.get("error"):
@@ -79,6 +80,13 @@ def read_ndjson(source, connection):
                 raise ValueError("unsupported statement in SQLite export")
             args = [base64.b64decode(value["$b"], validate=True) if isinstance(value, dict) else value
                     for value in item.get("params", ())]
+            # pagefeather#5084: an export of an older Worker carries numbers as parameters, and JavaScript may have
+            # rounded a large one. A new export has them in the statement, so it has no integer parameter.
+            table = re.match(r'INSERT INTO\s+("(?:[^"]|"")+"|`[^`]+`|\w+)', sql)
+            if table and table[1] not in rounded and any(type(a) is int and abs(a) > 2**53 - 1 for a in args):
+                rounded.add(table[1])
+                print(f"sqlite-transfer: warning: table {table[1]} holds a whole number beyond 2^53 - 1, and the export "
+                      "is from an older Worker: it may be rounded. Update the site and export it again.", file=sys.stderr)
             connection.execute(sql, args)
             rows += sql.upper().startswith("INSERT INTO ")
         else:

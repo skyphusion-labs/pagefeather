@@ -208,7 +208,7 @@ test('#4984: a new dump leaves the three tables out of its lines, rows and count
 	s.db.exec("INSERT INTO _wp_frame VALUES ('r', 'open', 0, '', 0, 1)");
 	const out = await dump(s);
 	for (const name of DUMP_SKIPPED_TABLES) assert.ok(!out.includes(name), out);
-	assert.deepEqual(JSON.parse(out.trim().split('\n').at(-1)), { end: true, rows: 1, counts: { wp_options: 1 } });
+	assert.deepEqual(JSON.parse(out.trim().split('\n').at(-1)), { end: true, rows: 1, counts: { wp_options: 1 }, ints: 'exact' });
 	assert.deepEqual({ ...tableCounts(s.db) }, { wp_options: 1 });
 });
 

@@ -85,6 +85,29 @@ def describe_oversized(line):
             f"Trim this row at the source or import it by hand.")
 
 
+INSERT_TABLE = re.compile(r'^INSERT INTO\s+("(?:[^"]|"")+"|`[^`]+`|[A-Za-z0-9_]+)')
+
+
+def rounded_tables(path):
+    """The tables of an export made before pagefeather#5084 whose rows hold a whole number beyond 2^53 - 1:
+    JavaScript may have rounded it, and the file cannot say. A new export is marked ints "exact"."""
+    found = set()
+    if json.loads(last_nonempty_line(path)).get("ints") == "exact":
+        return []
+    with open(path, "rb") as f:
+        for line in f:
+            try:
+                record = json.loads(line)
+                m = INSERT_TABLE.match(str(record.get("sql") or ""))
+                params = record.get("params")
+            except (ValueError, AttributeError):
+                continue  # a blank line, or one the site refuses
+            if m and isinstance(params, list) and any(type(v) is int and abs(v) > 2 ** 53 - 1 for v in params):
+                t = m.group(1)
+                found.add(t[1:-1].replace('""', '"') if t[0] in '"`' else t)
+    return sorted(found)
+
+
 def late_unique(path):
     """(line number of the last CREATE TABLE, {line number: line} of the UNIQUE indexes after the rows).
 
@@ -146,6 +169,9 @@ def load(base, path, replace):
     last = last_nonempty_line(path)
     if not last or not json.loads(last).get("end"):
         sys.exit("the dump has no end line: it is incomplete")
+    for t in rounded_tables(path):
+        print(f"warning: table {json.dumps(t)}: this export is older than the exact integer format, and a whole "
+              "number above 2^53 in it may be rounded. Check the table after the import.", file=sys.stderr)
     url = base.rstrip("/") + "/_dbimport"
     total = 0
     for i, body in enumerate(parts(path)):

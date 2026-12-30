@@ -643,6 +643,26 @@ def counts_after(origin, token, want, log, read=None):
     return "differ"
 
 
+def rounded_tables(body):
+    """The tables of a dump made before #5084 whose rows hold a whole number beyond 2^53 - 1: JavaScript may have
+    rounded it, and the dump cannot say. A new dump is marked ints "exact". `body` has passed dump_check."""
+    lines = [line for line in body.split(b"\n") if line.strip()]
+    if json.loads(lines[-1]).get("ints") == "exact":
+        return []
+    found = set()
+    for line in lines:
+        o = json.loads(line)
+        m = INSERT_TABLE_RE.match(str(o.get("sql") or ""))
+        params = o.get("params")
+        if m and isinstance(params, list) and any(type(v) is int and abs(v) > 2 ** 53 - 1 for v in params):
+            t = m.group(1)
+            if t[0] in '"`':
+                t = t[1:-1].replace('""', '"')
+            if not engine_tables.skipped(t):
+                found.add(t)
+    return sorted(found)
+
+
 def _restore_load(bucket, key):
     """Everything before part 0: (body, parts), or the refusal to print. Nothing is sent from here."""
     full = key if key.startswith("_snapshots/") else "_snapshots/" + key
@@ -664,6 +684,9 @@ def _restore_load(bucket, key):
     _, why = dump_check(body)
     if why:
         return {"ok": False, "stage": "check", "error": why, "next": RESTORE_REFUSED_NEXT}
+    for t in rounded_tables(body):
+        print("dbrestore: warning: table %s: this backup is older than the exact integer format, and a whole number "
+              "above 2^53 in it may be rounded. Check the table after the restore." % json.dumps(t), file=sys.stderr)
     try:
         return body, parts_of(unique_first(body))
     except ValueError as e:

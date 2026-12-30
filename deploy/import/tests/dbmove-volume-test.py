@@ -72,7 +72,8 @@ records = [{"sql": "CREATE TABLE wp_par (id INTEGER PRIMARY KEY, code TEXT NOT N
            {"sql": "CREATE TABLE wp_chi (id INTEGER PRIMARY KEY, code TEXT NOT NULL REFERENCES wp_par (code))"}]
 records += [{"sql": 'INSERT INTO "wp_par" ("id","code") VALUES (?,?)', "params": [i, "c%d" % i]} for i in range(5)]
 records += [{"sql": 'INSERT INTO "wp_chi" ("id","code") VALUES (?,?)', "params": [i, "c%d" % i]} for i in range(5)]
-records += [{"sql": "CREATE UNIQUE INDEX wp_par__code ON wp_par (code)"}, {"end": True, "rows": 10}]
+records += [{"sql": "CREATE INDEX wp_chi__code ON wp_chi (code)"}, {"sql": "CREATE TRIGGER wp_chi__t AFTER INSERT ON wp_chi BEGIN SELECT 1; END"},
+            {"sql": "CREATE UNIQUE INDEX wp_par__code ON wp_par (code)"}, {"end": True, "rows": 10}]
 old = "".join(json.dumps(r) + "\n" for r in records).encode()
 fk = os.path.join(W, "fk.jsonl"); open(fk, "wb").write(old)
 for size in (1 << 20, 250):
@@ -90,11 +91,15 @@ for size in (1 << 20, 250):
                     db.execute(r["sql"], r.get("params", []))
             db.execute("COMMIT")
         good = (db.execute("SELECT COUNT(*) FROM wp_chi").fetchone() == (5,)
-                and db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND sql IS NOT NULL").fetchone() == (1,)
+                and db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND sql IS NOT NULL").fetchone() == (2,)
                 and not db.execute("PRAGMA foreign_key_check").fetchall())
     except sqlite3.Error as e:
         good, error = False, str(e)
     ok("#5135 an old export loads with the UNIQUE index before the rows, %d part(s) %s" % (len(sent), error), good)
+    made = [json.loads(l).get("sql", "") for part in sent for l in part.splitlines()]
+    last = max(i for i, s in enumerate(made) if s.startswith("INSERT"))
+    ok("#5135 the plain index and the trigger stay after the rows",
+       all(next(i for i, s in enumerate(made) if s.startswith(k)) > last for k in ("CREATE INDEX", "CREATE TRIGGER")))
 ok("#5135 the file is not changed", open(fk, "rb").read() == old)
 open(fk, "wb").write(old + b'{"sql":"CREATE UNIQUE INDEX late ON wp_par (id)"}\n')
 try:
@@ -118,6 +123,28 @@ for label, lines, same_order in (("no table line", [row, index, end], True),
     out = b"".join(dbmove.parts(p)).splitlines(keepends=True)
     ok("#5135 %s: the lines sent are the lines of the file (%d in, %d out)" % (label, len(lines), len(out)),
        sorted(out) == sorted(lines) and (out == lines) == same_order)
+
+# 7. pagefeather#5084: load() warns before part 0 about a backup that may hold rounded integers.
+import contextlib, io
+def warned(value, mark):
+    p = os.path.join(W, "big.jsonl")
+    end = dict({"end": True, "rows": 1}, **({"ints": "exact"} if mark else {}))
+    open(p, "w").write("".join(json.dumps(r) + "\n" for r in [{"sql": "CREATE TABLE t (a)"},
+                       {"sql": 'INSERT INTO "t" ("a") VALUES (?)', "params": [value]}, end]))
+    err, seen = io.StringIO(), []
+    class Reply(io.BytesIO):
+        def __enter__(self): return self
+    def call(method, url, body):
+        seen.append(err.getvalue())
+        return Reply(b'{"ok":true,"statements":1,"databaseBytes":1}')
+    dbmove.call = call
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        dbmove.load("http://x", p, False)
+    return seen[0]
+ok("#5084 an old export with a large integer warns before part 0 and names the table", 'table "t"' in warned(9223372036854776000, False))
+ok("#5084 an old export without one says nothing", warned(9007199254740991, False) == "")
+ok("#5084 2^53 and a large negative integer warn", 'table "t"' in warned(9007199254740992, False) and 'table "t"' in warned(-9007199254740992, False))
+ok("#5084 a new export with an exact large integer says nothing", warned(9223372036854775807, True) == "")
 
 print("%d failing check(s)" % fails)
 sys.exit(fails)
