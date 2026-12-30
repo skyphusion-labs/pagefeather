@@ -281,7 +281,7 @@ export async function checkSite({
       try { d = JSON.parse(r.text); } catch { /* fail closed below */ }
       if (!d || d.ok !== true || typeof d.table !== 'boolean' || typeof d.complete !== 'boolean') fail('/_ocversions: the answer did not parse as {ok:true, table, complete} (fail closed)');
       else if (d.table && d.complete) add('PASS', '/_ocversions: the versions table and its triggers are complete');
-      else if (d.table) fail('/_ocversions: table true, complete false (a table with a missing trigger): the object cache would treat the site as versioned and keep stale options');
+      else if (d.table) fail('/_ocversions: table true, complete false (a missing or old trigger, or no version row): the object cache can keep stale options or do nothing. Fix: POST /_ocversions?op=install');
       else if (!versionsOn) add('PASS', '/_ocversions: no versions table, OBJECT_CACHE_VERSIONS is off (options stay per request)');
       else if (noTable && versionsRequired) fail('/_ocversions: OBJECT_CACHE_VERSIONS is on and there is no versions table (the Worker answers x-oc-versions: no-table); this door installs the table itself, so a missing table is a failed install, not a safe state. Finish with POST /_ocversions?op=install');
       else if (noTable) add('WARN', '/_ocversions: OBJECT_CACHE_VERSIONS is on and there is no versions table; the Worker answers x-oc-versions: no-table, so options stay per request (safe)');

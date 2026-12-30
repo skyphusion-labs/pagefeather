@@ -10,7 +10,10 @@
 // Pages strips the param before WordPress sees it. A failed read is served uncached: exactness
 // never falls back to a TTL.
 //
-// What does not bump (no trigger, or a skip): transients and cron in options; orders, revisions,
+// Upgrade (#5067): install() takes the counter row away first and adds it last, as cache-versions.mjs does. No row is a
+// failed read, so pages are served uncached while the triggers are re-made.
+//
+// What does not bump (no trigger, or a skip): transients, cron and WooCommerce order locks in options; orders, revisions,
 // scheduled actions, auto-drafts in posts; edit locks and order meta in postmeta; order notes in
 // comments; HPOS order tables, sessions and Action Scheduler tables (no trigger at all).
 // A stock change (postmeta _stock on a product) bumps, as it must.
@@ -19,6 +22,8 @@
 // a fake. Each SQL is ONE statement: Hyperdrive refuses multi-statement queries (errno 1002, #296).
 
 export const PCV_PARAM = '__pcv';
+// The plain text a current options trigger body holds (#5067).
+const ORDER_LOCK_SKIP = 'wc_store_api_order_lock_';
 export const ORDER_TYPES = ['shop_order', 'shop_order_placehold', 'shop_order_refund', 'shop_subscription'];
 const POST_SKIP = [...ORDER_TYPES, 'scheduled-action', 'revision', 'customize_changeset', 'oembed_cache'];
 const COMMENT_SKIP = ['order_note', 'action_log', 'webhook_delivery'];
@@ -40,7 +45,7 @@ export function triggerNames(prefix) {
 function condition(prefix, table, row) {
 	switch (table) {
 		case 'options':
-			return `${row}.option_name NOT LIKE '\\_transient\\_%' AND ${row}.option_name NOT LIKE '\\_site\\_transient\\_%' AND ${row}.option_name <> 'cron'`;
+			return `${row}.option_name NOT LIKE '\\_transient\\_%' AND ${row}.option_name NOT LIKE '\\_site\\_transient\\_%' AND ${row}.option_name <> 'cron' AND ${row}.option_name NOT LIKE 'wc\\_store\\_api\\_order\\_lock\\_%'`;
 		case 'posts':
 			return `${row}.post_type NOT IN (${list(POST_SKIP)}) AND ${row}.post_status <> 'auto-draft'`;
 		case 'postmeta':
@@ -82,20 +87,34 @@ export async function readPageVersion(q, prefix) {
 	return /^[0-9]{1,20}$/.test(v) ? { ok: true, v } : { ok: false, error: 'no pages row' };
 }
 
+// complete: the table and its row, every trigger by name, and no options trigger with an old body. A body the server does
+// not give is listed in bodyUnknown and does not make the set incomplete.
 export async function status(q, prefix) {
 	if (!validPrefix(prefix)) return { ok: false, error: 'bad table prefix' };
 	const t = await q(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '${versionTable(prefix)}'`);
-	const g = await q(`SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema = DATABASE() AND trigger_name LIKE '${likeEscape(prefix)}skyph\\_pv\\_%'`);
+	const g = await q(`SELECT trigger_name, action_statement FROM information_schema.triggers WHERE trigger_schema = DATABASE() AND trigger_name LIKE '${likeEscape(prefix)}skyph\\_pv\\_%'`);
 	if (!t.ok || !g.ok) return { ok: false, error: err(t.ok ? g : t) };
 	const table = Number(cell(t.rows[0][0])) > 0;
 	const r = table ? await readPageVersion(q, prefix) : { ok: false };
 	const triggers = g.rows.map((x) => cell(x[0])).sort();
-	return { ok: true, table, triggers, version: r.ok ? Number(r.v) : null, complete: table && r.ok && triggers.length === triggerNames(prefix).length };
+	const expected = triggerNames(prefix);
+	const stale = [];
+	const bodyUnknown = [];
+	for (const x of g.rows) {
+		const name = cell(x[0]);
+		if (!name.startsWith(`${prefix}skyph_pv_options_`) || !expected.includes(name)) continue;
+		const body = cell(x[1]);
+		if (typeof body !== 'string' || body === '') bodyUnknown.push(name);
+		else if (!body.replaceAll('\\', '').includes(ORDER_LOCK_SKIP)) stale.push(name);
+	}
+	const complete = table && r.ok && stale.length === 0 && expected.every((n) => triggers.includes(n));
+	return { ok: true, table, triggers, version: r.ok ? Number(r.v) : null, stale: stale.sort(), bodyUnknown: bodyUnknown.sort(), complete };
 }
 
 export async function remove(q, prefix) {
 	if (!validPrefix(prefix)) return { ok: false, error: 'bad table prefix' };
 	const errors = [];
+	await q(`DELETE FROM ${versionTable(prefix)}`); // #5067: the row first; with no table this fails, which is fine
 	for (const n of triggerNames(prefix)) { const r = await q(`DROP TRIGGER IF EXISTS ${n}`); if (!r.ok) errors.push(`${n}: ${err(r)}`); }
 	const r = await q(`DROP TABLE IF EXISTS ${versionTable(prefix)}`);
 	if (!r.ok) errors.push(`${versionTable(prefix)}: ${err(r)}`);
@@ -103,24 +122,34 @@ export async function remove(q, prefix) {
 	return { ok: errors.length === 0 && s.ok && !s.table && s.triggers.length === 0, errors, after: s };
 }
 
-// All or nothing: the table and its row, then every trigger. If ANY step fails, everything is
-// removed again (versioned: false, reason), so a site is never half-versioned.
-// Start a fresh table at the install time to avoid reusing low versions after a database load.
+// All or nothing, and a complete set is left as it is: the table, then every trigger, then the row (#5067: row away
+// first, row LAST). If ANY step fails, everything is removed again (versioned: false, reason).
+// Start at the install time, and above the old value, to avoid reusing low versions after a database load.
 export async function install(q, prefix, now = Date.now()) {
 	if (!validPrefix(prefix)) return { ok: false, error: 'bad table prefix' };
+	const before = await status(q, prefix);
+	if (!before.ok) return before;
+	if (before.complete) return { ok: true, versioned: true, status: before };
 	const vt = versionTable(prefix);
+	const refused = async (what, r) => {
+		const back = await remove(q, prefix);
+		return { ok: true, versioned: false, reason: `${what}: ${err(r)}`, removed: back.ok };
+	};
 	for (const s of [
 		`CREATE TABLE IF NOT EXISTS ${vt} (grp VARCHAR(32) NOT NULL PRIMARY KEY, v BIGINT UNSIGNED NOT NULL DEFAULT 0) ENGINE=InnoDB`,
-		`INSERT IGNORE INTO ${vt} (grp, v) VALUES ('pages', ${Math.trunc(now)})`,
+		`DELETE FROM ${vt}`,
 	]) {
 		const r = await q(s);
-		if (!r.ok) { const back = await remove(q, prefix); return { ok: true, versioned: false, reason: `the version table: ${err(r)}`, removed: back.ok }; }
+		if (!r.ok) return refused('the version table', r);
 	}
 	for (const t of triggerSql(prefix)) {
 		await q(`DROP TRIGGER IF EXISTS ${t.name}`);
 		const r = await q(t.sql);
-		if (!r.ok) { const back = await remove(q, prefix); return { ok: true, versioned: false, reason: `the trigger ${t.name}: ${err(r)}`, removed: back.ok }; }
+		if (!r.ok) return refused(`the trigger ${t.name}`, r);
 	}
+	const n = Math.max(Math.trunc(now), (before.version ?? 0) + 1);
+	const row = await q(`INSERT INTO ${vt} (grp, v) VALUES ('pages', ${n}) ON DUPLICATE KEY UPDATE v = GREATEST(v + 1, ${n})`);
+	if (!row.ok) return refused('the version row', row);
 	const s = await status(q, prefix);
 	return { ok: s.ok && s.complete, versioned: s.ok && s.complete, status: s };
 }

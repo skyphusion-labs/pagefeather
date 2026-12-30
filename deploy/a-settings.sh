@@ -245,8 +245,8 @@ sys.exit(3 if not isinstance(d, dict) else 0 if d.get("complete") is True else 1
 }
 
 # a_ocv_install <site url> <spike token> (#734): the options versions table for OBJECT_CACHE_VERSIONS=on, which no
-# deploy installed before. A status read first: a complete table is NEVER re-installed (install drops and re-makes the
-# triggers, and an options write in that gap would bump no version). Otherwise install, then read back. A provider
+# deploy installed before. A status read first: a complete table is NEVER re-installed (install re-makes the
+# triggers, with the version row away until the last one exists, #5067). A set with an old trigger body is not complete. Otherwise install, then read back. A provider
 # that cannot make triggers answers versioned false: the var is then on but inert (safe; options stay per request),
 # said loudly. A failed read or install stops the deploy: the default's state would be unknown. No token is printed.
 # #2377: the token is checked for the curl-config charset first; every call goes through _ocv_call (https only, 200 only);

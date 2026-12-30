@@ -275,7 +275,7 @@ print(("T" if d["table"] else "F") + ("T" if d["complete"] else "F") + ("o" if f
     case "$st" in
       TT?) pass "/_ocversions: the versions table and its triggers are complete" ;;
       bad) fail "could not check the versions table: /_ocversions answer did not parse as {ok:true, table, complete} (fail closed)" ;;
-      TF?) fail "/_ocversions: table true, complete false (a table with a missing trigger): the object cache would treat the site as versioned and keep stale options" ;;
+      TF?) fail "/_ocversions: table true, complete false (a missing or old trigger, or no version row): the object cache can keep stale options or do nothing. Fix: POST /_ocversions?op=install" ;;
       *) # no table: is the flag on? The caller's value wins; else the site's own setting (the third character); no default.
          v=$VERS; vsrc="OBJECT_CACHE_VERSIONS=$VERS (the caller's value)"
          if [ -z "$v" ]; then

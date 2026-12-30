@@ -829,6 +829,16 @@ On a server with a file system, `uploads/x/../a.jpg` names `uploads/a.jpg`. Here
 
 An object that an earlier release stored under such a name stays in the bucket. PHP can no longer remove it, and an export of the media stops and names it. Delete it in the storage dashboard.
 
+## Order locks and the version triggers on the MySQL option (#5067)
+
+WooCommerce 11.4 writes and deletes a row `wc_store_api_order_lock_<id>` around a checkout. The version triggers skip these rows, so a checkout does not empty the options cache because of them.
+
+A site from an older release has the old triggers. The deploy and update commands of the project make them again. While they do, the site reads options per request. If you deploy in another way, send `POST /_ocversions?op=install` with the operator token.
+
+The page version counter (`PAGE_CACHE_VERSIONS`, off by default) has no automatic install. After the update, send `POST /_pcversions?op=install` with the operator token.
+
+We tested this on a local MySQL 8.4. We did not measure it on a live site.
+
 ## A killed media upload on approach A (#1039)
 
 On approach A, an upload writes its files and then writes the attachment row. Those are separate steps. If the isolate is killed between them, the files can remain with no attachment, and the file name stays taken.

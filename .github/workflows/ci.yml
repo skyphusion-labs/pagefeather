@@ -2317,6 +2317,13 @@ jobs:
           php tests/a2/txn-state-test.php
           php tests/a2/autocommit-test.php
           node --import ./runtime/tests/fixtures/lean/register.mjs tests/a2/autocommit-end-test.mjs
+      - name: The version triggers on MySQL, an upgrade stopped at each statement included (#5067)
+        env:
+          PF_TEST_MYSQL_HOST: '127.0.0.1'
+          PF_TEST_MYSQL_PORT: ${{ job.services.mysql.ports['3306'] }}
+          PF_TEST_MYSQL_ADMIN_USER: root
+          PF_TEST_MYSQL_ADMIN_PASSWORD: isolation-fixture
+        run: node tests/a2/version-triggers-test.mjs
       - name: A new approach A site installs on a strict MySQL (#4514)
         # tests/a2/install-strict-test.mjs: the real INSTALL text, the drop-in and the WordPress core of runtime/build.sh,
         # on the MySQL service with its default sql_mode. The test checks the zip against the sha1 that build.sh pins.

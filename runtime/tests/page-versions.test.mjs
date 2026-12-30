@@ -10,20 +10,21 @@ import {
 
 const b64 = (s) => ({ $b: Buffer.from(String(s)).toString('base64') });
 function fakeDb({ refuseTrigger = null, binary = false } = {}) {
-	const db = { tables: new Set(), v: null, triggers: new Set(), log: [] };
+	const db = { tables: new Set(), v: null, triggers: new Set(), bodies: new Map(), log: [] };
 	db.q = async (sql) => {
 		db.log.push(sql);
 		let m;
 		if ((m = sql.match(/^CREATE TABLE IF NOT EXISTS (\w+)/))) { db.tables.add(m[1]); return { ok: true, affected: 0 }; }
-		if ((m = sql.match(/^INSERT IGNORE INTO (\w+) \(grp, v\) VALUES \('pages', (\d+)\)$/))) { if (db.v === null) db.v = Number(m[2]); return { ok: true }; }
+		if ((m = sql.match(/^INSERT INTO (\w+) \(grp, v\) VALUES \('pages', (\d+)\) ON DUPLICATE KEY UPDATE v = GREATEST\(v \+ 1, \2\)$/))) { db.v = db.v === null ? Number(m[2]) : Math.max(db.v + 1, Number(m[2])); return { ok: true }; }
+		if (/^DELETE FROM \w+$/.test(sql)) { if (!db.tables.size) return { ok: false, errno: 1146, error: 'no table' }; db.v = null; return { ok: true }; }
 		if ((m = sql.match(/^DROP TRIGGER IF EXISTS (\w+)$/))) { db.triggers.delete(m[1]); return { ok: true }; }
 		if ((m = sql.match(/^CREATE TRIGGER (\w+) AFTER (INSERT|UPDATE|DELETE) ON (\w+) FOR EACH ROW /))) {
 			if (refuseTrigger && refuseTrigger(m[1])) return { ok: false, errno: 1235, error: 'This version of MySQL does not yet support triggers' };
-			db.triggers.add(m[1]); return { ok: true };
+			db.triggers.add(m[1]); db.bodies.set(m[1], sql.slice(m[0].length)); return { ok: true };
 		}
 		if ((m = sql.match(/^DROP TABLE IF EXISTS (\w+)$/))) { db.tables.delete(m[1]); db.v = null; return { ok: true }; }
 		if ((m = sql.match(/information_schema\.tables .* table_name = '(\w+)'/))) return { ok: true, rows: [[binary ? b64(db.tables.has(m[1]) ? 1 : 0) : (db.tables.has(m[1]) ? '1' : '0')]] };
-		if (/information_schema\.triggers/.test(sql)) return { ok: true, rows: [...db.triggers].map((t) => [t]) };
+		if (/information_schema\.triggers/.test(sql)) return { ok: true, rows: [...db.triggers].map((t) => [t, db.bodies.has(t) ? db.bodies.get(t) : null]) };
 		if ((m = sql.match(/^SELECT v FROM (\w+) WHERE grp = 'pages'$/))) return db.tables.has(m[1]) ? { ok: true, rows: db.v === null ? [] : [[binary ? b64(db.v) : String(db.v)]] } : { ok: false, errno: 1146, error: 'no table' };
 		return { ok: false, error: 'fake: unexpected SQL ' + sql.slice(0, 60) };
 	};
@@ -49,6 +50,7 @@ test('the skips: transients and cron, orders and revisions, edit locks and order
 	assert.ok(o.includes("NEW.option_name NOT LIKE '\\_transient\\_%'"));
 	assert.ok(o.includes("NEW.option_name NOT LIKE '\\_site\\_transient\\_%'"));
 	assert.ok(o.includes("NEW.option_name <> 'cron'"));
+	assert.ok(o.includes("NEW.option_name NOT LIKE 'wc\\_store\\_api\\_order\\_lock\\_%'"), 'the WooCommerce order lock (#5067)');
 	assert.ok(by('options', 'DELETE').includes('OLD.option_name'));
 	const p = by('posts', 'INSERT');
 	for (const ty of [...ORDER_TYPES, 'scheduled-action', 'revision', 'customize_changeset', 'oembed_cache']) assert.ok(p.includes(`'${ty}'`), ty);
@@ -187,4 +189,37 @@ test('likeEscape escapes every LIKE metacharacter, the backslash first (CodeQL j
 	assert.equal(likeEscape('wp_'), 'wp\\_');
 	assert.equal(likeEscape('a%b'), 'a\\%b');
 	assert.equal(likeEscape('a\\b'), 'a\\\\b');
+});
+
+test('#5067: a page set with the old options body is re-made, row away first and row last', async () => {
+	const make = async () => {
+		const db = fakeDb();
+		await install(db.q, 'wp_', 1000);
+		for (const [n, b] of db.bodies) db.bodies.set(n, b.replace(/ AND (NEW|OLD)\.option_name NOT LIKE 'wc[^']*'/, ''));
+		db.v = 5000;
+		return db;
+	};
+	const count = await make();
+	const s = await status(count.q, 'wp_');
+	assert.equal(s.complete, false);
+	assert.equal(s.stale.length, 3);
+	count.log.length = 0;
+	assert.equal((await install(count.q, 'wp_', 2000)).versioned, true);
+	assert.equal(count.v, 5001);
+	const writes = count.log.filter((x) => !/^SELECT /.test(x));
+	assert.match(writes[1], /^DELETE FROM/);
+	assert.match(writes.at(-1), /^INSERT INTO/);
+	for (let stop = 0; stop <= writes.length; stop++) {
+		const db = await make();
+		let done = 0;
+		const q = async (sql) => {
+			if (!/^SELECT /.test(sql) && done++ === stop) throw new Error('the Worker stopped');
+			return db.q(sql);
+		};
+		await install(q, 'wp_', 2000).catch((e) => assert.match(e.message, /stopped/));
+		if (db.v !== null) assert.equal(db.triggers.size, 21, `stop ${stop}: a version with a trigger missing`);
+		// The next run has lost the old number with the row: the clock is what puts it above (it is ms; the old one is an older ms).
+		assert.equal((await install(db.q, 'wp_', 9000)).versioned, true, `stop ${stop}`);
+		assert.ok(db.v > 5000, `stop ${stop}`);
+	}
 });
