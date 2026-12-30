@@ -69,6 +69,11 @@ case "$path" in
   /_ocversions)
     case "$FAKE_SCN" in
       notable|notable_hdr) body='{"ok":true,"table":false,"triggers":[],"versions":null,"complete":false,"objectCacheVersions":"on"}' ;;
+      oldset_off|oldset_on) f=off; [ "$FAKE_SCN" = oldset_on ] && f=on
+        body='{"ok":true,"table":true,"triggers":["wp_skyph_v_options_ad","wp_skyph_v_options_ai","wp_skyph_v_options_au"],"versions":{"options":7},"stale":["wp_skyph_v_options_ai"],"complete":false,"objectCacheVersions":"'$f'"}' ;;
+      orphan_off) body='{"ok":true,"table":false,"triggers":["wp_skyph_v_options_ai"],"versions":null,"complete":false,"objectCacheVersions":"off"}' ;;
+      inert_on) body='{"ok":true,"table":true,"inert":true,"triggers":[],"versions":{},"complete":false,"objectCacheVersions":"on"}' ;;
+      inert_off) body='{"ok":true,"table":true,"inert":true,"triggers":[],"versions":{},"complete":false,"objectCacheVersions":"off"}' ;;
       notable_off) body='{"ok":true,"table":false,"triggers":[],"versions":null,"complete":false,"objectCacheVersions":"off"}' ;;
       notable_unk) body='{"ok":true,"table":false,"triggers":[],"versions":null,"complete":false}' ;;
       notable_badflag) body='{"ok":true,"table":false,"triggers":[],"versions":null,"complete":false,"objectCacheVersions":"maybe"}' ;;
@@ -231,6 +236,19 @@ check "notable: red (versions on, no table, no fail-safe header)" "$rc" 1
 run notable OBJECT_CACHE_VERSIONS=0; rules notable
 check "notable with OBJECT_CACHE_VERSIONS=0: not red" "$rc" 0
 
+# pagefeather#5067: a trigger with no table is red whatever the flag says; a table alone with no row follows the flag.
+run oldset_off; rules oldset_off
+check "5067 old triggers, flag off: passed with a WARN" "$rc/$(has x 'old triggers, not used while the flag is off' "$T/out.oldset_off")" 0/yes
+run oldset_on; rules oldset_on
+check "5067 old triggers, flag on: red" "$rc" 1
+run orphan_off; rules orphan_off
+check "5067 a trigger with no table, flag off: red, and says option writes fail" "$rc/$(has x 'every option write fails' "$T/out.orphan_off")" 1/yes
+run inert_off; rules inert_off
+check "5067 the table alone, flag off: passed" "$rc" 0
+run inert_on; rules inert_on
+check "5067 the table alone, flag on: exit 0 and a WARN" "$rc/$(has x 'no row and no trigger' "$T/out.inert_on")" 0/yes
+run inert_on VERSIONS_REQUIRED=1; rules inert_on
+check "5067 the table alone, flag on, VERSIONS_REQUIRED=1: red, and says to run the update again" "$rc/$(has x 'Run the update again' "$T/out.inert_on")" 1/yes
 run notable_hdr; rules notable_hdr
 check "notable_hdr: exit 0 (the fail-safe)" "$rc" 0
 check "notable_hdr: a WARN says options stay per request" "$(has x 'WARN  /_ocversions' "$T/out.notable_hdr")" yes

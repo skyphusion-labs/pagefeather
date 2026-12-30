@@ -877,6 +877,32 @@ On a server with a file system, `uploads/x/../a.jpg` names `uploads/a.jpg`. Here
 
 An object that an earlier release stored under such a name stays in the bucket. PHP can no longer remove it, and an export of the media stops and names it. Delete it in the storage dashboard.
 
+## Order locks and the version triggers on the MySQL option (#5067)
+
+WooCommerce 11.4 writes and deletes a row `wc_store_api_order_lock_<id>` around a checkout. The version triggers skip these rows, so a checkout does not empty the options cache because of them.
+
+A site from an older release has the old triggers. These steps make them again:
+
+- A deploy from a clone (`deploy/deploy.sh`) does it.
+- `pagefeather worker update` and `pagefeather site update` do it when the `SPIKE_TOKEN` environment variable holds the operator token of the site. The token is a Worker secret that the command cannot read back. Without it the command prints the step to run.
+- In every other case, send `POST /_ocversions?op=install` with the header `x-spike-token`.
+
+While the triggers are made, the site reads options per request. The page version counter (`PAGE_CACHE_VERSIONS`, off by default) has no automatic install. After the update, send `POST /_pcversions?op=install` with the operator token.
+
+**A long transaction can hold the table.** A transaction that has read `wp_options` and stays open, or `LOCK TABLES ... READ` from a backup tool, stops the trigger statements. The install then says so. The versions table stays with no row: writes work and the site reads options per request. Run the deploy or the install again after the transaction ends.
+
+Run one install or remove at a time. After a `busy` answer, run the same command again when the long transaction ends.
+
+Do not run a remove while a backup runs. A backup tool that holds the MySQL instance backup lock (`LOCK INSTANCE FOR BACKUP`) can start in the middle of an install. If a remove runs during that same backup, the two waiting statements can finish later and leave a trigger with no table. Option writes then fail with error 1146 until an install or a remove runs again.
+
+Also:
+
+- The order of the install leaves no write uncounted under `REPEATABLE READ`, the MySQL default. Under `READ COMMITTED`, a write that stays open while the install finishes can leave one stale copy until the next option write.
+- After you restore a database by another way than the import of this project, run `op=remove` and then `op=install`, for `/_ocversions` and for `/_pcversions` if you use it.
+- If the MySQL user that made the triggers is deleted, option writes can fail. Run `op=remove` and then `op=install` as a user that exists.
+
+We tested this on a local MySQL 8.4. We did not measure it on a live site.
+
 ## A killed media upload on approach A (#1039)
 
 On approach A, an upload writes its files and then writes the attachment row. Those are separate steps. If the isolate is killed between them, the files can remain with no attachment, and the file name stays taken.

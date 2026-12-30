@@ -39,7 +39,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { cfFetch, opError, safeErrCode, NO_CREDENTIAL } from './cf.mjs';
 import { resolveAccount } from './preflight.mjs';
 import { SITE_NAME_RE, isReservedName, isCallerReservedName, genSecret, humanLines } from './shared.mjs';
-import { activeVersionBindings, activeWorkerVersion, namespaceScriptBindings, uploadDispatchAssets, assetsMetadata, ASSETS_BINDING, createR2Bucket, deleteR2Bucket, ensureKVNamespace, enableWorkersDevSubdomain, installWordPress, ensureCacheVersions, installCacheWarning, buildScriptForm } from './ops.mjs';
+import { activeVersionBindings, activeWorkerVersion, namespaceScriptBindings, uploadDispatchAssets, assetsMetadata, ASSETS_BINDING, createR2Bucket, deleteR2Bucket, ensureKVNamespace, enableWorkersDevSubdomain, installWordPress, ensureCacheVersions, versionsAtUpdate, installCacheWarning, buildScriptForm } from './ops.mjs';
 import { bDosqlBindings, aBindings, objectCacheAtUpdate, OC_L2_RECORD } from './wp-site-config.mjs';
 import { splitLiveBindings, UPDATE_KEEP_BINDINGS } from './provision.mjs';
 import { loadModules, openTokenFile, installFinishHint as siteFinishHint } from './cli.mjs';
@@ -1199,7 +1199,7 @@ async function addRun(ctx, a, env, io, admin, retry, onInstallStart) {
       if (a.kind === 'a' && versionsOn) {
         const versionTable = await (io.ensureVersions || ensureCacheVersions)({ scriptName: a.name, hostname: new URL(origin).hostname,
           spikeToken: spike, fetchImpl: io.siteFetchImpl || globalThis.fetch, statusRetries: VERSIONS_STATUS_RETRIES, sleep: sleepOf(io), now: io.now });
-        if (!versionTable.complete) throw new Error('The cache versions table did not verify.');
+        if (!versionTable.complete) throw new Error(`The cache versions table did not verify. ${versionTable.reason || ''}`.trim());
       }
       out(JSON.stringify({ name: a.name, url: origin, tokenFile: resolve(a.tokenFile), ...result }, null, 2));
       return 0;
@@ -1501,7 +1501,14 @@ async function updateCmd(ctx, a, env, io) {
     } else io.err('worker update: the static files were not checked, because the workers.dev subdomain could not be read. Open the site and see that its stylesheets and images load.');
   }
   const home = origin ? await checkHomepage(origin, before, uploadedAt, io) : { state: 'not-checked', status: null };
-  const failed = home.state === 'failed' || Boolean(check && !check.ok);
+  // pagefeather#5067: after the homepage check, so the new build has had time to take over.
+  let versionsOk = true;
+  if (versionsFlagOn(previous.bindings)) {
+    versionsOk = await versionsAtUpdate({ command: `worker update ${a.name}`, hostname: origin ? new URL(origin).hostname : `${a.name}.<subdomain>.workers.dev`,
+      spikeToken: origin ? env.SPIKE_TOKEN : undefined, err: io.err, ...(io.ensureVersions ? { ensure: io.ensureVersions } : {}),
+      fetchImpl: io.siteFetchImpl || globalThis.fetch, sleep: sleepOf(io), now: io.now });
+  }
+  const failed = home.state === 'failed' || Boolean(check && !check.ok) || !versionsOk;
   const result = failed ? 'failed' : home.state; // passed only when the homepage answered well
   io.out(JSON.stringify({ name: a.name, kind, updated: true, check: result, homepage: { state: home.state, httpStatusBefore: before, httpStatus: home.status }, ...back }, null, 2));
   if (check && !check.ok) {

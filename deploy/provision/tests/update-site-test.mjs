@@ -11,6 +11,7 @@ import { parseArgs, removeCommand } from '../cli.mjs';
 import { teardownDemoSite } from '../demo.mjs';
 import * as sites from '../../oneclick/sites.mjs';
 import { assetContentHash } from '../cf.mjs';
+import { versionsAtUpdate } from '../ops.mjs';
 
 const cli = await import('../cli.mjs');
 const updateCommand = cli.updateCommand;
@@ -658,6 +659,48 @@ for (const bound of [{ type: 'assets', name: 'ASSETS' }, { type: 'plain_text', n
   const again = await run(A, { A_BUNDLE_DIR: b.modules });
   rmSync(b.out, { recursive: true, force: true });
   ok('#4472 the rerun goes through, with the session token as the completion token', again.threw === null && again.meta?.assets?.jwt === 'SESSIONJWT');
+}
+
+// pagefeather#5067: an update of a site with OBJECT_CACHE_VERSIONS=on makes the triggers of an older release again.
+{
+  const answers = (list, seen) => async (url, init) => {
+    seen.push(`${init.method} ${new URL(url).pathname}${new URL(url).search}`);
+    return Response.json(list.length > 1 ? list.shift() : list[0]);
+  };
+  const run5067 = async (list, extra = {}) => {
+    const seen = [], lines = [];
+    const good = await versionsAtUpdate({ command: 'site update acme', hostname: 'acme.test', spikeToken: 'tok', err: (l) => lines.push(l),
+      fetchImpl: answers(list, seen), sleep: async () => {}, ...extra });
+    return { good, seen, text: lines.join('\n') };
+  };
+  const old = { ok: true, table: true, complete: true }; // the build from before the upload: no `stale` list
+  const stale = { ok: true, table: true, complete: false, stale: ['wp_skyph_v_options_ai'], triggers: [] };
+  const done = { ok: true, table: true, complete: true, stale: [], triggers: [] };
+  let x = await run5067([old, stale, { ok: true, versioned: true }, done]);
+  ok('5067: the old build still answering is read again, then the new one installs', x.good === true && x.seen.join(' | ')
+    === 'GET /_ocversions?op=status | GET /_ocversions?op=status | POST /_ocversions?op=install | GET /_ocversions?op=status');
+  x = await run5067([old]);
+  ok('5067: an old build that never goes is a failure with the step to run', x.good === false && !x.seen.some((c) => c.startsWith('POST')) && /op=install/.test(x.text));
+  x = await run5067([stale, { ok: true, versioned: false, busy: true, reason: 'timeout' }, { ok: true, table: true, triggers: [] }]);
+  ok('5067: a held table is a warning that says to run the deploy again', x.good === true && /long transaction held the table; run the deploy again/.test(x.text) && !/OBJECT_CACHE_VERSIONS=0/.test(x.text));
+  x = await run5067([stale, { ok: true, versioned: false, busy: true, reason: 'timeout' }, { ok: true, table: false, triggers: ['wp_skyph_v_options_ai'] }]);
+  ok('5067: triggers with no table are a failure', x.good === false && /option writes fail/.test(x.text));
+  x = await run5067([done], { spikeToken: undefined });
+  ok('5067: with no token nothing is asked and the one step is printed', x.good === true && x.seen.length === 0 && /https:\/\/acme\.test\/_ocversions\?op=install/.test(x.text));
+
+  x = await run5067([done], { spikeToken: 'se\ncret', fetchImpl: async (url, init) => { new Headers(init.headers); return Response.json(done); } });
+  ok('5067: a token with a line break is refused and its value is not printed', x.good === false && !x.text.includes('cret') && !x.text.includes('se\n') && /character outside/.test(x.text));
+
+  const dir = bundleDir();
+  writeFileSync(join(dir, 'index-a-lean.js'), 'export default { fetch() { return new Response("a"); } }\n');
+  for (const [flag, want] of [['on', 1], ['off', 0]]) {
+    const A = account({ entry: A_ENTRY, bindings: [...LIVE, { type: 'plain_text', name: 'OBJECT_CACHE_VERSIONS', text: flag }] });
+    const asked = [];
+    const r = await updateCommand(A.ctx, parseArgs(['update', 'acme']), { ...ENV, A_BUNDLE_DIR: dir, SPIKE_TOKEN: 'tok' },
+      { out: () => {}, err: () => {}, ensureVersions: async (q) => { asked.push(q.hostname); return { complete: false }; } });
+    ok(`5067: site update with the flag ${flag} checks the triggers ${want} time(s), and a bad set is reported`, asked.length === want && r.versionsOk === (want === 0));
+  }
+  rmSync(dir, { recursive: true, force: true });
 }
 
 console.log(fails + ' failing');

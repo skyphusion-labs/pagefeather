@@ -69,6 +69,8 @@ class H(http.server.BaseHTTPRequestHandler):
         t = [f"wp_skyph_v_{i}" for i in range(state["triggers"])]
         out = {"ok": True, "table": state["table"], "triggers": t, "versions": {"options": 7} if state["table"] else None,
                "complete": state["table"] and state["triggers"] == TRIG[route]}
+        if scenario(route) == "install-inert" and state["table"] and not state["triggers"]:
+            out["inert"] = True
         if scenario(route) == "status-incomplete":
             out["complete"] = False
         return out
@@ -108,7 +110,7 @@ class H(http.server.BaseHTTPRequestHandler):
             save()
             self.reply({"ok": True, "errors": []})
         elif route and "op=install" in self.path:
-            if sc == "install-unversioned":
+            if sc in ("install-unversioned", "install-inert"):
                 state.update(table=True, triggers=0)
                 save()
                 self.reply({"ok": True, "versioned": False, "removed": False, "reason": "the trigger x: no"})

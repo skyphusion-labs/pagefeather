@@ -869,7 +869,7 @@ export async function installWordPress({
 // Returns { complete, installed, versioned?, reason? }. Throws on a transport or HTTP failure.
 export async function ensureCacheVersions({
   dispatcher, scriptName, hostname, spikeToken, fetchImpl = fetch,
-  statusRetries = 0, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now,
+  statusRetries = 0, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now, newBuild = false,
 }) {
   if (!spikeToken) throw new Error('ensureCacheVersions: no SPIKE_TOKEN');
   const viaDispatch = Boolean(dispatcher && scriptName && typeof dispatcher.get === 'function');
@@ -897,10 +897,23 @@ export async function ensureCacheVersions({
     if (!res.ok) throw new Error(`/_ocversions?op=${op}: HTTP ${res.status}.${await answerDetail(res, text, [spikeToken])}`);
     return res.json();
   };
-  const before = await call('GET', 'status');
+  let before = await call('GET', 'status');
+  // pagefeather#5067: right after an upload the old build can still answer, and it calls its own triggers complete. Only a
+  // build that knows the trigger bodies sends the list `stale`.
+  for (let attempt = 0; newBuild && !Array.isArray(before?.stale) && attempt < statusRetries; attempt++) {
+    await sleep(2_000);
+    before = await call('GET', 'status');
+  }
+  if (newBuild && !Array.isArray(before?.stale)) throw new Error('/_ocversions: the site answers with a build that does not report trigger bodies (the previous build, or an older bundle)');
   if (before && before.complete === true) return { complete: true, installed: false };
   const inst = await call('POST', 'install');
-  if (inst && inst.versioned === false) return { complete: false, installed: false, versioned: false, reason: String(inst.reason || '').slice(0, 200) };
+  if (inst && inst.versioned === false) {
+    // pagefeather#5067: a trigger with no table makes every option write fail, so that is a failure and not an inert state.
+    const left = await call('GET', 'status');
+    if (left && left.table === false && left.triggers?.length) throw new Error('/_ocversions: triggers with no versions table, so option writes fail; run the deploy again');
+    const reason = String(inst.reason || '').slice(0, 200);
+    return { complete: false, installed: false, versioned: false, ...(inst.busy ? { busy: true, reason: `a long transaction held the table; run the deploy again (${reason})` } : { reason }) };
+  }
   const after = await call('GET', 'status');
   return { complete: Boolean(after && after.complete === true), installed: true };
 }
@@ -1096,4 +1109,29 @@ export async function getCustomHostnameStatus(ctx, { saasZoneId, id }) {
   const hostname = r.result.status;
   const ssl = r.result.ssl && r.result.ssl.status;
   return { hostname, ssl, active: hostname === 'active' && ssl === 'active' };
+}
+
+// pagefeather#5067: an update of a site with OBJECT_CACHE_VERSIONS=on makes the triggers of an older release again. The operator
+// token is a Worker secret that cannot be read back, so without it the one step to run is printed. False: a person must act.
+export async function versionsAtUpdate({ command, hostname, spikeToken, err, ensure = ensureCacheVersions, ...rest }) {
+  const step = `send POST https://${hostname}/_ocversions?op=install with the header x-spike-token set to the operator token of the site`;
+  if (!spikeToken) {
+    err(`${command}: the version triggers of this site were not checked, because SPIKE_TOKEN is not set here. If the site is from an older release, ${step}.`);
+    return true;
+  }
+  // A header error of fetch prints the value it refused, so the characters are checked first and the value is never printed.
+  if (!/^[A-Za-z0-9._~+/=-]+$/.test(spikeToken)) {
+    err(`${command}: UPDATED, but SPIKE_TOKEN holds a character outside A-Za-z0-9._~+/=- , so the version triggers were not checked. Set it again, or ${step}.`);
+    return false;
+  }
+  try {
+    const r = await ensure({ hostname, spikeToken, newBuild: true, statusRetries: 30, ...rest });
+    if (r.versioned === false) err(`${command}: WARNING: the version triggers were not made, so options stay per request (safe): ${r.reason}`);
+    else if (!r.complete) throw new Error('the set is not complete after the install');
+    else if (r.installed) err(`${command}: the version triggers were made again.`);
+    return true;
+  } catch (e) {
+    err(`${command}: UPDATED, but the version triggers could not be checked or made: ${e.message}. Run the update again, or ${step}.`);
+    return false;
+  }
 }

@@ -42,7 +42,8 @@ mutate "the re-read has no cap" "|| waitedMs >= hitWaitMs) break;" "|| false) br
 mutate "EXPIRED is not read again" "&& s2 !== 'EXPIRED')" ")"
 mutate "a wait of 0 still waits" "waitedMs >= hitWaitMs) break;" "waitedMs > hitWaitMs) break;"
 mutate "a step of 0 is accepted" "|| hitStepMs < 1) throw" "|| hitStepMs < 0) throw"
-mutate "table true, complete false passes" "else if (d.table) fail('/_ocversions: table true" "else if (d.table) add('WARN', '/_ocversions: table true"
+mutate "table true, complete false passes" "else if (d.table && !d.inert) fail('/_ocversions: table true" "else if (d.table && !d.inert) add('WARN', '/_ocversions: table true"
+mutate "triggers with no table pass" "!d.table && d.triggers?.length) fail(" "false) fail("
 mutate "no table passes without the fail-safe header" "else fail('/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete" "else add('WARN', '/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete"
 mutate "the first failure is not cut" 'clean.slice(0, 120)' 'clean'
 mutate "the first failure is printed under CI" 'if (withholdFirstFailure)' 'if (false)'

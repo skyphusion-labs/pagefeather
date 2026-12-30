@@ -16,7 +16,8 @@
 #      table false, with the Worker answering x-oc-versions: no-table (the #1720 fail-safe), is a WARN, unless
 #      VERSIONS_REQUIRED=1 (pagefeather#2377; deploy/wfp/site post_check sets it, the bash twin of versionsRequired in
 #      site-check.mjs): that door installs the table itself, so no table is a FAIL there. A standalone run keeps the WARN.
-#      table true with a missing trigger is red always.
+#      table true with a missing trigger is red always, and so is a trigger with no table (option writes fail, #5067).
+#      A table with no row and no trigger (a failed install) is judged like no table, but it sends no x-oc-versions header.
 #   4. active WooCommerce: the deployed build id must end in -wooprimed (#1830).
 # Hardening: every curl call starts with -q, so the caller's curl config (~/.curlrc, CURL_HOME) cannot add -L, -v or anything else.
 # An http:// origin is refused unless the host is localhost or 127.0.0.1. Reply values are printed as printable ASCII only.
@@ -271,12 +272,21 @@ try:
 except Exception:
     raise SystemExit(3)
 f = d.get("objectCacheVersions")
-print(("T" if d["table"] else "F") + ("T" if d["complete"] else "F") + ("o" if f == "on" else "f" if f == "off" else "u"))' < "$W/b") || st=bad
+names = [n for n in d.get("triggers") or [] if isinstance(n, str)]
+whole = all(any(n.endswith("_v_options_" + k) for n in names) for k in ("ai", "au", "ad"))
+old = d["table"] and not d["complete"] and d.get("stale") and whole
+t = "X" if not d["table"] and d.get("triggers") else "I" if d.get("inert") else "S" if old else "T" if d["table"] else "F"
+print(t + ("T" if d["complete"] else "F") + ("o" if f == "on" else "f" if f == "off" else "u"))' < "$W/b") || st=bad
     case "$st" in
       TT?) pass "/_ocversions: the versions table and its triggers are complete" ;;
+      X??) fail "/_ocversions: triggers are there and the versions table is not, so every option write fails (MySQL 1146). Fix now: POST /_ocversions?op=install" ;;
       bad) fail "could not check the versions table: /_ocversions answer did not parse as {ok:true, table, complete} (fail closed)" ;;
-      TF?) fail "/_ocversions: table true, complete false (a table with a missing trigger): the object cache would treat the site as versioned and keep stale options" ;;
-      *) # no table: is the flag on? The caller's value wins; else the site's own setting (the third character); no default.
+      S??) # every trigger is there, some with an old body (#5067): with the flag off nothing reads them
+         if [ "$VERS" = 0 ] || { [ -z "$VERS" ] && [ "${st:2:1}" = f ]; }; then warn "/_ocversions: old triggers, not used while the flag is off (POST /_ocversions?op=install makes them again)"
+         else fail "/_ocversions: table true, complete false (an old trigger): the object cache empties more often than it must. Fix: POST /_ocversions?op=install"
+         fi ;;
+      TF?) fail "/_ocversions: table true, complete false (a missing or old trigger, or no version row): the object cache can keep stale options or do nothing. Fix: POST /_ocversions?op=install" ;;
+      *) # no table, or the table alone with no row and no trigger (I, #5067): is the flag on? The caller's value wins; else the site's own setting (the third character); no default.
          v=$VERS; vsrc="OBJECT_CACHE_VERSIONS=$VERS (the caller's value)"
          if [ -z "$v" ]; then
            case "$st" in
@@ -286,6 +296,8 @@ print(("T" if d["table"] else "F") + ("T" if d["complete"] else "F") + ("o" if f
          fi
          if [ -z "$v" ]; then fail "could not check the versions table: /_ocversions has no table, and the answer does not say whether the site has OBJECT_CACHE_VERSIONS on or off (no objectCacheVersions of on or off); set OBJECT_CACHE_VERSIONS=0 or 1 to say which"
          elif [ "$v" = 0 ]; then pass "/_ocversions: no versions table, $vsrc (options stay per request)"
+         elif [ "${st:0:1}" = I ] && [ "$REQ" = 1 ]; then fail "/_ocversions: $vsrc and the versions table has no row and no trigger, so it does nothing; this door installs them itself, so the install failed. Run the update again (after a long transaction on wp_options), or set OBJECT_CACHE_VERSIONS=0 for a provider that cannot make triggers"
+         elif [ "${st:0:1}" = I ]; then warn "/_ocversions: $vsrc and the versions table has no row and no trigger, so options stay per request (safe). Finish with POST /_ocversions?op=install"
          elif [ "$NO_TABLE" = 1 ] && [ "$REQ" = 1 ]; then fail "/_ocversions: $vsrc and there is no versions table (the Worker answers x-oc-versions: no-table); this door installs the table itself, so a missing table is a failed or inert install (a provider that cannot make triggers), not a safe state. Set OBJECT_CACHE_VERSIONS=0 and run the update again, or finish with POST /_ocversions?op=install"
          elif [ "$NO_TABLE" = 1 ]; then warn "/_ocversions: $vsrc and there is no versions table; the Worker answers x-oc-versions: no-table, so options stay per request (safe). Set OBJECT_CACHE_VERSIONS=0 to say so"
          else fail "/_ocversions: $vsrc and the table is incomplete (table false); the Worker does not answer x-oc-versions: no-table, so every request reads a missing table and no page is edge-cached. Set OBJECT_CACHE_VERSIONS=0 or install the table (POST /_ocversions?op=install)"

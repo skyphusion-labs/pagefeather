@@ -168,6 +168,9 @@ check "remove not read back: says so" "$(grep -c 'VERSIONS REMOVE NOT READ BACK'
 start_site; echo install-unversioned > "$T/requests.scenario"; login; run_load; rc=$?
 check "install versioned:false but a table is left: the load fails" "$rc" 1
 check "install versioned:false but a table is left: says so" "$(grep -c 'A PART IS LEFT' "$T/load.out")" 1
+# skyphusion-labs/pagefeather#5067: a table with no row and no trigger (the status says inert) is what a failed install leaves
+start_site; echo install-inert > "$T/requests.scenario"; login; run_load; rc=$?
+check "install versioned:false with the table alone (inert): the load passes and says so" "$rc:$(grep -c 'the table alone, no row and no triggers' "$T/load.out")" "0:1"
 # install says versioned true but the status is not complete
 start_site; echo status-incomplete > "$T/requests.scenario"; login; run_load; rc=$?
 check "install versioned:true but status incomplete: the load fails" "$rc:$(grep -c 'READ-BACK INCOMPLETE' "$T/load.out")" "1:1"

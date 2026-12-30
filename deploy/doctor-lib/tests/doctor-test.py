@@ -413,11 +413,11 @@ j = json.loads(jout)
 it = next((i for i in j["signals"]["items"] if i["m"] == "ocv"), None)
 check("ocv missing counted", it is not None and it.get("count") == 2, it)
 out = run("shop")[1]
-check("ocv missing is a WARNING line", "WARNING: OBJECT_CACHE_VERSIONS is on but its versions table is MISSING" in out, out)
+check("ocv missing is a WARNING line", "WARNING: OBJECT_CACHE_VERSIONS is on but its versions table is missing or has no row" in out, out)
 check("ocv missing does not make the verdict problems", j.get("verdict") != "problems", j.get("verdict"))
 rows = [console("site-shop", {"m": "req", "path": "/"}) for _ in range(5)]
 reset(rows, {wfp("site-shop"): ON})
-check("no ocv line, no warning", "versions table is MISSING" not in run("shop")[1])
+check("no ocv line, no warning", "versions table is missing or has no row" not in run("shop")[1])
 
 # 4e. #5042: a full storage (#5018). The log line comes from the real writer, the front Worker code in runtime/, run
 #     under node against an object that throws the platform text. Every request record says ok, so only this line can

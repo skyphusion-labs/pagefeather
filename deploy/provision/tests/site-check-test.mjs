@@ -39,6 +39,9 @@ function world(scn, perma = '', plain = false) {
     if (u.pathname === '/_build') return j({ build: 'abc-wooprimed', alarmBuild: 'old' });
     if (u.pathname === '/_ocversions') {
       if (scn === 'notable' || scn === 'notable_hdr') return j({ ok: true, table: false, triggers: [], versions: null, complete: false });
+      if (scn === 'inert') return j({ ok: true, table: true, inert: true, triggers: [], versions: {}, complete: false });
+      if (scn === 'oldset') return j({ ok: true, table: true, triggers: ['ad', 'ai', 'au'].map((k) => `wp_skyph_v_options_${k}`), versions: { options: 7 }, stale: ['wp_skyph_v_options_ai'], complete: false });
+      if (scn === 'orphan') return j({ ok: true, table: false, triggers: ['a'], versions: null, complete: false });
       if (scn === 'tableincomplete') return j({ ok: true, table: true, triggers: ['a'], versions: { posts: 1 }, complete: false });
       if (scn === 'badjson') return j('<html>not json');
       return j({ ok: true, table: true, triggers: ['a', 'b', 'c'], versions: { posts: 1 }, complete: true });
@@ -139,6 +142,19 @@ x = await run('notable'); rules('notable', x);
 ok('notable: red (versions on, no table, no fail-safe header)', !x.r.ok);
 x = await run('notable', { versionsOn: false });
 ok('notable with versionsOn false: ok', x.r.ok);
+// pagefeather#5067: a trigger with no table is red with the flag on or off; a table alone is red only where the flag is on.
+for (const versionsOn of [true, false]) {
+  x = await run('orphan', { versionsOn });
+  ok(`5067 orphan triggers, flag ${versionsOn}: red`, !x.r.ok && x.text.includes('every option write fails'));
+}
+x = await run('oldset', { versionsOn: false });
+ok('5067 old triggers with the flag off: ok, a WARN', x.r.ok && x.text.includes('old triggers, not used while the flag is off'));
+x = await run('oldset');
+ok('5067 old triggers with the flag on: red', !x.r.ok);
+x = await run('inert', { versionsOn: false });
+ok('5067 table alone with the flag off: ok', x.r.ok && !x.text.includes('FAIL  /_ocversions'));
+x = await run('inert');
+ok('5067 table alone with the flag on: it says it has no row and no trigger', x.text.includes('no row and no trigger'));
 x = await run('notable_hdr'); rules('notable_hdr', x);
 ok('notable_hdr: ok with a WARN (the fail-safe)', x.r.ok && x.text.includes('WARN  /_ocversions'));
 x = await run('tableincomplete'); rules('tableincomplete', x);

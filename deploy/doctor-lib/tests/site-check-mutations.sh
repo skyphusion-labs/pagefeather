@@ -77,6 +77,7 @@ mutate "the re-read has no cap" '[ "$waited" -lt "$HIT_WAIT" ] || break' 'true'
 mutate "a wait of 0 still waits" '[ "$waited" -lt "$HIT_WAIT" ] || break' '[ "$waited" -le "$HIT_WAIT" ] || break'
 mutate "a step of 0 is accepted" '""|*[!0-9]*|0|0[0-9]*) echo "check: SITE_CHECK_HIT_STEP_S' '""|*[!0-9]*) echo "check: SITE_CHECK_HIT_STEP_S'
 mutate "table true, complete false passes" 'TF?) fail' 'TF?) warn'
+mutate "triggers with no table pass" 'X??) fail' 'X??) warn'
 mutate "no table passes without the fail-safe header" 'else fail "/_ocversions: $vsrc and the table is incomplete (table false)' 'else warn "/_ocversions: $vsrc and the table is incomplete (table false)'
 # pagefeather#2377: the opt-in FAIL (a required door), and only when asked
 mutate "VERSIONS_REQUIRED=1 still warns on an inert table" '[ "$NO_TABLE" = 1 ] && [ "$REQ" = 1 ]; then fail' '[ "$NO_TABLE" = 1 ] && [ "$REQ" = never ]; then fail'

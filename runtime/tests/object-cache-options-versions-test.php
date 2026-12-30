@@ -38,12 +38,13 @@ class Fake_WPDB {
 	public $prefix = 'wp_';
 	public $v = 0;            // the options version row
 	public $table = true;     // the versions table exists
+	public $row = true;       // and holds the options row
 	public $reads = 0;
 	public function suppress_errors( $on = true ) { return false; }
 	public function get_results( $sql, $mode = null ) {
 		if ( false !== strpos( $sql, 'skyph_cache_versions' ) ) {
 			++$this->reads;
-			return $this->table ? array( array( 'options', (string) $this->v ) ) : null;
+			return $this->table ? ( $this->row ? array( array( 'options', (string) $this->v ) ) : array() ) : null;
 		}
 		return array();
 	}
@@ -125,6 +126,20 @@ $z  = new JS_Object_Cache();
 $zg = $z->get( 'alloptions', 'options', false, $found );
 $z->set( 'alloptions', array( 'blogdescription' => 'C' ), 'options' );
 check( 'no table: options send nothing to the shared store (#491 holds)', 0 === opts_ops() && false === $zg );
+
+// #5067: the table without its row (an install in progress): the same posture, and the next request with a row uses it.
+$wpdb->table    = true;
+$wpdb->row      = false;
+$GLOBALS['ops'] = array();
+$n  = new JS_Object_Cache();
+$n->get( 'alloptions', 'options', false, $found );
+$n->set( 'alloptions', array( 'blogdescription' => 'D' ), 'options' );
+check( '#5067: table and no row: options send nothing to the shared store', 0 === opts_ops() );
+$wpdb->row      = true;
+$GLOBALS['ops'] = array();
+$n2 = new JS_Object_Cache();
+$n2->get( 'alloptions', 'options', false, $found );
+check( '#5067: the row is back: the next request uses the version again', 1 === opts_ops() );
 
 // Control: transients are NOT versioned and never go to the shared store. #1199: they are durable rows in wp_options
 // (before #1199 they stayed per request on approach A, which lost them).

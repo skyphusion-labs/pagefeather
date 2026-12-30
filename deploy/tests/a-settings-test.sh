@@ -81,13 +81,15 @@ echo "1b. #734: a_ocv_install, against a local stub of /_ocversions (status, the
 STUB="$T/ocv-stub.py"
 cat > "$STUB" <<'PYSTUB'
 # A stand-in for /_ocversions. MODE: fresh (no table; install completes), done (complete), notrig (install says
-# versioned false), down (500), redirect (302), html (200, not JSON), slow (the install finishes after 3 s),
+# versioned false), busy (versioned false, a held table), left (the same, and a trigger with no table), lost (versioned false, then the read-back fails), old (a complete answer of a build with no
+# list `stale`), oldthen (two such answers, then the new build), down (500), redirect (302), html (200, not JSON), slow (the install finishes after 3 s),
 # edge (#4070: a new Worker spreading: each call's first two answers are the edge's 404 "error code: 1042" and an empty 500), gone (always that 404),
 # notours (404 "approach A only"), drop (the install's connection drops with no answer; it finishes 3 s later). It records each call in LOG, and needs the right x-spike-token.
 import http.server, json, sys, threading, time
 port, mode, log = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 state = {'complete': mode == 'done'}
 bad = {}
+reads = [0]
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def answer(self, code, body):
@@ -110,26 +112,38 @@ class H(http.server.BaseHTTPRequestHandler):
         if mode == 'down': return self.answer(500, {'ok': False, 'error': 'db down'})
         if self.path.endswith('op=install') and method == 'POST':
             if mode == 'notrig': return self.answer(200, {'ok': True, 'versioned': False, 'reason': 'the trigger x: no triggers'})
+            if mode == 'lost': state['lost'] = True
+            if mode in ('busy', 'left', 'lost'): return self.answer(200, {'ok': True, 'versioned': False, 'busy': True, 'reason': 'timeout'})
             if mode == 'slow': time.sleep(3)
             if mode == 'drop': # the connection drops at once and the install goes on for 3 s
                 threading.Timer(3, state.update, [{'complete': True}]).start(); self.close_connection = True; return
             state['complete'] = True
             return self.answer(200, {'ok': True, 'versioned': True, 'status': {'complete': True}})
         if self.path.endswith('op=status'):
-            return self.answer(200, {'ok': True, 'table': state['complete'], 'triggers': [], 'complete': state['complete']})
+            reads[0] += 1
+            if state.get('lost'): return self.answer(500, {'ok': False})
+            if mode == 'old' or (mode == 'oldthen' and reads[0] <= 2): return self.answer(200, {'ok': True, 'table': True, 'triggers': [], 'complete': True})
+            return self.answer(200, {'ok': True, 'table': state['complete'], 'triggers': ['t'] if mode == 'left' else [], 'stale': [], 'complete': state['complete']})
         self.answer(404, {})
     def do_GET(self): self.handle_one('GET')
     def do_POST(self): self.handle_one('POST')
 http.server.ThreadingHTTPServer(('127.0.0.1', port), H).serve_forever()
 PYSTUB
-ocv_case() { # ocv_case <mode> <port>: runs a_ocv_install; the calls (the readiness probe GET / is not one), rc, output
-  local mode=$1 port=$2; : > "$T/ocv-$mode.log"
+ocv_case() { # ocv_case <mode> <port> [wait s]: runs a_ocv_install; the calls (the readiness probe GET / is not one), rc, output
+  local mode=$1 port=$2 wait=${3:-2}; : > "$T/ocv-$mode.log"
   python3 -I "$STUB" "$port" "$mode" "$T/ocv-$mode.log" & local p=$!
   for _ in $(seq 1 50); do curl -q -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.1; done
-  env -i PATH="$PATH" A_OCV_WAIT_S=2 A_OCV_INTERVAL_S=1 bash -c ". '$ROOT/deploy/a-settings.sh' && a_ocv_install http://127.0.0.1:$port tok" > "$T/ocv-$mode.out" 2>&1; echo $? > "$T/ocv-$mode.rc"
+  env -i PATH="$PATH" A_OCV_WAIT_S="$wait" A_OCV_INTERVAL_S=1 bash -c ". '$ROOT/deploy/a-settings.sh' && a_ocv_install http://127.0.0.1:$port tok" > "$T/ocv-$mode.out" 2>&1; echo $? > "$T/ocv-$mode.rc"
   kill $p 2>/dev/null; wait $p 2>/dev/null
 }
-ocv_case fresh 18731; ocv_case done 18732; ocv_case notrig 18733; ocv_case down 18734
+ocv_case fresh 18731; ocv_case done 18732; ocv_case notrig 18733; ocv_case down 18734; ocv_case busy 18735; ocv_case left 18736
+# oldthen needs two sleeps to pass, and SECONDS moves in whole seconds: a 2 s wait fails when the case starts late in a second.
+ocv_case old 18751; ocv_case oldthen 18752 20; ocv_case lost 18753
+ok "#5067 an old build that stays: rc 1, says why, never 'already complete', no POST" "$([ "$(cat "$T/ocv-old.rc")" = 1 ] && grep -q 'does not report trigger bodies' "$T/ocv-old.out" && ! grep -q 'already complete' "$T/ocv-old.out" && ! grep -q POST "$T/ocv-old.log" && echo 1 || echo 0)"
+ok "#5067 an old build, then the new one: read again, then installed, rc 0" "$([ "$(cat "$T/ocv-oldthen.rc")" = 0 ] && grep -q '^POST' "$T/ocv-oldthen.log" && grep -q 'installed, complete' "$T/ocv-oldthen.out" && echo 1 || echo 0)"
+ok "#5067 versioned false, then no read-back: rc 1, state not known, never 'safe'" "$([ "$(cat "$T/ocv-lost.rc")" = 1 ] && grep -q 'state is not known' "$T/ocv-lost.out" && ! grep -q 'safe' "$T/ocv-lost.out" && echo 1 || echo 0)"
+ok "#5067 busy: rc 0, says to run the deploy again, and never to turn the flag off" "$([ "$(cat "$T/ocv-busy.rc")" = 0 ] && grep -q 'long transaction held the table' "$T/ocv-busy.out" && grep -q 'Run the deploy again' "$T/ocv-busy.out" && ! grep -q 'OBJECT_CACHE_VERSIONS=0' "$T/ocv-busy.out" && echo 1 || echo 0)"
+ok "#5067 a trigger with no table: rc 1" "$([ "$(cat "$T/ocv-left.rc")" = 1 ] && grep -q 'option writes fail' "$T/ocv-left.out" && echo 1 || echo 0)"
 ok "fresh: status, install, status; rc 0; the read-back says complete" "$([ "$(cat "$T/ocv-fresh.rc")" = 0 ] && [ "$(grep _ocversions "$T/ocv-fresh.log" | tr '\n' ' ')" = "GET /_ocversions?op=status POST /_ocversions?op=install GET /_ocversions?op=status " ] && grep -q 'versions table: installed, complete' "$T/ocv-fresh.out" && echo 1 || echo 0)"
 ok "done: ONE status read and NO install (a re-deploy never drops and re-makes the triggers)" "$([ "$(cat "$T/ocv-done.rc")" = 0 ] && [ "$(grep _ocversions "$T/ocv-done.log" | tr '\n' ' ')" = "GET /_ocversions?op=status " ] && grep -q 'versions table: already complete' "$T/ocv-done.out" && echo 1 || echo 0)"
 ok "notrig: rc 0, and a loud WARNING that the var is inert" "$([ "$(cat "$T/ocv-notrig.rc")" = 0 ] && grep -q 'WARNING: OBJECT_CACHE_VERSIONS is on but INERT' "$T/ocv-notrig.out" && echo 1 || echo 0)"
