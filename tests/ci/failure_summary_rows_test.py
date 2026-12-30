@@ -86,6 +86,9 @@ class Form(unittest.TestCase):
         f = SR.parse_text(data.encode())["sections"][("p-approach-a", "wp")]["failures"][0]
         self.assertEqual((f["line"], f["column"], f["ms"], f["text"]), (None, None, None, ""))
 
+    def test_a_text_that_is_no_string_is_refused_and_not_an_error(self):   # the cache of the text check takes no list or dict
+        self.assertEqual([SR._text_ok(t) for t in (["a"], {"a": 1}, None, "a")], [False, False, False, True])
+
     def test_each_planted_defect_is_refused(self):
         defects = [
             ("NAME", NAME, "a@b"), ("class", ": timeout,", ": evil,"), ("line 0", "line 12", "line 0"), ("line over", "line 12", "line 1000000"),

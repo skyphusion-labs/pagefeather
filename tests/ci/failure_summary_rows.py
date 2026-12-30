@@ -39,6 +39,7 @@ CLI:  python3 -I tests/ci/failure_summary_rows.py --check-repo <root>
 Exit 0 when ok, exit 2 on a refusal.
 """
 import datetime
+import functools
 import os
 import re
 import stat
@@ -104,7 +105,14 @@ def request_ok(r):
 
 
 def _text_ok(t):
-    return isinstance(t, str) and (t == "" or _TEXT_CELL.fullmatch(t) is not None) and FT.clean_text(t) == (t, 0) and t != "(none)" and not FT.residue(t)
+    return isinstance(t, str) and _str_ok(t, FT.clean_text, FT.residue)   # a list or a dict has no hash: it is refused before the cache
+
+
+@functools.lru_cache(maxsize=65536)
+def _str_ok(t, clean, residue):
+    """render_file builds and reads several levels of one file, so each text is asked for many times. The two masks are part of the key: a test that
+    changes one gets no answer of the other."""
+    return (t == "" or _TEXT_CELL.fullmatch(t) is not None) and clean(t) == (t, 0) and t != "(none)" and not residue(t)
 
 
 def _full_ok(row):
