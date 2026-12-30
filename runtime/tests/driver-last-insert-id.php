@@ -77,6 +77,12 @@ must( 'UPDATE rate_limits SET rate_limit_remaining = 0' );
 say( 'race', 'delete' );
 run( 'woo race delete', woo( 'k', 2002 ) );
 
+// An ordinary insert costs no read of the columns that the driver did not do before.
+must( 'CREATE TABLE cost (id int NOT NULL AUTO_INCREMENT, v int, PRIMARY KEY (id))' );
+say( 'count', 'start' );
+must( 'INSERT INTO cost (v) VALUES (1)' );
+say( 'count', 'stop' );
+
 // A counter, and a table without AUTO_INCREMENT keeps the value.
 must( 'CREATE TABLE seq (k varchar(20) NOT NULL, v int NOT NULL, note varchar(20), PRIMARY KEY (k))' );
 must( 'CREATE TABLE p (id int NOT NULL AUTO_INCREMENT, k varchar(20), n int, PRIMARY KEY (id), UNIQUE KEY k (k))' );

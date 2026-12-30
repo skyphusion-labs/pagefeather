@@ -7,9 +7,9 @@ import io, os, sys
 eng = sys.argv[1]
 s = io.open(eng, encoding="utf-8").read()
 methods = io.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "driver-last-insert-id.php"), encoding="utf-8").read()
-if methods.count("// BEGIN\n") != 1:
-    sys.exit("patch-last-insert-id: driver-last-insert-id.php needs one BEGIN line")
-methods = methods.split("// BEGIN\n")[1]
+if methods.count("// BEGIN\n") != 1 or methods.count("// END\n") != 1:
+    sys.exit("patch-last-insert-id: driver-last-insert-id.php needs one BEGIN line and one END line")
+methods = methods.split("// BEGIN\n")[1].split("// END\n")[0]
 
 
 def swap(old, new):
@@ -36,6 +36,15 @@ swap(
 swap(
     "\t\tswitch ( $name ) {\n\t\t\tcase 'RAND':\n",
     "\t\tswitch ( $name ) {\n\t\t\tcase 'LAST_INSERT_ID':\n\t\t\t\treturn $this->translate_last_insert_id( $node, $args );\n\t\t\tcase 'RAND':\n",
+)
+# The columns that the driver reads for an INSERT, kept for the wrapper: no read of its own.
+swap(
+    "SELECT LOWER(column_name) AS COLUMN_NAME, is_nullable, column_default, data_type, extra\n",
+    "SELECT LOWER(column_name) AS COLUMN_NAME, is_nullable, column_default, data_type, extra, column_key\n",
+)
+swap(
+    "\t\t// Get a list of columns that are targeted by the INSERT or REPLACE query.\n",
+    "\t\t$this->insert_columns = $is_temporary ? array() : array_column( $columns, null, 'COLUMN_NAME' );\n\n\t\t// Get a list of columns that are targeted by the INSERT or REPLACE query.\n",
 )
 swap(
     "\t/**\n\t * Clear the state of the driver.\n",

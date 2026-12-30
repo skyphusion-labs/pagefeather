@@ -1,12 +1,16 @@
 <?php
 // pagefeather#5091: LAST_INSERT_ID() and LAST_INSERT_ID(expr) for the pinned SQLite driver.
 // This file is not loaded. patch-last-insert-id.py copies the text below the BEGIN line into the
-// driver class. The database that runs the SQL has no PHP functions (Durable Object SQLite, D1,
+// driver class, between the BEGIN and END lines. The class here only lets PHP parse the file. The database that runs the SQL has no PHP functions (Durable Object SQLite, D1,
 // Bunny Database), so the driver reads each value back from the rows it writes.
+class Pagefeather_Driver_Last_Insert_Id {
 // BEGIN
 
 	/** LAST_INSERT_ID() of this connection (pagefeather#5091). Null: the driver cannot know it. */
 	private $session_insert_id = 0;
+
+	/** The columns that the driver read for the current INSERT or REPLACE. */
+	private $insert_columns = array();
 
 	/** Text to add to the statement that the plain method builds. */
 	private $statement_suffix = '';
@@ -83,41 +87,26 @@
 			?? $node->get_first_child_node( 'updateList' );
 		$upsert     = $node->get_first_child_node( 'insertUpdateList' );
 		$ignore     = $node->has_child_token( WP_MySQL_Lexer::IGNORE_SYMBOL );
-		$columns    = $this->insert_id_columns( $table_name );
-		$auto       = $this->auto_increment_column( $columns );
 
-		// The insert id is certain only when the statement does not give the column a value.
-		$listed = true;
-		if ( null !== $auto && null !== $body ) {
-			$fields = $body->get_first_child_node( 'fields' );
-			if ( $fields ) {
-				$names = array();
-				foreach ( $fields->get_child_nodes() as $field ) {
-					$words   = $this->node_words( $field );
-					$names[] = end( $words );
-				}
-				$listed = in_array( $auto, $names, true );
-			} elseif ( 'updateList' === $body->rule_name ) {
-				$listed = false;
-				foreach ( $body->get_child_nodes( 'updateElement' ) as $element ) {
-					$words  = $this->node_words( $element->get_first_child_node( 'columnRef' ) );
-					$listed = $listed || end( $words ) === $auto;
-				}
+		// Only an upsert that names LAST_INSERT_ID costs a read of the columns here.
+		if ( null !== $upsert && ! $ignore && null !== $body && 'insertFromConstructor' === $body->rule_name
+			&& $this->names_last_insert_id( $upsert ) && 1 === count( $body->get_descendant_nodes( 'values' ) )
+		) {
+			$auto  = $this->auto_increment_column( $this->insert_id_columns( $table_name ) );
+			$shape = null !== $auto && ! $this->insert_lists_column( $body, $auto ) ? $this->upsert_insert_id_shape( $upsert, $auto ) : null;
+			if ( null !== $shape ) {
+				$this->execute_insert_id_upsert( $node, $table_name, $auto, $shape );
+				return;
 			}
 		}
 
-		$shape = null;
-		if ( null !== $upsert && null !== $auto && ! $listed && ! $ignore
-			&& 'insertFromConstructor' === $body->rule_name && 1 === count( $body->get_descendant_nodes( 'values' ) )
-		) {
-			$shape = $this->upsert_insert_id_shape( $upsert, $auto );
-		}
-		if ( null !== $shape ) {
-			$this->execute_insert_id_upsert( $node, $table_name, $auto, $shape );
-			return;
-		}
-
+		// The driver reads the columns to translate the statement. The same rows serve here.
+		$this->insert_columns = array();
 		$this->execute_insert_or_replace_statement_mysql( $node );
+		$columns = $this->insert_columns;
+		$auto    = $this->auto_increment_column( $columns );
+		// The insert id is certain only when the statement does not give the column a value.
+		$listed = null === $auto || null === $body || $this->insert_lists_column( $body, $auto );
 		if ( null === $auto ) {
 			// MySQL keeps the value when the table has no AUTO_INCREMENT column. A table
 			// that has one which the driver does not handle leaves the value unknown.
@@ -140,6 +129,39 @@
 			// MySQL gives the first id of the statement.
 			$this->session_insert_id = $ignore ? null : (int) $this->last_insert_id - $count + 1;
 		}
+	}
+
+	private function names_last_insert_id( WP_Parser_Node $node ): bool {
+		foreach ( $node->get_descendant_nodes( 'functionCall' ) as $call ) {
+			if ( 'last_insert_id' === $this->node_words( $call )[0] ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Whether an INSERT gives the column a value: by name, or with no column list. */
+	private function insert_lists_column( WP_Parser_Node $body, string $column ): bool {
+		$fields = $body->get_first_child_node( 'fields' );
+		if ( $fields ) {
+			foreach ( $fields->get_child_nodes() as $field ) {
+				$words = $this->node_words( $field );
+				if ( end( $words ) === $column ) {
+					return true;
+				}
+			}
+			return false;
+		}
+		if ( 'updateList' !== $body->rule_name ) {
+			return true;
+		}
+		foreach ( $body->get_child_nodes( 'updateElement' ) as $element ) {
+			$words = $this->node_words( $element->get_first_child_node( 'columnRef' ) );
+			if ( end( $words ) === $column ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -274,4 +296,5 @@
 		$this->last_result_statement = $this->create_result_statement_from_data( array(), array() );
 		$this->last_affected_rows    = count( $rows );
 	}
-
+// END
+}

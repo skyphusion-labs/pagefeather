@@ -69,6 +69,8 @@ async function run() {
 		const closed = new Promise((resolve) => php.on('close', resolve));
 		const results = new Map();
 		let race = null;
+		let counting = false;
+		let columnReads = 0;
 		for await (const line of createInterface({ input: php.stdout })) {
 			if (line.startsWith('@call ')) {
 				const m = JSON.parse(line.slice(6));
@@ -76,11 +78,13 @@ async function run() {
 					sqlite.exec(races[race]);
 					race = null;
 				}
+				if (counting && /information_schema_columns/.test(m.sql)) columnReads++;
 				const reply = m.sql !== undefined && !m.report ? sqlStatement(db, m, dbState, fault, stats, () => {}) : {};
 				php.stdin.write(JSON.stringify(reply) + '\n');
 			} else if (line.startsWith('@result ')) {
 				const [name, values] = JSON.parse(line.slice(8));
 				if (name === 'race') race = values[0];
+				else if (name === 'count') { counting = values[0] === 'start'; results.set('column reads', columnReads); }
 				else results.set(name, values);
 			} else err += line + '\n';
 		}
@@ -127,6 +131,8 @@ test('$wpdb on b-dosql: LAST_INSERT_ID() and LAST_INSERT_ID(expr) as MySQL', { s
 	assert.ok(Number(r.get('id of d')[0]) > 3);
 	is('set form', Number(r.get('id of z')[0]));
 	is('replace', Number(r.get('id of new z')[0]));
+
+	assert.equal(r.get('column reads'), 1, 'the read that the driver itself does');
 
 	// An id that the statement gives, or an upsert: the driver does not guess.
 	const unknown = (name) => {
