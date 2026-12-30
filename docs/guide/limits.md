@@ -724,6 +724,7 @@ What this does not cover:
   - when the undo itself fails (the Workers Log line `ddl-undo-failed`).
 
   The table and its rows are whole in each case.
+- In a cron run, after a send and before the next job, a PHP stop inside a table change can still leave that record ahead of the table. We measured this at 8 of 19 stop points, the same as before this change.
 - The foreign key check of a child table whose key no longer matches its parent table. SQLite cannot check such a table, so a change does not compare it.
 - A change that repairs one broken foreign key row and breaks another row of the same key. The check compares the number of broken rows of each key, not the rows.
 - A new `AUTO_INCREMENT` value in the same statement. It is set after the list, so a stop directly after the list leaves it not set.

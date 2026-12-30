@@ -168,6 +168,39 @@ class D1_PDO extends PDO {
 	/** @var bool The object refused the last list and undid its catalog rows itself (pagefeather#4863). */
 	public $catalog_undone = false;
 
+	/** @var D1_PDO|null The connection whose driver statement is writing the catalog and has not ended. */
+	private static $open = null;
+
+	public function statement_open( $open ) {
+		self::$open = $open ? $this : null;
+	}
+
+	/** The open statement still runs below the caller: this call comes from inside it (a handler, a destructor). */
+	public static function statement_running() {
+		if ( ! self::$open ) {
+			return false;
+		}
+		foreach ( debug_backtrace( DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS ) as $frame ) {
+			if ( 'query' === $frame['function'] && isset( $frame['object'] ) && $frame['object'] instanceof WP_MySQL_On_SQLite ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * PHP is ending. Registered when this file loads (from db.php, before mu-plugins and plugins), so it runs before
+	 * their shutdown code, which can send with no statement first. No statement is running here: an open one died (a
+	 * fatal, exit). Not covered: a send with no statement first from a shutdown function that advanced-cache.php or
+	 * wp-config.php registered, which runs before this one.
+	 */
+	public static function end_open_statement() {
+		if ( self::$open ) {
+			self::$open->abort_list();
+			self::$open = null;
+		}
+	}
+
 	/** A statement did not end: the object undoes what it logged (pagefeather#4863). */
 	public function abort_list() {
 		skyphusion_worker_call( json_encode( array( 'list_abort' => true ) ) );
@@ -648,3 +681,5 @@ class D1_PDOStatement extends PDOStatement {
 		return array( '00000', null, null );
 	}
 }
+
+register_shutdown_function( array( 'D1_PDO', 'end_open_statement' ) );

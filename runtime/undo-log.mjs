@@ -126,9 +126,10 @@ export function isDdl(sql) {
 // #4863: the table that one statement of the driver writes.
 const WRITE_TARGET = /^\s*(?:(?:INSERT|REPLACE)(?:\s+OR\s+\w+)?\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|CREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE(?:\s+IF\s+NOT\s+EXISTS)?|DROP\s+TABLE(?:\s+IF\s+EXISTS)?)\s+(?:[`"]?(?:main|temp)[`"]?\s*\.\s*)?[`"[]?(\w+)/i;
 // The driver renumbers an index with WITH ... UPDATE: there the write is the first write word after WITH.
+// Only the driver's own WITH: in any other one a write word can stand in a string, and its target is not read.
 function writeTarget(sql) {
 	let s = String(sql || '');
-	if (/^\s*WITH\b/i.test(s)) s = s.slice(Math.max(0, s.search(/\b(?:INSERT|REPLACE\s+INTO|UPDATE|DELETE)\b/i)));
+	if (/^\s*WITH\b/i.test(s)) s = /^\s*WITH renumbered AS \(/i.test(s) ? s.slice(Math.max(0, s.search(/\bUPDATE\b/i))) : '';
 	return ((WRITE_TARGET.exec(s) || [])[1] || '').toLowerCase();
 }
 
@@ -325,7 +326,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	let armBlocked = false; // #4887: an old row of the armed id could not be deleted, so no PHP runs under that id
 	let frameOpen = false;
 	let frameStorage = null;
-	// #4863: the mark of a DDL that PHP announced (txn 'ddl'): the open frame holds only what that statement logged since.
+	// #4863: the mark of a DDL that PHP announced (txn 'ddl'): seq is the last undo row from before that statement.
 	// Its list commits the frame. A refused or abandoned statement is undone to the mark. A write to a table that is not
 	// of the catalog drops the mark, and that write is never undone by it.
 	let ddl = null; // null, or { temp } : temp: a temporary catalog table was written, which the undo does not restore
@@ -652,6 +653,23 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		owedReq = null;
 		txnForgot = false;
 		clearOwed = false;
+	}
+	// #4863: null when a log that a failed clear left cannot go first: the DDL then runs without a mark, and an owed
+	// clear stays owed as it was, so that its writes are not refused.
+	function ddlMark(db, storage) {
+		const owed = clearOwed;
+		try {
+			clearForgotten(db, storage);
+		} catch {
+			clearOwed = owed; // clearForgotten() logged it, and the next BEGIN or arm() tries again
+			return null;
+		}
+		try {
+			return { temp: false, seq: undoSeq(db) };
+		} catch (e) {
+			if (noTable(e)) return { temp: false, seq: 0 };
+			throw e;
+		}
 	}
 	// #5086: the row outlives the file record, so that a later read of the id is not told that nothing ran.
 	function keptForFiles(db, req) {
@@ -1072,7 +1090,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		ddlUndo(db, storage) {
 			if (!ddl || !frameOpen) return false;
 			try {
-				undoTo(db, storage, 0, false, false, true);
+				undoTo(db, storage, ddl.seq, false, false, true);
 			} catch (e) {
 				log({ m: 'ddl-undo-failed', req: armedReq, error: String((e && e.message) || e).slice(0, 160) });
 				return false;
@@ -1542,7 +1560,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			stats.txnOps++;
 			try {
 				const kind = op.op;
-				this.ddlUndo(db, storage); // #4863: the DDL before this one did not end
+				if (!op.nested) this.ddlUndo(db, storage); // #4863: the DDL before this one did not end
 				ddl = null;
 				if (kind === 'begin') {
 					if (stranded) return { ok: false, error: STRANDED_ERROR }; // #809: its close would wipe the stranded undo
@@ -1576,7 +1594,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 						}
 					}
 					if (txnFrames) phpClose(db, storage); // DDL: MySQL's implicit commit
-					if (kind === 'ddl' && armedReq) ddl = { temp: false }; // #4863
+					if (kind === 'ddl' && armedReq && !op.nested) ddl = ddlMark(db, storage); // #4863
 					return { ok: true };
 				}
 				if (kind === 'rollback') {

@@ -99,19 +99,60 @@ if s.count(CATCH) != 1:
     fail("the catch of query() is there %d times, expected 1" % s.count(CATCH))
 s = s.replace(CATCH, CATCH.replace("{\n", "{\n\t\t\t$this->pf_put_back(); // Build-time patch (pagefeather#4863).\n", 1))
 
-# Rows that a statement kept and did not put back must not reach the next statement.
-START = "\t\t$this->flush();\n\t\t$this->last_mysql_query = $query;\n"
-if s.count(START) != 1:
-    fail("the start of query() is there %d times, expected 1" % s.count(START))
-s = s.replace(START, START
-    + "\t\tif ( null !== $this->pf_kept ) { // Build-time patch (pagefeather#4863): the statement before did not end.\n"
-    + "\t\t\t$this->connection->get_pdo()->abort_list();\n"
-    + "\t\t}\n"
-    + "\t\t$this->pf_kept = null;\n", 1)
+# A statement can run inside another one (an error handler, a destructor). query() then keeps the state of the outer one.
+# State that is left with no outer query() on the stack is of a statement that did not end (a fatal, exit).
+QUERY = "\tpublic function query( string $query, ?int $fetch_mode = null, ...$fetch_mode_args ) {\n"
+if s.count(QUERY) != 1:
+    fail("query() is there %d times, expected 1" % s.count(QUERY))
+WRAP = """\t/** Build-time patch (pagefeather#4863). */
+\tpublic function query( string $query, ?int $fetch_mode = null, ...$fetch_mode_args ) {
+\t\t$args = func_get_args();
+\t\tif ( null === $this->pf_kept && null === $this->pf_list ) {
+\t\t\treturn $this->pf_query( ...$args );
+\t\t}
+\t\t$outer = null;
+\t\t// A list with no kept rows (OPTIMIZE) is kept without a look: every user of a list begins a new one.
+\t\tif ( null === $this->pf_kept || $this->pf_nested() ) {
+\t\t\t$outer = array( $this->pf_kept, $this->pf_list );
+\t\t} else {
+\t\t\t$this->connection->get_pdo()->abort_list();
+\t\t}
+\t\t$this->pf_kept = null;
+\t\t$this->pf_list = null;
+\t\ttry {
+\t\t\treturn $this->pf_query( ...$args );
+\t\t} finally {
+\t\t\tif ( null !== $outer ) {
+\t\t\t\tlist( $this->pf_kept, $this->pf_list ) = $outer;
+\t\t\t\t$this->pf_open( null !== $this->pf_kept );
+\t\t\t}
+\t\t}
+\t}
+
+\t/** A query() of this driver is on the stack below this one. A fatal, exit() and shutdown start a new stack. */
+\tprivate function pf_nested(): bool {
+\t\t$calls = 0;
+\t\tforeach ( debug_backtrace( DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS ) as $frame ) {
+\t\t\tif ( 'query' === $frame['function'] && ( $frame['object'] ?? null ) === $this ) {
+\t\t\t\t++$calls;
+\t\t\t}
+\t\t}
+\t\treturn $calls > 1;
+\t}
+
+"""
+i = s.rfind("\n\t/**", 0, s.index(QUERY))
+s = s[:i] + "\n" + WRAP + s[i + 1:].replace(QUERY, QUERY.replace("public function query(", "private function pf_query("), 1)
 
 helpers = """
 \t/** @var array|null The writes of the list being built (pagefeather#4863), or null: each runs at once. */
 \tprivate $pf_list = null;
+
+\tprivate function pf_open( bool $open ) {
+\t\tif ( $this->pf_takes_list() ) {
+\t\t\t$this->connection->get_pdo()->statement_open( $open );
+\t\t}
+\t}
 
 \tprivate function pf_takes_list(): bool {
 \t\t$pdo = $this->connection->get_pdo();
@@ -162,6 +203,7 @@ helpers = """
 \t\t\t$kept[] = array( $temporary, $name, $rows );
 \t\t}
 \t\t$this->pf_kept = $kept;
+\t\t$this->pf_open( true );
 \t}
 
 \t/** After a failed statement, the catalog must again say what the table is. */
@@ -170,6 +212,7 @@ helpers = """
 \t\t$this->pf_kept = null;
 \t\t$this->pf_list = null;
 \t\tif ( null === $kept || $this->connection->get_pdo()->catalog_undone ) {
+\t\t\t$this->pf_open( false );
 \t\t\treturn;
 \t\t}
 \t\ttry {
@@ -197,6 +240,7 @@ helpers = """
 \t\t} catch ( Throwable $e ) {
 \t\t\terror_log( 'pf-rebuild-list: the catalog was not put back: ' . $e->getMessage() );
 \t\t}
+\t\t$this->pf_open( false );
 \t}
 
 \tprivate function pf_write( string $sql, array $params = array() ): void {
@@ -214,6 +258,7 @@ helpers = """
 \t\t\t$this->connection->get_pdo()->run_list( $list, $rebuild, $table ); // throws: query() puts the catalog back
 \t\t}
 \t\t$this->pf_kept = null; // the list is saved: a later failure must not put the old catalog over the new table
+\t\t$this->pf_open( false );
 \t}
 """
 i = function("recreate_table_from_information_schema").start()
