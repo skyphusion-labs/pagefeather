@@ -2470,7 +2470,7 @@ jobs:
         # a short pack, a SHA-256 mismatch and the fetch cap each give a clean compile from source; a
         # loader copy without the import-pattern edit must NOT use the pack; no hook, no wrapped open().
         working-directory: runtime
-        run: node --test tests/opcache-remote.test.mjs tests/remote-packs.test.mjs tests/pack-store.test.mjs tests/remote-segments.test.mjs tests/boot-node-budget.test.mjs tests/static-not-held.test.mjs
+        run: node --test tests/opcache-remote.test.mjs tests/remote-packs.test.mjs tests/pack-store.test.mjs tests/pack-store-e2e-build.test.mjs tests/remote-segments.test.mjs tests/boot-node-budget.test.mjs tests/static-not-held.test.mjs
       - name: A path without bytes is not a file for the request handler, mutants (pagefeather#4489)
         # Six mutants, each must make its NAMED test not ok: a site file without its bytes is a file, a written file counts
         # as not held, the failed read has no answer, every errno or every path is marked, has() is always true.
