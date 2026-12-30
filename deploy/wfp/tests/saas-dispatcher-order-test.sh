@@ -8,6 +8,7 @@
 # must each go red: the dispatcher deployed after the full apply, the stage-1 apply removed, the dispatcher deployed twice, the
 # route destroyed after the dispatcher is deleted, the dispatcher not removed on down.
 set -u
+MU=0; [ "${1:-}" != --mutants ] || MU=1; nm=0   # #5050: the mutants run only with --mutants, which CI passes
 HERE=$(cd "$(dirname "$0")" && pwd)
 fails=0
 ok() { if [ "$2" = 1 ]; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails + 1)); fi; }
@@ -150,6 +151,7 @@ check_up_saas "$T/real"; check_up_saas_b "$T/real"; check_up_plain "$T/real"; ch
 
 # ---- mutants: each edits a COPY and must make at least one of the same checks fail
 mutant() { # mutant <name> <file up|down> <python edit expression on s>
+  nm=$((nm+1)); [ "$MU" = 1 ] || return 0
   local name=$1 which=$2 expr=$3 w="$T/mut-$1" before=$fails
   mkdir -p "$w"
   python3 - "$HERE/../$which.sh" "$w/src.sh" "$expr" <<'PY'
@@ -206,5 +208,6 @@ mutant down-unreadable-as-ours down 's.replace("*) echo \"  KEPT: $SHARED_DISPAT
 mutant down-non-200-deletes down 's.replace("elif [ \"$DISP_CODE\" != 404 ]; then\n    echo", "elif [ \"$DISP_CODE\" != 404 ]; then\n    DISP_DELETE=1; echo", 1)'
 # 14 (#1983 B1): down does not compare NAMESPACE with the state's namespace before the first removal
 mutant down-no-namespace-check down 's.replace("shared_namespace_check || exit 2\n", "", 1)'
+if [ "$MU" = 1 ]; then echo "mutants: ran $nm of $nm in the list"; else echo "mutants: left out $nm (run with --mutants)"; fi
 echo "$fails failing case(s)"
 [ "$fails" = 0 ]

@@ -9,6 +9,7 @@
 #   update-build0-test.sh            run the cases, then the mutants (each must go RED)
 #   SITE=<file> LIB=<file> update-build0-test.sh --cases    cases only, on another site and lib.sh text
 set -u
+MU=0; [ "${1:-}" != --mutants ] || MU=1; nm=0   # #5050: the mutants run only with --mutants, which CI passes
 HERE=$(cd "$(dirname "$0")" && pwd)
 WFP=$(cd "$HERE/.." && pwd)
 ROOT=$(cd "$WFP/../.." && pwd)
@@ -258,6 +259,7 @@ fi
 # ---- mutants: each edits a copy of site or lib.sh; the cases must go RED, or the guard guards nothing
 muts=0; stayed=0
 mutant() {  # mutant <name> <site|lib> <old> <new>: one exact occurrence of <old> is replaced
+  nm=$((nm+1)); [ "$MU" = 1 ] || return 0
   local name=$1 which=$2 old=$3 new=$4 src dst
   if [ "$which" = site ]; then src=$SITE; else src=$LIB; fi
   dst="$T/mut-$name"
@@ -297,5 +299,6 @@ mutant N-b-opcache-unchecked lib '[ -f "$APP/build/opcache.log" ] || { echo "BUI
 mutant N-engine-unchecked lib '( . "$APP/engine.sh" && engine_build_check "$APP" ) || return 2
   echo "  staged build' ':
   echo "  staged build'
+if [ "$MU" = 1 ]; then echo "mutants: ran $nm of $nm in the list"; else echo "mutants: left out $nm (run with --mutants)"; fi
 echo "$muts mutants run, $stayed stayed green"
 [ "$fails" = 0 ] && { echo "all pass"; exit 0; } || { echo "$fails FAIL"; exit 1; }

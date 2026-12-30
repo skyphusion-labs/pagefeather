@@ -21,6 +21,11 @@ printf '%s\n' "true" "bash -c 'exit 0'" "# a comment" "" "bash -c 'echo hi'" > "
 ok "all pass: exit 0 (rc $RC)" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
 ok "all pass: 3 of 3 ran, 0 failed" "$(has "$T/allpass.out" '3 of 3 ran, 3 passed, 0 failed')"
 
+# 1b. #5050: the log of a passing script is not printed, so its `mutants:` line is printed by the runner.
+printf '%s\n' "bash -c 'echo \"mutants: ran 2 of 2 in the list\"; echo OTHER-LOG-LINE'" > "$T/list"; run mcount -j 1
+ok "a passing script: its mutant count is printed (rc $RC)" "$([ "$RC" = 0 ] && has "$T/mcount.out" '        mutants: ran 2 of 2 in the list' || echo 0)"
+ok "a passing script: the rest of its log is not printed" "$(grep -q '^ *OTHER-LOG-LINE' "$T/mcount.out" && echo 0 || echo 1)"
+
 # 2. one failure: red, named, with its rc, and the others still ran
 printf '%s\n' "true" "bash -c 'echo LOGLINE-ONE; echo LOGLINE-TWO >&2; exit 3'" "true" > "$T/list"; run one -j 3
 ok "one failure: exit 1 (rc $RC)" "$([ "$RC" = 1 ] && echo 1 || echo 0)"

@@ -4,9 +4,13 @@
 # in /root/out and in the box.log stand-in. Every gate has a MUTANT run: a copy of the script (or the tooling) with that one
 # gate removed. The test passes the mutant only if the canary LEAKS or the assertion FAILS there, so each assertion is shown
 # able to go red (a stub that cannot fail proves nothing).
+# The MUTANT runs (#5050) happen only with --mutants, which ci.yml passes, so a local run is not a mutation suite. Without the flag
+# mutate() writes no copy and ok() counts each MUTANT line as left out.
 set -u
 here=$(cd "$(dirname "$0")" && pwd); fails=0
-ok() { if [ "$2" = 0 ]; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails+1)); fi; }
+MU=0; [ "${1:-}" != --mutants ] || MU=1; ran=0; left=0
+ok() { case $1 in *MUTANT*) [ "$MU" = 1 ] || { left=$((left+1)); return 0; }; ran=$((ran+1)) ;; esac
+  if [ "$2" = 0 ]; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails+1)); fi; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/box-job-test.XXXXXX"); trap 'rm -rf "$T"; pkill -P $$ 2>/dev/null' EXIT
 CF=CFcanaryTOKEN_aaaa1111bbbb; BR=BRcanaryTOKEN_cccc2222dddd; SEED=SEEDcanaryPW_eeee3333ffff
 APW=ADMINpwCANARY_k3Jv9QxLm2; SPK=SPIKEtokCANARY_p8Rz4TnWq7; SNP=SNAPtokCANARY_h5Yb1VcXd6; INV=INVtokCANARY_m2Wg7LsKa9; SLT=SALTCANARY_u4Ne8DfPr3
@@ -80,6 +84,7 @@ killrun() {  # killrun <root> <script> <signal> <ready file name> [VAR=val ...]:
   wait $pid 2>/dev/null; return 0
 }
 mutate() {  # mutate <src> <dst> <old> <new>: a copy with ONE edit; the edit must apply (a mutant that did not load proves nothing)
+  [ "$MU" = 1 ] || return 0
   python3 -I - "$1" "$2" "$3" "$4" <<'PY' || { echo "  FAIL the mutant edit did not apply: $3"; fails=$((fails+1)); }
 import sys
 s = open(sys.argv[1]).read()
@@ -148,6 +153,7 @@ R=$T/m-hang; mkroot "$R" "$here"; echo 6 > "$R/remove.sleep"; s0=$(date +%s); ru
 ok "MUTANT no timeout: the run takes the whole sleep (>= 6 s)" "$([ $((s1-s0)) -ge 6 ] && echo 0 || echo 1)"
 
 echo "== B3b: base64 of <user>:value for a user name that is not 3n bytes with its colon"
+if [ "$MU" = 1 ]; then
 mkdir -p "$T/mt"; cp "$here"/redact.py "$here"/scan.py "$T/mt/"
 python3 -I - "$T/mt/redact.py" <<'PY'
 import sys
@@ -158,6 +164,8 @@ PY
 grep -q '^    pass$' "$T/mt/redact.py"; ok "the mutant tooling loaded (the edit is in the file)" $?
 R=$T/m-b64; mkroot "$R" "$T/mt"; run "$R"
 ok "MUTANT base64 alignment layer removed: the pre-ship control goes red (exit >= 20, only STOP.txt naming CONTROL FAILED)" "$([ "$(cat "$R/rc")" -ge 20 ] && [ "$(ls "$R/out")" = STOP.txt ] && grep -q 'CONTROL FAILED' "$R/out/STOP.txt" && echo 0 || echo 1)"
+else left=$((left+1))
+fi
 
 echo "== B1: the job is killed, /root/out must hold nothing raw"
 body_killme() {  # body_killme <root>: a raw secret in the stage, then wait
@@ -185,6 +193,7 @@ R=$T/m-empty; mkroot "$R" "$here"; rm -f "$R/creds.env" "$R/seed-wc-x/creds.env"
 ok "MUTANT no --need: the run ships with no creds loaded (the test can go red)" "$([ -s "$R/out/out.tgz" ] && echo 0 || echo 1)"
 
 echo "== red path: a redactor that cannot mask by value (a mutant copy of the tooling)"
+if [ "$MU" = 1 ]; then
 M=$T/mut; mkdir -p "$M"; cp "$here"/redact.py "$here"/scan.py "$M"/
 python3 - "$M/redact.py" <<'PY'
 import sys
@@ -199,6 +208,7 @@ ok "/root/out holds only STOP.txt" "$([ "$(ls "$R2/out")" = STOP.txt ] && echo 0
 ok "nothing was tarred" "$([ ! -e "$R2/out/out.tgz" ] && echo 0 || echo 1)"
 ok "STOP.txt names the cause" "$(grep -q 'STOPPED' "$R2/out/STOP.txt" && echo 0 || echo 1)"
 ok "0 canaries in the stopped out dir, the stage and box.log" "$(leak "$R2/out" "$R2/box.log" "$R2/stage" && echo 1 || echo 0)"
+fi
 
 echo "== RV-1629c B1: terraform stops answering after the job held the values; the site must not ship unmasked"
 tfdie() { echo 'rm -f "$BOX_ROOT"/tfvals/*' ; }
@@ -271,6 +281,8 @@ ok "a value written after the directory scan: STOP (rc >= 20), only STOP.txt, 0 
 mutate "$here/box-job.sh" "$T/m/notarscan.sh" 'python3 -I "$S/scan.py" scan --values-file "$vf" "$x" >> "$O/finalize.log" 2>&1' 'true'
 R=$T/m-tarscan; mkroot "$R" "$here"; run "$R" "$T/m/notarscan.sh" BOX_TEST_AFTERSCAN="$T/late.sh"
 ok "MUTANT the tar scan replaced by true: the late value LEAKS into /root/out" "$(leak "$R/out" && echo 0 || echo 1)"
+python3 -I "$here/redact-test.py" > /dev/null 2>&1; ok "redact-test.py is green on the real tooling" $?
+if [ "$MU" = 1 ]; then
 mkdir -p "$T/mu"; cp "$here"/redact.py "$here"/scan.py "$here"/redact-test.py "$T/mu/"
 python3 -I - "$T/mu/redact.py" <<'PY'
 import sys
@@ -280,8 +292,9 @@ assert s.count(old) == 1
 open(p, "w").write(s.replace(old, "for enc in (base64.b64encode,):\n            t = enc(raw)"))
 PY
 grep -q 'for enc in (base64.b64encode,):' "$T/mu/redact.py"; ok "the urlsafe mutant loaded (the edit is in the file)" $?
-python3 -I "$here/redact-test.py" > /dev/null 2>&1; ok "redact-test.py is green on the real tooling" $?
 python3 -I "$T/mu/redact-test.py" > /dev/null 2>&1; ok "MUTANT urlsafe alphabet removed: redact-test.py goes RED" "$([ $? != 0 ] && echo 0 || echo 1)"
+else left=$((left+1))
+fi
 
 echo "== RV-1629c N2: a stale stage or out from an earlier run is emptied at the start of the job"
 stale() { echo "stale STALEunknownVALUE99xyz" > "$1/stage/old.log"; echo "stale STALEunknownVALUE99xyz" > "$1/out/old.txt"; }
@@ -347,7 +360,7 @@ early_read "$here/box-job.sh"
 ok "#1639: a successful add registers its site values before returning" $?
 mutate "$here/box-job.sh" "$T/m/early-read.sh" 'ADDOK="$ADDOK $s"; register_site_values "$s"' 'ADDOK="$ADDOK $s"; :'
 early_read "$T/m/early-read.sh"
-ok "#1639: removing the early read fails its behaviour check" "$([ "$?" != 0 ] && echo 0 || echo 1)"
+ok "MUTANT #1639: removing the early read fails its behaviour check" "$([ "$?" != 0 ] && echo 0 || echo 1)"
 echo "== #1656: the sample store path survives sourcing lib.sh, and a failed load stops the arm"
 samplebody() {  # samplebody <root> <with fixture 1|0>: the job body calls load_sample, then runs a stand-in arm only when it returned 0
   local r=$1
@@ -694,14 +707,14 @@ ok "MUST 12: b-dosql (the default) runs the arm with PF_TIER=WfP" "$([ "$(cat "$
 R=$T/v-aa; v "$R" wc 230 1 0 0 1; vrun "$R" "" SITE_KIND=approach-a
 ok "MUST 12: approach-a runs the arm with PF_TIER=Hyperdrive" "$([ "$(cat "$R/pftier.seen")" = Hyperdrive ] && echo 0 || echo 1)"
 echo "-- #4715: the recording setting (box-recording-test.sh holds the cases; here are its mutants)"
-rec() { BOX_JOB=$1 bash "$here/box-recording-test.sh" >/dev/null 2>&1; }
+rec() { [ -f "$1" ] || return 1; BOX_JOB=$1 bash "$here/box-recording-test.sh" >/dev/null 2>&1; }
 ok "#4715 positive control: the recording cases pass on the real box-job.sh" "$(rec "$here/box-job.sh" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/rec1.sh" 'PF_RECORDING=$RECORDING PF_KILL_AFTER' 'PF_KILL_AFTER'
 ok "MUTANT runarm does not pass the recording setting: the cases go red" "$(rec "$T/m/rec1.sh" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/rec2.sh" 'case $RECORDING in on|off) ;;' 'case $RECORDING in *) ;;'
 ok "MUTANT the preflight accepts any recording word: the cases go red" "$(rec "$T/m/rec2.sh" && echo 1 || echo 0)"
 echo "-- #4732: the repeat step (box-repeats-test.sh holds the cases; here are its mutants)"
-reps() { BOX_JOB=$1 bash "$here/box-repeats-test.sh" >/dev/null 2>&1; }
+reps() { [ -f "$1" ] || return 1; BOX_JOB=$1 bash "$here/box-repeats-test.sh" >/dev/null 2>&1; }
 ok "#4732 positive control: the repeat cases pass on the real box-job.sh" "$(reps "$here/box-job.sh" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/rep1.sh" 'total_ok "$label" "$O/report-$label.json"; then repeat_step' 'true; then repeat_step'
 ok "MUTANT an arm with a wrong total is repeated: the cases go red" "$(reps "$T/m/rep1.sh" && echo 1 || echo 0)"
@@ -1620,13 +1633,13 @@ R=$T/sg-junk; sgrun "$R" "$here/box-job.sh" 'not-an-id'
 ok "an answer that is not a 32-hex id is REFUSED" "$([ "$(cat "$R/src")" = 1 ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/sg1.sh" 'case $id in "$PROD_SITEMAP_PREFIX"*)' 'case $id in "NOPE_x"*)'
 R=$T/m-sg1x; sgrun "$R" "$T/m/sg1.sh" $PRODKV
-ok "with the early prefix check removed, the shared harness guard (#2067) still refuses the production site map: two layers" "$([ "$(cat "$R/src")" = 1 ] && echo 0 || echo 1)"
+ok "MUTANT with the early prefix check removed, the shared harness guard (#2067) still refuses the production site map: two layers" "$([ "$(cat "$R/src")" = 1 ] && echo 0 || echo 1)"
 mutate "$T/m/sg1.sh" "$T/m/sg1b.sh" '{ . "$PFD/tests/prod-guard.sh" && pg_check_sitemap "$id"; }' 'true'
 R=$T/m-sg1; sgrun "$R" "$T/m/sg1b.sh" $PRODKV
 ok "MUTANT the production site map prefix check removed: the production site map is accepted" "$([ "$(cat "$R/src")" = 0 ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/sg2.sh" '[[ $id =~ ^[0-9a-f]{32}$ ]] ||' 'true ||'
 R=$T/m-sg2x; sgrun "$R" "$T/m/sg2.sh" -
-ok "with the early id-was-read check removed, the shared guard (#2067) still refuses an unreadable site map: two layers" "$([ "$(cat "$R/src")" = 1 ] && echo 0 || echo 1)"
+ok "MUTANT with the early id-was-read check removed, the shared guard (#2067) still refuses an unreadable site map: two layers" "$([ "$(cat "$R/src")" = 1 ] && echo 0 || echo 1)"
 mutate "$T/m/sg2.sh" "$T/m/sg2b.sh" '{ . "$PFD/tests/prod-guard.sh" && pg_check_sitemap "$id"; }' 'true'
 R=$T/m-sg2; sgrun "$R" "$T/m/sg2b.sh" -
 ok "MUTANT the id-was-read check removed: an unreadable site map is accepted" "$([ "$(cat "$R/src")" = 0 ] && echo 0 || echo 1)"
@@ -1646,7 +1659,7 @@ ok "stack_env: the production account is refused (rc 64), so a remove can never 
 mutate "$here/box-job.sh" "$T/m/se1.sh" '  unset WFP_ZONE_ID WFP_SUBDOMAIN WFP_SAAS_ZONE_ID WFP_SAAS_FALLBACK WFP_CUSTOM_DOMAIN' '  :'
 ok "MUTANT the zone variables are not unset: a stale WFP_ZONE_ID survives into deploy/wfp" "$([ "$(senv "$T/m/se1.sh" "$R" 32ce15b8c0ffee001122334455667788 | cut -d'|' -f3)" = zzz ] && echo 0 || echo 1)"
 mutate "$T/m/a1w.sh" "$T/m/se2.sh" 'm=$(acct_check "$a") || { echo "stack_env: $m"; return 64; }' ':'
-ok "stack_env with the early check removed: the shared harness guard (tests/prod-guard.sh, #2067) still refuses the production account (rc 64): two layers" "$([ "$(senv "$T/m/se2.sh" "$R" $PRODACCT | cut -d'|' -f1)" = 64 ] && echo 0 || echo 1)"
+ok "MUTANT stack_env with the early check removed: the shared harness guard (tests/prod-guard.sh, #2067) still refuses the production account (rc 64): two layers" "$([ "$(senv "$T/m/se2.sh" "$R" $PRODACCT | cut -d'|' -f1)" = 64 ] && echo 0 || echo 1)"
 mutate "$T/m/se2.sh" "$T/m/se2b.sh" '  { . "$PFD/tests/prod-guard.sh" && pg_check_account "$a"; } || { echo "stack_env: the shared harness guard refused the account (or is not in the clone)"; return 64; }' '  :'
 ok "MUTANT stack_env calls neither the early check nor the shared guard: the production account gets rc 0" "$([ "$(senv "$T/m/se2b.sh" "$R" $PRODACCT | cut -d'|' -f1)" = 0 ] && echo 0 || echo 1)"
 
@@ -1816,7 +1829,7 @@ A=$T/m-dct3; TEST_DCT=on addrun "$T/m/dct3.sh" "$A" approach-a "$GOODG" 200
 ok "MUTANT the export removed: deploy.sh does not see DB_CLOCK_TICK=on (the pass-through test can go red)" "$(grep -q '^dbclock=on$' "$A/dbclock" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/m/dct4.sh" 'want_arm "$arm" || { [ "$arm" = wp ] && { want_arm import || want_arm upgrade; }; } ||' 'want_arm "$arm" ||'
 A=$T/m-dct4; addrun "$T/m/dct4.sh" "$A" approach-a "$GOODG" 200
-ok "(control) the wp site add with ARMS wp is unchanged by the import and upgrade clause" "$([ "$(cat "$A/rc1")" = 0 ] && echo 0 || echo 1)"
+ok "MUTANT (control) the wp site add with ARMS wp is unchanged by the import and upgrade clause" "$([ "$(cat "$A/rc1")" = 0 ] && echo 0 || echo 1)"
 
 
 serrun() {  # serrun <root> <pyrc> <csv 1|0> [script]: the real serial_arm_run (extracted), python3 stubbed (records argv, whether ADMIN_PASSWORD was set), then job_verdict with ARMS=serial
@@ -3332,6 +3345,7 @@ bl_exitcopy() {  # bl_exitcopy <name> <keep|drop> <wire>: a box-job.sh that copi
   local keep=''
   [ "$2" = keep ] && keep='  boxlog_stop
 '
+  local MU=$MU; [ "$2" != keep ] || MU=1
   mutate "$here/box-job.sh" "$T/$1.sh" '  boxlog_stop
   exit "$rc"' "${keep}  cp \"$3\" \"\$ROOT/wire.at-exit\"
   exit \"\$rc\""
@@ -3361,4 +3375,5 @@ BLT=$(bl_timed bl-hung2 "$T/bl-nobound.sh")
 ok "MUTANT boxlog_stop without the loop bound: BL14 goes red (the job waits for the shipper, took ${BLT} s)" "$([ "$BLT" -lt 15 ] && echo 1 || echo 0)"
 for p in $BLPIDS; do kill "$p" 2>/dev/null; done
 
+if [ "$MU" = 1 ]; then echo "mutants: ran $ran of $ran in the list"; else echo "mutants: left out $left (run with --mutants)"; fi
 echo "$fails failing case(s)"; [ "$fails" = 0 ]

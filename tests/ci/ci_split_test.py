@@ -382,13 +382,37 @@ cov_red("c09 a step that rewrites the gate script", "      - name: Coverage floo
 cov_red("c10 a working-directory on the gate step", COV_RUN, COV_RUN + "        working-directory: runtime\n", PIN)
 check("the exact pin: a comment line added to the coverage job stays green", cs.check(ci[:cov_at] + ci[cov_at:].replace("      - name: Coverage floors", "      # a comment\n      - name: Coverage floors", 1), others, base, nightly) == [])
 check("coverage is not in a path filter and not in ci.needs", "coverage" not in cs.parse(ci)["ci"]["needs"] and not re.search(r"^\s+(paths|paths-ignore):", ci.split("\njobs:", 1)[0], re.M))
-# #5046: a mutant part runs only with --mutants, so the step line is pinned.
+# #5046, #5050: a mutant part runs only with --mutants, so each line that runs a listed file is pinned, in each workflow.
+FLAG_WANT = "or no mutant of it runs"
+
+
+def plant(wf, label, old, new):
+    if wf == "ci.yml":
+        red(label, ci.replace(old, new, 1), want=FLAG_WANT)
+    else:
+        red(label, oth=dict(others, **{wf: others[wf].replace(old, new, 1)}), want=FLAG_WANT)
+
+
+for path, wfs in sorted(cs.MUTANT_TESTS.items()):
+    for wf, count in sorted(wfs.items()):
+        found = [l for l in cs.code_lines(ci if wf == "ci.yml" else others[wf]) if path + " --mutants" in l]
+        check("%s: %s passes --mutants %d time(s)" % (path, wf, count), len(found) == count)
+        line = found[0] + "\n"
+        bare = line.replace(" --mutants", "")
+        indent = line[:len(line) - len(line.lstrip())]
+        key = "run: " if line.lstrip().startswith("run: ") else ""
+        plant(wf, "%s: %s without --mutants" % (path, wf), line, bare)
+        plant(wf, "%s: %s does not run it, the line kept in a comment" % (path, wf), line, indent + key + "true\n" + indent + "# " + line.lstrip())
+        plant(wf, "%s: %s has a second line with no flag" % (path, wf), line, line + bare)
+
+files = cs.load_test_files()
+check("every test file that reads --mutants is in a table", cs.mutant_list_errs(files) == [])
+check("a new file that reads --mutants and is in no table -> red",
+      cs.mutant_list_errs(dict(files, **{"tests/x/tests/new-test.sh": '[ "$1" != --mutants ] || MU=1\n'})) != [])
+check("a comment that names --mutants is not a reader", cs.mutant_list_errs({"tests/x-test.sh": "# run with --mutants\n"}) == [])
 for path in cs.MUTANT_TESTS:
-    line = "python3 -I %s --mutants\n" % path
-    check("%s: ci.yml passes --mutants once" % path, ci.count(line) == 1)
-    red("%s without --mutants" % path, ci.replace(line, "python3 -I %s\n" % path), want="or no mutant of it runs")
-    red("%s not run, the line kept in a comment" % path, ci.replace(line, "true\n          # " + line), want="or no mutant of it runs")
-    red("%s with a second line that has no flag" % path, ci.replace(line, line + "          python3 -I %s\n" % path), want="or no mutant of it runs")
+    check("%s: the file is there and reads the flag" % path,
+          any("--mutants" in files.get(p, "") for p, stands in list(cs.MUTANT_ELSEWHERE.items()) + [(path, path)] if stands == path))
 
 print("ci_split_test: %d failure(s)" % fails)
 sys.exit(1 if fails else 0)

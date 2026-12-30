@@ -6,6 +6,7 @@
 # Offline: the real up.sh, down.sh and lib.sh, the real derive-cli.mjs against fake-accounts-list.py. Then every mutant of lib.sh must go RED.
 #   bash deploy/wfp/tests/account-resolve-test.sh
 set -uo pipefail
+MU=0; [ "${1:-}" != --mutants ] || MU=1; nm=0   # #5050: the mutants run only with --mutants, which CI passes
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 ROOT=$(cd "$HERE/../../.." && pwd -P)
 T=$(mktemp -d "${TMPDIR:-/tmp}/account-resolve-test.XXXXXX")
@@ -90,6 +91,7 @@ echo "real tree: $FAILS failing"
 # Mutants: each edit of lib.sh must turn at least one check RED, and must have LOADED (the old text occurs once).
 mut=0; stayed=0
 mutant() {  # mutant <name> <old> <new>
+  nm=$((nm+1)); [ "$MU" = 1 ] || return 0
   local name=$1 old=$2 new=$3 M="$T/m-$1"
   rm -rf "$M"; mkdir -p "$M"; cp -R "$ROOT/deploy" "$M/deploy"
   if ! python3 -I - "$M/deploy/wfp/lib.sh" "$old" "$new" <<'PY'
@@ -124,6 +126,7 @@ mutant derive-at-source 'need_account() {
   [ -z "$_ACCT_CONFLICT" ]' 'if [ -z "$ACCOUNT_ID" ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then ACCOUNT_ID=$(node "$WFP/../onboard/derive-cli.mjs" account 2>/dev/null) || true; export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID; fi
 need_account() {
   [ -z "$_ACCT_CONFLICT" ]'
+if [ "$MU" = 1 ]; then echo "mutants: ran $nm of $nm in the list"; else echo "mutants: left out $nm (run with --mutants)"; fi
 echo "$mut mutant(s), $stayed stayed green"
-[ "$stayed" = 0 ] && [ "$mut" -ge 12 ] || { echo "FAIL mutants"; exit 1; }
+[ "$stayed" = 0 ] && { [ "$MU" = 0 ] || [ "$mut" -ge 12 ]; } || { echo "FAIL mutants"; exit 1; }
 echo "0 failing check(s)"
