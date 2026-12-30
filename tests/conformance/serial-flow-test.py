@@ -20,6 +20,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "serial-flow.py")
 fails = 0
+MU = "--mutants" in sys.argv[1:]   # #5050: the mutants run only with --mutants, which CI passes
+seen_mutants = []   # every mutant of the list, run or left out
 
 
 def ok(name, cond):
@@ -320,6 +322,9 @@ ok("a CSV open failure reports its source line without the path from the error",
 
 
 def mutant(name, old, new):
+    seen_mutants.append(name)
+    if not MU:
+        return None
     s = open(SRC).read()
     if s.count(old) != 1:
         ok("MUTANT %s: the edit applied" % name, False)
@@ -409,6 +414,7 @@ if m:
     ok("MUTANT the class alone fails the source location check",
        r.returncode == 1 and not failure_at(r, "FileNotFoundError", "fd = os.open(", os.path.basename(m)))
 
+print(("mutants: ran %d of %d in the list" % (len(seen_mutants), len(seen_mutants))) if MU else "mutants: left out %d (run with --mutants)" % len(seen_mutants))
 import shutil
 shutil.rmtree(tmp, ignore_errors=True)
 print("%d failing case(s)" % fails)

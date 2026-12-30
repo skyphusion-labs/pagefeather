@@ -129,7 +129,7 @@ jobs:
       - name: Release notices, SOURCE and NOTICE (#584)
         run: bash deploy/release/tests/release-notices-test.sh
       - name: Upload script tests (#2044)
-        run: bash deploy/release/tests/upload-assets-test.sh
+        run: bash deploy/release/tests/upload-assets-test.sh --mutants
       - name: Build and package
         run: VERSION_TAG="$TAG" deploy/release/build-bundle.sh "$RUNNER_TEMP/bundle"
       - name: Build and package the approach-A bundle (#431)

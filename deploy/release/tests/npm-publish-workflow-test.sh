@@ -10,6 +10,7 @@
 #   steps follow that step directly; #3855, #3860).
 # A mutation per property turns it red (shown at the bottom). WF_DIR=<folder> runs the same checks on a copy of the workflows.
 set -u
+MU=0; [ "${1:-}" != --mutants ] || MU=1; nm=0   # #5050: the mutants run only with --mutants, which CI passes
 cd "$(dirname "$0")/../../.." || exit 1
 wf=${WF_DIR:-.github/workflows}
 npm="$wf/npm-publish.yml"; rb="$wf/release-bundle.yml"
@@ -192,6 +193,7 @@ if [ -z "${WF_DIR:-}" ]; then
   work=$(mktemp -d "${TMPDIR:-/tmp}/npm-wf-test.XXXXXX") || exit 1
   trap 'rm -rf "$work"' EXIT
   mutate() { # name, file, old, new, [old2, new2]
+    nm=$((nm+1)); [ "$MU" = 1 ] || return 0
     local d="$work/$1"; mkdir -p "$d"; cp "$wf"/npm-publish.yml "$wf"/release-bundle.yml "$d/"; cp "$pc" "$d/npm-pack-check.sh"
     local s; s=$(cat "$d/$2"); s=${s//"$3"/"$4"}; if [ -n "${5:-}" ]; then s=${s//"$5"/"$6"}; fi; printf '%s\n' "$s" > "$d/$2"
     if cmp -s "$wf/$2" "$d/$2"; then echo "FAIL mutation $1: the edit did not change the file"; fail=1; return; fi
@@ -433,5 +435,6 @@ jobs:
           GH_TOKEN: \${{ secrets.OTHER_TOKEN }}"
   mutate pins-checkout release-bundle.yml "$pins_step" "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 $pins_step"
+if [ "$MU" = 1 ]; then echo "mutants: ran $nm of $nm in the list"; else echo "mutants: left out $nm (run with --mutants)"; fi
 fi
 exit "$fail"

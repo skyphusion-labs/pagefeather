@@ -7,6 +7,7 @@
 # at once; one list per pass; no --clobber. Then a mutation per property turns the test red.
 # UPLOAD_SCRIPT=<file> runs the same checks on a copy (used by the mutations).
 set -u
+MU=0; [ "${1:-}" != --mutants ] || MU=1; nm=0   # #5050: the mutants run only with --mutants, which CI passes
 cd "$(dirname "$0")/../../.." || exit 1
 script=${UPLOAD_SCRIPT:-deploy/release/upload-assets.sh}
 fail=0
@@ -86,6 +87,7 @@ FILES=$(for i in $(seq 1 105); do printf '%s ' "$work/files/f$i"; done) run ok; 
 # ---- mutations: only at the top level
 if [ -z "${UPLOAD_SCRIPT:-}" ]; then
   mutate() { # name, old, new
+    nm=$((nm+1)); [ "$MU" = 1 ] || return 0
     cp "$script" "$work/m.sh"
     python3 - "$work/m.sh" "$2" "$3" <<'PY'
 import sys
@@ -113,5 +115,6 @@ PY
   mutate no-paginate 'gh api --paginate' 'gh api'
   mutate retry-every-403 'secondary rate limit|HTTP 429' 'secondary rate limit|HTTP 429|HTTP 403'
   mutate relist-per-file 'have=$(awk' 'list_assets; have=$(awk'
+if [ "$MU" = 1 ]; then echo "mutants: ran $nm of $nm in the list"; else echo "mutants: left out $nm (run with --mutants)"; fi
 fi
 [ "$fail" = 0 ] && echo "upload-assets: all passed" || { echo "upload-assets: FAILED"; exit 1; }

@@ -654,20 +654,79 @@ def coverage_errs(jobs):
     return errs
 
 
-# Tests whose mutant part runs only with --mutants (#5046), so that a local run is not a mutation suite. CI must pass the flag: without
-# it the test passes and no mutant runs.
-MUTANT_TESTS = ("tests/ci/cibox_run_test.py", "tests/ci/rehearsal_gate_test.py", "tests/plugins/pc_test.py", "tests/plugins/pc_deploy_row_test.py")
+# Tests whose mutant part runs only with --mutants (#5046, #5050), so that a local run is not a mutation suite. Every workflow line that
+# runs one must pass the flag: without it the test passes and no mutant runs. For each file: the workflows that run it, and how many lines.
+_CI = {"ci.yml": 1}
+_NPM = {"npm-publish.yml": 1}
+MUTANT_TESTS = {
+    "deploy/azure-mysql/tests/site-db-test.py": _CI,
+    "deploy/release/tests/npm-pin-test.sh": _NPM,
+    "deploy/release/tests/npm-publish-workflow-test.sh": _NPM,
+    "deploy/release/tests/upload-assets-test.sh": {"npm-publish.yml": 1, "release-bundle.yml": 1},
+    "deploy/wfp/tests/account-resolve-test.sh": _CI,
+    "deploy/wfp/tests/down-saas-teardown-test.py": _CI,
+    "deploy/wfp/tests/ocv-install-test.sh": _CI,
+    "deploy/wfp/tests/saas-dispatcher-order-test.sh": _CI,
+    "deploy/wfp/tests/shared-dispatcher-test.py": _CI,
+    "deploy/wfp/tests/update-build0-test.sh": _CI,
+    "tests/ci/cibox_run_test.py": _CI,
+    "tests/ci/rehearsal_gate_test.py": _CI,
+    "tests/conformance/box-job-test.sh": _CI,
+    "tests/conformance/broker/run_tests.py": _CI,
+    "tests/conformance/serial-flow-test.py": _CI,
+    "tests/plugins/pc_deploy_row_test.py": _CI,
+    "tests/plugins/pc_test.py": _CI,
+}
+# A test file that reads the flag but is not run by a workflow line of its own: the entry that stands for it, or None when
+# tests/ci/cibox-run.sh passes the flag on the box (tests/ci/cibox_run_test.py pins that).
+MUTANT_ELSEWHERE = {
+    "tests/ci/cibox-run.sh": None,   # the script that passes the flag to the box tests (#5050)
+    "tests/ci/ci_split.py": None,
+    "tests/ci/ci_split_test.py": None,
+    "tests/conformance/broker/tests/test_scan.py": "tests/conformance/broker/run_tests.py",
+    "tests/plugins/pc1202-s2/s2-behaviour-test.sh": None,
+    "tools/box/tests/box-test.py": None,
+    "tools/box/tests/cf1209-test.py": None,
+    "tools/box/tests/np1209-test.py": None,
+}
 
 
-def mutant_flag_errs(ci_text):
-    """Each MUTANT_TESTS file is run by exactly one line of ci.yml, and that line passes --mutants. Comment lines do not count."""
+def mutant_flag_errs(flows):
+    """flows is {workflow name: text}. Each line that runs a MUTANT_TESTS file passes --mutants, and each workflow has exactly the lines
+    the table says. Comment lines and `paths:` filter entries do not count."""
     errs = []
-    for path in MUTANT_TESTS:
-        runs = [l.strip() for l in code_lines(ci_text) if path in l and "python3" in l]
-        want = "python3 -I %s --mutants" % path
-        if runs not in ([want], ["run: " + want]):
-            errs.append("ci.yml must run %s on exactly one line, `%s`, or no mutant of it runs: %r" % (path, want, runs))
+    for path, wfs in sorted(MUTANT_TESTS.items()):
+        runner = {".py": "python3 -I ", ".sh": "(?:bash )?"}[os.path.splitext(path)[1]]
+        form = re.compile(r"(?:run: )?%s%s --mutants\Z" % (runner, re.escape(path)))
+        for name in sorted(set(flows) | set(wfs)):
+            runs = [l.strip() for l in code_lines(flows.get(name, "")) if path in l and not l.strip().startswith("- '")]
+            if len(runs) != wfs.get(name, 0) or not all(form.match(l) for l in runs):
+                errs.append("%s must run %s with --mutants on exactly %d line(s), or no mutant of it runs: %r" % (name, path, wfs.get(name, 0), runs))
     return errs
+
+
+def mutant_list_errs(files):
+    """files is {repo path: text} of the test files. A file that reads --mutants must be in one of the two tables."""
+    errs = []
+    for path, text in sorted(files.items()):
+        code = [l for l in code_lines(text) if not l.lstrip().startswith("//")]
+        if any("--mutants" in l for l in code) and path not in MUTANT_TESTS and path not in MUTANT_ELSEWHERE:
+            errs.append("%s reads --mutants and is not in MUTANT_TESTS (tests/ci/ci_split.py): no check says that a workflow passes the flag" % path)
+    return errs
+
+
+def load_test_files():
+    out = {}
+    for top in ("deploy", "runtime", "tests", "tools"):
+        for d, dirs, names in os.walk(os.path.join(ROOT, top)):
+            dirs[:] = [x for x in dirs if x not in ("node_modules", "__pycache__", ".terraform")]
+            if "tests" not in os.path.relpath(d, ROOT).split(os.sep):
+                continue
+            for n in names:
+                if n.endswith((".py", ".sh", ".mjs", ".js")):
+                    p = os.path.join(d, n)
+                    out[os.path.relpath(p, ROOT).replace(os.sep, "/")] = open(p, encoding="utf-8", errors="replace").read()
+    return out
 
 
 def check(ci_text, others, baseline, nightly=None, plan=None):
@@ -676,7 +735,7 @@ def check(ci_text, others, baseline, nightly=None, plan=None):
     if LINE_SEPARATORS.search(ci_text):
         errs.append("ci.yml has a line separator other than LF (U+2028, U+2029, U+0085 or a bare CR); the gate and YAML would read it differently")
     errs.extend(ascii_errs(ci_text))
-    errs.extend(mutant_flag_errs(ci_text))
+    errs.extend(mutant_flag_errs(dict(others, **{"ci.yml": ci_text})))
     if nightly is not None:
         errs.extend(nightly_errs(nightly))
     # Coverage inherits both blocks (#2843). Its job pin alone cannot see a
@@ -836,7 +895,7 @@ def main(argv):
     ci = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8", newline="").read()  # newline="": a bare CR stays visible
     base = open(os.path.join(ROOT, "tests", "ci", "ci-steps-baseline.txt"), encoding="utf-8").read().split("\n")
     nightly = open(os.path.join(ROOT, ".github", "workflows", NIGHTLY_FILE), encoding="utf-8", newline="").read()
-    errs = check(ci, load_others(), base, nightly)
+    errs = check(ci, load_others(), base, nightly) + mutant_list_errs(load_test_files())
     jobs = parse(ci)
     n_steps = sum(len(j["steps"]) for k, j in jobs.items() if k not in EXEMPT)
     for e in errs:

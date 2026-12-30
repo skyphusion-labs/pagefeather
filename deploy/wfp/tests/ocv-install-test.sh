@@ -10,6 +10,7 @@
 #   ocv-install-test.sh            the cases, then the mutants (each must go RED)
 #   SITE=<f> SITESH=<f> ocv-install-test.sh --cases    cases only, on other text of deploy/wfp/site and site.sh
 set -u
+MU=0; [ "${1:-}" != --mutants ] || MU=1; nm=0   # #5050: the mutants run only with --mutants, which CI passes
 HERE=$(cd "$(dirname "$0")" && pwd)
 WFP=$(cd "$HERE/.." && pwd)
 REPO=$(cd "$WFP/../.." && pwd)
@@ -193,6 +194,7 @@ fi
 
 muts=0; stayed=0
 mutant() {  # mutant <name> <site|sitesh> <old> <new>: one exact occurrence of <old> is replaced
+  nm=$((nm+1)); [ "$MU" = 1 ] || return 0
   local name=$1 which=$2 old=$3 new=$4 src dst out rc2
   if [ "$which" = site ]; then src=$SITE; else src=$SITESH; fi
   dst="$T/mut-$name"
@@ -226,5 +228,6 @@ mutant M8-install-before-the-records site '    write_rollback_artifact "$bucket"
 mutant M9-check-not-told-required site ' VERSIONS_REQUIRED=1 "$ROOT/deploy/doctor"' ' "$ROOT/deploy/doctor"'
 mutant M10-token-exported site '  ( . "$ROOT/deploy/a-settings.sh" && a_ocv_install "$1" "$3" ) || return 1' '  ( export SPIKE_TOKEN=$3; . "$ROOT/deploy/a-settings.sh" && a_ocv_install "$1" "$3" ) || return 1'
 mutant M11-site-sh-call-removed sitesh '      ( . "$ROOT/deploy/a-settings.sh" && a_ocv_install "$ORIGIN" "$SPIKE_TOKEN" ) || exit 1' '      :'
+if [ "$MU" = 1 ]; then echo "mutants: ran $nm of $nm in the list"; else echo "mutants: left out $nm (run with --mutants)"; fi
 echo "$muts mutants run, $stayed stayed green"
 [ "$fails" = 0 ] && { echo "all pass"; exit 0; } || { echo "$fails FAIL"; exit 1; }

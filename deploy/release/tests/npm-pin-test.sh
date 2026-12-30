@@ -4,6 +4,7 @@
 # the decision path is exercised; the shipped path (a real attestation) is proven by the first real release, not here.
 # NPM_PIN=<script> runs the same cases against another copy of the script (the mutations below).
 set -u
+MU=0; [ "${1:-}" != --mutants ] || MU=1; nm=0   # #5050: the mutants run only with --mutants, which CI passes
 cd "$(dirname "$0")/../../.." || exit 1
 pin=${NPM_PIN:-deploy/release/npm-pin.sh}
 work=$(mktemp -d "${TMPDIR:-/tmp}/npm-pin-test.XXXXXX") || exit 1
@@ -126,6 +127,7 @@ untouched; expect "a refused WASIX attestation writes no pin" 0 $?
 # this test red, and the edit must have changed the copy (an edit that did not load proves nothing).
 if [ -z "${NPM_PIN:-}" ]; then
   mutate() { # name, old, new
+    nm=$((nm+1)); [ "$MU" = 1 ] || return 0
     local m="$work/mutant-$1.sh" s; s=$(cat "$pin")
     printf '%s\n' "${s//"$2"/"$3"}" > "$m"
     if cmp -s "$pin" "$m"; then echo "FAIL mutation $1: the edit did not change the script"; fail=1; return; fi
@@ -143,5 +145,6 @@ if [ -z "${NPM_PIN:-}" ]; then
   mutate no-wp-a-guard "[ \"\$bad\" != 0 ] || bad=\$(grep -Ec '^[0-9a-f]{64}  a\\.' \"\$s\")" ':'
   mutate no-wp-digest '"sha256Wp": "%s"' '"sha256Wp": "0"'
   mutate no-mode-guard '[ -n "$dir" ] && [ -n "$tag" ] && [ -n "$out" ] && [ -n "$mode" ] || usage' 'true'
+if [ "$MU" = 1 ]; then echo "mutants: ran $nm of $nm in the list"; else echo "mutants: left out $nm (run with --mutants)"; fi
 fi
 exit "$fail"

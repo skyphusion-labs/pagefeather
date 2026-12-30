@@ -963,7 +963,7 @@ jobs:
           python3 -I tests/conformance/scan.py control
       - name: Conformance box job, offline (#759)
         # tests/conformance/box-job-test.sh, split out of the step above and below it, same command, same place in the order (#2635): it is 210 to 300 s of the old step.
-        run: bash tests/conformance/box-job-test.sh
+        run: bash tests/conformance/box-job-test.sh --mutants
   ci-rest-a3:
     # Steps 85 to 92: the conformance runner, matrix, gaps, seed, routes and broker, then the probes and traces up to the memory trace hooks (#2635). About 4.5 min (step medians, as above).
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
@@ -1038,9 +1038,9 @@ jobs:
           bash tests/conformance/throwaway-php-test.sh
           python3 -I tests/conformance/seed-test.py
           python3 -I tests/conformance/routes-test.py
-          python3 -I tests/conformance/serial-flow-test.py
+          python3 -I tests/conformance/serial-flow-test.py --mutants
           python3 -I tests/conformance/upgrade-check-test.py
-          python3 -I tests/conformance/broker/run_tests.py
+          python3 -I tests/conformance/broker/run_tests.py --mutants
           python3 -I tests/conformance/broker/broker.py --selftest
           npm ci --prefix tests/conformance/boxlog/worker --ignore-scripts --no-audit --no-fund
           npm --prefix tests/conformance/boxlog/worker run typecheck
@@ -1998,9 +1998,9 @@ jobs:
           # every failure named, a failed script's log printed in full. The installed Wrangler is linked into each checkout.
           python3 -I tests/ci/par_run.py --private-tree --link deploy/tools/node_modules <<'LIST'
           # The slowest scripts first, so the long ones start at once.
-          python3 -I deploy/wfp/tests/down-saas-teardown-test.py
-          bash deploy/wfp/tests/update-build0-test.sh
-          python3 -I deploy/azure-mysql/tests/site-db-test.py
+          python3 -I deploy/wfp/tests/down-saas-teardown-test.py --mutants
+          bash deploy/wfp/tests/update-build0-test.sh --mutants
+          python3 -I deploy/azure-mysql/tests/site-db-test.py --mutants
           bash deploy/provision/tests/setup-mutations.sh
           deploy/tests/tf-init-mutations.sh
           # TM-SM1218 A1 (pagefeather#3082): one mutant per guard of the shopdemo AI Search and AI Gateway scripts, each red.
@@ -2013,11 +2013,11 @@ jobs:
           bash deploy/wfp/tests/shopdemo-ai-search-mutations.sh check-shards close 2
           deploy/wfp/tests/r2-temp-test.sh
           bash deploy/wfp/tests/provider-settings-test.sh
-          bash deploy/wfp/tests/ocv-install-test.sh
+          bash deploy/wfp/tests/ocv-install-test.sh --mutants
           bash tests/prod-guard-test.sh
           deploy/wfp/tests/render-test.sh
           deploy/wfp/tests/az-db-remove-test.sh
-          python3 -I deploy/wfp/tests/shared-dispatcher-test.py
+          python3 -I deploy/wfp/tests/shared-dispatcher-test.py --mutants
           deploy/wfp/tests/ps-db-remove-test.sh
           node deploy/oneclick/tests/admin-test.mjs
           python3 -I deploy/wfp/tests/saas-order-test.py
@@ -2059,7 +2059,7 @@ jobs:
           runtime/tests/block-css-keep-test.sh
           deploy/wfp/tests/snapshot-test.sh
           deploy/wfp/tests/site-cmd-test.sh
-          deploy/wfp/tests/account-resolve-test.sh
+          deploy/wfp/tests/account-resolve-test.sh --mutants
           deploy/wfp/tests/site-orphan-entry-test.sh
           deploy/wfp/tests/footprint-pipe-test.sh
           deploy/wfp/tests/r2-name-retry-test.sh
@@ -2091,7 +2091,7 @@ jobs:
           bash deploy/wfp/tests/sites-none-test.sh
           bash deploy/wfp/tests/purge-resident-test.sh
           # #1976: wp-dispatch is deployed before the SaaS route (once), down removes the route, then the Worker; six mutants red.
-          bash deploy/wfp/tests/saas-dispatcher-order-test.sh
+          bash deploy/wfp/tests/saas-dispatcher-order-test.sh --mutants
           # #1976 (Ernst B1, N1): a pre-#1889 state (un-indexed SaaS addresses) with real terraform: stage 1 skipped, moves settled before down.
           python3 -I deploy/wfp/tests/saas-oldstate-test.py
           # #1983: down.sh retries the fallback-origin 1039 refusal with a bound, and a gone namespace means gone scripts; six mutants red.
