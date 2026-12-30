@@ -91,6 +91,17 @@ const BAD = [
 	['NaN, which JSON.parse refuses', [...ROWS, `{"sql":"INSERT INTO t VALUES (?)","params":[NaN],"x":"${SECRET}"}`, end(11)], /line 12 is not a JSON object/],
 	['a line with no SQL', [...ROWS, JSON.stringify({ row: SECRET }), end(10)], /line 12 has no SQL text/],
 	['params that are not a list', [...ROWS, JSON.stringify({ sql: 'INSERT INTO t VALUES (?)', params: SECRET }), end(11)], /line 12 has params that are not a list/],
+	// Python takes these for white space, JavaScript does not.
+	['a line of U+001C only', [...ROWS, '\u001c', end(10)], /line 12 is not a JSON object/],
+	['a line of U+0085 only', [...ROWS, '\u0085', end(10)], /line 12 is not a JSON object/],
+	...['\u001c', '\u001f', '\u0085'].map((c) => [`U+${c.charCodeAt(0).toString(16).padStart(4, '0')} before INSERT, which is not counted`,
+		[...ROWS, JSON.stringify({ sql: `${c}INSERT INTO wp_posts VALUES (1, 'x')` }), end(11)], /line 13 is the end line and says 11 rows, but the file has 10 INSERT lines/]),
+	['an I without a dot, which is not counted', [...ROWS, JSON.stringify({ sql: '\u0131NSERT INTO wp_posts VALUES (1, 2)' }), end(11)], /says 11 rows, but the file has 10 INSERT lines/],
+	...Object.entries({ '$b that is a number': { $b: 5 }, '$b that is not base64': { $b: '!!' }, '$b with short padding': { $b: 'QQ=' },
+		'$b of one character': { $b: 'Q' }, '$b with padding in the middle': { $b: 'QQ==QQ==' }, '$b with U+000B': { $b: 'QUJD\u000b' },
+		'an empty object': {}, 'a list': [] }).map(([what, param]) => [`a parameter: ${what}`,
+		[...ROWS, JSON.stringify({ sql: 'INSERT INTO "wp_posts" ("id","body") VALUES (?,?)', params: [10, param] }), end(11)],
+		/line 12 has a parameter that is a list, or an object with no base64 text in \$b/]),
 	['an error line', [...ROWS, JSON.stringify({ error: SECRET }), end(10)], /line 12 is an error line/],
 	['no end line', ROWS, /line 11 is the last line and there is no end line/],
 	['a wrong row count', [...ROWS, end(11)], /line 12 is the end line and says 11 rows, but the file has 10 INSERT lines/],
@@ -126,6 +137,22 @@ test('#5148: a good file of more than one part loads, with and without --replace
 		assert.deepEqual(s.tables(), ['wp_posts']);
 		assert.equal(s.d.prepare('SELECT COUNT(*) AS n FROM wp_posts').get().n, 11);
 	}
+});
+
+test('#5148: white space and blobs that the importer accepts are accepted', async () => {
+	const values = [{ $b: 'QUJD' }, { $b: 'QQ==' }, { $b: 'QQ' }, { $b: 'QUI' }, { $b: ' QU\tJD\r\n' }, { $b: '' }, { $b: 'QR==' }, true, null, 1.5];
+	const lines = [
+		JSON.stringify({ sql: 'CREATE TABLE t (v)' }),
+		'\ufeff',
+		'\u00a0\u2028\u3000',
+		...values.map((v) => JSON.stringify({ sql: 'INSERT INTO t VALUES (?)', params: [v] })),
+		JSON.stringify({ sql: '\ufeffINSERT INTO t VALUES (?)', params: ['bom'] }),
+		end(values.length + 1),
+	];
+	const s = site();
+	const out = await load(s, file('forms.jsonl', lines), '--replace');
+	assert.equal(out.code, 0, out.stderr);
+	assert.equal(s.d.prepare('SELECT COUNT(*) AS n FROM t').get().n, values.length + 1);
 });
 
 test('#5148: the old forms of a dump still load', async () => {

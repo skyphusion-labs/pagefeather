@@ -66,7 +66,12 @@ def export(base, path, from_d1):
 
 
 INSERT_TABLE = re.compile(r'^INSERT INTO\s+("(?:[^"]|"")+"|`[^`]+`|[A-Za-z0-9_]+)')
-INSERT_LINE = re.compile(r"\s*(?:INSERT|REPLACE)(?![A-Za-z0-9_])", re.I)  # what importInto counts as a row
+# White space as JavaScript reads it (trim() and \s in importInto). Python's own set is another one: it has
+# U+001C to U+001F and U+0085, and does not have U+FEFF.
+JS_SPACE = ("\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+            "\u2028\u2029\u202f\u205f\u3000\ufeff")
+# What importInto counts as a row. re.A: without it, re.I also takes letters such as U+0131 for an I.
+INSERT_LINE = re.compile(f"[{JS_SPACE}]*(?:INSERT|REPLACE)(?![A-Za-z0-9_])", re.I | re.A)
 
 
 def table_name(sql):
@@ -80,6 +85,22 @@ def table_name(sql):
 def truthy(value):
     """As JavaScript reads it: importInto takes "error" and "end" this way."""
     return value not in (None, False, "")  # 0 is equal to False; [] and {} are true
+
+
+def atob_accepts(text):
+    """As atob(), which importInto uses for the text of a blob ("$b"): the forgiving base64 decode of the HTML
+    standard. ASCII white space is ignored and the padding may be left out."""
+    text = re.sub(r"[\t\n\f\r ]+", "", text)
+    if len(text) % 4 == 0:
+        text = re.sub(r"={1,2}\Z", "", text)
+    return len(text) % 4 != 1 and re.fullmatch(r"[A-Za-z0-9+/]*", text) is not None
+
+
+def bindable(value):
+    """Can importInto bind this parameter? A blob is {"$b": "<base64>"}. A list or another object cannot be bound."""
+    if isinstance(value, dict):
+        return isinstance(value.get("$b"), str) and atob_accepts(value["$b"])
+    return not isinstance(value, list)
 
 
 def not_json(name):
@@ -123,7 +144,7 @@ def check(path):
             text = line.decode("utf-8", "replace")
             if i == 0:
                 text = text.removeprefix("\ufeff")
-            if not text.strip():
+            if not text.strip(JS_SPACE):
                 continue
             if end:
                 refuse(f"line {number} comes after the end line (line {end_number})")
@@ -143,6 +164,8 @@ def check(path):
                 refuse(f"line {number} has no SQL text")
             if truthy(params) and not isinstance(params, list):
                 refuse(f"line {number} has params that are not a list")
+            if params and not all(map(bindable, params)):
+                refuse(f"line {number} has a parameter that is a list, or an object with no base64 text in $b")
             if INSERT_LINE.match(sql):
                 rows += 1
                 first_row = i if first_row is None else first_row
