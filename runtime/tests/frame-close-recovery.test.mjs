@@ -800,6 +800,14 @@ test('#4997 a file that cannot be deleted: the run does not claim that it was ro
 	assert.equal(JSON.parse(lines.find((line) => line.includes('"kind":"cron"'))).rolledBack, false);
 });
 
+test('#4997 a file delete that throws: the run does not claim that it was rolled back', async () => {
+	const s = site();
+	const r = failingRun(s, { deleteFrameR2: async () => { throw new Error('R2 refused'); } });
+	const { out, lines } = await quietLeg(s, async () => { makeFile(s, 'uploads/a.jpg'); r.fail(); return {}; }, r.over);
+	assert.equal(out.rolledBack, false);
+	assert.equal(JSON.parse(lines.find((line) => line.includes('"kind":"cron"'))).rolledBack, false);
+});
+
 test('#4997 a run that the lock ended during the delete does not drop the runtime of the next run', async () => {
 	const s = site();
 	let epoch = 1;

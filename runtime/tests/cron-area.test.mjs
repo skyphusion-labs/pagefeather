@@ -238,8 +238,18 @@ async function endedAlarm(t, { at, frame, importing = false }) {
 	};
 	const php = {
 		[PRIVATE]: { HEAPU8: { length: 1048576 }, FS: { unlink() {} } },
-		run: async () => { runs++; end(); if (at === 'php.run throws') throw new Error('php died late'); return { text: '{"ran":[]}' }; },
+		run: async () => {
+			runs++;
+			// #4997: the run loses a write, and the lock ends it later, while its files are deleted.
+			if (at === 'the file delete') { x.stats.failures.push({ seq: 1, sql: 'UPDATE t', error: 'database or disk is full: SQLITE_FULL', src: 'storage' }); return { text: '{"ran":[]}' }; }
+			end(); if (at === 'php.run throws') throw new Error('php died late'); return { text: '{"ran":[]}' };
+		},
 	};
+	if (at === 'the file delete') {
+		const base = x.undo();
+		x.undo = () => ({ ...base, rollbackFrame: () => ({ undone: 1, req: 'r', r2: ['uploads/a.jpg'] }) });
+		x.deleteFrameR2 = async () => { end(); return true; };
+	}
 	const env = { SITE_ORIGIN: 'https://site.example', A_CRON: 'on', DB_IN_DO: frame ? 'on' : 'off', EMAIL: { send: async () => { sent++; } } };
 	const storage = {
 		sql, get: async (k) => values.get(k), put: async (k, v) => values.set(k, v), delete: async (k) => values.delete(k),
@@ -306,6 +316,15 @@ test('#5027 runCron: a failed last COMMIT is reported as a lost write, not as a 
 	const r = await settledLeg(async () => ({ text: '{"ran":[],"cleaned":true}', exitCode: 0 }), { failed: true, unknown: true, error: 'injected', errno: 2013 });
 	assert.deepEqual([r.out.cleaned, r.out.lostWrites], [false, 1]);
 	assert.ok(r.lines.some((l) => l.includes('write-loss') && l.includes('commit')));
+});
+
+test('#4997 the alarm: a leg that lost a write and is ended during the file delete is left unfinished', async (t) => {
+	const r = await endedAlarm(t, { at: 'the file delete', frame: true });
+	assert.deepEqual([r.values.get('purges').cron.deferred, r.values.get('purges').cron.lostWrites], ['ended', 1]);
+	assert.equal(r.values.get(CRON_RUN_KEY).done, false, 'the next run counts it as a death');
+	assert.equal(r.drops + r.calls.filter((c) => c === 'dropRuntime').length, 0, 'no runtime is dropped');
+	assert.equal(r.rt.bootPromise, 'next run');
+	assert.deepEqual([r.mailState.pendingEmails, r.sent], [[nextMail], 0]);
 });
 
 test('#4568 #4960 cronFrame: a mail that leaves after the lock ended the leg makes no commit point on the next run', async () => {

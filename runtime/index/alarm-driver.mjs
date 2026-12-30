@@ -135,7 +135,7 @@ export async function runRuntimeAlarm(workerState) {
 					console.log(JSON.stringify({ m: 'cron', deferred: 'boot-refused', ...e.bootRefused }));
 					cr = { deferred: 'boot-refused' };
 				}
-				if (cr && cr.ended) cr = { deferred: 'ended' }; // bd1201 (#1571): the lock ended this leg; it touched nothing of the next run, and closes as a deferral
+				if (cr && cr.ended) cr = { deferred: 'ended', ...(cr.lostWrites > 0 ? { lostWrites: cr.lostWrites } : {}) }; // bd1201 (#1571): the lock ended this leg; it touched nothing of the next run, and closes as a deferral
 				if (cr && cr.cleaned) await this.ctx.storage.put(CRON_CLEAN_KEY, Date.now());
 				// Finished (#471): the death count resets. A throw above leaves it unfinished, so it counts. A
 				// deferred leg ran nothing: closed, the deaths kept, the deferral recorded (#705 second review, 7).
@@ -179,7 +179,7 @@ export async function runRuntimeAlarm(workerState) {
 			if (cr && cr.deferred) {
 				// #705 second review, finding 7: no cron work ran; the summary and the log say so, and keep the last
 				// leg that did run (lastRan) instead of claiming a completed tick.
-				cst.cron = { t: Date.now(), deferred: cr.deferred, lastRan: cst.cron && cst.cron.lastRan, drained, queued: (stats.email || 0), sent: (stats.emailSent || 0) };
+				cst.cron = { t: Date.now(), deferred: cr.deferred, lastRan: cst.cron && cst.cron.lastRan, drained, queued: (stats.email || 0), sent: (stats.emailSent || 0), ...(cr.lostWrites > 0 ? { lostWrites: cr.lostWrites } : {}) };
 			} else {
 			cst.cron = { t: Date.now(), ...cr, lastRan: cr.ran, drained, queued: (stats.email || 0), sent: (stats.emailSent || 0), ...mail.counts, lostWrites: cronLostWrites(cr, mail) };
 			// One line per completed tick (#335): the backlog it left and the WP-Cron event it ran, so
