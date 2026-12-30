@@ -433,8 +433,19 @@ The lead's duty while a round is open (MUST 28, no outside alert yet): see "Open
 
 **A red results PR after `main` moves.** The App opens the results PR from its own branch, not a crew branch. When `main` gets a fix after the PR opened, the PR can go red. It then needs the new `main`. Do not rebase it by hand with a lead push (see below). A lead push to the branch voids the lead's own approval (the last pusher cannot approve), so use one of two ways:
 
-1. **A crew seat updates it.** The seat runs `gh api -X PUT repos/skyphusion-labs/pagefeather/pulls/<n>/update-branch -f expected_head_sha=<head> -f update_method=rebase`. The call is refused when the head moved. Then the lead reads the new head, approves it, and runs `pr-requeue <repo> <n> --no-rebase`. `--no-rebase` keeps the new head, so the approval stays valid.
-2. **The lead rebases with a seat as reviewer.** The lead runs `pr-requeue <repo> <n> --reviewer <seat>`. The seat approves the rebased head, because the lead pushed last.
+1. **A crew seat updates it.** The seat rebases in its own clone, signs off, and pushes:
+
+   ```bash
+   gh pr checkout <n>
+   git fetch origin main
+   git rebase --signoff origin/main
+   git push --force-with-lease
+   ```
+
+   Then the lead reads the new head, approves it, and runs `pr-requeue <repo> <n> --no-rebase`. `--no-rebase` keeps the new head, so the approval stays valid.
+2. **The lead rebases with a seat as reviewer.** The lead runs the same four commands and asks a seat to approve the new head, because the lead pushed last. Then the lead runs `pr-requeue <repo> <n> --no-rebase`.
+
+Do not use `update-branch` with `update_method=rebase`, or a rebase without `--signoff`. A rebase writes each App commit again in the name of a person. The `dco` check then needs the sign-off of that person (#5024), and `update-branch` cannot add one.
 
 Why: GitHub counts the last push. The approver must be someone other than the last pusher. So whoever pushes last cannot give the approval that merges it. Worked for results PR #3167 onto fix #3173 (2026-12-19).
 

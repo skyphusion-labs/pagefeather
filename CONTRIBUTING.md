@@ -23,8 +23,8 @@ The repository layout is in [AGENTS.md](AGENTS.md#repository-layout). In short: 
 ## Sign your work
 
 We use the [Developer Certificate of Origin](https://developercertificate.org/)
-(DCO). It is a short statement that you have the right to send your contribution. Sign every
-commit:
+(DCO). It is a short statement that you have the right to send your contribution. Every author
+signs every commit, maintainers too:
 
 ```bash
 git commit -s
@@ -36,9 +36,25 @@ That adds this line to the commit message:
 Signed-off-by: Your Name <you@example.com>
 ```
 
-The name and the email must be real, and they must match the commit author. If a commit is not
-signed, we will ask you to sign it (`git commit --amend -s`, or
-`git rebase --signoff` for a series) before it can merge.
+The name and the email must be real, and they must match the commit author. A pull request can hold
+commits of more than one author; each author signs their own commits. A `Co-Authored-By` line for
+an AI tool needs no sign-off: a tool cannot make the statement, and the author does.
+
+The `dco` check reads every commit of your pull request. It skips a merge commit only when GitHub
+made it (the "update branch" button), and in a pull request from a fork not when a bot is its
+author. A merge that you make by hand needs your line:
+`git merge --signoff`. If the check is red:
+
+* To fix one commit: `git commit --amend -s`, then `git push --force-with-lease`.
+* To fix a series: `git rebase --signoff <base>`, then `git push --force-with-lease`.
+
+**Bots** do not sign. The list is `dependabot[bot]`, `github-actions[bot]` and
+`pf-conformance-results[bot]`, and it applies only to a commit that GitHub made and verified. If a
+person rewrites a bot commit (a rebase, for example), that person signs it:
+`git rebase --signoff <base>`. In a pull request from a fork there is no bot exemption: each commit
+needs the line of its author.
+
+Commits that were merged before the check became required stay as they are.
 
 ## Rules for a result a reader can trust
 
