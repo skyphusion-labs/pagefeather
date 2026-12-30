@@ -634,6 +634,9 @@ jobs:
         run: python3 -I deploy/tests/live-bindings-diff-test.py
       - name: Dialect tests
         run: php runtime/tests/dialect-test.php
+      - name: SQLite driver, DELETE with an alias and a JOIN (pagefeather#4881)
+        # php/patch-delete-alias.py on a copy of the pinned driver: each form deletes the matching rows only.
+        run: php runtime/tests/driver-delete-alias-test.php
       - name: The browser installer is refused, and the operator's install is not
         # The real php/wp-config.php on PHP's built-in server. A copy with the gate cut out must RUN the installer.
         run: php runtime/tests/installer-gate-test.php
