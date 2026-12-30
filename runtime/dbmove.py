@@ -23,6 +23,7 @@ at part 1 with "tables or indexes exist".)
 """
 import json
 import os
+import re
 import sys
 import urllib.request
 
@@ -84,18 +85,59 @@ def describe_oversized(line):
             f"Trim this row at the source or import it by hand.")
 
 
+def late_unique(path):
+    """(line number of the last CREATE TABLE, {line number: line} of the UNIQUE indexes after the rows).
+
+    An export made before pagefeather#5135 has every index after the rows, and a child row whose foreign key
+    points at a UNIQUE index is then refused. The whole file is read before the first part is sent, so a
+    line after the end record stops the load with nothing written. Only the index lines are held.
+    """
+    first_row, last_table, late, ended = None, -1, {}, False
+    with open(path, "rb") as f:
+        for i, line in enumerate(f):
+            if not line.strip():
+                continue
+            if ended:
+                sys.exit(f"line {i + 1} comes after the end line: nothing was sent")
+            try:
+                record = json.loads(line)
+                ended = bool(record.get("end"))
+                sql = str(record.get("sql") or "")
+            except (ValueError, AttributeError):
+                continue  # the site refuses the line
+            if re.match(r"CREATE\s+TABLE\b", sql, re.I):
+                last_table = i
+            elif first_row is None and re.match(r"INSERT\s+INTO\b", sql, re.I):
+                first_row = i
+            elif first_row is not None and re.match(r"CREATE\s+UNIQUE\s+INDEX\b", sql, re.I):
+                late[i] = line if line.endswith(b"\n") else line + b"\n"
+    if not late or last_table >= first_row:
+        return -1, {}  # nothing to move, or not the order of an export: send the file as it is
+    return last_table, late
+
+
+def ordered_lines(path):
+    """The lines of the file, UNIQUE indexes before the rows. The file itself is not changed."""
+    after, late = late_unique(path)
+    with open(path, "rb") as f:
+        for i, line in enumerate(f):
+            if i not in late:
+                yield line
+            if i == after:
+                yield from late.values()
+
+
 def parts(path):
     part = []
     size = 0
-    with open(path, "rb") as f:
-        for line in f:
-            if len(line) > PART_BYTES:
-                sys.exit(describe_oversized(line))
-            if size + len(line) > PART_BYTES and part:
-                yield b"".join(part)
-                part, size = [], 0
-            part.append(line)
-            size += len(line)
+    for line in ordered_lines(path):
+        if len(line) > PART_BYTES:
+            sys.exit(describe_oversized(line))
+        if size + len(line) > PART_BYTES and part:
+            yield b"".join(part)
+            part, size = [], 0
+        part.append(line)
+        size += len(line)
     if part:
         yield b"".join(part)
 

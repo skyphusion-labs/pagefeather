@@ -1,5 +1,6 @@
 // `pagefeather worker` (pagefeather#2230): the gates of the adopt1211 threat model, in process, against a stateful stand-in for the
 // Cloudflare API. No network, no account. Every gate has a mutation in mutations-test.mjs that turns the test of it RED.
+import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import fs, { mkdtempSync, mkdirSync, readFileSync, statSync, rmSync, existsSync, writeFileSync, symlinkSync, lstatSync, chmodSync, cpSync } from 'node:fs';
@@ -3321,6 +3322,49 @@ function recoveryMedia(cf, sourceBucket) {
     siteFetchImpl: async (url) => Response.json(url.endsWith('/_dbcounts') ? { rows: {} } : { ok: true, rows: { wp_posts: 1, wp_options: 0, wp_users: 0 } }),
   } });
   ok('#4984 an old backup with rows in the three request-frame tables restores', oldRestore.code === 0, oldRestore.thrown?.message || oldRestore.err);
+  // #5135: an old backup has its UNIQUE indexes after the rows. The restore sends them before the rows; the
+  // backup file is not changed.
+  const fkArchive = join(work, 'old-order-archive');
+  cpSync(archive, fkArchive, { recursive: true });
+  const fkManifest = JSON.parse(readFileSync(join(fkArchive, 'manifest.json'), 'utf8'));
+  const fkLines = readFileSync(join(fkArchive, 'database'), 'utf8').trimEnd().split('\n');
+  const fkEnd = JSON.parse(fkLines.pop());
+  // Tables come before rows in a dump.
+  fkLines.splice(fkLines.findIndex((line) => line.includes('INSERT INTO')), 0, ...[
+    { sql: 'CREATE TABLE wp_par (code TEXT)' },
+    { sql: 'CREATE TABLE wp_chi (code TEXT REFERENCES wp_par (code))' },
+  ].map((line) => JSON.stringify(line)));
+  fkLines.push(...[
+    { sql: 'INSERT INTO "wp_par" ("code") VALUES (?)', params: ['a'] },
+    { sql: 'INSERT INTO "wp_chi" ("code") VALUES (?)', params: ['a'] },
+    { sql: 'CREATE UNIQUE INDEX wp_par__code ON wp_par (code)' },
+  ].map((line) => JSON.stringify(line)));
+  fkEnd.rows += 2;
+  Object.assign(fkManifest.database.counts, { wp_par: 1, wp_chi: 1 });
+  if (fkEnd.counts) Object.assign(fkEnd.counts, { wp_par: 1, wp_chi: 1 });
+  const fkData = Buffer.from([...fkLines, JSON.stringify(fkEnd)].join('\n') + '\n');
+  writeFileSync(join(fkArchive, 'database'), fkData);
+  Object.assign(fkManifest.database, { bytes: fkData.length, sha256: createHash('sha256').update(fkData).digest('hex') });
+  writeFileSync(join(fkArchive, 'manifest.json'), JSON.stringify(fkManifest));
+  let fkSent = '';
+  const fkRestore = await go(['restore', 'old-order', '--from', fkArchive, '--token-file', join(work, 'old-order.token'), '--keep-source'], cf, { extra: {
+    siteFetchImpl: async (url, init) => {
+      if (url.endsWith('/_dbcounts')) return Response.json({ rows: {} });
+      fkSent += init.body;
+      return Response.json({ ok: true, rows: { wp_posts: 1, wp_options: 0, wp_users: 0, wp_par: 1, wp_chi: 1 } });
+    },
+  } });
+  const fkDb = new DatabaseSync(':memory:');
+  let fkError = '';
+  try {
+    for (const line of fkSent.trimEnd().split('\n')) {
+      const r = JSON.parse(line);
+      if (r.sql) fkDb.prepare(r.sql).run(...(r.params || []));
+    }
+  } catch (e) { fkError = e.message; }
+  ok('#5135 an old backup with a foreign key on a UNIQUE index sends the index before the rows, and keeps the file',
+    fkRestore.code === 0 && fkSent && !fkError && fkDb.prepare('SELECT COUNT(*) AS n FROM wp_chi').get().n === 1
+      && readFileSync(join(fkArchive, 'database')).equals(fkData), fkError || fkRestore.thrown?.message || fkRestore.err);
   // #3807: a fresh route returned a 404 on the first import after an empty
   // counts response. The client cannot tell whether the write took effect.
   const attempts = [];

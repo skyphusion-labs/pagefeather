@@ -196,5 +196,51 @@ ok "#4861 the read of a restore answers 503: exit 4, run the same key again ($rr
 pid=$(start ok); U="http://127.0.0.1:$(cat "$T/port")"; rc_rows=$(row_count "$U" t)
 kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 ok "row_count reads /_dbexport (got $rc_rows, want 4 lines)" "$([ "$rc_rows" = 4 ] && echo 1 || echo 0)"
+# #5135: a snapshot made before the dump put UNIQUE indexes first has them after the rows. dbrestore imports
+# them before the rows; the stored object is not changed. SQLite with foreign keys on, one transaction a part.
+python3 -I - "$SNAP" > "$T/order.out" 2>&1 <<'PY'
+import importlib.util, json, sqlite3, sys
+spec = importlib.util.spec_from_file_location("snapshot", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+tables = ["CREATE TABLE wp_par (id INTEGER PRIMARY KEY, code TEXT NOT NULL)",
+          "CREATE TABLE wp_chi (id INTEGER PRIMARY KEY, code TEXT NOT NULL REFERENCES wp_par (code))"]
+rows = [{"sql": 'INSERT INTO "wp_par" ("id","code") VALUES (?,?)', "params": [i, "c%d" % i]} for i in range(20)]
+rows += [{"sql": 'INSERT INTO "wp_chi" ("id","code") VALUES (?,?)', "params": [i, "c%d" % (i % 20)]} for i in range(40)]
+# Many UNIQUE indexes: the parts still obey the limit.
+late = ["CREATE UNIQUE INDEX wp_par__code%d ON wp_par (code)" % i for i in range(200)]
+records = [{"sql": s} for s in tables] + rows + [{"sql": s} for s in late] + [{"end": True, "rows": len(rows)}]
+old = "".join(json.dumps(r) + "\n" for r in records).encode()
+for limit in (1 << 20, 1500):
+    m.s3 = lambda *a, **k: (200, old)
+    real = m.parts_of
+    m.parts_of = lambda body, size=limit: real(body, size)
+    ready = m._restore_load("b", "k")
+    m.parts_of = real
+    body, parts = ready
+    assert body == old, "the stored bytes are what the restore read"
+    assert all(len(p) <= limit for p in parts)
+    db = sqlite3.connect(":memory:", isolation_level=None)
+    db.execute("PRAGMA foreign_keys=ON")
+    for part in parts:
+        db.execute("BEGIN")
+        for line in part.splitlines():
+            r = json.loads(line)
+            if "sql" in r:
+                db.execute(r["sql"], r.get("params", []))
+        db.execute("COMMIT")
+    n = [db.execute(q).fetchone()[0] for q in ("SELECT COUNT(*) FROM wp_par", "SELECT COUNT(*) FROM wp_chi",
+         "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND sql IS NOT NULL")]
+    assert n == [20, 40, 200] and not db.execute("PRAGMA foreign_key_check").fetchall(), n
+    print("loaded", len(parts))
+new = "".join(json.dumps(r) + "\n" for r in [records[0], records[1], {"sql": late[0]}] + rows + [records[-1]]).encode()
+assert m.unique_first(new) == new, "a dump in the new order is sent as it is"
+after = old + (json.dumps({"sql": late[0]}) + "\n").encode()
+m.s3 = lambda *a, **k: (200, after)
+refused = m._restore_load("b", "k")
+assert refused["stage"] == "check" and "end line" in refused["error"], refused
+print("ok")
+PY
+ok "#5135 dbrestore of an old-order snapshot with a foreign key on a UNIQUE index loads, in one part and in more ($(tail -3 "$T/order.out" | tr '\n' ' '))" "$([ "$(tail -1 "$T/order.out")" = ok ] && echo 1 || echo 0)"
 echo "$fails failing case(s)"
 exit $fails

@@ -452,6 +452,29 @@ def dbsnapshot(origin, token, bucket, key):
 PART_BYTES = int(ENV.get("DBIMPORT_PART_BYTES") or 1536 * 1024)
 
 
+def unique_first(body):
+    """The bytes to import: in a dump made before #5135, the UNIQUE indexes after the rows move to
+    after the last CREATE TABLE, because a child row whose foreign key points at one is refused
+    without it. The stored object is not changed. `body` has passed dump_check."""
+    lines = body.splitlines(keepends=True)
+    first_row, last_table, late = None, -1, []
+    for i, line in enumerate(lines):
+        if not line.strip():
+            continue
+        sql = str(json.loads(line).get("sql") or "")
+        if re.match(r"CREATE\s+TABLE\b", sql, re.I):
+            last_table = i
+        elif first_row is None and re.match(r"INSERT\s+INTO\b", sql, re.I):
+            first_row = i
+        elif first_row is not None and re.match(r"CREATE\s+UNIQUE\s+INDEX\b", sql, re.I):
+            late.append(i)
+    if not late or last_table >= first_row:
+        return body  # nothing to move, or not the order of a dump
+    moved = set(late)
+    return b"".join(lines[:last_table + 1] + [lines[i] for i in late]
+                    + [line for i, line in enumerate(lines) if i > last_table and i not in moved])
+
+
 def parts_of(body, limit=PART_BYTES):
     """Split NDJSON into parts of whole lines, each at most `limit` bytes. Raises ValueError on a
     single line over the limit: it could never be sent, and a partial restore must not start."""
@@ -642,7 +665,7 @@ def _restore_load(bucket, key):
     if why:
         return {"ok": False, "stage": "check", "error": why, "next": RESTORE_REFUSED_NEXT}
     try:
-        return body, parts_of(body)
+        return body, parts_of(unique_first(body))
     except ValueError as e:
         return {"ok": False, "stage": "split", "error": str(e)}
 

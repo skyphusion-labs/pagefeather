@@ -314,8 +314,8 @@ export function sqlRun(db, m, params, dbState, stats) {
 	return { reply, rowsWritten };
 }
 // Move a site in or out (DB_IN_DO). The dump is JSON lines: {"sql"} for each
-// table, then {"sql","params"} for each row, then {"sql"} for each index,
-// trigger and view, then {"end":true,"rows":N}. A dump without the end line is
+// table, then {"sql"} for each UNIQUE index, then {"sql","params"} for each row,
+// then {"sql"} for each other index, trigger and view, then {"end":true,"rows":N}. A dump without the end line is
 // incomplete. Tables of SQLite and of Cloudflare (sqlite_*, _cf_*) are left out.
 // Source: the object's SQLite, or ?from=d1 for the DB binding (moving a B site
 // from D1). It runs under the PHP lock, so no PHP request writes meanwhile.
@@ -359,6 +359,10 @@ export async function dumpTo(writer, env, from, dbState, progress = () => true, 
 		const kept = master.rows.filter((r) => !isDumpSkipped(r[3]));
 		const tables = kept.filter((r) => r[0] === 'table');
 		for (const [, , sql] of tables) await line({ sql });
+		// #5135: a foreign key can point at a UNIQUE index that is not the primary key. SQLite needs that index
+		// before the first child row, or it refuses the row ("foreign key mismatch").
+		const early = new Set(kept.filter((r) => r[0] === 'index' && /^CREATE\s+UNIQUE\s+INDEX\b/i.test(r[2])));
+		for (const [, , sql] of early) await line({ sql });
 		let total = 0;
 		for (const [, name] of tables) {
 			for (let off = 0; ; off += DUMP_PAGE) {
@@ -372,7 +376,7 @@ export async function dumpTo(writer, env, from, dbState, progress = () => true, 
 				if (page.rows.length < DUMP_PAGE) break;
 			}
 		}
-		for (const [, , sql] of kept.filter((r) => r[0] !== 'table')) await line({ sql });
+		for (const [, , sql] of kept.filter((r) => r[0] !== 'table' && !early.has(r))) await line({ sql });
 		// #4869: a COUNT of each table, asked for by the backup. It is made under the same lock as the rows above, so it
 		// is of the same copy, and it is not a tally of the lines sent, so a short export does not agree with it.
 		let counts;
