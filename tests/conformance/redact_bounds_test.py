@@ -25,6 +25,20 @@ def ok(name, cond):
     fails += 0 if cond else 1
 
 
+SEEN = {}   # short text of a case of this file -> its one pass with ***, when that pass changed it: for the fixed point check at the end (#4777)
+_REAL = redact.redact_text
+
+
+def _seen(text, *mask):
+    got = _REAL(text, *mask)
+    if not mask and len(text) <= 20000 and got[1]:
+        SEEN[text] = got[0]
+    return got
+
+
+redact.redact_text = _seen
+
+
 def nul(n):
     return "\0" * n
 
@@ -311,6 +325,22 @@ for size in (500, 750, 1000):
         quick("names of %d characters of %r" % (size, unit), rep(name + " "), sizes=((50000, 3),))
 for unit in ("a", "pwd", "token.", "secret-", "_nonce", "wordpress_", "a."):
     quick("400 kB of 1000-character words of %r" % unit, rep((unit * 1000)[:999] + " "), sizes=((400000, 20),))
+
+# ---- one pass is a fixed point (#4777): a secret-named key, a value with / or :, a terminal colour code, name@host ----
+TAIL = "name" + "@" + "host.tld"
+shaped = []
+for key in ("password:", "password: ", "password=", "token:", "secret: ", "api_key=", "admin_password:", '"password":'):
+    for value in ("ab/cdef", "ab:cdef", "ab/cd:ef", "abcdef:", "/abcdef"):
+        for esc in ("\\u001b[39m", "\\u001b[31m\\u001b[1m", "\\x1b[39m", "\x1b[39m", "\\n", ""):
+            for gap in ("", " "):
+                shaped.append((key + value + esc + gap + TAIL, value))
+redact.redact_text = _REAL
+moved = [s for s, _ in shaped if redact.redact_text(redact.redact_text(s)[0]) != (redact.redact_text(s)[0], 0)]
+ok("fixed point: the form of #4777, %d combinations %s" % (len(shaped), moved[:1]), not moved)
+left = [s for s, value in shaped if value in redact.redact_text(s)[0]]
+ok("fixed point: the value of each of these combinations is masked %s" % left[:1], not left)
+moved = [s for s, once in SEEN.items() if redact.redact_text(once) != (once, 0)]
+ok("fixed point: each of the %d masked fixtures of this file %s" % (len(SEEN), moved[:1]), len(SEEN) > 100 and not moved)
 
 print("%d failing case(s)" % fails)
 sys.exit(1 if fails else 0)

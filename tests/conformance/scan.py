@@ -8,12 +8,15 @@
                  a --need variable that is unset or empty is a STOP (exit 2): a run with no creds would ship with the scan "clean"
 
 A finding is one of: a file that is not an allowlisted text file (.log .json .txt); a known secret value in any of
-its encodings (redact.encodings); or a credential shape that redact.py would still change. The report names the file
+its encodings (redact.encodings); or a credential shape that redact.py would still change. A repeats-<arm>.json file
+holds test names in the escaped form of failure_rows.encode_name, so each of its names is also decoded and searched in
+the same two ways (#4770); a file whose names cannot all be decoded is a finding too. The report names the file
 and the class, never a value. A scan that found nothing proves nothing until its control has FOUND a planted canary
 of every class in the same run: `check` runs that control first and exits 3 if any canary is missed, or if the clean
 file is flagged. gather masks the values of secret-named keys (PASS, SECRET, TOKEN, KEY, PW) of env files, plus every
 line of a lines file, plus named env vars; a secret-named value shorter than 6 characters stops it (exit 2).
 """
+import json
 import os
 import re
 import secrets
@@ -27,6 +30,23 @@ import redact
 
 SECRET_NAME = re.compile(r"(?i)pass|secret|token|key|pw")
 SKIP_NAME = re.compile(r"(?i)account_id")
+REPEATS_FILE = re.compile(r"repeats-.*\.json\Z", re.DOTALL)
+
+
+def decoded_names(text):
+    """The plain test names of a repeats file, or None when the file or one of its names cannot be read. Never a partial list."""
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ci"))
+        try:
+            import failure_rows   # here, not at the top: only a repeats file needs it
+        finally:
+            sys.path.pop(0)
+        names = [e["name"] for e in json.loads(text)["names"]]
+        if not all(failure_rows.valid_name(n) for n in names):
+            return None
+        return [failure_rows.decode_name(n) for n in names]
+    except (ImportError, ValueError, KeyError, TypeError, RecursionError):
+        return None
 
 
 def scan_file(path, forms, patterns=True):
@@ -35,9 +55,19 @@ def scan_file(path, forms, patterns=True):
     if not redact.allowed(path):
         return ["not-allowlisted"]
     text = open(path, "rb").read().decode("utf-8", "surrogateescape")
-    if forms and redact.mask_values(text, forms)[1]:
+    texts, parts = [text], [text]
+    if REPEATS_FILE.match(os.path.basename(path)):
+        names = decoded_names(text)
+        if names is None:
+            out.append("name-not-decoded")
+        else:
+            texts += names
+            # the patterns read each part of a name alone, as redact.py reads the report: one title on each line. A value can hold " > ", so the
+            # known values are searched in the whole name.
+            parts += [part for name in names for part in name.split(" > ")]
+    if forms and any(redact.mask_values(t, forms)[1] for t in texts):
         out.append("known-value")
-    if patterns and redact.redact_text(text)[1]:
+    if patterns and any(redact.redact_text(t)[1] for t in parts):
         out.append("credential-shape")
     return out
 
@@ -74,7 +104,7 @@ def control():
         forms = redact.all_forms([v])
         d = os.path.join(base, "tree")
         os.mkdir(d)
-        import base64, json, urllib.parse
+        import base64, urllib.parse
         plant = {
             "value-raw.log": "noise %s noise\n" % v,
             "value-urlenc.log": "noise %s noise\n" % urllib.parse.quote(v, safe=""),
