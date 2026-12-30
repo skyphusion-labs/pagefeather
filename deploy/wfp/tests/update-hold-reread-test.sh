@@ -25,7 +25,7 @@ ev() { # ev <point>: at HOLD_ON, the other command records its hold (or breaks t
 __stub() {
   echo "$*" >> "$CALLS"
   case "$1" in
-    site_vars) REC_HOST=h.example.test; REC_CD=""; REC_KIND=b-dosql; REC_VARS=(-var "data_hold=$(cat "$D/state")"); return 0 ;;
+    site_vars) REC_HOST=h.example.test; REC_CD=""; REC_KIND=${KIND_T:-b-dosql}; REC_HD_ID=""; REC_VARS=(-var "data_hold=$(cat "$D/state")"); return 0 ;;
     tfr) case "$*" in
         "tfr site output -raw spike_token") echo tok ;;
         "tfr site output -raw r2_endpoint") echo ep ;;
@@ -43,7 +43,7 @@ __stub() {
     save_rollback_tree) echo old-build ;;
     rollback_deploy_dir|search_on) return 1 ;;
     wait_build) ev verify; return "${VERIFY_RC:-0}" ;;
-    build_dosql) ev build; mkdir -p "$APP/build"; echo 'export default "new-build";' > "$APP/build/build-id.js"; return 0 ;;
+    build_dosql|build_a) ev build; mkdir -p "$APP/build"; echo 'export default "new-build";' > "$APP/build/build-id.js"; return 0 ;;
     *) return 0 ;;
   esac
 }
@@ -64,6 +64,8 @@ with open(os.environ["CALLS"], "a") as f:
 if sys.argv[1] == "dbrestore" and os.environ.get("HOLD_ON") == "dbrestore":
     with open(os.path.join(d, "map"), "w") as f:
         f.write("other-snap\n")
+if sys.argv[1] == "dbrestore":
+    sys.exit(int(os.environ.get("DBRESTORE_RC", "0")))
 PY
 # run [VAR=value ...]: one update of site shop. START_STATE is the state hold the run starts with.
 run() {
@@ -113,5 +115,17 @@ run VERIFY_RC=1 HOLD_ON=rbupload
 ok "a hold before the rollback record apply: that apply does not run (rc $RC)" "$([ "$(n '^upload$')" = 2 ] && [ "$(n '^tfr site apply')" = 1 ] && [ "$(says 'update STOPPED before the rollback record apply')" = 1 ] && [ "$RC" != 0 ] && echo 1 || echo 0)"
 run VERIFY_RC=1
 ok "control: a rollback with no hold restores, re-deploys and applies (rc $RC)" "$([ "$(n '^snapshot dbrestore')" = 1 ] && [ "$(n '^upload$')" = 2 ] && [ "$(n '^tfr site apply')" = 2 ] && [ "$(says STOPPED)" = 0 ] && echo 1 || echo 0)"
+run VERIFY_RC=1 DBRESTORE_RC=1
+ok "control: a failed data restore with no other hold records its own: third apply (rc $RC)" "$([ "$RC" = 3 ] && [ "$(n '^tfr site apply')" = 3 ] && [ "$(says STOPPED)" = 0 ] && echo 1 || echo 0)"
+held() { [ "$RC" = 3 ] && [ "$(n '^tfr site apply')" = 1 ] && [ "$(says 'update STOPPED before the hold record apply')" = 1 ] && [ "$(says 'is NOT recorded')" = 1 ] && [ "$(says 'the hold is recorded')" = 0 ] && echo 1 || echo 0; }
+run VERIFY_RC=1 DBRESTORE_RC=1 HOLD_ON=dbrestore
+ok "a hold set during a failed data restore is not replaced: no hold record apply, exit 3 (rc $RC)" "$(held)"
+ok "...both keys are printed" "$([ "$(n "^print_restore_help shop .* other-snap")" -ge 1 ] && [ "$(says 'bkt/_snapshots/')" = 1 ] && [ "$(says 'site restore shop ')" = 1 ] && echo 1 || echo 0)"
+run VERIFY_RC=1 DBRESTORE_RC=1 HOLD_ON=rbupload HOLD_IN=unread
+ok "the hold cannot be read after a failed data restore: no hold record apply (rc $RC)" "$(held)"
+run KIND_T=a
+ok "control: a kind a update with no hold uploads once and applies once (rc $RC)" "$([ "$RC" = 0 ] && [ "$(n '^upload$')" = 1 ] && [ "$(n '^tfr site apply')" = 1 ] && [ "$(says STOPPED)" = 0 ] && echo 1 || echo 0)"
+run KIND_T=a HOLD_ON=build
+ok "a kind a update also stops on a hold set before the upload (rc $RC)" "$(stopped 2 0 0 'before the upload')"
 echo "$fails failing check(s)"
 exit "$fails"

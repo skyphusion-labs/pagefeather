@@ -161,16 +161,15 @@ update_one() {
 # #5089: the hold is read again right before each step of an update that changes the site: a restore from another host, or the
 # dashboard, can set it after the first read, and an apply with the values of the start would clear it. It stops when the site
 # map holds anything, when the state no longer holds what this run read at its start, or when a record does not read.
-# update_hold_same <kind> <where>: 0 go on, 1 stop (said here).
+# Both kinds of site record the hold in the same two places. update_hold_same <where>: 0 go on, 1 stop (said here).
 update_hold_same() {
   local map state start
-  [ "$1" = b-dosql ] || return 0
   start=$(printf ' %s' "${REC_VARS[*]}" | sed -n 's/.* data_hold=\([^ ]*\).*/\1/p')  # the hold site_vars carried
   if ! map=$(entry_data_hold "$s") || ! state=$(site_read output -raw data_hold || { [ $? = 3 ]; }); then
-    echo "site $s: update STOPPED $2: the recovery hold could not be read again" >&2; return 1
+    echo "site $s: update STOPPED $1: the recovery hold could not be read again" >&2; return 1
   fi
   [ -n "$map" ] || [ "$state" != "$start" ] || return 0
-  echo "site $s: update STOPPED $2: the recovery hold changed while this update ran (site map ${map:-none}, Terraform state ${state:-none})" >&2
+  echo "site $s: update STOPPED $1: the recovery hold changed while this update ran (site map ${map:-none}, Terraform state ${state:-none})" >&2
   [ -z "${map:-$state}" ] || print_restore_help "$s" "$ORIGIN" "$bucket" "${map:-$state}"
   return 1
 }
@@ -325,7 +324,7 @@ update_one_inner() {
   # changes nothing else.
   if ! tfr site output -raw snapshot_token >/dev/null 2>&1; then
     echo "site $s: the workspace has no snapshot token yet (#533): apply it with the recorded build and config hash"
-    update_hold_same "$SITE_KIND" "before the snapshot token apply; nothing was uploaded" || { [ -n "$SAVED" ] && rm -rf "$SAVED"; return 2; }
+    update_hold_same "before the snapshot token apply; nothing was uploaded" || { [ -n "$SAVED" ] && rm -rf "$SAVED"; return 2; }
     tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=${rollback:-unknown}" -var "config_hash=$live_hash" >/dev/null \
       && tfr site output -raw snapshot_token >/dev/null 2>&1 \
       || { echo "site $s: the snapshot token could not be made; nothing was uploaded" >&2; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
@@ -361,7 +360,7 @@ update_one_inner() {
   # #569: a remote build is never uploaded without its ASSETS binding and /_pf/ first.
   remote_assets_check "$CONF" "$APP" || { echo "site $s: update refused; nothing was uploaded" >&2; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 2; }
   bundle_size_check || { rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
-  update_hold_same "$SITE_KIND" "before the upload; nothing was uploaded" || { rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 2; }
+  update_hold_same "before the upload; nothing was uploaded" || { rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 2; }
   # A failed upload changed nothing live; the log is read BEFORE the work dir goes.
   (cd "$APP" && "$WR" deploy --config "$CONF" --dispatch-namespace "$NAMESPACE" --secrets-file "$W/sec.json") > "$W/up.log" 2>&1 || { echo "site $s: upload failed:" >&2; tail -20 "$W/up.log" >&2; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
   rm -rf "$W"
@@ -369,7 +368,7 @@ update_one_inner() {
   # and logins. wrangler cannot set the redaction, so it is set here and read back, or the logs are
   # turned OFF and the update fails (lib.sh obs_redact_site, fail closed, #639).
   obs_redact_site "$NAMESPACE" "site-$s" "$CONF" || { echo "site $s: UPLOADED, but the query-string redaction did NOT read back, so its logs are now OFF (or could not be turned off: read the line above); the update fails" >&2; ok=0; }
-  update_hold_same "$SITE_KIND" "after the upload: build $new is live, the site map entry does not record it, and nothing was rolled back" || { [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
+  update_hold_same "after the upload: build $new is live, the site map entry does not record it, and nothing was rolled back" || { [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
   tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$new" -var "config_hash=$new_hash" >/dev/null || { echo "site $s: the site map entry did not record build $new" >&2; ok=0; }
   echo "site $s: verify the new build is live"
   # #1502: kind a PHP runs in the user Worker. wait_build polls the b-dosql object.
@@ -432,7 +431,7 @@ update_one_inner() {
   else
   echo "site $s: ROLLING BACK to $rollback. NOTE: a rollback drops any write made between the snapshot and now." >&2
   fi
-  update_hold_same "$SITE_KIND" "before the rollback: no data was restored and no code was re-deployed" || { [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
+  update_hold_same "before the rollback: no data was restored and no code was re-deployed" || { [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
   local restore_failed=0 restore_unsent=0 restore_rc=0 rb_left=0 data_note="The database was not changed."
   if [ -n "$snap_key" ]; then
     WFP_S3_ENDPOINT="$EP" SPIKE_TOKEN="$TOK" python3 -I "${WFP_SNAPSHOT:-$WFP/snapshot.py}" dbrestore "$ORIGIN" "$bucket" "$snap_key" \
@@ -470,7 +469,7 @@ update_one_inner() {
     python3 -I "$WFP/site_settings.py" rollback-conf "$CONF" "$WDIR/settings.json" "$SAVED/wrangler.rollback.toml" || rb_left=1
     local W2; W2=$(mktemp -d)
     # #569: the rollback tree is a build too: a remote one needs its assets in this config.
-    if ! update_hold_same "$SITE_KIND" "before the rollback upload: the old code was not re-deployed"; then
+    if ! update_hold_same "before the rollback upload: the old code was not re-deployed"; then
       :
     elif ! remote_assets_check "$SAVED/wrangler.rollback.toml" "$SAVED"; then
       echo "site $s: the rollback was REFUSED: its build and this config do not fit (remote_assets_check above); deploy the old build by hand" >&2
@@ -478,7 +477,7 @@ update_one_inner() {
       echo "site $s: re-deployed ${live_build:-unknown}"
       # #639: a re-upload needs the redaction set again, by the config it uploaded.
       obs_redact_site "$NAMESPACE" "site-$s" "$SAVED/wrangler.rollback.toml" || echo "site $s: the rollback is live, but its query-string redaction did NOT read back, so its logs are now OFF (or could not be turned off: read the line above)" >&2
-      if update_hold_same "$SITE_KIND" "before the rollback record apply: the site map entry does not record build $live_build"; then
+      if update_hold_same "before the rollback record apply: the site map entry does not record build $live_build"; then
         tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$live_build" -var "config_hash=$live_hash" >/dev/null || echo "site $s: the site map entry did not record the rollback build $live_build" >&2
       fi
       if [ "$SITE_KIND" = a ]; then
@@ -506,12 +505,18 @@ update_one_inner() {
     # #515: the database holds only the parts before the failed one. Hold the site.
     echo "site $s: DATA RESTORE FAILED: the database is PARTIAL." >&2
     local hold_build hold_hash hold_readback
+    # #5089: a hold that another host set during this restore is not replaced by this one.
+    if ! update_hold_same "before the hold record apply: that apply did not run"; then
+      echo "site $s: data_hold=$snap_key is NOT recorded. Do NOT run site update on $s before a restore. Read the hold before you choose a key." >&2
+      echo "  this run's snapshot, from before the update: $bucket/_snapshots/$snap_key (deploy/wfp/site restore $s $snap_key)" >&2
+      return 3
+    fi
     if hold_build=$(entry_build "$s") && hold_hash=$(entry_config_hash "$s") \
       && tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$hold_build" -var "config_hash=$hold_hash" -var "data_hold=$snap_key" >/dev/null \
       && hold_readback=$(entry_data_hold "$s") && [ "$hold_readback" = "$snap_key" ]; then
       echo "site $s: the hold is recorded (data_hold=$snap_key, read back)" >&2
     else
-      echo "site $s: the hold could NOT be recorded in the site map entry: do NOT run site update on $s before the restore" >&2
+      echo "site $s: the hold is NOT confirmed in the site map entry (the apply or the read back failed): do NOT run site update on $s before the restore" >&2
     fi
     print_restore_help "$s" "$ORIGIN" "$bucket" "$snap_key"
     return 3

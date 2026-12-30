@@ -154,7 +154,7 @@ export AWS_ACCESS_KEY_ID=$tid AWS_SECRET_ACCESS_KEY; AWS_SECRET_ACCESS_KEY=$(pri
 ACCOUNT_ID=$CLOUDFLARE_ACCOUNT_ID; export ACCOUNT_ID WFP_STATE=r2
 pg_guard_wfp || { log "CHECK: the harness guard refused the account or the site map (production is never a test target): STOP"; exit 23; }
 SUB=$(cfapi workers/subdomain | jq -r .result.subdomain); [ -n "$SUB" ] && [ "$SUB" != null ] || { log "no workers subdomain"; exit 15; }
-tf_out() { ( . deploy/wfp/lib.sh && tfr site init -input=false >/dev/null && tfr site workspace select "$1" >/dev/null && tfr site output -raw "$2" ); }
+tf_out() { ( . deploy/wfp/lib.sh && tfr site init -input=false >/dev/null && tfr site workspace select "$1" >/dev/null && SITE_TF_WORKSPACE=$1 tfr site output -raw "$2" ); }
 # BEGIN tfsecrets
 # #1696 M1 (and M8): a failed or EMPTY read of one of a site's five terraform secrets is a failure, never a skipped value (the old tfadd turned it into "" and went on, so the output could ship with
 # that secret out of the mask). tfadd returns 1 on it. tf_secrets tries all five (the others are still masked) and returns 1 when any failed. tf_final is the finalize rule: the site this job

@@ -47,10 +47,10 @@ done
 try a local 'tfr shared version'
 ok "WFP_STATE=local is the same as unset: exit 2, zero terraform calls (rc $RC, calls $(tfcalls))" "$([ "$RC" = 2 ] && [ "$(tfcalls)" = 0 ] && echo 1 || echo 0)"
 # the site root has its own file: a stale override on the OTHER root does not refuse a root that has none, and refuses its own
-try a "" 'tfr site version'
+try a "" 'SITE_TF_WORKSPACE=one tfr site version'
 ok "control: no override in the site root: tfr site runs (rc $RC, calls $(tfcalls))" "$([ "$RC" = 0 ] && [ "$(tfcalls)" = 1 ] && echo 1 || echo 0)"
 printf '%s\n' "$PLANTED" > "$T/a/wfp/terraform/site/backend_override.tf"
-try a "" 'tfr site version'
+try a "" 'SITE_TF_WORKSPACE=one tfr site version'
 ok "an override in the site root refuses the site root (rc $RC, calls $(tfcalls))" "$([ "$RC" = 2 ] && [ "$(tfcalls)" = 0 ] && printf '%s' "$OUT" | grep -q "terraform/site/backend_override.tf" && echo 1 || echo 0)"
 # a link, even a dangling one, is refused as well
 mkcopy b

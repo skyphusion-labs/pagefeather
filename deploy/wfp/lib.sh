@@ -2283,6 +2283,11 @@ tfr() {
   # #5089: one clone has ONE selected-workspace file, so a second command moves it under the first. A data command of the site
   # root names its workspace (SITE_TF_WORKSPACE) for that one call. TF_WORKSPACE is never exported: the shared root has no such
   # workspace (its outputs read empty), and "workspace" and "init" must see the real selection.
+  # A data command of the site root with no workspace named would take the selected one, which another command can move.
+  if [ "$r" = site ] && [ -z "${SITE_TF_WORKSPACE:-}" ] && [ "${1:-}" != workspace ]; then
+    echo "tfr site ${1:-}: no workspace named (SITE_TF_WORKSPACE is empty); terraform did not run" >&2
+    return 2
+  fi
   tfr_backend "$r" || return $?
   (cd "$WFP/terraform/$r" || exit 1
    if [ "$r" = site ] && [ "${1:-}" != workspace ] && [ -n "${SITE_TF_WORKSPACE:-}" ]; then TF_WORKSPACE=$SITE_TF_WORKSPACE terraform "$@"
@@ -2312,7 +2317,7 @@ except BlockingIOError: sys.exit(75)' || rc=$?
   [ "$rc" != 0 ] || return 0
   exec 9>&-
   [ "$rc" = 75 ] || { echo "site $1: the site lock could not be taken; nothing was changed" >&2; return 1; }
-  echo "site $1: another command is changing this site (lock $path). Run this one again when it ends; nothing was changed" >&2
+  echo "site $1: another command is changing this site (lock $path; lsof $path shows the process that holds it). Run this one again when it ends; nothing was changed" >&2
   return 2
 }
 site_unlock() { exec 9>&-; }

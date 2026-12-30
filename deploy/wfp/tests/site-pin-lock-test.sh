@@ -172,6 +172,7 @@ ok "every call of the shared root ran in its default workspace" "$(! grep -E '^s
 reset; start_blocked
 run site restore one
 ok "a second command of the SAME site is refused at once (rc $RC)" "$(refused)"
+ok "...the message says how to find the holder" "$(says 'lsof ')"
 run site schedule one
 ok "...schedule of that site too (rc $RC)" "$(refused)"
 run site.sh up one
@@ -199,6 +200,13 @@ ok "a TF_WORKSPACE in the operator's environment does not move the command (rc $
 got=$(env -i "${ENVV[@]}" TF_WORKSPACE=two bash -c '. "$1"; SITE_TF_WORKSPACE=one; [ "$(tfr site output -raw name)" = one ] || exit 1
   access_gate_env shop.example.com || exit 1; printf "%s:%s" "${ACCESS_AUD:-}" "${ACCESS_TEAM:-}"' _ "$T/root/deploy/wfp/lib.sh" 2>&1)
 ok "with a site workspace named, a covered site still gets ACCESS_AUD and ACCESS_TEAM ($got)" "$([ "$got" = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:myteam' ] && echo 1 || echo 0)"
+
+# A data command of the site root with no workspace named would use the selected one: refused, terraform does not run.
+reset
+got=$(env -i "${ENVV[@]}" bash -c '. "$1"; tfr site output -raw name; echo "rc=$?"; tfr site apply -auto-approve; echo "rc=$?"
+  tfr site workspace list >/dev/null; echo "ws=$?"' _ "$T/root/deploy/wfp/lib.sh" 2>&1)
+ok "an unnamed output and apply are refused (rc 2 each); workspace list still runs" "$([ "$(grep -c '^rc=2$' <<<"$got")" = 2 ] && [ "$(grep -c 'no workspace named' <<<"$got")" = 2 ] && grep -qx 'ws=0' <<<"$got" && echo 1 || echo 0)"
+ok "...and neither reached terraform" "$(! grep -qE '^site [a-z]+ (output|apply)' "$T/tf.log" && echo 1 || echo 0)"
 
 # site remove runs site.sh down as a child, which must not wait for its parent; the workspace is gone after it and stays gone.
 reset

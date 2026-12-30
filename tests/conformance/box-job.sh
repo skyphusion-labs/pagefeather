@@ -223,7 +223,7 @@ tf_out() {  # tf_out <site> <output>: approach A keeps its state in deploy/terra
   if standalone; then
     ( cd "$PFD" && export NAME=$1 DEPLOY_STATE=r2 STATE_BUCKET=${STATE_BUCKET_NAME:-wp-on-cf-tfstate} STATE_ENDPOINT="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" && . deploy/tf-backend.sh && site_state deploy/terraform >/dev/null && cd deploy/terraform && terraform output -raw "$2" )
   else
-    ( cd "$PFD" && . deploy/wfp/lib.sh && tfr site init -input=false >/dev/null && tfr site workspace select "$1" >/dev/null && tfr site output -raw "$2" )
+    ( cd "$PFD" && . deploy/wfp/lib.sh && tfr site init -input=false >/dev/null && tfr site workspace select "$1" >/dev/null && SITE_TF_WORKSPACE=$1 tfr site output -raw "$2" )
   fi
 }
 cred() { grep -E "^(export )?$1=" "$ROOT/creds.env" 2>/dev/null | head -1 | cut -d= -f2- | sed "s/^['\"]//; s/['\"]\$//"; }

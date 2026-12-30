@@ -122,6 +122,7 @@ esac
 case "$SOURCE" in
 wfp)
   tfr site init -input=false >/dev/null; tfr site workspace select "$s" >/dev/null
+  SITE_TF_WORKSPACE=$s  # #5089: every data read below names the workspace
   HOST=$(tfr site output -raw hostname); O="https://$HOST"
   KIND=$(tfr site output -raw kind 2>/dev/null || echo b-dosql)
   case "$KIND" in a|b-dosql) ;; *) KIND=b-dosql ;; esac

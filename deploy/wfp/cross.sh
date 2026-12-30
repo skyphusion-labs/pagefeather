@@ -52,7 +52,7 @@ cleanup_probes() {
 }
 trap 'cleanup_probes; rm -rf "$W"' EXIT
 mkdir -p "$GEN"
-site_out() { (cd "$WFP/terraform/site" && terraform workspace select "$1" >/dev/null && terraform output -raw "$2"); }
+site_out() { (cd "$WFP/terraform/site" && terraform workspace select "$1" >/dev/null && TF_WORKSPACE=$1 terraform output -raw "$2"); }
 
 # cross-a with one's bindings and secrets; cross-b with two's. The entry lets
 # the dispatcher apply the limits (A is called with small cpuMs and subRequests).

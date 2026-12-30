@@ -31,7 +31,7 @@ a_state_ready() (
   . deploy/wfp/lib.sh &&
     tfr_init site -input=false >/dev/null &&
     tfr site workspace select "$SITE" >/dev/null &&
-    tfr site output -raw spike_token >/dev/null
+    SITE_TF_WORKSPACE=$SITE tfr site output -raw spike_token >/dev/null
 )
 sqlcnf() {  # the database password goes through a 0600 defaults file in $RT, never argv; the trap removes $RT
   [ -f "$A_MYSQL_ENV" ] || { log "CHECK: no A_MYSQL_ENV file"; return 1; }
