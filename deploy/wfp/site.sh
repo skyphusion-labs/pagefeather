@@ -115,6 +115,28 @@ up_hold_check() {
 }
 [ "$cmd" != up ] || up_hold_check
 
+# #5141: an up over a site that was applied before keeps what its workspace records (hostname, Custom Domain, zone, kind,
+# Hyperdrive id: lib.sh site_vars), as update, import, remove and down do. A computed hostname would re-key the site map
+# entry and move the Custom Domain. A run that asks for a different phase or kind is refused. A workspace with no recorded
+# hostname (a new site, or a first apply that failed) keeps this run's values.
+up_refuse() { echo "site.sh up $s: REFUSED: $1. Nothing was changed." >&2; exit 2; }
+up_recorded() {
+  local l rec
+  l=$(list_sites) || up_refuse "the workspace list could not be read"
+  grep -qx "$s" <<<"$l" || return 0
+  SITE_TF_WORKSPACE=$s
+  tfr site workspace select "$s" >/dev/null || up_refuse "the site's workspace could not be selected"
+  rec=$(site_recorded) || exit 1
+  [ -n "$rec" ] || return 0
+  site_vars "$s" "$SUB" "$KV_ID" || exit 1
+  [ "$REC_CD" = true ] || [ "${WFP_CUSTOM_DOMAIN:-0}" != 1 ] || up_refuse "the site is recorded on $REC_HOST with no Custom Domain, and this run has WFP_CUSTOM_DOMAIN=1; up does not move a site (run it without WFP_CUSTOM_DOMAIN)"
+  [ "$REC_KIND" != a ] || [ "$SITE_KIND" = a ] || up_refuse "the site is recorded as kind a, and up deploys kind b-dosql over it (use deploy/wfp/site update $s)"
+  [ "$REC_KIND" = a ] || [ "$SITE_KIND" != a ] || up_refuse "the site is recorded as kind b-dosql, and this run has SITE_KIND=a"
+  HOST=$REC_HOST; ORIGIN="https://$HOST"; CD=$REC_CD; VARS=("${REC_VARS[@]}")
+  if [ "$CD" = true ]; then WFP_CUSTOM_DOMAIN=1; else WFP_CUSTOM_DOMAIN=0; fi
+}
+[ "$cmd" != up ] || up_recorded
+
 # down: an existing site's workspace records its hostname, Custom Domain and
 # zone (lib.sh site_vars); those win, so a remove of a site on its own apex
 # detaches and deletes exactly what it has.

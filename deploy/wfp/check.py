@@ -74,9 +74,15 @@ def api(path):
     return st, json.loads(b) if b.startswith("{") else {}
 
 
+RECORDED_HOSTS = {}  # site -> the hostname its workspace records (#5141), from SITES_FILE
+
+
 def origin(s):
-    # Phase B: the site answers on its Custom Domain; phase A: its workers.dev
-    # dispatcher. The site map key is this same hostname in both phases.
+    # The recorded hostname wins (up keeps an existing site's own). Else phase B:
+    # the Custom Domain; phase A: its workers.dev dispatcher. The site map key is
+    # this same hostname in both phases.
+    if RECORDED_HOSTS.get(s):
+        return "https://" + RECORDED_HOSTS[s]
     return "https://%s.%s" % (s, WFP_SUBDOMAIN) if PHASE_B else "https://wp-%s.%s.workers.dev" % (s, SUB)
 
 
@@ -149,6 +155,7 @@ def main():
         print("check.py: " + err + ". No request was made.", file=sys.stderr)
         sys.exit(2)
     sites = [json.loads(l) for l in open(os.environ["SITES_FILE"]) if l.strip()]
+    RECORDED_HOSTS.update({x["site"]: x.get("host", "") for x in sites})
     out = {"utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "namespace": os.environ["NAMESPACE"], "sites": [s["site"] for s in sites]}
     bad = []
 
