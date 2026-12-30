@@ -527,7 +527,7 @@ The report gives `N of 5 repeats passed` for each first failure with a count. Wh
 | `no-entry` | the file has no entry for this name | open an issue with the run id |
 | `bad-count` | the entry does not have 5 runs and 0 to 5 passes | open an issue with the run id |
 
-When the committed summary file is over its size cap, it has no repeat lines, so it cannot show why a name reads `same error` or `another error`. Each arm of a verdict now has an `errors` list, so a `results-pr` job of this code refuses a verdict that an older COLLECT made.
+When the committed summary file is over its size cap, some sections of it have no repeat lines, so for those it cannot show why a name reads `same error` or `another error`. Each arm of a verdict now has an `errors` list, so a `results-pr` job of this code refuses a verdict that an older COLLECT made.
 
 The report also gives the recording setting of each suite arm run: `on`, `off`, or `unknown` when the box line is absent, has another shape or gives two words.
 
