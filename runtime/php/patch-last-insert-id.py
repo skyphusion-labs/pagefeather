@@ -1,0 +1,45 @@
+# Build-time patch of the pinned SQLite driver (pagefeather#5091). build.sh runs it on the driver it ships.
+#
+# The driver had no LAST_INSERT_ID(), so WooCommerce refused each QR login for its mobile app. The
+# code is in driver-last-insert-id.php; this file puts it into the driver class.
+import io, os, sys
+
+eng = sys.argv[1]
+s = io.open(eng, encoding="utf-8").read()
+methods = io.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "driver-last-insert-id.php"), encoding="utf-8").read()
+if methods.count("// BEGIN\n") != 1:
+    sys.exit("patch-last-insert-id: driver-last-insert-id.php needs one BEGIN line")
+methods = methods.split("// BEGIN\n")[1]
+
+
+def swap(old, new):
+    global s
+    if s.count(old) != 1:
+        sys.exit("patch-last-insert-id: the driver text changed (%d, not 1, of %r)" % (s.count(old), old[:80]))
+    s = s.replace(old, new)
+
+
+# The wrappers in the methods file take the names of the two statement methods.
+for name in ("insert_or_replace", "update"):
+    swap(
+        "private function execute_%s_statement( WP_Parser_Node $node ): void {" % name,
+        "private function execute_%s_statement_mysql( WP_Parser_Node $node ): void {" % name,
+    )
+swap(
+    "$query = implode( ' ', $parts );\n\n\t\t/*\n\t\t * Handle ON CONFLICT",
+    "$query = implode( ' ', $parts ) . $this->statement_suffix;\n\n\t\t/*\n\t\t * Handle ON CONFLICT",
+)
+swap(
+    "$query = implode( ' ', array_filter( $parts ) );\n\n\t\t$this->last_result_statement",
+    "$query = implode( ' ', array_filter( $parts ) ) . $this->statement_suffix;\n\n\t\t$this->last_result_statement",
+)
+swap(
+    "\t\tswitch ( $name ) {\n\t\t\tcase 'RAND':\n",
+    "\t\tswitch ( $name ) {\n\t\t\tcase 'LAST_INSERT_ID':\n\t\t\t\treturn $this->translate_last_insert_id( $node, $args );\n\t\t\tcase 'RAND':\n",
+)
+swap(
+    "\t/**\n\t * Clear the state of the driver.\n",
+    methods + "\t/**\n\t * Clear the state of the driver.\n",
+)
+io.open(eng, "w", encoding="utf-8").write(s)
+print("patch-last-insert-id: applied")

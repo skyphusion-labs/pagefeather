@@ -155,6 +155,8 @@ python3 php/patch-ast-cache.py "$wp/wp-content/plugins/sqlite-database-integrati
 python3 php/patch-delete-alias.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # #5066: an upsert that changes nothing answers 0 rows and no insert id, as MySQL does.
 python3 php/patch-upsert-noop.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# pagefeather#5091: LAST_INSERT_ID() and the upsert and counter forms of LAST_INSERT_ID(expr).
+python3 php/patch-last-insert-id.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 fi
 cp php/wp-config.php "$wp/"
 
