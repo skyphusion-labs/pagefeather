@@ -91,7 +91,8 @@ export async function mysqlQuery(env, m) {
 		if (answered) return { ok: false, error, errno: e && e.errno, answered };
 		// #4879: as mysql-lean-bridge.js. mysql2 refuses a statement on a closed connection and does not send it.
 		const closed = /connection is in closed state/i.test(error);
-		const nothing = !sent || closed || (clean && isCommit(sql)) ? { savedNothing: true } : {};
+		// #5064, #5127: there was no connection, or it was closed. A flag says so, and the request fails as a platform failure.
+		const nothing = { ...(!sent || closed || (clean && isCommit(sql)) ? { savedNothing: true } : {}), ...(!sent || closed ? { noConnection: true } : {}) };
 		if (sent && !(e && e.timedOut) && !serverAnswered(e) && !isConnectionFault(error) && !closed) {
 			console.log(JSON.stringify({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'not-retried', reason: 'unlisted-error', error: error.slice(0, 120) }));
 			return { ok: false, error: UNANSWERED_ERROR, errno: UNANSWERED_ERRNO, ...nothing };

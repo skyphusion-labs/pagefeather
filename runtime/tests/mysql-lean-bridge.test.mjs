@@ -1442,7 +1442,8 @@ function fakeMysql(steps, connectError) {
 	const seen = { connects: 0, sent: [] };
 	globalThis.__leanSocket = () => {
 		seen.connects++;
-		if (connectError) throw new Error(connectError);
+		const refused = typeof connectError === 'function' ? connectError(seen.connects) : connectError;
+		if (refused) throw new Error(refused);
 		let out;
 		let login = true;
 		return {
@@ -1568,9 +1569,25 @@ live('#4879 a failure before the statement went out is not an unknown write', as
 	for (const text of UNLISTED) {
 		const seen = fakeMysql([], text);
 		const r = await requestOf(t, [W]);
-		assert.notEqual(r.loss, 'unknown', text);
+		assert.deepEqual([r.status, r.loss], [503, 'none'], text);
 		assert.equal(seen.sent.length, 0);
 	}
+});
+// #5064: no connection is known by the bridge's flag, so a text that no list knows does not answer PHP's 200.
+live('#5064 a failed connect with an unlisted text answers 503', async (t) => {
+	for (const text of UNLISTED) {
+		const seen = fakeMysql([], text);
+		const r = await requestOf(t, [R, W]);
+		assert.deepEqual([r.status, r.loss, r.retry, seen.sent.length], [503, 'none', null, 0], text);
+		assert.equal(r.replies[1].error, text);
+	}
+});
+live('#5064 the reconnect of a lost read fails and a later write is saved: 500 unknown', async (t) => {
+	// Connects 2 and 3 are the two tries of the retry. The write connects again.
+	const seen = fakeMysql([{ lost: 'Network connection lost.' }], (n) => (n === 2 || n === 3 ? 'ETIMEDOUT' : undefined));
+	const r = await requestOf(t, [R, W]);
+	assert.deepEqual([r.status, r.loss, r.replies.map((x) => x.ok)], [500, 'unknown', [false, true]]);
+	assert.deepEqual(seen.sent, [R, W]);
 });
 
 // The mysql2 bridge (A_CLIENT=mysql2). mysql2 is faked: it does not say how much of a statement went out, so every
@@ -1600,7 +1617,7 @@ live('#4879 mysql2: a server error keeps its text and errno; a failed connect is
 	assert.deepEqual([refused.status, refused.loss, refused.replies[0].errno, refused.replies[0].error], [200, null, 1062, 'Duplicate entry']);
 	globalThis.__mysql2 = () => { throw new Error('ETIMEDOUT'); };
 	const r = await requestOf(t, [W], '../mysql-bridge.js?fake');
-	assert.deepEqual([r.loss, r.replies[0].error], [null, 'ETIMEDOUT']);
+	assert.deepEqual([r.status, r.loss, r.replies[0].error], [503, 'none', 'ETIMEDOUT']);
 });
 
 // The review of #4879. An acknowledged statement that can have saved something counts, whatever its first word, and it
@@ -1696,7 +1713,19 @@ live('#4879 mysql2: a statement refused because the connection is closed was nev
 	const closed = "Can't add new command when connection is in closed state";
 	globalThis.__mysql2 = () => ({ query: async () => { throw Object.assign(new Error(closed), { fatal: true }); }, end: async () => {}, destroy: () => {} });
 	const r = await requestOf(t, [W], '../mysql-bridge.js?fake');
-	assert.deepEqual([r.status, r.loss, r.replies[0].error], [200, null, closed]);
+	assert.deepEqual([r.status, r.loss, r.replies[0].error], [503, 'none', closed]);
+});
+live('#5127 mysql2: a closed connection after a saved write of the same request: 500 unknown', async (t) => {
+	let calls = 0;
+	globalThis.__mysql2 = () => ({
+		query: async () => {
+			if (calls++) throw Object.assign(new Error("Can't add new command when connection is in closed state"), { fatal: true });
+			return [{ affectedRows: 1, insertId: 0 }, undefined];
+		},
+		end: async () => {}, destroy: () => {},
+	});
+	const r = await requestOf(t, [W, W], '../mysql-bridge.js?fake');
+	assert.deepEqual([r.status, r.loss, r.replies.map((x) => x.ok)], [500, 'unknown', [true, false]]);
 });
 
 // A row of 16 MiB or more: the client cannot read it, and the read fails each time.

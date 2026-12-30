@@ -150,7 +150,7 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		else if (reply.ok) stats.log.push(acknowledgedLine(sql));
 		else {
 			// savedNothing: the statement was never sent, or it is the COMMIT of a transaction with nothing to save.
-			noteFailure({ sql: sql.slice(0, 400), error: reply.error, ...(reply.commits ? { commits: true } : {}), ...(reply.savedNothing ? { savedNothing: true } : {}) });
+			noteFailure({ sql: sql.slice(0, 400), error: reply.error, ...(reply.commits ? { commits: true } : {}), ...(reply.savedNothing ? { savedNothing: true } : {}), ...(reply.noConnection ? { noConnection: true } : {}) });
 			// answered: the server ran it and only the reply could not be read (mysql-bridge.js), so it counts as acknowledged.
 			stats.log.push(reply.answered ? statementLine('ERR ', sql) : failedLine(sql, reply.error, !reply.savedNothing && savesWhenFailed(sql)));
 		}
