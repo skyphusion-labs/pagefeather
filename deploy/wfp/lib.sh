@@ -2297,10 +2297,12 @@ tfr() {
 unset SITE_TF_WORKSPACE
 # #5089: one changing command per site. The lock is flock on fd 9 of a file in the operator's home, so it holds across clones of
 # one operator on ONE host, not across hosts or users (#5083). It ends when the command and the processes it started end, kill
-# -9 included. A child site.sh inherits fd 9 and locks the same open file again, so it does not wait for its parent.
-# site_lock <site>: 0 held, 2 another command holds it, 1 the lock could not be made.
+# -9 included. A child site.sh inherits fd 9 and locks the same open file again, so it does not wait for its parent. A process
+# that can outlive the command must not keep it: runtime/run.sh closes fd 9 for the local server of a build.
+# site_lock <site>: 0 held, 2 another command holds it or the name is not a site name, 1 the lock could not be made.
 site_lock() {
   local dir path rc=0
+  valid_site "$1" || { echo "bad site name: $1" >&2; return 2; }
   [ -n "${HOME:-}" ] && [ "$HOME" != / ] || { echo "site $1: HOME is needed for the site lock; nothing was changed" >&2; return 1; }
   dir="$HOME/.pagefeather/wfp-site-locks"
   (umask 077; mkdir -p "$dir") || { echo "site $1: $dir could not be made; nothing was changed" >&2; return 1; }

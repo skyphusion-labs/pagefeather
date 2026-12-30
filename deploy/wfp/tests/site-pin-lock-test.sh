@@ -177,6 +177,12 @@ run site schedule one
 ok "...schedule of that site too (rc $RC)" "$(refused)"
 run site.sh up one
 ok "...and a direct site.sh up of that site (rc $RC)" "$(refused)"
+# Refused before the site root is read or changed: a site.sh child takes the same lock, so its refusal alone proves nothing.
+site_calls() { grep -cE '^site [^ ]+ (output|state|workspace|apply|destroy)' "$T/tf.log"; }
+for c in update import export add remove; do
+  n=$(site_calls); run site "$c" one
+  ok "...site $c of that site too, before it reads the site (rc $RC)" "$([ "$(refused)" = 1 ] && [ "$(site_calls)" = "$n" ] && echo 1 || echo 0)"
+done
 : > "$T/release"; wait "$bg"; bg=""
 run site restore one two/x
 ok "the lock ends with the command: the same site runs again (rc $RC)" "$([ "$(says 'another command')" = 0 ] && [ "$RC" = 0 ] && echo 1 || echo 0)"
@@ -213,5 +219,37 @@ reset
 run site remove one
 ok "site remove: its site.sh child takes the same lock and is not refused (rc $RC)" "$([ "$(says 'another command')" = 0 ] && [ "$RC" = 0 ] && echo 1 || echo 0)"
 ok "site remove: the workspace is gone and no later call made it again" "$([ "$(cat "$T/tf/site.ws")" = two ] && ! sed -n '/^site [a-z]* workspace delete one/,$p' "$T/tf.log" | grep -qE '^site one (output|state|apply|destroy|init)' && echo 1 || echo 0)"
+# A name that is no site name is refused before the lock: no shell path error and no lock file.
+reset
+run site restore a/b
+ok "a name with a slash is refused as a name (rc $RC)" "$([ "$RC" = 2 ] && [ "$(says 'bad site name')" = 1 ] && [ "$(says 'No such file')" = 0 ] && echo 1 || echo 0)"
+run site restore Foo
+ok "a bad name leaves no lock file (rc $RC)" "$([ "$RC" = 2 ] && [ -z "$(find "$T/home" -name '*Foo*' -o -name '*-a')" ] && echo 1 || echo 0)"
+
+# down and up name the workspace for their own data commands (the pins of ws_state and ws in site.sh).
+reset
+run site.sh down one
+ok "site.sh down reads and destroys in the site's workspace (rc $RC)" "$([ "$(says 'no workspace named')" = 0 ] && grep -qE '^site one destroy' "$T/tf.log" && ! grep -qE '^site (two|default) (output|state|apply|destroy)' "$T/tf.log" && echo 1 || echo 0)"
+reset
+run site.sh up three
+ok "site.sh up applies in the new site's workspace (rc $RC)" "$([ "$(says 'no workspace named')" = 0 ] && grep -qE '^site three apply' "$T/tf.log" && echo 1 || echo 0)"
+
+# A build starts a local server in its own session (runtime/run.sh). It must not keep the site lock: after a kill of the
+# command while the server starts, the server can still run, and the site must not stay locked.
+mkdir -p "$T/root/runtime"; cp "$HERE/../../../runtime/run.sh" "$HERE/../../../runtime/port.sh" "$T/root/runtime/"
+printf '#!/bin/sh\n[ "$1" = dev ] || exit 0\necho $$ > "%s/server.pid"\nexec sleep 120\n' "$T" > "$T/fake-wr"; chmod +x "$T/fake-wr"
+reset; rm -f "$T/server.pid"
+env -i "${ENVV[@]}" WR="$T/fake-wr" bash -c '. "$1"; site_lock one || exit 1; bash "$2"; :' _ "$T/root/deploy/wfp/lib.sh" "$T/root/runtime/run.sh" > "$T/bg.out" 2>&1 & bg=$!
+for _ in $(seq 1 200); do [ -s "$T/server.pid" ] && break; sleep 0.1; done
+server=$(cat "$T/server.pid" 2>/dev/null || true)
+[ -n "$server" ] || { echo "FAIL run.sh never started the server"; cat "$T/bg.out"; exit 1; }
+for p in $(pgrep -P "$bg"); do kill -9 "$p" 2>/dev/null; done
+kill -9 "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; bg=""
+sleep 3 # the short children of run.sh (a curl of 2 s at most, a sleep) end
+alive=0; kill -0 "$server" 2>/dev/null && alive=1
+run site restore one
+ok "after a kill during the server start, the server still runs ($alive) and the site is free (rc $RC)" "$([ "$alive" = 1 ] && [ "$(says 'another command')" = 0 ] && [ "$RC" = 0 ] && echo 1 || echo 0)"
+kill "$server" 2>/dev/null
+
 echo "$fails failing check(s)"
 exit "$fails"

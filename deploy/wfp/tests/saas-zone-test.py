@@ -17,6 +17,7 @@
 5. D4: site.sh down of a phase B site with WFP_SUBDOMAIN unset reaches the recorded hostname.
 6. B2: reference.env puts its SaaS values in a CHILD process.
 """
+import atexit
 import http.server
 import importlib.util
 import json
@@ -30,6 +31,10 @@ import sys
 import tempfile
 import threading
 import time
+
+# The site lock is written under HOME (#5089): two test runs must not share it. Set before any environment is built from it.
+os.environ["HOME"] = tempfile.mkdtemp(prefix="pf-test-home.")
+atexit.register(shutil.rmtree, os.environ["HOME"], True)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I drops the script directory
 from tf_init_retry import INIT_TIMEOUT_S, base_env, init_ok  # noqa: E402  (#3084)
 

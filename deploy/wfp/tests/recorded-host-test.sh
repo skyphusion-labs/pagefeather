@@ -47,6 +47,7 @@ chmod +x "$T/bin/terraform"
 export PATH="$T/bin:$PATH" WFP_STATE=local STUB_DIR="$T"
 # shellcheck disable=SC1090,SC1091
 . "$HERE/../lib.sh"
+SITE_TF_WORKSPACE=blog # every caller names the workspace before a read (#5089); the stand-in does not look at it
 fails=0
 check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); fi; }
 run() { STUB_MODE=$1; export STUB_MODE; REC_VARS=(); site_vars "$2" sub kv1 && echo "${REC_VARS[*]}"; }

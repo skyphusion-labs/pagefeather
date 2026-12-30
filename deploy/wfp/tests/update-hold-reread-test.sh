@@ -30,6 +30,9 @@ __stub() {
         "tfr site output -raw spike_token") echo tok ;;
         "tfr site output -raw r2_endpoint") echo ep ;;
         "tfr site output -raw snapshot_token") [ -z "${NO_TOKEN:-}" ] || grep -q '^tfr site apply' "$CALLS" ;;
+        "tfr site apply "*) # an apply writes the data_hold it is given to the state and the map, as the entry resource does
+          local a h=""; for a in "$@"; do case "$a" in data_hold=*) h=${a#data_hold=} ;; esac; done
+          printf '%s' "$h" > "$D/state"; printf '%s' "$h" > "$D/map"; [ "${APPLY_FAIL:-}" != 1 ] || { [ -e "$D/applied" ] || { : > "$D/applied"; return 1; }; } ;;
       esac; return ;;
     entry_data_hold) [ ! -e "$D/unread" ] || return 1; cat "$D/map" ;;
     site_read) [ ! -e "$D/unread" ] || return 1; cat "$D/state" ;;
@@ -106,23 +109,35 @@ ok "a hold in the state before the upload: nothing uploaded, exit 2 (rc $RC)" "$
 run HOLD_ON=build HOLD_IN=unread
 ok "the hold cannot be read again before the upload: nothing uploaded (rc $RC)" "$(stopped 2 0 0 'before the upload')"
 run HOLD_ON=upload
-ok "a hold before the apply after the upload: no apply, no rollback (rc $RC)" "$([ "$(stopped 1 1 0 'after the upload')" = 1 ] && [ "$(n '^snapshot dbrestore')" = 0 ] && echo 1 || echo 0)"
+ok "a hold set during the upload: the build is verified, not recorded, no rollback (rc $RC)" "$([ "$(stopped 1 1 0 'before the record apply')" = 1 ] && [ "$(n '^snapshot dbrestore')" = 0 ] && [ "$(n '^wait_build')" = 1 ] && echo 1 || echo 0)"
+ok "...and it names the command that uploads again" "$(says 'FORCE_UPLOAD=1 deploy/wfp/site update shop')"
 run VERIFY_RC=1 HOLD_ON=verify
-ok "a hold before the rollback: no data restore, no re-deploy, no rollback apply (rc $RC)" "$([ "$(stopped 1 1 1 'before the rollback:')" = 1 ] && [ "$(n '^snapshot dbrestore')" = 0 ] && echo 1 || echo 0)"
+ok "a hold before the rollback: no data restore, no re-deploy, no apply (rc $RC)" "$([ "$(stopped 1 1 0 'before the rollback:')" = 1 ] && [ "$(n '^snapshot dbrestore')" = 0 ] && echo 1 || echo 0)"
+run VERIFY_RC=1 HOLD_ON=verify HOLD_IN=unread
+ok "the hold cannot be read after a build that fails verify: the build is not recorded, so the next update uploads it again (rc $RC)" "$([ "$RC" = 1 ] && [ "$(n '^tfr site apply')" = 0 ] && [ "$(says 'FORCE_UPLOAD=1 deploy/wfp/site update shop')" = 1 ] && echo 1 || echo 0)"
 run VERIFY_RC=1 HOLD_ON=dbrestore
-ok "a hold before the rollback upload: the old code is not re-deployed, no rollback apply (rc $RC)" "$([ "$(n '^upload$')" = 1 ] && [ "$(n '^tfr site apply')" = 1 ] && [ "$(says 'update STOPPED before the rollback upload')" = 1 ] && [ "$RC" != 0 ] && echo 1 || echo 0)"
+ok "a hold before the rollback upload: the old code is not re-deployed, no rollback apply (rc $RC)" "$([ "$(n '^upload$')" = 1 ] && [ "$(n '^tfr site apply')" = 0 ] && [ "$(says 'update STOPPED before the rollback upload')" = 1 ] && [ "$RC" != 0 ] && echo 1 || echo 0)"
 run VERIFY_RC=1 HOLD_ON=rbupload
-ok "a hold before the rollback record apply: that apply does not run (rc $RC)" "$([ "$(n '^upload$')" = 2 ] && [ "$(n '^tfr site apply')" = 1 ] && [ "$(says 'update STOPPED before the rollback record apply')" = 1 ] && [ "$RC" != 0 ] && echo 1 || echo 0)"
+ok "a hold before the rollback record apply: that apply does not run (rc $RC)" "$([ "$(n '^upload$')" = 2 ] && [ "$(n '^tfr site apply')" = 0 ] && [ "$(says 'update STOPPED before the rollback record apply')" = 1 ] && [ "$RC" != 0 ] && echo 1 || echo 0)"
 run VERIFY_RC=1
-ok "control: a rollback with no hold restores, re-deploys and applies (rc $RC)" "$([ "$(n '^snapshot dbrestore')" = 1 ] && [ "$(n '^upload$')" = 2 ] && [ "$(n '^tfr site apply')" = 2 ] && [ "$(says STOPPED)" = 0 ] && echo 1 || echo 0)"
+ok "control: a rollback with no hold restores, re-deploys and applies (rc $RC)" "$([ "$(n '^snapshot dbrestore')" = 1 ] && [ "$(n '^upload$')" = 2 ] && [ "$(n '^tfr site apply')" = 1 ] && [ "$(says STOPPED)" = 0 ] && echo 1 || echo 0)"
 run VERIFY_RC=1 DBRESTORE_RC=1
-ok "control: a failed data restore with no other hold records its own: third apply (rc $RC)" "$([ "$RC" = 3 ] && [ "$(n '^tfr site apply')" = 3 ] && [ "$(says STOPPED)" = 0 ] && echo 1 || echo 0)"
-held() { [ "$RC" = 3 ] && [ "$(n '^tfr site apply')" = 1 ] && [ "$(says 'update STOPPED before the hold record apply')" = 1 ] && [ "$(says 'is NOT recorded')" = 1 ] && [ "$(says 'the hold is recorded')" = 0 ] && echo 1 || echo 0; }
+ok "control: a failed data restore with no other hold records its own: second apply (rc $RC)" "$([ "$RC" = 3 ] && [ "$(n '^tfr site apply')" = 2 ] && [ "$(says STOPPED)" = 0 ] && echo 1 || echo 0)"
+held() { [ "$RC" = 3 ] && [ "$(n '^tfr site apply')" = 0 ] && [ "$(says 'update STOPPED before the hold record apply')" = 1 ] && [ "$(says 'is NOT recorded')" = 1 ] && [ "$(says 'the hold is recorded')" = 0 ] && echo 1 || echo 0; }
 run VERIFY_RC=1 DBRESTORE_RC=1 HOLD_ON=dbrestore
 ok "a hold set during a failed data restore is not replaced: no hold record apply, exit 3 (rc $RC)" "$(held)"
+ok "...both keys are named as two" "$(says 'TWO recovery keys: other-snap')"
 ok "...both keys are printed" "$([ "$(n "^print_restore_help shop .* other-snap")" -ge 1 ] && [ "$(says 'bkt/_snapshots/')" = 1 ] && [ "$(says 'site restore shop ')" = 1 ] && echo 1 || echo 0)"
 run VERIFY_RC=1 DBRESTORE_RC=1 HOLD_ON=rbupload HOLD_IN=unread
 ok "the hold cannot be read after a failed data restore: no hold record apply (rc $RC)" "$(held)"
+# A hold that is only in the state from the start (the map write failed then): this run's own apply writes it to the map.
+# That is not a change by someone else, so the rollback and the hold record go on.
+START_STATE=kept run APPLY_FAIL=1
+ok "a state hold written to the map by this run's apply does not stop the rollback (rc $RC)" "$([ "$(n '^snapshot dbrestore')" = 1 ] && [ "$(n '^upload$')" = 2 ] && [ "$(says STOPPED)" = 0 ] && echo 1 || echo 0)"
+START_STATE=kept run VERIFY_RC=1 DBRESTORE_RC=1
+ok "...nor the record of a failed data restore after the rollback record apply (rc $RC)" "$([ "$RC" = 3 ] && [ "$(says STOPPED)" = 0 ] && [ "$(says 'the hold is recorded')" = 1 ] && echo 1 || echo 0)"
+START_STATE=kept run APPLY_FAIL=1 HOLD_ON=dbrestore
+ok "...and a hold that another command sets still stops it (rc $RC)" "$([ "$(n '^upload$')" = 1 ] && [ "$(says 'update STOPPED before the rollback upload')" = 1 ] && echo 1 || echo 0)"
 run KIND_T=a
 ok "control: a kind a update with no hold uploads once and applies once (rc $RC)" "$([ "$RC" = 0 ] && [ "$(n '^upload$')" = 1 ] && [ "$(n '^tfr site apply')" = 1 ] && [ "$(says STOPPED)" = 0 ] && echo 1 || echo 0)"
 run KIND_T=a HOLD_ON=build

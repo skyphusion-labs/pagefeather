@@ -38,6 +38,7 @@ ok "the build-id-only skip is gone" "$(grep -c 'if \[ "$new" = "$rollback" \] &&
 
 # The hash: rendered bytes plus sorted key names. Values never enter it, and never the output.
 T=$(mktemp -d)
+export HOME="$T/home"; mkdir -p "$HOME" # the site lock is written under HOME (#5089): two test runs must not share it
 ACCT_PID=""
 S3_PID=""
 cleanup() {
