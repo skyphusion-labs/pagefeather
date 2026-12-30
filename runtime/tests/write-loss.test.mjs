@@ -432,7 +432,7 @@ test('#836 index.js: a deterministic READ refusal answers refusedReadResponse wi
 	const refused = blk.indexOf('const refusal = readRefusal(d.failures);');
 	const det = blk.indexOf("class: 'deterministic'");
 	assert.ok(refused > blk.indexOf('if (platform) {') && refused < det, 'after the platform branch, before the deterministic fall-through');
-	assert.match(blk, /if \(refusal\) \{[\s\S]*refusedReadResponse\(refusal, wantsJson\(url\.pathname, url\.search, req\.headers\.get\('accept'\)\), wrote\)[\s\S]*'@event': 'sql-refused'[\s\S]*return new Response\(sr\.body, \{ status: sr\.status, headers: sr\.headers \}\);/);
+	assert.match(blk, /if \(refusal\) \{[\s\S]*refusedReadResponse\(refusal, wantsJson\(url\.pathname, url\.search, req\.headers\.get\('accept'\)\), changed\)[\s\S]*'@event': 'sql-refused'[\s\S]*return new Response\(sr\.body, \{ status: sr\.status, headers: sr\.headers \}\);/);
 });
 
 test('#1039 index.js: the write-loss answer says "rolled back" only when the frame proof holds AND its files were deleted', () => {

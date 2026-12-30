@@ -5,7 +5,7 @@
 // module keeps in memory is gone, as after an isolate reset; what SQLite stored stays.
 import { httpOp } from '../index/http-op.mjs';
 import { toPhpObject } from '../index/object-transport.mjs';
-import { ROLLED_BACK_MESSAGE, WRITE_LOSS_MESSAGE, frameProvesRollback, statementFailureResponse, wantsJson, writeOutcomeUnknown, writeRefusal, refusedReadResponse } from '../write-loss.mjs';
+import { ROLLED_BACK_MESSAGE, WRITE_LOSS_MESSAGE, frameProvesRollback, statementFailureResponse, wantsJson, writeOutcomeUnknown, writeRefusal, refusedReadResponse, readRefusal } from '../write-loss.mjs';
 import { pluginSmtp } from '../plugin-smtp.mjs';
 import { progressWhileInFlight } from '../php-lock.mjs';
 import { readFailed } from '../index/pure.mjs';
@@ -413,7 +413,7 @@ async function phpRequest(t, php, storageFor = (db) => db.storage, branch = plat
 	await php(api);
 	const lines = [];
 	const response = await branch({
-		writeRefusal, refusedReadResponse,
+		writeRefusal, readRefusal, refusedReadResponse,
 		platform: true, d, oc: {}, ocReqForget: () => ({ n: 0 }), workerState: {}, readFailed,
 		dbState: { undoLog: u, sqlDb: db, sqlStorage: storageFor(db) }, deleteFrameR2: async (req, keys) => { deleted.push(...keys); return true; }, frameProvesRollback, writeOutcomeUnknown,
 		statementFailureResponse, wantsJson, url: new URL('https://shop.example/checkout'), req: new Request('https://shop.example/checkout', { method: 'POST' }),
@@ -425,6 +425,17 @@ async function phpRequest(t, php, storageFor = (db) => db.storage, branch = plat
 		rolledBack: lines.find((l) => l.m === 'statement-failure' || l.m === 'sql-refused').rolledBack,
 	};
 }
+
+const refusedReadBranch = shippedBranch('\t\t\t\tconst refusal = readRefusal(d.failures);\n', 'return new Response(sr.body, { status: sr.status, headers: sr.headers });\n\t\t\t\t}', ['readRefusal', 'refusedReadResponse']);
+
+test('#4997 a refused read after a delete does not say that nothing was changed', async (t) => {
+	const r = await phpRequest(t, (p) => {
+		p.u.commitPoint(p.db, 'r2-delete');
+		p.u.r2Mark(p.db);
+		p.fail("SELECT v FROM t WHERE v LIKE 'x'", 'LIKE or GLOB pattern too complex: SQLITE_ERROR');
+	}, (db) => db.storage, refusedReadBranch);
+	assert.equal(r.loss, 'unknown');
+});
 
 for (const [what, sql, error] of [
 	['disk full on an UPDATE', "UPDATE t SET v = 'x'", 'database or disk is full: SQLITE_FULL'],

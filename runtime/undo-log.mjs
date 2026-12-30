@@ -50,6 +50,7 @@ const R2_DDL = 'CREATE TABLE IF NOT EXISTS _wp_frame_r2 (req TEXT NOT NULL, key 
 // #4887: the mark of a request that deleted, moved away or overwrote a file that it did not create itself, or that made a
 // file with no record. With the mark, a rollback or a recovery deletes no file of the request, and the frame is no proof.
 const MARK_DDL = 'CREATE TABLE IF NOT EXISTS _wp_frame_mark (req TEXT PRIMARY KEY)';
+const FRAME_DDL = 'CREATE TABLE IF NOT EXISTS _wp_frame (req TEXT PRIMARY KEY, state TEXT NOT NULL, points INTEGER NOT NULL, kinds TEXT NOT NULL, undone INTEGER NOT NULL, t INTEGER NOT NULL)';
 const FRAME_HISTORY = 32;
 
 /**
@@ -398,7 +399,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		ensureReqCols(db);
 		own(db.exec('INSERT OR IGNORE INTO _wp_undo_state (id, active) VALUES (1, 0)'));
 		if (framesOn()) {
-			db.exec('CREATE TABLE IF NOT EXISTS _wp_frame (req TEXT PRIMARY KEY, state TEXT NOT NULL, points INTEGER NOT NULL, kinds TEXT NOT NULL, undone INTEGER NOT NULL, t INTEGER NOT NULL)');
+			db.exec(FRAME_DDL);
 			db.exec('CREATE TABLE IF NOT EXISTS _wp_plugin_hold (req TEXT NOT NULL, option_key TEXT NOT NULL, tbl TEXT NOT NULL, existed INTEGER NOT NULL, option_value TEXT, autoload TEXT, PRIMARY KEY (req, option_key))');
 		}
 		setupDone = true;
@@ -619,7 +620,39 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		frameOpen = true;
 		counts.opened++;
 		frameRow(db, armedReq, 'open');
+		trimFrames(db);
+	}
+	function trimFrames(db) {
 		own(db.exec('DELETE FROM _wp_frame WHERE req NOT IN (SELECT req FROM _wp_frame ORDER BY t DESC LIMIT ?)', FRAME_HISTORY));
+	}
+	// #4997: with no frame open at a recovery, every request with a mark or a file record is dead. A mark becomes a
+	// 'files-left' row, so that no probe reads its request as undone, and the rows of both tables go. A failure is logged and
+	// the rows stay for the next recovery: it must not keep a full database closed.
+	function settleDeadFiles(db, storage) {
+		try {
+			atOnce(storage, () => {
+				let marks = [];
+				try {
+					marks = [...db.exec('SELECT req FROM _wp_frame_mark').raw()];
+				} catch (e) {
+					if (!noTable(e)) throw e;
+				}
+				if (marks.length) {
+					db.exec(FRAME_DDL);
+					for (const [req] of marks) own(db.exec("INSERT INTO _wp_frame (req, state, points, kinds, undone, t) VALUES (?, 'files-left', 0, '', 0, ?) ON CONFLICT (req) DO UPDATE SET state = 'files-left' WHERE state = 'rolled-back'", req, Date.now()));
+					trimFrames(db);
+				}
+				for (const table of ['_wp_frame_mark', '_wp_frame_r2']) {
+					try {
+						own(db.exec(`DELETE FROM ${table}`));
+					} catch (e) {
+						if (!noTable(e)) throw e;
+					}
+				}
+			});
+		} catch (e) {
+			log({ m: 'frame-r2-settle-failed', error: String((e && e.message) || e).slice(0, 160) });
+		}
 	}
 	// At recovery, no request of THIS isolate runs yet, so a frame row still 'open' belongs to a request a dead
 	// isolate was running: one killed after a commit point with nothing active since (the lead's ruling,
@@ -650,6 +683,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		atOnce(storage, () => {
 			// The row holds the point count, which a proof of rollback reads.
 			frameRow(db, armedReq, state);
+			if (inRun) trimFrames(db); // #4997: a cron run that only deletes files opens no frame, which else trims
 			setIdle(db);
 			own(db.exec('DELETE FROM _wp_undo'));
 			if (inRun) own(db.exec('DELETE FROM _wp_plugin_hold WHERE req = ?', armedReq));
@@ -807,6 +841,12 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			r2ForgetOf(db, armedReq); // #4913: a retry keeps its id; an old record could name a file written since
 			markForgetOf(db, armedReq);
 			if (markedReq === armedReq) markedReq = null;
+			// #4997: an earlier attempt's row must not speak for this one.
+			try {
+				own(db.exec('DELETE FROM _wp_frame WHERE req = ?', armedReq));
+			} catch (e) {
+				if (!noTable(e)) log({ m: 'frame-row-forget-failed', error: String((e && e.message) || e).slice(0, 160) });
+			}
 			points = 0;
 			kinds = [];
 			deferred = [];
@@ -1046,6 +1086,15 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		},
 		/** #4997: a commit point of the armed request kept a frame, so rows of it are saved, whatever its SQL text says. */
 		keptByPoint: () => points > 0,
+		/** #4997: the armed request has a recorded or a marked file, frame open or not. A list that cannot be read counts. */
+		r2Touched(db) {
+			if (!armedReq) return false;
+			try {
+				return r2MarkedOf(db, armedReq) || r2KeysOf(db, armedReq).length > 0;
+			} catch {
+				return true;
+			}
+		},
 		/** Run fn when the frame is kept; returns false (fn not taken) when no frame is open. */
 		defer(fn, hold = false, key) {
 			if (!frameOpen) return false;
@@ -1287,6 +1336,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				// Either undo table still requires a readable marker.
 				const tables = db.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name COLLATE NOCASE IN ('_wp_undo_state', '_wp_undo')").one();
 				if (tables.n !== 0) throw error;
+				settleDeadFiles(db, storage);
 				log({ m: 'frame-recover', active: 0, tables: false, frames: framesOn() });
 				recovered = true;
 				stranded = false;
@@ -1297,6 +1347,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				const rebuilt = migrateUndo(db, storage);
 				log({ m: 'frame-recover', active: 0, tables: true, frames: framesOn(), relabeled, rebuilt });
 				atOnce(storage, () => restoreAllPluginHolds(db)); // a commit point then a dead isolate: active is 0, the plugin status hold remains
+				settleDeadFiles(db, storage);
 				const owed = owedFiles;
 				owedFiles = null;
 				recovered = true;

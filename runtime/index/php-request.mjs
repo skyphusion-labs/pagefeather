@@ -693,7 +693,10 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				if (refusal) {
 					const f = ocReqForget(oc, () => workerState.ENV);
 					const wrote = d.log.some((l) => /^ok\s+\(?\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(l));
-					const sr = refusedReadResponse(refusal, wantsJson(url.pathname, url.search, req.headers.get('accept')), wrote);
+					// #4997: a write the SQL text does not show, a file or a kept DDL is a change too. No file is deleted here.
+					const u = dbState.undoLog;
+					const changed = wrote || Boolean(u && (u.keptByPoint() || u.frameOpen() || u.ddlStayed() || (dbState.sqlDb && u.r2Touched(dbState.sqlDb))));
+					const sr = refusedReadResponse(refusal, wantsJson(url.pathname, url.search, req.headers.get('accept')), changed);
 					console.log(JSON.stringify({ '@event': 'sql-refused', m: 'sql-refused', refused: refusal, method: req.method, path: url.pathname, failed: d.failures.length, shapes, error: errShape, wrote, answered: sr.status, phpStatus: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)) }));
 					return new Response(sr.body, { status: sr.status, headers: sr.headers });
 				}

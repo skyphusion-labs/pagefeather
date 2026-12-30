@@ -295,3 +295,31 @@ test('#4997 no new file of a marked request is recorded', async () => {
 	await s.first.put('n');
 	assert.deepEqual(s.first.u.r2Keys(s.db, 'r1'), []);
 });
+
+test('#4997 a new start of a request id removes the row of the earlier attempt', async () => {
+	const s = site({});
+	s.first.write('a');
+	await s.first.rollback();
+	assert.equal(s.label(), BACK);
+	s.first.u.arm(s.db, 'r1', s.storage);
+	assert.equal(s.label(), undefined);
+});
+
+test('#4997 a recovery with no open frame turns a stored mark into files-left and clears the rows of dead requests', async () => {
+	const s = site({ a: 'original' });
+	await s.first.put('n');
+	await s.first.del('a');
+	await s.isolate().recover();
+	const count = (t) => s.db.exec(`SELECT COUNT(*) AS n FROM ${t}`).one().n;
+	assert.deepEqual([s.label(), count('_wp_frame_mark'), count('_wp_frame_r2')], [LEFT, 0, 0]);
+});
+
+test('#4997 cron runs that only delete files keep the frame history at its limit', async () => {
+	const s = site({});
+	for (let i = 0; i < 40; i++) {
+		s.first.u.arm(s.db, 'cron-' + i, s.storage);
+		s.first.u.cronLeg(s.storage);
+		s.first.u.commitPoint(s.db, 'r2-delete');
+	}
+	assert.ok(s.db.exec('SELECT COUNT(*) AS n FROM _wp_frame').one().n <= 32);
+});
