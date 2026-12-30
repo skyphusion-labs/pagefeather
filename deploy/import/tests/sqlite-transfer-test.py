@@ -78,6 +78,18 @@ class TransferTest(unittest.TestCase):
             transfer.materialize(exported, self.root / "partial.sqlite", "ndjson")
         self.assertFalse((self.root / "partial.sqlite").exists())
 
+    def test_an_older_export_with_a_large_integer_warns_and_loads(self):
+        # pagefeather#5084.
+        for value, warned in ((9007199254740992, True), (9007199254740991, False)):
+            lines = [json.dumps(item) for item in (
+                {"sql": "CREATE TABLE t (v)"}, {"sql": 'INSERT INTO "t" ("v") VALUES (?)', "params": [value]},
+                {"end": True, "rows": 1})]
+            said = io.StringIO()
+            with closing(sqlite3.connect(":memory:")) as con, patch("sys.stderr", said):
+                transfer.read_ndjson(lines, con)
+                self.assertEqual(con.execute("SELECT v FROM t").fetchone(), (value,))
+            self.assertEqual('table "t" holds a whole number' in said.getvalue(), warned, said.getvalue())
+
     def test_d1_export_with_a_literal_nul_preserves_text(self):
         source = self.root / "d1.sql"
         source.write_text(FIXTURE + "INSERT INTO wp_posts VALUES (2, 'a;'');\0b', X'01');")

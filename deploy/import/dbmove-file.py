@@ -9,11 +9,13 @@ object on each line. First {"sql": "CREATE TABLE ..."} for each table, then
 the UNIQUE indexes, then {"sql": "INSERT ...", "params": [...]} for each row,
 then the other indexes, triggers and views, then {"end": true,
 "rows": <total>}. A blob is
-{"$b": "<base64>"}. Objects named sqlite_* and _cf_* are not in a dump.
+{"$b": "<base64>"}. As in dumpTo, a number is an SQL literal in VALUES (an infinite
+REAL is 9e999 or -9e999), except a REAL of a magnitude outside 1e-30 to 1e30,
+which is a parameter, and the end line has ints "exact". Objects named sqlite_*
+and _cf_*, and the tables of the request frame, are not in a dump.
 
 from-sqlite stops with an error, and writes no file, when a TEXT value is not
-UTF-8 or an integer is larger than 2^53 - 1 (JSON numbers in the Worker are
-doubles, so such an integer would change). counts prints JSON: the rows of
+UTF-8. counts prints JSON: the rows of
 each table, and the total of the end line.
 """
 import base64
@@ -23,9 +25,10 @@ import re
 import sqlite3
 import sys
 
-MAX_SAFE = 2**53 - 1
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import engine_tables  # noqa: E402  (#4984)
 OBJECTS = (
-    "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' "
+    "SELECT type, name, sql, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' "
     "AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND sql IS NOT NULL ORDER BY rowid"
 )
 
@@ -39,16 +42,23 @@ def quote_id(name):
 
 
 def value(v, where):
+    """(the SQL term, the parameters it takes) for one value of a row."""
     if isinstance(v, Text):
         try:
-            return bytes(v).decode("utf-8")
+            return "?", [bytes(v).decode("utf-8")]
         except UnicodeDecodeError:
             sys.exit(f"{where}: a TEXT value is not UTF-8")
     if isinstance(v, bytes):
-        return {"$b": base64.b64encode(v).decode("ascii")}
-    if isinstance(v, int) and abs(v) > MAX_SAFE:
-        sys.exit(f"{where}: integer {v} is larger than 2^53 - 1")
-    return v
+        return "?", [{"$b": base64.b64encode(v).decode("ascii")}]
+    if isinstance(v, int):
+        return str(v), []
+    if isinstance(v, float):
+        if v in (float("inf"), float("-inf")):
+            return ("9e999" if v > 0 else "-9e999"), []
+        if v and not 1e-30 <= abs(v) <= 1e30:
+            return "?", [v]
+        return repr(v), []
+    return "?", [v]
 
 
 def from_sqlite(src, out):
@@ -57,6 +67,7 @@ def from_sqlite(src, out):
     con = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
     con.text_factory = Text
     objects = [tuple(bytes(x).decode() for x in o) for o in con.execute(OBJECTS)]
+    objects = [o[:3] for o in objects if not engine_tables.skipped(o[3])]
     tables = [o for o in objects if o[0] == "table"]
     # A foreign key can point at a UNIQUE index: that index goes before the first child row (pagefeather#5135).
     early = [o for o in objects if o[0] == "index" and re.match(r"CREATE\s+UNIQUE\s+INDEX\b", o[2], re.I)]
@@ -64,20 +75,21 @@ def from_sqlite(src, out):
     total = 0
     with open(tmp, "w", encoding="utf-8") as f:
         def line(o):
-            f.write(json.dumps(o, ensure_ascii=False, separators=(",", ":")) + "\n")
+            f.write(json.dumps(o, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n")
 
         for _, _, sql in tables + early:
             line({"sql": sql})
         for _, name, _ in tables:
             cur = con.execute(f"SELECT * FROM {quote_id(name)}")
             cols = [d[0] for d in cur.description]
-            insert = f"INSERT INTO {quote_id(name)} ({', '.join(map(quote_id, cols))}) VALUES ({', '.join('?' * len(cols))})"
+            insert = f"INSERT INTO {quote_id(name)} ({', '.join(map(quote_id, cols))}) VALUES "
             for i, row in enumerate(cur):
-                line({"sql": insert, "params": [value(v, f"{name} row {i + 1}") for v in row]})
+                terms = [value(v, f"{name} row {i + 1}") for v in row]
+                line({"sql": insert + f"({', '.join(t for t, _ in terms)})", "params": [p for _, ps in terms for p in ps]})
                 total += 1
         for _, _, sql in (o for o in objects if o[0] != "table" and o not in early):
             line({"sql": sql})
-        line({"end": True, "rows": total})
+        line({"end": True, "rows": total, "ints": "exact"})
     os.replace(tmp, out)
     print(json.dumps({"tables": len(tables), "rows": total, "file": out}))
 

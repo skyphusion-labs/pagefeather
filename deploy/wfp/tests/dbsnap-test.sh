@@ -244,8 +244,8 @@ bare = "".join(json.dumps(r) + "\n" for r in rows + [{"sql": late[0]}, records[-
 assert m.unique_first(bare) == bare, "with no CREATE TABLE line the dump is sent as it is"
 # #5084: the warning for a backup that may hold rounded integers. Only without the mark, and only with such a number.
 import contextlib, io
-def warned(value, mark):
-    insert = {"sql": 'INSERT INTO "wp_par" ("id","code") VALUES (?,?)', "params": [value, "a"]}
+def warned(value, mark, table="wp_par"):
+    insert = {"sql": 'INSERT INTO "%s" ("id","code") VALUES (?,?)' % table, "params": [value, "a"]}
     end = dict({"end": True, "rows": 1}, **({"ints": "exact"} if mark else {}))
     dump = "".join(json.dumps(r) + "\n" for r in [records[0], insert, end]).encode()
     m.s3 = lambda *a, **k: (200, dump)
@@ -257,6 +257,7 @@ assert 'table "wp_par"' in warned(9223372036854776000, False), "an old dump with
 assert 'table "wp_par"' in warned(-9007199254740992, False)
 assert warned(9007199254740991, False) == "" and warned(1e21, False) == "", "an old dump without one says nothing"
 assert warned(9223372036854775807, True) == "", "a new dump says nothing"
+assert warned(9223372036854775807, False, "_wp_frame") == "", "a table that is not loaded is not named"
 after = old + (json.dumps({"sql": late[0]}) + "\n").encode()
 m.s3 = lambda *a, **k: (200, after)
 refused = m._restore_load("b", "k")

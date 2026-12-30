@@ -617,7 +617,7 @@ test('#3876 operator paths refuse an unrecovered writer inside the PHP lock', as
 	}
 });
 
-test('#4869 /_dbexport sends the per-table counts only when ?counts=1 asks, so other readers see the same bytes as before', async () => {
+test('#4869 /_dbexport sends the per-table counts only when ?counts=1 asks; the end line has the ints mark either way', async () => {
 	const { fetchRuntimeObject } = await import('../index/object-request.mjs');
 	const exec = (sql) => {
 		const columnNames = sql.startsWith('SELECT COUNT') ? ['n'] : ['type', 'name', 'sql'];

@@ -143,6 +143,7 @@ def warned(value, mark):
     return seen[0]
 ok("#5084 an old export with a large integer warns before part 0 and names the table", 'table "t"' in warned(9223372036854776000, False))
 ok("#5084 an old export without one says nothing", warned(9007199254740991, False) == "")
+ok("#5084 2^53 and a large negative integer warn", 'table "t"' in warned(9007199254740992, False) and 'table "t"' in warned(-9007199254740992, False))
 ok("#5084 a new export with an exact large integer says nothing", warned(9223372036854775807, True) == "")
 
 print("%d failing check(s)" % fails)

@@ -29,6 +29,9 @@ The site's media bucket is its MEDIA binding (deploy/wfp: wp-wfp-<site>-media); 
 
 Exit status: 0 the diff was made (changes or not); 2 a usage or input error (a file that is not a snapshot, a dump
 that ended in an error, a truncated dump, one with no options rows, or more than one options table without --table). It never exits 0 on a dump it could not fully read.
+Do not run an older options-diff.py on a newer snapshot: it can shift the columns, exit 0 and print a secret option
+value as a name.
+
 Test: deploy/wfp/tests/options-diff-test.py.
 """
 import gzip

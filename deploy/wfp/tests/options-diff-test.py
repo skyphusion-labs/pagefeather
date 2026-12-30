@@ -131,6 +131,16 @@ check("#5084 a number in VALUES does not shift the parameters", rc == 0 and "plu
 old_form = snap(os.path.join(e, "o1.ndjson.gz"), [(7, "plugin_setting", "before", "no")])
 rc, out_n, err = run(old_form, n2)
 check("#5084 an old and a new dump compare", rc == 0 and "was: before" in out_n and "id changed" not in out_n, out_n + err)
+def real(path, term):
+    with gzip.open(path, "wt") as f:
+        for o in ({"sql": "INSERT INTO `wp_options` (`option_id`, `option_name`, `option_value`, `autoload`) VALUES (7, ?, %s, ?)" % term,
+                   "params": ["plugin_setting", "no"]}, {"end": True, "rows": 1, "ints": "exact"}):
+            f.write(json.dumps(o) + "\n")
+    return path
+
+
+rc, out_n, err = run(real(os.path.join(e, "f1.ndjson.gz"), "1e+21"), real(os.path.join(e, "f2.ndjson.gz"), "2.5"))
+check("#5084 a REAL option value in VALUES is read as a number", rc == 0 and "was: 1e+21" in out_n and "now: 2.5" in out_n, out_n + err)
 rc, _, err = run(exact(os.path.join(e, "bad.ndjson.gz"), "x", "7, ?, ?"), n2)
 check("#5084 a row whose columns and parameters do not agree is refused", rc == 2 and "options-diff:" in err, err)
 rc, _, _ = run(a)

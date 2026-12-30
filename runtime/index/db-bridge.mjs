@@ -323,15 +323,26 @@ const DUMP_PAGE = 500;
 // #5084: JSON cannot carry a 64-bit integer (JavaScript rounds it) or an infinite REAL (it becomes null), so the
 // numbers of a row are SQL literals in its INSERT, and the end line says so (ints: "exact"). A REAL keeps a point
 // or an exponent, so that it stays a REAL. 9e999 is too large for a double, and SQLite reads it as infinity.
+// Older SQLite reads a REAL literal of a very large or very small magnitude 1 to 3 last places off, so such a
+// value goes as a parameter. Infinity has no JSON form and stays a literal.
+const asParam = (v) => v !== 0 && Number.isFinite(v) && (Math.abs(v) < 1e-30 || Math.abs(v) > 1e30);
 function realLiteral(v) {
 	const text = Object.is(v, -0) ? '-0.0' : String(v); // String(-0) is "0"
 	return /[.e]/.test(text) ? text : `${text}.0`;
 }
 // One result column for one table column: SQLite in a Durable Object allows 100 columns in a result. A text value
 // comes with the tag t. An integer comes as text with the tag n, and so does an infinite REAL, which D1 gives as
-// null. So a number in the result is always a finite REAL.
+// null. So a number in the result is always a finite REAL. A column is named here by a short alias: its name six
+// times each, for 100 long names, passes the 100 KB limit of one statement (SQLITE_TOOBIG).
 const taggedColumn = (id) => `CASE typeof(${id}) WHEN 'integer' THEN 'n'||${id} WHEN 'text' THEN 't'||${id} `
 	+ `WHEN 'real' THEN CASE ${id} WHEN 9e999 THEN 'n9e999' WHEN -9e999 THEN 'n-9e999' ELSE ${id} END ELSE ${id} END`;
+// The rows of one page. The CTE has one reference, so SQLite reads the table through it and does not copy it. Its
+// name must not be the name of the table, which would make it refer to itself.
+function pageSelect(table, width) {
+	const cte = table.toLowerCase() === '_pf_page' ? '_pf_rows' : '_pf_page';
+	const alias = Array.from({ length: width }, (_, i) => `c${i}`);
+	return `WITH ${cte}(${alias.join(',')}) AS (SELECT * FROM ${quoteId(table)}) SELECT ${alias.map(taggedColumn).join(', ')} FROM ${cte} LIMIT ? OFFSET ?`;
+}
 export function dumpSource(env, from, dbState) {
 	if (from === 'd1') {
 		if (!env.DB) throw new Error('no DB binding');
@@ -377,17 +388,19 @@ export async function dumpTo(writer, env, from, dbState, progress = () => true, 
 		for (const [, , sql] of early) await line({ sql });
 		let total = 0;
 		for (const [, name] of tables) {
-			// The column names, from one row of NULLs: no value of the table is read, and D1 has a row to name them from.
-			const { columns } = await q(`SELECT x.* FROM (SELECT 1) LEFT JOIN (SELECT * FROM ${quoteId(name)} LIMIT 0) AS x ON 1`);
+			// The column names. One row comes back for an empty table too (a row of NULLs), so D1 has a row to name them
+			// from; it can read the values of one row. The table is named directly: through a subquery, SQLite renames a
+			// column "true" or "false" to column2. Do not use ON 0, it reads every row.
+			const { columns } = await q(`SELECT x.* FROM (SELECT 1) LEFT JOIN ${quoteId(name)} AS x ON 1 LIMIT 1`);
 			const quoted = columns.map(quoteId);
-			const select = `SELECT ${quoted.map(taggedColumn).join(', ')} FROM ${quoteId(name)} LIMIT ? OFFSET ?`;
+			const select = pageSelect(name, columns.length);
 			for (let off = 0; ; off += DUMP_PAGE) {
 				const page = await q(select, [DUMP_PAGE, off]);
 				for (const row of page.rows) {
 					const params = [];
 					const values = Array.from(row, (cell) => {
-						if (typeof cell === 'number') return realLiteral(cell);
-						if (typeof cell !== 'string') { params.push(cell); return '?'; } // NULL or BLOB
+						if (typeof cell === 'number' && !asParam(cell)) return realLiteral(cell);
+						if (typeof cell !== 'string') { params.push(cell); return '?'; } // NULL, BLOB or such a REAL
 						if (cell[0] === 'n') return cell.slice(1);
 						params.push(cell.slice(1));
 						return '?';
