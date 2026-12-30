@@ -469,8 +469,8 @@ What you see:
 
 - Reads continue. A write that does not make the database larger also continues.
 - A request that makes the database larger fails. The writes that it did not commit yet are lost. The writes that it committed before can stay.
-- A request that can write gets HTTP 500 with `x-platform-error: storage-full`. `x-write-loss` is `rolled-back` when the site can prove that nothing was saved, and `unknown` when it cannot. Check the result before you try again.
-- Another request that fails for this reason gets HTTP 503 with `x-platform-error: storage-full` and no `Retry-After`. The text says that the storage of the site is full.
+- A POST, or another request that is meant to save (also a GET with a method override), gets HTTP 500 with `x-platform-error: storage-full`. `x-write-loss` is `rolled-back` when the site can prove that nothing was saved, and `unknown` when it cannot. Check the result before you try again.
+- A page view (GET, also HEAD and OPTIONS) gets HTTP 503 with `x-platform-error: storage-full` and no `Retry-After` when the site can prove that nothing was kept. The text says that the storage of the site is full. When the site cannot prove this, the page view gets the HTTP 500 above. On a closed site it cannot, so page views get the 500 there too. With `REQUEST_FRAMES=off` (not the default), the site does not try to prove it, and a page view always gets the 503.
 - The Worker log has a line with `"m":"storage-full"`.
 
 We tested these answers and the log line on 2026-12-30 at the real 10 GiB limit ([method and results](https://github.com/skyphusion-labs/pagefeather/pull/5022#issuecomment-8206548986)). The test used the real front code and undo log, and a small stand-in for WordPress, not a whole site. Over the account limit of Workers Free, these answers are tested locally only.
