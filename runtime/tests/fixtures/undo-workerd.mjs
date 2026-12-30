@@ -228,7 +228,7 @@ export class Full extends DurableObject {
 			return Response.json({ recoverError: /full/i.test(e.message) ? 'full' : 'other' });
 		}
 		u.arm(db, 'r' + q.get('id'), storage);
-		write('INSERT INTO t VALUES (' + Number(q.get('id')) + ", 'x')");
+		write('INSERT INTO t VALUES (' + Number(q.get('id')) + ", '" + 'x'.repeat(Number(q.get('bytes') || 1)) + "')");
 		u.end(db, storage);
 		return Response.json({
 			site: site(),

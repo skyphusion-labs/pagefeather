@@ -619,10 +619,13 @@ A rollback writes the old rows back, so it needs free room. A full database has 
 
 **What the engine does now.** It frees each undo row as soon as its row is restored. It also keeps about 2.4 MB of each built-in database in a reserve table, `_wp_undo_reserve`. When it rolls back a request, it drops the table in the same transaction and uses that room. A rollback that fails keeps the reserve. A `ROLLBACK` that PHP code runs does not use it. An ordinary request does not write to the reserve.
 
+**When a site gets one.** The engine makes the reserve only when the database has about 3.2 MB of free room: the 2.4 MB it keeps, and about 800 KB that stays free for requests. A site with less free room has no reserve. A reserve that a rollback used is made again in the room it had, without the extra 800 KB.
+
 **What the reserve costs.** It takes about 2.4 MB of Durable Object storage for each site. It counts toward your storage limit, and your content cannot use it. The engine makes it again after a rollback and after an import with `replace=1`, which writes about 2.4 MB (3 rows) again.
 
 **When it does not help.**
-- A database that has no room for the reserve does not get one. The log has one `undo-reserve-failed` line, and requests are not blocked. A new isolate tries again.
+- A `ROLLBACK` in PHP code cannot use the reserve. In our local test, a site with 3.2 MB to 3.4 MB of free room refused a transaction that changed 10 rows of 100 KB. Without a reserve it was accepted.
+- A database that does not have the free room above does not get one. The log has one `undo-reserve-failed` line, and requests are not blocked. A new isolate tries again.
 - A site that was stranded before it had a reserve does not get one while it is stranded. Freeing each undo row can still let it recover. It did not always do so in our local test.
 
 **If recovery still fails.**

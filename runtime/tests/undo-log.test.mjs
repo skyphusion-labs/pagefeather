@@ -2533,10 +2533,35 @@ test('#4573 N13: a full database with no reserve takes a first DELETE, and the r
 	a.u.end(s.db, s.db.storage);
 	assert.equal(s.db.exec('SELECT COUNT(*) AS n FROM t').one().n, 50);
 	assert.equal(a.logs.filter((l) => l.m === 'undo-reserve-failed').length, 1, 'one try for each isolate, one line');
-	s.limit(700); // the owner freed more, or the limit went up
+	s.limit(900); // the owner freed more, or the limit went up
 	const b = isolate();
 	b.u.recover(s.db, s.db.storage);
 	assert.equal(s.hasReserve(), true);
+});
+
+// The reserve is made only when one more row of its size fits too (about 196 pages), and that room stays free.
+for (const [free, made] of [[600, false], [760, false], [820, true]]) {
+	test(`#4573 ${free} free pages: ${made ? 'a reserve is made and a margin stays free' : 'no reserve'}`, () => {
+		const s = fullSite({ reserve: false });
+		s.limit(free);
+		const limit = s.raw.prepare('PRAGMA max_page_count').get().max_page_count;
+		const a = isolate();
+		a.u.recover(s.db, s.db.storage);
+		assert.equal(s.hasReserve(), made);
+		const room = limit - s.raw.prepare('PRAGMA page_count').get().page_count + s.raw.prepare('PRAGMA freelist_count').get().freelist_count;
+		assert.ok(room >= (made ? 190 : free - 5), `free pages after: ${room}`);
+	});
+}
+
+test('#4573 a rollback on a full database with no reserve does not try the reserve again in the same isolate', () => {
+	const s = fullSite({ reserve: false });
+	s.limit(100);
+	const a = isolate();
+	a.u.arm(s.db, 'r1', s.db.storage);
+	run(a.u, s.db, "UPDATE t SET k = 'changed' WHERE id = 2");
+	assert.ok(a.u.rollbackFrame(s.db, s.db.storage).undone > 0);
+	a.u.arm(s.db, 'r2', s.db.storage);
+	assert.equal(a.logs.filter((l) => l.m === 'undo-reserve-failed').length, 1);
 });
 
 test('#4573 an ordinary request with the reserve there runs no statement for it and writes no row for it', () => {

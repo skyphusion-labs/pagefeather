@@ -46,7 +46,10 @@ import { isDeployOwned } from './r2-owned-prefix.mjs'; // #1729
 const UNDO_TABLES = new Set(['_wp_undo', '_wp_undo_state', '_wp_undo_reserve', '_wp_frame', '_wp_plugin_hold', '_wp_frame_r2']);
 // #4573: pages held back for a rollback on a full database. The rollback drops the table in its own transaction, so a
 // restored row can use those pages while its undo copy is still there. 2.4 MB, in rows under the 2 MB row limit: more
-// than the largest row. The name has the _wp_undo prefix, so PHP cannot name it and no export reads it.
+// than the largest row. The name has the _wp_undo prefix, so PHP cannot name it and no export reads it. It is made only
+// when one more row of the same size fits too: that row goes back to the free list, so the reserve is never made from
+// the last free room of the site. A reserve that a rollback used is made again without that row: it takes only the room
+// it had, and a full site keeps its protection.
 const RESERVE_ROWS = 3;
 const RESERVE_ROW_BYTES = 800000;
 // #1039: the R2 keys an armed request CREATED (a put of a key that did not exist), so a proven rollback of its frame can
@@ -297,6 +300,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	let stateReq = null; // the request _wp_undo_state.req names now (#684); null after a frame or txn closes
 	let lastUndone = null; // the shapes of the rows undoTo replayed, when asked (recover)
 	let reserveChecked = false; // #4573: the reserve was looked at, or tried, since the last rollback that used it
+	let reserveDropped = false; // #4573: a rollback dropped the reserve, so the next make needs no margin
 	const counts = { opened: 0, kept: 0, points: 0, miss: 0, noop: 0, own: 0 };
 	// The rows the undo log and the frame write THEMSELVES (state, frame rows, the log cleared or replayed),
 	// which x-db-rows never sees: it counts PHP's statements, their undo-trigger rows included.
@@ -407,9 +411,12 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			// a statement that writes several rows and can abort (the zeroblob() call and NOT NULL each make it able to).
 			// Without one, SQLITE_FULL ends the WHOLE transaction: workerd resets the object, the catch below never runs,
 			// and a recovery before this is lost. undo-workerd-test.cjs fails on a one-row INSERT.
+			const margin = reserveDropped ? 0 : 1;
+			reserveDropped = false;
 			storage.transactionSync(() => {
 				db.exec('CREATE TABLE _wp_undo_reserve (b BLOB NOT NULL)');
-				own(db.exec(`INSERT INTO _wp_undo_reserve (b) SELECT zeroblob(?) FROM (VALUES ${Array(RESERVE_ROWS).fill('(0)').join(', ')})`, RESERVE_ROW_BYTES));
+				own(db.exec(`INSERT INTO _wp_undo_reserve (b) SELECT zeroblob(?) FROM (VALUES ${Array(RESERVE_ROWS + margin).fill('(0)').join(', ')})`, RESERVE_ROW_BYTES));
+				if (margin) own(db.exec('DELETE FROM _wp_undo_reserve WHERE rowid = ?', RESERVE_ROWS + 1)); // the margin stays free
 			});
 		} catch (e) {
 			reserveChecked = true;
@@ -521,9 +528,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		// itself). An undo that fails takes it back with everything else, so a recovery still sees the open frame.
 		const apply = () => {
 			setActive(db, false);
-			if (free && rows.length) {
-				db.exec('DROP TABLE IF EXISTS _wp_undo_reserve'); // inside the transaction: an undo that fails keeps it
+			if (free && rows.length && hasTable(db, '_wp_undo_reserve')) {
+				db.exec('DROP TABLE _wp_undo_reserve'); // inside the transaction: an undo that fails keeps it
 				reserveChecked = false;
+				reserveDropped = true;
 			}
 			if (rows.length) replay(db, rows);
 			own(db.exec('DELETE FROM _wp_undo WHERE seq > ?', seq));
@@ -962,8 +970,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		 * deferred work (L2 sets) dropped, never run. Returns { undone, points } or null when no frame is open.
 		 */
 		// keepOnFailure (#4543, a failed write): the whole rollback is one storage transaction. When it throws (a full
-		// database: the restored rows and their undo copies are there together), nothing of it applied and the frame is
-		// NOT stranded: it stays open, and end() keeps it.
+		// database with no reserve, or one too small for the rows), nothing of it applied and the frame is NOT stranded:
+		// it stays open, and end() keeps it.
 		rollbackFrame(db, storage, { keepOnFailure = false } = {}) {
 			// No open segment: a commit point already kept the earlier rows. Plugin status is still put back (#938).
 			if (!frameOpen) {

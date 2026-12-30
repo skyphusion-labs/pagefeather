@@ -24,12 +24,18 @@ for (const path of ['restart', 'rollback', 'savepoint']) cases.push(['wide100', 
 const FULL = {
 	// No reserve yet (every site at its first deploy): a request dies, and the next one recovers.
 	'full-recovery-no-reserve': { seed: 'rows=5000&lo=100&hi=300&salt=1', kill: 'DELETE FROM t WHERE id%7=0', killFree: 400, free: 0, reserve: 0, failed: ['full'] },
-	// With the reserve: the recovery uses it, and there is then no room to make it again.
-	'full-recovery-reserve': { seed: 'rows=200&lo=200&hi=3000&salt=10&reserve=1', kill: 'DELETE FROM t WHERE id>50', killFree: 3000, free: 0, reserve: 0, failed: ['full'] },
+	// With the reserve: the recovery uses it, and then makes it again, in the room it had.
+	'full-recovery-reserve': { seed: 'rows=200&lo=200&hi=3000&salt=10&reserve=1', kill: 'DELETE FROM t WHERE id>50', killFree: 3000, free: 0, reserve: 1, failed: [] },
 	// Healthy, no reserve, not enough room for one: reads and writes go on, with one log line.
 	'full-healthy-no-reserve': { seed: 'rows=200&lo=3000&hi=3000', free: 100, reserve: 0, failed: ['full'] },
 	// The control: with room, the same site gets its reserve.
-	'full-healthy-room': { seed: 'rows=200&lo=3000&hi=3000', free: 700, reserve: 1, failed: [] },
+	'full-healthy-room': { seed: 'rows=200&lo=3000&hi=3000', free: 900, reserve: 1, failed: [] },
+	// Too little room for the reserve and a margin: no reserve, and a 12 KB insert still works. At 600 free pages a
+	// reserve with no margin took the room, and the insert got SQLITE_FULL. 782 is just under the limit (785).
+	'full-healthy-margin': { seed: 'rows=200&lo=3000&hi=3000', free: 600, bytes: 12000, reserve: 0, failed: ['full'] },
+	'full-healthy-under': { seed: 'rows=200&lo=3000&hi=3000', free: 782, bytes: 12000, reserve: 0, failed: ['full'] },
+	// An undo log larger than the reserve: the recovery finishes only because it frees each undo row as it goes.
+	'full-recovery-large-log': { seed: 'rows=300&lo=20000&hi=20000&reserve=1', kill: 'DELETE FROM t', killFree: 3000, free: 0, reserve: 1, failed: [] },
 };
 
 async function fullSites(script) {
@@ -75,7 +81,7 @@ async function fullSites(script) {
 		await inProcess(async (ask) => {
 			for (const [name, c] of Object.entries(FULL)) {
 				for (let i = 0; i < 3 && !failures.has(name); i++) {
-					const got = await ask(`${name}/write?free=${c.free}&id=${10000 + i}`);
+					const got = await ask(`${name}/write?free=${c.free}&id=${10000 + i}&bytes=${c.bytes || 1}`);
 					const want = { site: seeded[name].site, after: i + 1, active: 0, reserve: c.reserve, failed: c.failed };
 					if (JSON.stringify(got) !== JSON.stringify(want)) fail(name, 'request ' + (i + 1), JSON.stringify(got));
 				}
