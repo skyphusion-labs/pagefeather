@@ -146,6 +146,8 @@ mkroot() {  # mkroot <root> <body line>...
   local r=$1; shift
   mkdir -p "$r/pf/tests" "$r/stage" "$r/out"
   cp -R "$here" "$here/../ci" "$r/pf/tests/"
+  # #5200: Q holds characters that the gather refuses; this copy has that one line of scan.py opened, to prove the masks on it
+  sed -i.bak 's/^PLAIN = .*/PLAIN = re.compile(r"(?s).*")/' "$r/pf/tests/conformance/scan.py"; grep -qxF 'PLAIN = re.compile(r"(?s).*")' "$r/pf/tests/conformance/scan.py" || ok "the value check line of scan.py was not opened" 1
   python3 -I "$T/make.py" "$r/rep.json" "$A" "$B" "$Q" "$MARK"
   { printf 'addval %q\n' "$A"; printf 'addval %q\n' "$B"; printf 'addval %q\n' "$Q"; printf '%s\n' "$@"; } > "$r/body.sh"
 }
@@ -207,7 +209,7 @@ sed 's/^FINAL_SECS=[0-9]*/FINAL_SECS=1/' "$JOB" > "$T/shortfinal.sh"
 ends() {
   local r=$T/$1
   mkroot "$r" 'cp "$ROOT/rep.json" "$O/report-wp.json"'
-  sed "s/^    sys.exit(main(sys.argv\[1:\]))\$/    if $3: __import__('time').sleep(20)\n    sys.exit(main(sys.argv[1:]))/" "$here/$2" > "$r/pf/tests/conformance/$2"
+  sed "s/^    sys.exit(main(sys.argv\[1:\]))\$/    if $3: __import__('time').sleep(20)\n    sys.exit(main(sys.argv[1:]))/" "$r/pf/tests/conformance/$2" > "$r/hang.py" && mv "$r/hang.py" "$r/pf/tests/conformance/$2"   # from the copy: its scan.py has the value check line opened (#5200)
   SECONDS=0; run "$r" "$T/shortfinal.sh"
   [ "$SECONDS" -lt 18 ] && [ "$(cat "$r/rc")" != 0 ] && [ "$(ls "$r/out")" = STOP.txt ] && grep -q "$4" "$r/out/STOP.txt"
 }

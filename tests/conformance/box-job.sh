@@ -87,6 +87,7 @@
 # A MySQL site whose add failed or was refused stops the tier and is removed AT ONCE, not at finalize (RV-1685 m1, m4).
 # Exit codes added: 24 (azure: no firewall rule for this box on the host, or the admin login was refused, before any API call), 19 the tier preflight refused (before any API call), 23 the stack guard refused (before any site is added), 22 a step failed or an arm has no report or no
 # expected total (the box then marks FAILED; whatever was measured still ships, redacted).
+# Exit 27 (#5200): a secret that the job knows holds a character outside A-Za-z0-9_.- (checked when it arrives, `scan.py vet`; the gather checks again at the end).
 # Exit 26: the STORE site arms failed (load, db update, serial, cache, output files) while every suite arm passed: its own code, the wp and wc verdicts are not affected (pagefeather#3512).
 # Finalize removes Cloudflare parts only (sites, Hyperdrive configs, KV, state), and, with MYSQL_PROVIDER=azure, the databases and users THIS job made
 # (below). It never drops a database or user that a lead made.
@@ -176,6 +177,8 @@ SAMPLE_STATUS="not run (the wp site was not added)"; ADDED=""; ADDOK=""; PRESEED
 SPOOL=$ROOT/stream.spool; ( umask 077; : >> "$SPOOL"; : >> "$ROOT/stream.err" ) 2>/dev/null; BOXLOG_PID=""   # pf#3324: the log stream; the spool and its error file are mode 600 from the first line
 log() { local l; l="$(date -u +%FT%TZ) $*"; echo "$l"; printf '%s\n' "$l" >> "$SPOOL" 2>/dev/null; return 0; }   # the spool holds log lines only; raw step output NEVER goes to it (boxlog_ship.py filters it before any POST)
 addval() { printf '%s\n' "$1" >> "$ROOT/vals.extra"; }   # a secret value learned mid-run, masked by value at the end
+vet_fail() { grep '^scan: STOP' "$ROOT/vet.out" > "$ROOT/vet.stop"; log "$(grep '^scan: STOP' "$ROOT/vet.out" | tr '\n' ' ')"; log "job FAILED: the value check stopped the job (exit 27)"; exit 27; }   # #5200: names only, never a value
+vet_stop() { python3 -I "$S/scan.py" vet "$@" > "$ROOT/vet.out" 2>&1 || vet_fail; }   # #5200: a value the mask does not cover ends the job before more is built; the arguments of scan.py vet
 where_lines() {  # pagefeather#4939: the probe lines of where.txt for conditions.txt. Suite code can write the file or make it a link: only a plain file, and only lines of the probe's exact shape
   [ ! -L "$ROOT/where.txt" ] && [ -f "$ROOT/where.txt" ] || return 0
   LC_ALL=C grep -m 100 -E '^where probe (before|after) (-|[A-Z]{3}) (-|(local|remote)-[A-Z]{3}) (-|[1-9][0-9]{0,4}) (-|0|[1-9][0-9]{0,5})$' "$ROOT/where.txt" | sed 's/^/  /'
@@ -184,7 +187,7 @@ where_lines() {  # pagefeather#4939: the probe lines of where.txt for conditions
 regname() { grep -qx "$2" "$ROOT/reg.$1" 2>/dev/null || echo "$2" >> "$ROOT/reg.$1"; }   # regname <site> <output name>: a name only, never a value
 regcount() { sort -u "$ROOT/reg.$1" 2>/dev/null | grep -c . || true; }   # distinct outputs of <site> registered so far
 # RV-1629c start: a stale stage or out from an earlier run on this root is emptied before anything is written (a value the new run does not know would ship)
-start_clean() { find "$O" "$OUT" -mindepth 1 -delete 2>/dev/null; rm -f "$ROOT"/reg.* "$ROOT/vals.extra" "$ROOT/jobfail.txt" "$ROOT/storefail.txt" "$ROOT/arm-tier.txt" "$ROOT/where.txt" "$ROOT/resources.txt" "$ROOT/tier.stop" "$ROOT/stream.stop" "$ROOT/stream.stats"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"; : > "$SPOOL"; : > "$ROOT/stream.err"; }
+start_clean() { find "$O" "$OUT" -mindepth 1 -delete 2>/dev/null; rm -f "$ROOT"/reg.* "$ROOT/vals.extra" "$ROOT/vet.stop" "$ROOT/jobfail.txt" "$ROOT/storefail.txt" "$ROOT/arm-tier.txt" "$ROOT/where.txt" "$ROOT/resources.txt" "$ROOT/tier.stop" "$ROOT/stream.stop" "$ROOT/stream.stats"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"; : > "$SPOOL"; : > "$ROOT/stream.err"; }
 
 acct_check() {  # acct_check <id>: the ONE account check (RV-2072 B1), used by the preflight on the creds.env value AND by stack_env on the value it exports. Prints the refusal, never more than 8 characters of the id
   local a=$1 n ok=""
@@ -858,15 +861,17 @@ site_secrets() {  # site_secrets <site>: sets APW and STOK for the arm and regis
 # RV-1629b B2: every sensitive output of a site, read BEFORE the site is removed, registered for value masking.
 # SITE_SENSITIVE (per tier) is set with the tier at the top; NSENS is its length.
 register_site_values() {  # register_site_values <site>: prints a line for finalize.log; never prints a value
-  local s=$1 n v got=0 miss=""
+  local s=$1 n v got=0 miss="" bad=0
+  : > "$ROOT/vet.out"
   for n in $SITE_SENSITIVE; do
     # tf_out calls standalone: a bash -c that gets only tf_out cannot find it ("command not found"), so approach-a and paid-dosql read the
     # WfP state branch and every output reads empty (canary c9 and c10, 2026-12-16: "only 2 of 4 sensitive outputs", nothing shipped).
     # SITE_KIND and STATE_BUCKET_NAME are exported (line 160), so the two functions are enough.
     v=$(tmo 120 bash -c "$(declare -f tf_out standalone); PFD=$PFD; tf_out $s $n" 2>/dev/null) || v=""
-    if [ -n "$v" ]; then addval "$v"; regname "$s" "$n"; got=$((got+1)); else miss="$miss $n"; fi
+    if [ -n "$v" ]; then addval "$v"; regname "$s" "$n"; got=$((got+1)); ( export "$n=$v"; python3 -I "$S/scan.py" vet --env "$n" ) >> "$ROOT/vet.out" 2>&1 || bad=1; else miss="$miss $n"; fi
   done
   echo "site $s: $got sensitive output(s) registered for masking; none read for:${miss:- (none missing)}"
+  [ "$bad" = 0 ]   # #5200: the add path stops on 1
 }
 cron_default() { grep -aoE 'CRON_INTERVAL_MS\)? \|\| [0-9]+' "$PFD/runtime/index.js" 2>/dev/null | head -1 | grep -o '[0-9]*$' || true; }
 cron_readback() {  # cron_readback <site>: the value the deploy recorded for the site, read from its media bucket
@@ -988,7 +993,7 @@ finalize() {
     ! az_box || pwenv+=("AZ_MYSQL_ADMIN_PASSWORD=$(cred AZ_MYSQL_ADMIN_PASSWORD)")
     for t in $(mysql_need_tags); do pwenv+=("MYSQL_PASSWORD_$t=$(mysql_pw "$t")"); done   # the passwords reach ONLY this gather process (MUST 10); an absent one is a STOP through --need
     env ${pwenv[@]+"${pwenv[@]}"} python3 -I "$S/scan.py" gather --out "$vf" --need CLOUDFLARE_API_TOKEN,BROWSER_RUN_TOKEN${mysql_need:+,$mysql_need} --env CLOUDFLARE_API_TOKEN,BROWSER_RUN_TOKEN,AWS_SECRET_ACCESS_KEY${mysql_need:+,$mysql_need} ${envf[@]+"${envf[@]}"} --lines-file "$ROOT/vals.extra" > "$ROOT/gather.out" 2>&1 \
-      || stop="could not gather the secret values: $(tr -d '\n' < "$ROOT/gather.out" | cut -c1-120)"
+      || stop="could not gather the secret values: $(if [ -s "$ROOT/vet.stop" ]; then head -n 1 "$ROOT/vet.stop"; else tr -d '\n' < "$ROOT/gather.out"; fi | cut -c1-120)"   # #5200: the early check names the variable, gather only a line of vals.extra
   fi
   if [ -z "$stop" ]; then   # #4732: a repeats file holds ESCAPED names, so its raw titles are masked before redact.py (it reads the first report while that is still raw)
     for f in "$O"/repeats-*.json; do
@@ -1248,6 +1253,7 @@ boxlog_start
 if [ -z "${BROWSER_RUN_TOKEN:-}" ]; then   # mr1214 #2548 (ernst sweep 2): the broker hands one token per box, with Browser Run Write on it (lead kinds.json); a hand-made creds.env may still name its own
   BROWSER_RUN_TOKEN=$CLOUDFLARE_API_TOKEN; export BROWSER_RUN_TOKEN; log "Browser Run: creds.env has no BROWSER_RUN_TOKEN, the box token is used for Browser Run"
 fi   # here, right after load_creds: finalize (scan.py gather --need BROWSER_RUN_TOKEN) runs on every exit after this line, exit 24 included
+vet_stop --env CLOUDFLARE_API_TOKEN,BROWSER_RUN_TOKEN --env-file "$ROOT/creds.env"   # #5200: before any API call and any site
 stack_env || { log "stack_env refused the account: no API call was made"; exit 23; }   # RV-2072 B1: the account is proven BEFORE any token, verify or API call
 if ! { az_ca_file && az_wait_host; }; then log "azure database host not usable, job FAILED before any API call: ${AZ_WAIT_WHY:-unknown}"; exit 24; fi   # exit 24: the host did not admit this box; nothing was made or added
 printf %s "$BROWSER_RUN_TOKEN" > "$ROOT/br.token"; chmod 600 "$ROOT/br.token"
@@ -1373,7 +1379,7 @@ addsite() {  # addsite <site> <suite>
     deploy_site "$s" "$t" ) > $O/add-$s.log 2>&1
   local rc=$? secs=$((SECONDS - t0)); log "site_add_${s}_exit:$rc"
   # RV-1629c B1: a good add means terraform holds the site: read all 5 outputs NOW, while the per-run token is fresh
-  if [ $rc = 0 ]; then ADDOK="$ADDOK $s"; register_site_values "$s" >> "$O/finalize-values.txt" 2>&1; fi
+  if [ $rc = 0 ]; then ADDOK="$ADDOK $s"; register_site_values "$s" >> "$O/finalize-values.txt" 2>&1 || vet_fail; fi
   if [ $rc = 0 ] && mysql_tier; then   # MUST 6: the grants guard on EVERY MySQL site, approach A included, before any seed write
     grants_guard "$(site_url "$s")" "$(tf_out "$s" spike_token)" "$(cred "MYSQL_DATABASE_$t")" || rc=42
   fi
@@ -1416,6 +1422,7 @@ runarm() {  # runarm <label> <site> <suite> <seed-extra-env> [theme]
     export "$seedenv"
     cd "$PFD" && python3 -I $C/seed.py "$D" ${theme:+--theme $theme} ) > $O/seed-$label.log 2>&1
   local sx=$?; log "arm ${label}_seed_exit:$sx"
+  [ ! -f "$D/creds.env" ] || vet_stop --env-file "$D/creds.env"   # #5200: the passwords the seed made
   [ -s "$D/creds.env" ] && [ $sx = 0 ] || { [ $sx = 0 ] || seed_failed_note "$label" "$D" $sx; log "arm $label: SEED FAILED, STOP (no suite run)"; jobfail "arm $label seed failed"; return 1; }
   ( set -a; . "$D/creds.env"; set +a; python3 -I $C/runner.py prepare --suite $suite --base-url "$base" --cache on --run-dir "$R" ) > $O/prepare-$label.log 2>&1
   local px=$?; log "arm ${label}_prepare_exit:$px"; [ $px = 0 ] || { log "arm $label: prepare refused: STOP"; jobfail "arm $label prepare refused"; return 1; }
@@ -1597,7 +1604,7 @@ preseed() {  # preseed <site> <theme>: a seed with no store reset, so the test p
   local APW STOK; site_secrets "$site"; PRESEED_RAN="${PRESEED_RAN:+$PRESEED_RAN,}$site"
   ( ADMIN_PASSWORD="$APW" B="$(site_url "$site")" SPIKE_TOKEN="$STOK"; export ADMIN_PASSWORD B SPIKE_TOKEN
     cd "$PFD" && python3 -I $C/seed.py "$D" --theme $theme ) > $O/seed-pre-$site.log 2>&1
-  local px=$?; log "preseed_${site}_exit:$px (no store reset)"; [ $px = 0 ] || { seed_failed_note "pre-$site" "$D" $px; jobfail "preseed $site exit $px"; }
+  local px=$?; log "preseed_${site}_exit:$px (no store reset)"; [ ! -f "$D/creds.env" ] || vet_stop --env-file "$D/creds.env"; [ $px = 0 ] || { seed_failed_note "pre-$site" "$D" $px; jobfail "preseed $site exit $px"; }
 }
 preloaded_ready() {  # preloaded_ready <site>: the site add found the preloaded store installed ("already"), so the admin password is still the dump's: set the site's own (/_admin-password, #1375), then read the product count back. Non-zero = the arm does not run
   local s=$1 origin try r n want APW STOK

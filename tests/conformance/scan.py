@@ -4,6 +4,8 @@
   scan.py check  [--values-file F] <dir>...         control first, then scan. 0 clean, 1 finding, 3 control failed.
   scan.py scan   [--values-file F] <dir>...         scan only
   scan.py control                                            the positive control alone
+  scan.py vet    [--env NAME,...] [--env-file F]... [--lines-file F]...   the early check of #5200: exit 2 and the NAME when a secret holds a
+                 character outside A-Za-z0-9_.- ; it writes nothing. `gather` checks the same, after it wrote the values file
   scan.py gather --out F [--need NAME,...] [--env NAME,...] [--env-file F]... [--lines-file F]...   build a values file (mode 600);
                  a --need variable that is unset or empty is a STOP (exit 2): a run with no creds would ship with the scan "clean"
 
@@ -35,6 +37,7 @@ import redact
 
 SECRET_NAME = re.compile(r"(?i)pass|secret|token|key|pw")
 SKIP_NAME = re.compile(r"(?i)account_id")
+PLAIN = re.compile(r"[A-Za-z0-9_.-]+")  # #5200: every written form of such a value is the value itself or one that redact.py makes
 REPEATS_FILE = re.compile(r"repeats-.*\.json\Z", re.DOTALL)
 SUMMARY_FILE = re.compile(r"summary-.*\.json\Z", re.DOTALL)
 
@@ -244,44 +247,75 @@ def control():
     return fails
 
 
-def gather(out, env_names, env_files, lines_files, need=()):
-    vals = []
+def file_lines(path):
+    """#5200: the lines of a file as bash cuts them: at \n only. A byte that is not UTF-8 stays as it is."""
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
+        return fh.read().split("\n")
+
+
+def collect(env_names, env_files, lines_files):
+    """[(name, value)] of every known secret value, or None after a STOP line."""
+    named = []
     for n in env_names:
         v = os.environ.get(n, "")
         if v:
-            vals.append(v)
+            named.append((n, v))
     for f in env_files:
         if not os.path.exists(f):
             continue
-        for line in open(f, errors="replace").read().splitlines():
-            line = line.strip()
+        for line in file_lines(f):
+            line = line.strip(" \t")
             if line.startswith("export "):
                 line = line[7:]
             if "=" not in line:
                 continue
             k, v = line.split("=", 1)
-            v = v.strip().strip("'\"")
+            v = v.strip(" \t").strip("'\"")
             if v and SECRET_NAME.search(k) and not SKIP_NAME.search(k):
                 if len(v) < redact.MIN_VALUE:
                     print("scan: STOP: a secret-named value (%s) is shorter than %d characters" % (k, redact.MIN_VALUE), file=sys.stderr)
-                    return 2
-                vals.append(v)
+                    return None
+                named.append((k, v))
     for f in lines_files:
         if os.path.exists(f):
-            for line in open(f, errors="replace").read().splitlines():
+            for number, line in enumerate(file_lines(f), 1):
                 if line:
                     if len(line) < redact.MIN_VALUE:
                         print("scan: STOP: a value in %s is shorter than %d characters" % (os.path.basename(f), redact.MIN_VALUE), file=sys.stderr)
-                        return 2
-                    vals.append(line)
+                        return None
+                    named.append(("line %d of %s" % (number, os.path.basename(f)), line))
+    return named
+
+
+def unplain(named):
+    """#5200: one STOP line for each name whose value holds a character outside PLAIN: never the value, its length or the character."""
+    bad = list(dict.fromkeys(n for n, v in named if not PLAIN.fullmatch(v)))
+    for n in bad:
+        print("scan: STOP: %s has another character: make a new password with only A-Za-z0-9_-." % n, file=sys.stderr)
+    return bool(bad)
+
+
+def vet(env_names, env_files, lines_files):
+    """#5200: the early check of the values that gather reads later. Writes no file."""
+    named = collect(env_names, env_files, lines_files)
+    return 2 if named is None or unplain(named) else 0
+
+
+def gather(out, env_names, env_files, lines_files, need=()):
+    named = collect(env_names, env_files, lines_files)
+    if named is None:
+        return 2
+    vals = [v for _name, v in named]
     missing = [n for n in need if not os.environ.get(n)]
     if missing:
         print("scan: STOP: the job must hold %s and does not: the scan would run with nothing to find" % ",".join(missing), file=sys.stderr)
         return 2
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
+    with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as fh:
         for v in sorted(set(vals)):
             fh.write(v + "\n")
+    if unplain(named):  # after the write: a caller that goes on still masks the value
+        return 2
     print("scan: %d value(s) gathered" % len(set(vals)))
     return 0
 
@@ -301,6 +335,8 @@ def main(argv):
             lists[a].append(next(it, None))
         else:
             dirs.append(a)
+    if cmd == "vet":
+        return vet([x for x in opts["--env"].split(",") if x], lists["--env-file"], lists["--lines-file"])
     if cmd == "gather":
         if not opts["--out"]:
             return 2

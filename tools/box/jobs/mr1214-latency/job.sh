@@ -279,6 +279,9 @@ addval "$CLOUDFLARE_API_TOKEN"; addval "${C70_PASSWORD-}"; addval "${C100_PASSWO
 export CLOUDFLARE_ACCOUNT_ID
 unset ACCOUNT_ID
 cd "$PFD" || die "no trusted clone" 22
+# #5200: the finalize gather refuses a secret with a character outside A-Za-z0-9_-. ; the same check here, before any step. It needs the clone. The trap is
+# taken off first: finalize would refuse the same value again and write its own reason over this one.
+vmsg=$(python3 -I "$PFD/tests/conformance/scan.py" vet --env-file "$RT/creds.env" 2>&1) || { trap - EXIT; kill "$PROG_PID" 2> /dev/null; vmsg=${vmsg##*$'\n'}; log "CHECK: $vmsg: STOP"; printf 'STOPPED: %s\n' "$vmsg" > "$OUT/STOP.txt"; progress_state - job stopped "$vmsg"; exit 19; }
 case $CLOUDFLARE_ACCOUNT_ID in 32ce15b8*) ;; *) die "the account is not the Paid test account 32ce15b8 (a prefix check on the id)" 23 ;; esac
 # D2 (TM-FI1211-34): the ONE harness guard of the repo (tests/prod-guard.sh): production's account and site map are refused by id, before the first write
 # shellcheck source=../../../../tests/prod-guard.sh

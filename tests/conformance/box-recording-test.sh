@@ -31,6 +31,7 @@ arm() {  # arm <dir> [RECORDING value]: the real runarm with its edges stubbed; 
     log() { :; }; jobfail() { :; }; boxlog_stop_lines() { :; }; arm_result_note() { :; }; expected_total() { echo 1; }; total_ok() { return 0; }; report_total() { echo 1; }
     python3() { case "$*" in *seed.py*) printf 'x=1\n' > "$ROOT/seed-wc-sitex/creds.env";; esac; return 0; }
     timeout() { shift 2; "$@"; }
+    vet_stop() { :; }   # #5200: its cases are in box-job-test.sh
     . "$T/runarm.src"
     repeat_step() { :; }   # #4732: its cases are in box-repeats-test.sh
     runarm wc sitex wc SEED_X=1

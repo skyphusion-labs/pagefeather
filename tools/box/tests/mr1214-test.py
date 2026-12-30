@@ -287,11 +287,14 @@ def find_bash():
 BASH = find_bash()
 check("a bash 4+ is available", BASH is not None, True)
 
+REAL_SCAN = os.path.abspath(os.path.join(HERE, "..", "..", "..", "tests", "conformance", "scan.py"))
+# #5200: the job runs `scan.py vet` over creds.env first. A fake python3 hands only that call to the real python and the real scan.py.
+VET_CASE = 'case "$3" in vet) case "$2" in */tests/conformance/scan.py) shift 3; exec "%s" -I "%s" vet "$@" ;; esac ;; esac\n' % (sys.executable, REAL_SCAN)
 def run_job(configs, creds, run="w1", job=JOB, inv="0", settle="90"):
     root = tempfile.mkdtemp(prefix="mr1214j.")
     try:
         os.makedirs(os.path.join(root, "pf", "tests")); shutil.copy(os.path.join(HERE, "..", "..", "..", "tests", "prod-guard.sh"), os.path.join(root, "pf", "tests", "prod-guard.sh")); os.makedirs(os.path.join(root, "bin"))
-        stub = os.path.join(root, "bin", "python3"); open(stub, "w").write("#!/bin/sh\nexit 7\n"); os.chmod(stub, 0o755)
+        stub = os.path.join(root, "bin", "python3"); open(stub, "w").write("#!/bin/sh\n" + VET_CASE + "exit 7\n"); os.chmod(stub, 0o755)
         open(os.path.join(root, "creds.env"), "w").write(creds)
         jp = os.path.join(root, "job.sh"); open(jp, "w").write(job.replace("__RUN__", run).replace("__CONFIGS__", configs).replace("__INVOCATION_LOGS__", inv).replace("__LOGS_SETTLE_S__", settle))
         e = dict(os.environ, BOX_ROOT=root, BOX_PFJOB_WORK=os.path.join(root, "work"), PATH=os.path.join(root, "bin") + ":" + os.environ["PATH"])
@@ -308,6 +311,10 @@ def creds(host=HOST, acct=ACCT, extra=""):
 if BASH:
     rc, out, root = run_job("a-c70", creds())
     check("job control: with the exact host and the right account it gets past the guards and stops at the first step (the stub python3 exit 7)", (rc, "STEP 1 token-check FAILED" in out), (22, True))
+    shutil.rmtree(root, ignore_errors=True)
+    rc, out, root = run_job("a-c70", creds().replace("C70_PASSWORD=pw0123456789abcdef", "C70_PASSWORD=Made@pw0123456789"))  # gitleaks:allow (a planted fake)
+    said = open(os.path.join(root, "out", "STOP.txt")).read() if os.path.exists(os.path.join(root, "out", "STOP.txt")) else ""
+    check("job (#5200): a database password with another character stops it before any step (exit 19); the key is named, the value is not", (rc, "STEP 1" in out, "C70_PASSWORD has another character" in said, "Made@" in out + said), (19, False, True, False))
     shutil.rmtree(root, ignore_errors=True)
     rc, out, root = run_job("a-c70", creds(host=HOST + ".evil.example"))
     check("job: a database host that is not the exact sprint host stops it before any step (exit 23)", (rc, "STEP 1" in out, "exact sprint host" in out), (23, False, True))
@@ -764,7 +771,7 @@ exec %s "$@"
 def run_job2(configs, creds_text, env_extra=None, bundles=False):
     root = tempfile.mkdtemp(prefix="mr1214j.")
     os.makedirs(os.path.join(root, "pf", "tests")); shutil.copy(os.path.join(HERE, "..", "..", "..", "tests", "prod-guard.sh"), os.path.join(root, "pf", "tests", "prod-guard.sh")); os.makedirs(os.path.join(root, "bin")); os.makedirs(os.path.join(root, "work"))
-    stub = os.path.join(root, "bin", "python3"); open(stub, "w").write(SMART_STUB); os.chmod(stub, 0o755)
+    stub = os.path.join(root, "bin", "python3"); open(stub, "w").write(SMART_STUB.replace("#!/bin/sh\n", "#!/bin/sh\n" + VET_CASE, 1)); os.chmod(stub, 0o755)
     if bundles:
         b = os.path.join(root, "bsrc", "bundle-wa", "build"); os.makedirs(b); open(os.path.join(b, "build-id.js"), "w").write('export default "testbuild";\n')
         subprocess.run(["tar", "-C", os.path.join(root, "bsrc"), "-czf", os.path.join(root, "work", "bundles.tgz"), "."], check=True)
