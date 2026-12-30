@@ -770,21 +770,12 @@ const upgradeMutants = [
 // Each state that "remove" leaves (#4692). A test walks every content of the store for one way that the command ends.
 const removeMutants = [
   ['U207', 'install/engine.mjs', '        for (const item of OF_STORE) delete record[item];', '', 'cloudflare: the lists of a restore leave the record in the save'],
-  ['U208', 'install/engine.mjs', "const keep = !options.deleteStore || record.steps.database?.state === 'created';", 'const keep = !options.deleteStore;', 'bunny: remove, token stays'],
-  ['U209', 'install/engine.mjs', "|| left === 'none' && !deleted) refuse(", "|| left === 'none') refuse(", 'cloudflare: remove, database is kept'],
-  ['U210', 'install/engine.mjs', "      if (left === 'part') refuse(PART_LEFT);\n", '', 'cloudflare: remove, a part stays'],
   ['U211', 'install/engine.mjs', "if (options.from !== 'file') refuse(", 'if (false) refuse(', 'cloudflare: with a deleted service, a restore takes only the file'],
   ['U212', 'install/engine.mjs', 'if (there) refuse(`${there} Nothing', 'if (false) refuse(`${there} Nothing', 'bunny: with a deleted service, a restore takes only the file'],
-  ['U213', 'install/record.mjs', "${partGone(record) || ", '${', 'cloudflare: remove, database is kept'],
-  ['U214', 'install/engine.mjs', 'record => canUpgrade(record) ? OLD_SCHEMA', 'record => true ? OLD_SCHEMA', 'cloudflare: remove, database is kept'],
   ['U216', 'install/engine.mjs', '          await notOld(record);\n        } catch', '        } catch', 'bunny: an older store with no service names the version'],
   ['U217', 'install/engine.mjs', 'catch (error) { if (error.exitCode === 2) throw error; }\n        refuse(', 'catch (error) { throw error; }\n        refuse(', 'bunny: an older store with no service names the version'],
-  ['U218', 'install/engine.mjs', 'if (canUpgrade(record)) refuse(`An', 'if (true) refuse(`An', 'bunny: remove, database is kept'],
-  ['U219', 'install/engine.mjs', 'record => canUpgrade(record) ? STALE_TOKEN :', 'record => true ? STALE_TOKEN :', 'bunny: remove, token stays'],
   ['U220', 'install/record.mjs', 'release && !restored &&', 'release &&', 'cloudflare: an older store with no service names the version'],
   ['U222', 'install/engine.mjs', "out(deleted ? 'After that work", "out(false ? 'After that work", 'bunny: with a deleted service, a restore takes only the file'],
-  ['U223', 'install/local.mjs', 'for (const entry of [...record.copies ?? []]) await deleteCopy(record, recordPath, entry, out, { unlink, done });', '', 'local: remove, stops at a copy'],
-  ['U224', 'install/local.mjs', "' A delete did not end. Run", "'' && ' A delete did not end. Run", 'local: remove, stops at the record'],
   ['U215', 'install/engine.mjs', "else lines.push('With the database,", "else void ('With the database,", 'bunny: a database that you accept as deleted takes its lists'],
   ['U225', 'install/engine.mjs', 'const lost = key === \'pullzone\' && dropOrigin(record);', 'const lost = null;', 'bunny: after "remove", "install" takes the host name'],
   ['U226', 'install/engine.mjs', '    if (line) { save(record); out(line); dropped = true; }\n', '', 'bunny: an older store with an old host name'],
@@ -841,6 +832,21 @@ const removeMutants = [
   ['U277', 'install/command.mjs', 'record.restore && restoreLine(record, recordPath), record.move', 'false, record.move', 'local: an open restore whose copy file'],
   ['U278', 'install/local.mjs', 'record.copies?.length && !record.move ?', 'record.copies?.length ?', 'local: a lost store file and an open move'],
   ['U279', 'install/local.mjs', 'if (record?.store.setUp && !existsSync(record.storePath)) refuse(noStore(record));', '', 'local: a lost store file and an open move'],
+];
+// The mutants whose named test is in store-remove-states_test.mjs.
+const removeStateMutants = [
+  ['U209', 'install/engine.mjs', "|| left === 'none' && !deleted) refuse(", "|| left === 'none') refuse(", 'cloudflare: remove, database is kept'],
+  ['U210', 'install/engine.mjs', "      if (left === 'part') refuse(PART_LEFT);\n", '', 'cloudflare: remove, a part stays'],
+  ['U213', 'install/record.mjs', "${partGone(record) || ", '${', 'cloudflare: remove, database is kept'],
+  ['U214', 'install/engine.mjs', 'record => canUpgrade(record) ? OLD_SCHEMA', 'record => true ? OLD_SCHEMA', 'cloudflare: remove, database is kept'],
+  ['U223', 'install/local.mjs', 'for (const entry of [...record.copies ?? []]) await deleteCopy(record, recordPath, entry, out, { unlink, done });', '', 'local: remove, stops at a copy'],
+  ['U224', 'install/local.mjs', "' A delete did not end. Run", "'' && ' A delete did not end. Run", 'local: remove, stops at the record'],
+];
+// The mutants whose named test is in store-remove-gone_test.mjs.
+const removeGoneMutants = [
+  ['U208', 'install/engine.mjs', "const keep = !options.deleteStore || record.steps.database?.state === 'created';", 'const keep = !options.deleteStore;', 'bunny: remove, token stays'],
+  ['U218', 'install/engine.mjs', 'if (canUpgrade(record)) refuse(`An', 'if (true) refuse(`An', 'bunny: remove, database is kept'],
+  ['U219', 'install/engine.mjs', 'record => canUpgrade(record) ? STALE_TOKEN :', 'record => true ? STALE_TOKEN :', 'bunny: remove, token stays'],
   ['U280', 'install/engine.mjs', "step.deleteSent === undefined ? 'The record", "false ? 'The record", 'cloudflare: the script is gone after another hand'],
   ['U281', 'install/engine.mjs', "Run \"remove\", and then \"install\".`;", "`;", 'bunny: the pullzone is gone after a cut-off remove'],
   ['U282', 'install/engine.mjs', "['database', 'script', 'pullzone', 'domain']", "['database', 'script', 'pullzone']", 'cloudflare: the domain is gone after another hand'],
@@ -958,7 +964,7 @@ const fenceMutants = [
   ['U339', 'install/give-up.mjs', '    if (generation) record.generation = generation;\n    delete record.fence;\n    return note', '    delete record.fence;\n    return note', 'bunny: a found service with a name that was given up gets'],
   ['U340', 'install/engine.mjs', 'if (dropped || changed) error', 'if (dropped) error', 'cloudflare: a found id that is saved: "remove"'],
   // The second review of #4800.
-  // It was in the list of store-remove_test.mjs. "status" names the missing domain too now, so the walk there ends without it.
+  // It was in the lists of "remove". "status" names the missing domain too now, so the walk of the states ends without it.
   ['U221', 'install/engine.mjs', 'if (missing) problems.push(missing);', '', 'cloudflare: a custom domain that was not made'],
   ['U341', 'install/give-up.mjs', "const leadsTo = kind === 'domain' &&", 'const leadsTo = false &&', 'cloudflare: a given up custom domain that another Worker has now ('],
   ['U342', 'install/give-up.mjs', "typeof found.service === 'string' && found.service.trim() && found.service !== record.name ? found.service : null", "found.service !== record.name ? String(found.service) : null", 'cloudflare: a given up custom domain that another Worker has now ('],
@@ -1077,7 +1083,7 @@ const engineMutants = [
 // Check the complete lists before filtering by ID.
 const lists = { verbMutants, moveMutants, storeMutants, raceMutants, hostMutants, installMutants,
   zoneMutants, revokeMutants, operatorMutants, engineMutants, switchMutants, quietMutants, freshMutants, suiteMutants,
-  copyMutants, upgradeMutants, removeMutants, fenceMutants };
+  copyMutants, upgradeMutants, removeMutants, removeStateMutants, removeGoneMutants, fenceMutants };
 for (const [name, list] of Object.entries(lists)) {
   if (!list.length) throw new Error('Empty mutation list: ' + name);
 }
@@ -1086,7 +1092,7 @@ const root = resolve(import.meta.dirname, '../..');
 const source = join(root, 'management');
 refuseRepeatedIds([...verbMutants, ...moveMutants, ...storeMutants, ...raceMutants, ...hostMutants, ...installMutants,
   ...zoneMutants, ...revokeMutants, ...operatorMutants, ...engineMutants, ...switchMutants, ...quietMutants, ...freshMutants, ...suiteMutants,
-  ...copyMutants, ...upgradeMutants, ...removeMutants, ...fenceMutants]);
+  ...copyMutants, ...upgradeMutants, ...removeMutants, ...removeStateMutants, ...removeGoneMutants, ...fenceMutants]);
 const read = file => readFileSync(join(source, file), 'utf8');
 const moveTests = read('state-move-contract.mjs') + read('state-move_test.mjs');
 const verbTests = read('move-store_test.mjs');
@@ -1156,7 +1162,7 @@ for (const [number, file, from, , name] of switchMutants) {
     throw new Error('Invalid mutation anchor or test: ' + number);
   }
 }
-for (const [testFile, list] of [['store-copy_test.mjs', copyMutants], ['store-upgrade_test.mjs', upgradeMutants], ['store-remove_test.mjs', removeMutants], ['service-fence_test.mjs', fenceMutants]]) {
+for (const [testFile, list] of [['store-copy_test.mjs', copyMutants], ['store-upgrade_test.mjs', upgradeMutants], ['store-remove_test.mjs', removeMutants], ['store-remove-states_test.mjs', removeStateMutants], ['store-remove-gone_test.mjs', removeGoneMutants], ['service-fence_test.mjs', fenceMutants]]) {
   const text = read(testFile);
   for (const [number, file, from, , name] of list) {
     // A test of each host has a template for the host and the way at the start of its name.
@@ -1164,7 +1170,8 @@ for (const [testFile, list] of [['store-copy_test.mjs', copyMutants], ['store-up
       '`' + name.replace(/version \d/, 'version ${version}'), '`${host}: ' + rest.replace(/version \d/, 'version ${version}')];
     // The table of "remove" has one test for each way that the command ends.
     const way = /^(\w+): remove, (.+)$/.exec(name);
-    const row = way && text.includes(`'${way[2]}'`) &&
+    // The ways of the walks are in the fixture of the two files that run them.
+    const row = way && (text.includes(`'${way[2]}'`) || read('fixtures/store-remove.mjs').includes(`'${way[2]}'`)) &&
       (text.includes('`${host}: remove, ${how}: ') && way[1] !== 'local' || text.includes('`local: remove, ${how}: ') && way[1] === 'local');
     // The open moves have one test for each host and stop.
     const move = /^(\w+): an open move \((\w+)\)$/.exec(name);
@@ -1192,7 +1199,7 @@ for (const [number, file, from, , name] of engineMutants) {
   }
 }
 const all = [...storeMutants, ...raceMutants, ...moveMutants, ...verbMutants, ...hostMutants, ...installMutants, ...zoneMutants,
-  ...revokeMutants, ...operatorMutants, ...engineMutants, ...switchMutants, ...quietMutants, ...freshMutants, ...suiteMutants, ...copyMutants, ...upgradeMutants, ...removeMutants, ...fenceMutants];
+  ...revokeMutants, ...operatorMutants, ...engineMutants, ...switchMutants, ...quietMutants, ...freshMutants, ...suiteMutants, ...copyMutants, ...upgradeMutants, ...removeMutants, ...removeStateMutants, ...removeGoneMutants, ...fenceMutants];
 const only = oneMutant(all);
 const chosen = list => list.filter(([number]) => !only || number === only);
 refuseUnparsed(chosen(all).map(([number, file, from, to]) => ['Store rule ' + number, file, read(file).split(from).join(to)]));
@@ -1225,7 +1232,7 @@ if (process.argv.includes('--check')) {
     ['bunny-names_test.mjs', hostMutants], ['new-key_test.mjs', installMutants],
     ['quiet_test.mjs', quietMutants], ['fresh-read_test.mjs', freshMutants], ['pull-zone_test.mjs', zoneMutants], ['revoke_test.mjs', revokeMutants], ['engine-guards_test.mjs', engineMutants],
     ['operator-commands_test.mjs', operatorMutants], ['write-switch_test.mjs', switchMutants],
-    ['operator-suite_test.mjs', suiteMutants], ['store-copy_test.mjs', copyMutants], ['store-upgrade_test.mjs', upgradeMutants], ['store-remove_test.mjs', removeMutants], ['service-fence_test.mjs', fenceMutants]]) {
+    ['operator-suite_test.mjs', suiteMutants], ['store-copy_test.mjs', copyMutants], ['store-upgrade_test.mjs', upgradeMutants], ['store-remove_test.mjs', removeMutants], ['store-remove-states_test.mjs', removeStateMutants], ['store-remove-gone_test.mjs', removeGoneMutants], ['service-fence_test.mjs', fenceMutants]]) {
     if (only && !chosen(list).length) continue;
     const storeBaseline = runStore(source, only && chosen(list)[0][4], testFile);
     refuseFailedBaseline(testFile, storeBaseline);
