@@ -4,6 +4,9 @@ import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { routePhpMessage } from '../index/php-message.mjs';
+import { newStats } from '../index/pure.mjs';
+import { createDbClock } from '../db-clock.mjs';
 import { createVersionsGuard, versionsReadSql, isVersionsRead, isNoTable, NO_TABLE_TTL_MS, HINT_SQL_MODES } from '../versions-guard.mjs';
 import { ALLOWED_SQL_MODES, WP_SQL_MODE } from '../../deploy/provision/provider-caps.mjs';
 
@@ -157,10 +160,29 @@ test('index.js wiring: the statement path counts a failure only when the guard s
 	// pq1210 (#2099): the guard's run is timed by the db clock (runtime/db-clock.mjs); the verdict is its value.
 	assert.match(src, /\.time\(\(\) => versionsGuard\.run\(sql, tablePrefix\(workerState\.ENV\), \(\) => workerState\.dbHandler\.query\(workerState\.ENV, m\)\), \(v\) => v\.skipped\)/);
 	assert.match(src, /const verdict = timed\.value;/);
-	assert.match(src, /if \(verdict\.noTable\) stats\.log\.push\([^\n]*\n\t\telse if \(reply\.ok\) stats\.log\.push\([^\n]*\n\t\telse \{\n\t\t\tnoteFailure\(\{ sql: sql\.slice\(0, 400\), error: reply\.error, \.\.\.\(reply\.commits \? \{ commits: true \} : \{\}\) \}\);/);
 	assert.match(src, /if \(op !== 'status'\) versionsGuard\.reset\(\)/);
 	assert.match(src, /versionsGuard\.absent\(\)\) out\.set\('x-oc-versions', 'no-table'\)/);
 	assert.doesNotMatch(src, /dbHandler\.query\(ENV, m\);\n\t\tstats\.ms/, 'the raw query call is gone from the statement path');
+});
+
+test('the statement path: a versions read with no table logs only its note, never ok and never a failure', async () => {
+	const stats = { ...newStats(), failures: [] };
+	const noTable = { ok: false, errno: 1146, error: "Table 'db.wp_skyph_cache_versions' doesn't exist" };
+	const state = {
+		runEpoch: 0, stats, ENV: {}, phpLock: { progress() {} }, mailState: {}, dbState: {}, versionsGuard: createVersionsGuard(), dbClockOff: createDbClock(),
+		noteFailure: (f) => stats.failures.push(f), dbHandler: { query: async () => noTable },
+	};
+	const send = (sql) => routePhpMessage(state, JSON.stringify({ mysql: sql }), 0);
+	for (const note of ['probe', 'read skipped']) {
+		const before = stats.log.length;
+		await send(versionsReadSql(P));
+		assert.deepEqual(stats.log.slice(before), [`ocv no versions table (${note}): options stay per request`]);
+		assert.deepEqual(stats.failures, []);
+	}
+	// The same answer to any other statement is a failed statement.
+	await send('SELECT v FROM wp_missing');
+	assert.equal(stats.failures.length, 1);
+	assert.match(stats.log.at(-1), /^ERR SELECT v FROM wp_missing => /);
 });
 
 // ---- #1720 reopened: the read as PHP sends it when HYPERDRIVE_SQL_MODE is set (php/hyperdrive-sql-mode.php skyphusion_hd_hint) ----
