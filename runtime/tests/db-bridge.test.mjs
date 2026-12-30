@@ -341,7 +341,6 @@ test('#5135 a foreign key on a separate UNIQUE index: the dump puts the index be
 	await dumpTo(ts.writable.getWriter(), {}, null, dbState);
 	const lines = (await reading).trimEnd().split('\n');
 	const at = (re) => lines.findIndex((l) => re.test(JSON.parse(l).sql || ''));
-	console.log(lines);
 	assert.ok(at(/^CREATE UNIQUE INDEX/) > at(/^CREATE TABLE wp_chi/), 'after every table');
 	assert.ok(at(/^CREATE UNIQUE INDEX/) < at(/^INSERT INTO/), 'before every row');
 	assert.ok(at(/^CREATE INDEX/) > at(/^INSERT INTO "wp_chi"/), 'an index that is not UNIQUE stays after the rows');
