@@ -403,9 +403,13 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			if (!hasTable(db, '_wp_undo_state')) return;
 			reserveChecked = true;
 			if (hasTable(db, '_wp_undo_reserve')) return;
+			// All the rows go in ONE statement: never a loop or a one-row INSERT. SQLite keeps a statement journal only for
+			// a statement that writes several rows and can abort (the zeroblob() call and NOT NULL each make it able to).
+			// Without one, SQLITE_FULL ends the WHOLE transaction: workerd resets the object, the catch below never runs,
+			// and a recovery before this is lost. undo-workerd-test.cjs fails on a one-row INSERT.
 			storage.transactionSync(() => {
 				db.exec('CREATE TABLE _wp_undo_reserve (b BLOB NOT NULL)');
-				for (let i = 0; i < RESERVE_ROWS; i++) own(db.exec('INSERT INTO _wp_undo_reserve (b) VALUES (zeroblob(?))', RESERVE_ROW_BYTES));
+				own(db.exec(`INSERT INTO _wp_undo_reserve (b) SELECT zeroblob(?) FROM (VALUES ${Array(RESERVE_ROWS).fill('(0)').join(', ')})`, RESERVE_ROW_BYTES));
 			});
 		} catch (e) {
 			reserveChecked = true;
@@ -594,7 +598,6 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			throw e;
 		}
 		log({ m: 'txn', rolledBackLeftOpen: true, undone });
-		return true;
 	}
 	// PHP's transaction ends; the frame, if open, goes on (active stays 1).
 	function phpClose(db, storage) {
@@ -782,10 +785,11 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	return {
 		/** Start a request: end a transaction left open, then arm a frame (frames on). It opens at the first write. */
 		arm(db, req, storage) {
-			// #4900: with frames off too. #4573: that undo used the reserve, so it is made again before this request writes.
-			const ended = endLeftTxn(db, storage);
+			endLeftTxn(db, storage); // #4900: with frames off too
 			clearForgotten(db, storage); // #4908
-			if (ended) ensureReserve(db, storage, true);
+			// #4573: an undo may have used the reserve (the one above, or one in an arm() whose clear then failed), so it
+			// is looked for before this request writes. One flag test when it was looked at already.
+			ensureReserve(db, storage, true);
 			pluginHeld = false;
 			if (!framesOn() || stranded) return; // #809: no frame opens over a stranded one
 			armedReq = String(req || 'req-' + Date.now());

@@ -19,6 +19,76 @@ cases.push(['upgradeEmpty', 'delete', 'restart']);
 cases.push(['grow', 'update', 'restart']);
 for (const path of ['restart', 'rollback', 'savepoint']) cases.push(['wide100', 'move', path]);
 
+// #4573: a site near its storage limit (workerd's page limit, a test-only call). The seed and the request that dies run
+// in one process, then requests in a new one, with `free` pages over the size the new process starts with.
+const FULL = {
+	// No reserve yet (every site at its first deploy): a request dies, and the next one recovers.
+	'full-recovery-no-reserve': { seed: 'rows=5000&lo=100&hi=300&salt=1', kill: 'DELETE FROM t WHERE id%7=0', killFree: 400, free: 0, reserve: 0, failed: ['full'] },
+	// With the reserve: the recovery uses it, and there is then no room to make it again.
+	'full-recovery-reserve': { seed: 'rows=200&lo=200&hi=3000&salt=10&reserve=1', kill: 'DELETE FROM t WHERE id>50', killFree: 3000, free: 0, reserve: 0, failed: ['full'] },
+	// Healthy, no reserve, not enough room for one: reads and writes go on, with one log line.
+	'full-healthy-no-reserve': { seed: 'rows=200&lo=3000&hi=3000', free: 100, reserve: 0, failed: ['full'] },
+	// The control: with room, the same site gets its reserve.
+	'full-healthy-room': { seed: 'rows=200&lo=3000&hi=3000', free: 700, reserve: 1, failed: [] },
+};
+
+async function fullSites(script) {
+	const dir = mkdtempSync(join(tmpdir(), 'pf-undo-full-'));
+	const seeded = {};
+	const failures = new Set();
+	const fail = (name, at, got) => {
+		failures.add(name);
+		console.error('FAIL', name, at, got);
+	};
+	const inProcess = async (run) => {
+		const mf = new Miniflare({
+			cf: false, host: '127.0.0.1', port: 0, compatibilityDate: '2026-07-01', compatibilityFlags: ['experimental'],
+			durableObjectsPersist: dir, durableObjects: { FULL: { className: 'Full', useSQLite: true } },
+			outboundService: () => new Response(null, { status: 403 }), modules: true, script,
+		});
+		// A reset object answers with an error page, or not at all: both are one word here.
+		const ask = async (path) => {
+			try {
+				const response = await mf.dispatchFetch('https://test.invalid/full/' + path);
+				const text = await response.text();
+				return response.status === 200 ? JSON.parse(text) : { error: 'status ' + response.status };
+			} catch {
+				return { error: 'no answer' };
+			}
+		};
+		try {
+			await run(ask);
+		} finally {
+			await mf.dispose();
+		}
+	};
+	try {
+		await inProcess(async (ask) => {
+			for (const [name, c] of Object.entries(FULL)) {
+				seeded[name] = await ask(name + '/seed?' + c.seed);
+				if (seeded[name].error) fail(name, 'seed', seeded[name].error);
+				if (!c.kill) continue;
+				const killed = await ask(`${name}/kill?free=${c.killFree}&sql=${encodeURIComponent(c.kill)}`);
+				if (!(killed.undo > 0)) fail(name, 'kill', killed.error || 'no undo rows');
+			}
+		});
+		await inProcess(async (ask) => {
+			for (const [name, c] of Object.entries(FULL)) {
+				for (let i = 0; i < 3 && !failures.has(name); i++) {
+					const got = await ask(`${name}/write?free=${c.free}&id=${10000 + i}`);
+					const want = { site: seeded[name].site, after: i + 1, active: 0, reserve: c.reserve, failed: c.failed };
+					if (JSON.stringify(got) !== JSON.stringify(want)) fail(name, 'request ' + (i + 1), JSON.stringify(got));
+				}
+			}
+		});
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+	const total = Object.keys(FULL).length;
+	console.log('workerd full-database checks passed', total - failures.size, 'of', total);
+	if (failures.size) process.exitCode = 1;
+}
+
 async function main() {
 	const script = buildSync({
 		entryPoints: [join(__dirname, 'fixtures/undo-workerd.mjs')],
@@ -55,6 +125,7 @@ async function main() {
 	}
 	console.log('workerd undo checks passed', cases.length - failures.size, 'of', cases.length);
 	if (failures.size) process.exitCode = 1;
+	await fullSites(script);
 }
 main().catch(() => {
 	console.error('Cannot run the workerd undo checks');

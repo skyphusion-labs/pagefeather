@@ -159,9 +159,92 @@ export class Trial extends DurableObject {
 	}
 }
 
+// #4573: a site near its storage limit. The limit is workerd's own page limit (setMaxPageCountForTest), so a full
+// database fails as it does in a Durable Object: a write can take the whole transaction with it and reset the object,
+// which node:sqlite does not show.
+export class Full extends DurableObject {
+	constructor(ctx, env) {
+		super(ctx, env);
+		this.logs = [];
+		this.undo = createUndoLog({ frames: true, stats: { txnOps: 0, undoRows: 0 }, log: (line) => this.logs.push(line) });
+	}
+	async fetch(req) {
+		const url = new URL(req.url);
+		const q = url.searchParams;
+		const action = url.pathname.split('/')[3];
+		const storage = this.ctx.storage;
+		const db = storage.sql;
+		const u = this.undo;
+		const pages = () => db.databaseSize / 4096;
+		const write = (sql) => u.statement(db, storage, sql, () => {
+			const cur = db.exec(sql);
+			cur.toArray();
+			u.afterStatement(db, sql, cur.rowsWritten);
+			return cur;
+		}, []);
+		// Every row's id, size and first letter, so "the same site" is not a row count only.
+		const site = () => {
+			let rows = 0;
+			let sum = 0;
+			for (const [id, v] of db.exec('SELECT id, v FROM t WHERE id < 10000 ORDER BY id').raw()) {
+				rows++;
+				sum = (sum * 31 + id * 7 + v.length + v.charCodeAt(0)) >>> 0;
+			}
+			return rows + ':' + sum;
+		};
+		if (action === 'seed') {
+			// The same pseudo-random row sizes on every run.
+			let x = Number(q.get('salt') || 1);
+			const size = (lo, hi) => lo + ((x = (x * 1103515245 + 12345) % 2147483648) % (hi - lo + 1));
+			db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)');
+			for (let i = 1; i <= Number(q.get('rows')); i++) {
+				db.exec('INSERT INTO t VALUES (?, ?)', i, String(i % 10).repeat(size(Number(q.get('lo')), Number(q.get('hi')))));
+			}
+			// One finished request, which leaves the undo tables and triggers. With no storage at its end it makes no
+			// reserve: a site as an older build left it.
+			u.arm(db, 'prime', storage);
+			write("INSERT INTO t VALUES (20000, 'prime')");
+			u.end(db, q.has('reserve') ? storage : undefined);
+			db.exec('DELETE FROM t WHERE id = 20000');
+			return Response.json({ site: site() });
+		}
+		// The limit is this many pages over the size at the first request with one, for the life of this object.
+		if (!this.max) {
+			this.max = pages() + Number(q.get('free'));
+			db.setMaxPageCountForTest(this.max);
+		}
+		if (action === 'kill') {
+			// A request that dies with its frame open. The test ends the whole process after it.
+			u.arm(db, 'killed', storage);
+			write(q.get('sql'));
+			await storage.sync();
+			return Response.json({ undo: db.exec('SELECT count(*) n FROM _wp_undo').one().n });
+		}
+		// One ordinary request, with no await from the recovery to the close, as PHP runs: what ends the transaction
+		// takes all of it.
+		try {
+			u.recover(db, storage);
+		} catch (e) {
+			return Response.json({ recoverError: /full/i.test(e.message) ? 'full' : 'other' });
+		}
+		u.arm(db, 'r' + q.get('id'), storage);
+		write('INSERT INTO t VALUES (' + Number(q.get('id')) + ", 'x')");
+		u.end(db, storage);
+		return Response.json({
+			site: site(),
+			after: db.exec('SELECT count(*) n FROM t WHERE id >= 10000').one().n,
+			active: db.exec('SELECT active FROM _wp_undo_state').one().active,
+			reserve: db.exec("SELECT count(*) n FROM sqlite_master WHERE name = '_wp_undo_reserve'").one().n,
+			failed: this.logs.filter((l) => l.m === 'undo-reserve-failed').map((l) => l.code),
+		});
+	}
+}
+
 export default {
 	fetch(req, env) {
-		const key = new URL(req.url).pathname.split('/').slice(2).join('/');
+		const parts = new URL(req.url).pathname.split('/');
+		if (parts[1] === 'full') return env.FULL.get(env.FULL.idFromName(parts[2])).fetch(req);
+		const key = parts.slice(2).join('/');
 		return env.DB.get(env.DB.idFromName(key)).fetch(req);
 	},
 };

@@ -2389,8 +2389,9 @@ test('#4573 no reserve is made while the clear of a forgotten log is owed', (t) 
 	assert.equal(a.u.blocked(), true);
 	assert.equal(hasReserve(), false);
 	a.u.arm(db, 'cmd3', storage); // the clear succeeds
-	a.u.end(db, storage);
+	// The arm before this one failed at its clear. The reserve is still looked for here, before the first statement.
 	assert.equal(hasReserve(), true);
+	a.u.end(db, storage);
 });
 
 test('#4908 an operator command clears a forgotten log before it runs', () => {

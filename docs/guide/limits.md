@@ -632,7 +632,9 @@ A rollback writes the old rows back, so it needs free room. A full database has 
 - For a standalone Worker, you can restore an earlier `pagefeather worker backup` to a new name. You lose the changes after that backup.
 - There is no other supported way yet.
 
-**How we tested it.** Local `node:sqlite` with `PRAGMA max_page_count`, not Cloudflare. We killed requests on a full database, with 6 row sizes from 200 bytes to 1.9 MB. With the reserve, all 52 that changed rows recovered. Without it, 15 of 52 recovered. We did not measure a Durable Object at its storage limit.
+**How we tested it.** All of it was local, not on Cloudflare. We did not measure a Durable Object at its storage limit.
+- Local `node:sqlite` with `PRAGMA max_page_count`. We killed requests on a full database, with 6 row sizes from 200 bytes to 1.9 MB. With the reserve, all 52 that changed rows recovered. Without it, 15 of 52 recovered.
+- Local `workerd`, the Cloudflare Workers runtime, with a page limit that the test sets. A site with no room for the reserve answered its reads and writes and logged one `undo-reserve-failed` line. This was also true after a recovery.
 
 ### A rollback cannot undo a remote action (#3852)
 
