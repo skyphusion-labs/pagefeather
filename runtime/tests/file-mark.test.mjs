@@ -338,6 +338,23 @@ test('#4997 a new file after a commit point that kept rows marks the request and
 	assert.deepEqual([...s.files.keys()].sort(), ['final', 'later']);
 });
 
+test('#4997 the mark is stored once, and arm() asks a missing table once', () => {
+	const s = site({});
+	const seen = [];
+	const db = { exec: (sql, ...p) => { seen.push(sql); return s.db.exec(sql, ...p); }, storage: s.storage };
+	const u = s.isolate().u;
+	u.arm(db, 'r2', s.storage);
+	u.r2Mark(db);
+	seen.length = 0;
+	for (let i = 0; i < 100; i++) u.r2Mark(db);
+	assert.deepEqual(seen.filter((q) => /_wp_frame_mark/.test(q)), []);
+	const v = s.isolate().u;
+	v.arm(db, 'r3', s.storage);
+	seen.length = 0;
+	v.arm(db, 'r4', s.storage);
+	assert.deepEqual(seen.filter((q) => /^DELETE FROM _wp_frame_r2/.test(q)), []);
+});
+
 test('#4997 the invoice PDF is recorded before its put, so a rollback deletes it', async () => {
 	const s = site({});
 	s.first.write('a');

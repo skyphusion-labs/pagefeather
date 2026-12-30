@@ -317,6 +317,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	};
 	const markForgetOf = (db, req) => {
 		if (!req) return;
+		if (markStored === req) markStored = null; // also when the delete is rolled back: the mark is then stored again
 		try {
 			own(db.exec('DELETE FROM _wp_frame_mark WHERE req = ?', req));
 		} catch {
@@ -337,12 +338,26 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	// Memory first: r2Unrecorded() keeps it when the store fails and the put goes on.
 	const storeMark = (db) => {
 		markedReq = armedReq;
+		if (markStored === armedReq) return; // #4997: 100 files of one request cost these statements once
 		own(db.exec(MARK_DDL));
+		absent.delete('_wp_frame_mark');
 		own(db.exec('INSERT OR IGNORE INTO _wp_frame_mark (req) VALUES (?)', armedReq));
+		markStored = armedReq;
 	};
 	let openedBy = null; // the shape (verb and table, never values) of the statement that opened the last frame
 	let owedFiles = null; // #4997: the files of a recovery that committed and then failed: the next one hands them over
 	let markedReq = null; // #4887: the mark in memory, also when it could not be stored
+	let markStored = null; // #4997: the request whose mark row this isolate knows is stored
+	const absent = new Set(); // #4997: the frame tables that a delete of arm() found missing, until this isolate makes them
+	const armForget = (db, table, req) => {
+		if (absent.has(table)) return;
+		try {
+			own(db.exec(`DELETE FROM ${table} WHERE req = ?`, req));
+		} catch (e) {
+			if (noTable(e)) absent.add(table);
+			else log({ m: 'frame-row-forget-failed', table, error: String((e && e.message) || e).slice(0, 160) });
+		}
+	};
 
 	// One-time rebuild of a _wp_undo left by a build that used AUTOINCREMENT (#577). Only when the log
 	// is empty and no frame is active: a non-empty log is mid-frame, or leftover rows this call must
@@ -401,6 +416,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		own(db.exec('INSERT OR IGNORE INTO _wp_undo_state (id, active) VALUES (1, 0)'));
 		if (framesOn()) {
 			db.exec(FRAME_DDL);
+			absent.delete('_wp_frame');
 			db.exec('CREATE TABLE IF NOT EXISTS _wp_plugin_hold (req TEXT NOT NULL, option_key TEXT NOT NULL, tbl TEXT NOT NULL, existed INTEGER NOT NULL, option_value TEXT, autoload TEXT, PRIMARY KEY (req, option_key))');
 		}
 		setupDone = true;
@@ -640,6 +656,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				}
 				if (marks.length) {
 					db.exec(FRAME_DDL);
+					absent.delete('_wp_frame');
 					for (const [req] of marks) own(db.exec("INSERT INTO _wp_frame (req, state, points, kinds, undone, t) VALUES (?, 'files-left', 0, '', 0, ?) ON CONFLICT (req) DO UPDATE SET state = 'files-left' WHERE state = 'rolled-back'", req, Date.now()));
 					trimFrames(db);
 				}
@@ -839,15 +856,11 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			pluginHeld = false;
 			if (!framesOn() || stranded) return; // #809: no frame opens over a stranded one
 			armedReq = String(req || 'req-' + Date.now());
-			r2ForgetOf(db, armedReq); // #4913: a retry keeps its id; an old record could name a file written since
-			markForgetOf(db, armedReq);
+			// #4913: a retry keeps its id; an old record could name a file written since. #4997: an earlier attempt's row must
+			// not speak for this one.
+			for (const table of ['_wp_frame_r2', '_wp_frame_mark', '_wp_frame']) armForget(db, table, armedReq);
+			markStored = null;
 			if (markedReq === armedReq) markedReq = null;
-			// #4997: an earlier attempt's row must not speak for this one.
-			try {
-				own(db.exec('DELETE FROM _wp_frame WHERE req = ?', armedReq));
-			} catch (e) {
-				if (!noTable(e)) log({ m: 'frame-row-forget-failed', error: String((e && e.message) || e).slice(0, 160) });
-			}
 			points = 0;
 			boundaryPoints = 0;
 			kinds = [];
@@ -928,6 +941,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			}
 			const NOOP = {};
 			const own0 = counts.own;
+			const stored0 = markStored;
 			let result;
 			try {
 				storage.transactionSync(() => {
@@ -948,6 +962,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				setupDone = false;
 				counts.own = own0; // the rolled-back transaction wrote nothing
 				syncPluginHeld(db); // a hold insert inside the open rolled back with it
+				markStored = stored0; // and so did a mark that the open stored
 				if (e !== NOOP) throw e;
 				counts.noop++;
 				return result;
@@ -1011,6 +1026,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				return false;
 			}
 			own(db.exec(R2_DDL));
+			absent.delete('_wp_frame_r2');
 			own(db.exec('INSERT OR IGNORE INTO _wp_frame_r2 (req, key) VALUES (?, ?)', armedReq, String(key)));
 			return true;
 		},
