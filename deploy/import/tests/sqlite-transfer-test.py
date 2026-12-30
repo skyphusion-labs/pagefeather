@@ -246,9 +246,11 @@ class TransferTest(unittest.TestCase):
             for table in tables:
                 name = transfer.quoted(table)
                 columns = ",".join(transfer.quoted(col[1]) for col in fixture.execute(f"PRAGMA table_xinfo({name})") if not col[6])
+                selected = ",".join(f"typeof({c})='text',CASE WHEN typeof({c})='text' THEN CAST({c} AS BLOB) ELSE {c} END"
+                                    for c in ['"rowid"'] + columns.split(","))
                 expected += [f"SELECT COUNT(*) FROM {name}",
-                             f'SELECT "rowid",{columns} FROM {name}  ORDER BY "rowid" LIMIT 100',
-                             f'SELECT "rowid",{columns} FROM {name} WHERE ("rowid") > (?) ORDER BY "rowid" LIMIT 100']
+                             f'SELECT {selected} FROM {name}  ORDER BY "rowid" LIMIT 100',
+                             f'SELECT {selected} FROM {name} WHERE ("rowid") > (?) ORDER BY "rowid" LIMIT 100']
         trusted = {statement: statement for statement in expected}
 
         def encode(item):
@@ -334,6 +336,43 @@ class TransferTest(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join()
+
+    def test_the_copy_out_of_bunny_keeps_a_text_that_is_not_utf8(self):
+        # pagefeather#5166: in a value and in a key that pages, beside an integer key, over three pages.
+        schema = "CREATE TABLE t (k PRIMARY KEY, v TEXT, b BLOB, n) WITHOUT ROWID"
+        source = sqlite3.connect(":memory:")
+        self.addCleanup(source.close)
+        source.execute(schema)
+        for i in range(125):
+            source.execute("INSERT INTO t VALUES (CAST(? AS TEXT), CAST(? AS TEXT), ?, ?)",
+                           (b"k%03d\xc3" % i, b"v\xff\x00" if i % 2 else b"", b"\x00\xff" if i % 3 else b"", None))
+            source.execute("INSERT INTO t VALUES (?, ?, ?, ?)", (i, "stored \ufffd", None, i / 3))
+
+        def encode(item):
+            if item is None:
+                return {"type": "null"}
+            if isinstance(item, int):
+                return {"type": "integer", "value": str(item)}
+            if isinstance(item, float):
+                return {"type": "float", "value": item}
+            if isinstance(item, bytes):
+                return {"type": "blob", "base64": base64.b64encode(item).decode("ascii").rstrip("=")}
+            return {"type": "text", "value": item}
+
+        def pipeline(statements):
+            results = []
+            for statement in statements:
+                sql, args = (statement, []) if isinstance(statement, str) else statement
+                cursor = source.execute(sql, [transfer.bunny_value(arg) for arg in args])
+                results.append([[encode(item) for item in row] for row in cursor])
+            return results
+
+        copy = sqlite3.connect(":memory:")
+        self.addCleanup(copy.close)
+        copy.execute(schema)
+        transfer.copy_bunny_table(pipeline, copy, "t")
+        stored = "SELECT typeof(k), hex(k), typeof(v), hex(v), typeof(b), hex(b), typeof(n), n FROM t ORDER BY k"
+        self.assertEqual(copy.execute(stored).fetchall(), source.execute(stored).fetchall())
 
 
 if __name__ == "__main__":

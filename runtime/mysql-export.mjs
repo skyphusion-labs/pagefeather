@@ -37,6 +37,22 @@ function jsonRow(row) {
 	});
 }
 
+// A TEXT value with bytes that are not UTF-8 reads as a string with U+FFFD in place of them (#5166).
+// The target is a MySQL utf8mb4 column, which cannot hold those bytes, so the export stops. The
+// calls are synchronous in one object: no write can come between the page and this second read.
+function checkText(q, table, columns, row) {
+	const [rowid, ...values] = row;
+	values.forEach((v, i) => {
+		if (typeof v !== 'string' || !v.includes('\uFFFD')) return;
+		const bytes = q(`SELECT CAST(${quoteIdent(columns[i])} AS BLOB) FROM ${quoteIdent(table)} WHERE rowid = ?`, rowid).rows[0][0];
+		try {
+			new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+		} catch {
+			throw new ExportError(`table ${table}, column ${columns[i]}, rowid ${rowid}: a TEXT value is not valid UTF-8, and a MySQL utf8mb4 column cannot hold it; repair or remove the value and run the export again`);
+		}
+	});
+}
+
 // q(sql, ...bindings) -> { columns: [...], rows: [[...], ...] }
 export function exportTables(q) {
 	return q("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").rows.map((r) => r[0]).filter((n) => typeof n === 'string' && !SKIP.test(n));
@@ -64,9 +80,13 @@ export function exportPage(q, { table, after, limit } = {}) {
 	const a = intParam(after, 0, 0, Number.MAX_SAFE_INTEGER, 'after');
 	const n = intParam(limit, EXPORT_DEFAULT_LIMIT, 1, EXPORT_MAX_LIMIT, 'limit');
 	const r = q(`SELECT rowid AS "__rowid", * FROM ${quoteIdent(table)} WHERE rowid > ? ORDER BY rowid LIMIT ?`, a, n);
-	const rows = r.rows.map((row) => jsonRow(row.slice(1)));
+	const columns = r.columns.slice(1);
+	const rows = r.rows.map((row) => {
+		checkText(q, table, columns, row);
+		return jsonRow(row.slice(1));
+	});
 	const last = r.rows.length ? Number(r.rows[r.rows.length - 1][0]) : a;
-	return { table, columns: r.columns.slice(1), after: a, last, n: rows.length, done: rows.length < n, rows };
+	return { table, columns, after: a, last, n: rows.length, done: rows.length < n, rows };
 }
 
 // The request: GET /_mysqlexport?stats=1, or ?table=&after=&limit=.

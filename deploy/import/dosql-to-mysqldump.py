@@ -179,9 +179,26 @@ class Source:
             with self.opener.open(req, timeout=120) as r:
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:
-            fail(f"the source answered HTTP {e.code} for /_mysqlexport ({'a site built before #535 has no such route' if e.code == 404 else 'check the token and the URL'})")
+            why = 'a site built before #535 has no such route' if e.code == 404 else 'check the token and the URL'
+            if e.code == 400:  # the export names what it cannot send (#5166)
+                try:
+                    why = ascii(str(json.load(e)["error"]))[1:-1][:400] + ". Nothing was written."
+                except (ValueError, KeyError, TypeError):
+                    pass
+            fail(f"the source answered HTTP {e.code} for /_mysqlexport ({why})")
         except (urllib.error.URLError, OSError, ValueError) as e:
             fail("could not read /_mysqlexport: " + type(e).__name__)
+
+
+class BadText:
+    """A TEXT value of a snapshot with bytes that are not UTF-8 (#5166)."""
+
+
+def snapshot_text(raw):
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return BadText()
 
 
 class LocalSource:
@@ -191,6 +208,7 @@ class LocalSource:
         uri = Path(path).resolve(strict=True).as_uri() + "?mode=ro"
         self.db = sqlite3.connect(uri, uri=True)
         self.db.execute("PRAGMA trusted_schema=OFF")
+        self.db.text_factory = snapshot_text
         self.db.execute("BEGIN")
         self.scan = None
         self.names = [name for (name,) in self.db.execute(
@@ -218,8 +236,15 @@ class LocalSource:
         if self.scan is None or self.scan[:2] != (table, offset):
             fail("the SQLite export requested a page out of order")
         cur = self.scan[2]
+        fetched = cur.fetchmany(limit)
+        for number, row in enumerate(fetched, offset + 1):
+            for column, value in zip(cur.description, row):
+                if isinstance(value, BadText):
+                    fail(ascii(f"table {table}, column {column[0]}, row {number}")[1:-1] + ": a TEXT value is not valid UTF-8, "
+                         "and a MySQL utf8mb4 column cannot hold it; repair or remove the value and run the export again. "
+                         "Nothing was written.")
         rows = [[{"$b": base64.b64encode(value).decode("ascii")} if isinstance(value, bytes) else value
-                 for value in row] for row in cur.fetchmany(limit)]
+                 for value in row] for row in fetched]
         self.scan = (table, offset + len(rows), cur)
         return {"columns": [col[0] for col in cur.description], "rows": rows, "n": len(rows),
                 "last": offset + len(rows), "done": len(rows) < limit}
