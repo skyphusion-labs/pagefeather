@@ -62,13 +62,15 @@ r=$( (APP=$FA; unset WOO_ACTIVE PLUGINS; if build_dosql > /dev/null 2>&1; then e
 check "build_dosql stops when prepare.sh fails" "$r" 1
 # #5226: build_a (kind a) primes what woo_active_for_build says, not only an explicit WOO_ACTIVE. A stand-in a-settings.sh
 # records what a_build_primed gets.
-mkdir -p "$FA/wfp"
+# build_a reads $WFP/../a-settings.sh and $WFP/../../runtime/engine.sh: stand-ins for both.
+mkdir -p "$FA/d/wfp" "$FA/runtime"
+printf 'engine_resolve() { PHP_ENGINE_RESOLVED=stand-in; }\n' > "$FA/runtime/engine.sh"
 printf '#!/bin/bash\necho prepared\n' > "$FA/prepare.sh"
-printf 'a_settings_check() { :; }\na_build_primed() { echo "WOO=${WOO:-unset} WOO_ACTIVE=${WOO_ACTIVE:-unset}" > build/seen-a; }\n' > "$FA/a-settings.sh"
+printf 'a_settings_check() { :; }\na_build_primed() { echo "WOO=${WOO:-unset} WOO_ACTIVE=${WOO_ACTIVE:-unset}" > build/seen-a; }\n' > "$FA/d/a-settings.sh"
 for case in "IMPORT_PLUGINS with woocommerce:IMPORT_PLUGINS=mcp-adapter woocommerce|WOO=1 WOO_ACTIVE=1" "plain site:|WOO=unset WOO_ACTIVE=0" "explicit WOO_ACTIVE=1:WOO_ACTIVE=1|WOO=1 WOO_ACTIVE=1" "a bad WOO_ACTIVE:WOO_ACTIVE=yes|"; do
   label=${case%%:*}; rest=${case#*:}; envs=${rest%%|*}; want=${rest#*|}
   rm -f "$FA/build/seen-a"
-  ( APP=$FA; WFP=$FA/wfp; unset WOO WOO_ACTIVE PLUGINS IMPORT_PLUGINS; export OPCACHE_A=1; IFS=';'; for kv in $envs; do [ -n "$kv" ] && export "$kv"; done; unset IFS; build_a > /dev/null 2>&1 )
+  ( APP=$FA; WFP=$FA/d/wfp; unset PHP_ENGINE_RESOLVED; unset WOO WOO_ACTIVE PLUGINS IMPORT_PLUGINS; export OPCACHE_A=1; IFS=';'; for kv in $envs; do [ -n "$kv" ] && export "$kv"; done; unset IFS; build_a > /dev/null 2>&1 )
   check "#5226 kind a, $label: a_build_primed gets [$want]" "$(cat "$FA/build/seen-a" 2>/dev/null)" "$want"
 done
 [ "$fails" = 0 ] && echo "0 failing case(s)" || { echo "$fails failing case(s)"; exit 1; }

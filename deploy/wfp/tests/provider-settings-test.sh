@@ -534,10 +534,21 @@ cp "$ROOT/runtime/engine.sh" "$ROOT/runtime/opcache-check.py" "$AR/runtime/"
 echo "export const ENGINE_TAG = 'e0000000a';" > "$AR/runtime/vendor/engine.mjs"
 printf 'e0000000a\n' > "$AR/runtime/build/engine-tag"
 echo 'export default "pf-a-staged1";' > "$AR/runtime/build/build-id.js"
+# This add runs past the footprint read, so the namespace's script list must answer (an empty one; the script itself is 404).
+FB13="$T/fakebin13"; cp -R "$FB" "$FB13"
+python3 -I - "$FB13/curl" <<'PYCURL'
+import sys
+s = open(sys.argv[1]).read()
+old = "  *workers/subdomain*)"
+assert s.count(old) == 1
+new = """  *dispatch/namespaces/*/scripts\\?*) printf '{"success":true,"result":[]}\\n200' ;;
+"""
+open(sys.argv[1], "w").write(s.replace(old, new + old))
+PYCURL
 add_cache() { # add_cache <files in opcache.zip>: run the add; sets rc
   python3 -I -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); [z.writestr("w/%d.bin" % i, "x") for i in range(int(sys.argv[2]))]; z.close()' "$AR/runtime/build/opcache.zip" "$1"
   : > "$T/envlog"
-  env -i PATH="$FB:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin" HOME="$T" ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa CLOUDFLARE_API_TOKEN=tok CLOUDFLARE_ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  env -i PATH="$FB13:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin" HOME="$T" ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa CLOUDFLARE_API_TOKEN=tok CLOUDFLARE_ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
     KIND=a PLACEMENT=aws:us-east-1 BUILD=0 MYSQL_HOST=db.example.test MYSQL_DATABASE=shop MYSQL_USER=shopuser MYSQL_PASSWORD="$CANARY" \
     bash "$AR/deploy/wfp/site" add pwtest > "$T/c.out" 2> "$T/c.err"; rc=$?
 }
