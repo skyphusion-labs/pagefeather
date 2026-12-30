@@ -1485,6 +1485,28 @@ class SkippedNames(unittest.TestCase):
         e = self.later_skipped(self.base, new)
         self.assertEqual((e["why"], e["blocking"], e["skipped"]), ("", [new], [self.later]))
 
+    def test_a_blocking_failure_of_a_suite_that_reads_the_same_explains_no_skip(self):
+        # #5004: the group of LATER has only the known failure. Another suite of the report has a title with " > " that reads as the same group, and it blocks.
+        self.known_and_later()
+        parts = self.known.split(" > ")
+        file, chain, title = parts[0], parts[1:-1], parts[-1]
+        new = self.known.rsplit(" > ", 1)[0] + " > a failure that is not on the list"
+        spec = lambda t, st: {"title": t, "file": file, "tests": [{"status": st, "annotations": []}]}
+        own = {"title": chain[-1], "file": file, "suites": [], "specs": [spec(title, "unexpected"), spec(self.LATER, "skipped")]}
+        alike = spec(chain[-1] + " > a failure that is not on the list", "unexpected")   # in the suite above, not in `own`
+        above = {"title": file, "file": file, "specs": [], "suites": [own]}
+        for t in chain[:-1]:
+            above["suites"] = [{"title": t, "file": file, "specs": [], "suites": above["suites"]}]
+        inner = above
+        for _ in chain[:-1]:
+            inner = inner["suites"][0]
+        inner["specs"] = [alike]
+        sec = FL.read_report(json.dumps({"stats": {}, "suites": [above]}).encode())
+        total = C.expected_total("wc", "approach-a")
+        end = {"arms": {"wc": {"match": True, "total": total, "want": total, "expected": total - 3, "unexpected": 2, "skipped": 1}}}
+        e = VD._arm(self.base, TIER, "wc", "approach-a", end, sec, [], None)
+        self.assertEqual((e["why"], e["blocking"], e["skipped"]), ("SKIPPED", [new], [self.later]))
+
 
 class Wired(unittest.TestCase):
     """#4732: the repeat results reach the verdict through run_collect, the whole COLLECT pass."""

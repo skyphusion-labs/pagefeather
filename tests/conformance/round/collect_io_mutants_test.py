@@ -130,9 +130,9 @@ SUMMARY_MUTANTS = [   # (name, [edits], tests of summary_collect_test.py that mu
 SKIP_MUTANTS = [   # (name, [edits], tests of verdict_test.py SkippedNames that must go red), #4759
     ("skipped tests are not read", [("            if left:\n", "            if False:\n", "failures.py")],
      ["test_a_planted_skip_with_no_failure_is_not_a_pass_and_is_listed", "test_a_failed_serial_group_gives_new_failures_with_the_names"]),
-    ("every skip is explained", [("alone = group not in failed or any(_declared(t) for t in tests)", "alone = False", "failures.py")],
+    ("every skip is explained", [("alone = group not in failed or bool(readers.get(group_text(n), set()) - {group}) or any(_declared(t) for t in tests)", "alone = False", "failures.py")],
      ["test_a_failure_in_a_suite_that_only_reads_the_same_explains_no_skip"]),
-    ("a declared skip is explained by a failure", [("alone = group not in failed or any(_declared(t) for t in tests)", "alone = group not in failed", "failures.py")],
+    ("a declared skip is explained by a failure", [(" or any(_declared(t) for t in tests)", "", "failures.py")],
      ["test_a_skip_that_the_test_declares_is_not_explained_by_a_failure_beside_it"]),
     ("the skipped names are not stored with no failure", [('    return bool(sec["names"]) or bool(s and (s["explained"] or s["alone"]))', '    return bool(sec["names"])', "failures.py")],
      ["test_a_planted_skip_with_no_failure_is_not_a_pass_and_is_listed"]),
@@ -143,8 +143,10 @@ SKIP_MUTANTS = [   # (name, [edits], tests of verdict_test.py SkippedNames that 
     ("a skipped listed name is now passing", [('entry["now_passing"] if n not in left]', 'entry["now_passing"]]', "verdict.py")], ["test_a_skipped_name_on_the_list_is_no_reason_and_did_not_pass"]),
     ("a skip with no name is passed over", [('    if sec["unreadable"] or skips["unreadable"]:', '    if sec["unreadable"]:', "verdict.py")],
      ["test_a_skipped_name_that_cannot_be_written_is_not_measured"]),
-    ("a failure that does not block explains a skip", [("if _group(n) not in blocked}", "if False}", "verdict.py")],
+    ("a failure that does not block explains a skip", [("if FL.group_text(n) not in blocked}", "if False}", "verdict.py")],
      ["test_a_known_failure_explains_no_skip_and_the_report_names_both", "test_an_entry_for_the_skipped_test_is_the_way_out"]),
+    ("a suite that reads the same explains a skip", [(" or bool(readers.get(group_text(n), set()) - {group})", "", "failures.py")],
+     ["test_a_blocking_failure_of_a_suite_that_reads_the_same_explains_no_skip"]),
     ("the not_run entries are not read", [(' + baseline.get("not_run", {}).get(arm, [])', "", "verdict.py")], ["test_an_entry_for_the_skipped_test_is_the_way_out"]),
     ("the report does not name the failure before a skip", [('if before else ""', 'if False else ""', "verdict.py")], ["test_a_known_failure_explains_no_skip_and_the_report_names_both"]),
 ]
