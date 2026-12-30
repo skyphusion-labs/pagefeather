@@ -40,6 +40,8 @@ before(() => {
 	// As build.sh: the refusal of a temporary table (#5180) goes on before the list.
 	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-temp-table'), 0, 'the temporary table patch applies');
 	assert.equal(patch(join(drivers.patched, engineFile)), 0, 'the patch applies to the pinned driver');
+	// Both drivers get the CHECK patch (pagefeather#5169): 'unpatched' is the driver without the list.
+	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-check-rows'), 0, 'the CHECK patch applies too');
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
@@ -1093,3 +1095,51 @@ for (const [name, ddl, sql, count] of [
 		o.close();
 	});
 }
+
+// ---- #5169: the CHECK rows of the catalog go with their table ----
+const checkRows = (o) => o.d.prepare('SELECT CONSTRAINT_NAME AS n FROM _wp_sqlite_mysql_information_schema_check_constraints ORDER BY n').all().map((r) => r.n);
+const withCheck = async (statements) => {
+	const o = await seeded(SETUP);
+	const r = await run(o, statements, { state: armed(o).state, wpdb: true });
+	return { o, ok: okOf(r), results: r.results };
+};
+
+test('b-dosql: the build applies the CHECK patch', () => {
+	assert.match(readFileSync(here('../build.sh'), 'utf8'), /^python3 php\/patch-check-rows\.py "\$wp\/wp-content\/plugins\/sqlite-database-integration\/wp-includes\/database\/sqlite\/class-wp-mysql-on-sqlite\.php"$/m);
+});
+
+for (const [kind, table] of [['named', 'CREATE TABLE a (id int, v int, CONSTRAINT ca CHECK (v > 0))'], ['unnamed', 'CREATE TABLE a (id int, v int CHECK (v > 0))']]) {
+	test(`a table with a ${kind} CHECK is dropped and made again`, { skip }, async () => {
+		const { o, ok } = await withCheck([table, 'DROP TABLE a', table, 'INSERT INTO a VALUES (1, -1)']);
+		assert.deepEqual(ok, ['ok', 'ok', 'ok', 'no']);
+		assert.equal(checkRows(o).length, 1);
+		o.close();
+	});
+}
+
+test('a CHECK row that an earlier DROP left does not stop CREATE TABLE or ADD CONSTRAINT', { skip }, async () => {
+	for (const statements of [['CREATE TABLE a (id int, v int, CONSTRAINT ca CHECK (v > 0))'], ['CREATE TABLE a (id int, v int)', 'ALTER TABLE a ADD CONSTRAINT ca CHECK (v > 0)']]) {
+		const o = await seeded(SETUP);
+		o.d.exec("INSERT INTO _wp_sqlite_mysql_information_schema_check_constraints (CONSTRAINT_SCHEMA, CONSTRAINT_NAME, CHECK_CLAUSE) SELECT TABLE_SCHEMA, 'ca', '( 1 )' FROM _wp_sqlite_mysql_information_schema_tables LIMIT 1");
+		const r = await run(o, [...statements, 'INSERT INTO a VALUES (1, -1)'], { state: armed(o).state, wpdb: true });
+		assert.deepEqual(okOf(r), [...statements.map(() => 'ok'), 'no']);
+		assert.deepEqual(checkRows(o), ['ca']);
+		o.close();
+	}
+});
+
+const TWO = ['CREATE TABLE a (id int, v int, CONSTRAINT k CHECK (v > 0))', 'CREATE TABLE b (c int)'];
+for (const statement of ['ALTER TABLE b DROP CHECK k', 'ALTER TABLE b CHANGE missing c bigint, DROP CHECK k']) {
+	test('a CHECK of another table is not dropped: ' + statement, { skip }, async () => {
+		const { o, ok } = await withCheck([...TWO, statement, 'ALTER TABLE a ADD COLUMN w int', 'INSERT INTO a (id, v) VALUES (1, -1)']);
+		assert.deepEqual(ok, ['ok', 'ok', 'no', 'ok', 'no']);
+		assert.deepEqual(checkRows(o), ['k']);
+		o.close();
+	});
+}
+
+test('a key with the name of a CHECK of another table does not take that CHECK', { skip }, async () => {
+	const { o, ok } = await withCheck([TWO[0], 'CREATE TABLE b (v int)', 'ALTER TABLE b ADD UNIQUE KEY k (v)', 'INSERT INTO b VALUES (-1)']);
+	assert.deepEqual(ok, ['ok', 'ok', 'ok', 'ok']);
+	o.close();
+});
