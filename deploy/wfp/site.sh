@@ -189,6 +189,8 @@ BUILD_ID=$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js" 2>/
 # site.sh never builds: the staged id says whether this run has content (#5215). No entry (a new site): no check.
 up_inputs_check() {
   local build hash live="" tok="" content=0 code=404 woo=0 st
+  # #5225: a failed priming leaves an empty OPcache in the staged build. A new site is refused too.
+  staged_cache_check || up_refuse "this run would upload the staged build $BUILD_ID, and its OPcache is not usable"
   if ! build=$(entry_field "$HOST" build 2>/dev/null); then
     st=$(api_code GET "/storage/kv/namespaces/$KV_ID/values/$HOST") || st=000
     [ "$st" = 404 ] || up_refuse "the site map entry $HOST could not be read, HTTP $st"
@@ -204,7 +206,7 @@ up_inputs_check() {
     hash=none # no Store API check and no refusal for an unreadable live id
   fi
   update_inputs_check "$build" "$code" "$woo" "$content" "$live" "$hash" \
-    || up_refuse "this run would upload the staged build $BUILD_ID. Build with the site's content inputs (up.sh), or use deploy/wfp/site update $s. A store needs a staged id that ends in -wooprimed (WOO_ACTIVE=1 at the build; a hand-set BUILD_ID_OVERRIDE has no suffix)"
+    || up_refuse "this run would upload the staged build $BUILD_ID. Build with the site's content inputs (up.sh), or use deploy/wfp/site update $s. A store needs a staged build with a primed OPcache (WOO_ACTIVE=1 at the build). $(staged_cache_note)"
 }
 [ "$cmd" != up ] || up_inputs_check
 out() { tfr site output -raw "$1"; }

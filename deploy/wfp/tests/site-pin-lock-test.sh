@@ -11,6 +11,10 @@ fails=0
 ok() { if [ "$2" = 1 ]; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 mkdir -p "$T/bin" "$T/home" "$T/root" "$T/kv" "$T/tf"
 cp -R "$HERE/../.." "$T/root/deploy"
+# site.sh up uploads the staged build, and refuses one with no primed OPcache (#5225).
+mkdir -p "$T/root/runtime/build"; cp "$HERE/../../../runtime/opcache-check.py" "$T/root/runtime/"
+printf 'export default "b1";\n' > "$T/root/runtime/build/build-id.js"
+python3 -I -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); [z.writestr("w/%d.bin" % i, "x") for i in range(600)]' "$T/root/runtime/build/opcache.zip"
 
 # The API: the workers.dev subdomain and the KV values ($T/kv/<key>). Every other read is 404: that part is not there.
 cat > "$T/api.py" <<'PY'

@@ -108,7 +108,18 @@ exec $(command -v curl) "\$@"
 SH
 chmod +x "$T/bin/curl"
 mkdir -p "$T/root/runtime/build"
-staged() { printf 'export default "%s";\n' "$1" > "$T/root/runtime/build/build-id.js"; }
+# staged <build id> [files] [WooCommerce files]: the staged build and its opcache.zip (default 600 files, none of WooCommerce).
+# pack <build id> <pack name> <prefix> <n> [suffix]: a zip under public/_pf/<id>/ with n names <prefix><i>.bin<suffix>.
+cp "$HERE/../../../runtime/opcache-check.py" "$T/root/runtime/"
+mkzip() { python3 -I -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "a"); [z.writestr("%s%d.bin%s" % (sys.argv[2], i, sys.argv[4]), "x") for i in range(int(sys.argv[3]))]' "$@"; }
+W=w/plugins/woocommerce/
+staged() {
+  local total=${2:-600} woo=${3:-0} b="$T/root/runtime/build"
+  printf 'export default "%s";\n' "$1" > "$b/build-id.js"
+  rm -rf "$b/public" "$b/opcache.zip"
+  mkzip "$b/opcache.zip" "$W" "$woo" ""; mkzip "$b/opcache.zip" w/ "$((total - woo))" ""
+}
+pack() { mkdir -p "$T/root/runtime/build/public/_pf/$1"; mkzip "$T/root/runtime/build/public/_pf/$1/$2" "$3" "$4" "${5:-}"; }
 staged build-P
 
 # run <script> <args>, with TF_* from the caller. OUT is stdout+stderr, RC the exit status.
@@ -234,7 +245,22 @@ ok "#5215: no Store API answer, WOO_ACTIVE=1 and a staged plain build: refused (
 ent build-A h1; EXTRA=(STORE=000 WOO_ACTIVE=0); up1
 ok "#5208: no Store API answer and WOO_ACTIVE=0 goes on (rc $RC)" "$(went_on)"
 ent build-A h1; staged build-P-wooprimed; EXTRA=(STORE=200); up1
-ok "#5215: a live store and a staged -wooprimed build with WOO_ACTIVE unset goes on (rc $RC)" "$(went_on)"
+ok "#5225: a -wooprimed id with no WooCommerce in the cache: refused, with the count and the floor (rc $RC)" "$([ "$(refused 'WooCommerce is active on the live site')" = 1 ] && [ "$(says 'holds 0 WooCommerce files (floor 500)')" = 1 ] && echo 1 || echo 0)"
+ent build-A h1; staged build-P-wooprimed 0; EXTRA=(); up1
+ok "#5225: a -wooprimed id with an empty cache: refused (rc $RC)" "$(refused 'holds 0 files, under the floor of 400')"
+ent build-A h1; staged my-hand-id 600 600; EXTRA=(STORE=200); up1
+ok "#5225: a hand-set id with a primed cache over a live store goes on (rc $RC)" "$(went_on)"
+ent build-A h1; staged build-P 0; pack build-P oc-0.zip "$W" 600; EXTRA=(STORE=200); up1
+ok "#5225: the primed cache in packs only goes on (rc $RC)" "$(went_on)"
+ent build-A h1; staged build-P 600; pack build-Q oc-0.zip "$W" 600; EXTRA=(STORE=200); up1
+ok "#5225: the packs of another build id do not count: refused (rc $RC)" "$(refused 'holds 0 WooCommerce files')"
+# 450 WooCommerce scripts, their body ranges again, and a site pack of 600 WooCommerce files: 450, under the floor.
+ent build-A h1; staged build-P 0; pack build-P oc-0.zip "$W" 450; pack build-P oc-0.zip "$W" 450 '#h'; pack build-P ocold-1.zip "$W" 450 '#c'; pack build-P st-2.zip site/plugins/woocommerce/ 600; EXTRA=(STORE=200); up1
+ok "#5225: a script is counted once, and the site packs not at all: refused (rc $RC)" "$(refused 'holds 450 WooCommerce files')"
+ent build-A h1; staged build-P; printf junk > "$T/root/runtime/build/opcache.zip"; EXTRA=(); up1
+ok "#5225: an unreadable cache: refused, with its own message (rc $RC)" "$(refused 'is missing or cannot be read')"
+entry; staged build-P 0; TF_WS=yes run site.sh up one
+ok "#5225: a new site with an empty cache: refused (rc $RC)" "$(refused 'under the floor of 400')"
 staged build-P
 ent build-A h1; EXTRA=(LIVE=build-A); up1
 ok "#5208: a plain staged build over a verified plain one goes on (rc $RC)" "$(went_on)"

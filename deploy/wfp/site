@@ -300,7 +300,7 @@ update_one_inner() {
   live_id=$(live_build_once "$ORIGIN" "$TOK" "$SITE_KIND") || live_id=""  # #5089: the live build can be newer than the recorded one
   echo "site $s: the live Store API answers $code; the live site reports build ${live_id:-(not readable)}; this build primes WooCommerce: $woo; content inputs: $(upload_has_content)"
   update_inputs_check "${rollback:-}" "$code" "$woo" "$(upload_has_content)" "$live_id" "$live_hash" || {
-    [ "${BUILD-}" != 0 ] || echo "BUILD=0: the staged build id decides what this run uploads, not the content inputs of the run. WOO_ACTIVE and IMPORT_PLUGINS do not change a staged build: only an id that ends in -wooprimed proves that WooCommerce is primed, and a hand-set BUILD_ID_OVERRIDE does not." >&2
+    [ "${BUILD-}" != 0 ] || echo "BUILD=0: the staged build decides what this run uploads, not the inputs of the run: the content suffix of its id, and its OPcache. WOO_ACTIVE and IMPORT_PLUGINS do not change a staged build, and a -wooprimed id does not prove the priming. $(staged_cache_note)" >&2
     echo "site $s: update refused; nothing was changed" >&2; return 2; }
   tree_clean_check || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
   [ "${COUNT_ROWS:-0}" = 1 ] && echo "site $s: rows before: $(row_count "$ORIGIN" "$TOK")"
@@ -954,6 +954,7 @@ if [ "$cmd" = add ]; then
   fi
   # #827: without BUILD=1 the build came from elsewhere; it must be for the engine vendor/ holds now.
   # shellcheck source=../../runtime/engine.sh
+  staged_cache_check || { echo "site $s: refused; nothing was made" >&2; exit 2; }  # #5225: before anything is made
   ( . "$APP/engine.sh" && engine_build_check "$APP" ) || exit 2
   if [ "$SITE_KIND" = a ]; then
     # #1319: the site's Hyperdrive config first (the workspace records its id). From here a failure leaves parts:

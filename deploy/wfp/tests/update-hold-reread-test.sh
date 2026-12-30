@@ -73,7 +73,7 @@ curl_cfg() {
 }
 H
 for n in $(grep -hoE '^[a-z_0-9]+\(\)' "$WFP/lib.sh" "$WFP/kind-a.sh" "$WFP/../lib/remote-packs.sh" "$WFP/../lib/provider.sh" "$SITE" | tr -d '()' | sort -u); do
-  case "$n" in update_one_inner|update_hold_same|update_mark_before_upload|update_mark_again|update_mark_value|restore_one|update_upload_reasons|update_inputs_check|content_inputs_set|live_build_once|build_field|curl_cfg|print_restore_help|content_id|staged_build_id|upload_has_content|upload_primes_woo|woo_active_for_build) continue ;; esac
+  case "$n" in update_one_inner|update_hold_same|update_mark_before_upload|update_mark_again|update_mark_value|restore_one|update_upload_reasons|update_inputs_check|content_inputs_set|live_build_once|build_field|curl_cfg|print_restore_help|content_id|staged_build_id|upload_has_content|upload_primes_woo|woo_active_for_build|staged_cache_counts|staged_cache_note) continue ;; esac
   printf '%s() { __stub %s "$@"; }\n' "$n" "$n"
 done
 awk '/^update_hold_same\(\)/,/^}/' "$SITE"
@@ -84,7 +84,7 @@ awk '/^update_mark_before_upload\(\)/,/^}/' "$SITE"
 awk '/^update_mark_again\(\)/,/^}/;/^update_mark_value\(\)/,/^}/' "$SITE"
 grep '^CONTENT_MARK=' "$WFP/lib.sh"
 awk '/^restore_one\(\)/,/^}/' "$SITE"
-awk '/^update_upload_reasons\(\)/,/^}/;/^update_inputs_check\(\)/,/^}/;/^content_inputs_set\(\)/;/^content_id\(\)/;/^staged_build_id\(\)/;/^upload_has_content\(\)/;/^upload_primes_woo\(\)/,/^}/;/^woo_active_for_build\(\)/,/^}/;/^live_build_once\(\)/,/^}/;/^build_field\(\)/,/^}/' "$WFP/lib.sh"
+awk '/^update_upload_reasons\(\)/,/^}/;/^update_inputs_check\(\)/,/^}/;/^content_inputs_set\(\)/;/^content_id\(\)/;/^staged_build_id\(\)/;/^upload_has_content\(\)/;/^upload_primes_woo\(\)/,/^}/;/^staged_cache_counts\(\)/;/^staged_cache_note\(\)/,/^}/;/^woo_active_for_build\(\)/,/^}/;/^live_build_once\(\)/,/^}/;/^build_field\(\)/,/^}/' "$WFP/lib.sh"
 printf '%s\n' "$body"
 } > "$T/h.sh"
 cat > "$T/snapshot.py" <<'PY'
@@ -109,7 +109,10 @@ run() {
   fi
   : > "$d/calls"; rm -f "$d/unread"
   # STAGED: the build that is in $APP/build before the run (BUILD=0 uploads it).
-  [ -z "${STAGED:-}" ] || printf 'export default "%s";\n' "$STAGED" > "$d/app/build/build-id.js"
+  # STAGED_WOO: the WooCommerce files in its OPcache (600 files in all).
+  [ -z "${STAGED:-}" ] || { printf 'export default "%s";\n' "$STAGED" > "$d/app/build/build-id.js"
+    python3 -I -c 'import sys, zipfile; n = int(sys.argv[2]); z = zipfile.ZipFile(sys.argv[1], "w"); [z.writestr("w/plugins/woocommerce/%d.bin" % i if i < n else "w/%d.bin" % i, "x") for i in range(600)]' "$d/app/build/opcache.zip" "${STAGED_WOO:-0}"
+    ln -sf "$WFP/../../runtime/opcache-check.py" "$d/app/opcache-check.py"; }
   # The Worker upload: the first deploy of a run is the new build, the second the rollback.
   cat > "$d/wr" <<'WR'
 #!/bin/bash
@@ -341,14 +344,14 @@ for k in b-dosql a; do
   STAGED=$S NEXT=1 run KIND_T=$k BUILD=0
   ok "kind $k #5215 A: ...and the same BUILD=0 command goes on (rc $RC)" "$([ "$RC" = 0 ] && [ "$(n '^upload$')" = 1 ] && [ "$(cat "$d/live")" = "$S" ] && echo 1 || echo 0)"
   START_BUILD=$S STAGED=build-P run KIND_T=$k BUILD=0 PLUGINS=x
-  ok "kind $k #5215 B: recorded content inputs and a staged plain build over a content build: refused (rc $RC)" "$([ "$RC" = 2 ] && [ "$(n '^upload$')" = 0 ] && [ "$(n '^tfr site apply')" = 0 ] && [ "$(says "the recorded build $S was made with content inputs")" = 1 ] && [ "$(says 'BUILD=0: the staged build id decides')" = 1 ] && echo 1 || echo 0)"
+  ok "kind $k #5215 B: recorded content inputs and a staged plain build over a content build: refused (rc $RC)" "$([ "$RC" = 2 ] && [ "$(n '^upload$')" = 0 ] && [ "$(n '^tfr site apply')" = 0 ] && [ "$(says "the recorded build $S was made with content inputs")" = 1 ] && [ "$(says 'BUILD=0: the staged build decides')" = 1 ] && echo 1 || echo 0)"
   START_BUILD=$S STAGED=build-P run KIND_T=$k BUILD=0 PLUGINS=x ALLOW_PLAIN_BUILD=1
   ok "kind $k #5215 B: ...ALLOW_PLAIN_BUILD=1 keeps its meaning (rc $RC)" "$([ "$RC" = 0 ] && [ "$(n '^upload$')" = 1 ] && echo 1 || echo 0)"
-  # The WooCommerce half: with BUILD=0 only a staged -wooprimed id proves priming, not WOO_ACTIVE.
+  # The WooCommerce half: with BUILD=0 only the staged OPcache proves priming, not WOO_ACTIVE (#5225).
   STAGED=build-P run KIND_T=$k BUILD=0 STORE=200 WOO_ACTIVE=1
-  ok "kind $k #5215 C: a live store, WOO_ACTIVE=1 and a staged plain build: refused (rc $RC)" "$([ "$RC" = 2 ] && [ "$(n '^upload$')" = 0 ] && [ "$(n '^tfr site apply')" = 0 ] && [ "$(says 'WooCommerce is active on the live site')" = 1 ] && [ "$(says 'ends in -wooprimed')" = 1 ] && echo 1 || echo 0)"
-  STAGED=build-P-wooprimed run KIND_T=$k BUILD=0 STORE=200
-  ok "kind $k #5215 C: a live store and a staged -wooprimed build with WOO_ACTIVE unset goes on (rc $RC)" "$([ "$RC" = 0 ] && [ "$(n '^upload$')" = 1 ] && echo 1 || echo 0)"
+  ok "kind $k #5215 C: a live store, WOO_ACTIVE=1 and a staged plain build: refused (rc $RC)" "$([ "$RC" = 2 ] && [ "$(n '^upload$')" = 0 ] && [ "$(n '^tfr site apply')" = 0 ] && [ "$(says 'WooCommerce is active on the live site')" = 1 ] && [ "$(says 'holds 0 WooCommerce files (floor 500)')" = 1 ] && echo 1 || echo 0)"
+  STAGED=build-P STAGED_WOO=600 run KIND_T=$k BUILD=0 STORE=200
+  ok "kind $k #5215 C: a live store and a staged primed build with WOO_ACTIVE unset goes on (rc $RC)" "$([ "$RC" = 0 ] && [ "$(n '^upload$')" = 1 ] && echo 1 || echo 0)"
   STAGED=build-P run KIND_T=$k BUILD=0 STORE=000 WOO_ACTIVE=1
   ok "kind $k #5215 C: no Store API answer, WOO_ACTIVE=1 and a staged plain build: refused (rc $RC)" "$([ "$RC" = 2 ] && [ "$(n '^upload$')" = 0 ] && [ "$(says 'WOO_ACTIVE=1 says that the site is a store')" = 1 ] && echo 1 || echo 0)"
   # The entry has no hash and a plain recorded id, and the site reports a content build: only the live id can tell.

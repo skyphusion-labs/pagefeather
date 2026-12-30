@@ -1311,13 +1311,34 @@ staged_build_id() { sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-i
 # 1 when the build that this run uploads has content. BUILD=0 uploads the staged build, so its id decides (#5215): the run's
 # inputs can be unset, or be the recorded ones, over a staged build that is not made from them. Else the run's inputs.
 upload_has_content() { if [ "${BUILD-}" != 0 ]; then content_inputs_set; elif content_id "$(staged_build_id)"; then echo 1; else echo 0; fi; }
+# "<files> <floor> <WooCommerce files> <WooCommerce floor>" of the staged OPcache (#5225): opcache.zip plus the packs of the
+# staged build id, counted by runtime/opcache-check.py, which holds the floors.
+staged_cache_counts() { python3 -I "$APP/opcache-check.py" --staged "$APP/build" "$(staged_build_id)"; }
+# A failed priming leaves the empty opcache.zip of build.sh in the staged build: 2 when the cache is under the total floor,
+# missing or unreadable.
+staged_cache_check() {
+  local c total min rest
+  c=$(staged_cache_counts) || return 2
+  read -r total min rest <<<"$c"
+  [ "$total" -ge "$min" ] || { echo "the staged OPcache in $APP/build holds $total files, under the floor of $min (runtime/opcache-check.py): the priming did not finish; build again" >&2; return 2; }
+}
+# The WooCommerce count of the staged OPcache, for a refusal message.
+staged_cache_note() {
+  local c total min n wmin
+  c=$(staged_cache_counts 2>/dev/null) || return 0
+  read -r total min n wmin <<<"$c"
+  echo "The staged OPcache holds $n WooCommerce files (floor $wmin)."
+}
 # 1 when the build this run uploads has WooCommerce primed, else 0 (#5215). With BUILD=0 the staged build is uploaded, so the
-# variables of this run say nothing about it: only the -wooprimed suffix of its id counts. A hand-set BUILD_ID_OVERRIDE has none.
+# variables of this run say nothing about it, and neither does its id: the id is written before the priming runs. The
+# WooCommerce files in its OPcache decide (#5225).
 upload_primes_woo() {
-  local woo
+  local woo c total min n wmin
   woo=$(woo_active_for_build) || return 2
   if [ "${BUILD-}" = 0 ]; then
-    woo=0; [[ "$(staged_build_id)" != *-wooprimed ]] || woo=1
+    c=$(staged_cache_counts) || return 2
+    read -r total min n wmin <<<"$c"
+    woo=0; [ "$n" -lt "$wmin" ] || woo=1
   fi
   echo "$woo"
 }
@@ -1551,7 +1572,8 @@ a_build_check() {
 # staged_build_check <kind>: BUILD=0 on site update (#1669) deploys the build staged in $APP/build, so the
 # staged build must be usable BEFORE anything changes. Returns 2 with the reason when it holds no build, when a
 # kind a build is not an approach A build, when a b-dosql build has no opcache.log (the same test as site add), or
-# when the engine it was built for is not the one vendor/ holds (engine_build_check).
+# when its OPcache is under the total floor (staged_cache_check), or when the engine it was built for is not the one
+# vendor/ holds (engine_build_check).
 staged_build_check() {
   local kind=${1:-} id
   id=$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js" 2>/dev/null || true)
@@ -1561,6 +1583,7 @@ staged_build_check() {
   if [ "$kind" = a ]; then a_build_check || return 2
   else [ -f "$APP/build/opcache.log" ] || { echo "BUILD=0: the staged build $id in $APP/build is not a b-dosql build (no opcache.log)" >&2; return 2; }
   fi
+  staged_cache_check || return 2
   ( . "$APP/engine.sh" && engine_build_check "$APP" ) || return 2
   echo "  staged build $id: deployed in place, not rebuilt"
 }
