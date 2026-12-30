@@ -9,6 +9,7 @@ import { sqlShape } from '../write-loss.mjs';
 import { MEMORY_RESET } from '../object-error.mjs';
 import { objectCacheOp } from './object-cache.mjs';
 import { countTable, txnOp, sqlStatement } from './db-bridge.mjs';
+import { statementKind } from '../undo-log.mjs';
 import { emailOp, mailDeadForHealth } from './email.mjs';
 import { pluginSmtp } from '../plugin-smtp.mjs';
 import { parseMessage } from '../runtime-guards.mjs';
@@ -198,7 +199,7 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		// read them back as a PHP array, a fatal error on activation.)
 		const params = (m.params || []).map((v) => (v && typeof v === 'object' && typeof v.$b === 'string' ? b64decode(v.$b).buffer : v));
 		const stmt = workerState.ENV.DB.prepare(m.sql).bind(...params);
-		const returnsRows = /^\s*(SELECT|PRAGMA|WITH|VALUES|EXPLAIN)\b/i.test(m.sql) || /\bRETURNING\b/i.test(m.sql);
+		const returnsRows = statementKind(m.sql).rows;
 		let reply;
 		if (returnsRows) {
 			const [columns, ...rows] = await stmt.raw({ columnNames: true });

@@ -54,6 +54,37 @@ const FRAME_DDL = 'CREATE TABLE IF NOT EXISTS _wp_frame (req TEXT PRIMARY KEY, s
 const FRAME_HISTORY = 32;
 
 /**
+ * #5090: what an SQLite statement answers, by its words. rows: it returns rows (a row verb, or a RETURNING clause).
+ * insert: it can set an insert id. String literals, quoted names and comments are not words: the driver writes values
+ * into the SQL, so a customer's text is in it. Behind WITH, the first verb outside parentheses decides.
+ * Quoted text and comments are skipped with indexOf, so a large value costs one pass. A doubled quote closes a literal
+ * and opens the next one, which skips the same text.
+ */
+export function statementKind(sql) {
+	const s = String(sql || '');
+	const marks = /['"`[()]|--|\/\*|[A-Za-z0-9_$\u0080-\uffff]+/g;
+	const closes = { "'": "'", '"': '"', '`': '`', '[': ']', '--': '\n', '/*': '*/' };
+	let verb = '';
+	let depth = 0;
+	let returning = false;
+	const named = /returning/i.test(s); // without the word there is no clause: stop at the verb (WITH reads on)
+	for (let m; !returning && (named || !verb || verb === 'WITH') && (m = marks.exec(s));) {
+		const t = m[0];
+		if (t === '(') depth++;
+		else if (t === ')') depth--;
+		else if (closes[t]) {
+			const end = s.indexOf(closes[t], marks.lastIndex);
+			if (end < 0) break;
+			marks.lastIndex = end + closes[t].length;
+		} else {
+			const word = t.toUpperCase();
+			if (!verb || (verb === 'WITH' && depth === 0 && /^(SELECT|VALUES|INSERT|UPDATE|DELETE|REPLACE)$/.test(word))) verb = word;
+			returning = word === 'RETURNING';
+		}
+	}
+	return { rows: returning || /^(SELECT|PRAGMA|WITH|VALUES|EXPLAIN)$/.test(verb), insert: verb === 'INSERT' || verb === 'REPLACE', returning };
+}
+/**
  * A statement that may change a row the undo triggers cover. Conservative: everything may, except a plain
  * SELECT or EXPLAIN and the statements that change no covered row: any PRAGMA (a setter too), VACUUM,
  * ANALYZE and REINDEX. Those must also never run inside the frame's opening transaction (SQLite ignores
@@ -61,7 +92,7 @@ const FRAME_HISTORY = 32;
  */
 export function mayWrite(sql) {
 	const s = String(sql || '');
-	if (/\bRETURNING\b/i.test(s)) return true;
+	if (/\bRETURNING\b/i.test(s) && statementKind(s).returning) return true;
 	if (/^\s*(SELECT|EXPLAIN|PRAGMA|VACUUM|ANALYZE|REINDEX)\b/i.test(s)) return false;
 	return true;
 }
