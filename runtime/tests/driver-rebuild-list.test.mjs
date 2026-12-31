@@ -2508,7 +2508,7 @@ test('#5230 D1: when only the copy of a stopped change points to the table, the 
 	// Stops the statement before the write that puts the copy back under the table's name.
 	for (const [statement, last, text] of [
 		['ALTER TABLE ch ADD COLUMN w int', /_wp_sqlite_tmp_ch_\w+\W+RENAME TO \W*ch\b/, /a copy of an earlier, stopped table change \(_wp_sqlite_tmp_ch_[0-9a-f]+\) points to/],
-		['RENAME TABLE ch TO CH', /_wp_sqlite_tmp_\w+\W+RENAME TO \W*CH\b/, /a copy of an earlier, stopped table change points to/],
+		['RENAME TABLE ch TO CH', /_wp_sqlite_tmp_\w+\W+RENAME TO \W*CH\b/, /a copy of an earlier, stopped table change \(_wp_sqlite_tmp_[0-9a-f]+\) points to/],
 	]) {
 		const dry = await needed('d1', SETUP);
 		const at = (await run(dry, [statement], { mode: 'plain' })).messages.findIndex((m) => last.test(JSON.stringify(m))) + 1;
@@ -2525,4 +2525,32 @@ test('#5230 D1: when only the copy of a stopped change points to the table, the 
 		assert.deepEqual(everything(o), before, statement);
 		o.close();
 	}
+});
+
+test('#5230 D1: a child that the catalog names and SQLite does not have', { skip }, async () => {
+	const P = ['CREATE TABLE p (id int PRIMARY KEY)', 'INSERT INTO p VALUES (1)'];
+	const CHILD = (name) => `CREATE TABLE ${name} (pid int, KEY k (pid), FOREIGN KEY (pid) REFERENCES p (id) ON DELETE CASCADE)`;
+	const names = /^1235 .*a foreign key of ch points to; drop that foreign key first/;
+	// A CREATE that the database refuses leaves only its catalog rows. Nothing points to p.
+	const refused = await needed('d1', P);
+	const wide = Array.from({ length: 2001 }, (_, i) => `c${i} int`).join(', ');
+	assert.notEqual(answer(await run(refused, [`CREATE TABLE ch (pid int, ${wide}, FOREIGN KEY (pid) REFERENCES p (id))`], { mode: 'plain' })), 'ok');
+	assert.equal(refused.d.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'ch'").get().n, 0);
+	await makes(refused, 'ALTER TABLE p ADD COLUMN z int');
+	assert.equal(refused.d.prepare('SELECT COUNT(*) AS n FROM p').get().n, 1);
+	refused.close();
+	// A RENAME that stopped before the SQLite ALTER: the catalog names dh, the table is still ch.
+	const dry = await needed('d1', [...P, CHILD('ch')]);
+	const at = (await run(dry, ['RENAME TABLE ch TO dh'], { mode: 'plain' })).messages.findIndex((m) => /RENAME TO \W*dh\b/.test(JSON.stringify(m))) + 1;
+	assert.ok(at > 0);
+	dry.close();
+	const stopped = await needed('d1', [...P, CHILD('ch')]);
+	await run(stopped, ['RENAME TABLE ch TO dh'], { mode: 'plain', stopAt: at });
+	assert.match(answer(await run(stopped, ['ALTER TABLE p ADD COLUMN z int'], { mode: 'plain' })), names);
+	stopped.close();
+	// The missing child is the first one that the catalog gives. It does not hide the real one.
+	const two = await needed('d1', [...P, CHILD('aa'), CHILD('ch')]);
+	two.d.exec('DROP TABLE aa');
+	assert.match(answer(await run(two, ['ALTER TABLE p ADD COLUMN z int'], { mode: 'plain' })), names);
+	two.close();
 });
