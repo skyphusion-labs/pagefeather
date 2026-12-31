@@ -65,6 +65,8 @@ deploy_probe() { # deploy_probe <name> <site> <cpuMs> <subRequests>
   # An assignment each: a failed read stops here, and no probe is uploaded with an empty secret.
   salt=$(site_out "$site" wp_salt)
   tok=$(site_out "$site" spike_token)
+  # Terraform answers an output of an empty workspace with nothing and exit 0.
+  [ -n "$salt" ] && [ -n "$tok" ] || { echo "cross.sh: site $site: wp_salt or spike_token of its Terraform workspace is empty; the probe $name was not uploaded" >&2; exit 1; }
   printf '{"WP_SALT": "%s", "SPIKE_TOKEN": "%s"}' "$salt" "$tok" > "$W/sec.json"
   (cd "$GEN" && "$ROOT/deploy/wr" deploy --config "$script.toml" --dispatch-namespace "$NAMESPACE" --secrets-file "$W/sec.json") > "$W/$name.log" 2>&1 \
     || { rm -f "$W/sec.json"; tail -20 "$W/$name.log"; exit 1; }

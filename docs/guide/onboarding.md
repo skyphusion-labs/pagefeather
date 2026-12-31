@@ -492,7 +492,7 @@ rm -f "$CFG"
 **The post-install check, `deploy/doctor --check`.** `site add` runs it at the end with the token it holds. To run it again, you need the site's operator token. It is the Terraform output `spike_token` of the site's workspace, next to `admin_password` ([operator.md](operator.md#day-one-an-empty-account-to-a-couple-of-sites)). With `WFP_STATE=r2`, set the three R2 variables first (see "State in R2"). Put the token in the environment of the one command, never in the command line or a URL:
 
 ```sh
-export SPIKE_TOKEN=$(cd deploy/wfp/terraform/site && TF_WORKSPACE=my-store terraform output -raw spike_token)
+SPIKE_TOKEN=$(cd deploy/wfp/terraform/site && unset TF_WORKSPACE && terraform workspace select my-store >/dev/null && TF_WORKSPACE=my-store terraform output -raw spike_token) && export SPIKE_TOKEN
 deploy/doctor --check https://wp-my-store.<your-subdomain>.workers.dev
 unset SPIKE_TOKEN
 ```

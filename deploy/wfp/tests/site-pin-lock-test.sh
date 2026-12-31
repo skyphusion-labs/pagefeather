@@ -85,6 +85,8 @@ case "$1" in
         grep -vx "$3" "$S/$root.ws" > "$S/$root.ws.new"; mv "$S/$root.ws.new" "$S/$root.ws" ;;
     esac ;;
   output)
+    # As terraform does: an output of a workspace that is not there makes it, prints nothing and exits 0.
+    if [ "$root" = site ] && ! have "$ws"; then make_ws "$ws"; [ "$2" != -json ] || echo '{}'; exit 0; fi
     if [ "$root" = shared ]; then
       if [ "$ws" != default ]; then [ "$2" = -json ] && { echo '{}'; exit 0; }; echo 'Error: Output not found' >&2; exit 1; fi
       case "$2" in
@@ -259,6 +261,14 @@ help=$(env -i "${ENVV[@]}" bash -c '. "$1"; print_restore_help one https://wp-on
 cmd=$(sed -n 's/^  or by hand:  SPIKE_TOKEN="$(\(.*\))" python3 .*/\1/p' <<<"$help")
 got=$(cd "$T/root" && env -i "${ENVV[@]}" TF_WORKSPACE=two bash -c "$cmd" 2>&1); rc=$?
 ok "the printed restore command reads the site's token with TF_WORKSPACE exported (rc $rc: $got)" "$([ -n "$cmd" ] && [ "$rc" = 0 ] && [ "$got" = tok-one ] && echo 1 || echo 0)"
+typo=${cmd//select one /select typo }; typo=${typo//TF_WORKSPACE=one/TF_WORKSPACE=typo}
+got=$(cd "$T/root" && env -i "${ENVV[@]}" bash -c "$typo" 2>/dev/null); rc=$?
+ok "the printed restore command fails for a name with no workspace and makes none (rc $rc)" "$([ "$rc" != 0 ] && [ -z "$got" ] && ! grep -qx typo "$T/tf/site.ws" && echo 1 || echo 0)"
+probe=$(sed -n '/^  local salt tok$/,/^  printf .{"WP_SALT"/p' "$T/root/deploy/wfp/cross.sh")
+got=$(env -i "${ENVV[@]}" bash -c 'set -euo pipefail; site_out() { :; }; site=one name=crossa W=$1; f() {
+'"$probe"'
+}; f' _ "$T" 2>&1); rc=$?
+ok "cross.sh stops on an empty secret and writes no secrets file (rc $rc)" "$([ "$rc" = 1 ] && [ ! -e "$T/sec.json" ] && grep -q 'is empty' <<<"$got" && echo 1 || echo 0)"
 
 # A name that is no site name is refused before the lock: no shell path error and no lock file.
 reset

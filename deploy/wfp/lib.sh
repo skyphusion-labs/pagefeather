@@ -272,7 +272,7 @@ print_restore_help() { # print_restore_help <site> <origin> <bucket> <snapshot k
   case "$keys" in *" "*) echo "  two keys: choose by what each snapshot holds." >&2 ;; esac
   for k in $keys; do
     echo "  restore it:  deploy/wfp/site restore $s $k   (restores $bucket/_snapshots/$k, then clears the hold)" >&2
-    echo "  or by hand:  SPIKE_TOKEN=\"\$(cd deploy/wfp/terraform/site && TF_WORKSPACE=$s terraform output -raw spike_token)\" python3 -I deploy/wfp/snapshot.py dbrestore $origin $bucket $k" >&2
+    echo "  or by hand:  SPIKE_TOKEN=\"\$(cd deploy/wfp/terraform/site && unset TF_WORKSPACE && terraform workspace select $s >/dev/null && TF_WORKSPACE=$s terraform output -raw spike_token)\" python3 -I deploy/wfp/snapshot.py dbrestore $origin $bucket $k" >&2
     echo "               (then clear the hold: deploy/wfp/site restore $s $k, or an apply with -var data_hold=)" >&2
   done
 }
