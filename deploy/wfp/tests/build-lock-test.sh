@@ -13,6 +13,7 @@ mkdir -p "$T/bin" "$T/home" "$T/root/runtime/build"
 cp -R "$HERE/../.." "$T/root/deploy"
 cp "$HERE/../../../runtime/run.sh" "$HERE/../../../runtime/port.sh" "$T/root/runtime/"
 cp "$HERE/../../../VERSION" "$T/root/"
+cp "$HERE/../../../runtime/wrangler.toml" "$T/root/runtime/" # deploy.sh VARIANT=b-dosql reads it before its plan probe
 
 cat > "$T/api.py" <<'PY'
 import http.server, os, sys
@@ -71,7 +72,8 @@ ENVV=(PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="${TMPDIR:-/tmp}" WFP_API="http:
   CF_RETRY_BASE_S=0 PF_TF_INIT_DELAY_S=0 PF_TF_INIT_TRIES=1)
 # run <plugin> <script under deploy/> [args]: OUT and RC.
 run() { local p=$1 f=$2; shift 2; OUT=$(env -i "${ENVV[@]}" PLUGIN="$p" ${RUN_ENV:+$RUN_ENV} "$T/root/deploy/$f" "$@" 2>&1); RC=$?; }
-refused() { [ "$RC" = 2 ] && grep -qF "another command is building or uploading from this clone (lock $T/root/runtime/.build.lock" <<<"$OUT" && echo 1 || echo 0; }
+# The lock message is the LAST line: a command that goes on past the refusal can end with 2 for another reason.
+refused() { [ "$RC" = 2 ] && tail -n 1 <<<"$OUT" | grep -qF "another command is building or uploading from this clone (lock $T/root/runtime/.build.lock" && echo 1 || echo 0; }
 
 env -i "${ENVV[@]}" PLUGIN=first SITES=one "$T/root/deploy/wfp/up.sh" > "$T/first.out" 2>&1 & bg=$!
 for _ in $(seq 1 200); do [ -e "$T/building" ] && break; sleep 0.1; done
@@ -92,8 +94,9 @@ RUN_ENV=SITES=two; run second wfp/up.sh; RUN_ENV=""
 ok "a second up.sh is refused (rc $RC)" "$(refused)"
 run second wfp/measure-activation.sh
 ok "measure-activation.sh is refused (rc $RC)" "$(refused)"
-for v in b-do c1; do
-  RUN_ENV="VARIANT=$v NAME=lockt"; run second deploy.sh; RUN_ENV=""
+# b-dosql probes the account plan before it builds. The stand-in API answers the probe, so a lock behind the probe is seen.
+for v in b-do b-dosql c1; do
+  RUN_ENV="VARIANT=$v NAME=lockt PF_CF_API_BASE=http://127.0.0.1:$(cat "$T/port") GONE_WAIT_S=1"; run second deploy.sh; RUN_ENV=""
   ok "deploy.sh VARIANT=$v is refused (rc $RC)" "$(refused)"
   [ "$(refused)" = 1 ] || printf '%s\n' "$OUT" | tail -5
 done
