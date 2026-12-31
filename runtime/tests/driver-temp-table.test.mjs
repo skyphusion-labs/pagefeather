@@ -216,6 +216,73 @@ test('$wpdb on b-dosql: DROP TABLE with RESTRICT, CASCADE or TABLES drops the pe
 	assert.deepEqual(r.at(-1).rows.flatMap((row) => Object.values(row)), ['x']);
 });
 
+// pagefeather#5233: the driver reads a statement past its comments, so real-transactions.php has to.
+const BEFORE = ['/* c */ ', '-- c\n', '#c\n', '  /* a */ -- b\n #c\n/* d */\t', '/*! */', '/*!40000 ', '/* DROP TABLE x */ ', '/* @MB@ */ '];
+const closing = (before) => (before.startsWith('/*!4') ? ' */' : '');
+
+test('$wpdb: a table change behind a comment commits the open transaction, and ROLLBACK after it does not fail', { skip, timeout: 120000 }, async () => {
+	const changes = [
+		['DROP TABLE t1'],
+		['ALTER TABLE t1 CHANGE v w int'],
+		['ALTER TABLE t1 DROP COLUMN v'],
+		['DROP TABLE t1', 'CREATE TABLE t1 (other int)'],
+		['CREATE TABLE made (id int)', 'DROP TABLE made'],
+	];
+	const statements = ['CREATE TABLE x (v int)', 'INSERT INTO x VALUES (7)'];
+	const checks = [];
+	for (const before of BEFORE) for (const change of changes) {
+		statements.push('DROP TABLE IF EXISTS t1', 'CREATE TABLE t1 (id int, v int)', 'INSERT INTO t1 VALUES (1, 1)', 'UPDATE x SET v = 7', 'START TRANSACTION', 'UPDATE t1 SET v = 2', 'UPDATE x SET v = 9');
+		for (const sql of change) statements.push(before + sql + closing(before));
+		const from = statements.length;
+		statements.push('ROLLBACK', 'SELECT v FROM x');
+		checks.push([from, before + change.join('; ')]);
+	}
+	const r = await run(statements, []);
+	for (const [at, name] of checks) {
+		assert.equal(r[at].error, '', name);
+		assert.deepEqual(r[at].messages.filter((m) => m.report), [], name);
+		assert.deepEqual(r[at + 1].rows, [{ v: '9' }], name + ': committed, as MySQL');
+	}
+});
+
+test('$wpdb: transaction statements with a comment before, inside or after them do what the driver does', { skip, timeout: 120000 }, async () => {
+	const statements = ['CREATE TABLE x (v int)', 'INSERT INTO x VALUES (7)'];
+	const checks = [];
+	const add = (name, want, list) => {
+		statements.push('UPDATE x SET v = 7', ...list, 'SELECT v FROM x');
+		checks.push([statements.length - 1, name, want]);
+	};
+	const around = [...BEFORE.map((b) => (sql) => b + sql + closing(b)), (sql) => sql + ' /* c */', (sql) => sql + '; -- c', (sql) => sql + ' #c\n', (sql) => sql.replace(' ', ' /* c */ ')];
+	for (const c of around) {
+		add(c('START TRANSACTION') + ' and ROLLBACK', '7', [c('START TRANSACTION'), 'UPDATE x SET v = 9', c('ROLLBACK WORK')]);
+		add(c('BEGIN WORK') + ' and ROLLBACK', '7', [c('BEGIN WORK'), 'UPDATE x SET v = 9', 'ROLLBACK']);
+		add(c('COMMIT WORK'), '9', ['START TRANSACTION', 'UPDATE x SET v = 9', c('COMMIT WORK'), 'ROLLBACK']);
+		add(c('SAVEPOINT a'), '8', ['START TRANSACTION', 'UPDATE x SET v = 8', c('SAVEPOINT a'), 'UPDATE x SET v = 9', c('ROLLBACK TO SAVEPOINT a'), c('RELEASE SAVEPOINT a'), 'COMMIT']);
+	}
+	const r = await run(statements, []);
+	for (const [at, name, want] of checks) assert.deepEqual(r[at].rows, [{ v: want }], name);
+});
+
+test('$wpdb: a table change that the driver does not run commits nothing', { skip, timeout: 120000 }, async () => {
+	const none = [
+		'/* DROP TABLE x */ SELECT 1',
+		'/* never closed DROP TABLE x',
+		'--DROP TABLE x',
+		'/*!99999 DROP TABLE x */',
+		'-- DROP TABLE x',
+		'CREATE /* @MB@ */ TEMPORARY TABLE u (id int)',
+		'DROP -- c\n /*!32312 TEMPORARY*/ TABLE IF EXISTS never',
+	];
+	const statements = ['CREATE TABLE x (v int)', 'INSERT INTO x VALUES (7)'];
+	const checks = [];
+	for (const sql of none) {
+		statements.push('UPDATE x SET v = 7', 'START TRANSACTION', 'UPDATE x SET v = 9', sql, 'ROLLBACK', 'SELECT v FROM x');
+		checks.push([statements.length - 1, sql]);
+	}
+	const r = await run(statements, []);
+	for (const [at, name] of checks) assert.deepEqual(r[at].rows, [{ v: '7' }], name);
+});
+
 test('D1_PDO refuses a temporary table that did not pass the driver, and sends nothing', { skip, timeout: 120000 }, async () => {
 	const refused = [
 		'CREATE TEMPORARY TABLE u (id int)',
