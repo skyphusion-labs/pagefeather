@@ -1834,6 +1834,11 @@ const OWN_NAMES = [
 ];
 const REFUSED_BEFORE_A_WRITE = [
 	['ALTER TABLE t RENAME TO sqlite_foo', /not supported/i],
+	['RENAME TABLE t TO ``', /1103/],
+	['ALTER TABLE t RENAME TO ``', /1103/],
+	['RENAME TABLE t TO ` `', /1103/],
+	['ALTER TABLE t RENAME INDEX k TO ``', /1280/],
+	['ALTER TABLE t RENAME INDEX k TO `k `', /1280/],
 	['RENAME TABLE c TO z, t TO SQLite_a', /not supported/i],
 	['RENAME TABLE o1 TO o2', /3822 Duplicate check constraint name 'o2_chk_1'/],
 	['ALTER TABLE o3 RENAME TO o4', /1826 Duplicate foreign key constraint name 'o4_ibfk_1'/],
@@ -1875,10 +1880,43 @@ for (const mode of ['list', 'plain']) {
 		const r = await fkRun(o, ['ALTER TABLE t RENAME INDEX k TO k9, ADD COLUMN v int'], { mode });
 		assert.match(errorOf(r, 0), DUPLICATE_COLUMN);
 		assert.deepEqual(names(), before);
-		// Another clause took the old name: the new one stays, or in list mode all of it is put back.
-		const taken = await fkRun(o, ['ALTER TABLE t RENAME INDEX k TO k9, ADD KEY k (v), ADD COLUMN v int'], { mode });
-		assert.match(errorOf(taken, 0), DUPLICATE_COLUMN);
-		assert.deepEqual(names(), mode === 'list' ? before : ['PRIMARY', 'k', 'k9', 'u']);
+		// A clause of the same statement took the old name: its index goes, and the old one is back.
+		const shape = () => catalog(o);
+		const was = shape();
+		for (const [sql, error] of [
+			['ALTER TABLE t RENAME INDEX k TO k9, ADD KEY k (v), ADD COLUMN v int', DUPLICATE_COLUMN],
+			['ALTER TABLE t RENAME INDEX k TO u, ADD KEY u (v), DROP KEY nokey, DROP KEY u', /./],
+			['ALTER TABLE t RENAME INDEX k TO k9, ADD UNIQUE KEY k (v), DROP FOREIGN KEY nofk', /./],
+			['ALTER TABLE t RENAME INDEX k TO u, ADD KEY k (v), DROP CHECK nock, DROP KEY u', /./],
+		]) {
+			const taken = await fkRun(o, [sql], { mode });
+			assert.match(errorOf(taken, 0), error, sql);
+			assert.deepEqual(names(), before, sql);
+			assert.deepEqual(shape(), was, sql);
+		}
+		o.close();
+	});
+
+	test(`pagefeather#5188: RENAME INDEX takes a name that the statement frees (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		await fkRun(o, ['CREATE TABLE t (id int PRIMARY KEY, x int, y int, z int, UNIQUE KEY u (y), KEY a (z), KEY j (y, z), KEY k (x))'], { mode });
+		const r = await fkRun(o, ['ALTER TABLE t DROP COLUMN x, RENAME INDEX j TO k', 'ALTER TABLE t DROP CONSTRAINT u, RENAME INDEX a TO u', 'SHOW CREATE TABLE t'], { mode });
+		assert.deepEqual(r.ok, Array(3).fill('ok'), JSON.stringify(r.results.filter((x) => !x.ok)));
+		assert.match(show(r, 2), /KEY `k` \(`y`, `z`\)/);
+		assert.match(show(r, 2), /\n  KEY `u` \(`z`\)/);
+		assert.doesNotMatch(show(r, 2), /UNIQUE/);
+		// An index with a column that stays is not free.
+		const part = await fkRun(o, ['ALTER TABLE t DROP COLUMN y, RENAME INDEX u TO k'], { mode });
+		assert.match(errorOf(part, 0), /1061/);
+		o.close();
+	});
+
+	test(`pagefeather#5188: a refused RENAME INDEX keeps the letters of the old name (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		await fkRun(o, ['CREATE TABLE t (id int PRIMARY KEY, v int, KEY `x y` (v))'], { mode });
+		const r = await fkRun(o, ['ALTER TABLE t RENAME INDEX `X Y` TO q, ADD COLUMN v int'], { mode });
+		assert.match(errorOf(r, 0), DUPLICATE_COLUMN);
+		assert.deepEqual(o.d.prepare("SELECT index_name AS n FROM _wp_sqlite_mysql_information_schema_statistics WHERE table_name = 't' ORDER BY 1").all().map((x) => x.n), ['PRIMARY', 'x y']);
 		o.close();
 	});
 

@@ -82,6 +82,17 @@ ERRORS = """\t\t\tcase 'pf-duplicate-constraint': // pagefeather#5188
 \t\t\t\t\tnull,
 \t\t\t\t\tarray( '42000', 1176, $driver_message )
 \t\t\t\t);
+\t\t\tcase 'pf-wrong-table-name': // pagefeather#5188
+\t\t\tcase 'pf-wrong-index-name':
+\t\t\t\t$pf_table       = 'pf-wrong-table-name' === $e->get_type();
+\t\t\t\t$pf_code        = $pf_table ? 1103 : 1280;
+\t\t\t\t$driver_message = sprintf( $pf_table ? "Incorrect table name '%s'" : "Incorrect index name '%s'", $e->get_data()['name'] );
+\t\t\t\treturn $this->new_driver_exception(
+\t\t\t\t\t"SQLSTATE[42000]: Syntax error or access violation: $pf_code " . $driver_message,
+\t\t\t\t\t'42000',
+\t\t\t\t\tnull,
+\t\t\t\t\tarray( '42000', $pf_code, $driver_message )
+\t\t\t\t);
 \t\t\tcase 'pf-primary-rename': // pagefeather#5188
 \t\t\t\treturn $this->new_not_supported_exception( 'RENAME INDEX of the PRIMARY KEY' );
 """
@@ -154,6 +165,10 @@ METHODS = """\t/** pagefeather#5188: the table of a RENAME, which must be in the
 \t\t\t\tthrow $this->new_table_not_found_exception( sprintf( '%s.%s', $this->db_name, $from ) );
 \t\t\t}
 \t\t\t$from = $tables[ $old ];
+\t\t\t// The names that MySQL refuses: an empty one and one that ends in a space.
+\t\t\tif ( '' === $to || ' ' === substr( $to, -1 ) ) {
+\t\t\t\tthrow new WP_SQLite_Information_Schema_Exception( 'pf-wrong-table-name', "Incorrect table name '$to'", array( 'name' => $to ) );
+\t\t\t}
 \t\t\tif ( $alter && $from === $to ) {
 \t\t\t\tcontinue;
 \t\t\t}
@@ -283,6 +298,8 @@ BUILDER_METHOD = r"""	/**
 		$renames = array();
 		$drops   = array();
 		$adds    = array(); // names that an ADD, CHANGE or MODIFY clause gives
+		$gone    = array(); // lower case columns of DROP [COLUMN]
+		$freed   = array(); // names of DROP CONSTRAINT
 		$bases   = array(); // the names that it makes up: the name itself, or with _2, _3 and so on
 		foreach ( $actions as $action ) {
 			$first = $action->get_first_child_token()->id;
@@ -290,6 +307,10 @@ BUILDER_METHOD = r"""	/**
 				list( $given, $made ) = $this->pf_added_index_names( $action );
 				$adds                 = array_merge( $adds, $given );
 				$bases                = array_merge( $bases, $made );
+			} elseif ( WP_MySQL_Lexer::DROP_SYMBOL === $first && $action->has_child_token( WP_MySQL_Lexer::CONSTRAINT_SYMBOL ) ) {
+				$freed[] = strtolower( $this->get_value( $action->get_first_child_node( 'identifier' ) ) );
+			} elseif ( WP_MySQL_Lexer::DROP_SYMBOL === $first && ! $action->has_child_token( WP_MySQL_Lexer::FOREIGN_SYMBOL ) && $action->has_child_node( 'fieldIdentifier' ) ) {
+				$gone[] = strtolower( $this->get_value( $action->get_first_child_node( 'fieldIdentifier' ) ) );
 			} elseif ( ! $action->has_child_node( 'keyOrIndex' ) ) {
 				continue;
 			} elseif ( WP_MySQL_Lexer::RENAME_SYMBOL === $first ) {
@@ -302,9 +323,12 @@ BUILDER_METHOD = r"""	/**
 			return array();
 		}
 		$statistics = $this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, 'statistics' ) );
-		$left       = array(); // lower case name => non_unique
-		foreach ( $this->connection->query( 'SELECT index_name, non_unique FROM ' . $statistics . ' WHERE table_schema = ? AND table_name = ?', array( self::SAVED_DATABASE_NAME, $table_name ) )->fetchAll( PDO::FETCH_NUM ) as list( $name, $non_unique ) ) {
-			$left[ strtolower( $name ) ] = (int) $non_unique;
+		$left       = array(); // lower case name => (non_unique, name, lower case columns)
+		foreach ( $this->connection->query( 'SELECT index_name, non_unique, column_name FROM ' . $statistics . ' WHERE table_schema = ? AND table_name = ?', array( self::SAVED_DATABASE_NAME, $table_name ) )->fetchAll( PDO::FETCH_NUM ) as list( $name, $non_unique, $column ) ) {
+			$key              = strtolower( $name );
+			$columns          = $left[ $key ][2] ?? array();
+			$columns[]        = strtolower( (string) $column );
+			$left[ $key ]     = array( (int) $non_unique, $name, $columns );
 		}
 		foreach ( $drops as $name ) {
 			if ( ! isset( $left[ strtolower( $name ) ] ) ) {
@@ -320,8 +344,18 @@ BUILDER_METHOD = r"""	/**
 			if ( ! isset( $left[ strtolower( $from ) ] ) ) {
 				throw new WP_SQLite_Information_Schema_Exception( 'pf-key-does-not-exist', "Key '$from' doesn't exist", array( 'name' => $from, 'table_name' => $table_name ) );
 			}
-			$moves[] = array( $from, '_wp_tmp_index_' . $i, $to, $left[ strtolower( $from ) ] );
+			if ( '' === $to || ' ' === substr( $to, -1 ) ) {
+				throw new WP_SQLite_Information_Schema_Exception( 'pf-wrong-index-name', "Incorrect index name '$to'", array( 'name' => $to ) );
+			}
+			list( $non_unique, $name ) = $left[ strtolower( $from ) ];
+			$moves[]                   = array( $name, '_wp_tmp_index_' . $i, $to, $non_unique );
 			unset( $left[ strtolower( $from ) ] );
+		}
+		// A name is also free when DROP CONSTRAINT takes its UNIQUE key, or DROP COLUMN takes every column of it.
+		foreach ( $left as $key => list( $non_unique, , $columns ) ) {
+			if ( ( 0 === $non_unique && in_array( (string) $key, $freed, true ) ) || ! array_diff( $columns, $gone ) ) {
+				unset( $left[ $key ] );
+			}
 		}
 		$taken = $left + array_fill_keys( array_map( 'strtolower', $adds ), 0 );
 		foreach ( $renames as list( , $to ) ) {
@@ -346,14 +380,21 @@ BUILDER_METHOD = r"""	/**
 		}
 	}
 
-	/** pagefeather#5188: another clause was refused. The old name goes back, or the new one if a clause took the old one. */
+	/** pagefeather#5188: another clause was refused. Every old name goes back. */
 	private function pf_rename_index_undo( bool $table_is_temporary, string $table_name, array $ends ): void {
 		foreach ( $ends as list( $via, $to, $non_unique, $from ) ) {
 			try {
 				try {
 					$this->pf_move_index( $table_is_temporary, $table_name, $via, $from, $non_unique );
 				} catch ( PDOException $e ) {
-					$this->pf_move_index( $table_is_temporary, $table_name, $via, $to, $non_unique );
+					// The old index is at its temporary name, so what has the old name now is what a clause of this statement
+					// added. It goes, as the statement is refused.
+					$this->record_drop_index_data( $table_is_temporary, $table_name, $from );
+					$this->connection->query(
+						'DELETE FROM ' . $this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, 'key_column_usage' ) ) . ' WHERE table_schema = ? AND table_name = ? AND constraint_name = ? AND referenced_table_name IS NULL',
+						array( self::SAVED_DATABASE_NAME, $table_name, $from )
+					);
+					$this->pf_move_index( $table_is_temporary, $table_name, $via, $from, $non_unique );
 				}
 			} catch ( Throwable $e ) {
 				error_log( 'pf-rename: the name of an index was not put back: ' . $e->getMessage() );
