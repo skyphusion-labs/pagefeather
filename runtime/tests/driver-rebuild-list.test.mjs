@@ -1777,6 +1777,9 @@ const RENAMES = {
 	'a swap': [['t1', 't2'], 'RENAME TABLE t1 TO tx, t2 TO t1, tx TO t2'],
 	'a three-way swap': [['t1', 't2', 't3'], 'RENAME TABLE t1 TO tx, t2 TO t1, t3 TO t2, tx TO t3'],
 	'a_old and a_new': [['aa', 'aa_new'], 'RENAME TABLE aa TO aa_old, aa_new TO aa'],
+	// pagefeather#5233: a comment in front does not hide the rename from the commit point.
+	'a new name behind a comment': [['pp'], '/* migrate */ RENAME TABLE pp TO px'],
+	'a swap behind a line comment': [['t1', 't2'], '-- migrate\n# again\nRENAME TABLE t1 TO tx, t2 TO t1, tx TO t2'],
 };
 for (const [name, [names, rename]] of Object.entries(RENAMES)) {
 	for (const how of ['ROLLBACK', 'a failed request', 'recover() in a new isolate', 'a later request in the same isolate']) {
@@ -1804,6 +1807,75 @@ for (const [name, [names, rename]] of Object.entries(RENAMES)) {
 			o.close();
 		});
 	}
+}
+
+// pagefeather#5188 with pagefeather#5194: a rename of tables with foreign key actions, then a rollback. The rename is a
+// commit point (MySQL's implicit commit), so the rows and the names of that point come back. cyc and cyd change their own
+// rows (ON UPDATE CASCADE), so their UPDATE takes its place in the log before its actions.
+const cyc = (t) => [`CREATE TABLE ${t} (id int PRIMARY KEY, up int, v int, FOREIGN KEY (up) REFERENCES ${t} (id) ON UPDATE CASCADE ON DELETE CASCADE)`, `INSERT INTO ${t} VALUES (1, NULL, 1), (2, 1, 2), (3, 3, 3)`];
+const ACTIONS = [
+	'CREATE TABLE par (id int PRIMARY KEY, v int)',
+	'INSERT INTO par VALUES (1, 1), (2, 2), (3, 3)',
+	'CREATE TABLE kid (id int PRIMARY KEY, pid int, v int, FOREIGN KEY (pid) REFERENCES par (id) ON UPDATE CASCADE ON DELETE CASCADE)',
+	'INSERT INTO kid VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3)',
+	...cyc('cyc'),
+	...cyc('cyd'),
+];
+const ACTION_RENAMES = {
+	'a parent and its child': ['RENAME TABLE par TO par2, kid TO kid2', { par: 'par2' }],
+	'a parent and its child behind a comment': ['/* both */ RENAME TABLE par TO par2, kid TO kid2', { par: 'par2' }],
+	'a table with places': ['ALTER TABLE cyc RENAME TO cyc2', { cyc: 'cyc2' }],
+	'a swap of two tables with places': ['RENAME TABLE cyc TO tx, cyd TO cyc, tx TO cyd', {}],
+};
+const everyRow = (o) => Object.fromEntries(userTables(o).sort().map((t) => [t, o.d.prepare(`SELECT * FROM ${q(t)} ORDER BY id`).all().map((r) => Object.values(r).join(':'))]));
+const triggerCounts = (o) => Object.fromEntries(userTables(o).sort().map((t) => [t, o.d.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?").get(t).n]));
+const changes = (names) => {
+	const par = names.par || 'par';
+	const self = [names.cyc || 'cyc', 'cyd'];
+	return [
+		`UPDATE ${par} SET id = id + 100 WHERE id = 1`,
+		`DELETE FROM ${par} WHERE id = 2`,
+		...self.flatMap((t) => [`UPDATE ${t} SET id = 103 WHERE id = 3`, `UPDATE ${t} SET id = 101 WHERE id = 1`, `DELETE FROM ${t} WHERE id = 101`, `INSERT INTO ${t} VALUES (7, 7, 7)`]),
+	];
+};
+for (const [name, [rename, names]] of Object.entries(ACTION_RENAMES)) {
+	for (const how of ['ROLLBACK', 'a failed request', 'recover() in a new isolate']) {
+		test(`pagefeather#5188: ${how} after a rename of ${name} puts back every row, actions too`, { skip, timeout: 60000 }, async () => {
+			const o = await seeded(ACTIONS);
+			const undo = newLog();
+			undo.arm(o.db, 'req-1', o.storage);
+			const state = workerState(o, undo);
+			const before = ['UPDATE par SET v = v + 10', 'UPDATE par SET id = 9 WHERE id = 3', 'UPDATE cyc SET v = v + 10', 'UPDATE cyd SET v = v + 10'];
+			const first = await run(o, ['START TRANSACTION', ...before, rename], { state, wpdb: true });
+			assert.deepEqual(okOf(first), okOf(first).map(() => 'ok'), JSON.stringify(first.results));
+			const was = everyRow(o);
+			assert.equal(Object.values(was).flat().length, 12);
+			const writes = changes(names);
+			const statements = how === 'ROLLBACK' ? ['START TRANSACTION', ...writes, 'ROLLBACK'] : writes;
+			const second = await run(o, statements, { state, wpdb: true });
+			assert.deepEqual(okOf(second), statements.map(() => 'ok'), JSON.stringify(second.results));
+			// cyc and cyd have four triggers (the place too), the others three.
+			assert.deepEqual(triggerCounts(o), Object.fromEntries(userTables(o).sort().map((t) => [t, t.startsWith('cy') ? 4 : 3])));
+			if (how === 'recover() in a new isolate') newLog().recover(o.db, o.storage);
+			else if (how !== 'ROLLBACK') undo.rollbackFrame(o.db, o.storage);
+			assert.deepEqual(everyRow(o), was);
+			assert.deepEqual(o.d.prepare('PRAGMA foreign_key_check').all(), []);
+			o.close();
+		});
+	}
+	test(`pagefeather#5188: a PHP stop before the list of a rename of ${name} leaves every row and the schema`, { skip, timeout: 60000 }, async () => {
+		const probe = await seeded(ACTIONS);
+		const at = (await run(probe, [rename], { state: armed(probe).state, wpdb: true })).messages.findIndex((m) => m.list) + 1;
+		probe.close();
+		assert.ok(at > 0, 'the rename sends a list');
+		const o = await seeded(ACTIONS);
+		const { undo, state } = armed(o);
+		const was = [catalog(o), userTables(o).sort(), everyRow(o)];
+		await run(o, [rename], { state, wpdb: true, stopAt: at });
+		undo.end(o.db, o.storage);
+		assert.deepEqual([catalog(o), userTables(o).sort(), everyRow(o)], was);
+		o.close();
+	});
 }
 
 // pf_put_back runs only where the list does. With no armed frame, nothing else puts the catalog back.
