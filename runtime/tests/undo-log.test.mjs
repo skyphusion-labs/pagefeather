@@ -14,8 +14,8 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { createUndoLog, mayWrite, isDdl, pluginStatusWrite, displacesRows } from '../undo-log.mjs';
-import { dumpTo, importInto, resetIfForeignKeysOff, txnRecover, sqlList } from '../index/db-bridge.mjs';
+import { createUndoLog, mayWrite, isDdl, pluginStatusWrite, displacesRows, actionTables } from '../undo-log.mjs';
+import { dumpTo, importInto, resetIfForeignKeysOff, txnRecover, sqlList, sqlStatement } from '../index/db-bridge.mjs';
 
 function objectSql(onExec) {
 	const d = new DatabaseSync(':memory:');
@@ -3323,4 +3323,115 @@ test('#5194 a refused list leaves no place and no row in the log', async () => {
 	assert.equal(logRows(s.db), rows);
 	op({ op: 'rollback' });
 	assert.deepEqual(table(s.db, 'x'), [[1, 1]]);
+});
+
+// #5194: the log is on in a PHP transaction that has no request frame too, and no place may stay there.
+const sendOne = (s, u, sql) => sqlStatement(s.db, { sql, params: [] }, { sqlStorage: s.storage, undoLog: u }, NO_FAULT, listStats(), () => {});
+const NO_FRAME = {
+	'a command': (s) => {
+		const { u } = isolate();
+		u.clearForgotten(s.db, s.storage);
+		return u;
+	},
+	'a cron run after a send': (s) => {
+		const { u } = isolate();
+		u.arm(s.db, 'r1', s.storage);
+		u.cronLeg(s.storage);
+		u.commitPoint(s.db, 'mail');
+		return u;
+	},
+	'request frames off': (s) => {
+		const { u } = isolate(false);
+		u.arm(s.db, 'r1', s.storage);
+		return u;
+	},
+};
+const LEAVES_A_PLACE = {
+	'UPDATE OR IGNORE': (s, u) => sendOne(s, u, 'UPDATE OR IGNORE t SET id = 2 WHERE id = 1'),
+	'UPDATE OR FAIL': (s, u) => sendOne(s, u, 'UPDATE OR FAIL t SET id = 2 WHERE id = 1'),
+	'a list with UPDATE OR IGNORE': (s, u) => sendList(s, u, ['UPDATE OR IGNORE t SET id = 2 WHERE id = 1']),
+};
+for (const [mode, start] of Object.entries(NO_FRAME)) {
+	for (const [form, send] of Object.entries(LEAVES_A_PLACE)) {
+		test(`#5194 ${mode}: ${form} leaves no place`, async () => {
+			const s = orphanSite([...SELF, 'CREATE TABLE x (id INTEGER PRIMARY KEY, v INTEGER)', 'INSERT INTO x VALUES (1, 1)']);
+			const u = start(s);
+			const op = (o) => assert.equal(u.txnOp(s.db, s.storage, o).ok, true, o.op);
+			op({ op: 'begin' });
+			assert.equal(u.frameOpen(), false);
+			assert.equal((await send(s, u)).ok, form !== 'UPDATE OR FAIL');
+			assert.equal(places(s.db), 0);
+			op({ op: 'savepoint', name: 'sp' });
+			assert.equal((await sendOne(s, u, 'DELETE FROM t WHERE id = 3')).ok, true);
+			op({ op: 'rollback_to', name: 'sp' });
+			assert.equal((await sendOne(s, u, 'UPDATE x SET v = 9')).ok, true);
+			op({ op: 'rollback_to', name: 'sp' });
+			assert.deepEqual(table(s.db, 'x'), [[1, 1]]);
+			op({ op: 'commit' });
+		});
+	}
+}
+
+test('#5194 a refused clear of the places keeps the answer of the statement, and no savepoint is taken over the place', () => {
+	const s = orphanSite([...SELF, 'CREATE TABLE x (id INTEGER PRIMARY KEY, v INTEGER)', 'INSERT INTO x VALUES (1, 1)']);
+	const { u, logs } = isolate();
+	const op = (o) => u.txnOp(s.db, s.storage, o).ok;
+	u.arm(s.db, 'r1');
+	assert.equal(op({ op: 'begin' }), true);
+	run(u, s.db, 'UPDATE x SET v = 2');
+	const refuseClear = () => failAt(s.db, (sql) => sql.startsWith('DELETE FROM _wp_undo WHERE sql >='));
+	refuseClear();
+	run(u, s.db, 'UPDATE OR IGNORE t SET id = 2 WHERE id = 1'); // does not throw
+	assert.equal(logs.filter((l) => l.m === 'undo-places-kept').length, 1);
+	assert.equal(places(s.db), 1);
+	refuseClear();
+	assert.equal(op({ op: 'savepoint', name: 'sp' }), false);
+	assert.equal(op({ op: 'savepoint', name: 'sp' }), true);
+	assert.equal(places(s.db), 0);
+});
+
+// #5194: SQLite keeps comments in the stored CREATE text, and a clause with one is still an action. A second table has a
+// plain action: unseen, the first one leaves the recovery with the keys off and an orphan in it.
+const NEW_PARENT = ['INSERT INTO par VALUES (9)', 'INSERT INTO bare VALUES (2, 9)'];
+for (const [clause, seed, writes, after] of [
+	['ON/**/DELETE CASCADE', [], NEW_PARENT, []],
+	['ON DELETE /*x*/ CASCADE', [], NEW_PARENT, []],
+	['ON DELETE SET -- x\nNULL', [], NEW_PARENT, [[2, null]]], // as the replay of the earlier releases leaves it
+	['ON/**/UPDATE CASCADE', ['INSERT INTO par VALUES (1)', 'INSERT INTO bare VALUES (1, 1)'], ['UPDATE par SET id = 8 WHERE id = 1'], [[1, 1]]],
+]) {
+	test(`#5194 ${JSON.stringify(clause)} in a child without a rowid: the recovery leaves no orphan`, async () => {
+		const s = orphanSite([
+			'CREATE TABLE par (id INTEGER PRIMARY KEY)',
+			`CREATE TABLE bare (k INTEGER PRIMARY KEY, par_id INTEGER REFERENCES par (id) ${clause}) WITHOUT ROWID`,
+			'CREATE TABLE cat (id INTEGER PRIMARY KEY)',
+			'CREATE TABLE sub (id INTEGER PRIMARY KEY, cat_id INTEGER REFERENCES cat (id) ON DELETE CASCADE)',
+			...seed,
+		]);
+		const par = table(s.db, 'par');
+		assert.ok(actionTables(s.db).some(([name]) => name === 'bare'));
+		await deadIsolate(s, ...writes);
+		assert.deepEqual([table(s.db, 'par'), table(s.db, 'bare')], [par, after]);
+	});
+}
+
+test('#5194 a comment that only names an action makes no action table', () => {
+	const s = orphanSite([
+		'CREATE TABLE par (id INTEGER PRIMARY KEY)',
+		'CREATE TABLE chi (id INTEGER PRIMARY KEY, par_id INTEGER REFERENCES par (id) /* not ON DELETE CASCADE */)',
+	]);
+	assert.deepEqual(actionTables(s.db), []);
+});
+
+// The same reading decides which tables take a place in the log: a clause with a comment counts there too.
+test('#5194 a self reference with a comment in its ON UPDATE clause takes its places: an UPDATE is rolled back', () => {
+	const s = orphanSite([
+		'CREATE TABLE t (id INTEGER PRIMARY KEY, k TEXT UNIQUE, p TEXT REFERENCES t (k) ON/**/UPDATE CASCADE)',
+		"INSERT INTO t VALUES (1, 'a', 'a'), (2, 'b', 'a')",
+	]);
+	const before = table(s.db, 't');
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	run(u, s.db, "UPDATE t SET k = 'z' WHERE id = 1");
+	u.rollbackFrame(s.db, s.storage);
+	assert.deepEqual(table(s.db, 't'), before);
 });

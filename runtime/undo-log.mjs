@@ -125,8 +125,13 @@ export function isDdl(sql) {
 
 // #5194: the tables with a foreign key action, from their stored SQL, as [name, sql]. One read.
 const FK_ACTION = /\bON\s+(?:DELETE|UPDATE)\s+(?:CASCADE|SET\s+(?:NULL|DEFAULT))/i;
+// SQLite keeps the comments of a statement in its stored text. A comment can split a clause, or name an action that the
+// table does not have, so for a text with one SQLite says what the keys do. A DEFAULT '/*' only costs that question.
+const COMMENT = /\/\*|--/;
+const acts = (rule) => rule !== 'NO ACTION' && rule !== 'RESTRICT';
+const keysAct = (db, name) => [...db.exec(`PRAGMA foreign_key_list(${sqlId(name)})`).raw()].some((r) => acts(r[5]) || acts(r[6]));
 export function actionTables(db) {
-	return [...db.exec("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql LIKE '%REFERENCES%'").raw()].filter(([, sql]) => FK_ACTION.test(sql));
+	return [...db.exec("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql LIKE '%REFERENCES%'").raw()].filter(([name, sql]) => (COMMENT.test(sql) ? keysAct(db, name) : FK_ACTION.test(sql)));
 }
 const REPLAY_DEPTH_MAX = 16;
 // The tables without a rowid, which get no undo triggers. SQLite says which: the words in a stored statement can be a
@@ -157,14 +162,18 @@ function unreachableByLog(db, actions, rows, updates = false) {
 	}
 	// SQLite reads the parent names: a quoted one can hold a space.
 	const keys = new Map(actions.map(([name]) => [name, [...db.exec(`PRAGMA foreign_key_list(${sqlId(name)})`).raw()].map((r) => ({ parent: fold(r[2]), update: r[5], remove: r[6] }))]));
-	const acts = (rule) => rule !== 'NO ACTION' && rule !== 'RESTRICT';
+	const held = new Map(); // a table is read once, the empty one too
+	const hasRow = (name) => {
+		if (!held.has(name)) held.set(name, [...db.exec(`SELECT 1 FROM ${sqlId(name)} LIMIT 1`).raw()].length > 0);
+		return held.get(name);
+	};
 	if (updates) {
 		for (let size = -1; size !== gone.size + reach.size;) {
 			size = gone.size + reach.size;
 			for (const [name] of actions) {
 				for (const k of keys.get(name)) {
 					if (!acts(k.remove) || !(unknown || gone.has(k.parent))) continue;
-					if (bare.has(fold(name)) && [...db.exec(`SELECT 1 FROM ${sqlId(name)} LIMIT 1`).raw()].length) return String(name);
+					if (bare.has(fold(name)) && hasRow(name)) return String(name);
 					(k.remove === 'CASCADE' ? gone : reach).add(fold(name));
 				}
 			}
@@ -289,9 +298,9 @@ const UNFILLED = startsAs(SLOT);
 function slottedTables(db, tables) {
 	const children = new Map(); // parent -> the tables that an UPDATE of it can change
 	for (const [name, sql] of tables) {
-		if (!/\bON\s+UPDATE\s+(?:CASCADE|SET\s+(?:NULL|DEFAULT))/i.test(sql || '')) continue;
+		if (!/\bON\s+UPDATE\s+(?:CASCADE|SET\s+(?:NULL|DEFAULT))/i.test(sql || '') && !COMMENT.test(sql || '')) continue;
 		for (const r of db.exec(`PRAGMA foreign_key_list(${sqlId(name)})`).raw()) {
-			if (r[5] === 'NO ACTION' || r[5] === 'RESTRICT') continue;
+			if (!acts(r[5])) continue;
 			const parent = fold(r[2]);
 			if (!children.has(parent)) children.set(parent, new Set());
 			children.get(parent).add(fold(name));
@@ -643,7 +652,17 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	// #5194: an unfilled place must not live longer than its statement. A later DELETE would move it above the mark of a
 	// savepoint, and the next write would take a number under that mark. Only a site with such places pays.
 	function dropPlaces(db) {
-		if (hasPlaces && frameOpen) own(db.exec(`DELETE FROM _wp_undo WHERE ${UNFILLED}`));
+		// The log is on with a frame, and with a PHP transaction that has none (a command, a cron run after a send, frames off).
+		if (hasPlaces && (frameOpen || txnFrames)) own(db.exec(`DELETE FROM _wp_undo WHERE ${UNFILLED}`));
+	}
+	// After a statement, a refused clear is only logged: the statement's own answer stays the answer. The savepoint and
+	// listEnd() call dropPlaces(), which throws, so no mark is taken over a place that was left.
+	function tryDropPlaces(db) {
+		try {
+			dropPlaces(db);
+		} catch (e) {
+			log({ m: 'undo-places-kept', req: armedReq, error: String((e && e.message) || e).slice(0, 160) });
+		}
 	}
 	const undoSeq = (db) => db.exec('SELECT COALESCE(MAX(seq), 0) AS s FROM _wp_undo').one().s;
 	const setActive = (db, on) => own(db.exec('UPDATE _wp_undo_state SET active = ? WHERE id = 1', on ? 1 : 0));
@@ -1335,10 +1354,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 					out = fn();
 				} catch (e) {
 					// An OR FAIL keeps what it did before its error, its place too.
-					try { dropPlaces(db); } catch (lost) { log({ m: 'undo-places-kept', req: armedReq, error: String((lost && lost.message) || lost).slice(0, 160) }); }
+					tryDropPlaces(db);
 					throw e;
 				}
-				dropPlaces(db);
+				tryDropPlaces(db);
 				return out;
 			}
 			const NOOP = {};
