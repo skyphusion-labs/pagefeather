@@ -356,6 +356,8 @@ elif [ "$cmd" = down ]; then
     # bucket (lib.sh down_empty_bucket, #273).
     down_empty_bucket "$s"
     tfr site destroy -input=false -auto-approve "${VARS[@]}" >/dev/null
+    # The selection must not name a deleted workspace: an init then makes it again (local state) or fails (r2 state).
+    tfr site workspace select default >/dev/null || true
     tfr site workspace delete "$s" >/dev/null || { echo "site $s: its Terraform resources are destroyed, but its empty workspace was NOT deleted (read the terraform error above). Run deploy/wfp/site remove $s again: it deletes the workspace." >&2; exit 1; }
     SITE_TF_WORKSPACE="" # a read of a deleted workspace by name makes it again
     # A deleted workspace must not stay the selected one.

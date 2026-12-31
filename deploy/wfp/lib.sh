@@ -2375,7 +2375,8 @@ tfr() {
   if [ "${1:-}" = init ]; then shift; tfr_init "$r" "$@"; return; fi
   # #5089: one clone has ONE selected-workspace file, so a second command moves it under the first. A data command of the site
   # root names its workspace (SITE_TF_WORKSPACE) for that one call. TF_WORKSPACE is never exported: the shared root has no such
-  # workspace (its outputs read empty), and "workspace" and "init" must see the real selection.
+  # workspace (its outputs read empty), and "workspace" and "init" must see the real selection ("workspace delete" is the
+  # one exception, below).
   # A data command of the site root with no workspace named would take the selected one, which another command can move.
   if [ "$r" = site ] && [ -z "${SITE_TF_WORKSPACE:-}" ] && [ "${1:-}" != workspace ]; then
     echo "tfr site ${1:-}: no workspace named (SITE_TF_WORKSPACE is empty); terraform did not run" >&2
