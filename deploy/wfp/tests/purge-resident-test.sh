@@ -35,6 +35,8 @@ calls() { echo "$*" >> "$ROOT/calls"; }
 need_account() { :; }; need_phase_b() { :; }; saas_inputs() { :; }; saas_summary() { :; }; saas_zone_check() { :; }; report_logpush_jobs() { :; }
 valid_site() { [[ "$1" =~ ^[a-z0-9]+$ ]]; }
 obs_refuse_full() { :; }; fault_inject_var() { :; }; conformance_var() { :; }; remote_pack_defaults() { :; }
+build_lock() { calls BUILD_LOCK; }
+staged_cache_check() { :; }
 build_dosql() { calls BUILD_DOSQL; }; log() { echo "== $*"; }
 tfr() { case "$2" in output) echo kv1 ;; esac; }; tfr_init() { :; }
 shared_apply() { calls SHARED_APPLY; }; subdomain() { echo sub; }; render_outbound() { :; }
@@ -74,8 +76,8 @@ mutate "$HERE/../up.sh" "$T/up-m1.sh" '    [ "${PURGE_BUDGET_RESIDENT:-0}" != 1 
 mktree m1 "$T/up-m1.sh" "$HERE/../down.sh"; runit m1 up no SITES=none BUILD=0 CHECK=0 CACHE_PROBE=0 PURGE_BUDGET_RESIDENT=1
 ok "MUTANT the resident guard removed: UP3 goes red (the budget is deployed by a box)" "$(has RENDER_PURGE_BUDGET && echo 1 || echo 0)"
 mutate "$HERE/../up.sh" "$T/up-m2.sh" 'if [ -n "$SITES" ]; then
-  [ "${BUILD:-1}" = 0 ]' 'if true; then
-  [ "${BUILD:-1}" = 0 ]'
+  build_lock || exit $?' 'if true; then
+  build_lock || exit $?'
 mktree m2 "$T/up-m2.sh" "$HERE/../down.sh"; runit m2 up yes SITES=none BUILD=0 CHECK=0 CACHE_PROBE=0 PURGE_BUDGET_RESIDENT=1
 ok "MUTANT the build skip removed: UP2 goes red (the engine check runs with no site)" "$(has ENGINE_CHECK && echo 1 || echo 0)"
 

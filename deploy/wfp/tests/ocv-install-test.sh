@@ -79,7 +79,7 @@ __stub() {
 }
 curl() { echo "${HOME_HTTP_CODE:-200}"; return "${HOME_CURL_RC:-0}"; }
 H
-for n in $(grep -hoE '^[a-z_0-9]+\(\)' "$LIB" "$WFP/kind-a.sh" "$WFP/../lib/remote-packs.sh" "$SITE" | tr -d '()' | sort -u); do
+for n in $(grep -hoE '^[a-z_0-9]+\(\)' "$LIB" "$WFP/kind-a.sh" "$WFP/../lib/remote-packs.sh" "$WFP/../lib/file-lock.sh" "$SITE" | tr -d '()' | sort -u); do
   case "$n" in update_one_inner|update_one|update_all|ocv_install|post_check) continue ;; esac
   printf '%s() { __stub %s "$@"; }\n' "$n" "$n"
 done

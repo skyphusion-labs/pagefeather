@@ -27,7 +27,7 @@ need_account() { :; }; need_phase_b() { :; }; saas_inputs() { :; }; saas_summary
 report_logpush_jobs() { :; }
 valid_site() { [[ "$1" =~ ^[a-z0-9]+$ ]]; }; list_sites() { :; }
 obs_refuse_full() { :; }; fault_inject_var() { :; }; conformance_var() { :; }; remote_pack_defaults() { :; }
-build_dosql() { :; }; log() { echo "== $*"; }
+build_lock() { :; }; build_dosql() { :; }; log() { echo "== $*"; }
 tfr() { case "$*" in "site output -json") terraform output -json; return ;; esac; case "$2" in output) echo kv1 ;; destroy) ev "destroy $*" ;; esac; }
 tfr_init() { :; }  # #2085: init goes through tfr_init (deploy/lib/tf-init.sh); this test stubs Terraform
 shared_state_addrs() { [ -z "${FAKE_STATE_FAIL:-}" ] || return 1; printf '%s' "${FAKE_STATE:-}"; }

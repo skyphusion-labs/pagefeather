@@ -18,7 +18,8 @@ ROOT=$WFP; APP=$WFP/../app; GEN=$WFP/gen; NAMESPACE=wp-test; OUTBOUND=wp-wfp-out
 need_account() { :; }; need_phase_b() { :; }; saas_inputs() { :; }; saas_summary() { :; }
 valid_site() { [[ "$1" =~ ^[a-z0-9]+$ ]]; }
 obs_refuse_full() { :; }; fault_inject_var() { :; }; conformance_var() { :; }; remote_pack_defaults() { :; }
-build_dosql() { :; }; log() { echo "== $*"; }; tfr() { case "$2" in output) echo kv1 ;; esac; }; tfr_init() { :; }  # #2085: init goes through tfr_init
+build_lock() { echo "BUILD_LOCK" >> "$WFP/calls"; }
+build_dosql() { echo "BUILD_DOSQL" >> "$WFP/calls"; }; log() { echo "== $*"; }; tfr() { case "$2" in output) echo kv1 ;; esac; }; tfr_init() { :; }  # #2085: init goes through tfr_init
 saas_zone_check() { echo "ZONE_CHECK" >> "$WFP/calls"; } # #1904: the real one is tested in saas-belongs-test.py
 report_logpush_jobs() { echo "LOGPUSH_CHECK" >> "$WFP/calls"; }
 shared_apply() { echo "SHARED_APPLY" >> "$WFP/calls"; }
@@ -63,9 +64,12 @@ ok "SITES=none: Logpush is checked before the shared apply" "$([ "$(printf '%s\n
 ok "SITES=none: the shared pieces are made" "$(printf '%s\n' "$CALLS" | grep -q SHARED_APPLY && echo 1 || echo 0)"
 ok "SITES=none: the SaaS zone check still runs, and before the shared pieces are made (#1904)" "$([ "$(printf '%s\n' "$CALLS" | grep -nE '^(ZONE_CHECK|SHARED_APPLY)$' | tr '\n' ' ' | sed 's/[0-9]*://g')" = 'ZONE_CHECK SHARED_APPLY ' ] && echo 1 || echo 0)"
 ok "SITES=none, terraform/site never initialized: no terraform workspace select runs (#1959)" "$(printf '%s\n' "$CALLS" | grep -q 'terraform workspace select' && echo 0 || echo 1)"
+ok "SITES=none: no build lock and no build (#5157)" "$(printf '%s\n' "$CALLS" | grep -qE '^BUILD_(LOCK|DOSQL)$' && echo 0 || echo 1)"
 ok "SITES=none: no site.sh call" "$(printf '%s\n' "$CALLS" | grep -q '^site ' && echo 0 || echo 1)"
 ok "SITES=none: bindings.py is not run with no site (it prints usage and exits 1)" "$(printf '%s\n' "$CALLS" | grep -q '^bindings' && echo 0 || echo 1)"
 ok "SITES=none: no site named none" "$(printf '%s\n' "$OUT" | grep -q 'wp-none' && echo 0 || echo 1)"
+run BUILD=1 SITES=pf9x
+ok "a run with sites takes the build lock before the build (#5157)" "$([ "$(printf '%s\n' "$CALLS" | grep -E '^BUILD_(LOCK|DOSQL)$')" = "$(printf 'BUILD_LOCK\nBUILD_DOSQL')" ] && echo 1 || echo 0)"
 run SITES=pf9x
 ok "SITES=pf9x: that one site only" "$([ "$(printf '%s\n' "$CALLS" | grep '^site ')" = "site up pf9x" ] && echo 1 || echo 0)"
 run SITES=none CHECK=1

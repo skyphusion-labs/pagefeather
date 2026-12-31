@@ -315,6 +315,13 @@ if [ "$VARIANT" = a ]; then
 elif [ -n "${PLACEMENT:-}" ]; then
   echo "PLACEMENT is for variant a only" >&2; exit 2
 fi
+# #5157: the build below writes $APP/build and the upload reads it, so one command at a time does that in a clone. It is taken
+# after the local input checks and before engine_resolve and the plan probe (a probe Worker is a write in the account). c1
+# takes it too: it writes the shared $APP/build/cache.
+# shellcheck source=lib/file-lock.sh
+. "$ROOT/deploy/lib/file-lock.sh"
+build_lock || exit $?
+
 # #771: the PHP engine, resolved ONCE here and exported (runtime/engine.sh): prepare.sh, build.sh and
 # everything after see the same pair. The default is the pinned lean engine for every variant, including a
 # (#1027 lifted the #788 hold that forced npm here). PHP_ENGINE=npm, or PF_ENGINE_JS and
