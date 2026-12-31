@@ -47,7 +47,7 @@ export SITES="shop blog"            # your site names; the default is "one two"
 `up.sh` builds `b-dosql` once, then makes the shared pieces (the dispatch namespace, the KV site map, the outbound Worker) and each site in `SITES`. It prints each site's address, `https://wp-<name>.<your-subdomain>.workers.dev`, and leaves them running. Each site installs WordPress on first boot; the admin user is `admin` and its password is a Terraform output:
 
 ```sh
-( cd deploy/wfp/terraform/site && terraform workspace select shop && terraform output -raw admin_password )
+( cd deploy/wfp/terraform/site && TF_WORKSPACE=shop terraform output -raw admin_password )
 ```
 
 Open a site's address, log in at `/wp-login.php`, and it is a working WordPress with WooCommerce available.

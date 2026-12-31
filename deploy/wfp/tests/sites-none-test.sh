@@ -19,7 +19,7 @@ need_account() { :; }; need_phase_b() { :; }; saas_inputs() { :; }; saas_summary
 valid_site() { [[ "$1" =~ ^[a-z0-9]+$ ]]; }
 obs_refuse_full() { :; }; fault_inject_var() { :; }; conformance_var() { :; }; remote_pack_defaults() { :; }
 build_lock() { echo "BUILD_LOCK" >> "$WFP/calls"; }
-build_dosql() { echo "BUILD_DOSQL" >> "$WFP/calls"; }; log() { echo "== $*"; }; tfr() { case "$2" in output) echo kv1 ;; esac; }; tfr_init() { :; }  # #2085: init goes through tfr_init
+build_dosql() { echo "BUILD_DOSQL" >> "$WFP/calls"; }; log() { echo "== $*"; }; tfr() { case "$2" in output) echo kv1 ;; workspace) (cd "$WFP/terraform/site" && unset TF_WORKSPACE && terraform "${@:2}" >/dev/null) ;; esac; }; tfr_init() { :; }  # #2085: init goes through tfr_init
 saas_zone_check() { echo "ZONE_CHECK" >> "$WFP/calls"; } # #1904: the real one is tested in saas-belongs-test.py
 report_logpush_jobs() { echo "LOGPUSH_CHECK" >> "$WFP/calls"; }
 shared_apply() { echo "SHARED_APPLY" >> "$WFP/calls"; }
@@ -37,6 +37,8 @@ cat > "$T/bin/terraform" <<TF
 #!/bin/sh
 echo "terraform \$*" >> "$T/w/calls"
 if [ "\$1 \$2" = "workspace select" ] && [ ! -d .terraform ]; then echo "Error: Required plugins are not installed (this directory was never initialized)" >&2; exit 1; fi
+# as terraform does: no select while TF_WORKSPACE is set (#5159)
+if [ "\$1 \$2" = "workspace select" ] && [ -n "\${TF_WORKSPACE:-}" ]; then echo "Error: The selected workspace is currently overridden" >&2; exit 1; fi
 exit 0
 TF
 chmod +x "$T/w/site.sh" "$T/bin/terraform" "$T/w/up.sh"
@@ -52,6 +54,8 @@ ok "default: exit 0 (rc $RC)" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
 ok "default: site.sh up one, then two" "$([ "$(printf '%s\n' "$CALLS" | grep '^site ')" = "$(printf 'site up one\nsite up two')" ] && echo 1 || echo 0)"
 ok "default: terraform workspace select default still runs with sites (#1959)" "$(printf '%s\n' "$CALLS" | grep -q '^terraform workspace select default$' && echo 1 || echo 0)"
 ok "default: the staged OPcache is checked before the shared apply (#5225)" "$([ "$(printf '%s\n' "$CALLS" | grep -E '^(CACHE_CHECK|SHARED_APPLY)$')" = "$(printf 'CACHE_CHECK\nSHARED_APPLY')" ] && echo 1 || echo 0)"
+run TF_WORKSPACE=one
+ok "a TF_WORKSPACE in the environment does not stop up.sh at the bindings audit (#5159) (rc $RC)" "$([ "$RC" = 0 ] && printf '%s\n' "$CALLS" | grep -q '^bindings' && echo 1 || echo 0)"
 run CACHE_RC=2
 ok "a staged OPcache that is not usable: exit 2, no shared apply, no site (rc $RC)" "$([ "$RC" = 2 ] && ! printf '%s\n' "$CALLS" | grep -qE '^(SHARED_APPLY|site )' && grep -q 'REFUSED before any change' <<<"$OUT" && echo 1 || echo 0)"
 run SITES=none CACHE_RC=2

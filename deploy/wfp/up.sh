@@ -167,7 +167,7 @@ BARGS=(); while IFS= read -r a; do [ -n "$a" ] && BARGS+=("$a"); done <<< "$(bin
 # #1934: with no site there is nothing to read back (bindings.py needs one site).
 if [ -n "$SITES" ]; then
   # #1959: terraform/site is initialized only by a site deploy, so the select belongs here, never on the SITES=none path
-  (cd "$WFP/terraform/site" && terraform workspace select default >/dev/null)
+  tfr site workspace select default >/dev/null
   NAMESPACE=$NAMESPACE OUTBOUND=$OUTBOUND KV_ID=$KV_ID python3 -I "$WFP/bindings.py" "${BARGS[@]}"
 else echo "  no site: nothing to read back"; fi
 
@@ -180,7 +180,7 @@ elif [ "${CHECK:-1}" = 1 ]; then
     { tfr site workspace select "$s" >/dev/null && SITE_TF_WORKSPACE=$s tfr site output -json; } \
       | python3 -c 'import json, sys; o = {k: v["value"] for k, v in json.load(sys.stdin).items()}; print(json.dumps({"site": sys.argv[1], "host": o.get("hostname", ""), "admin_password": o["admin_password"], "spike_token": o["spike_token"]}))' "$s"
   done > "$W/sites.jsonl"
-  (cd "$WFP/terraform/site" && terraform workspace select default >/dev/null)
+  tfr site workspace select default >/dev/null
   CACHE_PROBE=${CACHE_PROBE:-1} SUB=$SUB NAMESPACE=$NAMESPACE KV_ID=$KV_ID SITES_FILE="$W/sites.jsonl" WFP_CUSTOM_DOMAIN=${WFP_CUSTOM_DOMAIN:-0} WFP_SUBDOMAIN="$WFP_SUBDOMAIN" WFP_PROBE="$WFP_PROBE" python3 -I "$WFP/check.py"
 fi
 echo

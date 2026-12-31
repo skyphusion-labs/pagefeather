@@ -272,7 +272,7 @@ print_restore_help() { # print_restore_help <site> <origin> <bucket> <snapshot k
   case "$keys" in *" "*) echo "  two keys: choose by what each snapshot holds." >&2 ;; esac
   for k in $keys; do
     echo "  restore it:  deploy/wfp/site restore $s $k   (restores $bucket/_snapshots/$k, then clears the hold)" >&2
-    echo "  or by hand:  SPIKE_TOKEN=\"\$(cd deploy/wfp/terraform/site && terraform workspace select $s >/dev/null && terraform output -raw spike_token)\" python3 -I deploy/wfp/snapshot.py dbrestore $origin $bucket $k" >&2
+    echo "  or by hand:  SPIKE_TOKEN=\"\$(cd deploy/wfp/terraform/site && TF_WORKSPACE=$s terraform output -raw spike_token)\" python3 -I deploy/wfp/snapshot.py dbrestore $origin $bucket $k" >&2
     echo "               (then clear the hold: deploy/wfp/site restore $s $k, or an apply with -var data_hold=)" >&2
   done
 }
@@ -2383,7 +2383,10 @@ tfr() {
   fi
   tfr_backend "$r" || return $?
   (cd "$WFP/terraform/$r" || exit 1
-   if [ "$r" = site ] && [ "${1:-}" != workspace ] && [ -n "${SITE_TF_WORKSPACE:-}" ]; then TF_WORKSPACE=$SITE_TF_WORKSPACE terraform "$@"
+   # #5159: terraform refuses to delete the selected workspace, and another command of this clone can select it at any time, so
+   # the delete names default for this one call.
+   if [ "$r" = site ] && [ "${1:-} ${2:-}" = "workspace delete" ]; then TF_WORKSPACE=default terraform "$@"
+   elif [ "$r" = site ] && [ "${1:-}" != workspace ] && [ -n "${SITE_TF_WORKSPACE:-}" ]; then TF_WORKSPACE=$SITE_TF_WORKSPACE terraform "$@"
    else unset TF_WORKSPACE; terraform "$@"; fi)
 }
 # The workspace of the site this process works on; "" is none. Only the site commands set it.

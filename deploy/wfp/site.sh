@@ -356,8 +356,10 @@ elif [ "$cmd" = down ]; then
     # bucket (lib.sh down_empty_bucket, #273).
     down_empty_bucket "$s"
     tfr site destroy -input=false -auto-approve "${VARS[@]}" >/dev/null
-    tfr site workspace select default >/dev/null && tfr site workspace delete "$s" >/dev/null
+    tfr site workspace delete "$s" >/dev/null || { echo "site $s: its Terraform resources are destroyed, but its empty workspace was NOT deleted (read the terraform error above). Run deploy/wfp/site remove $s again: it deletes the workspace." >&2; exit 1; }
     SITE_TF_WORKSPACE="" # a read of a deleted workspace by name makes it again
+    # A deleted workspace must not stay the selected one.
+    tfr site workspace select default >/dev/null || echo "  site $s: the workspace is deleted, but default could not be selected (read the terraform error above)" >&2
   else
     echo "  no workspace $s: no data plane to remove (checked below)"
   fi

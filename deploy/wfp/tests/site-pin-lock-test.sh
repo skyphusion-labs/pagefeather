@@ -74,8 +74,15 @@ case "$1" in
   workspace)
     case "$2" in
       list) echo '* default'; sed 's/^/  /' "$S/$root.ws" 2>/dev/null ;;
-      select) n=${!#}; [ "$3" != -or-create ] || make_ws "$n"; have "$n" || exit 1; echo "$n" > .terraform-sel ;;
-      delete) grep -vx "$3" "$S/$root.ws" > "$S/$root.ws.new"; mv "$S/$root.ws.new" "$S/$root.ws" ;;
+      select)
+        [ -z "${TF_WORKSPACE:-}" ] || { echo 'The selected workspace is currently overridden using the TF_WORKSPACE environment variable.' >&2; exit 1; }
+        n=${!#}; [ "$3" != -or-create ] || make_ws "$n"; have "$n" || exit 1; echo "$n" > .terraform-sel ;;
+      delete)
+        # STUB_TAKE: another command of this clone selects this workspace just before the delete. STUB_FAIL_DELETE: it fails.
+        [ -z "${STUB_TAKE:-}" ] || { echo "$3" > .terraform-sel; ws=${TF_WORKSPACE:-$3}; }
+        [ ! -e "$TFS/fail-delete" ] || { echo 'Error: delete failed' >&2; exit 1; }
+        [ "$3" != "$ws" ] || { printf 'Workspace "%s" is your active workspace.\n' "$3" >&2; exit 1; }
+        grep -vx "$3" "$S/$root.ws" > "$S/$root.ws.new"; mv "$S/$root.ws.new" "$S/$root.ws" ;;
     esac ;;
   output)
     if [ "$root" = shared ]; then
@@ -223,6 +230,36 @@ reset
 run site remove one
 ok "site remove: its site.sh child takes the same lock and is not refused (rc $RC)" "$([ "$(says 'another command')" = 0 ] && [ "$RC" = 0 ] && echo 1 || echo 0)"
 ok "site remove: the workspace is gone and no later call made it again" "$([ "$(cat "$T/tf/site.ws")" = two ] && ! sed -n '/^site [a-z]* workspace delete one/,$p' "$T/tf.log" | grep -qE '^site one (output|state|apply|destroy|init)' && echo 1 || echo 0)"
+# #5159: another command of this clone selects the site's own workspace between the destroy and the delete. The delete does
+# not depend on the shared selection, and the selection does not stay on the deleted workspace.
+reset
+EXTRA=STUB_TAKE=1 run site remove one
+ok "site remove: a selection of the same site just before the delete does not stop it (rc $RC)" "$([ "$RC" = 0 ] && [ "$(cat "$T/tf/site.ws")" = two ] && echo 1 || echo 0)"
+ok "...and the selection is default after it" "$([ "$(cat "$T/root/deploy/wfp/terraform/site/.terraform-sel")" = default ] && echo 1 || echo 0)"
+reset; : > "$T/fail-delete"
+run site remove one
+ok "a delete that fails after the destroy says so and says what to run (rc $RC)" "$([ "$RC" = 1 ] && [ "$(says 'its empty workspace was NOT deleted')" = 1 ] && [ "$(says 'deploy/wfp/site remove one again')" = 1 ] && echo 1 || echo 0)"
+rm -f "$T/fail-delete"; run site remove one
+ok "...and the second remove finishes (rc $RC)" "$([ "$RC" = 0 ] && [ "$(cat "$T/tf/site.ws")" = two ] && echo 1 || echo 0)"
+
+# #5159: cross.sh reads each site's outputs by name. The selection does not move, and a TF_WORKSPACE in the environment does
+# not stop the read.
+reset; echo two > "$T/root/deploy/wfp/terraform/site/.terraform-sel"
+fn=$(grep '^site_out()' "$T/root/deploy/wfp/cross.sh")
+got=$(env -i "${ENVV[@]}" TF_WORKSPACE=two bash -c 'set -euo pipefail; . "$1"; '"$fn"'
+  t=$(site_out one spike_token); printf "%s" "$t"' _ "$T/root/deploy/wfp/lib.sh" 2>&1); rc=$?
+ok "cross.sh reads the named site's token with TF_WORKSPACE exported (rc $rc: $got)" "$([ "$rc" = 0 ] && [ "$got" = tok-one ] && echo 1 || echo 0)"
+ok "...and the clone's selection did not move" "$([ "$(cat "$T/root/deploy/wfp/terraform/site/.terraform-sel")" = two ] && echo 1 || echo 0)"
+body=$(sed -n '/^deploy_probe() {/,/rm -f "$W\/sec.json"$/p' "$T/root/deploy/wfp/cross.sh")
+ok "cross.sh reads each probe secret in its own assignment, so a failed read stops it" "$(grep -qF 'salt=$(site_out "$site" wp_salt)' <<<"$body" && grep -qF 'tok=$(site_out "$site" spike_token)' <<<"$body" && echo 1 || echo 0)"
+
+# #5159: the restore command that lib.sh prints names the workspace, and works with another TF_WORKSPACE exported.
+reset
+help=$(env -i "${ENVV[@]}" bash -c '. "$1"; print_restore_help one https://wp-one.sub.workers.dev wp-wfp-one-media one/s.ndjson' _ "$T/root/deploy/wfp/lib.sh" 2>&1)
+cmd=$(sed -n 's/^  or by hand:  SPIKE_TOKEN="$(\(.*\))" python3 .*/\1/p' <<<"$help")
+got=$(cd "$T/root" && env -i "${ENVV[@]}" TF_WORKSPACE=two bash -c "$cmd" 2>&1); rc=$?
+ok "the printed restore command reads the site's token with TF_WORKSPACE exported (rc $rc: $got)" "$([ -n "$cmd" ] && [ "$rc" = 0 ] && [ "$got" = tok-one ] && echo 1 || echo 0)"
+
 # A name that is no site name is refused before the lock: no shell path error and no lock file.
 reset
 run site restore a/b
