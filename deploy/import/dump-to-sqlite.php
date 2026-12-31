@@ -23,8 +23,9 @@
  * REPLACE INTO, and in REFERENCES of CREATE TABLE. Then it changes the keys
  * that WordPress names with the prefix: the option <prefix>user_roles and
  * the user meta keys that start with the prefix. A table without the prefix
- * keeps its name; the report lists it. The driver cannot rename a table after
- * it is made: ALTER TABLE ... RENAME TO returns no error and changes nothing
+ * keeps its name; the report lists it. This script loads the driver without
+ * the runtime's patches, and that driver cannot rename a table after it is
+ * made: ALTER TABLE ... RENAME TO returns no error and changes nothing
  * (3.1.3, measured 2026-11-06), and RENAME TABLE is not supported. A multisite
  * dump (a <prefix>blogs table) is refused.
  *

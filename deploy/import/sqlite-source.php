@@ -24,7 +24,8 @@
  *   the driver configures an older file for its own version at first use
  *   (WP_SQLite_Configurator::ensure_database_configured);
  * - a table prefix that is not wp_. The runtime reads wp_options by name, and
- *   the driver cannot rename a table (ALTER TABLE ... RENAME TO changes
+ *   the driver without the runtime's patches, which this script loads,
+ *   cannot rename a table (ALTER TABLE ... RENAME TO changes
  *   nothing, 3.1.3, measured 2026-11-06), so a site with another prefix comes
  *   in through a MySQL dump instead (DUMP=, which renames as it reads);
  * - a multisite network (a wp_blogs table).

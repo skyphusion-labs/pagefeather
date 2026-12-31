@@ -181,8 +181,9 @@ helpers = """
 \t\tforeach ( array( 'tables', 'columns', 'statistics', 'table_constraints', 'referential_constraints', 'key_column_usage' ) as $part ) {
 \t\t\t$catalog[] = array( $quoted( $part ), 'table_schema = ? AND table_name = ?', array( $db, $name ) );
 \t\t}
-\t\t// referential_constraints names its schema as the constraint's.
-\t\t$catalog[5][1] = 'constraint_schema = ? AND table_name = ?';
+\t\t// referential_constraints names its schema as the constraint's. The rows of the child tables are there too: an index
+\t\t// or a table that takes a new name changes them (pagefeather#5188).
+\t\t$catalog[5] = array( $catalog[5][0], 'constraint_schema = ? AND (table_name = ? OR referenced_table_name = ?)', array( $db, $name, $name ) );
 \t\treturn $catalog;
 \t}
 
@@ -219,8 +220,11 @@ helpers = """
 \t\t\treturn;
 \t\t}
 \t\ttry {
-\t\t\t$list = array();
-\t\t\t$done = array(); // the CHECK rows are the same for every table of the statement
+\t\t\t// Every DELETE comes before the first INSERT: after a rename, a row of one kept name holds the rowid that a row of
+\t\t\t// another kept name goes back to (pagefeather#5188).
+\t\t\t$list    = array();
+\t\t\t$inserts = array();
+\t\t\t$done    = array(); // the CHECK rows are the same for every table of the statement
 \t\t\tforeach ( $kept as list( $temporary, $name, $rows ) ) {
 \t\t\t\tforeach ( $this->pf_catalog( $temporary, $name ) as list( $table, $where, $params ) ) {
 \t\t\t\t\t$key = $table . implode( \"\\0\", $params );
@@ -230,16 +234,21 @@ helpers = """
 \t\t\t\t\t$done[ $key ] = true;
 \t\t\t\t\t$list[]       = array( \"DELETE FROM $table WHERE $where\", $params );
 \t\t\t\t\tforeach ( $rows[ $table ] ?? array() as $row ) {
+\t\t\t\t\t\t// A foreign key between two kept tables is a row of both.
+\t\t\t\t\t\tif ( isset( $inserted[ $table ][ $row['pf_rowid'] ] ) ) {
+\t\t\t\t\t\t\tcontinue;
+\t\t\t\t\t\t}
+\t\t\t\t\t\t$inserted[ $table ][ $row['pf_rowid'] ] = true;
 \t\t\t\t\t\t$columns = array( 'rowid' );
 \t\t\t\t\t\tforeach ( array_slice( array_keys( $row ), 1 ) as $column ) {
 \t\t\t\t\t\t\t$columns[] = $this->quote_sqlite_identifier( $column );
 \t\t\t\t\t\t}
 \t\t\t\t\t\t$marks  = implode( ', ', array_fill( 0, count( $columns ), '?' ) );
-\t\t\t\t\t\t$list[] = array( \"INSERT INTO $table (\" . implode( ', ', $columns ) . \") VALUES ($marks)\", array_values( $row ) );
+\t\t\t\t\t\t$inserts[] = array( \"INSERT INTO $table (\" . implode( ', ', $columns ) . \") VALUES ($marks)\", array_values( $row ) );
 \t\t\t\t\t}
 \t\t\t\t}
 \t\t\t}
-\t\t\t$this->connection->get_pdo()->run_list( $list, false, '' );
+\t\t\t$this->connection->get_pdo()->run_list( array_merge( $list, $inserts ), false, '' );
 \t\t} catch ( Throwable $e ) {
 \t\t\terror_log( 'pf-rebuild-list: the catalog was not put back: ' . $e->getMessage() );
 \t\t}

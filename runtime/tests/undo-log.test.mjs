@@ -3486,3 +3486,23 @@ test('#5194 an action named only in a DEFAULT text makes no action table: a live
 	assert.deepEqual(table(s.db, 'par'), [[1, 'a']]);
 	assert.deepEqual(actionTables(s.db), []);
 });
+
+test('#5188 the triggers of a schema whose names are longer than one value can be: no SQLITE_TOOBIG', () => {
+	const s = objectSql();
+	s.db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)');
+	for (let i = 0; i < 40; i++) s.db.exec(`CREATE INDEX i${i}_${'x'.repeat(60000)} ON t (v)`); // 2.4 MB of names
+	const exec = s.db.exec;
+	s.db.exec = (...q) => {
+		const cur = exec(...q);
+		for (const row of cur.raw()) {
+			// The object's SQLite refuses a value over 2,000,000 bytes.
+			if ([...row].some((v) => typeof v === 'string' && v.length > 2000000)) throw new Error('string or blob too big: SQLITE_TOOBIG');
+		}
+		return cur;
+	};
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	run(u, s.db, "INSERT INTO t (v) VALUES ('a')");
+	u.rollbackFrame(s.db, s.storage);
+	assert.equal(s.db.exec('SELECT COUNT(*) AS n FROM t').one().n, 0);
+});
