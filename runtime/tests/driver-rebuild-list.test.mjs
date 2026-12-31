@@ -46,6 +46,7 @@ before(() => {
 	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-column-order'), 0, 'the column order patch applies too');
 	assert.equal(patch(join(drivers.patched, engineFile), 'patch-drop-self-ref'), 0, 'the drop patch applies too');
 	assert.equal(patch(join(drivers.patched, engineFile), 'patch-rename'), 0, 'the rename patch applies too');
+	assert.equal(patch(join(drivers.patched, engineFile), 'patch-fk-index'), 0, 'the foreign key index patch applies too');
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
@@ -229,7 +230,9 @@ test('a connection without the list sends the same statements as the unpatched d
 	for (const driver of ['unpatched', 'patched']) {
 		const o = openObject(':memory:');
 		const r = await run(o, statements, { mode: 'plain', driver });
-		sent.push(r.messages.map((m) => stable(JSON.stringify(m))));
+		// The two reads of the 1553 check (pagefeather#5236) come before a dropped key: they change nothing.
+		const read = /^SELECT (table_name, constraint_name, column_name, referenced_table_name|index_name, column_name, non_unique)/;
+		sent.push(r.messages.filter((m) => !(driver === 'patched' && read.test(m.sql))).map((m) => stable(JSON.stringify(m))));
 		o.close();
 	}
 	assert.ok(sent[0].length > 200);
@@ -2177,3 +2180,77 @@ for (const mode of ['list', 'plain']) {
 		o.close();
 	});
 }
+
+// pagefeather#5236: MySQL 8.4 refuses these with 1553 and keeps the key.
+const NEEDED = [
+	'CREATE TABLE t (id int PRIMARY KEY, v int, UNIQUE KEY u (v), KEY k (v))',
+	'CREATE TABLE kid (id int, p int, KEY p (p), CONSTRAINT kid_fk FOREIGN KEY (p) REFERENCES t (v))',
+];
+// Each statement is one transaction of its own, as D1 and Bunny Database run them.
+const alone = (o) => {
+	o.db.exec = (sql, ...params) => {
+		const statement = o.d.prepare(sql);
+		const columns = statement.columns().map((c) => c.name);
+		let rows = [], changes = 0;
+		if (columns.length) { statement.setReturnArrays(true); rows = statement.all(...params); } else changes = Number(statement.run(...params).changes);
+		return { columnNames: columns, rowsRead: rows.length, rowsWritten: changes, raw: () => rows[Symbol.iterator](), toArray: () => rows.map((r) => Object.fromEntries(columns.map((c, i) => [c, r[i]]))), one: () => Object.fromEntries(columns.map((c, i) => [c, rows[0][i]])) };
+	};
+	o.storage.sync = async () => {};
+	o.d.exec('PRAGMA foreign_keys = ON');
+	return o;
+};
+const needed = async (mode, setup) => {
+	const o = await seeded(setup);
+	if (mode === 'plain') alone(o);
+	return o;
+};
+const answer = (r) => (r.results[0].ok ? 'ok' : /\b\d{4}\b.*/.exec(r.results[0].error)?.[0] ?? r.results[0].error);
+const everything = (o) => ({ catalog: catalog(o), tables: tables(o), foreignKeys: foreignKeys(o) });
+const FK_NEEDS = (name) => `1553 Cannot drop index '${name}': needed in a foreign key constraint`;
+
+for (const mode of ['list', 'plain']) {
+	test(`#5236 ${mode}: a key that a foreign key needs is not dropped, and nothing changes`, { skip }, async () => {
+		for (const rows of [['INSERT INTO t VALUES (1,1)', 'INSERT INTO kid VALUES (1,1)'], ['INSERT INTO t VALUES (1,1)']]) {
+			const o = await needed(mode, [...NEEDED, ...rows]);
+			const before = everything(o);
+			for (const [statement, name] of [['ALTER TABLE t DROP INDEX u', 'u'], ['DROP INDEX u ON t', 'u'], ['ALTER TABLE t DROP KEY U, ADD COLUMN z int', 'U'], ['ALTER TABLE kid DROP INDEX p', 'p'], ['DROP INDEX p ON kid', 'p'], ['ALTER TABLE t DROP INDEX u, ADD KEY u2 (v)', 'u']]) {
+				const r = await run(o, [statement], { mode });
+				assert.equal(answer(r), FK_NEEDS(name), statement);
+				assert.deepEqual(everything(o), before, statement);
+			}
+			assert.match(answer(await run(o, ['INSERT INTO t (id,v) VALUES (2,1)'], { mode })), /UNIQUE/);
+			assert.match(answer(await run(o, ['INSERT INTO kid VALUES (2,5)'], { mode })), /FOREIGN KEY/);
+			o.close();
+		}
+	});
+
+	test(`#5236 ${mode}: the drop is made when another key serves the foreign key, or none is left to serve`, { skip }, async () => {
+		const rows = ['INSERT INTO t VALUES (1,1)', 'INSERT INTO kid VALUES (1,1)'];
+		for (const [extra, statement] of [
+			[[], 'ALTER TABLE t DROP INDEX k'],
+			[[], 'DROP INDEX k ON t'],
+			[['CREATE UNIQUE INDEX u2 ON t (v)'], 'ALTER TABLE t DROP INDEX u'],
+			[['CREATE UNIQUE INDEX u2 ON t (v)'], 'DROP INDEX u ON t'],
+			[[], 'ALTER TABLE t DROP INDEX u, ADD UNIQUE KEY u2 (v)'],
+			[['CREATE INDEX p2 ON kid (p, id)'], 'ALTER TABLE kid DROP INDEX p'],
+			[[], 'ALTER TABLE kid DROP INDEX p, DROP FOREIGN KEY kid_fk'],
+		]) {
+			const o = await needed(mode, [...NEEDED, ...extra, ...rows]);
+			const table = statement.includes('kid') ? 'kid' : 't';
+			const name = /DROP (?:INDEX|KEY) (\w+)/.exec(statement)[1];
+			assert.equal(answer(await run(o, [statement], { mode })), 'ok', statement);
+			assert.equal(o.d.prepare('SELECT COUNT(*) AS n FROM _wp_sqlite_mysql_information_schema_statistics WHERE table_name = ? AND index_name = ?').get(table, name).n, 0, statement);
+			assert.equal(o.d.prepare('SELECT COUNT(*) AS n FROM kid').get().n, 1, statement);
+			o.close();
+		}
+	});
+}
+
+test('#5236 plain: foreign keys are on again when the check after a rebuild fails', { skip }, async () => {
+	// SQLite cannot check a key on a column with no unique index: the check of the rebuild fails.
+	const o = alone(await seeded(['CREATE TABLE a (id int PRIMARY KEY, v int, KEY k (v))', 'CREATE TABLE b (p int, KEY p (p), CONSTRAINT b_fk FOREIGN KEY (p) REFERENCES a (v))']));
+	const r = await run(o, ['ALTER TABLE a ADD COLUMN z int'], { mode: 'plain' });
+	assert.match(String(r.results[0].error), /foreign key mismatch/);
+	assert.equal(o.d.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
+	o.close();
+});
