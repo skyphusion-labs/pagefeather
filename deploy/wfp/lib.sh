@@ -2389,7 +2389,7 @@ tfr() {
 # The workspace of the site this process works on; "" is none. Only the site commands set it.
 unset SITE_TF_WORKSPACE
 # shellcheck source=../lib/file-lock.sh
-. "$ROOT/deploy/lib/file-lock.sh" # the lock of a site below, and build_lock (#5157)
+. "$WFP/../lib/file-lock.sh" # the lock of a site below, and build_lock (#5157)
 # #5089: one changing command per site. The lock is flock on fd 9 of a file in the operator's home, so it holds across clones of
 # one operator on ONE host, not across hosts or users (#5083). It ends when the command and the processes it started end, kill
 # -9 included. A child site.sh inherits fd 9 and locks the same open file again, so it does not wait for its parent. A process

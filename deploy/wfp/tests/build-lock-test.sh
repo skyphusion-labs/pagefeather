@@ -6,11 +6,13 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/build-lock.XXXXXX")
+T=$(cd "$T" && pwd -P) # the scripts print the physical path of the lock (the macOS TMPDIR is behind a link)
 fails=0
 ok() { if [ "$2" = 1 ]; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 mkdir -p "$T/bin" "$T/home" "$T/root/runtime/build"
 cp -R "$HERE/../.." "$T/root/deploy"
 cp "$HERE/../../../runtime/run.sh" "$HERE/../../../runtime/port.sh" "$T/root/runtime/"
+cp "$HERE/../../../VERSION" "$T/root/"
 
 cat > "$T/api.py" <<'PY'
 import http.server, os, sys
@@ -74,6 +76,9 @@ refused() { [ "$RC" = 2 ] && grep -qF "another command is building or uploading 
 env -i "${ENVV[@]}" PLUGIN=first SITES=one "$T/root/deploy/wfp/up.sh" > "$T/first.out" 2>&1 & bg=$!
 for _ in $(seq 1 200); do [ -e "$T/building" ] && break; sleep 0.1; done
 [ -e "$T/building" ] || { echo "FAIL the first command never reached its build"; cat "$T/first.out"; exit 1; }
+# Control: the record of writes does record a write of each kind, a request to the stand-in API and a call of deploy/wr.
+curl -q -s -X POST "http://127.0.0.1:$(cat "$T/port")/control" >/dev/null; "$T/root/deploy/wr" control
+ok "control: the write record holds a request to the stand-in API and a deploy/wr call" "$([ "$(grep -c control "$T/writes")" = 2 ] && echo 1 || echo 0)"
 : > "$T/writes"
 
 for c in "wfp/site add two" "wfp/site update two"; do
@@ -85,8 +90,17 @@ RUN_ENV=BUILD=0; run second wfp/site update two; RUN_ENV=""
 ok "site update with BUILD=0 is refused too, it uploads the build folder (rc $RC)" "$(refused)"
 RUN_ENV=SITES=two; run second wfp/up.sh; RUN_ENV=""
 ok "a second up.sh is refused (rc $RC)" "$(refused)"
+run second wfp/measure-activation.sh
+ok "measure-activation.sh is refused (rc $RC)" "$(refused)"
+for v in b-do c1; do
+  RUN_ENV="VARIANT=$v NAME=lockt"; run second deploy.sh; RUN_ENV=""
+  ok "deploy.sh VARIANT=$v is refused (rc $RC)" "$(refused)"
+  [ "$(refused)" = 1 ] || printf '%s\n' "$OUT" | tail -5
+done
+run second release/build-bundle.sh "$T/bundle"
+ok "build-bundle.sh is refused and makes no output folder, so the same command can run again (rc $RC)" "$([ "$(refused)" = 1 ] && [ ! -e "$T/bundle" ] && echo 1 || echo 0)"
 ok "the build folder still holds the build of the first command" "$([ "$(cat "$T/root/runtime/build/plugin.txt")" = first ] && echo 1 || echo 0)"
-ok "no refused command wrote to the account" "$([ ! -s "$T/writes" ] && ! grep -qE '^(apply|destroy|import)' "$T/tf.log" && echo 1 || echo 0)"
+ok "no refused command sent a write to the stand-in API or deploy/wr, or ran a terraform apply, destroy or import" "$([ ! -s "$T/writes" ] && ! grep -qE '^(apply|destroy|import)' "$T/tf.log" && echo 1 || echo 0)"
 RUN_ENV=SITES=none; run second wfp/up.sh; RUN_ENV=""
 ok "up.sh with SITES=none builds nothing and takes no lock" "$(grep -qF "building or uploading from this clone" <<<"$OUT" && echo 0 || echo 1)"
 
@@ -104,6 +118,22 @@ other=0; OUT=$(env -i "${ENVV[@]}" bash -c '. "$1"; build_lock' _ "$T/root/deplo
 ok "between the sites of one process a second process is refused (rc $RC)" "$(refused)"
 : > "$T/go"; wait "$bg" 2>/dev/null; bg=""
 ok "two update_one calls in one process both take the build lock" "$([ "$(cat "$T/all.out")" = "$(printf 'one rc=0\ntwo rc=0')" ] && echo 1 || echo 0)"
+
+# update_one releases the site lock when the build lock refuses it. Its own process stays alive, and the second process does not
+# inherit the fd (9>&-), so it can only take the site lock when update_one let it go.
+env -i "${ENVV[@]}" bash -c '. "$1"; build_lock || exit 1; : > "$2/held"; for _ in $(seq 1 600); do [ -e "$2/go2" ] && break; sleep 0.1; done' _ "$T/root/deploy/wfp/lib.sh" "$T" > "$T/hold.out" 2>&1 & bg=$!
+for _ in $(seq 1 200); do [ -e "$T/held" ] && break; sleep 0.1; done
+OUT=$(env -i "${ENVV[@]}" bash -c '. "$1"; eval "$2"; update_one two; echo "rc=$?"; "$BASH" -c ". \"\$1\"; site_lock two && echo free" _ "$1" 9>&-' _ "$T/root/deploy/wfp/lib.sh" "$uone" 2>&1)
+ok "update_one releases the site lock after a build lock refusal" "$(grep -qx 'rc=2' <<<"$OUT" && grep -qx free <<<"$OUT" && echo 1 || echo 0)"
+[ "$(grep -cx free <<<"$OUT")" = 1 ] || printf '%s\n' "$OUT" | tail -5
+: > "$T/go2"; wait "$bg" 2>/dev/null; bg=""
+
+# The two rc 1 paths of build_lock: the lock file cannot be opened, and the lock call itself fails.
+mkdir -p "$T/noopen/.build.lock"
+OUT=$(env -i "${ENVV[@]}" bash -c '. "$1"; APP=$2; build_lock; echo "rc=$?"' _ "$T/root/deploy/wfp/lib.sh" "$T/noopen" 2>&1)
+ok "a lock file that cannot be opened: rc 1" "$(grep -qF "$T/noopen/.build.lock could not be opened; nothing was changed" <<<"$OUT" && grep -qx 'rc=1' <<<"$OUT" && echo 1 || echo 0)"
+OUT=$(env -i "${ENVV[@]}" bash -c '. "$1"; lock_now() { return 1; }; build_lock; echo "rc=$?"; { : >&8; } 2>/dev/null || echo closed' _ "$T/root/deploy/wfp/lib.sh" 2>&1)
+ok "a lock call that fails: rc 1, and fd 8 is closed" "$(grep -qF "could not be taken; nothing was changed" <<<"$OUT" && grep -qx 'rc=1' <<<"$OUT" && grep -qx closed <<<"$OUT" && echo 1 || echo 0)"
 
 # A git child of a command that holds a lock must not start `git fsmonitor--daemon`: the daemon keeps the lock fd. The
 # repository settings here say core.fsmonitor=true. gitview <count: UNSET or a value> <lock command> prints what a git child of

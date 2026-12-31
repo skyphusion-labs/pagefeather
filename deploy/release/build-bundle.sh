@@ -52,12 +52,12 @@ case "$engine" in
   *) echo "build-bundle: BUNDLE_ENGINE must be dosql or a, not '$engine'" >&2; exit 2 ;;
 esac
 if [ -e "$OUT" ] && [ -n "$(ls -A "$OUT")" ]; then echo "build-bundle: $OUT is not empty" >&2; exit 2; fi
-mkdir -p "$OUT/modules" "$OUT/release"
-OUT=$(cd "$OUT" && pwd)
 
 # shellcheck source=../wfp/lib.sh
 source "$ROOT/deploy/wfp/lib.sh"
-build_lock || exit $? # #5157: from the build until the packs are read out of $APP/build
+build_lock || exit $? # #5157: from the build until the packs are read out of $APP/build. Before $OUT is made, so a refused run can run again.
+mkdir -p "$OUT/modules" "$OUT/release"
+OUT=$(cd "$OUT" && pwd)
 export WOO_ACTIVE=1
 # #1027: approach A uses the same default as b-dosql (the #788 npm hold is lifted). An explicit
 # PHP_ENGINE, or PF_ENGINE_JS and PF_ENGINE_WASM, still wins.

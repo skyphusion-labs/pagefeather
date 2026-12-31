@@ -61,6 +61,7 @@ deploy/page-cache-ttl.sh
 deploy/lib/lazy-arena.sh
 deploy/lib/live-site.sh
 deploy/lib/cf-api.sh
+deploy/lib/file-lock.sh
 deploy/lib/gone-wait.sh
 deploy/lib/grants-guard.sh
 deploy/lib/memory-reuse.sh

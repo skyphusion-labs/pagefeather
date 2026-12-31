@@ -315,6 +315,13 @@ if [ "$VARIANT" = a ]; then
 elif [ -n "${PLACEMENT:-}" ]; then
   echo "PLACEMENT is for variant a only" >&2; exit 2
 fi
+# #5157: the build below writes $APP/build and the upload reads it, so one command at a time does that in a clone. It is taken
+# after the local input checks and before engine_resolve and the plan probe (a probe Worker is a write in the account). c1
+# takes it too: it writes the shared $APP/build/cache.
+# shellcheck source=lib/file-lock.sh
+. "$ROOT/deploy/lib/file-lock.sh"
+build_lock || exit $?
+
 # #771: the PHP engine, resolved ONCE here and exported (runtime/engine.sh): prepare.sh, build.sh and
 # everything after see the same pair. The default is the pinned lean engine for every variant, including a
 # (#1027 lifted the #788 hold that forced npm here). PHP_ENGINE=npm, or PF_ENGINE_JS and
@@ -368,12 +375,6 @@ fi
 # One workspace (one state) per site: a second NAME never touches the first.
 tf() { local dir=$1; shift; (cd "$dir" && terraform workspace select -or-create "$NAME" >/dev/null && terraform "$@"); }
 out() { tf "$TF" output -raw "$1"; }
-
-# #5157: the build below writes $APP/build and the upload reads it, so one command at a time does that in a clone. It is taken
-# here, before the first change in the account. c1 has no build of this tree (it ends before "log build").
-# shellcheck source=lib/file-lock.sh
-. "$ROOT/deploy/lib/file-lock.sh"
-[ "$VARIANT" = c1 ] || build_lock || exit $?
 
 if [ "$CODE_ONLY" != 1 ]; then
 # 0. #2235: the state of NAME is read first. A NAME with no resources in its state is a first deploy, and it must not
