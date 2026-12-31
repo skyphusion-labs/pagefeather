@@ -2345,12 +2345,17 @@ test('#5230 D1: a foreign key from a table to itself that the statement adds is 
 		'ALTER TABLE p ADD CONSTRAINT s FOREIGN KEY (up) REFERENCES p (id) ON DELETE CASCADE',
 		'ALTER TABLE wp.p ADD FOREIGN KEY (up) REFERENCES P (id) ON DELETE SET NULL',
 		'ALTER TABLE p ADD COLUMN z int, ADD FOREIGN KEY (up) REFERENCES wp.p (id)',
-		'ALTER TABLE p ADD COLUMN z int REFERENCES p (id)',
-		'ALTER TABLE p ADD (z int REFERENCES p (id))',
+		'ALTER TABLE p ADD FOREIGN KEY (up) REFERENCES WP.p (id)',
 	]) {
 		const o = await needed('d1', P_ROWS);
 		await refusesThe(o, statement);
 		o.close();
+	}
+	// A REFERENCES on a column makes no key.
+	for (const statement of ['ALTER TABLE p ADD COLUMN z int REFERENCES p (id)', 'ALTER TABLE p ADD (z int REFERENCES WP.p (id))']) {
+		const k = await needed('d1', P_ROWS);
+		await makes(k, statement);
+		k.close();
 	}
 	// A key to another table makes a child, not a parent.
 	const o = await needed('d1', [...P_ROWS, 'CREATE TABLE q (id int PRIMARY KEY)', 'INSERT INTO q VALUES (1), (2)']);
@@ -2432,15 +2437,31 @@ for (const mode of ['list', 'plain']) {
 		]);
 	});
 
+	test(`#5236 ${mode}: DROP CONSTRAINT checks the unique key when another constraint has its name`, { skip }, async () => {
+		await sides(['CREATE TABLE t (v int, UNIQUE KEY x (v), CONSTRAINT x CHECK (v > 0))', 'CREATE TABLE kid (p int, KEY p (p), FOREIGN KEY (p) REFERENCES t (v))'],
+			[], [['ALTER TABLE t DROP CHECK x, DROP CONSTRAINT x', 'x']]);
+	});
+
+	test(`#5236 ${mode}: the length of a column named by a number, and of CHAR with no length`, { skip }, async () => {
+		await sides(['CREATE TABLE t (`2024` varchar(50), c char, UNIQUE KEY u (`2024`), UNIQUE KEY w (c))',
+			'CREATE TABLE kid (`2024` varchar(50), c char, KEY k (`2024`), KEY j (c), FOREIGN KEY (`2024`) REFERENCES t (`2024`), FOREIGN KEY (c) REFERENCES t (c))'], [
+			[[], 'ALTER TABLE kid DROP INDEX k, ADD INDEX k2 (`2024`(50))'],
+			[[], 'ALTER TABLE kid DROP INDEX j, ADD INDEX j2 (c(1)), MODIFY c char'],
+		], []);
+	});
+
 	test(`#5236 ${mode}: a key that the statement adds as a column attribute serves a foreign key`, { skip }, async () => {
 		await sides(['CREATE TABLE t (v int NOT NULL, UNIQUE KEY u (v))', 'CREATE TABLE kid (p int NOT NULL, KEY p (p), FOREIGN KEY (p) REFERENCES t (v))'], [
 			[[], 'ALTER TABLE t DROP INDEX u, MODIFY v int UNIQUE'],
-			[[], 'ALTER TABLE t DROP INDEX u, CHANGE v v int NOT NULL PRIMARY KEY'],
-			[[], 'ALTER TABLE kid DROP INDEX p, MODIFY p int NOT NULL UNIQUE KEY'],
-			[[], 'ALTER TABLE kid DROP INDEX p, MODIFY p int NOT NULL PRIMARY KEY'],
+			[[], 'ALTER TABLE kid DROP INDEX p, MODIFY p int NOT NULL UNIQUE'],
 		], [
 			['ALTER TABLE t DROP INDEX u, MODIFY v int NOT NULL', 'u'],
 			['ALTER TABLE t DROP INDEX u, ADD COLUMN x int UNIQUE', 'u'],
+			// The driver does not make the right key from these.
+			['ALTER TABLE t DROP INDEX u, MODIFY v int NOT NULL UNIQUE KEY', 'u'],
+			['ALTER TABLE t DROP INDEX u, CHANGE v v int NOT NULL PRIMARY KEY', 'u'],
+			['ALTER TABLE kid DROP INDEX p, MODIFY p int NOT NULL KEY', 'p'],
+			['ALTER TABLE kid DROP INDEX p, MODIFY p SERIAL', 'p'],
 		]);
 	});
 }
@@ -2453,4 +2474,23 @@ test('the foreign key patch leaves the driver as it was when it cannot be applie
 	assert.notEqual(patch(file, 'patch-fk-index'), 0);
 	assert.equal(readFileSync(file, 'utf8'), before);
 	rmSync(dir, { recursive: true });
+});
+
+test('#5230 D1: a copy that a stopped table change left counts only when it has rows', { skip }, async () => {
+	const LEFT = 'CREATE TABLE _wp_sqlite_tmp_left (pid int REFERENCES p (id) ON DELETE CASCADE)';
+	const o = await needed('d1', ['CREATE TABLE p (id int PRIMARY KEY)', 'INSERT INTO p VALUES (1)']);
+	o.d.exec(LEFT);
+	await makes(o, 'ALTER TABLE p ADD COLUMN y int');
+	// An empty copy does not hide a real child after it.
+	o.d.exec('CREATE TABLE ch (pid int REFERENCES p (id) ON DELETE CASCADE)');
+	const real = answer(await run(o, ['ALTER TABLE p ADD COLUMN z int'], { mode: 'plain' }));
+	assert.match(real, /^1235 .*a foreign key of ch points to; drop that foreign key first/);
+	o.d.exec('DROP TABLE ch; INSERT INTO _wp_sqlite_tmp_left VALUES (1)');
+	const before = everything(o);
+	const copy = answer(await run(o, ['ALTER TABLE p ADD COLUMN z int'], { mode: 'plain' }));
+	assert.match(copy, /^1235 .*a copy of an earlier, stopped table change \(_wp_sqlite_tmp_left\) points to/);
+	assert.doesNotMatch(copy, /drop that foreign key/);
+	assert.deepEqual(everything(o), before);
+	assert.equal(o.d.prepare('SELECT COUNT(*) AS n FROM _wp_sqlite_tmp_left').get().n, 1);
+	o.close();
 });

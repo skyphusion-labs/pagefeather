@@ -78,10 +78,14 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\t\treturn;
 \t\t}
 \t\t$parent = null;
-\t\tforeach ( $node ? $node->get_descendant_nodes( 'references' ) : array() as $reference ) {
-\t\t\t$to = $this->unquote_sqlite_identifier( $this->translate( $reference->get_first_child_node( 'tableRef' ) ) );
-\t\t\tif ( 0 === strcasecmp( $to, $table ) ) {
-\t\t\t\t$parent = $table;
+\t\t// A REFERENCES on a column makes no key. The database name is not read: this lookup refuses nothing by itself.
+\t\tforeach ( $node ? $node->get_descendant_nodes( 'tableConstraintDef' ) : array() as $def ) {
+\t\t\t$reference = $def->get_first_descendant_node( 'references' );
+\t\t\tif ( $reference ) {
+\t\t\t\t$names = $reference->get_first_child_node( 'tableRef' )->get_descendant_nodes( 'identifier' );
+\t\t\t\tif ( 0 === strcasecmp( $this->unquote_sqlite_identifier( $this->translate( end( $names ) ) ), $table ) ) {
+\t\t\t\t\t$parent = $table;
+\t\t\t\t}
 \t\t\t}
 \t\t}
 \t\t$parent = $parent ?? $this->execute_sqlite_query(
@@ -91,9 +95,21 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\t\t),
 \t\t\tarray( WP_SQLite_Information_Schema_Builder::SAVED_DATABASE_NAME, $table )
 \t\t)->fetchColumn();
+\t\t$copy = false;
 \t\tif ( false === $parent ) {
 \t\t\t// A statement that failed half way can leave a key that the catalog has lost. D1 refuses to read its _cf_ tables.
-\t\t\t$parent = $this->execute_sqlite_query( self::PF_REAL_KEYS, array( $table ) )->fetchColumn();
+\t\t\tforeach ( $this->execute_sqlite_query( self::PF_REAL_KEYS, array( $table ) )->fetchAll( PDO::FETCH_COLUMN ) as $child ) {
+\t\t\t\tif ( 0 !== strpos( $child, '_wp_sqlite_tmp_' ) ) {
+\t\t\t\t\t$parent = $child;
+\t\t\t\t\t$copy   = false;
+\t\t\t\t\tbreak;
+\t\t\t\t}
+\t\t\t\t// The copy of a stopped table change. An empty one has no row to lose; one with rows can be the only copy.
+\t\t\t\tif ( false !== $this->execute_sqlite_query( 'SELECT 1 FROM ' . $this->quote_sqlite_identifier( $child ) . ' LIMIT 1' )->fetchColumn() ) {
+\t\t\t\t\t$parent = $child;
+\t\t\t\t\t$copy   = true;
+\t\t\t\t}
+\t\t\t}
 \t\t}
 \t\tif ( false === $parent || null === $parent || ! $this->execute_sqlite_query( 'PRAGMA foreign_keys' )->fetchColumn() ) {
 \t\t\treturn;
@@ -108,6 +124,9 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\tif ( $held ) {
 \t\t\t// A key of the table on itself cannot be dropped first: that is a change of the same table.
 \t\t\t$why     = 0 === strcasecmp( $parent, $table ) ? 'which has a foreign key to itself' : "which a foreign key of $parent points to; drop that foreign key first";
+\t\t\tif ( $copy ) {
+\t\t\t\t$why = "which a copy of an earlier, stopped table change ($parent) points to";
+\t\t\t}
 \t\t\t$message = "This version of MySQL doesn't yet support 'a table change of $table, $why'";
 \t\t\tthrow $this->new_driver_exception( "SQLSTATE[42000]: Syntax error or access violation: 1235 $message", '42000', null, array( '42000', 1235, $message ) );
 \t\t}
@@ -129,9 +148,14 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\t\t\t$type             = $definition->get_first_descendant_node( 'dataType' );
 \t\t\t\t$length           = $type->get_first_descendant_node( 'fieldLength' );
 \t\t\t\t$sizes[ $column ] = $length ? (int) preg_replace( '/\\D/', '', $this->translate( $length ) ) : null;
-\t\t\t\t// UNIQUE, KEY (a primary key) and SERIAL make a key of the column.
-\t\t\t\tif ( $definition->get_first_descendant_token( WP_MySQL_Lexer::UNIQUE_SYMBOL ) || $definition->get_first_descendant_token( WP_MySQL_Lexer::KEY_SYMBOL )
-\t\t\t\t\t|| $type->get_first_descendant_token( WP_MySQL_Lexer::SERIAL_SYMBOL ) ) {
+\t\t\t\t// CHAR and BINARY with no length have length 1.
+\t\t\t\t$one = array( WP_MySQL_Lexer::CHAR_SYMBOL, WP_MySQL_Lexer::BINARY_SYMBOL, WP_MySQL_Lexer::NCHAR_SYMBOL, WP_MySQL_Lexer::NATIONAL_SYMBOL );
+\t\t\t\tif ( ! $length && in_array( $type->get_first_child_token()->id, $one, true ) ) {
+\t\t\t\t\t$sizes[ $column ] = 1;
+\t\t\t\t}
+\t\t\t\t// Only a plain UNIQUE counts: from KEY, UNIQUE KEY, PRIMARY KEY and SERIAL the driver does not make the right key.
+\t\t\t\tif ( $definition->get_first_descendant_token( WP_MySQL_Lexer::UNIQUE_SYMBOL ) && ! $definition->get_first_descendant_token( WP_MySQL_Lexer::KEY_SYMBOL )
+\t\t\t\t\t&& ! $type->get_first_descendant_token( WP_MySQL_Lexer::SERIAL_SYMBOL ) ) {
 \t\t\t\t\t$added[] = array( true, array( array( $column, null ) ) );
 \t\t\t\t}
 \t\t\t}
@@ -177,9 +201,9 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\t\t\t)->fetchAll( PDO::FETCH_COLUMN );
 \t\t\t\tif ( array( 'FOREIGN KEY' ) === $types ) {
 \t\t\t\t\t$gone[ strtolower( $constraint ) ] = true;
-\t\t\t\t} elseif ( array( 'UNIQUE' ) === $types ) {
+\t\t\t\t} elseif ( in_array( 'UNIQUE', $types, true ) ) {
 \t\t\t\t\t$name = $constraint;
-\t\t\t\t} elseif ( array( 'PRIMARY KEY' ) === $types ) {
+\t\t\t\t} elseif ( in_array( 'PRIMARY KEY', $types, true ) ) {
 \t\t\t\t\t$name = 'PRIMARY';
 \t\t\t\t}
 \t\t\t} elseif ( $action->has_child_node( 'indexRef' ) ) {
@@ -288,7 +312,7 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\tforeach ( $lengths as $column => $length ) {
 \t\t\t$after_lengths[ $new_name( $column ) ] = $length;
 \t\t}
-\t\t$after_lengths = array_merge( $after_lengths, $sizes );
+\t\t$after_lengths = $sizes + $after_lengths; // array_merge renumbers a column name such as 2024
 \t\tforeach ( $added as $at => list( , $parts ) ) {
 \t\t\t$added[ $at ][1] = array();
 \t\t\tforeach ( $parts as list( $column, $prefix ) ) {
