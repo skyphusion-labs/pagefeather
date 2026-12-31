@@ -20,7 +20,8 @@ cat <<'H'
 set +e +u
 ev() { # ev <point>: at HOLD_ON, the other command records its hold (or breaks the read)
   [ "${HOLD_ON:-}" = "$1" ] || return 0
-  case "${HOLD_IN:-map}" in map) echo other-snap > "$D/map" ;; state) echo other-snap > "$D/state" ;; unread) : > "$D/unread" ;; esac
+  case "${HOLD_IN:-map}" in map) echo other-snap > "$D/map" ;; state) echo other-snap > "$D/state" ;; unread) : > "$D/unread" ;;
+    both) echo other-snap > "$D/map"; echo third-snap > "$D/state" ;; esac
 }
 # The site map entry's build and config hash are files, so a second run reads what the first one left.
 __stub() {
@@ -37,7 +38,8 @@ __stub() {
           # MARK2_LOST: the second mark fails. RBREC_LOST: the rollback record apply fails. Neither writes.
           case "$k:$*" in 1:*) ;; *"config_hash= "*|*"config_hash=") [ -z "${MARK2_LOST:-}" ] || return 1 ;; *"build=build-A -var config_hash=hash-A"*) [ -z "${RBREC_LOST:-}" ] || return 1 ;; esac
           for a in "$@"; do case "$a" in data_hold=*) h=${a#data_hold=} ;; build=*) printf '%s' "${a#build=}" > "$D/ebuild" ;; config_hash=*) printf '%s' "${a#config_hash=}" > "$D/ehash" ;; esac; done
-          [ -n "${STATE_KEPT:-}" ] || printf '%s' "$h" > "$D/state"; printf '%s' "$h" > "$D/map"; ev "apply$k"; [ "${APPLY_FAIL:-0}" != "$k" ] || return 1 ;;
+          # STATE_KEPT, MAP_KEPT: the apply succeeds and that write is lost.
+          [ -n "${STATE_KEPT:-}" ] || printf '%s' "$h" > "$D/state"; [ -n "${MAP_KEPT:-}" ] || printf '%s' "$h" > "$D/map"; ev "apply$k"; [ "${APPLY_FAIL:-0}" != "$k" ] || return 1 ;;
       esac; return ;;
     entry_data_hold) [ ! -e "$D/unread" ] || return 1; cat "$D/map" ;;
     site_read) # SREAD_FAIL=1: every state read fails. SREAD_FAIL=after: the reads after an apply fail.
@@ -72,10 +74,13 @@ curl_cfg() {
 }
 H
 for n in $(grep -hoE '^[a-z_0-9]+\(\)' "$WFP/lib.sh" "$WFP/kind-a.sh" "$WFP/../lib/remote-packs.sh" "$WFP/../lib/provider.sh" "$SITE" | tr -d '()' | sort -u); do
-  case "$n" in update_one_inner|update_hold_same|update_mark_before_upload|update_mark_again|update_mark_value|restore_one|update_upload_reasons|update_inputs_check|content_inputs_set|live_build_once|build_field|curl_cfg) continue ;; esac
+  case "$n" in update_one_inner|update_hold_same|update_mark_before_upload|update_mark_again|update_mark_value|restore_one|update_upload_reasons|update_inputs_check|content_inputs_set|live_build_once|build_field|curl_cfg|print_restore_help) continue ;; esac
   printf '%s() { __stub %s "$@"; }\n' "$n" "$n"
 done
 awk '/^update_hold_same\(\)/,/^}/' "$SITE"
+# The real help, recorded as a call too: its printed commands are run below.
+awk '/^print_restore_help\(\)/,/^}/' "$WFP/lib.sh" | sed 's/^print_restore_help()/real_restore_help()/'
+echo 'print_restore_help() { echo "print_restore_help $*" >> "$CALLS"; real_restore_help "$@"; }'
 awk '/^update_mark_before_upload\(\)/,/^}/' "$SITE"
 awk '/^update_mark_again\(\)/,/^}/;/^update_mark_value\(\)/,/^}/' "$SITE"
 grep '^CONTENT_MARK=' "$WFP/lib.sh"
@@ -87,9 +92,9 @@ cat > "$T/snapshot.py" <<'PY'
 import os, sys
 d = os.environ["D"]
 with open(os.environ["CALLS"], "a") as f:
-    f.write("snapshot %s\n" % sys.argv[1])
+    f.write("snapshot %s %s\n" % (sys.argv[1], sys.argv[-1]))
 if sys.argv[1] == "dbrestore" and os.environ.get("HOLD_ON") == "dbrestore":
-    name = "unread" if os.environ.get("HOLD_IN") == "unread" else "map"
+    name = os.environ.get("HOLD_IN", "map")
     with open(os.path.join(d, name), "w") as f:
         f.write("other-snap\n")
 if sys.argv[1] == "dbrestore":
@@ -158,7 +163,7 @@ held() { [ "$RC" = 3 ] && [ "$(n '^tfr site apply')" = 1 ] && [ "$(says 'update 
 run VERIFY_RC=1 DBRESTORE_RC=1 HOLD_ON=dbrestore
 ok "a hold set during a failed data restore is not replaced: no hold record apply, exit 3 (rc $RC)" "$(held)"
 ok "...both keys are named as two" "$(says 'TWO recovery keys: other-snap')"
-ok "...both keys are printed" "$([ "$(n "^print_restore_help shop .* other-snap")" -ge 1 ] && [ "$(says 'bkt/_snapshots/')" = 1 ] && [ "$(says 'site restore shop ')" = 1 ] && echo 1 || echo 0)"
+ok "...both keys are printed" "$([ "$(n "^print_restore_help shop .* other-snap")" -ge 1 ] && [ "$(says 'bkt/_snapshots/')" = 1 ] && [ "$(says 'site restore shop snap')" = 0 ] && [ "$(says 'site restore shop other-snap ')" = 1 ] && echo 1 || echo 0)"
 run VERIFY_RC=1 DBRESTORE_RC=1 HOLD_ON=rbupload HOLD_IN=unread
 ok "the hold cannot be read after a failed data restore: no hold record apply (rc $RC)" "$(held)"
 run KIND_T=a
@@ -170,6 +175,17 @@ ok "a kind a update also stops on a hold set before the upload (rc $RC)" "$(stop
 ent() { echo "$(cat "$d/ebuild")/$(cat "$d/ehash")"; }
 Z=0000000000000000000000000000000000000000000000000000000000000000
 
+restored() { [ "$RC" = "$1" ] && [ "$(n '^snapshot dbrestore')" = "$2" ] && [ "$(n '^tfr site apply')" = "$3" ] && echo 1 || echo 0; }
+both() { echo "$(cat "$d/map")/$(cat "$d/state")"; }
+# cmds: the key of each printed "restore it" command, in order; "none" for a command with no key.
+cmds() { printf '%s\n' "$OUT" | sed -n 's/^  restore it:  deploy\/wfp\/site restore shop *\([^ (]*\).*/\1/p' | sed 's/^$/none/' | paste -sd' ' -; }
+# runs <what> <key>: run the printed command for <key> on the site as it was left. It restores that snapshot and clears the hold.
+runs() {
+  local k=$2
+  NEXT=1 run CMD=restore_one KEY="$k"
+  ok "$1: the printed command restores $k and clears the hold (rc $RC)" "$([ "$(restored 0 1 "$(n '^tfr site apply')")" = 1 ] && [ "$(n "^snapshot dbrestore $k\$")" = 1 ] && [ "$(both)" = / ] && echo 1 || echo 0)"
+}
+
 # #5158: an update starts only when the site map and the state both hold nothing.
 held_start() { [ "$RC" = 2 ] && [ "$(n '^upload$')" = 0 ] && [ "$(n '^tfr site apply')" = 0 ] && [ "$(says 'update REFUSED: a data restore failed')" = 1 ] && [ "$(n "^print_restore_help shop .* $1")" = 1 ] && echo 1 || echo 0; }
 for k in b-dosql a; do
@@ -180,14 +196,22 @@ START_MAP=kept run
 ok "a hold that is only in the map refuses the update at the start (rc $RC)" "$([ "$(held_start kept)" = 1 ] && [ "$(says 'site map kept, Terraform state none')" = 1 ] && echo 1 || echo 0)"
 START_MAP=one START_STATE=two run
 ok "two different holds refuse the update at the start, with both named (rc $RC)" "$([ "$(held_start one)" = 1 ] && [ "$(says 'site map one, Terraform state two')" = 1 ] && echo 1 || echo 0)"
+for k in one two; do
+  START_MAP=one START_STATE=two run
+  ok "two different holds: each gets a command with its key (rc $RC)" "$([ "$(cmds)" = 'one two' ] && echo 1 || echo 0)"
+  runs "two holds at the start" "$k"
+done
+for k in other-snap third-snap; do
+  run HOLD_ON=build HOLD_IN=both
+  ok "two different holds set during the update: each gets a command with its key (rc $RC)" "$([ "$RC" = 2 ] && [ "$(cmds)" = 'other-snap third-snap' ] && echo 1 || echo 0)"
+  runs "two holds during the update" "$k"
+done
 START_MAP=kept START_STATE=kept run
 ok "control: the same hold in both places refuses, with no line on a difference (rc $RC)" "$([ "$(held_start kept)" = 1 ] && [ "$(says 'do not agree')" = 0 ] && echo 1 || echo 0)"
 
 # #5144 and #5158: site restore. No update ran before these.
-restored() { [ "$RC" = "$1" ] && [ "$(n '^snapshot dbrestore')" = "$2" ] && [ "$(n '^tfr site apply')" = "$3" ] && echo 1 || echo 0; }
-both() { echo "$(cat "$d/map")/$(cat "$d/state")"; }
 run CMD=restore_one KEY=snap1 DBRESTORE_RC=1
-ok "#5144: a failed restore of a site with no hold records its key, read back (rc $RC)" "$([ "$(restored 1 1 1)" = 1 ] && [ "$(both)" = snap1/snap1 ] && [ "$(ent)" = build-A/hash-A ] && [ "$(says 'the hold is recorded (data_hold=snap1, read back)')" = 1 ] && [ "$(says 'the hold stays')" = 0 ] && [ "$(n '^print_restore_help shop .* snap1$')" = 1 ] && echo 1 || echo 0)"
+ok "#5144: a failed restore of a site with no hold records its key, read back (rc $RC)" "$([ "$(restored 1 1 1)" = 1 ] && [ "$(both)" = snap1/snap1 ] && [ "$(ent)" = build-A/hash-A ] && [ "$(says 'the hold is recorded (data_hold=snap1, read back)')" = 1 ] && [ "$(says 'the hold stays')" = 0 ] && [ "$(cmds)" = snap1 ] && echo 1 || echo 0)"
 NEXT=1 run
 ok "...then site update is refused (rc $RC)" "$(held_start snap1)"
 NEXT=1 run CMD=restore_one
@@ -197,9 +221,20 @@ for rc in 4 5; do
   ok "a restore that sent nothing (exit $rc) sets no hold and names none (rc $RC)" "$([ "$(restored 1 1 0)" = 1 ] && [ "$(both)" = / ] && [ "$(says 'hold stays')" = 0 ] && [ "$(says data_hold)" = 0 ] && echo 1 || echo 0)"
 done
 run CMD=restore_one KEY=snap1 DBRESTORE_RC=1 APPLY_FAIL=1 APPLY_FAIL_KEEPS=1
+ok "#5144: the printed command names the key when the record apply fails (rc $RC)" "$([ "$(cmds)" = snap1 ] && echo 1 || echo 0)"
 ok "#5144: the hold record apply fails: it says that the hold is not confirmed, never that one stays (rc $RC)" "$([ "$(restored 1 1 1)" = 1 ] && [ "$(says 'NOT confirmed')" = 1 ] && [ "$(says 'hold is recorded')" = 0 ] && [ "$(says 'hold stays')" = 0 ] && echo 1 || echo 0)"
+runs "the record apply failed" snap1
+run CMD=restore_one KEY=snap1 DBRESTORE_RC=1 MAP_KEPT=1
+ok "#5144: the record apply succeeds and the map write is lost: the hold is not confirmed (rc $RC)" "$([ "$(restored 1 1 1)" = 1 ] && [ "$(says 'NOT confirmed')" = 1 ] && [ "$(says 'hold is recorded')" = 0 ] && [ "$(cmds)" = snap1 ] && echo 1 || echo 0)"
 run CMD=restore_one KEY=snap1 DBRESTORE_RC=1 HOLD_ON=dbrestore
 ok "#5144: a hold set during the failed restore is not replaced (rc $RC)" "$([ "$(restored 1 1 0)" = 1 ] && [ "$(cat "$d/map")" = other-snap ] && [ "$(says 'it was not replaced (site map other-snap')" = 1 ] && echo 1 || echo 0)"
+ok "#5144: ...and both keys get a command (rc $RC)" "$([ "$(cmds)" = 'snap1 other-snap' ] && [ "$(says 'two keys')" = 1 ] && echo 1 || echo 0)"
+runs "another hold during the restore" snap1
+run CMD=restore_one KEY=snap1 DBRESTORE_RC=1 HOLD_ON=dbrestore HOLD_IN=state
+ok "#5144: a hold set only in the state during the failed restore is not replaced (rc $RC)" "$([ "$(restored 1 1 0)" = 1 ] && [ "$(says 'it was not replaced (site map none, Terraform state other-snap')" = 1 ] && [ "$(cmds)" = 'snap1 other-snap' ] && echo 1 || echo 0)"
+runs "another hold in the state" other-snap
+START_MAP=kept START_STATE=kept run CMD=restore_one MAP_KEPT=1
+ok "#5158: the map still holds after the clear apply: not done (rc $RC)" "$([ "$(restored 1 1 1)" = 1 ] && [ "$(both)" = kept/ ] && [ "$(says 'could not be verified as cleared')" = 1 ] && [ "$(says 'restore shop: done')" = 0 ] && echo 1 || echo 0)"
 START_STATE=kept run CMD=restore_one
 ok "#5158: a hold only in the state: restore with no key restores it and clears both (rc $RC)" "$([ "$(restored 0 1 1)" = 1 ] && [ "$(says '_snapshots/kept ')" = 1 ] && [ "$(both)" = / ] && [ "$(says 'the hold is cleared (read back)')" = 1 ] && echo 1 || echo 0)"
 START_STATE=kept run CMD=restore_one KEY=snap1
@@ -217,7 +252,7 @@ ok "#5158: a state-only hold, and the state read fails after the clear: not done
 run CMD=restore_one KEY=snap1 SREAD_FAIL=1
 ok "#5158: a state hold that cannot be read: refused, nothing sent (rc $RC)" "$([ "$(restored 2 0 0)" = 1 ] && [ "$(says 'could not read the recovery hold')" = 1 ] && echo 1 || echo 0)"
 run SREAD_FAIL=1
-ok "...and site update is refused too (rc $RC)" "$([ "$RC" = 2 ] && [ "$(n '^upload$')" = 0 ] && [ "$(n '^tfr site apply')" = 0 ] && echo 1 || echo 0)"
+ok "...and site update is refused at its start, before a snapshot or a build (rc $RC)" "$([ "$RC" = 2 ] && [ "$(says 'update REFUSED: could not read the site map entry or the recovery hold')" = 1 ] && [ "$(n '^(upload|build|snapshot |tfr site apply)')" = 0 ] && echo 1 || echo 0)"
 
 run CMD=restore_one KEY=snap1 DBRESTORE_RC=1 HOLD_ON=dbrestore HOLD_IN=unread
 ok "#5144: the hold cannot be read after the failed restore: none is written, and it says so (rc $RC)" "$([ "$(restored 1 1 0)" = 1 ] && [ "$(says 'none was written')" = 1 ] && echo 1 || echo 0)"

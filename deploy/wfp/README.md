@@ -375,7 +375,7 @@ A locally cached DNS failure can cause the same rollback when the update reattac
 If the restore still fails, `site update`:
 - exits **3**, not 1, so it cannot be read as an ordinary failed update (exit codes: 0 updated or nothing to do, 1 failed and rolled back, 2 refused, 3 the data restore failed);
 - marks the site map entry, `data_hold = <snapshot key>`, and reads the mark back;
-- prints the recovery: `deploy/wfp/site restore <name>`, and the same restore by hand (`snapshot.py dbrestore` with the token read from the workspace, so no secret is printed).
+- prints the recovery: `deploy/wfp/site restore <name> <snapshot key>`, and the same restore by hand (`snapshot.py dbrestore` with the token read from the workspace, so no secret is printed). Each command names its key. When there are two possible keys, it prints the commands for each, and you choose by what each snapshot holds.
 
 **A restore that sends nothing (#4861).** A failed read from R2, a damaged object or a dump that is not whole stops `dbrestore` before part 0, with exit **4**, or **5** when there is no object under the key or it is empty (running it again cannot help). The database is not changed. In a rollback, `site update` then rolls the code back, says `DATA NOT RESTORED`, names the `site restore <name> <key>` command and exits **3**. It sets no mark: the database is whole, with the data that the new build left. `site restore` says that nothing was changed and keeps a mark that was there before.
 

@@ -259,15 +259,22 @@ entry_data_hold() { # entry_data_hold <site>
   entry_field "$(site_key "$1")" data_hold
 }
 # The recovery for a held site (#515), printed by a failed restore and by a refused update. No
-# secret: the token is read from the workspace when the command runs.
-print_restore_help() { # print_restore_help <site> <origin> <bucket> <snapshot key>
+# secret: the token is read from the workspace when the command runs. Each command names its key:
+# a restore with no key takes the recorded hold, which can be another snapshot, or none.
+print_restore_help() { # print_restore_help <site> <origin> <bucket> <snapshot key>...; empty and repeated keys are skipped
+  local s=$1 origin=$2 bucket=$3 k keys=""
   if [ "${SITE_KIND:-}" = a ]; then
-    echo "  clear the hold: an apply of the site's Terraform workspace $1 with -var data_hold= (kind a: the restore commands refuse it)" >&2
+    echo "  clear the hold: an apply of the site's Terraform workspace $s with -var data_hold= (kind a: the restore commands refuse it)" >&2
     return 0
   fi
-  echo "  restore it:  deploy/wfp/site restore $1            (restores $3/_snapshots/$4, then clears the hold)" >&2
-  echo "  or by hand:  SPIKE_TOKEN=\"\$(cd deploy/wfp/terraform/site && terraform workspace select $1 >/dev/null && terraform output -raw spike_token)\" python3 -I deploy/wfp/snapshot.py dbrestore $2 $3 $4" >&2
-  echo "               (then clear the hold: deploy/wfp/site restore $1, or an apply with -var data_hold=)" >&2
+  shift 3
+  for k in "$@"; do case " $keys " in *" $k "*) ;; *) keys="$keys${keys:+ }$k" ;; esac; done
+  case "$keys" in *" "*) echo "  two keys: choose by what each snapshot holds." >&2 ;; esac
+  for k in $keys; do
+    echo "  restore it:  deploy/wfp/site restore $s $k   (restores $bucket/_snapshots/$k, then clears the hold)" >&2
+    echo "  or by hand:  SPIKE_TOKEN=\"\$(cd deploy/wfp/terraform/site && terraform workspace select $s >/dev/null && terraform output -raw spike_token)\" python3 -I deploy/wfp/snapshot.py dbrestore $origin $bucket $k" >&2
+    echo "               (then clear the hold: deploy/wfp/site restore $s $k, or an apply with -var data_hold=)" >&2
+  done
 }
 # sha256 of the rendered user config and the sorted secret key names (#421).
 # config_hash <rendered file> <secrets json>

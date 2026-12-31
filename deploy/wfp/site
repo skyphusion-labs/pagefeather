@@ -173,7 +173,7 @@ update_hold_same() {
   [ -n "$map$state" ] || return 0
   HOLD_SEEN=${map:-$state}
   echo "site $s: update STOPPED $1: the recovery hold changed while this update ran (site map ${map:-none}, Terraform state ${state:-none})" >&2
-  print_restore_help "$s" "$ORIGIN" "$bucket" "$HOLD_SEEN"
+  print_restore_help "$s" "$ORIGIN" "$bucket" "$map" "$state"
   return 1
 }
 # #5089: from the upload on, the live code can change before the entry records it (a failed verify or rollback, a stop, a kill).
@@ -236,8 +236,7 @@ update_one_inner() {
   if [ -n "$hold$state_hold" ]; then
     echo "site $s: update REFUSED: a data restore failed, so the database may be PARTIAL (#515). The hold names the snapshot $bucket/_snapshots/${hold:-$state_hold}. Nothing was changed." >&2
     [ "$hold" = "$state_hold" ] || echo "  The site map and the Terraform state do not agree: site map ${hold:-none}, Terraform state ${state_hold:-none}" >&2
-    [ -z "$hold" ] || [ -z "$state_hold" ] || [ "$hold" = "$state_hold" ] || [ "$SITE_KIND" = a ] || echo "  two keys: name the one to restore: deploy/wfp/site restore $s <key under _snapshots/>" >&2
-    print_restore_help "$s" "$ORIGIN" "$bucket" "${hold:-$state_hold}"
+    print_restore_help "$s" "$ORIGIN" "$bucket" "$hold" "$state_hold"
     return 2
   fi
   # The site's recorded build inputs (#379): reused when this run passes none, compared when it does.
@@ -577,7 +576,7 @@ update_one_inner() {
       echo "site $s: the hold is NOT confirmed in the site map entry (the apply or the read back failed): do NOT run site update on $s before the restore" >&2
       echo "  name the key in the restore: deploy/wfp/site restore $s $snap_key" >&2
     fi
-    print_restore_help "$s" "$ORIGIN" "$bucket" "$snap_key"
+    print_restore_help "$s" "$ORIGIN" "$bucket" "$snap_key" "${hold_readback:-}"
     return 3
   fi
   if [ "$restore_unsent" = 1 ]; then
@@ -650,7 +649,7 @@ restore_one() {
     else
       echo "site $s: the hold is NOT confirmed in the site map entry (the apply or the read back failed): do NOT run site update on $s before a restore" >&2
     fi
-    print_restore_help "$s" "$ORIGIN" "$bucket" "$key"
+    print_restore_help "$s" "$ORIGIN" "$bucket" "$key" "$map" "$state"
     return 1
   fi
   echo "site $s: rows now: $(row_count "$ORIGIN" "$TOK")"
