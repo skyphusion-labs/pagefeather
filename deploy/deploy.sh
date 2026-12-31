@@ -369,6 +369,12 @@ fi
 tf() { local dir=$1; shift; (cd "$dir" && terraform workspace select -or-create "$NAME" >/dev/null && terraform "$@"); }
 out() { tf "$TF" output -raw "$1"; }
 
+# #5157: the build below writes $APP/build and the upload reads it, so one command at a time does that in a clone. It is taken
+# here, before the first change in the account. c1 has no build of this tree (it ends before "log build").
+# shellcheck source=lib/file-lock.sh
+. "$ROOT/deploy/lib/file-lock.sh"
+[ "$VARIANT" = c1 ] || build_lock || exit $?
+
 if [ "$CODE_ONLY" != 1 ]; then
 # 0. #2235: the state of NAME is read first. A NAME with no resources in its state is a first deploy, and it must not
 # upload over a Worker that is already on the account under that name. This is before any create (1a makes a MySQL box).

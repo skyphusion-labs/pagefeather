@@ -57,6 +57,7 @@ OUT=$(cd "$OUT" && pwd)
 
 # shellcheck source=../wfp/lib.sh
 source "$ROOT/deploy/wfp/lib.sh"
+build_lock || exit $? # #5157: from the build until the packs are read out of $APP/build
 export WOO_ACTIVE=1
 # #1027: approach A uses the same default as b-dosql (the #788 npm hold is lifted). An explicit
 # PHP_ENGINE, or PF_ENGINE_JS and PF_ENGINE_WASM, still wins.

@@ -10,3 +10,4 @@ __pycache__/
 wrangler.deploy.*.toml
 .dev-*.pid
 .dev-port
+.build.lock

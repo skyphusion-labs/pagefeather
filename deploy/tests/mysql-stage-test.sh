@@ -137,7 +137,7 @@ grep -q 'single link' "$T/err"
 D="$T/fixture"
 mkdir -p "$D/deploy/lib" "$D/deploy/provision" "$D/deploy/wfp" "$D/runtime/node_modules"
 cp "$ROOT/deploy/deploy.sh" "$D/deploy/"
-cp "$ROOT/deploy/lib/mysql-transport.sh" "$ROOT/deploy/lib/mysql-stage.mjs" "$D/deploy/lib/"
+cp "$ROOT/deploy/lib/mysql-transport.sh" "$ROOT/deploy/lib/mysql-stage.mjs" "$ROOT/deploy/lib/file-lock.sh" "$D/deploy/lib/"
 cp "$ROOT/deploy/provision/mysql-endpoint.mjs" "$ROOT/deploy/provision/mysql-transport.mjs" "$ROOT/deploy/provision/is-main.mjs" "$D/deploy/provision/"
 for path in a-settings boot-sql-prefetch conformance db-clock-tick deploy-upload deploy-url fault-inject \
     install object-time observability page-cache-ttl pdf-invoice render-conf tf-backend \

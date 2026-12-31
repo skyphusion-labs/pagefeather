@@ -54,6 +54,7 @@ remote_pack_defaults
 # mr1214 #2548: with no site (SITES=none) nothing built is uploaded (the outbound Worker, the dispatchers and the probes carry no runtime build), so the
 # build and the engine check are skipped: a box that makes only the shared pieces has no build yet, and its sites build themselves (site add, BUILD=1).
 if [ -n "$SITES" ]; then
+  build_lock || exit $? # #5157: held until up.sh ends, over every site.sh up; each of them takes its own site lock
   [ "${BUILD:-1}" = 0 ] || build_dosql
   # #827: with BUILD=0 the build came from elsewhere; it must be for the engine vendor/ holds now.
   # shellcheck source=../../runtime/engine.sh

@@ -390,7 +390,7 @@ while :; do
 # Own session: the process group is this server alone, so a group signal
 # cannot reach the shell that started it. The pid is the process group id.
 python3 -I -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
-	"$WR" dev "${LOCAL_PROTO_ARGS[@]}" --port "$PORT" --inspector-port "$INSPECTOR_PORT" --log-level "${DEV_LOG_LEVEL:-warn}" ${DEV_LOCAL:+--local} ${DEV_ENV:+--env $DEV_ENV} ${PERSIST_TO:+--persist-to "$PERSIST_TO"} ${DEV_TEST_SCHEDULED:+--test-scheduled} --var "SITE_ORIGIN:$LOCAL_SCHEME://localhost:$PORT" --var "SPIKE_TOKEN:${SPIKE_TOKEN:-local-spike-token}" "${vars[@]}" --var "DEV_LOCAL:1" > dev.log 2>&1 9>&- &
+	"$WR" dev "${LOCAL_PROTO_ARGS[@]}" --port "$PORT" --inspector-port "$INSPECTOR_PORT" --log-level "${DEV_LOG_LEVEL:-warn}" ${DEV_LOCAL:+--local} ${DEV_ENV:+--env $DEV_ENV} ${PERSIST_TO:+--persist-to "$PERSIST_TO"} ${DEV_TEST_SCHEDULED:+--test-scheduled} --var "SITE_ORIGIN:$LOCAL_SCHEME://localhost:$PORT" --var "SPIKE_TOKEN:${SPIKE_TOKEN:-local-spike-token}" "${vars[@]}" --var "DEV_LOCAL:1" > dev.log 2>&1 8>&- 9>&- &
 started=$!
 record_server "$started" "$PORT"
 up=0

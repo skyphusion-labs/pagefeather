@@ -152,6 +152,7 @@ WFP_MYSQL_PORT_RUN=${MYSQL_PORT-}
 # The work dir of one update (the recorded inputs, #379), removed however update_one ends.
 update_one() {
   local WDIR rc=0; site_lock "$1" || return $?  # #5089
+  build_lock || { rc=$?; site_unlock; return "$rc"; } # #5157: with BUILD=0 too, the upload reads $APP/build
   WDIR=$(mktemp -d); chmod 700 "$WDIR"
   update_one_inner "$@" || rc=$?
   rm -rf "$WDIR"
@@ -906,6 +907,7 @@ fi
 valid_site "$s" || { echo "bad site name '$s': lower case, digits, hyphens; 1 to 30; not a shared Worker name (probe, dispatch, cacheprobe, cacheprobe-direct, wfp-*), not auto" >&2; exit 2; }
 
 site_lock "$s" || exit $?  # #5089: add and remove; their site.sh child uses the same lock
+[ "$cmd" != add ] || build_lock || exit $?  # #5157: add builds or uploads $APP/build; remove reads none of it
 if [ "$cmd" = add ]; then
   # #1319: the kind, and for kind a its inputs and the account's Hyperdrive room, before any step.
   SITE_KIND=$(kind_check) || exit 2; export SITE_KIND

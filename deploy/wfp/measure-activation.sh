@@ -19,6 +19,7 @@
 # one twice and never touches site two or any other site.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
+build_lock || exit $? # #5157: this script builds in $APP and uploads that build
 need_account
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
 # #2067: a harness never writes to the production account or the production site map (tests/prod-guard.sh), whatever the environment says.

@@ -2388,6 +2388,8 @@ tfr() {
 }
 # The workspace of the site this process works on; "" is none. Only the site commands set it.
 unset SITE_TF_WORKSPACE
+# shellcheck source=../lib/file-lock.sh
+. "$ROOT/deploy/lib/file-lock.sh" # the lock of a site below, and build_lock (#5157)
 # #5089: one changing command per site. The lock is flock on fd 9 of a file in the operator's home, so it holds across clones of
 # one operator on ONE host, not across hosts or users (#5083). It ends when the command and the processes it started end, kill
 # -9 included. A child site.sh inherits fd 9 and locks the same open file again, so it does not wait for its parent. A process
@@ -2400,15 +2402,10 @@ site_lock() {
   dir="$HOME/.pagefeather/wfp-site-locks"
   (umask 077; mkdir -p "$dir") || { echo "site $1: $dir could not be made; nothing was changed" >&2; return 1; }
   path="$dir/${ACCOUNT_ID:-none}-$1.lock"
-  if ! python3 -I -c 'import os, sys
-try: a, b = os.fstat(9), os.stat(sys.argv[1])
-except OSError: sys.exit(1)
-sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 1)' "$path"; then
+  if ! lock_holds 9 "$path"; then
     exec 9>>"$path" || { echo "site $1: $path could not be opened; nothing was changed" >&2; return 1; }
   fi
-  python3 -I -c 'import fcntl, sys
-try: fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
-except BlockingIOError: sys.exit(75)' || rc=$?
+  lock_now 9 || rc=$?
   [ "$rc" != 0 ] || return 0
   exec 9>&-
   [ "$rc" = 75 ] || { echo "site $1: the site lock could not be taken; nothing was changed" >&2; return 1; }
