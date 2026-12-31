@@ -125,6 +125,8 @@ ok "held in the map and the state: up refuses, exit 2, nothing changed (rc $RC)"
 ok "held: ...with the recovery steps of site update (restore, and the dbrestore line for this hostname)" "$([ "$(says 'restore it:  deploy/wfp/site restore one')" = 1 ] && [ "$(says "snapshot.py dbrestore https://$H wp-wfp-one-media 20260101T000000Z.sql")" = 1 ] && echo 1 || echo 0)"
 entry "$H" "$held"; run site.sh up one
 ok "held in the map only, no workspace: up refuses before it makes one (rc $RC)" "$(refused 'site map 20260101T000000Z.sql, Terraform state none')"
+entry "$H" "$held"; TF_WS=yes TF_HOLD=k2 run site.sh up one
+ok "two different holds: up refuses and prints a restore command with its key for each (rc $RC)" "$([ "$(refused 'site map 20260101T000000Z.sql, Terraform state k2')" = 1 ] && [ "$(says 'restore it:  deploy/wfp/site restore one 20260101T000000Z.sql ')" = 1 ] && [ "$(says 'restore it:  deploy/wfp/site restore one k2 ')" = 1 ] && echo 1 || echo 0)"
 entry "$H" '{"script":"site-one"}'; TF_WS=yes TF_HOLD=k2 run site.sh up one
 ok "held in the Terraform state only: up refuses (rc $RC)" "$(refused 'site map none, Terraform state k2')"
 entry; TF_WS=yes TF_HOLD=k2 run site.sh up one

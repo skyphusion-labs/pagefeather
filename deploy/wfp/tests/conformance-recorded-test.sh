@@ -21,7 +21,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/conformance-recorded-test.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 SUB=sub; KV_ID=kv; NAMESPACE=wp-wfp
 valid_site() { return 0; }; has_ws() { return 0; }; obs_refuse_full() { return 0; }; fault_inject_var() { return 0; }
-tfr() { case "$*" in "site output -raw"*) printf x ;; *) return 0 ;; esac; }
+tfr() { case "$*" in "site output -raw data_hold") ;; "site output -raw"*) printf x ;; *) return 0 ;; esac; }
 tfr_init() { return 0; }  # #2085: init goes through tfr_init (deploy/lib/tf-init.sh); this test stubs Terraform
 site_vars() { REC_HOST=127.0.0.1:9; REC_CD=false; REC_VARS=(-var host=x); }
 media_bucket() { echo "wp-wfp-$1-media"; }

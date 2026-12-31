@@ -160,24 +160,20 @@ update_one() {
 }
 # #5089: the hold is read again right before each step of an update that changes the site: an update on another host whose
 # rollback could not restore the data can set it after the first read, and an apply with the values of the start would clear it. It stops when the site
-# map holds anything, when the state no longer holds what this run read at its start, or when a record does not read.
+# map or the state holds anything, or when a record does not read.
 # Both kinds of site record the hold in the same two places. update_hold_same <where>: 0 go on, 1 stop (said here).
-# HOLD_APPLIED=1 (update_one_inner): an apply of this run has run. It writes the hold of the start to the site map, so that value
-# in the map is this run's own write, not a change. HOLD_SEEN is the other hold on a stop, or empty.
+# An update starts only when both are empty (#5158), so any value here is another command's. HOLD_SEEN is that hold on a
+# stop, or empty.
 update_hold_same() {
-  local map state start
+  local map state
   HOLD_SEEN=""
-  start=$(printf ' %s' "${REC_VARS[*]}" | sed -n 's/.* data_hold=\([^ ]*\).*/\1/p')  # the hold site_vars carried
   if ! map=$(entry_data_hold "$s") || ! state=$(site_read output -raw data_hold || { [ $? = 3 ]; }); then
     echo "site $s: update STOPPED $1: the recovery hold could not be read again" >&2; return 1
   fi
-  if [ "$state" = "$start" ]; then
-    [ -n "$map" ] || return 0
-    [ "${HOLD_APPLIED:-0}" != 1 ] || [ "$map" != "$start" ] || return 0
-  fi
+  [ -n "$map$state" ] || return 0
   HOLD_SEEN=${map:-$state}
   echo "site $s: update STOPPED $1: the recovery hold changed while this update ran (site map ${map:-none}, Terraform state ${state:-none})" >&2
-  [ -z "${map:-$state}" ] || print_restore_help "$s" "$ORIGIN" "$bucket" "${map:-$state}"
+  print_restore_help "$s" "$ORIGIN" "$bucket" "$map" "$state"
   return 1
 }
 # #5089: from the upload on, the live code can change before the entry records it (a failed verify or rollback, a stop, a kill).
@@ -192,7 +188,6 @@ update_mark_value() {
 update_mark_before_upload() {
   local mark; mark=$(update_mark_value)
   [ "$live_hash" != "$mark" ] || return 0
-  HOLD_APPLIED=1
   tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=${rollback:-unknown}" -var "config_hash=$mark" >/dev/null \
     || { echo "site $s: the site map entry could not be marked before the upload (an apply that changes the config hash); nothing was uploaded" >&2; return 1; }
   update_hold_same "before the upload; nothing was uploaded" || return 2
@@ -212,7 +207,7 @@ update_one_inner() {
   fault_inject_var "$s" >/dev/null || return 2  # #736: before the snapshot, the build and the upload
   need_ws "$s" "no site $s (run site add first)" || return $?
   ws_enter "$s" || return 1
-  local HOLD_APPLIED=0 HOLD_SEEN=""
+  local HOLD_SEEN=""
   # The hostname, Custom Domain and zone the workspace records win over the
   # computed ones (lib.sh site_vars): recomputing them would re-key the entry
   # or replace the Custom Domain, and take the site off its domain.
@@ -226,19 +221,22 @@ update_one_inner() {
   fi
   local ORIGIN="https://$REC_HOST"
   echo "site $s: hostname $REC_HOST, custom domain $REC_CD (recorded or computed by lib.sh site_vars)"
-  local TOK bucket EP rollback new ok=1 snap_key="" live_hash="" hold
+  local TOK bucket EP rollback new ok=1 snap_key="" live_hash="" hold state_hold
   TOK=$(tfr site output -raw spike_token); bucket=$(media_bucket "$s"); EP=$(tfr site output -raw r2_endpoint)
-  if ! hold=$(entry_data_hold "$s") || ! rollback=$(entry_build "$s") || ! live_hash=$(entry_config_hash "$s"); then
-    echo "site $s: update REFUSED: could not read the site map entry. Nothing was changed." >&2
+  if ! hold=$(entry_data_hold "$s") || ! state_hold=$(site_read output -raw data_hold || { [ $? = 3 ]; }) \
+    || ! rollback=$(entry_build "$s") || ! live_hash=$(entry_config_hash "$s"); then
+    echo "site $s: update REFUSED: could not read the site map entry or the recovery hold. Nothing was changed." >&2
     return 2
   fi
   echo "site $s: the recorded build is ${rollback:-unknown}"
   if [ "$live_hash" = "$CONTENT_MARK" ]; then echo "site $s: no config hash is recorded: a content upload was started and not verified";
   elif [ -n "$live_hash" ]; then echo "site $s: the recorded config hash is $live_hash"; else echo "site $s: no config hash is recorded"; fi
-  # #515: a held site (its last rollback could not restore the data) is not updated.
-  if [ -n "$hold" ]; then
-    echo "site $s: update REFUSED: a rollback's data restore failed, so the database may be PARTIAL (#515). The hold names the snapshot $bucket/_snapshots/$hold. Nothing was changed." >&2
-    print_restore_help "$s" "$ORIGIN" "$bucket" "$hold"
+  # #515: a held site (its last data restore failed) is not updated. The hold is in the site map, in the Terraform state,
+  # or in both (#5158: a failed site map write leaves it only in the state).
+  if [ -n "$hold$state_hold" ]; then
+    echo "site $s: update REFUSED: a data restore failed, so the database may be PARTIAL (#515). The hold names the snapshot $bucket/_snapshots/${hold:-$state_hold}. Nothing was changed." >&2
+    [ "$hold" = "$state_hold" ] || echo "  The site map and the Terraform state do not agree: site map ${hold:-none}, Terraform state ${state_hold:-none}" >&2
+    print_restore_help "$s" "$ORIGIN" "$bucket" "$hold" "$state_hold"
     return 2
   fi
   # The site's recorded build inputs (#379): reused when this run passes none, compared when it does.
@@ -358,7 +356,6 @@ update_one_inner() {
   if ! tfr site output -raw snapshot_token >/dev/null 2>&1; then
     echo "site $s: the workspace has no snapshot token yet (#533): apply it with the recorded build and config hash"
     update_hold_same "before the snapshot token apply; nothing was uploaded" || { [ -n "$SAVED" ] && rm -rf "$SAVED"; return 2; }
-    HOLD_APPLIED=1
     tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=${rollback:-unknown}" -var "config_hash=$live_hash" >/dev/null \
       && tfr site output -raw snapshot_token >/dev/null 2>&1 \
       || { echo "site $s: the snapshot token could not be made; nothing was uploaded" >&2; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
@@ -439,7 +436,6 @@ update_one_inner() {
       [ -z "$SAVED" ] || rm -rf "$SAVED"
       return 1
     fi
-    HOLD_APPLIED=1
     tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$new" -var "config_hash=$new_hash" >/dev/null || { echo "site $s: the site map entry did not record build $new" >&2; ok=0; marked=0; verdict="verified but not recorded"; }
   fi
   if [ "$ok" = 1 ] && [ "$verify_rc" = 4 ]; then
@@ -535,7 +531,6 @@ update_one_inner() {
       local entry_says="keeps no config hash, so the next update${m:+ with the same inputs} uploads again"
       [ "$marked" = 1 ] || entry_says="can name build $new. From the tree that you want live, run: $again"
       if update_hold_same "before the rollback record apply: the old code is re-deployed, and the site map entry $entry_says"; then
-        HOLD_APPLIED=1
         tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$live_build" -var "config_hash=$live_hash" >/dev/null || if [ "$marked" = 1 ]; then echo "site $s: the rollback record apply failed: the site map entry did not record build $live_build, and it may keep no config hash; then the next update${m:+ with the same inputs} uploads again" >&2
           else echo "site $s: the rollback record apply failed: the site map entry did not record build $live_build, and it can name build $new while the old code runs. From the tree that you want live, run: $again" >&2; fi
       fi
@@ -581,7 +576,7 @@ update_one_inner() {
       echo "site $s: the hold is NOT confirmed in the site map entry (the apply or the read back failed): do NOT run site update on $s before the restore" >&2
       echo "  name the key in the restore: deploy/wfp/site restore $s $snap_key" >&2
     fi
-    print_restore_help "$s" "$ORIGIN" "$bucket" "$snap_key"
+    print_restore_help "$s" "$ORIGIN" "$bucket" "$snap_key" "${hold_readback:-}"
     return 3
   fi
   if [ "$restore_unsent" = 1 ]; then
@@ -599,8 +594,9 @@ update_one_inner() {
 }
 
 # Restore a held site's data from its snapshot, then clear the hold (#515). The key defaults to
-# the one the hold records. Everything comes from the site's workspace (its origin, SPIKE_TOKEN,
-# bucket); nothing secret is printed. On success, the hold is cleared with the build and config
+# the one the hold records, in the site map or in the Terraform state (#5158). A restore that fails
+# after it sent something records the hold when there is none (#5144).
+# Everything comes from the site's workspace (its origin, SPIKE_TOKEN, bucket); nothing secret is printed. On success, the hold is cleared with the build and config
 # hash the entry records, and read back. Exit 0 restored and cleared, 1 failed, 2 refused.
 restore_one() {
   local s=$1 key=${2:-}
@@ -609,11 +605,17 @@ restore_one() {
   ws_enter "$s" || return 1
   site_vars "$s" "$SUB" "$KV_ID" || return 1
   kind_a_refuse "$s" || return 2  # #1319
-  local ORIGIN="https://$REC_HOST" TOK bucket EP hold hold_build hold_hash hold_readback
+  local ORIGIN="https://$REC_HOST" TOK bucket EP hold mark="" map state hold_build hold_hash
   TOK=$(tfr site output -raw spike_token); bucket=$(media_bucket "$s"); EP=$(tfr site output -raw r2_endpoint)
-  if ! hold=$(entry_data_hold "$s"); then
-    echo "site $s: restore REFUSED: could not read the site map entry. Nothing was changed." >&2
+  if ! map=$(entry_data_hold "$s") || ! state=$(site_read output -raw data_hold || { [ $? = 3 ]; }); then
+    echo "site $s: restore REFUSED: could not read the recovery hold. Nothing was changed." >&2
     return 2
+  fi
+  hold=${map:-$state}
+  [ -z "$hold" ] || mark="data_hold=$hold"
+  if [ -n "$map" ] && [ -n "$state" ] && [ "$map" != "$state" ]; then
+    mark="site map $map, Terraform state $state"
+    [ -n "$key" ] || { echo "site $s: restore REFUSED: two recovery holds differ ($mark). Pass the key to restore: site restore $s <key under _snapshots/>. Nothing was changed." >&2; return 2; }
   fi
   key=${key:-$hold}
   key=${key#_snapshots/}
@@ -627,18 +629,33 @@ restore_one() {
   local restore_rc=0
   WFP_S3_ENDPOINT="$EP" SPIKE_TOKEN="$TOK" python3 -I "${WFP_SNAPSHOT:-$WFP/snapshot.py}" dbrestore "$ORIGIN" "$bucket" "$key" || restore_rc=$?
   if [ "$restore_rc" = 4 ]; then
-    echo "site $s: the data was NOT restored and NOT changed: nothing was sent.${hold:+ The hold stays (data_hold=$hold).} Run it again: deploy/wfp/site restore $s $key" >&2
+    echo "site $s: the data was NOT restored and NOT changed: nothing was sent.${mark:+ The hold stays ($mark).} Run it again: deploy/wfp/site restore $s $key" >&2
     return 1
   elif [ "$restore_rc" = 5 ]; then
-    echo "site $s: the data was NOT restored and NOT changed: nothing was sent.${hold:+ The hold stays (data_hold=$hold).} This key cannot be restored (see the line above)." >&2
+    echo "site $s: the data was NOT restored and NOT changed: nothing was sent.${mark:+ The hold stays ($mark).} This key cannot be restored (see the line above)." >&2
     return 1
   elif [ "$restore_rc" != 0 ]; then
-    echo "site $s: the restore FAILED; the hold stays${hold:+ (data_hold=$hold)}" >&2; return 1
+    [ -z "$hold" ] || { echo "site $s: the restore FAILED; the hold stays ($mark)" >&2; return 1; }
+    # #5144: something was sent and no hold was set. Record one, unless another command set one during the restore.
+    echo "site $s: the restore FAILED: the database may be PARTIAL." >&2
+    if ! map=$(entry_data_hold "$s") || ! state=$(site_read output -raw data_hold || { [ $? = 3 ]; }); then
+      echo "site $s: the recovery hold could not be read, so none was written: do NOT run site update on $s before a restore" >&2
+    elif [ -n "$map$state" ]; then
+      echo "site $s: another command set a hold during this restore; it was not replaced (site map ${map:-none}, Terraform state ${state:-none})" >&2
+    elif hold_build=$(entry_build "$s") && hold_hash=$(entry_config_hash "$s") \
+      && tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$hold_build" -var "config_hash=$hold_hash" -var "data_hold=$key" >/dev/null \
+      && map=$(entry_data_hold "$s") && [ "$map" = "$key" ]; then
+      echo "site $s: the hold is recorded (data_hold=$key, read back)" >&2
+    else
+      echo "site $s: the hold is NOT confirmed in the site map entry (the apply or the read back failed): do NOT run site update on $s before a restore" >&2
+    fi
+    print_restore_help "$s" "$ORIGIN" "$bucket" "$key" "$map" "$state"
+    return 1
   fi
   echo "site $s: rows now: $(row_count "$ORIGIN" "$TOK")"
   if [ -n "$hold" ]; then
     if ! tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$hold_build" -var "config_hash=$hold_hash" -var "data_hold=" >/dev/null \
-      || ! hold_readback=$(entry_data_hold "$s") || [ -n "$hold_readback" ]; then
+      || ! map=$(entry_data_hold "$s") || ! state=$(site_read output -raw data_hold || { [ $? = 3 ]; }) || [ -n "$map$state" ]; then
       echo "site $s: RESTORED, but the hold could not be verified as cleared." >&2
       return 1
     fi

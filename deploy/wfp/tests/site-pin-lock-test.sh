@@ -84,7 +84,7 @@ case "$1" in
       case "$2 ${3:-}" in
         "-raw name") printf '%s' "$ws" ;;
         "-raw hostname") printf 'wp-%s.sub.workers.dev' "$ws" ;;
-        "-raw data_hold") cat "$S/$ws.hold" 2>/dev/null ;;
+        "-raw data_hold") cat "$S/$ws.hold" 2>/dev/null || true ;;  # never held: an empty output
         "-raw spike_token") printf 'tok-%s' "$ws" ;;
         "-raw r2_endpoint"|"-raw snapshot_token") printf x ;;
         -json*) echo '{"admin_password":{"value":"p"},"spike_token":{"value":"s"}}' ;;

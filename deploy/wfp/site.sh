@@ -112,7 +112,7 @@ up_hold_check() {
   fi
   [ -n "$map$state" ] || return 0
   echo "site.sh up $s: REFUSED: a rollback's data restore failed, so the database may be PARTIAL (#515). The hold: site map ${map:-none}, Terraform state ${state:-none}. Nothing was changed." >&2
-  print_restore_help "$s" "https://$key" "$(media_bucket "$s")" "${map:-$state}"
+  print_restore_help "$s" "https://$key" "$(media_bucket "$s")" "$map" "$state"
   exit 2
 }
 site_lock "$s" || exit $? # #5089: up and down change the site
