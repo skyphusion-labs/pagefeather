@@ -10,11 +10,25 @@ try: a, b = os.fstat(int(sys.argv[1])), os.stat(sys.argv[2])
 except OSError: sys.exit(1)
 sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 1)' "$1" "$2"
 }
+# With core.fsmonitor=true a git call starts `git fsmonitor--daemon`, which outlives the command and keeps its fds, so the lock
+# would stay held. Every git child of a command that holds a lock therefore reads core.fsmonitor=false from the environment:
+# one more GIT_CONFIG pair, after the pairs that the caller has set. A child process that locks again adds no second pair.
+lock_no_fsmonitor() {
+  local n="${GIT_CONFIG_COUNT-}" last key value
+  case "$n" in ''|*[!0-9]*) n=0 ;; *) n=$((10#$n)) ;; esac
+  if [ "$n" -gt 0 ]; then
+    last=$((n - 1)); key="GIT_CONFIG_KEY_$last"; value="GIT_CONFIG_VALUE_$last"
+    [ "${!key-} ${!value-}" != "core.fsmonitor false" ] || return 0
+  fi
+  export "GIT_CONFIG_KEY_$n=core.fsmonitor" "GIT_CONFIG_VALUE_$n=false" "GIT_CONFIG_COUNT=$((n + 1))"
+}
 # lock_now <fd>: 0 locked, 75 another command holds the lock, other: the lock could not be taken. It never waits.
+# On 0 it also switches fsmonitor off for the git children (lock_no_fsmonitor).
 lock_now() {
   python3 -I -c 'import fcntl, sys
 try: fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)
-except BlockingIOError: sys.exit(75)' "$1"
+except BlockingIOError: sys.exit(75)' "$1" || return $?
+  lock_no_fsmonitor
 }
 # #5157: every site of a clone builds into $APP/build, and the upload reads it from there. So one command at a time builds and
 # uploads from a clone: it takes this lock (fd 8) before the build and keeps it until it ends. Take it after the site lock and

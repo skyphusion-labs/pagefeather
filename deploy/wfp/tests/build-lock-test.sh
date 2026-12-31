@@ -105,6 +105,27 @@ ok "between the sites of one process a second process is refused (rc $RC)" "$(re
 : > "$T/go"; wait "$bg" 2>/dev/null; bg=""
 ok "two update_one calls in one process both take the build lock" "$([ "$(cat "$T/all.out")" = "$(printf 'one rc=0\ntwo rc=0')" ] && echo 1 || echo 0)"
 
+# A git child of a command that holds a lock must not start `git fsmonitor--daemon`: the daemon keeps the lock fd. The
+# repository settings here say core.fsmonitor=true. gitview <count: UNSET or a value> <lock command> prints what a git child of
+# the command reads, then what a child of that child reads after it locks again.
+printf '[core]\n\tfsmonitor = true\n' > "$T/gitconfig"
+gitview() {
+  local count=(); [ "$1" = UNSET ] || count=(GIT_CONFIG_COUNT="$1" GIT_CONFIG_KEY_0=pf.kept GIT_CONFIG_VALUE_0=yes)
+  env -i "${ENVV[@]}" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1 ${count[@]+"${count[@]}"} bash -c 'set -u; . "$1"; cd "$2" || exit 1
+    echo "before=$(git config --get core.fsmonitor 2>/dev/null)" # empty when git rejects the count
+    eval "$3" || exit 1
+    export LIB=$1 LOCK=$3
+    bash -c '\''echo "child=$(git config --get core.fsmonitor) kept=$(git config --get pf.kept) count=${GIT_CONFIG_COUNT-}"
+      . "$LIB"; eval "$LOCK" && echo "again count=${GIT_CONFIG_COUNT-}"'\''' _ "$T/root/deploy/wfp/lib.sh" "$T" "$2" 2>&1
+}
+want() { printf 'before=%s\nchild=false kept=%s count=%s\nagain count=%s' "${3-true}" "$1" "$2" "$2"; }
+for lock in build_lock 'site_lock one'; do
+  ok "$lock: a git child reads core.fsmonitor=false, no GIT_CONFIG_COUNT before" "$([ "$(gitview UNSET "$lock")" = "$(want '' 1)" ] && echo 1 || echo 0)"
+  ok "$lock: the pair is added after the pair of the caller, which stays" "$([ "$(gitview 1 "$lock")" = "$(want yes 2)" ] && echo 1 || echo 0)"
+  ok "$lock: an empty GIT_CONFIG_COUNT counts as no pairs under set -u" "$([ "$(gitview '' "$lock")" = "$(want '' 1)" ] && echo 1 || echo 0)"
+  ok "$lock: a GIT_CONFIG_COUNT that is not a number counts as no pairs under set -u" "$([ "$(gitview x "$lock")" = "$(want '' 1 '')" ] && echo 1 || echo 0)"
+done
+
 # A build starts a local server in its own session (runtime/run.sh). It must not keep the build lock.
 printf '#!/bin/sh\n[ "$1" = dev ] || exit 0\necho $$ > "%s/server.pid"\nexec sleep 120\n' "$T" > "$T/fake-wr"; chmod +x "$T/fake-wr"
 env -i "${ENVV[@]}" WR="$T/fake-wr" bash -c '. "$1"; build_lock || exit 1; bash "$2"; :' _ "$T/root/deploy/wfp/lib.sh" "$T/root/runtime/run.sh" > "$T/bg.out" 2>&1 & bg=$!
