@@ -125,13 +125,13 @@ export function isDdl(sql) {
 
 // #5194: the tables with a foreign key action, from their stored SQL, as [name, sql]. One read.
 const FK_ACTION = /\bON\s+(?:DELETE|UPDATE)\s+(?:CASCADE|SET\s+(?:NULL|DEFAULT))/i;
-// SQLite keeps the comments of a statement in its stored text. A comment can split a clause, or name an action that the
-// table does not have, so for a text with one SQLite says what the keys do. A DEFAULT '/*' only costs that question.
+// The text only says which tables to ask about: a DEFAULT text or a comment can name an action that the table does not
+// have, and a later clause can cancel one. A comment can also split a clause, so a text with one is asked about too.
 const COMMENT = /\/\*|--/;
 const acts = (rule) => rule !== 'NO ACTION' && rule !== 'RESTRICT';
 const keysAct = (db, name) => [...db.exec(`PRAGMA foreign_key_list(${sqlId(name)})`).raw()].some((r) => acts(r[5]) || acts(r[6]));
 export function actionTables(db) {
-	return [...db.exec("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql LIKE '%REFERENCES%'").raw()].filter(([name, sql]) => (COMMENT.test(sql) ? keysAct(db, name) : FK_ACTION.test(sql)));
+	return [...db.exec("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql LIKE '%REFERENCES%'").raw()].filter(([name, sql]) => (FK_ACTION.test(sql) || COMMENT.test(sql)) && keysAct(db, name));
 }
 const REPLAY_DEPTH_MAX = 16;
 // The tables without a rowid, which get no undo triggers. SQLite says which: the words in a stored statement can be a
@@ -655,8 +655,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		// The log is on with a frame, and with a PHP transaction that has none (a command, a cron run after a send, frames off).
 		if (hasPlaces && (frameOpen || txnFrames)) own(db.exec(`DELETE FROM _wp_undo WHERE ${UNFILLED}`));
 	}
-	// After a statement, a refused clear is only logged: the statement's own answer stays the answer. The savepoint and
-	// listEnd() call dropPlaces(), which throws, so no mark is taken over a place that was left.
+	// After a statement, a refused clear is only logged: the statement's own answer stays the answer. BEGIN, the savepoint
+	// and listEnd() call dropPlaces(), which throws, so no mark is taken over a place that was left.
 	function tryDropPlaces(db) {
 		try {
 			dropPlaces(db);
@@ -1782,6 +1782,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 							log({ m: 'frame-open', req: armedReq, by: openedBy, tx: false });
 						}
 						undoTriggers(db);
+						dropPlaces(db); // as before a savepoint: one that a failed clear left must not be under the mark
 						txnFrames = [{ name: null, seq: undoSeq(db) }];
 						txnTouched.clear();
 						setActive(db, true);

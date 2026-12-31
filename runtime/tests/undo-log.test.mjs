@@ -3435,3 +3435,54 @@ test('#5194 a self reference with a comment in its ON UPDATE clause takes its pl
 	u.rollbackFrame(s.db, s.storage);
 	assert.deepEqual(table(s.db, 't'), before);
 });
+
+// #5194: BEGIN takes a mark too. A place under it that a SAVEPOINT then clears gives its number to the next write.
+const leftPlace = () => {
+	const s = orphanSite([...SELF, 'CREATE TABLE x (id INTEGER PRIMARY KEY, v INTEGER)', 'INSERT INTO x VALUES (1, 1)']);
+	const { u } = isolate();
+	const refuseClear = () => failAt(s.db, (sql) => sql.startsWith('DELETE FROM _wp_undo WHERE sql >='));
+	u.arm(s.db, 'r1');
+	run(u, s.db, 'UPDATE x SET v = 2');
+	refuseClear();
+	run(u, s.db, 'UPDATE OR IGNORE t SET id = 2 WHERE id = 1');
+	assert.equal(places(s.db), 1);
+	return { s, u, refuseClear };
+};
+const afterBegin = ({ s, u }) => {
+	assert.equal(u.txnOp(s.db, s.storage, { op: 'savepoint', name: 'sp' }).ok, true);
+	run(u, s.db, 'UPDATE x SET v = 9');
+	const reply = u.txnOp(s.db, s.storage, { op: 'rollback' });
+	assert.equal(reply.ok, true);
+	assert.deepEqual(table(s.db, 'x'), [[1, 2]]);
+	assert.equal(reply.undone, 1);
+};
+
+test('#5194 BEGIN clears a place that a refused clear left, before it takes its mark', () => {
+	const left = leftPlace();
+	assert.equal(left.u.txnOp(left.s.db, left.s.storage, { op: 'begin' }).ok, true);
+	afterBegin(left);
+});
+
+test('#5194 a clear that is refused at BEGIN: BEGIN fails and no transaction is open', () => {
+	const left = leftPlace();
+	const { s, u, refuseClear } = left;
+	refuseClear();
+	assert.equal(u.txnOp(s.db, s.storage, { op: 'begin' }).ok, false);
+	assert.equal(u.phpTxnOpen(), false);
+	assert.equal(u.txnOp(s.db, s.storage, { op: 'begin' }).ok, true);
+	afterBegin(left);
+});
+
+test('#5194 an action named only in a DEFAULT text makes no action table: a live rollback works', () => {
+	const s = orphanSite([
+		'CREATE TABLE par (id INTEGER PRIMARY KEY, v TEXT)',
+		"INSERT INTO par VALUES (1, 'a')",
+		"CREATE TABLE bare (k INTEGER PRIMARY KEY, par_id INTEGER REFERENCES par (id), note TEXT DEFAULT 'ON DELETE CASCADE') WITHOUT ROWID",
+	]);
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	run(u, s.db, "UPDATE par SET v = 'b'");
+	u.rollbackFrame(s.db, s.storage);
+	assert.deepEqual(table(s.db, 'par'), [[1, 'a']]);
+	assert.deepEqual(actionTables(s.db), []);
+});
