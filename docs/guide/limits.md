@@ -740,6 +740,10 @@ The driver refuses `CREATE TABLE` with a column such as `pid int PRIMARY KEY REF
 
 `ALTER TABLE ... FIRST` and `AFTER` move the column. A table that was altered before this repair keeps the order it has; nothing reorders it. To move such a column, run the `ALTER TABLE ... MODIFY ... AFTER` again. Read `SHOW COLUMNS FROM` the table before you use an `INSERT` with no column list.
 
+## `DROP TABLE` with a foreign key on the table itself (#5189)
+
+`DROP TABLE` works for a table whose own foreign key points at its rows, and for a parent named before its child in one statement. Two tables that point at each other, both with rows, are still refused. So is a table with a key on itself in a `NOT NULL` column that also has a key on another table. A refused `DROP TABLE` of one table changes no row. Drop one of the two keys first.
+
 ## A lost write on the built-in database is a whole request (#3177)
 
 On b-dosql PHP runs one unit of work at a time per site, so two requests never interleave their writes. When the isolate is reset in the middle of a request, the next isolate undoes that request's open frame. The client gets an HTTP 500 with `x-write-loss` when the gateway detects a lost write.

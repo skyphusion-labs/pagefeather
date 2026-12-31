@@ -44,6 +44,7 @@ before(() => {
 	// Both drivers get the CHECK patch (pagefeather#5169): 'unpatched' is the driver without the list.
 	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-check-rows'), 0, 'the CHECK patch applies too');
 	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-column-order'), 0, 'the column order patch applies too');
+	assert.equal(patch(join(drivers.patched, engineFile), 'patch-drop-self-ref'), 0, 'the drop patch applies too');
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
@@ -216,7 +217,8 @@ test('the patch stops when its text is not there', { skip }, () => {
 });
 
 test('a connection without the list sends the same statements as the unpatched driver (D1, Bunny, Deno)', { skip, timeout: 60000 }, async () => {
-	const statements = [...SETUP, ...Object.values(CHANGES).flatMap(([s]) => (s[0].startsWith('DROP TABLE') ? [] : s))];
+	// The last three: a temporary drop reads no key of the permanent table of that name.
+	const statements = [...SETUP, ...Object.values(CHANGES).flatMap(([s]) => (s[0].startsWith('DROP TABLE') ? [] : s)), SELF, SELF_ROWS, 'DROP TEMPORARY TABLE IF EXISTS s', 'DROP TEMPORARY TABLE s'];
 	const sent = [];
 	for (const driver of ['unpatched', 'patched']) {
 		const o = openObject(':memory:');
@@ -1501,3 +1503,147 @@ test('a temporary table moves a column too', { skip }, async () => {
 	assert.deepEqual(r.results[3].rows, [['1', '2', '3']], JSON.stringify(r.results));
 	o.close();
 });
+
+// ---- #5189: DROP TABLE of a table with a key on itself. ----
+const SELF = 'CREATE TABLE s (id int PRIMARY KEY, up int, FOREIGN KEY (up) REFERENCES s (id))';
+const SELF_ROWS = 'INSERT INTO s VALUES (1, NULL), (2, 1)';
+
+for (const mode of ['list', 'plain']) {
+	test(`DROP TABLE works for a table whose rows its own key points at (${mode})`, { skip }, async () => {
+		const wrong = [];
+		for (const setup of [
+			[SELF, SELF_ROWS],
+			['CREATE TABLE s (id int PRIMARY KEY, up int NOT NULL, FOREIGN KEY (up) REFERENCES s (id))', 'INSERT INTO s VALUES (1, 1), (2, 1)'],
+			['CREATE TABLE s (a int, b int, pa int, pb int, PRIMARY KEY (a, b), FOREIGN KEY (pa, pb) REFERENCES s (a, b))', 'INSERT INTO s VALUES (1, 1, NULL, NULL), (2, 2, 1, 1)'],
+		]) {
+			const o = await seeded(SETUP);
+			const r = await fkRun(o, [...setup, 'DROP TABLE s', SELF, SELF_ROWS], { mode });
+			if (!r.ok.every((ok) => ok === 'ok')) wrong.push([setup[0], r.results]);
+			o.close();
+		}
+		assert.deepEqual(wrong, []);
+	});
+
+	test(`DROP TABLE takes the parent before the child, and a chain in any order (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		const r = await fkRun(o, [
+			'CREATE TABLE s (id int PRIMARY KEY)',
+			'CREATE TABLE m (id int PRIMARY KEY, sid int NOT NULL, FOREIGN KEY (sid) REFERENCES s (id))',
+			'CREATE TABLE l (mid int NOT NULL, FOREIGN KEY (mid) REFERENCES m (id))',
+			'INSERT INTO s VALUES (1)', 'INSERT INTO m VALUES (1, 1)', 'INSERT INTO l VALUES (1)',
+			'DROP TABLE s, m, l',
+			'CREATE TABLE s (id int PRIMARY KEY)',
+		], { mode });
+		assert.deepEqual(r.ok, r.ok.map(() => 'ok'), JSON.stringify(r.results));
+		o.close();
+	});
+
+	test(`a DROP TABLE that another table refuses leaves the rows as they were (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		await fkRun(o, [SELF, SELF_ROWS, 'CREATE TABLE c (sid int, FOREIGN KEY (sid) REFERENCES s (id))', 'INSERT INTO c VALUES (1)'], { mode });
+		const r = await fkRun(o, ['DROP TABLE s', 'SELECT id, up FROM s ORDER BY id'], { mode });
+		assert.deepEqual([r.ok[0], r.results[1].rows], ['no', [['1', null], ['2', '1']]], JSON.stringify(r.results));
+		o.close();
+	});
+}
+
+test('DROP TABLE of a temporary table leaves the rows of a table of the same name', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const r = await run(o, [SELF, SELF_ROWS, 'CREATE TEMPORARY TABLE s (x int)', 'DROP TABLE s', 'SELECT id, up FROM s ORDER BY id'], { mode: 'native' });
+	assert.deepEqual(r.results[4].rows, [['1', null], ['2', '1']], JSON.stringify(r.results));
+	o.close();
+});
+
+test('DROP TEMPORARY TABLE leaves a table of the same name, its rows and its key on itself', { skip }, async () => {
+	const o = await seeded(SETUP);
+	const r = await run(o, [
+		SELF, SELF_ROWS, 'CREATE TEMPORARY TABLE s (x int)', 'DROP TEMPORARY TABLE s', 'DROP TEMPORARY TABLE IF EXISTS s',
+		'SELECT id, up FROM s ORDER BY id', 'INSERT INTO s VALUES (3, 99)', 'DROP TABLE s', "SHOW TABLES LIKE 's'",
+	], { mode: 'native' });
+	assert.deepEqual(okOf(r), ['ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'no', 'ok', 'ok'], JSON.stringify(r.results));
+	assert.deepEqual([r.results[5].rows, r.results[8].rows], [[['1', null], ['2', '1']], []], JSON.stringify(r.results));
+	o.close();
+});
+
+// D1_PDO answers that no temporary table exists, so only the word TEMPORARY says which table is meant.
+for (const mode of ['list', 'plain']) {
+	test(`DROP TEMPORARY TABLE of the name of a permanent table sends nothing and changes no row (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		await fkRun(o, [SELF, SELF_ROWS], { mode });
+		const r = await run(o, ['DROP TEMPORARY TABLE IF EXISTS s', 'DROP TEMPORARY TABLE s'], { mode, wpdb: true, state: armed(o).state });
+		assert.deepEqual(okOf(r), ['ok', 'no'], JSON.stringify(r.results));
+		assert.deepEqual(r.messages.filter((m) => m.list || /^\s*(UPDATE|DELETE|INSERT|DROP)\b|key_column_usage/.test(m.sql || '')), []);
+		assert.deepEqual(o.d.prepare('SELECT id, up FROM s ORDER BY id').all().map((x) => [x.id, x.up]), [[1, null], [2, 1]]);
+		o.close();
+	});
+}
+
+// Without a transaction an UPDATE is kept when a later statement is refused: no row may change unless its table goes.
+for (const mode of ['list', 'plain']) {
+	test(`a refused DROP TABLE of a circle changes no row (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		await fkRun(o, [
+			'CREATE TABLE a (id int PRIMARY KEY, b int)',
+			'CREATE TABLE b (id int PRIMARY KEY, a int, up int, FOREIGN KEY (a) REFERENCES a (id), FOREIGN KEY (up) REFERENCES b (id))',
+			'ALTER TABLE a ADD FOREIGN KEY (b) REFERENCES b (id)',
+			'INSERT INTO a VALUES (1, NULL)', 'INSERT INTO b VALUES (1, 1, NULL), (2, 1, 1)', 'UPDATE a SET b = 1',
+		], { mode });
+		const r = await fkRun(o, ['DROP TABLE a, b', 'SELECT id, a, up FROM b ORDER BY id'], { mode });
+		assert.deepEqual([r.ok[0], r.results[1].rows], ['no', [['1', '1', null], ['2', '1', '1']]], JSON.stringify(r.results));
+		o.close();
+	});
+
+	test(`a DROP TABLE that a CHECK refuses changes no row of a table with two keys on itself (${mode})`, { skip }, async () => {
+		const o = await seeded(SETUP);
+		await fkRun(o, [
+			'CREATE TABLE s (id int PRIMARY KEY, up int, u2 int NOT NULL, CHECK (u2 <> id OR id = 1), FOREIGN KEY (up) REFERENCES s (id), FOREIGN KEY (u2) REFERENCES s (id))',
+			'INSERT INTO s VALUES (1, NULL, 1)', 'INSERT INTO s VALUES (2, 1, 1)',
+		], { mode });
+		const r = await fkRun(o, ['DROP TABLE s', 'SELECT id, up, u2 FROM s ORDER BY id'], { mode });
+		assert.deepEqual([r.ok[0], r.results[1].rows], ['no', [['1', null, '1'], ['2', '1', '1']]], JSON.stringify(r.results));
+		o.close();
+	});
+}
+
+// pagefeather#5189: MySQL refuses a name that a DROP TABLE holds twice (1066) and drops nothing.
+// 'native' (PDO SQLite) is a new database in memory, so its setup is part of each run.
+const TWICE = ['DROP TABLE q, q', 'DROP TABLE q, `Q`', 'DROP TABLE wp.q, q', 'DROP TABLE q, r, q', 'DROP TABLE IF EXISTS q, q'];
+const WITH_R = [...SETUP, 'CREATE TABLE r (id int)', 'INSERT INTO r VALUES (1)'];
+const KEPT = ['SHOW TABLES', 'SHOW CREATE TABLE q', 'SHOW INDEX FROM q', 'SELECT id, v FROM q ORDER BY id', 'SELECT id FROM r'];
+for (const mode of ['list', 'plain', 'native']) {
+	const setup = mode === 'native' ? WITH_R : [];
+	const open = () => seeded(mode === 'native' ? SETUP : WITH_R);
+	test(`a DROP TABLE with a name twice is refused and drops nothing (${mode})`, { skip, timeout: 60000 }, async () => {
+		const o = await open();
+		const [before, wasTables] = [catalog(o), tables(o)];
+		const r = await run(o, [...setup, ...KEPT, ...TWICE, ...KEPT, 'DROP TABLE q, r', 'SHOW TABLES'], { mode });
+		const got = r.results.slice(setup.length);
+		const [was, refused, is, after] = [got.slice(0, KEPT.length), got.slice(KEPT.length, -KEPT.length - 2), got.slice(-KEPT.length - 2, -2), got.slice(-2)];
+		assert.deepEqual(okOf({ results: was }), KEPT.map(() => 'ok'), JSON.stringify(was));
+		assert.deepEqual(okOf({ results: refused }), TWICE.map(() => 'no'), JSON.stringify(refused));
+		for (const x of refused) assert.match(x.error, /1066 Not unique table\/alias: 'q'/i);
+		assert.deepEqual(is.map((x) => x.rows), was.map((x) => x.rows));
+		assert.deepEqual(okOf({ results: after }), ['ok', 'ok'], JSON.stringify(after));
+		assert.deepEqual(after[1].rows.flat(), ['p']);
+		if (mode !== 'native') {
+			assert.deepEqual(Object.keys(tables(o)).sort(), ['#sequence', 'p']);
+			assert.deepEqual(tables(o).p, wasTables.p);
+			assert.notDeepEqual(catalog(o), before); // the last statement ran on this file
+		}
+		o.close();
+	});
+
+	test(`a refused DROP TABLE with a name twice writes nothing (${mode === 'native' ? 'native, temporary' : mode})`, { skip }, async () => {
+		const o = await open();
+		const [before, wasTables] = [catalog(o), tables(o)];
+		const made = mode === 'native' ? [...setup, 'CREATE TEMPORARY TABLE tt (x int)', 'INSERT INTO tt VALUES (7)'] : [];
+		const refused = mode === 'native' ? ['DROP TEMPORARY TABLE tt, TT', 'DROP TEMPORARY TABLE IF EXISTS tt, tt'] : [...TWICE, 'DROP TEMPORARY TABLE q, Q', 'DROP TEMPORARY TABLE IF EXISTS q, q'];
+		const after = mode === 'native' ? ['SELECT x FROM tt', 'DROP TEMPORARY TABLE tt'] : [];
+		const r = await run(o, [...made, ...refused, ...after], { mode });
+		assert.deepEqual(okOf(r), [...made.map(() => 'ok'), ...refused.map(() => 'no'), ...after.map(() => 'ok')], JSON.stringify(r.results));
+		if (after.length) assert.deepEqual(r.results.at(-2).rows.flat(), ['7']);
+		assert.deepEqual(catalog(o), before);
+		assert.deepEqual(tables(o), wasTables);
+		o.close();
+	});
+}
