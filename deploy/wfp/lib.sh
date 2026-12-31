@@ -1551,7 +1551,8 @@ build_a() {
   [ "${OPCACHE_A:-0}" = 1 ] || { echo "KIND=a builds primed only (OPCACHE_A=1, the default); OPCACHE_A=0 is deploy.sh's Docker path" >&2; return 2; }
   ( . "$WFP/../a-settings.sh" && a_settings_check a ) || return 2
   # #5226: the same derivation as build_dosql, so the build primes what the inputs check saw. A store also bundles WooCommerce
-  # (opcache-a.sh refuses WOO_ACTIVE=1 with WOO=0); a plain site keeps build.sh's default bundle.
+  # (opcache-a.sh refuses WOO_ACTIVE=1 with WOO=0). For a plain site WOO stays unset, and opcache-a.sh then passes
+  # WOO=0: the build has no WooCommerce.
   local woo; woo=$(woo_active_for_build) || return 2
   echo "OPcache priming: WOO_ACTIVE=$woo (explicit, or woocommerce in IMPORT_PLUGINS/PLUGINS)"
   ( cd "$APP"

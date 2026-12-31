@@ -44,6 +44,7 @@ WFP_SUBDOMAIN=
 terraform() {
   case "$1" in output) echo '{"admin_password":{"value":"fixture"},"spike_token":{"value":"fixture"}}' ;; esac
 }
+staged_cache_check() { :; }
 site_host() { echo "wp-$1.$2.workers.dev"; }
 gone() { ev "gone $1"; }; ns_gone() { :; }
 LIB

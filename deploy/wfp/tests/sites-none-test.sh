@@ -26,6 +26,7 @@ subdomain() { echo sub; }; render_outbound() { :; }; wrangler_deploy() { :; }
 purge_budget_present() { echo yes; }; render_purge_budget() { :; }; api_code() { echo 200; }
 render_dispatcher() { :; }; render_cacheprobe() { :; }; bindings_args() { for a in "$@"; do echo "$a"; done; }
 site_host() { echo "wp-$1.$2.workers.dev"; }
+staged_cache_check() { echo "CACHE_CHECK" >> "$WFP/calls"; [ "${CACHE_RC:-0}" = 0 ] || return "$CACHE_RC"; }
 LIB
 printf 'engine_build_check() { :; }\n' > "$T/app/engine.sh"
 printf '#!/bin/sh\necho "site $*" >> "$(dirname "$0")/calls"\n' > "$T/w/site.sh"
@@ -49,6 +50,11 @@ run
 ok "default: exit 0 (rc $RC)" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
 ok "default: site.sh up one, then two" "$([ "$(printf '%s\n' "$CALLS" | grep '^site ')" = "$(printf 'site up one\nsite up two')" ] && echo 1 || echo 0)"
 ok "default: terraform workspace select default still runs with sites (#1959)" "$(printf '%s\n' "$CALLS" | grep -q '^terraform workspace select default$' && echo 1 || echo 0)"
+ok "default: the staged OPcache is checked before the shared apply (#5225)" "$([ "$(printf '%s\n' "$CALLS" | grep -E '^(CACHE_CHECK|SHARED_APPLY)$')" = "$(printf 'CACHE_CHECK\nSHARED_APPLY')" ] && echo 1 || echo 0)"
+run CACHE_RC=2
+ok "a staged OPcache that is not usable: exit 2, no shared apply, no site (rc $RC)" "$([ "$RC" = 2 ] && ! printf '%s\n' "$CALLS" | grep -qE '^(SHARED_APPLY|site )' && grep -q 'REFUSED before any change' <<<"$OUT" && echo 1 || echo 0)"
+run SITES=none CACHE_RC=2
+ok "SITES=none: the staged OPcache is not checked, no site uploads it (rc $RC)" "$([ "$RC" = 0 ] && ! printf '%s\n' "$CALLS" | grep -q '^CACHE_CHECK' && echo 1 || echo 0)"
 run SITES=
 ok "SITES empty: the old default, one two" "$([ "$(printf '%s\n' "$CALLS" | grep -c '^site up')" = 2 ] && echo 1 || echo 0)"
 run SITES=none
