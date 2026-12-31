@@ -229,10 +229,24 @@ test('a connection without the list sends the same statements as the unpatched d
 	const sent = [];
 	for (const driver of ['unpatched', 'patched']) {
 		const o = openObject(':memory:');
-		const r = await run(o, statements, { mode: 'plain', driver });
+		const r = await run(alone(o), statements, { mode: 'plain', driver });
 		// The two reads of the 1553 check (pagefeather#5236) come before a dropped key: they change nothing.
 		const read = /^SELECT (table_name, constraint_name, column_name, referenced_table_name|index_name, column_name, non_unique)/;
-		sent.push(r.messages.filter((m) => !(driver === 'patched' && read.test(m.sql))).map((m) => stable(JSON.stringify(m))));
+		// And the probe of a referenced table (pagefeather#5230): its read, then read, OFF, read, ON.
+		const kept = [];
+		for (let i = 0; i < r.messages.length; i++) {
+			const m = r.messages[i];
+			if (driver === 'patched' && /^SELECT table_name FROM .*referential_constraints.*LIMIT 1$/.test(m.sql)) {
+				const next = r.messages.slice(i + 1, i + 5).map((x) => x.sql.trim());
+				if (next.join('|') === 'PRAGMA foreign_keys|PRAGMA foreign_keys = OFF|PRAGMA foreign_keys|PRAGMA foreign_keys = ON') i += 4;
+				continue;
+			}
+			// After a refused step the patched driver puts the setting back and the pinned one leaves it off, so from there
+			// on only one of them checks and turns it on. Neither message is compared.
+			if (m.sql === 'PRAGMA foreign_key_check' || m.sql === 'PRAGMA foreign_keys = ON') continue;
+			if (!(driver === 'patched' && read.test(m.sql))) kept.push(stable(JSON.stringify(m)));
+		}
+		sent.push(kept);
 		o.close();
 	}
 	assert.ok(sent[0].length > 200);
@@ -1599,7 +1613,8 @@ for (const mode of ['list', 'plain']) {
 			'CREATE TABLE b (id int PRIMARY KEY, a int, up int, FOREIGN KEY (a) REFERENCES a (id), FOREIGN KEY (up) REFERENCES b (id))',
 			'ALTER TABLE a ADD FOREIGN KEY (b) REFERENCES b (id)',
 			'INSERT INTO a VALUES (1, NULL)', 'INSERT INTO b VALUES (1, 1, NULL), (2, 1, 1)', 'UPDATE a SET b = 1',
-		], { mode });
+			// The circle needs a change of a referenced table, which not every database takes (pagefeather#5230).
+		], { mode: 'list' });
 		const r = await fkRun(o, ['DROP TABLE a, b', 'SELECT id, a, up FROM b ORDER BY id'], { mode });
 		assert.deepEqual([r.ok[0], r.results[1].rows], ['no', [['1', '1', null], ['2', '1', '1']]], JSON.stringify(r.results));
 		o.close();
@@ -2202,24 +2217,27 @@ const alone = (o) => {
 const needed = async (mode, setup) => {
 	const o = await seeded(setup);
 	if (mode === 'plain') alone(o);
+	// As D1: the foreign keys are on, and the setting cannot be changed.
+	if (mode === 'd1') o.d.exec('PRAGMA foreign_keys = ON; BEGIN');
 	return o;
 };
 const answer = (r) => (r.results[0].ok ? 'ok' : /\b\d{4}\b.*/.exec(r.results[0].error)?.[0] ?? r.results[0].error);
 const everything = (o) => ({ catalog: catalog(o), tables: tables(o), foreignKeys: foreignKeys(o) });
 const FK_NEEDS = (name) => `1553 Cannot drop index '${name}': needed in a foreign key constraint`;
 
-for (const mode of ['list', 'plain']) {
+for (const mode of ['list', 'plain', 'd1']) {
+	const as = mode === 'd1' ? 'plain' : mode;
 	test(`#5236 ${mode}: a key that a foreign key needs is not dropped, and nothing changes`, { skip }, async () => {
 		for (const rows of [['INSERT INTO t VALUES (1,1)', 'INSERT INTO kid VALUES (1,1)'], ['INSERT INTO t VALUES (1,1)']]) {
 			const o = await needed(mode, [...NEEDED, ...rows]);
 			const before = everything(o);
 			for (const [statement, name] of [['ALTER TABLE t DROP INDEX u', 'u'], ['DROP INDEX u ON t', 'u'], ['ALTER TABLE t DROP KEY U, ADD COLUMN z int', 'U'], ['ALTER TABLE kid DROP INDEX p', 'p'], ['DROP INDEX p ON kid', 'p'], ['ALTER TABLE t DROP INDEX u, ADD KEY u2 (v)', 'u']]) {
-				const r = await run(o, [statement], { mode });
+				const r = await run(o, [statement], { mode: as });
 				assert.equal(answer(r), FK_NEEDS(name), statement);
 				assert.deepEqual(everything(o), before, statement);
 			}
-			assert.match(answer(await run(o, ['INSERT INTO t (id,v) VALUES (2,1)'], { mode })), /UNIQUE/);
-			assert.match(answer(await run(o, ['INSERT INTO kid VALUES (2,5)'], { mode })), /FOREIGN KEY/);
+			assert.match(answer(await run(o, ['INSERT INTO t (id,v) VALUES (2,1)'], { mode: as })), /UNIQUE/);
+			assert.match(answer(await run(o, ['INSERT INTO kid VALUES (2,5)'], { mode: as })), /FOREIGN KEY/);
 			o.close();
 		}
 	});
@@ -2238,7 +2256,15 @@ for (const mode of ['list', 'plain']) {
 			const o = await needed(mode, [...NEEDED, ...extra, ...rows]);
 			const table = statement.includes('kid') ? 'kid' : 't';
 			const name = /DROP (?:INDEX|KEY) (\w+)/.exec(statement)[1];
-			assert.equal(answer(await run(o, [statement], { mode })), 'ok', statement);
+			// On D1 an ALTER TABLE of the referenced table is refused (pagefeather#5230).
+			if (mode === 'd1' && statement.startsWith('ALTER TABLE t ')) {
+				const before = everything(o);
+				assert.match(answer(await run(o, [statement], { mode: as })), /^1235 /, statement);
+				assert.deepEqual(everything(o), before, statement);
+				o.close();
+				continue;
+			}
+			assert.equal(answer(await run(o, [statement], { mode: as })), 'ok', statement);
 			assert.equal(o.d.prepare('SELECT COUNT(*) AS n FROM _wp_sqlite_mysql_information_schema_statistics WHERE table_name = ? AND index_name = ?').get(table, name).n, 0, statement);
 			assert.equal(o.d.prepare('SELECT COUNT(*) AS n FROM kid').get().n, 1, statement);
 			o.close();
@@ -2251,6 +2277,55 @@ test('#5236 plain: foreign keys are on again when the check after a rebuild fail
 	const o = alone(await seeded(['CREATE TABLE a (id int PRIMARY KEY, v int, KEY k (v))', 'CREATE TABLE b (p int, KEY p (p), CONSTRAINT b_fk FOREIGN KEY (p) REFERENCES a (v))']));
 	const r = await run(o, ['ALTER TABLE a ADD COLUMN z int'], { mode: 'plain' });
 	assert.match(String(r.results[0].error), /foreign key mismatch/);
+	assert.equal(o.d.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
+	o.close();
+});
+
+// pagefeather#5230: without a list, a rebuild of a parent is made only when the foreign keys can be turned off.
+const PARENT_ROW = ['CREATE TABLE parent (id int PRIMARY KEY, v int, n int, UNIQUE KEY u (v))', 'INSERT INTO parent VALUES (1,1,1)'];
+const POINTING = {
+	...Object.fromEntries([['cascade', ' ON DELETE CASCADE'], ['set null', ' ON DELETE SET NULL'], ['no action', '']].map(([name, action]) => [name,
+		[...PARENT_ROW, `CREATE TABLE child (id int PRIMARY KEY, pid int, KEY p (pid), CONSTRAINT child_fk FOREIGN KEY (pid) REFERENCES parent (id)${action})`, 'INSERT INTO child VALUES (1,1)']])),
+	self: ['CREATE TABLE parent (id int PRIMARY KEY, v int, n int, up int, UNIQUE KEY u (v), KEY up (up), CONSTRAINT parent_fk FOREIGN KEY (up) REFERENCES parent (id) ON DELETE CASCADE)', 'INSERT INTO parent VALUES (1,1,1,NULL), (2,2,2,1)'],
+};
+const REBUILDS = ['ALTER TABLE parent DROP INDEX u', 'ALTER TABLE parent MODIFY n bigint', 'ALTER TABLE parent ADD COLUMN c int', 'OPTIMIZE TABLE parent'];
+
+test('#5230 plain: where foreign keys stay on, a rebuild of a parent is refused and nothing changes', { skip, timeout: 120000 }, async () => {
+	for (const [name, setup] of Object.entries(POINTING)) {
+		for (const statement of REBUILDS) {
+			const o = await seeded(setup);
+			o.d.exec('PRAGMA foreign_keys = ON');
+			const before = everything(o);
+			// In an open transaction SQLite ignores the setting, as a database that always enforces its keys does.
+			o.d.exec('BEGIN');
+			const r = await run(o, [statement], { mode: 'plain' });
+			const said = JSON.stringify(r.results[0]);
+			assert.match(said, /1235 This version of MySQL doesn't yet support 'a table change of parent/, `${name}: ${statement}`);
+			assert.deepEqual(everything(o), before, `${name}: ${statement}`);
+			o.close();
+		}
+	}
+});
+
+test('#5230 plain: where foreign keys can be turned off, the rebuild is made and no row changes', { skip, timeout: 120000 }, async () => {
+	const rows = (o) => ['parent', 'child'].map((t) => (o.d.prepare('SELECT 1 FROM sqlite_master WHERE name = ?').get(t) ? o.d.prepare(`SELECT id, ${t === 'child' ? 'pid' : 'v'} FROM ${t} ORDER BY id`).all().map((r) => Object.values(r)) : null));
+	for (const [name, setup] of Object.entries(POINTING)) {
+		for (const statement of REBUILDS) {
+			const o = alone(await seeded(setup));
+			const before = rows(o);
+			const r = await run(o, [statement], { mode: 'plain' });
+			assert.equal(r.results[0].ok, true, `${name}: ${statement}: ${r.results[0].error}`);
+			assert.deepEqual(rows(o), before, `${name}: ${statement}`);
+			assert.equal(o.d.prepare('PRAGMA foreign_keys').get().foreign_keys, 1, `${name}: ${statement}`);
+			o.close();
+		}
+	}
+});
+
+test('#5230 plain: foreign keys are on again when a step of a rebuild fails', { skip }, async () => {
+	const o = alone(await seeded(['CREATE TABLE a (id int PRIMARY KEY, v int)', 'INSERT INTO a VALUES (1, NULL)']));
+	const r = await run(o, ['ALTER TABLE a MODIFY v int NOT NULL'], { mode: 'plain' });
+	assert.match(String(r.results[0].error), /NOT NULL/);
 	assert.equal(o.d.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
 	o.close();
 });

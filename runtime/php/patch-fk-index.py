@@ -4,7 +4,10 @@
 # The pinned driver removed the catalog rows first. The rebuild then failed in "PRAGMA foreign_key_check" with the key
 # gone and foreign keys off, and DROP INDEX ... ON answered ok. A key is needed when it serves a foreign key and no key
 # that the statement leaves or adds can serve it: a UNIQUE key on exactly the referenced columns, or, on the table of
-# the foreign key, a key that starts with its columns. It also puts foreign keys back on when the check itself fails.
+# the foreign key, a key that starts with its columns.
+#
+# pagefeather#5230: D1 ignores "PRAGMA foreign_keys = OFF", so a rebuild there would delete the rows that point at the
+# table. Where the setting does not hold, such a rebuild is refused. The setting goes back on every exit of a rebuild.
 #
 # It stops the build when an anchor does not match. It runs after patch-rename.py.
 import sys
@@ -12,9 +15,12 @@ import sys
 ALTER = "\t\t\t$this->validate_foreign_key_references( $node );\n"
 DROP = "\t\t$this->pf_keep( array( $this->unquote_sqlite_identifier( $this->translate( $table_ref ) ) ) );\n\t\t$this->information_schema_builder->record_drop_index( $node );\n"
 CHECK = "\t\t\t$this->execute_sqlite_query( 'PRAGMA foreign_key_check' );\n\t\t\t$this->execute_sqlite_query( 'PRAGMA foreign_keys = ON' );\n"
+REBUILD = "\t\t\t\t\t\t$this->recreate_table_from_information_schema( $table_is_temporary, $table_name );\n\t\t\t\t\t\t$errors = array();\n"
+PRIMARY = "\t\tif ( 'PRIMARY' === strtoupper( $pf_index ) ) {\n\t\t\t$this->pf_parent_rebuild( $this->unquote_sqlite_identifier( $this->translate( $table_ref ) ) ); // pagefeather#5230\n\t\t}\n"
+OFF = "\t\t\t$this->execute_sqlite_query( 'PRAGMA foreign_keys = OFF' );\n\t\t}\n\n\t\t// 2. Create a new table"
 BEFORE = "\t/** pagefeather#5188: the table of a RENAME, which must be in the current database. */\n"
 
-IN_ALTER = "\t\t\t$this->pf_fk_index_of_alter( $table_name, $node, $column_map ); // pagefeather#5236\n"
+IN_ALTER = """\t\t\t$this->pf_fk_index_of_alter( $table_name, $node, $column_map ); // pagefeather#5236\n\t\t\t$this->pf_parent_rebuild( $table_name ); // pagefeather#5230\n"""
 
 IN_DROP = """\t\t$pf_index = $this->unquote_sqlite_identifier( $this->translate( $drop_index->get_first_child_node( 'indexRef' ) ) );
 \t\t$this->pf_fk_index( // pagefeather#5236
@@ -23,14 +29,52 @@ IN_DROP = """\t\t$pf_index = $this->unquote_sqlite_identifier( $this->translate(
 \t\t);
 """
 
-IN_CHECK = """\t\t\ttry {
-\t\t\t\t$this->execute_sqlite_query( 'PRAGMA foreign_key_check' );
-\t\t\t} finally {
-\t\t\t\t$this->execute_sqlite_query( 'PRAGMA foreign_keys = ON' ); // pagefeather#5236
+IN_OFF = """\t\t\t$this->execute_sqlite_query( 'PRAGMA foreign_keys = OFF' );
+\t\t}
+\t\ttry { // pagefeather#5230: the setting goes back on every exit
+
+\t\t// 2. Create a new table"""
+
+IN_CHECK = """\t\t\t$this->execute_sqlite_query( 'PRAGMA foreign_key_check' );
+\t\t}
+\t\t} finally {
+\t\t\tif ( 1 === (int) $pragma_foreign_keys ) {
+\t\t\t\t$this->execute_sqlite_query( 'PRAGMA foreign_keys = ON' );
 \t\t\t}
 """
 
-METHODS = """\t/** pagefeather#5236: the keys that an ALTER TABLE drops and adds, for pf_fk_index(). */
+METHODS = """\t/**
+\t * pagefeather#5230: a rebuild drops the old table. When foreign keys cannot be turned off for that, SQLite deletes or
+\t * changes the rows of the tables that point to it, so the statement is refused before the first write. With a list
+\t * (the Durable Object) the object turns them off itself.
+\t */
+\tprivate function pf_parent_rebuild( string $table ): void {
+\t\tif ( $this->pf_takes_list() || $this->information_schema_builder->temporary_table_exists( $table ) ) {
+\t\t\treturn;
+\t\t}
+\t\t$parent = $this->execute_sqlite_query(
+\t\t\tsprintf(
+\t\t\t\t'SELECT table_name FROM %s WHERE constraint_schema = ? AND referenced_table_name = ? COLLATE NOCASE LIMIT 1',
+\t\t\t\t$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'referential_constraints' ) )
+\t\t\t),
+\t\t\tarray( WP_SQLite_Information_Schema_Builder::SAVED_DATABASE_NAME, $table )
+\t\t)->fetchColumn();
+\t\tif ( false === $parent || null === $parent || ! $this->execute_sqlite_query( 'PRAGMA foreign_keys' )->fetchColumn() ) {
+\t\t\treturn;
+\t\t}
+\t\t// Ask the database, not the backend's name: SQLite ignores the setting inside a transaction.
+\t\t$this->execute_sqlite_query( 'PRAGMA foreign_keys = OFF' );
+\t\t$held = $this->execute_sqlite_query( 'PRAGMA foreign_keys' )->fetchColumn();
+\t\t$this->execute_sqlite_query( 'PRAGMA foreign_keys = ON' );
+\t\tif ( $held ) {
+\t\t\t// A key of the table on itself cannot be dropped first: that is a change of the same table.
+\t\t\t$why     = 0 === strcasecmp( $parent, $table ) ? 'which has a foreign key to itself' : "which a foreign key of $parent points to; drop that foreign key first";
+\t\t\t$message = "This version of MySQL doesn't yet support 'a table change of $table, $why'";
+\t\t\tthrow $this->new_driver_exception( "SQLSTATE[42000]: Syntax error or access violation: 1235 $message", '42000', null, array( '42000', 1235, $message ) );
+\t\t}
+\t}
+
+\t/** pagefeather#5236: the keys that an ALTER TABLE drops and adds, for pf_fk_index(). */
 \tprivate function pf_fk_index_of_alter( string $table, WP_Parser_Node $node, array $column_map ): void {
 \t\t$drops = array(); // lower case name => name
 \t\t$gone  = array(); // foreign keys that the statement drops
@@ -169,7 +213,7 @@ METHODS = """\t/** pagefeather#5236: the keys that an ALTER TABLE drops and adds
 
 
 def patch(source):
-    for old, new in [(ALTER, ALTER + IN_ALTER), (DROP, IN_DROP + DROP), (CHECK, IN_CHECK), (BEFORE, METHODS + BEFORE)]:
+    for old, new in [(ALTER, ALTER + IN_ALTER), (DROP, IN_DROP + PRIMARY + DROP), (REBUILD, "\t\t\t\t\t\t$this->pf_parent_rebuild( $table_name ); // pagefeather#5230\n" + REBUILD), (OFF, IN_OFF), (CHECK, IN_CHECK), (BEFORE, METHODS + BEFORE)]:
         if source.count(old) != 1:
             sys.exit("patch-fk-index: anchor not found once: " + old.strip().splitlines()[0])
         source = source.replace(old, new)

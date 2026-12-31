@@ -713,12 +713,26 @@ These upsert forms always answer 1 affected row, also when no value changes. A d
 
 The last form runs up to two statements for one call. If other requests change the row between them, the driver tries three times and then fails. On a failure the other assignments of the statement can be saved, so a rate limit counter can count an attempt that the caller refuses.
 
+## Foreign keys and table changes (#5230, #5236)
+
+**A key that a foreign key needs cannot be dropped, on every database option.** `ALTER TABLE ... DROP INDEX`, `DROP PRIMARY KEY` and `DROP INDEX ... ON` answer error 1553, as MySQL does, before anything changes. A drop is made when another key can serve the foreign key: a `UNIQUE` key on the same columns for the referenced table, or a key that starts with the same columns for the table that has the foreign key. You can also drop the foreign key in the same `ALTER TABLE`.
+
+**On D1, a table that a foreign key points to cannot be changed.** A table change copies the table and drops the old one. D1 ignores `PRAGMA foreign_keys = OFF`, so that drop would delete or change the rows that point to the table (measured on hosted D1 on 2026-12-31). The driver reads the setting back, and where it did not change, it answers error 1235 before anything changes. This covers `ALTER TABLE`, `ADD INDEX` and `DROP INDEX` in it, for every `ON DELETE` action, also when no row points to the table. `OPTIMIZE TABLE` reports the same error in its result row.
+
+- Drop the foreign key first, and add it again after the change.
+- A table with a foreign key to itself cannot be changed this way, because dropping that key is a change of the same table.
+- `CREATE INDEX` and `DROP INDEX ... ON` do not copy the table and still work.
+- A table that has a foreign key, and that no key points to, can be changed.
+- WordPress core and WooCommerce 11.4.2 create no foreign key.
+
+Bunny Database and Deno turn the setting off, so these changes work there and keep the rows (Bunny Database measured on 2026-12-31). The built-in database (b-dosql) is described in the next section.
+
 ## A table change on the built-in database (#4863, #5149)
 
 On b-dosql the driver changes a table as a copy, a drop and a rename. These writes, and the writes of `CREATE TABLE`, `DROP TABLE` and index changes, run in one transaction. A PHP error or a refused statement leaves the table and its rows as they were. A rebuild also keeps the rows of tables that point to the table with a foreign key.
 
 What this does not cover:
-- The D1 and Bunny Database options, and Deno. They run each statement alone, as before. A stop between two statements can leave a site without the table, and on a parent of a foreign key a rebuild can delete or refuse as before.
+- The D1 and Bunny Database options, and Deno. They run each statement alone, as before. A stop between two statements can leave a site without the table. For a parent of a foreign key see the next section.
 - The driver's own record of the columns and indexes, without the request frame. The record is written before the table. In a web request on b-dosql with `REQUEST_FRAMES` on, a change that starts through `$wpdb` commits together with that record, and a refused or stopped change undoes it. It can still be left with a column or an index that the table does not have, and later changes of that table can then fail:
   - in a WP-CLI command, with `REQUEST_FRAMES` off, or for a statement that does not pass the `$wpdb` query filter, when PHP stops during the change;
   - when the undo itself fails (the Workers Log line `ddl-undo-failed`).
