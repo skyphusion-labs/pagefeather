@@ -383,9 +383,17 @@ function shortHash(text) {
 // A signature of sqlite_master (entries, the length of their SQL, and which table each one is on): any DDL changes it.
 // The names are in it because a rename to a name of the same length changes neither count (pagefeather#5188). PRAGMA
 // schema_version would be the direct way, but the object's SQLite refuses it (SQLITE_AUTH).
+// The names are joined here: as one value from SQL, a large schema is over the value limit (SQLITE_TOOBIG).
 function schemaSig(db) {
-	const r = db.exec('SELECT COUNT(*) AS n, TOTAL(LENGTH(sql)) AS l, GROUP_CONCAT(name || char(1) || tbl_name, char(2)) AS o FROM sqlite_master').one();
-	return r.n + ':' + r.l + ':' + r.o;
+	let n = 0;
+	let l = 0;
+	let o = '';
+	for (const [name, table, length] of db.exec('SELECT name, tbl_name, LENGTH(sql) FROM sqlite_master').raw()) {
+		n++;
+		l += length || 0;
+		o += name + '\u0001' + table + '\u0002';
+	}
+	return n + ':' + l + ':' + o;
 }
 // #684 (measure only): each undo row records the request it was WRITTEN under (_wp_undo.req, copied by the
 // triggers from _wp_undo_state.req, which holds the request now writing), so a recovery can name a row
