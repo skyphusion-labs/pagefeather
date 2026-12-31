@@ -431,13 +431,30 @@ BUILDER_METHOD = r"""	/**
 		// First the new names that were written go back to the temporary ones: in a swap, a new name is another old one.
 		// An index whose temporary name still has its rows did not take the new name, which is then not its own.
 		foreach ( array_reverse( $ends ) as list( $via, $to, $non_unique, , $started ) ) {
-			if ( $started && ! $this->connection->query( 'SELECT COUNT(*) FROM ' . $statistics . ' WHERE table_schema = ? AND table_name = ? AND index_name = ?', array( self::SAVED_DATABASE_NAME, $table_name, $via ) )->fetchColumn() ) {
+			if ( $started && $this->pf_has_left( $statistics, $table_name, $via ) ) {
 				$this->pf_move_back( $table_is_temporary, $table_name, $to, $via, $non_unique );
 			}
 		}
 		foreach ( $ends as list( $via, , $non_unique, $from ) ) {
 			$this->pf_move_back( $table_is_temporary, $table_name, $via, $from, $non_unique );
 		}
+	}
+
+	/**
+	 * pagefeather#5188: whether no row has the temporary name any more. A lost read is tried once more. When it is lost
+	 * again, the answer is no: the undo goes on, and does not move a name that may not be this index's.
+	 */
+	private function pf_has_left( string $statistics, string $table_name, string $via ): bool {
+		for ( $try = 1; $try <= 2; $try++ ) {
+			try {
+				return ! $this->connection->query( 'SELECT COUNT(*) FROM ' . $statistics . ' WHERE table_schema = ? AND table_name = ? AND index_name = ?', array( self::SAVED_DATABASE_NAME, $table_name, $via ) )->fetchColumn();
+			} catch ( Throwable $e ) {
+				if ( 2 === $try ) {
+					error_log( 'pf-rename: the name of an index was not read: ' . $e->getMessage() );
+				}
+			}
+		}
+		return false;
 	}
 
 	/** pagefeather#5188: one move of the undo. A write that was lost is tried once more. */

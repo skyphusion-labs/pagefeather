@@ -49,16 +49,17 @@ before(() => {
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
-// A database file with the object's sql.exec and storage shapes. onWrite sees each statement that is not a read and may throw.
+// A database file with the object's sql.exec and storage shapes. onWrite sees each statement that is not a read, onRead
+// each read; both may throw.
 function openObject(file) {
 	const d = new DatabaseSync(file, { limits: { sqlLength: 100000 } }); // the object refuses a longer statement
-	const o = { d, onWrite: null, onSync: null, syncs: 0, resets: [] };
+	const o = { d, onWrite: null, onRead: null, onSync: null, syncs: 0, resets: [] };
 	const commit = () => { if (d.isTransaction) d.exec('COMMIT'); };
 	const exec = (sql, ...params) => {
 		if (!/^\s*(SELECT|PRAGMA)\b/i.test(sql)) {
 			if (!d.isTransaction) d.exec('BEGIN');
 			if (o.onWrite) o.onWrite(sql);
-		}
+		} else if (o.onRead) o.onRead(sql);
 		const st = d.prepare(sql);
 		const cols = st.columns().map((c) => c.name);
 		let rows = [];
@@ -1958,6 +1959,24 @@ for (const mode of ['list', 'plain']) {
 			o.onWrite = null;
 			assert.deepEqual(r.ok, ['no'], part);
 			assert.deepEqual(indexRows(o), was, part);
+			o.close();
+		}
+	});
+
+	test(`pagefeather#5188: a lost read of the undo stops neither the undo nor the first error (${mode})`, { skip }, async () => {
+		for (const lost of [1, 2]) {
+			const o = await seeded(SETUP);
+			await fkRun(o, ['CREATE TABLE t (id int PRIMARY KEY, up int, v int, UNIQUE KEY u (v), UNIQUE KEY k (up))'], { mode });
+			const was = indexRows(o);
+			let [updates, reads] = [0, 0];
+			// Two writes move the swap aside; the fourth is the second new name.
+			o.onWrite = (sql) => { if (/^\s*UPDATE\s+\S*information_schema_statistics\b/.test(sql) && ++updates === 4) throw new Error('Network connection lost.'); };
+			o.onRead = (sql) => { if (updates >= 4 && /SELECT COUNT\(\*\) FROM \S*information_schema_statistics\b/.test(sql) && ++reads <= lost) throw new Error('the read was lost'); };
+			const r = await fkRun(o, ['ALTER TABLE t RENAME INDEX k TO u, RENAME INDEX u TO k'], { mode });
+			[o.onWrite, o.onRead] = [null, null];
+			assert.match(errorOf(r, 0), /Network connection lost/, String(lost));
+			assert.ok(reads >= lost, `${reads} reads`);
+			assert.deepEqual(indexRows(o), was, String(lost));
 			o.close();
 		}
 	});
