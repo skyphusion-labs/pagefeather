@@ -764,6 +764,18 @@ The driver refuses `CREATE TABLE` with a column such as `pid int PRIMARY KEY REF
 
 `RENAME TABLE`, `ALTER TABLE ... RENAME TO` and `RENAME INDEX` work. A foreign key or `CHECK` name that was generated, such as `t_ibfk_1`, follows the table, as in MySQL. These are refused and change nothing: `ALTER TABLE ... RENAME TO` with another change in the same statement (use two statements), a rename into another database, and `RENAME INDEX` of the primary key. On the D1 and Bunny Database options, and on Deno, `RENAME INDEX` with another kind of change in the same statement is refused too (error 1235; use two statements), while several `RENAME INDEX` clauses alone work. There a rename runs one statement at a time: a stop between two of them, or a refusal that cannot be seen before the first write (for example a view on a missing table), can leave it half done. After a failed `CREATE INDEX` of such a rename, the index can be missing until the next `ALTER TABLE` of the table. The same modes can lose the connection in the short time after the last catalog write of a rename. The statement is refused, but the catalog has the new name and SQLite the old one. After such an error on an index rename, a second index-only statement can act on the wrong index, and a `UNIQUE` key can be missing. Run an `ALTER TABLE` that changes a column before another index statement: it makes the indexes again. If a duplicate is stored by then, `ADD COLUMN` adds the column but fails with a `UNIQUE` error: remove the duplicate, then use `MODIFY` on a column. After such an error on a table rename, no `ALTER TABLE` or `RENAME` repairs it. The rows are still under the old name: copy them out with `SELECT`, or restore a backup. After you change the table prefix with a rename, also set `WP_TABLE_PREFIX` in the deployment.
 
+## Keys written in a column definition (#5243)
+
+`UNIQUE KEY` on a column is `UNIQUE`, `KEY` on a column is the primary key, and a second primary key answers error 1068, as in MySQL. `SERIAL` makes its unique key.
+
+A table made before this repair keeps the keys that were recorded. Nothing changes it. Read `SHOW INDEX FROM` the table:
+
+- If `UNIQUE KEY` made a column the primary key, run `ALTER TABLE t DROP PRIMARY KEY, ADD UNIQUE KEY v (v)`. The column stays `NOT NULL` until you `MODIFY` it.
+- If a `SERIAL` column has no key, add it with `ALTER TABLE t ADD UNIQUE KEY id (id)`.
+- A table with a one-column primary key, and an `AUTO_INCREMENT` column that is a different column, can hold the same primary key two times. The next `ALTER TABLE` makes the key and fails if it finds such rows. Remove them first.
+
+A second unique key on the same column from a column definition is still refused (MySQL adds it under the name `v_2`). This also refuses `MODIFY v int UNIQUE` on a column that is unique now, with or without `DROP INDEX v` in the same statement. `SERIAL DEFAULT VALUE` is refused.
+
 ## A lost write on the built-in database is a whole request (#3177)
 
 On b-dosql PHP runs one unit of work at a time per site, so two requests never interleave their writes. When the isolate is reset in the middle of a request, the next isolate undoes that request's open frame. The client gets an HTTP 500 with `x-write-loss` when the gateway detects a lost write.
