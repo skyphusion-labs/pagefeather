@@ -46,6 +46,7 @@ before(() => {
 	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-column-order'), 0, 'the column order patch applies too');
 	assert.equal(patch(join(drivers.patched, engineFile), 'patch-drop-self-ref'), 0, 'the drop patch applies too');
 	assert.equal(patch(join(drivers.patched, engineFile), 'patch-rename'), 0, 'the rename patch applies too');
+	assert.equal(patch(join(drivers.patched, engineFile), 'patch-fk-index'), 0, 'the foreign key index patch applies too');
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
@@ -228,8 +229,25 @@ test('a connection without the list sends the same statements as the unpatched d
 	const sent = [];
 	for (const driver of ['unpatched', 'patched']) {
 		const o = openObject(':memory:');
-		const r = await run(o, statements, { mode: 'plain', driver });
-		sent.push(r.messages.map((m) => stable(JSON.stringify(m))));
+		const r = await run(alone(o), statements, { mode: 'plain', driver });
+		// The reads of the 1553 check (pagefeather#5236) come before a dropped key: they change nothing.
+		const read = /^SELECT (table_name, constraint_name, column_name, referenced_table_name|column_name, character_maximum_length|index_name, column_name, non_unique)/;
+		// And the probes of a referenced table (pagefeather#5230): the catalog, then SQLite's keys, then for a parent read, OFF, read, ON.
+		const probe = /^SELECT r\.table_name FROM .*referential_constraints.*LIMIT 1$|^SELECT m\.name, f\."table" FROM sqlite_master/;
+		const kept = [];
+		for (let i = 0; i < r.messages.length; i++) {
+			const m = r.messages[i];
+			if (driver === 'patched' && probe.test(m.sql)) {
+				const next = r.messages.slice(i + 1, i + 5).map((x) => x.sql.trim());
+				if (next.join('|') === 'PRAGMA foreign_keys|PRAGMA foreign_keys = OFF|PRAGMA foreign_keys|PRAGMA foreign_keys = ON') i += 4;
+				continue;
+			}
+			// After a refused step the patched driver puts the setting back and the pinned one leaves it off, so from there
+			// on only one of them checks and turns it on. Neither message is compared.
+			if (m.sql === 'PRAGMA foreign_key_check' || m.sql === 'PRAGMA foreign_keys = ON') continue;
+			if (!(driver === 'patched' && read.test(m.sql))) kept.push(stable(JSON.stringify(m)));
+		}
+		sent.push(kept);
 		o.close();
 	}
 	assert.ok(sent[0].length > 200);
@@ -1596,7 +1614,8 @@ for (const mode of ['list', 'plain']) {
 			'CREATE TABLE b (id int PRIMARY KEY, a int, up int, FOREIGN KEY (a) REFERENCES a (id), FOREIGN KEY (up) REFERENCES b (id))',
 			'ALTER TABLE a ADD FOREIGN KEY (b) REFERENCES b (id)',
 			'INSERT INTO a VALUES (1, NULL)', 'INSERT INTO b VALUES (1, 1, NULL), (2, 1, 1)', 'UPDATE a SET b = 1',
-		], { mode });
+			// The circle needs a change of a referenced table, which not every database takes (pagefeather#5230).
+		], { mode: 'list' });
 		const r = await fkRun(o, ['DROP TABLE a, b', 'SELECT id, a, up FROM b ORDER BY id'], { mode });
 		assert.deepEqual([r.ok[0], r.results[1].rows], ['no', [['1', '1', null], ['2', '1', '1']]], JSON.stringify(r.results));
 		o.close();
@@ -2177,3 +2196,386 @@ for (const mode of ['list', 'plain']) {
 		o.close();
 	});
 }
+
+// pagefeather#5236: MySQL 8.4 refuses these with 1553 and keeps the key.
+const NEEDED = [
+	'CREATE TABLE t (id int PRIMARY KEY, v int, UNIQUE KEY u (v), KEY k (v))',
+	'CREATE TABLE kid (id int, p int, KEY p (p), CONSTRAINT kid_fk FOREIGN KEY (p) REFERENCES t (v))',
+];
+// Each statement is one transaction of its own, as D1 and Bunny Database run them.
+const alone = (o) => {
+	o.db.exec = (sql, ...params) => {
+		const statement = o.d.prepare(sql);
+		const columns = statement.columns().map((c) => c.name);
+		let rows = [], changes = 0;
+		if (columns.length) { statement.setReturnArrays(true); rows = statement.all(...params); } else changes = Number(statement.run(...params).changes);
+		return { columnNames: columns, rowsRead: rows.length, rowsWritten: changes, raw: () => rows[Symbol.iterator](), toArray: () => rows.map((r) => Object.fromEntries(columns.map((c, i) => [c, r[i]]))), one: () => Object.fromEntries(columns.map((c, i) => [c, rows[0][i]])) };
+	};
+	o.storage.sync = async () => {};
+	o.d.exec('PRAGMA foreign_keys = ON');
+	return o;
+};
+const needed = async (mode, setup) => {
+	const o = await seeded(setup);
+	if (mode === 'plain') alone(o);
+	// As D1: the foreign keys are on, and the setting cannot be changed.
+	if (mode === 'd1') o.d.exec('PRAGMA foreign_keys = ON; BEGIN');
+	return o;
+};
+const answer = (r) => (r.results[0].ok ? 'ok' : /\b\d{4}\b.*/.exec(r.results[0].error)?.[0] ?? r.results[0].error);
+const everything = (o) => ({ catalog: catalog(o), tables: tables(o), foreignKeys: foreignKeys(o) });
+const FK_NEEDS = (name) => `1553 Cannot drop index '${name}': needed in a foreign key constraint`;
+
+for (const mode of ['list', 'plain', 'd1']) {
+	const as = mode === 'd1' ? 'plain' : mode;
+	test(`#5236 ${mode}: a key that a foreign key needs is not dropped, and nothing changes`, { skip }, async () => {
+		for (const rows of [['INSERT INTO t VALUES (1,1)', 'INSERT INTO kid VALUES (1,1)'], ['INSERT INTO t VALUES (1,1)']]) {
+			const o = await needed(mode, [...NEEDED, ...rows]);
+			const before = everything(o);
+			for (const [statement, name] of [['ALTER TABLE t DROP INDEX u', 'u'], ['DROP INDEX u ON t', 'u'], ['ALTER TABLE t DROP KEY U, ADD COLUMN z int', 'U'], ['ALTER TABLE kid DROP INDEX p', 'p'], ['DROP INDEX p ON kid', 'p'], ['ALTER TABLE t DROP INDEX u, ADD KEY u2 (v)', 'u']]) {
+				const r = await run(o, [statement], { mode: as });
+				assert.equal(answer(r), FK_NEEDS(name), statement);
+				assert.deepEqual(everything(o), before, statement);
+			}
+			assert.match(answer(await run(o, ['INSERT INTO t (id,v) VALUES (2,1)'], { mode: as })), /UNIQUE/);
+			assert.match(answer(await run(o, ['INSERT INTO kid VALUES (2,5)'], { mode: as })), /FOREIGN KEY/);
+			o.close();
+		}
+	});
+
+	test(`#5236 ${mode}: the drop is made when another key serves the foreign key, or none is left to serve`, { skip }, async () => {
+		const rows = ['INSERT INTO t VALUES (1,1)', 'INSERT INTO kid VALUES (1,1)'];
+		for (const [extra, statement] of [
+			[[], 'ALTER TABLE t DROP INDEX k'],
+			[[], 'DROP INDEX k ON t'],
+			[['CREATE UNIQUE INDEX u2 ON t (v)'], 'ALTER TABLE t DROP INDEX u'],
+			[['CREATE UNIQUE INDEX u2 ON t (v)'], 'DROP INDEX u ON t'],
+			[[], 'ALTER TABLE t DROP INDEX u, ADD UNIQUE KEY u2 (v)'],
+			[['CREATE INDEX p2 ON kid (p, id)'], 'ALTER TABLE kid DROP INDEX p'],
+			[[], 'ALTER TABLE kid DROP INDEX p, DROP FOREIGN KEY kid_fk'],
+		]) {
+			const o = await needed(mode, [...NEEDED, ...extra, ...rows]);
+			const table = statement.includes('kid') ? 'kid' : 't';
+			const name = /DROP (?:INDEX|KEY) (\w+)/.exec(statement)[1];
+			// On D1 an ALTER TABLE of the referenced table is refused (pagefeather#5230).
+			if (mode === 'd1' && statement.startsWith('ALTER TABLE t ')) {
+				const before = everything(o);
+				assert.match(answer(await run(o, [statement], { mode: as })), /^1235 /, statement);
+				assert.deepEqual(everything(o), before, statement);
+				o.close();
+				continue;
+			}
+			assert.equal(answer(await run(o, [statement], { mode: as })), 'ok', statement);
+			assert.equal(o.d.prepare('SELECT COUNT(*) AS n FROM _wp_sqlite_mysql_information_schema_statistics WHERE table_name = ? AND index_name = ?').get(table, name).n, 0, statement);
+			assert.equal(o.d.prepare('SELECT COUNT(*) AS n FROM kid').get().n, 1, statement);
+			o.close();
+		}
+	});
+}
+
+test('#5236 plain: foreign keys are on again when the check after a rebuild fails', { skip }, async () => {
+	// SQLite cannot check a key on a column with no unique index: the check of the rebuild fails.
+	const o = alone(await seeded(['CREATE TABLE a (id int PRIMARY KEY, v int, KEY k (v))', 'CREATE TABLE b (p int, KEY p (p), CONSTRAINT b_fk FOREIGN KEY (p) REFERENCES a (v))']));
+	const r = await run(o, ['ALTER TABLE a ADD COLUMN z int'], { mode: 'plain' });
+	assert.match(String(r.results[0].error), /foreign key mismatch/);
+	assert.equal(o.d.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
+	o.close();
+});
+
+// pagefeather#5230: without a list, a rebuild of a parent is made only when the foreign keys can be turned off.
+const PARENT_ROW = ['CREATE TABLE parent (id int PRIMARY KEY, v int, n int, UNIQUE KEY u (v))', 'INSERT INTO parent VALUES (1,1,1)'];
+const POINTING = {
+	...Object.fromEntries([['cascade', ' ON DELETE CASCADE'], ['set null', ' ON DELETE SET NULL'], ['no action', '']].map(([name, action]) => [name,
+		[...PARENT_ROW, `CREATE TABLE child (id int PRIMARY KEY, pid int, KEY p (pid), CONSTRAINT child_fk FOREIGN KEY (pid) REFERENCES parent (id)${action})`, 'INSERT INTO child VALUES (1,1)']])),
+	self: ['CREATE TABLE parent (id int PRIMARY KEY, v int, n int, up int, UNIQUE KEY u (v), KEY up (up), CONSTRAINT parent_fk FOREIGN KEY (up) REFERENCES parent (id) ON DELETE CASCADE)', 'INSERT INTO parent VALUES (1,1,1,NULL), (2,2,2,1)'],
+};
+const REBUILDS = ['ALTER TABLE parent DROP INDEX u', 'ALTER TABLE parent MODIFY n bigint', 'ALTER TABLE parent ADD COLUMN c int', 'OPTIMIZE TABLE parent'];
+
+test('#5230 plain: where foreign keys stay on, a rebuild of a parent is refused and nothing changes', { skip, timeout: 120000 }, async () => {
+	for (const [name, setup] of Object.entries(POINTING)) {
+		for (const statement of REBUILDS) {
+			const o = await seeded(setup);
+			o.d.exec('PRAGMA foreign_keys = ON');
+			const before = everything(o);
+			// In an open transaction SQLite ignores the setting, as a database that always enforces its keys does.
+			o.d.exec('BEGIN');
+			const r = await run(o, [statement], { mode: 'plain' });
+			const said = JSON.stringify(r.results[0]);
+			assert.match(said, /1235 This version of MySQL doesn't yet support 'a table change of parent/, `${name}: ${statement}`);
+			assert.deepEqual(everything(o), before, `${name}: ${statement}`);
+			o.close();
+		}
+	}
+});
+
+test('#5230 plain: where foreign keys can be turned off, the rebuild is made and no row changes', { skip, timeout: 120000 }, async () => {
+	const rows = (o) => ['parent', 'child'].map((t) => (o.d.prepare('SELECT 1 FROM sqlite_master WHERE name = ?').get(t) ? o.d.prepare(`SELECT id, ${t === 'child' ? 'pid' : 'v'} FROM ${t} ORDER BY id`).all().map((r) => Object.values(r)) : null));
+	for (const [name, setup] of Object.entries(POINTING)) {
+		for (const statement of REBUILDS) {
+			const o = alone(await seeded(setup));
+			const before = rows(o);
+			const r = await run(o, [statement], { mode: 'plain' });
+			assert.equal(r.results[0].ok, true, `${name}: ${statement}: ${r.results[0].error}`);
+			assert.deepEqual(rows(o), before, `${name}: ${statement}`);
+			assert.equal(o.d.prepare('PRAGMA foreign_keys').get().foreign_keys, 1, `${name}: ${statement}`);
+			o.close();
+		}
+	}
+});
+
+test('#5230 plain: foreign keys are on again when a step of a rebuild fails', { skip }, async () => {
+	const o = alone(await seeded(['CREATE TABLE a (id int PRIMARY KEY, v int)', 'INSERT INTO a VALUES (1, NULL)']));
+	const r = await run(o, ['ALTER TABLE a MODIFY v int NOT NULL'], { mode: 'plain' });
+	assert.match(String(r.results[0].error), /NOT NULL/);
+	assert.equal(o.d.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
+	o.close();
+});
+
+// pagefeather#5230: a key that the statement adds, or that only SQLite still has, makes a parent too.
+const P_ROWS = ['CREATE TABLE p (id int PRIMARY KEY, up int, n int, KEY up (up))', 'INSERT INTO p VALUES (1,NULL,1), (2,1,2)'];
+const refusesThe = async (o, statement, mode = 'plain') => {
+	const before = everything(o);
+	assert.match(answer(await run(o, [statement], { mode })), /^1235 /, statement);
+	assert.deepEqual(everything(o), before, statement);
+};
+const makes = async (o, statement, mode = 'plain') => assert.equal(answer(await run(o, [statement], { mode })), 'ok', statement);
+
+test('#5230 D1: a foreign key from a table to itself that the statement adds is refused', { skip }, async () => {
+	for (const statement of [
+		'ALTER TABLE p ADD CONSTRAINT s FOREIGN KEY (up) REFERENCES p (id) ON DELETE CASCADE',
+		'ALTER TABLE wp.p ADD FOREIGN KEY (up) REFERENCES P (id) ON DELETE SET NULL',
+		'ALTER TABLE p ADD COLUMN z int, ADD FOREIGN KEY (up) REFERENCES wp.p (id)',
+		'ALTER TABLE p ADD FOREIGN KEY (up) REFERENCES WP.p (id)',
+	]) {
+		const o = await needed('d1', P_ROWS);
+		await refusesThe(o, statement);
+		o.close();
+	}
+	// A REFERENCES on a column makes no key.
+	for (const statement of ['ALTER TABLE p ADD COLUMN z int REFERENCES p (id)', 'ALTER TABLE p ADD (z int REFERENCES WP.p (id))']) {
+		const k = await needed('d1', P_ROWS);
+		await makes(k, statement);
+		k.close();
+	}
+	// A key to another table makes a child, not a parent.
+	const o = await needed('d1', [...P_ROWS, 'CREATE TABLE q (id int PRIMARY KEY)', 'INSERT INTO q VALUES (1), (2)']);
+	await makes(o, 'ALTER TABLE p ADD FOREIGN KEY (up) REFERENCES q (id)');
+	o.close();
+});
+
+test('#5230 D1: a key that SQLite has and the catalog has lost still makes its parent one', { skip }, async () => {
+	const o = await needed('d1', ['CREATE TABLE p (id int PRIMARY KEY)', 'CREATE TABLE ch (id int, n int, pid int, KEY pid (pid), CONSTRAINT f FOREIGN KEY (pid) REFERENCES p (id) ON DELETE CASCADE)',
+		'CREATE TABLE other (id int PRIMARY KEY)', 'INSERT INTO p VALUES (1)', 'INSERT INTO ch VALUES (1, NULL, 1)']);
+	o.d.exec("DELETE FROM _wp_sqlite_mysql_information_schema_referential_constraints WHERE table_name = 'ch'");
+	await refusesThe(o, 'ALTER TABLE P ADD COLUMN z int');
+	await makes(o, 'ALTER TABLE other ADD COLUMN z int');
+	assert.equal(o.d.prepare('SELECT COUNT(*) AS n FROM ch').get().n, 1);
+	o.close();
+});
+
+test('#5230 D1: DROP INDEX `PRIMARY` of a referenced table is refused, and DROP PRIMARY KEY answers 1553', { skip }, async () => {
+	const setup = ['CREATE TABLE p (id int, u int NOT NULL, PRIMARY KEY (id), UNIQUE KEY id2 (id))', 'CREATE TABLE c (pid int, KEY pid (pid), FOREIGN KEY (pid) REFERENCES p (id) ON DELETE CASCADE)', 'INSERT INTO p VALUES (1,1)', 'INSERT INTO c VALUES (1)'];
+	const o = await needed('d1', setup);
+	await refusesThe(o, 'DROP INDEX `PRIMARY` ON p');
+	o.close();
+	const k = await needed('d1', setup.map((s) => s.replace(', UNIQUE KEY id2 (id)', '')));
+	const before = everything(k);
+	assert.equal(answer(await run(k, ['ALTER TABLE p DROP PRIMARY KEY'], { mode: 'plain' })), FK_NEEDS('PRIMARY'));
+	assert.deepEqual(everything(k), before);
+	k.close();
+});
+
+test('#5230 D1: DISABLE KEYS and ENABLE KEYS of a referenced table change nothing', { skip }, async () => {
+	const o = await needed('d1', POINTING.cascade);
+	const before = everything(o);
+	for (const statement of ['ALTER TABLE parent DISABLE KEYS', 'ALTER TABLE parent ENABLE KEYS', 'ALTER TABLE parent DISABLE KEYS, ENABLE KEYS']) await makes(o, statement);
+	assert.deepEqual(everything(o), before);
+	await refusesThe(o, 'ALTER TABLE parent DISABLE KEYS, ADD COLUMN z int');
+	o.close();
+});
+
+for (const mode of ['list', 'plain']) {
+	const sides = async (setup, taken, refused) => {
+		for (const [extra, statement] of taken) {
+			const o = await needed(mode, [...setup, ...extra]);
+			await makes(o, statement, mode);
+			o.close();
+		}
+		for (const [statement, name] of refused) {
+			const o = await needed(mode, setup);
+			const before = everything(o);
+			assert.equal(answer(await run(o, [statement], { mode })), FK_NEEDS(name), statement);
+			assert.deepEqual(everything(o), before, statement);
+			o.close();
+		}
+	};
+
+	test(`#5236 ${mode}: DROP CONSTRAINT drops an index only for a UNIQUE or PRIMARY KEY constraint`, { skip }, async () => {
+		await sides([
+			'CREATE TABLE t (id int PRIMARY KEY, v int, UNIQUE KEY u (v))',
+			'CREATE TABLE kid (p int, q int, KEY f (p), KEY q (q), CONSTRAINT g FOREIGN KEY (p) REFERENCES t (v), CONSTRAINT f FOREIGN KEY (q) REFERENCES t (id), CONSTRAINT q CHECK (q > 0))',
+		], [
+			[[], 'ALTER TABLE kid DROP CONSTRAINT f'],
+			[[], 'ALTER TABLE kid DROP CONSTRAINT q'],
+			[['CREATE UNIQUE INDEX u2 ON t (v)'], 'ALTER TABLE t DROP CONSTRAINT u'],
+		], [['ALTER TABLE t DROP CONSTRAINT u', 'u']]);
+	});
+
+	test(`#5236 ${mode}: a prefix as long as the column is the whole column`, { skip }, async () => {
+		await sides([
+			'CREATE TABLE t (a varchar(191), s varchar(50), UNIQUE KEY u (a(191)), UNIQUE KEY w (s))',
+			'CREATE TABLE kid (a varchar(191), s varchar(50), KEY a (a), KEY k (s), FOREIGN KEY (a) REFERENCES t (a), FOREIGN KEY (s) REFERENCES t (s))',
+		], [
+			[['CREATE UNIQUE INDEX u2 ON t (a)'], 'ALTER TABLE t DROP INDEX u'],
+			[[], 'ALTER TABLE t DROP INDEX u, ADD UNIQUE KEY u2 (a(191))'],
+			[[], 'ALTER TABLE kid DROP INDEX k, ADD INDEX k (s(50))'],
+			[[], 'ALTER TABLE kid DROP INDEX k, ADD INDEX k2 (s(60)), MODIFY s varchar(60)'],
+		], [
+			['ALTER TABLE t DROP INDEX u', 'u'],
+			['DROP INDEX u ON t', 'u'],
+			['ALTER TABLE kid DROP INDEX k, ADD INDEX k (s(10))', 'k'],
+		]);
+	});
+
+	test(`#5236 ${mode}: DROP CONSTRAINT checks the unique key when another constraint has its name`, { skip }, async () => {
+		await sides(['CREATE TABLE t (v int, UNIQUE KEY x (v), CONSTRAINT x CHECK (v > 0))', 'CREATE TABLE kid (p int, KEY p (p), FOREIGN KEY (p) REFERENCES t (v))'],
+			[], [['ALTER TABLE t DROP CHECK x, DROP CONSTRAINT x', 'x']]);
+	});
+
+	test(`#5236 ${mode}: the length of a column named by a number, and of CHAR with no length`, { skip }, async () => {
+		await sides(['CREATE TABLE t (`2024` varchar(50), c char, UNIQUE KEY u (`2024`), UNIQUE KEY w (c))',
+			'CREATE TABLE kid (`2024` varchar(50), c char, KEY k (`2024`), KEY j (c), FOREIGN KEY (`2024`) REFERENCES t (`2024`), FOREIGN KEY (c) REFERENCES t (c))'], [
+			[[], 'ALTER TABLE kid DROP INDEX k, ADD INDEX k2 (`2024`(50))'],
+			[[], 'ALTER TABLE kid DROP INDEX j, ADD INDEX j2 (c(1)), MODIFY c char'],
+		], []);
+	});
+
+	test(`#5236 ${mode}: CHAR in its national forms and BINARY with no length have length 1`, { skip }, async () => {
+		for (const type of ['nchar', 'national char', 'national character', 'char', 'binary']) {
+			const column = type === 'binary' ? 'binary' : 'char';
+			await sides([`CREATE TABLE t (c ${column}, UNIQUE KEY w (c))`, `CREATE TABLE kid (c ${column}, KEY j (c), FOREIGN KEY (c) REFERENCES t (c))`],
+				[[[], `ALTER TABLE kid DROP INDEX j, ADD INDEX j2 (c(1)), MODIFY c ${type}`]], []);
+		}
+	});
+
+	test(`#5236 ${mode}: a key that the statement adds as a column attribute serves a foreign key`, { skip }, async () => {
+		await sides(['CREATE TABLE t (v int NOT NULL, UNIQUE KEY u (v))', 'CREATE TABLE kid (p int NOT NULL, KEY p (p), FOREIGN KEY (p) REFERENCES t (v))'], [
+			[[], 'ALTER TABLE t DROP INDEX u, MODIFY v int UNIQUE'],
+			[[], 'ALTER TABLE kid DROP INDEX p, MODIFY p int NOT NULL UNIQUE'],
+		], [
+			['ALTER TABLE t DROP INDEX u, MODIFY v int NOT NULL', 'u'],
+			['ALTER TABLE t DROP INDEX u, ADD COLUMN x int UNIQUE', 'u'],
+			// The driver does not make the right key from these.
+			['ALTER TABLE t DROP INDEX u, MODIFY v int NOT NULL UNIQUE KEY', 'u'],
+			['ALTER TABLE t DROP INDEX u, CHANGE v v int NOT NULL PRIMARY KEY', 'u'],
+			['ALTER TABLE kid DROP INDEX p, MODIFY p int NOT NULL KEY', 'p'],
+			['ALTER TABLE kid DROP INDEX p, MODIFY p SERIAL', 'p'],
+		]);
+	});
+}
+
+test('the foreign key patch leaves the driver as it was when it cannot be applied', { skip }, () => {
+	const dir = mkdtempSync(join(tmpdir(), 'fk-twice-'));
+	const file = join(dir, 'driver.php');
+	copyFileSync(join(drivers.patched, engineFile), file);
+	const before = readFileSync(file, 'utf8');
+	assert.notEqual(patch(file, 'patch-fk-index'), 0);
+	assert.equal(readFileSync(file, 'utf8'), before);
+	rmSync(dir, { recursive: true });
+});
+
+test('#5230 D1: a copy that a stopped table change left counts only when it has rows', { skip }, async () => {
+	const LEFT = 'CREATE TABLE _wp_sqlite_tmp_left (pid int REFERENCES p (id) ON DELETE CASCADE)';
+	const o = await needed('d1', ['CREATE TABLE p (id int PRIMARY KEY)', 'INSERT INTO p VALUES (1)']);
+	o.d.exec(LEFT);
+	await makes(o, 'ALTER TABLE p ADD COLUMN y int');
+	// An empty copy does not hide a real child after it.
+	o.d.exec('CREATE TABLE ch (pid int REFERENCES p (id) ON DELETE CASCADE)');
+	const real = answer(await run(o, ['ALTER TABLE p ADD COLUMN z int'], { mode: 'plain' }));
+	assert.match(real, /^1235 .*a foreign key of ch points to; drop that foreign key first/);
+	o.d.exec('DROP TABLE ch; INSERT INTO _wp_sqlite_tmp_left VALUES (1)');
+	const before = everything(o);
+	const copy = answer(await run(o, ['ALTER TABLE p ADD COLUMN z int'], { mode: 'plain' }));
+	assert.match(copy, /^1235 .*a copy of an earlier, stopped table change \(_wp_sqlite_tmp_left\) points to/);
+	assert.doesNotMatch(copy, /drop that foreign key/);
+	assert.deepEqual(everything(o), before);
+	assert.equal(o.d.prepare('SELECT COUNT(*) AS n FROM _wp_sqlite_tmp_left').get().n, 1);
+	o.close();
+});
+
+test('#5230 D1: when only the copy of a stopped change points to the table, the error says so', { skip }, async () => {
+	const SETUP = ['CREATE TABLE p (id int PRIMARY KEY)', 'INSERT INTO p VALUES (1)', 'CREATE TABLE ch (pid int, KEY k (pid), FOREIGN KEY (pid) REFERENCES p (id) ON DELETE CASCADE)', 'INSERT INTO ch VALUES (1)'];
+	// Stops the statement before the write that puts the copy back under the table's name.
+	for (const [statement, last, text] of [
+		['ALTER TABLE ch ADD COLUMN w int', /_wp_sqlite_tmp_ch_\w+\W+RENAME TO \W*ch\b/, /a copy of an earlier, stopped table change \(_wp_sqlite_tmp_ch_[0-9a-f]+\) points to/],
+		['RENAME TABLE ch TO CH', /_wp_sqlite_tmp_\w+\W+RENAME TO \W*CH\b/, /a copy of an earlier, stopped table change \(_wp_sqlite_tmp_[0-9a-f]+\) points to/],
+	]) {
+		const dry = await needed('d1', SETUP);
+		const at = (await run(dry, [statement], { mode: 'plain' })).messages.findIndex((m) => last.test(JSON.stringify(m))) + 1;
+		assert.ok(at > 0, statement);
+		dry.close();
+		const o = await needed('d1', SETUP);
+		await run(o, [statement], { mode: 'plain', stopAt: at });
+		assert.equal(o.d.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'ch' COLLATE NOCASE").get().n, 0, statement);
+		const before = everything(o);
+		const got = answer(await run(o, ['ALTER TABLE p ADD COLUMN z int'], { mode: 'plain' }));
+		assert.match(got, /^1235 /);
+		assert.match(got, text);
+		assert.doesNotMatch(got, /drop that foreign key/);
+		assert.deepEqual(everything(o), before, statement);
+		o.close();
+	}
+});
+
+test('#5230 D1: a child that the catalog names and SQLite does not have', { skip }, async () => {
+	const P = ['CREATE TABLE p (id int PRIMARY KEY)', 'INSERT INTO p VALUES (1)'];
+	const CHILD = (name) => `CREATE TABLE ${name} (pid int, KEY k (pid), FOREIGN KEY (pid) REFERENCES p (id) ON DELETE CASCADE)`;
+	const names = /^1235 .*a foreign key of ch points to; drop that foreign key first/;
+	// A CREATE that the database refuses leaves only its catalog rows. Nothing points to p.
+	const refused = await needed('d1', P);
+	const wide = Array.from({ length: 2001 }, (_, i) => `c${i} int`).join(', ');
+	assert.notEqual(answer(await run(refused, [`CREATE TABLE ch (pid int, ${wide}, FOREIGN KEY (pid) REFERENCES p (id))`], { mode: 'plain' })), 'ok');
+	assert.equal(refused.d.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'ch'").get().n, 0);
+	await makes(refused, 'ALTER TABLE p ADD COLUMN z int');
+	assert.equal(refused.d.prepare('SELECT COUNT(*) AS n FROM p').get().n, 1);
+	refused.close();
+	// A RENAME that stopped before the SQLite ALTER: the catalog names dh, the table is still ch.
+	const dry = await needed('d1', [...P, CHILD('ch')]);
+	const at = (await run(dry, ['RENAME TABLE ch TO dh'], { mode: 'plain' })).messages.findIndex((m) => /RENAME TO \W*dh\b/.test(JSON.stringify(m))) + 1;
+	assert.ok(at > 0);
+	dry.close();
+	const stopped = await needed('d1', [...P, CHILD('ch')]);
+	await run(stopped, ['RENAME TABLE ch TO dh'], { mode: 'plain', stopAt: at });
+	assert.match(answer(await run(stopped, ['ALTER TABLE p ADD COLUMN z int'], { mode: 'plain' })), names);
+	stopped.close();
+	// The missing child is the first one that the catalog gives. It does not hide the real one.
+	const two = await needed('d1', [...P, CHILD('aa'), CHILD('ch')]);
+	two.d.exec('DROP TABLE aa');
+	assert.match(answer(await run(two, ['ALTER TABLE p ADD COLUMN z int'], { mode: 'plain' })), names);
+	two.close();
+});
+
+test('#5230 D1: the key of a table to itself that only the catalog has is not hidden by a missing child', { skip }, async () => {
+	const SETUP = ['CREATE TABLE p (id int NOT NULL, up int, PRIMARY KEY (id), KEY u (up))', 'INSERT INTO p VALUES (1,1),(2,1),(3,99)'];
+	const ADD = 'ALTER TABLE p ADD CONSTRAINT zself FOREIGN KEY (up) REFERENCES p (id) ON DELETE CASCADE';
+	const wide = Array.from({ length: 2001 }, (_, i) => `c${i} int`).join(', ');
+	const dry = await needed('plain', SETUP);
+	const at = (await run(dry, [ADD], { mode: 'plain' })).messages.findIndex((m) => /CREATE TABLE \W*_wp_sqlite_tmp_p_/.test(JSON.stringify(m))) + 1;
+	assert.ok(at > 0);
+	dry.close();
+	for (const statement of ['ALTER TABLE p ADD COLUMN w int', 'OPTIMIZE TABLE p']) {
+		// The ADD stops after the catalog has the key and before SQLite has it. Then the database is as D1.
+		const o = await needed('plain', SETUP);
+		await run(o, [ADD], { mode: 'plain', stopAt: at });
+		o.d.exec('PRAGMA foreign_keys = ON; BEGIN');
+		// A refused CREATE leaves a child in the catalog, before the table itself in its answer.
+		assert.notEqual(answer(await run(o, [`CREATE TABLE ch (pid int, ${wide}, FOREIGN KEY (pid) REFERENCES p (id))`], { mode: 'plain' })), 'ok');
+		await makes(o, 'DELETE FROM p WHERE id = 3');
+		const rows = () => JSON.stringify(o.d.prepare('SELECT * FROM p ORDER BY id').all());
+		const before = rows();
+		const got = JSON.stringify((await run(o, [statement], { mode: 'plain' })).results[0]);
+		assert.equal(rows(), before, statement);
+		assert.match(got, /which has a foreign key to itself/, statement);
+		o.close();
+	}
+});
