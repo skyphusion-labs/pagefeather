@@ -313,7 +313,7 @@ l_rec=$(grep -n 'record_build_inputs "$bucket" "$new" "$WDIR"' "$S" | head -1 | 
 check "the record is read before the #378 refusals and the snapshot" "$([ -n "$l_use" ] && [ "$l_use" -lt "$l_chk" ] && [ "$l_use" -lt "$l_snap" ] && echo yes || echo no)" yes
 check "the record is written right after a good update" "$([ -n "$l_rec" ] && [ "$l_rec" -gt "$l_upd" ] && [ "$l_rec" -le $((l_upd + 3)) ] && echo yes || echo no)" yes
 check "the inputs are local -x in the update" "$(grep -c '  local -x PLUGINS=' "$S")" 1
-check "update_one removes its work dir however it ends" "$(grep -A4 '^update_one() {' "$S" | grep -c 'rm -rf "$WDIR"')" 1
+check "update_one removes its work dir however it ends" "$(sed -n '/^update_one() {/,/^}/p' "$S" | grep -c 'rm -rf "$WDIR"')" 1
 
 echo "$fails failing case(s)"
 [ "$fails" = 0 ]
