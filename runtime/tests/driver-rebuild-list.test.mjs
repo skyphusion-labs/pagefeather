@@ -233,7 +233,7 @@ test('a connection without the list sends the same statements as the unpatched d
 		// The reads of the 1553 check (pagefeather#5236) come before a dropped key: they change nothing.
 		const read = /^SELECT (table_name, constraint_name, column_name, referenced_table_name|column_name, character_maximum_length|index_name, column_name, non_unique)/;
 		// And the probes of a referenced table (pagefeather#5230): the catalog, then SQLite's keys, then for a parent read, OFF, read, ON.
-		const probe = /^SELECT table_name FROM .*referential_constraints.*LIMIT 1$|^SELECT m\.name, f\."table" FROM sqlite_master/;
+		const probe = /^SELECT r\.table_name FROM .*referential_constraints.*LIMIT 1$|^SELECT m\.name, f\."table" FROM sqlite_master/;
 		const kept = [];
 		for (let i = 0; i < r.messages.length; i++) {
 			const m = r.messages[i];
@@ -2553,4 +2553,29 @@ test('#5230 D1: a child that the catalog names and SQLite does not have', { skip
 	two.d.exec('DROP TABLE aa');
 	assert.match(answer(await run(two, ['ALTER TABLE p ADD COLUMN z int'], { mode: 'plain' })), names);
 	two.close();
+});
+
+test('#5230 D1: the key of a table to itself that only the catalog has is not hidden by a missing child', { skip }, async () => {
+	const SETUP = ['CREATE TABLE p (id int NOT NULL, up int, PRIMARY KEY (id), KEY u (up))', 'INSERT INTO p VALUES (1,1),(2,1),(3,99)'];
+	const ADD = 'ALTER TABLE p ADD CONSTRAINT zself FOREIGN KEY (up) REFERENCES p (id) ON DELETE CASCADE';
+	const wide = Array.from({ length: 2001 }, (_, i) => `c${i} int`).join(', ');
+	const dry = await needed('plain', SETUP);
+	const at = (await run(dry, [ADD], { mode: 'plain' })).messages.findIndex((m) => /CREATE TABLE \W*_wp_sqlite_tmp_p_/.test(JSON.stringify(m))) + 1;
+	assert.ok(at > 0);
+	dry.close();
+	for (const statement of ['ALTER TABLE p ADD COLUMN w int', 'OPTIMIZE TABLE p']) {
+		// The ADD stops after the catalog has the key and before SQLite has it. Then the database is as D1.
+		const o = await needed('plain', SETUP);
+		await run(o, [ADD], { mode: 'plain', stopAt: at });
+		o.d.exec('PRAGMA foreign_keys = ON; BEGIN');
+		// A refused CREATE leaves a child in the catalog, before the table itself in its answer.
+		assert.notEqual(answer(await run(o, [`CREATE TABLE ch (pid int, ${wide}, FOREIGN KEY (pid) REFERENCES p (id))`], { mode: 'plain' })), 'ok');
+		await makes(o, 'DELETE FROM p WHERE id = 3');
+		const rows = () => JSON.stringify(o.d.prepare('SELECT * FROM p ORDER BY id').all());
+		const before = rows();
+		const got = JSON.stringify((await run(o, [statement], { mode: 'plain' })).results[0]);
+		assert.equal(rows(), before, statement);
+		assert.match(got, /which has a foreign key to itself/, statement);
+		o.close();
+	}
 });

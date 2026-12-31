@@ -88,18 +88,17 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\t\t\t}
 \t\t\t}
 \t\t}
+\t\t// The catalog can name a table that is not there (a refused CREATE, a change that stopped), so only a table counts, before
+\t\t// LIMIT 1. NOCASE is A to Z, as SQLite names tables. The table itself must stay in the answer also when SQLite has lost its
+\t\t// key to itself: the rebuild makes the copy from the catalog with that key, and the drop of the table then deletes rows.
 \t\t$parent = $parent ?? $this->execute_sqlite_query(
 \t\t\tsprintf(
-\t\t\t\t'SELECT table_name FROM %s WHERE constraint_schema = ? AND referenced_table_name = ? COLLATE NOCASE LIMIT 1',
+\t\t\t\t"SELECT r.table_name FROM %s r WHERE r.constraint_schema = ? AND r.referenced_table_name = ? COLLATE NOCASE AND EXISTS (SELECT 1 FROM sqlite_master m WHERE m.type = 'table' AND m.name = r.table_name COLLATE NOCASE) LIMIT 1",
 \t\t\t\t$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'referential_constraints' ) )
 \t\t\t),
 \t\t\tarray( WP_SQLite_Information_Schema_Builder::SAVED_DATABASE_NAME, $table )
 \t\t)->fetchColumn();
 \t\t$copy = false;
-\t\t// The catalog can name a table that is not there (a refused CREATE, a change that stopped): ask SQLite instead. NOCASE is A to Z, as SQLite names tables.
-\t\tif ( false !== $parent && false === $this->execute_sqlite_query( "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE", array( $parent ) )->fetchColumn() ) {
-\t\t\t$parent = false;
-\t\t}
 \t\tif ( false === $parent ) {
 \t\t\t// A statement that failed half way can leave a key that the catalog has lost. D1 refuses to read its _cf_ tables.
 \t\t\tforeach ( $this->execute_sqlite_query( self::PF_REAL_KEYS, array( $table ) )->fetchAll( PDO::FETCH_COLUMN ) as $child ) {
