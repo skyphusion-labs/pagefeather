@@ -129,25 +129,33 @@ export function actionTables(db) {
 	return [...db.exec("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql LIKE '%REFERENCES%'").raw()].filter(([, sql]) => FK_ACTION.test(sql));
 }
 const REPLAY_DEPTH_MAX = 16;
+// The tables without a rowid, which get no undo triggers. SQLite says which: the words in a stored statement can be a
+// comment or a DEFAULT text.
+function withoutRowid(db) {
+	return new Set([...db.exec('PRAGMA table_list').raw()].filter((r) => r[0] === 'main' && r[4]).map((r) => String(r[1]).toLowerCase()));
+}
 // #5194: a child without a rowid has no undo triggers, so what an action does to it cannot be put back. That matters only
 // when the replay can reach it: a replayed table, or a table that actions from one change, is a parent of it.
-function unreachableByLog(db, actions, rows) {
-	if (!actions.some(([, sql]) => /WITHOUT\s+ROWID/i.test(sql))) return null;
+// updates: only the ON UPDATE actions of the UPDATEs in the log. That is all that a replay with the keys on can give back
+// to such a child and one with the keys off cannot; a row that an ON DELETE action took is lost to both.
+function unreachableByLog(db, actions, rows, updates = false) {
+	const bare = withoutRowid(db);
+	if (!actions.some(([name]) => bare.has(String(name).toLowerCase()))) return null;
 	const reach = new Set();
 	let unknown = false;
 	for (const [stmt] of rows) {
-		const t = undoShape(stmt).t;
+		const { t, op } = undoShape(stmt);
 		if (t === null) unknown ||= !String(stmt).startsWith(SLOT); // an oversized legacy row: its table is not read
-		else reach.add(t.toLowerCase());
+		else if (!updates || op === 'update') reach.add(t.toLowerCase());
 	}
 	// SQLite reads the parent names: a quoted one can hold a space.
-	const parents = new Map(actions.map(([name]) => [name, [...db.exec(`PRAGMA foreign_key_list(${sqlId(name)})`).raw()].map((r) => String(r[2]).toLowerCase())]));
-	const hit = (name) => unknown || parents.get(name).some((p) => reach.has(p));
+	const parents = new Map(actions.map(([name]) => [name, [...db.exec(`PRAGMA foreign_key_list(${sqlId(name)})`).raw()].filter((r) => !updates || (r[5] !== 'NO ACTION' && r[5] !== 'RESTRICT')).map((r) => String(r[2]).toLowerCase())]));
+	const hit = (name) => parents.get(name).some((p) => unknown || reach.has(p));
 	for (let size = -1; size !== reach.size;) {
 		size = reach.size;
 		for (const [name] of actions) if (hit(name)) reach.add(String(name).toLowerCase());
 	}
-	const blind = actions.find(([name, sql]) => /WITHOUT\s+ROWID/i.test(sql) && hit(name));
+	const blind = actions.find(([name]) => bare.has(String(name).toLowerCase()) && hit(name));
 	return blind ? String(blind[0]) : null;
 }
 
@@ -254,6 +262,9 @@ const DATA_ROW = ' /*undo-data*/';
 const WIDE_ROW = ' /*undo-wide*/';
 const OVERFLOW = '/*undo-overflow*/';
 const SLOT = "SELECT 'pf-slot "; // a place in the log that nothing has filled; it does nothing when it is replayed
+// The rows of the log whose text starts with a prefix, as terms that the index of the unfilled places can answer.
+const startsAs = (prefix) => `sql >= ${sqlLit(prefix)} AND sql < ${sqlLit(prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1))}`;
+const UNFILLED = startsAs(SLOT);
 // #5194: the tables that an ON UPDATE action can come back to: a self reference, or a cycle of such keys.
 function slottedTables(db, tables) {
 	const children = new Map(); // parent -> the tables that an UPDATE of it can change
@@ -317,8 +328,8 @@ function valueTriggers(t, columns, when, writer, slotted) {
 		? slots.map((slot, i) => `(SELECT ${slot} FROM _wp_undo WHERE seq = ?1${i < VALUE_COLUMNS ? '' : ' - 1'})`).join(',') + ')'
 		: source.join(',') + from;
 	const insert = `${sqlLit(`INSERT INTO ${t} (rowid, ${names}) ${full ? 'VALUES (' : 'SELECT '}`)} || old.rowid || ${sqlLit(', ' + select + tag)}`;
-	const d = `AFTER DELETE ON ${t} ${when} BEGIN ${guard}${record(insert)}END`;
-	if (!slotted) return { u: `AFTER UPDATE ON ${t} ${when} BEGIN ${guard}${record(update, move)}END`, d };
+	const deleted = (more) => `AFTER DELETE ON ${t} ${when} BEGIN ${guard}${record(insert)}${more}END`;
+	if (!slotted) return { u: `AFTER UPDATE ON ${t} ${when} BEGIN ${guard}${record(update, move)}END`, d: deleted('') };
 	// #5194: an action of this UPDATE can change its own row again, and the trigger of that change runs first. So the
 	// place in the log is taken BEFORE the actions, and filled after them: newest first then ends on the values from
 	// before the statement. An UPDATE that does not happen leaves the slot, a statement that does nothing.
@@ -326,10 +337,13 @@ function valueTriggers(t, columns, when, writer, slotted) {
 	const slot = `(SELECT seq FROM _wp_undo WHERE sql = ${mark('')} ORDER BY seq DESC LIMIT 1)`;
 	const fill = (statement, start, end, at) => `UPDATE _wp_undo SET sql = ${statement}, ${slots.slice(start, end).map((c, i) => `${c} = ${old[start + i]}`)} WHERE seq = ${at}; `;
 	const take = (kind) => `INSERT INTO _wp_undo (sql, req) VALUES (${mark(kind)}, ${writer}); `;
+	// An UPDATE OR REPLACE deletes the rows that it displaces after it took its place. The place goes behind them, so that
+	// newest first frees the key before a displaced row comes back. In a DELETE of its own there is no unfilled place.
+	const behind = (kind) => `UPDATE _wp_undo SET seq = (SELECT MAX(seq) FROM _wp_undo) + 1 WHERE seq = (SELECT seq FROM _wp_undo WHERE ${UNFILLED} AND ${startsAs(`${SLOT}${shortHash(t)}${kind}:`)} ORDER BY +seq DESC LIMIT 1); `;
 	return {
 		b: `BEFORE UPDATE ON ${t} ${when} BEGIN ${wide ? take('o') : ''}${take('')}END`,
 		u: `AFTER UPDATE ON ${t} ${when} BEGIN ${guard}${wide ? fill(move, VALUE_COLUMNS, names.length, slot + ' - 1') : ''}${fill(update, 0, VALUE_COLUMNS, slot)}END`,
-		d,
+		d: deleted((wide ? behind('o') : '') + behind('')),
 	};
 }
 function shortHash(text) {
@@ -559,13 +573,16 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	function undoTriggers(db) {
 		if (schemaSig(db) === undoSchemaSig) return;
 		ensureReqCols(db);
-		const tables = [...db.exec("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'").raw()].filter(([name, sql]) => !UNDO_TABLES.has(name) && !/WITHOUT\s+ROWID/i.test(sql || ''));
+		const all = [...db.exec("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'").raw()].filter(([name]) => !UNDO_TABLES.has(name));
+		const bare = withoutRowid(db);
+		const tables = all.filter(([name]) => !bare.has(String(name).toLowerCase()));
 		const existing = new Set([...db.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE '\\_wp\\_undo\\_%' ESCAPE '\\'").raw()].map((r) => r[0]));
 		const want = new Set();
 		const present = new Set([...db.exec('PRAGMA table_info(_wp_undo)').raw()].map(r => r[1]));
 		const when = 'WHEN (SELECT active FROM _wp_undo_state WHERE id = 1) = 1';
 		const writer = '(SELECT req FROM _wp_undo_state WHERE id = 1)';
-		const slotted = slottedTables(db, tables);
+		const slotted = slottedTables(db, all); // a cycle can pass through a table without a rowid
+		if (slotted.size) db.exec(`CREATE INDEX IF NOT EXISTS _wp_undo_slot ON _wp_undo (sql) WHERE ${UNFILLED}`);
 		for (const [table] of tables) {
 			const cols = [...db.exec(`PRAGMA table_info(${sqlId(table)})`).raw()].map((r) => r[1]);
 			if (!cols.length) continue;
@@ -670,8 +687,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	function ownEffect(db, run, first, early, depth) {
 		const mark = undoSeq(db);
 		run();
-		const made = readRows(db, mark);
-		if (!made.length) return;
+		const logged = readRows(db, mark);
+		if (!logged.length) return;
+		// An unfilled place does nothing, and a delete can have moved an old one behind the statement's own row.
+		const made = logged.filter(([stmt]) => !(typeof stmt === 'string' && stmt.startsWith(SLOT)));
 		// Newest first. SQLite runs the actions before the AFTER triggers of the row that started them, so the newest row is
 		// the statement's own, also when an action changed that same row. With an early place (first) it is the oldest one.
 		// The others are what the actions did.
@@ -1289,9 +1308,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 					capturePluginStatus(db, sql, params);
 					const seq = undoSeq(db);
 					result = fn();
-					const logged = db.exec('SELECT COUNT(*) AS n FROM _wp_undo WHERE seq > ?', seq).one().n;
+					const { n: rows, filled } = db.exec(`SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE NOT (${UNFILLED})) AS filled FROM _wp_undo WHERE seq > ?`, seq).one();
 					const written = result && typeof result.rowsWritten === 'number' ? result.rowsWritten : 0;
-					if (logged === 0 && written === 0) throw NOOP;
+					// A place that stayed unfilled is no change (#5194), and its own row is counted as written.
+					if (filled === 0 && (written === 0 || rows > 0)) throw NOOP;
 				});
 			} catch (e) {
 				frameOpen = false;
@@ -1757,11 +1777,11 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		},
 		/** #5194: true until recover() succeeded in this object. */
 		recoveryPending: () => !recovered,
-		/** Once per isolate, before anything reads the database: undo what an isolate that died left open. */
 		/** #5194: the log holds a row that reaches a table whose actions it cannot put back. */
 		unreachable(db) {
-			return unreachableByLog(db, actionTables(db), readRows(db, 0)) !== null;
+			return unreachableByLog(db, actionTables(db), readRows(db, 0), true) !== null;
 		},
+		/** Once per isolate, before anything reads the database: undo what an isolate that died left open. */
 		recover(db, storage) {
 			if (recovered) return null;
 			// #3826: the bridge catches storage errors. Keep the write gate closed and

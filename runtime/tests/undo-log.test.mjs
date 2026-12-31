@@ -2312,12 +2312,13 @@ test('#4862 the statement count of a request is as before: the active flag is se
 		counted[name] = n;
 	}
 	// Measured on main before the fix (89e0ed91): the same numbers. 'ddl' is one more: its mark reads the undo sequence (#4863). A replay is one
-	// more: it reads which tables have a foreign key action (#5194).
+	// more: it reads which tables have a foreign key action (#5194). Each number is one more: the triggers ask SQLite which
+	// tables have no rowid, once for each schema of an isolate (#5194).
 	assert.deepEqual(counted, {
-		'begin': 51, 'begin that opens the frame': 45, 'commit': 46, 'commit of the first transaction': 40, 'ddl': 59,
-		'rollback': 51, 'rollback with no write before': 45, 'savepoint and rollback_to': 56, 'release': 52,
-		'commit point': 49, 'commit point in a transaction': 56, 'commit after a commit point': 52,
-		'rollback after a commit point': 61,
+		'begin': 52, 'begin that opens the frame': 46, 'commit': 47, 'commit of the first transaction': 41, 'ddl': 60,
+		'rollback': 52, 'rollback with no write before': 46, 'savepoint and rollback_to': 57, 'release': 53,
+		'commit point': 50, 'commit point in a transaction': 57, 'commit after a commit point': 53,
+		'rollback after a commit point': 62,
 	});
 });
 
@@ -3026,4 +3027,148 @@ test('#5194 a run that ends while its recovery waits does not turn the keys off'
 	await txnRecover(s.db, s.storage, () => n.u, async () => true); // the next run
 	assert.deepEqual(dump(s.db, FK_TABLES), before);
 	assert.equal(keys(s.db), 1);
+});
+
+// UPDATE OR REPLACE takes its place in the log before SQLite deletes the row that it displaces.
+const displacing = (cols = '') => [
+	`CREATE TABLE t (id INTEGER PRIMARY KEY, k TEXT UNIQUE, p TEXT REFERENCES t (k) ON UPDATE CASCADE${cols})`,
+	"INSERT INTO t (id, k, p) VALUES (1, 'a', NULL)",
+	"INSERT INTO t (id, k, p) VALUES (2, 'b', NULL)",
+	"INSERT INTO t (id, k, p) VALUES (3, 'c', 'b')",
+];
+for (const [label, cols] of [['', ''], [' of 100 columns', Array.from({ length: 97 }, (_, i) => `, c${i} INTEGER DEFAULT ${i}`).join('')]]) {
+	test(`#5194 UPDATE OR REPLACE that displaces a row of a table that points to itself${label}: every path puts both back`, async () => {
+		for (const [path, act] of Object.entries(FK_PATHS)) {
+			const s = orphanSite(displacing(cols));
+			const before = dump(s.db, ['t']);
+			await act(s, isolate().u, "UPDATE OR REPLACE t SET k = 'b' WHERE id = 1");
+			assert.deepEqual(dump(s.db, ['t']), before, path);
+			assert.equal(logRows(s.db), 0, path);
+		}
+	});
+}
+
+const deadIsolate = async (s, ...writes) => {
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	for (const q of writes) run(u, s.db, q);
+	return nextIsolate(s);
+};
+
+test('#5194 a child without a rowid that only has an ON DELETE action does not keep the keys on', async () => {
+	const names = ['par', 'chi', 'bare'];
+	const s = orphanSite([
+		'CREATE TABLE par (id INTEGER PRIMARY KEY)',
+		'CREATE TABLE chi (id INTEGER PRIMARY KEY, p INTEGER REFERENCES par (id) ON DELETE CASCADE)',
+		'CREATE TABLE bare (k INTEGER PRIMARY KEY, p INTEGER REFERENCES par (id) ON DELETE CASCADE) WITHOUT ROWID',
+	], ['INSERT INTO chi VALUES (2, 9)']);
+	const before = dump(s.db, names);
+	await deadIsolate(s, 'INSERT INTO par VALUES (9)');
+	assert.deepEqual(dump(s.db, names), before);
+});
+
+test('#5194 the words WITHOUT ROWID in a comment or a DEFAULT text do not make a table one', async () => {
+	const names = ['par', 'chi'];
+	const s = orphanSite([
+		'CREATE TABLE par (id INTEGER PRIMARY KEY)',
+		"CREATE TABLE chi (id INTEGER PRIMARY KEY, p INTEGER REFERENCES par (id) ON UPDATE CASCADE, v TEXT DEFAULT 'WITHOUT ROWID' /* WITHOUT ROWID */)",
+		'INSERT INTO par VALUES (1)',
+		'INSERT INTO chi (id, p) VALUES (1, 1)',
+	], ['INSERT INTO chi (id, p) VALUES (2, 9)']);
+	const before = dump(s.db, names);
+	const a = isolate();
+	a.u.arm(s.db, 'r1');
+	run(a.u, s.db, "UPDATE chi SET v = 'new' WHERE id = 1");
+	run(a.u, s.db, 'UPDATE par SET id = 9 WHERE id = 1');
+	a.u.rollbackFrame(s.db, s.storage);
+	assert.deepEqual(dump(s.db, names), before);
+});
+
+test('#5194 a cycle that passes through a table without a rowid', async () => {
+	const names = ['a', 'w'];
+	const s = orphanSite([
+		'CREATE TABLE a (id INTEGER PRIMARY KEY, k TEXT UNIQUE, r TEXT REFERENCES w (x) ON UPDATE CASCADE, name TEXT)',
+		'CREATE TABLE w (x TEXT PRIMARY KEY REFERENCES a (k) ON UPDATE CASCADE) WITHOUT ROWID',
+		"INSERT INTO a VALUES (1, 'x', NULL, 'A')",
+		"INSERT INTO w VALUES ('x')",
+		"UPDATE a SET r = 'x'",
+	]);
+	const before = dump(s.db, names);
+	await deadIsolate(s, "UPDATE a SET k = 'y', name = 'B'");
+	assert.deepEqual(dump(s.db, names), before);
+});
+
+test('#5194 an unfilled place in the log alone does not open the frame', () => {
+	const s = orphanSite(displacing());
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	run(u, s.db, 'UPDATE OR IGNORE t SET id = 2 WHERE id = 1');
+	assert.equal(u.status(s.db, 'r1'), null);
+});
+
+test('#5194 a run that ends with a sync that rejects does not turn the keys off', async () => {
+	const s = orphanSite(orphanSchema('ON DELETE CASCADE'), ORPHANS);
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	run(u, s.db, 'INSERT INTO par VALUES (9)');
+	const written = dump(s.db, FK_TABLES);
+	s.storage.sync = async () => {
+		resetIfForeignKeysOff(s.storage); // what the end of a run calls
+		throw new Error('the object was reset');
+	};
+	const n = isolate();
+	await txnRecover(s.db, s.storage, () => n.u, async () => true);
+	assert.deepEqual(dump(s.db, FK_TABLES), written);
+});
+
+test('#5194 random writes with OR REPLACE and OR IGNORE, and orphans also in a table without a rowid', async () => {
+	const names = ['t', 'c', 'par', 'bare'];
+	const schema = [
+		'CREATE TABLE t (id INTEGER PRIMARY KEY, k TEXT UNIQUE, p TEXT REFERENCES t (k) ON UPDATE CASCADE ON DELETE SET NULL, v INTEGER)',
+		'CREATE TABLE c (id INTEGER PRIMARY KEY, k TEXT REFERENCES t (k) ON UPDATE CASCADE ON DELETE CASCADE)',
+		'CREATE TABLE par (id INTEGER PRIMARY KEY)',
+		'CREATE TABLE bare (k INTEGER PRIMARY KEY, p INTEGER REFERENCES par (id) ON DELETE CASCADE) WITHOUT ROWID',
+	];
+	let seed = 1;
+	const pick = (n) => (seed = (seed * 48271) % 2147483647) % n;
+	const id = () => 1 + pick(5);
+	const key = () => `'${'abcde'[pick(5)]}'`;
+	const or = () => ['', ' OR REPLACE', ' OR IGNORE'][pick(3)];
+	const write = () => [
+		() => `INSERT OR ${pick(2) ? 'REPLACE' : 'IGNORE'} INTO t VALUES (${id()}, ${key()}, ${pick(2) ? key() : 'NULL'}, ${pick(9)})`,
+		() => `UPDATE${or()} t SET k = ${key()} WHERE id = ${id()}`,
+		() => `UPDATE${or()} t SET id = ${id()}, v = ${pick(9)} WHERE id = ${id()}`,
+		() => `UPDATE${or()} t SET p = ${key()} WHERE id = ${id()}`,
+		() => `DELETE FROM t WHERE id = ${id()}`,
+		() => `INSERT OR IGNORE INTO c VALUES (${id()}, ${key()})`,
+		() => `INSERT OR IGNORE INTO par VALUES (${id()})`,
+	][pick(7)]();
+	for (let round = 0; round < 600; round++) {
+		const s = orphanSite(schema, [
+			...Array.from({ length: 4 }, () => `INSERT OR IGNORE INTO t VALUES (${id()}, ${key()}, ${key()}, 0)`),
+			`INSERT INTO c VALUES (9, ${key()})`,
+			`INSERT INTO bare VALUES (1, ${id()})`,
+		]);
+		const before = dump(s.db, names);
+		const { u } = isolate();
+		u.arm(s.db, 'r1');
+		const writes = [];
+		for (let i = 0; i < 4; i++) {
+			const q = write();
+			try {
+				run(u, s.db, q);
+				writes.push(q);
+			} catch (e) {
+				assert.match(e.message, /constraint failed/, q);
+			}
+		}
+		// A live rollback refuses while the log can reach the table without a rowid; the recovery does not.
+		if (round % 2 && !writes.some((q) => q.includes(' par '))) u.rollbackFrame(s.db, s.storage);
+		else await nextIsolate(s);
+		const what = `round ${round}: ${writes.join('; ')}`;
+		assert.deepEqual(dump(s.db, names), before, what);
+		// A request that changed nothing has no log table: its open was rolled back.
+		if (s.db.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = '_wp_undo'").one().n) assert.equal(logRows(s.db), 0, what);
+		s.raw.close();
+	}
 });

@@ -58,13 +58,17 @@ export class Trial extends DurableObject {
 		const id = String(this.ctx.id);
 		await this.recover();
 		if (step === 'setup') {
-			const action = { setnull: 'ON DELETE SET NULL', update: 'ON UPDATE CASCADE', cascade: 'ON DELETE CASCADE', self: 'ON DELETE CASCADE' }[kind];
+			const action = { setnull: 'ON DELETE SET NULL', update: 'ON UPDATE CASCADE', cascade: 'ON DELETE CASCADE', self: 'ON DELETE CASCADE', replace: 'ON DELETE CASCADE' }[kind];
 			db.exec('CREATE TABLE par (id INTEGER PRIMARY KEY)');
 			db.exec(`CREATE TABLE chi (id INTEGER PRIMARY KEY, par_id INTEGER REFERENCES par (id) ${action})`);
 			db.exec('CREATE TABLE gra (id INTEGER PRIMARY KEY, chi_id INTEGER REFERENCES chi (id) ON DELETE CASCADE)');
 			// An ON UPDATE action that comes back to the row of the statement.
 			db.exec('CREATE TABLE cat (slug TEXT PRIMARY KEY, parent TEXT REFERENCES cat (slug) ON UPDATE CASCADE, name TEXT)');
 			db.exec("INSERT INTO cat VALUES ('root', 'root', 'Root')");
+			db.exec("INSERT INTO cat VALUES ('leaf', NULL, 'Leaf')");
+			// A table without a rowid, which the writes here do not reach.
+			db.exec('CREATE TABLE lone (id INTEGER PRIMARY KEY)');
+			db.exec('CREATE TABLE bare (k INTEGER PRIMARY KEY, p INTEGER REFERENCES lone (id) ON DELETE CASCADE) WITHOUT ROWID');
 			db.exec('INSERT INTO par VALUES (1)');
 			db.exec('INSERT INTO chi VALUES (1, 1)');
 			await storage.sync();
@@ -77,7 +81,7 @@ export class Trial extends DurableObject {
 		}
 		if (step === 'fail') {
 			const req = how === 'cron' ? 'cron-1' : 'req-1';
-			const write = { update: 'UPDATE par SET id = 9 WHERE id = 1', self: "UPDATE cat SET slug = 'top', name = 'Top'" }[kind] || 'INSERT INTO par VALUES (9)';
+			const write = { update: 'UPDATE par SET id = 9 WHERE id = 1', self: "UPDATE cat SET slug = 'top', name = 'Top' WHERE slug = 'root'", replace: "UPDATE OR REPLACE cat SET slug = 'leaf' WHERE slug = 'root'" }[kind] || 'INSERT INTO par VALUES (9)';
 			this.log.arm(db, req, storage);
 			if (how === 'rollback') this.log.txnOp(db, storage, { op: 'begin' });
 			this.write(write);
@@ -99,7 +103,9 @@ export class Trial extends DurableObject {
 		const rows = (q) => [...db.exec(q).raw()];
 		return Response.json({
 			starts: starts.get(id),
-			cat: rows('SELECT slug, parent, name FROM cat'),
+			cat: rows('SELECT slug, parent, name FROM cat ORDER BY slug'),
+			// The pragma that says which tables have no rowid: workerd must allow it.
+			bare: rows('PRAGMA table_list').filter((r) => r[0] === 'main' && r[4]).map((r) => r[1]),
 			par: rows('SELECT id FROM par ORDER BY id'),
 			chi: rows('SELECT id, par_id FROM chi ORDER BY id'),
 			gra: rows('SELECT id, chi_id FROM gra ORDER BY id'),

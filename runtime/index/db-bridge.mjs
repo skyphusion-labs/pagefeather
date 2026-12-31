@@ -377,8 +377,8 @@ function replayMeetsActions(db, storage, log) {
 // True when foreign keys are off now, and were on before. False: they stay on, and the replay repairs the actions.
 // Null: this run ended while it waited, and it must not go on.
 async function keysOffForRecovery(db, storage, log) {
+	const ends = endedRuns.get(storage);
 	try {
-		const ends = endedRuns.get(storage);
 		await storage.sync(); // SQLite ignores the PRAGMA while a write is not yet committed
 		if (endedRuns.get(storage) !== ends) return null;
 		if (!log.recoveryPending() || keysOff.has(storage) || foreignKeys(db) !== 1) return false;
@@ -387,6 +387,7 @@ async function keysOffForRecovery(db, storage, log) {
 		if (foreignKeys(db) === 0) return true;
 	} catch (e) {
 		console.error(JSON.stringify({ m: 'txn', keysNotOff: String((e && e.message) || e).slice(0, 200) }));
+		if (endedRuns.get(storage) !== ends) return null; // a sync that rejects ends the run too
 	}
 	if (keysOff.has(storage)) await foreignKeysOn(db, storage);
 	return false;
