@@ -8,6 +8,7 @@
 #
 # pagefeather#5230: D1 ignores "PRAGMA foreign_keys = OFF", so a rebuild there would delete the rows that point at the
 # table. Where the setting does not hold, such a rebuild is refused. The setting goes back on every exit of a rebuild.
+# A table is a parent when the catalog or the SQLite schema has a key to it, or the statement adds one to itself.
 #
 # It stops the build when an anchor does not match. It runs after patch-rename.py.
 import sys
@@ -18,9 +19,10 @@ CHECK = "\t\t\t$this->execute_sqlite_query( 'PRAGMA foreign_key_check' );\n\t\t\
 REBUILD = "\t\t\t\t\t\t$this->recreate_table_from_information_schema( $table_is_temporary, $table_name );\n\t\t\t\t\t\t$errors = array();\n"
 PRIMARY = "\t\tif ( 'PRIMARY' === strtoupper( $pf_index ) ) {\n\t\t\t$this->pf_parent_rebuild( $this->unquote_sqlite_identifier( $this->translate( $table_ref ) ) ); // pagefeather#5230\n\t\t}\n"
 OFF = "\t\t\t$this->execute_sqlite_query( 'PRAGMA foreign_keys = OFF' );\n\t\t}\n\n\t\t// 2. Create a new table"
+ITEMS = "\t\tif ( count( $node->get_descendant_nodes( 'alterListItem' ) ) > 0 ) {\n"
 BEFORE = "\t/** pagefeather#5188: the table of a RENAME, which must be in the current database. */\n"
 
-IN_ALTER = """\t\t\t$this->pf_fk_index_of_alter( $table_name, $node, $column_map ); // pagefeather#5236\n\t\t\t$this->pf_parent_rebuild( $table_name ); // pagefeather#5230\n"""
+IN_ALTER = """\t\t\t$this->pf_fk_index_of_alter( $table_name, $node, $column_map ); // pagefeather#5236\n\t\t\t$this->pf_parent_rebuild( $table_name, $node ); // pagefeather#5230\n"""
 
 IN_DROP = """\t\t$pf_index = $this->unquote_sqlite_identifier( $this->translate( $drop_index->get_first_child_node( 'indexRef' ) ) );
 \t\t$this->pf_fk_index( // pagefeather#5236
@@ -28,6 +30,8 @@ IN_DROP = """\t\t$pf_index = $this->unquote_sqlite_identifier( $this->translate(
 \t\t\tarray( strtolower( $pf_index ) => $pf_index )
 \t\t);
 """
+
+IN_ITEMS = "\t\tif ( count( $node->get_descendant_nodes( 'alterListItem' ) ) > 0 && ! $this->pf_keys_switch_only( $node ) ) { // pagefeather#5230\n"
 
 IN_OFF = """\t\t\t$this->execute_sqlite_query( 'PRAGMA foreign_keys = OFF' );
 \t\t}
@@ -43,29 +47,64 @@ IN_CHECK = """\t\t\t$this->execute_sqlite_query( 'PRAGMA foreign_key_check' );
 \t\t\t}
 """
 
-METHODS = """\t/**
+REAL_KEYS = r"""\t/** pagefeather#5230: the tables that SQLite has a foreign key from, to the table of the parameter. */
+\tprivate const PF_REAL_KEYS = <<<'SQL'
+SELECT m.name, f."table" FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f
+WHERE m.type = 'table' AND m.name NOT LIKE '\_cf\_%' ESCAPE '\' AND f."table" = ? COLLATE NOCASE
+SQL;
+
+""".replace("\\t", "\t")
+
+METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing, so they need no rebuild. The list mode stays. */
+\tprivate function pf_keys_switch_only( WP_Parser_Node $node ): bool {
+\t\tforeach ( $node->get_descendant_nodes( 'alterListItem' ) as $action ) {
+\t\t\tif ( ! $action->has_child_token( WP_MySQL_Lexer::KEYS_SYMBOL ) ) {
+\t\t\t\treturn false;
+\t\t\t}
+\t\t}
+\t\treturn ! $this->pf_takes_list();
+\t}
+
+\t/**
 \t * pagefeather#5230: a rebuild drops the old table. When foreign keys cannot be turned off for that, SQLite deletes or
 \t * changes the rows of the tables that point to it, so the statement is refused before the first write. With a list
 \t * (the Durable Object) the object turns them off itself.
+\t *
+\t * @param string              $table The table that the rebuild drops.
+\t * @param WP_Parser_Node|null $node  The ALTER TABLE, which can add a foreign key from the table to itself.
 \t */
-\tprivate function pf_parent_rebuild( string $table ): void {
+\tprivate function pf_parent_rebuild( string $table, ?WP_Parser_Node $node = null ): void {
 \t\tif ( $this->pf_takes_list() || $this->information_schema_builder->temporary_table_exists( $table ) ) {
 \t\t\treturn;
 \t\t}
-\t\t$parent = $this->execute_sqlite_query(
+\t\t$parent = null;
+\t\tforeach ( $node ? $node->get_descendant_nodes( 'references' ) : array() as $reference ) {
+\t\t\t$to = $this->unquote_sqlite_identifier( $this->translate( $reference->get_first_child_node( 'tableRef' ) ) );
+\t\t\tif ( 0 === strcasecmp( $to, $table ) ) {
+\t\t\t\t$parent = $table;
+\t\t\t}
+\t\t}
+\t\t$parent = $parent ?? $this->execute_sqlite_query(
 \t\t\tsprintf(
 \t\t\t\t'SELECT table_name FROM %s WHERE constraint_schema = ? AND referenced_table_name = ? COLLATE NOCASE LIMIT 1',
 \t\t\t\t$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'referential_constraints' ) )
 \t\t\t),
 \t\t\tarray( WP_SQLite_Information_Schema_Builder::SAVED_DATABASE_NAME, $table )
 \t\t)->fetchColumn();
+\t\tif ( false === $parent ) {
+\t\t\t// A statement that failed half way can leave a key that the catalog has lost. D1 refuses to read its _cf_ tables.
+\t\t\t$parent = $this->execute_sqlite_query( self::PF_REAL_KEYS, array( $table ) )->fetchColumn();
+\t\t}
 \t\tif ( false === $parent || null === $parent || ! $this->execute_sqlite_query( 'PRAGMA foreign_keys' )->fetchColumn() ) {
 \t\t\treturn;
 \t\t}
 \t\t// Ask the database, not the backend's name: SQLite ignores the setting inside a transaction.
 \t\t$this->execute_sqlite_query( 'PRAGMA foreign_keys = OFF' );
-\t\t$held = $this->execute_sqlite_query( 'PRAGMA foreign_keys' )->fetchColumn();
-\t\t$this->execute_sqlite_query( 'PRAGMA foreign_keys = ON' );
+\t\ttry {
+\t\t\t$held = $this->execute_sqlite_query( 'PRAGMA foreign_keys' )->fetchColumn();
+\t\t} finally {
+\t\t\t$this->execute_sqlite_query( 'PRAGMA foreign_keys = ON' );
+\t\t}
 \t\tif ( $held ) {
 \t\t\t// A key of the table on itself cannot be dropped first: that is a change of the same table.
 \t\t\t$why     = 0 === strcasecmp( $parent, $table ) ? 'which has a foreign key to itself' : "which a foreign key of $parent points to; drop that foreign key first";
@@ -79,8 +118,23 @@ METHODS = """\t/**
 \t\t$drops = array(); // lower case name => name
 \t\t$gone  = array(); // foreign keys that the statement drops
 \t\t$added = array();
+\t\t$sizes = array(); // lower case new column name => the length in its new definition, or null
+\t\t$name_of = function ( $item ) {
+\t\t\treturn $this->unquote_sqlite_identifier( $this->translate( $item ) );
+\t\t};
 \t\tforeach ( $node->get_descendant_nodes( 'alterListItem' ) as $action ) {
 \t\t\t$token = $action->get_first_child_token()->id;
+\t\t\tforeach ( $this->pf_column_definitions( $action ) as list( $item, $definition ) ) {
+\t\t\t\t$column           = strtolower( $name_of( $item ) );
+\t\t\t\t$type             = $definition->get_first_descendant_node( 'dataType' );
+\t\t\t\t$length           = $type->get_first_descendant_node( 'fieldLength' );
+\t\t\t\t$sizes[ $column ] = $length ? (int) preg_replace( '/\\D/', '', $this->translate( $length ) ) : null;
+\t\t\t\t// UNIQUE, KEY (a primary key) and SERIAL make a key of the column.
+\t\t\t\tif ( $definition->get_first_descendant_token( WP_MySQL_Lexer::UNIQUE_SYMBOL ) || $definition->get_first_descendant_token( WP_MySQL_Lexer::KEY_SYMBOL )
+\t\t\t\t\t|| $type->get_first_descendant_token( WP_MySQL_Lexer::SERIAL_SYMBOL ) ) {
+\t\t\t\t\t$added[] = array( true, array( array( $column, null ) ) );
+\t\t\t\t}
+\t\t\t}
 \t\t\tif ( WP_MySQL_Lexer::ADD_SYMBOL === $token ) {
 \t\t\t\tforeach ( $action->get_descendant_nodes( 'tableConstraintDef' ) as $def ) {
 \t\t\t\t\tif ( $def->get_first_descendant_node( 'references' ) || $def->get_first_descendant_node( 'exprWithParentheses' )
@@ -89,9 +143,11 @@ METHODS = """\t/**
 \t\t\t\t\t}
 \t\t\t\t\t$columns = array();
 \t\t\t\t\tforeach ( $def->get_descendant_nodes( 'keyPart' ) as $part ) {
-\t\t\t\t\t\t$columns[] = $part->has_child_node( 'fieldLength' )
-\t\t\t\t\t\t\t? null
-\t\t\t\t\t\t\t: strtolower( $this->unquote_sqlite_identifier( $this->translate( $part->get_first_child_node( 'identifier' ) ) ) );
+\t\t\t\t\t\t$length    = $part->get_first_child_node( 'fieldLength' );
+\t\t\t\t\t\t$columns[] = array(
+\t\t\t\t\t\t\tstrtolower( $name_of( $part->get_first_child_node( 'identifier' ) ) ),
+\t\t\t\t\t\t\t$length ? (int) preg_replace( '/\\D/', '', $this->translate( $length ) ) : null,
+\t\t\t\t\t\t);
 \t\t\t\t\t}
 \t\t\t\t\t$added[] = array(
 \t\t\t\t\t\t$def->get_first_descendant_token( WP_MySQL_Lexer::UNIQUE_SYMBOL ) || $def->get_first_descendant_token( WP_MySQL_Lexer::PRIMARY_SYMBOL ),
@@ -110,8 +166,22 @@ METHODS = """\t/**
 \t\t\t\t$parts = $action->get_first_child_node( 'fieldIdentifier' )->get_descendant_nodes( 'identifier' );
 \t\t\t\t$gone[ strtolower( $this->unquote_sqlite_identifier( $this->translate( end( $parts ) ) ) ) ] = true;
 \t\t\t} elseif ( $action->has_child_token( WP_MySQL_Lexer::CONSTRAINT_SYMBOL ) ) {
-\t\t\t\t$name                        = $this->unquote_sqlite_identifier( $this->translate( $action->get_first_child_node( 'identifier' ) ) );
-\t\t\t\t$gone[ strtolower( $name ) ] = true;
+\t\t\t\t// Only a UNIQUE or PRIMARY KEY constraint is an index. An index can have the name of another constraint.
+\t\t\t\t$constraint = $name_of( $action->get_first_child_node( 'identifier' ) );
+\t\t\t\t$types      = $this->execute_sqlite_query(
+\t\t\t\t\tsprintf(
+\t\t\t\t\t\t'SELECT constraint_type FROM %s WHERE table_schema = ? AND table_name = ? AND constraint_name = ?',
+\t\t\t\t\t\t$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'table_constraints' ) )
+\t\t\t\t\t),
+\t\t\t\t\tarray( WP_SQLite_Information_Schema_Builder::SAVED_DATABASE_NAME, $table, $constraint )
+\t\t\t\t)->fetchAll( PDO::FETCH_COLUMN );
+\t\t\t\tif ( array( 'FOREIGN KEY' ) === $types ) {
+\t\t\t\t\t$gone[ strtolower( $constraint ) ] = true;
+\t\t\t\t} elseif ( array( 'UNIQUE' ) === $types ) {
+\t\t\t\t\t$name = $constraint;
+\t\t\t\t} elseif ( array( 'PRIMARY KEY' ) === $types ) {
+\t\t\t\t\t$name = 'PRIMARY';
+\t\t\t\t}
 \t\t\t} elseif ( $action->has_child_node( 'indexRef' ) ) {
 \t\t\t\t$name = $this->unquote_sqlite_identifier( $this->translate( $action->get_first_child_node( 'indexRef' ) ) );
 \t\t\t}
@@ -119,7 +189,24 @@ METHODS = """\t/**
 \t\t\t\t$drops[ strtolower( $name ) ] = $name;
 \t\t\t}
 \t\t}
-\t\t$this->pf_fk_index( $table, $drops, $gone, $added, array_map( 'strtolower', $column_map ) );
+\t\t$this->pf_fk_index( $table, $drops, $gone, $added, array_map( 'strtolower', $column_map ), $sizes );
+\t}
+
+\t/** pagefeather#5236: the columns that an action of ALTER TABLE defines: (name node, definition node). */
+\tprivate function pf_column_definitions( WP_Parser_Node $action ): array {
+\t\t$token = $action->get_first_child_token()->id;
+\t\tif ( WP_MySQL_Lexer::ADD_SYMBOL !== $token && WP_MySQL_Lexer::CHANGE_SYMBOL !== $token && WP_MySQL_Lexer::MODIFY_SYMBOL !== $token ) {
+\t\t\treturn array();
+\t\t}
+\t\t$list = array();
+\t\tforeach ( $action->get_descendant_nodes( 'columnDefinition' ) as $column ) {
+\t\t\t$list[] = array( $column->get_first_child_node( 'fieldIdentifier' ), $column );
+\t\t}
+\t\t$field = $action->get_first_child_node( 'fieldDefinition' );
+\t\tif ( $field ) {
+\t\t\t$list[] = array( $action->get_first_child_node( 'identifier' ) ?? $action->get_first_child_node( 'fieldIdentifier' ), $field );
+\t\t}
+\t\treturn $list;
 \t}
 
 \t/**
@@ -128,10 +215,11 @@ METHODS = """\t/**
 \t * @param string $table   The table that loses keys.
 \t * @param array  $drops   The keys it loses: lower case name => name.
 \t * @param array  $gone    The foreign keys of the table that the statement drops too, lower case.
-\t * @param array  $added   The keys that the statement adds: (unique, lower case columns).
+\t * @param array  $added   The keys that the statement adds: (unique, list of (lower case column, prefix or null)).
 \t * @param array  $renamed The new column names: lower case old => lower case new.
+\t * @param array  $sizes   The lengths of the columns that the statement defines: lower case new name => length.
 \t */
-\tprivate function pf_fk_index( string $table, array $drops, array $gone = array(), array $added = array(), array $renamed = array() ): void {
+\tprivate function pf_fk_index( string $table, array $drops, array $gone = array(), array $added = array(), array $renamed = array(), array $sizes = array() ): void {
 \t\tif ( ! $drops || $this->information_schema_builder->temporary_table_exists( $table ) ) {
 \t\t\treturn;
 \t\t}
@@ -163,6 +251,18 @@ METHODS = """\t/**
 \t\t\treturn;
 \t\t}
 
+\t\t// A prefix as long as the column is the whole column.
+\t\t$lengths = array();
+\t\tforeach ( $this->execute_sqlite_query(
+\t\t\t'SELECT column_name, character_maximum_length FROM ' . $catalog( 'columns' ) . ' WHERE table_schema = ? AND table_name = ?',
+\t\t\tarray( $schema, $table )
+\t\t)->fetchAll( PDO::FETCH_NUM ) as list( $column, $length ) ) {
+\t\t\t$lengths[ strtolower( $column ) ] = null === $length ? null : (int) $length;
+\t\t}
+\t\t$whole = function ( $column, $prefix, $length ) {
+\t\t\treturn null === $prefix || ( null !== $length && (int) $prefix >= $length ) ? $column : null;
+\t\t};
+
 \t\t$indexes = array(); // lower case name => (unique, columns)
 \t\t$rows    = $this->execute_sqlite_query(
 \t\t\t'SELECT index_name, column_name, non_unique, sub_part FROM ' . $catalog( 'statistics' )
@@ -171,7 +271,8 @@ METHODS = """\t/**
 \t\t)->fetchAll( PDO::FETCH_NUM );
 \t\tforeach ( $rows as list( $name, $column, $non_unique, $sub_part ) ) {
 \t\t\t$indexes[ strtolower( $name ) ][0]   = 0 === (int) $non_unique;
-\t\t\t$indexes[ strtolower( $name ) ][1][] = null === $sub_part && null !== $column ? strtolower( $column ) : null;
+\t\t\t$column                              = null === $column ? null : strtolower( $column );
+\t\t\t$indexes[ strtolower( $name ) ][1][] = null === $column ? null : $whole( $column, $sub_part, $lengths[ $column ] ?? null );
 \t\t}
 
 \t\t$serves = function ( array $index, bool $unique, array $columns ): bool {
@@ -181,8 +282,19 @@ METHODS = """\t/**
 \t\t\treturn $index[0] && count( $index[1] ) === count( $columns ) && ! array_diff( $columns, $index[1] );
 \t\t};
 \t\t$new_name = function ( $column ) use ( $renamed ) {
-\t\t\treturn $renamed[ $column ] ?? $column;
+\t\t\treturn null === $column ? null : $renamed[ $column ] ?? $column;
 \t\t};
+\t\t$after_lengths = array();
+\t\tforeach ( $lengths as $column => $length ) {
+\t\t\t$after_lengths[ $new_name( $column ) ] = $length;
+\t\t}
+\t\t$after_lengths = array_merge( $after_lengths, $sizes );
+\t\tforeach ( $added as $at => list( , $parts ) ) {
+\t\t\t$added[ $at ][1] = array();
+\t\t\tforeach ( $parts as list( $column, $prefix ) ) {
+\t\t\t\t$added[ $at ][1][] = $whole( $column, $prefix, $after_lengths[ $column ] ?? null );
+\t\t\t}
+\t\t}
 \t\tforeach ( $needs as list( $unique, $columns ) ) {
 \t\t\t$lost = null;
 \t\t\tforeach ( $drops as $lower => $name ) {
@@ -213,7 +325,7 @@ METHODS = """\t/**
 
 
 def patch(source):
-    for old, new in [(ALTER, ALTER + IN_ALTER), (DROP, IN_DROP + PRIMARY + DROP), (REBUILD, "\t\t\t\t\t\t$this->pf_parent_rebuild( $table_name ); // pagefeather#5230\n" + REBUILD), (OFF, IN_OFF), (CHECK, IN_CHECK), (BEFORE, METHODS + BEFORE)]:
+    for old, new in [(ALTER, ALTER + IN_ALTER), (DROP, IN_DROP + PRIMARY + DROP), (REBUILD, "\t\t\t\t\t\t$this->pf_parent_rebuild( $table_name ); // pagefeather#5230\n" + REBUILD), (OFF, IN_OFF), (CHECK, IN_CHECK), (ITEMS, IN_ITEMS), (BEFORE, REAL_KEYS + METHODS + BEFORE)]:
         if source.count(old) != 1:
             sys.exit("patch-fk-index: anchor not found once: " + old.strip().splitlines()[0])
         source = source.replace(old, new)
@@ -224,5 +336,6 @@ if __name__ == "__main__":
     path = sys.argv[1]
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
+    text = patch(text)  # before the file is opened for writing, so that a failed patch leaves it as it was
     with open(path, "w", encoding="utf-8") as handle:
-        handle.write(patch(text))
+        handle.write(text)

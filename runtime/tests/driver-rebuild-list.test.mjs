@@ -230,13 +230,14 @@ test('a connection without the list sends the same statements as the unpatched d
 	for (const driver of ['unpatched', 'patched']) {
 		const o = openObject(':memory:');
 		const r = await run(alone(o), statements, { mode: 'plain', driver });
-		// The two reads of the 1553 check (pagefeather#5236) come before a dropped key: they change nothing.
-		const read = /^SELECT (table_name, constraint_name, column_name, referenced_table_name|index_name, column_name, non_unique)/;
-		// And the probe of a referenced table (pagefeather#5230): its read, then read, OFF, read, ON.
+		// The reads of the 1553 check (pagefeather#5236) come before a dropped key: they change nothing.
+		const read = /^SELECT (table_name, constraint_name, column_name, referenced_table_name|column_name, character_maximum_length|index_name, column_name, non_unique)/;
+		// And the probes of a referenced table (pagefeather#5230): the catalog, then SQLite's keys, then for a parent read, OFF, read, ON.
+		const probe = /^SELECT table_name FROM .*referential_constraints.*LIMIT 1$|^SELECT m\.name, f\."table" FROM sqlite_master/;
 		const kept = [];
 		for (let i = 0; i < r.messages.length; i++) {
 			const m = r.messages[i];
-			if (driver === 'patched' && /^SELECT table_name FROM .*referential_constraints.*LIMIT 1$/.test(m.sql)) {
+			if (driver === 'patched' && probe.test(m.sql)) {
 				const next = r.messages.slice(i + 1, i + 5).map((x) => x.sql.trim());
 				if (next.join('|') === 'PRAGMA foreign_keys|PRAGMA foreign_keys = OFF|PRAGMA foreign_keys|PRAGMA foreign_keys = ON') i += 4;
 				continue;
@@ -2328,4 +2329,128 @@ test('#5230 plain: foreign keys are on again when a step of a rebuild fails', { 
 	assert.match(String(r.results[0].error), /NOT NULL/);
 	assert.equal(o.d.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
 	o.close();
+});
+
+// pagefeather#5230: a key that the statement adds, or that only SQLite still has, makes a parent too.
+const P_ROWS = ['CREATE TABLE p (id int PRIMARY KEY, up int, n int, KEY up (up))', 'INSERT INTO p VALUES (1,NULL,1), (2,1,2)'];
+const refusesThe = async (o, statement, mode = 'plain') => {
+	const before = everything(o);
+	assert.match(answer(await run(o, [statement], { mode })), /^1235 /, statement);
+	assert.deepEqual(everything(o), before, statement);
+};
+const makes = async (o, statement, mode = 'plain') => assert.equal(answer(await run(o, [statement], { mode })), 'ok', statement);
+
+test('#5230 D1: a foreign key from a table to itself that the statement adds is refused', { skip }, async () => {
+	for (const statement of [
+		'ALTER TABLE p ADD CONSTRAINT s FOREIGN KEY (up) REFERENCES p (id) ON DELETE CASCADE',
+		'ALTER TABLE wp.p ADD FOREIGN KEY (up) REFERENCES P (id) ON DELETE SET NULL',
+		'ALTER TABLE p ADD COLUMN z int, ADD FOREIGN KEY (up) REFERENCES wp.p (id)',
+		'ALTER TABLE p ADD COLUMN z int REFERENCES p (id)',
+		'ALTER TABLE p ADD (z int REFERENCES p (id))',
+	]) {
+		const o = await needed('d1', P_ROWS);
+		await refusesThe(o, statement);
+		o.close();
+	}
+	// A key to another table makes a child, not a parent.
+	const o = await needed('d1', [...P_ROWS, 'CREATE TABLE q (id int PRIMARY KEY)', 'INSERT INTO q VALUES (1), (2)']);
+	await makes(o, 'ALTER TABLE p ADD FOREIGN KEY (up) REFERENCES q (id)');
+	o.close();
+});
+
+test('#5230 D1: a key that SQLite has and the catalog has lost still makes its parent one', { skip }, async () => {
+	const o = await needed('d1', ['CREATE TABLE p (id int PRIMARY KEY)', 'CREATE TABLE ch (id int, n int, pid int, KEY pid (pid), CONSTRAINT f FOREIGN KEY (pid) REFERENCES p (id) ON DELETE CASCADE)',
+		'CREATE TABLE other (id int PRIMARY KEY)', 'INSERT INTO p VALUES (1)', 'INSERT INTO ch VALUES (1, NULL, 1)']);
+	o.d.exec("DELETE FROM _wp_sqlite_mysql_information_schema_referential_constraints WHERE table_name = 'ch'");
+	await refusesThe(o, 'ALTER TABLE P ADD COLUMN z int');
+	await makes(o, 'ALTER TABLE other ADD COLUMN z int');
+	assert.equal(o.d.prepare('SELECT COUNT(*) AS n FROM ch').get().n, 1);
+	o.close();
+});
+
+test('#5230 D1: DROP INDEX `PRIMARY` of a referenced table is refused, and DROP PRIMARY KEY answers 1553', { skip }, async () => {
+	const setup = ['CREATE TABLE p (id int, u int NOT NULL, PRIMARY KEY (id), UNIQUE KEY id2 (id))', 'CREATE TABLE c (pid int, KEY pid (pid), FOREIGN KEY (pid) REFERENCES p (id) ON DELETE CASCADE)', 'INSERT INTO p VALUES (1,1)', 'INSERT INTO c VALUES (1)'];
+	const o = await needed('d1', setup);
+	await refusesThe(o, 'DROP INDEX `PRIMARY` ON p');
+	o.close();
+	const k = await needed('d1', setup.map((s) => s.replace(', UNIQUE KEY id2 (id)', '')));
+	const before = everything(k);
+	assert.equal(answer(await run(k, ['ALTER TABLE p DROP PRIMARY KEY'], { mode: 'plain' })), FK_NEEDS('PRIMARY'));
+	assert.deepEqual(everything(k), before);
+	k.close();
+});
+
+test('#5230 D1: DISABLE KEYS and ENABLE KEYS of a referenced table change nothing', { skip }, async () => {
+	const o = await needed('d1', POINTING.cascade);
+	const before = everything(o);
+	for (const statement of ['ALTER TABLE parent DISABLE KEYS', 'ALTER TABLE parent ENABLE KEYS', 'ALTER TABLE parent DISABLE KEYS, ENABLE KEYS']) await makes(o, statement);
+	assert.deepEqual(everything(o), before);
+	await refusesThe(o, 'ALTER TABLE parent DISABLE KEYS, ADD COLUMN z int');
+	o.close();
+});
+
+for (const mode of ['list', 'plain']) {
+	const sides = async (setup, taken, refused) => {
+		for (const [extra, statement] of taken) {
+			const o = await needed(mode, [...setup, ...extra]);
+			await makes(o, statement, mode);
+			o.close();
+		}
+		for (const [statement, name] of refused) {
+			const o = await needed(mode, setup);
+			const before = everything(o);
+			assert.equal(answer(await run(o, [statement], { mode })), FK_NEEDS(name), statement);
+			assert.deepEqual(everything(o), before, statement);
+			o.close();
+		}
+	};
+
+	test(`#5236 ${mode}: DROP CONSTRAINT drops an index only for a UNIQUE or PRIMARY KEY constraint`, { skip }, async () => {
+		await sides([
+			'CREATE TABLE t (id int PRIMARY KEY, v int, UNIQUE KEY u (v))',
+			'CREATE TABLE kid (p int, q int, KEY f (p), KEY q (q), CONSTRAINT g FOREIGN KEY (p) REFERENCES t (v), CONSTRAINT f FOREIGN KEY (q) REFERENCES t (id), CONSTRAINT q CHECK (q > 0))',
+		], [
+			[[], 'ALTER TABLE kid DROP CONSTRAINT f'],
+			[[], 'ALTER TABLE kid DROP CONSTRAINT q'],
+			[['CREATE UNIQUE INDEX u2 ON t (v)'], 'ALTER TABLE t DROP CONSTRAINT u'],
+		], [['ALTER TABLE t DROP CONSTRAINT u', 'u']]);
+	});
+
+	test(`#5236 ${mode}: a prefix as long as the column is the whole column`, { skip }, async () => {
+		await sides([
+			'CREATE TABLE t (a varchar(191), s varchar(50), UNIQUE KEY u (a(191)), UNIQUE KEY w (s))',
+			'CREATE TABLE kid (a varchar(191), s varchar(50), KEY a (a), KEY k (s), FOREIGN KEY (a) REFERENCES t (a), FOREIGN KEY (s) REFERENCES t (s))',
+		], [
+			[['CREATE UNIQUE INDEX u2 ON t (a)'], 'ALTER TABLE t DROP INDEX u'],
+			[[], 'ALTER TABLE t DROP INDEX u, ADD UNIQUE KEY u2 (a(191))'],
+			[[], 'ALTER TABLE kid DROP INDEX k, ADD INDEX k (s(50))'],
+			[[], 'ALTER TABLE kid DROP INDEX k, ADD INDEX k2 (s(60)), MODIFY s varchar(60)'],
+		], [
+			['ALTER TABLE t DROP INDEX u', 'u'],
+			['DROP INDEX u ON t', 'u'],
+			['ALTER TABLE kid DROP INDEX k, ADD INDEX k (s(10))', 'k'],
+		]);
+	});
+
+	test(`#5236 ${mode}: a key that the statement adds as a column attribute serves a foreign key`, { skip }, async () => {
+		await sides(['CREATE TABLE t (v int NOT NULL, UNIQUE KEY u (v))', 'CREATE TABLE kid (p int NOT NULL, KEY p (p), FOREIGN KEY (p) REFERENCES t (v))'], [
+			[[], 'ALTER TABLE t DROP INDEX u, MODIFY v int UNIQUE'],
+			[[], 'ALTER TABLE t DROP INDEX u, CHANGE v v int NOT NULL PRIMARY KEY'],
+			[[], 'ALTER TABLE kid DROP INDEX p, MODIFY p int NOT NULL UNIQUE KEY'],
+			[[], 'ALTER TABLE kid DROP INDEX p, MODIFY p int NOT NULL PRIMARY KEY'],
+		], [
+			['ALTER TABLE t DROP INDEX u, MODIFY v int NOT NULL', 'u'],
+			['ALTER TABLE t DROP INDEX u, ADD COLUMN x int UNIQUE', 'u'],
+		]);
+	});
+}
+
+test('the foreign key patch leaves the driver as it was when it cannot be applied', { skip }, () => {
+	const dir = mkdtempSync(join(tmpdir(), 'fk-twice-'));
+	const file = join(dir, 'driver.php');
+	copyFileSync(join(drivers.patched, engineFile), file);
+	const before = readFileSync(file, 'utf8');
+	assert.notEqual(patch(file, 'patch-fk-index'), 0);
+	assert.equal(readFileSync(file, 'utf8'), before);
+	rmSync(dir, { recursive: true });
 });
