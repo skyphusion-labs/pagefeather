@@ -39,7 +39,7 @@ s.serve_forever()
 PY
 python3 -I "$T/api.py" "$T" & api_pid=$!
 bg=""
-trap 'touch "$T/release"; kill $api_pid $bg 2>/dev/null; wait $api_pid $bg 2>/dev/null; rm -rf "$T"' EXIT
+trap 'touch "$T/release" "$T/go"; kill $api_pid $bg 2>/dev/null; wait $api_pid $bg 2>/dev/null; rm -rf "$T"' EXIT
 for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
 
 # terraform: logs every call, has the site map id, changes nothing.
@@ -92,6 +92,18 @@ ok "up.sh with SITES=none builds nothing and takes no lock" "$(grep -qF "buildin
 
 : > "$T/release"; wait "$bg" 2>/dev/null; bg=""
 ok "the lock ends with the command that held it" "$(env -i "${ENVV[@]}" bash -c '. "$1"; build_lock' _ "$T/root/deploy/wfp/lib.sh" >/dev/null 2>&1 && echo 1 || echo 0)"
+
+# update --all calls update_one once for each site in one process: each call takes the site lock and the build lock again.
+# The REAL update_one, site_lock and build_lock run; only the work between them is a stand-in that waits for a file.
+uone=$(sed -n '/^update_one() {/,/^}/p' "$T/root/deploy/wfp/site")
+env -i "${ENVV[@]}" bash -c '. "$1"; T=$2; eval "$3"
+  update_one_inner() { [ "$1" = one ] && return 0; : > "$T/second"; for _ in $(seq 1 600); do [ -e "$T/go" ] && break; sleep 0.1; done; }
+  update_one one; echo "one rc=$?"; update_one two; echo "two rc=$?"' _ "$T/root/deploy/wfp/lib.sh" "$T" "$uone" > "$T/all.out" 2>&1 & bg=$!
+for _ in $(seq 1 200); do [ -e "$T/second" ] && break; sleep 0.1; done
+other=0; OUT=$(env -i "${ENVV[@]}" bash -c '. "$1"; build_lock' _ "$T/root/deploy/wfp/lib.sh" 2>&1) || other=$?; RC=$other
+ok "between the sites of one process a second process is refused (rc $RC)" "$(refused)"
+: > "$T/go"; wait "$bg" 2>/dev/null; bg=""
+ok "two update_one calls in one process both take the build lock" "$([ "$(cat "$T/all.out")" = "$(printf 'one rc=0\ntwo rc=0')" ] && echo 1 || echo 0)"
 
 # A build starts a local server in its own session (runtime/run.sh). It must not keep the build lock.
 printf '#!/bin/sh\n[ "$1" = dev ] || exit 0\necho $$ > "%s/server.pid"\nexec sleep 120\n' "$T" > "$T/fake-wr"; chmod +x "$T/fake-wr"
