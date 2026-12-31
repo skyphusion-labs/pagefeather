@@ -181,8 +181,9 @@ helpers = """
 \t\tforeach ( array( 'tables', 'columns', 'statistics', 'table_constraints', 'referential_constraints', 'key_column_usage' ) as $part ) {
 \t\t\t$catalog[] = array( $quoted( $part ), 'table_schema = ? AND table_name = ?', array( $db, $name ) );
 \t\t}
-\t\t// referential_constraints names its schema as the constraint's.
-\t\t$catalog[5][1] = 'constraint_schema = ? AND table_name = ?';
+\t\t// referential_constraints names its schema as the constraint's. The rows of the child tables are there too: an index
+\t\t// or a table that takes a new name changes them (pagefeather#5188).
+\t\t$catalog[5] = array( $catalog[5][0], 'constraint_schema = ? AND (table_name = ? OR referenced_table_name = ?)', array( $db, $name, $name ) );
 \t\treturn $catalog;
 \t}
 
@@ -233,6 +234,11 @@ helpers = """
 \t\t\t\t\t$done[ $key ] = true;
 \t\t\t\t\t$list[]       = array( \"DELETE FROM $table WHERE $where\", $params );
 \t\t\t\t\tforeach ( $rows[ $table ] ?? array() as $row ) {
+\t\t\t\t\t\t// A foreign key between two kept tables is a row of both.
+\t\t\t\t\t\tif ( isset( $inserted[ $table ][ $row['pf_rowid'] ] ) ) {
+\t\t\t\t\t\t\tcontinue;
+\t\t\t\t\t\t}
+\t\t\t\t\t\t$inserted[ $table ][ $row['pf_rowid'] ] = true;
 \t\t\t\t\t\t$columns = array( 'rowid' );
 \t\t\t\t\t\tforeach ( array_slice( array_keys( $row ), 1 ) as $column ) {
 \t\t\t\t\t\t\t$columns[] = $this->quote_sqlite_identifier( $column );

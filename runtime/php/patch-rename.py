@@ -44,9 +44,15 @@ IN_ALTER = """\t\t// pagefeather#5188: a new name for the table. It must be the 
 \t\t\treturn;
 \t\t}
 \t\t// New index names need no copy of the rows, so a table that other tables point at takes them on every database.
-\t\t$pf_indexes_only = count( $pf_actions ) > 0;
+\t\t$pf_renames = 0;
 \t\tforeach ( $pf_actions as $pf_action ) {
-\t\t\t$pf_indexes_only = $pf_indexes_only && $pf_action->has_child_node( 'keyOrIndex' ) && WP_MySQL_Lexer::RENAME_SYMBOL === $pf_action->get_first_child_token()->id;
+\t\t\t$pf_renames += (int) ( $pf_action->has_child_node( 'keyOrIndex' ) && WP_MySQL_Lexer::RENAME_SYMBOL === $pf_action->get_first_child_token()->id );
+\t\t}
+\t\t$pf_indexes_only = $pf_renames > 0 && count( $pf_actions ) === $pf_renames;
+\t\t// Without the list nothing takes a statement back, so another change must not stand beside a new index name.
+\t\tif ( $pf_renames && ! $pf_indexes_only && ! $this->pf_takes_list() ) {
+\t\t\t$pf_message = "This version of MySQL doesn't yet support 'RENAME INDEX with another change in one ALTER TABLE; use two statements'";
+\t\t\tthrow $this->new_driver_exception( "SQLSTATE[42000]: Syntax error or access violation: 1235 $pf_message", '42000', null, array( '42000', 1235, $pf_message ) );
 \t\t}
 \t\tif ( $pf_indexes_only ) {
 \t\t\t$this->pf_rename_indexes( $table_is_temporary, $table_name, $node );
@@ -300,7 +306,7 @@ BUILDER_METHOD = r"""	/**
 		$adds    = array(); // names that an ADD, CHANGE or MODIFY clause gives
 		$gone    = array(); // lower case columns of DROP [COLUMN]
 		$freed   = array(); // names of DROP CONSTRAINT
-		$named   = array(); // lower case columns of ADD, CHANGE and MODIFY, the old and the new name
+		$named   = array(); // lower case columns of ADD and MODIFY, and the old name of CHANGE
 		$bases   = array(); // the names that it makes up: the name itself, or with _2, _3 and so on
 		foreach ( $actions as $action ) {
 			$first = $action->get_first_child_token()->id;
@@ -308,7 +314,8 @@ BUILDER_METHOD = r"""	/**
 				list( $given, $made ) = $this->pf_added_index_names( $action );
 				$adds                 = array_merge( $adds, $given );
 				$bases                = array_merge( $bases, $made );
-				$columns              = array_merge( array( $action->get_first_child_node( 'identifier' ), $action->get_first_child_node( 'fieldIdentifier' ) ), array_map( fn( $column ) => $column->get_first_child_node( 'fieldIdentifier' ), $action->get_descendant_nodes( 'columnDefinition' ) ) );
+				// The new name of a CHANGE does not keep the index of a dropped column of that name.
+				$columns              = array_merge( array( WP_MySQL_Lexer::CHANGE_SYMBOL === $first ? null : $action->get_first_child_node( 'identifier' ), $action->get_first_child_node( 'fieldIdentifier' ) ), array_map( fn( $column ) => $column->get_first_child_node( 'fieldIdentifier' ), $action->get_descendant_nodes( 'columnDefinition' ) ) );
 				foreach ( array_filter( $columns ) as $column ) {
 					$named[] = strtolower( $this->get_value( $column ) );
 				}
@@ -344,7 +351,7 @@ BUILDER_METHOD = r"""	/**
 		// An index keeps a column that DROP takes and another clause of the statement names again.
 		$gone  = array_diff( $gone, $named );
 		$moves = array();
-		foreach ( $renames as $i => list( $from, $to ) ) {
+		foreach ( $renames as list( $from, $to ) ) {
 			if ( 0 === strcasecmp( $from, 'PRIMARY' ) || 0 === strcasecmp( $to, 'PRIMARY' ) ) {
 				throw new WP_SQLite_Information_Schema_Exception( 'pf-primary-rename', 'RENAME INDEX of the PRIMARY KEY', array() );
 			}
@@ -356,7 +363,7 @@ BUILDER_METHOD = r"""	/**
 				throw new WP_SQLite_Information_Schema_Exception( 'pf-wrong-index-name', "Incorrect index name '$to'", array( 'name' => $to ) );
 			}
 			list( $non_unique, $name ) = $left[ strtolower( $from ) ];
-			$moves[]                   = array( $name, '_wp_tmp_index_' . $i, $to, $non_unique );
+			$moves[]                   = array( $name, null, $to, $non_unique );
 			unset( $left[ strtolower( $from ) ] );
 		}
 		// DROP CONSTRAINT reads the names from before the statement: the moves above must not hide a second one.
@@ -380,9 +387,22 @@ BUILDER_METHOD = r"""	/**
 			}
 			$taken[ strtolower( $to ) ] = 0;
 		}
+		// A temporary name that no catalog table holds: a request that stopped here can have left one.
+		$in   = fn( $part ) => $this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, $part ) );
+		$used = $this->connection->query(
+			'SELECT lower(index_name) FROM ' . $in( 'statistics' ) . ' WHERE table_schema = ? AND table_name = ?'
+				. ' UNION SELECT lower(constraint_name) FROM ' . $in( 'table_constraints' ) . ' WHERE table_schema = ? AND table_name = ?'
+				. ' UNION SELECT lower(constraint_name) FROM ' . $in( 'key_column_usage' ) . ' WHERE table_schema = ? AND table_name = ?'
+				. ' UNION SELECT lower(unique_constraint_name) FROM ' . $in( 'referential_constraints' ) . ' WHERE constraint_schema = ? AND referenced_table_name = ?',
+			array_merge( ...array_fill( 0, 4, array( self::SAVED_DATABASE_NAME, $table_name ) ) )
+		)->fetchAll( PDO::FETCH_COLUMN );
 		$ends = array();
+		$n    = 0;
 		try {
-			foreach ( $moves as list( $from, $via, $to, $non_unique ) ) {
+			foreach ( $moves as list( $from, , $to, $non_unique ) ) {
+				do {
+					$via = '_wp_tmp_index_' . $n++;
+				} while ( in_array( $via, $used, true ) );
 				$ends[] = array( $via, $to, $non_unique, $from, false ); // the last: its new name is being written
 				$this->pf_move_index( $table_is_temporary, $table_name, $from, $via, $non_unique );
 			}
@@ -402,45 +422,34 @@ BUILDER_METHOD = r"""	/**
 		}
 	}
 
-	/** pagefeather#5188: the statement failed. Every old name goes back. */
+	/**
+	 * pagefeather#5188: the statement failed. Every old name goes back. With the list, pf_put_back() writes the catalog
+	 * rows again after this. Without it the statement has RENAME INDEX clauses only, so no old name is taken again.
+	 */
 	private function pf_rename_index_undo( bool $table_is_temporary, string $table_name, array $ends ): void {
 		$statistics = $this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, 'statistics' ) );
-		$waits      = function ( $name ) use ( $statistics, $table_name ) {
-			return $this->connection->query( 'SELECT COUNT(*) FROM ' . $statistics . ' WHERE table_schema = ? AND table_name = ? AND index_name = ?', array( self::SAVED_DATABASE_NAME, $table_name, $name ) )->fetchColumn() > 0;
-		};
 		// First the new names that were written go back to the temporary ones: in a swap, a new name is another old one.
 		// An index whose temporary name still has its rows did not take the new name, which is then not its own.
 		foreach ( array_reverse( $ends ) as list( $via, $to, $non_unique, , $started ) ) {
-			try {
-				if ( $started && ! $waits( $via ) ) {
-					try {
-						$this->pf_move_index( $table_is_temporary, $table_name, $to, $via, $non_unique );
-					} catch ( PDOException $e ) {
-						$this->pf_move_index( $table_is_temporary, $table_name, $to, $via, $non_unique ); // once more
-					}
-				}
-			} catch ( Throwable $e ) {
-				error_log( 'pf-rename: the name of an index was not put back: ' . $e->getMessage() );
+			if ( $started && ! $this->connection->query( 'SELECT COUNT(*) FROM ' . $statistics . ' WHERE table_schema = ? AND table_name = ? AND index_name = ?', array( self::SAVED_DATABASE_NAME, $table_name, $via ) )->fetchColumn() ) {
+				$this->pf_move_back( $table_is_temporary, $table_name, $to, $via, $non_unique );
 			}
 		}
 		foreach ( $ends as list( $via, , $non_unique, $from ) ) {
+			$this->pf_move_back( $table_is_temporary, $table_name, $via, $from, $non_unique );
+		}
+	}
+
+	/** pagefeather#5188: one move of the undo. A write that was lost is tried once more. */
+	private function pf_move_back( bool $table_is_temporary, string $table_name, string $from, string $to, int $non_unique ): void {
+		for ( $try = 1; $try <= 2; $try++ ) {
 			try {
-				try {
-					$this->pf_move_index( $table_is_temporary, $table_name, $via, $from, $non_unique );
-				} catch ( PDOException $e ) {
-					// Only when the old name is taken: the old index is at its temporary name, so what has the old name is what a
-					// clause of this statement added. It goes, as the statement is refused. After another failure, once more.
-					if ( preg_match( '/UNIQUE constraint failed: [^.]*statistics\./', $e->getMessage() ) && $waits( $via ) ) {
-						$this->record_drop_index_data( $table_is_temporary, $table_name, $from );
-						$this->connection->query(
-							'DELETE FROM ' . $this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, 'key_column_usage' ) ) . ' WHERE table_schema = ? AND table_name = ? AND constraint_name = ? AND referenced_table_name IS NULL',
-							array( self::SAVED_DATABASE_NAME, $table_name, $from )
-						);
-					}
-					$this->pf_move_index( $table_is_temporary, $table_name, $via, $from, $non_unique );
-				}
+				$this->pf_move_index( $table_is_temporary, $table_name, $from, $to, $non_unique );
+				return;
 			} catch ( Throwable $e ) {
-				error_log( 'pf-rename: the name of an index was not put back: ' . $e->getMessage() );
+				if ( 2 === $try ) {
+					error_log( 'pf-rename: the name of an index was not put back: ' . $e->getMessage() );
+				}
 			}
 		}
 	}
