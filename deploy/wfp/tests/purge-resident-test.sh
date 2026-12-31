@@ -36,6 +36,7 @@ need_account() { :; }; need_phase_b() { :; }; saas_inputs() { :; }; saas_summary
 valid_site() { [[ "$1" =~ ^[a-z0-9]+$ ]]; }
 obs_refuse_full() { :; }; fault_inject_var() { :; }; conformance_var() { :; }; remote_pack_defaults() { :; }
 build_lock() { calls BUILD_LOCK; }
+staged_cache_check() { :; }
 build_dosql() { calls BUILD_DOSQL; }; log() { echo "== $*"; }
 tfr() { case "$2" in output) echo kv1 ;; esac; }; tfr_init() { :; }
 shared_apply() { calls SHARED_APPLY; }; subdomain() { echo sub; }; render_outbound() { :; }
