@@ -44,7 +44,8 @@ global $wpdb;
 $wpdb->suppress_errors( true );
 
 foreach ( json_decode( $argv[3], true ) as $sql ) {
-	$return = $wpdb->query( $sql );
+	// pagefeather#5233: a comment of 1 MB, which is too long for an argument of the process.
+	$return = $wpdb->query( str_replace( '@MB@', str_repeat( 'a', 1 << 20 ), $sql ) );
 	fwrite( STDOUT, '@result ' . json_encode( array( 'return' => $return, 'error' => $wpdb->last_error, 'rows' => $wpdb->last_result ) ) . "\n" );
 }
 foreach ( json_decode( $argv[4], true ) as $sql ) {
