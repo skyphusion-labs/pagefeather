@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createUndoLog, mayWrite, isDdl, pluginStatusWrite, displacesRows } from '../undo-log.mjs';
-import { dumpTo, importInto, resetIfForeignKeysOff, txnRecover } from '../index/db-bridge.mjs';
+import { dumpTo, importInto, resetIfForeignKeysOff, txnRecover, sqlList } from '../index/db-bridge.mjs';
 
 function objectSql(onExec) {
 	const d = new DatabaseSync(':memory:');
@@ -3121,6 +3121,18 @@ test('#5194 a run that ends with a sync that rejects does not turn the keys off'
 	assert.deepEqual(dump(s.db, FK_TABLES), written);
 });
 
+// The replay of main: each row of the log, newest first, with the keys on and nothing put back after an action. These
+// tables are narrow, so no row of the log has an overflow row or a second statement.
+function replayAsMain(db) {
+	db.exec('UPDATE _wp_undo_state SET active = 0');
+	const rows = [...db.exec('SELECT sql, seq FROM _wp_undo ORDER BY seq DESC').raw()];
+	db.storage.transactionSync(() => {
+		db.exec('PRAGMA defer_foreign_keys = 1');
+		for (const [sql, seq] of rows) db.exec(sql, ...(sql.endsWith(' /*undo-data*/') ? [seq] : []));
+		db.exec('PRAGMA defer_foreign_keys = 0');
+	});
+}
+
 test('#5194 random writes with OR REPLACE and OR IGNORE, and orphans also in a table without a rowid', async () => {
 	const names = ['t', 'c', 'par', 'bare'];
 	const schema = [
@@ -3145,17 +3157,20 @@ test('#5194 random writes with OR REPLACE and OR IGNORE, and orphans also in a t
 	][pick(7)]();
 	for (let round = 0; round < 600; round++) {
 		let orphan;
-		const s = orphanSite(schema, [
+		const setup = [
 			...Array.from({ length: 4 }, () => `INSERT OR IGNORE INTO t VALUES (${id()}, ${key()}, ${key()}, 0)`),
 			`INSERT INTO c VALUES (9, ${key()})`,
 			`INSERT INTO bare VALUES (1, ${(orphan = id())})`,
-		]);
+		];
+		const s = orphanSite(schema, setup);
 		const before = dump(s.db, names);
 		const { u } = isolate();
 		u.arm(s.db, 'r1');
 		const writes = [];
+		const tried = [];
 		for (let i = 0; i < 4; i++) {
 			const q = write();
+			tried.push(q);
 			try {
 				run(u, s.db, q);
 				writes.push(q);
@@ -3172,6 +3187,20 @@ test('#5194 random writes with OR REPLACE and OR IGNORE, and orphans also in a t
 		if (writes.some((q) => q.includes(' par '))) {
 			const adopted = writes.includes(`INSERT OR IGNORE INTO par VALUES (${orphan})`);
 			assert.deepEqual([table(s.db, 'par'), table(s.db, 'bare')], [[], adopted ? [] : before.bare], what);
+			// Every table is as the replay of main leaves it, from the same log on a second site.
+			const other = orphanSite(schema, setup);
+			const { u: second } = isolate();
+			second.arm(other.db, 'r1');
+			for (const q of tried) {
+				try {
+					run(second, other.db, q);
+				} catch (e) {
+					assert.match(e.message, /constraint failed/, q);
+				}
+			}
+			replayAsMain(other.db);
+			assert.deepEqual(dump(s.db, names), dump(other.db, names), what);
+			other.raw.close();
 		} else assert.deepEqual(dump(s.db, names), before, what);
 		// A request that changed nothing has no log table: its open was rolled back.
 		if (s.db.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = '_wp_undo'").one().n) assert.equal(logRows(s.db), 0, what);
@@ -3255,4 +3284,43 @@ test('#5194 a table without a rowid does not take the undo triggers of a name th
 	run(u, s.db, `UPDATE "É" SET v = 'b'`);
 	u.rollbackFrame(s.db, s.storage);
 	assert.deepEqual(table(s.db, 'É'), [[1, 'a']]);
+});
+
+// #5194: a list does not go through statement(). sqlList calls listEnd(), so that its statements leave no place.
+const NO_FAULT = {};
+const listStats = () => ({ calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0, dbTables: {} });
+const sendList = (s, u, statements) => sqlList(s.db, { list: statements.map((sql) => ({ sql, params: [] })), table: 't' }, { sqlStorage: s.storage, undoLog: u }, NO_FAULT, listStats(), () => {}, () => false);
+const listSite = () => {
+	const s = orphanSite([...SELF, 'CREATE TABLE x (id INTEGER PRIMARY KEY, v INTEGER)', 'INSERT INTO x VALUES (1, 1)']);
+	const { u } = isolate();
+	const op = (o) => assert.equal(u.txnOp(s.db, s.storage, o).ok, true, o.op);
+	u.arm(s.db, 'r1');
+	op({ op: 'begin' });
+	run(u, s.db, 'UPDATE x SET v = 2'); // the frame is open before the list
+	return { s, u, op };
+};
+
+test('#5194 a list leaves no unfilled place', async () => {
+	const { s, u, op } = listSite();
+	const reply = await sendList(s, u, ['UPDATE OR IGNORE t SET id = 2 WHERE id = 1']);
+	assert.equal(reply.ok, true, JSON.stringify(reply));
+	// A SAVEPOINT clears the places too, so only here does a place that the list left show.
+	assert.equal(places(s.db), 0);
+	op({ op: 'savepoint', name: 'sp' });
+	run(u, s.db, 'DELETE FROM t WHERE id = 3');
+	run(u, s.db, 'UPDATE x SET v = 9');
+	op({ op: 'rollback_to', name: 'sp' });
+	assert.deepEqual(table(s.db, 'x'), [[1, 2]]);
+	assert.equal(table(s.db, 't').length, 3);
+});
+
+test('#5194 a refused list leaves no place and no row in the log', async () => {
+	const { s, u, op } = listSite();
+	const rows = logRows(s.db);
+	const reply = await sendList(s, u, ['UPDATE OR IGNORE t SET id = 2 WHERE id = 1', "UPDATE t SET k = 'z' WHERE id = 2", 'INSERT INTO x VALUES (1, 5)']);
+	assert.equal(reply.ok, false);
+	assert.equal(places(s.db), 0);
+	assert.equal(logRows(s.db), rows);
+	op({ op: 'rollback' });
+	assert.deepEqual(table(s.db, 'x'), [[1, 1]]);
 });

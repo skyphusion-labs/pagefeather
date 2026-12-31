@@ -141,6 +141,8 @@ const fold = (name) => String(name).replace(/[A-Z]+/g, (c) => c.toLowerCase());
 // updates: for a recovery, which asks whether a replay with the keys off leaves such a child worse than one with them on.
 // That is so after an ON UPDATE action of an UPDATE in the log, and where the log deletes a parent row (the undo of an
 // INSERT) under a child without a rowid that has an ON DELETE action and a row: with the keys off, that row stays.
+// The limit: a parent INSERT in the log, plus any row in such a child (one that points elsewhere too), gives the replay
+// of the earlier releases, which can also remove old orphans in other tables. Never worse off than with those releases.
 function unreachableByLog(db, actions, rows, updates = false) {
 	const bare = withoutRowid(db);
 	if (!actions.some(([name]) => bare.has(fold(name)))) return null;
