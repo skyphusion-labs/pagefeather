@@ -95,19 +95,29 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\t\t),
 \t\t\tarray( WP_SQLite_Information_Schema_Builder::SAVED_DATABASE_NAME, $table )
 \t\t)->fetchColumn();
-\t\t$copy = false;
+\t\t$copy = null; // Not null: only the copy of a stopped table change points to the table.
+\t\t// A change that stopped between DROP and RENAME leaves the catalog naming a table that is not there. NOCASE is A to Z, as SQLite names tables.
+\t\tif ( false !== $parent && false === $this->execute_sqlite_query( "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE", array( $parent ) )->fetchColumn() ) {
+\t\t\t$copy = '';
+\t\t\tforeach ( $this->execute_sqlite_query( self::PF_REAL_KEYS, array( $table ) )->fetchAll( PDO::FETCH_COLUMN ) as $child ) {
+\t\t\t\t// The copy of a rebuild carries the table name. The one of a RENAME that changes only the case does not.
+\t\t\t\tif ( preg_match( '/^_wp_sqlite_tmp_' . preg_quote( $parent, '/' ) . '_[0-9a-f]+$/i', $child ) ) {
+\t\t\t\t\t$copy = " ($child)";
+\t\t\t\t}
+\t\t\t}
+\t\t}
 \t\tif ( false === $parent ) {
 \t\t\t// A statement that failed half way can leave a key that the catalog has lost. D1 refuses to read its _cf_ tables.
 \t\t\tforeach ( $this->execute_sqlite_query( self::PF_REAL_KEYS, array( $table ) )->fetchAll( PDO::FETCH_COLUMN ) as $child ) {
 \t\t\t\tif ( 0 !== strpos( $child, '_wp_sqlite_tmp_' ) ) {
 \t\t\t\t\t$parent = $child;
-\t\t\t\t\t$copy   = false;
+\t\t\t\t\t$copy   = null;
 \t\t\t\t\tbreak;
 \t\t\t\t}
 \t\t\t\t// The copy of a stopped table change. An empty one has no row to lose; one with rows can be the only copy.
 \t\t\t\tif ( false !== $this->execute_sqlite_query( 'SELECT 1 FROM ' . $this->quote_sqlite_identifier( $child ) . ' LIMIT 1' )->fetchColumn() ) {
 \t\t\t\t\t$parent = $child;
-\t\t\t\t\t$copy   = true;
+\t\t\t\t\t$copy   = " ($child)";
 \t\t\t\t}
 \t\t\t}
 \t\t}
@@ -124,8 +134,8 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\tif ( $held ) {
 \t\t\t// A key of the table on itself cannot be dropped first: that is a change of the same table.
 \t\t\t$why     = 0 === strcasecmp( $parent, $table ) ? 'which has a foreign key to itself' : "which a foreign key of $parent points to; drop that foreign key first";
-\t\t\tif ( $copy ) {
-\t\t\t\t$why = "which a copy of an earlier, stopped table change ($parent) points to";
+\t\t\tif ( null !== $copy ) {
+\t\t\t\t$why = "which a copy of an earlier, stopped table change{$copy} points to";
 \t\t\t}
 \t\t\t$message = "This version of MySQL doesn't yet support 'a table change of $table, $why'";
 \t\t\tthrow $this->new_driver_exception( "SQLSTATE[42000]: Syntax error or access violation: 1235 $message", '42000', null, array( '42000', 1235, $message ) );
@@ -150,7 +160,7 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\t\t\t$sizes[ $column ] = $length ? (int) preg_replace( '/\\D/', '', $this->translate( $length ) ) : null;
 \t\t\t\t// CHAR and BINARY with no length have length 1.
 \t\t\t\t$one = array( WP_MySQL_Lexer::CHAR_SYMBOL, WP_MySQL_Lexer::BINARY_SYMBOL, WP_MySQL_Lexer::NCHAR_SYMBOL, WP_MySQL_Lexer::NATIONAL_SYMBOL );
-\t\t\t\tif ( ! $length && in_array( $type->get_first_child_token()->id, $one, true ) ) {
+\t\t\t\tif ( ! $length && in_array( $type->get_first_descendant_token()->id, $one, true ) ) {
 \t\t\t\t\t$sizes[ $column ] = 1;
 \t\t\t\t}
 \t\t\t\t// Only a plain UNIQUE counts: from KEY, UNIQUE KEY, PRIMARY KEY and SERIAL the driver does not make the right key.

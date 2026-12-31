@@ -2450,6 +2450,14 @@ for (const mode of ['list', 'plain']) {
 		], []);
 	});
 
+	test(`#5236 ${mode}: CHAR in its national forms and BINARY with no length have length 1`, { skip }, async () => {
+		for (const type of ['nchar', 'national char', 'national character', 'char', 'binary']) {
+			const column = type === 'binary' ? 'binary' : 'char';
+			await sides([`CREATE TABLE t (c ${column}, UNIQUE KEY w (c))`, `CREATE TABLE kid (c ${column}, KEY j (c), FOREIGN KEY (c) REFERENCES t (c))`],
+				[[[], `ALTER TABLE kid DROP INDEX j, ADD INDEX j2 (c(1)), MODIFY c ${type}`]], []);
+		}
+	});
+
 	test(`#5236 ${mode}: a key that the statement adds as a column attribute serves a foreign key`, { skip }, async () => {
 		await sides(['CREATE TABLE t (v int NOT NULL, UNIQUE KEY u (v))', 'CREATE TABLE kid (p int NOT NULL, KEY p (p), FOREIGN KEY (p) REFERENCES t (v))'], [
 			[[], 'ALTER TABLE t DROP INDEX u, MODIFY v int UNIQUE'],
@@ -2493,4 +2501,28 @@ test('#5230 D1: a copy that a stopped table change left counts only when it has 
 	assert.deepEqual(everything(o), before);
 	assert.equal(o.d.prepare('SELECT COUNT(*) AS n FROM _wp_sqlite_tmp_left').get().n, 1);
 	o.close();
+});
+
+test('#5230 D1: when only the copy of a stopped change points to the table, the error says so', { skip }, async () => {
+	const SETUP = ['CREATE TABLE p (id int PRIMARY KEY)', 'INSERT INTO p VALUES (1)', 'CREATE TABLE ch (pid int, KEY k (pid), FOREIGN KEY (pid) REFERENCES p (id) ON DELETE CASCADE)', 'INSERT INTO ch VALUES (1)'];
+	// Stops the statement before the write that puts the copy back under the table's name.
+	for (const [statement, last, text] of [
+		['ALTER TABLE ch ADD COLUMN w int', /_wp_sqlite_tmp_ch_\w+\W+RENAME TO \W*ch\b/, /a copy of an earlier, stopped table change \(_wp_sqlite_tmp_ch_[0-9a-f]+\) points to/],
+		['RENAME TABLE ch TO CH', /_wp_sqlite_tmp_\w+\W+RENAME TO \W*CH\b/, /a copy of an earlier, stopped table change points to/],
+	]) {
+		const dry = await needed('d1', SETUP);
+		const at = (await run(dry, [statement], { mode: 'plain' })).messages.findIndex((m) => last.test(JSON.stringify(m))) + 1;
+		assert.ok(at > 0, statement);
+		dry.close();
+		const o = await needed('d1', SETUP);
+		await run(o, [statement], { mode: 'plain', stopAt: at });
+		assert.equal(o.d.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'ch' COLLATE NOCASE").get().n, 0, statement);
+		const before = everything(o);
+		const got = answer(await run(o, ['ALTER TABLE p ADD COLUMN z int'], { mode: 'plain' }));
+		assert.match(got, /^1235 /);
+		assert.match(got, text);
+		assert.doesNotMatch(got, /drop that foreign key/);
+		assert.deepEqual(everything(o), before, statement);
+		o.close();
+	}
 });
