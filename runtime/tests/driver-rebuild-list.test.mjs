@@ -1812,14 +1812,14 @@ for (const [name, [names, rename]] of Object.entries(RENAMES)) {
 // pagefeather#5188 with pagefeather#5194: a rename of tables with foreign key actions, then a rollback. The rename is a
 // commit point (MySQL's implicit commit), so the rows and the names of that point come back. cyc and cyd change their own
 // rows (ON UPDATE CASCADE), so their UPDATE takes its place in the log before its actions.
-const cyc = (t) => [`CREATE TABLE ${t} (id int PRIMARY KEY, up int, v int, FOREIGN KEY (up) REFERENCES ${t} (id) ON UPDATE CASCADE ON DELETE CASCADE)`, `INSERT INTO ${t} VALUES (1, NULL, 1), (2, 1, 2), (3, 3, 3)`];
+const cyc = (t, n) => [`CREATE TABLE ${t} (id int PRIMARY KEY, up int, v int, FOREIGN KEY (up) REFERENCES ${t} (id) ON UPDATE CASCADE ON DELETE CASCADE)`, `INSERT INTO ${t} VALUES (1, NULL, ${n + 1}), (2, 1, ${n + 2}), (3, 3, ${n + 3})`];
 const ACTIONS = [
 	'CREATE TABLE par (id int PRIMARY KEY, v int)',
 	'INSERT INTO par VALUES (1, 1), (2, 2), (3, 3)',
 	'CREATE TABLE kid (id int PRIMARY KEY, pid int, v int, FOREIGN KEY (pid) REFERENCES par (id) ON UPDATE CASCADE ON DELETE CASCADE)',
 	'INSERT INTO kid VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3)',
-	...cyc('cyc'),
-	...cyc('cyd'),
+	...cyc('cyc', 0),
+	...cyc('cyd', 100),
 ];
 const ACTION_RENAMES = {
 	'a parent and its child': ['RENAME TABLE par TO par2, kid TO kid2', { par: 'par2' }],
