@@ -2920,3 +2920,52 @@ test('#5194 no action in the schema: the replay makes one read more, and nothing
 	assert.equal(seen.filter((q) => q.includes("LIKE '%REFERENCES%'")).length, 1);
 	assert.deepEqual(seen.filter((q) => /^PRAGMA foreign_keys\b|^DROP TRIGGER/.test(q)), []);
 });
+
+// #5194: the action of an UPDATE changes the row of that UPDATE again.
+const cat = (action) => [
+	`CREATE TABLE cat (slug TEXT PRIMARY KEY, parent TEXT REFERENCES cat (slug) ${action}, name TEXT)`,
+	"INSERT INTO cat VALUES ('root', 'root', 'Root')",
+	"INSERT INTO cat VALUES ('leaf', 'root', 'Leaf')",
+];
+const wideCat = [
+	`CREATE TABLE cat (slug TEXT PRIMARY KEY, parent TEXT REFERENCES cat (slug) ON UPDATE CASCADE, name TEXT, ${Array.from({ length: 97 }, (_, i) => 'c' + i + ' INTEGER DEFAULT ' + i).join(', ')})`,
+	"INSERT INTO cat (slug, parent, name) VALUES ('root', 'root', 'Root')",
+];
+const TWO = [
+	'CREATE TABLE a (id INTEGER PRIMARY KEY, k TEXT UNIQUE, r TEXT REFERENCES b (k) ON UPDATE CASCADE, name TEXT)',
+	'CREATE TABLE b (id INTEGER PRIMARY KEY, k TEXT UNIQUE REFERENCES a (k) ON UPDATE CASCADE)',
+	"INSERT INTO a VALUES (1, 'x', NULL, 'A')",
+	"INSERT INTO b VALUES (1, 'x')",
+	"UPDATE a SET r = 'x'",
+];
+const SAME_ROW = [
+	['ON UPDATE CASCADE', cat('ON UPDATE CASCADE'), ['cat'], "UPDATE cat SET slug = 'top', name = 'Top' WHERE slug = 'root'"],
+	['ON UPDATE SET NULL', cat('ON UPDATE SET NULL'), ['cat'], "UPDATE cat SET slug = 'top', name = 'Top' WHERE slug = 'root'"],
+	['a table of 100 columns', wideCat, ['cat'], "UPDATE cat SET slug = 'top', name = 'Top' WHERE slug = 'root'"],
+	['a cycle of two tables', TWO, ['a', 'b'], "UPDATE a SET k = 'y', name = 'B'"],
+];
+for (const [label, schema, names, write] of SAME_ROW) {
+	test(`#5194 ${label}: a row that an action of the same statement changed again gets its old values`, async () => {
+		for (const [path, act] of Object.entries(FK_PATHS)) {
+			const s = orphanSite(schema);
+			const before = dump(s.db, names);
+			await act(s, isolate().u, write);
+			assert.deepEqual(dump(s.db, names), before, path);
+			assert.equal(logRows(s.db), 0, path);
+			assert.deepEqual([...s.db.exec('PRAGMA foreign_key_check').raw()], [], path);
+		}
+	});
+}
+
+test('#5194 an UPDATE OR IGNORE that changes nothing leaves nothing to put back', () => {
+	const s = orphanSite(['CREATE TABLE t (id INTEGER PRIMARY KEY, p INTEGER REFERENCES t (id) ON UPDATE CASCADE, v TEXT)', "INSERT INTO t VALUES (1, 1, 'a')", "INSERT INTO t VALUES (5, 1, 'b')"]);
+	const before = table(s.db, 't');
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	run(u, s.db, "UPDATE t SET v = 'first' WHERE id = 1");
+	run(u, s.db, 'UPDATE OR IGNORE t SET id = 5 WHERE id = 1');
+	run(u, s.db, "UPDATE t SET v = 'last' WHERE id = 5");
+	u.rollbackFrame(s.db, s.storage);
+	assert.deepEqual(table(s.db, 't'), before);
+	assert.equal(logRows(s.db), 0);
+});

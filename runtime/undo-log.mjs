@@ -136,7 +136,7 @@ function unreachableByLog(actions, rows) {
 	let unknown = false;
 	for (const [stmt] of rows) {
 		const t = undoShape(stmt).t;
-		if (t === null) unknown = true; // an oversized legacy row: its table is not read
+		if (t === null) unknown ||= !String(stmt).startsWith(SLOT); // an oversized legacy row: its table is not read
 		else reach.add(t.toLowerCase());
 	}
 	const parents = (sql) => [...sql.matchAll(/\bREFERENCES\s+["`[]?([^"`\]\s(]+)/gi)].map((m) => m[1].toLowerCase());
@@ -251,7 +251,34 @@ const VALUE_COLUMNS = 97;
 const DATA_ROW = ' /*undo-data*/';
 const WIDE_ROW = ' /*undo-wide*/';
 const OVERFLOW = '/*undo-overflow*/';
-function valueTriggers(t, columns, when, writer) {
+const SLOT = "SELECT 'pf-slot "; // a place in the log that nothing has filled; it does nothing when it is replayed
+// #5194: the tables that an ON UPDATE action can come back to: a self reference, or a cycle of such keys.
+function slottedTables(db, tables) {
+	const children = new Map(); // parent -> the tables that an UPDATE of it can change
+	for (const [name, sql] of tables) {
+		if (!/\bON\s+UPDATE\s+(?:CASCADE|SET\s+(?:NULL|DEFAULT))/i.test(sql || '')) continue;
+		for (const r of db.exec(`PRAGMA foreign_key_list(${sqlId(name)})`).raw()) {
+			if (r[5] === 'NO ACTION' || r[5] === 'RESTRICT') continue;
+			const parent = String(r[2]).toLowerCase();
+			if (!children.has(parent)) children.set(parent, new Set());
+			children.get(parent).add(String(name).toLowerCase());
+		}
+	}
+	const comesBack = (start) => {
+		const seen = new Set();
+		const next = [...children.get(start)];
+		while (next.length) {
+			const name = next.pop();
+			if (name === start) return true;
+			if (seen.has(name)) continue;
+			seen.add(name);
+			next.push(...(children.get(name) || []));
+		}
+		return false;
+	};
+	return new Set([...children.keys()].filter(comesBack));
+}
+function valueTriggers(t, columns, when, writer, slotted) {
 	const names = columns.map(sqlId);
 	const old = names.map(name => 'old.' + name);
 	const wide = names.length > VALUE_COLUMNS;
@@ -288,9 +315,19 @@ function valueTriggers(t, columns, when, writer) {
 		? slots.map((slot, i) => `(SELECT ${slot} FROM _wp_undo WHERE seq = ?1${i < VALUE_COLUMNS ? '' : ' - 1'})`).join(',') + ')'
 		: source.join(',') + from;
 	const insert = `${sqlLit(`INSERT INTO ${t} (rowid, ${names}) ${full ? 'VALUES (' : 'SELECT '}`)} || old.rowid || ${sqlLit(', ' + select + tag)}`;
+	const d = `AFTER DELETE ON ${t} ${when} BEGIN ${guard}${record(insert)}END`;
+	if (!slotted) return { u: `AFTER UPDATE ON ${t} ${when} BEGIN ${guard}${record(update, move)}END`, d };
+	// #5194: an action of this UPDATE can change its own row again, and the trigger of that change runs first. So the
+	// place in the log is taken BEFORE the actions, and filled after them: newest first then ends on the values from
+	// before the statement. An UPDATE that does not happen leaves the slot, a statement that does nothing.
+	const mark = (kind) => `${sqlLit(`${SLOT}${shortHash(t)}${kind}:`)} || old.rowid || ''''`;
+	const slot = `(SELECT seq FROM _wp_undo WHERE sql = ${mark('')} ORDER BY seq DESC LIMIT 1)`;
+	const fill = (statement, start, end, at) => `UPDATE _wp_undo SET sql = ${statement}, ${slots.slice(start, end).map((c, i) => `${c} = ${old[start + i]}`)} WHERE seq = ${at}; `;
+	const take = (kind) => `INSERT INTO _wp_undo (sql, req) VALUES (${mark(kind)}, ${writer}); `;
 	return {
-		u: `AFTER UPDATE ON ${t} ${when} BEGIN ${guard}${record(update, move)}END`,
-		d: `AFTER DELETE ON ${t} ${when} BEGIN ${guard}${record(insert)}END`,
+		b: `BEFORE UPDATE ON ${t} ${when} BEGIN ${wide ? take('o') : ''}${take('')}END`,
+		u: `AFTER UPDATE ON ${t} ${when} BEGIN ${guard}${wide ? fill(move, VALUE_COLUMNS, names.length, slot + ' - 1') : ''}${fill(update, 0, VALUE_COLUMNS, slot)}END`,
+		d,
 	};
 }
 function shortHash(text) {
@@ -526,6 +563,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		const present = new Set([...db.exec('PRAGMA table_info(_wp_undo)').raw()].map(r => r[1]));
 		const when = 'WHEN (SELECT active FROM _wp_undo_state WHERE id = 1) = 1';
 		const writer = '(SELECT req FROM _wp_undo_state WHERE id = 1)';
+		const slotted = slottedTables(db, tables);
 		for (const [table] of tables) {
 			const cols = [...db.exec(`PRAGMA table_info(${sqlId(table)})`).raw()].map((r) => r[1]);
 			if (!cols.length) continue;
@@ -541,14 +579,14 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			const t = sqlId(table);
 			const bodies = {
 				i: `AFTER INSERT ON ${t} ${when} BEGIN INSERT INTO _wp_undo (sql, req) VALUES (${sqlLit(`DELETE FROM ${t} WHERE rowid = `)} || new.rowid, ${writer}); END`,
-				...valueTriggers(t, cols, when, writer),
+				...valueTriggers(t, cols, when, writer, slotted.has(String(table).toLowerCase())),
 			};
 			for (const [kind, generated] of Object.entries(bodies)) {
 				// Long identifiers can fit CREATE TABLE but exceed the SQL limit
 				// when repeated in a trigger. Refuse only the affected operation.
 				let body = generated;
 				if (body.length > 24000 && new TextEncoder().encode(body).length > 99900) {
-					const op = { i: 'INSERT', u: 'UPDATE', d: 'DELETE' }[kind];
+					const op = { i: 'INSERT', b: 'UPDATE', u: 'UPDATE', d: 'DELETE' }[kind];
 					body = `BEFORE ${op} ON ${t} ${when} BEGIN SELECT RAISE(ABORT,'undo statement too large: SQLITE_TOOBIG'); END`;
 				}
 				const name = `_wp_undo_${shortHash(table + '\u0000' + body)}_${kind}`;
@@ -610,7 +648,9 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		const tables = new Set(triggers.filter(isSite).map(([, table]) => String(table).toLowerCase()));
 		for (const [name] of triggers.filter(isSite)) db.exec(`DROP TRIGGER ${sqlId(name)}`);
 		setActive(db, true);
-		for (const row of rows) replayRow(db, row, 0);
+		// The tables whose UPDATE takes its place in the log before its actions (the _b trigger).
+		const early = new Set(triggers.filter(([name]) => /^_wp_undo_\w+_b$/.test(name)).map(([, table]) => String(table).toLowerCase()));
+		for (const row of rows) replayRow(db, row, early, 0);
 		setActive(db, false);
 		// SQLite runs the newest trigger of a table first, and the log is right only in the order that it had: a site trigger
 		// that moves in front of the undo trigger makes the next rollback keep the write. So every trigger of such a table is
@@ -619,19 +659,22 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		for (const [name] of again.filter((t) => !isSite(t))) db.exec(`DROP TRIGGER ${sqlId(name)}`);
 		for (const [, , sql] of again) db.exec(sql);
 	}
-	function replayRow(db, [stmt, id, , move], depth) {
-		ownEffect(db, () => runRow(db, stmt, id), depth);
-		if (move) ownEffect(db, () => own(db.exec(move)), depth);
+	function replayRow(db, [stmt, id, , move], early, depth) {
+		const { t, op } = undoShape(stmt);
+		const first = op === 'update' && early.has(String(t).toLowerCase());
+		ownEffect(db, () => runRow(db, stmt, id), first, early, depth);
+		if (move) ownEffect(db, () => own(db.exec(move)), first, early, depth);
 	}
-	function ownEffect(db, run, depth) {
+	function ownEffect(db, run, first, early, depth) {
 		const mark = undoSeq(db);
 		run();
 		const made = readRows(db, mark);
 		if (!made.length) return;
-		// Newest first. SQLite runs the actions before the AFTER triggers of the row that started them, so the first row is
-		// the statement's own, also when an action changed that same row. The others are what the actions did.
+		// Newest first. SQLite runs the actions before the AFTER triggers of the row that started them, so the newest row is
+		// the statement's own, also when an action changed that same row. With an early place (first) it is the oldest one.
+		// The others are what the actions did.
 		if (made.length > 1 && depth >= REPLAY_DEPTH_MAX) throw new Error('foreign key actions go too deep to be put back');
-		for (const row of made.slice(1)) replayRow(db, row, depth + 1);
+		for (const row of first ? made.slice(0, -1) : made.slice(1)) replayRow(db, row, early, depth + 1);
 		own(db.exec('DELETE FROM _wp_undo WHERE seq > ?', mark));
 	}
 	// The log rows after seq as [stmt, seq, req, move], newest first.
