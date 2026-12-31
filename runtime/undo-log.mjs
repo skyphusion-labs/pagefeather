@@ -132,30 +132,48 @@ const REPLAY_DEPTH_MAX = 16;
 // The tables without a rowid, which get no undo triggers. SQLite says which: the words in a stored statement can be a
 // comment or a DEFAULT text.
 function withoutRowid(db) {
-	return new Set([...db.exec('PRAGMA table_list').raw()].filter((r) => r[0] === 'main' && r[4]).map((r) => String(r[1]).toLowerCase()));
+	return new Set([...db.exec('PRAGMA table_list').raw()].filter((r) => r[0] === 'main' && r[4]).map((r) => fold(r[1])));
 }
+// SQLite folds A to Z only in a name: "É" and "é" are two tables.
+const fold = (name) => String(name).replace(/[A-Z]+/g, (c) => c.toLowerCase());
 // #5194: a child without a rowid has no undo triggers, so what an action does to it cannot be put back. That matters only
 // when the replay can reach it: a replayed table, or a table that actions from one change, is a parent of it.
-// updates: only the ON UPDATE actions of the UPDATEs in the log. That is all that a replay with the keys on can give back
-// to such a child and one with the keys off cannot; a row that an ON DELETE action took is lost to both.
+// updates: for a recovery, which asks whether a replay with the keys off leaves such a child worse than one with them on.
+// That is so after an ON UPDATE action of an UPDATE in the log, and where the log deletes a parent row (the undo of an
+// INSERT) under a child without a rowid that has an ON DELETE action and a row: with the keys off, that row stays.
 function unreachableByLog(db, actions, rows, updates = false) {
 	const bare = withoutRowid(db);
-	if (!actions.some(([name]) => bare.has(String(name).toLowerCase()))) return null;
+	if (!actions.some(([name]) => bare.has(fold(name)))) return null;
 	const reach = new Set();
+	const gone = new Set(); // for a recovery: the tables that the replay deletes rows of
 	let unknown = false;
 	for (const [stmt] of rows) {
 		const { t, op } = undoShape(stmt);
 		if (t === null) unknown ||= !String(stmt).startsWith(SLOT); // an oversized legacy row: its table is not read
-		else if (!updates || op === 'update') reach.add(t.toLowerCase());
+		else if (!updates || op === 'update') reach.add(fold(t));
+		else if (op === 'delete') gone.add(fold(t));
 	}
 	// SQLite reads the parent names: a quoted one can hold a space.
-	const parents = new Map(actions.map(([name]) => [name, [...db.exec(`PRAGMA foreign_key_list(${sqlId(name)})`).raw()].filter((r) => !updates || (r[5] !== 'NO ACTION' && r[5] !== 'RESTRICT')).map((r) => String(r[2]).toLowerCase())]));
-	const hit = (name) => parents.get(name).some((p) => unknown || reach.has(p));
+	const keys = new Map(actions.map(([name]) => [name, [...db.exec(`PRAGMA foreign_key_list(${sqlId(name)})`).raw()].map((r) => ({ parent: fold(r[2]), update: r[5], remove: r[6] }))]));
+	const acts = (rule) => rule !== 'NO ACTION' && rule !== 'RESTRICT';
+	if (updates) {
+		for (let size = -1; size !== gone.size + reach.size;) {
+			size = gone.size + reach.size;
+			for (const [name] of actions) {
+				for (const k of keys.get(name)) {
+					if (!acts(k.remove) || !(unknown || gone.has(k.parent))) continue;
+					if (bare.has(fold(name)) && [...db.exec(`SELECT 1 FROM ${sqlId(name)} LIMIT 1`).raw()].length) return String(name);
+					(k.remove === 'CASCADE' ? gone : reach).add(fold(name));
+				}
+			}
+		}
+	}
+	const hit = (name) => keys.get(name).some((k) => (!updates || acts(k.update)) && (unknown || reach.has(k.parent)));
 	for (let size = -1; size !== reach.size;) {
 		size = reach.size;
-		for (const [name] of actions) if (hit(name)) reach.add(String(name).toLowerCase());
+		for (const [name] of actions) if (hit(name)) reach.add(fold(name));
 	}
-	const blind = actions.find(([name]) => bare.has(String(name).toLowerCase()) && hit(name));
+	const blind = actions.find(([name]) => bare.has(fold(name)) && hit(name));
 	return blind ? String(blind[0]) : null;
 }
 
@@ -272,9 +290,9 @@ function slottedTables(db, tables) {
 		if (!/\bON\s+UPDATE\s+(?:CASCADE|SET\s+(?:NULL|DEFAULT))/i.test(sql || '')) continue;
 		for (const r of db.exec(`PRAGMA foreign_key_list(${sqlId(name)})`).raw()) {
 			if (r[5] === 'NO ACTION' || r[5] === 'RESTRICT') continue;
-			const parent = String(r[2]).toLowerCase();
+			const parent = fold(r[2]);
 			if (!children.has(parent)) children.set(parent, new Set());
-			children.get(parent).add(String(name).toLowerCase());
+			children.get(parent).add(fold(name));
 		}
 	}
 	const comesBack = (start) => {
@@ -385,6 +403,8 @@ export const STRANDED_ERROR = 'storage reset pending: a request frame is strande
 const COMMAND_TXN_ERROR = 'the transaction of this command did not close: the write is refused (ROLLBACK, or run the command again)';
 
 export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCache = () => {}, forgetRequestCache = () => {}, log = () => {}, frames = false, undoFault = () => null } = {}) {
+	let hasPlaces = false; // #5194: a table takes places in the log (undoTriggers)
+	let hasBare = false; // #5194: a table has no rowid, so no undo triggers
 	const framesOn = () => !!(typeof frames === 'function' ? frames() : frames);
 	let undoSchemaSig = null;
 	let setupDone = false;
@@ -575,14 +595,16 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		ensureReqCols(db);
 		const all = [...db.exec("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'").raw()].filter(([name]) => !UNDO_TABLES.has(name));
 		const bare = withoutRowid(db);
-		const tables = all.filter(([name]) => !bare.has(String(name).toLowerCase()));
+		const tables = all.filter(([name]) => !bare.has(fold(name)));
+		hasBare = tables.length < all.length;
 		const existing = new Set([...db.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE '\\_wp\\_undo\\_%' ESCAPE '\\'").raw()].map((r) => r[0]));
 		const want = new Set();
 		const present = new Set([...db.exec('PRAGMA table_info(_wp_undo)').raw()].map(r => r[1]));
 		const when = 'WHEN (SELECT active FROM _wp_undo_state WHERE id = 1) = 1';
 		const writer = '(SELECT req FROM _wp_undo_state WHERE id = 1)';
 		const slotted = slottedTables(db, all); // a cycle can pass through a table without a rowid
-		if (slotted.size) db.exec(`CREATE INDEX IF NOT EXISTS _wp_undo_slot ON _wp_undo (sql) WHERE ${UNFILLED}`);
+		hasPlaces = slotted.size > 0;
+		if (hasPlaces) db.exec(`CREATE INDEX IF NOT EXISTS _wp_undo_slot ON _wp_undo (sql) WHERE ${UNFILLED}`);
 		for (const [table] of tables) {
 			const cols = [...db.exec(`PRAGMA table_info(${sqlId(table)})`).raw()].map((r) => r[1]);
 			if (!cols.length) continue;
@@ -598,7 +620,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			const t = sqlId(table);
 			const bodies = {
 				i: `AFTER INSERT ON ${t} ${when} BEGIN INSERT INTO _wp_undo (sql, req) VALUES (${sqlLit(`DELETE FROM ${t} WHERE rowid = `)} || new.rowid, ${writer}); END`,
-				...valueTriggers(t, cols, when, writer, slotted.has(String(table).toLowerCase())),
+				...valueTriggers(t, cols, when, writer, slotted.has(fold(table))),
 			};
 			for (const [kind, generated] of Object.entries(bodies)) {
 				// Long identifiers can fit CREATE TABLE but exceed the SQL limit
@@ -615,6 +637,11 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		}
 		for (const name of existing) if (!want.has(name)) db.exec(`DROP TRIGGER IF EXISTS ${sqlId(name)}`);
 		undoSchemaSig = schemaSig(db);
+	}
+	// #5194: an unfilled place must not live longer than its statement. A later DELETE would move it above the mark of a
+	// savepoint, and the next write would take a number under that mark. Only a site with such places pays.
+	function dropPlaces(db) {
+		if (hasPlaces && frameOpen) own(db.exec(`DELETE FROM _wp_undo WHERE ${UNFILLED}`));
 	}
 	const undoSeq = (db) => db.exec('SELECT COALESCE(MAX(seq), 0) AS s FROM _wp_undo').one().s;
 	const setActive = (db, on) => own(db.exec('UPDATE _wp_undo_state SET active = ? WHERE id = 1', on ? 1 : 0));
@@ -664,23 +691,23 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		// wrote in the request is in the log itself. It also keeps the log of one statement to that statement and its actions.
 		const triggers = [...db.exec("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY rowid").raw()];
 		const isSite = ([name]) => !/^_wp_undo_/i.test(name);
-		const tables = new Set(triggers.filter(isSite).map(([, table]) => String(table).toLowerCase()));
+		const tables = new Set(triggers.filter(isSite).map(([, table]) => fold(table)));
 		for (const [name] of triggers.filter(isSite)) db.exec(`DROP TRIGGER ${sqlId(name)}`);
 		setActive(db, true);
 		// The tables whose UPDATE takes its place in the log before its actions (the _b trigger).
-		const early = new Set(triggers.filter(([name]) => /^_wp_undo_\w+_b$/.test(name)).map(([, table]) => String(table).toLowerCase()));
+		const early = new Set(triggers.filter(([name]) => /^_wp_undo_\w+_b$/.test(name)).map(([, table]) => fold(table)));
 		for (const row of rows) replayRow(db, row, early, 0);
 		setActive(db, false);
 		// SQLite runs the newest trigger of a table first, and the log is right only in the order that it had: a site trigger
 		// that moves in front of the undo trigger makes the next rollback keep the write. So every trigger of such a table is
 		// made again, the undo triggers too, in the order before.
-		const again = triggers.filter(([, table]) => tables.has(String(table).toLowerCase()));
+		const again = triggers.filter(([, table]) => tables.has(fold(table)));
 		for (const [name] of again.filter((t) => !isSite(t))) db.exec(`DROP TRIGGER ${sqlId(name)}`);
 		for (const [, , sql] of again) db.exec(sql);
 	}
 	function replayRow(db, [stmt, id, , move], early, depth) {
 		const { t, op } = undoShape(stmt);
-		const first = op === 'update' && early.has(String(t).toLowerCase());
+		const first = op === 'update' && early.has(fold(t));
 		ownEffect(db, () => runRow(db, stmt, id), first, early, depth);
 		if (move) ownEffect(db, () => own(db.exec(move)), first, early, depth);
 	}
@@ -689,7 +716,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		run();
 		const logged = readRows(db, mark);
 		if (!logged.length) return;
-		// An unfilled place does nothing, and a delete can have moved an old one behind the statement's own row.
+		// An unfilled place does nothing: it is not the statement's own row.
 		const made = logged.filter(([stmt]) => !(typeof stmt === 'string' && stmt.startsWith(SLOT)));
 		// Newest first. SQLite runs the actions before the AFTER triggers of the row that started them, so the newest row is
 		// the statement's own, also when an action changed that same row. With an early place (first) it is the oldest one.
@@ -1198,6 +1225,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			if (stranded || clearOwed || armBlocked) throw new Error(STRANDED_ERROR);
 			if (inCommand && lostClose && txnFrames) throw new Error(COMMAND_TXN_ERROR);
 		},
+		/** #5194: after the statements of a list, which do not go through statement(). Inside their transaction. */
+		listEnd(db) {
+			dropPlaces(db);
+		},
 		/** #4863: the DDL commit point, inside the transaction of the list. Run the result only after it committed. */
 		ddlCommit(db) {
 			if (!ddl || !armedReq) return () => { ddl = null; };
@@ -1296,7 +1327,17 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				capturePluginStatus(db, sql, params);
 				if (was && frameOpen && mayWrite(sql) && !isDdl(sql)) tagWriter(db);
 				if (!was && frameOpen) log({ m: 'frame-open', req: armedReq, by: openedBy, tx: false });
-				return fn();
+				if (!mayWrite(sql)) return fn();
+				let out;
+				try {
+					out = fn();
+				} catch (e) {
+					// An OR FAIL keeps what it did before its error, its place too.
+					try { dropPlaces(db); } catch (lost) { log({ m: 'undo-places-kept', req: armedReq, error: String((lost && lost.message) || lost).slice(0, 160) }); }
+					throw e;
+				}
+				dropPlaces(db);
+				return out;
 			}
 			const NOOP = {};
 			const own0 = counts.own;
@@ -1310,8 +1351,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 					result = fn();
 					const { n: rows, filled } = db.exec(`SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE NOT (${UNFILLED})) AS filled FROM _wp_undo WHERE seq > ?`, seq).one();
 					const written = result && typeof result.rowsWritten === 'number' ? result.rowsWritten : 0;
-					// A place that stayed unfilled is no change (#5194), and its own row is counted as written.
-					if (filled === 0 && (written === 0 || rows > 0)) throw NOOP;
+					// A place that stayed unfilled is no change (#5194), and its own row is counted as written. Not with a table
+					// without a rowid: a site trigger can have written to it, and the log does not see that.
+					if (filled === 0 && (written === 0 || (rows > 0 && !hasBare))) throw NOOP;
+					dropPlaces(db);
 				});
 			} catch (e) {
 				frameOpen = false;
@@ -1756,6 +1799,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				if (!txnFrames) return { ok: true }; // a savepoint outside a transaction does nothing (MySQL autocommit)
 				const at = txnFrames.findIndex((f, i) => i > 0 && f.name === op.name);
 				if (kind === 'savepoint') {
+					dropPlaces(db); // one that a failed statement left must not be under the mark
 					if (at > 0) txnFrames.splice(at, 1); // MySQL: the same name replaces the old savepoint
 					txnFrames.push({ name: op.name, seq: undoSeq(db) });
 					return { ok: true };

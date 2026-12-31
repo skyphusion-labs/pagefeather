@@ -437,6 +437,7 @@ export async function sqlList(db, m, dbState, fault, stats, noteFailure, ended, 
 					refused = failed(first, 'FOREIGN KEY constraint failed');
 					throw new Error(refused.error);
 				}
+				frame?.listEnd?.(db);
 				if (marked) committed = frame.ddlCommit(db); // last: only a list that ran commits the frame
 			});
 		} catch (e) {

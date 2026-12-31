@@ -3144,10 +3144,11 @@ test('#5194 random writes with OR REPLACE and OR IGNORE, and orphans also in a t
 		() => `INSERT OR IGNORE INTO par VALUES (${id()})`,
 	][pick(7)]();
 	for (let round = 0; round < 600; round++) {
+		let orphan;
 		const s = orphanSite(schema, [
 			...Array.from({ length: 4 }, () => `INSERT OR IGNORE INTO t VALUES (${id()}, ${key()}, ${key()}, 0)`),
 			`INSERT INTO c VALUES (9, ${key()})`,
-			`INSERT INTO bare VALUES (1, ${id()})`,
+			`INSERT INTO bare VALUES (1, ${(orphan = id())})`,
 		]);
 		const before = dump(s.db, names);
 		const { u } = isolate();
@@ -3166,9 +3167,92 @@ test('#5194 random writes with OR REPLACE and OR IGNORE, and orphans also in a t
 		if (round % 2 && !writes.some((q) => q.includes(' par '))) u.rollbackFrame(s.db, s.storage);
 		else await nextIsolate(s);
 		const what = `round ${round}: ${writes.join('; ')}`;
-		assert.deepEqual(dump(s.db, names), before, what);
+		// The request made a parent row, and bare has a row. The recovery then keeps the keys on and replays as the earlier
+		// releases did: the action takes a row of bare that the new parent adopted, and it can take orphans of other tables too.
+		if (writes.some((q) => q.includes(' par '))) {
+			const adopted = writes.includes(`INSERT OR IGNORE INTO par VALUES (${orphan})`);
+			assert.deepEqual([table(s.db, 'par'), table(s.db, 'bare')], [[], adopted ? [] : before.bare], what);
+		} else assert.deepEqual(dump(s.db, names), before, what);
 		// A request that changed nothing has no log table: its open was rolled back.
 		if (s.db.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = '_wp_undo'").one().n) assert.equal(logRows(s.db), 0, what);
 		s.raw.close();
 	}
+});
+
+const places = (db) => db.exec("SELECT COUNT(*) AS n FROM _wp_undo WHERE sql LIKE 'SELECT ''pf-slot %'").one().n;
+const SELF = [
+	'CREATE TABLE t (id INTEGER PRIMARY KEY, k TEXT UNIQUE, p TEXT REFERENCES t (k) ON UPDATE CASCADE)',
+	"INSERT INTO t VALUES (1, 'a', NULL), (2, 'b', NULL), (3, 'c', NULL)",
+];
+
+for (const or of ['IGNORE', 'FAIL']) {
+	test(`#5194 an UPDATE OR ${or} leaves no place, so a second ROLLBACK TO keeps no write`, () => {
+		const s = orphanSite([...SELF, 'CREATE TABLE x (id INTEGER PRIMARY KEY, v INTEGER)', 'INSERT INTO x VALUES (1, 1)']);
+		const { u } = isolate();
+		const op = (o) => assert.equal(u.txnOp(s.db, s.storage, o).ok, true, o.op);
+		u.arm(s.db, 'r1');
+		op({ op: 'begin' });
+		try {
+			run(u, s.db, `UPDATE OR ${or} t SET id = 2 WHERE id = 1`);
+		} catch (e) {
+			assert.match(e.message, /constraint failed/);
+		}
+		assert.equal(places(s.db), 0);
+		op({ op: 'savepoint', name: 'sp' });
+		run(u, s.db, 'DELETE FROM t WHERE id = 3');
+		op({ op: 'rollback_to', name: 'sp' });
+		run(u, s.db, 'UPDATE x SET v = 9');
+		op({ op: 'rollback_to', name: 'sp' });
+		assert.deepEqual(table(s.db, 'x'), [[1, 1]]);
+		assert.equal(table(s.db, 't').length, 3);
+	});
+}
+
+for (const [event, write, left] of [
+	['INSERT', "INSERT INTO w VALUES (5, 'b')", [[1, 'a'], [5, 'b']]],
+	['UPDATE', "UPDATE w SET v = 'b' WHERE k = 1", [[1, 'b']]],
+	['DELETE', 'DELETE FROM w WHERE k = 1', []],
+]) {
+	test(`#5194 a first ${event} on a table without a rowid stays, when its trigger leaves an unfilled place`, () => {
+		const s = orphanSite([
+			...SELF,
+			'CREATE TABLE w (k INTEGER PRIMARY KEY, v TEXT) WITHOUT ROWID',
+			"INSERT INTO w VALUES (1, 'a')",
+			`CREATE TRIGGER s1 AFTER ${event} ON w BEGIN UPDATE OR IGNORE t SET id = 2 WHERE id = 1; END`,
+		]);
+		const { u } = isolate();
+		u.arm(s.db, 'r1');
+		run(u, s.db, write);
+		assert.deepEqual(table(s.db, 'w'), left);
+		assert.equal(places(s.db), 0);
+	});
+}
+
+for (const [action, left] of [['CASCADE', []], ['SET NULL', [[1, null]]]]) {
+	test(`#5194 a dead isolate leaves no orphan in a child without a rowid with ON DELETE ${action}`, async () => {
+		const s = orphanSite([
+			'CREATE TABLE par (id INTEGER PRIMARY KEY)',
+			`CREATE TABLE bare (k INTEGER PRIMARY KEY, p INTEGER REFERENCES par (id) ON DELETE ${action}) WITHOUT ROWID`,
+		]);
+		const { u } = isolate();
+		u.arm(s.db, 'r1');
+		run(u, s.db, 'INSERT INTO par VALUES (9)');
+		run(u, s.db, 'INSERT INTO bare VALUES (1, 9)');
+		await nextIsolate(s);
+		assert.deepEqual(table(s.db, 'par'), []);
+		assert.deepEqual(table(s.db, 'bare'), left);
+	});
+}
+
+test('#5194 a table without a rowid does not take the undo triggers of a name that SQLite keeps apart', () => {
+	const s = orphanSite([
+		'CREATE TABLE "É" (id INTEGER PRIMARY KEY, v TEXT)',
+		'CREATE TABLE "é" (k INTEGER PRIMARY KEY) WITHOUT ROWID',
+		`INSERT INTO "É" VALUES (1, 'a')`,
+	]);
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	run(u, s.db, `UPDATE "É" SET v = 'b'`);
+	u.rollbackFrame(s.db, s.storage);
+	assert.deepEqual(table(s.db, 'É'), [[1, 'a']]);
 });
