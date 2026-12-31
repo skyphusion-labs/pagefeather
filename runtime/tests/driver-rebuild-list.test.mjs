@@ -1856,6 +1856,12 @@ const REFUSED_BEFORE_A_WRITE = [
 ];
 // The driver has no 1060 here: its catalog refuses a second column of the name.
 const DUPLICATE_COLUMN = /UNIQUE constraint failed: _wp_sqlite_mysql_information_schema_columns\./;
+// The names of the indexes and of the constraints that the catalog holds for t.
+const indexRows = (o) => ['statistics:index_name', 'table_constraints:constraint_name', 'key_column_usage:constraint_name'].map((part) => {
+	const [table, column] = part.split(':');
+	return o.d.prepare(`SELECT ${column} AS n FROM _wp_sqlite_mysql_information_schema_${table} WHERE table_name = 't' ORDER BY 1`).all().map((x) => x.n);
+});
+
 for (const mode of ['list', 'plain']) {
 	test(`pagefeather#5188: a RENAME that is refused is refused before the first write (${mode})`, { skip }, async () => {
 		const o = await seeded(SETUP);
@@ -1909,6 +1915,74 @@ for (const mode of ['list', 'plain']) {
 		const part = await fkRun(o, ['ALTER TABLE t DROP COLUMN y, RENAME INDEX u TO k'], { mode });
 		assert.match(errorOf(part, 0), /1061/);
 		o.close();
+	});
+
+	test(`pagefeather#5188: one failed catalog write while the old name goes back keeps the UNIQUE index (${mode})`, { skip }, async () => {
+		for (const part of ['statistics', 'table_constraints', 'key_column_usage', 'referential_constraints']) {
+			const o = await seeded(SETUP);
+			await fkRun(o, ['CREATE TABLE t (id int PRIMARY KEY, v int, UNIQUE KEY u (v))', 'INSERT INTO t VALUES (1, 1)'], { mode });
+			const was = indexRows(o);
+			let updates = 0;
+			// The first UPDATE moves u aside, the second one puts it back.
+			o.onWrite = (sql) => { if (new RegExp(`^\\s*UPDATE\\s+\\S*information_schema_${part}\\b`).test(sql) && ++updates === 2) throw new Error('Network connection lost.'); };
+			const r = await fkRun(o, ['ALTER TABLE t RENAME INDEX u TO u2, ADD COLUMN v int'], { mode });
+			o.onWrite = null;
+			assert.deepEqual(r.ok, ['no'], part);
+			assert.ok(updates >= 2, part + ' was not written');
+			assert.deepEqual(indexRows(o), was, part);
+			const next = await fkRun(o, ['ALTER TABLE t ADD COLUMN w int', 'INSERT INTO t (id, v) VALUES (2, 1)'], { mode });
+			assert.deepEqual(next.ok, ['ok', 'no'], part + JSON.stringify(next.results));
+			o.close();
+		}
+	});
+
+	test(`pagefeather#5188: one failed catalog write of a new index name puts every old name back (${mode})`, { skip }, async () => {
+		for (const part of ['statistics', 'table_constraints', 'key_column_usage', 'referential_constraints']) {
+			const o = await seeded(SETUP);
+			await fkRun(o, ['CREATE TABLE t (id int PRIMARY KEY, up int, v int, UNIQUE KEY u (v), UNIQUE KEY k (up))'], { mode });
+			const was = indexRows(o);
+			let updates = 0;
+			// Two writes move the swap aside; the fourth is the second new name.
+			o.onWrite = (sql) => { if (new RegExp(`^\\s*UPDATE\\s+\\S*information_schema_${part}\\b`).test(sql) && ++updates === 4) throw new Error('Network connection lost.'); };
+			const r = await fkRun(o, ['ALTER TABLE t RENAME INDEX k TO u, RENAME INDEX u TO k'], { mode });
+			o.onWrite = null;
+			assert.deepEqual(r.ok, ['no'], part);
+			assert.deepEqual(indexRows(o), was, part);
+			o.close();
+		}
+	});
+
+	// Each answer is MySQL 8.4.13's, but for the first one: there it is 1054.
+	test(`pagefeather#5188: RENAME INDEX does not take the name of an index that keeps a column (${mode})`, { skip }, async () => {
+		const made = 'CREATE TABLE t (id int PRIMARY KEY, x int, y int, KEY k (x), KEY a (y))';
+		for (const [sql, error] of [
+			['ALTER TABLE t CHANGE x xx int, DROP COLUMN x, RENAME INDEX a TO k', /1061/],
+			['ALTER TABLE t DROP COLUMN x, ADD COLUMN x int, RENAME INDEX a TO k', /1061/],
+			['ALTER TABLE t DROP COLUMN x, RENAME INDEX k TO n1', /1176/],
+		]) {
+			const o = await seeded(SETUP);
+			await fkRun(o, [made, 'INSERT INTO t VALUES (1, 7, 8)'], { mode });
+			const [was, shape] = [catalog(o), tables(o)];
+			const r = await fkRun(o, [sql], { mode });
+			assert.match(errorOf(r, 0), error, sql);
+			assert.deepEqual(catalog(o), was, sql);
+			assert.deepEqual(tables(o), shape, sql);
+			o.close();
+		}
+	});
+
+	test(`pagefeather#5188: DROP CONSTRAINT of a name that two constraints have is 3939 beside RENAME INDEX (${mode})`, { skip }, async () => {
+		for (const second of ['CONSTRAINT j CHECK (x > 0)', 'CONSTRAINT j FOREIGN KEY (z) REFERENCES fp (id)']) {
+			const o = await seeded(SETUP);
+			const made = await fkRun(o, [PARENT, `CREATE TABLE t (id int PRIMARY KEY, x int, y int, z int, UNIQUE KEY j (y), ${second})`], { mode });
+			assert.deepEqual(made.ok, ['ok', 'ok'], JSON.stringify(made.results));
+			const [was, shape] = [catalog(o), tables(o)];
+			const r = await fkRun(o, ['ALTER TABLE t DROP CONSTRAINT j, RENAME INDEX j TO n1'], { mode });
+			assert.match(errorOf(r, 0), /3939/, second);
+			assert.deepEqual(catalog(o), was, second);
+			assert.deepEqual(tables(o), shape, second);
+			o.close();
+		}
 	});
 
 	test(`pagefeather#5188: a refused RENAME INDEX keeps the letters of the old name (${mode})`, { skip }, async () => {
