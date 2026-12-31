@@ -183,6 +183,32 @@ fi
 # config hash is recorded after the upload, once the rendered config and the
 # secret key names exist (#421).
 BUILD_ID=$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js" 2>/dev/null || true); BUILD_ID=${BUILD_ID:-unknown}
+# #5208: up uploads the staged build over the site, so over a verified build (the entry has a config hash, the content mark too)
+# it runs the same inputs check as site update. A site with no hash (a first apply or an upload that did not finish) is refused
+# only where a recorded or live content build would be replaced by a plain one, so the run that finishes it still goes on.
+# site.sh never builds: the staged id says whether this run has content (#5215). No entry (a new site): no check.
+up_inputs_check() {
+  local build hash live="" tok="" content=0 code=404 woo=0 st
+  # #5225: a failed priming leaves an empty OPcache in the staged build. A new site is refused too.
+  staged_cache_check || up_refuse "this run would upload the staged build $BUILD_ID, and its OPcache is not usable"
+  if ! build=$(entry_field "$HOST" build 2>/dev/null); then
+    st=$(api_code GET "/storage/kv/namespaces/$KV_ID/values/$HOST") || st=000
+    [ "$st" = 404 ] || up_refuse "the site map entry $HOST could not be read, HTTP $st"
+    return 0
+  fi
+  hash=$(entry_field "$HOST" config_hash 2>/dev/null) || up_refuse "the site map entry $HOST could not be read"
+  if [ -n "${SITE_TF_WORKSPACE:-}" ]; then tok=$(tfr site output -raw spike_token 2>/dev/null) || tok=""; fi
+  [ -z "$tok" ] || live=$(live_build_once "$ORIGIN" "$tok" "$SITE_KIND") || live=""
+  ! content_id "$BUILD_ID" || content=1
+  if [ -n "$hash" ]; then
+    code=$(store_api_code "$ORIGIN"); woo=$(BUILD=0 upload_primes_woo) || exit 2 # up always uploads the staged build
+  else
+    hash=none # no Store API check and no refusal for an unreadable live id
+  fi
+  update_inputs_check "$build" "$code" "$woo" "$content" "$live" "$hash" \
+    || up_refuse "this run would upload the staged build $BUILD_ID. Build with the site's content inputs (up.sh), or use deploy/wfp/site update $s. A store needs a staged build with a primed OPcache (WOO_ACTIVE=1 at the build). $(staged_cache_note)"
+}
+[ "$cmd" != up ] || up_inputs_check
 out() { tfr site output -raw "$1"; }
 ws() { tfr_init site -input=false >/dev/null && tfr site workspace select -or-create "$s" >/dev/null && SITE_TF_WORKSPACE=$s; }
 

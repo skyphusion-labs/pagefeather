@@ -183,7 +183,7 @@ update_hold_same() {
 # A run with content inputs writes CONTENT_MARK (lib.sh) in place of the empty hash, over an empty one too. A standing mark is
 # never replaced by the empty hash.
 update_mark_value() {
-  if [ "$(content_inputs_set)" = 1 ] || [ "$live_hash" = "$CONTENT_MARK" ]; then echo "$CONTENT_MARK"; fi
+  if [ "$(upload_has_content)" = 1 ] || [ "$live_hash" = "$CONTENT_MARK" ]; then echo "$CONTENT_MARK"; fi
 }
 update_mark_before_upload() {
   local mark; mark=$(update_mark_value)
@@ -292,15 +292,17 @@ update_one_inner() {
   remote_pack_defaults
   echo "site $s: remote packs OPCACHE_REMOTE=$OPCACHE_REMOTE SITE_REMOTE=$SITE_REMOTE"
   fi
-  # Refuse before any change a build the live site cannot run (#377, lib.sh update_inputs_check).
-  local woo code live_id; woo=$(woo_active_for_build) || return 2
-  code=$(store_api_code "$ORIGIN")
-  live_id=$(live_build_once "$ORIGIN" "$TOK" "$SITE_KIND") || live_id=""  # #5089: the live build can be newer than the recorded one
-  echo "site $s: the live Store API answers $code; the live site reports build ${live_id:-(not readable)}; this build primes WooCommerce: $woo; content inputs: $(content_inputs_set)"
-  update_inputs_check "${rollback:-}" "$code" "$woo" "$(content_inputs_set)" "$live_id" "$live_hash" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
-  tree_clean_check || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
   # #1669: BUILD=0 deploys the build staged in $APP/build, as site add does; unset or 1 rebuilds. Refused before any change.
   if [ "${BUILD-}" = 0 ]; then staged_build_check "$SITE_KIND" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }; fi
+  # Refuse before any change a build the live site cannot run (#377, lib.sh update_inputs_check).
+  local woo code live_id; woo=$(upload_primes_woo) || return 2
+  code=$(store_api_code "$ORIGIN")
+  live_id=$(live_build_once "$ORIGIN" "$TOK" "$SITE_KIND") || live_id=""  # #5089: the live build can be newer than the recorded one
+  echo "site $s: the live Store API answers $code; the live site reports build ${live_id:-(not readable)}; this build primes WooCommerce: $woo; content inputs: $(upload_has_content)"
+  update_inputs_check "${rollback:-}" "$code" "$woo" "$(upload_has_content)" "$live_id" "$live_hash" || {
+    [ "${BUILD-}" != 0 ] || echo "BUILD=0: the staged build decides what this run uploads, not the inputs of the run: the content suffix of its id, and its OPcache. WOO_ACTIVE and IMPORT_PLUGINS do not change a staged build, and a -wooprimed id does not prove the priming. $(staged_cache_note)" >&2
+    echo "site $s: update refused; nothing was changed" >&2; return 2; }
+  tree_clean_check || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
   [ "${COUNT_ROWS:-0}" = 1 ] && echo "site $s: rows before: $(row_count "$ORIGIN" "$TOK")"
   # #1502: kind a has no SQLite snapshot. The database is the owner's MySQL.
   if [ "$SITE_KIND" = a ]; then
@@ -952,6 +954,7 @@ if [ "$cmd" = add ]; then
   fi
   # #827: without BUILD=1 the build came from elsewhere; it must be for the engine vendor/ holds now.
   # shellcheck source=../../runtime/engine.sh
+  staged_cache_check || { echo "site $s: refused; nothing was made" >&2; exit 2; }  # #5225: before anything is made
   ( . "$APP/engine.sh" && engine_build_check "$APP" ) || exit 2
   if [ "$SITE_KIND" = a ]; then
     # #1319: the site's Hyperdrive config first (the workspace records its id). From here a failure leaves parts:

@@ -1256,7 +1256,8 @@ woo_active_for_build() {
 # WordPress and an OPcache without WooCommerce (615 files, not 2131): every request answered 503
 # "The site restarted". Two refusals, before any snapshot, build or upload:
 #   - the live Store API answers 200 (WooCommerce is active) and this build would not prime it;
-#     an answer that is neither 200 nor 404 needs an explicit WOO_ACTIVE (it cannot tell);
+#     an answer that is neither 200 nor 404 needs an explicit WOO_ACTIVE (it cannot tell), and
+#     WOO_ACTIVE=1 there needs a build that primes it (upload_primes_woo says which build does);
 #   - the live build id ends in a content id (-c<8 hex>, build.sh: made with PLUGINS, THEMES or
 #     IMPORT_CONTENT) and this run has no content input. ALLOW_PLAIN_BUILD=1 replaces them on
 #     purpose. A build id set by hand (BUILD_ID_OVERRIDE) carries no content id; the Store API
@@ -1270,9 +1271,10 @@ CONTENT_MARK=0000000000000000000000000000000000000000000000000000000000000000
 update_inputs_check() {
   local recorded=$1 code=$2 woo=$3 content=$4 live=${5-} hash=${6-recorded} which id
   case "$code" in
-    200) [ "$woo" = 1 ] || { echo "WooCommerce is active on the live site (Store API 200), but this build would not prime it (WOO_ACTIVE=$woo): the OPcache would ship without WooCommerce and the store would run out of memory on every request (#313). Pass the site's content inputs (IMPORT_PLUGINS with woocommerce) or WOO_ACTIVE=1." >&2; return 2; } ;;
+    200) [ "$woo" = 1 ] || { echo "WooCommerce is active on the live site (Store API 200), but this build would not prime it: the OPcache would ship without WooCommerce and the store would run out of memory on every request (#313). Pass the site's content inputs (IMPORT_PLUGINS with woocommerce) or WOO_ACTIVE=1." >&2; return 2; } ;;
     404) ;;
-    *) [ -n "${WOO_ACTIVE:-}" ] || { echo "the Store API check answered $code, neither 200 nor 404, so it cannot tell whether WooCommerce is active: set WOO_ACTIVE=0 or 1" >&2; return 2; } ;;
+    *) [ -n "${WOO_ACTIVE:-}" ] || { echo "the Store API check answered $code, neither 200 nor 404, so it cannot tell whether WooCommerce is active: set WOO_ACTIVE=0 or 1" >&2; return 2; }
+       [ "${WOO_ACTIVE:-}" != 1 ] || [ "$woo" = 1 ] || { echo "the Store API check answered $code and WOO_ACTIVE=1 says that the site is a store, but this build would not prime WooCommerce." >&2; return 2; } ;;
   esac
   [ "$content" = 0 ] && [ "${ALLOW_PLAIN_BUILD:-0}" != 1 ] || return 0
   if [ "$hash" = "$CONTENT_MARK" ]; then
@@ -1281,7 +1283,7 @@ update_inputs_check() {
   fi
   for which in recorded live; do
     id=$recorded; [ "$which" = recorded ] || id=$live
-    if [[ "$id" =~ -c[0-9a-f]{8}(-wooprimed)?$ ]]; then
+    if content_id "$id"; then
       echo "the $which build $id was made with content inputs (PLUGINS, THEMES or IMPORT_CONTENT), and this run has none: it would ship stock WordPress without the site's theme, plugins and mu-plugins. Pass the same content inputs, or ALLOW_PLAIN_BUILD=1 to drop them on purpose." >&2
       return 2
     fi
@@ -1302,6 +1304,44 @@ tree_clean_check() {
 }
 # 1 when this run has a content input (the rule content-id.py uses), else 0.
 content_inputs_set() { if [ -n "${PLUGINS:-}${THEMES:-}${IMPORT_CONTENT:-}" ]; then echo 1; else echo 0; fi; }
+# True when a build id ends in a content id (build.sh), so the build was made with content inputs.
+content_id() { [[ "${1-}" =~ -c[0-9a-f]{8}(-wooprimed)?$ ]]; }
+# The id of the build staged in $APP/build, "" when none is staged.
+staged_build_id() { sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js" 2>/dev/null || true; }
+# 1 when the build that this run uploads has content. BUILD=0 uploads the staged build, so its id decides (#5215): the run's
+# inputs can be unset, or be the recorded ones, over a staged build that is not made from them. Else the run's inputs.
+upload_has_content() { if [ "${BUILD-}" != 0 ]; then content_inputs_set; elif content_id "$(staged_build_id)"; then echo 1; else echo 0; fi; }
+# "<files> <floor> <WooCommerce files> <WooCommerce floor>" of the staged OPcache (#5225): opcache.zip plus the packs of the
+# staged build id, counted by runtime/opcache-check.py, which holds the floors.
+staged_cache_counts() { python3 -I "$APP/opcache-check.py" --staged "$APP/build" "$(staged_build_id)"; }
+# A failed priming leaves the empty opcache.zip of build.sh in the staged build: 2 when the cache is under the total floor,
+# missing or unreadable.
+staged_cache_check() {
+  local c total min rest
+  c=$(staged_cache_counts) || return 2
+  read -r total min rest <<<"$c"
+  [ "$total" -ge "$min" ] || { echo "the staged OPcache in $APP/build holds $total files, under the floor of $min (runtime/opcache-check.py): the priming did not finish; build again" >&2; return 2; }
+}
+# The WooCommerce count of the staged OPcache, for a refusal message.
+staged_cache_note() {
+  local c total min n wmin
+  c=$(staged_cache_counts 2>/dev/null) || return 0
+  read -r total min n wmin <<<"$c"
+  echo "The staged OPcache holds $n WooCommerce files (floor $wmin)."
+}
+# 1 when the build this run uploads has WooCommerce primed, else 0 (#5215). With BUILD=0 the staged build is uploaded, so the
+# variables of this run say nothing about it, and neither does its id: the id is written before the priming runs. The
+# WooCommerce files in its OPcache decide (#5225).
+upload_primes_woo() {
+  local woo c total min n wmin
+  woo=$(woo_active_for_build) || return 2
+  if [ "${BUILD-}" = 0 ]; then
+    c=$(staged_cache_counts) || return 2
+    read -r total min n wmin <<<"$c"
+    woo=0; [ "$n" -lt "$wmin" ] || woo=1
+  fi
+  echo "$woo"
+}
 # The HTTP code of the site's Store API index (200: WooCommerce active, 404: not), 000 on no answer.
 store_api_code() { curl -q -s -o /dev/null -m 60 -w '%{http_code}' "$1/?rest_route=/wc/store/v1" 2>/dev/null || true; }
 # The recorded build inputs of a site (#379, build_inputs.py): _build/inputs.json and the content
@@ -1510,13 +1550,19 @@ build_a() {
   a_remote_pack_defaults
   [ "${OPCACHE_A:-0}" = 1 ] || { echo "KIND=a builds primed only (OPCACHE_A=1, the default); OPCACHE_A=0 is deploy.sh's Docker path" >&2; return 2; }
   ( . "$WFP/../a-settings.sh" && a_settings_check a ) || return 2
+  # #5226: the same derivation as build_dosql, so the build primes what the inputs check saw. A store also bundles WooCommerce
+  # (opcache-a.sh refuses WOO_ACTIVE=1 with WOO=0). For a plain site WOO stays unset, and opcache-a.sh then passes
+  # WOO=0: the build has no WooCommerce.
+  local woo; woo=$(woo_active_for_build) || return 2
+  echo "OPcache priming: WOO_ACTIVE=$woo (explicit, or woocommerce in IMPORT_PLUGINS/PLUGINS)"
   ( cd "$APP"
     [ -d node_modules ] || npm ci --silent
     engine_ensure || { echo "the PHP engine cannot be resolved"; exit 1; }
     ./prepare.sh || { echo "prepare.sh failed: the loader was not rebuilt"; exit 1; }
     # shellcheck source=../a-settings.sh
     . "$WFP/../a-settings.sh"
-    WOO_ACTIVE=${WOO_ACTIVE:-0} a_build_primed || exit 1 ) || return 1
+    [ "$woo" != 1 ] || export WOO=1
+    WOO_ACTIVE=$woo a_build_primed || exit 1 ) || return 1
   bundle_size_check
 }
 # a_build_check: the build in $APP is an approach A build (its id carries -a), before a kind a add uploads it.
@@ -1527,7 +1573,8 @@ a_build_check() {
 # staged_build_check <kind>: BUILD=0 on site update (#1669) deploys the build staged in $APP/build, so the
 # staged build must be usable BEFORE anything changes. Returns 2 with the reason when it holds no build, when a
 # kind a build is not an approach A build, when a b-dosql build has no opcache.log (the same test as site add), or
-# when the engine it was built for is not the one vendor/ holds (engine_build_check).
+# when its OPcache is under the total floor (staged_cache_check), or when the engine it was built for is not the one
+# vendor/ holds (engine_build_check).
 staged_build_check() {
   local kind=${1:-} id
   id=$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js" 2>/dev/null || true)
@@ -1537,6 +1584,7 @@ staged_build_check() {
   if [ "$kind" = a ]; then a_build_check || return 2
   else [ -f "$APP/build/opcache.log" ] || { echo "BUILD=0: the staged build $id in $APP/build is not a b-dosql build (no opcache.log)" >&2; return 2; }
   fi
+  staged_cache_check || return 2
   ( . "$APP/engine.sh" && engine_build_check "$APP" ) || return 2
   echo "  staged build $id: deployed in place, not rebuilt"
 }

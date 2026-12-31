@@ -68,6 +68,7 @@ case "$1" in
     case "$*" in
       "output -raw kv_namespace_id") printf kv1 ;;
       "output -raw hostname") [ -z "${TF_HOSTNAME:-}" ] || printf '%s' "$TF_HOSTNAME" ;;
+      "output -raw spike_token") printf tok ;;
       "output -raw hyperdrive_id") if [ "${TF_KIND:-}" = a ] || [ -n "${TF_HD:-}" ]; then printf 0123456789abcdef0123456789abcdef; fi ;;
       "output -raw data_hold")
         case "${TF_HOLD:-}" in
@@ -94,6 +95,32 @@ esac
 exit 0
 SH
 chmod +x "$T/bin/terraform"
+# curl: the site itself is https, and no run may reach a real host. $LIVE is the build id that /_build reports (unset: no
+# answer), $STORE the Store API code. Every other URL (the stand-in API) goes to the real curl.
+cat > "$T/bin/curl" <<SH
+#!/bin/sh
+for a in "\$@"; do case "\$a" in
+  https://*/_build|https://*/_cron-build) [ -n "\${LIVE:-}" ] || exit 7; printf '{"build":"%s","worker":"%s"}' "\$LIVE" "\$LIVE"; exit 0 ;;
+  https://*wc/store/v1*) printf '%s' "\${STORE:-404}"; exit 0 ;;
+  https://*) exit 7 ;;
+esac; done
+exec $(command -v curl) "\$@"
+SH
+chmod +x "$T/bin/curl"
+mkdir -p "$T/root/runtime/build"
+# staged <build id> [files] [WooCommerce files]: the staged build and its opcache.zip (default 600 files, none of WooCommerce).
+# pack <build id> <pack name> <prefix> <n> [suffix]: a zip under public/_pf/<id>/ with n names <prefix><i>.bin<suffix>.
+cp "$HERE/../../../runtime/opcache-check.py" "$T/root/runtime/"
+mkzip() { python3 -I -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "a"); [z.writestr("%s%d.bin%s" % (sys.argv[2], i, sys.argv[4]), "x") for i in range(int(sys.argv[3]))]' "$@"; }
+W=w/plugins/woocommerce/
+staged() {
+  local total=${2:-600} woo=${3:-0} b="$T/root/runtime/build"
+  printf 'export default "%s";\n' "$1" > "$b/build-id.js"
+  rm -rf "$b/public" "$b/opcache.zip"
+  mkzip "$b/opcache.zip" "$W" "$woo" ""; mkzip "$b/opcache.zip" w/ "$((total - woo))" ""
+}
+pack() { mkdir -p "$T/root/runtime/build/public/_pf/$1"; mkzip "$T/root/runtime/build/public/_pf/$1/$2" "$3" "$4" "${5:-}"; }
+staged build-P
 
 # run <script> <args>, with TF_* from the caller. OUT is stdout+stderr, RC the exit status.
 EXTRA=()
@@ -194,11 +221,68 @@ entry; TF_WS=yes TF_HOSTNAME=$P TF_HD=1 TF_CD=1 run site.sh up one
 ok "half-made kind a with its Custom Domain made: the apply keeps kind a (rc $RC)" "$([ "$(went_on)" = 1 ] && [ "$(applied '-var kind=a ')" = 1 ] && echo 1 || echo 0)"
 EXTRA=()
 
+# #5208: up uploads the staged build over the site. Over a verified build it runs the inputs check of site update.
+C=build-S-c1a2b3c4d
+Z=0000000000000000000000000000000000000000000000000000000000000000
+ent() { entry "$H" "{\"script\":\"site-one\",\"build\":\"$1\",\"config_hash\":\"$2\"}"; }
+up1() { TF_WS=yes run site.sh up one; }
+ent "$C" h1; staged build-P; up1
+ok "#5208: a plain staged build over a verified content build: refused, nothing changed (rc $RC)" "$([ "$(refused 'made with content inputs')" = 1 ] && [ "$(says 'deploy/wfp/site update one')" = 1 ] && echo 1 || echo 0)"
+ent "$C" h1; staged "$C"; up1
+ok "#5208: a staged content build over it goes on (rc $RC)" "$(went_on)"
+ent build-A h1; staged build-P; EXTRA=(LIVE="$C"); up1
+ok "#5208: the live build has content, the recorded one does not: refused (rc $RC)" "$(refused "the live build $C was made with content inputs")"
+ent "$C" h1; EXTRA=(ALLOW_PLAIN_BUILD=1); up1
+ok "#5208: ALLOW_PLAIN_BUILD=1 lets the plain build over it (rc $RC)" "$(went_on)"
+ent build-A "$Z"; EXTRA=(); up1
+ok "#5208: the content mark refuses a plain up (rc $RC)" "$(refused 'was STARTED by an earlier update and not verified')"
+ent build-A h1; EXTRA=(STORE=200); up1
+ok "#5208: WooCommerce is live and the run does not prime it: refused (rc $RC)" "$(refused 'WooCommerce is active on the live site')"
+ent build-A h1; EXTRA=(STORE=200 WOO_ACTIVE=1); up1
+ok "#5215: ...WOO_ACTIVE=1 does not prime a staged plain build: refused (rc $RC)" "$(refused 'WooCommerce is active on the live site')"
+ent build-A h1; EXTRA=(STORE=000 WOO_ACTIVE=1); up1
+ok "#5215: no Store API answer, WOO_ACTIVE=1 and a staged plain build: refused (rc $RC)" "$(refused 'WOO_ACTIVE=1 says that the site is a store')"
+ent build-A h1; EXTRA=(STORE=000 WOO_ACTIVE=0); up1
+ok "#5208: no Store API answer and WOO_ACTIVE=0 goes on (rc $RC)" "$(went_on)"
+ent build-A h1; staged build-P-wooprimed; EXTRA=(STORE=200); up1
+ok "#5225: a -wooprimed id with no WooCommerce in the cache: refused, with the count and the floor (rc $RC)" "$([ "$(refused 'WooCommerce is active on the live site')" = 1 ] && [ "$(says 'holds 0 WooCommerce files (floor 500)')" = 1 ] && echo 1 || echo 0)"
+ent build-A h1; staged build-P-wooprimed 0; EXTRA=(); up1
+ok "#5225: a -wooprimed id with an empty cache: refused (rc $RC)" "$(refused 'holds 0 files, under the floor of 400')"
+ent build-A h1; staged my-hand-id 600 600; EXTRA=(STORE=200); up1
+ok "#5225: a hand-set id with a primed cache over a live store goes on (rc $RC)" "$(went_on)"
+ent build-A h1; staged build-P 0; pack build-P oc-0.zip "$W" 600; EXTRA=(STORE=200); up1
+ok "#5225: the primed cache in packs only goes on (rc $RC)" "$(went_on)"
+ent build-A h1; staged build-P 600; pack build-Q oc-0.zip "$W" 600; EXTRA=(STORE=200); up1
+ok "#5225: the packs of another build id do not count: refused (rc $RC)" "$(refused 'holds 0 WooCommerce files')"
+# 450 WooCommerce scripts, their body ranges and hot profiles again, and a site pack of 600 WooCommerce files: 450, under the floor.
+ent build-A h1; staged build-P 0; pack build-P oc-0.zip "$W" 450; pack build-P oc-0.zip "$W" 450 '#h'; pack build-P ocold-1.zip "$W" 450 '#c'; pack build-P oc-0.zip "$W" 450 '.hot'; pack build-P st-2.zip site/plugins/woocommerce/ 600; EXTRA=(STORE=200); up1
+ok "#5225: a script is counted once, and the site packs not at all: refused (rc $RC)" "$(refused 'holds 450 WooCommerce files')"
+ent build-A h1; staged build-P; printf junk > "$T/root/runtime/build/opcache.zip"; EXTRA=(); up1
+ok "#5225: an unreadable cache: refused, with its own message (rc $RC)" "$(refused 'is missing or cannot be read')"
+entry; staged build-P 0; TF_WS=yes run site.sh up one
+ok "#5225: a new site with an empty cache: refused (rc $RC)" "$(refused 'under the floor of 400')"
+staged build-P
+ent build-A h1; EXTRA=(LIVE=build-A); up1
+ok "#5208: a plain staged build over a verified plain one goes on (rc $RC)" "$(went_on)"
+# A first apply that did not finish: the entry has a build and no hash. The README recovery is to run up again.
+ent build-P ""; EXTRA=(STORE=000); up1
+ok "#5208: an unfinished site with no answer from the site: up goes on (rc $RC)" "$(went_on)"
+ent "$C" ""; EXTRA=(); staged "$C"; up1
+ok "#5208: an unfinished content site with the same staged build goes on (rc $RC)" "$(went_on)"
+ent "$C" ""; staged build-P; up1
+ok "#5208: an unfinished content site with a plain staged build: refused (rc $RC)" "$(refused 'made with content inputs')"
+EXTRA=()
+
 # up.sh stops at the held site and says which. Its site loop, as written, with site.sh refusing.
 awk '/^# #5088: site.sh up refuses a held site/{f=1} f{print} f&&/^done/{exit}' "$T/root/deploy/wfp/up.sh" > "$T/loop.sh"
 [ -s "$T/loop.sh" ] || grep '^for s in $SITES; do "$WFP/site.sh" up' "$T/root/deploy/wfp/up.sh" > "$T/loop.sh"
 printf '#!/bin/sh\necho "site $1 $2"\n[ "$2" != one ] || exit 2\n' > "$T/bin/site.sh"; chmod +x "$T/bin/site.sh"
 OUT=$(SITES="one two" WFP="$T/bin" bash -c 'set -euo pipefail; . "$1"; echo "after the loop"' _ "$T/loop.sh" 2>&1); RC=$?
 ok "up.sh stops at the held site with its exit status, and names it (rc $RC)" "$([ "$RC" = 2 ] && [ "$(says 'up.sh: STOPPED at site one (site.sh up exit 2')" = 1 ] && [ "$(says 'site up two')" = 0 ] && [ "$(says 'after the loop')" = 0 ] && echo 1 || echo 0)"
+# #5208: measure-activation.sh stops when its re-upload fails or is refused, so it cannot report "no flip" for a run that uploaded nothing.
+awk '/^# A refused or failed up uploads nothing/{f=1} f{print} f&&/^upout=/{exit}' "$T/root/deploy/wfp/measure-activation.sh" > "$T/ma.sh"
+[ -s "$T/ma.sh" ] || grep '^BUILD=0 "$WFP/site.sh" up one' "$T/root/deploy/wfp/measure-activation.sh" > "$T/ma.sh"
+OUT=$(WFP="$T/bin" bash -c 'set -euo pipefail; . "$1"; echo "after the up"' _ "$T/ma.sh" 2>&1); RC=$?
+ok "measure-activation.sh stops at a refused re-upload (rc $RC)" "$([ "$RC" = 1 ] && [ "$(says 'no activation was measured')" = 1 ] && [ "$(says 'after the up')" = 0 ] && echo 1 || echo 0)"
 echo "$fails failing check(s)"
 exit "$fails"

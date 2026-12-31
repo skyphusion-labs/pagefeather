@@ -526,4 +526,36 @@ ok "adopt_env: no lstat or stat of the path; the descriptor is judged (os.fstat)
 ok "site.sh down deletes the Hyperdrive config before it destroys the workspace" "$(awk '/hd_delete "\$s"/{a=NR} /tfr site destroy -input=false -auto-approve "\$\{VARS\[@\]\}" >\/dev\/null$/{b=NR} END{exit !(a && b && a<b)}' "$WFP/site.sh" && echo 1 || echo 0)"
 ok "a failed delete names the way back (run site remove again)" "$(grep -q 'was NOT removed and the workspace is still there' "$WFP/site.sh" && echo 1 || echo 0)"
 
+echo "13. site add refuses a staged build with an empty OPcache before it makes the Hyperdrive config (#5225)"
+# The REAL site add on a copy of the deploy tree with a staged approach A build, BUILD=0, and the fake children above. No
+# adopted config, so the add must POST a new one: the full cache is the control that this run reaches that POST.
+AR="$T/addroot"; mkdir -p "$AR/runtime/build" "$AR/runtime/vendor"; cp -R "$ROOT/deploy" "$AR/deploy"
+cp "$ROOT/runtime/engine.sh" "$ROOT/runtime/opcache-check.py" "$AR/runtime/"
+echo "export const ENGINE_TAG = 'e0000000a';" > "$AR/runtime/vendor/engine.mjs"
+printf 'e0000000a\n' > "$AR/runtime/build/engine-tag"
+echo 'export default "pf-a-staged1";' > "$AR/runtime/build/build-id.js"
+# This add runs past the footprint read, so the namespace's script list must answer (an empty one; the script itself is 404).
+FB13="$T/fakebin13"; cp -R "$FB" "$FB13"
+python3 -I - "$FB13/curl" <<'PYCURL'
+import sys
+s = open(sys.argv[1]).read()
+old = "  *workers/subdomain*)"
+assert s.count(old) == 1
+new = """  *dispatch/namespaces/*/scripts\\?*) printf '{"success":true,"result":[]}\\n200' ;;
+"""
+open(sys.argv[1], "w").write(s.replace(old, new + old))
+PYCURL
+add_cache() { # add_cache <files in opcache.zip>: run the add; sets rc
+  python3 -I -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); [z.writestr("w/%d.bin" % i, "x") for i in range(int(sys.argv[2]))]; z.close()' "$AR/runtime/build/opcache.zip" "$1"
+  : > "$T/envlog"
+  env -i PATH="$FB13:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin" HOME="$T" ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa CLOUDFLARE_API_TOKEN=tok CLOUDFLARE_ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+    KIND=a PLACEMENT=aws:us-east-1 BUILD=0 MYSQL_HOST=db.example.test MYSQL_DATABASE=shop MYSQL_USER=shopuser MYSQL_PASSWORD="$CANARY" \
+    bash "$AR/deploy/wfp/site" add pwtest > "$T/c.out" 2> "$T/c.err"; rc=$?
+}
+posted() { grep -E '^== curl .*hyperdrive/configs( |$)' "$T/envlog" | grep -q POST && echo 1 || echo 0; }
+add_cache 600
+ok "#5225 control: with a primed cache the add goes on to POST a Hyperdrive config (rc $rc)" "$(posted)"
+add_cache 0
+ok "#5225: an empty cache: site add exits 2 with the count and the floor, and POSTs no Hyperdrive config (rc $rc)" "$([ "$rc" = 2 ] && grep -q 'holds 0 files, under the floor of 400' "$T/c.err" && [ "$(posted)" = 0 ] && echo 1 || echo 0)"
+
 [ "$fails" = 0 ] && echo "provider-settings-test: all ok" || { echo "provider-settings-test: $fails failed"; exit 1; }

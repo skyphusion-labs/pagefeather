@@ -58,6 +58,8 @@ if [ -n "$SITES" ]; then
   # #827: with BUILD=0 the build came from elsewhere; it must be for the engine vendor/ holds now.
   # shellcheck source=../../runtime/engine.sh
   ( . "$APP/engine.sh" && engine_build_check "$APP" ) || exit 2
+  # #5225: a staged cache that site.sh up refuses must stop the run here, before the shared part is applied.
+  staged_cache_check || { echo "up.sh: REFUSED before any change: the staged OPcache is not usable" >&2; exit 2; }
 fi
 
 deploy_outbound() {

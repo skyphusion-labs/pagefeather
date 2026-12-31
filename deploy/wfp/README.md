@@ -57,6 +57,8 @@ Over a site that was applied before, `site.sh up <name>` (and so `up.sh`) keeps 
 
 A first apply that failed can record the hostname and the Hyperdrive id of a site that is not complete. To finish it, run the command again with the same settings. `site.sh up` refuses with exit 2 when a Custom Domain site is run again without `WFP_CUSTOM_DOMAIN=1`, and when a kind a site is run again without `SITE_KIND=a`.
 
+**An up over a site that has a build (#5208).** `site.sh up` uploads the build that is in `runtime/build`. Over a site whose entry has a `config_hash`, it first runs the same inputs check as `site update`, and refuses with exit 2 before any change of that site: a plain build over a content build or over the mark of a content upload, or a staged build that does not prime a live WooCommerce. `up.sh` runs `site.sh up` after the shared part, so with `up.sh` the shared part is already applied when this content refusal comes. The OPcache of the staged build proves the priming (#5225): the WooCommerce files in `build/opcache.zip` and in the packs of its build ID must reach the floor of `runtime/opcache-check.py`. The build ID proves nothing (a failed `opcache.sh` leaves a `-wooprimed` ID), and `WOO_ACTIVE` at the `up` does not change a staged build. When the Store API of a down site does not answer, set `WOO_ACTIVE=0` or `1`; `1` also needs a primed build. A site with no `config_hash` (a first apply or upload that did not finish) is refused only when a plain build would replace a recorded or live content build. `ALLOW_PLAIN_BUILD=1` allows the plain build. Every staged build must also reach the total floor of that script: `up`, `site add` and a `BUILD=0` update refuse an empty, missing or unreadable cache. `up.sh` with sites checks this before the shared part. Limit: the content check reads the suffix of the build ID, so a content build with a hand-set `BUILD_ID_OVERRIDE` counts as plain.
+
 `site.sh up <name>` keeps the order that the site map's caching needs (KV can take 60 s or more, and it caches "absent"):
 1. the site's Terraform workspace (its bucket, its secrets, its map entry);
 2. the user Worker;
@@ -71,7 +73,7 @@ Before the install, `site.sh up` waits for the site to answer from its own user 
 
 Options:
 - `SITES`;
-- `BUILD=0` (use the build that is there). On `site update` it also needs `BUILD_ID=<the staged build id>` (the id in `runtime/build/build-id.js`), or the update is refused before any change, and `site update --all` with `BUILD=0` is refused (#1670);
+- `BUILD=0` (use the build that is there). On `site update` it also needs `BUILD_ID=<the staged build id>` (the id in `runtime/build/build-id.js`), or the update is refused before any change, and `site update --all` with `BUILD=0` is refused (#1670). With `BUILD=0`, the staged build ID decides whether the update has content inputs (a `-c<8 hex>` suffix) and its OPcache decides whether it primes WooCommerce, not the variables of the run (#5215, #5225);
 - `WFP_STATE=r2` (requires Terraform 1.10 or later for state locking in the R2 state bucket `wp-on-cf-tfstate`, with `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`);
 - `CHECK=0`;
 - `SITE_WAIT` (seconds to wait for a new site, default 300; 1800 with `WFP_CUSTOM_DOMAIN=1`).
@@ -445,7 +447,7 @@ Every `site add`, `site update` and `up.sh` builds and renders with `OPCACHE_REM
 
 ### The build inputs of a site (#377, #379)
 
-**WooCommerce is bundled only when the site runs it (#451).** `build_dosql` passes `WOO` with the same derived value as `WOO_ACTIVE`: 1 when `WOO_ACTIVE=1` or `woocommerce` is in `PLUGINS` or `IMPORT_PLUGINS`, else 0. A plain site's `site.zip` then has no `wp-content/plugins/woocommerce/` (measured 2026-11-13: 6.42 MiB, against 19.32 MiB with it). Both values come from the recorded inputs, so `-wooprimed` in the build id says whether WooCommerce is bundled. An outside `WOO` is ignored. Approach `a` builds through `deploy/deploy.sh`, which keeps WooCommerce bundled. Test: `tests/woo-active-test.sh`.
+**WooCommerce is bundled only when the site runs it (#451).** `build_dosql` passes `WOO` with the same derived value as `WOO_ACTIVE`: 1 when `WOO_ACTIVE=1` or `woocommerce` is in `PLUGINS` or `IMPORT_PLUGINS`, else 0. A plain site's `site.zip` then has no `wp-content/plugins/woocommerce/` (measured 2026-11-13: 6.42 MiB, against 19.32 MiB with it). Both values come from the recorded inputs, so `-wooprimed` in the build id says whether WooCommerce is bundled. An outside `WOO` is ignored. A kind `a` site and approach `a` of `deploy/deploy.sh` build with `runtime/opcache-a.sh`, which follows `WOO_ACTIVE` when `WOO` is unset: a plain site is built without WooCommerce. Test: `tests/woo-active-test.sh`.
 
 A site's code is built from inputs: `PLUGINS`, `THEMES`, `IMPORT_CONTENT` with `IMPORT_THEMES`, `IMPORT_PLUGINS` and `IMPORT_MU_PLUGINS`, `WOO_ACTIVE`, and the pin lists `SUITE` and `THEME_SUITE`. On 2026-11-12, an update that did not pass them shipped the live store ggc.sh without its plugins and mu-plugins for about 11 minutes. So:
 
