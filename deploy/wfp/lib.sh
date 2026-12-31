@@ -272,7 +272,7 @@ print_restore_help() { # print_restore_help <site> <origin> <bucket> <snapshot k
   case "$keys" in *" "*) echo "  two keys: choose by what each snapshot holds." >&2 ;; esac
   for k in $keys; do
     echo "  restore it:  deploy/wfp/site restore $s $k   (restores $bucket/_snapshots/$k, then clears the hold)" >&2
-    echo "  or by hand:  SPIKE_TOKEN=\"\$(cd deploy/wfp/terraform/site && terraform workspace select $s >/dev/null && terraform output -raw spike_token)\" python3 -I deploy/wfp/snapshot.py dbrestore $origin $bucket $k" >&2
+    echo "  or by hand:  SPIKE_TOKEN=\"\$(cd deploy/wfp/terraform/site && unset TF_WORKSPACE && terraform workspace select $s >/dev/null && TF_WORKSPACE=$s terraform output -raw spike_token)\" python3 -I deploy/wfp/snapshot.py dbrestore $origin $bucket $k" >&2
     echo "               (then clear the hold: deploy/wfp/site restore $s $k, or an apply with -var data_hold=)" >&2
   done
 }
@@ -2375,7 +2375,8 @@ tfr() {
   if [ "${1:-}" = init ]; then shift; tfr_init "$r" "$@"; return; fi
   # #5089: one clone has ONE selected-workspace file, so a second command moves it under the first. A data command of the site
   # root names its workspace (SITE_TF_WORKSPACE) for that one call. TF_WORKSPACE is never exported: the shared root has no such
-  # workspace (its outputs read empty), and "workspace" and "init" must see the real selection.
+  # workspace (its outputs read empty), and "workspace" and "init" must see the real selection ("workspace delete" is the
+  # one exception, below).
   # A data command of the site root with no workspace named would take the selected one, which another command can move.
   if [ "$r" = site ] && [ -z "${SITE_TF_WORKSPACE:-}" ] && [ "${1:-}" != workspace ]; then
     echo "tfr site ${1:-}: no workspace named (SITE_TF_WORKSPACE is empty); terraform did not run" >&2
@@ -2383,7 +2384,10 @@ tfr() {
   fi
   tfr_backend "$r" || return $?
   (cd "$WFP/terraform/$r" || exit 1
-   if [ "$r" = site ] && [ "${1:-}" != workspace ] && [ -n "${SITE_TF_WORKSPACE:-}" ]; then TF_WORKSPACE=$SITE_TF_WORKSPACE terraform "$@"
+   # #5159: terraform refuses to delete the selected workspace, and another command of this clone can select it at any time, so
+   # the delete names default for this one call.
+   if [ "$r" = site ] && [ "${1:-} ${2:-}" = "workspace delete" ]; then TF_WORKSPACE=default terraform "$@"
+   elif [ "$r" = site ] && [ "${1:-}" != workspace ] && [ -n "${SITE_TF_WORKSPACE:-}" ]; then TF_WORKSPACE=$SITE_TF_WORKSPACE terraform "$@"
    else unset TF_WORKSPACE; terraform "$@"; fi)
 }
 # The workspace of the site this process works on; "" is none. Only the site commands set it.

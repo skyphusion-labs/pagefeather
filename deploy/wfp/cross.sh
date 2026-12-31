@@ -52,7 +52,7 @@ cleanup_probes() {
 }
 trap 'cleanup_probes; rm -rf "$W"' EXIT
 mkdir -p "$GEN"
-site_out() { (cd "$WFP/terraform/site" && terraform workspace select "$1" >/dev/null && TF_WORKSPACE=$1 terraform output -raw "$2"); }
+site_out() { SITE_TF_WORKSPACE=$1 tfr site output -raw "$2"; } # #5159: the workspace is named, never selected
 
 # cross-a with one's bindings and secrets; cross-b with two's. The entry lets
 # the dispatcher apply the limits (A is called with small cpuMs and subRequests).
@@ -61,7 +61,13 @@ deploy_probe() { # deploy_probe <name> <site> <cpuMs> <subRequests>
   # only routes site-* scripts), the dispatcher is wp-<name>.
   local name=$1 site=$2 cpu=$3 sub=$4 script="site-$1"
   render_cross "$script" "wp-wfp-$site-media" > "$GEN/$script.toml"
-  printf '{"WP_SALT": "%s", "SPIKE_TOKEN": "%s"}' "$(site_out "$site" wp_salt)" "$(site_out "$site" spike_token)" > "$W/sec.json"
+  local salt tok
+  # An assignment each: a failed read stops here, and no probe is uploaded with an empty secret.
+  salt=$(site_out "$site" wp_salt)
+  tok=$(site_out "$site" spike_token)
+  # Terraform answers an output of an empty workspace with nothing and exit 0.
+  [ -n "$salt" ] && [ -n "$tok" ] || { echo "cross.sh: site $site: wp_salt or spike_token of its Terraform workspace is empty; the probe $name was not uploaded" >&2; exit 1; }
+  printf '{"WP_SALT": "%s", "SPIKE_TOKEN": "%s"}' "$salt" "$tok" > "$W/sec.json"
   (cd "$GEN" && "$ROOT/deploy/wr" deploy --config "$script.toml" --dispatch-namespace "$NAMESPACE" --secrets-file "$W/sec.json") > "$W/$name.log" 2>&1 \
     || { rm -f "$W/sec.json"; tail -20 "$W/$name.log"; exit 1; }
   rm -f "$W/sec.json"
