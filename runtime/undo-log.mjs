@@ -131,7 +131,8 @@ export function actionTables(db) {
 const REPLAY_DEPTH_MAX = 16;
 // #5194: a child without a rowid has no undo triggers, so what an action does to it cannot be put back. That matters only
 // when the replay can reach it: a replayed table, or a table that actions from one change, is a parent of it.
-function unreachableByLog(actions, rows) {
+function unreachableByLog(db, actions, rows) {
+	if (!actions.some(([, sql]) => /WITHOUT\s+ROWID/i.test(sql))) return null;
 	const reach = new Set();
 	let unknown = false;
 	for (const [stmt] of rows) {
@@ -139,13 +140,14 @@ function unreachableByLog(actions, rows) {
 		if (t === null) unknown ||= !String(stmt).startsWith(SLOT); // an oversized legacy row: its table is not read
 		else reach.add(t.toLowerCase());
 	}
-	const parents = (sql) => [...sql.matchAll(/\bREFERENCES\s+["`[]?([^"`\]\s(]+)/gi)].map((m) => m[1].toLowerCase());
-	const hit = (sql) => unknown || parents(sql).some((p) => reach.has(p));
+	// SQLite reads the parent names: a quoted one can hold a space.
+	const parents = new Map(actions.map(([name]) => [name, [...db.exec(`PRAGMA foreign_key_list(${sqlId(name)})`).raw()].map((r) => String(r[2]).toLowerCase())]));
+	const hit = (name) => unknown || parents.get(name).some((p) => reach.has(p));
 	for (let size = -1; size !== reach.size;) {
 		size = reach.size;
-		for (const [name, sql] of actions) if (hit(sql)) reach.add(String(name).toLowerCase());
+		for (const [name] of actions) if (hit(name)) reach.add(String(name).toLowerCase());
 	}
-	const blind = actions.find(([, sql]) => /WITHOUT\s+ROWID/i.test(sql) && hit(sql));
+	const blind = actions.find(([name, sql]) => /WITHOUT\s+ROWID/i.test(sql) && hit(name));
 	return blind ? String(blind[0]) : null;
 }
 
@@ -639,7 +641,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	// A failure here is taken back by the caller's transaction: the triggers, the active flag and the rows.
 	function replayOwn(db, actions, rows) {
 		repaired = actions.map(([name]) => name);
-		const blind = unreachableByLog(actions, rows);
+		const blind = unreachableByLog(db, actions, rows);
 		if (blind !== null) throw new Error(`table ${blind} has a foreign key action and no rowid: the rows it changes cannot be put back`);
 		// A trigger of the site (ON UPDATE CURRENT_TIMESTAMP) must not run over the values that the log puts back: what it
 		// wrote in the request is in the log itself. It also keeps the log of one statement to that statement and its actions.
@@ -1756,6 +1758,10 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		/** #5194: true until recover() succeeded in this object. */
 		recoveryPending: () => !recovered,
 		/** Once per isolate, before anything reads the database: undo what an isolate that died left open. */
+		/** #5194: the log holds a row that reaches a table whose actions it cannot put back. */
+		unreachable(db) {
+			return unreachableByLog(db, actionTables(db), readRows(db, 0)) !== null;
+		},
 		recover(db, storage) {
 			if (recovered) return null;
 			// #3826: the bridge catches storage errors. Keep the write gate closed and

@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createUndoLog, mayWrite, isDdl, pluginStatusWrite, displacesRows } from '../undo-log.mjs';
-import { dumpTo, importInto, txnRecover } from '../index/db-bridge.mjs';
+import { dumpTo, importInto, resetIfForeignKeysOff, txnRecover } from '../index/db-bridge.mjs';
 
 function objectSql(onExec) {
 	const d = new DatabaseSync(':memory:');
@@ -2968,4 +2968,62 @@ test('#5194 an UPDATE OR IGNORE that changes nothing leaves nothing to put back'
 	u.rollbackFrame(s.db, s.storage);
 	assert.deepEqual(table(s.db, 't'), before);
 	assert.equal(logRows(s.db), 0);
+});
+
+test('#5194 a dead isolate: the recovery keeps the keys on when the log cannot reach a child without a rowid', async () => {
+	const s = orphanSite([
+		'CREATE TABLE par (id INTEGER PRIMARY KEY)',
+		'CREATE TABLE bare (k INTEGER PRIMARY KEY, par_id INTEGER REFERENCES par (id) ON UPDATE CASCADE) WITHOUT ROWID',
+		'INSERT INTO par VALUES (1)',
+		'INSERT INTO bare VALUES (1, 1)',
+	]);
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	run(u, s.db, 'UPDATE par SET id = 9 WHERE id = 1');
+	await nextIsolate(s);
+	assert.deepEqual(table(s.db, 'par'), [[1]]);
+	assert.deepEqual(table(s.db, 'bare'), [[1, 1]]);
+	assert.equal(logRows(s.db), 0);
+	assert.equal(keys(s.db), 1);
+});
+
+test('#5194 a child of a parent with a space in its name, without a rowid: the rollback is refused', () => {
+	const s = orphanSite([
+		'CREATE TABLE "my par" (id INTEGER PRIMARY KEY)',
+		'CREATE TABLE bare (k INTEGER PRIMARY KEY, par_id INTEGER REFERENCES "my par" (id) ON DELETE CASCADE) WITHOUT ROWID',
+	], ['INSERT INTO bare VALUES (1, 9)']);
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	run(u, s.db, 'INSERT INTO "my par" VALUES (9)');
+	assert.throws(() => u.rollbackFrame(s.db, s.storage), /bare.*no rowid/);
+	assert.deepEqual(table(s.db, 'bare'), [[1, 9]]);
+});
+
+test('#5194 a run that ends while its recovery waits does not turn the keys off', async () => {
+	const s = orphanSite(orphanSchema('ON DELETE CASCADE'), ORPHANS);
+	const before = dump(s.db, FK_TABLES);
+	const { u } = isolate();
+	u.arm(s.db, 'r1');
+	run(u, s.db, 'INSERT INTO par VALUES (9)');
+	const written = dump(s.db, FK_TABLES);
+	let ended = false;
+	s.storage.sync = async () => {
+		if (!ended) {
+			ended = true;
+			resetIfForeignKeysOff(s.storage); // what the end of a run calls
+		}
+	};
+	const off = [];
+	const exec = s.db.exec;
+	s.db.exec = (...q) => {
+		if (/foreign_keys = OFF/.test(q[0])) off.push(q[0]);
+		return exec(...q);
+	};
+	const n = isolate();
+	await txnRecover(s.db, s.storage, () => n.u, async () => true);
+	assert.deepEqual(off, []);
+	assert.deepEqual(dump(s.db, FK_TABLES), written);
+	await txnRecover(s.db, s.storage, () => n.u, async () => true); // the next run
+	assert.deepEqual(dump(s.db, FK_TABLES), before);
+	assert.equal(keys(s.db), 1);
 });

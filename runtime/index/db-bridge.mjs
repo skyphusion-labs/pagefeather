@@ -116,6 +116,7 @@ export async function txnRecover(db, storage, undo, deleteFrameR2) {
 		const log = undo();
 		// #5194: the recovery replays with foreign keys off where it can, so that no action runs at all.
 		const off = replayMeetsActions(db, storage, log) && (await keysOffForRecovery(db, storage, log));
+		if (off === null) return null; // the run ended in that wait: the next one recovers
 		let r;
 		try {
 			r = log.recover(db, storage);
@@ -298,6 +299,8 @@ const resets = new WeakMap(); // ctx.storage -> the reset of its object
 export function resettable(storage, reset) { resets.set(storage, reset); }
 // Set from before PRAGMA foreign_keys = OFF until ON is read back. By storage, so a new object is never marked.
 const keysOff = new WeakSet();
+// #5194: how many runs were ended, by storage, so that a run that waited can tell that it is one of them.
+const endedRuns = new WeakMap();
 function resetObject(storage) {
 	console.error(JSON.stringify({ m: 'sql-list', reset: FOREIGN_KEYS_RESET_TEXT }));
 	const reset = resets.get(storage);
@@ -305,6 +308,7 @@ function resetObject(storage) {
 }
 /** True when a table rebuild has foreign keys off now: the object is reset, and the caller must not let another run start. */
 export function resetIfForeignKeysOff(storage) {
+	endedRuns.set(storage, (endedRuns.get(storage) || 0) + 1);
 	if (!keysOff.has(storage)) return false;
 	resetObject(storage);
 	return true;
@@ -364,15 +368,19 @@ function replayMeetsActions(db, storage, log) {
 	if (typeof storage?.sync !== 'function' || !log.recoveryPending?.()) return false;
 	try {
 		if ([...db.exec('SELECT active FROM _wp_undo_state WHERE id = 1').raw()][0]?.[0] !== 1) return false;
-		return actionTables(db).length > 0;
+		// A child without a rowid gets its rows back only from an action, so keys off would leave them wrong.
+		return actionTables(db).length > 0 && !log.unreachable?.(db);
 	} catch {
 		return false; // recover() reads it again, and reports what is wrong
 	}
 }
-// True when foreign keys are off now, and were on before. Otherwise they stay on, and the replay repairs the actions.
+// True when foreign keys are off now, and were on before. False: they stay on, and the replay repairs the actions.
+// Null: this run ended while it waited, and it must not go on.
 async function keysOffForRecovery(db, storage, log) {
 	try {
+		const ends = endedRuns.get(storage);
 		await storage.sync(); // SQLite ignores the PRAGMA while a write is not yet committed
+		if (endedRuns.get(storage) !== ends) return null;
 		if (!log.recoveryPending() || keysOff.has(storage) || foreignKeys(db) !== 1) return false;
 		keysOff.add(storage);
 		db.exec('PRAGMA foreign_keys = OFF');

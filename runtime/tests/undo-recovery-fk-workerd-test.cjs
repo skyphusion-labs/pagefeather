@@ -9,8 +9,8 @@ const tools = createRequire(join(__dirname, '../../deploy/tools/package.json'));
 const { Miniflare } = tools('miniflare');
 const { buildSync } = tools('esbuild');
 
-const BEFORE = { par: [[1]], chi: [[1, 1], [2, 9]], gra: [[1, 2]] };
-const KINDS = ['cascade', 'setnull', 'update'];
+const BEFORE = { cat: [['root', 'root', 'Root']], par: [[1]], chi: [[1, 1], [2, 9]], gra: [[1, 2]] };
+const KINDS = ['cascade', 'setnull', 'update', 'self'];
 // name, the failure, objects started when it is over (a stop adds one)
 const PATHS = [
 	['failed request', 'how=request', 1],
