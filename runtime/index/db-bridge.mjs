@@ -11,7 +11,7 @@
 //   deleteFrameR2, withPhp, noteFailure   callbacks: they stay in index.js (R2 and run control are later steps).
 //   stats    the isolate counters object (mutated, never rebound).
 import { runBound } from '../db-lifecycle.mjs';
-import { createUndoLog, isDdl, statementKind } from '../undo-log.mjs';
+import { createUndoLog, isDdl, statementKind, actionTables } from '../undo-log.mjs';
 import { acknowledgedLine } from '../write-loss.mjs';
 import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } from '../fault-inject.mjs';
 import { objectCacheDrop, ocReqForget } from './object-cache.mjs';
@@ -113,7 +113,16 @@ export function txnOp(db, storage, op, undo) {
 }
 export async function txnRecover(db, storage, undo, deleteFrameR2) {
 	try {
-		const r = undo().recover(db, storage);
+		const log = undo();
+		// #5194: the recovery replays with foreign keys off where it can, so that no action runs at all.
+		const off = replayMeetsActions(db, storage, log) && (await keysOffForRecovery(db, storage, log));
+		if (off === null) return null; // the run ended in that wait: the next one recovers
+		let r;
+		try {
+			r = log.recover(db, storage);
+		} finally {
+			if (off) await foreignKeysOn(db, storage);
+		}
 		// #4997: in the PhpRuntime constructor dbState has no database yet, so the label is set on this one.
 		if (r && r.r2 && r.r2.length && (await deleteFrameR2(r.req, r.r2))) undo().r2Deleted(db, r.req); // #1039: the dead request's files go with its rows
 		return r;
@@ -290,6 +299,8 @@ const resets = new WeakMap(); // ctx.storage -> the reset of its object
 export function resettable(storage, reset) { resets.set(storage, reset); }
 // Set from before PRAGMA foreign_keys = OFF until ON is read back. By storage, so a new object is never marked.
 const keysOff = new WeakSet();
+// #5194: how many runs were ended, by storage, so that a run that waited can tell that it is one of them.
+const endedRuns = new WeakMap();
 function resetObject(storage) {
 	console.error(JSON.stringify({ m: 'sql-list', reset: FOREIGN_KEYS_RESET_TEXT }));
 	const reset = resets.get(storage);
@@ -297,6 +308,7 @@ function resetObject(storage) {
 }
 /** True when a table rebuild has foreign keys off now: the object is reset, and the caller must not let another run start. */
 export function resetIfForeignKeysOff(storage) {
+	endedRuns.set(storage, (endedRuns.get(storage) || 0) + 1);
 	if (!keysOff.has(storage)) return false;
 	resetObject(storage);
 	return true;
@@ -351,6 +363,35 @@ async function foreignKeysOn(db, storage) {
 	resetObject(storage);
 	return false;
 }
+// #5194: a recovery is due, its log is open, and the database has a foreign key action. No log table: no.
+function replayMeetsActions(db, storage, log) {
+	if (typeof storage?.sync !== 'function' || !log.recoveryPending?.()) return false;
+	try {
+		if ([...db.exec('SELECT active FROM _wp_undo_state WHERE id = 1').raw()][0]?.[0] !== 1) return false;
+		// A child without a rowid gets its rows back only from an action, so keys off would leave them wrong.
+		return actionTables(db).length > 0 && !log.unreachable?.(db);
+	} catch {
+		return false; // recover() reads it again, and reports what is wrong
+	}
+}
+// True when foreign keys are off now, and were on before. False: they stay on, and the replay repairs the actions.
+// Null: this run ended while it waited, and it must not go on.
+async function keysOffForRecovery(db, storage, log) {
+	const ends = endedRuns.get(storage);
+	try {
+		await storage.sync(); // SQLite ignores the PRAGMA while a write is not yet committed
+		if (endedRuns.get(storage) !== ends) return null;
+		if (!log.recoveryPending() || keysOff.has(storage) || foreignKeys(db) !== 1) return false;
+		keysOff.add(storage);
+		db.exec('PRAGMA foreign_keys = OFF');
+		if (foreignKeys(db) === 0) return true;
+	} catch (e) {
+		console.error(JSON.stringify({ m: 'txn', keysNotOff: String((e && e.message) || e).slice(0, 200) }));
+		if (endedRuns.get(storage) !== ends) return null; // a sync that rejects ends the run too
+	}
+	if (keysOff.has(storage)) await foreignKeysOn(db, storage);
+	return false;
+}
 /**
  * The reply, or null when the run ended before the list: then nothing of the table changed. progress() tells the PHP lock
  * that the run is at work.
@@ -396,6 +437,7 @@ export async function sqlList(db, m, dbState, fault, stats, noteFailure, ended, 
 					refused = failed(first, 'FOREIGN KEY constraint failed');
 					throw new Error(refused.error);
 				}
+				frame?.listEnd?.(db);
 				if (marked) committed = frame.ddlCommit(db); // last: only a list that ran commits the frame
 			});
 		} catch (e) {
