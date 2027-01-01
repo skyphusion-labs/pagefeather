@@ -2382,6 +2382,7 @@ jobs:
           git diff --exit-code deploy/terraform/.terraform.lock.hcl
           deploy/tests/destroy-test.sh
           deploy/tests/destroy-partial-test.sh
+          deploy/tests/site-vars-test.sh
       - name: c1 load analysis tests
         # tests/load/c1_arm.py (issue #99): held requests, CPU per order, the split, on a synthetic job.
         run: python3 tests/load/c1_arm_test.py

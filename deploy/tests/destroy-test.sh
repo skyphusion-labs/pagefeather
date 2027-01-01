@@ -130,6 +130,22 @@ check "good: variables from the state outputs" "$(grep -c 'variables from .*/sit
 check "good: the Worker deleted by name" "$(cat "$T/npx.log")" "delete --name site-x --force"
 check "good: workspace gone" "$(ws site-x)" "0"
 
+# 4b. #5255, against the real terraform: an output that the state does not have.
+drop() { # drop <workspace> <output>: push the state again without that output
+  (cd "$TFD" && terraform workspace select "$1" > /dev/null && terraform state pull | python3 -c '
+import json, sys
+s = json.load(sys.stdin); del s["outputs"][sys.argv[1]]; s["serial"] += 1
+print(json.dumps(s))' "$2" > "$T/state.json" && terraform state push "$T/state.json" > /dev/null && terraform workspace select default > /dev/null)
+}
+push site-nl site-nl b-do
+drop site-nl location
+run site-nl
+check "no location output: refused, nothing deleted" "$rc:$(grep -c 'has no value for the output location' "$T/out"):$(wc -l < "$T/npx.log" | tr -d ' '):$(ws site-nl)" "1:1:0:1"
+push site-nm site-nm b-do
+drop site-nm media_bucket
+run site-nm
+check "no media_bucket output: the variables are made" "$(grep -c 'variables from .*/site.tfvars' "$T/out")" "1"
+
 # 5. Variant a with no deploy/mysql state: said, not silent.
 run site-a
 check "variant a, no MySQL state: destroyed, and said" "$rc:$(grep -c 'is NOT removed by this run' "$T/out")" "0:1"
