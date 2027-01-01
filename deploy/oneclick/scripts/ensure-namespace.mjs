@@ -7,6 +7,7 @@
 // It reads the token and account from the build environment (CLOUDFLARE_API_TOKEN,
 // CLOUDFLARE_ACCOUNT_ID), and the namespace name from wrangler.toml, so a renamed
 // namespace stays in step. Idempotent: an existing namespace is success.
+import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { BAD_TOKEN_SHAPE, cfFetch, cfTokenShapeOk } from '../vendor/provision/cf.mjs'; // #2078: the retry rule; deploy/oneclick is self-contained, so the vendored copy
@@ -42,7 +43,8 @@ export async function ensureNamespace({ token, account, name, fetchImpl = fetch 
   return { name, created: true };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// A real-path compare: through a symlink the two paths differ and nothing would run. This folder stands alone (#5269).
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const toml = await readFile(new URL('../wrangler.toml', import.meta.url), 'utf8');
     const r = await ensureNamespace({ token: process.env.CLOUDFLARE_API_TOKEN, account: process.env.CLOUDFLARE_ACCOUNT_ID, name: namespaceFromToml(toml) });

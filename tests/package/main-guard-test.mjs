@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, symlinkSync, rmSync, realpathSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { copyPackage, pkgRoot, harness } from './lib.mjs';
+import { copyPackage, pkgRoot, repoRoot, harness } from './lib.mjs';
 
 const { ok, done } = harness();
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'pf-guard-')));
@@ -58,5 +58,19 @@ try {
   ok('the bin through the .bin symlink: `wfp site` prints the usage and exits 2, never silence with exit 0', viaSite.status === 2 && /usage: site add/.test(viaSite.stderr), `${viaSite.status} ${viaSite.stderr}`);
   const direct = spawnSync(join(proj, '.bin', 'pagefeather'), ['wfp', 'site', '--help'], { encoding: 'utf8' });
   ok('the bin run as a program (its shebang) through the symlink works', direct.status === 0 && /site add/.test(direct.stdout), `${direct.status} ${direct.stderr}`);
+
+  // #5269: other entry points, started through a linked checkout. Each one must say what it says on the plain path.
+  // No arguments and an environment with only PATH, so each stops at its usage or its first refusal.
+  const checkout = join(tmp, 'checkout');
+  symlinkSync(repoRoot, checkout);
+  for (const rel of ['deploy/provision/wrangler-toml.mjs', 'deploy/release/oneclick-pins.mjs', 'deploy/oneclick-live/live.mjs',
+    'deploy/oneclick/scripts/ensure-namespace.mjs', 'management/race/cli.mjs', 'tools/mysql-l3/build.mjs',
+    'engine/tools/gd-freetype-smoke.mjs', 'tests/package/mutants-static-check.mjs']) {
+    const plainRun = run(join(repoRoot, rel), []);
+    const linked = run(join(checkout, rel), []);
+    const said = (r) => r.stdout.length + r.stderr.length > 0;
+    ok(`${rel} through a linked checkout runs as it does on the plain path`,
+      said(plainRun) && said(linked) && linked.status === plainRun.status, `plain ${plainRun.status}, linked ${linked.status} stderr ${linked.stderr}`);
+  }
 } finally { rmSync(tmp, { recursive: true, force: true }); }
 done();
