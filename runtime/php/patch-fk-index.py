@@ -157,7 +157,7 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t}
 
 \tprivate function pf_has_rows( string $table ): bool {
-\t\treturn false !== $this->execute_sqlite_query( 'SELECT 1 FROM ' . $this->quote_sqlite_identifier( $table ) . ' LIMIT 1' )->fetchColumn();
+\t\treturn false !== $this->execute_sqlite_query( 'SELECT 1 FROM main.' . $this->quote_sqlite_identifier( $table ) . ' LIMIT 1' )->fetchColumn();
 \t}
 
 \t/**
@@ -175,6 +175,10 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\t\tforeach ( $this->pf_real_children( $table ) as list( $child, $copy ) ) {
 \t\t\t\t$children[ strtolower( $child ) ] = array( $child, $copy );
 \t\t\t}
+\t\t}
+\t\t// A key can name a table that is not there: then the DELETE answers 1146, as MySQL does.
+\t\tif ( $children && false === $this->execute_sqlite_query( "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE", array( $table ) )->fetchColumn() ) {
+\t\t\t$children = array();
 \t\t}
 \t\t$self = isset( $children[ strtolower( $table ) ] );
 \t\tunset( $children[ strtolower( $table ) ] );

@@ -2687,3 +2687,105 @@ for (const mode of ['list', 'plain', 'd1']) {
 		o.close();
 	});
 }
+
+// A child table with rows and an empty one before it in the catalog: both must be read.
+const TWO_CHILDREN = [
+	'CREATE TABLE p (id int NOT NULL AUTO_INCREMENT PRIMARY KEY, n int)', 'INSERT INTO p (n) VALUES (1), (2)',
+	'CREATE TABLE a (pid int, KEY k (pid), FOREIGN KEY (pid) REFERENCES p (id) ON DELETE CASCADE)',
+	'CREATE TABLE b (pid int, KEY k (pid), FOREIGN KEY (pid) REFERENCES p (id) ON DELETE CASCADE)',
+	'CREATE TABLE w (id int)',
+];
+const pIds = (o) => o.d.prepare('SELECT id FROM p ORDER BY id').all().map((r) => Number(r.id));
+const childRows = (o, table) => o.d.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+const noOff = (o) => ({ exec: (sql, ...params) => (/foreign_keys = OFF/.test(sql) ? o.db.exec('SELECT 1') : o.db.exec(sql, ...params)) });
+
+for (const mode of ['list', 'plain']) {
+	for (const full of ['a', 'b']) {
+		for (const off of ['0', "'0'"]) {
+			test(`#5242 ${mode}: two children, only ${full} has rows, FOREIGN_KEY_CHECKS = ${off}`, { skip }, async () => {
+				const o = await needed(mode, [...TWO_CHILDREN, `INSERT INTO ${full} VALUES (1)`]);
+				const r = await run(o, [`SET FOREIGN_KEY_CHECKS = ${off}`, 'TRUNCATE TABLE p'], { mode });
+				assert.deepEqual(okOf(r), ['ok', 'ok'], JSON.stringify(r.results));
+				assert.deepEqual([pIds(o), childRows(o, full), foreignKeys(o)], [[], 1, 1]);
+				o.close();
+			});
+		}
+	}
+	test(`#5242 ${mode}: a DELETE that fails leaves foreign keys on and gives its own error`, { skip }, async () => {
+		const o = await needed(mode, [...TWO_CHILDREN, 'INSERT INTO a VALUES (1)']);
+		o.d.exec("CREATE TRIGGER no_delete BEFORE DELETE ON p BEGIN SELECT RAISE(ABORT, 'the delete was refused'); END");
+		const r = await run(o, [NO_CHECKS, 'TRUNCATE TABLE p'], { mode });
+		assert.match(r.results.at(-1).error, /the delete was refused/);
+		assert.deepEqual([pIds(o), childRows(o, 'a'), foreignKeys(o)], [[1, 2], 1, 1]);
+		o.close();
+	});
+	test(`#5242 ${mode}: a key that only the catalog has counts`, { skip }, async () => {
+		const o = await needed(mode, [...TWO_CHILDREN, 'INSERT INTO a VALUES (1)']);
+		o.d.exec('PRAGMA foreign_keys = OFF; ALTER TABLE a RENAME TO old; CREATE TABLE a (pid int); INSERT INTO a VALUES (1); DROP TABLE old; DROP TABLE b; PRAGMA foreign_keys = ON');
+		const r = await run(o, ['TRUNCATE TABLE p'], { mode });
+		assert.match(r.results.at(-1).error, /1701 .*a foreign key of a points to p/);
+		assert.deepEqual(pIds(o), [1, 2]);
+		o.close();
+	});
+	test(`#5242 ${mode}: a key to a table that is not there answers as a missing table`, { skip }, async () => {
+		const o = await needed(mode, TWO_CHILDREN);
+		o.d.exec('PRAGMA foreign_keys = OFF; DROP TABLE p; PRAGMA foreign_keys = ON');
+		const got = (await run(o, ['TRUNCATE TABLE p'], { mode })).results[0];
+		assert.match(got.error, /1146|no such table/i, got.error);
+		assert.doesNotMatch(got.error, /1701/);
+		o.close();
+	});
+}
+
+test('#5242 list: a database that does not turn keys off: no failure is recorded for a TRUNCATE, one is for a rebuild', { skip }, async () => {
+	for (const [rows, statements, expected] of [
+		['INSERT INTO w VALUES (1)', [NO_CHECKS, 'TRUNCATE TABLE p'], 'ok'],
+		['INSERT INTO a VALUES (1)', [NO_CHECKS, 'TRUNCATE TABLE p'], 'no'],
+		['INSERT INTO a VALUES (1)', ['ALTER TABLE p MODIFY n bigint'], 'rebuild'],
+	]) {
+		const o = await needed('list', [...TWO_CHILDREN, rows]);
+		const { state } = armed(o);
+		state.dbState.sqlDb = noOff(o);
+		const r = await run(o, statements, { state });
+		const last = r.results.at(-1);
+		if (expected === 'rebuild') {
+			assert.match(state.noted.join(), /foreign keys could not be turned off/);
+		} else {
+			assert.deepEqual(state.noted, [], statements.join('; '));
+			if (expected === 'ok') assert.deepEqual([last.ok, pIds(o)], [true, []]);
+			else assert.match(last.error, /1701 /);
+		}
+		assert.equal(foreignKeys(o), 1);
+		o.close();
+	}
+});
+
+// A TRUNCATE that does not pass $wpdb is no announced DDL: the undo log must hold its rows.
+test('#5242 list: TRUNCATE sent to the driver as the first write can be undone', { skip }, async () => {
+	for (const [before, after] of [[[], []], [[], ['INSERT INTO w VALUES (5)']], [[NO_CHECKS], ['INSERT INTO w VALUES (5)']]]) {
+		// With checks on, a child refuses the TRUNCATE: only p and w then.
+		const o = await needed('list', before.length ? [...TWO_CHILDREN, 'INSERT INTO a VALUES (1)'] : [TWO_CHILDREN[0], TWO_CHILDREN[1], TWO_CHILDREN[4]]);
+		const held = tables(o);
+		const { undo, state } = armed(o);
+		const r = await run(o, [...before, 'TRUNCATE TABLE p', ...after], { state });
+		assert.deepEqual(okOf(r), [...before, 1, ...after].map(() => 'ok'), JSON.stringify(r.results));
+		assert.deepEqual(pIds(o), []);
+		assert.equal(Number(undo.status(o.db, 'req-1').points), 0);
+		undo.rollbackFrame(o.db, o.storage);
+		assert.deepEqual([tables(o).p, tables(o).a, tables(o).w], [held.p, held.a, held.w]);
+		o.close();
+	}
+});
+
+test('#5242: on PDO SQLite a temporary table hides neither the rows of a child nor is taken for a parent', { skip }, async () => {
+	const o = openObject(':memory:');
+	const made = ['CREATE TABLE p (id int PRIMARY KEY)', 'INSERT INTO p VALUES (1)', 'CREATE TABLE c (pid int, FOREIGN KEY (pid) REFERENCES p (id) ON DELETE CASCADE)', 'INSERT INTO c VALUES (1)'];
+	const r = await run(o, [...made, NO_CHECKS, 'CREATE TEMPORARY TABLE c (pid int)', 'TRUNCATE TABLE p', 'SELECT COUNT(*) AS n FROM p', 'DROP TEMPORARY TABLE c', 'SELECT COUNT(*) AS n FROM c',
+		'SET FOREIGN_KEY_CHECKS = 1', 'CREATE TEMPORARY TABLE p (id int)', 'INSERT INTO p VALUES (9)', 'TRUNCATE TABLE p', 'SELECT COUNT(*) AS n FROM p'], { mode: 'native' });
+	// PDO SQLite holds a transaction here, so the keys stay on and the first TRUNCATE is refused: no row of c may go.
+	assert.deepEqual(okOf(r), r.results.map((x, i) => (i === 6 ? 'no' : 'ok')), JSON.stringify(r.results));
+	assert.match(r.results[6].error, /1701 /);
+	const n = (i) => Number(Object.values(r.results[i].rows[0])[0]);
+	assert.deepEqual([n(7), n(9), n(14)], [1, 1, 0]);
+	o.close();
+});
