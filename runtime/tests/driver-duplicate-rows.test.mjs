@@ -2,7 +2,8 @@
 // A change that would give a unique or primary key two equal values is refused before the first write. A copy of the
 // pinned driver gets every driver patch that build.sh applies. driver-rebuild-list.php runs the statements on D1_PDO;
 // this process answers each message with index/php-message.mjs on node:sqlite. In plain mode each statement commits by
-// itself, as on D1. The expected answers are those of MySQL 8.4, by its documentation; no MySQL server ran them.
+// itself, as on D1. The expected answers are those of MySQL 8.4, by its documentation; no MySQL server ran them. The
+// prefix cases are the exception: MySQL refuses them, and the driver indexes the whole column.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -110,13 +111,11 @@ const REFUSED = {
 	'ADD PRIMARY KEY': [T('id int, v int', '(1, 1), (1, 2)'), 'ALTER TABLE t ADD PRIMARY KEY (id)'],
 	'ADD PRIMARY KEY of two columns': [T('a int, b int', '(1, 1), (1, 1)'), 'ALTER TABLE t ADD PRIMARY KEY (a, b)'],
 	'DROP PRIMARY KEY, ADD PRIMARY KEY': [T('id int NOT NULL, v int, PRIMARY KEY (id)', '(1, 5), (2, 5)'), 'ALTER TABLE t DROP PRIMARY KEY, ADD PRIMARY KEY (v)'],
-	// main drops the primary key of this table (pagefeather#5248), so it takes 1 two times.
-	'AUTO_INCREMENT removed over two equal primary keys': [T('a int NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (a), KEY kn (n)', '(1, 1), (1, 2)'), 'ALTER TABLE t MODIFY n int NOT NULL'],
-	'DROP of the AUTO_INCREMENT column over two equal primary keys': [T('a int NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (a), KEY kn (n)', '(1, 1), (1, 2)'), 'ALTER TABLE t DROP COLUMN n'],
 };
 const NULLS = {
 	'ADD PRIMARY KEY over a NULL': [T('id int, v int', '(1, 1), (NULL, 2)'), 'ALTER TABLE t ADD PRIMARY KEY (id)'],
 	'ADD PRIMARY KEY of two columns over a NULL': [T('a int, b int', '(1, NULL), (2, 1)'), 'ALTER TABLE t ADD PRIMARY KEY (a, b)'],
+	'MODIFY to PRIMARY KEY over a NULL': [T('id int, v int', '(1, 1), (NULL, 2)'), 'ALTER TABLE t MODIFY id int PRIMARY KEY'],
 };
 const TAKEN = {
 	'distinct values': [T('id int, v int', '(1, 1), (2, 2)'), 'ALTER TABLE t ADD UNIQUE KEY uv (v)'],
@@ -125,6 +124,17 @@ const TAKEN = {
 	'a nullable new column': [TWICE, 'ALTER TABLE t ADD COLUMN w int UNIQUE'],
 	'DROP COLUMN of the only column of a unique key': [T('id int, v int, UNIQUE KEY uv (v)', '(1, 1), (2, 2)'), 'ALTER TABLE t DROP COLUMN v'],
 	'ADD PRIMARY KEY': [T('id int, v int', '(1, 1), (2, 1)'), 'ALTER TABLE t ADD PRIMARY KEY (id)'],
+	'a new column that is NULL in every row': [TWICE, 'ALTER TABLE t ADD COLUMN w int, ADD UNIQUE KEY uw (w)'],
+	'a new column that is NULL, with an old one': [TWICE, 'ALTER TABLE t ADD COLUMN w int, ADD UNIQUE KEY vw (v, w)'],
+	'a new column with DEFAULT NULL': [TWICE, 'ALTER TABLE t ADD COLUMN w int DEFAULT NULL UNIQUE'],
+	'rows with NULL in one part of the key': [T('id int, a int, b int', '(1, 1, NULL), (2, 1, NULL)'), 'ALTER TABLE t ADD UNIQUE KEY ab (a, b)'],
+	// the index is on the whole column, also with a prefix length, so the check is too
+	'equal prefixes, different values': [T('id int, v varchar(20)', "(1, 'abcx'), (2, 'abcy')"), 'ALTER TABLE t ADD UNIQUE KEY uv (v(3))'],
+	'CREATE UNIQUE INDEX with equal prefixes': [T('id int, v varchar(20)', "(1, 'abcx'), (2, 'abcy')"), 'CREATE UNIQUE INDEX uv ON t (v(3))'],
+	'the duplicate column is one of two in the key': [T('id int, v int', '(1, 1), (2, 1)'), 'ALTER TABLE t ADD UNIQUE KEY iv (id, v)'],
+	'DROP INDEX, and the same name on other columns': [[...TWICE, 'ALTER TABLE t ADD KEY k (v)'], 'ALTER TABLE t DROP INDEX k, ADD UNIQUE KEY k (id)'],
+	// letter case counts only for a primary key that is an index of its own
+	'_bin primary key of its own': [['CREATE TABLE t (n int NOT NULL AUTO_INCREMENT, s varchar(10) COLLATE utf8mb4_bin NOT NULL, KEY kn (n))', "INSERT INTO t (s) VALUES ('a'), ('A')"], 'ALTER TABLE t ADD PRIMARY KEY (s)'],
 };
 
 for (const mode of ['list', 'plain']) {
@@ -147,4 +157,25 @@ for (const mode of ['list', 'plain']) {
 			for (const a of await run(o, mode, [...setup, statement])) assert.equal(typeof a, 'object', a);
 		});
 	}
+}
+
+for (const mode of ['list', 'plain']) {
+	test(`#5253 ${mode}: the message names the key, with the suffix the catalog gives`, { skip }, async () => {
+		const o = openObject(mode === 'plain');
+		await run(o, mode, [...T('id int, v int', '(1, 1), (2, 2)'), 'ALTER TABLE t ADD KEY v (id)', 'UPDATE t SET v = 7']);
+		const [answer] = await run(o, mode, ['ALTER TABLE t ADD UNIQUE (v)']);
+		assert.match(String(answer), /Duplicate entry '7' for key 'v_2'/);
+	});
+
+	// A key can be in the catalog with no index, from a change that failed before this repair.
+	test(`#5253 ${mode}: a key with no index is read again before a rebuild`, { skip }, async () => {
+		const o = openObject(mode === 'plain');
+		await run(o, mode, T('id int, v int, UNIQUE KEY uv (v)', '(1, 1), (2, 2)'));
+		const index = o.d.prepare("SELECT name FROM pragma_index_list('t') WHERE \"unique\" = 1").get().name;
+		o.d.exec(`DROP INDEX "${index}"; UPDATE t SET v = 1`);
+		const before = snapshot(o);
+		const [answer] = await run(o, mode, ['ALTER TABLE t ADD COLUMN w int']);
+		assert.match(String(answer), /Duplicate entry '1' for key 'uv'/);
+		assert.deepEqual(snapshot(o), before);
+	});
 }

@@ -1170,6 +1170,9 @@ jobs:
       - name: SQLite driver, keys written in a column definition as MySQL reads them (pagefeather#5243)
         # The pinned driver with every patch of build.sh, on node:sqlite. A skip is a failure here.
         run: REQUIRE_REAL_DRIVER=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-column-keys.test.mjs
+      - name: SQLite driver, a change that repeats a unique key is refused before the first write (pagefeather#5253)
+        # The pinned driver with every patch of build.sh, on node:sqlite. A skip is a failure here.
+        run: REQUIRE_REAL_DRIVER=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-duplicate-rows.test.mjs
       - name: SQLite driver, the key marks stay after MODIFY and CHANGE (pagefeather#5263)
         # The pinned driver with every patch of build.sh, on node:sqlite. A skip is a failure here.
         run: REQUIRE_REAL_DRIVER=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-key-marks.test.mjs

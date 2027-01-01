@@ -949,6 +949,14 @@ WordPress reads the record of a column before it writes to it.
 - `latin1`: WordPress counts bytes, so text with accents or other non-ASCII characters can be too long before the column is full. For example, 100 times `é` does not fit in `varchar(100)`. This is the same on MySQL. MySQL stores `?` for a character that `latin1` does not have. This database stores the text as you wrote it.
 - Other character sets, such as `ascii`, `cp1251` or `gbk`: WordPress asks the database to convert the text. This database gives the text back with no change. Thus WordPress accepts and stores text that it does not accept on MySQL.
 
+## A change that repeats a unique key (#5253)
+
+`ALTER TABLE` and `CREATE UNIQUE INDEX` answer error 1062 before they change something, when rows of the table would hold a unique or primary key two times. An `ALTER TABLE` that adds a column to the primary key answers error 1138 for a `NULL` in it.
+
+- A unique key with a prefix length, such as `UNIQUE KEY (v(3))`, compares the whole value. Two values that have only the first three characters in common are both taken. MySQL refuses the second one.
+- A key over a new column that has a `DEFAULT (...)` expression is not read first. If the rows break it, the statement fails and the key can stay listed with no index.
+- A table can have such a listed key from a change that failed before this repair. The next `ALTER TABLE` answers error 1062 until you remove the rows that repeat, or drop the key in that statement.
+
 ## A lost write on the built-in database is a whole request (#3177)
 
 On b-dosql PHP runs one unit of work at a time per site, so two requests never interleave their writes. When the isolate is reset in the middle of a request, the next isolate undoes that request's open frame. The client gets an HTTP 500 with `x-write-loss` when the gateway detects a lost write.

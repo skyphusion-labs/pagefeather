@@ -232,6 +232,9 @@ HELPERS = """\t/**
 ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that the last CREATE statement makes as an index of its own. */
 \tprivate $pf_primary_parts = null;
 
+	/** @var array|null The columns after the ALTER TABLE, from pf_alter_primary_parts(). pagefeather#5253 */
+	private $pf_after = null;
+
 \t/** A key column as SQL. It keeps letter case for a _bin or _cs column. */
 \tprivate function pf_key_part( string $column, ?string $collation ): string {
 \t\treturn $this->quote_sqlite_identifier( $column ) . ( preg_match( '/_(bin|cs)$/i', (string) $collation ) ? ' COLLATE BINARY' : '' );
@@ -261,10 +264,10 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t * MySQL's error 1062 when rows of the table break the key that the rebuild adds. $parts are its columns that the
 \t * table has now; a new column has one value for every row, so it is not in them.
 \t */
-\tprivate function pf_require_primary_rows( string $table, array $parts, string $in = '' ): void {
+\tprivate function pf_require_primary_rows( string $table, array $parts, string $in = '', string $key = 'PRIMARY' ): void {
 \t\t$from = $in . $this->quote_sqlite_identifier( $table );
 \t\t$list = implode( ', ', $parts );
-\t\t$sql  = "SELECT 1 FROM $from LIMIT 1 OFFSET 1";
+\t\t$sql  = "SELECT '' FROM $from LIMIT 1 OFFSET 1";
 \t\tif ( $parts ) {
 \t\t\t$where = implode( ' IS NOT NULL AND ', $parts ) . ' IS NOT NULL';
 \t\t\t$sql   = "SELECT $list FROM $from WHERE $where GROUP BY $list HAVING COUNT(*) > 1 LIMIT 1";
@@ -286,7 +289,7 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t\t\t},
 \t\t\t$row
 \t\t);
-\t\t$message       = "Duplicate entry '" . implode( '-', $row ) . "' for key 'PRIMARY'";
+\t\t$message       = "Duplicate entry '" . implode( '-', $row ) . "' for key '$key'";
 \t\tthrow $this->new_driver_exception( "SQLSTATE[23000]: Integrity constraint violation: 1062 $message", '23000', null, array( '23000', 1062, $message ) );
 \t}
 
@@ -375,6 +378,7 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t\t\t\t$after[ $column ]['new_key'] = true;
 \t\t\t}
 \t\t}
+\t\t$this->pf_after = $after; // for patch-unique-keys.py
 \t\t$kept = array_filter( array_column( $after, 'key' ) );
 \t\tif ( $kept && array_filter( array_column( $after, 'new_key' ) ) ) {
 \t\t\treturn null; // a second primary key: record_alter_table() answers 1068
