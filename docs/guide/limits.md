@@ -696,7 +696,7 @@ Yoast SEO (67.94 MiB), All in One SEO (67.53 MiB) and Elementor (83.84 MiB) were
 
 The built-in database option has no `LAST_INSERT_ID()` of its own. Pagefeather adds it to the SQLite driver. It does not answer all that MySQL answers. When it cannot answer, the statement fails with an error. It does not give a guess.
 
-`LAST_INSERT_ID()` gives the value of this PHP request. It works after an `INSERT` or `REPLACE` that does not give the `AUTO_INCREMENT` column a value. The column must be the whole primary key of a table that is not temporary. It fails after these statements, until a later statement sets a value:
+`LAST_INSERT_ID()` gives the value of this PHP request. It works after an `INSERT` or `REPLACE` that does not give the `AUTO_INCREMENT` column a value. The table must not be temporary. It fails after these statements, until a later statement sets a value:
 
 - a statement that gives the `AUTO_INCREMENT` column a value
 - an `ON DUPLICATE KEY UPDATE` without one of the forms below
@@ -783,6 +783,31 @@ These actions give an error or result rows, and they change nothing, also when o
 These answer ok and have no effect, because the rows and the answers of queries do not change: `PARTITION BY` (in `CREATE TABLE` and in `ALTER TABLE`), `ADD`, `COALESCE`, `REORGANIZE` and `REBUILD PARTITION`, `REMOVE PARTITIONING`, `ALTER INDEX ... INVISIBLE`, and `INVISIBLE` on a column in `CREATE TABLE` and in `ADD`, `MODIFY` and `CHANGE`. The column stays visible, so `SELECT *` gives it. A MySQL dump of tables with generated invisible primary keys can still be imported.
 
 To exchange two column names, use two statements and a third name. `CHANGE a b ..., CHANGE b a ...` in one statement fails and changes nothing.
+
+## Keys written in a column definition (#5243)
+
+`UNIQUE KEY` on a column is `UNIQUE`, `KEY` on a column is the primary key, and a second primary key answers error 1068, as in MySQL. `SERIAL` makes its unique key.
+
+A table made before this repair keeps the keys that were recorded. Nothing changes it. Read `SHOW INDEX FROM` the table:
+
+- If `UNIQUE KEY` made a column the primary key, first remove the rows that hold a value of `v` two times, then run `ALTER TABLE t DROP PRIMARY KEY, ADD UNIQUE KEY v (v)`. The column stays `NOT NULL` until you `MODIFY` it.
+- If a `SERIAL` column has no key, add it with `ALTER TABLE t ADD UNIQUE KEY id (id)`.
+- A table with a one-column primary key, and an `AUTO_INCREMENT` column that is a different column, can hold the same primary key two times. The next `ALTER TABLE` makes the key and fails if it finds such rows. Remove them first.
+
+On a database that holds such rows, `ALTER TABLE`, `RENAME TABLE`, `OPTIMIZE TABLE` and `REPAIR TABLE` answer error 1062 before they change something. `OPTIMIZE` and `REPAIR` give the error in their result rows.
+
+Differences from MySQL:
+
+- `MODIFY` or `CHANGE` with `UNIQUE` or `SERIAL` adds no key to a column that has a one-column unique key. MySQL adds a second key (`id_2`). The rows that the table accepts are the same.
+- `MODIFY v int UNIQUE, DROP INDEX v` is refused, because it would leave no key. Write `DROP INDEX v, MODIFY v int UNIQUE`.
+- A column that is `PRIMARY KEY` and also `UNIQUE` or `SERIAL` stores only the primary key.
+- `SERIAL DEFAULT VALUE` is refused.
+- One `ALTER TABLE` that has `UNIQUE` or `SERIAL` on a column, has a `DROP INDEX`, and also drops or renames a column is refused (error 1235). Use separate statements.
+
+A foreign key that points to a `_bin` primary key, of a table that has a different `AUTO_INCREMENT` column, fails at each write. This was so before this repair too.
+
+- You cannot remove `AUTO_INCREMENT` from such a table while two rows differ only in letter case in a `_bin` key column: error 1062, and nothing changes. MySQL accepts the change.
+- An `ALTER TABLE` that makes a primary key with a new column that has `DEFAULT (RAND())` can answer error 1062, and nothing changes.
 
 ## A lost write on the built-in database is a whole request (#3177)
 
