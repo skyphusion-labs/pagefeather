@@ -13,6 +13,26 @@ import { txnRecover } from './db-bridge.mjs';
 import { SEND_TIMEOUT_MS, tickMailFor, sendPending } from './email.mjs';
 import { ocSettle } from './object-cache.mjs';
 import { PHP_SHED } from '../php-lock.mjs';
+import { purgeEarliest } from '../purge-state.mjs';
+
+const PURGE_POLL_MS = 1000;
+
+// #5250: the alarm stays open while the leg waits in the PHP queue, so no other alarm can send a purge. This sends each
+// purge when it is due, until stop(). stop() answers with the send that may still be out.
+function purgeWhileWaiting(object, key) {
+	let waiting = true, timer = null, notBefore = 0, last;
+	const send = async () => {
+		try {
+			const st = await object.ctx.storage.get(key);
+			if (st && st.pending && Date.now() >= Math.max(notBefore, purgeEarliest(st))) notBefore = (await object.sendDuePurge()) || 0;
+		} catch (e) {
+			console.log(JSON.stringify({ m: 'cron', purgeError: String((e && e.message) || e).slice(0, 200) }));
+		}
+		if (waiting) timer = setTimeout(() => { last = send(); }, PURGE_POLL_MS);
+	};
+	last = send();
+	return () => { waiting = false; clearTimeout(timer); return last; };
+}
 
 export async function runRuntimeAlarm(workerState) {
 	const {
@@ -75,10 +95,11 @@ export async function runRuntimeAlarm(workerState) {
 		// #5250: requests that stay queued would hold the leg off with no end. The mark is written once and deleted once.
 		const interval = Number(this.env.CRON_INTERVAL_MS || 60000);
 		const wanted = (legDue || emailRush) && !(idle && idle.idle);
-		const blockedSince = Number(await this.ctx.storage.get(CRON_BLOCKED_KEY) || 0);
+		let blockedSince = Number(await this.ctx.storage.get(CRON_BLOCKED_KEY) || 0);
 		// Only queued requests stand in the way (the grace after a spike op is 2 s, and checked again at the turn).
 		const onlyQueued = wanted && workerState.phpPending > 0 && !this.cronWaiting && !bo.waitMs && !importHeld && !moveHeld && !evicting && !!cronOrigin;
-		if (onlyQueued && !blockedSince) await this.ctx.storage.put(CRON_BLOCKED_KEY, Date.now());
+		// The time is kept here too: a leg that starts in this same run then deletes the mark.
+		if (onlyQueued && !blockedSince) await this.ctx.storage.put(CRON_BLOCKED_KEY, (blockedSince = Date.now()));
 		else if (!wanted && blockedSince) await this.ctx.storage.delete(CRON_BLOCKED_KEY);
 		const takeTurn = onlyQueued && cronTurnDue(blockedSince, Date.now(), interval);
 		const cronGo = (legDue || emailRush) && !bo.waitMs && !importHeld && !moveHeld && !this.cronWaiting && (workerState.phpPending === 0 || takeTurn) && Date.now() - workerState.lastSpikeEndAt > SPIKE_CRON_GRACE_MS && cronOrigin && this.env && !(idle && idle.idle) && !evicting;
@@ -138,18 +159,16 @@ export async function runRuntimeAlarm(workerState) {
 				});
 			}
 			// #5250: the leg waits in the PHP queue like a request, for at most cronWaitMs; a waiter shed there never runs.
-			let queuedAt = 0;
+			let queuedAt = 0, stopPurges = null;
 			const x = !takeTurn ? cronCtx : { ...cronCtx, withPhp: (fn) => withPhp(async () => {
+				stopPurges(); // from here the leg runs; not awaited under the lock
 				const waitedMs = Date.now() - queuedAt;
 				// Holds can be set while the leg waits.
 				const stop = cronHeld(await this.ctx.storage.get(IMPORT_HOLD_KEY), Date.now()) || importOpen(this, sql) ? 'import'
 					: cronHeld(await this.ctx.storage.get(MOVE_HOLD_KEY), Date.now()) ? 'move'
 						: workerState.evictDrain && workerState.evictDrain.draining ? 'evict-drain'
 							: Date.now() - workerState.lastSpikeEndAt <= SPIKE_CRON_GRACE_MS ? 'spike' : null;
-				if (stop) {
-					console.log(JSON.stringify({ m: 'cron', skipped: stop, waitedMs }));
-					return { notRun: true };
-				}
+				if (stop) return { notRun: stop, waitedMs };
 				console.log(JSON.stringify({ m: 'cron', turn: 'taken', waitedMs, blockedMs: Date.now() - blockedSince }));
 				await begin();
 				return fn();
@@ -169,7 +188,7 @@ export async function runRuntimeAlarm(workerState) {
 					} else {
 						if (takeTurn) {
 							this.cronWaiting = true;
-							await this.sendDuePurge(); // a purge that is due does not wait behind the queue too
+							stopPurges = purgeWhileWaiting(this, PURGE_STATE_KEY); // purges do not wait behind the queue too
 							queuedAt = Date.now();
 						}
 						cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn, ctx: this.ctx } }, x); // bd1201 (#1581): the leg's frame lives inside runCron's lock
@@ -183,8 +202,12 @@ export async function runRuntimeAlarm(workerState) {
 					cr = { deferred: 'boot-refused' };
 				}
 				// #5250: no turn, or a hold at the turn. Nothing ran and no run record was written; the mark stays, the next tick is armed.
-				if (cr === PHP_SHED) console.log(JSON.stringify({ m: 'cron', skipped: 'no-turn', waitedMs: Date.now() - queuedAt }));
-				if (cr === PHP_SHED || (cr && cr.notRun)) break leg;
+				if (cr === PHP_SHED || (cr && cr.notRun)) {
+					const skip = cr === PHP_SHED ? { skipped: 'no-turn', waitedMs: Date.now() - queuedAt } : { skipped: cr.notRun, waitedMs: cr.waitedMs };
+					console.log(JSON.stringify({ m: 'cron', ...skip }));
+					await this.ctx.storage.put(CRON_SKIP_KEY, { t: Date.now(), ...skip, phpPending: workerState.phpPending });
+					break leg;
+				}
 				if (cr && cr.ended) cr = { deferred: 'ended', ...(cr.lostWrites > 0 ? { lostWrites: cr.lostWrites } : {}) }; // bd1201 (#1571): the lock ended this leg; it touched nothing of the next run, and closes as a deferral
 				if (cr && cr.cleaned) await this.ctx.storage.put(CRON_CLEAN_KEY, Date.now());
 				// Finished (#471): the death count resets. A throw above leaves it unfinished, so it counts. A
@@ -195,6 +218,7 @@ export async function runRuntimeAlarm(workerState) {
 				// death, so a leg that fails every time backs off 2, 4, 8 ... minutes (cron-health.mjs) instead of rolling back each tick.
 				if (!(cr && cr.lostWrites > 0)) await this.ctx.storage.put(CRON_RUN_KEY, cr && cr.deferred ? cronRunDeferred(runRec, Date.now(), cr.deferred) : cronRunDone(runRec, Date.now()));
 			} finally {
+				if (stopPurges) await boundedWait(stopPurges(), SEND_TIMEOUT_MS);
 				if (takeTurn) this.cronWaiting = false;
 				mailState.cronRunSink = null;
 				// #1589: no frame or PHP-transaction close here any more. A PHP transaction the leg left open is rolled back, and the leg's

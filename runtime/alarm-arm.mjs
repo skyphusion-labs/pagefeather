@@ -120,7 +120,8 @@ export const CRON_WAIT_MAX_MS = 120000;
 
 /** True when the leg has been blocked for one interval. The slack covers the tick that wrote the mark a moment late. */
 export function cronTurnDue(since, now, intervalMs) {
-	return since > 0 && now - since >= intervalMs - Math.min(1000, intervalMs / 10);
+	// A mark from the future (a clock step) is due too, as in cronLegDue: it must not starve the leg.
+	return since > 0 && (since > now || now - since >= intervalMs - Math.min(1000, intervalMs / 10));
 }
 
 /**

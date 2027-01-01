@@ -3,13 +3,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runRuntimeAlarm } from '../index/alarm-driver.mjs';
-import { armBeforeRun, cronWaitMs, CRON_BLOCKED_KEY, EMAIL_DUE_KEY } from '../alarm-arm.mjs';
+import { armBeforeRun, cronWaitMs, cronTurnDue, CRON_BLOCKED_KEY, EMAIL_DUE_KEY } from '../alarm-arm.mjs';
+import { requestPurge, sendDuePurge, PURGE_STATE_KEY } from '../index/object-purge.mjs';
+import { purgeEarliest } from '../purge-state.mjs';
 import { createPhpLock } from '../php-lock.mjs';
 import { createLfs } from '../index/lazy-fs.mjs';
 import { createPacks } from '../index/packs.mjs';
-import { CRON_LAST_KEY, createCronState } from '../index/cron.mjs';
+import { CRON_LAST_KEY, CRON_SKIP_KEY, createCronState } from '../index/cron.mjs';
 import { CRON_RUN_KEY } from '../cron-health.mjs';
-import { IMPORT_HOLD_KEY } from '../import-hold.mjs';
+import { IMPORT_HOLD_KEY, forgetImportOpen } from '../import-hold.mjs';
 import { MOVE_HOLD_KEY } from '../move-hold.mjs';
 
 const T0 = 1_800_000_000_000;
@@ -23,7 +25,12 @@ function world(t, { lastRun = T0 - MINUTE, emailDue = null, run = null } = {}) {
 	t.mock.method(Date, 'now', () => w.now);
 	t.mock.method(console, 'log', (line) => w.logs.push(String(line)));
 	let timers = [];
-	const lock = w.lock = createPhpLock({ now: () => w.now, setTimer: (fn, ms) => { const timer = { at: w.now + ms, fn }; timers.push(timer); return timer; }, clearTimer: (timer) => { timers = timers.filter((x) => x !== timer); } });
+	const setTimer = (fn, ms) => { const timer = { at: w.now + ms, fn }; timers.push(timer); return timer; };
+	const clearTimer = (timer) => { timers = timers.filter((x) => x !== timer); };
+	// The alarm's own timers run on the same clock.
+	t.mock.method(globalThis, 'setTimeout', setTimer);
+	t.mock.method(globalThis, 'clearTimeout', clearTimer);
+	const lock = w.lock = createPhpLock({ now: () => w.now, setTimer, clearTimer });
 	// Runs the lock's timers up to `ms` from now.
 	w.advance = async (ms) => {
 		const end = w.now + ms;
@@ -49,8 +56,8 @@ function world(t, { lastRun = T0 - MINUTE, emailDue = null, run = null } = {}) {
 	const php = { [PRIVATE]: { HEAPU8: { length: 100 * 1048576 }, FS: { unlink() {} } }, run: async () => {
 		w.legs.push(w.now);
 		w.order.push('leg');
-		w.lost.push(w.mail && w.mail.lostWritesSeen());
 		if (run) await run(w);
+		w.lost.push(w.mail && w.mail.lostWritesSeen());
 		return { text: '{"ran":[]}' };
 	} };
 	const x = {
@@ -60,7 +67,7 @@ function world(t, { lastRun = T0 - MINUTE, emailDue = null, run = null } = {}) {
 	};
 	const workerState = w.state = {
 		phpPending: 0, lastSpikeEndAt: 0, SPIKE_CRON_GRACE_MS: 2000, resetFailTotal: 0, dbState: {}, stats: {}, lfs: x.lfs, rt: {}, oc: x.oc, mailState: { pendingEmails: [] },
-		PURGE_STATE_KEY: 'purges', sqlMeter: { reset() {} }, cronCtx: x, withPhp, dropRuntime() {}, boot: async () => ({ php }), evictDrain: { draining: false },
+		PURGE_STATE_KEY, sqlMeter: { reset() {} }, cronCtx: x, withPhp, dropRuntime() {}, boot: async () => ({ php }), evictDrain: { draining: false },
 	};
 	w.object = { env: { SITE_ORIGIN: 'https://site.example', DB_IN_DO: 'off' }, ctx: { storage }, cronIdle: async () => ({ idle: false }), async sendDuePurge() { w.purges++; } };
 	// One alarm, as PhpRuntime.alarm runs it: the next tick is armed first.
@@ -155,6 +162,8 @@ test('#5250 no turn within the limit: the leg leaves the queue, keeps the mark, 
 	assert.ok(w.values.get(CRON_BLOCKED_KEY) > 0, 'the mark stays');
 	assert.ok(w.alarm !== null && w.alarm <= w.now + MINUTE, 'the alarm is armed');
 	assert.equal(w.object.cronWaiting, false);
+	assert.equal(w.values.get(CRON_SKIP_KEY).skipped, 'no-turn');
+	assert.ok(w.values.get(CRON_SKIP_KEY).waitedMs >= cronWaitMs(w.object.env));
 	done();
 	await flush();
 	assert.deepEqual(w.legs, [], 'the waiter that gave up does not run');
@@ -176,10 +185,11 @@ test('#5250 while the leg waits, an email request and a second alarm queue no se
 	assert.equal(w.legs.length, 1);
 });
 
-for (const [hold, set] of [
-	['an import', (w) => w.values.set(IMPORT_HOLD_KEY, w.now + MINUTE)],
-	['a store move', (w) => w.values.set(MOVE_HOLD_KEY, w.now + MINUTE)],
-	['a drain for /_evict', (w) => { w.state.evictDrain.draining = true; }],
+for (const [hold, set, why] of [
+	['an import', (w) => w.values.set(IMPORT_HOLD_KEY, w.now + MINUTE), 'import'],
+	['a store move', (w) => w.values.set(MOVE_HOLD_KEY, w.now + MINUTE), 'move'],
+	['a drain for /_evict', (w) => { w.state.evictDrain.draining = true; }, 'evict-drain'],
+	['a spike op that ends', (w) => { w.state.lastSpikeEndAt = w.now; }, 'spike'],
 ]) {
 	test(`#5250 ${hold} that starts while the leg waits stops it at its turn, and the alarm stays armed`, async (t) => {
 		const w = world(t);
@@ -190,6 +200,8 @@ for (const [hold, set] of [
 		await flush();
 		assert.deepEqual(w.legs, []);
 		noRecord(w);
+		assert.equal(w.values.get(CRON_SKIP_KEY).skipped, why);
+		assert.equal(typeof w.values.get(CRON_SKIP_KEY).waitedMs, 'number');
 		assert.ok(w.values.get(CRON_BLOCKED_KEY) > 0);
 		assert.ok(w.alarm !== null && w.alarm <= w.now + MINUTE);
 		assert.equal(w.object.cronWaiting, false);
@@ -250,4 +262,167 @@ test('#5250 the wait is the request queue limit, and never more than 2 minutes',
 	assert.equal(cronWaitMs({ PHP_QUEUE_SHED_MS: '5000' }), 5000);
 	assert.equal(cronWaitMs({ OBJECT_CALL_DEADLINE_S: '600', OBJECT_START_BY_S: '600' }), 120_000);
 	assert.equal(cronWaitMs({ OBJECT_CALL_DEADLINE_S: 'off' }), 60_000, 'no start-by: 60 s');
+});
+
+test('#5250 an import that is open at the turn stops the leg (DB_IN_DO=on)', async (t) => {
+	const w = world(t);
+	let open = false;
+	Object.assign(w.object.env, { DB_IN_DO: 'on', REAL_TRANSACTIONS: 'off' });
+	w.object.ctx.storage.sql = { exec: () => ({ raw: () => (open ? [['_open']] : []) }) };
+	const { done, alarm } = await queuedLeg(w);
+	open = true;
+	forgetImportOpen(w.object); // as /_dbimport does
+	done();
+	await alarm;
+	assert.deepEqual(w.legs, []);
+	assert.equal(w.values.get(CRON_SKIP_KEY).skipped, 'import');
+});
+
+// The real purge code on this object, and what Pages.purge was sent when.
+function purging(w) {
+	const sent = [];
+	w.object.ctx.exports = { Pages: { purge: async () => { sent.push(w.now); return { ok: true }; } } };
+	w.object.sendDuePurge = function () { return sendDuePurge(this.ctx, this.env); };
+	return sent;
+}
+
+test('#5250 purges asked before and during the wait go out while the leg waits, one for each gap', async (t) => {
+	const w = world(t);
+	const sent = purging(w);
+	const done = w.request('request A');
+	await flush();
+	await w.tick();
+	w.now = T0 + MINUTE + 1500;
+	await requestPurge(w.object.ctx);
+	const alarm = w.tick();
+	await flush();
+	assert.equal(w.lock.waiting, 1);
+	assert.equal(sent.length, 1, 'the purge that was due went out before the turn');
+	const first = sent[0];
+	await w.advance(2000);
+	await requestPurge(w.object.ctx);
+	await w.advance(10_000);
+	assert.equal(sent.length, 1, 'not before the gap');
+	await w.advance(5000);
+	assert.equal(sent.length, 2, 'sent while the leg still waits');
+	assert.ok(sent[1] - first >= 15_000 && sent[1] - first <= 16_100, String(sent[1] - first));
+	assert.deepEqual(w.legs, []);
+	done();
+	await alarm;
+	assert.equal(w.legs.length, 1);
+	const at = w.now;
+	await requestPurge(w.object.ctx);
+	await w.advance(30_000);
+	assert.ok(sent.every((s) => s <= at), 'the poll stops with the wait');
+});
+
+test('#5250 a sender that polls waits for the purge budget and for the back-off', async (t) => {
+	const w = world(t);
+	let asked = 0;
+	w.values.set(PURGE_STATE_KEY, { pending: true, firstAsked: T0 });
+	w.object.sendDuePurge = async () => { asked++; return w.now + 10_000; };
+	const { done, alarm } = await queuedLeg(w);
+	const before = asked;
+	await w.advance(8000);
+	assert.equal(asked, before, 'not before the time the budget gave');
+	await w.advance(4000);
+	assert.equal(asked, before + 1);
+	done();
+	await alarm;
+	assert.equal(purgeEarliest({ lastSent: T0 }), T0 + 15_000);
+	assert.equal(purgeEarliest({ lastSent: T0, attempts: 3 }), T0 + 48_000);
+	const retryAt = w.now + 7000;
+	const stub = { acquire: async () => ({ grant: false, retryAt }) };
+	const env = { SITE_ORIGIN: 'https://site.example', PURGE_BUDGET: { idFromName: (n) => n, get: () => stub } };
+	assert.equal(await sendDuePurge(w.object.ctx, env), retryAt, 'a refused budget answers with its time');
+});
+
+test('#5250 a purge that fails before the wait does not stop the leg or drop the runtime', async (t) => {
+	const w = world(t);
+	let dropped = 0;
+	w.state.dropRuntime = () => { dropped++; };
+	w.values.set(PURGE_STATE_KEY, { pending: true, firstAsked: T0 });
+	let first = true;
+	w.object.sendDuePurge = async () => { if (first && w.now > T0 + MINUTE) { first = false; throw new Error('storage'); } };
+	const { done, alarm } = await queuedLeg(w);
+	done();
+	await alarm;
+	assert.equal(w.legs.length, 1);
+	assert.equal(dropped, 0);
+});
+
+test('#5250 the leg counts the writes it loses itself', async (t) => {
+	const w = world(t, { run: async (x) => { x.state.resetFailTotal += 2; } });
+	w.state.resetFailTotal = 5;
+	const { done, alarm } = await queuedLeg(w);
+	done();
+	await alarm;
+	assert.deepEqual(w.lost, [2]);
+});
+
+for (const [name, set] of [
+	['a store move', (w) => w.values.set(MOVE_HOLD_KEY, T0 + 10 * MINUTE)],
+	['an import', (w) => w.values.set(IMPORT_HOLD_KEY, T0 + 10 * MINUTE)],
+	['a back-off', (w) => w.values.set(CRON_RUN_KEY, { done: false, deaths: 3, startedAt: T0 })],
+]) {
+	test(`#5250 no mark is written under ${name}`, async (t) => {
+		const w = world(t);
+		w.state.phpPending = 1;
+		set(w);
+		await w.tick();
+		assert.deepEqual(marks(w), []);
+	});
+}
+
+test('#5250 the mark goes when no work is due', async (t) => {
+	const w = world(t, { lastRun: T0 });
+	w.values.set(CRON_BLOCKED_KEY, T0 - MINUTE);
+	w.state.phpPending = 1;
+	await w.tick();
+	assert.equal(w.values.get(CRON_BLOCKED_KEY), undefined);
+	assert.deepEqual(w.legs, []);
+});
+
+test('#5250 half an interval of waiting does not queue the leg', async (t) => {
+	const w = world(t);
+	const done = w.request('request A');
+	await flush();
+	await w.tick();
+	w.now = T0 + MINUTE / 2;
+	const alarm = w.tick();
+	await flush();
+	assert.equal(w.lock.waiting, 0);
+	await alarm;
+	done();
+});
+
+test('#5250 the leg removes the email key', async (t) => {
+	const w = world(t, { emailDue: T0 });
+	const { done, alarm } = await queuedLeg(w);
+	done();
+	await alarm;
+	assert.equal(w.legs.length, 1);
+	assert.equal(w.values.get(EMAIL_DUE_KEY), undefined);
+});
+
+test('#5250 a request that ends while the mark is written leaves no mark behind', async (t) => {
+	const w = world(t);
+	w.state.phpPending = 1;
+	const { storage } = w.object.ctx;
+	const { put } = storage;
+	storage.put = async (k, v) => { await put(k, v); if (k === CRON_BLOCKED_KEY) w.state.phpPending = 0; };
+	await w.tick();
+	assert.equal(w.legs.length, 1);
+	assert.equal(w.values.get(CRON_BLOCKED_KEY), undefined);
+});
+
+test('#5250 a mark from the future (a clock step back) is due', async (t) => {
+	assert.equal(cronTurnDue(T0 + 3_600_000, T0, MINUTE), true);
+	const w = world(t);
+	w.values.set(CRON_BLOCKED_KEY, T0 + 3_600_000);
+	w.state.phpPending = 1;
+	const alarm = w.tick();
+	await flush();
+	await alarm;
+	assert.equal(w.legs.length, 1);
 });

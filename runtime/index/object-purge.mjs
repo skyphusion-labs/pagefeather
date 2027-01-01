@@ -49,6 +49,7 @@ export async function sendDuePurge(ctx, env) {
 		const now = Date.now();
 		await setAlarmRecorded(ctx.storage, gate.retryAt, now, 'purge-budget');
 		console.log(JSON.stringify({ m: 'purge-budget', grant: false, waitMs: gate.retryAt - now, where: 'object' }));
+		return gate.retryAt; // #5250: a sender that polls waits until then
 	} else if (due.action === 'expire') {
 		await ctx.storage.put(PURGE_STATE_KEY, due.st);
 		// Not an m: purge line: doctor's guard counts every m: purge line as asked or sent (#688).
