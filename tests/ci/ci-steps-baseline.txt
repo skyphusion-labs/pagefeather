@@ -121,6 +121,7 @@ SQLite driver, CREATE TEMPORARY TABLE is refused before anything is written (pag
 SQLite driver, an upsert that changes nothing answers 0 rows and no insert id (pagefeather#5066)
 SQLite driver, LAST_INSERT_ID() and LAST_INSERT_ID(expr) as MySQL (pagefeather#5091)
 SQLite driver, a table rebuild runs as one list (pagefeather#4863, pagefeather#5149)
+SQLite driver, ADD FOREIGN KEY over a row with no parent is refused (pagefeather#5246)
 SQLite driver, keys written in a column definition as MySQL reads them (pagefeather#5243)
 SQLite driver, the key marks stay after MODIFY and CHANGE (pagefeather#5263)
 SQLite driver, a query in a destructor does not change the statement being parsed (pagefeather#5202)

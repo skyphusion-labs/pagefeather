@@ -35,6 +35,7 @@ NEVER recorded: it stays on only when a run asks again, and a record that holds 
                                                       whose drop sets http_allow_mode=unset);
                                                       what it did (stderr);
                                                       exit 5 when a recorded secret is missing
+    site_settings.py accesscheck < bindings.json    the Access part of dropcheck (site.sh up)
     site_settings.py dropcheck <user config> <bindings.json> <secrets.json>
                                                       exit 6 when the live script binds a setting
                                                       this run's config or secrets drop, unless
@@ -458,6 +459,33 @@ def rollback_conf(conf_in, record_path, conf_out, env=os.environ):
         code = 4
     return emit("\n".join(lines), code)
 
+def access_refused(live_vars, now_vars, drop):
+    """True, with the reason, when this run would take the Access token check from a live site without DROP_SETTINGS."""
+    off = [k for k in ACCESS if k in live_vars and k not in now_vars]
+    refused = [k for k in off if k not in drop]
+    if refused:
+        print("site settings: the live site checks the Cloudflare Access token, and this run would REMOVE that check. Keep it: set the Access values of the shared stack (access_enabled, access_team, tenant_hostname) and apply it with deploy/wfp/up.sh. Or remove it on purpose with DROP_SETTINGS=\"%s\"; refused" % " ".join(refused), file=sys.stderr)
+        return True
+    if off:
+        print("site settings: the Cloudflare Access token check of this site is REMOVED on purpose (DROP_SETTINGS)", file=sys.stderr)
+    return False
+
+
+def accesscheck(stream, env=os.environ):
+    """The Access part of dropcheck for site.sh up: the live bindings on stdin, this run's values in the environment."""
+    drop = drop_list(env)
+    try:
+        live = json.load(stream)
+        live = live.get("result") if isinstance(live, dict) else live
+    except ValueError:
+        live = None
+    if not isinstance(live, list):
+        print("site settings: the live bindings cannot be read, so a removed Access check cannot be ruled out; refused", file=sys.stderr)
+        return 6
+    plain = {b.get("name") for b in live if isinstance(b, dict) and b.get("type") == "plain_text"}
+    return 6 if access_refused(plain, {k for k in ACCESS if env.get(k)}, drop) else 0
+
+
 def dropcheck(conf_path, bindings_path, secrets_path, env=os.environ):
     drop = drop_list(env)
     try:
@@ -481,13 +509,8 @@ def dropcheck(conf_path, bindings_path, secrets_path, env=os.environ):
     opted_out = {k for k in OPT_OUT if env.get(k) == "0"}
     lost = sorted(k for k in DROPPABLE_VARS if k in plain and k not in now_vars and k not in drop and k not in opted_out)
     lost_secret = any(k in secret and k not in now_secrets and k not in drop for k in SECRETS)
-    access_off = [k for k in ACCESS if k in plain and k not in now_vars]
-    refused = [k for k in access_off if k not in drop]
-    if refused:
-        print("site settings: the live site checks the Cloudflare Access token, and this update would REMOVE that check. Keep it: set the Access values of the shared stack (access_enabled, access_team, tenant_hostname) and apply it with deploy/wfp/up.sh. Or remove it on purpose with DROP_SETTINGS=\"%s\"; refused" % " ".join(refused), file=sys.stderr)
+    if access_refused(plain, now_vars, drop):
         return 6
-    if access_off:
-        print("site settings: the Cloudflare Access token check of this site is REMOVED on purpose (DROP_SETTINGS)", file=sys.stderr)
     if lost or lost_secret:
         what = " ".join(lost + (["a required secret"] if lost_secret else []))
         print("site settings: the live site has %s, and this update would DROP it: export it, or drop it on purpose with DROP_SETTINGS=\"%s\"; refused" % (what, " ".join(lost + (["TURNSTILE_SECRET"] if lost_secret else []))), file=sys.stderr)
@@ -519,6 +542,8 @@ def main(argv):
         return 0
     if cmd == "merge":
         return merge(json.load(open(argv[2])))
+    if cmd == "accesscheck":
+        return accesscheck(sys.stdin)
     if cmd == "dropcheck":
         return dropcheck(argv[2], argv[3], argv[4])
     if cmd == "rollback-conf":

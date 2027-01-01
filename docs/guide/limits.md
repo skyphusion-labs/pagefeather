@@ -725,6 +725,8 @@ The last form runs up to two statements for one call. If other requests change t
 
 **A key that a foreign key needs cannot be dropped, on every database option.** `ALTER TABLE ... DROP INDEX`, `DROP PRIMARY KEY` and `DROP INDEX ... ON` answer error 1553, as MySQL does, before anything changes. A drop is made when another key can serve the foreign key: a `UNIQUE` key on the same columns for the referenced table, or a key that starts with the same columns for the table that has the foreign key. You can also drop the foreign key in the same `ALTER TABLE`. `KEY`, `UNIQUE KEY`, `PRIMARY KEY` or `SERIAL` written on a column does not count as the other key; add the key as its own action.
 
+**`ADD FOREIGN KEY` checks the rows first (#5246).** When a row has a value in every column of the new key and the other table has no such row, the statement answers error 1452 before anything changes, as MySQL does. With `SET FOREIGN_KEY_CHECKS = 0` the rows are not checked, so an import of a dump works: Bunny Database and Deno keep a row with no parent, as MySQL does. D1 keeps foreign keys on and refuses the change of a table that has such a row, with `FOREIGN KEY constraint failed`; the record of the table then shows the key and the table does not have it (#5245). A `MODIFY` or `CHANGE` of a column of a key that is there, on the table or on the one it points to, is checked the same way; a row that had no parent before does not stop it. Values that MySQL takes as equal only through a collation or a date conversion (`'É'` and `'é'`, or `'a '` and `'a'` with `utf8mb4_unicode_520_ci`) count as different here and are refused, because SQLite could not hold the key. When the same statement adds the column of the new key with a default that is not a constant, such as `CURRENT_TIMESTAMP`, or adds the column that a key of the table to itself points to, and the table has rows, it answers error 1235: use two statements. These 1452 and 1235 answers are for D1, Bunny Database and Deno; on b-dosql the object checks the rows itself and answers `FOREIGN KEY constraint failed`, with nothing changed. The check does not yet cover three rare changes (#5289): a parent table that is not there, `DROP` and `ADD` of the same column name under a key that stays, and a nullable column that becomes `AUTO_INCREMENT`.
+
 **On D1, a table that a foreign key points to cannot be changed.** A table change copies the table and drops the old one. D1 ignores `PRAGMA foreign_keys = OFF`, so that drop would delete or change the rows that point to the table (measured on hosted D1 on 2026-12-31). The driver reads the setting back, and where it did not change, it answers error 1235 before anything changes. This covers `ALTER TABLE`, `ADD INDEX` and `DROP INDEX` in it, for every `ON DELETE` action, also when no row points to the table. It also covers an `ALTER TABLE` that adds a foreign key from the table to itself. `OPTIMIZE TABLE` reports the same error in its result row. A copy that a stopped table change left (`_wp_sqlite_tmp_...`) counts as a table that points to it only when the copy has rows. WordPress cannot drop such a copy: see [A copy table that a stopped table change left](#a-copy-table-that-a-stopped-table-change-left-5245).
 
 - Drop the foreign key first, and add it again after the change.
@@ -790,6 +792,10 @@ ALTER TABLE "COPY_NAME" RENAME TO "TABLE_NAME";
 DROP TABLE "COPY_NAME";
 ```
 
+## Generated columns on the built-in database (#5282)
+
+The built-in database cannot make a generated column: `CREATE TABLE` and `ALTER TABLE` with `AS (...)` fail with error 1235 before a change.
+
 ## A table change on the built-in database (#4863, #5149)
 
 On b-dosql the driver changes a table as a copy, a drop and a rename. These writes, and the writes of `CREATE TABLE`, `DROP TABLE` and index changes, run in one transaction. A PHP error or a refused statement leaves the table and its rows as they were. A rebuild also keeps the rows of tables that point to the table with a foreign key.
@@ -812,6 +818,8 @@ What this does not cover:
 ## `REFERENCES` on a column with PRIMARY KEY or UNIQUE (#5181)
 
 The driver refuses `CREATE TABLE` with a column such as `pid int PRIMARY KEY REFERENCES p (id)`, or the same with `UNIQUE`, with a syntax error. MySQL 8.4 (measured on 8.4.13) accepts it and makes no foreign key; MySQL 9 can differ. Remove `REFERENCES`, or write the key as `FOREIGN KEY (pid) REFERENCES p (id)`.
+
+The driver refuses `CREATE TABLE` with `[AS] SELECT`, with or without a column list (#5287). `CREATE TABLE IF NOT EXISTS` on a table that is there answers ok and adds no row, as MySQL 8.4 does.
 
 ## Column position after `ALTER TABLE` (#5192)
 

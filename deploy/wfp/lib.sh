@@ -1011,6 +1011,16 @@ access_gate_check() {
   access_gate_values > /dev/null || { access_gate_repair; return 2; }
 }
 
+# DROP_SETTINGS can name the two vars, but a run that has values for them still renders them: say so.
+access_drop_note() {
+  local list=" ${DROP_SETTINGS:-} " n kept=""
+  list=${list//[,$'\t\n']/ }
+  for n in ACCESS_AUD ACCESS_TEAM; do
+    case "$list" in *" $n "*) [ -z "${!n:-}" ] || kept="$kept $n" ;; esac
+  done
+  [ -z "$kept" ] || log "site: DROP_SETTINGS names$kept, but this run still sets them (from the shared stack or your export): nothing is removed" >&2
+}
+
 #   access_gate_env <hostname>
 access_gate_env() {
   local host aud team ahost vals
@@ -1018,7 +1028,7 @@ access_gate_env() {
   # update --all runs every site in this one shell: what an earlier site was given is dropped first, so only the
   # covered site renders the vars. Values the operator exported are never ours to drop.
   if [ -n "${ACCESS_GATE_DERIVED:-}" ]; then unset ACCESS_AUD ACCESS_TEAM ACCESS_GATE_DERIVED; fi
-  if [ -n "${ACCESS_AUD:-}" ] || [ -n "${ACCESS_TEAM:-}" ]; then access_gate_vars > /dev/null; return; fi
+  if [ -n "${ACCESS_AUD:-}" ] || [ -n "${ACCESS_TEAM:-}" ]; then access_gate_vars > /dev/null || return; access_drop_note; return 0; fi
   [ -n "${SHARED_OUTPUTS:-}" ] || shared_outputs_read || return 2
   vals=$(access_gate_values) || { access_gate_repair; return 2; }
   read -r aud team ahost <<< "$vals"
@@ -1026,6 +1036,7 @@ access_gate_env() {
   [ "$ahost" = "$host" ] || { log "site: the Access application covers $ahost, not $host: no Access token check for this site" >&2; return 0; }
   export ACCESS_AUD=$aud ACCESS_TEAM=$team
   ACCESS_GATE_DERIVED=1
+  access_drop_note
 }
 
 # The [vars] lines of the gate (#1700): ACCESS_AUD and ACCESS_TEAM, as given. Unset prints nothing, so a site without the
@@ -1510,6 +1521,17 @@ keep_settings() {
   fi
   eval "$m"
 }
+# access_live_check <user script>: site.sh up over an existing site. Refuses (2) to take the Access token check from the live
+# Worker without DROP_SETTINGS. 404 is a Worker not made yet. The bindings hold setting values: they go by stdin, never printed.
+access_live_check() {
+  local out code
+  out=$(api GET "/workers/dispatch/namespaces/$NAMESPACE/scripts/$1/bindings") || out=000
+  code=${out##*$'\n'}
+  [ "$code" != 404 ] || return 0
+  [ "$code" = 200 ] || { echo "the live bindings of $1 cannot be read (HTTP $code), so a removed Access check cannot be ruled out; refused" >&2; return 2; }
+  printf '%s' "${out%$'\n'*}" | python3 -I "$WFP/site_settings.py" accesscheck || return 2
+}
+
 # settings_dropcheck <user script> <rendered config> <secrets json> <work dir>: refuse (exit 2) an
 # upload that would drop a setting or a secret the LIVE script has, unless DROP_SETTINGS names it.
 settings_dropcheck() {

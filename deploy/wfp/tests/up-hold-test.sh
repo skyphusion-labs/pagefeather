@@ -12,7 +12,8 @@ mkdir -p "$T/bin" "$T/home" "$T/root"
 cp -R "$HERE/../.." "$T/root/deploy"
 
 # The API: the workers.dev subdomain, and the KV values. $T/entry is the site map entry of $T/entry.key (no file: every value read
-# is 404); $T/entry.code forces the HTTP status of a value read.
+# is 404); $T/entry.code forces the HTTP status of a value read. The user Worker is live when that entry records a build: the
+# read of its bindings then answers 200, and else 404 with the code for a script that is not there.
 cat > "$T/api.py" <<'PY'
 import http.server, os, sys
 T = sys.argv[1]
@@ -43,6 +44,10 @@ class H(http.server.BaseHTTPRequestHandler):
             if entry is None or not self.path.endswith("/values/" + read("entry.key").strip()):
                 return self.reply(404, '{"success":false}')
             return self.reply(200, entry)
+        if self.command == "GET" and "/scripts/" in self.path and self.path.endswith("/bindings"):
+            if '"build":' in (read("entry") or ""):
+                return self.reply(200, '{"success":true,"result":[]}')
+            return self.reply(404, '{"success":false,"errors":[{"code":10007,"message":"This Worker does not exist"}]}')
         self.reply(200, '{"success":true,"result":{}}')
     do_GET = do_PUT = do_POST = do_DELETE = any
     def log_message(self, *a):
@@ -143,7 +148,8 @@ entry() { # entry <hostname> <json> | entry
 # 1 when nothing was changed: no workspace made, no apply, no API write (the writable probe is a write too).
 untouched() { ! grep -qE '^apply|workspace select -or-create|^workspace new' "$T/tf.log" && ! grep -qE '^(PUT|POST|DELETE) ' "$T/api.log" && echo 1 || echo 0; }
 says() { printf '%s' "$OUT" | grep -qF -- "$1" && echo 1 || echo 0; }
-refused() { [ "$RC" = 2 ] && [ "$(untouched)" = 1 ] && [ "$(says "$1")" = 1 ] && echo 1 || echo 0; }
+# A refusal has its own message, and is not the one of the read of the live bindings.
+refused() { [ "$RC" = 2 ] && [ "$(untouched)" = 1 ] && [ "$(says "$1")" = 1 ] && [ "$(says 'the live bindings of')" = 0 ] && echo 1 || echo 0; }
 went_on() { grep -q '^apply' "$T/tf.log" && [ "$(says REFUSED)" = 0 ] && [ "$(says 'could not be read')" = 0 ] && echo 1 || echo 0; }
 
 H=wp-one.sub.workers.dev
@@ -265,6 +271,7 @@ ok "#5225: a new site with an empty cache: refused (rc $RC)" "$(refused 'under t
 staged build-P
 ent build-A h1; EXTRA=(LIVE=build-A); up1
 ok "#5208: a plain staged build over a verified plain one goes on (rc $RC)" "$(went_on)"
+ok "#5280: ...after it read the bindings of the live Worker" "$(grep -q '^GET .*/scripts/site-one/bindings$' "$T/api.log" && echo 1 || echo 0)"
 # A first apply that did not finish: the entry has a build and no hash. The README recovery is to run up again.
 ent build-P ""; EXTRA=(STORE=000); up1
 ok "#5208: an unfinished site with no answer from the site: up goes on (rc $RC)" "$(went_on)"
