@@ -14,6 +14,18 @@ CALL = """		if ( $this->pf_alter_refusals( $node, $database, $table_name ) ) {
 			return;
 		}
 """
+# The checks of pf_alter_table() and the record read the same collations.
+ALTER_CALL = "		$this->pf_alter_table( $node );\n"
+PLANNED = """		$this->information_schema_builder->pf_begin_collation( $node ); // pagefeather#5188
+		try {
+			$this->pf_alter_table( $node );
+		} finally {
+			$this->information_schema_builder->pf_end_collation();
+		}
+"""
+# A column of the primary key that the statement does not define again: CONVERT TO changes its collation too.
+KEPT_OLD = "				'collation' => $column['COLLATION_NAME'],\n"
+KEPT_NEW = "				'collation' => $this->information_schema_builder->pf_collation_after( $column['COLLATION_NAME'] ), // pagefeather#5188\n"
 
 REFUSALS = r"""	/** pagefeather#5188: the errors of MySQL for the character set and collation of an ALTER TABLE. */
 	private function pf_charset_refusals( WP_Parser_Node $node ): void {
@@ -46,6 +58,20 @@ REFUSALS = r"""	/** pagefeather#5188: the errors of MySQL for the character set 
 			// MySQL changes the column types here, which is not done.
 			$error( '42000', 1235, "This version of MySQL doesn't yet support 'CONVERT TO CHARACTER SET binary'" );
 		}
+		if ( ! $convert ) {
+			return;
+		}
+		// Rare forms. MySQL has rules of its own for which part wins, and they are not made here.
+		foreach ( $node->get_descendant_nodes( 'createTableOption' ) as $option ) {
+			if ( $option->has_child_node( 'defaultCharset' ) || $option->has_child_node( 'defaultCollation' ) ) {
+				$error( '42000', 1235, "This version of MySQL doesn't yet support 'CONVERT TO CHARACTER SET with a CHARACTER SET or COLLATE table option'" );
+			}
+		}
+		foreach ( $node->get_descendant_nodes( 'charsetWithOptBinary' ) as $column ) {
+			if ( $column->has_child_token( WP_MySQL_Lexer::BINARY_SYMBOL ) ) {
+				$error( '42000', 1235, "This version of MySQL doesn't yet support 'CONVERT TO CHARACTER SET with a BINARY column'" );
+			}
+		}
 	}
 
 """
@@ -55,6 +81,12 @@ ALTER_HEAD = "	public function record_alter_table( WP_Parser_Node $node ): void 
 
 BUILDER = r"""	/** pagefeather#5188: the collation that a column with none of its own takes. */
 	private $pf_collation = null;
+
+	/** pagefeather#5188: the collation that CONVERT TO gives every string column. */
+	private $pf_convert = null;
+
+	/** pagefeather#5188: whether the two values above are those of the ALTER TABLE that runs. */
+	private $pf_planned = false;
 
 	/** pagefeather#5188: the character set of a collation. The driver keeps utf8mb3 as utf8. */
 	public function pf_charset_of_collation( string $collation ): string {
@@ -123,31 +155,63 @@ BUILDER = r"""	/** pagefeather#5188: the collation that a column with none of it
 		return self::CHARSET_DEFAULT_COLLATION_MAP[ $set ] ?? ( 'binary' === $set ? 'binary' : $set . '_general_ci' );
 	}
 
-	/** pagefeather#5188: ALTER TABLE. A column that it adds or changes takes the collation that the table gets. */
-	public function record_alter_table( WP_Parser_Node $node ): void {
+	/**
+	 * pagefeather#5188: the collations that the table and its columns have after an ALTER TABLE. It is computed one
+	 * time, before the first check, so that the checks and the record use the same value.
+	 * pf_end_collation() must follow, also after an error.
+	 */
+	public function pf_begin_collation( WP_Parser_Node $node ): void {
 		$table     = $this->get_table_name_from_node( $node->get_first_descendant_node( 'tableRef' ) );
 		$temporary = $this->temporary_table_exists( $table );
 		$tables    = $this->get_table_name( $temporary, 'tables' );
 		$named     = $this->pf_named_collation( $node );
 
-		$this->pf_collation = $named ?? $this->connection->query(
+		$collation = $named ?? $this->connection->query(
 			'SELECT table_collation FROM ' . $this->connection->quote_identifier( $tables ) . ' WHERE table_schema = ? AND table_name = ?',
 			array( self::SAVED_DATABASE_NAME, $table )
 		)->fetchColumn();
-		$this->pf_collation = $this->pf_collation ? $this->pf_collation : null;
+		$collation = $collation ? $collation : null;
 		// An older record has utf8mb4 columns under the character set of the table option or of one column. A column
 		// that is added or changed there stays utf8mb4: WordPress refuses characters that a column cannot hold.
-		if ( null === $named && null !== $this->pf_collation && 'utf8mb4' !== $this->pf_charset_of_collation( $this->pf_collation ) ) {
-			$old = $this->connection->query(
+		if ( null === $named && null !== $collation && 'utf8mb4' !== $this->pf_charset_of_collation( $collation ) ) {
+			$old       = $this->connection->query(
 				'SELECT COUNT(*) FROM ' . $this->connection->quote_identifier( $this->get_table_name( $temporary, 'columns' ) ) . " WHERE table_schema = ? AND table_name = ? AND collation_name = 'utf8mb4_0900_ai_ci'",
 				array( self::SAVED_DATABASE_NAME, $table )
 			)->fetchColumn();
-			$this->pf_collation = $old ? 'utf8mb4_0900_ai_ci' : $this->pf_collation;
+			$collation = $old ? 'utf8mb4_0900_ai_ci' : $collation;
+		}
+		$this->pf_collation = $collation;
+		$this->pf_convert   = $this->pf_charset_of( $node )[2] ? $named : null;
+		$this->pf_planned   = true;
+	}
+
+	/** pagefeather#5188: no statement takes the collations of another one. */
+	public function pf_end_collation(): void {
+		$this->pf_collation = null;
+		$this->pf_convert   = null;
+		$this->pf_planned   = false;
+	}
+
+	/** pagefeather#5188: the collation that a string column has after the statement. A binary one stays. */
+	public function pf_collation_after( ?string $collation ): ?string {
+		return null !== $this->pf_convert && $collation && 'binary' !== $collation ? $this->pf_convert : $collation;
+	}
+
+	/** pagefeather#5188: ALTER TABLE. A column that it adds or changes takes the collation that the table gets. */
+	public function record_alter_table( WP_Parser_Node $node ): void {
+		$table     = $this->get_table_name_from_node( $node->get_first_descendant_node( 'tableRef' ) );
+		$temporary = $this->temporary_table_exists( $table );
+		// CREATE INDEX and DROP INDEX come here with no checks before.
+		$own = ! $this->pf_planned;
+		if ( $own ) {
+			$this->pf_begin_collation( $node );
 		}
 		try {
 			$this->pf_record_alter_table( $node );
 		} finally {
-			$this->pf_collation = null;
+			if ( $own ) {
+				$this->pf_end_collation();
+			}
 		}
 		$this->pf_record_table_charset( $temporary, $table, $node );
 	}
@@ -193,7 +257,15 @@ TABLE_OLD = """		$collate_node = $node->get_first_descendant_node( 'collationNam
 		return strtolower( $this->get_value( $collate_node ) );
 """
 TABLE_NEW = """		// pagefeather#5258: the table options only, not a COLLATE of a column. The columns that follow take it.
-		$this->pf_collation = $this->pf_named_collation( $node ) ?? 'utf8mb4_0900_ai_ci';
+		$named = $this->pf_named_collation( $node );
+		$known = self::CHARSET_DEFAULT_COLLATION_MAP + array( 'binary' => 'binary' );
+		if ( null !== $named && ! isset( $known[ $this->pf_charset_of_collation( $named ) ] ) ) {
+			// An unknown character set: CREATE TABLE answers ok, and the record is the one of an unpatched driver.
+			$this->pf_collation = 'utf8mb4_0900_ai_ci';
+			$collate_node       = $node->get_first_descendant_node( 'collationName' );
+			return null === $collate_node ? 'utf8mb4_0900_ai_ci' : strtolower( $this->get_value( $collate_node ) );
+		}
+		$this->pf_collation = $named ?? 'utf8mb4_0900_ai_ci';
 		return $this->pf_collation;
 """
 
@@ -234,6 +306,18 @@ SHOW_NEW = """			$sql .= ' ' . $column['COLUMN_TYPE'];
 				$sql .= ' COLLATE ' . $pf_col;
 			}
 """
+DEFINED_OLD = "		return (string) $this->get_column_charset_and_collation( $node, $data_type )[1];\n"
+DEFINED_NEW = "		return (string) $this->pf_collation_after( $this->get_column_charset_and_collation( $node, $data_type )[1] ); // pagefeather#5188\n"
+
+# CREATE TABLE: the next statement of the request does not take the collation of this one.
+CREATE_CALL = "		$this->information_schema_builder->record_create_table( $node );\n"
+CREATE_PLANNED = """		try {
+			$this->information_schema_builder->record_create_table( $node );
+		} finally {
+			$this->information_schema_builder->pf_end_collation(); // pagefeather#5188
+		}
+"""
+
 CHARSET_OLD = """		$charset   = substr( $collation, 0, strpos( $collation, '_' ) );
 """
 CHARSET_NEW = """		$charset   = explode( '_', $collation )[0]; // pagefeather#5188: 'binary' has no '_'
@@ -257,6 +341,9 @@ builder = os.path.join(os.path.dirname(engine), "class-wp-sqlite-information-sch
 with open(engine, encoding="utf-8") as f:
     e = f.read()
 e = patch(e, CALL, CALL + "		$this->pf_charset_refusals( $node ); // pagefeather#5188\n")
+e = patch(e, ALTER_CALL, PLANNED)
+e = patch(e, KEPT_OLD, KEPT_NEW)
+e = patch(e, CREATE_CALL, CREATE_PLANNED)
 REFUSAL_ANCHOR = "	/** pagefeather#5188: the MySQL error of an action that cannot be done here. */\n"
 e = patch(e, REFUSAL_ANCHOR, REFUSALS + REFUSAL_ANCHOR)
 e = patch(e, SHOW_OLD, SHOW_NEW)
@@ -270,6 +357,7 @@ b = patch(b, ALTER_HEAD, BUILDER + "	private function pf_record_alter_table( WP_
 b = patch(b, TABLE_HEAD + TABLE_OLD, TABLE_HEAD + TABLE_NEW)
 b = patch(b, COLUMN_OLD, COLUMN_NEW)
 b = patch(b, DERIVE_OLD, DERIVE_NEW)
+b = patch(b, DEFINED_OLD, DEFINED_NEW)
 with open(engine, "w", encoding="utf-8") as f:
     f.write(e)
 with open(builder, "w", encoding="utf-8") as f:

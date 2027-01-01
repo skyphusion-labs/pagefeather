@@ -442,11 +442,25 @@ const CS_REFUSED = [
 	['COLLATE utf8mb4_bin, COLLATE latin1_bin', /1253 COLLATION 'latin1_bin' is not valid/],
 	['CHARACTER SET latin1, CHARACTER SET utf8mb4', /1302 Conflicting declarations: 'CHARACTER SET latin1' and 'CHARACTER SET utf8mb4'/],
 	['CONVERT TO CHARACTER SET binary', /1235 This version of MySQL doesn't yet support 'CONVERT TO CHARACTER SET binary'/],
+	['CONVERT TO CHARACTER SET latin1, COLLATE latin1_bin', /1235 .*with a CHARACTER SET or COLLATE table option/],
+	['CHARACTER SET utf8mb4, CONVERT TO CHARACTER SET utf8mb4', /1235 .*with a CHARACTER SET or COLLATE table option/],
+	['CONVERT TO CHARACTER SET latin1, ADD n varchar(3) BINARY', /1235 .*with a BINARY column/],
 ];
 // CREATE TABLE, the table collation, and the string columns.
 const CS_CREATED = [
 	['(id int, k varchar(9) CHARACTER SET ascii COLLATE ascii_bin, b varchar(9)) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci', 'utf8mb4_unicode_520_ci', ['k ascii ascii_bin 9', 'b utf8mb4 utf8mb4_unicode_520_ci 36']],
 	['(v varchar(3) COLLATE utf8mb4_bin, w varchar(3), y varchar(3) BINARY) CHARSET=latin1', 'latin1_swedish_ci', ['v utf8mb4 utf8mb4_bin 12', 'w latin1 latin1_swedish_ci 3', 'y latin1 latin1_bin 3']],
+	// A character set that MySQL does not have: ok, and it is not recorded.
+	['(v varchar(9)) CHARSET=nope', 'utf8mb4_0900_ai_ci', ['v utf8mb4 utf8mb4_0900_ai_ci 36']],
+];
+// A primary key that is an index of its own, because the AUTO_INCREMENT column is another one. It keeps letter case for a
+// _bin column, and the two rows differ only there.
+const CS_KEYED = (column, options) => [`CREATE TABLE t (name varchar(20)${column} NOT NULL, id int NOT NULL AUTO_INCREMENT, PRIMARY KEY (name), UNIQUE KEY id (id))${options}`, "INSERT INTO t (name) VALUES ('a'), ('A')"];
+// Before the ALTER TABLE in the same request: nothing, or a CREATE TABLE whose collation must not be taken.
+const CS_OTHER = 'CREATE TABLE z (v varchar(9)) COLLATE utf8mb4_bin';
+const CS_LOSSES = [
+	['CONVERT TO', CS_KEYED(' COLLATE utf8mb4_bin', ''), 'ALTER TABLE t CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci'],
+	['MODIFY after another CREATE TABLE', [...CS_KEYED(' COLLATE utf8mb4_bin', ''), CS_OTHER], 'ALTER TABLE t MODIFY name varchar(50) NOT NULL'],
 ];
 
 for (const mode of ['list', 'plain', 'native']) {
@@ -485,6 +499,39 @@ for (const mode of ['list', 'plain', 'native']) {
 			ok(a);
 			assert.deepEqual(recorded(a), [collation, ['v utf8mb4 utf8mb4_0900_ai_ci 36', 'n utf8mb4 utf8mb4_0900_ai_ci 12']], set);
 		}
+	});
+
+	// The statement, then a second 'a'. The primary key is still there and still refuses it.
+	const keyed = async (setup, alter) => {
+		const o = openObject(mode === 'plain');
+		const a = (await run(mode, o, [...setup, alter, "INSERT INTO t (name) VALUES ('a')", 'SELECT name FROM t ORDER BY id'])).slice(setup.length);
+		assert.match(String(a[1]), /Duplicate entry|UNIQUE constraint failed/, alter);
+		assert.deepEqual(a[2], [['a'], ['A']], alter);
+		if (mode !== 'native') assert.equal(o.d.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'index' AND name = '_wp_sqlite_t__primary'").get().n, 1, alter);
+		return a[0];
+	};
+
+	for (const [label, setup, alter] of CS_LOSSES) {
+		test(`${label}: a collation that breaks the primary key is refused before the first write (${mode})`, { skip }, async () => {
+			assert.match(String(await keyed(setup, alter)), /1062 Duplicate entry '[aA]' for key 'PRIMARY'/);
+		});
+	}
+
+	// The columns of the table have its _bin collation, and a column that is defined again keeps it. The other CREATE
+	// TABLE has the default collation: the ALTER TABLE must not take that one.
+	test(`a column of a _bin table takes that collation in the checks (${mode})`, { skip }, async () => {
+		ok([await keyed([...CS_KEYED('', ' COLLATE=utf8mb4_bin'), 'CREATE TABLE z (v varchar(9))'], 'ALTER TABLE t MODIFY name varchar(50) NOT NULL')]);
+	});
+
+	// The repair that docs/guide/limits.md gives. An older record holds the collation of the one column as the one of the
+	// table, so a new column takes it.
+	if (mode !== 'native') test(`COLLATE repairs an old table whose only text column names its own collation (${mode})`, { skip }, async () => {
+		const o = openObject(mode === 'plain');
+		ok(await run(mode, o, ['CREATE TABLE t (v varchar(9) COLLATE latin1_bin)']));
+		o.d.exec("UPDATE _wp_sqlite_mysql_information_schema_tables SET table_collation = 'latin1_bin' WHERE table_name = 't'");
+		const a = await run(mode, o, ['ALTER TABLE t ADD before_ varchar(3)', 'ALTER TABLE t COLLATE utf8mb4_unicode_ci', 'ALTER TABLE t ADD after_ varchar(3)', CS_RECORD[1]]);
+		ok(a);
+		assert.deepEqual(a[3].map(row), ['v latin1 latin1_bin 9', 'before_ latin1 latin1_bin 3', 'after_ utf8mb4 utf8mb4_unicode_ci 12']);
 	});
 
 	test(`SHOW CREATE TABLE names the collation of a column that differs (${mode})`, { skip }, async () => {
