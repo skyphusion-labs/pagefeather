@@ -140,7 +140,8 @@ function ends_statement( string $sql ): bool {
 }
 
 // The generated columns that a CREATE or ALTER statement defines, as table.column, from the parsed statement
-// (pagefeather#5286). The driver reads such a column as a plain one, and no INSERT has its value.
+// (pagefeather#5286). The driver reads such a column as a plain one, and no INSERT has its value. A MySQL target
+// cannot load such a dump either: mysql-prepare.py takes no INSERT with a column list.
 function generated_columns( WP_MySQL_On_SQLite $db, string $sql ): array {
 	$lexer = new WP_MySQL_Lexer( $sql );
 	if ( ! $lexer->next_token() || ! in_array( $lexer->get_token()->id, array( WP_MySQL_Lexer::CREATE_SYMBOL, WP_MySQL_Lexer::ALTER_SYMBOL ), true ) ) {
@@ -190,8 +191,6 @@ $line_no = 0;
 // conditional comment, which is skipped here. Inside a transaction SQLite ignores the PRAGMA.
 $db->execute_sqlite_query( 'PRAGMA foreign_keys = OFF' );
 $generated = array();
-// A MySQL target computes them from the dump itself; import.sh says so for variant a.
-$computes  = '1' === getenv( 'IMPORT_GENERATED_OK' );
 $db->query( 'BEGIN' );
 while ( false !== ( $line = fgets( $in ) ) ) {
 	$line_no++;
@@ -209,7 +208,7 @@ while ( false !== ( $line = fgets( $in ) ) ) {
 	}
 	$count++;
 	try {
-		$generated = array_merge( $generated, $computes ? array() : generated_columns( $db, $buf ) );
+		$generated = array_merge( $generated, generated_columns( $db, $buf ) );
 		// After the first one, only read on: the refusal names each.
 		if ( $generated ) {
 			$buf = '';
@@ -227,7 +226,7 @@ while ( false !== ( $line = fgets( $in ) ) ) {
 }
 fclose( $in );
 if ( $generated ) {
-	fail( 'the dump has generated columns: ' . implode( ', ', $generated ) . ".\nThe built-in database cannot compute them, and they would load as NULL or 0. Nothing was imported.\nMake each one a normal column on the source and make the dump again (deploy/import/README.md, \"Rules and limits\")." );
+	fail( 'the dump has generated columns: ' . implode( ', ', $generated ) . ".\nThe import cannot load them, for any target. Nothing was imported.\nMake each one a normal column on the source and make the dump again (deploy/import/README.md, \"Rules and limits\")." );
 }
 if ( '' !== trim( $buf ) ) {
 	fail( sprintf( 'the dump ends inside a statement (line %d): %s', $line_no, substr( $buf, 0, 200 ) ) );

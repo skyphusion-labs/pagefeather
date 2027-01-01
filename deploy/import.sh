@@ -245,8 +245,6 @@ DRV="$APP/build/cache/sqlite-database-integration"
 if [ -n "${SQLITE:-}" ]; then
   php "$IMP/sqlite-source.php" "$DRV" "$SQLITE" "$WORK/site.sqlite" > "$WORK/report.json"
 else
-  # #5286: a SQLite target cannot compute a generated column, and the step refuses the dump. MySQL (variant a) can.
-  IMPORT_GENERATED_OK=$([ "$VARIANT" != a ] || echo 1) \
   php -d memory_limit="${IMPORT_PHP_MEM:-2048M}" "$IMP/dump-to-sqlite.php" "$DRV" "$DUMP" "$WORK/site.sqlite" > "$WORK/report.json"
 fi
 python3 - "$WORK/report.json" <<'PY'

@@ -113,12 +113,9 @@ check "'AS (' in a comment, a default and a string: imports" "$code" "0"
 php "$IMP/dump-to-sqlite.php" "$DRV" "$T/generated.sql" "$T/gn.sqlite" > "$T/gn.out" 2> "$T/gn.err" && code=0 || code=$?
 check "generated column: exit 1, no report" "$code $(wc -c < "$T/gn.out" | tr -d ' ')" "1 0"
 check "generated column: names each" "$(head -1 "$T/gn.err")" "the dump has generated columns: wpx_gen.total, wpx_gen.nn, wpx_plain.twice, wpx_plain.more, wpx_plain.said."
-IMPORT_GENERATED_OK=1 php "$IMP/dump-to-sqlite.php" "$DRV" "$HERE/fixture.sql" "$T/ok.sqlite" > /dev/null && code=0 || code=$?
-check "IMPORT_GENERATED_OK: a dump without one imports" "$code" "0"
-{ cat "$HERE/fixture.sql"; printf '%s\n' 'CREATE TABLE `wpx_v` (`id` int NOT NULL, `d` int AS (`id`) VIRTUAL);'; } > "$T/v.sql"
-IMPORT_GENERATED_OK=1 php "$IMP/dump-to-sqlite.php" "$DRV" "$T/v.sql" "$T/v.sqlite" > "$T/v.json" && code=0 || code=$?
-check "IMPORT_GENERATED_OK (a MySQL target): not refused, all tables read" "$code $(grep -c '"wp_v": 0' "$T/v.json")" "0 1"
-check "import.sh sets it for variant a only" "$(grep -cF 'IMPORT_GENERATED_OK=$([ "$VARIANT" != a ] || echo 1)' "$IMP/../import.sh")" "1"
+# Variant a (MySQL) too: import.sh stops at the dump step, before it makes a statement for the target.
+VARIANT=a DUMP="$T/generated.sql" URL=http://127.0.0.1:9 SPIKE_TOKEN=x IMPORT_SKIP_VERSION_CHECK=1 WORK="$T/va" "$IMP/../import.sh" > "$T/va.out" 2>&1 && code=0 || code=$?
+check "import.sh VARIANT=a: generated column stops it" "$code $(grep -c '^the dump has generated columns: wpx_gen.total' "$T/va.out") $([ -e "$T/va/mysql.jsonl" ] && echo made || echo none)" "1 1 none"
 
 # 3. The site address.
 python3 "$IMP/search-replace.py" "$T/fx.sqlite" https://old.example.com https://wp.acct.workers.dev > "$T/replace.json"
