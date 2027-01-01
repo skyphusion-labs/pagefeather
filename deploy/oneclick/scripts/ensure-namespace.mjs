@@ -43,8 +43,9 @@ export async function ensureNamespace({ token, account, name, fetchImpl = fetch 
   return { name, created: true };
 }
 
-// A real-path compare: through a symlink the two paths differ and nothing would run. This folder stands alone (#5269).
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Both sides are real paths, so a linked path runs with or without --preserve-symlinks-main (#5269). This folder stands alone. No file: not the entry.
+const isEntry = () => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
+if (isEntry()) {
   try {
     const toml = await readFile(new URL('../wrangler.toml', import.meta.url), 'utf8');
     const r = await ensureNamespace({ token: process.env.CLOUDFLARE_API_TOKEN, account: process.env.CLOUDFLARE_ACCOUNT_ID, name: namespaceFromToml(toml) });

@@ -3,7 +3,7 @@
 // Run from runtime after prepare.sh, on the lean engine (GD kept).
 // Node 24 or later (JSPI). The pure check is gdFreetypeReportFails; the CLI boots PHP.
 import { realpathSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const NAMES = ['imagettftext', 'imagettfbbox', 'imagefttext', 'imageftbbox'];
 
@@ -64,7 +64,8 @@ async function main() {
 	}
 }
 
-// A real-path compare, so a symlinked path still runs (#5269).
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+// Both sides are real paths, so a linked path runs with or without --preserve-symlinks-main (#5269). No file: not the entry.
+const isEntry = () => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
+if (isEntry()) {
 	main().catch((err) => { console.error(err); process.exit(1); });
 }

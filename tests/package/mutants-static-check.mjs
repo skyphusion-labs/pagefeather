@@ -5,7 +5,7 @@
 // CI mutation gate: a mutant that stays green is still caught only there.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { repoRoot } from './lib.mjs';
 import { anchorCount } from './mutation-anchor.mjs';
 import { isMain } from '../../deploy/provision/is-main.mjs';

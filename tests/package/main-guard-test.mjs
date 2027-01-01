@@ -4,6 +4,7 @@
 import { mkdtempSync, mkdirSync, symlinkSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { copyPackage, pkgRoot, repoRoot, harness } from './lib.mjs';
 
@@ -71,6 +72,16 @@ try {
     const said = (r) => r.stdout.length + r.stderr.length > 0;
     ok(`${rel} through a linked checkout runs as it does on the plain path`,
       said(plainRun) && said(linked) && linked.status === plainRun.status, `plain ${plainRun.status}, linked ${linked.status} stderr ${linked.stderr}`);
+  }
+
+  // The two scripts that compare the paths themselves: a link kept by node, and an argv[1] that is not a file.
+  for (const rel of ['deploy/oneclick/scripts/ensure-namespace.mjs', 'engine/tools/gd-freetype-smoke.mjs']) {
+    const plainRun = run(join(repoRoot, rel), []);
+    const kept = spawnSync(process.execPath, ['--preserve-symlinks-main', join(checkout, rel)], { encoding: 'utf8', env: { PATH: process.env.PATH } });
+    ok(`${rel} through a linked checkout with --preserve-symlinks-main runs as on the plain path`,
+      kept.stderr.length + kept.stdout.length > 0 && kept.status === plainRun.status, `plain ${plainRun.status}, kept ${kept.status} stderr ${kept.stderr}`);
+    const imported = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(join(repoRoot, rel)).href)});`, 'word'], { encoding: 'utf8', env: { PATH: process.env.PATH } });
+    ok(`${rel} imported while argv[1] is not a file: no throw, nothing run`, imported.status === 0 && imported.stdout + imported.stderr === '', `${imported.status} ${imported.stderr}`);
   }
 } finally { rmSync(tmp, { recursive: true, force: true }); }
 done();
