@@ -402,6 +402,101 @@ for (const mode of ['list', 'plain', 'native']) {
 	});
 }
 
+test('the charset patch stops when its line is not there', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'charset-stop-'));
+	try {
+		for (const f of ['class-wp-mysql-on-sqlite.php', 'class-wp-sqlite-information-schema-builder.php']) writeFileSync(join(dir, f), '<?php\n');
+		const got = spawnSync('python3', ['-I', here('../php/patch-charset.py'), join(dir, 'class-wp-mysql-on-sqlite.php')], { encoding: 'utf8' });
+		assert.notEqual(got.status, 0);
+		assert.match(got.stderr, /patch-charset: expected 1 of/);
+		assert.equal(readFileSync(join(dir, 'class-wp-mysql-on-sqlite.php'), 'utf8'), '<?php\n');
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// pagefeather#5188, pagefeather#5258: the record of the character set and collation. The expected values are those of MySQL 8.4.
+const CS_TABLE = ["CREATE TABLE t (v varchar(100), e enum('a','b'), b varbinary(5), k varchar(9) CHARACTER SET ascii COLLATE ascii_bin)", "INSERT INTO t VALUES ('A', 'b', 'x', 'y')"];
+const CS_RECORD = [
+	"SELECT table_collation FROM information_schema.tables WHERE table_name = 't'",
+	"SELECT column_name, character_set_name, collation_name, character_octet_length FROM information_schema.columns WHERE table_name = 't' AND character_set_name IS NOT NULL ORDER BY ordinal_position",
+];
+const V = 'v utf8mb4 utf8mb4_0900_ai_ci 400';
+const E = 'e utf8mb4 utf8mb4_0900_ai_ci 4';
+const K = 'k ascii ascii_bin 9';
+const CONVERTED = (set, collation, bytes) => [`v ${set} ${collation} ${100 * bytes}`, `e ${set} ${collation} ${bytes}`, `k ${set} ${collation} ${9 * bytes}`];
+// The ALTER TABLE, the table collation, and the string columns.
+const CS_ALTERED = [
+	['DEFAULT CHARACTER SET latin1', 'latin1_swedish_ci', [V, E, K]],
+	['COLLATE utf8mb4_bin', 'utf8mb4_bin', [V, E, K]],
+	['AUTO_INCREMENT=5, CHARSET=utf8mb3', 'utf8_general_ci', [V, E, K]],
+	['DISABLE KEYS, CHARACTER SET latin1', 'latin1_swedish_ci', [V, E, K]],
+	['DEFAULT CHARACTER SET latin1, ADD n varchar(3), MODIFY v varchar(50)', 'latin1_swedish_ci', ['v latin1 latin1_swedish_ci 50', E, K, 'n latin1 latin1_swedish_ci 3']],
+	['ADD n varchar(3) COLLATE latin1_bin', 'utf8mb4_0900_ai_ci', [V, E, K, 'n latin1 latin1_bin 3']],
+	['CONVERT TO CHARACTER SET latin1', 'latin1_swedish_ci', CONVERTED('latin1', 'latin1_swedish_ci', 1)],
+	['CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci, ADD n varchar(3) COLLATE latin1_bin', 'utf8mb4_unicode_ci', [...CONVERTED('utf8mb4', 'utf8mb4_unicode_ci', 4), 'n utf8mb4 utf8mb4_unicode_ci 12']],
+	['CONVERT TO CHARACTER SET DEFAULT', 'utf8mb4_0900_ai_ci', CONVERTED('utf8mb4', 'utf8mb4_0900_ai_ci', 4)],
+];
+const CS_REFUSED = [
+	['CONVERT TO CHARACTER SET nope', /1115 Unknown character set: 'nope'/],
+	['COLLATE nope_ci', /1273 Unknown collation: 'nope_ci'/],
+	['ADD n int, CHARACTER SET latin1 COLLATE utf8mb4_bin', /1253 COLLATION 'utf8mb4_bin' is not valid for CHARACTER SET 'latin1'/],
+	['COLLATE utf8mb4_bin, COLLATE latin1_bin', /1253 COLLATION 'latin1_bin' is not valid/],
+	['CHARACTER SET latin1, CHARACTER SET utf8mb4', /1302 Conflicting declarations: 'CHARACTER SET latin1' and 'CHARACTER SET utf8mb4'/],
+	['CONVERT TO CHARACTER SET binary', /1235 This version of MySQL doesn't yet support 'CONVERT TO CHARACTER SET binary'/],
+];
+// CREATE TABLE, the table collation, and the string columns.
+const CS_CREATED = [
+	['(id int, k varchar(9) CHARACTER SET ascii COLLATE ascii_bin, b varchar(9)) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci', 'utf8mb4_unicode_520_ci', ['k ascii ascii_bin 9', 'b utf8mb4 utf8mb4_unicode_520_ci 36']],
+	['(v varchar(3) COLLATE utf8mb4_bin, w varchar(3), y varchar(3) BINARY) CHARSET=latin1', 'latin1_swedish_ci', ['v utf8mb4 utf8mb4_bin 12', 'w latin1 latin1_swedish_ci 3', 'y latin1 latin1_bin 3']],
+];
+
+for (const mode of ['list', 'plain', 'native']) {
+	const after = async (setup, statements) => (await run(mode, openObject(mode === 'plain'), [...setup, ...statements])).slice(setup.length);
+	const recorded = (a) => [a[0][0][0], a[1].map(row)];
+
+	test(`ALTER TABLE records the character set and collation (${mode})`, { skip, timeout: 120000 }, async () => {
+		for (const [actions, table, columns] of CS_ALTERED) {
+			const a = await after(CS_TABLE, [`ALTER TABLE t ${actions}`, ...CS_RECORD, 'SELECT v, k FROM t']);
+			ok(a);
+			assert.deepEqual(recorded(a.slice(1)), [table, columns], actions);
+			assert.deepEqual(a[3], [['A', 'y']], actions);
+		}
+	});
+
+	test(`CREATE TABLE records the character set and collation (${mode})`, { skip }, async () => {
+		for (const [definition, table, columns] of CS_CREATED) {
+			const a = await after([`CREATE TABLE t ${definition}`], CS_RECORD);
+			ok(a);
+			assert.deepEqual(recorded(a), [table, columns], definition);
+		}
+	});
+
+	test(`a wrong character set or collation changes nothing (${mode})`, { skip, timeout: 120000 }, async () => {
+		for (const [actions, error] of CS_REFUSED) {
+			const a = await after(CS_TABLE, [`ALTER TABLE t ${actions}`, ...CS_RECORD]);
+			assert.match(String(a[0]), error, actions);
+			assert.deepEqual(recorded(a.slice(1)), ['utf8mb4_0900_ai_ci', [V, E, K]], actions);
+		}
+	});
+
+	// An older record: the table has another character set, its columns have utf8mb4.
+	test(`a new column of an older table stays utf8mb4 (${mode})`, { skip }, async () => {
+		for (const [set, collation] of [['ascii', 'ascii_general_ci'], ['latin1', 'latin1_swedish_ci'], ['utf8', 'utf8_general_ci']]) {
+			const a = await after([`CREATE TABLE t (v varchar(9) COLLATE utf8mb4_0900_ai_ci) CHARSET=${set}`, 'ALTER TABLE t ADD n varchar(3)'], CS_RECORD);
+			ok(a);
+			assert.deepEqual(recorded(a), [collation, ['v utf8mb4 utf8mb4_0900_ai_ci 36', 'n utf8mb4 utf8mb4_0900_ai_ci 12']], set);
+		}
+	});
+
+	test(`SHOW CREATE TABLE names the collation of a column that differs (${mode})`, { skip }, async () => {
+		const [a] = await after([...CS_TABLE, 'ALTER TABLE t DEFAULT CHARACTER SET latin1, ADD n varchar(3)'], ['SHOW CREATE TABLE t']);
+		assert.match(a[0][1], /`v` varchar\(100\) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULL/);
+		assert.match(a[0][1], /`k` varchar\(9\) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL/);
+		assert.match(a[0][1], /`n` varchar\(3\) DEFAULT NULL/);
+		assert.match(a[0][1], /`b` varbinary\(5\) DEFAULT NULL/);
+		assert.match(a[0][1], /DEFAULT CHARSET=latin1 COLLATE=latin1_swedish_ci/);
+	});
+}
+
 // pagefeather#5273 reviews. One database over several runs, so not on native PDO.
 for (const mode of ['list', 'plain']) {
 	const base = 'CREATE TABLE t (a int PRIMARY KEY, b int, c int, d int';
@@ -563,98 +658,3 @@ test('a temporary table hides the permanent one, on native PDO', { skip }, async
 	assert.match(a[4][0][1], /`z` bigint[^]*COMMENT='temporary'/);
 	assert.match(a[6][0][1], /`a` int[^]*COMMENT='permanent'/);
 });
-
-test('the charset patch stops when its line is not there', () => {
-	const dir = mkdtempSync(join(tmpdir(), 'charset-stop-'));
-	try {
-		for (const f of ['class-wp-mysql-on-sqlite.php', 'class-wp-sqlite-information-schema-builder.php']) writeFileSync(join(dir, f), '<?php\n');
-		const got = spawnSync('python3', ['-I', here('../php/patch-charset.py'), join(dir, 'class-wp-mysql-on-sqlite.php')], { encoding: 'utf8' });
-		assert.notEqual(got.status, 0);
-		assert.match(got.stderr, /patch-charset: expected 1 of/);
-		assert.equal(readFileSync(join(dir, 'class-wp-mysql-on-sqlite.php'), 'utf8'), '<?php\n');
-	} finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-// pagefeather#5188, pagefeather#5258: the record of the character set and collation. The expected values are those of MySQL 8.4.
-const CS_TABLE = ["CREATE TABLE t (v varchar(100), e enum('a','b'), b varbinary(5), k varchar(9) CHARACTER SET ascii COLLATE ascii_bin)", "INSERT INTO t VALUES ('A', 'b', 'x', 'y')"];
-const CS_RECORD = [
-	"SELECT table_collation FROM information_schema.tables WHERE table_name = 't'",
-	"SELECT column_name, character_set_name, collation_name, character_octet_length FROM information_schema.columns WHERE table_name = 't' AND character_set_name IS NOT NULL ORDER BY ordinal_position",
-];
-const V = 'v utf8mb4 utf8mb4_0900_ai_ci 400';
-const E = 'e utf8mb4 utf8mb4_0900_ai_ci 4';
-const K = 'k ascii ascii_bin 9';
-const CONVERTED = (set, collation, bytes) => [`v ${set} ${collation} ${100 * bytes}`, `e ${set} ${collation} ${bytes}`, `k ${set} ${collation} ${9 * bytes}`];
-// The ALTER TABLE, the table collation, and the string columns.
-const CS_ALTERED = [
-	['DEFAULT CHARACTER SET latin1', 'latin1_swedish_ci', [V, E, K]],
-	['COLLATE utf8mb4_bin', 'utf8mb4_bin', [V, E, K]],
-	['AUTO_INCREMENT=5, CHARSET=utf8mb3', 'utf8_general_ci', [V, E, K]],
-	['DISABLE KEYS, CHARACTER SET latin1', 'latin1_swedish_ci', [V, E, K]],
-	['DEFAULT CHARACTER SET latin1, ADD n varchar(3), MODIFY v varchar(50)', 'latin1_swedish_ci', ['v latin1 latin1_swedish_ci 50', E, K, 'n latin1 latin1_swedish_ci 3']],
-	['ADD n varchar(3) COLLATE latin1_bin', 'utf8mb4_0900_ai_ci', [V, E, K, 'n latin1 latin1_bin 3']],
-	['CONVERT TO CHARACTER SET latin1', 'latin1_swedish_ci', CONVERTED('latin1', 'latin1_swedish_ci', 1)],
-	['CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci, ADD n varchar(3) COLLATE latin1_bin', 'utf8mb4_unicode_ci', [...CONVERTED('utf8mb4', 'utf8mb4_unicode_ci', 4), 'n utf8mb4 utf8mb4_unicode_ci 12']],
-	['CONVERT TO CHARACTER SET DEFAULT', 'utf8mb4_0900_ai_ci', CONVERTED('utf8mb4', 'utf8mb4_0900_ai_ci', 4)],
-];
-const CS_REFUSED = [
-	['CONVERT TO CHARACTER SET nope', /1115 Unknown character set: 'nope'/],
-	['COLLATE nope_ci', /1273 Unknown collation: 'nope_ci'/],
-	['ADD n int, CHARACTER SET latin1 COLLATE utf8mb4_bin', /1253 COLLATION 'utf8mb4_bin' is not valid for CHARACTER SET 'latin1'/],
-	['COLLATE utf8mb4_bin, COLLATE latin1_bin', /1253 COLLATION 'latin1_bin' is not valid/],
-	['CHARACTER SET latin1, CHARACTER SET utf8mb4', /1302 Conflicting declarations: 'CHARACTER SET latin1' and 'CHARACTER SET utf8mb4'/],
-	['CONVERT TO CHARACTER SET binary', /1235 This version of MySQL doesn't yet support 'CONVERT TO CHARACTER SET binary'/],
-];
-// CREATE TABLE, the table collation, and the string columns.
-const CS_CREATED = [
-	['(id int, k varchar(9) CHARACTER SET ascii COLLATE ascii_bin, b varchar(9)) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci', 'utf8mb4_unicode_520_ci', ['k ascii ascii_bin 9', 'b utf8mb4 utf8mb4_unicode_520_ci 36']],
-	['(v varchar(3) COLLATE utf8mb4_bin, w varchar(3), y varchar(3) BINARY) CHARSET=latin1', 'latin1_swedish_ci', ['v utf8mb4 utf8mb4_bin 12', 'w latin1 latin1_swedish_ci 3', 'y latin1 latin1_bin 3']],
-];
-
-for (const mode of ['list', 'plain', 'native']) {
-	const after = async (setup, statements) => (await run(mode, openObject(mode === 'plain'), [...setup, ...statements])).slice(setup.length);
-	const recorded = (a) => [a[0][0][0], a[1].map(row)];
-
-	test(`ALTER TABLE records the character set and collation (${mode})`, { skip, timeout: 120000 }, async () => {
-		for (const [actions, table, columns] of CS_ALTERED) {
-			const a = await after(CS_TABLE, [`ALTER TABLE t ${actions}`, ...CS_RECORD, 'SELECT v, k FROM t']);
-			ok(a);
-			assert.deepEqual(recorded(a.slice(1)), [table, columns], actions);
-			assert.deepEqual(a[3], [['A', 'y']], actions);
-		}
-	});
-
-	test(`CREATE TABLE records the character set and collation (${mode})`, { skip }, async () => {
-		for (const [definition, table, columns] of CS_CREATED) {
-			const a = await after([`CREATE TABLE t ${definition}`], CS_RECORD);
-			ok(a);
-			assert.deepEqual(recorded(a), [table, columns], definition);
-		}
-	});
-
-	test(`a wrong character set or collation changes nothing (${mode})`, { skip, timeout: 120000 }, async () => {
-		for (const [actions, error] of CS_REFUSED) {
-			const a = await after(CS_TABLE, [`ALTER TABLE t ${actions}`, ...CS_RECORD]);
-			assert.match(String(a[0]), error, actions);
-			assert.deepEqual(recorded(a.slice(1)), ['utf8mb4_0900_ai_ci', [V, E, K]], actions);
-		}
-	});
-
-	// An older record: the table has another character set, its columns have utf8mb4.
-	test(`a new column of an older table stays utf8mb4 (${mode})`, { skip }, async () => {
-		for (const [set, collation] of [['ascii', 'ascii_general_ci'], ['latin1', 'latin1_swedish_ci'], ['utf8', 'utf8_general_ci']]) {
-			const a = await after([`CREATE TABLE t (v varchar(9) COLLATE utf8mb4_0900_ai_ci) CHARSET=${set}`, 'ALTER TABLE t ADD n varchar(3)'], CS_RECORD);
-			ok(a);
-			assert.deepEqual(recorded(a), [collation, ['v utf8mb4 utf8mb4_0900_ai_ci 36', 'n utf8mb4 utf8mb4_0900_ai_ci 12']], set);
-		}
-	});
-
-	test(`SHOW CREATE TABLE names the collation of a column that differs (${mode})`, { skip }, async () => {
-		const [a] = await after([...CS_TABLE, 'ALTER TABLE t DEFAULT CHARACTER SET latin1, ADD n varchar(3)'], ['SHOW CREATE TABLE t']);
-		assert.match(a[0][1], /`v` varchar\(100\) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULL/);
-		assert.match(a[0][1], /`k` varchar\(9\) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL/);
-		assert.match(a[0][1], /`n` varchar\(3\) DEFAULT NULL/);
-		assert.match(a[0][1], /`b` varbinary\(5\) DEFAULT NULL/);
-		assert.match(a[0][1], /DEFAULT CHARSET=latin1 COLLATE=latin1_swedish_ci/);
-	});
-}
