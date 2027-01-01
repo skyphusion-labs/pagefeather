@@ -195,7 +195,11 @@ case "$1" in
     if [ "$1" = workspace ] && [ "$2" = list ]; then printf '* default\n  shop\n'; fi
     exit 0 ;;
   output)
-    if [ "$2" = "-json" ]; then
+    if [ "$2" = "-json" ] && [ "${PWD##*/}" = shared ]; then
+      [ -z "${TF_SHARED_LOG:-}" ] || echo read >> "$TF_SHARED_LOG"
+      [ -z "${TF_SHARED_FAIL:-}" ] || { echo 'Error: Failed to load state' >&2; exit 1; }
+      if [ -n "${TF_SHARED_OUT:-}" ]; then printf '%s' "$TF_SHARED_OUT"; else echo '{"kv_namespace_id":{"value":"kv1"}}'; fi
+    elif [ "$2" = "-json" ]; then
       SALT="$SALT" SPIKE="$SPIKE" python3 -I -c 'import json,os; o={"wp_salt":{"value":os.environ["SALT"]},"spike_token":{"value":os.environ["SPIKE"]},"hostname":{"value":"wp-shop.sub.workers.dev"},"r2_endpoint":{"value":os.environ["WFP_S3_ENDPOINT"]}}
 # #533: the snapshot token exists once the workspace has been applied with it (SNAP_FILE).
 if os.path.exists(os.environ["SNAP_FILE"]): o["snapshot_token"]={"value":"snap-value-ddd"}
@@ -287,6 +291,21 @@ for status in 403 502; do
 done
 set_entry_status ""
 
+# #5244: with no recorded hash this update would upload (case 1 shows it). A failed read of the shared outputs, or Access
+# values that are only partly there, stop it first: exit 2, no upload, no apply.
+refused_read() { # refused_read <label> <text the message holds>
+  u0=$(lines "$UPLOAD_LOG"); a0=$(lines "$APPLY_LOG")
+  run_update
+  check "$1: exit 2, nothing uploaded, nothing applied" "$RC:$(lines "$UPLOAD_LOG"):$(lines "$APPLY_LOG")" "2:$u0:$a0"
+  ok "$1: the message says what failed" "$(printf '%s\n' "$OUT" | grep -q "$2" && echo 1 || echo 0)"
+}
+export TF_SHARED_FAIL=1
+refused_read "a failed read of the shared outputs" 'the shared Terraform outputs did not read'
+unset TF_SHARED_FAIL
+export TF_SHARED_OUT='{"kv_namespace_id":{"value":"kv1"},"wp_admin_access_app_aud":{"value":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"wp_admin_access_team":{"value":"myteam"}}'
+refused_read "an audience with no hostname" 'hostname is missing or malformed'
+unset TF_SHARED_OUT
+
 # 1. No recorded hash: upload once, and say so.
 u0=$(lines "$UPLOAD_LOG"); a0=$(lines "$APPLY_LOG")
 run_update
@@ -311,6 +330,8 @@ ok "same config: nothing to do" "$(printf '%s' "$OUT" | grep -Fqx 'site shop: al
 ok "same config: no upload and no apply" "$([ "$u1" = "$u0" ] && [ "$a1" = "$a0" ] && echo 1 || echo 0)"
 ok "same config: no secret in the output" "$(no_secret)"
 [ "$RC" = 0 ] || { echo "$OUT" | sed 's/^/   /'; }
+OUT=$(TF_SHARED_LOG="$T/shared.reads" "$SITE" update --all 2>&1); RC=$?
+check "update --all reads the shared outputs once (#5244)" "$RC:$(lines "$T/shared.reads")" "0:1"
 
 # 3. Same build, changed PHP_INI: upload, reason config changed.
 set_entry bld-same "$H0"

@@ -30,7 +30,22 @@ gate() {
 [ "$(gate "$OUT_ON" other.example.com)" = "  0" ]; ok "access_enabled, another site's hostname: nothing is passed (the application covers one hostname)" "$([ $? = 0 ] && echo 1 || echo 0)"
 [ "$(gate "$OUT_OFF" shop.example.com)" = "  0" ]; ok "access_enabled false (null outputs): nothing is passed" "$([ $? = 0 ] && echo 1 || echo 0)"
 [ "$(gate "$OUT_OLD" shop.example.com)" = "  0" ]; ok "a state with no access outputs: nothing is passed" "$([ $? = 0 ] && echo 1 || echo 0)"
-[ "$(gate 'not json' shop.example.com)" = "  0" ]; ok "outputs that do not read: nothing is passed (no gate is made up)" "$([ $? = 0 ] && echo 1 || echo 0)"
+[ "$(gate 'not json' shop.example.com)" = "  2" ]; ok "outputs that do not read (not JSON): refused (rc 2, #5244)" "$([ $? = 0 ] && echo 1 || echo 0)"
+[ "$(gate '[]' shop.example.com)" = "  2" ]; ok "outputs that are not a JSON object: refused (rc 2)" "$([ $? = 0 ] && echo 1 || echo 0)"
+got=$( tfr() { return 1; }; access_gate_env shop.example.com 2>&1; echo "rc $?" )
+ok "a failed read of the outputs: refused (rc 2) and says the read failed" "$(printf '%s\n' "$got" | grep -qx 'rc 2' && printf '%s\n' "$got" | grep -q 'did not read' && echo 1 || echo 0)"
+OUT_NOHOST="{\"wp_admin_access_app_aud\":{\"value\":\"$AUD\"},\"wp_admin_access_team\":{\"value\":\"myteam\"}}"
+[ "$(gate "$OUT_NOHOST" shop.example.com)" = "  2" ]; ok "an audience with no hostname: refused (rc 2)" "$([ $? = 0 ] && echo 1 || echo 0)"
+[ "$(gate "${OUT_ON/$AUD/short}" shop.example.com)" = "  2" ]; ok "a malformed audience: refused (rc 2)" "$([ $? = 0 ] && echo 1 || echo 0)"
+[ "$(gate "$OUT_NOTEAM" other.example.com)" = "  2" ]; ok "values only partly there: refused for another hostname too" "$([ $? = 0 ] && echo 1 || echo 0)"
+got=$( tfr() { printf '%s' "$OUT_NOTEAM"; }; access_gate_check 2>/dev/null; echo "$?" )
+ok "access_gate_check (start of add and update) refuses a half-set value" "$([ "$got" = 2 ] && echo 1 || echo 0)"
+got=$( tfr() { printf '%s' "$OUT_ON"; }; shared_outputs_read; tfr() { return 1; }; access_gate_env shop.example.com 2>/dev/null; echo "${ACCESS_TEAM:-} $?" )
+ok "the kept answer is used: no second read" "$([ "$got" = 'myteam 0' ] && echo 1 || echo 0)"
+got=$(SHARED_OUTPUTS="$OUT_ON" bash -c '. "$0"; tfr() { return 1; }; access_gate_env shop.example.com 2>/dev/null; echo "${ACCESS_TEAM:-}-$?"' "$LIB")
+ok "a SHARED_OUTPUTS from the environment is not used" "$([ "$got" = '-2' ] && echo 1 || echo 0)"
+got=$( export SHARED_OUTPUTS=x; tfr() { printf '%s' "$OUT_ON"; }; . "$LIB"; tfr() { printf '%s' "$OUT_ON"; }; shared_outputs_read; env | grep -c '^SHARED_OUTPUTS=' )
+ok "the kept answer is never exported" "$([ "$got" = 0 ] && echo 1 || echo 0)"
 [ "$(gate "$OUT_NOTEAM" shop.example.com)" = "  2" ]; ok "access_enabled with no team: refused (rc 2), never a half-set gate" "$([ $? = 0 ] && echo 1 || echo 0)"
 [ "$(gate "$OUT_ON" shop.example.com ACCESS_AUD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ACCESS_TEAM=mine)" = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb mine 0" ]; ok "values the operator exports win" "$([ $? = 0 ] && echo 1 || echo 0)"
 

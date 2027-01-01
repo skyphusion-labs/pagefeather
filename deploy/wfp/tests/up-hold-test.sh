@@ -67,6 +67,7 @@ case "$1" in
   output)
     case "$*" in
       "output -raw kv_namespace_id") printf kv1 ;;
+      "output -json") echo '{"kv_namespace_id":{"value":"kv1"}}' ;;
       "output -raw hostname") [ -z "${TF_HOSTNAME:-}" ] || printf '%s' "$TF_HOSTNAME" ;;
       "output -raw spike_token") printf tok ;;
       "output -raw hyperdrive_id") if [ "${TF_KIND:-}" = a ] || [ -n "${TF_HD:-}" ]; then printf 0123456789abcdef0123456789abcdef; fi ;;

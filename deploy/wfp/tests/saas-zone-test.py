@@ -439,6 +439,7 @@ case "$*" in
   init*) exit 0 ;;
   "show -json") printf '{"format_version":"1.0","values":{"root_module":{"resources":[{"mode":"managed","address":"cloudflare_workers_kv_namespace.sites","values":{}}]}}}' ;;
   "output -raw kv_namespace_id") printf kv1 ;;
+  "output -json") echo '{"kv_namespace_id":{"value":"kv1"}}' ;;
   "output -raw hostname") printf recorded.example.org ;;
   "output -raw data_hold") printf 'Error: Output "data_hold" not found\\n' >&2; exit 1 ;;
   "workspace select"*|"workspace list") exit 0 ;;

@@ -50,6 +50,7 @@ cat > "$T/bin/terraform" <<SH
 #!/bin/sh
 echo "\$*" >> "$T/tf.log"
 [ "\$1 \${3:-}" != "output kv_namespace_id" ] || printf kv1
+[ "\$1 \${2:-}" != "output -json" ] || echo '{"kv_namespace_id":{"value":"kv1"}}'
 exit 0
 SH
 printf '#!/bin/sh\necho "$*" >> "%s/writes"\nexit 0\n' "$T" > "$T/root/deploy/wr"

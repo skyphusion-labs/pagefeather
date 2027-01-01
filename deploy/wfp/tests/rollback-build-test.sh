@@ -80,6 +80,7 @@ LIVE_B=bbbbbbbbbbbb-wooprimed
 valid_site() { return 0; }; has_ws() { return 0; }
 tfr_init() { return 0; }  # #2085: init goes through tfr_init (deploy/lib/tf-init.sh); this test stubs Terraform
 tfr() { case "$*" in
+    "shared output -json") echo '{"kv_namespace_id":{"value":"kv"}}' ;;
     "site output -json") printf '{"wp_salt":{"value":"s"},"spike_token":{"value":"t"}}' ;;
     "site output -raw spike_token") printf SECRET-SPIKE-TOKEN ;;
     "site output -raw data_hold") cat "$T/hold" 2>/dev/null || true ;;  # the state: what the last apply recorded

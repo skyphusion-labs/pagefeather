@@ -83,7 +83,7 @@ case "$1" in
     case "$*" in
       "output -raw kv_namespace_id") printf kv1 ;;
       "output -raw hostname") printf 'wp-one.sub.workers.dev' ;;
-      "output -json") printf '{"spike_token":{"value":"CANARY-STATE-OUTPUT-token"},"admin_password":{"value":"CANARY-STATE-OUTPUT-pw"}}' ;;
+      "output -json") printf '{"kv_namespace_id":{"value":"kv1"},"spike_token":{"value":"CANARY-STATE-OUTPUT-token"},"admin_password":{"value":"CANARY-STATE-OUTPUT-pw"}}' ;;
       *) printf 'CANARY-STATE-OUTPUT-value' ;;
     esac ;;
   state) case "$2" in list) ;; *) echo "CANARY-STATE-OUTPUT-show" ;; esac ;;
