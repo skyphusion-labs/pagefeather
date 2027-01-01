@@ -10,6 +10,8 @@
 # table. Where the setting does not hold, such a rebuild is refused. The setting goes back on every exit of a rebuild.
 # A table is a parent when the catalog or the SQLite schema has a key to it, or the statement adds one to itself.
 #
+# pagefeather#5242: TRUNCATE of such a table is MySQL error 1701.
+#
 # It stops the build when an anchor does not match. It runs after patch-rename.py.
 import sys
 
@@ -20,6 +22,9 @@ REBUILD = "\t\t\t\t\t\t$this->recreate_table_from_information_schema( $table_is_
 PRIMARY = "\t\tif ( 'PRIMARY' === strtoupper( $pf_index ) ) {\n\t\t\t$this->pf_parent_rebuild( $this->unquote_sqlite_identifier( $this->translate( $table_ref ) ) ); // pagefeather#5230\n\t\t}\n"
 OFF = "\t\t\t$this->execute_sqlite_query( 'PRAGMA foreign_keys = OFF' );\n\t\t}\n\n\t\t// 2. Create a new table"
 ITEMS = "\t\tif ( count( $node->get_descendant_nodes( 'alterListItem' ) ) > 0 ) {\n"
+TRUNCATE = "\t\t$this->execute_sqlite_query(\n\t\t\tsprintf( 'DELETE FROM %s', $this->quote_sqlite_identifier( $table_name ) )\n\t\t);\n"
+# TRUNCATE P of table p must start AUTO_INCREMENT again too: sqlite_sequence compares the name as it is written.
+SEQUENCE = "'DELETE FROM sqlite_sequence WHERE name = ?',\n\t\t\t\tarray( $table_name )\n"
 BEFORE = "\t/** pagefeather#5188: the table of a RENAME, which must be in the current database. */\n"
 
 IN_ALTER = """\t\t\t$this->pf_fk_index_of_alter( $table_name, $node, $column_map ); // pagefeather#5236\n\t\t\t$this->pf_parent_rebuild( $table_name, $node ); // pagefeather#5230\n"""
@@ -88,33 +93,17 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\t\t\t}
 \t\t\t}
 \t\t}
-\t\t// The catalog can name a table that is not there (a refused CREATE, a change that stopped), so only a table counts, before
-\t\t// LIMIT 1. NOCASE is A to Z, as SQLite names tables. The table itself must stay in the answer also when SQLite has lost its
-\t\t// key to itself: the rebuild makes the copy from the catalog with that key, and the drop of the table then deletes rows.
-\t\t$parent = $parent ?? $this->execute_sqlite_query(
-\t\t\tsprintf(
-\t\t\t\t"SELECT r.table_name FROM %s r WHERE r.constraint_schema = ? AND r.referenced_table_name = ? COLLATE NOCASE AND EXISTS (SELECT 1 FROM sqlite_master m WHERE m.type = 'table' AND m.name = r.table_name COLLATE NOCASE) LIMIT 1",
-\t\t\t\t$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'referential_constraints' ) )
-\t\t\t),
-\t\t\tarray( WP_SQLite_Information_Schema_Builder::SAVED_DATABASE_NAME, $table )
-\t\t)->fetchColumn();
-\t\t$copy = false;
-\t\tif ( false === $parent ) {
-\t\t\t// A statement that failed half way can leave a key that the catalog has lost. D1 refuses to read its _cf_ tables.
-\t\t\tforeach ( $this->execute_sqlite_query( self::PF_REAL_KEYS, array( $table ) )->fetchAll( PDO::FETCH_COLUMN ) as $child ) {
-\t\t\t\tif ( 0 !== strpos( $child, '_wp_sqlite_tmp_' ) ) {
-\t\t\t\t\t$parent = $child;
-\t\t\t\t\t$copy   = false;
+\t\t$parent = $parent ?? $this->pf_catalog_children( $table )[0] ?? null;
+\t\t$copy   = false;
+\t\tif ( null === $parent ) {
+\t\t\tforeach ( $this->pf_real_children( $table ) as list( $child, $copy ) ) {
+\t\t\t\t$parent = $child;
+\t\t\t\tif ( ! $copy ) {
 \t\t\t\t\tbreak;
-\t\t\t\t}
-\t\t\t\t// The copy of a stopped table change. An empty one has no row to lose; one with rows can be the only copy.
-\t\t\t\tif ( false !== $this->execute_sqlite_query( 'SELECT 1 FROM ' . $this->quote_sqlite_identifier( $child ) . ' LIMIT 1' )->fetchColumn() ) {
-\t\t\t\t\t$parent = $child;
-\t\t\t\t\t$copy   = true;
 \t\t\t\t}
 \t\t\t}
 \t\t}
-\t\tif ( false === $parent || null === $parent || ! $this->execute_sqlite_query( 'PRAGMA foreign_keys' )->fetchColumn() ) {
+\t\tif ( null === $parent || ! $this->execute_sqlite_query( 'PRAGMA foreign_keys' )->fetchColumn() ) {
 \t\t\treturn;
 \t\t}
 \t\t// Ask the database, not the backend's name: SQLite ignores the setting inside a transaction.
@@ -132,6 +121,120 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\t\t}
 \t\t\t$message = "This version of MySQL doesn't yet support 'a table change of $table, $why'";
 \t\t\tthrow $this->new_driver_exception( "SQLSTATE[42000]: Syntax error or access violation: 1235 $message", '42000', null, array( '42000', 1235, $message ) );
+\t\t}
+\t}
+
+\t/**
+\t * The tables that the catalog has a key from, to the table. The catalog can name a table that is not there (a refused CREATE,
+\t * a change that stopped), so only a table counts. NOCASE is A to Z, as SQLite names tables. The table itself stays in the
+\t * answer also when SQLite has lost its key to itself: a rebuild makes the copy from the catalog with that key, and the drop
+\t * of the table then deletes rows.
+\t */
+\tprivate function pf_catalog_children( string $table ): array {
+\t\treturn $this->execute_sqlite_query(
+\t\t\tsprintf(
+\t\t\t\t"SELECT r.table_name FROM %s r WHERE r.constraint_schema = ? AND r.referenced_table_name = ? COLLATE NOCASE AND EXISTS (SELECT 1 FROM sqlite_master m WHERE m.type = 'table' AND m.name = r.table_name COLLATE NOCASE)",
+\t\t\t\t$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'referential_constraints' ) )
+\t\t\t),
+\t\t\tarray( WP_SQLite_Information_Schema_Builder::SAVED_DATABASE_NAME, $table )
+\t\t)->fetchAll( PDO::FETCH_COLUMN );
+\t}
+
+\t/**
+\t * The tables that SQLite has a key from, to the table, as (name, is the copy of a stopped table change). A statement that
+\t * failed half way can leave such a key that the catalog has lost. D1 refuses to read its _cf_ tables. An empty copy has no
+\t * row to lose and does not count; one with rows can be the only copy.
+\t */
+\tprivate function pf_real_children( string $table ): array {
+\t\t$children = array();
+\t\tforeach ( $this->execute_sqlite_query( self::PF_REAL_KEYS, array( $table ) )->fetchAll( PDO::FETCH_COLUMN ) as $child ) {
+\t\t\t$copy = 0 === strpos( $child, '_wp_sqlite_tmp_' );
+\t\t\tif ( ! $copy || $this->pf_has_rows( $child ) ) {
+\t\t\t\t$children[] = array( $child, $copy );
+\t\t\t}
+\t\t}
+\t\treturn $children;
+\t}
+
+\tprivate function pf_has_rows( string $table ): bool {
+\t\treturn false !== $this->execute_sqlite_query( 'SELECT 1 FROM ' . $this->quote_sqlite_identifier( $table ) . ' LIMIT 1' )->fetchColumn();
+\t}
+
+\t/**
+\t * pagefeather#5242: TRUNCATE is a DELETE here, so SQLite would run the action of each key that points to the table. MySQL
+\t * answers 1701 instead. With FOREIGN_KEY_CHECKS = 0 it empties the table and leaves the other rows, which needs the keys
+\t * off: where they cannot be, the statement runs only when no table that points to this one has a row.
+\t */
+\tprivate function pf_truncate( string $table ): void {
+\t\t$delete   = 'DELETE FROM ' . $this->quote_sqlite_identifier( $table );
+\t\t$children = array(); // lower case name => (name, is a copy)
+\t\tif ( ! $this->information_schema_builder->temporary_table_exists( $table ) ) {
+\t\t\tforeach ( $this->pf_catalog_children( $table ) as $child ) {
+\t\t\t\t$children[ strtolower( $child ) ] = array( $child, false );
+\t\t\t}
+\t\t\tforeach ( $this->pf_real_children( $table ) as list( $child, $copy ) ) {
+\t\t\t\t$children[ strtolower( $child ) ] = array( $child, $copy );
+\t\t\t}
+\t\t}
+\t\t$self = isset( $children[ strtolower( $table ) ] );
+\t\tunset( $children[ strtolower( $table ) ] );
+\t\t$unchecked = in_array( $this->session_system_variables['foreign_key_checks'] ?? 1, array( 0, '0', false ), true );
+\t\t$full      = null; // the first other table that points here and has rows
+\t\tforeach ( $unchecked ? $children : array() as $child ) {
+\t\t\tif ( $this->pf_has_rows( $child[0] ) ) {
+\t\t\t\t$full = $child;
+\t\t\t\tbreak;
+\t\t\t}
+\t\t}
+\t\t$refused = $children && ( ! $unchecked || null !== $full );
+\t\tif ( ! $refused && ! $self && null === $full ) {
+\t\t\t$this->execute_sqlite_query( $delete );
+\t\t\treturn;
+\t\t}
+\t\t// The keys must be off: a key of the table to itself stops a DELETE of all rows where its action is RESTRICT.
+\t\tif ( ! $children || $unchecked ) {
+\t\t\tif ( $this->pf_delete_unchecked( $delete ) ) {
+\t\t\t\treturn;
+\t\t\t}
+\t\t\tif ( null === $full ) {
+\t\t\t\t$this->execute_sqlite_query( $delete ); // no other table can lose a row: SQLite runs its own keys
+\t\t\t\treturn;
+\t\t\t}
+\t\t}
+\t\tlist( $child, $copy ) = $full ?? reset( $children );
+\t\t$why     = $copy ? "a copy of an earlier, stopped table change ($child) points to $table" : "a foreign key of $child points to $table";
+\t\t$message = "Cannot truncate a table referenced in a foreign key constraint ($why)";
+\t\tthrow $this->new_driver_exception( "SQLSTATE[42000]: Syntax error or access violation: 1701 $message", '42000', null, array( '42000', 1701, $message ) );
+\t}
+
+\t/** pagefeather#5242: runs the DELETE with foreign keys off. False: they cannot be turned off here, and nothing ran. */
+\tprivate function pf_delete_unchecked( string $delete ): bool {
+\t\tif ( $this->pf_takes_list() ) {
+\t\t\t// The way of a table rebuild: the object turns the keys off. No table name: no row is checked after it.
+\t\t\t$this->pf_list_begin();
+\t\t\t$this->pf_write( $delete );
+\t\t\ttry {
+\t\t\t\t$this->pf_list_send( true, '' );
+\t\t\t} catch ( PDOException $e ) {
+\t\t\t\tif ( false === strpos( $e->getMessage(), 'foreign keys could not be turned off' ) ) {
+\t\t\t\t\tthrow $e;
+\t\t\t\t}
+\t\t\t\treturn false;
+\t\t\t}
+\t\t\treturn true;
+\t\t}
+\t\t$on = $this->execute_sqlite_query( 'PRAGMA foreign_keys' )->fetchColumn();
+\t\t$this->execute_sqlite_query( 'PRAGMA foreign_keys = OFF' );
+\t\ttry {
+\t\t\tif ( $this->execute_sqlite_query( 'PRAGMA foreign_keys' )->fetchColumn() ) {
+\t\t\t\treturn false;
+\t\t\t}
+\t\t\t$this->execute_sqlite_query( $delete );
+\t\t\treturn true;
+\t\t} finally {
+\t\t\tif ( $on ) {
+\t\t\t\t$this->execute_sqlite_query( 'PRAGMA foreign_keys = ON' );
+\t\t\t}
 \t\t}
 \t}
 
@@ -352,7 +455,7 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 
 
 def patch(source):
-    for old, new in [(ALTER, ALTER + IN_ALTER), (DROP, IN_DROP + PRIMARY + DROP), (REBUILD, "\t\t\t\t\t\t$this->pf_parent_rebuild( $table_name ); // pagefeather#5230\n" + REBUILD), (OFF, IN_OFF), (CHECK, IN_CHECK), (ITEMS, IN_ITEMS), (BEFORE, REAL_KEYS + METHODS + BEFORE)]:
+    for old, new in [(ALTER, ALTER + IN_ALTER), (DROP, IN_DROP + PRIMARY + DROP), (REBUILD, "\t\t\t\t\t\t$this->pf_parent_rebuild( $table_name ); // pagefeather#5230\n" + REBUILD), (OFF, IN_OFF), (CHECK, IN_CHECK), (ITEMS, IN_ITEMS), (TRUNCATE, "\t\t$this->pf_truncate( $table_name ); // pagefeather#5242\n"), (SEQUENCE, SEQUENCE.replace("name = ?", "name = ? COLLATE NOCASE")), (BEFORE, REAL_KEYS + METHODS + BEFORE)]:
         if source.count(old) != 1:
             sys.exit("patch-fk-index: anchor not found once: " + old.strip().splitlines()[0])
         source = source.replace(old, new)

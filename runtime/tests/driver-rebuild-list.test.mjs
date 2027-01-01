@@ -224,8 +224,9 @@ test('the patch stops when its text is not there', { skip }, () => {
 });
 
 test('a connection without the list sends the same statements as the unpatched driver (D1, Bunny, Deno)', { skip, timeout: 60000 }, async () => {
-	// The last three: a temporary drop reads no key of the permanent table of that name. RENAME is refused unpatched (#5188).
-	const statements = [...SETUP, ...Object.values(CHANGES).flatMap(([s]) => (s[0].startsWith('DROP TABLE') || /\bRENAME\b/.test(s[0]) ? [] : s)), SELF, SELF_ROWS, 'DROP TEMPORARY TABLE IF EXISTS s', 'DROP TEMPORARY TABLE s'];
+	// The last three: a temporary drop reads no key of the permanent table of that name. RENAME is refused unpatched (#5188),
+	// and TRUNCATE of a parent only by the patch (#5242).
+	const statements = [...SETUP, ...Object.values(CHANGES).flatMap(([s]) => (s[0].startsWith('DROP TABLE') || /\bRENAME\b|^TRUNCATE/.test(s[0]) ? [] : s)), SELF, SELF_ROWS, 'DROP TEMPORARY TABLE IF EXISTS s', 'DROP TEMPORARY TABLE s'];
 	const sent = [];
 	for (const driver of ['unpatched', 'patched']) {
 		const o = openObject(':memory:');
@@ -233,7 +234,7 @@ test('a connection without the list sends the same statements as the unpatched d
 		// The reads of the 1553 check (pagefeather#5236) come before a dropped key: they change nothing.
 		const read = /^SELECT (table_name, constraint_name, column_name, referenced_table_name|column_name, character_maximum_length|index_name, column_name, non_unique)/;
 		// And the probes of a referenced table (pagefeather#5230): the catalog, then SQLite's keys, then for a parent read, OFF, read, ON.
-		const probe = /^SELECT r\.table_name FROM .*referential_constraints.*LIMIT 1$|^SELECT m\.name, f\."table" FROM sqlite_master/;
+		const probe = /^SELECT r\.table_name FROM .*referential_constraints|^SELECT m\.name, f\."table" FROM sqlite_master/;
 		const kept = [];
 		for (let i = 0; i < r.messages.length; i++) {
 			const m = r.messages[i];
@@ -2579,3 +2580,110 @@ test('#5230 D1: the key of a table to itself that only the catalog has is not hi
 		o.close();
 	}
 });
+
+// pagefeather#5242. TRUNCATE is a DELETE in the driver. 'list' is the Durable Object, 'plain' a database that can turn
+// the keys off (Bunny, Deno), 'd1' one that cannot.
+const NO_CHECKS = 'SET FOREIGN_KEY_CHECKS = 0';
+const TRUNCATE_REFUSED = /^1701 Cannot truncate a table referenced in a foreign key constraint/;
+for (const mode of ['list', 'plain', 'd1']) {
+	const go = async (o, statements) => {
+		const r = (await run(o, statements, { mode: mode === 'list' ? 'list' : 'plain' })).results.at(-1);
+		return r.ok ? 'ok' : /\b\d{4}\b.*/.exec(r.error)?.[0] ?? r.error;
+	};
+	const ids = (o, table) => o.d.prepare(`SELECT * FROM ${table} ORDER BY 1`).all().map((r) => Object.values(r).join(':'));
+	const P = ['CREATE TABLE p (id int NOT NULL AUTO_INCREMENT PRIMARY KEY, n int)', 'INSERT INTO p (n) VALUES (1), (2)'];
+	const ch = (action) => [...P, `CREATE TABLE ch (id int, pid int, KEY k (pid), FOREIGN KEY (pid) REFERENCES p (id) ${action})`];
+	const restarts = async (o, table) => {
+		assert.equal(await go(o, [`INSERT INTO ${table} (n) VALUES (7)`]), 'ok');
+		assert.deepEqual(o.d.prepare(`SELECT id FROM ${table}`).all().map((r) => Number(r.id)), [1]);
+	};
+	for (const action of ['ON DELETE CASCADE', 'ON DELETE SET NULL', '']) {
+		const label = `#5242 ${mode} ${action || 'no action'}`;
+		test(`${label}: a table that another table points to`, { skip }, async () => {
+			for (const rows of [['INSERT INTO ch VALUES (1, 1)'], []]) {
+				const o = await needed(mode, [...ch(action), ...rows]);
+				const before = everything(o);
+				for (const statements of [['TRUNCATE TABLE p'], ['TRUNCATE P'], [NO_CHECKS, 'SET FOREIGN_KEY_CHECKS = 1', 'TRUNCATE TABLE p'], ['BEGIN', 'TRUNCATE TABLE p']]) {
+					assert.match(await go(o, statements), TRUNCATE_REFUSED, statements.join('; '));
+					assert.deepEqual(everything(o), before, statements.join('; '));
+				}
+				o.close();
+			}
+		});
+		test(`${label}: FOREIGN_KEY_CHECKS = 0`, { skip }, async () => {
+			for (const name of ['p', 'P']) {
+				const empty = await needed(mode, ch(action));
+				assert.equal(await go(empty, [NO_CHECKS, `TRUNCATE TABLE ${name}`]), 'ok');
+				assert.deepEqual(ids(empty, 'p'), []);
+				await restarts(empty, 'p');
+				empty.close();
+				const o = await needed(mode, [...ch(action), 'INSERT INTO ch VALUES (1, 1)']);
+				const before = everything(o);
+				const got = await go(o, [NO_CHECKS, `TRUNCATE TABLE ${name}`]);
+				if (mode === 'd1') {
+					assert.match(got, TRUNCATE_REFUSED);
+					assert.deepEqual(everything(o), before);
+				} else {
+					assert.equal(got, 'ok');
+					assert.deepEqual([ids(o, 'p'), ids(o, 'ch'), foreignKeys(o)], [[], ['1:1'], 1]);
+					await restarts(o, 'p');
+				}
+				o.close();
+			}
+		});
+		test(`${label}: a key of the table to itself, and no key`, { skip }, async () => {
+			const o = await needed(mode, [
+				`CREATE TABLE s (id int NOT NULL AUTO_INCREMENT PRIMARY KEY, n int, up int, KEY u (up), FOREIGN KEY (up) REFERENCES s (id) ${action})`,
+				'INSERT INTO s (n, up) VALUES (1, NULL)', 'INSERT INTO s (n, up) VALUES (2, 1)',
+				'CREATE TABLE free (id int NOT NULL AUTO_INCREMENT PRIMARY KEY, n int)', 'INSERT INTO free (n) VALUES (1), (2)',
+			]);
+			// D1 cannot turn the keys off: without an action, rows that point to each other stop the DELETE, as before #5242.
+			const held = mode === 'd1' && action === '';
+			if (held) {
+				const before = ids(o, 's');
+				assert.match(await go(o, ['TRUNCATE TABLE s']), /FOREIGN KEY constraint failed/);
+				assert.deepEqual(ids(o, 's'), before);
+			}
+			for (const table of held ? ['free'] : ['s', 'free']) {
+				assert.equal(await go(o, [`TRUNCATE TABLE ${table}`]), 'ok', table);
+				assert.deepEqual(ids(o, table), []);
+				await restarts(o, table);
+				assert.equal(await go(o, [`TRUNCATE TABLE ${table.toUpperCase()}`]), 'ok', table);
+				await restarts(o, table);
+			}
+			o.close();
+		});
+	}
+	test(`#5242 ${mode}: a key that only SQLite has counts, and an empty copy does not`, { skip }, async () => {
+		const o = await needed(mode, P);
+		o.d.exec('CREATE TABLE _wp_sqlite_tmp_left (pid int REFERENCES p (id) ON DELETE CASCADE)');
+		assert.equal(await go(o, ['TRUNCATE TABLE p']), 'ok');
+		o.d.exec('INSERT INTO p (id, n) VALUES (1, 1); INSERT INTO _wp_sqlite_tmp_left VALUES (1)');
+		assert.match(await go(o, ['TRUNCATE TABLE p']), /^1701 .*a copy of an earlier, stopped table change \(_wp_sqlite_tmp_left\) points to p/);
+		o.d.exec('DROP TABLE _wp_sqlite_tmp_left; CREATE TABLE ch (pid int REFERENCES p (id) ON DELETE CASCADE)');
+		assert.match(await go(o, ['TRUNCATE TABLE p']), /^1701 .*a foreign key of ch points to p/);
+		assert.deepEqual(ids(o, 'p'), ['1:1']);
+		o.close();
+	});
+	test(`#5242 ${mode}: FOREIGN_KEY_CHECKS = 0 after a write of the same request`, { skip }, async () => {
+		const o = await needed(mode, ch('ON DELETE CASCADE'));
+		const got = await go(o, [NO_CHECKS, 'INSERT INTO ch VALUES (1, 1)', 'TRUNCATE TABLE p']);
+		if (mode === 'd1') assert.match(got, TRUNCATE_REFUSED);
+		else assert.deepEqual([got, ids(o, 'p'), ids(o, 'ch'), foreignKeys(o)], ['ok', [], ['1:1'], 1]);
+		o.close();
+	});
+	test(`#5242 ${mode}: FOREIGN_KEY_CHECKS = 0 in a transaction`, { skip }, async () => {
+		const o = await needed(mode, [...ch('ON DELETE CASCADE'), 'INSERT INTO ch VALUES (1, 1)']);
+		const before = everything(o);
+		const got = await go(o, [NO_CHECKS, 'BEGIN', 'TRUNCATE TABLE p']);
+		if (mode === 'd1') {
+			assert.match(got, TRUNCATE_REFUSED);
+			assert.deepEqual(everything(o), before);
+		} else {
+			// BEGIN is local on these connections, so the database holds no transaction and the keys turn off.
+			assert.deepEqual([got, ids(o, 'p'), ids(o, 'ch')], ['ok', [], ['1:1']]);
+		}
+		assert.equal(foreignKeys(o), 1);
+		o.close();
+	});
+}
