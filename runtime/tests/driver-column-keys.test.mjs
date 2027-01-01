@@ -429,6 +429,38 @@ for (const mode of ['list', 'plain']) {
 			assert.ok(a[0].includes(entry), String(a[0]));
 		}
 	});
+
+	test(`the key columns are read from statistics, so MODIFY and CHANGE do not lose them (${mode})`, { skip }, async () => {
+		const wide = 'CREATE TABLE p (id int NOT NULL AUTO_INCREMENT, st int NOT NULL, PRIMARY KEY (id, st))';
+		const change = 'ALTER TABLE p CHANGE COLUMN id id bigint(20) unsigned NOT NULL AUTO_INCREMENT';
+		// By the driver with the patch, and a table whose catalog row is wrong already.
+		ok(await run(mode, [change, 'ALTER TABLE p ADD COLUMN z int'], 'patched', await seeded(mode, [wide, 'INSERT INTO p (st) VALUES (1), (1)'])));
+		ok(await run(mode, ['ALTER TABLE p ADD COLUMN z int'], 'patched', await seeded(mode, [wide, 'INSERT INTO p (st) VALUES (1), (1)', change])));
+		const two = 'CREATE TABLE p (a int NOT NULL, b int NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (a, b), UNIQUE KEY n (n))';
+		const a = await run(mode, ['ALTER TABLE p CHANGE b c int NOT NULL', 'ALTER TABLE p DROP COLUMN n', INDEXES], 'patched', await seeded(mode, [two, 'INSERT INTO p (a, b) VALUES (1, 1), (1, 2)']));
+		ok(a);
+		assert.deepEqual(indexes(a[2]), ['+PRIMARY a', '+PRIMARY c']);
+		// A key of one column, after a MODIFY emptied the key mark.
+		const o = await seeded(mode, ['CREATE TABLE p (s varchar(10) NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (s), UNIQUE KEY n (n))', "INSERT INTO p (s) VALUES ('1'), ('01')"]);
+		ok(await run(mode, ['ALTER TABLE p MODIFY s varchar(30) NOT NULL'], 'patched', o));
+		const before = dump(o);
+		const b = await run(mode, ['ALTER TABLE p MODIFY s int NOT NULL'], 'patched', o);
+		assert.match(b[0], /1062 Duplicate entry '1' for/);
+		assert.deepEqual(dump(o), before);
+	});
+
+	test(`a number key compares what the copy writes, not what CAST gives (${mode})`, { skip }, async () => {
+		for (const type of ['int', 'double']) {
+			const o = await seeded(mode, ['CREATE TABLE p (s varchar(10) NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (s), UNIQUE KEY n (n))', "INSERT INTO p (s) VALUES ('1'), ('1e3')"]);
+			const a = await run(mode, [`ALTER TABLE p MODIFY s ${type} NOT NULL`, 'SELECT s + 0 FROM p ORDER BY n'], 'patched', o);
+			ok(a);
+			assert.deepEqual(a[1].map((r) => Number(r[0])), [1, 1000], type);
+		}
+	});
+
+	test(`a DROP CONSTRAINT of a check does not set off the UNIQUE rule (${mode})`, { skip }, async () => {
+		ok(await run(mode, ['CREATE TABLE p (v int, x int, CONSTRAINT c CHECK (x > 0))', 'ALTER TABLE p DROP CONSTRAINT c, MODIFY v int UNIQUE, CHANGE x y int']));
+	});
 }
 
 test('the control: without the patch, UNIQUE KEY is read as a primary key', { skip }, async () => {

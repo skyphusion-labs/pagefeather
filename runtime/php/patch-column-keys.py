@@ -56,16 +56,19 @@ HELPERS = """\t/**
 \t\treturn (string) $this->get_column_charset_and_collation( $node, $data_type )[1];
 \t}
 
+\t/** The lower case names of the keys of a table. A DROP CONSTRAINT can name a foreign key or a check instead. */
+\tprivate function pf_index_names( bool $table_is_temporary, string $table_name ): array {
+\t\t$names = $this->connection->query(
+\t\t\t'SELECT DISTINCT index_name FROM ' . $this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, 'statistics' ) ) . '
+\t\t\tWHERE table_schema = ? AND table_name = ?',
+\t\t\tarray( self::SAVED_DATABASE_NAME, $table_name )
+\t\t)->fetchAll( PDO::FETCH_COLUMN );
+\t\treturn array_map( 'strtolower', $names );
+\t}
+
 \t/** $name, or $name_2 and so on: a free key name, and never PRIMARY. */
 \tprivate function pf_free_index_name( string $table_name, string $name ): string {
-\t\t$taken   = array_map(
-\t\t\t'strtolower',
-\t\t\t$this->connection->query(
-\t\t\t\t'SELECT DISTINCT index_name FROM ' . $this->connection->quote_identifier( $this->get_table_name( $this->temporary_table_exists( $table_name ), 'statistics' ) ) . '
-\t\t\t\tWHERE table_schema = ? AND table_name = ?',
-\t\t\t\tarray( self::SAVED_DATABASE_NAME, $table_name )
-\t\t\t)->fetchAll( PDO::FETCH_COLUMN )
-\t\t);
+\t\t$taken   = $this->pf_index_names( $this->temporary_table_exists( $table_name ), $table_name );
 \t\t$taken[] = 'primary';
 \t\t$free    = $name;
 \t\tfor ( $i = 2; in_array( strtolower( $free ), $taken, true ); ++$i ) {
@@ -90,7 +93,7 @@ HELPERS = """\t/**
 \t */
 \tprivate function pf_check_unique_drop( bool $table_is_temporary, string $table_name, array $actions ): void {
 \t\t// With a column that leaves or gets a new name, the keys of the catalog no longer say what is left.
-\t\tif ( $this->pf_dropped_keys( $actions ) && $this->pf_has_unique_attribute( $actions ) && $this->pf_drops_or_renames_column( $actions ) ) {
+\t\tif ( array_intersect( $this->pf_dropped_keys( $actions ), $this->pf_index_names( $table_is_temporary, $table_name ) ) && $this->pf_has_unique_attribute( $actions ) && $this->pf_drops_or_renames_column( $actions ) ) {
 \t\t\tthrow WP_SQLite_Information_Schema_Exception::unique_key_with_column_change();
 \t\t}
 \t\tforeach ( $actions as $at => $action ) {
@@ -171,16 +174,21 @@ HELPERS = """\t/**
 \t\t}
 \t}
 
-\t/**
-\t * 1 when the table has a primary key and this ALTER TABLE does not drop it, else 0.
-\t */
-\tprivate function pf_kept_primary_key( bool $table_is_temporary, string $table_name, array $actions ): int {
+\t/** The lower case names of the primary key columns. COLUMN_KEY is empty after MODIFY and CHANGE (pagefeather#5263). */
+\tpublic function pf_primary_columns( bool $table_is_temporary, string $table_name ): array {
 \t\t$columns = $this->connection->query(
 \t\t\t'SELECT column_name FROM ' . $this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, 'statistics' ) ) . "
 \t\t\tWHERE table_schema = ? AND table_name = ? AND index_name = 'PRIMARY' COLLATE BINARY",
 \t\t\tarray( self::SAVED_DATABASE_NAME, $table_name )
 \t\t)->fetchAll( PDO::FETCH_COLUMN );
-\t\t$left    = array_map( 'strtolower', $columns );
+\t\treturn array_map( 'strtolower', $columns );
+\t}
+
+\t/**
+\t * 1 when the table has a primary key and this ALTER TABLE does not drop it, else 0.
+\t */
+\tprivate function pf_kept_primary_key( bool $table_is_temporary, string $table_name, array $actions ): int {
+\t\t$left = $this->pf_primary_columns( $table_is_temporary, $table_name );
 \t\tforeach ( $actions as $action ) {
 \t\t\tif ( WP_MySQL_Lexer::DROP_SYMBOL !== $action->get_first_child_token()->id ) {
 \t\t\t\tcontinue;
@@ -210,13 +218,20 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t\treturn $this->quote_sqlite_identifier( $column ) . ( preg_match( '/_(bin|cs)$/i', (string) $collation ) ? ' COLLATE BINARY' : '' );
 \t}
 
-\t/** A key column as the rebuild writes it: cast to the new type, and compared with the new collation. */
+\t/** A key column as the rebuild writes it: with the affinity of the new type, and compared with the new collation. */
 \tprivate function pf_written_value( string $column, string $type, ?string $collation ): string {
 \t\t$sqlite = self::DATA_TYPE_STRING_MAP[ strtolower( $type ) ] ?? null;
 \t\tif ( null === $sqlite ) {
 \t\t\treturn $this->pf_key_part( $column, $collation );
 \t\t}
-\t\t$value = 'CAST(' . $this->quote_sqlite_identifier( $column ) . " AS $sqlite)";
+\t\t$old   = $this->quote_sqlite_identifier( $column );
+\t\t$value = "CAST($old AS $sqlite)";
+\t\t// A number column converts only a text that is a number as a whole ('1e3' is 1000, '1a' stays text). A
+\t\t// comparison with a number converts the same way.
+\t\tif ( 'INTEGER' === $sqlite || 'REAL' === $sqlite ) {
+\t\t\t$number = "CAST($old AS NUMERIC)";
+\t\t\t$value  = "CASE WHEN $number = $old THEN " . ( 'REAL' === $sqlite ? $value : $number ) . " ELSE $old END";
+\t\t}
 \t\tif ( 'TEXT' === $sqlite ) {
 \t\t\t$value .= preg_match( '/_(bin|cs)$/i', (string) $collation ) ? ' COLLATE BINARY' : ' COLLATE NOCASE';
 \t\t}
@@ -258,9 +273,9 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 
 \t/**
 \t * The same columns for the table that an ALTER TABLE makes, read from the statement, or null when that table has no
-\t * such index. $columns are the catalog rows from before the statement, so this needs no read of its own.
+\t * such index. $columns are the catalog rows from before the statement, and $old_key the primary key columns.
 \t */
-\tprivate function pf_alter_primary_parts( array $columns, WP_Parser_Node $node ): ?array {
+\tprivate function pf_alter_primary_parts( array $columns, array $old_key, WP_Parser_Node $node ): ?array {
 \t\t$name = function ( $of ) {
 \t\t\treturn strtolower( $this->unquote_sqlite_identifier( $this->translate( $of ) ) );
 \t\t};
@@ -279,7 +294,7 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t\tforeach ( $columns as $column ) {
 \t\t\t$after[ $column['COLUMN_NAME_LOWERCASE'] ] = array(
 \t\t\t\t'old'       => $column['COLUMN_NAME'],
-\t\t\t\t'key'       => 'PRI' === $column['COLUMN_KEY'],
+\t\t\t\t'key'       => in_array( $column['COLUMN_NAME_LOWERCASE'], $old_key, true ),
 \t\t\t\t'new_key'   => false,
 \t\t\t\t'auto'      => str_contains( $column['EXTRA'], 'auto_increment' ),
 \t\t\t\t'collation' => $column['COLLATION_NAME'],
@@ -349,16 +364,12 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t\t// Is the primary key an index of its own now? Then rows can hold it two times, and a rebuild that puts it in the
 \t\t// table again fails too.
 \t\t$old_auto = array();
-\t\t$old_key  = array();
 \t\tforeach ( $columns as $column ) {
 \t\t\tif ( str_contains( $column['EXTRA'], 'auto_increment' ) ) {
 \t\t\t\t$old_auto[] = $column['COLUMN_NAME_LOWERCASE'];
 \t\t\t}
-\t\t\tif ( 'PRI' === $column['COLUMN_KEY'] ) {
-\t\t\t\t$old_key[] = $column['COLUMN_NAME_LOWERCASE'];
-\t\t\t}
 \t\t}
-\t\t$had_own  = $old_auto && $old_key && $old_auto !== $old_key;
+\t\t$had_own  = $old_auto && $old_key && ( 1 !== count( $old_key ) || $old_auto !== array_values( $old_key ) );
 \t\t$gets_own = null !== $auto && array( $auto ) !== array_keys( $parts );
 \t\t// No such index; or a new AUTO_INCREMENT column is in the key, and it numbers the rows.
 \t\tif ( ! $parts || ( ! $had_own && ! $gets_own ) || ( null !== $auto && isset( $parts[ $auto ] ) && null === $parts[ $auto ]['old'] ) ) {
@@ -506,11 +517,11 @@ PATCHES = {
         ),
         (
             "\t\t\t\t\tLOWER(COLUMN_NAME) AS COLUMN_NAME_LOWERCASE\n",
-            "\t\t\t\t\tLOWER(COLUMN_NAME) AS COLUMN_NAME_LOWERCASE,\n\t\t\t\t\tCOLUMN_KEY, EXTRA, COLLATION_NAME, DATA_TYPE\n",
+            "\t\t\t\t\tLOWER(COLUMN_NAME) AS COLUMN_NAME_LOWERCASE,\n\t\t\t\t\tEXTRA, COLLATION_NAME, DATA_TYPE\n",
         ),
         (
             "\t\t\t$this->pf_keep( array( $table_name ) );\n\t\t\t$this->information_schema_builder->record_alter_table( $node );\n",
-            "\t\t\t$pf_parts = $this->pf_alter_primary_parts( $column_names, $node ); " + MARK + "\n"
+            "\t\t\t$pf_parts = $this->pf_alter_primary_parts( $column_names, $this->information_schema_builder->pf_primary_columns( $table_is_temporary, $table_name ), $node ); " + MARK + "\n"
             "\t\t\tif ( null !== $pf_parts ) {\n"
             "\t\t\t\t$this->pf_require_primary_rows( $table_name, $pf_parts );\n"
             "\t\t\t}\n"
