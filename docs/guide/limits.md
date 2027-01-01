@@ -774,7 +774,14 @@ A table made before this repair keeps the keys that were recorded. Nothing chang
 - If a `SERIAL` column has no key, add it with `ALTER TABLE t ADD UNIQUE KEY id (id)`.
 - A table with a one-column primary key, and an `AUTO_INCREMENT` column that is a different column, can hold the same primary key two times. The next `ALTER TABLE` makes the key and fails if it finds such rows. Remove them first.
 
-A second unique key on the same column from a column definition is still refused (MySQL adds it under the name `v_2`). This also refuses `MODIFY v int UNIQUE` on a column that is unique now, with or without `DROP INDEX v` in the same statement. `SERIAL DEFAULT VALUE` is refused.
+On a database that holds such rows, `ALTER TABLE`, `RENAME TABLE`, `OPTIMIZE TABLE` and `REPAIR TABLE` answer error 1062 before they change something. `OPTIMIZE` and `REPAIR` give the error in their result rows.
+
+Differences from MySQL:
+
+- `MODIFY` or `CHANGE` with `UNIQUE` or `SERIAL` adds no key to a column that has a one-column unique key. MySQL adds a second key (`id_2`). The rows that the table accepts are the same.
+- `MODIFY v int UNIQUE, DROP INDEX v` is refused, because it would leave no key. Write `DROP INDEX v, MODIFY v int UNIQUE`.
+- A column that is `PRIMARY KEY` and also `UNIQUE` or `SERIAL` stores only the primary key.
+- `SERIAL DEFAULT VALUE` is refused.
 
 ## A lost write on the built-in database is a whole request (#3177)
 

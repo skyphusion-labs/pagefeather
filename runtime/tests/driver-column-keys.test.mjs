@@ -36,12 +36,13 @@ before(() => {
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
-// A database with the object's sql.exec and storage shapes: a transaction opens at the first write and ends at sync().
-function openObject() {
+// A database with the object's sql.exec and storage shapes. In list mode a transaction opens at the first write and ends at
+// sync(). In plain mode each statement commits by itself, as on D1: a held transaction would hide what a failed rebuild leaves.
+function openObject(each) {
 	const d = new DatabaseSync(':memory:', { limits: { sqlLength: 100000 } });
 	const commit = () => { if (d.isTransaction) d.exec('COMMIT'); };
 	const exec = (sql, ...params) => {
-		if (!/^\s*(SELECT|PRAGMA)\b/i.test(sql) && !d.isTransaction) d.exec('BEGIN');
+		if (!each && !/^\s*(SELECT|PRAGMA)\b/i.test(sql) && !d.isTransaction) d.exec('BEGIN');
 		const st = d.prepare(sql);
 		const cols = st.columns().map((c) => c.name);
 		let rows = [];
@@ -52,22 +53,23 @@ function openObject() {
 	const storage = {
 		async sync() { commit(); },
 		transactionSync(fn) {
+			const own = each && !d.isTransaction;
 			if (!d.isTransaction) d.exec('BEGIN');
 			d.exec('SAVEPOINT ts');
-			try { const r = fn(); d.exec('RELEASE ts'); return r; } catch (e) { d.exec('ROLLBACK TO ts'); d.exec('RELEASE ts'); throw e; }
+			try { const r = fn(); d.exec('RELEASE ts'); return r; } catch (e) { d.exec('ROLLBACK TO ts'); d.exec('RELEASE ts'); throw e; } finally { if (own) commit(); }
 		},
 	};
 	resettable(storage, () => assert.fail('the object was reset'));
 	return { d, storage, db: { exec, databaseSize: 4096 } };
 }
 
-// The statements in one PHP run on a new database. One answer for each statement: its rows, or the error text.
-async function run(mode, statements, driver = 'patched') {
-	const o = openObject();
+// The statements in one PHP run, on a new database or on o. One answer for each statement: its rows, or the error text.
+async function run(mode, statements, driver = 'patched', o = openObject(mode === 'plain')) {
 	const dbState = createDbState();
 	Object.assign(dbState, { sqlDb: o.db, sqlStorage: o.storage, undoLog: null });
 	const state = { runEpoch: 0, dbState, undo: () => null, fault: createFaultState(), stats: { calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0, dbTables: {} }, ENV: {}, phpLock: { progress() {} }, mailState: {}, noteFailure() {} };
-	const php = spawn('php', [here('./driver-rebuild-list.php'), drivers[driver], mode, JSON.stringify(statements), ''], { stdio: ['pipe', 'pipe', 'pipe'] });
+	const env = { ...process.env, PF_TEST_ERROR_INFO: '1' };
+	const php = spawn('php', [here('./driver-rebuild-list.php'), drivers[driver], mode, JSON.stringify(statements), ''], { stdio: ['pipe', 'pipe', 'pipe'], env });
 	let err = '';
 	php.stderr.on('data', (c) => { err += c; });
 	php.stdin.on('error', () => {});
@@ -81,8 +83,31 @@ async function run(mode, statements, driver = 'patched') {
 	assert.equal(await closed, 0, err);
 	assert.doesNotMatch(err, /(Warning|Notice|Deprecated): /, 'PHP said nothing');
 	assert.equal(results.length, statements.length, err);
+	run.info = results.map((r) => r.info);
 	return results.map((r) => (r.ok ? r.rows : r.error));
 }
+
+// A database with rows that the driver without this patch made, in an own PHP run.
+async function seeded(mode, statements) {
+	const o = openObject(mode === 'plain');
+	ok(await run(mode, statements, 'without', o));
+	return o;
+}
+// The tables and indexes of SQLite, and the catalog.
+const dump = (o) => ['sqlite_master', ...['columns', 'statistics', 'table_constraints'].map((t) => '_wp_sqlite_mysql_information_schema_' + t)]
+	.map((t) => JSON.stringify(o.d.prepare(`SELECT * FROM ${t}`).all()));
+// The SQL that reaches the database.
+function record(o) {
+	const seen = [];
+	const { exec } = o.db;
+	o.db.exec = (sql, ...params) => { seen.push(sql); return exec(sql, ...params); };
+	return seen;
+}
+const READ = /HAVING COUNT\(\*\) > 1|LIMIT 1 OFFSET 1/;
+// A primary key on a and an AUTO_INCREMENT column n. The driver without the patch lets a row take a key two times.
+const LOST = 'CREATE TABLE p (a int NOT NULL, n int NOT NULL AUTO_INCREMENT, e varchar(20), PRIMARY KEY (a), UNIQUE KEY n (n), UNIQUE KEY e (e, n))';
+const TWICE = "INSERT INTO p (a, e) VALUES (1, 'x'), (1, 'y'), (2, 'z')";
+const ER_1062 = /1062 Duplicate entry '1' for key 'PRIMARY'/;
 
 // "index column sub_part", with a "+" before a unique index, in the order of SHOW INDEX.
 const INDEXES = 'SHOW INDEX FROM p';
@@ -178,6 +203,153 @@ for (const mode of ['list', 'plain']) {
 			assert.match(a[3], DUPLICATE, change);
 			assert.deepEqual(a[4], [['1', '1']], change);
 		}
+	});
+
+	test(`rows that take the primary key two times answer 1062 and change nothing (${mode})`, { skip }, async () => {
+		for (const change of [
+			'ALTER TABLE p ADD z int',
+			'ALTER TABLE p MODIFY e varchar(30)',
+			'ALTER TABLE p CHANGE a aa int NOT NULL',
+			'ALTER TABLE p DROP COLUMN e',
+			"ALTER TABLE p ALTER e SET DEFAULT 'q'",
+			'ALTER TABLE p CONVERT TO CHARACTER SET utf8mb4',
+			'ALTER TABLE p ADD KEY k (e)',
+			'ALTER TABLE p RENAME TO r',
+			'RENAME TABLE p TO r',
+			'OPTIMIZE TABLE p',
+			'REPAIR TABLE p',
+		]) {
+			const o = await seeded(mode, [LOST, TWICE]);
+			const before = dump(o);
+			const a = await run(mode, [change], 'patched', o);
+			assert.match(JSON.stringify(a[0]), ER_1062, change);
+			assert.deepEqual(dump(o), before, change);
+			const table = / TO r$/.test(change) ? 'r' : 'p';
+			const b = await run(mode, ["DELETE FROM p WHERE e = 'y'", change, `SHOW INDEX FROM ${table}`], 'patched', o);
+			assert.doesNotMatch(JSON.stringify(b), /1062|Error|UNIQUE constraint/, change);
+			assert.ok(indexes(b[2]).some((i) => i.startsWith('+PRIMARY ')), change);
+		}
+	});
+
+	test(`a statement that adds the primary key or the AUTO_INCREMENT reads the rows first (${mode})`, { skip }, async () => {
+		for (const [create, change] of [
+			['CREATE TABLE p (a int NOT NULL, b int NOT NULL)', 'ALTER TABLE p ADD n int NOT NULL AUTO_INCREMENT UNIQUE, ADD PRIMARY KEY (a)'],
+			['CREATE TABLE p (a int NOT NULL, b int NOT NULL)', 'ALTER TABLE p MODIFY b int NOT NULL AUTO_INCREMENT, ADD UNIQUE KEY (b), ADD PRIMARY KEY (a)'],
+			['CREATE TABLE p (a int NOT NULL, b int NOT NULL, PRIMARY KEY (b))', 'ALTER TABLE p DROP PRIMARY KEY, ADD n int AUTO_INCREMENT UNIQUE, ADD PRIMARY KEY (a)'],
+		]) {
+			const o = await seeded(mode, [create, 'INSERT INTO p VALUES (1, 1), (1, 2)']);
+			const before = dump(o);
+			const a = await run(mode, [change], 'patched', o);
+			assert.match(a[0], ER_1062, change);
+			assert.deepEqual(dump(o), before, change);
+		}
+		// A composite key: one column of it leaves, or the key is a prefix.
+		let o = await seeded(mode, ['CREATE TABLE p (a int NOT NULL, b int NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (a, b), UNIQUE KEY n (n))', 'INSERT INTO p (a, b) VALUES (1, 1), (1, 2)']);
+		let before = dump(o);
+		let a = await run(mode, ['ALTER TABLE p DROP b'], 'patched', o);
+		assert.match(a[0], ER_1062);
+		assert.deepEqual(dump(o), before);
+		ok(await run(mode, ['ALTER TABLE p ADD w int', 'OPTIMIZE TABLE p'], 'patched', o));
+		o = await seeded(mode, ['CREATE TABLE p (s varchar(10) NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (s(3)), UNIQUE KEY n (n))', "INSERT INTO p (s) VALUES ('abcd'), ('abce')"]);
+		ok(await run(mode, ['ALTER TABLE p ADD w int', 'RENAME TABLE p TO r'], 'patched', o));
+		// No row, and a key that the statement drops.
+		o = await seeded(mode, [LOST]);
+		ok(await run(mode, ['ALTER TABLE p ADD z int', 'OPTIMIZE TABLE p', 'RENAME TABLE p TO r'], 'patched', o));
+		for (const change of ['ALTER TABLE p DROP a', 'ALTER TABLE p DROP PRIMARY KEY', 'ALTER TABLE p DROP PRIMARY KEY, ADD PRIMARY KEY (n)']) {
+			ok(await run(mode, [change], 'patched', await seeded(mode, [LOST, TWICE])));
+		}
+	});
+
+	test(`only such a table is read, and its primary index is made last (${mode})`, { skip }, async () => {
+		const changes = ['ALTER TABLE p ADD w int', 'ALTER TABLE p MODIFY w bigint', 'OPTIMIZE TABLE p', 'RENAME TABLE p TO r'];
+		for (const create of ['CREATE TABLE p (a int NOT NULL, PRIMARY KEY (a))', 'CREATE TABLE p (a int NOT NULL AUTO_INCREMENT, PRIMARY KEY (a))', 'CREATE TABLE p (a int AUTO_INCREMENT, UNIQUE KEY (a))']) {
+			const o = await seeded(mode, [create]);
+			const seen = record(o);
+			ok(await run(mode, changes, 'patched', o));
+			assert.deepEqual(seen.filter((sql) => READ.test(sql)), [], create);
+		}
+		const o = await seeded(mode, [LOST]);
+		const seen = record(o);
+		for (const change of changes) {
+			seen.length = 0;
+			ok(await run(mode, [change], 'patched', o));
+			assert.equal(seen.filter((sql) => READ.test(sql)).length, 1, change);
+			const made = seen.join('\n').match(/CREATE (UNIQUE )?INDEX [^\n]+/g);
+			assert.match(made.at(-1), /primary/, change);
+		}
+	});
+
+	test(`the primary key of a _bin column keeps letter case (${mode})`, { skip }, async () => {
+		const a = await run(mode, [
+			'CREATE TABLE p (s varchar(20) COLLATE utf8mb4_bin NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (s), UNIQUE KEY n (n))',
+			"INSERT INTO p (s) VALUES ('abc')",
+			"REPLACE INTO p (s) VALUES ('ABC')",
+			'ALTER TABLE p ADD w int',
+			'OPTIMIZE TABLE p',
+			'RENAME TABLE p TO r',
+			"REPLACE INTO r (s) VALUES ('Abc')",
+			'SELECT s FROM r ORDER BY n',
+		]);
+		assert.deepEqual(a.at(-1), [['abc'], ['ABC'], ['Abc']]);
+		// A MODIFY to _bin, on rows that differ in letter case only.
+		const o = await seeded(mode, ['CREATE TABLE p (s varchar(20) COLLATE utf8mb4_bin NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (s), UNIQUE KEY n (n))', "INSERT INTO p (s) VALUES ('abc'), ('ABC')"]);
+		ok(await run(mode, ['ALTER TABLE p ADD w int', 'OPTIMIZE TABLE p'], 'patched', o));
+		const b = await run(mode, ['ALTER TABLE p MODIFY s varchar(20) NOT NULL'], 'patched', o);
+		assert.match(b[0], /1062 Duplicate entry/);
+	});
+
+	test(`MODIFY and CHANGE add no second unique key to a column (${mode})`, { skip }, async () => {
+		const create = 'CREATE TABLE p (id int NOT NULL, v int, PRIMARY KEY (id), UNIQUE KEY v (v))';
+		for (const [change, key] of [
+			['ALTER TABLE p MODIFY v int UNIQUE', '+v v'],
+			['ALTER TABLE p CHANGE v w int UNIQUE KEY', '+v w'],
+			['ALTER TABLE p DROP INDEX v, MODIFY v int UNIQUE', '+v v'],
+		]) {
+			const a = await run(mode, [create, change, change.includes(' w ') ? 'SELECT 1' : change, INDEXES]);
+			ok(a);
+			assert.deepEqual(indexes(a[3]), ['+PRIMARY id', key], change);
+		}
+		for (const change of ['ALTER TABLE p MODIFY v int UNIQUE, DROP INDEX v', 'ALTER TABLE p CHANGE v w int UNIQUE, DROP KEY V, ADD z int']) {
+			const a = await run(mode, [create, INDEXES, COLUMNS, change, INDEXES, COLUMNS]);
+			assert.match(a[3], /1235 .*put the DROP INDEX first/, change);
+			assert.deepEqual([a[4], a[5]], [a[1], a[2]], change);
+		}
+		const a = await run(mode, ['CREATE TABLE p (id SERIAL)', 'ALTER TABLE p CHANGE id id SERIAL', 'ALTER TABLE p MODIFY id SERIAL', INDEXES]);
+		ok(a);
+		assert.deepEqual(indexes(a[3]), ['+id id']);
+	});
+
+	test(`an automatic key name is a free one, and never PRIMARY (${mode})`, { skip }, async () => {
+		for (const [statements, names] of [
+			[['CREATE TABLE p (w int, x int, UNIQUE KEY x (w))', 'ALTER TABLE p MODIFY x int UNIQUE'], ['+x w', '+x_2 x']],
+			[['CREATE TABLE p (w int, UNIQUE KEY x (w))', 'ALTER TABLE p ADD x SERIAL'], ['+x w', '+x_2 x']],
+			[['CREATE TABLE p (`primary` int UNIQUE)', 'ALTER TABLE p ADD q varchar(5) UNIQUE', 'ALTER TABLE p ADD UNIQUE KEY (`primary`)'], ['+primary_2 primary', '+primary_3 primary', '+q q']],
+			[['CREATE TABLE p (`PRIMARY` int, KEY (`PRIMARY`))'], ['PRIMARY_2 PRIMARY']],
+			[['CREATE TABLE p (x int)', 'ALTER TABLE p ADD `Primary` int UNIQUE'], ['+Primary_2 Primary']],
+		]) {
+			const a = await run(mode, [...statements, INDEXES]);
+			ok(a);
+			assert.deepEqual(indexes(a.at(-1)).sort(), names, statements.join('; '));
+		}
+	});
+
+	test(`more on the keys of a column definition (${mode})`, { skip }, async () => {
+		let a = await run(mode, ['CREATE TABLE p (id int KEY)', "SELECT constraint_type, constraint_name FROM information_schema.table_constraints WHERE table_name = 'p'"]);
+		assert.deepEqual(a[1], [['PRIMARY KEY', 'PRIMARY']]);
+		for (const change of ['ALTER TABLE p DROP INDEX `PRIMARY`, ADD PRIMARY KEY (v)', 'ALTER TABLE p DROP ID, ADD w int PRIMARY KEY']) {
+			ok(await run(mode, [PK, change]));
+		}
+		a = await run(mode, ['CREATE TABLE p (a int, b int, PRIMARY KEY (a, b))', 'ALTER TABLE p DROP a, ADD w int PRIMARY KEY']);
+		assert.match(a[1], /1068 /);
+		a = await run(mode, [PK, 'ALTER TABLE p ADD w int PRIMARY KEY']);
+		assert.deepEqual(run.info[1], ['42000', ['42000', 1068, 'Multiple primary key defined']]);
+		// D1 and the Durable Object refuse a temporary table. The dump import makes them, on PDO SQLite.
+		a = await run('native', ['CREATE TEMPORARY TABLE p (id int KEY, v int)', 'ALTER TABLE p ADD w int PRIMARY KEY']);
+		assert.match(a[1], /1068 /);
+		a = await run(mode, [PK, 'ALTER TABLE p ADD w int NOT NULL DEFAULT 0 UNIQUE KEY', INDEXES]);
+		assert.equal(a[2].at(-1)[9], '');
+		a = await run(mode, ['CREATE TABLE p (t text, KEY t (t(65535)))', INDEXES]);
+		assert.deepEqual(indexes(a[1]), ['t t 65535']);
 	});
 
 	test(`a prefix that is the whole column is stored as no prefix (${mode})`, { skip }, async () => {

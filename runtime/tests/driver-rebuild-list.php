@@ -51,6 +51,9 @@ function pf_test_statement( $sql, $tag = '@result ' ) {
 			throw $e;
 		}
 		$result = array( 'ok' => false, 'error' => $e->getMessage() );
+		if ( getenv( 'PF_TEST_ERROR_INFO' ) && $e instanceof PDOException ) {
+			$result['info'] = array( $e->getCode(), $e->errorInfo );
+		}
 	}
 	fwrite( STDOUT, $tag . json_encode( $result ) . "\n" );
 }
