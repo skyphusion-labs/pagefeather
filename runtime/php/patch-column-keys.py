@@ -257,6 +257,11 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t\treturn $value;
 \t}
 
+\t/** The lower case names of the columns that the SQLite table has now. */
+\tprivate function pf_real_columns( string $table ): array {
+\t\treturn array_map( 'strtolower', $this->execute_sqlite_query( 'SELECT name FROM pragma_table_info(?)', array( $table ) )->fetchAll( PDO::FETCH_COLUMN ) );
+\t}
+
 \t/**
 \t * MySQL's error 1062 when rows of the table break the key that the rebuild adds. $parts are its columns that the
 \t * table has now; a new column has one value for every row, so it is not in them.
@@ -320,7 +325,10 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t\t\t\t'type'      => $column['DATA_TYPE'],
 \t\t\t);
 \t\t}
-\t\t$added = array(); // the columns of ADD PRIMARY KEY (...)
+\t\t$added  = array(); // the columns of ADD PRIMARY KEY (...)
+\t\t$before = $after; // CHANGE, MODIFY and RENAME name a column as it was before the statement,
+\t\t$moved  = array(); // so RENAME b TO c and RENAME c TO b in one statement move each column one time
+\t\t$unkey  = false; // DROP PRIMARY KEY
 \t\tforeach ( $actions as $action ) {
 \t\t\t$token = $action->get_first_child_token()->id;
 \t\t\t$field = $action->get_first_child_node( 'fieldIdentifier' );
@@ -328,23 +336,20 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t\t\t\t$key = $action->get_first_child_node( 'indexRef' ) ?? $action->get_first_child_node( 'identifier' );
 \t\t\t\tif ( $action->has_child_token( WP_MySQL_Lexer::PRIMARY_SYMBOL ) || ( null !== $key && 'primary' === $name( $key )
 \t\t\t\t\t&& ( $action->has_child_node( 'keyOrIndex' ) || $action->has_child_token( WP_MySQL_Lexer::CONSTRAINT_SYMBOL ) ) ) ) {
-\t\t\t\t\tforeach ( $after as &$column ) {
-\t\t\t\t\t\t$column['key'] = false;
-\t\t\t\t\t}
-\t\t\t\t\tunset( $column );
+\t\t\t\t\t$unkey = true;
 \t\t\t\t} elseif ( null !== $field && ! $action->has_child_token( WP_MySQL_Lexer::FOREIGN_SYMBOL ) ) {
 \t\t\t\t\tunset( $after[ $name( $field ) ] );
 \t\t\t\t}
 \t\t\t} elseif ( WP_MySQL_Lexer::CHANGE_SYMBOL === $token || WP_MySQL_Lexer::MODIFY_SYMBOL === $token || WP_MySQL_Lexer::RENAME_SYMBOL === $token ) {
 \t\t\t\t$old = null === $field ? null : $name( $field );
-\t\t\t\tif ( null === $old || ! isset( $after[ $old ] ) ) {
+\t\t\t\tif ( null === $old || ! isset( $before[ $old ] ) ) {
 \t\t\t\t\tcontinue;
 \t\t\t\t}
-\t\t\t\t$column = $after[ $old ];
+\t\t\t\t$column = $before[ $old ];
 \t\t\t\t$new    = WP_MySQL_Lexer::MODIFY_SYMBOL === $token ? $old : $name( $action->get_first_child_node( 'identifier' ) );
 \t\t\t\tunset( $after[ $old ] );
 \t\t\t\t$definition    = $action->get_first_descendant_node( 'fieldDefinition' );
-\t\t\t\t$after[ $new ] = null === $definition ? $column : $made( $column['old'], $definition, $column['key'] );
+\t\t\t\t$moved[ $new ] = null === $definition ? $column : $made( $column['old'], $definition, $column['key'] );
 \t\t\t} elseif ( WP_MySQL_Lexer::ADD_SYMBOL === $token ) {
 \t\t\t\t$list = $action->get_first_child_node( 'tableElementList' );
 \t\t\t\tif ( null !== $list ) {
@@ -362,6 +367,13 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t\t\t\t\t}
 \t\t\t\t}
 \t\t\t}
+\t\t}
+\t\t$after = array_diff_key( $after, $moved ) + $moved;
+\t\tif ( $unkey ) {
+\t\t\tforeach ( $after as &$column ) {
+\t\t\t\t$column['key'] = false;
+\t\t\t}
+\t\t\tunset( $column );
 \t\t}
 \t\tforeach ( $added as $column ) {
 \t\t\tif ( isset( $after[ $column ] ) ) {
@@ -541,7 +553,11 @@ PATCHES = {
         ),
         (
             "\t\t\t$this->pf_keep( array( $table_name ) );\n\t\t\t$this->information_schema_builder->record_alter_table( $node );\n",
-            "\t\t\t$pf_parts = $this->pf_alter_primary_parts( $column_names, $this->information_schema_builder->pf_primary_columns( $table_is_temporary, $table_name ), $node ); " + MARK + "\n"
+            # The rows are read only when the record and the table agree on the key columns. After a stopped change they
+            # do not: the rebuild then answers "no such column", and the record is repaired.
+            "\t\t\t$pf_key   = $this->information_schema_builder->pf_primary_columns( $table_is_temporary, $table_name ); " + MARK + "\n"
+            "\t\t\t$pf_there = array_intersect( array_column( $column_names, 'COLUMN_NAME_LOWERCASE' ), $this->pf_real_columns( $table_name ) );\n"
+            "\t\t\t$pf_parts = array_diff( $pf_key, $pf_there ) ? null : $this->pf_alter_primary_parts( $column_names, $pf_key, $node );\n"
             "\t\t\tif ( null !== $pf_parts ) {\n"
             "\t\t\t\t$this->pf_require_primary_rows( $table_name, $pf_parts );\n"
             "\t\t\t}\n"

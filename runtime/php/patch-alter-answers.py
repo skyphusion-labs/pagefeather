@@ -31,7 +31,8 @@
 # of the key as a dropped column, and the rebuild did not copy the values of a column with that name.
 #
 # pagefeather#5278: the rebuild copies the row id of SQLite under the name 'rowid'. A column of that name in the old or
-# the new table took its place, and its values were lost. The rebuild then does not copy the row id.
+# the new table took its place, and its values were lost. The copy now names the row id with rowid, _rowid_ or oid, the
+# first that neither table has as a column.
 #
 # It puts a function around execute_alter_table_statement, adds a guard to the DROP case of the column map and to the row
 # id of the rebuild, and changes record_alter_table of the schema builder. It stops the build when one of the texts is not there once. A new driver
@@ -557,12 +558,19 @@ RENAMER = """	/**
 
 """ + METHOD
 
-# pagefeather#5278: 'rowid' in the copy is the column of that name, when the old or the new table has one.
+# pagefeather#5278: a column named rowid, _rowid_ or oid takes that name from the row id of SQLite.
 ROWID = "\t\t$column_map = array( 'rowid' => 'rowid' ) + $column_map;\n"
-NAMED = """\t\t// pagefeather#5278: a column named rowid takes that name. With no other column to copy, the entry stays.
-\t\t$pf_named = isset( $column_types['rowid'] ) || false !== $this->execute_sqlite_query( "SELECT 1 FROM pragma_table_info(?) WHERE name = 'rowid' COLLATE NOCASE", array( $table_name ) )->fetchColumn();
-\t\tif ( ! $pf_named || ! $column_map ) {
-\t\t\t$column_map = array( 'rowid' => 'rowid' ) + $column_map;
+NAMED = """\t\t// pagefeather#5278: the copy names the row id with a name that neither table has as a column. A name that the
+\t\t// record has and the table does not (a stopped change) is no such column; SQLite would read the row id for it.
+\t\t$pf_real = $this->pf_real_columns( $table_name );
+\t\t$pf_ids  = array( 'rowid', '_rowid_', 'oid' );
+\t\tforeach ( array_diff( array_intersect( $pf_ids, array_map( 'strtolower', array_keys( $column_map ) ) ), $pf_real ) as $pf_id ) {
+\t\t\t$pf_message = "no such column: $pf_id";
+\t\t\tthrow $this->new_driver_exception( "SQLSTATE[HY000]: General error: 1 $pf_message", 'HY000', null, array( 'HY000', 1, $pf_message ) );
+\t\t}
+\t\tforeach ( array_diff( $pf_ids, $pf_real, array_keys( $column_types ) ) as $pf_id ) {
+\t\t\t$column_map = array( $pf_id => $pf_id ) + $column_map;
+\t\t\tbreak;
 \t\t}
 """
 

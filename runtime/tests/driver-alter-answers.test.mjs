@@ -478,6 +478,35 @@ for (const mode of ['list', 'plain']) {
 		}
 	});
 
+	// pagefeather#5278: the row id of SQLite does not go into a column of its name, and a name that the record has and the
+	// table does not is no such column.
+	test(`the copy names the row id with a name that no column has (${mode})`, { skip, timeout: 120000 }, async () => {
+		for (const [statements, query, rows] of [
+			[['CREATE TABLE t (a int)', 'INSERT INTO t VALUES (5), (6)', 'ALTER TABLE t ADD COLUMN rowid int, DROP COLUMN a'], 'SELECT rowid FROM t', ['-', '-']],
+			[['CREATE TABLE t (rowid int)', 'INSERT INTO t VALUES (7), (7)', 'ALTER TABLE t DROP COLUMN rowid, ADD COLUMN a int'], 'SELECT a FROM t', ['-', '-']],
+			[['CREATE TABLE t (rowid int, _rowid_ int)', 'INSERT INTO t VALUES (7, 8), (7, 8)', 'ALTER TABLE t ADD x int'], 'SELECT rowid, _rowid_, x FROM t', ['7 8 -', '7 8 -']],
+		]) {
+			const o = await checked(mode, statements.slice(0, 2));
+			const a = await run(mode, o, [statements[2], query]);
+			ok(a);
+			assert.deepEqual(a[1].map(row), rows, statements[2]);
+		}
+	});
+
+	// Both RENAME parts name a column as it was before the statement (pagefeather#5243 reads the rows first).
+	test(`two columns that change names keep their places in the primary key (${mode})`, { skip, timeout: 120000 }, async () => {
+		for (const actions of ['RENAME COLUMN b TO c, RENAME COLUMN c TO b', 'RENAME COLUMN c TO b, RENAME COLUMN b TO c']) {
+			const o = await checked(mode, ['CREATE TABLE p (a int NOT NULL, b int NOT NULL, c int NOT NULL, i int NOT NULL AUTO_INCREMENT, PRIMARY KEY (a, c), KEY i (i))', 'INSERT INTO p (a, b, c) VALUES (1, 10, 1), (1, 20, 2)']);
+			const a = await run(mode, o, [`ALTER TABLE p ${actions}`, 'SELECT a, b, c FROM p ORDER BY i']);
+			if (mode === 'plain') {
+				assert.match(String(a[0]), /1235 .*use separate statements/, actions);
+				continue;
+			}
+			ok(a);
+			assert.deepEqual(a[1].map(row), ['1 1 10', '1 2 20'], actions);
+		}
+	});
+
 	// A meeting point: the inline key of pagefeather#5243 and RENAME COLUMN, and a copy that a stopped change left (#5245).
 	test(`RENAME COLUMN, then an inline UNIQUE KEY, beside a leftover copy (${mode})`, { skip }, async () => {
 		const o = await checked(mode, PLAIN_TABLE);
@@ -487,6 +516,31 @@ for (const mode of ['list', 'plain']) {
 		ok(a);
 		assert.deepEqual(a[0].map(row), ['1 2 3 4 -']);
 		assert.deepEqual(a[1].map(row), ['PRIMARY a', 'e e', 'k z']);
+	});
+}
+
+// A change that stopped between its writes: the record has the new name and the table the old one. Only a database
+// where each statement commits by itself can be in this state. The repair step of docs/guide/limits.md answers "no such
+// column", keeps the rows and repairs the record.
+const STOPPED = ['CREATE TABLE t (n int NOT NULL, i int NOT NULL AUTO_INCREMENT, v int, PRIMARY KEY (n), KEY i (i))', 'INSERT INTO t (n, v) VALUES (4, 1), (5, 2)'];
+const UNKEYED = ['CREATE TABLE t (n int NOT NULL, i int, v int)', 'INSERT INTO t VALUES (4, 1, 1), (5, 2, 2)'];
+const stop = (o, tables, from, to) => {
+	for (const t of tables) assert.ok(o.d.prepare(`UPDATE _wp_sqlite_mysql_information_schema_${t} SET column_name = ? WHERE table_name = 't' AND column_name = ?`).run(to, from).changes, t);
+};
+for (const [name, statements, tables, to, repair] of [
+	['RENAME COLUMN, columns written', STOPPED, ['columns'], 'm', 'RENAME COLUMN m TO n'],
+	['RENAME COLUMN, columns and statistics written', STOPPED, ['columns', 'statistics'], 'm', 'RENAME COLUMN m TO n'],
+	['CHANGE, columns written', STOPPED, ['columns'], 'm', 'CHANGE m n int NOT NULL'],
+	['CHANGE to rowid', UNKEYED, ['columns'], 'rowid', 'CHANGE rowid n int NOT NULL'],
+	['RENAME COLUMN to oid', UNKEYED, ['columns'], 'oid', 'RENAME COLUMN oid TO n'],
+]) {
+	test(`the repair step after a stopped change keeps the values: ${name}`, { skip, timeout: 120000 }, async () => {
+		const o = await checked('plain', statements);
+		stop(o, tables, 'n', to);
+		const a = await run('plain', o, [`ALTER TABLE t ${repair}`, COLUMNS, 'ALTER TABLE t ADD z int', 'SELECT n, v, z FROM t ORDER BY v']);
+		assert.match(String(a[0]), new RegExp(`no such column: ${to}`));
+		ok(a.slice(1));
+		assert.deepEqual([a[1].map(row), a[3].map(row)], [['n', 'i', 'v'], ['4 1 -', '5 2 -']]);
 	});
 }
 
