@@ -249,10 +249,11 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t\t$old   = $this->quote_sqlite_identifier( $column );
 \t\t$value = "CAST($old AS $sqlite)";
 \t\t// A number column converts only a text that is a number as a whole ('1e3' is 1000, '1a' stays text). A
-\t\t// comparison with a number converts the same way.
+\t\t// comparison with a number converts the same way. An integer column stores 1.0 as 1, which a text column compares
+\t\t// as '1' (pagefeather#5289).
 \t\tif ( 'INTEGER' === $sqlite || 'REAL' === $sqlite ) {
 \t\t\t$number = "CAST($old AS NUMERIC)";
-\t\t\t$value  = "CASE WHEN $number = $old THEN " . ( 'REAL' === $sqlite ? $value : $number ) . " ELSE $old END";
+\t\t\t$value  = "CASE WHEN $number = $old THEN " . ( 'REAL' === $sqlite ? $value : "CASE WHEN CAST($number AS INTEGER) = $number THEN CAST($number AS INTEGER) ELSE $number END" ) . " ELSE $old END";
 \t\t}
 \t\tif ( 'TEXT' === $sqlite ) {
 \t\t\t$value .= preg_match( '/_(bin|cs)$/i', (string) $collation ) ? ' COLLATE BINARY' : ' COLLATE NOCASE';

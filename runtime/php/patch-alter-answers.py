@@ -89,6 +89,8 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 		$gone_keys   = array(); // lower case names of the keys that the statement drops
 		$gone_checks = array(); // lower case names of the CHECKs that it drops
 		$gone_any    = array(); // DROP CONSTRAINT: the kind is the one that the table has
+		$gone_links  = array(); // lower case names of the foreign keys that DROP FOREIGN KEY names
+		$steps       = array(); // DROP and CHANGE in their order: array( lower case old name, lower case new name or null )
 		foreach ( $actions as $action ) {
 			$verb   = $action->get_first_child_token()->id;
 			$column = $action->get_first_child_node( 'fieldIdentifier' );
@@ -111,6 +113,10 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 					$gone_keys[ $dropped ] = true;
 				}
 			}
+			if ( $column && WP_MySQL_Lexer::DROP_SYMBOL === $verb && $action->has_child_token( WP_MySQL_Lexer::FOREIGN_SYMBOL ) ) {
+				$parts = $column->get_descendant_nodes( 'identifier' );
+				$gone_links[ strtolower( $this->pf_alter_name( end( $parts ) ) ) ] = true;
+			}
 			// DROP FOREIGN KEY: the identifier is the name of the key.
 			if ( ! $column || $action->has_child_token( WP_MySQL_Lexer::FOREIGN_SYMBOL ) ) {
 				continue;
@@ -123,11 +129,13 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 				$renames[] = array( $name, $this->pf_alter_name( $action->get_first_child_node( 'identifier' ) ) );
 			} elseif ( WP_MySQL_Lexer::CHANGE_SYMBOL === $verb ) {
 				$changes[ strtolower( $name ) ] = $this->pf_alter_name( $action->get_first_child_node( 'identifier' ) );
+				$steps[] = array( strtolower( $name ), strtolower( $changes[ strtolower( $name ) ] ) );
 			} elseif ( WP_MySQL_Lexer::MODIFY_SYMBOL === $verb ) {
 				$this->pf_alter_modified[] = strtolower( $name );
 			}
 			if ( WP_MySQL_Lexer::DROP_SYMBOL === $verb ) {
 				$drops[] = $name;
+				$steps[] = array( strtolower( $name ), null );
 			} elseif ( WP_MySQL_Lexer::MODIFY_SYMBOL === $verb || WP_MySQL_Lexer::CHANGE_SYMBOL === $verb || WP_MySQL_Lexer::RENAME_SYMBOL === $verb ) {
 				$others[] = $name;
 			} else {
@@ -219,6 +227,31 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 				throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'DROP COLUMN of a column that a CHECK uses; drop the CHECK first'" );
 			}
 		}
+		// pagefeather#5289: MySQL keeps a column of a foreign key, also with foreign_key_checks = 0.
+		if ( $drops && ! $temporary ) {
+			$keys = $this->execute_sqlite_query(
+				sprintf(
+					'SELECT table_name, constraint_name, column_name, referenced_table_name, referenced_column_name FROM %s WHERE table_schema = ? AND referenced_table_name IS NOT NULL AND ( table_name = ? COLLATE NOCASE OR referenced_table_name = ? COLLATE NOCASE )',
+					$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'key_column_usage' ) )
+				),
+				array( $this->get_saved_db_name( $database ), $table, $table )
+			)->fetchAll( PDO::FETCH_NUM );
+			foreach ( $drops as $column ) {
+				foreach ( $keys as list( $child, $constraint, $from, $parent, $to ) ) {
+					$mine = 0 === strcasecmp( $child, $table );
+					if ( $mine && ( isset( $gone_links[ strtolower( $constraint ) ] ) || in_array( strtolower( $constraint ), $gone_any, true ) ) ) {
+						continue;
+					}
+					$needed = "Cannot drop column '$column': needed in a foreign key constraint '$constraint'";
+					if ( $mine && 0 === strcasecmp( $from, $column ) ) {
+						throw $this->pf_alter_error( 'HY000', 1828, $needed );
+					}
+					if ( 0 === strcasecmp( $parent, $table ) && 0 === strcasecmp( $to, $column ) ) {
+						throw $this->pf_alter_error( 'HY000', 1829, "$needed of table '$child'" );
+					}
+				}
+			}
+		}
 		if ( $renames ) {
 			$this->pf_alter_renames( $renames, $columns, $checks, $temporary, $database, $table );
 		}
@@ -233,6 +266,24 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 				if ( 'CHECK' === $check['type'] && ! isset( $gone_checks[ strtolower( $check['name'] ) ] ) && in_array( (string) $old, $this->pf_alter_columns_of( $this->pf_alter_expression( $check['clause'] ) ), true ) ) {
 					throw $this->pf_alter_error( 'HY000', 3959, "Check constraint '{$check['name']}' uses column '$old', hence column cannot be dropped or renamed." );
 				}
+			}
+		}
+		// pagefeather#5289: the record takes each CHANGE in turn, and cannot hold one name two times.
+		$live    = array_flip( $columns );
+		$dropped = array_flip( array_map( 'strtolower', $drops ) );
+		foreach ( $steps as list( $old, $new ) ) {
+			if ( $old === $new ) {
+				continue;
+			}
+			if ( null !== $new && isset( $live[ $new ] ) ) {
+				if ( isset( $dropped[ $new ] ) || ( isset( $changes[ $new ] ) && strtolower( $changes[ $new ] ) !== $new ) ) {
+					throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'CHANGE to the name of a column that a later part of the statement renames or drops; use separate statements'" );
+				}
+				throw $this->pf_alter_error( '42S21', 1060, "Duplicate column name '$new'" );
+			}
+			unset( $live[ $old ] );
+			if ( null !== $new ) {
+				$live[ $new ] = true;
 			}
 		}
 		foreach ( $visible as $column ) {
