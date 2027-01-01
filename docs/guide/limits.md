@@ -768,14 +768,14 @@ The driver refuses `CREATE TABLE` with a column such as `pid int PRIMARY KEY REF
 
 These actions answer as MySQL 8.4 does, and they change nothing, also when other actions are in the same statement:
 
-- `MODIFY` or `CHANGE` of a column that the table does not have: error 1054.
-- `ADD`, `DROP`, `TRUNCATE` and the other actions on a partition, and `REMOVE PARTITIONING`: error 1505, because no table here has partitions. `ANALYZE`, `CHECK`, `OPTIMIZE` and `REPAIR PARTITION` give that message in result rows.
+- `MODIFY` or `CHANGE` of a column that the table does not have: error 1054. A column that `DROP`, `CHANGE`, `MODIFY` or `RENAME COLUMN` already took in the same statement is not there for a second one.
+- `DROP`, `TRUNCATE`, `EXCHANGE`, `DISCARD` and `IMPORT PARTITION`: error 1505, because no table here has partitions. `ANALYZE`, `CHECK`, `OPTIMIZE` and `REPAIR PARTITION` give that message in result rows. They always report a table with no partitions, also after `PARTITION BY`.
 - `DISCARD TABLESPACE`, `IMPORT TABLESPACE` and `ALTER COLUMN ... SET INVISIBLE`: error 1235.
 - `SECONDARY_LOAD` and `SECONDARY_UNLOAD`: error 3889.
 
-`ALTER TABLE ... COMMENT` changes the table comment.
+`ALTER TABLE ... COMMENT` changes the table comment. A comment of more than 2048 characters is error 1628.
 
-These answer ok and have no effect, because the rows and the answers of queries do not change: `PARTITION BY` (in `CREATE TABLE` and in `ALTER TABLE`), `ALTER INDEX ... INVISIBLE`, and `INVISIBLE` on a column in `CREATE TABLE`. The column stays visible, so `SELECT *` gives it. A MySQL dump of tables with generated invisible primary keys can still be imported.
+These answer ok and have no effect, because the rows and the answers of queries do not change: `PARTITION BY` (in `CREATE TABLE` and in `ALTER TABLE`), `ADD`, `COALESCE`, `REORGANIZE` and `REBUILD PARTITION`, `REMOVE PARTITIONING`, `ALTER INDEX ... INVISIBLE`, and `INVISIBLE` on a column in `CREATE TABLE` and in `ADD`, `MODIFY` and `CHANGE`. The column stays visible, so `SELECT *` gives it. A MySQL dump of tables with generated invisible primary keys can still be imported.
 
 To exchange two column names, use two statements and a third name. `CHANGE a b ..., CHANGE b a ...` in one statement fails and changes nothing.
 

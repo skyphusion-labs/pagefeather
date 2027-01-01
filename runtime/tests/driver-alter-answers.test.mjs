@@ -62,7 +62,8 @@ function openObject(each) {
 }
 
 // The statements in one PHP run on o. One answer for each statement: its rows, or the error text.
-async function run(mode, o, statements) {
+// meanwhile: what another request does at '@do:other'.
+async function run(mode, o, statements, meanwhile = []) {
 	const dbState = createDbState();
 	Object.assign(dbState, { sqlDb: o.db, sqlStorage: o.storage, undoLog: null });
 	const state = { runEpoch: 0, dbState, undo: () => null, fault: createFaultState(), stats: { calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0, dbTables: {} }, ENV: {}, phpLock: { progress() {} }, mailState: {}, noteFailure() {} };
@@ -74,12 +75,13 @@ async function run(mode, o, statements) {
 	const results = [];
 	for await (const line of createInterface({ input: php.stdout })) {
 		if (line.startsWith('@result ')) results.push(JSON.parse(line.slice(8)));
+		else if (line.startsWith('@call ') && line.startsWith('@call {"test_do"')) { ok(await run(mode, o, meanwhile)); php.stdin.write('{}\n'); }
 		else if (line.startsWith('@call ')) php.stdin.write((await routePhpMessage(state, line.slice(6), 0)).replace(/\n/g, ' ') + '\n');
 		else if (line !== '@ready') err += line + '\n';
 	}
 	assert.equal(await closed, 0, err);
 	assert.doesNotMatch(err, /(Warning|Notice|Deprecated): /, 'PHP said nothing');
-	assert.equal(results.length, statements.length, err);
+	assert.equal(results.length, statements.filter((s) => !s.startsWith('@do:')).length, err);
 	return results.map((r) => (r.ok ? r.rows : r.error));
 }
 
@@ -104,7 +106,7 @@ const COLUMNS = "SELECT column_name FROM information_schema.columns WHERE table_
 const NO_PARTITION = /1505 Partition management on a not partitioned table is not possible/;
 const NO_COLUMN = (name) => new RegExp(`1054 Unknown column '${name}' in 't'`);
 const REFUSED = [
-	...['ADD PARTITION (PARTITION p1 VALUES LESS THAN (10))', 'DROP PARTITION p0', 'TRUNCATE PARTITION ALL', 'COALESCE PARTITION 2', 'REORGANIZE PARTITION p0 INTO (PARTITION p1 VALUES LESS THAN (1))', 'REBUILD PARTITION p0', 'EXCHANGE PARTITION p0 WITH TABLE u', 'DISCARD PARTITION p0 TABLESPACE', 'REMOVE PARTITIONING', 'ALGORITHM=INPLACE, LOCK=NONE, DROP PARTITION p0'].map((a) => [a, NO_PARTITION]),
+	...['DROP PARTITION p0', 'TRUNCATE PARTITION ALL', 'EXCHANGE PARTITION p0 WITH TABLE u', 'DISCARD PARTITION p0 TABLESPACE', 'IMPORT PARTITION p0 TABLESPACE', 'ALGORITHM=INPLACE, LOCK=NONE, DROP PARTITION p0'].map((a) => [a, NO_PARTITION]),
 	['DISCARD TABLESPACE', /1235 This version of MySQL doesn't yet support 'DISCARD TABLESPACE'/],
 	['IMPORT TABLESPACE', /1235 This version of MySQL doesn't yet support 'IMPORT TABLESPACE'/],
 	['SECONDARY_LOAD', /3889 Secondary engine operation failed/],
@@ -117,6 +119,16 @@ const REFUSED = [
 	['DROP b, CHANGE nope z int', NO_COLUMN('nope')],
 	["CHANGE COLUMN nope z int, COMMENT='new'", NO_COLUMN('nope')],
 	['ADD x int, MODIFY x bigint', NO_COLUMN('x')],
+	// A column that one action took is not there for the next one; the DROPs are first, wherever they stand.
+	['CHANGE b x varchar(20), CHANGE b y int', NO_COLUMN('b')],
+	['CHANGE b x int, DROP b', NO_COLUMN('b')],
+	['DROP b, MODIFY B bigint', NO_COLUMN('B')],
+	['RENAME COLUMN b TO c, MODIFY b int', NO_COLUMN('b')],
+	['MODIFY b bigint, RENAME COLUMN b TO c', NO_COLUMN('b')],
+	// All names before SET INVISIBLE.
+	['ALTER b SET INVISIBLE, MODIFY nope int', NO_COLUMN('nope')],
+	['ADD c int, ALTER nope SET VISIBLE', NO_COLUMN('nope')],
+	[`ADD c int, COMMENT='${'x'.repeat(2049)}'`, /1628 Comment for table 't' is too long \(max = 2048\)/],
 ];
 
 test('build.sh runs the patch after the other driver patches', () => {
@@ -143,6 +155,8 @@ for (const mode of ['list', 'plain']) {
 			assert.match(String(answer), error, action);
 			assert.deepEqual(dump(o), before, action);
 		}
+		const [whole] = await run(mode, o, ['ALTER TABLE t MODIFY nope int']);
+		assert.equal(whole, "SQLSTATE[42S22]: Column not found: 1054 Unknown column 'nope' in 't'");
 		const [gone] = await run(mode, o, ['ALTER TABLE nothing DROP PARTITION p0']);
 		assert.match(String(gone), /nothing.*doesn't exist/);
 	});
@@ -151,11 +165,13 @@ for (const mode of ['list', 'plain']) {
 		const o = await seeded(mode);
 		const before = dump(o);
 		const actions = ['ANALYZE PARTITION p0', 'CHECK PARTITION p0', 'OPTIMIZE PARTITION ALL', 'REPAIR PARTITION p0'];
-		const a = await run(mode, o, actions.map((action) => `ALTER TABLE t ${action}`));
+		const a = await run(mode, o, actions.map((action) => `@assoc:ALTER TABLE t ${action}`));
 		for (const [i, operation] of ['analyze', 'check', 'optimize', 'repair'].entries()) {
 			assert.ok(Array.isArray(a[i]), String(a[i]));
-			assert.deepEqual(a[i].map((r) => r.slice(1)), [[operation, 'Error', 'Partition management on a not partitioned table is not possible'], [operation, 'status', 'Operation failed']]);
-			assert.match(a[i][0][0], /\.t$/);
+			assert.deepEqual(a[i], [
+				{ Table: 'wp.t', Op: operation, Msg_type: 'Error', Msg_text: 'Partition management on a not partitioned table is not possible' },
+				{ Table: 'wp.t', Op: operation, Msg_type: 'status', Msg_text: 'Operation failed' },
+			]);
 		}
 		assert.deepEqual(dump(o), before);
 	});
@@ -180,6 +196,16 @@ for (const mode of ['list', 'plain']) {
 			'ALTER TABLE t ALTER INDEX k INVISIBLE',
 			'ALTER TABLE t ALTER COLUMN b SET VISIBLE',
 			'ALTER TABLE t PARTITION BY HASH(a)',
+			'ALTER TABLE t ADD PARTITION (PARTITION p1 VALUES LESS THAN (10))',
+			'ALTER TABLE t COALESCE PARTITION 2',
+			'ALTER TABLE t REORGANIZE PARTITION p0 INTO (PARTITION p1 VALUES LESS THAN (1))',
+			'ALTER TABLE t REBUILD PARTITION p0',
+			'ALTER TABLE t REMOVE PARTITIONING',
+			'ALTER TABLE t ADD iv int INVISIBLE',
+			'ALTER TABLE t MODIFY iv int INVISIBLE',
+			'ALTER TABLE t CHANGE iv iv int INVISIBLE',
+			`ALTER TABLE t COMMENT='${'\u00e9'.repeat(2048)}'`,
+			'ALTER TABLE t MODIFY t.b bigint',
 			'ALTER TABLE t MODIFY B bigint',
 			'ALTER TABLE t CHANGE b b2 bigint',
 			'CREATE TABLE w (id int NOT NULL AUTO_INCREMENT /*!80023 INVISIBLE */, x int, PRIMARY KEY (id))',
@@ -187,4 +213,29 @@ for (const mode of ['list', 'plain']) {
 		const [rows] = await run(mode, o, ['SELECT a, b2 FROM t ORDER BY a']);
 		assert.deepEqual(rows, [['1', '2'], ['3', '4']]);
 	});
+	test(`a change of another request is seen (${mode})`, { skip }, async () => {
+		const o = await seeded(mode);
+		let a = await run(mode, o, ['ALTER TABLE t MODIFY x bigint', '@do:other', 'ALTER TABLE t MODIFY x bigint'], ['ALTER TABLE t ADD x int']);
+		assert.match(String(a[0]), NO_COLUMN('x'));
+		ok([a[1]]);
+		a = await run(mode, o, ['ALTER TABLE t ANALYZE PARTITION p0', '@do:other', 'ALTER TABLE t MODIFY x bigint'], ['ALTER TABLE t DROP x']);
+		ok([a[0]]);
+		assert.match(String(a[1]), NO_COLUMN('x'));
+	});
 }
+
+test('a temporary table hides the permanent one, on native PDO', { skip }, async () => {
+	const a = await run('native', openObject(false), [
+		"CREATE TABLE t (a int) COMMENT='permanent'",
+		'CREATE TEMPORARY TABLE t (z int)',
+		'ALTER TABLE t MODIFY a int',
+		"ALTER TABLE t MODIFY z bigint, COMMENT='temporary'",
+		'SHOW CREATE TABLE t',
+		'DROP TEMPORARY TABLE t',
+		'SHOW CREATE TABLE t',
+	]);
+	assert.match(String(a[2]), NO_COLUMN('a'));
+	ok([a[3]]);
+	assert.match(a[4][0][1], /`z` bigint[^]*COMMENT='temporary'/);
+	assert.match(a[6][0][1], /`a` int[^]*COMMENT='permanent'/);
+});

@@ -3,9 +3,12 @@
 #
 # The pinned driver records the actions it knows and skips the rest with no message. This patch answers as MySQL 8.4
 # does, and it refuses before the first write, so a statement with other actions changes nothing:
-#   - MODIFY or CHANGE of a column that the table does not have: 1054;
-#   - an action on a partition, and REMOVE PARTITIONING: 1505, because no table here has partitions. As MySQL,
-#     ANALYZE, CHECK, OPTIMIZE and REPAIR PARTITION give that message in result rows and not as an error;
+#   - MODIFY or CHANGE of a column that the table does not have, or that the statement already took with DROP,
+#     CHANGE, MODIFY or RENAME COLUMN: 1054 (the driver stored NULL in each row);
+#   - DROP, TRUNCATE, EXCHANGE, DISCARD and IMPORT PARTITION: 1505, because no table here has partitions. As MySQL,
+#     ANALYZE, CHECK, OPTIMIZE and REPAIR PARTITION give that message in result rows and not as an error. The other
+#     partition actions change no row and stay ok: PARTITION BY is not recorded;
+#   - a table comment of more than 2048 characters: 1628;
 #   - DISCARD and IMPORT TABLESPACE, and ALTER COLUMN ... SET INVISIBLE: 1235;
 #   - SECONDARY_LOAD and SECONDARY_UNLOAD: 3889.
 # It also records ALTER TABLE ... COMMENT. ALTER INDEX ... INVISIBLE and PARTITION BY stay ok: the rows and the answers
@@ -22,6 +25,11 @@ AROUND = r"""	/** pagefeather#5188: the refusals before the first write, then th
 		$table_ref  = $node->get_first_descendant_node( 'tableRef' );
 		$database   = $this->get_database_name( $table_ref );
 		$table_name = $this->unquote_sqlite_identifier( $this->translate( $table_ref ) );
+		// Another request can have changed the table since this PHP read the catalog.
+		$pdo = $this->connection->get_pdo();
+		if ( $pdo instanceof D1_PDO ) {
+			$pdo->forget_schema();
+		}
 		if ( $this->pf_alter_refusals( $node, $database, $table_name ) ) {
 			return;
 		}
@@ -41,19 +49,32 @@ AROUND = r"""	/** pagefeather#5188: the refusals before the first write, then th
 	 */
 	private function pf_alter_refusals( WP_Parser_Node $node, string $database, string $table ): bool {
 		$alone   = $node->get_first_descendant_node( 'standaloneAlterCommands' );
-		$removes = null !== $node->get_first_descendant_node( 'removePartitioning' );
-		$actions = array();
+		$comment = $this->pf_alter_comment_of( $node );
+		$drops   = array();
+		$others  = array();
+		$visible = array();
+		$hides   = false;
 		foreach ( $node->get_descendant_nodes( 'alterListItem' ) as $action ) {
-			$verb       = $action->get_first_child_token()->id;
-			$column     = $action->get_first_child_node( 'fieldIdentifier' );
-			$visibility = $action->get_first_child_node( 'visibility' );
-			$invisible  = WP_MySQL_Lexer::ALTER_SYMBOL === $verb && $visibility && $visibility->has_child_token( WP_MySQL_Lexer::INVISIBLE_SYMBOL );
-			if ( $column && ( WP_MySQL_Lexer::MODIFY_SYMBOL === $verb || WP_MySQL_Lexer::CHANGE_SYMBOL === $verb || $invisible ) ) {
-				$parts     = $column->get_descendant_nodes( 'identifier' );
-				$actions[] = array( $this->unquote_sqlite_identifier( $this->translate( end( $parts ) ) ), $invisible );
+			$verb   = $action->get_first_child_token()->id;
+			$column = $action->get_first_child_node( 'fieldIdentifier' );
+			if ( ! $column ) {
+				continue;
+			}
+			$parts = $column->get_descendant_nodes( 'identifier' );
+			$name  = $this->unquote_sqlite_identifier( $this->translate( end( $parts ) ) );
+			if ( WP_MySQL_Lexer::DROP_SYMBOL === $verb ) {
+				$drops[] = $name;
+			} elseif ( WP_MySQL_Lexer::MODIFY_SYMBOL === $verb || WP_MySQL_Lexer::CHANGE_SYMBOL === $verb || WP_MySQL_Lexer::RENAME_SYMBOL === $verb ) {
+				$others[] = $name;
+			} else {
+				$visibility = $action->get_first_child_node( 'visibility' );
+				if ( $visibility ) {
+					$visible[] = $name;
+					$hides     = $hides || $visibility->has_child_token( WP_MySQL_Lexer::INVISIBLE_SYMBOL );
+				}
 			}
 		}
-		if ( ( ! $alone && ! $removes && ! $actions ) || 'information_schema' === strtolower( $database ) ) {
+		if ( ( ! $alone && null === $comment && ! $drops && ! $others && ! $visible ) || 'information_schema' === strtolower( $database ) ) {
 			return false;
 		}
 
@@ -70,32 +91,60 @@ AROUND = r"""	/** pagefeather#5188: the refusals before the first write, then th
 		}
 
 		$partition = $alone ? $alone->get_first_child_node( 'alterPartition' ) : null;
-		if ( $removes || $partition ) {
+		if ( $partition ) {
+			$verb    = $partition->get_first_child_token();
 			$message = 'Partition management on a not partitioned table is not possible';
-			$verb    = $partition ? $partition->get_first_child_token() : null;
-			if ( $verb && in_array( $verb->id, array( WP_MySQL_Lexer::ANALYZE_SYMBOL, WP_MySQL_Lexer::CHECK_SYMBOL, WP_MySQL_Lexer::OPTIMIZE_SYMBOL, WP_MySQL_Lexer::REPAIR_SYMBOL ), true ) ) {
-				$this->pf_alter_admin_rows( $table, strtolower( $verb->get_value() ), $message );
+			if ( in_array( $verb->id, array( WP_MySQL_Lexer::ANALYZE_SYMBOL, WP_MySQL_Lexer::CHECK_SYMBOL, WP_MySQL_Lexer::OPTIMIZE_SYMBOL, WP_MySQL_Lexer::REPAIR_SYMBOL ), true ) ) {
+				$this->pf_alter_admin_rows( $database . '.' . $table, strtolower( $verb->get_value() ), $message );
 				return true;
 			}
-			throw $this->pf_alter_error( 'HY000', 1505, $message );
-		}
-		if ( $alone && $alone->has_child_token( WP_MySQL_Lexer::TABLESPACE_SYMBOL ) ) {
+			// These remove or move rows. The others change none: PARTITION BY is ok and not recorded.
+			if ( in_array( $verb->id, array( WP_MySQL_Lexer::DROP_SYMBOL, WP_MySQL_Lexer::TRUNCATE_SYMBOL, WP_MySQL_Lexer::EXCHANGE_SYMBOL, WP_MySQL_Lexer::DISCARD_SYMBOL, WP_MySQL_Lexer::IMPORT_SYMBOL ), true ) ) {
+				throw $this->pf_alter_error( 'HY000', 1505, $message );
+			}
+		} elseif ( $alone && $alone->has_child_token( WP_MySQL_Lexer::TABLESPACE_SYMBOL ) ) {
 			$verb = $alone->has_child_token( WP_MySQL_Lexer::DISCARD_SYMBOL ) ? 'DISCARD' : 'IMPORT';
 			throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support '$verb TABLESPACE'" );
-		}
-		if ( $alone ) {
+		} elseif ( $alone ) {
 			throw $this->pf_alter_error( 'HY000', 3889, 'Secondary engine operation failed. No secondary engine defined.' );
 		}
-		// MySQL names columns as they are before the statement, also when the statement adds or renames one.
-		foreach ( $actions as list( $column, $invisible ) ) {
+		// MySQL names columns as they are before the statement, and takes the DROPs first, wherever they stand. A
+		// column that one action took is not there for the next one.
+		$taken = array();
+		foreach ( $drops as $column ) {
+			$taken[ strtolower( $column ) ] = true;
+		}
+		foreach ( $others as $column ) {
+			$key = strtolower( $column );
+			if ( isset( $taken[ $key ] ) || ! in_array( $key, $columns, true ) ) {
+				throw $this->pf_alter_error( '42S22', 1054, "Unknown column '$column' in '$table'" );
+			}
+			$taken[ $key ] = true;
+		}
+		foreach ( $visible as $column ) {
 			if ( ! in_array( strtolower( $column ), $columns, true ) ) {
 				throw $this->pf_alter_error( '42S22', 1054, "Unknown column '$column' in '$table'" );
 			}
-			if ( $invisible ) {
-				throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'SET INVISIBLE'" );
-			}
+		}
+		if ( $hides ) {
+			throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'SET INVISIBLE'" );
+		}
+		// UTF-8 characters: the bytes that do not continue one.
+		if ( null !== $comment && strlen( preg_replace( '/[\x80-\xBF]/', '', $comment ) ) > 2048 ) {
+			throw $this->pf_alter_error( 'HY000', 1628, "Comment for table '$table' is too long (max = 2048)" );
 		}
 		return false;
+	}
+
+	/** pagefeather#5188: the table comment that the statement sets, or null. The last one counts. */
+	private function pf_alter_comment_of( WP_Parser_Node $node ): ?string {
+		$comment = null;
+		foreach ( $node->get_descendant_nodes( 'createTableOption' ) as $option ) {
+			if ( $option->has_child_token( WP_MySQL_Lexer::COMMENT_SYMBOL ) ) {
+				$comment = $option->get_first_child_node( 'textStringLiteral' )->get_first_child_token()->get_value();
+			}
+		}
+		return $comment;
 	}
 
 	/** pagefeather#5188: the two result rows of a table administration statement that failed. */
@@ -104,7 +153,6 @@ AROUND = r"""	/** pagefeather#5188: the refusals before the first write, then th
 		foreach ( array( 'Table', 'Op', 'Msg_type', 'Msg_text' ) as $name ) {
 			$this->last_column_meta[] = array( 'native_type' => 'STRING', 'pdo_type' => PDO::PARAM_STR, 'flags' => array(), 'table' => '', 'name' => $name, 'len' => 512, 'precision' => 31 );
 		}
-		$table                       = $this->db_name . '.' . $table;
 		$this->last_result_statement = $this->create_result_statement_from_data(
 			array_column( $this->last_column_meta, 'name' ),
 			array(
@@ -114,14 +162,9 @@ AROUND = r"""	/** pagefeather#5188: the refusals before the first write, then th
 		);
 	}
 
-	/** pagefeather#5188: records COMMENT of ALTER TABLE, after the other changes. The last one counts. */
+	/** pagefeather#5188: records COMMENT of ALTER TABLE, after the other changes. */
 	private function pf_alter_comment( WP_Parser_Node $node, string $database, string $table ): void {
-		$comment = null;
-		foreach ( $node->get_descendant_nodes( 'createTableOption' ) as $option ) {
-			if ( $option->has_child_token( WP_MySQL_Lexer::COMMENT_SYMBOL ) ) {
-				$comment = $option->get_first_child_node( 'textStringLiteral' )->get_first_child_token()->get_value();
-			}
-		}
+		$comment = $this->pf_alter_comment_of( $node );
 		if ( null === $comment ) {
 			return;
 		}
