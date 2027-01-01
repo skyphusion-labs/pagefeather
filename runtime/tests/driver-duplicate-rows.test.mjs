@@ -269,3 +269,20 @@ for (const actions of ['DROP PRIMARY KEY, MODIFY id int NULL', 'DROP PRIMARY KEY
 		assert.equal(typeof answer, 'object', String(answer));
 	});
 }
+
+// CHANGE gives the column its new name: the definition is the one of that name.
+for (const actions of ['CHANGE id z int', 'CHANGE ID z int NULL', 'CHANGE id z int, CHANGE v id int NOT NULL']) {
+	test(`#5253 plain: a primary key that was left out over a NULL: DROP PRIMARY KEY, ${actions}`, { skip }, async () => {
+		const o = await left('(1, 1), (NULL, 2)');
+		const [answer] = await run(o, 'plain', [`ALTER TABLE t DROP PRIMARY KEY, ${actions}`]);
+		assert.equal(typeof answer, 'object', String(answer));
+		assert.equal(o.d.prepare('SELECT COUNT(*) AS n FROM t WHERE z IS NULL').get().n, 1);
+	});
+}
+test('#5253 plain: CHANGE to a NOT NULL name over a left-out primary key with a NULL: 1138 before the first write', { skip }, async () => {
+	const o = await left('(1, 1), (NULL, 2)');
+	const before = snapshot(o);
+	const [answer] = await run(o, 'plain', ['ALTER TABLE t DROP PRIMARY KEY, CHANGE id z int NOT NULL']);
+	assert.match(String(answer), /1138 Invalid use of NULL/, JSON.stringify(answer));
+	assert.deepEqual(snapshot(o), before);
+});

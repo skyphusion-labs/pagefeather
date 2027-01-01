@@ -160,8 +160,8 @@ HELPERS = r"""	/** CREATE UNIQUE INDEX: error 1062 before the first write. pagef
 			if ( null === $old || ! in_array( $old, $old_key, true ) ) {
 				continue;
 			}
-			$not_null = ! isset( $defined[ $old ] );
-			foreach ( $not_null ? array() : $defined[ $old ]->get_descendant_nodes( 'columnAttribute' ) as $attribute ) {
+			$not_null = ! isset( $defined[ $lower ] );
+			foreach ( $not_null ? array() : $defined[ $lower ]->get_descendant_nodes( 'columnAttribute' ) as $attribute ) {
 				$not_null = $not_null || ( $attribute->has_child_token( WP_MySQL_Lexer::NOT_SYMBOL ) && $attribute->has_child_node( 'nullLiteral' ) );
 			}
 			if ( $not_null ) {
