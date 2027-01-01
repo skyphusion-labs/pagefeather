@@ -9,7 +9,7 @@ import { purgeEarliest } from '../purge-state.mjs';
 import { createPhpLock } from '../php-lock.mjs';
 import { createLfs } from '../index/lazy-fs.mjs';
 import { createPacks } from '../index/packs.mjs';
-import { CRON_LAST_KEY, CRON_SKIP_KEY, createCronState } from '../index/cron.mjs';
+import { CRON_LAST_KEY, CRON_SKIP_KEY, CRON_BACKLOG_STREAK_KEY, createCronState } from '../index/cron.mjs';
 import { CRON_RUN_KEY } from '../cron-health.mjs';
 import { IMPORT_HOLD_KEY, forgetImportOpen } from '../import-hold.mjs';
 import { MOVE_HOLD_KEY } from '../move-hold.mjs';
@@ -164,6 +164,7 @@ test('#5250 no turn within the limit: the leg leaves the queue, keeps the mark, 
 	assert.equal(w.object.cronWaiting, false);
 	assert.equal(w.values.get(CRON_SKIP_KEY).skipped, 'no-turn');
 	assert.ok(w.values.get(CRON_SKIP_KEY).waitedMs >= cronWaitMs(w.object.env));
+	assert.equal(w.values.get(CRON_SKIP_KEY).phpPending, 1, 'request A');
 	done();
 	await flush();
 	assert.deepEqual(w.legs, [], 'the waiter that gave up does not run');
@@ -194,6 +195,7 @@ for (const [hold, set, why] of [
 	test(`#5250 ${hold} that starts while the leg waits stops it at its turn, and the alarm stays armed`, async (t) => {
 		const w = world(t);
 		const { done, alarm } = await queuedLeg(w);
+		await w.advance(3000);
 		set(w);
 		done();
 		await alarm;
@@ -201,7 +203,8 @@ for (const [hold, set, why] of [
 		assert.deepEqual(w.legs, []);
 		noRecord(w);
 		assert.equal(w.values.get(CRON_SKIP_KEY).skipped, why);
-		assert.equal(typeof w.values.get(CRON_SKIP_KEY).waitedMs, 'number');
+		assert.ok(w.values.get(CRON_SKIP_KEY).waitedMs >= 3000);
+		assert.equal(w.values.get(CRON_SKIP_KEY).phpPending, 0);
 		assert.ok(w.values.get(CRON_BLOCKED_KEY) > 0);
 		assert.ok(w.alarm !== null && w.alarm <= w.now + MINUTE);
 		assert.equal(w.object.cronWaiting, false);
@@ -330,6 +333,8 @@ test('#5250 a sender that polls waits for the purge budget and for the back-off'
 	done();
 	await alarm;
 	assert.equal(purgeEarliest({ lastSent: T0 }), T0 + 15_000);
+	assert.equal(purgeEarliest({ lastSent: T0, attempts: 1 }), T0 + 15_000, 'the gap is longer than the first back-off');
+	assert.equal(purgeEarliest({ lastSent: T0, attempts: 2 }), T0 + 24_000);
 	assert.equal(purgeEarliest({ lastSent: T0, attempts: 3 }), T0 + 48_000);
 	const retryAt = w.now + 7000;
 	const stub = { acquire: async () => ({ grant: false, retryAt }) };
@@ -425,4 +430,80 @@ test('#5250 a mark from the future (a clock step back) is due', async (t) => {
 	await flush();
 	await alarm;
 	assert.equal(w.legs.length, 1);
+});
+
+// A send that is out until release().
+function slowSend(w) {
+	let release;
+	const out = new Promise((ok) => { release = ok; });
+	let first = true;
+	w.values.set(PURGE_STATE_KEY, { pending: true, firstAsked: T0 });
+	w.object.sendDuePurge = async () => { if (first && w.now > T0 + MINUTE) { first = false; await out; } };
+	return release;
+}
+
+test('#5250 a failed boot is dropped at once, also while a purge send of the wait is still out', async (t) => {
+	const w = world(t);
+	let dropped = 0;
+	w.state.dropRuntime = () => { dropped++; };
+	w.state.boot = async () => { throw new Error('boot failed'); };
+	const release = slowSend(w);
+	const { done, alarm } = await queuedLeg(w);
+	done();
+	await flush();
+	assert.equal(dropped, 1, 'dropped before the send ends');
+	release();
+	await alarm;
+});
+
+for (const [name, send] of [['', () => () => {}], [' and a send still out', slowSend]]) {
+	test(`#5250 a leg with no turn${name} leaves no timer and no storage read behind`, async (t) => {
+		const w = world(t);
+		w.values.set(PURGE_STATE_KEY, { pending: true, firstAsked: T0 });
+		const release = send(w);
+		const { alarm } = await queuedLeg(w);
+		await w.advance(cronWaitMs(w.object.env));
+		release();
+		await w.advance(10_000);
+		await alarm;
+		let reads = 0;
+		const { get } = w.object.ctx.storage;
+		w.object.ctx.storage.get = async (k) => { reads++; return get(k); };
+		await w.advance(MINUTE);
+		assert.equal(reads, 0);
+	});
+}
+
+for (const [name, answer, gap] of [['an ask just before the turn waits for the gap', { ok: true }, 15_000], ['a refused send keeps its back-off', { ok: false }, 12_000]]) {
+	test(`#5250 after the wait, ${name}`, async (t) => {
+		const w = world(t);
+		const sent = purging(w);
+		w.object.ctx.exports.Pages.purge = async () => { sent.push(w.now); return answer; };
+		const done = w.request('request A');
+		await flush();
+		await w.tick();
+		w.now = T0 + MINUTE + 1500;
+		await requestPurge(w.object.ctx);
+		const alarm = w.tick();
+		await flush();
+		assert.equal(sent.length, 1);
+		await w.advance(1500);
+		await requestPurge(w.object.ctx);
+		done();
+		await alarm;
+		assert.equal(sent.length, 1, 'no second send at the end of the run');
+		assert.ok(w.alarm > w.now && w.alarm - sent[0] >= gap - 10 && w.alarm - sent[0] <= 15_100, String(w.alarm - sent[0]));
+	});
+}
+
+test('#5250 the record of the leg keeps what a send wrote to the purge state in the meantime', async (t) => {
+	const w = world(t);
+	const { get } = w.object.ctx.storage;
+	// The streak is read between the read of the purge state and the write of the cron record.
+	w.object.ctx.storage.get = async (k) => { if (k === CRON_BACKLOG_STREAK_KEY) w.values.set(PURGE_STATE_KEY, { pending: true, firstAsked: T0 }); return get(k); };
+	const { done, alarm } = await queuedLeg(w);
+	done();
+	await alarm;
+	assert.equal(w.values.get(PURGE_STATE_KEY).pending, true);
+	assert.ok(w.values.get(PURGE_STATE_KEY).cron, 'and the record is there');
 });

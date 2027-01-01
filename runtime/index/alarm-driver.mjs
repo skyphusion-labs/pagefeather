@@ -42,6 +42,7 @@ export async function runRuntimeAlarm(workerState) {
 	// Phase 2 (#185): run due background work (Action Scheduler + WP-Cron) off the request
 	// path, so deferred WC order emails fire with no traffic. DISABLE_WP_CRON stays on; this
 	// alarm is the only cron driver. One alarm also coalesces purges, below.
+	let polled = null; // #5250: the last send of purgeWhileWaiting
 	try {
 		// A hibernated DO wakes into a fresh isolate: the request-captured module globals
 		// (lastOrigin, ENV) are gone and only ctx.storage survives, so an idle low-traffic site
@@ -218,7 +219,7 @@ export async function runRuntimeAlarm(workerState) {
 				// death, so a leg that fails every time backs off 2, 4, 8 ... minutes (cron-health.mjs) instead of rolling back each tick.
 				if (!(cr && cr.lostWrites > 0)) await this.ctx.storage.put(CRON_RUN_KEY, cr && cr.deferred ? cronRunDeferred(runRec, Date.now(), cr.deferred) : cronRunDone(runRec, Date.now()));
 			} finally {
-				if (stopPurges) await boundedWait(stopPurges(), SEND_TIMEOUT_MS);
+				if (stopPurges) polled = stopPurges(); // not awaited here: a failed boot must be dropped at once, below
 				if (takeTurn) this.cronWaiting = false;
 				mailState.cronRunSink = null;
 				// #1589: no frame or PHP-transaction close here any more. A PHP transaction the leg left open is rolled back, and the leg's
@@ -281,7 +282,8 @@ export async function runRuntimeAlarm(workerState) {
 				else await this.ctx.storage.delete(CRON_BACKLOG_STREAK_KEY);
 			}
 			}
-			await this.ctx.storage.put(PURGE_STATE_KEY, cst);
+			// Read again: a send of purgeWhileWaiting may still be out, and it writes the purge state too.
+			await this.ctx.storage.put(PURGE_STATE_KEY, { ...((await this.ctx.storage.get(PURGE_STATE_KEY)) || {}), cron: cst.cron });
 			// The #370 dedupe markers expire after DEDUPE_TTL_MS (14 days by default: past any Action
 			// Scheduler retry). Bounded: at most 128 a tick (the storage delete limit), so a big backlog cannot hold the alarm.
 			await pruneDedupe(this.ctx.storage, Date.now(), Number(this.env.DEDUPE_TTL_MS || 14 * 86400000));
@@ -305,8 +307,15 @@ export async function runRuntimeAlarm(workerState) {
 	// #4026: the writes to the persistent object cache that the leg started (deletes above all) end before the alarm does.
 	// Bounded as the mail drain is: a store that does not answer must not hold the alarm.
 	await boundedWait(ocSettle(workerState.oc), SEND_TIMEOUT_MS);
-	// #699: the purge block, shared with the #837 purge-only object (sendDuePurge).
-	await this.sendDuePurge();
+	// #5250: the poller's send ends before the alarm does. After it the next send keeps the gap and the back-off: the alarm waits.
+	if (polled) await boundedWait(polled, SEND_TIMEOUT_MS);
+	const st = polled ? await this.ctx.storage.get(PURGE_STATE_KEY) : null;
+	const early = st && st.pending ? purgeEarliest(st) : 0;
+	if (early > Date.now()) {
+		const cur = Number(await this.ctx.storage.getAlarm());
+		if (!(cur > Date.now() && cur <= early)) await setAlarmRecorded(this.ctx.storage, early, Date.now(), 'purge-retry');
+		// #699: the purge block, shared with the #837 purge-only object (sendDuePurge).
+	} else await this.sendDuePurge();
 	// Keep the cron cadence unless the purge logic set a sooner retry alarm.
 	await rearm(this.ctx.storage, Date.now(), Number((workerState.ENV && workerState.ENV.CRON_INTERVAL_MS) || 60000));
 }
