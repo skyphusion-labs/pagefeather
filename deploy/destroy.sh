@@ -90,7 +90,7 @@ if ! (cd "$TF" && terraform workspace select "$NAME" >/dev/null 2>&1 && terrafor
   exit $?
 fi
 site_name_matches "$TF"
-VARS=$(site_vars "$TF" "$W/site.tfvars")
+VARS=$(site_vars "$TF" "$W/site.tfvars") || { echo "destroy: no variables for $NAME. Nothing was deleted." >&2; exit 1; }
 tfs() { (cd "$TF" && terraform workspace select "$NAME" >/dev/null && terraform "$@"); }
 VARIANT=$(tfs output -raw variant)
 # The account: the Worker delete and the API check use ACCOUNT_ID, so it must
