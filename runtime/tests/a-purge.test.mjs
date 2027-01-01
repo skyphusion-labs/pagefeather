@@ -111,6 +111,8 @@ test('index.js wiring: the hand-off asks the purge object purge-only, and its al
 	assert.doesNotMatch(branch, /alarmRun|armBeforeRun|rearm\(/, 'no cron leg and no cron cadence in the purge-only alarm');
 	assert.match(engineModuleSrc('object-purge'), /async function requestPurge\(ctx, opts\) \{[\s\S]{0,400}opts\.purgeOnly\) await ctx\.storage\.put\(PURGE_ONLY_KEY, 1\)/, 'requestPurge marks the purge object');
 	assert.equal((src.match(/await this\.sendDuePurge\(\)/g) || []).length, 2, 'one purge block, called by the cron alarm and the purge-only alarm');
+	// #5250: while a cron leg waits in the PHP queue, the same block sends what comes due.
+	assert.equal((src.match(/await object\.sendDuePurge\(\)/g) || []).length, 1, 'the poll calls the same block');
 });
 
 test('local: a 1134 refusal is retried after one bucket refill, inside the same waitUntil, never dropped', async () => {

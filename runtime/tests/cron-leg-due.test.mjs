@@ -42,12 +42,12 @@ test('index.js: the cron leg is gated on cronLegDue, and its start is stored bef
 	assert.ok(go >= 0 && stored > go && boots > stored, 'store the start, then run');
 	// The purge is not gated: it runs after the cron block, whatever legDue says. #837 moved the #699 purge step into
 	// sendDuePurge() (shared with approach A's purge-only object); alarmRun calls it at the same place.
-	const purge = body.indexOf('await this.sendDuePurge()');
+	const purge = body.lastIndexOf('await this.sendDuePurge()'); // #5250: also sent before a leg waits in the queue
 	assert.ok(purge > boots, 'the purge still runs after the cron block');
 	assert.ok(!/legDue/.test(body.slice(purge)), 'the purge does not read legDue');
 	assert.match(src, /sendDuePurge\(\) \{\s*return sendObjectPurge\(this\.ctx, this\.env\);/, 'the object delegates the send');
 	const method = engineModuleSrc('object-purge').split('export async function sendDuePurge(ctx, env) {')[1];
-	assert.ok(method && method.includes('const due = onDue('), 'sendDuePurge is the #699 purge step');
+	assert.ok(method && method.includes('let due = onDue('), 'sendDuePurge is the #699 purge step');
 	assert.ok(!/legDue/.test(method), 'and it does not read legDue');
 	assert.match(body, /notDue: !legDue/, 'a not-due skip is visible in /_purgestate cronSkip');
 });

@@ -1610,6 +1610,8 @@ jobs:
         run: node --test $NODE_TEST_LIMIT runtime/tests/cron-backlog.test.mjs
       - name: b-dosql a purge alarm runs the cron leg only when due (issue #470)
         run: node --test $NODE_TEST_LIMIT runtime/tests/cron-leg-due.test.mjs
+      - name: "b-dosql a due cron leg that only queued requests hold back takes its turn in the PHP queue (#5250)"
+        run: node --test $NODE_TEST_LIMIT runtime/tests/cron-wait-limit.test.mjs
       - name: b-dosql a cron leg that keeps dying backs off and says why (issue #471)
         run: node --test $NODE_TEST_LIMIT runtime/tests/cron-health.test.mjs
       - name: b-dosql a cron exit 255 logs the PHP fatal, not the error page (issue #348)
@@ -2103,7 +2105,7 @@ jobs:
           deploy/wfp/tests/down-key-test.sh
           deploy/wfp/tests/gone-wait-test.sh
           deploy/wfp/tests/custom-domain-test.sh
-          deploy/wfp/tests/access-gate-wiring-test.sh
+          deploy/wfp/tests/access-gate-wiring-test.sh --mutants
           deploy/wfp/tests/shopdemo-ai-search-test.sh
           deploy/wfp/tests/shopdemo-ai-gateway-test.sh
           python3 deploy/wfp/tests/check-test.py

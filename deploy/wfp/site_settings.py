@@ -141,9 +141,13 @@ def valid_setting(k, v):
 OPT_OUT = ("OPCACHE_REMOTE", "SITE_REMOTE")
 
 
+# The vars of the site's Access token check. Derived per site on each run, never recorded; DROP_SETTINGS may name them.
+ACCESS = ("ACCESS_AUD", "ACCESS_TEAM")
+
+
 def drop_list(env=os.environ):
     names = [x for x in re.split(r"[\s,]+", env.get("DROP_SETTINGS", "") or "") if x]
-    bad = [x for x in names if x not in SETTINGS + SECRETS + MEASUREMENT]  # a measurement flag: a no-op
+    bad = [x for x in names if x not in SETTINGS + SECRETS + MEASUREMENT + ACCESS]  # a measurement flag: a no-op
     if bad:
         print("site settings: DROP_SETTINGS names an unknown setting: %s (known: %s, and the Turnstile secret)" % (" ".join(bad), " ".join(SETTINGS)), file=sys.stderr)
         sys.exit(2)
@@ -477,6 +481,13 @@ def dropcheck(conf_path, bindings_path, secrets_path, env=os.environ):
     opted_out = {k for k in OPT_OUT if env.get(k) == "0"}
     lost = sorted(k for k in DROPPABLE_VARS if k in plain and k not in now_vars and k not in drop and k not in opted_out)
     lost_secret = any(k in secret and k not in now_secrets and k not in drop for k in SECRETS)
+    access_off = [k for k in ACCESS if k in plain and k not in now_vars]
+    refused = [k for k in access_off if k not in drop]
+    if refused:
+        print("site settings: the live site checks the Cloudflare Access token, and this update would REMOVE that check. Keep it: set the Access values of the shared stack (access_enabled, access_team, tenant_hostname) and apply it with deploy/wfp/up.sh. Or remove it on purpose with DROP_SETTINGS=\"%s\"; refused" % " ".join(refused), file=sys.stderr)
+        return 6
+    if access_off:
+        print("site settings: the Cloudflare Access token check of this site is REMOVED on purpose (DROP_SETTINGS)", file=sys.stderr)
     if lost or lost_secret:
         what = " ".join(lost + (["a required secret"] if lost_secret else []))
         print("site settings: the live site has %s, and this update would DROP it: export it, or drop it on purpose with DROP_SETTINGS=\"%s\"; refused" % (what, " ".join(lost + (["TURNSTILE_SECRET"] if lost_secret else []))), file=sys.stderr)
