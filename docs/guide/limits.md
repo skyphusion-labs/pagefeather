@@ -550,7 +550,9 @@ Pagefeather holds the old `active_plugins` value until a request is kept. It put
 
 ### In one `ALTER TABLE`, write a new column before a key that uses it (#5302)
 
-On the built-in database, D1 and Bunny Database, a key that uses a column that the same `ALTER TABLE` adds must come after that column, else the statement answers 1072. MySQL accepts both orders.
+On the built-in database, D1 and Bunny Database, an index key that uses a column that the same `ALTER TABLE` adds must come after that column, else the statement answers 1072. MySQL accepts both orders.
+
+On D1, Bunny Database and Deno, a refused `ALTER TABLE` with more than one key can leave an earlier key in the record (#5264). `ALTER TABLE t DROP KEY name` removes it (`DROP PRIMARY KEY` for a primary key).
 
 ## Turnstile does not check the UCP checkout route (#5061)
 

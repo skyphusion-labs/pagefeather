@@ -637,6 +637,7 @@ for (const mode of ['list', 'plain']) {
 			'ALTER TABLE c ADD UNIQUE KEY k (N), ADD (n int)',
 			'ALTER TABLE c ADD PRIMARY KEY (ID, N), ADD COLUMN n int',
 			'ALTER TABLE c ADD KEY (N), ADD KEY (ID), ADD COLUMN n int',
+			'ALTER TABLE c ADD KEY (zz), ADD KEY (ID)', // the refused key first
 			'ALTER TABLE c ADD KEY k (n, zz), ADD COLUMN n int',
 			'ALTER TABLE c ADD KEY id (id, n), ADD COLUMN n int, ADD UNIQUE KEY (id)',
 		]) {
