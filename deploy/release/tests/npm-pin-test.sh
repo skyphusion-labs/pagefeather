@@ -4,6 +4,9 @@
 # the decision path is exercised; the shipped path (a real attestation) is proven by the first real release, not here.
 # NPM_PIN=<script> runs the same cases against another copy of the script (the mutations below).
 set -u
+# Bash 3.2 (macOS) keeps the quotes of a quoted replacement in ${s//old/new}, so the replacement is not quoted, and the
+# bash 5.2 meaning of & in it is switched off: each mutant is then the same text in both (#5238).
+shopt -u patsub_replacement 2>/dev/null || :
 MU=0; [ "${1:-}" != --mutants ] || MU=1; nm=0   # #5050: the mutants run only with --mutants, which CI passes
 cd "$(dirname "$0")/../../.." || exit 1
 pin=${NPM_PIN:-deploy/release/npm-pin.sh}
@@ -129,7 +132,7 @@ if [ -z "${NPM_PIN:-}" ]; then
   mutate() { # name, old, new
     nm=$((nm+1)); [ "$MU" = 1 ] || return 0
     local m="$work/mutant-$1.sh" s; s=$(cat "$pin")
-    printf '%s\n' "${s//"$2"/"$3"}" > "$m"
+    printf '%s\n' "${s//"$2"/$3}" > "$m"
     if cmp -s "$pin" "$m"; then echo "FAIL mutation $1: the edit did not change the script"; fail=1; return; fi
     NPM_PIN="$m" bash "$0" > "$work/mut.out" 2>&1
     if [ $? -ne 0 ]; then echo "PASS mutation $1 turns the test red ($(grep -c '^FAIL' "$work/mut.out") case(s))"; else echo "FAIL mutation $1 stayed green"; fail=1; fi

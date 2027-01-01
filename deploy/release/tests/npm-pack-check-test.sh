@@ -4,6 +4,9 @@
 # on a copy of the tracked tree with its own bundle-pin.json, so it packs, lists and scans as a release does.
 # NPM_PACK_CHECK=<script> runs the same cases with another copy of the script (the mutations below).
 set -u
+# Bash 3.2 (macOS) keeps the quotes of a quoted replacement in ${s//old/new}, so the replacement is not quoted, and the
+# bash 5.2 meaning of & in it is switched off: each mutant is then the same text in both (#5238).
+shopt -u patsub_replacement 2>/dev/null || :
 cd "$(dirname "$0")/../../.." || exit 1
 check=${NPM_PACK_CHECK:-deploy/release/npm-pack-check.sh}
 work=$(mktemp -d "${TMPDIR:-/tmp}/npm-pack-check-test.XXXXXX") || exit 1
@@ -41,7 +44,7 @@ case_of "a sha256Wp with a character that is not hex is refused" 1 "\"sha256Wp\"
 if [ -z "${NPM_PACK_CHECK:-}" ] && [ "$fail" = 0 ]; then
   mutate() { # name, old, new, then the names of the cases that must fail
     local name=$1 m="$work/mutant-$1.sh" s wanted got; s=$(cat "$check")
-    printf '%s\n' "${s//"$2"/"$3"}" > "$m"
+    printf '%s\n' "${s//"$2"/$3}" > "$m"
     if cmp -s "$check" "$m"; then echo "FAIL mutation $name: the edit did not change the script"; fail=1; return; fi
     shift 3
     wanted=$(printf '%s\n' "$@")
