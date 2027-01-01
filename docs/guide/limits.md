@@ -694,9 +694,9 @@ Yoast SEO (67.94 MiB), All in One SEO (67.53 MiB) and Elementor (83.84 MiB) were
 
 ## A primary key column after `MODIFY` and `CHANGE` (#5263)
 
-A primary key column stays `NOT NULL`, as in MySQL. MySQL refuses `MODIFY a int NULL` for such a column with error 1171; this driver accepts it and keeps `NOT NULL`.
+A primary key column stays `NOT NULL`, as in MySQL. `MODIFY a int NULL` and `DEFAULT NULL` for such a column fail with error 1171, as in MySQL.
 
-An older version could make such a column nullable. The next `MODIFY` or `CHANGE` of the table repairs it. If a row has NULL in the column, that statement fails with a `NOT NULL` error: change or remove the row first.
+An older version could make such a column nullable. The next `MODIFY` or `CHANGE` of the table repairs it. If a row has NULL in the column, that statement fails with error 1138 and changes nothing: change or remove the row first.
 
 ## LAST_INSERT_ID() on the built-in database (#5091)
 
@@ -714,6 +714,8 @@ The built-in database option has no `LAST_INSERT_ID()` of its own. Pagefeather a
 - `UPDATE t SET counter = LAST_INSERT_ID(expr)`: one table, an integer column, as the first assignment.
 - `INSERT ... VALUES (one row) ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)`: `id` is the `AUTO_INCREMENT` column, as the first assignment.
 - The same upsert with `id = IF(condition, LAST_INSERT_ID(id), LAST_INSERT_ID(0) + id)`. WooCommerce uses this form for the QR code login of its mobile app.
+
+The upsert forms need an `INSERT` that does not list the `AUTO_INCREMENT` column. With `ANSI_QUOTES`, `"id"` is that column too, as `id` is.
 
 These upsert forms always answer 1 affected row, also when no value changes. A different upsert that changes no row keeps the value of `LAST_INSERT_ID()`, as MySQL does. In the counter form, `expr` must be a whole number that fits the column. In a later assignment of a statement with `LAST_INSERT_ID(expr)`, `LAST_INSERT_ID()` is an error.
 

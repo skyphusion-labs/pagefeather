@@ -193,7 +193,7 @@ HELPERS = """\t/**
 \t\t}
 \t}
 
-\t/** The lower case names of the primary key columns. COLUMN_KEY is empty after MODIFY and CHANGE (pagefeather#5263). */
+\t/** The lower case names of the primary key columns. An older version left COLUMN_KEY empty after MODIFY and CHANGE (pagefeather#5263). */
 \tpublic function pf_primary_columns( bool $table_is_temporary, string $table_name ): array {
 \t\t$columns = $this->connection->query(
 \t\t\t'SELECT column_name FROM ' . $this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, 'statistics' ) ) . "

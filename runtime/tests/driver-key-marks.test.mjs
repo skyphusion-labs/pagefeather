@@ -143,6 +143,46 @@ for (const mode of ['list', 'plain']) {
 		assert.deepEqual((await marks(mode, o))[0], ['id', 'NO', 'PRI']);
 	});
 
+	test(`NULL for a primary key column that stays is refused with 1171 (${mode})`, { skip }, async () => {
+		const o = open(mode);
+		ok(await run(mode, o, [TWO, 'INSERT INTO t VALUES (1, 1, 1, 1)']));
+		const before = await marks(mode, o);
+		for (const actions of ['MODIFY a bigint NULL', 'MODIFY b bigint DEFAULT NULL', 'CHANGE a a2 bigint NULL', 'MODIFY m bigint, MODIFY a bigint NULL']) {
+			const [answer] = await run(mode, o, [`ALTER TABLE t ${actions}`]);
+			assert.match(String(answer), /1171 All parts of a PRIMARY KEY must be NOT NULL/, actions);
+			assert.deepEqual(await marks(mode, o), before, actions);
+		}
+		ok(await run(mode, o, ['ALTER TABLE t MODIFY a bigint NULL, DROP PRIMARY KEY']));
+		assert.deepEqual((await marks(mode, o))[0], ['a', 'YES', '']);
+	});
+
+	test(`a row with NULL in a nullable primary key column is refused before the first write (${mode})`, { skip }, async () => {
+		const o = open(mode);
+		ok(await run(mode, o, [
+			'CREATE TABLE t (n int NOT NULL AUTO_INCREMENT, a int NOT NULL, c int, PRIMARY KEY (a), UNIQUE KEY n (n))',
+			'ALTER TABLE t MODIFY a bigint',
+			'INSERT INTO t (a, c) VALUES (NULL, 1)',
+		], 'without'));
+		const state = async () => [
+			await run(mode, o, ['SHOW COLUMNS FROM t', 'SELECT * FROM t']),
+			o.d.prepare("SELECT name, sql FROM sqlite_master WHERE tbl_name LIKE '%t' ORDER BY name").all(),
+		];
+		const before = await state();
+		const change = 'ALTER TABLE t CHANGE c d bigint';
+		const [answer] = await run(mode, o, [change]);
+		assert.match(String(answer), /1138 Invalid use of NULL value: a row of table 't' has NULL in primary key column 'a'/);
+		assert.deepEqual(await state(), before);
+		ok(await run(mode, o, ['UPDATE t SET a = 5 WHERE a IS NULL', change]));
+		assert.deepEqual((await marks(mode, o)).map((r) => r.slice(0, 2)), [['n', 'NO'], ['a', 'NO'], ['d', 'YES']]);
+	});
+
+	test(`DROP PRIMARY KEY is not refused for a row with NULL in the column (${mode})`, { skip }, async () => {
+		const o = open(mode);
+		ok(await run(mode, o, ['CREATE TABLE t (a int NOT NULL, c int, PRIMARY KEY (a))', 'ALTER TABLE t MODIFY a bigint', 'INSERT INTO t (a, c) VALUES (NULL, 1)'], 'without'));
+		ok(await run(mode, o, ['ALTER TABLE t MODIFY c bigint, DROP PRIMARY KEY']));
+		assert.deepEqual((await marks(mode, o))[0], ['a', 'YES', '']);
+	});
+
 	test(`a name in double quotes with ANSI_QUOTES counts as the column (${mode})`, { skip }, async () => {
 		const a = await run(mode, open(mode), [
 			'CREATE TABLE t (id int NOT NULL AUTO_INCREMENT, a int NOT NULL, PRIMARY KEY (id))',
