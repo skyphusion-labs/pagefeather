@@ -130,12 +130,34 @@ const TAKEN = {
 	'a temporary table of the parent name has not the value, the real one has': [[...CHILD, 'DELETE FROM c WHERE id = 2'], ADD, ['CREATE TEMP TABLE p (id int NOT NULL PRIMARY KEY)']],
 };
 
-const D1_CANNOT = ['foreign_key_checks = 0', 'ADD COLUMN on a table that has an old orphan', 'a key from a table to itself, every row with its parent'];
+// The values that the rebuild writes count, not the old ones.
+const typed = (p, c, value = 'a') => [`CREATE TABLE p (id ${p} NOT NULL, PRIMARY KEY (id))`, "INSERT INTO p VALUES ('a')", `CREATE TABLE c (pid ${c})`, `INSERT INTO c VALUES ('${value}')`];
+const KEY = 'ADD FOREIGN KEY (pid) REFERENCES p (id)';
+Object.assign(TAKEN, {
+	'MODIFY to the binary type of the parent': [typed('varbinary(5)', 'varchar(5)'), `ALTER TABLE c MODIFY pid varbinary(5), ${KEY}`],
+	'MODIFY to the text type of the parent': [typed('varchar(5)', 'varbinary(5)'), `ALTER TABLE c MODIFY pid varchar(5), ${KEY}`],
+	'CHANGE to the binary type of the parent': [typed('varbinary(5)', 'varchar(5)'), 'ALTER TABLE c CHANGE pid parent varbinary(5), ADD FOREIGN KEY (parent) REFERENCES p (id)'],
+	'a parent column of the same table that the statement changes': [["CREATE TABLE p (id varchar(5) NOT NULL, up varchar(5), PRIMARY KEY (id))", "INSERT INTO p VALUES ('01', '01')"],
+		'ALTER TABLE p MODIFY id int NOT NULL, ADD FOREIGN KEY (up) REFERENCES p (id)'],
+	'a new binary column with a default that is a parent': [typed('varbinary(5)', 'int', '1'), "ALTER TABLE c ADD COLUMN q varbinary(5) DEFAULT 'a', ADD FOREIGN KEY (q) REFERENCES p (id)"],
+	'DEFAULT NOW() on a new key column of an empty table': [['CREATE TABLE p (id datetime NOT NULL, PRIMARY KEY (id))', 'CREATE TABLE c (x int)'], 'ALTER TABLE c ADD COLUMN q datetime DEFAULT NOW(), ADD FOREIGN KEY (q) REFERENCES p (id)'],
+	'DEFAULT CURRENT_TIMESTAMP() on a new key column of an empty table': [['CREATE TABLE p (id datetime NOT NULL, PRIMARY KEY (id))', 'CREATE TABLE c (x int)'], 'ALTER TABLE c ADD COLUMN q datetime DEFAULT CURRENT_TIMESTAMP(), ADD FOREIGN KEY (q) REFERENCES p (id)'],
+	'MODIFY of a key column on a table with an old orphan': [HAS_KEY, 'ALTER TABLE c MODIFY pid bigint', ORPHAN],
+	'the key is dropped in the same statement': [[...typed('varchar(5)', 'varchar(5)', 'A'), `ALTER TABLE c ADD CONSTRAINT fk ${KEY.slice(4)}`], 'ALTER TABLE c DROP FOREIGN KEY fk, MODIFY pid varbinary(5)'],
+});
+const HAS_TEXT_KEY = [...typed('varchar(5)', 'varchar(5)', 'A'), `ALTER TABLE c ADD CONSTRAINT fk ${KEY.slice(4)}`];
+Object.assign(REFUSED, {
+	'MODIFY of a column of a key that is there': [HAS_TEXT_KEY, 'ALTER TABLE c MODIFY pid varbinary(5)'],
+	'MODIFY of the column that a key of another table points to': [HAS_TEXT_KEY, 'ALTER TABLE p MODIFY id varbinary(5) NOT NULL'],
+});
+
+const D1_CANNOT = ['foreign_key_checks = 0', 'ADD COLUMN on a table that has an old orphan', 'a key from a table to itself, every row with its parent',
+	'a parent column of the same table that the statement changes', 'MODIFY of a key column on a table with an old orphan'];
 
 for (const mode of ['bunny', 'd1']) {
 	for (const [name, [setup, statement, raw, first]] of Object.entries(REFUSED)) {
 		// D1 cannot change a table that a key points to (error 1235).
-		if (mode === 'd1' && name === 'a key from a table to itself') continue;
+		if (mode === 'd1' && (name === 'a key from a table to itself' || name.startsWith('MODIFY of the column that'))) continue;
 		test(`#5246 ${mode}: refused before the first write: ${name}`, { skip }, async () => {
 			const o = openObject(mode);
 			for (const a of await run(o, setup)) assert.equal(typeof a, 'object', a);
@@ -177,6 +199,32 @@ for (const mode of ['bunny', 'd1']) {
 	test(`#5246 ${mode}: a parent table that is not there gets the answer it got without the check`, { skip }, async () => {
 		const [was, is] = await both(mode, CHILD, ['ALTER TABLE c ADD FOREIGN KEY (pid) REFERENCES nothing (id)']);
 		assert.deepEqual(is, was);
+	});
+}
+
+const DATES = ['CREATE TABLE p (id datetime NOT NULL, PRIMARY KEY (id))', "INSERT INTO p VALUES ('2000-01-01 00:00:00')", 'CREATE TABLE c (x int)', 'INSERT INTO c VALUES (1)'];
+const CANNOT_READ = {
+	'DEFAULT CURRENT_TIMESTAMP on a new key column': [DATES, 'ALTER TABLE c ADD COLUMN q datetime DEFAULT CURRENT_TIMESTAMP, ADD FOREIGN KEY (q) REFERENCES p (id)'],
+	'DEFAULT NOW() on a new key column': [DATES, 'ALTER TABLE c ADD COLUMN q datetime DEFAULT NOW(), ADD FOREIGN KEY (q) REFERENCES p (id)'],
+	'a key of the table to a column that the statement adds': [['CREATE TABLE c (id int NOT NULL, up int, PRIMARY KEY (id))', 'INSERT INTO c VALUES (1, 1)'],
+		'ALTER TABLE c ADD COLUMN q int UNIQUE, ADD FOREIGN KEY (up) REFERENCES c (q)'],
+};
+for (const [name, [setup, statement]] of Object.entries(CANNOT_READ)) {
+	test(`#5246 bunny: 1235 before the first write: ${name}`, { skip }, async () => {
+		const o = openObject('bunny');
+		for (const a of await run(o, setup)) assert.equal(typeof a, 'object', a);
+		const before = snapshot(o);
+		assert.match(String((await run(o, [statement])).at(-1)), /1235 .*Use two statements/);
+		assert.deepEqual(snapshot(o), before);
+	});
+}
+
+for (const mode of ['bunny', 'd1']) {
+	test(`#5246 ${mode}: a parent with no key on the columns gets the answer it got without the check`, { skip }, async () => {
+		const setup = ['CREATE TABLE p (id int NOT NULL, n int)', 'INSERT INTO p VALUES (1, 1)', 'CREATE TABLE c (pid int)', 'INSERT INTO c VALUES (9)'];
+		const [was, is] = await both(mode, setup, ['ALTER TABLE c ADD FOREIGN KEY (pid) REFERENCES p (n)']);
+		assert.deepEqual(is, was);
+		assert.match(String(is[0][0]), /mismatch/);
 	});
 }
 
