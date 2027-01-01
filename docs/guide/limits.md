@@ -882,6 +882,29 @@ A foreign key that points to a `_bin` primary key, of a table that has a differe
 - You cannot remove `AUTO_INCREMENT` from such a table while two rows differ only in letter case in a `_bin` key column: error 1062, and nothing changes. MySQL accepts the change.
 - An `ALTER TABLE` that makes a primary key with a new column that has `DEFAULT (RAND())` can answer error 1062, and nothing changes.
 
+## Character set and collation on the built-in database (#5188, #5258)
+
+The database records the character set and collation of a table and of its columns, as MySQL 8.4 does. `SHOW CREATE TABLE`, `SHOW TABLE STATUS`, `SHOW FULL COLUMNS` and `information_schema` give that record.
+
+- A column with no character set or collation of its own takes the collation of the table.
+- `ALTER TABLE ... CHARACTER SET` and `COLLATE` change the table only. Columns that are there keep their own.
+- `ALTER TABLE ... CONVERT TO CHARACTER SET` changes the table and each text column. A binary column stays.
+- A wrong name changes nothing: error 1115, 1273, 1253 or 1302.
+
+**The record does not change how the database compares text.** Text comparisons and unique keys ignore the case of the letters A to Z, also in a column with a `_bin` or `_cs` collation. No stored row changes.
+
+These are different from MySQL:
+
+- `CONVERT TO CHARACTER SET binary` is error 1235. A column with `CHARACTER SET binary` keeps its type.
+- `utf8mb3` is recorded as `utf8`.
+- A collation name is checked for its character set only. For example, `latin1_nope` is accepted.
+- `CONVERT TO` does not make a `TEXT` column larger, and does not check the length of a key.
+- A table that was made before this repair keeps its old record. There, a column can show `utf8mb4_0900_ai_ci` although it named no collation.
+- `SHOW CREATE TABLE` does not name `utf8mb4_0900_ai_ci` on a column of a table with another `utf8mb4` collation.
+- A table with the record `ascii` or `utf8` can have a column with the record `utf8mb4_0900_ai_ci`. There, a new column with no character set takes `utf8mb4_0900_ai_ci`, not the collation of the table. An older record of a `utf8mb4` table looks like this.
+
+WordPress reads this record before it writes. For a column with the record `utf8`, it does not accept characters of four bytes, such as emoji. MySQL does not accept them in such a column also. Before this repair, most of these columns had the record `utf8mb4`.
+
 ## A lost write on the built-in database is a whole request (#3177)
 
 On b-dosql PHP runs one unit of work at a time per site, so two requests never interleave their writes. When the isolate is reset in the middle of a request, the next isolate undoes that request's open frame. The client gets an HTTP 500 with `x-write-loss` when the gateway detects a lost write.

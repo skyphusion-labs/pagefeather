@@ -181,6 +181,8 @@ python3 php/patch-column-keys.py "$wp/wp-content/plugins/sqlite-database-integra
 python3 php/patch-alter-answers.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5245: what a failed table change leaves behind without the statement list. After the other patches.
 python3 php/patch-leftover-copies.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# pagefeather#5188: the character set and collation of tables and columns. It runs after patch-alter-answers.py and patch-leftover-copies.py.
+python3 php/patch-charset.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 fi
 cp php/wp-config.php "$wp/"
 
