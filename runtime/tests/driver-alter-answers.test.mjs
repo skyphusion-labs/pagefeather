@@ -640,11 +640,13 @@ for (const mode of ['list', 'plain', 'native']) {
 		}
 	});
 
-	// An older record of a utf8mb4 table with one ascii column: the table has ascii, the other columns have utf8mb4.
-	test(`a new column does not take ascii from an older record (${mode})`, { skip }, async () => {
-		const a = await after(['CREATE TABLE t (v varchar(9) COLLATE utf8mb4_0900_ai_ci) CHARSET=ascii', 'ALTER TABLE t ADD n varchar(3)'], CS_RECORD);
-		ok(a);
-		assert.deepEqual(recorded(a), ['ascii_general_ci', ['v utf8mb4 utf8mb4_0900_ai_ci 36', 'n utf8mb4 utf8mb4_0900_ai_ci 12']]);
+	// An older record: the table has another character set, its columns have utf8mb4.
+	test(`a new column of an older table stays utf8mb4 (${mode})`, { skip }, async () => {
+		for (const [set, collation] of [['ascii', 'ascii_general_ci'], ['latin1', 'latin1_swedish_ci'], ['utf8', 'utf8_general_ci']]) {
+			const a = await after([`CREATE TABLE t (v varchar(9) COLLATE utf8mb4_0900_ai_ci) CHARSET=${set}`, 'ALTER TABLE t ADD n varchar(3)'], CS_RECORD);
+			ok(a);
+			assert.deepEqual(recorded(a), [collation, ['v utf8mb4 utf8mb4_0900_ai_ci 36', 'n utf8mb4 utf8mb4_0900_ai_ci 12']], set);
+		}
 	});
 
 	test(`SHOW CREATE TABLE names the collation of a column that differs (${mode})`, { skip }, async () => {

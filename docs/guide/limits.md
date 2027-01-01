@@ -901,9 +901,21 @@ These are different from MySQL:
 - `CONVERT TO` does not make a `TEXT` column larger, and does not check the length of a key.
 - A table that was made before this repair keeps its old record. There, a column can show `utf8mb4_0900_ai_ci` although it named no collation.
 - `SHOW CREATE TABLE` does not name `utf8mb4_0900_ai_ci` on a column of a table with another `utf8mb4` collation.
-- A table with the record `ascii` or `utf8` can have a column with the record `utf8mb4_0900_ai_ci`. There, a new column with no character set takes `utf8mb4_0900_ai_ci`, not the collation of the table. An older record of a `utf8mb4` table looks like this.
 
-WordPress reads this record before it writes. For a column with the record `utf8`, it does not accept characters of four bytes, such as emoji. MySQL does not accept them in such a column also. Before this repair, most of these columns had the record `utf8mb4`.
+### Tables that were made before this repair
+
+No migration is necessary. Their record does not change until a statement names a character set or collation.
+
+- If a table has a column with the record `utf8mb4_0900_ai_ci`, and the table has the record of another character set than `utf8mb4`, a column that you add or change with no character set takes `utf8mb4_0900_ai_ci`. MySQL gives it the character set of the table.
+- If the table has the record of a `utf8mb4` collation, such a column takes that collation. The columns that are there can show another `utf8mb4` collation.
+
+### What WordPress does with the record
+
+WordPress reads the record of a column before it writes to it.
+
+- `utf8` (`utf8mb3`): WordPress does not accept characters of four bytes, such as emoji. MySQL does not accept them also.
+- `latin1`: WordPress counts bytes, so text with accents or other non-ASCII characters can be too long before the column is full. For example, 100 times `é` does not fit in `varchar(100)`. This is the same on MySQL. MySQL stores `?` for a character that `latin1` does not have. This database stores the text as you wrote it.
+- Other character sets, such as `ascii`, `cp1251` or `gbk`: WordPress asks the database to convert the text. This database gives the text back with no change. Thus WordPress accepts and stores text that it does not accept on MySQL.
 
 ## A lost write on the built-in database is a whole request (#3177)
 

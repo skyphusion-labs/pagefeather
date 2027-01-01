@@ -135,9 +135,9 @@ BUILDER = r"""	/** pagefeather#5188: the collation that a column with none of it
 			array( self::SAVED_DATABASE_NAME, $table )
 		)->fetchColumn();
 		$this->pf_collation = $this->pf_collation ? $this->pf_collation : null;
-		// An older record can name the ascii or utf8 collation of one column as that of a utf8mb4 table. A new column
-		// must not take it: WordPress removes the characters that a column cannot hold.
-		if ( null === $named && null !== $this->pf_collation && in_array( $this->pf_charset_of_collation( $this->pf_collation ), array( 'ascii', 'utf8' ), true ) ) {
+		// An older record has utf8mb4 columns under the character set of the table option or of one column. A column
+		// that is added or changed there stays utf8mb4: WordPress refuses characters that a column cannot hold.
+		if ( null === $named && null !== $this->pf_collation && 'utf8mb4' !== $this->pf_charset_of_collation( $this->pf_collation ) ) {
 			$old = $this->connection->query(
 				'SELECT COUNT(*) FROM ' . $this->connection->quote_identifier( $this->get_table_name( $temporary, 'columns' ) ) . " WHERE table_schema = ? AND table_name = ? AND collation_name = 'utf8mb4_0900_ai_ci'",
 				array( self::SAVED_DATABASE_NAME, $table )
