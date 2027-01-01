@@ -2675,7 +2675,7 @@ for (const mode of ['plain', 'd1']) {
 		await works(o, ['ALTER TABLE t DROP COLUMN w', 'ALTER TABLE t ADD COLUMN w int', 'INSERT INTO t VALUES (3, 3, 3)']);
 		o.close();
 		o = await stopped('ALTER TABLE t ADD COLUMN w int, MODIFY n int NOT NULL');
-		await works(o, ['ALTER TABLE t DROP COLUMN w, MODIFY n int', 'ALTER TABLE t ADD COLUMN w int', 'INSERT INTO t VALUES (3, 3, 3)']);
+		await works(o, ['ALTER TABLE t MODIFY n int, DROP COLUMN w', 'ALTER TABLE t ADD COLUMN w int', 'INSERT INTO t VALUES (3, 3, 3)']);
 		o.close();
 		// The comparison of limits.md: the real columns against the record.
 		const compare = /`(SELECT name FROM pragma_table_info\('t'\);)`/.exec(readFileSync(here('../../docs/guide/limits.md'), 'utf8'))[1];
@@ -2705,7 +2705,7 @@ for (const mode of ['plain', 'd1']) {
 		for (const [change, back, answer] of [
 			['CHANGE n m int', 'CHANGE m n int', /no such column: m/],
 			['CHANGE n N int', 'CHANGE N n int', /^ok$/],
-			['ADD COLUMN w int, CHANGE n m int', 'DROP COLUMN w, CHANGE m n int', /no such column: m/],
+			['ADD COLUMN w int, CHANGE n m int', 'CHANGE m n int, DROP COLUMN w', /no such column: m/],
 		]) {
 			o = await needed(mode, ['CREATE TABLE t (id int PRIMARY KEY, n int, KEY k (n))', 'INSERT INTO t VALUES (1, 7)']);
 			const stopChange = faulty(o, refuse(/^DROP TABLE [`"]t[`"]/));
@@ -2719,7 +2719,18 @@ for (const mode of ['plain', 'd1']) {
 			assert.equal(o.d.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'index' AND tbl_name = 't' AND sql LIKE '%`n`%'").get().c, 1, back);
 			o.close();
 		}
-		for (const statement of ['ALTER TABLE t CHANGE m n int', 'ALTER TABLE t DROP COLUMN w, CHANGE m n int']) assert.ok(text.includes(`\`${statement}\``), statement);
+		for (const statement of ['ALTER TABLE t CHANGE m n int', 'ALTER TABLE t CHANGE m n int, DROP COLUMN w']) assert.ok(text.includes(`\`${statement}\``), statement);
+		// A dropped name that is used again: the undo leaves x with the values of n, so each named column is compared.
+		o = await needed(mode, ['CREATE TABLE t (id int PRIMARY KEY, n int, x int)', 'INSERT INTO t VALUES (1, 7, 8)']);
+		const stopReuse = faulty(o, refuse(/^DROP TABLE [`"]t[`"]/));
+		assert.notEqual(await plainRun(o, 'ALTER TABLE t DROP COLUMN n, CHANGE x n int'), 'ok');
+		stopReuse();
+		const exported = { ...o.d.prepare('SELECT n, x FROM t').get() };
+		await works(o, ['ALTER TABLE t CHANGE n x int', 'ALTER TABLE t ADD COLUMN n int']);
+		assert.notDeepEqual({ ...o.d.prepare('SELECT n, x FROM t').get() }, exported);
+		await works(o, [`UPDATE t SET n = ${exported.n}, x = ${exported.x} WHERE id = 1`]);
+		assert.deepEqual({ ...o.d.prepare('SELECT n, x FROM t').get() }, { n: 7, x: 8 });
+		assert.deepEqual([real(o).toSorted(), listed(o, 't').toSorted()], [['id', 'n', 'x'], ['id', 'n', 'x']]);
 		for (const statement of ['ALTER TABLE t RENAME TO t2', 'RENAME TABLE t TO t2']) {
 			o = await stopped(statement, /^ALTER TABLE [`"]t[`"] RENAME/);
 			assert.match(await plainRun(o, 'ALTER TABLE t2 RENAME TO t'), /no such table/);
