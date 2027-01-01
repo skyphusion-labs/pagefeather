@@ -517,10 +517,24 @@ for (const mode of ['list', 'plain', 'native']) {
 		});
 	}
 
-	// The columns of the table have its _bin collation, and a column that is defined again keeps it. The other CREATE
-	// TABLE has the default collation: the ALTER TABLE must not take that one.
-	test(`a column of a _bin table takes that collation in the checks (${mode})`, { skip }, async () => {
-		ok([await keyed([...CS_KEYED('', ' COLLATE=utf8mb4_bin'), 'CREATE TABLE z (v varchar(9))'], 'ALTER TABLE t MODIFY name varchar(50) NOT NULL')]);
+	// The table is _bin. Its record does not give that to a column of the key, so the column stays as the record of an
+	// unpatched driver has it. The other CREATE TABLE has the default collation.
+	test(`a column of a key of its own does not take the _bin collation of its table (${mode})`, { skip }, async () => {
+		const made = [CS_KEYED('', ' COLLATE=utf8mb4_bin')[0], "INSERT INTO t (name) VALUES ('a')", 'CREATE TABLE z (v varchar(9))'];
+		const a = await after(made, ['ALTER TABLE t MODIFY name varchar(50) NOT NULL', "INSERT INTO t (name) VALUES ('A')", 'SELECT name FROM t', CS_RECORD[1]]);
+		assert.deepEqual(a[0], []);
+		assert.match(String(a[1]), /Duplicate entry|UNIQUE constraint failed/);
+		assert.deepEqual(a[2], [['a']]);
+		assert.deepEqual(a[3].map(row), ['name utf8mb4 utf8mb4_0900_ai_ci 200']);
+	});
+
+	// A column that is recorded _bin keeps that: its index keeps the case, and rows that differ only there stay.
+	test(`a _bin column of a key of its own keeps its collation in a _bin table (${mode})`, { skip, timeout: 120000 }, async () => {
+		for (const alter of ['ALTER TABLE t MODIFY name varchar(50) NOT NULL', 'ALTER TABLE t CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_bin']) {
+			const a = await after(CS_KEYED(' COLLATE utf8mb4_bin', ' COLLATE=utf8mb4_bin'), [alter, 'ALTER TABLE t ADD z int', 'SELECT name FROM t ORDER BY id', CS_RECORD[1]]);
+			assert.deepEqual(a.slice(0, 3), [[], [], [['a'], ['A']]], alter);
+			assert.deepEqual(a[3].map(row), ['name utf8mb4 utf8mb4_bin 200'].map((r) => (alter.includes('MODIFY') ? r : r.replace('200', '80'))), alter);
+		}
 	});
 
 	// The repair that docs/guide/limits.md gives. An older record holds the collation of the one column as the one of the
@@ -535,7 +549,7 @@ for (const mode of ['list', 'plain', 'native']) {
 	});
 
 	// A parent key and its child key, converted in both directions. MySQL 8.4 answers 3780 to each of these. This
-	// database answers it only where SQLite could not use the key after the change.
+	// database answers ok, and each write to the two tables still works.
 	if (mode !== 'native') test(`CONVERT TO on the two sides of a foreign key (${mode})`, { skip, timeout: 120000 }, async () => {
 		const [bin, ci] = ['utf8mb4_bin', 'utf8mb4_unicode_ci'];
 		// The key that the child points at: a unique key, or a primary key that is an index of its own.
@@ -552,17 +566,13 @@ for (const mode of ['list', 'plain', 'native']) {
 						"INSERT INTO p (name) VALUES ('a')",
 						`CREATE TABLE c (id int NOT NULL PRIMARY KEY, n varchar(20) COLLATE ${from}, FOREIGN KEY (n) REFERENCES p (name))`,
 					]));
-					const state = () => ['sqlite_master', 'p', 'c', '_wp_sqlite_mysql_information_schema_columns'].map((t) => JSON.stringify(o.d.prepare(`SELECT * FROM ${t}`).all()));
-					const before = state();
 					const [alter] = await run(mode, o, [`ALTER TABLE ${table} CONVERT TO CHARACTER SET utf8mb4 COLLATE ${to}`]);
-					if (kind === 'own' && table === 'p' && to === bin) {
-						assert.match(String(alter), /3780 Referencing column 'n' and referenced column 'name' in foreign key constraint '\w+' are incompatible/, label);
-						assert.deepEqual(state(), before, label);
-					} else {
-						assert.deepEqual(alter, [], label);
-					}
+					assert.deepEqual(alter, [], label);
 					const a = await run(mode, o, ["INSERT INTO c VALUES (1, 'a')", "INSERT INTO p (name) VALUES ('b')"]);
 					assert.deepEqual(a, [[], []], label);
+					// CONVERT TO does not make a column of a key of its own keep the case.
+					const now = o.d.prepare("SELECT collation_name AS c FROM _wp_sqlite_mysql_information_schema_columns WHERE table_name = 'p' AND column_name = 'name'").get().c;
+					assert.equal(now, table === 'p' && !(kind === 'own' && to === bin) ? to : from, label);
 				}
 			}
 		}
@@ -577,6 +587,63 @@ for (const mode of ['list', 'plain', 'native']) {
 		assert.match(a[0][1], /DEFAULT CHARSET=latin1 COLLATE=latin1_swedish_ci/);
 	});
 }
+
+// pagefeather#5188: a primary key that is an index of its own, with a foreign key that points at it. SQLite refuses each
+// write to the two tables when the index keeps the case of the letters, so no statement may make it do that. Plain mode:
+// there the foreign keys are on in each run.
+const OWN_P = (extra = '', options = '') => `CREATE TABLE p (name varchar(20) NOT NULL, id int NOT NULL AUTO_INCREMENT${extra}, PRIMARY KEY (name), UNIQUE KEY id (id))${options}`;
+const OWN_C = "CREATE TABLE c (id int NOT NULL PRIMARY KEY, n varchar(20), FOREIGN KEY (n) REFERENCES p (name))";
+const OWN_ROWS = ["INSERT INTO p (name) VALUES ('a')", "INSERT INTO c VALUES (1, 'a')"];
+const OWN_WRITES = ["INSERT INTO c VALUES (2, 'a')", "INSERT INTO p (name) VALUES ('b')", "UPDATE p SET name = 'k' WHERE name = 'b'", "DELETE FROM p WHERE name = 'k'"];
+// An older record: the table holds this collation, and its columns do not.
+const OLD_RECORD = "UPDATE _wp_sqlite_mysql_information_schema_tables SET table_collation = 'utf8mb4_bin' WHERE table_name = 'p'";
+const MODIFY_NAME = 'ALTER TABLE p MODIFY name varchar(50) NOT NULL';
+const OWN_FORMS = [
+	['a new table of a _bin collation', [OWN_P('', ' COLLATE=utf8mb4_bin'), OWN_C + ' COLLATE=utf8mb4_bin'], false, []],
+	['MODIFY on an older _bin table', [OWN_P(), OWN_C], true, [MODIFY_NAME]],
+	['CHANGE on an older _bin table', [OWN_P(), OWN_C], true, ['ALTER TABLE p CHANGE name name varchar(50) NOT NULL']],
+	['MODIFY where only another column is _bin', [OWN_P(', tok varchar(32) COLLATE utf8mb4_bin'), OWN_C], true, [MODIFY_NAME]],
+	['COLLATE with MODIFY', [OWN_P(), OWN_C], false, ['ALTER TABLE p COLLATE utf8mb4_bin, ' + MODIFY_NAME.slice('ALTER TABLE p '.length)]],
+	['CONVERT TO and a later rebuild', [OWN_P(), OWN_C], false, ['ALTER TABLE p CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_bin', 'ALTER TABLE p ADD z int']],
+];
+for (const [label, tables, old, alters] of OWN_FORMS) {
+	test(`${label}: the two tables of a foreign key still take writes (plain)`, { skip }, async () => {
+		const o = openObject(true);
+		ok(await run('plain', o, [...tables, ...OWN_ROWS]));
+		if (old) o.d.exec(OLD_RECORD);
+		ok(await run('plain', o, [...alters, ...OWN_WRITES]));
+		const [taken, record] = await run('plain', o, ["INSERT INTO p (name) VALUES ('A')", "SHOW FULL COLUMNS FROM p LIKE 'name'"]);
+		assert.match(String(taken), /Duplicate entry|UNIQUE constraint failed/);
+		assert.equal(record[0][2], 'utf8mb4_0900_ai_ci');
+	});
+}
+
+// The key would start to keep the case while a foreign key points at it.
+test('a primary key that a foreign key points at does not start to keep the case (plain)', { skip, timeout: 120000 }, async () => {
+	const REFUSED_KEY = /1235 This version of MySQL doesn't yet support 'a case-sensitive primary key of p, which a foreign key of c points to'/;
+	const named = 'MODIFY name varchar(20) COLLATE utf8mb4_bin NOT NULL';
+	const bin = 'name varchar(20) COLLATE utf8mb4_bin NOT NULL';
+	const AUTO = 'ADD id int NOT NULL AUTO_INCREMENT, ADD UNIQUE KEY id (id)';
+	for (const [table, alter] of [
+		[OWN_P(), `ALTER TABLE p ${named}`],
+		// The index is new.
+		[`CREATE TABLE p (${bin}, id int NOT NULL AUTO_INCREMENT, UNIQUE KEY id (id), UNIQUE KEY name (name))`, 'ALTER TABLE p ADD PRIMARY KEY (name)'],
+		[`CREATE TABLE p (${bin} PRIMARY KEY)`, `ALTER TABLE p ${AUTO}`],
+	]) {
+		const o = openObject(true);
+		ok(await run('plain', o, [table, OWN_C, ...OWN_ROWS]));
+		const state = () => ['sqlite_master', 'p', 'c', '_wp_sqlite_mysql_information_schema_columns', '_wp_sqlite_mysql_information_schema_statistics'].map((t) => JSON.stringify(o.d.prepare(`SELECT * FROM ${t}`).all()));
+		const before = state();
+		const [a] = await run('plain', o, [alter]);
+		assert.match(String(a), REFUSED_KEY, alter);
+		assert.deepEqual(state(), before, alter);
+	}
+	// A foreign key to another unique key, and a temporary table with the name of the parent, are not looked at.
+	const o = openObject(true);
+	ok(await run('plain', o, [OWN_P(), 'CREATE TABLE c (id int NOT NULL PRIMARY KEY, n int, FOREIGN KEY (n) REFERENCES p (id))', `ALTER TABLE p ${named}`]));
+	// Temporary tables are only on native PDO.
+	ok(await run('native', openObject(false), [OWN_P(), OWN_C, OWN_P().replace('CREATE TABLE', 'CREATE TEMPORARY TABLE'), `ALTER TABLE p ${named}`]));
+});
 
 // pagefeather#5273 reviews. One database over several runs, so not on native PDO.
 for (const mode of ['list', 'plain']) {

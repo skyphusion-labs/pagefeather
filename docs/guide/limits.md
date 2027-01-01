@@ -891,15 +891,21 @@ The database records the character set and collation of a table and of its colum
 - A column with no character set or collation of its own takes the collation of the table.
 - `ALTER TABLE ... CHARACTER SET` and `COLLATE` change the table only. Columns that are there keep their own.
 - `ALTER TABLE ... CONVERT TO CHARACTER SET` changes the table and each text column. A binary column stays.
-- In the table options of `ALTER TABLE` and in `CONVERT TO`, a wrong name changes nothing: error 1115, 1273, 1253 or 1302. `CREATE TABLE` and a column definition accept such a name. `CREATE TABLE` does not record an unknown character set of the table.
+- In the table options of `ALTER TABLE` and in `CONVERT TO`, a wrong name changes nothing: error 1115, 1273, 1253 or 1302. `CREATE TABLE` and a column definition accept such a name. `CREATE TABLE` does not record an unknown character set of the table. It records an unknown collation.
 
-**The record does not change how the database compares text, with one exception.** Text comparisons and unique keys ignore the case of the letters A to Z, also in a column with a `_bin` or `_cs` collation. No stored row changes. The exception is a primary key that is an index of its own, because the `AUTO_INCREMENT` column is another column. That index keeps the case of the letters when its column has a `_bin` or `_cs` collation. A statement that makes it ignore the case again is error 1062 when two rows differ only there, and changes nothing.
+**The record does not change how the database compares text, with one exception.** Text comparisons and unique keys ignore the case of the letters A to Z, also in a column with a `_bin` or `_cs` collation. No stored row changes. The exception is a primary key that is an index of its own, because the `AUTO_INCREMENT` column is another column. That index keeps the case of the letters when its column has a `_bin` or `_cs` collation.
+
+A column of such a key takes a `_bin` or `_cs` collation only when its own definition names it, or has the `BINARY` attribute. The collation of the table and `CONVERT TO` do not give it one. Thus such a key ignores the case of the letters if the column does not name its collation, and the record of the column shows that. A column that is recorded `_bin` or `_cs` already keeps its collation.
+
+A statement that makes it ignore the case again is error 1062 when two rows differ only there, and changes nothing.
 
 These are different from MySQL:
 
 - `CONVERT TO CHARACTER SET binary` is error 1235. A column with `CHARACTER SET binary` keeps its type.
 - `CONVERT TO` is also error 1235 with a separate `CHARACTER SET` or `COLLATE` table option, and with a column that has the `BINARY` attribute.
-- MySQL answers error 3780 when `CONVERT TO` changes the collation of one side of a foreign key. This database answers it only for one case, which it cannot do: `CONVERT TO` a `_bin` or `_cs` collation of a table whose primary key is an index of its own and has a foreign key that points at it. Other cases answer ok.
+- MySQL answers error 3780 when `CONVERT TO` changes the collation of one side of a foreign key. This database answers ok.
+- A foreign key points at a primary key that is an index of its own. A statement that makes that key start to keep the case of the letters is error 1235, and changes nothing. An example is `MODIFY` with `COLLATE utf8mb4_bin`.
+- Do not add a foreign key that points at such a key when the key keeps the case already. Each write to the two tables then fails with `foreign key mismatch` ([#5295](https://github.com/skyphusion-labs/pagefeather/issues/5295)).
 - `utf8mb3` is recorded as `utf8`.
 - A collation name is checked for its character set only. For example, `latin1_nope` is accepted.
 - `CONVERT TO` does not make a `TEXT` column larger, and does not check the length of a key.
@@ -912,9 +918,9 @@ No migration is necessary. Their record does not change until a statement names 
 
 - If a table has a column with the record `utf8mb4_0900_ai_ci`, and the table has the record of another character set than `utf8mb4`, a column that you add or change with no character set takes `utf8mb4_0900_ai_ci`. MySQL gives it the character set of the table.
 - If the table has the record of a `utf8mb4` collation, such a column takes that collation. The columns that are there can show another `utf8mb4` collation.
-- An old record can hold the collation of one column as the collation of the table. When that column is the only text column of the table, a column that you add takes this collation, and WordPress can refuse an emoji in it. Run `ALTER TABLE t COLLATE utf8mb4_unicode_ci` before you add the column. The columns that are there do not change.
+- An old record can hold the collation of one column as the collation of the table. This occurs when no column of the table has the record `utf8mb4_0900_ai_ci`. A column that you add then takes this collation, and WordPress can refuse an emoji in it. Run `ALTER TABLE t COLLATE utf8mb4_unicode_ci` before you add the column. The columns that are there do not change.
 
-A dump that the built-in database made before this change can name `utf8` for a table that holds emoji. `$wpdb` then refuses those rows when you restore the dump. Make a new backup after the update.
+A dump that the built-in database made before this change can name `utf8` for a table that holds emoji. `$wpdb` then refuses those rows when you restore the dump. Make a new backup after the update. A new backup does not help a table that has both `utf8` and `utf8mb4` columns.
 
 ### What WordPress does with the record
 

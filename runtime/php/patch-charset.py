@@ -23,9 +23,24 @@ PLANNED = """		$this->information_schema_builder->pf_begin_collation( $node ); /
 			$this->information_schema_builder->pf_end_collation();
 		}
 """
+# A column of the primary key that the statement defines again, or does not: the record and the check of an index of
+# its own read its definition, which a kept column does not have.
+MADE_OLD = "				'collation' => null === $old ? '' : $this->information_schema_builder->pf_collation_of( $definition ),\n"
+MADE_NEW = MADE_OLD + "				'definition' => $definition, // pagefeather#5188\n"
 # A column of the primary key that the statement does not define again: CONVERT TO changes its collation too.
 KEPT_OLD = "				'collation' => $column['COLLATION_NAME'],\n"
-KEPT_NEW = "				'collation' => $this->information_schema_builder->pf_collation_after( $column['COLLATION_NAME'] ), // pagefeather#5188\n"
+KEPT_NEW = "				'collation' => $this->information_schema_builder->pf_collation_after( $column['COLLATION_NAME'] ), // pagefeather#5188\n				'definition' => null,\n"
+# The key columns get the collation that the record gets, then the foreign keys of the table are looked at.
+OWN_ANCHOR = "		// No such index; or a new AUTO_INCREMENT column is in the key, and it numbers the rows.\n"
+OWN = r"""		if ( $gets_own ) { // pagefeather#5188
+			$pf_was = array_column( $columns, 'COLLATION_NAME', 'COLUMN_NAME' );
+			foreach ( $parts as &$pf_part ) {
+				$pf_part['collation'] = $this->information_schema_builder->pf_key_collation( $pf_part['collation'], null === $pf_part['old'] ? null : $pf_was[ $pf_part['old'] ], $pf_part['definition'] );
+			}
+			unset( $pf_part );
+			$this->pf_require_free_key( $node, $parts );
+		}
+"""
 
 REFUSALS = r"""	/** pagefeather#5188: the errors of MySQL for the character set and collation of an ALTER TABLE. */
 	private function pf_charset_refusals( WP_Parser_Node $node ): void {
@@ -61,9 +76,6 @@ REFUSALS = r"""	/** pagefeather#5188: the errors of MySQL for the character set 
 		if ( ! $convert ) {
 			return;
 		}
-		if ( $collations && preg_match( '/_(bin|cs)$/', end( $collations ) ) ) {
-			$this->pf_require_foreign_key_collation( $node );
-		}
 		// Rare forms. MySQL has rules of its own for which part wins, and they are not made here.
 		foreach ( $node->get_descendant_nodes( 'createTableOption' ) as $option ) {
 			if ( $option->has_child_node( 'defaultCharset' ) || $option->has_child_node( 'defaultCollation' ) ) {
@@ -78,29 +90,50 @@ REFUSALS = r"""	/** pagefeather#5188: the errors of MySQL for the character set 
 	}
 
 	/**
-	 * pagefeather#5188: CONVERT TO a _bin or _cs collation of a table whose primary key is an index of its own makes
-	 * that index keep letter case. SQLite then refuses every write through a foreign key that points at it, with
-	 * "foreign key mismatch". MySQL 8.4 refuses the statement too, with this error.
+	 * pagefeather#5188: a primary key that is an index of its own must not start to keep the case of the letters while a
+	 * foreign key points at it. The table column stays NOCASE, so SQLite would answer "foreign key mismatch" for each
+	 * write to the two tables. This runs before the first write.
+	 *
+	 * @param array[] $parts The key columns after the statement: 'old' is the name before it, 'collation' the one after.
 	 */
-	private function pf_require_foreign_key_collation( WP_Parser_Node $node ): void {
-		$table  = $this->unquote_sqlite_identifier( $this->translate( $node->get_first_descendant_node( 'tableRef' ) ) );
-		$schema = $this->information_schema_builder;
-		$key    = $this->execute_sqlite_query(
+	private function pf_require_free_key( WP_Parser_Node $node, array $parts ): void {
+		$table = $this->unquote_sqlite_identifier( $this->translate( $node->get_first_descendant_node( 'tableRef' ) ) );
+		$old   = array_column( $parts, 'old' );
+		// A temporary table has no foreign key that points at it. No foreign key points at a column that is not there yet.
+		if ( $this->information_schema_builder->temporary_table_exists( $table ) || count( $old ) !== count( $parts ) || in_array( null, $old, true ) ) {
+			return;
+		}
+		$index = (string) $this->execute_sqlite_query(
+			"SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ? COLLATE NOCASE",
+			array( self::RESERVED_PREFIX . $this->get_sqlite_index_name( $table, 'primary' ) )
+		)->fetchColumn();
+		$more  = false;
+		foreach ( $parts as $part ) {
+			$more = $more || ( preg_match( '/_(bin|cs)$/i', (string) $part['collation'] ) && false === stripos( $index, $this->quote_sqlite_identifier( $part['old'] ) . ' COLLATE BINARY' ) );
+		}
+		if ( ! $more ) {
+			return;
+		}
+		$keys = array();
+		$rows = $this->execute_sqlite_query(
 			sprintf(
-				"SELECT k.column_name, k.referenced_column_name, k.constraint_name FROM %s k
-					JOIN %s s ON s.table_schema = k.referenced_table_schema AND s.table_name = k.referenced_table_name COLLATE NOCASE AND s.column_name = k.referenced_column_name COLLATE NOCASE
-					JOIN %s c ON c.table_schema = s.table_schema AND c.table_name = s.table_name AND c.column_name = s.column_name
-					WHERE k.referenced_table_schema = ? AND k.referenced_table_name = ? COLLATE NOCASE AND s.index_name = 'PRIMARY' COLLATE BINARY
-					AND c.collation_name IS NOT NULL AND c.collation_name != 'binary'
-					AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ? COLLATE NOCASE) LIMIT 1",
-				$this->quote_sqlite_identifier( $schema->get_table_name( false, 'key_column_usage' ) ),
-				$this->quote_sqlite_identifier( $schema->get_table_name( false, 'statistics' ) ),
-				$this->quote_sqlite_identifier( $schema->get_table_name( false, 'columns' ) )
+				'SELECT table_name, constraint_name, referenced_column_name FROM %s WHERE referenced_table_schema = ? AND referenced_table_name = ? COLLATE NOCASE',
+				$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'key_column_usage' ) )
 			),
-			array( $this->get_saved_db_name(), $table, self::RESERVED_PREFIX . $this->get_sqlite_index_name( $table, 'primary' ) )
-		)->fetch( PDO::FETCH_NUM );
-		if ( $key ) {
-			throw $this->pf_alter_error( 'HY000', 3780, "Referencing column '$key[0]' and referenced column '$key[1]' in foreign key constraint '$key[2]' are incompatible." );
+			array( $this->get_saved_db_name(), $table )
+		)->fetchAll( PDO::FETCH_NUM );
+		foreach ( $rows as list( $child, $constraint, $column ) ) {
+			$keys[ $child ][ $constraint ][] = strtolower( $column );
+		}
+		$key = array_map( 'strtolower', $old );
+		sort( $key );
+		foreach ( $keys as $child => $constraints ) {
+			foreach ( $constraints as $columns ) {
+				sort( $columns );
+				if ( $columns === $key ) {
+					throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'a case-sensitive primary key of $table, which a foreign key of $child points to'" );
+				}
+			}
 		}
 	}
 
@@ -227,6 +260,125 @@ BUILDER = r"""	/** pagefeather#5188: the collation that a column with none of it
 		return null !== $this->pf_convert && $collation && 'binary' !== $collation ? $this->pf_convert : $collation;
 	}
 
+	/** pagefeather#5188: whether a collation keeps the case of the letters. */
+	private static function pf_keeps_case( ?string $collation ): bool {
+		return 1 === preg_match( '/_(bin|cs)$/i', (string) $collation );
+	}
+
+	/**
+	 * pagefeather#5188: the collation of a column of a primary key that is an index of its own. It keeps the case of the
+	 * letters only if the column did so before, or its own definition says so. The table, its record and CONVERT TO do
+	 * not make it do so. The checks and the record both ask here, and the index is made from the record.
+	 *
+	 * @param string|null         $collation  The collation that the column would have after the statement.
+	 * @param string|null         $old        The one that it has now, or null for a new column.
+	 * @param WP_Parser_Node|null $definition Its definition in the statement, or null when it has none there.
+	 */
+	public function pf_key_collation( ?string $collation, ?string $old, ?WP_Parser_Node $definition ): ?string {
+		if ( ! self::pf_keeps_case( $collation ) || self::pf_keeps_case( $old ) ) {
+			return $collation;
+		}
+		if ( null === $definition ) {
+			return $old;
+		}
+		$binary = $definition->get_first_descendant_node( 'charsetWithOptBinary' );
+		$named  = $definition->get_first_descendant_node( 'collationName' );
+		if ( ( $binary && $binary->has_child_token( WP_MySQL_Lexer::BINARY_SYMBOL ) ) || ( $named && self::pf_keeps_case( $this->get_value( $named ) ) ) ) {
+			return $collation;
+		}
+		// The record of an unpatched driver, which takes nothing from the table.
+		$table              = $this->pf_collation;
+		$this->pf_collation = null;
+		list( $data_type )  = $this->get_column_data_types( $definition );
+		$collation          = $this->get_column_charset_and_collation( $definition, $data_type )[1];
+		$this->pf_collation = $table;
+		return $collation;
+	}
+
+	/**
+	 * pagefeather#5188: the columns that a statement adds, defines again or renames.
+	 *
+	 * @return array[] Lower case name after the statement => the name before it or null, and the definition or null.
+	 */
+	private function pf_statement_columns( WP_Parser_Node $node ): array {
+		$name    = function ( $of ) {
+			return strtolower( $this->get_value( $of ) );
+		};
+		$columns = array();
+		foreach ( $node->get_descendant_nodes( 'columnDefinition' ) as $definition ) {
+			$columns[ $name( $definition->get_first_child_node( 'fieldIdentifier' ) ) ] = array( null, $definition );
+		}
+		foreach ( $node->get_descendant_nodes( 'alterListItem' ) as $action ) {
+			$verb       = $action->get_first_child_token()->id;
+			$field      = $action->get_first_child_node( 'fieldIdentifier' );
+			$new        = $action->get_first_child_node( 'identifier' );
+			$definition = $action->get_first_child_node( 'fieldDefinition' );
+			if ( WP_MySQL_Lexer::ADD_SYMBOL === $verb ) {
+				if ( $new && $definition ) {
+					$columns[ $name( $new ) ] = array( null, $definition );
+				}
+			} elseif ( $field && ( WP_MySQL_Lexer::CHANGE_SYMBOL === $verb || WP_MySQL_Lexer::MODIFY_SYMBOL === $verb || WP_MySQL_Lexer::RENAME_SYMBOL === $verb ) ) {
+				$columns[ $name( $new ?? $field ) ] = array( $name( $field ), $definition );
+			}
+		}
+		return $columns;
+	}
+
+	/** pagefeather#5188: lower case column name => its collation. */
+	private function pf_column_collations( bool $temporary, string $table ): array {
+		$rows = $this->connection->query(
+			'SELECT LOWER(column_name), collation_name FROM ' . $this->connection->quote_identifier( $this->get_table_name( $temporary, 'columns' ) ) . ' WHERE table_schema = ? AND table_name = ?',
+			array( self::SAVED_DATABASE_NAME, $table )
+		)->fetchAll( PDO::FETCH_NUM );
+		return array_column( $rows, 1, 0 );
+	}
+
+	/**
+	 * pagefeather#5188: the record of the columns of a primary key that is an index of its own, by pf_key_collation().
+	 *
+	 * @param array   $before pf_column_collations() from before the statement.
+	 * @param array[] $stated pf_statement_columns() of the statement.
+	 */
+	private function pf_keep_key_collations( bool $temporary, string $table, array $before, array $stated ): void {
+		$key     = $this->pf_primary_columns( $temporary, $table );
+		$columns = $this->connection->quote_identifier( $this->get_table_name( $temporary, 'columns' ) );
+		$auto    = $this->connection->query(
+			"SELECT LOWER(column_name) FROM $columns WHERE table_schema = ? AND table_name = ? AND extra LIKE '%auto_increment%'",
+			array( self::SAVED_DATABASE_NAME, $table )
+		)->fetchColumn();
+		if ( ! $key || ! $auto || array( $auto ) === $key ) {
+			return;
+		}
+		$now = $this->pf_column_collations( $temporary, $table );
+		foreach ( $key as $column ) {
+			list( $old, $definition ) = $stated[ $column ] ?? array( $column, null );
+			$collation                = $now[ $column ] ?? null;
+			$kept                     = $this->pf_key_collation( $collation, null === $old ? null : ( $before[ $old ] ?? null ), $definition );
+			if ( $kept === $collation || null === $kept ) {
+				continue;
+			}
+			$set   = $this->pf_charset_of_collation( $kept );
+			$bytes = (int) ( self::CHARSET_MAX_BYTES_MAP[ $set ] ?? 1 );
+			$this->connection->query(
+				"UPDATE $columns SET character_set_name = ?, collation_name = ?,
+					character_octet_length = CASE WHEN data_type IN ('char', 'varchar', 'enum', 'set') THEN character_maximum_length * $bytes ELSE character_octet_length END
+					WHERE table_schema = ? AND table_name = ? AND column_name = ? COLLATE NOCASE",
+				array( $set, $kept, self::SAVED_DATABASE_NAME, $table, $column )
+			);
+		}
+	}
+
+	/** pagefeather#5188: CREATE TABLE, then the collations of a primary key that is an index of its own. */
+	public function record_create_table( WP_Parser_Node $node ): void {
+		$this->pf_record_create_table( $node );
+		$this->pf_keep_key_collations(
+			$node->get_first_child_node()->has_child_token( WP_MySQL_Lexer::TEMPORARY_SYMBOL ),
+			$this->get_table_name_from_node( $node->get_first_descendant_node( 'tableName' ) ),
+			array(),
+			$this->pf_statement_columns( $node )
+		);
+	}
+
 	/** pagefeather#5188: ALTER TABLE. A column that it adds or changes takes the collation that the table gets. */
 	public function record_alter_table( WP_Parser_Node $node ): void {
 		$table     = $this->get_table_name_from_node( $node->get_first_descendant_node( 'tableRef' ) );
@@ -237,13 +389,15 @@ BUILDER = r"""	/** pagefeather#5188: the collation that a column with none of it
 			$this->pf_begin_collation( $node );
 		}
 		try {
+			$before = $this->pf_column_collations( $temporary, $table );
 			$this->pf_record_alter_table( $node );
+			$this->pf_record_table_charset( $temporary, $table, $node );
+			$this->pf_keep_key_collations( $temporary, $table, $before, $this->pf_statement_columns( $node ) );
 		} finally {
 			if ( $own ) {
 				$this->pf_end_collation();
 			}
 		}
-		$this->pf_record_table_charset( $temporary, $table, $node );
 	}
 
 	/** pagefeather#5188: the collation of the table and, for CONVERT TO, of its string columns. */
@@ -348,6 +502,8 @@ CREATE_PLANNED = """		try {
 		}
 """
 
+CREATE_HEAD = "	public function record_create_table( WP_Parser_Node $node ): void {\n"
+
 CHARSET_OLD = """		$charset   = substr( $collation, 0, strpos( $collation, '_' ) );
 """
 CHARSET_NEW = """		$charset   = explode( '_', $collation )[0]; // pagefeather#5188: 'binary' has no '_'
@@ -373,6 +529,8 @@ with open(engine, encoding="utf-8") as f:
 e = patch(e, CALL, CALL + "		$this->pf_charset_refusals( $node ); // pagefeather#5188\n")
 e = patch(e, ALTER_CALL, PLANNED)
 e = patch(e, KEPT_OLD, KEPT_NEW)
+e = patch(e, MADE_OLD, MADE_NEW)
+e = patch(e, OWN_ANCHOR, OWN + OWN_ANCHOR)
 e = patch(e, CREATE_CALL, CREATE_PLANNED)
 REFUSAL_ANCHOR = "	/** pagefeather#5188: the MySQL error of an action that cannot be done here. */\n"
 e = patch(e, REFUSAL_ANCHOR, REFUSALS + REFUSAL_ANCHOR)
@@ -383,6 +541,7 @@ e = patch(e, INDEXES, INDEXES + "			" + RECORD % "$table_name")
 e = patch(e, REBUILD, REBUILD[: -len("		}\n")] + "		} else {\n			" + RECORD % "$table_name" + "		}\n")
 with open(builder, encoding="utf-8") as f:
     b = f.read()
+b = patch(b, CREATE_HEAD, CREATE_HEAD.replace("public function record_create_table", "private function pf_record_create_table"))
 b = patch(b, ALTER_HEAD, BUILDER + "	private function pf_record_alter_table( WP_Parser_Node $node ): void {\n")
 b = patch(b, TABLE_HEAD + TABLE_OLD, TABLE_HEAD + TABLE_NEW)
 b = patch(b, COLUMN_OLD, COLUMN_NEW)
