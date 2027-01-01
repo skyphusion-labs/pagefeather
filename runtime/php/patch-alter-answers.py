@@ -216,6 +216,12 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 				throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'RENAME or CHANGE of a column to or from the name rowid'" );
 			}
 		}
+		// A new name that a dropped column has: a CHECK or a foreign key of that column must not move to it.
+		foreach ( $named as list( $old, $new ) ) {
+			if ( 0 !== strcasecmp( $old, $new ) && in_array( strtolower( $new ), array_map( 'strtolower', $drops ), true ) ) {
+				$this->pf_alter_reused_name( strtolower( $new ), $checks, $gone_keys, $gone_checks, $temporary, $database, $table );
+			}
+		}
 		foreach ( $changes as $old => $new ) {
 			if ( 0 === strcasecmp( (string) $old, $new ) ) {
 				continue;
@@ -392,9 +398,6 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 			if ( $from === $to ) {
 				continue;
 			}
-			if ( isset( $dropped[ $to ] ) ) {
-				$this->pf_alter_reused_name( $to, $constraints, $gone_keys, $gone_checks, $temporary, $database, $table );
-			}
 			foreach ( $constraints as $check ) {
 				if ( 'CHECK' === $check['type'] && ! isset( $gone_checks[ strtolower( $check['name'] ) ] ) && in_array( $from, $this->pf_alter_columns_of( $this->pf_alter_expression( $check['clause'] ) ), true ) ) {
 					throw $this->pf_alter_error( 'HY000', 3959, "Check constraint '{$check['name']}' uses column '$old', hence column cannot be dropped or renamed." );
@@ -451,11 +454,11 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 	}
 
 	/**
-	 * pagefeather#5188: RENAME COLUMN to the name of a column that the statement drops. A CHECK or a foreign key of the
+	 * pagefeather#5188: RENAME COLUMN or CHANGE to the name of a column that the statement drops. A CHECK or a foreign key of the
 	 * dropped column would take the new column.
 	 */
 	private function pf_alter_reused_name( string $name, array $constraints, array $gone_keys, array $gone_checks, bool $temporary, string $database, string $table ): void {
-		$why = "This version of MySQL doesn't yet support 'RENAME COLUMN to the name of a dropped column with a CHECK or a foreign key; use two statements'";
+		$why = "This version of MySQL doesn't yet support 'RENAME or CHANGE to the name of a dropped column with a CHECK or a foreign key; use two statements'";
 		foreach ( $constraints as $check ) {
 			if ( 'CHECK' === $check['type'] && ! isset( $gone_checks[ strtolower( $check['name'] ) ] ) && in_array( $name, $this->pf_alter_columns_of( $this->pf_alter_expression( $check['clause'] ) ), true ) ) {
 				throw $this->pf_alter_error( '42000', 1235, $why );

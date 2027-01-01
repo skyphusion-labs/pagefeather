@@ -381,6 +381,8 @@ for (const mode of ['list', 'plain', 'native']) {
 			[`${base})`, 'RENAME COLUMN b TO rowid', NAMED],
 			[`${base})`, 'CHANGE b RowId int', NAMED],
 			[`${base}, CONSTRAINT k CHECK (d > 0))`, 'DROP COLUMN d, RENAME COLUMN c TO d', REUSED],
+			[`${base}, CONSTRAINT k CHECK (d > 0))`, 'DROP COLUMN d, CHANGE c d int', REUSED],
+			[`${base}, CONSTRAINT f FOREIGN KEY (d) REFERENCES p (id))`, 'DROP COLUMN d, CHANGE c d int', /1828 Cannot drop column 'd': needed in a foreign key constraint 'f'/],
 			[`${base}, CONSTRAINT f FOREIGN KEY (d) REFERENCES p (id))`, 'DROP COLUMN d, RENAME COLUMN c TO d', /1828 Cannot drop column 'd': needed in a foreign key constraint 'f'/],
 			[`${base}, CONSTRAINT uq UNIQUE (d))`, 'DROP CONSTRAINT uq, DROP COLUMN d, RENAME COLUMN b TO z', BOTH],
 			[`${base}, KEY k (d), KEY k2 (a))`, 'DROP INDEX k, DROP b, RENAME COLUMN c TO z, RENAME INDEX k2 TO k', BOTH],
@@ -398,6 +400,10 @@ for (const mode of ['list', 'plain', 'native']) {
 		ok(await run(mode, o, ['ALTER TABLE t ADD KEY ch (b)']));
 		ok(await run(mode, o, ['ALTER TABLE t DROP CHECK ch, ALTER INDEX ch VISIBLE']));
 		ok(await run(mode, o, ['ALTER TABLE t CHANGE b B bigint']));
+		ok(await run(mode, o, ['ALTER TABLE t DROP COLUMN d, CHANGE c d int']));
+		const moved = await run(mode, o, ['SELECT a, B, d FROM t']);
+		ok(moved);
+		assert.deepEqual(moved[0].map(row), ['1 2 3']);
 		const r = await run(mode, o, ['CREATE TABLE r (rowid int, x int)', 'INSERT INTO r VALUES (77, 1)', 'ALTER TABLE r CHANGE rowid rowid bigint', 'SELECT rowid, x FROM r']);
 		ok(r);
 		assert.deepEqual(r[3].map(row), ['77 1']);

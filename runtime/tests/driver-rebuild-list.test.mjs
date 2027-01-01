@@ -2705,6 +2705,7 @@ for (const mode of ['plain', 'd1']) {
 		for (const [change, back, answer] of [
 			['CHANGE n m int', 'CHANGE m n int', /no such column: m/],
 			['CHANGE n N int', 'CHANGE N n int', /^ok$/],
+			['RENAME COLUMN n TO m', 'RENAME COLUMN m TO n', /no such column: m/],
 			['ADD COLUMN w int, CHANGE n m int', 'CHANGE m n int, DROP COLUMN w', /no such column: m/],
 		]) {
 			o = await needed(mode, ['CREATE TABLE t (id int PRIMARY KEY, n int, KEY k (n))', 'INSERT INTO t VALUES (1, 7)']);
@@ -2719,7 +2720,7 @@ for (const mode of ['plain', 'd1']) {
 			assert.equal(o.d.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'index' AND tbl_name = 't' AND sql LIKE '%`n`%'").get().c, 1, back);
 			o.close();
 		}
-		for (const statement of ['ALTER TABLE t CHANGE m n int', 'ALTER TABLE t CHANGE m n int, DROP COLUMN w']) assert.ok(text.includes(`\`${statement}\``), statement);
+		for (const statement of ['ALTER TABLE t CHANGE m n int', 'ALTER TABLE t CHANGE m n int, DROP COLUMN w', 'ALTER TABLE t RENAME COLUMN m TO n']) assert.ok(text.includes(`\`${statement}\``), statement);
 		// A dropped name that is used again: the undo leaves x with the values of n, so each named column is compared.
 		o = await needed(mode, ['CREATE TABLE t (id int PRIMARY KEY, n int, x int)', 'INSERT INTO t VALUES (1, 7, 8)']);
 		const stopReuse = faulty(o, refuse(/^DROP TABLE [`"]t[`"]/));
