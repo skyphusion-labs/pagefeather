@@ -696,7 +696,7 @@ Yoast SEO (67.94 MiB), All in One SEO (67.53 MiB) and Elementor (83.84 MiB) were
 
 The built-in database option has no `LAST_INSERT_ID()` of its own. Pagefeather adds it to the SQLite driver. It does not answer all that MySQL answers. When it cannot answer, the statement fails with an error. It does not give a guess.
 
-`LAST_INSERT_ID()` gives the value of this PHP request. It works after an `INSERT` or `REPLACE` that does not give the `AUTO_INCREMENT` column a value. The column must be the whole primary key of a table that is not temporary. It fails after these statements, until a later statement sets a value:
+`LAST_INSERT_ID()` gives the value of this PHP request. It works after an `INSERT` or `REPLACE` that does not give the `AUTO_INCREMENT` column a value. The table must not be temporary. It fails after these statements, until a later statement sets a value:
 
 - a statement that gives the `AUTO_INCREMENT` column a value
 - an `ON DUPLICATE KEY UPDATE` without one of the forms below
@@ -785,6 +785,9 @@ Differences from MySQL:
 - One `ALTER TABLE` that has `UNIQUE` or `SERIAL` on a column, has a `DROP INDEX`, and also drops or renames a column is refused (error 1235). Use separate statements.
 
 A foreign key that points to a `_bin` primary key, of a table that has a different `AUTO_INCREMENT` column, fails at each write. This was so before this repair too.
+
+- You cannot remove `AUTO_INCREMENT` from such a table while two rows differ only in letter case in a `_bin` key column: error 1062, and nothing changes. MySQL accepts the change.
+- An `ALTER TABLE` that makes a primary key with a new column that has `DEFAULT (RAND())` can answer error 1062, and nothing changes.
 
 ## A lost write on the built-in database is a whole request (#3177)
 

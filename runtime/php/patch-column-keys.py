@@ -66,6 +66,25 @@ HELPERS = """\t/**
 \t\treturn array_map( 'strtolower', $names );
 \t}
 
+\t/** Do these actions drop a key of the table? A DROP CONSTRAINT can name a foreign key or a check, with a key of the same name. */
+\tprivate function pf_drops_an_index( bool $table_is_temporary, string $table_name, array $actions ): bool {
+\t\t$keys = array_filter(
+\t\t\t$actions,
+\t\t\tfunction ( $action ) use ( $table_is_temporary, $table_name ) {
+\t\t\t\tif ( WP_MySQL_Lexer::DROP_SYMBOL !== $action->get_first_child_token()->id || ! $action->has_child_token( WP_MySQL_Lexer::CONSTRAINT_SYMBOL ) ) {
+\t\t\t\t\treturn true;
+\t\t\t\t}
+\t\t\t\t$types = $this->connection->query(
+\t\t\t\t\t'SELECT constraint_type FROM ' . $this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, 'table_constraints' ) ) . '
+\t\t\t\t\tWHERE table_schema = ? AND table_name = ? AND constraint_name = ?',
+\t\t\t\t\tarray( self::SAVED_DATABASE_NAME, $table_name, $this->get_value( $action->get_first_child_node( 'identifier' ) ) )
+\t\t\t\t)->fetchAll( PDO::FETCH_COLUMN );
+\t\t\t\treturn (bool) array_intersect( array( 'UNIQUE', 'PRIMARY KEY' ), $types );
+\t\t\t}
+\t\t);
+\t\treturn (bool) array_intersect( $this->pf_dropped_keys( $keys ), $this->pf_index_names( $table_is_temporary, $table_name ) );
+\t}
+
 \t/** $name, or $name_2 and so on: a free key name, and never PRIMARY. */
 \tprivate function pf_free_index_name( string $table_name, string $name ): string {
 \t\t$taken   = $this->pf_index_names( $this->temporary_table_exists( $table_name ), $table_name );
@@ -93,7 +112,7 @@ HELPERS = """\t/**
 \t */
 \tprivate function pf_check_unique_drop( bool $table_is_temporary, string $table_name, array $actions ): void {
 \t\t// With a column that leaves or gets a new name, the keys of the catalog no longer say what is left.
-\t\tif ( array_intersect( $this->pf_dropped_keys( $actions ), $this->pf_index_names( $table_is_temporary, $table_name ) ) && $this->pf_has_unique_attribute( $actions ) && $this->pf_drops_or_renames_column( $actions ) ) {
+\t\tif ( $this->pf_drops_an_index( $table_is_temporary, $table_name, $actions ) && $this->pf_has_unique_attribute( $actions ) && $this->pf_drops_or_renames_column( $actions ) ) {
 \t\t\tthrow WP_SQLite_Information_Schema_Exception::unique_key_with_column_change();
 \t\t}
 \t\tforeach ( $actions as $at => $action ) {
@@ -242,8 +261,8 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t * MySQL's error 1062 when rows of the table break the key that the rebuild adds. $parts are its columns that the
 \t * table has now; a new column has one value for every row, so it is not in them.
 \t */
-\tprivate function pf_require_primary_rows( string $table, array $parts ): void {
-\t\t$from = $this->quote_sqlite_identifier( $table );
+\tprivate function pf_require_primary_rows( string $table, array $parts, string $in = '' ): void {
+\t\t$from = $in . $this->quote_sqlite_identifier( $table );
 \t\t$list = implode( ', ', $parts );
 \t\t$sql  = "SELECT 1 FROM $from LIMIT 1 OFFSET 1";
 \t\tif ( $parts ) {
@@ -378,7 +397,8 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t\t$sql = array();
 \t\tforeach ( $parts as $column ) {
 \t\t\tif ( null !== $column['old'] ) {
-\t\t\t\t$sql[] = $this->pf_written_value( $column['old'], $column['type'], $column['collation'] );
+\t\t\t\t// A key that goes back into the table compares with the collation of its column, also for a _bin one.
+\t\t\t\t$sql[] = $this->pf_written_value( $column['old'], $column['type'], $gets_own ? $column['collation'] : '' );
 \t\t\t}
 \t\t}
 \t\treturn $sql;
@@ -567,7 +587,9 @@ PATCHES = {
             "\t\tforeach ( $pf_check as $name ) { " + MARK + "\n"
             "\t\t\t$this->get_sqlite_create_table_statement( $temporary, $name );\n"
             "\t\t\tif ( null !== $this->pf_primary_parts ) {\n"
-            "\t\t\t\t$this->pf_require_primary_rows( $name, $this->pf_primary_parts );\n"
+            "\t\t\t\t// A temporary table of the same name hides the other one from a statement that names no schema.\n"
+            "\t\t\t\t$pf_in = $temporary ? 'temp.' : ( $this->information_schema_builder->temporary_table_exists( $name ) ? 'main.' : '' );\n"
+            "\t\t\t\t$this->pf_require_primary_rows( $name, $this->pf_primary_parts, $pf_in );\n"
             "\t\t\t}\n"
             "\t\t}\n"
             "\t\t$this->pf_keep( array_values( $names ), $temporary );\n",
@@ -576,10 +598,10 @@ PATCHES = {
             "\t\t\t\t\t\t$create_index_queries[] = sprintf(\n"
             "\t\t\t\t\t\t\t'CREATE UNIQUE INDEX %s ON %s (%s)',\n",
             "\t\t\t\t\t\t$pf_list = array(); " + MARK + "\n"
-            "\t\t\t\t\t\t$pf_collations         = array_column( $column_info, 'COLLATION_NAME', 'COLUMN_NAME' );\n"
+            "\t\t\t\t\t\t$pf_collations         = array_change_key_case( array_column( $column_info, 'COLLATION_NAME', 'COLUMN_NAME' ) );\n"
             "\t\t\t\t\t\t$this->pf_primary_parts = array();\n"
             "\t\t\t\t\t\tforeach ( $constraint as $column ) {\n"
-            "\t\t\t\t\t\t\t$part                     = $this->pf_key_part( $column['COLUMN_NAME'], $pf_collations[ $column['COLUMN_NAME'] ] ?? '' );\n"
+            "\t\t\t\t\t\t\t$part                     = $this->pf_key_part( $column['COLUMN_NAME'], $pf_collations[ strtolower( $column['COLUMN_NAME'] ) ] ?? '' );\n"
             "\t\t\t\t\t\t\t$this->pf_primary_parts[] = $part;\n"
             "\t\t\t\t\t\t\t$pf_list[]                = $part . ( 'D' === $column['COLLATION'] ? ' DESC' : '' );\n"
             "\t\t\t\t\t\t}\n"

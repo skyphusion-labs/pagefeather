@@ -461,7 +461,55 @@ for (const mode of ['list', 'plain']) {
 	test(`a DROP CONSTRAINT of a check does not set off the UNIQUE rule (${mode})`, { skip }, async () => {
 		ok(await run(mode, ['CREATE TABLE p (v int, x int, CONSTRAINT c CHECK (x > 0))', 'ALTER TABLE p DROP CONSTRAINT c, MODIFY v int UNIQUE, CHANGE x y int']));
 	});
+
+	test(`a column name in another letter case keeps the _bin key (${mode})`, { skip }, async () => {
+		const o = await seeded(mode, ['CREATE TABLE p (s varchar(20) COLLATE utf8mb4_bin NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (s), UNIQUE KEY n (n))', "INSERT INTO p (s) VALUES ('abc'), ('ABC')"]);
+		ok(await run(mode, ['ALTER TABLE p MODIFY S varchar(30) COLLATE utf8mb4_bin NOT NULL'], 'patched', o));
+		ok(await run(mode, ["INSERT INTO p (s) VALUES ('Abc')"], 'patched', o));
+		assert.match((await run(mode, ["INSERT INTO p (s) VALUES ('abc')"], 'patched', o))[0], /UNIQUE|1062|constraint/i);
+	});
+
+	test(`a key that goes back into the table compares as its column does (${mode})`, { skip }, async () => {
+		const table = 'CREATE TABLE p (id int NOT NULL AUTO_INCREMENT, a varchar(20) COLLATE utf8mb4_bin NOT NULL, b int NOT NULL, KEY (id), PRIMARY KEY (a, b))';
+		for (const change of ['ALTER TABLE p MODIFY id int NOT NULL', 'ALTER TABLE p DROP COLUMN id']) {
+			const o = await seeded(mode, ['SELECT 1']);
+			ok(await run(mode, [table, "INSERT INTO p (a, b) VALUES ('x', 1), ('X', 1)"], 'patched', o));
+			const before = dump(o);
+			assert.match((await run(mode, [change], 'patched', o))[0], /1062 Duplicate entry/, change);
+			assert.deepEqual(dump(o), before, change);
+			ok(await run(mode, ['DELETE FROM p WHERE id = 2', change], 'patched', o));
+		}
+	});
+
+	test(`LAST_INSERT_ID() answers for an AUTO_INCREMENT column that has another key (${mode})`, { skip }, async () => {
+		for (const statements of [
+			['CREATE TABLE p (id int NOT NULL AUTO_INCREMENT UNIQUE KEY, v int)'],
+			['CREATE TABLE p (v int)', 'ALTER TABLE p ADD COLUMN id SERIAL'],
+		]) {
+			const a = await run(mode, [...statements, 'INSERT INTO p (v) VALUES (1)', 'INSERT INTO p (v) VALUES (2)', 'SELECT LAST_INSERT_ID()']);
+			ok(a);
+			assert.equal(Number(a.at(-1)[0][0]), 2, statements.at(-1));
+		}
+	});
+
+	test(`DROP CONSTRAINT of a foreign key with a key of the same name is not a key drop (${mode})`, { skip }, async () => {
+		ok(await run(mode, [
+			'CREATE TABLE q (id int PRIMARY KEY)',
+			'CREATE TABLE p (b int, d int, KEY fk_b (b), CONSTRAINT fk_b FOREIGN KEY (b) REFERENCES q (id))',
+			'ALTER TABLE p DROP CONSTRAINT fk_b, ADD COLUMN c int UNIQUE, DROP COLUMN d',
+		]));
+	});
 }
+
+test('RENAME TABLE reads the table that it renames, not a temporary one, on native PDO', { skip }, async () => {
+	ok(await run('native', [
+		'CREATE TABLE p (s int NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (s), UNIQUE KEY n (n))',
+		'INSERT INTO p (s) VALUES (1), (2)',
+		'CREATE TEMPORARY TABLE p (s int NOT NULL)',
+		'INSERT INTO p (s) VALUES (1), (1)',
+		'RENAME TABLE p TO r',
+	]));
+});
 
 test('the control: without the patch, UNIQUE KEY is read as a primary key', { skip }, async () => {
 	const a = await run('list', ['CREATE TABLE p (id int NOT NULL, v int UNIQUE KEY, PRIMARY KEY (id))'], 'without');
