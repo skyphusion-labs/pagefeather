@@ -736,7 +736,13 @@ On D1, Bunny Database and Deno a table change is several statements. It copies t
 - An empty copy is removed when its change fails with an error. A later change of the same table removes an empty copy that is more than one hour old.
 - A copy with rows is never removed. It can be the only data.
 - When the table is gone, the copy stays, also when it is empty.
-- When `ALTER TABLE` or `DROP INDEX` fails with an error, Pagefeather puts its record of the table's columns and keys back. A PHP fatal error or a stopped request runs no such step: the record can then name a column that the table does not have.
+- A failed or stopped change can also leave Pagefeather's record of the table wrong. To remove the copy does not repair the record.
+
+**The record of a table after a failed change.** Pagefeather keeps a record of each table's columns and keys, and writes it before it changes the table. When the change fails or stops, the record can describe a change that did not happen. Then an `INSERT` without a column list, and a later `ALTER TABLE`, can fail, for example with `no such column`. Repair it before any other change of the table, because each further failed change adds to the record. Run these statements as queries in WordPress (`$wpdb->query()`). In them, `t` is the table.
+
+- After a failed or stopped `ADD COLUMN w`: run `ALTER TABLE t DROP COLUMN w`, then add the column again. When the same statement changed other columns or keys, undo each part in one statement, for example `ALTER TABLE t DROP COLUMN w, MODIFY n int`.
+- After a failed or stopped `DROP COLUMN n`: the table still has `n` and the record does not. The next change of the table drops `n` with its values. If you need the values, export them with the SQL console of the database first.
+- After a refused rename of `t` to `new`: the record has the name `new`. Run `ALTER TABLE new RENAME TO t`. It answers that `new` does not exist, and the record has the name `t` again. Do not run `DROP TABLE new`: it removes the record, and `t` stays without one.
 
 WordPress cannot read, change or drop a copy. Use the SQL console of the database itself. On D1, put the statements in a file and run `npx wrangler d1 execute <database> --remote --file=steps.sql`. Make a backup before you change anything (D1: `npx wrangler d1 export <database> --remote --output=backup.sql`).
 

@@ -2,8 +2,7 @@
 # Database, Deno): the copy table _wp_sqlite_tmp_<table>_<uniqid()>, and a catalog that describes the change.
 #
 # An EMPTY copy is dropped when its change fails, and by a later change of the same table when it is over an hour old.
-# A copy with rows is never dropped. After a failed ALTER TABLE or DROP INDEX, the catalog rows of the table are put back
-# while the original table is still there.
+# A copy with rows is never dropped. The catalog stays as the failed change left it.
 #
 # It runs after every other patch of the engine. It stops the build when a text it expects is not there, once.
 import io
@@ -24,19 +23,14 @@ METHODS = r"""
 	/** @var string|null The copy table of the rebuild that runs (pagefeather#5245). */
 	private $pf_copy = null;
 
-	/**
-	 * Null: the table is not there. The number is its row in sqlite_master: a copy that took the name has another one.
-	 * (Not rootpage: with auto_vacuum, the DROP of one table moves another into its page.)
-	 */
-	private function pf_table_id( string $table ) {
-		$id = $this->execute_sqlite_query( "SELECT rowid FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE", array( $table ) )->fetchColumn();
-		return false === $id ? null : $id;
+	private function pf_table_there( string $table ): bool {
+		return false !== $this->execute_sqlite_query( "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE", array( $table ) )->fetchColumn();
 	}
 
 	/** Drops a copy that new reads show to be empty beside its table. A failure changes nothing for the caller. */
 	private function pf_drop_copy( string $copy, string $table ): void {
 		try {
-			if ( null === $this->pf_table_id( $table ) ) {
+			if ( ! $this->pf_table_there( $table ) ) {
 				return;
 			}
 			$quoted = $this->quote_sqlite_identifier( $copy );
@@ -54,7 +48,8 @@ METHODS = r"""
 	 * with the time.
 	 */
 	private function pf_drop_old_copies( string $table ): void {
-		if ( $this->pf_takes_list() ) {
+		// A change of a temporary table leaves the copies of the real table of that name.
+		if ( $this->pf_takes_list() || $this->information_schema_builder->temporary_table_exists( $table ) ) {
 			return;
 		}
 		try {
@@ -73,140 +68,14 @@ METHODS = r"""
 		}
 	}
 
-	/** The catalog rows of one table, by catalog table, with the CHECK rows of its constraints and of $checks. */
-	private function pf_table_catalog( string $table, array $checks = array() ): array {
-		$db   = $this->get_saved_db_name();
-		$read = function ( string $part, string $where, array $params ) {
-			$quoted = $this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, $part ) );
-			$rows   = $this->execute_sqlite_query( "SELECT rowid AS pf_rowid, * FROM $quoted WHERE $where", $params )->fetchAll( PDO::FETCH_ASSOC );
-			return array_map( 'array_change_key_case', $rows );
-		};
-		$catalog = array();
-		foreach ( array( 'tables', 'columns', 'statistics', 'table_constraints', 'referential_constraints', 'key_column_usage' ) as $part ) {
-			$schema           = 'referential_constraints' === $part ? 'constraint_schema' : 'table_schema';
-			$catalog[ $part ] = $read( $part, "$schema = ? AND table_name = ?", array( $db, $table ) );
-		}
-		foreach ( $catalog['table_constraints'] as $row ) {
-			if ( 'CHECK' === $row['constraint_type'] ) {
-				$checks[] = $row['constraint_name'];
-			}
-		}
-		$checks                       = array_values( array_unique( $checks ) );
-		$catalog['check_constraints'] = $checks
-			? $read( 'check_constraints', 'constraint_schema = ? AND constraint_name IN (' . implode( ', ', array_fill( 0, count( $checks ), '?' ) ) . ')', array_merge( array( $db ), $checks ) )
-			: array();
-		return $catalog;
-	}
-
-	/** A CHECK row is known by its name alone. A change that was refused that name must not remove the other table's row. */
-	private function pf_check_of_another_table( string $name, string $table ): bool {
-		$quoted = $this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'table_constraints' ) );
-		return false !== $this->execute_sqlite_query(
-			"SELECT 1 FROM $quoted WHERE constraint_schema = ? AND constraint_name = ? AND constraint_type = 'CHECK' AND lower(table_name) <> lower(?)",
-			array( $this->get_saved_db_name(), $name, $table )
-		)->fetchColumn();
-	}
-
-	/**
-	 * Writes the rows of $before back, one statement at a time. Each row that is missing is written first, and only then
-	 * are the rows removed that the change added: a stop half way leaves each column, key and constraint with its old row
-	 * or its new one, never with none.
-	 */
-	private function pf_restore_catalog( string $table, array $before ): void {
-		$checks  = array_column( $before['check_constraints'], 'constraint_name' );
-		$content = function ( array $row ) {
-			unset( $row['pf_rowid'] );
-			return serialize( $row );
-		};
-		$now     = $this->pf_table_catalog( $table, $checks );
-		$wrote   = false;
-		foreach ( $before as $part => $rows ) {
-			$quoted = $this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, $part ) );
-			$there  = array_flip( array_map( $content, $now[ $part ] ) );
-			$own    = array_flip( array_column( $now[ $part ], 'pf_rowid' ) );
-			foreach ( $rows as $row ) {
-				if ( isset( $there[ $content( $row ) ] ) ) {
-					continue;
-				}
-				$rowid = $row['pf_rowid'];
-				unset( $row['pf_rowid'] );
-				$columns = implode( ', ', array_map( array( $this, 'quote_sqlite_identifier' ), array_keys( $row ) ) );
-				$marks   = implode( ', ', array_fill( 0, count( $row ), '?' ) );
-				$values  = array_values( $row );
-				$wrote   = true;
-				// The rowid keeps the order of the rows. Another table's row can have taken a free one.
-				try {
-					$verb = isset( $own[ $rowid ] ) ? 'INSERT OR REPLACE' : 'INSERT';
-					$this->execute_sqlite_query( "$verb INTO $quoted (rowid, $columns) VALUES (?, $marks)", array_merge( array( $rowid ), $values ) );
-				} catch ( PDOException $e ) {
-					$this->execute_sqlite_query( "INSERT OR REPLACE INTO $quoted ($columns) VALUES ($marks)", $values );
-				}
-			}
-		}
-		if ( $wrote ) {
-			$now = $this->pf_table_catalog( $table, $checks );
-		}
-		foreach ( $now as $part => $rows ) {
-			$quoted = $this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, $part ) );
-			$old    = array_flip( array_map( $content, $before[ $part ] ) );
-			foreach ( $rows as $row ) {
-				if ( ! isset( $old[ $content( $row ) ] ) && ( 'check_constraints' !== $part || ! $this->pf_check_of_another_table( $row['constraint_name'], $table ) ) ) {
-					$this->execute_sqlite_query( "DELETE FROM $quoted WHERE rowid = ?", array( $row['pf_rowid'] ) );
-				}
-			}
-		}
-	}
-
-	/** A change that writes the catalog and then the table. The list (a Durable Object) takes all of it back by itself. */
-	private function pf_guard_change( WP_Parser_Node $node, callable $change ): void {
-		$table = $this->unquote_sqlite_identifier( $this->translate( $node->get_first_descendant_node( 'tableRef' ) ) );
-		if ( $this->pf_takes_list() || $this->information_schema_builder->temporary_table_exists( $table ) ) {
-			$change( $node );
-			return;
-		}
-		$this->pf_drop_old_copies( $table );
-		$before = null;
-		try {
-			$id = $this->pf_table_id( $table );
-			if ( null !== $id ) {
-				$before = $this->pf_table_catalog( $table );
-			}
-		} catch ( Throwable $e ) {
-			error_log( 'pf-leftover-copies: the catalog was not read: ' . $e->getMessage() );
-		}
-		try {
-			$change( $node );
-		} catch ( Throwable $e ) {
-			if ( null !== $before ) {
-				try {
-					// A new read: only the original table goes with the old rows.
-					if ( $this->pf_table_id( $table ) === $id ) {
-						$this->pf_restore_catalog( $table, $before );
-					}
-				} catch ( Throwable $restore ) {
-					error_log( 'pf-leftover-copies: the catalog was not put back: ' . $restore->getMessage() );
-				}
-			}
-			throw $e;
-		}
-	}
-
 	private function execute_alter_table_statement( WP_Parser_Node $node ): void {
-		$this->pf_guard_change(
-			$node,
-			function ( WP_Parser_Node $node ) {
-				$this->pf_alter_table( $node );
-			}
-		);
+		$this->pf_drop_old_copies( $this->unquote_sqlite_identifier( $this->translate( $node->get_first_descendant_node( 'tableRef' ) ) ) );
+		$this->pf_alter_table( $node );
 	}
 
 	private function execute_drop_index_statement( WP_Parser_Node $node ): void {
-		$this->pf_guard_change(
-			$node,
-			function ( WP_Parser_Node $node ) {
-				$this->pf_drop_index( $node );
-			}
-		);
+		$this->pf_drop_old_copies( $this->unquote_sqlite_identifier( $this->translate( $node->get_first_descendant_node( 'tableRef' ) ) ) );
+		$this->pf_drop_index( $node );
 	}
 
 	private function execute_create_index_statement( WP_Parser_Node $node ): void {
