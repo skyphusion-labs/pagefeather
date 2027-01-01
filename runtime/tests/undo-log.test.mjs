@@ -3,6 +3,8 @@
 // (exec(sql, ...params) -> a cursor with raw(), one(), toArray(), columnNames, rowsWritten) and
 // ctx.storage.transactionSync. A "new isolate" is a NEW createUndoLog on the SAME database: what the
 // module keeps in memory is gone, as after an isolate reset; what SQLite stored stays.
+import { undoOnceMore } from '../index/db-bridge.mjs';
+import { RunEnded } from '../index/pure.mjs';
 import { httpOp } from '../index/http-op.mjs';
 import { toPhpObject } from '../index/object-transport.mjs';
 import { acknowledgedLine, wroteAcknowledged, ROLLED_BACK_MESSAGE, WRITE_LOSS_MESSAGE, frameProvesRollback, statementFailureResponse, wantsJson, writeOutcomeUnknown, writeRefusal, refusedReadResponse, readRefusal } from '../write-loss.mjs';
@@ -382,8 +384,13 @@ const shippedBranch = (first, last, extra = []) => {
 		'statementFailureResponse', 'wantsJson', 'url', 'req', 'r', 'memIdOf', 'env', 'callTag', 'ctx', 'purgeRetry', 'shapes', 'errShape', 'console', ...extra];
 	const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 	// #4997: the branch calls the module's own unframedFilesGone, so it is cut from the same source.
-	const helper = src.slice(src.indexOf('async function unframedFilesGone('), src.indexOf('export async function handleInner('));
-	return (scope) => new AsyncFunction(...names, helper + body)(...names.map((n) => scope[n]));
+	let helper = src.slice(src.indexOf('async function unframedFilesGone('), src.indexOf('export async function handleInner('));
+	// #5194: and the two names of handleInner that the branch reads, the frame rollback from its own line.
+	const undoFrame = /^\tconst undoFrame = .*$/m.exec(src)?.[0];
+	assert.ok(undoFrame, 'the frame rollback of handleInner is found');
+	helper += 'const runEpochAtStart = workerState.runEpoch;\n' + undoFrame + '\n';
+	names.push('undoOnceMore', 'RunEnded');
+	return (scope) => new AsyncFunction(...names, helper + body)(...names.map((n) => ({ undoOnceMore, RunEnded, ...scope })[n]));
 };
 const platformBranch = shippedBranch('\t\t\t\tif (platform) {\n', 'return new Response(sf.body, { status: sf.status, headers: sf.headers });\n\t\t\t\t}');
 const refusedWriteBranch = shippedBranch('\t\t\t\tconst wrefusal = writeRefusal(d.failures);\n', 'return new Response(sr.body, { status: sr.status, headers: sr.headers });\n\t\t\t\t}', ['writeRefusal', 'refusedReadResponse']);
@@ -1632,7 +1639,8 @@ test('#954 index.js holds options cache sets and rolls a thrown activate back', 
 	const c = src.indexOf('if (e && e.bootRefused) throw e;');
 	const ret = src.indexOf("return new Response('internal error'", c);
 	assert.ok(c > 0 && ret > c, 'the thrown-request catch is present');
-	assert.match(src.slice(c, ret), /rollbackFrame/, 'a thrown activate rolls the hold back before end() keeps the frame');
+	assert.match(src.slice(c, ret), /undoFrame\(\)/, 'a thrown activate rolls the hold back before end() keeps the frame');
+	assert.match(src, /const undoFrame = .*rollbackFrame\(/);
 });
 
 // #1039: a media upload rolled back by its frame kept its R2 files (the file outlived its attachment row, and held its

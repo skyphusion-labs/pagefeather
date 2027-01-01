@@ -191,11 +191,13 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\t\t}
 \t\t}
 \t\t$refused = $children && ( ! $unchecked || null !== $full );
-\t\tif ( ! $refused && ! $self && null === $full ) {
+\t\t$pdo = $this->connection->get_pdo();
+\t\t$off = $pdo instanceof D1_PDO && $pdo->keys_off;
+\t\t// pagefeather#5194: under FOREIGN_KEY_CHECKS = 0 a table that others point to, all empty, takes the list way below, where there is one.
+\t\tif ( ! $refused && ! $self && null === $full && ! ( $off && $children && $this->pf_takes_list() ) ) {
 \t\t\t// pagefeather#5194: no row can be lost here, so this DELETE runs with the keys on, also under FOREIGN_KEY_CHECKS = 0.
-\t\t\t$pdo  = $this->connection->get_pdo();
-\t\t\t// Only a table with no key of its own that no table points to: else SQLite can refuse the DELETE with the keys on.
-\t\t\t$mark = $pdo instanceof D1_PDO && $pdo->keys_off && ! $children\n\t\t\t\t&& false === $this->execute_sqlite_query( 'SELECT 1 FROM pragma_foreign_key_list(?) LIMIT 1', array( $table ) )->fetchColumn();
+\t\t\t// Only a table with no key of its own: else SQLite can refuse the DELETE with the keys on.
+\t\t\t$mark = $off && ! $children\n\t\t\t\t&& false === $this->execute_sqlite_query( 'SELECT 1 FROM pragma_foreign_key_list(?) LIMIT 1', array( $table ) )->fetchColumn();
 \t\t\tif ( $mark ) {
 \t\t\t\t$pdo->keys_off = false;
 \t\t\t}
@@ -214,7 +216,18 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\t\t\treturn;
 \t\t\t}
 \t\t\tif ( null === $full ) {
-\t\t\t\t$this->execute_sqlite_query( $delete ); // no other table can lose a row: SQLite runs its own keys
+\t\t\t\t// No other table can lose a row: SQLite runs its own keys. Keys that did not turn off stay on, with no failure record.
+\t\t\t\t$on = $off && $children;
+\t\t\t\tif ( $on ) {
+\t\t\t\t\t$pdo->keys_off = false;
+\t\t\t\t}
+\t\t\t\ttry {
+\t\t\t\t\t$this->execute_sqlite_query( $delete );
+\t\t\t\t} finally {
+\t\t\t\t\tif ( $on ) {
+\t\t\t\t\t\t$pdo->keys_off = true;
+\t\t\t\t\t}
+\t\t\t\t}
 \t\t\t\treturn;
 \t\t\t}
 \t\t}

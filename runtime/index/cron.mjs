@@ -113,7 +113,7 @@ export async function cronFrame(frame, fn, x, mail = null) {
 		if (legLost > 0) {
 			let rb = null;
 			try { rb = undoOnceMore(frame.sql, frame.storage, (retry) => x.undo().rollbackFrame(frame.sql, frame.storage, { retry })); if (rb?.then) rb = await rb; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
-			ocReqForget(x.oc, x.getEnv); // #766: what the leg cached after its failed statements is not kept (the unscheduled cron event would read as gone)
+			if (myEpoch === x.runEpoch()) ocReqForget(x.oc, x.getEnv); // #766: what the leg cached after its failed statements is not kept (the unscheduled cron event would read as gone)
 			// #4997: the files the run made go with its rows, or "rolled back" is not claimed (as in php-request.mjs, #1039).
 			let filesGone = true;
 			try { if (rb?.r2?.length) filesGone = await x.deleteFrameR2(rb.req, rb.r2); } catch (e) { filesGone = false; console.log(JSON.stringify({ m: 'frame-r2-delete-failed', error: String((e && e.message) || e).slice(0, 160) })); }

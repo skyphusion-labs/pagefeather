@@ -197,6 +197,7 @@ if ( NEW_PREFIX !== $old ) {
 foreach ( $db->execute_sqlite_query( "SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%REFERENCES%'" )->fetchAll( PDO::FETCH_COLUMN ) as $child ) {
 	$quoted = '"' . str_replace( '"', '""', $child ) . '"';
 	$broken = array();
+	$also   = array(); // what fails on the parent too, for a parent that is there
 	foreach ( $db->execute_sqlite_query( 'SELECT DISTINCT "table" FROM pragma_foreign_key_list(?)', array( $child ) )->fetchAll( PDO::FETCH_COLUMN ) as $parent ) {
 		if ( false === $db->execute_sqlite_query( "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE", array( $parent ) )->fetchColumn() ) {
 			$broken[] = "the table $child has a foreign key to $parent, which is not in the dump (SQLite: no such table: main.$parent)";
@@ -207,7 +208,8 @@ foreach ( $db->execute_sqlite_query( "SELECT name FROM sqlite_master WHERE type 
 	} catch ( Throwable $e ) {
 		// SQLite names the first such key only.
 		$parent   = preg_match( '/referencing "([^"]+)"/', $e->getMessage(), $m ) ? $m[1] : '(unknown)';
-		$broken[] = "the table $child has a foreign key to $parent that cannot be used, the parent columns need a unique key (SQLite: " . $e->getMessage() . ')';
+		$also[ count( $broken ) ] = " An INSERT, a DELETE, or an UPDATE of the referenced column fails on $parent too.";
+		$broken[]                 = "the table $child has a foreign key to $parent that cannot be used, the parent columns need a unique key (SQLite: " . $e->getMessage() . ')';
 	}
 	if ( ! $broken ) {
 		continue;
@@ -215,8 +217,8 @@ foreach ( $db->execute_sqlite_query( "SELECT name FROM sqlite_master WHERE type 
 	if ( false !== $db->execute_sqlite_query( "SELECT 1 FROM $quoted LIMIT 1" )->fetchColumn() ) {
 		fail( implode( "\n", $broken ) . "\nThe table $child has rows, so the load stops." );
 	}
-	foreach ( $broken as $why ) {
-		fwrite( STDERR, "warning: $why. The table is empty and is loaded. On a site on SQLite, each write to it fails until the key is repaired, and so does a change of rows in the parent table.\n" );
+	foreach ( $broken as $i => $why ) {
+		fwrite( STDERR, "warning: $why. The table is empty and is loaded. On a site on SQLite, until the key is repaired, an INSERT, a DELETE, or an UPDATE of the key column fails on it." . ( $also[ $i ] ?? '' ) . "\n" );
 	}
 }
 $db->query( 'COMMIT' );

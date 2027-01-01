@@ -2887,6 +2887,12 @@ for (const mode of ['list', 'plain']) {
 		(await passes([OFF, FK_CHILD, 'TRUNCATE TABLE chi'])).o.close();
 		(await passes([OFF, 'CREATE TABLE par (id int)', FK_CHILD, 'TRUNCATE TABLE par', 'TRUNCATE TABLE chi'])).o.close();
 	});
+	test(`FOREIGN_KEY_CHECKS = 0, ${mode}: TRUNCATE of a parent whose empty child also names a missing table`, { skip }, async () => {
+		const child = 'CREATE TABLE chi (id int PRIMARY KEY, pid int, qid int, FOREIGN KEY (pid) REFERENCES par (id) ON DELETE CASCADE, FOREIGN KEY (qid) REFERENCES par2 (id))';
+		const { o } = await passes([OFF, FK_PARENT, child, 'INSERT INTO par VALUES (1), (2)', 'TRUNCATE TABLE par']);
+		assert.deepEqual(ids(o, 'par'), []);
+		o.close();
+	});
 	test(`FOREIGN_KEY_CHECKS = 0, ${mode}: a plain INSERT under a key with no unique parent column`, { skip }, async () => {
 		const { o } = await passes([OFF, 'CREATE TABLE par (id int)', FK_CHILD, 'INSERT INTO chi VALUES (1, 1)']);
 		assert.deepEqual(ids(o, 'chi'), [1]);
