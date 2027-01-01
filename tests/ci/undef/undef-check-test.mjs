@@ -3,7 +3,7 @@
 // checker on a small text; the last two run the real script on a temp copy of a module with an import removed.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,6 +32,11 @@ try {
 	writeFileSync(join(d, 'bad.mjs'), "import { other } from 'fflate';\nexport const z = (b) => inflateSync(b);\n");
 	check('the script exits 0 on a file with its import', run(join(d, 'ok.mjs')), 0);
 	check('the script exits 1 on the same file with the import removed', run(join(d, 'bad.mjs')), 1);
+	// #5269: started through a linked folder, the checker still checks. It exited 0 and did nothing before.
+	symlinkSync(join(script, '..'), join(d, 'linked'));
+	let linked = 0;
+	try { execFileSync('node', [join(d, 'linked', 'undef-check.mjs'), join(d, 'bad.mjs')], { stdio: 'pipe' }); } catch (e) { linked = e.status; }
+	check('the script started through a linked folder exits 1 on that file too', linked, 1);
 } finally { rmSync(d, { recursive: true, force: true }); }
 console.log(fails + ' failing case(s)');
 process.exit(fails ? 1 : 0);

@@ -10,9 +10,9 @@
 // Env: CF_TOKEN (the deploy token), CLOUDFLARE_ACCOUNT_ID, ADMIN_EMAIL, and
 // ONECLICK_DIR (default deploy/oneclick) for wrangler.toml.
 import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { BAD_TOKEN_SHAPE, cfFetch, cfTokenShapeOk } from '../provision/cf.mjs'; // #2078: the retry rule
+import { isMain } from '../provision/is-main.mjs';
 
 export function readConfig(toml) {
   const top = toml.split(/\n\[/)[0];
@@ -169,6 +169,6 @@ async function main(cmd) {
   throw new Error('usage: live.mjs prepare | url | access | stranger');
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   main(process.argv[2]).catch((e) => { console.error(`live: ${e.message}`); process.exit(1); });
 }

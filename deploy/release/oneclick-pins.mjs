@@ -12,7 +12,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { isMain } from '../provision/is-main.mjs';
 
 export const KEYS = ['BUNDLE_VERSION', 'BUNDLE_MANIFEST_SHA256', 'A_BUNDLE_MANIFEST_SHA256'];
 const TAG_RE = /^v(\d+)\.(\d+)\.(\d+)$/;
@@ -109,6 +109,6 @@ function main([cmd, ...args]) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   try { main(process.argv.slice(2)); } catch (e) { console.error(`oneclick-pins: ${e.message}`); process.exit(1); }
 }

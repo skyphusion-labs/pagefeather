@@ -10,7 +10,6 @@
 // Keys come from the environment and are never printed.
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import process from 'node:process';
 import { MAX_ROWS, PLAN, runRace } from './race.mjs';
@@ -21,6 +20,7 @@ import { operatorTest } from './operator.mjs';
 import { clean, errorType, reason } from './noreply.mjs';
 import { loadRecord, newRecord, NotRun, outside, Stop, teardown } from './record.mjs';
 import { localBunny, localD1, localSqlite, runContract } from './rehearse.mjs';
+import { isMain } from '../../deploy/provision/is-main.mjs';
 
 const print = line => process.stdout.write(line + '\n');
 
@@ -150,7 +150,7 @@ export async function main(args = process.argv.slice(2)) {
   return result.verdict === 'pass';
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isMain(import.meta.url)) {
   try { process.exitCode = await main() ? 0 : 1; }
   catch (error) {
     // An unexpected error can hold an address, so only its type is printed.
