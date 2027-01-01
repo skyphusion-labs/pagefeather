@@ -408,6 +408,35 @@ for c in up update; do
   gate_run env TF_SHARED_OUT="$(gate_outputs "$OWN")" DROP_SETTINGS="ACCESS_AUD,ACCESS_TEAM" "${cmd[@]}"
   ok "$c: DROP_SETTINGS names vars that this run still sets: one line says so" "$([ "$(printf '%s\n' "$OUT" | grep -c 'DROP_SETTINGS names ACCESS_AUD ACCESS_TEAM, but this run still sets them')" = 1 ] && echo 1 || echo 0)"
 done
+# #5291. fake_set <key> <json>: one answer of the stand-in API; no value takes the key away.
+fake_set() { python3 -I -c 'import json, sys; p, k, v = sys.argv[1:4]; d = json.load(open(p)); d.pop(k, None); v and d.update({k: json.loads(v)}); json.dump(d, open(p, "w"))' "$STATE" "$1" "${2:-}"; }
+refused() { check "$1: exit 2, nothing uploaded, nothing applied" "$RC:$u1:$a1" "2:$u0:$a0"; }
+# A live Worker with no workspace in the list.
+fake_set sites "$(python3 -I -c 'import json, sys; s = json.load(open(sys.argv[1]))["sites"]; s["newshop"] = {"bindings": [{"type": "plain_text", "name": "ACCESS_TEAM", "text": "value-marker-team"}]}; print(json.dumps(s))' "$STATE")"
+gate_run env SITE_HD_ID=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb bash "$UPROOT/deploy/wfp/site.sh" up newshop
+refused "up: a live Worker with no workspace, one Access var"
+ok "up: ...and it names that var" "$(printf '%s\n' "$OUT" | grep -qF 'DROP_SETTINGS="ACCESS_TEAM"' && echo 1 || echo 0)"
+unsaid "up, no workspace"
+fake_set sites "$(python3 -I -c 'import json, sys; s = json.load(open(sys.argv[1]))["sites"]; s.pop("newshop"); print(json.dumps(s))' "$STATE")"
+shop_bindings '[]'
+fake_set bindings_success false
+gate_run "${UP[@]}"
+refused "up: a 200 that does not say success"
+fake_set bindings_success
+fake_set bindings_raw '"not json value-marker"'
+gate_run "${UP[@]}"
+refused "up: a 200 that is not JSON"
+unsaid "up, not JSON"
+fake_set bindings_raw
+fake_set bindings_status 404
+fake_set bindings_error 100119
+gate_run "${UP[@]}"
+refused "up: a 404 that is not 'script not found'"
+fake_set bindings_error
+fake_set bindings_status
+# The code is printed as three digits or 000.
+OUT=$(NAMESPACE=wp-wfp bash -c '. "$0"; api() { printf "no status line"; }; access_live_check site-shop' "$UPROOT/deploy/wfp/lib.sh" 2>&1); RC=$?
+ok "a reply with no HTTP code: refused, and printed as HTTP 000" "$([ "$RC" = 2 ] && printf '%s\n' "$OUT" | grep -qF 'cannot be read (HTTP 000)' && echo 1 || echo 0)"
 shop_bindings "$SHOP_BINDINGS"
 
 # An audience with no team: the commands that render a user Worker stop with no write; down and remove go on.
