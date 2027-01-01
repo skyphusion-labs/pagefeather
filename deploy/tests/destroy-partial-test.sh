@@ -12,6 +12,10 @@
 #   E a bucket named for another site: refused, zero destroy
 #   F a Worker named for the site exists: refused, zero destroy
 #   G a state WITH outputs and another name: the old name check still refuses (the new path is not entered)
+#   H some outputs (name included), buckets and a password: the partial path
+#   I some outputs and a D1 database: refused, the message lists what the state holds
+#   J some outputs and another name: the name is refused first
+#   K some outputs and another account: refused
 #   MUTANT the new branch removed: A goes red (the buckets stay and it exits 1)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -35,11 +39,14 @@ echo "$*" >> "$TF_LOG"
 case "$1" in
   init) exit 0 ;;
   workspace) case "$2" in select|new|delete|list) [ "$2" != list ] || printf '* default\n  %s\n' "$NAME"; exit 0 ;; esac ;;
-  output) python3 -I - "$STATE_FILE" "$3" <<'PY'
+  output) python3 -I - "$STATE_FILE" "${@: -1}" <<'PY'
 import json, sys
+# As Terraform 1.17.3 answers "output -raw x": a state with no outputs at all gives exit 0 and prints nothing.
 o = json.load(open(sys.argv[1])).get("outputs", {})
+if not o:
+    sys.exit(0)
 if sys.argv[2] not in o:
-    print("Error: Output not found", file=sys.stderr); sys.exit(1)
+    print('Error: Output "%s" not found' % sys.argv[2], file=sys.stderr); sys.exit(1)
 print(o[sys.argv[2]]["value"], end="")
 PY
   exit $? ;;
@@ -77,18 +84,22 @@ export GONE_WAIT_S=2 GONE_POLL_S=0.2 WR=/bin/true TF_LOG="$T/tf.log"
 unset DEPLOY_STATE
 fails=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); fi; }
-# state <file> <name> <resource rows: "type:bucketname" ...> [with-outputs]
+# state <file> <name> <resource rows: "type:bucketname" ...> [with-outputs | partial] [skip:<output> ...]
+#   with-outputs: every output that destroy.sh needs. partial: only name, variant, account_id and location.
 mkstate() { python3 -I - "$@" <<'PY'
 import json, sys
-f, name, rows = sys.argv[1], sys.argv[2], [r for r in sys.argv[3:] if r != "with-outputs"]
+f, name, args = sys.argv[1], sys.argv[2], sys.argv[3:]
+rows = [r for r in args if r not in ("with-outputs", "partial")]
 res = []
 for r in rows:
     t, _, n = r.partition(":")
     res.append({"mode": "managed", "type": t, "name": "x", "instances": [{"attributes": {"name": n} if n else {}}]})
-s = {"version": 4, "resources": res, "outputs": {}}
-if "with-outputs" in sys.argv[3:]:
-    s["outputs"] = {"name": {"value": name}}
-json.dump(s, open(f, "w"))
+o = {}
+if "partial" in args or "with-outputs" in args:
+    o = {"name": name, "variant": "c1", "account_id": "0" * 32, "location": "enam"}
+if "with-outputs" in args:
+    o.update(media_bucket=name + "-media", r2_endpoint="e", replica_bucket=name + "-db", litestream_access_key_id="i", litestream_secret_access_key="made-value")
+json.dump({"version": 4, "resources": res, "outputs": {k: {"value": v} for k, v in o.items()}}, open(f, "w"))
 PY
 }
 run() { # run <tree> <name>: OUT, RC, and the terraform log
@@ -138,12 +149,30 @@ mkstate "$T/state/site-g.json" other-name "$BK:site-g-db" with-outputs
 run "$T/ok" site-g
 check "G: a state with outputs and another name: the old name check refuses (rc $RC, destroys $(destroys))" "$RC:$(destroys):$(printf '%s' "$OUT" | grep -c "says name='other-name': refusing")" "1:0:1"
 
+# #5260: a failed apply can write some outputs (name included) and not others.
+mkstate "$T/state/site-h.json" site-h "$BK:site-h-db" "$BK:site-h-media" random_password: partial
+run "$T/ok" site-h
+check "H: some outputs, name included (rc $RC): the partial path, destroy once with teardown" "$RC:$(destroys):$(grep -c 'destroy.*-var teardown=true' "$TF_LOG")" "0:1:1"
+
+mkstate "$T/state/site-i.json" site-i "$BK:site-i-media" cloudflare_d1_database:site-i-db partial
+run "$T/ok" site-i
+check "I: some outputs and a D1 database: refused, zero destroy (rc $RC)" "$RC:$(destroys)" "1:0"
+check "I: ...the message names the missing outputs and what the state lists" "$(printf '%s' "$OUT" | grep -c 'no output: .*media_bucket'):$(printf '%s' "$OUT" | grep -c '(site-i-media)'):$(printf '%s' "$OUT" | grep -c '(site-i-db)')" "1:1:1"
+
+mkstate "$T/state/site-j.json" other-name "$BK:site-j-db" partial
+run "$T/ok" site-j
+check "J: some outputs and another name: the name is refused first (rc $RC, destroys $(destroys))" "$RC:$(destroys):$(printf '%s' "$OUT" | grep -c "says name='other-name': refusing")" "1:0:1"
+
+mkstate "$T/state/site-k.json" site-k "$BK:site-k-db" partial
+: > "$TF_LOG"; set +e; OUT=$(NAME=site-k ACCOUNT_ID=11111111111111111111111111111111 STATE_FILE="$T/state/site-k.json" "$T/ok/deploy/destroy.sh" 2>&1); RC=$?; set -e
+check "K: some outputs and another account: refused, zero destroy (rc $RC, destroys $(destroys))" "$RC:$(destroys):$(printf '%s' "$OUT" | grep -c 'is not the account of site-k')" "1:0:1"
+
 # MUTANT: the new branch removed. A must go red: exit 1, the buckets stay.
 mk_tree "$T/mut" "$DESTROY"
 python3 -I - "$T/mut/deploy/destroy.sh" <<'PY'
 import sys
 s = open(sys.argv[1]).read()
-old = 'if ! (cd "$TF" && terraform workspace select "$NAME" >/dev/null 2>&1 && terraform output -raw name >/dev/null 2>&1); then'
+old = 'if [ -n "$ST_MISSING" ]; then'
 if s.count(old) != 1:
     print("the text to mutate is not in destroy.sh"); sys.exit(1)
 open(sys.argv[1], "w").write(s.replace(old, "if false; then"))

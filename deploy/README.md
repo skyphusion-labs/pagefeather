@@ -435,6 +435,7 @@ Every answer of the object path that the edge never keeps carries `x-pf-call`: a
 
 - The workspace `NAME` must exist. It is never made here.
 - The state's `name` output must be `NAME`. A backend or workspace that points at another site is refused.
+- A deploy that stopped partway leaves a state with no outputs, or only some of them. A `c1` state that holds only its buckets, its passwords and its key, with no Worker `NAME`, is removed. Any other such state is refused before any delete, with a list of what it holds: run `deploy.sh` again with the same `NAME`, then `destroy.sh`.
 - A `backend_override.tf` that an earlier `DEPLOY_STATE=r2` run left in this clone is refused when `DEPLOY_STATE` is not `r2`. It holds that run's state key, maybe of another site. `deploy.sh` and `import.sh` refuse it too.
 - Without `sites/<name>.tfvars` in this clone, the variables come from the state's outputs.
 - The Worker is deleted by its name (`NAME`), so the clone's Wrangler config is not needed.
