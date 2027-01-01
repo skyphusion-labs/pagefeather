@@ -64,20 +64,22 @@ function openObject(each) {
 }
 
 // The statements in one PHP run, on a new database or on o. One answer for each statement: its rows, or the error text.
-async function run(mode, statements, driver = 'patched', o = openObject(mode === 'plain')) {
+async function run(mode, statements, driver = 'patched', o = openObject(mode === 'plain'), log = '') {
 	const dbState = createDbState();
 	Object.assign(dbState, { sqlDb: o.db, sqlStorage: o.storage, undoLog: null });
 	const state = { runEpoch: 0, dbState, undo: () => null, fault: createFaultState(), stats: { calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0, dbTables: {} }, ENV: {}, phpLock: { progress() {} }, mailState: {}, noteFailure() {} };
 	const env = { ...process.env, PF_TEST_ERROR_INFO: '1' };
-	const php = spawn('php', [here('./driver-rebuild-list.php'), drivers[driver], mode, JSON.stringify(statements), ''], { stdio: ['pipe', 'pipe', 'pipe'], env });
+	const php = spawn('php', [here('./driver-rebuild-list.php'), drivers[driver], mode, JSON.stringify(statements), log], { stdio: ['pipe', 'pipe', 'pipe'], env });
 	let err = '';
 	php.stderr.on('data', (c) => { err += c; });
 	php.stdin.on('error', () => {});
 	const closed = new Promise((resolve) => php.on('close', resolve));
 	const results = [];
+	run.sql = [];
 	for await (const line of createInterface({ input: php.stdout })) {
 		if (line.startsWith('@result ')) results.push(JSON.parse(line.slice(8)));
 		else if (line.startsWith('@call ')) php.stdin.write((await routePhpMessage(state, line.slice(6), 0)).replace(/\n/g, ' ') + '\n');
+		else if (line.startsWith('@sql ')) run.sql.push(JSON.parse(line.slice(5)));
 		else if (line !== '@ready') err += line + '\n';
 	}
 	assert.equal(await closed, 0, err);
@@ -502,13 +504,24 @@ for (const mode of ['list', 'plain']) {
 }
 
 test('RENAME TABLE reads the table that it renames, not a temporary one, on native PDO', { skip }, async () => {
-	ok(await run('native', [
-		'CREATE TABLE p (s int NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (s), UNIQUE KEY n (n))',
-		'INSERT INTO p (s) VALUES (1), (2)',
-		'CREATE TEMPORARY TABLE p (s int NOT NULL)',
-		'INSERT INTO p (s) VALUES (1), (1)',
-		'RENAME TABLE p TO r',
-	]));
+	for (const to of ['r', 'P']) {
+		const a = await run('native', [
+			'CREATE TABLE p (s int NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (s), UNIQUE KEY n (n))',
+			'INSERT INTO p (s) VALUES (1), (2)',
+			'CREATE TEMPORARY TABLE p (s int NOT NULL)',
+			'INSERT INTO p (s) VALUES (1), (1)',
+			`RENAME TABLE p TO ${to}`,
+			'DROP TEMPORARY TABLE p',
+			`INSERT INTO ${to} (s) VALUES (3)`,
+			`SELECT s, n FROM ${to} ORDER BY s`,
+		], 'patched', openObject(false), 'log');
+		ok(a);
+		assert.deepEqual(a[7], [['1', '1'], ['2', '2'], ['3', '3']], to);
+		// SQLite before 3.55 refuses the rename while the indexes are there, so they are dropped first.
+		const drop = run.sql.findIndex((q) => q.startsWith('DROP INDEX IF EXISTS main.'));
+		const rename = run.sql.findIndex((q) => q.startsWith('ALTER TABLE main.'));
+		assert.ok(drop >= 0 && drop < rename, `${to}: drop ${drop}, rename ${rename}`);
+	}
 });
 
 test('the control: without the patch, UNIQUE KEY is read as a primary key', { skip }, async () => {

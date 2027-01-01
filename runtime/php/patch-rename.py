@@ -256,19 +256,22 @@ METHODS = """\t/** pagefeather#5188: the table of a RENAME, which must be in the
 
 \t\t\t// A temporary table of the same name hides the other one from a statement that names no schema.
 \t\t\t$in = $temporary ? 'temp.' : ( $this->information_schema_builder->temporary_table_exists( $from ) ? 'main.' : '' );
+\t\t\t$renames = array( array( $from, $to ) );
 \t\t\tif ( 0 === strcasecmp( $from, $to ) ) { // SQLite takes the two names for one
-\t\t\t\t$via = self::RESERVED_PREFIX . 'tmp_' . uniqid();
-\t\t\t\t$this->pf_write( 'ALTER TABLE ' . $in . $this->quote_sqlite_identifier( $from ) . ' RENAME TO ' . $this->quote_sqlite_identifier( $via ) );
-\t\t\t\t$this->pf_write( 'ALTER TABLE ' . $in . $this->quote_sqlite_identifier( $via ) . ' RENAME TO ' . $this->quote_sqlite_identifier( $to ) );
-\t\t\t} else {
-\t\t\t\t$this->pf_write( 'ALTER TABLE ' . $in . $this->quote_sqlite_identifier( $from ) . ' RENAME TO ' . $this->quote_sqlite_identifier( $to ) );
+\t\t\t\t$via     = self::RESERVED_PREFIX . 'tmp_' . uniqid();
+\t\t\t\t$renames = array( array( $from, $via ), array( $via, $to ) );
 \t\t\t}
-\t\t\t$old_indexes = array( self::RESERVED_PREFIX . $this->get_sqlite_index_name( $from, 'primary' ) );
+\t\t\tforeach ( $renames as $k => list( $old, $new ) ) {
+\t\t\t\t$renames[ $k ] = 'ALTER TABLE ' . $in . $this->quote_sqlite_identifier( $old ) . ' RENAME TO ' . $this->quote_sqlite_identifier( $new );
+\t\t\t}
+\t\t\t$drops = array( 'DROP INDEX IF EXISTS ' . $in . $this->quote_sqlite_identifier( self::RESERVED_PREFIX . $this->get_sqlite_index_name( $from, 'primary' ) ) );
 \t\t\tforeach ( $indexes as $index ) {
-\t\t\t\t$old_indexes[] = $this->get_sqlite_index_name( $from, $index );
+\t\t\t\t$drops[] = 'DROP INDEX IF EXISTS ' . $in . $this->quote_sqlite_identifier( $this->get_sqlite_index_name( $from, $index ) );
 \t\t\t}
-\t\t\tforeach ( $old_indexes as $index ) {
-\t\t\t\t$this->pf_write( 'DROP INDEX IF EXISTS ' . $in . $this->quote_sqlite_identifier( $index ) );
+\t\t\t// SQLite before 3.55 cannot rename main.x while temp.x exists and main.x has an index, so the indexes go first there.
+\t\t\t// In other cases they go after: a database that saves each statement alone keeps its keys when the rename fails.
+\t\t\tforeach ( 'main.' === $in ? array_merge( $drops, $renames ) : array_merge( $renames, $drops ) as $query ) {
+\t\t\t\t$this->pf_write( $query );
 \t\t\t}
 \t\t\tforeach ( array_slice( $this->get_sqlite_create_table_statement( $temporary, $to ), 1 ) as $query ) {
 \t\t\t\t$this->pf_write( '' === $in ? $query : preg_replace( '/^(CREATE (?:UNIQUE )?INDEX )/', '$1' . $in, $query ) );
