@@ -764,6 +764,21 @@ The driver refuses `CREATE TABLE` with a column such as `pid int PRIMARY KEY REF
 
 `RENAME TABLE`, `ALTER TABLE ... RENAME TO` and `RENAME INDEX` work. A foreign key or `CHECK` name that was generated, such as `t_ibfk_1`, follows the table, as in MySQL. These are refused and change nothing: `ALTER TABLE ... RENAME TO` with another change in the same statement (use two statements), a rename into another database, and `RENAME INDEX` of the primary key. On the D1 and Bunny Database options, and on Deno, `RENAME INDEX` with another kind of change in the same statement is refused too (error 1235; use two statements), while several `RENAME INDEX` clauses alone work. There a rename runs one statement at a time: a stop between two of them, or a refusal that cannot be seen before the first write (for example a view on a missing table), can leave it half done. After a failed `CREATE INDEX` of such a rename, the index can be missing until the next `ALTER TABLE` of the table. The same modes can lose the connection in the short time after the last catalog write of a rename. The statement is refused, but the catalog has the new name and SQLite the old one. After such an error on an index rename, a second index-only statement can act on the wrong index, and a `UNIQUE` key can be missing. Run an `ALTER TABLE` that changes a column before another index statement: it makes the indexes again. If a duplicate is stored by then, `ADD COLUMN` adds the column but fails with a `UNIQUE` error: remove the duplicate, then use `MODIFY` on a column. After such an error on a table rename, no `ALTER TABLE` or `RENAME` repairs it. The rows are still under the old name: copy them out with `SELECT`, or restore a backup. After you change the table prefix with a rename, also set `WP_TABLE_PREFIX` in the deployment.
 
+## Other `ALTER TABLE` actions (#5188)
+
+These actions answer as MySQL 8.4 does, and they change nothing, also when other actions are in the same statement:
+
+- `MODIFY` or `CHANGE` of a column that the table does not have: error 1054.
+- `ADD`, `DROP`, `TRUNCATE` and the other actions on a partition, and `REMOVE PARTITIONING`: error 1505, because no table here has partitions. `ANALYZE`, `CHECK`, `OPTIMIZE` and `REPAIR PARTITION` give that message in result rows.
+- `DISCARD TABLESPACE`, `IMPORT TABLESPACE` and `ALTER COLUMN ... SET INVISIBLE`: error 1235.
+- `SECONDARY_LOAD` and `SECONDARY_UNLOAD`: error 3889.
+
+`ALTER TABLE ... COMMENT` changes the table comment.
+
+These answer ok and have no effect, because the rows and the answers of queries do not change: `PARTITION BY` (in `CREATE TABLE` and in `ALTER TABLE`), `ALTER INDEX ... INVISIBLE`, and `INVISIBLE` on a column in `CREATE TABLE`. The column stays visible, so `SELECT *` gives it. A MySQL dump of tables with generated invisible primary keys can still be imported.
+
+To exchange two column names, use two statements and a third name. `CHANGE a b ..., CHANGE b a ...` in one statement fails and changes nothing.
+
 ## A lost write on the built-in database is a whole request (#3177)
 
 On b-dosql PHP runs one unit of work at a time per site, so two requests never interleave their writes. When the isolate is reset in the middle of a request, the next isolate undoes that request's open frame. The client gets an HTTP 500 with `x-write-loss` when the gateway detects a lost write.
