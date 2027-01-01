@@ -207,6 +207,10 @@ test('build.sh runs the patch after patch-rename.py, whose pf_rename_name it cal
 	assert.ok(patches.includes('patch-rename.py') && patches.indexOf('patch-alter-answers.py') > patches.indexOf('patch-rename.py'), patches.join(' '));
 });
 
+test('build.sh runs the charset patch after the patch that it must follow', () => {
+	assert.ok(patches.includes('patch-alter-answers.py') && patches.indexOf('patch-charset.py') > patches.indexOf('patch-alter-answers.py'), patches.join(' '));
+});
+
 test('the patch stops when its line is not there', () => {
 	const dir = mkdtempSync(join(tmpdir(), 'alter-answers-stop-'));
 	try {
@@ -397,6 +401,326 @@ for (const mode of ['list', 'plain', 'native']) {
 		assert.deepEqual(a[10], [['2'], ['4'], ['6']]);
 	});
 }
+
+test('the charset patch stops when its line is not there', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'charset-stop-'));
+	try {
+		for (const f of ['class-wp-mysql-on-sqlite.php', 'class-wp-sqlite-information-schema-builder.php']) writeFileSync(join(dir, f), '<?php\n');
+		const got = spawnSync('python3', ['-I', here('../php/patch-charset.py'), join(dir, 'class-wp-mysql-on-sqlite.php')], { encoding: 'utf8' });
+		assert.notEqual(got.status, 0);
+		assert.match(got.stderr, /patch-charset: expected 1 of/);
+		assert.equal(readFileSync(join(dir, 'class-wp-mysql-on-sqlite.php'), 'utf8'), '<?php\n');
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// pagefeather#5188, pagefeather#5258: the record of the character set and collation. The expected values are those of MySQL 8.4.
+const CS_TABLE = ["CREATE TABLE t (v varchar(100), e enum('a','b'), b varbinary(5), k varchar(9) CHARACTER SET ascii COLLATE ascii_bin)", "INSERT INTO t VALUES ('A', 'b', 'x', 'y')"];
+const CS_RECORD = [
+	"SELECT table_collation FROM information_schema.tables WHERE table_name = 't'",
+	"SELECT column_name, character_set_name, collation_name, character_octet_length FROM information_schema.columns WHERE table_name = 't' AND character_set_name IS NOT NULL ORDER BY ordinal_position",
+];
+const V = 'v utf8mb4 utf8mb4_0900_ai_ci 400';
+const E = 'e utf8mb4 utf8mb4_0900_ai_ci 4';
+const K = 'k ascii ascii_bin 9';
+const CONVERTED = (set, collation, bytes) => [`v ${set} ${collation} ${100 * bytes}`, `e ${set} ${collation} ${bytes}`, `k ${set} ${collation} ${9 * bytes}`];
+// The ALTER TABLE, the table collation, and the string columns.
+const CS_ALTERED = [
+	['DEFAULT CHARACTER SET latin1', 'latin1_swedish_ci', [V, E, K]],
+	['COLLATE utf8mb4_bin', 'utf8mb4_bin', [V, E, K]],
+	['AUTO_INCREMENT=5, CHARSET=utf8mb3', 'utf8_general_ci', [V, E, K]],
+	['DISABLE KEYS, CHARACTER SET latin1', 'latin1_swedish_ci', [V, E, K]],
+	['DEFAULT CHARACTER SET latin1, ADD n varchar(3), MODIFY v varchar(50)', 'latin1_swedish_ci', ['v latin1 latin1_swedish_ci 50', E, K, 'n latin1 latin1_swedish_ci 3']],
+	['ADD n varchar(3) COLLATE latin1_bin', 'utf8mb4_0900_ai_ci', [V, E, K, 'n latin1 latin1_bin 3']],
+	['CONVERT TO CHARACTER SET latin1', 'latin1_swedish_ci', CONVERTED('latin1', 'latin1_swedish_ci', 1)],
+	['CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci, ADD n varchar(3) COLLATE latin1_bin', 'utf8mb4_unicode_ci', [...CONVERTED('utf8mb4', 'utf8mb4_unicode_ci', 4), 'n utf8mb4 utf8mb4_unicode_ci 12']],
+	['CONVERT TO CHARACTER SET DEFAULT', 'utf8mb4_0900_ai_ci', CONVERTED('utf8mb4', 'utf8mb4_0900_ai_ci', 4)],
+];
+const CS_REFUSED = [
+	['CONVERT TO CHARACTER SET nope', /1115 Unknown character set: 'nope'/],
+	['COLLATE nope_ci', /1273 Unknown collation: 'nope_ci'/],
+	['ADD n int, CHARACTER SET latin1 COLLATE utf8mb4_bin', /1253 COLLATION 'utf8mb4_bin' is not valid for CHARACTER SET 'latin1'/],
+	['COLLATE utf8mb4_bin, COLLATE latin1_bin', /1253 COLLATION 'latin1_bin' is not valid/],
+	['CHARACTER SET latin1, CHARACTER SET utf8mb4', /1302 Conflicting declarations: 'CHARACTER SET latin1' and 'CHARACTER SET utf8mb4'/],
+	['CONVERT TO CHARACTER SET binary', /1235 This version of MySQL doesn't yet support 'CONVERT TO CHARACTER SET binary'/],
+	['CONVERT TO CHARACTER SET latin1, COLLATE latin1_bin', /1235 .*with a CHARACTER SET or COLLATE table option/],
+	['CHARACTER SET utf8mb4, CONVERT TO CHARACTER SET utf8mb4', /1235 .*with a CHARACTER SET or COLLATE table option/],
+	['CONVERT TO CHARACTER SET latin1, ADD n varchar(3) BINARY', /1235 .*with a BINARY column/],
+];
+// CREATE TABLE, the table collation, and the string columns.
+const CS_CREATED = [
+	['(id int, k varchar(9) CHARACTER SET ascii COLLATE ascii_bin, b varchar(9)) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci', 'utf8mb4_unicode_520_ci', ['k ascii ascii_bin 9', 'b utf8mb4 utf8mb4_unicode_520_ci 36']],
+	['(v varchar(3) COLLATE utf8mb4_bin, w varchar(3), y varchar(3) BINARY) CHARSET=latin1', 'latin1_swedish_ci', ['v utf8mb4 utf8mb4_bin 12', 'w latin1 latin1_swedish_ci 3', 'y latin1 latin1_bin 3']],
+	// A character set that MySQL does not have: ok, and it is not recorded.
+	['(v varchar(9)) CHARSET=nope', 'utf8mb4_0900_ai_ci', ['v utf8mb4 utf8mb4_0900_ai_ci 36']],
+];
+// A primary key that is an index of its own, because the AUTO_INCREMENT column is another one. It keeps letter case for a
+// _bin column, and the two rows differ only there.
+const CS_KEYED = (column, options) => [`CREATE TABLE t (name varchar(20)${column} NOT NULL, id int NOT NULL AUTO_INCREMENT, PRIMARY KEY (name), UNIQUE KEY id (id))${options}`, "INSERT INTO t (name) VALUES ('a'), ('A')"];
+// Before the ALTER TABLE in the same request: nothing, or a CREATE TABLE whose collation must not be taken.
+const CS_OTHER = 'CREATE TABLE z (v varchar(9)) COLLATE utf8mb4_bin';
+const CS_LOSSES = [
+	['CONVERT TO', CS_KEYED(' COLLATE utf8mb4_bin', ''), 'ALTER TABLE t CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci'],
+	['MODIFY after another CREATE TABLE', [...CS_KEYED(' COLLATE utf8mb4_bin', ''), CS_OTHER], 'ALTER TABLE t MODIFY name varchar(50) NOT NULL'],
+];
+
+for (const mode of ['list', 'plain', 'native']) {
+	const after = async (setup, statements) => (await run(mode, openObject(mode === 'plain'), [...setup, ...statements])).slice(setup.length);
+	const recorded = (a) => [a[0][0][0], a[1].map(row)];
+
+	test(`ALTER TABLE records the character set and collation (${mode})`, { skip, timeout: 120000 }, async () => {
+		for (const [actions, table, columns] of CS_ALTERED) {
+			const a = await after(CS_TABLE, [`ALTER TABLE t ${actions}`, ...CS_RECORD, 'SELECT v, k FROM t']);
+			ok(a);
+			assert.deepEqual(recorded(a.slice(1)), [table, columns], actions);
+			assert.deepEqual(a[3], [['A', 'y']], actions);
+		}
+	});
+
+	test(`CREATE TABLE records the character set and collation (${mode})`, { skip }, async () => {
+		for (const [definition, table, columns] of CS_CREATED) {
+			const a = await after([`CREATE TABLE t ${definition}`], CS_RECORD);
+			ok(a);
+			assert.deepEqual(recorded(a), [table, columns], definition);
+		}
+	});
+
+	test(`a wrong character set or collation changes nothing (${mode})`, { skip, timeout: 120000 }, async () => {
+		for (const [actions, error] of CS_REFUSED) {
+			const a = await after(CS_TABLE, [`ALTER TABLE t ${actions}`, ...CS_RECORD]);
+			assert.match(String(a[0]), error, actions);
+			assert.deepEqual(recorded(a.slice(1)), ['utf8mb4_0900_ai_ci', [V, E, K]], actions);
+		}
+	});
+
+	// An older record: the table has another character set, its columns have utf8mb4.
+	test(`a new column of an older table stays utf8mb4 (${mode})`, { skip }, async () => {
+		for (const [set, collation] of [['ascii', 'ascii_general_ci'], ['latin1', 'latin1_swedish_ci'], ['utf8', 'utf8_general_ci']]) {
+			const a = await after([`CREATE TABLE t (v varchar(9) COLLATE utf8mb4_0900_ai_ci) CHARSET=${set}`, 'ALTER TABLE t ADD n varchar(3)'], CS_RECORD);
+			ok(a);
+			assert.deepEqual(recorded(a), [collation, ['v utf8mb4 utf8mb4_0900_ai_ci 36', 'n utf8mb4 utf8mb4_0900_ai_ci 12']], set);
+		}
+	});
+
+	// The statement, then a second 'a'. The primary key is still there and still refuses it.
+	const keyed = async (setup, alter) => {
+		const o = openObject(mode === 'plain');
+		const a = (await run(mode, o, [...setup, alter, "INSERT INTO t (name) VALUES ('a')", 'SELECT name FROM t ORDER BY id'])).slice(setup.length);
+		assert.match(String(a[1]), /Duplicate entry|UNIQUE constraint failed/, alter);
+		assert.deepEqual(a[2], [['a'], ['A']], alter);
+		if (mode !== 'native') assert.equal(o.d.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'index' AND name = '_wp_sqlite_t__primary'").get().n, 1, alter);
+		return a[0];
+	};
+
+	for (const [label, setup, alter] of CS_LOSSES) {
+		test(`${label}: a collation that breaks the primary key is refused before the first write (${mode})`, { skip }, async () => {
+			assert.match(String(await keyed(setup, alter)), /1062 Duplicate entry '[aA]' for key 'PRIMARY'/);
+		});
+	}
+
+	// The table is _bin. Its record does not give that to a column of the key, so the column stays as the record of an
+	// unpatched driver has it. The other CREATE TABLE has the default collation.
+	test(`a column of a key of its own does not take the _bin collation of its table (${mode})`, { skip }, async () => {
+		const made = [CS_KEYED('', ' COLLATE=utf8mb4_bin')[0], "INSERT INTO t (name) VALUES ('a')", 'CREATE TABLE z (v varchar(9))'];
+		const a = await after(made, ['ALTER TABLE t MODIFY name varchar(50) NOT NULL', "INSERT INTO t (name) VALUES ('A')", 'SELECT name FROM t', CS_RECORD[1]]);
+		assert.deepEqual(a[0], []);
+		assert.match(String(a[1]), /Duplicate entry|UNIQUE constraint failed/);
+		assert.deepEqual(a[2], [['a']]);
+		assert.deepEqual(a[3].map(row), ['name utf8mb4 utf8mb4_0900_ai_ci 200']);
+	});
+
+	// A column that is recorded _bin keeps that: its index keeps the case, and rows that differ only there stay.
+	test(`a _bin column of a key of its own keeps its collation in a _bin table (${mode})`, { skip, timeout: 120000 }, async () => {
+		for (const alter of ['ALTER TABLE t MODIFY name varchar(50) NOT NULL', 'ALTER TABLE t CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_bin']) {
+			const a = await after(CS_KEYED(' COLLATE utf8mb4_bin', ' COLLATE=utf8mb4_bin'), [alter, 'ALTER TABLE t ADD z int', 'SELECT name FROM t ORDER BY id', CS_RECORD[1]]);
+			assert.deepEqual(a.slice(0, 3), [[], [], [['a'], ['A']]], alter);
+			assert.deepEqual(a[3].map(row), ['name utf8mb4 utf8mb4_bin 200'].map((r) => (alter.includes('MODIFY') ? r : r.replace('200', '80'))), alter);
+		}
+	});
+
+	// The repair that docs/guide/limits.md gives. An older record holds the collation of the one column as the one of the
+	// table, so a new column takes it.
+	if (mode !== 'native') test(`COLLATE repairs an old table whose only text column names its own collation (${mode})`, { skip }, async () => {
+		const o = openObject(mode === 'plain');
+		ok(await run(mode, o, ['CREATE TABLE t (v varchar(9) COLLATE latin1_bin)']));
+		o.d.exec("UPDATE _wp_sqlite_mysql_information_schema_tables SET table_collation = 'latin1_bin' WHERE table_name = 't'");
+		const a = await run(mode, o, ['ALTER TABLE t ADD before_ varchar(3)', 'ALTER TABLE t COLLATE utf8mb4_unicode_ci', 'ALTER TABLE t ADD after_ varchar(3)', CS_RECORD[1]]);
+		ok(a);
+		assert.deepEqual(a[3].map(row), ['v latin1 latin1_bin 9', 'before_ latin1 latin1_bin 3', 'after_ utf8mb4 utf8mb4_unicode_ci 12']);
+	});
+
+	// A parent key and its child key, converted in both directions. MySQL 8.4 answers 3780 to each of these. This
+	// database answers ok, and each write to the two tables still works.
+	if (mode !== 'native') test(`CONVERT TO on the two sides of a foreign key (${mode})`, { skip, timeout: 120000 }, async () => {
+		const [bin, ci] = ['utf8mb4_bin', 'utf8mb4_unicode_ci'];
+		// The key that the child points at: a unique key, or a primary key that is an index of its own.
+		const keys = { unique: 'PRIMARY KEY (id), UNIQUE KEY name (name)', own: 'PRIMARY KEY (name), UNIQUE KEY id (id)' };
+		for (const [kind, key] of Object.entries(keys)) {
+			for (const [from, to] of [[bin, ci], [ci, bin]]) {
+				for (const table of ['p', 'c']) {
+					// A _bin primary key of its own does not work with a foreign key here, so its child cannot be rebuilt.
+					if (kind === 'own' && from === bin && table === 'c') continue;
+					const label = `${kind} key, ${table}: ${from} to ${to}`;
+					const o = openObject(mode === 'plain');
+					ok(await run(mode, o, [
+						`CREATE TABLE p (name varchar(20) COLLATE ${from} NOT NULL, id int NOT NULL AUTO_INCREMENT, ${key})`,
+						"INSERT INTO p (name) VALUES ('a')",
+						`CREATE TABLE c (id int NOT NULL PRIMARY KEY, n varchar(20) COLLATE ${from}, FOREIGN KEY (n) REFERENCES p (name))`,
+					]));
+					const [alter] = await run(mode, o, [`ALTER TABLE ${table} CONVERT TO CHARACTER SET utf8mb4 COLLATE ${to}`]);
+					assert.deepEqual(alter, [], label);
+					const a = await run(mode, o, ["INSERT INTO c VALUES (1, 'a')", "INSERT INTO p (name) VALUES ('b')"]);
+					assert.deepEqual(a, [[], []], label);
+					// CONVERT TO does not make a column of a key of its own keep the case.
+					const now = o.d.prepare("SELECT collation_name AS c FROM _wp_sqlite_mysql_information_schema_columns WHERE table_name = 'p' AND column_name = 'name'").get().c;
+					assert.equal(now, table === 'p' && !(kind === 'own' && to === bin) ? to : from, label);
+				}
+			}
+		}
+	});
+
+	test(`SHOW CREATE TABLE names the collation of a column that differs (${mode})`, { skip }, async () => {
+		const [a] = await after([...CS_TABLE, 'ALTER TABLE t DEFAULT CHARACTER SET latin1, ADD n varchar(3)'], ['SHOW CREATE TABLE t']);
+		assert.match(a[0][1], /`v` varchar\(100\) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULL/);
+		assert.match(a[0][1], /`k` varchar\(9\) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL/);
+		assert.match(a[0][1], /`n` varchar\(3\) DEFAULT NULL/);
+		assert.match(a[0][1], /`b` varbinary\(5\) DEFAULT NULL/);
+		assert.match(a[0][1], /DEFAULT CHARSET=latin1 COLLATE=latin1_swedish_ci/);
+	});
+}
+
+// pagefeather#5188: a primary key that is an index of its own, with a foreign key that points at it. SQLite refuses each
+// write to the two tables when the index keeps the case of the letters, so no statement may make it do that. Plain mode:
+// there the foreign keys are on in each run.
+const OWN_P = (extra = '', options = '') => `CREATE TABLE p (name varchar(20) NOT NULL, id int NOT NULL AUTO_INCREMENT${extra}, PRIMARY KEY (name), UNIQUE KEY id (id))${options}`;
+const OWN_C = "CREATE TABLE c (id int NOT NULL PRIMARY KEY, n varchar(20), FOREIGN KEY (n) REFERENCES p (name))";
+const OWN_ROWS = ["INSERT INTO p (name) VALUES ('a')", "INSERT INTO c VALUES (1, 'a')"];
+const OWN_WRITES = ["INSERT INTO c VALUES (2, 'a')", "INSERT INTO p (name) VALUES ('b')", "UPDATE p SET name = 'k' WHERE name = 'b'", "DELETE FROM p WHERE name = 'k'"];
+// An older record: the table holds this collation, and its columns do not.
+const OLD_RECORD = "UPDATE _wp_sqlite_mysql_information_schema_tables SET table_collation = 'utf8mb4_bin' WHERE table_name = 'p'";
+const MODIFY_NAME = 'ALTER TABLE p MODIFY name varchar(50) NOT NULL';
+const OWN_FORMS = [
+	['a new table of a _bin collation', [OWN_P('', ' COLLATE=utf8mb4_bin'), OWN_C + ' COLLATE=utf8mb4_bin'], false, []],
+	['MODIFY on an older _bin table', [OWN_P(), OWN_C], true, [MODIFY_NAME]],
+	['CHANGE on an older _bin table', [OWN_P(), OWN_C], true, ['ALTER TABLE p CHANGE name name varchar(50) NOT NULL']],
+	['MODIFY where only another column is _bin', [OWN_P(', tok varchar(32) COLLATE utf8mb4_bin'), OWN_C], true, [MODIFY_NAME]],
+	['COLLATE with MODIFY', [OWN_P(), OWN_C], false, ['ALTER TABLE p COLLATE utf8mb4_bin, ' + MODIFY_NAME.slice('ALTER TABLE p '.length)]],
+	['CONVERT TO and a later rebuild', [OWN_P(), OWN_C], false, ['ALTER TABLE p CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_bin', 'ALTER TABLE p ADD z int']],
+];
+for (const [label, tables, old, alters] of OWN_FORMS) {
+	test(`${label}: the two tables of a foreign key still take writes (plain)`, { skip }, async () => {
+		const o = openObject(true);
+		ok(await run('plain', o, [...tables, ...OWN_ROWS]));
+		if (old) o.d.exec(OLD_RECORD);
+		ok(await run('plain', o, [...alters, ...OWN_WRITES]));
+		const [taken, record] = await run('plain', o, ["INSERT INTO p (name) VALUES ('A')", "SHOW FULL COLUMNS FROM p LIKE 'name'"]);
+		assert.match(String(taken), /Duplicate entry|UNIQUE constraint failed/);
+		assert.equal(record[0][2], 'utf8mb4_0900_ai_ci');
+	});
+}
+
+// The key would start to keep the case while a foreign key points at it.
+test('a primary key that a foreign key points at does not start to keep the case (plain)', { skip, timeout: 120000 }, async () => {
+	const REFUSED_KEY = /1235 This version of MySQL doesn't yet support 'a case-sensitive primary key of p, which a foreign key of c points to'/;
+	const named = 'MODIFY name varchar(20) COLLATE utf8mb4_bin NOT NULL';
+	const bin = 'name varchar(20) COLLATE utf8mb4_bin NOT NULL';
+	const AUTO = 'ADD id int NOT NULL AUTO_INCREMENT, ADD UNIQUE KEY id (id)';
+	for (const [table, alter] of [
+		[OWN_P(), `ALTER TABLE p ${named}`],
+		// The index is new.
+		[`CREATE TABLE p (${bin}, id int NOT NULL AUTO_INCREMENT, UNIQUE KEY id (id), UNIQUE KEY name (name))`, 'ALTER TABLE p ADD PRIMARY KEY (name)'],
+		[`CREATE TABLE p (${bin} PRIMARY KEY)`, `ALTER TABLE p ${AUTO}`],
+	]) {
+		const o = openObject(true);
+		ok(await run('plain', o, [table, OWN_C, ...OWN_ROWS]));
+		const state = () => ['sqlite_master', 'p', 'c', '_wp_sqlite_mysql_information_schema_columns', '_wp_sqlite_mysql_information_schema_statistics'].map((t) => JSON.stringify(o.d.prepare(`SELECT * FROM ${t}`).all()));
+		const before = state();
+		const [a] = await run('plain', o, [alter]);
+		assert.match(String(a), REFUSED_KEY, alter);
+		assert.deepEqual(state(), before, alter);
+	}
+	// A foreign key to another unique key, and a temporary table with the name of the parent, are not looked at.
+	const o = openObject(true);
+	ok(await run('plain', o, [OWN_P(), 'CREATE TABLE c (id int NOT NULL PRIMARY KEY, n int, FOREIGN KEY (n) REFERENCES p (id))', `ALTER TABLE p ${named}`]));
+	// Temporary tables are only on native PDO.
+	ok(await run('native', openObject(false), [OWN_P(), OWN_C, OWN_P().replace('CREATE TABLE', 'CREATE TEMPORARY TABLE'), `ALTER TABLE p ${named}`]));
+});
+
+// A new foreign key that points at a primary key of its own which keeps the case already.
+const CASED_P = (column = '', options = '') => `CREATE TABLE p (name varchar(20)${column} NOT NULL, id int NOT NULL)${options}`;
+const CASED_KEYS = ['ALTER TABLE p ADD PRIMARY KEY (name), ADD UNIQUE KEY id (id)', 'ALTER TABLE p MODIFY id int NOT NULL AUTO_INCREMENT'];
+const CASED_C = 'CREATE TABLE c (id int NOT NULL PRIMARY KEY, n varchar(20))';
+const ADD_KEY = 'ALTER TABLE c ADD CONSTRAINT f FOREIGN KEY (n) REFERENCES p (name)';
+const SELF = (column) => `CREATE TABLE s (name varchar(20)${column} NOT NULL, id int NOT NULL, boss varchar(20), KEY boss (boss))`;
+const SELF_KEYS = 'ADD PRIMARY KEY (name), ADD UNIQUE KEY id (id)';
+const SELF_KEY = 'ADD FOREIGN KEY (boss) REFERENCES s (name)';
+const BIN = ' COLLATE utf8mb4_bin';
+for (const mode of ['list', 'plain']) {
+	test(`a new foreign key to a case-sensitive primary key of its own is refused before the first write (${mode})`, { skip, timeout: 120000 }, async () => {
+		for (const [table, tables, alter] of [
+			['p', [CASED_P('', ' COLLATE=utf8mb4_bin'), "INSERT INTO p VALUES ('a', 1)", ...CASED_KEYS, CASED_C + ' COLLATE=utf8mb4_bin', "INSERT INTO c VALUES (1, 'a')"], ADD_KEY],
+			['p', [CASED_P(BIN), ...CASED_KEYS, CASED_C], ADD_KEY],
+			['p', [CASED_P(BIN), ...CASED_KEYS, CASED_C], 'SET foreign_key_checks = 0; ' + ADD_KEY],
+			['s', [SELF(BIN), `ALTER TABLE s ${SELF_KEYS}`, 'ALTER TABLE s MODIFY id int NOT NULL AUTO_INCREMENT'], `ALTER TABLE s ${SELF_KEY}`],
+			['s', [SELF(BIN).replace('id int NOT NULL', 'id int NOT NULL AUTO_INCREMENT, UNIQUE KEY id (id)')], `ALTER TABLE s ADD PRIMARY KEY (name), ${SELF_KEY}`],
+		]) {
+			const o = openObject(mode === 'plain');
+			ok(await run(mode, o, tables));
+			const state = () => ['sqlite_master', table, '_wp_sqlite_mysql_information_schema_columns', '_wp_sqlite_mysql_information_schema_statistics', '_wp_sqlite_mysql_information_schema_key_column_usage'].map((t) => JSON.stringify(o.d.prepare(`SELECT * FROM ${t}`).all()));
+			const before = state();
+			const answers = await run(mode, o, alter.split('; '));
+			assert.match(String(answers.at(-1)), /1235 This version of MySQL doesn't yet support 'a foreign key that points at a case-sensitive primary key of [ps]'/, alter);
+			assert.deepEqual(state(), before, alter);
+		}
+	});
+}
+
+// SQLite takes a unique index that ignores the case, so these keys work.
+test('a new foreign key with a unique index that ignores the case still works (plain)', { skip, timeout: 120000 }, async () => {
+	for (const tables of [
+		[CASED_P(BIN), ...CASED_KEYS, 'ALTER TABLE p ADD UNIQUE KEY second (name)', CASED_C, ADD_KEY],
+		[CASED_P(), ...CASED_KEYS, CASED_C, ADD_KEY],
+	]) {
+		const o = openObject(true);
+		ok(await run('plain', o, tables));
+		const [, , refused] = await run('plain', o, ["INSERT INTO p (name) VALUES ('a')", "INSERT INTO c VALUES (1, 'a')", "INSERT INTO c VALUES (2, 'none')"]);
+		assert.match(String(refused), /FOREIGN KEY|1452/);
+	}
+	const o = openObject(true);
+	ok(await run('plain', o, [SELF(BIN).replace('id int NOT NULL', 'id int NOT NULL AUTO_INCREMENT, UNIQUE KEY id (id)'), `ALTER TABLE s ADD PRIMARY KEY (name), ADD UNIQUE KEY second (name), ${SELF_KEY}`, "INSERT INTO s (name) VALUES ('a')", "INSERT INTO s (name, boss) VALUES ('b', 'a')"]));
+});
+
+// The check of the rows compares as the key will: without the case, where the column of the key keeps ignoring it.
+for (const mode of ['list', 'plain']) {
+	test(`MODIFY of a parent column in a _bin table compares as the key will (${mode})`, { skip, timeout: 120000 }, async () => {
+		const rows = ["INSERT INTO p (name) VALUES ('a')", "INSERT INTO c VALUES (1, 'A')"];
+		const o = openObject(mode === 'plain');
+		ok(await run(mode, o, [OWN_P('', ' COLLATE=utf8mb4_bin'), OWN_C + ' COLLATE=utf8mb4_bin', ...rows]));
+		ok(await run(mode, o, [MODIFY_NAME]));
+		assert.doesNotMatch(o.d.prepare("SELECT sql FROM sqlite_master WHERE name = '_wp_sqlite_p__primary'").get().sql, /COLLATE BINARY/);
+		// With a list the object checks the keys itself.
+		if (mode !== 'plain') return;
+		// A unique key in such a table keeps the case here: 1452.
+		const u = openObject(mode === 'plain');
+		ok(await run(mode, u, ['CREATE TABLE p (id int NOT NULL AUTO_INCREMENT, name varchar(20) NOT NULL, PRIMARY KEY (id), UNIQUE KEY name (name)) COLLATE=utf8mb4_bin', OWN_C + ' COLLATE=utf8mb4_bin', ...rows]));
+		const [a] = await run(mode, u, [MODIFY_NAME]);
+		assert.match(String(a), /1452 Cannot add or update a child row/);
+	});
+
+	test(`CONVERT TO another character set converts the column of a key of its own (${mode})`, { skip, timeout: 120000 }, async () => {
+		const o = openObject(mode === 'plain');
+		ok(await run(mode, o, ['CREATE TABLE cv (k varchar(20) NOT NULL, id bigint NOT NULL AUTO_INCREMENT, PRIMARY KEY (k), UNIQUE KEY id (id)) DEFAULT CHARSET=utf8']));
+		for (const collation of ['utf8mb4_bin', 'utf8mb4_unicode_ci']) {
+			const [, record] = await run(mode, o, [`ALTER TABLE cv CONVERT TO CHARACTER SET utf8mb4 COLLATE ${collation}`, "SHOW FULL COLUMNS FROM cv LIKE 'k'"]);
+			// The first statement takes the default of utf8mb4, which ignores the case.
+			assert.equal(record[0][2], collation === 'utf8mb4_bin' ? 'utf8mb4_0900_ai_ci' : collation);
+		}
+	});
+}
+
+test('ASCII and UNICODE give a column their character set (plain)', { skip }, async () => {
+	const [, record] = await run('plain', openObject(true), ['CREATE TABLE t (a varchar(9) ASCII, b varchar(9) UNICODE, c varchar(9) ASCII BINARY, d varchar(9) BINARY UNICODE) COLLATE=utf8mb4_bin', 'SHOW FULL COLUMNS FROM t']);
+	assert.deepEqual(record.map((r) => r[2]), ['latin1_swedish_ci', 'ucs2_general_ci', 'latin1_bin', 'ucs2_bin']);
+});
 
 // pagefeather#5273 reviews. One database over several runs, so not on native PDO.
 for (const mode of ['list', 'plain']) {

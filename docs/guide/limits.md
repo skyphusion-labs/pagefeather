@@ -871,6 +871,8 @@ These are error 1235 here, and MySQL does them:
 
 These answer ok and have no effect, because the rows and the answers of queries do not change: `PARTITION BY` (in `CREATE TABLE` and in `ALTER TABLE`), `ADD`, `COALESCE`, `REORGANIZE` and `REBUILD PARTITION`, `REMOVE PARTITIONING`, `ALTER INDEX ... INVISIBLE`, and `INVISIBLE` on a column in `CREATE TABLE` and in `ADD`, `MODIFY` and `CHANGE`. The column stays visible, so `SELECT *` gives it. A MySQL dump of tables with generated invisible primary keys can still be imported.
 
+`CREATE TABLE IF NOT EXISTS` on a table that is there answers ok also where MySQL 8.4 answers an error: a `SELECT` or `LIKE` source table that is not there (1146), and `LIKE` the table itself (1066). Nothing changes.
+
 `CHANGE a b ..., CHANGE b a ...` in one statement fails and changes nothing. To exchange two column names that way, use two statements and a third name.
 
 ## Keys written in a column definition (#5243)
@@ -897,6 +899,55 @@ A foreign key that points to a `_bin` primary key, of a table that has a differe
 
 - You cannot remove `AUTO_INCREMENT` from such a table while two rows differ only in letter case in a `_bin` key column: error 1062, and nothing changes. MySQL accepts the change.
 - An `ALTER TABLE` that makes a primary key with a new column that has `DEFAULT (RAND())` can answer error 1062, and nothing changes.
+
+## Character set and collation on the built-in database (#5188, #5258)
+
+The database records the character set and collation of a table and of its columns, as MySQL 8.4 does. `SHOW CREATE TABLE`, `SHOW TABLE STATUS`, `SHOW FULL COLUMNS` and `information_schema` give that record.
+
+- A column with no character set or collation of its own takes the collation of the table.
+- `ALTER TABLE ... CHARACTER SET` and `COLLATE` change the table only. Columns that are there keep their own.
+- `ALTER TABLE ... CONVERT TO CHARACTER SET` changes the table and each text column. A binary column stays.
+- In the table options of `ALTER TABLE` and in `CONVERT TO`, a wrong name changes nothing: error 1115, 1273, 1253 or 1302. `CREATE TABLE` and a column definition accept such a name. `CREATE TABLE` does not record an unknown character set of the table. It records an unknown collation.
+
+**The record does not change how the database compares text, with one exception.** Text comparisons and unique keys ignore the case of the letters A to Z, also in a column with a `_bin` or `_cs` collation. No stored row changes. The exception is a primary key that is an index of its own, because the `AUTO_INCREMENT` column is another column. That index keeps the case of the letters when its column has a `_bin` or `_cs` collation.
+
+A column of such a key takes a `_bin` or `_cs` collation only when its own definition names it, or has the `BINARY` attribute. The collation of the table and `CONVERT TO` do not give it one. Thus such a key ignores the case of the letters if the column does not name its collation, and the record of the column shows that. A column that is recorded `_bin` or `_cs` already keeps its collation. When `CONVERT TO` gives another character set to a column that ignores the case, the column takes the default collation of that character set.
+
+A statement that makes it ignore the case again is error 1062 when two rows differ only there, and changes nothing.
+
+These are different from MySQL:
+
+- `CONVERT TO CHARACTER SET binary` is error 1235. A column with `CHARACTER SET binary` keeps its type.
+- `CONVERT TO` is also error 1235 with a separate `CHARACTER SET` or `COLLATE` table option, and with a column that has the `BINARY` attribute.
+- MySQL answers error 3780 when `CONVERT TO` changes the collation of one side of a foreign key. This database answers ok.
+- A foreign key points at a primary key that is an index of its own. A statement that makes that key start to keep the case of the letters is error 1235, and changes nothing. An example is `MODIFY` with `COLLATE utf8mb4_bin`.
+- `ALTER TABLE ... ADD FOREIGN KEY` that points at such a key is error 1235 when the key keeps the case already, and changes nothing. It is accepted when another unique key on just these columns ignores the case.
+- `CREATE TABLE` accepts such a foreign key. Do not make one: each write to the two tables then fails with `foreign key mismatch` ([#5295](https://github.com/skyphusion-labs/pagefeather/issues/5295)).
+- In a `_bin` table, a unique key ignores the case here, but the check of a `MODIFY` or `CHANGE` of its column does not. When a row of the other table differs from its parent only in case, the statement is error 1452. MySQL does not accept such a row.
+- MySQL can refuse an export of this database with error 3780, when a foreign key points at a primary key that is an index of its own. The two columns can show different collations.
+- `utf8mb3` is recorded as `utf8`.
+- A collation name is checked for its character set only. For example, `latin1_nope` is accepted.
+- `CONVERT TO` does not make a `TEXT` column larger, and does not check the length of a key.
+- A table that was made before this repair keeps its old record. There, a column can show `utf8mb4_0900_ai_ci` although it named no collation.
+- `SHOW CREATE TABLE` does not name `utf8mb4_0900_ai_ci` on a column of a table with another `utf8mb4` collation.
+
+### Tables that were made before this repair
+
+No migration is necessary. Their record does not change until a statement names a character set or collation.
+
+- If a table has a column with the record `utf8mb4_0900_ai_ci`, and the table has the record of another character set than `utf8mb4`, a column that you add or change with no character set takes `utf8mb4_0900_ai_ci`. MySQL gives it the character set of the table.
+- If the table has the record of a `utf8mb4` collation, such a column takes that collation. The columns that are there can show another `utf8mb4` collation.
+- An old record can hold the collation of one column as the collation of the table. This occurs when no column of the table has the record `utf8mb4_0900_ai_ci`. A column that you add then takes this collation, and WordPress can refuse an emoji in it. Run `ALTER TABLE t COLLATE utf8mb4_unicode_ci` before you add the column. The columns that are there do not change.
+
+A dump that the built-in database made before this change can name `utf8` for a table that holds emoji. `$wpdb` then refuses those rows when you restore the dump. Make a new backup after the update. A new backup does not help a table that has both `utf8` and `utf8mb4` columns.
+
+### What WordPress does with the record
+
+WordPress reads the record of a column before it writes to it.
+
+- `utf8` (`utf8mb3`): WordPress does not accept characters of four bytes, such as emoji. MySQL does not accept them also.
+- `latin1`: WordPress counts bytes, so text with accents or other non-ASCII characters can be too long before the column is full. For example, 100 times `é` does not fit in `varchar(100)`. This is the same on MySQL. MySQL stores `?` for a character that `latin1` does not have. This database stores the text as you wrote it.
+- Other character sets, such as `ascii`, `cp1251` or `gbk`: WordPress asks the database to convert the text. This database gives the text back with no change. Thus WordPress accepts and stores text that it does not accept on MySQL.
 
 ## A lost write on the built-in database is a whole request (#3177)
 
