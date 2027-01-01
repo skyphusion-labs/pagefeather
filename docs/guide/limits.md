@@ -717,7 +717,7 @@ The last form runs up to two statements for one call. If other requests change t
 
 **A key that a foreign key needs cannot be dropped, on every database option.** `ALTER TABLE ... DROP INDEX`, `DROP PRIMARY KEY` and `DROP INDEX ... ON` answer error 1553, as MySQL does, before anything changes. A drop is made when another key can serve the foreign key: a `UNIQUE` key on the same columns for the referenced table, or a key that starts with the same columns for the table that has the foreign key. You can also drop the foreign key in the same `ALTER TABLE`. `KEY`, `UNIQUE KEY`, `PRIMARY KEY` or `SERIAL` written on a column does not count as the other key; add the key as its own action.
 
-**On D1, a table that a foreign key points to cannot be changed.** A table change copies the table and drops the old one. D1 ignores `PRAGMA foreign_keys = OFF`, so that drop would delete or change the rows that point to the table (measured on hosted D1 on 2026-12-31). The driver reads the setting back, and where it did not change, it answers error 1235 before anything changes. This covers `ALTER TABLE`, `ADD INDEX` and `DROP INDEX` in it, for every `ON DELETE` action, also when no row points to the table. It also covers an `ALTER TABLE` that adds a foreign key from the table to itself. `OPTIMIZE TABLE` reports the same error in its result row. A copy that a stopped table change left (`_wp_sqlite_tmp_...`) counts as a table that points to it only when the copy has rows. WordPress cannot drop such a copy: check first that the original table is still there, because the copy can be the only data, then remove the copy with SQL on the database itself.
+**On D1, a table that a foreign key points to cannot be changed.** A table change copies the table and drops the old one. D1 ignores `PRAGMA foreign_keys = OFF`, so that drop would delete or change the rows that point to the table (measured on hosted D1 on 2026-12-31). The driver reads the setting back, and where it did not change, it answers error 1235 before anything changes. This covers `ALTER TABLE`, `ADD INDEX` and `DROP INDEX` in it, for every `ON DELETE` action, also when no row points to the table. It also covers an `ALTER TABLE` that adds a foreign key from the table to itself. `OPTIMIZE TABLE` reports the same error in its result row. A copy that a stopped table change left (`_wp_sqlite_tmp_...`) counts as a table that points to it only when the copy has rows. WordPress cannot drop such a copy: see [A copy table that a stopped table change left](#a-copy-table-that-a-stopped-table-change-left-5245).
 
 - Drop the foreign key first, and add it again after the change.
 - Two tables with foreign keys to each other cannot be changed this way: to drop one key is a change of a table that the other key points to.
@@ -728,6 +728,42 @@ The last form runs up to two statements for one call. If other requests change t
 - WordPress core and WooCommerce 11.4.2 create no foreign key.
 
 Bunny Database and Deno turn the setting off, so these changes work there and keep the rows (Bunny Database measured on 2026-12-31). The built-in database (b-dosql) is described in the next section.
+
+## A copy table that a stopped table change left (#5245)
+
+On D1, Bunny Database and Deno a table change is several statements. It copies the table to `_wp_sqlite_tmp_<table>_<13 characters>`, drops the table and renames the copy. A change that fails or stops can leave the copy.
+
+- An empty copy is removed when its change fails with an error. A later change of the same table removes an empty copy that is more than one hour old.
+- A copy with rows is never removed. It can be the only data.
+- When the table is gone, the copy stays, also when it is empty.
+- When `ALTER TABLE` or `DROP INDEX` fails with an error, Pagefeather puts its record of the table's columns and keys back. A PHP fatal error or a stopped request runs no such step: the record can then name a column that the table does not have.
+
+WordPress cannot read, change or drop a copy. Use the SQL console of the database itself. On D1, put the statements in a file and run `npx wrangler d1 execute <database> --remote --file=steps.sql`. Make a backup before you change anything (D1: `npx wrangler d1 export <database> --remote --output=backup.sql`).
+
+1. List the copies, the table of each one, and whether that table is there (1) or gone (0):
+
+```sql
+SELECT name, substr(name, 16, length(name) - 29) AS of_table, EXISTS (SELECT 1 FROM sqlite_master t WHERE t.type = 'table' AND t.name = substr(c.name, 16, length(c.name) - 29) COLLATE NOCASE) AS table_is_there FROM sqlite_master c WHERE type = 'table' AND substr(name, 1, 15) = '_wp_sqlite_tmp_';
+```
+
+2. Look at the rows of the copy before you decide. Replace `COPY_NAME` with a name from step 1:
+
+```sql
+SELECT count(*) FROM "COPY_NAME";
+SELECT * FROM "COPY_NAME" LIMIT 20;
+```
+
+3. **The table is gone (0):** give the copy the table's name. Replace `TABLE_NAME` with `of_table`. The rows are back, but the table's indexes are not. To make them again, run the query `OPTIMIZE TABLE TABLE_NAME` in WordPress (`$wpdb->query()`, or a plugin that runs SQL in wp-admin).
+
+```sql
+ALTER TABLE "COPY_NAME" RENAME TO "TABLE_NAME";
+```
+
+4. **The table is there (1):** compare the rows of both. Remove the copy only when you have a backup and the table holds what you need:
+
+```sql
+DROP TABLE "COPY_NAME";
+```
 
 ## A table change on the built-in database (#4863, #5149)
 

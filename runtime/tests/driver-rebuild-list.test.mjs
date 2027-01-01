@@ -32,21 +32,23 @@ before(() => {
 	if (skip) return;
 	work = mkdtempSync(join(tmpdir(), 'rebuild-list-'));
 	// 'raw' has no patch: it leaves the key rows that a site can hold today (pagefeather#5181).
-	for (const name of ['unpatched', 'patched', 'raw']) {
+	// 'prior' is 'patched' without the leftover copy patch (pagefeather#5245).
+	for (const name of ['unpatched', 'patched', 'raw', 'prior']) {
 		drivers[name] = join(work, name);
 		mkdirSync(drivers[name]);
 		// cp -RL as build.sh does: wp-includes/database is a link.
 		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', drivers[name]]).status, 0, 'cp -RL');
 	}
 	// As build.sh: the refusal of a temporary table (#5180) goes on before the list.
-	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-temp-table'), 0, 'the temporary table patch applies');
-	assert.equal(patch(join(drivers.patched, engineFile)), 0, 'the patch applies to the pinned driver');
+	for (const name of ['unpatched', 'patched', 'prior']) assert.equal(patch(join(drivers[name], engineFile), 'patch-temp-table'), 0, 'the temporary table patch applies');
+	for (const name of ['patched', 'prior']) assert.equal(patch(join(drivers[name], engineFile)), 0, 'the patch applies to the pinned driver');
 	// Both drivers get the CHECK patch (pagefeather#5169): 'unpatched' is the driver without the list.
-	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-check-rows'), 0, 'the CHECK patch applies too');
-	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-column-order'), 0, 'the column order patch applies too');
-	assert.equal(patch(join(drivers.patched, engineFile), 'patch-drop-self-ref'), 0, 'the drop patch applies too');
-	assert.equal(patch(join(drivers.patched, engineFile), 'patch-rename'), 0, 'the rename patch applies too');
-	assert.equal(patch(join(drivers.patched, engineFile), 'patch-fk-index'), 0, 'the foreign key index patch applies too');
+	for (const name of ['unpatched', 'patched', 'prior']) assert.equal(patch(join(drivers[name], engineFile), 'patch-check-rows'), 0, 'the CHECK patch applies too');
+	for (const name of ['unpatched', 'patched', 'prior']) assert.equal(patch(join(drivers[name], engineFile), 'patch-column-order'), 0, 'the column order patch applies too');
+	for (const name of ['patched', 'prior']) assert.equal(patch(join(drivers[name], engineFile), 'patch-drop-self-ref'), 0, 'the drop patch applies too');
+	for (const name of ['patched', 'prior']) assert.equal(patch(join(drivers[name], engineFile), 'patch-rename'), 0, 'the rename patch applies too');
+	for (const name of ['patched', 'prior']) assert.equal(patch(join(drivers[name], engineFile), 'patch-fk-index'), 0, 'the foreign key index patch applies too');
+	assert.equal(patch(join(drivers.patched, engineFile), 'patch-leftover-copies'), 0, 'the leftover copy patch applies too');
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
@@ -227,7 +229,7 @@ test('a connection without the list sends the same statements as the unpatched d
 	// The last three: a temporary drop reads no key of the permanent table of that name. RENAME is refused unpatched (#5188).
 	const statements = [...SETUP, ...Object.values(CHANGES).flatMap(([s]) => (s[0].startsWith('DROP TABLE') || /\bRENAME\b/.test(s[0]) ? [] : s)), SELF, SELF_ROWS, 'DROP TEMPORARY TABLE IF EXISTS s', 'DROP TEMPORARY TABLE s'];
 	const sent = [];
-	for (const driver of ['unpatched', 'patched']) {
+	for (const driver of ['unpatched', 'prior']) {
 		const o = openObject(':memory:');
 		const r = await run(alone(o), statements, { mode: 'plain', driver });
 		// The reads of the 1553 check (pagefeather#5236) come before a dropped key: they change nothing.
@@ -237,7 +239,7 @@ test('a connection without the list sends the same statements as the unpatched d
 		const kept = [];
 		for (let i = 0; i < r.messages.length; i++) {
 			const m = r.messages[i];
-			if (driver === 'patched' && probe.test(m.sql)) {
+			if (driver === 'prior' && probe.test(m.sql)) {
 				const next = r.messages.slice(i + 1, i + 5).map((x) => x.sql.trim());
 				if (next.join('|') === 'PRAGMA foreign_keys|PRAGMA foreign_keys = OFF|PRAGMA foreign_keys|PRAGMA foreign_keys = ON') i += 4;
 				continue;
@@ -245,7 +247,7 @@ test('a connection without the list sends the same statements as the unpatched d
 			// After a refused step the patched driver puts the setting back and the pinned one leaves it off, so from there
 			// on only one of them checks and turns it on. Neither message is compared.
 			if (m.sql === 'PRAGMA foreign_key_check' || m.sql === 'PRAGMA foreign_keys = ON') continue;
-			if (!(driver === 'patched' && read.test(m.sql))) kept.push(stable(JSON.stringify(m)));
+			if (!(driver === 'prior' && read.test(m.sql))) kept.push(stable(JSON.stringify(m)));
 		}
 		sent.push(kept);
 		o.close();
@@ -1212,8 +1214,11 @@ test('the start after a version change keeps a CHECK of the same name as a left-
 
 test('DROP CHECK of a left-over row keeps the CHECK of another table', { skip }, async () => {
 	const o = await seeded(SETUP);
-	const r = await run(o, [LEFT[0], 'CREATE TABLE b (id int)', 'ALTER TABLE b ADD CONSTRAINT k CHECK (id > 5)', 'ALTER TABLE b DROP CHECK k', ...KEEPS_CHECK], { mode: 'plain' });
-	assert.deepEqual(okOf(r), ['ok', 'ok', 'no', 'ok', 'ok', 'no'], JSON.stringify(r.results));
+	// The row is left by a failed change of a build before pagefeather#5245.
+	const made = await run(o, [LEFT[0], 'CREATE TABLE b (id int)', 'ALTER TABLE b ADD CONSTRAINT k CHECK (id > 5)'], { mode: 'plain', driver: 'prior' });
+	assert.deepEqual(okOf(made), ['ok', 'ok', 'no'], JSON.stringify(made.results));
+	const r = await run(o, ['ALTER TABLE b DROP CHECK k', ...KEEPS_CHECK], { mode: 'plain' });
+	assert.deepEqual(okOf(r), ['ok', 'ok', 'no'], JSON.stringify(r.results));
 	assert.deepEqual(checkRows(o), ['k']);
 	o.close();
 });
@@ -2473,6 +2478,294 @@ for (const mode of ['list', 'plain']) {
 		]);
 	});
 }
+
+// pagefeather#5245: what a failed table change leaves behind without the list.
+const LEFT_SETUP = [
+	'CREATE TABLE p (id int NOT NULL PRIMARY KEY, u int, UNIQUE KEY u (u))',
+	'CREATE TABLE ch (id int, n int, pid int, KEY k (pid), CHECK (id > 0), FOREIGN KEY (pid) REFERENCES p (u))',
+	'INSERT INTO p VALUES (1, 1)',
+	'INSERT INTO ch VALUES (1, NULL, 1)',
+];
+// ADD COLUMN w goes into the catalog, then the copy of the rows fails on the NULL.
+const STOPS = 'ALTER TABLE ch ADD COLUMN w int, MODIFY n int NOT NULL';
+const copies = (o) => o.d.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 15) = '_wp_sqlite_tmp_' ORDER BY name").all().map((r) => r.name);
+const columns = (o, table) => o.d.prepare('SELECT name FROM pragma_table_info(?)').all(table).map((r) => r.name);
+const listed = (o, table) => o.d.prepare('SELECT column_name AS c FROM _wp_sqlite_mysql_information_schema_columns WHERE table_name = ? ORDER BY ordinal_position').all(table).map((r) => r.c);
+// A copy as a change that started `seconds` ago leaves it: uniqid() is 8 hex digits of time and 5 more.
+const leftover = (o, table, seconds, rows = false) => {
+	const name = `_wp_sqlite_tmp_${table}_${(Math.floor(Date.now() / 1000) - seconds).toString(16).padStart(8, '0')}abcde`;
+	o.d.exec(`CREATE TABLE ${q(name)} (x int)` + (rows ? `; INSERT INTO ${q(name)} VALUES (1)` : ''));
+	return name;
+};
+const plainRun = async (o, statement, more = {}) => {
+	const r = (await run(o, [statement], { mode: 'plain', ...more })).results[0];
+	return r.ok ? 'ok' : r.error;
+};
+// Each statement that the object gets passes here. fault(sql, real) runs it or not, and may throw.
+const faulty = (o, fault) => {
+	const real = o.db.exec;
+	o.db.exec = (sql, ...params) => fault(sql, () => real(sql, ...params));
+	return () => { o.db.exec = real; };
+};
+const lose = (pattern) => (sql, real) => {
+	const reply = real();
+	if (pattern.test(sql)) throw new Error('the answer was lost');
+	return reply;
+};
+const refuse = (pattern) => (sql, real) => {
+	if (pattern.test(sql)) throw new Error('refused by the test');
+	return real();
+};
+
+test('#5245 the build applies the patch last, and the patch stops where its text is not there', () => {
+	const build = readFileSync(here('../build.sh'), 'utf8');
+	assert.match(build, /^python3 php\/patch-leftover-copies\.py "\$wp\/wp-content\/plugins\/sqlite-database-integration\/wp-includes\/database\/sqlite\/class-wp-mysql-on-sqlite\.php"$/m);
+	assert.ok(build.indexOf('python3 php/patch-leftover-copies.py') > build.indexOf('python3 php/patch-fk-index.py'));
+	const other = here('../php/patch-leftover-copies.py');
+	const r = spawnSync('python3', ['-I', other, other], { encoding: 'utf8' });
+	assert.equal(r.status, 1);
+	assert.match(r.stderr, /anchor not found once/);
+});
+
+for (const mode of ['plain', 'd1']) {
+	test(`#5245 ${mode}: a change that fails leaves no copy, and the catalog as it was`, { skip }, async () => {
+		const o = await needed(mode, LEFT_SETUP);
+		const before = everything(o);
+		assert.match(await plainRun(o, STOPS), /NOT NULL constraint failed/);
+		assert.deepEqual([copies(o), everything(o).catalog, everything(o).tables], [[], before.catalog, before.tables]);
+		assert.equal(await plainRun(o, 'ALTER TABLE ch ADD COLUMN z int'), 'ok');
+		assert.equal(await plainRun(o, 'ALTER TABLE ch DROP FOREIGN KEY ch_ibfk_1'), 'ok');
+		assert.deepEqual([copies(o), columns(o, 'ch')], [[], ['id', 'n', 'pid', 'z']]);
+		o.close();
+	});
+	test(`#5245 ${mode}: a refused CHECK name puts the catalog back and keeps the other table's CHECK`, { skip }, async () => {
+		const o = await needed(mode, ['CREATE TABLE a (v int, CONSTRAINT k CHECK (v > 0))', 'CREATE TABLE b (id int)']);
+		const before = everything(o);
+		for (const table of ['b', 'B']) {
+			assert.notEqual(await plainRun(o, `ALTER TABLE ${table} ADD CONSTRAINT k CHECK (id > 5)`), 'ok', table);
+			assert.deepEqual([copies(o), everything(o).catalog], [[], before.catalog], table);
+		}
+		assert.notEqual(await plainRun(o, 'INSERT INTO a VALUES (-1)'), 'ok');
+		o.close();
+	});
+	test(`#5245 ${mode}: the catalog is put back for a table that the statement names in another case`, { skip }, async () => {
+		const o = await needed(mode, LEFT_SETUP);
+		const before = everything(o);
+		assert.match(await plainRun(o, STOPS.replace('TABLE ch', 'TABLE CH')), /NOT NULL constraint failed/);
+		assert.deepEqual([copies(o), everything(o).catalog, everything(o).tables], [[], before.catalog, before.tables]);
+		o.close();
+	});
+	test(`#5245 ${mode}: after a failed change of a child, its parent takes writes whatever happens to the two`, { skip }, async () => {
+		for (const next of [
+			['DROP TABLE ch', 'ALTER TABLE p DROP INDEX u', 'INSERT INTO p VALUES (2, 2)', 'DELETE FROM p WHERE id = 2'],
+			['DROP TABLE ch', 'DROP TABLE p', 'CREATE TABLE p (id int, u int)', 'INSERT INTO p VALUES (2, 2)', 'DELETE FROM p WHERE id = 2'],
+			['DROP TABLE ch', 'ALTER TABLE p DROP PRIMARY KEY', 'INSERT INTO p VALUES (2, 2)', 'DELETE FROM p WHERE id = 2'],
+		]) {
+			const o = await needed(mode, LEFT_SETUP);
+			assert.notEqual(await plainRun(o, STOPS), 'ok');
+			for (const statement of next) assert.equal(await plainRun(o, statement), 'ok', `${next[1]}: ${statement}`);
+			o.close();
+		}
+	});
+	test(`#5245 ${mode}: a change that fails before its first catalog write gives the same answer and writes nothing`, { skip }, async () => {
+		const got = [];
+		for (const driver of ['prior', 'patched']) {
+			const o = await needed(mode, LEFT_SETUP);
+			const before = everything(o);
+			const writes = [];
+			const stop = faulty(o, (sql, real) => { if (!/^\s*(SELECT|PRAGMA|SAVEPOINT|RELEASE|ROLLBACK)/i.test(sql)) writes.push(sql); return real(); });
+			got.push(await plainRun(o, 'ALTER TABLE ch ADD COLUMN n int', { driver }));
+			stop();
+			assert.deepEqual(everything(o), before);
+			got.push(writes.length);
+			o.close();
+		}
+		assert.notEqual(got[0], 'ok');
+		assert.deepEqual(got.slice(2), got.slice(0, 2));
+	});
+	test(`#5245 ${mode}: RENAME COLUMN and CHANGE of a foreign key column fail and leave the table usable (#5187)`, { skip }, async () => {
+		for (const statement of ['ALTER TABLE ch CHANGE pid parent int', 'ALTER TABLE ch RENAME COLUMN pid TO parent']) {
+			const o = await needed(mode, LEFT_SETUP);
+			const before = everything(o);
+			assert.notEqual(await plainRun(o, statement), 'ok', statement);
+			assert.deepEqual([copies(o), everything(o).catalog, everything(o).tables], [[], before.catalog, before.tables], statement);
+			assert.equal(await plainRun(o, 'ALTER TABLE ch ADD COLUMN z int'), 'ok', statement);
+			o.close();
+		}
+	});
+	test(`#5245 ${mode}: a lost answer after the DROP or the RENAME drops nothing and puts nothing back`, { skip }, async () => {
+		for (const [pattern, original] of [[/^DROP TABLE [`"]ch[`"]/, false], [/^ALTER TABLE [`"]_wp_sqlite_tmp_/, true]]) {
+			for (const rows of [true, false]) {
+				const o = await needed(mode, rows ? LEFT_SETUP : LEFT_SETUP.slice(0, 3));
+				const stop = faulty(o, lose(pattern));
+				assert.match(await plainRun(o, 'ALTER TABLE ch ADD COLUMN w int'), /the answer was lost/);
+				stop();
+				const held = original ? 'ch' : copies(o)[0];
+				assert.equal(copies(o).length, original ? 0 : 1, `${pattern} ${rows}`);
+				assert.deepEqual([columns(o, held), listed(o, 'ch')], [['id', 'n', 'pid', 'w'], ['id', 'n', 'pid', 'w']]);
+				o.close();
+			}
+		}
+	});
+	// ADD UNIQUE with two equal values fails after the new table has the name. With auto_vacuum the DROP of the old
+	// table moves another table's page into its place, so the page number does not say which table this is.
+	test(`#5245 ${mode}: a change that fails after the swap keeps the catalog of the new table`, { skip }, async () => {
+		for (const vacuum of [0, 1]) {
+			const got = [];
+			for (const driver of ['prior', 'patched']) {
+				const o = await needed(mode, ['CREATE TABLE t (id int, v int)', 'INSERT INTO t VALUES (1, 1), (2, 1)']);
+				if (vacuum) {
+					const open_ = o.d.isTransaction;
+					o.d.exec(`${open_ ? 'COMMIT; ' : ''}PRAGMA auto_vacuum = 1; VACUUM${open_ ? '; BEGIN' : ''}`);
+				}
+				assert.equal(o.d.prepare('PRAGMA auto_vacuum').get().auto_vacuum, vacuum);
+				const error = await plainRun(o, 'ALTER TABLE t ADD COLUMN w int, ADD UNIQUE KEY uv (v)', { driver });
+				got.push([error, copies(o), columns(o, 't'), listed(o, 't')]);
+				o.close();
+			}
+			assert.match(got[0][0], /UNIQUE constraint failed/);
+			assert.deepEqual(got[0][2], ['id', 'v', 'w']);
+			assert.deepEqual(got[1], got[0], `auto_vacuum ${vacuum}`);
+		}
+	});
+	test(`#5245 ${mode}: a copy with rows stays when its change fails`, { skip }, async () => {
+		const o = await needed(mode, LEFT_SETUP);
+		const stop = faulty(o, refuse(/^DROP TABLE [`"]ch[`"]/));
+		assert.match(await plainRun(o, 'ALTER TABLE ch ADD COLUMN w int'), /refused by the test/);
+		stop();
+		assert.equal(copies(o).length, 1);
+		assert.deepEqual([listed(o, 'ch'), columns(o, 'ch')], [['id', 'n', 'pid'], ['id', 'n', 'pid']]);
+		o.close();
+	});
+	test(`#5245 ${mode}: a read or a DROP of the cleanup that fails drops nothing and keeps the first error`, { skip }, async () => {
+		for (const pattern of [/^SELECT 1 FROM [`"]_wp_sqlite_tmp_/, /^DROP TABLE [`"]_wp_sqlite_tmp_/]) {
+			const o = await needed(mode, LEFT_SETUP);
+			const stop = faulty(o, refuse(pattern));
+			assert.match(await plainRun(o, STOPS), /NOT NULL constraint failed/);
+			assert.equal(copies(o).length, 1);
+			const old = leftover(o, 'ch', 7200);
+			assert.equal(await plainRun(o, 'ALTER TABLE ch ADD COLUMN z int'), 'ok');
+			assert.ok(copies(o).includes(old));
+			stop();
+			o.close();
+		}
+		const o = await needed(mode, LEFT_SETUP);
+		const old = leftover(o, 'ch', 7200);
+		const stop = faulty(o, refuse(/substr\(name, 1, 15\)/));
+		assert.equal(await plainRun(o, 'ALTER TABLE ch ADD COLUMN z int'), 'ok');
+		assert.deepEqual(copies(o), [old]);
+		stop();
+		o.close();
+	});
+	test(`#5245 ${mode}: a later change of the table drops its empty copies that are over an hour old`, { skip }, async () => {
+		for (const statement of ['ALTER TABLE ch ADD COLUMN z int', 'CREATE INDEX i ON ch (n)', 'DROP INDEX k ON ch', 'OPTIMIZE TABLE ch', 'DROP TABLE ch']) {
+			const o = await needed(mode, LEFT_SETUP);
+			const gone = leftover(o, 'ch', 3660);
+			const stay = [leftover(o, 'ch', 3540), leftover(o, 'ch', 7200, true), leftover(o, 'p', 7200), leftover(o, 'ch_x', 7200), leftover(o, 'c', 7200)];
+			await run(o, [statement], { mode: 'plain' });
+			assert.deepEqual(copies(o), stay.sort(), `${statement}: ${gone}`);
+			o.close();
+		}
+	});
+	test(`#5245 ${mode}: a copy belongs to a table by its whole name`, { skip }, async () => {
+		const names = ['wp_t', 'wp_t_meta', 'wp2_t', 'wpxt', 'a%b.c', 'axb.c'];
+		const o = await needed(mode, names.map((name) => `CREATE TABLE \`${name}\` (id int)`));
+		for (const name of names) {
+			const made = Object.fromEntries(names.map((other) => [other, leftover(o, other, 7200)]));
+			assert.equal(await plainRun(o, `ALTER TABLE \`${name.toUpperCase()}\` ADD COLUMN z int`), 'ok', name);
+			assert.deepEqual(copies(o), Object.values(made).filter((c) => c !== made[name]).sort(), name);
+			for (const copy of copies(o)) o.d.exec(`DROP TABLE ${q(copy)}`);
+		}
+		const odd = [`_wp_sqlite_tmp_wp_t_${'0'.repeat(12)}`, `_wp_sqlite_tmp_wp_t_${'0'.repeat(13)}x`, `_wp_sqlite_tmp_wp_t_${'g'.repeat(13)}`];
+		for (const name of odd) o.d.exec(`CREATE TABLE ${q(name)} (x int)`);
+		assert.equal(await plainRun(o, 'ALTER TABLE wp_t ADD COLUMN y int'), 'ok');
+		assert.deepEqual(copies(o), odd.sort());
+		o.close();
+	});
+	test(`#5245 ${mode}: a copy stays when its table is not there`, { skip }, async () => {
+		const o = await needed(mode, LEFT_SETUP);
+		const alone_ = leftover(o, 'gone', 7200);
+		await run(o, ['DROP TABLE IF EXISTS gone', 'ALTER TABLE gone ADD COLUMN z int'], { mode: 'plain' });
+		assert.deepEqual(copies(o), [alone_]);
+		o.close();
+	});
+	test(`#5245 ${mode}: a put-back that stops half way is no worse than none`, { skip }, async () => {
+		const next = async (o, driver) => plainRun(o, 'ALTER TABLE ch ADD COLUMN z int', { driver });
+		// The second leaves a table that every later change fails on, and the third one that the next change takes.
+		for (const statement of [STOPS, 'ALTER TABLE ch CHANGE pid parent int', 'ALTER TABLE ch ADD KEY a (id), MODIFY n int NOT NULL']) {
+			// What the driver without this patch leaves: the state of a put-back that wrote nothing.
+			const without = await needed(mode, LEFT_SETUP);
+			assert.notEqual(await plainRun(without, statement, { driver: 'prior' }), 'ok');
+			const insert = await plainRun(without, 'INSERT INTO ch VALUES (2, 2, 1)', { driver: 'prior' });
+			const worst = await next(without, 'prior');
+			without.close();
+			let stops = 0;
+			for (let at = 1, hit = true; hit; at++) {
+				const o = await needed(mode, LEFT_SETUP);
+				let failed = false;
+				let writes = 0;
+				hit = false;
+				const stop = faulty(o, (sql, real) => {
+					// The writes of the put-back come after the reads that find the change failed.
+					if (failed && /^(INSERT|DELETE)\b.*_information_schema_/s.test(sql) && ++writes >= at) { hit = true; throw new Error('stopped'); }
+					if (/^SELECT rowid FROM sqlite_master/.test(sql) && writes === 0 && o.started) failed = true;
+					if (/_information_schema_/.test(sql) && /^(INSERT|UPDATE|DELETE)/.test(sql)) o.started = true;
+					return real();
+				});
+				assert.notEqual(await plainRun(o, statement), 'ok');
+				stop();
+				assert.ok(listed(o, 'ch').length >= columns(o, 'ch').length, `${statement} stop ${at}: ${listed(o, 'ch')}`);
+				for (const read of ['SELECT * FROM ch', 'SHOW COLUMNS FROM ch']) {
+					assert.equal(await plainRun(o, read), 'ok', `${statement} stop ${at}: ${read}`);
+				}
+				if (insert === 'ok') assert.equal(await plainRun(o, 'INSERT INTO ch VALUES (2, 2, 1)'), 'ok', `${statement} stop ${at}`);
+				const got = await next(o, 'patched');
+				if (worst === 'ok') assert.equal(got, 'ok', `${statement} stop ${at}`);
+				stops += hit ? 1 : 0;
+				o.close();
+			}
+			assert.ok(stops > 0, statement);
+		}
+	});
+	test(`#5245 ${mode}: the steps for the owner in limits.md bring a table back or remove the copy`, { skip }, async () => {
+		const sql = [...readFileSync(here('../../docs/guide/limits.md'), 'utf8').split('## A copy table that a stopped table change left')[1].split('\n## ')[0].matchAll(/```sql\n(.*?)\n```/gs)].map((m) => m[1]);
+		assert.equal(sql.length, 4);
+		const o = await needed(mode, [...LEFT_SETUP.slice(0, 2), 'INSERT INTO p VALUES (1, 1)', 'INSERT INTO ch VALUES (1, 2, 1)']);
+		// PHP stops between DROP and RENAME.
+		const stop = faulty(o, refuse(/^ALTER TABLE [`"]_wp_sqlite_tmp_/));
+		assert.notEqual(await plainRun(o, 'ALTER TABLE ch ADD COLUMN w int'), 'ok');
+		stop();
+		const [list, look, back, remove] = sql;
+		const found = o.d.prepare(list).all();
+		assert.deepEqual(found.map((r) => [r.of_table, r.table_is_there]), [['ch', 0]]);
+		const put = (statement) => statement.replaceAll('COPY_NAME', found[0].name).replaceAll('TABLE_NAME', 'ch');
+		for (const statement of put(look).split('\n')) assert.ok(o.d.prepare(statement).all().length > 0, statement);
+		o.d.exec(put(back));
+		assert.equal(await plainRun(o, 'OPTIMIZE TABLE ch'), 'ok');
+		assert.deepEqual([copies(o), columns(o, 'ch'), o.d.prepare('SELECT * FROM ch').all().length], [[], ['id', 'n', 'pid', 'w'], 1]);
+		assert.equal(o.d.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'index' AND tbl_name = 'ch'").get().n, 1);
+		assert.equal(await plainRun(o, 'ALTER TABLE ch ADD COLUMN z int'), 'ok');
+		const spare = leftover(o, 'ch', 10, true);
+		o.d.exec(remove.replaceAll('COPY_NAME', spare));
+		assert.deepEqual(copies(o), []);
+		o.close();
+	});
+}
+
+test('#5245 the statements that a change now adds: none with the list, and 9 reads without it', { skip }, async () => {
+	const count = {};
+	for (const mode of ['list', 'plain']) {
+		for (const driver of ['prior', 'patched']) {
+			const o = await needed(mode, LEFT_SETUP);
+			const r = await run(o, ['ALTER TABLE ch ADD COLUMN z int'], { mode, driver });
+			assert.equal(r.results[0].ok, true);
+			count[`${mode} ${driver}`] = r.messages.length;
+			o.close();
+		}
+	}
+	assert.equal(count['list patched'], count['list prior']);
+	assert.equal(count['plain patched'] - count['plain prior'], 9, JSON.stringify(count));
+});
 
 test('the foreign key patch leaves the driver as it was when it cannot be applied', { skip }, () => {
 	const dir = mkdtempSync(join(tmpdir(), 'fk-twice-'));
