@@ -3070,11 +3070,12 @@ for (const mode of ['list', 'plain']) {
 
 test('#5242 list: a database that does not turn keys off: no failure is recorded for a TRUNCATE, one is for a rebuild', { skip }, async () => {
 	for (const [rows, statements, expected] of [
-		['INSERT INTO w VALUES (1)', [NO_CHECKS, 'TRUNCATE TABLE p'], 'ok'],
-		['INSERT INTO a VALUES (1)', [NO_CHECKS, 'TRUNCATE TABLE p'], 'no'],
-		['INSERT INTO a VALUES (1)', ['ALTER TABLE p MODIFY n bigint'], 'rebuild'],
+		[['INSERT INTO w VALUES (1)'], [NO_CHECKS, 'TRUNCATE TABLE p'], 'ok'],
+		[['INSERT INTO a VALUES (1)'], [NO_CHECKS, 'TRUNCATE TABLE p'], 'no'],
+		[['INSERT INTO a VALUES (1)'], ['ALTER TABLE p MODIFY n bigint'], 'rebuild'],
+		[[SELF, SELF_ROWS], [NO_CHECKS, 'TRUNCATE TABLE s'], 'self'],
 	]) {
-		const o = await needed('list', [...TWO_CHILDREN, rows]);
+		const o = await needed('list', [...TWO_CHILDREN, ...rows]);
 		const { state } = armed(o);
 		state.dbState.sqlDb = noOff(o);
 		const r = await run(o, statements, { state });
@@ -3084,6 +3085,7 @@ test('#5242 list: a database that does not turn keys off: no failure is recorded
 		} else {
 			assert.deepEqual(state.noted, [], statements.join('; '));
 			if (expected === 'ok') assert.deepEqual([last.ok, pIds(o)], [true, []]);
+			else if (expected === 'self') assert.deepEqual([last.ok, childRows(o, 's')], [true, 0], last.error);
 			else assert.match(last.error, /1701 /);
 		}
 		assert.equal(foreignKeys(o), 1);

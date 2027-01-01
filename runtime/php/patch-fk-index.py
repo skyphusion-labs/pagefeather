@@ -217,7 +217,7 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\t\t}
 \t\t\tif ( null === $full ) {
 \t\t\t\t// No other table can lose a row: SQLite runs its own keys. Keys that did not turn off stay on, with no failure record.
-\t\t\t\t$on = $off && $children;
+\t\t\t\t$on = $off;
 \t\t\t\tif ( $on ) {
 \t\t\t\t\t$pdo->keys_off = false;
 \t\t\t\t}

@@ -206,10 +206,10 @@ foreach ( $db->execute_sqlite_query( "SELECT name FROM sqlite_master WHERE type 
 	try {
 		$db->execute_sqlite_query( "PRAGMA foreign_key_check($quoted)" )->fetch();
 	} catch ( Throwable $e ) {
-		// SQLite names the first such key only.
-		$parent   = preg_match( '/referencing "([^"]+)"/', $e->getMessage(), $m ) ? $m[1] : '(unknown)';
+		// SQLite names the first such key only. It doubles a " that is in a name.
+		$parent   = preg_match( '/referencing "((?:[^"]|"")+)"/', $e->getMessage(), $m ) ? str_replace( '""', '"', $m[1] ) : '(unknown)';
 		$also[ count( $broken ) ] = " An INSERT, a DELETE, or an UPDATE of the referenced column fails on $parent too.";
-		$broken[]                 = "the table $child has a foreign key to $parent that cannot be used, the parent columns need a unique key (SQLite: " . $e->getMessage() . ')';
+		$broken[]                 = "the table $child has a foreign key to $parent that cannot be used, the parent columns need a unique key (SQLite: " . $e->getMessage() . '; SQLite names one such key only, so load again after the repair)';
 	}
 	if ( ! $broken ) {
 		continue;
