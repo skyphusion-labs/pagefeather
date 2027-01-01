@@ -27,7 +27,8 @@ const drivers = {};
 before(() => {
 	if (skip) return;
 	work = mkdtempSync(join(tmpdir(), 'column-keys-'));
-	for (const [name, list] of [['patched', patches], ['without', patches.filter((p) => p !== 'patch-column-keys.py')]]) {
+	// patch-charset.py needs the text of the patch that the control leaves out, so the control leaves it out too.
+	for (const [name, list] of [['patched', patches], ['without', patches.filter((p) => !['patch-column-keys.py', 'patch-charset.py'].includes(p))]]) {
 		drivers[name] = join(work, name);
 		mkdirSync(drivers[name]);
 		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', drivers[name]]).status, 0, 'cp -RL'); // as build.sh does
@@ -90,9 +91,9 @@ async function run(mode, statements, driver = 'patched', o = openObject(mode ===
 }
 
 // A database with rows that the driver without this patch made, in an own PHP run.
-async function seeded(mode, statements) {
+async function seeded(mode, statements, driver = 'without') {
 	const o = openObject(mode === 'plain');
-	ok(await run(mode, statements, 'without', o));
+	ok(await run(mode, statements, driver, o));
 	return o;
 }
 // The tables and indexes of SQLite, and the catalog.
@@ -294,10 +295,16 @@ for (const mode of ['list', 'plain']) {
 		]);
 		assert.deepEqual(a.at(-1), [['abc'], ['ABC'], ['Abc']]);
 		// A MODIFY to _bin, on rows that differ in letter case only.
-		const o = await seeded(mode, ['CREATE TABLE p (s varchar(20) COLLATE utf8mb4_bin NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (s), UNIQUE KEY n (n))', "INSERT INTO p (s) VALUES ('abc'), ('ABC')"]);
+		const rows = ['CREATE TABLE p (s varchar(20) COLLATE utf8mb4_bin NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (s), UNIQUE KEY n (n))', "INSERT INTO p (s) VALUES ('abc'), ('ABC')"];
+		const modify = 'ALTER TABLE p MODIFY s varchar(20) NOT NULL';
+		const o = await seeded(mode, rows, 'patched');
 		ok(await run(mode, ['ALTER TABLE p ADD w int', 'OPTIMIZE TABLE p'], 'patched', o));
-		const b = await run(mode, ['ALTER TABLE p MODIFY s varchar(20) NOT NULL'], 'patched', o);
+		const b = await run(mode, [modify], 'patched', o);
 		assert.match(b[0], /1062 Duplicate entry/);
+		// A table of an older driver records _bin for the table too, so the column keeps it: the rows stay two.
+		const old = await seeded(mode, rows);
+		ok(await run(mode, [modify], 'patched', old));
+		assert.equal(old.d.prepare('SELECT count(*) AS n FROM p').get().n, 2);
 	});
 
 	test(`MODIFY and CHANGE add no second unique key to a column (${mode})`, { skip }, async () => {
@@ -389,7 +396,8 @@ for (const mode of ['list', 'plain']) {
 			['varchar(10)', "('1'), ('01')", 'ALTER TABLE p MODIFY s int NOT NULL'],
 			['varchar(10) COLLATE utf8mb4_bin', "('abc'), ('ABC')", 'ALTER TABLE p MODIFY s varchar(10) NOT NULL'],
 		]) {
-			const o = await seeded(mode, [table(type), `INSERT INTO p (s) VALUES ${values}`]);
+			// With _bin the older driver records it for the table too, and the column then keeps it.
+			const o = await seeded(mode, [table(type), `INSERT INTO p (s) VALUES ${values}`], type.endsWith('_bin') ? 'patched' : 'without');
 			const before = dump(o);
 			const a = await run(mode, [change], 'patched', o);
 			assert.match(a[0], /1062 Duplicate entry/, change);
