@@ -187,6 +187,8 @@ python3 php/patch-alter-answers.py "$wp/wp-content/plugins/sqlite-database-integ
 python3 php/patch-leftover-copies.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5282: a generated column is refused. After the other patches.
 python3 php/patch-generated.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# pagefeather#5194: SET FOREIGN_KEY_CHECKS = 0.
+python3 php/patch-fk-checks.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 fi
 cp php/wp-config.php "$wp/"
 

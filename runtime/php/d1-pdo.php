@@ -57,6 +57,9 @@ class D1_PDO extends PDO {
 	/** @var bool */
 	private $in_transaction = false;
 
+	/** @var bool SET FOREIGN_KEY_CHECKS = 0 (pagefeather#5194): each write says so to the Worker. */
+	public $keys_off = false;
+
 	/** @var string */
 	public $last_insert_id = '0';
 
@@ -136,10 +139,11 @@ class D1_PDO extends PDO {
 				$params[ $i ] = array( '$b' => base64_encode( $v ) );
 			}
 		}
-		$reply = json_decode(
-			skyphusion_worker_call( json_encode( array( 'sql' => $sql, 'params' => $params ) ) ),
-			true
-		);
+		$message = array( 'sql' => $sql, 'params' => $params );
+		if ( $this->keys_off && ! $is_select ) {
+			$message['keysOff'] = true;
+		}
+		$reply = json_decode( skyphusion_worker_call( json_encode( $message ) ), true );
 		if ( is_array( $reply ) && ! empty( $reply['blob'] ) ) {
 			foreach ( $reply['rows'] as &$row ) {
 				foreach ( $row as &$v ) {
@@ -270,6 +274,7 @@ class D1_PDO extends PDO {
 						'table'   => $table,
 						// From inside an unfinished table change: a refusal must not undo what that change wrote.
 						'nested'  => self::inside_a_statement(),
+						'keysOff' => $this->keys_off,
 					)
 				)
 			),

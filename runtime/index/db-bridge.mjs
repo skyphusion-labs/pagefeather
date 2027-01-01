@@ -11,7 +11,7 @@
 //   deleteFrameR2, withPhp, noteFailure   callbacks: they stay in index.js (R2 and run control are later steps).
 //   stats    the isolate counters object (mutated, never rebound).
 import { runBound } from '../db-lifecycle.mjs';
-import { createUndoLog, isDdl, statementKind, actionTables } from '../undo-log.mjs';
+import { createUndoLog, isDdl, statementKind, REFUSED_BY_KEY, UNDO_REFUSED } from '../undo-log.mjs';
 import { acknowledgedLine } from '../write-loss.mjs';
 import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } from '../fault-inject.mjs';
 import { objectCacheDrop, ocReqForget } from './object-cache.mjs';
@@ -108,20 +108,63 @@ export function undoFor(dbState, stats, oc, getEnv, env = getEnv()) {
 	if (!dbState.undoLog) dbState.undoLog = createUndoLog({ stats, objectCacheDrop: (k) => objectCacheDrop(k, oc), log: (o) => console.log(JSON.stringify(o)), frames: () => !!((env || getEnv()) && (env || getEnv()).REQUEST_FRAMES === 'on'), undoFault: () => (dbState.undoFailOn ? UNDO_FAIL_MESSAGE : null), dropOptionsCache: () => dropOptionsGroup(oc), forgetRequestCache: () => ocReqForget(oc, getEnv) });
 	return dbState.undoLog;
 }
+// pagefeather#5194: an undo that the keys refuse runs once more with them off, before any failure path of the log
+// decides. attempt(retry) makes the call of the log. The answer is that call's, or a promise of it when it ran again:
+// null when the run ended in the wait, and then nothing ran.
+export function undoOnceMore(db, storage, attempt) {
+	const out = attempt(typeof storage?.sync === 'function');
+	return out === UNDO_REFUSED ? undoKeysOff(db, storage, attempt) : out;
+}
+async function undoKeysOff(db, storage, attempt) {
+	const ends = endedRuns.get(storage);
+	let off = false;
+	try {
+		await storage.sync(); // SQLite ignores the PRAGMA while a write is not yet committed
+		if (endedRuns.get(storage) !== ends) return null;
+		if (!keysOff.has(storage)) {
+			keysOff.add(storage);
+			off = true;
+			db.exec('PRAGMA foreign_keys = OFF');
+		}
+	} catch (e) {
+		console.error(JSON.stringify({ m: 'txn', keysNotOff: String((e && e.message) || e).slice(0, 200) }));
+		if (endedRuns.get(storage) !== ends) return null; // a sync that rejects ends the run too
+	}
+	let out;
+	try {
+		out = attempt(false); // the last try: a failure takes the path it has always had
+	} finally {
+		if (off && !(await foreignKeysOn(db, storage))) throw new Error(FOREIGN_KEYS_RESET_TEXT);
+	}
+	return out;
+}
 export function txnOp(db, storage, op, undo) {
-	return undo().txnOp(db, storage, op);
+	return undoOnceMore(db, storage, (retry) => undo().txnOp(db, storage, op, retry));
 }
 export async function txnRecover(db, storage, undo, deleteFrameR2) {
 	try {
 		const log = undo();
 		// #5194: the recovery replays with foreign keys off where it can, so that no action runs at all.
-		const off = replayMeetsActions(db, storage, log) && (await keysOffForRecovery(db, storage, log));
+		const off = replayMeetsKeys(db, storage, log) && (await keysOffForRecovery(db, storage, log));
 		if (off === null) return null; // the run ended in that wait: the next one recovers
 		let r;
+		let keysAreOff = off;
 		try {
-			r = log.recover(db, storage);
+			try {
+				r = log.recover(db, storage);
+			} catch (e) {
+				// #5194: the keys stayed on, for a table whose actions they alone put back, and they refused both tries of the
+				// replay. A site that opens is worth more than the action rows of that table: keys off, last.
+				if (keysAreOff || typeof storage?.sync !== 'function' || !REFUSED_BY_KEY.test(String((e && e.message) || e))) throw e;
+				const last = await keysOffForRecovery(db, storage, log);
+				if (last === null) return null;
+				if (!last) throw e;
+				keysAreOff = true;
+				console.log(JSON.stringify({ m: 'replay-keys-off', error: String((e && e.message) || e).slice(0, 160) }));
+				r = log.recover(db, storage);
+			}
 		} finally {
-			if (off) await foreignKeysOn(db, storage);
+			if (keysAreOff) await foreignKeysOn(db, storage);
 		}
 		// #4997: in the PhpRuntime constructor dbState has no database yet, so the label is set on this one.
 		if (r && r.r2 && r.r2.length && (await deleteFrameR2(r.req, r.r2))) undo().r2Deleted(db, r.req); // #1039: the dead request's files go with its rows
@@ -133,28 +176,36 @@ export async function txnRecover(db, storage, undo, deleteFrameR2) {
 }
 // bd1201 (#1576): the same close, but its failure is RETURNED. The request that answered 2xx cannot keep a frame it failed to
 // close: the next isolate's recover() undoes it. txnEnd (below) stays for the request finally, after the answer is decided.
+// #5194: a close whose undo the keys refused answers a promise of the same; the caller waits for it only then.
 export function txnEndStrict(db, storage, undo, fault) {
-	try {
-		if (fault.endFailOn) throw new Error(END_FAIL_MESSAGE);
-		undo().end(db, storage);
-		return null;
-	} catch (e) {
+	const failed = (e) => {
 		const msg = String((e && e.message) || e).slice(0, 200);
 		console.error(JSON.stringify({ m: 'txn', endFailed: msg }));
 		undo().closeFailed(e); // #3990: the object can live on, so the next request recovers first
 		return msg;
+	};
+	try {
+		if (fault.endFailOn) throw new Error(END_FAIL_MESSAGE);
+		const ran = undoOnceMore(db, storage, (retry) => undo().end(db, storage, retry));
+		return ran?.then ? ran.then(() => null, failed) : null;
+	} catch (e) {
+		return failed(e);
 	}
 }
 // After a PHP run: a PHP transaction still open is rolled back (MySQL on connection close), and a frame is
 // KEPT. A run that saw an isolate reset cannot write any more: the frame stays open in storage, and the
 // next isolate rolls it back (that is the point), so a failure here is logged, never thrown.
 export function txnEnd(db, storage, undo, fault) {
-	try {
-		if (fault.endFailOn) throw new Error(END_FAIL_MESSAGE); // bd1201 (#1576): the seam, the frame stays open
-		undo().end(db, storage);
-	} catch (e) {
+	const failed = (e) => {
 		console.error(JSON.stringify({ m: 'txn', endFailed: String((e && e.message) || e).slice(0, 200) }));
 		undo().closeFailed(e); // #3990
+	};
+	try {
+		if (fault.endFailOn) throw new Error(END_FAIL_MESSAGE); // bd1201 (#1576): the seam, the frame stays open
+		const ran = undoOnceMore(db, storage, (retry) => undo().end(db, storage, retry));
+		if (ran?.then) return ran.then(() => {}, failed);
+	} catch (e) {
+		failed(e);
 	}
 }
 // Spike: time N statements on the object's SQLite (db=object) or on D1 (db=d1),
@@ -363,13 +414,15 @@ async function foreignKeysOn(db, storage) {
 	resetObject(storage);
 	return false;
 }
-// #5194: a recovery is due, its log is open, and the database has a foreign key action. No log table: no.
-function replayMeetsActions(db, storage, log) {
+// #5194: a recovery is due, its log is open, and the database has a foreign key, with an action or without: with the keys
+// on, SQLite refuses even the DELETE of a child row whose parent table is missing, and the site would stay closed. No log
+// table: no.
+function replayMeetsKeys(db, storage, log) {
 	if (typeof storage?.sync !== 'function' || !log.recoveryPending?.()) return false;
 	try {
 		if ([...db.exec('SELECT active FROM _wp_undo_state WHERE id = 1').raw()][0]?.[0] !== 1) return false;
 		// A child without a rowid gets its rows back only from an action, so keys off would leave them wrong.
-		return actionTables(db).length > 0 && !log.unreachable?.(db);
+		return hasForeignKeys(db) && !log.unreachable?.(db);
 	} catch {
 		return false; // recover() reads it again, and reports what is wrong
 	}
@@ -391,6 +444,94 @@ async function keysOffForRecovery(db, storage, log) {
 	}
 	if (keysOff.has(storage)) await foreignKeysOn(db, storage);
 	return false;
+}
+// pagefeather#5194: SET FOREIGN_KEY_CHECKS = 0 lives in PHP, and a message of it says so (keysOff). The connection of the
+// object never keeps it: the keys are off for one statement or list only, and only where a foreign key can be met.
+const hasForeignKeys = (db) => [...db.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND sql LIKE '%REFERENCES%' LIMIT 1").raw()].length > 0;
+const SPACE = String.raw`(?:\s|--[^\n]*\n|/\*[\s\S]*?\*/)`;
+const NAME = '(`(?:[^`]|``)+`|"(?:[^"]|"")+"|\\[[^\\]]+\\]|[^\\s(;]+)';
+const WRITES = new RegExp(`^${SPACE}*(?:INSERT(?:\\s+OR\\s+(\\w+))?\\s+INTO|REPLACE\\s+INTO|UPDATE(?:\\s+OR\\s+\\w+)?|DELETE\\s+FROM|DROP\\s+TABLE(?:\\s+IF\\s+EXISTS)?)\\s+(?:(?:\`main\`|"main"|main)\\s*\\.\\s*)?${NAME}`, 'i');
+// A write that the setting can change: its table (null when the text does not say it), and whether it is an INSERT
+// with no action to run, which may run with the keys on first. Null: any other statement.
+function writeOf(sql) {
+	const found = WRITES.exec(sql);
+	if (!found) return /^\s*WITH\b/i.test(sql) && /\b(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql) ? { table: null, insert: false } : null;
+	const name = found[2];
+	const table = /^[`"[]/.test(name) ? name.slice(1, -1).replaceAll(name[0] + name[0], name[0]) : name;
+	const insert = /^[^A-Za-z]*INSERT/i.test(found[0].replace(new RegExp(SPACE, 'g'), ' '))
+		&& (!found[1] || /^(IGNORE|ABORT)$/i.test(found[1])) && !/\bON\s+CONFLICT\b[\s\S]*\bDO\s+UPDATE\b/i.test(sql);
+	return { table: table.toLowerCase(), insert };
+}
+// A trigger of the site can write anywhere. Those of the undo log write only its own table.
+const siteTrigger = (db, table) => [...db.exec("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND lower(tbl_name) = ? AND name NOT LIKE '\\_wp\\_undo\\_%' ESCAPE '\\' LIMIT 1", table).raw()].length > 0;
+// The table has a foreign key, or one points to it.
+function inForeignKey(db, table) {
+	for (const [child] of [...db.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%REFERENCES%'").raw()]) {
+		const parents = [...db.exec(`PRAGMA foreign_key_list(${quoteId(child)})`).raw()].map((r) => String(r[2]).toLowerCase());
+		if (parents.length && (String(child).toLowerCase() === table || parents.includes(table))) return true;
+	}
+	return false;
+}
+// run() with the keys off, and on again after it. Null: the run ended before, and nothing ran. SQLite ignores the PRAGMA
+// inside an open transaction, so wait first (#5149).
+async function withKeysOff(db, storage, ended, progress, run, failed, notOff) {
+	try {
+		await storage.sync(); // ends the implicit transaction of this turn's earlier writes
+	} catch (e) {
+		return failed(e);
+	}
+	if (ended()) return null;
+	let reply;
+	keysOff.add(storage);
+	try {
+		db.exec('PRAGMA foreign_keys = OFF');
+		reply = foreignKeys(db) !== 0 ? failed(notOff) : run();
+	} catch (e) {
+		reply = failed(e);
+	}
+	progress(); // it ran without one message from PHP: the second sync() must not count as a stall
+	return (await foreignKeysOn(db, storage)) ? reply : failed(FOREIGN_KEYS_RESET_TEXT);
+}
+// A first try that the keys refused: the row that the setting lets in, a parent table that is not there yet, or a parent
+// column that has no unique key yet.
+/**
+ * One statement of a session with FOREIGN_KEY_CHECKS = 0. The reply, or null when the run ended before it ran.
+ * UPDATE, DELETE, REPLACE and DROP TABLE of a table with a foreign key run with the keys off: with them on, an action
+ * would change other rows. A plain INSERT runs as always first, and again with the keys off only when a key refuses it.
+ */
+export async function sqlChecksOff(db, m, dbState, fault, stats, noteFailure, ended, progress = () => {}) {
+	const storage = dbState.sqlStorage;
+	const run = () => sqlStatement(db, m, dbState, fault, stats, noteFailure);
+	const failed = (e) => {
+		const error = String((e && e.message) || e);
+		noteFailure({ sql: m.sql.slice(0, 400), error, src: 'storage' });
+		stats.log.push('ERR ' + m.sql.slice(0, 160).replace(/\s+/g, ' ') + ' => ' + error.slice(0, 120));
+		return { ok: false, error };
+	};
+	if (keysOff.has(storage)) return failed('another statement has foreign keys off, so this one did not run');
+	let write;
+	try {
+		write = writeOf(String(m.sql));
+		if (!write) return run();
+		if (write.insert && !siteTrigger(db, write.table)) {
+			// What the first try says is kept back: a refusal of the key is not a failed statement.
+			const notes = [];
+			const first = { calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0 };
+			const reply = sqlStatement(db, m, dbState, fault, first, (note) => notes.push(note));
+			if (reply.ok || !REFUSED_BY_KEY.test(reply.error)) {
+				for (const k of ['calls', 'ms', 'rowsRead', 'rowsWritten']) stats[k] += first[k];
+				stats.log.push(...first.log);
+				notes.forEach(noteFailure);
+				return reply;
+			}
+		} else if (!hasForeignKeys(db) || (write.table !== null && !siteTrigger(db, write.table) && !inForeignKey(db, write.table))) {
+			return run();
+		}
+		if (foreignKeys(db) !== 1) return run();
+	} catch (e) {
+		return failed(e);
+	}
+	return withKeysOff(db, storage, ended, progress, run, failed, 'foreign keys could not be turned off, so the statement did not run');
 }
 /**
  * The reply, or null when the run ended before the list: then nothing of the table changed. progress() tells the PHP lock
@@ -453,28 +594,17 @@ export async function sqlList(db, m, dbState, fault, stats, noteFailure, ended, 
 	};
 	const send = async () => {
 		try {
-			// A plain DROP TABLE of a parent keeps foreign keys on, as MySQL refuses it.
-			if (!m.rebuild || foreignKeys(db) !== 1) return run(false);
-			await storage.sync(); // ends the implicit transaction of this turn's earlier writes (#5149)
+			// A plain DROP TABLE of a parent keeps foreign keys on, as MySQL refuses it, unless the session has them off.
+			const off = !!m.keysOff && hasForeignKeys(db);
+			if ((!m.rebuild && !off) || foreignKeys(db) !== 1) return run(false);
 		} catch (e) {
 			return failed(first, e);
 		}
-		if (ended()) return null;
-		let reply;
-		keysOff.add(storage);
-		try {
-			db.exec('PRAGMA foreign_keys = OFF');
-			if (foreignKeys(db) === 0) reply = run(true);
-			else {
-				const refusal = 'foreign keys could not be turned off, so the table was not rebuilt';
-				// For a TRUNCATE, PHP answers this refusal itself (a plain DELETE, or error 1701): it is no failure of the request.
-				reply = rowWrites ? { ok: false, error: refusal } : failed(first, refusal);
-			}
-		} catch (e) {
-			reply = failed(first, e);
-		}
-		progress(); // the list ran without one message from PHP: the second sync() must not count as a stall
-		return (await foreignKeysOn(db, storage)) ? reply : failed(first, FOREIGN_KEYS_RESET_TEXT);
+		const refusal = 'foreign keys could not be turned off, so the table was not rebuilt';
+		// For a TRUNCATE, PHP answers this refusal itself (a plain DELETE, or error 1701): it is no failure of the request.
+		const refused = (e) => (rowWrites && e === refusal ? { ok: false, error: e } : failed(first, e));
+		// With the checks off, MySQL does not check the rows of the new table.
+		return withKeysOff(db, storage, ended, progress, () => run(!m.keysOff), refused, refusal);
 	};
 	const reply = await send();
 	// A list that ran has ended the mark. PHP must not write the catalog again when the undo restored it.

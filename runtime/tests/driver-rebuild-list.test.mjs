@@ -54,6 +54,7 @@ before(() => {
 	assert.equal(spawnSync('cp', ['-R', drivers.patched, drivers.answers]).status, 0, 'cp -R');
 	assert.equal(patch(join(drivers.answers, engineFile), 'patch-alter-answers'), 0, 'the ALTER answer patch applies too');
 	for (const name of ['patched', 'answers']) assert.equal(patch(join(drivers[name], engineFile), 'patch-leftover-copies'), 0, 'the leftover copy patch applies too');
+	for (const name of ['patched', 'answers']) assert.equal(patch(join(drivers[name], engineFile), 'patch-fk-checks'), 0, 'the foreign key checks patch applies too');
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
@@ -3069,11 +3070,13 @@ for (const mode of ['list', 'plain']) {
 
 test('#5242 list: a database that does not turn keys off: no failure is recorded for a TRUNCATE, one is for a rebuild', { skip }, async () => {
 	for (const [rows, statements, expected] of [
-		['INSERT INTO w VALUES (1)', [NO_CHECKS, 'TRUNCATE TABLE p'], 'ok'],
-		['INSERT INTO a VALUES (1)', [NO_CHECKS, 'TRUNCATE TABLE p'], 'no'],
-		['INSERT INTO a VALUES (1)', ['ALTER TABLE p MODIFY n bigint'], 'rebuild'],
+		[['INSERT INTO w VALUES (1)'], [NO_CHECKS, 'TRUNCATE TABLE p'], 'ok'],
+		[['INSERT INTO a VALUES (1)'], [NO_CHECKS, 'TRUNCATE TABLE p'], 'no'],
+		[['INSERT INTO a VALUES (1)'], ['ALTER TABLE p MODIFY n bigint'], 'rebuild'],
+		// With an action: SQLite empties the table with the keys on too.
+		[[`${SELF.slice(0, -1)} ON DELETE CASCADE)`, SELF_ROWS], [NO_CHECKS, 'TRUNCATE TABLE s'], 'self'],
 	]) {
-		const o = await needed('list', [...TWO_CHILDREN, rows]);
+		const o = await needed('list', [...TWO_CHILDREN, ...rows]);
 		const { state } = armed(o);
 		state.dbState.sqlDb = noOff(o);
 		const r = await run(o, statements, { state });
@@ -3083,6 +3086,7 @@ test('#5242 list: a database that does not turn keys off: no failure is recorded
 		} else {
 			assert.deepEqual(state.noted, [], statements.join('; '));
 			if (expected === 'ok') assert.deepEqual([last.ok, pIds(o)], [true, []]);
+			else if (expected === 'self') assert.deepEqual([last.ok, childRows(o, 's')], [true, 0], last.error);
 			else assert.match(last.error, /1701 /);
 		}
 		assert.equal(foreignKeys(o), 1);
@@ -3117,5 +3121,139 @@ test('#5242: on PDO SQLite a temporary table hides neither the rows of a child n
 	assert.match(r.results[6].error, /1701 /);
 	const n = (i) => Number(Object.values(r.results[i].rows[0])[0]);
 	assert.deepEqual([n(7), n(9), n(14)], [1, 1, 0]);
+	o.close();
+});
+
+// pagefeather#5194: SET FOREIGN_KEY_CHECKS = 0.
+const OFF = 'SET FOREIGN_KEY_CHECKS = 0';
+const ON = 'SET FOREIGN_KEY_CHECKS = 1';
+const READ = 'SELECT @@FOREIGN_KEY_CHECKS';
+const FK_PARENT = 'CREATE TABLE par (id int PRIMARY KEY)';
+const FK_CHILD = 'CREATE TABLE chi (id int PRIMARY KEY, pid int, FOREIGN KEY (pid) REFERENCES par (id) ON DELETE CASCADE)';
+const failedResults = (r) => r.results.filter((x) => !x.ok).map((x) => x.error);
+const ids = (o, table) => o.d.prepare(`SELECT id FROM ${table} ORDER BY id`).all().map((r) => r.id);
+
+test('build.sh runs the foreign key checks patch on the driver it ships', () => {
+	assert.match(readFileSync(here('../build.sh'), 'utf8'), /^python3 php\/patch-fk-checks\.py "\$wp\/wp-content\/plugins\/sqlite-database-integration\/wp-includes\/database\/sqlite\/class-wp-mysql-on-sqlite\.php"$/m);
+});
+
+for (const mode of ['list', 'plain']) {
+	const runOn = async (setup, statements) => {
+		const o = await seeded(setup);
+		return { o, r: await run(o, statements, { mode }) };
+	};
+	const select = (table) => `SELECT id FROM ${table} ORDER BY id`;
+	const column = (result) => result.rows.map((row) => Number(row[0]));
+
+	test(`FOREIGN_KEY_CHECKS = 0, ${mode}: a load in the order of a dump, then the checks are on again`, { skip }, async () => {
+		const { o, r } = await runOn([FK_PARENT, FK_CHILD, 'INSERT INTO par VALUES (9)'], [
+			READ,
+			'SET @OLD_FOREIGN_KEY_CHECKS=@@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS=0',
+			READ,
+			'DROP TABLE IF EXISTS par',
+			'DROP TABLE IF EXISTS chi',
+			FK_CHILD,
+			'INSERT INTO chi VALUES (1, 1)', // no parent table yet
+			FK_PARENT,
+			'INSERT INTO chi VALUES (2, 7)', // no parent row
+			'INSERT INTO par VALUES (1), (2)',
+			'INSERT INTO chi VALUES (3, 2)',
+			'SET FOREIGN_KEY_CHECKS=@OLD_FOREIGN_KEY_CHECKS',
+			READ,
+			'INSERT INTO chi VALUES (4, 8)',
+			select('par'),
+			select('chi'),
+		]);
+		const errors = failedResults(r);
+		assert.equal(errors.length, 1, errors.join('\n'));
+		assert.match(errors[0], /FOREIGN KEY/);
+		assert.deepEqual([r.results[0].rows, r.results[2].rows, r.results[12].rows], [[['1']], [['0']], [['1']]]);
+		assert.deepEqual([column(r.results.at(-2)), column(r.results.at(-1))], [[1, 2], [1, 2, 3]]);
+		assert.equal(foreignKeys(o), 1);
+		o.close();
+	});
+
+	test(`FOREIGN_KEY_CHECKS = 0, ${mode}: writes of a parent run no action`, { skip }, async () => {
+		// D1 and Bunny Database cannot change a table that a key points to (pagefeather#5230), with or without this.
+		const change = mode === 'plain' ? [] : ['TRUNCATE TABLE par', 'ALTER TABLE par ADD COLUMN v int'];
+		const { o, r } = await runOn(
+			[FK_PARENT, FK_CHILD, 'INSERT INTO par VALUES (1), (2)', 'INSERT INTO chi VALUES (1, 1), (2, 2)'],
+			[OFF, 'DELETE FROM par WHERE id = 1', ...change, 'DELETE FROM par', 'DROP TABLE par', 'ALTER TABLE chi ADD COLUMN w int', ON, select('chi')],
+		);
+		assert.deepEqual(failedResults(r), []);
+		assert.deepEqual(column(r.results.at(-1)), [1, 2]);
+		assert.equal(foreignKeys(o), 1);
+		o.close();
+	});
+}
+
+for (const mode of ['list', 'plain']) {
+	const passes = async (statements) => {
+		const o = await seeded([]);
+		const r = await run(o, statements, { mode });
+		assert.deepEqual(failedResults(r), []);
+		assert.equal(foreignKeys(o), 1);
+		return { o, r };
+	};
+	test(`FOREIGN_KEY_CHECKS = 0, ${mode}: TRUNCATE of a child with no parent table, and of a parent with no unique key`, { skip }, async () => {
+		(await passes([OFF, FK_CHILD, 'TRUNCATE TABLE chi'])).o.close();
+		(await passes([OFF, 'CREATE TABLE par (id int)', FK_CHILD, 'TRUNCATE TABLE par', 'TRUNCATE TABLE chi'])).o.close();
+	});
+	test(`FOREIGN_KEY_CHECKS = 0, ${mode}: TRUNCATE of a parent whose empty child also names a missing table`, { skip }, async () => {
+		const child = 'CREATE TABLE chi (id int PRIMARY KEY, pid int, qid int, FOREIGN KEY (pid) REFERENCES par (id) ON DELETE CASCADE, FOREIGN KEY (qid) REFERENCES par2 (id))';
+		const { o } = await passes([OFF, FK_PARENT, child, 'INSERT INTO par VALUES (1), (2)', 'TRUNCATE TABLE par']);
+		assert.deepEqual(ids(o, 'par'), []);
+		o.close();
+	});
+	test(`FOREIGN_KEY_CHECKS = 0, ${mode}: a plain INSERT under a key with no unique parent column`, { skip }, async () => {
+		const { o } = await passes([OFF, 'CREATE TABLE par (id int)', FK_CHILD, 'INSERT INTO chi VALUES (1, 1)']);
+		assert.deepEqual(ids(o, 'chi'), [1]);
+		o.close();
+	});
+	for (const set of ['SET LOCAL FOREIGN_KEY_CHECKS = 0', 'SET @@LOCAL.foreign_key_checks = 0']) {
+		test(`${mode}: ${set} takes effect (SET LOCAL is SET SESSION)`, { skip }, async () => {
+			const { o, r } = await passes([FK_PARENT, FK_CHILD, 'INSERT INTO par VALUES (1)', 'INSERT INTO chi VALUES (1, 1)', set, 'SELECT @@LOCAL.foreign_key_checks', 'DELETE FROM par']);
+			assert.deepEqual(r.results.at(-2).rows, [['0']]);
+			assert.deepEqual(ids(o, 'chi'), [1]);
+			o.close();
+		});
+	}
+	test(`${mode}: SET LOCAL and @@LOCAL answer as SESSION for each variable`, { skip }, async () => {
+		const answers = async (scope) => {
+			const { o, r } = await passes([
+				`SET ${scope} wait_timeout = 5`,
+				`SET @@${scope}.net_read_timeout = 6`,
+				`SET ${scope} no_such_variable = 1`,
+				`SET ${scope} sql_mode = ''`,
+				`SET @@${scope}.sql_mode = 'ANSI_QUOTES'`,
+				`SELECT @@${scope}.wait_timeout, @@${scope}.net_read_timeout, @@${scope}.no_such_variable, @@${scope}.never_set, @@${scope}.sql_mode`,
+			]);
+			o.close();
+			return r.results.at(-1).rows;
+		};
+		const local = await answers('LOCAL');
+		assert.deepEqual(local, await answers('SESSION'));
+		assert.deepEqual(local, [['5', '6', '1', null, 'ANSI_QUOTES']]);
+	});
+}
+
+test('a session that never sets the checks marks no message', { skip }, async () => {
+	const o = await seeded([FK_PARENT, FK_CHILD]);
+	const r = await run(o, ['INSERT INTO par VALUES (1)', OFF, ON, 'INSERT INTO chi VALUES (1, 1)', 'DELETE FROM par'], { mode: 'plain' });
+	assert.deepEqual(failedResults(r), []);
+	assert.deepEqual(r.messages.filter((m) => m.keysOff), []);
+	assert.deepEqual(ids(o, 'chi'), []);
+	o.close();
+});
+
+// pagefeather#5194: what docs/guide/limits.md says about the child of a dropped parent.
+test('#5194: after DROP TABLE of a parent, INSERT, DELETE and a change of the key column of its child fail', { skip }, async () => {
+	const o = await seeded(['CREATE TABLE par (id int PRIMARY KEY)', 'CREATE TABLE chi (id int PRIMARY KEY, pid int, v int, FOREIGN KEY (pid) REFERENCES par (id))', 'INSERT INTO par VALUES (1)', 'INSERT INTO chi VALUES (1, 1, 0)']);
+	const r = await run(o, ['SET FOREIGN_KEY_CHECKS = 0', 'DROP TABLE par', 'SET FOREIGN_KEY_CHECKS = 1', 'INSERT INTO chi VALUES (2, 1, 0)', 'INSERT INTO chi VALUES (3, NULL, 0)', 'DELETE FROM chi WHERE id = 1', 'UPDATE chi SET pid = 2 WHERE id = 1', 'UPDATE chi SET v = 5 WHERE id = 1']);
+	for (const failed of r.results.slice(3, 7)) {
+		assert.equal(failed.ok, false);
+		assert.match(failed.error, /no such table: main\.par$/);
+	}
+	assert.equal(r.results[7].ok, true, r.results[7].error);
 	o.close();
 });

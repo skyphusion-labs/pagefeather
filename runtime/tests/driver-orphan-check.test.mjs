@@ -83,7 +83,11 @@ async function run(o, statements, from = driver) {
 	const results = [];
 	for await (const line of createInterface({ input: php.stdout })) {
 		if (line.startsWith('@result ')) results.push(JSON.parse(line.slice(8)));
-		else if (line.startsWith('@call ')) php.stdin.write((await routePhpMessage(state, line.slice(6), 0)).replace(/\n/g, ' ') + '\n');
+		else if (line.startsWith('@call ')) {
+			// D1, Bunny Database and Deno do not read the keysOff mark: only the object does.
+			const { keysOff, ...sent } = JSON.parse(line.slice(6));
+			php.stdin.write((await routePhpMessage(state, JSON.stringify(sent), 0)).replace(/\n/g, ' ') + '\n');
+		}
 		else if (line !== '@ready') err += line + '\n';
 	}
 	assert.equal(await closed, 0, err);

@@ -19,7 +19,7 @@ import { heldRequestMail, platformFailures, frameProvesRollback } from '../write
 import { recycleLine } from '../recycle-line.mjs';
 import { DEDUPE_PREFIX } from '../email-handoff.mjs';
 import { ocReqBegin, ocReqForget } from './object-cache.mjs';
-import { txnEndStrict, txnRecover } from './db-bridge.mjs';
+import { txnEndStrict, txnRecover, undoOnceMore } from './db-bridge.mjs';
 import { evictLazy } from './lazy-fs.mjs';
 import { stopEndedRun } from './pure.mjs';
 import { bindPackStorage, dropBootPack, endPackRequest } from './packs.mjs';
@@ -111,9 +111,10 @@ export async function cronFrame(frame, fn, x, mail = null) {
 		// logged as a counted write-loss event. The action stays pending and runs again; the leg counts as a death (back-off).
 		const legLost = platformFailures(x.stats.failures.filter((f) => f.seq > seq0));
 		if (legLost > 0) {
-			let rb = null;
-			try { rb = x.undo().rollbackFrame(frame.sql, frame.storage); } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+			// Before the undo: a run the lock ends in its wait leaves without this (index.js, resetIfForeignKeysOff).
 			ocReqForget(x.oc, x.getEnv); // #766: what the leg cached after its failed statements is not kept (the unscheduled cron event would read as gone)
+			let rb = null;
+			try { rb = undoOnceMore(frame.sql, frame.storage, (retry) => x.undo().rollbackFrame(frame.sql, frame.storage, { retry })); if (rb?.then) rb = await rb; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 			// #4997: the files the run made go with its rows, or "rolled back" is not claimed (as in php-request.mjs, #1039).
 			let filesGone = true;
 			try { if (rb?.r2?.length) filesGone = await x.deleteFrameR2(rb.req, rb.r2); } catch (e) { filesGone = false; console.log(JSON.stringify({ m: 'frame-r2-delete-failed', error: String((e && e.message) || e).slice(0, 160) })); }
@@ -129,7 +130,12 @@ export async function cronFrame(frame, fn, x, mail = null) {
 	} finally {
 		if (mail) mail.sending = null; // #4568: after the run, a mail must not close a frame that another request armed
 		// Close inside the lock. An ended leg no longer owns the frame or mail.
-		if (myEpoch === x.runEpoch() && txnEndStrict(frame.sql, frame.storage, x.undo, x.fault) !== null) {
+		let endErr = myEpoch === x.runEpoch() ? txnEndStrict(frame.sql, frame.storage, x.undo, x.fault) : null;
+		if (endErr?.then) {
+			endErr = await endErr; // #5194: an open transaction was undone with the keys off
+			if (myEpoch !== x.runEpoch()) out = { ...out, ended: true, cleaned: false };
+		}
+		if (endErr !== null) {
 			// #4157: recovery is still pending. Count one failed close, not a known number of statements.
 			ocReqForget(x.oc, x.getEnv);
 			console.log(JSON.stringify({ '@event': x.WRITE_LOSS_EVENT, m: x.WRITE_LOSS_EVENT, kind: 'cron', phase: 'frame-close', failed: 'unknown', rolledBack: false, path: '(cron leg)' }));

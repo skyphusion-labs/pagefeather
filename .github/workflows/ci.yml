@@ -2234,6 +2234,7 @@ jobs:
           [ -x deploy/tools/node_modules/.bin/wrangler ] || (cd deploy/tools && npm ci --silent)
           node runtime/tests/undo-workerd-test.cjs
           node runtime/tests/undo-recovery-fk-workerd-test.cjs
+          node runtime/tests/fk-checks-workerd-test.cjs
   ci-rest-b2:
     # Steps 21 to 57 of the old ci-rest-b: the MySQL 8.4 isolation test, the deploy checks, and, on Node 24 and then Python 3.12 (switched on inside this part only), the engine and package steps (#2635).
     # About 17 min, the MySQL service container included (step times of 6 good runs, 2026-12-24). The management steps are in ci-mgmt and ci-mgmt2 (#4432).

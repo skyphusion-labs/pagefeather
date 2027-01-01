@@ -88,6 +88,17 @@ test('cronFrame: a platform failure inside the leg rolls it back, drops the runt
 	assert.ok(!calls.includes('dropRuntime'));
 });
 
+test('cronFrame: a leg with a lost write forgets what it cached before the undo starts (#5194)', async () => {
+	const { x, state } = ctx();
+	const base = x.undo();
+	const seen = [];
+	x.undo = () => ({ ...base, rollbackFrame: () => { seen.push(x.oc.ocReq.poisoned); return { undone: 1, req: 'r' }; } });
+	x.oc.ocReq = { writes: new Set(), poisoned: false };
+	const frame = { realTxn: true, env: {}, sql: 'SQL', storage: 'ST' };
+	await quiet(() => cronFrame(frame, async () => { state.seq = 5; x.stats.failures.push({ seq: 5, error: 'ECONNRESET', src: 'mysql' }); return { cleaned: true }; }, x));
+	assert.deepEqual(seen, [true]);
+});
+
 async function leg(over = {}, envOver = {}, phpText) {
 	const { x, calls, state } = ctx(over);
 	Object.assign(state.env, envOver);

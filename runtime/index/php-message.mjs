@@ -9,7 +9,7 @@ import { sqlShape, acknowledgedLine, statementLine, failedLine } from '../write-
 import { savesWhenFailed } from '../mysql-fault.mjs';
 import { MEMORY_RESET } from '../object-error.mjs';
 import { objectCacheOp } from './object-cache.mjs';
-import { countTable, txnOp, sqlStatement, sqlList } from './db-bridge.mjs';
+import { countTable, txnOp, sqlStatement, sqlList, sqlChecksOff } from './db-bridge.mjs';
 import { statementKind } from '../undo-log.mjs';
 import { emailOp, mailDeadForHealth } from './email.mjs';
 import { pluginSmtp } from '../plugin-smtp.mjs';
@@ -75,6 +75,10 @@ export async function routePhpMessage(workerState, raw, epoch) {
 			console.log(JSON.stringify({ m: 'fault-inject', at: 'sql-fail', sql: 'txn:' + String(m.txn.op) }));
 			tr = { ok: false, error: fault.sqlFailMsg };
 		} else tr = dbState.sqlDb ? txnOp(dbState.sqlDb, dbState.sqlStorage, m.txn, undo) : { ok: false, error: 'no database in the object' };
+		if (tr?.then) {
+			tr = await tr; // #5194: a ROLLBACK that ran again with the keys off
+			if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
+		}
 		if (tr && tr.ok === false) noteFailure({ sql: 'transaction ' + String(m.txn.op).slice(0, 20), error: String(tr.error || 'transaction failed'), src: 'storage' });
 		return JSON.stringify(tr);
 	}
@@ -181,9 +185,11 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		}
 		if (epoch !== workerState.runEpoch) { console.log(JSON.stringify({ m: 'php-lock', event: 'late-statement-refused', epoch: workerState.runEpoch })); return RUN_ENDED_REPLY; }
 		let reply;
-		if (m.list === undefined) reply = sqlStatement(dbState.sqlDb, m, dbState, fault, stats, noteFailure);
+		if (m.list === undefined && m.keysOff !== true) reply = sqlStatement(dbState.sqlDb, m, dbState, fault, stats, noteFailure);
 		else {
-			reply = await sqlList(dbState.sqlDb, m, dbState, fault, stats, noteFailure, () => epoch !== workerState.runEpoch, () => phpLock.progress()); // #4863
+			// #4863: a list; pagefeather#5194: a statement of a session with FOREIGN_KEY_CHECKS = 0. Both can wait.
+			const send = m.list === undefined ? sqlChecksOff : sqlList;
+			reply = await send(dbState.sqlDb, m, dbState, fault, stats, noteFailure, () => epoch !== workerState.runEpoch, () => phpLock.progress());
 			if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
 		}
 		const out = JSON.stringify(reply);

@@ -739,7 +739,7 @@ The last form runs up to two statements for one call. If other requests change t
 
 Bunny Database and Deno turn the setting off, so these changes work there and keep the rows (Bunny Database measured on 2026-12-31). The built-in database (b-dosql) is described in the next section.
 
-**`TRUNCATE TABLE` of a table that a foreign key of another table points to answers error 1701 (#5242),** as MySQL does, before anything changes. A table whose only foreign key points to itself is emptied. With `SET FOREIGN_KEY_CHECKS = 0` the table is emptied and the rows that point to it stay, as on MySQL, where the database can turn the keys off. D1 cannot. b-dosql turns them off the same way as for a table change, and commits the earlier writes of the request first. Where the keys stay on, the statement runs only when no table that points to it has a row, and answers 1701 when one has. In the same places, a table with a foreign key to itself that has no `ON DELETE` action, or `RESTRICT`, fails with `FOREIGN KEY constraint failed` while its rows point to each other, and keeps its rows. The setting has no other effect yet (#5194).
+**`TRUNCATE TABLE` of a table that a foreign key of another table points to answers error 1701 (#5242),** as MySQL does, before anything changes. A table whose only foreign key points to itself is emptied. With `SET FOREIGN_KEY_CHECKS = 0` the table is emptied and the rows that point to it stay, as on MySQL, where the database can turn the keys off. D1 cannot. b-dosql turns them off the same way as for a table change, and commits the earlier writes of the request first. Where the keys stay on, the statement runs only when no table that points to it has a row, and answers 1701 when one has. With a foreign key that SQLite cannot use, it can answer SQLite's error also when no child has a row (see `SET FOREIGN_KEY_CHECKS = 0` below). In the same places, a table with a foreign key to itself that has no `ON DELETE` action, or `RESTRICT`, fails with `FOREIGN KEY constraint failed` while its rows point to each other, and keeps its rows. For what else the setting does, see `SET FOREIGN_KEY_CHECKS = 0` below (#5194).
 
 ## A copy table that a stopped table change left (#5245)
 
@@ -824,6 +824,14 @@ The driver refuses `CREATE TABLE` with `[AS] SELECT`, with or without a column l
 ## Column position after `ALTER TABLE` (#5192)
 
 `ALTER TABLE ... FIRST` and `AFTER` move the column. A table that was altered before this repair keeps the order it has; nothing reorders it. To move such a column, run the `ALTER TABLE ... MODIFY ... AFTER` again. Read `SHOW COLUMNS FROM` the table before you use an `INSERT` with no column list.
+
+## `SET FOREIGN_KEY_CHECKS = 0` (#5194)
+
+On the built-in database the setting works for the PHP session that sets it: a row can be written before its parent row or parent table, a parent can be changed, deleted or dropped, and no `ON DELETE` or `ON UPDATE` action runs. Setting it to 1 again does not check the rows that are there, as in MySQL. Each such write that can meet a foreign key waits until the storage has saved the writes before it. A write that needs the keys off took about 34 ms on a hosted object ([measured 2027-01-01](https://github.com/skyphusion-labs/pagefeather/pull/5275#issuecomment-8284081705): 1,000 child rows before their parents took 34 s; with the parent rows there first, under 0.1 s), so put parent rows first in a large import. `UPDATE`, `DELETE` and `REPLACE` of a table with a foreign key take the same path each time, so they pay it too (read from the code, not timed).
+
+- **D1, Bunny Database and Deno keep the checks on.** The statement answers ok and `SELECT @@FOREIGN_KEY_CHECKS` reads 0, but a row that breaks a foreign key is refused, and `ON DELETE` and `ON UPDATE` actions run.
+- **After `DROP TABLE` of a parent, an `INSERT` or `DELETE` on its child, and an `UPDATE` of the key column, fail until the parent is there again**, with the error `no such table: main.` and the name of the parent. An `UPDATE` that does not change the key column works, as in MySQL. MySQL answers error 1452 to an `INSERT`, or to an `UPDATE` of the key column, with a value that is not NULL, and takes the other writes.
+- **On D1, Bunny Database and Deno, a `TRUNCATE TABLE` that meets a foreign key SQLite cannot use** (no parent table, or no unique key on the parent columns), also a key of an empty child table, answers SQLite's error.
 
 ## `DROP TABLE` with a foreign key on the table itself (#5189)
 

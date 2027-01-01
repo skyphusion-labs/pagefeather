@@ -1291,7 +1291,11 @@ test('#4902 the lost-write rollback calls the cleanup before its first wait', ()
 	const src = readFileSync(new URL('../index/php-request.mjs', import.meta.url), 'utf8');
 	const body = src.slice(src.indexOf("if (lost) {"));
 	const call = body.indexOf('deleteFrameR2(rb.req, rb.r2)');
-	assert.ok(call > 0 && call < body.indexOf('await '));
+	// #5194: the rollback can wait, and only it. A run that was ended in that wait stops before the cleanup is called.
+	const check = body.indexOf('if (runEpochAtStart !== workerState.runEpoch) throw new RunEnded();');
+	assert.ok(check > 0 && check < call);
+	assert.ok(body.indexOf('await rb') < check);
+	assert.deepEqual(body.slice(0, call).match(/\bawait [\w.]+/g), ['await rb']);
 });
 
 test('#4902 index.js gives the rollback cleanup the run it started in', () => {
