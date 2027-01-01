@@ -19,7 +19,7 @@ function world({ approach = 'b', lag = 0, hook = () => {} } = {}) {
 	const site = (name) => (w.sites[name] ||= { nonce: 'none', next: null, lag: 0, iso: `iso-${name}-0`, k: 0, seq: 0, gw: 0, php: false, lastAt: 0 });
 	w.deps = {
 		now: () => w.t, load: () => w.load, sleep: async (ms) => { w.t += ms; }, write: (x) => w.out.push(JSON.parse(JSON.stringify(x))), nonce: () => `n${++w.n}`,
-		api: { guard: async () => {}, settings: async (n) => ({ logs: w.logs, vars: {}, text: { A: w.vars?.[n] || 'on' } }), setNonce: async (name, v) => { const s = site(name); s.next = v; s.lag = lag; } },
+		api: { guard: async () => {}, subdomain: async () => w.sub || 'example', settings: async (n) => ({ logs: w.logs, vars: {}, text: { A: w.vars?.[n] || 'on' } }), setNonce: async (name, v) => { const s = site(name); s.next = v; s.lag = lag; } },
 		send: async (u, o = {}) => {
 			const { hostname, pathname } = new URL(u);
 			if (pathname === '/wp-login.php') return { status: o.method === 'POST' ? 302 : 200, headers: { 'set-cookie': [`${o.method === 'POST' ? 'wordpress_logged_in_x' : 'wordpress_test_cookie'}=v; path=/`] } };
@@ -164,6 +164,7 @@ test('refuses before the first request', async () => {
 	await bad({ page: 'woo' }, /has no page/);
 	await bad({ untilMs: 1 }, /not in the future/);
 	await bad({}, /load average/, (w) => { w.load = 8; });
+	await bad({}, /copy 1: the url is not on the workers.dev subdomain/, (w) => { w.sub = 'other'; });
 	await bad({}, /not fully on/, (w) => { w.logs = false; });
 	for (const [i, v] of [['name', 'shop'], ['url', 'https://cold-1.example.com'], ['url', 'https://cold-1.example.workers.dev/x']]) {
 		const s = setupOf(1); s.sites[0][i] = v;
@@ -185,6 +186,7 @@ test('judge: each rule can refuse', () => {
 	assert.equal(j('quiet'), null);
 	assert.equal(j('quiet', {}, { last: { iso: 'i9', h: {} } }), 'other-isolate');
 	assert.equal(j('quiet', {}, { last: { iso: 'i2', h: {}, failed: 'status-500' } }), 'bad-request-before');
+	for (const h of ['x-runtime-recycled', 'x-isolate-reset']) assert.equal(j('quiet', {}, { last: { iso: 'i2', h: { [h]: 'memory' } } }), 'bad-request-before', h);
 	assert.equal(j('warm'), 'booted');
 	assert.equal(j('warm', { boot: 0 }), null);
 	assert.equal(j('warm', { boot: 0 }, { last: { iso: 'i9', h: {} } }), 'other-isolate');
@@ -224,6 +226,9 @@ test('cloudflare: one account only, logs fully on, and the secret call', async (
 	const api = (result) => cloudflare({ account: ACCOUNT, token: 't', fetchImpl: async (u, o) => { calls.push([o.method, u, o.body]); return { ok: true, status: 200, json: async () => ({ success: true, result }) }; } });
 	await api([{ id: ACCOUNT }]).guard();
 	await assert.rejects(api([{ id: ACCOUNT }, { id: 'b' }]).guard(), Refusal);
+	assert.equal(await api({ subdomain: 'acct' }).subdomain(), 'acct');
+	assert.match(calls.at(-1)[1], new RegExp(`/accounts/${ACCOUNT}/workers/subdomain$`));
+	for (const none of [null, {}, { subdomain: '' }]) await assert.rejects(api(none).subdomain(), Refusal);
 	const obs = (o, l) => ({ observability: { enabled: true, head_sampling_rate: 1, ...o, logs: { enabled: true, invocation_logs: true, ...l } } });
 	const logs = async (x) => (await api(x).settings('x')).logs;
 	assert.equal(await logs(obs()), true);
@@ -269,13 +274,20 @@ test('plan: cell 1 needs the 216 page uploads of the README, plus the start-only
 	assert.equal([1, 2, 3, 4].reduce((a, c) => a + plan(c).pages.filter((x) => x.page !== 'start').reduce((b, x) => b + x.uploads, 0), 0), 1008);
 });
 
-test('the wrapper marks only a request with an id, logs before the work, and keeps the answer', async () => {
+test('the wrapper marks only an operator request with an id, logs before the work, and keeps the answer', async () => {
 	const c = { n: 0 }, log = [];
-	const ask = (h, res) => marked('object', c, new Request('https://x/', { headers: h }), { COLD_NONCE: 'n' }, async () => { log.push('work'); return res; }, (l) => log.push(l));
+	const ask = (h, res, env = { COLD_NONCE: 'n', SPIKE_TOKEN: 'op' }) => marked('object', c, new Request('https://x/', { headers: { 'x-spike-token': 'op', ...h } }), env, async () => { log.push('work'); return res; }, (l) => log.push(l));
 	assert.equal((await ask({}, new Response('a'))).headers.has('x-cold-object'), false);
 	const r = await ask({ 'x-perf-id': 'id1' }, new Response('b', { status: 404, headers: { k: 'v' } }));
 	assert.deepEqual([r.status, r.headers.get('k'), await r.text(), r.headers.get('x-cold-object')], [404, 'v', 'b', '{"nonce":"n","seq":2}']);
 	assert.deepEqual(log, ['work', '{"m":"cold","id":"id1","at":"object","nonce":"n","seq":2}', 'work']);
 	assert.equal((await ask({ 'x-perf-id': 'bad id' }, new Response('a'))).headers.has('x-cold-object'), false);
 	assert.equal((await ask({ 'x-perf-id': 'id2' }, new Response(null, { status: 304 }))).status, 304);
+	log.length = 0;
+	for (const [token, env] of [['', undefined], ['wrong', undefined], ['', { COLD_NONCE: 'n' }], ['op', { COLD_NONCE: 'n' }]]) {
+		const v = await ask({ 'x-perf-id': 'id3', 'x-spike-token': token }, new Response('a'), env);
+		assert.equal(v.headers.has('x-cold-object'), false);
+	}
+	assert.deepEqual(log, ['work', 'work', 'work', 'work'], 'a visitor makes no log line');
+	assert.match((await ask({ 'x-perf-id': 'id4' }, new Response('a'))).headers.get('x-cold-object'), /"seq":9/, 'a request without a mark still counts');
 });

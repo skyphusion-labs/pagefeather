@@ -137,7 +137,7 @@ export function judge(approach, kind, rec, { nonce, last, seen }) {
 		if (seen.has(rec.iso)) return 'known-isolate';
 		return php.seq === 1 ? null : 'not-first';
 	}
-	if (!last || last.failed || last.h['x-runtime-recycled'] !== undefined) return 'bad-request-before';
+	if (!last || last.failed || last.h['x-runtime-recycled'] !== undefined || last.h['x-isolate-reset'] !== undefined) return 'bad-request-before';
 	return last.iso === rec.iso ? null : 'other-isolate';
 }
 
@@ -173,6 +173,12 @@ export function cloudflare({ account, token, fetchImpl = fetch, sleep = (ms) => 
 		async guard() {
 			const ids = (await call('GET', '/accounts?per_page=50')).map((a) => a.id);
 			if (ids.length !== 1 || ids[0] !== account) throw new Refusal('the token must reach the named account and no other');
+		},
+		/** The account's own name in <site>.<name>.workers.dev. */
+		async subdomain() {
+			const { subdomain } = (await call('GET', `/accounts/${account}/workers/subdomain`)) || {};
+			if (!/^[a-z0-9-]+$/.test(subdomain || '')) throw new Refusal('the account has no workers.dev subdomain');
+			return subdomain;
 		},
 		/**
 		 * logs: invocation logs are on and nothing is sampled out; without this no sample can join. vars: the plain
@@ -258,6 +264,8 @@ export async function run(cfg, deps) {
 	const inSlot = () => { if (now() >= untilMs) throw new Refusal('the time slot ended'); };
 
 	await api.guard();
+	const sub = await api.subdomain(); // the operator token goes to these addresses, so they must be the account's own
+	for (const s of sites) if (new URL(s.url).hostname !== `${s.name}.${sub}.workers.dev`) throw new Refusal(`copy ${s.copy}: the url is not on the workers.dev subdomain of the named account`);
 	const settings = {};
 	for (const s of sites) {
 		const got = settings[s.copy] = await api.settings(s.name);

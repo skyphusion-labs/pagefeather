@@ -152,7 +152,7 @@ On b-dosql the object's clock also moves only at I/O, such as a pack fetch. A co
 
 | File | What it does |
 | --- | --- |
-| `entry-b.mjs`, `entry-a.mjs`, `wrap.mjs` | The product's own entry with each invocation marked: which upload answered (the nonce), and the request number in its isolate. They add one header and one log line to a request that carries `x-perf-id`, and nothing to other requests |
+| `entry-b.mjs`, `entry-a.mjs`, `wrap.mjs` | The product's own entry with each invocation marked: which upload answered (the nonce), and the request number in its isolate. They add one header and one log line to a request that carries `x-perf-id` and the operator token, and nothing to other requests. Use them on a throwaway site only |
 | `runner.mjs config` | Copies a rendered deploy config and points `main` at the test entry. Files only |
 | `runner.mjs plan` | Prints the uploads, samples and waiting time of a cell |
 | `runner.mjs run` | Takes the samples of one page, both copies and all kinds, in one slot. It works on sites that exist, and it creates and deletes none |
@@ -162,6 +162,9 @@ On b-dosql the object's clock also moves only at I/O, such as a pack fetch. A co
 
 How the tools apply the rules, fixed before any result:
 
+- Deploy each site with `OBSERVABILITY=full` and `THROWAWAY=1` (`deploy/observability.sh`). The runner refuses a site without full invocation logs, and `OBSERVABILITY=1` is not enough: it leaves the invocation logs off.
+- Each site URL must be on the `workers.dev` subdomain of the named account. The runner reads the subdomain from Cloudflare and checks this before the first request, because each request carries the operator token.
+- A quiet sample does not count when the request before it failed, or had a recycle or reset marker.
 - A new nonce is a new value of the secret `COLD_NONCE`. Cloudflare makes a new version of the same code for it, so there is no rebuild. The runner asks for the sampled page until the new nonce answers. On b-dosql the object must carry it, because PHP runs there. The outer Worker can still be the version before, which has the same code. Until the new nonce answers, a failed answer only means wait, and it stays in the data.
 - A new-isolate sample is also the first request that its PHP isolate got. On b-dosql the outer Worker can be older than that by some requests. `outerWarm` counts those samples.
 - A warm sample has `boot` 0, and on b-dosql the same isolate as the request before it.
