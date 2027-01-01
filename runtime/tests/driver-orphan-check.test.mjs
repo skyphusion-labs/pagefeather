@@ -227,13 +227,6 @@ async function both(mode, setup, statement) {
 	return answers;
 }
 
-for (const mode of ['bunny', 'd1']) {
-	test(`#5246 ${mode}: a parent table that is not there gets the answer it got without the check`, { skip }, async () => {
-		const [was, is] = await both(mode, CHILD, ['ALTER TABLE c ADD FOREIGN KEY (pid) REFERENCES nothing (id)']);
-		assert.deepEqual(is, was);
-	});
-}
-
 const DATES = ['CREATE TABLE p (id datetime NOT NULL, PRIMARY KEY (id))', "INSERT INTO p VALUES ('2000-01-01 00:00:00')", 'CREATE TABLE c (x int)', 'INSERT INTO c VALUES (1)'];
 const CANNOT_READ = {
 	'DEFAULT CURRENT_TIMESTAMP on a new key column': [DATES, 'ALTER TABLE c ADD COLUMN q datetime DEFAULT CURRENT_TIMESTAMP, ADD FOREIGN KEY (q) REFERENCES p (id)'],
@@ -462,4 +455,89 @@ test('#5246 d1: foreign_key_checks = 0 with an orphan gets the answer it got wit
 	assert.match(answer, /FOREIGN KEY constraint failed/);
 	// The record has the key that the table has not (pagefeather#5245).
 	assert.match(JSON.stringify(record), /FOREIGN KEY/);
+});
+
+// pagefeather#5289. The error numbers are those of MySQL 8.4.13.
+const P = ['CREATE TABLE p (id int NOT NULL, v int, PRIMARY KEY (id), UNIQUE KEY v (v))', 'INSERT INTO p VALUES (1, 1)'];
+const C = 'CREATE TABLE c (x int, y int, KEY k (x), CONSTRAINT f FOREIGN KEY (x) REFERENCES p (id))';
+const KEYED = [...P, C, 'INSERT INTO c VALUES (1, 1)'];
+const ON_V = [...P, 'CREATE TABLE c (x int, CONSTRAINT f FOREIGN KEY (x) REFERENCES p (v))', 'INSERT INTO c VALUES (1)'];
+const NO_PARENT = ['CREATE TABLE c (x int)', 'INSERT INTO c VALUES (1)'];
+const AI = 'ALTER TABLE c MODIFY x int NOT NULL AUTO_INCREMENT PRIMARY KEY';
+const NUMBERED = (parent, child) => ['CREATE TABLE p (id int NOT NULL, PRIMARY KEY (id))', `INSERT INTO p VALUES ${parent}`, 'CREATE TABLE c (x int)', `INSERT INTO c VALUES ${child}`];
+const TEXT_PARENT = (type, value) => [`CREATE TABLE p (k ${type} NOT NULL, PRIMARY KEY (k))`, `INSERT INTO p VALUES ('${value}')`, 'CREATE TABLE c (n int, x double)', 'INSERT INTO c VALUES (1, 1)'];
+const TO_BIGINT = 'ALTER TABLE c MODIFY x bigint, ADD CONSTRAINT f FOREIGN KEY (x) REFERENCES p (k)';
+const drops = (code, column, of = '') => new RegExp(`${code} Cannot drop column '${column}': needed in a foreign key constraint 'f'${of}`);
+const NOT_THERE = /1824 Failed to open the referenced table 'nop'/;
+const SWAP = /1235 .*CHANGE to the name of a column that a later part of the statement renames or drops/;
+const onXandY = (statement) => [['CREATE TABLE c (x int, y int)', 'INSERT INTO c VALUES (1, 2)'], `ALTER TABLE c ${statement}`];
+// name => [setup, statement, answer]
+const REFUSED_5289 = {
+	'a parent table that is not there': [NO_PARENT, 'ALTER TABLE c ADD FOREIGN KEY (x) REFERENCES nop (id)', NOT_THERE],
+	'a parent table that is not there, no rows': [NO_PARENT.slice(0, 1), 'ALTER TABLE c ADD FOREIGN KEY (x) REFERENCES nop (id)', NOT_THERE],
+	'a temporary table as the parent': [[...NO_PARENT, 'CREATE TEMPORARY TABLE nop (id int PRIMARY KEY)'], 'ALTER TABLE c ADD FOREIGN KEY (x) REFERENCES nop (id)', NOT_THERE],
+	'DROP and ADD of a key column': [KEYED, 'ALTER TABLE c DROP COLUMN x, ADD COLUMN x int DEFAULT 9', drops(1828, 'x')],
+	'DROP of a key column and CHANGE to its name': [KEYED, 'ALTER TABLE c DROP COLUMN x, CHANGE y x int', drops(1828, 'x')],
+	'DROP of a key column': [KEYED, 'ALTER TABLE c DROP COLUMN x', drops(1828, 'x')],
+	'DROP of a key column, no rows': [[...P, C], 'ALTER TABLE c DROP COLUMN X', drops(1828, 'X')],
+	'DROP of a key column with foreign_key_checks = 0': [[...KEYED, 'SET foreign_key_checks = 0'], 'ALTER TABLE c DROP COLUMN x, ADD COLUMN x int', drops(1828, 'x')],
+	'DROP and ADD of the parent column': [ON_V, 'ALTER TABLE p DROP COLUMN v, ADD COLUMN v int UNIQUE DEFAULT 7', drops(1829, 'v', " of table 'c'")],
+	'DROP of the parent column': [ON_V, 'ALTER TABLE p DROP COLUMN v', drops(1829, 'v', " of table 'c'")],
+	'a new key over a NULL that gets a number with no parent': [NUMBERED('(5)', '(NULL)'), `${AI}, ADD FOREIGN KEY (x) REFERENCES p (id)`, /1452 Cannot add or update a child row/],
+	'AUTO_INCREMENT on the column of a key that is there': [[...P, C, 'INSERT INTO c VALUES (NULL, 1)'], AI, /1832 Cannot change column 'x': used in a foreign key constraint 'f'/],
+	'AUTO_INCREMENT on the column of a key that is there, no rows': [[...P, C], AI, /1832 Cannot change column 'x'/],
+	'a swap with CHANGE': [...onXandY('CHANGE x y int, CHANGE y x int'), SWAP],
+	'a swap with CHANGE in other letter case': [...onXandY('CHANGE X Y int, CHANGE y x int'), SWAP],
+	'a swap with CHANGE after another action': [...onXandY('ADD COLUMN w int, CHANGE x y int, CHANGE y x int'), SWAP],
+	'a chain of CHANGE': [...onXandY('CHANGE x y int, CHANGE y z int'), SWAP],
+	'CHANGE to the name of a column that is dropped later': [...onXandY('CHANGE x y int, DROP COLUMN y'), SWAP],
+	'a swap with CHANGE of the column of a key': [KEYED, 'ALTER TABLE c CHANGE x y int, CHANGE y x int', SWAP],
+	'a swap with RENAME COLUMN of the column of a key': [KEYED, 'ALTER TABLE c RENAME COLUMN x TO y, RENAME COLUMN y TO x', /1235 /],
+	'CHANGE to a name that stays': [...onXandY('CHANGE x y int'), /1060 Duplicate column name 'y'/],
+	'two CHANGE to one name': [...onXandY('CHANGE x z int, CHANGE y z int'), /1060 Duplicate column name 'z'/],
+	'a number column to an integer type, under a text parent with no such value': [TEXT_PARENT('varchar(20)', '1.0'), TO_BIGINT, /1452 Cannot add or update a child row/],
+};
+const TAKEN_5289 = {
+	'a number column to an integer type, under a text parent with the value': [TEXT_PARENT('varchar(20)', '1'), TO_BIGINT],
+	'a number column to an integer type, under an ENUM parent with the value': [TEXT_PARENT("enum('1','1.0')", '1'), TO_BIGINT],
+	'a number column to an integer type, under an integer parent': [TEXT_PARENT('int', '1'), TO_BIGINT],
+	'DROP of a key column with its key': [KEYED, 'ALTER TABLE c DROP FOREIGN KEY f, DROP COLUMN x, ADD COLUMN x int DEFAULT 9'],
+	'DROP of a column that no key uses': [KEYED, 'ALTER TABLE c DROP COLUMN y'],
+	'CHANGE down a chain, from its end': onXandY('CHANGE y z int, CHANGE x y int'),
+	'CHANGE to the name of a column that was dropped before': onXandY('DROP COLUMN y, CHANGE x y int'),
+	'a new key over numbers that have a parent, with AUTO_INCREMENT': [NUMBERED('(1), (2)', '(1), (2)'), `${AI}, ADD FOREIGN KEY (x) REFERENCES p (id)`],
+	'a column that is AUTO_INCREMENT before, under a new key': [['CREATE TABLE p (id int NOT NULL, PRIMARY KEY (id))', 'INSERT INTO p VALUES (1)', 'CREATE TABLE c (x int NOT NULL AUTO_INCREMENT PRIMARY KEY)', 'INSERT INTO c VALUES (1)'], 'ALTER TABLE c MODIFY x int NOT NULL AUTO_INCREMENT, ADD FOREIGN KEY (x) REFERENCES p (id)'],
+	'AUTO_INCREMENT on a column whose key is dropped': [[...P, C], 'ALTER TABLE c DROP FOREIGN KEY f, MODIFY x int NOT NULL AUTO_INCREMENT PRIMARY KEY'],
+};
+for (const mode of ['bunny', 'd1']) {
+	for (const [name, [setup, statement, expected]] of Object.entries(REFUSED_5289)) {
+		test(`#5289 ${mode}: refused before the first write: ${name}`, { skip }, async () => {
+			const o = openObject(mode);
+			const first = setup.filter((s) => s.startsWith('SET ') || s.startsWith('CREATE TEMPORARY '));
+			for (const a of await run(o, setup.filter((s) => !first.includes(s)))) assert.equal(typeof a, 'object', a);
+			const before = snapshot(o);
+			const answer = (await run(o, [...first, statement])).at(-1);
+			assert.match(String(answer), expected, JSON.stringify(answer));
+			assert.deepEqual(snapshot(o), before);
+		});
+	}
+	for (const [name, [setup, statement]] of Object.entries(TAKEN_5289)) {
+		// D1 cannot change a table that a key points to (error 1235).
+		test(`#5289 ${mode}: taken: ${name}`, { skip }, async () => {
+			const o = openObject(mode);
+			const first = setup.filter((s) => s.startsWith('SET '));
+			for (const a of await run(o, setup.filter((s) => !first.includes(s)))) assert.equal(typeof a, 'object', a);
+			const answer = (await run(o, [...first, statement])).at(-1);
+			assert.equal(typeof answer, 'object', answer);
+			assert.deepEqual(o.d.prepare('PRAGMA foreign_key_check').all(), []);
+		});
+	}
+}
+
+// D1 keeps foreign keys on and fails such a change.
+test('#5289 bunny: taken with foreign_key_checks = 0: a key to a table that is not there', { skip }, async () => {
+	const o = openObject('bunny');
+	for (const a of await run(o, NO_PARENT)) assert.equal(typeof a, 'object', a);
+	const answer = (await run(o, ['SET foreign_key_checks = 0', 'ALTER TABLE c ADD FOREIGN KEY (x) REFERENCES nop (id)'])).at(-1);
+	assert.equal(typeof answer, 'object', answer);
 });
