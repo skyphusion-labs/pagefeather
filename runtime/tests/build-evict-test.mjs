@@ -57,13 +57,18 @@ if (m) {
 }
 // REVIEW-3312-ERNST F6, F7: the cron version abort ends a drain (its own abort must not follow), and no cron leg starts while the
 // object drains. The next tick is armed before the leg (armBeforeRun), so a skipped leg runs at the next alarm.
+// pagefeather#5250: a leg can wait in the PHP queue, so the drain is read again at its turn (behaviour: cron-wait-limit.test.mjs).
 {
 	ok('the cron version abort cancels the drain first', /evictDrain\.cancel\(\);[^\n]*\n\s*this\.ctx\.abort\('cron-version'\);/.test(src));
 	ok('the alarm context carries the drain', /const runtimeAlarmContext = \{[^}]*\n\tevictDrain,/.test(src));
 	const go = src.indexOf('const cronGo = (legDue || emailRush)');
 	const decl = src.lastIndexOf('const evicting = !!(workerState.evictDrain && workerState.evictDrain.draining);', go);
 	const line = go > 0 ? src.slice(go, src.indexOf('\n', go)) : '';
-	ok('no cron leg starts while the object drains', decl > 0 && go - decl < 400 && /&& !evicting;$/.test(line));
+	ok('no cron leg starts while the object drains', decl > 0 && !/\bfunction\b/.test(src.slice(decl, go)) && /&& !evicting;$/.test(line));
+	const turn = src.indexOf('const x = !takeTurn ? cronCtx : { ...cronCtx, withPhp: (fn) => withPhp(async () => {', go);
+	const start = src.indexOf('await begin();', turn);
+	const inLock = turn > 0 && start > turn ? src.slice(turn, start) : '';
+	ok('a leg that waited reads the drain again inside the lock, before it begins', /workerState\.evictDrain && workerState\.evictDrain\.draining \? 'evict-drain'/.test(inLock) && /if \(stop\) return \{ notRun: stop, waitedMs \};/.test(inLock));
 }
 console.log(`${fails} failing check(s)`);
 process.exit(fails ? 1 : 0);

@@ -11,7 +11,7 @@ const start = src.indexOf('export async function sendDuePurge(ctx, env) {');
 const body = src.slice(start);
 
 test('the purge step is found', () => {
-	assert.ok(start > 0 && body.includes('const due = onDue('), 'the alarm purge step');
+	assert.ok(start > 0 && body.includes('let due = onDue('), 'the alarm purge step');
 });
 
 test('the budget is asked before the purge is sent, only for a send', () => {
