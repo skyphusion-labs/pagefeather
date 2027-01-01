@@ -139,6 +139,43 @@ function ends_statement( string $sql ): bool {
 	return WP_MySQL_Lexer::SEMICOLON_SYMBOL === $last && null !== $token && WP_MySQL_Lexer::EOF === $token->id;
 }
 
+// The generated columns that a CREATE or ALTER statement defines, as table.column, from the parsed statement
+// (pagefeather#5286). The driver reads such a column as a plain one, and no INSERT has its value.
+function generated_columns( WP_MySQL_On_SQLite $db, string $sql ): array {
+	$lexer = new WP_MySQL_Lexer( $sql );
+	if ( ! $lexer->next_token() || ! in_array( $lexer->get_token()->id, array( WP_MySQL_Lexer::CREATE_SYMBOL, WP_MySQL_Lexer::ALTER_SYMBOL ), true ) ) {
+		return array();
+	}
+	$parser = $db->create_parser( $sql );
+	$parser->next_query();
+	$ast = $parser->get_query_ast(); // null: the query() that follows says what is wrong.
+	if ( null === $ast ) {
+		return array();
+	}
+	$table = null;
+	foreach ( $ast->get_descendant_nodes() as $node ) {
+		if ( null === $table && in_array( $node->rule_name, array( 'tableName', 'tableRef' ), true ) ) {
+			$tokens = $node->get_descendant_tokens();
+			$table  = end( $tokens )->get_value();
+		}
+	}
+	$found = array();
+	foreach ( array_merge( array( $ast ), $ast->get_descendant_nodes() ) as $node ) {
+		$name = null;
+		foreach ( $node->get_children() as $child ) {
+			if ( ! $child instanceof WP_Parser_Node ) {
+				continue;
+			}
+			if ( 'fieldDefinition' === $child->rule_name && $child->has_child_token( WP_MySQL_Lexer::AS_SYMBOL ) ) {
+				$tokens  = $name->get_descendant_tokens();
+				$found[] = $table . '.' . end( $tokens )->get_value();
+			}
+			$name = $child; // the node before a definition names the column
+		}
+	}
+	return $found;
+}
+
 $db = new WP_MySQL_On_SQLite(
 	sprintf( 'mysql-on-sqlite:path=%s;dbname=%s', $out, str_replace( ';', ';;', $dbname ) )
 );
@@ -152,6 +189,9 @@ $line_no = 0;
 // pagefeather#5194: a dump has each child table where its name sorts, and turns the checks off in a
 // conditional comment, which is skipped here. Inside a transaction SQLite ignores the PRAGMA.
 $db->execute_sqlite_query( 'PRAGMA foreign_keys = OFF' );
+$generated = array();
+// A MySQL target computes them from the dump itself; import.sh says so for variant a.
+$computes  = '1' === getenv( 'IMPORT_GENERATED_OK' );
 $db->query( 'BEGIN' );
 while ( false !== ( $line = fgets( $in ) ) ) {
 	$line_no++;
@@ -169,6 +209,12 @@ while ( false !== ( $line = fgets( $in ) ) ) {
 	}
 	$count++;
 	try {
+		$generated = array_merge( $generated, $computes ? array() : generated_columns( $db, $buf ) );
+		// After the first one, only read on: the refusal names each.
+		if ( $generated ) {
+			$buf = '';
+			continue;
+		}
 		$db->query( rename_statement( $buf ) );
 	} catch ( Throwable $e ) {
 		fwrite( STDERR, sprintf( "statement %d (ends at line %d) failed: %s\n  %s\n", $count, $line_no, $e->getMessage(), substr( $buf, 0, 200 ) ) );
@@ -180,6 +226,9 @@ while ( false !== ( $line = fgets( $in ) ) ) {
 	$buf = '';
 }
 fclose( $in );
+if ( $generated ) {
+	fail( 'the dump has generated columns: ' . implode( ', ', $generated ) . ".\nThe built-in database cannot compute them, and they would load as NULL or 0. Nothing was imported.\nMake each one a normal column on the source and make the dump again (deploy/import/README.md, \"Rules and limits\")." );
+}
 if ( '' !== trim( $buf ) ) {
 	fail( sprintf( 'the dump ends inside a statement (line %d): %s', $line_no, substr( $buf, 0, 200 ) ) );
 }
