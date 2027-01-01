@@ -126,6 +126,9 @@ rmutant "a cron leg starts while draining" 'no cron leg starts while the object 
 rmutant "the alarm has no drain" 'the alarm context carries the drain' \
   "	evictDrain, // #3294 (REVIEW-3312-ERNST F7): no cron leg starts while the object drains for /_evict
 " ""
+# pagefeather#5250: a leg that waited in the PHP queue does not read the drain again at its turn.
+rmutant "a waiting leg ignores the drain" 'a leg that waited reads the drain again' \
+  ": workerState.evictDrain && workerState.evictDrain.draining ? 'evict-drain'" ": false ? 'evict-drain'"
 
 if [ "$fails" -ne 0 ]; then echo "evict-mutations: $fails failure(s)"; exit 1; fi
 echo "evict-mutations: all mutants red, each on its named test"

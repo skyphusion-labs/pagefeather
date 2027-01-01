@@ -36,7 +36,7 @@ case "$1" in
       ok) exit 0 ;;
       *) echo "Error: Failed to query available provider packages: could not query provider registry" >&2; exit 1 ;;
     esac ;;
-  output) case "$*" in "output -raw kv_namespace_id") printf 9d3c41aa0123456789abcdef01234567 ;; *) printf 'x' ;; esac ;;
+  output) case "$*" in "output -raw kv_namespace_id") printf 9d3c41aa0123456789abcdef01234567 ;; "output -json") echo '{"kv_namespace_id":{"value":"9d3c41aa0123456789abcdef01234567"}}' ;; *) printf 'x' ;; esac ;;
   workspace) case "$2" in list) printf '* default\n  one\n  two\n' ;; select) ;; delete) echo "WORKSPACE-DELETE" >> "$TF_LOG" ;; esac ;;
   destroy) echo "DESTROY" >> "$TF_LOG" ;;
   state) case "$2" in list) echo "cloudflare_workers_kv_namespace.sites" ;; esac ;;

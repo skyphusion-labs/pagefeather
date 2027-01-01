@@ -10,6 +10,9 @@
 #   steps follow that step directly; #3855, #3860).
 # A mutation per property turns it red (shown at the bottom). WF_DIR=<folder> runs the same checks on a copy of the workflows.
 set -u
+# Bash 3.2 (macOS) keeps the quotes of a quoted replacement in ${s//old/new}, so the replacement is not quoted, and the
+# bash 5.2 meaning of & in it is switched off: each mutant is then the same text in both (#5238).
+shopt -u patsub_replacement 2>/dev/null || :
 MU=0; [ "${1:-}" != --mutants ] || MU=1; nm=0   # #5050: the mutants run only with --mutants, which CI passes
 cd "$(dirname "$0")/../../.." || exit 1
 wf=${WF_DIR:-.github/workflows}
@@ -195,7 +198,7 @@ if [ -z "${WF_DIR:-}" ]; then
   mutate() { # name, file, old, new, [old2, new2]
     nm=$((nm+1)); [ "$MU" = 1 ] || return 0
     local d="$work/$1"; mkdir -p "$d"; cp "$wf"/npm-publish.yml "$wf"/release-bundle.yml "$d/"; cp "$pc" "$d/npm-pack-check.sh"
-    local s; s=$(cat "$d/$2"); s=${s//"$3"/"$4"}; if [ -n "${5:-}" ]; then s=${s//"$5"/"$6"}; fi; printf '%s\n' "$s" > "$d/$2"
+    local s; s=$(cat "$d/$2"); s=${s//"$3"/$4}; if [ -n "${5:-}" ]; then s=${s//"$5"/$6}; fi; printf '%s\n' "$s" > "$d/$2"
     if cmp -s "$wf/$2" "$d/$2"; then echo "FAIL mutation $1: the edit did not change the file"; fail=1; return; fi
     WF_DIR="$d" bash "$0" > "$work/out" 2>&1
     if [ $? -ne 0 ]; then echo "PASS mutation $1 turns the test red ($(grep -c '^FAIL' "$work/out") check(s))"; else echo "FAIL mutation $1 stayed green"; fail=1; fi

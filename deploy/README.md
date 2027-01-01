@@ -435,14 +435,15 @@ Every answer of the object path that the edge never keeps carries `x-pf-call`: a
 
 - The workspace `NAME` must exist. It is never made here.
 - The state's `name` output must be `NAME`. A backend or workspace that points at another site is refused.
+- A deploy that stopped partway leaves a state with no outputs, or only some of them. A `c1` state (the `variant` output is `c1`, or it holds the bucket `NAME-db`) that holds only its buckets, its passwords and its key, with no Worker `NAME` and no `deploy/mysql` state for `NAME`, is removed. Any other such state is refused before any delete, with a list of what it holds: run `deploy.sh` again with the same `NAME`, then `destroy.sh`.
 - A `backend_override.tf` that an earlier `DEPLOY_STATE=r2` run left in this clone is refused when `DEPLOY_STATE` is not `r2`. It holds that run's state key, maybe of another site. `deploy.sh` and `import.sh` refuse it too.
-- Without `sites/<name>.tfvars` in this clone, the variables come from the state's outputs.
+- Without `sites/<name>.tfvars` in this clone, the variables come from the state's outputs. Each output is read on its own. If a read fails, or `account_id`, `name`, `variant` or `location` has no value, the script stops and nothing is deleted. A state with no `media_bucket` value is a site with no media bucket.
 - The Worker is deleted by its name (`NAME`), so the clone's Wrangler config is not needed.
 - For variant `a` with `MYSQL=vultr`, the box's root (`deploy/mysql`) needs its `sites/<name>.tfvars`, or `MYSQL_ZONE_ID` and `MYSQL_HOST` as for `deploy.sh`: its zone is no output. If no box state is found, the script says that a box, if there is one, is NOT removed.
 - For `c1`, the teardown apply targets the Litestream key only.
 - A site with a media bucket (`MEDIA=1`): a temporary R2 credential for that one bucket is minted first, from the deploy token (`deploy/wfp/r2_temp.py`, #1031). It needs Workers R2 Storage Write, not API Tokens Write. If the mint is refused, the script stops and nothing is deleted. The credential empties the bucket in step 3 and expires after `R2_TEMP_TTL` (3600 s).
 
-Tests: `deploy/tests/destroy-test.sh` (offline, local state, an `npx` stub).
+Tests: `deploy/tests/destroy-test.sh` (offline, local state, an `npx` stub) and `deploy/tests/site-vars-test.sh` (the variables from the outputs, a stand-in Terraform).
 
 ## Which child process gets which secret (#2233)
 

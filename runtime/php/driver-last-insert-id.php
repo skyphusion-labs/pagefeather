@@ -97,19 +97,14 @@ class Pagefeather_Driver_Last_Insert_Id {
 		return array_column( $rows, null, 'COLUMN_NAME' );
 	}
 
-	/** The AUTO_INCREMENT column, when it alone is the primary key; else null. */
+	/** The AUTO_INCREMENT column, or null. It is the INTEGER PRIMARY KEY of the SQLite table, whatever its MySQL key is. */
 	private function auto_increment_column( array $columns ): ?string {
-		$primary = array();
-		$auto    = null;
 		foreach ( $columns as $name => $column ) {
-			if ( 'PRI' === $column['COLUMN_KEY'] ) {
-				$primary[] = $name;
-			}
 			if ( str_contains( strtolower( $column['EXTRA'] ), 'auto_increment' ) ) {
-				$auto = $name;
+				return $name;
 			}
 		}
-		return array( $auto ) === $primary ? $auto : null;
+		return null;
 	}
 
 	private function execute_insert_or_replace_statement( WP_Parser_Node $node ): void {

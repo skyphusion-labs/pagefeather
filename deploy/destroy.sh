@@ -81,29 +81,31 @@ delete_worker() { # delete_worker <command...>
 
 # 1. Checks, before anything is deleted.
 site_state "$TF"
-# #2180: a deploy that failed before Terraform wrote its outputs leaves resources and no "name" output. That one case has its own
-# path (it reads the state, not the outputs, and names every bucket it could not remove). Any other state still goes through the name check.
-if ! (cd "$TF" && terraform workspace select "$NAME" >/dev/null 2>&1 && terraform output -raw name >/dev/null 2>&1); then
-  # shellcheck source=SCRIPTDIR/variants/c1-partial-destroy.sh
-  . "$ROOT/deploy/variants/c1-partial-destroy.sh"
+# #2180, #5260: a deploy that failed partway leaves resources, and no outputs or only some of them. The state itself is read once
+# (variants/c1-partial-destroy.sh). A name or an account that does not match is refused first. A state that lacks an output
+# that this script needs takes the partial path, which removes a failed c1 deploy or stops and lists what the state holds.
+# shellcheck source=SCRIPTDIR/variants/c1-partial-destroy.sh
+. "$ROOT/deploy/variants/c1-partial-destroy.sh"
+destroy_state_read || exit 1
+[ -z "$ST_NAME" ] || [ "$ST_NAME" = "$NAME" ] || { echo "the Terraform state selected for $NAME in $TF says name='$ST_NAME': refusing" >&2; exit 1; }
+[ -z "$ST_ACCOUNT" ] || [ "$ST_ACCOUNT" = "$ACCOUNT_ID" ] || { echo "destroy: ACCOUNT_ID is not the account of $NAME in its state ($ST_ACCOUNT): refusing. Use that account's id and token." >&2; exit 1; }
+if [ -n "$ST_MISSING" ]; then
   c1_partial_destroy
   exit $?
 fi
 site_name_matches "$TF"
-VARS=$(site_vars "$TF" "$W/site.tfvars")
+VARS=$(site_vars "$TF" "$W/site.tfvars") || { echo "destroy: no variables for $NAME. Nothing was deleted." >&2; exit 1; }
 tfs() { (cd "$TF" && terraform workspace select "$NAME" >/dev/null && terraform "$@"); }
 VARIANT=$(tfs output -raw variant)
-# The account: the Worker delete and the API check use ACCOUNT_ID, so it must
-# be the site's (wp-ref-free is on the Free test account, the others on Paid).
-STATE_ACCOUNT=$(tfs output -raw account_id)
-[ "$STATE_ACCOUNT" = "$ACCOUNT_ID" ] || { echo "destroy: ACCOUNT_ID is not the account of $NAME in its state ($STATE_ACCOUNT): refusing. Use that account's id and token." >&2; exit 1; }
 echo "destroy: $NAME (variant $VARIANT, account $ACCOUNT_ID), variables from $VARS"
 # The media bucket (MEDIA=1) is emptied with a temporary R2 credential that reaches only that bucket
 # (#1031, the deploy/wfp path, #273: deploy/wfp/r2_temp.py). It is minted HERE, before anything is
 # deleted, so a deploy token that cannot mint it stops the run with the site whole. Before #1031,
 # step 3 made an account token (media-import.tf), which needs API Tokens Write, and the run stopped
 # after the Worker was gone (cf759h, 2026-11-20). R2 Storage Write is enough for the mint.
-BUCKET=$(tfs output -raw media_bucket)
+# A state with no media_bucket output gets here only when it lists no media bucket (#5260).
+BUCKET=""
+[ -z "$ST_BUCKET_OUTPUT" ] || BUCKET=$(tfs output -raw media_bucket)
 R2_TTL=${R2_TEMP_TTL:-3600}
 R2_CF="$W/r2-temp.cred"
 # c1 empties its buckets with its own teardown key (variants/c1-destroy.sh): no mint there.

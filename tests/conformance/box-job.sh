@@ -1315,7 +1315,7 @@ add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site
     /^site [^ ]+: not every part is there after the add/ { w = "incomplete" }
     /^(bad site name |site [^ ]+ already exists, in part or in full|site [^ ]+: not every part could be read)/ { w = "refused" }
     /^(mysql_(transport|stage|budget)_(refused|changed): |KIND=a has no scheduled snapshot |  A Hyperdrive config named like this site already exists )/ { w = "refused" }
-    /^(site [^ ]+: terraform init or the workspace select failed|site [^ ]+: terraform init of the (shared|site) root failed|site [^ ]+: its workspace could not be selected|tf_init: terraform init in .* failed (\(status [0-9]+\)|after [0-9]+ attempts)|site [^ ]+: the workspace list could not be read|site\.sh up [^ ]+: the shared stack has no kv_namespace_id output|the R2 bucket name is still blocked)/ { w = "terraform" }
+    /^(site [^ ]+: terraform init or the workspace select failed|site [^ ]+: terraform init of the (shared|site) root failed|site [^ ]+: its workspace could not be selected|tf_init: terraform init in .* failed (\(status [0-9]+\)|after [0-9]+ attempts)|site [^ ]+: the workspace list could not be read|site\.sh up [^ ]+: the shared stack has no kv_namespace_id output|the shared Terraform outputs did not read|the R2 bucket name is still blocked)/ { w = "terraform" }
     /^site [^ ]+: the grants guard could not read the grants/ { w = "grants-other" }
     END { print w }' "$f" 2>/dev/null)
   [ -z "$w" ] || { echo "$w"; return 0; }

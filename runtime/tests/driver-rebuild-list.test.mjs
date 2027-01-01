@@ -32,21 +32,23 @@ before(() => {
 	if (skip) return;
 	work = mkdtempSync(join(tmpdir(), 'rebuild-list-'));
 	// 'raw' has no patch: it leaves the key rows that a site can hold today (pagefeather#5181).
-	for (const name of ['unpatched', 'patched', 'raw']) {
+	// 'prior' is 'patched' without the leftover copy patch (pagefeather#5245).
+	for (const name of ['unpatched', 'patched', 'raw', 'prior']) {
 		drivers[name] = join(work, name);
 		mkdirSync(drivers[name]);
 		// cp -RL as build.sh does: wp-includes/database is a link.
 		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', drivers[name]]).status, 0, 'cp -RL');
 	}
 	// As build.sh: the refusal of a temporary table (#5180) goes on before the list.
-	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-temp-table'), 0, 'the temporary table patch applies');
-	assert.equal(patch(join(drivers.patched, engineFile)), 0, 'the patch applies to the pinned driver');
+	for (const name of ['unpatched', 'patched', 'prior']) assert.equal(patch(join(drivers[name], engineFile), 'patch-temp-table'), 0, 'the temporary table patch applies');
+	for (const name of ['patched', 'prior']) assert.equal(patch(join(drivers[name], engineFile)), 0, 'the patch applies to the pinned driver');
 	// Both drivers get the CHECK patch (pagefeather#5169): 'unpatched' is the driver without the list.
-	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-check-rows'), 0, 'the CHECK patch applies too');
-	for (const name of ['unpatched', 'patched']) assert.equal(patch(join(drivers[name], engineFile), 'patch-column-order'), 0, 'the column order patch applies too');
-	assert.equal(patch(join(drivers.patched, engineFile), 'patch-drop-self-ref'), 0, 'the drop patch applies too');
-	assert.equal(patch(join(drivers.patched, engineFile), 'patch-rename'), 0, 'the rename patch applies too');
-	assert.equal(patch(join(drivers.patched, engineFile), 'patch-fk-index'), 0, 'the foreign key index patch applies too');
+	for (const name of ['unpatched', 'patched', 'prior']) assert.equal(patch(join(drivers[name], engineFile), 'patch-check-rows'), 0, 'the CHECK patch applies too');
+	for (const name of ['unpatched', 'patched', 'prior']) assert.equal(patch(join(drivers[name], engineFile), 'patch-column-order'), 0, 'the column order patch applies too');
+	for (const name of ['patched', 'prior']) assert.equal(patch(join(drivers[name], engineFile), 'patch-drop-self-ref'), 0, 'the drop patch applies too');
+	for (const name of ['patched', 'prior']) assert.equal(patch(join(drivers[name], engineFile), 'patch-rename'), 0, 'the rename patch applies too');
+	for (const name of ['patched', 'prior']) assert.equal(patch(join(drivers[name], engineFile), 'patch-fk-index'), 0, 'the foreign key index patch applies too');
+	assert.equal(patch(join(drivers.patched, engineFile), 'patch-leftover-copies'), 0, 'the leftover copy patch applies too');
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
@@ -224,20 +226,21 @@ test('the patch stops when its text is not there', { skip }, () => {
 });
 
 test('a connection without the list sends the same statements as the unpatched driver (D1, Bunny, Deno)', { skip, timeout: 60000 }, async () => {
-	// The last three: a temporary drop reads no key of the permanent table of that name. RENAME is refused unpatched (#5188).
-	const statements = [...SETUP, ...Object.values(CHANGES).flatMap(([s]) => (s[0].startsWith('DROP TABLE') || /\bRENAME\b/.test(s[0]) ? [] : s)), SELF, SELF_ROWS, 'DROP TEMPORARY TABLE IF EXISTS s', 'DROP TEMPORARY TABLE s'];
+	// The last three: a temporary drop reads no key of the permanent table of that name. RENAME is refused unpatched (#5188),
+	// and TRUNCATE of a parent only by the patch (#5242).
+	const statements = [...SETUP, ...Object.values(CHANGES).flatMap(([s]) => (s[0].startsWith('DROP TABLE') || /\bRENAME\b|^TRUNCATE/.test(s[0]) ? [] : s)), SELF, SELF_ROWS, 'DROP TEMPORARY TABLE IF EXISTS s', 'DROP TEMPORARY TABLE s'];
 	const sent = [];
-	for (const driver of ['unpatched', 'patched']) {
+	for (const driver of ['unpatched', 'prior']) {
 		const o = openObject(':memory:');
 		const r = await run(alone(o), statements, { mode: 'plain', driver });
 		// The reads of the 1553 check (pagefeather#5236) come before a dropped key: they change nothing.
 		const read = /^SELECT (table_name, constraint_name, column_name, referenced_table_name|column_name, character_maximum_length|index_name, column_name, non_unique)/;
 		// And the probes of a referenced table (pagefeather#5230): the catalog, then SQLite's keys, then for a parent read, OFF, read, ON.
-		const probe = /^SELECT r\.table_name FROM .*referential_constraints.*LIMIT 1$|^SELECT m\.name, f\."table" FROM sqlite_master/;
+		const probe = /^SELECT r\.table_name FROM .*referential_constraints|^SELECT m\.name, f\."table" FROM sqlite_master/;
 		const kept = [];
 		for (let i = 0; i < r.messages.length; i++) {
 			const m = r.messages[i];
-			if (driver === 'patched' && probe.test(m.sql)) {
+			if (driver === 'prior' && probe.test(m.sql)) {
 				const next = r.messages.slice(i + 1, i + 5).map((x) => x.sql.trim());
 				if (next.join('|') === 'PRAGMA foreign_keys|PRAGMA foreign_keys = OFF|PRAGMA foreign_keys|PRAGMA foreign_keys = ON') i += 4;
 				continue;
@@ -245,7 +248,7 @@ test('a connection without the list sends the same statements as the unpatched d
 			// After a refused step the patched driver puts the setting back and the pinned one leaves it off, so from there
 			// on only one of them checks and turns it on. Neither message is compared.
 			if (m.sql === 'PRAGMA foreign_key_check' || m.sql === 'PRAGMA foreign_keys = ON') continue;
-			if (!(driver === 'patched' && read.test(m.sql))) kept.push(stable(JSON.stringify(m)));
+			if (!(driver === 'prior' && read.test(m.sql))) kept.push(stable(JSON.stringify(m)));
 		}
 		sent.push(kept);
 		o.close();
@@ -487,6 +490,24 @@ for (const [name, [setup, refused]] of Object.entries(REFUSED)) {
 		assert.deepEqual(next.results.at(-1).rows.map((row) => row[2]), ['status']);
 		o.close();
 	});
+}
+
+// pagefeather#5242: the list that puts the catalog back is no change to undo. Sent to the driver object, not through $wpdb.
+for (const [name, [setup, refused]] of Object.entries(REFUSED)) {
+	for (const how of ['recover()', 'rollbackFrame()']) {
+		test(`the catalog stays put back after ${how}: ${name}`, { skip }, async () => {
+			const o = await seeded(setup);
+			const [before, wasTables] = [catalog(o), tables(o)];
+			const { undo, state } = armed(o);
+			assert.deepEqual(okOf(await run(o, [refused], { state })), ['no']);
+			if (how === 'rollbackFrame()') undo.rollbackFrame(o.db, o.storage);
+			else createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true, forgetRequestCache: () => {} }).recover(o.db, o.storage);
+			assert.deepEqual(catalog(o), before);
+			assert.deepEqual(tables(o), wasTables);
+			assert.deepEqual(okOf(await run(o, ['ALTER TABLE u ADD COLUMN y int'])), ['ok']);
+			o.close();
+		});
+	}
 }
 
 test('a refused DROP TABLE of two tables keeps both in the catalog', { skip }, async () => {
@@ -1212,8 +1233,11 @@ test('the start after a version change keeps a CHECK of the same name as a left-
 
 test('DROP CHECK of a left-over row keeps the CHECK of another table', { skip }, async () => {
 	const o = await seeded(SETUP);
-	const r = await run(o, [LEFT[0], 'CREATE TABLE b (id int)', 'ALTER TABLE b ADD CONSTRAINT k CHECK (id > 5)', 'ALTER TABLE b DROP CHECK k', ...KEEPS_CHECK], { mode: 'plain' });
-	assert.deepEqual(okOf(r), ['ok', 'ok', 'no', 'ok', 'ok', 'no'], JSON.stringify(r.results));
+	// The row is left by a failed change of a build before pagefeather#5245.
+	const made = await run(o, [LEFT[0], 'CREATE TABLE b (id int)', 'ALTER TABLE b ADD CONSTRAINT k CHECK (id > 5)'], { mode: 'plain', driver: 'prior' });
+	assert.deepEqual(okOf(made), ['ok', 'ok', 'no'], JSON.stringify(made.results));
+	const r = await run(o, ['ALTER TABLE b DROP CHECK k', ...KEEPS_CHECK], { mode: 'plain' });
+	assert.deepEqual(okOf(r), ['ok', 'ok', 'no'], JSON.stringify(r.results));
 	assert.deepEqual(checkRows(o), ['k']);
 	o.close();
 });
@@ -2474,6 +2498,303 @@ for (const mode of ['list', 'plain']) {
 	});
 }
 
+// pagefeather#5245: what a failed table change leaves behind without the list.
+const LEFT_SETUP = [
+	'CREATE TABLE p (id int NOT NULL PRIMARY KEY, u int, UNIQUE KEY u (u))',
+	'CREATE TABLE ch (id int, n int, pid int, KEY k (pid), CHECK (id > 0), FOREIGN KEY (pid) REFERENCES p (u))',
+	'INSERT INTO p VALUES (1, 1)',
+	'INSERT INTO ch VALUES (1, NULL, 1)',
+];
+// ADD COLUMN w goes into the catalog, then the copy of the rows fails on the NULL.
+const STOPS = 'ALTER TABLE ch ADD COLUMN w int, MODIFY n int NOT NULL';
+const copies = (o) => o.d.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 15) = '_wp_sqlite_tmp_' ORDER BY name").all().map((r) => r.name);
+const columns = (o, table) => o.d.prepare('SELECT name FROM pragma_table_info(?)').all(table).map((r) => r.name);
+const listed = (o, table) => o.d.prepare('SELECT column_name AS c FROM _wp_sqlite_mysql_information_schema_columns WHERE table_name = ? ORDER BY ordinal_position').all(table).map((r) => r.c);
+// A copy as a change that started `seconds` ago leaves it: uniqid() is 8 hex digits of time and 5 more.
+const leftover = (o, table, seconds, rows = false) => {
+	const name = `_wp_sqlite_tmp_${table}_${(Math.floor(Date.now() / 1000) - seconds).toString(16).padStart(8, '0')}abcde`;
+	o.d.exec(`CREATE TABLE ${q(name)} (x int)` + (rows ? `; INSERT INTO ${q(name)} VALUES (1)` : ''));
+	return name;
+};
+const plainRun = async (o, statement, more = {}) => {
+	const r = (await run(o, [statement], { mode: 'plain', ...more })).results[0];
+	return r.ok ? 'ok' : r.error;
+};
+// Each statement that the object gets passes here. fault(sql, real) runs it or not, and may throw.
+const faulty = (o, fault) => {
+	const real = o.db.exec;
+	o.db.exec = (sql, ...params) => fault(sql, () => real(sql, ...params));
+	return () => { o.db.exec = real; };
+};
+const lose = (pattern) => (sql, real) => {
+	const reply = real();
+	if (pattern.test(sql)) throw new Error('the answer was lost');
+	return reply;
+};
+const refuse = (pattern) => (sql, real) => {
+	if (pattern.test(sql)) throw new Error('refused by the test');
+	return real();
+};
+
+test('#5245 the build applies the patch last, and the patch stops where its text is not there', () => {
+	const build = readFileSync(here('../build.sh'), 'utf8');
+	assert.match(build, /^python3 php\/patch-leftover-copies\.py "\$wp\/wp-content\/plugins\/sqlite-database-integration\/wp-includes\/database\/sqlite\/class-wp-mysql-on-sqlite\.php"$/m);
+	assert.ok(build.indexOf('python3 php/patch-leftover-copies.py') > build.indexOf('python3 php/patch-fk-index.py'));
+	const other = here('../php/patch-leftover-copies.py');
+	const r = spawnSync('python3', ['-I', other, other], { encoding: 'utf8' });
+	assert.equal(r.status, 1);
+	assert.match(r.stderr, /anchor not found once/);
+});
+
+for (const mode of ['plain', 'd1']) {
+	test(`#5245 ${mode}: a change that fails leaves no copy, and the rest as the driver without the patch`, { skip }, async () => {
+		for (const statement of [STOPS, STOPS.replace('TABLE ch', 'TABLE CH')]) {
+			const got = [];
+			for (const driver of ['prior', 'patched']) {
+				const o = await needed(mode, LEFT_SETUP);
+				const error = (await plainRun(o, statement, { driver })).replace(/_[0-9a-f]{13}/g, '_X');
+				got.push([error, everything(o).catalog, columns(o, 'ch'), copies(o).length]);
+				o.close();
+			}
+			assert.notEqual(got[0][0], 'ok', statement);
+			assert.equal(got[0][3], 1, statement);
+			assert.deepEqual(got[1], [...got[0].slice(0, 3), 0], statement);
+		}
+	});
+	test(`#5245 ${mode}: after a failed change of a child, its parent takes writes whatever happens to the two`, { skip }, async () => {
+		for (const next of [
+			['DROP TABLE ch', 'ALTER TABLE p DROP INDEX u', 'INSERT INTO p VALUES (2, 2)', 'DELETE FROM p WHERE id = 2'],
+			['DROP TABLE ch', 'DROP TABLE p', 'CREATE TABLE p (id int, u int)', 'INSERT INTO p VALUES (2, 2)', 'DELETE FROM p WHERE id = 2'],
+			['DROP TABLE ch', 'ALTER TABLE p DROP PRIMARY KEY', 'INSERT INTO p VALUES (2, 2)', 'DELETE FROM p WHERE id = 2'],
+		]) {
+			const o = await needed(mode, LEFT_SETUP);
+			assert.notEqual(await plainRun(o, STOPS), 'ok');
+			for (const statement of next) assert.equal(await plainRun(o, statement), 'ok', `${next[1]}: ${statement}`);
+			o.close();
+		}
+	});
+	test(`#5245 ${mode}: a lost answer after the DROP or the RENAME drops nothing`, { skip }, async () => {
+		for (const [pattern, original] of [[/^DROP TABLE [`"]ch[`"]/, false], [/^ALTER TABLE [`"]_wp_sqlite_tmp_/, true]]) {
+			for (const rows of [true, false]) {
+				const o = await needed(mode, rows ? LEFT_SETUP : LEFT_SETUP.slice(0, 3));
+				const stop = faulty(o, lose(pattern));
+				assert.match(await plainRun(o, 'ALTER TABLE ch ADD COLUMN w int'), /the answer was lost/);
+				stop();
+				const held = original ? 'ch' : copies(o)[0];
+				assert.equal(copies(o).length, original ? 0 : 1, `${pattern} ${rows}`);
+				assert.deepEqual([columns(o, held), listed(o, 'ch')], [['id', 'n', 'pid', 'w'], ['id', 'n', 'pid', 'w']]);
+				o.close();
+			}
+		}
+	});
+	test(`#5245 ${mode}: a copy with rows stays when its change fails`, { skip }, async () => {
+		const o = await needed(mode, LEFT_SETUP);
+		const stop = faulty(o, refuse(/^DROP TABLE [`"]ch[`"]/));
+		assert.match(await plainRun(o, 'ALTER TABLE ch ADD COLUMN w int'), /refused by the test/);
+		stop();
+		assert.equal(copies(o).length, 1);
+		assert.deepEqual(columns(o, 'ch'), ['id', 'n', 'pid']);
+		o.close();
+	});
+	test(`#5245 ${mode}: a read or a DROP of the cleanup that fails drops nothing and keeps the first error`, { skip }, async () => {
+		for (const pattern of [/^SELECT 1 FROM [`"]_wp_sqlite_tmp_/, /^DROP TABLE [`"]_wp_sqlite_tmp_/]) {
+			const o = await needed(mode, LEFT_SETUP);
+			const stop = faulty(o, refuse(pattern));
+			assert.match(await plainRun(o, STOPS), /NOT NULL constraint failed/);
+			assert.equal(copies(o).length, 1);
+			const old = leftover(o, 'ch', 7200);
+			assert.equal(await plainRun(o, 'CREATE INDEX i ON ch (id)'), 'ok');
+			assert.ok(copies(o).includes(old));
+			stop();
+			o.close();
+		}
+		const o = await needed(mode, LEFT_SETUP);
+		const old = leftover(o, 'ch', 7200);
+		const stop = faulty(o, refuse(/substr\(name, 1, 15\)/));
+		assert.equal(await plainRun(o, 'ALTER TABLE ch ADD COLUMN z int'), 'ok');
+		assert.deepEqual(copies(o), [old]);
+		stop();
+		o.close();
+	});
+	test(`#5245 ${mode}: a later change of the table drops its empty copies that are over an hour old`, { skip }, async () => {
+		for (const statement of ['ALTER TABLE ch ADD COLUMN z int', 'CREATE INDEX i ON ch (n)', 'DROP INDEX k ON ch', 'OPTIMIZE TABLE ch', 'DROP TABLE ch']) {
+			const o = await needed(mode, LEFT_SETUP);
+			const gone = leftover(o, 'ch', 3660);
+			const stay = [leftover(o, 'ch', 3540), leftover(o, 'ch', 7200, true), leftover(o, 'p', 7200), leftover(o, 'ch_x', 7200), leftover(o, 'c', 7200)];
+			await run(o, [statement], { mode: 'plain' });
+			assert.deepEqual(copies(o), stay.sort(), `${statement}: ${gone}`);
+			o.close();
+		}
+	});
+	test(`#5245 ${mode}: a copy belongs to a table by its whole name`, { skip }, async () => {
+		const names = ['wp_t', 'wp_t_meta', 'wp2_t', 'wpxt', 'a%b.c', 'axb.c'];
+		const o = await needed(mode, names.map((name) => `CREATE TABLE \`${name}\` (id int)`));
+		for (const name of names) {
+			const made = Object.fromEntries(names.map((other) => [other, leftover(o, other, 7200)]));
+			assert.equal(await plainRun(o, `ALTER TABLE \`${name.toUpperCase()}\` ADD COLUMN z int`), 'ok', name);
+			assert.deepEqual(copies(o), Object.values(made).filter((c) => c !== made[name]).sort(), name);
+			for (const copy of copies(o)) o.d.exec(`DROP TABLE ${q(copy)}`);
+		}
+		const odd = [`_wp_sqlite_tmp_wp_t_${'0'.repeat(12)}`, `_wp_sqlite_tmp_wp_t_${'0'.repeat(13)}x`, `_wp_sqlite_tmp_wp_t_${'g'.repeat(13)}`];
+		for (const name of odd) o.d.exec(`CREATE TABLE ${q(name)} (x int)`);
+		assert.equal(await plainRun(o, 'ALTER TABLE wp_t ADD COLUMN y int'), 'ok');
+		assert.deepEqual(copies(o), odd.sort());
+		o.close();
+	});
+	test(`#5245 ${mode}: a copy stays when its table is not there`, { skip }, async () => {
+		const o = await needed(mode, LEFT_SETUP);
+		const alone_ = leftover(o, 'gone', 7200);
+		await run(o, ['DROP TABLE IF EXISTS gone', 'ALTER TABLE gone ADD COLUMN z int'], { mode: 'plain' });
+		assert.deepEqual(copies(o), [alone_]);
+		o.close();
+	});
+	test(`#5245 ${mode}: DROP TABLE of two tables drops the old copies of both`, { skip }, async () => {
+		const o = await needed(mode, LEFT_SETUP);
+		leftover(o, 'ch', 7200);
+		leftover(o, 'p', 7200);
+		o.d.exec('CREATE TABLE other (id int)');
+		leftover(o, 'other', 7200);
+		await run(o, ['DROP TABLE ch, other'], { mode: 'plain' });
+		assert.deepEqual(copies(o).map((name) => name.slice(15, -14)), ['p']);
+		o.close();
+	});
+	test(`#5245 ${mode}: the statements in limits.md repair the record after a failed change`, { skip }, async () => {
+		const SET = ['CREATE TABLE t (id int, n int)', 'INSERT INTO t VALUES (1, NULL)'];
+		const stopped = async (statement, pattern) => {
+			const o = await needed(mode, SET);
+			const stop = pattern ? faulty(o, refuse(pattern)) : () => {};
+			assert.notEqual(await plainRun(o, statement), 'ok', statement);
+			stop();
+			return o;
+		};
+		const works = async (o, statements) => {
+			for (const statement of statements) assert.equal(await plainRun(o, statement), 'ok', statement);
+		};
+		let o = await stopped('ALTER TABLE t ADD COLUMN w int', /^DROP TABLE [`"]t[`"]/);
+		assert.notEqual(await plainRun(o, 'INSERT INTO t VALUES (2, 2)'), 'ok');
+		await works(o, ['ALTER TABLE t DROP COLUMN w', 'ALTER TABLE t ADD COLUMN w int', 'INSERT INTO t VALUES (3, 3, 3)']);
+		o.close();
+		o = await stopped('ALTER TABLE t ADD COLUMN w int, MODIFY n int NOT NULL');
+		await works(o, ['ALTER TABLE t MODIFY n int, DROP COLUMN w', 'ALTER TABLE t ADD COLUMN w int', 'INSERT INTO t VALUES (3, 3, 3)']);
+		o.close();
+		// The comparison of limits.md: the real columns against the record.
+		const compare = /`(SELECT name FROM pragma_table_info\('t'\);)`/.exec(readFileSync(here('../../docs/guide/limits.md'), 'utf8'))[1];
+		const real = (db) => db.d.prepare(compare).all().map((r) => r.name);
+		// A duplicate ADD COLUMN: both lists are the same, so there is no step, and the values stay.
+		o = await needed(mode, SET);
+		o.d.exec('UPDATE t SET n = 7');
+		assert.notEqual(await plainRun(o, 'ALTER TABLE t ADD COLUMN n int'), 'ok');
+		assert.deepEqual([real(o), listed(o, 't')], [['id', 'n'], ['id', 'n']]);
+		await works(o, ['ALTER TABLE t ADD COLUMN y int']);
+		assert.equal(o.d.prepare('SELECT n FROM t').get().n, 7);
+		o.close();
+		// One statement that adds and drops: the dropped values are exported first and put back last.
+		o = await needed(mode, SET);
+		o.d.exec('UPDATE t SET n = 7');
+		const stop = faulty(o, refuse(/^DROP TABLE [`"]t[`"]/));
+		assert.notEqual(await plainRun(o, 'ALTER TABLE t ADD COLUMN w int, DROP COLUMN n'), 'ok');
+		stop();
+		assert.deepEqual([real(o), listed(o, 't')], [['id', 'n'], ['id', 'w']]);
+		const saved = o.d.prepare('SELECT id, n FROM t').all();
+		await works(o, ['ALTER TABLE t DROP COLUMN w', 'ALTER TABLE t ADD COLUMN n int', ...saved.map((r) => `UPDATE t SET n = ${r.n} WHERE id = ${r.id}`)]);
+		assert.deepEqual([real(o), listed(o, 't')], [['id', 'n'], ['id', 'n']]);
+		assert.equal(o.d.prepare('SELECT n FROM t').get().n, 7);
+		o.close();
+		// A new name, also one in another letter case: the reverse statement, and the column keeps its values and its key.
+		const text = readFileSync(here('../../docs/guide/limits.md'), 'utf8');
+		for (const [change, back, answer] of [
+			['CHANGE n m int', 'CHANGE m n int', /no such column: m/],
+			['CHANGE n N int', 'CHANGE N n int', /^ok$/],
+			['ADD COLUMN w int, CHANGE n m int', 'CHANGE m n int, DROP COLUMN w', /no such column: m/],
+		]) {
+			o = await needed(mode, ['CREATE TABLE t (id int PRIMARY KEY, n int, KEY k (n))', 'INSERT INTO t VALUES (1, 7)']);
+			const stopChange = faulty(o, refuse(/^DROP TABLE [`"]t[`"]/));
+			assert.notEqual(await plainRun(o, `ALTER TABLE t ${change}`), 'ok', change);
+			stopChange();
+			assert.deepEqual(real(o), ['id', 'n'], change);
+			assert.notDeepEqual(listed(o, 't'), ['id', 'n'], change);
+			assert.match(await plainRun(o, `ALTER TABLE t ${back}`), answer, back);
+			assert.deepEqual([real(o), listed(o, 't')], [['id', 'n'], ['id', 'n']], back);
+			assert.equal(o.d.prepare('SELECT n FROM t').get().n, 7);
+			assert.equal(o.d.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'index' AND tbl_name = 't' AND sql LIKE '%`n`%'").get().c, 1, back);
+			o.close();
+		}
+		for (const statement of ['ALTER TABLE t CHANGE m n int', 'ALTER TABLE t CHANGE m n int, DROP COLUMN w']) assert.ok(text.includes(`\`${statement}\``), statement);
+		// A dropped name that is used again: the undo leaves x with the values of n, so each named column is compared.
+		o = await needed(mode, ['CREATE TABLE t (id int PRIMARY KEY, n int, x int)', 'INSERT INTO t VALUES (1, 7, 8)']);
+		const stopReuse = faulty(o, refuse(/^DROP TABLE [`"]t[`"]/));
+		assert.notEqual(await plainRun(o, 'ALTER TABLE t DROP COLUMN n, CHANGE x n int'), 'ok');
+		stopReuse();
+		const exported = { ...o.d.prepare('SELECT n, x FROM t').get() };
+		await works(o, ['ALTER TABLE t CHANGE n x int', 'ALTER TABLE t ADD COLUMN n int']);
+		assert.notDeepEqual({ ...o.d.prepare('SELECT n, x FROM t').get() }, exported);
+		await works(o, [`UPDATE t SET n = ${exported.n}, x = ${exported.x} WHERE id = 1`]);
+		assert.deepEqual({ ...o.d.prepare('SELECT n, x FROM t').get() }, { n: 7, x: 8 });
+		assert.deepEqual([real(o).toSorted(), listed(o, 't').toSorted()], [['id', 'n', 'x'], ['id', 'n', 'x']]);
+		for (const statement of ['ALTER TABLE t RENAME TO t2', 'RENAME TABLE t TO t2']) {
+			o = await stopped(statement, /^ALTER TABLE [`"]t[`"] RENAME/);
+			assert.match(await plainRun(o, 'ALTER TABLE t2 RENAME TO t'), /no such table/);
+			await works(o, ['ALTER TABLE t ADD COLUMN y int']);
+			assert.deepEqual(columns(o, 't'), ['id', 'n', 'y']);
+			o.close();
+		}
+	});
+	test(`#5245 ${mode}: the steps for the owner in limits.md bring a table back or remove the copy`, { skip }, async () => {
+		const sql = [...readFileSync(here('../../docs/guide/limits.md'), 'utf8').split('## A copy table that a stopped table change left')[1].split('\n## ')[0].matchAll(/```sql\n(.*?)\n```/gs)].map((m) => m[1]);
+		assert.equal(sql.length, 4);
+		const o = await needed(mode, [...LEFT_SETUP.slice(0, 2), 'INSERT INTO p VALUES (1, 1)', 'INSERT INTO ch VALUES (1, 2, 1)']);
+		// PHP stops between DROP and RENAME.
+		const stop = faulty(o, refuse(/^ALTER TABLE [`"]_wp_sqlite_tmp_/));
+		assert.notEqual(await plainRun(o, 'ALTER TABLE ch ADD COLUMN w int'), 'ok');
+		stop();
+		const [list, look, back, remove] = sql;
+		const found = o.d.prepare(list).all();
+		assert.deepEqual(found.map((r) => [r.of_table, r.table_is_there]), [['ch', 0]]);
+		const put = (statement) => statement.replaceAll('COPY_NAME', found[0].name).replaceAll('TABLE_NAME', 'ch');
+		for (const statement of put(look).split('\n')) assert.ok(o.d.prepare(statement).all().length > 0, statement);
+		o.d.exec(put(back));
+		assert.equal(await plainRun(o, 'OPTIMIZE TABLE ch'), 'ok');
+		assert.deepEqual([copies(o), columns(o, 'ch'), o.d.prepare('SELECT * FROM ch').all().length], [[], ['id', 'n', 'pid', 'w'], 1]);
+		assert.equal(o.d.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'index' AND tbl_name = 'ch'").get().n, 1);
+		assert.equal(await plainRun(o, 'ALTER TABLE ch ADD COLUMN z int'), 'ok');
+		const spare = leftover(o, 'ch', 10, true);
+		o.d.exec(remove.replaceAll('COPY_NAME', spare));
+		assert.deepEqual(copies(o), []);
+		o.close();
+	});
+}
+
+test('#5245 the statements that a change now adds: none with the list, and one read without it', { skip }, async () => {
+	const count = {};
+	for (const mode of ['list', 'plain']) {
+		for (const driver of ['prior', 'patched']) {
+			const o = await needed(mode, LEFT_SETUP);
+			const r = await run(o, ['ALTER TABLE ch ADD COLUMN z int'], { mode, driver });
+			assert.equal(r.results[0].ok, true);
+			count[`${mode} ${driver}`] = r.messages.length;
+			o.close();
+		}
+	}
+	assert.equal(count['list patched'], count['list prior']);
+	assert.equal(count['plain patched'] - count['plain prior'], 1, JSON.stringify(count));
+});
+
+// Only PDO SQLite alone takes a temporary table. The copy is made and looked for on its own connection.
+test('#5245 a change or a DROP of a temporary table keeps the old copy of the real table', { skip }, async () => {
+	const old = `_wp_sqlite_tmp_t_${(Math.floor(Date.now() / 1000) - 7200).toString(16).padStart(8, '0')}abcde`;
+	const kept = `@raw:SELECT COUNT(*) FROM main.sqlite_master WHERE name = '${old}'`;
+	const o = openObject(':memory:');
+	const statements = ['CREATE TABLE t (id int)', `@raw:CREATE TABLE ${old} (x int)`, 'CREATE TEMPORARY TABLE t (id int, v int)',
+		'ALTER TABLE t ADD COLUMN w int', kept, 'CREATE INDEX i ON t (v)', kept, 'DROP INDEX i ON t', kept, 'DROP TEMPORARY TABLE t', kept,
+		'CREATE TEMPORARY TABLE t (id int)', 'DROP TABLE t', kept,
+		// A change of the real table drops it: the cleanup does run here.
+		'ALTER TABLE t ADD COLUMN y int', kept];
+	const r = await run(o, statements, { mode: 'native' });
+	assert.deepEqual(okOf(r), statements.map(() => 'ok'), JSON.stringify(r.results));
+	assert.deepEqual(r.results.filter((x, i) => statements[i] === kept).map((x) => Number(x.rows[0][0])), [1, 1, 1, 1, 1, 0]);
+	o.close();
+});
+
 test('the foreign key patch leaves the driver as it was when it cannot be applied', { skip }, () => {
 	const dir = mkdtempSync(join(tmpdir(), 'fk-twice-'));
 	const file = join(dir, 'driver.php');
@@ -2578,4 +2899,216 @@ test('#5230 D1: the key of a table to itself that only the catalog has is not hi
 		assert.match(got, /which has a foreign key to itself/, statement);
 		o.close();
 	}
+});
+
+// pagefeather#5242. TRUNCATE is a DELETE in the driver. 'list' is the Durable Object, 'plain' a database that can turn
+// the keys off (Bunny, Deno), 'd1' one that cannot.
+const NO_CHECKS = 'SET FOREIGN_KEY_CHECKS = 0';
+const TRUNCATE_REFUSED = /^1701 Cannot truncate a table referenced in a foreign key constraint/;
+for (const mode of ['list', 'plain', 'd1']) {
+	const go = async (o, statements) => {
+		const r = (await run(o, statements, { mode: mode === 'list' ? 'list' : 'plain' })).results.at(-1);
+		return r.ok ? 'ok' : /\b\d{4}\b.*/.exec(r.error)?.[0] ?? r.error;
+	};
+	const ids = (o, table) => o.d.prepare(`SELECT * FROM ${table} ORDER BY 1`).all().map((r) => Object.values(r).join(':'));
+	const P = ['CREATE TABLE p (id int NOT NULL AUTO_INCREMENT PRIMARY KEY, n int)', 'INSERT INTO p (n) VALUES (1), (2)'];
+	const ch = (action) => [...P, `CREATE TABLE ch (id int, pid int, KEY k (pid), FOREIGN KEY (pid) REFERENCES p (id) ${action})`];
+	const restarts = async (o, table) => {
+		assert.equal(await go(o, [`INSERT INTO ${table} (n) VALUES (7)`]), 'ok');
+		assert.deepEqual(o.d.prepare(`SELECT id FROM ${table}`).all().map((r) => Number(r.id)), [1]);
+	};
+	for (const action of ['ON DELETE CASCADE', 'ON DELETE SET NULL', '']) {
+		const label = `#5242 ${mode} ${action || 'no action'}`;
+		test(`${label}: a table that another table points to`, { skip }, async () => {
+			for (const rows of [['INSERT INTO ch VALUES (1, 1)'], []]) {
+				const o = await needed(mode, [...ch(action), ...rows]);
+				const before = everything(o);
+				for (const statements of [['TRUNCATE TABLE p'], ['TRUNCATE P'], [NO_CHECKS, 'SET FOREIGN_KEY_CHECKS = 1', 'TRUNCATE TABLE p'], ['BEGIN', 'TRUNCATE TABLE p']]) {
+					assert.match(await go(o, statements), TRUNCATE_REFUSED, statements.join('; '));
+					assert.deepEqual(everything(o), before, statements.join('; '));
+				}
+				o.close();
+			}
+		});
+		test(`${label}: FOREIGN_KEY_CHECKS = 0`, { skip }, async () => {
+			for (const name of ['p', 'P']) {
+				const empty = await needed(mode, ch(action));
+				assert.equal(await go(empty, [NO_CHECKS, `TRUNCATE TABLE ${name}`]), 'ok');
+				assert.deepEqual(ids(empty, 'p'), []);
+				await restarts(empty, 'p');
+				empty.close();
+				const o = await needed(mode, [...ch(action), 'INSERT INTO ch VALUES (1, 1)']);
+				const before = everything(o);
+				const got = await go(o, [NO_CHECKS, `TRUNCATE TABLE ${name}`]);
+				if (mode === 'd1') {
+					assert.match(got, TRUNCATE_REFUSED);
+					assert.deepEqual(everything(o), before);
+				} else {
+					assert.equal(got, 'ok');
+					assert.deepEqual([ids(o, 'p'), ids(o, 'ch'), foreignKeys(o)], [[], ['1:1'], 1]);
+					await restarts(o, 'p');
+				}
+				o.close();
+			}
+		});
+		test(`${label}: a key of the table to itself, and no key`, { skip }, async () => {
+			const o = await needed(mode, [
+				`CREATE TABLE s (id int NOT NULL AUTO_INCREMENT PRIMARY KEY, n int, up int, KEY u (up), FOREIGN KEY (up) REFERENCES s (id) ${action})`,
+				'INSERT INTO s (n, up) VALUES (1, NULL)', 'INSERT INTO s (n, up) VALUES (2, 1)',
+				'CREATE TABLE free (id int NOT NULL AUTO_INCREMENT PRIMARY KEY, n int)', 'INSERT INTO free (n) VALUES (1), (2)',
+			]);
+			// D1 cannot turn the keys off: without an action, rows that point to each other stop the DELETE, as before #5242.
+			const held = mode === 'd1' && action === '';
+			if (held) {
+				const before = ids(o, 's');
+				assert.match(await go(o, ['TRUNCATE TABLE s']), /FOREIGN KEY constraint failed/);
+				assert.deepEqual(ids(o, 's'), before);
+			}
+			for (const table of held ? ['free'] : ['s', 'free']) {
+				assert.equal(await go(o, [`TRUNCATE TABLE ${table}`]), 'ok', table);
+				assert.deepEqual(ids(o, table), []);
+				await restarts(o, table);
+				assert.equal(await go(o, [`TRUNCATE TABLE ${table.toUpperCase()}`]), 'ok', table);
+				await restarts(o, table);
+			}
+			o.close();
+		});
+	}
+	test(`#5242 ${mode}: a key that only SQLite has counts, and an empty copy does not`, { skip }, async () => {
+		const o = await needed(mode, P);
+		o.d.exec('CREATE TABLE _wp_sqlite_tmp_left (pid int REFERENCES p (id) ON DELETE CASCADE)');
+		assert.equal(await go(o, ['TRUNCATE TABLE p']), 'ok');
+		o.d.exec('INSERT INTO p (id, n) VALUES (1, 1); INSERT INTO _wp_sqlite_tmp_left VALUES (1)');
+		assert.match(await go(o, ['TRUNCATE TABLE p']), /^1701 .*a copy of an earlier, stopped table change \(_wp_sqlite_tmp_left\) points to p/);
+		o.d.exec('DROP TABLE _wp_sqlite_tmp_left; CREATE TABLE ch (pid int REFERENCES p (id) ON DELETE CASCADE)');
+		assert.match(await go(o, ['TRUNCATE TABLE p']), /^1701 .*a foreign key of ch points to p/);
+		assert.deepEqual(ids(o, 'p'), ['1:1']);
+		o.close();
+	});
+	test(`#5242 ${mode}: FOREIGN_KEY_CHECKS = 0 after a write of the same request`, { skip }, async () => {
+		const o = await needed(mode, ch('ON DELETE CASCADE'));
+		const got = await go(o, [NO_CHECKS, 'INSERT INTO ch VALUES (1, 1)', 'TRUNCATE TABLE p']);
+		if (mode === 'd1') assert.match(got, TRUNCATE_REFUSED);
+		else assert.deepEqual([got, ids(o, 'p'), ids(o, 'ch'), foreignKeys(o)], ['ok', [], ['1:1'], 1]);
+		o.close();
+	});
+	test(`#5242 ${mode}: FOREIGN_KEY_CHECKS = 0 in a transaction`, { skip }, async () => {
+		const o = await needed(mode, [...ch('ON DELETE CASCADE'), 'INSERT INTO ch VALUES (1, 1)']);
+		const before = everything(o);
+		const got = await go(o, [NO_CHECKS, 'BEGIN', 'TRUNCATE TABLE p']);
+		if (mode === 'd1') {
+			assert.match(got, TRUNCATE_REFUSED);
+			assert.deepEqual(everything(o), before);
+		} else {
+			// BEGIN is local on these connections, so the database holds no transaction and the keys turn off.
+			assert.deepEqual([got, ids(o, 'p'), ids(o, 'ch')], ['ok', [], ['1:1']]);
+		}
+		assert.equal(foreignKeys(o), 1);
+		o.close();
+	});
+}
+
+// A child table with rows and an empty one before it in the catalog: both must be read.
+const TWO_CHILDREN = [
+	'CREATE TABLE p (id int NOT NULL AUTO_INCREMENT PRIMARY KEY, n int)', 'INSERT INTO p (n) VALUES (1), (2)',
+	'CREATE TABLE a (pid int, KEY k (pid), FOREIGN KEY (pid) REFERENCES p (id) ON DELETE CASCADE)',
+	'CREATE TABLE b (pid int, KEY k (pid), FOREIGN KEY (pid) REFERENCES p (id) ON DELETE CASCADE)',
+	'CREATE TABLE w (id int)',
+];
+const pIds = (o) => o.d.prepare('SELECT id FROM p ORDER BY id').all().map((r) => Number(r.id));
+const childRows = (o, table) => o.d.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+const noOff = (o) => ({ exec: (sql, ...params) => (/foreign_keys = OFF/.test(sql) ? o.db.exec('SELECT 1') : o.db.exec(sql, ...params)) });
+
+for (const mode of ['list', 'plain']) {
+	for (const full of ['a', 'b']) {
+		for (const off of ['0', "'0'"]) {
+			test(`#5242 ${mode}: two children, only ${full} has rows, FOREIGN_KEY_CHECKS = ${off}`, { skip }, async () => {
+				const o = await needed(mode, [...TWO_CHILDREN, `INSERT INTO ${full} VALUES (1)`]);
+				const r = await run(o, [`SET FOREIGN_KEY_CHECKS = ${off}`, 'TRUNCATE TABLE p'], { mode });
+				assert.deepEqual(okOf(r), ['ok', 'ok'], JSON.stringify(r.results));
+				assert.deepEqual([pIds(o), childRows(o, full), foreignKeys(o)], [[], 1, 1]);
+				o.close();
+			});
+		}
+	}
+	test(`#5242 ${mode}: a DELETE that fails leaves foreign keys on and gives its own error`, { skip }, async () => {
+		const o = await needed(mode, [...TWO_CHILDREN, 'INSERT INTO a VALUES (1)']);
+		o.d.exec("CREATE TRIGGER no_delete BEFORE DELETE ON p BEGIN SELECT RAISE(ABORT, 'the delete was refused'); END");
+		const r = await run(o, [NO_CHECKS, 'TRUNCATE TABLE p'], { mode });
+		assert.match(r.results.at(-1).error, /the delete was refused/);
+		assert.deepEqual([pIds(o), childRows(o, 'a'), foreignKeys(o)], [[1, 2], 1, 1]);
+		o.close();
+	});
+	test(`#5242 ${mode}: a key that only the catalog has counts`, { skip }, async () => {
+		const o = await needed(mode, [...TWO_CHILDREN, 'INSERT INTO a VALUES (1)']);
+		o.d.exec('PRAGMA foreign_keys = OFF; ALTER TABLE a RENAME TO old; CREATE TABLE a (pid int); INSERT INTO a VALUES (1); DROP TABLE old; DROP TABLE b; PRAGMA foreign_keys = ON');
+		const r = await run(o, ['TRUNCATE TABLE p'], { mode });
+		assert.match(r.results.at(-1).error, /1701 .*a foreign key of a points to p/);
+		assert.deepEqual(pIds(o), [1, 2]);
+		o.close();
+	});
+	test(`#5242 ${mode}: a key to a table that is not there, or to a view, is no refusal`, { skip }, async () => {
+		for (const view of ['', 'CREATE VIEW p AS SELECT 1 AS id; ']) {
+			const o = await needed(mode, TWO_CHILDREN);
+			o.d.exec(`PRAGMA foreign_keys = OFF; DROP TABLE p; ${view}PRAGMA foreign_keys = ON`);
+			const got = (await run(o, ['TRUNCATE TABLE p'], { mode })).results[0];
+			assert.equal(got.ok, false);
+			assert.doesNotMatch(got.error, /1701/, got.error);
+			assert.match(got.error, view ? /view/i : /1146|no such table/i, got.error);
+			o.close();
+		}
+	});
+}
+
+test('#5242 list: a database that does not turn keys off: no failure is recorded for a TRUNCATE, one is for a rebuild', { skip }, async () => {
+	for (const [rows, statements, expected] of [
+		['INSERT INTO w VALUES (1)', [NO_CHECKS, 'TRUNCATE TABLE p'], 'ok'],
+		['INSERT INTO a VALUES (1)', [NO_CHECKS, 'TRUNCATE TABLE p'], 'no'],
+		['INSERT INTO a VALUES (1)', ['ALTER TABLE p MODIFY n bigint'], 'rebuild'],
+	]) {
+		const o = await needed('list', [...TWO_CHILDREN, rows]);
+		const { state } = armed(o);
+		state.dbState.sqlDb = noOff(o);
+		const r = await run(o, statements, { state });
+		const last = r.results.at(-1);
+		if (expected === 'rebuild') {
+			assert.match(state.noted.join(), /foreign keys could not be turned off/);
+		} else {
+			assert.deepEqual(state.noted, [], statements.join('; '));
+			if (expected === 'ok') assert.deepEqual([last.ok, pIds(o)], [true, []]);
+			else assert.match(last.error, /1701 /);
+		}
+		assert.equal(foreignKeys(o), 1);
+		o.close();
+	}
+});
+
+// A TRUNCATE that does not pass $wpdb is no announced DDL: the undo log must hold its rows.
+test('#5242 list: TRUNCATE sent to the driver as the first write can be undone', { skip }, async () => {
+	for (const [before, after] of [[[], []], [[], ['INSERT INTO w VALUES (5)']], [[NO_CHECKS], ['INSERT INTO w VALUES (5)']]]) {
+		// With checks on, a child refuses the TRUNCATE: only p and w then.
+		const o = await needed('list', before.length ? [...TWO_CHILDREN, 'INSERT INTO a VALUES (1)'] : [TWO_CHILDREN[0], TWO_CHILDREN[1], TWO_CHILDREN[4]]);
+		const held = tables(o);
+		const { undo, state } = armed(o);
+		const r = await run(o, [...before, 'TRUNCATE TABLE p', ...after], { state });
+		assert.deepEqual(okOf(r), [...before, 1, ...after].map(() => 'ok'), JSON.stringify(r.results));
+		assert.deepEqual(pIds(o), []);
+		assert.equal(Number(undo.status(o.db, 'req-1').points), 0);
+		undo.rollbackFrame(o.db, o.storage);
+		assert.deepEqual([tables(o).p, tables(o).a, tables(o).w], [held.p, held.a, held.w]);
+		o.close();
+	}
+});
+
+test('#5242: on PDO SQLite a temporary table hides neither the rows of a child nor is taken for a parent', { skip }, async () => {
+	const o = openObject(':memory:');
+	const made = ['CREATE TABLE p (id int PRIMARY KEY)', 'INSERT INTO p VALUES (1)', 'CREATE TABLE c (pid int, FOREIGN KEY (pid) REFERENCES p (id) ON DELETE CASCADE)', 'INSERT INTO c VALUES (1)'];
+	const r = await run(o, [...made, NO_CHECKS, 'CREATE TEMPORARY TABLE c (pid int)', 'TRUNCATE TABLE p', 'SELECT COUNT(*) AS n FROM p', 'DROP TEMPORARY TABLE c', 'SELECT COUNT(*) AS n FROM c',
+		'SET FOREIGN_KEY_CHECKS = 1', 'CREATE TEMPORARY TABLE p (id int)', 'INSERT INTO p VALUES (9)', 'TRUNCATE TABLE p', 'SELECT COUNT(*) AS n FROM p'], { mode: 'native' });
+	// PDO SQLite holds a transaction here, so the keys stay on and the first TRUNCATE is refused: no row of c may go.
+	assert.deepEqual(okOf(r), r.results.map((x, i) => (i === 6 ? 'no' : 'ok')), JSON.stringify(r.results));
+	assert.match(r.results[6].error, /1701 /);
+	const n = (i) => Number(Object.values(r.results[i].rows[0])[0]);
+	assert.deepEqual([n(7), n(9), n(14)], [1, 1, 0]);
+	o.close();
 });
