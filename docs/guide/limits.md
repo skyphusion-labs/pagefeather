@@ -729,6 +729,8 @@ The last form runs up to two statements for one call. If other requests change t
 
 Bunny Database and Deno turn the setting off, so these changes work there and keep the rows (Bunny Database measured on 2026-12-31). The built-in database (b-dosql) is described in the next section.
 
+**`TRUNCATE TABLE` of a table that a foreign key of another table points to answers error 1701 (#5242),** as MySQL does, before anything changes. A table whose only foreign key points to itself is emptied. With `SET FOREIGN_KEY_CHECKS = 0` the table is emptied and the rows that point to it stay, as on MySQL, where the database can turn the keys off. D1 cannot. b-dosql turns them off the same way as for a table change, and commits the earlier writes of the request first. Where the keys stay on, the statement runs only when no table that points to it has a row, and answers 1701 when one has. In the same places, a table with a foreign key to itself that has no `ON DELETE` action, or `RESTRICT`, fails with `FOREIGN KEY constraint failed` while its rows point to each other, and keeps its rows. The setting has no other effect yet (#5194).
+
 ## A table change on the built-in database (#4863, #5149)
 
 On b-dosql the driver changes a table as a copy, a drop and a rename. These writes, and the writes of `CREATE TABLE`, `DROP TABLE` and index changes, run in one transaction. A PHP error or a refused statement leaves the table and its rows as they were. A rebuild also keeps the rows of tables that point to the table with a foreign key.
