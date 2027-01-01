@@ -83,6 +83,55 @@ for c in 'CREATE TABLE `wp_z_parent` (`id` int);|cannot be used' 'CREATE TABLE `
     check "$n: warning only when empty" "$(grep -c '^warning:' "$T/fk-bad.err" || true)" "$((1 - rows))"
   done
 done
+# A generated column: the built-in database cannot compute it, so nothing is imported (pagefeather#5286). The
+# comment, the default and the string with "AS (" do not count.
+{ cat "$HERE/fixture.sql"; cat <<'SQL'
+CREATE TABLE `wpx_plain` (
+  `id` int NOT NULL COMMENT 'total AS (price)',
+  `note` varchar(40) DEFAULT 'AS (1)',
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB;
+INSERT INTO `wpx_plain` (`id`, `note`) VALUES (1,'GENERATED ALWAYS AS (2)');
+SQL
+} > "$T/plain.sql"
+{ cat "$T/plain.sql"; cat <<'SQL'
+CREATE TABLE `wpx_gen` (
+  `id` int NOT NULL,
+  `price` int NOT NULL,
+  `total` int GENERATED ALWAYS AS ((`price` * 2)) VIRTUAL,
+  `nn` int GENERATED ALWAYS AS ((`price` + 1)) STORED NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `nn` (`nn`)
+) ENGINE=InnoDB;
+INSERT INTO `wpx_gen` (`id`, `price`) VALUES (1,10),(2,20);
+/* by hand */ ALTER TABLE `wpx_plain` ADD COLUMN `twice` int AS (`id` * 2), ADD COLUMN (`more` int AS (`id`)),
+  CHANGE `note` `said` varchar(40) AS (`id`) STORED;
+SQL
+} > "$T/generated.sql"
+php "$IMP/dump-to-sqlite.php" "$DRV" "$T/plain.sql" "$T/pl.sqlite" > /dev/null 2> "$T/pl.err" && code=0 || code=$?
+check "'AS (' in a comment, a default and a string: imports" "$code" "0"
+php "$IMP/dump-to-sqlite.php" "$DRV" "$T/generated.sql" "$T/gn.sqlite" > "$T/gn.out" 2> "$T/gn.err" && code=0 || code=$?
+check "generated column: exit 1, no report" "$code $(wc -c < "$T/gn.out" | tr -d ' ')" "1 0"
+check "generated column: names each" "$(head -1 "$T/gn.err")" "the dump has generated columns: wpx_gen.total, wpx_gen.nn, wpx_plain.twice, wpx_plain.more, wpx_plain.said."
+# Variant a (MySQL) too: import.sh stops at the dump step, before it makes a statement for the target.
+VARIANT=a DUMP="$T/generated.sql" URL=http://127.0.0.1:9 SPIKE_TOKEN=x IMPORT_SKIP_VERSION_CHECK=1 WORK="$T/va" "$IMP/../import.sh" > "$T/va.out" 2>&1 && code=0 || code=$?
+check "import.sh VARIANT=a: generated column stops it" "$code $(grep -c '^the dump has generated columns: wpx_gen.total' "$T/va.out") $([ -e "$T/va/mysql.jsonl" ] && echo made || echo none)" "1 1 none"
+# The checks turned off (pagefeather#5194) change nothing of the refusal: it comes first, and no table or warning.
+# Without the generated column the same dump loads, with the warning for a key that cannot be used.
+for off in '/*!40014 SET FOREIGN_KEY_CHECKS=0 */;' 'SET FOREIGN_KEY_CHECKS = 0;'; do
+  { echo "$off"; head -3 "$T/fk.sql"
+    echo 'CREATE TABLE `wp_a_child` (`pid` int, FOREIGN KEY (`pid`) REFERENCES `wp_z_parent` (`id`));'
+    echo 'CREATE TABLE `wp_z_parent` (`id` int);'; } > "$T/off.sql"
+  { cat "$T/off.sql"; echo 'CREATE TABLE `wp_v` (`id` int NOT NULL, `d` int AS (`id`) VIRTUAL);'; } > "$T/off-gen.sql"
+  rm -f "${T:?}/off.sqlite" "${T:?}/off-gen.sqlite"
+  php "$IMP/dump-to-sqlite.php" "$DRV" "$T/off-gen.sql" "$T/off-gen.sqlite" > "$T/off-gen.out" 2> "$T/off-gen.err" && code=0 || code=$?
+  check "$off generated column: exit 1, no report" "$code $(wc -c < "$T/off-gen.out" | tr -d ' ')" "1 0"
+  check "$off generated column: its message first" "$(head -1 "$T/off-gen.err")" "the dump has generated columns: wp_v.d."
+  check "$off generated column: no key warning" "$(grep -c '^warning:' "$T/off-gen.err" || true)" "0"
+  check "$off generated column: nothing imported" "$(sqlite3 "$T/off-gen.sqlite" "SELECT count(*) FROM sqlite_master WHERE name LIKE 'wp^_%' ESCAPE '^'")" "0"
+  php "$IMP/dump-to-sqlite.php" "$DRV" "$T/off.sql" "$T/off.sqlite" > /dev/null 2> "$T/off.err" && code=0 || code=$?
+  check "$off no generated column: loads with the warning" "$code $(grep -c '^warning:.*wp_a_child .*cannot be used' "$T/off.err" || true)" "0 1"
+done
 
 # 3. The site address.
 python3 "$IMP/search-replace.py" "$T/fx.sqlite" https://old.example.com https://wp.acct.workers.dev > "$T/replace.json"

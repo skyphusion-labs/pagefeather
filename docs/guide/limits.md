@@ -796,6 +796,8 @@ DROP TABLE "COPY_NAME";
 
 The built-in database cannot make a generated column: `CREATE TABLE` and `ALTER TABLE` with `AS (...)` fail with error 1235 before a change.
 
+An import of a dump with a generated column stops too, and names each one (#5286); see [the import rules](../../deploy/import/README.md#rules-and-limits). This section also holds for D1, Bunny Database and Deno. A table that an older release made keeps its plain column with NULL.
+
 ## A table change on the built-in database (#4863, #5149)
 
 On b-dosql the driver changes a table as a copy, a drop and a rename. These writes, and the writes of `CREATE TABLE`, `DROP TABLE` and index changes, run in one transaction. A PHP error or a refused statement leaves the table and its rows as they were. A rebuild also keeps the rows of tables that point to the table with a foreign key.
