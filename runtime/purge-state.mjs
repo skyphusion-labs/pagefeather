@@ -56,6 +56,14 @@ export function onDue(st, now, windowMs) {
 	return { st: s, action: 'send', covered };
 }
 
+// The earliest time for a sender that does not wait for the alarm these rules arm (#5250): one gap after the last send,
+// or the back-off of a refused purge.
+export function purgeEarliest(st) {
+	const attempts = (st && st.attempts) || 0;
+	const retry = attempts ? RETRY_MS[Math.min(attempts - 1, RETRY_MS.length - 1)] : 0;
+	return ((st && st.lastSent) || 0) + Math.max(PURGE_GAP_MS, retry);
+}
+
 // The result of a send. A refusal re-pends the purge with the OLDEST change it must cover and a back-off.
 export function onResult(st, now, r, covered) {
 	const s = { ...(st || {}) };

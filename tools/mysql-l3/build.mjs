@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { isMain } from '../../deploy/provision/is-main.mjs';
 
 export const ENDPOINT = 'deploy/provision/mysql-endpoint.mjs';
 export const ROW_FROM = "const providers = [{ suffix: '.mysql.database.azure.com', port: 3306 }];";
@@ -187,7 +187,7 @@ export function args(argv) {
 }
 
 export function main(meta, run) {
-	if (meta.url !== pathToFileURL(process.argv[1] ?? '').href) return;
+	if (!isMain(meta.url)) return;
 	Promise.resolve()
 		.then(run)
 		.catch((e) => {

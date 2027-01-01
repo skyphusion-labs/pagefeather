@@ -960,7 +960,8 @@ sys.stdout.write(x)' "$1" 2>/dev/null
 # only partly there or malformed.
 #
 # access_gate_values prints "aud team hostname" from the kept answer, or "- - -" when there is no audience
-# (access_enabled is false, or the state is from before these outputs). It does not compare the hostname.
+# (access_enabled is false, or the state is from before these outputs). It does not compare the hostname; it prints it in
+# the form of access_host_form.
 access_gate_values() {
   printf '%s' "${SHARED_OUTPUTS:-}" | python3 -I -c '
 import json, re, sys
@@ -985,7 +986,11 @@ if not is_(aud, r"[A-Za-z0-9]{16,128}"):
     refuse("the Access application\x27s audience is malformed")
 if not is_(team, r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"):
     refuse("access_team is missing or malformed")
-if not is_(host, r"\S+"):
+label = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
+if isinstance(host, str):
+    host = host.lower()
+    host = host[:-1] if host.endswith(".") else host
+if not is_(host, r"(%s\.)+%s" % (label, label)):
     refuse("the Access application\x27s hostname is missing or malformed")
 print(aud, team, host)'
 }
@@ -995,20 +1000,25 @@ access_gate_repair() {
   echo "set the Access values of the shared stack (access_team, tenant_hostname), run deploy/wfp/up.sh again to apply it, then repeat this command" >&2
 }
 
+# One form for a hostname compare: lower case, no last dot.
+access_host_form() { local h; h=$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]'); printf '%s' "${h%.}"; }
+
 # access_gate_check: the values are complete and well formed. For the start of add and update, before anything is made.
+# Values the operator exports are checked here too, by the renderer's own check: one alone, or a malformed one, stops.
 access_gate_check() {
-  [ -z "${ACCESS_AUD:-}" ] && [ -z "${ACCESS_TEAM:-}" ] || return 0
+  if [ -n "${ACCESS_AUD:-}" ] || [ -n "${ACCESS_TEAM:-}" ]; then access_gate_vars > /dev/null; return; fi
   [ -n "${SHARED_OUTPUTS:-}" ] || shared_outputs_read || return 2
   access_gate_values > /dev/null || { access_gate_repair; return 2; }
 }
 
 #   access_gate_env <hostname>
 access_gate_env() {
-  local host=$1 aud team ahost vals
+  local host aud team ahost vals
+  host=$(access_host_form "$1")
   # update --all runs every site in this one shell: what an earlier site was given is dropped first, so only the
   # covered site renders the vars. Values the operator exported are never ours to drop.
   if [ -n "${ACCESS_GATE_DERIVED:-}" ]; then unset ACCESS_AUD ACCESS_TEAM ACCESS_GATE_DERIVED; fi
-  [ -z "${ACCESS_AUD:-}" ] && [ -z "${ACCESS_TEAM:-}" ] || return 0
+  if [ -n "${ACCESS_AUD:-}" ] || [ -n "${ACCESS_TEAM:-}" ]; then access_gate_vars > /dev/null; return; fi
   [ -n "${SHARED_OUTPUTS:-}" ] || shared_outputs_read || return 2
   vals=$(access_gate_values) || { access_gate_repair; return 2; }
   read -r aud team ahost <<< "$vals"

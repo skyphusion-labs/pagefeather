@@ -161,7 +161,8 @@ test('CRON_TEST_FATAL: a context with no getEnv throws, it never reads as silent
 test('index.js: the call sites pass cronCtx, the gate is cron.cronMoreGate, no bare cronMoreGate or tickMail binding is left', () => {
 	const src = engineSrc();
 	assert.equal((src.match(/^const cron = createCronState\(\);/gm) || []).length, 1);
-	assert.ok(src.includes('cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn, ctx: this.ctx } }, cronCtx);'), 'the alarm leg (ctx: the pack store handle, bound inside the lock, pagefeather#3221)');
+	assert.ok(src.includes('cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn, ctx: this.ctx } }, x);'), 'the alarm leg (ctx: the pack store handle, bound inside the lock, pagefeather#3221)');
+	assert.ok(src.includes('const x = !takeTurn ? cronCtx : { ...cronCtx, withPhp:'), 'its context is cronCtx, with only the lock replaced for a leg that waits (#5250)');
 	assert.ok(src.includes('false, mail, { held: true }, cronCtx);'), '/_runcron');
 	assert.ok(src.includes("const why = cron.cronMoreGate ? cron.cronMoreGate() : 'stop'"), 'the PHP cronMore op reads the one gate');
 	assert.ok(/getEnv: \(\) => ENV,/.test(src), 'the env accessor reads the live ENV');

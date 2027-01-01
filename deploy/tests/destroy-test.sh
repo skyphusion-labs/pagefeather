@@ -140,11 +140,43 @@ print(json.dumps(s))' "$2" > "$T/state.json" && terraform state push "$T/state.j
 push site-nl site-nl b-do
 drop site-nl location
 run site-nl
-check "no location output: refused, nothing deleted" "$rc:$(grep -c 'has no value for the output location' "$T/out"):$(wc -l < "$T/npx.log" | tr -d ' '):$(ws site-nl)" "1:1:0:1"
+check "no location output: the partial path, refused, nothing deleted" "$rc:$(grep -c 'no output: location' "$T/out"):$(wc -l < "$T/npx.log" | tr -d ' '):$(ws site-nl)" "1:1:0:1"
 push site-nm site-nm b-do
 drop site-nm media_bucket
 run site-nm
 check "no media_bucket output: the variables are made" "$(grep -c 'variables from .*/site.tfvars' "$T/out")" "1"
+
+# 4c. #5260, with the real terraform: states of a deploy that stopped partway.
+partial() { # partial <workspace> <name output, or "-" for no outputs> <missing output or "-"> <type:cloud-name> ...
+  (cd "$TFD" && terraform workspace new "$1" > /dev/null && python3 -c '
+import json, sys, uuid
+tv, ws, name, miss, r2, rows = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6:]
+o = {} if name == "-" else {"name": name, "variant": "b-do", "account_id": "0" * 32, "location": "enam", "media_bucket": ws + "-media", "r2_endpoint": r2}
+o.pop(miss, None)
+res = []
+for n, row in enumerate(rows):
+    t, _, cloud = row.partition(":")
+    ns = "hashicorp/random" if t == "random_password" else "cloudflare/cloudflare"
+    res.append({"mode": "managed", "type": t, "name": "r%d" % n, "provider": "provider[\"registry.terraform.io/%s\"]" % ns,
+                "instances": [{"schema_version": 0, "attributes": {"name": cloud} if cloud else {}}]})
+print(json.dumps({"version": 4, "terraform_version": tv, "serial": 1, "lineage": str(uuid.uuid4()),
+  "outputs": {k: {"value": v, "type": "string"} for k, v in o.items()}, "resources": res}))' "$TV" "$1" "$2" "$3" "$R2" "${@:4}" > "$T/state.json" && terraform state push "$T/state.json" > /dev/null && terraform workspace select default > /dev/null)
+}
+partial site-p1 - - cloudflare_r2_bucket:site-p1-db random_password
+echo 200 > "$T/api/site-p1"
+run site-p1
+check "no outputs: the partial path (a Worker exists), exit 1, no delete" "$rc:$(grep -c 'no output: name' "$T/out"):$(grep -c 'a Worker named site-p1 exists' "$T/out"):$(wc -l < "$T/npx.log" | tr -d ' '):$(ws site-p1)" "1:1:1:0:1"
+rm -f "$T/api/site-p1"
+partial site-p2 site-p2 media_bucket cloudflare_r2_bucket:site-p2-media cloudflare_d1_database:site-p2-db
+run site-p2
+check "no media_bucket output, the state lists the bucket: exit 1, no delete" "$rc:$(wc -l < "$T/npx.log" | tr -d ' '):$(ws site-p2)" "1:0:1"
+check "...one message, with the bucket and the database" "$(grep -c 'no output: media_bucket' "$T/out"):$(grep -c '(site-p2-media)' "$T/out"):$(grep -c '(site-p2-db)' "$T/out")" "1:1:1"
+partial site-p3 another-site media_bucket cloudflare_r2_bucket:site-p3-media
+run site-p3
+check "some outputs and another name: refused by the name first" "$rc:$(grep -c "says name='another-site': refusing" "$T/out"):$(grep -c 'no output' "$T/out")" "1:1:0"
+partial site-p4 site-p4 media_bucket
+run site-p4
+check "no media_bucket output and no bucket in the state: destroyed" "$rc:$(ws site-p4)" "0:0"
 
 # 5. Variant a with no deploy/mysql state: said, not silent.
 run site-a

@@ -5,9 +5,10 @@
 // CI mutation gate: a mutant that stays green is still caught only there.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { repoRoot } from './lib.mjs';
 import { anchorCount } from './mutation-anchor.mjs';
+import { isMain } from '../../deploy/provision/is-main.mjs';
 
 export async function loadMutants() {
   process.env.PF_MUTANTS_STATIC = '1';
@@ -29,7 +30,7 @@ export function findStale(mutants, root = repoRoot) {
   return bad;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isMain(import.meta.url)) {
   const mutants = await loadMutants();
   const bad = findStale(mutants);
   for (const b of bad) console.log(b);

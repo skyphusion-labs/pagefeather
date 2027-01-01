@@ -1,3 +1,7 @@
+import { shedMsFor } from './php-lock.mjs';
+import { startByMs } from './start-by.mjs';
+import { objectCallDeadlineMs } from './object-deadline.mjs';
+
 // When a request should (re)arm the site object's alarm (issue #291).
 //
 // The alarm is the ONLY runner of Action Scheduler and WP-Cron on b-dosql, and it also sends
@@ -106,6 +110,26 @@ export async function recordAlarmFatal(storage, e, now) {
 	rec.count = (prev.count || 0) + 1;
 	await storage.put(ALARM_FATAL_KEY, rec);
 	return rec;
+}
+
+// #5250: a due cron leg that only queued requests hold back for one interval takes its turn in the PHP queue.
+// CRON_BLOCKED_KEY: since when (one write when that starts, one delete when it ends).
+export const CRON_BLOCKED_KEY = 'cron-blocked-since';
+// An alarm handler has 15 minutes of wall time, so the leg's wait stays far under that.
+export const CRON_WAIT_MAX_MS = 120000;
+
+/** True when the leg has been blocked for one interval. The slack covers the tick that wrote the mark a moment late. */
+export function cronTurnDue(since, now, intervalMs) {
+	// A mark from the future (a clock step) is due too, as in cronLegDue: it must not starve the leg.
+	return since > 0 && (since > now || now - since >= intervalMs - Math.min(1000, intervalMs / 10));
+}
+
+/**
+ * How long the leg waits for the PHP lock: the request queue's own limit (PHP_QUEUE_SHED_MS, else the start-by), 60 s
+ * when both are off, and never more than CRON_WAIT_MAX_MS.
+ */
+export function cronWaitMs(env) {
+	return Math.min(shedMsFor(env, true).ms || startByMs(env, objectCallDeadlineMs(env)) || 60000, CRON_WAIT_MAX_MS);
 }
 
 // #969: a request that stored a deferred Woo email. The alarm runs that leg

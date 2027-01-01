@@ -2,7 +2,8 @@
 //   node engine/tools/gd-freetype-smoke.mjs <php_8_3.js> <php_8_3.wasm>
 // Run from runtime after prepare.sh, on the lean engine (GD kept).
 // Node 24 or later (JSPI). The pure check is gdFreetypeReportFails; the CLI boots PHP.
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 const NAMES = ['imagettftext', 'imagettfbbox', 'imagefttext', 'imageftbbox'];
 
@@ -63,6 +64,8 @@ async function main() {
 	}
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Both sides are real paths, so a linked path runs with or without --preserve-symlinks-main (#5269). No file: not the entry.
+const isEntry = () => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
+if (isEntry()) {
 	main().catch((err) => { console.error(err); process.exit(1); });
 }

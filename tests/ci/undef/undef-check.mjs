@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import * as acorn from 'acorn';
 import * as eslintScope from 'eslint-scope';
 import globals from 'globals';
+import { isMain } from '../../../deploy/provision/is-main.mjs';
 
 const ROOT = join(fileURLToPath(new URL('.', import.meta.url)), '..', '..', '..');
 
@@ -54,7 +55,7 @@ function targets(args) {
 	return list;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
 	const files = targets(process.argv.slice(2));
 	let bad = 0;
 	for (const f of files) {

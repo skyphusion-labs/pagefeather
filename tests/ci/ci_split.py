@@ -663,6 +663,7 @@ MUTANT_TESTS = {
     "deploy/release/tests/npm-pin-test.sh": _NPM,
     "deploy/release/tests/npm-publish-workflow-test.sh": _NPM,
     "deploy/release/tests/upload-assets-test.sh": {"npm-publish.yml": 1, "release-bundle.yml": 1},
+    "deploy/wfp/tests/access-gate-wiring-test.sh": _CI,
     "deploy/wfp/tests/account-resolve-test.sh": _CI,
     "deploy/wfp/tests/down-saas-teardown-test.py": _CI,
     "deploy/wfp/tests/ocv-install-test.sh": _CI,
