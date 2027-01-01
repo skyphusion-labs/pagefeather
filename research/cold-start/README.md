@@ -72,7 +72,7 @@ Each one is explained in its own section.
 6. Sites are throwaway sites on `workers.dev`. They are removed by exact name. The account lists are compared before and after.
 7. Each number is a median with its sample count, the middle half and the worst value. Each result says what it cannot show. 36 samples are too few for a firm 95th percentile.
 8. No other build, test or agent runs on the client machine during a timed run. No other load run uses the same Cloudflare account during a hosted run. If one starts, stop. That cell is void.
-9. A three-sample pilot sizes the run. Its numbers are thrown away.
+9. A three-sample trial checks the tools first. A pilot then sizes the run. The numbers of both are thrown away.
 10. A cell that is not finished when its time slot ends is thrown away. Finished cells are kept. A page and kind is never split across slots.
 11. Every sample, cold or warm, opens a new connection. If not, connection setup looks like a cost of a cold page.
 12. Each cell reports how many samples joined to Cloudflare's log. An earlier run with `wrangler tail` joined 121 of 180. Samples that do not join stay in the client times. Under 90% joined, the cell has no split.
@@ -114,7 +114,7 @@ Method corrections for a new isolate:
 
 **Control.** The same pages warm, and a second, unchanged copy of the site with the same sample size. The two copies alternate.
 
-**Size.** At 36 cold samples, one copy of all four cells needs 504 uploads (14 pages x 36). Two copies need 1,008. The quiet samples add 2.1 hours of waiting per copy. The pilot, the start-only samples and a larger cold number add to this. So the experiment runs one cell at a time. Cell 1 needs 216 uploads for both copies. Both copies of a page run in the same slot, so a change between slots cannot look like a difference between copies.
+**Size.** At 36 cold samples, one copy of all four cells needs 504 uploads (14 pages x 36). Two copies need 1,008. The quiet samples add 2.1 hours of waiting per copy. The pilot, the start-only samples and a larger cold number add to this. So the experiment runs one cell at a time. Cell 1 needs 216 uploads for both copies, and 72 more for the start-only page. Both copies of a page run in the same slot, so a change between slots cannot look like a difference between copies.
 
 **How the gap is split.**
 
@@ -144,11 +144,36 @@ Checks on the split:
 
 **Testing the hypothesis.** The parts do not separate PHP start from script loading. Both are mostly CPU, and no timer separates them. `bootPh` does not solve this. It is the wall time between I/O points (`runtime/boot-phases.mjs`), so it leaves out most CPU, on both approaches. In the earlier `rc1212` b11 set its median total is 202 ms, all of it in the `init` phase, where the first pack fetches happen, and WebAssembly start reads 0. So `bootPh` is a lower limit. A share over 15% can reject the hypothesis. A share under 15% cannot confirm it.
 
-**Decided.** To test the 15%, there is one more kind of sample: a cold request that starts PHP and runs no WordPress, with its client time and Cloudflare's CPU. It gets 36 samples per approach. It is a new isolate each time, and it is reported beside the split.
+**Decided.** To test the 15%, there is one more kind of sample: a cold request that starts PHP and runs no WordPress, with its client time and Cloudflare's CPU. It gets 36 samples per copy for each approach. It is a new isolate each time, and it is reported beside the split.
 
 On b-dosql the object's clock also moves only at I/O, such as a pack fetch. A cold request's start and PHP times hold the fetch waits and leave out most CPU. The pack wait timer still works there, because a fetch moves the clock.
 
-**Tools to write first.** `tests/load/attrib.py` joins Cloudflare's CPU time for approach A. It does not read Cloudflare's wall time, and it has no CPU for b-dosql. Both are written in this folder and tested offline before the run.
+**Tools.** They are in this folder and are tested offline. They have not run on a hosted site yet, so a three-sample trial comes first (rule 9). Split the trial too: it shows if the join to Cloudflare's log works. A trial never passes.
+
+| File | What it does |
+| --- | --- |
+| `entry-b.mjs`, `entry-a.mjs`, `wrap.mjs` | The product's own entry with each invocation marked: which upload answered (the nonce), and the request number in its isolate. They add one header and one log line to a request that carries `x-perf-id`, and nothing to other requests |
+| `runner.mjs config` | Copies a rendered deploy config and points `main` at the test entry. Files only |
+| `runner.mjs plan` | Prints the uploads, samples and waiting time of a cell |
+| `runner.mjs run` | Takes the samples of one page, both copies and all kinds, in one slot. It works on sites that exist, and it creates and deletes none |
+| `split.py logs` | Exports Cloudflare's CPU and wall time and a few log lines of each request. It keeps no URL, header or other text |
+| `split.py split` | Joins, splits and checks one page by the rules below |
+| `split.py pilot` | Sets the cold number from the pilot |
+
+How the tools apply the rules, fixed before any result:
+
+- A new nonce is a new value of the secret `COLD_NONCE`. Cloudflare makes a new version of the same code for it, so there is no rebuild. The runner asks for the sampled page until the new nonce answers. On b-dosql the object must carry it, because PHP runs there. The outer Worker can still be the version before, which has the same code. Until the new nonce answers, a failed answer only means wait, and it stays in the data.
+- A new-isolate sample is also the first request that its PHP isolate got. On b-dosql the outer Worker can be older than that by some requests. `outerWarm` counts those samples.
+- A warm sample has `boot` 0, and on b-dosql the same isolate as the request before it.
+- A request that Cloudflare or the gateway retried is not a sample, because its time holds two attempts. It stays in the data and in the counts, and the runner makes a new cold start for the sample. If only the log shows the second run, the split leaves that sample out, and the page cannot pass. Resets that a retry hid are counted from the log.
+- The run stops, and the cell is thrown away, after 5 failed requests in a row, after 3 tries for one cold sample, when a new version does not answer within 330 s, when the old version still answers after that time, when a site does not stay warm, when the client's load average is 8 or more, at the end of the time slot, when an answer carries no proof, or when the settings changed during the run.
+- The run file lists the settings read back from the deployed version. The list holds the plain variables, the placement, the limits, the names of the bindings and the compatibility date. Both copies must have the same ones, apart from a copy's own site name. A text value is compared in full, but, apart from the location, it is listed only as set.
+- Each copy must pass the 80% rule on its own, against its own warm samples. The cold and the warm noise limits must hold too.
+- The difference between two medians is the gap divided by the smaller one. The table below uses the same definition.
+- The start-only page is `/wp-content/index.php`. It is a PHP file with only a comment, so PHP starts through the normal path and WordPress does not load. The answer must be empty. It runs once per approach, in cells 1 and 2, with 36 samples on each copy.
+- The WooCommerce page is `admin.php?page=wc-admin`, with the setup wizard already skipped.
+
+`tests/` holds the offline tests. The bundle test needs `npm ci` in `deploy/tools`.
 
 **Noise limit.** The medians of the two unchanged copies differ by 10% or less, for each page and kind.
 
