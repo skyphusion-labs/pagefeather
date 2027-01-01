@@ -77,11 +77,43 @@ site_name_matches() {
 # sites/<NAME>.tfvars in the clone that deployed it, or the same values from
 # the state's outputs (deploy/terraform only: account_id, name, variant,
 # location, and media from media_bucket). Prints the path to use.
+# Each output is read on its own, and the file is written only when every read
+# has an answer (#5255). A read that fails stops, with Terraform's message.
+# account_id, name, variant and location must have a value. A state with no
+# media_bucket output, or an empty one, is a site with no media bucket.
 site_vars() {
-  local dir=$1 out=$2
+  local dir=$1 out=$2 key value rc media=false
+  local account_id="" name="" variant="" location=""
   if [ -f "$dir/sites/$NAME.tfvars" ]; then echo "$dir/sites/$NAME.tfvars"; return 0; fi
-  _site_out() { (cd "$dir" && terraform workspace select "$NAME" >/dev/null && terraform output -raw "$1"); }
-  printf 'account_id = "%s"\nname = "%s"\nvariant = "%s"\nlocation = "%s"\nmedia = %s\n' \
-    "$(_site_out account_id)" "$(_site_out name)" "$(_site_out variant)" "$(_site_out location)" "$( [ -n "$(_site_out media_bucket)" ] && echo true || echo false)" > "$out"
+  rm -f "$out" "$out.err"
+  for key in account_id name variant location media_bucket; do
+    rc=0
+    value=$( { cd "$dir" && terraform workspace select "$NAME" >/dev/null && terraform output -no-color -raw "$key"; } 2> "$out.err" ) || rc=$?
+    if [ "$rc" != 0 ]; then
+      # "not found" is Terraform's answer for an output that the state does not have, or that is null.
+      if ! grep -qF "Output \"$key\" not found" "$out.err"; then
+        cat "$out.err" >&2
+        echo "could not read the output $key from the Terraform state of $NAME in $dir: no variables file was written" >&2
+        rm -f "$out.err"
+        return 1
+      fi
+      value=""
+    fi
+    if [ "$key" = media_bucket ]; then
+      [ -z "$value" ] || media=true
+    elif [ -z "$value" ]; then
+      echo "the Terraform state of $NAME in $dir has no value for the output $key: no variables file was written" >&2
+      rm -f "$out.err"
+      return 1
+    else
+      printf -v "$key" '%s' "$value"
+    fi
+  done
+  rm -f "$out.err"
+  if ! printf 'account_id = "%s"\nname = "%s"\nvariant = "%s"\nlocation = "%s"\nmedia = %s\n' \
+    "$account_id" "$name" "$variant" "$location" "$media" > "$out"; then
+    rm -f "$out"
+    return 1
+  fi
   echo "$out"
 }

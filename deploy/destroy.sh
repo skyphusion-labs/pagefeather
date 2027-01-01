@@ -94,7 +94,7 @@ if [ -n "$ST_MISSING" ]; then
   exit $?
 fi
 site_name_matches "$TF"
-VARS=$(site_vars "$TF" "$W/site.tfvars")
+VARS=$(site_vars "$TF" "$W/site.tfvars") || { echo "destroy: no variables for $NAME. Nothing was deleted." >&2; exit 1; }
 tfs() { (cd "$TF" && terraform workspace select "$NAME" >/dev/null && terraform "$@"); }
 VARIANT=$(tfs output -raw variant)
 echo "destroy: $NAME (variant $VARIANT, account $ACCOUNT_ID), variables from $VARS"
