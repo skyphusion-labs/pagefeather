@@ -2700,6 +2700,26 @@ for (const mode of ['plain', 'd1']) {
 		assert.deepEqual([real(o), listed(o, 't')], [['id', 'n'], ['id', 'n']]);
 		assert.equal(o.d.prepare('SELECT n FROM t').get().n, 7);
 		o.close();
+		// A new name, also one in another letter case: the reverse statement, and the column keeps its values and its key.
+		const text = readFileSync(here('../../docs/guide/limits.md'), 'utf8');
+		for (const [change, back, answer] of [
+			['CHANGE n m int', 'CHANGE m n int', /no such column: m/],
+			['CHANGE n N int', 'CHANGE N n int', /^ok$/],
+			['ADD COLUMN w int, CHANGE n m int', 'DROP COLUMN w, CHANGE m n int', /no such column: m/],
+		]) {
+			o = await needed(mode, ['CREATE TABLE t (id int PRIMARY KEY, n int, KEY k (n))', 'INSERT INTO t VALUES (1, 7)']);
+			const stopChange = faulty(o, refuse(/^DROP TABLE [`"]t[`"]/));
+			assert.notEqual(await plainRun(o, `ALTER TABLE t ${change}`), 'ok', change);
+			stopChange();
+			assert.deepEqual(real(o), ['id', 'n'], change);
+			assert.notDeepEqual(listed(o, 't'), ['id', 'n'], change);
+			assert.match(await plainRun(o, `ALTER TABLE t ${back}`), answer, back);
+			assert.deepEqual([real(o), listed(o, 't')], [['id', 'n'], ['id', 'n']], back);
+			assert.equal(o.d.prepare('SELECT n FROM t').get().n, 7);
+			assert.equal(o.d.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'index' AND tbl_name = 't' AND sql LIKE '%`n`%'").get().c, 1, back);
+			o.close();
+		}
+		for (const statement of ['ALTER TABLE t CHANGE m n int', 'ALTER TABLE t DROP COLUMN w, CHANGE m n int']) assert.ok(text.includes(`\`${statement}\``), statement);
 		for (const statement of ['ALTER TABLE t RENAME TO t2', 'RENAME TABLE t TO t2']) {
 			o = await stopped(statement, /^ALTER TABLE [`"]t[`"] RENAME/);
 			assert.match(await plainRun(o, 'ALTER TABLE t2 RENAME TO t'), /no such table/);
