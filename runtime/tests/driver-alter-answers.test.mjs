@@ -760,6 +760,20 @@ for (const mode of ['list', 'plain']) {
 		assert.deepEqual(a[1].map(row), ['1 2 3']);
 	});
 
+	test(`#5289: the error numbers of a column of a foreign key and of CHANGE to a name that is taken (${mode})`, { skip, timeout: 120000 }, async () => {
+		for (const [action, answer] of [
+			['DROP COLUMN v', /1829 Cannot drop column 'v': needed in a foreign key constraint 'f' of table 't'/],
+			['CHANGE id v int', /1060 Duplicate column name 'v'/],
+			['CHANGE id v int, CHANGE v id int', /1235 .*a later part of the statement renames or drops/],
+		]) {
+			const o = await checked(mode, ['CREATE TABLE p (id int PRIMARY KEY, v int UNIQUE)', 'CREATE TABLE t (d int, CONSTRAINT f FOREIGN KEY (d) REFERENCES p (v))', 'CREATE TABLE u (a int)']);
+			const before = dump(o);
+			const [got] = await run(mode, o, [`ALTER TABLE p ${action}`]);
+			assert.match(String(got), answer, action);
+			assert.deepEqual(dump(o), before, action);
+		}
+	});
+
 	test(`a key and a CHECK of one name are two things, and a foreign key is not an index (${mode})`, { skip, timeout: 120000 }, async () => {
 		const table = `${base}, KEY ch (b), CONSTRAINT ch CHECK (b > 0))`;
 		let o = await made(table);

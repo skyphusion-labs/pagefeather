@@ -472,6 +472,9 @@ const NOT_THERE = /1824 Failed to open the referenced table 'nop'/;
 const SWAP = /1235 .*CHANGE to the name of a column that a later part of the statement renames or drops/;
 const onXandY = (statement) => [['CREATE TABLE c (x int, y int)', 'INSERT INTO c VALUES (1, 2)'], `ALTER TABLE c ${statement}`];
 // name => [setup, statement, answer]
+const TWO_KEY = ['CREATE TABLE p (a int NOT NULL, b int NOT NULL, PRIMARY KEY (a, b))', 'CREATE TABLE c (x int, y int, CONSTRAINT f FOREIGN KEY (x, y) REFERENCES p (a, b))'];
+const SELF_KEY = ['CREATE TABLE p (id int NOT NULL, up int, PRIMARY KEY (id), KEY u (up), CONSTRAINT f FOREIGN KEY (up) REFERENCES p (id))'];
+const NUMBER_PARENT = (type, value, key) => [`CREATE TABLE p (k varchar(30) NOT NULL, PRIMARY KEY (k))`, `INSERT INTO p VALUES ('${key}')`, `CREATE TABLE c (n int, x ${type})`, `INSERT INTO c VALUES (1, ${value})`];
 const REFUSED_5289 = {
 	'a parent table that is not there': [NO_PARENT, 'ALTER TABLE c ADD FOREIGN KEY (x) REFERENCES nop (id)', NOT_THERE],
 	'a parent table that is not there, no rows': [NO_PARENT.slice(0, 1), 'ALTER TABLE c ADD FOREIGN KEY (x) REFERENCES nop (id)', NOT_THERE],
@@ -495,9 +498,24 @@ const REFUSED_5289 = {
 	'a swap with RENAME COLUMN of the column of a key': [KEYED, 'ALTER TABLE c RENAME COLUMN x TO y, RENAME COLUMN y TO x', /1235 /],
 	'CHANGE to a name that stays': [...onXandY('CHANGE x y int'), /1060 Duplicate column name 'y'/],
 	'two CHANGE to one name': [...onXandY('CHANGE x z int, CHANGE y z int'), /1060 Duplicate column name 'z'/],
+	'DROP of the parent column with foreign_key_checks = 0': [[...ON_V, 'SET foreign_key_checks = 0'], 'ALTER TABLE p DROP COLUMN v', drops(1829, 'v', " of table 'c'")],
+	'DROP of a column of a key of two': [TWO_KEY, 'ALTER TABLE c DROP COLUMN y', drops(1828, 'y')],
+	'DROP of a parent column of a key of two': [TWO_KEY, 'ALTER TABLE p DROP COLUMN b', drops(1829, 'b', " of table 'c'")],
+	'AUTO_INCREMENT on a column of a key of two': [TWO_KEY, 'ALTER TABLE c MODIFY y int NOT NULL AUTO_INCREMENT PRIMARY KEY', /1832 Cannot change column 'y'/],
+	'DROP of the column of a key to the table itself': [SELF_KEY, 'ALTER TABLE p DROP COLUMN up', drops(1828, 'up')],
+	'DROP of the column that the table itself points to': [SELF_KEY, 'ALTER TABLE p DROP COLUMN id', drops(1829, 'id', " of table 'p'")],
+	'AUTO_INCREMENT on the column of a key to the table itself': [SELF_KEY, 'ALTER TABLE p MODIFY up int NOT NULL AUTO_INCREMENT', /1832 Cannot change column 'up'/],
+	'DROP of a key column after RENAME TABLE of the child': [[...KEYED, 'RENAME TABLE c TO d'], 'ALTER TABLE d DROP COLUMN x', drops(1828, 'x')],
+	'DROP of the parent column after RENAME TABLE': [[...ON_V, 'RENAME TABLE p TO q'], 'ALTER TABLE q DROP COLUMN v', drops(1829, 'v', " of table 'c'")],
+	'DROP of a key column after RENAME COLUMN': [[...KEYED, 'ALTER TABLE c RENAME COLUMN x TO z'], 'ALTER TABLE c DROP COLUMN z', drops(1828, 'z')],
+	'a large number to an integer type, under a text parent with no such value': [NUMBER_PARENT('double', '1e18', '1.0e+18'), TO_BIGINT, /1452 Cannot add or update a child row/],
 	'a number column to an integer type, under a text parent with no such value': [TEXT_PARENT('varchar(20)', '1.0'), TO_BIGINT, /1452 Cannot add or update a child row/],
 };
 const TAKEN_5289 = {
+	'a decimal column to an integer type, under a text parent': [NUMBER_PARENT('decimal(10,2)', '1.00', '1'), TO_BIGINT],
+	'a float column to an integer type, under a text parent': [NUMBER_PARENT('float', '1.0', '1'), TO_BIGINT],
+	'a large number to an integer type, under a text parent': [NUMBER_PARENT('double', '1e18', '1000000000000000000'), TO_BIGINT],
+	'AUTO_INCREMENT on a key column with foreign_key_checks = 0': [[...P, C, 'SET foreign_key_checks = 0'], AI],
 	'a number column to an integer type, under a text parent with the value': [TEXT_PARENT('varchar(20)', '1'), TO_BIGINT],
 	'a number column to an integer type, under an ENUM parent with the value': [TEXT_PARENT("enum('1','1.0')", '1'), TO_BIGINT],
 	'a number column to an integer type, under an integer parent': [TEXT_PARENT('int', '1'), TO_BIGINT],
@@ -541,3 +559,16 @@ test('#5289 bunny: taken with foreign_key_checks = 0: a key to a table that is n
 	const answer = (await run(o, ['SET foreign_key_checks = 0', 'ALTER TABLE c ADD FOREIGN KEY (x) REFERENCES nop (id)'])).at(-1);
 	assert.equal(typeof answer, 'object', answer);
 });
+
+for (const [name, [table, action]] of Object.entries({
+	'an empty table': [['CREATE TABLE c (x int)'], 'ADD FOREIGN KEY (x) REFERENCES nop (id)'],
+	'a new column': [NO_PARENT, 'ADD COLUMN y int, ADD FOREIGN KEY (y) REFERENCES nop (id)'],
+})) {
+	test(`#5289 d1: with foreign_key_checks = 0 a key to a table that is not there fails and stays in the record: ${name}`, { skip }, async () => {
+		const o = openObject('d1');
+		for (const a of await run(o, table)) assert.equal(typeof a, 'object', a);
+		const answer = (await run(o, ['SET foreign_key_checks = 0', `ALTER TABLE c ${action}`])).at(-1);
+		assert.match(String(answer), /no such table/);
+		assert.equal(o.d.prepare("SELECT COUNT(*) AS n FROM _wp_sqlite_mysql_information_schema_key_column_usage WHERE referenced_table_name = 'nop'").get().n, 1);
+	});
+}
