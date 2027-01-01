@@ -71,6 +71,7 @@ ok "a well formed exported pair passes the check with no read of the shared stac
 # #5257: hostnames compare in one form.
 ok "the covered hostname in another letter case and with a last dot: passed" "$([ "$(gate "${OUT_ON/shop.example.com/Shop.Example.COM.}" shop.example.com)" = "$AUD myteam 0" ] && echo 1 || echo 0)"
 ok "the site hostname in another letter case: passed" "$([ "$(gate "$OUT_ON" SHOP.example.com)" = "$AUD myteam 0" ] && echo 1 || echo 0)"
+ok "a last dot on the site hostname: passed" "$([ "$(gate "$OUT_ON" shop.example.com.)" = "$AUD myteam 0" ] && echo 1 || echo 0)"
 for h in 'shop.example.com/x' 'shop example.com' 'shop..example.com' 'shop.example.com..'; do
   got=$(gate "${OUT_ON/shop.example.com/$h}" shop.example.com); ok "a covered hostname that is not a hostname ($h): refused" "$([ "${got##* }" = 2 ] && echo 1 || echo 0)"
 done
