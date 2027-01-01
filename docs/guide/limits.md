@@ -955,7 +955,7 @@ WordPress reads the record of a column before it writes to it.
 
 - A unique key with a prefix length, such as `UNIQUE KEY (v(3))`, compares the whole value. Two values that have only the first three characters in common are both taken. MySQL refuses the second one.
 - A key over a new column that has a `DEFAULT (...)` expression is not read first. If the rows break it, the statement fails and the key can stay listed with no index.
-- A table can have such a listed key, unique or primary, from a change that failed before this repair. An `ALTER TABLE` that rebuilds the table answers error 1062 until you remove the rows that repeat, or drop the key in that statement. `RENAME TO` and `RENAME INDEX` do not read the rows first: they can fail with error 1105 after they wrote something. Remove the rows that repeat, or drop the key, before a rename.
+- A table can have such a listed key, unique or primary, from a change that failed before this repair. An `ALTER TABLE` that rebuilds the table answers error 1062 until you remove the rows that repeat, or drop the key in that statement. `RENAME TO` and `RENAME INDEX` do not read the rows first: they can fail with error 1105 after they wrote something. Remove the rows that repeat, or drop the key, before a rename. When such a primary key has a column with `NULL`, an `ALTER TABLE` that keeps the column `NOT NULL` answers error 1138, also one that drops the key.
 
 ## A lost write on the built-in database is a whole request (#3177)
 

@@ -250,3 +250,22 @@ for (const [name, setup] of [
 		for (const a of await run(o, 'plain', [...setup, 'ALTER TABLE t ADD later int', 'ALTER TABLE t MODIFY later bigint'])) assert.equal(typeof a, 'object', a);
 	});
 }
+
+for (const actions of ['DROP PRIMARY KEY', 'DROP PRIMARY KEY, ADD later int']) {
+	test(`#5253 plain: a primary key that was left out over a NULL is not dropped before the row goes: ${actions}`, { skip }, async () => {
+		const o = await left('(1, 1), (NULL, 2)');
+		const before = snapshot(o);
+		const [answer] = await run(o, 'plain', [`ALTER TABLE t ${actions}`]);
+		assert.match(String(answer), /1138 Invalid use of NULL/, JSON.stringify(answer));
+		assert.deepEqual(snapshot(o), before);
+		for (const a of await run(o, 'plain', ['DELETE FROM t WHERE v = 2', `ALTER TABLE t ${actions}`])) assert.equal(typeof a, 'object', a);
+		assert.equal(o.d.prepare("SELECT COUNT(*) AS n FROM pragma_table_info('t') WHERE name = 'later'").get().n, actions.includes('later') ? 1 : 0);
+	});
+}
+for (const actions of ['DROP PRIMARY KEY, MODIFY id int NULL', 'DROP PRIMARY KEY, DROP COLUMN id']) {
+	test(`#5253 plain: a primary key that was left out over a NULL: ${actions}`, { skip }, async () => {
+		const o = await left('(1, 1), (NULL, 2)');
+		const [answer] = await run(o, 'plain', [`ALTER TABLE t ${actions}`]);
+		assert.equal(typeof answer, 'object', String(answer));
+	});
+}

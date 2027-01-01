@@ -152,11 +152,26 @@ HELPERS = r"""	/** CREATE UNIQUE INDEX: error 1062 before the first write. pagef
 			throw $this->new_driver_exception( "SQLSTATE[42000]: Syntax error or access violation: 1072 $message", '42000', null, array( '42000', 1072, $message ) );
 		}
 
-		$missing = $primary && $old_key && ! $this->pf_has_primary_index( $table, $old_key );
+		$missing = $old_key && ! $this->pf_has_primary_index( $table, $old_key );
+		// Such a column stays NOT NULL in the catalog also when the key goes, until the statement gives it a definition.
+		$filled = $primary;
+		foreach ( $missing ? $after : array() as $lower => $column ) {
+			$old = null === $column['old'] ? null : strtolower( $column['old'] );
+			if ( null === $old || ! in_array( $old, $old_key, true ) ) {
+				continue;
+			}
+			$not_null = ! isset( $defined[ $old ] );
+			foreach ( $not_null ? array() : $defined[ $old ]->get_descendant_nodes( 'columnAttribute' ) as $attribute ) {
+				$not_null = $not_null || ( $attribute->has_child_token( WP_MySQL_Lexer::NOT_SYMBOL ) && $attribute->has_child_node( 'nullLiteral' ) );
+			}
+			if ( $not_null ) {
+				$filled[ $lower ] = $column;
+			}
+		}
 
-		// A column that goes into the primary key must hold no NULL. One that gets AUTO_INCREMENT is pagefeather#5289.
+		// A column that goes into the primary key, or stays NOT NULL from one that was left out, must hold no NULL. One that gets AUTO_INCREMENT is pagefeather#5289.
 		$nullable = null;
-		foreach ( $primary as $column ) {
+		foreach ( $filled as $column ) {
 			$old = null === $column['old'] ? null : strtolower( $column['old'] );
 			if ( null === $old || $column['auto'] || ( ! $missing && in_array( $old, $old_key, true ) ) || ! in_array( $old, $real, true ) ) {
 				continue;
