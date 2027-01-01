@@ -1521,13 +1521,15 @@ keep_settings() {
   fi
   eval "$m"
 }
-# access_live_check <user script>: site.sh up over an existing site. Refuses (2) to take the Access token check from the live
-# Worker without DROP_SETTINGS. 404 is a Worker not made yet. The bindings hold setting values: they go by stdin, never printed.
+# access_live_check <user script>: site.sh up. Refuses (2) to take the Access token check from the live Worker without
+# DROP_SETTINGS. Only a 404 with the code for "script not found" is a Worker not made yet (#5291). The bindings hold setting
+# values: they go by stdin, never printed.
 access_live_check() {
   local out code
   out=$(api GET "/workers/dispatch/namespaces/$NAMESPACE/scripts/$1/bindings") || out=000
   code=${out##*$'\n'}
-  [ "$code" != 404 ] || return 0
+  [[ $code =~ ^[0-9]{3}$ ]] || code=000
+  if [ "$code" = 404 ] && printf '%s' "${out%$'\n'*}" | python3 -I "$WFP/site_settings.py" script-absent; then return 0; fi
   [ "$code" = 200 ] || { echo "the live bindings of $1 cannot be read (HTTP $code), so a removed Access check cannot be ruled out; refused" >&2; return 2; }
   printf '%s' "${out%$'\n'*}" | python3 -I "$WFP/site_settings.py" accesscheck || return 2
 }

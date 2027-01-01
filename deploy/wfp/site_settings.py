@@ -35,6 +35,7 @@ NEVER recorded: it stays on only when a run asks again, and a record that holds 
                                                       whose drop sets http_allow_mode=unset);
                                                       what it did (stderr);
                                                       exit 5 when a recorded secret is missing
+    site_settings.py script-absent < reply.json    0 when a 404 says the Worker does not exist
     site_settings.py accesscheck < bindings.json    the Access part of dropcheck (site.sh up)
     site_settings.py dropcheck <user config> <bindings.json> <secrets.json>
                                                       exit 6 when the live script binds a setting
@@ -476,7 +477,7 @@ def accesscheck(stream, env=os.environ):
     drop = drop_list(env)
     try:
         live = json.load(stream)
-        live = live.get("result") if isinstance(live, dict) else live
+        live = live.get("result") if isinstance(live, dict) and live.get("success") is True else None
     except ValueError:
         live = None
     if not isinstance(live, list):
@@ -484,6 +485,15 @@ def accesscheck(stream, env=os.environ):
         return 6
     plain = {b.get("name") for b in live if isinstance(b, dict) and b.get("type") == "plain_text"}
     return 6 if access_refused(plain, {k for k in ACCESS if env.get(k)}, drop) else 0
+
+
+def script_absent(stream):
+    """0 when the reply of a 404 carries the code for a Worker that does not exist (10007)."""
+    try:
+        errors = json.load(stream).get("errors")
+    except (ValueError, AttributeError):
+        return 1
+    return 0 if isinstance(errors, list) and any(isinstance(e, dict) and e.get("code") == 10007 for e in errors) else 1
 
 
 def dropcheck(conf_path, bindings_path, secrets_path, env=os.environ):
@@ -542,6 +552,8 @@ def main(argv):
         return 0
     if cmd == "merge":
         return merge(json.load(open(argv[2])))
+    if cmd == "script-absent":
+        return script_absent(sys.stdin)
     if cmd == "accesscheck":
         return accesscheck(sys.stdin)
     if cmd == "dropcheck":

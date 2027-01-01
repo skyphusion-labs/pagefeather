@@ -64,7 +64,13 @@ class H(http.server.BaseHTTPRequestHandler):
         if p.startswith("/workers/dispatch/namespaces/wp-wfp/scripts/") and p.endswith("/bindings"):
             # #558: the live bindings of the user Worker (state "bindings", default none).
             n = p.split("/")[-2][5:]
-            return self.send(s.get("bindings_status", 200), {"success": True, "result": sites.get(n, {}).get("bindings", [])})
+            # #5291: "bindings_status" with "bindings_error" (the API code), "bindings_success" and "bindings_raw" force an answer.
+            code = s.get("bindings_status", 200)
+            if "bindings_raw" in s:
+                return self.send(code, s["bindings_raw"], "text/plain")
+            if code != 200:
+                return self.send(code, {"success": False, "errors": [{"code": s.get("bindings_error", 10007)}]})
+            return self.send(code, {"success": s.get("bindings_success", True), "result": sites.get(n, {}).get("bindings", [])})
         if p.startswith("/workers/dispatch/namespaces/wp-wfp/scripts/"):
             n = p.rsplit("/", 1)[1][5:]
             if sites.get(n, {}).get("script"):
