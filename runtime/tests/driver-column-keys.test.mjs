@@ -571,3 +571,132 @@ for (const mode of ['list', 'plain', 'native']) {
 		assert.deepEqual([rows, tables.map((r) => r[0])], [[], ['g', 't']]);
 	});
 }
+
+// pagefeather#5302: a key that names its column in another letter case. The names are those of the column definition,
+// as MySQL 8.4 shows them.
+const CASED = 'CREATE TABLE a (id int NOT NULL AUTO_INCREMENT, UserId int, Name varchar(50), Body text, PRIMARY KEY (ID), KEY user_id (userid), UNIQUE KEY u (USERID), KEY (userid), UNIQUE (USERID, name), FULLTEXT KEY f (body), KEY p (NAME(10), userID DESC))';
+const KEYS_OF = (t) => [
+	`SELECT index_name, seq_in_index, column_name FROM information_schema.statistics WHERE table_name = '${t}' ORDER BY index_name, seq_in_index`,
+	`SELECT constraint_name, column_name FROM information_schema.key_column_usage WHERE table_name = '${t}' ORDER BY constraint_name, ordinal_position`,
+	`SHOW CREATE TABLE ${t}`,
+];
+const parts = (rows) => rows.map((r) => r.join(' '));
+
+for (const mode of ['list', 'plain']) {
+	test(`a key in CREATE TABLE finds its column in any letter case (${mode})`, { skip }, async () => {
+		const a = await run(mode, [CASED, ...KEYS_OF('a'), 'SHOW INDEX FROM a', "INSERT INTO a (UserId, Name) VALUES (1, 'x')", "INSERT INTO a (UserId, Name) VALUES (1, 'y')", 'SELECT id FROM a']);
+		ok(a.slice(0, 6));
+		assert.deepEqual(parts(a[1]), ['f 1 Body', 'p 1 Name', 'p 2 UserId', 'PRIMARY 1 id', 'u 1 UserId', 'user_id 1 UserId', 'UserId 1 UserId', 'UserId_2 1 UserId', 'UserId_2 2 Name']);
+		assert.deepEqual(parts(a[2]), ['PRIMARY id', 'u UserId', 'UserId_2 UserId', 'UserId_2 Name']);
+		for (const key of ['PRIMARY KEY (`id`)', 'KEY `user_id` (`UserId`)', 'UNIQUE KEY `u` (`UserId`)', 'KEY `UserId` (`UserId`)', 'UNIQUE KEY `UserId_2` (`UserId`, `Name`)', 'FULLTEXT KEY `f` (`Body`)', 'KEY `p` (`Name`(10), `UserId` DESC)']) {
+			assert.ok(a[3][0][1].includes(key), key + ' in ' + a[3][0][1]);
+		}
+		assert.deepEqual([...new Set(a[4].map((r) => r[4]))].sort(), ['Body', 'Name', 'UserId', 'id']);
+		assert.match(a[6], DUPLICATE, 'the unique key holds');
+		assert.deepEqual(a[7], [['1']]);
+	});
+
+	test(`CREATE INDEX and ADD KEY find the column in any letter case (${mode})`, { skip }, async () => {
+		const a = await run(mode, [
+			'CREATE TABLE b (id int NOT NULL, UserId int, Body text)',
+			'CREATE INDEX c1 ON b (userid)', 'ALTER TABLE b ADD KEY (USERID)', 'ALTER TABLE b ADD UNIQUE KEY c3 (userid)',
+			'ALTER TABLE b ADD FULLTEXT KEY c4 (BODY)', 'ALTER TABLE b ADD PRIMARY KEY (Id)', 'ALTER TABLE b ADD CONSTRAINT c5 UNIQUE (userid)',
+			...KEYS_OF('b'), 'ALTER TABLE b MODIFY UserId bigint', 'INSERT INTO b (id, UserId) VALUES (1, 5)', 'INSERT INTO b (id, UserId) VALUES (2, 5)',
+		]);
+		ok(a.slice(0, 11));
+		assert.deepEqual(parts(a[7]), ['c1 1 UserId', 'c3 1 UserId', 'c4 1 Body', 'c5 1 UserId', 'PRIMARY 1 id', 'UserId 1 UserId']);
+		assert.deepEqual(parts(a[8]), ['c3 UserId', 'c5 UserId', 'PRIMARY id']);
+		assert.match(a[12], DUPLICATE);
+	});
+
+	test(`a key with a column of the same ALTER TABLE, in either order (${mode})`, { skip }, async () => {
+		for (const change of [
+			'ALTER TABLE c ADD COLUMN n int, ADD KEY k (N)',
+			'ALTER TABLE c ADD KEY k (N), ADD COLUMN n int',
+			'ALTER TABLE c ADD KEY k (n), ADD COLUMN n int',
+			'ALTER TABLE c ADD (n int, KEY k (N))',
+			'ALTER TABLE c ADD KEY k (N), ADD (n int)',
+			'ALTER TABLE c ADD UNIQUE KEY k (N), ADD COLUMN n int',
+		]) {
+			const a = await run(mode, ['CREATE TABLE c (id int NOT NULL PRIMARY KEY)', change, ...KEYS_OF('c'), 'ALTER TABLE c ADD COLUMN z int']);
+			ok(a);
+			assert.deepEqual(parts(a[2]), ['k 1 n', 'PRIMARY 1 id'], change);
+		}
+		const a = await run(mode, ['CREATE TABLE c (id int NOT NULL)', 'ALTER TABLE c ADD PRIMARY KEY (ID, N), ADD COLUMN n int NOT NULL DEFAULT 0', ...KEYS_OF('c')]);
+		ok(a);
+		assert.deepEqual(parts(a[2]), ['PRIMARY 1 id', 'PRIMARY 2 n']);
+		// A key before the column that it names, next to a key for a column that is there: the default names of MySQL.
+		const b = await run(mode, ['CREATE TABLE c (id int NOT NULL)', 'ALTER TABLE c ADD KEY (N), ADD KEY (ID), ADD COLUMN n int', ...KEYS_OF('c')]);
+		assert.deepEqual(parts(b[2]), ['id 1 id', 'n 1 n']);
+	});
+
+	test(`one column two times in one key, in two letter cases (${mode})`, { skip }, async () => {
+		for (const [create, name] of [['CREATE TABLE d (a int, KEY k (a, A))', 'A'], ['CREATE TABLE d (a int, KEY k (A, a))', 'a']]) {
+			assert.match((await run(mode, [create]))[0], new RegExp(`1060 Duplicate column name '${name}'`), create);
+		}
+		const a = await run(mode, ['CREATE TABLE d (a int)', 'ALTER TABLE d ADD UNIQUE KEY k (a, A)', ...KEYS_OF('d')]);
+		assert.match(a[1], /1060 Duplicate column name 'A'/);
+		assert.deepEqual(a[2], []);
+	});
+
+	test(`a key that names no column is still refused (${mode})`, { skip }, async () => {
+		const a = await run(mode, ['CREATE TABLE d (a int, KEY k (B))', 'CREATE TABLE d (a int)', 'ALTER TABLE d ADD KEY k (B), ADD COLUMN c int']);
+		assert.match(a[0], /1072 Key column 'B' doesn't exist/);
+		assert.match(a[2], /1072 Key column 'B' doesn't exist/);
+	});
+
+	test(`the row checks read the column when the letter case differs (${mode})`, { skip }, async () => {
+		// A primary key that becomes an index of its own: the rows are read before the first write (pagefeather#5249).
+		const a = await run(mode, ['CREATE TABLE p (a int NOT NULL, b int NOT NULL)', 'INSERT INTO p VALUES (1, 1), (1, 2)',
+			'ALTER TABLE p ADD n int NOT NULL AUTO_INCREMENT UNIQUE, ADD PRIMARY KEY (A)', 'SELECT a, b FROM p', ...KEYS_OF('p')]);
+		assert.match(a[2], ER_1062);
+		assert.deepEqual(a[3], [['1', '1'], ['1', '2']]);
+		assert.deepEqual(a[4], []);
+		const b = await run(mode, ['CREATE TABLE p (a int NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (A), UNIQUE KEY n (N))', 'INSERT INTO p (a) VALUES (1)', 'INSERT INTO p (a) VALUES (1)', 'SELECT a, n FROM p']);
+		assert.match(b[2], DUPLICATE, 'the primary key holds');
+		assert.deepEqual(b[3], [['1', '1']]);
+		// Every other key: the answer, the rows and the record are those of the exact name.
+		const plain = (text) => String(text).replace(/_wp_sqlite_tmp_e_\w+/, 'tmp').toLowerCase();
+		for (const [written, exact] of [
+			['ALTER TABLE e ADD PRIMARY KEY (ID)', 'ALTER TABLE e ADD PRIMARY KEY (id)'],
+			['ALTER TABLE e ADD UNIQUE KEY k (ID)', 'ALTER TABLE e ADD UNIQUE KEY k (id)'],
+			['CREATE UNIQUE INDEX k ON e (ID)', 'CREATE UNIQUE INDEX k ON e (id)'],
+		]) {
+			const answers = [];
+			for (const change of [written, exact]) {
+				const c = await run(mode, ['CREATE TABLE e (id int NOT NULL, v int)', 'INSERT INTO e VALUES (1, NULL), (1, NULL)', change, 'SELECT id, v FROM e', ...KEYS_OF('e')]);
+				assert.match(c[2], DUPLICATE, change);
+				assert.deepEqual(c[3], [['1', null], ['1', null]], change);
+				answers.push([plain(c[2]), ...c.slice(3)]);
+			}
+			assert.deepEqual(answers[0], answers[1], written);
+		}
+	});
+}
+
+// Without the statement list the driver reads the rows before it adds a foreign key (pagefeather#5246).
+test('the foreign key row check reads the column when the letter case differs (plain)', { skip }, async () => {
+	const a = await run('plain', [
+		'CREATE TABLE pa (Id int NOT NULL, PRIMARY KEY (ID))', 'CREATE TABLE ch (pid int)', 'INSERT INTO ch VALUES (7)',
+		'ALTER TABLE ch ADD FOREIGN KEY (PID) REFERENCES pa (iD)', 'SELECT constraint_name FROM information_schema.key_column_usage WHERE table_name = \'ch\'',
+		'INSERT INTO pa VALUES (7)', 'ALTER TABLE ch ADD FOREIGN KEY (PID) REFERENCES pa (iD)', 'INSERT INTO ch VALUES (8)',
+	]);
+	assert.match(a[3], /1452/);
+	assert.deepEqual(a[4], []);
+	ok(a.slice(5, 7));
+	assert.match(a[7], /FOREIGN KEY constraint failed|1452/);
+});
+
+// D1 and the Durable Object refuse a temporary table. The dump import makes them, on PDO SQLite.
+test('a key of a temporary table finds its column in any letter case, on native PDO', { skip }, async () => {
+	const a = await run('native', [
+		'CREATE TABLE t (other int)', 'CREATE TEMPORARY TABLE t (id int NOT NULL, UserId int, n int, PRIMARY KEY (ID), KEY (userid), UNIQUE KEY u (USERID))',
+		'CREATE INDEX c ON t (N)', 'ALTER TABLE t ADD KEY k (m), ADD COLUMN M int', 'SHOW CREATE TABLE t', 'INSERT INTO t (id, UserId) VALUES (1, 5)',
+		'INSERT INTO t (id, UserId) VALUES (2, 5)',
+	]);
+	ok(a.slice(0, 6));
+	for (const key of ['PRIMARY KEY (`id`)', 'KEY `UserId` (`UserId`)', 'UNIQUE KEY `u` (`UserId`)', 'KEY `c` (`n`)', 'KEY `k` (`M`)']) {
+		assert.ok(a[4][0][1].includes(key), key + ' in ' + a[4][0][1]);
+	}
+	assert.match(a[6], DUPLICATE);
+});
