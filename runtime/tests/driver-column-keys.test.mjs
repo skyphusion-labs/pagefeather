@@ -369,13 +369,17 @@ for (const mode of ['list', 'plain']) {
 		for (const change of [
 			'ALTER TABLE p DROP x, MODIFY v int UNIQUE, DROP INDEX k',
 			'ALTER TABLE p DROP COLUMN x, CHANGE v v SERIAL, DROP KEY k',
-			'ALTER TABLE p CHANGE v w int, MODIFY w int UNIQUE, DROP INDEX k',
+			'ALTER TABLE p CHANGE v w int, MODIFY x int UNIQUE, DROP INDEX k',
 			'ALTER TABLE p RENAME COLUMN x TO y, MODIFY v int UNIQUE, DROP INDEX k',
 		]) {
 			const a = await run(mode, ['CREATE TABLE p (v int, x int, UNIQUE KEY k (v, x))', INDEXES, COLUMNS, change, INDEXES, COLUMNS]);
 			assert.match(a[3], /1235 .*use separate statements/, change);
 			assert.deepEqual([a[4], a[5]], [a[1], a[2]], change);
 		}
+		// MODIFY names a column as it was before the statement, so a new name is no column (pagefeather#5262).
+		const a = await run(mode, ['CREATE TABLE p (v int, x int, UNIQUE KEY k (v, x))', INDEXES, COLUMNS, 'ALTER TABLE p CHANGE v w int, MODIFY w int UNIQUE, DROP INDEX k', INDEXES, COLUMNS]);
+		assert.match(a[3], /1054 Unknown column 'w'/);
+		assert.deepEqual([a[4], a[5]], [a[1], a[2]]);
 		ok(await run(mode, ['CREATE TABLE p (v int, x int, KEY k (x))', 'ALTER TABLE p CHANGE v v int UNIQUE, DROP INDEX k']));
 	});
 
