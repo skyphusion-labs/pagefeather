@@ -836,18 +836,18 @@ These are also refused before the first change, as MySQL does:
 
 `RENAME COLUMN` renames a column. `ALTER CHECK` and `ALTER CONSTRAINT` with `ENFORCED` or `NOT ENFORCED` change a `CHECK`. `ENFORCED` is error 3819 when a row breaks the `CHECK`. A name that is not there is error 3821 (3940 for `ALTER CONSTRAINT`), and the name of a key is error 3941. A rename of a column that a `CHECK` uses is error 3959, and a new name that another column has is error 1060.
 
-These are error 1235 here, and MySQL does them. Use two statements, or drop the foreign key first:
+These are error 1235 here, and MySQL does them:
 
-- `ENFORCED` together with `MODIFY` or `CHANGE` of a column of that `CHECK`.
-- `RENAME COLUMN` of a column that a foreign key points to.
-- `RENAME COLUMN` to the old name of a column that `CHANGE` renames in the same statement.
-- `RENAME COLUMN` or `CHANGE` of a column to or from the name `rowid`, in any letter case (#5278).
-- `RENAME COLUMN` or `CHANGE` to the name of a column that the statement drops, when a `CHECK` or a foreign key uses that column. A foreign key of this table gives error 1828, as MySQL.
-- `RENAME COLUMN` with `DROP` of a column and `DROP` of a key or constraint in the same statement.
+- `ENFORCED` together with `MODIFY` or `CHANGE` of a column of that `CHECK`. Use two statements.
+- `RENAME COLUMN` together with any other change in the same statement. Use separate statements.
+- `RENAME COLUMN` of a column that a foreign key points to. Drop that foreign key first.
+- On D1, Bunny Database and Deno: `RENAME COLUMN` parts that swap names, or give a column the old name of another. Use separate statements and a third name.
+- `CHANGE` to the name of a column that the statement drops, when a `CHECK` or a foreign key uses that column. Drop them and the column in a statement before this one.
+- `DROP COLUMN` of a column that an enforced `CHECK` uses. Drop the `CHECK` first, or in the same statement. (MySQL drops a `CHECK` of one column with the column, and gives error 3959 for a `CHECK` of more columns.)
 
 These answer ok and have no effect, because the rows and the answers of queries do not change: `PARTITION BY` (in `CREATE TABLE` and in `ALTER TABLE`), `ADD`, `COALESCE`, `REORGANIZE` and `REBUILD PARTITION`, `REMOVE PARTITIONING`, `ALTER INDEX ... INVISIBLE`, and `INVISIBLE` on a column in `CREATE TABLE` and in `ADD`, `MODIFY` and `CHANGE`. The column stays visible, so `SELECT *` gives it. A MySQL dump of tables with generated invisible primary keys can still be imported.
 
-To exchange two column names, use two statements and a third name. `CHANGE a b ..., CHANGE b a ...` in one statement fails and changes nothing.
+`CHANGE a b ..., CHANGE b a ...` in one statement fails and changes nothing. To exchange two column names that way, use two statements and a third name.
 
 ## Keys written in a column definition (#5243)
 

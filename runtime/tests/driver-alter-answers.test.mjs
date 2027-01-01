@@ -107,6 +107,7 @@ const NO_PARTITION = /1505 Partition management on a not partitioned table is no
 const NO_COLUMN = (name) => new RegExp(`1054 Unknown column '${name}' in 't'`);
 const NO_DROP = (name) => new RegExp(`1091 Can't DROP '${name}'; check that column/key exists`);
 const NO_KEY = (name) => new RegExp(`1176 Key '${name}' doesn't exist in table 't'`);
+const ALONE = /1235 .*RENAME COLUMN with another change/;
 const REFUSED = [
 	...['DROP PARTITION p0', 'TRUNCATE PARTITION ALL', 'EXCHANGE PARTITION p0 WITH TABLE u', 'DISCARD PARTITION p0 TABLESPACE', 'IMPORT PARTITION p0 TABLESPACE', 'ALGORITHM=INPLACE, LOCK=NONE, DROP PARTITION p0'].map((a) => [a, NO_PARTITION]),
 	['DISCARD TABLESPACE', /1235 This version of MySQL doesn't yet support 'DISCARD TABLESPACE'/],
@@ -125,8 +126,6 @@ const REFUSED = [
 	['CHANGE b x varchar(20), CHANGE b y int', NO_COLUMN('b')],
 	['CHANGE b x int, DROP b', NO_COLUMN('b')],
 	['DROP b, MODIFY B bigint', NO_COLUMN('B')],
-	['RENAME COLUMN b TO c, MODIFY b int', NO_COLUMN('b')],
-	['MODIFY b bigint, RENAME COLUMN b TO c', NO_COLUMN('b')],
 	// A column name with a table name.
 	...['MODIFY t.b bigint', 'CHANGE t.b b2 int', 'DROP t.b', 'ALTER COLUMN t.b SET DEFAULT 1', 'RENAME COLUMN t.b TO z', 'MODIFY .b int', 'ADD c int, MODIFY wp.t.b bigint'].map((a) => [a, /1064 You have an error in your SQL syntax/]),
 	// All names before SET INVISIBLE.
@@ -148,13 +147,9 @@ const REFUSED = [
 	// RENAME COLUMN.
 	['RENAME COLUMN nope TO z', NO_COLUMN('nope')],
 	['RENAME COLUMN b TO A', /1060 Duplicate column name 'A'/],
-	['MODIFY a bigint, RENAME COLUMN b TO a', /1060 Duplicate column name 'a'/],
-	['ADD z int, RENAME COLUMN b TO z', /1060 Duplicate column name 'z'/],
-	['RENAME COLUMN b TO z, ADD KEY k2 (b)', /1072 Key column 'b' doesn't exist in table/],
-	['RENAME COLUMN b TO z, ADD CHECK (b > 0)', /1054 Unknown column 'b' in 'check constraint expression'/],
-	['RENAME COLUMN b TO z, ADD e int AFTER b', NO_COLUMN('b')],
-	['RENAME COLUMN b TO z, ALTER COLUMN b SET DEFAULT 1', NO_COLUMN('b')],
-	['RENAME COLUMN b TO z, ALTER COLUMN z SET DEFAULT 1', NO_COLUMN('z')],
+	// RENAME COLUMN with any other part.
+	...['MODIFY a bigint', 'CHANGE c z int', 'ADD z int', 'ADD c int AFTER nope', 'ADD e int UNIQUE KEY', 'ADD KEY k2 (b)', 'ADD CHECK (b > 0)', 'DROP a', 'DROP KEY k', 'DROP CONSTRAINT nope', 'RENAME INDEX k TO k2', 'ALTER COLUMN b SET DEFAULT 1', "COMMENT='new'", 'ENGINE=InnoDB'].map((a) => [`RENAME COLUMN b TO y, ${a}`, ALONE]),
+	['MODIFY b bigint, RENAME COLUMN b TO c', ALONE],
 	['RENAME COLUMN b TO `z `', /1166 Incorrect column name 'z '/],
 ];
 
@@ -191,25 +186,20 @@ const CHECKED_REFUSED = [
 	['ALTER CHECK ch ENFORCED, MODIFY b bigint', /1235 .*ENFORCED with a change of a column of the CHECK/],
 	['ALTER CHECK good NOT ENFORCED, CHANGE c z int', USES('good', 'c')],
 	['RENAME COLUMN b TO z', USES('ch', 'b')],
-	['ADD e int, RENAME COLUMN c TO z', USES('good', 'c')],
-	['DROP CHECK good, RENAME COLUMN c TO d', /1060 /],
+	['ADD e int, RENAME COLUMN c TO z', ALONE],
+	['DROP CHECK good, RENAME COLUMN c TO d', ALONE],
+	['RENAME COLUMN c TO z', USES('good', 'c')],
 ];
 // A table with no CHECK and no foreign key, for the renames that work.
 const PLAIN_TABLE = ['CREATE TABLE t (a int PRIMARY KEY, b int, c int, d int, KEY k (b))', 'INSERT INTO t VALUES (1, 2, 3, 4)'];
-// [actions, columns after, the row after]
+// [actions, columns after, the row after, true: a swap or a chain, which takes two writes of the record]
 const RENAMED = [
 	['RENAME COLUMN b TO z', 'a z c d', '1 2 3 4'],
 	['RENAME COLUMN B TO B', 'a B c d', '1 2 3 4'],
-	['RENAME COLUMN b TO c, RENAME COLUMN c TO b', 'a c b d', '1 2 3 4'],
-	['RENAME COLUMN b TO c, RENAME COLUMN c TO z', 'a c z d', '1 2 3 4'],
-	['RENAME COLUMN c TO z, CHANGE d c int', 'a b z c', '1 2 3 4'],
-	['DROP d, RENAME COLUMN c TO d', 'a b d', '1 2 3'],
-	['RENAME COLUMN c TO d, DROP d', 'a b d', '1 2 3'],
-	['RENAME COLUMN c TO z, ADD c int', 'a b z d c', '1 2 3 4 -'],
-	['RENAME COLUMN a TO z, MODIFY d bigint, ADD e int, ADD KEY k2 (z, e)', 'z b c d e', '1 2 3 4 -'],
-	['RENAME COLUMN b TO z, ADD e int AFTER z, MODIFY d int FIRST', 'd a z e c', '4 1 2 - 3'],
-	['RENAME COLUMN b TO z, ADD CHECK (z > 0), ALTER INDEX k INVISIBLE', 'a z c d', '1 2 3 4'],
-	['ADD e int FIRST, RENAME COLUMN d TO y', 'e a b c y', '- 1 2 3 4'],
+	['RENAME COLUMN b TO y, RENAME COLUMN c TO z', 'a y z d', '1 2 3 4'],
+	['RENAME COLUMN a TO z, ALGORITHM=INPLACE, LOCK=NONE', 'z b c d', '1 2 3 4'],
+	['RENAME COLUMN b TO c, RENAME COLUMN c TO b', 'a c b d', '1 2 3 4', true],
+	['RENAME COLUMN b TO c, RENAME COLUMN c TO z', 'a c z d', '1 2 3 4', true],
 ];
 const row = (r) => r.map((v) => v ?? '-').join(' ');
 
@@ -357,7 +347,13 @@ for (const mode of ['list', 'plain', 'native']) {
 	const after = async (setup, statements) => (await run(mode, openObject(mode === 'plain'), [...setup, ...statements])).slice(setup.length);
 
 	test(`RENAME COLUMN keeps the rows and the keys (${mode})`, { skip, timeout: 120000 }, async () => {
-		for (const [actions, columns, values] of RENAMED) {
+		for (const [actions, columns, values, moved] of RENAMED) {
+			if (moved && mode === 'plain') {
+				const a = await after(PLAIN_TABLE, [`ALTER TABLE t ${actions}`, 'SELECT * FROM t']);
+				assert.match(String(a[0]), /1235 .*old name of another column/, actions);
+				assert.equal(row(a[1][0]), values, actions);
+				continue;
+			}
 			const a = await after(PLAIN_TABLE, [`ALTER TABLE t ${actions}`, 'SELECT * FROM t', COLUMNS,
 				"SELECT COUNT(*) FROM information_schema.statistics s WHERE table_name = 't' AND NOT EXISTS (SELECT 1 FROM information_schema.columns c WHERE c.table_name = s.table_name AND c.column_name = s.column_name)",
 				'ALTER TABLE t ADD last int']);
@@ -368,60 +364,8 @@ for (const mode of ['list', 'plain', 'native']) {
 		}
 	});
 
-	// pagefeather#5273 review, and pagefeather#5278 (rowid).
-	test(`RENAME and CHANGE that would lose values or move a key are refused (${mode})`, { skip, timeout: 120000 }, async () => {
-		const base = 'CREATE TABLE t (a int PRIMARY KEY, b int, c int, d int';
-		const NAMED = /1235 .*to or from the name rowid/;
-		const REUSED = /1235 .*to the name of a dropped column/;
-		const BOTH = /1235 .*DROP of a column and DROP of a key/;
-		const USED = /3959 Check constraint '\w+' uses column 'b'/;
-		for (const [table, action, answer] of [
-			['CREATE TABLE t (a int PRIMARY KEY, rowid int)', 'RENAME COLUMN rowid TO z', NAMED],
-			['CREATE TABLE t (a int PRIMARY KEY, ROWID int)', 'CHANGE ROWID z int', NAMED],
-			[`${base})`, 'RENAME COLUMN b TO rowid', NAMED],
-			[`${base})`, 'CHANGE b RowId int', NAMED],
-			[`${base}, CONSTRAINT k CHECK (d > 0))`, 'DROP COLUMN d, RENAME COLUMN c TO d', REUSED],
-			[`${base}, CONSTRAINT k CHECK (d > 0))`, 'DROP COLUMN d, CHANGE c d int', REUSED],
-			[`${base}, CONSTRAINT f FOREIGN KEY (d) REFERENCES p (id))`, 'DROP COLUMN d, CHANGE c d int', /1828 Cannot drop column 'd': needed in a foreign key constraint 'f'/],
-			[`${base}, CONSTRAINT f FOREIGN KEY (d) REFERENCES p (id))`, 'DROP COLUMN d, RENAME COLUMN c TO d', /1828 Cannot drop column 'd': needed in a foreign key constraint 'f'/],
-			[`${base}, CONSTRAINT uq UNIQUE (d))`, 'DROP CONSTRAINT uq, DROP COLUMN d, RENAME COLUMN b TO z', BOTH],
-			[`${base}, KEY k (d), KEY k2 (a))`, 'DROP INDEX k, DROP b, RENAME COLUMN c TO z, RENAME INDEX k2 TO k', BOTH],
-			[`${base}, KEY ch (b), CONSTRAINT ch CHECK (b > 0))`, 'DROP KEY ch, RENAME COLUMN b TO z', USED],
-			[`${base}, CONSTRAINT k CHECK (b > 0))`, 'CHANGE b z int', USED],
-		]) {
-			const o = await checked(mode, ['CREATE TABLE p (id int PRIMARY KEY)', 'INSERT INTO p VALUES (1)', 'CREATE TABLE u (a int)', table]);
-			const before = dump(o);
-			const a = await run(mode, o, [`ALTER TABLE t ${action}`]);
-			assert.match(String(a[0]), answer, action);
-			assert.deepEqual(dump(o), before, action);
-		}
-		const o = await checked(mode, ['CREATE TABLE p (id int PRIMARY KEY)', 'CREATE TABLE u (a int)', `${base}, KEY ch (b), CONSTRAINT ch CHECK (b > 0))`, 'INSERT INTO t VALUES (1, 2, 3, 4)']);
-		ok(await run(mode, o, ['ALTER TABLE t DROP KEY ch, ALTER CHECK ch NOT ENFORCED']));
-		ok(await run(mode, o, ['ALTER TABLE t ADD KEY ch (b)']));
-		ok(await run(mode, o, ['ALTER TABLE t DROP CHECK ch, ALTER INDEX ch VISIBLE']));
-		ok(await run(mode, o, ['ALTER TABLE t CHANGE b B bigint']));
-		ok(await run(mode, o, ['ALTER TABLE t DROP COLUMN d, CHANGE c d int']));
-		const moved = await run(mode, o, ['SELECT a, B, d FROM t']);
-		ok(moved);
-		assert.deepEqual(moved[0].map(row), ['1 2 3']);
-		const r = await run(mode, o, ['CREATE TABLE r (rowid int, x int)', 'INSERT INTO r VALUES (77, 1)', 'ALTER TABLE r CHANGE rowid rowid bigint', 'SELECT rowid, x FROM r']);
-		ok(r);
-		assert.deepEqual(r[3].map(row), ['77 1']);
-	});
-
-	// A meeting point: the inline key of pagefeather#5243 and RENAME COLUMN, and a copy that a stopped change left (#5245).
-	test(`RENAME COLUMN with an inline UNIQUE KEY, beside a leftover copy (${mode})`, { skip }, async () => {
-		const o = await checked(mode, PLAIN_TABLE);
-		o.d.exec('CREATE TABLE _wp_sqlite_tmp_t_0000000000001 (a int)');
-		ok(await run(mode, o, ['ALTER TABLE t RENAME COLUMN b TO z, ADD e int UNIQUE KEY']));
-		const a = await run(mode, o, ['SELECT a, z, c, d, e FROM t', "SELECT index_name, column_name FROM information_schema.statistics WHERE table_name = 't' ORDER BY 1"]);
-		ok(a);
-		assert.deepEqual(a[0].map(row), ['1 2 3 4 -']);
-		assert.deepEqual(a[1].map(row), ['PRIMARY a', 'e e', 'k z']);
-	});
-
 	test(`RENAME COLUMN of the column of a foreign key keeps the key (${mode})`, { skip }, async () => {
-		const a = await after(CHECKED, ['ALTER TABLE t RENAME COLUMN d TO z, ADD e int', 'SHOW CREATE TABLE t',
+		const a = await after(CHECKED, ['ALTER TABLE t RENAME COLUMN d TO z', 'SHOW CREATE TABLE t',
 			"SELECT column_name FROM information_schema.key_column_usage WHERE table_name = 't' AND referenced_table_name = 'p'",
 			'DELETE FROM p WHERE id = 2', 'SELECT z FROM t ORDER BY a']);
 		ok([a[0], a[1], a[2], a[4]]);
@@ -451,6 +395,98 @@ for (const mode of ['list', 'plain', 'native']) {
 		assert.match(a[6][0][1], /CONSTRAINT `ch` CHECK \(b > 0\),\n/);
 		assert.match(a[6][0][1], /CONSTRAINT `good` CHECK \(c > 0\) \/\*!80016 NOT ENFORCED \*\//);
 		assert.deepEqual(a[10], [['2'], ['4'], ['6']]);
+	});
+}
+
+// pagefeather#5273 reviews. One database over several runs, so not on native PDO.
+for (const mode of ['list', 'plain']) {
+	const base = 'CREATE TABLE t (a int PRIMARY KEY, b int, c int, d int';
+	const made = (table) => checked(mode, ['CREATE TABLE p (id int PRIMARY KEY)', 'INSERT INTO p VALUES (1)', 'CREATE TABLE u (a int)', table, 'INSERT INTO t VALUES (1, 2, 3, 1)']);
+
+	test(`a CHANGE or a DROP that would move or lose a CHECK or a foreign key is refused (${mode})`, { skip, timeout: 120000 }, async () => {
+		const REUSED = /1235 .*to the name of a dropped column/;
+		const FIRST = /1235 .*drop the CHECK first/;
+		const CHECK = `${base}, CONSTRAINT k CHECK (d > 0))`;
+		const KEY = `${base}, CONSTRAINT f FOREIGN KEY (d) REFERENCES p (id))`;
+		for (const [table, action, answer] of [
+			[CHECK, 'DROP COLUMN d', FIRST],
+			[`${base}, CONSTRAINT k CHECK (d > 0 AND c > 0))`, 'DROP COLUMN d', FIRST],
+			[CHECK, 'DROP COLUMN d, CHANGE c d int', FIRST],
+			[CHECK, 'DROP CHECK k, DROP COLUMN d, CHANGE c d int', REUSED],
+			[CHECK, 'DROP CONSTRAINT k, DROP COLUMN d, CHANGE c d int', REUSED],
+			[KEY, 'DROP COLUMN d, CHANGE c d int', REUSED],
+			[KEY, 'DROP FOREIGN KEY f, DROP COLUMN d, CHANGE c d int', REUSED],
+			[KEY, 'DROP KEY f, DROP COLUMN d, CHANGE c d int', REUSED],
+			[`${base}, CONSTRAINT k CHECK (b > 0))`, 'CHANGE b z int', /3959 Check constraint 'k' uses column 'b'/],
+		]) {
+			const o = await made(table);
+			const before = dump(o);
+			const [a] = await run(mode, o, [`ALTER TABLE t ${action}`]);
+			assert.match(String(a), answer, action);
+			assert.deepEqual(dump(o), before, action);
+		}
+		let o = await made(CHECK);
+		let a = await run(mode, o, ['ALTER TABLE t DROP CHECK k, DROP COLUMN d', 'ALTER TABLE t CHANGE c d int', 'SELECT * FROM t']);
+		ok(a);
+		assert.deepEqual(a[2].map(row), ['1 2 3']);
+		o = await made(`${base})`);
+		a = await run(mode, o, ['ALTER TABLE t DROP COLUMN d, CHANGE c d int', 'SELECT * FROM t']);
+		ok(a);
+		assert.deepEqual(a[1].map(row), ['1 2 3']);
+	});
+
+	test(`a key and a CHECK of one name are two things, and a foreign key is not an index (${mode})`, { skip, timeout: 120000 }, async () => {
+		const table = `${base}, KEY ch (b), CONSTRAINT ch CHECK (b > 0))`;
+		let o = await made(table);
+		const before = dump(o);
+		const [a] = await run(mode, o, ['ALTER TABLE t DROP KEY ch, RENAME COLUMN b TO z']);
+		assert.match(String(a), ALONE);
+		assert.deepEqual(dump(o), before);
+		ok(await run(mode, o, ['ALTER TABLE t DROP KEY ch, ALTER CHECK ch NOT ENFORCED']));
+		o = await made(table);
+		ok(await run(mode, o, ['ALTER TABLE t DROP CHECK ch, ALTER INDEX ch INVISIBLE']));
+		o = await made(`${base}, KEY f (d), CONSTRAINT f FOREIGN KEY (d) REFERENCES p (id))`);
+		ok(await run(mode, o, ['ALTER TABLE t DROP FOREIGN KEY f, ALTER INDEX f INVISIBLE']));
+	});
+
+	test(`CHANGE renames a column beside a CHECK of a column definition (${mode})`, { skip }, async () => {
+		const o = await made(`${base})`);
+		const a = await run(mode, o, ['ALTER TABLE t ADD e int CHECK (e > 0)', 'ALTER TABLE t CHANGE b z int', 'SELECT a, z FROM t']);
+		ok(a);
+		assert.deepEqual(a[2].map(row), ['1 2']);
+	});
+
+	// pagefeather#5278: a column named rowid keeps its values, and the row id of SQLite does not get into it.
+	test(`a column named rowid keeps its values (${mode})`, { skip, timeout: 120000 }, async () => {
+		const table = ['CREATE TABLE t (id int NOT NULL AUTO_INCREMENT PRIMARY KEY, rowid int, x int)', 'INSERT INTO t VALUES (5, 7, 1), (9, 7, 2)'];
+		for (const [actions, columns, values] of [
+			['RENAME COLUMN rowid TO z', 'id, z, x', ['5 7 1', '9 7 2']],
+			['CHANGE ROWID z int', 'id, z, x', ['5 7 1', '9 7 2']],
+			['MODIFY rowid bigint', 'id, rowid, x', ['5 7 1', '9 7 2']],
+			['DROP COLUMN rowid', 'id, x', ['5 1', '9 2']],
+		]) {
+			const o = await checked(mode, table);
+			const a = await run(mode, o, [`ALTER TABLE t ${actions}`, `SELECT ${columns} FROM t ORDER BY id`, 'INSERT INTO t (x) VALUES (3)', 'SELECT id FROM t WHERE x = 3']);
+			ok(a);
+			assert.deepEqual([a[1].map(row), a[3]], [values, [['10']]], actions);
+		}
+		for (const actions of ['ADD COLUMN rowid int', 'RENAME COLUMN x TO rowid', 'CHANGE x RowId int']) {
+			const o = await checked(mode, ['CREATE TABLE t (id int NOT NULL AUTO_INCREMENT PRIMARY KEY, x int)', 'INSERT INTO t VALUES (5, 1), (9, 1)']);
+			const a = await run(mode, o, [`ALTER TABLE t ${actions}`, 'SELECT id, rowid FROM t ORDER BY id']);
+			ok(a);
+			assert.deepEqual(a[1].map(row), actions.startsWith('ADD') ? ['5 -', '9 -'] : ['5 1', '9 1'], actions);
+		}
+	});
+
+	// A meeting point: the inline key of pagefeather#5243 and RENAME COLUMN, and a copy that a stopped change left (#5245).
+	test(`RENAME COLUMN, then an inline UNIQUE KEY, beside a leftover copy (${mode})`, { skip }, async () => {
+		const o = await checked(mode, PLAIN_TABLE);
+		o.d.exec('CREATE TABLE _wp_sqlite_tmp_t_0000000000001 (a int)');
+		ok(await run(mode, o, ['ALTER TABLE t RENAME COLUMN b TO z', 'ALTER TABLE t ADD e int UNIQUE KEY']));
+		const a = await run(mode, o, ['SELECT a, z, c, d, e FROM t', "SELECT index_name, column_name FROM information_schema.statistics WHERE table_name = 't' ORDER BY 1"]);
+		ok(a);
+		assert.deepEqual(a[0].map(row), ['1 2 3 4 -']);
+		assert.deepEqual(a[1].map(row), ['PRIMARY a', 'e e', 'k z']);
 	});
 }
 

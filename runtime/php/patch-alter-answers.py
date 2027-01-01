@@ -16,18 +16,25 @@
 #   - DROP of a column that the table does not have, or of one column twice: 1091;
 #   - ALTER INDEX of an index that the table does not have when the statement starts, or that it drops: 1176;
 #   - ALTER CHECK or ALTER CONSTRAINT ... [NOT] ENFORCED of a name that is not there: 3821 or 3940, of a key: 3941, and
-#     ENFORCED when a row breaks the CHECK: 3819. With MODIFY or CHANGE of a column of that CHECK: 1235.
-# It does RENAME COLUMN, which always failed, and records ENFORCED and NOT ENFORCED. A rename is refused before the first
-# write when a CHECK uses the column (3959), when the new name is taken (1060), and when a foreign key points to the
-# column (1235).
+#     ENFORCED when a row breaks the CHECK: 3819. With MODIFY or CHANGE of a column of that CHECK: 1235;
+#   - DROP of a column that an enforced CHECK uses, if the statement does not drop the CHECK: 1235;
+#   - CHANGE that renames a column of a CHECK: 3959. CHANGE to the name of a dropped column that a CHECK or a foreign key
+#     uses: 1235.
+# It does RENAME COLUMN, which always failed, and records ENFORCED and NOT ENFORCED. RENAME COLUMN stands only with other
+# RENAME COLUMN parts (1235). It is refused before the first write when a CHECK uses the column (3959), when the new name
+# is taken (1060), when a foreign key points to the column (1235), and for a swap or a chain of names where each
+# statement commits by itself (1235).
 # It also records ALTER TABLE ... COMMENT. ALTER INDEX ... INVISIBLE and PARTITION BY stay ok: the rows and the answers
 # of queries do not change.
 #
 # pagefeather#5267: DROP FOREIGN KEY has a fieldIdentifier, as DROP COLUMN has. The driver's column map took the name
 # of the key as a dropped column, and the rebuild did not copy the values of a column with that name.
 #
-# It puts a function around execute_alter_table_statement, adds a guard to the DROP case of the column map, and changes
-# record_alter_table of the schema builder. It stops the build when one of the texts is not there once. A new driver
+# pagefeather#5278: the rebuild copies the row id of SQLite under the name 'rowid'. A column of that name in the old or
+# the new table took its place, and its values were lost. The rebuild then does not copy the row id.
+#
+# It puts a function around execute_alter_table_statement, adds a guard to the DROP case of the column map and to the row
+# id of the rebuild, and changes record_alter_table of the schema builder. It stops the build when one of the texts is not there once. A new driver
 # ref then needs a look here.
 import os
 import sys
@@ -78,7 +85,7 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 		$changes = array(); // CHANGE: lower case old name => new name
 		$enforce = array(); // array( has the word CHECK, name, NOT )
 		$indexes = array(); // ALTER INDEX
-		$gone_keys   = array(); // lower case names of the keys that the statement drops, foreign keys also
+		$gone_keys   = array(); // lower case names of the keys that the statement drops
 		$gone_checks = array(); // lower case names of the CHECKs that it drops
 		$gone_any    = array(); // DROP CONSTRAINT: the kind is the one that the table has
 		foreach ( $actions as $action ) {
@@ -92,8 +99,8 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 			$index = $action->get_first_child_node( 'indexRef' );
 			if ( $index && WP_MySQL_Lexer::ALTER_SYMBOL === $verb ) {
 				$indexes[] = $this->pf_alter_name( $index );
-			} elseif ( WP_MySQL_Lexer::DROP_SYMBOL === $verb && ( ! $column || $action->has_child_token( WP_MySQL_Lexer::FOREIGN_SYMBOL ) ) ) {
-				$dropped = $index ?? $column ?? $action->get_first_child_node( 'identifier' );
+			} elseif ( WP_MySQL_Lexer::DROP_SYMBOL === $verb && ! $column ) {
+				$dropped = $index ?? $action->get_first_child_node( 'identifier' );
 				$dropped = $dropped ? strtolower( $this->pf_alter_name( $dropped ) ) : 'primary';
 				if ( $action->has_child_token( WP_MySQL_Lexer::CHECK_SYMBOL ) ) {
 					$gone_checks[ $dropped ] = true;
@@ -145,6 +152,9 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 		if ( ! $columns ) {
 			return false;
 		}
+		if ( $renames && ( count( $renames ) < count( $actions ) || $node->get_first_descendant_node( 'createTableOption' ) || $node->get_first_descendant_node( 'partitionClause' ) ) ) {
+			throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'RENAME COLUMN with another change in one ALTER TABLE; use separate statements'" );
+		}
 
 		$partition = $alone ? $alone->get_first_child_node( 'alterPartition' ) : null;
 		if ( $partition ) {
@@ -164,16 +174,17 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 		} elseif ( $alone ) {
 			throw $this->pf_alter_error( 'HY000', 3889, 'Secondary engine operation failed. No secondary engine defined.' );
 		}
-		$checks = $enforce || $renames || $changes || $gone_any ? $this->pf_alter_constraints( $temporary, $database, $table ) : array();
+		$checks = $enforce || $renames || $changes || $drops || $gone_any ? $this->pf_alter_constraints( $temporary, $database, $table ) : array();
 		foreach ( $gone_any as $name ) {
-			$is_check = false;
 			foreach ( $checks as $constraint ) {
-				$is_check = $is_check || ( 'CHECK' === $constraint['type'] && 0 === strcasecmp( $constraint['name'], $name ) );
-			}
-			if ( $is_check ) {
-				$gone_checks[ $name ] = true;
-			} else {
-				$gone_keys[ $name ] = true;
+				if ( 'FOREIGN KEY' === $constraint['type'] || 0 !== strcasecmp( $constraint['name'], $name ) ) {
+					continue;
+				}
+				if ( 'CHECK' === $constraint['type'] ) {
+					$gone_checks[ $name ] = true;
+				} else {
+					$gone_keys[ $name ] = true;
+				}
 			}
 		}
 		$turned = $this->pf_alter_enforcement( $enforce, $checks, $gone_keys, $gone_checks, $drops, $changes, $table );
@@ -198,33 +209,24 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 			}
 			$seen[ $key ] = true;
 		}
+		// The new table would name a column that it does not have, after the record is written.
+		foreach ( $checks as $check ) {
+			if ( 'CHECK' !== $check['type'] || 'YES' !== $check['enforced'] || isset( $gone_checks[ strtolower( $check['name'] ) ] ) ) {
+				continue;
+			}
+			if ( $drops && array_intersect( $this->pf_alter_columns_of( $this->pf_alter_expression( $check['clause'] ) ), array_map( 'strtolower', $drops ) ) ) {
+				throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'DROP COLUMN of a column that a CHECK uses; drop the CHECK first'" );
+			}
+		}
 		if ( $renames ) {
-			// The column DROPs are recorded before the keys of the statement, which can then be gone.
-			if ( $drops && ( $gone_keys || $gone_checks ) ) {
-				$why = "This version of MySQL doesn't yet support 'RENAME COLUMN with DROP of a column and DROP of a key or constraint in one ALTER TABLE; use two statements'";
-				throw $this->pf_alter_error( '42000', 1235, $why );
-			}
-			$this->pf_alter_renames( $actions, $renames, $changes, $columns, $seen, $checks, $gone_keys, $gone_checks, $temporary, $database, $table );
-		}
-		// pagefeather#5278: the rebuild copies the row id of SQLite as 'rowid', and a column of that name takes its place.
-		$named = $renames;
-		foreach ( $changes as $old => $new ) {
-			$named[] = array( (string) $old, $new );
-		}
-		foreach ( $named as list( $old, $new ) ) {
-			if ( 0 !== strcasecmp( $old, $new ) && ( 'rowid' === strtolower( $old ) || 'rowid' === strtolower( $new ) ) ) {
-				throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'RENAME or CHANGE of a column to or from the name rowid'" );
-			}
-		}
-		// A new name that a dropped column has: a CHECK or a foreign key of that column must not move to it.
-		foreach ( $named as list( $old, $new ) ) {
-			if ( 0 !== strcasecmp( $old, $new ) && in_array( strtolower( $new ), array_map( 'strtolower', $drops ), true ) ) {
-				$this->pf_alter_reused_name( strtolower( $new ), $checks, $gone_keys, $gone_checks, $temporary, $database, $table );
-			}
+			$this->pf_alter_renames( $renames, $columns, $checks, $temporary, $database, $table );
 		}
 		foreach ( $changes as $old => $new ) {
 			if ( 0 === strcasecmp( (string) $old, $new ) ) {
 				continue;
+			}
+			if ( in_array( strtolower( $new ), array_map( 'strtolower', $drops ), true ) ) {
+				$this->pf_alter_reused_name( strtolower( $new ), $checks, $temporary, $database, $table );
 			}
 			foreach ( $checks as $check ) {
 				if ( 'CHECK' === $check['type'] && ! isset( $gone_checks[ strtolower( $check['name'] ) ] ) && in_array( (string) $old, $this->pf_alter_columns_of( $this->pf_alter_expression( $check['clause'] ) ), true ) ) {
@@ -290,11 +292,11 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 		return $names;
 	}
 
-	/** pagefeather#5188: the constraints of a table, with the clause of each CHECK. */
+	/** pagefeather#5188: the constraints of a table, with the clause of each CHECK. A CHECK with no clause is left out. */
 	private function pf_alter_constraints( bool $temporary, string $database, string $table ): array {
 		return $this->execute_sqlite_query(
 			sprintf(
-				"SELECT t.CONSTRAINT_NAME AS name, t.CONSTRAINT_TYPE AS type, t.ENFORCED AS enforced, c.CHECK_CLAUSE AS clause FROM %s t LEFT JOIN %s c ON t.CONSTRAINT_TYPE = 'CHECK' AND c.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME WHERE t.table_schema = ? AND t.table_name = ?",
+				"SELECT t.CONSTRAINT_NAME AS name, t.CONSTRAINT_TYPE AS type, t.ENFORCED AS enforced, c.CHECK_CLAUSE AS clause FROM %s t LEFT JOIN %s c ON t.CONSTRAINT_TYPE = 'CHECK' AND c.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME WHERE t.table_schema = ? AND t.table_name = ? AND ( t.CONSTRAINT_TYPE <> 'CHECK' OR c.CHECK_CLAUSE IS NOT NULL )",
 				$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( $temporary, 'table_constraints' ) ),
 				$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( $temporary, 'check_constraints' ) )
 			),
@@ -359,47 +361,29 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 	}
 
 	/** pagefeather#5188: the refusals of RENAME COLUMN. */
-	private function pf_alter_renames( array $actions, array $renames, array $changes, array $columns, array $dropped, array $constraints, array $gone_keys, array $gone_checks, bool $temporary, string $database, string $table ): void {
+	private function pf_alter_renames( array $renames, array $columns, array $constraints, bool $temporary, string $database, string $table ): void {
 		$sources = array();
 		foreach ( $renames as list( $old ) ) {
 			$sources[ strtolower( $old ) ] = true;
 		}
 		$targets = array();
-		foreach ( $actions as $action ) {
-			if ( WP_MySQL_Lexer::ADD_SYMBOL !== $action->get_first_child_token()->id ) {
-				continue;
-			}
-			foreach ( $action->get_descendant_nodes( 'columnDefinition' ) as $definition ) {
-				$targets[ strtolower( $this->pf_alter_name( $definition->get_first_child_node( 'fieldIdentifier' ) ) ) ] = true;
-			}
-			if ( $action->get_first_child_node( 'fieldDefinition' ) ) {
-				$targets[ strtolower( $this->pf_alter_name( $action->get_first_child_node( 'identifier' ) ) ) ] = true;
-			}
-		}
-		foreach ( $changes as $old => $new ) {
-			if ( 0 !== strcasecmp( $old, $new ) ) {
-				$targets[ strtolower( $new ) ] = true;
-			}
-		}
+		$moved   = false; // a new name is the old name of another column
 		foreach ( $renames as list( $old, $new ) ) {
 			$from = strtolower( $old );
 			$to   = strtolower( $new );
 			if ( ' ' === substr( $new, -1 ) ) {
 				throw $this->pf_alter_error( '42000', 1166, "Incorrect column name '$new'" );
 			}
-			$renamed_away = isset( $changes[ $to ] ) && 0 !== strcasecmp( $changes[ $to ], $to );
-			if ( isset( $targets[ $to ] ) || ( $from !== $to && in_array( $to, $columns, true ) && ! isset( $dropped[ $to ] ) && ! isset( $sources[ $to ] ) && ! $renamed_away ) ) {
+			if ( isset( $targets[ $to ] ) || ( $from !== $to && in_array( $to, $columns, true ) && ! isset( $sources[ $to ] ) ) ) {
 				throw $this->pf_alter_error( '42S21', 1060, "Duplicate column name '$new'" );
-			}
-			if ( $from !== $to && $renamed_away ) {
-				throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'RENAME COLUMN to the old name of a CHANGE in one ALTER TABLE; use two statements'" );
 			}
 			$targets[ $to ] = true;
 			if ( $from === $to ) {
 				continue;
 			}
+			$moved = $moved || isset( $sources[ $to ] );
 			foreach ( $constraints as $check ) {
-				if ( 'CHECK' === $check['type'] && ! isset( $gone_checks[ strtolower( $check['name'] ) ] ) && in_array( $from, $this->pf_alter_columns_of( $this->pf_alter_expression( $check['clause'] ) ), true ) ) {
+				if ( 'CHECK' === $check['type'] && in_array( $from, $this->pf_alter_columns_of( $this->pf_alter_expression( $check['clause'] ) ), true ) ) {
 					throw $this->pf_alter_error( 'HY000', 3959, "Check constraint '{$check['name']}' uses column '$old', hence column cannot be dropped or renamed." );
 				}
 			}
@@ -415,74 +399,35 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 				throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'RENAME of a column of $table that a foreign key of $child points to; drop that foreign key first'" );
 			}
 		}
-		// Other actions name a column by its old name or by its new name, as MySQL takes it.
-		$away = array_diff_key( $sources, $targets );
-		foreach ( $actions as $action ) {
-			$verb   = $action->get_first_child_token()->id;
-			$column = $action->get_first_child_node( 'fieldIdentifier' );
-			if ( WP_MySQL_Lexer::ALTER_SYMBOL === $verb && $column ) {
-				$name = $this->pf_alter_name( $column );
-				$key  = strtolower( $name );
-				if ( isset( $sources[ $key ] ) || ( isset( $targets[ $key ] ) && ! in_array( $key, $columns, true ) ) ) {
-					throw $this->pf_alter_error( '42S22', 1054, "Unknown column '$name' in '$table'" );
-				}
-			}
-			$place = $action->get_first_child_node( 'place' );
-			$after = $place ? $place->get_first_child_node( 'identifier' ) : null;
-			if ( $after && isset( $away[ strtolower( $this->pf_alter_name( $after ) ) ] ) ) {
-				throw $this->pf_alter_error( '42S22', 1054, "Unknown column '{$this->pf_alter_name( $after )}' in '$table'" );
-			}
-			foreach ( WP_MySQL_Lexer::ADD_SYMBOL === $verb ? $action->get_descendant_nodes( 'tableConstraintDef' ) : array() as $definition ) {
-				foreach ( $definition->get_child_nodes() as $part ) {
-					if ( 'references' === $part->rule_name ) {
-						continue;
-					}
-					foreach ( $this->pf_alter_columns_of( $part ) as $name ) {
-						if ( isset( $away[ $name ] ) ) {
-							throw $this->pf_alter_error( '42S22', 1054, "Unknown column '$name' in 'check constraint expression'" );
-						}
-					}
-					foreach ( $part->get_descendant_nodes( 'keyPart' ) as $key_part ) {
-						$name = $this->pf_alter_name( $key_part->get_first_child_node( 'identifier' ) );
-						if ( isset( $away[ strtolower( $name ) ] ) ) {
-							throw $this->pf_alter_error( '42000', 1072, "Key column '$name' doesn't exist in table" );
-						}
-					}
-				}
-			}
+		// The record then takes two writes for each name. Where each statement commits by itself, a stop between them
+		// leaves a name that no statement can repair.
+		$pdo = $this->connection->get_pdo();
+		if ( $moved && $pdo instanceof D1_PDO && ! $pdo->takes_list() ) {
+			throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'RENAME COLUMN to the old name of another column; use separate statements and a third name'" );
 		}
 	}
 
 	/**
-	 * pagefeather#5188: RENAME COLUMN or CHANGE to the name of a column that the statement drops. A CHECK or a foreign key of the
-	 * dropped column would take the new column.
+	 * pagefeather#5188: CHANGE to the name of a column that the statement drops. A CHECK or a foreign key of the dropped
+	 * column would take the new column, also one that the statement drops.
 	 */
-	private function pf_alter_reused_name( string $name, array $constraints, array $gone_keys, array $gone_checks, bool $temporary, string $database, string $table ): void {
-		$why = "This version of MySQL doesn't yet support 'RENAME or CHANGE to the name of a dropped column with a CHECK or a foreign key; use two statements'";
+	private function pf_alter_reused_name( string $name, array $constraints, bool $temporary, string $database, string $table ): void {
+		$used = false;
 		foreach ( $constraints as $check ) {
-			if ( 'CHECK' === $check['type'] && ! isset( $gone_checks[ strtolower( $check['name'] ) ] ) && in_array( $name, $this->pf_alter_columns_of( $this->pf_alter_expression( $check['clause'] ) ), true ) ) {
-				throw $this->pf_alter_error( '42000', 1235, $why );
-			}
+			$used = $used || ( 'CHECK' === $check['type'] && in_array( $name, $this->pf_alter_columns_of( $this->pf_alter_expression( $check['clause'] ) ), true ) );
 		}
-		if ( $temporary ) {
-			return;
+		if ( ! $used && ! $temporary ) {
+			$saved = $this->get_saved_db_name( $database );
+			$used  = false !== $this->execute_sqlite_query(
+				sprintf(
+					'SELECT 1 FROM %s WHERE referenced_table_name IS NOT NULL AND ( ( table_schema = ? AND table_name = ? COLLATE NOCASE AND column_name = ? COLLATE NOCASE ) OR ( referenced_table_schema = ? AND referenced_table_name = ? COLLATE NOCASE AND referenced_column_name = ? COLLATE NOCASE ) ) LIMIT 1',
+					$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'key_column_usage' ) )
+				),
+				array( $saved, $table, $name, $saved, $table, $name )
+			)->fetchColumn();
 		}
-		$usage = $this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'key_column_usage' ) );
-		$keys  = $this->execute_sqlite_query(
-			"SELECT constraint_name FROM $usage WHERE table_schema = ? AND table_name = ? COLLATE NOCASE AND column_name = ? COLLATE NOCASE AND referenced_table_name IS NOT NULL",
-			array( $this->get_saved_db_name( $database ), $table, $name )
-		)->fetchAll( PDO::FETCH_COLUMN );
-		foreach ( $keys as $key ) {
-			if ( ! isset( $gone_keys[ strtolower( $key ) ] ) ) {
-				throw $this->pf_alter_error( 'HY000', 1828, "Cannot drop column '$name': needed in a foreign key constraint '$key'" );
-			}
-		}
-		$child = $this->execute_sqlite_query(
-			"SELECT 1 FROM $usage WHERE referenced_table_schema = ? AND referenced_table_name = ? COLLATE NOCASE AND referenced_column_name = ? COLLATE NOCASE LIMIT 1",
-			array( $this->get_saved_db_name( $database ), $table, $name )
-		)->fetchColumn();
-		if ( false !== $child ) {
-			throw $this->pf_alter_error( '42000', 1235, $why );
+		if ( $used ) {
+			throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'CHANGE to the name of a dropped column with a CHECK or a foreign key; drop them and the column in a statement before this one'" );
 		}
 	}
 
@@ -550,8 +495,7 @@ GUARDED = """				case WP_MySQL_Lexer::DROP_SYMBOL:
 					$name = $this->translate( $action->get_first_child_node( 'fieldIdentifier' ) );
 """
 
-# record_alter_table: RENAME COLUMN, and before it the column DROPs, so that a name can be used again. The other
-# functions of the builder then see only the other actions.
+# record_alter_table: RENAME COLUMN. The other functions of the builder then see only the other actions.
 ORDER = "\t\t$pf_order = $this->pf_column_order( $table_is_temporary, $table_name, $actions ); // Build-time patch (pagefeather#5192).\n"
 RENAMED = "\t\t$actions = $this->pf_rename_columns( $table_is_temporary, $table_name, $actions ); // pagefeather#5188\n" + ORDER
 ALTERS = """				// SET DEFAULT and DROP DEFAULT
@@ -573,31 +517,27 @@ ENFORCED = """				// pagefeather#5188: [NOT] ENFORCED of a CHECK. The rebuild th
 """ + ALTERS
 METHOD = "\t/**\n\t * The column names in the order that FIRST and AFTER give them"
 RENAMER = """	/**
-	 * pagefeather#5188: does RENAME COLUMN, after the column DROPs of the statement. Each column first gets a name of its
-	 * own, so that two columns can swap names. It returns the actions that are left. A statement with no rename is as before.
+	 * pagefeather#5188: does RENAME COLUMN. The engine patch refuses it beside any other action. Each name is written in
+	 * one step. Only a swap or a chain goes by names of their own. It returns the actions that are left.
 	 */
 	private function pf_rename_columns( bool $table_is_temporary, string $table_name, array $actions ): array {
 		$renames = array();
-		$drops   = array();
 		$rest    = array();
 		foreach ( $actions as $action ) {
-			$verb   = $action->get_first_child_token()->id;
 			$column = $action->get_first_child_node( 'fieldIdentifier' );
-			if ( $column && WP_MySQL_Lexer::RENAME_SYMBOL === $verb ) {
+			if ( $column && WP_MySQL_Lexer::RENAME_SYMBOL === $action->get_first_child_token()->id ) {
 				$renames[] = array( $this->get_value( $column ), $this->get_value( $action->get_first_child_node( 'identifier' ) ) );
-			} elseif ( $column && WP_MySQL_Lexer::DROP_SYMBOL === $verb && ! $action->has_child_token( WP_MySQL_Lexer::FOREIGN_SYMBOL ) ) {
-				$drops[] = $action;
 			} else {
 				$rest[] = $action;
 			}
 		}
-		if ( ! $renames ) {
-			return $actions;
+		$moved = false;
+		foreach ( $renames as $at => list( , $new ) ) {
+			foreach ( $renames as $other => list( $old ) ) {
+				$moved = $moved || ( $at !== $other && 0 === strcasecmp( $new, $old ) );
+			}
 		}
-		foreach ( $drops as $action ) {
-			$this->record_drop_column( $table_is_temporary, $table_name, $this->get_value( $action->get_first_child_node( 'fieldIdentifier' ) ) );
-		}
-		foreach ( array( false, true ) as $last ) {
+		foreach ( $moved ? array( false, true ) : array( true ) as $last ) {
 			foreach ( $renames as $at => list( $old, $new ) ) {
 				foreach ( array( 'columns', 'statistics', 'key_column_usage' ) as $catalog ) {
 					$this->update_values(
@@ -606,7 +546,7 @@ RENAMER = """	/**
 						array(
 							'table_schema' => self::SAVED_DATABASE_NAME,
 							'table_name'   => $table_name,
-							'column_name'  => $last ? "_pf_renamed_$at" : $old,
+							'column_name'  => $moved && $last ? "_pf_renamed_$at" : $old,
 						)
 					);
 				}
@@ -617,10 +557,19 @@ RENAMER = """	/**
 
 """ + METHOD
 
+# pagefeather#5278: 'rowid' in the copy is the column of that name, when the old or the new table has one.
+ROWID = "\t\t$column_map = array( 'rowid' => 'rowid' ) + $column_map;\n"
+NAMED = """\t\t// pagefeather#5278: a column named rowid takes that name. With no other column to copy, the entry stays.
+\t\t$pf_named = isset( $column_types['rowid'] ) || false !== $this->execute_sqlite_query( "SELECT 1 FROM pragma_table_info(?) WHERE name = 'rowid' COLLATE NOCASE", array( $table_name ) )->fetchColumn();
+\t\tif ( ! $pf_named || ! $column_map ) {
+\t\t\t$column_map = array( 'rowid' => 'rowid' ) + $column_map;
+\t\t}
+"""
+
 engine = sys.argv[1]
 builder = os.path.join(os.path.dirname(engine), "class-wp-sqlite-information-schema-builder.php")
 texts = {}
-for path, old, new in ((engine, HEAD, AROUND), (engine, DROPPED, GUARDED), (builder, ORDER, RENAMED), (builder, ALTERS, ENFORCED), (builder, METHOD, RENAMER)):
+for path, old, new in ((engine, HEAD, AROUND), (engine, DROPPED, GUARDED), (engine, ROWID, NAMED), (builder, ORDER, RENAMED), (builder, ALTERS, ENFORCED), (builder, METHOD, RENAMER)):
     if path not in texts:
         with open(path, encoding="utf-8") as handle:
             texts[path] = handle.read()
