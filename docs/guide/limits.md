@@ -778,7 +778,18 @@ These actions give an error or result rows, and they change nothing, also when o
 
 `ALTER TABLE ... COMMENT` changes the table comment. In a strict SQL mode, a comment of more than 2048 characters is error 1628. In a mode that is not strict, as WordPress uses, the comment is cut to 2048 characters. MySQL gives a warning there; this driver gives none.
 
-`RENAME COLUMN` fails here with an error. Use `CHANGE b c <type>`.
+These are also refused before the first change, as MySQL does:
+
+- `DROP` of a column that the table does not have, or of one column two times: error 1091.
+- `ALTER INDEX` of an index that the table does not have when the statement starts, or that the same statement drops: error 1176.
+
+`RENAME COLUMN` renames a column. `ALTER CHECK` and `ALTER CONSTRAINT` with `ENFORCED` or `NOT ENFORCED` change a `CHECK`. `ENFORCED` is error 3819 when a row breaks the `CHECK`. A name that is not there is error 3821 (3940 for `ALTER CONSTRAINT`), and the name of a key is error 3941. A rename of a column that a `CHECK` uses is error 3959, and a new name that another column has is error 1060.
+
+These are error 1235 here, and MySQL does them. Use two statements, or drop the foreign key first:
+
+- `ENFORCED` together with `MODIFY` or `CHANGE` of a column of that `CHECK`.
+- `RENAME COLUMN` of a column that a foreign key points to.
+- `RENAME COLUMN` to the old name of a column that `CHANGE` renames in the same statement.
 
 These answer ok and have no effect, because the rows and the answers of queries do not change: `PARTITION BY` (in `CREATE TABLE` and in `ALTER TABLE`), `ADD`, `COALESCE`, `REORGANIZE` and `REBUILD PARTITION`, `REMOVE PARTITIONING`, `ALTER INDEX ... INVISIBLE`, and `INVISIBLE` on a column in `CREATE TABLE` and in `ADD`, `MODIFY` and `CHANGE`. The column stays visible, so `SELECT *` gives it. A MySQL dump of tables with generated invisible primary keys can still be imported.
 

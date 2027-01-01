@@ -105,6 +105,8 @@ const COLUMNS = "SELECT column_name FROM information_schema.columns WHERE table_
 
 const NO_PARTITION = /1505 Partition management on a not partitioned table is not possible/;
 const NO_COLUMN = (name) => new RegExp(`1054 Unknown column '${name}' in 't'`);
+const NO_DROP = (name) => new RegExp(`1091 Can't DROP '${name}'; check that column/key exists`);
+const NO_KEY = (name) => new RegExp(`1176 Key '${name}' doesn't exist in table 't'`);
 const REFUSED = [
 	...['DROP PARTITION p0', 'TRUNCATE PARTITION ALL', 'EXCHANGE PARTITION p0 WITH TABLE u', 'DISCARD PARTITION p0 TABLESPACE', 'IMPORT PARTITION p0 TABLESPACE', 'ALGORITHM=INPLACE, LOCK=NONE, DROP PARTITION p0'].map((a) => [a, NO_PARTITION]),
 	['DISCARD TABLESPACE', /1235 This version of MySQL doesn't yet support 'DISCARD TABLESPACE'/],
@@ -131,7 +133,85 @@ const REFUSED = [
 	['ALTER b SET INVISIBLE, MODIFY nope int', NO_COLUMN('nope')],
 	['ADD c int, ALTER nope SET VISIBLE', NO_COLUMN('nope')],
 	[`ADD c int, COMMENT='${'x'.repeat(2049)}'`, /1628 Comment for table 't' is too long \(max = 2048\)/],
+	// DROP of a column that is not there, or of one twice.
+	['DROP nope', NO_DROP('nope')],
+	['DROP COLUMN b, DROP COLUMN B', NO_DROP('B')],
+	['ADD e int, DROP e', NO_DROP('e')],
+	['DROP nope, MODIFY b bigint, ADD e int, ADD KEY k2 (e)', NO_DROP('nope')],
+	['MODIFY nope int, DROP nope2', NO_COLUMN('nope')],
+	// ALTER INDEX of a key that the table does not have when the statement starts, or that it drops.
+	['ALTER INDEX nope INVISIBLE', NO_KEY('nope')],
+	['ALTER INDEX nope VISIBLE', NO_KEY('nope')],
+	['ADD e int, MODIFY b bigint, ADD KEY k2 (e), ALTER INDEX nope INVISIBLE', NO_KEY('nope')],
+	['ADD KEY k2 (a), ALTER INDEX k2 INVISIBLE', NO_KEY('k2')],
+	['DROP KEY k, ALTER INDEX k INVISIBLE', NO_KEY('k')],
+	// RENAME COLUMN.
+	['RENAME COLUMN nope TO z', NO_COLUMN('nope')],
+	['RENAME COLUMN b TO A', /1060 Duplicate column name 'A'/],
+	['MODIFY a bigint, RENAME COLUMN b TO a', /1060 Duplicate column name 'a'/],
+	['ADD z int, RENAME COLUMN b TO z', /1060 Duplicate column name 'z'/],
+	['RENAME COLUMN b TO z, ADD KEY k2 (b)', /1072 Key column 'b' doesn't exist in table/],
+	['RENAME COLUMN b TO z, ADD CHECK (b > 0)', /1054 Unknown column 'b' in 'check constraint expression'/],
+	['RENAME COLUMN b TO z, ADD e int AFTER b', NO_COLUMN('b')],
+	['RENAME COLUMN b TO z, ALTER COLUMN b SET DEFAULT 1', NO_COLUMN('b')],
+	['RENAME COLUMN b TO z, ALTER COLUMN z SET DEFAULT 1', NO_COLUMN('z')],
+	['RENAME COLUMN b TO `z `', /1166 Incorrect column name 'z '/],
 ];
+
+// A table with two CHECKs and a foreign key. ch is not enforced and one row breaks it.
+const CHECKED = [
+	'CREATE TABLE p (id int PRIMARY KEY)',
+	'INSERT INTO p VALUES (1), (2)',
+	'CREATE TABLE t (a int NOT NULL PRIMARY KEY, b int, c int, d int, KEY k (b), CONSTRAINT ch CHECK (b > 0) NOT ENFORCED, CONSTRAINT good CHECK (c > 0), CONSTRAINT f FOREIGN KEY (d) REFERENCES p (id))',
+	'INSERT INTO t VALUES (1, -5, 1, 1), (2, 2, 2, 2)',
+	'CREATE TABLE u (a int)',
+];
+async function checked(mode, statements = CHECKED) {
+	const o = openObject(mode === 'plain');
+	ok(await run(mode === 'native' ? 'native' : mode, o, statements));
+	return o;
+}
+const VIOLATED = /3819 Check constraint 'ch' is violated\./;
+const USES = (check, column) => new RegExp(`3959 Check constraint '${check}' uses column '${column}', hence column cannot be dropped or renamed\\.`);
+const CHECKED_REFUSED = [
+	['ALTER CHECK ch ENFORCED', VIOLATED],
+	['ALTER CONSTRAINT CH ENFORCED', VIOLATED],
+	['ADD e int, ADD KEY k2 (e), MODIFY c bigint, ALTER CHECK ch ENFORCED', VIOLATED],
+	['ALTER CHECK nope ENFORCED', /3821 Check constraint 'nope' is not found in the table\./],
+	['ADD e int, ALTER CHECK nope NOT ENFORCED', /3821 /],
+	['MODIFY nope int, ALTER CHECK nope ENFORCED', /3821 /],
+	['ALTER CHECK f NOT ENFORCED', /3821 Check constraint 'f'/],
+	['DROP CHECK ch, ALTER CHECK ch ENFORCED', /3821 /],
+	['DROP b, ALTER CHECK ch NOT ENFORCED', /3821 /],
+	['ADD CONSTRAINT n CHECK (c < 100), ALTER CHECK n NOT ENFORCED', /3821 /],
+	['ALTER CONSTRAINT nope ENFORCED', /3940 Constraint 'nope' does not exist\./],
+	['ALTER CONSTRAINT k ENFORCED', /3940 /],
+	['ALTER CONSTRAINT f NOT ENFORCED', /3941 Altering constraint enforcement is not supported for the constraint 'f'\./],
+	['ADD e int, ALTER CONSTRAINT `PRIMARY` NOT ENFORCED', /3941 /],
+	['ALTER CHECK ch ENFORCED, MODIFY b bigint', /1235 .*ENFORCED with a change of a column of the CHECK/],
+	['ALTER CHECK good NOT ENFORCED, CHANGE c z int', USES('good', 'c')],
+	['RENAME COLUMN b TO z', USES('ch', 'b')],
+	['ADD e int, RENAME COLUMN c TO z', USES('good', 'c')],
+	['DROP CHECK good, RENAME COLUMN c TO d', /1060 /],
+];
+// A table with no CHECK and no foreign key, for the renames that work.
+const PLAIN_TABLE = ['CREATE TABLE t (a int PRIMARY KEY, b int, c int, d int, KEY k (b))', 'INSERT INTO t VALUES (1, 2, 3, 4)'];
+// [actions, columns after, the row after]
+const RENAMED = [
+	['RENAME COLUMN b TO z', 'a z c d', '1 2 3 4'],
+	['RENAME COLUMN B TO B', 'a B c d', '1 2 3 4'],
+	['RENAME COLUMN b TO c, RENAME COLUMN c TO b', 'a c b d', '1 2 3 4'],
+	['RENAME COLUMN b TO c, RENAME COLUMN c TO z', 'a c z d', '1 2 3 4'],
+	['RENAME COLUMN c TO z, CHANGE d c int', 'a b z c', '1 2 3 4'],
+	['DROP d, RENAME COLUMN c TO d', 'a b d', '1 2 3'],
+	['RENAME COLUMN c TO d, DROP d', 'a b d', '1 2 3'],
+	['RENAME COLUMN c TO z, ADD c int', 'a b z d c', '1 2 3 4 -'],
+	['RENAME COLUMN a TO z, MODIFY d bigint, ADD e int, ADD KEY k2 (z, e)', 'z b c d e', '1 2 3 4 -'],
+	['RENAME COLUMN b TO z, ADD e int AFTER z, MODIFY d int FIRST', 'd a z e c', '4 1 2 - 3'],
+	['RENAME COLUMN b TO z, ADD CHECK (z > 0), ALTER INDEX k INVISIBLE', 'a z c d', '1 2 3 4'],
+	['ADD e int FIRST, RENAME COLUMN d TO y', 'e a b c y', '- 1 2 3 4'],
+];
+const row = (r) => r.map((v) => v ?? '-').join(' ');
 
 test('build.sh runs the patch after the other driver patches', () => {
 	assert.equal(patches.at(-1), 'patch-alter-answers.py');
@@ -254,6 +334,71 @@ for (const mode of ['list', 'plain']) {
 		a = await run(mode, o, ['ALTER TABLE t ANALYZE PARTITION p0', '@do:other', 'ALTER TABLE t MODIFY x bigint'], ['ALTER TABLE t DROP x']);
 		ok([a[0]]);
 		assert.match(String(a[1]), NO_COLUMN('x'));
+	});
+}
+
+for (const mode of ['list', 'plain']) {
+	test(`ENFORCED is refused before the first write (${mode})`, { skip, timeout: 120000 }, async () => {
+		const o = await checked(mode);
+		const before = dump(o);
+		for (const [action, error] of CHECKED_REFUSED) {
+			const [answer] = await run(mode, o, [`ALTER TABLE t ${action}`]);
+			assert.match(String(answer), error, action);
+			assert.deepEqual(dump(o), before, action);
+		}
+		const [referenced] = await run(mode, o, ['ALTER TABLE p RENAME COLUMN id TO pid']);
+		assert.match(String(referenced), /1235 .*foreign key of t points to/);
+		assert.deepEqual(dump(o), before);
+	});
+}
+
+for (const mode of ['list', 'plain', 'native']) {
+	// Native PDO keeps its database in the PHP process, so the setup and the statements are one run.
+	const after = async (setup, statements) => (await run(mode, openObject(mode === 'plain'), [...setup, ...statements])).slice(setup.length);
+
+	test(`RENAME COLUMN keeps the rows and the keys (${mode})`, { skip, timeout: 120000 }, async () => {
+		for (const [actions, columns, values] of RENAMED) {
+			const a = await after(PLAIN_TABLE, [`ALTER TABLE t ${actions}`, 'SELECT * FROM t', COLUMNS,
+				"SELECT COUNT(*) FROM information_schema.statistics s WHERE table_name = 't' AND NOT EXISTS (SELECT 1 FROM information_schema.columns c WHERE c.table_name = s.table_name AND c.column_name = s.column_name)",
+				'ALTER TABLE t ADD last int']);
+			ok(a);
+			assert.equal(row(a[1][0]), values, actions);
+			assert.equal(a[2].map((r) => r[0]).join(' '), columns, actions);
+			assert.deepEqual(a[3], [['0']], actions);
+		}
+	});
+
+	test(`RENAME COLUMN of the column of a foreign key keeps the key (${mode})`, { skip }, async () => {
+		const a = await after(CHECKED, ['ALTER TABLE t RENAME COLUMN d TO z, ADD e int', 'SHOW CREATE TABLE t',
+			"SELECT column_name FROM information_schema.key_column_usage WHERE table_name = 't' AND referenced_table_name = 'p'",
+			'DELETE FROM p WHERE id = 2', 'SELECT z FROM t ORDER BY a']);
+		ok([a[0], a[1], a[2], a[4]]);
+		assert.match(a[1][0][1], /FOREIGN KEY \(`z`\) REFERENCES `p` \(`id`\)/);
+		assert.deepEqual(a[2], [['z']]);
+		// The row of t still points to the row of p, so that row stays. The list object of this test holds no key, also with no ALTER.
+		if (mode !== 'list') assert.match(String(a[3]), /FOREIGN KEY|foreign key/);
+		assert.deepEqual(a[4], [['1'], ['2']]);
+	});
+
+	test(`[NOT] ENFORCED is recorded and the rows are held to it (${mode})`, { skip }, async () => {
+		const a = await after(CHECKED, [
+			'ALTER TABLE t ALTER CHECK good NOT ENFORCED, MODIFY d bigint, ADD e int, ADD KEY k2 (e)',
+			'INSERT INTO t (a, c) VALUES (3, -1)',
+			'DELETE FROM t WHERE a <> 2',
+			'INSERT INTO t (a, b) VALUES (4, NULL)',
+			'ALTER TABLE t ALTER CONSTRAINT ch ENFORCED, ADD f int',
+			'INSERT INTO t (a, b) VALUES (5, -1)',
+			'SHOW CREATE TABLE t',
+			'ALTER TABLE t ALTER CHECK good ENFORCED, ALTER CHECK good NOT ENFORCED',
+			'ALTER TABLE t ALTER CHECK ch ENFORCED, ALTER CHECK ch NOT ENFORCED',
+			'INSERT INTO t (a, b) VALUES (6, -1)',
+			'SELECT a FROM t ORDER BY a',
+		]);
+		ok([a[0], a[1], a[4], a[6], a[7], a[8], a[9]]);
+		assert.match(String(a[5]), /[Cc]heck constraint|CHECK constraint/);
+		assert.match(a[6][0][1], /CONSTRAINT `ch` CHECK \(b > 0\),\n/);
+		assert.match(a[6][0][1], /CONSTRAINT `good` CHECK \(c > 0\) \/\*!80016 NOT ENFORCED \*\//);
+		assert.deepEqual(a[10], [['2'], ['4'], ['6']]);
 	});
 }
 
