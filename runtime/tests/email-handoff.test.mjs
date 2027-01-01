@@ -253,7 +253,7 @@ test('index.js: runCron sets the tick mail inside its withPhp turn and always cl
 	assert.ok(rc.indexOf('x.setTickMail(mail);') > w);
 	assert.ok(/\} finally \{[^{}]*if \(runEpochAtStart === x\.runEpoch\(\)\) \{\s*x\.setTickMail\(null\);/.test(rc)); // #4966: not for an ended run
 	// #603 (B): both pass a function, so the runtime is resolved inside runCron's PHP lock; #720: /_runcron holds it
-	assert.ok(src.includes('cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn, ctx: this.ctx } }, cronCtx);'), 'the alarm');
+	assert.ok(src.includes('cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn, ctx: this.ctx } }, x);'), 'the alarm'); // #5250: x is cronCtx, with the lock replaced for a leg that waits
 	assert.ok(src.includes('const r = await runCron(() => (rt.bootPromise ??= boot(origin)), false, mail, { held: true }, cronCtx);'), '/_runcron');
 	assert.ok(src.includes('resetFailTotal += resetFailures([f]);'));
 	assert.equal((src.match(/stats\.failures\.push\(/g) || []).length, 1, 'every failure is counted through noteFailure');
@@ -395,7 +395,8 @@ test('index.js: the tick handoff dedupes on the object storage, the alarm and /_
 	const tm = fnBody('tickMailFor');
 	assert.ok(tm.includes('seen: st ? async (key) => (await st.get(key)) !== undefined : null'));
 	assert.ok(tm.includes('mark: st ? (key) => st.put(key, Date.now()) : null'));
-	assert.ok(src.includes('mail = tickMailFor(this.env, this.ctx.storage, () => workerState.resetFailTotal, stats, mailState);'));
+	// #5250: a leg that waited in the queue counts from its own start (failFrom), 0 otherwise
+	assert.ok(src.includes('mail = tickMailFor(this.env, this.ctx.storage, () => (failFrom === null ? 0 : workerState.resetFailTotal - failFrom), stats, mailState);'));
 	assert.ok(src.includes('const mail = tickMailFor(env, dbState.sqlStorage, () => workerState.resetFailTotal, stats, mailState);'));
 	assert.ok(src.includes('await pruneDedupe(this.ctx.storage, Date.now(), Number(this.env.DEDUPE_TTL_MS || 14 * 86400000));'));
 });

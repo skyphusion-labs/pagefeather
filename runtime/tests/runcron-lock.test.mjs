@@ -96,7 +96,7 @@ function holdMode(code) {
 	const runCron = runCronFn >= 0 && runCronEnd > runCronFn ? code.slice(runCronFn, runCronEnd) : '';
 	const forwards = /\},\s*\{\s*held\s*\}\s*\);/.test(runCron);
 	const alarm = engineModuleSrc('alarm-driver');
-	const alarmPlain = alarm.includes('cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn, ctx: this.ctx } }, cronCtx);') && !alarm.includes('{ held');
+	const alarmPlain = alarm.includes('cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn, ctx: this.ctx } }, x);') && !alarm.includes('{ held');
 	if (explicit && forwards && alarmPlain) return 'explicit';
 	return 'unknown';
 }
@@ -206,11 +206,13 @@ function lockShape(code) {
 	const workerNests = code.includes('const workerRun = await withPhp(() => withRunCall(callId, () => handle(req, env, url, spikeOk, maxBody, ctx), Date.now() - lockT0)');
 
 	const alarm = engineModuleSrc('alarm-driver');
-	const alarmUntouched = alarm.includes('cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn, ctx: this.ctx } }, cronCtx);')
+	const alarmUntouched = alarm.includes('cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn, ctx: this.ctx } }, x);')
 		&& !alarm.includes('runcronHoldsLock')
 		&& !alarm.includes('{ held')
-		// #4951: the alarm's frame recovery takes the lock and gives it back before the leg; nothing else there does.
-		&& !alarm.replace('if (realTxn) await withPhp(async () => {\n\t\t\t\tawait txnRecover(sql, this.ctx.storage, undo, deleteFrameR2);\n\t\t\t});', '').includes('withPhp(');
+		// #4951: the alarm's frame recovery takes the lock and gives it back before the leg.
+		// #5250: the one other call REPLACES runCron's lock for a leg that takes its turn in the queue; it never nests in it.
+		&& !alarm.replace('if (realTxn) await withPhp(async () => {\n\t\t\t\t\tawait txnRecover(sql, this.ctx.storage, undo, deleteFrameR2);\n\t\t\t\t});', '')
+			.replace('const x = !takeTurn ? cronCtx : { ...cronCtx, withPhp: (fn) => withPhp(async () => {', '').includes('withPhp(');
 
 	const alarmLocks = alarmUntouched && (alwaysLocks || passesHeld || forwardsHeld) ? 1 : -1;
 	const moduleFlag = passesHeld && heldReturn && bracketed && oneTrue;
