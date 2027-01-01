@@ -172,6 +172,8 @@ python3 php/patch-drop-self-ref.py "$wp/wp-content/plugins/sqlite-database-integ
 python3 php/patch-rename.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5236: DROP INDEX of a key that a foreign key needs is refused before the first write.
 python3 php/patch-fk-index.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# pagefeather#5246: ADD FOREIGN KEY over a row with no parent is refused before the first write.
+python3 php/patch-orphan-check.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 fi
 cp php/wp-config.php "$wp/"
 
