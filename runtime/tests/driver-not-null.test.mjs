@@ -24,14 +24,18 @@ const patches = [...readFileSync(here('../build.sh'), 'utf8').matchAll(/^python3
 
 let work;
 let driver;
+let without; // the same copy without this patch
 before(() => {
 	if (skip) return;
 	assert.ok(patches.includes('patch-not-null.py'), 'the build applies the patch');
 	work = mkdtempSync(join(tmpdir(), 'not-null-'));
 	driver = join(work, 'patched');
-	mkdirSync(driver);
-	assert.equal(spawnSync('cp', ['-RL', plugin + '/.', driver]).status, 0, 'cp -RL'); // as build.sh does
-	for (const p of patches) assert.equal(spawnSync('python3', ['-I', here('../php/' + p), join(driver, engineFile)]).status, 0, p);
+	without = join(work, 'without');
+	for (const [to, list] of [[driver, patches], [without, patches.filter((p) => p !== 'patch-not-null.py')]]) {
+		mkdirSync(to);
+		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', to]).status, 0, 'cp -RL'); // as build.sh does
+		for (const p of list) assert.equal(spawnSync('python3', ['-I', here('../php/' + p), join(to, engineFile)]).status, 0, p);
+	}
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
@@ -97,6 +101,8 @@ const snapshot = (o) => o.d.prepare("SELECT type, name, sql FROM sqlite_master W
 const STRICT = "SET sql_mode = 'STRICT_TRANS_TABLES'";
 const ZERO_DATE = "SET sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_DATE'";
 const LOOSE = "SET sql_mode = ''";
+const NUMBERS = ['CREATE TABLE t (a int, b varchar(9))', "INSERT INTO t VALUES (NULL, 'x'), (NULL, 'y')"];
+const NUMBERED = [['1', 'x'], ['2', 'y']];
 const Z = ['CREATE TABLE z (id int NOT NULL, a int, PRIMARY KEY (id))', 'INSERT INTO z VALUES (1, 1), (2, 2)'];
 const one = (type, value) => [`CREATE TABLE z (id int NOT NULL, v ${type}, PRIMARY KEY (id))`, `INSERT INTO z VALUES (1, ${value})`];
 const PARENT = (rows) => ['CREATE TABLE p (id int NOT NULL, PRIMARY KEY (id))', `INSERT INTO p VALUES ${rows}`];
@@ -128,6 +134,37 @@ const REFUSED = {
 	'a new NOT NULL key column with no parent 0': [STRICT, [...PARENT('(1)'), 'CREATE TABLE c (id int NOT NULL, PRIMARY KEY (id))', 'INSERT INTO c VALUES (1)'],
 		'ALTER TABLE c ADD COLUMN q int NOT NULL, ADD FOREIGN KEY (q) REFERENCES p (id)', /1452 Cannot add or update a child row/],
 	'a NULL that becomes 0 in a new foreign key with no parent 0': [LOOSE, CHILD, 'ALTER TABLE c MODIFY pid int NOT NULL, ADD FOREIGN KEY (pid) REFERENCES p (id)', /1452 Cannot add or update a child row/],
+	'a number below the range of bigint': [STRICT, one('varchar(30)', "'-9223372036854775809'"), 'ALTER TABLE z MODIFY v bigint', /1235 .*column 'v'/],
+	'NOT NULL DEFAULT NULL on a new column': [LOOSE, Z, 'ALTER TABLE z ADD COLUMN e int NOT NULL DEFAULT NULL', /1067 Invalid default value for 'e'/],
+	'DEFAULT NULL NOT NULL on a new column': [STRICT, Z, 'ALTER TABLE z ADD COLUMN e int DEFAULT NULL NOT NULL', /1067 Invalid default value for 'e'/],
+	'DEFAULT NULL PRIMARY KEY on a new column': [STRICT, ['CREATE TABLE z (id int NOT NULL)', 'INSERT INTO z VALUES (1)'],
+		'ALTER TABLE z ADD COLUMN e int DEFAULT NULL PRIMARY KEY', /1067 Invalid default value for 'e'/],
+	'a new spatial column': [LOOSE, Z, 'ALTER TABLE z ADD COLUMN e point NOT NULL', /1138 Invalid use of NULL value/],
+	'a spatial column to NOT NULL over a NULL': [LOOSE, one('geometry', 'NULL'), 'ALTER TABLE z MODIFY v geometry NOT NULL', /1138 Invalid use of NULL value/],
+	'a spatial column, CHANGE to NOT NULL over a NULL': [STRICT, one('polygon', 'NULL'), 'ALTER TABLE z CHANGE v w polygon NOT NULL', /1138 Invalid use of NULL value/],
+	'MODIFY ... PRIMARY KEY over a NULL, not strict': [LOOSE, ['CREATE TABLE z (id int NOT NULL, a int)', 'INSERT INTO z VALUES (1, NULL), (2, NULL)'],
+		'ALTER TABLE z MODIFY a int PRIMARY KEY', /1138 Invalid use of NULL value/],
+};
+
+// Point 1: one value in place of each NULL would make rows equal in a unique key. [setup, statement, an INSERT that the key refuses after]
+const KEYED = (type, rows, key = 'UNIQUE KEY ua (a)') => [`CREATE TABLE t (id int NOT NULL, a ${type}, PRIMARY KEY (id), ${key})`, `INSERT INTO t VALUES ${rows}`];
+const NULLS = '(1, NULL), (2, NULL)';
+const PAIR = (rows) => ['CREATE TABLE t (id int NOT NULL, a int, b int, PRIMARY KEY (id), UNIQUE KEY u (a, b))', `INSERT INTO t VALUES ${rows}`];
+const PLAIN = ['CREATE TABLE t (id int NOT NULL, a int, PRIMARY KEY (id))', `INSERT INTO t VALUES ${NULLS}`];
+const UNIQUE = {
+	int: [KEYED('int', '(1, NULL), (2, NULL), (3, 5)'), 'ALTER TABLE t MODIFY a int NOT NULL', 'INSERT INTO t VALUES (9, 5)'],
+	varchar: [KEYED('varchar(9)', "(1, NULL), (2, NULL), (3, 'q')"), 'ALTER TABLE t MODIFY a varchar(9) NOT NULL', "INSERT INTO t VALUES (9, 'q')"],
+	datetime: [KEYED('datetime', "(1, NULL), (2, NULL), (3, '2026-01-02 03:04:05')"), 'ALTER TABLE t MODIFY a datetime NOT NULL', "INSERT INTO t VALUES (9, '2026-01-02 03:04:05')"],
+	timestamp: [KEYED('timestamp NULL', "(1, NULL), (2, NULL), (3, '2026-01-02 03:04:05')"), 'ALTER TABLE t MODIFY a timestamp NOT NULL', "INSERT INTO t VALUES (9, '2026-01-02 03:04:05')"],
+	'CHANGE with a new name': [KEYED('int', '(1, NULL), (2, NULL), (3, 5)'), 'ALTER TABLE t CHANGE a z int NOT NULL', 'INSERT INTO t VALUES (9, 5)'],
+	'a composite key, one column': [PAIR('(1, 1, NULL), (2, 2, NULL), (3, 5, 5)'), 'ALTER TABLE t MODIFY b int NOT NULL', 'INSERT INTO t VALUES (9, 5, 5)'],
+	'a composite key, both columns': [PAIR('(1, NULL, NULL), (2, NULL, NULL), (3, 5, 5)'), 'ALTER TABLE t MODIFY a int NOT NULL, MODIFY b int NOT NULL', 'INSERT INTO t VALUES (9, 5, 5)'],
+	'a prefix key': [KEYED('varchar(40)', "(1, NULL), (2, NULL), (3, 'q')", 'UNIQUE KEY ua (a(5))'), 'ALTER TABLE t MODIFY a varchar(40) NOT NULL', "INSERT INTO t VALUES (9, 'q')"],
+	'NOT NULL DEFAULT 7': [KEYED('int', '(1, NULL), (2, NULL), (3, 5)'), 'ALTER TABLE t MODIFY a int NOT NULL DEFAULT 7', 'INSERT INTO t VALUES (9, 5)'],
+	'one NULL beside a 0': [KEYED('int', '(1, NULL), (2, 0)'), 'ALTER TABLE t MODIFY a int NOT NULL', 'INSERT INTO t VALUES (9, 0)'],
+	'MODIFY ... UNIQUE': [PLAIN, 'ALTER TABLE t MODIFY a int NOT NULL UNIQUE', null],
+	'MODIFY and ADD UNIQUE KEY in other letter case': [PLAIN, 'ALTER TABLE t MODIFY a int NOT NULL, ADD UNIQUE KEY (A)', null],
+	'CHANGE and ADD CONSTRAINT UNIQUE': [PLAIN, 'ALTER TABLE t CHANGE a z int NOT NULL, ADD CONSTRAINT c UNIQUE (z)', null],
 };
 
 const TYPES = [['int', '0'], ['bigint unsigned', '0'], ['decimal(6,2)', '0'], ['double', '0'], ['bit(4)', '0'], ['varchar(5)', ''], ['text', ''], ['blob', ''],
@@ -165,6 +202,22 @@ const TAKEN = {
 	'a NULL that becomes 0 in a new foreign key with a parent 0': [LOOSE, [...PARENT('(0), (1)'), ...CHILD.slice(2)], 'ALTER TABLE c MODIFY pid int NOT NULL, ADD FOREIGN KEY (pid) REFERENCES p (id)', ['SELECT pid FROM c'], [[['0']]]],
 	'a new NOT NULL key column with a parent 0': [STRICT, [...PARENT('(0)'), 'CREATE TABLE c (id int NOT NULL, PRIMARY KEY (id))', 'INSERT INTO c VALUES (1)'],
 		'ALTER TABLE c ADD COLUMN q int NOT NULL, ADD FOREIGN KEY (q) REFERENCES p (id)', ['SELECT q FROM c'], [[['0']]]],
+	'MODIFY to AUTO_INCREMENT and ADD PRIMARY KEY over NULLs': [LOOSE, NUMBERS, 'ALTER TABLE t MODIFY a int NOT NULL AUTO_INCREMENT, ADD PRIMARY KEY (a)', ['SELECT a, b FROM t ORDER BY a'], [NUMBERED]],
+	'ADD PRIMARY KEY written before MODIFY to AUTO_INCREMENT': [STRICT, NUMBERS, 'ALTER TABLE t ADD PRIMARY KEY (a), MODIFY a int NOT NULL AUTO_INCREMENT', ['SELECT a, b FROM t ORDER BY a'], [NUMBERED]],
+	'CHANGE to AUTO_INCREMENT and ADD PRIMARY KEY over NULLs': [LOOSE, NUMBERS, 'ALTER TABLE t CHANGE a z bigint NOT NULL AUTO_INCREMENT, ADD PRIMARY KEY (z)', ['SELECT z, b FROM t ORDER BY z'], [NUMBERED]],
+	'MODIFY to SERIAL and ADD PRIMARY KEY over NULLs': [STRICT, NUMBERS, 'ALTER TABLE t MODIFY a SERIAL, ADD PRIMARY KEY (a)', ['SELECT a, b FROM t ORDER BY a'], [NUMBERED]],
+	'DROP PRIMARY KEY, CHANGE to AUTO_INCREMENT, ADD PRIMARY KEY': [LOOSE, ['CREATE TABLE t (id int NOT NULL, a int, PRIMARY KEY (id))', 'INSERT INTO t VALUES (1, NULL), (2, NULL)'],
+		'ALTER TABLE t DROP PRIMARY KEY, CHANGE a z int NOT NULL AUTO_INCREMENT, ADD PRIMARY KEY (z)', ['SELECT id, z FROM t ORDER BY id'], [[['1', '1'], ['2', '2']]]],
+	'a negative zero text, to int': [STRICT, one('varchar(9)', "'-0.00'"), 'ALTER TABLE z MODIFY v int', ['SELECT v FROM z'], [[['0']]]],
+	'a negative zero decimal, to int': [STRICT, one('decimal(5,2)', '-0.0'), 'ALTER TABLE z MODIFY v int', ['SELECT v FROM z'], [[['0']]]],
+	'a negative zero double, to bigint': [LOOSE, one('double', '-0.0'), 'ALTER TABLE z MODIFY v bigint', ['SELECT v FROM z'], [[['0']]]],
+	'the lowest bigint, as a text': [STRICT, one('varchar(30)', "'-9223372036854775808'"), 'ALTER TABLE z MODIFY v bigint', ['SELECT CAST(v AS CHAR) FROM z'], [[['-9223372036854775808']]]],
+	'NOT NULL DEFAULT NULL on an empty table': [STRICT, [Z[0]], 'ALTER TABLE z ADD COLUMN e int NOT NULL DEFAULT NULL', ['SELECT * FROM z'], [[]]],
+	'a default that is an expression with NULL in it': [STRICT, Z, 'ALTER TABLE z ADD COLUMN e int NOT NULL DEFAULT (IFNULL(NULL, 4))', ['SELECT e FROM z ORDER BY id'], [[['4'], ['4']]]],
+	'a new spatial column on an empty table': [STRICT, [Z[0]], 'ALTER TABLE z ADD COLUMN e point NOT NULL', ['SELECT * FROM z'], [[]]],
+	'a NULL in a column with a key that is not unique': [LOOSE, ['CREATE TABLE t (id int NOT NULL, a int, PRIMARY KEY (id), KEY k (a))', 'INSERT INTO t VALUES (1, NULL), (2, NULL)'],
+		'ALTER TABLE t MODIFY a int NOT NULL', ['SELECT a FROM t'], [[['0'], ['0']]]],
+	'a unique column with no NULL': [LOOSE, KEYED('int', '(1, 1), (2, 2)'), 'ALTER TABLE t MODIFY a int NOT NULL', ['SELECT a FROM t ORDER BY a'], [[['1'], ['2']]]],
 };
 
 for (const mode of ['bunny', 'd1', 'list']) {
@@ -200,6 +253,36 @@ for (const mode of ['bunny', 'd1', 'list']) {
 			for (const row of rows) same(row, TYPES.map(([, want]) => (/^0(\.0+)?$/.test(want) ? '0' : want)));
 		});
 	}
+	for (const [name, [setup, statement, duplicate]] of Object.entries(UNIQUE)) {
+		for (const [sqlModeName, sqlMode] of [['strict', STRICT], ['not strict', LOOSE]]) {
+			test(`#5300 ${mode}: a NULL in a unique key, ${sqlModeName}: ${name}`, { skip }, async () => {
+				const o = openObject(mode);
+				for (const a of await run(o, setup)) assert.equal(typeof a, 'object', a);
+				const before = snapshot(o);
+				o.writes.length = 0;
+				const [, answer] = await run(o, [sqlMode, statement]);
+				assert.match(String(answer), /1138 Invalid use of NULL value/, JSON.stringify(answer));
+				assert.deepEqual(o.writes, []);
+				assert.deepEqual(snapshot(o), before);
+				if (duplicate) assert.match(String((await run(o, [duplicate]))[0]), /UNIQUE|Duplicate/);
+			});
+		}
+	}
+	test(`#5300 ${mode}: a text that another request writes after the check is not written as 0`, { skip }, async () => {
+		const o = openObject(mode);
+		await run(o, one('varchar(9)', "'7'"));
+		const exec = o.db.exec;
+		let added = 0;
+		o.db.exec = (sql, ...params) => {
+			if (/^\s*INSERT INTO .*_wp_sqlite_tmp/.test(sql) && !added) added = o.d.prepare("INSERT INTO z VALUES (2, 'abc')").run().changes;
+			return exec(sql, ...params);
+		};
+		const [answer] = await run(o, ['ALTER TABLE z MODIFY v int']);
+		o.db.exec = exec;
+		assert.equal(added, 1, 'the row was added during the statement');
+		assert.match(String(answer), /cannot store/, JSON.stringify(answer));
+		assert.ok(o.d.prepare('SELECT v FROM z').all().every((r) => '0' !== String(r.v)));
+	});
 	test(`#5300 ${mode}: a later INSERT without the new column is as before`, { skip }, async () => {
 		const o = openObject(mode);
 		const a = await run(o, [...Z, LOOSE, 'ALTER TABLE z ADD COLUMN e int NOT NULL', 'INSERT INTO z (id, a) VALUES (8, 8)', 'SELECT e FROM z WHERE id = 8', STRICT, 'INSERT INTO z (id, a) VALUES (9, 9)', 'ALTER TABLE z ADD COLUMN f int']);
@@ -213,4 +296,39 @@ for (const mode of ['bunny', 'd1', 'list']) {
 		assert.equal(typeof a[3], 'object', a[3]);
 		assert.match(a[4][0][0], /^20\d\d-\d\d-\d\d \d\d:\d\d:\d\d$/);
 	});
+}
+
+// The repairs in docs/guide/limits.md. The driver without this patch makes the broken table, the driver with it runs the
+// repair. With one list nothing was broken, so only the plain modes are here. [the failed statement, the repair]
+const BROKEN = ['CREATE TABLE p (id int NOT NULL, PRIMARY KEY (id))', 'INSERT INTO p VALUES (1)',
+	'CREATE TABLE t (id int NOT NULL, a int, b int, v varchar(9), PRIMARY KEY (id), KEY kb (b))', "INSERT INTO t VALUES (1, NULL, 5, 'abc'), (2, 3, 6, '4')"];
+const REPAIRS = {
+	'two new columns': ['ALTER TABLE t ADD x int NOT NULL, ADD y int', 'ALTER TABLE t DROP COLUMN x, DROP COLUMN y'],
+	'a new column with a unique key': ['ALTER TABLE t ADD x int NOT NULL, ADD UNIQUE KEY ux (x)', 'ALTER TABLE t DROP INDEX ux, DROP COLUMN x'],
+	'a new column with a foreign key': ['ALTER TABLE t ADD x int NOT NULL, ADD CONSTRAINT fx FOREIGN KEY (x) REFERENCES p (id)', 'ALTER TABLE t DROP FOREIGN KEY fx, DROP COLUMN x'],
+	'MODIFY to NOT NULL': ['ALTER TABLE t MODIFY a int NOT NULL', 'ALTER TABLE t MODIFY a int NULL'],
+	'MODIFY to NOT NULL and a new column': ['ALTER TABLE t MODIFY a int NOT NULL, ADD x int NOT NULL', 'ALTER TABLE t MODIFY a int NULL, DROP COLUMN x'],
+	'CHANGE and a new column': ['ALTER TABLE t CHANGE b c int, ADD x int NOT NULL', 'ALTER TABLE t CHANGE c b int, DROP COLUMN x'],
+	'a number type over a text': ['ALTER TABLE t MODIFY v int', 'ALTER TABLE t MODIFY v varchar(9)'],
+};
+for (const mode of ['bunny', 'd1']) {
+	for (const [name, [failed, repair]] of Object.entries(REPAIRS)) {
+		test(`#5300 ${mode}: the repair in limits.md: ${name}`, { skip }, async () => {
+			const o = openObject(mode);
+			const patched = driver;
+			try {
+				driver = without;
+				await run(o, BROKEN);
+				assert.equal(typeof (await run(o, [STRICT, failed]))[1], 'string', 'the old driver fails');
+			} finally {
+				driver = patched;
+			}
+			// The repair can answer "no such column" and still repair the record, so the next statements are the test.
+			await run(o, [repair]);
+			const [columns, later, rows] = await run(o, ['SHOW COLUMNS FROM t', 'ALTER TABLE t ADD z int', 'SELECT id, a, b, v FROM t ORDER BY id']);
+			assert.deepEqual(columns.map((c) => c[0]), ['id', 'a', 'b', 'v'], JSON.stringify(columns));
+			assert.equal(typeof later, 'object', later);
+			assert.deepEqual(rows, [['1', null, '5', 'abc'], ['2', '3', '6', '4']]);
+		});
+	}
 }

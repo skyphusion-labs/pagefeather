@@ -19,6 +19,9 @@ s = io.open(eng, encoding="utf-8").read()
 METHODS = r"""	/** @var array pagefeather#5300: lower case new name of a column => the SQL that the rebuild writes for no value. */
 	private $pf_fill = array();
 
+	/** @var array pagefeather#5300: lower case new name of a column => the rebuild writes its zero as 0. */
+	private $pf_whole = array();
+
 	/**
 	 * pagefeather#5300: before the first write, MySQL's error for a NOT NULL or a new type that the rows cannot take, and
 	 * else the value that the rebuild writes where a row has none for a NOT NULL column.
@@ -28,8 +31,9 @@ METHODS = r"""	/** @var array pagefeather#5300: lower case new name of a column 
 	 * @param array          $column_map Lower case name of each column that stays => its name after the statement.
 	 */
 	private function pf_require_not_null( string $table, WP_Parser_Node $node, array $column_map ): void {
-		$this->pf_fill = array();
-		$name_of       = function ( $item ) {
+		$this->pf_fill  = array();
+		$this->pf_whole = array();
+		$name_of        = function ( $item ) {
 			return $this->unquote_sqlite_identifier( $this->translate( $item ) );
 		};
 		$primary       = array(); // lower case names of the columns of a primary key that the statement adds
@@ -44,6 +48,29 @@ METHODS = r"""	/** @var array pagefeather#5300: lower case new name of a column 
 		foreach ( $column_map as $old_name => $new_name ) {
 			$before[ strtolower( $new_name ) ] = $old_name;
 		}
+		$unique = array(); // lower case new names of the columns of a unique key, one that is there or one that is added
+		foreach ( $this->execute_sqlite_query( 'SELECT lower(i.name) FROM pragma_index_list(?) AS l, pragma_index_info(l.name) AS i WHERE l."unique" = 1', array( $table ) )->fetchAll( PDO::FETCH_COLUMN ) as $indexed ) {
+			foreach ( $before as $lower => $old_name ) {
+				if ( strtolower( $old_name ) === $indexed ) {
+					$unique[ $lower ] = true;
+				}
+			}
+		}
+		foreach ( $node->get_descendant_nodes( 'tableConstraintDef' ) as $def ) {
+			if ( $def->get_first_descendant_token( WP_MySQL_Lexer::UNIQUE_SYMBOL ) ) {
+				foreach ( $def->get_descendant_nodes( 'keyPart' ) as $part ) {
+					$unique[ strtolower( $name_of( $part->get_first_child_node( 'identifier' ) ) ) ] = true;
+				}
+			}
+		}
+		$numbered = array(); // lower case names of the columns that the statement makes AUTO_INCREMENT
+		foreach ( $node->get_descendant_nodes( 'alterListItem' ) as $action ) {
+			foreach ( $this->pf_column_definitions( $action ) as list( $item, $definition ) ) {
+				if ( $definition->get_first_descendant_token( WP_MySQL_Lexer::AUTO_INCREMENT_SYMBOL ) || $definition->get_first_descendant_token( WP_MySQL_Lexer::SERIAL_SYMBOL ) ) {
+					$numbered[ strtolower( $name_of( $item ) ) ] = true;
+				}
+			}
+		}
 		$strict   = $this->is_sql_mode_active( 'STRICT_TRANS_TABLES' ) || $this->is_sql_mode_active( 'STRICT_ALL_TABLES' );
 		$source   = $this->quote_sqlite_identifier( $table );
 		$nullable = array(); // lower case name of each column that the table has => whether it takes NULL
@@ -55,7 +82,8 @@ METHODS = r"""	/** @var array pagefeather#5300: lower case new name of a column 
 		// NULL in a column of the key that is there does (pagefeather#5263). Rows must not get one value in a key.
 		foreach ( array_keys( $primary ) as $lower ) {
 			$old = $before[ $lower ] ?? null;
-			if ( null === $old || empty( $nullable[ strtolower( $old ) ] ) ) {
+			// SQLite numbers the rows of a primary key of one AUTO_INCREMENT column, as MySQL does.
+			if ( null === $old || empty( $nullable[ strtolower( $old ) ] ) || ( isset( $numbered[ $lower ] ) && 1 === count( $primary ) ) ) {
 				continue;
 			}
 			$value = $this->quote_sqlite_identifier( $old );
@@ -84,12 +112,22 @@ METHODS = r"""	/** @var array pagefeather#5300: lower case new name of a column 
 				$not_null = $not_null || isset( $primary[ $lower ] );
 				$storage  = self::DATA_TYPE_STRING_MAP[ $type ] ?? null;
 				$implicit = self::DATA_TYPE_IMPLICIT_DEFAULT_MAP[ $type ] ?? null;
+				// A spatial type has no value for no value.
+				$spatial = null === $implicit && array_key_exists( $type, self::DATA_TYPE_IMPLICIT_DEFAULT_MAP );
 				if ( null === $old ) {
-					// A new column. With a DEFAULT, SQLite fills the rows by itself.
+					// A new column. With a DEFAULT, SQLite fills the rows by itself, but not with DEFAULT NULL.
 					foreach ( $definition->get_descendant_nodes( 'columnAttribute' ) as $attribute ) {
 						if ( $attribute->has_child_token( WP_MySQL_Lexer::DEFAULT_SYMBOL ) ) {
+							$literal = $attribute->get_first_child_node( 'signedLiteral' );
+							if ( $not_null && $literal && $literal->get_first_descendant_node( 'nullLiteral' )
+								&& false !== $this->execute_sqlite_query( "SELECT 1 FROM $source LIMIT 1" )->fetchColumn() ) {
+								throw $this->pf_alter_error( '42000', 1067, "Invalid default value for '$name'" );
+							}
 							continue 2;
 						}
+					}
+					if ( $not_null && $spatial && false !== $this->execute_sqlite_query( "SELECT 1 FROM $source LIMIT 1" )->fetchColumn() ) {
+						throw $this->pf_alter_error( '22004', 1138, 'Invalid use of NULL value' );
 					}
 					if ( ! $not_null || null === $implicit ) {
 						continue;
@@ -111,7 +149,11 @@ METHODS = r"""	/** @var array pagefeather#5300: lower case new name of a column 
 						continue;
 					}
 					$value = $this->quote_sqlite_identifier( $old );
-					if ( $not_null && $nullable[ strtolower( $old ) ] && $strict
+					if ( $definition->get_first_descendant_token( WP_MySQL_Lexer::UNIQUE_SYMBOL ) || WP_SQLite_Information_Schema_Builder::pf_has_primary_attribute( $definition ) ) {
+						$unique[ $lower ] = true;
+					}
+					// In a unique key, one value in place of each NULL would make rows that are equal.
+					if ( $not_null && $nullable[ strtolower( $old ) ] && ( $strict || $spatial || isset( $unique[ $lower ] ) )
 						&& false !== $this->execute_sqlite_query( "SELECT 1 FROM $source WHERE $value IS NULL LIMIT 1" )->fetchColumn() ) {
 						throw $this->pf_alter_error( '22004', 1138, 'Invalid use of NULL value' );
 					}
@@ -132,6 +174,10 @@ METHODS = r"""	/** @var array pagefeather#5300: lower case new name of a column 
 						// An INTEGER fits in both, and a REAL in REAL.
 						if ( 'INTEGER' !== $had && $had !== $storage ) {
 							$this->pf_require_numbers( $source, $value, $storage, $name, $strict );
+							// SQLite 3.55 does not take a negative zero into an INTEGER column, and 3.54 writes 0.
+							if ( 'INTEGER' === $storage ) {
+								$this->pf_whole[ $lower ] = true;
+							}
 						}
 					}
 					if ( ! $not_null || null === $implicit ) {
@@ -166,7 +212,8 @@ METHODS = r"""	/** @var array pagefeather#5300: lower case new name of a column 
 		$number = "CAST($value AS NUMERIC)";
 		$bad    = "typeof($value) = 'blob' OR NOT ($number = $value)";
 		if ( 'INTEGER' === $storage ) {
-			$bad .= " OR CAST($number AS INTEGER) <> $number";
+			// CAST keeps a number below the range of INTEGER at its lowest value, so the last test is needed too.
+			$bad .= " OR CAST($number AS INTEGER) <> $number OR (typeof($number) = 'real' AND $number <= -9223372036854775808.0)";
 		}
 		// 1: a text that is no number. MySQL refuses it in strict mode too.
 		$text = $this->execute_sqlite_query(
@@ -205,7 +252,8 @@ once('$raw[]     = "$source AS pf_r$i, "',
 
 # Only a rebuild that comes with a column map is the ALTER TABLE that pf_require_not_null() read.
 MAP = "\t\tif ( null === $column_map ) {\n\t\t\t$column_names = array_keys( $column_types );\n"
-once(MAP, "\t\t$pf_fill = null === $column_map ? array() : $this->pf_fill; // pagefeather#5300\n" + MAP)
+once(MAP, "\t\t$pf_fill  = null === $column_map ? array() : $this->pf_fill; // pagefeather#5300\n"
+     "\t\t$pf_whole = null === $column_map ? array() : $this->pf_whole;\n" + MAP)
 
 # The copy: the value for no value, in a column that was there and in a new one.
 INSERT = "\t\t// 3. Copy data from the original table to the new table.\n"
@@ -213,6 +261,11 @@ once(INSERT, INSERT + """		// pagefeather#5300: the value for no value, and the 
 		$pf_into = array_values( $column_map );
 		foreach ( $pf_into as $pf_at => $pf_new ) {
 			$pf_lower = strtolower( $pf_new );
+			if ( isset( $pf_whole[ $pf_lower ] ) ) {
+				// Only a zero is rewritten. A value that came after the check still fails the copy.
+				$pf_from                = $select_list[ $pf_at ];
+				$select_list[ $pf_at ] = "CASE WHEN typeof($pf_from) <> 'blob' AND CAST($pf_from AS NUMERIC) = $pf_from AND CAST($pf_from AS NUMERIC) = 0 THEN 0 ELSE $pf_from END";
+			}
 			if ( isset( $pf_fill[ $pf_lower ] ) ) {
 				$select_list[ $pf_at ] = "coalesce({$select_list[ $pf_at ]}, {$pf_fill[ $pf_lower ]})";
 				unset( $pf_fill[ $pf_lower ] );
