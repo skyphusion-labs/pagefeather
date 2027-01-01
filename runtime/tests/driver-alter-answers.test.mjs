@@ -134,7 +134,8 @@ const REFUSED = [
 ];
 
 test('build.sh runs the patch after the other driver patches', () => {
-	assert.equal(patches.at(-1), 'patch-alter-answers.py');
+	// patch-fk-checks (pagefeather#5194) runs after it and changes no ALTER TABLE line.
+	assert.deepEqual(patches.slice(-2), ['patch-alter-answers.py', 'patch-fk-checks.py']);
 });
 
 test('the patch stops when its line is not there', () => {
