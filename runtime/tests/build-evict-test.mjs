@@ -68,7 +68,7 @@ if (m) {
 	const turn = src.indexOf('const x = !takeTurn ? cronCtx : { ...cronCtx, withPhp: (fn) => withPhp(async () => {', go);
 	const start = src.indexOf('await begin();', turn);
 	const inLock = turn > 0 && start > turn ? src.slice(turn, start) : '';
-	ok('a leg that waited reads the drain again inside the lock, before it begins', /workerState\.evictDrain && workerState\.evictDrain\.draining \? 'evict-drain'/.test(inLock) && /if \(stop\) \{[\s\S]*?return \{ notRun: true \};/.test(inLock));
+	ok('a leg that waited reads the drain again inside the lock, before it begins', /workerState\.evictDrain && workerState\.evictDrain\.draining \? 'evict-drain'/.test(inLock) && /if \(stop\) return \{ notRun: stop, waitedMs \};/.test(inLock));
 }
 console.log(`${fails} failing check(s)`);
 process.exit(fails ? 1 : 0);
