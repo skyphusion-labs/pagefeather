@@ -696,7 +696,7 @@ Yoast SEO (67.94 MiB), All in One SEO (67.53 MiB) and Elementor (83.84 MiB) were
 
 The built-in database option has no `LAST_INSERT_ID()` of its own. Pagefeather adds it to the SQLite driver. It does not answer all that MySQL answers. When it cannot answer, the statement fails with an error. It does not give a guess.
 
-`LAST_INSERT_ID()` gives the value of this PHP request. It works after an `INSERT` or `REPLACE` that does not give the `AUTO_INCREMENT` column a value. The column must be the whole primary key of a table that is not temporary. It fails after these statements, until a later statement sets a value:
+`LAST_INSERT_ID()` gives the value of this PHP request. It works after an `INSERT` or `REPLACE` that does not give the `AUTO_INCREMENT` column a value. The table must not be temporary. It fails after these statements, until a later statement sets a value:
 
 - a statement that gives the `AUTO_INCREMENT` column a value
 - an `ON DUPLICATE KEY UPDATE` without one of the forms below
@@ -717,7 +717,7 @@ The last form runs up to two statements for one call. If other requests change t
 
 **A key that a foreign key needs cannot be dropped, on every database option.** `ALTER TABLE ... DROP INDEX`, `DROP PRIMARY KEY` and `DROP INDEX ... ON` answer error 1553, as MySQL does, before anything changes. A drop is made when another key can serve the foreign key: a `UNIQUE` key on the same columns for the referenced table, or a key that starts with the same columns for the table that has the foreign key. You can also drop the foreign key in the same `ALTER TABLE`. `KEY`, `UNIQUE KEY`, `PRIMARY KEY` or `SERIAL` written on a column does not count as the other key; add the key as its own action.
 
-**On D1, a table that a foreign key points to cannot be changed.** A table change copies the table and drops the old one. D1 ignores `PRAGMA foreign_keys = OFF`, so that drop would delete or change the rows that point to the table (measured on hosted D1 on 2026-12-31). The driver reads the setting back, and where it did not change, it answers error 1235 before anything changes. This covers `ALTER TABLE`, `ADD INDEX` and `DROP INDEX` in it, for every `ON DELETE` action, also when no row points to the table. It also covers an `ALTER TABLE` that adds a foreign key from the table to itself. `OPTIMIZE TABLE` reports the same error in its result row. A copy that a stopped table change left (`_wp_sqlite_tmp_...`) counts as a table that points to it only when the copy has rows. WordPress cannot drop such a copy: check first that the original table is still there, because the copy can be the only data, then remove the copy with SQL on the database itself.
+**On D1, a table that a foreign key points to cannot be changed.** A table change copies the table and drops the old one. D1 ignores `PRAGMA foreign_keys = OFF`, so that drop would delete or change the rows that point to the table (measured on hosted D1 on 2026-12-31). The driver reads the setting back, and where it did not change, it answers error 1235 before anything changes. This covers `ALTER TABLE`, `ADD INDEX` and `DROP INDEX` in it, for every `ON DELETE` action, also when no row points to the table. It also covers an `ALTER TABLE` that adds a foreign key from the table to itself. `OPTIMIZE TABLE` reports the same error in its result row. A copy that a stopped table change left (`_wp_sqlite_tmp_...`) counts as a table that points to it only when the copy has rows. WordPress cannot drop such a copy: see [A copy table that a stopped table change left](#a-copy-table-that-a-stopped-table-change-left-5245).
 
 - Drop the foreign key first, and add it again after the change.
 - Two tables with foreign keys to each other cannot be changed this way: to drop one key is a change of a table that the other key points to.
@@ -730,6 +730,57 @@ The last form runs up to two statements for one call. If other requests change t
 Bunny Database and Deno turn the setting off, so these changes work there and keep the rows (Bunny Database measured on 2026-12-31). The built-in database (b-dosql) is described in the next section.
 
 **`TRUNCATE TABLE` of a table that a foreign key of another table points to answers error 1701 (#5242),** as MySQL does, before anything changes. A table whose only foreign key points to itself is emptied. With `SET FOREIGN_KEY_CHECKS = 0` the table is emptied and the rows that point to it stay, as on MySQL, where the database can turn the keys off. D1 cannot. b-dosql turns them off the same way as for a table change, and commits the earlier writes of the request first. Where the keys stay on, the statement runs only when no table that points to it has a row, and answers 1701 when one has. With a foreign key that SQLite cannot use, it can answer SQLite's error also when no child has a row (see "A table change on the built-in database" below). In the same places, a table with a foreign key to itself that has no `ON DELETE` action, or `RESTRICT`, fails with `FOREIGN KEY constraint failed` while its rows point to each other, and keeps its rows. For what else the setting does, see `SET FOREIGN_KEY_CHECKS = 0` below (#5194).
+
+## A copy table that a stopped table change left (#5245)
+
+On D1, Bunny Database and Deno a table change is several statements. It copies the table to `_wp_sqlite_tmp_<table>_<13 characters>`, drops the table and renames the copy. A change that fails or stops can leave the copy.
+
+- An empty copy is removed when its change fails with an error. A later change of the same table removes an empty copy that is more than one hour old.
+- A copy with rows is never removed. It can be the only data.
+- When the table is gone, the copy stays, also when it is empty.
+- A failed or stopped change can also leave Pagefeather's record of the table wrong. To remove the copy does not repair the record.
+
+**The record of a table after a failed change.** Pagefeather keeps a record of each table's columns and keys, and writes it before it changes the table. When the change fails or stops, the record can describe a change that did not happen. Then an `INSERT` without a column list, and a later `ALTER TABLE`, can fail, for example with `no such column`. Repair it before any other change of the table, because each further failed change adds to the record. In the statements below, `t` is the table.
+
+First make a backup (see below), and export with `SELECT` in the SQL console the values of each column that the failed statement named. Then compare the real columns with the record, the letter case of each name too: run `SELECT name FROM pragma_table_info('t');` in the SQL console of the database, and `SHOW COLUMNS FROM t` in WordPress (`$wpdb->get_results()`). When both lists have the same names, do not add or drop a column. Run the `ALTER TABLE` statements below as queries in WordPress (`$wpdb->query()`).
+
+- **A new name is only in the record** (a failed or stopped `CHANGE n m int`, also `CHANGE n N int`, which changes only the letter case): run the reverse, `ALTER TABLE t CHANGE m n int`, with the old definition, and with the old position (`FIRST` or `AFTER`) when the failed statement gave one. It answers `no such column: m` (when only the letter case differs, it answers ok), and the record has the name `n` again. Do not drop `m`: that deletes the real column `n` and its values. After a failed or stopped `RENAME COLUMN n TO m`, run `ALTER TABLE t RENAME COLUMN m TO n`: the same answers and the same rule.
+- **A column that the failed statement added is only in the record** (`ADD COLUMN w`): run `ALTER TABLE t DROP COLUMN w`, then add the column again. Never drop a column that the real table has: its values are deleted.
+- **A column is only in the real table** (a failed or stopped `DROP COLUMN n`): this cannot be undone in the record. `ADD COLUMN n` makes an empty `n` and deletes the values. Each later change of the table, also a repair, removes `n`: keep the export of its values.
+- **One statement changed more:** undo the parts in one statement, the last part first, and give the old position (`FIRST` or `AFTER`) of each column for which the failed statement gave one. For example, after `ADD COLUMN w int, CHANGE n m int` run `ALTER TABLE t CHANGE m n int, DROP COLUMN w` (it answers `no such column: m` and repairs the record). Then add a dropped column again. At the end, compare each column that the failed statement named with the export, and put back the values that differ.
+- **A failed or stopped `MODIFY` or `CHANGE` that keeps the name** leaves both lists the same, and the record has the new type. The next change of the table applies it. To undo it, run `ALTER TABLE t MODIFY m int`, with the old definition.
+- **A refused rename of `t` to `new`:** the record has the name `new`. Run `ALTER TABLE new RENAME TO t`. It answers that `new` does not exist, and the record has the name `t` again. Do not run `DROP TABLE new`: it removes the record, and `t` stays without one.
+
+WordPress cannot read, change or drop a copy. Use the SQL console of the database itself. On D1, that is the console in the dashboard, or `npx wrangler d1 execute <database> --remote --command="..."`. Do not read with `--file`: it shows no rows of a `SELECT`. Make a backup before you change anything (D1: `npx wrangler d1 export <database> --remote --output=backup.sql`).
+
+A copy can belong to a change that runs now. Use these steps only for a copy that is more than one hour old, or when nothing changes tables. The first 8 of the 13 characters at the end of a copy's name are the time it was made, in seconds, in hex.
+
+A stopped rename that changes only the case of a name (`foo` to `Foo`) leaves `_wp_sqlite_tmp_<13 characters>`, with no table name in it. Step 1 does not list it. It is the table itself: find its name with `SHOW TABLES` in WordPress, and rename it as in step 3.
+
+1. List the copies, the table of each one, and whether that table is there (1) or gone (0):
+
+```sql
+SELECT name, substr(name, 16, length(name) - 29) AS of_table, EXISTS (SELECT 1 FROM sqlite_master t WHERE t.type = 'table' AND t.name = substr(c.name, 16, length(c.name) - 29) COLLATE NOCASE) AS table_is_there FROM sqlite_master c WHERE type = 'table' AND substr(name, 1, 15) = '_wp_sqlite_tmp_' AND length(name) > 29;
+```
+
+2. Look at the rows of the copy before you decide. Replace `COPY_NAME` with a name from step 1:
+
+```sql
+SELECT count(*) FROM "COPY_NAME";
+SELECT * FROM "COPY_NAME" LIMIT 20;
+```
+
+3. **The table is gone (0):** give the copy the table's name. Replace `TABLE_NAME` with `of_table`. The rows are back, but the table's indexes are not. To make them again, run the query `OPTIMIZE TABLE TABLE_NAME` in WordPress (`$wpdb->query()`, or a plugin that runs SQL in wp-admin).
+
+```sql
+ALTER TABLE "COPY_NAME" RENAME TO "TABLE_NAME";
+```
+
+4. **The table is there (1):** compare the rows of both. Remove the copy only when you have a backup and the table holds what you need:
+
+```sql
+DROP TABLE "COPY_NAME";
+```
 
 ## A table change on the built-in database (#4863, #5149)
 
@@ -786,11 +837,50 @@ These actions give an error or result rows, and they change nothing, also when o
 
 `ALTER TABLE ... COMMENT` changes the table comment. In a strict SQL mode, a comment of more than 2048 characters is error 1628. In a mode that is not strict, as WordPress uses, the comment is cut to 2048 characters. MySQL gives a warning there; this driver gives none.
 
-`RENAME COLUMN` fails here with an error. Use `CHANGE b c <type>`.
+These are also refused before the first change, as MySQL does:
+
+- `DROP` of a column that the table does not have, or of one column two times: error 1091.
+- `ALTER INDEX` of an index that the table does not have when the statement starts, or that the same statement drops: error 1176.
+
+`RENAME COLUMN` renames a column. `ALTER CHECK` and `ALTER CONSTRAINT` with `ENFORCED` or `NOT ENFORCED` change a `CHECK`. `ENFORCED` is error 3819 when a row breaks the `CHECK`. A name that is not there is error 3821 (3940 for `ALTER CONSTRAINT`), and the name of a key is error 3941. A rename of a column that a `CHECK` uses is error 3959, and a new name that another column has is error 1060.
+
+These are error 1235 here, and MySQL does them:
+
+- `ENFORCED` together with `MODIFY` or `CHANGE` of a column of that `CHECK`. Use two statements.
+- `RENAME COLUMN` together with any other change in the same statement. Use separate statements.
+- `RENAME COLUMN` of a column that a foreign key points to. Drop that foreign key first.
+- On D1, Bunny Database and Deno: `RENAME COLUMN` parts that swap names, or give a column the old name of another. Use separate statements and a third name.
+- `CHANGE` to the name of a column that the statement drops, when a `CHECK` or a foreign key uses that column. Drop them and the column in a statement before this one.
+- `DROP COLUMN` of a column that an enforced `CHECK` uses. Drop the `CHECK` first, or in the same statement. (MySQL drops a `CHECK` of one column with the column, and gives error 3959 for a `CHECK` of more columns.)
 
 These answer ok and have no effect, because the rows and the answers of queries do not change: `PARTITION BY` (in `CREATE TABLE` and in `ALTER TABLE`), `ADD`, `COALESCE`, `REORGANIZE` and `REBUILD PARTITION`, `REMOVE PARTITIONING`, `ALTER INDEX ... INVISIBLE`, and `INVISIBLE` on a column in `CREATE TABLE` and in `ADD`, `MODIFY` and `CHANGE`. The column stays visible, so `SELECT *` gives it. A MySQL dump of tables with generated invisible primary keys can still be imported.
 
-To exchange two column names, use two statements and a third name. `CHANGE a b ..., CHANGE b a ...` in one statement fails and changes nothing.
+`CHANGE a b ..., CHANGE b a ...` in one statement fails and changes nothing. To exchange two column names that way, use two statements and a third name.
+
+## Keys written in a column definition (#5243)
+
+`UNIQUE KEY` on a column is `UNIQUE`, `KEY` on a column is the primary key, and a second primary key answers error 1068, as in MySQL. `SERIAL` makes its unique key.
+
+A table made before this repair keeps the keys that were recorded. Nothing changes it. Read `SHOW INDEX FROM` the table:
+
+- If `UNIQUE KEY` made a column the primary key, first remove the rows that hold a value of `v` two times, then run `ALTER TABLE t DROP PRIMARY KEY, ADD UNIQUE KEY v (v)`. The column stays `NOT NULL` until you `MODIFY` it.
+- If a `SERIAL` column has no key, add it with `ALTER TABLE t ADD UNIQUE KEY id (id)`.
+- A table with a one-column primary key, and an `AUTO_INCREMENT` column that is a different column, can hold the same primary key two times. The next `ALTER TABLE` makes the key and fails if it finds such rows. Remove them first.
+
+On a database that holds such rows, `ALTER TABLE`, `RENAME TABLE`, `OPTIMIZE TABLE` and `REPAIR TABLE` answer error 1062 before they change something. `OPTIMIZE` and `REPAIR` give the error in their result rows.
+
+Differences from MySQL:
+
+- `MODIFY` or `CHANGE` with `UNIQUE` or `SERIAL` adds no key to a column that has a one-column unique key. MySQL adds a second key (`id_2`). The rows that the table accepts are the same.
+- `MODIFY v int UNIQUE, DROP INDEX v` is refused, because it would leave no key. Write `DROP INDEX v, MODIFY v int UNIQUE`.
+- A column that is `PRIMARY KEY` and also `UNIQUE` or `SERIAL` stores only the primary key.
+- `SERIAL DEFAULT VALUE` is refused.
+- One `ALTER TABLE` that has `UNIQUE` or `SERIAL` on a column, has a `DROP INDEX`, and also drops or renames a column is refused (error 1235). Use separate statements.
+
+A foreign key that points to a `_bin` primary key, of a table that has a different `AUTO_INCREMENT` column, fails at each write. This was so before this repair too.
+
+- You cannot remove `AUTO_INCREMENT` from such a table while two rows differ only in letter case in a `_bin` key column: error 1062, and nothing changes. MySQL accepts the change.
+- An `ALTER TABLE` that makes a primary key with a new column that has `DEFAULT (RAND())` can answer error 1062, and nothing changes.
 
 ## A lost write on the built-in database is a whole request (#3177)
 
