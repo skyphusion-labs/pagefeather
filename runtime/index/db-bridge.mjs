@@ -501,9 +501,14 @@ export async function sqlList(db, m, dbState, fault, stats, noteFailure, ended, 
 	// operator run), the commit point is before the list, and PHP puts the catalog back.
 	const frame = dbState.undoLog;
 	const marked = !!(frame && frame.ddlPending());
+	// A rebuild list with no DDL is the TRUNCATE of #5242. A list that is no rebuild and has no DDL puts the catalog back
+	// after a refused change: it must not be undone, so it keeps no frame open.
+	const rowWrites = !!m.rebuild && !list.some((s) => isDdl(s.sql));
 	try {
 		if (marked) frame.listCheck();
-		else if (frame) frame.statement(db, storage, first.sql, () => null);
+		// statement() closes again a frame whose statement wrote nothing. The rows of a row write list come after it, so
+		// the TRUNCATE list reports a write: the frame stays open and the undo log has each row. Every other list reports none.
+		else if (frame) frame.statement(db, storage, first.sql, () => (rowWrites ? { rowsWritten: 1 } : null));
 	} catch (e) {
 		return failed(first, e);
 	}
@@ -542,8 +547,11 @@ export async function sqlList(db, m, dbState, fault, stats, noteFailure, ended, 
 		} catch (e) {
 			return failed(first, e);
 		}
+		const refusal = 'foreign keys could not be turned off, so the table was not rebuilt';
+		// For a TRUNCATE, PHP answers this refusal itself (a plain DELETE, or error 1701): it is no failure of the request.
+		const refused = (e) => (rowWrites && e === refusal ? { ok: false, error: e } : failed(first, e));
 		// With the checks off, MySQL does not check the rows of the new table.
-		return withKeysOff(db, storage, ended, progress, () => run(!m.keysOff), (e) => failed(first, e), 'foreign keys could not be turned off, so the table was not rebuilt');
+		return withKeysOff(db, storage, ended, progress, () => run(!m.keysOff), refused, refusal);
 	};
 	const reply = await send();
 	// A list that ran has ended the mark. PHP must not write the catalog again when the undo restored it.

@@ -7,7 +7,7 @@ import io, sys
 
 eng = sys.argv[1]
 s = io.open(eng, encoding="utf-8").read()
-if "pagefeather#5194" in s:
+if "$pdo->keys_off = in_array" in s:
     sys.exit("patch-fk-checks: applied before")
 
 
