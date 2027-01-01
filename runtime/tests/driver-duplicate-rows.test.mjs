@@ -25,13 +25,19 @@ const patches = [...readFileSync(here('../build.sh'), 'utf8').matchAll(/^python3
 
 let work;
 let driver;
+let older; // the driver with every patch but this one: it leaves what a change left before the repair
 before(() => {
 	if (skip) return;
 	work = mkdtempSync(join(tmpdir(), 'duplicate-rows-'));
-	driver = join(work, 'patched');
-	mkdirSync(driver);
-	assert.equal(spawnSync('cp', ['-RL', plugin + '/.', driver]).status, 0, 'cp -RL'); // as build.sh does
-	for (const p of patches) assert.equal(spawnSync('python3', ['-I', here('../php/' + p), join(driver, engineFile)]).status, 0, p);
+	const make = (name, list) => {
+		const dir = join(work, name);
+		mkdirSync(dir);
+		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', dir]).status, 0, 'cp -RL'); // as build.sh does
+		for (const p of list) assert.equal(spawnSync('python3', ['-I', here('../php/' + p), join(dir, engineFile)]).status, 0, p);
+		return dir;
+	};
+	driver = make('patched', patches);
+	older = make('older', patches.filter((p) => p !== 'patch-unique-keys.py'));
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
@@ -61,11 +67,11 @@ function openObject(each) {
 }
 
 // The statements in one PHP run on o. One answer for each: its rows, or the error text.
-async function run(o, mode, statements) {
+async function run(o, mode, statements, from = driver) {
 	const dbState = createDbState();
 	Object.assign(dbState, { sqlDb: o.db, sqlStorage: o.storage, undoLog: null });
 	const state = { runEpoch: 0, dbState, undo: () => null, fault: createFaultState(), stats: { calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0, dbTables: {} }, ENV: {}, phpLock: { progress() {} }, mailState: {}, noteFailure() {} };
-	const php = spawn('php', [here('./driver-rebuild-list.php'), driver, mode, JSON.stringify(statements), ''], { stdio: ['pipe', 'pipe', 'pipe'] });
+	const php = spawn('php', [here('./driver-rebuild-list.php'), from, mode, JSON.stringify(statements), ''], { stdio: ['pipe', 'pipe', 'pipe'] });
 	let err = '';
 	php.stderr.on('data', (c) => { err += c; });
 	php.stdin.on('error', () => {});
@@ -177,5 +183,70 @@ for (const mode of ['list', 'plain']) {
 		const [answer] = await run(o, mode, ['ALTER TABLE t ADD COLUMN w int']);
 		assert.match(String(answer), /Duplicate entry '1' for key 'uv'/);
 		assert.deepEqual(snapshot(o), before);
+	});
+}
+
+const FIVE = T('id int, a int, b int, c int, d int', '(1, 1, 1, 7, 1), (2, 2, 2, 7, 2)');
+const ABSENT = {
+	'a dropped column': ["ADD UNIQUE KEY x1 (c, d), DROP COLUMN d", 'd', FIVE],
+	'a dropped column, no value twice': ["ADD UNIQUE KEY x1 (c, d), DROP COLUMN d", 'd', T('id int, a int, b int, c int, d int', '(1, 1, 1, 1, 1), (2, 2, 2, 2, 2)')],
+	'a name that is no column, after a good key': ["ADD UNIQUE KEY (a), ADD UNIQUE KEY (nope)", 'nope', FIVE],
+	'a column that the statement renames': ["CHANGE a q int, ADD UNIQUE KEY (a)", 'a', FIVE],
+};
+for (const [name, [actions, column, setup]] of Object.entries(ABSENT)) {
+	test(`#5253 plain: an added unique key names ${name}: 1072 before the first write`, { skip }, async () => {
+		const o = openObject(true);
+		await run(o, 'plain', setup);
+		const before = snapshot(o);
+		const [answer] = await run(o, 'plain', [`ALTER TABLE t ${actions}`]);
+		assert.match(String(answer), new RegExp(`1072 Key column '${column}' doesn't exist in table`), JSON.stringify(answer));
+		assert.deepEqual(snapshot(o), before);
+	});
+}
+
+for (const actions of ['DROP COLUMN d', 'DROP INDEX cd, ADD UNIQUE KEY cd (b), DROP COLUMN d']) {
+	test(`#5253 plain: a key that loses a column is taken: ${actions}`, { skip }, async () => {
+		const o = openObject(true);
+		const made = T('id int, a int, b int, c int, d int, UNIQUE KEY cd (c, d)', '(1, 1, 1, 1, 1), (2, 2, 2, 2, 2)');
+		for (const a of await run(o, 'plain', [...made, `ALTER TABLE t ${actions}`])) assert.equal(typeof a, 'object', a);
+	});
+}
+
+// A primary key that the catalog lists and the table does not have.
+async function left(rows) {
+	const o = openObject(true);
+	const answers = await run(o, 'plain', [...T('id int, v int', rows), 'ALTER TABLE t ADD PRIMARY KEY (id)'], older);
+	assert.equal(typeof answers.at(-1), 'string', 'the older driver failed');
+	const [record] = await run(o, 'plain', ['SHOW CREATE TABLE t'], older);
+	assert.match(JSON.stringify(record), /PRIMARY KEY/);
+	assert.equal(o.d.prepare("SELECT COUNT(*) AS n FROM pragma_table_info('t') WHERE pk > 0").get().n, 0);
+	return o;
+}
+for (const [name, rows, error] of [['a value two times', '(1, 1), (1, 2)', /1062 Duplicate entry '1' for key 'PRIMARY'/], ['a NULL', '(2, 1), (NULL, 2)', /1138 Invalid use of NULL/]]) {
+	test(`#5253 plain: a primary key that was left out, with ${name}`, { skip }, async () => {
+		const o = await left(rows);
+		const before = snapshot(o);
+		const [answer] = await run(o, 'plain', ['ALTER TABLE t ADD later int']);
+		assert.match(String(answer), error, JSON.stringify(answer));
+		assert.deepEqual(snapshot(o), before);
+		for (const a of await run(o, 'plain', ['DELETE FROM t WHERE v = 2', 'ALTER TABLE t ADD later int'])) assert.equal(typeof a, 'object', a);
+	});
+}
+for (const actions of ['DROP PRIMARY KEY', 'DROP PRIMARY KEY, ADD later int']) {
+	test(`#5253 plain: a primary key that was left out is dropped: ${actions}`, { skip }, async () => {
+		const o = await left('(1, 1), (1, 2)');
+		const [answer] = await run(o, 'plain', [`ALTER TABLE t ${actions}`]);
+		assert.equal(typeof answer, 'object', String(answer));
+	});
+}
+
+for (const [name, setup] of [
+	['on an AUTO_INCREMENT column', ['CREATE TABLE t (id int NOT NULL AUTO_INCREMENT PRIMARY KEY, v int)', 'INSERT INTO t (v) VALUES (1), (1)']],
+	['an index of its own, _bin', ['CREATE TABLE t (n int NOT NULL AUTO_INCREMENT, s varchar(10) COLLATE utf8mb4_bin NOT NULL, KEY kn (n), PRIMARY KEY (s))', "INSERT INTO t (s) VALUES ('a'), ('A')"]],
+	['an index of its own, two columns', ['CREATE TABLE t (n int NOT NULL AUTO_INCREMENT, s int NOT NULL, PRIMARY KEY (n, s))', 'INSERT INTO t (s) VALUES (1), (1)']],
+]) {
+	test(`#5253 plain: a primary key that is there is not read as left out: ${name}`, { skip }, async () => {
+		const o = openObject(true);
+		for (const a of await run(o, 'plain', [...setup, 'ALTER TABLE t ADD later int', 'ALTER TABLE t MODIFY later bigint'])) assert.equal(typeof a, 'object', a);
 	});
 }

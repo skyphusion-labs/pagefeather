@@ -54,6 +54,25 @@ HELPERS = r"""	/** CREATE UNIQUE INDEX: error 1062 before the first write. pagef
 		return $keys;
 	}
 
+	/** False when the table has no primary key and no unique index on these columns: a change that stopped left it out. */
+	private function pf_has_primary_index( string $table, array $columns ): bool {
+		$rows = $this->execute_sqlite_query(
+			'SELECT \'\' AS i, lower(name) FROM pragma_table_info(?) WHERE pk > 0'
+				. ' UNION ALL SELECT l.name, lower(c.name) FROM pragma_index_list(?) AS l, pragma_index_info(l.name) AS c WHERE l."unique" = 1',
+			array( $table, $table )
+		)->fetchAll( PDO::FETCH_NUM );
+		$keys = array();
+		foreach ( $rows as list( $index, $column ) ) {
+			$keys[ $index ][] = $column;
+		}
+		foreach ( $keys as $parts ) {
+			if ( count( $parts ) === count( $columns ) && ! array_diff( $columns, $parts ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/**
 	 * pagefeather#5253: ALTER TABLE. Reads the rows for each unique key, and for a primary key in the table, that the
 	 * statement adds or changes. A key that stays as it is, with its index, is not read.
@@ -87,6 +106,7 @@ HELPERS = r"""	/** CREATE UNIQUE INDEX: error 1062 before the first write. pagef
 		$dropped = array();
 		$defined = array(); // lower case name => the new definition of the column
 		$added   = array(); // (name or null, lower case columns)
+		$absent  = null; // the first column of an added key that the table will not have
 		foreach ( $node->get_descendant_nodes( 'alterListItem' ) as $action ) {
 			$verb = $action->get_first_child_token()->id;
 			if ( WP_MySQL_Lexer::DROP_SYMBOL === $verb ) {
@@ -116,18 +136,29 @@ HELPERS = r"""	/** CREATE UNIQUE INDEX: error 1062 before the first write. pagef
 					}
 					$parts = array();
 					foreach ( $constraint->get_descendant_nodes( 'keyPart' ) as $part ) {
-						$parts[] = strtolower( $name( $part->get_first_child_node( 'identifier' ) ) );
+						$written = $name( $part->get_first_child_node( 'identifier' ) );
+						$parts[] = strtolower( $written );
+						$absent  = $absent ?? ( isset( $after[ strtolower( $written ) ] ) ? null : $written );
 					}
 					$added[] = array( null === $given ? null : $name( $given ), $parts );
 				}
 			}
 		}
 
+		// The catalog does not refuse each form of this, and the others after it has written.
+		if ( null !== $absent ) {
+			$this->pf_list = null;
+			$message       = "Key column '$absent' doesn't exist in table";
+			throw $this->new_driver_exception( "SQLSTATE[42000]: Syntax error or access violation: 1072 $message", '42000', null, array( '42000', 1072, $message ) );
+		}
+
+		$missing = $primary && $old_key && ! $this->pf_has_primary_index( $table, $old_key );
+
 		// A column that goes into the primary key must hold no NULL. One that gets AUTO_INCREMENT is pagefeather#5289.
 		$nullable = null;
 		foreach ( $primary as $column ) {
 			$old = null === $column['old'] ? null : strtolower( $column['old'] );
-			if ( null === $old || $column['auto'] || in_array( $old, $old_key, true ) || ! in_array( $old, $real, true ) ) {
+			if ( null === $old || $column['auto'] || ( ! $missing && in_array( $old, $old_key, true ) ) || ! in_array( $old, $real, true ) ) {
 				continue;
 			}
 			$nullable = $nullable ?? array_map( 'strtolower', $this->execute_sqlite_query( 'SELECT name FROM pragma_table_info(?) WHERE "notnull" = 0', array( $table ) )->fetchAll( PDO::FETCH_COLUMN ) );
@@ -195,7 +226,7 @@ HELPERS = r"""	/** CREATE UNIQUE INDEX: error 1062 before the first write. pagef
 
 		if ( null === $own && $primary ) {
 			$names = array_keys( $primary );
-			$stays = count( $primary ) === count( $old_key ) && count( $primary ) === count( array_filter( array_map( $same, $primary ) ) )
+			$stays = ! $missing && count( $primary ) === count( $old_key ) && count( $primary ) === count( array_filter( array_map( $same, $primary ) ) )
 				&& ! array_diff( array_map( 'strtolower', array_column( $primary, 'old' ) ), $old_key );
 			$parts = $stays ? null : $values( $names, true );
 			if ( null !== $parts ) {
