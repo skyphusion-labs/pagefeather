@@ -176,7 +176,7 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\t\t\t$children[ strtolower( $child ) ] = array( $child, $copy );
 \t\t\t}
 \t\t}
-\t\t// A key can name a table that is not there: then the DELETE answers 1146, as MySQL does.
+\t\t// A key can name a table that is not there: then the DELETE answers for the missing table, as it does with no key.
 \t\tif ( $children && false === $this->execute_sqlite_query( "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE", array( $table ) )->fetchColumn() ) {
 \t\t\t$children = array();
 \t\t}

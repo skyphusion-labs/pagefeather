@@ -413,12 +413,13 @@ export async function sqlList(db, m, dbState, fault, stats, noteFailure, ended, 
 	// operator run), the commit point is before the list, and PHP puts the catalog back.
 	const frame = dbState.undoLog;
 	const marked = !!(frame && frame.ddlPending());
-	// A list with no DDL is row writes only: a TRUNCATE (#5242). A DDL list is a rebuild.
-	const rowWrites = !list.some((s) => isDdl(s.sql));
+	// A rebuild list with no DDL is the TRUNCATE of #5242. A list that is no rebuild and has no DDL puts the catalog back
+	// after a refused change: it must not be undone, so it keeps no frame open.
+	const rowWrites = !!m.rebuild && !list.some((s) => isDdl(s.sql));
 	try {
 		if (marked) frame.listCheck();
 		// statement() closes again a frame whose statement wrote nothing. The rows of a row write list come after it, so
-		// the list reports a write: the frame stays open and the undo log has each row. A DDL list reports none.
+		// the TRUNCATE list reports a write: the frame stays open and the undo log has each row. Every other list reports none.
 		else if (frame) frame.statement(db, storage, first.sql, () => (rowWrites ? { rowsWritten: 1 } : null));
 	} catch (e) {
 		return failed(first, e);
@@ -467,7 +468,7 @@ export async function sqlList(db, m, dbState, fault, stats, noteFailure, ended, 
 			else {
 				const refusal = 'foreign keys could not be turned off, so the table was not rebuilt';
 				// For a TRUNCATE, PHP answers this refusal itself (a plain DELETE, or error 1701): it is no failure of the request.
-				reply = rowWrites ? { ok: false, error: refusal, at: 0 } : failed(first, refusal);
+				reply = rowWrites ? { ok: false, error: refusal } : failed(first, refusal);
 			}
 		} catch (e) {
 			reply = failed(first, e);

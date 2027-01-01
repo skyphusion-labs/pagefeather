@@ -490,6 +490,24 @@ for (const [name, [setup, refused]] of Object.entries(REFUSED)) {
 	});
 }
 
+// pagefeather#5242: the list that puts the catalog back is no change to undo. Sent to the driver object, not through $wpdb.
+for (const [name, [setup, refused]] of Object.entries(REFUSED)) {
+	for (const how of ['recover()', 'rollbackFrame()']) {
+		test(`the catalog stays put back after ${how}: ${name}`, { skip }, async () => {
+			const o = await seeded(setup);
+			const [before, wasTables] = [catalog(o), tables(o)];
+			const { undo, state } = armed(o);
+			assert.deepEqual(okOf(await run(o, [refused], { state })), ['no']);
+			if (how === 'rollbackFrame()') undo.rollbackFrame(o.db, o.storage);
+			else createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, log: () => {}, frames: true, forgetRequestCache: () => {} }).recover(o.db, o.storage);
+			assert.deepEqual(catalog(o), before);
+			assert.deepEqual(tables(o), wasTables);
+			assert.deepEqual(okOf(await run(o, ['ALTER TABLE u ADD COLUMN y int'])), ['ok']);
+			o.close();
+		});
+	}
+}
+
 test('a refused DROP TABLE of two tables keeps both in the catalog', { skip }, async () => {
 	const o = await seeded(SETUP);
 	const before = catalog(o);
@@ -2727,13 +2745,16 @@ for (const mode of ['list', 'plain']) {
 		assert.deepEqual(pIds(o), [1, 2]);
 		o.close();
 	});
-	test(`#5242 ${mode}: a key to a table that is not there answers as a missing table`, { skip }, async () => {
-		const o = await needed(mode, TWO_CHILDREN);
-		o.d.exec('PRAGMA foreign_keys = OFF; DROP TABLE p; PRAGMA foreign_keys = ON');
-		const got = (await run(o, ['TRUNCATE TABLE p'], { mode })).results[0];
-		assert.match(got.error, /1146|no such table/i, got.error);
-		assert.doesNotMatch(got.error, /1701/);
-		o.close();
+	test(`#5242 ${mode}: a key to a table that is not there, or to a view, is no refusal`, { skip }, async () => {
+		for (const view of ['', 'CREATE VIEW p AS SELECT 1 AS id; ']) {
+			const o = await needed(mode, TWO_CHILDREN);
+			o.d.exec(`PRAGMA foreign_keys = OFF; DROP TABLE p; ${view}PRAGMA foreign_keys = ON`);
+			const got = (await run(o, ['TRUNCATE TABLE p'], { mode })).results[0];
+			assert.equal(got.ok, false);
+			assert.doesNotMatch(got.error, /1701/, got.error);
+			assert.match(got.error, view ? /view/i : /1146|no such table/i, got.error);
+			o.close();
+		}
 	});
 }
 
