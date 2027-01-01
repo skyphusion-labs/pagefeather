@@ -112,7 +112,8 @@ test('two copies with an unlike text setting or placement are refused by name, a
 	};
 	const w = await start(() => ({}));
 	assert.equal(w.out.at(-1).complete, true, w.out.at(-1).stop);
-	assert.ok(!JSON.stringify(w.out[0]).includes('example.com'));
+	assert.equal(w.out[0].settings.vars.MAIL, '(set)');
+	assert.ok(!JSON.stringify(w.out).includes('me@'), 'the full value is in no record');
 	await assert.rejects(start((n) => ({ bindings: [{ type: 'plain_text', name: 'PHP_LOCATION', text: n === 'cold-1' ? 'enam' : 'weur' }] })), /same settings: PHP_LOCATION$/);
 	await assert.rejects(start((n) => ({ placement: { region: n === 'cold-1' ? 'azure:westus2' : 'aws:us-east-2' } })), /same settings: placement$/);
 });
