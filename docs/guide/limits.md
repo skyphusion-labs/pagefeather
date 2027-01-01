@@ -756,6 +756,13 @@ The driver refuses `CREATE TABLE` with a column such as `pid int PRIMARY KEY REF
 
 `ALTER TABLE ... FIRST` and `AFTER` move the column. A table that was altered before this repair keeps the order it has; nothing reorders it. To move such a column, run the `ALTER TABLE ... MODIFY ... AFTER` again. Read `SHOW COLUMNS FROM` the table before you use an `INSERT` with no column list.
 
+## `SET FOREIGN_KEY_CHECKS = 0` (#5194)
+
+On the built-in database the setting works for the PHP session that sets it: a row can be written before its parent row or parent table, a parent can be changed, deleted or dropped, and no `ON DELETE` or `ON UPDATE` action runs. Setting it to 1 again does not check the rows that are there, as in MySQL. Each such write that can meet a foreign key waits until the storage has saved the writes before it.
+
+- **D1, Bunny Database and Deno keep the checks on.** The statement answers ok and `SELECT @@FOREIGN_KEY_CHECKS` reads 0, but a row that breaks a foreign key is refused, and `ON DELETE` and `ON UPDATE` actions run.
+- **After `DROP TABLE` of a parent, a write to its child fails until the parent is there again**, with error 1146 (table does not exist). MySQL answers error 1452 there.
+
 ## `DROP TABLE` with a foreign key on the table itself (#5189)
 
 `DROP TABLE` works for a table whose own foreign key points at its rows, and for a parent named before its child in one statement. Two tables that point at each other, both with rows, are still refused. So is a table with a key on itself in a `NOT NULL` column that also has a key on another table. A refused `DROP TABLE` of one table changes no row. Drop one of the two keys first.
