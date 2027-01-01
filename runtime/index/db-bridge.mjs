@@ -392,6 +392,94 @@ async function keysOffForRecovery(db, storage, log) {
 	if (keysOff.has(storage)) await foreignKeysOn(db, storage);
 	return false;
 }
+// pagefeather#5194: SET FOREIGN_KEY_CHECKS = 0 lives in PHP, and a message of it says so (keysOff). The connection of the
+// object never keeps it: the keys are off for one statement or list only, and only where a foreign key can be met.
+const hasForeignKeys = (db) => [...db.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND sql LIKE '%REFERENCES%' LIMIT 1").raw()].length > 0;
+const SPACE = String.raw`(?:\s|--[^\n]*\n|/\*[\s\S]*?\*/)`;
+const NAME = '(`(?:[^`]|``)+`|"(?:[^"]|"")+"|\\[[^\\]]+\\]|[^\\s(;]+)';
+const WRITES = new RegExp(`^${SPACE}*(?:INSERT(?:\\s+OR\\s+(\\w+))?\\s+INTO|REPLACE\\s+INTO|UPDATE(?:\\s+OR\\s+\\w+)?|DELETE\\s+FROM|DROP\\s+TABLE(?:\\s+IF\\s+EXISTS)?)\\s+(?:(?:\`main\`|"main"|main)\\s*\\.\\s*)?${NAME}`, 'i');
+// A write that the setting can change: its table (null when the text does not say it), and whether it is an INSERT
+// with no action to run, which may run with the keys on first. Null: any other statement.
+function writeOf(sql) {
+	const found = WRITES.exec(sql);
+	if (!found) return /^\s*WITH\b/i.test(sql) && /\b(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql) ? { table: null, insert: false } : null;
+	const name = found[2];
+	const table = /^[`"[]/.test(name) ? name.slice(1, -1).replaceAll(name[0] + name[0], name[0]) : name;
+	const insert = /^[^A-Za-z]*INSERT/i.test(found[0].replace(new RegExp(SPACE, 'g'), ' '))
+		&& (!found[1] || /^(IGNORE|ABORT)$/i.test(found[1])) && !/\bON\s+CONFLICT\b[\s\S]*\bDO\s+UPDATE\b/i.test(sql);
+	return { table: table.toLowerCase(), insert };
+}
+// A trigger of the site can write anywhere. Those of the undo log write only its own table.
+const siteTrigger = (db, table) => [...db.exec("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND lower(tbl_name) = ? AND name NOT LIKE '\\_wp\\_undo\\_%' ESCAPE '\\' LIMIT 1", table).raw()].length > 0;
+// The table has a foreign key, or one points to it.
+function inForeignKey(db, table) {
+	for (const [child] of [...db.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%REFERENCES%'").raw()]) {
+		const parents = [...db.exec(`PRAGMA foreign_key_list(${quoteId(child)})`).raw()].map((r) => String(r[2]).toLowerCase());
+		if (parents.length && (String(child).toLowerCase() === table || parents.includes(table))) return true;
+	}
+	return false;
+}
+// run() with the keys off, and on again after it. Null: the run ended before, and nothing ran. SQLite ignores the PRAGMA
+// inside an open transaction, so wait first (#5149).
+async function withKeysOff(db, storage, ended, progress, run, failed, notOff) {
+	try {
+		await storage.sync(); // ends the implicit transaction of this turn's earlier writes
+	} catch (e) {
+		return failed(e);
+	}
+	if (ended()) return null;
+	let reply;
+	keysOff.add(storage);
+	try {
+		db.exec('PRAGMA foreign_keys = OFF');
+		reply = foreignKeys(db) !== 0 ? failed(notOff) : run();
+	} catch (e) {
+		reply = failed(e);
+	}
+	progress(); // it ran without one message from PHP: the second sync() must not count as a stall
+	return (await foreignKeysOn(db, storage)) ? reply : failed(FOREIGN_KEYS_RESET_TEXT);
+}
+// A first try that the keys refused: the row that the setting lets in, or a parent table that is not there yet.
+const REFUSED_BY_KEY = /FOREIGN KEY constraint failed|no such table: main\./;
+/**
+ * One statement of a session with FOREIGN_KEY_CHECKS = 0. The reply, or null when the run ended before it ran.
+ * UPDATE, DELETE, REPLACE and DROP TABLE of a table with a foreign key run with the keys off: with them on, an action
+ * would change other rows. A plain INSERT runs as always first, and again with the keys off only when a key refuses it.
+ */
+export async function sqlChecksOff(db, m, dbState, fault, stats, noteFailure, ended, progress = () => {}) {
+	const storage = dbState.sqlStorage;
+	const run = () => sqlStatement(db, m, dbState, fault, stats, noteFailure);
+	const failed = (e) => {
+		const error = String((e && e.message) || e);
+		noteFailure({ sql: m.sql.slice(0, 400), error, src: 'storage' });
+		stats.log.push('ERR ' + m.sql.slice(0, 160).replace(/\s+/g, ' ') + ' => ' + error.slice(0, 120));
+		return { ok: false, error };
+	};
+	if (keysOff.has(storage)) return failed('another statement has foreign keys off, so this one did not run');
+	let write;
+	try {
+		write = writeOf(String(m.sql));
+		if (!write) return run();
+		if (write.insert && !siteTrigger(db, write.table)) {
+			// What the first try says is kept back: a refusal of the key is not a failed statement.
+			const notes = [];
+			const first = { calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0 };
+			const reply = sqlStatement(db, m, dbState, fault, first, (note) => notes.push(note));
+			if (reply.ok || !REFUSED_BY_KEY.test(reply.error)) {
+				for (const k of ['calls', 'ms', 'rowsRead', 'rowsWritten']) stats[k] += first[k];
+				stats.log.push(...first.log);
+				notes.forEach(noteFailure);
+				return reply;
+			}
+		} else if (!hasForeignKeys(db) || (write.table !== null && !siteTrigger(db, write.table) && !inForeignKey(db, write.table))) {
+			return run();
+		}
+		if (foreignKeys(db) !== 1) return run();
+	} catch (e) {
+		return failed(e);
+	}
+	return withKeysOff(db, storage, ended, progress, run, failed, 'foreign keys could not be turned off, so the statement did not run');
+}
 /**
  * The reply, or null when the run ended before the list: then nothing of the table changed. progress() tells the PHP lock
  * that the run is at work.
@@ -448,23 +536,14 @@ export async function sqlList(db, m, dbState, fault, stats, noteFailure, ended, 
 	};
 	const send = async () => {
 		try {
-			// A plain DROP TABLE of a parent keeps foreign keys on, as MySQL refuses it.
-			if (!m.rebuild || foreignKeys(db) !== 1) return run(false);
-			await storage.sync(); // ends the implicit transaction of this turn's earlier writes (#5149)
+			// A plain DROP TABLE of a parent keeps foreign keys on, as MySQL refuses it, unless the session has them off.
+			const off = !!m.keysOff && hasForeignKeys(db);
+			if ((!m.rebuild && !off) || foreignKeys(db) !== 1) return run(false);
 		} catch (e) {
 			return failed(first, e);
 		}
-		if (ended()) return null;
-		let reply;
-		keysOff.add(storage);
-		try {
-			db.exec('PRAGMA foreign_keys = OFF');
-			reply = foreignKeys(db) !== 0 ? failed(first, 'foreign keys could not be turned off, so the table was not rebuilt') : run(true);
-		} catch (e) {
-			reply = failed(first, e);
-		}
-		progress(); // the list ran without one message from PHP: the second sync() must not count as a stall
-		return (await foreignKeysOn(db, storage)) ? reply : failed(first, FOREIGN_KEYS_RESET_TEXT);
+		// With the checks off, MySQL does not check the rows of the new table.
+		return withKeysOff(db, storage, ended, progress, () => run(!m.keysOff), (e) => failed(first, e), 'foreign keys could not be turned off, so the table was not rebuilt');
 	};
 	const reply = await send();
 	// A list that ran has ended the mark. PHP must not write the catalog again when the undo restored it.
