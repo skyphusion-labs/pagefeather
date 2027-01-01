@@ -35,7 +35,10 @@
  * mysqldump), and LOCK TABLES and UNLOCK TABLES. sql_mode is
  * NO_AUTO_VALUE_ON_ZERO, as mysqldump sets it, so a row with id 0 keeps id 0.
  * Foreign key checks are off, as in a load by mysql: a child table can be before
- * its parent, and rows are not checked afterwards.
+ * its parent, and rows are not checked afterwards. A key that SQLite cannot use
+ * (no parent table in the dump, or no unique key on the parent columns) is
+ * checked at the end: an empty child table gives a warning, and one with rows
+ * stops the load.
  *
  * Output on stdout: one JSON object. It has the prefix of the dump, the
  * statement count, the rows of each table (read back through the driver) and
@@ -187,6 +190,44 @@ if ( NEW_PREFIX !== $old ) {
 	$n = strlen( $old );
 	$changed['options']  = $db->query( 'UPDATE `wp_options` SET option_name = ' . q( NEW_PREFIX . 'user_roles' ) . ' WHERE option_name = ' . q( $old . 'user_roles' ) )->rowCount();
 	$changed['usermeta'] = $db->query( 'UPDATE `wp_usermeta` SET meta_key = CONCAT(' . q( NEW_PREFIX ) . ', SUBSTRING(meta_key, ' . ( $n + 1 ) . ')) WHERE SUBSTRING(meta_key, 1, ' . $n . ') = ' . q( $old ) )->rowCount();
+}
+// pagefeather#5194: SQLite refuses each write to a table that has a key it cannot use: the parent table is not
+// in the dump, or the parent columns have no unique key. With rows in that table the load stops: they cannot be
+// written with the keys on. An empty table loads, with a warning. Checked here, after every parent is made.
+foreach ( $db->execute_sqlite_query( "SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%REFERENCES%'" )->fetchAll( PDO::FETCH_COLUMN ) as $child ) {
+	$quoted = '"' . str_replace( '"', '""', $child ) . '"';
+	$keys   = array();
+	foreach ( $db->execute_sqlite_query( 'SELECT id, "table", "from" FROM pragma_foreign_key_list(?) ORDER BY id, seq', array( $child ) )->fetchAll( PDO::FETCH_NUM ) as [ $id, $parent, $column ] ) {
+		$keys[ $id ]['parent']    = $parent;
+		$keys[ $id ]['columns'][] = $column;
+	}
+	$broken = array();
+	foreach ( $keys as $key ) {
+		if ( false === $db->execute_sqlite_query( "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE", array( $key['parent'] ) )->fetchColumn() ) {
+			$broken[] = 'the foreign key (' . implode( ', ', $key['columns'] ) . ") of the table $child points to {$key['parent']}, which is not in the dump";
+		}
+	}
+	try {
+		$db->execute_sqlite_query( "PRAGMA foreign_key_check($quoted)" )->fetch();
+	} catch ( Throwable $e ) {
+		preg_match( '/referencing "([^"]+)"/', $e->getMessage(), $m );
+		$columns = array();
+		foreach ( $keys as $key ) {
+			if ( isset( $m[1] ) && 0 === strcasecmp( $key['parent'], $m[1] ) ) {
+				$columns = array_merge( $columns, $key['columns'] );
+			}
+		}
+		$broken[] = 'the foreign key (' . implode( ', ', $columns ) . ") of the table $child cannot be used, its parent columns need a unique key (" . $e->getMessage() . ')';
+	}
+	if ( ! $broken ) {
+		continue;
+	}
+	if ( false !== $db->execute_sqlite_query( "SELECT 1 FROM $quoted LIMIT 1" )->fetchColumn() ) {
+		fail( implode( "\n", $broken ) . "\nThe table $child has rows, so the load stops." );
+	}
+	foreach ( $broken as $why ) {
+		fwrite( STDERR, "warning: $why. The table is empty and is loaded, but each write to it fails until the key is repaired.\n" );
+	}
 }
 $db->query( 'COMMIT' );
 

@@ -11,7 +11,7 @@
 //   deleteFrameR2, withPhp, noteFailure   callbacks: they stay in index.js (R2 and run control are later steps).
 //   stats    the isolate counters object (mutated, never rebound).
 import { runBound } from '../db-lifecycle.mjs';
-import { createUndoLog, isDdl, statementKind, actionTables } from '../undo-log.mjs';
+import { createUndoLog, isDdl, statementKind } from '../undo-log.mjs';
 import { acknowledgedLine } from '../write-loss.mjs';
 import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } from '../fault-inject.mjs';
 import { objectCacheDrop, ocReqForget } from './object-cache.mjs';
@@ -115,7 +115,7 @@ export async function txnRecover(db, storage, undo, deleteFrameR2) {
 	try {
 		const log = undo();
 		// #5194: the recovery replays with foreign keys off where it can, so that no action runs at all.
-		const off = replayMeetsActions(db, storage, log) && (await keysOffForRecovery(db, storage, log));
+		const off = replayMeetsKeys(db, storage, log) && (await keysOffForRecovery(db, storage, log));
 		if (off === null) return null; // the run ended in that wait: the next one recovers
 		let r;
 		try {
@@ -363,13 +363,15 @@ async function foreignKeysOn(db, storage) {
 	resetObject(storage);
 	return false;
 }
-// #5194: a recovery is due, its log is open, and the database has a foreign key action. No log table: no.
-function replayMeetsActions(db, storage, log) {
+// #5194: a recovery is due, its log is open, and the database has a foreign key, with an action or without: with the keys
+// on, SQLite refuses even the DELETE of a child row whose parent table is missing, and the site would stay closed. No log
+// table: no.
+function replayMeetsKeys(db, storage, log) {
 	if (typeof storage?.sync !== 'function' || !log.recoveryPending?.()) return false;
 	try {
 		if ([...db.exec('SELECT active FROM _wp_undo_state WHERE id = 1').raw()][0]?.[0] !== 1) return false;
 		// A child without a rowid gets its rows back only from an action, so keys off would leave them wrong.
-		return actionTables(db).length > 0 && !log.unreachable?.(db);
+		return hasForeignKeys(db) && !log.unreachable?.(db);
 	} catch {
 		return false; // recover() reads it again, and reports what is wrong
 	}
@@ -439,8 +441,9 @@ async function withKeysOff(db, storage, ended, progress, run, failed, notOff) {
 	progress(); // it ran without one message from PHP: the second sync() must not count as a stall
 	return (await foreignKeysOn(db, storage)) ? reply : failed(FOREIGN_KEYS_RESET_TEXT);
 }
-// A first try that the keys refused: the row that the setting lets in, or a parent table that is not there yet.
-const REFUSED_BY_KEY = /FOREIGN KEY constraint failed|no such table: main\./;
+// A first try that the keys refused: the row that the setting lets in, a parent table that is not there yet, or a parent
+// column that has no unique key yet.
+const REFUSED_BY_KEY = /FOREIGN KEY constraint failed|no such table: main\.|foreign key mismatch/;
 /**
  * One statement of a session with FOREIGN_KEY_CHECKS = 0. The reply, or null when the run ended before it ran.
  * UPDATE, DELETE, REPLACE and DROP TABLE of a table with a foreign key run with the keys off: with them on, an action

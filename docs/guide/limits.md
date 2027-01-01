@@ -729,7 +729,7 @@ The last form runs up to two statements for one call. If other requests change t
 
 Bunny Database and Deno turn the setting off, so these changes work there and keep the rows (Bunny Database measured on 2026-12-31). The built-in database (b-dosql) is described in the next section.
 
-**`TRUNCATE TABLE` of a table that a foreign key of another table points to answers error 1701 (#5242),** as MySQL does, before anything changes. A table whose only foreign key points to itself is emptied. With `SET FOREIGN_KEY_CHECKS = 0` the table is emptied and the rows that point to it stay, as on MySQL, where the database can turn the keys off. D1 cannot. b-dosql turns them off the same way as for a table change, and commits the earlier writes of the request first. Where the keys stay on, the statement runs only when no table that points to it has a row, and answers 1701 when one has. In the same places, a table with a foreign key to itself that has no `ON DELETE` action, or `RESTRICT`, fails with `FOREIGN KEY constraint failed` while its rows point to each other, and keeps its rows. The setting has no other effect yet (#5194).
+**`TRUNCATE TABLE` of a table that a foreign key of another table points to answers error 1701 (#5242),** as MySQL does, before anything changes. A table whose only foreign key points to itself is emptied. With `SET FOREIGN_KEY_CHECKS = 0` the table is emptied and the rows that point to it stay, as on MySQL, where the database can turn the keys off. D1 cannot. b-dosql turns them off the same way as for a table change, and commits the earlier writes of the request first. Where the keys stay on, the statement runs only when no table that points to it has a row, and answers 1701 when one has. In the same places, a table with a foreign key to itself that has no `ON DELETE` action, or `RESTRICT`, fails with `FOREIGN KEY constraint failed` while its rows point to each other, and keeps its rows. For what else the setting does, see `SET FOREIGN_KEY_CHECKS = 0` below (#5194).
 
 ## A table change on the built-in database (#4863, #5149)
 
@@ -763,7 +763,7 @@ The driver refuses `CREATE TABLE` with a column such as `pid int PRIMARY KEY REF
 On the built-in database the setting works for the PHP session that sets it: a row can be written before its parent row or parent table, a parent can be changed, deleted or dropped, and no `ON DELETE` or `ON UPDATE` action runs. Setting it to 1 again does not check the rows that are there, as in MySQL. Each such write that can meet a foreign key waits until the storage has saved the writes before it.
 
 - **D1, Bunny Database and Deno keep the checks on.** The statement answers ok and `SELECT @@FOREIGN_KEY_CHECKS` reads 0, but a row that breaks a foreign key is refused, and `ON DELETE` and `ON UPDATE` actions run.
-- **After `DROP TABLE` of a parent, a write to its child fails until the parent is there again**, with error 1146 (table does not exist). MySQL answers error 1452 there.
+- **After `DROP TABLE` of a parent, a write to its child fails until the parent is there again**, with error 1146 (table does not exist). MySQL answers error 1452 to an `INSERT` or `UPDATE` of the child there, and takes a `DELETE` from the child or a row with a NULL key.
 
 ## `DROP TABLE` with a foreign key on the table itself (#5189)
 

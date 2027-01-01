@@ -28,6 +28,15 @@ sub(
 				}
 """,
 )
+# pagefeather#5194 (#5259): LOCAL is SESSION, as in MySQL, in SET and in SELECT @@LOCAL.x. It answered ok and did nothing.
+sub(
+    "\t\tif ( WP_MySQL_Lexer::SESSION_SYMBOL === $type ) {\n\t\t\tif ( 'sql_mode' === $name ) {",
+    "\t\tif ( WP_MySQL_Lexer::SESSION_SYMBOL === $type || WP_MySQL_Lexer::LOCAL_SYMBOL === $type ) {\n\t\t\tif ( 'sql_mode' === $name ) {",
+)
+sub(
+    "} elseif ( WP_MySQL_Lexer::SESSION_SYMBOL === $type ) {\n\t\t\t\t\t$value = $this->session_system_variables",
+    "} elseif ( WP_MySQL_Lexer::SESSION_SYMBOL === $type || WP_MySQL_Lexer::LOCAL_SYMBOL === $type ) {\n\t\t\t\t\t$value = $this->session_system_variables",
+)
 sub(
     "$value = $this->session_system_variables[ $name ] ?? null;",
     "$value = $this->session_system_variables[ $name ] ?? ( 'foreign_key_checks' === $name ? 1 : null ); // pagefeather#5194.",

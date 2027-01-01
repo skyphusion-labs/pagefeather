@@ -279,7 +279,7 @@ Six mutations each turn a test red: a temp file on the server, the password in t
 | Step | Tool | What it does |
 | --- | --- | --- |
 | 1 | `import.sh` | Gets the SQLite driver at `SQLITE_DI_REF` of `runtime/build.sh`. The driver writes its own `_wp_sqlite_*` tables, and the runtime reads them, so the version must be the same. |
-| 2 | `dump-to-sqlite.php` | Runs the dump through the driver into a new SQLite file. Changes the table prefix to `wp_`. Prints the rows of each table, the site address, the theme and the active plugins. |
+| 2 | `dump-to-sqlite.php` | Runs the dump through the driver into a new SQLite file. Changes the table prefix to `wp_`. Prints the rows of each table, the site address, the theme and the active plugins. It warns about a foreign key that cannot be used (no parent table in the dump, or no unique key on the parent columns), and stops when that table has rows. |
 | 3 | `search-replace.py` | Changes the site address to the new origin. Safe for PHP serialized data. |
 | 3b | `cancel-emails.py` | Marks the source site's pending order emails canceled (issue #364). See "Pending order emails". Variant `a` does it in `mysql-prepare.py --emails`. |
 | 4 | `untar.py`, `import.sh` | With `CONTENT`: extracts the archive safely and prints the `deploy.sh` line for the theme and plugins. Then stops if the theme or an active plugin is not in the local build. |

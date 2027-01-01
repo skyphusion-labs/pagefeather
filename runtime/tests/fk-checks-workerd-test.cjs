@@ -146,6 +146,40 @@ async function main() {
 			const s = await state(o);
 			assert.deepEqual(pick(s, 'par', 'chi', 'keys', 'stranded'), { ...STATE, keys: 1, stranded: false });
 		});
+
+		// A key with no action: SQLite refuses a DELETE or UPDATE of the child while it cannot use the parent, also
+		// one of the undo. Each site must open again with its data as before.
+		const BARE_CHILD = { raw: 'CREATE TABLE chi (id INTEGER PRIMARY KEY, par_id INTEGER REFERENCES par (id), v TEXT)' };
+		const INSERT = off("INSERT INTO chi VALUES (1, 1, 'a')");
+		const undone = async (o, chi) => {
+			const s = await state(o);
+			assert.ok(s, 'the site stays closed');
+			assert.deepEqual(pick(s, 'chi', 'keys', 'stranded'), { chi, keys: 1, stranded: false });
+			assert.equal((await call(o, [{ raw: 'CREATE TABLE lone (id int)' }])).keys, 1);
+		};
+		for (const [name, how] of [['a failed request', { fail: 'request' }], ['a dead isolate', { abort: true }]]) {
+			await test(`a child row without its parent table is undone: ${name}`, async (o) => {
+				await call(o, [BARE_CHILD, { sync: true }]);
+				await call(o, [{ arm: 'req-1' }, INSERT, { sync: true }, how]);
+				await undone(o, []);
+			});
+			await test(`a change of a child whose parent table was dropped is undone: ${name}`, async (o) => {
+				ok(await call(o, [{ raw: PARENT }, BARE_CHILD, { raw: 'INSERT INTO par VALUES (1)' }, { raw: "INSERT INTO chi VALUES (1, 1, 'a')" }, { sync: true }]));
+				ok(await call(o, [off('DROP TABLE par'), { sync: true }]));
+				await call(o, [{ arm: 'req-1' }, { sql: "UPDATE chi SET v = 'b'" }, { sync: true }, how]);
+				await undone(o, [[1, 1, 'a']]);
+			});
+			await test(`a child row of a key that SQLite cannot use is undone: ${name}`, async (o) => {
+				await call(o, [{ raw: 'CREATE TABLE par (id INTEGER)' }, BARE_CHILD, { sync: true }]);
+				await call(o, [{ arm: 'req-1' }, INSERT, { sync: true }, how]);
+				await undone(o, []);
+			});
+		}
+		await test('a ROLLBACK of a child row without its parent table leaves no row', async (o) => {
+			await call(o, [BARE_CHILD, { sync: true }]);
+			await call(o, [{ arm: 'req-1' }, { begin: true }, INSERT, { sync: true }, { fail: 'rollback' }, { end: true }]);
+			await undone(o, []);
+		});
 	} finally {
 		await mf.dispose();
 		rmSync(dir, { recursive: true, force: true });

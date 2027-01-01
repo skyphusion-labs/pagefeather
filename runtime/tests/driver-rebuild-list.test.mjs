@@ -2875,6 +2875,50 @@ for (const mode of ['list', 'plain']) {
 	});
 }
 
+for (const mode of ['list', 'plain']) {
+	const passes = async (statements) => {
+		const o = await seeded([]);
+		const r = await run(o, statements, { mode });
+		assert.deepEqual(failedResults(r), []);
+		assert.equal(foreignKeys(o), 1);
+		return { o, r };
+	};
+	test(`FOREIGN_KEY_CHECKS = 0, ${mode}: TRUNCATE of a child with no parent table, and of a parent with no unique key`, { skip }, async () => {
+		(await passes([OFF, FK_CHILD, 'TRUNCATE TABLE chi'])).o.close();
+		(await passes([OFF, 'CREATE TABLE par (id int)', FK_CHILD, 'TRUNCATE TABLE par', 'TRUNCATE TABLE chi'])).o.close();
+	});
+	test(`FOREIGN_KEY_CHECKS = 0, ${mode}: a plain INSERT under a key with no unique parent column`, { skip }, async () => {
+		const { o } = await passes([OFF, 'CREATE TABLE par (id int)', FK_CHILD, 'INSERT INTO chi VALUES (1, 1)']);
+		assert.deepEqual(ids(o, 'chi'), [1]);
+		o.close();
+	});
+	for (const set of ['SET LOCAL FOREIGN_KEY_CHECKS = 0', 'SET @@LOCAL.foreign_key_checks = 0']) {
+		test(`${mode}: ${set} takes effect (SET LOCAL is SET SESSION)`, { skip }, async () => {
+			const { o, r } = await passes([FK_PARENT, FK_CHILD, 'INSERT INTO par VALUES (1)', 'INSERT INTO chi VALUES (1, 1)', set, 'SELECT @@LOCAL.foreign_key_checks', 'DELETE FROM par']);
+			assert.deepEqual(r.results.at(-2).rows, [['0']]);
+			assert.deepEqual(ids(o, 'chi'), [1]);
+			o.close();
+		});
+	}
+	test(`${mode}: SET LOCAL and @@LOCAL answer as SESSION for each variable`, { skip }, async () => {
+		const answers = async (scope) => {
+			const { o, r } = await passes([
+				`SET ${scope} wait_timeout = 5`,
+				`SET @@${scope}.net_read_timeout = 6`,
+				`SET ${scope} no_such_variable = 1`,
+				`SET ${scope} sql_mode = ''`,
+				`SET @@${scope}.sql_mode = 'ANSI_QUOTES'`,
+				`SELECT @@${scope}.wait_timeout, @@${scope}.net_read_timeout, @@${scope}.no_such_variable, @@${scope}.never_set, @@${scope}.sql_mode`,
+			]);
+			o.close();
+			return r.results.at(-1).rows;
+		};
+		const local = await answers('LOCAL');
+		assert.deepEqual(local, await answers('SESSION'));
+		assert.deepEqual(local, [['5', '6', '1', null, 'ANSI_QUOTES']]);
+	});
+}
+
 test('a session that never sets the checks marks no message', { skip }, async () => {
 	const o = await seeded([FK_PARENT, FK_CHILD]);
 	const r = await run(o, ['INSERT INTO par VALUES (1)', OFF, ON, 'INSERT INTO chi VALUES (1, 1)', 'DELETE FROM par'], { mode: 'plain' });
