@@ -899,6 +899,7 @@ These are different from MySQL:
 
 - `CONVERT TO CHARACTER SET binary` is error 1235. A column with `CHARACTER SET binary` keeps its type.
 - `CONVERT TO` is also error 1235 with a separate `CHARACTER SET` or `COLLATE` table option, and with a column that has the `BINARY` attribute.
+- MySQL answers error 3780 when `CONVERT TO` changes the collation of one side of a foreign key. This database answers it only for one case, which it cannot do: `CONVERT TO` a `_bin` or `_cs` collation of a table whose primary key is an index of its own and has a foreign key that points at it. Other cases answer ok.
 - `utf8mb3` is recorded as `utf8`.
 - A collation name is checked for its character set only. For example, `latin1_nope` is accepted.
 - `CONVERT TO` does not make a `TEXT` column larger, and does not check the length of a key.

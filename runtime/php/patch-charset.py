@@ -61,6 +61,9 @@ REFUSALS = r"""	/** pagefeather#5188: the errors of MySQL for the character set 
 		if ( ! $convert ) {
 			return;
 		}
+		if ( $collations && preg_match( '/_(bin|cs)$/', end( $collations ) ) ) {
+			$this->pf_require_foreign_key_collation( $node );
+		}
 		// Rare forms. MySQL has rules of its own for which part wins, and they are not made here.
 		foreach ( $node->get_descendant_nodes( 'createTableOption' ) as $option ) {
 			if ( $option->has_child_node( 'defaultCharset' ) || $option->has_child_node( 'defaultCollation' ) ) {
@@ -71,6 +74,33 @@ REFUSALS = r"""	/** pagefeather#5188: the errors of MySQL for the character set 
 			if ( $column->has_child_token( WP_MySQL_Lexer::BINARY_SYMBOL ) ) {
 				$error( '42000', 1235, "This version of MySQL doesn't yet support 'CONVERT TO CHARACTER SET with a BINARY column'" );
 			}
+		}
+	}
+
+	/**
+	 * pagefeather#5188: CONVERT TO a _bin or _cs collation of a table whose primary key is an index of its own makes
+	 * that index keep letter case. SQLite then refuses every write through a foreign key that points at it, with
+	 * "foreign key mismatch". MySQL 8.4 refuses the statement too, with this error.
+	 */
+	private function pf_require_foreign_key_collation( WP_Parser_Node $node ): void {
+		$table  = $this->unquote_sqlite_identifier( $this->translate( $node->get_first_descendant_node( 'tableRef' ) ) );
+		$schema = $this->information_schema_builder;
+		$key    = $this->execute_sqlite_query(
+			sprintf(
+				"SELECT k.column_name, k.referenced_column_name, k.constraint_name FROM %s k
+					JOIN %s s ON s.table_schema = k.referenced_table_schema AND s.table_name = k.referenced_table_name COLLATE NOCASE AND s.column_name = k.referenced_column_name COLLATE NOCASE
+					JOIN %s c ON c.table_schema = s.table_schema AND c.table_name = s.table_name AND c.column_name = s.column_name
+					WHERE k.referenced_table_schema = ? AND k.referenced_table_name = ? COLLATE NOCASE AND s.index_name = 'PRIMARY' COLLATE BINARY
+					AND c.collation_name IS NOT NULL AND c.collation_name != 'binary'
+					AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ? COLLATE NOCASE) LIMIT 1",
+				$this->quote_sqlite_identifier( $schema->get_table_name( false, 'key_column_usage' ) ),
+				$this->quote_sqlite_identifier( $schema->get_table_name( false, 'statistics' ) ),
+				$this->quote_sqlite_identifier( $schema->get_table_name( false, 'columns' ) )
+			),
+			array( $this->get_saved_db_name(), $table, self::RESERVED_PREFIX . $this->get_sqlite_index_name( $table, 'primary' ) )
+		)->fetch( PDO::FETCH_NUM );
+		if ( $key ) {
+			throw $this->pf_alter_error( 'HY000', 3780, "Referencing column '$key[0]' and referenced column '$key[1]' in foreign key constraint '$key[2]' are incompatible." );
 		}
 	}
 

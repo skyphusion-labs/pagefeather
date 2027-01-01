@@ -534,6 +534,40 @@ for (const mode of ['list', 'plain', 'native']) {
 		assert.deepEqual(a[3].map(row), ['v latin1 latin1_bin 9', 'before_ latin1 latin1_bin 3', 'after_ utf8mb4 utf8mb4_unicode_ci 12']);
 	});
 
+	// A parent key and its child key, converted in both directions. MySQL 8.4 answers 3780 to each of these. This
+	// database answers it only where SQLite could not use the key after the change.
+	if (mode !== 'native') test(`CONVERT TO on the two sides of a foreign key (${mode})`, { skip, timeout: 120000 }, async () => {
+		const [bin, ci] = ['utf8mb4_bin', 'utf8mb4_unicode_ci'];
+		// The key that the child points at: a unique key, or a primary key that is an index of its own.
+		const keys = { unique: 'PRIMARY KEY (id), UNIQUE KEY name (name)', own: 'PRIMARY KEY (name), UNIQUE KEY id (id)' };
+		for (const [kind, key] of Object.entries(keys)) {
+			for (const [from, to] of [[bin, ci], [ci, bin]]) {
+				for (const table of ['p', 'c']) {
+					// A _bin primary key of its own does not work with a foreign key here, so its child cannot be rebuilt.
+					if (kind === 'own' && from === bin && table === 'c') continue;
+					const label = `${kind} key, ${table}: ${from} to ${to}`;
+					const o = openObject(mode === 'plain');
+					ok(await run(mode, o, [
+						`CREATE TABLE p (name varchar(20) COLLATE ${from} NOT NULL, id int NOT NULL AUTO_INCREMENT, ${key})`,
+						"INSERT INTO p (name) VALUES ('a')",
+						`CREATE TABLE c (id int NOT NULL PRIMARY KEY, n varchar(20) COLLATE ${from}, FOREIGN KEY (n) REFERENCES p (name))`,
+					]));
+					const state = () => ['sqlite_master', 'p', 'c', '_wp_sqlite_mysql_information_schema_columns'].map((t) => JSON.stringify(o.d.prepare(`SELECT * FROM ${t}`).all()));
+					const before = state();
+					const [alter] = await run(mode, o, [`ALTER TABLE ${table} CONVERT TO CHARACTER SET utf8mb4 COLLATE ${to}`]);
+					if (kind === 'own' && table === 'p' && to === bin) {
+						assert.match(String(alter), /3780 Referencing column 'n' and referenced column 'name' in foreign key constraint '\w+' are incompatible/, label);
+						assert.deepEqual(state(), before, label);
+					} else {
+						assert.deepEqual(alter, [], label);
+					}
+					const a = await run(mode, o, ["INSERT INTO c VALUES (1, 'a')", "INSERT INTO p (name) VALUES ('b')"]);
+					assert.deepEqual(a, [[], []], label);
+				}
+			}
+		}
+	});
+
 	test(`SHOW CREATE TABLE names the collation of a column that differs (${mode})`, { skip }, async () => {
 		const [a] = await after([...CS_TABLE, 'ALTER TABLE t DEFAULT CHARACTER SET latin1, ADD n varchar(3)'], ['SHOW CREATE TABLE t']);
 		assert.match(a[0][1], /`v` varchar\(100\) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULL/);
