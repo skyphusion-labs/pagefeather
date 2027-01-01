@@ -257,11 +257,6 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t\treturn $value;
 \t}
 
-\t/** The lower case names of the columns that the SQLite table has now. */
-\tprivate function pf_real_columns( string $table ): array {
-\t\treturn array_map( 'strtolower', $this->execute_sqlite_query( 'SELECT name FROM pragma_table_info(?)', array( $table ) )->fetchAll( PDO::FETCH_COLUMN ) );
-\t}
-
 \t/**
 \t * MySQL's error 1062 when rows of the table break the key that the rebuild adds. $parts are its columns that the
 \t * table has now; a new column has one value for every row, so it is not in them.
@@ -556,7 +551,8 @@ PATCHES = {
             # The rows are read only when the record and the table agree on the key columns. After a stopped change they
             # do not: the rebuild then answers "no such column", and the record is repaired.
             "\t\t\t$pf_key   = $this->information_schema_builder->pf_primary_columns( $table_is_temporary, $table_name ); " + MARK + "\n"
-            "\t\t\t$pf_there = array_intersect( array_column( $column_names, 'COLUMN_NAME_LOWERCASE' ), $this->pf_real_columns( $table_name ) );\n"
+            "\t\t\t$pf_real  = $this->execute_sqlite_query( 'SELECT lower(name) FROM pragma_table_info(?)', array( $table_name ) )->fetchAll( PDO::FETCH_COLUMN );\n"
+            "\t\t\t$pf_there = array_intersect( array_column( $column_names, 'COLUMN_NAME_LOWERCASE' ), $pf_real );\n"
             "\t\t\t$pf_parts = array_diff( $pf_key, $pf_there ) ? null : $this->pf_alter_primary_parts( $column_names, $pf_key, $node );\n"
             "\t\t\tif ( null !== $pf_parts ) {\n"
             "\t\t\t\t$this->pf_require_primary_rows( $table_name, $pf_parts );\n"

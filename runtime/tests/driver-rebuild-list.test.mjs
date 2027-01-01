@@ -48,7 +48,12 @@ before(() => {
 	for (const name of ['patched', 'prior']) assert.equal(patch(join(drivers[name], engineFile), 'patch-drop-self-ref'), 0, 'the drop patch applies too');
 	for (const name of ['patched', 'prior']) assert.equal(patch(join(drivers[name], engineFile), 'patch-rename'), 0, 'the rename patch applies too');
 	for (const name of ['patched', 'prior']) assert.equal(patch(join(drivers[name], engineFile), 'patch-fk-index'), 0, 'the foreign key index patch applies too');
-	assert.equal(patch(join(drivers.patched, engineFile), 'patch-leftover-copies'), 0, 'the leftover copy patch applies too');
+	// 'answers' also has the patch that gives RENAME COLUMN its rebuild (pagefeather#5188). Other tests of this file want
+	// the ALTER answers of the driver without it.
+	drivers.answers = join(work, 'answers');
+	assert.equal(spawnSync('cp', ['-R', drivers.patched, drivers.answers]).status, 0, 'cp -R');
+	assert.equal(patch(join(drivers.answers, engineFile), 'patch-alter-answers'), 0, 'the ALTER answer patch applies too');
+	for (const name of ['patched', 'answers']) assert.equal(patch(join(drivers[name], engineFile), 'patch-leftover-copies'), 0, 'the leftover copy patch applies too');
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
@@ -2709,12 +2714,13 @@ for (const mode of ['plain', 'd1']) {
 			['ADD COLUMN w int, CHANGE n m int', 'CHANGE m n int, DROP COLUMN w', /no such column: m/],
 		]) {
 			o = await needed(mode, ['CREATE TABLE t (id int PRIMARY KEY, n int, KEY k (n))', 'INSERT INTO t VALUES (1, 7)']);
+			const by = { driver: change.startsWith('RENAME') ? 'answers' : 'patched' };
 			const stopChange = faulty(o, refuse(/^DROP TABLE [`"]t[`"]/));
-			assert.notEqual(await plainRun(o, `ALTER TABLE t ${change}`), 'ok', change);
+			assert.notEqual(await plainRun(o, `ALTER TABLE t ${change}`, by), 'ok', change);
 			stopChange();
 			assert.deepEqual(real(o), ['id', 'n'], change);
 			assert.notDeepEqual(listed(o, 't'), ['id', 'n'], change);
-			assert.match(await plainRun(o, `ALTER TABLE t ${back}`), answer, back);
+			assert.match(await plainRun(o, `ALTER TABLE t ${back}`, by), answer, back);
 			assert.deepEqual([real(o), listed(o, 't')], [['id', 'n'], ['id', 'n']], back);
 			assert.equal(o.d.prepare('SELECT n FROM t').get().n, 7);
 			assert.equal(o.d.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'index' AND tbl_name = 't' AND sql LIKE '%`n`%'").get().c, 1, back);

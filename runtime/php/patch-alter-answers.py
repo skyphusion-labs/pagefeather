@@ -562,7 +562,7 @@ RENAMER = """	/**
 ROWID = "\t\t$column_map = array( 'rowid' => 'rowid' ) + $column_map;\n"
 NAMED = """\t\t// pagefeather#5278: the copy names the row id with a name that neither table has as a column. A name that the
 \t\t// record has and the table does not (a stopped change) is no such column; SQLite would read the row id for it.
-\t\t$pf_real = $this->pf_real_columns( $table_name );
+\t\t$pf_real = $this->execute_sqlite_query( 'SELECT lower(name) FROM pragma_table_info(?)', array( $table_name ) )->fetchAll( PDO::FETCH_COLUMN );
 \t\t$pf_ids  = array( 'rowid', '_rowid_', 'oid' );
 \t\tforeach ( array_diff( array_intersect( $pf_ids, array_map( 'strtolower', array_keys( $column_map ) ) ), $pf_real ) as $pf_id ) {
 \t\t\t$pf_message = "no such column: $pf_id";
