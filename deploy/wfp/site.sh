@@ -175,6 +175,8 @@ up_recorded() {
 # #1700: ACCESS_AUD and ACCESS_TEAM, only with access_enabled and only for the covered hostname: the recorded one, when the
 # site has one. Still before the first write.
 if [ "$cmd" = up ]; then access_gate_env "$HOST" || { echo "site.sh up $s: nothing was changed" >&2; exit 2; }; fi
+# #5280: a site with a workspace can have a live Worker: this run must not take its Access check away unsaid.
+if [ "$cmd" = up ] && [ -n "${SITE_TF_WORKSPACE:-}" ]; then access_live_check "$U" || { echo "site.sh up $s: nothing was changed" >&2; exit 2; }; fi
 
 # down: an existing site's workspace records its hostname, Custom Domain and
 # zone (lib.sh site_vars); those win, so a remove of a site on its own apex

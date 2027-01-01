@@ -154,6 +154,8 @@ python3 php/patch-ast-cache.py "$wp/wp-content/plugins/sqlite-database-integrati
 python3 php/patch-parser-per-parse.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5165: a temporary table is refused with a clear error before the driver writes anything.
 python3 php/patch-temp-table.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# pagefeather#5287: CREATE TABLE ... SELECT with a column list is refused.
+python3 php/patch-create-select.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#4881: DELETE x FROM t AS x JOIN ... fails in the pinned driver.
 python3 php/patch-delete-alias.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # #5066: an upsert that changes nothing answers 0 rows and no insert id, as MySQL does.
@@ -174,6 +176,8 @@ python3 php/patch-drop-self-ref.py "$wp/wp-content/plugins/sqlite-database-integ
 python3 php/patch-rename.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5236: DROP INDEX of a key that a foreign key needs is refused before the first write.
 python3 php/patch-fk-index.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# pagefeather#5246: ADD FOREIGN KEY over a row with no parent is refused before the first write.
+python3 php/patch-orphan-check.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5243: UNIQUE KEY, KEY and SERIAL in a column definition.
 python3 php/patch-column-keys.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5188: the ALTER TABLE actions that answered ok and did nothing. It runs after patch-rename.py, whose

@@ -1163,6 +1163,10 @@ jobs:
       - name: SQLite driver, a table rebuild runs as one list (pagefeather#4863, pagefeather#5149)
         # The patched driver, D1_PDO, php-message.mjs and db-bridge.mjs on node:sqlite. A skip is a failure here.
         run: REQUIRE_REAL_DRIVER=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-rebuild-list.test.mjs
+      - name: SQLite driver, ADD FOREIGN KEY over a row with no parent is refused (pagefeather#5246)
+        # The patched driver, D1_PDO and php-message.mjs on node:sqlite. A skip is a failure here.
+        run: REQUIRE_REAL_DRIVER=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-orphan-check.test.mjs
+
       - name: SQLite driver, keys written in a column definition as MySQL reads them (pagefeather#5243)
         # The pinned driver with every patch of build.sh, on node:sqlite. A skip is a failure here.
         run: REQUIRE_REAL_DRIVER=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-column-keys.test.mjs
