@@ -419,6 +419,11 @@ const RECOVER_ROWS_MAX = 64;
 // frames: a boolean, or a function asked each time it matters (index.js: the undo log may be made by the
 // PhpRuntime constructor's recovery before any fetch has set ENV, so a value fixed at creation was wrong).
 // #809: the refusal's message. It names a storage failure, so #795 classes it a PLATFORM failure (a retryable answer).
+// pagefeather#5194: what SQLite says when a foreign key refuses a statement: a broken key, or a parent that it cannot use.
+export const REFUSED_BY_KEY = /FOREIGN KEY constraint failed|no such table: main\.|foreign key mismatch/;
+// An undo that the keys refused, answered to a caller that can run it again with them off (`retry`). Nothing of it applied.
+export const UNDO_REFUSED = Symbol('undo refused by a foreign key');
+const refusedUndo = (retry, e) => !!retry && REFUSED_BY_KEY.test(String((e && e.message) || e));
 export const STRANDED_ERROR = 'storage reset pending: a request frame is stranded until its recovery succeeds (#809)';
 const COMMAND_TXN_ERROR = 'the transaction of this command did not close: the write is refused (ROLLBACK, or run the command again)';
 
@@ -907,7 +912,8 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 	// #4900, #4475: a transaction that an earlier run left open (the PHP lock ended it, or a WP-CLI command finished
 	// inside it) is ended as a lost MySQL connection ends it. Left in memory, the next end() rolls back to its BEGIN and
 	// takes the next request's writes. A rollback that fails strands, so the recovery does it.
-	function endLeftTxn(db, storage) {
+	// #5194: arm() and clearForgotten() are synchronous, so they have no retry: the recovery of the strand does the undo.
+	function endLeftTxn(db, storage, retry = false) {
 		if (!txnFrames) return;
 		let undone;
 		try {
@@ -916,6 +922,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				phpClose(db, null);
 			});
 		} catch (e) {
+			if (refusedUndo(retry, e)) return UNDO_REFUSED;
 			strand(e);
 			throw e;
 		}
@@ -1589,14 +1596,15 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		// NOT stranded: it stays open, and end() keeps it.
 		// ended (#5037, the lock ended the run): end() is not called for it, so a row that a commit point left 'open' is
 		// closed here as 'kept', and its file records go: the rows of those files stay.
-		rollbackFrame(db, storage, { keepOnFailure = false, ended = false } = {}) {
+		rollbackFrame(db, storage, { keepOnFailure = false, ended = false, retry = false } = {}) {
 			armBlocked = false; // #4887: it ends with its request, and end() is not called for one the lock ended
 			ddl = null; // #4863: the whole frame goes back
 			// No open segment: a commit point already kept the earlier rows. Plugin status is still put back (#938).
 			if (!frameOpen) {
 				deferred = []; // a held options-cache set must not run from a later end()
 				if (!stranded) {
-					endLeftTxn(db, storage); // #4900: a send closed the frame, the PHP transaction is still held
+					// #4900: a send closed the frame, the PHP transaction is still held
+					if (endLeftTxn(db, storage, retry) === UNDO_REFUSED) return UNDO_REFUSED;
 					try {
 						atOnce(storage, () => {
 							if (restorePluginHolds(db, armedReq, storage)) keptForDropped(db, armedReq); // every row written below is 'kept' too
@@ -1668,6 +1676,11 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 					close();
 				});
 			} catch (e) {
+				// #5194: before keepOnFailure and strand(): the caller runs it again with the keys off, and then they apply.
+				if (refusedUndo(retry, e)) {
+					syncPluginHeld(db);
+					return UNDO_REFUSED;
+				}
 				if (keepOnFailure) {
 					syncPluginHeld(db); // the hold rows came back with the transaction
 					throw e;
@@ -1693,7 +1706,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		refused() {
 			armBlocked = false;
 		},
-		end(db, storage) {
+		end(db, storage, retry = false) {
 			armBlocked = false; // #4887: it ends with its request; an operator command after it is not refused
 			// #4908: no PHP ran since a clear became owed, so there is nothing to close, and the next arm() clears. A close
 			// that tried here and failed would strand, and the recovery would take the kept rows back.
@@ -1749,6 +1762,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				if (writes && storage && typeof storage.transactionSync === 'function') storage.transactionSync(close);
 				else close();
 			} catch (e) {
+				if (refusedUndo(retry, e)) return UNDO_REFUSED; // #5194: an open transaction, and the frame is as it was
 				if (onlyKept) {
 					clearOwed = true; // #4935: closeFailed() must not strand it: a recovery replays the log
 					oweEnd();
@@ -1777,7 +1791,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			if (!frameOpen && !txnFrames) resetRun(); // nothing is recorded under an earlier request's id
 		},
 		/** PHP's transaction ops (php/real-transactions.php). */
-		txnOp(db, storage, op) {
+		txnOp(db, storage, op, retry = false) {
 			stats.txnOps++;
 			try {
 				const kind = op.op;
@@ -1825,7 +1839,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 					try {
 						n = undoTo(db, storage, txnFrames[0].seq, false, false, frameOpen);
 					} catch (e) {
-						closeTxnFailed(true);
+						if (!refusedUndo(retry, e)) closeTxnFailed(true); // #5194: not before the try with the keys off
 						throw e;
 					}
 					phpClose(db, storage);
@@ -1851,6 +1865,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 				}
 				return { ok: false, error: 'unknown transaction op ' + kind };
 			} catch (e) {
+				if ((op.op === 'rollback' || op.op === 'rollback_to') && refusedUndo(retry, e)) return UNDO_REFUSED;
 				return { ok: false, error: String((e && e.message) || e) };
 			}
 		},

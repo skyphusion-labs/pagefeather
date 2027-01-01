@@ -763,7 +763,8 @@ The driver refuses `CREATE TABLE` with a column such as `pid int PRIMARY KEY REF
 On the built-in database the setting works for the PHP session that sets it: a row can be written before its parent row or parent table, a parent can be changed, deleted or dropped, and no `ON DELETE` or `ON UPDATE` action runs. Setting it to 1 again does not check the rows that are there, as in MySQL. Each such write that can meet a foreign key waits until the storage has saved the writes before it.
 
 - **D1, Bunny Database and Deno keep the checks on.** The statement answers ok and `SELECT @@FOREIGN_KEY_CHECKS` reads 0, but a row that breaks a foreign key is refused, and `ON DELETE` and `ON UPDATE` actions run.
-- **After `DROP TABLE` of a parent, a write to its child fails until the parent is there again**, with error 1146 (table does not exist). MySQL answers error 1452 to an `INSERT` or `UPDATE` of the child there, and takes a `DELETE` from the child or a row with a NULL key.
+- **After `DROP TABLE` of a parent, an `INSERT` or `DELETE` on its child, and an `UPDATE` of the key column, fail until the parent is there again**, with the error `no such table: main.` and the name of the parent. An `UPDATE` that does not change the key column works, as in MySQL. MySQL answers error 1452 to an `INSERT`, or to an `UPDATE` of the key column, with a value that is not NULL, and takes the other writes.
+- **On Bunny Database and Deno, a `TRUNCATE TABLE` that meets a foreign key SQLite cannot use** (no parent table, or no unique key on the parent columns), also a key of an empty child table, answers SQLite's error.
 
 ## `DROP TABLE` with a foreign key on the table itself (#5189)
 

@@ -327,6 +327,7 @@ async function abandonRun(info = {}) {
 	if (runRelease) { const release = runRelease; runRelease = null; release(); } // #3294 F4: nor its request as pending
 	endDbRun(dbHandler); // #1359: its connection is destroyed; before any await
 	let rb = null;
+	// #5194: no retry with the keys off: it waits, and this run holds the PHP lock. A refused undo strands, and the recovery does it.
 	try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage, { ended: true }) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 	// #4863: the ended run waits in a table rebuild with foreign keys off. The next run would skip its cascades: reset the
 	// object, and keep the lock so that no run starts before the reset.

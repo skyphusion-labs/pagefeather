@@ -75,6 +75,10 @@ export async function routePhpMessage(workerState, raw, epoch) {
 			console.log(JSON.stringify({ m: 'fault-inject', at: 'sql-fail', sql: 'txn:' + String(m.txn.op) }));
 			tr = { ok: false, error: fault.sqlFailMsg };
 		} else tr = dbState.sqlDb ? txnOp(dbState.sqlDb, dbState.sqlStorage, m.txn, undo) : { ok: false, error: 'no database in the object' };
+		if (tr?.then) {
+			tr = await tr; // #5194: a ROLLBACK that ran again with the keys off
+			if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
+		}
 		if (tr && tr.ok === false) noteFailure({ sql: 'transaction ' + String(m.txn.op).slice(0, 20), error: String(tr.error || 'transaction failed'), src: 'storage' });
 		return JSON.stringify(tr);
 	}

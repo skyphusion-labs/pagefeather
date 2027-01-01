@@ -568,7 +568,11 @@ export async function fetchRuntimeObject(workerState, raw) {
 			if (realTxn) {
 				// bd1201 (#1576): a frame close that fails is a failed request, never PHP's 2xx. The frame stays open in storage and
 				// the next request in this object, or the next isolate, rolls it back first (#3990): "unknown" is the safe claim.
-				const endErr = txnEndStrict(sql, this.ctx.storage, undo, fault);
+				let endErr = txnEndStrict(sql, this.ctx.storage, undo, fault);
+				if (endErr?.then) {
+					endErr = await endErr; // #5194: an open transaction was undone with the keys off
+					if (myEpoch !== workerState.runEpoch) { ctx.mailGate.hold('run-ended', { method: req.method, path: url.pathname }, { owns: false }); return runEndedResponse(req, url); }
+				}
 				if (endErr) {
 					ctx.mailGate.hold('frame-close', { method: req.method, path: url.pathname }); // #1633: the frame is rolled back next isolate; no mail for a rolled-back change
 					const wl = writeLossResponse('unknown', wantsJson(url.pathname, url.search, req.headers.get('accept')), 'internal');
@@ -591,7 +595,8 @@ export async function fetchRuntimeObject(workerState, raw) {
 			if (!fault.sqlFailCron) fault.sqlFailAt = null; // #766: nor this (bd1201: unless the cron seam keeps it for the next leg)
 			fault.sqlFailCron = fault.sqlFailAt !== null && fault.sqlFailCron; // kept only while armed and unconsumed
 			// A request that threw also ends its transaction (rolled back), and keeps its frame. Idempotent.
-			if (realTxn && myEpoch === workerState.runEpoch) txnEnd(sql, this.ctx.storage, undo, fault); // bd1201 (#1571): never end a NEW run's frame
+			const ending = realTxn && myEpoch === workerState.runEpoch ? txnEnd(sql, this.ctx.storage, undo, fault) : null; // bd1201 (#1571): never end a NEW run's frame
+			if (ending) await ending; // #5194: an open transaction was undone with the keys off
 			fault.endFailOn = false; // bd1201: after the close above, so a failing close fails here too, as a real one would (#1576, #1580)
 			fault.killMsg = null;
 			releasePending();

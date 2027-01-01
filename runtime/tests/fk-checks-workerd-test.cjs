@@ -127,8 +127,8 @@ async function main() {
 		for (const how of ['request', 'rollback', 'ended', 'dead']) {
 			await test(`writes with the checks off are undone: ${how}`, async (o) => {
 				await call(o, [...SETUP, ORPHAN, { sync: true }]);
-				const request = [{ arm: 'req-1' }, ...(how === 'rollback' ? [{ begin: true }] : []), ...WRITES, { sync: true }];
-				const last = how === 'dead' ? [{ abort: true }] : [{ fail: how }, { end: true }];
+				const request = [{ arm: 'req-1' }, ...(how === 'rollback' ? [{ txn: { op: 'begin' } }] : []), ...WRITES, { sync: true }];
+				const last = how === 'dead' ? [{ abort: true }] : [how === 'rollback' ? { txn: { op: 'rollback' } } : { fail: how }, { end: true }];
 				await call(o, [...request, ...last]);
 				const s = await state(o);
 				assert.deepEqual(pick(s, 'par', 'chi', 'keys', 'stranded'), { ...STATE, keys: 1, stranded: false });
@@ -155,30 +155,86 @@ async function main() {
 			const s = await state(o);
 			assert.ok(s, 'the site stays closed');
 			assert.deepEqual(pick(s, 'chi', 'keys', 'stranded'), { chi, keys: 1, stranded: false });
-			assert.equal((await call(o, [{ raw: 'CREATE TABLE lone (id int)' }])).keys, 1);
+			assert.equal((await call(o, [{ raw: 'CREATE TABLE later (id int)' }])).keys, 1);
 		};
-		for (const [name, how] of [['a failed request', { fail: 'request' }], ['a dead isolate', { abort: true }]]) {
+		const NEXT = [{ raw: 'CREATE TABLE lone (id int)' }, { sync: true }];
+		const BEGIN = { txn: { op: 'begin' } };
+		// The writes of a request, each reply checked before its undo: a refused write would pass each case below.
+		const wrote = async (o, steps, chi) => {
+			const s = ok(await call(o, [{ arm: 'req-1' }, ...steps, { sync: true }]));
+			assert.deepEqual([s.replies.every((r) => r.ok), s.chi], [true, chi]);
+		};
+		const ROW = [[1, 1, 'a']];
+		for (const [name, how] of [['a failed request', [{ fail: 'request' }]], ['a failed write', [{ fail: 'keep' }]], ['a dead isolate', [{ abort: true }]], ['a run that the lock ended', [{ fail: 'ended' }]]]) {
 			await test(`a child row without its parent table is undone: ${name}`, async (o) => {
 				await call(o, [BARE_CHILD, { sync: true }]);
-				await call(o, [{ arm: 'req-1' }, INSERT, { sync: true }, how]);
+				await wrote(o, [INSERT], ROW);
+				await call(o, how);
 				await undone(o, []);
 			});
 			await test(`a change of a child whose parent table was dropped is undone: ${name}`, async (o) => {
 				ok(await call(o, [{ raw: PARENT }, BARE_CHILD, { raw: 'INSERT INTO par VALUES (1)' }, { raw: "INSERT INTO chi VALUES (1, 1, 'a')" }, { sync: true }]));
 				ok(await call(o, [off('DROP TABLE par'), { sync: true }]));
-				await call(o, [{ arm: 'req-1' }, { sql: "UPDATE chi SET v = 'b'" }, { sync: true }, how]);
-				await undone(o, [[1, 1, 'a']]);
+				await wrote(o, [{ sql: "UPDATE chi SET v = 'b'" }], [[1, 1, 'b']]);
+				await call(o, how);
+				await undone(o, ROW);
 			});
 			await test(`a child row of a key that SQLite cannot use is undone: ${name}`, async (o) => {
 				await call(o, [{ raw: 'CREATE TABLE par (id INTEGER)' }, BARE_CHILD, { sync: true }]);
-				await call(o, [{ arm: 'req-1' }, INSERT, { sync: true }, how]);
+				await wrote(o, [INSERT], ROW);
+				await call(o, how);
 				await undone(o, []);
 			});
 		}
-		await test('a ROLLBACK of a child row without its parent table leaves no row', async (o) => {
-			await call(o, [BARE_CHILD, { sync: true }]);
-			await call(o, [{ arm: 'req-1' }, { begin: true }, INSERT, { sync: true }, { fail: 'rollback' }, { end: true }]);
+		// The undo paths of a PHP transaction. With a commit point before it the frame is closed at the ROLLBACK.
+		const POINT = [off('INSERT INTO lone VALUES (1)'), { point: 'ddl' }];
+		const SAVE = { txn: { op: 'savepoint', name: 'a' } };
+		for (const [name, before, undo] of [
+			['ROLLBACK', [], { txn: { op: 'rollback' } }],
+			['ROLLBACK after a commit point', POINT, { txn: { op: 'rollback' } }],
+			['ROLLBACK TO', [], { txn: { op: 'rollback_to', name: 'a' } }],
+			['the end of the request', [], { end: true }],
+			['a failed request', [], { fail: 'request' }],
+			['a failed request after a commit point', POINT, { fail: 'request' }],
+		]) {
+			await test(`a child row without its parent table in a transaction is undone: ${name}`, async (o) => {
+				await call(o, [BARE_CHILD, ...NEXT.slice(0, 1), { sync: true }]);
+				await wrote(o, [...before, BEGIN, SAVE, INSERT], ROW);
+				const s = ok(await call(o, [undo]));
+				assert.deepEqual([s.replies.every((r) => r.ok), s.chi, s.keys, s.stranded], [true, [], 1, false]);
+				const after = ok(await call(o, [{ txn: { op: 'commit' } }, { end: true }]));
+				assert.deepEqual([after.chi, after.keys, after.stranded], [[], 1, false]);
+			});
+		}
+		// No retry where nothing can wait: arm() is refused, and the next request's recovery does the undo.
+		for (const [name, before] of [['', []], [' after a commit point', POINT]]) {
+			await test(`a transaction that an earlier run left open${name}: arm() is refused, and the next request finds no row`, async (o) => {
+				await call(o, [BARE_CHILD, ...NEXT.slice(0, 1), { sync: true }]);
+				await wrote(o, [...before, BEGIN, INSERT], ROW);
+				const s = await call(o, [{ arm: 'req-2' }]);
+				assert.deepEqual([s.replies[0]?.ok, s.stranded], [false, true], 'arm() is refused');
+				await undone(o, []);
+			});
+		}
+		// The run ends while the retry waits: the retry must not touch the log, which is the next run's.
+		await test('a run that the lock ends while its ROLLBACK waits: the write of the next run stays', async (o) => {
+			await call(o, [BARE_CHILD, ...NEXT.slice(0, 1), { sync: true }]);
+			await wrote(o, [BEGIN, INSERT], ROW);
+			const s = ok(await call(o, [{ endInWait: off('INSERT INTO lone VALUES (7)') }, { txn: { op: 'rollback' } }]));
+			assert.deepEqual([s.replies[0].ended, s.chi, s.lone, s.keys, s.stranded], [true, [], [[7]], 1, false]);
+		});
+		// A child without a rowid gets its rows back from an action only, so the recovery keeps the keys on. Where they
+		// refuse the replay, it runs with them off, last: the site opens.
+		await test('the recovery of a table whose actions need the keys, and that they refuse: the site opens', async (o) => {
+			// The log deletes a row of par (the undo of its INSERT) under a child without a rowid that has a row, and
+			// deletes a row of chi, whose parent table is not there.
+			await call(o, [{ raw: PARENT }, { raw: 'CREATE TABLE lone (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES par (id) ON DELETE CASCADE) WITHOUT ROWID' }, { raw: 'INSERT INTO par VALUES (1)' }, { raw: 'INSERT INTO lone VALUES (1, 1)' }, { raw: 'CREATE TABLE chi (id INTEGER PRIMARY KEY, par_id INTEGER REFERENCES gone (id), v TEXT)' }, { sync: true }]);
+			await wrote(o, [INSERT, off('INSERT INTO par VALUES (2)')], ROW);
+			assert.equal(ok(await call(o, [{ unreachable: true }])).replies[0].unreachable, true, 'the case this test is for');
+			await call(o, [{ abort: true }]);
 			await undone(o, []);
+			const last = await state(o);
+			assert.deepEqual([last.par, last.lone], [[[1]], [[1, 1]]]);
 		});
 	} finally {
 		await mf.dispose();

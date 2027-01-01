@@ -156,39 +156,6 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\treturn $children;
 \t}
 
-\t/** pagefeather#5194: true when a DELETE of all rows runs with the keys on: no key of the table, and each key to it is on a unique key. */
-\tprivate function pf_delete_needs_no_key( string $table, array $children ): bool {
-\t\tif ( false !== $this->execute_sqlite_query( 'SELECT 1 FROM pragma_foreign_key_list(?) LIMIT 1', array( $table ) )->fetchColumn() ) {
-\t\t\treturn false;
-\t\t}
-\t\tif ( ! $children ) {
-\t\t\treturn true;
-\t\t}
-\t\t$names  = function ( string $sql, array $params ): array {
-\t\t\t$names = array_map( 'strtolower', $this->execute_sqlite_query( $sql, $params )->fetchAll( PDO::FETCH_COLUMN ) );
-\t\t\tsort( $names );
-\t\t\treturn $names;
-\t\t};
-\t\t$pk     = $names( 'SELECT name FROM pragma_table_info(?) WHERE pk > 0', array( $table ) );
-\t\t$unique = array( $pk );
-\t\tforeach ( $this->execute_sqlite_query( 'SELECT name FROM pragma_index_list(?) WHERE "unique" = 1 AND partial = 0', array( $table ) )->fetchAll( PDO::FETCH_COLUMN ) as $index ) {
-\t\t\t$unique[] = $names( 'SELECT name FROM pragma_index_info(?)', array( $index ) );
-\t\t}
-\t\tforeach ( $children as list( $child ) ) {
-\t\t\t$keys = array();
-\t\t\tforeach ( $this->execute_sqlite_query( 'SELECT id, "to" AS col FROM pragma_foreign_key_list(?) WHERE "table" = ? COLLATE NOCASE', array( $child, $table ) )->fetchAll( PDO::FETCH_ASSOC ) as $row ) {
-\t\t\t\t$keys[ $row['id'] ][] = strtolower( (string) $row['col'] ); // '' is a key to the primary key
-\t\t\t}
-\t\t\tforeach ( $keys as $columns ) {
-\t\t\t\tsort( $columns );
-\t\t\t\tif ( '' === $columns[0] ? ! $pk : ! in_array( $columns, $unique, true ) ) {
-\t\t\t\t\treturn false;
-\t\t\t\t}
-\t\t\t}
-\t\t}
-\t\treturn true;
-\t}
-
 \tprivate function pf_has_rows( string $table ): bool {
 \t\treturn false !== $this->execute_sqlite_query( 'SELECT 1 FROM main.' . $this->quote_sqlite_identifier( $table ) . ' LIMIT 1' )->fetchColumn();
 \t}
@@ -227,8 +194,8 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\tif ( ! $refused && ! $self && null === $full ) {
 \t\t\t// pagefeather#5194: no row can be lost here, so this DELETE runs with the keys on, also under FOREIGN_KEY_CHECKS = 0.
 \t\t\t$pdo  = $this->connection->get_pdo();
-\t\t\t// Not where SQLite refuses the DELETE itself with the keys on: a key of this table, or one to it with no unique key.
-\t\t\t$mark = $pdo instanceof D1_PDO && $pdo->keys_off && $this->pf_delete_needs_no_key( $table, $children );
+\t\t\t// Only a table with no key of its own that no table points to: else SQLite can refuse the DELETE with the keys on.
+\t\t\t$mark = $pdo instanceof D1_PDO && $pdo->keys_off && ! $children\n\t\t\t\t&& false === $this->execute_sqlite_query( 'SELECT 1 FROM pragma_foreign_key_list(?) LIMIT 1', array( $table ) )->fetchColumn();
 \t\t\tif ( $mark ) {
 \t\t\t\t$pdo->keys_off = false;
 \t\t\t}

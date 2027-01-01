@@ -2927,3 +2927,15 @@ test('a session that never sets the checks marks no message', { skip }, async ()
 	assert.deepEqual(ids(o, 'chi'), []);
 	o.close();
 });
+
+// pagefeather#5194: what docs/guide/limits.md says about the child of a dropped parent.
+test('#5194: after DROP TABLE of a parent, INSERT, DELETE and a change of the key column of its child fail', { skip }, async () => {
+	const o = await seeded(['CREATE TABLE par (id int PRIMARY KEY)', 'CREATE TABLE chi (id int PRIMARY KEY, pid int, v int, FOREIGN KEY (pid) REFERENCES par (id))', 'INSERT INTO par VALUES (1)', 'INSERT INTO chi VALUES (1, 1, 0)']);
+	const r = await run(o, ['SET FOREIGN_KEY_CHECKS = 0', 'DROP TABLE par', 'SET FOREIGN_KEY_CHECKS = 1', 'INSERT INTO chi VALUES (2, 1, 0)', 'INSERT INTO chi VALUES (3, NULL, 0)', 'DELETE FROM chi WHERE id = 1', 'UPDATE chi SET pid = 2 WHERE id = 1', 'UPDATE chi SET v = 5 WHERE id = 1']);
+	for (const failed of r.results.slice(3, 7)) {
+		assert.equal(failed.ok, false);
+		assert.match(failed.error, /no such table: main\.par$/);
+	}
+	assert.equal(r.results[7].ok, true, r.results[7].error);
+	o.close();
+});

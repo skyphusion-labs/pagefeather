@@ -11,7 +11,7 @@
 //   deleteFrameR2, withPhp, noteFailure   callbacks: they stay in index.js (R2 and run control are later steps).
 //   stats    the isolate counters object (mutated, never rebound).
 import { runBound } from '../db-lifecycle.mjs';
-import { createUndoLog, isDdl, statementKind } from '../undo-log.mjs';
+import { createUndoLog, isDdl, statementKind, REFUSED_BY_KEY, UNDO_REFUSED } from '../undo-log.mjs';
 import { acknowledgedLine } from '../write-loss.mjs';
 import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } from '../fault-inject.mjs';
 import { objectCacheDrop, ocReqForget } from './object-cache.mjs';
@@ -108,8 +108,38 @@ export function undoFor(dbState, stats, oc, getEnv, env = getEnv()) {
 	if (!dbState.undoLog) dbState.undoLog = createUndoLog({ stats, objectCacheDrop: (k) => objectCacheDrop(k, oc), log: (o) => console.log(JSON.stringify(o)), frames: () => !!((env || getEnv()) && (env || getEnv()).REQUEST_FRAMES === 'on'), undoFault: () => (dbState.undoFailOn ? UNDO_FAIL_MESSAGE : null), dropOptionsCache: () => dropOptionsGroup(oc), forgetRequestCache: () => ocReqForget(oc, getEnv) });
 	return dbState.undoLog;
 }
+// pagefeather#5194: an undo that the keys refuse runs once more with them off, before any failure path of the log
+// decides. attempt(retry) makes the call of the log. The answer is that call's, or a promise of it when it ran again:
+// null when the run ended in the wait, and then nothing ran.
+export function undoOnceMore(db, storage, attempt) {
+	const out = attempt(typeof storage?.sync === 'function');
+	return out === UNDO_REFUSED ? undoKeysOff(db, storage, attempt) : out;
+}
+async function undoKeysOff(db, storage, attempt) {
+	const ends = endedRuns.get(storage);
+	let off = false;
+	try {
+		await storage.sync(); // SQLite ignores the PRAGMA while a write is not yet committed
+		if (endedRuns.get(storage) !== ends) return null;
+		if (!keysOff.has(storage)) {
+			keysOff.add(storage);
+			off = true;
+			db.exec('PRAGMA foreign_keys = OFF');
+		}
+	} catch (e) {
+		console.error(JSON.stringify({ m: 'txn', keysNotOff: String((e && e.message) || e).slice(0, 200) }));
+		if (endedRuns.get(storage) !== ends) return null; // a sync that rejects ends the run too
+	}
+	let out;
+	try {
+		out = attempt(false); // the last try: a failure takes the path it has always had
+	} finally {
+		if (off && !(await foreignKeysOn(db, storage))) throw new Error(FOREIGN_KEYS_RESET_TEXT);
+	}
+	return out;
+}
 export function txnOp(db, storage, op, undo) {
-	return undo().txnOp(db, storage, op);
+	return undoOnceMore(db, storage, (retry) => undo().txnOp(db, storage, op, retry));
 }
 export async function txnRecover(db, storage, undo, deleteFrameR2) {
 	try {
@@ -118,10 +148,23 @@ export async function txnRecover(db, storage, undo, deleteFrameR2) {
 		const off = replayMeetsKeys(db, storage, log) && (await keysOffForRecovery(db, storage, log));
 		if (off === null) return null; // the run ended in that wait: the next one recovers
 		let r;
+		let keysAreOff = off;
 		try {
-			r = log.recover(db, storage);
+			try {
+				r = log.recover(db, storage);
+			} catch (e) {
+				// #5194: the keys stayed on, for a table whose actions they alone put back, and they refused both tries of the
+				// replay. A site that opens is worth more than the action rows of that table: keys off, last.
+				if (keysAreOff || typeof storage?.sync !== 'function' || !REFUSED_BY_KEY.test(String((e && e.message) || e))) throw e;
+				const last = await keysOffForRecovery(db, storage, log);
+				if (last === null) return null;
+				if (!last) throw e;
+				keysAreOff = true;
+				console.log(JSON.stringify({ m: 'replay-keys-off', error: String((e && e.message) || e).slice(0, 160) }));
+				r = log.recover(db, storage);
+			}
 		} finally {
-			if (off) await foreignKeysOn(db, storage);
+			if (keysAreOff) await foreignKeysOn(db, storage);
 		}
 		// #4997: in the PhpRuntime constructor dbState has no database yet, so the label is set on this one.
 		if (r && r.r2 && r.r2.length && (await deleteFrameR2(r.req, r.r2))) undo().r2Deleted(db, r.req); // #1039: the dead request's files go with its rows
@@ -133,28 +176,36 @@ export async function txnRecover(db, storage, undo, deleteFrameR2) {
 }
 // bd1201 (#1576): the same close, but its failure is RETURNED. The request that answered 2xx cannot keep a frame it failed to
 // close: the next isolate's recover() undoes it. txnEnd (below) stays for the request finally, after the answer is decided.
+// #5194: a close whose undo the keys refused answers a promise of the same; the caller waits for it only then.
 export function txnEndStrict(db, storage, undo, fault) {
-	try {
-		if (fault.endFailOn) throw new Error(END_FAIL_MESSAGE);
-		undo().end(db, storage);
-		return null;
-	} catch (e) {
+	const failed = (e) => {
 		const msg = String((e && e.message) || e).slice(0, 200);
 		console.error(JSON.stringify({ m: 'txn', endFailed: msg }));
 		undo().closeFailed(e); // #3990: the object can live on, so the next request recovers first
 		return msg;
+	};
+	try {
+		if (fault.endFailOn) throw new Error(END_FAIL_MESSAGE);
+		const ran = undoOnceMore(db, storage, (retry) => undo().end(db, storage, retry));
+		return ran?.then ? ran.then(() => null, failed) : null;
+	} catch (e) {
+		return failed(e);
 	}
 }
 // After a PHP run: a PHP transaction still open is rolled back (MySQL on connection close), and a frame is
 // KEPT. A run that saw an isolate reset cannot write any more: the frame stays open in storage, and the
 // next isolate rolls it back (that is the point), so a failure here is logged, never thrown.
 export function txnEnd(db, storage, undo, fault) {
-	try {
-		if (fault.endFailOn) throw new Error(END_FAIL_MESSAGE); // bd1201 (#1576): the seam, the frame stays open
-		undo().end(db, storage);
-	} catch (e) {
+	const failed = (e) => {
 		console.error(JSON.stringify({ m: 'txn', endFailed: String((e && e.message) || e).slice(0, 200) }));
 		undo().closeFailed(e); // #3990
+	};
+	try {
+		if (fault.endFailOn) throw new Error(END_FAIL_MESSAGE); // bd1201 (#1576): the seam, the frame stays open
+		const ran = undoOnceMore(db, storage, (retry) => undo().end(db, storage, retry));
+		if (ran?.then) return ran.then(() => {}, failed);
+	} catch (e) {
+		failed(e);
 	}
 }
 // Spike: time N statements on the object's SQLite (db=object) or on D1 (db=d1),
@@ -443,7 +494,6 @@ async function withKeysOff(db, storage, ended, progress, run, failed, notOff) {
 }
 // A first try that the keys refused: the row that the setting lets in, a parent table that is not there yet, or a parent
 // column that has no unique key yet.
-const REFUSED_BY_KEY = /FOREIGN KEY constraint failed|no such table: main\.|foreign key mismatch/;
 /**
  * One statement of a session with FOREIGN_KEY_CHECKS = 0. The reply, or null when the run ended before it ran.
  * UPDATE, DELETE, REPLACE and DROP TABLE of a table with a foreign key run with the keys off: with them on, an action

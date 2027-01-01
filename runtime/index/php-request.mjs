@@ -20,7 +20,7 @@ import { ledgerOn } from '../mem-ledger.mjs';
 import { recycleLine, recycleDecision } from '../recycle-line.mjs';
 import { cronLostWrites, runCron } from './cron.mjs';
 import { OBJECT_CACHE_BYTES, objectCacheBulkChange, ocReqBegin, ocReqForget } from './object-cache.mjs';
-import { dbConnStats, shapeTableNames } from './db-bridge.mjs';
+import { dbConnStats, shapeTableNames, undoOnceMore } from './db-bridge.mjs';
 import { SEND_TIMEOUT_MS, tickMailFor, sendPending, emailDueToCron } from './email.mjs';
 import { routeClass } from '../file-trace.mjs';
 import { __private__dont__use } from '@php-wasm/universal';
@@ -66,6 +66,8 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 	const runEpochAtStart = workerState.runEpoch; // bd1201 (#1571)
 	// #5027: this run's commit handle, and how one of its PHP calls ended.
 	const settle = runSettle(workerState.dbHandler, () => ocReqForget(oc, () => workerState.ENV));
+	// pagefeather#5194: the frame rollback; a promise when the keys refused it and it ran again with them off.
+	const undoFrame = (options) => undoOnceMore(dbState.sqlDb, dbState.sqlStorage, (retry) => dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage, { ...options, retry }));
 	const runFailed = (run) => phpRunFailed(run, rt.lastBootedPhp?.[__private__dont__use]?.pfGrowRefused);
 	probeTrace(req, 'php', { iso: ISOLATE_ID });
 	oc.ocCtx = ctx; // for L2 (KV) object-cache write-through this request (#218)
@@ -602,7 +604,9 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 				// default over a real value whose read failed) would outlive every cache and deploy. The storage failure
 				// is the platform's, so the frame is rolled back now, as the next isolate's recover() would (undo-log.mjs).
 				let rb = null;
-				try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+				try { rb = dbState.undoLog && dbState.sqlDb ? undoFrame() : null; if (rb?.then) rb = await rb; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+				// #5194: a retry with the keys off waits. A run that the lock ended in that wait goes no further.
+				if (runEpochAtStart !== workerState.runEpoch) throw new RunEnded();
 				// #4902: the cleanup takes the run's epoch when it is called, so call it with no wait after the rollback.
 				const deleting = rb ? deleteFrameR2(rb.req, rb.r2) : null;
 				deleting?.catch(() => {}); // awaited below
@@ -674,7 +678,8 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					// it (an order marked paid), so a failed write alone keeps them, as before. A failed read rolls back as before.
 					if (readFailed(d.failures) || !(dbState.undoLog && dbState.undoLog.sentOutside())) {
 						tried = true;
-						try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage, { keepOnFailure: !readFailed(d.failures) }) : null; } catch (e) { undoFailed = true; console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+						try { rb = dbState.undoLog && dbState.sqlDb ? undoFrame({ keepOnFailure: !readFailed(d.failures) }) : null; if (rb?.then) rb = await rb; } catch (e) { undoFailed = true; console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+						if (runEpochAtStart !== workerState.runEpoch) throw new RunEnded();
 					}
 					const filesGone = rb ? await deleteFrameR2(rb.req, rb.r2) : true; // #1039
 					const fr = rb && dbState.undoLog ? dbState.undoLog.status(dbState.sqlDb, rb.req) : null; // #4887: after the deletes
@@ -711,7 +716,8 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					const wrote = wroteAcknowledged(d.log);
 					let rb = null;
 					let undoFailed = false; // #4887: a rollback that threw did not finish
-					try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { undoFailed = true; console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+					try { rb = dbState.undoLog && dbState.sqlDb ? undoFrame() : null; if (rb?.then) rb = await rb; } catch (e) { undoFailed = true; console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+					if (runEpochAtStart !== workerState.runEpoch) throw new RunEnded();
 					const filesGone = rb ? await deleteFrameR2(rb.req, rb.r2) : true;
 					const fr = rb && dbState.undoLog ? dbState.undoLog.status(dbState.sqlDb, rb.req) : null; // #4887: after the deletes
 					let saved = rb ? !(filesGone && frameProvesRollback(fr)) : wrote || undoFailed || Boolean(dbState.undoLog && (dbState.undoLog.keptByPoint() || dbState.undoLog.ddlStayed())); // #4569, #4997
@@ -890,7 +896,8 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 			if (e && e.runEnded) throw e; // bd1201 (#1571): converted once, in the object's fetch
 			if (runEpochAtStart !== workerState.runEpoch) throw new RunEnded(); // an ended run's throw of any kind must not roll back or drop the NEW run's frame and runtime
 			// #954: a thrown activate is not a finished request. Roll the plugin hold back before end() keeps the frame.
-			try { if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage); } catch (err) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((err && err.message) || err).slice(0, 160) })); }
+			try { const undone = dbState.undoLog && dbState.sqlDb ? undoFrame() : null; if (undone?.then) await undone; } catch (err) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((err && err.message) || err).slice(0, 160) })); }
+			if (runEpochAtStart !== workerState.runEpoch) throw new RunEnded();
 			// #3819: say with fixed values that a PHP run threw, and whether its memory had been refused a growth.
 			const failed = rt.lastBootedPhp ? rt.lastBootedPhp[__private__dont__use] : null;
 			// #5027: caught here, so withDbRun would commit it. A crash and a fatal error roll back; a plugin's exit(1) commits.

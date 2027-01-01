@@ -196,28 +196,18 @@ if ( NEW_PREFIX !== $old ) {
 // written with the keys on. An empty table loads, with a warning. Checked here, after every parent is made.
 foreach ( $db->execute_sqlite_query( "SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%REFERENCES%'" )->fetchAll( PDO::FETCH_COLUMN ) as $child ) {
 	$quoted = '"' . str_replace( '"', '""', $child ) . '"';
-	$keys   = array();
-	foreach ( $db->execute_sqlite_query( 'SELECT id, "table", "from" FROM pragma_foreign_key_list(?) ORDER BY id, seq', array( $child ) )->fetchAll( PDO::FETCH_NUM ) as [ $id, $parent, $column ] ) {
-		$keys[ $id ]['parent']    = $parent;
-		$keys[ $id ]['columns'][] = $column;
-	}
 	$broken = array();
-	foreach ( $keys as $key ) {
-		if ( false === $db->execute_sqlite_query( "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE", array( $key['parent'] ) )->fetchColumn() ) {
-			$broken[] = 'the foreign key (' . implode( ', ', $key['columns'] ) . ") of the table $child points to {$key['parent']}, which is not in the dump";
+	foreach ( $db->execute_sqlite_query( 'SELECT DISTINCT "table" FROM pragma_foreign_key_list(?)', array( $child ) )->fetchAll( PDO::FETCH_COLUMN ) as $parent ) {
+		if ( false === $db->execute_sqlite_query( "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE", array( $parent ) )->fetchColumn() ) {
+			$broken[] = "the table $child has a foreign key to $parent, which is not in the dump (SQLite: no such table: main.$parent)";
 		}
 	}
 	try {
 		$db->execute_sqlite_query( "PRAGMA foreign_key_check($quoted)" )->fetch();
 	} catch ( Throwable $e ) {
-		preg_match( '/referencing "([^"]+)"/', $e->getMessage(), $m );
-		$columns = array();
-		foreach ( $keys as $key ) {
-			if ( isset( $m[1] ) && 0 === strcasecmp( $key['parent'], $m[1] ) ) {
-				$columns = array_merge( $columns, $key['columns'] );
-			}
-		}
-		$broken[] = 'the foreign key (' . implode( ', ', $columns ) . ") of the table $child cannot be used, its parent columns need a unique key (" . $e->getMessage() . ')';
+		// SQLite names the first such key only.
+		$parent   = preg_match( '/referencing "([^"]+)"/', $e->getMessage(), $m ) ? $m[1] : '(unknown)';
+		$broken[] = "the table $child has a foreign key to $parent that cannot be used, the parent columns need a unique key (SQLite: " . $e->getMessage() . ')';
 	}
 	if ( ! $broken ) {
 		continue;
@@ -226,7 +216,7 @@ foreach ( $db->execute_sqlite_query( "SELECT name FROM sqlite_master WHERE type 
 		fail( implode( "\n", $broken ) . "\nThe table $child has rows, so the load stops." );
 	}
 	foreach ( $broken as $why ) {
-		fwrite( STDERR, "warning: $why. The table is empty and is loaded, but each write to it fails until the key is repaired.\n" );
+		fwrite( STDERR, "warning: $why. The table is empty and is loaded. On a site on SQLite, each write to it fails until the key is repaired, and so does a change of rows in the parent table.\n" );
 	}
 }
 $db->query( 'COMMIT' );

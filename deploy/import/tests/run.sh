@@ -79,6 +79,7 @@ for c in 'CREATE TABLE `wp_z_parent` (`id` int);|cannot be used' 'CREATE TABLE `
     set -e
     check "$n: exit" "$code" "$rows"
     check "$n: names the table" "$(grep -c "wp_a_child .*${c#*|}" "$T/fk-bad.err" || true)" "1"
+    check "$n: names the parent" "$(grep -c "foreign key to wp_z_parent" "$T/fk-bad.err" || true)" "1"
     check "$n: warning only when empty" "$(grep -c '^warning:' "$T/fk-bad.err" || true)" "$((1 - rows))"
   done
 done
