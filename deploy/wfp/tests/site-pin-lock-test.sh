@@ -101,7 +101,7 @@ case "$1" in
       if [ "$ws" != default ]; then [ "$2" = -json ] && { echo '{}'; exit 0; }; echo 'Error: Output not found' >&2; exit 1; fi
       case "$2" in
         -raw) [ "$3" != kv_namespace_id ] || printf kv1 ;;
-        -json) echo '{"wp_admin_access_app_aud":{"value":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"wp_admin_access_team":{"value":"myteam"},"wp_admin_access_hostname":{"value":"shop.example.com"}}' ;;
+        -json) echo '{"kv_namespace_id":{"value":"kv1"},"wp_admin_access_app_aud":{"value":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"wp_admin_access_team":{"value":"myteam"},"wp_admin_access_hostname":{"value":"shop.example.com"}}' ;;
       esac
     else
       case "$2 ${3:-}" in

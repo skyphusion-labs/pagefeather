@@ -65,6 +65,7 @@ echo "tf tokenenv=$(env | grep -c '^PLANETSCALE_SERVICE_TOKEN')" >> "$T/tf.log"
 case "$*" in
   init*) exit 0 ;;
   "output -raw kv_namespace_id") printf kv1 ;;
+  "output -json") echo '{"kv_namespace_id":{"value":"kv1"}}' ;;
   "workspace list") printf '* default\n'; for f in "$T"/ws/*; do [ -e "$f" ] && printf '  %s\n' "$(basename "$f")"; done; exit 0 ;;
   "workspace select default") rm -f "$T/sel"; exit 0 ;;
   "workspace select "*) n=${3}; [ -e "$T/ws/$n" ] || exit 1; echo "$n" > "$T/sel"; exit 0 ;;

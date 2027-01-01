@@ -45,11 +45,17 @@ function pf_test_statement( $sql, $tag = '@result ' ) {
 		fwrite( STDOUT, $tag . json_encode( array( 'ok' => true, 'rows' => $rows ) ) . "\n" );
 		return;
 	}
+	// '@assoc:<sql>': the rows with their column names.
+	$fetch = PDO::FETCH_NUM;
+	if ( 0 === strpos( $sql, '@assoc:' ) ) {
+		$sql   = substr( $sql, 7 );
+		$fetch = PDO::FETCH_ASSOC;
+	}
 	if ( $filter ) {
 		$filter( $sql );
 	}
 	try {
-		$rows   = $dbh->query( $sql )->fetchAll( PDO::FETCH_NUM );
+		$rows   = $dbh->query( $sql )->fetchAll( $fetch );
 		$result = array( 'ok' => true, 'rows' => $rows );
 	} catch ( Throwable $e ) {
 		if ( $uncaught ) {
@@ -57,6 +63,9 @@ function pf_test_statement( $sql, $tag = '@result ' ) {
 			throw $e;
 		}
 		$result = array( 'ok' => false, 'error' => $e->getMessage() );
+		if ( getenv( 'PF_TEST_ERROR_INFO' ) && $e instanceof PDOException ) {
+			$result['info'] = array( $e->getCode(), $e->errorInfo );
+		}
 	}
 	fwrite( STDOUT, $tag . json_encode( $result ) . "\n" );
 }
@@ -80,6 +89,14 @@ require dirname( __DIR__ ) . '/php/d1-pdo.php';
 
 $dbh = new WP_MySQL_On_SQLite( 'mysql-on-sqlite:path=:memory:;dbname=wp', null, null, 'native' === $argv[2] ? array() : array( 'sqlite_pdo' => new D1_PDO() ) );
 $dbh->setAttribute( PDO::ATTR_STRINGIFY_FETCHES, true );
+// 'log': each statement that the driver sends to SQLite goes to the parent as an "@sql " line.
+if ( 'log' === ( $argv[4] ?? '' ) ) {
+	$dbh->get_connection()->set_query_logger(
+		function ( $sql ) {
+			fwrite( STDOUT, '@sql ' . json_encode( $sql ) . "\n" );
+		}
+	);
+}
 fwrite( STDOUT, "@ready\n" );
 $todo     = json_decode( $argv[3], true );
 $uncaught = in_array( '@throw', $todo, true ); // the first failure is not caught

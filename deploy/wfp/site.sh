@@ -37,13 +37,23 @@ umask 077
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 mkdir -p "$GEN"
 # #2182: no kv_namespace_id output (a failed up.sh leaves none) is an answer in our own words, not a raw Terraform error.
-if ! KV_ID=$(tfr shared output -raw kv_namespace_id 2>/dev/null) || [ -z "$KV_ID" ]; then
+# #5244: the shared outputs are read once, here. A failed read is not "no such output": the command stops.
+if ! shared_outputs_read; then
+  echo "site.sh $cmd $s: nothing was changed (WFP_STATE=${WFP_STATE:-local})" >&2
+  echo "If this stack keeps its state in R2, use WFP_STATE=r2 and the same state settings as setup." >&2
+  if [ "$cmd" = up ]; then exit 2; fi
+  exit 1
+fi
+if ! KV_ID=$(shared_output kv_namespace_id); then
   echo "site.sh $cmd $s: the shared stack has no kv_namespace_id output (run deploy/wfp/up.sh first; a failed up.sh leaves none); nothing was changed" >&2
   exit 1
 fi
 SUB=$(subdomain)
 D=$(dispatcher_name "$s"); U=$(user_script "$s")
 HOST="$(site_host "$s" "$SUB")"; ORIGIN="https://$HOST" # phase A workers.dev, phase B the Custom Domain (lib.sh)
+# #1700: partly set or malformed Access values are refused before any change (#5244). Which site gets them is decided below,
+# on the recorded hostname.
+if [ "$cmd" = up ]; then access_gate_check || { echo "site.sh up $s: nothing was changed" >&2; exit 2; }; fi
 # Phase B (#138): true attaches this site's Custom Domain (terraform); false
 # (the default) is phase A, workers.dev only.
 CD=$([ "${WFP_CUSTOM_DOMAIN:-0}" = 1 ] && echo true || echo false)
@@ -162,6 +172,9 @@ up_recorded() {
   if [ "$CD" = true ]; then WFP_CUSTOM_DOMAIN=1; else WFP_CUSTOM_DOMAIN=0; fi
 }
 [ "$cmd" != up ] || up_recorded
+# #1700: ACCESS_AUD and ACCESS_TEAM, only with access_enabled and only for the covered hostname: the recorded one, when the
+# site has one. Still before the first write.
+if [ "$cmd" = up ]; then access_gate_env "$HOST" || { echo "site.sh up $s: nothing was changed" >&2; exit 2; }; fi
 
 # down: an existing site's workspace records its hostname, Custom Domain and
 # zone (lib.sh site_vars); those win, so a remove of a site on its own apex
@@ -222,7 +235,6 @@ if [ "$cmd" = up ]; then
   log "site $s: user Worker $U in $NAMESPACE"
   CONF="$APP/wrangler.deploy.wfp-$s.toml"
   purge_budget_decide "site $s" # #699 part B
-  access_gate_env "$HOST" || exit 2 # #1700: ACCESS_AUD and ACCESS_TEAM, only with access_enabled and only for the covered hostname
   render_user "$s" "$ORIGIN" > "$CONF"
   tfr site output -json | site_secrets_json "$W/secrets.json"
   # WP_VECTORIZE_SEARCH (#330): the binding needs its index to exist at deploy.

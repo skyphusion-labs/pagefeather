@@ -76,11 +76,14 @@ tfr_init shared -input=false >/dev/null || {
   if [ "$cmd" = remove ]; then remove_stop "terraform init of the shared root failed (read the error above)"; fi
   echo "site $cmd: terraform init of the shared root failed (read the error above); nothing was changed" >&2; exit 1
 }
-if ! KV_ID=$(tfr shared output -raw kv_namespace_id 2>/dev/null) || [ -z "$KV_ID" ]; then
+# #5244: the shared outputs are read once, here, for every site of this run.
+if ! shared_outputs_read || ! KV_ID=$(shared_output kv_namespace_id); then
   echo "site $cmd: no shared site map was read (WFP_STATE=${WFP_STATE:-local}). Nothing was changed." >&2
   echo "If this stack keeps its state in R2, use WFP_STATE=r2 and the same state settings as setup." >&2
   exit 2
 fi
+# #5244: add and update render a user Worker: partly set or malformed Access values stop them before anything is made.
+case "$cmd" in add|update) access_gate_check || { echo "site $cmd: nothing was changed" >&2; exit 2; } ;; esac
 SUB=$(subdomain)
 # has_ws <site>: 0 the workspace is there, 1 it is not, 2 the list could not be read (init or workspace list failed). The third answer is
 # never "no workspace" and never "the workspace is gone" (#2085, R6).
@@ -367,7 +370,7 @@ update_one_inner() {
   W=$(mktemp -d); chmod 700 "$W"
   # #699 part B: bind the account's purge budget when it is there; say which. Not a recorded setting: read each time.
   purge_budget_decide "site $s"
-  access_gate_env "${ORIGIN#https://}" || { echo "site $s: the Access gate vars are malformed (#1700); nothing was uploaded" >&2; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; } # #1700: only with access_enabled, only for the covered hostname
+  access_gate_env "${ORIGIN#https://}" || { echo "site $s: the Access gate values were refused (read the line above); nothing was uploaded" >&2; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; } # #1700: only with access_enabled, only for the covered hostname
   render_user "$s" "$ORIGIN" > "$CONF" || { echo "site $s: the user config did not render; nothing was uploaded" >&2; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
   tfr site output -json | site_secrets_json "$W/sec.json" || { echo "site $s: the site secrets did not read; nothing was uploaded" >&2; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
   new_hash=$(config_hash "$CONF" "$W/sec.json") || { rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }

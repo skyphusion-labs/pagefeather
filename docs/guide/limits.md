@@ -696,7 +696,7 @@ Yoast SEO (67.94 MiB), All in One SEO (67.53 MiB) and Elementor (83.84 MiB) were
 
 The built-in database option has no `LAST_INSERT_ID()` of its own. Pagefeather adds it to the SQLite driver. It does not answer all that MySQL answers. When it cannot answer, the statement fails with an error. It does not give a guess.
 
-`LAST_INSERT_ID()` gives the value of this PHP request. It works after an `INSERT` or `REPLACE` that does not give the `AUTO_INCREMENT` column a value. The column must be the whole primary key of a table that is not temporary. It fails after these statements, until a later statement sets a value:
+`LAST_INSERT_ID()` gives the value of this PHP request. It works after an `INSERT` or `REPLACE` that does not give the `AUTO_INCREMENT` column a value. The table must not be temporary. It fails after these statements, until a later statement sets a value:
 
 - a statement that gives the `AUTO_INCREMENT` column a value
 - an `ON DUPLICATE KEY UPDATE` without one of the forms below
@@ -815,7 +815,50 @@ The driver refuses `CREATE TABLE` with a column such as `pid int PRIMARY KEY REF
 
 ## Renaming a table or an index (#5188)
 
-`RENAME TABLE`, `ALTER TABLE ... RENAME TO` and `RENAME INDEX` work. A foreign key or `CHECK` name that was generated, such as `t_ibfk_1`, follows the table, as in MySQL. These are refused and change nothing: `ALTER TABLE ... RENAME TO` with another change in the same statement (use two statements), a rename into another database, and `RENAME INDEX` of the primary key. On the D1 and Bunny Database options, and on Deno, `RENAME INDEX` with another kind of change in the same statement is refused too (error 1235; use two statements), while several `RENAME INDEX` clauses alone work. There a rename runs one statement at a time: a stop between two of them, or a refusal that cannot be seen before the first write (for example a view on a missing table), can leave it half done. After a failed `CREATE INDEX` of such a rename, the index can be missing until the next `ALTER TABLE` of the table. The same modes can lose the connection in the short time after the last catalog write of a rename. The statement is refused, but the catalog has the new name and SQLite the old one. After such an error on an index rename, a second index-only statement can act on the wrong index, and a `UNIQUE` key can be missing. Run an `ALTER TABLE` that changes a column before another index statement: it makes the indexes again. If a duplicate is stored by then, `ADD COLUMN` adds the column but fails with a `UNIQUE` error: remove the duplicate, then use `MODIFY` on a column. After such an error on a table rename, no `ALTER TABLE` or `RENAME` repairs it. The rows are still under the old name: copy them out with `SELECT`, or restore a backup. After you change the table prefix with a rename, also set `WP_TABLE_PREFIX` in the deployment.
+`RENAME TABLE`, `ALTER TABLE ... RENAME TO` and `RENAME INDEX` work. A foreign key or `CHECK` name that was generated, such as `t_ibfk_1`, follows the table, as in MySQL. These are refused and change nothing: `ALTER TABLE ... RENAME TO` with another change in the same statement (use two statements; a table `COMMENT` is allowed), a rename into another database, and `RENAME INDEX` of the primary key. On the D1 and Bunny Database options, and on Deno, `RENAME INDEX` with another kind of change in the same statement is refused too (error 1235; use two statements), while several `RENAME INDEX` clauses alone work. There a rename runs one statement at a time: a stop between two of them, or a refusal that cannot be seen before the first write (for example a view on a missing table), can leave it half done. After a failed `CREATE INDEX` of such a rename, the index can be missing until the next `ALTER TABLE` of the table. The same modes can lose the connection in the short time after the last catalog write of a rename. The statement is refused, but the catalog has the new name and SQLite the old one. After such an error on an index rename, a second index-only statement can act on the wrong index, and a `UNIQUE` key can be missing. Run an `ALTER TABLE` that changes a column before another index statement: it makes the indexes again. If a duplicate is stored by then, `ADD COLUMN` adds the column but fails with a `UNIQUE` error: remove the duplicate, then use `MODIFY` on a column. After such an error on a table rename, no `ALTER TABLE` or `RENAME` repairs it. The rows are still under the old name: copy them out with `SELECT`, or restore a backup. After you change the table prefix with a rename, also set `WP_TABLE_PREFIX` in the deployment.
+
+## Other `ALTER TABLE` actions (#5188)
+
+These actions give an error or result rows, and they change nothing, also when other actions are in the same statement. The answers are those of MySQL 8.4, except error 1235: MySQL does those actions, and this driver cannot.
+
+- `MODIFY` or `CHANGE` of a column that the table does not have: error 1054. A column that `DROP`, `CHANGE`, `MODIFY` or `RENAME COLUMN` already took in the same statement is not there for a second one.
+- A column name with a table name, such as `MODIFY t.b bigint`: error 1064.
+- `DROP`, `TRUNCATE`, `EXCHANGE`, `DISCARD` and `IMPORT PARTITION`: error 1505, because no table here has partitions. `ANALYZE`, `CHECK`, `OPTIMIZE` and `REPAIR PARTITION` give that message in result rows. They always report a table with no partitions, also after `PARTITION BY`.
+- `DISCARD TABLESPACE`, `IMPORT TABLESPACE` and `ALTER COLUMN ... SET INVISIBLE`: error 1235.
+- `SECONDARY_LOAD` and `SECONDARY_UNLOAD`: error 3889.
+
+`ALTER TABLE ... COMMENT` changes the table comment. In a strict SQL mode, a comment of more than 2048 characters is error 1628. In a mode that is not strict, as WordPress uses, the comment is cut to 2048 characters. MySQL gives a warning there; this driver gives none.
+
+`RENAME COLUMN` fails here with an error. Use `CHANGE b c <type>`.
+
+These answer ok and have no effect, because the rows and the answers of queries do not change: `PARTITION BY` (in `CREATE TABLE` and in `ALTER TABLE`), `ADD`, `COALESCE`, `REORGANIZE` and `REBUILD PARTITION`, `REMOVE PARTITIONING`, `ALTER INDEX ... INVISIBLE`, and `INVISIBLE` on a column in `CREATE TABLE` and in `ADD`, `MODIFY` and `CHANGE`. The column stays visible, so `SELECT *` gives it. A MySQL dump of tables with generated invisible primary keys can still be imported.
+
+To exchange two column names, use two statements and a third name. `CHANGE a b ..., CHANGE b a ...` in one statement fails and changes nothing.
+
+## Keys written in a column definition (#5243)
+
+`UNIQUE KEY` on a column is `UNIQUE`, `KEY` on a column is the primary key, and a second primary key answers error 1068, as in MySQL. `SERIAL` makes its unique key.
+
+A table made before this repair keeps the keys that were recorded. Nothing changes it. Read `SHOW INDEX FROM` the table:
+
+- If `UNIQUE KEY` made a column the primary key, first remove the rows that hold a value of `v` two times, then run `ALTER TABLE t DROP PRIMARY KEY, ADD UNIQUE KEY v (v)`. The column stays `NOT NULL` until you `MODIFY` it.
+- If a `SERIAL` column has no key, add it with `ALTER TABLE t ADD UNIQUE KEY id (id)`.
+- A table with a one-column primary key, and an `AUTO_INCREMENT` column that is a different column, can hold the same primary key two times. The next `ALTER TABLE` makes the key and fails if it finds such rows. Remove them first.
+
+On a database that holds such rows, `ALTER TABLE`, `RENAME TABLE`, `OPTIMIZE TABLE` and `REPAIR TABLE` answer error 1062 before they change something. `OPTIMIZE` and `REPAIR` give the error in their result rows.
+
+Differences from MySQL:
+
+- `MODIFY` or `CHANGE` with `UNIQUE` or `SERIAL` adds no key to a column that has a one-column unique key. MySQL adds a second key (`id_2`). The rows that the table accepts are the same.
+- `MODIFY v int UNIQUE, DROP INDEX v` is refused, because it would leave no key. Write `DROP INDEX v, MODIFY v int UNIQUE`.
+- A column that is `PRIMARY KEY` and also `UNIQUE` or `SERIAL` stores only the primary key.
+- `SERIAL DEFAULT VALUE` is refused.
+- One `ALTER TABLE` that has `UNIQUE` or `SERIAL` on a column, has a `DROP INDEX`, and also drops or renames a column is refused (error 1235). Use separate statements.
+
+A foreign key that points to a `_bin` primary key, of a table that has a different `AUTO_INCREMENT` column, fails at each write. This was so before this repair too.
+
+- You cannot remove `AUTO_INCREMENT` from such a table while two rows differ only in letter case in a `_bin` key column: error 1062, and nothing changes. MySQL accepts the change.
+- An `ALTER TABLE` that makes a primary key with a new column that has `DEFAULT (RAND())` can answer error 1062, and nothing changes.
 
 ## A lost write on the built-in database is a whole request (#3177)
 

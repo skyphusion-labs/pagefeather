@@ -71,7 +71,7 @@ METHODS = r"""
 
 	private function execute_alter_table_statement( WP_Parser_Node $node ): void {
 		$this->pf_drop_old_copies( $this->unquote_sqlite_identifier( $this->translate( $node->get_first_descendant_node( 'tableRef' ) ) ) );
-		$this->pf_alter_table( $node );
+		$this->pf_alter_checked( $node );
 	}
 
 	private function execute_drop_index_statement( WP_Parser_Node $node ): void {
@@ -117,7 +117,7 @@ once(
 OPTIMIZE = "$this->recreate_table_from_information_schema( $table_is_temporary, $table_name );\n\t\t\t\t\t\t$errors = array();\n"
 once(OPTIMIZE, "$this->pf_drop_old_copies( $table_name );\n\t\t\t\t\t\t" + OPTIMIZE)
 for old, new in (
-    ("execute_alter_table_statement", "pf_alter_table"),
+    ("execute_alter_table_statement", "pf_alter_checked"),
     ("execute_drop_index_statement", "pf_drop_index"),
     ("execute_create_index_statement", "pf_create_index"),
     ("execute_drop_table_statement", "pf_drop_table"),

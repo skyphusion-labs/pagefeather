@@ -110,6 +110,11 @@ class D1_PDO extends PDO {
 	 */
 	private static $schema_cache = array();
 
+	/** pagefeather#5188: the next catalog reads go to the database, where another request can have changed it. */
+	public function forget_schema() {
+		self::$schema_cache = array();
+	}
+
 	public function d1( $sql, array $params = array() ) {
 		$is_select = 1 === preg_match( '/^\s*SELECT\b/i', $sql );
 		$schema    = false !== stripos( $sql, '_wp_sqlite_mysql_information_schema_' );
