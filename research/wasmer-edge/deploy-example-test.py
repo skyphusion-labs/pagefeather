@@ -8,6 +8,7 @@ import io
 import json
 import os
 import ssl
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -52,6 +53,26 @@ class DeploymentTest(unittest.TestCase):
     def record_app(self):
         with self.yaml.open('a') as app_yaml:
             app_yaml.write(f'app_id: {self.app}\n')
+
+    def test_private_redis_config(self):
+        with patch('sys.path', [str(Path(__file__).resolve().parents[1]), *os.sys.path]):
+            from theme_redis import read_redis
+        path = self.run / 'redis.json'
+        data = {'UPSTASH_REDIS_REST_URL': 'https://demo.upstash.io',
+                'UPSTASH_REDIS_REST_TOKEN': 'sample'}
+        bundle.save_private(path, data)
+        self.assertEqual(read_redis(path), data)
+        path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            read_redis(path)
+        path.chmod(0o600)
+        for bad in ('http://demo.upstash.io', 'https://demo.upstash.io.example', 'https://demo.upstash.io/path'):
+            path.write_text(json.dumps(dict(data, UPSTASH_REDIS_REST_URL=bad)))
+            with self.assertRaises(ValueError):
+                read_redis(path)
+
+    def test_redis_adapter(self):
+        subprocess.run(['php', str(Path(__file__).with_name('theme-redis-test.php'))], check=True)
 
     def test_planetscale_tls_health_requires_the_managed_vitess_control(self):
         proof = {'version': '8.4.13-Vitess', 'cipher': None, 'tls_verification': 'planetscale-required'}

@@ -267,6 +267,11 @@ def prepare(args):
         private['PF_CACHE_PATHS'] = ','.join(config['cache_paths'])
     if args.cron:
         private['PF_ENABLE_CRON'] = '1'
+    if getattr(args, 'redis_config', None):
+        sys.path.insert(0, str(HERE.parent))
+        from theme_redis import read_redis
+        private.update(read_redis(args.redis_config))
+        config['theme_redis'] = True
     if args.smtp_credentials:
         private.update(smtp_credentials(args.smtp_credentials))
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=run.parent) as scratch:
@@ -280,6 +285,13 @@ def prepare(args):
         (package / 'control/release').write_text(config['release'] + '\n')
         config['wasm_sha256'] = copy_engine(args.engine, package / 'php.wasm')
         config.update(assemble_wordpress(stage, package, args.woocommerce, args.archives))
+        if config.get('theme_redis'):
+            content = package / 'wordpress/wp-content'
+            for file in ('object-cache.php', 'object-cache-js.php'):
+                shutil.copyfile(ROOT / 'runtime/php' / file, content / file)
+            shutil.copyfile(ROOT / 'runtime/php/theme-json-cache.php', content / 'mu-plugins/theme-json-cache.php')
+            shutil.copyfile(HERE.parent / 'theme-redis.php', package / 'control/theme-redis.php')
+            shutil.copyfile(HERE / 'wordpress/redis.php', package / 'control/redis.php')
         shutil.copyfile(HERE / 'wasmer.toml', package / 'wasmer.toml')
         (package / 'app.yaml').write_text(configuration(config))
         config['package_sha256'] = package_digest(package)

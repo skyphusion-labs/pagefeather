@@ -21,7 +21,8 @@ for file in \
   deploy/azure-mysql/site_db.py deploy/lib/mysql_connection.py deploy/onboard/azure-ca.mjs deploy/wfp/grants_check.py \
   research/wasmer-edge/{bundle,deploy-example,diagnostics,firewall,releases,site_transfer,volume,wasmer}.py \
   research/wasmer-edge/{README.md,wasmer.toml} \
-  research/wasmer-edge/wordpress/{cron,guest-cache,mysql,router,wasmer-policy,wp-config}.php; do
+  research/theme-redis.php research/theme_redis.py runtime/php/{object-cache,object-cache-js,theme-json-cache}.php \
+  research/wasmer-edge/wordpress/{redis,cron,guest-cache,mysql,router,wasmer-policy,wp-config}.php; do
   mkdir -p "$stage/$(dirname "$file")"
   cp "$root/$file" "$stage/$file"
 done

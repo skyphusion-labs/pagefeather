@@ -9,7 +9,7 @@ from urllib.error import URLError
 from bundle import BeforeWriteRefusal, configuration, digest, package_digest, private_json, save_private
 
 RELEASE = re.compile(r'[a-f0-9]{24}')
-UNCHANGED = ('owner', 'name', 'region', 'wordpress', 'woocommerce', 'public', 'persistent_uploads', 'title', 'site_origin', 'cron', 'smtp', 'cache_paths', 'managed_mysql')
+UNCHANGED = ('owner', 'name', 'region', 'wordpress', 'woocommerce', 'public', 'persistent_uploads', 'title', 'site_origin', 'cron', 'smtp', 'cache_paths', 'managed_mysql', 'theme_redis')
 DATABASE = ('PF_AZ_HOST', 'PF_AZ_PORT', 'PF_AZ_DATABASE', 'PF_AZ_USER', 'PF_AZ_PASSWORD')
 
 
@@ -53,6 +53,9 @@ class Releases:
             raise ValueError('Prepare the update with the same site, WordPress and WooCommerce versions, settings, and volume')
         if any(credentials.get(key) != self.credentials.get(key) for key in DATABASE):
             raise ValueError('Prepare the update with the existing Azure database credentials')
+        if any(credentials.get(key) != self.credentials.get(key)
+               for key in ('UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN')):
+            raise ValueError('Prepare the update with the same Redis settings')
         if any(credentials.get(key) != value for key, value in self.credentials.items() if key.startswith('PF_SMTP_')):
             raise ValueError('Prepare the update with the same SMTP settings')
         release = config.get('release', '')
