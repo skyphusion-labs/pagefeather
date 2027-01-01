@@ -744,7 +744,7 @@ On D1, Bunny Database and Deno a table change is several statements. It copies t
 
 First make a backup (see below), and export with `SELECT` in the SQL console the values of each column that the failed statement named. Then compare the real columns with the record, the letter case of each name too: run `SELECT name FROM pragma_table_info('t');` in the SQL console of the database, and `SHOW COLUMNS FROM t` in WordPress (`$wpdb->get_results()`). When both lists have the same names, do not add or drop a column. Run the `ALTER TABLE` statements below as queries in WordPress (`$wpdb->query()`).
 
-- **A new name is only in the record** (a failed or stopped `CHANGE n m int`, also `CHANGE n N int`, which changes only the letter case): run the reverse, `ALTER TABLE t CHANGE m n int`, with the old definition, and with the old position (`FIRST` or `AFTER`) when the failed statement gave one. It answers `no such column: m` (when only the letter case differs, it answers ok), and the record has the name `n` again. Do not drop `m`: that deletes the real column `n` and its values.
+- **A new name is only in the record** (a failed or stopped `CHANGE n m int`, also `CHANGE n N int`, which changes only the letter case): run the reverse, `ALTER TABLE t CHANGE m n int`, with the old definition, and with the old position (`FIRST` or `AFTER`) when the failed statement gave one. It answers `no such column: m` (when only the letter case differs, it answers ok), and the record has the name `n` again. Do not drop `m`: that deletes the real column `n` and its values. After a failed or stopped `RENAME COLUMN n TO m`, run `ALTER TABLE t RENAME COLUMN m TO n`: the same answers and the same rule.
 - **A column that the failed statement added is only in the record** (`ADD COLUMN w`): run `ALTER TABLE t DROP COLUMN w`, then add the column again. Never drop a column that the real table has: its values are deleted.
 - **A column is only in the real table** (a failed or stopped `DROP COLUMN n`): this cannot be undone in the record. `ADD COLUMN n` makes an empty `n` and deletes the values. Each later change of the table, also a repair, removes `n`: keep the export of its values.
 - **One statement changed more:** undo the parts in one statement, the last part first, and give the old position (`FIRST` or `AFTER`) of each column for which the failed statement gave one. For example, after `ADD COLUMN w int, CHANGE n m int` run `ALTER TABLE t CHANGE m n int, DROP COLUMN w` (it answers `no such column: m` and repairs the record). Then add a dropped column again. At the end, compare each column that the failed statement named with the export, and put back the values that differ.
@@ -829,11 +829,25 @@ These actions give an error or result rows, and they change nothing, also when o
 
 `ALTER TABLE ... COMMENT` changes the table comment. In a strict SQL mode, a comment of more than 2048 characters is error 1628. In a mode that is not strict, as WordPress uses, the comment is cut to 2048 characters. MySQL gives a warning there; this driver gives none.
 
-`RENAME COLUMN` fails here with an error. Use `CHANGE b c <type>`.
+These are also refused before the first change, as MySQL does:
+
+- `DROP` of a column that the table does not have, or of one column two times: error 1091.
+- `ALTER INDEX` of an index that the table does not have when the statement starts, or that the same statement drops: error 1176.
+
+`RENAME COLUMN` renames a column. `ALTER CHECK` and `ALTER CONSTRAINT` with `ENFORCED` or `NOT ENFORCED` change a `CHECK`. `ENFORCED` is error 3819 when a row breaks the `CHECK`. A name that is not there is error 3821 (3940 for `ALTER CONSTRAINT`), and the name of a key is error 3941. A rename of a column that a `CHECK` uses is error 3959, and a new name that another column has is error 1060.
+
+These are error 1235 here, and MySQL does them:
+
+- `ENFORCED` together with `MODIFY` or `CHANGE` of a column of that `CHECK`. Use two statements.
+- `RENAME COLUMN` together with any other change in the same statement. Use separate statements.
+- `RENAME COLUMN` of a column that a foreign key points to. Drop that foreign key first.
+- On D1, Bunny Database and Deno: `RENAME COLUMN` parts that swap names, or give a column the old name of another. Use separate statements and a third name.
+- `CHANGE` to the name of a column that the statement drops, when a `CHECK` or a foreign key uses that column. Drop them and the column in a statement before this one.
+- `DROP COLUMN` of a column that an enforced `CHECK` uses. Drop the `CHECK` first, or in the same statement. (MySQL drops a `CHECK` of one column with the column, and gives error 3959 for a `CHECK` of more columns.)
 
 These answer ok and have no effect, because the rows and the answers of queries do not change: `PARTITION BY` (in `CREATE TABLE` and in `ALTER TABLE`), `ADD`, `COALESCE`, `REORGANIZE` and `REBUILD PARTITION`, `REMOVE PARTITIONING`, `ALTER INDEX ... INVISIBLE`, and `INVISIBLE` on a column in `CREATE TABLE` and in `ADD`, `MODIFY` and `CHANGE`. The column stays visible, so `SELECT *` gives it. A MySQL dump of tables with generated invisible primary keys can still be imported.
 
-To exchange two column names, use two statements and a third name. `CHANGE a b ..., CHANGE b a ...` in one statement fails and changes nothing.
+`CHANGE a b ..., CHANGE b a ...` in one statement fails and changes nothing. To exchange two column names that way, use two statements and a third name.
 
 ## Keys written in a column definition (#5243)
 
