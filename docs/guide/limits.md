@@ -692,6 +692,12 @@ Yoast SEO (67.94 MiB), All in One SEO (67.53 MiB) and Elementor (83.84 MiB) were
 
 #1022 remains open. It tracks the memory reset when `post-new.php` runs on a hot isolate. The separate cold boot file inventory issue, #1253, is closed.
 
+## A primary key column after `MODIFY` and `CHANGE` (#5263)
+
+A primary key column stays `NOT NULL`, as in MySQL. MySQL refuses `MODIFY a int NULL` for such a column with error 1171; this driver accepts it and keeps `NOT NULL`.
+
+An older version could make such a column nullable. The next `MODIFY` or `CHANGE` of the table repairs it. If a row has NULL in the column, that statement fails with a `NOT NULL` error: change or remove the row first.
+
 ## LAST_INSERT_ID() on the built-in database (#5091)
 
 The built-in database option has no `LAST_INSERT_ID()` of its own. Pagefeather adds it to the SQLite driver. It does not answer all that MySQL answers. When it cannot answer, the statement fails with an error. It does not give a guess.

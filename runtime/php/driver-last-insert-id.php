@@ -46,6 +46,15 @@ class Pagefeather_Driver_Last_Insert_Id {
 		return $words;
 	}
 
+	/**
+	 * The column that a field or a column reference names, in lower case. With ANSI_QUOTES a name can be in double
+	 * quotes, so the name comes from the translation (pagefeather#5263).
+	 */
+	private function column_word( WP_Parser_Node $node ): string {
+		$parts = $node->get_descendant_nodes( 'identifier' );
+		return strtolower( $this->unquote_sqlite_identifier( $this->translate( $parts ? end( $parts ) : $node ) ) );
+	}
+
 	/** The column that the first assignment of a list sets, and its expression. */
 	private function first_assignment( ?WP_Parser_Node $update_list ): ?array {
 		$element = $update_list ? $update_list->get_first_child_node( 'updateElement' ) : null;
@@ -53,16 +62,14 @@ class Pagefeather_Driver_Last_Insert_Id {
 		if ( null === $expr ) {
 			return null;
 		}
-		$words = $this->node_words( $element->get_first_child_node( 'columnRef' ) );
-		return array( end( $words ), $expr );
+		return array( $this->column_word( $element->get_first_child_node( 'columnRef' ) ), $expr );
 	}
 
 	/** The number of assignments of a list that set the column. */
 	private function count_assignments( WP_Parser_Node $update_list, string $column ): int {
 		$count = 0;
 		foreach ( $update_list->get_child_nodes( 'updateElement' ) as $element ) {
-			$words  = $this->node_words( $element->get_first_child_node( 'columnRef' ) );
-			$count += end( $words ) === $column ? 1 : 0;
+			$count += $this->column_word( $element->get_first_child_node( 'columnRef' ) ) === $column ? 1 : 0;
 		}
 		return $count;
 	}
@@ -175,8 +182,7 @@ class Pagefeather_Driver_Last_Insert_Id {
 		$fields = $body->get_first_child_node( 'fields' );
 		if ( $fields ) {
 			foreach ( $fields->get_child_nodes() as $field ) {
-				$words = $this->node_words( $field );
-				if ( end( $words ) === $column ) {
+				if ( $this->column_word( $field ) === $column ) {
 					return true;
 				}
 			}
@@ -186,8 +192,7 @@ class Pagefeather_Driver_Last_Insert_Id {
 			return true;
 		}
 		foreach ( $body->get_child_nodes( 'updateElement' ) as $element ) {
-			$words = $this->node_words( $element->get_first_child_node( 'columnRef' ) );
-			if ( end( $words ) === $column ) {
+			if ( $this->column_word( $element->get_first_child_node( 'columnRef' ) ) === $column ) {
 				return true;
 			}
 		}
