@@ -57,6 +57,7 @@ case "$1" in
   output)
     case "$*" in
       "output -raw kv_namespace_id") printf kv1 ;;
+      "output -json") echo '{"kv_namespace_id":{"value":"kv1"}}' ;;
       "output -raw hostname") printf 'wp-one.sub.workers.dev' ;;
       *) printf 'x' ;;
     esac ;;

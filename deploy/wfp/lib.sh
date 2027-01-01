@@ -923,37 +923,97 @@ keys=("site","origin","namespace","compat","script","media","php_env","mail_bind
 print(json.dumps({k: os.environ.get("RU_"+k.upper(), "") for k in keys}))'
 }
 
+# #5244: the shared root's outputs, read once per command and kept in this shell. A failed read is not an answer: the
+# command stops. The answer can hold secret values: it is never exported or printed, and python reads it on stdin.
+unset SHARED_OUTPUTS # never taken from the environment
+shared_outputs_read() { # 0 kept; 2 the read failed or the answer is not a JSON object
+  local j err rc=0
+  unset SHARED_OUTPUTS
+  # Terraform's stderr is kept apart from the JSON: a warning must not break the read, and a failure shows its last lines.
+  err=$(mktemp "${TMPDIR:-/tmp}/shared-out.XXXXXX") || { echo "the shared Terraform outputs did not read (no temporary file)" >&2; return 2; }
+  j=$(tfr shared output -json 2>"$err") || rc=$?
+  if [ "$rc" != 0 ]; then
+    echo "the shared Terraform outputs did not read (terraform output -json failed):" >&2
+    tail -n 8 "$err" >&2
+    rm -f "$err"; return 2
+  fi
+  rm -f "$err"
+  printf '%s' "$j" | python3 -I -c 'import json, sys
+sys.exit(0 if isinstance(json.load(sys.stdin), dict) else 1)' 2>/dev/null || { echo "the shared Terraform outputs did not read (the answer is not a JSON object)" >&2; return 2; }
+  SHARED_OUTPUTS=$j
+}
+shared_output() { # shared_output <name>: one string output of the kept answer; 1 when it is not there
+  printf '%s' "${SHARED_OUTPUTS:-}" | python3 -I -c 'import json, sys
+x = json.load(sys.stdin).get(sys.argv[1])
+x = x.get("value") if isinstance(x, dict) else None
+if not isinstance(x, str) or not x:
+    sys.exit(1)
+sys.stdout.write(x)' "$1" 2>/dev/null
+}
+
 # #1700: the Worker verifies the Cloudflare Access token before any wp-admin or wp-login.php script. It needs the
 # audience of the admin Access application and the team name, as the plain vars ACCESS_AUD and ACCESS_TEAM (the
 # renderers write them when set, deploy/lib/wp-cli-endpoint.sh). They come from terraform/shared (access.tf) ONLY when
 # access_enabled is true, and only for the site served at the hostname the application covers: Access covers one
 # hostname, and a Worker told to check a token its other sites never get would lock their admin. Neither set, nothing
-# is checked. A value the operator already exports wins. Exits 2 on a malformed value.
+# is checked. A value the operator already exports wins. Exits 2 when the outputs do not read, or when the values are
+# only partly there or malformed.
+#
+# access_gate_values prints "aud team hostname" from the kept answer, or "- - -" when there is no audience
+# (access_enabled is false, or the state is from before these outputs). It does not compare the hostname.
+access_gate_values() {
+  printf '%s' "${SHARED_OUTPUTS:-}" | python3 -I -c '
+import json, re, sys
+d = json.load(sys.stdin)
+def refuse(what):
+    sys.exit("access_gate_env: " + what + " (#1700)")
+def v(k):
+    x = d.get(k)
+    if x is None:
+        return None
+    if not isinstance(x, dict):
+        refuse("the output " + k + " is malformed")
+    return x.get("value")
+def is_(x, pattern):
+    return isinstance(x, str) and re.fullmatch(pattern, x) is not None
+aud = v("wp_admin_access_app_aud")
+if aud is None:
+    print("- - -")
+    sys.exit(0)
+team, host = v("wp_admin_access_team"), v("wp_admin_access_hostname")
+if not is_(aud, r"[A-Za-z0-9]{16,128}"):
+    refuse("the Access application\x27s audience is malformed")
+if not is_(team, r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"):
+    refuse("access_team is missing or malformed")
+if not is_(host, r"\S+"):
+    refuse("the Access application\x27s hostname is missing or malformed")
+print(aud, team, host)'
+}
+
+# What to do after a refusal of the values.
+access_gate_repair() {
+  echo "set the Access values of the shared stack (access_team, tenant_hostname), run deploy/wfp/up.sh again to apply it, then repeat this command" >&2
+}
+
+# access_gate_check: the values are complete and well formed. For the start of add and update, before anything is made.
+access_gate_check() {
+  [ -z "${ACCESS_AUD:-}" ] && [ -z "${ACCESS_TEAM:-}" ] || return 0
+  [ -n "${SHARED_OUTPUTS:-}" ] || shared_outputs_read || return 2
+  access_gate_values > /dev/null || { access_gate_repair; return 2; }
+}
+
 #   access_gate_env <hostname>
 access_gate_env() {
-  local host=$1 j aud team ahost vals
+  local host=$1 aud team ahost vals
   # update --all runs every site in this one shell: what an earlier site was given is dropped first, so only the
   # covered site renders the vars. Values the operator exported are never ours to drop.
   if [ -n "${ACCESS_GATE_DERIVED:-}" ]; then unset ACCESS_AUD ACCESS_TEAM ACCESS_GATE_DERIVED; fi
   [ -z "${ACCESS_AUD:-}" ] && [ -z "${ACCESS_TEAM:-}" ] || return 0
-  j=$(tfr shared output -json 2>/dev/null) || j='{}'
-  vals=$(printf '%s' "$j" | python3 -I -c '
-import json, sys
-try:
-    d = json.load(sys.stdin)
-except ValueError:
-    d = {}
-def v(k):
-    x = d.get(k) if isinstance(d, dict) else None
-    x = x.get("value") if isinstance(x, dict) else None
-    return x if isinstance(x, str) and x and " " not in x else "-"
-print(v("wp_admin_access_app_aud"), v("wp_admin_access_team"), v("wp_admin_access_hostname"))') || vals='- - -'
-  set -- $vals
-  aud=${1:--} team=${2:--} ahost=${3:--}
-  [ "$aud" != - ] || return 0 # access_enabled is false (or the state has no such output): nothing to pass
+  [ -n "${SHARED_OUTPUTS:-}" ] || shared_outputs_read || return 2
+  vals=$(access_gate_values) || { access_gate_repair; return 2; }
+  read -r aud team ahost <<< "$vals"
+  [ "$aud" != - ] || return 0 # no audience: nothing to pass
   [ "$ahost" = "$host" ] || { log "site: the Access application covers $ahost, not $host: no Access token check for this site" >&2; return 0; }
-  [[ "$aud" =~ ^[A-Za-z0-9]{16,128}$ ]] || { echo "access_gate_env: the Access application's audience is malformed (#1700)" >&2; return 2; }
-  [[ "$team" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || { echo "access_gate_env: access_team is missing or malformed (#1700)" >&2; return 2; }
   export ACCESS_AUD=$aud ACCESS_TEAM=$team
   ACCESS_GATE_DERIVED=1
 }
