@@ -1,5 +1,5 @@
 // Runs the Durable Object alarm with the live Worker state.
-import { boundedWait } from '../promise-bound.mjs';
+import { boundedWait, TIMED_OUT } from '../promise-bound.mjs';
 import { IDLE_KEY } from '../cron-idle.mjs';
 import { rearm, extendIfOurs, setAlarmRecorded, emailRushDue, emailAlarmAt, cronTurnDue, cronWaitMs, CRON_BLOCKED_KEY, EMAIL_DUE_KEY, EMAIL_RETRY_MS } from '../alarm-arm.mjs';
 import { IMPORT_HOLD_KEY, cronHeld, importOpen } from '../import-hold.mjs';
@@ -13,7 +13,7 @@ import { txnRecover } from './db-bridge.mjs';
 import { SEND_TIMEOUT_MS, tickMailFor, sendPending } from './email.mjs';
 import { ocSettle } from './object-cache.mjs';
 import { PHP_SHED } from '../php-lock.mjs';
-import { purgeEarliest } from '../purge-state.mjs';
+import { purgeEarliest, onAsk, PURGE_GAP_MS } from '../purge-state.mjs';
 
 const PURGE_POLL_MS = 1000;
 
@@ -204,9 +204,11 @@ export async function runRuntimeAlarm(workerState) {
 				}
 				// #5250: no turn, or a hold at the turn. Nothing ran and no run record was written; the mark stays, the next tick is armed.
 				if (cr === PHP_SHED || (cr && cr.notRun)) {
-					const skip = cr === PHP_SHED ? { skipped: 'no-turn', waitedMs: Date.now() - queuedAt } : { skipped: cr.notRun, waitedMs: cr.waitedMs };
+					const skip = cr === PHP_SHED ? { skipped: 'no-turn', waitedMs: queuedAt ? Date.now() - queuedAt : 0 } : { skipped: cr.notRun, waitedMs: cr.waitedMs };
 					console.log(JSON.stringify({ m: 'cron', ...skip }));
 					await this.ctx.storage.put(CRON_SKIP_KEY, { t: Date.now(), ...skip, phpPending: workerState.phpPending });
+					// With no turn to wait for, the run record is written before the lock. Closed here, or the next leg counts a death.
+					if (runStart) await this.ctx.storage.put(CRON_RUN_KEY, cronRunDeferred(await this.ctx.storage.get(CRON_RUN_KEY), Date.now(), skip.skipped));
 					break leg;
 				}
 				if (cr && cr.ended) cr = { deferred: 'ended', ...(cr.lostWrites > 0 ? { lostWrites: cr.lostWrites } : {}) }; // bd1201 (#1571): the lock ended this leg; it touched nothing of the next run, and closes as a deferral
@@ -308,12 +310,16 @@ export async function runRuntimeAlarm(workerState) {
 	// Bounded as the mail drain is: a store that does not answer must not hold the alarm.
 	await boundedWait(ocSettle(workerState.oc), SEND_TIMEOUT_MS);
 	// #5250: the poller's send ends before the alarm does. After it the next send keeps the gap and the back-off: the alarm waits.
-	if (polled) await boundedWait(polled, SEND_TIMEOUT_MS);
+	const late = !!polled && (await boundedWait(polled, SEND_TIMEOUT_MS)) === TIMED_OUT;
+	// A send that is still out is stored as sent. Ask again: if this object goes away before the answer, a later alarm sends it.
+	if (late) await this.ctx.storage.put(PURGE_STATE_KEY, onAsk(await this.ctx.storage.get(PURGE_STATE_KEY), Date.now()).st);
 	const st = polled ? await this.ctx.storage.get(PURGE_STATE_KEY) : null;
-	const early = st && st.pending ? purgeEarliest(st) : 0;
+	let early = st && st.pending ? purgeEarliest(st) : 0;
+	if (late) early = Math.max(early, Date.now() + PURGE_GAP_MS);
 	if (early > Date.now()) {
 		const cur = Number(await this.ctx.storage.getAlarm());
-		if (!(cur > Date.now() && cur <= early)) await setAlarmRecorded(this.ctx.storage, early, Date.now(), 'purge-retry');
+		// An earlier alarm stays, also one that is due already.
+		if (!(cur > 0 && cur <= early)) await setAlarmRecorded(this.ctx.storage, early, Date.now(), 'purge-retry');
 		// #699: the purge block, shared with the #837 purge-only object (sendDuePurge).
 	} else await this.sendDuePurge();
 	// Keep the cron cadence unless the purge logic set a sooner retry alarm.

@@ -11,6 +11,7 @@ import { createLfs } from '../index/lazy-fs.mjs';
 import { createPacks } from '../index/packs.mjs';
 import { CRON_LAST_KEY, CRON_SKIP_KEY, CRON_BACKLOG_STREAK_KEY, createCronState } from '../index/cron.mjs';
 import { CRON_RUN_KEY } from '../cron-health.mjs';
+import { PHP_SHED } from '../php-lock.mjs';
 import { IMPORT_HOLD_KEY, forgetImportOpen } from '../import-hold.mjs';
 import { MOVE_HOLD_KEY } from '../move-hold.mjs';
 
@@ -506,4 +507,58 @@ test('#5250 the record of the leg keeps what a send wrote to the purge state in 
 	await alarm;
 	assert.equal(w.values.get(PURGE_STATE_KEY).pending, true);
 	assert.ok(w.values.get(PURGE_STATE_KEY).cron, 'and the record is there');
+});
+
+test('#5250 a lost grant with no turn to wait for closes the run record, and no death is counted', async (t) => {
+	const w = world(t);
+	w.state.cronCtx.withPhp = async () => PHP_SHED;
+	w.now = T0 + 1500;
+	await w.tick();
+	const run = w.values.get(CRON_RUN_KEY);
+	assert.deepEqual([run.done, run.deferred, run.deaths], [true, 'no-turn', 0]);
+	assert.deepEqual(w.legs, []);
+});
+
+// One purge is asked before the turn; `during` runs in the leg.
+async function askedThenRun(t, { during, purge } = {}) {
+	const w = world(t, { run: during });
+	const sent = purging(w);
+	if (purge) w.object.ctx.exports.Pages.purge = async () => { sent.push(w.now); return purge; };
+	const done = w.request('request A');
+	await flush();
+	await w.tick();
+	w.now = T0 + MINUTE + 1500;
+	await requestPurge(w.object.ctx);
+	const alarm = w.tick();
+	await flush();
+	return { w, sent, done, alarm };
+}
+
+test('#5250 a send that the alarm cannot wait for stays asked, with an alarm', async (t) => {
+	const { w, sent, done, alarm } = await askedThenRun(t, { purge: new Promise(() => {}) });
+	done();
+	await w.advance(8000);
+	await alarm;
+	assert.equal(sent.length, 1, 'no second send in this run');
+	assert.equal(w.values.get(PURGE_STATE_KEY).pending, true);
+	assert.ok(w.alarm > w.now && w.alarm <= w.now + 15_000, String(w.alarm - w.now));
+});
+
+test('#5250 an alarm that is due already is not moved to the later purge time', async (t) => {
+	let due = null;
+	const { w, done, alarm } = await askedThenRun(t, { during: async (x) => { due = x.alarm = x.now - 100; } });
+	await requestPurge(w.object.ctx);
+	done();
+	await alarm;
+	assert.ok(due, 'the leg ran');
+	assert.equal(w.alarm, due);
+});
+
+test('#5250 a send keeps what was written to the purge state while it waited for the budget', async (t) => {
+	const w = world(t);
+	purging(w);
+	w.values.set(PURGE_STATE_KEY, { pending: true, firstAsked: T0 });
+	const stub = { acquire: async () => { w.values.set(PURGE_STATE_KEY, { ...w.values.get(PURGE_STATE_KEY), cron: { t: 1 } }); return { grant: true }; } };
+	await sendDuePurge(w.object.ctx, { SITE_ORIGIN: 'https://site.example', PURGE_BUDGET: { idFromName: (n) => n, get: () => stub } });
+	assert.deepEqual(w.values.get(PURGE_STATE_KEY).cron, { t: 1 });
 });

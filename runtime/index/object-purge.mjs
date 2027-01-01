@@ -39,11 +39,13 @@ export async function requestPurge(ctx, opts) {
 export async function sendDuePurge(ctx, env) {
 	// #699: purge-state.mjs. A refused purge stays pending and is retried with a back-off (12, 24, 48 s) until no
 	// cached copy can still be served (PAGE_CACHE_TTL + stale-while-revalidate, purgeWindowMs); then it expires.
-	const due = onDue(await ctx.storage.get(PURGE_STATE_KEY), Date.now(), purgeWindowMs(env));
+	let due = onDue(await ctx.storage.get(PURGE_STATE_KEY), Date.now(), purgeWindowMs(env));
 	// #699 part B: before a send, ask the account's purge budget (pf-purge-budget) for a token. Fail-open: with no
 	// binding, or a budget that cannot answer, the send goes ahead as part A (purge-budget-client.mjs).
 	const budgetSite = due.action === 'send' ? siteHost(env.SITE_ORIGIN) : '';
 	const gate = due.action === 'send' ? await budgetAcquire(env, budgetSite) : null;
+	// #5250: the budget answer can take a while, and other writes of this state go on. Read it again.
+	if (gate) due = onDue(await ctx.storage.get(PURGE_STATE_KEY), Date.now(), purgeWindowMs(env));
 	if (gate && gate.via === 'budget' && !gate.grant) {
 		// Not now: the stored state is untouched (still pending, no attempt counted); come back when the budget says.
 		const now = Date.now();
