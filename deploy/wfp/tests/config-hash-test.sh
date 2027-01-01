@@ -192,6 +192,7 @@ cat > "$T/bin/terraform" <<'SH'
 #!/bin/bash
 case "$1" in
   init|workspace|state) 
+    [ -z "${TF_WS_LOG:-}" ] || [ "$1" != workspace ] || echo "$*" >> "$TF_WS_LOG"
     if [ "$1" = workspace ] && [ "$2" = list ]; then printf '* default\n  shop\n'; fi
     # TF_CD: the state of this site holds a Custom Domain.
     if [ "$1" = state ] && [ -n "${TF_CD:-}" ]; then
@@ -369,6 +370,46 @@ for c in up update; do
   check "$c: the application covers the computed host (not the recorded one): the upload has none" "$got" no
 done
 
+# #5280: a live site with the Access vars, and a run that has none (the shared stack has no Access outputs).
+bindings_status() { python3 -I -c 'import json, sys; p = sys.argv[1]; d = json.load(open(p)); d.pop("bindings_status", None); sys.argv[2] and d.update(bindings_status=int(sys.argv[2])); json.dump(d, open(p, "w"))' "$STATE" "$1"; }
+shop_bindings() { STATE="$STATE" B="$1" python3 -I -c 'import json, os; p = os.environ["STATE"]; d = json.load(open(p)); d["sites"]["shop"]["bindings"] = json.loads(os.environ["B"]); json.dump(d, open(p, "w"))'; }
+SHOP_BINDINGS=$(python3 -I -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["sites"]["shop"].get("bindings", [])))' "$STATE")
+shop_bindings '[{"type":"plain_text","name":"ACCESS_AUD","text":"value-marker-aud"},{"type":"plain_text","name":"ACCESS_TEAM","text":"value-marker-team"}]'
+gate_run() { # gate_run <command...>: on the recorded host, with a staged build
+  staged_zips
+  u0=$(lines "$UPLOAD_LOG"); a0=$(lines "$APPLY_LOG")
+  OUT=$(TF_CD=1 TF_REC_HOST=$OWN "$@" 2>&1); RC=$?
+  u1=$(lines "$UPLOAD_LOG"); a1=$(lines "$APPLY_LOG")
+}
+unsaid() { ok "$1: no value of a live setting is printed" "$(printf '%s\n' "$OUT" | grep -q value-marker && echo 0 || echo 1)"; }
+UP=(bash "$UPROOT/deploy/wfp/site.sh" up shop)
+for c in up update; do
+  if [ "$c" = up ]; then cmd=("${UP[@]}"); else cmd=("$SITE" update shop); fi
+  gate_run "${cmd[@]}"
+  check "$c: the live site has the Access vars and the run has none: exit 2, nothing uploaded, nothing applied" "$RC:$u1:$a1" "2:$u0:$a0"
+  ok "$c: it says how to remove them on purpose" "$(printf '%s\n' "$OUT" | grep -qF 'DROP_SETTINGS="ACCESS_AUD ACCESS_TEAM"' && echo 1 || echo 0)"
+  unsaid "$c"
+done
+bindings_status 500
+gate_run "${UP[@]}"
+check "up: a failed read of the live bindings: exit 2, nothing uploaded, nothing applied" "$RC:$u1:$a1" "2:$u0:$a0"
+ok "up: it says that the read failed" "$(printf '%s\n' "$OUT" | grep -qF 'cannot be read (HTTP 500)' && echo 1 || echo 0)"
+unsaid "up, failed read"
+bindings_status 404
+gate_run "${UP[@]}"
+# The stand-in site stops after the upload, so these two ask only for the upload.
+ok "up: no live Worker (404): it uploads" "$([ "$u1" -gt "$u0" ] && echo 1 || echo 0)"
+bindings_status ""
+gate_run env DROP_SETTINGS="ACCESS_AUD ACCESS_TEAM" "${UP[@]}"
+ok "up: removed on purpose: it uploads" "$([ "$u1" -gt "$u0" ] && echo 1 || echo 0)"
+ok "up: ...and says so" "$(printf '%s\n' "$OUT" | grep -qF 'REMOVED on purpose' && echo 1 || echo 0)"
+for c in up update; do
+  if [ "$c" = up ]; then cmd=("${UP[@]}"); else cmd=("$SITE" update shop); fi
+  gate_run env TF_SHARED_OUT="$(gate_outputs "$OWN")" DROP_SETTINGS="ACCESS_AUD,ACCESS_TEAM" "${cmd[@]}"
+  ok "$c: DROP_SETTINGS names vars that this run still sets: one line says so" "$([ "$(printf '%s\n' "$OUT" | grep -c 'DROP_SETTINGS names ACCESS_AUD ACCESS_TEAM, but this run still sets them')" = 1 ] && echo 1 || echo 0)"
+done
+shop_bindings "$SHOP_BINDINGS"
+
 # An audience with no team: the commands that render a user Worker stop with no write; down and remove go on.
 only='{"kv_namespace_id":{"value":"kv1"},"wp_admin_access_app_aud":{"value":"'$AUD'"}}'
 stops() { # stops <label> <command...>
@@ -387,9 +428,15 @@ exported() { # exported <label> <assignments...> -- <command...>
   while [ "$1" != -- ]; do vars+=("$1"); shift; done; shift
   staged_zips # without a staged build both commands stop for that reason, and the check would prove nothing
   u0=$(lines "$UPLOAD_LOG"); a0=$(lines "$APPLY_LOG")
-  OUT=$(env "${vars[@]}" SITE_HD_ID=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb "$@" 2>&1); RC=$?
+  rm -f "$T/ws.log"
+  OUT=$(env "${vars[@]}" TF_WS_LOG="$T/ws.log" SITE_HD_ID=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb "$@" 2>&1); RC=$?
   check "$label: exit 2, nothing uploaded, nothing applied" "$RC:$(lines "$UPLOAD_LOG"):$(lines "$APPLY_LOG")" "2:$u0:$a0"
   ok "$label: the message names the value" "$(printf '%s\n' "$OUT" | grep -q '^ACCESS_\(AUD\|TEAM\) must be' && echo 1 || echo 0)"
+  # #5280: the check at the start of THIS command, not a later one with the same code and words.
+  local own='site add: nothing was changed'
+  case "$label" in *site.sh*) own='site.sh up newshop: nothing was changed' ;; esac
+  ok "$label: it stopped before it read a workspace" "$([ ! -s "$T/ws.log" ] && echo 1 || echo 0)"
+  ok "$label: the command under test stopped at its start" "$(printf '%s\n' "$OUT" | grep -qxF "$own" && { [ "${own%% *}" = site.sh ] || ! printf '%s\n' "$OUT" | grep -q '^site\.sh up'; } && echo 1 || echo 0)"
 }
 for k in b-dosql a; do
   exported "kind $k, only ACCESS_AUD, site.sh up" "SITE_KIND=$k" "ACCESS_AUD=$AUD" -- bash "$UPROOT/deploy/wfp/site.sh" up newshop
