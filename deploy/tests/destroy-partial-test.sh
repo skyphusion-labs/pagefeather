@@ -16,6 +16,11 @@
 #   I some outputs and a D1 database: refused, the message lists what the state holds
 #   J some outputs and another name: the name is refused first
 #   K some outputs and another account: refused
+#   L the shape of a real failed apply (entries with "instances": []): removed
+#   M one media bucket and no c1 sign (a variant a site): refused. N: a deploy/mysql state for the name: refused, box named
+#   O both bucket creates failed (passwords only, variant c1): removed. P: the refusal list leaves out passwords
+#   Q an empty workspace: says that the state is empty. R: an empty media_bucket output with a media bucket: not the full path
+#   S destroy works, a bucket still there: the message gives the workspace command; the rerun gives it too
 #   MUTANT the new branch removed: A goes red (the buckets stay and it exits 1)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -26,7 +31,7 @@ APIPID=""
 trap '[ -z "$APIPID" ] || kill "$APIPID" 2>/dev/null; rm -rf "${T:?}"' EXIT
 mkdir -p "$T/bin" "$T/api" "$T/state"
 mk_tree() { # mk_tree <dir> <destroy.sh>
-  mkdir -p "$1/deploy/terraform" "$1/deploy/lib" "$1/runtime"
+  mkdir -p "$1/deploy/mysql" "$1/deploy/terraform" "$1/deploy/lib" "$1/runtime"
   cp "$2" "$1/deploy/destroy.sh"; chmod +x "$1/deploy/destroy.sh"; cp "$SRC/tf-backend.sh" "$1/deploy/"
   cp "$SRC/lib/gone-wait.sh" "$SRC/lib/site-name.sh" "$SRC/lib/tf-init.sh" "$SRC/lib/retry.sh" "$SRC/lib/cf-api.sh" "$SRC/lib/cf_retry.py" "$SRC/lib/custom-domain.sh" "$1/deploy/lib/"
   cp -R "$SRC/variants" "$1/deploy/"
@@ -36,6 +41,15 @@ mk_tree "$T/ok" "$DESTROY"
 cat > "$T/bin/terraform" <<'SH'
 #!/bin/bash
 echo "$*" >> "$TF_LOG"
+# deploy/mysql has its own state: $MYSQL_STATE_FILE, and no workspace without it.
+case "$PWD" in */deploy/mysql)
+  case "$1 ${2:-}" in
+    "init "*) exit 0 ;;
+    "workspace select") [ -n "${MYSQL_STATE_FILE:-}" ]; exit ;;
+    "state pull") cat "$MYSQL_STATE_FILE"; exit 0 ;;
+  esac
+  echo "stand-in terraform (mysql): $* is not expected" >&2; exit 9 ;;
+esac
 case "$1" in
   init) exit 0 ;;
   workspace) case "$2" in select|new|delete|list) [ "$2" != list ] || printf '* default\n  %s\n' "$NAME"; exit 0 ;; esac ;;
@@ -54,7 +68,8 @@ PY
   destroy) [ "${TF_DESTROY_RC:-0}" = 0 ] || { echo "Error: R2 refused the delete (bucket not empty)" >&2; exit 1; }
     python3 -I - "$STATE_FILE" <<'PY'
 import json, sys
-s = json.load(open(sys.argv[1])); s["resources"] = []; json.dump(s, open(sys.argv[1], "w"))
+# As Terraform 1.17.3 leaves it: no resources and no outputs.
+s = json.load(open(sys.argv[1])); s["resources"] = []; s["outputs"] = {}; json.dump(s, open(sys.argv[1], "w"))
 PY
     exit 0 ;;
 esac
@@ -93,6 +108,9 @@ rows = [r for r in args if r not in ("with-outputs", "partial")]
 res = []
 for r in rows:
     t, _, n = r.partition(":")
+    if t == "never":  # never:<type> is a resource that was not made: count = 0, or a create that failed
+        res.append({"mode": "managed", "type": n, "name": "none", "instances": []})
+        continue
     res.append({"mode": "managed", "type": t, "name": "x", "instances": [{"attributes": {"name": n} if n else {}}]})
 o = {}
 if "partial" in args or "with-outputs" in args:
@@ -166,6 +184,51 @@ check "J: some outputs and another name: the name is refused first (rc $RC, dest
 mkstate "$T/state/site-k.json" site-k "$BK:site-k-db" partial
 : > "$TF_LOG"; set +e; OUT=$(NAME=site-k ACCOUNT_ID=11111111111111111111111111111111 STATE_FILE="$T/state/site-k.json" "$T/ok/deploy/destroy.sh" 2>&1); RC=$?; set -e
 check "K: some outputs and another account: refused, zero destroy (rc $RC, destroys $(destroys))" "$RC:$(destroys):$(printf '%s' "$OUT" | grep -c 'is not the account of site-k')" "1:0:1"
+
+NEVER="never:cloudflare_d1_database never:cloudflare_workers_kv_namespace never:cloudflare_hyperdrive_config never:cloudflare_account_token"
+# shellcheck disable=SC2086 # NEVER is a list of rows
+mkstate "$T/state/site-l.json" site-l "$BK:site-l-db" "$BK:site-l-media" random_password: $NEVER partial
+run "$T/ok" site-l
+check "L: entries with no instance, as a real failed apply leaves them (rc $RC)" "$RC:$(destroys)" "0:1"
+
+mkstate "$T/state/site-m.json" site-m "$BK:site-m-media" random_password:
+run "$T/ok" site-m
+check "M: one media bucket and no c1 sign: refused, zero destroy (rc $RC)" "$RC:$(destroys):$(printf '%s' "$OUT" | grep -c 'no c1 variant output')" "1:0:1"
+
+mkstate "$T/state/site-n.json" site-n "$BK:site-n-db" partial
+mkstate "$T/state/site-n-box.json" site-n vultr_instance:site-n-mysql
+MYSQL_STATE_FILE="$T/state/site-n-box.json" run "$T/ok" site-n
+check "N: deploy/mysql has a state for the name: refused, the box named, zero destroy (rc $RC)" "$RC:$(destroys):$(printf '%s' "$OUT" | grep -c 'the MySQL box site-n-mysql')" "1:0:1"
+
+# shellcheck disable=SC2086
+mkstate "$T/state/site-o.json" site-o random_password: never:cloudflare_r2_bucket $NEVER partial
+run "$T/ok" site-o
+check "O: both bucket creates failed, variant c1: removed (rc $RC)" "$RC:$(destroys):$(grep -c '^workspace delete site-o' "$TF_LOG")" "0:1:1"
+
+mkstate "$T/state/site-p.json" site-p random_password: cloudflare_d1_database:wp "$BK:site-p-db" partial
+run "$T/ok" site-p
+check "P: the list to delete by hand leaves out passwords (rc $RC)" "$RC:$(printf '%s' "$OUT" | grep -c 'random_password'):$(printf '%s' "$OUT" | grep -c 'workspace delete -force site-p')" "1:0:1"
+
+: > "$T/state/site-q.json"
+run "$T/ok" site-q
+check "Q: an empty workspace: the state is empty, not a failed read (rc $RC)" "$RC:$(destroys):$(printf '%s' "$OUT" | grep -c 'state of site-q is empty'):$(printf '%s' "$OUT" | grep -c 'state pull failed')" "1:0:1:0"
+
+mkstate "$T/state/site-r.json" site-r "$BK:site-r-media" with-outputs
+python3 -I - "$T/state/site-r.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1])); s["outputs"]["variant"]["value"] = "a"; s["outputs"]["media_bucket"]["value"] = ""
+json.dump(s, open(sys.argv[1], "w"))
+PY
+run "$T/ok" site-r
+check "R: media_bucket empty and a media bucket in the state: refused as incomplete, zero destroy (rc $RC)" "$RC:$(destroys):$(printf '%s' "$OUT" | grep -c 'no output: media_bucket')" "1:0:1"
+
+mkstate "$T/state/site-s.json" site-s "$BK:site-s-db" partial
+echo 200 > "$T/api/site-s-db"
+run "$T/ok" site-s
+check "S: destroy works, the bucket stays: the workspace command is given (rc $RC)" "$RC:$(printf '%s' "$OUT" | grep -c 'LEFT BEHIND.*workspace delete -force site-s')" "1:1"
+run "$T/ok" site-s
+check "S: ...the rerun on the emptied state gives it too (rc $RC)" "$RC:$(printf '%s' "$OUT" | grep -c 'nothing to delete by hand.*workspace delete -force site-s')" "1:1"
+rm -f "$T/api/site-s-db"
 
 # MUTANT: the new branch removed. A must go red: exit 1, the buckets stay.
 mk_tree "$T/mut" "$DESTROY"
