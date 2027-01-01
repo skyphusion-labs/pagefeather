@@ -10,6 +10,7 @@ Research prototypes and research gates. Each one answered a question about runni
 - `bq1211-boot-stmt-probe` why a statement on a boot request costs 2.5x a warm one (#2202, sprint bq1211): a token-gated probe Worker, a runner that deploys, samples, tears down and reads every resource back 404, and a seed. The lead runs it; nothing here runs in CI except its offline tests.
 - [bunny-edge](bunny-edge/README.md) tests whether the Pagefeather engine can serve WordPress with Bunny Database and fit the Edge Scripting limits.
 - [wasi-edge](wasi-edge/README.md) checks PHP and WordPress core code in a standard WASI HTTP component.
+- [cold-start](cold-start/README.md) asks where the time goes when a page has to start PHP, and which change removes the most of it. Method only, no results yet.
 - `tx` and `http` two research gates (SQL transactions through `$wpdb`, issue #60; the HTTP bridge). They need a built site and, for the HTTP gate, an echo server. Findings: [docs/research/approach-b.md](../docs/research/approach-b.md).
 
 The WordPress runtime that these prototypes grew into is `runtime/` (it was `spikes/b2-wordpress`).
