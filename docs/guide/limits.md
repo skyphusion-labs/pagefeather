@@ -805,6 +805,8 @@ What this does not cover:
 
 The driver refuses `CREATE TABLE` with a column such as `pid int PRIMARY KEY REFERENCES p (id)`, or the same with `UNIQUE`, with a syntax error. MySQL 8.4 (measured on 8.4.13) accepts it and makes no foreign key; MySQL 9 can differ. Remove `REFERENCES`, or write the key as `FOREIGN KEY (pid) REFERENCES p (id)`.
 
+The driver refuses `CREATE TABLE` with `[AS] SELECT`, with or without a column list (#5287). `CREATE TABLE IF NOT EXISTS` on a table that is there answers ok and adds no row, as MySQL 8.4 does.
+
 ## Column position after `ALTER TABLE` (#5192)
 
 `ALTER TABLE ... FIRST` and `AFTER` move the column. A table that was altered before this repair keeps the order it has; nothing reorders it. To move such a column, run the `ALTER TABLE ... MODIFY ... AFTER` again. Read `SHOW COLUMNS FROM` the table before you use an `INSERT` with no column list.

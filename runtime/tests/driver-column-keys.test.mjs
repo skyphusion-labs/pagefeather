@@ -536,3 +536,30 @@ test('the control: without the patch, UNIQUE KEY is read as a primary key', { sk
 test('build.sh applies the patch, after patch-rename.py', () => {
 	assert.ok(patches.indexOf('patch-column-keys.py') > patches.indexOf('patch-rename.py') && patches.includes('patch-rename.py'), patches.join(' '));
 });
+
+// pagefeather#5287: with a column list, the SELECT of CREATE TABLE was ignored and the answer was ok.
+const FROM_SELECT = [
+	'CREATE TABLE h (a int, b int) AS SELECT a FROM t',
+	'CREATE TABLE h (x int) SELECT a, b FROM t',
+	'CREATE TABLE h (x int) AS SELECT nocol FROM notable',
+	'CREATE TABLE h (x int) IGNORE (SELECT a FROM t)',
+	'CREATE TABLE IF NOT EXISTS h (x int) SELECT a FROM t',
+	'CREATE TEMPORARY TABLE h (x int) SELECT a FROM t',
+];
+for (const mode of ['list', 'plain', 'native']) {
+	test(`#5287 ${mode}: CREATE TABLE with a SELECT is refused, and is ok on a table that is there`, { skip, timeout: 120000 }, async () => {
+		// Native PDO keeps its database in the PHP process, so the setup and the statements are one run.
+		const setup = ['CREATE TABLE t (a int, b int)', 'INSERT INTO t VALUES (1, 2)', 'CREATE TABLE g (a int)'];
+		const there = ['CREATE TABLE IF NOT EXISTS g (a int) SELECT a FROM t', 'CREATE TABLE IF NOT EXISTS g SELECT a FROM t'];
+		const a = (await run(mode, [...setup, ...FROM_SELECT, ...there, 'SELECT * FROM g',
+			"SELECT table_name FROM information_schema.tables WHERE table_name IN ('g', 'h', 't') ORDER BY table_name"])).slice(setup.length);
+		FROM_SELECT.forEach((sql, i) => {
+			// D1_PDO refuses each temporary table before this.
+			const temporary = mode !== 'native' && sql.includes('TEMPORARY');
+			assert.match(String(a[i]), temporary ? /not supported/i : /CREATE TABLE \.\.\. \[AS\] SELECT is currently not supported/, sql);
+		});
+		const [listed, unlisted, rows, tables] = a.slice(FROM_SELECT.length);
+		ok([listed, unlisted]);
+		assert.deepEqual([rows, tables.map((r) => r[0])], [[], ['g', 't']]);
+	});
+}
