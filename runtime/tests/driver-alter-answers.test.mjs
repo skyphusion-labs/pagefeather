@@ -207,8 +207,8 @@ test('build.sh runs the patch after patch-rename.py, whose pf_rename_name it cal
 	assert.ok(patches.includes('patch-rename.py') && patches.indexOf('patch-alter-answers.py') > patches.indexOf('patch-rename.py'), patches.join(' '));
 });
 
-test('build.sh runs the charset patch after the other driver patches', () => {
-	assert.equal(patches.at(-1), 'patch-charset.py', patches.join(' '));
+test('build.sh runs the charset patch after the patch that it must follow', () => {
+	assert.ok(patches.includes('patch-alter-answers.py') && patches.indexOf('patch-charset.py') > patches.indexOf('patch-alter-answers.py'), patches.join(' '));
 });
 
 test('the patch stops when its line is not there', () => {

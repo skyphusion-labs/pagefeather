@@ -855,6 +855,8 @@ These are error 1235 here, and MySQL does them:
 
 These answer ok and have no effect, because the rows and the answers of queries do not change: `PARTITION BY` (in `CREATE TABLE` and in `ALTER TABLE`), `ADD`, `COALESCE`, `REORGANIZE` and `REBUILD PARTITION`, `REMOVE PARTITIONING`, `ALTER INDEX ... INVISIBLE`, and `INVISIBLE` on a column in `CREATE TABLE` and in `ADD`, `MODIFY` and `CHANGE`. The column stays visible, so `SELECT *` gives it. A MySQL dump of tables with generated invisible primary keys can still be imported.
 
+`CREATE TABLE IF NOT EXISTS` on a table that is there answers ok also where MySQL 8.4 answers an error: a `SELECT` or `LIKE` source table that is not there (1146), and `LIKE` the table itself (1066). Nothing changes.
+
 `CHANGE a b ..., CHANGE b a ...` in one statement fails and changes nothing. To exchange two column names that way, use two statements and a third name.
 
 ## Keys written in a column definition (#5243)
