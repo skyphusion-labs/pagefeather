@@ -177,7 +177,7 @@ cat > "$T/bin/curl" <<EOF
 #!/bin/bash
 args="\$*"
 # Only the site origin. The KV path also contains the workers.dev hostname.
-if [[ "\$args" != *https://*.workers.dev* ]]; then
+if [[ "\$args" != *https://*.workers.dev* && "\$args" != *https://*.example.com* ]]; then
   exec $REAL_CURL "\$@"
 fi
 if [[ "\$args" == *rest_route* ]]; then
@@ -193,11 +193,19 @@ cat > "$T/bin/terraform" <<'SH'
 case "$1" in
   init|workspace|state) 
     if [ "$1" = workspace ] && [ "$2" = list ]; then printf '* default\n  shop\n'; fi
+    # TF_CD: the state of this site holds a Custom Domain.
+    if [ "$1" = state ] && [ -n "${TF_CD:-}" ]; then
+      case "$2" in
+        list) echo 'cloudflare_workers_custom_domain.site[0]' ;;
+        show) echo '    zone_id = "8a3456a9f80165678f7fca9f7c913e0b"' ;;
+      esac
+    fi
     exit 0 ;;
   output)
     if [ "$2" = "-json" ] && [ "${PWD##*/}" = shared ]; then
       [ -z "${TF_SHARED_LOG:-}" ] || echo read >> "$TF_SHARED_LOG"
       [ -z "${TF_SHARED_FAIL:-}" ] || { echo 'Error: Failed to load state' >&2; exit 1; }
+      [ -z "${TF_SHARED_WARN:-}" ] || echo 'Warning: a deprecated setting' >&2
       if [ -n "${TF_SHARED_OUT:-}" ]; then printf '%s' "$TF_SHARED_OUT"; else echo '{"kv_namespace_id":{"value":"kv1"}}'; fi
     elif [ "$2" = "-json" ]; then
       SALT="$SALT" SPIKE="$SPIKE" python3 -I -c 'import json,os; o={"wp_salt":{"value":os.environ["SALT"]},"spike_token":{"value":os.environ["SPIKE"]},"hostname":{"value":"wp-shop.sub.workers.dev"},"r2_endpoint":{"value":os.environ["WFP_S3_ENDPOINT"]}}
@@ -208,13 +216,17 @@ print(json.dumps(o))'
       case "$3" in
         kv_namespace_id) printf kv1 ;;
         data_hold) echo 'Error: Output "data_hold" not found' >&2; exit 1 ;;
-        hostname) printf '%s' "wp-shop.sub.workers.dev" ;;
+        hostname) printf '%s' "${TF_REC_HOST:-wp-shop.sub.workers.dev}" ;;
+        hyperdrive_id) echo 'Error: Output "hyperdrive_id" not found' >&2; exit 1 ;;
         spike_token) printf '%s' "$SPIKE" ;;
         snapshot_token) [ -e "$SNAP_FILE" ] || exit 1; printf '%s' snap-value-ddd ;;
         r2_endpoint) printf '%s' "$WFP_S3_ENDPOINT" ;;
         *) echo "stub terraform: unexpected output $*" >&2; exit 9 ;;
       esac
     fi ;;
+  destroy)
+    printf '%s\n' "$*" >> "$APPLY_LOG"
+    echo 'Error: the stand-in ends the run at the destroy' >&2; exit 1 ;;
   apply)
     printf '%s\n' "$*" >> "$APPLY_LOG"
     [ -n "${NO_SNAP_APPLY:-}" ] || : > "$SNAP_FILE"
@@ -226,6 +238,13 @@ cat > "$T/wr" <<'SH'
 #!/bin/bash
 printf '%s\n' "$*" >> "$UPLOAD_LOG"
 # Do not read the secrets file. An upload log must not gain a secret value.
+# CONF_COPY: keep the uploaded config, and end the run at this upload.
+if [ -n "${CONF_COPY:-}" ]; then
+  while [ $# -gt 1 ]; do
+    [ "$1" != --config ] || { cp "$2" "$CONF_COPY"; exit 1; }
+    shift
+  done
+fi
 exit 0
 SH
 chmod +x "$T/bin/curl" "$T/bin/terraform" "$T/wr"
@@ -305,6 +324,77 @@ unset TF_SHARED_FAIL
 export TF_SHARED_OUT='{"kv_namespace_id":{"value":"kv1"},"wp_admin_access_app_aud":{"value":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"wp_admin_access_team":{"value":"myteam"}}'
 refused_read "an audience with no hostname" 'hostname is missing or malformed'
 unset TF_SHARED_OUT
+ok "a failed read shows Terraform's own last lines (#5244)" "$(TF_SHARED_FAIL=1 "$SITE" update shop 2>&1 | grep -qF 'Error: Failed to load state' && echo 1 || echo 0)"
+
+# #5244: site.sh up and site update decide the Access settings by the RECORDED hostname. site.sh is run from a copy of the
+# tree whose deploy/wr is the upload stand-in (site.sh calls that file by its path).
+# deploy and deploy/wfp are real directories with links in them: lib.sh finds its root by physical path.
+UPROOT="$T/uproot"; mkdir -p "$UPROOT/deploy/wfp"
+for f in "$ROOT"/*; do [ "${f##*/}" = deploy ] || ln -s "$f" "$UPROOT/${f##*/}"; done
+for f in "$ROOT"/deploy/*; do case "${f##*/}" in wr|wfp|provision) ;; *) ln -s "$f" "$UPROOT/deploy/${f##*/}" ;; esac; done
+cp -R "$ROOT/deploy/provision" "$UPROOT/deploy/provision" # a copy: node gives the renderer its real path, and through a link it prints nothing
+for f in "$ROOT"/deploy/wfp/*; do ln -s "$f" "$UPROOT/deploy/wfp/${f##*/}"; done
+cp "$T/wr" "$UPROOT/deploy/wr"
+cp "$APP/build/opcache.zip" "$T/opcache.keep"; rm -f "$APP/build/opcache.zip"
+cp "$ROOT/runtime/opcache-check.py" "$APP/" # site.sh up checks the staged OPcache with it
+staged_zips() { # a primed staged build: site.sh up refuses an empty OPcache, and the stand-in build.sh leaves one
+  rm -f "$APP/build/opcache.zip"
+  python3 -I -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); [z.writestr("w/%d.bin" % i, "x") for i in range(600)]' "$APP/build/opcache.zip"
+}
+AUD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+gate_outputs() { # gate_outputs <covered hostname>
+  printf '{"kv_namespace_id":{"value":"kv1"},"wp_admin_access_app_aud":{"value":"%s"},"wp_admin_access_team":{"value":"myteam"},"wp_admin_access_hostname":{"value":"%s"}}' "$AUD" "$1"
+}
+CONF_SEEN="$T/seen.toml"
+has_gate() { [ -s "$CONF_SEEN" ] && grep -qxF "ACCESS_AUD = \"$AUD\"" "$CONF_SEEN" && grep -qxF 'ACCESS_TEAM = "myteam"' "$CONF_SEEN" && echo yes || { [ -s "$CONF_SEEN" ] && ! grep -q '^ACCESS_' "$CONF_SEEN" && echo no || echo unread; }; }
+seen() { # seen <up|update> <covered hostname>: yes, no or unread (nothing was uploaded), with this recorded host
+  rm -f "$CONF_SEEN"
+  if [ "$1" = up ]; then
+    staged_zips
+    OUT=$(TF_SHARED_OUT="$(gate_outputs "$2")" CONF_COPY="$CONF_SEEN" bash "$UPROOT/deploy/wfp/site.sh" up shop 2>&1)
+  else
+    OUT=$(TF_SHARED_OUT="$(gate_outputs "$2")" CONF_COPY="$CONF_SEEN" "$SITE" update shop 2>&1)
+  fi
+  printf '%s\n' "$OUT" > "$T/seen.out"
+  has_gate
+}
+OWN=wp-shop.example.com
+kv_probe() { python3 -I -c 'import json, sys; p = sys.argv[1]; s = json.load(open(p)); s["kv_probe"] = sys.argv[2] == "1"; json.dump(s, open(p, "w"))' "$STATE" "$1"; }
+kv_probe 1 # site.sh up waits for a test write to the site map
+for c in up update; do
+  got=$(TF_CD=1 TF_REC_HOST=$OWN seen "$c" "$OWN")
+  check "$c: the application covers the recorded host (not the computed one): the upload has the Access settings" "$got" yes
+  [ "$got" = yes ] || tail -15 "$T/seen.out" | sed 's/^/   /'
+  got=$(TF_CD=1 TF_REC_HOST=$OWN seen "$c" wp-shop.sub.workers.dev)
+  check "$c: the application covers the computed host (not the recorded one): the upload has none" "$got" no
+done
+
+# An audience with no team: the commands that render a user Worker stop with no write; down and remove go on.
+only='{"kv_namespace_id":{"value":"kv1"},"wp_admin_access_app_aud":{"value":"'$AUD'"}}'
+stops() { # stops <label> <command...>
+  local label=$1; shift
+  u0=$(lines "$UPLOAD_LOG"); a0=$(lines "$APPLY_LOG")
+  OUT=$(TF_SHARED_OUT="$only" "$@" 2>&1); RC=$?
+  check "$label: exit 2, nothing uploaded, nothing applied" "$RC:$(lines "$UPLOAD_LOG"):$(lines "$APPLY_LOG")" "2:$u0:$a0"
+  ok "$label: the message says how to repair it" "$(printf '%s\n' "$OUT" | grep -qF 'run deploy/wfp/up.sh again' && echo 1 || echo 0)"
+}
+stops "audience only, site.sh up" bash "$UPROOT/deploy/wfp/site.sh" up shop
+stops "audience only, site add" "$SITE" add newshop
+goes_on() { # goes_on <label> <command...>: it reaches the destroy
+  local label=$1; shift
+  a0=$(lines "$APPLY_LOG")
+  OUT=$(TF_SHARED_OUT="$only" "$@" 2>&1)
+  ok "$label: the Access values do not stop it, it reaches the destroy" "$(tail -n +$((a0 + 1)) "$APPLY_LOG" | grep -q '^destroy' && ! printf '%s\n' "$OUT" | grep -q 'access_gate_env' && echo 1 || { printf '%s\n' "$OUT" | tail -15 >&2; echo 0; })"
+}
+goes_on "audience only, site.sh down" bash "$UPROOT/deploy/wfp/site.sh" down shop
+goes_on "audience only, site remove" "$SITE" remove shop
+
+# A warning on Terraform's stderr does not break the read.
+rm -f "$CONF_SEEN"
+OUT=$(TF_SHARED_WARN=1 TF_SHARED_OUT="$(gate_outputs wp-shop.sub.workers.dev)" CONF_COPY="$CONF_SEEN" "$SITE" update shop 2>&1)
+check "a warning on stderr: the outputs are read, and the upload has the Access settings" "$(has_gate)" yes
+kv_probe 0
+cp "$T/opcache.keep" "$APP/build/opcache.zip"
 
 # 1. No recorded hash: upload once, and say so.
 u0=$(lines "$UPLOAD_LOG"); a0=$(lines "$APPLY_LOG")

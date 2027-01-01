@@ -927,9 +927,17 @@ print(json.dumps({k: os.environ.get("RU_"+k.upper(), "") for k in keys}))'
 # command stops. The answer can hold secret values: it is never exported or printed, and python reads it on stdin.
 unset SHARED_OUTPUTS # never taken from the environment
 shared_outputs_read() { # 0 kept; 2 the read failed or the answer is not a JSON object
-  local j
+  local j err rc=0
   unset SHARED_OUTPUTS
-  j=$(tfr shared output -json 2>/dev/null) || { echo "the shared Terraform outputs did not read (terraform output -json failed)" >&2; return 2; }
+  # Terraform's stderr is kept apart from the JSON: a warning must not break the read, and a failure shows its last lines.
+  err=$(mktemp "${TMPDIR:-/tmp}/shared-out.XXXXXX") || { echo "the shared Terraform outputs did not read (no temporary file)" >&2; return 2; }
+  j=$(tfr shared output -json 2>"$err") || rc=$?
+  if [ "$rc" != 0 ]; then
+    echo "the shared Terraform outputs did not read (terraform output -json failed):" >&2
+    tail -n 8 "$err" >&2
+    rm -f "$err"; return 2
+  fi
+  rm -f "$err"
   printf '%s' "$j" | python3 -I -c 'import json, sys
 sys.exit(0 if isinstance(json.load(sys.stdin), dict) else 1)' 2>/dev/null || { echo "the shared Terraform outputs did not read (the answer is not a JSON object)" >&2; return 2; }
   SHARED_OUTPUTS=$j
@@ -982,11 +990,16 @@ if not is_(host, r"\S+"):
 print(aud, team, host)'
 }
 
+# What to do after a refusal of the values.
+access_gate_repair() {
+  echo "set the Access values of the shared stack (access_team, tenant_hostname), run deploy/wfp/up.sh again to apply it, then repeat this command" >&2
+}
+
 # access_gate_check: the values are complete and well formed. For the start of add and update, before anything is made.
 access_gate_check() {
   [ -z "${ACCESS_AUD:-}" ] && [ -z "${ACCESS_TEAM:-}" ] || return 0
   [ -n "${SHARED_OUTPUTS:-}" ] || shared_outputs_read || return 2
-  access_gate_values > /dev/null || return 2
+  access_gate_values > /dev/null || { access_gate_repair; return 2; }
 }
 
 #   access_gate_env <hostname>
@@ -997,7 +1010,7 @@ access_gate_env() {
   if [ -n "${ACCESS_GATE_DERIVED:-}" ]; then unset ACCESS_AUD ACCESS_TEAM ACCESS_GATE_DERIVED; fi
   [ -z "${ACCESS_AUD:-}" ] && [ -z "${ACCESS_TEAM:-}" ] || return 0
   [ -n "${SHARED_OUTPUTS:-}" ] || shared_outputs_read || return 2
-  vals=$(access_gate_values) || return 2
+  vals=$(access_gate_values) || { access_gate_repair; return 2; }
   read -r aud team ahost <<< "$vals"
   [ "$aud" != - ] || return 0 # no audience: nothing to pass
   [ "$ahost" = "$host" ] || { log "site: the Access application covers $ahost, not $host: no Access token check for this site" >&2; return 0; }

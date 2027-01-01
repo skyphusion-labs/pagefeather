@@ -70,8 +70,9 @@ unset ACCESS_AUD ACCESS_TEAM ACCESS_GATE_DERIVED
 update_all upd alpha shop gamma >/dev/null
 ok "update --all, three sites (none, covered, none): only the covered one renders the two vars (got: $(tr '\n' ',' < "$T/seen"))" "$([ "$(tr '\n' ',' < "$T/seen")" = 'alpha 0,shop 2,gamma 0,' ] && echo 1 || echo 0)"
 
-# Both render paths call it before render_user.
-ok "site.sh up calls access_gate_env before render_user" "$(awk '/access_gate_env "\$HOST"/{a=NR} /render_user "\$s" "\$ORIGIN"/{r=NR} END{exit !(a && r && a < r)}' "$HERE/../site.sh" && echo 1 || echo 0)"
+# Both render paths call it before render_user. site.sh up calls it after up_recorded, so that it compares the recorded
+# hostname (config-hash-test.sh runs both paths and reads the uploaded config).
+ok "site.sh up calls access_gate_env after up_recorded and before render_user" "$(awk '/\|\| up_recorded$/{u=NR} /access_gate_env "\$HOST"/{a=NR} /render_user "\$s" "\$ORIGIN"/{r=NR} END{exit !(u && a && r && u < a && a < r)}' "$HERE/../site.sh" && echo 1 || echo 0)"
 ok "site update calls access_gate_env before render_user" "$(awk '/access_gate_env "/{a=NR} /render_user "\$s" "\$ORIGIN"/{r=NR} END{exit !(a && r && a < r)}' "$HERE/../site" && echo 1 || echo 0)"
 
 # access.tf: the outputs, the team precondition, the bypass validation, and the destinations (wp-login.php stays).

@@ -127,9 +127,19 @@ class H(http.server.BaseHTTPRequestHandler):
             f.write("%s %s\n" % (self.command, self.path))
         self.send(405, {"success": False})
 
+    # #5244: a state with "kv_probe": true takes the write and the delete of the probe key of kv_wait_writable (site.sh up).
+    def probe(self):
+        if st().get("kv_probe") and urllib.parse.urlsplit(self.path).path == "/storage/kv/namespaces/kv1/values/wfp-ready-probe":
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            self.send(200, {"success": True})
+            return True
+        return False
+
     # #1547: a state with "kv_delete": true takes the delete of a site map entry (the one write a test of
     # "site remove" of a site with no workspace needs); it is logged like any write and answers 200.
     def do_DELETE(self):
+        if self.probe():
+            return None
         s = st()
         p = urllib.parse.urlsplit(self.path).path
         if s.get("kv_delete") and p.startswith("/storage/kv/namespaces/kv1/values/"):
@@ -142,7 +152,11 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(200, {"success": True})
         return self.write()
 
-    do_PUT = do_POST = do_PATCH = write
+    def do_PUT(self):
+        if not self.probe():
+            self.write()
+
+    do_POST = do_PATCH = write
 
 
 s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
