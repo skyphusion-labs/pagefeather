@@ -213,8 +213,8 @@ const RENAMED = [
 ];
 const row = (r) => r.map((v) => v ?? '-').join(' ');
 
-test('build.sh runs the patch after the other driver patches', () => {
-	assert.equal(patches.at(-1), 'patch-alter-answers.py');
+test('build.sh runs the patch after patch-rename.py, whose pf_rename_name it calls', () => {
+	assert.ok(patches.includes('patch-rename.py') && patches.indexOf('patch-alter-answers.py') > patches.indexOf('patch-rename.py'), patches.join(' '));
 });
 
 test('the patch stops when its line is not there', () => {
@@ -366,6 +366,52 @@ for (const mode of ['list', 'plain', 'native']) {
 			assert.equal(a[2].map((r) => r[0]).join(' '), columns, actions);
 			assert.deepEqual(a[3], [['0']], actions);
 		}
+	});
+
+	// pagefeather#5273 review, and pagefeather#5278 (rowid).
+	test(`RENAME and CHANGE that would lose values or move a key are refused (${mode})`, { skip, timeout: 120000 }, async () => {
+		const base = 'CREATE TABLE t (a int PRIMARY KEY, b int, c int, d int';
+		const NAMED = /1235 .*to or from the name rowid/;
+		const REUSED = /1235 .*to the name of a dropped column/;
+		const BOTH = /1235 .*DROP of a column and DROP of a key/;
+		const USED = /3959 Check constraint '\w+' uses column 'b'/;
+		for (const [table, action, answer] of [
+			['CREATE TABLE t (a int PRIMARY KEY, rowid int)', 'RENAME COLUMN rowid TO z', NAMED],
+			['CREATE TABLE t (a int PRIMARY KEY, ROWID int)', 'CHANGE ROWID z int', NAMED],
+			[`${base})`, 'RENAME COLUMN b TO rowid', NAMED],
+			[`${base})`, 'CHANGE b RowId int', NAMED],
+			[`${base}, CONSTRAINT k CHECK (d > 0))`, 'DROP COLUMN d, RENAME COLUMN c TO d', REUSED],
+			[`${base}, CONSTRAINT f FOREIGN KEY (d) REFERENCES p (id))`, 'DROP COLUMN d, RENAME COLUMN c TO d', /1828 Cannot drop column 'd': needed in a foreign key constraint 'f'/],
+			[`${base}, CONSTRAINT uq UNIQUE (d))`, 'DROP CONSTRAINT uq, DROP COLUMN d, RENAME COLUMN b TO z', BOTH],
+			[`${base}, KEY k (d), KEY k2 (a))`, 'DROP INDEX k, DROP b, RENAME COLUMN c TO z, RENAME INDEX k2 TO k', BOTH],
+			[`${base}, KEY ch (b), CONSTRAINT ch CHECK (b > 0))`, 'DROP KEY ch, RENAME COLUMN b TO z', USED],
+			[`${base}, CONSTRAINT k CHECK (b > 0))`, 'CHANGE b z int', USED],
+		]) {
+			const o = await checked(mode, ['CREATE TABLE p (id int PRIMARY KEY)', 'INSERT INTO p VALUES (1)', 'CREATE TABLE u (a int)', table]);
+			const before = dump(o);
+			const a = await run(mode, o, [`ALTER TABLE t ${action}`]);
+			assert.match(String(a[0]), answer, action);
+			assert.deepEqual(dump(o), before, action);
+		}
+		const o = await checked(mode, ['CREATE TABLE p (id int PRIMARY KEY)', 'CREATE TABLE u (a int)', `${base}, KEY ch (b), CONSTRAINT ch CHECK (b > 0))`, 'INSERT INTO t VALUES (1, 2, 3, 4)']);
+		ok(await run(mode, o, ['ALTER TABLE t DROP KEY ch, ALTER CHECK ch NOT ENFORCED']));
+		ok(await run(mode, o, ['ALTER TABLE t ADD KEY ch (b)']));
+		ok(await run(mode, o, ['ALTER TABLE t DROP CHECK ch, ALTER INDEX ch VISIBLE']));
+		ok(await run(mode, o, ['ALTER TABLE t CHANGE b B bigint']));
+		const r = await run(mode, o, ['CREATE TABLE r (rowid int, x int)', 'INSERT INTO r VALUES (77, 1)', 'ALTER TABLE r CHANGE rowid rowid bigint', 'SELECT rowid, x FROM r']);
+		ok(r);
+		assert.deepEqual(r[3].map(row), ['77 1']);
+	});
+
+	// A meeting point: the inline key of pagefeather#5243 and RENAME COLUMN, and a copy that a stopped change left (#5245).
+	test(`RENAME COLUMN with an inline UNIQUE KEY, beside a leftover copy (${mode})`, { skip }, async () => {
+		const o = await checked(mode, PLAIN_TABLE);
+		o.d.exec('CREATE TABLE _wp_sqlite_tmp_t_0000000000001 (a int)');
+		ok(await run(mode, o, ['ALTER TABLE t RENAME COLUMN b TO z, ADD e int UNIQUE KEY']));
+		const a = await run(mode, o, ['SELECT a, z, c, d, e FROM t', "SELECT index_name, column_name FROM information_schema.statistics WHERE table_name = 't' ORDER BY 1"]);
+		ok(a);
+		assert.deepEqual(a[0].map(row), ['1 2 3 4 -']);
+		assert.deepEqual(a[1].map(row), ['PRIMARY a', 'e e', 'k z']);
 	});
 
 	test(`RENAME COLUMN of the column of a foreign key keeps the key (${mode})`, { skip }, async () => {
