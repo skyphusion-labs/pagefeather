@@ -91,45 +91,77 @@ destroy_workspace_hint() { # the command that removes the workspace after the re
   echo "(cd $TF && terraform workspace select default && terraform workspace delete -force $NAME)"
 }
 
+# c1_mysql_state: sets MYSQL_BOX_STATE to none, box or unreadable, once. A failed deploy can leave a MySQL box beside an
+# empty or a short main state, so this is read before any text that says what is left.
+MYSQL_BOX_STATE=""
+c1_mysql_state() {
+  local m="$ROOT/deploy/mysql" state rc=0
+  [ -z "$MYSQL_BOX_STATE" ] || return 0
+  MYSQL_BOX_STATE=none
+  [ -d "$m" ] || return 0
+  # Local state with no workspace folder for NAME holds no box, and needs no terraform init to say so.
+  if [ "${DEPLOY_STATE:-local}" != r2 ] && [ ! -f "$m/backend_override.tf" ] && [ ! -d "$m/terraform.tfstate.d/$NAME" ]; then
+    echo "destroy: no deploy/mysql state for $NAME in this clone. If this site has a MYSQL=vultr box, it is NOT removed by this run." >&2
+    return 0
+  fi
+  if ! site_state "$m" 2> "$W/mysql-state.err"; then
+    if grep -q '^no Terraform state for ' "$W/mysql-state.err"; then
+      echo "destroy: no deploy/mysql state for $NAME selected ($(tr '\n' ' ' < "$W/mysql-state.err")). If this site has a MYSQL=vultr box, it is NOT removed by this run." >&2
+    else
+      cat "$W/mysql-state.err" >&2
+      MYSQL_BOX_STATE=unreadable
+    fi
+    return 0
+  fi
+  state=$( cd "$m" && terraform workspace select "$NAME" >/dev/null && terraform state pull ) || { MYSQL_BOX_STATE=unreadable; return 0; }
+  [ -n "$state" ] || return 0
+  printf '%s' "$state" | python3 -I -c '
+import json, sys
+try:
+    s = json.load(sys.stdin)
+except ValueError:
+    sys.exit(2)
+sys.exit(3 if any(r.get("mode") == "managed" and r.get("instances") for r in s.get("resources", [])) else 0)
+' || rc=$?
+  case "$rc" in 0) ;; 3) MYSQL_BOX_STATE=box ;; *) MYSQL_BOX_STATE=unreadable ;; esac
+}
+
+c1_mysql_remove_command() { # the commands that remove the MySQL box of NAME
+  local m="$ROOT/deploy/mysql" vars="-var-file=sites/$NAME.tfvars"
+  [ -f "$m/sites/$NAME.tfvars" ] || vars="-var name=$NAME -var zone_id=<zone id> -var hostname=<database host name>"
+  echo "(cd $m && terraform workspace select $NAME && terraform destroy $vars && terraform workspace select default && terraform workspace delete $NAME)"
+}
+
 destroy_state_list() { # what the state holds, for a message that stops the run
   local t n addr acct rows=""
+  c1_mysql_state
   while read -r t n addr acct; do
     # A random_password is only in the state: there is nothing to delete by hand for it.
     [ -n "$t" ] && [ "$t" != random_password ] || continue
     if [ "$n" = - ]; then rows+="  $addr"$'\n'; else rows+="  $addr ($n)"$'\n'; fi
   done <<< "$ST_RESOURCES"
+  case "$MYSQL_BOX_STATE" in
+    box) echo "destroy: the MySQL box $NAME-mysql is still in the deploy/mysql state. Remove it, with VULTR_API_KEY and CLOUDFLARE_API_TOKEN set: $(c1_mysql_remove_command)" >&2 ;;
+    unreadable) echo "destroy: the deploy/mysql state of $NAME cannot be read, so a MySQL box $NAME-mysql can be left. Check it before you remove any state." >&2 ;;
+  esac
   if [ -z "$rows" ]; then
-    echo "destroy: the state lists nothing to delete by hand. If the account has no Worker $NAME and no bucket $NAME-db or $NAME-media, delete the workspace: $(destroy_workspace_hint)" >&2
+    if [ "$MYSQL_BOX_STATE" = none ]; then
+      echo "destroy: the state lists nothing to delete by hand. If the account has no Worker $NAME and no bucket $NAME-db or $NAME-media, delete the workspace: $(destroy_workspace_hint)" >&2
+    fi
     return 0
   fi
   printf 'destroy: the state still lists:\n%s' "$rows" >&2
-  echo "destroy: to finish the deploy, run deploy.sh again with the same NAME, then run destroy.sh. Or delete these by hand, then delete the workspace: $(destroy_workspace_hint)" >&2
+  if [ "$MYSQL_BOX_STATE" = none ]; then
+    echo "destroy: to finish the deploy, run deploy.sh again with the same NAME, then run destroy.sh. Or delete these by hand, then delete the workspace: $(destroy_workspace_hint)" >&2
+  else
+    echo "destroy: to finish the deploy, run deploy.sh again with the same NAME, then run destroy.sh. Or delete these by hand." >&2
+  fi
 }
 
 c1_bucket_state() { # c1_bucket_state <bucket>: gone | the HTTP code (an unreadable answer is never gone)
   local code
   code=$(cf_curl -s -o /dev/null -w '%{http_code}' -m 30 "$CF_API/accounts/$ACCOUNT_ID/r2/buckets/$1" || echo 000)
   gone_http_state "$code"
-}
-
-# c1_mysql_box: 0 when deploy/mysql holds a state for NAME with a resource in it, or one that cannot be read.
-c1_mysql_box() {
-  local m="$ROOT/deploy/mysql" state
-  [ -d "$m" ] || return 1
-  if ! site_state "$m" 2> "$W/mysql-state.err"; then
-    echo "destroy: no deploy/mysql state for $NAME selected ($(tr '\n' ' ' < "$W/mysql-state.err")). If this site has a MYSQL=vultr box, it is NOT removed by this run." >&2
-    return 1
-  fi
-  state=$( cd "$m" && terraform workspace select "$NAME" >/dev/null && terraform state pull ) || return 0
-  [ -n "$state" ] || return 1
-  printf '%s' "$state" | python3 -I -c '
-import json, sys
-try:
-    s = json.load(sys.stdin)
-except ValueError:
-    sys.exit(0)
-sys.exit(0 if any(r.get("mode") == "managed" and r.get("instances") for r in s.get("resources", [])) else 1)
-'
 }
 
 c1_partial_destroy() {
@@ -145,8 +177,13 @@ c1_partial_destroy() {
       *) other="$other $t" ;;
     esac
   done <<< "$ST_RESOURCES"
-  if c1_mysql_box; then
-    echo "destroy: deploy/mysql has a state for $NAME: the MySQL box $NAME-mysql belongs to this site, so it is not a failed c1 deploy. Nothing was deleted." >&2
+  c1_mysql_state
+  if [ "$MYSQL_BOX_STATE" != none ]; then
+    if [ "$MYSQL_BOX_STATE" = box ]; then
+      echo "destroy: deploy/mysql has a state for $NAME: the MySQL box $NAME-mysql belongs to this site, so it is not a failed c1 deploy. Nothing was deleted." >&2
+    else
+      echo "destroy: the deploy/mysql state of $NAME cannot be read: nothing was deleted." >&2
+    fi
     destroy_state_list
     return 1
   fi

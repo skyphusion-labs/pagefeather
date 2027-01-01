@@ -21,6 +21,7 @@
 #   O both bucket creates failed (passwords only, variant c1): removed. P: the refusal list leaves out passwords
 #   Q an empty workspace: says that the state is empty. R: an empty media_bucket output with a media bucket: not the full path
 #   S destroy works, a bucket still there: the message gives the workspace command; the rerun gives it too
+#   T an empty main state and a MySQL box: the box and its command are named, no workspace command. U: the same, not readable
 #   MUTANT the new branch removed: A goes red (the buckets stay and it exits 1)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -46,7 +47,7 @@ case "$PWD" in */deploy/mysql)
   case "$1 ${2:-}" in
     "init "*) exit 0 ;;
     "workspace select") [ -n "${MYSQL_STATE_FILE:-}" ]; exit ;;
-    "state pull") cat "$MYSQL_STATE_FILE"; exit 0 ;;
+    "state pull") cat "$MYSQL_STATE_FILE"; exit ;;
   esac
   echo "stand-in terraform (mysql): $* is not expected" >&2; exit 9 ;;
 esac
@@ -121,7 +122,9 @@ json.dump({"version": 4, "resources": res, "outputs": {k: {"value": v} for k, v 
 PY
 }
 run() { # run <tree> <name>: OUT, RC, and the terraform log
-  : > "$TF_LOG"; set +e
+  : > "$TF_LOG"; rm -rf "${1:?}/deploy/mysql/terraform.tfstate.d"
+  [ -z "${MYSQL_STATE_FILE:-}" ] || mkdir -p "$1/deploy/mysql/terraform.tfstate.d/$2" # Terraform keeps a local workspace here
+  set +e
   OUT=$(cd "$1" && NAME=$2 STATE_FILE="$T/state/$2.json" "$1/deploy/destroy.sh" 2>&1); RC=$?
   set -e
 }
@@ -198,7 +201,7 @@ check "M: one media bucket and no c1 sign: refused, zero destroy (rc $RC)" "$RC:
 mkstate "$T/state/site-n.json" site-n "$BK:site-n-db" partial
 mkstate "$T/state/site-n-box.json" site-n vultr_instance:site-n-mysql
 MYSQL_STATE_FILE="$T/state/site-n-box.json" run "$T/ok" site-n
-check "N: deploy/mysql has a state for the name: refused, the box named, zero destroy (rc $RC)" "$RC:$(destroys):$(printf '%s' "$OUT" | grep -c 'the MySQL box site-n-mysql')" "1:0:1"
+check "N: deploy/mysql has a state for the name: refused, the box named, zero destroy (rc $RC)" "$RC:$(destroys):$(printf '%s' "$OUT" | grep -c "the MySQL box site-n-mysql belongs")" "1:0:1"
 
 # shellcheck disable=SC2086
 mkstate "$T/state/site-o.json" site-o random_password: never:cloudflare_r2_bucket $NEVER partial
@@ -229,6 +232,18 @@ check "S: destroy works, the bucket stays: the workspace command is given (rc $R
 run "$T/ok" site-s
 check "S: ...the rerun on the emptied state gives it too (rc $RC)" "$RC:$(printf '%s' "$OUT" | grep -c 'nothing to delete by hand.*workspace delete -force site-s')" "1:1"
 rm -f "$T/api/site-s-db"
+
+mkstate "$T/state/site-t-box.json" site-t vultr_instance:site-t-mysql
+: > "$T/state/site-t.json"
+MYSQL_STATE_FILE="$T/state/site-t-box.json" run "$T/ok" site-t
+check "T: an empty main state and a box: the box and its remove command are named (rc $RC)" "$RC:$(destroys):$(printf '%s' "$OUT" | grep -c 'MySQL box site-t-mysql.*deploy/mysql.*terraform destroy')" "1:0:1"
+check "T: ...no workspace command for the main state, and no word that nothing is left" "$(printf '%s' "$OUT" | grep -c 'workspace delete -force'):$(printf '%s' "$OUT" | grep -c 'nothing to delete by hand')" "0:0"
+
+for u in "$T/state/no-such-file" "$T/state/site-t.bad"; do
+  echo 'not json' > "$T/state/site-t.bad"
+  MYSQL_STATE_FILE="$u" run "$T/ok" site-t
+  check "U: a deploy/mysql state that cannot be read ($(basename "$u")): said, and nothing else claimed (rc $RC)" "$RC:$(destroys):$(printf '%s' "$OUT" | grep -c 'cannot be read, so a MySQL box site-t-mysql'):$(printf '%s' "$OUT" | grep -c 'workspace delete -force'):$(printf '%s' "$OUT" | grep -c 'nothing to delete by hand')" "1:0:1:0:0"
+done
 
 # MUTANT: the new branch removed. A must go red: exit 1, the buckets stay.
 mk_tree "$T/mut" "$DESTROY"
