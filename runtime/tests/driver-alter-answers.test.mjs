@@ -1,7 +1,7 @@
 // node --test runtime/tests/driver-alter-answers.test.mjs  (pagefeather#5188; needs the driver checkout build.sh fetches)
 // A copy of the pinned driver gets every driver patch that build.sh applies, in that order. driver-rebuild-list.php runs
 // the statements on D1_PDO; this process answers each message with index/php-message.mjs on node:sqlite, with rebuilds
-// as one list and one statement at a time. The expected answers are those of MySQL 8.4.
+// as one list and one statement at a time. The expected answers are those of MySQL 8.4, except 1235: a limit of the driver.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -125,6 +125,8 @@ const REFUSED = [
 	['DROP b, MODIFY B bigint', NO_COLUMN('B')],
 	['RENAME COLUMN b TO c, MODIFY b int', NO_COLUMN('b')],
 	['MODIFY b bigint, RENAME COLUMN b TO c', NO_COLUMN('b')],
+	// A column name with a table name.
+	...['MODIFY t.b bigint', 'CHANGE t.b b2 int', 'DROP t.b', 'ALTER COLUMN t.b SET DEFAULT 1', 'RENAME COLUMN t.b TO z', 'MODIFY .b int', 'ADD c int, MODIFY wp.t.b bigint'].map((a) => [a, /1064 You have an error in your SQL syntax/]),
 	// All names before SET INVISIBLE.
 	['ALTER b SET INVISIBLE, MODIFY nope int', NO_COLUMN('nope')],
 	['ADD c int, ALTER nope SET VISIBLE', NO_COLUMN('nope')],
@@ -159,6 +161,9 @@ for (const mode of ['list', 'plain']) {
 		assert.equal(whole, "SQLSTATE[42S22]: Column not found: 1054 Unknown column 'nope' in 't'");
 		const [gone] = await run(mode, o, ['ALTER TABLE nothing DROP PARTITION p0']);
 		assert.match(String(gone), /nothing.*doesn't exist/);
+		const [, qualified] = await run(mode, o, ['USE information_schema', 'ALTER TABLE wp.t DROP PARTITION p0']);
+		assert.match(String(qualified), NO_PARTITION);
+		assert.deepEqual(dump(o), before);
 	});
 
 	test(`ANALYZE, CHECK, OPTIMIZE and REPAIR PARTITION answer rows, as MySQL (${mode})`, { skip }, async () => {
@@ -190,6 +195,35 @@ for (const mode of ['list', 'plain']) {
 		assert.deepEqual([a[1], a[3], a[5]], [[["it's"]], [['']], [['moved']]]);
 	});
 
+	test(`DROP FOREIGN KEY keeps the column that has the name of the key (${mode})`, { skip }, async () => {
+		for (const [key, action, type, nullable] of [
+			['pid', 'DROP FOREIGN KEY pid', 'int', ''],
+			['pid', 'DROP FOREIGN KEY pid, MODIFY pid bigint', 'bigint', ''],
+			['pid', 'DROP FOREIGN KEY pid', 'int', 'NOT NULL'],
+			['fk_pid', 'DROP FOREIGN KEY fk_pid', 'int', ''],
+		]) {
+			const a = await run(mode, openObject(mode === 'plain'), [
+				'CREATE TABLE p (id int PRIMARY KEY)',
+				`CREATE TABLE c (id int PRIMARY KEY, pid int ${nullable}, KEY pid (pid), CONSTRAINT ${key} FOREIGN KEY (pid) REFERENCES p (id))`,
+				'INSERT INTO p VALUES (1)',
+				'INSERT INTO c VALUES (1, 1)',
+				`ALTER TABLE c ${action}`,
+				'SELECT pid FROM c',
+				"SELECT column_type FROM information_schema.columns WHERE table_name = 'c' AND column_name = 'pid'",
+				'INSERT INTO c VALUES (2, 7)',
+			]);
+			ok(a);
+			assert.deepEqual([a[5], a[6]], [[['1']], [[type]]], action);
+		}
+	});
+
+	test(`a long table comment is cut in a mode that is not strict (${mode})`, { skip }, async () => {
+		const o = await seeded(mode);
+		const a = await run(mode, o, ["SET sql_mode=''", `ALTER TABLE t COMMENT='${'\u00e9'.repeat(2049)}'`, COMMENT('t')]);
+		ok(a);
+		assert.deepEqual(a[2], [['\u00e9'.repeat(2048)]]);
+	});
+
 	test(`the actions that change no row and no answer stay ok, and MODIFY of a real column works (${mode})`, { skip }, async () => {
 		const o = await seeded(mode);
 		ok(await run(mode, o, [
@@ -205,7 +239,6 @@ for (const mode of ['list', 'plain']) {
 			'ALTER TABLE t MODIFY iv int INVISIBLE',
 			'ALTER TABLE t CHANGE iv iv int INVISIBLE',
 			`ALTER TABLE t COMMENT='${'\u00e9'.repeat(2048)}'`,
-			'ALTER TABLE t MODIFY t.b bigint',
 			'ALTER TABLE t MODIFY B bigint',
 			'ALTER TABLE t CHANGE b b2 bigint',
 			'CREATE TABLE w (id int NOT NULL AUTO_INCREMENT /*!80023 INVISIBLE */, x int, PRIMARY KEY (id))',
