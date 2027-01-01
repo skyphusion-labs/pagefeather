@@ -177,6 +177,8 @@ python3 php/patch-column-keys.py "$wp/wp-content/plugins/sqlite-database-integra
 # pagefeather#5188: the ALTER TABLE actions that answered ok and did nothing. It runs after patch-rename.py, whose
 # pf_rename_name it calls.
 python3 php/patch-alter-answers.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# pagefeather#5245: what a failed table change leaves behind without the statement list. After the other patches.
+python3 php/patch-leftover-copies.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 fi
 cp php/wp-config.php "$wp/"
 
