@@ -3073,7 +3073,8 @@ test('#5242 list: a database that does not turn keys off: no failure is recorded
 		[['INSERT INTO w VALUES (1)'], [NO_CHECKS, 'TRUNCATE TABLE p'], 'ok'],
 		[['INSERT INTO a VALUES (1)'], [NO_CHECKS, 'TRUNCATE TABLE p'], 'no'],
 		[['INSERT INTO a VALUES (1)'], ['ALTER TABLE p MODIFY n bigint'], 'rebuild'],
-		[[SELF, SELF_ROWS], [NO_CHECKS, 'TRUNCATE TABLE s'], 'self'],
+		// With an action: SQLite empties the table with the keys on too.
+		[[`${SELF.slice(0, -1)} ON DELETE CASCADE)`, SELF_ROWS], [NO_CHECKS, 'TRUNCATE TABLE s'], 'self'],
 	]) {
 		const o = await needed('list', [...TWO_CHILDREN, ...rows]);
 		const { state } = armed(o);
