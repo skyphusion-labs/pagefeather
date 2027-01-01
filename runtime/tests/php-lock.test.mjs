@@ -1294,6 +1294,7 @@ test('#4902 the lost-write rollback calls the cleanup before its first wait', ()
 	// #5194: the rollback can wait, and only it. A run that was ended in that wait stops before the cleanup is called.
 	const check = body.indexOf('if (runEpochAtStart !== workerState.runEpoch) throw new RunEnded();');
 	assert.ok(check > 0 && check < call);
+	assert.ok(body.indexOf('await rb') < check);
 	assert.deepEqual(body.slice(0, call).match(/\bawait [\w.]+/g), ['await rb']);
 });
 
