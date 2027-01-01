@@ -609,31 +609,53 @@ for (const mode of ['list', 'plain']) {
 		assert.match(a[12], DUPLICATE);
 	});
 
-	test(`a key with a column of the same ALTER TABLE, in either order (${mode})`, { skip }, async () => {
+	test(`a key with a column of the same ALTER TABLE, the column first (${mode})`, { skip }, async () => {
 		for (const change of [
 			'ALTER TABLE c ADD COLUMN n int, ADD KEY k (N)',
-			'ALTER TABLE c ADD KEY k (N), ADD COLUMN n int',
-			'ALTER TABLE c ADD KEY k (n), ADD COLUMN n int',
 			'ALTER TABLE c ADD (n int, KEY k (N))',
-			'ALTER TABLE c ADD KEY k (N), ADD (n int)',
-			'ALTER TABLE c ADD UNIQUE KEY k (N), ADD COLUMN n int',
+			'ALTER TABLE c ADD COLUMN n int, ADD UNIQUE KEY k (N)',
 		]) {
 			const a = await run(mode, ['CREATE TABLE c (id int NOT NULL PRIMARY KEY)', change, ...KEYS_OF('c'), 'ALTER TABLE c ADD COLUMN z int']);
 			ok(a);
 			assert.deepEqual(parts(a[2]), ['k 1 n', 'PRIMARY 1 id'], change);
 		}
-		const a = await run(mode, ['CREATE TABLE c (id int NOT NULL)', 'ALTER TABLE c ADD PRIMARY KEY (ID, N), ADD COLUMN n int NOT NULL DEFAULT 0', ...KEYS_OF('c')]);
+		let a = await run(mode, ['CREATE TABLE c (id int NOT NULL)', 'ALTER TABLE c ADD COLUMN n int NOT NULL DEFAULT 0, ADD PRIMARY KEY (ID, N)', ...KEYS_OF('c')]);
 		ok(a);
 		assert.deepEqual(parts(a[2]), ['PRIMARY 1 id', 'PRIMARY 2 n']);
-		// A key before the column that it names, next to a key for a column that is there: the default names of MySQL.
-		const b = await run(mode, ['CREATE TABLE c (id int NOT NULL)', 'ALTER TABLE c ADD KEY (N), ADD KEY (ID), ADD COLUMN n int', ...KEYS_OF('c')]);
-		assert.deepEqual(parts(b[2]), ['id 1 id', 'n 1 n']);
+		// The names of MySQL 8.4 for the same statement.
+		a = await run(mode, ['CREATE TABLE c (id int NOT NULL PRIMARY KEY, v int)', 'ALTER TABLE c ADD COLUMN n int UNIQUE, ADD KEY (N), ADD UNIQUE (V), ADD KEY k (N)', 'SHOW CREATE TABLE c']);
+		ok(a);
+		for (const key of ['UNIQUE KEY `n` (`n`)', 'UNIQUE KEY `v` (`v`)', 'KEY `n_2` (`n`)', 'KEY `k` (`n`)']) {
+			assert.ok(a[2][0][1].includes(key), key + ' in ' + a[2][0][1]);
+		}
+	});
+
+	test(`a key written before its new column is refused and changes nothing (${mode})`, { skip }, async () => {
+		for (const change of [
+			'ALTER TABLE c ADD KEY k (n), ADD COLUMN n int',
+			'ALTER TABLE c ADD KEY k (N), ADD COLUMN n int',
+			'ALTER TABLE c ADD UNIQUE KEY k (N), ADD (n int)',
+			'ALTER TABLE c ADD PRIMARY KEY (ID, N), ADD COLUMN n int',
+			'ALTER TABLE c ADD KEY (N), ADD KEY (ID), ADD COLUMN n int',
+			'ALTER TABLE c ADD KEY k (n, zz), ADD COLUMN n int',
+			'ALTER TABLE c ADD KEY id (id, n), ADD COLUMN n int, ADD UNIQUE KEY (id)',
+		]) {
+			const o = openObject(mode === 'plain');
+			ok(await run(mode, ['CREATE TABLE c (id int NOT NULL)', 'INSERT INTO c VALUES (1)'], 'patched', o));
+			const before = dump(o);
+			assert.match((await run(mode, [change], 'patched', o))[0], /1072 Key column/, change);
+			assert.deepEqual(dump(o), before, change);
+			ok(await run(mode, ['ALTER TABLE c ADD COLUMN n int', 'INSERT INTO c VALUES (2, 2)'], 'patched', o));
+		}
 	});
 
 	test(`one column two times in one key, in two letter cases (${mode})`, { skip }, async () => {
 		for (const [create, name] of [['CREATE TABLE d (a int, KEY k (a, A))', 'A'], ['CREATE TABLE d (a int, KEY k (A, a))', 'a']]) {
 			assert.match((await run(mode, [create]))[0], new RegExp(`1060 Duplicate column name '${name}'`), create);
 		}
+		// The key parts are checked in order, as on MySQL 8.4.
+		assert.match((await run(mode, ['CREATE TABLE d (a int, KEY k (zz, a, A))']))[0], /1072 Key column 'zz'/);
+		assert.match((await run(mode, ['CREATE TABLE d (a int, KEY k (a, A, zz))']))[0], /1060 Duplicate column name 'A'/);
 		const a = await run(mode, ['CREATE TABLE d (a int)', 'ALTER TABLE d ADD UNIQUE KEY k (a, A)', ...KEYS_OF('d')]);
 		assert.match(a[1], /1060 Duplicate column name 'A'/);
 		assert.deepEqual(a[2], []);
@@ -691,7 +713,7 @@ test('the foreign key row check reads the column when the letter case differs (p
 test('a key of a temporary table finds its column in any letter case, on native PDO', { skip }, async () => {
 	const a = await run('native', [
 		'CREATE TABLE t (other int)', 'CREATE TEMPORARY TABLE t (id int NOT NULL, UserId int, n int, PRIMARY KEY (ID), KEY (userid), UNIQUE KEY u (USERID))',
-		'CREATE INDEX c ON t (N)', 'ALTER TABLE t ADD KEY k (m), ADD COLUMN M int', 'SHOW CREATE TABLE t', 'INSERT INTO t (id, UserId) VALUES (1, 5)',
+		'CREATE INDEX c ON t (N)', 'ALTER TABLE t ADD COLUMN M int, ADD KEY k (m)', 'SHOW CREATE TABLE t', 'INSERT INTO t (id, UserId) VALUES (1, 5)',
 		'INSERT INTO t (id, UserId) VALUES (2, 5)',
 	]);
 	ok(a.slice(0, 6));

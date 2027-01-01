@@ -548,6 +548,10 @@ Pagefeather holds the old `active_plugins` value until a request is kept. It put
 - **An SQL error that Pagefeather does not know** (measured: malformed JSON, integer overflow, a wrong number of values) also keeps the site closed.
 - **A trigger with `RAISE(ROLLBACK)`** ends the whole restore. The held values stay, and every request answers HTTP 500 until the trigger is gone. Pagefeather has no command that removes the trigger while the site is closed: each operator command runs the same recovery first. Do not add such a trigger to the options table. (Measured in local workerd. The SQL tools of the Cloudflare dashboard were not tested.)
 
+### In one `ALTER TABLE`, write a new column before a key that uses it (#5302)
+
+On the built-in database, D1 and Bunny Database, a key that uses a column that the same `ALTER TABLE` adds must come after that column, else the statement answers 1072. MySQL accepts both orders.
+
 ## Turnstile does not check the UCP checkout route (#5061)
 
 Turnstile, when it is on, checks two WooCommerce checkouts: the classic checkout form and the Store API checkout. WooCommerce 11.4.2 also has UCP (Universal Commerce Protocol), a checkout for AI agents, under `wc/ucp/v1`. Turnstile does not check that route.
