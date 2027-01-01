@@ -559,3 +559,32 @@ test('a temporary table hides the permanent one, on native PDO', { skip }, async
 	assert.match(a[4][0][1], /`z` bigint[^]*COMMENT='temporary'/);
 	assert.match(a[6][0][1], /`a` int[^]*COMMENT='permanent'/);
 });
+
+// pagefeather#5282: the driver made a plain column for a generated one, and it read NULL.
+const GENERATED = [
+	'CREATE TABLE g (a int, b int GENERATED ALWAYS AS (a + 1) VIRTUAL)',
+	'CREATE TABLE g (a int, b int GENERATED ALWAYS AS (a + 1) STORED)',
+	'CREATE TABLE g (a int, b int AS (a + 1))',
+	'CREATE TABLE IF NOT EXISTS g (a int, b int AS (a + 1) STORED)',
+	'ALTER TABLE t ADD c int AS (a + 1) VIRTUAL',
+	'ALTER TABLE t ADD COLUMN c int GENERATED ALWAYS AS (a + 1) STORED',
+	'ALTER TABLE t ADD (c int, d int AS (a))',
+	'ALTER TABLE t ADD c int, ADD d int AS (a)',
+	'ALTER TABLE t MODIFY b int AS (a + 1)',
+	'ALTER TABLE t CHANGE b c int GENERATED ALWAYS AS (a) VIRTUAL',
+];
+for (const mode of ['list', 'plain', 'native']) {
+	test(`#5282 ${mode}: a generated column is refused and nothing is written`, { skip, timeout: 120000 }, async () => {
+		const o = openObject(mode === 'plain');
+		// Native PDO keeps its database in the PHP process, so the setup and the statements are one run.
+		const statements = [...SEED, ...GENERATED, 'CREATE TABLE IF NOT EXISTS t (a int, b int AS (a))', COLUMNS, 'SELECT a, b FROM t ORDER BY a',
+			"SELECT table_name FROM information_schema.tables WHERE table_name IN ('g', 't', 'u') ORDER BY table_name"];
+		const a = (await run(mode, o, statements)).slice(SEED.length);
+		GENERATED.forEach((sql, i) => assert.match(String(a[i]), /1235 This version of MySQL doesn't yet support 'generated columns'/, sql));
+		const [stays, columns, rows, tables] = a.slice(GENERATED.length);
+		ok([stays]);
+		assert.deepEqual(columns.map((r) => r[0]), ['a', 'b']);
+		assert.deepEqual(rows.map((r) => r.map(Number)), [[1, 2], [3, 4]]);
+		assert.deepEqual(tables.map((r) => r[0]), ['t', 'u']);
+	});
+}
