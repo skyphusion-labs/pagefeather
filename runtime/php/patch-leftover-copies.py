@@ -30,7 +30,8 @@ METHODS = r"""
 	/** Drops a copy that new reads show to be empty beside its table. A failure changes nothing for the caller. */
 	private function pf_drop_copy( string $copy, string $table ): void {
 		try {
-			if ( ! $this->pf_table_there( $table ) ) {
+			// A failure after the RENAME leaves no copy.
+			if ( ! $this->pf_table_there( $table ) || ! $this->pf_table_there( $copy ) ) {
 				return;
 			}
 			$quoted = $this->quote_sqlite_identifier( $copy );

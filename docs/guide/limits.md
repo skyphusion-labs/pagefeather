@@ -738,18 +738,26 @@ On D1, Bunny Database and Deno a table change is several statements. It copies t
 - When the table is gone, the copy stays, also when it is empty.
 - A failed or stopped change can also leave Pagefeather's record of the table wrong. To remove the copy does not repair the record.
 
-**The record of a table after a failed change.** Pagefeather keeps a record of each table's columns and keys, and writes it before it changes the table. When the change fails or stops, the record can describe a change that did not happen. Then an `INSERT` without a column list, and a later `ALTER TABLE`, can fail, for example with `no such column`. Repair it before any other change of the table, because each further failed change adds to the record. Run these statements as queries in WordPress (`$wpdb->query()`). In them, `t` is the table.
+**The record of a table after a failed change.** Pagefeather keeps a record of each table's columns and keys, and writes it before it changes the table. When the change fails or stops, the record can describe a change that did not happen. Then an `INSERT` without a column list, and a later `ALTER TABLE`, can fail, for example with `no such column`. Repair it before any other change of the table, because each further failed change adds to the record. In the statements below, `t` is the table.
 
-- After a failed or stopped `ADD COLUMN w`: run `ALTER TABLE t DROP COLUMN w`, then add the column again. When the same statement changed other columns or keys, undo each part in one statement, for example `ALTER TABLE t DROP COLUMN w, MODIFY n int`.
-- After a failed or stopped `DROP COLUMN n`: the table still has `n` and the record does not. The next change of the table drops `n` with its values. If you need the values, export them with the SQL console of the database first.
-- After a refused rename of `t` to `new`: the record has the name `new`. Run `ALTER TABLE new RENAME TO t`. It answers that `new` does not exist, and the record has the name `t` again. Do not run `DROP TABLE new`: it removes the record, and `t` stays without one.
+First make a backup (see below). Then compare the real columns with the record: run `SELECT name FROM pragma_table_info('t');` in the SQL console of the database, and `SHOW COLUMNS FROM t` in WordPress (`$wpdb->get_results()`). When both lists have the same names, do not add or drop a column. Run the `ALTER TABLE` statements below as queries in WordPress (`$wpdb->query()`).
 
-WordPress cannot read, change or drop a copy. Use the SQL console of the database itself. On D1, put the statements in a file and run `npx wrangler d1 execute <database> --remote --file=steps.sql`. Make a backup before you change anything (D1: `npx wrangler d1 export <database> --remote --output=backup.sql`).
+- **A column is only in the record** (a failed or stopped `ADD COLUMN w`): run `ALTER TABLE t DROP COLUMN w`, then add the column again. Never drop a column that the real table has: its values are deleted.
+- **A column is only in the real table** (a failed or stopped `DROP COLUMN n`): this cannot be undone in the record. `ADD COLUMN n` makes an empty `n` and deletes the values. Each later change of the table, also a repair, removes `n`. So export its values first, with `SELECT` in the SQL console.
+- **One statement changed more:** export the values of each dropped column first. Then undo the other parts in one statement, for example `ALTER TABLE t DROP COLUMN w, MODIFY m int`. Then add a dropped column again and put its values back from the export.
+- **A failed or stopped `MODIFY` or `CHANGE` that keeps the name** leaves both lists the same, and the record has the new type. The next change of the table applies it. To undo it, run `ALTER TABLE t MODIFY m int`, with the old definition.
+- **A refused rename of `t` to `new`:** the record has the name `new`. Run `ALTER TABLE new RENAME TO t`. It answers that `new` does not exist, and the record has the name `t` again. Do not run `DROP TABLE new`: it removes the record, and `t` stays without one.
+
+WordPress cannot read, change or drop a copy. Use the SQL console of the database itself. On D1, that is the console in the dashboard, or `npx wrangler d1 execute <database> --remote --command="..."`. Do not read with `--file`: it shows no rows of a `SELECT`. Make a backup before you change anything (D1: `npx wrangler d1 export <database> --remote --output=backup.sql`).
+
+A copy can belong to a change that runs now. Use these steps only for a copy that is more than one hour old, or when nothing changes tables. The first 8 of the 13 characters at the end of a copy's name are the time it was made, in seconds, in hex.
+
+A stopped rename that changes only the case of a name (`foo` to `Foo`) leaves `_wp_sqlite_tmp_<13 characters>`, with no table name in it. Step 1 does not list it. It is the table itself: find its name with `SHOW TABLES` in WordPress, and rename it as in step 3.
 
 1. List the copies, the table of each one, and whether that table is there (1) or gone (0):
 
 ```sql
-SELECT name, substr(name, 16, length(name) - 29) AS of_table, EXISTS (SELECT 1 FROM sqlite_master t WHERE t.type = 'table' AND t.name = substr(c.name, 16, length(c.name) - 29) COLLATE NOCASE) AS table_is_there FROM sqlite_master c WHERE type = 'table' AND substr(name, 1, 15) = '_wp_sqlite_tmp_';
+SELECT name, substr(name, 16, length(name) - 29) AS of_table, EXISTS (SELECT 1 FROM sqlite_master t WHERE t.type = 'table' AND t.name = substr(c.name, 16, length(c.name) - 29) COLLATE NOCASE) AS table_is_there FROM sqlite_master c WHERE type = 'table' AND substr(name, 1, 15) = '_wp_sqlite_tmp_' AND length(name) > 29;
 ```
 
 2. Look at the rows of the copy before you decide. Replace `COPY_NAME` with a name from step 1:

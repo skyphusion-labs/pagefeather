@@ -2658,10 +2658,28 @@ for (const mode of ['plain', 'd1']) {
 		o = await stopped('ALTER TABLE t ADD COLUMN w int, MODIFY n int NOT NULL');
 		await works(o, ['ALTER TABLE t DROP COLUMN w, MODIFY n int', 'ALTER TABLE t ADD COLUMN w int', 'INSERT INTO t VALUES (3, 3, 3)']);
 		o.close();
-		o = await stopped('ALTER TABLE t DROP COLUMN n', /^DROP TABLE [`"]t[`"]/);
-		assert.deepEqual([columns(o, 't'), listed(o, 't')], [['id', 'n'], ['id']]);
-		await works(o, ['ALTER TABLE t ADD COLUMN z int']);
-		assert.deepEqual(columns(o, 't'), ['id', 'z']);
+		// The comparison of limits.md: the real columns against the record.
+		const compare = /`(SELECT name FROM pragma_table_info\('t'\);)`/.exec(readFileSync(here('../../docs/guide/limits.md'), 'utf8'))[1];
+		const real = (db) => db.d.prepare(compare).all().map((r) => r.name);
+		// A duplicate ADD COLUMN: both lists are the same, so there is no step, and the values stay.
+		o = await needed(mode, SET);
+		o.d.exec('UPDATE t SET n = 7');
+		assert.notEqual(await plainRun(o, 'ALTER TABLE t ADD COLUMN n int'), 'ok');
+		assert.deepEqual([real(o), listed(o, 't')], [['id', 'n'], ['id', 'n']]);
+		await works(o, ['ALTER TABLE t ADD COLUMN y int']);
+		assert.equal(o.d.prepare('SELECT n FROM t').get().n, 7);
+		o.close();
+		// One statement that adds and drops: the dropped values are exported first and put back last.
+		o = await needed(mode, SET);
+		o.d.exec('UPDATE t SET n = 7');
+		const stop = faulty(o, refuse(/^DROP TABLE [`"]t[`"]/));
+		assert.notEqual(await plainRun(o, 'ALTER TABLE t ADD COLUMN w int, DROP COLUMN n'), 'ok');
+		stop();
+		assert.deepEqual([real(o), listed(o, 't')], [['id', 'n'], ['id', 'w']]);
+		const saved = o.d.prepare('SELECT id, n FROM t').all();
+		await works(o, ['ALTER TABLE t DROP COLUMN w', 'ALTER TABLE t ADD COLUMN n int', ...saved.map((r) => `UPDATE t SET n = ${r.n} WHERE id = ${r.id}`)]);
+		assert.deepEqual([real(o), listed(o, 't')], [['id', 'n'], ['id', 'n']]);
+		assert.equal(o.d.prepare('SELECT n FROM t').get().n, 7);
 		o.close();
 		for (const statement of ['ALTER TABLE t RENAME TO t2', 'RENAME TABLE t TO t2']) {
 			o = await stopped(statement, /^ALTER TABLE [`"]t[`"] RENAME/);
