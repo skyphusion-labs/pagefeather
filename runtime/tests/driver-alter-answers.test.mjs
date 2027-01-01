@@ -515,7 +515,7 @@ for (const mode of ['list', 'plain']) {
 		const a = await run(mode, o, ['SELECT a, z, c, d, e FROM t', "SELECT index_name, column_name FROM information_schema.statistics WHERE table_name = 't' ORDER BY 1"]);
 		ok(a);
 		assert.deepEqual(a[0].map(row), ['1 2 3 4 -']);
-		assert.deepEqual(a[1].map(row), ['PRIMARY a', 'e e', 'k z']);
+		assert.deepEqual(a[1].map(row), ['e e', 'k z', 'PRIMARY a']);
 	});
 }
 
