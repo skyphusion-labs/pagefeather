@@ -770,7 +770,7 @@ The driver refuses `CREATE TABLE` with a column such as `pid int PRIMARY KEY REF
 
 A table made before this repair keeps the keys that were recorded. Nothing changes it. Read `SHOW INDEX FROM` the table:
 
-- If `UNIQUE KEY` made a column the primary key, run `ALTER TABLE t DROP PRIMARY KEY, ADD UNIQUE KEY v (v)`. The column stays `NOT NULL` until you `MODIFY` it.
+- If `UNIQUE KEY` made a column the primary key, first remove the rows that hold a value of `v` two times, then run `ALTER TABLE t DROP PRIMARY KEY, ADD UNIQUE KEY v (v)`. The column stays `NOT NULL` until you `MODIFY` it.
 - If a `SERIAL` column has no key, add it with `ALTER TABLE t ADD UNIQUE KEY id (id)`.
 - A table with a one-column primary key, and an `AUTO_INCREMENT` column that is a different column, can hold the same primary key two times. The next `ALTER TABLE` makes the key and fails if it finds such rows. Remove them first.
 
@@ -782,6 +782,9 @@ Differences from MySQL:
 - `MODIFY v int UNIQUE, DROP INDEX v` is refused, because it would leave no key. Write `DROP INDEX v, MODIFY v int UNIQUE`.
 - A column that is `PRIMARY KEY` and also `UNIQUE` or `SERIAL` stores only the primary key.
 - `SERIAL DEFAULT VALUE` is refused.
+- One `ALTER TABLE` that has `UNIQUE` or `SERIAL` on a column, has a `DROP INDEX`, and also drops or renames a column is refused (error 1235). Use separate statements.
+
+A foreign key that points to a `_bin` primary key, of a table that has a different `AUTO_INCREMENT` column, fails at each write. This was so before this repair too.
 
 ## A lost write on the built-in database is a whole request (#3177)
 

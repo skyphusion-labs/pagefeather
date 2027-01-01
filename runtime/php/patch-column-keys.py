@@ -45,6 +45,11 @@ HELPERS = """\t/**
 \t\treturn null !== $type && null !== $type->get_first_descendant_token( WP_MySQL_Lexer::SERIAL_SYMBOL );
 \t}
 
+\t/** The data type that a column definition gives. */
+\tpublic function pf_data_type_of( WP_Parser_Node $node ): string {
+\t\treturn (string) $this->get_column_data_types( $node )[0];
+\t}
+
 \t/** The collation that a column definition gives. */
 \tpublic function pf_collation_of( WP_Parser_Node $node ): string {
 \t\tlist( $data_type ) = $this->get_column_data_types( $node );
@@ -73,7 +78,7 @@ HELPERS = """\t/**
 \tprivate function pf_unique_keys_of( bool $table_is_temporary, string $table_name, string $column_name ): array {
 \t\treturn $this->connection->query(
 \t\t\t'SELECT index_name FROM ' . $this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, 'statistics' ) ) . "
-\t\t\tWHERE table_schema = ? AND table_name = ? AND non_unique = 0 AND index_name != 'PRIMARY'
+\t\t\tWHERE table_schema = ? AND table_name = ? AND non_unique = 0 AND index_name != 'PRIMARY' COLLATE BINARY
 \t\t\tGROUP BY index_name HAVING COUNT(*) = 1 AND MAX(column_name) = ? COLLATE NOCASE",
 \t\t\tarray( self::SAVED_DATABASE_NAME, $table_name, $column_name )
 \t\t)->fetchAll( PDO::FETCH_COLUMN );
@@ -84,6 +89,10 @@ HELPERS = """\t/**
 \t * statement would leave the column with none: that is refused before the first write.
 \t */
 \tprivate function pf_check_unique_drop( bool $table_is_temporary, string $table_name, array $actions ): void {
+\t\t// With a column that leaves or gets a new name, the keys of the catalog no longer say what is left.
+\t\tif ( $this->pf_dropped_keys( $actions ) && $this->pf_has_unique_attribute( $actions ) && $this->pf_drops_or_renames_column( $actions ) ) {
+\t\t\tthrow WP_SQLite_Information_Schema_Exception::unique_key_with_column_change();
+\t\t}
 \t\tforeach ( $actions as $at => $action ) {
 \t\t\t$token      = $action->get_first_child_token()->id;
 \t\t\t$definition = $action->get_first_descendant_node( 'fieldDefinition' );
@@ -98,6 +107,37 @@ HELPERS = """\t/**
 \t\t\t\tthrow WP_SQLite_Information_Schema_Exception::unique_key_dropped();
 \t\t\t}
 \t\t}
+\t}
+
+\t/** Does a column definition of these actions say UNIQUE or SERIAL? */
+\tprivate function pf_has_unique_attribute( array $actions ): bool {
+\t\tforeach ( $actions as $action ) {
+\t\t\tforeach ( $action->get_descendant_nodes( 'fieldDefinition' ) as $definition ) {
+\t\t\t\tif ( null !== $definition->get_first_descendant_token( WP_MySQL_Lexer::UNIQUE_SYMBOL ) || self::pf_is_serial( $definition ) ) {
+\t\t\t\t\treturn true;
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t\treturn false;
+\t}
+
+\tprivate function pf_drops_or_renames_column( array $actions ): bool {
+\t\tforeach ( $actions as $action ) {
+\t\t\t$token = $action->get_first_child_token()->id;
+\t\t\t$field = $action->get_first_child_node( 'fieldIdentifier' );
+\t\t\tif ( null === $field || $action->has_child_node( 'keyOrIndex' ) || $action->has_child_token( WP_MySQL_Lexer::FOREIGN_SYMBOL )
+\t\t\t\t|| $action->has_child_token( WP_MySQL_Lexer::CONSTRAINT_SYMBOL ) ) {
+\t\t\t\tcontinue;
+\t\t\t}
+\t\t\tif ( WP_MySQL_Lexer::DROP_SYMBOL === $token || WP_MySQL_Lexer::RENAME_SYMBOL === $token ) {
+\t\t\t\treturn true;
+\t\t\t}
+\t\t\tif ( WP_MySQL_Lexer::CHANGE_SYMBOL === $token
+\t\t\t\t&& 0 !== strcasecmp( $this->get_value( $field ), $this->get_value( $action->get_first_child_node( 'identifier' ) ) ) ) {
+\t\t\t\treturn true;
+\t\t\t}
+\t\t}
+\t\treturn false;
 \t}
 
 \t/** The lower case names of the keys that these actions drop. */
@@ -137,7 +177,7 @@ HELPERS = """\t/**
 \tprivate function pf_kept_primary_key( bool $table_is_temporary, string $table_name, array $actions ): int {
 \t\t$columns = $this->connection->query(
 \t\t\t'SELECT column_name FROM ' . $this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, 'statistics' ) ) . "
-\t\t\tWHERE table_schema = ? AND table_name = ? AND index_name = 'PRIMARY'",
+\t\t\tWHERE table_schema = ? AND table_name = ? AND index_name = 'PRIMARY' COLLATE BINARY",
 \t\t\tarray( self::SAVED_DATABASE_NAME, $table_name )
 \t\t)->fetchAll( PDO::FETCH_COLUMN );
 \t\t$left    = array_map( 'strtolower', $columns );
@@ -170,6 +210,19 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t\treturn $this->quote_sqlite_identifier( $column ) . ( preg_match( '/_(bin|cs)$/i', (string) $collation ) ? ' COLLATE BINARY' : '' );
 \t}
 
+\t/** A key column as the rebuild writes it: cast to the new type, and compared with the new collation. */
+\tprivate function pf_written_value( string $column, string $type, ?string $collation ): string {
+\t\t$sqlite = self::DATA_TYPE_STRING_MAP[ strtolower( $type ) ] ?? null;
+\t\tif ( null === $sqlite ) {
+\t\t\treturn $this->pf_key_part( $column, $collation );
+\t\t}
+\t\t$value = 'CAST(' . $this->quote_sqlite_identifier( $column ) . " AS $sqlite)";
+\t\tif ( 'TEXT' === $sqlite ) {
+\t\t\t$value .= preg_match( '/_(bin|cs)$/i', (string) $collation ) ? ' COLLATE BINARY' : ' COLLATE NOCASE';
+\t\t}
+\t\treturn $value;
+\t}
+
 \t/**
 \t * MySQL's error 1062 when rows of the table break the key that the rebuild adds. $parts are its columns that the
 \t * table has now; a new column has one value for every row, so it is not in them.
@@ -187,6 +240,18 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t\t\treturn;
 \t\t}
 \t\t$this->pf_list = null;
+\t\t// As MySQL, at most 64 characters of a value. Bytes that are not UTF-8 are written in hex.
+\t\t$row = array_map(
+\t\t\tfunction ( $value ) {
+\t\t\t\t$text = (string) $value;
+\t\t\t\tif ( ! preg_match( '//u', $text ) ) {
+\t\t\t\t\t$text = '0x' . bin2hex( substr( $text, 0, 31 ) );
+\t\t\t\t}
+\t\t\t\tpreg_match( '/^.{0,64}/us', $text, $cut );
+\t\t\t\treturn $cut[0];
+\t\t\t},
+\t\t\t$row
+\t\t);
 \t\t$message       = "Duplicate entry '" . implode( '-', $row ) . "' for key 'PRIMARY'";
 \t\tthrow $this->new_driver_exception( "SQLSTATE[23000]: Integrity constraint violation: 1062 $message", '23000', null, array( '23000', 1062, $message ) );
 \t}
@@ -206,6 +271,7 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t\t\t\t'new_key'   => WP_SQLite_Information_Schema_Builder::pf_has_primary_attribute( $definition ),
 \t\t\t\t'auto'      => null !== $definition->get_first_descendant_token( WP_MySQL_Lexer::AUTO_INCREMENT_SYMBOL ) || WP_SQLite_Information_Schema_Builder::pf_is_serial( $definition ),
 \t\t\t\t'collation' => null === $old ? '' : $this->information_schema_builder->pf_collation_of( $definition ),
+\t\t\t\t'type'      => $this->information_schema_builder->pf_data_type_of( $definition ),
 \t\t\t);
 \t\t};
 \t\t$actions = $node->get_descendant_nodes( 'alterListItem' );
@@ -217,6 +283,7 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t\t\t\t'new_key'   => false,
 \t\t\t\t'auto'      => str_contains( $column['EXTRA'], 'auto_increment' ),
 \t\t\t\t'collation' => $column['COLLATION_NAME'],
+\t\t\t\t'type'      => $column['DATA_TYPE'],
 \t\t\t);
 \t\t}
 \t\t$added = array(); // the columns of ADD PRIMARY KEY (...)
@@ -279,14 +346,28 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 \t\t\t\t$parts[ $lower ] = $column;
 \t\t\t}
 \t\t}
-\t\t// No extra index; or a new AUTO_INCREMENT column is in the key, and it numbers the rows.
-\t\tif ( null === $auto || ! $parts || array( $auto ) === array_keys( $parts ) || ( isset( $parts[ $auto ] ) && null === $parts[ $auto ]['old'] ) ) {
+\t\t// Is the primary key an index of its own now? Then rows can hold it two times, and a rebuild that puts it in the
+\t\t// table again fails too.
+\t\t$old_auto = array();
+\t\t$old_key  = array();
+\t\tforeach ( $columns as $column ) {
+\t\t\tif ( str_contains( $column['EXTRA'], 'auto_increment' ) ) {
+\t\t\t\t$old_auto[] = $column['COLUMN_NAME_LOWERCASE'];
+\t\t\t}
+\t\t\tif ( 'PRI' === $column['COLUMN_KEY'] ) {
+\t\t\t\t$old_key[] = $column['COLUMN_NAME_LOWERCASE'];
+\t\t\t}
+\t\t}
+\t\t$had_own  = $old_auto && $old_key && $old_auto !== $old_key;
+\t\t$gets_own = null !== $auto && array( $auto ) !== array_keys( $parts );
+\t\t// No such index; or a new AUTO_INCREMENT column is in the key, and it numbers the rows.
+\t\tif ( ! $parts || ( ! $had_own && ! $gets_own ) || ( null !== $auto && isset( $parts[ $auto ] ) && null === $parts[ $auto ]['old'] ) ) {
 \t\t\treturn null;
 \t\t}
 \t\t$sql = array();
 \t\tforeach ( $parts as $column ) {
 \t\t\tif ( null !== $column['old'] ) {
-\t\t\t\t$sql[] = $this->pf_key_part( $column['old'], $column['collation'] );
+\t\t\t\t$sql[] = $this->pf_written_value( $column['old'], $column['type'], $column['collation'] );
 \t\t\t}
 \t\t}
 \t\treturn $sql;
@@ -297,6 +378,9 @@ ENGINE_HELPERS = """\t/** @var array|null The columns of the primary key that th
 # file -> (old, new)
 PATCHES = {
     builder: [
+        # A unique key that an older driver named `primary` is not the primary key.
+        ("WHEN MAX(s.index_name = 'PRIMARY') THEN 'PRI'\n", "WHEN MAX(s.index_name = 'PRIMARY' COLLATE BINARY) THEN 'PRI'\n"),
+        ("WHEN MAX(s.index_name = 'PRIMARY') THEN 'NO'\n", "WHEN MAX(s.index_name = 'PRIMARY' COLLATE BINARY) THEN 'NO'\n"),
         ("\t/**\n\t * Analyze DROP TABLE statement", HELPERS + "\t/**\n\t * Analyze DROP TABLE statement"),
         (
             "\t\t// 1. Table.\n",
@@ -347,6 +431,10 @@ PATCHES = {
             "\t\t\t}\n",
         ),
         (
+            "\t\t\twhile ( in_array( $new_name, $existing_indices, true ) ) {\n",
+            "\t\t\twhile ( in_array( strtolower( $new_name ), array_map( 'strtolower', $existing_indices ), true ) ) { " + MARK + "\n",
+        ),
+        (
             "\t\t\t// The name is not used - we can use it as-is.\n",
             "\t\t\tif ( 'primary' === strtolower( $name ) ) { " + MARK + "\n"
             "\t\t\t\t$existing_indices[] = $name;\n"
@@ -394,7 +482,8 @@ PATCHES = {
             "\tconst TYPE_DUPLICATE_KEY_NAME             = 'duplicate-key-name';\n",
             "\tconst TYPE_DUPLICATE_KEY_NAME             = 'duplicate-key-name';\n"
             "\tconst TYPE_MULTIPLE_PRIMARY_KEY           = 'multiple-primary-key'; " + MARK + "\n"
-            "\tconst TYPE_UNIQUE_KEY_DROPPED             = 'unique-key-dropped';\n",
+            "\tconst TYPE_UNIQUE_KEY_DROPPED             = 'unique-key-dropped';\n"
+            "\tconst TYPE_UNIQUE_KEY_WITH_COLUMN_CHANGE  = 'unique-key-with-column-change';\n",
         ),
         (
             "\t/**\n\t * Create a duplicate key name exception.\n",
@@ -403,6 +492,9 @@ PATCHES = {
             "\t}\n\n"
             "\tpublic static function unique_key_dropped(): WP_SQLite_Information_Schema_Exception {\n"
             "\t\treturn new self( self::TYPE_UNIQUE_KEY_DROPPED, 'Unique key dropped', array() );\n"
+            "\t}\n\n"
+            "\tpublic static function unique_key_with_column_change(): WP_SQLite_Information_Schema_Exception {\n"
+            "\t\treturn new self( self::TYPE_UNIQUE_KEY_WITH_COLUMN_CHANGE, 'Unique key with column change', array() );\n"
             "\t}\n\n"
             "\t/**\n\t * Create a duplicate key name exception.\n",
         ),
@@ -414,7 +506,7 @@ PATCHES = {
         ),
         (
             "\t\t\t\t\tLOWER(COLUMN_NAME) AS COLUMN_NAME_LOWERCASE\n",
-            "\t\t\t\t\tLOWER(COLUMN_NAME) AS COLUMN_NAME_LOWERCASE,\n\t\t\t\t\tCOLUMN_KEY, EXTRA, COLLATION_NAME\n",
+            "\t\t\t\t\tLOWER(COLUMN_NAME) AS COLUMN_NAME_LOWERCASE,\n\t\t\t\t\tCOLUMN_KEY, EXTRA, COLLATION_NAME, DATA_TYPE\n",
         ),
         (
             "\t\t\t$this->pf_keep( array( $table_name ) );\n\t\t\t$this->information_schema_builder->record_alter_table( $node );\n",
@@ -443,7 +535,7 @@ PATCHES = {
             "\t\t$pf_own   = array(); // tables whose primary key is an index of its own. " + MARK + "\n"
             "\t\t$pf_check = array();\n"
             "\t\t$pf_sql   = 'SELECT t.table_name, EXISTS (SELECT 1 FROM ' . $catalog( 'columns' ) . ' c JOIN ' . $catalog( 'statistics' ) . \" s ON s.table_schema = c.table_schema AND s.table_name = c.table_name\n"
-            "\t\t\tWHERE c.table_schema = t.table_schema AND c.table_name = t.table_name AND c.extra LIKE '%auto_increment%' AND s.index_name = 'PRIMARY' AND s.column_name != c.column_name)\n"
+            "\t\t\tWHERE c.table_schema = t.table_schema AND c.table_name = t.table_name AND c.extra LIKE '%auto_increment%' AND s.index_name = 'PRIMARY' COLLATE BINARY AND s.column_name != c.column_name)\n"
             "\t\t\tFROM \" . $catalog( 'tables' ) . ' t WHERE t.table_schema = ?';\n"
             "\t\tforeach ( $this->execute_sqlite_query( $pf_sql, array( $schema ) )->fetchAll( PDO::FETCH_NUM ) as list( $name, $own ) ) {\n"
             "\t\t\t$tables[ strtolower( $name ) ] = $name;\n"
@@ -500,6 +592,9 @@ PATCHES = {
             "\t\t\tcase WP_SQLite_Information_Schema_Exception::TYPE_DUPLICATE_KEY_NAME:\n",
             "\t\t\tcase WP_SQLite_Information_Schema_Exception::TYPE_UNIQUE_KEY_DROPPED: " + MARK + "\n"
             "\t\t\t\t$pf_message = \"This version of MySQL doesn't yet support 'MODIFY or CHANGE of a UNIQUE column before DROP INDEX of its key; put the DROP INDEX first'\";\n"
+            "\t\t\t\treturn $this->new_driver_exception( \"SQLSTATE[42000]: Syntax error or access violation: 1235 $pf_message\", '42000', null, array( '42000', 1235, $pf_message ) );\n"
+            "\t\t\tcase WP_SQLite_Information_Schema_Exception::TYPE_UNIQUE_KEY_WITH_COLUMN_CHANGE: " + MARK + "\n"
+            "\t\t\t\t$pf_message = \"This version of MySQL doesn't yet support 'a UNIQUE column, DROP INDEX, and a column drop or rename in one ALTER TABLE; use separate statements'\";\n"
             "\t\t\t\treturn $this->new_driver_exception( \"SQLSTATE[42000]: Syntax error or access violation: 1235 $pf_message\", '42000', null, array( '42000', 1235, $pf_message ) );\n"
             "\t\t\tcase WP_SQLite_Information_Schema_Exception::TYPE_MULTIPLE_PRIMARY_KEY: " + MARK + "\n"
             "\t\t\t\treturn $this->new_driver_exception(\n"

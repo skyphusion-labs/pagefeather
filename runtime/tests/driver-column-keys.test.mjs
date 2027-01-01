@@ -311,7 +311,7 @@ for (const mode of ['list', 'plain']) {
 		}
 		for (const change of ['ALTER TABLE p MODIFY v int UNIQUE, DROP INDEX v', 'ALTER TABLE p CHANGE v w int UNIQUE, DROP KEY V, ADD z int']) {
 			const a = await run(mode, [create, INDEXES, COLUMNS, change, INDEXES, COLUMNS]);
-			assert.match(a[3], /1235 .*put the DROP INDEX first/, change);
+			assert.match(a[3], change.includes(' w ') ? /1235 .*use separate statements/ : /1235 .*put the DROP INDEX first/, change);
 			assert.deepEqual([a[4], a[5]], [a[1], a[2]], change);
 		}
 		const a = await run(mode, ['CREATE TABLE p (id SERIAL)', 'ALTER TABLE p CHANGE id id SERIAL', 'ALTER TABLE p MODIFY id SERIAL', INDEXES]);
@@ -361,6 +361,73 @@ for (const mode of ['list', 'plain']) {
 		]);
 		ok(a);
 		assert.deepEqual(indexes(a[3]).sort(), ['+u v', 'd v', 'e v', 'l l 191', 'm b', 'm c', 't t 100']);
+	});
+
+	test(`a UNIQUE column with DROP INDEX and a column drop or rename answers 1235 and writes nothing (${mode})`, { skip }, async () => {
+		for (const change of [
+			'ALTER TABLE p DROP x, MODIFY v int UNIQUE, DROP INDEX k',
+			'ALTER TABLE p DROP COLUMN x, CHANGE v v SERIAL, DROP KEY k',
+			'ALTER TABLE p CHANGE v w int, MODIFY w int UNIQUE, DROP INDEX k',
+			'ALTER TABLE p RENAME COLUMN x TO y, MODIFY v int UNIQUE, DROP INDEX k',
+		]) {
+			const a = await run(mode, ['CREATE TABLE p (v int, x int, UNIQUE KEY k (v, x))', INDEXES, COLUMNS, change, INDEXES, COLUMNS]);
+			assert.match(a[3], /1235 .*use separate statements/, change);
+			assert.deepEqual([a[4], a[5]], [a[1], a[2]], change);
+		}
+		ok(await run(mode, ['CREATE TABLE p (v int, x int, KEY k (x))', 'ALTER TABLE p CHANGE v v int UNIQUE, DROP INDEX k']));
+	});
+
+	test(`a new type or collation decides which rows take the primary key two times (${mode})`, { skip }, async () => {
+		const table = (type) => `CREATE TABLE p (s ${type} NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (s), UNIQUE KEY n (n))`;
+		for (const [type, values, change] of [
+			['varchar(10)', "('1'), ('01')", 'ALTER TABLE p MODIFY s int NOT NULL'],
+			['varchar(10) COLLATE utf8mb4_bin', "('abc'), ('ABC')", 'ALTER TABLE p MODIFY s varchar(10) NOT NULL'],
+		]) {
+			const o = await seeded(mode, [table(type), `INSERT INTO p (s) VALUES ${values}`]);
+			const before = dump(o);
+			const a = await run(mode, [change], 'patched', o);
+			assert.match(a[0], /1062 Duplicate entry/, change);
+			assert.deepEqual(dump(o), before, change);
+		}
+		// Bytes: two values that differ in letter case only are two keys.
+		const o = await seeded(mode, [table('varchar(10) COLLATE utf8mb4_bin'), "INSERT INTO p (s) VALUES ('abc'), ('ABC')"]);
+		ok(await run(mode, ['ALTER TABLE p MODIFY s varbinary(10) NOT NULL'], 'patched', o));
+	});
+
+	test(`to remove AUTO_INCREMENT reads the rows first (${mode})`, { skip }, async () => {
+		for (const change of ['ALTER TABLE p DROP COLUMN n', 'ALTER TABLE p MODIFY n int NOT NULL']) {
+			const o = await seeded(mode, [LOST, TWICE]);
+			const before = dump(o);
+			const a = await run(mode, [change], 'patched', o);
+			assert.match(a[0], ER_1062, change);
+			assert.deepEqual(dump(o), before, change);
+			ok(await run(mode, ["DELETE FROM p WHERE e = 'y'", change], 'patched', o));
+		}
+	});
+
+	test(`a unique column named primary that the driver without this patch made (${mode})`, { skip }, async () => {
+		const o = await seeded(mode, ['CREATE TABLE p (`primary` int UNIQUE)', 'INSERT INTO p VALUES (1)']);
+		const a = await run(mode, ['ALTER TABLE p ADD q int UNIQUE', INDEXES, COLUMNS, 'ALTER TABLE p ADD w int', 'SELECT COUNT(*) FROM p'], 'patched', o);
+		ok(a);
+		assert.deepEqual(indexes(a[1]).sort(), ['+primary primary', '+q q']);
+		assert.deepEqual(columns(a[2]), ['primary YES UNI', 'q YES UNI']);
+	});
+
+	test(`a free key name is compared in lower case (${mode})`, { skip }, async () => {
+		const a = await run(mode, ['CREATE TABLE p (`primary` int UNIQUE, Primary_2 int, KEY (Primary_2))', INDEXES]);
+		ok(a);
+		assert.equal(new Set(indexes(a[1]).map((i) => i.split(' ')[0].replace('+', '').toLowerCase())).size, 2);
+	});
+
+	test(`the 1062 text holds 64 characters of a value, and bytes in hex (${mode})`, { skip }, async () => {
+		for (const [type, values, entry] of [
+			['varchar(200)', `('${'é'.repeat(100)}'), ('${'é'.repeat(100)}')`, `Duplicate entry '${'é'.repeat(64)}' for`],
+			['varbinary(40)', "(X'FF00FE'), (X'FF00FE')", "Duplicate entry '0xff00fe' for"],
+		]) {
+			const o = await seeded(mode, [`CREATE TABLE p (s ${type} NOT NULL, n int NOT NULL AUTO_INCREMENT, PRIMARY KEY (s), UNIQUE KEY n (n))`, `INSERT INTO p (s) VALUES ${values}`]);
+			const a = await run(mode, ['ALTER TABLE p ADD w int'], 'patched', o);
+			assert.ok(a[0].includes(entry), String(a[0]));
+		}
 	});
 }
 
