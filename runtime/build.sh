@@ -178,6 +178,8 @@ python3 php/patch-rename.py "$wp/wp-content/plugins/sqlite-database-integration/
 python3 php/patch-fk-index.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5246: ADD FOREIGN KEY over a row with no parent is refused before the first write.
 python3 php/patch-orphan-check.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# pagefeather#5300: NOT NULL and a new type over rows that are there. After patch-orphan-check.py.
+python3 php/patch-not-null.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5243: UNIQUE KEY, KEY and SERIAL in a column definition.
 python3 php/patch-column-keys.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5188: the ALTER TABLE actions that answered ok and did nothing. It runs after patch-rename.py, whose
