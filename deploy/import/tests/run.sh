@@ -52,6 +52,19 @@ set -e
 check "multisite: exit 1" "$code" "1"
 check "multisite: says so" "$(grep -c 'multisite' "$T/fm.err" || true)" "1"
 
+# A child table and its row before the parent, as mysqldump orders tables by name (pagefeather#5194).
+{ for t in options posts usermeta; do printf 'CREATE TABLE `wp_%s` (`option_name` varchar(64), `option_value` text);\n' "$t"; done
+  echo 'CREATE TABLE `wp_a_child` (`pid` int, FOREIGN KEY (`pid`) REFERENCES `wp_z_parent` (`id`));'
+  echo 'INSERT INTO `wp_a_child` VALUES (1);'
+  echo 'DROP TABLE IF EXISTS `wp_z_parent`;'
+  echo 'CREATE TABLE `wp_z_parent` (`id` int PRIMARY KEY);'
+  echo 'INSERT INTO `wp_z_parent` VALUES (1);'; } > "$T/fk.sql"
+set +e
+php "$IMP/dump-to-sqlite.php" "$DRV" "$T/fk.sql" "$T/fk.sqlite" > /dev/null 2> "$T/fk.err"; code=$?
+set -e
+check "child before parent: exit 0" "$code" "0"
+check "child before parent: the row is there" "$(sqlite3 "$T/fk.sqlite" 'SELECT pid FROM wp_a_child' 2>/dev/null || true)" "1"
+
 # 3. The site address.
 python3 "$IMP/search-replace.py" "$T/fx.sqlite" https://old.example.com https://wp.acct.workers.dev > "$T/replace.json"
 check "serialized widget" "$(q "SELECT option_value FROM wp_options WHERE option_name = 'widget_text'")" 'a:1:{i:2;a:1:{s:4:"text";s:47:"See https://wp.acct.workers.dev/about for more.";}}'

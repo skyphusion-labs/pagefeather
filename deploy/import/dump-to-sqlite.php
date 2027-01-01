@@ -34,6 +34,8 @@
  * blank lines, conditional comments ("/*!" and "/*M!", the session settings of
  * mysqldump), and LOCK TABLES and UNLOCK TABLES. sql_mode is
  * NO_AUTO_VALUE_ON_ZERO, as mysqldump sets it, so a row with id 0 keeps id 0.
+ * Foreign key checks are off, as in a load by mysql: a child table can be before
+ * its parent, and rows are not checked afterwards.
  *
  * Output on stdout: one JSON object. It has the prefix of the dump, the
  * statement count, the rows of each table (read back through the driver) and
@@ -144,6 +146,9 @@ $in      = fopen( $dump, 'rb' );
 $buf     = '';
 $count   = 0;
 $line_no = 0;
+// pagefeather#5194: a dump has each child table where its name sorts, and turns the checks off in a
+// conditional comment, which is skipped here. Inside a transaction SQLite ignores the PRAGMA.
+$db->execute_sqlite_query( 'PRAGMA foreign_keys = OFF' );
 $db->query( 'BEGIN' );
 while ( false !== ( $line = fgets( $in ) ) ) {
 	$line_no++;
