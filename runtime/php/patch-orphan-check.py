@@ -8,6 +8,7 @@
 #
 # It stops the build when a text it expects is not there. A new driver ref then needs a look here.
 import io
+import os
 import sys
 
 eng = sys.argv[1]
@@ -31,26 +32,16 @@ METHODS = r"""	/**
 			return $this->unquote_sqlite_identifier( $this->translate( $item ) );
 		};
 		$keys     = array(); // [ name, child table, child columns, parent table, parent columns, there already ]
-		$defs     = array(); // lower case name of a column that the statement defines => [ definition, DEFAULT as SQL, or null when no constant ]
+		$defs     = array(); // lower case name of a column that the statement defines => [ definition, name ]
 		$gone     = array(); // lower case names of the constraints that the statement drops
 		$adds_key = false;   // the statement makes a primary or unique key
 		foreach ( $node->get_descendant_nodes( 'alterListItem' ) as $action ) {
 			$token = $action->get_first_child_token()->id;
 			foreach ( $this->pf_column_definitions( $action ) as list( $item, $definition ) ) {
-				$default = 'NULL';
-				foreach ( $definition->get_descendant_nodes( 'columnAttribute' ) as $attribute ) {
-					if ( $attribute->has_child_token( WP_MySQL_Lexer::DEFAULT_SYMBOL ) ) {
-						$literal = $attribute->get_first_child_node( 'signedLiteral' );
-						$default = $literal ? $this->translate( $literal ) : null;
-					}
-				}
-				if ( $definition->get_first_descendant_token( WP_MySQL_Lexer::AUTO_INCREMENT_SYMBOL ) || $definition->get_first_descendant_token( WP_MySQL_Lexer::SERIAL_SYMBOL ) ) {
-					$default = null;
-				}
 				foreach ( array( WP_MySQL_Lexer::UNIQUE_SYMBOL, WP_MySQL_Lexer::PRIMARY_SYMBOL, WP_MySQL_Lexer::KEY_SYMBOL, WP_MySQL_Lexer::SERIAL_SYMBOL ) as $word ) {
 					$adds_key = $adds_key || null !== $definition->get_first_descendant_token( $word );
 				}
-				$defs[ strtolower( $name_of( $item ) ) ] = array( $definition, $default );
+				$defs[ strtolower( $name_of( $item ) ) ] = array( $definition, $name_of( $item ) );
 			}
 			if ( WP_MySQL_Lexer::DROP_SYMBOL === $token ) {
 				if ( $action->has_child_token( WP_MySQL_Lexer::FOREIGN_SYMBOL ) ) {
@@ -133,6 +124,36 @@ METHODS = r"""	/**
 		$written = function ( string $column, WP_Parser_Node $definition ): string {
 			return $this->pf_written_value( $column, $this->information_schema_builder->pf_data_type_of( $definition ), $this->information_schema_builder->pf_collation_of( $definition ) );
 		};
+		// The DEFAULT of a new column as the rebuild writes it: the value of the column record, quoted. null: no constant.
+		$default_of = function ( string $column, WP_Parser_Node $definition ): ?string {
+			if ( $definition->get_first_descendant_token( WP_MySQL_Lexer::AUTO_INCREMENT_SYMBOL ) || $definition->get_first_descendant_token( WP_MySQL_Lexer::SERIAL_SYMBOL ) ) {
+				return null;
+			}
+			foreach ( $definition->get_descendant_nodes( 'columnAttribute' ) as $attribute ) {
+				if ( $attribute->has_child_token( WP_MySQL_Lexer::DEFAULT_SYMBOL ) && ! $attribute->get_first_child_node( 'signedLiteral' ) ) {
+					return null;
+				}
+			}
+			list( $type, $value ) = $this->information_schema_builder->pf_default_of( $definition, $column );
+			if ( null === $value ) {
+				return 'NULL';
+			}
+			return $this->format_sqlite_column_default(
+				array(
+					'DATA_TYPE'      => $type,
+					'COLUMN_DEFAULT' => $value,
+				)
+			);
+		};
+		// SQLite compares a child value with the parent after the affinity of the parent column, with no cast. A new
+		// number column is a CASE expression in $parents, which has no affinity, so a text that is a number is read here.
+		$as_key = function ( string $value, ?array $pdef ): string {
+			$type = $pdef ? self::DATA_TYPE_STRING_MAP[ strtolower( $this->information_schema_builder->pf_data_type_of( $pdef[0] ) ) ] ?? null : null;
+			if ( 'INTEGER' !== $type && 'REAL' !== $type ) {
+				return $value;
+			}
+			return "CASE WHEN CAST($value AS NUMERIC) = $value THEN CAST($value AS NUMERIC) ELSE $value END";
+		};
 		foreach ( $keys as list( $constraint, $child, $from, $parent, $to, $old_key ) ) {
 			if ( count( $from ) !== count( $to ) || ! $from ) {
 				continue;
@@ -156,12 +177,14 @@ METHODS = r"""	/**
 				$lower = strtolower( $column );
 				$old   = $mine ? ( $before[ $lower ] ?? null ) : $column;
 				$def   = $mine ? ( $defs[ $lower ] ?? null ) : null;
+				$default = null;
 				if ( null === $old ) {
 					// A new column. Not defined: the statement answers for it. DEFAULT NULL: no row can point anywhere.
-					if ( null === $def || 'NULL' === strtoupper( (string) $def[1] ) && null !== $def[1] ) {
+					$default = $def ? $default_of( $def[1], $def[0] ) : null;
+					if ( null === $def || 'NULL' === $default ) {
 						continue 2;
 					}
-					$unknown = $unknown || null === $def[1];
+					$unknown = $unknown || null === $default;
 				}
 				$target = $self ? ( $before[ strtolower( $to[ $i ] ) ] ?? null ) : $to[ $i ];
 				$pdef   = $self ? ( $defs[ strtolower( $to[ $i ] ) ] ?? null ) : null;
@@ -173,7 +196,7 @@ METHODS = r"""	/**
 				} else {
 					$targets[] = $target;
 				}
-				$source    = null === $old ? '(' . ( $def[1] ?? 'NULL' ) . ')' : $this->quote_sqlite_identifier( $old );
+				$source    = null === $old ? '(' . ( $default ?? 'NULL' ) . ')' : $this->quote_sqlite_identifier( $old );
 				$raw[]     = "$source AS pf_r$i, " . ( null === $old ? 'NULL' : $source ) . " AS pf_o$i";
 				$values[]  = ( $def ? $written( "pf_r$i", $def[0] ) : "pf_r$i" ) . " AS pf_k$i, pf_o$i";
 				$has[]     = "c.pf_k$i IS NOT NULL";
@@ -183,9 +206,9 @@ METHODS = r"""	/**
 					$parents[]  = ( $pdef ? $written( $target, $pdef[0] ) : $column_now ) . " AS pf_p$i, $column_now AS pf_q$i";
 					// The + leaves the comparison to the type and collation of the parent column, as SQLite checks a key.
 					// pf_k$i is a column of c: the parent rows have no such name.
-					$same[]     = "p.pf_p$i = +(" . ( $pdef ? $written( "pf_k$i", $pdef[0] ) : "c.pf_k$i" ) . ')';
+					$same[]     = "p.pf_p$i = +(" . $as_key( "c.pf_k$i", $pdef ) . ')';
 					// coalesce() drops the type and the collation of the child column, so those of the parent count.
-					$looked[]   = 'coalesce(' . ( $pdef ? $written( "pf_k$i", $pdef[0] ) : "c.pf_k$i" ) . ', NULL)';
+					$looked[]   = 'coalesce(' . $as_key( "c.pf_k$i", $pdef ) . ', NULL)';
 					$columns[]  = "pf_p$i";
 					// NOT IN over a NULL is never true: one would hide every row with no parent.
 					$filled[]   = "pf_p$i IS NOT NULL";
@@ -196,8 +219,13 @@ METHODS = r"""	/**
 			$parent_table = $self ? $table : $parent;
 			// With no primary or unique key on just these columns SQLite cannot use the key, and the statement fails by
 			// itself. To look for the rows would take one read of the parent for each row.
-			if ( ! ( $self && $adds_key ) && ! $this->pf_has_unique_key( $parent_table, $targets ) ) {
-				continue;
+			$unique = $this->pf_has_unique_key( $parent_table, $targets );
+			if ( ! $unique ) {
+				if ( ! ( $self && $adds_key ) ) {
+					continue;
+				}
+				// D1 refuses a rebuild of a table with a key to itself: answer that before the rows are read.
+				$this->pf_parent_rebuild( $table, $node );
 			}
 			// main. is the real table: a temporary table of the same name hides it, and a key never points to that one.
 			$child_table = 'main.' . $this->quote_sqlite_identifier( $mine ? $table : $child );
@@ -210,9 +238,11 @@ METHODS = r"""	/**
 					continue;
 				}
 				$rows_of = '(SELECT ' . implode( ', ', $parents ) . ' FROM main.' . $this->quote_sqlite_identifier( $parent_table ) . ') AS p';
-				// A new definition hides the index of the parent column, and NOT EXISTS would then read the whole parent for
-				// each row. NOT IN reads it once. NOT IN is also true for a NULL on the left: $has leaves those rows out.
-				$missing = $redone
+				// With a new definition, or a key that the statement adds, NOT EXISTS has no index and would read the whole
+				// parent for each row. NOT IN reads it once. NOT IN is also true for a NULL on the left: $has leaves those
+				// rows out.
+				$by_list = $redone || ! $unique;
+				$missing = $by_list
 					? '(' . implode( ', ', $looked ) . ') NOT IN (SELECT ' . implode( ', ', $columns ) . " FROM $rows_of WHERE " . implode( ' AND ', $filled ) . ')'
 					: "NOT EXISTS (SELECT 1 FROM $rows_of WHERE " . implode( ' AND ', $same ) . ')';
 				$sql     = 'SELECT 1 FROM (SELECT ' . implode( ', ', $values ) . ' FROM (SELECT ' . implode( ', ', $raw ) . " FROM $child_table)) AS c WHERE "
@@ -274,4 +304,19 @@ once(VALIDATE, VALIDATE + "\t\t\t$this->pf_require_parents( $table_name, $node, 
 AT = "\t/**\n\t * Recreate an existing table using data in the information schema.\n"
 once(AT, METHODS + AT)
 io.open(eng, "w", encoding="utf-8").write(s)
+
+builder = os.path.join(os.path.dirname(eng), "class-wp-sqlite-information-schema-builder.php")
+s = io.open(builder, encoding="utf-8").read()
+DEFAULT = "\tprivate function get_column_default( WP_Parser_Node $node, string $data_type, string $column_name ): ?string {\n"
+PUBLIC = """\t/** pagefeather#5246: the data type and the DEFAULT that the record of a column definition gets. */
+\tpublic function pf_default_of( WP_Parser_Node $node, string $column_name ): array {
+\t\t$data_type = (string) $this->get_column_data_types( $node )[0];
+\t\treturn array( $data_type, $this->get_column_default( $node, $data_type, $column_name ) );
+\t}
+
+"""
+START = "\t/**\n\t * Extract column default value from the \"columnDefinition\" or \"fieldDefinition\" AST node.\n"
+once(START, PUBLIC + START)
+once(DEFAULT, DEFAULT)
+io.open(builder, "w", encoding="utf-8").write(s)
 print("orphan check patch applied")

@@ -40,8 +40,8 @@ before(() => {
 	}
 	const file = join(withoutNotIn, engineFile);
 	const source = readFileSync(file, 'utf8');
-	assert.ok(source.includes('$missing = $redone'), 'the choice to turn off is there');
-	writeFileSync(file, source.replace('$missing = $redone', '$missing = false'));
+	assert.ok(source.includes('$missing = $by_list'), 'the choice to turn off is there');
+	writeFileSync(file, source.replace('$missing = $by_list', '$missing = false'));
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
@@ -92,9 +92,15 @@ async function run(o, statements, from = driver) {
 	return results.map((r) => (r.ok ? r.rows : r.error));
 }
 
+// The rows as sorted texts; a number past 2^53 stays exact.
+const allRows = (o, sql) => {
+	const st = o.d.prepare(sql);
+	st.setReadBigInts(true);
+	return st.all().map((r) => JSON.stringify(r, (k, v) => (typeof v === 'bigint' ? `${v}` : v))).sort();
+};
 // Every table with its schema text, its indexes and its rows, the driver's catalog too.
 const snapshot = (o) => o.d.prepare("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type, name").all()
-	.map((x) => ({ ...x, rows: x.type === 'table' ? o.d.prepare(`SELECT * FROM "${x.name}"`).all().map((r) => JSON.stringify(r)).sort() : null }));
+	.map((x) => ({ ...x, rows: x.type === 'table' ? allRows(o, `SELECT * FROM "${x.name}"`) : null }));
 
 const SELF = ['CREATE TABLE p (id int NOT NULL, up int, PRIMARY KEY (id), KEY u (up))', 'INSERT INTO p VALUES (1, 1), (2, 1), (3, 99)'];
 const CHILD = ['CREATE TABLE p (id int NOT NULL, PRIMARY KEY (id))', 'INSERT INTO p VALUES (1)',
@@ -248,6 +254,92 @@ for (const mode of ['bunny', 'd1']) {
 	});
 }
 
+// A new type of the parent column that no stored child value matches: SQLite compares the two with no cast.
+const REFERS = (type, value, child = type) => [`CREATE TABLE p (id ${type} NOT NULL, PRIMARY KEY (id))`, `INSERT INTO p VALUES (${value})`,
+	`CREATE TABLE c (x ${child}, CONSTRAINT f FOREIGN KEY (x) REFERENCES p (id))`, `INSERT INTO c VALUES (${value})`];
+const OWN_KEY = ['CREATE TABLE c (id varchar(9) NOT NULL, x varchar(9), PRIMARY KEY (id), CONSTRAINT f FOREIGN KEY (x) REFERENCES c (id))', "INSERT INTO c VALUES ('k', 'k')"];
+const ANOTHER_TYPE = {
+	'varchar to varbinary': [REFERS('varchar(9)', "'k'"), 'ALTER TABLE p MODIFY id varbinary(9) NOT NULL'],
+	'varchar to binary, by CHANGE': [REFERS('varchar(4)', "'abcd'"), 'ALTER TABLE p CHANGE id id binary(4) NOT NULL'],
+	'int to varbinary': [REFERS('int', '7'), 'ALTER TABLE p MODIFY id varbinary(9) NOT NULL'],
+	'varbinary to varchar': [REFERS('varbinary(9)', "'k'"), 'ALTER TABLE p MODIFY id varchar(9) NOT NULL'],
+	'bigint past 2^53 to double': [REFERS('bigint', '9007199254740993'), 'ALTER TABLE p MODIFY id double NOT NULL'],
+	'bigint past 2^53 to decimal': [REFERS('bigint', '9007199254740993'), 'ALTER TABLE p MODIFY id decimal(20,0) NOT NULL'],
+	'a key of the table to itself': [OWN_KEY, 'ALTER TABLE c MODIFY id varbinary(9) NOT NULL'],
+	'a key to itself that the statement adds': [['CREATE TABLE c (id varchar(9) NOT NULL, x varchar(9), PRIMARY KEY (id))', "INSERT INTO c VALUES ('k', 'k')"],
+		'ALTER TABLE c MODIFY id varbinary(9) NOT NULL, ADD CONSTRAINT f FOREIGN KEY (x) REFERENCES c (id)'],
+};
+for (const [name, [setup, statement]] of Object.entries(ANOTHER_TYPE)) {
+	test(`#5246 bunny: 1452 for a new parent type that the child value does not match: ${name}`, { skip }, async () => {
+		const o = openObject('bunny');
+		for (const a of await run(o, setup)) assert.equal(typeof a, 'object', a);
+		const before = snapshot(o);
+		assert.match(String((await run(o, [statement])).at(-1)), /1452 /);
+		assert.deepEqual(snapshot(o), before);
+	});
+}
+
+// The DEFAULT of a new key column is the value that the rebuild writes, also when it is not one plain literal.
+const LETTERS = (id, type = 'varchar(9)', rows = true) => [`CREATE TABLE p (id ${type} NOT NULL, PRIMARY KEY (id))`, `INSERT INTO p VALUES ('${id}')`,
+	'CREATE TABLE c (n int)', ...(rows ? ['INSERT INTO c VALUES (1)'] : [])];
+const WITH_DEFAULT = (value, type = 'varchar(9)') => `ALTER TABLE c ADD COLUMN q ${type} NOT NULL DEFAULT ${value}, ADD CONSTRAINT f FOREIGN KEY (q) REFERENCES p (id)`;
+const DEFAULTS = {
+	"_utf8mb4'a'": [LETTERS('a'), "_utf8mb4'a'"],
+	"_latin1'a'": [LETTERS('a'), "_latin1'a'"],
+	"_binary'a'": [LETTERS('a'), "_binary'a'"],
+	'two texts side by side': [LETTERS('ab'), "'a' 'b'"],
+	"_utf8mb4'a' on an empty table": [LETTERS('z', 'varchar(9)', false), "_utf8mb4'a'"],
+	'hex bytes on a varbinary column': [LETTERS('ab', 'varbinary(9)'), '0x6162', 'varbinary(9)'],
+};
+// The record keeps the source text of a hex or bit literal on a text column, and the rebuild writes that text.
+const NOT_BYTES = { '0x6162': '0x6162', "x'6162'": "x'6162'", 'a bit literal': "b'0110000101100010'" };
+for (const mode of ['bunny', 'd1']) {
+	for (const [name, [setup, value, type]] of Object.entries(DEFAULTS)) {
+		test(`#5246 ${mode}: taken with a DEFAULT: ${name}`, { skip }, async () => {
+			const o = openObject(mode);
+			for (const a of await run(o, setup)) assert.equal(typeof a, 'object', a);
+			const answer = (await run(o, [WITH_DEFAULT(value, type)])).at(-1);
+			assert.equal(typeof answer, 'object', String(answer));
+			assert.deepEqual(o.d.prepare('PRAGMA foreign_key_check').all(), []);
+		});
+	}
+	for (const [name, value] of Object.entries(NOT_BYTES)) {
+		test(`#5246 ${mode}: refused before the first write with a DEFAULT: ${name}`, { skip }, async () => {
+			const o = openObject(mode);
+			for (const a of await run(o, LETTERS('ab'))) assert.equal(typeof a, 'object', a);
+			const before = snapshot(o);
+			assert.match(String((await run(o, [WITH_DEFAULT(value)])).at(-1)), /1452 /);
+			assert.deepEqual(snapshot(o), before);
+		});
+	}
+}
+
+// A key of the table to a unique key that the same statement adds has no index yet.
+const CODES = ['CREATE TABLE t (id int NOT NULL, code int NOT NULL, up int, PRIMARY KEY (id))', 'INSERT INTO t VALUES (1, 10, NULL), (2, 20, 10)'];
+const ADD_CODES = 'ALTER TABLE t ADD UNIQUE KEY u (code), ADD CONSTRAINT f FOREIGN KEY (up) REFERENCES t (code)';
+async function asks(mode, setup, statement) {
+	const o = openObject(mode);
+	for (const a of await run(o, setup)) assert.equal(typeof a, 'object', a);
+	const asked = [];
+	const exec = o.db.exec;
+	o.db.exec = (sql, ...params) => { if (sql.includes('pf_k0')) asked.push(sql); return exec(sql, ...params); };
+	const answer = String((await run(o, [statement])).at(-1));
+	return { o, asked, answer };
+}
+test('#5246 bunny: a key to a unique key that the statement adds reads the parent once', { skip }, async () => {
+	const { asked, answer } = await asks('bunny', CODES, ADD_CODES);
+	assert.doesNotMatch(answer, /1452|1235/);
+	assert.equal(asked.length, 1);
+	assert.ok(asked[0].includes(' NOT IN ') && !asked[0].includes('NOT EXISTS'), asked[0]);
+	const orphan = await asks('bunny', [...CODES, 'INSERT INTO t VALUES (3, 30, 99)'], ADD_CODES);
+	assert.match(orphan.answer, /1452 /);
+});
+test('#5246 d1: 1235 for a key to a unique key that the statement adds, with no read of the rows', { skip }, async () => {
+	const { asked, answer } = await asks('d1', [...CODES, 'INSERT INTO t VALUES (3, 30, 99)'], ADD_CODES);
+	assert.match(answer, /1235 /);
+	assert.deepEqual(asked, []);
+});
+
 // NOT IN and NOT EXISTS find the same rows. The query with NOT EXISTS comes from a copy of the patch that never takes NOT IN.
 const ONE = (child, parent, to) => [[`CREATE TABLE p (id ${parent} NOT NULL, PRIMARY KEY (id))`, `CREATE TABLE c (pid ${child}, CONSTRAINT fk FOREIGN KEY (pid) REFERENCES p (id))`],
 	`ALTER TABLE p MODIFY id ${to} NOT NULL`];
@@ -257,6 +349,8 @@ const OWN = (type, to) => [[`CREATE TABLE p (id ${type} NOT NULL, up ${type}, PR
 const TEXTS = ["'1'", "'01'", "'1 '", "'1.0'", "'2'", "'2.5'", "'a'", "'A'", "'b'", "''"];
 const INTS = ['1', '2', '3', '10', '0'];
 const REALS = ['1.0', '2.0', '2.5', '10', '0'];
+const BIG = ['9007199254740992', '9007199254740993', '7'];
+const BYTES = ["X'31'", "X'32'", "X'61'", "X'41'", "X'62'", "X''"];
 const EQUAL = {
 	'int to bigint': [ONE('int', 'int', 'bigint'), { c: [INTS], p: [INTS] }],
 	'int to varchar': [ONE('int', 'int', 'varchar(5)'), { c: [INTS], p: [INTS] }],
@@ -272,9 +366,17 @@ const EQUAL = {
 	'two columns, the child ones binary in SQLite': [TWO('varchar(5)'), { c: [TEXTS, TEXTS], p: [TEXTS, TEXTS] }, 'CREATE TABLE c (x TEXT COLLATE BINARY, y TEXT COLLATE BINARY) STRICT'],
 	'a key of the table to itself': [OWN('varchar(5)', 'char(5)'), { p: [TEXTS, TEXTS] }],
 	'a key of the table to itself, to int': [OWN('varchar(5)', 'int'), { p: [TEXTS, TEXTS] }],
+	'a key of the table to itself, to varbinary': [OWN('varchar(5)', 'varbinary(5)'), { p: [TEXTS, TEXTS] }],
+	'varbinary to varchar': [ONE('varbinary(5)', 'varbinary(5)', 'varchar(5)'), { c: [BYTES], p: [BYTES] }],
+	'int to varbinary': [ONE('int', 'int', 'varbinary(5)'), { c: [INTS], p: [INTS] }],
+	'a text child of an int parent that becomes double': [ONE('varchar(5)', 'int', 'double'), { c: [TEXTS], p: [INTS] }],
+	'bigint to double': [ONE('bigint', 'bigint', 'double'), { c: [BIG], p: [BIG] }],
+	'bigint to decimal': [ONE('bigint', 'bigint', 'decimal(20,0)'), { c: [BIG], p: [BIG] }],
+	'a unique key that the statement adds': [[['CREATE TABLE t (id int NOT NULL, code varchar(5), up varchar(5), PRIMARY KEY (id))'],
+		'ALTER TABLE t ADD UNIQUE KEY u (code), ADD CONSTRAINT f FOREIGN KEY (up) REFERENCES t (code)'], { t: [['1', '2', '3', '4', '5', '6', '7', '8'], TEXTS, TEXTS] }],
 };
 for (const [name, [[setup, statement], rows, child]] of Object.entries(EQUAL)) {
-	test(`#5246 NOT IN finds the rows that NOT EXISTS finds: ${name}`, { skip }, async () => {
+	test(`#5246 NOT IN, NOT EXISTS and foreign_key_check find the same rows: ${name}`, { skip }, async () => {
 		const asked = [];
 		let o;
 		for (const from of [withoutNotIn, driver]) {
@@ -289,19 +391,43 @@ for (const [name, [[setup, statement], rows, child]] of Object.entries(EQUAL)) {
 		const [old, now] = asked;
 		assert.equal(asked.length, 2);
 		assert.ok(old.includes('NOT EXISTS') && !old.includes(' NOT IN ') && now.includes(' NOT IN '), now);
+		// What SQLite itself says: the writes of the statement, made with no check, then foreign_key_check.
+		const writes = [];
+		o = openObject('bunny');
+		await run(o, setup);
+		const plain = o.db.exec;
+		o.db.exec = (sql, ...params) => { if (!/^\s*(SELECT|PRAGMA)/i.test(sql)) writes.push([sql, params]); return plain(sql, ...params); };
+		const answers = await run(o, ['SET foreign_key_checks = 0', statement]);
+		assert.equal(typeof answers[1], 'object', String(answers[1]));
+		assert.ok(writes.length > 2);
 		o = openObject('bunny');
 		await run(o, setup);
 		o.d.exec('PRAGMA foreign_keys = OFF');
 		if (child) o.d.exec(`DROP TABLE c; ${child}`);
 		let seed = 5246;
 		const random = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
-		const found = (sql) => o.d.prepare(sql.replace(/^SELECT 1 /, 'SELECT * ').replace(/ LIMIT 1$/, '')).all().map((r) => JSON.stringify(r)).sort();
+		const found = (sql) => allRows(o, sql.replace(/^SELECT 1 /, 'SELECT * ').replace(/ LIMIT 1$/, ''));
+		// null: the rows stop the statement by themselves (a value that the new type cannot hold, or two equal keys).
+		const checked = () => {
+			o.d.exec('SAVEPOINT oracle');
+			try {
+				for (const [sql, params] of writes) o.d.prepare(sql).run(...params);
+				return o.d.prepare('PRAGMA foreign_key_check').all().length;
+			} catch (e) {
+				assert.match(e.message, /cannot store|UNIQUE constraint|NOT NULL constraint|datatype mismatch/);
+				return null;
+			} finally {
+				o.d.exec('ROLLBACK TO oracle');
+				o.d.exec('RELEASE oracle');
+			}
+		};
+		let proved = 0;
 		let some = 0;
 		let none = 0;
 		// With the clause for rows that were broken before, and without it: a MODIFY that keeps every value leaves no row
 		// for the whole query to find.
 		const bare = (sql) => sql.replace(/ AND NOT \(c\.pf_o0 .*(?= LIMIT 1$)/, '');
-		assert.ok(bare(old) !== old && bare(now) !== now);
+		assert.equal(bare(old) !== old, bare(now) !== now);
 		for (let round = 0; round < 80; round++) {
 			for (const [table, pools] of Object.entries(rows).sort().reverse()) {
 				o.d.exec(`DELETE FROM ${table}`);
@@ -314,8 +440,12 @@ for (const [name, [[setup, statement], rows, child]] of Object.entries(EQUAL)) {
 			const was = found(bare(old));
 			assert.deepEqual(found(bare(now)), was, `round ${round}`);
 			if (was.length) some++; else none++;
+			// Not with a table of c from the case: it has no key for SQLite to check.
+			const sqlite = child ? null : checked();
+			if (sqlite !== null) { assert.equal(was.length, sqlite, `round ${round}, foreign_key_check`); proved++; }
 		}
 		assert.ok(some > 5 && none > 5, `${some} rounds with an orphan, ${none} without`);
+		assert.ok(child || proved > 5, `${proved} rounds that SQLite answered`);
 	});
 }
 
