@@ -380,6 +380,23 @@ stops() { # stops <label> <command...>
 }
 stops "audience only, site.sh up" bash "$UPROOT/deploy/wfp/site.sh" up shop
 stops "audience only, site add" "$SITE" add newshop
+# #5257: one exported value alone, or a malformed pair, stops before any write, for both kinds.
+exported() { # exported <label> <assignments...> -- <command...>
+  local label=$1; shift
+  local vars=()
+  while [ "$1" != -- ]; do vars+=("$1"); shift; done; shift
+  staged_zips # without a staged build both commands stop for that reason, and the check would prove nothing
+  u0=$(lines "$UPLOAD_LOG"); a0=$(lines "$APPLY_LOG")
+  OUT=$(env "${vars[@]}" SITE_HD_ID=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb "$@" 2>&1); RC=$?
+  check "$label: exit 2, nothing uploaded, nothing applied" "$RC:$(lines "$UPLOAD_LOG"):$(lines "$APPLY_LOG")" "2:$u0:$a0"
+  ok "$label: the message names the value" "$(printf '%s\n' "$OUT" | grep -q '^ACCESS_\(AUD\|TEAM\) must be' && echo 1 || echo 0)"
+}
+for k in b-dosql a; do
+  exported "kind $k, only ACCESS_AUD, site.sh up" "SITE_KIND=$k" "ACCESS_AUD=$AUD" -- bash "$UPROOT/deploy/wfp/site.sh" up newshop
+  exported "kind $k, only ACCESS_TEAM, site add" "SITE_KIND=$k" ACCESS_TEAM=myteam -- "$SITE" add newshop
+  exported "kind $k, a malformed pair, site add" "SITE_KIND=$k" ACCESS_AUD=short ACCESS_TEAM=myteam -- "$SITE" add newshop
+  exported "kind $k, a malformed pair, site.sh up" "SITE_KIND=$k" "ACCESS_AUD=$AUD" ACCESS_TEAM=Not.One -- bash "$UPROOT/deploy/wfp/site.sh" up newshop
+done
 goes_on() { # goes_on <label> <command...>: it reaches the destroy
   local label=$1; shift
   a0=$(lines "$APPLY_LOG")

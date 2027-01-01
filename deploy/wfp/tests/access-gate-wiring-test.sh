@@ -4,11 +4,19 @@
 # only to the covered hostname, access_gate_vars renders them, and the two paths that render a user Worker call it.
 # No account, no network, no terraform run.
 #   deploy/wfp/tests/access-gate-wiring-test.sh [another lib.sh]
+#   deploy/wfp/tests/access-gate-wiring-test.sh --mutants    also change one line of a function and expect a failure
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
+MUTANTS=0; [ "${1:-}" != --mutants ] || { MUTANTS=1; shift; }
 LIB=${1:-$HERE/../lib.sh}
 # shellcheck disable=SC1090
 . "$LIB"
+# ACCESS_MUTANT="<function> <sed script>": the function is read back, edited and defined again, for --mutants.
+if [ -n "${ACCESS_MUTANT:-}" ]; then
+  fn=${ACCESS_MUTANT%% *}; before=$(declare -f "$fn"); after=$(printf '%s\n' "$before" | sed "${ACCESS_MUTANT#* }")
+  [ "$before" != "$after" ] || { echo "the mutant did not change $fn" >&2; exit 99; }
+  eval "$after"
+fi
 fails=0
 ok() { if [ "$2" = 1 ]; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 AUD=$(printf 'a%.0s' $(seq 1 32))
@@ -48,6 +56,36 @@ got=$( export SHARED_OUTPUTS=x; tfr() { printf '%s' "$OUT_ON"; }; . "$LIB"; tfr(
 ok "the kept answer is never exported" "$([ "$got" = 0 ] && echo 1 || echo 0)"
 [ "$(gate "$OUT_NOTEAM" shop.example.com)" = "  2" ]; ok "access_enabled with no team: refused (rc 2), never a half-set gate" "$([ $? = 0 ] && echo 1 || echo 0)"
 [ "$(gate "$OUT_ON" shop.example.com ACCESS_AUD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ACCESS_TEAM=mine)" = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb mine 0" ]; ok "values the operator exports win" "$([ $? = 0 ] && echo 1 || echo 0)"
+
+# #5257: exported values are checked at the start, and one alone never passes.
+for c in "ACCESS_AUD=$AUD" "ACCESS_TEAM=mine" "ACCESS_AUD=short ACCESS_TEAM=mine" "ACCESS_AUD=$AUD ACCESS_TEAM=Not.One"; do
+  # shellcheck disable=SC2086 # the words are the assignments
+  got=$( unset ACCESS_AUD ACCESS_TEAM ACCESS_GATE_DERIVED; export $c; tfr() { printf '%s' "$OUT_ON"; }; access_gate_check 2>/dev/null; echo "$?" )
+  ok "access_gate_check refuses exported $c (rc $got)" "$([ "$got" = 2 ] && echo 1 || echo 0)"
+  # shellcheck disable=SC2086
+  got=$(gate "$OUT_ON" shop.example.com $c); ok "access_gate_env refuses exported $c" "$([ "${got##* }" = 2 ] && echo 1 || echo 0)"
+done
+got=$( export ACCESS_AUD=$AUD ACCESS_TEAM=mine; tfr() { return 1; }; access_gate_check 2>/dev/null; echo "$?" )
+ok "a well formed exported pair passes the check with no read of the shared stack" "$([ "$got" = 0 ] && echo 1 || echo 0)"
+
+# #5257: hostnames compare in one form.
+ok "the covered hostname in another letter case and with a last dot: passed" "$([ "$(gate "${OUT_ON/shop.example.com/Shop.Example.COM.}" shop.example.com)" = "$AUD myteam 0" ] && echo 1 || echo 0)"
+ok "the site hostname in another letter case: passed" "$([ "$(gate "$OUT_ON" SHOP.example.com)" = "$AUD myteam 0" ] && echo 1 || echo 0)"
+ok "a last dot on the site hostname: passed" "$([ "$(gate "$OUT_ON" shop.example.com.)" = "$AUD myteam 0" ] && echo 1 || echo 0)"
+for h in 'shop.example.com/x' 'shop example.com' 'shop..example.com' 'shop.example.com..'; do
+  got=$(gate "${OUT_ON/shop.example.com/$h}" shop.example.com); ok "a covered hostname that is not a hostname ($h): refused" "$([ "${got##* }" = 2 ] && echo 1 || echo 0)"
+done
+
+# #5257: an update says when it would remove the check from a live site (site_settings.py dropcheck).
+D=$(mktemp -d)
+printf '{"result":[{"type":"plain_text","name":"ACCESS_AUD"},{"type":"plain_text","name":"ACCESS_TEAM"}]}' > "$D/live.json"
+printf '[vars]\nOTHER = "1"\n' > "$D/off.toml"; printf '[vars]\nACCESS_AUD = "a"\nACCESS_TEAM = "t"\n' > "$D/on.toml"; echo '{}' > "$D/sec.json"
+dc() { out=$(DROP_SETTINGS="$2" python3 -I "$HERE/../site_settings.py" dropcheck "$D/$1" "$D/live.json" "$D/sec.json" 2>&1); rc=$?; }
+dc off.toml ''; ok "dropcheck: a config without the Access vars over a live site that has them: refused, and it says how" "$([ "$rc" = 6 ] && printf '%s' "$out" | grep -qF 'DROP_SETTINGS="ACCESS_AUD ACCESS_TEAM"' && echo 1 || echo 0)"
+dc off.toml 'ACCESS_AUD ACCESS_TEAM'; ok "dropcheck: removed on purpose: passes, and says so (rc $rc)" "$([ "$rc" = 0 ] && printf '%s' "$out" | grep -qF 'REMOVED on purpose' && echo 1 || echo 0)"
+dc off.toml 'ACCESS_AUD'; ok "dropcheck: one name only: still refused" "$([ "$rc" = 6 ] && echo 1 || echo 0)"
+dc on.toml ''; ok "dropcheck: the vars stay: passes with no line" "$([ "$rc" = 0 ] && [ -z "$out" ] && echo 1 || echo 0)"
+rm -rf "${D:?}"
 
 # access_gate_vars and the rendered user Worker.
 ok "no ACCESS vars: nothing renders in [vars]" "$(env -u ACCESS_AUD -u ACCESS_TEAM bash -c '. "$0"; render_user one '"$R" "$LIB" | grep -c '^ACCESS_' | grep -qx 0 && echo 1 || echo 0)"
@@ -97,5 +135,12 @@ print(1 if all(('uri = "${var.tenant_hostname}/%s"' % d) in b for d in ("wp-admi
 PY
 )"
 ok "admin_bypass_paths may hold only the two paths the Worker leaves open" "$(grep -q 'contains(\["wp-admin/admin-ajax.php", "wp-admin/admin-post.php"\], p)' "$TF" && echo 1 || echo 0)"
+if [ "$MUTANTS" = 1 ]; then
+  for m in 'access_gate_check s/access_gate_vars > \/dev\/null/true/' 'access_gate_env s/access_gate_vars > \/dev\/null/true/' \
+    'access_host_form s/\[:upper:\]/0-9/' 'access_host_form s/h%\./h/' 'access_gate_values s/host = host.lower()/pass/'; do
+    ACCESS_MUTANT=$m bash "$0" "$LIB" >/dev/null 2>&1; rc=$?
+    ok "mutant fails its checks (rc $rc): $m" "$([ "$rc" != 0 ] && [ "$rc" != 99 ] && echo 1 || echo 0)"
+  done
+fi
 echo "$fails failing check(s)"
 exit $fails
