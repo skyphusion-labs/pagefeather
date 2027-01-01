@@ -39,6 +39,12 @@ function pf_test_statement( $sql, $tag = '@result ' ) {
 		post_message_to_js( json_encode( array( 'test_do' => substr( $sql, 4 ) ) ) );
 		return;
 	}
+	// '@raw:<SQL>': past the driver, on its SQLite connection. In 'native' mode the parent cannot reach that database.
+	if ( 0 === strpos( $sql, '@raw:' ) ) {
+		$rows = $dbh->get_connection()->get_pdo()->query( substr( $sql, 5 ) )->fetchAll( PDO::FETCH_NUM );
+		fwrite( STDOUT, $tag . json_encode( array( 'ok' => true, 'rows' => $rows ) ) . "\n" );
+		return;
+	}
 	if ( $filter ) {
 		$filter( $sql );
 	}

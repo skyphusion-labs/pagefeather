@@ -2711,16 +2711,19 @@ test('#5245 the statements that a change now adds: none with the list, and one r
 	assert.equal(count['plain patched'] - count['plain prior'], 1, JSON.stringify(count));
 });
 
+// Only PDO SQLite alone takes a temporary table. The copy is made and looked for on its own connection.
 test('#5245 a change or a DROP of a temporary table keeps the old copy of the real table', { skip }, async () => {
+	const old = `_wp_sqlite_tmp_t_${(Math.floor(Date.now() / 1000) - 7200).toString(16).padStart(8, '0')}abcde`;
+	const kept = `@raw:SELECT COUNT(*) FROM main.sqlite_master WHERE name = '${old}'`;
 	const o = openObject(':memory:');
-	assert.deepEqual(okOf(await run(o, ['CREATE TABLE t (id int)'], { mode: 'native' })), ['ok']);
-	const old = leftover(o, 't', 7200);
-	const r = await run(o, ['CREATE TEMPORARY TABLE t (id int, v int)', 'ALTER TABLE t ADD COLUMN w int', 'CREATE INDEX i ON t (v)', 'DROP INDEX i ON t', 'DROP TEMPORARY TABLE t'], { mode: 'native' });
-	assert.deepEqual(okOf(r), r.results.map(() => 'ok'), JSON.stringify(r.results));
-	assert.deepEqual(copies(o), [old]);
-	const plain = await run(o, ['CREATE TEMPORARY TABLE t (id int)', 'DROP TABLE t'], { mode: 'native' });
-	assert.deepEqual(okOf(plain), ['ok', 'ok'], JSON.stringify(plain.results));
-	assert.deepEqual(copies(o), [old]);
+	const statements = ['CREATE TABLE t (id int)', `@raw:CREATE TABLE ${old} (x int)`, 'CREATE TEMPORARY TABLE t (id int, v int)',
+		'ALTER TABLE t ADD COLUMN w int', kept, 'CREATE INDEX i ON t (v)', kept, 'DROP INDEX i ON t', kept, 'DROP TEMPORARY TABLE t', kept,
+		'CREATE TEMPORARY TABLE t (id int)', 'DROP TABLE t', kept,
+		// A change of the real table drops it: the cleanup does run here.
+		'ALTER TABLE t ADD COLUMN y int', kept];
+	const r = await run(o, statements, { mode: 'native' });
+	assert.deepEqual(okOf(r), statements.map(() => 'ok'), JSON.stringify(r.results));
+	assert.deepEqual(r.results.filter((x, i) => statements[i] === kept).map((x) => Number(x.rows[0][0])), [1, 1, 1, 1, 1, 0]);
 	o.close();
 });
 
