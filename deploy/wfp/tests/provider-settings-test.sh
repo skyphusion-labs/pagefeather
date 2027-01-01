@@ -423,7 +423,7 @@ echo "12. review fixes: the login is out of every child after the adopt (a real 
 # build would start are not covered, and this says so.
 FB="$T/fakebin"; mkdir -p "$FB"; : > "$T/envlog"
 for c in terraform wr wrangler npm; do
-  printf '#!/bin/bash\n{ echo "== %s $*"; env; } >> "%s"\ncase "$*" in *"output -raw kv_namespace_id"*) printf aaaabbbbccccddddeeeeffff00001111 ;; *"output -raw"*) printf x ;; esac\nexit 0\n' "$c" "$T/envlog" > "$FB/$c"
+  printf '#!/bin/bash\n{ echo "== %s $*"; env; } >> "%s"\ncase "$*" in *"output -raw kv_namespace_id"*) printf aaaabbbbccccddddeeeeffff00001111 ;; *"output -json"*) echo "{\\"kv_namespace_id\\":{\\"value\\":\\"aaaabbbbccccddddeeeeffff00001111\\"}}" ;; *"output -raw"*) printf x ;; esac\nexit 0\n' "$c" "$T/envlog" > "$FB/$c"
 done
 cat > "$FB/curl" <<CURL
 #!/bin/bash

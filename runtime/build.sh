@@ -174,6 +174,9 @@ python3 php/patch-rename.py "$wp/wp-content/plugins/sqlite-database-integration/
 python3 php/patch-fk-index.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5243: UNIQUE KEY, KEY and SERIAL in a column definition.
 python3 php/patch-column-keys.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# pagefeather#5188: the ALTER TABLE actions that answered ok and did nothing. It runs after patch-rename.py, whose
+# pf_rename_name it calls.
+python3 php/patch-alter-answers.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 fi
 cp php/wp-config.php "$wp/"
 

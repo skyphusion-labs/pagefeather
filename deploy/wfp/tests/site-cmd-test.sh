@@ -45,6 +45,7 @@ cat > "$T/bin/terraform" <<'SH'
 case "$*" in
   init*) exit 0 ;;
   "output -raw kv_namespace_id") printf kv1 ;;
+  "output -json") echo '{"kv_namespace_id":{"value":"kv1"}}' ;;
   "workspace list") printf '* default\n  four\n  one\n' ;;
   *) echo "stand-in terraform: $* is not expected in a refused command" >&2; exit 9 ;;
 esac

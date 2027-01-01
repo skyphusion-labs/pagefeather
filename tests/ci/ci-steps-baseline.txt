@@ -123,6 +123,7 @@ SQLite driver, LAST_INSERT_ID() and LAST_INSERT_ID(expr) as MySQL (pagefeather#5
 SQLite driver, a table rebuild runs as one list (pagefeather#4863, pagefeather#5149)
 SQLite driver, keys written in a column definition as MySQL reads them (pagefeather#5243)
 SQLite driver, a query in a destructor does not change the statement being parsed (pagefeather#5202)
+SQLite driver, ALTER TABLE actions that did nothing answer as MySQL (pagefeather#5188)
 b-dosql rows-only export for a store move, against a real SQLite (#479)
 b-dosql performance headers need the spike token
 spike and snapshot tokens compare in constant time (#1431)

@@ -39,11 +39,17 @@ function pf_test_statement( $sql, $tag = '@result ' ) {
 		post_message_to_js( json_encode( array( 'test_do' => substr( $sql, 4 ) ) ) );
 		return;
 	}
+	// '@assoc:<sql>': the rows with their column names.
+	$fetch = PDO::FETCH_NUM;
+	if ( 0 === strpos( $sql, '@assoc:' ) ) {
+		$sql   = substr( $sql, 7 );
+		$fetch = PDO::FETCH_ASSOC;
+	}
 	if ( $filter ) {
 		$filter( $sql );
 	}
 	try {
-		$rows   = $dbh->query( $sql )->fetchAll( PDO::FETCH_NUM );
+		$rows   = $dbh->query( $sql )->fetchAll( $fetch );
 		$result = array( 'ok' => true, 'rows' => $rows );
 	} catch ( Throwable $e ) {
 		if ( $uncaught ) {
