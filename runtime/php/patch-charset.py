@@ -83,7 +83,7 @@ REFUSALS = r"""	/** pagefeather#5188: the errors of MySQL for the character set 
 			}
 		}
 		foreach ( $node->get_descendant_nodes( 'charsetWithOptBinary' ) as $column ) {
-			if ( $column->has_child_token( WP_MySQL_Lexer::BINARY_SYMBOL ) ) {
+			if ( $column->get_first_descendant_token( WP_MySQL_Lexer::BINARY_SYMBOL ) ) {
 				$error( '42000', 1235, "This version of MySQL doesn't yet support 'CONVERT TO CHARACTER SET with a BINARY column'" );
 			}
 		}
@@ -99,6 +99,14 @@ REFUSALS = r"""	/** pagefeather#5188: the errors of MySQL for the character set 
 	private function pf_require_free_key( WP_Parser_Node $node, array $parts ): void {
 		$table = $this->unquote_sqlite_identifier( $this->translate( $node->get_first_descendant_node( 'tableRef' ) ) );
 		$old   = array_column( $parts, 'old' );
+		// A foreign key of this statement that points at this table, against the key that it will have.
+		$cased = array();
+		foreach ( $parts as $name => $part ) {
+			if ( preg_match( '/_(bin|cs)$/i', (string) $part['collation'] ) ) {
+				$cased[] = (string) $name;
+			}
+		}
+		$this->pf_require_parent_case( $node, $table, array( array_map( 'strval', array_keys( $parts ) ), $cased ) );
 		// A temporary table has no foreign key that points at it. No foreign key points at a column that is not there yet.
 		if ( $this->information_schema_builder->temporary_table_exists( $table ) || count( $old ) !== count( $parts ) || in_array( null, $old, true ) ) {
 			return;
@@ -137,6 +145,158 @@ REFUSALS = r"""	/** pagefeather#5188: the errors of MySQL for the character set 
 		}
 	}
 
+	/**
+	 * pagefeather#5188: error 1235 for a new foreign key that points at a primary key of its own which keeps the case of
+	 * the letters. The column of the table stays NOCASE, so SQLite would answer "foreign key mismatch" for each write to
+	 * the two tables. Not when another unique index on just these columns ignores the case: SQLite takes that one. This
+	 * runs before the first write, with or without foreign_key_checks.
+	 *
+	 * @param array|null $own For a foreign key of $table to itself: the columns of its own primary key after the statement,
+	 *                        and the ones of them that keep the case. null: the foreign keys to other tables, whose keys
+	 *                        are read.
+	 */
+	private function pf_require_parent_case( WP_Parser_Node $node, string $table, ?array $own ): void {
+		if ( $this->information_schema_builder->temporary_table_exists( $table ) ) {
+			return;
+		}
+		$name_of = function ( $item ) {
+			return strtolower( $this->unquote_sqlite_identifier( $this->translate( $item ) ) );
+		};
+		$sorted  = function ( array $names ): array {
+			sort( $names, SORT_STRING );
+			return $names;
+		};
+		$added   = array(); // [ parent, its columns ] of each new foreign key
+		$uniques = array(); // the columns of each unique key that the statement adds
+		$dropped = array(); // lower case names of the indexes that it drops
+		foreach ( $node->get_descendant_nodes( 'alterListItem' ) as $action ) {
+			$verb = $action->get_first_child_token()->id;
+			if ( WP_MySQL_Lexer::DROP_SYMBOL === $verb && $action->has_child_node( 'indexRef' ) ) {
+				$dropped[ $name_of( $action->get_first_child_node( 'indexRef' ) ) ] = true;
+			}
+			if ( WP_MySQL_Lexer::ADD_SYMBOL !== $verb ) {
+				continue;
+			}
+			foreach ( $action->get_descendant_nodes( 'tableConstraintDef' ) as $def ) {
+				$reference = $def->get_first_descendant_node( 'references' );
+				if ( ! $reference ) {
+					if ( $def->get_first_descendant_token( WP_MySQL_Lexer::UNIQUE_SYMBOL ) ) {
+						$columns = array();
+						foreach ( $def->get_descendant_nodes( 'keyPart' ) as $part ) {
+							$columns[] = $name_of( $part->get_first_child_node( 'identifier' ) );
+						}
+						$uniques[] = $sorted( $columns );
+					}
+					continue;
+				}
+				$columns = array();
+				$list    = $reference->get_first_child_node( 'identifierListWithParentheses' );
+				foreach ( $list ? $list->get_descendant_nodes( 'identifier' ) : array() as $part ) {
+					$columns[] = $name_of( $part );
+				}
+				$names   = $reference->get_first_child_node( 'tableRef' )->get_descendant_nodes( 'identifier' );
+				$added[] = array( $name_of( end( $names ) ), $sorted( $columns ) );
+			}
+		}
+		foreach ( $added as list( $parent, $to ) ) {
+			$self = 0 === strcasecmp( $parent, $table );
+			if ( $self !== ( null !== $own ) ) {
+				continue;
+			}
+			$primary = self::RESERVED_PREFIX . $this->get_sqlite_index_name( $parent, 'primary' );
+			$indexes = array(); // index name => lower case column => collation
+			$rows    = $this->execute_sqlite_query(
+				'SELECT l.name, lower(x.name), upper(x.coll) FROM pragma_index_list(?) AS l, pragma_index_xinfo(l.name) AS x WHERE l."unique" = 1 AND l.partial = 0 AND x."key" = 1',
+				array( $parent )
+			)->fetchAll( PDO::FETCH_NUM );
+			foreach ( $rows as list( $index, $column, $collation ) ) {
+				$indexes[ strtolower( $index ) ][ (string) $column ] = $collation;
+			}
+			if ( $self ) {
+				list( $key, $cased ) = $own;
+			} else {
+				$sql   = (string) $this->execute_sqlite_query(
+					"SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ? COLLATE NOCASE",
+					array( $primary )
+				)->fetchColumn();
+				$key   = array_map( 'strval', array_keys( $indexes[ strtolower( $primary ) ] ?? array() ) );
+				$cased = array();
+				foreach ( $key as $column ) {
+					if ( false !== stripos( $sql, $this->quote_sqlite_identifier( $column ) . ' COLLATE BINARY' ) ) {
+						$cased[] = $column;
+					}
+				}
+			}
+			if ( ! $cased || $sorted( $key ) !== $to || ( $self && in_array( $to, $uniques, true ) ) ) {
+				continue;
+			}
+			unset( $indexes[ strtolower( $primary ) ] );
+			if ( $self ) {
+				$indexes = array_diff_key( $indexes, $dropped );
+			}
+			foreach ( $indexes as $name => $columns ) {
+				if ( $sorted( array_map( 'strval', array_keys( $columns ) ) ) === $to
+					&& ! array_intersect_key( array_intersect( $columns, array( 'BINARY' ) ), array_flip( $cased ) ) ) {
+					continue 2;
+				}
+			}
+			throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'a foreign key that points at a case-sensitive primary key of $parent'" );
+		}
+	}
+
+"""
+
+# The new foreign keys to other tables are looked at first, before any check reads rows or writes.
+VALIDATE = "			$this->validate_foreign_key_references( $node );\n"
+PARENT_CASE = "			$this->pf_require_parent_case( $node, $table_name, null ); // pagefeather#5188\n"
+# The key after the statement is also made here, before the first write, for the check of a key to the table itself.
+# The values of a key of its own are compared as its record will say.
+WRITTEN_OLD = """		$written = function ( string $column, WP_Parser_Node $definition ): string {
+			return $this->pf_written_value( $column, $this->information_schema_builder->pf_data_type_of( $definition ), $this->information_schema_builder->pf_collation_of( $definition ) );
+		};
+"""
+WRITTEN_NEW = """		$own     = $this->pf_own_key_collations( $table ); // pagefeather#5188
+		$written = function ( string $column, WP_Parser_Node $definition, ?string $was = null ) use ( $own ): string {
+			$collation = $this->information_schema_builder->pf_collation_of( $definition );
+			if ( null !== $was && array_key_exists( strtolower( $was ), $own ) ) {
+				$collation = (string) $this->information_schema_builder->pf_key_collation( $collation, $own[ strtolower( $was ) ], $definition );
+			}
+			return $this->pf_written_value( $column, $this->information_schema_builder->pf_data_type_of( $definition ), $collation );
+		};
+"""
+OWN_READ = r"""	/** pagefeather#5188: lower case column => collation, for the columns of a primary key that is an index of its own. */
+	private function pf_own_key_collations( string $table ): array {
+		$key  = $this->information_schema_builder->pf_primary_columns( false, $table );
+		$rows = $this->execute_sqlite_query(
+			sprintf(
+				'SELECT LOWER(column_name), collation_name, extra FROM %s WHERE table_schema = ? AND table_name = ?',
+				$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'columns' ) )
+			),
+			array( WP_SQLite_Information_Schema_Builder::SAVED_DATABASE_NAME, $table )
+		)->fetchAll( PDO::FETCH_NUM );
+		$auto = null;
+		$all  = array();
+		foreach ( $rows as list( $column, $collation, $extra ) ) {
+			$all[ $column ] = $collation;
+			$auto           = str_contains( (string) $extra, 'auto_increment' ) ? $column : $auto;
+		}
+		return ! $key || null === $auto || array( $auto ) === $key ? array() : array_intersect_key( $all, array_flip( $key ) );
+	}
+
+"""
+# ASCII and UNICODE are child nodes, with a BINARY of their own (ASCII BINARY, BINARY UNICODE).
+ASCII_OLD = """			} elseif ( $charset_node->has_child_token( WP_MySQL_Lexer::ASCII_SYMBOL ) ) {
+				$charset = 'latin1';
+			} elseif ( $charset_node->has_child_token( WP_MySQL_Lexer::UNICODE_SYMBOL ) ) {
+"""
+ASCII_NEW = """			} elseif ( $charset_node->has_child_node( 'ascii' ) ) { // pagefeather#5188
+				$charset = 'latin1';
+			} elseif ( $charset_node->has_child_node( 'unicode' ) ) {
+"""
+IS_BINARY_OLD = "			if ( $charset_node->has_child_token( WP_MySQL_Lexer::BINARY_SYMBOL ) ) {\n				$is_binary = true;\n"
+IS_BINARY_NEW = """			$binary_of = $charset_node->get_first_child_node( 'ascii' ) ?? $charset_node->get_first_child_node( 'unicode' ) ?? $charset_node;
+			if ( $binary_of->has_child_token( WP_MySQL_Lexer::BINARY_SYMBOL ) ) {
+				$is_binary = true;
 """
 
 # record_alter_table() keeps its body under another name.
@@ -279,11 +439,19 @@ BUILDER = r"""	/** pagefeather#5188: the collation that a column with none of it
 			return $collation;
 		}
 		if ( null === $definition ) {
-			return $old;
+			if ( null === $old ) {
+				return $old;
+			}
+			// CONVERT TO with another character set: the column takes it, with its default, which ignores the case.
+			$set = $this->pf_charset_of_collation( $collation );
+			if ( str_replace( 'utf8mb3', 'utf8', $this->pf_charset_of_collation( $old ) ) === $set ) {
+				return $old;
+			}
+			return self::CHARSET_DEFAULT_COLLATION_MAP[ $set ] ?? $set . '_general_ci';
 		}
 		$binary = $definition->get_first_descendant_node( 'charsetWithOptBinary' );
 		$named  = $definition->get_first_descendant_node( 'collationName' );
-		if ( ( $binary && $binary->has_child_token( WP_MySQL_Lexer::BINARY_SYMBOL ) ) || ( $named && self::pf_keeps_case( $this->get_value( $named ) ) ) ) {
+		if ( ( $binary && $binary->get_first_descendant_token( WP_MySQL_Lexer::BINARY_SYMBOL ) ) || ( $named && self::pf_keeps_case( $this->get_value( $named ) ) ) ) {
 			return $collation;
 		}
 		// The record of an unpatched driver, which takes nothing from the table.
@@ -532,8 +700,17 @@ e = patch(e, KEPT_OLD, KEPT_NEW)
 e = patch(e, MADE_OLD, MADE_NEW)
 e = patch(e, OWN_ANCHOR, OWN + OWN_ANCHOR)
 e = patch(e, CREATE_CALL, CREATE_PLANNED)
+start = e.index("			$pf_key   = $this->information_schema_builder->pf_primary_columns(")
+end = e.index("				$this->pf_require_primary_rows( $table_name, $pf_parts );", start)
+end = e.rindex("			if ( null !== $pf_parts ) {", start, end)
+parts = e[start:end]
+e = e[:start] + e[end:]
+e = patch(e, VALIDATE, VALIDATE + PARENT_CASE + parts)
+e = patch(e, WRITTEN_OLD, WRITTEN_NEW)
+e = patch(e, "$values[]  = ( $def ? $written( \"pf_r$i\", $def[0] ) :", "$values[]  = ( $def ? $written( \"pf_r$i\", $def[0], $old ) :")
+e = patch(e, "( $pdef ? $written( $target, $pdef[0] ) :", "( $pdef ? $written( $target, $pdef[0], $target ) :")
 REFUSAL_ANCHOR = "	/** pagefeather#5188: the MySQL error of an action that cannot be done here. */\n"
-e = patch(e, REFUSAL_ANCHOR, REFUSALS + REFUSAL_ANCHOR)
+e = patch(e, REFUSAL_ANCHOR, REFUSALS + OWN_READ + REFUSAL_ANCHOR)
 e = patch(e, SHOW_OLD, SHOW_NEW)
 e = patch(e, CHARSET_OLD, CHARSET_NEW)
 e = patch(e, RENAMED, RENAMED + "			" + RECORD % "$pf_to")
@@ -547,6 +724,8 @@ b = patch(b, TABLE_HEAD + TABLE_OLD, TABLE_HEAD + TABLE_NEW)
 b = patch(b, COLUMN_OLD, COLUMN_NEW)
 b = patch(b, DERIVE_OLD, DERIVE_NEW)
 b = patch(b, DEFINED_OLD, DEFINED_NEW)
+b = patch(b, ASCII_OLD, ASCII_NEW)
+b = patch(b, IS_BINARY_OLD, IS_BINARY_NEW)
 with open(engine, "w", encoding="utf-8") as f:
     f.write(e)
 with open(builder, "w", encoding="utf-8") as f:

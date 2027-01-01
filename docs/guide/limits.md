@@ -903,7 +903,7 @@ The database records the character set and collation of a table and of its colum
 
 **The record does not change how the database compares text, with one exception.** Text comparisons and unique keys ignore the case of the letters A to Z, also in a column with a `_bin` or `_cs` collation. No stored row changes. The exception is a primary key that is an index of its own, because the `AUTO_INCREMENT` column is another column. That index keeps the case of the letters when its column has a `_bin` or `_cs` collation.
 
-A column of such a key takes a `_bin` or `_cs` collation only when its own definition names it, or has the `BINARY` attribute. The collation of the table and `CONVERT TO` do not give it one. Thus such a key ignores the case of the letters if the column does not name its collation, and the record of the column shows that. A column that is recorded `_bin` or `_cs` already keeps its collation.
+A column of such a key takes a `_bin` or `_cs` collation only when its own definition names it, or has the `BINARY` attribute. The collation of the table and `CONVERT TO` do not give it one. Thus such a key ignores the case of the letters if the column does not name its collation, and the record of the column shows that. A column that is recorded `_bin` or `_cs` already keeps its collation. When `CONVERT TO` gives another character set to a column that ignores the case, the column takes the default collation of that character set.
 
 A statement that makes it ignore the case again is error 1062 when two rows differ only there, and changes nothing.
 
@@ -913,7 +913,10 @@ These are different from MySQL:
 - `CONVERT TO` is also error 1235 with a separate `CHARACTER SET` or `COLLATE` table option, and with a column that has the `BINARY` attribute.
 - MySQL answers error 3780 when `CONVERT TO` changes the collation of one side of a foreign key. This database answers ok.
 - A foreign key points at a primary key that is an index of its own. A statement that makes that key start to keep the case of the letters is error 1235, and changes nothing. An example is `MODIFY` with `COLLATE utf8mb4_bin`.
-- Do not add a foreign key that points at such a key when the key keeps the case already. Each write to the two tables then fails with `foreign key mismatch` ([#5295](https://github.com/skyphusion-labs/pagefeather/issues/5295)).
+- `ALTER TABLE ... ADD FOREIGN KEY` that points at such a key is error 1235 when the key keeps the case already, and changes nothing. It is accepted when another unique key on just these columns ignores the case.
+- `CREATE TABLE` accepts such a foreign key. Do not make one: each write to the two tables then fails with `foreign key mismatch` ([#5295](https://github.com/skyphusion-labs/pagefeather/issues/5295)).
+- In a `_bin` table, a unique key ignores the case here, but the check of a `MODIFY` or `CHANGE` of its column does not. When a row of the other table differs from its parent only in case, the statement is error 1452. MySQL does not accept such a row.
+- MySQL can refuse an export of this database with error 3780, when a foreign key points at a primary key that is an index of its own. The two columns can show different collations.
 - `utf8mb3` is recorded as `utf8`.
 - A collation name is checked for its character set only. For example, `latin1_nope` is accepted.
 - `CONVERT TO` does not make a `TEXT` column larger, and does not check the length of a key.

@@ -645,6 +645,83 @@ test('a primary key that a foreign key points at does not start to keep the case
 	ok(await run('native', openObject(false), [OWN_P(), OWN_C, OWN_P().replace('CREATE TABLE', 'CREATE TEMPORARY TABLE'), `ALTER TABLE p ${named}`]));
 });
 
+// A new foreign key that points at a primary key of its own which keeps the case already.
+const CASED_P = (column = '', options = '') => `CREATE TABLE p (name varchar(20)${column} NOT NULL, id int NOT NULL)${options}`;
+const CASED_KEYS = ['ALTER TABLE p ADD PRIMARY KEY (name), ADD UNIQUE KEY id (id)', 'ALTER TABLE p MODIFY id int NOT NULL AUTO_INCREMENT'];
+const CASED_C = 'CREATE TABLE c (id int NOT NULL PRIMARY KEY, n varchar(20))';
+const ADD_KEY = 'ALTER TABLE c ADD CONSTRAINT f FOREIGN KEY (n) REFERENCES p (name)';
+const SELF = (column) => `CREATE TABLE s (name varchar(20)${column} NOT NULL, id int NOT NULL, boss varchar(20), KEY boss (boss))`;
+const SELF_KEYS = 'ADD PRIMARY KEY (name), ADD UNIQUE KEY id (id)';
+const SELF_KEY = 'ADD FOREIGN KEY (boss) REFERENCES s (name)';
+const BIN = ' COLLATE utf8mb4_bin';
+for (const mode of ['list', 'plain']) {
+	test(`a new foreign key to a case-sensitive primary key of its own is refused before the first write (${mode})`, { skip, timeout: 120000 }, async () => {
+		for (const [table, tables, alter] of [
+			['p', [CASED_P('', ' COLLATE=utf8mb4_bin'), "INSERT INTO p VALUES ('a', 1)", ...CASED_KEYS, CASED_C + ' COLLATE=utf8mb4_bin', "INSERT INTO c VALUES (1, 'a')"], ADD_KEY],
+			['p', [CASED_P(BIN), ...CASED_KEYS, CASED_C], ADD_KEY],
+			['p', [CASED_P(BIN), ...CASED_KEYS, CASED_C], 'SET foreign_key_checks = 0; ' + ADD_KEY],
+			['s', [SELF(BIN), `ALTER TABLE s ${SELF_KEYS}`, 'ALTER TABLE s MODIFY id int NOT NULL AUTO_INCREMENT'], `ALTER TABLE s ${SELF_KEY}`],
+			['s', [SELF(BIN).replace('id int NOT NULL', 'id int NOT NULL AUTO_INCREMENT, UNIQUE KEY id (id)')], `ALTER TABLE s ADD PRIMARY KEY (name), ${SELF_KEY}`],
+		]) {
+			const o = openObject(mode === 'plain');
+			ok(await run(mode, o, tables));
+			const state = () => ['sqlite_master', table, '_wp_sqlite_mysql_information_schema_columns', '_wp_sqlite_mysql_information_schema_statistics', '_wp_sqlite_mysql_information_schema_key_column_usage'].map((t) => JSON.stringify(o.d.prepare(`SELECT * FROM ${t}`).all()));
+			const before = state();
+			const answers = await run(mode, o, alter.split('; '));
+			assert.match(String(answers.at(-1)), /1235 This version of MySQL doesn't yet support 'a foreign key that points at a case-sensitive primary key of [ps]'/, alter);
+			assert.deepEqual(state(), before, alter);
+		}
+	});
+}
+
+// SQLite takes a unique index that ignores the case, so these keys work.
+test('a new foreign key with a unique index that ignores the case still works (plain)', { skip, timeout: 120000 }, async () => {
+	for (const tables of [
+		[CASED_P(BIN), ...CASED_KEYS, 'ALTER TABLE p ADD UNIQUE KEY second (name)', CASED_C, ADD_KEY],
+		[CASED_P(), ...CASED_KEYS, CASED_C, ADD_KEY],
+	]) {
+		const o = openObject(true);
+		ok(await run('plain', o, tables));
+		const [, , refused] = await run('plain', o, ["INSERT INTO p (name) VALUES ('a')", "INSERT INTO c VALUES (1, 'a')", "INSERT INTO c VALUES (2, 'none')"]);
+		assert.match(String(refused), /FOREIGN KEY|1452/);
+	}
+	const o = openObject(true);
+	ok(await run('plain', o, [SELF(BIN).replace('id int NOT NULL', 'id int NOT NULL AUTO_INCREMENT, UNIQUE KEY id (id)'), `ALTER TABLE s ADD PRIMARY KEY (name), ADD UNIQUE KEY second (name), ${SELF_KEY}`, "INSERT INTO s (name) VALUES ('a')", "INSERT INTO s (name, boss) VALUES ('b', 'a')"]));
+});
+
+// The check of the rows compares as the key will: without the case, where the column of the key keeps ignoring it.
+for (const mode of ['list', 'plain']) {
+	test(`MODIFY of a parent column in a _bin table compares as the key will (${mode})`, { skip, timeout: 120000 }, async () => {
+		const rows = ["INSERT INTO p (name) VALUES ('a')", "INSERT INTO c VALUES (1, 'A')"];
+		const o = openObject(mode === 'plain');
+		ok(await run(mode, o, [OWN_P('', ' COLLATE=utf8mb4_bin'), OWN_C + ' COLLATE=utf8mb4_bin', ...rows]));
+		ok(await run(mode, o, [MODIFY_NAME]));
+		assert.doesNotMatch(o.d.prepare("SELECT sql FROM sqlite_master WHERE name = '_wp_sqlite_p__primary'").get().sql, /COLLATE BINARY/);
+		// With a list the object checks the keys itself.
+		if (mode !== 'plain') return;
+		// A unique key in such a table keeps the case here: 1452.
+		const u = openObject(mode === 'plain');
+		ok(await run(mode, u, ['CREATE TABLE p (id int NOT NULL AUTO_INCREMENT, name varchar(20) NOT NULL, PRIMARY KEY (id), UNIQUE KEY name (name)) COLLATE=utf8mb4_bin', OWN_C + ' COLLATE=utf8mb4_bin', ...rows]));
+		const [a] = await run(mode, u, [MODIFY_NAME]);
+		assert.match(String(a), /1452 Cannot add or update a child row/);
+	});
+
+	test(`CONVERT TO another character set converts the column of a key of its own (${mode})`, { skip, timeout: 120000 }, async () => {
+		const o = openObject(mode === 'plain');
+		ok(await run(mode, o, ['CREATE TABLE cv (k varchar(20) NOT NULL, id bigint NOT NULL AUTO_INCREMENT, PRIMARY KEY (k), UNIQUE KEY id (id)) DEFAULT CHARSET=utf8']));
+		for (const collation of ['utf8mb4_bin', 'utf8mb4_unicode_ci']) {
+			const [, record] = await run(mode, o, [`ALTER TABLE cv CONVERT TO CHARACTER SET utf8mb4 COLLATE ${collation}`, "SHOW FULL COLUMNS FROM cv LIKE 'k'"]);
+			// The first statement takes the default of utf8mb4, which ignores the case.
+			assert.equal(record[0][2], collation === 'utf8mb4_bin' ? 'utf8mb4_0900_ai_ci' : collation);
+		}
+	});
+}
+
+test('ASCII and UNICODE give a column their character set (plain)', { skip }, async () => {
+	const [, record] = await run('plain', openObject(true), ['CREATE TABLE t (a varchar(9) ASCII, b varchar(9) UNICODE, c varchar(9) ASCII BINARY, d varchar(9) BINARY UNICODE) COLLATE=utf8mb4_bin', 'SHOW FULL COLUMNS FROM t']);
+	assert.deepEqual(record.map((r) => r[2]), ['latin1_swedish_ci', 'ucs2_general_ci', 'latin1_bin', 'ucs2_bin']);
+});
+
 // pagefeather#5273 reviews. One database over several runs, so not on native PDO.
 for (const mode of ['list', 'plain']) {
 	const base = 'CREATE TABLE t (a int PRIMARY KEY, b int, c int, d int';
