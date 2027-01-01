@@ -6,7 +6,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -25,17 +25,23 @@ const patches = [...readFileSync(here('../build.sh'), 'utf8').matchAll(/^python3
 let work;
 let driver;
 let without; // the driver with every patch but this one
+let withoutNotIn; // this patch, with NOT EXISTS for every parent
 before(() => {
 	if (skip) return;
 	assert.ok(patches.includes('patch-orphan-check.py'), 'the build applies the patch');
 	work = mkdtempSync(join(tmpdir(), 'orphan-check-'));
 	driver = join(work, 'patched');
 	without = join(work, 'without');
-	for (const [to, list] of [[driver, patches], [without, patches.filter((p) => p !== 'patch-orphan-check.py')]]) {
+	withoutNotIn = join(work, 'exists');
+	for (const [to, list] of [[driver, patches], [without, patches.filter((p) => p !== 'patch-orphan-check.py')], [withoutNotIn, patches]]) {
 		mkdirSync(to);
 		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', to]).status, 0, 'cp -RL'); // as build.sh does
 		for (const p of list) assert.equal(spawnSync('python3', ['-I', here('../php/' + p), join(to, engineFile)]).status, 0, p);
 	}
+	const file = join(withoutNotIn, engineFile);
+	const source = readFileSync(file, 'utf8');
+	assert.ok(source.includes('$missing = $redone'), 'the choice to turn off is there');
+	writeFileSync(file, source.replace('$missing = $redone', '$missing = false'));
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
@@ -151,7 +157,21 @@ Object.assign(REFUSED, {
 	'MODIFY of the column that a key of another table points to': [HAS_TEXT_KEY, 'ALTER TABLE p MODIFY id varbinary(5) NOT NULL'],
 });
 
-const D1_CANNOT = ['foreign_key_checks = 0', 'ADD COLUMN on a table that has an old orphan', 'a key from a table to itself, every row with its parent',
+// A parent column with a new definition is looked up with NOT IN: a NULL on either side must not change the answer.
+const NULLS = (type) => `CREATE TABLE t (id int NOT NULL, u ${type}, up int, PRIMARY KEY (id), UNIQUE KEY u (u))`;
+Object.assign(TAKEN, {
+	'a NULL child and an empty parent whose column changes': [['CREATE TABLE p (id int NOT NULL, PRIMARY KEY (id))',
+		'CREATE TABLE c (pid int, CONSTRAINT fk FOREIGN KEY (pid) REFERENCES p (id))', 'INSERT INTO c VALUES (NULL)'], 'ALTER TABLE p MODIFY id bigint NOT NULL'],
+	'a child of two columns with one NULL and a parent whose column changes': [['CREATE TABLE p (a int NOT NULL, b int NOT NULL, PRIMARY KEY (a, b))', 'INSERT INTO p VALUES (2, 3)',
+		'CREATE TABLE c (x int, y int, CONSTRAINT fk FOREIGN KEY (x, y) REFERENCES p (a, b))', 'INSERT INTO c VALUES (1, NULL)'], 'ALTER TABLE p MODIFY a bigint NOT NULL'],
+});
+Object.assign(REFUSED, {
+	'a key from a table to itself, with a NULL in the parent column and one orphan': [[NULLS('int'), 'INSERT INTO t VALUES (1, NULL, NULL), (2, 5, 5), (3, 6, 9)'],
+		'ALTER TABLE t MODIFY u bigint, ADD FOREIGN KEY (up) REFERENCES t (u)'],
+});
+
+const D1_CANNOT = ['a NULL child and an empty parent whose column changes', 'a child of two columns with one NULL and a parent whose column changes',
+	'foreign_key_checks = 0', 'ADD COLUMN on a table that has an old orphan', 'a key from a table to itself, every row with its parent',
 	'a parent column of the same table that the statement changes', 'MODIFY of a key column on a table with an old orphan'];
 
 for (const mode of ['bunny', 'd1']) {
@@ -225,6 +245,77 @@ for (const mode of ['bunny', 'd1']) {
 		const [was, is] = await both(mode, setup, ['ALTER TABLE c ADD FOREIGN KEY (pid) REFERENCES p (n)']);
 		assert.deepEqual(is, was);
 		assert.match(String(is[0][0]), /mismatch/);
+	});
+}
+
+// NOT IN and NOT EXISTS find the same rows. The query with NOT EXISTS comes from a copy of the patch that never takes NOT IN.
+const ONE = (child, parent, to) => [[`CREATE TABLE p (id ${parent} NOT NULL, PRIMARY KEY (id))`, `CREATE TABLE c (pid ${child}, CONSTRAINT fk FOREIGN KEY (pid) REFERENCES p (id))`],
+	`ALTER TABLE p MODIFY id ${to} NOT NULL`];
+const TWO = (type) => [[`CREATE TABLE p (a ${type} NOT NULL, b ${type} NOT NULL, PRIMARY KEY (a, b))`,
+	`CREATE TABLE c (x ${type}, y ${type}, CONSTRAINT fk FOREIGN KEY (x, y) REFERENCES p (a, b))`], `ALTER TABLE p MODIFY a char(5)${type.includes('bin') ? ' COLLATE utf8mb4_bin' : ''} NOT NULL`];
+const OWN = (type, to) => [[`CREATE TABLE p (id ${type} NOT NULL, up ${type}, PRIMARY KEY (id), CONSTRAINT fk FOREIGN KEY (up) REFERENCES p (id))`], `ALTER TABLE p MODIFY id ${to} NOT NULL`];
+const TEXTS = ["'1'", "'01'", "'1 '", "'1.0'", "'2'", "'2.5'", "'a'", "'A'", "'b'", "''"];
+const INTS = ['1', '2', '3', '10', '0'];
+const REALS = ['1.0', '2.0', '2.5', '10', '0'];
+const EQUAL = {
+	'int to bigint': [ONE('int', 'int', 'bigint'), { c: [INTS], p: [INTS] }],
+	'int to varchar': [ONE('int', 'int', 'varchar(5)'), { c: [INTS], p: [INTS] }],
+	'varchar to int': [ONE('varchar(5)', 'varchar(5)', 'int'), { c: [TEXTS], p: [TEXTS] }],
+	'int to decimal': [ONE('int', 'int', 'decimal(10,2)'), { c: [INTS], p: [INTS] }],
+	'decimal to int': [ONE('decimal(10,2)', 'decimal(10,2)', 'int'), { c: [REALS], p: [REALS] }],
+	'a text child of an int parent': [ONE('varchar(5)', 'int', 'bigint'), { c: [TEXTS], p: [INTS] }],
+	'an int child of a text parent': [ONE('int', 'varchar(5)', 'char(5)'), { c: [INTS], p: [TEXTS] }],
+	'varchar to char': [ONE('varchar(5)', 'varchar(5)', 'char(5)'), { c: [TEXTS], p: [TEXTS] }],
+	'varchar to varbinary': [ONE('varchar(5)', 'varchar(5)', 'varbinary(5)'), { c: [TEXTS], p: [TEXTS] }],
+	'two columns, one changes': [TWO('varchar(5)'), { c: [TEXTS, TEXTS], p: [TEXTS, TEXTS] }],
+	'two columns with a _bin collation': [TWO('varchar(5) COLLATE utf8mb4_bin'), { c: [TEXTS, TEXTS], p: [TEXTS, TEXTS] }],
+	'two columns, the child ones binary in SQLite': [TWO('varchar(5)'), { c: [TEXTS, TEXTS], p: [TEXTS, TEXTS] }, 'CREATE TABLE c (x TEXT COLLATE BINARY, y TEXT COLLATE BINARY) STRICT'],
+	'a key of the table to itself': [OWN('varchar(5)', 'char(5)'), { p: [TEXTS, TEXTS] }],
+	'a key of the table to itself, to int': [OWN('varchar(5)', 'int'), { p: [TEXTS, TEXTS] }],
+};
+for (const [name, [[setup, statement], rows, child]] of Object.entries(EQUAL)) {
+	test(`#5246 NOT IN finds the rows that NOT EXISTS finds: ${name}`, { skip }, async () => {
+		const asked = [];
+		let o;
+		for (const from of [withoutNotIn, driver]) {
+			o = openObject('bunny');
+			for (const a of await run(o, setup, from)) assert.equal(typeof a, 'object', a);
+			const exec = o.db.exec;
+			o.db.exec = (sql, ...params) => { if (sql.includes('pf_k0')) asked.push(sql); return exec(sql, ...params); };
+			await run(o, [statement], from);
+			o.db.exec = exec;
+			o = undefined;
+		}
+		const [old, now] = asked;
+		assert.equal(asked.length, 2);
+		assert.ok(old.includes('NOT EXISTS') && !old.includes(' NOT IN ') && now.includes(' NOT IN '), now);
+		o = openObject('bunny');
+		await run(o, setup);
+		o.d.exec('PRAGMA foreign_keys = OFF');
+		if (child) o.d.exec(`DROP TABLE c; ${child}`);
+		let seed = 5246;
+		const random = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+		const found = (sql) => o.d.prepare(sql.replace(/^SELECT 1 /, 'SELECT * ').replace(/ LIMIT 1$/, '')).all().map((r) => JSON.stringify(r)).sort();
+		let some = 0;
+		let none = 0;
+		// With the clause for rows that were broken before, and without it: a MODIFY that keeps every value leaves no row
+		// for the whole query to find.
+		const bare = (sql) => sql.replace(/ AND NOT \(c\.pf_o0 .*(?= LIMIT 1$)/, '');
+		assert.ok(bare(old) !== old && bare(now) !== now);
+		for (let round = 0; round < 80; round++) {
+			for (const [table, pools] of Object.entries(rows).sort().reverse()) {
+				o.d.exec(`DELETE FROM ${table}`);
+				for (let i = random(table === 'p' ? 8 : 4); i > 0; i--) {
+					const values = pools.map((pool) => (random(6) === 0 ? 'NULL' : pool[random(pool.length)]));
+					o.d.exec(`INSERT OR IGNORE INTO ${table} VALUES (${values.join(', ')})`);
+				}
+			}
+			assert.deepEqual(found(now), found(old), `round ${round}, the whole query`);
+			const was = found(bare(old));
+			assert.deepEqual(found(bare(now)), was, `round ${round}`);
+			if (was.length) some++; else none++;
+		}
+		assert.ok(some > 5 && none > 5, `${some} rounds with an orphan, ${none} without`);
 	});
 }
 

@@ -148,6 +148,10 @@ METHODS = r"""	/**
 			$had      = array();
 			$had_same = array();
 			$targets  = array(); // the parent columns, with the names that they have now
+			$looked   = array(); // the child values, for a parent column with a new definition
+			$columns  = array();
+			$filled   = array();
+			$redone   = false; // a parent column gets a new definition
 			foreach ( $from as $i => $column ) {
 				$lower = strtolower( $column );
 				$old   = $mine ? ( $before[ $lower ] ?? null ) : $column;
@@ -180,6 +184,12 @@ METHODS = r"""	/**
 					// The + leaves the comparison to the type and collation of the parent column, as SQLite checks a key.
 					// pf_k$i is a column of c: the parent rows have no such name.
 					$same[]     = "p.pf_p$i = +(" . ( $pdef ? $written( "pf_k$i", $pdef[0] ) : "c.pf_k$i" ) . ')';
+					// coalesce() drops the type and the collation of the child column, so those of the parent count.
+					$looked[]   = 'coalesce(' . ( $pdef ? $written( "pf_k$i", $pdef[0] ) : "c.pf_k$i" ) . ', NULL)';
+					$columns[]  = "pf_p$i";
+					// NOT IN over a NULL is never true: one would hide every row with no parent.
+					$filled[]   = "pf_p$i IS NOT NULL";
+					$redone     = $redone || null !== $pdef;
 					$had_same[] = "p.pf_q$i = +c.pf_o$i";
 				}
 			}
@@ -200,8 +210,13 @@ METHODS = r"""	/**
 					continue;
 				}
 				$rows_of = '(SELECT ' . implode( ', ', $parents ) . ' FROM main.' . $this->quote_sqlite_identifier( $parent_table ) . ') AS p';
+				// A new definition hides the index of the parent column, and NOT EXISTS would then read the whole parent for
+				// each row. NOT IN reads it once. NOT IN is also true for a NULL on the left: $has leaves those rows out.
+				$missing = $redone
+					? '(' . implode( ', ', $looked ) . ') NOT IN (SELECT ' . implode( ', ', $columns ) . " FROM $rows_of WHERE " . implode( ' AND ', $filled ) . ')'
+					: "NOT EXISTS (SELECT 1 FROM $rows_of WHERE " . implode( ' AND ', $same ) . ')';
 				$sql     = 'SELECT 1 FROM (SELECT ' . implode( ', ', $values ) . ' FROM (SELECT ' . implode( ', ', $raw ) . " FROM $child_table)) AS c WHERE "
-					. implode( ' AND ', $has ) . " AND NOT EXISTS (SELECT 1 FROM $rows_of WHERE " . implode( ' AND ', $same ) . ')';
+					. implode( ' AND ', $has ) . " AND $missing";
 				if ( $old_key ) {
 					// A row that had no parent before does not stop the statement.
 					$sql .= ' AND NOT (' . implode( ' AND ', $had ) . " AND NOT EXISTS (SELECT 1 FROM $rows_of WHERE " . implode( ' AND ', $had_same ) . '))';
