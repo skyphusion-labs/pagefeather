@@ -117,7 +117,7 @@ class Split(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'not 2'):
             S.split(both(purpose='trial'))
 
-    def test_cold_noise_alone_fails_its_kind(self):
+    def test_noise_in_one_kind_voids_the_whole_page(self):
         runs = both(kinds=('new', 'quiet'))
         for r in runs[1][0]:
             if r['t'] == 'req' and r['kind'] == 'new' and r['copy'] == '2':
@@ -125,7 +125,24 @@ class Split(unittest.TestCase):
         out = S.split(runs)
         k = out['copies']['2']['kinds']
         self.assertEqual((k['new']['noiseOk'], k['quiet']['noiseOk'], k['warm']['noiseOk']), (False, True, True))
-        self.assertEqual((out['kinds']['new']['pass'], out['kinds']['quiet']['pass']), (False, True))
+        self.assertEqual((out['kinds']['new']['pass'], out['kinds']['quiet']['pass'], out['pageNoiseOk']), (False, False, False))
+        self.assertIn('do the whole page again one time', out['problems'][-1])
+        out = S.split(both(kinds=('new', 'quiet')))
+        self.assertEqual((out['kinds']['new']['pass'], out['kinds']['quiet']['pass'], out['pageNoiseOk'], out['problems']), (True, True, True, []))
+
+    def test_a_low_share_in_one_kind_leaves_the_other(self):
+        runs = both(kinds=('new', 'quiet'))
+        for _, logs in runs:
+            for e in logs:
+                if e.get('inv') and e['model'] == 'durableObject' and '-new-' in e['rid']:
+                    e['cpu'] = 900
+        out = S.split(runs)
+        self.assertEqual((out['kinds']['new']['pass'], out['kinds']['quiet']['pass'], out['pageNoiseOk']), (False, True, True))
+
+    def test_the_start_only_page_can_be_over_the_noise_limit(self):
+        out = S.split(both(page='start', warm=0, later=1.11))
+        self.assertFalse(out['pageNoiseOk'])
+        self.assertNotIn('pass', out['kinds']['new'])
 
     def test_approach_a_names_its_site_and_build(self):
         self.assertEqual(S.split(both(approach='a', over=dict(cpu=1200)))['problems'], [])

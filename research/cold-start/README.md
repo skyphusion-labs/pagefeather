@@ -164,7 +164,7 @@ Checks on the split:
 
 On b-dosql the object's clock also moves only at I/O, such as a pack fetch. A cold request's start and PHP times hold the fetch waits and leave out most CPU. The pack wait timer still works there, because a fetch moves the clock.
 
-**Tools.** They are in this folder and are tested offline. They ran on hosted b-dosql sites in the first trial and the copy check. They have not run on approach A, so a three-sample trial comes first there (rule 9). Split the trial too: it shows if the join to Cloudflare's log works. A trial never passes.
+**Tools.** They are in this folder and are tested offline. On hosted b-dosql sites, the first trial and the copy check used `runner.mjs config`, `runner.mjs run` with `--purpose trial`, `split.py logs` and `split.py split` on one sitting. These parts had no hosted use before the pilot, which is their first: a run of two sittings, the digest in the runner's start line, and `split.py pilot`. `split.py split` on two sittings has run only on made-up data, and the pilot does not use it. So the first page of cell 1 is its first hosted use. The tools have not run on approach A, so a three-sample trial comes first there (rule 9). Split the trial too: it shows if the join to Cloudflare's log works. A trial never passes.
 
 | File | What it does |
 | --- | --- |
@@ -179,7 +179,7 @@ On b-dosql the object's clock also moves only at I/O, such as a pack fetch. A co
 
 How the tools apply the rules, fixed before any result:
 
-- The order of steps for one site:
+- The order of steps. Do step 1 for both copies before step 2 for either one, from the same commit, with no change to the files in between. Steps 2 and 3 then give both copies the one build that is in `runtime/build`:
   1. Run the deploy tool one time, with `OBSERVABILITY=full`, `THROWAWAY=1` and the `VARIANT` of the cell: `b-dosql`, or `a` for approach A. Always name it, because the default is `b-do`, which is in no cell, and `runner.mjs config` does not see the difference. The tool sets up the site and turns its logs on.
   2. Run `runner.mjs config` on the rendered config. Write the output to `runtime/wrangler.deploy.<name>-entry.toml`, because `runner.mjs config` refuses other names.
   3. Deploy that config with `deploy/wr`, with the operator token as the secret `SPIKE_TOKEN`. Use the same token for all copies and both sittings.
@@ -222,7 +222,16 @@ The sizes are per copy and sitting, so a page gets twice as many. They hold for 
 
 **Pass.** Named parts explain at least 80% of the gap.
 
-**Stop.** A page is over the noise limit, is done again one time with two new sittings, and is over it again. Or it is still under 80% after the one added timer.
+**A page that is done again.** Added 2027-01-02, before any result of an experiment ([#5352](https://github.com/skyphusion-labs/pagefeather/issues/5352)).
+
+- One kind over the noise limit on one copy, cold or warm, voids the whole page. No kind of it passes, also not a kind that was within the limit.
+- The whole page is done again: all kinds, both copies, two new sittings.
+- Only the second try counts. A pass from the first try does not stand, and the two tries are never mixed. The result shows the numbers of both.
+- A kind that is within the noise limit but under 80% does not void the other kind, and it is not a reason to do the page again.
+
+If the better try of each kind could count, chance alone would give more passes.
+
+**Stop.** A page is over the noise limit, is done again one time with two new sittings, and is over it again, in the same kind or another one. Or it is still under 80% after the one added timer.
 
 **On a fail.** Write up what was measured, and drop Experiment 3.
 
