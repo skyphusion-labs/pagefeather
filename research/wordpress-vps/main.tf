@@ -6,7 +6,7 @@ locals {
   SCRIPT
   )
   freebsd_boot = replace(file("${path.module}/freebsd.sh"), "# WORKLOAD_INSTALL", <<-SCRIPT
-    printf '%s' '${local.workload_b64}' | base64 -D > "$JAIL_ROOT/usr/local/bin/pf-workload.py"
+    printf '%s' '${local.workload_b64}' | base64 -d > "$JAIL_ROOT/usr/local/bin/pf-workload.py"
     chmod 755 "$JAIL_ROOT/usr/local/bin/pf-workload.py"
   SCRIPT
   )

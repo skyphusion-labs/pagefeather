@@ -71,6 +71,7 @@ From this directory, with an authorized paid test window:
 terraform init
 terraform fmt -check
 terraform validate
+python3 -I workload-test.py
 terraform plan -var='run_name=pfstock-example' -out=pair.tfplan
 terraform apply pair.tfplan
 terraform output
