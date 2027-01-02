@@ -143,6 +143,54 @@ are anonymous reads only. They do not establish checkout, admin, cache-cold,
 or write performance. Save client CPU load and target resource use with each
 comparison result.
 
+## First comparison client
+
+The plan in [comparison-plan.md](comparison-plan.md) starts with anonymous
+HTML warm, anonymous HTML bypass and REST reads. `workload.py` has a timed
+mode for these three cells. It sends `?pfbench=<run-id>` for warm HTML and
+`?nocache=<run-id>` for bypass HTML. Use a new run ID for each cell, and verify
+the Pagefeather cache state with guest response headers before measuring.
+The REST path has no page copy. This client does not implement signed-in,
+admin, write or cold-load cells.
+
+For each target, first obtain the expected SHA-256 of that target's exact
+response bytes from the verified fixture. The fixture comparison normalizes
+host-specific URLs, but the client hash checks the raw response it receives.
+Use the same profile, duration, concurrency and arrival rate on every target.
+These examples name an unreachable test hostname:
+
+```sh
+python3 research/wordpress-vps/workload.py --target stock-linux \
+  --base-url https://stock.example.invalid --profile html-warm \
+  --run-id trial-001 --expect-body-sha256 "$EXPECTED_SHA256" \
+  --duration 120 --warmup-seconds 60 --concurrency 8 \
+  --access-client-id-file "$ACCESS_ID_FILE" \
+  --access-client-secret-file "$ACCESS_SECRET_FILE" >warm.json
+
+python3 research/wordpress-vps/workload.py --target stock-linux \
+  --base-url https://stock.example.invalid --profile html-bypass \
+  --run-id trial-002 --expect-body-sha256 "$EXPECTED_SHA256" \
+  --duration 120 --warmup-seconds 60 --concurrency 8 \
+  --arrival-rate 5 --access-client-id-file "$ACCESS_ID_FILE" \
+  --access-client-secret-file "$ACCESS_SECRET_FILE" >bypass-rate.json
+```
+
+Use `--profile rest` for `/wp-json/wp/v2/posts`; it needs no run ID. Use
+`--target pagefeather` without Access files for the edge target. Credential
+files must be owned by the current user, have no group or other permissions,
+and contain one nonempty token each. The JSON never includes the target URL or
+Access token values. Keep the target URL and credentials in the private run
+record.
+
+Without `--arrival-rate`, timed mode is a closed loop: each client worker
+starts its next request after the prior answer. `--arrival-rate` instead
+schedules requests at a fixed rate and records requests dropped when its
+bounded client queue fills. Both modes record successful and all-attempt
+latency, selected guest headers, body hashes and failure counts. p99 is null
+until that latency distribution has at least 1,000 samples. Any failed or
+dropped request makes the command exit 1 after writing JSON. The timed JSON is
+schema 2; the small boot smoke keeps schema 1.
+
 ## Teardown
 
 From the same directory and state, run
