@@ -188,6 +188,8 @@ if ! printf '%s\n' "$ADMIN_PASSWORD" | jexec pfstock /usr/local/bin/php /root/wp
   echo 'WP-CLI core install failed' >&2
   exit 1
 fi
+jexec pfstock /usr/local/bin/php /root/wp-cli.phar rewrite structure '/%postname%/' \
+  --path=/usr/local/www/wordpress --allow-root >/dev/null
 
 fetch -o "$STATE/home.html" http://127.0.0.1:8080/
 grep -q 'WordPress baseline' "$STATE/home.html"
@@ -202,6 +204,9 @@ jexec pfstock /usr/local/bin/php -v >"$STATE/php-version.txt"
   jexec pfstock /usr/local/bin/mariadb -u root -N \
     -e "SHOW VARIABLES WHERE Variable_name IN ('innodb_buffer_pool_size', 'innodb_log_file_size', 'max_connections')"
 } >"$STATE/versions"
+grep -Eq '^innodb_buffer_pool_size[[:space:]]+1073741824$' "$STATE/versions"
+grep -Eq '^innodb_log_file_size[[:space:]]+268435456$' "$STATE/versions"
+grep -Eq '^max_connections[[:space:]]+100$' "$STATE/versions"
 jexec pfstock /usr/local/bin/python3.11 /usr/local/bin/pf-workload.py \
   --target stock-freebsd --base-url http://127.0.0.1:8080 \
   --requests 2 --warmup 1 --concurrency 1 >"$STATE/workload-smoke.json"

@@ -30,7 +30,18 @@ def request(url, timeout):
         connection.request("GET", parsed.path, headers={"User-Agent": "pagefeather-vps-research/1"})
         response = connection.getresponse()
         body = response.read()
-        return response.status, len(body), time.perf_counter() - started, None
+        error = None
+        if parsed.path == "/wp-json/wp/v2/posts" and response.status == 200:
+            content_type = response.getheader("Content-Type", "").split(";", 1)[0].lower()
+            if content_type != "application/json":
+                error = "UnexpectedContentType"
+            else:
+                try:
+                    if not isinstance(json.loads(body), list):
+                        error = "UnexpectedRESTBody"
+                except (ValueError, UnicodeDecodeError):
+                    error = "InvalidRESTJson"
+        return response.status, len(body), time.perf_counter() - started, error
     except (OSError, TimeoutError, http.client.HTTPException) as error:
         connection = getattr(THREAD, "connection", None)
         if connection is not None:
@@ -64,7 +75,7 @@ def run_path(url, count, concurrency, warmup, timeout):
         "requests": count,
         "concurrency": concurrency,
         "elapsed_s": round(elapsed, 3),
-        "requests_per_s": round(count / elapsed, 3),
+        "attempts_per_s": round(count / elapsed, 3),
         "status_counts": statuses,
         "error_counts": errors,
         "bytes_200": sum(size for status, size, _, error in results if status == 200 and not error),
@@ -109,10 +120,12 @@ def main():
         for path in PATHS:
             output["paths"][path] = run_path(base + path, args.requests, args.concurrency, args.warmup, args.timeout)
     except RuntimeError as error:
-        print(str(error), file=sys.stderr)
+        output["preflight_error"] = str(error)
+        print(json.dumps(output, sort_keys=True))
         return 1
     print(json.dumps(output, sort_keys=True))
-    return 0 if all(row["status_counts"] == {"200": args.requests} for row in output["paths"].values()) else 1
+    return 0 if all(row["status_counts"] == {"200": args.requests} and not row["error_counts"]
+                    for row in output["paths"].values()) else 1
 
 
 if __name__ == "__main__":

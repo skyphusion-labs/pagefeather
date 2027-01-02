@@ -22,7 +22,8 @@ Both arms set PHP memory to 256 MiB, OPcache memory to 256 MiB, 20,000
 accelerated files, and a dynamic PHP-FPM pool of at most eight children. Both
 set the MariaDB InnoDB buffer pool to 1 GiB, its log file to 256 MiB, and
 the connection limit to 100. The FreeBSD jail includes `php83-opcache`;
-the Linux image builds the same extension. Both nginx configurations use
+the Linux image builds that extension plus GD and ZIP to match the FreeBSD
+extension set. Both nginx configurations use
 automatic worker count, 2,048 connections per worker, sendfile, TCP push,
 30-second keepalive, and no gzip. This profile targets the default two CPU,
 4 GiB VPS plan. It is a declared starting profile, not a claim of peak speed.
@@ -33,6 +34,10 @@ WordPress version, content, plugin set, client, request mix, warmup, and
 concurrency across targets. Record the image and package patch versions from
 the live hosts. CPU scheduling, jail and Docker overhead, and package builds
 can still differ between the arms.
+
+Bootstrap sets the same post-name permalink structure on both sites. It checks
+the live MariaDB buffer pool, log file size, and connection limit against this
+profile. The REST workload accepts only a JSON list, not a 200 HTML fallback.
 
 ## Before a paid run
 
@@ -125,8 +130,12 @@ python3 research/wordpress-vps/workload.py --target pagefeather \
 The current Terraform firewall and loopback listeners do not provide that
 client access. The embedded script is usable for local smoke runs now; a
 separate private load-client path is required for a controlled cross-host
-comparison. The JSON records per-path status counts, response bytes, elapsed
-time and latency. Any non-200 response makes the command fail. The two paths
+comparison. Match content, active plugins, cache state, TLS path, client
+distance, warmup and request rate before comparing numbers. Docker, FreeBSD
+jails and an edge runtime still have different network and scheduler overhead;
+record those differences with each run. The JSON records per-path status
+counts, response bytes, elapsed time, attempt rate and latency. A non-200
+response or a non-JSON REST answer makes the command fail. The two paths
 are anonymous reads only. They do not establish checkout, admin, cache-cold,
 or write performance. Save client CPU load and target resource use with each
 comparison result.
