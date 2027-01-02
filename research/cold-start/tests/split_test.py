@@ -146,6 +146,7 @@ class Split(unittest.TestCase):
         out = S.split(both(page='start', warm=0, later=1.11))
         self.assertFalse(out['pageNoiseOk'])
         self.assertNotIn('pass', out['kinds']['new'])
+        self.assertNotIn('pass', out)
 
     def test_approach_a_names_its_site_and_build(self):
         self.assertEqual(S.split(both(approach='a', over=dict(cpu=1200)))['problems'], [])

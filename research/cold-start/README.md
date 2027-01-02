@@ -227,8 +227,8 @@ The sizes are per copy and sitting, so a page gets twice as many. They hold for 
 - One kind over the noise limit on one copy, cold or warm, voids the whole page. No kind of it passes, also not a kind that was within the limit.
 - The whole page is done again: all kinds, both copies, two new sittings.
 - Only the second try counts. A pass from the first try does not stand, and the two tries are never mixed. The result shows the numbers of both.
-- Being under 80% is not a reason to do the page again. The one exception is the one added timer. It needs new samples, so the whole page is run again with the timer, and then only that run counts, for every kind.
-- A page has one noise redo in total. A run with the timer that is over the limit can use it only if the page did not use it before.
+- Being under 80% is not a reason to do the page again. The one exception is the one added timer. It needs new samples, so the whole page is measured again with the timer, in two new sittings, and then only those two count, for every kind.
+- A page has one noise redo in total. A page measured with the timer that is over the limit can use it only if the page did not use it before.
 - `split.py` shows a verdict for each kind, but a page passes only if every cold kind passes on both copies.
 - A page can also fail because a sample ran twice, because the parts are over 110% of the gap, or because too few samples joined. No redo is set for these: stop and ask the maintainer.
 
