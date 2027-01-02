@@ -5,6 +5,12 @@ import { createSchemaPrefetch } from './schema-prefetch.mjs';
 const close = { type: 'close' };
 const execute = (sql, args = []) => ({ type: 'execute', stmt: { sql, args } });
 const foreignKeysOn = 'PRAGMA foreign_keys = ON';
+const foreignKeysOff = 'PRAGMA foreign_keys = OFF';
+const statementTimeoutMs = 5000;
+// pagefeather#5264: one batch is a whole table change.
+const batchTimeoutMs = 30000;
+// php/patch-plan.py reads this text.
+const unknownResult = 'pf: the result is not known';
 const driverVersionSql = 'SELECT value FROM `_wp_sqlite_global_variables` WHERE name = ?';
 const driverVersionKey = '_wp_sqlite_driver_version';
 const sqlModeColumn = '@@SESSION.sql_mode';
@@ -74,7 +80,7 @@ function isPipelineUrl(url) {
 	return url.pathname === '/v2/pipeline' && !url.username && !url.password && !url.search && !url.hash;
 }
 
-function connectHttpSql(url, fetcher, { prefetchSchema = false, prefetchDriverVersion = false, startupSchema, localSqlMode = false, localFoundRows = false, token }, keepConfiguredOrigin = false) {
+function connectHttpSql(url, fetcher, { prefetchSchema = false, prefetchDriverVersion = false, startupSchema, localSqlMode = false, localFoundRows = false, token }, bunny = false) {
 	const headers = { 'content-type': 'application/json' };
 	if (token) headers.authorization = 'Bearer ' + token;
 	let baton = null;
@@ -84,13 +90,13 @@ function connectHttpSql(url, fetcher, { prefetchSchema = false, prefetchDriverVe
 	let driverVersion = null;
 	let prefetchOnStartup = false;
 
-	async function pipeline(requests, closing = false, requiredStatements = requests.length) {
+	async function pipeline(requests, closing = false, requiredStatements = requests.length, timeoutMs = statementTimeoutMs) {
 		let payload;
 		try {
 			calls++;
 			const response = await fetcher(url, {
 				method: 'POST', headers, redirect: 'error',
-				body: JSON.stringify({ baton, requests }), signal: AbortSignal.timeout(5000),
+				body: JSON.stringify({ baton, requests }), signal: AbortSignal.timeout(timeoutMs),
 			});
 			if (!response.ok) throw new Error('SQL endpoint returned HTTP ' + response.status);
 			payload = await response.json();
@@ -100,7 +106,7 @@ function connectHttpSql(url, fetcher, { prefetchSchema = false, prefetchDriverVe
 			if ((!closing && baton === null) || (closing && baton !== null)) {
 				throw new Error('Unexpected SQL session state');
 			}
-			if (!keepConfiguredOrigin && payload.base_url != null && new URL(payload.base_url).origin !== url.origin) {
+			if (!bunny && payload.base_url != null && new URL(payload.base_url).origin !== url.origin) {
 				throw new Error('SQL endpoint attempted to move the session to another origin');
 			}
 			if (!Array.isArray(payload.results) || payload.results.length !== requests.length ||
@@ -163,7 +169,57 @@ function connectHttpSql(url, fetcher, { prefetchSchema = false, prefetchDriverVe
 		transactionOpen = false;
 	}
 
+	// pagefeather#5264: the writes of one ALTER TABLE, as one Hrana batch. Each step runs only after a good step before it.
+	// BEGIN and COMMIT as plain `execute` requests do not do: the requests after an error still run, and COMMIT saves them.
+	async function runList({ list, turnKeysOff }) {
+		schema?.invalidate();
+		// As MySQL, a table change commits first. Inside a transaction, foreign keys cannot be turned off.
+		try {
+			await transaction({ op: 'ddl' });
+		} catch (error) {
+			failure ||= error;
+			throw error;
+		}
+		const steps = [];
+		const ok = (step) => ({ type: 'ok', step });
+		const add = (sql, args = [], condition) => steps.push({ stmt: { sql, args }, ...(condition && { condition }) });
+		if (turnKeysOff) add(foreignKeysOff);
+		const begin = steps.length;
+		add('BEGIN IMMEDIATE', [], turnKeysOff ? ok(0) : undefined);
+		for (const { sql, params } of list) add(sql, params.map(argument), ok(steps.length - 1));
+		const commit = steps.length;
+		add('COMMIT', [], ok(commit - 1));
+		const rollback = steps.length;
+		add('ROLLBACK', [], { type: 'and', conds: [ok(begin), { type: 'not', cond: ok(commit) }] });
+		if (turnKeysOff) add(foreignKeysOn);
+
+		let done;
+		let errors;
+		try {
+			const [result] = await pipeline([{ type: 'batch', batch: { steps } }], false, 1, batchTimeoutMs);
+			({ step_results: done, step_errors: errors } = result);
+			if (done?.length !== steps.length || errors?.length !== steps.length) throw new Error('Invalid SQL batch response');
+		} catch (error) {
+			// The batch can be done, also after an HTTP error (measured). It is not sent again, and this request sends no other statement.
+			failure ||= error;
+			throw new Error(unknownResult + ': ' + error.message);
+		}
+		// A stream that can be inside the transaction, or can have the keys off, takes no further statement.
+		if (errors[rollback] || (turnKeysOff && !done.at(-1))) failure ||= new Error('The SQL session could not be restored');
+		if (done[commit]) return { ok: true };
+		const at = errors.findIndex(Boolean);
+		if (at === -1) {
+			const unknown = new Error(unknownResult);
+			failure ||= unknown;
+			throw unknown;
+		}
+		const index = at - begin - 1;
+		return { ok: false, error: errors[at].message, ...(index >= 0 && index < list.length && { at: index }) };
+	}
+
 	return {
+		// research/bunny-edge/site.mjs tells PHP. The local bridge of Deno keeps one statement at a time.
+		takesBatch: bunny,
 		async batchStatements(statements) {
 			const results = await pipeline(statements.map((sql) => execute(sql)));
 			return results.map(sqlReply);
@@ -195,6 +251,7 @@ function connectHttpSql(url, fetcher, { prefetchSchema = false, prefetchDriverVe
 					const [size] = await pipeline([execute('SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()')]);
 					return JSON.stringify({ ok: true, bytes: Number(size.rows[0][0].value) });
 				}
+				if (bunny && m.list !== undefined) return JSON.stringify(await runList(m));
 				if (typeof m.sql === 'string') {
 					const params = m.params ?? [];
 					if (prefetchedVersion && m.sql === driverVersionSql && params.length === 1 && params[0] === driverVersionKey) {

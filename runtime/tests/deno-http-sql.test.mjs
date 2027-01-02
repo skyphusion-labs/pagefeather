@@ -371,3 +371,108 @@ test('fixed translator projections avoid a SQL call only in an open session', as
 	assert.deepEqual(pipelines.slice(1).map(([{ stmt }]) => stmt.sql), forwarded.map(([sql]) => sql));
 	await client.endRequest();
 });
+
+// pagefeather#5264. `answer(steps)` gives the step results and errors of the batch.
+function batchEndpoint(answer, connect = connectBunnyHttpSql, url = 'https://example.lite.bunnydb.net/v2/pipeline') {
+	const calls = [];
+	const client = connect(url, (_url, { body }) => {
+		const { requests } = JSON.parse(body);
+		calls.push(requests);
+		const results = requests.map(({ type, batch }) => ({
+			type: 'ok', response: { type, result: type === 'batch' ? answer(batch.steps) : { cols: [], rows: [], affected_row_count: 0 } },
+		}));
+		return Response.json({ baton: requests.at(-1).type === 'close' ? null : 'batch', results });
+	}, { token: 't' });
+	return { client, calls, send: async (message) => JSON.parse(await client.message(JSON.stringify(message))) };
+}
+const allGood = (steps) => ({
+	step_results: steps.map(({ stmt }) => (stmt.sql === 'ROLLBACK' ? null : {})), step_errors: steps.map(() => null),
+});
+const list = [{ sql: 'A', params: [1] }, { sql: 'B', params: [] }];
+
+test('a Bunny list is one batch whose steps each need the step before, after a commit of an open transaction', async () => {
+	const { client, calls, send } = batchEndpoint(allGood);
+	await send({ txn: { op: 'begin' } });
+	assert.deepEqual(await send({ list, turnKeysOff: true }), { ok: true });
+	assert.deepEqual(calls.slice(0, 2).map((r) => r[0].stmt.sql), ['BEGIN IMMEDIATE', 'COMMIT']);
+	const ok = (step) => ({ type: 'ok', step });
+	const step = (sql, condition, args = []) => ({ stmt: { sql, args }, ...(condition && { condition }) });
+	assert.deepEqual(calls[2], [{ type: 'batch', batch: { steps: [
+		step('PRAGMA foreign_keys = OFF'),
+		step('BEGIN IMMEDIATE', ok(0)),
+		step('A', ok(1), [{ type: 'integer', value: '1' }]),
+		step('B', ok(2)),
+		step('COMMIT', ok(3)),
+		step('ROLLBACK', { type: 'and', conds: [ok(1), { type: 'not', cond: ok(4) }] }),
+		step('PRAGMA foreign_keys = ON'),
+	] } }]);
+	await client.endRequest();
+});
+
+test('a failed Bunny batch names the statement, and one with no COMMIT and no error is not known', async () => {
+	const failed = batchEndpoint((steps) => ({
+		step_results: steps.map(({ stmt }) => (['BEGIN IMMEDIATE', 'A', 'ROLLBACK'].includes(stmt.sql) ? {} : null)),
+		step_errors: steps.map(({ stmt }) => (stmt.sql === 'B' ? { message: 'refused' } : null)),
+	}));
+	assert.deepEqual(await failed.send({ list }), { ok: false, error: 'refused', at: 1 });
+	assert.equal((await failed.send({ sql: 'SELECT 1' })).ok, true);
+	await failed.client.endRequest();
+
+	const silent = batchEndpoint((steps) => ({ step_results: steps.map(() => null), step_errors: steps.map(() => null) }));
+	assert.match((await silent.send({ list })).error, /^pf: the result is not known/);
+	assert.equal((await silent.send({ sql: 'SELECT 1' })).ok, false);
+	await assert.rejects(silent.client.endRequest(), /not known/);
+	assert.equal(silent.calls.filter((r) => r[0].type === 'batch').length, 1);
+});
+
+test('the local bridge of Deno announces no batch and takes no list', async () => {
+	const { client, calls } = batchEndpoint(allGood, connectLocalHttpSql, endpoint);
+	assert.equal(client.takesBatch, false);
+	assert.equal(batchEndpoint(allGood).client.takesBatch, true);
+	const local = await client.message(JSON.stringify({ list }), () => '{"ok":false,"error":"Unsupported operation"}');
+	assert.equal(JSON.parse(local).error, 'Unsupported operation');
+	assert.deepEqual(calls, []);
+});
+
+// pagefeather#5264: Bunny answered HTTP 400 and had committed the batch. No such answer means "nothing changed".
+test('each answer of a Bunny list that is not a readable batch result is not known, and nothing is sent after it', async () => {
+	const batchReply = (result) => () => Response.json({ baton: 'b', results: [{ type: 'ok', response: { type: 'batch', result } }] });
+	const answers = {
+		'HTTP 400': () => new Response('unknown request type', { status: 400 }),
+		'HTTP 500': () => new Response('', { status: 500 }),
+		'a body that is not JSON': () => new Response('<html>'),
+		'an error result': () => Response.json({ baton: 'b', results: [{ type: 'error', error: { message: 'refused' } }] }),
+		'no batch result': batchReply(undefined),
+		'no step errors': batchReply({ step_results: [null] }),
+		'too few steps': batchReply({ step_results: [{}], step_errors: [null] }),
+		'no answer': () => { throw new Error('the answer is lost'); },
+	};
+	for (const [name, answer] of Object.entries(answers)) {
+		const calls = [];
+		const client = connectBunnyHttpSql('https://example.lite.bunnydb.net/v2/pipeline', async (_url, { body }) => {
+			const { requests } = JSON.parse(body);
+			calls.push(requests.map(({ type }) => type));
+			if (requests[0].type === 'batch') return answer();
+			const closing = requests.at(-1).type === 'close';
+			return Response.json({ baton: closing ? null : 'b', results: requests.map(({ type }) => ({ type: 'ok', response: { type } })) });
+		}, { token: 't' });
+		const reply = JSON.parse(await client.message(JSON.stringify({ list })));
+		assert.equal(reply.ok, false, name);
+		assert.match(reply.error, /^pf: the result is not known/, name);
+		assert.equal(JSON.parse(await client.message(JSON.stringify({ sql: 'SELECT 1' }))).ok, false, name);
+		await assert.rejects(client.endRequest(), name);
+		assert.deepEqual(calls.filter((types) => types.includes('batch')), [['batch']], name);
+		assert.deepEqual(calls.slice(calls.findIndex((types) => types[0] === 'batch') + 1).filter((types) => types.join() !== 'close'), [], name);
+	}
+});
+
+test('a Bunny batch passes on the text of the failed step, with each of the two prefixes of Bunny', async () => {
+	for (const message of ['SQLite error: UNIQUE constraint failed: p.id', 'SQL input error: no such column: nope (at offset 34)']) {
+		const { client, send } = batchEndpoint((steps) => ({
+			step_results: steps.map(({ stmt }) => (['BEGIN IMMEDIATE', 'ROLLBACK'].includes(stmt.sql) ? {} : null)),
+			step_errors: steps.map(({ stmt }) => (stmt.sql === 'A' ? { message, code: 'X' } : null)),
+		}));
+		assert.deepEqual(await send({ list }), { ok: false, error: message, at: 0 });
+		await client.endRequest();
+	}
+});
