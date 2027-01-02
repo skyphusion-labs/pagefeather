@@ -27,7 +27,7 @@ const drivers = {};
 before(() => {
 	if (skip) return;
 	work = mkdtempSync(join(tmpdir(), 'key-marks-'));
-	for (const [name, list] of [['patched', patches], ['without', patches.filter((p) => p !== 'patch-key-marks.py')]]) {
+	for (const [name, list] of [['patched', patches], ['without', patches.filter((p) => p !== 'patch-key-marks.py' && p !== 'patch-drop-add.py')]] /* patch-drop-add.py needs its text */) {
 		drivers[name] = join(work, name);
 		mkdirSync(drivers[name]);
 		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', drivers[name]]).status, 0, 'cp -RL'); // as build.sh does

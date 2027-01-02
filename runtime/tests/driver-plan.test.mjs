@@ -957,3 +957,43 @@ test('Bunny Database: a lost answer is error 2013, the batch is sent once, and t
 	assert.ok(o.d.prepare('SELECT w FROM t').all().length, 'the change was done');
 	o.close();
 });
+
+// pagefeather#5311: the record of a column that is dropped and added again is planned on the copy.
+test('DROP COLUMN with ADD COLUMN of the same name keeps the keys, in one batch as one by one', { skip }, async () => {
+	const extra = ['CREATE TABLE r (id int NOT NULL, a int, v int, PRIMARY KEY (id), KEY k0 (a), KEY k1 (v, a))', 'INSERT INTO r VALUES (5, 2, 3)'];
+	const keys = (o) => o.d.prepare("SELECT index_name AS n, column_name AS c FROM _wp_sqlite_mysql_information_schema_statistics WHERE table_name = 'r' ORDER BY index_name, seq_in_index").all().map((r) => `${r.n}.${r.c}`).join(' ');
+	for (const [sql, want] of [
+		['ALTER TABLE r DROP a, ADD a int', 'k0.a k1.v k1.a PRIMARY.id'],
+		['ALTER TABLE r DROP id, ADD id int', 'k0.a k1.v k1.a PRIMARY.id'],
+		['ALTER TABLE r DROP PRIMARY KEY, DROP id, ADD id int NOT NULL AUTO_INCREMENT PRIMARY KEY FIRST', 'k0.a k1.v k1.a PRIMARY.id'],
+		['ALTER TABLE r ADD KEY k2 (a), CHANGE a b int, ADD a int', null],
+	]) {
+		const one = await site(extra);
+		const plain = await run(one, [sql], { mode: 'plain' });
+		const two = await site(extra);
+		const old = dump(two);
+		const batch = await run(two, [sql]);
+		assert.deepEqual(batch.results, plain.results, sql);
+		assert.equal(batch.results[0].ok, want !== null, sql);
+		assert.deepEqual(dump(two), want === null ? old : dump(one), sql);
+		assert.deepEqual(two.alone.filter((s) => !/^\s*(SELECT|PRAGMA)\b/i.test(s)), [], sql + ': no write outside the batch');
+		if (want !== null) assert.equal(keys(two), want, sql);
+		one.close();
+		two.close();
+	}
+});
+
+test('an expression default under a kept unique key leaves nothing behind, in one batch and one by one', { skip }, async () => {
+	const extra = ['CREATE TABLE r (id int NOT NULL, a int, UNIQUE KEY u (a))', 'INSERT INTO r VALUES (1, 1), (2, 2)'];
+	const sql = 'ALTER TABLE r DROP a, ADD a int DEFAULT (1+1)';
+	for (const [mode, error] of [['batch', /1062|UNIQUE constraint/], ['plain', /1235/]]) {
+		const o = await site(extra);
+		const old = dump(o);
+		const answer = await run(o, [sql], { mode });
+		assert.equal(answer.results[0].ok, false, mode);
+		assert.match(JSON.stringify(answer.results[0]), error, mode);
+		assert.deepEqual(dump(o), old, mode);
+		if (mode === 'batch') assert.deepEqual(o.alone.filter((s) => !/^\s*(SELECT|PRAGMA)\b/i.test(s)), [], 'no write outside the batch');
+		o.close();
+	}
+});

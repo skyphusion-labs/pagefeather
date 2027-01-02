@@ -35,7 +35,7 @@ before(() => {
 	withoutNotIn = join(work, 'exists');
 	// patch-charset.py needs the text of the patch that the control leaves out, so the control leaves it out too.
 	// patch-not-null.py adds its check before the check of that patch, so the control leaves it out too.
-	for (const [to, list] of [[driver, patches], [without, patches.filter((p) => !['patch-orphan-check.py', 'patch-charset.py', 'patch-not-null.py'].includes(p))], [withoutNotIn, patches]]) {
+	for (const [to, list] of [[driver, patches], [without, patches.filter((p) => !['patch-orphan-check.py', 'patch-charset.py', 'patch-not-null.py', 'patch-drop-add.py'].includes(p))], [withoutNotIn, patches]]) {
 		mkdirSync(to);
 		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', to]).status, 0, 'cp -RL'); // as build.sh does
 		for (const p of list) assert.equal(spawnSync('python3', ['-I', here('../php/' + p), join(to, engineFile)]).status, 0, p);
