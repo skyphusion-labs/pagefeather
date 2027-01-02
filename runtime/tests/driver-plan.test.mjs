@@ -1005,3 +1005,63 @@ test('a refused DROP with ADD of a key column leaves nothing behind, in one batc
 		}
 	}
 });
+
+// pagefeather#5311: Bunny Database sends the ALTER TABLE as one batch.
+const recordedKeys = (o) => o.d.prepare("SELECT index_name AS n, column_name AS c FROM _wp_sqlite_mysql_information_schema_statistics WHERE table_name = 'r' ORDER BY index_name, seq_in_index").all().map((r) => `${r.n}.${r.c}`).join(' ');
+
+test('Bunny Database: a re-added key column that makes two rows equal gives error 1062, and nothing is sent', { skip }, async () => {
+	for (const create of [
+		'CREATE TABLE r (id int NOT NULL, a int NOT NULL, UNIQUE KEY u (a))',
+		'CREATE TABLE r (id int NOT NULL, a int NOT NULL, PRIMARY KEY (id, a), UNIQUE KEY u (a))',
+	]) {
+		const o = await bunnySite([create, 'INSERT INTO r VALUES (1, 1), (2, 2)']);
+		const old = dump(o);
+		const r = await bunny(o, ['ALTER TABLE r DROP a, ADD a int NOT NULL']);
+		assert.equal(r.results[0].info?.[1][1], 1062, create + ': ' + r.results[0].error);
+		assert.equal(o.batches.length, 0, create);
+		assert.deepEqual(dump(o), old, create);
+		o.close();
+	}
+});
+
+test('Bunny Database: an expression default under a kept key that the other columns cannot tell apart leaves nothing behind', { skip }, async () => {
+	for (const [create, rows] of [
+		['CREATE TABLE r (a int NOT NULL, v int NOT NULL, PRIMARY KEY (a))', 'INSERT INTO r VALUES (1, 10), (2, 20)'],
+		['CREATE TABLE r (a int NOT NULL, v int NOT NULL, PRIMARY KEY (a, v))', 'INSERT INTO r VALUES (1, 10), (2, 10)'],
+		['CREATE TABLE r (a int, v int NOT NULL, UNIQUE KEY u (a))', 'INSERT INTO r VALUES (1, 10), (2, 20)'],
+		['CREATE TABLE r (a int, v int NOT NULL, UNIQUE KEY u (a, v))', 'INSERT INTO r VALUES (1, 10), (2, 10)'],
+	]) {
+		const o = await bunnySite([create, rows]);
+		const old = dump(o);
+		const r = await bunny(o, ['ALTER TABLE r DROP a, ADD a int DEFAULT (1+1)']);
+		// The values are not known before the batch, so the copy in it stops on the key.
+		assert.equal(r.results[0].info?.[1][1], 1062, create + ': ' + r.results[0].error);
+		assert.deepEqual(dump(o), old, create);
+		assert.equal(o.keys(), 1, create);
+		o.close();
+	}
+});
+
+test('Bunny Database: an expression default under a kept key works when the other columns tell the rows apart', { skip }, async () => {
+	for (const [create, keys] of [
+		['CREATE TABLE r (a int NOT NULL, v int NOT NULL, PRIMARY KEY (a, v))', 'PRIMARY.a PRIMARY.v'],
+		['CREATE TABLE r (a int, v int NOT NULL, UNIQUE KEY u (a, v))', 'u.a u.v'],
+	]) {
+		const extra = [create, 'INSERT INTO r VALUES (1, 10), (2, 20)'];
+		const sql = 'ALTER TABLE r DROP a, ADD a int DEFAULT (1+1)';
+		const one = await bunnySite(extra);
+		const plain = await bunny(one, [sql], 'plain');
+		const two = await bunnySite(extra);
+		const batch = await bunny(two, [sql]);
+		assert.equal(batch.results[0].ok, true, create + ': ' + batch.results[0].error);
+		assert.deepEqual(batch.results, plain.results, create);
+		assert.deepEqual(dump(two), dump(one), create);
+		assert.equal(two.batches.length, 1, create);
+		assert.deepEqual(two.d.prepare('SELECT a, v FROM r ORDER BY v').all().map((r) => [r.a, r.v]), [[2, 10], [2, 20]], create);
+		assert.equal(recordedKeys(two), keys, create);
+		// The key is there in the table too.
+		assert.throws(() => two.d.exec('INSERT INTO r (a, v) VALUES (2, 10)'), /UNIQUE constraint failed/, create);
+		one.close();
+		two.close();
+	}
+});
