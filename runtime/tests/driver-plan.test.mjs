@@ -851,7 +851,7 @@ const OLD = 'CREATE TABLE h (id int PRIMARY KEY, gid int, oid int, CONSTRAINT ho
 const NEW_KEY = 'ALTER TABLE h ADD CONSTRAINT hg FOREIGN KEY (gid) REFERENCES g (id)';
 const OFF = 'SET FOREIGN_KEY_CHECKS = 0';
 
-test('Bunny Database: a row with no parent stops the batch only where it stops the statements one by one', { skip }, async () => {
+test('Bunny Database: a row with no parent stops the batch only where it stops the statements one by one', { skip }, async (t) => {
 	const cases = {
 		'checks off, a new key, no key points to the table': [[...G, H], 'INSERT INTO h VALUES (1, 99, NULL)', [OFF, NEW_KEY]],
 		'checks off, a new key, a key points to the table': [[...G, H, HK], 'INSERT INTO h VALUES (1, 99, NULL)', [OFF, NEW_KEY]],
@@ -860,19 +860,21 @@ test('Bunny Database: a row with no parent stops the batch only where it stops t
 		'the same, on a table that a key points to': [[...G, OLD, HK], 'INSERT INTO h VALUES (1, 1, 99)', [NEW_KEY]],
 	};
 	for (const [name, [setup, row, statements]] of Object.entries(cases)) {
-		const one = await bunnySite(setup);
-		unchecked(one, row);
-		const plain = await bunny(one, statements, 'plain');
-		const two = await bunnySite(setup);
-		unchecked(two, row);
-		const batch = await bunny(two, statements);
-		assert.ok(plain.results.every((r) => r.ok), name + ': ' + JSON.stringify(plain.results));
-		assert.deepEqual(batch.results, plain.results, name);
-		assert.deepEqual(dump(two), dump(one), name);
-		assert.equal(two.batches.length, 1, name);
-		assert.equal(two.keys(), 1, name);
-		one.close();
-		two.close();
+		await t.test(name, async () => {
+			const one = await bunnySite(setup);
+			unchecked(one, row);
+			const plain = await bunny(one, statements, 'plain');
+			const two = await bunnySite(setup);
+			unchecked(two, row);
+			const batch = await bunny(two, statements);
+			assert.ok(plain.results.every((r) => r.ok), name + ': ' + JSON.stringify(plain.results));
+			assert.deepEqual(batch.results, plain.results, name);
+			assert.deepEqual(dump(two), dump(one), name);
+			assert.equal(two.batches.length, 1, name);
+			assert.equal(two.keys(), 1, name);
+			one.close();
+			two.close();
+		});
 	}
 });
 
