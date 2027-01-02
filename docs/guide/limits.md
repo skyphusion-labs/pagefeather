@@ -700,14 +700,16 @@ Yoast SEO (67.94 MiB), All in One SEO (67.53 MiB) and Elementor (83.84 MiB) were
 
 ## A hex or bit literal as a column default (#5292)
 
-On a `char`, `varchar`, text, `enum`, `set`, integer, `decimal`, `float`, `double`, `bit`, `binary` or `varbinary` column, `DEFAULT 0x6162`, `x'6162'` and `b'...'` give the same value as in MySQL 8.4. Date, time and year columns keep the text of the literal. MySQL reads the bytes: `date DEFAULT 0x323032342D30312D3032` is `2024-01-02`.
+On a `char`, `varchar`, text, `enum`, `set`, integer, `decimal`, `float`, `double`, `bit`, `binary` or `varbinary` column, `DEFAULT 0x6162`, `x'6162'` and `b'...'` give the same value as in MySQL 8.4. Date, time and `year` columns keep the text of the literal. On a date or time column MySQL reads the bytes: `date DEFAULT 0x323032342D30312D3032` is `2024-01-02`. On a `year` column MySQL reads a number: `0x07E8` is 2024.
 
 These cases differ:
 
-- A default that MySQL refuses is not refused. No bytes on a number column, more than 8 bytes on a number column, and bytes that are not UTF-8 on a `utf8mb4` column are recorded as the text of the literal, as before. A number that is too large for the column is not refused either, as for a number in base 10.
-- MySQL takes these, and they are recorded as the text of the literal: a NUL byte on a character column (`0x00`), bytes that are not UTF-8 on a `latin1` or `cp1251` column (`0xE9`), and a literal with a character set introducer on a number column (`int DEFAULT _utf8mb4 0x3132`).
+- A default that MySQL refuses is not refused. No bytes on a number column, more than 8 bytes on a number column, and bytes that are not UTF-8 on a `utf8mb4` column are recorded as the text of the literal, as before. Zero bytes at the start do not count toward the 8: `0x000000000000000041` is recorded as 65. A number that is too large for the column is not refused either, as for a number in base 10.
+- MySQL takes these, and they are recorded as the text of the literal: a NUL byte on a character column (`0x00`), bytes that are not UTF-8 on a `latin1` or `cp1251` column (`0xE9`), also after an introducer (`varchar(9) DEFAULT _latin1 0xE9`), and a literal with a character set introducer on a number column (`int DEFAULT _utf8mb4 0x3132`).
 - The bytes are read as UTF-8 for each character set and introducer (`ucs2`, `utf16`, `_latin1`, `_ucs2`).
 - A default of 2^63 or more on a `bit` or `bigint unsigned` column is recorded, but an `INSERT` without the column does not write it. On a table with rows, `ALTER TABLE ... ADD COLUMN` with a default of 2^63 or more on a `bit` or integer column answers error 1235 and changes nothing. This is also so for a default in base 10.
+- In `CREATE TABLE`, a `bit(64)` default in base 10 of 2^63 or more is recorded as 2^63-1.
+- On D1, Bunny Database and Deno, `ALTER TABLE ... ADD COLUMN` on a table with rows can fail after the column is recorded: `int DEFAULT _utf8mb4 0x3132`, `varchar(9) DEFAULT (0x6162)`, `int DEFAULT (0x41)`, `int DEFAULT x''` ([#5264](https://github.com/skyphusion-labs/pagefeather/issues/5264)). The table does not have the column, and a later change fails with `no such column`. Run `ALTER TABLE t DROP COLUMN c` to remove the record, before any other change to the table. If a later `ADD COLUMN ok` also failed, drop both in one statement: `ALTER TABLE t DROP COLUMN c, DROP COLUMN ok`.
 - A table that was made with an older version keeps the text of the literal. Run `ALTER TABLE t ALTER c SET DEFAULT ...` again.
 
 ## A primary key column after `MODIFY` and `CHANGE` (#5263)

@@ -221,6 +221,20 @@ const PAST_BIGINT = [
 	"c bigint unsigned DEFAULT '18446744073709551615'",
 	'c int DEFAULT 0xFFFFFFFFFFFFFFFF',
 	'c bigint unsigned DEFAULT _utf8mb4 0xFFFFFFFFFFFFFFFF',
+	// Forms of a number in base 10 that the SQLite table reads as a floating number.
+	'c bigint unsigned DEFAULT 1e19',
+	"c bigint unsigned DEFAULT '1.0e+19'",
+	'c bigint unsigned DEFAULT .95e19',
+	'c bigint unsigned DEFAULT 92233720368547758080e-1',
+	"c bigint unsigned DEFAULT ' 9223372036854775808 '",
+	"c bigint unsigned DEFAULT '\t9223372036854775808'",
+	'c bigint DEFAULT 9223372036854775807.5',
+	'c bigint unsigned DEFAULT ((9223372036854775808))',
+	'c bigint unsigned DEFAULT (1e19)',
+	"c bigint unsigned DEFAULT ('9223372036854775808')",
+	// A BIT column casts these to 2^63-1.
+	'c bit(64) DEFAULT 9223372036854775808',
+	'c bit(64) DEFAULT 18446744073709551615',
 ];
 const ADDS = [
 	...PAST_BIGINT.map((column) => `ALTER TABLE z ADD COLUMN ${column}`),
@@ -259,6 +273,30 @@ for (const mode of MODES) {
 		assert.deepEqual(r[4], [['id'], ['e'], ['c'], ['d']], JSON.stringify(r));
 	});
 }
+
+// An expression that only starts with a long literal is not a number of 2^63 or more.
+test('ADD COLUMN takes an expression that starts with a long literal', { skip }, async () => {
+	for (const column of [
+		'c int DEFAULT (0x616263646566676869 IS NULL)',
+		"c int DEFAULT (x'616263646566676869' LIKE 'abc%')",
+		'c int DEFAULT (0xFFFFFFFFFFFFFFFF % 5)',
+	]) {
+		const r = await run(openObject('list'), ['CREATE TABLE z (id int NOT NULL, PRIMARY KEY (id))', 'INSERT INTO z VALUES (1)', `ALTER TABLE z ADD COLUMN ${column}`, 'SELECT count(c) FROM z']);
+		assert.deepEqual(r[3], [['1']], `${column}: ${JSON.stringify(r)}`);
+	}
+});
+
+test('an ADD that the early check cannot read gives the error of the statement', { skip }, async () => {
+	const [error] = await run(openObject('bunny'), ['ALTER TABLE nope ADD c bit DEFAULT -1']);
+	assert.match(String(error), /1146|doesn't exist|no such table/);
+});
+
+test('a bit or char column reads the bytes of a literal with an introducer', { skip }, async () => {
+	for (const [type, recorded] of [['bit(16)', "b'11000100110010'"], ['char(3)', '12']]) {
+		const r = await run(openObject('bunny'), [`CREATE TABLE z (c ${type} DEFAULT _utf8mb4 0x3132)`, record('c')]);
+		assert.deepEqual(r[1], [[recorded]], `${type}: ${JSON.stringify(r)}`);
+	}
+});
 
 test('a number column keeps a literal with a character set introducer as before', { skip }, async () => {
 	for (const type of ['int', 'decimal(6,2)', 'double']) {

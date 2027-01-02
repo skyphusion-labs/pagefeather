@@ -118,15 +118,23 @@ METHOD = r"""	/**
 				if ( ! in_array( $data_type, array( 'bit', 'tinyint', 'smallint', 'mediumint', 'int', 'bigint' ), true ) ) {
 					continue;
 				}
-				$default = (string) $this->get_column_default( $definition, $data_type, $name );
-				if ( preg_match( "/^(?:0x|x')0*([0-9a-f]*)/i", $default, $m ) ) {
+				// Read as a BIGINT column reads it: a BIT column casts a number in base 10 to an integer first.
+				try {
+					$default = (string) $this->get_column_default( $definition, 'bigint', $name );
+				} catch ( Throwable $e ) {
+					continue; // the statement gives its own error
+				}
+				// Without the quotes and parentheses around it. An expression does not match to its end.
+				$value = trim( $default, " \t\n\r()'\"" );
+				if ( preg_match( "/^(?:0x|x')0*([0-9a-f]*)$/i", $value, $m ) ) {
 					$past = strlen( $m[1] ) > 16 || ( 16 === strlen( $m[1] ) && $m[1][0] >= '8' );
-				} elseif ( preg_match( "/^(?:0b|b')0*([01]*)/i", $default, $m ) ) {
+				} elseif ( preg_match( "/^(?:0b|b')0*([01]*)$/i", $value, $m ) ) {
 					$past = strlen( $m[1] ) > 63;
-				} elseif ( preg_match( '/^\+?0*([0-9]+)(?:\.[0-9]*)?$/', $default, $m ) ) {
+				} elseif ( preg_match( '/^\+?0*([0-9]+)(?:\.0*)?$/', $value, $m ) ) {
 					$past = strlen( $m[1] ) > 19 || ( 19 === strlen( $m[1] ) && strcmp( $m[1], '9223372036854775808' ) >= 0 );
 				} else {
-					$past = false;
+					// An exponent or a fraction: SQLite reads a floating number, which rounds.
+					$past = is_numeric( $value ) && (float) $value >= 9.2233720368547758E18;
 				}
 				if ( $past ) {
 					return $name;
