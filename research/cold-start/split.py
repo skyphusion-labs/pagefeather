@@ -261,9 +261,16 @@ def split(runs):
     each = [out['copies'][c]['kinds'] for c in h['copies']]
     for kind in kinds:
         out['kinds'][kind] = {'copiesApart': round(differ(med[a, kind], med[b, kind]), 3)}  # shown, never a limit: identical copies differ (#5346)
+    noisy = any(c[kind].get('noiseOk') is False for c in each for kind in kinds)  # the page is done again as a whole, so one noisy kind voids them all (#5352)
+    if len(runs) == 2:
+        out['pageNoiseOk'] = not noisy
+    if noisy:
+        bad('the page is over the noise limit, so no kind of it passes: do the whole page again one time, and stop if this was that time')
     for kind in h['kinds'] if h['warm'] else []:
         good = lambda c: c[kind].get('noiseOk') and c['warm'].get('noiseOk') and 'split' in c[kind] and c[kind]['split']['valid'] and c[kind]['split']['explained'] >= PASS
-        out['kinds'][kind]['pass'] = h['purpose'] == 'result' and not hid and all(bool(good(c)) for c in each)
+        out['kinds'][kind]['pass'] = h['purpose'] == 'result' and not hid and not noisy and all(bool(good(c)) for c in each)
+    if h['warm']:  # no pass rule applies to the start-only page
+        out['pass'] = all(out['kinds'][k]['pass'] for k in h['kinds'])  # the page: every cold kind, on both copies
     if h['purpose'] != 'result':
         bad('this is a trial: it shows that the join works, and its numbers are thrown away')
     return out
