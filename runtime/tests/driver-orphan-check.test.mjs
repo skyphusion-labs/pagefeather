@@ -290,8 +290,9 @@ const DEFAULTS = {
 	"_utf8mb4'a' on an empty table": [LETTERS('z', 'varchar(9)', false), "_utf8mb4'a'"],
 	'hex bytes on a varbinary column': [LETTERS('ab', 'varbinary(9)'), '0x6162', 'varbinary(9)'],
 };
-// The record keeps the source text of a hex or bit literal on a text column, and the rebuild writes that text.
-const NOT_BYTES = { '0x6162': '0x6162', "x'6162'": "x'6162'", 'a bit literal': "b'0110000101100010'" };
+// pagefeather#5292: on a text column a hex or bit literal is its bytes, here 'ab'.
+const HEX_BYTES = { '0x6162': '0x6162', "x'6162'": "x'6162'", 'a bit literal': "b'0110000101100010'" };
+for (const [name, value] of Object.entries(HEX_BYTES)) DEFAULTS[name] = [LETTERS('ab'), value];
 for (const mode of ['bunny', 'd1']) {
 	for (const [name, [setup, value, type]] of Object.entries(DEFAULTS)) {
 		test(`#5246 ${mode}: taken with a DEFAULT: ${name}`, { skip }, async () => {
@@ -302,10 +303,10 @@ for (const mode of ['bunny', 'd1']) {
 			assert.deepEqual(o.d.prepare('PRAGMA foreign_key_check').all(), []);
 		});
 	}
-	for (const [name, value] of Object.entries(NOT_BYTES)) {
+	for (const [name, value] of Object.entries(HEX_BYTES)) {
 		test(`#5246 ${mode}: refused before the first write with a DEFAULT: ${name}`, { skip }, async () => {
 			const o = openObject(mode);
-			for (const a of await run(o, LETTERS('ab'))) assert.equal(typeof a, 'object', a);
+			for (const a of await run(o, LETTERS('zz'))) assert.equal(typeof a, 'object', a);
 			const before = snapshot(o);
 			assert.match(String((await run(o, [WITH_DEFAULT(value)])).at(-1)), /1452 /);
 			assert.deepEqual(snapshot(o), before);
