@@ -3,6 +3,7 @@
 
 import base64
 import http.server
+import importlib.util
 import json
 import pathlib
 import re
@@ -16,6 +17,9 @@ import unittest
 
 SCRIPT = pathlib.Path(__file__).with_name("workload.py")
 ROOT = SCRIPT.parent
+SPEC = importlib.util.spec_from_file_location("pf_vps_workload", SCRIPT)
+WORKLOAD = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(WORKLOAD)
 
 
 class BootRenderTest(unittest.TestCase):
@@ -50,7 +54,7 @@ class BootRenderTest(unittest.TestCase):
             "php83-ctype", "php83-dom", "php83-fileinfo", "php83-filter",
             "php83-iconv", "php83-posix", "php83-session", "php83-simplexml",
             "php83-tokenizer", "php83-xmlreader", "php83-xmlwriter",
-            "php83-sodium",
+            "php83-sodium", "php83-zlib",
         }
         self.assertFalse(required - installed, required - installed)
         self.assertIn('chmod 644 "$JAIL_ROOT/etc/resolv.conf"', boot)
@@ -62,7 +66,10 @@ class BootRenderTest(unittest.TestCase):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        self.server.seen_paths.append(self.path)
         if self.path == "/":
+            status, body = 200, b"WordPress baseline"
+        elif self.path == "/?pfbench=cold-1&nocache=run-1":
             status, body = 200, b"WordPress baseline"
         elif self.path == "/wp-json/wp/v2/posts" and not self.server.fail_posts:
             status, body = (200, b"WordPress baseline") if self.server.html_posts else (200, b"[]")
@@ -84,6 +91,7 @@ class WorkloadTest(unittest.TestCase):
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         cls.server.fail_posts = False
         cls.server.html_posts = False
+        cls.server.seen_paths = []
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
 
@@ -109,6 +117,15 @@ class WorkloadTest(unittest.TestCase):
         rows = json.loads(result.stdout)["paths"]
         self.assertEqual(rows["/"]["status_counts"], {"200": 4})
         self.assertEqual(rows["/wp-json/wp/v2/posts"]["status_counts"], {"200": 4})
+
+    def test_query_reaches_server(self):
+        self.server.seen_paths.clear()
+        query = "/?pfbench=cold-1&nocache=run-1"
+        status, _, _, error = WORKLOAD.request(
+            f"http://127.0.0.1:{self.server.server_port}{query}", 5,
+        )
+        self.assertEqual((status, error), (200, None))
+        self.assertEqual(self.server.seen_paths, [query])
 
     def test_failure_keeps_result_and_fails_command(self):
         self.server.fail_posts = True
